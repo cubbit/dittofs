@@ -96,29 +96,26 @@ type Targets struct {
 // a restart at the journal's limit whose directory holds exactly one
 // surviving spare puts it in the reconcile class, and the repack reserve
 // stands empty until an open's retirements recycle a spare into it. The
-// refusal arm that costs: an open at the limit with one surviving spare,
-// a counted range and an ended segment to copy — its record appends into
-// the reconcile spare, and its emptying then refuses at TakeReserve's
-// wait, for no reserve spare stands and none can be made inside the
-// maximum; the open fails having appended, the same permanent refusal
-// its loss records take in the sibling shape below (the open's own
-// question). It holds because the reconcile record's append runs
-// before the first retirement and fails without its own spare: an open
-// that gave the last spare to repack would write no record for the
-// damage it counted. Overturned by the owner of RFC 1 section 6 ruling
-// the record's spare must yield to the emptying's first copy — raised
-// with the first field report of a limit restart that lost its copies to
-// it.
+// emptying still opens over that directory: when no reserve or headroom
+// spare can be made, its copy makes a spare past every limit, as the open's
+// re-appends do, and the source's unlink frees the source's accounted bytes
+// while the reconcile spare stands whole. That separation holds because the
+// reconcile record's append runs before the first retirement and fails
+// without its own spare: an open that gave the last spare to repack would
+// write no record for the damage it counted. Overturned by the owner of RFC 1
+// section 6 ruling the reconcile spare must yield to the emptying's first
+// copy, or the emptying copy must refuse instead of making a spare past the
+// maximum.
 //
-// decision: the loss-records fallback for an open at the limit — the open's
-// records rolling into the reserve's spare, counted like the re-appends'
-// borrowed headroom — is not built: it collides with the same open's
-// emptying, which draws that reserve spare, and it overrules Pool.Take's
-// rule that a class falls back to no other, which is a question for the
-// owner of RFC 1 section 6, filed as its own issue (the open's
-// records falling back to the reserve spare, or deferred as RFC 28
-// section 3.3 defers drops past the open reserve). Overturned by that
-// ruling, or by an open seen refusing that way.
+// decision: an open at the limit whose loss records cannot roll — the
+// reserve's spare is not a class a header-only roll takes — defers them
+// rather than failing, as RFC 28 section 3.3 defers drops past the open
+// reserve: the copy that retires each dropped record's segment writes its
+// loss record. The fallback that would let the roll take the reserve spare
+// is not built: it would overrule Pool.Take's rule that a class falls back
+// to no other. Overturned by an RFC 1 section 6 ruling that the open's
+// records take the reserve, or by a deferred loss the retirement does not
+// carry.
 //
 // decision: a spare past every target still takes the content class, neither
 // held behind an age-gate nor unlinked as an extra: an extra spare is one

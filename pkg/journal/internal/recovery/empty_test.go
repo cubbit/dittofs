@@ -1508,6 +1508,8 @@ func kitOp(op string) string {
 		return kit.OpSync // the seal writer's syncs over the target
 	case "remove":
 		return kit.OpRemove // the source's own unlink
+	case "truncate":
+		return kit.OpTruncate // the early seal's cut of the copy target's free tail
 	}
 	t := op
 	panic("the crash table named an op the seam does not hold: " + t)

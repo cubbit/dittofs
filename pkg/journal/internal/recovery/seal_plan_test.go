@@ -279,7 +279,19 @@ func TestPlanOpenLossesSpendsTheReserveOnce(t *testing.T) {
 				if !w.failed && (got.Reason != core.LossCorrupt || got.Reported != reported || got.Raised != reported) {
 					t.Errorf("plan entry %d = %+v, want the corrupt leg's: reason %d, reported and raised %v", i, got, core.LossCorrupt, reported)
 				}
-				if got.Deferred != (w.defers != 0) || got.Seg != w.defers {
+				wantSeg := core.SegmentID(0)
+				if !w.failed {
+					for _, cr := range c.corrupt {
+						if h := cr.header(); h.Seq == core.Seq(w.seq) {
+							wantSeg = cr.Segment
+							break
+						}
+					}
+				}
+				if got.Seg != wantSeg {
+					t.Errorf("plan entry %d carries segment %d, want %d for its leg", i, got.Seg, wantSeg)
+				}
+				if got.Deferred != (w.defers != 0) || (got.Deferred && got.Seg != w.defers) {
 					t.Errorf("plan entry %d = deferred %t against segment %d, want deferred against segment %d (zero appends)", i, got.Deferred, got.Seg, w.defers)
 				}
 				if !got.AtOpen {

@@ -316,6 +316,7 @@ type Core struct {
 	fs            storage.FS     // the filesystem the durability layer observes, for the inspection pass (Verify)
 	counters      *index.Counters
 	set           *segment.Set
+	maker         *segment.Maker // the spare maker the pool, the read-only probe and the open's past-limit copy draw from
 	pool          *segment.Pool
 	cache         *segment.Descriptors
 	streams       *segment.Streams
@@ -826,6 +827,7 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		makerBytes = maxBytes
 	}
 	maker = segment.NewMaker(fs, state.Set, makerBytes, deps.LastSegment, deps.Log)
+	c.maker = maker
 	// The pool asks the read-only check before each spare it makes, so a
 	// read-only journal makes none (RFC 1 §5.4). The headroom's spare class
 	// is sized by the records it holds, whole spares at the charge the
@@ -1668,40 +1670,65 @@ func (c *Core) TakeReconcileSpare(ctx context.Context) (core.SegmentID, bool, er
 }
 
 // TakeReserve draws one spare of the pool's repack reserve whose id is above
-// floor for the open's own copy (Pool.TakeReserveAbove), waiting for the pool's settle when the class is short — a wait for
-// the reserve class alone, as the open's loss records wait for their own
-// spares and not the pool's whole goal, so an open whose emptying draws first
-// past a refill that has not landed blocks on the pool rather than failing,
-// and a maximum that leaves the content class short does not refuse a copy
-// whose reserve spare is ready — and returning the pool's
-// error when none can be made and the refill stopped. It is the one shape the
-// open hands the emptying step's copies: the drawn spare enters the set as
-// the segment the copy makes of it, sealed by the step that took it.
+// floor for the open's own copy (Pool.TakeReserveAbove), waiting for the
+// pool's settle when the class is short — a wait for the reserve class alone,
+// as the open's loss records wait for their own spares and not the pool's
+// whole goal, so an open whose emptying draws first past a refill that has
+// not landed blocks on the pool rather than failing, and a maximum that
+// leaves the content class short does not refuse a copy whose reserve spare
+// is ready. It returns any other error the wait answers — a stopped pool or
+// an ended context — as its own. It is the one shape the open hands the
+// emptying step's copies: the drawn spare enters the set as the segment the
+// copy makes of it, sealed by the step that took it.
 //
-// A reserve the wait refused answers one spare short: the headroom's, drawn
-// the same way and answered the pool's accounting of a borrowed headroom
-// spare, the fallback the capacity rules give the open's copies beside every
-// record of theirs — a re-appending open takes the headroom behind the
-// reserve, and the emptying's copies are that open's too. Both refused, the
-// pool's error stands as it did.
+// A spare refusal from the wait answers one spare short: the headroom's,
+// drawn the same way and answered the pool's accounting of a borrowed
+// headroom spare, the fallback the capacity rules give the open's copies
+// beside every record of theirs — a re-appending open takes the headroom
+// behind the reserve, and the emptying's copies are that open's too. Both
+// classes refused, the copy makes a spare past the maximum, as the open's
+// re-appends do: a directory at its limit whose only spare is the reconcile
+// spare still empties its ended segments, the source's unlink freeing the
+// source's accounted bytes and the reconcile spare standing whole. A make the
+// device refuses answers its own error.
 func (c *Core) TakeReserve(ctx context.Context, floor core.SegmentID) (core.SegmentID, error) {
 	id, err := c.pool.TakeReserveAbove(floor)
 	if err == nil || !errors.Is(err, core.ErrNoSpace) {
 		return id, err
 	}
 	if werr := c.pool.WaitReserveSpare(ctx); werr != nil {
-		// Only the pool's own refusal draws the headroom: a wait the caller's
-		// context ended, or a closed pool, answers its own error.
+		// Only the pool's own refusal draws the headroom or makes a past-limit
+		// spare: a wait the caller's context ended, or a closed pool, answers
+		// its own error.
 		if !errors.Is(werr, core.ErrNoSpace) {
 			return 0, werr
 		}
-		if hid, herr := c.pool.TakeHeadroomAbove(floor); herr == nil {
-			c.pool.BorrowHeadroomSpares(1)
-			return hid, nil
+	} else {
+		id, err = c.pool.TakeReserveAbove(floor)
+		if err == nil || !errors.Is(err, core.ErrNoSpace) {
+			return id, err
 		}
-		return 0, werr
 	}
-	return c.pool.TakeReserveAbove(floor)
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	hid, herr := c.pool.TakeHeadroomAbove(floor)
+	if herr == nil {
+		c.pool.BorrowHeadroomSpares(1)
+		return hid, nil
+	}
+	var hns *core.NoSpaceError
+	if !errors.As(herr, &hns) || hns.Limit != core.LimitSpare {
+		return 0, herr
+	}
+	made, merr := c.maker.MakeOutsideLimits(ctx)
+	if merr != nil {
+		return 0, merr
+	}
+	if terr := c.set.Take(made); terr != nil {
+		return 0, errors.Join(terr, c.maker.Discard(made))
+	}
+	return made, nil
 }
 
 // Continue builds the core over a set continued from a recovery's open

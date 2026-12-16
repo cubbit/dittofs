@@ -2,6 +2,7 @@ package segment_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -982,6 +983,39 @@ func TestFailedMakeWarnsAboutTheLeftover(t *testing.T) {
 			t.Fatalf("the leftover Warn reads %q, want it to name both, %s and %s", log, spare, seg)
 		}
 	})
+}
+
+// TestMakeOutsideLimitsHonoursCancellation holds the past-limit make's
+// context contract: a cancelled context makes no spare, and a spare the
+// cancellation caught after making is unlinked and its cap returned.
+func TestMakeOutsideLimitsHonoursCancellation(t *testing.T) {
+	seam, set, m := maker(t, 0, segCap)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if id, err := m.MakeOutsideLimits(ctx); !errors.Is(err, context.Canceled) || id != 0 {
+		t.Fatalf("MakeOutsideLimits on a cancelled context returned (%d, %v), want (0, context.Canceled)", id, err)
+	}
+	if c := set.Counters(); c.UsedBytes != 0 || c.Spares != 0 {
+		t.Fatalf("the cancelled make left counters %+v, want no footprint and no spare", c)
+	}
+
+	id, err := m.MakeOutsideLimits(context.Background())
+	if err != nil {
+		t.Fatalf("MakeOutsideLimits: %v", err)
+	}
+	if c := set.Counters(); c.UsedBytes != segCap || c.Spares != 1 {
+		t.Fatalf("after the make the counters are %+v, want the one cap spare", c)
+	}
+	if err := m.Discard(id); err != nil {
+		t.Fatalf("Discard: %v", err)
+	}
+	if c := set.Counters(); c.UsedBytes != 0 || c.Spares != 0 {
+		t.Fatalf("after Discard the counters are %+v, want none", c)
+	}
+	if _, err := seam.FS().Open(format.SegmentName(id)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the discarded spare is still on disk: %v", err)
+	}
 }
 
 // TestNewMakerRefusesItsArguments checks the caller bugs NewMaker names as

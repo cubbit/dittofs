@@ -317,9 +317,12 @@ func (st State) EndedSegments() []core.SegmentID {
 // catalogue entry the confined drop carries where none did — a loss record
 // built on zero columns would name no file and no extent, the shape the next
 // open refuses at the record it reads back — with the synced flag the
-// classing proved and the found-at-open mark of its leg. A drop the open
-// reserve cannot hold reaches the pass's deferred arm; the copy the emptying
-// of the drop's holder makes writes the record the deferral promised.
+// classing proved, the found-at-open mark of its leg, and the segment holding
+// the drop, which the Loss carries even when it appends so the pass can defer
+// it later. A drop the open reserve cannot hold, or whose append finds no
+// spare when the pool is short, reaches the pass's deferred arm; the copy the
+// emptying of the drop's holder makes writes the record the deferral
+// promised.
 func corruptLoss(c corruptRecord) durability.Loss {
 	l := durability.Loss{
 		Share:   c.Drop.Header.Tag,
@@ -330,6 +333,7 @@ func corruptLoss(c corruptRecord) durability.Loss {
 		Reason:  core.LossCorrupt,
 		Synced:  c.Drop.Synced,
 		AtOpen:  true,
+		Seg:     c.Segment,
 	}
 	if c.Drop.Entry.RecordOffset != 0 {
 		h := headerFromEntry(c.Segment, c.Drop.Entry)
@@ -369,26 +373,33 @@ func corruptLoss(c corruptRecord) durability.Loss {
 // never appended again — the planner below hands the drop it names to
 // no second Lose.
 //
-// The settle wait, when the caller passes one, precedes the first record
-// the pass appends and nothing else, and is handed the number of distinct
-// streams the plan's records append on: a fresh core holds no active
-// segment on any stream, so each of them rolls once. A pool that cannot
-// ready that many answers its refusal there, before any record is durable,
-// so a device short of every spare the plan asks for fails the open whole
-// rather than after part of the plan landed; the ask is capped at what the
-// pool ever keeps ready, so a plan wider than that lands what the spares
-// cover and the retry asks again. A pass whose every loss is named asks for no refill,
-// so a clean reopen — and a name-only one over a device that cannot make a
-// spare — blocks on nothing.
+// The settle wait, when the caller passes one, runs before the first record
+// the pass appends and again for the failed leg alone after a spare refusal
+// defers the corrupt drops. Each wait is handed the number of distinct
+// streams its records append on: a fresh core holds no active segment on any
+// stream, so each of them rolls once. A pool that cannot ready that many
+// answers its refusal there, before any record is durable: a spare refusal
+// defers the corrupt drops and waits again for the failed leg's records,
+// while a spare refusal with no corrupt drop to defer fails the open, as any
+// other error does. The ask is capped at what the pool ever keeps ready, so a
+// plan wider than that lands what the spares cover and the retry asks again.
+// A pass whose every loss is named asks for no refill, so a clean reopen —
+// and a name-only one over a device that cannot make a spare — blocks on
+// nothing.
 //
 // Lose appends and syncs its record before it returns, so the open's caller
 // holds loss records durable the moment each leg lands; a Lose that fails
 // answers its error here, refusing the open — the piece its Lose took is
 // handed back with the failure, so nothing holds the retry behind the
 // record the first attempt could not append, and its number is on the
-// directory's failed list for the next open to answer. The generational
-// raise, the marker and the counters are Lose's own, whichever call they
-// came from: extension of the one rule, not a second one.
+// directory's failed list for the next open to answer. The corrupt drops
+// the plan deferred, or converted to deferred from a spare shortage or a
+// failed append, are recorded and published before that error returns, so a
+// refused open does not discard the deferral the pass planned. A wait that
+// fails for any other reason returns its error without recording the plan:
+// the corrupt drops are still on disk for the next open to find again. The
+// generational raise, the marker and the counters are Lose's own, whichever
+// call they came from: extension of the one rule, not a second one.
 func OpenLosses(ctx context.Context, st *State, d *durability.Durability, headroomRecords int, waitForSpares func(streams int) error) error {
 	for _, lo := range st.Kinds.Losses {
 		d.Place(lo.Ev, lo.Dropped)
@@ -409,24 +420,15 @@ func OpenLosses(ctx context.Context, st *State, d *durability.Durability, headro
 	// ledger instead of counting its own reserve.
 	plan, past := planOpenLosses(*st, d.Named, d.PlacedUnsynced, d.DeferredLoss, capacity.OpenReserveRecords(headroomRecords))
 	st.Kinds.PastReserve = past
-	// A synced loss the reserve could not hold is deferred: its record is
-	// the retiring copy's to write, so this open's debt is not accounted
-	// for until that copy lands. The reconcile record the open appends for
-	// it keeps the debt across the segment's retirement.
-	for _, l := range plan {
-		if l.Deferred && l.Synced {
-			st.Unaccounted = true
-			st.UnnamedDebt = true
-		}
-	}
-
 	// appends wait for the pool's settle before the first record: asked here
 	// rather than ahead of the pass, for the placement above is what names
 	// the pieces the found records hold — the first open of a process knows
 	// a drop is named only once it has placed the record naming it. The wait
-	// runs once, before the first record that appends — never for a
+	// runs before the first record that appends, and again for the failed leg
+	// alone when a spare refusal defers the corrupt drops — never for a
 	// name-only pass over an open the disk answers whole. Nil waits on
-	// nothing, the caller that has settled its pool already.
+	// nothing, for a caller that has already settled its pool and holds a
+	// spare for every stream the plan appends on.
 	//
 	// decision: the count reads no active segment's remaining room, for the
 	// continued core builds its streams new and none holds an active
@@ -439,21 +441,117 @@ func OpenLosses(ctx context.Context, st *State, d *durability.Durability, headro
 	// A deferred Lose appends nothing and draws no spare, so only the
 	// appending losses count their streams, and a plan of deferrals alone
 	// waits on nothing.
-	streams := map[int]struct{}{}
+	waitSpares := func() error {
+		if waitForSpares == nil {
+			return nil
+		}
+		streams := map[int]struct{}{}
+		for _, l := range plan {
+			if !l.Deferred {
+				streams[d.StreamIndex(l.File)] = struct{}{}
+			}
+		}
+		if len(streams) == 0 {
+			return nil
+		}
+		return waitForSpares(len(streams))
+	}
+	recordDeferred := func(from int) error {
+		var err error
+		quiet := context.WithoutCancel(ctx)
+		for _, rest := range plan[from:] {
+			if !rest.Deferred {
+				continue
+			}
+			if _, derr := d.Lose(quiet, rest); derr != nil {
+				err = errors.Join(err, derr)
+			}
+		}
+		return err
+	}
+	// A synced loss the plan deferred — past the open reserve, or for want
+	// of a spare to roll its record into — is the retiring copy's to write,
+	// so this open's debt is not accounted for until that copy lands. The
+	// reconcile record the open appends for it keeps the debt across the
+	// segment's retirement.
+	markDebt := func() {
+		for _, l := range plan {
+			if l.Deferred && l.Synced {
+				st.Unaccounted = true
+				st.UnnamedDebt = true
+			}
+		}
+	}
+	if err := waitSpares(); err != nil {
+		var ns *core.NoSpaceError
+		if !errors.As(err, &ns) {
+			// A wait a cancel or a stopped pool answers refuses the open
+			// before any record: the corrupt drops are still on disk for the
+			// next open to find, so recording them here would only rewrite
+			// the same deferrals the next open makes again.
+			return err
+		}
+		changed := false
+		for i := range plan {
+			if !plan[i].Deferred && plan[i].Reason == core.LossCorrupt {
+				plan[i].Deferred = true
+				changed = true
+			}
+		}
+		if !changed {
+			markDebt()
+			if derr := recordDeferred(0); derr != nil {
+				err = errors.Join(err, derr)
+			}
+			return err
+		}
+		// The wait has already waited out every in-flight fill and recycle,
+		// and a shortage means the pool stands idle and short: at the
+		// maximum the open adopts the same spares on every retry and retires
+		// nothing before it serves, so the refusal repeats unchanged. The
+		// corrupt drops defer: the copy that retires each dropped record's
+		// segment writes its loss record. The failed leg's records never
+		// defer.
+		if werr := waitSpares(); werr != nil {
+			var wns *core.NoSpaceError
+			if !errors.As(werr, &wns) {
+				return werr
+			}
+			markDebt()
+			if derr := recordDeferred(0); derr != nil {
+				werr = errors.Join(werr, derr)
+			}
+			return werr
+		}
+	}
+	markDebt()
 	for _, l := range plan {
 		if !l.Deferred {
-			streams[d.StreamIndex(l.File)] = struct{}{}
 			st.Kinds.ReserveDrawn++
 		}
 	}
-	if len(streams) > 0 && waitForSpares != nil {
-		if err := waitForSpares(len(streams)); err != nil {
-			return err
-		}
-	}
 
-	for _, l := range plan {
+	for i, l := range plan {
 		if _, err := d.Lose(ctx, l); err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil && !l.Deferred && l.Reason == core.LossCorrupt && errors.Is(err, ctxErr) {
+				// Lose refused before taking the piece, so the corrupt drop
+				// can defer instead of failing the open for cancellation.
+				plan[i].Deferred = true
+			}
+			// A failed append refuses the open, but the plan's later
+			// corrupt drops and every deferral are the registry entries and
+			// events the refused open still owes: record them before
+			// returning, or the corruption this pass found is left for the
+			// next attempt to find again.
+			for j := i + 1; j < len(plan); j++ {
+				if !plan[j].Deferred && plan[j].Reason == core.LossCorrupt {
+					plan[j].Deferred = true
+				}
+			}
+			markDebt()
+			if derr := recordDeferred(i); derr != nil {
+				err = errors.Join(err, derr)
+			}
 			return err
 		}
 	}

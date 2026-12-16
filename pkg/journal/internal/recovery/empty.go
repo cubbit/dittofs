@@ -650,36 +650,57 @@ func (e *emptying) oneSegment(ctx context.Context, id core.SegmentID, deferred [
 			floor = max(floor, ins[i].from.Segment)
 		}
 	}
-	c := &copier{deps: deps, identity: e.identity, draw: func() (core.SegmentID, error) { return e.drawAbove(floor) }}
+	early := false
+	if state, serr := st.Assembled.Set.State(id); serr == nil && state == segment.Sealed && !st.Assembled.Set.SealedFull(id) {
+		early = true
+	}
+	c := &copier{deps: deps, identity: e.identity, early: early, draw: func() (core.SegmentID, error) { return e.drawAbove(floor) }}
 	natural := make([]copyInput, len(ins))
 	for i := range ins {
 		natural[i] = ins[i].in
 	}
+	endFailed := func(skip core.SegmentID) error {
+		for _, failed := range c.taken {
+			if failed == skip {
+				continue
+			}
+			if err := st.Assembled.Set.End(failed); err != nil {
+				return fmt.Errorf("%w: ending the failed copy target %d in the ledger: %w", core.ErrOpenRefused, failed, err)
+			}
+			endSegment(st, failed)
+		}
+		return nil
+	}
 	target, at, err := c.copy(ctx, natural)
 	if err != nil {
+		if derr := endFailed(0); derr != nil {
+			err = errors.Join(err, derr)
+		}
 		return err
 	}
 	// The sealed target, sealed in the ledger the continuation runs: the
 	// emptying runs past the open's core build, so the row the pool's take
 	// or a freed take drew Active is sealed here, the same shape the open's
-	// own continuation gives the re-append's target.
-	if err := st.Assembled.Set.Seal(target, true); err != nil {
+	// own continuation gives the re-append's target. A copy of an
+	// early-sealed source is early-sealed too, accounted at its own seal's
+	// end, so the copy's accounted size stays near its source's and the
+	// source's unlink does not leave a full cap's footprint behind.
+	if err := st.Assembled.Set.Seal(target, !early); err != nil {
 		// A ledger refusal is the rows' own state, read again the same way
 		// by a retry.
 		return fmt.Errorf("%w: sealing the copy target %d in the ledger: %w", core.ErrOpenRefused, target, err)
+	}
+	if early {
+		if err := st.Assembled.Set.Shrink(target, c.sealedSize); err != nil {
+			return fmt.Errorf("%w: accounting the early-sealed copy target %d at its seal: %w", core.ErrOpenRefused, target, err)
+		}
 	}
 	// A draw that failed before the one that landed left a row the draw
 	// took and a file of half-written records: the row ends, for no stream
 	// may append into bytes no marker speaks for, and the next open re-reads
 	// the file and settles it.
-	for _, failed := range c.taken {
-		if failed == target {
-			continue
-		}
-		if err := st.Assembled.Set.End(failed); err != nil {
-			return fmt.Errorf("%w: ending the failed copy target %d in the ledger: %w", core.ErrOpenRefused, failed, err)
-		}
-		endSegment(st, failed)
+	if err := endFailed(target); err != nil {
+		return err
 	}
 	// The repoints: the carried payloads move to the placements the copier
 	// answered, and the skipped ones have moved to their standing copies.
@@ -833,15 +854,14 @@ func (e *emptying) finish(ctx context.Context, id core.SegmentID, target core.Se
 // below the floor would hold the only verifying copy under the twin, which
 // the next open serves rotten; so such a take is skipped, never drawn, and a
 // low reserve spare is drawn only under a fresh id above the floor. When
-// every freed take is below the floor and the pool's reserve is empty, the
-// draw answers the
-// pool's spare refusal, which the copier returns as the pool
-// gave it: the open fails, the ended segment stands, and the copy is never
-// placed low. A freed take at or below the floor is only skipped, not renamed
-// above it as the reserve's low spare is, so at the maximum an empty reserve
-// still refuses where the same rename could serve the take. Withdrawn when
-// the rebuild verifies payloads, or the open records a rotten placement so a
-// restart cannot serve it again.
+// every freed take is below the floor and the pool and headroom hold no
+// spare, the draw falls back to a past-limit make: the copy is never placed
+// low, and the open fails only if that draw itself fails, the ended segment
+// standing. A freed take at or below the floor is only skipped, not renamed
+// above it as the reserve's low spare is: the draw falls through to the
+// reserve, the headroom or a past-limit make, which alone answers its
+// refusal. Withdrawn when the rebuild verifies payloads, or the open records
+// a rotten placement so a restart cannot serve it again.
 func (e *emptying) drawAbove(floor core.SegmentID) (core.SegmentID, error) {
 	for i, id := range e.freed {
 		if id > floor {

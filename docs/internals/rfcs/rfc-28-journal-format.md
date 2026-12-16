@@ -1190,17 +1190,18 @@ the same way ([§3.1](#3.1%20Rebuilding)), and so is a segment a failed append e
 open finds its failed slot as above. **A segment recovery ends is emptied before the journal serves.**
 Nothing can prove its records synced any more. Left in place, later damage to them would
 read as torn. So, once every unproven tail has been verified in place or re-appended ([§3.1](#3.1%20Rebuilding)),
-recovery empties the segments it ends one at a time, drawing on the repack reserve
+recovery empties the segments it ends one at a time, drawing on the repack reserve,
+then the headroom, then a spare it makes past the maximum when neither can serve
 ([RFC 1 §6](rfc-1-journal.md#6.%20Capacity)). Before the first, it appends the loss record of each record it dropped as corrupt that no loss record on disk names yet over the extent dropped,
-drawing on the open reserve of the headroom ([RFC 1 §6](rfc-1-journal.md#6.%20Capacity)), and syncs them. Past that reserve it defers them rather than failing the open ([RFC 1 §6](rfc-1-journal.md#6.%20Capacity)):
+drawing on the open reserve of the headroom ([RFC 1 §6](rfc-1-journal.md#6.%20Capacity)), and syncs them. Past that reserve, or when the spare wait reports a shortage for a stream the pass appends on, the corrupt drops that have not yet been deferred defer rather than failing the pass ([RFC 1 §6](rfc-1-journal.md#6.%20Capacity)); a wait or append that fails still records the corrupt drops it defers, and a failed append defers the later corrupt drops too, before returning:
 a deferred loss record is written into the target of whatever retires its dropped record's segment, this emptying included. Then it retires every attached segment that is not held
 ([RFC 1 §7.2](rfc-1-journal.md#7.2%20Repack)), never a spare, recycling or unlinking it as [§2.2](#2.2%20Segments) decides at retirement. Each segment it
 retires refills the reserve before the next is emptied. For each segment it empties, it
 re-appends, whole and never merged, keeping their numbers, the records of the segment
 that repack would carry forward ([RFC 1 §7.2](rfc-1-journal.md#7.2%20Repack)) (a `reconcile` record that fails to verify
 then is re-appended as RFC 1 §7.2 says, with no loss record), together with the loss record of each
-record that fails to verify only when read for the copy while no other copy of it verifies; where one does, recovery uses that copy and appends no loss record, as for any copy below. It writes them to a spare, which it seals and syncs; the
-spare's entry is already durable ([§2.2](#2.2%20Segments)). If that sync fails, it re-appends them to another spare and never fails them, and the target whose sync failed is a failed segment ([RFC 1 §5.3](rfc-1-journal.md#5.3%20A%20failed%20sync)). If a write or sync of that spare fails too, the second refusal in a row ([RFC 1 §5.4](rfc-1-journal.md#5.4%20A%20journal%20that%20cannot%20write)), or a target finds no spare ready and none can be made ([§2.2](#2.2%20Segments)), the open fails with that error and leaves the ended segment in place. It
+record that fails to verify only when read for the copy while no other copy of it verifies; where one does, recovery uses that copy and appends no loss record, as for any copy below. It writes them to a spare, which it seals and syncs — early when the source was early-sealed, so the copy is accounted near what the source's unlink frees; the
+spare's entry is already durable ([§2.2](#2.2%20Segments)). If that sync fails, it re-appends them to another spare and never fails them, and the target whose sync failed is a failed segment ([RFC 1 §5.3](rfc-1-journal.md#5.3%20A%20failed%20sync)). If a write or sync of that spare fails too, the second refusal in a row ([RFC 1 §5.4](rfc-1-journal.md#5.4%20A%20journal%20that%20cannot%20write)), or a draw, past-limit make or target accounting is refused — by the device, a stopped pool, an ended context or the ledger — the open fails with that error and leaves the ended segment in place. It
 skips a record whose copy with the same sequence number already verifies, payload
 included, in a segment whose header verifies, that recovery does not end and whose sync
 has not failed in this open, this step's own new segments included. It then unlinks the

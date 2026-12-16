@@ -2719,10 +2719,15 @@ would make no spare, and every retry would adopt the same set and refuse the sam
 The open therefore draws, in this order, the reserve's adopted spares, then the
 headroom's, then a spare it makes itself, outside every limit as the repack reserve is.
 It never takes a content spare, which is the writes' pool. A copy that fails to write
-or sync is retried once in another spare, so an open takes at most two. A make the
-device refuses fails the open with the device's own `ENOSPC`, never with the spare
-refusal: a full device is the operator's to free, and a retry after they do finds the
-make changed. The headroom spares an open took are counted in
+or sync is retried once in another spare, so an open takes at most two. An open's
+emptying copies draw the same way — the reserve's spares, then the headroom's, then
+a spare the copy makes itself outside every limit — so a directory at its limit
+whose only spare is the reconcile spare still empties its ended segments, and the
+reconcile spare stands whole. A copy of an early-sealed source is early-sealed too,
+at its records' end, so the source's unlink does not leave a full cap's footprint
+behind. A make the device refuses fails the open with the device's own `ENOSPC`,
+never with the spare refusal: a full device is the operator's to free, and a
+retry after they do finds the make changed. The headroom spares an open took are counted in
 `Stats.HeadroomSparesShort`, as the `reconcile` record's are, until the refill or a
 retirement makes them again; the count is capped at what the open took, so a later
 ordinary take of a headroom spare never reads as the open's debt. Unlike the `reconcile`
@@ -2776,11 +2781,11 @@ reserve holds, the open appends none of them past it and instead empties each
 segment that still holds one, as it empties a segment it ends ([RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records)),
 leaving the failed records out of the copy: an unsynced loss reaches nothing
 but the record it names, so a record no segment holds any more needs no loss
-record. That draws on the repack reserve, which each retirement refills, never
-on the headroom, so however many records a read-only journal failed, the
-headroom does not refuse the reopen. The loss records the open's emptying writes
-with its copies go in the copies' spare, on the repack reserve, and draw on
-neither. No record appended while the journal
+record. That draws on the repack reserve, which each retirement refills, then
+the headroom, then a spare made past the maximum when neither can serve, so
+however many records a read-only journal failed, the headroom does not refuse
+the reopen. The loss records the open's emptying writes with its copies go in
+the copies' spare, drawn the same way, and draw on neither. No record appended while the journal
 serves draws on it, so a journal that ran its headroom out before a crash still
 finds the open reserve whole at the next open, unless an earlier open drew it
 and nothing has returned the headroom since. Headroom the journal regains goes
@@ -2803,10 +2808,31 @@ deferred, and a synced one is yielded by `Files` ([§3.7](#3.7%20State%20introsp
 engine commits a lost write's existence from it and the range reads **Lost**.
 `Settle` ends only that: the record is still owed.
 
+**A spare the open's loss records cannot roll into, the open defers past too.**
+The loss pass's records draw only on the content and headroom spares, as every
+header-only roll does: they never take the reconcile spare or the repack
+reserve. When the spare wait reports a shortage for a stream the pass appends
+on — the directory at the journal's maximum, or a device with no room for
+another spare — the corrupt drops that have not yet been deferred defer against
+their dropped record's segment, as a drop past the open reserve does, and the
+open appends none of their records. The pass waits again for the spares the
+failed leg's own records still need; a shortage there still refuses the open.
+A wait or append that fails the open still records every corrupt drop it
+defers, and a failed append defers the later corrupt drops too, before
+returning, so the refusal leaves each event published as found at open and
+marked deferred, and each deferral stored even when the context has ended. Deferring keeps the open
+serving where the rest of the open can proceed: the loss records take neither
+the reconcile spare nor the repack reserve, and the reconcile record an
+unaccounted synced loss still owes draws its own spare or the headroom
+fallback. Where that reconcile record has to be appended and neither spare can
+be made, the open refuses — a directory at its maximum holding no independent
+spare for it. Any repack reserve the directory holds stays available for the
+copy that writes the deferred record, and the open's emptying copy can make its
+own past-limit spare when the reserve is empty.
+
 The record is written by whatever retires the segment holding the dropped
-record, and never on the headroom. Repack ([§7.2](#7.2%20Repack)) and the open's emptying
-([RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records)) carry it into their target with the records they copy, under the
-repack reserve, as they carry a loss record already on disk, and a segment
+record. Repack ([§7.2](#7.2%20Repack)) and the open's emptying
+([RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records)) carry it into their target with the records they copy, on the spare that copy draws, as they carry a loss record already on disk, and a segment
 holding a deferred loss is never retired without that copy, even with nothing
 else live in it. The deferral ends only once the target is synced, and the
 source is unlinked only after that sync, so a power loss in between finds the
@@ -2827,6 +2853,14 @@ until an operator frees space, for a loss the open has already contained.
 > retired, so a large one costs a loss reported again at every open until
 > repack or the emptying reaches its segment. Overturned by a loss event marked
 > deferred in the field.
+
+> decision: the loss pass's corrupt drops defer when the pool cannot ready the
+> record spares their rolls need rather than the pass borrowing the reconcile
+> spare or the repack reserve. Borrowing either would overrule the class
+> separation that keeps a full journal able to recover and collide with the
+> same open's emptying, which draws the repack reserve. Overturned by the
+> owner ruling that the open's loss records take the reserve, or by an open
+> seen refusing a corrupt drop's loss record it could not roll.
 
 > ponytail: in a copy a loss record takes its real bytes, 184 — a 96-byte
 > header, a 16-byte payload and a 72-byte footer entry — against at least 168

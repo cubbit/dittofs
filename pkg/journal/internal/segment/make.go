@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"math"
 	"sync/atomic"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
@@ -133,6 +134,48 @@ func (m *Maker) makeConditioned(halt context.Context) (core.SegmentID, error) {
 // reserve held inside the maximum instead.
 func (m *Maker) MakeOverMax() (core.SegmentID, error) {
 	return m.makeUnder(context.Background(), m.max+m.set.cap, false)
+}
+
+// MakeOutsideLimits is Make with no maximum ceiling: the open's emptying copy
+// makes a spare outside every limit when the repack reserve and headroom
+// cannot serve one, as the open's re-appends make theirs ([RFC 1 §6]). The
+// copy writes into it and the source's unlink frees the source's accounted
+// bytes; the copy retries once in another spare, so an open makes at most two.
+// A make the device refuses answers its own error, and a context ended before
+// the make answers its own error and removes a spare the cancellation caught
+// after it was made.
+//
+// decision: the emptying copy's spare is not bounded against the footprint,
+// because the directory may already stand above a maximum lowered after its
+// files were written, or left so by a probe spare, and the open must still
+// empty its ended segments. Overturned by an RFC ruling that the emptying
+// copy must refuse at the maximum instead, or by a past-limit copy seen to
+// leave the directory past its maximum after the source's unlink where the
+// source was not early-sealed.
+func (m *Maker) MakeOutsideLimits(ctx context.Context) (core.SegmentID, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	id, err := m.makeUnder(ctx, math.MaxInt64, false)
+	if err != nil {
+		return 0, err
+	}
+	if cerr := ctx.Err(); cerr != nil {
+		return 0, errors.Join(cerr, m.Discard(id))
+	}
+	return id, nil
+}
+
+// Discard removes a spare the caller cannot take: its file is unlinked and
+// its ledger row dropped, as a failed make's cleanup does. A removal the
+// device refuses leaves the spare accounted on disk for the next open to
+// re-adopt.
+func (m *Maker) Discard(id core.SegmentID) error {
+	if err := m.fs.Remove(format.SegmentName(id)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	_, err := m.set.DropSpare(id)
+	return err
 }
 
 // makeUnder makes one spare, reserving it against max, its zeros written
