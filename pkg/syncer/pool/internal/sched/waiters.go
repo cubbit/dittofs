@@ -136,14 +136,14 @@ func (s *Sched) atShare(f *flow, m int) bool {
 // with no entry requeued the fullest flow is always one, since the caller is
 // below its share and the bound is full, though its waiters may all be joined
 // callers or the joined entries' own, which nothing displaces: the call is
-// then refused, as RFC 3 S20 allows when no waiter can be displaced. Among them the fullest holding an entry of class c or a lower
-// one is chosen, ties going to the first flow key after the last victim's,
-// wrapping, so no one flow is always displaced first; within it the lowest
-// class first, speculation, then background, then demand, and the youngest
-// entry of that class. When none holds such an entry, as when each holds only
-// waiters of a higher class, the call is refused. An entry a caller joined is
-// never displaced: refusing it would refuse its joined callers, from flows
-// that may be below their share.
+// then refused, as the RFC allows when no waiter can be displaced. Among them
+// the fullest holding an entry of class c or a lower one is chosen, ties going
+// to the first flow key after the last victim's, wrapping, so no one flow is
+// always displaced first; within it the lowest class first, speculation, then
+// background, then demand, and the youngest entry of that class. When none
+// holds such an entry, as when each holds only waiters of a higher class, the
+// call is refused. An entry a caller joined is never displaced: refusing it
+// would refuse its joined callers, from flows that may be below their share.
 //
 // ponytail: the scan walks every flow holding waiters, at most the bound, and
 // runs only at a full bound, never on dispatch. Keep the flows in buckets by

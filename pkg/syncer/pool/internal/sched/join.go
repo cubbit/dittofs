@@ -9,13 +9,15 @@ import "fmt"
 // waits on, admitted against the waiter bound as Add admits a call, with
 // displacement and eviction, and dropped by Leave. A queue length bounds a
 // flow's entries, and a join adds none, so it is never refused as QueueFull.
-// From an entry's first join on, it holds no waiter of its own once
-// dispatched (Join says when its starter leaves with Leave), and a Requeue of
-// a joined entry adds none, its callers counted already. So waiters and running entries no caller joined
-// together stay within the bound plus the pool, as Requeue's decision has
-// it, whatever the joins. A requeued entry joined in backoff keeps the
-// waiter Requeue gave it until it is dispatched. Revisit if the pool needs a
-// waiter per entry rather than per caller.
+// From an entry's first join on, it holds no waiter of its own once dispatched
+// (Join says when its starter leaves with Leave), and a Requeue of a joined
+// entry adds none, its joined callers counted already; a starter whose entry
+// was first joined after its dispatch is counted nowhere, one waiter short on
+// its flow's share. So waiters and running entries no caller joined together
+// stay within the bound plus the pool, as Requeue's decision has it, whatever
+// the joins. A requeued entry joined in backoff keeps the waiter Requeue gave
+// it until it is dispatched. Revisit if the pool needs a waiter per entry
+// rather than per caller.
 //
 // decision: an entry stays joined once a caller joined it, after every
 // joiner has left too: Leave names a flow and class, not the entry, so the
@@ -85,13 +87,14 @@ func (s *Sched) Join(f FlowKey, c Class, to *Entry) (victims []*Entry, err error
 	return victims, nil
 }
 
-// Leave drops one joined caller of flow f and class c. The class is the one
-// it joined with, which a Rehome or Promote of its entry does not change. A
-// starter whose entry was queued fresh at its first join leaves the same
-// way, with its entry's class then. The entry it waited on stays queued or
-// running: Remove is for its last caller. A closed flow's callers were
-// dropped at CloseFlow, so Leave on one does nothing. It panics on a class
-// that does not exist, and when f holds no joined caller of c.
+// Leave drops one joined caller of flow f and class c. The class is the one it
+// joined with, which a Rehome or Promote of its entry does not change. A
+// starter whose entry was queued fresh at its first join leaves the same way,
+// with its entry's class then. The entry it waited on stays queued or running:
+// Remove is for its last caller. A closed flow's callers were dropped at
+// CloseFlow, so Leave on one does nothing: flow keys are never reused, the
+// pool minting each, so a key closed stays closed. It panics on a class that
+// does not exist, and when f holds no joined caller of c.
 func (s *Sched) Leave(f FlowKey, c Class) {
 	if c >= classes {
 		panic(fmt.Sprintf("sched: Leave of class %d", c))
@@ -181,10 +184,12 @@ func (s *Sched) Rehome(e *Entry, f FlowKey) {
 }
 
 // Promote makes e, dispatched in speculation or background, a demand: its
-// class becomes demand and its charge moves from its flow's deficit of its
-// old class to the demand deficit, so its Done corrects the class it now
-// holds, and a Requeue puts it in the demand queue. It does nothing for an
-// entry not holding a worker or already a demand.
+// class becomes demand and its charge moves from its flow's deficit of its old
+// class to the demand deficit, so its Done corrects the class it now holds,
+// and a Requeue puts it in the demand queue. A demand queue empty at its Done
+// forgives the debt, as any Done does; the fair share is judged at the next
+// dispatch, as no running entry is preempted. It does nothing for an entry not
+// holding a worker or already a demand.
 //
 // decision: a background entry is promoted too, though RFC 3 §4.3 names only
 // speculation: left in its class, a throttling reply would requeue it as

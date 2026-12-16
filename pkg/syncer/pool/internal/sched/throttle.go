@@ -122,7 +122,8 @@ func (s *Sched) Requeue(e *Entry) {
 	fc.kept++
 	e.state, e.kept = backoff, true
 
-	// A joined entry's callers are its waiters already.
+	// A joined entry's joined callers are its waiters already; a starter
+	// whose entry was first joined after its dispatch is counted nowhere.
 	if !e.joined {
 		s.wait(fc.f, 1, true)
 		e.waits = true

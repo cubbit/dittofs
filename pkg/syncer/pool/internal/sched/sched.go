@@ -69,6 +69,9 @@ type FlowKey uint64
 
 // Entry is one transfer waiting for, or holding, a worker.
 type Entry struct {
+	// Flow and Class are the caller's at Add; Rehome rewrites both and
+	// Promote Class, so a caller keying its own counts on them reads them
+	// before either call.
 	Flow  FlowKey
 	Class Class
 
@@ -500,7 +503,8 @@ func (s *Sched) CloseFlow(f FlowKey) []*Entry {
 
 		s.emptied(fc)
 
-		// Its joined callers are detached by the caller, not left waiting.
+		// The pool detaches its joined callers: their waiters go here, and a
+		// later Leave on f does nothing.
 		s.wait(fl, -fc.joined, false)
 		fc.joined = 0
 	}
