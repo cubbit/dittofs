@@ -82,6 +82,23 @@ func (d *Durability) RaiseMarks(marks []core.SyncMark) {
 	}
 }
 
+// figurePast reports that the figure holds its stream's mark in another
+// segment than m's, which m does not raise.
+//
+// decision: a Sync returns no mark for a removal record in a sealed segment
+// the figure is past, so a loss of that record later goes uncounted. The
+// figure holds one mark per stream and only rises, so no caller could ever
+// record the record's own, and one that waits until it has would wait for
+// ever. Withdraw this if the figure comes to hold a stream's earlier marks.
+func (d *Durability) figurePast(m core.SyncMark) bool {
+	for _, e := range d.Marks() {
+		if e.Stream == m.Stream {
+			return e.Segment != m.Segment && !d.markNewer(m, e)
+		}
+	}
+	return false
+}
+
 // markNewer reports that a is a later mark of a stream than b.
 //
 // In one segment the mark synced through further is later, whatever the

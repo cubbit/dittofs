@@ -1660,7 +1660,8 @@ after a loss, each client resends its recent unstable writes once.
   for a transaction that records sync marks read after the `Sync` returned ([§5.2](#5.2%20Group%20commit%20is%20bounded%2C%20and%20retries%20only%20the%20files%20that%20conflict)),
   then checks again; if a returned mark is still not covered because the record's
   segment ended meanwhile, it calls `Sync` again. A seal proves the record, so
-  `Sync` then returns no mark for it; a failure that ended the segment re-appends it
+  `Sync` then returns no mark for it, nor for a removal's once the stream's mark
+  is past its segment ([RFC 1 §3.1](rfc-1-journal.md#3.1%20Write)); a failure that ended the segment re-appends it
   ([RFC 1 §3.1](rfc-1-journal.md#3.1%20Write)), bounded by the rule that two refusals in a row turn the journal
   read-only ([RFC 1 §5.4](rfc-1-journal.md#5.4%20A%20journal%20that%20cannot%20write)). The journal's `Sync` proves the records in-process,
   and the recorded mark carries that proof to disk. An extent that covers no
@@ -3106,7 +3107,10 @@ It masks nothing, so it has no first transaction.
   recovery ([§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)).
 - Phase 1 waits for the group commit to record the marks of the sync that made
   its journal record durable before it commits, so a header-only removal
-  record is proven synced first ([RFC 8 §5.2](rfc-8-engine.md#5.2%20Group%20commit%20is%20bounded%2C%20and%20retries%20only%20the%20files%20that%20conflict)). A process another open replaced records no marks and
+  record is proven synced first ([RFC 8 §5.2](rfc-8-engine.md#5.2%20Group%20commit%20is%20bounded%2C%20and%20retries%20only%20the%20files%20that%20conflict)). Once the record's segment is sealed and
+  the stream's mark is in a later one, `Sync` returns no mark for it ([§5.1](#5.1%20Commit%20is%20answered%20by%20the%20journal)):
+  phase 1 then commits on that sync alone, and a later loss of the record goes
+  uncounted. A process another open replaced records no marks and
   commits without them, as its other existence commits do.
 - The refs it drops are dropped later, in batches of bounded size, by version,
   never by position; until they are, the removal masks them from every read.

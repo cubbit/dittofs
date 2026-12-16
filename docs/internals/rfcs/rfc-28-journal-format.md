@@ -1468,17 +1468,19 @@ demotes to a scan and the record is gone rather than repaired, and a device
 that loses the acknowledged sync holding the record leaves the removal
 uncounted. A `Sync` naming a file with a removal record therefore returns a
 mark naming that record even after its segment seals, and its mark is dropped
-only once the segment is absent; a mark proved while its segment seals still
-raises the stream's figure over an older segment's, so the group commit
-records it ([RFC 1 §3.1](rfc-1-journal.md#3.1%20Write)). A mark naming a removal
-record in a segment the open no longer holds is read as a retired segment like
-any other.
+once the segment is absent, or once it is sealed and the stream's figure is in
+a later segment: the figure holds one mark per stream, so the record's could
+never be recorded, and its later loss goes uncounted; a mark proved while its
+segment seals still raises the stream's figure over an older segment's, so the
+group commit records it ([RFC 1 §3.1](rfc-1-journal.md#3.1%20Write)). A mark
+naming a removal record in a segment the open no longer holds is read as a
+retired segment like any other.
 
 **What the marks cannot see.** A mark is recorded at the group commit after its
 sync, at most `existence_age` later ([RFC 8 §5.1](rfc-8-engine.md#5.1%20Commit%20is%20answered%20by%20the%20journal)). A stability point follows a `Sync`
 that returns only once its records are proven synced in-process ([RFC 1 §3.1](rfc-1-journal.md#3.1%20Write)), and
 returns the marks that cover them; the engine records one read after it where its
-recorded marks fall short ([RFC 8 §5.1](rfc-8-engine.md#5.1%20Commit%20is%20answered%20by%20the%20journal)), which carries that proof to disk, so any later loss of a stable overwrite is counted, never read as torn. A removal's phase 1, a clone's destination included, waits for the group commit to record the marks of its sync before it commits ([RFC 8 §8.1](rfc-8-engine.md#8.1%20A%20removal%20is%20one%20transaction%2C%20then%20batches)), so the loss of its header-only record is counted where a recorded mark reaches it; a process another open replaced records no marks and commits without them. A stable write over an append
+recorded marks fall short ([RFC 8 §5.1](rfc-8-engine.md#5.1%20Commit%20is%20answered%20by%20the%20journal)), which carries that proof to disk, so any later loss of a stable overwrite is counted, never read as torn. A removal's phase 1, a clone's destination included, waits for the group commit to record the marks of its sync before it commits ([RFC 8 §8.1](rfc-8-engine.md#8.1%20A%20removal%20is%20one%20transaction%2C%20then%20batches)), so the loss of its header-only record is counted where a recorded mark reaches it. Two phase 1s commit on the sync alone, and a later loss of their record goes uncounted: one whose record is in a sealed segment with the stream's mark in a later one, for which `Sync` returns no mark, and one in a process another open replaced, which records no marks. A stable write over an append
 whose existence had not committed is not an overwrite of committed content; its
 loss falls under RFC 8 §2.5's supersede `decision:` ([RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)). On a device that loses acknowledged syncs, records synced
 since the last mark can still vanish undetected.

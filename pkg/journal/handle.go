@@ -223,8 +223,9 @@ func (h *Handle) WriteAt(ctx context.Context, id FileID, off int64, p []byte, mt
 // the seal being the proof and no mark being better than one that would
 // replace the stream's recorded proof with nothing; a removal record is
 // marked over a sealed segment, since its effect lives in its own bytes
-// rather than in a sealed footer, and is dropped only once its segment is
-// gone. A failure returns no marks with its error, since a mark
+// rather than in a sealed footer, and returns no mark once its segment is
+// gone, or once it is sealed and the stream's mark in Stats.SyncMarks is in a
+// later one. A failure returns no marks with its error, since a mark
 // would prove records the sync lost. The caller
 // owns the marks it is handed: it keeps each stream's latest and hands the
 // ones a committed metadata transaction recorded to Open.

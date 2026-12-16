@@ -792,7 +792,9 @@ returns, for each stream holding a named record outside a sealed segment, the
 `SyncMark` that covers them: the stream's number, the segment, its synced-through
 offset, and the end and sequence number of the newest named record there. A
 removal record is marked even in a sealed segment, whose footer does not carry
-its effect, and its mark is dropped only once the segment is gone. A mark
+its effect, and its mark is dropped once the segment is gone, or once the
+segment is sealed and the stream's reported mark (`Stats.SyncMarks`) is in a
+later one, since the caller could then never record it. A mark
 names its stream rather than relying on its position: a `Sync` returns no mark for a
 stream holding no named record, and the stream count is configurable. The caller
 keeps each stream's latest mark under its `Stream` and deletes none: a stream
