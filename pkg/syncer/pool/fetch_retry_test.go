@@ -557,3 +557,36 @@ func TestFetchTrippedAfterItsLastChunkSucceeds(t *testing.T) {
 		}
 	})
 }
+
+// A get its caller never holds is in flight for all its time in the store:
+// each pause charges its store the time since the last tick or resume. A
+// second get, held paused after its first chunk, keeps the watchdog running,
+// so the first get's last second is folded into the store's window.
+func TestFetchGetIsInFlightForItsTimeInTheStore(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		const (
+			perChunk = 300 * time.Millisecond // the link's time for each chunk of the timed get
+			settle   = 3 * time.Second        // past the watchdog's next ticks, which fold the last second
+		)
+		e, _ := getEnv(t, 2)
+		a, acs, _ := e.putBlock(t, 1)
+		b, _, _ := e.putBlock(t, 2)
+		first, goOn, done := pausedFetch(e.f.Fetch(t.Context(), b, nil), nil)
+		<-first
+		defer e.w.Inject(memory.Rule{Op: "get", Name: a}, memory.Link(e.clock, 0, perChunk/time.Duration(len(acs[0].Bytes))))()
+		start := time.Now()
+		if _, errs := drain(e.f.Fetch(t.Context(), a, nil)); len(errs) != 0 {
+			t.Fatalf("Fetch yielded %v, want no error", errs)
+		}
+		took := time.Since(start)
+		time.Sleep(settle) // on the bubble's clock
+		if got := pool.InFlightTime(e.s, pool.FetchHalf, e.id); got < took*9/10 || got > took*11/10 {
+			t.Errorf("the store's time in flight after a get that spent %v in the store = %v, want within a tenth of it", took, got)
+		}
+		close(goOn)
+		if res := <-done; len(res.errs) != 0 {
+			t.Errorf("the paused Fetch yielded %v, want no error", res.errs)
+		}
+	})
+}
