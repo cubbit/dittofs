@@ -23,11 +23,20 @@
 # 75, which dt reports as a command that ran nothing. Run by a user other than root, as a queued
 # job is, it first runs itself under sudo -n with --can-sudo, which only checks that it is root,
 # then again under sudo -n with no arguments for the test; when sudo refuses the check, it exits
-# 75. A sudoers rule that allows only this script names its path alone, which allows both
-# commands; a rule that pins its arguments has to allow --can-sudo and no arguments. Its
-# --in-namespace part refuses to run outside the namespace the test makes. On every exit it
-# shuts down, kills and unmounts what it started, then stops its servers, and fails if anything
-# of its own is left.
+# 75. On every exit it shuts down, kills and unmounts what it started, then stops its servers,
+# and fails if anything of its own is left.
+#
+# A sudoers rule that lets a user run only this script names its path alone, which allows both
+# commands. A rule that pins the arguments has to allow --can-sudo and no arguments: one that
+# allows --can-sudo alone passes the check, and the run then fails with sudo's exit status 1.
+# Either rule gives that user root through what root runs here: this script, unmount.sh, which
+# it sources, and the directories that hold them. It is safe only while those are owned by root
+# and not writable by the user, which a user's own clone or a queued job's checkout is not.
+#
+# The --in-namespace part runs only in new network and mount namespaces, ones that neither PID 1
+# nor its parent is in, and refuses when it cannot read those links. That keeps a stray call off
+# the /run and the network of the namespace it was called from; it is no boundary against a user
+# who can change these files.
 #
 # Usage: bench/ditto/unmount_root_test.sh
 
@@ -165,11 +174,16 @@ if test "${1:-}" != --in-namespace; then
     exit "$rc"
 fi
 
-# Only the run above starts this part, in the namespace it makes: anywhere else its mounts would
-# cover the host's /run and its server would start on the host's network.
-if test "$(readlink /proc/self/ns/net)" = "$(readlink /proc/1/ns/net)" ||
-    test "$(readlink /proc/self/ns/mnt)" = "$(readlink /proc/1/ns/mnt)"; then
-    echo "--in-namespace runs only in the namespace the test makes" >&2
+# Only the run above starts this part, in the namespaces its unshare makes, which neither PID 1
+# nor that run, its parent, is in. Anywhere else its mounts would cover the caller's /run and its
+# server would start on the caller's network. A link it cannot read refuses too.
+new_ns() {
+    local me p1 pp
+    me="$(readlink "/proc/self/ns/$1")" p1="$(readlink "/proc/1/ns/$1")" pp="$(readlink "/proc/$PPID/ns/$1")"
+    test -n "$me" && test -n "$p1" && test -n "$pp" && test "$me" != "$p1" && test "$me" != "$pp"
+}
+if ! new_ns net || ! new_ns mnt; then
+    echo "--in-namespace runs only in new network and mount namespaces, which neither PID 1 nor its parent is in" >&2
     exit 2
 fi
 

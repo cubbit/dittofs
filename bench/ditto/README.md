@@ -199,16 +199,25 @@ Every target's mount goes through `force_unmount` (`unmount.sh`): a forced unmou
 mount it could not take, its client shut down through `/sys/fs/nfs/<major:minor>/shutdown` and a
 second forced unmount; then a lazy one. `unmount_test.sh` runs in `lint-repo`. The end-to-end
 check needs root and the kernel's NFS server, so it runs on bench, the benchmark host, by hand
-or as a queued job. Run by a user other than root, it first runs itself under `sudo -n` with
-`--can-sudo`, which only checks that it is root, then again under `sudo -n` with no arguments
-for the test; when sudo refuses the check, it exits 75 as not run. A sudoers rule that allows
-only this script names its path alone, which allows both commands; a rule that pins its
-arguments has to allow `--can-sudo` and no arguments:
+or as a queued job:
 
 ```sh
 bench/ditto/unmount_root_test.sh
 ditto-run --ref <branch> --bench --script bench/ditto/unmount_root_test.sh   # the same, queued
 ```
+
+Run by a user other than root, it first runs itself under `sudo -n` with `--can-sudo`, which
+only checks that it is root, then again under `sudo -n` with no arguments for the test; when
+sudo refuses the check, it exits 75 as not run. A sudoers rule that lets a user run only this
+script names its path alone, which allows both commands. A rule that pins the arguments has to
+allow `--can-sudo` and no arguments: one that allows `--can-sudo` alone passes the check, and
+the run then fails with sudo's exit status 1. Either rule gives that user root through what root
+runs there: the script, `unmount.sh`, which it sources, and the directories that hold them. It
+is safe only while those are owned by root and not writable by the user, which a user's own
+clone or a queued job's checkout is not. The script's internal `--in-namespace` part runs only
+in new network and mount namespaces, ones that neither PID 1 nor its parent is in; that keeps a
+stray call off the caller's `/run` and network, and is no boundary against a user who can change
+these files.
 
 It exports a scratch directory under `/var/tmp` from knfsd on 127.0.0.1, mounts it with the
 knfsd target's options, stops the server while the client holds dirty pages, and passes when
