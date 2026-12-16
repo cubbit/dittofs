@@ -51,11 +51,12 @@ func TestBenchRunDeadlinePassesDuringLockWait(t *testing.T) {
 	})
 
 	env := map[string]string{
-		"BENCH_RUN_ROOT":   root,
-		"BENCH_CHECKOUT":   checkout,
-		"BENCH_QUIET_LOAD": "99999",
-		"BENCH_LOCK":       lockFile,
-		"BENCH_LOCK_WAIT":  "2",
+		"BENCH_RUN_ROOT":         root,
+		"BENCH_CHECKOUT":         checkout,
+		"BENCH_QUIET_LOAD":       "99999",
+		"BENCH_QUIET_SAMPLE_GAP": "0",
+		"BENCH_LOCK":             lockFile,
+		"BENCH_LOCK_WAIT":        "2",
 		// One second out: the run may still start when the script begins,
 		// but not once the lock wait has burned its 1.5s.
 		"BENCH_NOT_AFTER": strconv.FormatInt(time.Now().Add(time.Second).Unix(), 10),
@@ -73,16 +74,17 @@ func TestBenchRunDeadlinePassesDuringLockWait(t *testing.T) {
 // TestBenchRunQuietWaitEndsAtLatestStart pins the deadline check inside the
 // quiet wait itself: the wait now runs under the host's lock, so it must
 // never sit past the latest start even when its own budget is far away —
-// the lock has to be free in time. The load never drops under the planted
-// threshold, so only the in-loop deadline check can end the wait; the
-// budget, set to an hour, would keep the loop going. The interval between
+// the lock has to be free in time. The runnable count never drops under the
+// planted threshold, so only the in-loop deadline check can end the wait;
+// the budget, set to an hour, would keep the loop going. The interval between
 // the wait's checks is BENCH_QUIET_POLL, the input the test advances time
 // with, so the case runs in seconds instead of sleeping real 300s ticks.
 func TestBenchRunQuietWaitEndsAtLatestStart(t *testing.T) {
 	root := t.TempDir()
 	checkout := t.TempDir()
-	// A load threshold of 0 against any real /proc/loadavg reading: the
-	// machine's own load, whatever it is, keeps the loop looping.
+	// A threshold of 0 against any real /proc/loadavg reading: the machine's
+	// own runnable count, whatever it is, is never below zero and keeps the
+	// loop looping.
 	if load, err := os.ReadFile("/proc/loadavg"); err != nil || len(load) == 0 {
 		t.Skip("no readable /proc/loadavg to plant a busy host")
 	}

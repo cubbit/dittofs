@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -161,19 +162,21 @@ func TestBenchRunSmallGuards(t *testing.T) {
 // TestBenchRunSmallReachesGitInsideCheckout proves the guard chain lets a
 // legitimate configured run proceed past every guard: it enters the named
 // checkout and dies at its git fetch, creating nothing under the run root or
-// the checkout. The quiet wait never starts (the threshold sits far above
-// any load; one loop iteration would sleep 300s) and the lock is unset.
+// the checkout. The quiet wait passes at once (the threshold sits far above
+// any runnable count and the sample gap is zero) and the lock is unset.
 func TestBenchRunSmallReachesGitInsideCheckout(t *testing.T) {
 	root := t.TempDir()
 	checkout := t.TempDir()
 	env := map[string]string{
-		"BENCH_RUN_ROOT":   root,
-		"BENCH_NOT_AFTER":  strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10),
-		"BENCH_CHECKOUT":   checkout,
-		"BENCH_QUIET_LOAD": "99999",
+		"BENCH_RUN_ROOT":         root,
+		"BENCH_NOT_AFTER":        strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10),
+		"BENCH_CHECKOUT":         checkout,
+		"BENCH_QUIET_LOAD":       "99999",
+		"BENCH_QUIET_SAMPLE_GAP": "0",
+		"BENCH_QUIET_POLL":       "0",
 		// A safety net for the threshold above: if the wait is ever entered
-		// anyway, its budget is one second, not the default four hours.
-		"BENCH_QUIET_LOAD_MAX_WAIT": "1",
+		// anyway, its budget is ten seconds, not the default four hours.
+		"BENCH_QUIET_LOAD_MAX_WAIT": "10",
 	}
 	code, _, stderr := benchRun(t, env, "small")
 	if code != 2 {
@@ -186,9 +189,203 @@ func TestBenchRunSmallReachesGitInsideCheckout(t *testing.T) {
 	assertStillEmpty(t, checkout, "checkout")
 }
 
+// TestBenchRunQuietWaitJudgesRunnableTasks pins the quiet wait to the
+// running numerator of the loadavg file's running/total field: a fixture
+// whose load average is high while one task runs must not wait out the
+// budget. A short budget makes a script that reads field 1 fail on its
+// deadline check instead of sleeping out the default poll.
+func TestBenchRunQuietWaitJudgesRunnableTasks(t *testing.T) {
+	root := t.TempDir()
+	checkout := t.TempDir()
+	loadavg := filepath.Join(t.TempDir(), "loadavg")
+	if err := os.WriteFile(loadavg, []byte("999.99 999.99 999.99 1/1000 4242\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile %s: %v", loadavg, err)
+	}
+	env := map[string]string{
+		"BENCH_RUN_ROOT":            root,
+		"BENCH_CHECKOUT":            checkout,
+		"BENCH_QUIET_LOADAVG":       loadavg,
+		"BENCH_NOT_AFTER":           strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10),
+		"BENCH_QUIET_LOAD":          "4",
+		"BENCH_QUIET_LOAD_MAX_WAIT": "3",
+		"BENCH_QUIET_POLL":          "1",
+		"BENCH_QUIET_SAMPLE_GAP":    "0",
+	}
+	code, _, stderr := benchRun(t, env, "small")
+	if code != 2 {
+		t.Errorf("bench-run.sh small with a busy load average and one running task: exit status got %d, want 2 (stderr %q)", code, stderr)
+	}
+	if strings.Contains(stderr, "host not quiet") {
+		t.Errorf("bench-run.sh small with a busy load average and one running task: stderr got %q, want the quiet wait to pass", stderr)
+	}
+	if !strings.Contains(stderr, "git fetch failed") {
+		t.Errorf("bench-run.sh small with a busy load average and one running task: stderr got %q, want it to contain \"git fetch failed\"", stderr)
+	}
+	assertStillEmpty(t, root, "run root")
+	assertStillEmpty(t, checkout, "checkout")
+}
+
+// TestBenchRunQuietWaitSkipsMissingLoadavgFile pins the missing-file skip:
+// an absent loadavg path lets the run proceed to its git fetch even with a
+// threshold that would keep the wait busy.
+func TestBenchRunQuietWaitSkipsMissingLoadavgFile(t *testing.T) {
+	root := t.TempDir()
+	checkout := t.TempDir()
+	env := map[string]string{
+		"BENCH_RUN_ROOT":            root,
+		"BENCH_CHECKOUT":            checkout,
+		"BENCH_QUIET_LOADAVG":       filepath.Join(t.TempDir(), "absent"),
+		"BENCH_NOT_AFTER":           strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10),
+		"BENCH_QUIET_LOAD":          "0",
+		"BENCH_QUIET_LOAD_MAX_WAIT": "1",
+		"BENCH_QUIET_POLL":          "1",
+		"BENCH_QUIET_SAMPLE_GAP":    "0",
+	}
+	code, _, stderr := benchRun(t, env, "small")
+	if code != 2 {
+		t.Errorf("bench-run.sh small with a missing loadavg file: exit status got %d, want 2 (stderr %q)", code, stderr)
+	}
+	if strings.Contains(stderr, "host not quiet") {
+		t.Errorf("bench-run.sh small with a missing loadavg file: stderr got %q, want the quiet wait skipped", stderr)
+	}
+	if !strings.Contains(stderr, "git fetch failed") {
+		t.Errorf("bench-run.sh small with a missing loadavg file: stderr got %q, want it to contain \"git fetch failed\"", stderr)
+	}
+	assertStillEmpty(t, root, "run root")
+	assertStillEmpty(t, checkout, "checkout")
+}
+
+// TestBenchRunQuietWaitRequiresThreeQuietReadings feeds the quiet wait a
+// fixture path rotated to a fresh named pipe for each reading, serving quiet,
+// quiet, busy, then quiet again. The wait must consume all six readings
+// before starting, proving a busy reading resets the streak and three quiet
+// readings confirm the host.
+func TestBenchRunQuietWaitRequiresThreeQuietReadings(t *testing.T) {
+	root := t.TempDir()
+	checkout := t.TempDir()
+	dir := t.TempDir()
+	loadavg := filepath.Join(dir, "loadavg")
+	sample := func(i int) string { return filepath.Join(dir, "sample-"+strconv.Itoa(i)) }
+	if err := syscall.Mkfifo(sample(0), 0o600); err != nil {
+		t.Fatalf("Mkfifo %s: %v", sample(0), err)
+	}
+	if err := os.Symlink(sample(0), loadavg); err != nil {
+		t.Fatalf("Symlink %s: %v", loadavg, err)
+	}
+	const (
+		quiet = "0.00 0.00 0.00 1/1000 4242\n"
+		busy  = "0.00 0.00 0.00 8/1000 4242\n"
+	)
+	samples := []string{quiet, quiet, busy, quiet, quiet, quiet}
+	type feed struct {
+		served int
+		err    error
+	}
+	stop := make(chan struct{})
+	servedCh := make(chan feed, 1)
+	go func() {
+		res := feed{}
+		defer func() { servedCh <- res }()
+		for i := 0; ; i++ {
+			cur, next := sample(i), sample(i+1)
+			if err := syscall.Mkfifo(next, 0o600); err != nil {
+				res.err = err
+				return
+			}
+			var f *os.File
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				var err error
+				f, err = os.OpenFile(cur, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+				if errors.Is(err, syscall.ENXIO) {
+					time.Sleep(time.Millisecond)
+					continue
+				}
+				if err != nil {
+					res.err = err
+					return
+				}
+				break
+			}
+			line := busy
+			if i < len(samples) {
+				line = samples[i]
+			}
+			if _, err := f.WriteString(line); err != nil {
+				_ = f.Close()
+				res.err = err
+				return
+			}
+			tmp := loadavg + ".tmp"
+			if err := os.Symlink(next, tmp); err != nil {
+				_ = f.Close()
+				res.err = err
+				return
+			}
+			if err := os.Rename(tmp, loadavg); err != nil {
+				_ = f.Close()
+				res.err = err
+				return
+			}
+			if err := f.Close(); err != nil {
+				res.err = err
+				return
+			}
+			res.served++
+		}
+	}()
+	stopped := false
+	stopWriter := func() feed {
+		if !stopped {
+			stopped = true
+			close(stop)
+		}
+		return <-servedCh
+	}
+	defer func() {
+		if !stopped {
+			close(stop)
+		}
+	}()
+
+	env := map[string]string{
+		"BENCH_RUN_ROOT":            root,
+		"BENCH_CHECKOUT":            checkout,
+		"BENCH_QUIET_LOADAVG":       loadavg,
+		"BENCH_NOT_AFTER":           strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10),
+		"BENCH_QUIET_LOAD":          "4",
+		"BENCH_QUIET_LOAD_MAX_WAIT": "10",
+		"BENCH_QUIET_POLL":          "0",
+		"BENCH_QUIET_SAMPLE_GAP":    "0",
+	}
+	code, _, stderr := benchRun(t, env, "small")
+	got := stopWriter()
+	if got.err != nil {
+		t.Fatalf("feed quiet readings: %v", got.err)
+	}
+	if code != 2 {
+		t.Errorf("bench-run.sh small with quiet readings split by a busy one: exit status got %d, want 2 (stderr %q)", code, stderr)
+	}
+	if strings.Contains(stderr, "host not quiet") {
+		t.Errorf("bench-run.sh small with quiet readings split by a busy one: stderr got %q, want the quiet wait to pass", stderr)
+	}
+	if !strings.Contains(stderr, "git fetch failed") {
+		t.Errorf("bench-run.sh small with quiet readings split by a busy one: stderr got %q, want it to contain \"git fetch failed\"", stderr)
+	}
+	if got.served != len(samples) {
+		t.Errorf("quiet wait consumed %d readings, want %d (quiet, quiet, busy resets the streak, then three quiet)", got.served, len(samples))
+	}
+	assertStillEmpty(t, root, "run root")
+	assertStillEmpty(t, checkout, "checkout")
+}
+
 // TestBenchRunQuietLoadMustBeWholeNumber proves the quiet wait cannot be
 // silently turned off: a decimal threshold errors the wait's [ -ge ] test,
-// whose failure would let a load check pass through. The guard is the first
+// whose failure would let a busy host pass as quiet. The guard is the first
 // check to refuse a threshold that is not a whole number, with every other
 // guard satisfied and nothing created anywhere.
 func TestBenchRunQuietLoadMustBeWholeNumber(t *testing.T) {
@@ -214,8 +411,8 @@ func TestBenchRunQuietLoadMustBeWholeNumber(t *testing.T) {
 // TestBenchRunWaitBudgetsMustBeWholeSeconds proves a spelled-out duration
 // cannot reach the waits' arithmetic: 4h errors the quiet wait's $(( ))
 // and 2h reports a lock wait "within 2hs", both after the run has already
-// changed state. Each budget is refused by name at guard time, with every
-// other guard satisfied and nothing created anywhere.
+// changed state. Each budget and interval is refused by name at guard time,
+// with every other guard satisfied and nothing created anywhere.
 func TestBenchRunWaitBudgetsMustBeWholeSeconds(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -240,6 +437,18 @@ func TestBenchRunWaitBudgetsMustBeWholeSeconds(t *testing.T) {
 			env:     map[string]string{"BENCH_QUIET_LOAD_MAX_WAIT": "0900"},
 			varName: "BENCH_QUIET_LOAD_MAX_WAIT",
 			want:    "BENCH_QUIET_LOAD_MAX_WAIT must be a whole number of seconds without a leading zero",
+		},
+		{
+			name:    "a spelled-out quiet sample gap",
+			env:     map[string]string{"BENCH_QUIET_SAMPLE_GAP": "5s"},
+			varName: "BENCH_QUIET_SAMPLE_GAP",
+			want:    "BENCH_QUIET_SAMPLE_GAP must be a whole number of seconds without a leading zero",
+		},
+		{
+			name:    "a leading-zero quiet sample gap",
+			env:     map[string]string{"BENCH_QUIET_SAMPLE_GAP": "05"},
+			varName: "BENCH_QUIET_SAMPLE_GAP",
+			want:    "BENCH_QUIET_SAMPLE_GAP must be a whole number of seconds without a leading zero",
 		},
 	}
 	for _, tc := range cases {
