@@ -1,0 +1,25 @@
+{
+  "errors": [
+    {
+      "path": [
+        "query",
+        "search",
+        "nodes",
+        "... on PullRequest",
+        "mergedBy"
+      ],
+      "extensions": {
+        "code": "selectionMismatch",
+        "nodeName": "field 'mergedBy'",
+        "typeName": "Actor"
+      },
+      "locations": [
+        {
+          "line": 1,
+          "column": 101
+        }
+      ],
+      "message": "Field must have selections (field 'mergedBy' returns Actor but has no selections. Did you mean 'mergedBy { ... }'?)"
+    }
+  ]
+}

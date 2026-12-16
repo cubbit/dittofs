@@ -1,0 +1,35 @@
+{
+  "data": {
+    "search": {
+      "issueCount": 2921,
+      "pageInfo": {
+        "hasNextPage": true,
+        "endCursor": "Y3Vyc29yOjE="
+      },
+      "nodes": [
+        {
+          "number": 8289,
+          "closedAt": "2026-12-15T20:23:14Z",
+          "labels": {
+            "nodes": [
+              {
+                "name": "documentation"
+              }
+            ]
+          },
+          "timelineItems": {
+            "nodes": [
+              {
+                "closer": {
+                  "__typename": "PullRequest",
+                  "number": 8292,
+                  "merged": true
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

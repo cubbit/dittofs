@@ -1,0 +1,378 @@
+{
+  "data": {
+    "search": {
+      "issueCount": 2,
+      "pageInfo": {
+        "hasNextPage": false,
+        "endCursor": "Y3Vyc29yOjI="
+      },
+      "nodes": [
+        {
+          "number": 2599,
+          "title": "fix(smb): re-apply the session-id, durable-failover and SET_INFO/WRITE gates reverted by 83e532d78",
+          "mergedAt": "2026-09-16T16:00:09Z",
+          "author": {
+            "login": "marmos91"
+          },
+          "reviews": {
+            "pageInfo": {
+              "hasNextPage": false,
+              "endCursor": "Y3Vyc29yOnYyOpO0MjAyNi0wOS0xNlQxNTozNToxNFq0MjAyNi0wOS0xNlQxNTozNToxNFrPAAAAATdszjE="
+            },
+            "nodes": [
+              {
+                "author": {
+                  "__typename": "Bot",
+                  "login": "copilot-pull-request-reviewer"
+                },
+                "commit": {
+                  "oid": "10514d21c70c46d223a58aacbca51852ec335cad"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "marmos91"
+                },
+                "commit": {
+                  "oid": "66c05e4d435cba3bfdff0be4b64f9b753db09cb6"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "marmos91"
+                },
+                "commit": {
+                  "oid": "66c05e4d435cba3bfdff0be4b64f9b753db09cb6"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "marmos91"
+                },
+                "commit": {
+                  "oid": "66c05e4d435cba3bfdff0be4b64f9b753db09cb6"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "marmos91"
+                },
+                "commit": {
+                  "oid": "66c05e4d435cba3bfdff0be4b64f9b753db09cb6"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "marmos91"
+                },
+                "commit": {
+                  "oid": "66c05e4d435cba3bfdff0be4b64f9b753db09cb6"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "marmos91"
+                },
+                "commit": {
+                  "oid": "66c05e4d435cba3bfdff0be4b64f9b753db09cb6"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "Bot",
+                  "login": "copilot-pull-request-reviewer"
+                },
+                "commit": {
+                  "oid": "66b24cfddf50062bebff1544bc8ff03d5c9460ca"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "Bot",
+                  "login": "copilot-pull-request-reviewer"
+                },
+                "commit": {
+                  "oid": "272dc02751d4f8acea4444dfd13d7bdd3a31e1a3"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "Bot",
+                  "login": "copilot-pull-request-reviewer"
+                },
+                "commit": {
+                  "oid": "a69e9f02a7ddf815ea99a764162c66eae8be0761"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "Bot",
+                  "login": "copilot-pull-request-reviewer"
+                },
+                "commit": {
+                  "oid": "a69e9f02a7ddf815ea99a764162c66eae8be0761"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "Bot",
+                  "login": "copilot-pull-request-reviewer"
+                },
+                "commit": {
+                  "oid": "f4f4f013c88dc030c37c90e4b8a48d1dcfbd033f"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "Bot",
+                  "login": "copilot-pull-request-reviewer"
+                },
+                "commit": {
+                  "oid": "f939fafac1468a501d173a1b64b2b9cc420e441d"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "Bot",
+                  "login": "copilot-pull-request-reviewer"
+                },
+                "commit": {
+                  "oid": "bf093903c9e0c917dc882417cbe8cd839978cacd"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "Bot",
+                  "login": "copilot-pull-request-reviewer"
+                },
+                "commit": {
+                  "oid": "f30be22e7c49c7b53a9d9173f2f574370582551a"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "Bot",
+                  "login": "copilot-pull-request-reviewer"
+                },
+                "commit": {
+                  "oid": "2cb2935a7e55a6727bef8b602de716eb65540fff"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "Bot",
+                  "login": "copilot-pull-request-reviewer"
+                },
+                "commit": {
+                  "oid": "b8e1475a8a36705eb677b258dde94ae5d55abca0"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "Bot",
+                  "login": "copilot-pull-request-reviewer"
+                },
+                "commit": {
+                  "oid": "9a3b81ab29014649533fd496d7aeb997bea824b9"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "marmos91"
+                },
+                "commit": {
+                  "oid": "02f0e3fedce2a904102df37069ec251668618388"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "marmos91"
+                },
+                "commit": {
+                  "oid": "02f0e3fedce2a904102df37069ec251668618388"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "marmos91"
+                },
+                "commit": {
+                  "oid": "02f0e3fedce2a904102df37069ec251668618388"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "Bot",
+                  "login": "copilot-pull-request-reviewer"
+                },
+                "commit": {
+                  "oid": "02f0e3fedce2a904102df37069ec251668618388"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "Bot",
+                  "login": "copilot-pull-request-reviewer"
+                },
+                "commit": {
+                  "oid": "d545f940e375c30232e0a295a2b8f062ef2fd66f"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "Bot",
+                  "login": "copilot-pull-request-reviewer"
+                },
+                "commit": {
+                  "oid": "7642943b587e473561331cb4e954cf5e07c76c56"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "Bot",
+                  "login": "copilot-pull-request-reviewer"
+                },
+                "commit": {
+                  "oid": "b060b94805adf2b40eb0b252aead24d0143cac46"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "Bot",
+                  "login": "copilot-pull-request-reviewer"
+                },
+                "commit": {
+                  "oid": "1eba07b27336c662fce0d8318f79e802dcdebc26"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "Bot",
+                  "login": "copilot-pull-request-reviewer"
+                },
+                "commit": {
+                  "oid": "565bf09cf929ee25b9c2d7ee65bd8d69bb40c268"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "Bot",
+                  "login": "copilot-pull-request-reviewer"
+                },
+                "commit": {
+                  "oid": "833a58d2cfebaedbcaccafbcc7b7e31bab87c05a"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "Bot",
+                  "login": "copilot-pull-request-reviewer"
+                },
+                "commit": {
+                  "oid": "f2874800e504b28db2dd2b794675998949bcebf5"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "Bot",
+                  "login": "copilot-pull-request-reviewer"
+                },
+                "commit": {
+                  "oid": "f7eaac7bdad04aa0d997f113d350162155cd3d2d"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "Bot",
+                  "login": "copilot-pull-request-reviewer"
+                },
+                "commit": {
+                  "oid": "e152138a4dc4e1e6eb170801131364ce7b5c06e7"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "Bot",
+                  "login": "copilot-pull-request-reviewer"
+                },
+                "commit": {
+                  "oid": "fe5a261dcdd0254083abc86a86bbb96044af01cb"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "Bot",
+                  "login": "copilot-pull-request-reviewer"
+                },
+                "commit": {
+                  "oid": "87459c7c52d4bbd9829001091de25605c1af48fc"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "Bot",
+                  "login": "copilot-pull-request-reviewer"
+                },
+                "commit": {
+                  "oid": "87459c7c52d4bbd9829001091de25605c1af48fc"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "marmos91"
+                },
+                "commit": {
+                  "oid": "c77227af45b6464f18c09eac60382e5bd15dfcf7"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "marmos91"
+                },
+                "commit": {
+                  "oid": "bf193e6bcba64a6a1106d93eeeaabd130f40b421"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "number": 849,
+          "title": "Revert #845: CREATE AllocationSize honouring (regressed create.open + dir-alloc-size, #792 unfixed)",
+          "mergedAt": "2026-05-30T13:45:43Z",
+          "author": {
+            "login": "marmos91"
+          },
+          "reviews": {
+            "pageInfo": {
+              "hasNextPage": false,
+              "endCursor": "Y3Vyc29yOnYyOpO0MjAyNi0wNS0zMFQxMzoxNDo0Nlq0MjAyNi0wNS0zMFQxMzoxNDo0NlrPAAAAAQX8pxU="
+            },
+            "nodes": [
+              {
+                "author": {
+                  "__typename": "Bot",
+                  "login": "copilot-pull-request-reviewer"
+                },
+                "commit": {
+                  "oid": "5ec565fdaf4165e1b719f6d097fbd7debf9f6a58"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

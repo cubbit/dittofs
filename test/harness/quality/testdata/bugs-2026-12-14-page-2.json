@@ -1,0 +1,62 @@
+{
+  "data": {
+    "search": {
+      "issueCount": 6,
+      "pageInfo": {
+        "hasNextPage": false,
+        "endCursor": "Y3Vyc29yOjY="
+      },
+      "nodes": [
+        {
+          "number": 8003,
+          "closedAt": "2026-12-14T10:06:29Z",
+          "labels": {
+            "nodes": [
+              {
+                "name": "bug"
+              },
+              {
+                "name": "rfc-1-journal"
+              },
+              {
+                "name": "flaky"
+              }
+            ]
+          },
+          "timelineItems": {
+            "nodes": [
+              {
+                "closer": {
+                  "__typename": "PullRequest",
+                  "number": 8101,
+                  "merged": true
+                }
+              }
+            ]
+          }
+        },
+        {
+          "number": 7996,
+          "closedAt": "2026-12-14T09:09:11Z",
+          "labels": {
+            "nodes": [
+              {
+                "name": "bug"
+              },
+              {
+                "name": "flaky"
+              }
+            ]
+          },
+          "timelineItems": {
+            "nodes": [
+              {
+                "closer": null
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

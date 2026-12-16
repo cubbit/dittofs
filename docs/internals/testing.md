@@ -624,6 +624,34 @@ measures coverage: with `-race` a profile made some tests many times slower. `--
 it is a coverage feed, not the race gate. For one package's coverage, run
 `go test -cover ./pkg/<package>`.
 
+**Weekly quality report.** The same weekly run posts a second message to the CI channel, right
+after the coverage summary: `dt quality summary`, the 7 days before the run beside the 7 days
+before those, each figure with its change. Nothing is stored between weeks: last week's figures
+are read again each time.
+
+| Figure | What it counts | Where it comes from |
+| --- | --- | --- |
+| Flaky tests | Of the test results of the week's nightly runs of `tests.yml` on develop, the share that failed (dt graded them new: they failed the retry too) or that failed and passed on the retry. A quarantined test that failed counts as flaky. A skip, a known failure and a cell skipped for needs are not results. An artifact that can't be read is counted as not read beside the rate, and a week with no result reads "not read", not 0%. | The nightly runs' `dt-run-*` artifacts, the blocking cells' first attempts, as `dt history --ci` reads them |
+| Reverts | Of the pull requests merged into develop in the week, the share whose title's first word is `revert`: GitHub's `Revert "..."`, `Revert #N: ...` or the `revert` type. GitHub's revert of a revert lands the change again, so it is not one. | A search of the merged pull requests |
+| Review rounds per merged pull request | The mean and the median, over the week's merged pull requests, of the commits someone other than the author, and not a bot, left a review on. The author's replies to threads are reviews too, and are left out; two reviewers of one commit are one round. | The merged pull requests' reviews |
+| Bugs found after merge | The issues labelled `bug` closed in the week whose last close was a merged pull request's, with how many are also labelled `flaky` | A search of the closed `bug` issues, and each one's last close |
+| `//nolint` directives | Comments that begin `//nolint` in the Go source | The checkout |
+| Lint exclusion rules | The rules under `linters.exclusions.rules` (and an older configuration's `issues.exclude-rules`) of each `.golangci*.yml` or `.golangci*.yaml` at the root, the nightly G115 baseline included | The checkout |
+| `time.Sleep` calls in tests | Calls to `time.Sleep` in `_test.go` files | The checkout |
+| Skip calls in tests | Calls to `Skip`, `Skipf` and `SkipNow` in Go files that import `testing`, test helpers included | The checkout |
+| Known failures, expected skips | The `fail` and the `skip` entries of every known file `test/suites.yaml` names | The checkout |
+| Quarantined tests | The entries of `test/harness/quarantine.yaml` | The checkout |
+
+The checkout's counts are taken at the last commit on develop's first-parent line before each
+week's end, read from git rather than the working tree, so the job checks out develop's whole
+history. Go files are read as the go tool reads packages: `testdata` and directories whose names
+begin with `.` or `_` are left out, and a nested module's files count too. The nightly runs are read rather than every run after a merge
+because each run read costs an API request per artifact, and a week of merge runs would pass the
+workflow token's hourly limit. A part that can't be read, such as the API without a token, says so
+in its place and the rest is still posted. To see the report for the current checkout:
+`GITHUB_TOKEN=$(gh auth token) test/harness/bin/dt quality summary`; without a token, only the
+baselines are counted.
+
 ## Git hooks
 
 ```bash
@@ -1462,6 +1490,32 @@ Flags:
       --last int                read the last N runs (default 10)
       --shard string            only shard I of N of the cells, as I/N
       --tier string             the tier to plan: pr, merge, nightly or manual (required)
+```
+
+### `dt quality`
+
+The weekly quality report: flaky tests, reverts, review rounds, bugs found after merge and the baselines, each beside the week before
+
+```text
+dt quality
+```
+
+### `dt quality summary`
+
+Print the past 7 days' quality figures beside the 7 days before's, as Markdown or Slack text: the nightly runs' flaky-test rate, the merged pull requests' revert rate and review rounds, the bug issues a merged pull request closed, and the checkout's baseline counts
+
+```text
+dt quality summary [flags]
+```
+
+Flags:
+
+```text
+      --branch string   the branch whose nightly runs and merged pull requests are read (default "develop")
+      --format string   md for the job summary, slack for the channel's text (default "md")
+      --md string       also write the report as Markdown to this file, as the job summary needs it
+      --ref string      the commit whose first-parent history the baselines are counted along (default "HEAD")
+      --until string    the end of the week reported, an RFC 3339 time (default now)
 ```
 
 ### `dt report`

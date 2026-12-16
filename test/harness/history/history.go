@@ -131,6 +131,90 @@ func NewestConformance(ctx context.Context, n int, branch, event string, warn io
 	return nil, nil
 }
 
+// Read is what Between read: the workflow runs, and the artifacts of theirs
+// it skipped as gone or unreadable, each named on warn.
+type Read struct{ Runs, Skipped int }
+
+// Between reads the completed runs of the tests workflow on branch that
+// started at or after since and before until, of event's runs only (every
+// event but a pull request's when ""), oldest first; a cancelled run is left
+// out. Of each run only the blocking cells' artifacts are read, each job's
+// first attempt: a non-blocking cell never turns develop red and never posts
+// its flakes. Each job's run goes to each as its artifact is read, named as
+// CI names it, so a caller that only counts keeps no run.
+//
+// decision: one request lists the runs, and each run read costs one more for
+// its artifacts' list and one for each artifact. The workflow token allows
+// some 1,000 requests an hour, so a window is read run by run only where it
+// holds few runs, as a week of the nightly's seven does; a week of merge
+// runs, some 150 of 40 artifacts each, would take six times that.
+func Between(ctx context.Context, branch, event string, since, until time.Time, each func(report.Run), warn io.Writer) (Read, error) {
+	c, err := newClient(ctx)
+	if err != nil {
+		return Read{}, err
+	}
+	query := fmt.Sprintf("%s/actions/workflows/tests.yml/runs?branch=%s&status=completed&per_page=%d&created=%s",
+		c.base, url.QueryEscape(cmp.Or(branch, "develop")), runsPerPage, url.QueryEscape(since.UTC().Format(time.RFC3339)+".."+until.UTC().Format(time.RFC3339)))
+	if event != "" {
+		query += "&event=" + url.QueryEscape(event)
+	}
+	var found []workflowRun
+	for page, listed := 1, 0; ; page++ {
+		var got struct {
+			Total int           `json:"total_count"`
+			Runs  []workflowRun `json:"workflow_runs"`
+		}
+		if err := c.getJSON(fmt.Sprintf("%s&page=%d", query, page), &got); err != nil {
+			return Read{}, err
+		}
+		if got.Total > maxListed {
+			return Read{}, fmt.Errorf("the window holds %d runs, more than the %d the list gives", got.Total, maxListed)
+		}
+		found = append(found, between(got.Runs, event, since, until)...)
+		listed += len(got.Runs)
+		if len(got.Runs) < runsPerPage || listed >= got.Total {
+			break
+		}
+	}
+	slices.SortFunc(found, func(a, b workflowRun) int { return a.CreatedAt.Compare(b.CreatedAt) })
+	blocking := func(name string) bool { return strings.HasPrefix(name, "dt-run-") }
+	var read Read
+	for _, w := range found {
+		skipped, err := c.eachRun(w, blocking, false, warn, each)
+		if err != nil {
+			return read, err
+		}
+		read.Runs++
+		read.Skipped += skipped
+	}
+	return read, nil
+}
+
+// maxListed is the most runs the list of a workflow's runs gives for one
+// filter, however many it holds.
+const maxListed = 1000
+
+// runsPerPage is the most workflow runs one page of the list holds.
+const runsPerPage = 100
+
+// between keeps the runs of a listed page that Between reads: of event, or of
+// every event but a pull request's when event is "", not cancelled, and
+// started at or after since and before until. The list's own filter takes
+// both edges in, so a run started at until itself is left out here.
+func between(runs []workflowRun, event string, since, until time.Time) []workflowRun {
+	var kept []workflowRun
+	for _, r := range runs {
+		switch {
+		case event != "" && r.Event != event, event == "" && r.Event == "pull_request":
+		case r.Conclusion == "cancelled":
+		case r.CreatedAt.Before(since), !r.CreatedAt.Before(until):
+		default:
+			kept = append(kept, r)
+		}
+	}
+	return kept
+}
+
 // listRuns lists the last n completed runs of tests.yml on branch, newest
 // first, skipping pull requests unless event names one and cancelled runs.
 func (c *client) listRuns(n int, branch, event string) ([]workflowRun, error) {
@@ -242,6 +326,16 @@ func (c *client) readRun(w workflowRun, suite string, warn io.Writer) ([]report.
 }
 
 func (c *client) readRunFiltered(w workflowRun, match func(string) bool, latest bool, warn io.Writer) ([]report.Run, error) {
+	var runs []report.Run
+	_, err := c.eachRun(w, match, latest, warn, func(r report.Run) { runs = append(runs, r) })
+	return runs, err
+}
+
+// eachRun gives each the runs of w's artifacts whose names match, each job's
+// as its artifact is read, under the workflow run's name, and returns how
+// many of those artifacts it skipped: one that can't be read, as one gone or
+// cut short, is skipped and warn says so.
+func (c *client) eachRun(w workflowRun, match func(string) bool, latest bool, warn io.Writer, each func(report.Run)) (int, error) {
 	type artifact struct {
 		Name    string `json:"name"`
 		Expired bool   `json:"expired"`
@@ -255,7 +349,7 @@ func (c *client) readRunFiltered(w workflowRun, match func(string) bool, latest 
 			Artifacts []artifact `json:"artifacts"`
 		}
 		if err := c.getJSON(fmt.Sprintf("%s/actions/runs/%d/artifacts?per_page=100&page=%d", c.base, w.ID, page), &got); err != nil {
-			return nil, err
+			return 0, err
 		}
 		if len(got.Artifacts) == 0 {
 			break
@@ -263,13 +357,14 @@ func (c *client) readRunFiltered(w workflowRun, match func(string) bool, latest 
 		artifacts, total = append(artifacts, got.Artifacts...), got.Total
 	}
 	slices.SortStableFunc(artifacts, func(a, b artifact) int { return attemptOf(a.Name) - attemptOf(b.Name) })
-	var runs []report.Run
+	skipped := 0
 	for _, a := range artifacts {
 		if !match(a.Name) || !latest && attemptOf(a.Name) > 1 {
 			continue
 		}
 		if a.Expired {
 			_, _ = fmt.Fprintf(warn, "skipped the artifact %s of run %s: expired\n", a.Name, name)
+			skipped++
 			continue
 		}
 		data, err := c.get(a.URL)
@@ -279,14 +374,15 @@ func (c *client) readRunFiltered(w workflowRun, match func(string) bool, latest 
 		}
 		if err != nil {
 			_, _ = fmt.Fprintf(warn, "skipped the artifact %s of run %s: %v\n", a.Name, name, err)
+			skipped++
 			continue
 		}
 		for _, r := range jobs {
 			r.Name = name
-			runs = append(runs, r)
+			each(r)
 		}
 	}
-	return runs, nil
+	return skipped, nil
 }
 
 // attemptOf is the run attempt an artifact's name ends with, 1 when it
