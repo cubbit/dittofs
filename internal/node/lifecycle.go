@@ -337,14 +337,20 @@ func (n *Node) refuse(ctx context.Context) error {
 }
 
 // openListeners opens the API and the metrics listeners, and logs the
-// addresses they bound: from here the health endpoints answer, live and
-// starting.
+// addresses they bound, the metrics one as off when metrics.listen is off:
+// from here the health endpoints answer, live and starting.
 func (n *Node) openListeners(context.Context) error {
 	a, m, err := n.api.Start()
 	if err != nil {
 		return err
 	}
-	n.cfg.Logger.Info("node: listening", "api", a.String(), "metrics", m.String())
+
+	met := "off"
+	if m != nil {
+		met = m.String()
+	}
+
+	n.cfg.Logger.Info("node: listening", "api", a.String(), "metrics", met)
 	n.life.api, n.life.met = a, m
 	n.started(stepListeners, n.api.Stop)
 	return nil

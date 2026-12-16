@@ -511,6 +511,22 @@ func readyAPI(t *testing.T) string {
 	return strings.TrimPrefix(api.URL, "http://")
 }
 
+// A dfs that logs metrics=off opened no metrics listener, so the fixture names
+// no metrics address.
+func TestRunReadsMetricsOffAsNoAddress(t *testing.T) {
+	addr := readyAPI(t)
+	s := fakeDfs(t, `trap 'exit 0' TERM
+echo "node: listening api=`+addr+` metrics=off"
+while :; do sleep 0.1; done
+`)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	_ = s.run(ctx) // the sign-in is refused; dfs runs on
+	if s.api != "http://"+addr || s.Metrics() != "" {
+		t.Errorf("run with metrics off: API %q, metrics %q; want %s and no metrics address", s.api, s.Metrics(), addr)
+	}
+}
+
 // A log line longer than any scanner's buffer before the API's address still
 // leaves the address read.
 func TestRunReadsAddressPastLongLine(t *testing.T) {

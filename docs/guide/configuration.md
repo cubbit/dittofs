@@ -118,16 +118,14 @@ Rules that catch people out:
 
 ## Not working as documented yet
 
-> **Not working as documented yet.** Three keys behave differently from
+> **Not working as documented yet.** Two keys behave differently from
 > [the table below](#the-keys) on this version:
 >
 > - `dfs config validate` refuses a file without `keys.protocol`, while `dfs init`
 >   and `dfs start` run without it.
-> - `dfs start` fails on `metrics.listen: off`, because it tries to bind `off` as an
->   address.
 > - `api.listen` takes one address: the node refuses to start with a second.
 >
-> `dfs config validate` passes the last two of these, and also passes overlapping
+> `dfs config validate` passes the second of these, and also passes overlapping
 > `adapters.listen` entries: only `dfs start` refuses them. So a clean `validate`
 > does not yet promise a clean start.
 
@@ -150,10 +148,10 @@ Every key the file accepts. `<role>` is `protocol` or `storage`, so
 | `journals` | list of entries, each with a `path` and optional `streams` and `spare_target` | required | The journal devices, one directory each. A path listed twice, or two paths for one directory, is refused. `streams` and `spare_target` size that journal's append streams and ready spare segments; omitted, they leave the journal's defaults (16 streams and one spare per stream). `spare_target` must be at least `streams`, and an open refuses a first stock larger than its device. `DITTOFS_JOURNALS` replaces the list with a comma-separated list of paths, and sets no stock; an empty entry, such as a trailing comma, is refused. |
 | `adapters.listen` | list of IP addresses | every interface | The addresses the NFS and SMB adapters bind. Unset, they bind `0.0.0.0`, plus `::` when the host has IPv6. A written list binds as written. Overlapping entries, such as `0.0.0.0` beside `192.0.2.10`, or one address twice, stop the start. Each adapter's port is a setting, not a key. |
 | `api.listen` | list of `ip:port` | `127.0.0.1:8080` | The management API's address. Write a full address: `:8080` is refused; use `0.0.0.0:8080` or `[::]:8080` for every interface. One address only today. |
-| `api.tls.cert_file` | path | required off loopback | The API's TLS certificate. Required when `api.listen` or `metrics.listen` is not a loopback IP (`127.0.0.0/8` or `::1`). A host name, `localhost` included, and `0.0.0.0` or `::` are not loopback. |
+| `api.tls.cert_file` | path | required off loopback | The API's TLS certificate. Required when `api.listen` or `metrics.listen` names an address that is not a loopback IP (`127.0.0.0/8` or `::1`). A host name, `localhost` included, and `0.0.0.0` or `::` are not loopback. `metrics.listen: off` names no address. |
 | `api.tls.key_file` | path | required off loopback | The key of the API's certificate. Required in the same cases as `api.tls.cert_file`. |
 | `api.socket` | path | `dfs.sock` in the runtime directory | The API's local socket, created with mode `0600`. `dfsctl login --server` takes this path. A path longer than the system's socket limit (about 104 to 108 bytes) is refused. |
-| `metrics.listen` | `ip:port`, or `off` | `127.0.0.1:9090` | The Prometheus metrics address. Off loopback it is served over the API's TLS. `off` is the only way to turn it off, in the file and in the environment, since a YAML null and an empty variable both mean not set; but see [above](#not-working-as-documented-yet). |
+| `metrics.listen` | `ip:port`, or `off` | `127.0.0.1:9090` | The Prometheus metrics address. Off loopback it is served over the API's TLS. `off` is the only way to turn it off, in the file and in the environment, since a YAML null and an empty variable both mean not set. |
 | `sidecars.rpcbind.socket` | path | `/run/rpcbind.sock` | The host rpcbind's local socket. While NFS serves, the node registers MOUNT 3, NLM 4 and NSM 1 there, so an NFSv3 client finds them, and unregisters them when NFS stops. No socket at the path means the host runs no rpcbind, and nothing is registered. A mapping another process holds is left alone and named in the `sidecar_failed` condition: a host that serves NFSv3 locks must not run its own `rpc.statd`, which holds NSM. |
 | `provisioning.file` | path | none | A provisioning file the node applies at every start, before it reads its records, and on a reload; see [The provisioning file](#the-provisioning-file). Unset, no file is applied. |
 | `logging.level` | `debug`, `info`, `warn`, `error` | `info` | The log level, in lower case. |

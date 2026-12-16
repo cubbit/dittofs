@@ -288,6 +288,9 @@ func (s *Server) copyLog(pipe io.Reader, addr chan<- string) error {
 		_, _ = io.WriteString(d, line)
 		if m := apiListening.FindStringSubmatch(line); m != nil {
 			s.metrics = m[2]
+			if s.metrics == "off" { // no listener, so no address
+				s.metrics = ""
+			}
 			addr <- m[1]
 			break
 		}

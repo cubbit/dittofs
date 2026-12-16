@@ -54,7 +54,8 @@ type Deps struct {
 	Live func() bool
 	// Addr is the API listener's address, MetricsAddr the metrics
 	// listener's: each host:port, a port of 0 picking a free one. Each is
-	// served over TLS unless it binds a loopback address.
+	// served over TLS unless it binds a loopback address. An empty
+	// MetricsAddr opens no metrics listener.
 	Addr, MetricsAddr string
 	// TLS is the certificate and key, bootstrap facts of the host, that
 	// both listeners serve under on an address but loopback; with neither,
@@ -351,8 +352,9 @@ func newServer(d Deps, rows []route) *Server {
 
 // Start opens the API and the metrics listeners, and the local socket when
 // Deps names one, and serves them, returning the addresses the two
-// listeners bound. When any fails to open, none is left open. A server once
-// stopped does not start again.
+// listeners bound, metricsAddr nil when Deps names no metrics address. When
+// any fails to open, none is left open. A server once stopped does not start
+// again.
 func (s *Server) Start() (addr, metricsAddr net.Addr, err error) {
 	if s.stopped.Load() {
 		return nil, nil, errors.New("api: server stopped")
@@ -372,18 +374,29 @@ func (s *Server) Start() (addr, metricsAddr net.Addr, err error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	ml, err := listen(s.d.MetricsAddr, tc)
-	if err != nil {
-		return nil, nil, errors.Join(err, al.Close())
+
+	var ml net.Listener
+	if s.d.MetricsAddr != "" {
+		if ml, err = listen(s.d.MetricsAddr, tc); err != nil {
+			return nil, nil, errors.Join(err, al.Close())
+		}
 	}
-	var sl net.Listener
 	if s.d.Socket != "" {
-		if sl, err = listenSocket(s.d.Socket); err != nil {
-			return nil, nil, errors.Join(err, al.Close(), ml.Close())
+		sl, err := listenSocket(s.d.Socket)
+		if err != nil {
+			if ml != nil {
+				err = errors.Join(err, ml.Close())
+			}
+
+			return nil, nil, errors.Join(err, al.Close())
 		}
 		s.serving.Go(func() { s.serve(s.api, sl) })
 	}
 	s.serving.Go(func() { s.serve(s.api, al) })
+
+	if ml == nil {
+		return al.Addr(), nil, nil
+	}
 	s.serving.Go(func() { s.serve(s.met, ml) })
 	return al.Addr(), ml.Addr(), nil
 }

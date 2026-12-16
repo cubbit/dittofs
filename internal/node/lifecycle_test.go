@@ -706,6 +706,49 @@ func TestStartListensOnEachKeysAddress(t *testing.T) {
 	}
 }
 
+// metrics.listen off opens no metrics listener: the node starts, reports no
+// metrics address, answers on the API and logs the listener as off (RFC 23
+// §2.2 step 2).
+func TestStartWithMetricsOffOpensNoMetricsListener(t *testing.T) {
+	t.Parallel()
+
+	var logged syncBuffer
+
+	h := nodetest.New(t, nodetest.WithNew(func(cfg node.Config) (*node.Node, error) {
+		cfg.Bootstrap.Metrics.Listen = "off"
+		cfg.Logger = slog.New(slog.NewTextHandler(&logged, nil))
+
+		return node.New(cfg)
+	}))
+
+	if err := h.Node().Start(t.Context()); err != nil {
+		t.Fatalf("Start with metrics.listen off: %v", err)
+	}
+
+	api, met := h.Node().Addrs()
+	live := get(t, api, "/health/live")
+
+	if err := h.Node().Stop(t.Context()); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+
+	if live != (answer{http.StatusOK, "live"}) {
+		t.Errorf("liveness with metrics.listen off: got %+v, want 200 live", live)
+	}
+
+	if api == "" || met != "" {
+		t.Errorf(
+			"addresses with metrics.listen off: got api %q, metrics %q; want api only",
+			api,
+			met,
+		)
+	}
+
+	if out := logged.String(); !strings.Contains(out, "metrics=off") {
+		t.Errorf("the log after Start: metrics=off missing from %q", out)
+	}
+}
+
 // freeAddr is a loopback address with a port no listener holds
 // (node.FreeLoopbackPort).
 func freeAddr(t *testing.T) string {

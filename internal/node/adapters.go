@@ -92,8 +92,9 @@ func listenAddrs(listen []string, tcp6 bool) ([]netip.Addr, error) {
 	return addrs, nil
 }
 
-// listenPort is the port addr names, 0 when it names none: the API cannot
-// bind such an address, so Start fails at step 2, before any adapter starts.
+// listenPort is the port addr names, 0 when it names none, which reserves
+// no port: metrics.listen off opens no listener, and the API cannot bind any
+// other such address, so Start fails at step 2, before any adapter starts.
 func listenPort(addr string) uint16 {
 	_, p, err := net.SplitHostPort(addr)
 	if err != nil {
