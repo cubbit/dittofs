@@ -282,8 +282,9 @@ func TestJoinsOfRequeuedEntries(t *testing.T) {
 	}
 }
 
-// One join costs the same operations at 1, 10, 100 and 1,000 waiting flows:
-// no scan of the flows.
+// One join below the waiter bound costs the same operations at 1, 10, 100 and
+// 1,000 waiting flows: no scan of the flows. At a full bound it displaces as
+// Add does, by its scan (the ponytail: at displaceable).
 func TestOperationsPerJoinAreFlat(t *testing.T) {
 	var want uint64
 

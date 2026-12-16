@@ -178,6 +178,9 @@ type model struct {
 	// joined entry, keptRehomes the re-homes of a requeued one, and
 	// evictSkips the evictions that passed over joined speculation.
 	boundJoins, joinedRequeues, keptRehomes, evictSkips int
+	// releasedRehomes counts the re-homes of a released requeued entry to
+	// the head of a flow on its ring, which judge it again.
+	releasedRehomes int
 }
 
 const nClasses = int(sched.Speculation) + 1
@@ -1813,7 +1816,8 @@ func (m *model) rehome(e *sched.Entry, f sched.FlowKey) {
 
 	m.rehead(to)
 
-	if me.state == waiting && to.queue[0] == me && to.where == onRing && to.sc.ring.has(to) {
+	if me.kept && me.state == waiting && to.queue[0] == me && to.where == onRing && to.sc.ring.has(to) {
+		m.releasedRehomes++
 		m.parkIfShort(to)
 	}
 }
@@ -2298,8 +2302,9 @@ func (r *run) steps(n int, stop func() bool) error {
 }
 
 // The step draws: plainSteps of them pick the steps every run takes, and a
-// run with joins draws joinSteps more, past them, so a source decodes to the
-// same plain steps with joins on or off.
+// run with joins draws joinSteps more, past them. A run without joins draws
+// as it did before they existed, so an older seed decodes to its old run;
+// with joins the same bytes decode to another.
 const (
 	plainSteps = 114
 	joinSteps  = 16
@@ -3740,7 +3745,7 @@ func TestSchedMatchesModelWithJoins(t *testing.T) {
 	}
 
 	ran, drawn := 0, map[opKind]int{}
-	var bound, requeues, rehomes, skips int
+	var bound, requeues, rehomes, skips, released int
 	for seed := range uint64(n) {
 		if r := runSeed(t, seed, true); r != nil {
 			ran++
@@ -3750,6 +3755,7 @@ func TestSchedMatchesModelWithJoins(t *testing.T) {
 
 			bound, requeues = bound+r.m.boundJoins, requeues+r.m.joinedRequeues
 			rehomes, skips = rehomes+r.m.keptRehomes, skips+r.m.evictSkips
+			released += r.m.releasedRehomes
 		}
 	}
 
@@ -3766,7 +3772,7 @@ func TestSchedMatchesModelWithJoins(t *testing.T) {
 	for _, rule := range []struct {
 		name string
 		n    int
-	}{{"joins at a full bound", bound}, {"requeues of a joined entry", requeues}, {"re-homes of a requeued entry", rehomes}, {"evictions past joined speculation", skips}} {
+	}{{"joins at a full bound", bound}, {"requeues of a joined entry", requeues}, {"re-homes of a requeued entry", rehomes}, {"evictions past joined speculation", skips}, {"re-homes of a released entry judged again", released}} {
 		if rule.n == 0 {
 			t.Errorf("over %d seeds with joins, no %s, want some", ran, rule.name)
 		}

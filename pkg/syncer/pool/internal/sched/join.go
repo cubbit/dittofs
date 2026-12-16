@@ -30,12 +30,15 @@ import "fmt"
 // holding the bound against displacement.
 
 // Join counts a caller of flow f and class c joined to entry to, queued or
-// dispatched, and returns the one entry, if any, refused in its place, its
-// Refused set to Displaced or Evicted, as Add does. Neither is ever to, nor
-// any other entry a caller joined. A flow not open refuses the
-// join as Closed, and the waiter bound as WaitersFull, by Add's rules. It
-// panics on an entry neither queued nor dispatched, and on a class that does
-// not exist.
+// dispatched. The first join of an entry never dispatched turns its starter's
+// waiter into a joined caller of the starter's flow and the entry's class,
+// which the starter then leaves with Leave; after the entry's first dispatch
+// no join does, so a starter whose entry was first joined then calls no Leave.
+// Join returns the one entry, if any, refused in its place, its Refused set to
+// Displaced or Evicted, as Add does. Neither is ever to, nor any other entry a
+// caller joined. A flow not open refuses the join as Closed, and the waiter
+// bound as WaitersFull, by Add's rules. It panics on an entry neither queued
+// nor dispatched, and on a class that does not exist.
 func (s *Sched) Join(f FlowKey, c Class, to *Entry) (victims []*Entry, err error) {
 	if to.state == idle || c >= classes {
 		panic(fmt.Sprintf("sched: Join of class %d to an entry in state %d", c, to.state))
@@ -84,13 +87,18 @@ func (s *Sched) Join(f FlowKey, c Class, to *Entry) (victims []*Entry, err error
 	return victims, nil
 }
 
-// Leave drops one joined caller of flow f and class c, the class it joined
-// with, which a Rehome or Promote of its entry does not change: a starter's
-// after its entry's first join included. The entry it waited on stays queued or
+// Leave drops one joined caller of flow f and class c. The class is the one
+// it joined with, which a Rehome or Promote of its entry does not change. A
+// starter whose entry was queued fresh at its first join leaves the same
+// way, with its entry's class then. The entry it waited on stays queued or
 // running: Remove is for its last caller. A closed flow's callers were
 // dropped at CloseFlow, so Leave on one does nothing. It panics when f holds
 // no joined caller of c.
 func (s *Sched) Leave(f FlowKey, c Class) {
+	if c >= classes {
+		panic(fmt.Sprintf("sched: Leave of class %d", c))
+	}
+
 	fl, ok := s.flows[f]
 	if !ok {
 		return
@@ -106,19 +114,20 @@ func (s *Sched) Leave(f FlowKey, c Class) {
 }
 
 // Rehome moves e, queued and joined, to flow f's demand queue, at its tail,
-// where its charge falls on f's demand deficit when it is dispatched. It is
-// never refused for the queue's length, which it may pass by the entries
-// moved in, as eviction may. No caller's waiter moves: the starter's stays
-// on its flow and the demanding caller's on f; only the entry's own waiter,
-// one Requeue gave it before any caller joined, moves with it. It panics on
-// an entry not
-// queued or not joined, and on a flow not open on e's store.
+// or behind f's released requeued entries if it is requeued, where its
+// charge falls on f's demand deficit when it is dispatched. It is never
+// refused for the queue's length, which it may pass by the entries moved in,
+// as eviction may. No caller's waiter moves: the starter's stays on its flow
+// and the demanding caller's on f. It panics on an entry not queued or not
+// joined, and on a flow not open on e's store.
 //
-// decision: a requeued entry keeps its admission and its backoff: it goes
-// behind f's released requeued entries rather than at the tail, since
-// requeued entries lead a queue, and the waiter Requeue gave it, if any,
-// moves with it, as its queue counts it. Its backoff then holds f's demand
-// queue, as any requeued entry holds its flow's, until Release.
+// decision: a requeued entry keeps its admission and its backoff, since
+// requeued entries lead a queue, and the waiter Requeue gave it before any
+// caller joined, if any, moves with it, as its queue counts it: against the
+// rule that a re-home moves no waiter, which names callers' waiters alone.
+// Its backoff then holds f's demand queue, as any requeued entry holds its
+// flow's, until Release. Convert that waiter to its starter's joined caller
+// at the join instead if the pool cannot tell which flow it sits on.
 func (s *Sched) Rehome(e *Entry, f FlowKey) {
 	if e.state != waiting && e.state != backoff || !e.joined {
 		panic(fmt.Sprintf("sched: Rehome of an entry in state %d, joined %v", e.state, e.joined))

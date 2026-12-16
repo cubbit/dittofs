@@ -473,8 +473,10 @@ func (s *Sched) AddFlow(st StoreKey, f FlowKey) {
 }
 
 // CloseFlow takes f out of the scheduler and returns its queued entries,
-// each refused as Closed. Its running entries' Done return their workers and
-// correct nothing.
+// each refused as Closed, and drops its joined callers' waiters. Its running
+// entries' Done return their workers and correct nothing. Callers of other
+// flows joined to an entry it returns stay waiters on their flows until each
+// leaves with Leave.
 func (s *Sched) CloseFlow(f FlowKey) []*Entry {
 	fl, ok := s.flows[f]
 	if !ok {
@@ -544,10 +546,10 @@ func (s *Sched) Add(e *Entry) (victims []*Entry, err error) {
 }
 
 // Remove takes a queued entry, one in backoff included, out of its queue and
-// reports true. An entry a caller joined then frees no waiter: each of its
-// callers leaves with Leave (the decision: at join.go). For an entry already dispatched, refused or removed it
+// reports true. For an entry already dispatched, refused or removed it
 // changes nothing and reports false; a dispatched entry's caller then calls
-// Done(e, 0).
+// Done(e, 0). An entry a caller joined frees no waiter here: its callers'
+// waiters go only through Leave (the decision: at join.go).
 //
 // decision: removing a flow's head re-judges nothing: a head with a larger
 // charge left uncovered keeps its flow on the ring, in debt past a quantum,

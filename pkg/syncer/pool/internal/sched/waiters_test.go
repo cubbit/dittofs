@@ -19,7 +19,9 @@ func cfgRig(t *testing.T, c Config) *rig {
 // callers, each flow's waiters and requeued entries, the half's waiters, the
 // flows holding any not requeued and the list that holds them, and fails on
 // the first count the scheduler keeps that differs. A queued entry counts a
-// waiter only while it holds one of its own (waits).
+// waiter only while it holds one of its own (waits): the recount trusts the
+// scheduler's waits and joined, so it holds the counts consistent with them,
+// and the model's checkWaiters holds them to the model's.
 func (r *rig) checkWaiters(when string) {
 	r.t.Helper()
 
