@@ -1,0 +1,47 @@
+# A pull request says how its change was verified: the Testing section of its
+# body fills its two fields, Fails without the fix and Ran
+# (.github/instructions/pr-opening.instructions.md, "Verification evidence").
+# test/pr-evidence.sh fails a body that lacks one, leaves one empty or keeps
+# the template's placeholder. It runs again on each edit of the body, which
+# starts no run of the Tests workflow. A pull request a bot opens, such as
+# Dependabot's, fills no template, so it passes unread.
+name: PR evidence
+
+on:
+  # A pull request stacked on another one is checked too: its base is its parent's
+  # feat/ or fix/ branch.
+  pull_request:
+    branches: [develop, main, 'feat/**', 'fix/**']
+    types: [opened, edited, reopened, synchronize]
+  # So the check can be required: a required check a merge queue run never
+  # reports holds every group until it times out. The pull request was judged
+  # before it queued, so the job only passes there.
+  merge_group:
+    types: [checks_requested]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  evidence:
+    name: PR evidence
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        if: github.event_name == 'pull_request' && github.event.pull_request.user.type != 'Bot'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: test/pr-evidence.sh
+          sparse-checkout-cone-mode: false
+
+      # The body passes through the environment, never into a command line.
+      - name: Judge the Testing section
+        if: github.event_name == 'pull_request' && github.event.pull_request.user.type != 'Bot'
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: printf '%s\n' "$PR_BODY" | test/pr-evidence.sh

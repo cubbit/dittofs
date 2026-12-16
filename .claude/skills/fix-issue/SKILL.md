@@ -352,7 +352,9 @@ safety net for keywords that appear in a commit message but not a PR body.
 
 Write the body for a reviewer who has not read the issue: what was actually
 wrong, why the obvious fix is wrong if it is, and what evidence you have. If you
-refuted the issue's premise, lead with that. Include the reproduction output.
+refuted the issue's premise, lead with that. The reproduction of step 4 is the
+Testing section's `Fails without the fix` field: the regression test, run on the
+base, and the line it fails on (`pr-opening`, "Verification evidence").
 
 ## 9. Babysit the PR
 

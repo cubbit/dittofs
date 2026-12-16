@@ -4,8 +4,9 @@ Title: conventional commit, `type(scope): what changes`, lowercase, under ~70 ch
   Bad:  SMB improvements
 
 The description should fit on one screen without scrolling. Delete any section that
-would be empty or obvious. If the PR cannot be explained in one screen, it is probably
-too big: say so and suggest how to split it.
+would be empty or obvious, except Testing, whose two fields the PR evidence check reads.
+If the PR cannot be explained in one screen, it is probably too big: say so and suggest
+how to split it.
 
 How to open a PR (base, assignee, auto-merge, stacking):
 .github/instructions/pr-opening.instructions.md
@@ -62,12 +63,14 @@ generated code) and which part needs careful eyes. -->
 
 ## Testing
 
-<!-- Please describe the tests that you ran to verify your changes. Mention new tests
-by the behavior they protect. Do not paste test output or logs. -->
+<!-- Fill both fields: the PR evidence check fails the PR while one is missing, empty
+or still its placeholder. A field that does not apply says `not applicable: <why>`
+(a docs-only change, a refactor with no change in behavior). How to fill them:
+pr-opening.instructions.md "Verification evidence". Below the fields, mention new tests
+by the behavior they protect. Quote the failing line, not test output or logs. -->
 
-- [ ] Unit tests pass (`go test ./...`)
-- [ ] Manual testing performed
-- [ ] Integration testing performed
+- **Fails without the fix:** <the new test, and the line it fails on, run on the base>
+- **Ran:** <command> on <local, CI, or ditto-run job N>
 
 ## Testing Instructions
 

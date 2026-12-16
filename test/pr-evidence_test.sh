@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# Tests for pr-evidence.sh: each case writes a pull request body, runs the
+# check on it, and checks its exit status and the message that names the rule.
+# Two cases read the pull request template itself, so the check and the
+# template cannot drift apart: the template as it stands fails, and filled in
+# it passes.
+#
+# Usage: ./pr-evidence_test.sh
+
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT="$ROOT/test/pr-evidence.sh"
+TEMPLATE="$ROOT/.github/pull_request_template.md"
+FAILURES=0
+ASSERTIONS=0
+
+ok()   { ASSERTIONS=$((ASSERTIONS + 1)); echo "ok: $1"; }
+fail() { FAILURES=$((FAILURES + 1));     echo "FAIL: $1"; }
+
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+
+# body TEXT: the pull request body, with printf's escapes.
+body() { printf '%b' "$1" >"$WORK/body.md"; }
+
+# testing FAILS RAN: a body whose Testing section holds the two fields.
+testing() {
+	body "# Description\n\nKeeps the entry.\n\n## Testing\n\n- **Fails without the fix:** $1\n- **Ran:** $2\n\n## Checklist\n\n- [x] Self-review\n"
+}
+
+# expect NAME WANT_EXIT WANT_TEXT: runs the check on the last body and checks
+# the exit status, and that the output holds WANT_TEXT, or nothing when it is
+# empty.
+expect() {
+	local name=$1 want=$2 text=$3 got out
+	out=$(env -u GITHUB_ACTIONS bash "$SCRIPT" "$WORK/body.md" 2>&1); got=$?
+	if [ "$got" -ne "$want" ]; then
+		fail "$name: exit $got, want $want; output: $out"
+	elif [ -z "$text" ] && [ -n "$out" ]; then
+		fail "$name: output $out, want none"
+	elif [ -n "$text" ] && [[ "$out" != *"$text"* ]]; then
+		fail "$name: output does not hold \"$text\": $out"
+	else
+		ok "$name"
+	fi
+}
+
+FAILS='`TestKeepsEntry`, run on the base: `readdir_test.go:41: got 2 entries, want 3`'
+RAN='`go test -race ./pkg/nfs/...` locally; CI on this PR'
+
+testing "$FAILS" "$RAN"
+expect "a filled body passes" 0 ""
+
+testing 'not applicable: a docs-only change' 'CI on this PR'
+expect "not applicable with a reason passes" 0 ""
+
+testing 'N/A, the refactor changes no behavior' "$RAN"
+expect "n/a with a reason passes" 0 ""
+
+body "# Description\n\nKeeps the entry.\n\n## Checklist\n\n- [x] Self-review\n"
+expect "no Testing section fails" 1 'no "## Testing" section'
+
+body "# Description\n\n## Testing Instructions\n\n- **Fails without the fix:** $FAILS\n- **Ran:** $RAN\n"
+expect "Testing Instructions is not the Testing section" 1 'no "## Testing" section'
+
+body "# Description\n\n## Testing\n\n- **Fails without the fix:** $FAILS\n\n## Additional Notes\n\n- **Ran:** $RAN\n"
+expect "a field outside the Testing section does not count" 1 'has no "Ran:" field'
+
+testing "$FAILS" ""
+expect "an empty field fails" 1 '"Ran:" is empty'
+
+testing "<!-- the line it fails on -->" "$RAN"
+expect "a field holding only a comment is empty" 1 '"Fails without the fix:" is empty'
+
+testing "$FAILS" "-"
+expect "a field holding only punctuation is empty" 1 '"Ran:" is empty'
+
+body "## Testing\n\n- **Fails without the fix:**\n- \`go test ./pkg/nfs/...\` locally\n- **Ran:** $RAN\n"
+expect "a list item that is not indented ends the field" 1 '"Fails without the fix:" is empty'
+
+testing 'not applicable' "$RAN"
+expect "not applicable with no reason fails" 1 "says not applicable with no reason"
+
+testing "$FAILS" 'Not applicable:  '
+expect "not applicable with an empty reason fails" 1 "says not applicable with no reason"
+
+testing 'n/a' "$RAN"
+expect "n/a with no reason fails" 1 "says not applicable with no reason"
+
+testing 'not applicable: <why>' "$RAN"
+expect "not applicable with the template's <why> fails" 1 "placeholder <why>"
+
+testing "$FAILS" '`go test ./pkg/nfs/...` on <local, CI, or ditto-run job N>'
+expect "a placeholder left beside the evidence fails" 1 "placeholder <local, CI, or ditto-run job N>"
+
+cp "$TEMPLATE" "$WORK/body.md"
+expect "the template as it stands fails" 1 "\"Fails without the fix:\" still holds the template's placeholder"
+
+# The template with both fields filled: every placeholder line replaced.
+awk -v f="$FAILS" -v r="$RAN" '
+	/^- \*\*Fails without the fix:\*\* </ { print "- **Fails without the fix:** " f; next }
+	/^- \*\*Ran:\*\* </ { print "- **Ran:** " r; next }
+	{ print }
+' "$TEMPLATE" >"$WORK/body.md"
+expect "the template filled in passes" 0 ""
+
+body "## Testing\n\n**Fails without the fix**: $FAILS\n\nRan: $RAN\n"
+expect "labels without a list or with the colon outside the bold pass" 0 ""
+
+body "## Testing\n\n- **Fails without the fix:**\n  \`\`\`text\n  # on the base\n  readdir_test.go:41: got 2 entries, want 3\n  \`\`\`\n- **Ran:**\n  - \`go test ./pkg/nfs/...\` locally\n  - ditto-run job 412 on ditto\n"
+expect "evidence on the lines below the label, in a code block or a list, passes" 0 ""
+
+body "## Testing\r\n\r\n- **Fails without the fix:** not applicable: docs only\r\n- **Ran:** CI on this PR\r\n"
+expect "a body with CRLF line ends, as the web editor saves it, passes" 0 ""
+
+body ""
+expect "an empty body fails" 1 'no "## Testing" section'
+
+# Every failure is reported, not only the first.
+testing "" ""
+expect "both fields empty report both" 1 '"Fails without the fix:" is empty'
+expect "both fields empty report Ran too" 1 '"Ran:" is empty'
+
+echo
+echo "$ASSERTIONS passed, $FAILURES failed"
+[ "$FAILURES" -eq 0 ]
