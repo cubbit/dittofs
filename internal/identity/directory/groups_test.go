@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -612,16 +613,19 @@ func TestLookupSIDs(t *testing.T) {
 // forces a primary-group lookup that fails, or primaryGroupID is not a number
 // or names no group.
 func TestGroupsADUnresolvableClosureIsUnavailable(t *testing.T) {
+	lost := errors.New("lost")
 	for _, tc := range []struct {
-		name   string
-		hidden bool
-		pg     string
-		rule   *sim.Rule
+		name     string
+		hidden   bool
+		pg       string
+		rule     *sim.Rule
+		wantNum  bool
+		wantLost bool
 	}{
-		{"tokenGroups lookup fails", false, "", &sim.Rule{Op: "search", Key: "(|(objectSid=*", Action: sim.FaultAction{Err: errors.New("lost")}}},
-		{"primary group lookup fails", true, "", &sim.Rule{Op: "search", Key: "(|(objectSid=*", Action: sim.FaultAction{Err: errors.New("lost")}}},
-		{"primaryGroupID not a number", true, "x", nil},
-		{"primaryGroupID names no group", true, "9999", nil},
+		{"tokenGroups lookup fails", false, "", &sim.Rule{Op: "search", Key: "(|(objectSid=*", Action: sim.FaultAction{Err: lost}}, false, true},
+		{"primary group lookup fails", true, "", &sim.Rule{Op: "search", Key: "(|(objectSid=*", Action: sim.FaultAction{Err: lost}}, false, true},
+		{"primaryGroupID not a number", true, "x", nil, true, false},
+		{"primaryGroupID names no group", true, "9999", nil, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newEnv(t)
@@ -642,6 +646,13 @@ func TestGroupsADUnresolvableClosureIsUnavailable(t *testing.T) {
 			got, err := e.client(f.Dial).Groups(context.Background(), directory.Answer{DN: user})
 			if !errors.Is(err, vfserr.ErrUnavailable) {
 				t.Errorf("Groups with %s = %v, %v; want vfserr.ErrUnavailable", tc.name, got, err)
+			}
+			if tc.wantLost && !errors.Is(err, lost) {
+				t.Errorf("Groups with %s = %v, want it wrapping %v", tc.name, err, lost)
+			}
+			var numErr *strconv.NumError
+			if tc.wantNum && !errors.As(err, &numErr) {
+				t.Errorf("Groups with %s = %v, want it wrapping *strconv.NumError", tc.name, err)
 			}
 			if len(got) != 0 {
 				t.Errorf("Groups with %s answered %d groups, want none", tc.name, len(got))

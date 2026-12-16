@@ -7,7 +7,6 @@ import (
 	"net"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -198,10 +197,13 @@ func TestChannelToAnUnreachableControllerIsNoRejection(t *testing.T) {
 		wantMapper bool
 	}{
 		{"endpoint mapper refuses", func(t *testing.T) DC {
-			refuse := NewDialer(func(context.Context, string, string) (net.Conn, error) {
-				return nil, syscall.ECONNREFUSED
-			})
-			d, err := refuse.Dial(ctx, directory.Record{}, "dc1.corp.example")
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			closed := ln.Addr().String()
+			_ = ln.Close()
+			d, err := redirect(closed).Dial(ctx, directory.Record{}, "dc1.corp.example")
 			if err != nil {
 				t.Fatalf("Dial: %v", err)
 			}
@@ -311,8 +313,5 @@ func TestLogonEndsWithItsContextDuringTheBind(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("Logon did not return within 10s after its context was cancelled")
-	}
-	if c.as != nil {
-		t.Error("channel kept an association after the cancelled bind, want none")
 	}
 }

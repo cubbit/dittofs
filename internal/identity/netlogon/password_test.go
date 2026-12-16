@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/aes"
 	"encoding/binary"
+	"strings"
 	"testing"
 
 	"github.com/oiweiwei/go-msrpc/ssp/credential"
@@ -42,15 +43,16 @@ const (
 
 // refuseTrustPassword calls trustPassword and turns a panic into a test
 // failure naming the call, so a missing guard fails on the assertion.
-func refuseTrustPassword(t *testing.T, cred *nlssp.SecureCredential, password []byte) {
+func refuseTrustPassword(t *testing.T, cred *nlssp.SecureCredential, password []byte, want string) {
 	t.Helper()
 	defer func() {
 		if r := recover(); r != nil {
-			t.Errorf("trustPassword of %d bytes panicked: %v, want a refused error", len(password), r)
+			t.Errorf("trustPassword of %d bytes panicked: %v, want an error containing %q", len(password), r, want)
 		}
 	}()
-	if tp, err := trustPassword(context.Background(), cred, password); err == nil {
-		t.Errorf("trustPassword of %d bytes = %+v, nil; want refused", len(password), tp)
+	tp, err := trustPassword(context.Background(), cred, password)
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("trustPassword of %d bytes = %+v, %v; want an error containing %q", len(password), tp, err, want)
 	}
 }
 
@@ -98,8 +100,8 @@ func TestTrustPassword(t *testing.T) {
 	if _, err := trustPassword(ctx, cred, bytes.Repeat([]byte("a"), trustPasswordRunes)); err != nil {
 		t.Errorf("trustPassword of %d UTF-16 code units: %v, want accepted", trustPasswordRunes, err)
 	}
-	refuseTrustPassword(t, cred, bytes.Repeat([]byte("a"), trustPasswordRunes+1))
+	refuseTrustPassword(t, cred, bytes.Repeat([]byte("a"), trustPasswordRunes+1), "more than")
 
 	des, _ := trustPasswordCredential(t, nlssp.CapStrongKey|nlssp.CapSecureRPC)
-	refuseTrustPassword(t, des, []byte("Nas-Passw0rd"))
+	refuseTrustPassword(t, des, []byte("Nas-Passw0rd"), "encrypted to")
 }

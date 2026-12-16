@@ -336,8 +336,8 @@ func TestSetPasswordSpent(t *testing.T) {
 	}
 }
 
-// A closed controller refuses every call, a channel request included, without
-// dialling or sending a byte.
+// A closed controller refuses every call, and a channel request dials
+// nothing.
 func TestClosedControllerRefusesEveryCall(t *testing.T) {
 	ctx := context.Background()
 	dialed := 0
@@ -388,7 +388,7 @@ func TestAccountErrMapsTheDirectorysAnswers(t *testing.T) {
 		t.Errorf("accountErr(refused) = %v, want ErrRejected and directory.ErrRefused, not ErrNoAccount", err)
 	}
 	other := errors.New("other")
-	if err := accountErr(other); errors.Is(err, ErrNoAccount) || errors.Is(err, ErrRejected) || !errors.Is(err, other) {
-		t.Errorf("accountErr(other) = %v, want unchanged other", err)
+	if err := accountErr(other); err != other {
+		t.Errorf("accountErr(other) = %v, want the same other error unchanged", err)
 	}
 }

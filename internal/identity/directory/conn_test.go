@@ -465,7 +465,10 @@ func serveA(t *testing.T, name string, addr netip.Addr) (string, <-chan string) 
 			if q.Unpack(buf[:n]) != nil || len(q.Questions) != 1 {
 				continue
 			}
-			asked <- q.Questions[0].Name.String()
+			select {
+			case asked <- q.Questions[0].Name.String():
+			default:
+			}
 			resp := dnsmessage.Message{
 				Header:    dnsmessage.Header{ID: q.ID, Response: true, Authoritative: true},
 				Questions: q.Questions,
