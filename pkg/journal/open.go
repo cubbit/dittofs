@@ -745,9 +745,19 @@ func continueFrom(st recovery.State, deps datapath.Deps) (datapath.Deps, datapat
 		Index: st.Rebuilt.Index, Counters: st.Rebuilt.Counters, Set: st.Assembled.Set, Unread: st.Unread,
 		SegmentStreams: segmentStreams, HeaderStreams: st.HeaderStreams(),
 		Open: &datapath.OpenState{Live: st.Assembled.Live, Forgets: st.Assembled.Forgets,
-			Unsynced: st.Assembled.Unsynced, Dirty: dirtySeed(st.Rebuilt.Index), Spares: spares,
+			Unsynced: st.Assembled.Unsynced, FailedAt: failedAt(st.Kinds.ReadOnlyDrops), Dirty: dirtySeed(st.Rebuilt.Index), Spares: spares,
 			BorrowedHeadroom: st.Spares.Borrowed},
 	}
+}
+
+// failedAt names, by sequence number, the segments holding each record a
+// read-only journal failed.
+func failedAt(drops []recovery.ReadOnlyDrop) map[core.Seq][]core.SegmentID {
+	at := make(map[core.Seq][]core.SegmentID, len(drops))
+	for _, d := range drops {
+		at[d.Dropped] = d.Segments
+	}
+	return at
 }
 
 // classifyListing says whether the names a directory holds include a format

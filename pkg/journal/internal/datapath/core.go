@@ -139,6 +139,10 @@ type OpenState struct {
 	Live     []reclaim.Rec
 	Forgets  []reclaim.ForgetSet
 	Unsynced []reclaim.UnsyncedLoss
+	// FailedAt names, by sequence number, the segments holding each record a
+	// read-only journal failed: the loss record this open appends for one has
+	// to outlive them.
+	FailedAt map[core.Seq][]core.SegmentID
 	// Dirty holds the rebuilt dirty files' seed: one became-dirty delta per
 	// file, the whole content of the list the open starts the dirty list
 	// from, so a file nothing seeded answers unlisted until a write of its
@@ -724,7 +728,11 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		// Each loss record counts live where it landed: a segment holding
 		// one stays held until the record's own liveness ends.
 		LossRegistered: func(l durability.Loss, seq core.Seq, at segment.Location) {
-			tr.Register(reclaim.Rec{
+			var heldBy []core.SegmentID
+			if state.Open != nil && !l.Synced {
+				heldBy = state.Open.FailedAt[l.Seq]
+			}
+			tr.RegisterAtOpen(nil, nil, []reclaim.UnsyncedLoss{{HeldBy: heldBy, Rec: reclaim.Rec{
 				Kind:  format.KindLoss,
 				File:  l.File,
 				Seg:   at.Segment,
@@ -742,7 +750,7 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 				// The flags that pick the loss's own drop rule.
 				Synced:     l.Synced,
 				Superseded: l.Reason == core.LossSuperseded,
-			})
+			}}})
 		},
 		// A move the durability layer made emptied a segment: the segment is
 		// offered to the retirement worker with the causality record whose

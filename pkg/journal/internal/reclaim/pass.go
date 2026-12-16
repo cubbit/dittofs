@@ -415,7 +415,7 @@ func (p *Pass) unit(
 		if cr.Rec.File == (core.FileID{}) {
 			continue
 		}
-		addMove(cr.Rec.File, index.RepointMove{Window: covered(cr.Rec), From: cr.From, To: cr.To})
+		addMove(cr.Rec.File, index.RepointMove{Window: Covered(cr.Rec), From: cr.From, To: cr.To})
 	}
 	for _, dc := range carry.Deferred {
 		// Each deferred loss record the pass appended counts the same way;

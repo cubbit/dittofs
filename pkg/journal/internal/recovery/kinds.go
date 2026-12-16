@@ -394,6 +394,10 @@ func decodeAsides(rd *reader, identity core.JournalID, failed []durability.Faile
 			h := a.Header
 			switch h.Kind {
 			case format.KindLoss:
+				// decision: the kind of the record it names is not checked: this
+				// pass reads loss records before any record they name, which
+				// may be gone. The checksum covers the flags read here. Check
+				// it if the journal ever writes such a loss of another kind.
 				if h.Extent.Len == 0 && (a.Body.Loss.Synced || a.Body.Loss.Reason != format.LossFailedSync) {
 					return ks, fmt.Errorf("%w: segment %d: the loss record at %d names a zero-length extent",
 						core.ErrZeroLength, h.Segment, h.Offset)

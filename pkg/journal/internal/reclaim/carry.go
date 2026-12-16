@@ -455,7 +455,7 @@ func (c *Copier) placeCarried(ctx context.Context, rec Rec, h format.RecordHeade
 		To:   index.RecordAt{Segment: pl.Loc.Segment, Offset: uint32(pl.Loc.Off)},
 	}
 	if rec.File != (core.FileID{}) {
-		if err := c.ix.NotePlaced(rec.Tag, rec.File, pl.Loc.Segment, covered(rec), rec.Pair); err != nil {
+		if err := c.ix.NotePlaced(rec.Tag, rec.File, pl.Loc.Segment, Covered(rec), rec.Pair); err != nil {
 			return placed, fmt.Errorf("reclaim: noting the carried record of seq %d: %w", rec.Seq, err)
 		}
 	}
