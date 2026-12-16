@@ -309,13 +309,21 @@ func counted(t txnKeys) bool {
 	return t.size && !t.straddled
 }
 
+// windowRounds is how many existence commits a window may count: the round in
+// flight when the writes ended and the next, for the files written after its
+// take.
+const windowRounds = 2
+
 // appendIntervalError checks the shape the existence commits of an
 // append-interval window must have for RFC 8 §15.4's at most one per journal
 // per existence interval to hold. The interval itself is the engine's: take
-// starts a round about one existence age after the last, less the time of one
-// write, and takes nothing while one is in flight. The commits' starts are only reported here
-// (existenceCommit.at), since a start is read after the journal sync, so the
-// check is on counts.
+// takes nothing while a round is in flight, and a file is due one existence
+// age after its oldest write, so a round's first clock reading is at least one
+// age, less the time of one write, after the last one's when no batch fails.
+// That spacing is between the rounds' first clock readings, not between the
+// commits' starts (existenceCommit.at): a start is read after the round's
+// capture and its journal sync, so starts are only reported here and the check
+// is on counts.
 //
 // Every burst writes each of the files once, and the engine takes every file
 // staged at or before a group commit's first clock reading into that group
@@ -332,9 +340,12 @@ func counted(t txnKeys) bool {
 // decision: the check is on file counts, not on the commits' starts: a start is
 // read when the store transaction begins, after the journal sync of its batch,
 // which under the bench's load can take a large part of an age, so a split and
-// the next round cannot be told apart by time. Revisit if a run reports a
-// file going an existence age without a write, since the count check then
-// fails as not told apart.
+// the next round cannot be told apart by time. widest below the age does not
+// prove the margin of the cut-off, since a write reads its clock before it is
+// written, so the check fails closed and widest only picks the message. A
+// commit under way when the record was emptied is not counted (straddled), so a
+// round split by a store that timed out, whose batch is halved, or by a file
+// retried alone, can show here as one partial commit that passes.
 func appendIntervalError(commits []existenceCommit, files int, widest, age time.Duration) error {
 	for i := 0; i+1 < len(commits); i++ {
 		if commits[i].files >= files {
@@ -357,11 +368,11 @@ func appendIntervalError(commits []existenceCommit, files int, widest, age time.
 		)
 	}
 
-	if len(commits) > 2 {
+	if len(commits) > windowRounds {
 		return fmt.Errorf(
-			"existence commits %v, want at most two, the round in flight when the writes ended "+
+			"existence commits %v, want at most %d, the round in flight when the writes ended "+
 				"and the next: %d is another round or a split",
-			commits, len(commits),
+			commits, windowRounds, len(commits),
 		)
 	}
 

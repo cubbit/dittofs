@@ -136,8 +136,14 @@ func benchB5Append(b *testing.B) {
 
 // benchB5AppendInterval appends with no fsync, at the benchmark's existence
 // age, then counts the existence commits of the bench's files from the end of
-// the writes until every size is committed: at most one per journal per
-// existence interval, and the composition has one journal.
+// the writes until every size is committed, and checks their shape, with
+// the composition's one journal.
+//
+// decision: RFC 8 §15.4's at most one per journal per existence interval is not
+// checked here, since a commit's start is read after its journal sync and so
+// is not the round's first clock reading. It needs the engine to report that
+// reading, and #8308 settles what the interval is. The engine's own tests check
+// that no round is taken before a file is due, on an injected clock.
 //
 // decision: RFC 8 §5.2 commits every file synced since the last group commit
 // together, one transaction per bounded batch, and the 64 writers fit one
@@ -145,12 +151,16 @@ func benchB5Append(b *testing.B) {
 // group commit taken just before the window may begin its transaction inside
 // it, followed by the next round for the files written after its take: that
 // is legal. appendIntervalError tells it from a round split in two by file
-// counts, which needs no file to go an existence age without a write, so the
-// widest gap between a file's writes is measured and reported. On a device so
-// slow that a file does, a partial commit followed by another fails as not
-// told apart rather than passing: a split must not hide there. Revisit if a
-// run reports a file going an existence age without a write.
+// counts, so the widest gap between a file's writes is measured and reported.
+// The gap runs from one write's start to the next write's end, so it overstates
+// the staging gap, and on the slow hosts it has reached several ages on every
+// run. A partial commit followed by another then fails as not told apart, and
+// fails either way: the gap only picks the message, so a split cannot hide.
 func benchB5AppendInterval(b *testing.B) {
+	if benchWriters > benchMaxFiles {
+		b.Fatalf("%d writers do not fit one batch of %d files: a whole round would be several commits", benchWriters, benchMaxFiles)
+	}
+
 	c := composeBench(b, benchWriters, benchExistenceAge, 0)
 	ctx := b.Context()
 	data := make([]byte, mib)
