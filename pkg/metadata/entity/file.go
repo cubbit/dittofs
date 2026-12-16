@@ -34,15 +34,16 @@ type File struct {
 	Size    int64
 	Charged int64 // logical bytes charged to Owner, Group and Project, holes excluded
 	Applied JournalVersion
-	// RemovedThrough is the version of the newest truncate-down, deallocate or
-	// clone into this file, and RemovedFrom the lowest offset any of them
-	// removed from: a truncate's new size, or a deallocate's or clone
-	// destination's start. RemovedThrough zero means no such removal, and
-	// RemovedFrom then means nothing. Set by the removal's phase 1 and read
-	// only by the acknowledgement of a journal range that never reads.
+	// RemovedThrough is the version of the newest truncate-down, deallocate
+	// below the old size or clone into this file, and RemovedFrom the lowest
+	// offset any of them removed from: a truncate's new size, or a deallocate's
+	// or clone destination's start. RemovedThrough zero means no such removal,
+	// and RemovedFrom then means nothing. Set by the removal's phase 1;
+	// Existence.Versions reports RemovedThrough over offsets at and past
+	// RemovedFrom.
 	//
-	// ponytail: no reader yet — the acknowledgement sweep that reads these is
-	// not built. Add the reader with the engine's metadata reconcile.
+	// ponytail: Existence.Versions reads these bounds, but the engine reconcile
+	// that consumes it is unbuilt; wire the sweep when the reconcile runs.
 	RemovedThrough JournalVersion
 	RemovedFrom    int64
 	// MaxSpan is the length of the longest hole the file has ever had, and

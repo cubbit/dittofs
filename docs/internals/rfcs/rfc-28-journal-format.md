@@ -1763,15 +1763,18 @@ the two do the same:
      done, and a rewrite at 5 MiB, the truncate and the rewrite both in the
      range: the extent is below `RemovedThrough` and past `RemovedFrom`, so it
      reads **Lost**, never as the content the truncate removed.
+     `Existence.Versions` reports `RemovedThrough` over the offsets at and past
+     `RemovedFrom` ([RFC 6 §10.1](rfc-6-block-metadata.md#10.1%20Interface)), so the
+     sweep reads it with the other versions.
 
    > decision: the `RemovedThrough` test over-drops: every dirty extent older
    > than the file's newest removal and past the lowest offset any removal of
    > the file started at is dropped and reads **Lost**, including content past
    > a deallocated range's end that no removal touched — after a truncate to
-   > 0, all of it, for the file's life. Only an acknowledgement
-   > of an unnamed range pays it, and every extra drop is a reported loss, never
-   > a wrong read. Overturned by a per-file record of each removal's range kept
-   > until the journal holds nothing older under it.
+   > 0, all of it, for the file's life. Only a metadata reconcile or an
+   > acknowledgement of an unnamed range pays it, and every extra drop is a
+   > reported loss, never a wrong read. Overturned by a per-file record of each
+   > removal's range kept until the journal holds nothing older under it.
 
    > decision: a segment the drop must repack that holds an unread record
    > outside the acknowledgement makes the files it would drop from unread,
