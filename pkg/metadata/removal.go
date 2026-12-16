@@ -315,11 +315,11 @@ func (e Existence) Remove(ctx context.Context, share entity.ShareID, file entity
 // transaction, for Remove to commit it in transactions of its own first.
 var errSplit = errors.New("metadata: pending existence exceeds one transaction")
 
-// noteRemoval records what a removal took for the acknowledgement of a
-// journal range that never reads (RFC 28 §3.3): the newest removal's version
-// and the lowest offset any removal of the file started at. A truncate-down,
-// a deallocate below the size and a clone's destination extent call it; a
-// truncate up and a deallocate past the end do not.
+// noteRemoval records the newest removal's version and the lowest offset any
+// removal of the file started at, for the unnamed-range sweep and metadata
+// reconcile (RFC 28 §3.3, RFC 8 §2.5). A truncate-down, a deallocate below the
+// old size and a clone's destination extent call it; a truncate up and a
+// deallocate past the end do not.
 func noteRemoval(f *entity.File, off int64, v entity.JournalVersion) {
 	if f.RemovedThrough.IsZero() || off < f.RemovedFrom {
 		f.RemovedFrom = off

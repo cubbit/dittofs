@@ -2693,13 +2693,15 @@ type Existence interface {
     // committed size and outside the committed holes (§3.3) — in one read, for a
     // stability point's wait (RFC 8 §5.1).
     Overwrites(ctx context.Context, file FileID, runs []Extent) (bool, error)
-    // Versions reports, over [off, off+n) below the file's size, each run with
-    // the highest version metadata records over it — its overwrite record, the
-    // covering live ref's newest, a committed hole, a removal not done, or the
-    // file's RemovedThrough at and past RemovedFrom — and the file's committed
-    // size and applied, in one read, for RFC 8 §2.5's metadata reconcile and
-    // RFC 28 §3.3's unnamed-range sweep. A file with no File record and no
-    // removal not done is ErrStale.
+    // Versions reports, over [off, off+n) — clipped to the file's size when the
+    // File exists, and over the whole request when the File is missing and a
+    // removal is not done — each run with the highest version metadata records
+    // over it: its overwrite record, the covering live ref's newest, a
+    // committed hole, a removal not done, or the file's RemovedThrough at and
+    // past RemovedFrom. It also returns the file's committed size and applied,
+    // in one read, for RFC 8 §2.5's metadata reconcile and RFC 28 §3.3's
+    // unnamed-range sweep. A file with no File record and no removal not done is
+    // ErrStale.
     Versions(ctx context.Context, file FileID, off, n int64) (runs []VersionRun, size int64, applied JournalVersion, err error)
     // PruneOverwrites deletes the file's overwrite records that refs at or above
     // their version actually cover, or that lie in a hole or past size (§3.3);
@@ -2915,7 +2917,7 @@ After every step it asserts:
 | refs | A file's refs never overlap; every ref's `newest` is at or above every overwrite record that leaves its extent carved. |
 | counts | [§6.1](#6.1%20A%20refcount%20is%20exactly%20its%20refs)'s row: refcounts equal reverse keys and refs; `live` and state agree. |
 | history | No history key was written twice; every history ref's `died` equals the model's supersession cut. |
-| [§10.1](#10.1%20Interface) `Existence.Versions` | Over one file, commit an overwrite record at v7 over `[0, 64K)`, a live ref with `newest` v9 over `[32K, 128K)`, a hole at v5 over `[128K, 256K)`, and an unfinished deallocate at v11 over `[256K, 320K)`, which leaves `size` alone, with `size` 320K and `applied` v11; call `Versions` over `[0, 384K)`. Assert the runs split wherever the highest version changes, each with the highest version over it (v7 to 32K, v9 to 128K, v5 to 256K, v11 to 320K), and that `size` 320K and `applied` v11 are returned, so the caller bounds the piece past `size` by `applied`. Truncate a file with committed content down at v12, finish phase 2 and commit a write past `RemovedFrom` at v13: assert `Versions` reports at least v12 at and past `RemovedFrom`, leaves the offsets below it unchanged, and reports no run past `size`. Delete the file and finish its removal; assert `ErrStale`. |
+| [§10.1](#10.1%20Interface) `Existence.Versions` | Over one file, commit an overwrite record at v7 over `[0, 64K)`, a live ref with `newest` v9 over `[32K, 128K)`, a hole at v5 over `[128K, 256K)`, and an unfinished deallocate at v11 over `[256K, 320K)`, which leaves `size` alone, with `size` 320K and `applied` v11; call `Versions` over `[0, 384K)`. Assert the runs split wherever the highest version changes, each with the highest version over it (v7 to 32K, v9 to 128K, v5 to 256K, v11 to 320K), and that `size` 320K and `applied` v11 are returned, so the caller bounds the piece past `size` by `applied`. Delete the file and finish its removal; assert `ErrStale`. Separately, write 8 KiB at v1, truncate to 0 at v2, finish phase 2 and commit an 8 KiB write at 0 at v3: assert `Versions` over `[0, 8 KiB)` returns one run at v2 with `size` 8 KiB and `applied` v3. Truncate another file to 3 MiB at v4, finish phase 2 and write 3 MiB at 3 MiB at v5: assert `Versions` over `[2 MiB, 4 MiB)` returns v0 over `[2 MiB, 3 MiB)` and v4 over `[3 MiB, 4 MiB)`. |
 
 The sequences **MUST** include, as fixed seeds kept as regression cases: overwrite
 pruning while an older pass of the extent is in flight, its commit landing after
@@ -3063,7 +3065,7 @@ range-splitting backend's tail ranges.
 
 | Record | Value fields | Written by |
 | --- | --- | --- |
-| **FileData** (fields of `File`) | `size` u64 · `applied` version (u128) · `removedThrough` version (u128), zero for none · `removedFrom` u64 · `Version` version (u128) · `Charged` u64 · `MaxSpan` u64, the longest hole the file has had · `MaxOverwrite` u64, the longest overwrite record it has had · `Modify`, `Change` (i64 ns) · the `File`'s `born` u64 | existence commit, which gives back a replaced masked hole's bytes when owed; removal phase 1, which lowers `Charged`, sets `removedThrough` and `removedFrom` for a truncate-down, deallocate or clone, and, for a deallocate, raises `MaxSpan` to its merged hole, edge holes joined, and for a clone to `len`, the longest hole its batches can write; the phase-2 transaction that sets `done`, which folds the removal's `charge` into `Charged` and, for a clone, joins the extent's edge holes and raises `MaxSpan` ([§6.2](#6.2%20Truncation%20and%20deallocation), [§6.6](#6.6%20Clone%20and%20server-side%20copy)) |
+| **FileData** (fields of `File`) | `size` u64 · `applied` version (u128) · `removedThrough` version (u128), zero for none · `removedFrom` u64 · `Version` version (u128) · `Charged` u64 · `MaxSpan` u64, the longest hole the file has had · `MaxOverwrite` u64, the longest overwrite record it has had · `Modify`, `Change` (i64 ns) · the `File`'s `born` u64 | existence commit, which gives back a replaced masked hole's bytes when owed; removal phase 1, which lowers `Charged`, sets `removedThrough` and `removedFrom` for a truncate-down, a deallocate below the old size or a clone's destination extent, and, for a deallocate, raises `MaxSpan` to its merged hole, edge holes joined, and for a clone to `len`, the longest hole its batches can write; the phase-2 transaction that sets `done`, which folds the removal's `charge` into `Charged` and, for a clone, joins the extent's edge holes and raises `MaxSpan` ([§6.2](#6.2%20Truncation%20and%20deallocation), [§6.6](#6.6%20Clone%20and%20server-side%20copy)) |
 | **Hole** | `end` u64 · `version` (u128), the operation that made it · `born` u64 (`SnapshotCut`) | existence commit; removal phase 1 (edge narrowing, a deallocate's merged hole with its edge holes joined) and phase 2 (drops; a clone's batches write the source's holes, born at the clone's `cut`) |
 | **Overwrite** | `end` u64 · `version` (u128) · `born` u64 | existence commit creates and splits; a removal masks from phase 1 and drops or narrows in phase 2; the primary's pruning deletes |
 | **Removal** | `start`, `end` u64 · `kind` (truncate, deallocate, release, clone) · `cut` u64 (`SnapshotCut`) · `cursor` u64 · `done` bool · `ovSpan` u64, the File's `MaxOverwrite` at phase 1 · `holeCredit` bool, phase 1 found more than K holes and the masked holes' bytes are given back as they are dropped or replaced ([§6.2](#6.2%20Truncation%20and%20deallocation)) · `charge` i64, the change to `Charged` the batches have gathered, folded when `done` is set while the File exists · `shard`, the File's shard at phase 1, which names its `rr` entry for the prune ([§6.4](#6.4%20Delete)) · for kind release, `fileVersion`, the deleted File's `Version`, which names its floor entry ([§6.4](#6.4%20Delete)) · for kind clone, the clone spec: `srcShare` ShareID, `src` FileID, `srcOff`, `dstOff`, `len` u64, `asOf` version (u128), the source's change version ([RFC 1 §3.2](rfc-1-journal.md#3.2%20Read)) | removal phase 1 creates; phase 2 advances and gathers `charge`; primary prunes |
