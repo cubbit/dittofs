@@ -87,6 +87,10 @@ type Entry struct {
 	charge int64
 	kept   bool   // requeued and queued: it keeps its admission (Requeue)
 	burst  uint32 // its store's halvings when it was dispatched (Throttle)
+	// joined reports that a caller joined it (Join): its callers are counted
+	// as waiters on their own flows, so its queue counts none, but a requeued
+	// try's.
+	joined bool
 }
 
 // The states of an entry: neither queued nor dispatched, queued, holding a
@@ -281,6 +285,10 @@ type flowClass struct {
 	// quantum, kept to pay its next debt at a correction and never a turn's
 	// credit; it is dropped with its credit when its queue empties.
 	bank int64
+	// joined is the flow's callers of this class joined to an entry, each a
+	// waiter (Join); shared the queued entries a caller joined, requeued ones
+	// left out, which displacement passes over.
+	joined, shared int
 }
 
 // New returns an empty scheduler. It panics on a Config no fixed table
@@ -489,6 +497,10 @@ func (s *Sched) CloseFlow(f FlowKey) []*Entry {
 		}
 
 		s.emptied(fc)
+
+		// Its joined callers are detached by the caller, not left waiting.
+		s.wait(fl, -fc.joined, false)
+		fc.joined = 0
 	}
 
 	return out
@@ -512,12 +524,12 @@ func (s *Sched) Add(e *Entry) (victims []*Entry, err error) {
 
 	fc := &fl.fc[e.Class]
 
-	v, err := s.admit(fl, fc, e.Class)
+	v, err := s.admit(fl, e.Class, fc.len-fc.kept >= s.cfg.QueueLen, nil)
 	if err != nil {
 		return nil, err
 	}
 
-	e.fc, e.state, e.Refused, e.n.v, e.sn.v = fc, waiting, None, e, e
+	e.fc, e.state, e.Refused, e.n.v, e.sn.v, e.joined = fc, waiting, None, e, e, false
 	s.enqueue(e)
 
 	if fc.len == 1 {
@@ -627,13 +639,18 @@ func (s *Sched) free(e *Entry) (alive bool) {
 // correct moves e's flow's deficit by the difference between held and e's
 // charge, and parks, moves or forgives the flow as its debt then needs.
 func (s *Sched) correct(e *Entry, held time.Duration) {
-	fc := e.fc
-
 	held = max(held, 0) // charge is bounded, so charge - held cannot overflow
+	s.adjust(e.fc, e.charge-int64(held))
+}
+
+// adjust moves fc's deficit by d, a refund when positive, and parks, moves or
+// forgives the flow as its debt then needs: a correction, or a promotion's
+// move of a charge between classes.
+func (s *Sched) adjust(fc *flowClass, d int64) {
 	// The floor keeps a charge or quantum less the deficit, and its negation
 	// plus a quantum, inside int64. A debt that deep is far past any real
 	// held, 2^61 ns being about 73 years; the floor forgives only the excess.
-	fc.deficit = max(satAdd(fc.deficit, e.charge-int64(held)), minDeficit)
+	fc.deficit = max(satAdd(fc.deficit, d), minDeficit)
 	if fc.len == 0 {
 		s.drop(fc)
 
@@ -651,7 +668,7 @@ func (s *Sched) correct(e *Entry, held time.Duration) {
 	// park again at its release if still short.
 	switch {
 	case s.parked(fc):
-		if int64(held) < e.charge {
+		if d > 0 {
 			s.repark(fc)
 		}
 	case fc.where == onRing:
@@ -1389,15 +1406,21 @@ func (s *Sched) enqueue(e *Entry) {
 }
 
 // unqueue unlinks a queued entry from its flow's queue and the age list, and
-// stops counting it a waiter.
+// stops counting it a waiter: a joined one counts none, its callers counted
+// apart, unless requeued.
 func (s *Sched) unqueue(e *Entry) {
 	e.n.unlink(&s.ops)
 	e.fc.len--
-	s.wait(e.fc.f, -1, e.kept)
 
-	if e.kept {
+	switch {
+	case e.kept:
+		s.wait(e.fc.f, -1, true)
 		e.fc.kept--
 		e.kept = false
+	case e.joined:
+		e.fc.shared--
+	default:
+		s.wait(e.fc.f, -1, false)
 	}
 
 	if e.sn.next != nil {

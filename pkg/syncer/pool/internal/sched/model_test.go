@@ -126,6 +126,17 @@ import (
 //   - A store's visit goes on to its next flow when the flow holding the turn
 //     parks at it, or leaves the ring mid-turn (the decision: at
 //     unringFlow); the checks exempt it by name.
+//
+//   - A join is a waiter on the joining caller's flow, never an entry: it is
+//     admitted against the waiter bound as a call is, never as QueueFull, and
+//     neither displaces nor evicts the entry it joins; no joined entry is
+//     displaced. From its first join an entry's queue counts no waiter of its
+//     own but a requeued try's, its starter's waiter, if it was queued and
+//     never dispatched, becoming a joined caller of its flow. A re-home moves
+//     a joined queued entry to another flow's demand queue, a requeued one
+//     behind that queue's released entries, moving no caller's waiter; a
+//     promotion moves a running entry's charge to its flow's demand deficit
+//     (the decisions: at join.go).
 type model struct {
 	cfg        sched.Config
 	stores     map[sched.StoreKey]*mStore
@@ -204,6 +215,7 @@ type mEntry struct {
 	charge int64
 	kept   bool   // requeued and queued
 	burst  uint32 // its store's halvings when it was dispatched
+	joined bool   // a caller joined it
 }
 
 type mStore struct {
@@ -320,6 +332,8 @@ type mFC struct {
 	slack bool
 	cumOn bool
 	paid  uint64 // its store's flow round it was last credited in, plus one
+	// joined is the flow's callers of this class joined to an entry.
+	joined int
 
 	// For the checks: turns other flows started while it waited on its
 	// ring, the most it may wait, and the credit returned to it since its
@@ -583,6 +597,9 @@ func (m *model) closeFlow(f sched.FlowKey) []*sched.Entry {
 		}
 
 		m.emptied(fc)
+		fl.waiters -= fc.joined
+		m.waiters -= fc.joined
+		fc.joined = 0
 	}
 
 	return out
@@ -598,7 +615,7 @@ func (m *model) add(e *sched.Entry) ([]*sched.Entry, error) {
 
 	fc := fl.fc[e.Class]
 
-	v, err := m.admit(fl, fc, e.Class)
+	v, err := m.admit(fl, e.Class, len(fc.queue)-keptOf(fc) >= m.cfg.QueueLen, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -618,11 +635,13 @@ func (m *model) add(e *sched.Entry) ([]*sched.Entry, error) {
 	return nil, nil
 }
 
-func (m *model) admit(fl *mFlow, fc *mFC, c sched.Class) (*mEntry, error) {
+// admit decides a call of class c on fl, full when its queue is, or a join to
+// to, which neither displacement nor eviction takes.
+func (m *model) admit(fl *mFlow, c sched.Class, full bool, to *mEntry) (*mEntry, error) {
 	var why sched.Reason
 
 	switch {
-	case len(fc.queue)-keptOf(fc) >= m.cfg.QueueLen:
+	case full:
 		why = sched.QueueFull
 	case m.waiters < m.cfg.Waiters:
 		return nil, nil
@@ -639,11 +658,14 @@ func (m *model) admit(fl *mFlow, fc *mFC, c sched.Class) (*mEntry, error) {
 		}
 	}
 
-	if c == sched.Demand && len(m.spec) > 0 {
-		v := m.spec[len(m.spec)-1]
-		m.refuse(v, sched.Evicted)
+	if c == sched.Demand {
+		for i := len(m.spec) - 1; i >= 0; i-- {
+			if v := m.spec[i]; v != to {
+				m.refuse(v, sched.Evicted)
 
-		return v, nil
+				return v, nil
+			}
+		}
 	}
 
 	return nil, why
@@ -698,13 +720,21 @@ func (m *model) victim(caller *mFlow, c sched.Class, holders int) *mEntry {
 
 	m.lastVictim = best.key
 	q := lowestOf(best, c).queue
+	i := len(q) - 1
+	for !displaceable(q[i]) {
+		i--
+	}
 
-	return q[len(q)-1]
+	return q[i]
 }
+
+// displaceable reports whether me may be refused for the bound: neither
+// requeued nor joined.
+func displaceable(me *mEntry) bool { return !me.kept && !me.joined }
 
 func lowestOf(f *mFlow, c sched.Class) *mFC {
 	for k := nClasses - 1; k >= int(c); k-- {
-		if slices.ContainsFunc(f.fc[k].queue, func(me *mEntry) bool { return !me.kept }) {
+		if slices.ContainsFunc(f.fc[k].queue, displaceable) {
 			return f.fc[k]
 		}
 	}
@@ -733,8 +763,10 @@ func (m *model) enqueue(me *mEntry) {
 
 func (m *model) unqueue(me *mEntry) {
 	me.fc.queue = dropFrom(me.fc.queue, me)
-	me.fc.f.waiters--
-	m.waiters--
+	if me.kept || !me.joined {
+		me.fc.f.waiters--
+		m.waiters--
+	}
 
 	if me.e.Class == sched.Speculation && !me.kept {
 		m.spec = dropFrom(m.spec, me)
@@ -750,14 +782,7 @@ func (m *model) remove(e *sched.Entry) bool {
 	}
 
 	if me.fc.queue[0] == me {
-		me.fc.stale = true
-		me.fc.exact = false // its park was counted against the head removed
-		if me.fc.where == inWheel {
-			// Remove re-judges nothing (the decision: at Remove): it stays
-			// parked for the rounds the removed head needed.
-			me.fc.slack = true
-			m.parkedHeads++
-		}
+		m.headTaken(me.fc)
 	}
 
 	m.unqueue(me)
@@ -1628,17 +1653,20 @@ func (m *model) rehead(fc *mFC) {
 }
 
 func (m *model) correct(me *mEntry, held time.Duration) {
-	fc := me.fc
-	held = max(held, 0)
+	m.adjust(me.fc, me.charge-max(int64(held), 0))
+}
 
-	if d := me.charge - int64(held); d > 0 {
+// adjust moves fc's deficit by d, a refund when positive: a correction, or a
+// promotion's move of a charge.
+func (m *model) adjust(fc *mFC, d int64) {
+	if d > 0 {
 		fc.returned += d
 		if fc.where == inWheel {
 			fc.slack, fc.exact = true, false // a refund parked or spliced: its rounds may now overpay
 		}
 	}
 
-	fc.deficit = max(satAdd(fc.deficit, me.charge-int64(held)), minDeficit)
+	fc.deficit = max(satAdd(fc.deficit, d), minDeficit)
 	if len(fc.queue) == 0 {
 		m.reset(fc)
 
@@ -1654,12 +1682,150 @@ func (m *model) correct(me *mEntry, held time.Duration) {
 
 	switch {
 	case m.parked(fc):
-		if int64(held) < me.charge {
+		if d > 0 {
 			m.repark(fc)
 		}
 	case fc.where == onRing:
 		m.parkIfShort(fc)
 	}
+}
+
+// Joins.
+
+// join counts a caller of f and class c joined to e, as admit decides.
+func (m *model) join(f sched.FlowKey, c sched.Class, e *sched.Entry) ([]*sched.Entry, error) {
+	fl, ok := m.flows[f]
+	if !ok {
+		return nil, sched.Closed
+	}
+
+	me := m.entries[e]
+	queued := me.state != granted && !me.kept
+	first := !me.joined
+	me.joined = true
+
+	v, err := m.admit(fl, c, false, me)
+	if err != nil {
+		me.joined = !first
+
+		return nil, err
+	}
+
+	if first && queued {
+		me.fc.joined++ // its starter's waiter, now a joined caller's
+	}
+
+	fl.fc[c].joined++
+	fl.waiters++
+	m.waiters++
+
+	if v != nil {
+		return []*sched.Entry{v.e}, nil
+	}
+
+	return nil, nil
+}
+
+func (m *model) leave(f sched.FlowKey, c sched.Class) {
+	if fl, ok := m.flows[f]; ok {
+		fl.fc[c].joined--
+		fl.waiters--
+		m.waiters--
+	}
+}
+
+// rehome moves e, queued and joined, to f's demand queue: at its tail, or a
+// requeued one behind its released entries with its own waiter.
+func (m *model) rehome(e *sched.Entry, f sched.FlowKey) {
+	me, fl := m.entries[e], m.flows[f]
+	from, to := me.fc, fl.fc[sched.Demand]
+	if from == to {
+		return
+	}
+
+	if from.queue[0] == me {
+		m.headTaken(from)
+	}
+
+	if from.sc.c == sched.Speculation && !me.kept {
+		m.spec = dropFrom(m.spec, me)
+	}
+
+	from.queue = dropFrom(from.queue, me)
+
+	if me.kept {
+		from.f.waiters--
+		fl.waiters++
+
+		at := 0
+		for at < len(to.queue) && to.queue[at].kept && to.queue[at].state == waiting {
+			at++
+		}
+
+		to.queue = slices.Insert(to.queue, at, me)
+		if at == 0 && len(to.queue) > 1 {
+			m.headTaken(to)
+		}
+	} else {
+		to.queue = append(to.queue, me)
+	}
+
+	me.fc, e.Flow, e.Class = to, f, sched.Demand
+
+	if len(from.queue) == 0 {
+		m.emptied(from)
+	} else {
+		m.rehead(from)
+	}
+
+	m.rehead(to)
+
+	if me.state == waiting && to.queue[0] == me && to.where == onRing && to.sc.ring.has(to) {
+		m.parkIfShort(to)
+	}
+}
+
+// headTaken marks, for the checks, fc's head taken out of its queue or put
+// behind another: nothing judges it again until its turn, and its park was
+// counted against the head it had.
+func (m *model) headTaken(fc *mFC) {
+	fc.stale = true
+	fc.exact = false
+	if fc.where == inWheel {
+		// Nothing re-judges it (the decision: at Remove): it stays parked
+		// for the rounds its old head needed.
+		fc.slack = true
+		m.parkedHeads++
+	}
+}
+
+// promote makes e, running in speculation or background, a demand, its
+// charge moved to its flow's demand deficit.
+func (m *model) promote(e *sched.Entry) {
+	me := m.entries[e]
+	if me == nil || me.state != granted || me.fc.sc.c == sched.Demand {
+		return
+	}
+
+	from := me.fc
+	to := from.f.fc[sched.Demand]
+	m.settle(from.sc)
+	m.settle(to.sc)
+
+	from.running--
+	from.sc.held--
+	m.recount(from.sc)
+	to.running++
+	to.sc.held++
+	m.recount(to.sc)
+	me.fc, e.Class = to, sched.Demand
+
+	if from.f.closed || from.sc.st.removed {
+		return
+	}
+
+	m.adjust(from, me.charge)
+	m.adjust(to, -me.charge)
 }
 
 // The caps and the fair share.
@@ -1962,6 +2128,9 @@ type run struct {
 	sent    map[*sched.Entry]int
 	nsent   int
 	lowered map[sched.StoreKey]int
+	// joins draws the join, leave, re-home and promote steps too; off, a
+	// source decodes to the steps it did before they existed.
+	joins bool
 }
 
 // The bounds of a run's draws.
@@ -2095,8 +2264,21 @@ func (r *run) steps(n int, stop func() bool) error {
 	return r.err
 }
 
+// The step draws: plainSteps of them pick the steps every run takes, and a
+// run with joins draws joinSteps more, past them, so a source decodes to the
+// same plain steps with joins on or off.
+const (
+	plainSteps = 114
+	joinSteps  = 16
+)
+
 func (r *run) step() {
-	switch op := r.src.intn(114); {
+	n := plainSteps
+	if r.joins {
+		n += joinSteps
+	}
+
+	switch op := r.src.intn(n); {
 	case op < 30:
 		r.add()
 	case op < 55:
@@ -2121,8 +2303,160 @@ func (r *run) step() {
 		r.recover()
 	case op < 110:
 		r.requeue()
-	default:
+	case op < plainSteps:
 		r.release()
+	case op < plainSteps+6:
+		r.join()
+	case op < plainSteps+11:
+		r.leave()
+	case op < plainSteps+14:
+		r.rehome()
+	default:
+		r.promote()
+	}
+}
+
+// join draws a caller of an open flow, or one never opened, of any class,
+// joined to an entry queued or running.
+func (r *run) join() {
+	es := r.inState(waiting, backoff, granted)
+	if len(es) == 0 {
+		return
+	}
+
+	f := r.flow + 1
+	if len(r.open) > 0 && r.src.intn(20) != 0 {
+		f = r.open[r.src.intn(len(r.open))]
+	}
+
+	r.doJoin(f, sched.Class(r.src.intn(nClasses)), es[r.src.intn(len(es))])
+}
+
+func (r *run) doJoin(f sched.FlowKey, c sched.Class, to *sched.Entry) {
+	r.record(op{opJoin, int64(f), int64(c), int64(slices.Index(r.ents, to))})
+	r.logf("Join(%d, %s, %s)", f, className(c), r.name(to))
+
+	pre := r.admission(f, c, to)
+	gotV, gotErr := r.s.Join(f, c, to)
+	reasons := refusals(gotV)
+	wantV, wantErr := r.m.join(f, c, to)
+
+	if gotErr != wantErr || !slices.Equal(gotV, wantV) {
+		r.failf("Join(%d, %s, %s) = %s, %v; the model %s, %v", f, className(c), r.name(to), r.names(gotV), gotErr, r.names(wantV), wantErr)
+
+		return
+	}
+
+	r.checkRefusals("Join", reasons, wantV)
+	r.checkAdmission(fmt.Sprintf("Join(%d, %s, %s)", f, className(c), r.name(to)), f, c, pre, wantV, wantErr)
+}
+
+// leave draws one joined caller of an open flow to leave.
+func (r *run) leave() {
+	type caller struct {
+		f sched.FlowKey
+		c sched.Class
+	}
+
+	var cs []caller
+
+	for _, f := range r.open {
+		for c, fc := range r.m.flows[f].fc {
+			if fc.joined > 0 {
+				cs = append(cs, caller{f, sched.Class(c)})
+			}
+		}
+	}
+
+	if len(cs) > 0 {
+		x := cs[r.src.intn(len(cs))]
+		r.doLeave(x.f, x.c)
+	}
+}
+
+func (r *run) doLeave(f sched.FlowKey, c sched.Class) {
+	r.record(op{opLeave, int64(f), int64(c), 0})
+	r.logf("Leave(%d, %s)", f, className(c))
+	r.s.Leave(f, c)
+	r.m.leave(f, c)
+}
+
+// rehome draws a queued entry a caller joined and an open flow of its store.
+func (r *run) rehome() {
+	var es []*sched.Entry
+
+	for _, e := range r.inState(waiting, backoff) {
+		if r.m.entries[e].joined {
+			es = append(es, e)
+		}
+	}
+
+	if len(es) == 0 {
+		return
+	}
+
+	e := es[r.src.intn(len(es))]
+
+	var fs []sched.FlowKey
+
+	for _, f := range r.open {
+		if r.m.flows[f].st == r.m.entries[e].fc.f.st {
+			fs = append(fs, f)
+		}
+	}
+
+	r.doRehome(e, fs[r.src.intn(len(fs))])
+}
+
+func (r *run) doRehome(e *sched.Entry, f sched.FlowKey) {
+	r.record(op{opRehome, int64(slices.Index(r.ents, e)), int64(f), 0})
+	r.logf("Rehome(%s, %d)", r.name(e), f)
+
+	was := *e
+	r.s.Rehome(e, f)
+	gotF, gotC := e.Flow, e.Class
+	e.Flow, e.Class = was.Flow, was.Class
+	r.m.rehome(e, f)
+
+	if gotF != e.Flow || gotC != e.Class {
+		r.failf("Rehome left the entry on flow %d %s, the model on flow %d %s", gotF, className(gotC), e.Flow, className(e.Class))
+	}
+}
+
+// promote draws a running entry that is not a demand.
+func (r *run) promote() {
+	var es []*sched.Entry
+
+	for _, e := range r.inState(granted) {
+		if r.m.entries[e].fc.sc.c != sched.Demand {
+			es = append(es, e)
+		}
+	}
+
+	if len(es) > 0 {
+		r.doPromote(es[r.src.intn(len(es))])
+	}
+}
+
+func (r *run) doPromote(e *sched.Entry) {
+	r.record(op{opPromote, int64(slices.Index(r.ents, e)), 0, 0})
+	r.logf("Promote(%s)", r.name(e))
+
+	// The charge moves between the classes' ledgers as between their
+	// deficits.
+	me := r.m.entries[e]
+	from, to := me.fc, me.fc.f.fc[sched.Demand]
+	from.ledger += me.charge
+	to.ledger -= me.charge
+
+	was := e.Class
+	r.s.Promote(e)
+	got := e.Class
+	e.Class = was
+	r.m.promote(e)
+
+	if got != e.Class {
+		r.failf("Promote left the entry %s, the model %s", className(got), className(e.Class))
 	}
 }
 
@@ -2346,7 +2680,7 @@ func (r *run) doAdd(f sched.FlowKey, c sched.Class, size int64) {
 	r.ents = append(r.ents, e)
 	r.logf("Add(%s)", r.name(e))
 
-	pre := r.admission(e)
+	pre := r.admission(f, c, nil)
 	gotV, gotErr := r.s.Add(e)
 	reasons := refusals(gotV)
 	wantV, wantErr := r.m.add(e)
@@ -2359,7 +2693,7 @@ func (r *run) doAdd(f sched.FlowKey, c sched.Class, size int64) {
 
 	r.checkRefusals("Add", reasons, wantV)
 
-	r.checkAdmission(e, pre, wantV, wantErr)
+	r.checkAdmission("Add("+r.name(e)+")", f, c, pre, wantV, wantErr)
 }
 
 func (r *run) next() {
@@ -2491,6 +2825,10 @@ const (
 	opRecover                   // store
 	opRequeue                   // entry index
 	opRelease                   // entry index
+	opJoin                      // flow, class, entry index
+	opLeave                     // flow, class
+	opRehome                    // entry index, flow
+	opPromote                   // entry index
 )
 
 var opNames = [...]string{
@@ -2507,6 +2845,10 @@ var opNames = [...]string{
 	opRecover:     "opRecover",
 	opRequeue:     "opRequeue",
 	opRelease:     "opRelease",
+	opJoin:        "opJoin",
+	opLeave:       "opLeave",
+	opRehome:      "opRehome",
+	opPromote:     "opPromote",
 }
 
 func (r *run) record(o op) { r.ops = append(r.ops, o) }
@@ -2580,6 +2922,38 @@ func replay(cfg sched.Config, ops []op) *run {
 			}
 
 			r.doRelease(r.ents[o.a])
+		case opJoin:
+			if me := r.entry(o.c); me == nil || me.state == idle {
+				r.failf("replay op %d: entry %d neither queued nor running", i, o.c)
+
+				break
+			}
+
+			r.doJoin(sched.FlowKey(o.a), sched.Class(o.b), r.ents[o.c])
+		case opLeave:
+			if fl := r.m.flows[sched.FlowKey(o.a)]; fl == nil || fl.fc[o.b].joined == 0 {
+				r.failf("replay op %d: flow %d holds no joined caller of class %d", i, o.a, o.b)
+
+				break
+			}
+
+			r.doLeave(sched.FlowKey(o.a), sched.Class(o.b))
+		case opRehome:
+			if me := r.entry(o.a); me == nil || me.state != waiting && me.state != backoff || !me.joined {
+				r.failf("replay op %d: entry %d not queued and joined", i, o.a)
+
+				break
+			}
+
+			r.doRehome(r.ents[o.a], sched.FlowKey(o.b))
+		case opPromote:
+			if me := r.entry(o.a); me == nil || me.state != granted {
+				r.failf("replay op %d: entry %d not held", i, o.a)
+
+				break
+			}
+
+			r.doPromote(r.ents[o.a])
 		default:
 			r.failf("replay op %d: unknown kind %d", i, o.kind)
 		}
@@ -2678,6 +3052,8 @@ func (m *model) storeWaits(x *mStore, c sched.Class) bool {
 }
 
 type admission struct {
+	to         *sched.Entry // the entry a join joins, nil for an Add
+	joined     map[*sched.Entry]bool
 	full       bool // the caller's own queue was full
 	atBound    bool
 	underShare bool
@@ -2685,85 +3061,114 @@ type admission struct {
 	waiters    map[sched.FlowKey]int
 	holders    int
 	// fullest is the most waiters a flow other than the caller's, at its
-	// share, holding an entry of the call's class or lower, holds: 0 when no
-	// such flow can be displaced from.
+	// share, holding an entry of the call's class or lower that is neither
+	// requeued, joined nor to, holds: 0 when no such flow can be displaced
+	// from.
 	fullest int
 }
 
-func (r *run) admission(e *sched.Entry) admission {
+// admission reads, before a call of class c on flow f, or a join to to, what
+// checkAdmission judges it against.
+func (r *run) admission(f sched.FlowKey, c sched.Class, to *sched.Entry) admission {
 	m := r.m
-	a := admission{atBound: m.waiters >= m.cfg.Waiters, spec: len(m.spec), waiters: map[sched.FlowKey]int{}}
+	a := admission{to: to, atBound: m.waiters >= m.cfg.Waiters, waiters: map[sched.FlowKey]int{}, joined: map[*sched.Entry]bool{}}
 
-	fl, ok := m.flows[e.Flow]
+	for _, me := range m.spec {
+		if me.e != to {
+			a.spec++
+		}
+	}
+
+	for e, me := range m.entries {
+		if me.joined {
+			a.joined[e] = true
+		}
+	}
+
+	fl, ok := m.flows[f]
 	if !ok {
 		return a
 	}
 
-	a.full = len(fl.fc[e.Class].queue)-keptOf(fl.fc[e.Class]) >= m.cfg.QueueLen
+	a.full = to == nil && len(fl.fc[c].queue)-keptOf(fl.fc[c]) >= m.cfg.QueueLen
 	a.holders = m.holders(fl)
 	a.underShare = !m.atShare(fl, a.holders)
 
-	for _, f := range m.flows {
-		a.waiters[f.key] = f.fresh()
-		if f != fl && m.atShare(f, a.holders) && lowestOf(f, e.Class) != nil {
-			a.fullest = max(a.fullest, f.fresh())
+	for _, o := range m.flows {
+		a.waiters[o.key] = o.fresh()
+		if o == fl || !m.atShare(o, a.holders) {
+			continue
+		}
+
+		for k := int(c); k < nClasses; k++ {
+			if slices.ContainsFunc(o.fc[k].queue, func(me *mEntry) bool { return displaceable(me) && me.e != to }) {
+				a.fullest = max(a.fullest, o.fresh())
+			}
 		}
 	}
 
 	return a
 }
 
-// checkAdmission holds, over one Add, that a full queue or a full waiter
-// bound refuses or displaces, that a flow below its share of the bound is
-// refused for it only when nothing can be displaced, and the displacement and
-// eviction rules.
-func (r *run) checkAdmission(e *sched.Entry, a admission, victims []*sched.Entry, err error) {
+// checkAdmission holds, over one call, an Add or a Join of class c on flow
+// f, that a full queue or a full waiter bound refuses or displaces, that a
+// flow below its share of the bound is refused for it only when nothing can
+// be displaced, and the displacement and eviction rules: a join is never
+// refused as QueueFull, and nothing refused in a call's place is the entry it
+// joins or an entry a caller joined, but an evicted speculation.
+func (r *run) checkAdmission(call string, f sched.FlowKey, c sched.Class, a admission, victims []*sched.Entry, err error) {
 	m := r.m
 
 	switch err {
 	case nil:
 		if (a.full || a.atBound) && len(victims) == 0 {
-			r.failf("S3: Add(%s) queued with its queue full (%v) or the bound reached (%v) and no entry refused in its place", r.name(e), a.full, a.atBound)
+			r.failf("S3/S20: %s admitted with its queue full (%v) or the bound reached (%v) and no entry refused in its place", call, a.full, a.atBound)
 		}
 	case sched.Closed:
-		if _, ok := m.flows[e.Flow]; ok {
-			r.failf("Add(%s) refused as closed on an open flow", r.name(e))
+		if _, ok := m.flows[f]; ok {
+			r.failf("%s refused as closed on an open flow", call)
 		}
 	default:
-		if e.Class == sched.Demand && a.spec > 0 {
-			r.failf("§2.9 eviction: a demand refused as %v with %d speculation queued", err, a.spec)
+		if c == sched.Demand && a.spec > 0 {
+			r.failf("§2.9 eviction: %s refused as %v with %d speculation queued", call, err, a.spec)
 		}
 
 		if err == sched.WaitersFull && a.underShare && a.fullest > 0 {
-			r.failf("S20: Add(%s) refused for the bound under its share while a flow at its share holds a displaceable entry", r.name(e))
+			r.failf("S20: %s refused for the bound under its share while a flow at its share holds a displaceable entry", call)
 		}
 
 		if err == sched.QueueFull && !a.full {
-			r.failf("Add(%s) refused as a full queue, its queue not full", r.name(e))
+			r.failf("%s refused as a full queue, its queue not full", call)
 		}
 	}
 
 	for _, v := range victims {
+		if v == a.to {
+			r.failf("R20: %s refused the entry it joins, %s, as %v", call, r.name(v), v.Refused)
+		}
+
 		switch v.Refused {
 		case sched.Evicted:
-			if e.Class != sched.Demand || v.Class != sched.Speculation {
-				r.failf("§2.9 eviction: a %s call evicted %s", className(e.Class), r.name(v))
+			if c != sched.Demand || r.m.entries[v].fc.sc.c != sched.Speculation {
+				r.failf("§2.9 eviction: %s evicted %s", call, r.name(v))
 			}
 		case sched.Displaced:
 			switch {
-			case v.Flow == e.Flow:
-				r.failf("S20: Add(%s) displaced its own flow's %s", r.name(e), r.name(v))
+			case a.joined[v]:
+				r.failf("R20: %s displaced %s, which a caller joined", call, r.name(v))
+			case v.Flow == f:
+				r.failf("S20: %s displaced its own flow's %s", call, r.name(v))
 			case !a.underShare:
-				r.failf("S20: Add(%s) at its share displaced %s", r.name(e), r.name(v))
-			case v.Class < e.Class:
-				r.failf("§2.9 displacement: Add(%s) displaced a higher class's %s", r.name(e), r.name(v))
+				r.failf("S20: %s at its share displaced %s", call, r.name(v))
+			case v.Class < c:
+				r.failf("§2.9 displacement: %s displaced a higher class's %s", call, r.name(v))
 			case a.waiters[v.Flow]*a.holders < m.cfg.Waiters:
 				r.failf("S20: %s displaced from a flow below its share", r.name(v))
 			case a.waiters[v.Flow] != a.fullest:
 				r.failf("§2.9 displacement: %s displaced from a flow of %d waiters, not the fullest of %d", r.name(v), a.waiters[v.Flow], a.fullest)
 			}
 		default:
-			r.failf("Add(%s) returned %s refused as %v", r.name(e), r.name(v), v.Refused)
+			r.failf("%s returned %s refused as %v", call, r.name(v), v.Refused)
 		}
 	}
 }
@@ -3082,6 +3487,8 @@ func (r *run) check() {
 		r.failf("S1/S20: %d in flight of %d, %d waiters, %d of them requeued, of %d", m.inflight, m.cfg.Pool, m.waiters, kept, m.cfg.Waiters)
 	}
 
+	r.checkWaiters()
+
 	for _, x := range m.stores {
 		if x.bound < 1 || x.bound > m.cfg.Cap {
 			r.failf("S17: store %d's throttle limit is %d, outside 1 to the cap %d", x.key, x.bound, m.cfg.Cap)
@@ -3154,6 +3561,35 @@ func (r *run) check() {
 
 			r.checkPlace(fc)
 		}
+	}
+}
+
+// checkWaiters recounts each flow's waiters from its queues and its joined
+// callers, a queued entry a caller joined counting none of its own unless
+// requeued, and holds the model's counts and the scheduler's to them.
+func (r *run) checkWaiters() {
+	m := r.m
+	total := 0
+
+	for _, fl := range m.flows {
+		n := 0
+		for _, fc := range fl.fc {
+			n += fc.joined
+			for _, me := range fc.queue {
+				if me.kept || !me.joined {
+					n++
+				}
+			}
+		}
+
+		total += n
+		if fl.waiters != n || r.s.FlowWaiters(fl.key) != n {
+			r.failf("S20: flow %d counts %d waiters, the scheduler %d; its queued entries and joined callers are %d", fl.key, fl.waiters, r.s.FlowWaiters(fl.key), n)
+		}
+	}
+
+	if m.waiters != total || r.s.Waiters() != total {
+		r.failf("S20: the half counts %d waiters, the scheduler %d; its flows' queued entries and joined callers are %d", m.waiters, r.s.Waiters(), total)
 	}
 }
 
@@ -3236,7 +3672,7 @@ func TestSchedMatchesModel(t *testing.T) {
 
 	ran, compares, owes, skips := 0, 0, 0, 0
 	for seed := range uint64(n) {
-		if r := runSeed(t, seed); r != nil { // nil: filtered out by -run
+		if r := runSeed(t, seed, false); r != nil { // nil: filtered out by -run
 			ran, compares, owes, skips = ran+1, compares+r.compares, owes+r.m.owes, skips+r.m.paidSkips
 		}
 	}
@@ -3248,6 +3684,34 @@ func TestSchedMatchesModel(t *testing.T) {
 			ran, compares, owes, skips, comparesPerK, owesPerK, skipsPerK, perK)
 	}
 	t.Logf("over %d seeds: %d compares, %d owed parks, %d paid re-rings", ran, compares, owes, skips)
+}
+
+// TestSchedMatchesModelWithJoins runs the seeded sequences again with the
+// join, leave, re-home and promote steps drawn among the rest, and requires
+// each of them reached.
+func TestSchedMatchesModelWithJoins(t *testing.T) {
+	n := seeds
+	if testing.Short() {
+		n = shortSeeds
+	}
+
+	ran, drawn := 0, map[opKind]int{}
+	for seed := range uint64(n) {
+		if r := runSeed(t, seed, true); r != nil {
+			ran++
+			for _, o := range r.ops {
+				drawn[o.kind]++
+			}
+		}
+	}
+
+	for _, k := range []opKind{opJoin, opLeave, opRehome, opPromote} {
+		if ran > 0 && drawn[k] == 0 {
+			t.Errorf("over %d seeds with joins, no %s step, want some", ran, opNames[k])
+		}
+	}
+
+	t.Logf("over %d seeds: %d joins, %d leaves, %d re-homes, %d promotions", ran, drawn[opJoin], drawn[opLeave], drawn[opRehome], drawn[opPromote])
 }
 
 // The reach the property test requires of the cumulative check and the
@@ -3525,6 +3989,7 @@ func TestReplayMatchesRun(t *testing.T) {
 		src := seedSource(seed)
 		steps := 1 + src.intn(seqSteps)
 		r := newRun(src)
+		r.joins = seed%2 == 1
 		if err := r.steps(steps, func() bool { return false }); err != nil {
 			t.Fatalf("seed %d: %v", seed, err)
 		}
@@ -3555,7 +4020,7 @@ func seedSource(seed uint64) randSource {
 	return randSource{rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))}
 }
 
-func runSeed(t *testing.T, seed uint64) *run {
+func runSeed(t *testing.T, seed uint64, joins bool) *run {
 	var r *run
 
 	t.Run(fmt.Sprint(seed), func(t *testing.T) {
@@ -3563,6 +4028,7 @@ func runSeed(t *testing.T, seed uint64) *run {
 		steps := 1 + src.intn(seqSteps)
 
 		r = newRun(src)
+		r.joins = joins
 		if err := r.steps(steps, func() bool { return false }); err != nil {
 			t.Fatalf("seed %d: %v", seed, err)
 		}

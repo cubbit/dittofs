@@ -1,0 +1,192 @@
+package sched
+
+import "fmt"
+
+// Joins: a caller waiting on an entry another caller started.
+//
+// decision: a join enters the scheduler as a waiter, never as an entry: each
+// attached caller is one waiter on its own flow and class, whatever entry it
+// waits on, admitted against the waiter bound as Add admits a call, with
+// displacement and eviction, and dropped by Leave. A queue length bounds a
+// flow's entries, and a join adds none, so it is never refused as QueueFull.
+// From an entry's first join on, its queue counts it no waiter: if it was
+// queued and never dispatched, its starter's waiter becomes one of its
+// flow's joined callers, left with Leave like any other; a starter whose
+// entry was first joined once dispatched holds no waiter, as a dispatched
+// entry's starter does not. A requeued entry's own waiter, the throttled
+// try's, stays its queue's, as Requeue counts it, and moves with it.
+// Revisit if the pool needs a waiter per entry rather than per caller.
+
+// Join counts a caller of flow f and class c joined to entry to, queued or
+// dispatched, and returns the one entry, if any, refused in its place, its
+// Refused set to Displaced or Evicted, as Add does. Neither is ever to, and
+// no entry a caller joined is ever displaced. A flow not open refuses the
+// join as Closed, and the waiter bound as WaitersFull, by Add's rules. It
+// panics on an entry neither queued nor dispatched, and on a class that does
+// not exist.
+func (s *Sched) Join(f FlowKey, c Class, to *Entry) (victims []*Entry, err error) {
+	if to.state == idle || c >= classes {
+		panic(fmt.Sprintf("sched: Join of class %d to an entry in state %d", c, to.state))
+	}
+
+	fl, ok := s.flows[f]
+	if !ok {
+		return nil, Closed
+	}
+
+	// Marked first, so displacement passes over to as over any joined entry.
+	queued := to.state != granted && !to.kept
+	first := !to.joined
+	if first {
+		to.joined = true
+		if queued {
+			to.fc.shared++
+		}
+	}
+
+	v, err := s.admit(fl, c, false, to)
+	if err != nil {
+		if first {
+			to.joined = false
+			if queued {
+				to.fc.shared--
+			}
+		}
+
+		return nil, err
+	}
+
+	if first && queued {
+		to.fc.joined++ // its starter's waiter, now a joined caller's
+	}
+
+	fl.fc[c].joined++
+	s.wait(fl, 1, false)
+
+	if v != nil {
+		victims = []*Entry{v}
+	}
+
+	return victims, nil
+}
+
+// Leave drops one joined caller of flow f and class c, a starter's after its
+// entry's first join included. The entry it waited on stays queued or
+// running: Remove is for its last caller. A closed flow's callers were
+// dropped at CloseFlow, so Leave on one does nothing. It panics when f holds
+// no joined caller of c.
+func (s *Sched) Leave(f FlowKey, c Class) {
+	fl, ok := s.flows[f]
+	if !ok {
+		return
+	}
+
+	fc := &fl.fc[c]
+	if fc.joined == 0 {
+		panic(fmt.Sprintf("sched: Leave of flow %d class %d, which holds no joined caller", f, c))
+	}
+
+	fc.joined--
+	s.wait(fl, -1, false)
+}
+
+// Rehome moves e, queued and joined, to flow f's demand queue, at its tail,
+// where its charge falls on f's demand deficit when it is dispatched. It is
+// never refused for the queue's length, which it may pass by the entries
+// moved in, as eviction may. No caller's waiter moves: the starter's stays
+// on its flow and the demanding caller's on f. It panics on an entry not
+// queued or not joined, and on a flow not open on e's store.
+//
+// decision: a requeued entry keeps its admission and its backoff: it goes
+// behind f's released requeued entries rather than at the tail, since
+// requeued entries lead a queue, and its own waiter, the throttled try's,
+// moves with it, as its queue counts it. Its backoff then holds f's demand
+// queue, as any requeued entry holds its flow's, until Release.
+func (s *Sched) Rehome(e *Entry, f FlowKey) {
+	if e.state != waiting && e.state != backoff || !e.joined {
+		panic(fmt.Sprintf("sched: Rehome of an entry in state %d, joined %v", e.state, e.joined))
+	}
+
+	fl, ok := s.flows[f]
+	if !ok || fl.st != e.fc.sc.st {
+		panic(fmt.Sprintf("sched: Rehome to flow %d, not open on the entry's store", f))
+	}
+
+	from, to := e.fc, &fl.fc[Demand]
+	if from == to {
+		return
+	}
+
+	e.n.unlink(&s.ops)
+	from.len--
+
+	if e.sn.next != nil {
+		e.sn.unlink(&s.ops)
+	}
+
+	if e.kept {
+		from.kept--
+		s.wait(from.f, -1, true)
+		s.released(to).next.push(&s.ops, &e.n)
+		to.kept++
+		s.wait(fl, 1, true)
+	} else {
+		from.shared--
+		to.queue.push(&s.ops, &e.n)
+		to.shared++
+	}
+
+	to.len++
+	e.fc, e.Flow, e.Class = to, f, Demand
+
+	if from.len == 0 {
+		s.emptied(from)
+	} else {
+		s.rehead(from)
+	}
+
+	s.rehead(to)
+
+	// A requeued entry released to f's head: judged again, as Release judges.
+	if e.state == waiting && to.head() == e && to.where == onRing && to.n.next != nil {
+		s.parkIfShort(to)
+	}
+}
+
+// Promote makes e, dispatched in speculation or background, a demand: its
+// class becomes demand and its charge moves from its flow's deficit of its
+// old class to the demand deficit, so its Done corrects the class it now
+// holds, and a Requeue puts it in the demand queue. It does nothing for an
+// entry not holding a worker or already a demand.
+//
+// decision: a background entry is promoted too, though RFC 3 §4.3 names only
+// speculation: left in its class, a throttling reply would requeue it as
+// background with a demanding caller attached, which the re-home rule exists
+// to prevent. Withdraw it if background reads never share a fetch with
+// demand.
+func (s *Sched) Promote(e *Entry) {
+	if e.state != granted || e.Class == Demand {
+		return
+	}
+
+	from := e.fc
+	to := &from.f.fc[Demand]
+	s.settle(from.sc)
+	s.settle(to.sc)
+
+	from.running--
+	from.sc.held--
+	s.recount(from.sc)
+	to.running++
+	to.sc.held++
+	s.recount(to.sc)
+	e.fc, e.Class = to, Demand
+
+	// A closed flow's or a removed store's Done corrects nothing.
+	if from.f.closed || from.sc.st.removed {
+		return
+	}
+
+	s.adjust(from, e.charge)
+	s.adjust(to, -e.charge)
+}

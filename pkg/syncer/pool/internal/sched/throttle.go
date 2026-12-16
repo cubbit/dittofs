@@ -116,21 +116,27 @@ func (s *Sched) Requeue(e *Entry) {
 	s.settle(fc.sc)
 
 	// Behind the released entries, ahead of the rest: a released entry still
-	// dispatches before this one's backoff has run. The walk passes only
-	// released entries, at most one per worker, and never runs on Next.
-	at := &fc.queue
-	for n := at.next; n != &fc.queue && n.v.kept && n.v.state == waiting; n = n.next {
-		s.ops++
-		at = n
-	}
-
-	at.next.push(&s.ops, &e.n)
+	// dispatches before this one's backoff has run.
+	s.released(fc).next.push(&s.ops, &e.n)
 	fc.len++
 	fc.kept++
 	s.wait(fc.f, 1, true)
 	e.state, e.kept = backoff, true
 	s.rehead(fc)
 	s.uncapFlow(fc.f)
+}
+
+// released returns fc's last released requeued entry's link, or its queue's
+// sentinel when it has none: a requeued entry goes behind it. The walk passes
+// only released entries, at most one per worker, and never runs on Next.
+func (s *Sched) released(fc *flowClass) *node[*Entry] {
+	at := &fc.queue
+	for n := at.next; n != &fc.queue && n.v.kept && n.v.state == waiting; n = n.next {
+		s.ops++
+		at = n
+	}
+
+	return at
 }
 
 // Release ends the backoff of e, requeued: e moves to its flow's head, ahead

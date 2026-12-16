@@ -15,10 +15,11 @@ func cfgRig(t *testing.T, c Config) *rig {
 	return &rig{t: t, s: New(c)}
 }
 
-// checkWaiters recounts, from every open flow's queues, each flow's waiters
-// and requeued entries, the half's waiters, the flows holding any not
-// requeued and the list that holds them, and fails
-// on the first count the scheduler keeps that differs.
+// checkWaiters recounts, from every open flow's queues and its joined
+// callers, each flow's waiters and requeued entries, the half's waiters, the
+// flows holding any not requeued and the list that holds them, and fails on
+// the first count the scheduler keeps that differs. A queued entry a caller
+// joined counts no waiter of its own unless requeued.
 func (r *rig) checkWaiters(when string) {
 	r.t.Helper()
 
@@ -32,8 +33,18 @@ func (r *rig) checkWaiters(when string) {
 	for _, fl := range r.s.flows {
 		w, k := 0, 0
 		for c := range fl.fc {
-			w += fl.fc[c].len
-			k += fl.fc[c].kept
+			fc := &fl.fc[c]
+			for n := fc.queue.next; n != &fc.queue; n = n.next {
+				if n.v.kept {
+					k++
+				}
+
+				if n.v.kept || !n.v.joined {
+					w++
+				}
+			}
+
+			w += fc.joined
 		}
 
 		if fl.waiters != w || fl.kept != k {
