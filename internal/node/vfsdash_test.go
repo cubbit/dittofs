@@ -8,6 +8,74 @@ import (
 
 const vfsProtocolPickerQuery = `label_values(dittofs_adapter_requests_in_flight{instance=~"$instance",pid=~"$node"}, protocol)`
 
+// TestDashboardProtocolPicker guards that each dashboard with a protocol
+// selector lists every adapter protocol and its All includes them.
+func TestDashboardProtocolPicker(t *testing.T) {
+	t.Parallel()
+	for _, file := range []string{"05-server-overview.json", "80-vfs-nfs.json"} {
+		t.Run(file, func(t *testing.T) {
+			t.Parallel()
+			assertProtocolPicker(t, file, readDashboard(t, file))
+		})
+	}
+}
+
+func assertProtocolPicker(t *testing.T, file string, d grafanaDashboard) {
+	t.Helper()
+	var found bool
+	for _, v := range d.Templating.List {
+		if v.Name != "protocol" {
+			continue
+		}
+		found = true
+		query := templatingQuery(v.Query)
+		if query != vfsProtocolPickerQuery {
+			t.Errorf("protocol variable query = %q, want %q", query, vfsProtocolPickerQuery)
+		}
+		matchesAllProtocols(t, "protocol", v.Regex)
+		if v.AllValue == "" {
+			t.Errorf("allValue = %q, want it to match every protocol", v.AllValue)
+		}
+		matchesAllProtocols(t, "allValue", v.AllValue)
+	}
+	if !found {
+		t.Fatalf(`%s has no "protocol" template variable`, file)
+	}
+}
+
+// TestServerOverviewProtocolScope guards that the server overview filters its
+// service and fault panels through a protocol picker that includes SMB.
+func TestServerOverviewProtocolScope(t *testing.T) {
+	t.Parallel()
+	d := readDashboard(t, "05-server-overview.json")
+	assertProtocolPicker(t, "05-server-overview.json", d)
+
+	want := map[string]bool{
+		"Requests/s":                                false,
+		"Service error ratio":                       false,
+		"Established connections":                   false,
+		"Service latency by protocol (p50/p90/p99)": false,
+		"Service error ratio by protocol":           false,
+		"Unmapped errors and handler panics":        false,
+	}
+	walkPanels(d.Panels, func(p grafanaPanel) {
+		for _, target := range p.Targets {
+			if !strings.Contains(target.Expr, `protocol=~"$protocol"`) {
+				continue
+			}
+			if _, ok := want[p.Title]; !ok {
+				t.Errorf("panel %q filters on $protocol but is not in the expected set", p.Title)
+			}
+			want[p.Title] = true
+		}
+	})
+	for title, seen := range want {
+		if !seen {
+			t.Errorf("panel %q does not filter on $protocol", title)
+		}
+	}
+}
+
 // TestVFSDashboardProtocolScope guards the VFS dashboard's NFS and SMB
 // protocol scope: the title and uid, a protocol selector that lists every
 // adapter protocol and All that includes them, and the marks identifying the
@@ -22,22 +90,7 @@ func TestVFSDashboardProtocolScope(t *testing.T) {
 		t.Errorf("dashboard title = %q, want it to name NFS and SMB", d.Title)
 	}
 
-	var found bool
-	for _, v := range d.Templating.List {
-		if v.Name != "protocol" {
-			continue
-		}
-		found = true
-		query := templatingQuery(v.Query)
-		if query != vfsProtocolPickerQuery {
-			t.Errorf("protocol variable query = %q, want %q", query, vfsProtocolPickerQuery)
-		}
-		matchesAllProtocols(t, "protocol", v.Regex)
-		matchesAllProtocols(t, "allValue", v.AllValue)
-	}
-	if !found {
-		t.Fatal(`80-vfs-nfs.json has no "protocol" template variable`)
-	}
+	assertProtocolPicker(t, "80-vfs-nfs.json", d)
 
 	var replayPanel *grafanaPanel
 	walkPanels(d.Panels, func(p grafanaPanel) {
