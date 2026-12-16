@@ -39,7 +39,9 @@ on:
     # Nightly at 22:13 UTC, staggered from the other suites' runs.
     - cron: '13 22 * * *'
     # Weekly on Saturday at 02:13 UTC, after Friday's nightly: fuzz-weekly alone.
-    # The jobs below tell it by this string, github.event.schedule.
+    # The jobs tell it by this string, github.event.schedule, against
+    # WEEKLY_CRON in env below, which must match it: on.schedule can't read
+    # env. TestWeeklyCronIsASchedule, in dt's plan package, fails when they differ.
     - cron: '13 2 * * 6'
   workflow_dispatch:
     inputs:
@@ -57,13 +59,13 @@ permissions:
   contents: read
 
 concurrency:
-  # A scheduled run has a group of its own, the weekly one apart from the
-  # nightly, so it and a push never replace each other. A newer pull-request
-  # run cancels the one in progress.
+  # A scheduled run has a group of its own, one per schedule, named by its
+  # cron, so the weekly and the nightly and a push never replace each other. A
+  # newer pull-request run cancels the one in progress.
   # decision: a push waits for the run in progress, and a newer push replaces
   # it while it waits, so pushes that land faster than a run are tested
   # together by the next one, and the one replaced, cancelled, has no result.
-  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && (github.event.schedule == '13 2 * * 6' && 'weekly' || 'nightly') || github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && github.event.schedule || github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # The tier of the run, and the retry: a test that fails is run once more after
@@ -74,6 +76,10 @@ concurrency:
 env:
   TIER: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'pr' || github.event_name == 'push' && 'merge' || github.event_name == 'schedule' && 'nightly' || inputs.tier }}
   RETRY: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && '1' || '0' }}
+  # The weekly schedule's cron, the one string the expressions that tell the
+  # weekly run apart compare github.event.schedule with. A job's if: can't read
+  # env, so score reads plan's weekly output instead.
+  WEEKLY_CRON: '13 2 * * 6'
   # A module the proxy fails to serve is fetched from its origin. Go's default list, comma
   # separated, falls back only when the proxy answers 404 or 410, so a dropped stream from
   # it failed the jobs that download modules uncached (the dt build, the operator's tools).
@@ -94,6 +100,7 @@ jobs:
       non-blocking: ${{ steps.plan.outputs.non-blocking }}
       fixed: ${{ steps.plan.outputs.fixed }}
       docs-only: ${{ steps.plan.outputs.docs-only }}
+      weekly: ${{ github.event.schedule == env.WEEKLY_CRON }}
     steps:
       # Full history: on a pull request, dt plan --base compares the branch
       # with where it left its base, so a docs-only change plans no cell. In
@@ -140,8 +147,8 @@ jobs:
           # only the manual tier plans. dt run runs a cell at its suite's tier
           # where that is wider than the run's, so its cells run, and post, as
           # the nightly's do.
-          PLAN_TIER: ${{ github.event.schedule == '13 2 * * 6' && 'manual' || '' }}
-          SUITE: ${{ github.event.schedule == '13 2 * * 6' && 'fuzz-weekly' || inputs.suite }}
+          PLAN_TIER: ${{ github.event.schedule == env.WEEKLY_CRON && 'manual' || '' }}
+          SUITE: ${{ github.event.schedule == env.WEEKLY_CRON && 'fuzz-weekly' || inputs.suite }}
         run: |
           set -o pipefail
           "$RUNNER_TEMP/dt" plan --tier "${PLAN_TIER:-$TIER}" ${BASE:+--base "$BASE"} ${QUEUE_BASE:+--docs-only-base "$QUEUE_BASE"} --json > "$RUNNER_TEMP/plan.json"
@@ -991,7 +998,7 @@ jobs:
   score:
     name: score
     needs: [plan, gate]
-    if: ${{ !cancelled() && github.event_name == 'schedule' && github.event.schedule != '13 2 * * 6' && github.ref == 'refs/heads/develop' }}
+    if: ${{ !cancelled() && github.event_name == 'schedule' && needs.plan.outputs.weekly != 'true' && github.ref == 'refs/heads/develop' }}
     continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 10
