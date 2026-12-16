@@ -354,7 +354,7 @@ func (s *Sched) Has(st StoreKey) bool {
 // While f's store sits out, Credit leaves out the class rounds that ended
 // since the store was last touched: catchUp moves them into the store's sums
 // only when the store is next touched. It is exact while f's store is the
-// only one with work, or once that store has been touched again.
+// only one with work.
 //
 // decision: only pool's tests call it, Charge and Quantum, to hold the pool to
 // fairness in worker-time credited rather than held; pool itself never asks.
