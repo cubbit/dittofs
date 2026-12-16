@@ -106,6 +106,16 @@ type Range struct{ Off, Len int64 }
 type Chunk struct {
 	Hash  [32]byte
 	Bytes []byte
+	// Keep, when set, may be called while the chunk is being yielded, before
+	// the yield returns: Bytes then belong to the caller, and the get decodes
+	// its next chunk into a fresh buffer and never writes them again. A caller
+	// that never calls it borrows Bytes until its next iteration (RFC 3 §4.3).
+	//
+	// decision: the syncer relies on Keep to hand a detached caller the chunk
+	// it holds without a copy, since a flight that moved on would otherwise
+	// decode the next chunk under the caller's slice (RFC 3 §4.3). The get
+	// keeps one buffer per call, so Keep costs the next chunk an allocation.
+	Keep func()
 }
 
 // ChunkRange asks for one chunk of a block: the hash it is verified against and
@@ -119,11 +129,21 @@ type ChunkRange struct {
 // encoded body bytes sent or read, and Sent once a put's last body byte has
 // been sent; a codec put that puts its block again after an overlapping try's
 // failed put calls Moved for that put too, after Sent (RFC 4 §4.3). A nil func
-// is skipped, so the zero Meter meters nothing. It is two funcs and carries no
-// behaviour of its own.
+// is skipped, so the zero Meter meters nothing. Index reports a whole-block
+// get's chunks. It is three funcs and carries no behaviour of its own.
 type Meter struct {
 	Moved func(n int64)
 	Sent  func()
+	// Index, when set, is called once by a whole-block get, after the
+	// header's name check and before its first chunk, with every chunk's hash
+	// and range in block order; the slice is valid until the call returns. A
+	// ranged get, and a whole-block get that refuses the block's header, its
+	// name or its layout, never call it.
+	//
+	// decision: the syncer relies on Index to resume a whole-block fetch whose
+	// header was read as a ranged get of the chunks not yet delivered, since
+	// only the header names them and only the codec reads it (RFC 3 §2.4).
+	Index func(rs []ChunkRange)
 }
 
 // Cursor is where a walk of List resumes: the last service key the previous

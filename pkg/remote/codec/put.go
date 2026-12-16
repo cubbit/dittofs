@@ -648,10 +648,7 @@ func (p *Put) Stored() (ranges []remote.ChunkRange, census []transform.Encoded) 
 	if h == nil {
 		return nil, nil
 	}
-	ranges = make([]remote.ChunkRange, len(h.index))
-	for i, e := range h.index {
-		ranges[i] = remote.ChunkRange{Hash: e.id, Range: remote.Range{Off: int64(e.off), Len: int64(e.length)}}
-	}
+	ranges = h.ranges()
 	census = make([]transform.Encoded, len(h.census))
 	for i, e := range h.census {
 		census[i] = transform.Encoded{ID: transform.ID(e.transform), Applied: true, Version: e.version}

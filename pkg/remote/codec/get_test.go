@@ -923,3 +923,87 @@ func TestNewBuildsAWorkingCodec(t *testing.T) {
 		t.Errorf("Health(DirGet) through New's codec = %v, want the in-memory store's nil", err)
 	}
 }
+
+// Every chunk of a whole and of a ranged read, kept during its yield, still
+// holds its own bytes once the read has yielded every later chunk, under the
+// empty chain and under encryption. Catches a kept buffer the get decodes
+// into again.
+func TestGetKeptChunksKeepTheirBytes(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	for _, chain := range [][]string{nil, {aesGCM}} {
+		g := newGetRig(t, chain, nil)
+		cs := chunks(4, 500)
+		name, ranges := g.put(t, cs)
+		for _, want := range [][]remote.ChunkRange{nil, ranges} {
+			var kept, copies [][]byte
+			for c, err := range g.s.Get(t.Context(), name, want, remote.Meter{}) {
+				if err != nil {
+					t.Fatalf("chain %q, ranged %v: Get: %v", chain, want != nil, err)
+				}
+				if c.Keep == nil {
+					t.Fatalf("chain %q, ranged %v: chunk %d yielded with no Keep", chain, want != nil, len(kept))
+				}
+				c.Keep()
+				kept, copies = append(kept, c.Bytes), append(copies, bytes.Clone(c.Bytes))
+			}
+			if len(kept) != len(cs) {
+				t.Fatalf("chain %q, ranged %v: Get yielded %d chunks, want %d", chain, want != nil, len(kept), len(cs))
+			}
+			for i := range kept {
+				if !bytes.Equal(kept[i], copies[i]) || !bytes.Equal(kept[i], cs[i].Bytes) {
+					t.Errorf("chain %q, ranged %v: kept chunk %d's bytes changed after the read went on", chain, want != nil, i)
+				}
+			}
+		}
+	}
+}
+
+// A whole-block read calls Index once, before its first chunk, with the
+// ranges Put.Stored returned; a ranged read and a read of a block stored
+// under another name never call it. Catches an index in another order or
+// off by the header, and one reported before the name is checked.
+func TestGetIndexReportsTheStoredRanges(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	g := newGetRig(t, nil, nil)
+	cs := chunks(4, 100)
+	name, ranges := g.put(t, cs)
+
+	var events []string
+	var got [][]remote.ChunkRange
+	m := remote.Meter{Index: func(rs []remote.ChunkRange) {
+		events = append(events, "index")
+		got = append(got, slices.Clone(rs))
+	}}
+	for _, err := range g.s.Get(t.Context(), name, nil, m) {
+		if err != nil {
+			t.Fatalf("whole-block Get: %v", err)
+		}
+		events = append(events, "chunk")
+	}
+	if len(got) != 1 || !slices.Equal(got[0], ranges) {
+		t.Errorf("whole-block Get: Index called with %v, want once with Put.Stored's %v", got, ranges)
+	}
+	if len(events) == 0 || events[0] != "index" {
+		t.Errorf("whole-block Get: events %q, want the index before the first chunk", events)
+	}
+
+	got = nil
+	collect(g.s.Get(t.Context(), name, ranges, m))
+	if len(got) != 0 {
+		t.Errorf("ranged Get: Index called %d times, want never", len(got))
+	}
+
+	other := name
+	other[31] ^= 1
+	g.replace(t, other, g.object(t, name))
+	g.recs.m[other] = g.recs.m[name]
+	r := collect(g.s.Get(t.Context(), other, nil, m))
+	if len(r.errs) != 1 || !errors.Is(r.errs[0], remote.ErrCorrupt) {
+		t.Fatalf("Get under another name yielded errors %v, want one ErrCorrupt", r.errs)
+	}
+	if len(got) != 0 {
+		t.Errorf("Get under another name: Index called %d times, want never", len(got))
+	}
+}
