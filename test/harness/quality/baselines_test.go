@@ -60,6 +60,7 @@ func TestA(t *testing.T) {
 	t.Skipf("why %d", 1)
 }
 
+// decision: the benchmark needs a server this package doesn't start.
 func BenchmarkA(b *testing.B) { b.SkipNow() }
 `,
 		// time imported under another name: its Sleep is one call; another
