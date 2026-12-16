@@ -949,7 +949,7 @@ tag counter above that journal's tags ([RFC 26 §2.3](rfc-26-catalog-backups.md#
    removal was deleted, so all its held content is dropped (`below` above every
    version). The dropped content resolves as **Remote** where a ref holds the
    newer bytes, as a hole or past end of file where a removal or `size` does, and as
-   **Lost** where only an overwrite record or the removal bounds know of them ([§5.1](#5.1%20Commit%20is%20answered%20by%20the%20journal) says which raise the
+   **Lost** otherwise ([§5.1](#5.1%20Commit%20is%20answered%20by%20the%20journal) says which raise the
    file's loss sequence).
 
    > decision: the reconcile finds a superseded piece only where metadata keeps a
@@ -1795,7 +1795,7 @@ after a loss, each client resends its recent unstable writes once.
   loss event drops an acknowledged write of the file not yet offloaded — a
   corrupt record, a failed window ([RFC 1 §3.8](rfc-1-journal.md#3.8%20Loss%20events)) — and each time the metadata reconcile
   finds content of the file superseded where only an overwrite record or the
-  removal bounds knew the newer bytes, whether `DropOlder` drops it or a snapshot hold keeps it retained;
+  removal floor put a newer version over it, whether `DropOlder` drops it or a snapshot hold keeps it retained;
   the `superseded` event published when such a piece's hold ends raises nothing
   more ([§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)). `Commit` returns it,
   read after its sync, and `LossSeq` returns it without one, which the service
