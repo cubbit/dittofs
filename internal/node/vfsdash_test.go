@@ -30,25 +30,26 @@ func assertProtocolPicker(t *testing.T, file string, d grafanaDashboard) {
 		found = true
 		query := templatingQuery(v.Query)
 		if query != vfsProtocolPickerQuery {
-			t.Errorf("protocol variable query = %q, want %q", query, vfsProtocolPickerQuery)
+			t.Errorf("%s: protocol variable query = %q, want %q", file, query, vfsProtocolPickerQuery)
 		}
-		matchesAllProtocols(t, "protocol", v.Regex)
+		matchesAllProtocols(t, file, "protocol", v.Regex)
+		// An empty allValue makes All expand to the options present when the
+		// variable last refreshed; require the explicit wildcard instead.
 		if v.AllValue == "" {
-			t.Errorf("allValue = %q, want it to match every protocol", v.AllValue)
+			t.Errorf("%s: allValue = %q, want it to match every protocol", file, v.AllValue)
 		}
-		matchesAllProtocols(t, "allValue", v.AllValue)
+		matchesAllProtocols(t, file, "allValue", v.AllValue)
 	}
 	if !found {
 		t.Fatalf(`%s has no "protocol" template variable`, file)
 	}
 }
 
-// TestServerOverviewProtocolScope guards that the server overview filters its
-// service and fault panels through a protocol picker that includes SMB.
+// TestServerOverviewProtocolScope guards that the server overview's
+// protocol-filtered panels filter every target on the protocol picker.
 func TestServerOverviewProtocolScope(t *testing.T) {
 	t.Parallel()
 	d := readDashboard(t, "05-server-overview.json")
-	assertProtocolPicker(t, "05-server-overview.json", d)
 
 	want := map[string]bool{
 		"Requests/s":                                false,
@@ -59,14 +60,25 @@ func TestServerOverviewProtocolScope(t *testing.T) {
 		"Unmapped errors and handler panics":        false,
 	}
 	walkPanels(d.Panels, func(p grafanaPanel) {
+		filtersProtocol := false
+		for _, target := range p.Targets {
+			if strings.Contains(target.Expr, `protocol=~"$protocol"`) {
+				filtersProtocol = true
+				break
+			}
+		}
+		if !filtersProtocol {
+			return
+		}
+		if _, ok := want[p.Title]; !ok {
+			t.Errorf("panel %q filters on $protocol but is not in the expected set", p.Title)
+			return
+		}
+		want[p.Title] = true
 		for _, target := range p.Targets {
 			if !strings.Contains(target.Expr, `protocol=~"$protocol"`) {
-				continue
+				t.Errorf("panel %q target does not filter on $protocol: %s", p.Title, target.Expr)
 			}
-			if _, ok := want[p.Title]; !ok {
-				t.Errorf("panel %q filters on $protocol but is not in the expected set", p.Title)
-			}
-			want[p.Title] = true
 		}
 	})
 	for title, seen := range want {
@@ -89,8 +101,6 @@ func TestVFSDashboardProtocolScope(t *testing.T) {
 	if !strings.Contains(d.Title, "NFS") || !strings.Contains(d.Title, "SMB") {
 		t.Errorf("dashboard title = %q, want it to name NFS and SMB", d.Title)
 	}
-
-	assertProtocolPicker(t, "80-vfs-nfs.json", d)
 
 	var replayPanel *grafanaPanel
 	walkPanels(d.Panels, func(p grafanaPanel) {
@@ -121,7 +131,7 @@ func TestVFSDashboardProtocolScope(t *testing.T) {
 	}
 }
 
-func matchesAllProtocols(t *testing.T, name, pattern string) {
+func matchesAllProtocols(t *testing.T, file, name, pattern string) {
 	t.Helper()
 	if pattern == "" {
 		return
@@ -134,11 +144,11 @@ func matchesAllProtocols(t *testing.T, name, pattern string) {
 	}
 	re, err := regexp.Compile(expr)
 	if err != nil {
-		t.Fatalf("%s regex %q does not compile: %v", name, pattern, err)
+		t.Fatalf("%s: %s regex %q does not compile: %v", file, name, pattern, err)
 	}
 	for _, protocol := range []string{"nfs3", "nfs4", "smb"} {
 		if !re.MatchString(protocol) {
-			t.Errorf("%s regex %q does not match %q", name, pattern, protocol)
+			t.Errorf("%s: %s regex %q does not match %q", file, name, pattern, protocol)
 		}
 	}
 }
