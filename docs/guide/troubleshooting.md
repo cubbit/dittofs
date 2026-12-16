@@ -14,7 +14,7 @@ Each entry shows the error, what it means, and what to do.
 | You see | Go to |
 |---------|-------|
 | `DITTOFS_ENCRYPTION_PASSPHRASE is unset` | [The passphrase is not set](#the-passphrase-is-not-set) |
-| `node.id is not set`, `no node-id copy and no node identity in the host file` | [The config file is refused](#the-config-file-is-refused) |
+| `no node-id copy and no node identity in the host file` | [The config file is refused](#the-config-file-is-refused) |
 | `unknown key`, `not an absolute path`, `no longer read` | [The config file is refused](#the-config-file-is-refused) |
 | `refusing to start: ... is from v1` | [Data from the released server](#data-from-the-released-server) |
 | `initialise the journal in ...: no such file or directory` | [`dfs init` stopped half way](#dfs-init-stopped-half-way) |
@@ -93,8 +93,6 @@ dfs config show
 
 Common causes:
 
-- **`node.id is not set`**: `dfs init` needs it. Add `node.id` with a UUID from
-  `uuidgen`.
 - **`no node-id copy and no node identity in the host file`**: no journal directory
   holds a `node-id` file. Set `node.id` to the node's UUID.
 - **A setting in the file**, such as `adapters.nfs.port`: settings are changed

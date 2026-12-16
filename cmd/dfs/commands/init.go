@@ -73,16 +73,29 @@ func runInit(cmd *cobra.Command, _ []string) (err error) {
 	if err := checkKV(cfg); err != nil {
 		return err
 	}
-	// decision: dfs init needs node.id in the bootstrap, though RFC 13 §2.2
-	// has the initialisation generate the identity: it opens the store under
-	// it before it adopts or makes one, which takes the installation read
-	// from that store. Overturned once the identity is chosen before the open.
-	if cfg.Node.ID == [16]byte{} {
-		return errors.New("node.id is not set")
+	// The node's identity is chosen before the store opens, as RFC 13 §2.2
+	// has the initialisation generate it, and the store opens under it. An
+	// identity read from a copy opens the store only: cfg keeps the host
+	// file's, so InitNodeID adopts a copy only from a directory of this
+	// installation.
+	//
+	// decision: the copies are read before the open, as dfs start reads them,
+	// so a copy that differs from node.id is refused with start's words before
+	// the store is touched. With node.id unset, a copy in a directory of
+	// another installation names the identity the store opens under: the open
+	// leaves only that identity's clock ceiling key, and the install step then
+	// refuses the directory as another installation's. Read the directory's
+	// installation before the open if that key ever matters.
+	id, err := bootstrap.InitialNodeID(cfg)
+	if err != nil {
+		return fmt.Errorf("reading the node's identity: %w", err)
 	}
 	clock := newSystemClock()
 	open := func(ctx context.Context) (kv.KV, error) {
-		store, err := openKV(ctx, cfg, clock)
+		under := *cfg
+		under.Node.ID = id
+
+		store, err := openKV(ctx, &under, clock)
 		if err != nil {
 			return nil, fmt.Errorf("opening the metadata store: %w", err)
 		}

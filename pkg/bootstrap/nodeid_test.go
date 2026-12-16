@@ -1403,3 +1403,68 @@ func TestNodeIDCopyThatCannotBeOpened(t *testing.T) {
 	_, err := NodeID(bootstrapOf(nodeA, good, notADir))
 	refused(t, "a copy that cannot be opened", err, errCopyUnreadable, notADir)
 }
+
+// InitialNodeID chooses the identity the initialisation step opens the store
+// under. Only a generated one is set in the bootstrap, for InitNodeID to
+// write; a copy's is left for InitNodeID to adopt or refuse by installation.
+func TestInitialNodeID(t *testing.T) {
+	t.Run("no copy and no host identity", func(t *testing.T) {
+		b := bootstrapOf(entity.NodeID{}, t.TempDir(), t.TempDir())
+
+		id, err := InitialNodeID(b)
+		if err != nil {
+			t.Fatalf("InitialNodeID: %v", err)
+		}
+
+		if id == (entity.NodeID{}) {
+			t.Errorf("InitialNodeID: got the zero identity, want a new one")
+		}
+
+		if b.Node.ID != id {
+			t.Errorf("bootstrap identity after InitialNodeID: got %x, want %x", b.Node.ID, id)
+		}
+	})
+
+	t.Run("a copy and no host identity", func(t *testing.T) {
+		d1, d2 := t.TempDir(), t.TempDir()
+		putCopy(t, d2, encodeNodeID(nodeA))
+		b := bootstrapOf(entity.NodeID{}, d1, d2)
+
+		id, err := InitialNodeID(b)
+		if err != nil {
+			t.Fatalf("InitialNodeID: %v", err)
+		}
+
+		if id != nodeA {
+			t.Errorf("InitialNodeID: got %x, want the copy's %x", id, nodeA)
+		}
+
+		if b.Node.ID != (entity.NodeID{}) {
+			t.Errorf("bootstrap identity after InitialNodeID: got %x, want zero", b.Node.ID)
+		}
+	})
+
+	t.Run("a host identity and no copy", func(t *testing.T) {
+		id, err := InitialNodeID(bootstrapOf(nodeB, t.TempDir()))
+		if err != nil {
+			t.Fatalf("InitialNodeID: %v", err)
+		}
+
+		if id != nodeB {
+			t.Errorf("InitialNodeID: got %x, want the host's %x", id, nodeB)
+		}
+	})
+
+	t.Run("a copy that does not parse", func(t *testing.T) {
+		bad := t.TempDir()
+		putCopy(t, bad, encodeNodeID(nodeA)[:20])
+		b := bootstrapOf(entity.NodeID{}, bad)
+
+		_, err := InitialNodeID(b)
+		refused(t, "InitialNodeID over a torn copy", err, errCopyDoesNotParse, bad)
+
+		if b.Node.ID != (entity.NodeID{}) {
+			t.Errorf("bootstrap identity after the refusal: got %x, want zero", b.Node.ID)
+		}
+	})
+}
