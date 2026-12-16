@@ -272,8 +272,9 @@ func TestNextBackoffCap(t *testing.T) {
 	want := probeInterval
 	for i := range retrips {
 		// One failed pair of denied probes turns it; n rises on the denial.
+		var ef effect
 		s, _ = next(s, event{kind: probeShared, err: accessErr}, now)
-		s, ef := next(s, event{kind: probeShared, err: accessErr}, now)
+		s, ef = next(s, event{kind: probeShared, err: accessErr}, now)
 		if !ef.turnedUnhealthy {
 			t.Fatalf("re-trip %d: not turned unhealthy", i)
 		}
