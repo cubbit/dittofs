@@ -454,24 +454,25 @@ func robustUnmountLinux(path string, logf func(format string, args ...any)) {
 	umountTimeboxed(10*time.Second, path, "-f", "-l")
 }
 
-// umountTimeboxed runs `umount <flags> <path>` and waits at most timeout for it
-// to finish. It returns true if the umount completed in time. On timeout it
-// returns false and leaves the (D-state) process running; a background
+// umountTimeboxed runs `umount <flags> <path>`, giving it at most timeout to
+// start and finish. It returns true if the umount completed in time. On timeout
+// it returns false and leaves the (D-state) process running; a background
 // goroutine reaps it when the kernel eventually releases it, so it neither
 // zombies nor blocks the caller. flags precede the path (e.g. "-f", "-l").
 func umountTimeboxed(timeout time.Duration, path string, flags ...string) bool {
 	cmd := exec.Command("umount", append(append([]string{}, flags...), path)...)
-	if err := cmd.Start(); err != nil {
-		return false
-	}
-	done := make(chan struct{})
+	done := make(chan bool, 1)
 	go func() {
+		if err := cmd.Start(); err != nil {
+			done <- false
+			return
+		}
 		_ = cmd.Wait() // single Wait; reaps the child whenever it finally exits
-		close(done)
+		done <- true
 	}()
 	select {
-	case <-done:
-		return true
+	case ok := <-done:
+		return ok
 	case <-time.After(timeout):
 		return false
 	}

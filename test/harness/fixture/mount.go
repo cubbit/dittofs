@@ -174,7 +174,7 @@ func asRoot(argv ...string) []string {
 	return append([]string{"sudo", "-n"}, argv...)
 }
 
-// runFor runs argv and waits for it until ctx ends or, when limit isn't 0,
+// runFor starts argv and waits for it until ctx ends or, when limit isn't 0,
 // for limit. A command still running then is left to end on its own, since a
 // mount or umount held up by its server can't be killed. Its error carries
 // what the command printed.
@@ -191,17 +191,21 @@ func runFor(ctx context.Context, limit time.Duration, argv []string) error {
 	cmd := needs.Command(context.Background(), argv...)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
-	if err := cmd.Start(); err != nil {
-		return err
-	}
 	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	go func() {
+		if err := cmd.Start(); err != nil {
+			done <- err
+			return
+		}
+		if err := cmd.Wait(); err != nil {
+			done <- fmt.Errorf("%w: %s", err, strings.TrimSpace(out.String()))
+			return
+		}
+		done <- nil
+	}()
 	select {
 	case err := <-done:
-		if err != nil {
-			return fmt.Errorf("%w: %s", err, strings.TrimSpace(out.String()))
-		}
-		return nil
+		return err
 	case <-ctx.Done():
 		return ctx.Err()
 	}
