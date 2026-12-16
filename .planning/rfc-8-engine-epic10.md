@@ -186,7 +186,7 @@ burn-down itself, the engine fixes the real journal shows, and the baselines.
 | --- | --- | --- |
 | 1 Unit tests | all | T10.3 and T10.4 change no engine logic that has no unit test: an engine fix T10.4 makes lands with a unit test over E2's in-memory journal, beside the conformance row that found it. T10.1's oracle (the model of what a restart may serve) has its own unit test over hand-made histories. The benchmarks, and the soak that counts, run only over the real journal (rule 8); the soak also has a variant over the in-memory journal until S4 |
 | 2 Fuzz | none | no parser. The soak is a seeded simulation of operations, crashes and faults, not a fuzz target: it decodes no bytes of its own, and a failing seed is its regression case |
-| 3 Observability | T10.1, T10.2 | no new counter, condition or span name. The soak reads conditions and the verifier through `Stats` and the service; B5, B7 and B9 count transactions through the store's `kv.Counting` wrapper (`FS.Counts`), the pass-through record RFC 29 §4.11 allows, and read splits through `Stats().GroupCommitSplits` (the existing `engine_group_commit_splits_total`), since RFC 8 §15.4 states B5 and B7 per batch and a split is one extra committed transaction (RFC 8 §5.2), so the committed transactions less the splits are at most the batches and marks writes the per batch bound counts; they read nothing else of the engine |
+| 3 Observability | T10.1, T10.2 | no new counter, condition or span name. The soak reads conditions and the verifier through `Stats` and the service; B5, B7 and B9 count transactions through the store's `kv.Counting` wrapper (`FS.Counts`) and the committed ones through a record of their own around the store (`txnRecord`), the pass-through records RFC 29 §4.11 allows, and read splits through `Stats().GroupCommitSplits` (the existing `engine_group_commit_splits_total`), since RFC 8 §15.4 states B5 and B7 per batch and a split is one extra committed transaction (RFC 8 §5.2), so the committed transactions less the splits are at most the batches and marks writes the per batch bound counts; they read nothing else of the engine |
 | 4 Profiling | all | the fixture already runs `prof.Watch` over each test, so a goroutine or descriptor left by a restart fails it; the soak adds no second watch (two overlap and both fail). The heap check does not run under `-race`, so the soak measures live heap itself with `prof.LiveHeap` in a build without it (D9) |
 | 5 Public and internal | all | every assertion is read where the value is consumed: what a client of `vfs.Service` is answered, and what `kvstore` committed. No test reads the engine's internals. `engine-conformance` runs under `-race`; the soak and the benchmarks do not, since the race detector hides the heap check and changes latency, and D10 gives the reason |
 | 6 Known failures | T10.3, T10.4, T10.1 | this epic is the rule's end point: T10.3 re-points the entries the middle epics leave, T10.4 removes the last of this part's entries, and the soak's own suite starts with a known file of its own, emptied by the change that turns its tests green |
@@ -419,7 +419,8 @@ of §15.4's decision block is R23.
   `kv.Counting` wrapper on the store, as `FS.Counts` is on the row fixture. That counter
   counts every `Update` on the store, B7's 10³ `chmod`/s included, so B7 measures the storm's
   own `Update`s in a window with no `fsync` and subtracts them from the burst's count to get
-  the engine's. The benchmarks also read
+  the engine's. The benchmarks also take the committed transactions from a record of their own around the
+  store (`txnRecord`) and read
   `Stats().GroupCommitSplits`, because a split is one extra committed transaction (RFC 8
   §5.2) and a per batch bound is checkable only with it, so the committed transactions less
   the splits are at most the batches and marks writes the per batch bound counts. They read
@@ -540,7 +541,7 @@ internal/vfs/integration/
   `bench_b5_test.go`, `bench_b7_test.go` and `bench_b9_test.go`, behind `engine_bench`, each
   a `testing.B` (D6) over that composition; each aligns its writers with a barrier so that a
   burst of concurrent `fsync`s is the calls made between two barriers, and counts `Update`s
-  across the burst and reads `Stats().GroupCommitSplits` across it. B7 also counts the
+  and, through `txnRecord`, the committed transactions across the burst, and reads `Stats().GroupCommitSplits` across it. B7 also counts the
   `Update`s of its own `chmod` storm in a window with no `fsync` and subtracts them, so the count it bounds is the engine's (D12). B9 has three
   runs: stable writes, the same with unstable writes and one flush per second, and stable
   writes with one unrelated append held in flight for 100 ms by `Seam.HoldFirst` on the
@@ -559,7 +560,7 @@ internal/vfs/integration/
     overwriting run's transactions per burst are never one per file (R18); all
     four fail with `b.Fatalf`;
   - B7's transactions, without the storm's own, are at most 1 + conflicting files ×
-    log₂ G per batch (R20), which the bench checks per burst, failing with `b.Fatalf`; its p99 and B9's are reported
+    log₂ G per batch (R20), which the bench checks per batch through the splits, failing with `b.Fatalf`; its p99 and B9's are reported
     as metrics and compared with the baseline with `benchstat` once T10.5 has one (R19, R21,
     R22, R24);
   - B9 never fails; a miss of its targets, counts included, is reported as the write-intent
