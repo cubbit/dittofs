@@ -2,7 +2,8 @@
 # feeds the component cards runs with a profile behind dt's --coverage
 # switch, on a weekend, and the merged result is the one upload under
 # codecov.yml's `full` flag. The run posts its total, its components and its
-# links to the CI Slack channel.
+# links to the CI Slack channel, then the weekly quality report as a second
+# message.
 #
 # decision: the run covers the suites' base cells, not their option cells
 # (integration's kerberos, mit-gss, ad-dc and portmap, unit's allocation
@@ -354,11 +355,76 @@ jobs:
           fail_ci_if_error: true
           token: ${{ secrets.CODECOV_TOKEN }}
 
+  # The weekly quality report (docs/internals/testing.md, "Weekly quality
+  # report"): the nightly runs' flaky-test rate, the merged pull requests'
+  # revert rate and review rounds, the bug issues a merged pull request
+  # closed, and the baselines' counts, each beside the week before's. It needs
+  # no profile, so it runs beside the suites, and notify posts it after the
+  # coverage summary.
+  #
+  # decision: a second message, not lines appended to the coverage post. Each
+  # stays short and about one thing, a coverage run that failed, whose post
+  # says so, leaves the quality figures whole, and either can move to another
+  # channel or schedule alone.
+  quality:
+    name: quality
+    if: github.repository == 'cubbit/dittofs'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # The token reads the nightly runs' artifacts, and searches the pull
+    # requests and the issues.
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+      pull-requests: read
+    steps:
+      # Full history: last week's baselines are counted at develop as it
+      # stood when last week ended.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Build dt
+        run: go build -o "$RUNNER_TEMP/dt" ./cmd/dt
+
+      # A part that can't be read is reported in its place, so the post goes
+      # out and says what is missing.
+      - name: Compute the report
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/dt" quality summary --format slack --md quality-summary.md > quality-summary.slack
+          run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          echo "<$run|The run>" >> quality-summary.slack
+          cat quality-summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: quality-report
+          overwrite: true
+          retention-days: 14
+          path: |
+            quality-summary.md
+            quality-summary.slack
+          if-no-files-found: ignore
+
   # The Slack post is its own job, so the webhook never shares a process with
   # the Codecov action or its fetched CLI.
   notify:
     name: notify
-    needs: [merge, report]
+    needs: [merge, report, quality]
     if: ${{ always() && github.repository == 'cubbit/dittofs' && (github.event_name == 'schedule' || inputs.publish) && github.ref == 'refs/heads/develop' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -369,6 +435,13 @@ jobs:
         with:
           name: coverage-report
           path: report
+        continue-on-error: true
+
+      - name: Download the quality report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: quality-report
+          path: quality
         continue-on-error: true
 
       # The channel's incoming webhook, from its own secret.
@@ -420,5 +493,36 @@ jobs:
           http=${reply##*$'\n'}
           if [ "$status" -ne 0 ] || [[ "$http" != 2* ]]; then
             echo "::error::Slack did not accept the summary (curl $status, HTTP $http)"
+            exit 1
+          fi
+
+      # Posted after the coverage summary, whether or not that post went
+      # through.
+      - name: Post the weekly quality report
+        if: ${{ always() && (github.event_name == 'schedule' || inputs.publish) && github.ref == 'refs/heads/develop' }}
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_COVERAGE_WEBHOOK }}
+          QUALITY: ${{ needs.quality.result }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SLACK_WEBHOOK_URL:-}" ]; then
+            echo "::error::SLACK_COVERAGE_WEBHOOK is not set: point it at the CI channel's incoming webhook"
+            exit 1
+          fi
+          mkdir -p quality
+          if [ "${QUALITY:-}" != success ] || [ ! -s quality/quality-summary.slack ]; then
+            run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "*Weekly quality report failed* before a summary was written ($QUALITY); see <$run|the run>." > quality/quality-summary.slack
+          fi
+          jq -n --rawfile text quality/quality-summary.slack \
+            '{text: $text, unfurl_links: false, unfurl_media: false}' > quality.json
+          reply=$(curl -q --silent --show-error --fail-with-body --globoff --proto '=https' \
+            --connect-timeout 5 --max-time 10 --retry 0 \
+            --write-out '\n%{response_code}' \
+            -H 'Content-Type: application/json' --data-binary @quality.json --url "$SLACK_WEBHOOK_URL" 2>&1) || status=$?
+          status=${status:-0}
+          http=${reply##*$'\n'}
+          if [ "$status" -ne 0 ] || [[ "$http" != 2* ]]; then
+            echo "::error::Slack did not accept the quality report (curl $status, HTTP $http)"
             exit 1
           fi

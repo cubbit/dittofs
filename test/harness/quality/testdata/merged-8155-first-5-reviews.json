@@ -1,0 +1,74 @@
+{
+  "data": {
+    "search": {
+      "issueCount": 1,
+      "pageInfo": {
+        "hasNextPage": false,
+        "endCursor": "Y3Vyc29yOjE="
+      },
+      "nodes": [
+        {
+          "number": 8155,
+          "title": "feat(review): authors resolve threads, and arm-pr reads their tags",
+          "mergedAt": "2026-12-15T09:28:56Z",
+          "author": {
+            "login": "llucian-iws"
+          },
+          "reviews": {
+            "pageInfo": {
+              "hasNextPage": true,
+              "endCursor": "Y3Vyc29yOnYyOpO0MjAyNi0xMi0xNFQxNTowNjoxNVq0MjAyNi0xMi0xNFQxNTowNjoxNVrPAAAAAXl9WTE="
+            },
+            "nodes": [
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "marmos91"
+                },
+                "commit": {
+                  "oid": "0decbfa9057ff62d50e8402222dbde862edfd34b"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "AntonioBusillo"
+                },
+                "commit": {
+                  "oid": "0decbfa9057ff62d50e8402222dbde862edfd34b"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "llucian-iws"
+                },
+                "commit": {
+                  "oid": "fa4c86a5a21d1c0a3439e653b5f33c5c483b2d46"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "llucian-iws"
+                },
+                "commit": {
+                  "oid": "fa4c86a5a21d1c0a3439e653b5f33c5c483b2d46"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "llucian-iws"
+                },
+                "commit": {
+                  "oid": "fa4c86a5a21d1c0a3439e653b5f33c5c483b2d46"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

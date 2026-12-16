@@ -1,0 +1,116 @@
+{
+  "data": {
+    "search": {
+      "issueCount": 6,
+      "pageInfo": {
+        "hasNextPage": true,
+        "endCursor": "Y3Vyc29yOjQ="
+      },
+      "nodes": [
+        {
+          "number": 8114,
+          "closedAt": "2026-12-14T10:06:29Z",
+          "labels": {
+            "nodes": [
+              {
+                "name": "bug"
+              },
+              {
+                "name": "flaky"
+              }
+            ]
+          },
+          "timelineItems": {
+            "nodes": [
+              {
+                "closer": {
+                  "__typename": "PullRequest",
+                  "number": 8122,
+                  "merged": true
+                }
+              }
+            ]
+          }
+        },
+        {
+          "number": 8091,
+          "closedAt": "2026-12-14T10:40:20Z",
+          "labels": {
+            "nodes": [
+              {
+                "name": "bug"
+              },
+              {
+                "name": "flaky"
+              }
+            ]
+          },
+          "timelineItems": {
+            "nodes": [
+              {
+                "closer": {
+                  "__typename": "PullRequest",
+                  "number": 8099,
+                  "merged": true
+                }
+              }
+            ]
+          }
+        },
+        {
+          "number": 8068,
+          "closedAt": "2026-12-14T10:49:10Z",
+          "labels": {
+            "nodes": [
+              {
+                "name": "bug"
+              },
+              {
+                "name": "rfc-1-journal"
+              },
+              {
+                "name": "flaky"
+              }
+            ]
+          },
+          "timelineItems": {
+            "nodes": [
+              {
+                "closer": {
+                  "__typename": "PullRequest",
+                  "number": 8096,
+                  "merged": true
+                }
+              }
+            ]
+          }
+        },
+        {
+          "number": 8059,
+          "closedAt": "2026-12-14T09:53:28Z",
+          "labels": {
+            "nodes": [
+              {
+                "name": "bug"
+              },
+              {
+                "name": "observability"
+              }
+            ]
+          },
+          "timelineItems": {
+            "nodes": [
+              {
+                "closer": {
+                  "__typename": "PullRequest",
+                  "number": 8057,
+                  "merged": true
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,447 @@
+{
+  "data": {
+    "search": {
+      "issueCount": 8,
+      "pageInfo": {
+        "hasNextPage": false,
+        "endCursor": "Y3Vyc29yOjg="
+      },
+      "nodes": [
+        {
+          "number": 3088,
+          "title": "feat(harness): dt list and dt plan from the suite registry",
+          "mergedAt": "2026-10-13T10:16:14Z",
+          "author": {
+            "login": "llucian-iws"
+          },
+          "reviews": {
+            "pageInfo": {
+              "hasNextPage": false,
+              "endCursor": "Y3Vyc29yOnYyOpO0MjAyNi0xMC0xM1QxMDowNDoyMFq0MjAyNi0xMC0xM1QxMDowNDoyMFrPAAAAAUfwRo4="
+            },
+            "nodes": [
+              {
+                "author": {
+                  "__typename": "Bot",
+                  "login": "copilot-pull-request-reviewer"
+                },
+                "commit": {
+                  "oid": "eceea9d0d51a9652ee4cb4810112b06b7e1fb675"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "rif"
+                },
+                "commit": {
+                  "oid": "eceea9d0d51a9652ee4cb4810112b06b7e1fb675"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "llucian-iws"
+                },
+                "commit": {
+                  "oid": "cd4eb2ca623cad78461c60fc31b998a625930409"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "llucian-iws"
+                },
+                "commit": {
+                  "oid": "cd4eb2ca623cad78461c60fc31b998a625930409"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "llucian-iws"
+                },
+                "commit": {
+                  "oid": "cd4eb2ca623cad78461c60fc31b998a625930409"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "llucian-iws"
+                },
+                "commit": {
+                  "oid": "cd4eb2ca623cad78461c60fc31b998a625930409"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "llucian-iws"
+                },
+                "commit": {
+                  "oid": "cd4eb2ca623cad78461c60fc31b998a625930409"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "rif"
+                },
+                "commit": {
+                  "oid": "a051dcd2e907a3b8726e5fcd585a87d786cf08f9"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "number": 3087,
+          "title": "docs(test): name dt plan's cells, and settle lint, docs-only and Kerberos runs",
+          "mergedAt": "2026-10-13T09:27:25Z",
+          "author": {
+            "login": "llucian-iws"
+          },
+          "reviews": {
+            "pageInfo": {
+              "hasNextPage": false,
+              "endCursor": "Y3Vyc29yOnYyOpO0MjAyNi0xMC0xM1QwOToyNzoyM1q0MjAyNi0xMC0xM1QwOToyNzoyM1rPAAAAAUfp1OA="
+            },
+            "nodes": [
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "marmos91"
+                },
+                "commit": {
+                  "oid": "b607f033d77ffe272ab6fcc0a5d1f3e529ba527c"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "number": 3085,
+          "title": "docs(test): settle the test harness RFC's open questions",
+          "mergedAt": "2026-10-13T08:56:43Z",
+          "author": {
+            "login": "llucian-iws"
+          },
+          "reviews": {
+            "pageInfo": {
+              "hasNextPage": false,
+              "endCursor": "Y3Vyc29yOnYyOpO0MjAyNi0xMC0xM1QwODo1NDoyNFq0MjAyNi0xMC0xM1QwODo1NDoyNFrPAAAAAUfj_4c="
+            },
+            "nodes": [
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "marmos91"
+                },
+                "commit": {
+                  "oid": "34433881c9c742e8698b774e531b426cff651a08"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "number": 3084,
+          "title": "test(e2e): make TestNFSv41SessionRecoveryAfterRestart able to fail",
+          "mergedAt": "2026-10-13T09:21:00Z",
+          "author": {
+            "login": "didimelli"
+          },
+          "reviews": {
+            "pageInfo": {
+              "hasNextPage": false,
+              "endCursor": "Y3Vyc29yOnYyOpO0MjAyNi0xMC0xM1QwODo0OTo1OVq0MjAyNi0xMC0xM1QwODo0OTo1OVrPAAAAAUfjNzA="
+            },
+            "nodes": [
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "rif"
+                },
+                "commit": {
+                  "oid": "c1e71f31191e5b3cc1e037a822b09e09c093ae99"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "number": 3054,
+          "title": "test(e2e): restore the system Kerberos files through one shared helper",
+          "mergedAt": "2026-10-13T11:48:59Z",
+          "author": {
+            "login": "llucian-iws"
+          },
+          "reviews": {
+            "pageInfo": {
+              "hasNextPage": false,
+              "endCursor": "Y3Vyc29yOnYyOpO0MjAyNi0xMC0xM1QxMTo0NTo0M1q0MjAyNi0xMC0xM1QxMTo0NTo0M1rPAAAAAUgA9Xc="
+            },
+            "nodes": [
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "rif"
+                },
+                "commit": {
+                  "oid": "b93bc3f43892e7f8ba63fcab6987516a2c47e2a0"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "marmos91"
+                },
+                "commit": {
+                  "oid": "b93bc3f43892e7f8ba63fcab6987516a2c47e2a0"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "number": 3053,
+          "title": "test(bench): fio test/mailbox truncate on file 06 3031",
+          "mergedAt": "2026-10-13T15:33:17Z",
+          "author": {
+            "login": "viquitorreis"
+          },
+          "reviews": {
+            "pageInfo": {
+              "hasNextPage": false,
+              "endCursor": "Y3Vyc29yOnYyOpO0MjAyNi0xMC0xM1QwNjo0MDozN1q0MjAyNi0xMC0xM1QwNjo0MDozN1rPAAAAAUfO8PU="
+            },
+            "nodes": [
+              {
+                "author": {
+                  "__typename": "Bot",
+                  "login": "copilot-pull-request-reviewer"
+                },
+                "commit": {
+                  "oid": "a51076f23e18b9d13040e5946b2978127e5ee1bc"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "viquitorreis"
+                },
+                "commit": {
+                  "oid": "a51076f23e18b9d13040e5946b2978127e5ee1bc"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "viquitorreis"
+                },
+                "commit": {
+                  "oid": "a51076f23e18b9d13040e5946b2978127e5ee1bc"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "Bot",
+                  "login": "copilot-pull-request-reviewer"
+                },
+                "commit": {
+                  "oid": "8f86d56282c0b82278422ecfa533f22450e66a35"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "rif"
+                },
+                "commit": {
+                  "oid": "8f86d56282c0b82278422ecfa533f22450e66a35"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "llucian-iws"
+                },
+                "commit": {
+                  "oid": "8f86d56282c0b82278422ecfa533f22450e66a35"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "number": 3049,
+          "title": "ci(release): changelog section in release notes, no merge commits",
+          "mergedAt": "2026-10-13T07:23:28Z",
+          "author": {
+            "login": "marmos91"
+          },
+          "reviews": {
+            "pageInfo": {
+              "hasNextPage": false,
+              "endCursor": "Y3Vyc29yOnYyOpO0MjAyNi0xMC0xMlQxNzo1MDoxNlq0MjAyNi0xMC0xMlQxNzo1MDoxNlrPAAAAAUd7-MY="
+            },
+            "nodes": [
+              {
+                "author": {
+                  "__typename": "Bot",
+                  "login": "copilot-pull-request-reviewer"
+                },
+                "commit": {
+                  "oid": "fd452c14efd5c2ae4f7d19637da048cf7d9378ba"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "marmos91"
+                },
+                "commit": {
+                  "oid": "6bd7ec2916bcf84d0e2e1c05a76e4acd9992475b"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "number": 2936,
+          "title": "fix(smb): honor encryption mode, TREE_CONNECT, and Kerberos addresses",
+          "mergedAt": "2026-10-13T14:14:18Z",
+          "author": {
+            "login": "mcpll"
+          },
+          "reviews": {
+            "pageInfo": {
+              "hasNextPage": false,
+              "endCursor": "Y3Vyc29yOnYyOpO0MjAyNi0xMC0xMlQxNTowOToxMFq0MjAyNi0xMC0xMlQxNTowOToxMFrPAAAAAUdi1lM="
+            },
+            "nodes": [
+              {
+                "author": {
+                  "__typename": "Bot",
+                  "login": "copilot-pull-request-reviewer"
+                },
+                "commit": {
+                  "oid": "35ab844f2bd105303e5c043f205f6e5265b70bc2"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "Bot",
+                  "login": "copilot-pull-request-reviewer"
+                },
+                "commit": {
+                  "oid": "59273c07bfb0c486ab2b7d6cc7533518e3312c17"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "Bot",
+                  "login": "copilot-pull-request-reviewer"
+                },
+                "commit": {
+                  "oid": "9e768078bef2f02789fa5a7cbbd054e606b0e4eb"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "Bot",
+                  "login": "copilot-pull-request-reviewer"
+                },
+                "commit": {
+                  "oid": "9ace2f0fd279bd3d654b3ae3efae29376333e13f"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "Bot",
+                  "login": "copilot-pull-request-reviewer"
+                },
+                "commit": {
+                  "oid": "9ace2f0fd279bd3d654b3ae3efae29376333e13f"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "mcpll"
+                },
+                "commit": {
+                  "oid": "9ace2f0fd279bd3d654b3ae3efae29376333e13f"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "marmos91"
+                },
+                "commit": {
+                  "oid": "9ace2f0fd279bd3d654b3ae3efae29376333e13f"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "marmos91"
+                },
+                "commit": {
+                  "oid": "4257179da823189271fa9ef069069a391798922a"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "marmos91"
+                },
+                "commit": {
+                  "oid": "4257179da823189271fa9ef069069a391798922a"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "marmos91"
+                },
+                "commit": {
+                  "oid": "4257179da823189271fa9ef069069a391798922a"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "marmos91"
+                },
+                "commit": {
+                  "oid": "4257179da823189271fa9ef069069a391798922a"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "marmos91"
+                },
+                "commit": {
+                  "oid": "4257179da823189271fa9ef069069a391798922a"
+                }
+              },
+              {
+                "author": {
+                  "__typename": "User",
+                  "login": "marmos91"
+                },
+                "commit": {
+                  "oid": "9651d1d649b1398a7c5b213c2b347a583e47a2dc"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}
