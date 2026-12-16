@@ -323,6 +323,8 @@ func TestLogonEndsWithItsContextDuringTheBind(t *testing.T) {
 	case err := <-done:
 		if err == nil {
 			t.Error("Logon after its context was cancelled during the bind: nil error, want non-nil")
+		} else if !errors.Is(err, context.Canceled) && !errors.Is(err, net.ErrClosed) && !strings.Contains(err.Error(), "closed") {
+			t.Errorf("Logon after its context was cancelled during the bind = %v, want a closed-connection or cancellation error", err)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("Logon did not return within 10s after its context was cancelled")

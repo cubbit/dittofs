@@ -508,8 +508,13 @@ func TestDialTLSResolvesThroughTheRecordsDNSServer(t *testing.T) {
 		t.Fatalf("DialTLS through the record's DNSServer: %v", err)
 	}
 	_ = c.Close()
-	if err := <-handshake; err != nil {
-		t.Errorf("the server's handshake: %v", err)
+	select {
+	case err := <-handshake:
+		if err != nil {
+			t.Errorf("the server's handshake: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("the server's handshake did not end within 10s")
 	}
 	deadline := time.After(10 * time.Second)
 	for {
