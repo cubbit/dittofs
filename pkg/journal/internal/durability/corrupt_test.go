@@ -1125,9 +1125,22 @@ func TestASyncSnapshottingItsCorruptDebtRacesTheQueueNothing(t *testing.T) {
 			x := core.Extent{Off: 4096 * (syncs.Load() + 1), Len: 4}
 			cr.lastSeq.Store(uint64(seq))
 			unlock := cr.domains.Lock(f)
-			p, err := cr.streams.For(f).Append(format.RecordHeader{
-				Kind: format.KindWrite, File: f, Extent: x, Seq: seq, Version: v, Tag: 1,
-			}, format.RecordBody{Payload: []byte("gggg"), MTime: 1})
+			var p segment.Placed
+			for {
+				p, err = cr.streams.For(f).Append(format.RecordHeader{
+					Kind: format.KindWrite, File: f, Extent: x, Seq: seq, Version: v, Tag: 1,
+				}, format.RecordBody{Payload: []byte("gggg"), MTime: 1})
+				var ns *core.NoSpaceError
+				if !errors.As(err, &ns) || ns.Limit != core.LimitSpare {
+					break
+				}
+				// The writer and the corrupt-loss worker append on one stream
+				// faster than the pool refills, so a roll may find no spare
+				// ready yet; wait for one and retry as a journal caller does.
+				if err = cr.pool.WaitSpares(context.Background()); err != nil {
+					break
+				}
+			}
 			if err == nil {
 				_, err = cr.ix.WriteRetain(1, f, index.Placed{
 					Extent: x, Record: index.RecordAt{Segment: p.Loc.Segment, Offset: uint32(p.Loc.Off)}, Version: v,
