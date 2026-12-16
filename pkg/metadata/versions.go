@@ -12,10 +12,11 @@ import (
 
 // Versions reports, over [off, off+n), each run with the highest version
 // metadata records over it — its overwrite record, the covering live ref's
-// newest, a committed hole, a removal not done, or the file's finished
-// removal at and past RemovedFrom — and the file's committed size and applied,
-// in one read, for RFC 8 §2.5's metadata reconcile and RFC 28 §3.3's
-// unnamed-range sweep. A file with no File record and no removal not done is
+// newest, a committed hole, a removal not done, or the file's RemovedThrough
+// at and past RemovedFrom — and the file's committed size and applied, in one
+// read, for RFC 8 §2.5's metadata reconcile and RFC 28 §3.3's unnamed-range
+// sweep. The removal floor is at or below applied, since phase 1 sets both in
+// one transaction. A file with no File record and no removal not done is
 // ErrStale, the value every Existence read answers for a missing file.
 func (e Existence) Versions(ctx context.Context, share entity.ShareID, file entity.FileID, off, n int64) (runs []VersionRun, size int64, applied entity.JournalVersion, err error) {
 	err = e.s.kv.View(ctx, func(r kv.Reader) error {
@@ -65,9 +66,8 @@ func (e Existence) Versions(ctx context.Context, share entity.ShareID, file enti
 
 // versionRuns cuts e at every record edge and at removedFrom, and answers
 // the highest version over each piece: a hole's, a covering live ref's
-// newest, an overwrite record's, a removal not done's, or a finished
-// removal's RemovedThrough at and past removedFrom. Adjacent pieces of one
-// version merge.
+// newest, an overwrite record's, a removal not done's, or RemovedThrough at
+// and past removedFrom. Adjacent pieces of one version merge.
 func versionRuns(e entity.Extent, holes []hole, refs []entity.ChunkRef, ovs []overwrite, ms masks, removedThrough entity.JournalVersion, removedFrom int64) []VersionRun {
 	rms := slices.Clone(ms)
 	slices.SortFunc(rms, func(a, b entity.Removal) int { return cmp.Compare(a.Extent.Offset, b.Extent.Offset) })

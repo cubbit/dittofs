@@ -79,10 +79,10 @@ func TestExistenceVersions(t *testing.T) {
 	}
 }
 
-// A finished removal floors the version metadata reports at and past
+// A recorded removal floors the version metadata reports at and past
 // RemovedFrom, so content held below that version is superseded rather than
 // current; successive removals keep the lowest start and newest version.
-func TestExistenceVersionsFinishedRemoval(t *testing.T) {
+func TestExistenceVersionsRemovalFloor(t *testing.T) {
 	ctx := context.Background()
 	versions := func(f *cfix, file entity.FileID, off, n int64) ([]VersionRun, int64, entity.JournalVersion) {
 		f.t.Helper()
@@ -135,6 +135,27 @@ func TestExistenceVersionsFinishedRemoval(t *testing.T) {
 		}
 	})
 
+	t.Run("subrange splits and clips at RemovedFrom and size", func(t *testing.T) {
+		f := newContentFix(t, nil)
+		file := f.file(0)
+		f.exist(file, write(1, 0, 10*mib))
+		f.remove(file, truncate(4, 3*mib))
+		f.resume(file)
+		f.exist(file, write(5, 3*mib, 3*mib))
+		runs, size, _ := versions(f, file, 2*mib, 2*mib)
+		if size != 6*mib {
+			t.Errorf("size %d, want %d", size, 6*mib)
+		}
+		equal(t, runs, []VersionRun{
+			{Offset: 2 * mib, Length: mib, Version: entity.JournalVersion{}},
+			{Offset: 3 * mib, Length: mib, Version: entity.VersionOf(4)},
+		})
+		equal(t, func() []VersionRun { r, _, _ := versions(f, file, 0, 2*mib); return r }(),
+			[]VersionRun{{Offset: 0, Length: 2 * mib, Version: entity.JournalVersion{}}})
+		equal(t, func() []VersionRun { r, _, _ := versions(f, file, 4*mib, 4*mib); return r }(),
+			[]VersionRun{{Offset: 4 * mib, Length: 2 * mib, Version: entity.VersionOf(4)}})
+	})
+
 	t.Run("deallocate over-drops past its end", func(t *testing.T) {
 		f := newContentFix(t, nil)
 		file := f.file(0)
@@ -146,6 +167,15 @@ func TestExistenceVersionsFinishedRemoval(t *testing.T) {
 			{Offset: 0, Length: 4 * mib, Version: entity.JournalVersion{}},
 			{Offset: 4 * mib, Length: 6 * mib, Version: entity.VersionOf(5)},
 		})
+	})
+
+	t.Run("floor applies from phase 1", func(t *testing.T) {
+		f := newContentFix(t, nil)
+		file := f.file(0)
+		f.exist(file, write(1, 0, 10*mib))
+		f.remove(file, dealloc(5, 4*mib, 2*mib))
+		runs, _, _ := versions(f, file, 7*mib, mib)
+		equal(t, runs, []VersionRun{{Offset: 7 * mib, Length: mib, Version: entity.VersionOf(5)}})
 	})
 
 	t.Run("several removals keep the lowest start and newest version", func(t *testing.T) {
@@ -176,6 +206,18 @@ func TestExistenceVersionsFinishedRemoval(t *testing.T) {
 			{Offset: 0, Length: 2 * mib, Version: entity.JournalVersion{}},
 			{Offset: 2 * mib, Length: 6 * mib, Version: entity.VersionOf(5)},
 		})
+	})
+
+	t.Run("truncate up sets no floor", func(t *testing.T) {
+		f := newContentFix(t, nil)
+		file := f.file(0)
+		f.exist(file, write(1, 0, mib))
+		f.remove(file, truncate(2, 4*mib))
+		if got := f.get(file); !got.RemovedThrough.IsZero() {
+			t.Fatalf("removedThrough %d after truncate up, want zero", got.RemovedThrough.Counter())
+		}
+		runs, _, _ := versions(f, file, 0, mib)
+		equal(t, runs, []VersionRun{{Offset: 0, Length: mib, Version: entity.JournalVersion{}}})
 	})
 }
 
