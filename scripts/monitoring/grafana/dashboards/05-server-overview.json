@@ -123,7 +123,7 @@
       "id": 2,
       "type": "stat",
       "title": "Requests/s",
-      "description": "Wire requests per second that reached routing, summed over the selected instances, nodes and protocols. This counts wire requests; one request can make several filesystem service calls. Reads 0 before the node has routed any request. Request rate by protocol and operation is in VFS and NFS.",
+      "description": "Wire requests per second that reached routing, summed over the selected instances, nodes and protocols. This counts wire requests; one request can make several filesystem service calls. Reads 0 before the node has routed any request. Request rate by protocol and operation is in VFS, NFS and SMB.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -136,7 +136,7 @@
       },
       "links": [
         {
-          "title": "VFS and NFS — request rate detail",
+          "title": "VFS, NFS and SMB — request rate detail",
           "url": "/d/dittofs-vfs-nfs?${__url_time_range}&${instance:queryparam}&${node:queryparam}&${protocol:queryparam}"
         }
       ],
@@ -202,7 +202,7 @@
       },
       "links": [
         {
-          "title": "VFS and NFS — error ratio detail",
+          "title": "VFS, NFS and SMB — error ratio detail",
           "url": "/d/dittofs-vfs-nfs?${__url_time_range}&${instance:queryparam}&${node:queryparam}&${protocol:queryparam}"
         }
       ],
@@ -258,7 +258,7 @@
       "id": 4,
       "type": "stat",
       "title": "Established connections",
-      "description": "Open connections in the established state, summed over the selected instances, nodes and protocols. Reads 0 before the node has accepted a connection. Connection state detail and handshakes are in VFS and NFS.",
+      "description": "Open connections in the established state, summed over the selected instances, nodes and protocols. Reads 0 before the node has accepted a connection. Connection state detail and handshakes are in VFS, NFS and SMB.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -271,7 +271,7 @@
       },
       "links": [
         {
-          "title": "VFS and NFS — connection detail",
+          "title": "VFS, NFS and SMB — connection detail",
           "url": "/d/dittofs-vfs-nfs?${__url_time_range}&${instance:queryparam}&${node:queryparam}&${protocol:queryparam}"
         }
       ],
@@ -324,7 +324,7 @@
       "id": 5,
       "type": "timeseries",
       "title": "Service latency by protocol (p50/p90/p99)",
-      "description": "Filesystem service call latency quantiles by protocol (p50, p90, p99), over every outcome. A protocol with no calls has no line. Per-operation latency is in VFS and NFS.",
+      "description": "Filesystem service call latency quantiles by protocol (p50, p90, p99), over every outcome. A protocol with no calls has no line. Per-operation latency is in VFS, NFS and SMB.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -337,7 +337,7 @@
       },
       "links": [
         {
-          "title": "VFS and NFS — per-operation latency",
+          "title": "VFS, NFS and SMB — per-operation latency",
           "url": "/d/dittofs-vfs-nfs?${__url_time_range}&${instance:queryparam}&${node:queryparam}&${protocol:queryparam}"
         }
       ],
@@ -415,7 +415,7 @@
       "id": 6,
       "type": "timeseries",
       "title": "Service error ratio by protocol",
-      "description": "Share of filesystem service calls that ended with an error, per protocol: errors over all calls, delays included. outcome=\"error\" includes routine errors such as not_found, so watch for a change, not a level. A protocol with no calls has no line rather than an error ratio, and gaps are not joined. Per-operation error detail is in VFS and NFS.",
+      "description": "Share of filesystem service calls that ended with an error, per protocol: errors over all calls, delays included. outcome=\"error\" includes routine errors such as not_found, so watch for a change, not a level. A protocol with no calls has no line rather than an error ratio, and gaps are not joined. Per-operation error detail is in VFS, NFS and SMB.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -428,7 +428,7 @@
       },
       "links": [
         {
-          "title": "VFS and NFS — per-operation detail",
+          "title": "VFS, NFS and SMB — per-operation detail",
           "url": "/d/dittofs-vfs-nfs?${__url_time_range}&${instance:queryparam}&${node:queryparam}&${protocol:queryparam}"
         }
       ],
@@ -1165,7 +1165,7 @@
       "id": 18,
       "type": "stat",
       "title": "Unmapped errors and handler panics",
-      "description": "Errors no row of the adapter's error table maps, plus handlers that panicked, over the selected protocols in the dashboard time range. Both read zero on a healthy node; any value is a bug to report. Detail is in VFS and NFS.",
+      "description": "Errors no row of the adapter's error table maps, plus handlers that panicked, over the selected protocols in the dashboard time range. Both read zero on a healthy node; any value is a bug to report. Detail is in VFS, NFS and SMB.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1178,7 +1178,7 @@
       },
       "links": [
         {
-          "title": "VFS and NFS — unmapped errors and panics",
+          "title": "VFS, NFS and SMB — unmapped errors and panics",
           "url": "/d/dittofs-vfs-nfs?${__url_time_range}&${instance:queryparam}&${node:queryparam}&${protocol:queryparam}"
         }
       ],

@@ -460,7 +460,7 @@ Nine dashboards are provisioned from
 import. Each title starts with its number and a dot, so the list sorts in
 reading order: `05. Server Overview`, `10. Node State`, `20. Performance`,
 `30. System Limits`, `40. Engine`, `50. Journal`, `60. Journal Traces`,
-`70. Metadata Store`, `80. VFS and NFS`.
+`70. Metadata Store`, `80. VFS, NFS and SMB`.
 
 `05. Server Overview` is the landing page for "is anything wrong right now?":
 requests, errors, connections and latency, the offload and removal backlog,
@@ -492,12 +492,18 @@ panels, by the flags our node exporter is started with rather than by the
 panels: a DittoFS mount under benchmark doesn't get FSSTAT'd on every scrape
 and can't hang a scrape on a stuck mount.
 
-`80. VFS and NFS` (`80-vfs-nfs.json`) shows the filesystem service and the NFS
-adapter from the node's own `dittofs_*` series: requests in flight, caches,
-request rate, throughput, per-stage wire latency, per-operation service
-latency and per-operation service calls. The errors and refusals row adds
-per-operation service errors, the service error ratio per protocol and
-sign-in attempts by protocol, mechanism and outcome.
+`80. VFS, NFS and SMB` (`80-vfs-nfs.json`; the uid `dittofs-vfs-nfs` and
+filename are kept so the existing dashboard is replaced in place) shows the
+filesystem service and the NFS and SMB adapters from the node's own
+`dittofs_*` series: requests in flight, caches, request rate, throughput,
+per-stage wire latency, per-operation service latency and per-operation
+service calls. The errors and refusals row adds per-operation service errors,
+the service error ratio per protocol and sign-in attempts by protocol,
+mechanism and outcome. Its Protocol selector lists the adapter protocols
+reported by the selected nodes (`nfs3`, `nfs4`, `smb`), and All includes all
+of them; panels that do not split by protocol ignore it, as does the sign-in
+panel, whose protocol label is `nfs`/`smb`. Replay hits and shortened reads
+are NFS-only and chain splits are SMB-only.
 
 `70. Metadata Store` (`70-metadata-store.json`) shows the metadata store's
 process series (memory, CPU, goroutines and threads, descriptors, GC), its

@@ -1290,7 +1290,7 @@ print_urls() {
     info "Grafana:       http://127.0.0.1:$port  (localhost only; ssh -L $port:localhost:$port <host> on remote machines)"
     print_otlp_hint
     info "Metrics:       node $(metrics_targets_summary) via the host-side collector (job dittofs)"
-    info "Dashboards:    'DittoFS' folder: 05. Server Overview, 10. Node State, 20. Performance, 30. System Limits, 40. Engine, 50. Journal, 60. Journal Traces, 70. Metadata Store, 80. VFS and NFS"
+    info "Dashboards:    'DittoFS' folder: 05. Server Overview, 10. Node State, 20. Performance, 30. System Limits, 40. Engine, 50. Journal, 60. Journal Traces, 70. Metadata Store, 80. VFS, NFS and SMB"
     info "Stop with:     scripts/monitoring.sh stop   (stop --purge also wipes the data)"
 }
 

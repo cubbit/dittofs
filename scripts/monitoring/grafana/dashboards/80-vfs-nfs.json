@@ -1,6 +1,6 @@
 {
   "uid": "dittofs-vfs-nfs",
-  "title": "80. VFS and NFS",
+  "title": "80. VFS, NFS and SMB",
   "editable": false,
   "refresh": "5s",
   "time": {
@@ -11,7 +11,8 @@
   "tags": [
     "dittofs",
     "vfs",
-    "nfs"
+    "nfs",
+    "smb"
   ],
   "schemaVersion": 41,
   "version": 4,
@@ -78,8 +79,9 @@
         "refresh": 1,
         "multi": true,
         "includeAll": true,
+        "allValue": ".*",
         "sort": 1,
-        "regex": "/^nfs.*/",
+        "regex": "",
         "options": [],
         "current": {
           "selected": true,
@@ -610,7 +612,7 @@
       "id": 10,
       "type": "timeseries",
       "title": "Wire latency by stage (p50)",
-      "description": "The p50 time a request spends in each adapter stage around the service call (decode, admit, reply wait, resolve ids, encode, send...). reply_wait is time waiting for room in the reply pool, so a rising reply_wait means the reply pool is the limit. The service call itself is not a stage here.",
+      "description": "The p50 time a request spends in each adapter stage around the service call (decode, admit, reply wait, resolve ids, encode, send...). reply_wait is time waiting for room in the reply pool, so a rising reply_wait means the reply pool is the limit. The service call itself is not a stage here. The quantiles aggregate the protocols selected above.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -668,7 +670,7 @@
       "id": 11,
       "type": "timeseries",
       "title": "Wire latency by stage (p99)",
-      "description": "The p99 time a request spends in each adapter stage around the service call (decode, admit, reply wait, resolve ids, encode, send...). reply_wait is time waiting for room in the reply pool, so a rising reply_wait means the reply pool is the limit. The service call itself is not a stage here.",
+      "description": "The p99 time a request spends in each adapter stage around the service call (decode, admit, reply wait, resolve ids, encode, send...). reply_wait is time waiting for room in the reply pool, so a rising reply_wait means the reply pool is the limit. The service call itself is not a stage here. The quantiles aggregate the protocols selected above.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -726,7 +728,7 @@
       "id": 12,
       "type": "timeseries",
       "title": "Filesystem service latency by operation (p50)",
-      "description": "The p50 time each filesystem service call takes, by operation (vfs_op_seconds), over every outcome: the service call itself, which the wire latency panels leave out, so a slow read, write or lookup shows here by name.",
+      "description": "The p50 time each filesystem service call takes, by operation (vfs_op_seconds), over every outcome: the service call itself, which the wire latency panels leave out, so a slow read, write or lookup shows here by name. The quantiles aggregate the protocols selected above.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -784,7 +786,7 @@
       "id": 13,
       "type": "timeseries",
       "title": "Filesystem service latency by operation (p99)",
-      "description": "The p99 time each filesystem service call takes, by operation (vfs_op_seconds), over every outcome: the service call itself, which the wire latency panels leave out, so a slow read, write or lookup shows here by name.",
+      "description": "The p99 time each filesystem service call takes, by operation (vfs_op_seconds), over every outcome: the service call itself, which the wire latency panels leave out, so a slow read, write or lookup shows here by name. The quantiles aggregate the protocols selected above.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1090,7 +1092,7 @@
       "id": 16,
       "type": "timeseries",
       "title": "Replays, chain splits and shortened reads",
-      "description": "Requests answered from the replay cache (client retransmits), chains whose reply went out in more than one record, by reason, and compound reads whose count was lowered to fit the record cap or the session's reply size. A split for reply_pool means the reply pool was the limit.",
+      "description": "Requests answered from the replay cache (client retransmits), chains whose reply went out in more than one record, by reason, and compound reads whose count was lowered to fit the record cap or the session's reply size. A split for reply_pool means the reply pool was the limit. Replay hits and shortened reads are NFS-only: the SMB adapter answers no request from a replay cache, and only an NFSv4 compound read is shortened, so their smb series stay at zero. Chain splits are SMB-only: NFS requests never chain within a record, so their nfs3 and nfs4 series stay at zero.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1389,7 +1391,7 @@
       "id": 20,
       "type": "timeseries",
       "title": "Filesystem service: callback errors and refused deferred unlinks",
-      "description": "Callbacks to clients (lock waits, recalls, notifications) that failed or found no path to the client, by kind, and deletes-on-close refused after their client closed, which leave the file under its name. A steady callback error rate means clients do not answer recalls; refused deferred unlinks leave files behind.",
+      "description": "Callbacks to clients (lock waits, recalls, notifications) that failed or found no path to the client, by kind, and deletes-on-close refused after their client closed, which leave the file under its name. A steady callback error rate means clients do not answer recalls; refused deferred unlinks leave files behind. Callback errors are NFS-only; deferred unlink refusals apply to both NFS and SMB.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1478,7 +1480,7 @@
       "id": 24,
       "type": "timeseries",
       "title": "Sign-in attempts by protocol, mechanism and outcome",
-      "description": "Sign-in attempts per second, by protocol, mechanism and outcome. These count attempts, not distinct users. ok is a successful sign-in; a rise in failure outcomes such as logon_failure (including NTLM turned off), disabled, invalid, unknown_domain, throttled, replay or no_pac may indicate a client, directory or credential problem; throttled or replay can also mean password guessing or a replayed ticket. unavailable means the attempt could not be decided, such as a store, keytab, secret provider, directory or domain controller fault, or the node not being ready. Not filtered by the Protocol picker: sign-ins are labelled nfs or smb, and SMB sign-ins will appear here when the SMB adapter signs in. No label carries a user or principal name. A series starts at its first attempt, so rate() cannot show a new outcome until it recurs.",
+      "description": "Sign-in attempts per second, by protocol, mechanism and outcome. These count attempts, not distinct users. ok is a successful sign-in; a rise in failure outcomes such as logon_failure (including NTLM turned off), disabled, invalid, unknown_domain, throttled, replay or no_pac may indicate a client, directory or credential problem; throttled or replay can also mean password guessing or a replayed ticket. unavailable means the attempt could not be decided, such as a store, keytab, secret provider, directory or domain controller fault, or the node not being ready. Not filtered by the Protocol picker: sign-ins are labelled nfs or smb, not the adapter protocols nfs3 and nfs4; the two label sets differ on purpose. SMB sign-ins will appear here when the SMB adapter signs in. No label carries a user or principal name. A series starts at its first attempt, so rate() cannot show a new outcome until it recurs.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"

@@ -17,10 +17,15 @@ const dashboardDir = "../../scripts/monitoring/grafana/dashboards"
 var journalSeriesName = regexp.MustCompile(`dittofs_journal_[a-zA-Z0-9_:]+`)
 
 type grafanaDashboard struct {
+	Title      string         `json:"title"`
+	UID        string         `json:"uid"`
 	Panels     []grafanaPanel `json:"panels"`
 	Templating struct {
 		List []struct {
-			Query json.RawMessage `json:"query"`
+			Name     string          `json:"name"`
+			Query    json.RawMessage `json:"query"`
+			Regex    string          `json:"regex"`
+			AllValue string          `json:"allValue"`
 		} `json:"list"`
 	} `json:"templating"`
 }
