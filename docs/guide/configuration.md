@@ -118,14 +118,14 @@ Rules that catch people out:
 
 ## Not working as documented yet
 
-> **Not working as documented yet.** Three keys behave differently from
+> **Not working as documented yet.** Two keys behave differently from
 > [the table below](#the-keys) on this version:
 >
 > - `dfs config validate` refuses a file without `keys.protocol`, while `dfs init`
 >   and `dfs start` run without it.
 > - `api.listen` takes one address: the node refuses to start with a second.
 >
-> `dfs config validate` passes the last two of these, and also passes overlapping
+> `dfs config validate` passes the second of these, and also passes overlapping
 > `adapters.listen` entries: only `dfs start` refuses them. So a clean `validate`
 > does not yet promise a clean start.
 
