@@ -759,3 +759,25 @@ func TestLookupByNumberIsExact(t *testing.T) {
 		})
 	}
 }
+
+// Lookup asks the directory nothing for an empty value, since LDAP holds no
+// empty one, and refuses an unknown key without dialling or searching.
+func TestLookupEmptyValueOrUnknownKeyAsksNothing(t *testing.T) {
+	e := newEnv(t)
+	f := e.faulty(t)
+	c := e.client(f.Dial)
+	a, ok, err := c.Lookup(context.Background(), directory.ByUserName, nil)
+	if err != nil || ok || a.DN != "" {
+		t.Errorf("Lookup with an empty value = %q, %v, %v; want zero answer, false, nil", a.DN, ok, err)
+	}
+	if len(f.Queries()) != 0 || len(f.Dials()) != 0 {
+		t.Errorf("Lookup with an empty value made %d queries and %d dials, want none", len(f.Queries()), len(f.Dials()))
+	}
+	a, ok, err = c.Lookup(context.Background(), directory.Key(99), []byte("x"))
+	if err == nil || ok || a.DN != "" {
+		t.Errorf("Lookup with an unknown key = %q, %v, %v; want zero answer, false, an error", a.DN, ok, err)
+	}
+	if len(f.Queries()) != 0 || len(f.Dials()) != 0 {
+		t.Errorf("Lookup with an unknown key made %d queries and %d dials, want none", len(f.Queries()), len(f.Dials()))
+	}
+}

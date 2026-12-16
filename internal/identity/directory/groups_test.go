@@ -606,3 +606,46 @@ func TestLookupSIDs(t *testing.T) {
 		t.Errorf("LookupSIDs with a SID two entries hold = %d answers, %v; want none, ErrUnavailable", len(got), err)
 	}
 }
+
+// A closure that cannot be resolved fails ErrUnavailable and answers no
+// partial closure, whether a tokenGroups lookup fails, a hidden tokenGroups
+// forces a primary-group lookup that fails, or primaryGroupID is not a number
+// or names no group.
+func TestGroupsADUnresolvableClosureIsUnavailable(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		hidden bool
+		pg     string
+		rule   *sim.Rule
+	}{
+		{"tokenGroups lookup fails", false, "", &sim.Rule{Op: "search", Key: "(|(objectSid=*", Action: sim.FaultAction{Err: errors.New("lost")}}},
+		{"primary group lookup fails", true, "", &sim.Rule{Op: "search", Key: "(|(objectSid=*", Action: sim.FaultAction{Err: errors.New("lost")}}},
+		{"primaryGroupID not a number", true, "x", nil},
+		{"primaryGroupID names no group", true, "9999", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			var attrs map[string][][]byte
+			if tc.pg != "" {
+				attrs = map[string][][]byte{"primaryGroupID": {[]byte(tc.pg)}}
+			}
+			user := e.d.AddUser(t, "alice", attrs)
+			e.d.AddGroup(t, "g1", map[string][][]byte{"member": {[]byte(user)}})
+			if tc.hidden {
+				e.d.HideTokenGroups()
+			}
+			var rules []sim.Rule
+			if tc.rule != nil {
+				rules = append(rules, *tc.rule)
+			}
+			f := e.faulty(t, rules...)
+			got, err := e.client(f.Dial).Groups(context.Background(), directory.Answer{DN: user})
+			if !errors.Is(err, vfserr.ErrUnavailable) {
+				t.Errorf("Groups with %s = %v, %v; want vfserr.ErrUnavailable", tc.name, got, err)
+			}
+			if len(got) != 0 {
+				t.Errorf("Groups with %s answered %d groups, want none", tc.name, len(got))
+			}
+		})
+	}
+}
