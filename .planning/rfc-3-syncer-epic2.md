@@ -199,7 +199,9 @@ which E3 to E7 write over T2.2's `Link`, and a lifetime count as the source of h
   B, and RFC 8 offload plan epic 21 write against it; four authors growing it by need would race
   on its shape. `Run(t, Opener, run)` opens an `Env` per row and runs it through `run`. `Env` carries the syncer, the store it
   was built over, the remote store to read back, a way to build a put's attempt without
-  importing the codec (`NewPut`, which the opener backs with `codec.Store.NewPut`), the chunk
+  importing the codec (`NewPut`, which the opener backs with `codec.Store.NewPut`; it ranges `src`
+  exactly once, to name the block, so a row can tell that range from the codec's (added
+  2026-12-16)), the chunk
   maker whose hash the codec verifies, `Wait`, and `Faults`. It also carries two optional sizes,
   `MaxChunk` and `BlockTarget`, the largest chunk a put may carry and the namespaces' block
   target, from which a row builds the largest block a carver cuts; an opener that leaves either
