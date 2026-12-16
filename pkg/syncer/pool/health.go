@@ -12,8 +12,8 @@ import (
 type dirState struct {
 	unhealthy bool
 	// byWindow marks a direction turned by its own evidence: the failure
-	// window, an ErrDenied re-trip, or a failed pair of its own probes. Only
-	// its own probes re-admit it; the shared probe passed while it failed.
+	// window, an ErrDenied re-trip, a pair turned by its own probe, or an own
+	// probe failing while it is unhealthy. Only its own probes re-admit it.
 	byWindow            bool
 	cause               error         // the latest counted error before the turn; nil while healthy
 	n                   int           // the backoff's count, from one
@@ -56,19 +56,37 @@ type event struct {
 // effect is what a step changed that its caller acts on.
 type effect struct {
 	turnedUnhealthy, turnedHealthy bool
-	ownProbeAt                     time.Duration // when an own-evidence direction's next own probe falls due; 0 none
+	ownProbeAt                     time.Duration // while only own probes re-admit the direction, when the next falls due; 0 otherwise
+}
+
+// ownDue is the effect that schedules a direction's next own probe at at,
+// while only its own probes can re-admit it; otherwise none.
+func (s dirState) ownDue(at time.Duration) effect {
+	if s.unhealthy && s.byWindow {
+		return effect{ownProbeAt: at}
+	}
+
+	return effect{}
 }
 
 // next is every health transition of one direction (RFC 3 §2.8): it returns
 // the state e leaves s in at now, and what changed.
 //
 // A probe answered ErrThrottled is neither a pass nor a failure, so it leaves
-// s as it was; it is matched before any other error, since it wraps
-// ErrTransient. Every other probe error fails, a get probe's ErrNotFound
-// included. Two consecutive failures turn a healthy direction, the second's
-// error its cause; two consecutive passes re-admit an unhealthy one once its
-// backoff has run. Shared evidence never changes a direction turned by its
-// own.
+// s as it was, and the next probe falls due an interval later; it is matched
+// before any other error, since it wraps ErrTransient. Every other probe
+// error fails, a get probe's ErrNotFound included. Two consecutive failures
+// turn a healthy direction, the second's error its cause; two consecutive
+// passes re-admit an unhealthy one once its backoff has run.
+//
+// A direction turned by its own evidence, the failure window, an ErrDenied
+// re-trip or a pair whose turning result was its own probe, ignores shared
+// evidence, and a failed own probe makes an unhealthy direction one: the
+// shared probe passing says nothing of this store's namespace. While it is
+// one, every probe result names when its next own probe falls due: at once
+// after a first pass, an interval after a throttled answer, a backoff after a
+// failure, and at the backoff's end after a pair that passed too early, so a
+// caller that schedules from ownProbeAt is never left with none.
 //
 // decision: the failure window is a streak since the last success, not a ring
 // of outcomes: the first counting failure starts it, a counting failure ending
@@ -93,8 +111,11 @@ type effect struct {
 func next(s dirState, e event, now time.Duration) (dirState, effect) {
 	switch e.kind {
 	case probeOwn, probeShared:
-		if errors.Is(e.err, remote.ErrThrottled) || (e.kind == probeShared && s.byWindow) {
+		if e.kind == probeShared && s.byWindow {
 			return s, effect{}
+		}
+		if errors.Is(e.err, remote.ErrThrottled) {
+			return s, s.ownDue(now + probeInterval)
 		}
 		s.lastProbe = e.err
 		if e.err != nil {
@@ -102,17 +123,22 @@ func next(s dirState, e event, now time.Duration) (dirState, effect) {
 		} else {
 			s.run = max(s.run, 0) + 1
 		}
+		if e.kind == probeOwn && e.err != nil && s.unhealthy {
+			s.byWindow = true
+		}
 
 		switch {
 		case !s.unhealthy && s.run <= -probesToTurn:
 			return turn(s, e.err, e.kind == probeOwn, now)
 		case s.unhealthy && s.run >= probesToTurn && now >= s.turned+s.backoff():
 			return readmit(s, now)
-		case s.byWindow && e.err != nil:
-			return s, effect{ownProbeAt: now + s.backoff()}
+		case e.err != nil:
+			return s, s.ownDue(now + s.backoff())
+		case s.run < probesToTurn:
+			return s, s.ownDue(now)
 		}
 
-		return s, effect{}
+		return s, s.ownDue(s.turned + s.backoff())
 
 	case transferOK:
 		if !s.unhealthy {
