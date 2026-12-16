@@ -1019,9 +1019,13 @@ func TestGetIndexReportsTheStoredRanges(t *testing.T) {
 	other[31] ^= 1
 	g.replace(t, other, g.object(t, name))
 	g.recs.m[other] = g.recs.m[name]
+	got, g.rec.failed = nil, nil
 	r := collect(g.s.Get(t.Context(), other, nil, m))
 	if len(r.errs) != 1 || !errors.Is(r.errs[0], remote.ErrCorrupt) {
 		t.Fatalf("Get under another name yielded errors %v, want one ErrCorrupt", r.errs)
+	}
+	if _, f := g.rec.snapshot(); !slices.Equal(f, []string{"name"}) {
+		t.Fatalf("Get under another name: failures %q, want one name: the read must reach the name check", f)
 	}
 	if len(got) != 0 {
 		t.Errorf("Get under another name: Index called %d times, want never", len(got))
