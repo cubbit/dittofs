@@ -1072,7 +1072,7 @@ func (t tester) run(test string, limit time.Duration) testRun {
 			printed = strings.Join(argv, " ")
 		}
 		if t.server != nil {
-			wrapped, err := t.server.Command(argv, t.dir, t.own, asRoot(t.cell))
+			wrapped, err := t.server.Command(argv, t.dir, t.own, slices.Contains(t.cell.Unit.Needs, "root"))
 			if err != nil {
 				return testRun{result: report.NotRun, notRun: []string{err.Error()}}
 			}

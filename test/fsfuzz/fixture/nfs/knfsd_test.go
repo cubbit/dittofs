@@ -25,8 +25,8 @@ func TestMountOptions(t *testing.T) {
 	if !strings.Contains(MountOptions("3", "", nil), "mountproto=tcp") {
 		t.Error("v3 should name the mount protocol")
 	}
-	if o := MountOptions("4.1", "12049", nil); !strings.Contains(o, "port=12049") {
-		t.Errorf("the DittoFS port should override the default: %s", o)
+	if o := MountOptions("4.1", "12049", nil); !strings.Contains(o, "port=12049") || strings.Contains(o, "mountport=") {
+		t.Errorf("the DittoFS port should override the default, and v4 names no mount port: %s", o)
 	}
 	if o := MountOptions("3", "12049", nil); !strings.Contains(o, "mountport=12049") {
 		t.Errorf("NFSv3 DittoFS mount should name the mount port: %s", o)

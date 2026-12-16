@@ -1152,9 +1152,10 @@ suites:
         blocking: false
       nfs:
         # decision: 50 rounds, the same fixed block as the reference control,
-        # so a round that diverges here points at DittoFS. The namespaced
-        # client gives the reference its own rpcbind and statd beside the
-        # DittoFS share, which registers on the host's rpcbind.
+        # so a round that diverges here points at DittoFS; --stop ends the block
+        # at the first untriaged divergence. The namespaced client gives the
+        # reference its own rpcbind and statd beside the DittoFS share, which
+        # registers on the host's rpcbind.
         # decision: the reference knfsd mounts its nfsd filesystem again inside
         # the client's network namespace, so it exports and listens there
         # rather than on the host's stack.

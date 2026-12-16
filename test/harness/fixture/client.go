@@ -81,9 +81,9 @@ func (c *clients) enter(i int, wd string, argv ...string) []string {
 	return append(append(enter, "--"), argv...)
 }
 
-// rootClient is argv entered in client 1's namespaces, without changing whom
-// it runs as. The caller supplies root and env: run.go wraps it in sudo -n
-// env when dt runs as a user, or executes it as root when dt runs as root.
+// rootClient is argv entered in client 1's namespaces for a root suite,
+// without setpriv. run.go wraps it in sudo -n env when dt runs as a user, and
+// runs it as root with its environment when dt runs as root.
 func (c *clients) rootClient(argv []string, dir string) []string {
 	return c.enter(1, dir, argv...)
 }

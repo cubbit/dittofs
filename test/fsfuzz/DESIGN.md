@@ -1413,7 +1413,8 @@ are gone is not used to stop a running server.
   citing the rule it follows (`spec: RFC 22 §12.2`).
   `run` refuses a file with an entry that has neither, an issue that is neither a number nor
   a URL, a field it does not know, a signature and `where` listed twice, or a `where` key or
-  value outside the protocol's mount domain.
+  value outside the protocol's mount domain. An explicit `--known` path that does not exist
+  is refused; a DittoFS side's default protocol file may be absent and loads as empty.
   An entry excuses that signature only under the mount options it names, and only for a
   signature it names exactly, per RFC 29's grading rule that a known-failure entry
   names one check, not a class of outcomes. `where` is a map of option to value, as RFC 29
@@ -1463,7 +1464,8 @@ the cell's budget. With `--stop`, the rounds after the first divergence are not 
 run, because the run exits 1 on that divergence rather than finishing the block. The DittoFS
 base cell stays not run, and off the workflow's schedule, until the node serves SMB. The NFS
 DittoFS cell `fs-fuzz/nfs` runs a fixed 50-round NFSv3 block against a DittoFS share beside
-the knfsd reference, starting non-blocking; new divergences are triaged under #8090.
+the knfsd reference, starting non-blocking and stopping at the first untriaged divergence;
+new divergences are triaged under #8090.
 
 At the end of a `run`, a mount-option coverage table is written to
 `{reports}/mount-options.txt` and its path is printed: for every option and value the run's

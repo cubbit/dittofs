@@ -36,7 +36,8 @@ go build -o /var/tmp/fsfuzz-bin ./test/fsfuzz/cmd/fsfuzz   # as yourself, not ro
 
 Nightly, `dt` runs `fs-fuzz/samba` on a random block of rounds, `fs-fuzz/knfsd` as the NFSv3
 reference control, and `fs-fuzz/nfs` with DittoFS as the NFSv3 DUT. The random cells' log names
-the range and commit, and a failure names its round and the report directory. Replaying needs the fixture up
+the range and commit; the fixed NFS cells record the commit in the report. A failure names its
+round and the report directory. Replaying needs the fixture up
 first (`fixture up --proto smb --dut ref`), then at that commit
 `fsfuzz run --proto smb --dut ref --gen <report's gen> --from <round> --count 1`, or from the
 report's `minimized.plan` when minimisation completed (`original.plan` is always there). An

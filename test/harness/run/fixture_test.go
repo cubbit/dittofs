@@ -309,8 +309,14 @@ func TestRootCommandOnTheClient(t *testing.T) {
 	if !server.clientRoot {
 		t.Error("the fixture's Command was not told the suite runs as root")
 	}
-	if !strings.Contains(out, "[dt] $ sudo -n env -C ") || !strings.Contains(out, "nsenter -- true") {
-		t.Errorf("printed:\n%s", out)
+	line := ""
+	for _, l := range strings.Split(out, "\n") {
+		if strings.HasPrefix(l, "[dt] $ ") && strings.HasSuffix(l, "nsenter -- true") {
+			line = l
+		}
+	}
+	if line == "" || strings.Index(line, "sudo -n env -C ") > strings.Index(line, "nsenter -- true") || !strings.Contains(line, "sudo -n env -C ") {
+		t.Errorf("root command not wrapped through sudo and nsenter in order:\n%s", out)
 	}
 }
 

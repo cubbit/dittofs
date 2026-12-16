@@ -92,8 +92,8 @@ type Server struct {
 }
 
 // Command is argv as a cell's test runs it, in dir with env added: on the
-// fixture's namespaced client, as the user dt runs as or as root for a root
-// suite, or else as it is.
+// fixture's namespaced client, as the user dt runs as, or without setpriv on
+// a root suite (whose caller runs it as root), or else as it is.
 func (s *Server) Command(argv []string, dir string, env []string, root bool) ([]string, error) {
 	if s.clients == nil {
 		return argv, nil

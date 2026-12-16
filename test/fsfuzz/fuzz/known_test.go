@@ -45,7 +45,7 @@ func TestLoadKnownEnforcesTheRule(t *testing.T) {
 	if err := load(""); err != nil {
 		t.Errorf("an empty file: %v", err)
 	}
-	if _, err := LoadKnown("../known-smb.yaml"); err != nil {
+	if _, err := LoadKnown("../known-smb.yaml", "smb"); err != nil {
 		t.Errorf("the repository's SMB list: %v", err)
 	}
 	if _, err := LoadKnown("../known-nfs.yaml", "nfs"); err != nil {
