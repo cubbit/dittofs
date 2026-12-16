@@ -18,6 +18,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/syncer"
 	"github.com/cubbit/dittofs/pkg/syncer/pool"
 	"github.com/cubbit/dittofs/pkg/syncer/syncertest"
+	"github.com/cubbit/dittofs/pkg/transform"
 )
 
 // recorder wraps an attempt to record each call as it enters and as it
@@ -60,12 +61,13 @@ func loopEnv(t *testing.T, up int) (*env, *outcomes) {
 	return loopEnvOver(t, up, remote.ChecksumNone)
 }
 
-// loopEnvOver is loopEnv over a store taking the checksum sum. A store that
-// checks a checksum refuses a corrupt body, so the codec makes no try of a
-// Put wait for another, and only the syncer orders overlapping tries.
-func loopEnvOver(t *testing.T, up int, sum remote.Checksum) (*env, *outcomes) {
+// loopEnvOver is loopEnv over a store taking the checksum sum, its codec over
+// the chain of the transforms cfg names. A store that checks a checksum
+// refuses a corrupt body, so the codec makes no try of a Put wait for
+// another, and only the syncer orders overlapping tries.
+func loopEnvOver(t *testing.T, up int, sum remote.Checksum, cfg ...transform.Config) (*env, *outcomes) {
 	t.Helper()
-	e := newEnvOver(t, up, 1, envMax, sum)
+	e := newEnvOver(t, up, 1, envMax, sum, cfg...)
 	o := &outcomes{}
 	pool.SetOutcomeHook(e.s, pool.UploadHalf, o.hook)
 	e.register(t)

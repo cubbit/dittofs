@@ -261,4 +261,9 @@ const (
 	MaxThrottledAttempts = maxThrottledAttempts
 	BackoffBase          = backoffBase
 	TokenTenths          = tokenTenths
+	MaxErrorAttempts     = maxErrorAttempts
+	BackoffCap           = backoffCap
+	ReserveDen           = reserveDen
+	TailWindow           = tailWindow
+	TailSharePercent     = tailSharePercent
 )

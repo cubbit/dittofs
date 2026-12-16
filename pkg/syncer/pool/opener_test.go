@@ -38,6 +38,10 @@ const (
 	envTarget    = 4 << 20
 	envMaxChunks = 1024
 	envVersion   = 1 // the block format version the codec writes
+
+	// smallMax is the codec's chunk maximum in the envs that put or get
+	// small blocks.
+	smallMax = 64 << 10
 )
 
 // suitePut writes a counter into the last bytes of each put's nonce, so no
@@ -73,12 +77,13 @@ type env struct {
 
 // newCodec builds the store half of an env: the codec, cutting chunks of at
 // most maxChunk bytes, over a fresh in-memory store under the fault wrapper,
-// with the empty chain pinned, and the figures pool.New reads from them; the
-// store takes the checksum sum. It builds no syncer.
-func newCodec(tb testing.TB, maxChunk int, sum remote.Checksum) *env {
+// with the chain of the transforms named in cfg pinned, the empty chain when
+// none is, and the figures pool.New reads from them; the store takes the
+// checksum sum. It builds no syncer.
+func newCodec(tb testing.TB, maxChunk int, sum remote.Checksum, cfg ...transform.Config) *env {
 	tb.Helper()
 	ctx := context.Background()
-	c, err := chain.NewChain(ctx, nil, keystest.NewMemory(), chain.Deps{
+	c, err := chain.NewChain(ctx, cfg, keystest.NewMemory(), chain.Deps{
 		Logger: slog.New(slog.DiscardHandler), Recorder: noRecorder{}, Encrypts: func(entity.NamespaceID) bool { return false },
 	})
 	if err != nil {
@@ -130,10 +135,11 @@ func newEnv(tb testing.TB, up, fetch, maxChunk int) *env {
 	return newEnvOver(tb, up, fetch, maxChunk, remote.ChecksumNone)
 }
 
-// newEnvOver is newEnv over a store taking the checksum sum.
-func newEnvOver(tb testing.TB, up, fetch, maxChunk int, sum remote.Checksum) *env {
+// newEnvOver is newEnv over a store taking the checksum sum, its codec over
+// the chain of the transforms cfg names.
+func newEnvOver(tb testing.TB, up, fetch, maxChunk int, sum remote.Checksum, cfg ...transform.Config) *env {
 	tb.Helper()
-	e := newCodec(tb, maxChunk, sum)
+	e := newCodec(tb, maxChunk, sum, cfg...)
 	e.clock = newEnvClock()
 	e.cfg.UploadWorkers, e.cfg.FetchWorkers = up, fetch
 	e.cfg.Clock, e.cfg.Logger = e.clock, slog.New(slog.DiscardHandler)

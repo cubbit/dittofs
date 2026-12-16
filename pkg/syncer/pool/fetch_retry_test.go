@@ -278,11 +278,10 @@ func TestFetchReportsItsEighthThrottledAttempt(t *testing.T) {
 func TestFetchReserveIsForDemandFetches(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
-		const reserveDen = 4 // RFC 3 §2.4: the reserve is a quarter of the bucket
 		e, _ := getEnv(t, 4)
 		name, cs, _ := e.putBlock(t, 1)
 		full := pool.BudgetTenths(e.s, pool.FetchHalf, e.id)
-		reserve := full / reserveDen
+		reserve := full / pool.ReserveDen
 		fail := func() func() { u, _ := e.faults(t).Fail(remote.DirGet, remote.ErrTransient, 1); return u }
 		// Demand fetches failing once each spend a token apiece.
 		for i := range (full - reserve) / pool.TokenTenths {
