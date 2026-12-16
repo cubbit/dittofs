@@ -11,10 +11,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
+	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
@@ -39,6 +41,8 @@ var soakSeed = flag.Uint64(
 // a metadata reconcile, which a later start-time reconcile is to settle. The
 // faults a run must fire are counted over the gate seeds together, not per
 // seed: a seed's schedule may fire none of a kind, and the list still must.
+// Seed 17 is the one whose failed sync window drops a write a Commit then
+// finds, so it holds the list's floor of one resend.
 //
 // ponytail: a fixed list finds only what these seeds reach. Upgrade to a
 // time-boxed run of fresh seeds, each one logged, when the nightly budget
@@ -75,7 +79,8 @@ const (
 var errInjected = errors.New("soak: an injected fault")
 
 // The schedules' rules. A write may be lost or silently torn, a sync may
-// fail, and a store transaction may fail. None delays: a delay waits on the
+// fail, dropping what it held (staleOnFailure), and a store transaction may
+// fail. None delays: a delay waits on the
 // test clock, which only the writer moves, between calls. The sync and store
 // rules fire on the first call that matches each, so every seed that reaches
 // both fires both sides.
@@ -93,6 +98,42 @@ var (
 		{Op: kvtest.OpUpdate, Key: "*", From: 1, Count: 1, Action: sim.FaultAction{Err: errInjected}},
 	}
 )
+
+// staleOnFailure makes a segment serve its durable image from the moment its
+// sync fails, as a page cache that dropped the unsynced pages does, so the
+// journal cannot re-append the failed window and drops what it held. A client
+// then sees the loss; a window re-appended shows it nothing.
+type staleOnFailure struct {
+	inner sim.Fault
+	seam  *kit.Seam
+
+	mu     sync.Mutex
+	failed []string
+}
+
+func (s *staleOnFailure) At(op string, key []byte) (time.Duration, int, error) {
+	d, n, err := s.inner.At(op, key)
+	if err != nil && op == kit.OpSync {
+		s.seam.StaleReads(string(key))
+		s.mu.Lock()
+		s.failed = append(s.failed, string(key))
+		s.mu.Unlock()
+	}
+
+	return d, n, err
+}
+
+// fresh gives every failed segment its page cache back.
+func (s *staleOnFailure) fresh() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, name := range s.failed {
+		s.seam.FreshReads(name)
+	}
+
+	s.failed = nil
+}
 
 // TestSoak composes the filesystem service over the engine, the real journal
 // and the real store, and for each seed issues a seeded mix of writes, stable
@@ -149,19 +190,21 @@ func (l *listCounts) add(seed uint64, c listCounts) {
 }
 
 // floor is the check over the gate seeds: the list tested a fault on each
-// side, and re-appended a failed sync window. A schedule or a log that lost
-// every fault would pass unseen without it.
+// side, failed a sync window, and resent what a window dropped. A schedule or
+// a log that lost every fault, or a window the journal re-appends and no
+// client sees, would pass unseen without it.
 func (l listCounts) floor() error {
-	if l.journal > 0 && l.store > 0 && l.windows > 0 {
+	if l.journal > 0 && l.store > 0 && l.windows > 0 && l.resends > 0 {
 		return nil
 	}
 
 	return fmt.Errorf(
-		"the gate seeds fired %d journal faults and %d store faults and re-appended %d failed sync windows; "+
-			"the list must fire at least one of each",
+		"the gate seeds fired %d journal faults and %d store faults, failed %d sync windows and resent %d times; "+
+			"the list must do each at least once",
 		l.journal,
 		l.store,
 		l.windows,
+		l.resends,
 	)
 }
 
@@ -174,6 +217,12 @@ type soakRun struct {
 	log   *faultLog
 	m     *soakModel
 	files []vfs.Handle
+	ids   []journal.FileID // the same files, as the journal's losses name them
+
+	// stale drops what each failed sync window held.
+	stale *staleOnFailure
+	// lossSeq is the last loss event of the running journal already recorded.
+	lossSeq uint64
 
 	proc  int           // the process running now, from 1
 	smb   vfs.Call      // the SMB client of the process running now
@@ -208,7 +257,7 @@ type soakRun struct {
 
 // listCounts is what the gate seeds of a list did, counted across them: the
 // faults the two schedules fired, the sync windows the journal schedule failed
-// (each one re-appended by the journal), and the resends a Commit acknowledged.
+// (each one's unsynced writes dropped), and the resends a Commit acknowledged.
 type listCounts struct {
 	journal, store, windows, resends int
 }
@@ -251,7 +300,7 @@ func runSoak(t *testing.T, seed uint64, list *listCounts) {
 	// run's.
 	for i := range soakFiles {
 		name := fmt.Sprintf("f%d", i)
-		h, _ := r.c.File(name)
+		h, id := r.c.File(name)
 		ctx, cancel := r.bounded()
 		attr, err := r.c.fs.GetAttr(ctx, r.c.admin, h)
 		cancel()
@@ -260,6 +309,7 @@ func runSoak(t *testing.T, seed uint64, list *listCounts) {
 		}
 
 		r.files = append(r.files, h)
+		r.ids = append(r.ids, journal.NewFileID(id))
 		r.m.file(name, attr.Modify)
 	}
 
@@ -273,7 +323,8 @@ func runSoak(t *testing.T, seed uint64, list *listCounts) {
 		t.Fatal(err)
 	}
 
-	r.c.Seam.SetFault(loggedFault{log: r.log, side: "journal", inner: jsched})
+	r.stale = &staleOnFailure{inner: jsched, seam: r.c.Seam}
+	r.c.Seam.SetFault(loggedFault{log: r.log, side: "journal", inner: r.stale})
 	t.Cleanup(func() {
 		r.c.Seam.SetFault(nil)
 	})
@@ -509,6 +560,9 @@ func (r *soakRun) restart() {
 		}
 	}
 
+	// The new process's page cache reads what each file holds again.
+	r.stale.fresh()
+	r.lossSeq = 0
 	r.attribute()
 	r.startProcess()
 }
@@ -675,6 +729,9 @@ func (r *soakRun) step() {
 	r.log.set(0, "", false)
 	r.slow(desc, start)
 
+	faulted := r.attribute(op)
+	r.windowsLost()
+
 	if flushOpen != nil {
 		// An open across a loss found in this process answers ErrLost on
 		// exactly one flush, whatever Commit of the file came between, a
@@ -683,7 +740,6 @@ func (r *soakRun) step() {
 		lostOpen = r.m.owesLost(flushOpen) || spare
 	}
 
-	faulted := r.attribute(op)
 	if record != nil {
 		record()
 	}
@@ -822,8 +878,8 @@ func (r *soakRun) attribute(own ...*soakOp) bool {
 	for _, f := range r.log.since(r.seen) {
 		r.seen++
 		failed = failed || f.err != nil
-		// The run cannot tell which file a failed window held, so it only
-		// excuses one failure of every file with an unacknowledged write.
+		// The fault does not say which file the window held, so it excuses
+		// one failure of every file with an unacknowledged write.
 		if f.side == "journal" && f.op == kit.OpSync && f.err != nil {
 			r.m.syncFailed()
 		}
@@ -840,6 +896,30 @@ func (r *soakRun) attribute(own ...*soakOp) bool {
 	}
 
 	return failed
+}
+
+// windowsLost records in the oracle each extent a failed sync window dropped
+// since it last ran, as the running journal reports it. It reads the
+// journal's statistics, which take no event from the engine's own drain. A
+// loss found at open is not one: the restart settled what it left.
+func (r *soakRun) windowsLost() {
+	for _, j := range r.c.E.Stats().Journals {
+		if j.Stats == nil {
+			continue
+		}
+
+		for _, ev := range j.Stats.Losses {
+			if ev.SeqNum <= r.lossSeq {
+				continue
+			}
+
+			r.lossSeq = ev.SeqNum
+
+			if i := slices.Index(r.ids, ev.File); i >= 0 && ev.Reason == journal.LossFailedWindow && !ev.AtOpen {
+				r.m.windowLost(r.m.files[i], r.proc, ev.Extent.Off, ev.Extent.Len)
+			}
+		}
+	}
 }
 
 // excused reports whether a call may answer err: success; ErrDelay, the
@@ -1195,18 +1275,19 @@ func (f *fileModel) pieces(size int64) [][2]int64 {
 }
 
 // TestSoakListFloor holds that the list's floor fails when any one of the
-// journal faults, the store faults or the failed sync windows is zero, and
-// passes when each is one.
+// journal faults, the store faults, the failed sync windows or the resends is
+// zero, and passes when each is one.
 func TestSoakListFloor(t *testing.T) {
 	cases := []struct {
 		name string
 		list listCounts
 		ok   bool
 	}{
-		{"one of each", listCounts{journal: 1, store: 1, windows: 1}, true},
-		{"no journal fault", listCounts{store: 1, windows: 1}, false},
-		{"no store fault", listCounts{journal: 1, windows: 1}, false},
+		{"one of each", listCounts{journal: 1, store: 1, windows: 1, resends: 1}, true},
+		{"no journal fault", listCounts{store: 1, windows: 1, resends: 1}, false},
+		{"no store fault", listCounts{journal: 1, windows: 1, resends: 1}, false},
 		{"no failed window", listCounts{journal: 1, store: 1, resends: 1}, false},
+		{"no resend", listCounts{journal: 1, store: 1, windows: 1}, false},
 	}
 
 	for _, c := range cases {

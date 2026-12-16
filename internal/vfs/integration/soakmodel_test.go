@@ -293,15 +293,39 @@ func (m *soakModel) owesLost(o *smbOpen) bool {
 // process proc serves it. It is a loss of the file: each SMB open of it taken
 // before is owed ErrLost on one flush, its next Commit without an open answers
 // a changed verifier, and w reads as the file did before it (RFC 8 §5.1).
-//
-// ponytail: only TestOracle's rows call it; the soak over the real journal
-// never does, since the journal re-appends a failed window. Call it from the
-// soak when a seed reaches a window the journal drops.
 func (m *soakModel) failWindow(f *fileModel, proc int, w *soakOp) {
 	m.lose(f, proc)
 
 	w.dropped = true
 	f.window = &failedWindow{proc: proc, verifier: w.verifier}
+}
+
+// windowLost records that a failed sync window dropped [off, off+n) of f,
+// while process proc serves it: failWindow of the one write of proc the loss
+// can name.
+//
+// decision: the journal names the extent it dropped, not the call that wrote
+// it. When several writes not yet acknowledged overlap it, or the one that
+// does never answered, only the loss is recorded: an older write of the range
+// may have been synced before the window, and calling it dropped would fail a
+// correct read. The range's reads are then judged as any unacknowledged
+// write's, either way. Match on the version if a write ever answers it.
+func (m *soakModel) windowLost(f *fileModel, proc int, off, n int64) {
+	var over []*soakOp
+
+	for _, o := range f.ops {
+		if o.kind == opWrite && !o.acked && o.proc == proc && o.off < off+n && off < o.off+int64(len(o.data)) {
+			over = append(over, o)
+		}
+	}
+
+	if len(over) == 1 && over[0].done {
+		m.failWindow(f, proc, over[0])
+
+		return
+	}
+
+	m.lose(f, proc)
 }
 
 // nfsCommit judges a Commit of f without an open, in process proc, that
@@ -1116,6 +1140,32 @@ func TestOracle(t *testing.T) {
 				return read(m, f, 0, bytesOf(0, 4), false)
 			},
 			"",
+		},
+		{
+			"O54 the one write a lost window's extent names reads back",
+			func(m *soakModel, f *fileModel) error {
+				write(f, 0, 'a', 4, false)
+				m.windowLost(f, 1, 2, 2)
+
+				return read(m, f, 0, bytesOf('a', 4), false)
+			},
+			"a byte no write put there",
+		},
+		{
+			"O55 two writes a lost window's extent may name read either way, and the loss is owed",
+			func(m *soakModel, f *fileModel) error {
+				write(f, 0, 'a', 4, false)
+				write(f, 0, 'b', 4, false)
+				o := m.open(f, 1)
+				m.windowLost(f, 1, 0, 4)
+
+				if err := read(m, f, 0, bytesOf('a', 4), false); err != nil {
+					return err
+				}
+
+				return m.flush(o, vB, nil, false)
+			},
+			"not ErrLost",
 		},
 		{
 			"O53 a resent write reads back after its window failed",
