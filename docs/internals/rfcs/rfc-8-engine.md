@@ -935,6 +935,8 @@ tag counter above that journal's tags ([RFC 26 §2.3](rfc-26-catalog-backups.md#
    - the overwrite record over it ([RFC 6 §2.4](rfc-6-block-metadata.md#2.4%20FileData%20and%20holes));
    - the covering ref's `newest`;
    - a committed hole or removal over it, at that record's version;
+   - the file's finished removal, `RemovedThrough` at and past `RemovedFrom`
+     ([RFC 28 §3.3](rfc-28-journal-format.md#An%20operator%20acknowledges%20a%20range%20that%20never%20reads));
    - for a piece past the committed `size`, the file's `applied`, the version of
      the newest existence change that `size` reflects ([RFC 6 §3.4](rfc-6-block-metadata.md#3.4%20Ordering%20against%20the%20journal)).
 
@@ -954,12 +956,12 @@ tag counter above that journal's tags ([RFC 26 §2.3](rfc-26-catalog-backups.md#
    > version over it. A write that supersedes content whose existence commits in
    > the same commit keeps one, since the commit carries supersession within
    > itself ([§5.1](#5.1%20Commit%20is%20answered%20by%20the%20journal)). One commit keeps none: a refill after a removal whose
-   > metadata record was since pruned. If the newer record is then lost in a
-   > range that names no record, the older content is served as current. That
-   > takes a removal already pruned plus corruption of exactly the newer record
-   > where no catalog verifies. Closing it means a record of the removal's extent
-   > that outlives its prune. Overturned if the fault record shows a stale read
-   > traced to this case.
+   > metadata record was since pruned; the file's `RemovedThrough` and lowest
+   > `RemovedFrom` outlive the prune, so `Versions` still reports a version over
+   > the offsets at and past it, over-dropping content past a deallocation's end
+   > as [RFC 28 §3.3](rfc-28-journal-format.md#An%20operator%20acknowledges%20a%20range%20that%20never%20reads) records. Overturned by a per-file record of each
+   > removal's range that keeps the over-drop narrowed until the journal holds
+   > nothing older under it.
 
    `ponytail:` `newest` is the highest version over the whole chunk, so a piece
    below it that the ref holds unchanged is dropped as superseded too, with a loss

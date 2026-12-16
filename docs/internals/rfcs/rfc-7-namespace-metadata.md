@@ -342,8 +342,8 @@ type File struct {
 	// clone into this file, and RemovedFrom the lowest offset any of them removed
 	// from: a truncate's new size, or a deallocate's or clone destination's start.
 	// RemovedThrough zero means no such removal, and RemovedFrom then means nothing. Set by the removal's
-	// phase 1 (RFC 6 §6.2) and read only by the acknowledgement of a journal
-	// range that never reads (RFC 28 §3.3).
+	// phase 1 (RFC 6 §6.2); Existence.Versions reports RemovedThrough over
+	// offsets at and past RemovedFrom (RFC 6 §10.1, RFC 28 §3.3).
 	RemovedThrough JournalVersion
 	RemovedFrom    int64
 
