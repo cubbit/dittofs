@@ -1365,6 +1365,56 @@ func (w *worker) do(call func() error) error {
 	return call()
 }
 
+// roundBarrier keeps the workers in step: each finishes one call before any
+// starts the next, so a fast kind cannot spend its whole round budget before
+// a slower kind changes anything. wait reports whether the run should stop;
+// abort releases the others after an error.
+type roundBarrier struct {
+	mu      sync.Mutex
+	cond    *sync.Cond
+	workers int
+	arrived int
+	round   int
+	stop    bool
+	floor   int
+	max     int
+	allDid  func() bool
+}
+
+func newRoundBarrier(workers, floor, max int, allDid func() bool) *roundBarrier {
+	b := &roundBarrier{workers: workers, floor: floor, max: max, allDid: allDid}
+	b.cond = sync.NewCond(&b.mu)
+	return b
+}
+
+func (b *roundBarrier) wait() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.stop {
+		return true
+	}
+	round := b.round
+	b.arrived++
+	if b.arrived == b.workers {
+		b.arrived = 0
+		b.round++
+		b.stop = b.round >= b.max || (b.round >= b.floor && b.allDid())
+		b.cond.Broadcast()
+		return b.stop
+	}
+	for b.round == round && !b.stop {
+		b.cond.Wait()
+	}
+	return b.stop
+}
+
+func (b *roundBarrier) abort() {
+	b.mu.Lock()
+	b.stop = true
+	b.cond.Broadcast()
+	b.mu.Unlock()
+}
+
 // watchCalls returns true once finished is closed. If a worker's call has
 // been in flight for longer than bound first, it fails the test with every
 // goroutine's stack written to the test's artifact directory, calls abandon,
@@ -1445,12 +1495,18 @@ func TestRFC1B_NoDeadlock(t *testing.T) {
 		k := r.IntN(files)
 		return hs[k%2], ids[k], journal.Extent{Off: r.Int64N(span/chunk) * chunk, Len: chunk}
 	}
+	// limit reports whether err is a NoSpaceError naming one of want.
+	limit := func(err error, want ...journal.Limit) bool {
+		var ns *journal.NoSpaceError
+		return errors.As(err, &ns) && slices.Contains(want, ns.Limit)
+	}
 	kinds := map[string]func(r *rand.Rand, w *worker) error{
 		"write": func(r *rand.Rand, w *worker) error {
 			h, id, e := pick(r)
 			return w.do(func() error {
 				_, err := tryWrite(t, h, id, e.Off, pattern(fmt.Sprint("w", r.Uint64()), chunk))
-				if errors.As(err, new(*journal.NoSpaceError)) {
+				if limit(err, journal.LimitShare, journal.LimitJournal, journal.LimitIndex,
+					journal.LimitVersion, journal.LimitSpare, journal.LimitHeadroom) {
 					return nil // full while repack catches up
 				}
 				return named("WriteAt", err)
@@ -1471,11 +1527,17 @@ func TestRFC1B_NoDeadlock(t *testing.T) {
 					return named("ReadAt", err) // nothing whole to release
 				}
 				if err := h.MarkOffloaded(t.Context(), id, []journal.Extent{e}, held[0].Version, held[0].Version); err != nil {
+					if limit(err, journal.LimitHeadroom) {
+						return nil // full while repack catches up
+					}
 					return named("MarkOffloaded", err)
 				}
 				err = h.Release(t.Context(), id, []journal.Extent{e})
 				if errors.Is(err, journal.ErrNotOffloaded) {
 					return nil // overwritten since the mark
+				}
+				if limit(err, journal.LimitHeadroom, journal.LimitIndex) {
+					return nil // full while repack catches up
 				}
 				if err == nil {
 					done["release"].Add(1)
@@ -1500,7 +1562,8 @@ func TestRFC1B_NoDeadlock(t *testing.T) {
 				if errors.Is(err, journal.ErrStaleFill) {
 					return nil // written since the read
 				}
-				if errors.As(err, new(*journal.NoSpaceError)) {
+				if limit(err, journal.LimitShare, journal.LimitJournal, journal.LimitIndex,
+					journal.LimitSpare, journal.LimitHeadroom) {
 					return nil // full while repack catches up
 				}
 				if err == nil {
@@ -1515,41 +1578,55 @@ func TestRFC1B_NoDeadlock(t *testing.T) {
 				if freed > 0 {
 					done["repack"].Add(1)
 				}
+				if limit(err, journal.LimitSpare) {
+					return nil // reserve spare refills off path
+				}
 				return named("Repack", err)
 			})
 		},
 	}
 
-	// Every worker starts at once, and each goes past its rounds, up to
-	// maxRounds, until every kind has changed something — or until a worker
-	// has failed, which settles the run's answer and leaves the others'
-	// rounds pointless: a stub-refused kind never fills its done count, so
-	// whether the floor's 200 or the cap's 4000 is what the rest would run,
-	// whole repack passes a round, and a loaded machine spends half an hour
-	// on rounds the answer already names. The calls in flight stay bounded
-	// by the watchdog either way. Overturned by a kind whose failure a later
-	// round can clear.
+	// Every worker starts at once, and all take the same number of rounds,
+	// past their floor of rounds up to maxRounds, until every kind has
+	// changed something — or until a worker has failed, which settles the
+	// run's answer and leaves the others' rounds pointless: a stub-refused
+	// kind never fills its done count, so whether the floor's 200 or the
+	// cap's 4000 is what the rest would run, whole repack passes a round,
+	// and a loaded machine spends half an hour on rounds the answer already
+	// names. The calls in flight stay bounded by the watchdog either way.
+	// Overturned by a kind whose failure a later round can clear.
 	const maxRounds = 20 * rounds
-	var settled atomic.Bool
-	start := make(chan struct{})
+	type job struct {
+		w    *worker
+		kind func(*rand.Rand, *worker) error
+		r    *rand.Rand
+	}
+	var jobs []job
 	var workers []*worker
-	var wg sync.WaitGroup
 	for _, name := range slices.Sorted(maps.Keys(kinds)) {
 		for n := range 2 {
 			w := &worker{name: fmt.Sprint(name, n)}
 			workers = append(workers, w)
-			r := rand.New(rand.NewPCG(uint64(len(workers)), 1))
-			wg.Go(func() {
-				<-start
-				for i := 0; !settled.Load() && (i < rounds || i < maxRounds && !allDid()); i++ {
-					if err := kinds[name](r, w); err != nil {
-						settled.Store(true)
-						w.err = err
-						return
-					}
-				}
-			})
+			jobs = append(jobs, job{w, kinds[name], rand.New(rand.NewPCG(uint64(len(workers)), 1))})
 		}
+	}
+	barrier := newRoundBarrier(len(workers), rounds, maxRounds, allDid)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for _, j := range jobs {
+		wg.Go(func() {
+			<-start
+			for {
+				if err := j.kind(j.r, j.w); err != nil {
+					j.w.err = err
+					barrier.abort()
+					return
+				}
+				if barrier.wait() {
+					return
+				}
+			}
+		})
 	}
 	close(start)
 	finished := make(chan struct{})

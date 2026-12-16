@@ -1125,9 +1125,29 @@ func TestASyncSnapshottingItsCorruptDebtRacesTheQueueNothing(t *testing.T) {
 			x := core.Extent{Off: 4096 * (syncs.Load() + 1), Len: 4}
 			cr.lastSeq.Store(uint64(seq))
 			unlock := cr.domains.Lock(f)
-			p, err := cr.streams.For(f).Append(format.RecordHeader{
-				Kind: format.KindWrite, File: f, Extent: x, Seq: seq, Version: v, Tag: 1,
-			}, format.RecordBody{Payload: []byte("gggg"), MTime: 1})
+			var p segment.Placed
+			for {
+				p, err = cr.streams.For(f).Append(format.RecordHeader{
+					Kind: format.KindWrite, File: f, Extent: x, Seq: seq, Version: v, Tag: 1,
+				}, format.RecordBody{Payload: []byte("gggg"), MTime: 1})
+				var ns *core.NoSpaceError
+				if !errors.As(err, &ns) || ns.Limit != core.LimitSpare {
+					break
+				}
+				// Spares fill off the write path and the loss worker shares
+				// this stream; release the file domain while waiting for the
+				// refill, then retry. A wait can itself name the spare limit
+				// when the loss worker takes the spare it woke for.
+				unlock()
+				err = cr.pool.WaitSpares(context.Background())
+				unlock = cr.domains.Lock(f)
+				if err != nil {
+					var short *core.NoSpaceError
+					if !errors.As(err, &short) || short.Limit != core.LimitSpare {
+						break
+					}
+				}
+			}
 			if err == nil {
 				_, err = cr.ix.WriteRetain(1, f, index.Placed{
 					Extent: x, Record: index.RecordAt{Segment: p.Loc.Segment, Offset: uint32(p.Loc.Off)}, Version: v,

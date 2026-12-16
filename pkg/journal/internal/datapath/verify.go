@@ -678,11 +678,11 @@ func (r *VerifyReport) appendUnsupported(id core.FileID, e index.Entry) {
 
 // entrySupported judges the record's header against the index entry it must
 // back: same file, same version, a kind the entry's own kind can sit on — a
-// write backs a held piece or a retained one, a fill a held piece — and the
-// entry's extent inside the record's own. The entry names its file only by
-// where it sits in the index's per-file map; the walk's header carries the
-// file's own id, so the check is the same one a serving read's header match
-// makes against the pieces it was sent for.
+// write or fill backs a held or retained piece — and the entry's extent
+// inside the record's own. The entry names its file only by where it sits in
+// the index's per-file map; the walk's header carries the file's own id, so
+// the check is the same one a serving read's header match makes against the
+// pieces it was sent for.
 func entrySupported(id core.FileID, e index.Entry, h format.RecordHeader) bool {
 	if h.File != id {
 		return false
@@ -690,10 +690,8 @@ func entrySupported(id core.FileID, e index.Entry, h format.RecordHeader) bool {
 	if e.Version != h.Version {
 		return false
 	}
-	switch {
-	case h.Kind == format.KindWrite && (e.Kind == index.EntryHeld || e.Kind == index.EntryRetained):
-		return extentWithin(e.Extent, h.Extent)
-	case h.Kind == format.KindFill && e.Kind == index.EntryHeld:
+	if (h.Kind == format.KindWrite || h.Kind == format.KindFill) &&
+		(e.Kind == index.EntryHeld || e.Kind == index.EntryRetained) {
 		return extentWithin(e.Extent, h.Extent)
 	}
 	return false
