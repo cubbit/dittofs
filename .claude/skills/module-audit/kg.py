@@ -13,8 +13,9 @@ knowledge_graph.sqlite3 inside it. Run with MemPalace's own Python, the one
 
 A time is an ISO date or a UTC instant (2026-12-16T09:30:00Z). It defaults to now, in UTC, and
 a time in the future is refused: a fact that starts later is hidden from every current query.
-Both checks, and the palace's, run before anything is read or written. kg_test.py, beside this
-file, tests them.
+Both checks, and the palace's, run before anything is read or written. supersede and invalidate
+refuse a fact that is not current, since MemPalace would open the new fact beside the one meant
+to close, or change nothing, and report success. kg_test.py, beside this file, tests them.
 """
 import argparse
 import json
@@ -37,6 +38,20 @@ def instant(value):
     if t > now:
         sys.exit(f"kg.py: {value!r} is in the future; facts take the real UTC time (date -u)")
     return value
+
+
+def is_current(kg, s, p, o):
+    """Whether (s, p, o) is an open fact, matched as MemPalace's own update matches it: names
+    lower-cased with spaces as underscores and apostrophes dropped, the predicate lower-cased
+    with spaces as underscores."""
+    def name(v):
+        return v.lower().replace(" ", "_").replace("'", "")
+
+    pred = p.lower().replace(" ", "_")
+    return any(
+        f["current"] and name(f["subject"]) == name(s) and f["predicate"] == pred and name(f["object"]) == name(o)
+        for f in kg.query_entity(s, direction="outgoing")
+    )
 
 
 def parse(argv):
@@ -91,6 +106,11 @@ def main(argv=None):
         sys.exit('kg.py: mempalace is not installed for this Python; use "$(uv tool dir)/mempalace/bin/python"')
 
     with KnowledgeGraph(db_path=os.path.join(palace, "knowledge_graph.sqlite3")) as kg:
+        if args.cmd in ("supersede", "invalidate"):
+            old = args.old if args.cmd == "supersede" else args.o
+            if not is_current(kg, args.s, args.p, old):
+                sys.exit(f"kg.py: no current fact {args.s!r} {args.p!r} {old!r}, so nothing was {args.cmd}d; "
+                         "copy it as query prints it")
         if args.cmd == "query":
             out = kg.query_entity(args.entity, as_of=when, direction="both")
         elif args.cmd == "add":
@@ -98,7 +118,8 @@ def main(argv=None):
         elif args.cmd == "supersede":
             out = kg.supersede(args.s, args.p, args.old, args.new, at=when, source_file=args.source)
         elif args.cmd == "invalidate":
-            out = kg.invalidate(args.s, args.p, args.o, ended=when)
+            kg.invalidate(args.s, args.p, args.o, ended=when)
+            out = {"invalidated": [args.s, args.p, args.o], "ended": when}
         else:
             out = kg.timeline(args.entity, limit=args.limit)
     print(json.dumps(out, indent=1, default=str))

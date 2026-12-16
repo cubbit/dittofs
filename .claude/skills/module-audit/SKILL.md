@@ -54,11 +54,18 @@ base=$(git -C "$wt" rev-parse HEAD)
 
 The agents read this worktree, one fixed commit. The only file the run writes in it is the
 report. `git worktree add` refuses when the folder or the branch exists: an earlier run today
-left them. Ask whether to continue that run, in its worktree and at its base (re-running only
-its missing lenses, as [Budget](#budget) says), or to start again. Starting again removes them
-first, `git worktree remove "$wt" && git branch -D "$b"`, which drops a report not yet pushed;
-if that run's pull request is open (`gh pr list -R cubbit/dittofs --head "$b"`), keep it and
-add a suffix to `b` and `wt` instead.
+left them. Ask whether to continue that run, in its worktree and at its base, as
+[Budget](#budget) says, or to start again. If that run's pull request is open
+(`gh pr list -R cubbit/dittofs --head "$b"`), keep it and add a suffix to `b` and `wt` instead.
+Starting again removes them first, and with them a report not yet pushed, committed or not:
+
+```bash
+if [ -d "$wt" ]; then git worktree remove --force "$wt"; else git worktree prune; fi
+git branch -D "$b"
+```
+
+`--force` removes the folder with an uncommitted report in it. `prune` forgets a folder deleted
+by hand, which `git branch -D` would otherwise refuse as still checked out.
 
 ### MemPalace, optional
 
@@ -72,17 +79,29 @@ uv tool install mempalace                    # once; a run asks before it instal
 export MEMPALACE_PALACE=<palace directory>   # the one that holds knowledge_graph.sqlite3
 PY="$(uv tool dir)/mempalace/bin/python"
 KG=.claude/skills/module-audit/kg.py
-mempalace --palace "$MEMPALACE_PALACE" search "<query>" --results 5 | head -60   # the palace's text
-"$PY" "$KG" query "<entity>"                                                    # its knowledge graph
+IFS= read -r q <<'KG_VALUE'
+<the query>
+KG_VALUE
+mempalace --palace "$MEMPALACE_PALACE" search "$q" --results 5 | head -60   # the palace's text
+"$PY" "$KG" query "$m"                                                       # its knowledge graph
 ```
 
 - Search with this command only, always through `head`. The MemPalace MCP tools return far more
   than an audit can read.
+- **Text reaches these commands through a quoted heredoc.** Inside shell double quotes,
+  `$(...)` and backticks run before `kg.py` or `mempalace` sees the text, and a query, an
+  epic's title, an issue's text or a fact read back from the palace can hold either. So every
+  command in this file reads such a value with `IFS= read -r <name> <<'KG_VALUE'`, one value to
+  a line, which the shell keeps as written, and passes the variable in double quotes. Only a
+  number, a date, a commit, the module path or a name made of them stands bare in a command.
 - [`kg.py`](kg.py), beside this file, is a small command line over the knowledge graph: `query`,
   `add`, `supersede`, `invalidate` and `timeline`. Times are real UTC. It refuses a time in the
-  future, since a fact that starts later is hidden from every current query.
-  [`kg_test.py`](kg_test.py) tests it on a throwaway palace: `lint-repo` runs its refusals, and
-  `"$PY" .claude/skills/module-audit/kg_test.py` runs the facts too.
+  future, since a fact that starts later is hidden from every current query, and it refuses to
+  supersede or invalidate a fact that is not current, so a mistyped old fact changes nothing.
+- [`kg_test.py`](kg_test.py) tests `kg.py` on a throwaway palace, and checks that an injected
+  `$(...)` arrives as text and that no command in this file puts a `<placeholder>` inside
+  double quotes or a heredoc's delimiter outside single quotes. `lint-repo` runs it under plain
+  `python3`, which skips the facts; `"$PY" .claude/skills/module-audit/kg_test.py` runs them too.
 - **Without a palace** (the variable unset, or `mempalace` not installed), skip every palace step
   below. The report then says that decisions were checked only against the RFCs, `.planning/`
   and the code's `decision:` and `ponytail:` markers. When `mempalace` is missing, a run may
@@ -324,7 +343,8 @@ done
 
 This step leaves the machine and notifies people, so ask first: show the branch, the title and
 the reviewers it will notify, and push and open only on a yes. A run that cannot ask (a
-subagent) stops at the committed report and returns its path.
+subagent) stops at the committed report and returns its path. A run whose lenses ran without
+agents opens the pull request as a draft ([Without agents](#without-agents)).
 
 As [`pr-opening.instructions.md`](../../../.github/instructions/pr-opening.instructions.md)
 says, titled `docs(audit): audit <module> at <short base>`. The `docs` type fits, since only
@@ -339,10 +359,15 @@ With a palace, once the pull request is open, show these facts and add them on a
 that cannot ask returns them as commands instead.
 
 ```bash
-stem=$day-$slug
-"$PY" "$KG" add "$m" audited "<yyyy-mm-dd> at <short base>: .planning/audits/$stem.md, #<pr>" --source ".planning/audits/$stem.md"
-"$PY" "$KG" add "$m" audit_epic "$stem E<k>"          # for each epic
-"$PY" "$KG" add "$stem E<k>" title "<the epic's title>"
+stem=$day-$slug; short=$(git -C "$wt" rev-parse --short=9 "$base"); pr=<the pull request's number>
+"$PY" "$KG" add "$m" audited "$day at $short: .planning/audits/$stem.md, #$pr" --source ".planning/audits/$stem.md"
+# then for each epic
+k=<the epic's number>
+IFS= read -r title <<'KG_VALUE'
+<the epic's title>
+KG_VALUE
+"$PY" "$KG" add "$m" audit_epic "$stem E$k"
+"$PY" "$KG" add "$stem E$k" title "$title"
 ```
 
 ## Issues: only when asked, once the report has merged
@@ -370,7 +395,12 @@ its body is dead. The mechanics are `epic-breakdown`'s, in
   comment. No milestone unless the person names one.
 - A security epic is a draft item on the board, never an issue (`priorities.md`), and its path
   and evidence go to a maintainer privately (`REVIEW.md` §2).
-- With a palace, after asking: `"$PY" "$KG" add "$stem E<k>" issue "#<n>"` for each issue.
+- With a palace, after asking, for each issue:
+
+  ```bash
+  stem=<the report's file name, without .md>; k=<the epic's number>; n=<the issue's number>
+  "$PY" "$KG" add "$stem E$k" issue "#$n"
+  ```
 
 ## Fixing
 
@@ -384,9 +414,20 @@ know. Record it on the issue and, with a palace and after asking, as a fact, sup
 old one when it changes:
 
 ```bash
-"$PY" "$KG" add "$m" decision "$stem <id>, <the claim in a few words>: <fix|defer|ignore>, <why> (<who>)"
-"$PY" "$KG" supersede "$m" decision "<the old fact, as query prints it>" "<the new one>"
+m=<module>
+IFS= read -r new <<'KG_VALUE'
+<the report's file name, without .md> <id>, <the claim in a few words>: <fix, defer or ignore>, <why> (<who>)
+KG_VALUE
+"$PY" "$KG" add "$m" decision "$new"
+# or, when it changes a decision already recorded:
+{ IFS= read -r old; IFS= read -r new; } <<'KG_VALUE'
+<the old fact, as query prints it>
+<the new one>
+KG_VALUE
+"$PY" "$KG" supersede "$m" decision "$old" "$new"
 ```
+
+`kg.py` refuses a supersede whose old fact is not current: copy it from `query`'s output.
 
 The report is not edited to follow the triage: the issues and the palace hold it.
 
@@ -396,17 +437,24 @@ The report is not edited to follow the triage: the issues and the palace hold it
   findings (one to four): about a dozen agents. Each finder stops after about 40 files.
 - To keep it small: a smaller module, fewer lenses (`lenses=bugs,tests`), a lower cap (`cap=8`).
   `lenses=practices` alone is the cheapest first look, since its searches do most of the work.
-- A run does not resume. When one stops halfway (a lens failed twice, the session ended), re-run
-  only the missing lenses with `lenses=<missing>` at the same base, verify their findings, and
-  merge them into the report before the pull request opens. If `origin/develop` has moved and
-  the report is not yet open, start over at the new base, removing the earlier worktree and
-  branch first as [Workspace](#workspace) says.
+- A run does not resume. Until step 6 the finders' answers and the verdicts live only in the
+  session, so a run that ends before its report is committed (the session ended, the person
+  stopped it) starts over, every lens again. Saving the answers to resume from would need a
+  store outside the session that security findings must stay out of, and this skill keeps
+  none.
+- Once the report is committed it holds what the run found, and a lens that failed twice is
+  "not run" in it. Re-run only that lens with `lenses=<missing>` at the same base, verify its
+  findings, and merge them into the report before the pull request opens.
+- To start over, or when `origin/develop` has moved before the pull request opens, remove the
+  earlier worktree and branch as [Workspace](#workspace) says and start at the new base.
 
 ## Without agents
 
 A run that cannot launch agents (a subagent, or a session with no agent tool) does each finder
-and the verifier itself, one after another, says in the report that they were not independent,
-and opens the pull request as a draft.
+and the verifier itself, one after another, and says in the report that they were not
+independent. Step 7 then holds as written: a subagent stops at the committed report and returns
+its path, and only a session that can ask opens the pull request, after step 7's question and
+as a draft, so the team knows the weaker method before it reads.
 
 ## What a run writes
 
@@ -421,7 +469,7 @@ committed report.
 | The report, committed on that branch | `.planning/audits/` | step 6 |
 | Jobs on the shared test queue | `ditto-run` | step 3, asks first |
 | A security finding's path and evidence | to the person running the audit, never to a file; they send it to a maintainer privately (`REVIEW.md` §2) | step 3 |
-| A push of the branch, and a pull request whose review requests notify the module's owners | GitHub | step 7, asks first |
+| A push of the branch, and a pull request (a draft when the lenses ran without agents) whose review requests notify the module's owners | GitHub | step 7, asks first |
 | Facts in the palace | `$MEMPALACE_PALACE` | step 8, issues and triage, asks first |
 | The `mempalace` tool | `uv tool dir` | setup, asks first, never on its own |
 | Issues, board items and the `module-audit` label | GitHub | only when asked, once the report has merged |
