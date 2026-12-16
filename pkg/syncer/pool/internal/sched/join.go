@@ -18,14 +18,14 @@ import "fmt"
 // together stay within the bound plus the pool, as Requeue's decision has
 // it. Revisit if the pool needs a waiter per entry rather than per caller.
 //
-// decision: an entry stays joined once a caller joined it, after every
-// joiner has left too: Leave names a flow and class, not the entry, so the
-// scheduler cannot see an entry's last joiner go. Such an entry is passed
-// over by displacement and eviction for the rest of its stay, and each
-// joined caller leaves with Leave, its starter too if it was converted, since
-// Remove frees no waiter of a converted entry. Give Leave the entry, with a count
-// of callers per entry, if joined entries left with one caller are seen
-// holding the bound against displacement.
+// decision: an entry stays joined once a caller joined it, after every joiner
+// has left too: Leave names a flow and class, not the entry, so the scheduler
+// cannot see an entry's last joiner go. Such an entry is passed over by
+// displacement and eviction for the rest of its stay, and each joined caller
+// leaves with Leave, its starter too if it was converted, since Remove frees
+// no waiter of a converted entry. Give Leave the entry, with a count of
+// callers per entry, if joined entries left with one caller are seen holding
+// the bound against displacement.
 
 // Join counts a caller of flow f and class c joined to entry to, queued or
 // dispatched. The first join it admits of an entry never dispatched turns its
@@ -34,8 +34,9 @@ import "fmt"
 // nothing, and after the entry's first dispatch no join does, so a starter
 // whose entry's first admitted join came then calls no Leave: the entry holds
 // its waiter whenever queued, and a starter that leaves before the entry's
-// last caller stays counted until its dispatch or Remove, one waiter too
-// many and never one too few.
+// last caller stays counted until its dispatch or Remove, one waiter too many
+// and never one too few.
+//
 // Join returns the one entry, if any, refused in its place, its Refused set to
 // Displaced or Evicted, as Add does. Neither is ever to, nor any other entry a
 // caller joined. A flow not open refuses the join as Closed, and the waiter

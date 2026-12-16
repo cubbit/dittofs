@@ -205,8 +205,8 @@ func TestPromoteMovesTheCharge(t *testing.T) {
 
 			r.s.Promote(e)
 
-			if e.Class != Demand {
-				t.Fatalf("promoted entry's class is %d, want demand", e.Class)
+			if e.Class != Demand || r.fc(1, c).running != 0 || r.fc(1, Demand).running != 1 {
+				t.Fatalf("promoted entry's class is %d, running %d in %s and %d in demand; want demand, 0 and 1", e.Class, r.fc(1, c).running, className(c), r.fc(1, Demand).running)
 			}
 
 			r.s.Done(e, time.Duration(e.charge+q))
@@ -342,6 +342,7 @@ func TestCloseFlowDropsJoinedCallers(t *testing.T) {
 	}
 
 	r.s.Leave(2, Background)
+	r.checkWaiters("after a Leave of the closed flow")
 
 	if r.s.waiters != 1 || e.state != waiting {
 		t.Fatalf("after a Leave of the closed flow: %d waiters, entry state %d; want 1 and still queued", r.s.waiters, e.state)
