@@ -148,8 +148,8 @@ func benchB5Append(b *testing.B) {
 // counts, which needs no file to go an existence age without a write, so the
 // widest gap between a file's writes is measured and reported. On a device so
 // slow that a file does, a partial commit followed by another fails as not
-// told apart rather than passing: a split must not hide there. Revisit if the
-// team's benchmark host gets there.
+// told apart rather than passing: a split must not hide there. Revisit if a
+// run reports a file going an existence age without a write.
 func benchB5AppendInterval(b *testing.B) {
 	c := composeBench(b, benchWriters, benchExistenceAge, 0)
 	ctx := b.Context()

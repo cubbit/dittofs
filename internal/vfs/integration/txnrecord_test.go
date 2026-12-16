@@ -322,7 +322,9 @@ func counted(t txnKeys) bool {
 // decision: the check is on file counts, not on the commits' starts: a start is
 // read when the store transaction begins, after the journal sync of its batch,
 // which under the bench's load can take a large part of an age, so a split and
-// the next round cannot be told apart by time.
+// the next round cannot be told apart by time. Revisit if a run reports a
+// file going an existence age without a write, since the count check then
+// fails as not told apart.
 func appendIntervalError(commits []existenceCommit, files int, widest, age time.Duration) error {
 	for i := 0; i+1 < len(commits); i++ {
 		if commits[i].files >= files {
