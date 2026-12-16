@@ -94,17 +94,26 @@ func diffEntry(was, e *entry, node entity.NodeID, only map[[16]byte]bool) []Chan
 		wasInstances = was.instances
 	}
 
-	ids := slices.Collect(maps.Keys(e.instances))
-	for id := range wasInstances {
-		if _, ok := e.instances[id]; !ok {
-			ids = append(ids, id)
-		}
-	}
+	// A narrowed diff visits the ids it was handed, not every instance, so
+	// its cost follows the instances rebuilt and not the section's size.
+	var ids [][16]byte
 
 	if only != nil {
-		ids = slices.DeleteFunc(ids, func(id [16]byte) bool {
-			return !only[id]
-		})
+		for id, keep := range only {
+			_, now := e.instances[id]
+			_, before := wasInstances[id]
+
+			if keep && (now || before) {
+				ids = append(ids, id)
+			}
+		}
+	} else {
+		ids = slices.Collect(maps.Keys(e.instances))
+		for id := range wasInstances {
+			if _, ok := e.instances[id]; !ok {
+				ids = append(ids, id)
+			}
+		}
 	}
 
 	slices.SortFunc(ids, func(a, b [16]byte) int {
@@ -120,6 +129,9 @@ func diffEntry(was, e *entry, node entity.NodeID, only map[[16]byte]bool) []Chan
 			wasInstances, e.instances, id))...)
 	}
 
+	// ponytail: the per-thing block collects every entry before it keeps the
+	// ids in only, so a narrowed diff still costs O(things), not O(rebuilt);
+	// narrow the collection too if a section holds many things.
 	var wasThings map[thingAt]outcome
 	if was != nil {
 		wasThings = was.things

@@ -635,7 +635,7 @@ func (n *Node) routeSettings(
 	// from what its section first runs, in the diff's fixed order.
 	var pending []entity.ResourceRef
 
-	for _, ch := range diff.Diff(r.ran, cur) {
+	for _, ch := range diff.Diff(r.ran, r.restartView(cur)) {
 		if ch.Class != settings.Restart || r.reaches[ch.Section].rebuilds {
 			continue
 		}
@@ -653,4 +653,25 @@ func (n *Node) routeSettings(
 	}
 
 	return cur, out, held, pending, nil
+}
+
+// restartView is cur without the sections no change of which can be
+// restart-pending: those whose component rebuilds itself and those that
+// declare no restart-class key. The second diff over it lists the same
+// restart-class changes as over cur, at a cost that does not grow with the
+// shares, namespaces or remote stores.
+//
+// decision: the sections are picked by the noRestart mark in newReaches,
+// which a test checks against the table's keys, so pkg/settings exports no
+// diff by class. Replace the mark with a class-aware diff in pkg/settings
+// once a restart-class key is declared at share, namespace or remote store
+// scope, since that section then loses its mark and its cost returns.
+func (r *reconciler) restartView(cur *settings.Snapshot) *settings.Snapshot {
+	for prefix, path := range r.reaches {
+		if path.rebuilds || path.noRestart {
+			cur = cur.Keep(prefix, nil)
+		}
+	}
+
+	return cur
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"math/rand/v2"
 	"reflect"
@@ -1173,4 +1174,58 @@ func TestAdvanceFallsBack(t *testing.T) {
 
 	short, _, _ := advStep(t, "two sections", s, table[:2], rdNodeA, nil, 0)
 	advStep(t, "every section from two", s, table, rdNodeA, short, at)
+}
+
+// TestPassDiffNarrowedCostsTheChangedShares: a pass that rebuilt one share
+// visits that share alone, so its Diff allocates the same at 10 shares as at
+// 200 and lists that share's change only. Catches a section's every instance
+// visited before the rebuilt ones are picked out.
+func TestPassDiffNarrowedCostsTheChangedShares(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	allocs := func(shares int) float64 {
+		s, _ := newAdvStore(t)
+		table := advTable()
+		rows := advRows{}
+
+		for b := 1; b <= shares; b++ {
+			rows.put(t, s, rdShareScope(byte(b)), "shr.port", "80")
+		}
+
+		at := advGen(t, s)
+		prev, _, _ := advStep(t, "the first pass", s, table, rdNodeA, nil, 0)
+
+		rows.put(t, s, rdShareScope(2), "shr.port", "81")
+
+		cur, pass, _ := advStep(t, "share 2 changed", s, table, rdNodeA, prev, at)
+
+		dfWant(t, fmt.Sprintf("pass.Diff at %d shares", shares), pass.Diff(prev, cur),
+			[]settings.Change{{
+				Section: "shr",
+				Key:     "shr.port",
+				Class:   settings.Live,
+				Scope:   rdShareScope(2),
+			}})
+
+		return fewestAllocs(func() {
+			pass.Diff(prev, cur)
+		})
+	}
+
+	if few, many := allocs(10), allocs(200); few != many {
+		t.Fatalf("pass.Diff of one changed share allocates %v times at 10 shares "+
+			"and %v at 200, want the same", few, many)
+	}
+}
+
+// fewestAllocs is the fewest allocations of one run of f in 50. The race
+// detector makes sync.Pool drop items at random, so an average of runs moves
+// by one or two allocations; the fewest is the run where the pools kept all.
+func fewestAllocs(f func()) float64 {
+	fewest := testing.AllocsPerRun(1, f)
+	for range 49 {
+		fewest = min(fewest, testing.AllocsPerRun(1, f))
+	}
+
+	return fewest
 }
