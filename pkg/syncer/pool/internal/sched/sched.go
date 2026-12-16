@@ -548,8 +548,9 @@ func (s *Sched) Add(e *Entry) (victims []*Entry, err error) {
 // Remove takes a queued entry, one in backoff included, out of its queue and
 // reports true. For an entry already dispatched, refused or removed it
 // changes nothing and reports false; a dispatched entry's caller then calls
-// Done(e, 0). An entry a caller joined frees no waiter here: its callers'
-// waiters go only through Leave (the decision: at join.go).
+// Done(e, 0). It frees the waiter e holds, if any: one Requeue gave it
+// before any caller joined it, never a joined caller's, which go only
+// through Leave (the decision: at join.go).
 //
 // decision: removing a flow's head re-judges nothing: a head with a larger
 // charge left uncovered keeps its flow on the ring, in debt past a quantum,

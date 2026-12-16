@@ -133,11 +133,10 @@ import (
 //     evicted (the decision: at evictable). From its first join an entry
 //     holds no waiter of its own once dispatched: its starter's waiter, if it
 //     was queued fresh, becomes a joined caller of its flow, and a requeue of
-//     it adds none. A re-home moves
-//     a joined queued entry to another flow's demand queue, a requeued one
-//     behind that queue's released entries, moving no caller's waiter; a
-//     promotion moves a running entry's charge to its flow's demand deficit
-//     (the decisions: at join.go).
+//     it adds none. A re-home moves a joined queued entry to another flow's
+//     demand queue, a requeued one behind that queue's released entries,
+//     moving no caller's waiter; a promotion moves a running entry's charge
+//     to its flow's demand deficit (the decisions: at join.go).
 type model struct {
 	cfg        sched.Config
 	stores     map[sched.StoreKey]*mStore

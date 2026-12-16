@@ -10,11 +10,8 @@ import "fmt"
 // displacement and eviction, and dropped by Leave. A queue length bounds a
 // flow's entries, and a join adds none, so it is never refused as QueueFull.
 // From an entry's first join on, it holds no waiter of its own once
-// dispatched: if it was queued fresh, its starter's waiter becomes one of
-// its flow's joined callers, left with Leave like any other; a starter whose
-// entry was first joined once dispatched holds no waiter, as a dispatched
-// entry's starter does not, and a Requeue of a joined entry adds none, its
-// callers counted already. So waiters and running entries no caller joined
+// dispatched (Join says when its starter leaves with Leave), and a Requeue of
+// a joined entry adds none, its callers counted already. So waiters and running entries no caller joined
 // together stay within the bound plus the pool, as Requeue's decision has
 // it, whatever the joins. A requeued entry joined in backoff keeps the
 // waiter Requeue gave it until it is dispatched. Revisit if the pool needs a
@@ -30,10 +27,11 @@ import "fmt"
 // holding the bound against displacement.
 
 // Join counts a caller of flow f and class c joined to entry to, queued or
-// dispatched. The first join of an entry never dispatched turns its starter's
-// waiter into a joined caller of the starter's flow and the entry's class,
-// which the starter then leaves with Leave; after the entry's first dispatch
-// no join does, so a starter whose entry was first joined then calls no Leave.
+// dispatched. The first join it admits of an entry never dispatched turns its
+// starter's waiter into a joined caller of the starter's flow and the entry's
+// class, which the starter then leaves with Leave; a refused join turns
+// nothing, and after the entry's first dispatch no join does, so a starter
+// whose entry's first admitted join came then calls no Leave.
 // Join returns the one entry, if any, refused in its place, its Refused set to
 // Displaced or Evicted, as Add does. Neither is ever to, nor any other entry a
 // caller joined. A flow not open refuses the join as Closed, and the waiter
@@ -92,8 +90,8 @@ func (s *Sched) Join(f FlowKey, c Class, to *Entry) (victims []*Entry, err error
 // starter whose entry was queued fresh at its first join leaves the same
 // way, with its entry's class then. The entry it waited on stays queued or
 // running: Remove is for its last caller. A closed flow's callers were
-// dropped at CloseFlow, so Leave on one does nothing. It panics when f holds
-// no joined caller of c.
+// dropped at CloseFlow, so Leave on one does nothing. It panics on a class
+// that does not exist, and when f holds no joined caller of c.
 func (s *Sched) Leave(f FlowKey, c Class) {
 	if c >= classes {
 		panic(fmt.Sprintf("sched: Leave of class %d", c))

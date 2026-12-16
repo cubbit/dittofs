@@ -134,7 +134,9 @@ func (s *Sched) atShare(f *flow, m int) bool {
 // decision: a victim comes only from a flow at or above its share, which the
 // caller's never is, so no flow below its share is ever refused for the bound;
 // with no entry requeued the fullest flow is always one, since the caller is
-// below its share and the bound is full. Among them the fullest holding an entry of class c or a lower
+// below its share and the bound is full, though its waiters may all be joined
+// callers or the joined entries' own, which nothing displaces: the call is
+// then refused, as RFC 3 S20 allows when no waiter can be displaced. Among them the fullest holding an entry of class c or a lower
 // one is chosen, ties going to the first flow key after the last victim's,
 // wrapping, so no one flow is always displaced first; within it the lowest
 // class first, speculation, then background, then demand, and the youngest

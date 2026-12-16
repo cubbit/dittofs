@@ -18,8 +18,6 @@ func (r *rig) join(f FlowKey, c Class, to *Entry) {
 	r.checkWaiters("after a join")
 }
 
-func (r *rig) waitersOf(f FlowKey) int { return r.s.flows[f].waiters }
-
 // A join at a full bound, its flow under its share, displaces another flow's
 // youngest entry not joined, never the entry it joins; from a flow at its
 // share it is refused, displacing nothing (a join that skips the waiter
@@ -130,11 +128,11 @@ func TestRehomeDispatchesAsDemand(t *testing.T) {
 	r.add(2, Background, block, 1)
 	r.join(2, Demand, spec[1])
 
-	w1, w2 := r.waitersOf(1), r.waitersOf(2)
+	w1, w2 := r.s.FlowWaiters(1), r.s.FlowWaiters(2)
 	r.s.Rehome(spec[1], 2)
 	r.checkWaiters("after the re-home")
 
-	if got1, got2 := r.waitersOf(1), r.waitersOf(2); got1 != w1 || got2 != w2 {
+	if got1, got2 := r.s.FlowWaiters(1), r.s.FlowWaiters(2); got1 != w1 || got2 != w2 {
 		t.Fatalf("after Rehome flows 1 and 2 count %d and %d waiters, want %d and %d unchanged", got1, got2, w1, w2)
 	}
 
@@ -172,11 +170,16 @@ func TestStarterLeaveKeepsJoinedEntry(t *testing.T) {
 	e := r.add(1, Background, block, 1)[0]
 	r.join(2, Background, e)
 
-	before := r.waitersOf(1)
+	// The starter's waiter is now a joined caller of its flow, not the entry's.
+	if fc := r.fc(1, Background); fc.joined != 1 || e.waits {
+		t.Fatalf("after the first join flow 1 holds %d joined callers, entry holds a waiter %v; want 1 and false", fc.joined, e.waits)
+	}
+
+	before := r.s.FlowWaiters(1)
 	r.s.Leave(1, Background)
 	r.checkWaiters("after the leave")
 
-	if got := r.waitersOf(1); got != before-1 || e.state != waiting {
+	if got := r.s.FlowWaiters(1); got != before-1 || e.state != waiting {
 		t.Fatalf("after the starter's Leave flow 1 counts %d waiters, entry state %d; want %d and still queued", got, e.state, before-1)
 	}
 
@@ -229,10 +232,11 @@ func TestJoinsOfRequeuedEntries(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		joinFirst bool // joined while running, else while in backoff
+		requeued  int  // waiters the requeue adds
 		moved     int  // waiters the re-home moves from flow 1 to flow 2
 	}{
-		{"joined then requeued", true, 0},
-		{"requeued then joined", false, 1},
+		{"joined then requeued", true, 0, 0},
+		{"requeued then joined", false, 1, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t, 1, 1)
@@ -253,7 +257,7 @@ func TestJoinsOfRequeuedEntries(t *testing.T) {
 			r.s.Requeue(e)
 			r.checkWaiters("after the requeue")
 
-			if want := before + map[bool]int{true: 0, false: 1}[tc.joinFirst]; r.s.waiters != want {
+			if want := before + tc.requeued; r.s.waiters != want {
 				t.Fatalf("Requeue took waiters from %d to %d, want %d", before, r.s.waiters, want)
 			}
 
@@ -261,11 +265,11 @@ func TestJoinsOfRequeuedEntries(t *testing.T) {
 				r.join(2, Demand, e)
 			}
 
-			w1, w2 := r.waitersOf(1), r.waitersOf(2)
+			w1, w2 := r.s.FlowWaiters(1), r.s.FlowWaiters(2)
 			r.s.Rehome(e, 2)
 			r.checkWaiters("after the re-home")
 
-			if got1, got2 := r.waitersOf(1), r.waitersOf(2); got1 != w1-tc.moved || got2 != w2+tc.moved {
+			if got1, got2 := r.s.FlowWaiters(1), r.s.FlowWaiters(2); got1 != w1-tc.moved || got2 != w2+tc.moved {
 				t.Fatalf("after Rehome flows 1 and 2 count %d and %d waiters, want %d and %d", got1, got2, w1-tc.moved, w2+tc.moved)
 			}
 
@@ -279,6 +283,30 @@ func TestJoinsOfRequeuedEntries(t *testing.T) {
 				t.Fatalf("after Release Next = %+v, want the re-homed entry ahead of flow 2's own demand", *got)
 			}
 		})
+	}
+}
+
+// Closing a flow drops its joined callers' waiters, and a later Leave of the
+// closed flow does nothing (a close that keeps them shrinks the bound for
+// good).
+func TestCloseFlowDropsJoinedCallers(t *testing.T) {
+	r := newRig(t, 1, 1)
+	r.store(1, 1, 2)
+	e := r.add(1, Background, block, 1)[0]
+	r.join(2, Background, e)
+	r.join(2, Demand, e)
+
+	r.s.CloseFlow(2)
+	r.checkWaiters("after the close")
+
+	if r.s.waiters != 1 {
+		t.Fatalf("after closing the joiner's flow the half counts %d waiters, want 1, the starter's", r.s.waiters)
+	}
+
+	r.s.Leave(2, Background)
+
+	if r.s.waiters != 1 || e.state != waiting {
+		t.Fatalf("after a Leave of the closed flow: %d waiters, entry state %d; want 1 and still queued", r.s.waiters, e.state)
 	}
 }
 
@@ -297,16 +325,19 @@ func TestOperationsPerJoinAreFlat(t *testing.T) {
 			r.add(FlowKey(f), Background, block, 3)
 		}
 
+		// The joiner holds no waiter yet, so the join links it among the
+		// flows holding some: a cost the counter sees.
+		r.s.AddFlow(1, FlowKey(n))
 		to := r.fc(0, Background).head()
 		before := r.s.ops
-		r.join(FlowKey(n-1), Demand, to)
+		r.join(FlowKey(n), Demand, to)
 
 		got := r.s.ops - before
 		if i == 0 {
 			want = got
 		}
 
-		if got != want {
+		if got == 0 || got != want {
 			t.Fatalf("a join among %d flows costs %d operations, want %d as among 1", n, got, want)
 		}
 	}
