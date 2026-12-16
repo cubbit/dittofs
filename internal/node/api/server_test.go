@@ -184,13 +184,16 @@ func TestStartLeavesNothingOpen(t *testing.T) {
 }
 
 // An empty MetricsAddr opens no metrics listener: Start reports no metrics
-// address and the API serves alone.
+// address and the API serves alone. The process's listeners are counted, as
+// in refusedStart, so a listener Start opened and did not report still fails.
 func TestStartWithoutMetricsAddrOpensNoMetricsListener(t *testing.T) {
 	s := api.New(api.Deps{
 		Addr:    "127.0.0.1:0",
 		Live:    func() bool { return true },
 		Metrics: metrics.New("test", "test"),
 	})
+
+	before, counted := prof.Listeners()
 
 	addr, met, err := s.Start()
 	if err != nil {
@@ -202,6 +205,17 @@ func TestStartWithoutMetricsAddrOpensNoMetricsListener(t *testing.T) {
 			t.Errorf("Stop: %v", err)
 		}
 	})
+
+	after, recounted := prof.Listeners()
+
+	switch {
+	case !counted:
+		t.Log("the process's listeners cannot be counted here; an unreported listener goes unchecked")
+	case !recounted:
+		t.Error("the process's listeners could not be counted after Start")
+	case after > before+1:
+		t.Errorf("listening sockets after Start: got %d, want at most %d, the API's alone", after, before+1)
+	}
 
 	if met != nil {
 		t.Errorf("Start without a metrics address: got metrics address %v, want none", met)

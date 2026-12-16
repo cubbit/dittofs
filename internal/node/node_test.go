@@ -205,8 +205,9 @@ func TestNewRefusesNoStorageKey(t *testing.T) {
 	}
 }
 
-// New refuses an empty API or metrics address, which would bind a random
-// port on every interface, and closes the KV it was handed.
+// New refuses an empty API or metrics address and closes the KV it was
+// handed. An empty API address would bind a random port on every interface,
+// and metrics are turned off only by writing off.
 func TestNewRefusesAnEmptyAddress(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

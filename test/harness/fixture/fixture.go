@@ -81,7 +81,7 @@ type Server struct {
 	logErr  error // the first write to dfs.log that failed, in this run or an earlier one; set as a run ends
 	killed  bool  // Kill or Halt ended cmd, which Restart may replace
 	api     string
-	metrics string // the node's metrics listener, empty when dfs logged none
+	metrics string // the node's metrics listener, empty when dfs logged none or off
 	client  *client.Client
 	session *session // the client's token source
 
@@ -109,7 +109,7 @@ func (s *Server) Client() *client.Client { return s.client }
 func (s *Server) Namespace() string { return s.namespace }
 
 // Metrics is the address of the node's metrics listener, as dfs logged it at
-// its last start, empty when it logged none.
+// its last start, empty when it logged none or off.
 func (s *Server) Metrics() string { return s.metrics }
 
 // secret returns 32 random hex digits.
