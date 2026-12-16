@@ -106,12 +106,13 @@ type Range struct{ Off, Len int64 }
 type Chunk struct {
 	Hash  [32]byte
 	Bytes []byte
-	// Keep, when set, may be called while the chunk is being yielded: Bytes
-	// then belong to the caller, and the get decodes its next chunk into a
-	// fresh buffer and never writes them again. A Keep made on another
-	// goroutine must happen before the yield returns. A caller that never
-	// calls it borrows Bytes until its next iteration (RFC 3 §4.3). Only a get
-	// sets it; a put ignores it on its source's chunks.
+	// Keep, when set, may be called while the chunk is being yielded: Bytes then
+	// belong to the caller, and the get decodes its next chunk into a fresh buffer
+	// and never writes them again. A Keep made on another goroutine must happen
+	// before the yield returns; a later one is a misuse that races with the get and
+	// may keep the next chunk instead. A caller that never calls it borrows Bytes
+	// until its next iteration (RFC 3 §4.3). Only a get sets it; a put ignores it
+	// on its source's chunks.
 	//
 	// decision: the syncer relies on Keep to hand a detached caller its chunk
 	// without a copy, at one allocation for the next chunk per Keep. Hand the
