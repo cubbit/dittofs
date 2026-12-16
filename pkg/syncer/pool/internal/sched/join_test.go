@@ -1,0 +1,250 @@
+package sched
+
+import (
+	"errors"
+	"testing"
+	"time"
+)
+
+// join joins a caller of f and class c to to, which must be admitted with no
+// victim.
+func (r *rig) join(f FlowKey, c Class, to *Entry) {
+	r.t.Helper()
+
+	if v, err := r.s.Join(f, c, to); err != nil || v != nil {
+		r.t.Fatalf("Join of flow %d class %d = %v, %v; want no victim and nil", f, c, v, err)
+	}
+
+	r.checkWaiters("after a join")
+}
+
+func (r *rig) waitersOf(f FlowKey) int { return r.s.flows[f].waiters }
+
+// A join at a full bound, its flow under its share, displaces another flow's
+// youngest entry not joined, never the entry it joins; from a flow at its
+// share it is refused, displacing nothing (a join that skips the waiter
+// count passes the bound; one that displaces its own target refuses its
+// starter).
+func TestJoinAtFullBound(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		joiner FlowKey
+		victim int // index of flow 1's entry displaced, or -1 for a refusal
+	}{
+		{"under its share", 3, 2},
+		{"at its share", 2, -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := cfgRig(t, Config{Pool: 1, Cap: 1, QueueLen: 4, Waiters: 8, MaxBlock: block})
+			r.store(1, 1, 2, 3)
+			es := r.add(1, Background, block, 4)
+			r.add(2, Background, block, 4)
+
+			v, err := r.s.Join(tc.joiner, Background, es[3])
+			r.checkWaiters("after the join")
+
+			if tc.victim < 0 {
+				if !errors.Is(err, WaitersFull) || v != nil || r.s.waiters != 8 {
+					t.Fatalf("Join = %v, %v with %d waiters; want refused as WaitersFull, no victim, 8 waiters", v, err, r.s.waiters)
+				}
+
+				return
+			}
+
+			if err != nil || len(v) != 1 || v[0] != es[tc.victim] || v[0].Refused != Displaced {
+				t.Fatalf("Join = %v, %v; want flow 1's entry %d displaced", v, err, tc.victim)
+			}
+
+			if es[3].state != waiting || r.s.waiters != 8 {
+				t.Fatalf("joined entry in state %d, %d waiters; want it still queued and the bound of 8", es[3].state, r.s.waiters)
+			}
+		})
+	}
+}
+
+// A demand join evicts the youngest queued speculation but never the entry
+// it joins, and with no other speculation queued it is refused (a join that
+// evicts its own target).
+func TestDemandJoinEvicts(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		spec int // speculative entries flow 2 queues, beside background
+	}{
+		{"another queued", 2},
+		{"only its target", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := cfgRig(t, Config{Pool: 1, Cap: 1, QueueLen: 4, Waiters: 8, MaxBlock: block})
+			r.store(1, 1, 2)
+			r.add(1, Demand, block, 4)
+			r.add(2, Background, block, 4-tc.spec)
+			spec := r.add(2, Speculation, block, tc.spec)
+			to := spec[len(spec)-1]
+
+			v, err := r.s.Join(1, Demand, to)
+			r.checkWaiters("after the join")
+
+			if tc.spec == 1 {
+				if !errors.Is(err, WaitersFull) || v != nil || to.state != waiting {
+					t.Fatalf("Join = %v, %v, target state %d; want refused as WaitersFull and its target still queued", v, err, to.state)
+				}
+
+				return
+			}
+
+			if err != nil || len(v) != 1 || v[0] != spec[0] || v[0].Refused != Evicted || to.state != waiting {
+				t.Fatalf("Join = %v, %v, target state %d; want the other speculation evicted and the target queued", v, err, to.state)
+			}
+		})
+	}
+}
+
+// At a full bound an Add under its share displaces no entry a caller joined:
+// with only joined entries to take, it is refused (a displacement that takes
+// a joined entry refuses its joined callers for the bound).
+func TestAddPassesOverJoinedEntries(t *testing.T) {
+	r := cfgRig(t, Config{Pool: 1, Cap: 1, QueueLen: 4, Waiters: 8, MaxBlock: block})
+	r.store(1, 1, 2, 3)
+
+	for _, e := range r.add(1, Background, block, 4) {
+		r.join(2, Background, e)
+	}
+
+	r.refused(3, Background, WaitersFull)
+
+	if got := r.fc(1, Background).len; got != 4 {
+		t.Fatalf("flow 1 holds %d joined entries after the refused call, want its 4", got)
+	}
+}
+
+// A queued speculation re-homed to another flow's demand queue is dispatched
+// as that flow's demand, before any queued background, and leaves its old
+// queue one shorter; no flow's waiter count moves (a re-home left in the
+// speculation class waits behind background; one that moves the waiter
+// counts the demanding flow twice).
+func TestRehomeDispatchesAsDemand(t *testing.T) {
+	r := newRig(t, 1, 1)
+	r.store(1, 1, 2)
+	spec := r.add(1, Speculation, block, 2)
+	r.add(1, Background, block, 1)
+	r.add(2, Background, block, 1)
+	r.join(2, Demand, spec[1])
+
+	w1, w2 := r.waitersOf(1), r.waitersOf(2)
+	r.s.Rehome(spec[1], 2)
+	r.checkWaiters("after the re-home")
+
+	if got1, got2 := r.waitersOf(1), r.waitersOf(2); got1 != w1 || got2 != w2 {
+		t.Fatalf("after Rehome flows 1 and 2 count %d and %d waiters, want %d and %d unchanged", got1, got2, w1, w2)
+	}
+
+	if got := r.fc(1, Speculation).len; got != 1 {
+		t.Fatalf("flow 1's speculation queue holds %d, want 1, one fewer", got)
+	}
+
+	if e := r.next(); e != spec[1] || e.Flow != 2 || e.Class != Demand {
+		t.Fatalf("Next = flow %d class %d, want the re-homed entry as flow 2's demand", e.Flow, e.Class)
+	}
+}
+
+// A re-home into a demand queue at its length succeeds, passing it.
+func TestRehomeIntoFullDemandQueue(t *testing.T) {
+	r := cfgRig(t, Config{Pool: 1, Cap: 1, QueueLen: 4, Waiters: 8, MaxBlock: block})
+	r.store(1, 1, 2)
+	r.add(2, Demand, block, 4)
+	spec := r.add(1, Speculation, block, 1)
+	r.join(2, Demand, spec[0])
+
+	r.s.Rehome(spec[0], 2)
+	r.checkWaiters("after the re-home")
+
+	if got := r.fc(2, Demand).len; got != 5 || spec[0].state != waiting {
+		t.Fatalf("flow 2's demand queue holds %d, entry state %d; want 5 and queued", got, spec[0].state)
+	}
+}
+
+// A starter leaving a queued entry another caller joined drops one waiter of
+// its flow and leaves the entry queued, to be dispatched (a leave that removes
+// the entry others wait on).
+func TestStarterLeaveKeepsJoinedEntry(t *testing.T) {
+	r := newRig(t, 1, 1)
+	r.store(1, 1, 2)
+	e := r.add(1, Background, block, 1)[0]
+	r.join(2, Background, e)
+
+	before := r.waitersOf(1)
+	r.s.Leave(1, Background)
+	r.checkWaiters("after the leave")
+
+	if got := r.waitersOf(1); got != before-1 || e.state != waiting {
+		t.Fatalf("after the starter's Leave flow 1 counts %d waiters, entry state %d; want %d and still queued", got, e.state, before-1)
+	}
+
+	if got := r.next(); got != e {
+		t.Fatalf("Next = flow %d class %d, want the joined entry", got.Flow, got.Class)
+	}
+}
+
+// After Promote of a running speculative or background entry, its Done with
+// an overrun leaves its old class's deficit as before its charge was taken
+// and the demand deficit in debt (a promotion whose Done corrects the class
+// it no longer holds).
+func TestPromoteMovesTheCharge(t *testing.T) {
+	for _, c := range []Class{Speculation, Background} {
+		t.Run(className(c), func(t *testing.T) {
+			r := newRig(t, 1, 1)
+			r.store(1, 1)
+			r.add(1, c, block, 2)
+			e := r.next()
+			before := r.fc(1, c).deficit + e.charge
+			r.add(1, Demand, block, 1)
+
+			r.s.Promote(e)
+
+			if e.Class != Demand {
+				t.Fatalf("promoted entry's class is %d, want demand", e.Class)
+			}
+
+			r.s.Done(e, time.Duration(e.charge+q))
+
+			if got := r.fc(1, c).deficit; got != before {
+				t.Fatalf("%s deficit after the Done is %d, want %d, as before the charge", className(c), got, before)
+			}
+
+			if got := r.fc(1, Demand).deficit; got >= 0 {
+				t.Fatalf("demand deficit after the overrun is %d, want in debt", got)
+			}
+		})
+	}
+}
+
+// One join costs the same operations at 1, 10, 100 and 1,000 waiting flows:
+// no scan of the flows.
+func TestOperationsPerJoinAreFlat(t *testing.T) {
+	var want uint64
+
+	for i, n := range []int{1, 10, 100, 1000} {
+		r := bareRig(t, 1, 1)
+		r.s.AddStore(1, rate)
+
+		for f := range n {
+			r.s.AddFlow(1, FlowKey(f))
+			r.add(FlowKey(f), Background, block, 3)
+		}
+
+		to := r.fc(0, Background).head()
+		before := r.s.ops
+		r.join(FlowKey(n-1), Demand, to)
+
+		got := r.s.ops - before
+		if i == 0 {
+			want = got
+		}
+
+		if got != want {
+			t.Fatalf("a join among %d flows costs %d operations, want %d as among 1", n, got, want)
+		}
+	}
+}
+
+func className(c Class) string { return [...]string{"demand", "background", "speculation"}[c] }

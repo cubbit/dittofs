@@ -87,10 +87,10 @@ type Entry struct {
 	charge int64
 	kept   bool   // requeued and queued: it keeps its admission (Requeue)
 	burst  uint32 // its store's halvings when it was dispatched (Throttle)
-	// joined reports that a caller joined it (Join): its callers are counted
-	// as waiters on their own flows, so its queue counts none, but a requeued
-	// try's.
-	joined bool
+	// joined reports that a caller joined it (Join), and waits that, queued,
+	// it holds a waiter of its own: queued fresh, or requeued before any
+	// caller joined it. Its joined callers are waiters on their own flows.
+	joined, waits bool
 }
 
 // The states of an entry: neither queued nor dispatched, queued, holding a
@@ -287,7 +287,7 @@ type flowClass struct {
 	bank int64
 	// joined is the flow's callers of this class joined to an entry, each a
 	// waiter (Join); shared the queued entries a caller joined, requeued ones
-	// left out, which displacement passes over.
+	// left out, which displacement passes over as it passes requeued ones.
 	joined, shared int
 }
 
@@ -524,7 +524,7 @@ func (s *Sched) Add(e *Entry) (victims []*Entry, err error) {
 
 	fc := &fl.fc[e.Class]
 
-	v, err := s.admit(fl, e.Class, fc.len-fc.kept >= s.cfg.QueueLen, nil)
+	v, err := s.admit(fl, e.Class, fc.len-fc.kept >= s.cfg.QueueLen)
 	if err != nil {
 		return nil, err
 	}
@@ -1398,6 +1398,7 @@ func (s *Sched) drop(fc *flowClass) {
 func (s *Sched) enqueue(e *Entry) {
 	e.fc.queue.push(&s.ops, &e.n)
 	e.fc.len++
+	e.waits = true
 	s.wait(e.fc.f, 1, false)
 
 	if e.Class == Speculation {
@@ -1406,21 +1407,22 @@ func (s *Sched) enqueue(e *Entry) {
 }
 
 // unqueue unlinks a queued entry from its flow's queue and the age list, and
-// stops counting it a waiter: a joined one counts none, its callers counted
-// apart, unless requeued.
+// stops counting the waiter it holds, if any.
 func (s *Sched) unqueue(e *Entry) {
 	e.n.unlink(&s.ops)
 	e.fc.len--
 
+	if e.waits {
+		s.wait(e.fc.f, -1, e.kept)
+		e.waits = false
+	}
+
 	switch {
 	case e.kept:
-		s.wait(e.fc.f, -1, true)
 		e.fc.kept--
 		e.kept = false
 	case e.joined:
 		e.fc.shared--
-	default:
-		s.wait(e.fc.f, -1, false)
 	}
 
 	if e.sn.next != nil {

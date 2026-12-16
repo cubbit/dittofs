@@ -9,18 +9,21 @@ import "fmt"
 // waits on, admitted against the waiter bound as Add admits a call, with
 // displacement and eviction, and dropped by Leave. A queue length bounds a
 // flow's entries, and a join adds none, so it is never refused as QueueFull.
-// From an entry's first join on, its queue counts it no waiter: if it was
-// queued and never dispatched, its starter's waiter becomes one of its
-// flow's joined callers, left with Leave like any other; a starter whose
+// From an entry's first join on, it holds no waiter of its own once
+// dispatched: if it was queued fresh, its starter's waiter becomes one of
+// its flow's joined callers, left with Leave like any other; a starter whose
 // entry was first joined once dispatched holds no waiter, as a dispatched
-// entry's starter does not. A requeued entry's own waiter, the throttled
-// try's, stays its queue's, as Requeue counts it, and moves with it.
-// Revisit if the pool needs a waiter per entry rather than per caller.
+// entry's starter does not, and a Requeue of a joined entry adds none, its
+// callers counted already. So waiters and running entries no caller joined
+// together stay within the bound plus the pool, as Requeue's decision has
+// it, whatever the joins. A requeued entry joined in backoff keeps the
+// waiter Requeue gave it until it is dispatched. Revisit if the pool needs a
+// waiter per entry rather than per caller.
 
 // Join counts a caller of flow f and class c joined to entry to, queued or
 // dispatched, and returns the one entry, if any, refused in its place, its
-// Refused set to Displaced or Evicted, as Add does. Neither is ever to, and
-// no entry a caller joined is ever displaced. A flow not open refuses the
+// Refused set to Displaced or Evicted, as Add does. Neither is ever to, nor
+// any other entry a caller joined. A flow not open refuses the
 // join as Closed, and the waiter bound as WaitersFull, by Add's rules. It
 // panics on an entry neither queued nor dispatched, and on a class that does
 // not exist.
@@ -34,8 +37,9 @@ func (s *Sched) Join(f FlowKey, c Class, to *Entry) (victims []*Entry, err error
 		return nil, Closed
 	}
 
-	// Marked first, so displacement passes over to as over any joined entry.
-	queued := to.state != granted && !to.kept
+	// Marked first, so displacement and eviction pass over to as over any
+	// joined entry.
+	queued := to.state == waiting && !to.kept
 	first := !to.joined
 	if first {
 		to.joined = true
@@ -44,7 +48,7 @@ func (s *Sched) Join(f FlowKey, c Class, to *Entry) (victims []*Entry, err error
 		}
 	}
 
-	v, err := s.admit(fl, c, false, to)
+	v, err := s.admit(fl, c, false)
 	if err != nil {
 		if first {
 			to.joined = false
@@ -58,6 +62,7 @@ func (s *Sched) Join(f FlowKey, c Class, to *Entry) (victims []*Entry, err error
 
 	if first && queued {
 		to.fc.joined++ // its starter's waiter, now a joined caller's
+		to.waits = false
 	}
 
 	fl.fc[c].joined++
@@ -99,7 +104,7 @@ func (s *Sched) Leave(f FlowKey, c Class) {
 //
 // decision: a requeued entry keeps its admission and its backoff: it goes
 // behind f's released requeued entries rather than at the tail, since
-// requeued entries lead a queue, and its own waiter, the throttled try's,
+// requeued entries lead a queue, and the waiter Requeue gave it, if any,
 // moves with it, as its queue counts it. Its backoff then holds f's demand
 // queue, as any requeued entry holds its flow's, until Release.
 func (s *Sched) Rehome(e *Entry, f FlowKey) {
@@ -126,10 +131,13 @@ func (s *Sched) Rehome(e *Entry, f FlowKey) {
 
 	if e.kept {
 		from.kept--
-		s.wait(from.f, -1, true)
 		s.released(to).next.push(&s.ops, &e.n)
 		to.kept++
-		s.wait(fl, 1, true)
+
+		if e.waits {
+			s.wait(from.f, -1, true)
+			s.wait(fl, 1, true)
+		}
 	} else {
 		from.shared--
 		to.queue.push(&s.ops, &e.n)

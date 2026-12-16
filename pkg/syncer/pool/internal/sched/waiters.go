@@ -24,10 +24,9 @@ func (s *Sched) wait(fl *flow, d int, kept bool) {
 	}
 }
 
-// admit decides a call of class c on fl before it is queued, full when it
-// finds its queue full, or a caller joining to: a nil error to take its
-// waiter, with the entry refused in its place if any, or the call's own
-// refusal. Neither displacement nor eviction takes to.
+// admit decides a call of class c on fl before it is queued or joined, full
+// when it finds its queue full: a nil error to take its waiter, with the
+// entry refused in its place if any, or the call's own refusal.
 //
 // decision: a call that finds its own queue full, its requeued entries not
 // counted, is refused as QueueFull, and one that finds the half at its waiter
@@ -47,7 +46,7 @@ func (s *Sched) wait(fl *flow, d int, kept bool) {
 // that a demand finding its queue full evicts. Revisit when benchmarks show
 // other flows' background fetches starved: WaitersFull refusals while one
 // flow's waiters hold most of the bound.
-func (s *Sched) admit(fl *flow, c Class, full bool, to *Entry) (*Entry, error) {
+func (s *Sched) admit(fl *flow, c Class, full bool) (*Entry, error) {
 	var why Reason
 
 	switch {
@@ -68,19 +67,37 @@ func (s *Sched) admit(fl *flow, c Class, full bool, to *Entry) (*Entry, error) {
 	}
 
 	if c == Demand {
-		v := s.spec.prev
-		if to != nil && v == &to.sn {
-			v = v.prev
-		}
+		if v := s.evictable(); v != nil {
+			s.refuse(v, Evicted)
 
-		if v != &s.spec {
-			s.refuse(v.v, Evicted)
-
-			return v.v, nil
+			return v, nil
 		}
 	}
 
 	return nil, why
+}
+
+// evictable returns the youngest queued speculation no caller joined, or nil.
+//
+// decision: eviction passes over an entry a caller joined, as displacement
+// does: its callers' waiters are counted on their own flows, so refusing it
+// frees no slot of the bound for the demand that takes its place, and the
+// bound would pass by one until each caller left. A demand finding only
+// joined speculation queued is then refused, narrower than RFC 3 §2.9's
+// refusal only when no speculation is queued. It holds while a demand join
+// re-homes a queued speculation at once, so only speculative callers share
+// one; revisit if WaitersFull demands are seen beside joined speculation.
+// The walk passes only joined entries, at most one per joined caller.
+func (s *Sched) evictable() *Entry {
+	for n := s.spec.prev; n != &s.spec; n = n.prev {
+		if !n.v.joined {
+			return n.v
+		}
+
+		s.ops++
+	}
+
+	return nil
 }
 
 // fresh is fl's waiters that are not requeued: what its share counts.

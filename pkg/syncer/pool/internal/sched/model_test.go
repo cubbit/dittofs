@@ -129,10 +129,11 @@ import (
 //
 //   - A join is a waiter on the joining caller's flow, never an entry: it is
 //     admitted against the waiter bound as a call is, never as QueueFull, and
-//     neither displaces nor evicts the entry it joins; no joined entry is
-//     displaced. From its first join an entry's queue counts no waiter of its
-//     own but a requeued try's, its starter's waiter, if it was queued and
-//     never dispatched, becoming a joined caller of its flow. A re-home moves
+//     no entry a caller joined, the one it joins included, is displaced or
+//     evicted (the decision: at evictable). From its first join an entry
+//     holds no waiter of its own once dispatched: its starter's waiter, if it
+//     was queued fresh, becomes a joined caller of its flow, and a requeue of
+//     it adds none. A re-home moves
 //     a joined queued entry to another flow's demand queue, a requeued one
 //     behind that queue's released entries, moving no caller's waiter; a
 //     promotion moves a running entry's charge to its flow's demand deficit
@@ -216,6 +217,7 @@ type mEntry struct {
 	kept   bool   // requeued and queued
 	burst  uint32 // its store's halvings when it was dispatched
 	joined bool   // a caller joined it
+	waits  bool   // queued, it holds a waiter of its own
 }
 
 type mStore struct {
@@ -615,7 +617,7 @@ func (m *model) add(e *sched.Entry) ([]*sched.Entry, error) {
 
 	fc := fl.fc[e.Class]
 
-	v, err := m.admit(fl, e.Class, len(fc.queue)-keptOf(fc) >= m.cfg.QueueLen, nil)
+	v, err := m.admit(fl, e.Class, len(fc.queue)-keptOf(fc) >= m.cfg.QueueLen)
 	if err != nil {
 		return nil, err
 	}
@@ -635,9 +637,9 @@ func (m *model) add(e *sched.Entry) ([]*sched.Entry, error) {
 	return nil, nil
 }
 
-// admit decides a call of class c on fl, full when its queue is, or a join to
-// to, which neither displacement nor eviction takes.
-func (m *model) admit(fl *mFlow, c sched.Class, full bool, to *mEntry) (*mEntry, error) {
+// admit decides a call of class c on fl, full when its queue is; neither
+// displacement nor eviction takes an entry a caller joined.
+func (m *model) admit(fl *mFlow, c sched.Class, full bool) (*mEntry, error) {
 	var why sched.Reason
 
 	switch {
@@ -660,7 +662,7 @@ func (m *model) admit(fl *mFlow, c sched.Class, full bool, to *mEntry) (*mEntry,
 
 	if c == sched.Demand {
 		for i := len(m.spec) - 1; i >= 0; i-- {
-			if v := m.spec[i]; v != to {
+			if v := m.spec[i]; !v.joined {
 				m.refuse(v, sched.Evicted)
 
 				return v, nil
@@ -675,7 +677,11 @@ func (m *model) admit(fl *mFlow, c sched.Class, full bool, to *mEntry) (*mEntry,
 func (f *mFlow) fresh() int {
 	n := f.waiters
 	for _, fc := range f.fc {
-		n -= keptOf(fc)
+		for _, me := range fc.queue {
+			if me.kept && me.waits {
+				n--
+			}
+		}
 	}
 
 	return n
@@ -755,6 +761,7 @@ func (m *model) enqueue(me *mEntry) {
 	me.fc.queue = append(me.fc.queue, me)
 	me.fc.f.waiters++
 	m.waiters++
+	me.waits = true
 
 	if me.e.Class == sched.Speculation {
 		m.spec = append(m.spec, me)
@@ -763,9 +770,10 @@ func (m *model) enqueue(me *mEntry) {
 
 func (m *model) unqueue(me *mEntry) {
 	me.fc.queue = dropFrom(me.fc.queue, me)
-	if me.kept || !me.joined {
+	if me.waits {
 		me.fc.f.waiters--
 		m.waiters--
+		me.waits = false
 	}
 
 	if me.e.Class == sched.Speculation && !me.kept {
@@ -1618,9 +1626,13 @@ func (m *model) requeue(e *sched.Entry) {
 	}
 
 	fc.queue = slices.Insert(fc.queue, at, me)
-	fc.f.waiters++
-	m.waiters++
 	me.state, me.kept = backoff, true
+
+	if !me.joined {
+		fc.f.waiters++
+		m.waiters++
+		me.waits = true
+	}
 	m.rehead(fc)
 	m.uncapFlow(fc.f)
 }
@@ -1700,11 +1712,11 @@ func (m *model) join(f sched.FlowKey, c sched.Class, e *sched.Entry) ([]*sched.E
 	}
 
 	me := m.entries[e]
-	queued := me.state != granted && !me.kept
+	queued := me.state == waiting && !me.kept
 	first := !me.joined
 	me.joined = true
 
-	v, err := m.admit(fl, c, false, me)
+	v, err := m.admit(fl, c, false)
 	if err != nil {
 		me.joined = !first
 
@@ -1713,6 +1725,7 @@ func (m *model) join(f sched.FlowKey, c sched.Class, e *sched.Entry) ([]*sched.E
 
 	if first && queued {
 		me.fc.joined++ // its starter's waiter, now a joined caller's
+		me.waits = false
 	}
 
 	fl.fc[c].joined++
@@ -1754,8 +1767,10 @@ func (m *model) rehome(e *sched.Entry, f sched.FlowKey) {
 	from.queue = dropFrom(from.queue, me)
 
 	if me.kept {
-		from.f.waiters--
-		fl.waiters++
+		if me.waits {
+			from.f.waiters--
+			fl.waiters++
+		}
 
 		at := 0
 		for at < len(to.queue) && to.queue[at].kept && to.queue[at].state == waiting {
@@ -2412,10 +2427,10 @@ func (r *run) doRehome(e *sched.Entry, f sched.FlowKey) {
 	r.record(op{opRehome, int64(slices.Index(r.ents, e)), int64(f), 0})
 	r.logf("Rehome(%s, %d)", r.name(e), f)
 
-	was := *e
+	wasF, wasC := e.Flow, e.Class
 	r.s.Rehome(e, f)
 	gotF, gotC := e.Flow, e.Class
-	e.Flow, e.Class = was.Flow, was.Class
+	e.Flow, e.Class = wasF, wasC
 	r.m.rehome(e, f)
 
 	if gotF != e.Flow || gotC != e.Class {
@@ -2443,11 +2458,12 @@ func (r *run) doPromote(e *sched.Entry) {
 	r.logf("Promote(%s)", r.name(e))
 
 	// The charge moves between the classes' ledgers as between their
-	// deficits.
+	// deficits, unless the flow's Done would correct nothing.
 	me := r.m.entries[e]
-	from, to := me.fc, me.fc.f.fc[sched.Demand]
-	from.ledger += me.charge
-	to.ledger -= me.charge
+	if from := me.fc; !from.f.closed && !from.sc.st.removed {
+		from.ledger += me.charge
+		from.f.fc[sched.Demand].ledger -= me.charge
+	}
 
 	was := e.Class
 	r.s.Promote(e)
@@ -3074,7 +3090,7 @@ func (r *run) admission(f sched.FlowKey, c sched.Class, to *sched.Entry) admissi
 	a := admission{to: to, atBound: m.waiters >= m.cfg.Waiters, waiters: map[sched.FlowKey]int{}, joined: map[*sched.Entry]bool{}}
 
 	for _, me := range m.spec {
-		if me.e != to {
+		if !me.joined && me.e != to {
 			a.spec++
 		}
 	}
@@ -3147,6 +3163,10 @@ func (r *run) checkAdmission(call string, f sched.FlowKey, c sched.Class, a admi
 			r.failf("R20: %s refused the entry it joins, %s, as %v", call, r.name(v), v.Refused)
 		}
 
+		if a.joined[v] {
+			r.failf("R20: %s refused %s, which a caller joined, as %v", call, r.name(v), v.Refused)
+		}
+
 		switch v.Refused {
 		case sched.Evicted:
 			if c != sched.Demand || r.m.entries[v].fc.sc.c != sched.Speculation {
@@ -3154,8 +3174,6 @@ func (r *run) checkAdmission(call string, f sched.FlowKey, c sched.Class, a admi
 			}
 		case sched.Displaced:
 			switch {
-			case a.joined[v]:
-				r.failf("R20: %s displaced %s, which a caller joined", call, r.name(v))
 			case v.Flow == f:
 				r.failf("S20: %s displaced its own flow's %s", call, r.name(v))
 			case !a.underShare:
@@ -3476,15 +3494,21 @@ func (r *run) check() {
 	// within the bound beside at most one requeued throttled transfer per
 	// worker, since it allows at most the pool past the bound, and fewer
 	// while transfers run.
-	kept := 0
+	// A running entry a caller joined is left out of the second: its
+	// callers are waiters already, as Requeue's of it adds none.
+	kept, alone := 0, 0
 	for _, me := range m.entries {
-		if me.kept {
+		if me.kept && me.waits {
 			kept++
+		}
+
+		if me.state == granted && !me.joined {
+			alone++
 		}
 	}
 
-	if m.inflight > m.cfg.Pool || m.waiters-kept > m.cfg.Waiters || m.waiters+m.inflight > m.cfg.Waiters+m.cfg.Pool {
-		r.failf("S1/S20: %d in flight of %d, %d waiters, %d of them requeued, of %d", m.inflight, m.cfg.Pool, m.waiters, kept, m.cfg.Waiters)
+	if m.inflight > m.cfg.Pool || m.waiters-kept > m.cfg.Waiters || m.waiters+alone > m.cfg.Waiters+m.cfg.Pool {
+		r.failf("S1/S20: %d in flight of %d, %d of them joined by no caller, %d waiters, %d of them requeued, of %d", m.inflight, m.cfg.Pool, alone, m.waiters, kept, m.cfg.Waiters)
 	}
 
 	r.checkWaiters()
@@ -3565,8 +3589,8 @@ func (r *run) check() {
 }
 
 // checkWaiters recounts each flow's waiters from its queues and its joined
-// callers, a queued entry a caller joined counting none of its own unless
-// requeued, and holds the model's counts and the scheduler's to them.
+// callers, a queued entry counting one while it holds a waiter of its own,
+// and holds the model's counts and the scheduler's to them.
 func (r *run) checkWaiters() {
 	m := r.m
 	total := 0
@@ -3576,7 +3600,7 @@ func (r *run) checkWaiters() {
 		for _, fc := range fl.fc {
 			n += fc.joined
 			for _, me := range fc.queue {
-				if me.kept || !me.joined {
+				if me.waits {
 					n++
 				}
 			}

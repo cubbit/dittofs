@@ -120,8 +120,13 @@ func (s *Sched) Requeue(e *Entry) {
 	s.released(fc).next.push(&s.ops, &e.n)
 	fc.len++
 	fc.kept++
-	s.wait(fc.f, 1, true)
 	e.state, e.kept = backoff, true
+
+	// A joined entry's callers are its waiters already.
+	if !e.joined {
+		s.wait(fc.f, 1, true)
+		e.waits = true
+	}
 	s.rehead(fc)
 	s.uncapFlow(fc.f)
 }
