@@ -147,8 +147,7 @@ func (g *get) block(r io.Reader, record []transform.Encoded) {
 	}
 	// decision: Index is called once the layout is checked, not right after
 	// the name, so the ranges it reports tile the block; the syncer resumes a
-	// whole-block fetch from them (RFC 3 §2.4). The slice is made only for a
-	// caller that asks.
+	// whole-block fetch from them (RFC 3 §2.4).
 	if g.m.Index != nil {
 		g.m.Index(h.ranges())
 	}

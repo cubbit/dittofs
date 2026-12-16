@@ -109,9 +109,8 @@ type Chunk struct {
 	// Keep, when set, may be called while the chunk is being yielded: Bytes
 	// then belong to the caller, and the get decodes its next chunk into a
 	// fresh buffer and never writes them again. A Keep made on another
-	// goroutine must happen before the yield returns; a later one keeps
-	// nothing. A caller that never calls it borrows Bytes until its next
-	// iteration (RFC 3 §4.3).
+	// goroutine must happen before the yield returns. A caller that never
+	// calls it borrows Bytes until its next iteration (RFC 3 §4.3).
 	//
 	// decision: the syncer relies on Keep to hand a detached caller its chunk
 	// without a copy, at one allocation for the next chunk per Keep. Hand the
@@ -128,11 +127,11 @@ type ChunkRange struct {
 }
 
 // Meter receives a transfer's wire bytes (RFC 3 §2.4) and, on a whole-block
-// get, the block's index: Moved with each count of
-// encoded body bytes sent or read, and Sent once a put's last body byte has
-// been sent; a codec put that puts its block again after an overlapping try's
-// failed put calls Moved for that put too, after Sent (RFC 4 §4.3). A nil func
-// is skipped, so the zero Meter meters nothing. It is three funcs and carries no behaviour of its own.
+// get, the block's index: Moved with each count of encoded body bytes sent or
+// read, and Sent once a put's last body byte has been sent; a codec put that
+// puts its block again after an overlapping try's failed put calls Moved for
+// that put too, after Sent (RFC 4 §4.3). A nil func is skipped, so the zero
+// Meter meters nothing. It is three funcs and carries no behaviour of its own.
 type Meter struct {
 	Moved func(n int64)
 	Sent  func()
