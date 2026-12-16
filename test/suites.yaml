@@ -412,14 +412,21 @@ suites:
     cmd: go test -race -tags=engine_conformance -timeout=30m ./pkg/engine/conformance/...
     known: test/engine/known.yaml
     tier: pr
-  # The crash-and-restart soak over the composed engine, a short fixed list of seeds, over the
-  # real journal. No -race: the race detector changes the timing a soak explores. unit runs the
-  # rest of the package, the soak's fault log included, under -race.
+  # The crash-and-restart soak over the composed engine, a short fixed list of seeds on pull
+  # requests and seeds 1 to 40 nightly, over the real journal. No -race: the race detector changes
+  # the timing a soak explores. unit runs the rest of the package, the soak's fault log included,
+  # under -race.
   engine-soak:
     format: go-json
     cmd: go test -tags=engine_soak -run=^(TestSoak|TestOracle) -timeout=20m ./internal/vfs/integration/...
     known: test/engine/soak-known.yaml
     tier: pr
+    options:
+      # Seeds 1 to 40 nightly, each a few tenths of a second on a hosted runner, so a seed the
+      # fixed list does not reach fails a night rather than never.
+      long:
+        cmd: go test -tags=engine_soak -run=^TestSoak$ -timeout=30m ./internal/vfs/integration/ -soak.seeds=40
+        tier: nightly
   # The engine's offload rows (RFC 8 §15), behind their own tag so they never join
   # engine-conformance: each fails at the fixture's refusal of a component not composed yet,
   # until the epic its known entry names turns it green. The filesystem service's offload rows

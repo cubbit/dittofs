@@ -98,7 +98,7 @@ To see what CI will run for your branch, `test/harness/bin/dt plan --tier pr --b
 | `engine-conformance` | the engine's conformance checks against the real journal, behind their own tag, red until the engine and journal calls they need land | pr | any machine |
 | `engine-offload` | the engine's offload rows over the real journal and an in-memory remote store, behind their own tag, red until the offload path they need lands | pr | any machine |
 | `syncer-fairness` | the syncer's fairness rows over the in-memory store, behind their own tag, red until the issue each names lands | pr | any machine |
-| `engine-soak` | the crash-and-restart soak over the composed engine, a short fixed list of seeds | pr | any machine |
+| `engine-soak` | the crash-and-restart soak over the composed engine, a short fixed list of seeds, and seeds 1 to 40 nightly in the `long` option | pr | any machine |
 | `engine-bench` | the engine's benchmarks, RFC 8 §15.4's B5, B7 and B9, on a real directory and an on-disk store | manual | any machine, with `DITTOFS_BENCH_DIR` on the device under test |
 | `vfs-bench` | RFC 17 §8's per-operation benchmarks of the filesystem service, each beside the store's or the engine's own call, and its recall benchmark, over the service as the node composes it, with admission's cached and uncached benchmark over its own fixture in the two options; `vfs-bench/smoke` runs each once per change, non-blocking, and `vfs-bench/nightly` on the dedicated host | manual | any machine, with `DITTOFS_BENCH_DIR` on the device under test |
 | `nfs-hotpath-bench` | NFS requests end to end on one whole node, from the scripted client on loopback through the NFS adapter, the filesystem service and the engine to the journal and Badger, each case serial with its p50 and p99 and parallel, beside the node's own series per layer and a CPU profile; `nfs-hotpath-bench/smoke` runs each case once per change, non-blocking | manual | any machine, with `DITTOFS_BENCH_DIR` on the device under test |
@@ -915,6 +915,7 @@ Localstack. The table comes from the registry:
 | `journal-conformance` | none | none | none | `pr` | [`test/journal/known.yaml`](../../test/journal/known.yaml) |
 | `engine-conformance` | none | none | none | `pr` | [`test/engine/known.yaml`](../../test/engine/known.yaml) |
 | `engine-soak` | none | none | none | `pr` | [`test/engine/soak-known.yaml`](../../test/engine/soak-known.yaml) |
+| `engine-soak/long` | none | none | none | `nightly` | [`test/engine/soak-known.yaml`](../../test/engine/soak-known.yaml) |
 | `engine-offload` | none | none | none | `pr` | [`test/engine/offload-known.yaml`](../../test/engine/offload-known.yaml) |
 | `syncer-fairness` | none | none | none | `pr` | [`test/syncer/fairness-known.yaml`](../../test/syncer/fairness-known.yaml) |
 | `vfs-stress` | none | none | none | `pr` | [`test/vfs/stress-known.yaml`](../../test/vfs/stress-known.yaml) |
@@ -1625,6 +1626,7 @@ Flags:
       --kdc[=true|false]                          run the suite's kdc option
       --kerberos[=true|false]                     run the suite's kerberos option
       --knfsd[=true|false]                        run the suite's knfsd option
+      --long[=true|false]                         run the suite's long option
       --macos[=true|false]                        run the suite's macos option
       --minor-2[=true|false]                      run the suite's minor-2 option
       --mit-gss[=true|false]                      run the suite's mit-gss option
