@@ -19,19 +19,26 @@
 #
 # The Testing section opens at a heading titled Testing, at any level, its
 # bold or italic marks and a trailing colon dropped (`## Testing`, `# Testing`,
-# `### **Testing:**`), and closes at the next heading of the same level or
-# above. A label may sit in a bulleted or numbered list item, behind a
-# checkbox, and carry a note in brackets before its colon (`**Ran (CI):**`).
+# `### **Testing:**`), and closes at the next heading of its own level or
+# above, and at any level-1 or level-2 heading. A label may sit in a bulleted
+# or numbered list item, behind a checkbox, and carry a note in brackets
+# before its colon (`**Ran (CI):**`).
 #
 # A field runs from its label to the next heading, the next list item that is
-# not indented, or the first line that is not indented after a blank line, so
-# its evidence may go on in an indented list or code block, and a paragraph
-# that follows it is not part of it. HTML comments are not text: the
-# template's guidance lives in them, so a field holding only its comment is
-# empty. A placeholder counts only outside code, so `dfs <command>` quoted
-# as code is evidence. A `#` line inside a fenced code block is not a
-# heading, and a fence closes only on a run of its own character at least as
-# long as the one that opened it.
+# not indented, or the first line after a blank line that is neither indented
+# nor the opening of a fenced code block. So its evidence may go on in an
+# indented list or a code block, and a paragraph that follows it is not part
+# of it. HTML comments are not text, and a blank line inside one is not a
+# blank line: the template's guidance lives in them, so a field holding only
+# its comment is empty. A placeholder counts only outside code spans and
+# fenced code blocks, so `dfs <command>` quoted as code is evidence; one in an
+# indented code block still counts, so fence such a block.
+#
+# Fences follow CommonMark closely enough for a PR body: a `#` line inside one
+# is not a heading; it closes only on a run of its own character at least as
+# long as the one that opened it, indented at most three columns more than
+# the opener; and a backtick line with another backtick after its run, as
+# ```x``` in a sentence, opens none.
 #
 # Usage: test/pr-evidence.sh [FILE]   (the body; standard input without FILE)
 
@@ -63,13 +70,44 @@ fields() {
 			while (substr(s, n + 1, 1) == c) n++
 			return n
 		}
-		function append(text, code,   p) {
+		# The columns of white space that start s, a tab reaching the next
+		# multiple of four.
+		function indent(s,   i, w, ch) {
+			w = 0
+			for (i = 1; i <= length(s); i++) {
+				ch = substr(s, i, 1)
+				if (ch == " ") w++
+				else if (ch == "\t") w += 4 - w % 4
+				else break
+			}
+			return w
+		}
+		# s without its code spans: a run of backticks, up to the next run of
+		# exactly as many. A run with no match is text.
+		function uncode(s,   out, i, n, r, j, m, k) {
+			out = ""
+			while ((i = index(s, "`")) > 0) {
+				out = out substr(s, 1, i - 1)
+				s = substr(s, i)
+				n = run(s, "`")
+				r = substr(s, n + 1); k = n
+				while ((j = index(r, "`")) > 0) {
+					m = run(substr(r, j), "`")
+					k += j - 1 + m
+					if (m == n) break
+					r = substr(r, j + m)
+				}
+				if (j > 0) s = substr(s, k + 1)
+				else { out = out substr(s, 1, n); s = substr(s, n + 1) }
+			}
+			return out s
+		}
+		function append(text, code) {
 			if (field == "") return
-			gsub("[\t\037]", " ", text)
+			# The separator of the output, so the body cannot forge a field.
+			gsub("\037", " ", text)
 			val[field] = val[field] " " text
-			p = text
-			if (code) p = ""; else gsub(/`[^`]*`/, "", p)
-			prose[field] = prose[field] " " p
+			prose[field] = prose[field] " " (code ? "" : uncode(text))
 		}
 		{
 			sub(/\r$/, "")
@@ -77,12 +115,12 @@ fields() {
 			if (fence != "") {
 				t = line; sub(/^[ \t]+/, "", t)
 				n = run(t, fence)
-				if (n >= flen && substr(t, n + 1) !~ /[^ \t]/) fence = ""
+				if (n >= flen && substr(t, n + 1) !~ /[^ \t]/ && indent(line) <= findent + 3) fence = ""
 				if (section) append(line, 1)
 				blank = 0
 				next
 			}
-			if (line !~ /[^ \t]/) { blank = 1; next }
+			if (line !~ /[^ \t]/) { if (!comment) blank = 1; next }
 			# Drop HTML comments, which may span lines.
 			out = ""
 			while (line != "") {
@@ -99,13 +137,15 @@ fields() {
 			line = out
 			# A line that was only a comment is neither text nor a blank line.
 			if (line !~ /[^ \t]/) next
-			# After a blank line, only an indented line goes on with a field.
-			if (blank && line !~ /^[ \t]/) field = ""
-			blank = 0
 			t = line; sub(/^[ \t]+/, "", t)
-			c = substr(t, 1, 1)
-			if ((c == "`" || c == "~") && run(t, c) >= 3) {
-				fence = c; flen = run(t, c)
+			c = substr(t, 1, 1); n = run(t, c)
+			opens = (c == "`" || c == "~") && n >= 3 && !(c == "`" && index(substr(t, n + 1), "`"))
+			# After a blank line, only an indented line or a fence goes on
+			# with a field.
+			if (blank && line !~ /^[ \t]/ && !opens) field = ""
+			blank = 0
+			if (opens) {
+				fence = c; flen = n; findent = indent(line)
 				if (section) append(line, 1)
 				next
 			}
@@ -117,7 +157,7 @@ fields() {
 					field = ""
 					h = tolower(h); gsub(/[*_]/, "", h)
 					sub(/[ \t#]+$/, "", h); sub(/[ \t]*:$/, "", h); sub(/^[ \t]+/, "", h)
-					if (section && level <= seclevel) section = 0
+					if (section && (level <= seclevel || level <= 2)) section = 0
 					if (h == "testing") { section = 1; seclevel = level; seen = 1 }
 					next
 				}

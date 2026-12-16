@@ -129,6 +129,9 @@ expect "a lower heading inside the section does not close it" 0 ""
 body "### Testing\n\n- **Fails without the fix:** $FAILS\n\n### Notes\n\n- **Ran:** $RAN\n"
 expect "a heading of the same level closes the section" 1 'has no "Ran:" field'
 
+body "# Testing\n\n- **Fails without the fix:** $FAILS\n\n## Notes\n\n- **Ran:** $RAN\n"
+expect "a level-2 heading closes a level-1 Testing section" 1 'has no "Ran:" field'
+
 # Labels in a numbered list, behind a checkbox, or with a note.
 body "## Testing\n\n1. **Fails without the fix:** $FAILS\n2. **Ran:** $RAN\n"
 expect "labels in a numbered list pass" 0 ""
@@ -149,6 +152,12 @@ expect "an indented line after a blank line goes on with the field" 0 ""
 body "## Testing\n\n- **Fails without the fix:**\n<!-- quote the failing line -->\n$FAILS\n- **Ran:** $RAN\n"
 expect "a line that is only a comment is not a blank line" 0 ""
 
+body "## Testing\n\n- **Fails without the fix:**\n<!-- quote the line\n\nthe test fails on -->\n$FAILS\n- **Ran:** $RAN\n"
+expect "a blank line inside a comment is not a blank line" 0 ""
+
+body "## Testing\n\n- **Fails without the fix:** $FAILS\n- **Ran:**\n\n\`\`\`sh\ngo test ./pkg/nfs/...\n\`\`\`\n"
+expect "a fence after a blank line goes on with the field" 0 ""
+
 # A placeholder counts only outside code.
 testing "$FAILS" '`dfs <command>` locally, and on CI'
 expect "a <command> quoted as code is evidence" 0 ""
@@ -159,9 +168,37 @@ expect "a <command> in a code block is evidence" 0 ""
 testing "$FAILS" '<command> on CI'
 expect "a <command> left outside code fails" 1 "placeholder <command>"
 
+testing "$FAILS" '``dfs <command>`` locally'
+expect "a <command> in a double-backtick span is evidence" 0 ""
+
+testing "$FAILS" '``a`b <command>`` locally'
+expect "a span closes only on a run as long as the one that opened it" 0 ""
+
+testing "$FAILS" '`<command> on CI'
+expect "a backtick with no match hides no placeholder" 1 "placeholder <command>"
+
+body "## Testing\n\n- **Fails without the fix:** $FAILS\n- **Ran:** CI, and the usage:\n\n      usage: dfs <command>\n"
+expect "a <command> in an indented code block still counts" 1 "placeholder <command>"
+
+# The output separator: a body that holds it cannot split a field.
+body "## Testing\n\n- **Fails without the fix:** not applicable:\037a docs-only change\n- **Ran:** $RAN\n"
+expect "a unit separator in a field does not split it" 0 ""
+
 # A fence closes only on its own character, at least as long as it opened.
 body "## Testing\n\n\`\`\`\`markdown\n\`\`\`\n# not a heading\n\`\`\`\n\`\`\`\`\n\n- **Fails without the fix:** $FAILS\n- **Ran:** $RAN\n"
 expect "a shorter fence inside a longer one does not close it" 0 ""
+
+body "## Testing\n\n\`\`\`text\n    \`\`\`\n# not a heading\n\`\`\`\n\n- **Fails without the fix:** $FAILS\n- **Ran:** $RAN\n"
+expect "a fence line indented four columns past the opener does not close it" 0 ""
+
+body "## Testing\n\n\`\`\`text\n\t\`\`\`\n# not a heading\n\`\`\`\n\n- **Fails without the fix:** $FAILS\n- **Ran:** $RAN\n"
+expect "a tab indents a fence line four columns" 0 ""
+
+body "## Testing\n\n- **Fails without the fix:**\n  - on the base:\n    \`\`\`text\n    readdir_test.go:41: got 2 entries, want 3\n    \`\`\`\n- **Ran:** $RAN\n"
+expect "a fence in a nested list closes at its own indentation" 0 ""
+
+body "## Testing\n\n\`\`\`x\`\`\` is a note\n\n- **Fails without the fix:** $FAILS\n- **Ran:** $RAN\n"
+expect "a backtick line with a backtick after its run opens no fence" 0 ""
 
 # Every failure is reported, not only the first.
 testing "" ""
