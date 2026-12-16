@@ -1,8 +1,6 @@
 package quality
 
 import (
-	"archive/tar"
-	"bytes"
 	"context"
 	"os"
 	"os/exec"
@@ -208,6 +206,8 @@ func TestCountBaselines(t *testing.T) {
 // At counts the baselines at the last commit on the first-parent line before
 // the time given, from git: a side branch's commit merged later is not on
 // that line, and the working tree's changes and untracked files never count.
+// Of the commit's files, a symbolic link to a test file and a test file in a
+// testdata directory are not counted, as the go tool doesn't build them.
 func TestAt(t *testing.T) {
 	repo := t.TempDir()
 	git := func(date string, args ...string) string {
@@ -226,7 +226,10 @@ func TestAt(t *testing.T) {
 		return "package a\n\nimport (\n\t\"testing\"\n\t\"time\"\n)\n\nfunc TestA(t *testing.T) {\n" + strings.Repeat("\ttime.Sleep(1)\n", n) + "}\n"
 	}
 	git("", "init", "-q")
-	write(t, repo, map[string]string{"test/suites.yaml": "version: 1\nsuites: {}\n", "a_test.go": sleeps(1), "README.md": "x\n"})
+	write(t, repo, map[string]string{"test/suites.yaml": "version: 1\nsuites: {}\n", "a_test.go": sleeps(1), "README.md": "x\n", "pkg/testdata/x_test.go": sleeps(4)})
+	if err := os.Symlink("a_test.go", filepath.Join(repo, "link_test.go")); err != nil {
+		t.Fatal(err)
+	}
 	git("2026-12-01T10:00:00Z", "add", "-A")
 	git("2026-12-01T10:00:00Z", "commit", "-qm", "first")
 	first := git("", "rev-parse", "HEAD")
@@ -258,56 +261,5 @@ func TestAt(t *testing.T) {
 	}
 	if commit, _, err := At(ctx, repo, "HEAD", at(t, "2026-11-30T00:00:00Z")); err == nil || !strings.Contains(err.Error(), "no commit") {
 		t.Errorf("At before the first commit = %s, %v; want no commit", commit, err)
-	}
-}
-
-// Of an archive, only the regular Go and YAML files are written, and a name
-// that would land outside the directory is refused.
-func TestUntar(t *testing.T) {
-	archive := func(entries ...tar.Header) *bytes.Buffer {
-		var b bytes.Buffer
-		w := tar.NewWriter(&b)
-		for _, h := range entries {
-			h.Mode = 0o644
-			if h.Typeflag == tar.TypeReg {
-				h.Size = int64(len("package a\n"))
-			}
-			if err := w.WriteHeader(&h); err != nil {
-				t.Fatal(err)
-			}
-			if h.Typeflag == tar.TypeReg {
-				if _, err := w.Write([]byte("package a\n")); err != nil {
-					t.Fatal(err)
-				}
-			}
-		}
-		if err := w.Close(); err != nil {
-			t.Fatal(err)
-		}
-		return &b
-	}
-	dir := t.TempDir()
-	err := untar(archive(
-		tar.Header{Name: "pkg/a/a.go", Typeflag: tar.TypeReg},
-		tar.Header{Name: "test/suites.yaml", Typeflag: tar.TypeReg},
-		tar.Header{Name: "README.md", Typeflag: tar.TypeReg},
-		tar.Header{Name: "pkg/a/link.go", Typeflag: tar.TypeSymlink, Linkname: "a.go"},
-	), dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, want := range map[string]bool{"pkg/a/a.go": true, "test/suites.yaml": true, "README.md": false, "pkg/a/link.go": false} {
-		_, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(name)))
-		if got := err == nil; got != want {
-			t.Errorf("%s written: %v, want %v", name, got, want)
-		}
-	}
-
-	inner := filepath.Join(t.TempDir(), "inner")
-	if err := untar(archive(tar.Header{Name: "../escaped.go", Typeflag: tar.TypeReg}), inner); err == nil {
-		t.Error("untar of ../escaped.go succeeded, want it refused")
-	}
-	if _, err := os.Stat(filepath.Join(filepath.Dir(inner), "escaped.go")); err == nil {
-		t.Error("untar wrote ../escaped.go outside its directory")
 	}
 }

@@ -1,7 +1,7 @@
 package quality
 
 import (
-	"archive/tar"
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -11,9 +11,7 @@ import (
 	"go/token"
 	"io"
 	"io/fs"
-	"os"
 	"path"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -40,55 +38,92 @@ type Baselines struct {
 // lintConfigs matches the golangci-lint configurations at a checkout's root.
 const lintConfigs = ".golangci*.y*ml"
 
-// CountBaselines counts the baselines of the checkout fsys holds. Go files
-// are read as the go tool reads packages: a directory named testdata, or
-// whose name begins with . or _, is left out.
-//
-// decision: a Skip call counts only in a file that imports testing, since the
-// receiver's type is unknown without type-checking, and the SMB decoder's own
-// Skip is called from generated test files that don't import it. A file that
-// imports testing and calls another type's Skip would be counted: none does.
+// CountBaselines counts the baselines of the checkout fsys holds. Files are
+// read as the go tool reads packages: a directory named testdata, or whose
+// name begins with . or _, is left out.
 func CountBaselines(fsys fs.FS) (Baselines, error) {
-	var b Baselines
+	c := newCounter()
 	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if d.IsDir() {
-			if name := d.Name(); p != "." && (name == "testdata" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_")) {
+			if p != "." && skippedDir(d.Name()) {
 				return fs.SkipDir
 			}
 			return nil
 		}
-		if !d.Type().IsRegular() || !strings.HasSuffix(p, ".go") {
+		if !d.Type().IsRegular() || !counted(p) {
 			return nil
 		}
-		src, err := fs.ReadFile(fsys, p)
+		data, err := fs.ReadFile(fsys, p)
 		if err != nil {
 			return err
 		}
-		return b.countGo(p, src)
+		return c.add(p, data)
 	})
 	if err != nil {
 		return Baselines{}, err
 	}
-	configs, err := fs.Glob(fsys, lintConfigs)
-	if err != nil {
-		return Baselines{}, err
+	return c.done()
+}
+
+// skippedDir reports whether the go tool leaves a directory of this name out.
+func skippedDir(name string) bool {
+	return name == "testdata" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_")
+}
+
+// counted reports whether the file at the slash-separated path name, from
+// the checkout's root, is one the baselines are counted from: a Go or YAML
+// file in no directory the go tool leaves out.
+func counted(name string) bool {
+	switch path.Ext(name) {
+	case ".go", ".yaml", ".yml":
+	default:
+		return false
 	}
-	for _, name := range configs {
-		n, err := exclusions(fsys, name)
+	dirs := strings.Split(name, "/")
+	return !slices.ContainsFunc(dirs[:len(dirs)-1], skippedDir)
+}
+
+// counter counts the baselines of a checkout's files, given one at a time:
+// a Go file is counted as it comes, and the YAML files are kept to be read
+// once every file is in, since the registry names the known files.
+type counter struct {
+	b    Baselines
+	yaml map[string][]byte
+}
+
+func newCounter() *counter { return &counter{yaml: map[string][]byte{}} }
+
+// add counts one file, by its slash-separated path from the checkout's root.
+func (c *counter) add(name string, data []byte) error {
+	if path.Ext(name) == ".go" {
+		return c.b.countGo(name, data)
+	}
+	c.yaml[name] = data
+	return nil
+}
+
+// done counts what the YAML files hold, and returns the baselines.
+func (c *counter) done() (Baselines, error) {
+	b := c.b
+	for name, data := range c.yaml {
+		if ok, _ := path.Match(lintConfigs, name); !ok {
+			continue
+		}
+		n, err := exclusions(name, data)
 		if err != nil {
 			return Baselines{}, err
 		}
 		b.Exclusions += n
 	}
-	files, err := knownFiles(fsys)
+	files, err := c.knownFiles()
 	if err != nil {
 		return Baselines{}, err
 	}
 	for _, name := range files {
-		_, byStatus, err := entries(fsys, name)
+		_, byStatus, err := c.entries(name)
 		if err != nil {
 			return Baselines{}, err
 		}
@@ -96,15 +131,30 @@ func CountBaselines(fsys fs.FS) (Baselines, error) {
 		b.ExpectedSkips += byStatus["skip"]
 	}
 	// A checkout from before the quarantine list has none.
-	b.Quarantined, _, err = entries(fsys, registry.QuarantinePath)
+	b.Quarantined, _, err = c.entries(registry.QuarantinePath)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return Baselines{}, err
 	}
 	return b, nil
 }
 
+// file is a YAML file the checkout holds, or an error that wraps
+// fs.ErrNotExist.
+func (c *counter) file(name string) ([]byte, error) {
+	data, ok := c.yaml[name]
+	if !ok {
+		return nil, fmt.Errorf("%s: %w", name, fs.ErrNotExist)
+	}
+	return data, nil
+}
+
 // countGo adds what one Go file holds: its //nolint comments, and the calls
 // to time.Sleep in a test file and to Skip in a file that imports testing.
+//
+// decision: a Skip call counts only in a file that imports testing, since the
+// receiver's type is unknown without type-checking, and the SMB decoder's own
+// Skip is called from generated test files that don't import it. A file that
+// imports testing and calls another type's Skip would be counted: none does.
 func (b *Baselines) countGo(name string, src []byte) error {
 	f, err := parser.ParseFile(token.NewFileSet(), name, src, parser.ParseComments|parser.SkipObjectResolution)
 	if err != nil {
@@ -158,11 +208,7 @@ func (b *Baselines) countGo(name string, src []byte) error {
 // exclusions counts the exclusion rules of one golangci-lint configuration:
 // its linters' exclusion rules, and the exclude-rules of the issues section
 // an older configuration keeps them in.
-func exclusions(fsys fs.FS, name string) (int, error) {
-	data, err := fs.ReadFile(fsys, name)
-	if err != nil {
-		return 0, err
-	}
+func exclusions(name string, data []byte) (int, error) {
 	var cfg struct {
 		Linters struct {
 			Exclusions struct {
@@ -185,8 +231,8 @@ func exclusions(fsys fs.FS, name string) (int, error) {
 //
 // decision: the registry is read as YAML, not loaded, so a week-old checkout
 // whose registry this dt no longer accepts still gives its known files.
-func knownFiles(fsys fs.FS) ([]string, error) {
-	data, err := fs.ReadFile(fsys, registry.Path)
+func (c *counter) knownFiles() ([]string, error) {
+	data, err := c.file(registry.Path)
 	if err != nil {
 		return nil, err
 	}
@@ -219,8 +265,8 @@ func knownFiles(fsys fs.FS) ([]string, error) {
 // entries counts the entries of a list file, a known file or the quarantine
 // list, all of them and by their status: a list of mappings, read as YAML
 // only, so a field this dt doesn't know still counts.
-func entries(fsys fs.FS, name string) (total int, byStatus map[string]int, err error) {
-	data, err := fs.ReadFile(fsys, name)
+func (c *counter) entries(name string) (total int, byStatus map[string]int, err error) {
+	data, err := c.file(name)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -238,22 +284,18 @@ func entries(fsys fs.FS, name string) (total int, byStatus map[string]int, err e
 
 // At counts the baselines of the repository at repo as they stood before t:
 // at the last commit on ref's first-parent line committed before then, which
-// it returns too. The commit's tree is read from git, so the working tree's
-// changes, and files git ignores, never count.
+// it returns too. The commit's files are read from git, so the working
+// tree's changes, and files git ignores, never count.
 func At(ctx context.Context, repo, ref string, t time.Time) (string, Baselines, error) {
 	commit, err := CommitBefore(ctx, repo, ref, t)
 	if err != nil {
 		return "", Baselines{}, err
 	}
-	dir, err := os.MkdirTemp("", "dt-quality-")
-	if err != nil {
-		return "", Baselines{}, err
+	c := newCounter()
+	if err := readTree(ctx, repo, commit, c.add); err != nil {
+		return "", Baselines{}, fmt.Errorf("%s: %w", commit, err)
 	}
-	defer func() { _ = os.RemoveAll(dir) }()
-	if err := Extract(ctx, repo, commit, dir); err != nil {
-		return "", Baselines{}, err
-	}
-	b, err := CountBaselines(os.DirFS(dir))
+	b, err := c.done()
 	if err != nil {
 		return "", Baselines{}, fmt.Errorf("%s: %w", commit, err)
 	}
@@ -277,66 +319,84 @@ func CommitBefore(ctx context.Context, repo, ref string, t time.Time) (string, e
 	return sha, nil
 }
 
-// Extract writes the Go and YAML files of commit's tree under dir, the only
-// files CountBaselines reads, from git archive in the repository at repo.
-func Extract(ctx context.Context, repo, commit, dir string) error {
-	cmd := needs.Command(ctx, "git", "-C", repo, "archive", "--format=tar", commit)
+// readTree gives each counted file of commit's tree to add, with its path
+// and its content, as git ls-tree lists them and git cat-file reads them in
+// the repository at repo. A symbolic link and a submodule are not files.
+//
+// decision: the files are read from git's objects, not written out, so an
+// old commit's tree never touches the disk.
+func readTree(ctx context.Context, repo, commit string, add func(name string, data []byte) error) error {
+	ls := needs.Command(ctx, "git", "-C", repo, "ls-tree", "-r", "-z", "--full-tree", commit)
 	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.StdoutPipe()
+	ls.Stderr = &stderr
+	out, err := ls.Output()
+	if err != nil {
+		return fmt.Errorf("git ls-tree %s: %w: %s", commit, err, strings.TrimSpace(stderr.String()))
+	}
+	var names, objects []string
+	for entry := range strings.SplitSeq(strings.TrimSuffix(string(out), "\x00"), "\x00") {
+		if entry == "" {
+			continue // an empty tree
+		}
+		// mode SP type SP object TAB path
+		meta, name, ok := strings.Cut(entry, "\t")
+		fields := strings.Fields(meta)
+		if !ok || len(fields) != 3 {
+			return fmt.Errorf("git ls-tree %s: an entry %q not read", commit, entry)
+		}
+		if mode := fields[0]; (mode != "100644" && mode != "100755") || !counted(name) {
+			continue
+		}
+		names, objects = append(names, name), append(objects, fields[2])
+	}
+	if len(objects) == 0 {
+		return nil
+	}
+
+	cat := needs.Command(ctx, "git", "-C", repo, "cat-file", "--batch")
+	cat.Stdin = strings.NewReader(strings.Join(objects, "\n") + "\n")
+	stderr.Reset()
+	cat.Stderr = &stderr
+	pipe, err := cat.StdoutPipe()
 	if err != nil {
 		return err
 	}
-	if err := cmd.Start(); err != nil {
+	if err := cat.Start(); err != nil {
 		return err
 	}
-	err = untar(out, dir)
+	err = readObjects(bufio.NewReader(pipe), names, objects, add)
 	// Drain what is left, so git never blocks on a full pipe after an error.
-	_, _ = io.Copy(io.Discard, out)
-	if werr := cmd.Wait(); werr != nil && err == nil {
-		err = fmt.Errorf("git archive %s: %w: %s", commit, werr, strings.TrimSpace(stderr.String()))
+	_, _ = io.Copy(io.Discard, pipe)
+	if werr := cat.Wait(); werr != nil && err == nil {
+		err = fmt.Errorf("git cat-file: %w: %s", werr, strings.TrimSpace(stderr.String()))
 	}
 	return err
 }
 
-// untar writes the regular Go and YAML files of a tar stream under dir. A
-// name that would land outside dir is an error.
-func untar(r io.Reader, dir string) error {
-	tr := tar.NewReader(r)
-	for {
-		h, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
+// readObjects reads git cat-file --batch's answer for objects, in order, and
+// gives each one's content to add under its name.
+func readObjects(r *bufio.Reader, names, objects []string, add func(name string, data []byte) error) error {
+	for i, object := range objects {
+		// object SP type SP size LF content LF
+		header, err := r.ReadString('\n')
 		if err != nil {
-			return err
+			return fmt.Errorf("git cat-file %s (%s): %w", object, names[i], err)
 		}
-		if h.Typeflag != tar.TypeReg {
-			continue
+		fields := strings.Fields(header)
+		if len(fields) != 3 || fields[0] != object || fields[1] != "blob" {
+			return fmt.Errorf("git cat-file %s (%s): %q", object, names[i], strings.TrimSpace(header))
 		}
-		switch path.Ext(h.Name) {
-		case ".go", ".yaml", ".yml":
-		default:
-			continue
-		}
-		name := path.Clean(h.Name)
-		if !fs.ValidPath(name) {
-			return fmt.Errorf("archive entry %q is outside the tree", h.Name)
-		}
-		to := filepath.Join(dir, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
-			return err
-		}
-		f, err := os.Create(to)
+		size, err := strconv.Atoi(fields[2])
 		if err != nil {
-			return err
+			return fmt.Errorf("git cat-file %s (%s): %q", object, names[i], strings.TrimSpace(header))
 		}
-		_, err = io.Copy(f, tr)
-		if cerr := f.Close(); err == nil {
-			err = cerr
+		data := make([]byte, size+1)
+		if _, err := io.ReadFull(r, data); err != nil {
+			return fmt.Errorf("git cat-file %s (%s): %w", object, names[i], err)
 		}
-		if err != nil {
+		if err := add(names[i], data[:size]); err != nil {
 			return err
 		}
 	}
+	return nil
 }
