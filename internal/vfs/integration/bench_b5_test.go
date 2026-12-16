@@ -142,8 +142,8 @@ func benchB5Append(b *testing.B) {
 // decision: RFC 8 §15.4's at most one per journal per existence interval is not
 // checked here, since a commit's start is read after its journal sync and so
 // is not the round's first clock reading. It needs the engine to report that
-// reading, and #8308 settles what the interval is. The engine's own tests check
-// that no round is taken before a file is due, on an injected clock.
+// reading. The engine's own tests check that no round is taken before a file is
+// due, on an injected clock.
 //
 // decision: RFC 8 §5.2 commits every file synced since the last group commit
 // together, one transaction per bounded batch, and the 64 writers fit one
@@ -170,13 +170,11 @@ func benchB5AppendInterval(b *testing.B) {
 	for i := range b.N {
 		started := time.Now()
 
-		// since is when each file's last write began, gap the longest any file
-		// went between two writes, from one's start to the next one's end, so
-		// at least as long as between their staging. Each writer owns its slot.
+		// since is when each file's last write began, zero before its first,
+		// gap the longest any file went between two writes, from one's start to
+		// the next one's end, so at least as long as between their staging.
+		// Each writer owns its slot.
 		since, gap := make([]time.Time, benchWriters), make([]time.Duration, benchWriters)
-		for w := range since {
-			since[w] = started
-		}
 
 		for k := range b5Bursts {
 			off := int64(i*b5Bursts+k) * mib
@@ -184,7 +182,10 @@ func benchB5AppendInterval(b *testing.B) {
 				begun := time.Now()
 				ref := vfs.Anonymous(c.files[w])
 				_, err := c.fs.Write(ctx, c.admin, ref, off, data, vfs.Unstable)
-				gap[w] = max(gap[w], time.Since(since[w]))
+				if !since[w].IsZero() {
+					gap[w] = max(gap[w], time.Since(since[w]))
+				}
+
 				since[w] = begun
 
 				return err
