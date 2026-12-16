@@ -32,6 +32,13 @@ import (
 // a write record that verifies whole may be served, and torn bytes are read
 // as absent; neither is a loss or damage (RFC 28 §3.3).
 //
+// decision: the model cannot see the device, so a torn record joins the
+// unsynced writes at a crash and accepts either outcome — a record a device
+// synced and recovery then dropped passes it. The conformance check
+// TestRFC28C_FailedAppendRecordIsReadFromItsBytes covers that device-synced
+// state against the journal; overturn this when the model can see what a sync
+// made durable on the device.
+//
 // decision: only a tear that fails the write is decided. A tear the device
 // reports done, and a write it reports done and loses, leave a hole inside a
 // segment the journal later syncs past, and a restart then opens, or refuses

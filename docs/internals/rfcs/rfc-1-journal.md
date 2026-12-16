@@ -2371,8 +2371,7 @@ call returned the error and that no call ever reported written. Unlike a
 record a failed window ([§5.3](#5.3%20A%20failed%20sync)) or a read-only
 journal ([§5.4](#5.4%20A%20journal%20that%20cannot%20write)) drops, whose
 call returned success and whose `Sync` was later told it failed, no caller was
-promised this record and then told it failed: the failed append's own call
-returned the error.
+promised this record and then told it failed.
 Recovery reads the bytes it landed by [RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records):
 a write record that verifies whole may be served like any unsynced record, and
 torn bytes are cut off or stepped over as never written; neither is a loss or
