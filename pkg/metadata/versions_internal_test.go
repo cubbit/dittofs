@@ -178,6 +178,22 @@ func TestExistenceVersionsRemovalFloor(t *testing.T) {
 		equal(t, runs, []VersionRun{{Offset: 7 * mib, Length: mib, Version: entity.VersionOf(5)}})
 	})
 
+	t.Run("older records are raised to the floor", func(t *testing.T) {
+		f := newContentFix(t, nil)
+		file := f.file(0)
+		f.exist(file, write(1, 0, 10*mib))
+		a := chunk(1)
+		f.commit(file, carry(a), ref(6*mib, 4*mib, a, 1, 1))
+		f.exist(file, write(2, 7*mib, mib))
+		f.remove(file, dealloc(5, 4*mib, 2*mib))
+		f.resume(file)
+		runs, _, _ := versions(f, file, 0, 10*mib)
+		equal(t, runs, []VersionRun{
+			{Offset: 0, Length: 4 * mib, Version: entity.JournalVersion{}},
+			{Offset: 4 * mib, Length: 6 * mib, Version: entity.VersionOf(5)},
+		})
+	})
+
 	t.Run("several removals keep the lowest start and newest version", func(t *testing.T) {
 		f := newContentFix(t, nil)
 		file := f.file(0)

@@ -10,14 +10,15 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 )
 
-// Versions reports, over [off, off+n), each run with the highest version
-// metadata records over it — its overwrite record, the covering live ref's
-// newest, a committed hole, a removal not done, or the file's RemovedThrough
-// at and past RemovedFrom — and the file's committed size and applied, in one
-// read, for RFC 8 §2.5's metadata reconcile and RFC 28 §3.3's unnamed-range
-// sweep. The removal floor is at or below applied, since phase 1 sets both in
-// one transaction. A file with no File record and no removal not done is
-// ErrStale, the value every Existence read answers for a missing file.
+// Versions reports, over [off, off+n) below the file's size, each run with the
+// highest version metadata records over it — its overwrite record, the
+// covering live ref's newest, a committed hole, a removal not done, or the
+// file's RemovedThrough at and past RemovedFrom — and the file's committed
+// size and applied, in one read, for RFC 8 §2.5's metadata reconcile and
+// RFC 28 §3.3's unnamed-range sweep. The removal floor is at or below applied,
+// since phase 1 sets both in one transaction. A file with no File record and no
+// removal not done is ErrStale, the value every Existence read answers for a
+// missing file.
 func (e Existence) Versions(ctx context.Context, share entity.ShareID, file entity.FileID, off, n int64) (runs []VersionRun, size int64, applied entity.JournalVersion, err error) {
 	err = e.s.kv.View(ctx, func(r kv.Reader) error {
 		runs, size, applied = nil, 0, entity.JournalVersion{}
