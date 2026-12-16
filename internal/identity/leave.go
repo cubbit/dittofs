@@ -71,8 +71,9 @@ func (s *Server) LeaveProgress(_ context.Context, op entity.Operation) apiv1.Pro
 // controller, or deletes it when op.Params asks to, as the administrator held
 // under op.ID. A failure that ends the leave is a *apiv1.Problem; one after
 // the unjoin names the account, what was not done to it, its service names
-// and the shares whose min_proof is ticket. Every other error is retried with
-// the same cursor. The credential held under op.ID is released when the leave
+// and the shares whose min_proof is ticket. A role key this node does not hold
+// ends it too (step.Failure). Every other error is retried with the same
+// cursor. The credential held under op.ID is released when the leave
 // ends.
 func (s *Server) LeaveStep(ctx context.Context, op entity.Operation) (res step.StepResult, err error) {
 	if op.Target.Kind != entity.ResourceInstallation {

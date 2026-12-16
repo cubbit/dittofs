@@ -184,9 +184,9 @@ func (s *Server) JoinProgress(_ context.Context, op entity.Operation) apiv1.Prog
 // JoinStep runs one turn of a join-domain operation on the installation op
 // targets, from the cursor op.Step holds. A failure that ends the join is a
 // *apiv1.Problem naming the controller, the account, the version, the number
-// read or the missing credential; every other error is retried with the same
-// cursor. The administrator credential held under op.ID is released when the
-// join ends.
+// read or the missing credential, and a role key this node does not hold ends
+// it too (step.Failure); every other error is retried with the same cursor.
+// The administrator credential held under op.ID is released when the join ends.
 //
 // An offline join takes the version op.Params names, which the API stored
 // marked HandedOver, verifies it at the pinned controller and rotates the
