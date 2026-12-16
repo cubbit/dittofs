@@ -1141,7 +1141,7 @@ suites:
         # decision: 50 rounds while the NFS reference's cost per round is
         # unmeasured; raise it when the nightly budget is measured.
         # decision: v3 first. NFSv4 mounts hang at the kernel level on the
-        # reference host, so v3 runs here.
+        # reference host, so v4 is a follow-up; the reference control runs v3.
         matrix: { nfs: ["3"] }
         cmd:
           - install -m 0755 {bin}/fsfuzz /var/tmp/fsfuzz-bin
@@ -1164,7 +1164,11 @@ suites:
         # missing file fail instead of loading empty.
         # A timed-out run receives SIGINT when dt runs as a user, which
         # fsfuzz's signal handler uses to tear down the NFS fixture in this
-        # namespace before exiting; under dtc the client teardown removes it.
+        # namespace before exiting; when dt runs as root it is killed and the
+        # client namespace is deleted without fixture down.
+        # State files and /var/lib/nfs remain host-shared; dt runs the NFS
+        # fsfuzz cells one at a time through their rpcbind/knfsd needs, and
+        # the nfsd filesystem mount is discarded with the client namespace.
         matrix: { nfs: ["3"] }
         fixture:
           server: dfs

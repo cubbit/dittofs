@@ -1447,7 +1447,8 @@ are gone is not used to stop a running server.
 `fs-fuzz` is a suite of [RFC 29](../../docs/internals/rfcs/rfc-29-test-harness.md)'s registry.
 Its SMB options need `[linux, root, docker, smb-client]` and a fixture that brings up §3's DC,
 reference and DittoFS and mounts both shares; its NFS options need `[linux, root, knfsd,
-nfs-client, rpcbind]` and export the reference beside the DittoFS share. It reports one JUnit
+nfs-client, rpcbind]` (the `knfsd` control also needs `port:2049`) and export the reference
+beside the DittoFS share. It reports one JUnit
 test case per round (`fs-fuzz/round-<N>`), graded by `dt`
 like every other suite: `run --junit FILE` writes each round as a JUnit test case, which the
 suite's `junit` format reads. A round that passed, or met only known divergences, passes; one

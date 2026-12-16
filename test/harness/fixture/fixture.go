@@ -99,7 +99,9 @@ func (s *Server) Command(argv []string, dir string, env []string, root bool) ([]
 		return argv, nil
 	}
 	if root {
-		return s.clients.rootClient(argv, dir), nil
+		// Without setpriv: the caller supplies root and environment (sudoIn
+		// when dt runs as a user, or the inherited environment as root).
+		return s.clients.enter(1, dir, argv...), nil
 	}
 	return s.clients.asUser(argv, dir, env)
 }

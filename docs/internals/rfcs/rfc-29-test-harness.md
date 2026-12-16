@@ -379,8 +379,8 @@ nothing; `sudo`'s own `--chdir` would need a `runcwd` in sudoers, which few host
 fixture implies (§4.2) don't make its commands run as root. On a namespaced client, a suite that
 needs root runs each command there as root, without `setpriv` dropping it to the user. A Go suite
 whose tests need root themselves, like e2e, which mounts from inside `go test`, runs with
-`go test -exec 'sudo -n env ...'`: `go` builds the
-test binaries as the user, and runs only each binary under `sudo -n`, in its package's directory and
+`go test -exec 'sudo -n env ...'`: `go` builds the test binaries as the user, and runs only
+each binary under `sudo -n`, in its package's directory and
 with the flags `go test` gives every binary. The e2e tests start `dfs` and `dfsctl`, and today build
 them from inside the test binary; run as root, those builds would write root's files into the user's
 Go caches, and fail on the modules only the binaries use. So before a root suite runs, `dt` builds

@@ -81,14 +81,6 @@ func (c *clients) enter(i int, wd string, argv ...string) []string {
 	return append(append(enter, "--"), argv...)
 }
 
-// rootClient is argv entered in client 1's namespaces for a root suite,
-// without setpriv. The caller supplies root and environment: run.go wraps it
-// in sudo -n env when dt runs as a user, and inherits its environment when dt
-// runs as root.
-func (c *clients) rootClient(argv []string, dir string) []string {
-	return c.enter(1, dir, argv...)
-}
-
 // ns is the file that keeps client i's mount or UTS namespace.
 func (c *clients) ns(i int, kind string) string {
 	return filepath.Join(c.dir, "ns", strconv.Itoa(i)+"."+kind)
