@@ -44,8 +44,8 @@ func TestJoinAtFullBound(t *testing.T) {
 			r.checkWaiters("after the join")
 
 			if tc.victim < 0 {
-				if !errors.Is(err, WaitersFull) || v != nil || r.s.waiters != 8 {
-					t.Fatalf("Join = %v, %v with %d waiters; want refused as WaitersFull, no victim, 8 waiters", v, err, r.s.waiters)
+				if !errors.Is(err, WaitersFull) || v != nil || r.s.waiters != 8 || es[3].joined {
+					t.Fatalf("Join = %v, %v with %d waiters, target joined %v; want refused as WaitersFull, no victim, 8 waiters, target not joined", v, err, r.s.waiters, es[3].joined)
 				}
 
 				return
@@ -143,7 +143,7 @@ func TestRehomeDispatchesAsDemand(t *testing.T) {
 	}
 
 	if e := r.next(); e != spec[1] || e.Flow != 2 || e.Class != Demand {
-		t.Fatalf("Next = flow %d class %d, want the re-homed entry as flow 2's demand", e.Flow, e.Class)
+		t.Fatalf("Next = %+v, want the re-homed entry as flow 2's demand", *e)
 	}
 }
 
@@ -181,7 +181,7 @@ func TestStarterLeaveKeepsJoinedEntry(t *testing.T) {
 	}
 
 	if got := r.next(); got != e {
-		t.Fatalf("Next = flow %d class %d, want the joined entry", got.Flow, got.Class)
+		t.Fatalf("Next = %+v, want the joined entry", *got)
 	}
 }
 
@@ -198,6 +198,7 @@ func TestPromoteMovesTheCharge(t *testing.T) {
 			e := r.next()
 			before := r.fc(1, c).deficit + e.charge
 			r.add(1, Demand, block, 1)
+			demand := r.fc(1, Demand).deficit
 
 			r.s.Promote(e)
 
@@ -211,8 +212,71 @@ func TestPromoteMovesTheCharge(t *testing.T) {
 				t.Fatalf("%s deficit after the Done is %d, want %d, as before the charge", className(c), got, before)
 			}
 
-			if got := r.fc(1, Demand).deficit; got >= 0 {
-				t.Fatalf("demand deficit after the overrun is %d, want in debt", got)
+			// The charge moved, then the overrun of one quantum.
+			if got, want := r.fc(1, Demand).deficit, demand-e.charge-q; got != want {
+				t.Fatalf("demand deficit after the overrun is %d, want %d, its charge and the overrun in debt", got, want)
+			}
+		})
+	}
+}
+
+// A requeue of a joined entry adds no waiter, its callers counted already
+// (a requeue that counts it again lets waiters and running entries pass the
+// bound plus the pool); a requeued entry re-homed goes to its new flow's
+// demand queue in backoff, holding it until Release, and only the waiter
+// Requeue gave it before any caller joined moves with it.
+func TestJoinsOfRequeuedEntries(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		joinFirst bool // joined while running, else while in backoff
+		moved     int  // waiters the re-home moves from flow 1 to flow 2
+	}{
+		{"joined then requeued", true, 0},
+		{"requeued then joined", false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, 1, 1)
+			r.store(1, 1, 2)
+			e := r.add(1, Speculation, block, 1)[0]
+
+			if got := r.next(); got != e {
+				t.Fatalf("Next = %+v, want flow 1's speculation", *got)
+			}
+
+			r.add(2, Demand, block, 1)
+
+			if tc.joinFirst {
+				r.join(2, Demand, e)
+			}
+
+			before := r.s.waiters
+			r.s.Requeue(e)
+			r.checkWaiters("after the requeue")
+
+			if want := before + map[bool]int{true: 0, false: 1}[tc.joinFirst]; r.s.waiters != want {
+				t.Fatalf("Requeue took waiters from %d to %d, want %d", before, r.s.waiters, want)
+			}
+
+			if !tc.joinFirst {
+				r.join(2, Demand, e)
+			}
+
+			w1, w2 := r.waitersOf(1), r.waitersOf(2)
+			r.s.Rehome(e, 2)
+			r.checkWaiters("after the re-home")
+
+			if got1, got2 := r.waitersOf(1), r.waitersOf(2); got1 != w1-tc.moved || got2 != w2+tc.moved {
+				t.Fatalf("after Rehome flows 1 and 2 count %d and %d waiters, want %d and %d", got1, got2, w1-tc.moved, w2+tc.moved)
+			}
+
+			if fc := r.fc(2, Demand); e.fc != fc || fc.head() != e || e.state != backoff || fc.where != off {
+				t.Fatalf("re-homed entry on flow 2's demand %v, its head %v, state %d, queue placed %d; want its head in backoff, the queue held off its ring", e.fc == fc, fc.head() == e, e.state, fc.where)
+			}
+
+			r.s.Release(e)
+
+			if got := r.next(); got != e {
+				t.Fatalf("after Release Next = %+v, want the re-homed entry ahead of flow 2's own demand", *got)
 			}
 		})
 	}

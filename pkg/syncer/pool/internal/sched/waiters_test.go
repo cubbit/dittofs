@@ -34,7 +34,12 @@ func (r *rig) checkWaiters(when string) {
 		w, k := 0, 0
 		for c := range fl.fc {
 			fc := &fl.fc[c]
+			shared := 0
 			for n := fc.queue.next; n != &fc.queue; n = n.next {
+				if n.v.joined && !n.v.kept {
+					shared++
+				}
+
 				if n.v.waits {
 					w++
 					if n.v.kept {
@@ -44,6 +49,10 @@ func (r *rig) checkWaiters(when string) {
 			}
 
 			w += fc.joined
+
+			if fc.shared != shared {
+				r.t.Fatalf("%s: flow %d class %d counts %d queued joined entries; its queue holds %d", when, fl.key, c, fc.shared, shared)
+			}
 		}
 
 		if fl.waiters != w || fl.kept != k {

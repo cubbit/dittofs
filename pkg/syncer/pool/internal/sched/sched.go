@@ -544,7 +544,8 @@ func (s *Sched) Add(e *Entry) (victims []*Entry, err error) {
 }
 
 // Remove takes a queued entry, one in backoff included, out of its queue and
-// reports true. For an entry already dispatched, refused or removed it
+// reports true. An entry a caller joined then frees no waiter: each of its
+// callers leaves with Leave (the decision: at join.go). For an entry already dispatched, refused or removed it
 // changes nothing and reports false; a dispatched entry's caller then calls
 // Done(e, 0).
 //

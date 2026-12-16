@@ -174,8 +174,10 @@ type model struct {
 	// SetRate since their round held its quantum making the head cost more.
 	overHeld int
 	// boundJoins counts the joins that met a full bound: refused, or
-	// admitted in another entry's place.
-	boundJoins int
+	// admitted in another entry's place; joinedRequeues the requeues of a
+	// joined entry, keptRehomes the re-homes of a requeued one, and
+	// evictSkips the evictions that passed over joined speculation.
+	boundJoins, joinedRequeues, keptRehomes, evictSkips int
 }
 
 const nClasses = int(sched.Speculation) + 1
@@ -670,6 +672,8 @@ func (m *model) admit(fl *mFlow, c sched.Class, full bool) (*mEntry, error) {
 
 				return v, nil
 			}
+
+			m.evictSkips++
 		}
 	}
 
@@ -1639,6 +1643,8 @@ func (m *model) requeue(e *sched.Entry) {
 		fc.f.waiters++
 		m.waiters++
 		me.waits = true
+	} else {
+		m.joinedRequeues++
 	}
 	m.rehead(fc)
 	m.uncapFlow(fc.f)
@@ -1778,6 +1784,7 @@ func (m *model) rehome(e *sched.Entry, f sched.FlowKey) {
 	from.queue = dropFrom(from.queue, me)
 
 	if me.kept {
+		m.keptRehomes++
 		if me.waits {
 			from.f.waiters--
 			fl.waiters++
@@ -3171,11 +3178,11 @@ func (r *run) checkAdmission(call string, f sched.FlowKey, c sched.Class, a admi
 
 	for _, v := range victims {
 		if v == a.to {
-			r.failf("R20: %s refused the entry it joins, %s, as %v", call, r.name(v), v.Refused)
+			r.failf("S20: %s refused the entry it joins, %s, as %v", call, r.name(v), v.Refused)
 		}
 
 		if a.joined[v] {
-			r.failf("R20: %s refused %s, which a caller joined, as %v", call, r.name(v), v.Refused)
+			r.failf("S20: %s refused %s, which a caller joined, as %v", call, r.name(v), v.Refused)
 		}
 
 		switch v.Refused {
@@ -3723,7 +3730,9 @@ func TestSchedMatchesModel(t *testing.T) {
 
 // TestSchedMatchesModelWithJoins runs the seeded sequences again with the
 // join, leave, re-home and promote steps drawn among the rest, and requires
-// each of them reached.
+// each of them reached, and the join rules no step names: a join at a full
+// bound, a requeue of a joined entry, a re-home of a requeued one and an
+// eviction passing over joined speculation.
 func TestSchedMatchesModelWithJoins(t *testing.T) {
 	n := seeds
 	if testing.Short() {
@@ -3731,18 +3740,35 @@ func TestSchedMatchesModelWithJoins(t *testing.T) {
 	}
 
 	ran, drawn := 0, map[opKind]int{}
+	var bound, requeues, rehomes, skips int
 	for seed := range uint64(n) {
 		if r := runSeed(t, seed, true); r != nil {
 			ran++
 			for _, o := range r.ops {
 				drawn[o.kind]++
 			}
+
+			bound, requeues = bound+r.m.boundJoins, requeues+r.m.joinedRequeues
+			rehomes, skips = rehomes+r.m.keptRehomes, skips+r.m.evictSkips
 		}
 	}
 
+	if ran == 0 {
+		return // filtered out by -run
+	}
+
 	for _, k := range []opKind{opJoin, opLeave, opRehome, opPromote} {
-		if ran > 0 && drawn[k] == 0 {
+		if drawn[k] == 0 {
 			t.Errorf("over %d seeds with joins, no %s step, want some", ran, opNames[k])
+		}
+	}
+
+	for _, rule := range []struct {
+		name string
+		n    int
+	}{{"joins at a full bound", bound}, {"requeues of a joined entry", requeues}, {"re-homes of a requeued entry", rehomes}, {"evictions past joined speculation", skips}} {
+		if rule.n == 0 {
+			t.Errorf("over %d seeds with joins, no %s, want some", ran, rule.name)
 		}
 	}
 
