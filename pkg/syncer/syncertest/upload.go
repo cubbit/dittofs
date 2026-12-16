@@ -29,8 +29,10 @@ func init() {
 		row{name: "§3.4 measuring pass: seven throttled replies, then success", mode: md5Mode, needs: []string{"Fail"}, body: func(t *testing.T, e Env) { throttledThrough(t, e, maxThrottledRetries) }},
 		row{name: "§3.4 measuring pass: the eighth throttled reply reported", mode: md5Mode, needs: []string{"Fail"}, body: func(t *testing.T, e Env) { throttledThrough(t, e, maxThrottledRetries+1) }},
 		row{name: "§3.4 measuring pass: a slow-tail-cancelled attempt held beside its retry", mode: md5Mode, needs: []string{"Link"}, body: slowTailBesideRetry},
-		row{name: "§8.2 shape: one chunk and the largest block, every length declared", mode: declaredMode, body: shapes},
-		row{name: "§8.2 shape: one chunk and the largest block, through a measuring pass", mode: md5Mode, body: shapes},
+		row{name: "§8.2 shape: one chunk, every length declared", mode: declaredMode, body: func(t *testing.T, e Env) { shapes(t, e, false) }},
+		row{name: "§8.2 shape: the largest block, every length declared", mode: declaredMode, body: func(t *testing.T, e Env) { shapes(t, e, true) }},
+		row{name: "§8.2 shape: one chunk, through a measuring pass", mode: md5Mode, body: func(t *testing.T, e Env) { shapes(t, e, false) }},
+		row{name: "§8.2 shape: the largest block, through a measuring pass", mode: md5Mode, body: func(t *testing.T, e Env) { shapes(t, e, true) }},
 		row{name: "§8.2 shape: src failing before its first chunk", body: func(t *testing.T, e Env) { srcFailure(t, e, true) }},
 		row{name: "§8.2 shape: src failing after its last chunk", body: func(t *testing.T, e Env) { srcFailure(t, e, false) }},
 	)
@@ -327,8 +329,8 @@ func stability(t *testing.T, e Env, recompute bool) {
 	switch {
 	case recompute && err != errChanged: //nolint:errorlint // src's error is returned as it is, unwrapped
 		t.Errorf("Upload over a src that found its chunk changed = %v, want src's error as it is", err)
-	case !recompute && err == nil:
-		t.Errorf("Upload over a src that yielded changed bytes under the old hash = nil, want it refused")
+	case !recompute && !errors.Is(err, remote.ErrInvalid):
+		t.Errorf("Upload over a src that yielded changed bytes under the old hash = %v, want the codec's refusal, remote.ErrInvalid", err)
 	}
 
 	if got := c.n.Load(); got != 1 {
@@ -418,19 +420,19 @@ func slowTailBesideRetry(t *testing.T, e Env) {
 	retryIn, retryOut, gate, done := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
 
 	var (
-		c                  calls
-		entered            atomic.Int32
-		heldOut            atomic.Bool
-		uploadErr          error
-		inOnce, outOnce    sync.Once
-		gateOnce, freeOnce sync.Once
+		c               calls
+		entered         atomic.Int32
+		heldOut         atomic.Bool
+		uploadErr       error
+		inOnce, outOnce sync.Once
+		gateOnce        sync.Once
 	)
 
 	open := func() { gateOnce.Do(func() { close(gate) }) }
 
 	// A row that fails before its retry starts frees the held call, so the
 	// Upload and the syncer's Close it waits on return rather than hang.
-	defer freeOnce.Do(func() { inOnce.Do(func() { close(retryIn) }); open() })
+	defer func() { inOnce.Do(func() { close(retryIn) }); open() }()
 
 	attempt := c.wrap(func(ctx context.Context, m remote.Meter) error {
 		if entered.Add(1) == 1 {
@@ -492,7 +494,7 @@ func slowTailBesideRetry(t *testing.T, e Env) {
 // whole chunks after it leave the block one byte short of e.BlockTarget, then
 // one more whole chunk, so its bytes sum to e.BlockTarget + e.MaxChunk − 1,
 // the most a carver that closes a block at the first chunk taking it to its
-// target can cut (RFC 2 §5).
+// target can cut while its chunk cap does not bind (RFC 2 §5).
 func largest(e Env) []remote.Chunk {
 	var (
 		cs  []remote.Chunk
@@ -514,51 +516,46 @@ func largest(e Env) []remote.Chunk {
 	return cs
 }
 
-// A block of one chunk, and the largest block, each uploaded and fetched
+// A block of one chunk, or the largest block when big, uploaded and fetched
 // back whole, chunk for chunk; in the row's mode the put is planned from
 // declared lengths or through a measuring pass (RFC 3 §8.2, "Shape of a
 // transfer"). How many passes ran is the codec's check (RFC 4 §7.3).
-func shapes(t *testing.T, e Env) {
+func shapes(t *testing.T, e Env, big bool) {
 	_, f := openFlow(t, e)
 
-	for _, tc := range []struct {
-		name string
-		cs   func() []remote.Chunk
-	}{
-		{"one chunk", func() []remote.Chunk { return chunks(e, "one chunk", 1) }},
-		{"the largest block", func() []remote.Chunk {
-			given(t, e.MaxChunk > 0 && e.BlockTarget > 0, "the largest block, whose Env.MaxChunk and Env.BlockTarget are unset")
-			return largest(e)
-		}},
-	} {
-		cs := tc.cs()
-		p := e.NewPut(seqOf(cs))
+	cs := chunks(e, "one chunk", 1)
 
-		if err := f.Upload(t.Context(), p.Name, charge(cs), p.Attempt); err != nil {
-			t.Errorf("%s: Upload = %v, want nil", tc.name, err)
-			continue
+	if big {
+		if e.MaxChunk <= 0 || e.BlockTarget <= 0 {
+			t.Skip(skipped(t.Name(), "Env.MaxChunk and Env.BlockTarget, which the opener leaves unset"))
 		}
 
-		var got []remote.Chunk
+		cs = largest(e)
+	}
 
-		for ch, err := range f.Fetch(t.Context(), p.Name, p.Stored()) {
-			if err != nil {
-				t.Errorf("%s: Fetch failed after %d chunks: %v", tc.name, len(got), err)
-				break
-			}
+	p := e.NewPut(seqOf(cs))
 
-			got = append(got, remote.Chunk{Hash: ch.Hash, Bytes: slices.Clone(ch.Bytes)})
+	if err := f.Upload(t.Context(), p.Name, charge(cs), p.Attempt); err != nil {
+		t.Fatalf("Upload of a block of %d chunks = %v, want nil", len(cs), err)
+	}
+
+	var got []remote.Chunk
+
+	for ch, err := range f.Fetch(t.Context(), p.Name, p.Stored()) {
+		if err != nil {
+			t.Fatalf("Fetch failed after %d chunks: %v", len(got), err)
 		}
 
-		if len(got) != len(cs) {
-			t.Errorf("%s: Fetch yielded %d chunks, want %d", tc.name, len(got), len(cs))
-			continue
-		}
+		got = append(got, remote.Chunk{Hash: ch.Hash, Bytes: slices.Clone(ch.Bytes)})
+	}
 
-		for i := range got {
-			if got[i].Hash != cs[i].Hash || !bytes.Equal(got[i].Bytes, cs[i].Bytes) {
-				t.Errorf("%s: chunk %d fetched back with hash %x, want %x and the bytes put", tc.name, i, got[i].Hash, cs[i].Hash)
-			}
+	if len(got) != len(cs) {
+		t.Fatalf("Fetch yielded %d chunks, want %d", len(got), len(cs))
+	}
+
+	for i := range got {
+		if got[i].Hash != cs[i].Hash || !bytes.Equal(got[i].Bytes, cs[i].Bytes) {
+			t.Errorf("chunk %d fetched back with hash %x, want %x and the bytes put", i, got[i].Hash, cs[i].Hash)
 		}
 	}
 }
