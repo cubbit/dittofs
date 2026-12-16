@@ -30,10 +30,10 @@ small | full)
 	[ -d "$BENCH_CHECKOUT" ] || { echo "no such checkout directory" >&2; exit 2; }
 	# Guard time: a threshold that is not a whole number would error [ -ge ]
 	# inside the wait, and the errors the wait then skips turn it silently off.
-	# The two wait budgets take the same guard: a spelled-out duration errors
-	# the shell arithmetic inside its wait, past the point of refusing well.
-	# A leading zero is refused too: the arithmetic reads it as octal, so
-	# 0900 errors inside the wait and 0600 silently means 384.
+	# The wait budgets and intervals take the same guard: a spelled-out
+	# duration errors the shell arithmetic inside their wait, past the point
+	# of refusing well. A leading zero is refused too: the arithmetic reads it
+	# as octal, so 0900 errors inside the wait and 0600 silently means 384.
 	case "${BENCH_QUIET_LOAD:-4}" in
 	'' | *[!0-9]* | 0[0-9]*) echo "BENCH_QUIET_LOAD must be a whole number without a leading zero" >&2; exit 2 ;;
 	esac
@@ -43,11 +43,14 @@ small | full)
 	case "${BENCH_LOCK_WAIT:-7200}" in
 	'' | *[!0-9]* | 0[0-9]*) echo "BENCH_LOCK_WAIT must be a whole number of seconds without a leading zero" >&2; exit 2 ;;
 	esac
-	# The wait's poll interval, an input like the clock a test injects: the
-	# scheduled runs keep the 300s default, a test advances time with a
-	# small one instead of sleeping real minutes.
+	# The wait's poll interval and quiet-sample gap, inputs like the clock a
+	# test injects: the scheduled runs keep the 300s poll and 5s gap, a test
+	# shrinks them instead of sleeping real seconds.
 	case "${BENCH_QUIET_POLL:-300}" in
 	'' | *[!0-9]* | 0[0-9]*) echo "BENCH_QUIET_POLL must be a whole number of seconds without a leading zero" >&2; exit 2 ;;
+	esac
+	case "${BENCH_QUIET_SAMPLE_GAP:-5}" in
+	'' | *[!0-9]* | 0[0-9]*) echo "BENCH_QUIET_SAMPLE_GAP must be a whole number of seconds without a leading zero" >&2; exit 2 ;;
 	esac
 	# Before the lock and the quiet wait, so a past-deadline run refuses at
 	# once instead of sitting in either wait. The quiet wait also ends at
@@ -75,22 +78,35 @@ small | full)
 		flock -w "${BENCH_LOCK_WAIT:-7200}" 9 || { echo "lock $BENCH_LOCK not free within ${BENCH_LOCK_WAIT:-7200}s" >&2; exit 2; }
 	fi
 
-	# A runnable-task count that never drops under the threshold within the
-	# budget refuses the run instead of running hot. It is the running
-	# numerator of /proc/loadavg's running/total field, which excludes
-	# uninterruptible (D-state) tasks that the load average counts. The wait
-	# ends at the earlier of its budget and the latest start: it runs under
-	# the host's lock, so sitting past the latest start would hold the lock
-	# the scheduled work needs.
-	# decision: a missing or unreadable /proc/loadavg skips the quiet wait
-	# and runs immediately (a dev machine has no /proc; the bench host has
-	# it). The exemption is worth only what running hot costs — take on the
-	# host check before pointing this script at a host without /proc.
-	if [ -r /proc/loadavg ]; then
-		while [ "$(cut -d' ' -f4 /proc/loadavg | cut -d/ -f1)" -ge "${BENCH_QUIET_LOAD:-4}" ]; do
+	# Three consecutive quiet readings, spaced by BENCH_QUIET_SAMPLE_GAP, make
+	# the host quiet; a busy reading resets the streak and waits
+	# BENCH_QUIET_POLL. The reading is the running numerator of the loadavg
+	# file's fourth field (running/total), which excludes uninterruptible
+	# (D-state) tasks that the load average counts. The wait ends at the
+	# earlier of its budget and the latest start, so it never holds the host's
+	# lock past when the scheduled work needs to start.
+	# BENCH_QUIET_LOADAVG names the loadavg file read, an input like
+	# BENCH_QUIET_POLL for a test fixture.
+	# decision: a missing or unreadable loadavg file (BENCH_QUIET_LOADAVG,
+	# default /proc/loadavg) skips the quiet wait and runs immediately (a dev
+	# machine has no /proc; the bench host has it). The exemption is worth
+	# only what running hot costs — take on the host check before pointing
+	# this script at a host without the file.
+	loadavg=${BENCH_QUIET_LOADAVG:-/proc/loadavg}
+	if [ -r "$loadavg" ]; then
+		quiet_reads=0
+		while [ "$quiet_reads" -lt 3 ]; do
+			if [ "$(cut -d' ' -f4 "$loadavg" | cut -d/ -f1)" -ge "${BENCH_QUIET_LOAD:-4}" ]; then
+				quiet_reads=0
+				pause=${BENCH_QUIET_POLL:-300}
+			else
+				quiet_reads=$((quiet_reads + 1))
+				[ "$quiet_reads" -lt 3 ] || break
+				pause=${BENCH_QUIET_SAMPLE_GAP:-5}
+			fi
 			[ "$(date +%s)" -lt "$deadline" ] || { echo "host not quiet under ${BENCH_QUIET_LOAD:-4} within ${BENCH_QUIET_LOAD_MAX_WAIT:-14400}s" >&2; exit 2; }
 			[ "$(date +%s)" -lt "$BENCH_NOT_AFTER" ] || { echo "too late to start before the nightly work" >&2; exit 2; }
-			sleep "${BENCH_QUIET_POLL:-300}"
+			sleep "$pause"
 		done
 	fi
 
