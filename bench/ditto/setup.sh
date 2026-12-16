@@ -21,6 +21,8 @@ CRON=/etc/cron.d/dittofs-perf
 SECRETS=/etc/dittofs-perf
 LOCK=/var/tmp/dittofs-scenarios
 PERF_USER="${PERF_USER:-dittofs-perf}"
+# shellcheck source=unmount.sh
+. "$REPO/bench/ditto/unmount.sh"
 
 # installed PACKAGE: whether PACKAGE is installed, not merely known (a removed one keeps its config).
 installed() { dpkg-query -W -f='${db:Status-Abbrev}' "$1" 2>/dev/null | grep -q '^ii'; }
@@ -235,7 +237,7 @@ remove() {
         break
     done
     for m in /srv/perf/mnt/fuse-* /srv/perf/mnt/*; do
-        timeout 30 umount -f "$m" 2>/dev/null || umount -l "$m" 2>/dev/null || true
+        force_unmount "$m" 30
     done
     # A drive that split-drive took out of the mirror stays split; only its mount goes.
     ! mountpoint -q /srv/perf/data ||

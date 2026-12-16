@@ -171,7 +171,7 @@ stop_reexport() {
     local target=$1 dir owned
     dir="$(cat "$WORK/reexport-export-$target" 2>/dev/null || true)"
     owned="$(cat "$WORK/reexport-owned-$target" 2>/dev/null || true)"
-    timeout 60 umount -f "$MNT/$target" 2>/dev/null || umount -l "$MNT/$target" 2>/dev/null || true
+    force_unmount "$MNT/$target"
     # Only a server this boot started is ours to stop: a refused start beside a foreign 2049
     # leaves no matching claim, and killing the host's nfsd then would be a bug, not cleanup.
     if test -n "$owned" && test "$owned" = "$(cat /proc/sys/kernel/random/boot_id)"; then
@@ -215,7 +215,7 @@ reclaim_competitors() {
         rm -rf "${DATA:?}/$target"
     done
     for m in "$MNT"/ganesha*; do
-        timeout 30 umount -f "$m" 2>/dev/null || umount -l "$m" 2>/dev/null || true
+        force_unmount "$m" 30
     done
     if test -e "$WORK/ganesha.pid" &&
         test "$(cat "$WORK/ganesha-owned" 2>/dev/null || true)" = "$(cat /proc/sys/kernel/random/boot_id)"; then
@@ -432,7 +432,7 @@ stop_competitor() {
     local target=$1 base="${1%-v41}" pid wipe=yes
     case "$target" in
     ganesha*)
-        timeout 60 umount -f "$MNT/$target" 2>/dev/null || umount -l "$MNT/$target" 2>/dev/null || true
+        force_unmount "$MNT/$target"
         # Only this boot's Ganesha is ours to stop.
         if test "$(cat "$WORK/ganesha-owned" 2>/dev/null || true)" = "$(cat /proc/sys/kernel/random/boot_id)"; then
             pid="$(cat "$WORK/ganesha.pid" 2>/dev/null || true)"

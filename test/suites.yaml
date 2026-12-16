@@ -61,6 +61,7 @@ suites:
       - test/pcap-corpus/nfs-wire_test.sh      # the wire recorder's refusals and its diff
       - test/scenarios/lib/slack_test.sh       # the Slack poster and its daily threads
       - python3 -m unittest bench.ditto.score_test  # the perf harness's own scoring and posture checks
+      - bench/ditto/unmount_test.sh            # the perf teardown shuts an NFS client down before a lazy unmount
       - scripts/hotfix_test.sh                 # hotfix.sh's version and branch checks
       - scripts/release-notes_test.sh          # release notes stay under GitHub's size limit
       - scripts/release-latest_test.sh         # only the highest final tag is latest
