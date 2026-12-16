@@ -13,13 +13,19 @@ import (
 // header names, a delete the whole file, and every other kind the header's
 // own extent. A header-only rec for a truncate or delete carries the length 0
 // the format spells those removals with, which alone would cover no byte and
-// every drop test on one would trivially pass.
+// every drop test on one would trivially pass. A loss of one carries its
+// dropped record's header, length 0 included, so it covers what that covers.
 func covered(rec Rec) core.Extent {
 	switch rec.Kind {
 	case format.KindTruncate:
 		return core.Extent{Off: rec.Ext.Off, Len: math.MaxInt64 - rec.Ext.Off}
 	case format.KindDelete:
 		return core.Extent{Off: 0, Len: math.MaxInt64}
+	case format.KindLoss:
+		if rec.Ext.Len == 0 {
+			return core.Extent{Off: rec.Ext.Off, Len: math.MaxInt64 - rec.Ext.Off}
+		}
+		return rec.Ext
 	default:
 		return rec.Ext
 	}
