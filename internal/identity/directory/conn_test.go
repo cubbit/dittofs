@@ -13,11 +13,13 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-ldap/ldap/v3"
+	"golang.org/x/net/dns/dnsmessage"
 
 	"github.com/cubbit/dittofs/internal/identity/directory"
 )
@@ -438,5 +440,120 @@ func TestSearchErrorClosed(t *testing.T) {
 	}
 	if err := directory.SearchError(ldap.NewError(ldap.LDAPResultNoSuchObject, errors.New("no such object"))); errors.Is(err, directory.ErrClosed) {
 		t.Errorf("a code-32 result = %v, want it not ErrClosed", err)
+	}
+}
+
+// serveA answers DNS queries on a loopback UDP socket, an A record with addr
+// for name and nothing else, as a small real DNS server; it returns its
+// address and the names it was asked for.
+func serveA(t *testing.T, name string, addr netip.Addr) (string, <-chan string) {
+	t.Helper()
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pc.Close() })
+	asked := make(chan string, 16)
+	go func() {
+		buf := make([]byte, 1500)
+		for {
+			n, from, err := pc.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			var q dnsmessage.Message
+			if q.Unpack(buf[:n]) != nil || len(q.Questions) != 1 {
+				continue
+			}
+			select {
+			case asked <- q.Questions[0].Name.String():
+			default:
+			}
+			resp := dnsmessage.Message{
+				Header:    dnsmessage.Header{ID: q.ID, Response: true, Authoritative: true},
+				Questions: q.Questions,
+			}
+			if q.Questions[0].Type == dnsmessage.TypeA && q.Questions[0].Name.String() == name {
+				resp.Answers = append(resp.Answers, dnsmessage.Resource{
+					Header: dnsmessage.ResourceHeader{Name: q.Questions[0].Name, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET, TTL: 60},
+					Body:   &dnsmessage.AResource{A: addr.As4()},
+				})
+			}
+			out, err := resp.Pack()
+			if err != nil {
+				return
+			}
+			_, _ = pc.WriteTo(out, from)
+		}
+	}()
+	return pc.LocalAddr().String(), asked
+}
+
+// DialTLS resolves the record's host through its DNSServer when one is set,
+// asking that server for an A record rather than the host's resolver.
+func TestDialTLSResolvesThroughTheRecordsDNSServer(t *testing.T) {
+	ca := newCert(t, nil)
+	addr, handshake, _ := serve(t, newCert(t, ca, "dc.corp.example"))
+	i := strings.LastIndexByte(addr, ':')
+	if i < 0 {
+		t.Fatalf("serve address %q has no port", addr)
+	}
+	port := addr[i+1:]
+	dns, asked := serveA(t, "dc.corp.example.", netip.MustParseAddr("127.0.0.1"))
+	rec := directory.Record{Address: "ldaps://dc.corp.example:" + port, TrustRoots: ca.pem, DNSServer: dns}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c, err := directory.DialTLS(ctx, rec)
+	if err != nil {
+		t.Fatalf("DialTLS through the record's DNSServer: %v", err)
+	}
+	_ = c.Close()
+	select {
+	case err := <-handshake:
+		if err != nil {
+			t.Errorf("the server's handshake: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("the server's handshake did not end within 10s")
+	}
+	deadline := time.After(10 * time.Second)
+	for {
+		select {
+		case got := <-asked:
+			if got == "dc.corp.example." {
+				return
+			}
+		case <-deadline:
+			t.Error("the DNS server was never asked for dc.corp.example.")
+			return
+		}
+	}
+}
+
+// A search asking for a page carries exactly one paging control with that
+// size and cookie; one that does not ask for a page carries none.
+func TestSearchRequestPaging(t *testing.T) {
+	sr := directory.SearchRequest(directory.Request{Base: "DC=x", Filter: "(cn=a)", PageSize: 50, Cookie: []byte("next")})
+	ctl, ok := ldap.FindControl(sr.Controls, ldap.ControlTypePaging).(*ldap.ControlPaging)
+	if !ok {
+		t.Fatalf("a paged search's controls %v hold no paging control", sr.Controls)
+	}
+	if ctl.PagingSize != 50 {
+		t.Errorf("paging size = %d, want 50", ctl.PagingSize)
+	}
+	if string(ctl.Cookie) != "next" {
+		t.Errorf("paging cookie = %q, want %q", ctl.Cookie, "next")
+	}
+	count := 0
+	for _, c := range sr.Controls {
+		if c.GetControlType() == ldap.ControlTypePaging {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Errorf("a paged search carries %d paging controls, want 1", count)
+	}
+	if sr := directory.SearchRequest(directory.Request{Base: "DC=x", Filter: "(cn=a)"}); ldap.FindControl(sr.Controls, ldap.ControlTypePaging) != nil {
+		t.Errorf("an unpaged search's controls %v hold a paging control, want none", sr.Controls)
 	}
 }

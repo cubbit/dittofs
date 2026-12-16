@@ -9,6 +9,8 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"fmt"
+	"io/fs"
 	"math/big"
 	"net"
 	"slices"
@@ -331,5 +333,62 @@ func TestSetPasswordSpent(t *testing.T) {
 	}
 	if err := c.SetPassword(ctx, []byte("pw")); !errors.Is(err, errSpent) {
 		t.Errorf("SetPassword after a failed one = %v, want errSpent", err)
+	}
+}
+
+// A closed controller refuses every call, and a channel request dials
+// nothing.
+func TestClosedControllerRefusesEveryCall(t *testing.T) {
+	ctx := context.Background()
+	dialed := 0
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		dialed++
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}
+	d, err := NewDialer(dial).Dial(ctx, directory.Record{}, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, err := d.Channel(ctx, "NAS", []byte("pw")); !errors.Is(err, errClosed) {
+		t.Errorf("Channel after Close = %v, want errClosed", err)
+	}
+	if _, err := d.Account(ctx, identity.JoinCredential{}, "NAS"); !errors.Is(err, errClosed) {
+		t.Errorf("Account after Close = %v, want errClosed", err)
+	}
+	if err := d.Create(ctx, identity.JoinCredential{}, Computer{Name: "NAS"}, []byte("pw")); !errors.Is(err, errClosed) {
+		t.Errorf("Create after Close = %v, want errClosed", err)
+	}
+	if err := d.Reset(ctx, identity.JoinCredential{}, "NAS", []byte("pw")); !errors.Is(err, errClosed) {
+		t.Errorf("Reset after Close = %v, want errClosed", err)
+	}
+	if err := d.Disable(ctx, identity.JoinCredential{}, "NAS"); !errors.Is(err, errClosed) {
+		t.Errorf("Disable after Close = %v, want errClosed", err)
+	}
+	if err := d.Delete(ctx, identity.JoinCredential{}, "NAS"); !errors.Is(err, errClosed) {
+		t.Errorf("Delete after Close = %v, want errClosed", err)
+	}
+	if dialed != 0 {
+		t.Errorf("Channel on a closed controller dialled %d times, want none", dialed)
+	}
+}
+
+// accountErr maps an absent account to ErrNoAccount and a directory refusal
+// to ErrRejected, keeping the original error in the chain; another error is
+// neither.
+func TestAccountErrMapsTheDirectorysAnswers(t *testing.T) {
+	absent := fmt.Errorf("wrapped: %w", fs.ErrNotExist)
+	if err := accountErr(absent); !errors.Is(err, ErrNoAccount) || !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("accountErr(absent) = %v, want ErrNoAccount and fs.ErrNotExist", err)
+	}
+	refused := fmt.Errorf("wrapped: %w", directory.ErrRefused)
+	if err := accountErr(refused); !errors.Is(err, ErrRejected) || !errors.Is(err, directory.ErrRefused) || errors.Is(err, ErrNoAccount) {
+		t.Errorf("accountErr(refused) = %v, want ErrRejected and directory.ErrRefused, not ErrNoAccount", err)
+	}
+	other := errors.New("other")
+	if err := accountErr(other); err != other {
+		t.Errorf("accountErr(other) = %v, want the same other error unchanged", err)
 	}
 }

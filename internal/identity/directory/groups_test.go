@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -604,5 +605,62 @@ func TestLookupSIDs(t *testing.T) {
 	e.d.AddUser(t, "twin", map[string][][]byte{"objectSid": {sids[5]}})
 	if got, err := e.client(e.d.Dial).LookupSIDs(ctx, sids[:10]); !errors.Is(err, vfserr.ErrUnavailable) || got != nil {
 		t.Errorf("LookupSIDs with a SID two entries hold = %d answers, %v; want none, ErrUnavailable", len(got), err)
+	}
+}
+
+// A closure that cannot be resolved fails ErrUnavailable and answers no
+// partial closure, whether a tokenGroups lookup fails, a hidden tokenGroups
+// forces a primary-group lookup that fails, or primaryGroupID is not a number
+// or names no group.
+func TestGroupsADUnresolvableClosureIsUnavailable(t *testing.T) {
+	lost := errors.New("lost")
+	for _, tc := range []struct {
+		name        string
+		hidden      bool
+		pg          string
+		rule        *sim.Rule
+		wantNum     bool
+		wantLost    bool
+		wantMessage string
+	}{
+		{"tokenGroups lookup fails", false, "", &sim.Rule{Op: "search", Key: "(|(objectSid=*", Action: sim.FaultAction{Err: lost}}, false, true, ""},
+		{"primary group lookup fails", true, "", &sim.Rule{Op: "search", Key: "(|(objectSid=*", Action: sim.FaultAction{Err: lost}}, false, true, ""},
+		{"primaryGroupID not a number", true, "x", nil, true, false, ""},
+		{"primaryGroupID names no group", true, "9999", nil, false, false, "no entry holds the primary group's SID"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			var attrs map[string][][]byte
+			if tc.pg != "" {
+				attrs = map[string][][]byte{"primaryGroupID": {[]byte(tc.pg)}}
+			}
+			user := e.d.AddUser(t, "alice", attrs)
+			e.d.AddGroup(t, "g1", map[string][][]byte{"member": {[]byte(user)}})
+			if tc.hidden {
+				e.d.HideTokenGroups()
+			}
+			var rules []sim.Rule
+			if tc.rule != nil {
+				rules = append(rules, *tc.rule)
+			}
+			f := e.faulty(t, rules...)
+			got, err := e.client(f.Dial).Groups(context.Background(), directory.Answer{DN: user})
+			if !errors.Is(err, vfserr.ErrUnavailable) {
+				t.Errorf("Groups with %s = %v, %v; want vfserr.ErrUnavailable", tc.name, got, err)
+			}
+			if tc.wantLost && !errors.Is(err, lost) {
+				t.Errorf("Groups with %s = %v, want it wrapping %v", tc.name, err, lost)
+			}
+			var numErr *strconv.NumError
+			if tc.wantNum && !errors.As(err, &numErr) {
+				t.Errorf("Groups with %s = %v, want it wrapping *strconv.NumError", tc.name, err)
+			}
+			if tc.wantMessage != "" && (err == nil || !strings.Contains(err.Error(), tc.wantMessage)) {
+				t.Errorf("Groups with %s = %v, want an error containing %q", tc.name, err, tc.wantMessage)
+			}
+			if len(got) != 0 {
+				t.Errorf("Groups with %s answered %d groups, want none", tc.name, len(got))
+			}
+		})
 	}
 }
