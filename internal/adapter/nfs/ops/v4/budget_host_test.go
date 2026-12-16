@@ -237,14 +237,17 @@ func (s *budgetServer) another(t *testing.T) *budgetServer {
 func budgetNode(t *testing.T, rows ...*core.Op) *budgetServer {
 	t.Helper()
 
+	b := watchedBudgets(t)
 	mem := memory.New(t)
 
-	return budgetNodeOver(t, mem, mem, rows...)
+	return budgetNodeOver(t, b, mem, mem, rows...)
 }
 
-// budgetNodeOver is budgetNode with svc, a wrapper of mem, as the node's
-// service.
-func budgetNodeOver(t *testing.T, svc vfs.Service, mem *memory.Service, rows ...*core.Op) *budgetServer {
+// watchedBudgets is the budgets of a node the test then builds, with the
+// leak check over them. It is called before the node's filesystem is made,
+// so the check runs once that has stopped: a read leaves it a goroutine that
+// stores the access time later.
+func watchedBudgets(t *testing.T) *resources.Budgets {
 	t.Helper()
 
 	b := adaptertest.Budgets()
@@ -255,6 +258,14 @@ func budgetNodeOver(t *testing.T, svc vfs.Service, mem *memory.Service, rows ...
 	held := *b
 	held.Connection = nil
 	adaptertest.CheckLeaks(t, &held)
+
+	return b
+}
+
+// budgetNodeOver is budgetNode with svc, a wrapper of mem, as the node's
+// service, over the budgets b of watchedBudgets.
+func budgetNodeOver(t *testing.T, b *resources.Budgets, svc vfs.Service, mem *memory.Service, rows ...*core.Op) *budgetServer {
+	t.Helper()
 
 	n := serveLoopOver(t, b, svc, mem, func(h *Handlers) *core.OpTable {
 		ts := Table(h)

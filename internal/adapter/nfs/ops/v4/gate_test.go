@@ -38,10 +38,11 @@ type gateNode struct {
 func newGateNode(t *testing.T) *gateNode {
 	t.Helper()
 
+	b := watchedBudgets(t)
 	mem := memory.New(t)
 	faults := vfstest.Faults(mem)
 
-	return &gateNode{budgetServer: budgetNodeOver(t, faults, mem), mem: mem, faults: faults}
+	return &gateNode{budgetServer: budgetNodeOver(t, b, faults, mem), mem: mem, faults: faults}
 }
 
 // file is a file any caller may read and write, holding 4096 bytes.
