@@ -2292,7 +2292,9 @@ suspends are asked only then, and the `File` the read answers carries the
 moved `Access`. The move is held in memory and stored later with others, so
 the read waits for no transaction; `GetAttr` and every other answer of a
 `File` joins the held moves, read before the record as the engine's overlay is.
-A move the store refuses stays held and is tried again.
+A move the store refuses stays held and is tried again. Once as many are held
+as memory allows, a read stores its own move before it answers, and leaves the
+time where it was if the store refuses it.
 
 `SEEK_DATA`, `SEEK_HOLE` and the allocated ranges of `READ_PLUS` and SMB's
 allocated-range query come from the engine's `Allocation`
@@ -2775,8 +2777,10 @@ The metadata store is a leaf: it never calls the engine. `GetAttr` joins
 `Files.Get` with the engine's `Overlay` — `Size`, `Times` and `Version` of the
 operations staged but not yet committed, replayed in version order — at the
 file's primary, where both are local
-([RFC 8 §12.1](rfc-8-engine.md#12.1%20One%20content%20interface%2C%20called%20by%20the%20filesystem%20service)). With nothing pending the File record
-answers alone. Otherwise the size is `Overlay.Size` when `SizeSet` — a
+([RFC 8 §12.1](rfc-8-engine.md#12.1%20One%20content%20interface%2C%20called%20by%20the%20filesystem%20service)). It then joins the access
+time a read moved and the store does not hold yet (§5.2), read before the
+record. With nothing pending or held the File record answers alone. With
+operations pending the size is `Overlay.Size` when `SizeSet` — a
 truncate is pending, so it is exact — and the larger of it and the File
 record's size when not; the times and `Version` are the overlay's. The two are read under the file's commit
 serialisation, retried as a sequence lock, so a commit between them never yields

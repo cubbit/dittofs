@@ -1414,8 +1414,8 @@ func testCreatePastTheEntryLimit(t *testing.T, kvo Opener) {
 }
 
 // MoveAccess stores each file's time and changes nothing else in its record,
-// never moves one back, and neither a file that is gone nor more files than
-// one transaction holds keep the rest from theirs.
+// never moves one back, and a file that is gone does not keep the rest from
+// theirs.
 func testMoveAccess(t *testing.T, kvo Opener) {
 	f := newFS(t, kvo, entity.FoldIdentity)
 	files := f.s.Files()

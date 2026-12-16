@@ -16,7 +16,7 @@ const (
 	// the interval Linux's writeback wakes at.
 	accessDelay = 5 * time.Second
 	// maxAccessMoves bounds the moves held in memory, a few MiB of them. A
-	// read past it stores its own.
+	// read past it stores its own; only a refused set goes past it (drop).
 	maxAccessMoves = 64 << 10
 	// accessBatch is how many files' times are stored at once: many enough
 	// that a sync is shared, few enough that a change setting an access time,

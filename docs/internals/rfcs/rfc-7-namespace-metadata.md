@@ -2505,7 +2505,7 @@ order; the IDs are kept as issued, because other RFCs and tests cite them.
 | N9 | A release verifies inside its transaction that `Nlink` is zero, its pending release exists and no durable open names the file or a stream of it, range-guarding their durable open records; an open of a file that has lost its last entry (for a stream, whose base has) guards that File record; a file's streams are released with it, each as a file. |
 | N10 | Every wait in this component ends without operator action. |
 | N11 | A listing is ordered by a 63-bit keyed digest of each entry's key; its cookie is that digest, at least 3 with the top bit clear, and resolves with no stored state; no page ends inside a collision chain. |
-| N12 | `Size`, `Charged`, `Applied`, `RemovedThrough`, `RemovedFrom`, a file's `Modify` and its write `Change` are fields of the File, stored once, written only by an existence commit, which also advances `Version`, and, for `Charged` alone, by the transaction that finishes a removal ([RFC 6 §2.4](rfc-6-block-metadata.md#2.4%20FileData%20and%20holes)); a directory's `Modify`, `Change` and `Version` advance instead by entry deltas folded into its record ([§9.2](#9.2%20Timestamps)); `GetAttr` is `Files.Get` with the engine's overlay applied by the filesystem service. This component calls no other component. |
+| N12 | `Size`, `Charged`, `Applied`, `RemovedThrough`, `RemovedFrom`, a file's `Modify` and its write `Change` are fields of the File, stored once, written only by an existence commit, which also advances `Version`, and, for `Charged` alone, by the transaction that finishes a removal ([RFC 6 §2.4](rfc-6-block-metadata.md#2.4%20FileData%20and%20holes)); a directory's `Modify`, `Change` and `Version` advance instead by entry deltas folded into its record ([§9.2](#9.2%20Timestamps)); `GetAttr` is `Files.Get` with the engine's overlay and the held access times ([§9.2](#9.2%20Timestamps)) applied by the filesystem service. This component calls no other component. |
 | N13 | An entry is its own record, and no operation's cost grows with the size of its directory beyond the results it returns. |
 | N14 | Residency is not an attribute. |
 | N15 | `Mode` and the ACL agree after every transaction; `chmod` merges into the ACL as RFC 19 §4.3 specifies and never replaces it. |
@@ -2596,11 +2596,17 @@ type OpenGrant struct {
 // Orphaned names the file an operation left with no entry; zero when none.
 type Orphaned struct{ File FileID }
 
+// AccessMove is a file's access time as a read moved it.
+type AccessMove struct {
+	File Handle
+	To   time.Time
+}
+
 type Files interface {
 	Get(ctx context.Context, id Identity, h Handle) (File, error) // GetAttr: cost as §2.5 states
-	// MoveAccess moves Access from seen to the server's time for a read already
-	// judged, and returns the one stored; a File no longer at seen is left (§9.2).
-	MoveAccess(ctx context.Context, h Handle, seen time.Time) (time.Time, error)
+	// MoveAccess stores the access times of reads already judged, many files in
+	// a transaction; it only moves a time later, and skips a file gone (§9.2).
+	MoveAccess(ctx context.Context, moves []AccessMove) error
 	// open, on SetAttrs, SetACL, SetXattr and RemoveXattr: the open the
 	// request came through, as for Rename; nil for a request on no open.
 	SetAttrs(ctx context.Context, id Identity, v JournalVersion, h Handle, a Attrs, modeMask *uint32, acl *ACLSet, open *OpenGrant) (File, error) // v: as for Namespace's mutating calls; modeMask, when set: a's Mode applies only to the bits it names, a zero mask to none; acl, when set: applied with a in one transaction (§2.6)
