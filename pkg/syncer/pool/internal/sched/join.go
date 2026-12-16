@@ -9,15 +9,14 @@ import "fmt"
 // waits on, admitted against the waiter bound as Add admits a call, with
 // displacement and eviction, and dropped by Leave. A queue length bounds a
 // flow's entries, and a join adds none, so it is never refused as QueueFull.
-// From an entry's first join on, it holds no waiter of its own once dispatched
-// (Join says when its starter leaves with Leave), and a Requeue of a joined
-// entry adds none, its joined callers counted already; a starter whose entry
-// was first joined after its dispatch is counted nowhere, one waiter short on
-// its flow's share. So waiters and running entries no caller joined together
-// stay within the bound plus the pool, as Requeue's decision has it, whatever
-// the joins. A requeued entry joined in backoff keeps the waiter Requeue gave
-// it until it is dispatched. Revisit if the pool needs a waiter per entry
-// rather than per caller.
+// The first admitted join of an entry queued fresh converts it: its
+// starter's waiter becomes a joined caller of its flow (Join says when the
+// starter leaves with Leave), and the entry holds no waiter of its own from
+// then on, a Requeue of it adding none. Any other entry keeps its own waiter
+// whenever queued, its starter's, as Requeue gives it, whatever its joins. So
+// each caller is one waiter, and waiters and running entries not converted
+// together stay within the bound plus the pool, as Requeue's decision has
+// it. Revisit if the pool needs a waiter per entry rather than per caller.
 //
 // decision: an entry stays joined once a caller joined it, after every
 // joiner has left too: Leave names a flow and class, not the entry, so the
@@ -74,7 +73,7 @@ func (s *Sched) Join(f FlowKey, c Class, to *Entry) (victims []*Entry, err error
 
 	if first && queued {
 		to.fc.joined++ // its starter's waiter, now a joined caller's
-		to.waits = false
+		to.converted = true
 	}
 
 	fl.fc[c].joined++
@@ -123,8 +122,8 @@ func (s *Sched) Leave(f FlowKey, c Class) {
 // joined, and on a flow not open on e's store.
 //
 // decision: a requeued entry keeps its admission and its backoff, since
-// requeued entries lead a queue, and the waiter Requeue gave it before any
-// caller joined, if any, moves with it, as its queue counts it: against the
+// requeued entries lead a queue, and the waiter it holds unless converted,
+// its starter's, moves with it, as its queue counts it: against the
 // rule that a re-home moves no waiter, which names callers' waiters alone.
 // Its backoff then holds f's demand queue, as any requeued entry holds its
 // flow's, until Release. Convert that waiter to its starter's joined caller
@@ -156,7 +155,7 @@ func (s *Sched) Rehome(e *Entry, f FlowKey) {
 		s.released(to).next.push(&s.ops, &e.n)
 		to.kept++
 
-		if e.waits {
+		if !e.converted {
 			s.wait(from.f, -1, true)
 			s.wait(fl, 1, true)
 		}

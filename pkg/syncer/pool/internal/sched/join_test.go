@@ -171,8 +171,8 @@ func TestStarterLeaveKeepsJoinedEntry(t *testing.T) {
 	r.join(2, Background, e)
 
 	// The starter's waiter is now a joined caller of its flow, not the entry's.
-	if fc := r.fc(1, Background); fc.joined != 1 || e.waits {
-		t.Fatalf("after the first join flow 1 holds %d joined callers, entry holds a waiter %v; want 1 and false", fc.joined, e.waits)
+	if fc := r.fc(1, Background); fc.joined != 1 || !e.converted {
+		t.Fatalf("after the first join flow 1 holds %d joined callers, entry converted %v; want 1 and true", fc.joined, e.converted)
 	}
 
 	before := r.s.FlowWaiters(1)
@@ -223,25 +223,39 @@ func TestPromoteMovesTheCharge(t *testing.T) {
 	}
 }
 
-// A requeue of a joined entry adds no waiter, its callers counted already
-// (a requeue that counts it again lets waiters and running entries pass the
-// bound plus the pool); a requeued entry re-homed goes to its new flow's
-// demand queue in backoff, holding it until Release, and only the waiter
-// Requeue gave it before any caller joined moves with it.
+// A requeue adds no waiter for an entry whose first join found it queued
+// fresh, its starter a joined caller already, and its starter's waiter for
+// any other, whatever its joins; a requeued entry re-homed goes to its new
+// flow's demand queue in backoff, holding it until Release, its own waiter,
+// if any, moving with it (a requeue that counts a converted entry again lets
+// waiters pass the bound plus the pool; one that counts nobody for an entry
+// joined after dispatch lets its queue grow past the bound once its joiners
+// leave).
 func TestJoinsOfRequeuedEntries(t *testing.T) {
+	const (
+		atQueued  = iota // joined before its dispatch: converted
+		atRunning        // joined while dispatched
+		atBackoff        // joined while requeued
+	)
+
 	for _, tc := range []struct {
-		name      string
-		joinFirst bool // joined while running, else while in backoff
-		requeued  int  // waiters the requeue adds
-		moved     int  // waiters the re-home moves from flow 1 to flow 2
+		name     string
+		joinAt   int
+		requeued int // waiters the requeue adds
+		moved    int // waiters the re-home moves from flow 1 to flow 2
 	}{
-		{"joined then requeued", true, 0, 0},
-		{"requeued then joined", false, 1, 1},
+		{"joined queued", atQueued, 0, 0},
+		{"joined running", atRunning, 1, 1},
+		{"joined in backoff", atBackoff, 1, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t, 1, 1)
 			r.store(1, 1, 2)
 			e := r.add(1, Speculation, block, 1)[0]
+
+			if tc.joinAt == atQueued {
+				r.join(2, Demand, e)
+			}
 
 			if got := r.next(); got != e {
 				t.Fatalf("Next = %+v, want flow 1's speculation", *got)
@@ -249,7 +263,7 @@ func TestJoinsOfRequeuedEntries(t *testing.T) {
 
 			r.add(2, Demand, block, 1)
 
-			if tc.joinFirst {
+			if tc.joinAt == atRunning {
 				r.join(2, Demand, e)
 			}
 
@@ -261,7 +275,7 @@ func TestJoinsOfRequeuedEntries(t *testing.T) {
 				t.Fatalf("Requeue took waiters from %d to %d, want %d", before, r.s.waiters, want)
 			}
 
-			if !tc.joinFirst {
+			if tc.joinAt == atBackoff {
 				r.join(2, Demand, e)
 			}
 
@@ -283,6 +297,30 @@ func TestJoinsOfRequeuedEntries(t *testing.T) {
 				t.Fatalf("after Release Next = %+v, want the re-homed entry ahead of flow 2's own demand", *got)
 			}
 		})
+	}
+}
+
+// An entry joined, removed and added again is a fresh entry: neither joined
+// nor converted, holding its own waiter, and displaceable (an Add that keeps
+// its old join marks counts it nowhere and shields it).
+func TestReAddedEntryIsFresh(t *testing.T) {
+	r := cfgRig(t, Config{Pool: 1, Cap: 1, QueueLen: 4, Waiters: 8, MaxBlock: block})
+	r.store(1, 1, 2, 3)
+	es := r.add(1, Background, block, 4)
+	r.join(2, Background, es[3])
+	r.s.Leave(2, Background)
+	r.s.Leave(1, Background)
+	r.s.Remove(es[3])
+
+	if v, err := r.s.Add(es[3]); err != nil || v != nil || es[3].joined || es[3].converted {
+		t.Fatalf("re-Add = %v, %v, joined %v, converted %v; want admitted, neither joined nor converted", v, err, es[3].joined, es[3].converted)
+	}
+
+	r.checkWaiters("after the re-Add")
+	r.add(2, Background, block, 4)
+
+	if v := r.victim(3, Background, Displaced); v != es[3] {
+		t.Fatalf("a full bound displaced %+v, want the re-added entry, flow 1's youngest", *v)
 	}
 }
 

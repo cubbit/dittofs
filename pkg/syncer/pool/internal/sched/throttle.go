@@ -122,11 +122,9 @@ func (s *Sched) Requeue(e *Entry) {
 	fc.kept++
 	e.state, e.kept = backoff, true
 
-	// A joined entry's joined callers are its waiters already; a starter
-	// whose entry was first joined after its dispatch is counted nowhere.
-	if !e.joined {
+	// A converted entry's starter is a joined caller already.
+	if !e.converted {
 		s.wait(fc.f, 1, true)
-		e.waits = true
 	}
 	s.rehead(fc)
 	s.uncapFlow(fc.f)

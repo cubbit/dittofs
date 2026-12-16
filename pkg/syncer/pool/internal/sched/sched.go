@@ -90,10 +90,11 @@ type Entry struct {
 	charge int64
 	kept   bool   // requeued and queued: it keeps its admission (Requeue)
 	burst  uint32 // its store's halvings when it was dispatched (Throttle)
-	// joined reports that a caller joined it (Join), and waits that, queued,
-	// it holds a waiter of its own: queued fresh, or requeued before any
-	// caller joined it. Its joined callers are waiters on their own flows.
-	joined, waits bool
+	// joined reports that a caller joined it (Join), and converted that its
+	// first admitted join found it queued fresh and turned its starter's
+	// waiter into a joined caller. Queued, it holds a waiter of its own unless
+	// converted; its joined callers are waiters on their own flows.
+	joined, converted bool
 }
 
 // The states of an entry: neither queued nor dispatched, queued, holding a
@@ -535,7 +536,8 @@ func (s *Sched) Add(e *Entry) (victims []*Entry, err error) {
 		return nil, err
 	}
 
-	e.fc, e.state, e.Refused, e.n.v, e.sn.v, e.joined = fc, waiting, None, e, e, false
+	e.fc, e.state, e.Refused, e.n.v, e.sn.v = fc, waiting, None, e, e
+	e.joined, e.converted = false, false
 	s.enqueue(e)
 
 	if fc.len == 1 {
@@ -552,9 +554,9 @@ func (s *Sched) Add(e *Entry) (victims []*Entry, err error) {
 // Remove takes a queued entry, one in backoff included, out of its queue and
 // reports true. For an entry already dispatched, refused or removed it
 // changes nothing and reports false; a dispatched entry's caller then calls
-// Done(e, 0). It frees the waiter e holds, if any: one Requeue gave it
-// before any caller joined it, never a joined caller's, which go only
-// through Leave (the decision: at join.go).
+// Done(e, 0). It frees the waiter e holds unless its first join converted
+// it, never a joined caller's, which go only through Leave (the decision: at
+// join.go).
 //
 // decision: removing a flow's head re-judges nothing: a head with a larger
 // charge left uncovered keeps its flow on the ring, in debt past a quantum,
@@ -1406,7 +1408,6 @@ func (s *Sched) drop(fc *flowClass) {
 func (s *Sched) enqueue(e *Entry) {
 	e.fc.queue.push(&s.ops, &e.n)
 	e.fc.len++
-	e.waits = true
 	s.wait(e.fc.f, 1, false)
 
 	if e.Class == Speculation {
@@ -1420,9 +1421,8 @@ func (s *Sched) unqueue(e *Entry) {
 	e.n.unlink(&s.ops)
 	e.fc.len--
 
-	if e.waits {
+	if !e.converted {
 		s.wait(e.fc.f, -1, e.kept)
-		e.waits = false
 	}
 
 	switch {

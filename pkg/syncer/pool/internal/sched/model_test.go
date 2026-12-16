@@ -174,7 +174,7 @@ type model struct {
 	overHeld int
 	// boundJoins counts the joins that met a full bound: refused, or
 	// admitted in another entry's place; joinedRequeues the requeues of a
-	// joined entry, keptRehomes the re-homes of a requeued one, and
+	// converted entry, keptRehomes the re-homes of a requeued one, and
 	// evictSkips the evictions that passed over joined speculation.
 	boundJoins, joinedRequeues, keptRehomes, evictSkips int
 	// releasedRehomes counts the re-homes of a released requeued entry to
@@ -224,7 +224,9 @@ type mEntry struct {
 	kept   bool   // requeued and queued
 	burst  uint32 // its store's halvings when it was dispatched
 	joined bool   // a caller joined it
-	waits  bool   // queued, it holds a waiter of its own
+	// converted reports that its first join found it queued fresh and made
+	// its starter's waiter a joined caller: queued, it holds no waiter then.
+	converted bool
 }
 
 type mStore struct {
@@ -687,7 +689,7 @@ func (f *mFlow) fresh() int {
 	n := f.waiters
 	for _, fc := range f.fc {
 		for _, me := range fc.queue {
-			if me.kept && me.waits {
+			if me.kept && !me.converted {
 				n--
 			}
 		}
@@ -774,7 +776,6 @@ func (m *model) enqueue(me *mEntry) {
 	me.fc.queue = append(me.fc.queue, me)
 	me.fc.f.waiters++
 	m.waiters++
-	me.waits = true
 
 	if me.e.Class == sched.Speculation {
 		m.spec = append(m.spec, me)
@@ -783,10 +784,9 @@ func (m *model) enqueue(me *mEntry) {
 
 func (m *model) unqueue(me *mEntry) {
 	me.fc.queue = dropFrom(me.fc.queue, me)
-	if me.waits {
+	if !me.converted {
 		me.fc.f.waiters--
 		m.waiters--
-		me.waits = false
 	}
 
 	if me.e.Class == sched.Speculation && !me.kept {
@@ -1641,10 +1641,9 @@ func (m *model) requeue(e *sched.Entry) {
 	fc.queue = slices.Insert(fc.queue, at, me)
 	me.state, me.kept = backoff, true
 
-	if !me.joined {
+	if !me.converted {
 		fc.f.waiters++
 		m.waiters++
-		me.waits = true
 	} else {
 		m.joinedRequeues++
 	}
@@ -1744,7 +1743,7 @@ func (m *model) join(f sched.FlowKey, c sched.Class, e *sched.Entry) ([]*sched.E
 
 	if first && queued {
 		me.fc.joined++ // its starter's waiter, now a joined caller's
-		me.waits = false
+		me.converted = true
 	}
 
 	fl.fc[c].joined++
@@ -1787,7 +1786,7 @@ func (m *model) rehome(e *sched.Entry, f sched.FlowKey) {
 
 	if me.kept {
 		m.keptRehomes++
-		if me.waits {
+		if !me.converted {
 			from.f.waiters--
 			fl.waiters++
 		}
@@ -3516,15 +3515,15 @@ func (r *run) check() {
 	// within the bound beside at most one requeued throttled transfer per
 	// worker, since it allows at most the pool past the bound, and fewer
 	// while transfers run.
-	// A running entry a caller joined is left out of the second: its
-	// callers are waiters already, as Requeue's of it adds none.
+	// A running converted entry is left out of the second: its starter is a
+	// joined caller already, and a Requeue of it adds none.
 	kept, alone := 0, 0
 	for _, me := range m.entries {
-		if me.kept && me.waits {
+		if me.kept && !me.converted {
 			kept++
 		}
 
-		if me.state == granted && !me.joined {
+		if me.state == granted && !me.converted {
 			alone++
 		}
 	}
@@ -3622,7 +3621,7 @@ func (r *run) checkWaiters() {
 		for _, fc := range fl.fc {
 			n += fc.joined
 			for _, me := range fc.queue {
-				if me.waits {
+				if !me.converted {
 					n++
 				}
 			}
@@ -3771,7 +3770,7 @@ func TestSchedMatchesModelWithJoins(t *testing.T) {
 	for _, rule := range []struct {
 		name string
 		n    int
-	}{{"joins at a full bound", bound}, {"requeues of a joined entry", requeues}, {"re-homes of a requeued entry", rehomes}, {"evictions past joined speculation", skips}, {"re-homes of a released entry judged again", released}} {
+	}{{"joins at a full bound", bound}, {"requeues of a converted entry", requeues}, {"re-homes of a requeued entry", rehomes}, {"evictions past joined speculation", skips}, {"re-homes of a released entry judged again", released}} {
 		if rule.n == 0 {
 			t.Errorf("over %d seeds with joins, no %s, want some", ran, rule.name)
 		}
