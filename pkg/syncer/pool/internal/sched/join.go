@@ -91,12 +91,12 @@ func (s *Sched) Join(f FlowKey, c Class, to *Entry) (victims []*Entry, err error
 
 // Leave drops one joined caller of flow f and class c. The class is the one it
 // joined with, which a Rehome or Promote of its entry does not change. A
-// starter whose entry was queued fresh at its first join leaves the same way,
-// with its entry's class then. The entry it waited on stays queued or running:
-// Remove is for its last caller. A closed flow's callers were dropped at
-// CloseFlow, so Leave on one does nothing: flow keys are never reused, the
-// pool minting each, so a key closed stays closed. It panics on a class that
-// does not exist, and when f holds no joined caller of c.
+// starter whose entry's first admitted join found it queued fresh leaves the
+// same way, with its entry's class then. The entry it waited on stays queued
+// or running: Remove is for its last caller. A closed flow's callers were
+// dropped at CloseFlow, so Leave on one does nothing: flow keys are never
+// reused, the pool minting each, so a key closed stays closed. It panics on a
+// class that does not exist, and when f holds no joined caller of c.
 func (s *Sched) Leave(f FlowKey, c Class) {
 	if c >= classes {
 		panic(fmt.Sprintf("sched: Leave of class %d", c))

@@ -201,8 +201,8 @@ func (fl *flow) lowest(c Class) *flowClass {
 
 // refuse takes queued v out of its queue in another call's place, for why.
 // v is its flow's head only when every entry behind it is joined, passed
-// over; its flow is then judged again only as at Remove (the decision: at
-// Remove).
+// over, and none requeued: the new head can run, so no rehead is needed, and
+// its flow is not judged again, as at Remove (the decision: at Remove).
 func (s *Sched) refuse(v *Entry, why Reason) {
 	s.unqueue(v)
 	v.state, v.Refused = idle, why

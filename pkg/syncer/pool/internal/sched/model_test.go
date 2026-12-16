@@ -3738,9 +3738,7 @@ func TestSchedMatchesModel(t *testing.T) {
 
 // TestSchedMatchesModelWithJoins runs the seeded sequences again with the
 // join, leave, re-home and promote steps drawn among the rest, and requires
-// each of them reached, and the join rules no step names: a join at a full
-// bound, a requeue of a joined entry, a re-home of a requeued one and an
-// eviction passing over joined speculation.
+// each of them reached, and each join rule its table below names.
 func TestSchedMatchesModelWithJoins(t *testing.T) {
 	n := seeds
 	if testing.Short() {

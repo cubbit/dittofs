@@ -518,7 +518,8 @@ func (s *Sched) CloseFlow(f FlowKey) []*Entry {
 // flow not open, never added or closed, refuses e as Closed; a full queue or
 // the waiter bound refuses it as QueueFull or WaitersFull. It panics on an
 // entry already queued or holding a worker, and on a class that does not
-// exist.
+// exist. An entry added again is fresh, its join marks cleared, so the pool
+// adds again none whose joined callers have not left.
 func (s *Sched) Add(e *Entry) (victims []*Entry, err error) {
 	if e.state != idle || e.Class >= classes {
 		panic(fmt.Sprintf("sched: Add of an entry in state %d, class %d", e.state, e.Class))

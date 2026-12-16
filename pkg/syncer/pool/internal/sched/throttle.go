@@ -84,7 +84,8 @@ func (s *Sched) Recover(st StoreKey) (limit int) {
 // not holding a worker.
 //
 // decision: a requeued entry is a waiter from the throttling reply on,
-// backoff included, and keeps the admission it was given: it is checked
+// backoff included, unless its first join converted it, its starter then a
+// joined caller already (the decision: at join.go), and keeps the admission it was given: it is checked
 // against neither the queue length nor the waiter bound and never displaces,
 // and a new call's queue length counts only its flow's entries not requeued.
 // Only a throttling reply adds a waiter past the bound, and it moves a

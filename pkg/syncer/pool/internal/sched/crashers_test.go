@@ -225,9 +225,17 @@ func TestReleaseRejudgesFlowInDebt(t *testing.T) {
 // a run that joins at a full bound, leaves, re-homes and promotes, so the
 // corpus reaches the steps it was added for however the decoding changes.
 func TestJoinSeedsReachTheirSteps(t *testing.T) {
+	converted, unconverted := 0, 0
+
 	for p, r := range seedsReach(t, "seed-join-*", true, opJoin, opLeave, opRehome, opPromote) {
 		if r.m.boundJoins == 0 {
 			t.Errorf("%s: no join met a full bound, want at least one", p)
 		}
+
+		converted, unconverted = converted+r.m.convertedRequeues, unconverted+r.m.unconvertedRequeues
+	}
+
+	if converted == 0 || unconverted == 0 {
+		t.Errorf("join seeds requeue %d converted entries and %d joined after dispatch, want some of each", converted, unconverted)
 	}
 }
