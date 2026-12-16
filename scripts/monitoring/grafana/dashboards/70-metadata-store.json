@@ -1354,7 +1354,7 @@
     {
       "type": "timeseries",
       "title": "Transaction retries",
-      "description": "Update attempts run again after a conflict, by op, the kind of the transaction's first key (dittofs_metadata_txn_retries_total). A retry is normal under contention; the conflicts that caused it are charted under Errors and refusals.",
+      "description": "Attempts run again after a conflict, by op, the kind of the transaction's first key (dittofs_metadata_txn_retries_total). A retry is normal under contention; the conflicts that caused it are charted under Errors and refusals.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"

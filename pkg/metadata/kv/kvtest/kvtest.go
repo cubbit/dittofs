@@ -51,6 +51,8 @@ func Run(t *testing.T, open func(t *testing.T) kv.KV) {
 		{"ScanSeesNothingUncommitted", testScanUncommitted},
 		{"Versions", testVersions},
 		{"Now", testNow},
+		{"ViewRetriesConflict", testViewRetriesConflict},
+		{"ViewConflictPastItsContext", testViewConflictPastItsContext},
 		{"Limits", testLimits},
 		{"Freeing", testFreeing},
 	} {
@@ -1173,5 +1175,45 @@ func testUpdateRacingClose(t *testing.T, s kv.KV) {
 		if !errors.Is(err, kv.ErrClosed) {
 			t.Errorf("a writer racing Close: %v", err)
 		}
+	}
+}
+
+// A conflict inside a View is retried against a new snapshot, as Update's is,
+// and never reaches the caller.
+func testViewRetriesConflict(t *testing.T, s kv.KV) {
+	set(t, s, "k", "old")
+	runs, got := 0, ""
+	err := s.View(ctx(t), func(r kv.Reader) error {
+		runs++
+		v, err := r.Get([]byte("k"))
+		if err != nil {
+			return err
+		}
+		got = string(v)
+		if runs == 1 {
+			set(t, s, "k", "new")
+			return fmt.Errorf("read: %w", kv.ErrConflict)
+		}
+		return nil
+	})
+	if err != nil || runs != 2 || got != "new" {
+		t.Errorf("a View that conflicts once = %v after %d runs reading %q, want nil after 2 reading \"new\"", err, runs, got)
+	}
+}
+
+// A View that conflicts until its context ends returns the conflict joined
+// with the context's error.
+func testViewConflictPastItsContext(t *testing.T, s kv.KV) {
+	c, cancel := context.WithCancel(ctx(t))
+	defer cancel()
+	runs := 0
+	err := s.View(c, func(kv.Reader) error {
+		if runs++; runs == 2 {
+			cancel()
+		}
+		return kv.ErrConflict
+	})
+	if !errors.Is(err, kv.ErrConflict) || !errors.Is(err, context.Canceled) || runs < 2 {
+		t.Errorf("a View that conflicts until it is cancelled = %v after %d runs, want the conflict and the cancellation after 2 or more", err, runs)
 	}
 }

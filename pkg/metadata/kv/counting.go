@@ -89,7 +89,7 @@ func (t *tally) timed(call Call, start time.Time) {
 }
 
 // Counting wraps a KV and counts the keys each transaction touches, so a test
-// can assert an operation's cost. Only an Update's final attempt counts:
+// can assert an operation's cost. Only a transaction's final attempt counts:
 // retries are the store's cost, not the operation's.
 type Counting struct {
 	KV
@@ -121,6 +121,7 @@ func (c *Counting) Update(ctx context.Context, fn func(Txn) error) error {
 func (c *Counting) View(ctx context.Context, fn func(Reader) error) error {
 	var last tally
 	err := c.KV.View(ctx, func(r Reader) error {
+		last = tally{}
 		return fn(&countingReader{Reader: r, c: &last})
 	})
 	c.record(last)

@@ -26,9 +26,9 @@ var (
 		Help: "Keys one transaction read (Get, GetMany, Versions, Before and the records a Scan yielded) and, for an update, wrote, " +
 			"by op, the kind of the first key the transaction wrote, or read when it wrote none."}
 	txnRetriesSpec = metrics.Spec{Name: "metadata_txn_retries_total", Labels: []string{"op"},
-		Help: "Update attempts run again after a conflict, by op, as metadata_txn_keys names it."}
+		Help: "Attempts run again after a conflict, by op, as metadata_txn_keys names it."}
 	txnConflictsSpec = metrics.Spec{Name: "metadata_txn_conflicts_total", Labels: []string{"area"},
-		Help: "Update attempts that ended in a conflict, by the key layout group of the transaction's first key: file, share, namespace or server, or none when it touched no key."}
+		Help: "Attempts that ended in a conflict, by the key layout group of the transaction's first key: file, share, namespace or server, or none when it touched no key."}
 	kvSecondsSpec = metrics.Spec{Name: "metadata_kv_seconds", Labels: []string{"call"}, Buckets: metrics.Request,
 		Help: "Time the store waited on one KV call, by call: a read, or the commit of an update's last attempt."}
 	txnEntriesSpec = metrics.Spec{Name: "metadata_txn_entries", Buckets: metrics.Count,

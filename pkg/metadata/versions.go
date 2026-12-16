@@ -18,6 +18,7 @@ import (
 // Existence read answers for a missing file.
 func (e Existence) Versions(ctx context.Context, share entity.ShareID, file entity.FileID, off, n int64) (runs []VersionRun, size int64, applied entity.JournalVersion, err error) {
 	err = e.s.kv.View(ctx, func(r kv.Reader) error {
+		runs, size, applied = nil, 0, entity.JournalVersion{}
 		f, ferr := fileIn(r, share, file)
 		if ferr != nil && !errors.Is(ferr, entity.ErrStale) {
 			return ferr

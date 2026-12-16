@@ -34,7 +34,11 @@ func (h *holding) View(ctx context.Context, fn func(kv.Reader) error) error {
 	if hook == nil {
 		return h.KV.View(ctx, fn)
 	}
-	return h.KV.View(ctx, func(r kv.Reader) error { return fn(&pausing{Reader: r, hook: hook}) })
+	p := &pausing{hook: hook}
+	return h.KV.View(ctx, func(r kv.Reader) error {
+		p.Reader = r
+		return fn(p)
+	})
 }
 
 // pausing is a Reader that runs hook once, after its first Get.

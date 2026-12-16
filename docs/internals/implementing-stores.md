@@ -93,10 +93,13 @@ Always respect context cancellation, especially where a backend's calls go over 
 
 ```go
 func (k *MyKV) View(ctx context.Context, fn func(kv.Reader) error) error {
-    if err := ctx.Err(); err != nil {
-        return err
-    }
-    // Proceed with operation
+    // Update and View retry a conflict, so fn may run more than once.
+    return kv.Retry(ctx, func() error {
+        if err := ctx.Err(); err != nil {
+            return err
+        }
+        // Run fn on a new snapshot
+    })
 }
 ```
 

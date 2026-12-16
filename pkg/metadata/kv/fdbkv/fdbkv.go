@@ -309,6 +309,10 @@ func (s *Store) sweepMarks() error {
 var afterCommit = func(err error) error { return err }
 
 func (s *Store) View(ctx context.Context, fn func(kv.Reader) error) error {
+	return kv.Retry(ctx, func() error { return s.view(ctx, fn) })
+}
+
+func (s *Store) view(ctx context.Context, fn func(kv.Reader) error) error {
 	if err := s.enter(); err != nil {
 		return err
 	}
@@ -452,7 +456,7 @@ func code(err error) int {
 }
 
 // mapErr turns FoundationDB's retryable errors into kv.ErrConflict, so Update
-// retries them, and its size errors into kv.ErrTooLarge.
+// and View retry them, and its size errors into kv.ErrTooLarge.
 func mapErr(err error) error {
 	switch code(err) {
 	case 0:

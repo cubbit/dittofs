@@ -560,7 +560,36 @@ func TestFaultConflictInsideUpdateRetries(t *testing.T) {
 	}
 }
 
-// unpanicked runs call, which injects a conflict on op inside an Update, and
+// A conflict injected on a read inside a View is the backend's to retry too:
+// fn runs again until the rule stops firing.
+func TestFaultConflictInsideViewRetries(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	f := kvtest.NewFaultKV(withPrefixData(t))
+	f.SetFault(schedule(t, nil, sim.Rule{
+		Op:     kvtest.OpGet,
+		Key:    keys.Describe(inside),
+		From:   1,
+		Count:  2,
+		Action: sim.FaultAction{Err: kv.ErrConflict},
+	}))
+
+	runs := 0
+	err := unpanicked(t, kvtest.OpGet, func() error {
+		return f.View(t.Context(), func(r kv.Reader) error {
+			runs++
+
+			_, err := r.Get(inside)
+
+			return err
+		})
+	})
+	if err != nil || runs != 3 {
+		t.Errorf("View returned %v after %d runs of fn, want nil after 3: two conflicts, then the read", err, runs)
+	}
+}
+
+// unpanicked runs call, which injects a conflict on op in a transaction, and
 // fails the test if it panics: the backend's retry handles that conflict, so
 // a wrapper that refuses it is wrong, and the test says so instead of the
 // panic stopping every test after it.
@@ -569,7 +598,7 @@ func unpanicked(t *testing.T, op string, call func() error) error {
 
 	defer func() {
 		if r := recover(); r != nil {
-			t.Fatalf("a conflict on %s inside an Update panicked with %v, want it retried", op, r)
+			t.Fatalf("a conflict on %s inside a transaction panicked with %v, want it retried", op, r)
 		}
 	}()
 
@@ -943,8 +972,7 @@ func names(msg, op string) bool {
 
 // A result the wrapper cannot apply is a mistake in the test, and panics
 // naming the op: any tear or loss on any op, and a bare conflict where the kv
-// contract says none reaches a caller (update, view, and every read inside a
-// View).
+// contract says none reaches a caller (update and view).
 func TestFaultRefusesWhatItCannotApply(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -978,7 +1006,7 @@ func TestFaultRefusesWhatItCannotApply(t *testing.T) {
 		)
 	}
 
-	for _, c := range slices.Concat(viewCalls, callCalls) {
+	for _, c := range callCalls {
 		cases = append(cases, refused{
 			name: c.name + "/conflict",
 			call: c,

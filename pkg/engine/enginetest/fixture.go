@@ -546,6 +546,8 @@ func (f *Fixture) KeysOf(id entity.FileID) []string {
 	var out []string
 
 	err := f.kv.View(f.t.Context(), func(r kv.Reader) error {
+		out = nil
+
 		for row, err := range r.Scan(nil, nil) {
 			if err != nil {
 				return err

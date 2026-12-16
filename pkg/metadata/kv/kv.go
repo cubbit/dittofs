@@ -23,7 +23,10 @@ type KV interface {
 	// only once the transaction's writes are durable. An error does not mean
 	// nothing committed: callers treat it as an unknown outcome.
 	Update(ctx context.Context, fn func(Txn) error) error
-	// View runs fn in one read-only transaction.
+	// View runs fn in one read-only transaction and retries it on a conflict,
+	// a snapshot the backend can no longer read among them, until ctx is done,
+	// each attempt against a new snapshot. So fn may run more than once: it
+	// sets what it hands out afresh on each run, and has no other effect.
 	View(ctx context.Context, fn func(Reader) error) error
 	// Limits is what one transaction may hold. The limits are the backend's,
 	// never settings, and the entity layer derives its batch sizes from them.
@@ -132,7 +135,7 @@ type TxnLimits struct {
 
 var (
 	ErrNotFound = errors.New("kv: key not found")
-	// ErrConflict is a serialisation conflict. Update retries it; it reaches a
+	// ErrConflict is a serialisation conflict. Update and View retry it; it reaches a
 	// caller only joined with ctx's error, once ctx is done. It is the metadata
 	// error contract's, so a caller tells it apart without importing kv.
 	ErrConflict = merrs.ErrTxnConflict
@@ -146,7 +149,7 @@ var (
 
 // Retry runs attempt until it returns anything but ErrConflict or ctx is done,
 // sleeping a randomised, growing backoff between attempts so the losers of one
-// conflict do not collide again on the next. Backends build Update on it.
+// conflict do not collide again on the next. Backends build Update and View on it.
 func Retry(ctx context.Context, attempt func() error) error {
 	backoff := 50 * time.Microsecond
 	for {

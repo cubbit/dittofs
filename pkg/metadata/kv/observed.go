@@ -92,22 +92,28 @@ func (x *observedTxn) attempt(t Txn) error {
 	return err
 }
 
+// conflicts is how many attempts ended in a conflict, for a call that
+// returned err.
+func (x *observedTxn) conflicts(err error) int {
+	n := max(x.attempts-1, 0)
+	if errors.Is(err, ErrConflict) {
+		n++
+	}
+	return n
+}
+
 func (o *Observed) Update(ctx context.Context, fn func(Txn) error) error {
 	x := &observedTxn{last: tally{obs: o.Observer}, fn: fn}
 	err := o.KV.Update(ctx, x.attempt)
 	if !x.ended.IsZero() {
 		o.Observer.Call(CallCommit, time.Since(x.ended))
 	}
-	conflicts := max(x.attempts-1, 0)
-	if errors.Is(err, ErrConflict) {
-		conflicts++
-	}
 	kind := x.last.writeKind
 	if kind == 0 {
 		kind = x.last.readKind
 	}
 	o.Observer.Done(Done{Update: true, Counts: x.last.Counts, Bytes: x.last.bytes, Kind: kind,
-		Attempts: x.attempts, Conflicts: conflicts, Err: err})
+		Attempts: x.attempts, Conflicts: x.conflicts(err), Err: err})
 	return err
 }
 
@@ -115,9 +121,11 @@ func (o *Observed) View(ctx context.Context, fn func(Reader) error) error {
 	x := &observedTxn{last: tally{obs: o.Observer}}
 	err := o.KV.View(ctx, func(r Reader) error {
 		x.attempts++
+		x.last = tally{obs: o.Observer}
 		x.reader = countingReader{Reader: r, c: &x.last}
 		return fn(&x.reader)
 	})
-	o.Observer.Done(Done{Counts: x.last.Counts, Kind: x.last.readKind, Attempts: x.attempts, Err: err})
+	o.Observer.Done(Done{Counts: x.last.Counts, Kind: x.last.readKind,
+		Attempts: x.attempts, Conflicts: x.conflicts(err), Err: err})
 	return err
 }
