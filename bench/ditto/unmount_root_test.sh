@@ -18,11 +18,12 @@
 # /sys/fs/nfs shows only the namespace's NFS clients. The host's NFS state is read before and
 # after, and a change fails the test.
 #
-# It needs root, the kernel's NFS server and client, unshare, ip, rpcbind, knfsd's tools and
-# mount.nfs, and an NFS client with the shutdown file; without one it says which and exits 75,
-# which dt reports as a command that ran nothing. Run by a user other than root, it runs itself
-# again under sudo -n, as a queued job needs. On every exit it shuts down, kills and unmounts
-# what it started, then stops its servers, and fails if anything of its own is left.
+# It needs root, the kernel's NFS server and client, unshare, ip, mount, modprobe, rpcbind,
+# knfsd's tools and mount.nfs, and an NFS client with the shutdown file; without one it says
+# which and exits 75, which dt reports as a command that ran nothing. Run by a user other than
+# root, as a queued job is, it runs itself again under sudo -n when sudo lets it run this script
+# without a password, and exits 75 when sudo refuses. On every exit it shuts down, kills and
+# unmounts what it started, then stops its servers, and fails if anything of its own is left.
 #
 # Usage: bench/ditto/unmount_root_test.sh
 
@@ -115,11 +116,12 @@ host_state() {
 
 if test "${1:-}" != --in-namespace; then
     if test "$(id -u)" -ne 0; then
-        sudo -n true 2>/dev/null ||
-            skip "needs root, or sudo without a password: it starts knfsd, exports a directory and mounts it"
+        # Ask sudo about the command it runs, so a sudoers that allows only this script will do.
+        sudo -n -l "$SELF" >/dev/null 2>&1 ||
+            skip "needs root, or sudo that runs this script without a password: it starts knfsd, exports a directory and mounts it"
         exec sudo -n "$SELF" "$@"
     fi
-    for c in unshare ip rpcbind rpc.nfsd rpc.mountd exportfs mount.nfs rpcinfo setsid ps umount timeout; do
+    for c in unshare ip mount modprobe rpcbind rpc.nfsd rpc.mountd exportfs mount.nfs rpcinfo setsid ps umount timeout; do
         command -v "$c" >/dev/null || skip "no $c on the PATH"
     done
     test -d /var/lib/nfs || skip "no /var/lib/nfs: knfsd's tools are not installed"
