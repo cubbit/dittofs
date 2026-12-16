@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 	"github.com/cubbit/dittofs/pkg/sim"
 )
@@ -410,6 +411,115 @@ func TestFailNextWindowArmsTheSegmentOfTheNewestWrite(t *testing.T) {
 	f.DisarmFault()
 	if _, err := h1.Sync(t.Context(), newest); err != nil {
 		t.Fatalf("Sync after the arm was cleared: %v", err)
+	}
+}
+
+// TestFailNextWindowInSyncIgnoresATimerSyncDuringAnotherStreamsSync pins that
+// the synchronous window fault fails only an fsync a Sync asked for on the
+// armed segment. A Sync on one stream is held in its fsync while the sync
+// bound's timer fires the other stream's fsync: the armed segment's timer
+// sync must pass, leaving the segment healthy and its bytes held.
+func TestFailNextWindowInSyncIgnoresATimerSyncDuringAnotherStreamsSync(t *testing.T) {
+	f := New(t)
+	// Park the idle sealer on its timer first, so the pending count below
+	// measures the two durability timers alone.
+	if _, err := f.WaitIdlePass(t.Context()); err != nil {
+		t.Fatalf("waiting for the idle sealer: %v", err)
+	}
+	timers := f.Pending()
+	h0, h1 := f.Share(0), f.Share(1)
+	a, b := File(0), File(1)
+	for _, w := range []struct {
+		h  *journal.Handle
+		id journal.FileID
+	}{{h0, a}, {h1, b}} {
+		if err := f.RetrySpare(func() error { _, err := w.h.WriteAt(t.Context(), w.id, 0, []byte("window"), 0); return err }); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+	}
+	entries, err := f.J.Inspect().File(a)
+	if err != nil || len(entries) == 0 {
+		t.Fatalf("Inspector.File(a) = %+v, %v, want one entry", entries, err)
+	}
+	segA := entries[0].Location.Segment
+	segB, ok := f.failNextWindowInSync()
+	if !ok {
+		t.Fatal("failNextWindowInSync armed nothing behind two writes")
+	}
+	if segB == segA {
+		t.Fatalf("the two files share segment %d, want one segment each", segA)
+	}
+	// Wait until both workers have armed their sync-bound timers, so the
+	// advance below fires both.
+	deadline := time.Now().Add(30 * time.Second)
+	for f.Pending() < timers+2 && time.Now().Before(deadline) {
+		runtime.Gosched()
+	}
+	if got := f.Pending(); got < timers+2 {
+		t.Fatalf("pending timers = %d, want %d", got, timers+2)
+	}
+
+	// Hold the fsync of segA so Sync(a) stays in flight with inSync set.
+	held := f.Seam.HoldFirst(t, kit.OpSync, format.SegmentName(segA))
+	syncDone := make(chan error, 1)
+	go func() {
+		f.inSync.Store(true)
+		defer f.inSync.Store(false)
+		_, err := h0.Sync(t.Context(), a)
+		syncDone <- err
+	}()
+	select {
+	case <-held.Reached():
+	case <-time.After(30 * time.Second):
+		t.Fatal("the Sync did not reach the held fsync of its segment within 30s")
+	}
+
+	beforeB := f.Seam.CallsFor(kit.OpSync, format.SegmentName(segB))
+	f.Advance(2 * journal.SyncBound)
+	deadline = time.Now().Add(30 * time.Second)
+	for f.Seam.CallsFor(kit.OpSync, format.SegmentName(segB)) == beforeB && time.Now().Before(deadline) {
+		runtime.Gosched()
+	}
+	if got := f.Seam.CallsFor(kit.OpSync, format.SegmentName(segB)); got == beforeB {
+		t.Fatal("the timer's sync of the armed segment never ran within 30s")
+	}
+
+	held.Release()
+	select {
+	case err := <-syncDone:
+		if err != nil {
+			t.Fatalf("the held Sync of the other stream: %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the held Sync did not return within 30s of the release")
+	}
+	f.Quiesce()
+
+	for _, s := range f.J.Inspect().Segments() {
+		if s.ID == segB && s.Failed {
+			t.Fatalf("segment %d failed on the timer's sync while another stream's Sync was in flight", segB)
+		}
+	}
+	if losses := f.J.Stats().Losses; len(losses) != 0 {
+		t.Fatalf("loss events = %+v, want none", losses)
+	}
+	buf := make([]byte, len("window"))
+	n, missing, _, _, err := h1.ReadAt(t.Context(), b, 0, buf)
+	if err != nil || n != len(buf) || len(missing) != 0 {
+		t.Fatalf("read of b = n %d, missing %v, err %v, want all %d bytes held", n, missing, err, len(buf))
+	}
+	// The timer's sync passed without consuming the armed window: a later
+	// Sync that asks for the segment's fsync still fails.
+	if err := f.RetrySpare(func() error { _, err := h1.WriteAt(t.Context(), b, int64(len(buf)), []byte("again"), 0); return err }); err != nil {
+		t.Fatalf("write of b: %v", err)
+	}
+	f.QuiesceForSync()
+	f.inSync.Store(true)
+	_, err = h1.Sync(t.Context(), b)
+	f.inSync.Store(false)
+	var se *journal.SyncError
+	if !errors.As(err, &se) || len(se.Files) != 1 || se.Files[0] != b {
+		t.Fatalf("Sync of b after the timer's sync = %v, want a SyncError naming b from the still-armed window", err)
 	}
 }
 

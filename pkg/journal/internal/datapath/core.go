@@ -77,6 +77,10 @@ type Deps struct {
 	// that drives every retirement itself through Repack. Production wiring
 	// leaves it false, so the worker starts as usual.
 	NoRetireStart bool
+	// ObserveCallerSync makes the durability layer install its per-stream
+	// fsync hook so WaiterSync can report the segment and origin of a
+	// caller's Sync-led fsync. Production wiring leaves it false.
+	ObserveCallerSync bool
 }
 
 // State is the in-memory state a Core continues from. A zero State builds a
@@ -774,7 +778,8 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		// maximum (see MakeOverMax). The spare stays on disk for the reopen
 		// to adopt; the maker is built below, before d.Start, for it makes
 		// its spares through the FS the layer built here observes.
-		Check: deps.Check,
+		ObserveCallerSync: deps.ObserveCallerSync,
+		Check:             deps.Check,
 		MakeSpare: func() error {
 			if maker == nil {
 				return errors.New("datapath: the read-only probe ran before the spare maker was built")

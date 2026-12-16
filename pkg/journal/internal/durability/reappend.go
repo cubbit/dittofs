@@ -788,7 +788,7 @@ func (d *Durability) reappendHeld(st *stream, c ownedCopy) (segment.Location, er
 	}
 	unlock()
 	st.mu.Lock()
-	st.want = true
+	st.askSyncLocked()
 	st.mu.Unlock()
 	st.wake()
 	if d.afterReappend != nil {
@@ -929,7 +929,7 @@ func (st *stream) leaveWindowLocked(w *window, e entry, to segment.Location) {
 	// The move is always recorded: the old place leaves the window here, and
 	// in no ledger, window, lost set or move it would read durable.
 	st.moved[e.w.Loc] = to
-	st.want = true
+	st.askSyncLocked()
 	st.d.notifyAll()
 }
 

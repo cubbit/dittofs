@@ -265,12 +265,13 @@ func testConfig(t testing.TB, clock core.Clock, domains Domains) Config {
 		t.Fatalf("SetVersionLimit: %v", err)
 	}
 	return Config{
-		Clock:    clock,
-		Domains:  domains,
-		Index:    index.New(1 << 20),
-		Dir:      t.TempDir(),
-		Identity: rigIdentity,
-		Counters: counters,
+		Clock:             clock,
+		Domains:           domains,
+		Index:             index.New(1 << 20),
+		Dir:               t.TempDir(),
+		Identity:          rigIdentity,
+		ObserveCallerSync: true,
+		Counters:          counters,
 		MarkLoss: func(core.FileID, core.Extent, core.Version) (index.HeldDelta, []core.SegmentID, error) {
 			return index.HeldDelta{}, nil, nil
 		},

@@ -24,14 +24,44 @@ import (
 func (d *Durability) run(st *stream) {
 	defer d.wg.Done()
 	var fire <-chan struct{} // the one outstanding timer, nil when none is
+	var probes []idleProbe
 	for {
 		fired := false
-		select {
-		case <-d.done:
-			return
-		case <-st.kick:
-		case <-fire:
-			fire, fired = nil, true
+		if len(probes) > 0 {
+			// A probe waits for this worker to have no ready wake or fired
+			// timer; answer it only once none is ready, after processing any
+			// that are, and hold until WaitIdle releases the snapshot.
+			select {
+			case <-d.done:
+				return
+			case <-st.kick:
+			case <-fire:
+				fire, fired = nil, true
+			default:
+				for _, p := range probes {
+					close(p.ready)
+				}
+				for _, p := range probes {
+					select {
+					case <-p.resume:
+					case <-d.done:
+						return
+					}
+				}
+				probes = nil
+				continue
+			}
+		} else {
+			select {
+			case <-d.done:
+				return
+			case <-st.kick:
+			case <-fire:
+				fire, fired = nil, true
+			case p := <-st.barrier:
+				probes = append(probes, p)
+				continue
+			}
 		}
 		// The pass's own reading, the stamp Track gives a record while a
 		// timer is outstanding: read before anything of the pass, so it is
@@ -90,9 +120,11 @@ func (d *Durability) syncStep(st *stream, fired bool) {
 		// failure would overwrite the counters that describe the entering
 		// one and end the active segment for nothing.
 		st.want = false
+		st.wantSync = false
 		st.mu.Unlock()
 		return
 	}
+	waiter := st.want && st.wantSync
 	if !st.want {
 		seen, ok := st.oldestLocked()
 		if !fired || !ok || now-seen < core.SyncBound {
@@ -101,6 +133,7 @@ func (d *Durability) syncStep(st *stream, fired bool) {
 		}
 	}
 	st.want = false
+	st.wantSync = false
 	st.syncing = true
 	// A bound's sync stamps from its own now every record it will not cover,
 	// so the next bound's sync falls a whole bound after this one.
@@ -114,7 +147,16 @@ func (d *Durability) syncStep(st *stream, fired bool) {
 		_, end = d.tracer(context.Background(), core.SpanSync, slog.Uint64("stream", uint64(st.no)))
 	}
 	start := d.clock.Elapsed()
-	seg, issued, err := st.s.SyncSegment()
+	var (
+		seg    core.SegmentID
+		issued bool
+		err    error
+	)
+	if waiter {
+		seg, issued, err = st.s.SyncSegmentForWaiter()
+	} else {
+		seg, issued, err = st.s.SyncSegment()
+	}
 	took := d.clock.Elapsed() - start
 	if d.afterSync != nil {
 		d.afterSync()

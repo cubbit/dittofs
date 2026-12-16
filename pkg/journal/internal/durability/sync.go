@@ -164,6 +164,11 @@ type Config struct {
 	// up spares where the probe holds at most one.
 	MakeSpare func() error
 
+	// ObserveCallerSync, when true, installs the per-stream fsync hook that
+	// records a caller's Sync-led segment fsync for WaiterSync. False in
+	// production, leaving the fsync path untouched.
+	ObserveCallerSync bool
+
 	// Sealed reports whether a segment id names a segment a seal closed. It is
 	// asked with no lock of this layer held, when a Sync builds its marks, so
 	// it must not wait on one. Nil means no segment is sealed, so every
@@ -568,6 +573,8 @@ type Durability struct {
 	// no segment is absent.
 	absent func(core.SegmentID) bool
 
+	observeCallerSync bool
+
 	// probe is the state of the read-only probe goroutine: probeIdle until
 	// Enter starts it, probeRunning while it runs and probeStopped once Stop
 	// has run. A single compare-and-swap decides between the first Enter and
@@ -580,8 +587,13 @@ type Durability struct {
 	probeLaunchHook func()
 
 	done chan struct{}
-	stop sync.Once
-	wg   sync.WaitGroup
+	// decision: idleGate is a leaf: its one token serializes WaitIdle's
+	// probes only, is taken by no worker and by no caller holding another
+	// lock, and nothing WaitIdle calls while holding it takes a lock of this
+	// layer.
+	idleGate chan struct{}
+	stop     sync.Once
+	wg       sync.WaitGroup
 
 	// reach is this instance's word to the registry on who read its ring,
 	// read by the claims a Stop of the instance left behind: dead retires
@@ -656,15 +668,17 @@ func New(cfg Config) (*Durability, error) {
 		undo:             cfg.Undo,
 		made:             map[uint32]*stream{},
 		done:             make(chan struct{}),
+		idleGate:         make(chan struct{}, 1),
 		change:           make(chan struct{}),
 		readOnlyCh:       make(chan struct{}),
 
-		check:     cfg.Check,
-		makeSpare: cfg.MakeSpare,
-		sealed:    cfg.Sealed,
-		absent:    cfg.Absent,
-		latest:    cfg.Latest,
-		probeDone: make(chan struct{}),
+		check:             cfg.Check,
+		makeSpare:         cfg.MakeSpare,
+		sealed:            cfg.Sealed,
+		absent:            cfg.Absent,
+		latest:            cfg.Latest,
+		probeDone:         make(chan struct{}),
+		observeCallerSync: cfg.ObserveCallerSync,
 
 		dir:               dir,
 		counters:          cfg.Counters,
@@ -681,6 +695,7 @@ func New(cfg Config) (*Durability, error) {
 	d.refuse = d.Admit
 	d.readOnly = d.Enter
 	d.reappend = d.reappendHeld
+	d.idleGate <- struct{}{}
 	return d, nil
 }
 
@@ -932,10 +947,16 @@ type stream struct {
 	trackedSeg atomic.Uint64
 	closed     bool
 	// want is set by the waiter that leads a sync and cleared by the worker
-	// as it starts one; syncing is set while the worker is inside the
-	// stream's Sync.
-	want    bool
-	syncing bool
+	// as it starts one; wantSync is true while want was set or joined by a
+	// caller's Sync, rather than only an internal re-append or another wait.
+	// syncing is set while the worker is inside the stream's Sync.
+	// fsyncWaiterSeg holds the segment whose fsync a caller's Sync led while
+	// it runs, and zero otherwise; the stream's fsync hook writes it and
+	// WaiterSync reads it.
+	want           bool
+	wantSync       bool
+	syncing        bool
+	fsyncWaiterSeg atomic.Uint64
 	// armed is set by arm when it leaves a timer outstanding, and cleared
 	// when it leaves none; passAt is the newest clock reading the worker took
 	// at a pass's start, a bound's fire or an arm. While armed, Track stamps a
@@ -966,8 +987,11 @@ type stream struct {
 	// holds are the segments copies are in use from, each with its hold.
 	holds map[core.SegmentID]*segHold
 
-	// kick wakes the worker; capacity 1, sent without blocking.
-	kick chan struct{}
+	// kick wakes the worker; capacity 1, sent without blocking. barrier
+	// carries idle probes that WaitIdle sends; the worker reports ready only
+	// once no wake or fired timer is ready to run, then holds until resumed.
+	kick    chan struct{}
+	barrier chan idleProbe
 
 	// reported is set by the Synced sink and cleared by the worker's
 	// completion pass, so a pass with no report since the last has nothing
@@ -1009,6 +1033,7 @@ func newStream(d *Durability, no uint32) *stream {
 		corruptQueued: map[core.FileID]uint64{},
 		corruptDone:   map[core.FileID]uint64{},
 		kick:          make(chan struct{}, 1),
+		barrier:       make(chan idleProbe),
 		buckets:       make([]atomic.Uint64, len(SyncDurationBounds)+1),
 	}
 }
@@ -1196,6 +1221,19 @@ func (d *Durability) Start(streams *segment.Streams) {
 	streams.OnEnd(d.onEnd)
 	streams.OnStop(d.enterStopped)
 	for _, st := range started {
+		if d.observeCallerSync {
+			st := st
+			st.s.SetFsyncHook(func(seg core.SegmentID, active, waiter bool) {
+				if !waiter {
+					return
+				}
+				if active {
+					st.fsyncWaiterSeg.Store(uint64(seg))
+					return
+				}
+				st.fsyncWaiterSeg.Store(0)
+			})
+		}
 		d.wg.Add(1)
 		go d.run(st)
 	}
@@ -1383,6 +1421,97 @@ func (d *Durability) Lost(at segment.Location) bool {
 
 // SyncBound returns the longest a record waits for a sync.
 func (d *Durability) SyncBound() time.Duration { return core.SyncBound }
+
+// WaiterSync reports whether seg is being synced right now by a stream worker
+// whose segment fsync a caller's Sync led, rather than by the sync bound's
+// timer, an internal re-append or a seal.
+func (d *Durability) WaiterSync(seg core.SegmentID) bool {
+	if seg == 0 {
+		return false
+	}
+	for _, st := range d.snapshot() {
+		if st.fsyncWaiterSeg.Load() == uint64(seg) {
+			return true
+		}
+	}
+	return false
+}
+
+// idleProbe asks a stream worker to report when it has no ready wake or fired
+// timer, and then hold until resume is closed, so every worker answers one
+// snapshot before any runs another pass.
+type idleProbe struct {
+	ready  chan struct{}
+	resume chan struct{}
+}
+
+// WaitIdle blocks until every stream worker has parked with no wake or fired
+// timer ready to run, or ctx ends. Each worker answers its probe on its own
+// select only after any ready wake or fired timer it finds there has run its
+// pass, and then holds until every stream has answered, so a timer that had
+// already fired when the call began cannot land its sync after it returns. A
+// layer whose workers have not started has nothing to wait for, and a stopped
+// layer answers core.ErrClosed.
+func (d *Durability) WaitIdle(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	ws := d.workers.Load()
+	if ws == nil {
+		select {
+		case <-d.done:
+			return core.ErrClosed
+		default:
+			return nil
+		}
+	}
+	select {
+	case <-d.idleGate:
+	case <-d.done:
+		return core.ErrClosed
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { d.idleGate <- struct{}{} }()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case <-d.done:
+		return core.ErrClosed
+	default:
+	}
+	probes := make([]idleProbe, len(*ws))
+	for i := range probes {
+		probes[i] = idleProbe{ready: make(chan struct{}), resume: make(chan struct{})}
+	}
+	sent := 0
+	defer func() {
+		for i := range sent {
+			close(probes[i].resume)
+		}
+	}()
+	for i, st := range *ws {
+		select {
+		case st.barrier <- probes[i]:
+			sent = i + 1
+		case <-d.done:
+			return core.ErrClosed
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	for i := range probes {
+		select {
+		case <-probes[i].ready:
+		case <-d.done:
+			return core.ErrClosed
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
 
 // pushRingLocked publishes ev into this instance's ring with its next
 // event number, overwriting the oldest when the ring is full, the caller
@@ -2493,9 +2622,24 @@ func (st *stream) check(ids []core.FileID, targets []target, cs []cand, failFast
 		}
 		return false, false, nil, core.ErrClosed
 	}
-	if lead && !st.syncing && !st.want {
-		st.want = true
-		st.wake()
+	if lead && !st.syncing {
+		switch {
+		case !st.want:
+			st.want = true
+			st.wantSync = failFast
+			st.wake()
+		case failFast:
+			st.wantSync = true
+		}
 	}
 	return true, failing, owed, nil
+}
+
+// askSyncLocked asks the worker for a sync not led by a caller's Sync. The
+// caller holds mu.
+func (st *stream) askSyncLocked() {
+	if !st.want {
+		st.wantSync = false
+	}
+	st.want = true
 }

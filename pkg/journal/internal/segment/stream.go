@@ -275,6 +275,11 @@ type Stream struct {
 	// sink is the durability sink the stream reports to. It is written only
 	// by NewStream and never changes, so it needs no lock domain.
 	sink Sink
+	// fsyncHook, when set, is called with the active segment's id, true and
+	// whether the sync was for a waiter just before SyncSegment issues the
+	// segment's fsync, and with false once it returns. The durability layer
+	// installs it to tell which segment's fsync it is issuing.
+	fsyncHook func(core.SegmentID, bool, bool)
 
 	// rollTakeHook and rollWaitHook are the instance's test pause hooks,
 	// set per stream through the package's test exports and never in
@@ -1853,6 +1858,12 @@ func (s *Stream) rollSettle() {
 	s.rollerFirst = false
 }
 
+// SetFsyncHook installs fn, called with the active segment's id, true and
+// whether the sync was for a waiter just before SyncSegment issues the
+// segment's fsync, and with false once it returns. It must be called before
+// the stream's first append; nil removes the hook.
+func (s *Stream) SetFsyncHook(fn func(core.SegmentID, bool, bool)) { s.fsyncHook = fn }
+
 // Sync makes the writes of the active segment durable and advances the
 // synced-through value the next records carry: the completed prefix is read
 // under the lock, the descriptor fsynced outside it, and what the fsync
@@ -1884,6 +1895,16 @@ func (s *Stream) Sync() error {
 // an ended one all answer without one, so a caller that counts syncs issued
 // and failed counts only the calls that report issued.
 func (s *Stream) SyncSegment() (id core.SegmentID, issued bool, err error) {
+	return s.syncSegment(false)
+}
+
+// SyncSegmentForWaiter is SyncSegment for a sync a waiter led; the fsync hook
+// sees it as the waiter's.
+func (s *Stream) SyncSegmentForWaiter() (id core.SegmentID, issued bool, err error) {
+	return s.syncSegment(true)
+}
+
+func (s *Stream) syncSegment(waiter bool) (id core.SegmentID, issued bool, err error) {
 	s.appendMu.Lock()
 	if s.closed {
 		s.appendMu.Unlock()
@@ -1942,7 +1963,14 @@ func (s *Stream) SyncSegment() (id core.SegmentID, issued bool, err error) {
 	ref, id := s.ref, s.id
 	s.appendMu.Unlock()
 
-	if err := ref.Sync(); err != nil {
+	if s.fsyncHook != nil {
+		s.fsyncHook(id, true, waiter)
+	}
+	err = ref.Sync()
+	if s.fsyncHook != nil {
+		s.fsyncHook(id, false, waiter)
+	}
+	if err != nil {
 		// The failure belongs to the durability layer's failed window: the
 		// caller owns the records the window holds, and no later sync of
 		// this segment claims what the failure left — the value stands where

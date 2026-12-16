@@ -55,11 +55,27 @@ type Config struct {
 	// public surface; production callers set nothing.
 	SealsWaitReady func(SealsWait)
 
+	// DurabilityReady, when not nil, is called by Open with the opened
+	// journal's durability wait and worker-sync query, before Open returns:
+	// the callback a test uses to wait for the durability workers to park and
+	// to tell whether a segment's fsync was asked for by a Sync caller rather
+	// than the sync bound's timer. It is a hook the test components pass
+	// through journal.NewOption, off the journal's public surface; production
+	// callers set nothing.
+	DurabilityReady func(DurabilityWait)
+
 	// NoRetireStart, when true, keeps the retirement worker from starting,
 	// so a test drives every retirement itself through Repack. It is a hook
 	// the test components pass through journaltest; production
 	// callers set nothing, so the worker starts as usual.
 	NoRetireStart bool
+
+	// ObserveCallerSync, when true, makes the durability layer install its
+	// per-stream fsync hook so WaiterSync can report the segment and origin
+	// of a caller's Sync-led fsync. It is a hook the test components pass
+	// through journal.NewOption; production callers set nothing, leaving the
+	// fsync path unchanged.
+	ObserveCallerSync bool
 
 	// Acknowledged names the ranges an AcknowledgeUnreadable acknowledges,
 	// for the open it runs: a read of a segment wholly inside one that no
@@ -104,6 +120,18 @@ type SealsWait interface {
 	// WaitSeals blocks until every seal a roll left running behind its stream
 	// has settled, or ctx ends.
 	WaitSeals(ctx context.Context) error
+}
+
+// DurabilityWait observes the durability layer of the journal Open built.
+type DurabilityWait interface {
+	// WaitIdle blocks until every stream worker has parked with no ready
+	// wake or fired sync-bound timer, or ctx ends. A stopped layer answers
+	// core.ErrClosed.
+	WaitIdle(ctx context.Context) error
+	// WaiterSync reports whether seg is being synced right now by a stream
+	// worker whose segment fsync a caller's Sync led, rather than by the sync
+	// bound's timer, an internal re-append or a seal.
+	WaiterSync(seg SegmentID) bool
 }
 
 // Settings are the journal's settings. A zero field takes its default; a

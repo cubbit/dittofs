@@ -3,6 +3,7 @@ package durability
 import (
 	"bytes"
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -158,6 +159,162 @@ func TestFailedSegmentIsNotRetriedByTheTimer(t *testing.T) {
 		r.clock.Advance(core.SyncBound)
 		r.quiet(t, a.Segment, base)
 	}
+}
+
+// TestWaitIdleWaitsForAFiredTimersPass pins that WaitIdle does not return
+// while a timer that has already fired is still running its sync pass.
+func TestWaitIdleWaitsForAFiredTimersPass(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	r := newRig(t, 1)
+	before := r.clock.Pending()
+	a := r.appendWrite(t, file(1), 0, "a")
+	r.armed(t, before)
+	held := r.seam.HoldFirst(t, kit.OpSync, format.SegmentName(a.Segment))
+	r.clock.Advance(core.SyncBound)
+	select {
+	case <-held.Reached():
+	case <-time.After(30 * time.Second):
+		t.Fatal("the timer's sync did not reach the held fsync within 30s")
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- r.d.WaitIdle(context.Background()) }()
+	select {
+	case err := <-done:
+		t.Fatalf("WaitIdle returned %v while the fired timer's fsync was held, want it to wait", err)
+	case <-time.After(50 * time.Millisecond): // bounded wait is the assertion: WaitIdle must not return before the release
+	}
+
+	held.Release()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("WaitIdle after the release: %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("WaitIdle did not return within 30s of the release")
+	}
+	if !r.d.Durable(a) {
+		t.Fatal("the record is not durable after WaitIdle returned")
+	}
+}
+
+// TestWaiterSyncReportsACallersSync pins that WaiterSync is true while a
+// caller's Sync is issuing the segment's fsync.
+func TestWaiterSyncReportsACallersSync(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	r := newRig(t, 1)
+	a := r.appendWrite(t, file(1), 0, "a")
+	held := r.seam.HoldFirst(t, kit.OpSync, format.SegmentName(a.Segment))
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.d.Sync(context.Background(), file(1))
+		done <- err
+	}()
+	select {
+	case <-held.Reached():
+	case <-time.After(30 * time.Second):
+		t.Fatal("the caller's Sync did not reach the held fsync within 30s")
+	}
+	if !r.d.WaiterSync(a.Segment) {
+		t.Fatal("WaiterSync of the segment during a caller's Sync = false, want true")
+	}
+	held.Release()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Sync: %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("Sync did not return within 30s of the release")
+	}
+	eventually(t, "WaiterSync to clear after the Sync", func() bool { return !r.d.WaiterSync(a.Segment) })
+}
+
+// TestWaiterSyncNotAWaitDurablesSync pins that WaiterSync is false while a
+// WaitDurable's request is issuing the segment's fsync.
+func TestWaiterSyncNotAWaitDurablesSync(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	r := newRig(t, 1)
+	a := r.appendWrite(t, file(1), 0, "a")
+	held := r.seam.HoldFirst(t, kit.OpSync, format.SegmentName(a.Segment))
+	done := make(chan error, 1)
+	go func() { done <- r.d.WaitDurable(a) }()
+	select {
+	case <-held.Reached():
+	case <-time.After(30 * time.Second):
+		t.Fatal("WaitDurable's sync did not reach the held fsync within 30s")
+	}
+	if r.d.WaiterSync(a.Segment) {
+		t.Fatal("WaiterSync of the segment during a WaitDurable's sync = true, want false")
+	}
+	held.Release()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("WaitDurable: %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("WaitDurable did not return within 30s of the release")
+	}
+}
+
+// TestWaitIdleBeforeStartAndAfterStop pins WaitIdle's answers on a layer with
+// no running workers: nil before Start and ErrClosed once stopped.
+func TestWaitIdleBeforeStartAndAfterStop(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	r := newRigUnstarted(t, 1)
+	if err := r.d.WaitIdle(t.Context()); err != nil {
+		t.Fatalf("WaitIdle before Start = %v, want nil", err)
+	}
+	r.d.Stop()
+	if err := r.d.WaitIdle(t.Context()); !errors.Is(err, core.ErrClosed) {
+		t.Fatalf("WaitIdle after Stop = %v, want ErrClosed", err)
+	}
+}
+
+// TestWaitIdleConcurrentCallers pins that WaitIdle's probes serialize without
+// losing or deadlocking a caller.
+func TestWaitIdleConcurrentCallers(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	r := newRig(t, 2)
+	const callers = 4
+	done := make(chan error, callers)
+	for range callers {
+		go func() { done <- r.d.WaitIdle(t.Context()) }()
+	}
+	for i := range callers {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("caller %d: WaitIdle = %v, want nil", i, err)
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatalf("caller %d did not return within 30s", i)
+		}
+	}
+}
+
+// TestWaiterSyncNotTheTimersSync pins that WaiterSync is false while the sync
+// bound's timer is issuing the segment's fsync.
+func TestWaiterSyncNotTheTimersSync(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	r := newRig(t, 1)
+	before := r.clock.Pending()
+	a := r.appendWrite(t, file(1), 0, "a")
+	r.armed(t, before)
+	held := r.seam.HoldFirst(t, kit.OpSync, format.SegmentName(a.Segment))
+	r.clock.Advance(core.SyncBound)
+	select {
+	case <-held.Reached():
+	case <-time.After(30 * time.Second):
+		t.Fatal("the timer's sync did not reach the held fsync within 30s")
+	}
+	if r.d.WaiterSync(a.Segment) {
+		t.Fatal("WaiterSync of the segment during the timer's Sync = true, want false")
+	}
+	held.Release()
+	eventually(t, "the timer's sync", func() bool { return r.d.Durable(a) })
 }
 
 // TestStopWithTimerArmedAndWaiterParkedLeaksNothing pins that Stop joins the
