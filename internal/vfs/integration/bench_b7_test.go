@@ -27,11 +27,9 @@ const (
 	// b7MaxWorkers.
 	b7WarmWorkers = 256
 
-	// b7MinK and b7MaxK are the fewest and the most conflicting files a burst
-	// may have and still be evaluated: below 2 the bound is under the batches a
-	// burst starts with no conflict at all, and above 10 1 + k × 6 passes the 65
-	// transactions of a batch committed file by file.
-	b7MinK = 2
+	// b7MaxK is the most conflicting files a burst may have and still be
+	// evaluated: above 10, k × 6 passes the 63 splits that cut a batch of 64
+	// files down to one file a transaction, so the bound cannot fail.
 	b7MaxK = 10
 
 	// decision: B7's heap slack is the profiler's default plus what the
@@ -57,9 +55,9 @@ const (
 
 // BenchmarkB7 is RFC 8 §15.4's B7, the group commit under a chmod storm: B5's
 // overwriting run with 10³ chmods a second on random files of the same
-// journal. The engine's transactions per stability point, the storm's own
-// taken out, are at most 1 + conflicting files × log₂ G (RFC 8 §5.2), and a
-// burst that breaks the bound fails the run; the fsync p99 is reported, to
+// journal. The engine's transactions per batch, the storm's own taken out, are
+// at most 1 + conflicting files × log₂ G (RFC 8 §5.2), and a burst that breaks
+// the bound fails the run; the fsync p99 is reported, to
 // compare with B5's overwriting run. Like B5's, it is the 6th slowest of the
 // run's 512 fsyncs, about the slowest burst's commit, under the name
 // fsync-p99-µs that the v1 baseline uses.
@@ -72,18 +70,19 @@ const (
 // engine's, one that wrote both kinds counts once for the engine and is
 // reported as mixed, and the storm's are left out. The conflicting files of a
 // burst, k, are the writers' files a storm chmod ran on during it, from the
-// storm's own record, and the burst is bounded at 1 + k × 6.
+// storm's own record. A burst's stability points start several batches (each
+// the files due when the last one returned), 3 to 7 of them, so the bound is
+// checked per batch, through the group commit's splits: the burst fails on
+// more than k × 6 splits, or on as many transactions less splits as fsynced
+// files (burstTxnError).
 //
-// Only bursts with 2 ≤ k ≤ 10 are evaluated. Below 2 the bound is under what
-// the engine does with no conflict at all: the stability points of one burst
-// start several batches (each the files due when the last one returned), 3 to
-// 7 of them, and a burst with k = 1 measured 7 transactions against its bound
-// of 7. The lower limit goes back to 1, and 0 is evaluated at 1, once the
-// group commit gathers a burst into one batch. Above 10 the bound passes the
-// 65 transactions of a batch committed file by file, so it cannot fail. Burst
-// 1 is never evaluated: its N comes from the warm-up alone, which runs at
-// another N and worker count. B7 fails when fewer than half of the other seven
-// bursts of a run are evaluated, which is 4 of 7.
+// Only bursts with k ≤ 10 are evaluated: above 10 the bound passes the 63
+// splits of a batch committed file by file, so it cannot fail. Burst 1 is
+// never evaluated: its N comes from the warm-up alone, which runs at another N
+// and worker count. B7 fails when fewer than half of the other seven bursts of
+// a run are evaluated, which is 4 of 7. The metric txn/stability-point is the
+// most existence transactions of an evaluated burst, under its earlier name so
+// that benchstat pairs it with the baseline.
 //
 // The storm draws from the first N of the pool's 100 000 files, the writers' 64
 // among them, all files of the same journal. N is set before each burst so that
@@ -492,6 +491,7 @@ func benchB7(b *testing.B) {
 			}
 
 			c.txns.take()
+			splits := c.splits()
 
 			from := time.Now()
 
@@ -507,6 +507,7 @@ func benchB7(b *testing.B) {
 			}
 
 			engine, mixed := c.txns.take()
+			splits = c.splits() - splits
 			last := time.Since(from)
 			now := time.Now()
 			touched := s.touched(from, now)
@@ -526,7 +527,7 @@ func benchB7(b *testing.B) {
 
 			b.Logf(
 				"burst %d of run %d: N %d, k %d, %d workers, %.1f chmods/s, chmod latency %v, "+
-					"engine transactions %d, mixed %d",
+					"engine transactions %d, mixed %d, splits %d",
 				k+1,
 				i+1,
 				s.pool.Load(),
@@ -536,6 +537,7 @@ func benchB7(b *testing.B) {
 				lat,
 				engine,
 				mixed,
+				splits,
 			)
 
 			// A line a burst, written as it goes: a run that fails in burst 5 still
@@ -571,16 +573,21 @@ func benchB7(b *testing.B) {
 				}
 			}
 
-			if k < 1 || touched < b7MinK || touched > b7MaxK {
+			if k < 1 || touched > b7MaxK {
 				continue
 			}
 
-			// decision: badger retries a conflict inside Update, so the engine
-			// never splits a batch here and this bound cannot fail through the
-			// split; the split's bound rests on
-			// TestTheSplitIsBoundedOverAConflictingStore, whose store surfaces
-			// the conflict to the engine. A zero count is a classifier that no
-			// longer sees the existence key, never a pass.
+			// decision: a zero count is a classifier that no longer sees the
+			// existence key, never a pass. The bound is RFC 8 §15.4's per batch,
+			// checked through the splits (burstTxnError): the committed
+			// existence transactions less the splits are at most the burst's
+			// batches, which timing sets. TestTheSplitIsBoundedOverAConflictingStore bounds the
+			// split over a store that surfaces every conflict; here badger
+			// retries a conflict until the engine's bound cuts the call.
+			// touched counts each conflicting file once over the burst, stricter
+			// than the RFC's per batch bound, since no counter gives a batch's
+			// files: a file retried in a later batch can fail a burst the RFC
+			// allows. Loosened to a per batch count if a run shows that failure.
 			if engine == 0 {
 				b.Fatalf(
 					"burst %d of run %d: no existence transaction classified, want at least 1",
@@ -589,18 +596,13 @@ func benchB7(b *testing.B) {
 				)
 			}
 
-			bound := 1 + touched*b7Log2G
-			if engine > bound {
+			if err := burstTxnError(engine, splits, touched*b7Log2G, benchWriters); err != nil {
 				b.Fatalf(
-					"burst %d of run %d: %d existence transactions for %d fsyncs, "+
-						"want at most 1 + %d conflicting files × %d = %d",
+					"burst %d of run %d: %d conflicting files: %v",
 					k+1,
 					i+1,
-					engine,
-					benchWriters,
 					touched,
-					b7Log2G,
-					bound,
+					err,
 				)
 			}
 
@@ -628,11 +630,9 @@ func benchB7(b *testing.B) {
 	if bursts := b.N * (b5Bursts - 1); 2*evaluated < bursts {
 		b.Fatalf(
 			"%d of %d bursts evaluated (burst 1 never is), want at least half: the storm touched "+
-				"fewer than %d or more than %d of the writers' files during the rest, so the bound "+
-				"went unchecked",
+				"more than %d of the writers' files during the rest, so the bound went unchecked",
 			evaluated,
 			bursts,
-			b7MinK,
 			b7MaxK,
 		)
 	}

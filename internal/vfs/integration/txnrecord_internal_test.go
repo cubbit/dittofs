@@ -277,9 +277,11 @@ func TestAppendBurstError(t *testing.T) {
 		{"two grouped existence commits", []txnKeys{size, size}, 0, 0, true},
 		{"a marks transaction and a grouped commit", []txnKeys{marks, size}, 1, 0, true},
 		{"a commit per file", slices.Repeat([]txnKeys{size}, 64), 0, 0, true},
+		{"marks under one per file", slices.Repeat([]txnKeys{marks}, 63), 63, 0, false},
+		{"marks one per file", slices.Repeat([]txnKeys{marks}, 64), 64, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			gotMarks, gotOthers, err := appendBurstError(tc.txns)
+			gotMarks, gotOthers, err := appendBurstError(tc.txns, 64)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("appendBurstError = %v, want an error: %v", err, tc.wantErr)
 			}
@@ -291,6 +293,66 @@ func TestAppendBurstError(t *testing.T) {
 					gotOthers,
 					tc.wantMarks,
 					tc.wantOthers,
+				)
+			}
+		})
+	}
+}
+
+func TestBurstTxnError(t *testing.T) {
+	const synced = 64
+
+	for _, tc := range []struct {
+		name                     string
+		txns, splits, splitBound int
+		want                     string
+	}{
+		{"one batch", 1, 0, 0, ""},
+		{"seven batches and marks writes, no storm", 7, 0, 0, ""},
+		{"one under one per file", 63, 0, 0, ""},
+		{
+			"one per file",
+			64, 0, 0,
+			"64 store transactions less 0 splits across 64 synced files, " +
+				"want fewer than 64: never one per file",
+		},
+		{
+			"a split with no conflicting file",
+			2, 1, 0,
+			"1 group commit splits, want at most 0: a batch costs one transaction " +
+				"and log₂ G more for each of its conflicting files",
+		},
+		{"seven batches, splits at the bound of one conflicting file", 13, 6, 6, ""},
+		{"one batch split by its conflicting file, the failed calls not committed", 6, 6, 6, ""},
+		{"63 batches and the splits of one conflicting file", 69, 6, 6, ""},
+		{
+			"splits past the bound of one conflicting file",
+			14, 7, 6,
+			"7 group commit splits, want at most 6: a batch costs one transaction " +
+				"and log₂ G more for each of its conflicting files",
+		},
+		{
+			"one per file beside splits within their bound",
+			70, 6, 6,
+			"70 store transactions less 6 splits across 64 synced files, " +
+				"want fewer than 64: never one per file",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ""
+			if err := burstTxnError(tc.txns, tc.splits, tc.splitBound, synced); err != nil {
+				got = err.Error()
+			}
+
+			if got != tc.want {
+				t.Fatalf(
+					"burstTxnError(%d, %d, %d, %d) = %q, want %q",
+					tc.txns,
+					tc.splits,
+					tc.splitBound,
+					synced,
+					got,
+					tc.want,
 				)
 			}
 		})
@@ -470,7 +532,7 @@ func TestTxnRecordIgnoresAFoldOfTheirDirectory(t *testing.T) {
 	rec.takeTxns()
 
 	txns := fold()
-	if _, _, err := appendBurstError(txns); err != nil {
+	if _, _, err := appendBurstError(txns, 64); err != nil {
 		t.Fatalf("appendBurstError over the fold = %v, want nil", err)
 	}
 

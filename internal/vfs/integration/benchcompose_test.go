@@ -145,6 +145,13 @@ func composeBenchOn(
 	return c
 }
 
+// splits is the engine's group commit splits so far,
+// engine_group_commit_splits_total: each one a batch's call cut in halves,
+// one transaction more.
+func (c *bench) splits() int {
+	return int(c.e.Stats().GroupCommitSplits)
+}
+
 // signIn records the store's administrator as a user holding a uid and its
 // SID, so it signs in as itself rather than as the share's anonymous
 // principal.

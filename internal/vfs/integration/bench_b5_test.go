@@ -102,7 +102,7 @@ func benchB5Append(b *testing.B) {
 
 			fsyncs = append(fsyncs, took...)
 
-			marks, others, err := appendBurstError(txns)
+			marks, others, err := appendBurstError(txns, benchWriters)
 			if err != nil {
 				b.Fatalf("burst %d of run %d: %d fsyncs: %v", k+1, i+1, benchWriters, err)
 			}
@@ -197,7 +197,9 @@ func benchB5AppendInterval(b *testing.B) {
 }
 
 // benchB5Overwrite overwrites committed content: each burst's fsyncs cost at
-// most one transaction per journal, never one per file.
+// most one transaction per batch or marks write, never one per file, and with
+// no conflicting writer no batch splits (burstTxnError). The count per burst
+// is reported.
 func benchB5Overwrite(b *testing.B) {
 	c := composeBench(b, benchWriters, benchExistenceAge, 0)
 	ctx := b.Context()
@@ -224,8 +226,6 @@ func benchB5Overwrite(b *testing.B) {
 
 	for i := range b.N {
 		for k := range b5Bursts {
-			written := time.Now()
-
 			if err := together(ctx, benchWriters, func(ctx context.Context, w int) error {
 				ref := vfs.Anonymous(c.files[w])
 				_, err := c.fs.Write(ctx, c.admin, ref, int64(k)*mib, data, vfs.Unstable)
@@ -237,6 +237,7 @@ func benchB5Overwrite(b *testing.B) {
 
 			c.counts.TakeUpdates()
 			c.txns.take()
+			splits := c.splits()
 
 			took := make([]time.Duration, benchWriters)
 			if err := together(ctx, benchWriters, func(ctx context.Context, w int) error {
@@ -250,50 +251,33 @@ func benchB5Overwrite(b *testing.B) {
 			}
 
 			updates := c.counts.TakeUpdates().Updates
-			engine, mixed := c.txns.take()
+			committed := c.txns.takeTxns()
+			engine, mixed := existenceCounts(committed)
+			splits = c.splits() - splits
 
 			fsyncs = append(fsyncs, took...)
 
-			// decision: the burst's writes come due for a group commit of
-			// their own an existence age after they were made; a burst that
-			// outlasts it may see that commit beside the fsyncs' own, so one
-			// more transaction is allowed only then.
-			allowed := 1
-			if time.Since(written) >= benchExistenceAge {
-				allowed++
-			}
+			b.Logf(
+				"burst %d of run %d: %d store transactions, %d committed "+
+					"(%d existence, %d mixed), %d splits",
+				k+1,
+				i+1,
+				updates,
+				len(committed),
+				engine,
+				mixed,
+				splits,
+			)
 
-			// decision: reported, not failed, while an overwrite fsync burst costs 3 to 5
-			// transactions against RFC 8 §15.4's one: a run that is red every time hides a new
-			// failure in B5 append, B7 and B9. Back to b.Fatalf once the group commit meets the
-			// bound, or RFC 8 §15.4 words it per batch in flight.
-			if updates > allowed {
-				b.Logf(
-					"burst %d of run %d: %d store transactions (%d existence, %d mixed) across "+
-						"%d fsyncs of overwrites, want at most %d: one per journal, never one per file",
-					k+1,
-					i+1,
-					updates,
-					engine,
-					mixed,
-					benchWriters,
-					allowed,
-				)
-			}
-
-			// decision: RFC 8 §5.1 has stability points that arrive together share one
-			// transaction per batch, not one per file. How many batches a burst forms is
-			// left to timing, but as many transactions as fsynced files is one per file.
-			if updates >= benchWriters {
-				b.Fatalf(
-					"burst %d of run %d: %d store transactions across %d fsyncs of overwrites, "+
-						"want fewer than %d: never one per file",
-					k+1,
-					i+1,
-					updates,
-					benchWriters,
-					benchWriters,
-				)
+			// decision: RFC 8 §15.4 counts one transaction per batch or marks
+			// write, and how many of them a burst forms depends on when each
+			// Sync returns, so the count per burst is reported; what fails is a
+			// split, since nothing conflicts with the burst's batches here, or
+			// as many transactions as fsynced files, one per file. A group
+			// commit of the existence timer that lands in the burst is one
+			// batch more, inside the same bound.
+			if err := burstTxnError(len(committed), splits, 0, benchWriters); err != nil {
+				b.Fatalf("burst %d of run %d: overwrites: %v", k+1, i+1, err)
 			}
 
 			most = max(most, updates)

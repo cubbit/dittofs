@@ -39,8 +39,11 @@ const (
 // writers rewriting committed content in place with every write stable,
 // against the same run with unstable writes and one flush per second. It
 // reports the write latency and the store transactions per burst and per
-// write, and never fails: RFC 8 makes a miss of its targets, counts included,
-// the evidence for the write-intent upgrade of §5.1.
+// write, and the group commit splits, and never fails: RFC 8 §15.4 bounds a
+// stable write at one transaction per batch or marks write, never one per
+// write, and makes a miss of its targets, counts included, the evidence for
+// the write-intent upgrade of §5.1. A burst that misses the bound
+// (burstTxnError) is logged.
 //
 // The held run makes the stable run's writes while one unrelated append to a
 // file of the writers' stream is held in flight for b9Hold at a time, over the
@@ -53,7 +56,7 @@ const (
 //
 // The appender's commits count in the two appender runs' store transactions
 // (txn/burst, txn/write), so these do not compare with the plain stable run's.
-// appends, holds and shared are totals over the b.N iterations, not per-op
+// splits, appends, holds and shared are totals over the b.N iterations, not per-op
 // values. holds and shared are reported for the held run only: the unheld run
 // holds nothing, so both would be 0 by construction.
 func BenchmarkB9(b *testing.B) {
@@ -113,7 +116,9 @@ func benchB9(b *testing.B, s vfs.Stability, appender b9Appender) {
 		total  time.Duration
 	)
 
-	most, updates, bursts := 0, 0, 0
+	most, updates, bursts, split, missed := 0, 0, 0, 0, 0
+
+	var miss error
 
 	var appended b9Appended
 
@@ -155,6 +160,8 @@ func benchB9(b *testing.B, s vfs.Stability, appender b9Appender) {
 			// What ran since the last burst, the flush's commits and any timer
 			// commit, belongs to the run's total, not to a burst.
 			updates += c.counts.TakeUpdates().Updates
+			c.txns.takeTxns()
+			splits := c.splits()
 
 			took := make([]time.Duration, benchWriters)
 			if err := together(ctx, benchWriters, func(ctx context.Context, w int) error {
@@ -169,6 +176,18 @@ func benchB9(b *testing.B, s vfs.Stability, appender b9Appender) {
 
 			n := c.counts.TakeUpdates().Updates
 			most, updates, bursts = max(most, n), updates+n, bursts+1
+
+			// decision: how many batches a burst's stable writes form depends
+			// on when each Sync returns, so the count is reported; a burst at
+			// one transaction per write, or with a split, is logged as a miss,
+			// never failed. The appender's timer commits and the existence
+			// timer's count in the burst, a few batches more inside the bound.
+			d := c.splits() - splits
+			split += d
+
+			if err := burstTxnError(len(c.txns.takeTxns()), d, 0, benchWriters); err != nil {
+				missed, miss = missed+1, fmt.Errorf("burst %d of run %d: %w", bursts, run+1, err)
+			}
 
 			writes = append(writes, took...)
 			for _, d := range took {
@@ -207,15 +226,16 @@ func benchB9(b *testing.B, s vfs.Stability, appender b9Appender) {
 
 	updates += c.counts.TakeUpdates().Updates
 
-	if s == vfs.FileSync && most > 1 {
-		b.Logf("stable writes cost up to %d store transactions per burst, over one per journal: "+
-			"the evidence for the write-intent upgrade", most)
+	if missed > 0 {
+		b.Logf("%d of %d bursts missed the bound of RFC 8 section 15.4, the evidence for the "+
+			"write-intent upgrade; the last: %v", missed, bursts, miss)
 	}
 
 	b.ReportMetric(0, "ns/op") // the fixed 3 s loop is not a latency: keep benchstat off it
 	b.ReportMetric(microseconds(percentile(writes, 99)), "write-p99-µs")
 	b.ReportMetric(microseconds(total/time.Duration(max(len(writes), 1))), "write-mean-µs")
 	b.ReportMetric(float64(most), "txn/burst")
+	b.ReportMetric(float64(split), "splits")
 	b.ReportMetric(float64(updates)/float64(max(len(writes), 1)), "txn/write")
 
 	if appender != b9NoAppend {
