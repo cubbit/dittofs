@@ -17,6 +17,13 @@ const RecordLengthOffset = 40
 // payload.
 const WriteMTimeOffset = RecordHeaderSize
 
+// WriteMTimeSize is the width of a write record's modification time.
+const WriteMTimeSize = 8
+
+// RecordAlign is the grid a record's padding lines it up to within its
+// segment.
+const RecordAlign = 8
+
 // Record is one record: its 96-byte header, its body and the zero padding
 // that brings it to a multiple of 8 bytes. Both checksums are seeded with
 // Identity, which is not written. The body is whichever one of the six body

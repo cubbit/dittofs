@@ -294,7 +294,9 @@ what is lost is its durability: no later sync makes the lost bytes durable and
 no crash keeps them. A silently torn write's bytes before the cut are an ordinary
 write: the next sync that covers them makes them durable. A write torn with an
 error lands only those bytes, so a cached read sees them over what the file
-held before, and the same next sync makes them durable. A lost sync or directory sync leaves what it would have
+held before, and the same next sync makes them durable. Whether or not a later
+sync makes those bytes durable, the journal owes the record nothing: recovery
+reads its landed bytes by [RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records), as [§5.3](#5.3%20A%20failed%20sync) states. A lost sync or directory sync leaves what it would have
 covered unsynced, so the next one covers it; a failed one instead loses it, as
 [§5.3](#5.3%20A%20failed%20sync) assumes of a real device: no later sync makes it durable, though a
 crash may still keep it. A crash is a separate seam operation, never a call's
@@ -2362,6 +2364,19 @@ on the old segment and hold them again; that serves the client's own
 acknowledged bytes and loses nothing. Recovery does not then trust them as
 synced: they lie past the last proven sync point, and are verified in place at
 open and re-appended only where that fails ([RFC 28 §3.1](rfc-28-journal-format.md#3.1%20Rebuilding)).
+
+**A record whose append failed is owed nothing by a later sync.** The failed
+append ended its segment, and the journal owes nothing for a record whose own
+call returned the error and that no call ever reported written. Unlike a
+record a failed window ([§5.3](#5.3%20A%20failed%20sync)) or a read-only
+journal ([§5.4](#5.4%20A%20journal%20that%20cannot%20write)) drops, whose
+call returned success and whose `Sync` was later told it failed, no caller was
+promised this record and then told it failed.
+Recovery reads the bytes it landed by [RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records):
+a write record that verifies whole may be served like any unsynced record, and
+torn bytes are cut off or stepped over as never written; neither is a loss or
+damage the recovery reports. A header-only removal whose append failed falls
+under the failed-removal ceiling [§5.4](#5.4%20A%20journal%20that%20cannot%20write) notes if recovery finds it whole.
 
 ### 5.4 A journal that cannot write
 

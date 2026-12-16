@@ -144,4 +144,10 @@ func TestRecordOffsets(t *testing.T) {
 	if WriteMTimeOffset != 96 {
 		t.Errorf("WriteMTimeOffset is %d, want 96", WriteMTimeOffset)
 	}
+	if WriteMTimeSize != 8 {
+		t.Errorf("WriteMTimeSize is %d, want 8", WriteMTimeSize)
+	}
+	if RecordAlign != 8 {
+		t.Errorf("RecordAlign is %d, want 8", RecordAlign)
+	}
 }
