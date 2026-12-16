@@ -285,12 +285,12 @@ Only what the RFC leaves to the code. Ids are stable; a missing number became a 
   marker at the due rule.
 - **D5, the batch.** One batch in flight per journal, on an engine goroutine started with
   the journal's first binding and joined by `closeGroupCommits`; at most `G` files of the
-  group commit in due order, over as many batches as it needs. The capture, under each
-  entry's lock, marks the file in-batch and claims its operations in place, as a count, so
-  they stay in the entry. Then one sync per share among
-  the files, through D9; then, under each entry's lock again, `PendingExistence` built from
-  the claimed operations with D6's times, so a loss the drain marked after the capture is
-  left out; then one `Existence.Commit`, which splits by `K` itself. Each commit runs under
+  group commit in due order per batch, over as many batches as it needs. Each batch's
+  capture, under each entry's lock, marks the file in-batch and claims its operations in
+  place, as a count, so they stay in the entry. Then one sync per share among the batch's
+  files, through D9; then, under each entry's lock again, `PendingExistence` built from the
+  claimed operations with D6's times, so a loss the drain marked after the capture is left
+  out; then one `Existence.Commit` for the batch, which splits by `K` itself. Each commit runs under
   `conflictBound`, 1 s, since `kv.Update` retries a conflict until its context ends. A
   whole-call error splits the batch (T4.4) unless store-wide (RFC 8 §5.2): the bound expiring with no
   conflict, or the store closed. Undecodable removal, hole or overwrite records reach the

@@ -599,19 +599,23 @@ func (e *Engine) groupSettings() (age time.Duration, maxFiles int) {
 // then those whose oldest operation was staged existence_age ago, oldest
 // first, at most group_commit.max_files. Once one file is due, a group commit
 // starts: every file staged by then and not backed off is taken with it, over
-// as many batches as it needs. last is that no other file is due beside them,
-// so the batch ends its group commit. When none is due it answers how long
-// until the first is, or -1 when the set holds none that the clock makes due.
+// as many batches as it needs. last is that no file of the round is left, due
+// or swept in, so the batch ends its group commit. When none is due it answers
+// how long until the first is, or -1 when the set holds none that the clock
+// makes due.
 //
 // decision: the engine cannot see the journal's timer sync, so a group commit
 // starts once a file's oldest uncommitted operation was staged existence_age
 // ago by the clock, which is no later than the sync that made it recoverable
 // plus existence_age, or once a file is asked for now. Every file synced since
-// the last group commit is committed in it (RFC 8 §5.2), so a file staged
-// after the first commits with it, earlier than its own existence_age, which
-// is a ceiling. A removal needs no trigger: its first phase commits the
-// file's pending existence itself. Revisit if the journal reports its timer
-// syncs.
+// the last group commit is committed in it (RFC 8 §5.2). The round's cut-off is
+// its first clock reading: the sweep takes a file staged at or before it, and
+// leaves one staged after it to its own age. A swept file can commit earlier
+// than its own existence_age, which is a ceiling. Before the first Apply no
+// file is due by age: only a file asked for now starts a group commit, and the
+// sweep takes the others with it, one per batch. A removal needs no trigger:
+// its first phase commits the file's pending existence itself. Revisit if the
+// journal reports its timer syncs.
 func (g *groupCommit) take() (batch []taken, last bool, wait time.Duration) {
 	age, maxFiles := g.e.groupSettings()
 	now := g.e.d.Clock.Now()

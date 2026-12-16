@@ -143,9 +143,9 @@ func benchB5Append(b *testing.B) {
 // RFC 8 §15.4 does not bound here. The bound is ceil(elapsed/age), looser than
 // §15.4's one commit per interval only when the measured window is longer than
 // one age: a round split in two still fails in a window of at most one age.
-// The engine takes every file of a round into one group commit, so a split is
-// a regression. Each commit's file count is reported, so a split shows as two
-// commits.
+// The engine takes every file staged at or before its group commit's first
+// clock reading into that group commit, so splitting those files is a regression.
+// Each commit's file count is reported, so a split shows as two commits.
 func benchB5AppendInterval(b *testing.B) {
 	c := composeBench(b, benchWriters, benchExistenceAge, 0)
 	ctx := b.Context()
