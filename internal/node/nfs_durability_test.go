@@ -898,13 +898,25 @@ func (n *durNode) committed(t *testing.T, f vfs.CreateResult, p []byte) {
 // appendLen is each append's bytes.
 const appendLen = 16
 
+// stalledSpares is the content spares the stalled appends' journal keeps: the
+// four segments the 10,000 appends of each client roll into, and as many again
+// for what the writes in flight hold, so the pool need make none meanwhile.
+const stalledSpares = 8
+
 // "§9.1 stability": with the metadata store committing nothing, appends
 // FILE_SYNC appends to a new file are each answered OK: a stability reply
 // never waits for an append's existence commit, which recovery makes from
 // the journal after a crash. An append waiting on a metadata transaction is
 // answered retry-later at its deadline instead, or never.
+//
+// The journal keeps stalledSpares spares, so no append is answered
+// retry-later for want of one: the two clients' first appends may open the
+// same stream at once, each holding a spare, and an append beside them
+// borrows another before the pool has made any again.
 func TestStableAppendsAreAnsweredWithTheStoreStalled(t *testing.T) {
-	n := newDurNode(t, nil)
+	s := fillSettings(0)
+	s.SpareTarget = stalledSpares
+	n := newDurNode(t, []journal.Option{journal.WithSettings(s)})
 	type appended struct {
 		fh   []byte
 		last []byte
