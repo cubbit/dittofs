@@ -111,8 +111,8 @@ To see what CI will run for your branch, `test/harness/bin/dt plan --tier pr --b
 | `settings-scan-smoke` | the reconcile scan benchmark once per change at `-benchtime=1x`, non-blocking | pr | any machine |
 | `reconcile-settings-smoke` | the reconcile benchmark's settings case, the whole settings reconcile, once per change at `-benchtime=1x`, non-blocking | pr | any machine |
 | `adapter-conformance` | the adapters' conformance specifications, behind their own tag | pr | any machine |
-| `fuzz` | the fuzz targets it lists, past their seeds, five minutes each, the NFS and SMB codecs among them; a crasher lands in the cell's output, to commit as a seed ([Fuzzing](#fuzzing)) | nightly | any machine |
-| `fuzz-weekly` | every target of `fuzz` for an hour (the NFSv4 codec two), one cell per owner and shard ([Fuzzing](#fuzzing)) | manual; the weekly schedule runs it | any machine |
+| `fuzz` | the fuzz targets it lists, past their seeds, five minutes each, six of the NFS and SMB codecs among them; a crasher lands in the cell's output, to commit as a seed ([Fuzzing](#fuzzing)) | nightly | any machine |
+| `fuzz-weekly` | every target of `fuzz` and the NFSv3 and NFSv4 codecs, an hour each (the NFSv4 codec two), one cell per owner and shard ([Fuzzing](#fuzzing)) | manual; the weekly schedule runs it | any machine |
 | `fuzz-engine` | `FuzzEngine`'s operation sequences against its model, ten minutes, non-blocking until #7939 | nightly | Linux; `/dev/shm` when writable and executable, else `TMPDIR` |
 | `fs-fuzz` | random 12-step plans of filesystem calls beside a reference server; the SMB control runs a random 900-round block, non-blocking until it holds; the DittoFS base cell is skipped | nightly | Linux, root, Docker, `smb-client` |
 | `integration` | `-tags=integration` tests against real services | pr | Docker with KMIP and LocalStack up; `integration/portmap` needs a Linux host with rpcbind |
@@ -660,24 +660,25 @@ baselines are counted.
 `unit` runs every Go fuzz target's seeds, its `f.Add` inputs and its `testdata/fuzz/` files, as
 plain tests. Past the seeds, two suites fuzz a fixed list of targets on develop:
 
-- **Nightly, `fuzz`** (22:13 UTC): one serial cell, five minutes a target, about an hour and three
-  quarters in all: the storage stack's targets, the journal against its model, and the NFS and
-  SMB codecs' round trips, `FuzzCodec` in `internal/adapter/nfs/wire`, `nfs/ops/v3`, `v4`,
-  `mount`, `nlm`, `nsm` and `cb`, and in `internal/adapter/smb/wire`. A target replays its
-  seeds before it fuzzes: the NFSv3 and NFSv4 codecs, with each golden file once per codec,
-  spend most or all of their five minutes doing so. `fuzz-engine` runs `FuzzEngine` for ten
+- **Nightly, `fuzz`** (22:13 UTC): one serial cell, five minutes a target, about an hour and a
+  half in all: the storage stack's targets, the journal against its model, and the NFS and SMB
+  codecs' round trips, `FuzzCodec` in `internal/adapter/nfs/wire`, `nfs/ops/mount`, `nlm`,
+  `nsm` and `cb`, and in `internal/adapter/smb/wire`. `fuzz-engine` runs `FuzzEngine` for ten
   minutes beside it, non-blocking.
 - **Weekly, `fuzz-weekly`** (Saturday 02:13 UTC): every target of `fuzz` for an hour, and the
-  NFSv4 codec, whose 148 thousand seeds take most of an hour to replay, for two. One cell per
-  owner and shard, the largest about four hours. The weekly schedule plans it alone and runs
-  it at `nightly`, so its failures reach the develop-status issue as the nightly's do.
+  NFSv3 and NFSv4 codecs, which run only here. A target replays its seeds before it mutates, and
+  theirs, each golden file once per codec, outlast the nightly's five minutes; the NFSv4 codec's
+  148 thousand take most of an hour, so it fuzzes for two. One cell per owner and shard, the
+  largest about four hours. The weekly schedule plans it alone and runs it at `nightly`, so its
+  failures reach the develop-status issue as the nightly's do.
 
 The list is [`test/fuzz-weekly/tests.txt`](../../test/fuzz-weekly/tests.txt): a line per target,
 with `owner=`, who triages what the target finds, the package's main author in its git history,
-and where a target runs longer, its own limit and `-fuzztime`.
-A weekly cell is named for its owner (`fuzz-weekly/rif/shard-2`), and a failing weekly target
-prints its owner in the log. A target joins with its line in `fuzz`, its line in the list, and,
-for a new owner, the owner in `fuzz-weekly`'s `owner` axis.
+and where a target runs longer, its own limit and `-fuzztime`. A weekly cell is named for its
+owner (`fuzz-weekly/rif/shard-2`), and a failing weekly target prints its owner in the log. A
+target joins with its line in `fuzz`, its line in the list, and, for a new owner, the owner in
+`fuzz-weekly`'s `owner` axis. The weekly schedule's cron is written twice in `tests.yml`, in
+`on.schedule` and in `WEEKLY_CRON`, and a test in dt's plan package fails when the two differ.
 
 To fuzz one target as the campaign does, for an hour:
 `test/harness/bin/dt run fuzz-weekly internal/adapter/nfs/ops/v3/FuzzCodec`.

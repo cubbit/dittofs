@@ -1,8 +1,9 @@
 # The weekly fuzz campaign's targets for dt (test/suites.yaml, fuzz-weekly), an hour each: a
 # line per Go fuzz target, its package directory and name, then owner=, who triages what it
-# finds, a limit of its own where it runs longer, and after -- its own go test flags. It holds every target of the nightly fuzz suite,
-# so it is where each one's owner is kept. An owner is the package's main author in its git
-# history; a new owner joins the suite's owner axis too.
+# finds, a limit of its own where it runs longer, and after -- its own go test flags. It holds
+# every target of the nightly fuzz suite and two it leaves out, so it is where each one's owner
+# is kept. An owner is the package's main author in its git history; a new owner joins the
+# suite's owner axis too.
 #
 # The storage stack.
 pkg/carver/internal/carvetest/FuzzReferenceBounds owner=marmos91
@@ -20,9 +21,10 @@ pkg/syncer/pool/internal/sched/FuzzSched owner=marmos91
 pkg/journal/FuzzJournal owner=didimelli -- -fuzzminimizetime=0
 # The NFS and SMB codecs.
 internal/adapter/nfs/wire/FuzzCodec owner=rif
+# The NFSv3 and NFSv4 codecs run here only. A target replays its seeds before it mutates, and
+# theirs are every golden file once per codec, about 29 and 148 thousand, which outlast the
+# nightly's five minutes. NFSv4's take some 45 minutes on four CPUs, so it fuzzes for two hours.
 internal/adapter/nfs/ops/v3/FuzzCodec owner=rif
-# Before it fuzzes, a target replays its seeds. NFSv4's are every golden file once per codec,
-# about 148 thousand, which take some 45 minutes on four CPUs, so it fuzzes for two hours.
 internal/adapter/nfs/ops/v4/FuzzCodec owner=rif 125m -- -fuzztime=120m
 internal/adapter/nfs/ops/mount/FuzzCodec owner=rif
 internal/adapter/nfs/ops/nlm/FuzzCodec owner=rif
