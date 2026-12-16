@@ -387,14 +387,48 @@ func TestAccessTimesAreStoredInTheBackgroundAndAtStop(t *testing.T) {
 	}
 }
 
+// fillAccess holds n more access times, of files that do not exist.
+func fillAccess(m *accessMoves, share entity.ShareID, n int, at time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range n {
+		m.to[accessKey{share: share, file: entity.FileID{0xff, byte(i >> 16), byte(i >> 8), byte(i)}}] = at
+	}
+}
+
+// Half the bound of the times held has them stored with no delay passed: the
+// fixture's clock never advances after the read.
+func TestHalfTheHeldAccessTimesAreStoredBeforeTheDelay(t *testing.T) {
+	a := newAccessFixture(t)
+	fillAccess(a.atimes, a.share, maxAccessMoves/2-1, a.clk.Now())
+	moved := a.read(t, a.carol, vfs.Anonymous(a.h)).Access
+	for end := time.Now().Add(30 * time.Second); !a.record(t, a.h).Access.Equal(moved); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("with half the bound held and no delay passed, the store holds the access time %v, want the read's %v", a.record(t, a.h).Access, moved)
+		}
+	}
+}
+
+// A refused set holds the read's time again, though other reads took its place
+// up to the bound meanwhile.
+func TestARefusedSetKeepsTheAccessTimeAtTheBound(t *testing.T) {
+	m := newAccessMoves(func() {})
+	k, at := accessKey{file: entity.FileID{1}}, time.Unix(100, 0)
+	if _, held := m.move(k, time.Time{}, at); !held {
+		t.Fatal("the read's access time is not held in an empty set")
+	}
+	undo := m.drop(k)
+	fillAccess(m, entity.ShareID{}, maxAccessMoves, at)
+	undo()
+	if got := m.at(k); !got.Equal(at) {
+		t.Errorf("after the refused set, the access time held is %v, want the read's %v", got, at)
+	}
+}
+
 // Past the bound of the times held, a read stores its own before it answers.
 func TestAReadPastTheHeldAccessTimesStoresItsOwn(t *testing.T) {
 	a := newAccessFixture(t)
-	a.atimes.mu.Lock()
-	for i := range maxAccessMoves {
-		a.atimes.to[accessKey{share: a.share, file: entity.FileID{0xff, byte(i >> 16), byte(i >> 8), byte(i)}}] = a.clk.Now()
-	}
-	a.atimes.mu.Unlock()
+	fillAccess(a.atimes, a.share, maxAccessMoves, a.clk.Now())
 	moved := a.read(t, a.carol, vfs.Anonymous(a.h)).Access
 	if got := a.record(t, a.h).Access; !got.Equal(moved) {
 		t.Errorf("the store holds the access time %v, want the read's %v", got, moved)

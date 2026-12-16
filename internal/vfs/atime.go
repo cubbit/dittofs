@@ -12,15 +12,16 @@ import (
 
 const (
 	// accessDelay is how long a moved access time may wait in memory before
-	// it is stored, so what a crash can lose: 5 s, the interval Linux's
-	// writeback wakes at.
+	// it is stored, so what a crash can lose, give or take one store: 5 s,
+	// the interval Linux's writeback wakes at.
 	accessDelay = 5 * time.Second
 	// maxAccessMoves bounds the moves held in memory, a few MiB of them. A
 	// read past it stores its own.
 	maxAccessMoves = 64 << 10
-	// accessBatch is how many files' times one transaction stores: many
-	// enough that a sync is shared, few enough to be far below any backend's
-	// transaction limits, a File record being a few hundred bytes.
+	// accessBatch is how many files' times are stored at once: many enough
+	// that a sync is shared, few enough that a change setting an access time,
+	// which waits for the batch being stored, does not wait long. MoveAccess
+	// keeps to the backend's transaction limits itself.
 	accessBatch = 512
 	// accessStopWait bounds the last store of the moves, at Stop.
 	accessStopWait = 10 * time.Second
@@ -70,6 +71,13 @@ func (m *accessMoves) move(k accessKey, seen, to time.Time) (at time.Time, held 
 	if !ok && len(m.to) >= maxAccessMoves {
 		return seen, false
 	}
+	m.hold(k, to)
+	return to, true
+}
+
+// hold holds to as k's access time and sees that it is stored later. The
+// caller holds mu.
+func (m *accessMoves) hold(k accessKey, to time.Time) {
 	m.to[k] = to
 	if !m.running {
 		m.running = true
@@ -81,7 +89,6 @@ func (m *accessMoves) move(k accessKey, seen, to time.Time) (at time.Time, held 
 		default:
 		}
 	}
-	return to, true
 }
 
 // idle reports that no move is held, after which the next one starts
@@ -95,7 +102,8 @@ func (m *accessMoves) idle() bool {
 
 // drop forgets k's move, for a change setting its access time, once no batch
 // holding it is being stored, so none lands over the time set. undo holds it
-// again, for a change that failed. The caller holds the file's admission
+// again, for a change that failed, even past the bound: other reads may have
+// taken its place, and nothing else stores it. The caller holds the file's admission
 // lock, so no read moves it meanwhile.
 func (m *accessMoves) drop(k accessKey) (undo func()) {
 	m.storing.Lock()
@@ -106,7 +114,9 @@ func (m *accessMoves) drop(k accessKey) (undo func()) {
 	delete(m.to, k)
 	return func() {
 		if ok {
-			m.move(k, time.Time{}, was)
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			m.hold(k, was)
 		}
 	}
 }

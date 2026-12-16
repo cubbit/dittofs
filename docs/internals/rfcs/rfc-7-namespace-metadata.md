@@ -2267,11 +2267,16 @@ The move is server-chosen ([§9.4](#9.4%20The%20change%20attribute%20and%20ctime
 and of several readers that find one `Access` stale only one moves
 it. **No read waits for its move to be stored.** The filesystem service holds the
 moves in memory, bounded, joins them to every `File` it answers, so a client
-sees a move at once, and stores many in one transaction, 5 seconds after the
-first of them, sooner when many are held, and when it stops. A read that finds
+sees a move at once, and stores many in one transaction, about 5 seconds
+after the first of them, sooner when many are held, and when it stops. A read that finds
 the bound reached stores its own. A crash **MAY** lose the moves not yet stored
 and **MUST NOT** lose anything else; an `Access` a client sets is stored before
-it is answered, and replaces a held move, even a later one. A move is
+it is answered, and replaces a held move, even a later one. Any other change of
+the file, a content write included, leaves the move held and does not store it;
+the next batch does. With several primaries a file's moves are held at its own:
+the overlay it answers another primary with (`Peers.Overlay`,
+[RFC 17 §2.3](rfc-17-vfs.md#2.3%20Dependencies%20and%20wiring)) **MUST** carry the held `Access`, and a primary
+**MUST** store its held moves before it hands a shard over. A move is
 the one change of a File that advances neither `Change` nor `Version`, and
 it keeps `CreateVerifier`: a read that moved the change attribute would have every
 client drop the cache it was filling, and one that moved `Change` would leave
