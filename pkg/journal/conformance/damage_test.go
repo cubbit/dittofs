@@ -11,6 +11,7 @@ import (
 	"os"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest"
@@ -1642,20 +1643,26 @@ func reorderScript(t *testing.T, tb testing.TB, d *driven) (*kit.Hold, []pieced)
 		t.Fatalf("precondition: %s: the write of the segment cap's size is placed as %+v, not split into a record per segment", d.label, writes[2].pieces)
 	}
 
-	// The seal of the segment the split write left runs behind the roll:
-	// it is waited out, so the unsynced writes are the same on every pass
-	// rather than whatever part of the seal had landed.
+	// The seal of the segment the split write left runs behind the roll: it
+	// and the successor's header it writes once the seal is durable are
+	// waited out, so the unsynced writes are the same on every pass rather
+	// than whatever part of the seal or header had landed.
 	left := entryAt(t, d.f, recs[2].id, writes[2].pieces[0].Off).Location.Segment
-	eventually(t, fmt.Sprintf("%s: segment %d sealed behind the roll", d.label, left), func() bool {
-		for _, s := range d.f.J.Inspect().Segments() {
-			if s.ID == left {
-				return s.Sealed
-			}
-		}
-		return false
-	})
+	awaitSealedBehind(t, d, left)
 
 	return spares, writes
+}
+
+// awaitSealedBehind waits out the seal a roll left running behind its stream,
+// including the successor's header written once the seal is durable, and
+// checks that the left segment is sealed.
+func awaitSealedBehind(t *testing.T, d *driven, left journal.SegmentID) {
+	t.Helper()
+
+	d.f.WaitSeals()
+	if s := ownedSegment(t, d.f, left, d.label); !s.Sealed {
+		t.Fatalf("%s: segment %d after its seal behind the roll: %+v, want sealed", d.label, left, s)
+	}
 }
 
 // maxReorderedWrites bounds the unsynced seam writes the reordered sweep
@@ -1708,6 +1715,48 @@ func TestDamage_ReorderedWrites(t *testing.T) {
 		if mask+1 >= 1<<k {
 			break
 		}
+	}
+}
+
+// TestAwaitSealedBehindWaitsForTheSuccessorHeader parks the successor's header
+// write, which the seal a roll left running behind its stream makes once the
+// segment is sealed, and checks the wait does not return before it lands.
+func TestAwaitSealedBehindWaitsForTheSuccessorHeader(t *testing.T) {
+	d := newDrivenSpares(t, t, "the seal wait", true, parkedSpares)
+	_, seal, writes := behindScript(t, t, d, 2)
+
+	left := entryAt(t, d.f, writes[2].id, writes[2].pieces[0].Off).Location.Segment
+	succ := entryAt(t, d.f, writes[2].id, writes[2].pieces[1].Off).Location.Segment
+	header := d.f.Seam.HoldFirst(t, kit.OpWrite, segmentName(succ))
+
+	seal.Release()
+	awaitHold(t, d.label, header, "the successor's header write")
+	if s := ownedSegment(t, d.f, left, d.label); !s.Sealed {
+		t.Fatalf("precondition: %s: segment %d while its successor's header write is parked: %+v, want sealed", d.label, left, s)
+	}
+	if n := d.f.Seam.Unsynced(); n != 3 {
+		t.Fatalf("precondition: %s: %d unsynced seam writes while the successor's header write is parked, want the script's 3 without the header write", d.label, n)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		awaitSealedBehind(t, d, left)
+	}()
+	select {
+	case <-done:
+		t.Fatalf("%s: the seal wait returned while the successor's header write was parked, want it to wait for the header", d.label)
+	case <-time.After(200 * time.Millisecond): // bounded wait is the assertion: a wait that returns early closes done at once
+	}
+
+	header.Release()
+	select {
+	case <-done:
+	case <-time.After(backgroundWait):
+		t.Fatalf("%s: the seal wait did not return after the successor's header write was released", d.label)
+	}
+	if n := d.f.Seam.Unsynced(); n != 4 {
+		t.Fatalf("%s: %d unsynced seam writes after the seal wait, want the script's 4 including the successor's header", d.label, n)
 	}
 }
 
