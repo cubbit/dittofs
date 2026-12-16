@@ -1140,7 +1140,7 @@ func TestASyncSnapshottingItsCorruptDebtRacesTheQueueNothing(t *testing.T) {
 				// when the loss worker takes the spare it woke for.
 				unlock()
 				err = cr.pool.WaitSpares(context.Background())
-				unlock = cr.d.domains.Lock(f)
+				unlock = cr.domains.Lock(f)
 				if err != nil {
 					var short *core.NoSpaceError
 					if !errors.As(err, &short) || short.Limit != core.LimitSpare {
