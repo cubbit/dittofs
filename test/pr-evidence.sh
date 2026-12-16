@@ -10,24 +10,35 @@
 #     the fix, and the line it fails on;
 #   - Ran: each test command, and where it ran: local, CI, or a ditto-run job.
 #
-# This fails a body with no `## Testing` section, or whose section lacks a
-# field, leaves one empty, leaves the template's placeholder in one, or says
+# This fails a body with no Testing section, or whose section lacks a field,
+# leaves one empty, leaves the template's placeholder in one, or says
 # `not applicable` in one with no reason after it. `not applicable: <why>`
 # fills a field that does not apply, as Fails without the fix on a docs-only
 # change. Whether the evidence holds is the reviewer's call: the check only
 # makes sure it is there.
 #
-# A field runs from its label to the next heading or the next list item that
-# is not indented, so its evidence may go on in an indented list or a code
-# block. HTML comments are not text: the template's guidance lives in them,
-# so a field holding only its comment is empty. A `#` line inside a fenced
-# code block is not a heading.
+# The Testing section opens at a heading titled Testing, at any level, its
+# bold or italic marks and a trailing colon dropped (`## Testing`, `# Testing`,
+# `### **Testing:**`), and closes at the next heading of the same level or
+# above. A label may sit in a bulleted or numbered list item, behind a
+# checkbox, and carry a note in brackets before its colon (`**Ran (CI):**`).
+#
+# A field runs from its label to the next heading, the next list item that is
+# not indented, or the first line that is not indented after a blank line, so
+# its evidence may go on in an indented list or code block, and a paragraph
+# that follows it is not part of it. HTML comments are not text: the
+# template's guidance lives in them, so a field holding only its comment is
+# empty. A placeholder counts only outside code, so `dfs <command>` quoted
+# as code is evidence. A `#` line inside a fenced code block is not a
+# heading, and a fence closes only on a run of its own character at least as
+# long as the one that opened it.
 #
 # Usage: test/pr-evidence.sh [FILE]   (the body; standard input without FILE)
 
 set -euo pipefail
 
-# The template's placeholders. A field that still holds one was not filled.
+# The template's placeholders. A field that still holds one outside code was
+# not filled.
 PLACEHOLDERS=(
 	'<the new test, and the line it fails on, run on the base>'
 	'<command>'
@@ -41,22 +52,37 @@ refuse() {
 	if [ -n "${GITHUB_ACTIONS:-}" ]; then echo "::error::$1"; else echo "error: $1" >&2; fi
 }
 
-# Prints "section 1" when the body has a `## Testing` section, then one line
-# per field found in it: its key, a tab, and its text on one line.
+# Prints "section" when the body has a Testing section, then one line per
+# field found in it: its key, its text, and its text outside code, on one line
+# and parted by the unit separator (\037), since either may be empty.
 fields() {
 	awk '
-		function append(text) {
-			if (field != "") { val[field] = val[field] " " text; has[field] = 1 }
+		# The length of the run of character c that starts s.
+		function run(s, c,   n) {
+			n = 0
+			while (substr(s, n + 1, 1) == c) n++
+			return n
+		}
+		function append(text, code,   p) {
+			if (field == "") return
+			gsub("[\t\037]", " ", text)
+			val[field] = val[field] " " text
+			p = text
+			if (code) p = ""; else gsub(/`[^`]*`/, "", p)
+			prose[field] = prose[field] " " p
 		}
 		{
 			sub(/\r$/, "")
 			line = $0
 			if (fence != "") {
 				t = line; sub(/^[ \t]+/, "", t)
-				if (substr(t, 1, 3) == fence) fence = ""
-				if (section) append(line)
+				n = run(t, fence)
+				if (n >= flen && substr(t, n + 1) !~ /[^ \t]/) fence = ""
+				if (section) append(line, 1)
+				blank = 0
 				next
 			}
+			if (line !~ /[^ \t]/) { blank = 1; next }
 			# Drop HTML comments, which may span lines.
 			out = ""
 			while (line != "") {
@@ -71,10 +97,16 @@ fields() {
 				}
 			}
 			line = out
+			# A line that was only a comment is neither text nor a blank line.
+			if (line !~ /[^ \t]/) next
+			# After a blank line, only an indented line goes on with a field.
+			if (blank && line !~ /^[ \t]/) field = ""
+			blank = 0
 			t = line; sub(/^[ \t]+/, "", t)
-			if (substr(t, 1, 3) == "```" || substr(t, 1, 3) == "~~~") {
-				fence = substr(t, 1, 3)
-				if (section) append(line)
+			c = substr(t, 1, 1)
+			if ((c == "`" || c == "~") && run(t, c) >= 3) {
+				fence = c; flen = run(t, c)
+				if (section) append(line, 1)
 				next
 			}
 			# A heading: up to three spaces, then one to six #.
@@ -83,41 +115,44 @@ fields() {
 				while (substr(h, 1, 1) == "#") { h = substr(h, 2); level++ }
 				if (level <= 6) {
 					field = ""
-					sub(/^[ \t]+/, "", h); sub(/[ \t#]+$/, "", h)
-					if (level <= 2) section = (tolower(h) == "testing")
-					if (section) seen = 1
+					h = tolower(h); gsub(/[*_]/, "", h)
+					sub(/[ \t#]+$/, "", h); sub(/[ \t]*:$/, "", h); sub(/^[ \t]+/, "", h)
+					if (section && level <= seclevel) section = 0
+					if (h == "testing") { section = 1; seclevel = level; seen = 1 }
 					next
 				}
 			}
 			if (!section) next
-			# A label: an optional list marker, then the field name, bold or
-			# not, and its colon.
-			s = tolower(t); sub(/^[-*+][ \t]+/, "", s)
+			# A label: an optional list marker and checkbox, then the field
+			# name, bold or not, an optional note in brackets, and its colon.
+			s = tolower(t); u = t
+			sub(/^([-*+]|[0-9]+[.)])[ \t]+/, "", s); sub(/^([-*+]|[0-9]+[.)])[ \t]+/, "", u)
+			sub(/^\[[ x]\][ \t]+/, "", s); sub(/^\[[ xX]\][ \t]+/, "", u)
 			f = ""
-			if (match(s, /^[*_]*fails without the fix[*_]*[ \t]*:[*_]*/)) f = "fails"
-			else if (match(s, /^[*_]*ran[*_]*[ \t]*:[*_]*/)) f = "ran"
+			if (match(s, /^[*_]*fails without the fix[*_]*[ \t]*(\([^)]*\))?[ \t]*[*_]*:[*_]*/)) f = "fails"
+			else if (match(s, /^[*_]*ran[*_]*[ \t]*(\([^)]*\))?[ \t]*[*_]*:[*_]*/)) f = "ran"
 			if (f != "") {
 				field = f; has[f] = 1
 				# The text after the label, in its own case.
-				u = t; sub(/^[-*+][ \t]+/, "", u)
-				append(substr(u, RLENGTH + 1))
+				append(substr(u, RLENGTH + 1), 0)
 				next
 			}
 			if (line ~ /^([-*+]|[0-9]+[.)])([ \t]|$)/) { field = ""; next }
-			append(line)
+			append(line, 0)
 		}
 		END {
-			if (seen) print "section\t1"
-			for (f in has) print f "\t" val[f]
+			if (seen) print "section"
+			for (f in has) print f "\037" val[f] "\037" prose[f]
 		}
 	'
 }
 
-# judge LABEL TEXT: the field LABEL, which holds TEXT.
+# judge LABEL TEXT PROSE: the field LABEL, which holds TEXT, and PROSE outside
+# code.
 judge() {
-	local label=$1 text=$2 p lower
+	local label=$1 text=$2 prose=$3 p lower
 	for p in "${PLACEHOLDERS[@]}"; do
-		if [[ "$text" == *"$p"* ]]; then
+		if [[ "$prose" == *"$p"* ]]; then
 			refuse "\"$label:\" still holds the template's placeholder $p: replace it with the evidence, or with not applicable: and the reason."
 			return
 		fi
@@ -142,30 +177,30 @@ hint() {
 }
 
 main() {
-	local body found section=0 fails="" ran="" has_fails=0 has_ran=0 key text
+	local body found section=0 fails="" ran="" fails_prose="" ran_prose="" has_fails=0 has_ran=0 key text prose
 	body=$(cat "${1:-/dev/stdin}")
 	found=$(printf '%s\n' "$body" | fields)
-	while IFS=$'\t' read -r key text; do
+	while IFS=$'\037' read -r key text prose; do
 		case "$key" in
 		section) section=1 ;;
-		fails) has_fails=1 fails=$text ;;
-		ran) has_ran=1 ran=$text ;;
+		fails) has_fails=1 fails=$text fails_prose=$prose ;;
+		ran) has_ran=1 ran=$text ran_prose=$prose ;;
 		esac
 	done <<<"$found"
 
 	if [ "$section" -eq 0 ]; then
-		refuse "the body has no \"## Testing\" section: add it from .github/pull_request_template.md, with its fields \"Fails without the fix:\" and \"Ran:\" (.github/instructions/pr-opening.instructions.md, \"Verification evidence\")."
+		refuse "the body has no Testing section: add \"## Testing\" from .github/pull_request_template.md, with its fields \"Fails without the fix:\" and \"Ran:\" (.github/instructions/pr-opening.instructions.md, \"Verification evidence\")."
 		return 1
 	fi
 	if [ "$has_fails" -eq 0 ]; then
 		refuse "the Testing section has no \"Fails without the fix:\" field: add it from .github/pull_request_template.md."
 	else
-		judge "Fails without the fix" "$fails"
+		judge "Fails without the fix" "$fails" "$fails_prose"
 	fi
 	if [ "$has_ran" -eq 0 ]; then
 		refuse "the Testing section has no \"Ran:\" field: add it from .github/pull_request_template.md."
 	else
-		judge "Ran" "$ran"
+		judge "Ran" "$ran" "$ran_prose"
 	fi
 	[ "$failures" -eq 0 ]
 }

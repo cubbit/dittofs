@@ -59,10 +59,10 @@ testing 'N/A, the refactor changes no behavior' "$RAN"
 expect "n/a with a reason passes" 0 ""
 
 body "# Description\n\nKeeps the entry.\n\n## Checklist\n\n- [x] Self-review\n"
-expect "no Testing section fails" 1 'no "## Testing" section'
+expect "no Testing section fails" 1 'no Testing section'
 
 body "# Description\n\n## Testing Instructions\n\n- **Fails without the fix:** $FAILS\n- **Ran:** $RAN\n"
-expect "Testing Instructions is not the Testing section" 1 'no "## Testing" section'
+expect "Testing Instructions is not the Testing section" 1 'no Testing section'
 
 body "# Description\n\n## Testing\n\n- **Fails without the fix:** $FAILS\n\n## Additional Notes\n\n- **Ran:** $RAN\n"
 expect "a field outside the Testing section does not count" 1 'has no "Ran:" field'
@@ -115,7 +115,53 @@ body "## Testing\r\n\r\n- **Fails without the fix:** not applicable: docs only\r
 expect "a body with CRLF line ends, as the web editor saves it, passes" 0 ""
 
 body ""
-expect "an empty body fails" 1 'no "## Testing" section'
+expect "an empty body fails" 1 'no Testing section'
+
+# The section's heading: any level, without its marks or a trailing colon.
+for h in '# Testing' '### Testing' '## Testing:' '## **Testing**'; do
+	body "# Description\n\n$h\n\n- **Fails without the fix:** $FAILS\n- **Ran:** $RAN\n"
+	expect "a heading written $h opens the section" 0 ""
+done
+
+body "## Testing\n\n### Details\n\n- **Fails without the fix:** $FAILS\n- **Ran:** $RAN\n"
+expect "a lower heading inside the section does not close it" 0 ""
+
+body "### Testing\n\n- **Fails without the fix:** $FAILS\n\n### Notes\n\n- **Ran:** $RAN\n"
+expect "a heading of the same level closes the section" 1 'has no "Ran:" field'
+
+# Labels in a numbered list, behind a checkbox, or with a note.
+body "## Testing\n\n1. **Fails without the fix:** $FAILS\n2. **Ran:** $RAN\n"
+expect "labels in a numbered list pass" 0 ""
+
+body "## Testing\n\n- [x] **Fails without the fix:** $FAILS\n- [X] **Ran:** $RAN\n"
+expect "labels behind a checkbox pass" 0 ""
+
+body "## Testing\n\n- **Fails without the fix (TestKeepsEntry):** $FAILS\n- **Ran** (locally): $RAN\n"
+expect "labels with a note in brackets pass" 0 ""
+
+# A paragraph after a blank line is not the field's.
+body "## Testing\n\n- **Fails without the fix:**\n\nThis also renames the cookie helper.\n\n- **Ran:** $RAN\n"
+expect "a paragraph after a blank line does not fill an empty field" 1 '"Fails without the fix:" is empty'
+
+body "## Testing\n\n- **Fails without the fix:**\n\n  $FAILS\n- **Ran:** $RAN\n"
+expect "an indented line after a blank line goes on with the field" 0 ""
+
+body "## Testing\n\n- **Fails without the fix:**\n<!-- quote the failing line -->\n$FAILS\n- **Ran:** $RAN\n"
+expect "a line that is only a comment is not a blank line" 0 ""
+
+# A placeholder counts only outside code.
+testing "$FAILS" '`dfs <command>` locally, and on CI'
+expect "a <command> quoted as code is evidence" 0 ""
+
+body "## Testing\n\n- **Fails without the fix:**\n  \`\`\`text\n  usage: dfs <command>\n  \`\`\`\n- **Ran:** $RAN\n"
+expect "a <command> in a code block is evidence" 0 ""
+
+testing "$FAILS" '<command> on CI'
+expect "a <command> left outside code fails" 1 "placeholder <command>"
+
+# A fence closes only on its own character, at least as long as it opened.
+body "## Testing\n\n\`\`\`\`markdown\n\`\`\`\n# not a heading\n\`\`\`\n\`\`\`\`\n\n- **Fails without the fix:** $FAILS\n- **Ran:** $RAN\n"
+expect "a shorter fence inside a longer one does not close it" 0 ""
 
 # Every failure is reported, not only the first.
 testing "" ""
