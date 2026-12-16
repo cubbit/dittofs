@@ -88,8 +88,8 @@ component_management:
       name: adapters + plumbing
       flag_regexes: ['^full$']
       paths: [internal/adapter/**, pkg/adapter/**, pkg/resources/**, internal/sidecar/**]
-    # archtest, dfsbench and sim are ignored as test code, but stay listed so
-    # TestCodecovComponentsCoverTheTree sees every top-level tree named.
+    # archtest, dfsbench, prof and sim are ignored as test code, but stay
+    # listed so TestCodecovComponentsCoverTheTree sees every top-level tree named.
     - component_id: shared
       name: shared libraries
       flag_regexes: ['^full$']
@@ -106,6 +106,9 @@ ignore:
   - "internal/dfsbench/**"      # benchmark harness
   - "pkg/sim/**"                # shared test doubles
   - "pkg/carver/corpus/**"      # test corpus
+  - "internal/identity/identitymem/**"  # identity server over a test's store
+  - "pkg/remote/s3/s3fault/**"          # S3 fault-injection test support
+  - "internal/prof/**"                  # test leak checker
   - "test/**"
   - "docs/**"
   - "bench/**"
