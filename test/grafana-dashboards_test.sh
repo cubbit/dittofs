@@ -115,6 +115,12 @@ expect "a query without a datasource is refused" 1 'a query in panel "P" does no
 reset; dash dittofs-engine 3 "what" 'dittofs_engine_bogus_total' >"$WORK/d/engine.json"
 expect "an undeclared engine series is refused" 1 "dittofs_engine_bogus_total is not a series"
 
+reset; dash dittofs-server-overview 3 "what" 'dittofs_engine_bogus_total' >"$WORK/d/overview.json"
+expect "an undeclared engine series in the server overview is refused" 1 "dittofs_engine_bogus_total is not a series"
+
+reset; dash dittofs-server-overview 3 "what" 'dittofs_engine_read_seconds_sum' >"$WORK/d/overview.json"
+expect "a declared engine series in the server overview is accepted" 0 "ok:"
+
 reset; dash a 3 "what" 'dittofs_engine_bogus_total' >"$WORK/d/engine.json"
 expect "series names are checked under the engine uid, not the file name" 0 "ok:"
 
