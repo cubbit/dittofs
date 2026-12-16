@@ -155,10 +155,11 @@ func leaveProblem(status int, code apiv1.Code, detail string, names ...string) *
 // a request other than the one sent. Overturned if the API is meant to take
 // the flag as ignored offline.
 //
-// decision: an online leave of an installation with no directory record, or
-// one that is not Active Directory, is refused 409 before anything changes,
-// rather than falling back to an offline leave, since no controller can be
-// found to disable the account and the caller asked for one. The caller runs
+// decision: an online leave of an installation with no directory record, one
+// that is not Active Directory, or one that names no bind credential, is
+// refused 409 before anything changes, rather than falling back to an offline
+// leave, since no controller can be found, or the account read at it, to
+// disable the account and the caller asked for one. The caller runs
 // it offline. Overturned if an online leave is meant to degrade to offline.
 //
 // decision: an online leave whose administrator credential is not held on
@@ -178,6 +179,12 @@ func (l *leaving) start(ctx context.Context) error {
 		return leaveProblem(http.StatusConflict, "", fmt.Sprintf("the directory record's schema %q has no domain controller; leave offline", rec.Schema))
 	}
 	if l.p.Mode == apiv1.JoinOnline {
+		err := l.s.needBindCredential(ctx, rec, func(detail string) error {
+			return leaveProblem(http.StatusConflict, "", detail+"; set it, or leave offline")
+		})
+		if err != nil {
+			return err
+		}
 		if _, held := l.s.heldCredential(l.op.ID); !held {
 			return leaveProblem(http.StatusConflict, "", "no administrator credential is held for the online leave; run it again")
 		}
@@ -360,9 +367,14 @@ func (l *leaving) account(ctx context.Context) (step.StepResult, error) {
 // settled reads the account at dc, bound with the directory record's bind
 // credential, and reports whether the leave has nothing left to do to it, and
 // whether that is because it is absent: absent, or disabled when the leave
-// disables.
+// disables. A record whose bind credential was unset since the first turn
+// fails the leave.
 func (l *leaving) settled(ctx context.Context, dc netlogon.DC, name string) (settled, absent bool, err error) {
 	rec := l.st.Directory
+	err = l.s.needBindCredential(ctx, rec, func(detail string) error { return l.fail(ctx, http.StatusConflict, detail) })
+	if err != nil {
+		return false, false, err
+	}
 	pw, err := l.s.bindPassword(ctx, rec.BindCredential)
 	if err != nil {
 		return false, false, err

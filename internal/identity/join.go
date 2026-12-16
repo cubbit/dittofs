@@ -184,9 +184,10 @@ func (s *Server) JoinProgress(_ context.Context, op entity.Operation) apiv1.Prog
 // JoinStep runs one turn of a join-domain operation on the installation op
 // targets, from the cursor op.Step holds. A failure that ends the join is a
 // *apiv1.Problem naming the controller, the account, the version, the number
-// read or the missing credential, and a role key this node does not hold ends
-// it too (step.Failure); every other error is retried with the same cursor.
-// The administrator credential held under op.ID is released when the join ends.
+// read, the missing credential or the bind credential setting the directory
+// record lacks, and a role key this node does not hold ends it too
+// (step.Failure); every other error is retried with the same cursor. The
+// administrator credential held under op.ID is released when the join ends.
 //
 // An offline join takes the version op.Params names, which the API stored
 // marked HandedOver, verifies it at the pinned controller and rotates the
@@ -232,8 +233,13 @@ func (s *Server) JoinStep(ctx context.Context, op entity.Operation) (res step.St
 	if p.Mode == apiv1.JoinOffline {
 		j.offline, j.handed = true, p.Version
 	}
-	if c.Phase != joinStart && st.Directory == nil {
-		return step.StepResult{}, j.fail(ctx, http.StatusConflict, "the installation has no directory record")
+	if c.Phase != joinStart {
+		if st.Directory == nil {
+			return step.StepResult{}, j.fail(ctx, http.StatusConflict, "the installation has no directory record")
+		}
+		if err := j.needBindCredential(ctx); err != nil {
+			return step.StepResult{}, err
+		}
 	}
 	switch c.Phase {
 	case joinStart:
@@ -307,6 +313,9 @@ func (j *joining) start(ctx context.Context, target entity.ResourceRef, spec api
 	case spec.OU != "" && !directory.StrictlyUnder(spec.OU, rec.Base):
 		return joinProblem(http.StatusBadRequest, "", fmt.Sprintf("the organisational unit %q is not under the directory's base %q", spec.OU, rec.Base))
 	}
+	if err := j.needBindCredential(ctx); err != nil {
+		return err
+	}
 	account, err := joinAccountName(spec.Account, j.st.Settings.NetBIOSName)
 	if err != nil {
 		return joinProblem(http.StatusBadRequest, "", err.Error())
@@ -349,6 +358,14 @@ func (j *joining) start(ctx context.Context, target entity.ResourceRef, spec api
 	}
 	j.c.Phase, j.c.Account, j.c.OU, j.c.DNSHostName = joinPin, account, spec.OU, host
 	return nil
+}
+
+// needBindCredential fails the join when the directory record names no bind
+// credential.
+func (j *joining) needBindCredential(ctx context.Context) error {
+	return j.s.needBindCredential(ctx, j.st.Directory, func(detail string) error {
+		return j.fail(ctx, http.StatusConflict, detail)
+	})
 }
 
 // joinAccountName is the computer account's name a join takes: name, else

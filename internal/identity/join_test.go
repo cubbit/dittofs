@@ -393,6 +393,44 @@ func TestOnlineJoinRefusedAtFirstTurn(t *testing.T) {
 	}
 }
 
+// An operation whose directory record loses its bind credential after the
+// first turn fails naming the setting at the next turn that needs it: a join
+// after its seal records the installation not joined with its last rotation
+// failed, a rotation after its seal keeps the version, and a leave after its
+// unjoin names the account left as it was.
+func TestBindCredentialUnsetMidway(t *testing.T) {
+	unset := func(fx *rotFixture) { fx.rec.BindCredential = entity.SecretRef{} }
+	const want = "identity.directory.bind_credential is not set"
+
+	t.Run("join", func(t *testing.T) {
+		fx := newMachine(t)
+		op := fx.joinOp(t, apiv1.JoinDomainSpec{Account: "NAS"}, true)
+		fx.until(t, op, "create")
+		unset(fx)
+		fx.wantFailed(t, op, want)
+		if j := fx.join(t); j.Joined || !j.LastRotation.Failed {
+			t.Errorf("join %+v, want not joined, the last rotation failed", j)
+		}
+	})
+	t.Run("rotation", func(t *testing.T) {
+		fx := newRotation(t)
+		op := fx.op()
+		fx.until(t, op, "confirm")
+		unset(fx)
+		fx.wantFailed(t, op, want)
+		if vs := fx.versions(t); len(vs) != 2 {
+			t.Errorf("%d versions after the failed rotation, want the sealed one kept beside the first", len(vs))
+		}
+	})
+	t.Run("leave", func(t *testing.T) {
+		fx := newRotation(t)
+		op := fx.leaveOp(t, online, true)
+		fx.until(t, op, "account")
+		unset(fx)
+		fx.wantFailed(t, op, "NAS$ was not disabled: "+want)
+	})
+}
+
 // A join that ends before its first phase runs, on params that do not
 // decode, a mode not built, a cursor that does not decode or one naming a
 // phase of the other mode, releases the administrator credential held under

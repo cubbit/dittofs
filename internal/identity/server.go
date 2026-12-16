@@ -30,6 +30,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/secrets"
+	"github.com/cubbit/dittofs/pkg/secrets/secreterr"
 )
 
 // Deps is what the server is built over. The node starts and stops each of
@@ -402,6 +403,21 @@ func (s *Server) bindPassword(ctx context.Context, ref entity.SecretRef) ([]byte
 			Scope: entity.SettingScope{Kind: entity.ScopeInstallation},
 			Key:   DirectoryBindCredentialKey,
 		}, ref)
+}
+
+// needBindCredential answers fail's error for a rec that names no bind
+// credential, which no retry of an operation that reads the computer account
+// mends, and nil for one that does, whether or not it opens. A missing
+// protocol key is answered first, as it is: the setting cannot be sealed
+// without it, and one set on such a node is refused, so rec then names none.
+func (s *Server) needBindCredential(ctx context.Context, rec *directory.Record, fail func(detail string) error) error {
+	if rec.BindCredential != (entity.SecretRef{}) {
+		return nil
+	}
+	if _, err := s.bindPassword(ctx, rec.BindCredential); errors.Is(err, secreterr.ErrNoRoleKey) {
+		return err
+	}
+	return fail(DirectoryBindCredentialKey + " is not set, so the computer account cannot be read")
 }
 
 // validate refuses settings or a directory record that fail their Validate,
