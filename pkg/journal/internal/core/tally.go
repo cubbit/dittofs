@@ -103,14 +103,26 @@ func (t *TagTally) Get(tag ShareTag) int64 {
 	return 0
 }
 
-// Snapshot returns a copy of every non-zero figure. The tags are read one
-// after another, so a move between two reads shows in one and not the other.
-func (t *TagTally) Snapshot() map[ShareTag]int64 {
-	out := make(map[ShareTag]int64)
+// Each calls fn for every non-zero figure, reading the tags one after another,
+// so a move between two reads shows in one and not the other.
+func (t *TagTally) Each(fn func(tag ShareTag, v int64)) {
 	t.cells.Each(func(tag ShareTag, c *atomic.Int64) {
 		if v := c.Load(); v != 0 {
-			out[tag] = v
+			fn(tag, v)
 		}
+	})
+}
+
+// Snapshot returns a copy of every non-zero figure, nil when none is non-zero.
+// The tags are read one after another, so a move between two reads shows in
+// one and not the other.
+func (t *TagTally) Snapshot() map[ShareTag]int64 {
+	var out map[ShareTag]int64
+	t.Each(func(tag ShareTag, v int64) {
+		if out == nil {
+			out = make(map[ShareTag]int64)
+		}
+		out[tag] = v
 	})
 	return out
 }

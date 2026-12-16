@@ -60,7 +60,8 @@ func TestReserveAhead_InFlightPlainCannotEatTheReservationsEntries(t *testing.T)
 
 	// The reservation is taken while the plain writes hold their entries: it
 	// must be refused naming the index here, at Reserve, if it cannot fit.
-	r, err := c.Reserve(context.Background(), s, cost, 1)
+	r := new(capacity.Reservation)
+	err := c.ReserveInto(context.Background(), s, cost, 1, r)
 	if err != nil {
 		close(release)
 		wg.Wait()
@@ -211,7 +212,8 @@ func TestReserveAhead_RollingPlainHoldsEveryPiece(t *testing.T) {
 		}
 		t.Fatalf("the parked plain write holds %d pending entries, want the %d pieces its split publishes", got, want)
 	}
-	r, err := c.Reserve(context.Background(), s, cost, 1)
+	r := new(capacity.Reservation)
+	err := c.ReserveInto(context.Background(), s, cost, 1, r)
 	if err != nil {
 		// A refusal here is correct too: the point is that a granted
 		// reservation's write is never refused part-way, and a Reserve refused

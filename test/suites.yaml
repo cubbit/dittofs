@@ -188,7 +188,7 @@ suites:
       # cell's -skip in the same change, or the raced run goes red on a skip no known row grades,
       # while a name reaching only -skip would silently lose its enforcement.
       journal-conformance-norace:
-        cmd: go test -timeout=5m -tags=journal_conformance -run=^(TestCounted_AllocationsPerCall|TestRFC1D_StatsCostIsFlat|TestStatsAfterOpenWalksNoLock) ./pkg/journal/conformance/
+        cmd: go test -timeout=5m -tags=journal_conformance -run=^(TestCounted_AllocationsPerCall|TestCounted_OtherCallsAllocations|TestRFC1D_StatsCostIsFlat|TestStatsAfterOpenWalksNoLock) ./pkg/journal/conformance/
         tier: pr
       # The adapters' allocation gates, which skip under -race, NFS's pipeline gate among them.
       adapter-allocs:
@@ -289,7 +289,7 @@ suites:
   # check is written, and each failure is a known one, so the unit suite would turn red on them.
   journal-conformance:
     format: go-json
-    cmd: go test -race -tags=journal_conformance -skip=^(TestCounted_AllocationsPerCall|TestRFC1D_StatsCostIsFlat|TestStatsAfterOpenWalksNoLock) -timeout=30m -artifacts -outputdir={out} ./pkg/journal/conformance/...
+    cmd: go test -race -tags=journal_conformance -skip=^(TestCounted_AllocationsPerCall|TestCounted_OtherCallsAllocations|TestRFC1D_StatsCostIsFlat|TestStatsAfterOpenWalksNoLock) -timeout=30m -artifacts -outputdir={out} ./pkg/journal/conformance/...
     known: test/journal/known.yaml
     tier: pr
   # The reference model over many seeds, each seed a fresh random timeline of the same

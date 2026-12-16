@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/internal/prof"
+	"github.com/cubbit/dittofs/pkg/journal/internal/capacity"
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
@@ -38,9 +39,9 @@ func TestCallsAfterCloseFailErrClosed(t *testing.T) {
 
 	// The reservation is taken before the fence, so WriteReserved has one to
 	// draw on and only the fence can refuse it.
-	r, err := c.Reserve(ctx, s1, 4<<10, 1)
-	if err != nil {
-		t.Fatalf("the Reserve before the fence = %v, want nil", err)
+	r := new(capacity.Reservation)
+	if err := c.ReserveInto(ctx, s1, 4<<10, 1, r); err != nil {
+		t.Fatalf("the ReserveInto before the fence = %v, want nil", err)
 	}
 
 	c.BeginClose()
@@ -55,8 +56,8 @@ func TestCallsAfterCloseFailErrClosed(t *testing.T) {
 	if err := c.Fill(ctx, s2, f2, 0, []byte("late"), core.Version{}, core.Version{}); !errors.Is(err, core.ErrClosed) {
 		t.Fatalf("the Fill refused by the fence = %v, want ErrClosed", err)
 	}
-	if _, err := c.Reserve(ctx, s1, 4<<10, 1); !errors.Is(err, core.ErrClosed) {
-		t.Fatalf("the Reserve refused by the fence = %v, want ErrClosed", err)
+	if err := c.ReserveInto(ctx, s1, 4<<10, 1, new(capacity.Reservation)); !errors.Is(err, core.ErrClosed) {
+		t.Fatalf("the ReserveInto refused by the fence = %v, want ErrClosed", err)
 	}
 	if _, err := c.WriteReserved(ctx, s1, r, f1, 0, []byte("late"), 1); !errors.Is(err, core.ErrClosed) {
 		t.Fatalf("the WriteReserved refused by the fence = %v, want ErrClosed", err)

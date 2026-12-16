@@ -7,6 +7,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
+	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 )
 
 // The credit a lane leases at a time: enough that a stream's writes cross the
@@ -55,9 +56,10 @@ type lane struct {
 	// reading more granted than is, failing closed.
 	room atomic.Int64
 
-	// covered is the lane's open covered grants: the writes a
-	// spare-holding take can displace and must protect. Guarded by mu.
-	covered map[*Grant]struct{}
+	// covered is the lane's open covered grants. freeSlots recycles their
+	// protection storage; both are guarded by mu.
+	covered   map[*claimSlot]struct{}
+	freeSlots []*claimSlot
 	// spareHolders counts the lane's open grants that can displace a
 	// covered claim: a take whose bytes pass the room, and a reservation
 	// draw. While one is open, a covered take protects itself. It is atomic
@@ -87,6 +89,52 @@ type lane struct {
 	// The lanes of neighbouring streams are written by different cores on
 	// every write: the pad keeps one lane's words off the next one's line.
 	_ [64]byte
+}
+
+// claimSlot is a covered grant's protection storage, recycled on its lane so
+// the grant stays on the caller's stack. pins and done, guarded by the lane's
+// mu, keep a protector off a recycled slot.
+//
+// decision: freeSlots grows to the lane's peak concurrent covered grants and
+// never shrinks, so recycling keeps the grant on the caller's stack without
+// unbounded storage. A slot returns only when its owner is done and its pins
+// are zero.
+type claimSlot struct {
+	lane  *lane
+	state grantState
+	pins  int
+	done  bool
+}
+
+// coveredSlotLocked pops a reusable slot; the caller holds mu.
+func (ln *lane) coveredSlotLocked() *claimSlot {
+	if n := len(ln.freeSlots); n > 0 {
+		s := ln.freeSlots[n-1]
+		ln.freeSlots[n-1] = nil
+		ln.freeSlots = ln.freeSlots[:n-1]
+		return s
+	}
+	return &claimSlot{lane: ln}
+}
+
+// freeSlotLocked recycles s; the caller holds mu and no other reference remains.
+func (ln *lane) freeSlotLocked(s *claimSlot) {
+	s.state.handle = segment.Hold{}
+	s.state.hold.Store(nil)
+	s.state.life.Store(0)
+	s.done = false
+	ln.freeSlots = append(ln.freeSlots, s)
+}
+
+// unpin drops a protector's pin and recycles s once the owner has finished.
+func (s *claimSlot) unpin() {
+	ln := s.lane
+	ln.mu.Lock()
+	s.pins--
+	if s.pins == 0 && s.done {
+		ln.freeSlotLocked(s)
+	}
+	ln.mu.Unlock()
 }
 
 // laneOf returns the stream's lane, or nil when no take has made it yet.
@@ -211,16 +259,16 @@ type indexCheck struct {
 // has room for. Overturned by a profile of limited shares where the section
 // shows; the upgrade is one per-tag figure of the two together, moved in one
 // add, with leased share bytes.
-func (c *Capacity) takeLane(ctx context.Context, r Request) (*Grant, indexCheck, error) {
+func (c *Capacity) takeLane(ctx context.Context, r Request, dst *Grant) (bool, indexCheck, error) {
 	ln := c.laneOf(r.Stream)
 	if ln == nil || r.Fill || r.ShareLimit > 0 || r.Payload <= 0 {
-		return nil, indexCheck{}, nil
+		return false, indexCheck{}, nil
 	}
 	// A lane with no version to give, or a limit lowered below the held
 	// versions, sends the take to the section before the index is asked, so
 	// the version limit is checked first, as the section's order says.
 	if ln.versions.Load() == 0 || c.cfg.VersionsLeft() < c.heldVersions.Load() {
-		return nil, indexCheck{}, nil
+		return false, indexCheck{}, nil
 	}
 	// The pre-check takes the file index's lock, which the lane's leaf
 	// promise keeps out from under it.
@@ -245,25 +293,25 @@ func (c *Capacity) takeLane(ctx context.Context, r Request) (*Grant, indexCheck,
 	if ierr != nil {
 		ln.mu.Unlock()
 		if !versionOK {
-			return nil, pre, nil
+			return false, pre, nil
 		}
 		// The version limit passes, so the index's refusal is the first the
 		// section would name.
 		if ns := asNoSpace(ierr); ns != nil {
-			return nil, indexCheck{}, c.refuse(ctx, *ns)
+			return false, indexCheck{}, c.refuse(ctx, *ns)
 		}
-		return nil, indexCheck{}, ierr
+		return false, indexCheck{}, ierr
 	}
 	if !versionOK || adds <= 0 || adds > ln.entries.Load() ||
 		c.cfg.EntriesLeft() < c.heldEntries.Load()+c.pendingEntries.Load() {
 		ln.mu.Unlock()
-		return nil, pre, nil
+		return false, pre, nil
 	}
 	roomNow := c.cfg.Room(r.Stream)
 	roomLeft := roomNow - ln.room.Load()
 	if r.Payload > roomLeft {
 		ln.mu.Unlock()
-		return nil, pre, nil
+		return false, pre, nil
 	}
 	// A covered take behind an open spare-holder protects itself, which
 	// needs the section's cleanup if the protection cannot be installed:
@@ -271,14 +319,14 @@ func (c *Capacity) takeLane(ctx context.Context, r Request) (*Grant, indexCheck,
 	// registration below and protects the grant itself.
 	if c.cfg.HandleInto != nil && c.cfg.TransferSlack != nil && ln.spareHolders.Load() > 0 {
 		ln.mu.Unlock()
-		return nil, pre, nil
+		return false, pre, nil
 	}
 	v, err := c.cfg.DrawVersion()
 	if err != nil {
 		// The counter refused under the lane's credit: a limit lowered since
 		// the lease. The section names the refusal.
 		ln.mu.Unlock()
-		return nil, pre, nil
+		return false, pre, nil
 	}
 	if h := c.hook; h != nil {
 		h()
@@ -287,21 +335,17 @@ func (c *Capacity) takeLane(ctx context.Context, r Request) (*Grant, indexCheck,
 	// record's bytes and its footer entry, no slack (see Take).
 	bytes := recordSplit(r.Payload, roomNow, c.cfg.SegmentCap)
 	roomPart := min64(bytes+format.CatalogEntrySize, roomLeft)
-	g := &Grant{
-		c: c, tag: r.Tag, stream: r.Stream, lane: ln, bytes: bytes, left: bytes,
-		roomPart: roomPart, version: v, heldEntries: adds,
-	}
+	dst.c = c
+	dst.tag = r.Tag
+	dst.stream = r.Stream
+	dst.lane = ln
+	dst.bytes = bytes
+	dst.left = bytes
+	dst.roomPart = roomPart
+	dst.version = v
+	dst.heldEntries = adds
 	if c.cfg.HandleInto != nil && c.cfg.TransferSlack != nil {
-		c.cfg.HandleInto(&g.handle)
-		g.hold.Store(&g.handle)
-		g.coveredReg = true
-		// The claim and its registration are one step: a thief that takes
-		// after this section sees the grant, and one that took before it is
-		// already counted in spareHolders.
-		if ln.covered == nil {
-			ln.covered = map[*Grant]struct{}{}
-		}
-		ln.covered[g] = struct{}{}
+		c.registerCovered(dst, ln)
 	}
 	ln.room.Add(roomPart)
 	ln.versions.Add(^uint64(0))
@@ -310,5 +354,5 @@ func (c *Capacity) takeLane(ctx context.Context, r Request) (*Grant, indexCheck,
 	ln.mu.Unlock()
 	c.reserved.Add(bytes)
 	c.reservedTagged.Add(r.Tag, bytes)
-	return g, indexCheck{}, nil
+	return true, indexCheck{}, nil
 }

@@ -48,7 +48,7 @@ func (j *Journal) Stats() Stats {
 	// The streams' marks, copied per call as every map of the answer is: one
 	// entry per stream, read from the figure the durability layer keeps, and
 	// never a walk of the placements each one names.
-	if marks := j.core.Durability().Marks(); len(marks) > 0 {
+	if marks := j.core.Durability().MarksView(); len(marks) > 0 {
 		s.SyncMarks = make(map[uint32]SyncMark, len(marks))
 		for _, m := range marks {
 			s.SyncMarks[m.Stream] = m
@@ -97,7 +97,8 @@ func (j *Journal) Losses() []LossEvent {
 }
 
 // statsFrom converts the core's statistics to the public shape. Maps and
-// slices are copied, so the result is the caller's.
+// slices are copied or handed over from the core's fresh snapshot, so the
+// result is the caller's.
 func statsFrom(c datapath.Stats) Stats {
 	s := Stats{
 		MaxBytes: c.MaxBytes, UsedBytes: c.UsedBytes, ReservedBytes: c.ReservedBytes,
@@ -125,10 +126,7 @@ func statsFrom(c datapath.Stats) Stats {
 	for _, t := range c.TagConflicts {
 		s.TagConflicts = append(s.TagConflicts, TagConflict{File: t.File, Tags: t.Tags})
 	}
-	s.Shares = make(map[ShareTag]ShareStats, len(c.Shares))
-	for t, ss := range c.Shares {
-		s.Shares[t] = ShareStats(ss)
-	}
+	s.Shares = c.Shares
 	return s
 }
 
@@ -359,32 +357,11 @@ type Stats struct {
 }
 
 // ShareStats is one share's statistics. Every field is a gauge.
-type ShareStats struct {
-	// Limit is the share's limit.
-	Limit int64
-
-	// UsedBytes is the record bytes of the share's records still on disk.
-	UsedBytes int64
-
-	ReservedBytes int64
-	HeldBytes     int64
-	DirtyBytes    int64
-
-	// UnreclaimedBytes is the unreclaimed storage counted to the share: that
-	// of its records, as the journal's UnreclaimedBytes defines it.
-	UnreclaimedBytes int64
-
-	// UnreclaimedEndedBytes is the share's record bytes in segments that
-	// take no further append, counted as the set's own per-tag bytes are
-	// at each state change, charge and removal. It is the candidate
-	// measure a share-scoped pass — which selects by the same membership —
-	// reads: zero iff no such pass has a segment holding the share's
-	// bytes to free. It is not the byte figure itself; the journal-wide
-	// UnreclaimedEndedBytes is that figure, and the share's byte
-	// attribution would need live counters per open segment per tag —
-	// machinery the classification does not owe.
-	UnreclaimedEndedBytes int64
-}
+//
+// decision: ShareStats aliases datapath's type so Stats hands the core's
+// per-share map over without allocating a second one to translate it;
+// datapath owns the public field shape, and its stats tests pin every field.
+type ShareStats = datapath.ShareStats
 
 // Counters are the journal's cumulative counts since open. Every field is a
 // counter: it only rises, and restarts at zero on open. Each answers something

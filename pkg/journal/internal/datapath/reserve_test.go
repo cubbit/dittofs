@@ -16,9 +16,9 @@ import (
 // test on any error.
 func reserve(t *testing.T, c *Core, s *Share, bytes int64, writes int) *capacity.Reservation {
 	t.Helper()
-	r, err := c.Reserve(context.Background(), s, bytes, writes)
-	if err != nil {
-		t.Fatalf("Reserve(%d, %d): %v", bytes, writes, err)
+	r := new(capacity.Reservation)
+	if err := c.ReserveInto(context.Background(), s, bytes, writes, r); err != nil {
+		t.Fatalf("ReserveInto(%d, %d): %v", bytes, writes, err)
 	}
 	return r
 }

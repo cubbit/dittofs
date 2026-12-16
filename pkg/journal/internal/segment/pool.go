@@ -752,6 +752,16 @@ func (p *Pool) WaitReconcileDraw(ctx context.Context) error {
 // return leaves the pool at its goal. slack above n or below zero is a
 // caller bug and panics, like n itself.
 func (p *Pool) Hold(n int, slack int) (*Hold, error) {
+	h := new(Hold)
+	if err := p.HoldInto(h, n, slack); err != nil {
+		return nil, err
+	}
+	return h, nil
+}
+
+// HoldInto is Hold storing the hold in caller-owned h.
+func (p *Pool) HoldInto(h *Hold, n int, slack int) error {
+	*h = Hold{}
 	if n <= 0 {
 		panic(fmt.Sprintf("segment: a hold of %d spares reserves nothing a roll could take", n))
 	}
@@ -763,11 +773,11 @@ func (p *Pool) Hold(n int, slack int) (*Hold, error) {
 	p.mu.Lock()
 	if p.stopped {
 		p.mu.Unlock()
-		return nil, core.ErrClosed
+		return core.ErrClosed
 	}
 	if !p.started {
 		p.mu.Unlock()
-		return nil, &core.NoSpaceError{Limit: core.LimitSpare, Missing: int64(n), Unit: core.UnitSegments}
+		return &core.NoSpaceError{Limit: core.LimitSpare, Missing: int64(n), Unit: core.UnitSegments}
 	}
 	// The spare refusal is the one that clears on its own: a Hold that falls
 	// short records its ask as the demand the refill makes up, so the
@@ -816,15 +826,16 @@ func (p *Pool) Hold(n int, slack int) (*Hold, error) {
 		}
 		p.mu.Unlock()
 		if err := p.fullDeviceAnswer(); err != nil {
-			return nil, err
+			return err
 		}
-		return nil, &core.NoSpaceError{Limit: core.LimitSpare, Missing: missing, Unit: core.UnitSegments}
+		return &core.NoSpaceError{Limit: core.LimitSpare, Missing: missing, Unit: core.UnitSegments}
 	}
 	p.pending = 0
 	p.held.Add(int64(n))
 	p.slack += int64(slack)
 	p.mu.Unlock()
-	return &Hold{p: p, left: n, slack: slack}, nil
+	*h = Hold{p: p, left: n, slack: slack}
+	return nil
 }
 
 // HandleInto seats a covered write's empty handle in the caller's own

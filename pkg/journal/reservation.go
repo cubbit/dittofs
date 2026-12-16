@@ -22,7 +22,7 @@ import (
 // of the reservation around draw and replace together.
 type Reservation struct {
 	h *Handle
-	r *capacity.Reservation
+	r capacity.Reservation
 }
 
 // WriteAt is the handle's WriteAt, drawing its record bytes, index entries,
@@ -36,7 +36,7 @@ type Reservation struct {
 // handle does, so a handle whose close began refuses it with ErrClosed and one
 // in flight holds that close back.
 func (r *Reservation) WriteAt(ctx context.Context, id FileID, off int64, p []byte, mtime int64) (Version, error) {
-	return r.h.j.core.WriteReserved(ctx, r.h.s, r.r, id, off, p, mtime)
+	return r.h.j.core.WriteReserved(ctx, r.h.s, &r.r, id, off, p, mtime)
 }
 
 // Close returns what the reservation still holds to the journal: its bytes,

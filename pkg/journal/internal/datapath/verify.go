@@ -727,9 +727,9 @@ func (c *Core) entryStillClaims(id core.FileID, e index.Entry) bool {
 // or a forget landing mid-pass is the agreement it is, however the two
 // indexes split the boundaries; a placement whose bytes the live index
 // covers with nothing reports as the record it is. The comparison runs per
-// expectation against the live index, whose file lock serializes it with
-// whatever raced, so a placement published between the fold and this read
-// is the agreement it holds too.
+// expectation against the live index with the file's append domain held,
+// which serializes it with an append's publish, so a placement published
+// between the fold and this read is the agreement it holds too.
 func (c *Core) verifyUnindexed(folded *index.Index, out *VerifyReport) {
 	// The set's per-tag figures are the one accumulator the index does not
 	// answer: a Forget releases its tag's record bytes from the whole set
@@ -743,10 +743,17 @@ func (c *Core) verifyUnindexed(folded *index.Index, out *VerifyReport) {
 		if len(es) == 0 {
 			continue
 		}
+		if c.beforeVerifyUnindexed != nil {
+			c.beforeVerifyUnindexed()
+		}
+		// The append domain serializes this read with the append-before-publish
+		// window, so a record folded from disk cannot be reported unindexed.
+		unlock := c.domains.Lock(id)
 		// The live entries answer once per file, not per expectation: the
 		// fold holds many placements of one file, and the read-out is a
 		// copy — the O(N²) of a per-expectation re-read buys nothing.
 		live := c.index.FileEntries(id)
+		unlock()
 		for _, e := range es {
 			if e.Kind != index.EntryHeld {
 				continue

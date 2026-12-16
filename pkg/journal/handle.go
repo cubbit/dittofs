@@ -178,13 +178,12 @@ func (h *Handle) Reserve(n int64, writes int) (*Reservation, error) {
 	if h.j == nil || h.j.core == nil || h.s == nil {
 		return nil, ErrNotImplemented
 	}
-	r, err := h.j.core.Reserve(context.Background(), h.s, n, writes)
-	if err != nil {
+	res := &Reservation{h: h}
+	if err := h.j.core.ReserveInto(context.Background(), h.s, n, writes, &res.r); err != nil {
 		return nil, err
 	}
-	res := &Reservation{h: h, r: r}
 	if !h.track(res) {
-		r.Release()
+		res.r.Release()
 		return nil, ErrClosed
 	}
 	return res, nil

@@ -116,7 +116,9 @@ func (c *Core) latestRecord(id core.FileID) (segment.Location, core.Seq, format.
 		found bool
 	)
 	if at, ok := c.index.Newest(id); ok {
-		head := make([]byte, format.RecordHeaderSize)
+		bp := recordBufs.Get().(*[]byte)
+		defer recordBufs.Put(bp)
+		head := recordBuf(bp, format.RecordHeaderSize)
 		if _, err := c.streams.For(id).ReadAt(at.Segment, head, int64(at.Offset)); err != nil {
 			return segment.Location{}, 0, 0, false
 		}

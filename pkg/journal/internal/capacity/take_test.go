@@ -204,6 +204,7 @@ func newRig(t *testing.T, o rigOpts) *rig {
 		ReadySpares:  r.pool.ReadyContent,
 		MakingSpares: r.pool.MakingContent,
 		Hold:         r.hold,
+		HoldInto:     r.holdInto,
 		BelowHalf:    func() bool { return false },
 		MaxBytes:     o.maxBytes,
 		SegmentCap:   testCap,
@@ -348,6 +349,21 @@ func (r *rig) hold(n, slack int) (*segment.Hold, error) {
 		}
 	}
 	return r.pool.Hold(n, slack)
+}
+
+// holdInto is the capacity's HoldInto func: the same wrapper storing the hold
+// in caller-owned h.
+func (r *rig) holdInto(h *segment.Hold, n, slack int) error {
+	r.holds.Add(1)
+	if spy := r.holdSpy; spy != nil {
+		spy(n)
+	}
+	if f := r.holdFault; f != nil {
+		if err := f(n); err != nil {
+			return err
+		}
+	}
+	return r.pool.HoldInto(h, n, slack)
 }
 
 // failHolds makes the next times holds fail with err in place of the pool,
@@ -1885,6 +1901,12 @@ func TestGettersReservedByTag(t *testing.T) {
 	got := r.c.ReservedByTag()
 	if got[tag1] <= 0 || got[tag1] != r.c.ReservedBytes() {
 		t.Fatalf("ReservedByTag[tag1] mid-write = %d, want the held %d", got[tag1], r.c.ReservedBytes())
+	}
+	if gotOf := r.c.ReservedOf(tag1); gotOf != got[tag1] {
+		t.Fatalf("ReservedOf(tag1) = %d, want ReservedByTag's %d", gotOf, got[tag1])
+	}
+	if gotOf := r.c.ReservedOf(tagOther); gotOf != 0 {
+		t.Fatalf("ReservedOf(tagOther) = %d, want 0", gotOf)
 	}
 	got[tag1] = -1
 	if r.c.ReservedByTag()[tag1] == -1 {

@@ -125,33 +125,29 @@ func (c *Core) appendAndPublish(ctx context.Context, s *Share, id core.FileID, o
 	// the share's limit, the journal's maximum, the index's bound, the version
 	// limit, the headroom's half rule and the spares its pieces need, in one
 	// decision.
-	var grant *capacity.Grant
+	var grant capacity.Grant
 	if res != nil {
-		g, err := res.Draw(int64(len(p)))
-		if err != nil {
+		if err := res.DrawInto(int64(len(p)), &grant); err != nil {
 			return core.Version{}, 0, err
 		}
-		grant = g
 	} else {
-		g, err := c.cap.Take(ctx, capacity.Request{
+		if err := c.cap.TakeInto(ctx, capacity.Request{
 			Tag:        s.Tag,
 			File:       id,
 			Stream:     c.streams.IndexFor(id),
 			Extent:     core.Extent{Off: off, Len: int64(len(p))},
 			Payload:    int64(len(p)),
 			ShareLimit: s.Limit(),
-		})
-		if err != nil {
+		}, &grant); err != nil {
 			return core.Version{}, 0, err
 		}
-		grant = g
 	}
 	defer grant.Release()
 	if res != nil {
 		// A reservation's write draws on the reservation's hold, so it can
 		// spend a covered claim just as a plain spare-holder can: protect
 		// the covered grants open on its stream.
-		c.cap.Cover(grant, c.streams.IndexFor(id))
+		c.cap.Cover(&grant, c.streams.IndexFor(id))
 	}
 	// The version the write carries: the one the admission drew in its own
 	// section, where its check and draw were one step, or the one a
@@ -288,7 +284,7 @@ func (c *Core) appendAndPublish(ctx context.Context, s *Share, id core.FileID, o
 		if res == nil {
 			continue
 		}
-		if err := c.publishPiece(s, id, v, grant, pc); err != nil {
+		if err := c.publishPiece(s, id, v, &grant, pc); err != nil {
 			return core.Version{}, published, err
 		}
 		published += pl.N
@@ -300,7 +296,7 @@ func (c *Core) appendAndPublish(ctx context.Context, s *Share, id core.FileID, o
 	// publishes each piece as it lands, for a refusal on its roll keeps the
 	// pieces already published and spends its version.
 	for _, pc := range placed {
-		if err := c.publishPiece(s, id, v, grant, pc); err != nil {
+		if err := c.publishPiece(s, id, v, &grant, pc); err != nil {
 			return core.Version{}, published, err
 		}
 		published += pc.pl.N

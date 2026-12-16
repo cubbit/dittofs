@@ -228,6 +228,60 @@ func TestLane_ConcurrentTakesAreGrantedExactlyTheVersionsLeft(t *testing.T) {
 	}
 }
 
+// TestLane_ATakeRecallsCreditAfterATransientPublish checks a take whose first
+// index read had room does not refuse on a publish that raised the count before
+// Claimed lowered the held figure; it recalls the leased credit and grants.
+func TestLane_ATakeRecallsCreditAfterATransientPublish(t *testing.T) {
+	const bound = int64(10)
+	var armed, dropped atomic.Bool
+	o := std()
+	o.indexBound = bound
+	o.cfg = func(c *Config) {
+		real := c.EntriesLeft
+		c.EntriesLeft = func() int64 {
+			v := real()
+			if armed.Load() {
+				if !dropped.Swap(true) {
+					return v
+				}
+				return v - 1
+			}
+			return v
+		}
+	}
+	r := newRig(t, o)
+	ctx := context.Background()
+	rs, err := r.c.Reserve(ctx, ReserveRequest{Tag: tag1, Bytes: 100, Writes: 1})
+	if err != nil {
+		t.Fatalf("Reserve: %v", err)
+	}
+	defer rs.Release()
+	held := r.c.heldEntries.Load()
+	if held == 0 {
+		t.Fatal("Reserve held no entries")
+	}
+
+	r.failHolds(errors.New("refused"), 1)
+	q0 := smallReq()
+	q0.Stream, q0.File = 0, r.file()
+	if _, err := r.c.Take(ctx, q0); err == nil {
+		t.Fatal("the first take on stream 0 was granted, want its hold refused")
+	}
+	if pending := r.c.pendingEntries.Load(); pending != bound-held-1 {
+		t.Fatalf("after the refused hold pendingEntries = %d, want %d, leaving one entry beside held %d",
+			pending, bound-held-1, held)
+	}
+
+	armed.Store(true)
+	q1 := smallReq()
+	q1.File = r.file()
+	g, err := r.c.Take(ctx, q1)
+	if err != nil {
+		t.Fatalf("the take after the transient publish = %v, want granted after recalling the leased credit", err)
+	}
+	g.Release()
+}
+
 // TestLane_TheSectionChecksTheBoundAfterAFoldLeftNothingPending checks a take
 // whose lane sent it to the section with the index's answer already taken is
 // still held to the bound there: between the pre-check and the section another

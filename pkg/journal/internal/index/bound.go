@@ -205,7 +205,7 @@ func (fs *files) checkFill(tag core.ShareTag, id core.FileID, asOf core.Version)
 // gaps into the admission.
 func (ix *Index) CheckFillIndexBound(id core.FileID, e core.Extent) (int64, error) {
 	// A file with no entry holds nothing: a fill of bytes occupies one
-	// wholly absent extent, a zero-length one none — as FillGaps answers it.
+	// wholly absent extent, a zero-length one none — as FillGapsInto answers it.
 	n := int64(0)
 	if e.Len > 0 {
 		n = 1

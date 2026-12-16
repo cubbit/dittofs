@@ -64,7 +64,8 @@ func (c *Core) fillAndPublish(ctx context.Context, s *Share, id core.FileID, off
 	if err := c.checkTag(s, id); err != nil {
 		return 0, err
 	}
-	gaps := c.index.FillGaps(id, core.Extent{Off: off, Len: int64(len(p))}, v)
+	var gapBuf [1]core.Extent
+	gaps := c.index.FillGapsInto(id, core.Extent{Off: off, Len: int64(len(p))}, v, gapBuf[:0])
 	// Staleness is checked even when nothing is absent: a fill of a file that
 	// changed since the caller's read is refused whole either way.
 	if err := c.index.CheckFill(s.Tag, id, asOf); err != nil {
@@ -86,7 +87,8 @@ func (c *Core) fillAndPublish(ctx context.Context, s *Share, id core.FileID, off
 	payload += int64(len(gaps)-1) * (segment.RecordBytes(0) + 7)
 	last := gaps[len(gaps)-1]
 	stream := c.streams.For(id)
-	grant, err := c.cap.Take(ctx, capacity.Request{
+	var grant capacity.Grant
+	if err := c.cap.TakeInto(ctx, capacity.Request{
 		Tag:        s.Tag,
 		File:       id,
 		Stream:     c.streams.IndexFor(id),
@@ -94,8 +96,7 @@ func (c *Core) fillAndPublish(ctx context.Context, s *Share, id core.FileID, off
 		Payload:    payload,
 		ShareLimit: s.Limit(),
 		Fill:       true,
-	})
-	if err != nil {
+	}, &grant); err != nil {
 		return 0, err
 	}
 	defer grant.Release()
