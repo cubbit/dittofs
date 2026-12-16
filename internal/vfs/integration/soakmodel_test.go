@@ -68,7 +68,7 @@ type soakOp struct {
 // did before it. Such a write adds to committed content or replaces content
 // not committed either, so nothing in the store names it, and a device that
 // acknowledges a sync it did not do leaves the next open no trace (RFC 28
-// §5.1's decision on uncommitted appends). Once the store holds the
+// §3.3's decision on uncommitted appends). Once the store holds the
 // existence, the loss must read Lost or refuse the share, and the oracle
 // asks for that. Withdraw this if RFC 28 stops accepting the loss.
 func (o *soakOp) stands() bool { return o.acked && (!o.faulted || !o.unrecorded) }

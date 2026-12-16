@@ -1,5 +1,3 @@
-//go:build engine_conformance
-
 package integration
 
 import (
@@ -9,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/sim"
@@ -105,12 +104,15 @@ func TestALostRemovalRecordRefusesTheShares(t *testing.T) {
 // TestAStableWriteLostByTheDevice tears the journal record of a stable write
 // on a device that reports it whole, then crashes. Until the write's
 // existence is committed nothing names it, so the file reads as it did
-// before: RFC 28 §5.1 accepts that. Once it is committed the loss must show,
+// before: RFC 28 §3.3 accepts that. Once it is committed the loss must show,
 // and the share is refused.
 func TestAStableWriteLostByTheDevice(t *testing.T) {
 	const (
 		off = 4096
 		n   = 512
+		// The journal's segment cap: far above what this test writes, and
+		// small enough to keep each open and sync cheap under the race detector.
+		segCap = 1 << 20
 	)
 	for _, tc := range []struct {
 		name   string
@@ -123,7 +125,7 @@ func TestAStableWriteLostByTheDevice(t *testing.T) {
 		{name: "over uncommitted content, committed", under: 'o', commit: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := compose(t)
+			c := compose(t, enginetest.WithSegmentCap(segCap))
 			h, id := c.File("f")
 			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 			defer cancel()
