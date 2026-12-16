@@ -54,7 +54,8 @@ const (
 // The appender's commits count in the two appender runs' store transactions
 // (txn/burst, txn/write), so these do not compare with the plain stable run's.
 // appends, holds and shared are totals over the b.N iterations, not per-op
-// values.
+// values. holds and shared are reported for the held run only: the unheld run
+// holds nothing, so both would be 0 by construction.
 func BenchmarkB9(b *testing.B) {
 	b.Run("stable/writers=64", func(b *testing.B) {
 		benchB9(b, vfs.FileSync, b9NoAppend)
@@ -219,6 +220,9 @@ func benchB9(b *testing.B, s vfs.Stability, appender b9Appender) {
 
 	if appender != b9NoAppend {
 		b.ReportMetric(float64(appended.appends), "appends")
+	}
+
+	if appender == b9Held {
 		b.ReportMetric(float64(appended.holds), "holds")
 		b.ReportMetric(float64(appended.shared), "shared")
 	}

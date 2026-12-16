@@ -81,24 +81,26 @@ const (
 // of 7. The lower limit goes back to 1, and 0 is evaluated at 1, once the
 // group commit gathers a burst into one batch. Above 10 the bound passes the
 // 65 transactions of a batch committed file by file, so it cannot fail. Burst
-// 1 is never evaluated: its N comes from the warm-up alone and is too small
-// (11 to 34 of the writers' files touched). B7 fails when fewer than half of
-// the other seven bursts of a run are evaluated, which is 4 of 7.
+// 1 is never evaluated: its N comes from the warm-up alone, which runs at
+// another N and worker count. B7 fails when fewer than half of the other seven
+// bursts of a run are evaluated, which is 4 of 7.
 //
-// The storm draws from the first N of the pool's 100 000 files, the writers'
-// 64 among them, all files of the same journal. N is set before each burst so
-// that the expected k is 4: a burst of length D meets about b7Rate × D chmods,
-// each on a writer's file with chance 64 / N, so N = 64 × b7Rate × D / 4,
-// within [64, 100 000], with D the last burst's length and a warm-up burst,
-// not evaluated, to measure the first. The rate in it is the median of the
-// last three bursts' measured rates, the warm-up's counting for burst 1 only,
-// and from the second burst on N stays between half and twice the N before
-// it: one burst whose chmods stalled measured 21 chmods a second against 251
-// to 950 for the others, and a raw rate swung N from 560 to 44 896 within a
-// run, so k left 2 to 10 in more than half the bursts. Overturned if the
-// measured k drifts far from 4 while D is steady (chmods outlasting a burst
-// would push it up), or when the key layout changes (the classifier must
-// follow it).
+// The storm draws from the first N of the pool's 100 000 files, the writers' 64
+// among them, all files of the same journal. N is set before each burst so that
+// the expected k is 4: a burst of length D meets about b7Rate × D chmods
+// started in it plus the W already running at its start, each on a writer's
+// file with chance 64 / N, so N = 64 × (b7Rate × D + W) / 4, within
+// [64, 100 000], with W the worker target set for the burst, D the last burst's
+// length and a warm-up burst, not evaluated, to measure the first. The rate in
+// it is the median of the last three bursts' measured rates, the warm-up's
+// counting for burst 1 only, and from the second burst on N stays between half
+// and twice the N before it: one burst whose chmods stalled measured 21 chmods
+// a second against 251 to 950 for the others, and a raw rate swung N from 560
+// to 44 896 within a run, so k left 2 to 10 in more than half the bursts.
+// Without W the measured k was about twice the expected k on the bench host,
+// and a replay of the logged runs with it put k at about the expected k.
+// Overturned if the measured k drifts far from 4 again while D is steady, or
+// when the key layout changes (the classifier must follow it).
 //
 // The storm is a pool of workers paced by a ticker at b7Rate, never one
 // goroutine per chmod: the Go runtime never frees a goroutine's descriptor,
