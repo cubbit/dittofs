@@ -248,7 +248,9 @@ the counters T5.5 keeps as E3's D11 does.
   first is the oldest still registered. The shared probe calls that store's `Health`. Its result
   is evidence of that store's own namespace for the store itself, and shared evidence for the
   others. A window-tripped store ignores shared evidence (R14), and is re-admitted by its own
-  probes (D3). A zero key makes a group of one, whose shared probe is therefore its own. When
+  probes (D3). A zero key makes a group of one, whose shared probe is therefore its own. `next`'s
+  `decision:` states which results reach it as `probeOwn`: an own probe, the shared probe's result
+  for the store it called while that store is own-evidence, and the verdict below. When
   the oldest store is unregistered the next one takes over.
   Since every probe reads a store's own namespace (RFC 4 §4.7), a failed shared pair may be the
   representative's prefix alone. So before a failed pair counts as shared, the slot probes the
@@ -407,9 +409,8 @@ internal/node/content/
       run                 int           // consecutive probe results: >0 passes, <0 failures
       streak              time.Duration // first counting failure since the last success; -1 none
       lastProbe, lastXfer error         // for the log line
-      refusedAtTurn       uint64        // Refused.Unhealthy when it turned, for the healthy line
   }
-  type eventKind uint8 // probeOwn, probeShared, probeThrottled, transferOK, transferFailed
+  type eventKind uint8 // probeOwn, probeShared, transferOK, transferFailed; a probe whose error wraps ErrThrottled is throttled, of either kind
   type event struct {
       kind   eventKind
       err    error // a probe's error, or E4's outcome.cause for a try
@@ -417,7 +418,7 @@ internal/node/content/
   }
   type effect struct {
       turnedUnhealthy, turnedHealthy bool
-      ownProbeAt                     time.Duration // for a window-tripped store, when its own probe falls due; 0 none
+      ownProbeAt                     time.Duration // for an own-evidence store, when its next own probe falls due; 0 keeps the schedule, turnedHealthy drops it
   }
   func next(s dirState, e event, now time.Duration) (dirState, effect)
   ```
