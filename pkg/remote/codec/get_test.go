@@ -936,7 +936,7 @@ func TestGetKeptChunksKeepTheirBytes(t *testing.T) {
 		cs := chunks(4, 500)
 		name, ranges := g.put(t, cs)
 		for _, want := range [][]remote.ChunkRange{nil, ranges} {
-			var kept, copies [][]byte
+			var kept [][]byte
 			for c, err := range g.s.Get(t.Context(), name, want, remote.Meter{}) {
 				if err != nil {
 					t.Fatalf("chain %q, ranged %v: Get: %v", chain, want != nil, err)
@@ -945,13 +945,13 @@ func TestGetKeptChunksKeepTheirBytes(t *testing.T) {
 					t.Fatalf("chain %q, ranged %v: chunk %d yielded with no Keep", chain, want != nil, len(kept))
 				}
 				c.Keep()
-				kept, copies = append(kept, c.Bytes), append(copies, bytes.Clone(c.Bytes))
+				kept = append(kept, c.Bytes)
 			}
 			if len(kept) != len(cs) {
 				t.Fatalf("chain %q, ranged %v: Get yielded %d chunks, want %d", chain, want != nil, len(kept), len(cs))
 			}
 			for i := range kept {
-				if !bytes.Equal(kept[i], copies[i]) || !bytes.Equal(kept[i], cs[i].Bytes) {
+				if !bytes.Equal(kept[i], cs[i].Bytes) {
 					t.Errorf("chain %q, ranged %v: kept chunk %d's bytes changed after the read went on", chain, want != nil, i)
 				}
 			}
@@ -988,9 +988,29 @@ func TestGetIndexReportsTheStoredRanges(t *testing.T) {
 	if len(events) == 0 || events[0] != "index" {
 		t.Errorf("whole-block Get: events %q, want the index before the first chunk", events)
 	}
+	// The ranges tile the stored block from the header's end to the object's.
+	if len(got) == 1 {
+		obj := g.object(t, name)
+		h, err := parseHeader(bytes.NewReader(obj), makeBuf)
+		if err != nil {
+			t.Fatalf("parseHeader of the stored block: %v", err)
+		}
+		at, end := int64(h.size()), int64(len(obj))
+		for i, rg := range got[0] {
+			if rg.Range.Off != at || rg.Hash != cs[i].Hash {
+				t.Errorf("whole-block Get: Index's chunk %d is %x at %d, want %x at %d", i, rg.Hash, rg.Range.Off, cs[i].Hash, at)
+			}
+			at = rg.Range.Off + rg.Range.Len
+		}
+		if at != end {
+			t.Errorf("whole-block Get: Index's ranges end at %d, the stored block at %d", at, end)
+		}
+	}
 
 	got = nil
-	collect(g.s.Get(t.Context(), name, ranges, m))
+	if r := collect(g.s.Get(t.Context(), name, ranges, m)); len(r.errs) != 0 || len(r.chunks) != len(cs) {
+		t.Fatalf("ranged Get yielded %d chunks and errors %v, want %d and none", len(r.chunks), r.errs, len(cs))
+	}
 	if len(got) != 0 {
 		t.Errorf("ranged Get: Index called %d times, want never", len(got))
 	}

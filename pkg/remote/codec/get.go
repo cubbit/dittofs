@@ -24,10 +24,8 @@ import (
 // §3.4, §4.4). m receives the encoded bytes as they arrive (RFC 4 §4.3, §4.4).
 //
 // A chunk's Bytes is borrowed until the caller's next iteration; a caller that
-// keeps them copies them (RFC 3 §1.3), or calls the chunk's Keep during its
-// yield, and the next chunk is decoded into a fresh buffer. A whole-block read
-// calls m.Index with the header's chunks once their name and layout are
-// checked, before the first chunk.
+// keeps them copies them (RFC 3 §1.3), or calls Keep. Keep and m.Index behave
+// as remote.Chunk and remote.Meter say.
 //
 // remote.ErrNotFound means the block is absent or its block record is (Config.Census).
 // Either way it says nothing against the store's health: the caller re-resolves

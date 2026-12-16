@@ -106,15 +106,17 @@ type Range struct{ Off, Len int64 }
 type Chunk struct {
 	Hash  [32]byte
 	Bytes []byte
-	// Keep, when set, may be called while the chunk is being yielded, before
-	// the yield returns: Bytes then belong to the caller, and the get decodes
-	// its next chunk into a fresh buffer and never writes them again. A caller
-	// that never calls it borrows Bytes until its next iteration (RFC 3 §4.3).
+	// Keep, when set, may be called while the chunk is being yielded: Bytes
+	// then belong to the caller, and the get decodes its next chunk into a
+	// fresh buffer and never writes them again. A Keep made on another
+	// goroutine must happen before the yield returns; a later one keeps
+	// nothing. A caller that never calls it borrows Bytes until its next
+	// iteration (RFC 3 §4.3).
 	//
-	// decision: the syncer relies on Keep to hand a detached caller the chunk
-	// it holds without a copy, since a flight that moved on would otherwise
-	// decode the next chunk under the caller's slice (RFC 3 §4.3). The get
-	// keeps one buffer per call, so Keep costs the next chunk an allocation.
+	// decision: the syncer relies on Keep to hand a detached caller its chunk
+	// without a copy, at one allocation for the next chunk per Keep. Hand the
+	// get the caller's own buffers instead if callers come to keep most
+	// chunks.
 	Keep func()
 }
 
@@ -125,12 +127,12 @@ type ChunkRange struct {
 	Range Range
 }
 
-// Meter receives a transfer's wire bytes (RFC 3 §2.4): Moved with each count of
+// Meter receives a transfer's wire bytes (RFC 3 §2.4) and, on a whole-block
+// get, the block's index: Moved with each count of
 // encoded body bytes sent or read, and Sent once a put's last body byte has
 // been sent; a codec put that puts its block again after an overlapping try's
 // failed put calls Moved for that put too, after Sent (RFC 4 §4.3). A nil func
-// is skipped, so the zero Meter meters nothing. Index reports a whole-block
-// get's chunks. It is three funcs and carries no behaviour of its own.
+// is skipped, so the zero Meter meters nothing. It is three funcs and carries no behaviour of its own.
 type Meter struct {
 	Moved func(n int64)
 	Sent  func()
@@ -138,11 +140,14 @@ type Meter struct {
 	// header's name check and before its first chunk, with every chunk's hash
 	// and range in block order; the slice is valid until the call returns. A
 	// ranged get, and a whole-block get that refuses the block's header, its
-	// name or its layout, never call it.
+	// name or its index, never call it; one whose bodies end short or run on
+	// past the last has called it. A range is checked only to tile the block:
+	// only its chunk's hash proves it.
 	//
 	// decision: the syncer relies on Index to resume a whole-block fetch whose
 	// header was read as a ranged get of the chunks not yet delivered, since
 	// only the header names them and only the codec reads it (RFC 3 §2.4).
+	// Report the index otherwise if the syncer ever reads headers itself.
 	Index func(rs []ChunkRange)
 }
 
