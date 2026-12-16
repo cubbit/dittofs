@@ -585,10 +585,22 @@ func TestAppendIntervalError(t *testing.T) {
 			"the next round just after a whole one",
 			[]existenceCommit{
 				{files: 64, at: 900 * time.Millisecond},
-				{files: 51, at: 905 * time.Millisecond},
+				{files: 51, at: 1900 * time.Millisecond},
 			},
 			quick,
 			"",
+		},
+		{
+			"three whole rounds",
+			[]existenceCommit{
+				{files: 64, at: 900 * time.Millisecond},
+				{files: 64, at: 1900 * time.Millisecond},
+				{files: 64, at: 2900 * time.Millisecond},
+			},
+			quick,
+			"existence commits [64 files at 900ms 64 files at 1.9s 64 files at 2.9s], want at " +
+				"most two, the round in flight when the writes ended and the next: 3 is another " +
+				"round or a split",
 		},
 		{
 			"a round one file short",

@@ -159,7 +159,8 @@ func (r *txnRecord) takeTimed() ([]txnKeys, []time.Time) {
 }
 
 // existenceCommit is one existence commit of a window: how many watched files
-// it wrote and when its transaction began, from the window's start.
+// it wrote and when its transaction began, from the window's start. The time is
+// reported in failure and log messages, never checked.
 type existenceCommit struct {
 	files int
 	at    time.Duration
@@ -308,16 +309,25 @@ func counted(t txnKeys) bool {
 	return t.size && !t.straddled
 }
 
-// appendIntervalError checks the existence commits of an append-interval
-// window against RFC 8 §15.4's at most one per journal per existence interval.
+// appendIntervalError checks the shape the existence commits of an
+// append-interval window must have for RFC 8 §15.4's at most one per journal
+// per existence interval to hold. The interval itself is the engine's: take
+// starts a round about one existence age after the last, less the time of one
+// write, and takes nothing while one is in flight. The commits' starts are only reported here
+// (existenceCommit.at), since a start is read after the journal sync, so the
+// check is on counts.
+//
 // Every burst writes each of the files once, and the engine takes every file
 // staged at or before a group commit's first clock reading into that group
-// commit, in one transaction since the files fit one batch. A round starts one
-// existence age after the last at the earliest, so when no file went an age
-// without a write (widest) each file was written again before the next round:
-// a whole round commits all the files. Only the last commit of the window, the
-// next round of the files written after the one before it was taken, may carry
-// fewer. One with fewer files followed by another is a round split in two.
+// commit, in one transaction since the files fit one batch. When no file went
+// an age without a write (widest) each file was written again before the next
+// round: a whole round commits all the files. Only the last commit of the
+// window, the next round of the files written after the one before it was
+// taken, may carry fewer. One with fewer files followed by another is a round
+// split in two. The writes end before the window opens and the rounds run one
+// after another, so at most two commits count: the round in flight when the
+// writes ended and the next, for the files written after its take. A third is
+// another round or a split.
 //
 // decision: the check is on file counts, not on the commits' starts: a start is
 // read when the store transaction begins, after the journal sync of its batch,
@@ -344,6 +354,14 @@ func appendIntervalError(commits []existenceCommit, files int, widest, age time.
 			"existence commits %v, want at most one per existence interval: commit %d carries "+
 				"%d of %d files and another follows it, a round split in two",
 			commits, i+1, commits[i].files, files,
+		)
+	}
+
+	if len(commits) > 2 {
+		return fmt.Errorf(
+			"existence commits %v, want at most two, the round in flight when the writes ended "+
+				"and the next: %d is another round or a split",
+			commits, len(commits),
 		)
 	}
 
