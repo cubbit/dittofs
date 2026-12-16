@@ -1313,6 +1313,19 @@ func (f *Fixture) waitSpares() error {
 	return f.spares.WaitSpares(f.tb.Context())
 }
 
+// WaitPoolIdle blocks until the journal's spare pool writes nothing in the
+// background: no make, recycle or conditioning in flight, which WaitSpares
+// can return before they finish. The wait handle is required, so a missing
+// one is an error rather than a silent pass.
+func (f *Fixture) WaitPoolIdle(ctx context.Context) error {
+	f.tb.Helper()
+
+	if f.spares == nil {
+		return errors.New("fixture: the open handed over no spare-pool wait")
+	}
+	return f.spares.WaitIdle(ctx)
+}
+
 // WaitSeals blocks until every seal a roll left running behind its stream has
 // settled, the wait Repack uses at the journal's capacity. A roll seal's
 // headroom draw has landed before this returns.
