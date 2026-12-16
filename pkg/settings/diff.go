@@ -129,6 +129,9 @@ func diffEntry(was, e *entry, node entity.NodeID, only map[[16]byte]bool) []Chan
 			wasInstances, e.instances, id))...)
 	}
 
+	// ponytail: the per-thing block collects every entry before it keeps the
+	// ids in only, so a narrowed diff still costs O(things), not O(rebuilt);
+	// narrow the collection too if a section holds many things (#5563).
 	var wasThings map[thingAt]outcome
 	if was != nil {
 		wasThings = was.things
