@@ -190,15 +190,23 @@ func TestRFC8A_SyncedLossReadsLost(t *testing.T) {
 	p := bytes.Repeat([]byte("lost"), 1024)
 
 	write(t, f, other, 0, []byte("committed"))
-	write(t, f, id, 0, p)
 
-	// A fresh file's Commit waits for no recorded mark, so another file's
-	// group commit after the sync records the stream's mark, which covers a's
-	// record and is handed to the open as the proof it synced. a's own
-	// existence stays uncommitted: the loss record stays above its applied
-	// version, so the replay yields it (RFC 8 §2.5 step 3).
-	if _, _, err := f.E.Commit(t.Context(), f.Share.ID, id, 0, 0); err != nil {
-		t.Fatalf("Commit: %v", err)
+	// a's write goes to the journal alone and is synced there, so the engine
+	// never stages a: a group commit takes every file staged by its start,
+	// synced ones included (RFC 8 §5.2), and one that took a would commit its
+	// existence before the loss. Another file's group commit after the sync
+	// records the stream's mark, which covers a's record and is handed to the
+	// open as the proof it synced. a's own existence stays uncommitted: the
+	// loss record stays above its applied version, so the replay yields it
+	// (RFC 8 §2.5 step 3).
+	jid := journal.NewFileID(id)
+
+	if _, err := f.Handle().WriteAt(t.Context(), jid, 0, p, 0); err != nil {
+		t.Fatalf("journal WriteAt: %v", err)
+	}
+
+	if _, err := f.Handle().Sync(t.Context(), jid); err != nil {
+		t.Fatalf("journal Sync: %v", err)
 	}
 
 	if err := f.E.CommitExistence(t.Context(), f.Share.ID, other); err != nil {
