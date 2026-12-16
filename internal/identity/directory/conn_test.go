@@ -465,10 +465,7 @@ func serveA(t *testing.T, name string, addr netip.Addr) (string, <-chan string) 
 			if q.Unpack(buf[:n]) != nil || len(q.Questions) != 1 {
 				continue
 			}
-			select {
-			case asked <- q.Questions[0].Name.String():
-			default:
-			}
+			asked <- q.Questions[0].Name.String()
 			resp := dnsmessage.Message{
 				Header:    dnsmessage.Header{ID: q.ID, Response: true, Authoritative: true},
 				Questions: q.Questions,
@@ -511,13 +508,17 @@ func TestDialTLSResolvesThroughTheRecordsDNSServer(t *testing.T) {
 	if err := <-handshake; err != nil {
 		t.Errorf("the server's handshake: %v", err)
 	}
-	select {
-	case got := <-asked:
-		if got != "dc.corp.example." {
-			t.Errorf("the DNS server was asked for %q, want dc.corp.example.", got)
+	deadline := time.After(10 * time.Second)
+	for {
+		select {
+		case got := <-asked:
+			if got == "dc.corp.example." {
+				return
+			}
+		case <-deadline:
+			t.Error("the DNS server was never asked for dc.corp.example.")
+			return
 		}
-	case <-time.After(10 * time.Second):
-		t.Error("the DNS server was asked nothing")
 	}
 }
 

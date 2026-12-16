@@ -43,10 +43,10 @@ func TestComputerCallsSendNothingToAnUnverifiedServer(t *testing.T) {
 			err := tc.call(directory.Record{Address: addr, TrustRoots: ca.pem, Base: "DC=corp,DC=example"})
 			var he x509.HostnameError
 			if !errors.As(err, &he) {
-				t.Errorf("%s to a server named for another host: err %v, want x509.HostnameError", tc.name, err)
+				t.Fatalf("%s to a server named for another host: err %v, want x509.HostnameError", tc.name, err)
 			}
 			if errors.Is(err, directory.ErrRefused) {
-				t.Errorf("%s to a server named for another host: err %v, want not ErrRefused", tc.name, err)
+				t.Fatalf("%s to a server named for another host: err %v, want not ErrRefused", tc.name, err)
 			}
 			if hs := <-handshake; hs == nil {
 				t.Errorf("%s: the server's handshake succeeded, want it failed by the client", tc.name)

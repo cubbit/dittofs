@@ -7,13 +7,15 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
-	"github.com/cubbit/dittofs/internal/identity/directory"
 	logon "github.com/oiweiwei/go-msrpc/msrpc/nrpc/logon/v1"
 	"github.com/oiweiwei/go-msrpc/ssp/credential"
 	nlssp "github.com/oiweiwei/go-msrpc/ssp/netlogon"
+
+	"github.com/cubbit/dittofs/internal/identity/directory"
 )
 
 // A call that reaches a channel after its Close, as one queued on the
@@ -196,7 +198,10 @@ func TestChannelToAnUnreachableControllerIsNoRejection(t *testing.T) {
 		wantMapper bool
 	}{
 		{"endpoint mapper refuses", func(t *testing.T) DC {
-			d, err := redirect("127.0.0.1:"+closedPort(t)).Dial(ctx, directory.Record{}, "dc1.corp.example")
+			refuse := NewDialer(func(context.Context, string, string) (net.Conn, error) {
+				return nil, syscall.ECONNREFUSED
+			})
+			d, err := refuse.Dial(ctx, directory.Record{}, "dc1.corp.example")
 			if err != nil {
 				t.Fatalf("Dial: %v", err)
 			}
