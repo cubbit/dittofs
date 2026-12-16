@@ -97,6 +97,11 @@ func versionRuns(e entity.Extent, holes []hole, refs []entity.ChunkRef, ovs []ov
 		add(m.Extent)
 	}
 	if !removedThrough.IsZero() {
+		// decision: the floor applies from removedFrom to the end of e, not
+		// only where the newest removal reached: content past a deallocation's
+		// or clone's end older than removedThrough is floored too.
+		// Overturned by a per-file record of each removal's range kept until
+		// the journal holds nothing older under it.
 		cut(removedFrom)
 	}
 	slices.Sort(cuts)
