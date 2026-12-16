@@ -35,8 +35,8 @@ go build -o /var/tmp/fsfuzz-bin ./test/fsfuzz/cmd/fsfuzz   # as yourself, not ro
 ```
 
 Nightly, `dt` runs `fs-fuzz/samba` on a random block of rounds, `fs-fuzz/knfsd` as the NFSv3
-reference control, and `fs-fuzz/nfs` with DittoFS as the NFSv3 DUT. The log names the range and
-commit, and a failure names its round and the report directory. Replaying needs the fixture up
+reference control, and `fs-fuzz/nfs` with DittoFS as the NFSv3 DUT. The random cells' log names
+the range and commit, and a failure names its round and the report directory. Replaying needs the fixture up
 first (`fixture up --proto smb --dut ref`), then at that commit
 `fsfuzz run --proto smb --dut ref --gen <report's gen> --from <round> --count 1`, or from the
 report's `minimized.plan` when minimisation completed (`original.plan` is always there). An
@@ -50,8 +50,10 @@ directory under the same parent) reclaims a this-boot server a killed run left. 
 before a change to `ref.sh` keeps its old reference image, so rounds silently skip the options
 that change added: run `fixture down` and `fixture up` again, since `fixture up` rebuilds it.
 
-`fixture up --dut dfs` is the DittoFS side. It writes `env.json` with the reason dt reports
-the rounds not run, until the node serves SMB.
+`fixture up --proto smb --dut dfs` is the DittoFS SMB side. It writes `env.json` with the
+reason dt reports the rounds not run, until the node serves SMB. For NFS, `fixture up --proto
+nfs --vers 3 --dut dfs` takes `--dut-server`, `--dut-port` and `--dut-export` from the dt
+fixture.
 
 Build both as yourself: the rest runs as root, and root running `go build` would leave root's
 files in your Go caches. The workers run the fuzzer under the domain users' uids, so it goes

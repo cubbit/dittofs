@@ -290,6 +290,30 @@ func TestCommandOnTheClient(t *testing.T) {
 	}
 }
 
+// A root suite's command runs as root on the fixture's client: the fixture
+// is told to keep root, and dt's root wrapper carries it through sudo.
+func TestRootCommandOnTheClient(t *testing.T) {
+	fakeSudo(t)
+	server := &fakeServer{client: []string{"nsenter", "--"}}
+	start, _ := fakeFixture(t, func(context.Context) (fixtureServer, error) { return server, nil })
+	root, r := repo(t, `suites:
+  c:
+    cmd: "true"
+    needs: [root]
+    fixture: { profile: memory, nfs: export, client: namespace }
+`, withBins(map[string]string{"go.mod": goModule["go.mod"]}))
+	rep, out := runTarget(t, root, r, "c", false, start)
+	if o := rep.Outcomes[0]; o.Result != report.Passed {
+		t.Fatalf("outcome %+v\n%s", o, out)
+	}
+	if !server.clientRoot {
+		t.Error("the fixture's Command was not told the suite runs as root")
+	}
+	if !strings.Contains(out, "[dt] $ sudo -n env -C ") || !strings.Contains(out, "nsenter -- true") {
+		t.Errorf("printed:\n%s", out)
+	}
+}
+
 // A real run, which passes no start of its own, leaves a cell whose fixture
 // the DittoFS server can't serve yet not run, naming why, before it builds
 // {bin}; Blocked, which dt list reads, says the same.

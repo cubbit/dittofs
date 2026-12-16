@@ -294,7 +294,8 @@ Rules:
 
 The DittoFS side is built from the checkout under test, as the user, by `dt` into `{bin}`
 ([RFC 29 §3](../../docs/internals/rfcs/rfc-29-test-harness.md#Getting%20%60dt%60): root never runs `go build`).
-While the node serves no SMB, that side is reported not run.
+While the node serves no SMB, the SMB side is reported not run; the NFS side runs against
+the node's NFSv3 server.
 
 So that the fixture and the comparer can be tested before that, `--dut ref` runs the
 reference server against a second, independent reference server: the same image, its own

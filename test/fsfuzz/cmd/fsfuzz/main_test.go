@@ -161,6 +161,9 @@ func TestLoadKnown(t *testing.T) {
 	if got, err := loadKnown("ref", "smb", known, repo); err != nil || !got.Match("x", nil) {
 		t.Errorf("ref with an explicit file = %v, %v; want the entry", got, err)
 	}
+	if _, err := loadKnown("dfs", "nfs", filepath.Join(repo, "missing.yaml"), repo); err == nil {
+		t.Error("a missing explicit known file was accepted")
+	}
 }
 
 // artifactExec checks, on every replay, that the failing round is already on disk.

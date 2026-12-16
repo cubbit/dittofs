@@ -81,11 +81,10 @@ func (c *clients) enter(i int, wd string, argv ...string) []string {
 	return append(append(enter, "--"), argv...)
 }
 
-// asRootClient is argv run on client 1 as root, in dir, with env given by
-// the caller (dt's root wrapper or the inherited environment). It does not
-// add asRoot here: a root cell's outer wrapper already runs the command as
-// root, and dt running as root runs it as root already.
-func (c *clients) asRootClient(argv []string, dir string) []string {
+// rootClient is argv entered in client 1's namespaces, without changing whom
+// it runs as. The caller supplies root and env: run.go wraps it in sudo -n
+// env when dt runs as a user, or executes it as root when dt runs as root.
+func (c *clients) rootClient(argv []string, dir string) []string {
 	return c.enter(1, dir, argv...)
 }
 

@@ -99,7 +99,7 @@ func (s *Server) Command(argv []string, dir string, env []string, root bool) ([]
 		return argv, nil
 	}
 	if root {
-		return s.clients.asRootClient(argv, dir), nil
+		return s.clients.rootClient(argv, dir), nil
 	}
 	return s.clients.asUser(argv, dir, env)
 }

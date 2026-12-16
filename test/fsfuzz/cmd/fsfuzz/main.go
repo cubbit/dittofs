@@ -635,8 +635,10 @@ func loadKnown(dut, proto, explicit, repo string) (*fuzz.Known, error) {
 	path := explicit
 	if path == "" {
 		path = filepath.Join(repo, "test/fsfuzz/known-"+proto+".yaml")
+	} else if _, err := os.Stat(path); err != nil {
+		return nil, fmt.Errorf("known divergences %s: %w", path, err)
 	}
-	return fuzz.LoadKnown(path)
+	return fuzz.LoadKnown(path, proto)
 }
 
 // covCell is one mount value's round counts.
