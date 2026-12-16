@@ -54,7 +54,9 @@ that change added: run `fixture down` and `fixture up` again, since `fixture up`
 `fixture up --proto smb --dut dfs` is the DittoFS SMB side. It writes `env.json` with the
 reason dt reports the rounds not run, until the node serves SMB. For NFS, `fixture up --proto
 nfs --vers 3 --dut dfs` takes `--dut-server`, `--dut-port` and `--dut-export` from the dt
-fixture.
+fixture. The nightly `fs-fuzz/nfs` cell runs inside dt's namespaced client and mounts the nfsd
+filesystem again there first (`mount -t nfsd nfsd /proc/fs/nfsd`), so the reference exports on
+the client's own network stack rather than the host's.
 
 Build both as yourself: the rest runs as root, and root running `go build` would leave root's
 files in your Go caches. The workers run the fuzzer under the domain users' uids, so it goes

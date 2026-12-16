@@ -1160,7 +1160,10 @@ suites:
         # the client's network namespace, so it exports and listens there
         # rather than on the host's stack.
         # decision: starts non-blocking while known-nfs.yaml is untriaged;
-        # divergences are triaged under #8090.
+        # divergences are triaged under #8090. The explicit --known path makes a
+        # missing file fail instead of loading empty.
+        # A timed-out run receives SIGINT, which fsfuzz's signal handler uses to
+        # tear down the NFS fixture in this namespace before exiting.
         matrix: { nfs: ["3"] }
         fixture:
           server: dfs

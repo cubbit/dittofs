@@ -315,7 +315,7 @@ func TestRootCommandOnTheClient(t *testing.T) {
 			line = l
 		}
 	}
-	if line == "" || strings.Index(line, "sudo -n env -C ") > strings.Index(line, "nsenter -- true") || !strings.Contains(line, "sudo -n env -C ") {
+	if line == "" || !strings.Contains(line, "sudo -n env -C ") || strings.Index(line, "sudo -n env -C ") > strings.Index(line, "nsenter -- true") {
 		t.Errorf("root command not wrapped through sudo and nsenter in order:\n%s", out)
 	}
 }
