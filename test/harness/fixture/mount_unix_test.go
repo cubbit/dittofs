@@ -6,11 +6,13 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -297,6 +299,25 @@ func TestUnmount(t *testing.T) {
 				t.Errorf("directory: %v; dt's lines:\n%s", err, w.String())
 			}
 		})
+	}
+}
+
+// runFor's limit covers starting the command, not only waiting for it.
+func TestRunForBoundsStart(t *testing.T) {
+	// Must never be t.Parallel: holding ForkLock blocks every exec in the package until cleanup.
+	syscall.ForkLock.Lock()
+	t.Cleanup(syscall.ForkLock.Unlock)
+
+	result := make(chan error, 1)
+	go func() { result <- runFor(context.Background(), 100*time.Millisecond, []string{"true"}) }()
+
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("runFor returned %v, want %v", err, context.DeadlineExceeded)
+		}
+	case <-time.After(5 * time.Second): // bounded wait is the assertion
+		t.Fatal("runFor blocked past its limit while Start waited on ForkLock")
 	}
 }
 
