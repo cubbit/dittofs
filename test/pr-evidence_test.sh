@@ -35,6 +35,32 @@ testing() {
 expect() {
 	local name=$1 want=$2 text=$3 got out
 	out=$(env -u GITHUB_ACTIONS bash "$SCRIPT" "$WORK/body.md" 2>&1); got=$?
+	judge_run "$name" "$want" "$text" "$got" "$out"
+}
+
+# expect_within NAME SECONDS WANT_EXIT WANT_TEXT: expect, but the check must
+# end within SECONDS, or it fails and is killed with all it started.
+expect_within() {
+	local name=$1 limit=$2 want=$3 text=$4 pid deadline
+	set -m   # its own process group, so a kill reaches its awk too
+	env -u GITHUB_ACTIONS bash "$SCRIPT" "$WORK/body.md" >"$WORK/out" 2>&1 &
+	pid=$!
+	set +m
+	deadline=$((SECONDS + limit))
+	while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$deadline" ]; do sleep 0.2; done
+	if kill -0 "$pid" 2>/dev/null; then
+		kill -- -"$pid" 2>/dev/null
+		wait "$pid" 2>/dev/null
+		fail "$name: still running after ${limit}s"
+		return
+	fi
+	wait "$pid"
+	judge_run "$name" "$want" "$text" "$?" "$(cat "$WORK/out")"
+}
+
+# judge_run NAME WANT_EXIT WANT_TEXT GOT_EXIT OUTPUT
+judge_run() {
+	local name=$1 want=$2 text=$3 got=$4 out=$5
 	if [ "$got" -ne "$want" ]; then
 		fail "$name: exit $got, want $want; output: $out"
 	elif [ -z "$text" ] && [ -n "$out" ]; then
@@ -177,8 +203,14 @@ expect "a span closes only on a run as long as the one that opened it" 0 ""
 testing "$FAILS" '`<command> on CI'
 expect "a backtick with no match hides no placeholder" 1 "placeholder <command>"
 
+testing "$FAILS" 'CI, <comm`and>'
+expect "a backtick with no match keeps the texts beside it apart" 0 ""
+
 body "## Testing\n\n- **Fails without the fix:** $FAILS\n- **Ran:** CI, and the usage:\n\n      usage: dfs <command>\n"
 expect "a <command> in an indented code block still counts" 1 "placeholder <command>"
+
+body "## Testing\n\n- **Fails without the fix:** $FAILS\n- **Ran:** \`dfs\n  <command>\` locally\n"
+expect "a code span across two lines hides no placeholder" 1 "placeholder <command>"
 
 # The output separator: a body that holds it cannot split a field.
 body "## Testing\n\n- **Fails without the fix:** not applicable:\037a docs-only change\n- **Ran:** $RAN\n"
@@ -199,6 +231,18 @@ expect "a fence in a nested list closes at its own indentation" 0 ""
 
 body "## Testing\n\n\`\`\`x\`\`\` is a note\n\n- **Fails without the fix:** $FAILS\n- **Ran:** $RAN\n"
 expect "a backtick line with a backtick after its run opens no fence" 0 ""
+
+# A long line of backtick runs that never close, then pairs of single ones:
+# one pass over the line takes about a second, a walk that rescans the rest of
+# the line at each run takes minutes. The placeholder at its end shows the
+# whole line was read.
+awk 'BEGIN {
+	printf "## Testing\n\n- **Fails without the fix:** x\n- **Ran:** "
+	for (k = 3; k <= 7; k++) { for (i = 0; i < k; i++) printf "`"; printf " " }
+	for (i = 0; i < 600000; i++) printf "` "
+	print "CI, <command>"
+}' >"$WORK/body.md"
+expect_within "a 1.2 MB line of backtick runs is read in one pass" 20 1 "placeholder <command>"
 
 # Every failure is reported, not only the first.
 testing "" ""

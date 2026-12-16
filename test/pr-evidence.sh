@@ -31,8 +31,10 @@
 # of it. HTML comments are not text, and a blank line inside one is not a
 # blank line: the template's guidance lives in them, so a field holding only
 # its comment is empty. A placeholder counts only outside code spans and
-# fenced code blocks, so `dfs <command>` quoted as code is evidence; one in an
-# indented code block still counts, so fence such a block.
+# fenced code blocks, so `dfs <command>` quoted as code is evidence. A code
+# span here ends with its line, so one that wraps onto the next line hides
+# nothing, and a placeholder in an indented code block still counts: keep a
+# span on one line, and fence such a block.
 #
 # Fences follow CommonMark closely enough for a PR body: a `#` line inside one
 # is not a heading; it closes only on a run of its own character at least as
@@ -82,32 +84,42 @@ fields() {
 			}
 			return w
 		}
-		# s without its code spans: a run of backticks, up to the next run of
-		# exactly as many. A run with no match is text.
-		function uncode(s,   out, i, n, r, j, m, k) {
-			out = ""
-			while ((i = index(s, "`")) > 0) {
-				out = out substr(s, 1, i - 1)
-				s = substr(s, i)
-				n = run(s, "`")
-				r = substr(s, n + 1); k = n
-				while ((j = index(r, "`")) > 0) {
-					m = run(substr(r, j), "`")
-					k += j - 1 + m
-					if (m == n) break
-					r = substr(r, j + m)
-				}
-				if (j > 0) s = substr(s, k + 1)
-				else { out = out substr(s, 1, n); s = substr(s, n + 1) }
+		# Adds to the field f the pieces of s outside its code spans: a span
+		# runs from a run of backticks to the next run of exactly as many, and
+		# a run with no match is text. One pass over s and one over its runs,
+		# and pieces rather than a growing string, so a long line of runs that
+		# never close costs no more than its length.
+		function uncode(s, f,   part, n, txt, len, m, k, nxt, last, i) {
+			# Cut s at each backtick: a run of len backticks leaves len - 1
+			# empty parts between the texts on either side of it.
+			n = split(s, part, "`")
+			txt[1] = part[1]; m = 0; k = 2
+			while (k <= n) {
+				m++; len[m] = 1
+				while (k < n && part[k] == "") { len[m]++; k++ }
+				txt[m + 1] = part[k]; k++
 			}
-			return out s
+			# The next run of the same length after each run, or 0.
+			for (i = m; i >= 1; i--) {
+				nxt[i] = (len[i] in last) ? last[len[i]] : 0
+				last[len[i]] = i
+			}
+			piece[f, ++pieces[f]] = txt[1]; i = 1
+			while (i <= m) {
+				# A run with no match stays text: one backtick keeps the texts
+				# on either side of it apart.
+				if (nxt[i]) i = nxt[i]
+				else piece[f, ++pieces[f]] = "`"
+				piece[f, ++pieces[f]] = txt[i + 1]; i++
+			}
 		}
 		function append(text, code) {
 			if (field == "") return
 			# The separator of the output, so the body cannot forge a field.
 			gsub("\037", " ", text)
 			val[field] = val[field] " " text
-			prose[field] = prose[field] " " (code ? "" : uncode(text))
+			piece[field, ++pieces[field]] = " "
+			if (!code) uncode(text, field)
 		}
 		{
 			sub(/\r$/, "")
@@ -182,7 +194,11 @@ fields() {
 		}
 		END {
 			if (seen) print "section"
-			for (f in has) print f "\037" val[f] "\037" prose[f]
+			for (f in has) {
+				printf "%s\037%s\037", f, val[f]
+				for (i = 1; i <= pieces[f]; i++) printf "%s", piece[f, i]
+				printf "\n"
+			}
 		}
 	'
 }
