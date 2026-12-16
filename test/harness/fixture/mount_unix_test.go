@@ -304,6 +304,7 @@ func TestUnmount(t *testing.T) {
 
 // runFor's limit covers starting the command, not only waiting for it.
 func TestRunForBoundsStart(t *testing.T) {
+	// Must never be t.Parallel: holding ForkLock blocks every exec in the package until cleanup.
 	syscall.ForkLock.Lock()
 	t.Cleanup(syscall.ForkLock.Unlock)
 

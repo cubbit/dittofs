@@ -12,6 +12,7 @@ import (
 // umountTimeboxed's timeout covers starting umount, not only waiting for it.
 func TestUmountTimeboxedBoundsStart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "not-mounted")
+	// Must never be t.Parallel: holding ForkLock blocks every exec in the package until cleanup.
 	syscall.ForkLock.Lock()
 	t.Cleanup(syscall.ForkLock.Unlock)
 
