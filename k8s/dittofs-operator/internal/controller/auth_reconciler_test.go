@@ -336,7 +336,7 @@ func TestProvisionOperatorAccount_UserAlreadyExists(t *testing.T) {
 }
 
 // TestReconcileAuth_DBReset_ReprovisionsAuthenticatableSecret is the regression
-// test for #1182. It reproduces a control-plane DB reset: the credentials Secret
+// test for a control-plane DB reset. It reproduces a control-plane DB reset: the credentials Secret
 // survives in K8s but the operator user is wiped from the DB. The first reconcile
 // takes the refresh path, both refresh and re-login fail (user gone), so the stale
 // Secret is deleted. The second reconcile re-provisions from scratch. The invariant
@@ -752,8 +752,8 @@ func TestComputeBackoff_NegativeRetry(t *testing.T) {
 	}
 }
 
-// TestReconcileAdminCredentials_MigratesLegacySecret verifies the #1412 rename
-// migration: when only the pre-rename bootstrap Secret exists, the operator
+// TestReconcileAdminCredentials_MigratesLegacySecret verifies the admin Secret's
+// rename migration: when only the pre-rename bootstrap Secret exists, the operator
 // adopts its password under the new name (generating a fresh one would diverge
 // from the already-bootstrapped server and lock out operator provisioning) and
 // garbage-collects the legacy Secret.
@@ -798,7 +798,7 @@ func TestReconcileAdminCredentials_MigratesLegacySecret(t *testing.T) {
 }
 
 // TestProvisionOperatorAccount_StaleAdminPassword_EmitsActionableEvent verifies
-// the #1413 mitigation: a rejected admin login during provisioning emits an
+// the stale-password mitigation: a rejected admin login during provisioning emits an
 // actionable AdminBootstrapUnauthorized event instead of an opaque 401.
 func TestProvisionOperatorAccount_StaleAdminPassword_EmitsActionableEvent(t *testing.T) {
 	ds := newTestDittoServer("test-server", "default")
@@ -883,10 +883,10 @@ func TestReconcileAdminCredentials_LegacyReadError_AbortsWithoutRegenerating(t *
 }
 
 // TestProvisionOperatorAccount_UserProvidedRef_StalePassword_EmitsTailoredEvent
-// verifies #1413: when the user supplied spec.identity.admin.passwordSecretRef,
-// a rejected admin login emits AdminCredentialUnauthorized (not the bootstrap
-// reason) and names the referenced key — the bootstrap/dfsctl advice would be
-// misleading here.
+// verifies the stale-password mitigation when the user supplied
+// spec.identity.admin.passwordSecretRef: a rejected admin login emits
+// AdminCredentialUnauthorized (not the bootstrap reason) and names the
+// referenced key, since the bootstrap/dfsctl advice would mislead here.
 func TestProvisionOperatorAccount_UserProvidedRef_StalePassword_EmitsTailoredEvent(t *testing.T) {
 	const userKey = "adminpw"
 	ds := newTestDittoServer("test-server", "default")

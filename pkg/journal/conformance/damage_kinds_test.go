@@ -91,7 +91,7 @@ func recordOf(t *testing.T, f *journaltest.Fixture, kind uint8) (string, int64) 
 }
 
 // TestDamage_BitFlipHeaderOnlyKinds checks RFC 28 section 4.4's bit flips
-// over the header-only records epic 9b appends — release, offloaded, hold,
+// over the header-only records the journal appends — release, offloaded, hold,
 // unhold and stamp; the unmark has a row of its own below — over a journal
 // shut cleanly and one crashed, each open scanning the active segment: the
 // flipped record fails its checksum, the open proceeds, and the file's read

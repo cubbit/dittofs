@@ -15,6 +15,7 @@ linters:
     - lll
     - misspell
     - nakedret
+    - nolintlint
     - prealloc
     - revive
     - staticcheck
@@ -22,6 +23,11 @@ linters:
     - unparam
     - unused
   settings:
+    # As the root's: a //nolint names its linter and says why after its own //.
+    nolintlint:
+      require-specific: true
+      require-explanation: true
+      allow-unused: true
     revive:
       rules:
         - name: comment-spacings

@@ -70,7 +70,7 @@ const (
 	// smbAdapterType is the canonical sanitized type string for the SMB adapter.
 	smbAdapterType = "smb"
 
-	// Network-discovery ports (issue #1609). mDNS is a shared, host-level
+	// Network-discovery ports. mDNS is a shared, host-level
 	// responder (one per pod); WS-Discovery (UDP responder + HTTP metadata) is
 	// SMB-only. IMPORTANT: IP multicast (mDNS 224.0.0.251, WSD 239.255.255.250)
 	// does NOT traverse standard Kubernetes CNIs or a ClusterIP/LoadBalancer
@@ -200,7 +200,7 @@ func buildAdapterServicePorts(adapterType string, info AdapterInfo) []corev1.Ser
 		ports = append(ports,
 			// NLM/NSM/MOUNT are served over UDP on the NFS data port when the
 			// UDP transport is enabled; expose that port over UDP so BSD/macOS
-			// NFSv3 lock clients can reach rpc.lockd/rpc.statd (issue #1353).
+			// NFSv3 lock clients can reach rpc.lockd/rpc.statd.
 			corev1.ServicePort{
 				Name:       portName + "-udp",
 				Port:       int32(info.Port),
@@ -210,7 +210,7 @@ func buildAdapterServicePorts(adapterType string, info AdapterInfo) []corev1.Ser
 		)
 	}
 
-	// Network discovery (issue #1609). Each adapter's Service exposes the mDNS
+	// Network discovery. Each adapter's Service exposes the mDNS
 	// port; SMB additionally exposes the WS-Discovery UDP + HTTP metadata ports.
 	// Multicast does not traverse standard CNIs — see the port constants.
 	ports = append(ports, corev1.ServicePort{
@@ -563,7 +563,7 @@ func (r *DittoServerReconciler) reconcileContainerPorts(ctx context.Context, ds 
 
 	// Discovery ports live on the shared pod, so add them once (deduped across
 	// adapters), not per adapter: the mDNS responder when any adapter is active,
-	// and the WS-Discovery UDP + HTTP ports when SMB is active (issue #1609).
+	// and the WS-Discovery UDP + HTTP ports when SMB is active.
 	smbActive := false
 	for adapterType := range activeAdapters {
 		if isSMBAdapter(adapterType) {

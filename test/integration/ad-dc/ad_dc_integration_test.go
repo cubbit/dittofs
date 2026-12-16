@@ -275,7 +275,7 @@ func setupADDC(t *testing.T) (dcIP string) {
 	// ACL on the sysvol share (smbd.set_nt_acl) is denied on an overlayfs-backed
 	// container filesystem (e.g. Docker Desktop on macOS), aborting provisioning.
 	// CI's overlay2-on-ext4 happens to allow it unprivileged, but requiring it
-	// keeps the fixture portable across developer machines (issue #1252).
+	// keeps the fixture portable across developer machines.
 	if out, err := adDockerCombined("run", "-d",
 		"--platform", "linux/amd64",
 		"--privileged",

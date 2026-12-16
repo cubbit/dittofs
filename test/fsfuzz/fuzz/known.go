@@ -27,7 +27,7 @@ type Known struct {
 type KnownEntry struct {
 	Signature string `yaml:"signature"`
 	Reason    string `yaml:"reason"`
-	Issue     string `yaml:"issue,omitempty"` // "#123", "123" or a URL
+	Issue     string `yaml:"issue,omitempty"` // the issue's number, with or without its hash, or its URL
 	Spec      string `yaml:"spec,omitempty"`  // the rule a by-design difference follows, "RFC 22 §12.2"
 	// Where narrows the entry to a mount-option set, as RFC 29 scopes a known
 	// entry by its cell. Empty matches every set; every listed option and

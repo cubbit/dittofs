@@ -545,7 +545,7 @@ func TestReconcileContainerPorts_AddsAdapterPorts(t *testing.T) {
 
 	ports := updated.Spec.Template.Spec.Containers[0].Ports
 	// nfs, api (static) + adapter-nfs, portmapper TCP+UDP, and the shared mDNS
-	// discovery port (issue #1609).
+	// discovery port.
 	if len(ports) != 6 {
 		t.Fatalf("Expected 6 ports (nfs, api, adapter-nfs, %s, %s, %s), got %d: %v", portmapperContainerPortName, portmapperUDPContainerPortName, mdnsContainerPortName, len(ports), portNames(ports))
 	}
@@ -1020,7 +1020,7 @@ func TestSyncManagedAnnotations_ClearsAll(t *testing.T) {
 
 func TestBuildAdapterServicePorts_NFS(t *testing.T) {
 	ports := buildAdapterServicePorts("nfs", AdapterInfo{Port: 12049, Portmapper: true})
-	// NFS TCP + portmapper TCP + portmapper UDP + NFS data port UDP + mDNS (#1609).
+	// NFS TCP + portmapper TCP + portmapper UDP + NFS data port UDP + mDNS.
 	if len(ports) != 5 {
 		t.Fatalf("Expected 5 ports for NFS, got %d: %v", len(ports), servicePortNames(ports))
 	}
@@ -1054,7 +1054,7 @@ func TestBuildAdapterServicePorts_NFS(t *testing.T) {
 
 func TestBuildAdapterServicePorts_SMB(t *testing.T) {
 	ports := buildAdapterServicePorts("smb", AdapterInfo{Port: 12445})
-	// SMB TCP (no portmapper) + mDNS + WS-Discovery UDP + WS-Discovery metadata (#1609).
+	// SMB TCP (no portmapper) + mDNS + WS-Discovery UDP + WS-Discovery metadata.
 	if len(ports) != 4 {
 		t.Fatalf("Expected 4 ports for SMB, got %d: %v", len(ports), servicePortNames(ports))
 	}

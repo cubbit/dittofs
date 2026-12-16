@@ -201,7 +201,7 @@ func endZeroSlotWithConsumer(t *testing.T) (e streamEnv, rec *endRecorder, id co
 	return e, rec, id, b.p.Loc.Off + b.p.Loc.Len, aEnd
 }
 
-// TestEndTheEventIsHandedOverOnce checks R49 as epic 8 revises it: a failed
+// TestEndTheEventIsHandedOverOnce checks R49: a failed
 // append — the zero-slot choreography — hands its consumer exactly one end
 // event, naming the stream, the ended segment, the append's cause, the failed
 // slot, the failure itself and the synced-through the window reads from, and

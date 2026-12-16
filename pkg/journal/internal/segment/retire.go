@@ -492,7 +492,7 @@ func (r *Retirer) unlink(id core.SegmentID, st State) (Retirement, error) {
 	// re-syncs it into a signal — because RFC 1 §5.1 rules that "a sync
 	// that failed MUST NOT satisfy, by a later success, a Sync for
 	// writes made before the failure", and §5.3 reaches a directory sync
-	// that lost a removal the same way: the retry would tell epic 9's
+	// that lost a removal the same way: the retry would tell the segment
 	// index the removal record is safe where the crash answer says the
 	// file may still sit on disk. No new error is returned either: the
 	// unlink itself succeeded, so a retry would only count a double
@@ -669,10 +669,10 @@ func (r *Retirer) Start() {
 // first; the queue is dropped rather than drained, and a pass Stop interrupts
 // drops the ids it was still to run.
 //
-// decision: the queue is dropped at Stop, because epic 9 re-hands every
-// not-held segment at the next open — a segment left queued is found again by
+// decision: the queue is dropped at Stop, because the next open re-hands
+// every not-held segment — a segment left queued is found again by
 // the open's scan, so draining it can only spend storage time at close.
-// Withdrawn if T5.11's close ever needs the queue drained before the set
+// Withdrawn if the journal's close ever needs the queue drained before the set
 // shuts.
 func (r *Retirer) Stop() {
 	// done closes under the mutex, which orders this Stop against Start:
@@ -787,8 +787,8 @@ func (r *Retirer) pass() {
 		_, listed := r.queued[id]
 		r.mu.Unlock()
 		if stopped {
-			// The rest of the queue is dropped with the retirer: epic 9
-			// re-hands every not-held segment at the next open.
+			// The rest of the queue is dropped with the retirer: the next
+			// open re-hands every not-held segment.
 			break
 		}
 		// decision: the skip is best-effort. A direct Retire that completes

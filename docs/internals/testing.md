@@ -552,6 +552,12 @@ characters. A `docs:` or `chore(release):` commit may change only documentation,
 skip its diff (Repo Checks' `commit-type-matches-diff.sh`).
 Commits and pull request descriptions carry no AI attribution trailers (`no-ai-attribution.sh`).
 
+**Comments and escape hatches say why.** Repo Checks fail a Go comment that names an issue, a pull
+request or a plan's ID (`no-comment-references.sh`), and a `Skip()`, `SkipNow()` or empty skip
+reason with no `// decision:` comment on its line or right above it (`skip-reasons.sh`). Go
+Checks' golangci-lint fails a `//nolint` that does not name its linter and give its reason after
+its own `//`: `//nolint:staticcheck // the reason` (nolintlint).
+
 **Where the results are.**
 
 - **The `gate` job's summary:** one page with every blocking cell's report.

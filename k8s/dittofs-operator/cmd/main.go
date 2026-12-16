@@ -54,7 +54,7 @@ func init() {
 	// +kubebuilder:scaffold:scheme
 }
 
-// nolint:gocyclo
+//nolint:gocyclo // the scaffold's main parses every flag and starts every controller
 func main() {
 	var metricsAddr string
 	var metricsCertPath, metricsCertName, metricsCertKey string
@@ -191,7 +191,7 @@ func main() {
 		Scheme: mgr.GetScheme(),
 		// The reconcilers emit events through record.EventRecorder; switching to
 		// mgr.GetEventRecorder would change the emitted event schema.
-		Recorder: mgr.GetEventRecorderFor("dittoserver-controller"), //nolint:staticcheck
+		Recorder: mgr.GetEventRecorderFor("dittoserver-controller"), //nolint:staticcheck // kept for the event schema
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "DittoServer")
 		os.Exit(1)

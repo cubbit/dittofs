@@ -25,7 +25,7 @@ type NLMCaseResult struct {
 // nlmInteropBinaries are the host tools the netns-isolated real-NLM harness
 // needs. Real NFSv3 NLM locking (no `nolock`) requires the server and client to
 // live in separate network namespaces, each with its own rpcbind — see
-// docs/internals/testing.md and issue #1503.
+// docs/internals/testing.md.
 var nlmInteropBinaries = []string{
 	"ip", "unshare", "rpcbind", "rpc.statd", "rpcinfo",
 	"mount.nfs", "mount.cifs", "python3", "bash",

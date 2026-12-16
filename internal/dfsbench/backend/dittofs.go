@@ -140,8 +140,8 @@ SQL`, db, user, pass)
 }
 
 func init() {
-	// DittoFS is registered once per durability tier {local, writeback, remote}
-	// (#1758). The metadata store (badger) and the block store (fs-local cache +
+	// DittoFS is registered once per durability tier {local, writeback, remote}.
+	// The metadata store (badger) and the block store (fs-local cache +
 	// S3 remote) are identical across all three, so a run across them isolates
 	// the tier axis, which governs the write-ack durability barrier.
 	//

@@ -8,8 +8,8 @@ import (
 
 // A pooled reply's attach and release allocates nothing per round: the
 // parts' lists keep their capacity past its release and the tail continues
-// past the ended part in the reply's own charged bytes (epic 4's rule 4,
-// no allocation per segment).
+// past the ended part in the reply's own charged bytes (no allocation
+// per segment).
 func TestAttachAllocatesNothingPerSegment(t *testing.T) {
 	if underRace {
 		t.Skip("under -race sync.Pool keeps allocating")

@@ -175,7 +175,7 @@ func TestManagedMatrix_NoEvictSkipsColdPass(t *testing.T) {
 }
 
 // TestDittofsDurabilityTiers asserts the three badger durability-tier variants
-// (#1758) register under distinct names, all Native on every protocol, with
+// register under distinct names, all Native on every protocol, with
 // distinct Tier strings — the axis the QoS matrix expands over.
 func TestDittofsDurabilityTiers(t *testing.T) {
 	tiers := map[string]bool{} // Tier string per variant, must be distinct

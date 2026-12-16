@@ -1155,7 +1155,7 @@ func TestTheProofsOpenOfASegmentTakesTheReadersBound(t *testing.T) {
 
 // TestTheTailProofNeverJudgesARecordTheFeedWithheld holds the whole-withhold
 // rule over the proof: a record whose seq the directory's failed list names —
-// T7.5's feed withholds it whole, so it is neither proven nor handed over —
+// the feed withholds it whole, so it is neither proven nor handed over —
 // is not a tail candidate at all, not even judged, though its header reads
 // healthy: it is planted with a rotted payload on purpose, so a proof that
 // first-read it would judge it torn and cut the segment at its own start.

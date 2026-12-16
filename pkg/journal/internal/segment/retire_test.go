@@ -2739,8 +2739,8 @@ func TestRetireUnlinkKicksTheRefill(t *testing.T) {
 
 // TestRetireStopDropsTheRestOfAnInterruptedPass: a Stop that lands while a
 // pass is mid-queue joins the in-flight retirement only — the ids the pass
-// was still to run are dropped with the retirer, for epic 9 re-hands every
-// not-held segment at the next open, and draining them can only spend storage
+// was still to run are dropped with the retirer, for the next open re-hands every
+// not-held segment, and draining them can only spend storage
 // time at close. It catches a pass that runs every copied id regardless,
 // which would make Stop wait out each id's reader drain and removal.
 func TestRetireStopDropsTheRestOfAnInterruptedPass(t *testing.T) {
