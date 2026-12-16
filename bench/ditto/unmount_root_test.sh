@@ -12,32 +12,37 @@
 # one's, the client's volume and server lists, its shutdown state, and whether a write and a
 # read on it work, before and after the reader lets go. Those lines fail nothing.
 #
-# It needs root, knfsd (rpc.nfsd, rpc.mountd, exportfs), mount.nfs, rpcbind answering on
-# 127.0.0.1, and an NFS client with the shutdown file; without one it says which and exits 75,
-# which dt reports as a command that ran nothing. It also stops short on a host whose NFS server
-# or rpc.mountd already runs, since it stops the ones it starts. On every exit it shuts down,
-# kills and unmounts what it started, then takes away the export, the server and its directory,
-# and fails if anything of its own is left.
+# The server, its rpcbind, its export table and both mounts live in a network and mount
+# namespace of the test's own, so the host's port 2049, NFS server, rpcbind and mount table are
+# never touched: the namespace mounts its own nfsd file system, and its own sysfs, where
+# /sys/fs/nfs shows only the namespace's NFS clients. The host's NFS state is read before and
+# after, and a change fails the test.
 #
-# Usage: sudo bench/ditto/unmount_root_test.sh
+# It needs root, the kernel's NFS server and client, unshare, ip, rpcbind, knfsd's tools and
+# mount.nfs, and an NFS client with the shutdown file; without one it says which and exits 75,
+# which dt reports as a command that ran nothing. Run by a user other than root, it runs itself
+# again under sudo -n, as a queued job needs. On every exit it shuts down, kills and unmounts
+# what it started, then stops its servers, and fails if anything of its own is left.
+#
+# Usage: bench/ditto/unmount_root_test.sh
 
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SELF="$HERE/${BASH_SOURCE[0]##*/}"
 # shellcheck source=unmount.sh
 . "$HERE/unmount.sh"
 
 SECS=5     # force_unmount's bound on each forced unmount
 BOUND=30   # seconds the killed writer, the sync and the reader get to end
-# Two forced unmounts with their KILLs five seconds later, then the lazy one.
-FU_BOUND=$((2 * (SECS + 5) + 10))
+# Two forced unmounts, each with its KILL after the grace force_unmount gives, then the lazy one.
+FU_BOUND=$((2 * (SECS + UNMOUNT_KILL_AFTER) + 10))
 # night.sh's NFSv3 options, hard as they are by default.
 OPTS=vers=3,tcp,mountproto=tcp,nolock,sec=sys,rsize=1048576,wsize=1048576,nosuid,nodev,hard
 EXIT_NOT_RUN=75
 FAILURES=0
 
-TMP="" EXPORT="" M1="" M2="" DEV1="" DEV2="" W="" H="" S="" MOUNTD="" VERSIONS=""
-NFSD_OURS="" EXPORTED="" NFSD_FS_OURS=""
+TMP="" EXPORT="" M1="" M2="" DEV1="" DEV2="" W="" H="" S="" MOUNTD="" RPCBIND="" NFSD_OURS=""
 BG=()
 
 ok()   { echo "ok: $1"; }
@@ -91,14 +96,70 @@ bounded() {
 # stat. The test's mount points carry no character the table escapes.
 mounted_dev() { awk -v m="$1" '$5 == m { d = $3 } END { if (d == "") exit 1; print d }' /proc/self/mountinfo; }
 
-# listed DEV: whether the NFS client still lists superblock DEV, which it does until the
-# superblock's last holder lets go, mounted or not. Only this test mounts NFS while it runs, so
-# a device it recorded names its own superblock.
-listed() { test -n "$1" && awk -v d="$1" '$4 == d { f = 1 } END { exit !f }' /proc/fs/nfsfs/volumes 2>/dev/null; }
+# --- The host's side: root, the tools, the host's NFS state before and after, and the namespace.
+
+# host_state: what of the host's NFS state the test must leave as it found it.
+host_state() {
+    echo "nfsd threads: $(cat /proc/fs/nfsd/threads 2>/dev/null || echo none)"
+    echo "nfsd versions: $(cat /proc/fs/nfsd/versions 2>/dev/null || echo none)"
+    echo "port 2049: $(listening 2049 && echo listening || echo free)"
+    echo "rpcbind:"
+    rpcinfo -p 127.0.0.1 2>/dev/null | sort
+    echo "exports:"
+    cat /var/lib/nfs/etab 2>/dev/null
+    echo "NFS volumes:"
+    cat /proc/fs/nfsfs/volumes 2>/dev/null
+    echo "mounts under $TMP:"
+    awk -v t="$TMP/" 'index($5, t) == 1 { print $5 }' /proc/self/mountinfo
+}
+
+if test "${1:-}" != --in-namespace; then
+    if test "$(id -u)" -ne 0; then
+        sudo -n true 2>/dev/null ||
+            skip "needs root, or sudo without a password: it starts knfsd, exports a directory and mounts it"
+        exec sudo -n "$SELF" "$@"
+    fi
+    for c in unshare ip rpcbind rpc.nfsd rpc.mountd exportfs mount.nfs rpcinfo setsid ps umount timeout; do
+        command -v "$c" >/dev/null || skip "no $c on the PATH"
+    done
+    test -d /var/lib/nfs || skip "no /var/lib/nfs: knfsd's tools are not installed"
+    modprobe nfsd 2>/dev/null || true
+    modprobe nfs 2>/dev/null || true
+
+    TMP="$(mktemp -d /var/tmp/unmount-root-test.XXXXXX)"
+    host_state >"$TMP/host-before"
+    # Private mounts, so nothing the namespace mounts reaches the host's mount table.
+    unshare --net --mount --propagation private -- "$SELF" --in-namespace "$TMP" &
+    INNER=$!
+    trap 'kill -TERM "$INNER" 2>/dev/null' INT TERM HUP
+    # A wait cut short by a signal leaves the namespace's run going: wait again for its cleanup.
+    while :; do
+        wait "$INNER"
+        rc=$?
+        running "$INNER" || break
+    done
+    host_state >"$TMP/host-after"
+    if ! changed="$(diff "$TMP/host-before" "$TMP/host-after")"; then
+        echo "LEFTOVER: the host's NFS state changed:"
+        echo "$changed"
+        rc=1
+    fi
+    m="$(awk -v t="$TMP/" 'index($5, t) == 1 { print $5 }' /proc/self/mountinfo)"
+    if test -n "$m"; then
+        echo "LEFTOVER: host mounts under $TMP: $m"
+        rc=1
+    else
+        rm -rf --one-file-system "$TMP"
+    fi
+    exit "$rc"
+fi
+
+# --- In the namespace: the test itself.
 
 start_nfsd() {
     local v novers=()
     # Every version the kernel lists beside 3 is turned off, as night.sh does.
+    # shellcheck disable=SC2013 # the file is one line of blank-separated versions, split on purpose
     for v in $(sed 's/[-+]//g' /proc/fs/nfsd/versions); do
         test "$v" = 3 || novers+=(--no-nfs-version "$v")
     done
@@ -117,11 +178,23 @@ stop_nfsd() {
     return 1
 }
 
+# stop PID: TERM first, so a server takes its registrations out of rpcbind, then KILL.
+stop() {
+    test -n "$1" && kill -0 "$1" 2>/dev/null || return 0
+    kill -TERM "$1" 2>/dev/null
+    wait_exit 5 "$1" || kill -KILL "$1" 2>/dev/null
+    wait "$1" 2>/dev/null
+}
+
+# listed DEV: whether the NFS client still lists superblock DEV, which it does until the
+# superblock's last holder lets go, mounted or not. The namespace's list holds its own alone.
+listed() { test -n "$1" && awk -v d="$1" '$4 == d { f = 1 } END { exit !f }' /proc/fs/nfsfs/volumes 2>/dev/null; }
+
 cleanup() {
     local rc=$? p d m left=() still=()
     trap '' INT TERM HUP
-    # Every client of this test's server is shut down first, so nothing below waits on it. The
-    # write is the cleanup's own, not unmount.sh's: a broken force_unmount must still clean up.
+    # Every client of the namespace's server is shut down first, so nothing below waits on it.
+    # The write is the cleanup's own, not unmount.sh's: a broken force_unmount must still clean up.
     for d in "$DEV1" "$DEV2"; do
         listed "$d" && test -e "/sys/fs/nfs/$d/shutdown" && echo 1 >"/sys/fs/nfs/$d/shutdown" &&
             note "cleanup: shut down the client of $d"
@@ -139,26 +212,13 @@ cleanup() {
         test -n "$p" || continue
         if running "$p"; then still+=("$(describe "$p")"); else wait "$p" 2>/dev/null; fi
     done
-    if test -n "$TMP"; then
-        for m in "$M2" "$M1"; do
-            mounted_dev "$m" >/dev/null || continue
-            timeout -k 5 10 umount -f "$m" 2>/dev/null || umount -l "$m" 2>/dev/null || true
-        done
-    fi
-    if test -n "$NFSD_OURS"; then
-        stop_nfsd || true
-        echo "$VERSIONS" >/proc/fs/nfsd/versions 2>/dev/null || true
-    fi
-    if test -n "$MOUNTD" && kill -0 "$MOUNTD" 2>/dev/null; then
-        # TERM first, so mountd takes its registration out of rpcbind.
-        kill -TERM "$MOUNTD" 2>/dev/null
-        wait_exit 5 "$MOUNTD" || kill -KILL "$MOUNTD" 2>/dev/null
-        wait "$MOUNTD" 2>/dev/null
-    fi
-    if test -n "$EXPORTED"; then exportfs -u "127.0.0.1:$EXPORT" 2>/dev/null || true; fi
-    # The connections the stopped server accepted, and only when the server was this test's.
-    if test -n "$NFSD_OURS"; then ss -K state established '( sport = :2049 )' >/dev/null 2>&1 || true; fi
-    if test -n "$NFSD_FS_OURS"; then umount /proc/fs/nfsd 2>/dev/null || true; fi
+    for m in "$M2" "$M1"; do
+        if test -z "$m" || ! mounted_dev "$m" >/dev/null; then continue; fi
+        timeout -k 5 10 umount -f "$m" 2>/dev/null || umount -l "$m" 2>/dev/null || true
+    done
+    if test -n "$NFSD_OURS"; then stop_nfsd || true; fi
+    stop "$MOUNTD"
+    stop "$RPCBIND"
     # A superblock goes once its last holder does; give it the bound to go.
     for _ in $(seq $((BOUND * 5))); do
         { listed "$DEV1" || listed "$DEV2"; } || break
@@ -168,61 +228,51 @@ cleanup() {
     test ${#still[@]} -eq 0 || left+=("processes still running: ${still[*]}")
     ! listed "$DEV1" || left+=("the first superblock, $DEV1, is still in /proc/fs/nfsfs/volumes")
     ! listed "$DEV2" || left+=("the second superblock, $DEV2, is still in /proc/fs/nfsfs/volumes")
-    if test -n "$TMP"; then
-        m="$(awk -v t="$TMP/" 'index($5, t) == 1 { print $5 }' /proc/self/mountinfo)"
-        if test -n "$m"; then
-            left+=("mounts under $TMP: $m")
-        else
-            rm -rf --one-file-system "$TMP"
-        fi
-    fi
+    m="$(awk -v t="$TMP/" 'index($5, t) == 1 { print $5 }' /proc/self/mountinfo)"
+    test -z "$m" || left+=("mounts under $TMP: $m")
     if test -n "$NFSD_OURS"; then
         test "$(cat /proc/fs/nfsd/threads 2>/dev/null || echo 0)" = 0 || left+=("nfsd threads: $(cat /proc/fs/nfsd/threads)")
         ! listening 2049 || left+=("port 2049 still listens")
-    fi
-    if test -n "$EXPORTED" && grep -qF "$EXPORT" /var/lib/nfs/etab 2>/dev/null; then
-        left+=("$EXPORT is still exported")
     fi
     if test ${#left[@]} -gt 0; then
         printf 'LEFTOVER: %s\n' "${left[@]}"
         exit 1
     fi
-    note "cleanup: nothing of the test's is left"
+    note "cleanup: nothing of the test's is left in its namespace"
     exit "$rc"
 }
 
-# --- What the test needs.
-
-test "$(id -u)" -eq 0 || skip "needs root: it starts knfsd, exports a directory and mounts it"
-for c in rpc.nfsd rpc.mountd exportfs mount.nfs rpcinfo umount timeout; do
-    command -v "$c" >/dev/null || skip "no $c on the PATH"
-done
+TMP=$2
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
-modprobe nfsd 2>/dev/null || true
-if ! test -e /proc/fs/nfsd/threads; then
-    mount -t nfsd nfsd /proc/fs/nfsd 2>/dev/null || skip "no nfsd file system: the kernel has no NFS server"
-    NFSD_FS_OURS=1
-fi
 
-test "$(cat /proc/fs/nfsd/threads)" = 0 || skip "an NFS server already runs here, and the test stops the one it starts"
-listening 2049 && skip "port 2049 is taken"
-pgrep -x rpc.mountd >/dev/null && skip "an rpc.mountd already runs here, and the test stops the one it starts"
-rpcinfo -p 127.0.0.1 >/dev/null 2>&1 || skip "rpcbind does not answer on 127.0.0.1: the v3 mount asks it for mountd's port"
+# The namespace's own loopback, rpcbind socket and state, export table, NFS server and view of
+# /sys/fs/nfs; the mounts are private, so the host's stay as they are.
+ip link set lo up || { fail "the namespace's loopback did not come up"; exit 1; }
+mount -t tmpfs tmpfs /run || { fail "no tmpfs on /run in the namespace"; exit 1; }
+mount -t tmpfs tmpfs /var/lib/nfs || { fail "no tmpfs on /var/lib/nfs in the namespace"; exit 1; }
+# exportfs reads the export table before it writes it, and mountd its record of clients.
+: >/var/lib/nfs/etab
+: >/var/lib/nfs/rmtab
+mount -t nfsd nfsd /proc/fs/nfsd || { fail "the namespace's nfsd file system did not mount"; exit 1; }
+mount -t sysfs sysfs /sys || { fail "the namespace's sysfs did not mount"; exit 1; }
+mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null || true
+test "$(cat /proc/fs/nfsd/threads)" = 0 || { fail "the namespace's NFS server is not idle: $(cat /proc/fs/nfsd/threads) threads"; exit 1; }
 
-# The server's version list as the host had it, put back once the server stops.
-VERSIONS="$(cat /proc/fs/nfsd/versions)"
-note "kernel $(uname -r); $(mount.nfs -V 2>&1 | head -1); nfsd versions $VERSIONS"
+note "kernel $(uname -r); $(mount.nfs -V 2>&1 | head -1); the namespace's nfsd versions $(cat /proc/fs/nfsd/versions)"
 note "vm.dirty_expire_centisecs $(cat /proc/sys/vm/dirty_expire_centisecs), dirty_background_bytes $(cat /proc/sys/vm/dirty_background_bytes), dirty_background_ratio $(cat /proc/sys/vm/dirty_background_ratio)"
 
 # --- The server and the first mount.
 
-TMP="$(mktemp -d /var/tmp/unmount-root-test.XXXXXX)"
 EXPORT="$TMP/export" M1="$TMP/m1" M2="$TMP/m2"
 mkdir -p "$EXPORT" "$M1" "$M2" "$TMP/out"
-EXPORTED=1
+install -d /run/rpcbind
+setsid rpcbind -f >"$TMP/out/rpcbind.log" 2>&1 </dev/null &
+RPCBIND=$!
+for _ in $(seq 150); do rpcinfo -p 127.0.0.1 >/dev/null 2>&1 && break; sleep 0.2; done
+rpcinfo -p 127.0.0.1 >/dev/null 2>&1 || { fail "the namespace's rpcbind does not answer: $(cat "$TMP/out/rpcbind.log")"; exit 1; }
 # fsid: the export needs no file system UUID, whatever /var/tmp sits on.
 exportfs -i -o "rw,no_root_squash,no_subtree_check,secure,fsid=$((RANDOM * 32768 + RANDOM + 1))" "127.0.0.1:$EXPORT" ||
     { fail "exportfs refused $EXPORT"; exit 1; }

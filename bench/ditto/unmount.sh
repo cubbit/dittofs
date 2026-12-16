@@ -12,6 +12,9 @@
 # unmount_test.sh tests nfs_dev and nfs_shutdown on files of its own; unmount_root_test.sh runs
 # force_unmount against a real NFS server and client.
 
+# Seconds a forced unmount gets after its TERM before its KILL.
+UNMOUNT_KILL_AFTER=5
+
 # nfs_dev MOUNTINFO MNT: the major:minor of the NFS superblock mounted on MNT, from the mount
 # table MOUNTINFO (/proc/self/mountinfo), as a stat of MNT would block on a dead server. The
 # mount table escapes a blank, a tab, a newline and a backslash in a path as octal, so MNT is
@@ -47,11 +50,11 @@ nfs_shutdown() {
 force_unmount() {
     local mnt=$1 secs=${2:-60} dev
     # -k: a umount that blocks or outlives the TERM while it waits on the server gets a KILL.
-    timeout -k 5 "$secs" umount -f "$mnt" 2>/dev/null && return 0
+    timeout -k "$UNMOUNT_KILL_AFTER" "$secs" umount -f "$mnt" 2>/dev/null && return 0
     if dev="$(nfs_dev /proc/self/mountinfo "$mnt")"; then
         if nfs_shutdown /sys/fs/nfs "$dev"; then
             echo "force_unmount: $mnt would not unmount; shut down its NFS client ($dev)" >&2
-            timeout -k 5 "$secs" umount -f "$mnt" 2>/dev/null && return 0
+            timeout -k "$UNMOUNT_KILL_AFTER" "$secs" umount -f "$mnt" 2>/dev/null && return 0
         else
             echo "force_unmount: $mnt would not unmount, and its NFS client ($dev) could not be shut down" >&2
         fi
