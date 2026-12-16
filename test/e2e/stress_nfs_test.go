@@ -73,8 +73,9 @@ var soakVersions = []struct{ vers, protocol string }{{"3", "nfs3"}, {"4.1", "nfs
 // node then counts no error a table left unmapped and no handler panic, and,
 // polled until both hold, every memory pool its metrics report holds zero
 // reserved bytes and the node runs at most the goroutines it ran, quiet,
-// before the mounts were made, which the mounts' connections, closing after
-// the unmount, only delay.
+// before the mounts were made and after a first mount had every share
+// served, which the mounts' connections, closing after the unmount, only
+// delay.
 //
 // ponytail: the soak is bounded by its option's 45-minute timeout, so a leak
 // too slow to show within 20 minutes passes it. Move it to the dedicated host,
@@ -95,7 +96,13 @@ func TestStressNFSSoak(t *testing.T) {
 	helpers.Grant(t, sh, entity.Everyone.ID.String(), helpers.ReadWrite)
 	tree := writeTree(t)
 
-	start := quietGoroutines(t, s.Metrics)
+	start := servedGoroutines(t, s, func() {
+		m, err := helpers.MountNFS(t, sh, soakVersions[0].vers, "sys")
+		if err != nil {
+			t.Fatalf("mounting %s over NFSv%s before the soak: %v", sh.Name, soakVersions[0].vers, err)
+		}
+		m.Unmount()
+	})
 	var mounts []*framework.Mount
 	var dirs []string
 	for _, v := range soakVersions {
@@ -352,6 +359,38 @@ func quietGoroutines(t *testing.T, addr string) float64 {
 		}
 	}
 	return low
+}
+
+// servedGoroutines is the quiet goroutine count of s, none of whose shares is
+// served yet, once serve has served them: the first mount serves every share,
+// and the next sweep of the open state then starts one goroutine in each,
+// which runs its pending releases again for as long as the share is served. It
+// fails t when the count has not risen by one a share within settleWithin.
+//
+// decision: both counts are quiet ones. A connection of the setup's still
+// open in a single reading before serve hides the rise, and one of serve's
+// still open after it reads as the rise.
+func servedGoroutines(t *testing.T, s helpers.Server, serve func()) float64 {
+	t.Helper()
+	shares := 0
+	for _, err := range s.API.Shares().List(t.Context(), nil) {
+		if err != nil {
+			t.Fatalf("listing the node's shares: %v", err)
+		}
+		shares++
+	}
+	before := quietGoroutines(t, s.Metrics)
+	serve()
+	for deadline := time.Now().Add(settleWithin); ; {
+		g := quietGoroutines(t, s.Metrics)
+		if g >= before+float64(shares) {
+			return g
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%v after the first mount the node runs %v goroutines, %v before it; want one more for each of its %d shares",
+				settleWithin, g, before, shares)
+		}
+	}
 }
 
 // held names each memory pool the node's metrics report holding reserved
