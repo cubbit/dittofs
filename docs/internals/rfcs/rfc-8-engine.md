@@ -3107,7 +3107,10 @@ It masks nothing, so it has no first transaction.
   recovery ([§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)).
 - Phase 1 waits for the group commit to record the marks of the sync that made
   its journal record durable before it commits, so a header-only removal
-  record is proven synced first ([RFC 8 §5.2](rfc-8-engine.md#5.2%20Group%20commit%20is%20bounded%2C%20and%20retries%20only%20the%20files%20that%20conflict)). A process another open replaced records no marks and
+  record is proven synced first ([RFC 8 §5.2](rfc-8-engine.md#5.2%20Group%20commit%20is%20bounded%2C%20and%20retries%20only%20the%20files%20that%20conflict)). Once the record's segment is sealed and
+  the stream's mark is in a later one, `Sync` returns no mark for it ([§5.1](#5.1%20Commit%20is%20answered%20by%20the%20journal)):
+  phase 1 then commits on that sync alone, and a later loss of the record goes
+  uncounted. A process another open replaced records no marks and
   commits without them, as its other existence commits do.
 - The refs it drops are dropped later, in batches of bounded size, by version,
   never by position; until they are, the removal masks them from every read.
