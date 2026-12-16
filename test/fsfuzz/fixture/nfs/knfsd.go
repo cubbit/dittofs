@@ -2,7 +2,7 @@
 
 // Package fixture brings up the NFS reference: a local filesystem exported by
 // the kernel NFS server, mounted beside either a second export of itself (the
-// control) or the DittoFS share dt starts, over NFSv3.
+// control) or the DittoFS share dt starts, over NFSv3 or NFSv4.
 package fixture
 
 import (
@@ -29,7 +29,7 @@ import (
 type Config struct {
 	State  string // state directory
 	Dut    string // ref: a second export; dfs: the share dt started
-	Vers   string // 3 (v4 is a follow-up)
+	Vers   string // 3, 4.0 or 4.1
 	Server string // dfs: the NFS server dt started
 	Port   string // dfs: its NFS port
 	Export string // dfs: its export path
@@ -52,6 +52,15 @@ const (
 	listenTimeout = 500 * time.Millisecond
 	nfsdStopTries = 5
 	nfsdStopPause = time.Second
+
+	// rpcWaitTries bounds waitRPC's polling of rpcinfo.
+	rpcWaitTries = 30
+
+	// graceTimeSeconds is the NFSv4 grace period rpc.nfsd starts with.
+	graceTimeSeconds = 10
+	// graceWaitTries gives rpc.nfsd room to finish its start past the
+	// configured grace period (plus a lease) before waitGrace gives up.
+	graceWaitTries = 30
 
 	noMountdClaim = "-"
 )
@@ -564,8 +573,9 @@ func stateDir(dir string, create bool) error {
 }
 
 // MountOptions is the client mount's options for one NFS version. Both sides
-// use the same set; v3 sends flock and OFD locks to NLM, while v4 keeps them
-// local. nolock is not used: the reference's own lockd is the server here.
+// use the same set; v3 sends flock and OFD locks to NLM, while v4 sends them
+// to the server's NFSv4 lock operations. nolock is not used: the reference's
+// own lockd is the v3 server here.
 func MountOptions(vers string, port string, opts map[string]string) string {
 	o := []string{"vers=" + vers, "proto=tcp", "sec=sys", "soft", "timeo=100", "retrans=2",
 		"noac", "lookupcache=none", "sync", "nosharecache", "nosuid", "nodev", "nosymfollow",
@@ -578,13 +588,65 @@ func MountOptions(vers string, port string, opts map[string]string) string {
 	} else {
 		o = append(o, "port=2049")
 	}
-	o = append(o, "mountproto=tcp", "local_lock=none")
+	if !isV4(vers) {
+		o = append(o, "mountproto=tcp")
+	}
+	o = append(o, "local_lock=none")
 	o = fuzz.MountOptionsFor("nfs", o, opts)
 	return strings.Join(o, ",")
 }
 
 func exportOpts(fsid string) string { return exportBase + ",fsid=" + fsid }
 func exportSpec(path string) string { return refIP + ":" + path }
+
+func validVers(vers string) error {
+	switch vers {
+	case "3", "4.0", "4.1":
+		return nil
+	}
+	return fmt.Errorf("--vers %q: want 3, 4.0 or 4.1", vers)
+}
+
+func isV4(vers string) bool { return vers == "4.0" || vers == "4.1" }
+
+func rpcVersion(vers string) string {
+	if isV4(vers) {
+		return "4"
+	}
+	return vers
+}
+
+// nfsdWant names the versions rpc.nfsd should enable for a run.
+//
+// decision: v4 runs also enable v3 so the host keeps serving the versions
+// this fixture is matrixed over; the client pins vers=, so extra versions
+// enabled by nfs.conf do not affect the run.
+func nfsdWant(vers string) []string {
+	if isV4(vers) {
+		return []string{"3", vers}
+	}
+	return []string{"3"}
+}
+
+// nfsdEnabled reports whether /proc/fs/nfsd/versions lists vers enabled.
+// A bare +4 means the 4.0 minor version is enabled.
+func nfsdEnabled(list, vers string) bool {
+	enabled := false
+	for _, f := range strings.Fields(list) {
+		if len(f) < 2 {
+			continue
+		}
+		v := f[1:]
+		if v == vers || (vers == "4.0" && v == "4") {
+			enabled = f[0] == '+'
+		}
+	}
+	return enabled
+}
+
+// graceEnded reports whether /proc/fs/nfsd/v4_end_grace says the NFSv4 grace
+// period is over.
+func graceEnded(s string) bool { return strings.TrimSpace(s) == "Y" }
 
 // nfsdVersions reads the versions the kernel lists and returns the -V flags
 // for want, plus the versions that are missing from the kernel.
@@ -626,8 +688,8 @@ func Up(ctx context.Context, c Config) (env *fuzz.Env, err error) {
 	if c.Dut != "ref" && c.Dut != "dfs" {
 		return nil, fmt.Errorf("--dut %q: want ref or dfs", c.Dut)
 	}
-	if c.Vers != "3" {
-		return nil, fmt.Errorf("--vers %q: only NFSv3 is supported yet", c.Vers)
+	if err := validVers(c.Vers); err != nil {
+		return nil, err
 	}
 	if c.Dut == "dfs" && (c.Server == "" || c.Port == "" || c.Export == "") {
 		return nil, errors.New("the DittoFS side needs --dut-server, --dut-port and --dut-export")
@@ -835,11 +897,11 @@ func (c Config) exportAndStart(ctx context.Context) error {
 		_ = os.Chmod(p, 0o777)
 	}
 	list, _ := os.ReadFile("/proc/fs/nfsd/versions")
-	flags, missing := nfsdVersions(string(list), []string{c.Vers})
+	flags, missing := nfsdVersions(string(list), nfsdWant(c.Vers))
 	if len(missing) > 0 {
 		return fmt.Errorf("the kernel does not serve NFS %s", strings.Join(missing, ", "))
 	}
-	args := []string{"--host", refIP, "--port", "2049", "--no-udp", "--grace-time", "10", "--lease-time", "15"}
+	args := []string{"--host", refIP, "--port", "2049", "--no-udp", "--grace-time", strconv.Itoa(graceTimeSeconds), "--lease-time", "15"}
 	args = append(args, flags...)
 	args = append(args, "8")
 	// The marker is written before nfsd starts: precondition showed no other
@@ -875,6 +937,12 @@ func (c Config) exportAndStart(ctx context.Context) error {
 		c.removeClaim()
 		return err
 	}
+	after, _ := os.ReadFile("/proc/fs/nfsd/versions")
+	if !nfsdEnabled(string(after), c.Vers) {
+		return fmt.Errorf("nfsd did not enable NFS %s (versions: %s)", c.Vers, strings.TrimSpace(string(after)))
+	}
+	// v4 mounts resolve these paths through the pseudo-root rpc.mountd builds
+	// from these non-fsid=0 exports.
 	if _, err := run(ctx, "exportfs", "-i", "-o", exportOpts(fsidRef), exportSpec(c.refExport())); err != nil {
 		return err
 	}
@@ -886,15 +954,21 @@ func (c Config) exportAndStart(ctx context.Context) error {
 	if err := c.startMountd(ctx); err != nil {
 		return err
 	}
-	return waitRPC(ctx, c.Vers)
+	if err := waitRPC(ctx, c.Vers); err != nil {
+		return err
+	}
+	if isV4(c.Vers) {
+		return waitGrace(ctx)
+	}
+	return nil
 }
 
 // waitRPC waits until the kernel NFS service answers on the version, so the
 // first mount does not race nfsd's registration.
 func waitRPC(ctx context.Context, vers string) error {
-	minor := vers
-	for i := 0; i < 30; i++ {
-		if _, err := run(ctx, "rpcinfo", "-t", "127.0.0.1", "100003", minor); err == nil {
+	major := rpcVersion(vers)
+	for range rpcWaitTries {
+		if _, err := run(ctx, "rpcinfo", "-t", "127.0.0.1", "100003", major); err == nil {
 			return nil
 		}
 		select {
@@ -904,6 +978,38 @@ func waitRPC(ctx context.Context, vers string) error {
 		}
 	}
 	return fmt.Errorf("nfsd did not answer NFS %s", vers)
+}
+
+// waitGrace waits for the NFSv4 grace period to end, so the first OPEN is not
+// answered with NFS4ERR_GRACE.
+func waitGrace(ctx context.Context) error {
+	return waitGraceFile(ctx, "/proc/fs/nfsd/v4_end_grace", time.Second, graceWaitTries)
+}
+
+func waitGraceFile(ctx context.Context, path string, pause time.Duration, tries int) error {
+	var readErr error
+	for i := range tries {
+		b, err := os.ReadFile(path)
+		if err == nil && graceEnded(string(b)) {
+			return nil
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("read NFSv4 grace state: %w", err)
+		}
+		readErr = err
+		if i == tries-1 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(pause):
+		}
+	}
+	if readErr != nil {
+		return fmt.Errorf("read NFSv4 grace state after %d tries: %w", tries, readErr)
+	}
+	return fmt.Errorf("nfsd did not end its NFSv4 grace period after %d tries", tries)
 }
 
 func parsePid(s string) (int, string, bool) {
@@ -938,8 +1044,9 @@ func isMountd(pid int, start string) bool {
 	return start != "" && err == nil && strings.TrimSpace(string(b)) == "rpc.mountd" && procStart(pid) == start
 }
 
-// startMountd runs a MOUNT server for NFSv3, whose mount handshake needs one.
-// It records the pid and start time so Down stops only this fixture's daemon.
+// startMountd runs the MOUNT/export upcall daemon knfsd needs for every NFS
+// version (v3's mount handshake and v4's export/auth upcalls). It records the
+// pid and start time so Down stops only this fixture's daemon.
 func (c Config) startMountd(ctx context.Context) error {
 	pidFile := filepath.Join(c.State, "mountd.pid")
 	if b, err := os.ReadFile(pidFile); err == nil {
