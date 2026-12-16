@@ -96,12 +96,11 @@ func NewFaultKV(inner kv.KV) *FaultKV {
 //     is committed. ErrUnanswered on update instead waits for ctx to end and
 //     returns its error.
 //   - err on any other op: that op returns err and the inner op is not
-//     called. A kv.ErrConflict on an op inside an Update is returned as is,
-//     so the backend's retry runs fn again.
+//     called. A kv.ErrConflict on an op inside a transaction is returned as
+//     is, so the backend's retry runs fn again.
 //
-// A tear or a loss on any op, and a kv.ErrConflict on update, on view or on
-// a read inside a View, panics, naming the op: it is a mistake in the test,
-// not a store fault.
+// A tear or a loss on any op, and a kv.ErrConflict on update, view or close,
+// panics, naming the op: it is a mistake in the test, not a store fault.
 //
 // Describe shows the first 4 bytes of an ID, so two IDs render alike with
 // probability 2^-32 per pair. A rule meant for one file's record uses the
@@ -127,7 +126,8 @@ func (f *FaultKV) SetFault(fault sim.Fault) {
 // consult asks the wrapper's fault what to do with op on key and returns the
 // error to fail the op with, or nil to perform it. It panics on a result the
 // wrapper cannot apply. bareConflict is whether the kv contract lets op
-// return kv.ErrConflict to its caller: true only for an op inside an Update.
+// return kv.ErrConflict to its caller: true only for an op inside a
+// transaction.
 func (f *FaultKV) consult(op string, key []byte, bareConflict bool) error {
 	f.mu.Lock()
 	fault := f.fault
@@ -157,10 +157,10 @@ func (f *FaultKV) consult(op string, key []byte, bareConflict bool) error {
 	// the caller's deadline. kv.KV's contract says ErrConflict "reaches a
 	// caller only joined with ctx's error", and RFC 16, "What this RFC
 	// promises", says a serialisation conflict is "never returned as an
-	// error". Only an op inside an Update may return one, because Update's
-	// retry is what turns it into a new attempt. Overturn this only for a
-	// backend whose contract lets a conflict reach the caller of a View or of
-	// an Update.
+	// error". Only an op inside a transaction may return one, because the
+	// retry of Update and View is what turns it into a new attempt. Overturn
+	// this only for a backend whose contract lets a conflict reach the caller
+	// of a View or of an Update.
 	if op != OpUpdate && errors.Is(err, ErrUnanswered) {
 		panic(fmt.Sprintf("kvtest: an unanswered %s is not supported: only update waits on its context", op))
 	}
@@ -184,9 +184,8 @@ func (f *FaultKV) Update(ctx context.Context, fn func(kv.Txn) error) error {
 	return f.inner.Update(ctx, func(tx kv.Txn) error {
 		return fn(&faultTxn{
 			faultReader: faultReader{
-				f:            f,
-				r:            tx,
-				bareConflict: true,
+				f: f,
+				r: tx,
 			},
 			tx: tx,
 		})
@@ -219,13 +218,12 @@ func (f *FaultKV) Close() error {
 
 // faultReader consults the wrapper's fault before each read of r.
 type faultReader struct {
-	f            *FaultKV
-	r            kv.Reader
-	bareConflict bool // r belongs to an Update, whose retry handles a conflict
+	f *FaultKV
+	r kv.Reader
 }
 
 func (r *faultReader) consult(op string, key []byte) error {
-	return r.f.consult(op, key, r.bareConflict)
+	return r.f.consult(op, key, true)
 }
 
 func (r *faultReader) Get(key []byte) ([]byte, error) {

@@ -3,6 +3,7 @@ package kv_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
@@ -130,5 +131,45 @@ func TestCountingCountsReadCalls(t *testing.T) {
 	}
 	if got := c.TakeReads(); got != 0 {
 		t.Errorf("read calls after TakeReads: %d, want 0", got)
+	}
+}
+
+// lastDone is an Observer keeping the last transaction's report.
+type lastDone struct{ done kv.Done }
+
+func (*lastDone) Call(kv.Call, time.Duration) {}
+func (l *lastDone) Done(d kv.Done)            { l.done = d }
+
+// A View retried after a conflict counts its last attempt's reads alone, and
+// reports the retry and the conflict.
+func TestRetriedViewCountsItsLastAttempt(t *testing.T) {
+	s, err := badgerkv.Open(badgerkv.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := s.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	obs := &lastDone{}
+	c := &kv.Counting{KV: &kv.Observed{KV: s, Observer: obs}}
+	runs := 0
+	if err := c.View(context.Background(), func(r kv.Reader) error {
+		if _, err := r.Get([]byte("a")); err != kv.ErrNotFound {
+			return err
+		}
+		if runs++; runs == 1 {
+			return kv.ErrConflict
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Take().Gets; got != 1 {
+		t.Errorf("Counting counted %d Gets, want the last attempt's 1", got)
+	}
+	if d := obs.done; d.Counts.Gets != 1 || d.Attempts != 2 || d.Conflicts != 1 {
+		t.Errorf("Observed reported %d Gets, %d attempts and %d conflicts, want 1, 2 and 1", d.Counts.Gets, d.Attempts, d.Conflicts)
 	}
 }

@@ -40,6 +40,7 @@ func (s *Store) Check(ctx context.Context) error {
 	var errs []error
 	report := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
 	err := s.kv.View(ctx, func(r kv.Reader) error {
+		errs = nil
 		type chunkAt struct {
 			ns entity.NamespaceID
 			h  entity.ChunkHash

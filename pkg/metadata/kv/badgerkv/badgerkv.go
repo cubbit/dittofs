@@ -251,7 +251,13 @@ func (s *Store) Update(ctx context.Context, fn func(kv.Txn) error) error {
 	return kv.Retry(ctx, func() error { return s.attempt(fn) })
 }
 
-func (s *Store) View(_ context.Context, fn func(kv.Reader) error) error {
+// View retries as Update does, though no read here conflicts by itself: fn may
+// return a conflict of its own, as a wrapper injecting faults makes it.
+func (s *Store) View(ctx context.Context, fn func(kv.Reader) error) error {
+	return kv.Retry(ctx, func() error { return s.view(fn) })
+}
+
+func (s *Store) view(fn func(kv.Reader) error) error {
 	if err := s.enter(); err != nil {
 		return err
 	}

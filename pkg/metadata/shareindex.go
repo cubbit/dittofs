@@ -86,6 +86,7 @@ func (x ShareIndex) List(ctx context.Context) (entity.ShareList, []entity.Share,
 		out []entity.Share
 	)
 	err := x.s.kv.View(ctx, func(r kv.Reader) error {
+		v, out = 0, out[:0]
 		b, ok, err := get(r, shareListKey)
 		if err != nil {
 			return err

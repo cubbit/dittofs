@@ -38,6 +38,7 @@ func (b Blocks) Due(ctx context.Context, now time.Time) iter.Seq2[entity.BlockNa
 	return func(yield func(entity.BlockName, error) bool) {
 		var names []entity.BlockName
 		err := b.s.kv.View(ctx, func(r kv.Reader) error {
+			names = names[:0]
 			for row, err := range r.Scan(prefix, nil) {
 				if err != nil {
 					return err
@@ -327,6 +328,7 @@ func (b Blocks) AbandonShardIntents(ctx context.Context) (int, error) {
 	var names []entity.BlockName
 	prefix := intentsPrefix(b.ns)
 	if err := b.s.kv.View(ctx, func(r kv.Reader) error {
+		names = names[:0]
 		for row, err := range r.Scan(prefix, nil) {
 			if err != nil {
 				return err
@@ -360,6 +362,7 @@ func (b Blocks) Holders(ctx context.Context, h entity.ChunkHash) iter.Seq2[Holde
 	return func(yield func(Holder, error) bool) {
 		var hs []Holder
 		err := b.s.kv.View(ctx, func(r kv.Reader) error {
+			hs = hs[:0]
 			for row, err := range r.Scan(prefix, nil) {
 				if err != nil {
 					return err

@@ -62,6 +62,7 @@ func (f Files) AuthorizeOpened(ctx context.Context, id entity.Identity, h entity
 // authorizeFile is Authorize, or AuthorizeOpened when opened is set.
 func (f Files) authorizeFile(ctx context.Context, id entity.Identity, h, via entity.Handle, name []byte, want entity.AccessMask, opened bool) error {
 	return f.s.kv.View(ctx, func(r kv.Reader) error {
+		want := want // each run decides delete afresh
 		share, _, err := h.Parse()
 		if err != nil {
 			return err
@@ -173,6 +174,8 @@ func (f Files) names(r kv.Reader, dir, file entity.File, name []byte) (bool, err
 func (f Files) Granted(ctx context.Context, id entity.Identity, h, via entity.Handle, want entity.AccessMask) (entity.AccessMask, error) {
 	var got entity.AccessMask
 	err := f.s.kv.View(ctx, func(r kv.Reader) error {
+		want := want // each run decides delete afresh
+		got = 0
 		share, _, err := h.Parse()
 		if err != nil {
 			return err

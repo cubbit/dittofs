@@ -65,6 +65,7 @@ func moveFloor(tx kv.Txn, share entity.ShareID, file entity.FileID, was, v entit
 // B seeks per share, whatever the share's size.
 func (s *Store) VersionFloor(ctx context.Context, shares []entity.ShareID) (floor entity.JournalVersion, err error) {
 	err = s.kv.View(ctx, func(r kv.Reader) error {
+		floor = entity.JournalVersion{}
 		for _, share := range shares {
 			for b := range uint64(floorBuckets) {
 				pre := floorBucketPrefix(share, b)
