@@ -183,6 +183,7 @@ func runMarksRaise(ctx context.Context, _ Deps, _ *reader, st *State, _ core.Jou
 				continue // above the mark's Through, never proven synced
 			}
 			d.Synced = true
+			d.fromMarks = true
 			st.Tails.Corrupt = append(st.Tails.Corrupt, corruptRecord{Segment: s, Drop: d})
 			markDamaged(st, s)
 			// The classing floors every cut a segment's own facts prove —

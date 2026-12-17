@@ -1038,6 +1038,139 @@ func TestVerifyPayloadsJudgesRemaindersByHeldRuns(t *testing.T) {
 	})
 }
 
+// TestDeadTailWriteCoveredFromAnotherPendingTailIsNotRead holds the
+// cross-segment ordering when the covered write's segment holds an unrelated
+// higher write: the segment with the lower write's coverer is proven first,
+// so the lower write's rotten payload is never read or reported.
+func TestDeadTailWriteCoveredFromAnotherPendingTailIsNotRead(t *testing.T) {
+	older := writeRec(10, 5, 0x100, 64)
+	newer := writeRec(20, 10, 0x100, 64)
+	unrelated := writeRec(30, 20, 0x200, 32)
+	atOlder := int64(format.SegmentHeaderSize)
+	olderPayload := [2]int64{atOlder + raw.WriteMTimeOffset + 8, atOlder + raw.WriteMTimeOffset + 8 + 64}
+	seg2 := buildSeg(2, older, unrelated)
+	seg2[olderPayload[0]+2] ^= 0xff
+	seg3 := buildSeg(3, newer)
+
+	r := newRig(t)
+	r.writeFormat()
+	r.plantSeg(2, seg2)
+	r.plantSeg(3, seg3)
+	reads := newReadsOf(r.seam.FS())
+	deps := r.runDeps()
+	deps.FS = reads
+	st, err := Run(context.Background(), deps, core.Version{}, journalID, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(st.Tails.Corrupt) != 0 || len(st.Tails.Damaged) != 0 {
+		t.Errorf("Corrupt = %+v, Damaged = %v, want none: the other segment's higher write covers the dead record whole", st.Tails.Corrupt, st.Tails.Damaged)
+	}
+	for _, rd := range reads.saw() {
+		kind, id := format.ClassifyName(rd.name)
+		if kind == format.NameSegment && id == 2 && rd.off+rd.n > olderPayload[0] && rd.off < olderPayload[1] {
+			t.Errorf("Run read [%d,+%d) over the dead write payload [%d,%d), want it unread", rd.off, rd.n, olderPayload[0], olderPayload[1])
+		}
+	}
+}
+
+// TestDeadTailWriteBelowAnotherSegmentsSyncPointIsNotRead holds that a
+// coverer in another pending segment that sits below that segment's
+// synced-through offset is standing, so the covered write's rotten payload
+// is never read or reported.
+func TestDeadTailWriteBelowAnotherSegmentsSyncPointIsNotRead(t *testing.T) {
+	older := writeRec(10, 5, 0x100, 64)
+	newer := writeRec(20, 10, 0x100, 64)
+	atOlder := int64(format.SegmentHeaderSize)
+	olderPayload := [2]int64{atOlder + raw.WriteMTimeOffset + 8, atOlder + raw.WriteMTimeOffset + 8 + 64}
+	seg2 := buildSeg(2, older)
+	seg2[olderPayload[0]+2] ^= 0xff
+	endNewer := int64(format.SegmentHeaderSize) + format.RecordSize(format.KindWrite, 64)
+	newer.SyncedThrough = uint64(endNewer)
+	seg3 := buildSeg(3, newer)
+
+	r := newRig(t)
+	r.writeFormat()
+	r.plantSeg(2, seg2)
+	r.plantSeg(3, seg3)
+	reads := newReadsOf(r.seam.FS())
+	deps := r.runDeps()
+	deps.FS = reads
+	st, err := Run(context.Background(), deps, core.Version{}, journalID, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(st.Tails.Corrupt) != 0 || len(st.Tails.Damaged) != 0 {
+		t.Errorf("Corrupt = %+v, Damaged = %v, want none: the other segment's synced coverer holds the dead record nowhere", st.Tails.Corrupt, st.Tails.Damaged)
+	}
+	for _, rd := range reads.saw() {
+		kind, id := format.ClassifyName(rd.name)
+		if kind == format.NameSegment && id == 2 && rd.off+rd.n > olderPayload[0] && rd.off < olderPayload[1] {
+			t.Errorf("Run read [%d,+%d) over the dead write payload [%d,%d), want it unread", rd.off, rd.n, olderPayload[0], olderPayload[1])
+		}
+	}
+}
+
+// TestRemoveDeadContentDropsMatchesTheLossFile holds that a synced loss only
+// covers a corrupt drop of a record of the same file: a loss on another file
+// with an overlapping extent and higher version leaves the drop standing.
+func TestRemoveDeadContentDropsMatchesTheLossFile(t *testing.T) {
+	file, other := tailFile(), core.NewFileID([16]byte{0x55})
+	drop := corruptRecord{Segment: 1, Drop: droppedRecord{Header: format.RecordHeader{
+		Kind: format.KindWrite, Segment: 1, File: file, Extent: core.Extent{Off: 0, Len: 64},
+		Seq: 100, Version: core.Version{Counter: 200}, Tag: 7, Offset: 48,
+	}}}
+	ks := &kindState{kindResults: kindResults{Losses: []OpenLoss{{
+		Ev: core.LossEvent{
+			File: other, Extent: core.Extent{Off: 0, Len: 64}, Version: core.Version{Counter: 999},
+			Reason: core.LossCorrupt, Synced: true, AtOpen: true,
+		},
+		Dropped: 999,
+	}}}}
+	if kept, dead := ks.removeDeadContentDrops(nil, []corruptRecord{drop}); len(kept) != 1 || len(dead) != 0 {
+		t.Errorf("removeDeadContentDrops over another file's loss got kept %d, dead %d, want the drop kept", len(kept), len(dead))
+	}
+	ks.Losses[0].Ev.File = file
+	if kept, dead := ks.removeDeadContentDrops(nil, []corruptRecord{drop}); len(kept) != 0 || len(dead) != 1 {
+		t.Errorf("removeDeadContentDrops over the same file's loss got kept %d, dead %d, want the drop dead", len(kept), len(dead))
+	}
+}
+
+// TestAConfinedRottenRecordANamedLossCoversLeavesNoDrop holds the dead-drop
+// withholding rule for a footer-confined write whose header rotted: a synced
+// whole loss naming its seq, or a later forget of its tag, leaves no corrupt
+// drop to report.
+func TestAConfinedRottenRecordANamedLossCoversLeavesNoDrop(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		cover []raw.Record
+	}{
+		{"a synced whole loss names it", []raw.Record{
+			plantLossRec(tailFile(), 201, 202, 201, 0x8100, 64, 1|1<<8),
+		}},
+		{"a later forget covers its tag", []raw.Record{
+			forgetRec(7, 202),
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target := writeRec(201, 201, 0x8100, 64)
+			recs := append(tc.cover, target)
+			b, ents := buildSealed(1, recs...)
+			b[ents[len(ents)-1].RecordOffset] ^= 0xff // the write's header rots
+			r := newRig(t)
+			r.writeFormat()
+			r.plantSeg(1, b)
+			st := runTails(t, r)
+			if len(st.Tails.Corrupt) != 0 {
+				t.Errorf("Corrupt = %+v, want none: the record another rule covers whole is not reported", st.Tails.Corrupt)
+			}
+			if _, ok := st.Rebuilt.Index.Lookup(tailFile(), 0x8100); ok {
+				t.Error("Lookup at 0x8100 hit, want a miss: the withheld record holds nothing")
+			}
+		})
+	}
+}
+
 // TestDeadTailWriteIsNotReadOrReported holds the liveness rule in the newest
 // unproven tail: a lower write wholly covered by a healthy higher write is
 // dead, so its rotten payload is neither read nor reported, with or without
@@ -1171,7 +1304,9 @@ func TestDeadTailWriteCoveredFromAnotherSegmentIsNotRead(t *testing.T) {
 	olderEnd := atOlderRecord + format.RecordSize(format.KindWrite, 64)
 	deadPayload := [2]int64{atOlderRecord + raw.WriteMTimeOffset + 8, atOlderRecord + raw.WriteMTimeOffset + 8 + 64}
 
-	seg2 := buildSeg(2, older)
+	unrelated := writeRec(30, 20, 0, 32)
+	unrelated.FileID = core.NewFileID([16]byte{9}).Bytes()
+	seg2 := buildSeg(2, older, unrelated)
 	seg2[deadPayload[0]+2] ^= 0xff
 	seg3 := buildSeg(3, newer)
 

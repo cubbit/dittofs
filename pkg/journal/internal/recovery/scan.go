@@ -109,20 +109,27 @@ type segmentScan struct {
 	// zero and Synced unset. What it carries is the tail's to own.
 	Dropped []droppedRecord
 
-	// MaxCover is the highest numbers pair among the content and removal
-	// records the scan attached, so the tail proof can visit coverers ahead
-	// of what they cover across segments.
-	MaxCover index.Numbers
+	// TailContent holds the unproven-tail write, fill, release and removal
+	// records the scan attached, so cross-segment tail liveness can order
+	// their coverers before any proof read.
+	TailContent []index.Record
 }
 
-// noteMaxCover records rec's numbers in the scan's MaxCover when rec can
-// cover content.
-func (sc *segmentScan) noteMaxCover(rec index.Record) {
-	switch rec.Kind {
-	case index.RecWrite, index.RecFill, index.RecRelease, index.RecTruncate,
-		index.RecDeallocate, index.RecDelete, index.RecCloneTarget:
-		if rec.Numbers.Compare(sc.MaxCover) > 0 {
-			sc.MaxCover = rec.Numbers
+// noteTailContent records the scan's unproven tail content records.
+func (sc *segmentScan) noteTailContent() {
+	if !sc.Newest {
+		return
+	}
+	for _, rec := range sc.Records {
+		switch rec.Kind {
+		case index.RecWrite, index.RecFill, index.RecRelease, index.RecTruncate,
+			index.RecDeallocate, index.RecDelete, index.RecCloneTarget:
+		default:
+			continue
+		}
+		end := int64(rec.At) + format.RecordSize(fedFormatKind(rec.Kind), rec.Len)
+		if end > sc.SyncedThrough {
+			sc.TailContent = append(sc.TailContent, rec)
 		}
 	}
 }
@@ -361,16 +368,12 @@ func readSegment(rd *reader, identity core.JournalID, info SegmentInfo, named ma
 	if forceScan || info.Unverified || !named[info.ID] {
 		sc, err := scanSegment(rd, identity, info, skip)
 		sc.Newest = newest
-		for _, rec := range sc.Records {
-			sc.noteMaxCover(rec)
-		}
+		sc.noteTailContent()
 		return sc, err
 	}
 	sc, byCatalog, err := catalogSegment(rd, identity, info)
 	if err != nil || byCatalog {
-		for _, rec := range sc.Records {
-			sc.noteMaxCover(rec)
-		}
+		sc.noteTailContent()
 		return sc, err
 	}
 	// The demotion: a named segment whose trailer holds no verifying
@@ -378,9 +381,7 @@ func readSegment(rd *reader, identity core.JournalID, info SegmentInfo, named ma
 	// falls back to the walk, whose answer the catalogued one must match.
 	sc, err = scanSegment(rd, identity, info, skip)
 	sc.Newest = newest
-	for _, rec := range sc.Records {
-		sc.noteMaxCover(rec)
-	}
+	sc.noteTailContent()
 	return sc, err
 }
 

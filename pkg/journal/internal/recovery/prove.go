@@ -320,12 +320,7 @@ func runTailProof(ctx context.Context, deps Deps, rd *reader, st *State, expect 
 		}
 		pending = append(pending, f.ID)
 	}
-	slices.SortFunc(pending, func(a, b core.SegmentID) int {
-		if sc := scans[b].MaxCover.Compare(scans[a].MaxCover); sc != 0 {
-			return sc
-		}
-		return cmp.Compare(a, b)
-	})
+	pending, globalCandAt := orderPendingTails(pending, scans, st.Kinds.WithheldAt)
 	pendingSet := make(map[core.SegmentID]bool, len(pending))
 	for _, id := range pending {
 		pendingSet[id] = true
@@ -360,7 +355,7 @@ func runTailProof(ctx context.Context, deps Deps, rd *reader, st *State, expect 
 			// corruption verdict on the directory's bytes.
 			return fmt.Errorf("recovery: segment %d holds a fate no scan answers", id)
 		}
-		if err := proveTail(ctx, rd, st, expect, sc, fateByID[id], markerSyncOf[id], throughOf[id], tornSoFar, skipSoFar, pendingSet, verifiedPlaces, failedPlaces); err != nil {
+		if err := proveTail(ctx, rd, st, expect, sc, fateByID[id], markerSyncOf[id], throughOf[id], tornSoFar, skipSoFar, pendingSet, globalCandAt, verifiedPlaces, failedPlaces); err != nil {
 			return err
 		}
 	}
@@ -472,8 +467,10 @@ func sortTails(tl *tails) {
 // skipSoFar collects the placements the second rebuild pass leaves out: the
 // torn ones and the corrupt mark-proven ones, content and aside alike.
 // pendingSet names every segment the proof visits, so a dead record's
-// first-pass coverer still pending is not trusted as a standing cover.
-func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID, sc *segmentScan, fate *segmentFate, marker markerSync, through int64, tornSoFar, skipSoFar map[index.RecordAt]bool, pendingSet map[core.SegmentID]bool, verifiedPlaces, failedPlaces map[index.RecordAt]bool) error {
+// first-pass coverer still pending is not trusted as a standing cover;
+// globalCandAt names the unproven-tail candidates all pending segments hold,
+// so a coverer below another pending segment's sync point is standing.
+func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID, sc *segmentScan, fate *segmentFate, marker markerSync, through int64, tornSoFar, skipSoFar map[index.RecordAt]bool, pendingSet map[core.SegmentID]bool, globalCandAt map[index.RecordAt]bool, verifiedPlaces, failedPlaces map[index.RecordAt]bool) error {
 	if tornSoFar == nil {
 		tornSoFar = map[index.RecordAt]bool{}
 	}
@@ -482,6 +479,9 @@ func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID
 	}
 	if pendingSet == nil {
 		pendingSet = map[core.SegmentID]bool{}
+	}
+	if globalCandAt == nil {
+		globalCandAt = map[index.RecordAt]bool{}
 	}
 	if verifiedPlaces == nil {
 		verifiedPlaces = map[index.RecordAt]bool{}
@@ -553,7 +553,7 @@ func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID
 	for _, h := range cands {
 		place := index.RecordAt{Segment: sc.ID, Offset: uint32(h.Offset)}
 		if (h.Kind == format.KindWrite || h.Kind == format.KindFill) &&
-			!st.tailRecordLive(*sc, h, verifiedPlaces, failedPlaces, candAt, pendingSet) {
+			!st.tailRecordLive(*sc, h, verifiedPlaces, failedPlaces, candAt, globalCandAt, pendingSet) {
 			verifiedAt[h.Offset] = true // dead: not read, and never an unheld straddler
 			continue
 		}
@@ -1030,6 +1030,109 @@ func tailCandidates(rd *reader, expect core.JournalID, sc segmentScan, withheld 
 	return out, heldBelow, nil
 }
 
+// orderPendingTails orders the pending segments so a coverer's segment is
+// visited ahead of the segments holding the write or fill it covers, and
+// answers the placements that are unproven-tail candidates so a coverer below
+// a sync point is known as standing rather than pending.
+func orderPendingTails(pending []core.SegmentID, scans map[core.SegmentID]*segmentScan, withheld map[index.RecordAt]bool) ([]core.SegmentID, map[index.RecordAt]bool) {
+	type tailEntry struct {
+		seg core.SegmentID
+		rec index.Record
+	}
+	global := map[index.RecordAt]bool{}
+	var entries []tailEntry
+	for _, id := range pending {
+		sc := scans[id]
+		if sc == nil {
+			continue // a fate no scan answers is refused by proveTail
+		}
+		judged := map[int64]bool{}
+		for _, d := range sc.Dropped {
+			judged[d.Header.Offset] = true
+			if d.Entry.RecordOffset != 0 {
+				judged[d.Entry.RecordOffset] = true
+			}
+		}
+		for _, rec := range sc.TailContent {
+			at := index.RecordAt{Segment: rec.Segment, Offset: rec.At}
+			if judged[int64(rec.At)] || withheld[at] {
+				continue
+			}
+			global[at] = true
+			entries = append(entries, tailEntry{seg: id, rec: rec})
+		}
+	}
+	edges := map[core.SegmentID]map[core.SegmentID]bool{}
+	indeg := map[core.SegmentID]int{}
+	for _, id := range pending {
+		indeg[id] = 0
+	}
+	addEdge := func(before, after core.SegmentID) {
+		if before == after {
+			return
+		}
+		if edges[before] == nil {
+			edges[before] = map[core.SegmentID]bool{}
+		}
+		if !edges[before][after] {
+			edges[before][after] = true
+			indeg[after]++
+		}
+	}
+	for _, lower := range entries {
+		if lower.rec.Kind != index.RecWrite && lower.rec.Kind != index.RecFill {
+			continue
+		}
+		lowerExt := core.Extent{Off: lower.rec.Off, Len: lower.rec.Len}
+		for _, higher := range entries {
+			if higher.seg == lower.seg || higher.rec.File != lower.rec.File {
+				continue
+			}
+			if !outranksCandidate(higher.rec, &payloadCandidate{rec: lower.rec}) {
+				continue
+			}
+			reach := higher.rec.Reach()
+			if reach.Len <= 0 || lowerExt.Len <= 0 ||
+				reach.Off >= lowerExt.Off+lowerExt.Len || lowerExt.Off >= reach.Off+reach.Len {
+				continue
+			}
+			addEdge(higher.seg, lower.seg)
+		}
+	}
+	out := make([]core.SegmentID, 0, len(pending))
+	done := map[core.SegmentID]bool{}
+	for len(out) < len(pending) {
+		pick := core.SegmentID(0)
+		found := false
+		for _, id := range pending {
+			if done[id] || indeg[id] != 0 {
+				continue
+			}
+			if !found || id < pick {
+				pick, found = id, true
+			}
+		}
+		if !found {
+			// shortcut: a cycle of pending segments each covering a record
+			// of the next falls back to segment-id order, so a lower record
+			// may see its coverer unproven and be treated as live; upgrade
+			// to record-order tail reads if a workload can form such cycles.
+			break
+		}
+		done[pick] = true
+		out = append(out, pick)
+		for next := range edges[pick] {
+			indeg[next]--
+		}
+	}
+	for _, id := range pending {
+		if !done[id] {
+			out = append(out, id)
+		}
+	}
+	return out, global
+}
+
 // sortTailCandidates puts the kinds that can cover content ahead of the
 // others, highest precedence first, so a lower write or fill meets its
 // higher coverer's verdict before its liveness is decided.
@@ -1062,7 +1165,7 @@ func sortTailCandidates(cands []format.RecordHeader) {
 // rebuilt index or may be uncovered by a higher coverer the proof has not
 // yet proven valid: a record held nowhere whose winning coverers are standing
 // or verified covers is dead and is neither read nor reported.
-func (st *State) tailRecordLive(sc segmentScan, h format.RecordHeader, verified, failed, candAt map[index.RecordAt]bool, pending map[core.SegmentID]bool) bool {
+func (st *State) tailRecordLive(sc segmentScan, h format.RecordHeader, verified, failed, candAt, globalCandAt map[index.RecordAt]bool, pending map[core.SegmentID]bool) bool {
 	idx := st.Rebuilt.Index
 	if idx == nil {
 		return true
@@ -1085,8 +1188,12 @@ func (st *State) tailRecordLive(sc segmentScan, h format.RecordHeader, verified,
 		if !pending[w.Segment] {
 			continue // standing cover, proven when it fed
 		}
-		if w.Segment == sc.ID && !candAt[w] {
-			continue // below the point the rebuild scanned, or dropped before the proof
+		if w.Segment == sc.ID {
+			if !candAt[w] {
+				continue // below the point the rebuild scanned, or dropped before the proof
+			}
+		} else if !globalCandAt[w] {
+			continue // already proven when the segment fed, or dropped before the proof
 		}
 		if failed[w] || !verified[w] {
 			return true // the coverer failed or has not been proven yet

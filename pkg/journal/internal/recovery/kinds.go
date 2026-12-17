@@ -1464,7 +1464,7 @@ func mergeKindsDrops(settled tails, scans []segmentScan, ks *kindState) tails {
 			continue
 		}
 		k := dropIdentityOf(c)
-		if c.Drop.markProven {
+		if c.Drop.markProven || c.Drop.fromMarks {
 			if seen[k] {
 				continue
 			}
@@ -1518,9 +1518,10 @@ func mergeKindsDrops(settled tails, scans []segmentScan, ks *kindState) tails {
 
 // removeDeadContentDrops takes out every non-mark-proven write or fill
 // corrupt drop whose record a higher-precedence record, removal or synced
-// loss wholly covers in the scans, or, for a sweep-found record, one the
-// feed withholds whole; it returns the kept and dead drops so the second
-// rebuild pass can reconsider the dead under the fresh scans.
+// loss wholly covers in the scans, one an effective whole loss names whose
+// append did not fail, or one a later forget covers; it returns the kept
+// and dead drops so the second rebuild pass can reconsider the dead under
+// the fresh scans.
 func (ks *kindState) removeDeadContentDrops(scans []segmentScan, drops []corruptRecord) (kept, dead []corruptRecord) {
 	for _, c := range drops {
 		h := c.header()
@@ -1528,14 +1529,17 @@ func (ks *kindState) removeDeadContentDrops(scans []segmentScan, drops []corrupt
 			kept = append(kept, c)
 			continue
 		}
-		if c.Drop.Entry.RecordOffset == 0 &&
-			ks.withheldWhole(index.Record{Tag: h.Tag, Numbers: index.Numbers{Version: h.Version, Seq: h.Seq}}) {
+		if f, ok := ks.forget[h.Tag]; ok && h.Seq < f {
+			dead = append(dead, c)
+			continue
+		}
+		if ks.whole[h.Seq] && !ks.failed[h.Seq] {
 			dead = append(dead, c)
 			continue
 		}
 		cand := payloadCandidate{rem: []core.Extent{{Off: h.Extent.Off, Len: h.Extent.Len}}}
 		for _, lo := range ks.Losses {
-			if !lo.Ev.Synced {
+			if !lo.Ev.Synced || lo.Ev.File != h.File {
 				continue
 			}
 			if (lo.Ev.Reason == core.LossSuperseded && lo.Dropped == h.Seq) ||

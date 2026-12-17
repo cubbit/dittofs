@@ -31,6 +31,9 @@ type droppedRecord struct {
 	// markProven marks a corrupt drop the tail proof found below a mark's
 	// Through, re-judged by the second pass's copy subtraction.
 	markProven bool
+	// fromMarks marks a corrupt drop the marks raise appended, re-judged by
+	// the second pass's liveness and copy subtraction.
+	fromMarks bool
 	// Offloaded is the bit markCorruptOffloaded computes for a write or fill
 	// drop once the tail proof has collected every corrupt drop.
 	Offloaded bool
