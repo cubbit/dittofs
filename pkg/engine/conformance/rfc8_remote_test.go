@@ -23,7 +23,7 @@ import (
 // A file evicted after its offload is read from the remote store alone.
 
 // smallBatchEntries is the store transaction's entry limit the clone rows
-// force, a limit that leaves K at eighteen, the key budget's floor, once it
+// force, a limit that leaves K at the key budget's floor, fifteen, once it
 // sets aside its five fixed records. A phase-2 batch then takes
 // one item of each kind, as it does for any K below 54, since a batch
 // reserves four keys and splits the rest over five kinds of ten keys each.

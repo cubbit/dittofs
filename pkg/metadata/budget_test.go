@@ -16,21 +16,20 @@ import (
 
 // costs is b, the worst cost of one key, and the bytes of a batch's fixed
 // records, as keyBudget sums them; the reads F adds are floorReads'.
-func costs() (b, fixed int) {
-	perKey, fs, _ := worstCosts()
+func costs() (b, fixedBytes, fixedEntries int) {
+	perKey, fixed, _ := worstCosts()
 	for _, c := range perKey {
 		b = max(b, c.bytes())
 	}
-	for _, c := range fs {
-		fixed += c.bytes()
+	for _, c := range fixed {
+		fixedBytes += c.bytes()
 	}
-	return b, fixed
+	return b, fixedBytes, len(fixed)
 }
 
 func TestKeyBudget(t *testing.T) {
-	b, Fw := costs()
+	b, Fw, e := costs()
 	F := Fw + floorReads()
-	_, fixed, _ := worstCosts()
 	base := kv.TxnLimits{Key: 1 << 16, Value: 1 << 20, TxnBytes: 8 << 20, TxnEntries: 0}
 	k, err := keyBudget(base)
 	if err != nil || k != (base.TxnBytes-F)/b {
@@ -42,12 +41,12 @@ func TestKeyBudget(t *testing.T) {
 	}
 	entries := base
 	entries.TxnEntries = 50
-	if k, _ := keyBudget(entries); k != 50-len(fixed) {
-		t.Errorf("entry-bound K = %d, want %d", k, 50-len(fixed))
+	if k, _ := keyBudget(entries); k != 50-e {
+		t.Errorf("entry-bound K = %d, want %d", k, 50-e)
 	}
 	// A read writes no entry: the entry floor is the fixed records and the
 	// floor's keys.
-	entries.TxnEntries = len(fixed) + floorKeys - 1
+	entries.TxnEntries = e + floorKeys - 1
 	if _, err := keyBudget(entries); !errors.Is(err, ErrLimits) {
 		t.Errorf("an entry limit one key below the floor: %v, want ErrLimits", err)
 	}
@@ -58,7 +57,7 @@ func TestKeyBudget(t *testing.T) {
 	small := base
 	small.Value = 1 << 10 // a block record with its carried list does not fit
 	if _, err := keyBudget(small); !errors.Is(err, ErrLimits) {
-		t.Errorf("value limit below a record: %v", err)
+		t.Errorf("value limit below a record: %v, want ErrLimits", err)
 	}
 }
 
@@ -98,7 +97,8 @@ func TestKeyFloor(t *testing.T) {
 }
 
 // floorReads is the bytes of an offload commit's tracked reads beside the
-// fence, as RFC 6 §5.2 names them, built here rather than by the store: its
+// fence, as RFC 6 §5.2 names them, their keys built here rather than by the
+// store, at the store's bounds on materials and IDs: its
 // put intent, the primary's node record, and one key record per material
 // at the longest ID the provider mints, every byte one the key encoding
 // escapes. A read's cost is its key and its conflict range.
@@ -128,10 +128,15 @@ func keyRecordKeyOf(ns entity.NamespaceID, id []byte) []byte {
 // cost, since K only grows with the limit, and it pins F, reads included,
 // from both sides. Then each commit kv.Counting watches writes exactly the
 // keys tallied beside it, within what Budget charges its items, and the
-// floor's commit, one chunk splitting a ref, within K.
+// floor's commits, one chunk splitting a ref, within K.
+//
+// ponytail: the commit does not yet read the primary's node record or its
+// materials' key records, so the floor's commit is not shown within T with
+// every tracked read made. Assert its bytes against T once the commit
+// makes them.
 func runKeyFloor(t *testing.T, open func(testing.TB) kv.KV) {
 	ctx := context.Background()
-	b, fixed := costs()
+	b, fixed, _ := costs()
 	db := open(t)
 	at := db.Limits()
 	at.TxnEntries, at.TxnBytes = 0, fixed+floorReads()+floorKeys*b
@@ -160,8 +165,8 @@ func runKeyFloor(t *testing.T, open func(testing.TB) kv.KV) {
 
 	// commit intends and commits a block of chunks with files' refs, and
 	// checks the keys its transaction wrote: exactly want, and within
-	// charged, what Budget charges the commit's items.
-	commit := func(what string, chunks []ChunkAt, files []FileCommit, want, charged int) {
+	// charged, what Budget charges the commit's items, and K when floor.
+	commit := func(what string, chunks []ChunkAt, files []FileCommit, want, charged int, floor bool) {
 		t.Helper()
 		name := f.name()
 		if err := f.s.Content().Intend(ctx, f.ns, name, Intent{Domain: DomainShard}); err != nil {
@@ -175,8 +180,11 @@ func runKeyFloor(t *testing.T, open func(testing.TB) kv.KV) {
 		if got != want {
 			t.Errorf("%s wrote %d keys, want %d", what, got, want)
 		}
-		if got > charged || got > budget.K {
-			t.Errorf("%s wrote %d keys, over the Budget's %d or K %d", what, got, charged, budget.K)
+		if got > charged {
+			t.Errorf("%s wrote %d keys, over the Budget's %d", what, got, charged)
+		}
+		if floor && got > budget.K {
+			t.Errorf("%s wrote %d keys, over K %d", what, got, budget.K)
 		}
 	}
 	one := func(file entity.FileID, refs ...entity.ChunkRef) FileCommit {
@@ -188,7 +196,7 @@ func runKeyFloor(t *testing.T, open func(testing.TB) kv.KV) {
 	f1, f2, f3 := f.file(mib), f.file(mib), f.file(mib)
 	e := chunk(5)
 	commit("a block, a new chunk's ref and three files", carry(e), []FileCommit{one(f1, ref(0, mib, e, 1, 1)), one(f2), one(f3)},
-		9, budget.Block+3*budget.File+budget.NewRef)
+		9, budget.Block+3*budget.File+budget.NewRef, false)
 
 	// X carries A, under a ref of file, and C, under none: C's record names
 	// live X with no count.
@@ -200,7 +208,7 @@ func runKeyFloor(t *testing.T, open func(testing.TB) kv.KV) {
 	// reverse key, C's record counted, X's record, and the block, owning no
 	// record, born retired: its record and its GC index key.
 	commit("one ref adopting a chunk", carry(c), []FileCommit{one(f2, ref(0, mib, c, 2, 2))},
-		8, budget.Block+budget.File+budget.NewRef)
+		8, budget.Block+budget.File+budget.NewRef, false)
 	if rec, _ := f.chunkRec(c); rec.Block != x || rec.Refcount != 1 {
 		t.Errorf("C after its adoption = %+v, want owned by X, counted once", rec)
 	}
@@ -211,7 +219,7 @@ func runKeyFloor(t *testing.T, open func(testing.TB) kv.KV) {
 	// D's ref and reverse key, the block record.
 	d := chunk(3)
 	commit("one chunk's commit splitting a ref", carry(d), []FileCommit{one(file, ref(mib, mib, d, 2, 2))},
-		14, budget.Block+budget.File+budget.NewRef+budget.Replaced)
+		14, budget.Block+budget.File+budget.NewRef+budget.Replaced, true)
 	if refs := f.refs(file); len(refs) != 3 || refs[1].Chunk != d {
 		t.Errorf("file's refs after the floor's commit = %+v, want A's split around D's", refs)
 	}
@@ -221,7 +229,16 @@ func runKeyFloor(t *testing.T, open func(testing.TB) kv.KV) {
 	// record repointed, a cut and a ref more, each chunk counted.
 	g, h := chunk(6), chunk(7)
 	commit("two refs cutting one ref twice", carry(g, h), []FileCommit{one(file, ref(mib/4, 1, g, 3, 3), ref(mib/2, 1, h, 3, 3))},
-		24, budget.Block+budget.File+2*budget.NewRef+2*budget.Replaced)
+		24, budget.Block+budget.File+2*budget.NewRef+2*budget.Replaced, false)
+
+	// The floor's other commit: one ref adopting a chunk splits a ref. The
+	// intent's delete, the fence, the ref and its reverse key, the adopted
+	// record and its live block's, the cut's seven, the block born retired:
+	// its record and its GC index key. It writes the floor exactly.
+	w, z := chunk(10), chunk(11)
+	f.commit(f3, carry(w, z), ref(0, mib, w, 1, 1)) // Z's record names a live block, with no count
+	commit("one ref adopting a chunk and splitting a ref", carry(z), []FileCommit{one(file, ref(2*mib+mib/2, 1, z, 4, 4))},
+		floorKeys, budget.Block+budget.File+budget.NewRef+budget.Replaced, true)
 
 	// A ref replacing the last ref of a chunk whose block then retires: the
 	// intent's delete, K's record repointed and counted, the fence, the old
@@ -230,7 +247,7 @@ func runKeyFloor(t *testing.T, open func(testing.TB) kv.KV) {
 	last, old, k := f.file(mib), chunk(8), chunk(9)
 	y, _ := f.commit(last, carry(old), ref(0, mib, old, 1, 1))
 	commit("one ref retiring a block", carry(k), []FileCommit{one(last, ref(0, mib, k, 2, 2))},
-		12, budget.Block+budget.File+budget.NewRef+budget.Replaced)
+		12, budget.Block+budget.File+budget.NewRef+budget.Replaced, false)
 	if blk, _ := f.block(y); blk.State != entity.BlockRetired {
 		t.Errorf("the replaced chunk's block after its last ref = %+v, want retired", blk)
 	}

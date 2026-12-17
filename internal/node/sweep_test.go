@@ -287,7 +287,7 @@ func TestAuditRefusedSweepsTheRest(t *testing.T) {
 // A backlog larger than one Sweep call deletes is cleared within one turn:
 // the sweep calls again at once while the store answers More.
 func TestSweepClearsABacklogInOneTurn(t *testing.T) {
-	const fit = (metadatatest.FloorEntries - 5) / 2 // idempotency records a batch at the floor holds, two keys each
+	const fit = metadatatest.FloorKeys / 2 // idempotency records a batch at the floor holds, two keys each
 	h := nodetest.New(t, nodetest.Watch(), nodetest.WithNew(func(cfg node.Config) (*node.Node, error) {
 		cfg.KV = floorBatches{cfg.KV}
 		return node.New(cfg)

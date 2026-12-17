@@ -268,10 +268,11 @@ type Budget struct {
 	// or once with the record of the live block it is adopted from.
 	NewRef int
 	// Replaced is each cut a new ref makes in an existing ref, a piece this
-	// commit wrote included: the ref's delete and its reverse key's, the
-	// two pieces left and their reverse keys, the chunk and block records
-	// its count reaches, and the block's GC index key deleted and written.
-	// A pending removal that hides part of a piece adds a ref and a reverse
+	// commit wrote included: the ref's delete and its reverse key's, at
+	// worst the two pieces left and their reverse keys, and its chunk
+	// record. A cut that leaves no piece may drop the chunk's count to zero,
+	// and writes the block record and its GC index key in their place. A
+	// pending removal that hides part of a piece adds a ref and a reverse
 	// key for each further piece it leaves.
 	Replaced int
 	// Block is a block commit's own: the intent's delete, the block record,
