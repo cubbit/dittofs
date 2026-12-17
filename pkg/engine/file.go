@@ -74,18 +74,17 @@ type fileEntry struct {
 	// stagedBytes is the bytes Write staged since the file's last offloaded
 	// pass, which offloadDue reads as the file's dirty bytes.
 	//
-	// ponytail: the count goes with the entry, which is dropped once the
-	// file holds nothing: usually about existence_age after its last write,
-	// later while a failed commit is retried, and at once when an fsync
-	// commits it or another file's group commit takes it. So a file that
-	// stages less than a block target between those commits reaches only
-	// the max_age or pressure trigger.
-	// It is an estimate too: an overwrite counts twice and a truncate or
-	// deallocation does not lower it, so a file can be offered early, and
-	// a write replayed or rebuilt after a restart is not counted. Once the
-	// offload flag exists, keep the entry alive while the count is not zero
-	// and offload is on, and zero it when the file is removed; until then
-	// no pass zeroes it, so the entry would stay for every file written.
+	// ponytail: the count goes with the entry, dropped once the file holds
+	// nothing: when its writes' existence commits, about existence_age
+	// after its oldest uncommitted write, or at once on an fsync or another
+	// file's group commit; a retried commit or a done clone keeps it longer.
+	// So a file staging less than a block target between commits reaches
+	// only the max_age or pressure trigger. The count is an estimate too:
+	// an overwrite counts twice, a truncate does not lower it, and a write
+	// replayed or rebuilt after a restart is not counted. Once the offload
+	// flag exists, keep the entry while the count is not zero and offload
+	// is on, and zero it when the file is removed; until then no pass would
+	// zero it.
 	stagedBytes int64
 }
 
