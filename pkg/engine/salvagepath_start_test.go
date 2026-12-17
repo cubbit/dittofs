@@ -36,7 +36,7 @@ func TestStartKeepsSalvagePathRefusal(t *testing.T) {
 	err = u.E.SalvageRefused()
 	// Without CI set, a host whose working and temporary directories lie on
 	// separate disks, or whose working directory cannot be checked, skips.
-	if os.Getenv("CI") == "" && (err == nil || !strings.Contains(err.Error(), "journal "+dir) && strings.Contains(err.Error(), "cannot be checked")) {
+	if os.Getenv("CI") == "" && (err == nil || (!strings.Contains(err.Error(), "journal "+dir) && strings.Contains(err.Error(), "cannot be checked"))) {
 		t.Skipf("the working and temporary directories cannot be compared on this host: %v", err)
 	}
 	if err == nil || !strings.Contains(err.Error(), "journal "+dir) {

@@ -124,11 +124,11 @@ func TestMountOfRefusesAMalformedTable(t *testing.T) {
 }
 
 // TestSalvagePathIDHost runs this host's reader over the test's working
-// directory and a salvage path not yet made under its testdata, which lie on one
-// device: the two are identified and share it. It uses the working
+// directory and a salvage path not yet made under its testdata, which lie on
+// one device: the two are identified and share it. It uses the working
 // directory, not a temporary one, which may lie on tmpfs, overlay or a loop
-// device that the check refuses as unknown; with the CI variable set it must be checkable, and
-// without it a working directory that is not skips.
+// device that the check refuses as unknown; with the CI variable set it must
+// be checkable, and without it a working directory that is not skips.
 func TestSalvagePathIDHost(t *testing.T) {
 	wd, err := os.Getwd()
 	if err != nil {
