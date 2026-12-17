@@ -961,8 +961,9 @@ func TestGetKeptChunksKeepTheirBytes(t *testing.T) {
 
 // A whole-block read calls Index once, before its first chunk, with the
 // ranges Put.Stored returned; a ranged read and a read of a block stored
-// under another name never call it. Catches an index in another order or
-// off by the header, and one reported before the name is checked.
+// under another name, or of one whose index does not tile it, never call it.
+// Catches an index in another order or off by the header, and one reported
+// before the name or the layout is checked.
 func TestGetIndexReportsTheStoredRanges(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -1042,5 +1043,26 @@ func TestGetIndexReportsTheStoredRanges(t *testing.T) {
 	}
 	if len(got) != 1 || !slices.Equal(got[0], ranges) {
 		t.Errorf("Get of a block cut short: Index called with %v, want once with Put.Stored's %v", got, ranges)
+	}
+
+	// A block whose header passes the name check but whose index leaves a
+	// gap fails the layout check, and its ranges, which do not tile it, are
+	// never reported.
+	h, err := parseHeader(bytes.NewReader(obj), makeBuf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.index[1].off++
+	g.replace(t, name, append(encodeHeader(nil, h), obj[h.size():]...))
+	got, g.rec.failed = nil, nil
+	r = collect(g.s.Get(t.Context(), name, nil, m))
+	if len(r.errs) != 1 || !errors.Is(r.errs[0], remote.ErrCorrupt) || !strings.Contains(r.errs[0].Error(), "starts at") {
+		t.Fatalf("Get of an index with a gap yielded errors %v, want one ErrCorrupt from the layout check", r.errs)
+	}
+	if _, f := g.rec.snapshot(); !slices.Equal(f, []string{"malformed"}) {
+		t.Fatalf("Get of an index with a gap: failures %q, want one malformed: the read must pass the name check", f)
+	}
+	if len(got) != 0 {
+		t.Errorf("Get of an index with a gap: Index called with %v, want never", got)
 	}
 }
