@@ -2,7 +2,10 @@
 
 package engine
 
-import "runtime"
+import (
+	"fmt"
+	"runtime"
+)
 
 // salvagePathID cannot identify a directory on this platform.
 //
@@ -11,5 +14,5 @@ import "runtime"
 // reads what shares a device or free space elsewhere. Withdraw it when a
 // platform joins that appendix, with a reader of its own.
 func salvagePathID(string) (pathID, error) {
-	return pathID{unknown: "the salvage path check does not support " + runtime.GOOS}, nil
+	return pathID{}, fmt.Errorf("the salvage path check does not support %s", runtime.GOOS)
 }

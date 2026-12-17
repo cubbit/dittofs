@@ -8,3 +8,7 @@
 36 22 253:5 / /srv/lv/journal rw,relatime shared:16 - xfs /dev/mapper/vg1-journal rw,attr2,inode64,noquota
 37 22 253:6 / /srv/lv/salvage rw,relatime shared:17 - xfs /dev/mapper/vg2-salvage rw,attr2,inode64,noquota
 38 22 0:60 / /srv/with\040space rw,nosuid,nodev shared:18 - tmpfs tmpfs rw,size=1048576k
+39 22 8:32 / /srv/hidden rw,relatime shared:19 - ext4 /dev/sdc rw
+40 22 8:48 / /srv rw,relatime shared:20 - ext4 /dev/sdd rw
+41 22 7:0 / /srv/loop rw,relatime shared:21 - ext4 /dev/loop0 rw
+42 22 230:0 / /srv/zvol rw,relatime shared:22 - ext4 /dev/zd0 rw

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
-	"slices"
 	"strconv"
 	"strings"
 )
@@ -20,7 +19,8 @@ const (
 	sysBlock       = "sys/block"
 	procMountinfo  = "proc/self/mountinfo"
 	mapperPrefix   = "/dev/mapper/"
-	octalEscapeLen = 4 // a backslash and three octal digits
+	zvolPrefix     = "zd" // a ZFS volume's block device, zd0 and on
+	octalEscapeLen = 4    // a backslash and three octal digits
 )
 
 // mount is one mountinfo line, as the path check reads it.
@@ -29,19 +29,23 @@ type mount struct {
 }
 
 // linuxPathID is the identity of the directory p, whose stat device is
-// device, read from the mount table and the block devices under root, the
-// filesystem rooted at "/": the mount source of the mount p lies in (a btrfs
-// filesystem's device, a ZFS dataset's pool) and the leaf block devices its
-// device reaches through each device-mapper layer's slaves. A thin volume
-// reaches its pool's devices, so it shares them with every volume of the
-// pool; two plain LVs on one physical volume share it too, which is stricter
-// than RFC 13 §2.2 and safe.
-func linuxPathID(root fs.FS, p string, device uint64) (pathID, error) {
+// device and devMajMin as mountinfo writes it, read from the mount table and
+// the block devices under root, the filesystem rooted at "/": the mount
+// source of the mount p lies in (a btrfs filesystem's device, a ZFS dataset's
+// pool) and the leaf block devices its device reaches through each
+// device-mapper layer's slaves. A thin volume reaches its pool's devices, so
+// it shares them with every volume of the pool; two plain LVs on one physical
+// volume share it too, and so do two partitions' volumes on one disk's
+// device-mapper, which is stricter than RFC 13 §2.2 and safe. A mount that
+// is neither on a block device nor a known pool (overlay, a network or FUSE
+// filesystem, tmpfs) cannot be checked, nor can a loop device or a ZFS
+// volume, whose space lies in a file or a pool the leaves do not show.
+func linuxPathID(root fs.FS, p string, device uint64, devMajMin string) (pathID, error) {
 	b, err := fs.ReadFile(root, procMountinfo)
 	if err != nil {
 		return pathID{}, err
 	}
-	m, err := mountOf(string(b), p)
+	m, err := mountOf(string(b), p, devMajMin)
 	if err != nil {
 		return pathID{}, err
 	}
@@ -50,30 +54,42 @@ func linuxPathID(root fs.FS, p string, device uint64) (pathID, error) {
 	case "zfs":
 		pool, _, _ := strings.Cut(m.source, "/")
 		id.pool = "ZFS pool " + pool
+		return id, nil
 	case "btrfs":
 		id.pool = "btrfs filesystem " + m.source
 	}
 	name, err := blockDevice(root, m)
-	if err != nil || name == "" {
-		return id, err
+	if err != nil {
+		return pathID{}, err
+	}
+	if name == "" {
+		return pathID{}, fmt.Errorf("%s lies on %s, a %s mount on no block device, whose free space cannot be checked", p, m.point, m.fsType)
 	}
 	id.leaves, err = leaves(root, name)
 	return id, err
 }
 
-// mountOf returns the mount p lies in: the one whose mount point is p's
-// longest prefix, the later line where two share it.
+// mountOf returns the mount p lies in: of the mounts whose point is a prefix
+// of p, the longest whose device is devMajMin, which skips a mount a later
+// one at a parent hides; failing that (a btrfs subvolume's device is not its
+// mount's), the longest; the later line where two share a point.
 //
-// ponytail: the longest prefix ignores a mount hidden under another stacked
-// at a parent, which the journal's own platform check walks. Walk the
-// parent IDs as it does if a salvage path is ever matched to a hidden mount.
-func mountOf(table, p string) (mount, error) {
-	var best mount
-	found := false
+// ponytail: a btrfs path under a hidden mount is matched by prefix alone.
+// Walk the parent IDs, as the journal's own platform check does, if one is
+// ever found matched to a hidden mount.
+func mountOf(table, p, devMajMin string) (mount, error) {
+	var best, onDev mount
+	found, foundDev := false, false
 	for line := range strings.Lines(table) {
 		f := strings.Fields(line)
-		sep := slices.Index(f[min(mountFixed, len(f)):], "-") + mountFixed
-		if sep < mountFixed || len(f) <= sep+mountAfterSep {
+		sep := -1
+		for i := mountFixed; i < len(f); i++ {
+			if f[i] == "-" {
+				sep = i
+				break
+			}
+		}
+		if sep < 0 || len(f) <= sep+mountAfterSep {
 			return mount{}, fmt.Errorf("mountinfo: malformed line %q", line)
 		}
 		point, ok := unescapeMount(f[mountPoint])
@@ -84,15 +100,24 @@ func mountOf(table, p string) (mount, error) {
 		if !ok {
 			return mount{}, fmt.Errorf("mountinfo: malformed source %q", f[sep+mountAfterSep])
 		}
-		if !under(p, point) || (found && len(point) < len(best.point)) {
+		if !under(p, point) {
 			continue
 		}
-		best, found = mount{majMin: f[mountMajMin], point: point, fsType: f[sep+1], source: source}, true
+		m := mount{majMin: f[mountMajMin], point: point, fsType: f[sep+1], source: source}
+		if !found || len(point) >= len(best.point) {
+			best, found = m, true
+		}
+		if m.majMin == devMajMin && (!foundDev || len(point) >= len(onDev.point)) {
+			onDev, foundDev = m, true
+		}
 	}
-	if !found {
-		return mount{}, fmt.Errorf("mountinfo: no mount holds %s", p)
+	switch {
+	case foundDev:
+		return onDev, nil
+	case found:
+		return best, nil
 	}
-	return best, nil
+	return mount{}, fmt.Errorf("mountinfo: no mount holds %s", p)
 }
 
 // under reports whether p is point or lies beneath it.
@@ -131,30 +156,37 @@ func blockDevice(root fs.FS, m mount) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var devs [][2]string // name, sysfs directory: every disk and partition
+	dm, isDM := strings.CutPrefix(m.source, mapperPrefix)
+	byName := ""
+	// match reports whether the device name, whose sysfs directory is dir, is
+	// m's by its dev, and notes it when its source names it.
+	match := func(name, dir string) bool {
+		if readTrim(root, path.Join(dir, "dev")) == m.majMin {
+			return true
+		}
+		if isDM && readTrim(root, path.Join(dir, "dm", "name")) == dm ||
+			!isDM && strings.HasPrefix(m.source, "/dev/") && path.Base(m.source) == name {
+			byName = name
+		}
+		return false
+	}
 	for _, d := range disks {
 		dir := path.Join(sysBlock, d.Name())
-		devs = append(devs, [2]string{d.Name(), dir})
+		if match(d.Name(), dir) {
+			return d.Name(), nil
+		}
 		parts, err := fs.ReadDir(root, dir)
 		if err != nil {
 			return "", err
 		}
 		for _, p := range parts {
-			if _, err := fs.Stat(root, path.Join(dir, p.Name(), "partition")); err == nil {
-				devs = append(devs, [2]string{p.Name(), path.Join(dir, p.Name())})
+			pdir := path.Join(dir, p.Name())
+			if _, err := fs.Stat(root, path.Join(pdir, "partition")); err != nil {
+				continue
 			}
-		}
-	}
-	dm, isDM := strings.CutPrefix(m.source, mapperPrefix)
-	byName := ""
-	for _, d := range devs {
-		name, dir := d[0], d[1]
-		switch {
-		case readTrim(root, path.Join(dir, "dev")) == m.majMin:
-			return name, nil
-		case isDM && readTrim(root, path.Join(dir, "dm", "name")) == dm,
-			!isDM && strings.HasPrefix(m.source, "/dev/") && path.Base(m.source) == name:
-			byName = name
+			if match(p.Name(), pdir) {
+				return p.Name(), nil
+			}
 		}
 	}
 	return byName, nil
@@ -172,6 +204,9 @@ func readTrim(root fs.FS, name string) string {
 // leaves is the block devices name reaches through its slaves that have none
 // of their own; a partition, which sys/block does not list, is one.
 func leaves(root fs.FS, name string) ([]string, error) {
+	if _, err := fs.Stat(root, path.Join(sysBlock, name, "loop")); err == nil || strings.HasPrefix(name, zvolPrefix) {
+		return nil, fmt.Errorf("block device %s lies in a file or a ZFS pool, whose free space cannot be checked", name)
+	}
 	slaves, err := fs.ReadDir(root, path.Join(sysBlock, name, "slaves"))
 	if errors.Is(err, fs.ErrNotExist) || (err == nil && len(slaves) == 0) {
 		return []string{name}, nil

@@ -2,7 +2,6 @@ package engine
 
 import (
 	"fmt"
-	"path/filepath"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -23,7 +22,7 @@ const (
 // salvagePathID is the identity of the directory p on this host: its volume's
 // serial and the disks that volume lies on, each with its bus type.
 func salvagePathID(p string) (pathID, error) {
-	abs, err := filepath.Abs(p)
+	abs, err := existingPath(p)
 	if err != nil {
 		return pathID{}, err
 	}
