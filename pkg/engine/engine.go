@@ -274,6 +274,10 @@ func fraction(f float64) bool { return f > 0 && f < 1 }
 // errStarted refuses a Start while one runs or after one succeeded.
 var errStarted = fmt.Errorf("engine: already started: %w", vfserr.ErrInvalid)
 
+// errDevices refuses a Start over more than one journal device without
+// per-device journals.
+var errDevices = fmt.Errorf("engine: more than one journal device, and per-device journals are off: %w", errUnbuilt)
+
 // Start runs the start steps over shares, each complete before the next, and
 // serves the shares once they have all run (RFC 8 §2.5). A step that fails
 // closes in reverse what earlier steps opened and returns its error, so the
@@ -430,6 +434,14 @@ func (e *Engine) publishOpened(o *opened) {
 // publishes for each device, with the placement it read.
 func (e *Engine) start(ctx context.Context, shares []Share) ([]opened, placement, error) {
 	var u undo
+
+	// decision: without Deps.JournalPerDevice a node serves one device, as
+	// before per-device journals, so a default node behaves as it did while
+	// per-device journals are tested behind it. Drop the option once they
+	// are on by default.
+	if !e.d.JournalPerDevice && len(e.d.Devices) != 1 {
+		return nil, placement{}, errDevices
+	}
 
 	p, err := e.place(ctx)
 	if err != nil {

@@ -10,6 +10,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
 	"github.com/cubbit/dittofs/pkg/sim"
 )
@@ -162,10 +163,10 @@ func testRecordJournalRewritesItsShards(t *testing.T, kvo Opener) {
 		}
 	}
 
-	must(t, s.RecordJournal(ctx, fresh, node, "/a"))
+	must(t, s.RecordJournalMovingShards(ctx, fresh, node, "/a"))
 
-	if err := s.RecordJournal(ctx, [16]byte{}, node, "/c"); !isCode(err, merrs.ErrInvalidArgument) {
-		t.Errorf("RecordJournal of the zero identity: %v, want an invalid argument", err)
+	if err := s.RecordJournalMovingShards(ctx, [16]byte{}, node, "/c"); !isCode(err, merrs.ErrInvalidArgument) {
+		t.Errorf("RecordJournalMovingShards of the zero identity: %v, want an invalid argument", err)
 	}
 
 	want := map[string][16]byte{"a1": fresh, "a2": fresh, "b": other, "none": {}}
@@ -216,8 +217,8 @@ func testRecordJournalRewritesInBatches(t *testing.T, kvo Opener) {
 	sched, err := sim.NewSchedule(1, nil, sim.Rule{Op: kvtest.OpUpdate, Key: "*", From: 2, Count: 1, Action: sim.FaultAction{Err: cut}})
 	must(t, err)
 	faults.SetFault(sched)
-	if err := s.RecordJournal(ctx, fresh, node, dir); !errors.Is(err, cut) {
-		t.Fatalf("RecordJournal with its second batch failed: %v, want %v", err, cut)
+	if err := s.RecordJournalMovingShards(ctx, fresh, node, dir); !errors.Is(err, cut) {
+		t.Fatalf("RecordJournalMovingShards with its second batch failed: %v, want %v", err, cut)
 	}
 	faults.SetFault(nil)
 	if got, err := s.Lifecycle().JournalID(ctx, node, dir); err != nil || got != old {
@@ -228,7 +229,7 @@ func testRecordJournalRewritesInBatches(t *testing.T, kvo Opener) {
 	}
 
 	c.TakeUpdates()
-	must(t, s.RecordJournal(ctx, fresh, node, dir))
+	must(t, s.RecordJournalMovingShards(ctx, fresh, node, dir))
 	u := c.TakeUpdates()
 	if n := naming(fresh); n != shards {
 		t.Errorf("shards naming the new identity after the next run: %d, want %d", n, shards)
@@ -244,8 +245,8 @@ func testRecordJournalRewritesInBatches(t *testing.T, kvo Opener) {
 // A recording of a device whose index another recording changed after the
 // first read it fails its last transaction as a conflict, the index naming
 // the other's identity and the shards it renamed keeping its own, which a
-// rerun of the other recording does not rename back. The row follows the
-// decision: at Store.RecordJournal and changes with it.
+// rerun of the other recording does not rename back. The row pins that half of
+// the decision: at Store.RecordJournalMovingShards and changes with it.
 func testRecordJournalRefusesAChangedDevice(t *testing.T, kvo Opener) {
 	clock := sim.NewTestClock(time.Unix(0, 0))
 	var faults *kvtest.FaultKV
@@ -269,17 +270,17 @@ func testRecordJournalRefusesAChangedDevice(t *testing.T, kvo Opener) {
 	held := clock.Armed(hold)
 	faults.SetFault(sched)
 	done := make(chan error, 1)
-	go func() { done <- s.RecordJournal(ctx, y, node, dir) }()
+	go func() { done <- s.RecordJournalMovingShards(ctx, y, node, dir) }()
 	select {
 	case <-held:
 	case <-time.After(time.Minute):
 		t.Fatal("the first recording's last transaction did not wait")
 	}
 	faults.SetFault(nil)
-	must(t, s.RecordJournal(ctx, z, node, dir))
+	must(t, s.RecordJournalMovingShards(ctx, z, node, dir))
 	clock.Advance(hold)
 	if err := <-done; !isCode(err, merrs.ErrConflict) {
-		t.Fatalf("RecordJournal over a device recorded since it read it: %v, want a conflict", err)
+		t.Fatalf("RecordJournalMovingShards over a device recorded since it read it: %v, want a conflict", err)
 	}
 	if got, err := s.Lifecycle().JournalID(ctx, node, dir); err != nil || got != z {
 		t.Errorf("JournalID after the refused run: %x, %v; want %x", got, err, z)
@@ -289,15 +290,44 @@ func testRecordJournalRefusesAChangedDevice(t *testing.T, kvo Opener) {
 	if got, err := s.Shard(ctx, shard); err != nil || got.Journal != y {
 		t.Errorf("the shard after the refused run names %x (%v), want %x", got.Journal, err, y)
 	}
-	must(t, s.RecordJournal(ctx, z, node, dir))
+	must(t, s.RecordJournalMovingShards(ctx, z, node, dir))
 	if got, err := s.Shard(ctx, shard); err != nil || got.Journal != y {
 		t.Errorf("the shard after a rerun of the first run names %x (%v), want %x still", got.Journal, err, y)
 	}
 }
 
-// RFC 16 §2: Tags answers the distinct journal identities every shard of a
-// share names, not one shard's: a share created with no placement names the
-// zero identity, and one whose two shards name two journals names both.
+// A default node's store writes every shard record at version 1, which a
+// store from before the journal identity reads, and its RecordJournal over a
+// replaced identity rewrites no shard record, even one placed on a journal.
+func testDefaultStoreWritesShardsAtV1(t *testing.T, kvo Opener) {
+	s, db := newStore(t, kvo)
+	const v1 = 1 // the shard record's version before the journal identity
+	sh := share("plain", "/plain")
+	must(t, errOf(CreateShare(ctx, s.ControlPlane(), sh)))
+	shard := shardOf(t, s, sh.ID)
+	var b []byte
+	must(t, db.View(ctx, func(r kv.Reader) (err error) {
+		b, err = r.Get(keys.Uint64([]byte{keys.KindSH}, uint64(shard)))
+		return err
+	}))
+	if len(b) == 0 || b[0] != v1 {
+		t.Errorf("shard %d of a new share written as %x, want version %d", shard, b, v1)
+	}
+
+	node, dir := entity.NodeID{1}, entity.JournalDir("/a")
+	old, fresh := [16]byte{1}, [16]byte{2}
+	must(t, s.RecordJournal(ctx, old, node, dir))
+	must(t, PlaceShard(ctx, db, s, sh.ID, shard, old))
+	must(t, s.RecordJournal(ctx, fresh, node, dir))
+	if got, err := s.Shard(ctx, shard); err != nil || got.Journal != old {
+		t.Errorf("RecordJournal rewrote shard %d to %x (%v), want it left naming %x", shard, got.Journal, err, old)
+	}
+}
+
+// RFC 16 §2: TagsWithJournals answers the distinct journal identities every
+// shard of a share names, not one shard's: a share created with no placement
+// names the zero identity, and one whose two shards name two journals names
+// both. Tags, as before per-device journals, reads and answers none.
 func testTagsNameEveryShardsJournal(t *testing.T, kvo Opener) {
 	s, db := newStore(t, kvo)
 	a, b := [16]byte{1}, [16]byte{2}
@@ -308,8 +338,28 @@ func testTagsNameEveryShardsJournal(t *testing.T, kvo Opener) {
 	const second = entity.ShardID(1 << 20) // a shard number no share was given
 	must(t, PlaceShard(ctx, db, s, split.ID, second, b))
 
-	got, err := s.Lifecycle().Tags(ctx)
+	db.Take()
+	plain, err := s.Lifecycle().Tags(ctx)
 	must(t, err)
+	plainReads := db.Take()
+	for id, r := range plain {
+		if r.Journals != nil {
+			t.Errorf("Tags read share %v's journals %x, want none: TagsWithJournals reads them", id, r.Journals)
+		}
+	}
+	got, err := s.Lifecycle().TagsWithJournals(ctx)
+	must(t, err)
+	// Tags, a default node's read at start, reads no shard record and stops
+	// at a share's first shard with no rm row; TagsWithJournals reads every
+	// shard record and the split share's second rm row as well.
+	const (
+		shardRecords = 3 // the unplaced share's one shard and the split share's two
+		laterRmRows  = 1 // the split share's second shard's rm row
+	)
+	if withReads := db.Take(); withReads.Gets-plainReads.Gets != shardRecords+laterRmRows {
+		t.Errorf("Tags made %d gets, TagsWithJournals %d: want Tags to read %d fewer, no shard record",
+			plainReads.Gets, withReads.Gets, shardRecords+laterRmRows)
+	}
 	for _, c := range []struct {
 		name string
 		id   entity.ShareID
@@ -319,7 +369,7 @@ func testTagsNameEveryShardsJournal(t *testing.T, kvo Opener) {
 		{"split", split.ID, [][16]byte{a, b}},
 	} {
 		if j := got[c.id].Journals; !slices.Equal(j, c.want) {
-			t.Errorf("Tags' journals of %s = %x, want %x", c.name, j, c.want)
+			t.Errorf("TagsWithJournals' journals of %s = %x, want %x", c.name, j, c.want)
 		}
 		if j, err := s.Lifecycle().ShareJournals(ctx, c.id); err != nil || !slices.Equal(j, c.want) {
 			t.Errorf("ShareJournals of %s = %x, %v; want %x", c.name, j, err, c.want)

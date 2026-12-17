@@ -152,6 +152,8 @@ type Fixture struct {
 	// others are the devices WithDevices adds after Dir, each with its own
 	// journal, whose shares the fixture places there.
 	others []device
+	// perDevice turns on the engine's per-device journals.
+	perDevice bool
 	// failAfterOpen names the segment whose reads fail once each open of the
 	// journal returns: see FailReadsAfterOpen.
 	failAfterOpen atomic.Pointer[[]string]
@@ -1365,12 +1367,13 @@ func (f *Fixture) startOrErr() error {
 
 	f.crashed = new(atomic.Bool)
 	opens, d, err := content.Compose(content.Params{
-		Node:    f.Node,
-		Devices: f.devices(),
-		Store:   f.FS.Store,
-		Clock:   f.Clock,
-		Logger:  f.logger,
-		Journal: append(f.journalOptions(), journal.WithSettings(f.settings)),
+		Node:             f.Node,
+		Devices:          f.devices(),
+		JournalPerDevice: f.perDevice,
+		Store:            f.FS.Store,
+		Clock:            f.Clock,
+		Logger:           f.logger,
+		Journal:          append(f.journalOptions(), journal.WithSettings(f.settings)),
 	})
 	if err != nil {
 		t.Fatalf("fixture: open state: %v", err)

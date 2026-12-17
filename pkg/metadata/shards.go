@@ -31,12 +31,18 @@ func shardIn(r kv.Reader, id entity.ShardID) (entity.Shard, error) {
 // after the grace instance; a version 1 record reads as naming the zero
 // identity.
 //
-// decision: version 2 is written, and version 1 only read, under store
-// format 1, which is not raised, as markedV2 is: no release has written
-// format 1, so no older reader of it can meet version 2.
+// decision: a shard naming the zero identity, every shard a default node
+// writes, is written at version 1, so a store a default node wrote reads as
+// it did before version 2 existed; only a shard placed on a journal, which
+// only per-device journals do, is written at version 2. Both are read under
+// store format 1, which is not raised, as markedV2 is. Raise the format, or
+// write version 2 always, once per-device journals are on by default.
 const shardV2 = 2
 
 func encodeShard(sh entity.Shard) []byte {
+	if sh.Journal == ([16]byte{}) {
+		return codec.NewWriter(v1).Uint64(sh.Incarnation).Uint64(sh.GraceInstance).Encode()
+	}
 	return codec.NewWriter(shardV2).Uint64(sh.Incarnation).Uint64(sh.GraceInstance).Fixed(sh.Journal[:]).Encode()
 }
 

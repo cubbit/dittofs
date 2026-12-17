@@ -25,8 +25,15 @@ type device struct {
 // Reinit) acts on, and the second share is placed on the second device,
 // which DeviceOf names, and handed to every start beside the first; each
 // share names its device's journal. A count of one is the fixture as it is.
+// It turns on the engine's per-device journals.
 func WithDevices(n int) Option {
-	return func(f *Fixture) { f.others = make([]device, max(n-1, 0)) }
+	return func(f *Fixture) { f.others, f.perDevice = make([]device, max(n-1, 0)), true }
+}
+
+// WithJournalPerDevice turns on the engine's per-device journals over the
+// fixture's one device, so a share is matched to the journal its shards name.
+func WithJournalPerDevice() Option {
+	return func(f *Fixture) { f.perDevice = true }
 }
 
 // devices is every journal device of the fixture, Dir first.

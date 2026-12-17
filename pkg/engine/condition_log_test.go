@@ -244,7 +244,7 @@ func TestAReadOnlyRefusalLogsItsDevice(t *testing.T) {
 	)
 	u := newUnitWith(t, unitConfig{unstarted: true, deps: []func(*engine.Deps){func(d *engine.Deps) {
 		d.Logger = slog.New(logs)
-		d.Devices = []string{first, mine}
+		d.Devices, d.JournalPerDevice = []string{first, mine}, true
 		open := d.Open
 		d.Open = func(ctx context.Context, dir string, floor journal.Version, expect journal.JournalID, marks []entity.SyncMark) (engine.Journal, error) {
 			if dir == first {

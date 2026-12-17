@@ -269,7 +269,7 @@ func TestACloneAcrossDevicesIsRefused(t *testing.T) {
 // whose shard names a journal the device does not hold is refused at its
 // Bind, as the start refuses it.
 func TestABindOnOneDeviceMatchesItsJournal(t *testing.T) {
-	f := enginetest.New(t)
+	f := enginetest.New(t, enginetest.WithJournalPerDevice())
 	foreign := enginetest.AddShare(t, f.FS.Store, "foreign", 0)
 	f.Place(foreign, journal.JournalID{0xee})
 	const want = "name no journal of this node's devices"
@@ -332,7 +332,7 @@ func (forgetRefused) Forget(context.Context, journal.ShareTag) error { return er
 func TestADropOfAnUnplacedShareSkipsAJournalWithoutItsTag(t *testing.T) {
 	const first, mine = "spare", "unit" // the unit's journal is on the second device
 	u := newUnitWith(t, unitConfig{unstarted: true, deps: []func(*engine.Deps){func(d *engine.Deps) {
-		d.Devices = []string{first, mine}
+		d.Devices, d.JournalPerDevice = []string{first, mine}, true
 		open := d.Open
 		d.Open = func(ctx context.Context, dir string, floor journal.Version, expect journal.JournalID, marks []entity.SyncMark) (engine.Journal, error) {
 			if dir == first {
@@ -385,5 +385,19 @@ func TestEachDeviceOpensAtItsOwnSharesFloor(t *testing.T) {
 	}
 	if v := next(f.Dir); !v.Less(high) {
 		t.Errorf("device %s's journal opened at %x, at or above the other device's share's limit %x", f.Dir, v, high)
+	}
+}
+
+// Without per-device journals, the default, a Bind reads no share's journals:
+// a share whose shard names a foreign journal binds on the one device, as
+// before per-device journals.
+func TestADefaultBindReadsNoShareJournals(t *testing.T) {
+	u := newUnit(t)
+	c := enginetest.AddShare(t, u.fs.Store, "c", 0)
+	if err := metadatatest.PlaceShard(t.Context(), u.fs.Counts, u.fs.Store, c.ID, c.Shard, [16]byte{0xee}); err != nil {
+		t.Fatalf("PlaceShard: %v", err)
+	}
+	if err := u.e.Bind(t.Context(), c); err != nil {
+		t.Errorf("Bind on a default node of a share naming a foreign journal = %v, want nil", err)
 	}
 }

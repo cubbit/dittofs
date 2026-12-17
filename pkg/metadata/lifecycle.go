@@ -251,15 +251,31 @@ func (l Lifecycle) SyncMarks(ctx context.Context, j [16]byte) (marks []entity.Sy
 // the old node or path never opens it. RFC 16 says nothing on that key;
 // withdraw this if it settles it.
 //
-// Replacing a device's identity first rewrites every shard record naming the
-// replaced identity to name the new one, and no other, so the device's shares
-// follow it to the new journal (RFC 16 §3.2). The rewrite runs in batches of
-// at most K shard records, each its own transaction, before the one that
-// writes the new identity: a run cut off between two leaves the device's index
-// naming the replaced identity, and the next run, which names the journal the
-// device holds, rewrites the rest. The zero identity names no journal: it is
-// refused, and an index naming it, which only a store written before that
-// refusal holds, renames no shard, as every shard placed nowhere names it.
+// decision: a re-initialised device rewrites no shard record here, as a
+// default node places no shard on a journal: every shard names the zero
+// identity. RecordJournalMovingShards is the call that does, for a node with
+// per-device journals.
+func (s *Store) RecordJournal(
+	ctx context.Context,
+	id [16]byte,
+	node entity.NodeID,
+	device entity.JournalDir,
+) error {
+	return s.kv.Update(ctx, func(tx kv.Txn) error {
+		return writeJournal(tx, id, node, device, nil)
+	})
+}
+
+// RecordJournalMovingShards is RecordJournal for a node with per-device
+// journals. Replacing a device's identity first rewrites every shard record
+// naming the replaced identity to name the new one, and no other, so the
+// device's shares follow it to the new journal (RFC 16 §3.2). The rewrite
+// runs in batches of at most K shard records, each its own transaction,
+// before the one that writes the new identity: a run cut off between two
+// leaves the device's index naming the replaced identity, and the next run,
+// which names the journal the device holds, rewrites the rest. The zero
+// identity names no journal: it is refused, and an index naming it renames no
+// shard, as every shard placed nowhere names it.
 //
 // decision: one device is recorded by one caller at a time, the
 // initialisation step or a recovery import, which record their devices one
@@ -271,7 +287,7 @@ func (l Lifecycle) SyncMarks(ctx context.Context, j [16]byte) (marks []entity.Sy
 // marks: the conflict only reports the broken contract. Make the
 // device's index a lock held from the first transaction to the last if two
 // callers can ever record one device at once.
-func (s *Store) RecordJournal(
+func (s *Store) RecordJournalMovingShards(
 	ctx context.Context,
 	id [16]byte,
 	node entity.NodeID,
@@ -281,15 +297,13 @@ func (s *Store) RecordJournal(
 		return merrs.NewInvalidArgumentError("the zero journal identity names no journal")
 	}
 
-	index := journalIndexKey(node, device)
-
 	var (
 		old      [16]byte
 		replaced bool
 	)
 
 	err := s.kv.View(ctx, func(r kv.Reader) error {
-		b, ok, err := get(r, index)
+		b, ok, err := get(r, journalIndexKey(node, device))
 		if err != nil || !ok {
 			return err
 		}
@@ -310,70 +324,85 @@ func (s *Store) RecordJournal(
 	}
 
 	return s.kv.Update(ctx, func(tx kv.Txn) error {
-
-		b, ok, err := get(tx, index)
-		if err != nil {
-			return err
-		}
-
-		var cur [16]byte
-		if ok {
-			if cur, err = decodeJournalIndex(b); err != nil {
-				return err
-			}
-		}
-
 		// The shards were renamed from the identity the device named when
 		// this run read it: another recording of the device since then may
 		// leave them naming the wrong one, so this run is refused.
-		if cur != old {
-			return merrs.NewConflictError("RecordJournal", "the device's journal changed while its shards were renamed")
+		return writeJournal(tx, id, node, device, func(cur [16]byte) error {
+			if cur != old {
+				return merrs.NewConflictError("RecordJournal", "the device's journal changed while its shards were renamed")
+			}
+			return nil
+		})
+	})
+}
+
+// writeJournal writes journal id as living on node's device in tx, deleting
+// what the identity the device's index named leaves behind; check, when not
+// nil, first judges that identity, zero for none.
+func writeJournal(tx kv.Txn, id [16]byte, node entity.NodeID, device entity.JournalDir, check func(cur [16]byte) error) error {
+	index := journalIndexKey(node, device)
+
+	b, ok, err := get(tx, index)
+	if err != nil {
+		return err
+	}
+
+	var cur [16]byte
+	if ok {
+		if cur, err = decodeJournalIndex(b); err != nil {
+			return err
+		}
+	}
+
+	if check != nil {
+		if err := check(cur); err != nil {
+			return err
+		}
+	}
+
+	if ok {
+		// A journal this one replaces takes its open generation and sync
+		// marks with it, at most one key per stream; recorded again, a
+		// journal keeps its own.
+		if cur == id {
+			err = tx.Delete(journalKey(cur))
+		} else {
+			err = deleteUnder(tx, journalKey(cur))
 		}
 
-		if ok {
-			// A journal this one replaces takes its open generation and sync
-			// marks with it, at most one key per stream; recorded again, a
-			// journal keeps its own.
-			if cur == id {
-				err = tx.Delete(journalKey(cur))
-			} else {
-				err = deleteUnder(tx, journalKey(cur))
-			}
-
-			if err != nil {
-				return err
-			}
+		if err != nil {
+			return err
 		}
+	}
 
-		b, ok, err = get(tx, journalKey(id))
+	b, ok, err = get(tx, journalKey(id))
+	if err != nil {
+		return err
+	}
+
+	if ok {
+		prev, err := decodeJournal(b)
 		if err != nil {
 			return err
 		}
 
-		if ok {
-			prev, err := decodeJournal(b)
-			if err != nil {
-				return err
-			}
-
-			// When the journal stays where it was, this is the index key
-			// itself, which the Set below writes again.
-			if err := tx.Delete(journalIndexKey(prev.Node, prev.Device)); err != nil {
-				return err
-			}
-		}
-
-		rec := encodeJournal(journalRecord{
-			Node:   node,
-			Device: device,
-		})
-
-		if err := tx.Set(journalKey(id), rec); err != nil {
+		// When the journal stays where it was, this is the index key
+		// itself, which the Set below writes again.
+		if err := tx.Delete(journalIndexKey(prev.Node, prev.Device)); err != nil {
 			return err
 		}
+	}
 
-		return tx.Set(index, encodeJournalIndex(id))
+	rec := encodeJournal(journalRecord{
+		Node:   node,
+		Device: device,
 	})
+
+	if err := tx.Set(journalKey(id), rec); err != nil {
+		return err
+	}
+
+	return tx.Set(index, encodeJournalIndex(id))
 }
 
 // renameShardJournal rewrites every shard record naming the journal identity
@@ -476,12 +505,12 @@ func (s *Store) renameShardJournal(ctx context.Context, old, id [16]byte) error 
 // every row is at forgotten or later, Offloaded when every row is at
 // offloaded or later, and Serving otherwise, a shard with no row included.
 //
-// Each share's Journals is the distinct identities its shards' records name.
+// Its Journals are nil: TagsWithJournals reads them.
 //
 // It walks the shares in ShareID order in batches of K, each its own View,
 // so no transaction reads every share, and each batch resumes after the last
 // share the one before it read. A share is read whole in one View, its record
-// and its shards' records and rm rows from one snapshot. Every share the walk visits
+// and its shards' rm rows from one snapshot. Every share the walk visits
 // counts toward K, one with no record included, so a run of such shares
 // cannot make one View read past K of them.
 //
@@ -496,6 +525,18 @@ func (s *Store) renameShardJournal(ctx context.Context, old, id [16]byte) error 
 // yet, as only a removal's mark runs, so every share reads Serving until the
 // removal's per-shard steps record their progress there in this format.
 func (l Lifecycle) Tags(ctx context.Context) (map[entity.ShareID]entity.TagRecord, error) {
+	return l.tags(ctx, false)
+}
+
+// TagsWithJournals is Tags with each share's Journals: the distinct journal
+// identities its shards' records name, read with the share in its View, one
+// more read for each shard.
+func (l Lifecycle) TagsWithJournals(ctx context.Context) (map[entity.ShareID]entity.TagRecord, error) {
+	return l.tags(ctx, true)
+}
+
+// tags is Tags, with each share's Journals read when journals is set.
+func (l Lifecycle) tags(ctx context.Context, journals bool) (map[entity.ShareID]entity.TagRecord, error) {
 	out := map[entity.ShareID]entity.TagRecord{}
 	var after []byte
 
@@ -508,7 +549,7 @@ func (l Lifecycle) Tags(ctx context.Context) (map[entity.ShareID]entity.TagRecor
 
 		err := l.s.kv.View(ctx, func(r kv.Reader) error {
 			var err error
-			batch, next, done, err = tagsBatch(r, after, max(1, l.s.k))
+			batch, next, done, err = tagsBatch(r, after, max(1, l.s.k), journals)
 
 			return err
 		})
@@ -526,12 +567,14 @@ func (l Lifecycle) Tags(ctx context.Context) (map[entity.ShareID]entity.TagRecor
 	}
 }
 
-// tagsBatch reads the tags of at most n shares past after, and returns where
+// tagsBatch reads the tags of at most n shares past after, with their
+// journals when journals is set, and returns where
 // the next batch resumes and whether no share is left.
 func tagsBatch(
 	r kv.Reader,
 	after []byte,
 	n int,
+	journals bool,
 ) (batch map[entity.ShareID]entity.TagRecord, next []byte, done bool, err error) {
 	batch = map[entity.ShareID]entity.TagRecord{}
 	prefix := []byte{keys.KindS}
@@ -562,7 +605,7 @@ func tagsBatch(
 			return nil, nil, false, err
 		}
 
-		state, journals, err := shareShards(r, id)
+		state, js, err := shareShards(r, id, journals)
 		if err != nil {
 			return nil, nil, false, err
 		}
@@ -570,7 +613,7 @@ func tagsBatch(
 		batch[id] = entity.TagRecord{
 			Tag:      sh.Tag,
 			State:    state,
-			Journals: journals,
+			Journals: js,
 		}
 	}
 
@@ -600,7 +643,7 @@ func nextShare(r kv.Reader, prefix, after []byte) (id entity.ShareID, found bool
 // share: Forgotten once every shard's rm row is at forgotten or later.
 func (l Lifecycle) TagState(ctx context.Context, share entity.ShareID) (st entity.TagState, err error) {
 	err = l.s.kv.View(ctx, func(r kv.Reader) (err error) {
-		st, _, err = shareShards(r, share)
+		st, _, err = shareShards(r, share, false)
 		return err
 	})
 	return st, err
@@ -610,7 +653,7 @@ func (l Lifecycle) TagState(ctx context.Context, share entity.ShareID) (st entit
 // Tags reads them for every share, for the one share a Bind attaches.
 func (l Lifecycle) ShareJournals(ctx context.Context, share entity.ShareID) (js [][16]byte, err error) {
 	err = l.s.kv.View(ctx, func(r kv.Reader) (err error) {
-		_, js, err = shareShards(r, share)
+		_, js, err = shareShards(r, share, true)
 		return err
 	})
 	return js, err
@@ -618,12 +661,14 @@ func (l Lifecycle) ShareJournals(ctx context.Context, share entity.ShareID) (js 
 
 // shareShards is how far share's removal has gone: the least step any of its
 // shards' rm rows reached, a shard with no row counting as not started,
-// and the distinct journal identities its shards' records name, zero
-// included, in shard order. A shard with no record names the zero identity.
-func shareShards(r kv.Reader, share entity.ShareID) (entity.TagState, [][16]byte, error) {
+// and, when journals is set, the distinct journal identities its shards'
+// records name, zero included, in shard order. A shard with no record names
+// the zero identity. Without journals it reads no shard record and stops at
+// the first shard with no row.
+func shareShards(r kv.Reader, share entity.ShareID, journals bool) (entity.TagState, [][16]byte, error) {
 	least, sharded, started := stepDone, false, true
 
-	var journals [][16]byte
+	var named [][16]byte
 
 	for row, err := range r.Scan(shardsPrefix(share), nil) {
 		if err != nil {
@@ -637,18 +682,24 @@ func shareShards(r kv.Reader, share entity.ShareID) (entity.TagState, [][16]byte
 
 		sharded = true
 
-		sh, err := shardIn(r, entity.ShardID(shard))
-		if err != nil {
-			return 0, nil, err
-		}
+		if journals {
+			sh, err := shardIn(r, entity.ShardID(shard))
+			if err != nil {
+				return 0, nil, err
+			}
 
-		if !slices.Contains(journals, sh.Journal) {
-			journals = append(journals, sh.Journal)
+			if !slices.Contains(named, sh.Journal) {
+				named = append(named, sh.Journal)
+			}
 		}
 
 		b, ok, err := get(r, shardRemovalKey(shard))
 		if err != nil {
 			return 0, nil, err
+		}
+
+		if !ok && !journals {
+			return entity.TagServing, nil, nil
 		}
 
 		if !ok {
@@ -666,12 +717,12 @@ func shareShards(r kv.Reader, share entity.ShareID) (entity.TagState, [][16]byte
 
 	switch {
 	case !sharded || !started || least < stepOffloaded:
-		return entity.TagServing, journals, nil
+		return entity.TagServing, named, nil
 	case least < stepForgotten:
-		return entity.TagOffloaded, journals, nil
+		return entity.TagOffloaded, named, nil
 	}
 
-	return entity.TagForgotten, journals, nil
+	return entity.TagForgotten, named, nil
 }
 
 // VersionLimits is each share's version limit, for the floor the engine's

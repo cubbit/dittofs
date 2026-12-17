@@ -46,7 +46,12 @@ func (e *Engine) place(ctx context.Context) (placement, error) {
 
 	p.ids = ids
 
-	tags, err := e.d.Lifecycle.Tags(ctx)
+	read := e.d.Lifecycle.Tags
+	if e.d.JournalPerDevice {
+		read = e.d.Lifecycle.TagsWithJournals
+	}
+
+	tags, err := read(ctx)
 	if err != nil {
 		return placement{}, fmt.Errorf("engine: start: read the shares' tags: %w", err)
 	}
@@ -54,6 +59,12 @@ func (e *Engine) place(ctx context.Context) (placement, error) {
 	p.tags = tags
 
 	for id, r := range tags {
+		if !e.d.JournalPerDevice {
+			p.of[id] = e.d.Devices[0] // the one device Start allows
+
+			continue
+		}
+
 		dir, err := deviceOf(e.d.Devices, p.ids, r.Journals)
 		if err != nil {
 			p.unplaced[id] = fmt.Errorf("share %v: %w", id, err)
@@ -177,6 +188,10 @@ func (e *Engine) deviceFor(ctx context.Context, id entity.ShareID) (string, erro
 
 	if ok {
 		return dir, nil
+	}
+
+	if !e.d.JournalPerDevice {
+		return e.d.Devices[0], nil // the one device Start allows, with no read
 	}
 
 	journals, err := e.d.Lifecycle.ShareJournals(ctx, id)
