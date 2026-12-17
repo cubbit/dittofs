@@ -29,16 +29,15 @@ import (
 const (
 	marker         = "DFSB"
 	fixedLen       = 93
-	maxChunks      = 1024 // RFC 2 §5's N
-	censusStages   = 3    // RFC 5 §2.3's stages: at most one census entry each per block
-	maxCensus      = censusStages
+	maxChunks      = 1024               // RFC 2 §5's N
+	maxCensus      = 3                  // RFC 5 §2.3's stages: at most one census entry each per block
 	indexEntryLen  = 32 + 4 + 4         // chunk ID, offset, length
 	censusFixedLen = 2 + 1 + 32 + 1 + 1 // transform ID, version, fingerprint, two length bytes
 	maxKindLen     = 32
 	maxIDLen       = 255
 
-	// The read cap is the write cap (RFC 3 §2.2, RFC 4 §3.2): a reader
-	// refuses any header longer than the largest the writer makes.
+	// One cap for reading and writing, so a fetch is sized from the
+	// writer's bound (RFC 3 §2.2, RFC 4 §3.2).
 	maxHeaderLenV1 = fixedLen + maxChunks*indexEntryLen + maxCensus*(censusFixedLen+maxKindLen+maxIDLen)
 )
 

@@ -622,10 +622,10 @@ func TestCensusBoundsDistinctEntries(t *testing.T) {
 	}
 }
 
-// The put refuses a census past three entries, the per-chunk bound, at any
-// chunk count, since every chunk carries the whole census; it refuses before
-// any byte moves, so it never stores a header no read accepts.
-func TestPutBoundsTheCensusByChunks(t *testing.T) {
+// The put refuses a census past three entries, the per-block bound, at any
+// chunk count; it refuses before any byte moves, so it never stores a header
+// no read accepts.
+func TestPutBoundsTheCensus(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	r := newRig(t, nil, nil, nil)
@@ -638,19 +638,19 @@ func TestPutBoundsTheCensusByChunks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(base) >= censusStages {
-		t.Fatalf("the rig's pin has %d census entries, want fewer than %d to pad", len(base), censusStages)
+	if len(base) >= maxCensus {
+		t.Fatalf("the rig's pin has %d census entries, want fewer than %d to pad", len(base), maxCensus)
 	}
 	for _, n := range []int{1, 2} {
 		cs := chunks(n, 100)
-		for _, entries := range []int{censusStages, censusStages + 1} {
+		for _, entries := range []int{maxCensus, maxCensus + 1} {
 			r := newRig(t, nil, nil, nil)
 			pin := &faultyPin{Attempt: r.pin(t)}
 			for i := len(base); i < entries; i++ {
 				pin.extra = append(pin.extra, transform.Encoded{ID: transform.ID(0xff00 + i)})
 			}
 			name := nameOf(pin, cs)
-			if entries == censusStages {
+			if entries == maxCensus {
 				if err := r.s.NewPut(name, testNonce, pin, seq(cs)).Attempt(t.Context(), remote.Meter{}); err != nil {
 					t.Fatalf("%d chunks with %d census entries: Attempt = %v, want nil", n, entries, err)
 				}

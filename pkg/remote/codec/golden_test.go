@@ -22,7 +22,8 @@ import (
 // does not share, so a layout change that the encoder and the parser make
 // together fails here even though their round trip still agrees. Each
 // version's directory holds a block with its inputs (block.bin, block.json)
-// and a header alone with its fields (header.bin, header.json).
+// and headers alone with their fields (header.bin, concatenated, and
+// header.json, a list in the same order).
 
 // unhex decodes a fixture's hex field.
 func unhex(t *testing.T, s string) []byte {
@@ -204,13 +205,30 @@ func goldenBlockRows(t *testing.T, dir string) {
 }
 
 func goldenHeaderRows(t *testing.T, dir string) {
-	var want goldenHeader
-	readJSON(t, filepath.Join(dir, "header.json"), &want)
-	raw := readBin(t, filepath.Join(dir, "header.bin"))
+	var wants []goldenHeader
+	readJSON(t, filepath.Join(dir, "header.json"), &wants)
+	if len(wants) == 0 {
+		t.Fatal("header.json lists no header")
+	}
+	r := bytes.NewReader(readBin(t, filepath.Join(dir, "header.bin")))
+	for i, want := range wants {
+		t.Run(fmt.Sprint(i), func(t *testing.T) { goldenHeaderRow(t, r, want) })
+	}
+	if r.Len() != 0 {
+		t.Errorf("header.bin holds %d bytes past its %d headers", r.Len(), len(wants))
+	}
+}
 
-	h, err := parseHeader(bytes.NewReader(raw), makeBuf)
+// goldenHeaderRow parses the next header of r and checks it against want.
+func goldenHeaderRow(t *testing.T, r *bytes.Reader, want goldenHeader) {
+	start := r.Size() - int64(r.Len())
+	h, err := parseHeader(r, makeBuf)
 	if err != nil {
 		t.Fatalf("parseHeader of the golden header: %v", err)
+	}
+	raw := make([]byte, h.size())
+	if _, err := r.ReadAt(raw, start); err != nil {
+		t.Fatalf("reading the golden header's bytes back: %v", err)
 	}
 	if h.version != want.Version || hex.EncodeToString(h.name[:]) != want.Name ||
 		hex.EncodeToString(h.nonce[:]) != want.Nonce || hex.EncodeToString(h.chain[:]) != want.ChainID {

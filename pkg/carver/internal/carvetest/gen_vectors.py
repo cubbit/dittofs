@@ -372,8 +372,8 @@ def encode_header_v1(name, nonce, chain, index, census):
     "id" (bytes, both empty for an entry with no material), written sorted
     by transform, version, kind, ID and fingerprint.
     """
-    if not 1 <= len(index) <= 1024 or len(census) > 3 * len(index):
-        raise ValueError("1 to 1,024 index entries and at most one census entry per stage per chunk")
+    if not 1 <= len(index) <= 1024 or len(census) > 3:
+        raise ValueError("1 to 1,024 index entries and at most one census entry per stage per block")
     census = sorted(census, key=census_key)
     if len({census_key(e) for e in census}) != len(census):
         raise ValueError("a census entry appears twice")
@@ -440,12 +440,14 @@ def check_census_pins_order(census):
             raise ValueError(f"the census sorts the same ranked by {ranking}")
 
 
-def census_header_v1():
-    """A version 1 header alone whose census holds entries with no material
-    and with material, which the empty chain cannot produce. It has one index
-    entry per three census entries, the most a census may hold at one entry
-    per stage per chunk, and they are never read against a body: the header
-    stands alone."""
+def census_headers_v1():
+    """Version 1 headers alone, concatenated, whose censuses hold entries with
+    no material and with material, which the empty chain cannot produce. A
+    census holds at most three entries, one per stage per block, so the
+    entries that pin the order are split over headers of three, each sharing
+    its first entry with the previous one's last: every pair adjacent in the
+    order shares a header, which pins the whole order. Each header has one
+    index entry, never read against a body: the headers stand alone."""
     name, nonce, chain = pattern(32, 0x01), pattern(16, 0x21), pattern(32, 0x31)
     def entry(transform, version, fingerprint=bytes(32), kind=b"", mid=b""):
         return {"transform": transform, "version": version, "fingerprint": fingerprint, "kind": kind, "id": mid}
@@ -475,23 +477,27 @@ def census_header_v1():
         entry(ENCRYPT_ID, 2, fp_a, b"data-key", b"b"),
     ], key=census_key)))
     check_census_pins_order(census)
-    cids = [pattern(32, 0x41 + 0x20 * k) for k in range(-(-len(census) // 3))]
-    length = len(encode_header_v1(name, nonce, chain, [(c, 0, 0) for c in cids], census))
-    index = [(c, length + 10 * k, 10) for k, c in enumerate(cids)]
-    header = encode_header_v1(name, nonce, chain, index, census)
     ordered = sorted(census, key=census_key)
-    return header, {
-        "version": 1,
-        "name": name.hex(),
-        "nonce": nonce.hex(),
-        "chain_id": chain.hex(),
-        "index": [{"id": i.hex(), "offset": o, "length": n} for i, o, n in index],
-        "census": [
-            {"transform": e["transform"], "version": e["version"], "fingerprint": e["fingerprint"].hex(),
-             "kind": e["kind"].decode("ascii"), "id": e["id"].hex()}
-            for e in ordered
-        ],
-    }
+    out, fields = b"", []
+    for k in range(0, len(ordered) - 1, 2):
+        group = ordered[k:k + 3]
+        cid = pattern(32, 0x41 + 0x20 * (k // 2))
+        length = len(encode_header_v1(name, nonce, chain, [(cid, 0, 0)], group))
+        index = [(cid, length, 10)]
+        out += encode_header_v1(name, nonce, chain, index, list(reversed(group)))
+        fields.append({
+            "version": 1,
+            "name": name.hex(),
+            "nonce": nonce.hex(),
+            "chain_id": chain.hex(),
+            "index": [{"id": i.hex(), "offset": o, "length": n} for i, o, n in index],
+            "census": [
+                {"transform": e["transform"], "version": e["version"], "fingerprint": e["fingerprint"].hex(),
+                 "kind": e["kind"].decode("ascii"), "id": e["id"].hex()}
+                for e in group
+            ],
+        })
+    return out, fields
 
 
 def write(path, value):
@@ -512,6 +518,6 @@ if __name__ == "__main__":
         block, inputs = block_v1()
         (v1 / "block.bin").write_bytes(block)
         write(v1 / "block.json", inputs)
-        header, fields = census_header_v1()
+        header, fields = census_headers_v1()
         (v1 / "header.bin").write_bytes(header)
         write(v1 / "header.json", fields)
