@@ -1290,8 +1290,13 @@ func TestSelfFenceOnAStoreRefusingWritesBesideAConflict(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// b's writes fail too: a retry of a or x starts a group commit that takes
+	// b, staged at 29 s before it, and a commit of b would end the store's
+	// failure before the write at 31 s reads the fence.
+	refuse := sim.FaultAction{Err: syscall.ENOSPC}
 	u.fault(t,
-		sim.Rule{Op: kvtest.OpSet, Key: fileRecord(u.share.ID, x) + "*", Action: sim.FaultAction{Err: syscall.ENOSPC}},
+		sim.Rule{Op: kvtest.OpSet, Key: fileRecord(u.share.ID, x) + "*", Action: refuse},
+		sim.Rule{Op: kvtest.OpSet, Key: fileRecord(u.share.ID, b) + "*", Action: refuse},
 		sim.Rule{Op: kvtest.OpGet, Key: fileRecord(u.share.ID, a), Action: sim.FaultAction{Err: kv.ErrConflict}},
 	)
 	u.commitInBackground(t, a)
