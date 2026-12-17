@@ -21,6 +21,7 @@ import (
 // whether the two share a device or the journal's cannot be checked. On
 // Windows, where the working directory may lie on another volume, the path
 // lies in the journal's directory instead.
+//
 // Where the temporary directory is a loop device, the refusal names the
 // journal as unidentifiable; the shared-device route is
 // TestSalvagePathIDHost's and TestCheckSalvagePath's.
@@ -50,7 +51,7 @@ func TestStartKeepsSalvagePathRefusal(t *testing.T) {
 }
 
 // TestStartKeepsSalvagePathUnset starts the engine with no salvage.path: Start
-// succeeds, logs nothing at Info or above, and the refusal kept is the unset
+// succeeds, logs nothing about salvage at Info or above, and the refusal kept is the unset
 // path's.
 func TestStartKeepsSalvagePathUnset(t *testing.T) {
 	var logged bytes.Buffer
