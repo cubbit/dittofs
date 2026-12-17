@@ -102,17 +102,23 @@ func TestFetchCancelledAfterTheStoreAnsweredYieldsNoError(t *testing.T) {
 
 // A caller that cancels its ctx in its loop body on the last chunk is owed
 // no error: the stream was handed whole, though the codec had not yet
-// returned when ctx ended. Each of several fetches checks it once.
+// returned when ctx ended. Whether the caller sees its ctx end before the
+// flight finishes is the scheduler's choice, so several fetches each check it
+// once, whole-block and ranged alternately.
 func TestFetchCancelledInTheLastChunksBodyYieldsNoError(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
 		const fetches = 8
 		e := newFetchEnv(t, 1)
-		name, cs, _ := e.putBlock(t, 1)
+		name, all, ranges := e.putBlock(t, 1)
 		for i := range fetches {
+			want, cs := []remote.ChunkRange(nil), all
+			if i%2 == 1 {
+				want, cs = ranges[1:], all[1:]
+			}
 			ctx, cancel := context.WithCancel(t.Context())
 			var got []remote.Chunk
-			for c, err := range e.f.Fetch(ctx, name, nil) {
+			for c, err := range e.f.Fetch(ctx, name, want) {
 				if err != nil {
 					t.Errorf("fetch %d cancelled in its last chunk's body yielded %v after %d chunks, want no error", i, err, len(got))
 					break
@@ -234,6 +240,35 @@ func TestCloseWaitsForAFlightItsStarterLeft(t *testing.T) {
 	})
 }
 
+// With a flight's get held inside the store, Close returns only once the get
+// has returned: released, it yields every chunk, and then Close returns.
+func TestCloseWaitsForAFlightsGet(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e := newFetchEnv(t, 1)
+		name, cs, _ := e.putBlock(t, 1)
+		release, _ := e.faults(t).Hold(remote.DirGet, 0, 1)
+		defer release() // a failed check lets the get end, so it leaks nothing
+		fetched := fetchAsync(e.f.Fetch(t.Context(), name, nil))
+		synctest.Wait()
+		closed := make(chan error, 1)
+		go func() { closed <- e.s.Close() }()
+		synctest.Wait()
+		select {
+		case err := <-closed:
+			t.Fatalf("Close returned %v with a flight's get held in the store, want it to wait", err)
+		default:
+		}
+		release()
+		if res := <-fetched; len(res.errs) != 0 || len(res.cs) != len(cs) {
+			t.Errorf("the held fetch yielded %d chunks and errors %v, want %d and none", len(res.cs), res.errs, len(cs))
+		}
+		if err := <-closed; err != nil {
+			t.Errorf("Close = %v, want nil", err)
+		}
+	})
+}
+
 // A fetch queued behind another flow's, its flow closed before it is
 // dispatched, yields the flow's refusal once, wrapping remote.ErrInvalid: the
 // refusal reaches a flight that never ran.
@@ -326,7 +361,10 @@ func TestFetchAllocatesNothingPerChunk(t *testing.T) {
 				}
 			})
 		}
-		if a, b := allocs(few), allocs(many); b > a {
+		// slack: AllocsPerRun averages over its runs, so one stray
+		// allocation in one run reads as a tenth.
+		const slack = 0.5
+		if a, b := allocs(few), allocs(many); b > a+slack {
 			t.Errorf("a fetch of %d chunks allocates %v, want no more than one of %d, %v", many, b, few, a)
 		}
 	})

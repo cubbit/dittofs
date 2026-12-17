@@ -161,19 +161,11 @@ type loop struct {
 // uncancelled. It returns only once every try it started has returned, a
 // slow-tail try running on beside its retry included.
 func (h *half) upload(ctx context.Context, f *flow, name remote.Name, size int64, attempt func(context.Context, remote.Meter) error) error {
-	return h.transfer(ctx, f, sched.Background, size, &loop{name: name, dir: remote.DirPut, demand: !f.background, attempt: attempt})
-}
-
-// transfer runs l, a transfer of class c on flow f charged at size: it admits
-// and queues the call, waits for a worker, runs the loop and returns its
-// verdict once every try it started has returned. A get's rate is folded
-// from its time in the store alone (see done).
-func (h *half) transfer(ctx context.Context, f *flow, c sched.Class, size int64, l *loop) error {
-	cl, err := h.queue(ctx, f, c, size)
+	cl, err := h.queue(ctx, f, sched.Background, size)
 	if err != nil {
 		return err
 	}
-	return h.serve(ctx, cl, l)
+	return h.serve(ctx, cl, &loop{name: name, dir: remote.DirPut, demand: !f.background, attempt: attempt})
 }
 
 // serve runs l on cl, a call dispatched and holding its worker, and returns
@@ -198,8 +190,8 @@ func (h *half) serve(ctx context.Context, cl *call, l *loop) error {
 		l.end(err)
 	}()
 	err = l.run(ctx)
-	// Only the cancel is mapped: a store's own error that raced the last
-	// caller's leaving stays the transfer's.
+	// Once the last caller left, the loop reports its ctx's error (see
+	// ended), whatever the try's was, so the flight's cancel is the end.
 	if errors.Is(err, context.Canceled) && context.Cause(ctx) == errLeft {
 		err = errLeft
 	}
@@ -249,8 +241,6 @@ func (l *loop) end(err error) {
 	h.mu.Lock()
 	now := h.clock.Elapsed()
 	if err == nil {
-		// errLeft skips this: a transfer every caller left proves nothing
-		// about the store's throttling or its errors.
 		if l.t.throttled == 0 {
 			if lim := h.s.Recover(sh.key); lim > 0 {
 				sh.limit.Store(int64(lim))
@@ -265,7 +255,8 @@ func (l *loop) end(err error) {
 	case err == nil, err == errLeft:
 		// decision: a transfer whose callers all left counts ok, as a loop
 		// its caller broke out of did before fetches had flights: a caller
-		// leaving fails nothing. Revisit if a dashboard reads ok as bytes
+		// leaving fails nothing. It neither raises the throttle limit nor
+		// refunds the budget: it proves nothing about the store. Revisit if a dashboard reads ok as bytes
 		// delivered.
 		sh.outcomes[outcomeOK].Add(1)
 	case l.dir == remote.DirPut && l.lastTry != nil && l.lastTry.any.Load():
@@ -772,11 +763,11 @@ func (h *half) chargeInflight(tr *try, now time.Duration) {
 	}
 }
 
-// pauseWindow stops tr's window, and its time in flight, while what it
-// fetched is with its callers (RFC 3 §2.4), marks tr as having yielded, and
-// reports whether it may be yielded: not once a rule, or the flight's last
-// caller leaving, ended the try, even with a chunk read before the end. A trip and the
-// slow-tail rule's cut are made under the same lock, so a try they ended
+// pauseWindow stops tr's window, and its time in flight, while what it fetched
+// is with its callers (RFC 3 §2.4), marks tr as having yielded, and reports
+// whether it may be yielded: not once a rule, or the flight's last caller
+// leaving, ended the try, even with a chunk read before the end. A trip and
+// the slow-tail rule's cut are made under the same lock, so a try they ended
 // yields nothing after it.
 // The bytes it moved stay its own, carried into its window's next unpaused
 // fold.

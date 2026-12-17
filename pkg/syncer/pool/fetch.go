@@ -13,13 +13,13 @@ import (
 //
 // ponytail: a fetch holds its worker until its flight ends, its last caller
 // gone, so a Fetch or Prefetch started inside another fetch's loop body waits
-// until a worker its store may use frees (a free worker is still refused
-// while the store is at its bound), until its ctx ends, or until a close
-// refuses it; the outer loop, and any Close, wait with it, and with a ctx
-// that never ends and no close they wait forever. RFC 3 forbids nesting only on the same block, so
-// it is a caller rule, not refused. When a caller needs nested fetches on a
-// pool no larger than its nesting depth: lend the worker back while the body
-// runs, or size the pool above the depth.
+// until a worker its store may use frees (a free worker is still refused while
+// the store is at its bound), until its ctx ends, or until a close refuses it;
+// the outer loop, and any Close, wait with it, and with a ctx that never ends
+// and no close they wait forever. RFC 3 forbids nesting only on the same
+// block, so it is a caller rule, not refused. When a caller needs nested
+// fetches on a pool no larger than its nesting depth: lend the worker back
+// while the body runs, or size the pool above the depth.
 func (f *flow) Fetch(ctx context.Context, name remote.Name, want []remote.ChunkRange) iter.Seq2[remote.Chunk, error] {
 	c := sched.Demand
 	if f.background {

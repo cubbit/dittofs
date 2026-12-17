@@ -186,8 +186,9 @@ func (fl *flight) stream(ctx context.Context, c *caller, yield func(remote.Chunk
 var errLeft = errors.New("syncer: every caller left the fetch")
 
 // leave detaches c, once, and reports whether the store's stream had ended
-// whole with c yielding every chunk of it. The last caller to leave cancels the flight, takes it out of its
-// queue if it was not dispatched yet, and waits for it to end.
+// whole with c yielding every chunk of it. The last caller to leave cancels
+// the flight, takes it out of its queue if it was not dispatched yet, and
+// waits for it to end.
 func (fl *flight) leave(c *caller) (delivered bool) {
 	fl.mu.Lock()
 	i := slices.Index(fl.callers, c)
