@@ -1,0 +1,547 @@
+package engine_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+
+	"github.com/cubbit/dittofs/internal/keyfile"
+	"github.com/cubbit/dittofs/internal/node/content"
+	"github.com/cubbit/dittofs/pkg/engine"
+	"github.com/cubbit/dittofs/pkg/engine/enginetest"
+	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/journal/journaltest"
+	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
+	"github.com/cubbit/dittofs/pkg/keyprovider"
+	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/transform/keys"
+	"github.com/cubbit/dittofs/pkg/transform/keys/provider"
+	"github.com/cubbit/dittofs/pkg/transform/keystest"
+)
+
+// The salvage export's layout as an operator's tool reads it, kept apart from
+// the engine's constants so a writer that drifts from the format fails here.
+const (
+	exportFormat  = 1
+	exportBound   = 1 + 16 + 4 + 16 // format, journal ID, tag, export ID: what the salvage key is bound to
+	recordHead    = 16 + 8 + 8      // file ID, offset, length
+	word          = 4               // a length word
+	gcmNonce      = 12
+	salvageKind   = "salvage-key" // RFC 5 Appendix B.2's kind of a salvage key's wrap
+	storedWrapMin = 1 + 2 + word  // provider kind, master-key ID length, wrap length
+)
+
+var (
+	salvageJournal = journal.JournalID{0x5a}
+	strandedTag    = journal.ShareTag(7)
+	servedTag      = journal.ShareTag(8)
+)
+
+// salvageKey is a real provider over a fresh key file, as the content wiring
+// builds one, and the master key the file holds, which an operator's tool
+// unwraps a salvage key with.
+func salvageKey(t *testing.T) (engine.Salvage, []byte) {
+	t.Helper()
+	const pass = "the salvage test's passphrase"
+	raw, err := keyprovider.GenerateWeakKeyFile(pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "master.key")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, master, err := keyfile.Open(raw, pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := newProvider(t, provider.Config{KeyFile: path, Passphrase: pass})
+	return content.Salvage{Wrapper: func(context.Context, journal.JournalID, journal.ShareTag) (keys.SalvageWrapper, func(), error) {
+		return p, func() {}, nil
+	}}, master
+}
+
+func newProvider(t *testing.T, cfg provider.Config) *provider.Provider {
+	t.Helper()
+	p, err := provider.New(t.Context(), cfg, provider.Deps{
+		Records: keystest.NewRecords(), Rand: rand.Reader, Store: [16]byte{1},
+		KeysObjects: func(context.Context, entity.NamespaceID) (provider.ControlStore, error) {
+			return nil, errors.New("a salvage test writes no keys object")
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(p.Close)
+	return p
+}
+
+// salvageRecord is one record an export holds, unsealed.
+type salvageRecord struct {
+	file    [16]byte
+	off, n  int64
+	version [16]byte
+	plain   []byte
+}
+
+// salvageExport is an export file as an operator's tool reads it: its header,
+// its salvage key unwrapped with master, and its records unsealed.
+type salvageExport struct {
+	journal [16]byte
+	tag     uint32
+	key     []byte
+	records []salvageRecord
+}
+
+// readExport reads b, an export file, unwrapping its salvage key with master
+// under RFC 5's salvage-key associated data and opening each record under
+// header ‖ file ID ‖ offset ‖ version, as nothing of the seal is kept.
+func readExport(b, master []byte) (salvageExport, error) {
+	var x salvageExport
+	if len(b) < exportBound+word || b[0] != exportFormat {
+		return x, errors.New("no header of format 1")
+	}
+	copy(x.journal[:], b[1:17])
+	x.tag = binary.BigEndian.Uint32(b[17:21])
+	bound := b[:exportBound]
+	n := int(binary.BigEndian.Uint32(b[exportBound:]))
+	at := exportBound + word
+	if len(b) < at+n {
+		return x, errors.New("the wrap runs past the file")
+	}
+	stored := b[at : at+n]
+	header := b[:at+n]
+	at += n
+
+	if len(stored) < storedWrapMin {
+		return x, errors.New("a stored wrap too short")
+	}
+	idLen := int(binary.BigEndian.Uint16(stored[1:3]))
+	if len(stored) < storedWrapMin+idLen {
+		return x, errors.New("a stored wrap whose ID runs past it")
+	}
+	wrap := stored[storedWrapMin+idLen:]
+	aad := binary.BigEndian.AppendUint32(nil, 0) // no namespace
+	aad = binary.BigEndian.AppendUint32(aad, uint32(len(salvageKind)))
+	aad = append(aad, salvageKind...)
+	aad = binary.BigEndian.AppendUint32(aad, uint32(len(bound)))
+	aad = append(aad, bound...)
+	mk, err := gcmOf(master)
+	if err != nil {
+		return x, err
+	}
+	if len(wrap) < gcmNonce {
+		return x, errors.New("a wrap shorter than its nonce")
+	}
+	if x.key, err = mk.Open(nil, wrap[:gcmNonce], wrap[gcmNonce:], aad); err != nil {
+		return x, fmt.Errorf("unwrap the salvage key: %w", err)
+	}
+	k, err := gcmOf(x.key)
+	if err != nil {
+		return x, err
+	}
+
+	for at < len(b) {
+		var r salvageRecord
+		if len(b) < at+recordHead+word {
+			return x, errors.New("a record head runs past the file")
+		}
+		copy(r.file[:], b[at:])
+		r.off = int64(binary.BigEndian.Uint64(b[at+16:]))
+		r.n = int64(binary.BigEndian.Uint64(b[at+24:]))
+		at += recordHead
+		vn := int(binary.BigEndian.Uint32(b[at:]))
+		at += word
+		if vn != len(r.version) || len(b) < at+vn+word {
+			return x, fmt.Errorf("a version of %d bytes", vn)
+		}
+		copy(r.version[:], b[at:])
+		at += vn
+		bn := int(binary.BigEndian.Uint32(b[at:]))
+		at += word
+		if len(b) < at+bn || bn < gcmNonce {
+			return x, errors.New("a body runs past the file")
+		}
+		body := b[at : at+bn]
+		at += bn
+		raad := slices.Concat(header, r.file[:], binary.BigEndian.AppendUint64(nil, uint64(r.off)), r.version[:])
+		nonce := body[len(body)-gcmNonce:]
+		if r.plain, err = k.Open(nil, nonce, body[:len(body)-gcmNonce], raad); err != nil {
+			return x, fmt.Errorf("open the record of %x at %d: %w", r.file, r.off, err)
+		}
+		if int64(len(r.plain)) != r.n {
+			return x, fmt.Errorf("the record of %x at %d holds %d bytes, its head says %d", r.file, r.off, len(r.plain), r.n)
+		}
+		x.records = append(x.records, r)
+	}
+	return x, nil
+}
+
+func gcmOf(key []byte) (cipher.AEAD, error) {
+	b, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCM(b)
+}
+
+// stranded is a fake journal holding three files under the stranded tag, one
+// of a 3 MiB extent, one whose first MiB holds two versions, and one past a
+// hole, and one file under a served tag. It returns the records an export of
+// the stranded tag holds, by file and offset, and the served file's bytes.
+func stranded(t *testing.T) (*enginetest.FakeJournal, []salvageRecord, []byte) {
+	t.Helper()
+	j := enginetest.NewFakeJournal()
+	if err := j.SetVersionLimit(journal.Version{Counter: 1 << 40}); err != nil {
+		t.Fatal(err)
+	}
+	h, err := j.Share(strandedTag, 0, journal.Version{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []salvageRecord
+	write := func(h engine.Handle, id byte, off int64, n int) ([]byte, journal.Version) {
+		b := make([]byte, n)
+		rand.Read(b)
+		v, err := h.WriteAt(t.Context(), journal.NewFileID([16]byte{id}), off, b, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b, v
+	}
+	rec := func(id byte, off int64, b []byte, v journal.Version) salvageRecord {
+		return salvageRecord{file: [16]byte{id}, off: off, n: int64(len(b)), version: v.Bytes(), plain: b}
+	}
+
+	const mib = 1 << 20
+	big, vb := write(h, 'a', 0, 3*mib)
+	for i := range int64(3) {
+		want = append(want, rec('a', i*mib, big[i*mib:(i+1)*mib], vb))
+	}
+	two, v1 := write(h, 'b', 0, 100<<10)
+	mid, v2 := write(h, 'b', 40<<10, 10<<10)
+	want = append(want, rec('b', 0, two[:40<<10], v1), rec('b', 40<<10, mid, v2), rec('b', 50<<10, two[50<<10:], v1))
+	far, vf := write(h, 'c', 1<<30, 5)
+	want = append(want, rec('c', 1<<30, far, vf))
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	hs, err := j.Share(servedTag, 0, journal.Version{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	served, _ := write(hs, 'd', 0, 4<<10)
+	if err := hs.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return j, want, served
+}
+
+func byPlace(a, b salvageRecord) int {
+	if c := bytes.Compare(a.file[:], b.file[:]); c != 0 {
+		return c
+	}
+	return int(a.off - b.off)
+}
+
+// exportsIn is the export files and the .tmp- files in dir's journal
+// directory.
+func exportsIn(t *testing.T, dir string) (exports, tmps []string) {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(dir, hex.EncodeToString(salvageJournal[:])))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".tmp-") {
+			tmps = append(tmps, e.Name())
+		} else {
+			exports = append(exports, e.Name())
+		}
+	}
+	return exports, tmps
+}
+
+// An export holds every held extent of the stranded tag, byte for byte after
+// unsealing, each record with its file, offset and version, cut at 1 MiB and
+// at each held range, and nothing of the served tag; no plaintext of the tag
+// shows in the file; its directory is 0700; and the file is synced, closed,
+// renamed and its directory synced, the new directory synced into its parent
+// first. A dropped or truncated extent, a split losing bytes, a version from
+// the wrong range, an unsealed record or a missing sync fails here.
+func TestSalvageExportHoldsEveryHeldExtentSealed(t *testing.T) {
+	j, want, served := stranded(t)
+	s, master := salvageKey(t)
+	dir := t.TempDir()
+	rec := &engine.FSRecord{}
+	if err := engine.ExportTag(t.Context(), s, rec, j, salvageJournal, journal.Version{}, strandedTag, dir); err != nil {
+		t.Fatalf("export the stranded tag: %v", err)
+	}
+
+	exports, tmps := exportsIn(t, dir)
+	if len(exports) != 1 || len(tmps) != 0 {
+		t.Fatalf("after one export the journal directory holds %v and %v, want one export and no .tmp- file", exports, tmps)
+	}
+	name := exports[0]
+	if !strings.HasPrefix(name, fmt.Sprintf("tag-%d-", strandedTag)) || !strings.HasSuffix(name, ".salvage") {
+		t.Errorf("export named %q, want tag-%d-<export ID>.salvage", name, strandedTag)
+	}
+	jdir := filepath.Join(dir, hex.EncodeToString(salvageJournal[:]))
+	if fi, err := os.Stat(jdir); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Errorf("the export's directory: %v, %v; want mode 0700", fi.Mode().Perm(), err)
+	}
+
+	b, err := os.ReadFile(filepath.Join(jdir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	x, err := readExport(b, master)
+	if err != nil {
+		t.Fatalf("read the export: %v", err)
+	}
+	if x.journal != salvageJournal || x.tag != uint32(strandedTag) {
+		t.Errorf("export header names journal %x tag %d, want %x tag %d", x.journal, x.tag, salvageJournal, strandedTag)
+	}
+	got := slices.SortedFunc(slices.Values(x.records), byPlace)
+	if len(got) != len(want) {
+		t.Fatalf("export holds %d records, want %d", len(got), len(want))
+	}
+	for i := range want {
+		g, w := got[i], want[i]
+		if g.file != w.file || g.off != w.off || g.n != w.n || g.version != w.version || !bytes.Equal(g.plain, w.plain) {
+			t.Errorf("record %d: file %x at %d, %d bytes, version %x; want file %x at %d, %d bytes, version %x, bytes equal %v",
+				i, g.file[:1], g.off, g.n, g.version, w.file[:1], w.off, w.n, w.version, bytes.Equal(g.plain, w.plain))
+		}
+	}
+	for _, w := range append(want, salvageRecord{plain: served}) {
+		if p := w.plain[:min(len(w.plain), 32)]; bytes.Contains(b, p) {
+			t.Errorf("the export holds the plaintext of %x at %d", w.file[:1], w.off)
+		}
+	}
+
+	tmp := filepath.Join(jdir, ".tmp-"+strings.TrimSuffix(name[len(fmt.Sprintf("tag-%d-", strandedTag)):], ".salvage"))
+	wantCalls := [][]string{
+		{"mkdir", jdir}, {"syncdir", dir}, {"create", tmp}, {"sync", tmp}, {"close", tmp},
+		{"rename", tmp, filepath.Join(jdir, name)}, {"syncdir", jdir},
+	}
+	if calls := rec.Calls(); !slices.EqualFunc(calls, wantCalls, slices.Equal) {
+		t.Errorf("filesystem calls %q, want %q", calls, wantCalls)
+	}
+}
+
+// Two exports of one tag are sealed under different salvage keys, and the
+// second, finding the journal's directory, neither makes nor syncs it into
+// its parent. A garbage wrap fails the reader, and so does a body moved to
+// another offset: a wrap nobody checks, or associated data that omits the
+// offset, fails here.
+func TestSalvageExportsTakeFreshKeysBoundToTheirRecords(t *testing.T) {
+	j, _, _ := stranded(t)
+	s, master := salvageKey(t)
+	dir := t.TempDir()
+	if err := engine.ExportTag(t.Context(), s, nil, j, salvageJournal, journal.Version{}, strandedTag, dir); err != nil {
+		t.Fatal(err)
+	}
+	rec := &engine.FSRecord{}
+	if err := engine.ExportTag(t.Context(), s, rec, j, salvageJournal, journal.Version{}, strandedTag, dir); err != nil {
+		t.Fatal(err)
+	}
+	if calls := rec.Calls(); slices.ContainsFunc(calls, func(c []string) bool { return c[0] == "mkdir" || c[1] == dir }) {
+		t.Errorf("the second export's calls %q make or sync the journal's directory into its parent again", calls)
+	}
+	exports, _ := exportsIn(t, dir)
+	if len(exports) != 2 {
+		t.Fatalf("after two exports the directory holds %v, want two", exports)
+	}
+	var files, salvageKeys [][]byte
+	for _, name := range exports {
+		b, err := os.ReadFile(filepath.Join(dir, hex.EncodeToString(salvageJournal[:]), name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		x, err := readExport(b, master)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		files, salvageKeys = append(files, b), append(salvageKeys, x.key)
+	}
+	if bytes.Equal(salvageKeys[0], salvageKeys[1]) {
+		t.Error("two exports of one tag are sealed under one salvage key")
+	}
+
+	b := files[0]
+	wrapAt := exportBound + word
+	garbled := bytes.Clone(b)
+	garbled[len(garbled)-1] ^= 1 // the last record's body
+	if _, err := readExport(garbled, master); err == nil {
+		t.Error("an export with a flipped body byte reads, want the record refused")
+	}
+	garbled = bytes.Clone(b)
+	garbled[wrapAt+int(binary.BigEndian.Uint32(b[exportBound:]))-1] ^= 1 // the wrap's tag
+	if _, err := readExport(garbled, master); err == nil || !strings.Contains(err.Error(), "unwrap") {
+		t.Errorf("an export with a garbage wrap reads with %v, want the unwrap refused", err)
+	}
+	moved := bytes.Clone(b)
+	first := wrapAt + int(binary.BigEndian.Uint32(b[exportBound:]))
+	off := moved[first+16 : first+24]
+	binary.BigEndian.PutUint64(off, binary.BigEndian.Uint64(off)+1<<20)
+	if _, err := readExport(moved, master); err == nil || !strings.Contains(err.Error(), "open the record") {
+		t.Errorf("an export whose first body moved to another offset reads with %v, want its record refused", err)
+	}
+}
+
+// A provider holding no master key refuses the seal, and the export writes
+// nothing at all, not even its directory: a plaintext fallback or a partial
+// export fails here.
+func TestSalvageExportWithoutAMasterKeyWritesNothing(t *testing.T) {
+	j, _, _ := stranded(t)
+	p := newProvider(t, provider.Config{})
+	s := content.Salvage{Wrapper: func(context.Context, journal.JournalID, journal.ShareTag) (keys.SalvageWrapper, func(), error) {
+		return p, func() {}, nil
+	}}
+	dir := t.TempDir()
+	err := engine.ExportTag(t.Context(), s, nil, j, salvageJournal, journal.Version{}, strandedTag, dir)
+	if !errors.Is(err, keys.ErrNotEscrowed) {
+		t.Errorf("export with no master key: %v, want the provider's refusal", err)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Errorf("salvage path after a refused seal holds %v, %v; want nothing", entries, err)
+	}
+}
+
+// A held range that fails to read on the journal's storage fails the export,
+// naming the file and the range, and leaves no file; with the fault lifted
+// the next export holds the range. A gap exported as complete fails here.
+func TestSalvageExportFailsOnAHeldRangeThatDoesNotRead(t *testing.T) {
+	f := journaltest.New(t)
+	id := journal.NewFileID([16]byte{'r'})
+	p := make([]byte, 8<<10)
+	rand.Read(p)
+	if _, err := f.Share(1).WriteAt(t.Context(), id, 4096, p, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Detach(1); err != nil {
+		t.Fatal(err)
+	}
+	s, master := salvageKey(t)
+	dir := t.TempDir()
+	j := engine.JournalOf(f.J)
+
+	if err := f.Seam.Schedule(kit.Failing(kit.OpRead, "*.seg", 0, syscall.EIO)); err != nil {
+		t.Fatal(err)
+	}
+	err := engine.ExportTag(t.Context(), s, nil, j, salvageJournal, f.Floor(), journaltest.Tag(1), dir)
+	b := id.Bytes()
+	if err == nil || !strings.Contains(err.Error(), hex.EncodeToString(b[:])) || !strings.Contains(err.Error(), "[4096, 12288)") {
+		t.Errorf("export over a failing read: %v, want it failed naming file %x and range [4096, 12288)", err, b)
+	}
+	if exports, tmps := exportsIn(t, dir); len(exports)+len(tmps) != 0 {
+		t.Errorf("a failed export left %v and %v, want nothing", exports, tmps)
+	}
+
+	f.Seam.SetFault(nil)
+	if err := engine.ExportTag(t.Context(), s, nil, j, salvageJournal, f.Floor(), journaltest.Tag(1), dir); err != nil {
+		t.Fatalf("export with the fault lifted: %v", err)
+	}
+	exports, _ := exportsIn(t, dir)
+	if len(exports) != 1 {
+		t.Fatalf("after the retried export the directory holds %v, want one export", exports)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, hex.EncodeToString(salvageJournal[:]), exports[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	x, err := readExport(raw, master)
+	if err != nil || len(x.records) != 1 || x.records[0].off != 4096 || !bytes.Equal(x.records[0].plain, p) {
+		t.Errorf("the retried export: %d records, %v; want the range at 4096 whole", len(x.records), err)
+	}
+}
+
+// missingJournal is a journal whose handle reports every read of one file
+// missing: a fault around the real fake journal.
+type missingJournal struct {
+	engine.Journal
+	file journal.FileID
+}
+
+func (j missingJournal) Share(tag journal.ShareTag, limit int64, floor journal.Version) (engine.Handle, error) {
+	h, err := j.Journal.Share(tag, limit, floor)
+	return missingHandle{h, j.file}, err
+}
+
+type missingHandle struct {
+	engine.Handle
+	file journal.FileID
+}
+
+func (h missingHandle) ReadAt(ctx context.Context, id journal.FileID, off int64, p []byte) (int, []journal.Extent, []journal.Held, journal.Version, error) {
+	if id == h.file {
+		return 0, []journal.Extent{{Off: off, Len: int64(len(p))}}, nil, journal.Version{}, nil
+	}
+	return h.Handle.ReadAt(ctx, id, off, p)
+}
+
+// A listed extent that reads missing fails the export naming the file and the
+// range, and leaves no .tmp- file: an export with a gap fails here.
+func TestSalvageExportFailsOnAHeldRangeReadMissing(t *testing.T) {
+	fj, _, _ := stranded(t)
+	s, _ := salvageKey(t)
+	dir := t.TempDir()
+	j := missingJournal{fj, journal.NewFileID([16]byte{'c'})}
+	err := engine.ExportTag(t.Context(), s, nil, j, salvageJournal, journal.Version{}, strandedTag, dir)
+	want := hex.EncodeToString([]byte{'c'}) + strings.Repeat("00", 15)
+	if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), fmt.Sprintf("[%d, %d)", 1<<30, 1<<30+5)) {
+		t.Errorf("export over a missing range: %v, want it failed naming file %s and range [%d, %d)", err, want, 1<<30, 1<<30+5)
+	}
+	if exports, tmps := exportsIn(t, dir); len(exports)+len(tmps) != 0 {
+		t.Errorf("a failed export left %v and %v, want nothing", exports, tmps)
+	}
+}
+
+// One export of a 64 MiB extent allocates under 2 MiB: an extent read whole
+// fails here.
+func TestSalvageExportReadsThroughOneBuffer(t *testing.T) {
+	j := enginetest.NewFakeJournal()
+	if err := j.SetVersionLimit(journal.Version{Counter: 1 << 40}); err != nil {
+		t.Fatal(err)
+	}
+	h, err := j.Share(strandedTag, 0, journal.Version{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.WriteAt(t.Context(), journal.NewFileID([16]byte{'x'}), 0, make([]byte, 64<<20), 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := salvageKey(t)
+	dir := t.TempDir()
+
+	const budget = 2 << 20
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	if err := engine.ExportTag(t.Context(), s, nil, j, salvageJournal, journal.Version{}, strandedTag, dir); err != nil {
+		t.Fatal(err)
+	}
+	runtime.ReadMemStats(&after)
+	if got := after.TotalAlloc - before.TotalAlloc; got >= budget {
+		t.Errorf("an export of a 64 MiB extent allocated %d bytes, want under %d", got, budget)
+	}
+}

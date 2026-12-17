@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/internal/node/content"
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
@@ -202,6 +203,7 @@ func newStarter(t *testing.T, opts ...starterOption) *starter {
 		Content:   s.fs.Store.Content(),
 		Lifecycle: s.lc,
 		Holds:     noHolds{},
+		Salvage:   content.Salvage{}, // no master key: every export fails
 		Clock:     s.clock,
 		Logger:    slog.New(s.logs),
 		Tracer: func(ctx context.Context, _ string, _ ...slog.Attr) (context.Context, func(error)) {

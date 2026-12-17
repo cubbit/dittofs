@@ -23,6 +23,7 @@ func fullDeps() Deps {
 		lifecycle struct{ Lifecycle }
 		holds     struct{ CloneHold }
 		clock     struct{ Clock }
+		salvage   struct{ Salvage }
 	)
 	return Deps{
 		Node:    entity.NodeID{1},
@@ -39,6 +40,7 @@ func fullDeps() Deps {
 		Tracer: func(ctx context.Context, _ string, _ ...slog.Attr) (context.Context, func(error)) {
 			return ctx, nil
 		},
+		Salvage: salvage{},
 	}
 }
 

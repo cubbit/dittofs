@@ -1125,6 +1125,23 @@ func (h *FakeHandle) Files() iter.Seq[journal.FileID] {
 	return slices.Values(ids)
 }
 
+// Extents returns the extents of file id the handle's tag holds, one per
+// held piece, in offset order, as the journal returns one per piece of a
+// record.
+func (h *FakeHandle) Extents(id journal.FileID) ([]journal.Extent, error) {
+	h.j.mu.Lock()
+	defer h.j.mu.Unlock()
+	f, err := h.file(id, false)
+	if err != nil {
+		return nil, err
+	}
+	var out []journal.Extent
+	for _, p := range f.pieces {
+		out = append(out, journal.Extent{Off: p.off, Len: int64(len(p.b))})
+	}
+	return out, nil
+}
+
 // Close closes the handle; its pieces stay held.
 func (h *FakeHandle) Close() error {
 	h.j.mu.Lock()

@@ -92,6 +92,7 @@ func NewUnit(t *testing.T, o UnitOptions) *Unit {
 		Existence: u.FS.Store.Existence(),
 		Content:   u.FS.Store.Content(),
 		Lifecycle: u.FS.Store.Lifecycle().WithLogger(logger), // as content composes it
+		Salvage:   content.Salvage{},                         // no master key: every export fails
 		Clock:     u.Clock,
 		Logger:    logger,
 		Tracer: func(ctx context.Context, _ string, _ ...slog.Attr) (context.Context, func(error)) {

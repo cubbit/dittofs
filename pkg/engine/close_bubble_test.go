@@ -12,6 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/cubbit/dittofs/internal/node/content"
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal"
@@ -206,6 +207,7 @@ func buildBubble(
 		Content:   fs.Store.Content(),
 		Lifecycle: fs.Store.Lifecycle(),
 		Holds:     noHolds{},
+		Salvage:   content.Salvage{}, // no master key: every export fails
 		Clock:     b.clock,
 		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Tracer: func(ctx context.Context, _ string, _ ...slog.Attr) (context.Context, func(error)) {

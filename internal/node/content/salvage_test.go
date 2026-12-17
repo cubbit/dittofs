@@ -1,0 +1,199 @@
+package content
+
+import (
+	"bytes"
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"encoding/binary"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/cubbit/dittofs/internal/keyfile"
+	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/keyprovider"
+	"github.com/cubbit/dittofs/pkg/metadata"
+	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/transform/keys"
+	"github.com/cubbit/dittofs/pkg/transform/keystest"
+)
+
+// keptKey passes WrapSalvageKey through to a wrapper and keeps the key slice
+// it returned, and a copy of its bytes as returned.
+type keptKey struct {
+	keys.SalvageWrapper
+	slice, bytes []byte
+}
+
+func (k *keptKey) WrapSalvageKey(ctx context.Context, export []byte) ([]byte, []byte, error) {
+	key, wrap, err := k.SalvageWrapper.WrapSalvageKey(ctx, export)
+	k.slice, k.bytes = key, bytes.Clone(key)
+	return key, wrap, err
+}
+
+// NewSeal leaves the key the wrapper returned zeroed, so the Seal reaches no
+// copy of it, and the Seal's records open under that key with the counter
+// nonce each carries after its tag. A Seal holding the key slice, or one
+// sealing under another key, fails here.
+func TestSalvageSealDropsItsKey(t *testing.T) {
+	kept := &keptKey{SalvageWrapper: keystest.NewMemory()}
+	released := false
+	s := Salvage{Wrapper: func(context.Context, journal.JournalID, journal.ShareTag) (keys.SalvageWrapper, func(), error) {
+		return kept, func() { released = true }, nil
+	}}
+	seal, err := s.NewSeal(t.Context(), journal.JournalID{1}, 7, []byte("export"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !released {
+		t.Error("NewSeal returned with its wrapper unreleased")
+	}
+	if len(kept.slice) != salvageKeyLen || !bytes.Equal(kept.slice, make([]byte, salvageKeyLen)) {
+		t.Errorf("the key slice after NewSeal = %x, want it zeroed", kept.slice)
+	}
+	if len(seal.Wrap()) == 0 {
+		t.Error("the Seal's wrap is empty")
+	}
+
+	b, err := aes.NewCipher(kept.bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aead, err := cipher.NewGCM(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, plain := range [][]byte{[]byte("first"), []byte("second")} {
+		buf := append(make([]byte, 0, len(plain)+64), plain...)
+		body := seal.Seal(buf[:0], []byte("aad"), buf)
+		nonce := body[len(body)-gcmNonceLen:]
+		if got := binary.BigEndian.Uint64(nonce[gcmCounterAt:]); got != uint64(i) {
+			t.Errorf("record %d's nonce counter = %d, want %d", i, got, i)
+		}
+		got, err := aead.Open(nil, nonce, body[:len(body)-gcmNonceLen], []byte("aad"))
+		if err != nil || !bytes.Equal(got, plain) {
+			t.Errorf("record %d opened under the wrapped key: %q, %v; want %q", i, got, err, plain)
+		}
+	}
+}
+
+// The zero Salvage, and a wrapper's refusal, fail the seal.
+func TestSalvageSealFailsWithNoWrapper(t *testing.T) {
+	if _, err := (Salvage{}).NewSeal(t.Context(), journal.JournalID{1}, 7, nil); !errors.Is(err, keys.ErrMaterialUnavailable) {
+		t.Errorf("NewSeal of the zero Salvage: %v, want ErrMaterialUnavailable", err)
+	}
+	refused := errors.New("refused")
+	s := Salvage{Wrapper: func(context.Context, journal.JournalID, journal.ShareTag) (keys.SalvageWrapper, func(), error) {
+		return nil, nil, refused
+	}}
+	if _, err := s.NewSeal(t.Context(), journal.JournalID{1}, 7, nil); !errors.Is(err, refused) {
+		t.Errorf("NewSeal over a refusing wrapper: %v, want its refusal", err)
+	}
+}
+
+// keyedStore puts a remote store at id whose master key is a fresh key file,
+// and returns that key's ID.
+func keyedStore(t *testing.T, k *Keys, id [16]byte) []byte {
+	t.Helper()
+	raw, err := keyprovider.GenerateWeakKeyFile(k.Passphrase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "master.key")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	row := entity.Setting{Scope: entity.SettingScope{Kind: entity.ScopeRemote, ID: id}, Key: keyMaterials, Value: []byte(`{"key_file":"` + path + `"}`)}
+	if _, err := k.Settings.(metadata.ControlPlane).PutSetting(t.Context(), row, 0); err != nil {
+		t.Fatal(err)
+	}
+	mk, err := keyfile.MasterKeyID(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := uuid.Parse(mk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u[:]
+}
+
+// namespaceOn puts a namespace on store, named by a share when shared.
+func namespaceOn(t *testing.T, k *Keys, store [16]byte, shared bool) {
+	t.Helper()
+	cp := k.Settings.(metadata.ControlPlane)
+	err := cp.Write(t.Context(), entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
+		ns := entity.Namespace{ID: entity.NewNamespaceID(), Store: store}
+		if _, err := tx.PutNamespace(ns, 0); err != nil {
+			return err
+		}
+		if !shared {
+			return nil
+		}
+		name := uuid.NewString()[:8]
+		_, err := tx.PutShare(entity.Share{ID: entity.NewShareID(), Name: name, Path: "/" + name, Root: entity.NewFileID(),
+			Namespaces: []entity.NamespaceGen{{Generation: 1, Namespace: ns.ID}}}, 0)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// wrappedUnder is the master key ID the stored wrap of a salvage key the
+// chosen wrapper draws names.
+func wrappedUnder(t *testing.T, k *Keys) ([]byte, error) {
+	t.Helper()
+	w, release, err := k.SalvageWrapper(t.Context(), journal.JournalID{1}, 7)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	_, wrap, err := w.WrapSalvageKey(t.Context(), []byte("export"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := int(binary.BigEndian.Uint16(wrap[1:3]))
+	return wrap[3 : 3+n], nil
+}
+
+// The salvage key is wrapped under the master key of the lowest store a
+// share's namespace names that holds one; with none, under the lowest store
+// any namespace names that holds one; with none at all the wrapper is
+// refused. A choice that skips the shares' stores, takes a store with no
+// master key, or orders by something other than the store's ID fails here.
+func TestSalvageWrapperChoosesTheSharesStoreFirst(t *testing.T) {
+	k, _, _ := keysOver(t)
+	// keysOver's own store holds a key and no namespace, so it is never
+	// listed: nothing names it.
+	if _, err := wrappedUnder(t, k); !errors.Is(err, keys.ErrMaterialUnavailable) {
+		t.Fatalf("with no namespace: %v, want ErrMaterialUnavailable", err)
+	}
+
+	low, mid, high := [16]byte{0x01}, [16]byte{0x02}, [16]byte{0x03}
+	namespaceOn(t, k, low, true) // a share's store with no master key
+	if _, err := wrappedUnder(t, k); !errors.Is(err, keys.ErrMaterialUnavailable) {
+		t.Fatalf("with no store holding a master key: %v, want ErrMaterialUnavailable", err)
+	}
+
+	unshared := keyedStore(t, k, mid)
+	namespaceOn(t, k, mid, false)
+	if got, err := wrappedUnder(t, k); err != nil || !bytes.Equal(got, unshared) {
+		t.Errorf("with no share's store keyed: wrapped under %x, %v; want the installation's keyed store's %x", got, err, unshared)
+	}
+
+	shared := keyedStore(t, k, high)
+	namespaceOn(t, k, high, true)
+	if got, err := wrappedUnder(t, k); err != nil || !bytes.Equal(got, shared) {
+		t.Errorf("with a share's store keyed: wrapped under %x, %v; want the share's store's %x, though a lower store holds a key", got, err, shared)
+	}
+
+	lowKey := keyedStore(t, k, low)
+	if got, err := wrappedUnder(t, k); err != nil || !bytes.Equal(got, lowKey) {
+		t.Errorf("with two shares' stores keyed: wrapped under %x, %v; want the lowest's %x", got, err, lowKey)
+	}
+}
