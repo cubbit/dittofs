@@ -265,8 +265,10 @@ func (l Lifecycle) SyncMarks(ctx context.Context, j [16]byte) (marks []entity.Sy
 // initialisation step or a recovery import, which record their devices one
 // after another. A run whose device another recording changed since it read
 // it fails its last transaction as a conflict, but the shards it renamed
-// keep its identity, which the device's index no longer names, and no rerun
-// renames them back: the conflict only reports the broken contract. Make the
+// keep its identity, which the device's index no longer names. A rerun of
+// the run that committed first renames nothing back; a rerun of the refused
+// one names its identity again, over the first's, and drops the first's
+// marks: the conflict only reports the broken contract. Make the
 // device's index a lock held from the first transaction to the last if two
 // callers can ever record one device at once.
 func (s *Store) RecordJournal(

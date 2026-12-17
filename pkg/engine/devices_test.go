@@ -353,6 +353,9 @@ func TestADropOfAnUnplacedShareSkipsAJournalWithoutItsTag(t *testing.T) {
 	if err := u.e.Start(t.Context(), []engine.Share{u.share}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
+	if u.e.Stats().Shares[u.share.ID].Refused == nil {
+		t.Fatal("Start served a share whose shard names no device's journal, want it refused")
+	}
 	if err := u.e.Drop(t.Context(), u.share.ID, u.share.Tag); err != nil {
 		t.Errorf("Drop of an unplaced share with device %s refusing forgets = %v, want nil", first, err)
 	}
@@ -363,7 +366,8 @@ func TestADropOfAnUnplacedShareSkipsAJournalWithoutItsTag(t *testing.T) {
 // other device's journal below it.
 func TestEachDeviceOpensAtItsOwnSharesFloor(t *testing.T) {
 	f, second, _, _ := twoDevices(t)
-	high := entity.VersionOf(1 << 62) // far above any version the clock issues
+	const raised = 1 << 62 // a counter far above any epoch-0 version the clock issues
+	high := entity.VersionOf(raised)
 	f.RestartAfter(func() {
 		if err := f.FS.Store.Lifecycle().RaiseVersionLimits(t.Context(), map[entity.ShareID]entity.JournalVersion{f.Second.ID: high}); err != nil {
 			t.Fatalf("RaiseVersionLimits: %v", err)

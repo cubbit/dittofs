@@ -330,7 +330,8 @@ rows' own assertions are RFC 8 §15's text; a row's requirement here names the l
   the match: one share's shards on two journals are refused, since v1.1 places a share on one device.
   One caller records a device at a time (the initialisation step or a recovery import); a run whose
   device's index changed since it read it fails as a conflict and leaves the shards it renamed naming
-  its identity, so a second concurrent caller first makes the index a lock held across the rewrite.
+  its identity, which a rerun of the first run does not rename back, so a second concurrent caller
+  needs the index to become a lock held across the rewrite first.
   Which device a new share goes to is the control plane's, a §6.1 row added here. Start over several
   devices lands in this epic (T19.6, 5 man-days), as the user decided on 2026-11-26: two rows this
   epic owns need two devices, and epic 12 left `WithDevices` to it. Rejected: deferring T19.6 with
