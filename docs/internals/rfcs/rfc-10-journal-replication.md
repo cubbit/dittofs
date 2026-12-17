@@ -1446,6 +1446,7 @@ type Replicated interface {
 	Truncate(ctx context.Context, file FileID, size int64) (Version, error)
 	Delete(ctx context.Context, file FileID) (Version, error)
 	Sync(ctx context.Context, file FileID) ([]SyncMark, error)                 // a client's flush, §4; the primary journal's marks (RFC 1 §3.1)
+	Unsynced(file FileID) Unsynced                                             // the primary journal's answer (RFC 1 §3.7), which a group commit started only by requests to commit now reads for each other file it takes (RFC 8 §5.2)
 	ReadAt(ctx context.Context, file FileID, p []byte, off int64) (int, error) // §8
 	Offloaded(ctx context.Context, file FileID, ext []Extent, oldest, newest Version) error // §5: an offload commit landed; tells the replicas
 	Hold(ctx context.Context, cut SnapshotCut, marks map[FileID]Version) error // §2.3; the caller is the share, as RFC 1 §3.11
