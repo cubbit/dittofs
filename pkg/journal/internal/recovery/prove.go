@@ -1109,6 +1109,12 @@ func orderPendingTails(pending []core.SegmentID, scans map[core.SegmentID]*segme
 			}
 			spans[seg] = sp
 		}
+		// ponytail: maxNumbers is a prefix maximum from index 0, so a higher
+		// record before lo still starts the walk; range maxima over [lo, hi)
+		// (a sparse table per span) close that if placement ever lets one
+		// segment mix numbers against another. Unreachable today, since a
+		// file's records sit on one stream whose later segments hold higher
+		// numbers.
 		covers := func(sp []tailSpan, lower index.Record) bool {
 			end := lower.Off + lower.Len
 			hi := sort.Search(len(sp), func(i int) bool { return sp[i].rec.Off >= end })
