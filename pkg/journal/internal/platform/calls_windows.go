@@ -3,9 +3,8 @@ package platform
 import "golang.org/x/sys/windows"
 
 // calls is the table of system calls the storage makes on a file's handle or
-// on the directory's, and checkDirVolume makes on the directory's volume.
-// The compression rule's stat and listing of the directory are not in it:
-// probeCompression reads them through package os.
+// on the directory's, and checkDirVolume makes on the directory, its listing
+// and its volume.
 // Each entry is the golang.org/x/sys/windows function itself, never a
 // wrapper, and an argument the call takes as a command is passed as data, so
 // a test that swaps the table sees each call with its arguments as Windows
@@ -70,6 +69,9 @@ type calls struct {
 		bytesReturned *uint32,
 		overlapped *windows.Overlapped,
 	) error
+	findFirstFile func(name *uint16, data *windows.Win32finddata) (windows.Handle, error)
+	findNextFile  func(handle windows.Handle, data *windows.Win32finddata) error
+	findClose     func(handle windows.Handle) error
 }
 
 // realTable is the table NewOS gives every OS.
@@ -85,6 +87,9 @@ var realTable = calls{
 	getVolumeNameForVolumeMountPoint: windows.GetVolumeNameForVolumeMountPoint,
 	getDiskFreeSpaceEx:               windows.GetDiskFreeSpaceEx,
 	deviceIoControl:                  windows.DeviceIoControl,
+	findFirstFile:                    windows.FindFirstFile,
+	findNextFile:                     windows.FindNextFile,
+	findClose:                        windows.FindClose,
 }
 
 // unsynced returns c with FlushFileBuffers answering at once, without

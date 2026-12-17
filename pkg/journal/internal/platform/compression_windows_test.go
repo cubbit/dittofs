@@ -111,7 +111,7 @@ func TestProbeCompression(t *testing.T) {
 	}
 	platformtest.Compress(t, sub, true)
 
-	dirAttrs, files, err := probeCompression(dir)
+	dirAttrs, files, err := probeCompression(realTable, dir)
 	if err != nil {
 		t.Fatalf("probeCompression of %s: %v", dir, err)
 	}
@@ -132,5 +132,62 @@ func TestProbeCompression(t *testing.T) {
 	var pe *fs.PathError
 	if !errors.As(err, &pe) || pe.Path != missing || !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("checkDirVolume of %s: got %v, want a not-exist PathError naming it", missing, err)
+	}
+}
+
+// TestProbeCompressionCallFails fails one call of the probe through the
+// table, each over a real directory, and asserts the check returns that
+// call's failure naming the path it was made on, never a refusal or a pass:
+// a directory whose attributes the probe could not read says nothing about
+// its compression.
+func TestProbeCompressionCallFails(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "format"), []byte("format"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pattern := filepath.Join(dir, "*")
+	cause := windows.ERROR_IO_DEVICE
+
+	for _, tc := range []struct {
+		name     string
+		fault    func(c *calls)
+		wantOp   string
+		wantPath string
+	}{
+		{
+			name: "the directory's information",
+			fault: func(c *calls) {
+				c.getFileInformationByHandle = func(windows.Handle, *windows.ByHandleFileInformation) error { return cause }
+			},
+			wantOp:   "GetFileInformationByHandle",
+			wantPath: dir,
+		},
+		{
+			name: "the listing's first entry",
+			fault: func(c *calls) {
+				c.findFirstFile = func(*uint16, *windows.Win32finddata) (windows.Handle, error) {
+					return windows.InvalidHandle, cause
+				}
+			},
+			wantOp:   "FindFirstFile",
+			wantPath: pattern,
+		},
+		{
+			name: "the listing partway",
+			fault: func(c *calls) {
+				c.findNextFile = func(windows.Handle, *windows.Win32finddata) error { return cause }
+			},
+			wantOp:   "FindNextFile",
+			wantPath: pattern,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := realTable
+			tc.fault(&c)
+
+			wantCallFailure(t, checkDirVolume(c, dir), tc.wantOp, tc.wantPath, cause)
+		})
 	}
 }

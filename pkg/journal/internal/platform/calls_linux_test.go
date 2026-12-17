@@ -140,6 +140,12 @@ func TestNoCallBesideTheTable(t *testing.T) {
 		"Handle":                     true,
 		"Overlapped":                 true,
 		"ByHandleFileInformation":    true,
+		// The listing's entry, the attribute bits that tell a regular file
+		// from a directory or a reparse point, and the listing's end.
+		"Win32finddata":                true,
+		"FILE_ATTRIBUTE_DIRECTORY":     true,
+		"FILE_ATTRIBUTE_REPARSE_POINT": true,
+		"ERROR_NO_MORE_FILES":          true,
 		// Windows: the conversion of a path to UTF-16, which makes no system
 		// call, sizes the path-call's buffer beside the constant.
 		"StringToUTF16":      true,
