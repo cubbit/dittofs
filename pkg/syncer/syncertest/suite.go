@@ -73,6 +73,14 @@ type Env struct {
 	// never moves time or sleeps itself (RFC 3 §1.4).
 	Wait func(done <-chan struct{})
 
+	// Settle returns once every goroutine of the syncer, the store and the
+	// row has done all it can without time passing: each is blocked on what
+	// only another call, a release or the clock's moving ends. It moves no
+	// time. A row settles before it checks what needs no time to happen,
+	// such as a call entering a queue, or that something has not happened.
+	// Inside a bubble it is synctest.Wait; call it on one goroutine at a time.
+	Settle func()
+
 	// MaxChunk is the largest chunk a put through NewPut may carry, and
 	// BlockTarget the block target of the syncer's namespaces: together they
 	// give the largest block a carver cuts. A row that needs them is skipped
@@ -337,6 +345,7 @@ func missing(e Env) []string {
 		{"NewPut", e.NewPut == nil},
 		{"Chunk", e.Chunk == nil},
 		{"Wait", e.Wait == nil},
+		{"Settle", e.Settle == nil},
 	} {
 		if f.nil {
 			miss = append(miss, f.name)

@@ -24,6 +24,7 @@ func wholeEnv() Env {
 		NewPut: func(iter.Seq2[remote.Chunk, error]) Put { panic("wholeEnv's NewPut called") },
 		Chunk:  func([]byte) remote.Chunk { panic("wholeEnv's Chunk called") },
 		Wait:   func(<-chan struct{}) { panic("wholeEnv's Wait called") },
+		Settle: func() { panic("wholeEnv's Settle called") },
 	}
 }
 
@@ -42,7 +43,8 @@ func TestMissingNamesEachNilField(t *testing.T) {
 		{"no NewPut", func(e *Env) { e.NewPut = nil }, []string{"NewPut"}},
 		{"no Chunk", func(e *Env) { e.Chunk = nil }, []string{"Chunk"}},
 		{"no Wait", func(e *Env) { e.Wait = nil }, []string{"Wait"}},
-		{"empty", func(e *Env) { *e = Env{} }, []string{"Syncer", "Store", "Remote", "NewPut", "Chunk", "Wait"}},
+		{"no Settle", func(e *Env) { e.Settle = nil }, []string{"Settle"}},
+		{"empty", func(e *Env) { *e = Env{} }, []string{"Syncer", "Store", "Remote", "NewPut", "Chunk", "Wait", "Settle"}},
 	} {
 		e := wholeEnv()
 		tc.edit(&e)
