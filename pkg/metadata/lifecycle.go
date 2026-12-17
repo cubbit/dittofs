@@ -411,14 +411,15 @@ func tagsBatch(
 			return nil, nil, false, err
 		}
 
-		state, err := tagState(r, id)
+		state, journals, err := shareShards(r, id)
 		if err != nil {
 			return nil, nil, false, err
 		}
 
 		batch[id] = entity.TagRecord{
-			Tag:   sh.Tag,
-			State: state,
+			Tag:      sh.Tag,
+			State:    state,
+			Journals: journals,
 		}
 	}
 
@@ -457,45 +458,65 @@ func (l Lifecycle) TagState(ctx context.Context, share entity.ShareID) (st entit
 // tagState is how far share's removal has gone: the least step any of its
 // shards' rm rows reached, a shard with no row counting as not started.
 func tagState(r kv.Reader, share entity.ShareID) (entity.TagState, error) {
-	least, sharded := stepDone, false
+	st, _, err := shareShards(r, share)
+	return st, err
+}
+
+// shareShards is how far share's removal has gone, as tagState answers it,
+// and the distinct journal identities its shards' records name, zero
+// included, in shard order. A shard with no record names the zero identity.
+func shareShards(r kv.Reader, share entity.ShareID) (entity.TagState, [][16]byte, error) {
+	least, sharded, started := stepDone, false, true
+
+	var journals [][16]byte
 
 	for row, err := range r.Scan(shardsPrefix(share), nil) {
 		if err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 
 		shard, rest, err := keys.ReadUint64(row.Key[len(shardsPrefix(share)):])
 		if err != nil || len(rest) != 0 {
-			return 0, merrs.NewInvalidArgumentError("a share's shard row does not decode")
+			return 0, nil, merrs.NewInvalidArgumentError("a share's shard row does not decode")
 		}
 
 		sharded = true
 
+		sh, err := shardIn(r, entity.ShardID(shard))
+		if err != nil {
+			return 0, nil, err
+		}
+
+		if !slices.Contains(journals, sh.Journal) {
+			journals = append(journals, sh.Journal)
+		}
+
 		b, ok, err := get(r, shardRemovalKey(shard))
 		if err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 
 		if !ok {
-			return entity.TagServing, nil
+			started = false
+			continue
 		}
 
 		step, err := decodeRemovalStep(b)
 		if err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 
 		least = min(least, step)
 	}
 
 	switch {
-	case !sharded || least < stepOffloaded:
-		return entity.TagServing, nil
+	case !sharded || !started || least < stepOffloaded:
+		return entity.TagServing, journals, nil
 	case least < stepForgotten:
-		return entity.TagOffloaded, nil
+		return entity.TagOffloaded, journals, nil
 	}
 
-	return entity.TagForgotten, nil
+	return entity.TagForgotten, journals, nil
 }
 
 // VersionLimits is each share's version limit, for the floor the engine's

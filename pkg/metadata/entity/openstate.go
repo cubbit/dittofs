@@ -57,19 +57,22 @@ type ShardID uint32
 
 const ShardLimit ShardID = 1 << 24
 
-// Shard is a shard's durable record, of which only two fields are built: the
+// Shard is a shard's durable record, of which three fields are built: the
 // shard incarnation, raised each time a node or journal begins serving the
-// shard as primary, which the write verifier and open state read, and the
-// grace instance, the incarnation the shard was first served under after it
-// last lost its open state. A stateid carries the grace instance's low 5 bits.
+// shard as primary, which the write verifier and open state read; the grace
+// instance, the incarnation the shard was first served under after it last
+// lost its open state, whose low 5 bits a stateid carries; and the identity
+// of its primary's journal, which the engine's start matches against each
+// device's, zero for a shard created with no placement.
 //
-// ponytail: the record's cluster fields (primary, replicas, placement) are
-// not built, so codec v1 holds these two alone. Add them, as a v2 decoding
-// v1, when the first cluster code reads one.
+// ponytail: the record's other cluster fields (primary node, replicas) are
+// not built. Add them, as a new codec version decoding the older ones, when
+// the first cluster code reads one.
 type Shard struct {
 	ID            ShardID
 	Incarnation   uint64
 	GraceInstance uint64
+	Journal       [16]byte
 }
 
 // ClientRecord is a client's durable record: one per client instance, found
