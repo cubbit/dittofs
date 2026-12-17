@@ -146,21 +146,16 @@ func (u *fenceUnit) outstanding(t *testing.T) {
 	eventually(t, "a write transaction outstanding", func() bool { n, _ := u.e.FenceBusy(); return n > 0 })
 }
 
-// advanceInSteps moves the clock by d a second at a time and, after each
-// step, waits until the share's group commit and removal loop are idle, so
-// every retry a step made due has run before the next. It fails the test
-// after five seconds of a step, as eventually does.
+// advanceInSteps moves the clock by d a second at a time, the share's loops
+// idle before each step and after the last, so every retry a step makes due
+// runs before the next step and before the test reads the fence.
 func (u *fenceUnit) advanceInSteps(t *testing.T, d time.Duration) {
 	t.Helper()
-	for i := range int(d / time.Second) {
+	for range int(d / time.Second) {
+		u.idle(t)
 		u.clock.Advance(time.Second)
-		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-		err := u.e.Idle(ctx, u.share.ID)
-		cancel()
-		if err != nil {
-			t.Fatalf("after 5 s: the engine idle %d s into the steps: %v", i+1, err)
-		}
 	}
+	u.idle(t)
 }
 
 // logged answers the attributes of the first record at level carrying msg.
