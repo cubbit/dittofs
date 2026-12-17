@@ -298,11 +298,6 @@ const (
 	b3OutstandingDen = 8
 )
 
-// overCapMargin is how long one of B's uploads must have been called, and
-// not yet opened its put attempt, for an A dispatch beside it to count as
-// over A's cap.
-const overCapMargin = time.Millisecond
-
 // waitPercentile is the percentile of B's waits read against a round.
 const waitPercentile = 99
 
@@ -373,14 +368,15 @@ func benchFairness(b *testing.B) {
 	round := slowPerCall + time.Duration(size)*slowPerByte
 	e.w.Inject(memory.Rule{}, memory.Link(e.cfg.Clock, slowPerCall, slowPerByte))
 
-	r := &fairness{cap: pool.WorkerCap(benchPool), pending: map[*traced]time.Time{}}
-	// upload puts one block on f, its tries traced, and deletes it once
+	r := &fairness{a: e.f.ID(), b: fb.ID(), cap: pool.WorkerCap(benchPool)}
+	pool.SetHeldHook(e.s, pool.UploadHalf, r.held)
+	// upload puts one block on f, its tries counted, and deletes it once
 	// Upload returns.
-	upload := func(ctx context.Context, f syncer.Flow, a bool) (*traced, error) {
+	upload := func(ctx context.Context, f syncer.Flow) (*traced, error) {
 		p := e.suitePut(chunksOf(src))
-		t := r.call(a)
+		t := &traced{called: time.Now()}
 		err := f.Upload(ctx, p.Name, size, t.wrap(p.Attempt))
-		r.returned(t)
+		t.took = time.Since(t.called)
 		if errs := e.mem.Delete(context.WithoutCancel(ctx), []remote.Name{p.Name}); errs[0] != nil && !errors.Is(errs[0], remote.ErrNotFound) {
 			return t, fmt.Errorf("deleting a block flow B or A put: %w", errs[0])
 		}
@@ -402,7 +398,7 @@ func benchFairness(b *testing.B) {
 	for range callersA {
 		aWG.Go(func() {
 			for aCtx.Err() == nil {
-				if _, err := upload(aCtx, e.f, true); err != nil && aCtx.Err() == nil {
+				if _, err := upload(aCtx, e.f); err != nil && aCtx.Err() == nil {
 					aFirst.Do(func() { aErr = err })
 					stopA()
 				}
@@ -432,13 +428,13 @@ func benchFairness(b *testing.B) {
 	)
 	retried := 0
 	one := func(int) error {
-		t, err := upload(ctx, fb, false)
+		t, err := upload(ctx, fb)
 		if err != nil {
 			return err
 		}
 		wmu.Lock()
 		defer wmu.Unlock()
-		if t.tries > 1 {
+		if t.tries.Load() > 1 {
 			retried++
 		} else {
 			waits = append(waits, t.took-putTime)
@@ -480,7 +476,7 @@ func benchFairness(b *testing.B) {
 	p99 := waits[(len(waits)*waitPercentile+percent-1)/percent-1]
 	b.ReportMetric(float64(p99)/float64(round), "wait-p99/round")
 	b.ReportMetric(float64(round), "round-ns")
-	b.ReportMetric(float64(r.overCap)/float64(b.N), "a-over-cap")
+	b.ReportMetric(float64(r.overCap.Load())/float64(b.N), "a-over-cap")
 	b.ReportMetric(float64(retried)/float64(b.N), "b-retried")
 	b.ReportMetric(float64(peak), "peak-heap-B")
 	b.ReportMetric(float64(int64(benchPool)*(e.cfg.Max+e.cfg.MaxDecodeLen+e.cfg.HeaderCap)), "bound-B")
@@ -489,97 +485,48 @@ func benchFairness(b *testing.B) {
 // percent is the unit a percentile is a share of.
 const percent = 100
 
-// fairness follows B3's two flows through their put attempts: A's uploads
-// holding a worker, B's called and not yet given one, and A's dispatches
-// past its cap while B waited. It wraps each upload's attempt and passes
-// every try through, keeping only when each opened and closed.
+// fairness counts flow A's dispatches over its cap while flow B had an
+// upload queued, from the half's record of each worker taken and given back,
+// seen under its lock.
+//
+// decision: the count is taken at the dispatch itself, under the half's lock,
+// from the flows' held workers and queued calls there, so it reads no clock
+// and the load on the host cannot move it: a correct syncer reads 0 however
+// slowly its goroutines run. A count taken at the put attempts' opens would
+// need a margin of time between a B upload's call and its queueing, which a
+// loaded host overruns.
 type fairness struct {
-	cap int
+	a, b syncer.FlowID
+	cap  int
 
-	mu      sync.Mutex
-	aHeld   int                   // A's uploads with a try open
-	pending map[*traced]time.Time // B's uploads called and not yet opened, by call time
-	overCap int
+	aHeld   int // A's workers, under the half's lock
+	overCap atomic.Int64
 }
 
-// traced is one upload's record, its fields under fairness.mu until Upload
-// returns.
-type traced struct {
-	r      *fairness
-	a      bool
-	called time.Time
-	took   time.Duration // from the call to Upload's return
-	open   int           // tries open now
-	tries  int           // tries opened
-}
-
-// call records an upload of flow A, or of B, called now.
-func (r *fairness) call(a bool) *traced {
-	t := &traced{r: r, a: a, called: time.Now()}
-	if !a {
-		r.mu.Lock()
-		r.pending[t] = t.called
-		r.mu.Unlock()
+// held is the half's held hook: a worker A takes while it already holds its
+// cap and B has an upload queued is a dispatch over A's cap.
+func (r *fairness) held(h pool.Held) {
+	if h.Flow != r.a {
+		return
 	}
-	return t
+	if h.Delta > 0 && r.aHeld >= r.cap && h.Queued[r.b].N[pool.Background] > 0 {
+		r.overCap.Add(1)
+	}
+	r.aHeld += h.Delta
 }
 
-// returned records t's Upload returning.
-func (r *fairness) returned(t *traced) {
-	t.took = time.Since(t.called)
-	r.mu.Lock()
-	delete(r.pending, t)
-	r.mu.Unlock()
+// traced is one upload's call time, its time to return, and the tries its
+// attempt opened.
+type traced struct {
+	called time.Time
+	took   time.Duration
+	tries  atomic.Int32
 }
 
-// wrap passes every try of attempt through, recording its open and close.
+// wrap passes every try of attempt through, counting it.
 func (t *traced) wrap(attempt func(context.Context, remote.Meter) error) func(context.Context, remote.Meter) error {
 	return func(ctx context.Context, m remote.Meter) error {
-		t.r.opened(t)
-		defer t.r.closed(t)
+		t.tries.Add(1)
 		return attempt(ctx, m)
-	}
-}
-
-// opened records a try of t opening. A's first try of a block opened while
-// A already held at least its cap and one of B's uploads had been waiting
-// longer than overCapMargin is a dispatch over A's cap.
-//
-// decision: the margin keeps out a B upload called but not yet queued, or
-// queued after A's dispatch but before A's attempt opened; on a 200 ms link
-// a dispatch reaches its attempt in microseconds. A's held count is taken
-// at its tries' opens and closes, so it never runs ahead of the workers A
-// holds. Withdraw the margin if a correct run reads above 0.
-func (r *fairness) opened(t *traced) {
-	now := time.Now()
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	t.tries++
-	t.open++
-	if !t.a {
-		delete(r.pending, t)
-		return
-	}
-	if t.open > 1 {
-		return
-	}
-	if t.tries == 1 && r.aHeld >= r.cap {
-		for _, called := range r.pending {
-			if now.Sub(called) > overCapMargin {
-				r.overCap++
-				break
-			}
-		}
-	}
-	r.aHeld++
-}
-
-// closed records a try of t closing.
-func (r *fairness) closed(t *traced) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	t.open--
-	if t.a && t.open == 0 {
-		r.aHeld--
 	}
 }
