@@ -13,6 +13,11 @@ const (
 	TimeAccess
 )
 
+// Known reports whether m names only times defined here.
+func (m TimeMask) Known() bool {
+	return m&^(TimeModify|TimeAccess) == 0
+}
+
 // suspendedKey is the context key of the times a call leaves alone.
 type suspendedKey struct{}
 

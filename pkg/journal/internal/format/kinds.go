@@ -190,6 +190,9 @@ type RecordBody struct {
 // reader's duty. Relax them, field by field, if the format's owner rules
 // that a reader ignores them.
 func checkFields(h RecordHeader) error {
+	if !h.Suspend.Known() {
+		return fmt.Errorf("%w: %s carries a suspended-times mask %#x naming an unknown time", ErrDamaged, h.Kind, uint8(h.Suspend))
+	}
 	if h.Suspend != 0 && !h.Kind.IsRemoval() {
 		return fmt.Errorf("%w: %s carries a suspended-times mask %#x, want 0", ErrDamaged, h.Kind, uint8(h.Suspend))
 	}

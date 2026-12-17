@@ -84,3 +84,42 @@ func TestANonRemovalRecordRefusesASuspendedMask(t *testing.T) {
 	}()
 	AppendRecord(nil, testIdentity, w.h, w.body)
 }
+
+// A mask bit outside the defined times is a caller bug at the encoder and
+// damage at the decoders.
+func TestAnUnknownSuspendedBitIsRefused(t *testing.T) {
+	const unknown = core.TimeMask(0x80)
+	w := wantRecordAt(t, "truncate")
+	b := AppendRecord(nil, testIdentity, w.h, w.body)
+	b[5] = uint8(unknown)
+	rechecksumRecord(b, testIdentity)
+	if _, err := DecodeRecordHeader(b[:RecordHeaderSize], testIdentity, testSegment, w.h.Offset); !errors.Is(err, ErrDamaged) {
+		t.Errorf("DecodeRecordHeader of a truncate with unknown mask bits = %v, want an error matching ErrDamaged", err)
+	}
+
+	e := testEntryA
+	eb := AppendCatalogEntry(nil, e)
+	eb[61] = uint8(unknown)
+	if _, err := decodeCatalogEntry(eb, catalogLayoutVersion); !errors.Is(err, ErrNoFooter) {
+		t.Errorf("decodeCatalogEntry with unknown mask bits = %v, want an error matching ErrNoFooter", err)
+	}
+
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("AppendRecord of a truncate with unknown mask bits returned; want a panic")
+			}
+		}()
+		w.h.Suspend = unknown
+		AppendRecord(nil, testIdentity, w.h, w.body)
+	}()
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("AppendCatalogEntry with unknown mask bits returned; want a panic")
+			}
+		}()
+		e.Suspend = unknown
+		AppendCatalogEntry(nil, e)
+	}()
+}

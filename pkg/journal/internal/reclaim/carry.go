@@ -410,8 +410,8 @@ func (c *Copier) carryRecord(ctx context.Context, rec Rec) (CarriedRec, error) {
 // so there is no index entry to note: its placement is the tracker's alone.
 func (c *Copier) placeCarried(ctx context.Context, rec Rec, h format.RecordHeader, body format.RecordBody) (CarriedRec, error) {
 	// The same header as the source's, kind, file, extent, sequence number,
-	// version and tag unchanged; the stream fills the segment, the offset
-	// and the synced-through of the place it lands.
+	// version, tag and suspended-times mask unchanged; the stream fills the
+	// segment, the offset and the synced-through of the place it lands.
 	nh := format.RecordHeader{
 		Kind:    h.Kind,
 		File:    h.File,

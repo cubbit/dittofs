@@ -60,15 +60,18 @@ type Footer struct {
 
 // AppendCatalogEntry appends e's 72 bytes to dst and returns the result: the
 // file, the extent, the record's offset in the segment, the sequence number,
-// the version in its two halves, the kind, the tag, and reserved bytes
+// the version in its two halves, the kind, the suspended-times mask at byte
+// 61 (zero unless the kind is a removal), the tag, and reserved bytes
 // written zero.
 //
 // It panics — caller bugs, refused at the call and never encoded onto disk,
 // as the record encoder's conventions have it: what a writer could write and
 // no reader could take back never reaches the disk — on an unknown kind; a
 // non-zero epoch; a negative file offset or length, or an offset that
-// overflows with the length; and a record offset below the first record
-// slot, above MaxUint32, or off the multiple of 8 a record slot starts at.
+// overflows with the length; a record offset below the first record slot,
+// above MaxUint32, or off the multiple of 8 a record slot starts at; and a
+// suspended-times mask naming an unknown time or carried by a kind that is
+// not a removal.
 func AppendCatalogEntry(dst []byte, e CatalogEntry) []byte {
 	if !e.Kind.known() {
 		panic(fmt.Sprintf("format: unknown kind %d", uint8(e.Kind)))
@@ -95,6 +98,9 @@ func AppendCatalogEntry(dst []byte, e CatalogEntry) []byte {
 	}
 	if e.RecordOffset%8 != 0 {
 		panic(fmt.Sprintf("format: catalog entry record offset %d is not a multiple of 8", e.RecordOffset))
+	}
+	if !e.Suspend.Known() {
+		panic(fmt.Sprintf("format: catalog entry of kind %d carries a suspended-times mask %#x naming an unknown time", uint8(e.Kind), uint8(e.Suspend)))
 	}
 	if e.Suspend != 0 && !e.Kind.IsRemoval() {
 		panic(fmt.Sprintf("format: catalog entry of kind %d carries a suspended-times mask %#x, want 0", uint8(e.Kind), uint8(e.Suspend)))
@@ -392,10 +398,12 @@ func decodeCatalogEntry(b []byte, layout uint16) (CatalogEntry, error) {
 
 	// decision: the kinds table's zero-field rules — the fields a kind
 	// spells as 0, which the record decoder refuses as damage — are not
-	// applied to entries, here or at the writer. An entry is a summary a
-	// writer derives from a record's header, and the record's own decode
-	// polices its shape where the rule costs a record; nothing in the
-	// footer's reading list reaches past the entry's own columns. Any
+	// applied to entries, here or at the writer, the suspended-times mask
+	// excepted: a non-zero mask on a non-removal kind in layout 2 is not a
+	// header any writer of this format could have produced. An entry is a
+	// summary a writer derives from a record's header, and the record's own
+	// decode polices its shape where the rule costs a record; nothing in
+	// the footer's reading list reaches past the entry's own columns. Any
 	// reader wanting the kinds' shapes in the entries takes back a
 	// header-only summary and loses what the record's decode already
 	// holds. Overturned if the format's owner rules the footer must
@@ -404,6 +412,9 @@ func decodeCatalogEntry(b []byte, layout uint16) (CatalogEntry, error) {
 	// The kind itself must still be one this format version defines:
 	if !e.Kind.known() {
 		return CatalogEntry{}, noFooter("entry of unknown kind %d, want one of 1-16", uint8(e.Kind))
+	}
+	if !e.Suspend.Known() {
+		return CatalogEntry{}, noFooter("entry of kind %s carries a suspended-times mask %#x naming an unknown time", e.Kind, uint8(e.Suspend))
 	}
 	if e.Suspend != 0 && !e.Kind.IsRemoval() {
 		return CatalogEntry{}, noFooter("entry of kind %s carries a suspended-times mask %#x, want 0", e.Kind, uint8(e.Suspend))

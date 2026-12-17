@@ -82,6 +82,41 @@ func TestRemovalAndCloneRecordsCarryTheSuspendedMask(t *testing.T) {
 	}
 }
 
+// A removal record with a mask survives a segment sealed and read back by its
+// catalog, not only one recovered by scanning.
+func TestASealedSegmentCatalogCarriesTheSuspendedMask(t *testing.T) {
+	const segCap = 8 << 10
+	f := journaltest.NewWithSegmentCap(t, segCap, nil)
+	h := f.Share(0)
+	id := journaltest.File(0)
+	mask := journal.TimeModify
+	f.WaitSpares()
+	if _, err := h.Truncate(journal.WithSuspended(t.Context(), mask), id, 4); err != nil {
+		t.Fatalf("Truncate: %v", err)
+	}
+	if _, err := h.WriteAt(t.Context(), id, 0, make([]byte, segCap+1024), 0); err != nil {
+		t.Fatalf("WriteAt: %v", err)
+	}
+	f.WaitSeals()
+	f.Reopen()
+
+	if got := f.J.Stats().Recovery.CatalogSegments; got == 0 {
+		t.Fatal("the reopened journal read no segment by its catalog")
+	}
+	var got []journal.Change
+	for ch, err := range f.Share(0).Since(t.Context(), id, journal.Version{}) {
+		if err != nil {
+			t.Fatalf("Since: %v", err)
+		}
+		if ch.Kind == journal.ChangeTruncate {
+			got = append(got, ch)
+		}
+	}
+	if len(got) != 1 || got[0].Suspend != mask {
+		t.Errorf("truncate markers after the catalog read = %+v, want one with mask %#x", got, mask)
+	}
+}
+
 // A call whose context carries no mask records zero, so Since yields zero for
 // it.
 func TestARemovalWithoutASuspendedMaskRecordsZero(t *testing.T) {

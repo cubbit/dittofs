@@ -1351,6 +1351,13 @@ a clone makes ([RFC 8 §9.1](rfc-8-engine.md#9.1%20Clone%20adopts%20carved%20ref
 restart that re-applies it rebuilds the clone and resumes it, rather than applying
 a plain removal that would leave the destination reading zeros.
 
+`WithSuspended(ctx, m)` returns a context carrying the **suspended-times mask**
+the open the call came through suspended ([RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open)); `Suspended(ctx)` reads
+it, answering none when the context carries none. `Truncate`, `Deallocate`,
+`Delete` and `CloneTarget` record that mask on their removal or clone record and
+marker, where a call with no mask records zero ([RFC 28 §2.3](rfc-28-journal-format.md#2.3%20Records)), so recovery and a
+rebuilt clone leave the suspended times alone as the live path does.
+
 Each is versioned like a write: the journal assigns the version inside the file's
 serialised append, appends a record carrying it, and leaves a **removal marker** —
 the removed extent and the removal's version, holding no bytes. Content with a
@@ -1668,6 +1675,7 @@ type Change struct {
     Kind    ChangeKind // write, truncate, deallocate, delete, clone target or loss
     Extent  Extent     // a held extent, or the extent a removal marker covers
     Version Version
+    Suspend TimeMask   // a removal or clone marker's suspended-times mask (§3.6); 0 for a write or loss
     Mtime   int64      // a write's mtime as WriteAt was given it, 0 when suspended (RFC 28 §2.3); 0 for every other kind
     Clone   *CloneSpec // a clone target's spec (§3.6); nil for every other kind
     Over    []Extent   // a write's runs where it superseded another write of id whose version is above from
@@ -1676,7 +1684,8 @@ type Change struct {
 
 `Since(id, from)` yields every held extent of `id`, every unsettled removal
 marker and every synced loss record ([§3.8](#3.8%20Loss%20events)), a `superseded` one excepted, whose version is strictly above
-`from`, each with its version, in version order. A removal marker that runs to
+`from`, each with its version, in version order; a removal or clone marker also
+carries the suspended-times mask its call recorded ([§3.6](#3.6%20Truncate%2C%20deallocate%20and%20delete)). A removal marker that runs to
 the end of the file, a truncate's or a delete's, is yielded with
 `Extent.Len = MaxInt64 - Extent.Off`, never with its record's length 0
 ([RFC 28 §2.3](rfc-28-journal-format.md#2.3%20Records)), and the index's read-out

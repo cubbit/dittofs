@@ -216,6 +216,7 @@ func sealEntriesOf(t *testing.T, e streamEnv, placed []segment.Placed) []format.
 			Version:      h.Version,
 			Kind:         h.Kind,
 			Tag:          h.Tag,
+			Suspend:      h.Suspend,
 		})
 	}
 	slices.SortFunc(entries, func(a, b format.CatalogEntry) int {

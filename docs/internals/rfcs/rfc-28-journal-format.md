@@ -668,7 +668,9 @@ expresses as modification time 0: header byte 5 is the mask its open suspended
 ([RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open)), and the header checksum
 covers it. A replay and a rebuilt clone pass it to the existence commit and to
 the clone's copies, so the times the open suspended stay alone across a
-restart. Every other kind, and every version-1 record, carries zero there.
+restart. Every other kind, and every version-1 record, carries zero there; a
+bit outside the times [RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open) defines is
+refused as damage.
 
 A record starts at a multiple of 8 bytes within its segment: the modification
 time for `write`, then the payload, of `length` bytes for `write` and `fill`, 16 bytes for `loss` and `reconciled`, 56 for `clone target`, 8 for `hold`, `unhold` and `stamp`, and none otherwise, is followed by zero

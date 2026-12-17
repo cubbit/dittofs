@@ -84,6 +84,14 @@ func suspendName(m entity.TimeMask) string {
 	return "modify"
 }
 
+// The engine converts between its suspended-times bits and the journal's, so
+// the two masks must name the same times.
+func TestSuspendedMaskBitsMatchTheJournal(t *testing.T) {
+	if journal.TimeModify != journal.TimeMask(entity.TimeModify) || journal.TimeAccess != journal.TimeMask(entity.TimeAccess) {
+		t.Fatal("entity and journal suspended-time bits differ")
+	}
+}
+
 // cloneSetup is the fixture the clone rebuild tests share: a source with one
 // committed write and a destination with one committed byte, the clock moved
 // a second past them, and spare capacity for the copies.

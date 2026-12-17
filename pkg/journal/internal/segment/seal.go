@@ -257,6 +257,9 @@ func checkSeal(set *Set, id core.SegmentID, marker int64, entries []format.Catal
 		if e.Version.Epoch != 0 {
 			return fmt.Errorf("%w: entry %d carries a version epoch %d, want 0", ErrBadCatalog, i, e.Version.Epoch)
 		}
+		if !e.Suspend.Known() {
+			return fmt.Errorf("%w: entry %d of kind %d carries a suspended-times mask %#x naming an unknown time", ErrBadCatalog, i, uint8(e.Kind), uint8(e.Suspend))
+		}
 		if e.Suspend != 0 && !e.Kind.IsRemoval() {
 			return fmt.Errorf("%w: entry %d of kind %d carries a suspended-times mask %#x, want 0", ErrBadCatalog, i, uint8(e.Kind), uint8(e.Suspend))
 		}

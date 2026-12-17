@@ -158,16 +158,11 @@ func TestOpen_SegmentHeaderRetryThenRefusal(t *testing.T) {
 	}
 }
 
-// TestOpen_RaisesAVersion1Format opens a journal whose format file names
-// version 1, holds it readable, and leaves the format file naming the newest
-// version with the same identity and installation.
-func TestOpen_RaisesAVersion1Format(t *testing.T) {
-	s := newSeam(t)
-	id, err := s.init(t)
-	if err != nil {
-		t.Fatalf("Init: %v", err)
-	}
-	v1 := format.AppendFormatFile(nil, format.FormatFile{Version: 1, Identity: id, Installation: installID})
+// writeVersion1Format replaces the journal's format file with one naming
+// version 1, keeping its identity and using install.
+func writeVersion1Format(t *testing.T, s seamDir, id JournalID, install InstallationID) {
+	t.Helper()
+	v1 := format.AppendFormatFile(nil, format.FormatFile{Version: 1, Identity: id, Installation: install})
 	f, err := s.seam.Open(format.FormatFileName)
 	if err != nil {
 		t.Fatalf("open the format file: %v", err)
@@ -178,6 +173,18 @@ func TestOpen_RaisesAVersion1Format(t *testing.T) {
 	if err := errors.Join(f.Sync(), f.Close()); err != nil {
 		t.Fatalf("sync the version-1 format file: %v", err)
 	}
+}
+
+// TestOpen_RaisesAVersion1Format opens a journal whose format file names
+// version 1, holds it readable, and leaves the format file naming the newest
+// version with the same identity and installation.
+func TestOpen_RaisesAVersion1Format(t *testing.T) {
+	s := newSeam(t)
+	id, err := s.init(t)
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	writeVersion1Format(t, s, id, installID)
 
 	j, err := Open(context.Background(), s.dir, Version{}, id, nil, openOptsDir(s, kit.NewStopwatchClock())...)
 	if err != nil {
@@ -196,6 +203,33 @@ func TestOpen_RaisesAVersion1Format(t *testing.T) {
 	if ff.Version != format.FormatVersion || ff.Identity != id || ff.Installation != installID {
 		t.Errorf("raised format file = %+v, want version %d, identity %v and installation %v",
 			ff, format.FormatVersion, id, installID)
+	}
+}
+
+// Restamp changes only the installation ID of a version-1 journal's format
+// file, leaving it at version 1.
+func TestRestamp_KeepsVersion1(t *testing.T) {
+	s := newSeam(t)
+	id, err := s.init(t)
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	writeVersion1Format(t, s, id, installID)
+
+	install := InstallationID{0x62}
+	if err := Restamp(context.Background(), s.dir, id, install, openOptsDir(s, kit.NewStopwatchClock())...); err != nil {
+		t.Fatalf("Restamp: %v", err)
+	}
+	got, err := s.seam.Durable(format.FormatFileName)
+	if err != nil {
+		t.Fatalf("read the restamped format file: %v", err)
+	}
+	ff, err := format.DecodeFormatFile(got)
+	if err != nil {
+		t.Fatalf("decode the restamped format file: %v", err)
+	}
+	if ff.Version != 1 || ff.Identity != id || ff.Installation != install {
+		t.Errorf("restamped format file = %+v, want version 1, identity %v and installation %v", ff, id, install)
 	}
 }
 
