@@ -39,6 +39,7 @@ func TestCheckCompression(t *testing.T) {
 		{"compressed directory", attrDirectory | fileAttributeCompressed, nil, dir},
 		{"compressed directory before its file", attrDirectory | fileAttributeCompressed, []attrFile{{seg, fileAttributeCompressed}}, dir},
 		{"compressed segment", attrDirectory, []attrFile{{`C:\journal\format`, attrArchive}, {seg, attrArchive | fileAttributeCompressed}}, seg},
+		{"compressed file that is not a segment", attrDirectory, []attrFile{{`C:\journal\format`, attrArchive | fileAttributeCompressed}, {seg, attrArchive}}, `C:\journal\format`},
 	}
 
 	for _, tc := range tests {

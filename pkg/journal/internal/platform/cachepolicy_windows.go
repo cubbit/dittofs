@@ -245,6 +245,13 @@ func checkDirVolume(c calls, dir string) error {
 		return err
 	}
 
+	return checkVolumeCache(c, dir)
+}
+
+// checkVolumeCache runs the write-cache rule alone: probeVolume gathers its
+// inputs through the table c and checkCacheProbe decides on them. A gather
+// error is returned as itself, never as a refusal.
+func checkVolumeCache(c calls, dir string) error {
 	p, err := probeVolume(c, dir)
 	if err != nil {
 		return err
