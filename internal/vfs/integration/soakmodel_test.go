@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -52,7 +53,25 @@ type soakOp struct {
 	// as the file did before it, until a resend writes it again.
 	dropped bool
 	mtime   time.Time // the file's modify time the service answered after the call
+	// version is the op's journal version when its existence was still
+	// pending after the call, zero otherwise.
+	version entity.JournalVersion
+	// unrecorded is set when the process crashed with the op's existence not
+	// yet committed to the store.
+	unrecorded bool
 }
+
+// stands reports whether o is acknowledged and no crash may have undone it.
+//
+// decision: an acknowledged write whose journal record the schedule lost, and
+// whose existence the store did not hold at the crash, may read as the file
+// did before it. Such a write adds to committed content or replaces content
+// not committed either, so nothing in the store names it, and a device that
+// acknowledges a sync it did not do leaves the next open no trace (RFC 28
+// §3.3's decision on uncommitted appends). Once the store holds the
+// existence, the loss must read Lost or refuse the share, and the oracle
+// asks for that. Withdraw this if RFC 28 stops accepting the loss.
+func (o *soakOp) stands() bool { return o.acked && (!o.faulted || !o.unrecorded) }
 
 // covers reports whether o's effect reaches offset at, and the byte it
 // leaves there.
@@ -358,6 +377,15 @@ func (f *fileModel) nfsCommit(proc int, v vfs.Verifier, err error) error {
 	return nil
 }
 
+// crashed marks the ops of process proc on f whose existence the store did
+// not hold when the process crashed: applied is the newest journal version its
+// record had applied.
+func (f *fileModel) crashed(proc int, applied entity.JournalVersion) {
+	for _, o := range f.ops {
+		o.unrecorded = o.unrecorded || o.proc == proc && applied.Less(o.version)
+	}
+}
+
 // observe judges a verifier process proc answered: one an earlier process
 // answered fails, since every restart must change it.
 func (m *soakModel) observe(proc int, v vfs.Verifier) error {
@@ -397,7 +425,7 @@ func (m *soakModel) observe(proc int, v vfs.Verifier) error {
 func (f *fileModel) candidates(at int64) (vals []byte, lost bool, floor int) {
 	floor = -1
 	for i := len(f.ops) - 1; i >= 0; i-- {
-		if _, ok := f.ops[i].covers(at); ok && f.ops[i].acked {
+		if _, ok := f.ops[i].covers(at); ok && f.ops[i].stands() {
 			floor = i
 
 			break
@@ -494,14 +522,15 @@ func (m *soakModel) unattributedNote() string {
 // sizes is every size f may have after a restart: each acknowledged op
 // applied, and each other op applied or not. A write whose record the
 // schedule lost is still applied: RFC 8 §5.1 commits an acknowledged append's
-// existence from its loss record, so it keeps its size and reads Lost.
+// existence from its loss record, so it keeps its size and reads Lost, except
+// one the crash may have undone (stands).
 func (f *fileModel) sizes() []int64 {
 	sizes := []int64{0}
 	for _, o := range f.ops {
 		next := make([]int64, 0, 2*len(sizes))
 		for _, s := range sizes {
 			next = append(next, o.size(s))
-			if !o.acked {
+			if !o.stands() {
 				next = append(next, s)
 			}
 		}
@@ -519,7 +548,7 @@ func (f *fileModel) sizes() []int64 {
 func (f *fileModel) mtimes() []time.Time {
 	from := -1
 	for i, o := range f.ops {
-		if o.acked {
+		if o.stands() {
 			from = i
 		}
 	}
@@ -901,6 +930,45 @@ func TestOracle(t *testing.T) {
 				return read(m, f, 0, bytesOf('a', 4), true)
 			},
 			"Lost with no fault",
+		},
+		{
+			"O51 a stable write lost before its existence commit reads as before it",
+			func(m *soakModel, f *fileModel) error {
+				old := write(f, 0, 'a', 4, true)
+				w := write(f, 0, 'b', 8, true)
+				old.version, w.version = entity.VersionOf(1), entity.VersionOf(2)
+				w.faulted = true
+				f.crashed(1, entity.VersionOf(1))
+
+				if err := f.stat(4, old.mtime); err != nil {
+					return err
+				}
+
+				return read(m, f, 0, bytesOf('a', 4), false)
+			},
+			"",
+		},
+		{
+			"O52 a stable write lost after its existence commit reads older content",
+			func(m *soakModel, f *fileModel) error {
+				write(f, 0, 'a', 4, true)
+				w := write(f, 0, 'b', 4, true)
+				w.version, w.faulted = entity.VersionOf(2), true
+				f.crashed(1, entity.VersionOf(2))
+
+				return read(m, f, 0, bytesOf('a', 4), false)
+			},
+			"older content served as newer",
+		},
+		{
+			"O53 a stable write no fault touched reads zero after a crash before its existence commit",
+			func(m *soakModel, f *fileModel) error {
+				write(f, 0, 'b', 4, true).version = entity.VersionOf(2)
+				f.crashed(1, entity.VersionOf(1))
+
+				return read(m, f, 0, make([]byte, 4), false)
+			},
+			"read zero where",
 		},
 		{
 			"O28 a loss found after an SMB open, flushed without ErrLost",

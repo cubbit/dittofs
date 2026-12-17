@@ -1,13 +1,13 @@
-//go:build engine_conformance
-
 package integration
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/sim"
@@ -96,6 +96,87 @@ func TestALostRemovalRecordRefusesTheShares(t *testing.T) {
 			})
 			if !errors.Is(err, vfs.ErrDelay) {
 				t.Fatalf("an open of a refused share = %v, want the frozen delay", err)
+			}
+		})
+	}
+}
+
+// TestAStableWriteLostByTheDevice tears the journal record of a stable write
+// on a device that reports it whole, then crashes. Until the write's
+// existence is committed nothing names it, so the file reads as it did
+// before: RFC 28 §3.3 accepts that. Once it is committed the loss must show,
+// and the share is refused.
+func TestAStableWriteLostByTheDevice(t *testing.T) {
+	const (
+		off = 4096
+		n   = 512
+		// The journal's segment cap: far above what this test writes, and
+		// small enough to keep each open and sync cheap under the race detector.
+		segCap = 1 << 20
+	)
+	for _, tc := range []struct {
+		name   string
+		under  byte // a stable write under the torn one, not committed; 0 leaves the hole
+		commit bool // the torn write's existence is committed before the crash
+	}{
+		{name: "over a hole"},
+		{name: "over a hole, committed", commit: true},
+		{name: "over uncommitted content", under: 'o'},
+		{name: "over uncommitted content, committed", under: 'o', commit: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := compose(t, enginetest.WithSegmentCap(segCap))
+			h, id := c.File("f")
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			write := func(off int64, b byte) {
+				t.Helper()
+				if _, err := c.fs.Write(ctx, c.admin, vfs.Anonymous(h), off, bytes.Repeat([]byte{b}, n), vfs.FileSync); err != nil {
+					t.Fatalf("the stable write of %q at %d: %v", b, off, err)
+				}
+			}
+			commit := func() {
+				t.Helper()
+				if err := c.E.CommitExistence(ctx, c.Share.ID, id); err != nil {
+					t.Fatalf("the existence commit: %v", err)
+				}
+			}
+
+			write(2*off, 'e') // past the torn write, so that one fills a hole
+			commit()
+			if tc.under != 0 {
+				write(off, tc.under)
+			}
+			sched, err := sim.NewSchedule(1, c.Clock, sim.Rule{
+				Op: kit.OpWrite, Key: "*.seg", From: 1, Count: 1, Action: sim.FaultAction{TearAfter: 16},
+			})
+			if err != nil {
+				t.Fatalf("the fault schedule: %v", err)
+			}
+			c.Seam.SetFault(sched)
+			write(off, 'n')
+			c.Seam.SetFault(nil)
+			if !sched.Fired() {
+				t.Fatal("the stable write wrote no journal record the schedule could tear")
+			}
+			if tc.commit {
+				commit()
+			}
+			c.Crash()
+
+			refused := c.E.Stats().Shares[c.Share.ID].Refused
+			if tc.commit {
+				if refused == nil {
+					t.Error("the share is served after a committed write's record was lost, want it refused")
+				}
+				return
+			}
+			if refused != nil {
+				t.Fatalf("the share is refused, want the file as before the write: %v", refused)
+			}
+			got := make([]byte, n)
+			if _, err := c.fs.Read(ctx, c.admin, vfs.Anonymous(h), off, got); err != nil || !bytes.Equal(got, bytes.Repeat([]byte{tc.under}, n)) {
+				t.Errorf("the read after the crash: %q..., %v; want %q as before the write", got[:4], err, tc.under)
 			}
 		})
 	}

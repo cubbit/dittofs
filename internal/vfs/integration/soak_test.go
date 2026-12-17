@@ -674,11 +674,37 @@ func (r *soakRun) firedBoth() {
 	}
 }
 
+// pending is the journal version of the newest operation of h whose existence
+// the engine has not committed, zero when it holds none.
+func (r *soakRun) pending(h entity.Handle) entity.JournalVersion {
+	ctx, cancel := r.bounded()
+	defer cancel()
+
+	o, pending, err := r.c.E.Overlay(ctx, r.c.Share.ID, r.c.Committed(h).ID)
+	if err != nil {
+		r.fail("process %d: the pending operations of a file: %v", r.proc, err)
+	}
+
+	if !pending {
+		return entity.JournalVersion{}
+	}
+
+	return o.Version
+}
+
 // restart crashes the process, with a crash variant the seed draws, or stops
 // it cleanly, and starts the next.
 func (r *soakRun) restart() {
 	r.log.set(0, "", true)
-	switch r.rng.IntN(4) {
+	how := r.rng.IntN(4)
+	if how != 0 {
+		// A commit that lands between this read and the crash is taken as
+		// not made, which only accepts more of a write a fault lost.
+		for i, h := range r.files {
+			r.m.files[i].crashed(r.proc, r.c.Committed(h).Applied)
+		}
+	}
+	switch how {
 	case 0:
 		r.c.Restart()
 	case 1:
@@ -904,7 +930,7 @@ func (r *soakRun) step() {
 			r.fail("GetAttr of %s after call %d: %v", f.name, r.calls, aerr)
 		}
 
-		op.mtime = attr.Modify
+		op.mtime, op.version = attr.Modify, r.pending(h)
 	}
 
 	r.c.Clock.Advance(time.Duration(r.rng.Int64N(int64(2 * enginetest.Settings.ExistenceAge))))
@@ -970,7 +996,7 @@ func (r *soakRun) resend(ctx context.Context, i int, v vfs.Verifier) {
 			r.fail("GetAttr of %s after resending in call %d: %v", f.name, r.calls, aerr)
 		}
 
-		op.mtime = attr.Modify
+		op.mtime, op.version = attr.Modify, r.pending(h)
 	}
 
 	desc := fmt.Sprintf("commit %s after resending", f.name)
