@@ -18,7 +18,11 @@ var errSalvageUnset = errors.New("engine: salvage.path is unset")
 // pathID is what a directory shares with another: its device, what shares its
 // free space by name, and the block devices beneath it. Two directories that
 // agree on any element share a device, a filesystem or free space (RFC 13
-// §2.2).
+// §2.2). salvagePathID reads one on this host.
+//
+// decision: salvagePathID has a reader on Linux, macOS and Windows only, the
+// journal's platforms (RFC 28 Appendix A); like the journal, the engine does
+// not build elsewhere. A platform that joins the appendix adds its reader.
 type pathID struct {
 	device uint64   // the stat device; the volume serial on Windows
 	pool   string   // a btrfs filesystem, a ZFS pool, an APFS container
@@ -115,14 +119,6 @@ func statPath(p string) (string, os.FileInfo, error) {
 	fi, err := os.Stat(real)
 	return real, fi, err
 }
-
-// salvagePathID, the identity of a directory on this host, has a reader on
-// Linux, macOS and Windows only.
-//
-// decision: no other platform has a reader, so the engine does not build on
-// one, as the journal's own platform check does not: the journal's platforms
-// are these three (RFC 28 Appendix A). A platform that joins that appendix
-// adds its reader, or a refusal of every path, beside these.
 
 // apfsDisk matches the whole disk of a macOS mount source: every volume
 // diskNsM of an APFS container diskN shares its free space.
