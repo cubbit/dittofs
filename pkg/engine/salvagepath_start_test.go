@@ -19,6 +19,9 @@ import (
 // whether the two share a device or the journal's cannot be checked. On
 // Windows, where the working directory may lie on another volume, the path
 // lies in the journal's directory instead.
+// Where the temporary directory is a loop device, the refusal names the
+// journal as unidentifiable; the shared-device route is
+// TestSalvagePathIDHost's and TestCheckSalvagePath's.
 func TestStartKeepsSalvagePathRefusal(t *testing.T) {
 	dir := t.TempDir()
 	wd, err := os.Getwd()
