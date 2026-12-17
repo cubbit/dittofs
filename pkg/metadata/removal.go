@@ -90,17 +90,10 @@ func (c Content) UnfinishedRemovals(
 		prefix,
 		nil,
 		func(r kv.Reader, row kv.KeyValue) (UnfinishedRemoval, error) {
-			id, rest, err := keys.ReadID(row.Key[len(prefix):], keys.IDLen)
+			file, v, err := readRemovalIndexEntry(row.Key[len(prefix):])
 			if err != nil {
 				return UnfinishedRemoval{}, err
 			}
-
-			v, _, err := keys.ReadVersion(rest)
-			if err != nil {
-				return UnfinishedRemoval{}, err
-			}
-
-			file := entity.FileID(id)
 
 			b, err := r.Get(removalKey(share, file, v))
 			if err != nil {
@@ -112,6 +105,21 @@ func (c Content) UnfinishedRemovals(
 			return UnfinishedRemoval{File: file, Version: v, Removal: m}, err
 		},
 	)
+}
+
+// readRemovalIndexEntry is the file and version an unfinished-removal
+// index key holds after its shard's prefix.
+//
+// decision: bytes past the version are left unread rather than refused:
+// removalIndexKey is the index's one writer and puts none there. Refuse them
+// if another key is ever written under a shard's prefix.
+func readRemovalIndexEntry(b []byte) (entity.FileID, entity.JournalVersion, error) {
+	id, rest, err := keys.ReadID(b, keys.IDLen)
+	if err != nil {
+		return entity.FileID{}, entity.JournalVersion{}, err
+	}
+	v, _, err := keys.ReadVersion(rest)
+	return entity.FileID(id), v, err
 }
 
 // masks is a set of a file's removals, each hiding the refs, holes and
