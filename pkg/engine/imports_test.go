@@ -45,8 +45,8 @@ var allowed = map[string][]string{
 	// profiler, the real store on an in-memory kv.KV, and a test clock. The
 	// unit tests' start failure tests, and the fixture's rows of the self-fence,
 	// put the fault-injecting kv.KV under that store.
-	module + "pkg/journal/journaltest":     {"enginetest", internalTests},
-	module + "pkg/journal/journaltest/kit": {"enginetest"},
+	module + "pkg/journal/journaltest":     {"enginetest", internalTests, unitTests},
+	module + "pkg/journal/journaltest/kit": {"enginetest", unitTests},
 	module + "internal/prof":               {"enginetest", unitTests},
 	module + "internal/statfs":             {"."},
 	module + "pkg/metadata/kv":             {"enginetest", unitTests},
@@ -62,6 +62,15 @@ var allowed = map[string][]string{
 	module + "pkg/remote":        {"enginetest", "conformance"},
 	module + "pkg/remote/memory": {"enginetest", "conformance"},
 	module + "internal/archtest": {internalTests},
+	// The salvage export's tests seal through the real key provider over a
+	// key file, and read the export back as an operator's tool would,
+	// unwrapping its key with the master key; a failing read is a storage
+	// fault under the real journal.
+	module + "internal/keyfile":            {unitTests},
+	module + "pkg/keyprovider":             {unitTests},
+	module + "pkg/transform/keys":          {unitTests},
+	module + "pkg/transform/keys/provider": {unitTests},
+	module + "pkg/transform/keystest":      {unitTests},
 	// The operation sequence harness that the engine's fuzz target runs under.
 	module + "test/fuzz": {unitTests},
 	// The engine reads free space through the system packages' statfs and
