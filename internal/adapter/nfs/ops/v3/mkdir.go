@@ -13,15 +13,15 @@ type mkdir3Args struct {
 	Attributes sattr3
 }
 
-// mkdir answers MKDIR: the sattr3 translated, its uid and gid found, then one
+// mkdir answers MKDIR: the sattr3 translated, its uid and gid as spellings, then one
 // Create of a directory, the name as sent.
 func (h *Handlers) mkdir(ctx context.Context, r *core.Request, a mkdir3Args) (diropres3, error) {
-	attrs, err := h.attrChange(ctx, r.Call, a.Attributes)
+	attrs, owners, err := attrChange(a.Attributes)
 	if err != nil {
 		return diropres3{}, err
 	}
 	dir, _ := a.Where.Dir.handle()
-	res, err := h.VFS.Create(ctx, r.Call, dir, a.Where.Name, vfs.CreateArgs{Kind: vfs.CreateDir, Attrs: attrs})
+	res, err := h.VFS.Create(ctx, r.Call, dir, a.Where.Name, vfs.CreateArgs{Kind: vfs.CreateDir, Attrs: attrs, Owners: owners})
 	if err != nil {
 		return diropres3{}, err
 	}

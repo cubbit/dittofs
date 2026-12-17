@@ -262,6 +262,10 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 	if err != nil {
 		return vfs.WCC{}, err
 	}
+	if ch.Attrs, err = fs.owners(ctx, c, ch.Attrs, ch.Owners); err != nil {
+		release()
+		return vfs.WCC{}, err
+	}
 	// An owner or group change, once admitted, commits the file's pending
 	// existence, so the file's Charged holds every write staged before it
 	// rather than leaving them to charge the new owner at their own commit.

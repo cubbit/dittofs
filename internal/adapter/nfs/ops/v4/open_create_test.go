@@ -347,10 +347,11 @@ func TestATruncatingReadOpenHoldsReadAlone(t *testing.T) {
 }
 
 // A GUARDED4 OPEN creates a missing name as UNCHECKED4 does, its owner string
-// found by Find outside the one-call rule; of a name that exists it is
+// found by the service once it admits the Open; of a name that exists it is
 // NFS4ERR_EXIST, the service's refusal of the one Open; an owner no principal
-// holds is NFS4ERR_BADOWNER with no Open, over NFSv4.0 through one Refuse, so
-// the owner advances (RFC 8881 section 18.16.3, RFC 21 section 4.2).
+// holds is NFS4ERR_BADOWNER, the Open's own refusal, which over NFSv4.0
+// advances the owner as any refused Open does (RFC 8881 section 18.16.3,
+// RFC 21 section 4.2).
 func TestAGuardedOpenCreatesOrIsExist(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	root := rn.Mem.Store.Root
@@ -371,9 +372,10 @@ func TestAGuardedOpenCreatesOrIsExist(t *testing.T) {
 	got, _ = opening(t, rn, c, 1, root, openCreateArgs(0, accessRead, denyNone, 0, "oo", withAttrs(modeGuarded, fattrVals(nil)), byName("f")), openDue)
 	refusedAs(t, "an existing name", got, statusExist)
 	stranger := withAttrs(modeGuarded, fattrVals(opaque([]byte("nobody-here@nowhere")), bitOwner))
-	got, _ = opening(t, rn, c, 1, root, openCreateArgs(0, accessRead, denyNone, 0, "oo", stranger, byName("h")), adaptertest.Expect{NamesPrincipal: true})
+	// The service finds the owner once it admits the Open.
+	got, _ = opening(t, rn, c, 1, root, openCreateArgs(0, accessRead, denyNone, 0, "oo", stranger, byName("h")), adaptertest.Expect{Call: vfs.OpOpen, NamesPrincipal: true})
 	refusedAs(t, "an owner no principal holds", got, statusBadOwner)
-	got, _ = opening(t, rn, rn.Mem.Admin(), 0, root, openCreateArgs(1, accessRead, denyNone, nfs40(t, rn, "c40"), "oo", stranger, byName("h")), adaptertest.Expect{Call: vfs.OpRefuse, NamesPrincipal: true})
+	got, _ = opening(t, rn, rn.Mem.Admin(), 0, root, openCreateArgs(1, accessRead, denyNone, nfs40(t, rn, "c40"), "oo", stranger, byName("h")), adaptertest.Expect{Call: vfs.OpOpen, NamesPrincipal: true})
 	refusedAs(t, "an owner no principal holds, over NFSv4.0", got, statusBadOwner)
 }
 

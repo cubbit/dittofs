@@ -467,15 +467,16 @@ func TestParallelCreatesChainDirectoryBefores(t *testing.T) {
 	}
 }
 
-// A create whose sattr3 names a uid Find answers no principal for, as it
-// does an unheld one with a directory configured, is NFS3ERR_INVAL and makes
-// nothing: the name stays free, since NFSv3 has no BADOWNER.
+// A create whose sattr3 names a uid the service finds no principal for, as
+// it finds none for an unheld one with a directory configured, is
+// NFS3ERR_INVAL and makes nothing: the name stays free, since NFSv3 has no
+// BADOWNER.
 func TestCreateRefusedByFindMakesNothing(t *testing.T) {
 	g := newRig(t)
 	root := g.rn.Mem.Store.Root
-	g.rn.Faults.Fail(vfs.OpFind, vfs.ErrUnknownPrincipal)
+	g.rn.Faults.Fail(vfs.OpCreate, vfs.ErrUnknownPrincipal)
 	args := &create3Args{Where: diropargs3{Dir: nfsFH3{Data: root}, Name: []byte("f")}, How: createhow3{Mode: createUnchecked, Unchecked: sattr3{UID: &setUint32{Value: 4242}}}}
-	if got, want := g.call(t, procCreate, args, adaptertest.Expect{NamesPrincipal: true}), refused(22); !bytes.Equal(got, want) { // NFS3ERR_INVAL
+	if got, want := g.call(t, procCreate, args, creating), refused(22); !bytes.Equal(got, want) { // NFS3ERR_INVAL
 		t.Errorf("CREATE naming a uid Find refuses answered %x, want %x", got, want)
 	}
 	if _, _, err := g.rn.Mem.Lookup(t.Context(), g.admin, root, []byte("f")); !errors.Is(err, vfs.ErrNotFound) {

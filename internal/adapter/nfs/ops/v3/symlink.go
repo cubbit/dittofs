@@ -20,15 +20,15 @@ type symlinkdata3 struct {
 	SymlinkData       []byte `xdr:"max=4096"`
 }
 
-// symlink answers SYMLINK: the sattr3 translated, its uid and gid found, then
+// symlink answers SYMLINK: the sattr3 translated, its uid and gid as spellings, then
 // one Create of a symlink holding the target byte for byte, the name as sent.
 func (h *Handlers) symlink(ctx context.Context, r *core.Request, a symlink3Args) (diropres3, error) {
-	attrs, err := h.attrChange(ctx, r.Call, a.Symlink.SymlinkAttributes)
+	attrs, owners, err := attrChange(a.Symlink.SymlinkAttributes)
 	if err != nil {
 		return diropres3{}, err
 	}
 	dir, _ := a.Where.Dir.handle()
-	ca := vfs.CreateArgs{Kind: vfs.CreateSymlink, Attrs: attrs, Target: a.Symlink.SymlinkData}
+	ca := vfs.CreateArgs{Kind: vfs.CreateSymlink, Attrs: attrs, Owners: owners, Target: a.Symlink.SymlinkData}
 	res, err := h.VFS.Create(ctx, r.Call, dir, a.Where.Name, ca)
 	if err != nil {
 		return diropres3{}, err

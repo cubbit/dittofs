@@ -369,12 +369,19 @@ type Page struct {
 // as sent, and only setuid, setgid and sticky are then taken from the mode.
 type AttrChange struct {
 	Attrs
+	Owners          Owners
 	Guard           *time.Time
 	DeleteOnClose   *bool
 	Suspend, Resume TimeMask
 	ModeMask        *uint32
 	ACL             *ACLSet
 }
+
+// Owners names a new owner or group by a protocol's spelling of it, a uid,
+// a gid or an owner string, which the service finds as Find does once it has
+// admitted the call, so a caller the share refuses learns nothing of who
+// holds it. A spelling set takes the place of the owner or group Attrs names.
+type Owners struct{ Owner, Group *Spelling }
 
 // WCC is one object's attributes either side of a mutation, from one hold of
 // its accept lock. Before is nil where the service cannot capture it
@@ -549,6 +556,7 @@ const (
 type CreateArgs struct {
 	Kind      CreateKind
 	Attrs     Attrs
+	Owners    Owners
 	Verifier  *[8]byte
 	Target    []byte
 	Dev       uint64

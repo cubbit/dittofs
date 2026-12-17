@@ -177,11 +177,11 @@ func TestSetattrFaults(t *testing.T) {
 		e    adaptertest.Expect
 		want uint32
 	}{
-		{"SetAttr not permitted", vfs.OpSetAttr, vfs.ErrPerm, sattr3{Mode: &setUint32{Value: 0o600}}, setattr, 1},                                                                      // NFS3ERR_PERM
-		{"SetAttr read-only", vfs.OpSetAttr, vfs.ErrReadOnly, sattr3{Mode: &setUint32{Value: 0o600}}, setattr, 30},                                                                     // NFS3ERR_ROFS
-		{"SetAttr over quota", vfs.OpSetAttr, &vfs.QuotaError{Scope: vfs.QuotaUser}, sattr3{UID: &setUint32{Value: 100}}, setattr, 69},                                                 // NFS3ERR_DQUOT
-		{"Find unavailable", vfs.OpFind, vfs.ErrUnavailable, sattr3{UID: &setUint32{Value: 100}}, adaptertest.Expect{NamesPrincipal: true}, 10006},                                     // NFS3ERR_SERVERFAULT
-		{"Find no principal", vfs.OpFind, vfs.ErrUnknownPrincipal, sattr3{Mode: &setUint32{Value: 0o600}, UID: &setUint32{Value: 4242}}, adaptertest.Expect{NamesPrincipal: true}, 22}, // NFS3ERR_INVAL
+		{"SetAttr not permitted", vfs.OpSetAttr, vfs.ErrPerm, sattr3{Mode: &setUint32{Value: 0o600}}, setattr, 1},                                                   // NFS3ERR_PERM
+		{"SetAttr read-only", vfs.OpSetAttr, vfs.ErrReadOnly, sattr3{Mode: &setUint32{Value: 0o600}}, setattr, 30},                                                  // NFS3ERR_ROFS
+		{"SetAttr over quota", vfs.OpSetAttr, &vfs.QuotaError{Scope: vfs.QuotaUser}, sattr3{UID: &setUint32{Value: 100}}, setattr, 69},                              // NFS3ERR_DQUOT
+		{"SetAttr finding the uid unavailable", vfs.OpSetAttr, vfs.ErrUnavailable, sattr3{UID: &setUint32{Value: 100}}, setattr, 10006},                             // NFS3ERR_SERVERFAULT
+		{"SetAttr finding no principal", vfs.OpSetAttr, vfs.ErrUnknownPrincipal, sattr3{Mode: &setUint32{Value: 0o600}, UID: &setUint32{Value: 4242}}, setattr, 22}, // NFS3ERR_INVAL
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			before := g.file(t, h)
@@ -297,7 +297,7 @@ func TestSetattrToNoIDIsInval(t *testing.T) {
 	h := g.create(t, g.rn.Mem.Store.Root, "f", vfs.CreateArgs{Kind: vfs.CreateRegular})
 	before := g.file(t, h)
 	for _, set := range []sattr3{{UID: &setUint32{Value: math.MaxUint32}}, {GID: &setUint32{Value: math.MaxUint32}}} {
-		got := g.call(t, procSetattr, &setattr3Args{Object: nfsFH3{Data: h}, NewAttributes: set}, adaptertest.Expect{NamesPrincipal: true})
+		got := g.call(t, procSetattr, &setattr3Args{Object: nfsFH3{Data: h}, NewAttributes: set}, setattr)
 		if want := append(words(22), wccOf(nil, nil)...); !bytes.Equal(got, want) { // NFS3ERR_INVAL
 			t.Errorf("SETATTR to %+v answered %x, want NFS3ERR_INVAL %x", set, got, want)
 		}

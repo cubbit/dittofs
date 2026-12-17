@@ -103,6 +103,11 @@ func (fs *Filesystem) Open(ctx context.Context, c vfs.Call, req vfs.OpenRequest)
 	case len(req.Name) == 0:
 		return fs.openHandle(ctx, a, c, req)
 	}
+	if creates(req.Disposition) {
+		if req.Create.Attrs, err = fs.owners(ctx, c, req.Create.Attrs, req.Create.Owners); err != nil {
+			return vfs.OpenResult{}, err
+		}
+	}
 	for {
 		seen, err := fs.entryIf(ctx, a, req.Dir, req.Name)
 		if err != nil {

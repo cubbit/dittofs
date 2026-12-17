@@ -259,43 +259,34 @@ func fromNFSTime(t nfsTime) (time.Time, error) {
 	return time.Unix(t.Seconds, int64(t.NSeconds)), nil
 }
 
-// attrChange is f as the service's change: attrs', then its owner and group
-// found through Find, owner under SchemeOwner and owner_group under
+// owners is f's owner and group as spellings the service finds once it has
+// admitted the call, owner under SchemeOwner and owner_group under
 // SchemeOwnerGroup, which read a decimal string by number and name@domain by
 // name whatever the call's proof. A decimal string no record holds is that
 // number's own principal; a name no principal holds is ErrUnknownPrincipal,
 // NFS4ERR_BADOWNER; the adapter parses no owner string itself. An empty
 // string is no owner string at all, so it is ErrInvalid, NFS4ERR_INVAL,
-// before any Find, as knfsd answers it and pynfs SATT16 and SATT17 expect.
-//
-// decision: Find runs before SetAttr admits the call, so a caller the share
-// refuses learns whether an owner string it names is held, NFS4ERR_BADOWNER
-// against the refusal, as NFSv3's SETATTR does for a uid. Overturned when
-// AttrChange carries an owner string for the service to resolve after
-// admission.
-func (h *Handlers) attrChange(ctx context.Context, c vfs.Call, f *fattr, a vfs.Attrs) (vfs.Attrs, error) {
-	for _, o := range []struct {
+// before the call, as knfsd answers it and pynfs SATT16 and SATT17 expect.
+func owners(f *fattr) (vfs.Owners, error) {
+	var o vfs.Owners
+	for _, x := range []struct {
 		n      int
 		s      []byte
 		scheme vfs.Scheme
-		with   func(vfs.Attrs, vfs.Principal) vfs.Attrs
+		to     **vfs.Spelling
 	}{
-		{attrOwner, f.Owner, vfs.SchemeOwner, vfs.Attrs.WithOwner},
-		{attrOwnerGroup, f.OwnerGroup, vfs.SchemeOwnerGroup, vfs.Attrs.WithGroup},
+		{attrOwner, f.Owner, vfs.SchemeOwner, &o.Owner},
+		{attrOwnerGroup, f.OwnerGroup, vfs.SchemeOwnerGroup, &o.Group},
 	} {
-		if !f.has(o.n) {
+		if !f.has(x.n) {
 			continue
 		}
-		if len(o.s) == 0 {
-			return vfs.Attrs{}, vfs.ErrInvalid
+		if len(x.s) == 0 {
+			return vfs.Owners{}, vfs.ErrInvalid
 		}
-		p, err := h.VFS.Find(ctx, c, vfs.Spelling{Scheme: o.scheme, Text: string(o.s)})
-		if err != nil {
-			return vfs.Attrs{}, err
-		}
-		a = o.with(a, p)
+		*x.to = &vfs.Spelling{Scheme: x.scheme, Text: string(x.s)}
 	}
-	return a, nil
+	return o, nil
 }
 
 // fsid is fsid4 (RFC 8881 section 3.3.5).

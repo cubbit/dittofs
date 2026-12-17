@@ -458,3 +458,25 @@ func (fs *Filesystem) Find(ctx context.Context, c vfs.Call, sp vfs.Spelling) (vf
 	}
 	return fs.names.Find(ctx, sp, identity.FindOpts{Mint: c.Identity.Proof >= vfs.ProofSecret})
 }
+
+// owners is attrs with the owner and group o spells, found as Find finds
+// them. Its callers run it once the call is admitted.
+func (fs *Filesystem) owners(ctx context.Context, c vfs.Call, attrs vfs.Attrs, o vfs.Owners) (vfs.Attrs, error) {
+	for _, s := range []struct {
+		sp   *vfs.Spelling
+		with func(vfs.Attrs, vfs.Principal) vfs.Attrs
+	}{{o.Owner, vfs.Attrs.WithOwner}, {o.Group, vfs.Attrs.WithGroup}} {
+		if s.sp == nil {
+			continue
+		}
+		if fs.names == nil {
+			return attrs, errNoIdentity
+		}
+		p, err := fs.names.Find(ctx, *s.sp, identity.FindOpts{Mint: c.Identity.Proof >= vfs.ProofSecret})
+		if err != nil {
+			return attrs, err
+		}
+		attrs = s.with(attrs, p)
+	}
+	return attrs, nil
+}

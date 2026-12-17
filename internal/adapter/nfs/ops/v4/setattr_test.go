@@ -250,7 +250,7 @@ func TestSetattrOwnerStringsAreFindsAnswer(t *testing.T) {
 			if !errors.Is(ferr, vfs.ErrUnknownPrincipal) {
 				t.Fatalf("%q: Find answered %v, want ErrUnknownPrincipal", c.s, ferr)
 			}
-			e, status = setattrRefused, statusBadOwner
+			status = statusBadOwner // the service finds the owner once it admits the SetAttr
 		}
 		got := member(t, rn, admin, 0, h, codeSetAttr, append(anonymous, fattrVals(opaque([]byte(c.s)), c.bit)...), e)
 		if s := statusOf(got); s != status {
