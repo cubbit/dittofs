@@ -105,8 +105,8 @@ func newHalf(i int, workers int, maxBlock int64, clock Clock) *half {
 //
 // decision: two inputs carry the bound. The header cap must count the census
 // as well as the index, one entry per stage at its longest, as the codec
-// writes it: the codec's put refuses a census of more than the codec's
-// maxCensus entries. The per-chunk overhead is bounded by its value at
+// writes it: the codec's put refuses a census of more than three entries,
+// one per stage per block. The per-chunk overhead is bounded by its value at
 // Max, which holds while every registered transform's MaxEncodedLen(n) − n
 // does not shrink as n grows (RFC 5 §3.1): today each is n or n plus a
 // constant, and the envelope is a constant.

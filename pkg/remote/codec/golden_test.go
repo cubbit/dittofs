@@ -3,6 +3,7 @@ package codec
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -210,25 +211,30 @@ func goldenHeaderRows(t *testing.T, dir string) {
 	if len(wants) == 0 {
 		t.Fatal("header.json lists no header")
 	}
-	r := bytes.NewReader(readBin(t, filepath.Join(dir, "header.bin")))
-	for i, want := range wants {
-		t.Run(fmt.Sprint(i), func(t *testing.T) { goldenHeaderRow(t, r, want) })
+	// Split header.bin at each header's declared length, so each row parses
+	// its own bytes.
+	rest := readBin(t, filepath.Join(dir, "header.bin"))
+	raws := make([][]byte, len(wants))
+	for i := range wants {
+		if len(rest) < fixedLen {
+			t.Fatalf("header.bin ends %d bytes into header %d, before its fixed part", len(rest), i)
+		}
+		n := min(int(binary.LittleEndian.Uint32(rest[5:9])), len(rest))
+		raws[i], rest = rest[:n], rest[n:]
 	}
-	if r.Len() != 0 {
-		t.Errorf("header.bin holds %d bytes past its %d headers", r.Len(), len(wants))
+	if len(rest) != 0 {
+		t.Errorf("header.bin holds %d bytes past its %d headers", len(rest), len(wants))
+	}
+	for i, want := range wants {
+		t.Run(fmt.Sprint(i), func(t *testing.T) { goldenHeaderRow(t, raws[i], want) })
 	}
 }
 
-// goldenHeaderRow parses the next header of r and checks it against want.
-func goldenHeaderRow(t *testing.T, r *bytes.Reader, want goldenHeader) {
-	start := r.Size() - int64(r.Len())
-	h, err := parseHeader(r, makeBuf)
+// goldenHeaderRow parses raw, one header, and checks it against want.
+func goldenHeaderRow(t *testing.T, raw []byte, want goldenHeader) {
+	h, err := parseHeader(bytes.NewReader(raw), makeBuf)
 	if err != nil {
 		t.Fatalf("parseHeader of the golden header: %v", err)
-	}
-	raw := make([]byte, h.size())
-	if _, err := r.ReadAt(raw, start); err != nil {
-		t.Fatalf("reading the golden header's bytes back: %v", err)
 	}
 	if h.version != want.Version || hex.EncodeToString(h.name[:]) != want.Name ||
 		hex.EncodeToString(h.nonce[:]) != want.Nonce || hex.EncodeToString(h.chain[:]) != want.ChainID {
