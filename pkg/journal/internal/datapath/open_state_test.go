@@ -261,8 +261,9 @@ func openedCore(t *testing.T) *Core {
 // itself resolved, so its segment answers not held at once rather than
 // waiting for an event a file whose records all settled may never see; and
 // the dirty seed lists the written file the rebuild restored dirty with the
-// zero write time restored content carries, while the offloaded file never
-// joins it. The bound the read runs under is the worker's own: the withheld
+// zero write time restored content carries, which OldestDirty counts at the
+// journal's open time, while the offloaded file never joins it. The bound the
+// read runs under is the worker's own: the withheld
 // write's segment — the forget's one holder — answers held until the
 // worker's claim of it retires durable, which its first tick alone reaches,
 // and the read stays ahead of the tick.
@@ -280,6 +281,10 @@ func TestTheOpenPinsForgetsAndSpendsItsDroppableRegistrations(t *testing.T) {
 	got := c.DirtyFiles(s)
 	if len(got) != 1 || got[0].File != openDirtyFile || !got[0].Oldest.IsZero() {
 		t.Fatalf("DirtyFiles after the open got %+v, want only the dirty file %v at the zero time restored content carries, excluding the offloaded %v", got, openDirtyFile, openOffloadedFile)
+	}
+	// The fixture clock starts at the Unix origin, so the open time is Unix 0.
+	if oldest := c.Stats().OldestDirty; !oldest.Equal(time.Unix(0, 0)) {
+		t.Errorf("Stats().OldestDirty after the open = %v, want the journal's open time %v for the rebuilt dirty file", oldest, time.Unix(0, 0))
 	}
 }
 

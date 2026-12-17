@@ -651,10 +651,8 @@ func (f *file) fold(recs []bufRec) ([]bufRec, error) {
 			// state: the pieces the marks keep are the write's retained
 			// ones (Written with the bit the piece carried), and nothing
 			// else is retained at all. A rebuilt write also carries no
-			// write time, so its dirty bytes report the zero time until
-			// recovery fills the times in from the records. Overturned by
-			// a reader of the oldest dirty time that runs before recovery
-			// has done so.
+			// write time: its dirty bytes carry zero in DirtyFiles and count
+			// at the journal's open time in Stats.
 			// decision: the fold keeps a covered piece whatever its bit,
 			// since the bits are applied in D below, after the replay. D's
 			// offloaded records of the piece's own version then mark it and

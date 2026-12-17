@@ -665,6 +665,7 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	}
 
 	c := &Core{clock: deps.Clock, index: state.Index, counters: state.Counters, set: state.Set, segCap: state.Set.Cap(), identity: deps.Identity, tracer: deps.Tracer, accountSpy: o.accountSpy, stepSpy: o.stepSpy, betweenHeldReads: o.betweenHeldReads, statsStep: o.statsStep, afterAppend: o.afterAppend, beforeAppend: o.beforeAppend, beforeWrote: o.beforeWrote, beforeResolve: o.beforeResolve, beforeRead: o.beforeRead, afterCorrupt: o.afterCorrupt, afterRetarget: o.afterRetarget, afterReportEntry: o.afterReportEntry, shareHook: o.shareHook, afterSwap: o.afterSwap, rec: o.recorder, forgetting: make(map[core.ShareTag]struct{})}
+	c.dirtyFiles.openedAt = deps.Clock.Now()
 	c.shares.stepSpy = o.shareStepSpy
 	tbl := newFileLocks()
 	if c.rec != nil {
@@ -1202,7 +1203,7 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	// through Account, the consumer every delta of a running journal takes,
 	// so the journal-wide axes and the per-share figures open at the
 	// figures the rebuilt index holds rather than at zero; the zero write
-	// time the deltas carry is the time restored content opens with.
+	// time the deltas carry counts at the journal's open time.
 	// openPayload is Continue's credential: the set this core runs was
 	// continued from a recovery whose open registration the tracker holds.
 	c.openPayload = state.Open != nil
