@@ -16,6 +16,8 @@ it, which is also what the burn-up does:
 - **Estimate.** A subtask's is its issue's `Estimate`, else its epic document's estimate
   line, else its share of the plan's epic figure. An epic's is the sum of its subtask
   issues; with none, its issue's `Estimate`, else its document's figure, else the plan's.
+  An issue with sub-issues carries no `Estimate` of its own: its size is their sum, and an
+  `Estimate` beside them drifts from it (the burn-up's Process tab lists one).
   To change an estimate once its issue exists, change the issue: a document revision never
   overwrites an issue's `Estimate` (6.7).
 - **Dependencies.** An issue's blocked-by links, else its document's: a subtask's
@@ -186,8 +188,8 @@ gh issue create -R "$R" --title "<component> v2, epic <k>: <title>" \
   --label epic,rfc-<n>-<slug>,rfc-<n>-epic-<k> --milestone <roadmap's milestone> --body-file <body.md>
 ```
 
-Then attach it under its roadmap epic as a sub-issue, and give it its `Estimate` and its
-blocked-by links (6.5). From the plan, it is blocked by every epic whose cell in §2's
+Then attach it under its roadmap epic as a sub-issue, and give it its `Estimate` (until its
+subtask issues exist) and its blocked-by links (6.5). From the plan, it is blocked by every epic whose cell in §2's
 Blocks column names it: that column lists the epics a row blocks, so read it in reverse
 (epic 3's row saying `4, 8` makes epics 4 and 8 blocked by epic 3, never epic 3 blocked by
 them), and `everything` or `all` names every later epic; §3 gives the reasons. Once its
@@ -249,16 +251,17 @@ subtasks come long after the epic issue.
   Moving an issue that already has a parent (6.4's match under another part's epic issue)
   needs `-F replace_parent=true` on the same call; without it the API refuses the child.
 - **Every issue joins the repo's project board** that 6.1 found (for example the cubbit
-  "DittoFS" project). Epic and subtask issues get `Estimate`: a subtask its man-days from
-  §6; an epic the plan's figure (none while it is "planned after Sx"), replaced by the
-  epic document's total, the sum of its subtasks, when that document merges. The roadmap
-  epic gets none. The project's sums then count an epic's work at both levels, so sum one
-  level at a time.
+  "DittoFS" project). Subtask issues get `Estimate`: their man-days from §6. An epic issue
+  gets the plan's figure (none while it is "planned after Sx") only while it has no subtask
+  issues; when they are created, its `Estimate` is cleared, since an issue with sub-issues is
+  sized by them alone. The roadmap epic gets none.
   In a new shell, set `R`, `owner`, `num`, `project` and `field` again as 6.1 does.
   ```bash
   item=$(gh project item-add "$num" --owner "$owner" --url <issue-url> --format json --jq .id)
   gh project item-edit --project-id "$project" --id "$item" --field-id "$field" --number <man-days>
   ```
+  An epic issue's `Estimate` is cleared, once its subtask issues exist, with the same call and
+  `--clear` in place of `--number <man-days>`.
 - **Blocked-by links**, created from the documents' dependencies (6.3, 6.4) and never
   written as a **Depends on:** line in the issue's body: an epic issue is blocked by other
   epic issues, a subtask issue by subtask issues, or by an epic issue when it waits on a
@@ -323,8 +326,9 @@ backticks, which a shell quote ends or runs.
   subtask is a new sub-issue with its `Estimate` (titled `subtask T<e>.<n>:` with the next
   free id), a split one gets new issues (`T4.3a`, `T4.3b`) and its old one is closed as not
   planned, a withdrawn one is closed as not planned, and a changed estimate or dependency is
-  a changed `Estimate` or blocked-by link. The epic's own `Estimate` then drifts from the sum
-  of its subtasks, and the documents from both: expected, and not corrected.
+  a changed `Estimate` or blocked-by link. The epic issue has no `Estimate` to drift, since
+  its subtasks' sum is its size; the documents drift from the issues: expected, and not
+  corrected.
 - A document revision that does merge is synced to the issues **after its pull request has
   merged**, on request, never in the same pass: until then the links still show the old
   document. The sync covers a renamed subtask's title, a new subtask's issue, a withdrawn
