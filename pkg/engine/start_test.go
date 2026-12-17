@@ -1400,7 +1400,7 @@ func TestBindOfARemovedShareIsStaleWithNoJournalOpen(t *testing.T) {
 }
 
 // Before any Start, a Bind of a share an Unbind removed answers ErrStale, as
-// once started.
+// once started; with per-device journals on, Bind answers not-started first.
 func TestBindAfterAnUnbindBeforeStartIsStale(t *testing.T) {
 	u := newUnitWith(t, unitConfig{unstarted: true})
 	if err := u.e.Unbind(t.Context(), u.share.ID, false); err != nil {
