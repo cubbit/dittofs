@@ -27,6 +27,7 @@ import (
 // figures of a benchmark.
 type HoldFS struct {
 	storage.FS
+	sizer storage.DeviceSizer
 
 	mu    sync.Mutex
 	armed *WriteHold
@@ -39,7 +40,8 @@ var (
 
 // NewHoldFS returns a HoldFS over the existing directory dir.
 func NewHoldFS(dir string) *HoldFS {
-	return &HoldFS{FS: platform.NewOS(dir)}
+	os := platform.NewOS(dir)
+	return &HoldFS{FS: os, sizer: os}
 }
 
 // WriteHold is one armed hold of a HoldFS.
@@ -75,6 +77,11 @@ func (h *HoldFS) Arm(tb testing.TB, marker []byte) *WriteHold {
 	h.mu.Unlock()
 
 	return w
+}
+
+// DeviceSize returns the device's total size from the storage HoldFS wraps.
+func (h *HoldFS) DeviceSize() (int64, error) {
+	return h.sizer.DeviceSize()
 }
 
 // Reached is closed once the held write has parked: it has done nothing yet.

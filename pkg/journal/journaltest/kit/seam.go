@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/cubbit/dittofs/pkg/journal/internal/platform"
 	"github.com/cubbit/dittofs/pkg/journal/internal/storage"
 	"github.com/cubbit/dittofs/pkg/sim"
 )
@@ -231,7 +232,10 @@ func NewSeam(dir string) (*Seam, error) {
 	return s, nil
 }
 
-var _ storage.FS = (*Seam)(nil)
+var (
+	_ storage.FS          = (*Seam)(nil)
+	_ storage.DeviceSizer = (*Seam)(nil)
+)
 
 // FS returns a view of the seam for one process: a storage.FS that serves the
 // directory as the seam does until the next Crash or Abandon, and from then
@@ -257,7 +261,10 @@ type view struct {
 	epoch uint64
 }
 
-var _ storage.FS = view{}
+var (
+	_ storage.FS          = view{}
+	_ storage.DeviceSizer = view{}
+)
 
 func (v view) Create(name string) (storage.File, error) { return v.s.createFrom(v.epoch, name) }
 func (v view) Open(name string) (storage.File, error)   { return v.s.openFrom(v.epoch, name) }
@@ -265,6 +272,27 @@ func (v view) Rename(oldName, newName string) error     { return v.s.renameFrom(
 func (v view) Remove(name string) error                 { return v.s.removeFrom(v.epoch, name) }
 func (v view) List() ([]string, error)                  { return v.s.listFrom(v.epoch) }
 func (v view) SyncDir() error                           { return v.s.syncDirFrom(v.epoch) }
+
+// DeviceSize returns the total bytes of the filesystem holding the seam's
+// directory, as the platform's storage over the directory reports it. A view
+// a crash ended fails as every other call does.
+func (v view) DeviceSize() (int64, error) {
+	v.s.ioMu.RLock()
+	defer v.s.ioMu.RUnlock()
+	v.s.mu.Lock()
+	stale := v.s.crashes != v.epoch
+	v.s.mu.Unlock()
+	if stale {
+		return 0, &fs.PathError{Op: "device_size", Path: v.s.dir, Err: fs.ErrClosed}
+	}
+	return v.s.DeviceSize()
+}
+
+// DeviceSize returns the total bytes of the filesystem holding the seam's
+// directory, as the platform's storage over the directory reports it.
+func (s *Seam) DeviceSize() (int64, error) {
+	return platform.NewOS(s.dir).DeviceSize()
+}
 
 // SetFault makes the seam consult f before every operation, and apply the
 // results it returns. A nil f, the default, passes every call.

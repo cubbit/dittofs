@@ -71,7 +71,7 @@ func Compose(p Params) (*openstate.Table, engine.Deps, error) {
 			}
 			opts := journalOptions(p, expect)
 			if over, ok := p.JournalSettings[dir]; ok {
-				opts = withSettings(opts, over)
+				opts = WithSettings(opts, over)
 			}
 			j, err := journal.Open(ctx, dir, floor, expect, marks, opts...)
 			if err != nil {
@@ -93,11 +93,11 @@ func noTrace(ctx context.Context, _ string, _ ...slog.Attr) (context.Context, fu
 	return ctx, func(error) {}
 }
 
-// withSettings returns opts with over's non-zero fields laid over the
+// WithSettings returns opts with over's non-zero fields laid over the
 // settings already in them, so a device's stock replaces only its own two
 // values and every other setting — a maximum, an idle-seal threshold, a
 // test's segment cap — survives.
-func withSettings(opts []journal.Option, over journal.Settings) []journal.Option {
+func WithSettings(opts []journal.Option, over journal.Settings) []journal.Option {
 	settings := journal.SettingsOf(opts...)
 	if over.Streams != 0 {
 		settings.Streams = over.Streams

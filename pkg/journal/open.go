@@ -328,7 +328,12 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 			}, names)}
 	}
 	s := resolveDefaults(cfg.Settings)
-	if err := checkStockFits(cfg.Storage, s); err != nil {
+	maxBytes, device, sized, err := resolveMax(cfg.Storage, s)
+	if err != nil {
+		return nil, err
+	}
+	s.MaxBytes = maxBytes
+	if err := checkStockFits(device, sized, s); err != nil {
 		return nil, err
 	}
 	if hasSegment {
@@ -790,23 +795,63 @@ func looksSegmental(name string) bool {
 	return strings.HasSuffix(name, ".seg") || strings.HasSuffix(name, ".spare.tmp")
 }
 
-// checkStockFits refuses an open whose configured first spare stock cannot
-// fit the device holding the journal. Storage that reports no device size, as
-// a test's seam, is not checked: the rule is about a real device.
-func checkStockFits(fs storage.FS, s core.Settings) error {
+// maxFootprintPercent is the share of its device a journal opened without a
+// named maximum may allocate.
+const maxFootprintPercent = 80
+
+// resolveMax returns the maximum footprint the journal opens with, the
+// device's size, and whether its storage reported one. A zero maxBytes takes
+// the default of 80% of the device.
+//
+// decision: a storage that reports no device size leaves the journal without
+// a default maximum and its first stock unchecked. The default and the stock
+// check are facts of the device, which such a storage does not name.
+// Withdraw if a storage that reports no size must still be bounded, by
+// taking the size from somewhere else.
+func resolveMax(fs storage.FS, s core.Settings) (max, device int64, sized bool, err error) {
 	sizer, ok := fs.(storage.DeviceSizer)
 	if !ok {
+		return s.MaxBytes, 0, false, nil
+	}
+	device, err = sizer.DeviceSize()
+	if err != nil {
+		return 0, 0, false, fmt.Errorf("journal: measuring the device: %w", err)
+	}
+	if s.MaxBytes != 0 || device <= 0 {
+		return s.MaxBytes, device, true, nil
+	}
+	// 80% of the device, split so a device near the int64 limit cannot
+	// overflow.
+	max = device/100*maxFootprintPercent + device%100*maxFootprintPercent/100
+	// decision: a derived maximum under the first spare stock is raised to
+	// the stock. The pool reserves every spare against the maximum, so a
+	// maximum under the stock fills the headroom and the reserves first and
+	// leaves a fresh journal with no content spare, refusing its first write
+	// until something else frees space. A caller-named maximum keeps its
+	// value. Withdraw if the first stock shrinks or is reserved outside the
+	// maximum.
+	if _, stock := firstStock(s); stock <= device && max < stock {
+		max = stock
+	}
+	return max, device, true, nil
+}
+
+// firstStock returns the segments and bytes of the journal's first spare
+// stock.
+func firstStock(s core.Settings) (segments, bytes int64) {
+	targets := buildTargets(s)
+	segments = int64(targets.Content + targets.Headroom + targets.Reserve + targets.Reconcile)
+	return segments, segments * core.SegmentCapOf(s)
+}
+
+// checkStockFits refuses an open whose configured first spare stock cannot
+// fit the device holding the journal. A storage that reports no device size
+// is not checked: the rule is about a real device.
+func checkStockFits(device int64, sized bool, s core.Settings) error {
+	if !sized {
 		return nil
 	}
-
-	device, err := sizer.DeviceSize()
-	if err != nil {
-		return fmt.Errorf("journal: measuring the device: %w", err)
-	}
-
-	targets := buildTargets(s)
-	segments := int64(targets.Content + targets.Headroom + targets.Reserve + targets.Reconcile)
-	stock := segments * core.SegmentCapOf(s)
+	segments, stock := firstStock(s)
 	if stock > device {
 		return fmt.Errorf("%w: the first stock is %d segments of %d bytes (%d bytes), the device holds %d",
 			ErrStockExceedsDevice, segments, core.SegmentCapOf(s), stock, device)
@@ -823,15 +868,16 @@ func checkStockFits(fs storage.FS, s core.Settings) error {
 // reserve keeps at least one segment's cap, the most live payload one segment
 // can hold.
 //
-// decision: the open does not check the maximum against what these targets
-// reserve. The headroom and the reserve fill before any content spare, so
-// (streams + 1) x cap stands ahead of the first content spare and the open's
-// footprint is (2 x streams + 1) x cap — 8.25 GiB at the default 16 streams
-// of 256 MiB; a maximum near that floor leaves content little or no spare to
-// roll into. No production caller sets MaxBytes yet, and the first that does
-// should validate it against (2 x streams + 1) x cap at open. The headroom's
-// target is at least one segment, as HeadroomSpares never answers less for a
-// stream count resolveDefaults has given its default.
+// decision: the open does not check a caller-named maximum against what
+// these targets reserve. The headroom and the reserve fill before any
+// content spare, so (streams + 1) x cap stands ahead of the first content
+// spare and the open's footprint is (2 x streams + 1) x cap — 8.25 GiB at
+// the default 16 streams of 256 MiB; a maximum near that floor leaves
+// content little or no spare to roll into, and the pool stops short at the
+// maximum rather than the open refusing. The derived default is raised to
+// the first stock so it cannot land there. The headroom's target is at least
+// one segment, as HeadroomSpares never answers less for a stream count
+// resolveDefaults has given its default.
 func buildTargets(s core.Settings) segment.Targets {
 	return segment.Targets{
 		Content:   s.SpareTarget,
@@ -843,22 +889,10 @@ func buildTargets(s core.Settings) segment.Targets {
 
 // resolveDefaults returns the settings with every zero naming its default:
 // the append streams, the extent limit, the headroom's records, the idle-seal
-// threshold and the spare target, which defaults to one spare per stream. Nothing here refuses: a
-// negative setting was already refused when the options were resolved.
-//
-// ponytail: MaxBytes is passed to the core as the caller named it, and zero
-// leaves the journal unbounded, where the settings' default is 80% of the
-// filesystem's size at open. The default is not derived here, so a journal
-// opened without a maximum admits by every other limit alone. Upgrade by
-// deriving the default from the filesystem's size when the open resolves it.
-// The maximum is not free for the open: the spare pool's targets are built
-// before any write is admitted, and the spares it makes are reserved against
-// the maximum, so a maximum below what the targets name leaves the pool short.
-// With the default settings — 16 streams, whose spare target defaults to one
-// spare per stream, a headroom of 65536 records that covers each stream's
-// last segment, and a repack reserve of one segment — an unbounded Open makes
-// 33 spares of SegmentCap bytes each (16 content + 16 headroom + 1 reserve,
-// about 8.25 GiB at the format's 256 MiB cap).
+// threshold and the spare target, which defaults to one spare per stream.
+// MaxBytes is not set here: the open derives its default from the device's
+// size. Nothing here refuses: a negative setting was already refused when the
+// options were resolved.
 func resolveDefaults(s core.Settings) core.Settings {
 	if s.Streams < 1 {
 		s.Streams = defaultStreams

@@ -64,6 +64,11 @@ var fixtureInstall = journal.InstallationID{'e', 'n', 'g', 'i', 'n', 'e'}
 // headroom, 1 reserve) instead of the defaults' 18 of 256 MiB each.
 var fixtureSettings = journal.Settings{Streams: 2, SpareTarget: 2}
 
+// fixtureDefaultMaxBytes is the journal maximum the fixture opens with when
+// a test names none: large enough for every row's spares and writes, and
+// independent of the host filesystem's size.
+const fixtureDefaultMaxBytes = 64 << 30
+
 // SegmentCap is the format's segment size, in bytes: what every segment the
 // fixture's journal opens gives unless the row names another with
 // WithSegmentCap. A row derives from it how many content spares a reservation
@@ -927,6 +932,9 @@ func newFixture(t *testing.T, wrap func(kv.KV) kv.KV, opts ...Option) *Fixture {
 	}
 	for _, o := range opts {
 		o(f)
+	}
+	if f.settings.MaxBytes == 0 {
+		f.settings.MaxBytes = fixtureDefaultMaxBytes
 	}
 	// Before journal.Init, so a refused fixture opens no journal and no store.
 	f.refuseMissing()

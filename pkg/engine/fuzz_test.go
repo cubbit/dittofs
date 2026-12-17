@@ -558,9 +558,9 @@ func newEngineWorld(env *fuzz.Env) (*engineWorld, error) {
 			return nil, errors.New("the journal answers no figures")
 		}
 
-		// Zero is the default, a share of the filesystem. That filesystem has
-		// room, or the fixture's journal would not have got its spare
-		// segments.
+		// Zero means the journal's storage reports no device size, leaving
+		// it unbounded; any maximum the journal reports must leave the fuzz
+		// target room.
 		if configured := j.Stats.MaxBytes; configured != 0 && configured < fuzzMinJournal {
 			return nil, fmt.Errorf("the journal is configured with a maximum of %d bytes, under %d",
 				configured, int64(fuzzMinJournal))
