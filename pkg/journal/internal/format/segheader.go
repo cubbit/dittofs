@@ -75,8 +75,7 @@ func DecodeSegmentHeader(b []byte, journal core.JournalID) (SegmentHeader, error
 		// first, as the format's rules order it: a later version may change
 		// the size, so its length is never judged by the known versions'
 		// rules.
-		version := binary.LittleEndian.Uint16(b[4:6])
-		if version < MinFormatVersion || version > FormatVersion {
+		if version := binary.LittleEndian.Uint16(b[4:6]); !knownVersion(version) {
 			return h, fmt.Errorf("%w: version %d, want %d to %d", ErrUnknownVersion, version, MinFormatVersion, FormatVersion)
 		}
 		return h, fmt.Errorf("%w: %d bytes, want %d", ErrDamaged, len(b), SegmentHeaderSize)
@@ -94,11 +93,12 @@ func DecodeSegmentHeader(b []byte, journal core.JournalID) (SegmentHeader, error
 	if got, want := binary.LittleEndian.Uint32(b[44:48]), crc32c(b[0:44]); got != want {
 		return h, fmt.Errorf("%w: checksum 0x%08x, want the CRC32C of [0,44): 0x%08x", ErrDamaged, got, want)
 	}
-	if version := binary.LittleEndian.Uint16(b[4:6]); version < MinFormatVersion || version > FormatVersion {
+	version := binary.LittleEndian.Uint16(b[4:6])
+	if !knownVersion(version) {
 		return h, fmt.Errorf("%w: version %d, want %d to %d", ErrUnknownVersion, version, MinFormatVersion, FormatVersion)
 	}
 
-	h.Version = binary.LittleEndian.Uint16(b[4:6])
+	h.Version = version
 	h.Identity = core.JournalID(b[8:24])
 	h.ID = core.SegmentID(binary.LittleEndian.Uint64(b[24:32]))
 	h.Predecessor = core.SegmentID(binary.LittleEndian.Uint64(b[32:40]))

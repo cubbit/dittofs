@@ -76,6 +76,12 @@ func WithSuspended(ctx context.Context, m TimeMask) context.Context {
 	return core.WithSuspended(ctx, m)
 }
 
+// Suspended is the times ctx carries for a journal call to leave alone
+// (WithSuspended), none when it carries none.
+func Suspended(ctx context.Context) TimeMask {
+	return core.Suspended(ctx)
+}
+
 // Close ends the handle. New calls through it fail with ErrClosed, and Close
 // returns once every call already in flight on it has returned. The handle's
 // extents stay held, and the reservations still open through it are released,

@@ -429,12 +429,11 @@ func (r *replayer) stageGrow(s replayStep) {
 		mtime = time.Time{}
 	}
 	r.batch = append(r.batch, pendingOp{
-		version:   s.version,
-		kind:      opTruncate,
-		extent:    journal.Extent{Off: s.extent.Off},
-		at:        r.now,
-		grow:      true,
-		setsMtime: s.suspend&entity.TimeModify == 0,
+		version: s.version,
+		kind:    opTruncate,
+		extent:  journal.Extent{Off: s.extent.Off},
+		at:      r.now,
+		grow:    true,
 	})
 	r.mtimes = append(r.mtimes, mtime)
 	r.size = s.extent.Off

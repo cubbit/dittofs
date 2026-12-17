@@ -118,7 +118,7 @@ func Init(ctx context.Context, dir string, install InstallationID, opts ...Optio
 	if err != nil {
 		return JournalID{}, err
 	}
-	b := format.AppendFormatFile(nil, format.FormatFile{Version: format.FormatVersion, Identity: id, Installation: install})
+	b := format.AppendFormatFile(nil, format.FormatFile{Identity: id, Installation: install})
 
 	// Every failure from the write on leaves a file behind, so each takes
 	// the write away before returning, the failure itself as the answer.
@@ -331,13 +331,15 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 	}
 	// An older journal's format is raised before anything writes a record of
 	// a newer version; the replacement is whole, so a crash leaves either
-	// version standing and the next open raises it again.
+	// version standing and the next open raises it again. Recovery still
+	// receives the version the file named before the raise, so a segment
+	// header newer than the file's is refused even though any repair runs
+	// after the raise.
 	formatVersion := ff.Version
 	if ff.Version < format.FormatVersion {
-		if err := replaceFormat(cfg.Storage, format.FormatFile{Version: format.FormatVersion, Identity: ff.Identity, Installation: ff.Installation}); err != nil {
+		if err := replaceFormat(cfg.Storage, format.FormatFile{Identity: ff.Identity, Installation: ff.Installation}); err != nil {
 			return nil, fmt.Errorf("journal: raise the format version to %d: %w", format.FormatVersion, err)
 		}
-		ff.Version = format.FormatVersion
 	}
 	s := resolveDefaults(cfg.Settings)
 	maxBytes, device, sized, err := resolveMax(cfg.Storage, s)

@@ -138,8 +138,9 @@ func (c *Core) CloneTarget(ctx context.Context, s *Share, id core.FileID, spec c
 
 // removal is one of the four removals as remove runs it: the headroom class
 // its record draws on, the change its marker is, the record kind it appends,
-// the extent its header names, the extent its marker covers and, for a clone
-// target, the spec its record and marker carry.
+// the extent its header names, the extent its marker covers, the suspended
+// times its call leaves alone, and, for a clone target, the spec its record
+// and marker carry.
 type removal struct {
 	class   capacity.RecordClass
 	change  core.ChangeKind

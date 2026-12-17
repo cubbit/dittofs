@@ -379,18 +379,14 @@ func decodeCatalogEntry(b []byte, layout uint16) (CatalogEntry, error) {
 		Kind:         Kind(b[60]),
 		Tag:          core.ShareTag(binary.LittleEndian.Uint32(b[64:68])),
 	}
-	if layout == catalogLayoutVersion {
+	if layout >= catalogLayoutVersion {
 		e.Suspend = core.TimeMask(b[61])
 	}
 
 	// The trailer's reserved-bytes decision — recorded at its own check in
 	// ReadFooter — holds for an entry's reserved ranges too: non-zero bytes
 	// are refused as no footer rather than ignored.
-	entryReservedZero := zero(b[62:64])
-	if layout < catalogLayoutVersion {
-		entryReservedZero = entryReservedZero && b[61] == 0
-	}
-	if !entryReservedZero || !zero(b[68:72]) {
+	if !zero(b[62:64]) || !zero(b[68:72]) || (layout < catalogLayoutVersion && b[61] != 0) {
 		return CatalogEntry{}, noFooter("reserved bytes are not zero")
 	}
 

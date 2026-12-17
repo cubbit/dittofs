@@ -18,6 +18,11 @@ const (
 	FormatVersion uint16 = 2
 )
 
+// knownVersion reports whether v is a format version this binary reads.
+func knownVersion(v uint16) bool {
+	return v >= MinFormatVersion && v <= FormatVersion
+}
+
 // FormatFile is the content of the journal's format file: its format version,
 // whose journal this is, and the installation that created it.
 type FormatFile struct {
@@ -69,7 +74,7 @@ func DecodeFormatFile(b []byte) (FormatFile, error) {
 		return f, fmt.Errorf("%w: magic %q, want %q", ErrDamaged, b[0:4], "DJF1")
 	}
 	version := binary.LittleEndian.Uint16(b[4:6])
-	if version < MinFormatVersion || version > FormatVersion {
+	if !knownVersion(version) {
 		return f, fmt.Errorf("%w: version %d, want %d to %d", ErrUnknownVersion, version, MinFormatVersion, FormatVersion)
 	}
 	if len(b) != FormatFileSize {

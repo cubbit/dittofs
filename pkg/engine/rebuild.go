@@ -95,7 +95,6 @@ func (e *Engine) rebuildMarker(ctx context.Context, o *opened, b *binding, f ent
 	if err != nil {
 		return fmt.Errorf("engine: start: rebuild the clone into file %v: %w", f, err)
 	}
-	r.suspend = suspend
 	var inserted []journal.Version // the versions of the operations this rebuild put on the entry
 	o.undoRebuilds = append(o.undoRebuilds, func() {
 		fe := e.files.lockFor(f)

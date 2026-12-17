@@ -2,6 +2,7 @@ package format
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
@@ -12,7 +13,7 @@ import (
 func TestARemovalRecordCarriesTheSuspendedMask(t *testing.T) {
 	mask := core.TimeModify | core.TimeAccess
 	for _, kind := range []Kind{KindRelease, KindTruncate, KindDeallocate, KindDelete, KindCloneTarget} {
-		want := wantRecordAt(t, kindName(kind))
+		want := wantRecordAt(t, strings.ReplaceAll(kind.String(), " ", "_"))
 		want.h.Suspend = mask
 		b := AppendRecord(nil, testIdentity, want.h, want.body)
 		got, err := DecodeRecordHeader(b[:RecordHeaderSize], testIdentity, testSegment, want.h.Offset)
@@ -65,35 +66,17 @@ func TestALayout1CatalogEntryHasNoMask(t *testing.T) {
 	}
 }
 
-func kindName(k Kind) string {
-	switch k {
-	case KindRelease:
-		return "release"
-	case KindTruncate:
-		return "truncate"
-	case KindDeallocate:
-		return "deallocate"
-	case KindDelete:
-		return "delete"
-	case KindCloneTarget:
-		return "clone_target"
-	}
-	return ""
-}
-
 // A mask on a write record is a caller bug at the encoder and damage at the
 // decoder.
 func TestANonRemovalRecordRefusesASuspendedMask(t *testing.T) {
 	w := wantRecordAt(t, "write")
-	w.h.Suspend = core.TimeModify
-	if _, err := DecodeRecordHeader(func() []byte {
-		b := AppendRecord(nil, testIdentity, wantRecordAt(t, "write").h, w.body)
-		b[5] = uint8(core.TimeModify)
-		rechecksumRecord(b, testIdentity)
-		return b
-	}(), testIdentity, testSegment, w.h.Offset); !errors.Is(err, ErrDamaged) {
+	b := AppendRecord(nil, testIdentity, w.h, w.body)
+	b[5] = uint8(core.TimeModify)
+	rechecksumRecord(b, testIdentity)
+	if _, err := DecodeRecordHeader(b[:RecordHeaderSize], testIdentity, testSegment, w.h.Offset); !errors.Is(err, ErrDamaged) {
 		t.Errorf("DecodeRecordHeader of a write with a mask = %v, want an error matching ErrDamaged", err)
 	}
+	w.h.Suspend = core.TimeModify
 	defer func() {
 		if recover() == nil {
 			t.Error("AppendRecord of a write with a mask returned; want a panic")

@@ -97,13 +97,50 @@ func TestRebuildFormatRestoresAnUnreadableFormat(t *testing.T) {
 		t.Fatalf("read the rebuilt format file: %v", err)
 	}
 	ff, err := format.DecodeFormatFile(got)
-	if err != nil || ff.Identity != f.ID() || ff.Installation != install {
-		t.Fatalf("the rebuilt format file decodes to %+v, %v, want identity %x and installation %x", ff, err, f.ID(), install)
+	if err != nil || ff.Version != format.FormatVersion || ff.Identity != f.ID() || ff.Installation != install {
+		t.Fatalf("the rebuilt format file decodes to %+v, %v, want version %d, identity %x and installation %x", ff, err, format.FormatVersion, f.ID(), install)
 	}
 	f.Reopen()
 	buf := make([]byte, len(p))
 	if _, _, _, _, err := f.Share(0).ReadAt(t.Context(), id, 0, buf); err != nil || !bytes.Equal(buf, p) {
 		t.Fatalf("ReadAt after the rebuild = %v, bytes match %v, want the synced write", err, bytes.Equal(buf, p))
+	}
+}
+
+// A journal whose taken segments name version 1 has its unreadable format file
+// rebuilt at version 1, the highest version any verifying header names.
+func TestRebuildFormatWritesTheVersionOfItsHeaders(t *testing.T) {
+	f, _, _ := rebuildFixture(t)
+	for _, name := range takenSegments(t, f.Dir) {
+		path := filepath.Join(f.Dir, name)
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		h, err := raw.ParseSegmentHeader(b[:format.SegmentHeaderSize])
+		if err != nil {
+			t.Fatalf("parse %s's header: %v", name, err)
+		}
+		v1 := raw.SegmentHeader{Version: 1, Identity: h.Identity, ID: h.ID, Predecessor: h.Predecessor}.Bytes()
+		copy(b[:format.SegmentHeaderSize], v1)
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatalf("rewrite %s's header: %v", name, err)
+		}
+	}
+
+	if err := journal.RebuildFormat(t.Context(), f.Dir, f.ID(), journaltest.FixtureInstall, 0, nil, journal.WithStorage(f.Seam.FS())); err != nil {
+		t.Fatalf("RebuildFormat: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(f.Dir, format.FormatFileName))
+	if err != nil {
+		t.Fatalf("read the rebuilt format file: %v", err)
+	}
+	ff, err := format.DecodeFormatFile(got)
+	if err != nil {
+		t.Fatalf("decode the rebuilt format file: %v", err)
+	}
+	if ff.Version != 1 {
+		t.Errorf("rebuilt format version = %d, want 1, the highest version its headers name", ff.Version)
 	}
 }
 
