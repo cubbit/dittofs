@@ -25,12 +25,12 @@ import (
 // Every integer is big-endian. The header up to the export ID is the export
 // the salvage key is bound to; each record's body is its bytes sealed by the
 // export's Seal with associated data header ‖ file ID ‖ offset ‖ version ‖
-// index, the record's place in the export from 0 (8), in the layout Seal
-// documents. The end record's body is the count of records before it (8)
-// sealed with associated data header ‖ kind 2, so a reader refuses a file
-// with no end, a count that is not the records it read, a record copied over
-// or moved past another, or bytes after the end: a copy cut between records
-// is never read as whole. The kind bytes are not sealed: a reader refuses
+// index, the record's place in the export from 0 (salvageIndexW), in the
+// layout Seal documents. The end record's body is the count of records
+// before it (salvageIndexW) sealed with associated data header ‖ kind 2, so a
+// reader refuses a file with no end, a count that is not the records it read,
+// a record copied over or moved past another, or bytes after the end: a copy
+// cut between records is never read as whole. The kind bytes are not sealed: a reader refuses
 // any kind but these two, and an end record that does not open.
 //
 // decision: the format is the engine's own until RFC 26's recovery import
@@ -48,6 +48,7 @@ const (
 	salvageLenW     = 4  // a length word
 	salvageOffW     = 8  // an offset or a length in bytes
 	salvageVersionW = 16 // journal.Version.Bytes
+	salvageIndexW   = 8  // a record's place in the export, or the end's count
 
 	// salvageExportW is the export a salvage key is bound to: the header up to
 	// its wrap.
@@ -220,7 +221,7 @@ func writeRecords(ctx context.Context, h Handle, seal Seal, header []byte, f sal
 	var count uint64
 	buf := make([]byte, salvagePiece+salvageSealRoom)
 	head := make([]byte, 0, salvageRecordHeadW)
-	aad := make([]byte, 0, len(header)+salvageIDW+salvageOffW+salvageVersionW+salvageOffW)
+	aad := make([]byte, 0, len(header)+salvageIDW+salvageOffW+salvageVersionW+salvageIndexW)
 	for fid := range h.Files() {
 		b := fid.Bytes()
 		exts, err := h.Extents(fid)
