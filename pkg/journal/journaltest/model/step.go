@@ -86,8 +86,9 @@ const (
 	// by its remainder over three, nothing at this step (the recorded set only
 	// grows, so an earlier recording stands), the marks of the last sync that
 	// returned any, or the marks of the one before it, which the run's later
-	// writes have outgrown. A crash or reopen then opens the journal with the
-	// marks recorded so far.
+	// writes have outgrown. A crash or reopen clears them, so a step after one
+	// records none until a new sync returns marks. A crash or reopen then
+	// opens the journal with the marks recorded so far.
 	OpMarksRecorded
 
 	// OpSince reads Since of the step's file through the step's share, from
