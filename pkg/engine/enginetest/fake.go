@@ -1173,6 +1173,18 @@ func (h *FakeHandle) Files() iter.Seq[journal.FileID] {
 	return slices.Values(ids)
 }
 
+// Unsynced answers a file of the handle's share that a failed window left
+// undurable as owed, its next Sync answering a SyncError: every write is
+// durable at once, so no other file has a record to wait for.
+func (h *FakeHandle) Unsynced(id journal.FileID) journal.Unsynced {
+	h.j.mu.Lock()
+	defer h.j.mu.Unlock()
+
+	f, ok := h.j.files[id]
+
+	return journal.Unsynced{Owed: !h.closed && ok && f.tag == h.tag && h.j.undurable[id]}
+}
+
 // Close closes the handle; its pieces stay held.
 func (h *FakeHandle) Close() error {
 	h.j.mu.Lock()
