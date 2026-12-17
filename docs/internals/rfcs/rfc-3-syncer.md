@@ -1382,9 +1382,9 @@ cause — `quota` when the service says it is full, `size` when a body limit
 refused a block put, `access` otherwise
 ([RFC 4 §4.8](rfc-4-remote-tier.md#4.8%20Errors%20are%20a%20closed%20set)) — `ErrTransient` for an unreachable or stalled store,
 `ErrCorrupt` for puts that keep failing in transit, or `ErrDrift`. Where the
-outcomes that turned it differ, the latest one counted decides. A direction an
-outage the shared probe saw turned, that a probe of the store's own namespace
-then finds failing on its own, takes that probe's error as its cause, keeping *n*
+outcomes that turned it differ, the latest one counted decides. A direction the
+shared probe turned during an outage, and that a probe of the store's own
+namespace then finds failing, takes that probe's error as its cause, keeping *n*
 and its backoff, so a quota refusal found after an outage reports quota.
 `Flow.Health(d)`
 returns nil while `d` is healthy and otherwise an error naming the store and

@@ -406,7 +406,7 @@ internal/node/content/
   ```go
   type dirState struct {
       unhealthy, byWindow bool
-      cause               error         // the latest counted outcome that turned it (R19)
+      cause               error         // the latest counted outcome that turned it, or the own probe's that marked a shared turn its own (R19)
       n                   int           // starts at 1
       turned, readmitted  time.Duration // Clock.Elapsed at each; readmitted -1 before the first
       run                 int           // consecutive probe results: >0 passes, <0 failures
