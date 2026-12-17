@@ -723,7 +723,7 @@ tag counter above that journal's tags ([RFC 26 §2.3](rfc-26-catalog-backups.md#
    point a sync is proven to have reached before it serves, re-appending only
    what fails ([RFC 28 §3.1](rfc-28-journal-format.md#3.1%20Rebuilding)). Start never creates a journal: only the explicit
    initialisation step calls `Init`, and its identity is recorded before
-   anything written to it is acknowledged ([RFC 1 §3](rfc-1-journal.md#3.%20Interface)). An `Open` with nothing
+   anything written to it is acknowledged ([RFC 1 §3](rfc-1-journal.md#3.%20Interface)). With a journal found, an `Open` with nothing
    recorded for this node's device fails, naming the journal identity and the
    installation ID the directory's `format` file holds ([RFC 28 §3.4](rfc-28-journal-format.md#3.4%20Unattachable%20files)). The engine
    refuses every share on that device, naming each, the device and what the
@@ -735,9 +735,12 @@ tag counter above that journal's tags ([RFC 26 §2.3](rfc-26-catalog-backups.md#
    ([RFC 0 §10](rfc-0-data-lifecycle.md#10.%20Failure%20model)). A journal not recorded serves only once `RecordJournal`
    records it for this node and device, at a later start. With nothing recorded
    and no journal in the directory, `Start` fails as uninitialised and creates
-   nothing. With nothing recorded and a segment but no `format` file, `Open`
-   fails with `ErrUnidentified`, the device's shares are refused by name and
-   `Start` goes on, and the directory is never opened as a new journal.
+   nothing, so one such device stops the whole node, its recorded devices
+   included. With nothing recorded and a segment but no `format` file, `Open`
+   fails with `ErrUnidentified`, the device's shares are refused by name, with
+   `Stats` naming the device and its shares, and `Start` goes on; an operator
+   moving the segments away and running the explicit initialisation step ends
+   it ([RFC 28 §3.4](rfc-28-journal-format.md#3.4%20Unattachable%20files)).
    **A recovery import orders its journals before its shares.** Once the import
    has rebuilt the store, it calls `Restamp` on each adopted journal with its own
    identity as `expect` ([RFC 28 §3.4](rfc-28-journal-format.md#3.4%20Unattachable%20files)) and opens it, before it publishes any

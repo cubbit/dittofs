@@ -351,16 +351,17 @@ the API returns it as [RFC 23 §5.2](rfc-23-control-plane.md#5.2%20Roles) says.
    one" ([RFC 16 §3](rfc-16-metadata-store.md#3.%20Interfaces%2C%20by%20consumer)).
    A principal with no file spelling holds none at all (§2.4).
 
-   **How the default range meets a client's own IDs** depends on how the client
-   learns them. With Kerberos, owners travel as names, never as numbers, so no
-   range clashes. With `AUTH_SYS` and `uidNumber` and `gidNumber` in the
-   directory, the client and the installation read the same numbers, and only
-   an ID the installation allocates, for an entry that has none, can clash with
-   one a client uses; an operator keeps the uids and gids they assign outside
-   `id_range`. With `AUTH_SYS` and a client that maps the directory's SIDs to
-   uids by algorithm (SSSD maps them into 200 000 to 2 000 200 000), the same
-   user gets one uid on the client and another on the server, which this RFC
-   does not solve.
+   **How the default range meets a client's own IDs** depends on the protocol
+   and on how the client learns them. Over NFSv4 with Kerberos, owners travel as
+   names, and over SMB as SIDs, so no range clashes. NFSv3 carries owners as
+   numbers under every flavor. With `AUTH_SYS` and `uidNumber` and `gidNumber`
+   in the directory, the client and the installation read the same numbers.
+   Only an ID the installation allocates, for an entry that has none, can then
+   clash with one a client uses. An operator keeps the uids and gids they assign
+   outside `id_range`. With `AUTH_SYS` and a client that maps SIDs to uids by
+   algorithm (SSSD's default, for example), the same user gets one uid on the
+   client and another on the server, and an ID the installation allocates can
+   be one the client maps to another user. This RFC does not solve that.
 
 > decision: a missing uid is allocated, never defaulted. A default makes every
 > principal without one the same principal to every check that reads a uid —

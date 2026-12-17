@@ -160,6 +160,7 @@ or the check and the later epic acts on it.
 | Appendix A | "Open **MUST** refuse a copy-on-write filesystem mounted without cache flushes (`nobarrier` on Btrfs)" | 3.11; epic 7 |
 | Appendix A | "Open **MUST** refuse a filesystem mounted without cache flushes where the mount options say so (`nobarrier` or `barrier=0` on ext4, `nobarrier` on older XFS)" | 3.11; epic 7 |
 | Appendix A | "Open **MUST** refuse a volume whose write-cache buffer flushing is turned off by policy, where the platform reports it" | 3.12; epic 7 |
+| Appendix A | "The journal's directory and its segments **MUST NOT** have such compression": a directory refused at `Init` and at open, a segment at open | 3.12; epic 7 |
 | Appendix A | "The same check **MUST** refuse a directory that holds a file without the attribute" | 3.11; epic 7 |
 | Appendix A | "**Every refusal of this appendix is made at `Init` as well as at open**, and returns `ErrUnsuitableStorage`", `Init` "before it creates any file and before it checks that the directory is empty"; open "before it writes anything, and not on a directory that does not exist" | 3.11, 3.12 (the probe); epic 7 (`Init` and open call it, and return the error) |
 
@@ -768,13 +769,20 @@ commits its fuzz target with a seed corpus, and every golden vector follows D1.
 - **Deliverables:** `Check` on Windows refusing a volume whose write-cache buffer flushing is
   turned off by policy. The verdict from a device answer is portable, in `cachepolicy.go`,
   so its recorded-answer test runs on Linux CI; only the device query is Windows-only.
+  `Check` on Windows also refuses a directory with `FILE_ATTRIBUTE_COMPRESSED`, and the
+  open's per-segment check a segment with it, read through the recorded call table; the
+  attribute is never cleared.
 - **Requirements:**
   - RFC 28 Appendix A: "Open **MUST** refuse a volume whose write-cache buffer flushing is
     turned off by policy, where the platform reports it".
+  - RFC 28 Appendix A: "The journal's directory and its segments **MUST NOT** have such
+    compression" and "It **MUST NOT** clear the attribute itself".
 - **Done when:**
   - in `TestCheckWriteCachePolicy`, against recorded device answers, the policy-off case
     refuses, and the policy-on and not-reported cases pass (RFC 28 Appendix A: "where the
-    platform reports it").
+    platform reports it");
+  - against recorded attributes, a compressed directory and, in an uncompressed directory,
+    one compressed segment each refuse with `ErrUnsuitableStorage` naming the path.
 - **Rules:** 2: does not apply, the answers are the platform's. 8: does not apply in CI:
   recorded answers.
 

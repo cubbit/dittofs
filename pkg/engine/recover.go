@@ -727,14 +727,12 @@ func (e *Engine) raiseAtStart(ctx context.Context, o *opened) error {
 // string, not in a field of their own, until a consumer needs them as
 // values.
 //
-// decision: with no journal recorded for the device, a directory holding no
-// journal fails Start as uninitialised and creates nothing, while a directory
-// holding a segment but no format file answers ErrUnidentified, and the
-// device's shares are refused by name and Start goes on, the directory never
-// opened as a new journal (RFC 8 §2.5, step 1). A node with one device never
-// initialised does not start at all: it is a configuration error, not a lost
-// device. Overturned by a deployment that must serve its other devices while
-// one is still being initialised.
+// decision: with no journal recorded for the device, an empty directory fails
+// Start and a segment with no format file refuses the device's shares (RFC 8
+// §2.5, step 1). A node with any device whose directory holds no journal does
+// not start: it is a configuration error, not a lost device. Overturned by a
+// deployment that must serve its other devices while one is still being
+// initialised.
 func (e *Engine) refuseDevice(
 	dir string,
 	expect journal.JournalID,

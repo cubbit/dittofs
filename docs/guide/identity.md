@@ -152,19 +152,21 @@ sign-in.
 ### How the range meets your clients' uids
 
 The default `identity.id_range` is 1 000 000 to 1 999 999 999. Whether it clashes
-with the uids your clients use depends on how they learn them:
+with the uids your clients use depends on the protocol and on how they learn them:
 
-- **Kerberos** (`sec=krb5*`): owners travel as names, never as numbers, so no range
-  clashes.
+- **NFSv4 with Kerberos** (`sec=krb5*`), and **SMB**: owners travel as names, or as
+  SIDs over SMB, never as numbers, so no range clashes. NFSv3 shows owners as numbers
+  under every flavor, so the cases below apply to it even with Kerberos.
 - **`AUTH_SYS` with `uidNumber` and `gidNumber` in the directory**: the clients and
   DittoFS read the same numbers. Only a uid DittoFS allocates, for an entry that has
   none, can clash with one a client uses. Keep the uids and gids you set yourself
-  outside `identity.id_range`: for example, directory uids from 10 000 to 999 999.
+  outside `identity.id_range`.
 - **`AUTH_SYS` with a client that maps SIDs to uids by algorithm** (SSSD's default
   maps into 200 000 to 2 000 200 000): the same user gets one uid on the client and
-  another on DittoFS, so files show the wrong owner. DittoFS does not solve this yet;
-  use Kerberos, or put `uidNumber` and `gidNumber` in the directory and have the
-  clients read them.
+  another on DittoFS, so files show the wrong owner, and a uid DittoFS allocates can
+  be one the client maps to another user. DittoFS does not solve this yet; use
+  Kerberos over NFSv4, or put `uidNumber` and `gidNumber` in the directory and have
+  the clients read them.
 
 ### Other identity settings
 
