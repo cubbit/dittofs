@@ -214,10 +214,9 @@ func runKeyFloor(t *testing.T, open func(testing.TB) kv.KV) {
 	commit("one ref adopting a chunk", carry(c), []FileCommit{one(f2, ref(0, mib, c, 2, 2)), one(f1)},
 		9, budget.Block+2*budget.File+budget.NewRef, true)
 	// Beside two files committing no refs, a fence more: File pinned.
-	c2 := chunk(12)
-	f.commit(f3, carry(c2)) // C2's record names a live block, with no count
-	f.commit(f3, carry(chunk(13)), ref(0, mib, chunk(13), 1, 1))
-	commit("one ref adopting a chunk beside two files", carry(c2), []FileCommit{one(f2, ref(mib/2, mib/2, c2, 3, 3)), one(f1), one(f3)},
+	c2, c3 := chunk(12), chunk(13)
+	f.commit(f.file(mib), carry(c2, c3), ref(0, mib, c3, 1, 1)) // C2's record names a live block, with no count
+	commit("one ref adopting a chunk beside two files", carry(c2), []FileCommit{one(f.file(mib), ref(0, mib, c2, 1, 1)), one(f1), one(f3)},
 		10, budget.Block+3*budget.File+budget.NewRef, true)
 
 	// Two refs adopting chunks of two live blocks: the intent's delete, the
