@@ -580,3 +580,34 @@ func TestClaimedManageGIDsChargesTheClosure(t *testing.T) {
 		t.Errorf("closure queries sent for the refused call %v, want 0", got)
 	}
 }
+
+// A claimed uid or gid of 4294967295, (uid_t)-1, is no caller's: the uid
+// maps to anonymous and the gid to no group, each counted unmapped and never
+// asked of the directory, even when an entry there holds it. Catches the
+// claim minting that entry and mapping the caller to it.
+func TestClaimedNoIDMapsToNobody(t *testing.T) {
+	e := newAD(t)
+	e.numbered(t, "bob", 5000, nil)
+	e.numbered(t, "none", entity.NoID, nil)
+	e.d.AddGroup(t, "nonegroup", map[string][][]byte{"gidNumber": attr("4294967295")})
+
+	c, err := e.resolveClaim(claimFrom(hostA, entity.NoID, 7000))
+	if err != nil || c.Mapped != entity.AnonymousPrincipal {
+		t.Fatalf("claim of uid 4294967295 = %+v, %v; want Mapped anonymous", c, err)
+	}
+	if got := e.sent(t, "uid"); got != 0 {
+		t.Errorf("uid questions sent for 4294967295: %v, want 0", got)
+	}
+	c, err = e.resolveClaim(claimFrom(hostA, 5000, entity.NoID, entity.NoID))
+	if err != nil || c.Group != (entity.Principal{}) {
+		t.Fatalf("bob's claim with gid 4294967295 = %+v, %v; want no group", c, err)
+	}
+	if got := e.sent(t, "gid"); got != 0 {
+		t.Errorf("gid questions sent for 4294967295: %v, want 0", got)
+	}
+	for _, scheme := range []string{"uid", "gid"} {
+		if got := e.counter(t, "identity_unmapped_total", "scheme", scheme); got != 1 {
+			t.Errorf("identity_unmapped_total{scheme=%s} %v, want 1", scheme, got)
+		}
+	}
+}

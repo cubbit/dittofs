@@ -18,7 +18,8 @@ import (
 
 // claimedUID is the map step of id's claimed uid under st: the principal
 // holding it through the uid index, root for 0 and the well-known anonymous
-// for 65534, with its user record, zero for a well-known one. A uid no
+// for 65534, with its user record, zero for a well-known one. 4294967295,
+// entity.NoID, maps to the well-known anonymous, counted unmapped. A uid no
 // principal holds is asked of st's directory, when it has one (see
 // claimedDir), and the entry that holds it minted. A uid neither holds maps
 // to the well-known anonymous, counted unmapped under uid; one whose user is
@@ -38,6 +39,10 @@ func (s *Server) claimedUID(ctx context.Context, st *State, pr metadata.Principa
 	if p, ok := reservedIDs[uid]; ok {
 		return p, entity.User{}, nil
 	}
+	if uid == entity.NoID { // (uid_t)-1 is no caller's, never asked of the directory
+		s.unmapped.WithLabelValues("uid").Inc()
+		return entity.AnonymousPrincipal, entity.User{}, nil
+	}
 	p, ok, err := byNumber(ctx, pr, entity.SchemeUID, uid)
 	if err == nil && !ok {
 		p, ok, err = s.claimedDir(ctx, st, id.Client, directory.ByUID, uid)
@@ -56,11 +61,12 @@ func (s *Server) claimedUID(ctx context.Context, st *State, pr metadata.Principa
 // claimedGroups is an unsquashed claimed caller's primary group, the
 // principal holding its claimed gid, and its groups: the holders of that gid
 // and of each supplementary gid, each once, a gid no principal holds asked
-// of st's directory as claimedUID asks a uid. A gid no principal holds after
-// that is no group at all, left out and counted unmapped under gid, and a
-// primary gid no principal holds leaves group zero, so a create falls back
-// to the user's primary group. A store or directory error, or a cap reached
-// for any of its gids, is ErrUnavailable: a directory group minted under
+// of st's directory as claimedUID asks a uid, but for entity.NoID, which is
+// no group. A gid no principal holds after that is no group at all, left out
+// and counted unmapped under gid, and a primary gid no principal holds
+// leaves group zero, so a create falls back to the user's primary group. A
+// store or directory error, or a cap reached for any of its gids, is
+// ErrUnavailable: a directory group minted under
 // another number can hold a claimed gid, so a gid left unasked could drop a
 // group a deny entry names (RFC 18 §7.3).
 func (s *Server) claimedGroups(ctx context.Context, st *State, pr metadata.Principals, id identity.Identity) (group entity.Principal, groups []entity.Principal, err error) {
@@ -72,7 +78,7 @@ func (s *Server) claimedGroups(ctx context.Context, st *State, pr metadata.Princ
 		}
 		seen[gid] = true
 		g, ok := reservedIDs[gid]
-		if !ok {
+		if !ok && gid != entity.NoID { // (gid_t)-1 is no group, never asked of the directory
 			if g, ok, err = byNumber(ctx, pr, entity.SchemeGID, gid); err == nil && !ok {
 				g, ok, err = s.claimedDir(ctx, st, id.Client, directory.ByGID, gid)
 			}
