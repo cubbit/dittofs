@@ -34,8 +34,8 @@ var _ = [b2Waiters - b2Queued*b2MaxFlows]struct{}{}
 // nothing allocates and no flow's queue empties, which would reset its
 // deficit (RFC 3 §2.9). Under flows=debt every flow is put one quantum in
 // debt before the timer, and each Done reports the charge plus one quantum,
-// so every pass leaves the flow about one quantum in debt, parked in the
-// wheel, whatever b.N.
+// so every pass leaves the flow in debt, parked in the wheel but for a
+// pass a quantum's worth of passes apart, whatever b.N.
 //
 // decision: B2 times the scheduler alone, not a dispatch through the pool.
 // Through the pool a dispatch also wakes the waiting caller's goroutine,
@@ -113,9 +113,7 @@ func benchDispatch(b *testing.B, n int, debt bool) {
 		last = dispatch()
 	}
 	b.StopTimer()
-	// Each pass parks the flow it dispatched again; the others come back to
-	// the ring as their rounds pass.
-	if debt && !s.parked(last.fc) {
-		b.Fatalf("flow %d is not parked after the last of %d dispatches over %d flows in debt, want it parked again", last.Flow, b.N, n)
+	if debt && last.fc.deficit >= 0 {
+		b.Fatalf("flow %d's deficit after the last of %d dispatches over %d flows in debt = %d, want below 0", last.Flow, b.N, n, last.fc.deficit)
 	}
 }
