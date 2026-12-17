@@ -179,9 +179,10 @@ func (l *lockedBuffer) String() string {
 }
 
 // A call the store fails is answered unavailable and logged at Error with
-// the store's cause, which the adapter's status drops. Not logged: a call
-// whose context ended in the store, as a client's disconnect ends it, and a
-// call a draining filesystem refuses, a refusal with no cause.
+// the store's cause, which the adapter's status drops. Not logged: any other
+// refusal, such as a missing name; a call whose context ended in the store,
+// as a client's disconnect ends it; and a call a draining filesystem
+// refuses, a refusal with no cause.
 func TestAnUnavailableAnswerLogsItsCause(t *testing.T) {
 	var logs lockedBuffer
 	db := &failKV{}
@@ -205,6 +206,14 @@ func TestAnUnavailableAnswerLogsItsCause(t *testing.T) {
 	got := logs.String()
 	if !strings.Contains(got, "level=ERROR") || !strings.Contains(got, "op=lookup") || !strings.Contains(got, cause) {
 		t.Errorf("log after a Lookup the store failed = %q, want an ERROR line naming op=lookup and %q", got, cause)
+	}
+
+	seen := logs.String()
+	if _, _, err := svc.Lookup(ctx, admin, s.fs.Root, []byte("missing")); !errors.Is(err, vfs.ErrNotFound) {
+		t.Fatalf("Lookup of a missing name = %v, want ErrNotFound", err)
+	}
+	if after := logs.String(); after != seen {
+		t.Errorf("a missing name logged %q, want nothing", after[len(seen):])
 	}
 
 	before := logs.String()
