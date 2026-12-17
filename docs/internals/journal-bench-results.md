@@ -145,9 +145,8 @@ Notes on what a row measures:
 - `BenchmarkJ3_IndexPointLookup` times the index half alone — the file's `AsOf` and the
   placement `Span` of one 64-byte extent — over the same extent counts, at `files=1` and
   `files=1000` (the extents spread evenly over 1,000 files), and reports `ns/lookup`. It builds
-  the real placement index directly, with one record per extent, with no journal or storage
-  behind it, so no pread or copy is timed. RFC 1's "point lookup <= 1 µs at 10^6" is judged
-  from this row.
+  the real placement index directly — one record per extent, no journal or storage — so no
+  pread or copy is timed. RFC 1's "point lookup <= 1 µs at 10^6" is judged from this row.
 - Sizes are the suite's fixed bursts: 128 MiB over all writers without a sync after each write,
   16 MiB with one; J2 spreads 128 MiB over its files; every burst stays under one segment, so a
   one-iteration run never rolls — except the overwrite rows and their raw twins, which stream
@@ -307,9 +306,10 @@ point-lookup target is judged on it, and the `ReadAt` rows above stay the end-to
 bound. A by-hand run of that row on 2026-12-17, full scale and ten counts of one iteration
 each under the host's run lock (commit `c796df22f`, box lines: AMD Ryzen 7 PRO 8700GE, 64 GB;
 Linux 7.0.0-48-generic, amd64; ext4 on `/dev/md2`, `rw,relatime`; sync bound 1 s; segment cap
-256 MiB; device-raw 4 KiB overwrite-flush p50 1.378 ms, p99 1.674 ms), gives medians of
-190 / 176 ns per lookup at 10^3 extents and 466 / 476 ns at 10^6 in one file / spread over
-1,000 files, one allocation a lookup: the point-lookup target at 10^6 is met.
+256 MiB; device-raw 4 KiB overwrite-flush p50 1.378 ms, p99 1.674 ms), gives medians for the
+10^3 and 10^6 sub-benchmarks of 190 / 176 ns per lookup at 10^3 extents and 466 / 476 ns at
+10^6 in one file / spread over 1,000 files, one allocation a lookup: the point-lookup target
+at 10^6 is met.
 
 Read the two tables with the device's own state in each: the raw probe moved from p50 3.08 ms
 (baseline) to 1.39 ms (reference), so a pair of runs cannot name a cause. What survives the
