@@ -1144,7 +1144,7 @@ suites:
     cmd:
       - install -m 0755 {bin}/fsfuzz /var/tmp/fsfuzz-bin
       - /var/tmp/fsfuzz-bin fixture up --proto smb --dut dfs
-      - { sh: 'v={nfs}; n=900; r=$(od -An -N4 -tu4 /dev/urandom) || exit 1; from=$(( r % 1000000000 + 1 )); c=$(git describe --always --abbrev=9 --dirty --exclude=\* 2>/dev/null) || c=unknown; mkdir -p {out}/fs-fuzz || exit 1; echo "fs-fuzz: rounds $from..$((from + n - 1)) at $c; replay a failure from its report at that commit (gen and commit inside): fsfuzz run --proto smb --dut dfs --gen G --from N --count 1, or fsfuzz run --plan <report>/original.plan" | tee {out}/fs-fuzz/rounds.txt; exec /var/tmp/fsfuzz-bin run --proto smb --dut dfs --from "$from" --count "$n" --minimise=false --stop --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml' }
+      - { sh: 'n=900; r=$(od -An -N4 -tu4 /dev/urandom) || exit 1; from=$(( r % 1000000000 + 1 )); c=$(git describe --always --abbrev=9 --dirty --exclude=\* 2>/dev/null) || c=unknown; mkdir -p {out}/fs-fuzz || exit 1; echo "fs-fuzz: rounds $from..$((from + n - 1)) at $c; replay a failure from its report at that commit (gen and commit inside): fsfuzz run --proto smb --dut dfs --gen G --from N --count 1, or fsfuzz run --plan <report>/original.plan" | tee {out}/fs-fuzz/rounds.txt; exec /var/tmp/fsfuzz-bin run --proto smb --dut dfs --from "$from" --count "$n" --minimise=false --stop --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml' }
       - /var/tmp/fsfuzz-bin fixture down
     needs: [linux, root, docker, smb-client]
     # The normal block is ~19m including the build; the test limit covers the
@@ -1156,14 +1156,14 @@ suites:
         cmd:
           - install -m 0755 {bin}/fsfuzz /var/tmp/fsfuzz-bin
           - /var/tmp/fsfuzz-bin fixture up --proto smb --dut ref
-          - { sh: 'v={nfs}; n=900; r=$(od -An -N4 -tu4 /dev/urandom) || exit 1; from=$(( r % 1000000000 + 1 )); c=$(git describe --always --abbrev=9 --dirty --exclude=\* 2>/dev/null) || c=unknown; mkdir -p {out}/fs-fuzz || exit 1; echo "fs-fuzz: rounds $from..$((from + n - 1)) at $c; replay a failure from its report at that commit (gen and commit inside): fsfuzz run --proto smb --dut ref --gen G --from N --count 1, or its minimized.plan (complete or capped), otherwise fsfuzz run --plan <report>/original.plan" | tee {out}/fs-fuzz/rounds.txt; exec /var/tmp/fsfuzz-bin run --proto smb --dut ref --from "$from" --count "$n" --stop --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml' }
+          - { sh: 'n=900; r=$(od -An -N4 -tu4 /dev/urandom) || exit 1; from=$(( r % 1000000000 + 1 )); c=$(git describe --always --abbrev=9 --dirty --exclude=\* 2>/dev/null) || c=unknown; mkdir -p {out}/fs-fuzz || exit 1; echo "fs-fuzz: rounds $from..$((from + n - 1)) at $c; replay a failure from its report at that commit (gen and commit inside): fsfuzz run --proto smb --dut ref --gen G --from N --count 1, or its minimized.plan (complete or capped), otherwise fsfuzz run --plan <report>/original.plan" | tee {out}/fs-fuzz/rounds.txt; exec /var/tmp/fsfuzz-bin run --proto smb --dut ref --from "$from" --count "$n" --stop --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml' }
           - /var/tmp/fsfuzz-bin fixture down
         blocking: false
       knfsd:
         # decision: 900 rounds. Three hosted nightly samples of the 50-round
         # block measured 0.52, 0.70 and 0.76 s a round, with ~11 s of probes
-        # and ~0.3 s for fixture up; 900 at the slowest figure is ~11.4 min,
-        # inside the 10-15 minute nightly budget. The sizes are for hosted
+        # and ~0.3 s for fixture up; 900 at the slowest figure is ~11.6 min
+        # with probes, inside the 10-15 minute nightly budget. The sizes are for hosted
         # runners: a local ref cell measured 2.88 s a round. The random start
         # and --stop match the samba control, and the timeout covers a block
         # plus stability replays.
@@ -1187,8 +1187,8 @@ suites:
         # host whose ref cell measured 2.88 s a round against hosted nightly
         # samples of 0.52-0.76 s. Scaling by the slowest ref sample gives
         # ~5.2 s a round hosted, so 150 rounds are ~13 min inside the 10-15
-        # minute budget; re-size from dt history once a hosted DittoFS sample
-        # lands.
+        # minute budget; take the hosted sample by hand with a measurement-only
+        # known file, as the local sample did, and re-size from dt history.
         # --stop ends the block at the first untriaged divergence; until #8090
         # records the size:dir divergences it usually stops within the first
         # few rounds of a night's block. The namespaced client gives the
