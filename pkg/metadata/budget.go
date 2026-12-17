@@ -31,7 +31,7 @@ const maxBlockMaterials = 4
 // decision: the key-record view stores an ID of any length, so a longer one
 // read by a commit would pass the bytes the floor counts. Every ID the key
 // provider mints is at most this long; raise it when one is longer.
-const maxKeyRecordID = 8 + 16
+const maxKeyRecordID = 8 + keys.IDLen // a big-endian uint64 generation, then a minted ID
 
 // Budget is entity.Budget, the metadata contract's.
 type Budget = entity.Budget
@@ -50,16 +50,17 @@ const (
 	//
 	// decision: the floor holds refs no pending removal masks. A removal not
 	// yet pruned that hides parts of the split's sides, or of the new ref,
-	// leaves a piece more for each part, two keys each and a cut more for a
-	// part of the new ref, so such a commit can pass K at the floor until the
-	// removal's phase 2 prunes it. Count those pieces in the floor if a file
+	// leaves one more piece, a ref and its reverse key, for each hidden part,
+	// and a hidden part of the new ref costs one more cut, so such a commit
+	// can pass K at the floor until the removal's phase 2 prunes it. Count those pieces in the floor if a file
 	// is ever seen held back by them.
 	//
 	// ponytail: the floor counts the offload commit alone. A removal's
-	// phase-2 batch takes one item of each kind below K = 4 + 5 ×
-	// batchItemKeys, so at a K near the floor it writes more than K. Raise
-	// the floor to that, or size phase-2 batches by their items' keys, when
-	// a backend's entry limit comes near the floor.
+	// phase-2 batch takes one item of each kind until K reaches 4 + kinds ×
+	// batchItemKeys, 34 keys for a removal and 54 for a clone, so below that
+	// it can write more than K. Raise the floor to 54, or size phase-2
+	// batches by their items' keys, when a backend reports limits giving a
+	// K below 54.
 	//
 	// ponytail: no history move is counted, since no snapshot cut is
 	// recorded yet and a replaced ref moves nowhere. When cuts land, count
@@ -87,7 +88,7 @@ func keyCost(key, value []byte) cost { return cost{len(key), len(value)} }
 // the real encoders at their largest values, and of the keys an offload
 // commit reads with conflict tracking and does not write, as their bytes:
 // each read's key and its conflict range, since it stores no value. RFC 6
-// §5.2's fourth tracked read, the offload fence, is also written, so fixed
+// §5.2's tracked read of the offload fence is also a write, so fixed
 // already counts it.
 //
 // decision: an offload commit's per-item reads (the file record, the

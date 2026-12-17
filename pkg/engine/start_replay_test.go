@@ -970,7 +970,9 @@ func TestStartCommitsAReplayInTransactionsWithinK(t *testing.T) {
 
 	txs := per.since(first)[:end-first]
 
-	wantWrites := []int{15, 14, 14, 13}
+	// Each transaction writes the file's own keys and one key per write;
+	// the first fills K, and the later ones stop a write short of it.
+	wantWrites := []int{k, k - 1, k - 1, k - 2}
 	if len(txs) != len(wantWrites) {
 		t.Fatalf("the replay's Commit took %d transactions, want %d", len(txs), len(wantWrites))
 	}

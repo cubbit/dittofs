@@ -99,10 +99,11 @@ func TestKeyFloor(t *testing.T) {
 // floorReads is the bytes of an offload commit's tracked reads beside the
 // fence, as RFC 6 §5.2 names them: its put intent, the primary's node
 // record, and one key record per material at the longest ID the provider
-// mints, every byte one the key encoding escapes. Their keys are built here
-// rather than by the store; how many materials and how long an ID are the
-// store's own bounds, which this does not check. A read's cost is its key
-// and its conflict range.
+// mints, every byte one the key encoding escapes. The list is assembled
+// here rather than taken from worstCosts, and the key-record key is built
+// from RFC 16's layout rather than by the store; how many materials and how
+// long an ID are the store's own bounds, which this does not check. A
+// read's cost is its key and its conflict range.
 func floorReads() int {
 	var ns entity.NamespaceID
 	reads := [][]byte{intentKey(ns, entity.BlockName{}), nodeKey(entity.NodeID{})}
@@ -176,10 +177,14 @@ func runKeyFloor(t *testing.T, open func(testing.TB) kv.KV) {
 			t.Fatal(err)
 		}
 		counts.TakeUpdates()
-		if _, err := f.s.Content().Commit(ctx, BlockCommit{Namespace: f.ns, Name: name, Chunks: chunks, Files: files}); err != nil {
+		if _, err := f.s.Content().Commit(ctx, BlockCommit{Namespace: f.ns, Name: name, Size: 4 * mib, Chunks: chunks, Files: files}); err != nil {
 			t.Fatalf("%s: commit within the floor's limits: %v", what, err)
 		}
-		got := counts.TakeUpdates().MostWrites
+		u := counts.TakeUpdates()
+		if u.Updates != 1 {
+			t.Errorf("%s took %d transactions, want 1", what, u.Updates)
+		}
+		got := u.MostWrites
 		if got != want {
 			t.Errorf("%s wrote %d keys, want %d", what, got, want)
 		}
