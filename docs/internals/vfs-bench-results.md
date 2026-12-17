@@ -252,7 +252,7 @@ Sizes are 4 KiB to 1 MiB; the journal row reads against its raw twin, as that do
 | J1 overwrite random | nosync 281 / 16349 (1.7%), 7180 / 28108 (26%), 9001 / 23697 (38%), 7368 / 24784 (30%); sync 10.7 / 2.7 (3.9×), 141 / 53.8 (2.6×), 338 / 179 (1.9×), 499 / 692 (72%) MiB/s |
 | J1 large sequential, 30 GiB | 197 / 894 MB/s (22%), p99-write 365 µs, p99-write-waited 367 µs, 107 spare-refusals/iter |
 | J2 write scaling, 1, 4, 16, 64 files | 451 / 554 (81%), 357 / 650 (55%), 275 / 884 (31%), 294 / 897 (33%) MiB/s |
-| J3 point lookups, 10³ to 10⁶ | 2.23, 2.28, 2.47, 2.69 µs |
+| J3 `ReadAt` point lookups, 10³ to 10⁶ | 2.23, 2.28, 2.47, 2.69 µs |
 | J3 warm 1 MiB read | 12.9 GB/s |
 
 ## The rule for later runs
