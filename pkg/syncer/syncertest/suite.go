@@ -76,9 +76,18 @@ type Env struct {
 	// Settle returns once every goroutine of the syncer, the store and the
 	// row has done all it can without time passing: each is blocked on what
 	// only another call, a release or the clock's moving ends. It moves no
-	// time. A row settles before it checks what needs no time to happen,
-	// such as a call entering a queue, or that something has not happened.
-	// Inside a bubble it is synctest.Wait; call it on one goroutine at a time.
+	// time. A row settles, on its own goroutine only, before it checks what
+	// needs no time to happen, such as a call entering a queue, or that
+	// something has not happened.
+	//
+	// decision: Settle is synctest.Wait, so an opener that gives it runs the
+	// rows under synctest.Test, and a goroutine blocked other than durably,
+	// on a lock held across a store call or a channel made outside the
+	// bubble, holds it. Outside a bubble no goroutine's state shows when all
+	// are blocked, so an opener over a real store can give only a real-time
+	// grace: its positive checks then fail on a slow host and its negative
+	// checks pass on one. A real-store opener overturns it: it then leaves
+	// the rows that settle to the bubble, or brings each wait an event.
 	Settle func()
 
 	// MaxChunk is the largest chunk a put through NewPut may carry, and

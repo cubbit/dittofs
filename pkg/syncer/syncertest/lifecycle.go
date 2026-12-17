@@ -100,8 +100,7 @@ func until(t *testing.T, e Env, what string, cond func() bool) {
 // settled reports whether cond holds once e has settled: once every
 // goroutine has done all it can without time passing. A row reads no clock
 // (RFC 3 §1.4), so it bounds a wait that needs no time to pass by the
-// settling, never by a count of polls, which runs out while the host leaves
-// the awaited goroutine unscheduled.
+// settling.
 func settled(e Env, cond func() bool) bool {
 	e.Settle()
 
@@ -404,7 +403,11 @@ func closeWaitsForTransfers(t *testing.T, e Env) {
 			upOnce.Do(func() { close(upStarted) })
 
 			err := up.Attempt(ctx, m)
-			notReturned(t, e, "Close", closed, "before the held upload's attempt returned")
+			// Not settled: this runs on the pool's goroutine, and only the
+			// row's goroutine settles.
+			if isDone(closed) {
+				t.Errorf("Close returned before the held upload's attempt returned, want it to wait")
+			}
 
 			return err
 		})
@@ -456,8 +459,8 @@ func closeWaitsForTransfers(t *testing.T, e Env) {
 		closeErr = e.Syncer.Close()
 	}()
 
-	// Close has begun once it refuses a new flow; a flow the poll opens first
-	// is closed again.
+	// Close has begun once it refuses a new flow; a flow it opened instead is
+	// closed again.
 	until(t, e, "Close refusing a new flow", func() bool {
 		g, err := e.Syncer.OpenFlow(id, false)
 		if err == nil {
@@ -617,9 +620,8 @@ func noSrcCallAfterUpload(t *testing.T, e Env) {
 		open()
 		e.Wait(done)
 
-		// The put succeeds or its ctx ends, so
-		// no pool retries it, and a call after Upload returned needs no time
-		// to start.
+		// The put succeeds or its ctx ends, so no pool retries it, and a call
+		// after Upload returned needs no time to start.
 		if settled(e, func() bool { return calls.Load() > 1 }) {
 			t.Errorf("%s: attempt called %d times, want once: a call after Upload returned", tc.name, calls.Load())
 		}

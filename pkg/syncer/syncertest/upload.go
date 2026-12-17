@@ -153,8 +153,8 @@ func (c *calls) wrap(attempt func(context.Context, remote.Meter) error) func(con
 func (c *calls) noLateCall(t *testing.T, e Env) {
 	t.Helper()
 
-	// The Upload returned, so no pool calls
-	// attempt again, and a late call needs no time to start.
+	// The Upload returned, so no pool calls attempt again, and a late call
+	// needs no time to start.
 	if settled(e, func() bool { return c.late.Load() > 0 }) {
 		t.Errorf("attempt called %d times after Upload returned, want none", c.late.Load())
 	}
