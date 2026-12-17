@@ -135,9 +135,7 @@ func overwritesOver(r kv.Reader, share entity.ShareID, file entity.FileID, e ent
 //
 // Each carved span but a zero ref's carries its chunk's Location, read in the
 // same transaction, so a reader comparing two answers sees a relocation
-// rather than a chunk moved between two reads. The callers that share the
-// lookup, a clone's batches and Allocation, need no location and pay nothing
-// for it.
+// rather than a chunk moved between two reads.
 func (c Content) Covering(ctx context.Context, share entity.ShareID, file entity.FileID, off, n int64) iter.Seq2[entity.Span, error] {
 	return func(yield func(entity.Span, error) bool) {
 		var spans []entity.Span
@@ -184,12 +182,10 @@ type blockIn struct {
 // profile.
 func locate(r kv.Reader, share entity.ShareID, spans []entity.Span) error {
 	var nss *shareNamespaces
-	chunks := map[chunkIn]int{}
-	var chunkKeys [][]byte
-	var chunkOf []chunkIn
-	spanChunk := make([]int, len(spans)) // index into chunkKeys, -1 for none
+	at := make([]chunkIn, len(spans)) // zero for a span with no chunk
+	recs := map[chunkIn]*chunkRecord{}
+	var chunks []chunkIn // recs' keys, in read order
 	for i, s := range spans {
-		spanChunk[i] = -1
 		if s.Class != entity.Carved || s.Ref.IsZeroRef() {
 			continue
 		}
@@ -204,69 +200,70 @@ func locate(r kv.Reader, share entity.ShareID, spans []entity.Span) error {
 		if err != nil {
 			return err
 		}
-		c := chunkIn{ns, s.Ref.Chunk}
-		j, ok := chunks[c]
-		if !ok {
-			j = len(chunkKeys)
-			chunks[c] = j
-			chunkKeys, chunkOf = append(chunkKeys, chunkKey(ns, c.h)), append(chunkOf, c)
+		at[i] = chunkIn{ns, s.Ref.Chunk}
+		if _, ok := recs[at[i]]; !ok {
+			recs[at[i]] = nil
+			chunks = append(chunks, at[i])
 		}
-		spanChunk[i] = j
 	}
-	if len(chunkKeys) == 0 {
+	if len(chunks) == 0 {
 		return nil
 	}
-	vals, err := r.GetMany(chunkKeys)
+	keys := make([][]byte, len(chunks))
+	for j, c := range chunks {
+		keys[j] = chunkKey(c.ns, c.h)
+	}
+	vals, err := r.GetMany(keys)
 	if err != nil {
 		return err
 	}
-	recs := make([]chunkRecord, len(vals))
-	blocks := map[blockIn]int{}
-	var blockKeys [][]byte
-	chunkBlock := make([]int, len(vals)) // index into blockKeys, -1 for none
+	sizes := map[blockIn]int64{} // -1 for a block that names no location
+	var blocks []blockIn         // sizes' keys, in read order
 	for j, v := range vals {
-		chunkBlock[j] = -1
 		if v == nil {
 			continue // pruned with its block
 		}
-		if recs[j], err = decodeChunk(chunkOf[j].h, v); err != nil {
+		rec, err := decodeChunk(chunks[j].h, v)
+		if err != nil {
 			return err
 		}
-		b := blockIn{chunkOf[j].ns, recs[j].Block}
-		k, ok := blocks[b]
-		if !ok {
-			k = len(blockKeys)
-			blocks[b] = k
-			blockKeys = append(blockKeys, blockKey(b.ns, b.name))
+		recs[chunks[j]] = &rec
+		b := blockIn{chunks[j].ns, rec.Block}
+		if _, ok := sizes[b]; !ok {
+			sizes[b] = -1
+			blocks = append(blocks, b)
 		}
-		chunkBlock[j] = k
 	}
-	if len(blockKeys) == 0 {
+	if len(blocks) == 0 {
 		return nil
 	}
-	if vals, err = r.GetMany(blockKeys); err != nil {
+	keys = make([][]byte, 0, len(blocks))
+	for _, b := range blocks {
+		keys = append(keys, blockKey(b.ns, b.name))
+	}
+	if vals, err = r.GetMany(keys); err != nil {
 		return err
 	}
-	sizes := make([]int64, len(vals)) // -1 for a block with no location
 	for k, v := range vals {
-		sizes[k] = -1
 		if v == nil {
 			continue
 		}
-		blk, _, err := decodeBlockHead(entity.BlockName{}, v)
+		blk, _, err := decodeBlockHead(blocks[k].name, v)
 		if err != nil {
 			return err
 		}
 		if blk.State != entity.BlockDeleted {
-			sizes[k] = blk.Size
+			sizes[blocks[k]] = blk.Size
 		}
 	}
-	for i, j := range spanChunk {
-		if j < 0 || chunkBlock[j] < 0 || sizes[chunkBlock[j]] < 0 {
+	for i, c := range at {
+		rec := recs[c]
+		if rec == nil {
 			continue
 		}
-		rec := recs[j]
-		spans[i].Loc = entity.Location{Block: rec.Block, Position: rec.Position, Length: rec.Length, BlockSize: sizes[chunkBlock[j]]}
+		if size := sizes[blockIn{c.ns, rec.Block}]; size >= 0 {
+			spans[i].Loc = entity.Location{Block: rec.Block, Position: rec.Position, Length: rec.Length, BlockSize: size}
+		}
 	}
 	return nil
 }
