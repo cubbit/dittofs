@@ -2173,7 +2173,7 @@ peak memory, and a result is recorded with the revision it measured.
 | --- | --- | --- | --- |
 | B1 | the syncer's own overhead | the same pool size, once through the syncer and once as raw calls on the in-memory store | throughput within a few percent of raw; no allocation per chunk once warm, buffers being reused |
 | B2 | scheduler cost | one transfer dispatched with 1, 10, 100 and 1,000 flows waiting | flat: DRR is O(1) per dispatch, outside §2.9's two exceptions *(the second added 2026-12-15, after the user's acceptance)* ([§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows)) |
-| B3 | fairness under load | one flow saturating uploads on a slow store; a second issuing uploads | the second flow's p99 wait within one round; while the second flow has work waiting, no dispatch takes the first past its cap; a fetch's wait beside the upload load reported apart |
+| B3 | fairness under load | one flow saturating uploads on a slow store; a second issuing uploads | the second flow's p99 wait within one round; while the second flow has work waiting and is not parked in debt *(added 2026-12-17, after the user's acceptance)*, no dispatch takes the first past its cap; a fetch's wait beside the upload load reported apart |
 | B4 | joined fetches | N readers on one cold chunk | one transfer, whatever N ([§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch)) |
 | B5 | the real link | the syncer over a local emulator of the remote service and over a real service, and raw calls on the same store at the same pool size: `codec.Store`'s put attempt and `Get`, encoding and checksum included, called directly at the configured `upload_workers` and `fetch_workers` | within a few percent of the raw calls; the gap is what the syncer costs on a real link |
 
@@ -2284,7 +2284,8 @@ benchmark:
   the user's acceptance)* (B2);
 - **fairness**: bytes dispatched per flow within one quantum, and no dispatch
   takes a flow or store past its cap while another has work waiting, a store
-  held at its throttle limit not counting as waiting (§2.9) (B3);
+  held at its throttle limit not counting as waiting, nor a flow parked in debt *(added 2026-12-17, after the user's acceptance)*
+  (§2.9) (B3);
 - **single flight**: one `Get` for N readers of one cold chunk (B4);
 - **peak in flight** never above the pool size (S1);
 - **retries** on a store in a scripted all-failing run never above its budget, and never more than four attempts per transfer (S21);
