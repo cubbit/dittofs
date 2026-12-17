@@ -146,7 +146,8 @@ func (e *Engine) Bind(ctx context.Context, s Share) error {
 		return err
 	}
 
-	// Answered before deviceFor, which reads the store.
+	// Answered before deviceFor, which reads the store with per-device
+	// journals on; after a Start the checks below answer in their order.
 	e.mu.Lock()
 	switch {
 	case e.closed.Load():
@@ -157,7 +158,7 @@ func (e *Engine) Bind(ctx context.Context, s Share) error {
 		e.mu.Unlock()
 
 		return &vfserr.Delay{Cause: vfserr.DelayFrozen}
-	case len(e.journals) == 0 && len(e.unsuitable) == 0 && len(e.owed) == 0:
+	case !e.started && len(e.journals) == 0:
 		e.mu.Unlock()
 
 		return errNotStarted

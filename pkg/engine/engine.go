@@ -275,7 +275,7 @@ func fraction(f float64) bool { return f > 0 && f < 1 }
 var errStarted = fmt.Errorf("engine: already started: %w", vfserr.ErrInvalid)
 
 // errDevices refuses a Start over more than one journal device without
-// per-device journals.
+// per-device journals; its text is the one from before them.
 var errDevices = fmt.Errorf("engine: more than one journal device, and no shard record names its share's journal: %w", errUnbuilt)
 
 // Start runs the start steps over shares, each complete before the next, and

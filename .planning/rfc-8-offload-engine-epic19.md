@@ -318,7 +318,7 @@ rows' own assertions are RFC 8 §15's text; a row's requirement here names the l
   shards on a device. A share has many shards and `entity.TagRecord` is one
   per share, so one identity field could not show a share whose shards name two journals:
   `entity.TagRecord` gains `Journals [][16]byte`, the distinct identities the share's shards name,
-  which `Tags` reads in the View that already reads each shard's `rm` row.
+  which `TagsWithJournals` reads in the View that already reads each shard's `rm` row.
   `Start` matches it against the identity `JournalID` answers for each device. A zero identity is
   allowed only while `Deps.Devices` names one device, and binds to it, with no backfill since
   installations are new ones only, and a second device is added only once placement exists (the §6.1
@@ -346,7 +346,7 @@ rows' own assertions are RFC 8 §15's text; a row's requirement here names the l
   the match: one share's shards on two journals are refused, since v1.1 places a share on one device.
   One caller records a device at a time (the initialisation step or a recovery import); a run whose
   device's index changed since it read it fails as a conflict and leaves the shards it renamed naming
-  its identity, which a rerun of the first run does not rename back, so a second concurrent caller
+  its identity, which a rerun of the run that committed first does not rename back, so a second concurrent caller
   needs the index to become a lock held across the rewrite first.
   Which device a new share goes to is the control plane's, a §6.1 row added here. Start over several
   devices lands in this epic (T19.6, 5 man-days), as the user decided on 2026-11-26: two rows this
