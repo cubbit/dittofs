@@ -496,7 +496,10 @@ func benchFairness(b *testing.B) {
 // A flow parked in debt is not work waiting and holds no other flow at its
 // cap (RFC 3 §2.9), so overCap leaves such dispatches out and is 0 on a
 // correct syncer; raw keeps them, and reads above 0 as often as B parks,
-// which follows the real time B's puts hold their workers.
+// which follows the real time B's puts hold their workers. A flow whose
+// head waits out a throttled try's backoff is off the ring too and holds no
+// one at its cap; overCap does not leave those out, and holds at 0 only
+// because B3's store never throttles. Leave them out too if it ever does.
 type fairness struct {
 	a, b syncer.FlowID
 	cap  int
