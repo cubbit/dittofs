@@ -10,8 +10,8 @@ import "fmt"
 // displacement and eviction, and dropped by Leave. A queue length bounds a
 // flow's entries, and a join adds none, so it is never refused as QueueFull.
 // The first admitted join of an entry queued fresh converts it: its
-// starter's waiter becomes a joined caller of its flow (Join says when the
-// starter leaves with Leave), and the entry holds no waiter of its own from
+// starter's waiter becomes a joined caller of its flow (Join's doc says
+// when the starter leaves with Leave), and the entry holds no waiter of its own from
 // then on, a Requeue of it adding none. Any other entry keeps its own waiter
 // whenever queued, its starter's, as Requeue gives it, whatever its joins. So
 // each caller is one waiter, and waiters and running entries not converted
@@ -121,15 +121,13 @@ func (s *Sched) Leave(f FlowKey, c Class) {
 // or behind f's released requeued entries if it is requeued, where its
 // charge falls on f's demand deficit when it is dispatched. It is never
 // refused for the queue's length, which it may pass by the entries moved in,
-// as eviction may. No caller's waiter moves: the starter's stays on its flow
-// and the demanding caller's on f. It panics on an entry not queued or not
+// as eviction may. No joined caller's waiter moves: the demanding caller's
+// stays on f, and a converted entry's starter on its own flow. It panics on an entry not queued or not
 // joined, and on a flow not open on e's store.
 //
 // decision: a requeued entry keeps its admission and its backoff, since
 // requeued entries lead a queue, and the waiter it holds unless converted,
-// its starter's, moves with it, as its queue counts it: against the
-// rule that a re-home moves no waiter, which names callers' waiters alone.
-// Its backoff then holds f's demand queue, as any requeued entry holds its
+// its starter's, moves with it, as its queue counts it. Its backoff then holds f's demand queue, as any requeued entry holds its
 // flow's, until Release. Convert that waiter to its starter's joined caller
 // at the join instead if the pool cannot tell which flow it sits on.
 func (s *Sched) Rehome(e *Entry, f FlowKey) {
