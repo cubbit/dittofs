@@ -116,6 +116,14 @@ func statPath(p string) (string, os.FileInfo, error) {
 	return real, fi, err
 }
 
+// salvagePathID, the identity of a directory on this host, has a reader on
+// Linux, macOS and Windows only.
+//
+// decision: no other platform has a reader, so the engine does not build on
+// one, as the journal's own platform check does not: the journal's platforms
+// are these three (RFC 28 Appendix A). A platform that joins that appendix
+// adds its reader, or a refusal of every path, beside these.
+
 // apfsDisk matches the whole disk of a macOS mount source: every volume
 // diskNsM of an APFS container diskN shares its free space.
 var apfsDisk = regexp.MustCompile(`^/dev/(disk[0-9]+)s[0-9]+`)

@@ -1,6 +1,6 @@
 22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw,errors=remount-ro
 39 22 8:32 / /srv/hidden rw,relatime shared:19 - ext4 /dev/sdc rw
-40 22 8:48 / /srv rw,relatime shared:20 - ext4 /dev/sdd rw
+40 22 259:5 / /srv rw,relatime shared:20 - ext4 /dev/nvme0n1 rw
 30 22 0:45 /@journal /srv/btrfs/journal rw,relatime shared:10 - btrfs /dev/sdb rw,space_cache=v2,subvolid=256,subvol=/@journal
 31 22 0:46 /@salvage /srv/btrfs/salvage rw,relatime shared:11 - btrfs /dev/sdb rw,space_cache=v2,subvolid=257,subvol=/@salvage
 32 22 0:50 / /srv/zfs/journal rw,relatime shared:12 - zfs tank/journal rw,xattr,noacl
@@ -13,3 +13,5 @@
 41 22 7:0 / /srv/loop rw,relatime shared:21 - ext4 /dev/loop0 rw
 42 22 230:0 / /srv/zvol rw,relatime shared:22 - ext4 /dev/zd0 rw
 43 22 259:0 / /srv/looppart rw,relatime shared:23 - ext4 /dev/loop0p1 rw
+44 40 259:1 / /srv/md/journal rw,relatime shared:24 - ext4 /dev/md0p1 rw
+45 40 259:2 / /srv/md/salvage rw,relatime shared:25 - ext4 /dev/md0p2 rw

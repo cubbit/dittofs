@@ -217,6 +217,14 @@ func readTrim(root fs.FS, name string) string {
 // of their own, each a disk or a disk's partition, which sys/block does not
 // list.
 func leaves(root fs.FS, name string) ([]string, error) {
+	// A partition is listed under its disk, not sys/block: one of a disk with
+	// slaves, a partitioned RAID or device-mapper device, reaches its slaves.
+	if parts, _ := fs.Glob(root, path.Join(sysBlock, "*", name, "partition")); len(parts) > 0 {
+		parent := path.Base(path.Dir(path.Dir(parts[0])))
+		if slaves, _ := fs.ReadDir(root, path.Join(sysBlock, parent, "slaves")); len(slaves) > 0 {
+			return leaves(root, parent)
+		}
+	}
 	slaves, err := fs.ReadDir(root, path.Join(sysBlock, name, "slaves"))
 	if errors.Is(err, fs.ErrNotExist) || (err == nil && len(slaves) == 0) {
 		for _, prefix := range diskPrefixes {
