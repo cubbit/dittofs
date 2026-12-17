@@ -89,6 +89,37 @@ func TestStepRecorderKeepsOnlyTheOpenWindow(t *testing.T) {
 	})
 }
 
+// A record that waited for the lock across a window's close and the next open
+// must not land in the new window: its step ended in the old one.
+func TestStepRecorderDropsWhatWaitedAcrossAWindow(t *testing.T) {
+	s := openSteps()
+	w := s.window.Load()
+
+	s.closeWindow()
+	s.openWindow()
+	s.recordIn(w, "stale", time.Millisecond)
+	s.record("fresh", 2*time.Millisecond)
+
+	wantSteps(t, s.closeWindow(), stepSamples{"fresh": {2 * time.Millisecond}})
+}
+
+func TestStepSamplesReportEmpty(t *testing.T) {
+	got := metricSink{}
+	stepSamples{}.report(got)
+
+	if len(got) != 0 {
+		t.Errorf("reported metrics of no steps = %v, want none", got)
+	}
+
+	// A step with no sample reports zeros rather than failing.
+	stepSamples{"a": nil}.report(got)
+
+	want := metricSink{"step-a-p50-µs": 0, "step-a-p99-µs": 0, "step-a-n": 0}
+	if !maps.Equal(got, want) {
+		t.Errorf("reported metrics of a step with no sample = %v, want %v", got, want)
+	}
+}
+
 func TestStepSamplesReport(t *testing.T) {
 	a := make([]time.Duration, 0, 100)
 	for i := 100; i >= 1; i-- {
@@ -305,11 +336,18 @@ func TestTimedTracer(t *testing.T) {
 
 	// The kit's tracer, reading the clock once as each span opens, so the
 	// opening takes an interval of its own and a span timed from after it
-	// shows.
+	// shows, and keeping the error each span ends with, which the kit drops.
+	var ended []error
+
 	ticking := func(ctx context.Context, op string, attrs ...slog.Attr) (context.Context, func(error)) {
 		steps.now()
 
-		return c.Trace(ctx, op, attrs...)
+		ctx, end := c.Trace(ctx, op, attrs...)
+
+		return ctx, func(err error) {
+			ended = append(ended, err)
+			end(err)
+		}
 	}
 	trace := timedTracer(steps, ticking)
 
@@ -318,8 +356,13 @@ func TestTimedTracer(t *testing.T) {
 	// ends.
 	ctx, endOuter := trace(t.Context(), "engine.sync")
 	_, endInner := trace(ctx, "engine.existence_commit")
-	endInner(nil)
+	boom := errors.New("boom")
+	endInner(boom)
 	endOuter(nil)
+
+	if len(ended) != 2 || !errors.Is(ended[0], boom) || ended[1] != nil {
+		t.Errorf("errors the inner spans ended with = %v, want [boom <nil>]", ended)
+	}
 
 	// The engine kit's tracer keeps a span once ended, under the span of the
 	// context it was opened in.

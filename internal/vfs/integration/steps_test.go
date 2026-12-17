@@ -18,7 +18,7 @@ import (
 )
 
 // stepRecorder keeps how long each step of a benchmark's calls took, by step
-// name, while a window is open, and drops what ends outside one. The engine
+// name, while a window is open, and drops what is recorded outside one. The engine
 // benchmarks open a window around each burst they time and report each
 // step's p50, p99 and count beside their own metrics, so a slow p99 shows
 // where the time went. The steps, each timed by a wrapper the benchmark
@@ -36,9 +36,15 @@ import (
 //     store's transactions, as timedKV says;
 //   - chmod: a B7 storm chmod.
 //
-// A step is kept when it is recorded while a window is open, whoever started
-// it, so a step running across a window's edge counts in the window it is
-// recorded in.
+// A step is kept when it is recorded in a window, whichever window it started
+// in. One recorded with no window open is dropped, and so is one that began
+// to be recorded in a window that closed before it took the lock, even when
+// the next window is open by then.
+//
+// Every wrapper reads the clock around its call and records the step, so the
+// totals a benchmark keeps under their old metric names now include that
+// cost, which a comparison with an earlier run, baseline.txt among them, must
+// allow for: the control is the same benchmark on develop.
 //
 // Steps overlap, so their rows must not be summed: the store reads inside
 // engine-allocation, which asks the store, also count in store-view and
@@ -49,16 +55,24 @@ import (
 // commitThrough, for a commit that overwrites committed content, and the
 // marks wait, after every commit; a marks wait that syncs the file again does
 // it outside engine-sync. Together they are about engine-commit less
-// engine-sync and existence-overwrites. Badger's sync is inside
-// store-update-commit, for an Update that succeeds, and store-view-wait; the
-// sync of an Update that fails is in store-update only. Time them alone through a span
-// or a store metric once a p99 needs them apart.
+// engine-sync and existence-overwrites. commitThrough waits on the group
+// commit, whose journal sync, in syncAndCommit, is in no step, and whose
+// existence commit is engine-existence-commit: that step runs inside the wait,
+// so it lies inside engine-commit less those two as well. Badger's sync is
+// inside store-update-commit, for an Update that succeeds, and
+// store-view-wait; the sync of an Update that fails is in store-update only.
+// Time them alone through a span or a store metric once a p99 needs them
+// apart.
 type stepRecorder struct {
 	now func() time.Time
 
-	// open is written under mu; record also reads it without, so that a step
-	// that ends outside a window takes no lock.
-	open atomic.Bool
+	// open and window are written under mu; record also reads them without,
+	// so that a step that ends outside a window takes no lock. window counts
+	// the windows opened, so a record that waited for the lock across a
+	// window's close and the next open sees it is not in the window it began
+	// in.
+	open   atomic.Bool
+	window atomic.Uint64
 
 	mu   sync.Mutex
 	took stepSamples
@@ -78,25 +92,35 @@ func newStepRecorder(now func() time.Time) *stepRecorder {
 
 // record keeps that step name took d, if a window is open.
 func (s *stepRecorder) record(name string, d time.Duration) {
+	// The window is read before open, so a window opened after this read is
+	// never the one the step is kept in.
+	w := s.window.Load()
 	if !s.open.Load() {
 		return
 	}
 
+	s.recordIn(w, name, d)
+}
+
+// recordIn keeps that step name took d, if window w is the open one.
+func (s *stepRecorder) recordIn(w uint64, name string, d time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	// The window may have closed before the lock was taken.
-	if s.open.Load() {
+	// The window may have closed, and another opened, before the lock was
+	// taken.
+	if s.open.Load() && s.window.Load() == w {
 		s.took[name] = append(s.took[name], d)
 	}
 }
 
-// openWindow starts keeping what ends from now on.
+// openWindow starts keeping what is recorded from now on.
 func (s *stepRecorder) openWindow() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	s.took = stepSamples{}
+	s.window.Add(1)
 	s.open.Store(true)
 }
 
@@ -157,7 +181,7 @@ func (t timedKV) Update(ctx context.Context, fn func(kv.Txn) error) error {
 	end := t.steps.now()
 	t.steps.record("store-update", end.Sub(start))
 
-	if err == nil {
+	if err == nil && !fnEnd.IsZero() {
 		t.steps.record("store-update-commit", end.Sub(fnEnd))
 	}
 

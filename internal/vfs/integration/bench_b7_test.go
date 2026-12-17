@@ -265,9 +265,9 @@ func (s *storm) chmod(ctx context.Context, c *bench, j stormJob) {
 	s.mu.Unlock()
 
 	ch := vfs.AttrChange{Attrs: entity.Attrs{}.WithMode(j.mode)}
-	start := time.Now()
+	start := c.steps.now()
 	_, err := c.fs.SetAttr(ctx, c.admin, vfs.Target{H: c.files[j.file]}, ch)
-	c.steps.record("chmod", time.Since(start))
+	c.steps.record("chmod", c.steps.now().Sub(start))
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
