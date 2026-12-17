@@ -95,9 +95,10 @@ func check(ctx context.Context, s *store) (Claim, verdict, error) {
 	// decision: step 5 reads versioning after steps 1 to 4 have written, in
 	// Appendix C.4's order, and the cleanup deletes carry no version ID; so on
 	// a versioned bucket an open leaves noncurrent versions of the check's
-	// keys, which a mutable store never deletes: the small ones on every open,
-	// and one as large as the largest object, the put limit, about 65 MiB at
-	// the defaults, on the open that proves put integrity, once per client.
+	// keys, which a mutable store never deletes: steps 2 to 4's small ones on
+	// every open, and step 1's, one as large as the largest object, the put
+	// limit, about 65 MiB at the defaults, only on the open that proves put
+	// integrity, once per client.
 	// Read versioning before step 1 if refused opens on versioned buckets
 	// turn out to repeat.
 	if err := judgeSettings(ctx, c, s.prefix, ch, largest, &v); err != nil {
