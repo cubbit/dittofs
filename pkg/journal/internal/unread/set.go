@@ -440,22 +440,17 @@ func (s *Set) PruneDead(seg core.SegmentID, offs []int64) {
 
 // Due returns every unread range whose last try is at least every before
 // now, stamping each as tried at now, so a periodic re-read reads a range
-// once per period whatever else reads it. next is the Elapsed at which the
-// earliest range not yet due will be, or now+every when none waits.
+// once per period whatever else reads it. next is Next's answer once the
+// ranges handed out are stamped.
 func (s *Set) Due(now, every time.Duration) (due []Ref, next time.Duration) {
-	next = now + every
 	if s.suspect.Load() == 0 {
-		return nil, next
+		return nil, now + every
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, offs := range s.entries {
 		for off, ref := range offs {
-			if ref.Verified {
-				continue
-			}
-			if at := ref.Tried + every; at > now {
-				next = min(next, at)
+			if ref.Verified || ref.Tried+every > now {
 				continue
 			}
 			ref.Tried = now
@@ -463,7 +458,33 @@ func (s *Set) Due(now, every time.Duration) (due []Ref, next time.Duration) {
 			due = append(due, ref)
 		}
 	}
-	return due, next
+	return due, s.nextLocked(now, every)
+}
+
+// Next returns the Elapsed at which the earliest unread range comes due, from
+// each range's own last try, or now+every when none is unread.
+func (s *Set) Next(now, every time.Duration) time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.nextLocked(now, every)
+}
+
+func (s *Set) nextLocked(now, every time.Duration) time.Duration {
+	next, any := time.Duration(0), false
+	for _, offs := range s.entries {
+		for _, ref := range offs {
+			if ref.Verified {
+				continue
+			}
+			if at := ref.Tried + every; !any || at < next {
+				next, any = at, true
+			}
+		}
+	}
+	if !any {
+		return now + every
+	}
+	return next
 }
 
 // Attempted stamps ref's range as tried at now: the time a re-read of it

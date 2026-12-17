@@ -310,11 +310,12 @@ func (c *Core) readPieceRecord(ctx context.Context, ref segment.Ref, identity co
 // marking the record unread. Overturned by a Try variant that takes the
 // read's classification per attempt.
 func (c *Core) readRecordHeld(ctx context.Context, st *segment.Stream, id core.FileID, at index.RecordAt, pieces []index.Placed, bp *[]byte, needMTime bool) (payload recordPayload, h format.RecordHeader, mtime int64, verdict recordVerdict, err error) {
-	// The range's length is the bytes the read asks for: the header and the
-	// body that holds every piece, the record's size as far as the index
-	// can tell without its header.
-	ref := unread.Ref{SegmentRange: core.SegmentRange{Segment: at.Segment, Off: int64(at.Offset),
-		Len: format.RecordHeaderSize + coveredBody(pieces)}, Kind: unread.Content, File: id}
+	// The range carries no length: the pieces size the read, not the record —
+	// a fill's span runs past it, a partial read's stops short — and a mark
+	// follows a read that returned no header to take the length from. A zero
+	// length names exactly the record at its offset.
+	ref := unread.Ref{SegmentRange: core.SegmentRange{Segment: at.Segment, Off: int64(at.Offset)},
+		Kind: unread.Content, File: id}
 	// A Direct-marked ref answers the tail-origin rule: the set's stored
 	// entry carries the flag, not the fresh ref, so the question reads the
 	// set. Only a direct read — the device's own bytes, past the page

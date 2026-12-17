@@ -27,6 +27,7 @@ func TestUnreadRaiseTimes(t *testing.T) {
 	}{
 		{"within 15 min", 10 * time.Minute, 4096, true},
 		{"within 15 min, its length learnt", 10 * time.Minute, 4200, true},
+		{"at exactly 15 min", reraiseWindow, 4096, true},
 		{"past 15 min", reraiseWindow + time.Second, 4096, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -17,34 +17,53 @@ const unreadRetryEvery = 60 * time.Second
 // retryUnreadPass makes one read attempt of every unread range due on the
 // journal's clock, as a gated read retries it, and stamps each attempt's end
 // as the time its next re-read counts from. A failure changes nothing. It
-// returns the Elapsed at which the next range is due.
+// returns the Elapsed at which the next range is due, from each range's own
+// last try.
 func (c *Core) retryUnreadPass(ctx context.Context) time.Duration {
 	due, next := c.unread.Due(c.clock.Elapsed(), unreadRetryEvery)
+	if len(due) == 0 {
+		return next
+	}
 	for _, ref := range due {
 		if ctx.Err() != nil {
 			break
 		}
 		switch {
-		case ref.Kind == unread.Content && ref.File != (core.FileID{}):
-			at := index.RecordAt{Segment: ref.Segment, Offset: uint32(ref.Off)}
-			c.retryContent(ctx, c.streams.For(ref.File), ref.File, at)
+		case ref.File == (core.FileID{}):
+			// A record no file owns — a forget, an unhold, a reconcile, or
+			// one a repack carried — reads by its own header.
+			c.retryFilelessUnread(ref)
 		case ref.Kind == unread.Content:
-			// ponytail: a content ref whose file the marking path did not
-			// know is left to the accesses that name it; no run-time path
-			// marks one. Read it by its header once one does.
-		case ref.File != (core.FileID{}):
+			c.retryContentUnread(ctx, ref)
+		default:
 			// An index refusal is the next gated read's to answer.
 			_ = c.retryHeaderOnly(ref)
-		case ref.Tag != 0:
-			c.retryForgetUnread(ref)
 		}
-		// An attempt that stalled past the period counts from its end, so
-		// the next re-read of the range does not follow it at once.
-		end := c.clock.Elapsed()
-		c.unread.Attempted(ref, end)
-		next = min(next, end+unreadRetryEvery)
+		c.unread.Attempted(ref, c.clock.Elapsed())
 	}
-	return next
+	return c.unread.Next(c.clock.Elapsed(), unreadRetryEvery)
+}
+
+// retryContentUnread re-reads one unread content record of a file. A dead
+// record — one the index no longer names — backs nothing and leaves the set,
+// as reclaim would prune it. Bytes that come back and do not verify keep the
+// range unread: readRecordHeld cleared it on the bytes alone, and only an
+// access that reads the record hands it to Corrupt.
+//
+// decision: the worker keeps a non-verifying record unread rather than taking
+// it to Corrupt itself, so the damage stays reported until an access reads the
+// record and the read path judges it, as RFC 28 section 3.3 checks the
+// re-read's bytes as any read's. Overturned by a scrub that judges a segment's
+// records with no access asking.
+func (c *Core) retryContentUnread(ctx context.Context, ref unread.Ref) {
+	at := index.RecordAt{Segment: ref.Segment, Offset: uint32(ref.Off)}
+	_, live, verdict := c.retryContent(ctx, c.streams.For(ref.File), ref.File, at)
+	switch {
+	case !live:
+		c.unread.PruneDead(ref.Segment, []int64{ref.Off})
+	case verdict != 0 && verdict != recordVerifies:
+		c.unread.Mark(ref)
+	}
 }
 
 // startUnreadRetrier starts c's re-read worker, which runs retryUnreadPass

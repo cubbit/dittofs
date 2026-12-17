@@ -44,12 +44,12 @@ func (c *Core) retryGatedUnread(ctx context.Context, id core.FileID, tag core.Sh
 			return err
 		}
 		if ref.File == (core.FileID{}) {
-			// A forget's gate: every access retries the record too —
-			// "until the record reads, by whatever access" applies to a
-			// forget like any kind — but the file's caller owns no
+			// A tag's gate — a forget's or an unhold's: every access retries
+			// the record too — "until the record reads, by whatever access"
+			// applies to these like any kind — but the file's caller owns no
 			// distinct target: the retry reads the record by its own
-			// placement and clears the unread state when its bytes verify.
-			c.retryForgetUnread(ref)
+			// placement and ends the unread state when its bytes verify.
+			c.retryFilelessUnread(ref)
 			continue
 		}
 		if err := c.retryHeaderOnly(ref); err != nil {
@@ -65,6 +65,11 @@ func (c *Core) retryGatedUnread(ctx context.Context, id core.FileID, tag core.Sh
 // and against writes: two readers of a gated file apply a given record once,
 // whichever reached it first — the re-apply's own Gated check answers the
 // second. An index refusal is returned.
+//
+// ponytail: the domain is held across the device read, so a re-read on a slow
+// device stalls the file's writes for as long, now every 60 s from the re-read
+// worker with no client asking too. Read the record outside the domain and
+// take it only for the apply once a profile shows writes waiting on it.
 func (c *Core) retryHeaderOnly(ref unread.Ref) error {
 	unlock := c.domains.Lock(ref.File)
 	defer unlock()
@@ -78,48 +83,56 @@ func (c *Core) retryHeaderOnly(ref unread.Ref) error {
 	return nil
 }
 
-// retryForgetUnread reads one forget-shaped ref and, when its bytes verify,
-// ends its unread state alone: the segment stops being suspect, but the TAG
-// gate the set's TagsUnread answers stands — the running journal drops
-// nothing on a read, so the next open's kinds pass consumes the record — the
+// retryFilelessUnread reads one ref no file owns — a forget or an unhold,
+// which gate their tag, a reconcile or reconciled record, which gate nothing,
+// or a record a repack carried — by its own header at its own place, and,
+// when its bytes verify, ends its unread state: the segment stops being
+// suspect. A header-only kind's gate stands — the running journal applies none
+// of these on a read, so the next open's kinds pass consumes the record — the
 // RFC's own split between the unread state (ends at the read) and a kind's
-// effect (ends at the phase that owns it). A read that fails changes
-// nothing.
-func (c *Core) retryForgetUnread(ref unread.Ref) {
+// effect (ends at the phase that owns it), and the set's Holds keeps the
+// segment until then. A carried content ref gates nothing, so its read clears
+// it, as the repack's own read would. A read that fails, or bytes that are not
+// the record's or do not verify, change nothing.
+func (c *Core) retryFilelessUnread(ref unread.Ref) {
 	if !c.unread.Gated(ref) {
-		return // another access cleared the tag gate whole
+		return // another access cleared the ref whole
 	}
 	r, err := c.streams.Stream(0).AcquireRead(ref.Segment)
 	if err != nil {
 		return
 	}
 	defer r.Release()
-	if ref.Len < format.RecordHeaderSize {
-		return
-	}
-	b := make([]byte, ref.Len)
-	read := func() (int, error) {
+	read := func(b []byte) bool {
+		var n int
+		var rerr error
 		if ref.Direct {
-			return r.ReadAtDirect(b, ref.Off)
+			n, rerr = r.ReadAtDirect(b, ref.Off)
+		} else {
+			n, rerr = r.ReadAt(b, ref.Off)
 		}
-		return r.ReadAt(b, ref.Off)
+		return (rerr == nil || errors.Is(rerr, io.EOF)) && n == len(b)
 	}
-	n, rerr := read()
-	if rerr != nil || int64(n) < ref.Len {
+	hb := make([]byte, format.RecordHeaderSize)
+	if !read(hb) {
 		return // still unread
 	}
-	h, derr := format.DecodeRecordHeader(b[:format.RecordHeaderSize], c.identity, ref.Segment, ref.Off)
-	if derr != nil || h.Kind != format.KindForget || h.Size() != ref.Len {
+	h, derr := format.DecodeRecordHeader(hb, c.identity, ref.Segment, ref.Off)
+	if derr != nil || h.File != (core.FileID{}) || (ref.Record != 0 && h.Kind != ref.Record) ||
+		(ref.Len > format.RecordHeaderSize && h.Size() != ref.Len) || h.Size() > c.set.Cap()-ref.Off {
 		return // bytes that are not the record's own
+	}
+	b := make([]byte, h.Size())
+	if !read(b) {
+		return
 	}
 	if _, verr := format.VerifyRecordBody(b[format.RecordHeaderSize:], c.identity, h); verr != nil {
 		return
 	}
-	// A forget's effect drops nothing at run time: the record's bytes have
-	// read, so its segment stops being suspect, but the TAG gate stands —
-	// the next open's kinds pass consumes the record — and the set's Holds
-	// keeps the segment from unlinking until it does, for the record must
-	// survive for that pass to read.
+	if ref.Kind == unread.Content {
+		c.unread.Clear(ref)
+		return
+	}
 	c.unread.Verify(ref)
 }
 
@@ -370,7 +383,7 @@ func (c *Core) contentUnread(ctx context.Context, id core.FileID, applied *core.
 			return false, err
 		}
 		at := index.RecordAt{Segment: ref.Segment, Offset: uint32(ref.Off)}
-		held, live := c.retryContent(ctx, st, id, at)
+		held, live, _ := c.retryContent(ctx, st, id, at)
 		if !live {
 			continue // dead: nothing serves from it
 		}
@@ -396,10 +409,11 @@ func (c *Core) contentUnread(ctx context.Context, id core.FileID, applied *core.
 // overwritten before any access tried it — so a read that returns bytes
 // clears it and one that fails keeps it unread. live is false for a record
 // the index no longer names: it is dead, nothing serves from it and nothing
-// reads it. held is the record's held pieces.
-func (c *Core) retryContent(ctx context.Context, st *segment.Stream, id core.FileID, at index.RecordAt) (held []index.Piece, live bool) {
+// reads it. held is the record's held pieces. verdict is the read's verdict
+// over the bytes it returned, and 0 when no read returned bytes.
+func (c *Core) retryContent(ctx context.Context, st *segment.Stream, id core.FileID, at index.RecordAt) (held []index.Piece, live bool, verdict recordVerdict) {
 	if !c.index.Names(id, at) {
-		return nil, false
+		return nil, false, 0
 	}
 	held = c.index.HeldAt(id, at)
 	var pieces []index.Placed
@@ -421,10 +435,14 @@ func (c *Core) retryContent(ctx context.Context, st *segment.Stream, id core.Fil
 	}
 	if len(pieces) > 0 {
 		bp := recordBufs.Get().(*[]byte)
-		_, _, _, _, _ = c.readRecordHeld(ctx, st, id, at, pieces, bp, false)
+		var err error
+		_, _, _, verdict, err = c.readRecordHeld(ctx, st, id, at, pieces, bp, false)
 		recordBufs.Put(bp)
+		if err != nil {
+			verdict = 0
+		}
 	}
-	return held, true
+	return held, true, verdict
 }
 
 // aboveApplied reports whether the record at at carries a version above
