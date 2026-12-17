@@ -83,16 +83,16 @@ code PRs close them).
 - [ ] **Step 1: #3784.** RFC 8 §2.5: narrow "not recorded for this node's device" in the list of
   refusals that do not fail `Start` to "a journal found but not recorded". Step 1 gets 2
   sentences: nothing recorded and no journal in the directory → `Start` fails as uninitialised and
-  creates nothing; nothing recorded and a segment but no `format` file → the device's shares are
+  creates nothing; nothing recorded, the metadata store present, and a segment but no `format` file → the device's shares are
   refused by name and `Start` goes on, and the directory is never opened as a new journal.
   RFC 28 §3.4: add the `ErrUnidentified` outcome for zero `expect`, and leave "a start cannot
   proceed" to RFC 8. RFC 0 §10: "a store that records a journal and finds none is Journal device
   lost". Epic 6 R16 and R18: add the `ErrUnidentified` case with zero `expect`.
 - [ ] **Step 2: #3513.** RFC 28 §2.2, after "A recycle that fails is an unlink": a paragraph
-  "An unlink that fails retires nothing": the segment stays in the set and accounted at its cap;
+  "An unlink that fails retires nothing": the segment stays in the set and accounted at its size;
   the journal retries it until it succeeds or the journal closes; a name already absent is an
   unlink done; each failure is counted in `unlink_failures` and does not by itself make the
-  journal read-only; a crash with the unlink pending is §3.4's orphan case. RFC 1 §3.9: add the
+  journal read-only (an `EROFS` still does); a crash with the unlink pending is §3.4's orphan case. RFC 1 §3.9: add the
   `unlink_failures` row. RFC 1 §9.4 Group B: a row "unlink fails, then succeeds" (seam fails
   `remove` with EIO; used bytes unchanged, counter 1; after the fault clears, freed).
 - [ ] **Step 3: #3601.** RFC 28 Appendix A, after the copy-on-write paragraph: the journal's
@@ -100,8 +100,9 @@ code PRs close them).
   zeros written at allocation (NTFS). `Init` and open refuse such a directory, and open refuses
   such a segment, with the unsuitable-storage error naming the path and the rule; the journal never
   clears the attribute. Then a named exception: on ZFS with compression on, allocation reserves no
-  blocks, an append can fail with a no-space error, no data is lost, and the journal accepts it.
-  Add NTFS compression to the "refused at `Init` as well as at open" list. RFC 1 §9.4 Group A:
+  blocks, an append can fail with a no-space error, the failed write returns its error so nothing acknowledged is lost, and the journal accepts it.
+  Scope the "refused at `Init` as well as at open" list to directory refusals, and make the
+  compressed-segment refusal open-only. RFC 1 §9.4 Group A:
   2 rows (compressed directory refused at start; a hand-compressed segment refused at open).
 - [ ] **Step 4: #2985.** RFC 18 §2.3 rule 4: 1 paragraph on how the default `id_range` meets
   client ranges, in 3 cases: Kerberos (owners travel as names, no clash); `AUTH_SYS` with

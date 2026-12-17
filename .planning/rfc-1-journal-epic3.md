@@ -160,9 +160,9 @@ or the check and the later epic acts on it.
 | Appendix A | "Open **MUST** refuse a copy-on-write filesystem mounted without cache flushes (`nobarrier` on Btrfs)" | 3.11; epic 7 |
 | Appendix A | "Open **MUST** refuse a filesystem mounted without cache flushes where the mount options say so (`nobarrier` or `barrier=0` on ext4, `nobarrier` on older XFS)" | 3.11; epic 7 |
 | Appendix A | "Open **MUST** refuse a volume whose write-cache buffer flushing is turned off by policy, where the platform reports it" | 3.12; epic 7 |
-| Appendix A | "The journal's directory and its segments **MUST NOT** have such compression": a directory refused at `Init` and at open, a segment at open | 3.12; epic 7 |
+| Appendix A | "The journal's directory and its segments **MUST NOT** have NTFS compression": a directory refused at `Init` and at open, a segment at open | 3.12; epic 7 |
 | Appendix A | "The same check **MUST** refuse a directory that holds a file without the attribute" | 3.11; epic 7 |
-| Appendix A | "**Every refusal of this appendix is made at `Init` as well as at open**, and returns `ErrUnsuitableStorage`", `Init` "before it creates any file and before it checks that the directory is empty"; open "before it writes anything, and not on a directory that does not exist" | 3.11, 3.12 (the probe); epic 7 (`Init` and open call it, and return the error) |
+| Appendix A | "**Every directory refusal of this appendix is made at `Init` as well as at open**", the compressed-segment refusal at open only, each returning `ErrUnsuitableStorage`, `Init` "before it creates any file and before it checks that the directory is empty"; open "before it writes anything, and not on a directory that does not exist" | 3.11, 3.12 (the probe); epic 7 (`Init` and open call it, and return the error) |
 
 ---
 
@@ -776,7 +776,7 @@ commits its fuzz target with a seed corpus, and every golden vector follows D1.
 - **Requirements:**
   - RFC 28 Appendix A: "Open **MUST** refuse a volume whose write-cache buffer flushing is
     turned off by policy, where the platform reports it".
-  - RFC 28 Appendix A: "The journal's directory and its segments **MUST NOT** have such
+  - RFC 28 Appendix A: "The journal's directory and its segments **MUST NOT** have NTFS
     compression" and "It **MUST NOT** clear the attribute itself".
 - **Done when:**
   - in `TestCheckWriteCachePolicy`, against recorded device answers, the policy-off case

@@ -35,8 +35,8 @@ call* marks a choice the design's author made and the owner approved with the de
 ### Docs PR 1: journal storage, start rules and identity
 
 - **#3784.** RFC 8 §2.5 step 1: with nothing recorded and a directory that holds no journal, `Start`
-  fails as uninitialised and creates nothing. With nothing recorded and a segment but no `format`
-  file, the device's shares are refused by name (`ErrUnidentified`) and `Start` goes on. Narrow the
+  fails as uninitialised and creates nothing. With nothing recorded, the metadata store present, and a segment but no
+  `format` file, the device's shares are refused by name (`ErrUnidentified`) and `Start` goes on. Narrow the
   §2.5 list of refusals to "a journal found but not recorded". RFC 28 §3.4 gets the third outcome.
   RFC 0 §10: "a store that records a journal and finds none". Epic 6 R16 and R18 match. The code
   already does this (`pkg/engine/recover.go`); the `ponytail:` there becomes a `decision:`, and the
@@ -44,16 +44,16 @@ call* marks a choice the design's author made and the owner approved with the de
   A node with several devices still fails `Start` when one was never initialised (my call: it is a
   configuration error, as PostgreSQL treats an uninitialised data directory).
 - **#3513.** RFC 28 §2.2, after "A recycle that fails is an unlink": an unlink that fails retires
-  nothing. The segment stays accounted at its cap. The journal retries until the unlink succeeds or
+  nothing. The segment stays accounted at its size. The journal retries until the unlink succeeds or
   the journal closes, and a name already absent counts as unlinked. Each failure is counted
-  (`unlink_failures`, RFC 1 §3.9) and does not make the journal read-only. A crash with the unlink
+  (`unlink_failures`, RFC 1 §3.9) and does not by itself make the journal read-only; an `EROFS` still does. A crash with the unlink
   pending is §3.4's orphan case. RFC 1 §9.4 Group B gets a test row.
 - **#3601.** RFC 28 Appendix A, beside the copy-on-write paragraph: the journal's directory and its
   segments must not have NTFS compression. `Init` and open refuse a compressed directory, and open
   refuses a compressed segment, with `ErrUnsuitableStorage`. The journal never clears the attribute
   (owner decision on the issue). **ZFS with compression is a named exception (owner):** allocation
-  reserves no blocks there, so an append can fail with `ENOSPC`. This costs capacity, not data, and
-  compression is ZFS's default. RFC 1 §9.4 Group A gets the row.
+  reserves no blocks there, so an append can fail with `ENOSPC`. The failed write returns its error, so
+  nothing acknowledged is lost, and compression is commonly enabled on ZFS. RFC 1 §9.4 Group A gets the row.
 - **#2985 follow-up (owner: the client setup is not known yet).** RFC 18 §2.3 rule 4 and
   `docs/guide/identity.md` say how the default range meets AD clients' own ranges, in 3 cases:
   Kerberos (owners travel as names, no clash); `AUTH_SYS` with `uidNumber` in AD (only minted IDs can
