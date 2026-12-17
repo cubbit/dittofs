@@ -157,10 +157,20 @@ var LinkTargets = []WeightedChoice[string]{
 	{"f0", 25}, {"f1", 15}, {"d0", 15}, {"d0/f0", 15}, {"nx", 30},
 }
 
-// NodeTypes (DESIGN.md §6.10): the special files a plan may make. Only a
-// FIFO: socket support in the client has varied by kernel, and character and
-// block devices need CAP_MKNOD.
+// NodeTypes (DESIGN.md §6.10): the special files SMB and pre-generator-5
+// plans may make. Only a FIFO: socket support in the client has varied by
+// kernel, and character and block devices need CAP_MKNOD. NFS from generator
+// 5 draws from the protocol's own list (fifo, sock, chr, blk).
 var NodeTypes = []string{"fifo"}
+
+// nodeMode maps a plan's node type to the mode bits mknod sends.
+var nodeMode = map[string]uint32{
+	"fifo": unix.S_IFIFO, "sock": unix.S_IFSOCK,
+	"chr": unix.S_IFCHR, "blk": unix.S_IFBLK,
+}
+
+// nodeAdminOnly reports whether a node type may be made only by admin.
+func nodeAdminOnly(typ string) bool { return typ == "chr" || typ == "blk" }
 
 // DataPatterns (DESIGN.md §6.6).
 var DataPatterns = []string{"zero", "ones", "seq", "rand"}

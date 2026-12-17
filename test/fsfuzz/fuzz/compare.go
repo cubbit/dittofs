@@ -33,6 +33,7 @@ type comparer struct {
 	ownerBits  bool // compare uid, gid and permissions
 	cached     bool // the drawn mount options let the client cache attributes
 	fold       bool // names compare without case (SMB; NFS exports ext4, case-sensitive)
+	noFollow   bool // the mount carries nosymfollow (NFS): no path resolution follows a link
 	res        *sd.Resolver
 	prev       [2]map[string]int64  // side -> "path|field" -> last value, in 100 ns units
 	ino        [2]map[string]uint64 // side -> path -> inode
@@ -49,6 +50,7 @@ func newComparer(proto, profile string, res *sd.Resolver, opts ...map[string]str
 		profile:    profile,
 		ownerBits:  proto == "nfs" || profile == "posix",
 		fold:       proto != "nfs",
+		noFollow:   proto == "nfs",
 		res:        res,
 		prev:       [2]map[string]int64{{}, {}},
 		ino:        [2]map[string]uint64{{}, {}},
@@ -160,12 +162,14 @@ func (c *comparer) wasWritten(path string) bool {
 			return true
 		}
 	}
-	if t, ok := c.linkTarget(path); ok && c.written[t] {
-		return true
-	}
-	for l, t := range c.symlink {
-		if c.samePath(t, path) && c.written[l] {
+	if !c.noFollow {
+		if t, ok := c.linkTarget(path); ok && c.written[t] {
 			return true
+		}
+		for l, t := range c.symlink {
+			if c.samePath(t, path) && c.written[l] {
+				return true
+			}
 		}
 	}
 	return false
@@ -251,18 +255,21 @@ func (c *comparer) markWrites(s Step, okv ...bool) {
 				c.markAliases(q)
 			}
 			// A write through a symlink is a write to its target, and a
-			// direct write to a target is seen through its link.
-			if t, ok := c.linkTarget(p); ok {
-				c.dirty[t], c.written[t] = true, true
-				c.markAliases(t)
-				for q := range c.links[c.linkKey(t)] {
-					c.dirty[q], c.written[q] = true, true
-					c.markAliases(q)
+			// direct write to a target is seen through its link. Under
+			// nosymfollow (NFS) no path resolution follows a link.
+			if !c.noFollow {
+				if t, ok := c.linkTarget(p); ok {
+					c.dirty[t], c.written[t] = true, true
+					c.markAliases(t)
+					for q := range c.links[c.linkKey(t)] {
+						c.dirty[q], c.written[q] = true, true
+						c.markAliases(q)
+					}
 				}
-			}
-			for l, t := range c.symlink {
-				if c.samePath(t, p) {
-					c.dirty[l], c.written[l] = true, true
+				for l, t := range c.symlink {
+					if c.samePath(t, p) {
+						c.dirty[l], c.written[l] = true, true
+					}
 				}
 			}
 		}
@@ -920,7 +927,7 @@ func (c *comparer) compareStat(s Step, path string, r, d *StatOut) (*Divergence,
 	// A stat follows a symlink, so the link and its target name one inode.
 	// A stat or fstat follows a symlink, so the link and its target name one
 	// inode. An lstat does not: it reports the link's own.
-	if t, ok := c.linkTarget(path); ok && s.Op != "lstat" {
+	if t, ok := c.linkTarget(path); ok && s.Op != "lstat" && !c.noFollow {
 		c.ino[0][t], c.ino[1][t] = r.Ino, d.Ino
 	}
 	if (r.Blocks == 0) != (d.Blocks == 0) || r.Blocks != d.Blocks {

@@ -601,10 +601,18 @@ func (r *Runner) resolveStep(round uint64, dir, side string, n int, s Step, tree
 		}
 		req.Mode = uint32(m)
 		if s.Op == "mknod" {
-			if a["type"] != "fifo" {
-				return nil, fmt.Errorf("mknod type %q", a["type"])
+			typ := a["type"]
+			// decision: resolve checks the newest node-type domain; ParsePlan
+			// already held the step to its plan's generator, and resolve has
+			// no generator in hand. Overturn once resolve carries the plan's
+			// generator.
+			if !slices.Contains(pr.NodeTypesFor(LatestGen), typ) {
+				return nil, fmt.Errorf("mknod type %q", typ)
 			}
-			req.Mode |= unix.S_IFIFO
+			if nodeAdminOnly(typ) && s.User != "admin" {
+				return nil, fmt.Errorf("mknod type %q is admin-only", typ)
+			}
+			req.Mode |= nodeMode[typ]
 		}
 	}
 	flagsOf := func(v string, t []flagName) (int, error) {
@@ -717,16 +725,18 @@ func (r *Runner) resolveStep(round uint64, dir, side string, n int, s Step, tree
 		req.XValue = make([]byte, n)
 		Pattern(pat, round, n, req.XValue)
 	}
-	// Under sfu an SFU FIFO is a SYSTEM file, so a plain open of one waits
-	// for a peer that no step will supply. Bounded opens are the guard.
-	if s.Op == "open" && r.mountedOpts()["sfu"] == "yes" {
+	// Under sfu an SFU FIFO is a SYSTEM file, and on an NFS plan any round
+	// may make a real FIFO, so a plain open of one waits for a peer that no
+	// step will supply. Bounded opens are the guard.
+	if s.Op == "open" && (r.mountedOpts()["sfu"] == "yes" || proto == "nfs") {
 		req.NoBlock = true
 	}
 	return req, err
 }
 
 // maxSymlinkTarget is CIFS_MF_SYMLINK_LINK_MAXLEN, the longest target an
-// mfsymlinks file can carry.
+// mfsymlinks file can carry. It is the shared plan limit for every protocol;
+// NFS generated targets are short, and a hand-written longer one is refused.
 const maxSymlinkTarget = 1024
 
 // planPath checks a path a plan names. A plan file can come from outside the

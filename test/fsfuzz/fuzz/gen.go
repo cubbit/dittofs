@@ -14,7 +14,7 @@ import (
 const StepsPerPlan = 12
 
 // LatestGen is the newest generator version, the default.
-const LatestGen = 4
+const LatestGen = 5
 
 // Generate returns round's plan for a protocol and generator version.
 //
@@ -25,7 +25,9 @@ const LatestGen = 4
 // mount options, so a difference between the two is attributable to the
 // mount. Version 3 adds the SMB dialect to those options. Version 4 draws
 // symlink, readlink and mknod where the mount options carry them, and the
-// mfsymlinks and sfu options that make them reach the server.
+// mfsymlinks and sfu options that make them reach the server. Version 5 draws
+// the same operations for NFS without a mount gate, and adds sock, chr and
+// blk to the NFS node-type domain (chr and blk admin-only).
 func Generate(proto string, gen int, round uint64) (*Plan, error) {
 	pr, err := ProtocolFor(proto)
 	if err != nil {
@@ -40,6 +42,8 @@ func Generate(proto string, gen int, round uint64) (*Plan, error) {
 		return genV3(pr, round), nil
 	case 4:
 		return genV4(pr, round), nil
+	case 5:
+		return genV5(pr, round), nil
 	}
 	return nil, fmt.Errorf("unknown generator version %d", gen)
 }
@@ -79,6 +83,15 @@ func genV3(pr *Protocol, round uint64) *Plan {
 func genV4(pr *Protocol, round uint64) *Plan {
 	opts := drawMountOptions(pr, 4, round)
 	p := genSteps(pr, 4, round, pr.OpsFor(4, opts))
+	p.MountOptions = opts
+	return p
+}
+
+// genV5 is genV4 with the NFS link and node operations ungated. SMB draws
+// the same steps and options as genV4.
+func genV5(pr *Protocol, round uint64) *Plan {
+	opts := drawMountOptions(pr, 5, round)
+	p := genSteps(pr, 5, round, pr.OpsFor(5, opts))
 	p.MountOptions = opts
 	return p
 }
@@ -202,6 +215,8 @@ type lockRef struct{ path, off, len string }
 
 type genState struct {
 	r        *RNG
+	proto    *Protocol
+	gen      int
 	slots    []slotRef
 	paths    []string
 	locks    []lockRef
@@ -224,7 +239,7 @@ func genSteps(pr *Protocol, gen int, round uint64, ops []WeightedChoice[string])
 	r := NewRNG(round)
 	p := &Plan{Proto: pr.Name, Gen: gen, Round: round}
 	p.Root = PickW(r, pr.Roots)
-	g := &genState{r: r, slotOf: map[string]string{}}
+	g := &genState{r: r, proto: pr, gen: gen, slotOf: map[string]string{}}
 	p.Tree = g.drawTree()
 	g.tree = p.Tree
 	for i := 0; i < StepsPerPlan; i++ {
@@ -246,6 +261,12 @@ func genSteps(pr *Protocol, gen int, round uint64, ops []WeightedChoice[string])
 	}
 	if len(users) < 2 {
 		last := &p.Steps[len(p.Steps)-1]
+		if gen >= 5 && last.Op == "mknod" && nodeAdminOnly(last.Args["type"]) {
+			// A device mknod is admin-only; redrawing its user would make a
+			// plan ParsePlan and resolve refuse. Make the last step a FIFO,
+			// which any user may create, before redrawing it.
+			last.Args["type"] = "fifo"
+		}
 		var others []WeightedChoice[string]
 		for _, u := range Users {
 			if u.V != last.User {
@@ -735,7 +756,10 @@ func (g *genState) step(user, op string) Step {
 	case "mknod":
 		a["path"] = g.pathOf(objFile)
 		a["mode"] = Pick(r, Modes)
-		a["type"] = Pick(r, NodeTypes)
+		a["type"] = Pick(r, g.proto.NodeTypesFor(g.gen))
+		if nodeAdminOnly(a["type"]) {
+			s.User = "admin"
+		}
 		g.touch(a["path"], parentOf(a["path"]))
 	case "rmdir":
 		a["path"] = g.pathOf(objDir)

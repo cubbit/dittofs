@@ -24,20 +24,22 @@ func narrowProtocol(t *testing.T) {
 // An NFS plan draws only what the Linux NFS client can express: no ACE edit,
 // DOS attribute or NFSv4.2-only operation, and one of the NFS roots.
 func TestNFSPlansDrawOnlyNFSOps(t *testing.T) {
-	for round := uint64(1); round <= 500; round++ {
-		p, err := Generate("nfs", 1, round)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, ok := NFSRoots[p.Root]; !ok {
-			t.Fatalf("round %d: root %q is not an NFS root", round, p.Root)
-		}
-		for _, s := range p.Steps {
-			if !nfsProtocol.Can(s.Op) {
-				t.Fatalf("round %d: NFS plan draws %s", round, s.Op)
+	for gen := 1; gen <= LatestGen; gen++ {
+		for round := uint64(1); round <= 500; round++ {
+			p, err := Generate("nfs", gen, round)
+			if err != nil {
+				t.Fatal(err)
 			}
-			if smbOnlyOps[s.Op] {
-				t.Fatalf("round %d: NFS plan draws SMB-only %s", round, s.Op)
+			if _, ok := NFSRoots[p.Root]; !ok {
+				t.Fatalf("nfs gen %d round %d: root %q is not an NFS root", gen, round, p.Root)
+			}
+			for _, s := range p.Steps {
+				if !nfsProtocol.Can(s.Op) {
+					t.Fatalf("nfs gen %d round %d: plan draws %s", gen, round, s.Op)
+				}
+				if smbOnlyOps[s.Op] {
+					t.Fatalf("nfs gen %d round %d: plan draws SMB-only %s", gen, round, s.Op)
+				}
 			}
 		}
 	}
@@ -78,6 +80,13 @@ func TestParseRefusesUngatedOp(t *testing.T) {
 		{"gen 4 mknod without sfu", "# fsfuzz plan gen=4 round=1 root=open", "01 alice mknod f0 0644 type=fifo", false},
 		{"gen 4 mknod with sfu", "# fsfuzz plan gen=4 round=1 root=open mount-options=sfu=yes", "01 alice mknod f0 0644 type=fifo", true},
 		{"nfs symlink", "# fsfuzz plan proto=nfs gen=4 round=1 root=open", "01 alice symlink f0 target=f1", false},
+		{"nfs gen 5 symlink", "# fsfuzz plan proto=nfs gen=5 round=1 root=open", "01 alice symlink f0 target=f1", true},
+		{"nfs gen 4 mknod", "# fsfuzz plan proto=nfs gen=4 round=1 root=open", "01 alice mknod f0 0644 type=fifo", false},
+		{"nfs gen 5 mknod fifo", "# fsfuzz plan proto=nfs gen=5 round=1 root=open", "01 alice mknod f0 0644 type=fifo", true},
+		{"nfs gen 5 mknod sock", "# fsfuzz plan proto=nfs gen=5 round=1 root=open", "01 alice mknod f0 0644 type=sock", true},
+		{"nfs gen 5 mknod chr as alice", "# fsfuzz plan proto=nfs gen=5 round=1 root=open", "01 alice mknod f0 0644 type=chr", false},
+		{"nfs gen 5 mknod chr as admin", "# fsfuzz plan proto=nfs gen=5 round=1 root=open", "01 admin mknod f0 0644 type=chr", true},
+		{"nfs gen 5 mknod blk as admin", "# fsfuzz plan proto=nfs gen=5 round=1 root=open", "01 admin mknod f0 0644 type=blk", true},
 		{"empty target", "# fsfuzz plan gen=4 round=1 root=open mount-options=mfsymlinks=yes", "01 alice symlink f0 target=", false},
 		{"overlong target", "# fsfuzz plan gen=4 round=1 root=open mount-options=mfsymlinks=yes", "01 alice symlink f0 target=" + strings.Repeat("x", maxSymlinkTarget+1), false},
 	} {
@@ -142,6 +151,61 @@ func TestResolveGatedOpsWithOption(t *testing.T) {
 	}
 	if req.Mode&unix.S_IFIFO == 0 || req.Mode&0o777 != 0o644 {
 		t.Fatalf("mknod mode %#o, want 0644|S_IFIFO", req.Mode)
+	}
+}
+
+// NFS resolves every node type in its domain, keeps devices admin-only and
+// bounds opens so a FIFO cannot wait for a peer.
+func TestResolveNFSNodeTypesAndBoundedOpen(t *testing.T) {
+	r := &Runner{env: Env{Proto: "nfs", RefRoot: t.TempDir(), DutRoot: t.TempDir()}, resolver: testResolver()}
+	for typ, want := range map[string]uint32{
+		"fifo": unix.S_IFIFO, "sock": unix.S_IFSOCK, "chr": unix.S_IFCHR, "blk": unix.S_IFBLK,
+	} {
+		user := "alice"
+		if typ == "chr" || typ == "blk" {
+			user = "admin"
+		}
+		req, err := r.resolve(1, "r1", SideRef, 1, Step{User: user, Op: "mknod", Args: map[string]string{
+			"path": "p0", "mode": "0644", "type": typ}})
+		if err != nil {
+			t.Fatalf("mknod %s: %v", typ, err)
+		}
+		if req.Mode&unix.S_IFMT != want || req.Mode&0o777 != 0o644 {
+			t.Errorf("mknod %s mode %#o, want 0644|%#o", typ, req.Mode, want)
+		}
+	}
+	if _, err := r.resolve(1, "r1", SideRef, 1, Step{User: "alice", Op: "mknod", Args: map[string]string{
+		"path": "p0", "mode": "0644", "type": "chr"}}); err == nil {
+		t.Error("non-admin chr resolved, want it refused")
+	}
+	req, err := r.resolve(1, "r1", SideRef, 1, Step{Op: "open", Args: map[string]string{
+		"path": "f0", "flags": "O_RDONLY", "mode": "0644"}, Out: "alice.h0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !req.NoBlock {
+		t.Error("NFS open is not bounded")
+	}
+}
+
+// The NFS drawable mount options never drop nodev or nosymfollow, so a
+// symlink cannot leave the round directory and a device cannot be opened.
+func TestNFSMountOptionsKeepNodevAndNosymfollow(t *testing.T) {
+	badDrop := map[string]bool{"nodev": true, "nosymfollow": true, "nosuid": true}
+	badAdd := map[string]bool{"dev": true, "symfollow": true, "suid": true}
+	for _, o := range nfsMountOptions {
+		for _, v := range o.Values {
+			for _, tok := range v.Drop {
+				if badDrop[tok] {
+					t.Errorf("option %s=%s drops %s", o.Name, v.V, tok)
+				}
+			}
+			for _, tok := range v.Add {
+				if badAdd[tok] || strings.HasPrefix(tok, "dev=") || strings.HasPrefix(tok, "suid=") {
+					t.Errorf("option %s=%s adds %s", o.Name, v.V, tok)
+				}
+			}
+		}
 	}
 }
 

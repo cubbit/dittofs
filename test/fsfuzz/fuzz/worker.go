@@ -421,6 +421,7 @@ func (w *worker) exec(r *Request) (*Output, error) {
 		}
 		return &Output{Bytes: buf[:n]}, nil
 	case "mknod":
+		// Device number 0:0 always: no plan can name a live host device.
 		return nil, unix.Mknod(r.Path, r.Mode, 0)
 	case "statfs":
 		var st unix.Statfs_t

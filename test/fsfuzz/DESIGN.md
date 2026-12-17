@@ -568,13 +568,22 @@ gate is drawn, version 4's steps are version 1's, so a difference is attributabl
 mount. The header, the parser and the minimiser all hold a plan to the same rule: a step
 whose gate is absent is not a plan this version could have drawn.
 
+**Version 5** draws the same three operations for NFS without a mount gate: they reach the
+server directly on v3 (on v4 SYMLINK and MKNOD are made by CREATE, READLINK its own operation). The NFS protocol
+table covers v3, v4.0 and v4.1 (the nightly matrix runs v3; NFSv4 mount options are #8087). NFS
+has its own node-type domain, `fifo`, `sock`, `chr` and `blk`; `chr` and `blk` are drawn only as
+`admin`, with device number 0:0 (§6.10). SMB steps are unchanged from version 4, and versions
+1–4 keep their pinned plans; every NFS open is bounded from version 5's runner on, including
+replays of older NFS plans (§7.1).
+
 ### 5.2 Shape
 
 - A plan has **12 steps**.
 - Each step draws its **user** from §6.1 by weight, and its **operation** from §7 by weight.
 - A plan **MUST** name at least two distinct users. If the 12 draws picked one, the generator
-  redraws the user of the last step from the others. (A rule, not a retry loop: the draw
-  stays a function of the round number.)
+  redraws the user of the last step from the others; from generator 5, if the last step is an
+  admin-only `chr` or `blk` mknod, it becomes a `fifo` before the redraw so the plan stays
+  valid. (A rule, not a retry loop: the draw stays a function of the round number.)
 - The round root's descriptor (§10) is drawn first and written in the plan's header; the
   tree (§6.3) is drawn next and written as the header's `# tree` lines.
 - Operations are drawn without regard to whether they make sense: reading before creating,
@@ -828,10 +837,19 @@ names the pool may hold; `nx` is in no pool entry, so the link dangles. A target
 resolving it cannot leave the round directory. This matters beyond tidiness: the SMB mount
 does not carry `nosymfollow`, so an absolute target would be followed on the client host.
 
-A node type is `fifo`. A socket is left out because the client's SFU mknod path has varied
-between kernels; a character or block device needs `CAP_MKNOD`, which the workers do not
+For SMB a node type is `fifo`. A socket is left out because the client's SFU mknod path has
+varied between kernels; a character or block device needs `CAP_MKNOD`, which the workers do not
 have, and the SMB mount does not carry `nodev`, so opening one would touch a real local
 device.
+
+For NFS, from generator 5, a node type is `fifo`, `sock`, `chr` or `blk`. The NFS mount's fixed
+option set carries `nodev` and `nosymfollow` (and `nosuid`), which hold for every drawable mount
+option, so a device node cannot be opened locally and a symlink target cannot be followed out of
+the round directory. A character or block device is drawn only as `admin` and created with
+device number 0:0: making a device node needs `CAP_MKNOD` (only admin has it; the kernel
+exempts `chr` 0:0 as a whiteout), any non-zero device number would name a real host device in
+the knfsd export, and `chr` 0:0 is that whiteout node; keeping `chr` admin-only as well keeps
+device steps uniform.
 
 ## 7. Operations
 
@@ -841,9 +859,10 @@ besides the errno, which every operation compares.
 
 ### 7.1 Opening and closing
 
-**`open(path, flags, mode) -> slot`** — `openat(AT_FDCWD, …)`. Under `sfu=yes` the worker
-opens with `O_NONBLOCK`, then `fstat`s and clears it on anything that is not a FIFO: an SFU
-FIFO is a SYSTEM file, and a blocking open of one has no peer in a plan. `readdir` opens with
+**`open(path, flags, mode) -> slot`** — `openat(AT_FDCWD, …)`. Under `sfu=yes`, and on every
+NFS run (any round may make a real FIFO), the worker opens with `O_NONBLOCK`, then `fstat`s and
+clears it on anything that is not a FIFO: an SFU FIFO is a SYSTEM file, and a blocking open of
+one has no peer in a plan. `readdir` opens with
 `O_RDONLY|O_NONBLOCK` for the same reason, so a FIFO named as a directory fails `ENOTDIR` at
 `getdents` instead of waiting, while the server's permission check still runs.
 
@@ -921,9 +940,9 @@ opens it inside the same compound, so it takes a path.
 | `unlink(path)` | §6.3 | — |
 | `rename(old, new, flags)` | below; `0` 75, `RENAME_NOREPLACE` 25 (`renameat2`) | — |
 | `link(old, new)` | below | — |
-| `symlink(path, target)` | §6.3, §6.10; only under `mfsymlinks=yes` | — |
-| `readlink(path)` | §6.3; only under `mfsymlinks=yes` | the target bytes, exact |
-| `mknod(path, mode, type)` | §6.3, §6.5, §6.10; only under `sfu=yes` | — |
+| `symlink(path, target)` | §6.3, §6.10; SMB only under `mfsymlinks=yes`, NFS from gen 5 | — |
+| `readlink(path)` | §6.3; SMB only under `mfsymlinks=yes`, NFS from gen 5 | the target bytes, exact |
+| `mknod(path, mode, type)` | §6.3, §6.5, §6.10; SMB only under `sfu=yes`, NFS from gen 5 | — |
 | `readdir(path)` | §6.3 (`opendir` + `getdents64` to the end) | the sorted list of (name, type) without `.` and `..` (§9.4) |
 | `statfs(path)` | §6.3 (`statfs`, `FileFsFullSizeInformation`) | — (sizes and free space are each server's own) |
 
@@ -944,12 +963,15 @@ subtree, over a non-empty directory, a directory over a file and back, a case-on
 full directory, and a rename or unlink of a file open through another handle (which the client
 turns into a rename aside and a delete on close).
 
-`symlink`, `readlink` and `mknod` are drawn from generator version 4, and only when the round
-mounted the client encoding that carries them: `mfsymlinks` for the link operations (an XSym
-file rather than a native reparse point) and `sfu` for the FIFO (a SYSTEM file with an
+`symlink`, `readlink` and `mknod` are drawn for SMB from generator version 4, and only when
+the round mounted the client encoding that carries them: `mfsymlinks` for the link operations
+(an XSym file rather than a native reparse point) and `sfu` for the FIFO (a SYSTEM file with an
 `LnxFIFO` header). Without those options the operation would either diverge by design or test
 a client path the reference does not serve, so a plan that contains one without its option is
-refused. `RENAME_EXCHANGE` is still not drawn: the client refuses it.
+refused. For NFS they are drawn from generator version 5 with no mount gate, since SYMLINK,
+READLINK and MKNOD reach the server directly; `nosymfollow` means only the link itself is
+operated on (`lstat`, `readlink`, `link`, `rename`, `unlink`), never its target through the
+client. `RENAME_EXCHANGE` is still not drawn: the client refuses it.
 
 Gating the link operations on `mfsymlinks` means the server sees the XSym file, not a native
 `IO_REPARSE_TAG_SYMLINK` request (RFC 22 §12.4). That reparse path has no coverage from this
@@ -1092,8 +1114,9 @@ and DittoFS's audit stream is [RFC 25](../../docs/internals/rfcs/rfc-25-observab
 
 In the `posix` profile `chmod` and `chown` take 2 and 1 within the attribute group.
 
-From generator 4 a round whose mount carries `mfsymlinks=yes` also draws `symlink` 5 and
-`readlink` 3; one whose mount carries `sfu=yes` also draws `mknod` 4. They are appended to the
+From generator 4 an SMB round whose mount carries `mfsymlinks=yes` also draws `symlink` 5 and
+`readlink` 3; one whose mount carries `sfu=yes` also draws `mknod` 4. From generator 5 an NFS
+round draws all three with the same weights, with no mount gate. They are appended to the
 table rather than folded into a group, so the fixed operations keep their relative weights.
 
 ## 8. The ACL generator
@@ -1256,6 +1279,12 @@ The allocation rule exists because ext4 allocates in 4 KiB blocks and DittoFS in
 units, so the same file may honestly report holes at different offsets. A note that is never a
 divergence is still in the report, so a pattern in notes is visible.
 
+On NFS the mount carries `nosymfollow`, so operations that follow a path through a symlink —
+`stat`, `open`, `chmod`, `chown`, `truncate`, `utimensat` and `readdir` among others — return
+`ELOOP`; the follow-target inode and mtime relations above never apply there, and only `lstat`,
+`readlink`, `link`, `rename` and `unlink` reach the link itself. The comparer skips the inode
+and written-through-link relations on NFS for the same reason.
+
 ### 9.5 Crashes and hangs
 
 A step that times out on one side and not the other is a divergence signed
@@ -1383,7 +1412,7 @@ under the same rule.
 ```
 fsfuzz fixture up --proto smb --dut ref [--auth ntlm|krb5] [--profile sd|posix]   # §3, state in /var/tmp/fsfuzz
 fsfuzz fixture up --proto nfs --vers 3|4.0|4.1 --dut ref                          # §3, state in /var/tmp/fsfuzz-nfs
-fsfuzz run   --proto smb --from 1 --count 500 [--gen 4] [--minimise=false] [--stop] [--junit FILE]
+fsfuzz run   --proto smb --from 1 --count 500 [--gen 5] [--minimise=false] [--stop] [--junit FILE]
 fsfuzz run   --proto smb --plan FILE              # one plan, e.g. a minimised one or a corpus entry
 fsfuzz plan  --round 4242 [--gen 1]   # print, don't run
 fsfuzz fixture down --proto smb|nfs

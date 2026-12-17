@@ -17,8 +17,8 @@ import (
 type Protocol struct {
 	Name string
 	// Ops are the operations every plan of this protocol may draw. GatedOps
-	// are drawn only when the round's mount options make them reach the
-	// server, so drawing the option exercises something.
+	// are drawn only when their generator has reached them and, where Needs
+	// is set, the round's mount options make them reach the server.
 	Ops      []WeightedChoice[string]
 	GatedOps []GatedOp
 	Roots    []WeightedChoice[string]
@@ -27,6 +27,17 @@ type Protocol struct {
 	// only: the plan carries the options it drew, and a fixture renders them
 	// over its fixed set with MergeMountOptions.
 	MountOptions []MountOption
+	// NodeTypes is the domain mknod draws its type from at generator 5 and
+	// later. Empty keeps the shared NodeTypes table.
+	NodeTypes []string
+}
+
+// NodeTypesFor returns the node-type domain a protocol draws from at gen.
+func (p *Protocol) NodeTypesFor(gen int) []string {
+	if gen >= 5 && len(p.NodeTypes) > 0 {
+		return p.NodeTypes
+	}
+	return NodeTypes
 }
 
 // MountValue is one value a mount option can take.
@@ -63,8 +74,9 @@ type MountEdit struct {
 	Add  []string
 }
 
-// GatedOp is an operation a protocol draws only under the mount options that
-// make it reach the server.
+// GatedOp is an operation a protocol draws only from a generator version
+// and, where Needs is set, under the mount options that make it reach the
+// server.
 type GatedOp struct {
 	Op    WeightedChoice[string]
 	Since int // the first generator that may draw it
@@ -244,6 +256,21 @@ var nfsProtocol = Protocol{
 	Roots: []WeightedChoice[string]{
 		{"open", 40}, {"sticky", 20}, {"shared", 20}, {"private", 20},
 	},
+	GatedOps: []GatedOp{
+		// NFSv3 has no client encoding gate for these: SYMLINK, READLINK
+		// and MKNOD reach the server directly. The fixture mounts every NFS
+		// round with nosuid,nodev,nosymfollow, so a link target cannot leave
+		// the round directory and a device node cannot be opened locally.
+		// decision: chr and blk are drawn admin-only, with rdev 0:0. A device
+		// node needs CAP_MKNOD (only admin has it; the kernel exempts chr 0:0
+		// as a whiteout). chr is drawn as that 0:0 node so no real device
+		// number can name a host device in the knfsd export. Overturn if the
+		// fixture gains a device-safe backend or a plan needs rdev coverage.
+		{Op: WeightedChoice[string]{"symlink", 5}, Since: 5},
+		{Op: WeightedChoice[string]{"readlink", 3}, Since: 5},
+		{Op: WeightedChoice[string]{"mknod", 4}, Since: 5},
+	},
+	NodeTypes:    append(append([]string(nil), NodeTypes...), "sock", "chr", "blk"),
 	MountOptions: nfsMountOptions,
 }
 
