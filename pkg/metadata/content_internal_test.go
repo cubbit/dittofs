@@ -65,6 +65,12 @@ func newContentFixWith(t testing.TB, opts badgerkv.Options, wrap func(kv.KV) kv.
 	if wrap != nil {
 		store = wrap(db)
 	}
+	return newContentFixOn(t, store, clk)
+}
+
+// newContentFixOn is newContentFix over store, whose clock is clk's, nil
+// when the test never moves it.
+func newContentFixOn(t testing.TB, store kv.KV, clk *clock) *cfix {
 	ctx := context.Background()
 	if err := Init(ctx, store, uuid.New()); err != nil {
 		t.Fatal(err)
