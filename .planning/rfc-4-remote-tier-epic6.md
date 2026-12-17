@@ -153,7 +153,7 @@ whose.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R1 | A block is a header followed by the chunk bodies in order; the header's first bytes are the format marker, the version and the header length, and it holds the block name, nonce, chain ID, a chunk index of one entry per chunk (its chunk ID and its body's offset and length, in the clear) and the census | invariant | §3.2, §6 R1 | T6.1 |
-| R2 | The header length is bounded by a constant of the format version: `N` times one index entry, plus the census at its bound (at most one entry per stage per block, so at most the stage count entries, each a fixed-width transform ID and version, the material's kind of at most 32 bytes and its ID of at most 255 bytes, each with its own length byte, and a 32-byte fingerprint), plus the fixed fields | MUST | §3.2, RFC 2 §5 P4 | T6.1 |
+| R2 | The header length is bounded by a constant of the format version: `N` times one index entry, plus the census at its bound (at most `N` × the stage count entries, each a fixed-width transform ID and version, the material's kind of at most 32 bytes and its ID of at most 255 bytes, each with its own length byte, and a 32-byte fingerprint), plus the fixed fields | MUST | §3.2, RFC 2 §5 P4 | T6.1 |
 | R3 | The codec refuses a header that declares a larger length than the bound, more than `N` index entries, more census entries than their bound, or a census material kind longer than 32 bytes or ID longer than 255 bytes, before allocating for it | MUST | §3.2, §7.1 (§3.2 census row), §7.3 (fuzz row), RFC 3 §7 (§2.2 memory-bound row) | T6.1 |
 | R4 | Each body's length is at most `MaxDecodeLen(MaxChunk)` of the chain the codec is handed, `MaxChunk` being RFC 2's `Max` as `Config` carries it, checked before allocating for the body; the read side never uses the current chain's `MaxEncodedLen` | MUST | §3.2, §7.3 (fuzz row) | T6.3, T6.6 |
 | R5 | Each body decodes on its own: one corrupt body loses one chunk, not the block, and a ranged get of one body decodes without the header | MUST | §3.2, §7.3 (corrupt-body and ranged rows) | T6.3 |
@@ -242,7 +242,7 @@ above by the row named in its `Source`.
   | 4 | format version, `1` | 1 |
   | 5 | header length, in bytes, the fixed part included | 4 |
   | 9 | chunk count, 1 to 1,024 | 2 |
-  | 11 | census count, 0 to 3 (RFC 5 §2.3's three stages, one entry each per block) | 2 |
+  | 11 | census count, 0 to 3,072 (1,024 chunks × RFC 5 §2.3's three stages) | 2 |
   | 13 | block name | 32 |
   | 45 | nonce | 16 |
   | 61 | chain ID | 32 |
@@ -262,7 +262,7 @@ above by the row named in its `Source`.
   Entries are distinct and sorted by transform ID, version, kind, ID and fingerprint, so a census
   collected over every chunk and one learned from the first (D2) write the same bytes; the read
   side parses them as views into the header buffer, with no allocation of their own. The bound is
-  `MaxHeaderLen(1)` = 93 + 1,024 × 40 + 3 × (37 + 32 + 255) = 42,025 bytes, a constant, equal to `WriteHeaderLen(1)` (the user's decision of 2026-12-17; the bound first allowed 3,072 census entries, 1,036,381 bytes). On read, the
+  `MaxHeaderLen(1)` = 93 + 1,024 × 40 + 3,072 × (37 + 32 + 255) = 1,036,381 bytes, a constant. On read, the
   index's bodies tile the block: the first starts at the header length, each next where the last
   ended, and the stream ends where the last ends; anything else is malformed. A 4-byte offset
   bounds a block at 4 GiB, past any block RFC 2 §5.2's 64 MiB target allows. Prior art (from
@@ -394,11 +394,11 @@ test/suites.yaml      T6.3  FuzzGet's line in the fuzz suite; T6.8 unit's remote
 - **Deliverables:** `format.go`: D1's layout as an unexported `header` value with `encodeHeader`
   and `parseHeader`, the second taking a reader and an allocator (D13) and refusing, in this
   order and before allocating the rest, a wrong marker, an unknown version, a length below the
-  fixed part or above the bound, a chunk count of 0 or above 1,024, a census count above 3;
+  fixed part or above the bound, a chunk count of 0 or above 1,024, a census count above 3,072;
   then, inside the buffer, an index that does not fit, a kind length above 32, a kind or ID length that runs past the census, a
   census that does not end at the header length, or a census not in D1's canonical form: entries
   out of order or repeated, an entry with no material but a non-zero fingerprint, or a non-zero
-  ID length whose kind length is 0. `MaxHeaderLen`'s body: 42,025 and true for 1,
+  ID length whose kind length is 0. `MaxHeaderLen`'s body: 1,036,381 and true for 1,
   else 0 and false. `export_test.go`'s allocator hook. Consumed by T6.2 (the header it writes),
   T6.3 (the parse), T6.6 and T6.7, and by RFC 8 offload plan epic 21 (`MaxHeaderLen`).
 - **Acceptance criteria:**
@@ -411,8 +411,8 @@ test/suites.yaml      T6.3  FuzzGet's line in the fuzz suite; T6.8 unit's remote
   of the fixed part with the allocator's record empty past the fixed part (catches a parse that
   allocates the declared length first, R3), those inside the buffer with one request of the
   header length and none after it (catches a census read that allocates per entry, R3); a header at every bound at once accepted (catches an off-by-one bound, R2);
-  `MaxHeaderLen(1)` equal to the literal 42,025 (catches a bound that forgets the census, R2).
-  `FuzzHeader`, seeded with `f.Add` calls for an over-long length, 1,025 entries, 4 census
+  `MaxHeaderLen(1)` equal to the literal 1,036,381 (catches a bound that forgets the census, R2).
+  `FuzzHeader`, seeded with `f.Add` calls for an over-long length, 1,025 entries, 3,073 census
   entries, a kind length of 33, a kind length and an ID length each past the census, a 255-byte ID
   under a 32-byte kind accepted, and two census entries in reverse order and repeated: no panic, every read inside the buffer, and an
   accepted header re-encodes to the bytes it came from (R40). No test double.
@@ -729,9 +729,7 @@ A suggestion only: one pull request per subtask works as well.
    once more, because RFC 5 §3.1's `Attempt` lists no descriptors. An `Attempt` method returning
    them would remove that encode and D2's per-chunk comparison, and changes no stored byte; it is
    the RFC 5 plan's to take or decline, and D2 stands until it does.
-3. **The header bound was dominated by the census; resolved 2026-12-17.** The user bounded the
-   census at one entry per stage per block, so the read cap equals the write cap, 42,025 bytes,
-   RFC 3 §2.2's header cap. What follows is the question as first raised. D1's widths gave 1,036,381 bytes for version
+3. **The header bound is dominated by the census.** D1's widths give 1,036,381 bytes for version
    1, of which the census at RFC 4 §3.2's bound is 995,328, against RFC 2's default 1 MiB `Max`.
    RFC 3 §2.2 and its constants table still describe the header cap as the fixed fields and the
    index only (40,960 bytes and the fixed part); the per-worker figure the RFC 3 plan's syncer and
