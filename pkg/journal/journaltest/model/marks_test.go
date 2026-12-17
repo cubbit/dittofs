@@ -14,6 +14,51 @@ func runOn(t *testing.T, p Target, steps []Step) error {
 	return err
 }
 
+// A restart clears the marks the previous open's syncs returned: a
+// marks_recorded step after it is idle and records none until a new sync
+// returns marks.
+func TestARestartClearsTheMarksASyncReturned(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		step Step
+	}{
+		{"a crash", Step{Op: OpCrash}},
+		{"a reopen", Step{Op: OpReopen}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newPlayed(t)
+			r := StartRun(t.Context(), p, New(), false)
+			step := func(s Step) {
+				t.Helper()
+				if err := r.Step(s); err != nil {
+					t.Fatalf("%s: %v", fmtStep(s), err)
+				}
+			}
+			step(Step{Op: OpWrite, Len: 1})
+			step(Step{Op: OpSync})
+			step(Step{Op: OpWrite, Len: 1, Byte: 1})
+			step(Step{Op: OpSync})
+			step(tc.step)
+			for pick := uint8(1); pick <= 2; pick++ {
+				step(Step{Op: OpMarksRecorded, Pick: pick})
+				if !r.Skipped() || len(p.recorded) != 0 {
+					t.Errorf("marks_recorded pick %d after %s: skipped=%v recorded=%v, want idle and none", pick, tc.name, r.Skipped(), p.recorded)
+				}
+			}
+			step(Step{Op: OpWrite, Len: 1, Byte: 2})
+			step(Step{Op: OpSync})
+			step(Step{Op: OpMarksRecorded, Pick: 1})
+			if r.Skipped() || len(p.recorded) == 0 {
+				t.Errorf("after %s and a new sync, marks_recorded recorded %v (skipped %v), want a mark", tc.name, p.recorded, r.Skipped())
+			}
+			step(Step{Op: OpMarksRecorded, Pick: 2})
+			if !r.Skipped() {
+				t.Errorf("marks_recorded pick 2 after %s and one new sync was not idle", tc.name)
+			}
+		})
+	}
+}
+
 // A marks_recorded step records none, the last sync's marks, or the marks of
 // the sync before it, by its pick; the caller keeps the latest of each stream.
 func TestMarksRecordedRecordsWhatItsPickNames(t *testing.T) {

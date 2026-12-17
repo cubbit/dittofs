@@ -188,8 +188,8 @@ type Run struct {
 	// forget of its share closes, is what the journal must refuse.
 	res *heldReservation
 
-	// synced are the marks of the last two syncs that returned any, the last
-	// first: what a marks_recorded step records.
+	// synced are the marks of the last two syncs that returned any since the
+	// last restart, the last first: what a marks_recorded step records.
 	synced [2][]journal.SyncMark
 
 	// armed is whether a fail_window step armed a window no loss has shown
@@ -331,7 +331,7 @@ func runMode(ctx context.Context, tgt Target, steps []Step, dataPath bool) (ran 
 // The marks it returns are ordered by stream, and the journal's SyncMarks
 // names each stream marked, in the same segment synced through at least as
 // far: it follows the marks Sync returns. A sync that returns marks is kept
-// for a marks_recorded step.
+// for a marks_recorded step until the next restart.
 //
 // ponytail: a mark in another segment than the figure's entry is accepted
 // as the journal's own decision, so a sync whose figure lags across a
@@ -1088,7 +1088,17 @@ func (r *Run) restart(s Step) error {
 	}
 	// A restart disarms the window and starts the journal's loss events over:
 	// the ones it holds now were found at open, and are none of the run's.
+	// It also clears the marks a Sync returned before it: a pre-restart mark
+	// may name a segment that was retired and whose id a fresh segment has
+	// since taken.
+	//
+	// decision: a mark returned before a restart is not recordable after it:
+	// its proof is in-process (RFC 1 §3.1), and the segment ids a new open
+	// issues exceed only the marks handed to Open and those on disk (RFC 28
+	// §3.3), so its segment's id can be reissued. Withdraw if a mark carries
+	// proof the reopened journal can still check.
 	r.armed, r.torn, r.faulted, r.lost = false, false, false, 0
+	r.synced = [2][]journal.SyncMark{}
 	for _, ev := range r.tgt.Losses() {
 		r.lost = max(r.lost, ev.SeqNum)
 	}
