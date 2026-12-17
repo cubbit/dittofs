@@ -1009,16 +1009,15 @@ func TestNoComponentImports(t *testing.T) {
 
 // typeCheck type-checks the package whose non-test sources for this host's
 // platform are in dir as import path path, with every import read from the
-// export data exportImporter lists.
-func typeCheck(dir, path string) (*types.Package, []*ast.File, *types.Info, error) {
-	fset, imp := exportImporter()
-	files, err := parsePackage(fset, dir)
+// export data exportFiles lists.
+func (c *checker) typeCheck(dir, path string) (*types.Package, []*ast.File, *types.Info, error) {
+	files, err := parsePackage(c.fset, dir)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}}
-	conf := types.Config{Importer: imp}
-	pkg, err := conf.Check(path, fset, files, info)
+	conf := types.Config{Importer: c.imp}
+	pkg, err := conf.Check(path, c.fset, files, info)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -1051,14 +1050,25 @@ func parsePackage(fset *token.FileSet, dir string) ([]*ast.File, error) {
 	return files, nil
 }
 
-// exportImporter is one importer for every check, so a package two checks
-// import is loaded once. It reads the export data the go command compiled for
-// each package: type-checking the node's dependencies from source instead
-// takes over a minute under the race detector.
-var exportImporter = sync.OnceValues(func() (*token.FileSet, types.Importer) {
+// checker type-checks one test's packages through one importer, so a
+// package two of its checks import is loaded once and a type both name is
+// the same object: storeWrites matches signatures against the store's
+// writers with types.Identical, and signingKeyReaches matches a check's uses
+// against the entity package it imports. A checker is never shared between
+// tests. go/types expands an imported generic instance lazily, under a lock
+// that a running check does not take when it reads the instance, so two
+// parallel checks through one importer race on its first expansion.
+type checker struct {
+	fset *token.FileSet
+	imp  types.Importer
+}
+
+// newChecker returns a checker whose importer reads the export data the go
+// command compiled for each package: type-checking the node's dependencies
+// from source instead takes over a minute under the race detector.
+func newChecker() *checker {
 	fset := token.NewFileSet()
-	exports := sync.OnceValues(exportFiles)
-	return fset, &lockedImporter{imp: importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
+	return &checker{fset: fset, imp: importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
 		files, err := exports()
 		if err != nil {
 			return nil, err
@@ -1068,20 +1078,10 @@ var exportImporter = sync.OnceValues(func() (*token.FileSet, types.Importer) {
 		}
 		return os.Open(files[path])
 	})}
-})
-
-// lockedImporter imports one package at a time: the gc importer fills a
-// package map with no lock of its own, and the arch tests run in parallel.
-type lockedImporter struct {
-	mu  sync.Mutex
-	imp types.Importer
 }
 
-func (l *lockedImporter) Import(path string) (*types.Package, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.imp.Import(path)
-}
+// exports runs exportFiles once per test binary, for every checker.
+var exports = sync.OnceValues(exportFiles)
 
 // exportFiles lists the export data file of each package under
 // internal/node, of the metadata store's, and of every package they import,
@@ -1118,8 +1118,8 @@ const kvUpdate = "(" + module + "pkg/metadata/kv.KV).Update"
 // receiver: one whose body, or a function or method of the package it calls,
 // opens the KV's write transaction. Write, which commits a change with its
 // audit record, is the one write left out.
-func storeWriters() (map[string]*types.Signature, error) {
-	_, files, info, err := typeCheck(filepath.Join(moduleRoot, "pkg", "metadata"), module+"pkg/metadata")
+func storeWriters(chk *checker) (map[string]*types.Signature, error) {
+	_, files, info, err := chk.typeCheck(filepath.Join(moduleRoot, "pkg", "metadata"), module+"pkg/metadata")
 	if err != nil {
 		return nil, err
 	}
@@ -1176,8 +1176,8 @@ func storeWriters() (map[string]*types.Signature, error) {
 // one of writers or the KV's write transaction, and an interface method, a
 // func-typed variable, field or parameter whose signature is a writer's, which
 // the node could fill with the store's method whatever its name.
-func storeWrites(dir, path string, writers map[string]*types.Signature) ([]string, error) {
-	_, _, info, err := typeCheck(dir, path)
+func storeWrites(chk *checker, dir, path string, writers map[string]*types.Signature) ([]string, error) {
+	_, _, info, err := chk.typeCheck(dir, path)
 	if err != nil {
 		return nil, err
 	}
@@ -1226,8 +1226,8 @@ func storeWrites(dir, path string, writers map[string]*types.Signature) ([]strin
 // methodValues type-checks the package in dir, as import path path, and
 // returns each store writer it takes as a method value rather than calls,
 // which the node could hand to the api as a function.
-func methodValues(dir, path string, writers map[string]*types.Signature) ([]string, error) {
-	_, files, info, err := typeCheck(dir, path)
+func methodValues(chk *checker, dir, path string, writers map[string]*types.Signature) ([]string, error) {
+	_, files, info, err := chk.typeCheck(dir, path)
 	if err != nil {
 		return nil, err
 	}
@@ -1261,7 +1261,8 @@ func methodValues(dir, path string, writers map[string]*types.Signature) ([]stri
 // store method as a value are caught.
 func TestAPIWritesOnlyThroughWrite(t *testing.T) {
 	t.Parallel()
-	writers, err := storeWriters()
+	chk := newChecker()
+	writers, err := storeWriters(chk)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1279,7 +1280,7 @@ func TestAPIWritesOnlyThroughWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, dir := range dirs {
-		got, err := storeWrites(filepath.Join(node, dir), module+"internal/node/"+dir, writers)
+		got, err := storeWrites(chk, filepath.Join(node, dir), module+"internal/node/"+dir, writers)
 		if err != nil {
 			t.Fatalf("%s: %v", dir, err)
 		}
@@ -1296,7 +1297,7 @@ func TestAPIWritesOnlyThroughWrite(t *testing.T) {
 		{"func-field", []string{"var Drop"}},
 		{"assert", []string{"(interface).PutUser"}},
 	} {
-		got, err := storeWrites(filepath.Join(node, "testdata/arch/store-write", tc.dir), module+"internal/node/api", writers)
+		got, err := storeWrites(chk, filepath.Join(node, "testdata/arch/store-write", tc.dir), module+"internal/node/api", writers)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.dir, err)
 		}
@@ -1304,7 +1305,7 @@ func TestAPIWritesOnlyThroughWrite(t *testing.T) {
 			t.Errorf("%s: violations %q, want %q", tc.dir, got, tc.want)
 		}
 	}
-	got, err := storeWrites(filepath.Join(node, "testdata/arch/store-write/view"), module+"internal/node/api", writers)
+	got, err := storeWrites(chk, filepath.Join(node, "testdata/arch/store-write/view"), module+"internal/node/api", writers)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1318,7 +1319,7 @@ func TestAPIWritesOnlyThroughWrite(t *testing.T) {
 		{".", nil},
 		{"testdata/arch/store-write/method-value", []string{cp + "DeleteNetgroup"}},
 	} {
-		got, err := methodValues(filepath.Join(node, tc.dir), module+"internal/node", writers)
+		got, err := methodValues(chk, filepath.Join(node, tc.dir), module+"internal/node", writers)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.dir, err)
 		}
@@ -1411,8 +1412,8 @@ func endsInDryRun(info *types.Info, fn ast.Expr) bool {
 // auth's signInCounts; a dry run of dryRuns whose transaction ends in
 // errDryRun breaks neither rule. A
 // Write is any method so named whose second parameter is entity.WriteMeta.
-func writeCalls(dir, path string) ([]string, error) {
-	_, files, info, err := typeCheck(dir, path)
+func writeCalls(chk *checker, dir, path string) ([]string, error) {
+	_, files, info, err := chk.typeCheck(dir, path)
 	if err != nil {
 		return nil, err
 	}
@@ -1448,8 +1449,7 @@ func writeCalls(dir, path string) ([]string, error) {
 	// dryRun reports whether the call of Write at id, in the function named
 	// name, is one of dryRuns, its transaction ending in errDryRun.
 	dryRun := func(id *ast.Ident, name string, c *ast.CallExpr) bool {
-		fset, _ := exportImporter()
-		at := struct{ path, file, name string }{path, filepath.Base(fset.Position(id.Pos()).Filename), name}
+		at := struct{ path, file, name string }{path, filepath.Base(chk.fset.Position(id.Pos()).Filename), name}
 		return len(c.Args) == 3 && slices.Contains(dryRuns, at) && endsInDryRun(info, c.Args[2])
 	}
 	var bad []string
@@ -1547,13 +1547,13 @@ func isCredentialWrite(file string, fd *ast.FuncDecl) (write, prune bool) {
 // way to write the key needs one of these, so a route writing it is caught
 // whatever it is named; one reaching the reference through another package's
 // function, which none of the API's imports has, is not.
-func signingKeyReaches(dir, path string) ([]string, error) {
-	_, files, info, err := typeCheck(dir, path)
+func signingKeyReaches(chk *checker, dir, path string) ([]string, error) {
+	_, files, info, err := chk.typeCheck(dir, path)
 	if err != nil {
 		return nil, err
 	}
-	fset, imp := exportImporter()
-	ent, err := imp.Import(module + "pkg/metadata/entity")
+	fset := chk.fset
+	ent, err := chk.imp.Import(module + "pkg/metadata/entity")
 	if err != nil {
 		return nil, err
 	}
@@ -1659,6 +1659,7 @@ func isMethod(o types.Object) bool {
 // constant.
 func TestNoRouteWritesTheSigningKey(t *testing.T) {
 	t.Parallel()
+	chk := newChecker()
 	var dirs []string
 	if err := fs.WalkDir(os.DirFS(node), "api", func(path string, d fs.DirEntry, err error) error {
 		if err == nil && d.IsDir() {
@@ -1669,7 +1670,7 @@ func TestNoRouteWritesTheSigningKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, dir := range dirs {
-		got, err := signingKeyReaches(filepath.Join(node, dir), module+"internal/node/"+dir)
+		got, err := signingKeyReaches(chk, filepath.Join(node, dir), module+"internal/node/"+dir)
 		if err != nil {
 			t.Fatalf("%s: %v", dir, err)
 		}
@@ -1677,7 +1678,7 @@ func TestNoRouteWritesTheSigningKey(t *testing.T) {
 			t.Errorf("%s: reaches the signing key %q, want none", dir, got)
 		}
 	}
-	got, err := signingKeyReaches(filepath.Join(node, "testdata", "arch", "signing-key"), module+"internal/node/api")
+	got, err := signingKeyReaches(chk, filepath.Join(node, "testdata", "arch", "signing-key"), module+"internal/node/api")
 	if err != nil {
 		t.Fatalf("the planted route: %v", err)
 	}
@@ -1702,7 +1703,7 @@ func TestNoRouteWritesTheSigningKey(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("the planted route: reaches %q, want %q", got, want)
 	}
-	got, err = signingKeyReaches(filepath.Join(node, "testdata", "arch", "signing-key-elsewhere"), module+"internal/node/api")
+	got, err = signingKeyReaches(chk, filepath.Join(node, "testdata", "arch", "signing-key-elsewhere"), module+"internal/node/api")
 	if err != nil {
 		t.Fatalf("the credential write's name in another file: %v", err)
 	}
@@ -1748,6 +1749,7 @@ func setsAudit(e ast.Expr) bool {
 // in errDryRun are not.
 func TestWritesThroughTheAdapter(t *testing.T) {
 	t.Parallel()
+	chk := newChecker()
 	var dirs []string
 	if err := fs.WalkDir(os.DirFS(node), "api", func(path string, d fs.DirEntry, err error) error {
 		if err == nil && d.IsDir() {
@@ -1758,7 +1760,7 @@ func TestWritesThroughTheAdapter(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, dir := range dirs {
-		got, err := writeCalls(filepath.Join(node, dir), module+"internal/node/"+dir)
+		got, err := writeCalls(chk, filepath.Join(node, dir), module+"internal/node/"+dir)
 		if err != nil {
 			t.Fatalf("%s: %v", dir, err)
 		}
@@ -1801,7 +1803,7 @@ func TestWritesThroughTheAdapter(t *testing.T) {
 			"revoke calls Write with no audit record",
 		}},
 	} {
-		got, err := writeCalls(filepath.Join(node, tc.dir), module+tc.path)
+		got, err := writeCalls(chk, filepath.Join(node, tc.dir), module+tc.path)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.dir, err)
 		}
@@ -1815,8 +1817,8 @@ func TestWritesThroughTheAdapter(t *testing.T) {
 // returns every reference to a start or a stop of open state or the engine,
 // by its full name: content's Start and Stop, and the table's and the
 // engine's own, called or taken as a value.
-func lifecycleCalls(dir, path string) ([]string, error) {
-	_, _, info, err := typeCheck(dir, path)
+func lifecycleCalls(chk *checker, dir, path string) ([]string, error) {
+	_, _, info, err := chk.typeCheck(dir, path)
 	if err != nil {
 		return nil, err
 	}
@@ -1844,6 +1846,7 @@ func lifecycleCalls(dir, path string) ([]string, error) {
 // Start, Stop or Close is caught.
 func TestNodeStartsThroughContent(t *testing.T) {
 	t.Parallel()
+	chk := newChecker()
 	wire := module + "internal/node/content."
 	for _, tc := range []struct {
 		dir  string
@@ -1857,7 +1860,7 @@ func TestNodeStartsThroughContent(t *testing.T) {
 			"(*" + module + "pkg/openstate.Table).Stop",
 		}},
 	} {
-		got, err := lifecycleCalls(filepath.Join(node, tc.dir), module+"internal/node")
+		got, err := lifecycleCalls(chk, filepath.Join(node, tc.dir), module+"internal/node")
 		if err != nil {
 			t.Fatalf("%s: %v", tc.dir, err)
 		}
@@ -1869,8 +1872,8 @@ func TestNodeStartsThroughContent(t *testing.T) {
 
 // apiExports returns the api package's exported names, each exported type's
 // with its exported methods, the pointer's included, as Type.Method.
-func apiExports(dir, path string) ([]string, error) {
-	pkg, _, _, err := typeCheck(dir, module+path)
+func apiExports(chk *checker, dir, path string) ([]string, error) {
+	pkg, _, _, err := chk.typeCheck(dir, module+path)
 	if err != nil {
 		return nil, err
 	}
@@ -1924,6 +1927,7 @@ func apiExports(dir, path string) ([]string, error) {
 // a planted extra method is caught.
 func TestAPIExports(t *testing.T) {
 	t.Parallel()
+	chk := newChecker()
 	want := []string{"CreateOnlyField", "Deps", "New", "OpenAPI", "ProvisionRefusal", "ProvisionReport", "ProvisionedItem", "Server", "Server.Close", "Server.Provision", "Server.Start", "Server.Stop"}
 	for _, tc := range []struct {
 		dir, path string
@@ -1945,7 +1949,7 @@ func TestAPIExports(t *testing.T) {
 		}},
 		{"testdata/arch/api-exports", "internal/node/api", []string{"Deps", "New", "Server", "Server.Handler", "Server.Start", "Server.Stop"}},
 	} {
-		got, err := apiExports(filepath.Join(node, tc.dir), tc.path)
+		got, err := apiExports(chk, filepath.Join(node, tc.dir), tc.path)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.dir, err)
 		}
