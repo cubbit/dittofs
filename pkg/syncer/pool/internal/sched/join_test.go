@@ -2,6 +2,7 @@ package sched
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -141,7 +142,7 @@ func TestRehomeDispatchesAsDemand(t *testing.T) {
 	}
 
 	if e := r.next(); e != spec[1] || e.Flow != 2 || e.Class != Demand {
-		t.Fatalf("Next = %+v, want the re-homed entry as flow 2's demand", *e)
+		t.Fatalf("Next = %v, want the re-homed entry as flow 2's demand", e)
 	}
 }
 
@@ -184,7 +185,7 @@ func TestStarterLeaveKeepsJoinedEntry(t *testing.T) {
 	}
 
 	if got := r.next(); got != e {
-		t.Fatalf("Next = %+v, want the joined entry", *got)
+		t.Fatalf("Next = %v, want the joined entry", got)
 	}
 }
 
@@ -258,7 +259,7 @@ func TestJoinsOfRequeuedEntries(t *testing.T) {
 			}
 
 			if got := r.next(); got != e {
-				t.Fatalf("Next = %+v, want flow 1's speculation", *got)
+				t.Fatalf("Next = %v, want flow 1's speculation", got)
 			}
 
 			r.add(2, Demand, block, 1)
@@ -273,6 +274,19 @@ func TestJoinsOfRequeuedEntries(t *testing.T) {
 
 			if want := before + tc.requeued; r.s.waiters != want {
 				t.Fatalf("Requeue took waiters from %d to %d, want %d", before, r.s.waiters, want)
+			}
+
+			// The starter of an entry joined after its dispatch holds no
+			// joined caller, so it cannot leave early: its waiter stays the
+			// entry's, counted while the entry is queued.
+			if tc.joinAt == atRunning {
+				if msg := panicOf(func() { r.s.Leave(1, Speculation) }); !strings.Contains(msg, "holds no joined caller") {
+					t.Fatalf("the starter's Leave of an unconverted entry panicked with %q, want it refused as holding no joined caller", msg)
+				}
+
+				if got := r.s.FlowWaiters(1); got != 1 {
+					t.Fatalf("after the starter's refused Leave flow 1 counts %d waiters, want 1, the requeued entry's", got)
+				}
 			}
 
 			if tc.joinAt == atBackoff {
@@ -294,7 +308,7 @@ func TestJoinsOfRequeuedEntries(t *testing.T) {
 			r.s.Release(e)
 
 			if got := r.next(); got != e {
-				t.Fatalf("after Release Next = %+v, want the re-homed entry ahead of flow 2's own demand", *got)
+				t.Fatalf("after Release Next = %v, want the re-homed entry ahead of flow 2's own demand", got)
 			}
 		})
 	}
@@ -320,7 +334,7 @@ func TestReAddedEntryIsFresh(t *testing.T) {
 	r.add(2, Background, block, 4)
 
 	if v := r.victim(3, Background, Displaced); v != es[3] {
-		t.Fatalf("a full bound displaced %+v, want the re-added entry, flow 1's youngest", *v)
+		t.Fatalf("a full bound displaced %v, want the re-added entry, flow 1's youngest", v)
 	}
 }
 
