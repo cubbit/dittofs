@@ -28,8 +28,11 @@ import (
 //     filesystem's admission of the call and its wait for the file's lock;
 //   - engine-overlay, engine-allocation, engine-write and engine-commit: the
 //     engine's Overlay, Allocation, Write and Commit;
-//   - engine-sync, engine-existence-commit and engine-removal-batch: the
-//     engine's spans of those names, from the tracer it is built with;
+//   - span-engine-sync, span-engine-existence-commit and
+//     span-engine-removal-batch: the engine's spans engine.sync,
+//     engine.existence_commit and engine.removal_batch, from the tracer it is
+//     built with; the span- prefix keeps a span apart from a wrapper's step,
+//     so a span named engine.write is never summed into engine-write;
 //   - existence-overwrites: the engine's check for committed content under a
 //     stability point;
 //   - store-update, store-update-commit, store-view and store-view-wait: the
@@ -54,11 +57,11 @@ import (
 // round are not timed alone, since no wrapper reaches them. The waits are
 // commitThrough, for a commit that overwrites committed content, and the
 // marks wait, after every commit; a marks wait that syncs the file again does
-// it outside engine-sync. Together they are about engine-commit less
-// engine-sync and existence-overwrites. commitThrough waits on the group
+// it outside span-engine-sync. Together they are about engine-commit less
+// span-engine-sync and existence-overwrites. commitThrough waits on the group
 // commit, whose journal sync, in syncAndCommit, is in no step, and whose
-// existence commit is engine-existence-commit: that step runs inside the wait,
-// so it lies inside engine-commit less those two as well. Badger's sync is
+// existence commit is span-engine-existence-commit: that step runs inside the
+// wait, so it lies inside engine-commit less those two as well. Badger's sync is
 // inside store-update-commit, for an Update that succeeds, and
 // store-view-wait; the sync of an Update that fails is in store-update only.
 // Time them alone through a span or a store metric once a p99 needs them
@@ -211,7 +214,8 @@ func (t timedKV) View(ctx context.Context, fn func(kv.Reader) error) error {
 	return err
 }
 
-// spanStep is the step name of span op: engine.sync is engine-sync.
+// spanStep is the step name of span op, after its span- prefix: engine.sync
+// is span-engine-sync.
 var spanStep = strings.NewReplacer(".", "-", "_", "-")
 
 // timedTracer is inner, timing every span from its start to its end.
@@ -222,7 +226,7 @@ func timedTracer(steps *stepRecorder, inner engine.Tracer) engine.Tracer {
 
 		return ctx, func(err error) {
 			end(err)
-			steps.record(spanStep.Replace(op), steps.now().Sub(start))
+			steps.record("span-"+spanStep.Replace(op), steps.now().Sub(start))
 		}
 	}
 }

@@ -376,9 +376,24 @@ func TestTimedTracer(t *testing.T) {
 	}
 
 	wantSteps(t, steps.closeWindow(), stepSamples{
-		"engine-existence-commit": {16 * time.Millisecond},
-		"engine-sync":             {35 * time.Millisecond},
+		"span-engine-existence-commit": {16 * time.Millisecond},
+		"span-engine-sync":             {35 * time.Millisecond},
 	})
+}
+
+// A span named like a wrapper's step, engine.write beside timedContent's
+// engine-write, must keep a name of its own, or the two are summed as one.
+func TestTimedTracerSpanNamedLikeAWrapperStep(t *testing.T) {
+	steps := openSteps()
+	inner := func(ctx context.Context, _ string, _ ...slog.Attr) (context.Context, func(error)) {
+		return ctx, func(error) {}
+	}
+
+	// Reads: 1 ms at the span's start, 4 ms at its end.
+	_, end := timedTracer(steps, inner)(t.Context(), "engine.write")
+	end(nil)
+
+	wantSteps(t, steps.closeWindow(), stepSamples{"span-engine-write": {3 * time.Millisecond}})
 }
 
 // tickingExistence passes Overwrites through, reading the clock once inside
