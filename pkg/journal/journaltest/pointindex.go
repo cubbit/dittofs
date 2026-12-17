@@ -1,6 +1,7 @@
 package journaltest
 
 import (
+	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
 )
@@ -49,11 +50,11 @@ func NewPointIndex(files, perFile int, extent, stride int64) *PointIndex {
 }
 
 // Lookup runs the index half of a point read of file at off for length bytes:
-// the file's AsOf followed by the placement Span of (off, length), reporting
-// the pieces and gaps the span names.
-func (p *PointIndex) Lookup(file int, off, length int64) (placed, missing int) {
+// the file's AsOf followed by the placement Span of (off, length), returning
+// the file's change version and the pieces and gaps the span names.
+func (p *PointIndex) Lookup(file int, off, length int64) (asOf journal.Version, placed, missing int) {
 	id := p.ids[file]
-	_ = p.ix.AsOf(id)
+	asOf = p.ix.AsOf(id)
 	ps, ms := p.ix.Span(id, core.Extent{Off: off, Len: length})
-	return len(ps), len(ms)
+	return asOf, len(ps), len(ms)
 }

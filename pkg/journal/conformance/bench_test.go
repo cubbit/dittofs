@@ -1139,7 +1139,7 @@ func jbIndexPointLookup(b *testing.B, n, files int) {
 				f = rng.IntN(files)
 			}
 			off := int64(rng.IntN(perFile)) * jbPointStride
-			placed, missing := idx.Lookup(f, off, jbPointExtent)
+			_, placed, missing := idx.Lookup(f, off, jbPointExtent)
 			if placed != 1 || missing != 0 {
 				b.Fatalf("bench: lookup file %d at %d: placed %d, missing %d, want one piece and no gap", f, off, placed, missing)
 			}
