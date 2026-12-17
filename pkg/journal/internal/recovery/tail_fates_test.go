@@ -630,7 +630,7 @@ func plantSealedPredecessor(t *testing.T, seg []byte, succ raw.Record) *rig {
 // unnamed range is counted for it.
 func TestASealedScannedPredecessorConfinesARottenPayload(t *testing.T) {
 	seg := buildSeg(1, writeRec(200, 1, 0, 64))
-	seg[format.SegmentHeaderSize+format.RecordHeaderSize+8+2] ^= 0xff // the write's payload
+	seg[format.SegmentHeaderSize+raw.WriteMTimeOffset+raw.WriteMTimeSize+2] ^= 0xff // the write's payload
 	r := plantSealedPredecessor(t, seg, writeRec(201, 2, 0x100, 16))
 	st := runTails(t, r)
 
