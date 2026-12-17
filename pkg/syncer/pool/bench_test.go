@@ -468,6 +468,11 @@ func benchFairness(b *testing.B) {
 	if aErr != nil {
 		b.Fatalf("flow A: %v", aErr)
 	}
+	// A filled the pool before the timer, so a hook that saw A's workers saw
+	// it at its cap; one that saw fewer could not count a dispatch past it.
+	if r.aPeak < r.cap {
+		b.Fatalf("the held hook saw flow A hold at most %d workers, want at least its cap of %d", r.aPeak, r.cap)
+	}
 	if n := r.overCap.Load(); n != 0 {
 		b.Fatalf("flow A dispatched past its cap of %d %d times while flow B had an upload queued and not parked in debt, want 0", r.cap, n)
 	}
@@ -518,7 +523,7 @@ type fairness struct {
 	a, b syncer.FlowID
 	cap  int
 
-	aHeld        int // A's workers, under the half's lock
+	aHeld, aPeak int // A's workers and the most it held, under the half's lock
 	overCap, raw atomic.Int64
 }
 
@@ -536,4 +541,5 @@ func (r *fairness) held(h pool.Held) {
 		}
 	}
 	r.aHeld += h.Delta
+	r.aPeak = max(r.aPeak, r.aHeld)
 }
