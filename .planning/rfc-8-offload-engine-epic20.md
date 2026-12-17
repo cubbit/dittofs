@@ -499,7 +499,8 @@ test/journal/trace.yaml   T20.3 "stranded tag salvaged after serving": its reaso
   thin calls into the OS feeding those parses. No `salvagepath_other.go`: like the journal, the engine
   does not build on any other platform, so a `decision:` in `salvagepath.go` says a platform
   joining RFC 28 Appendix A adds its reader. `Start` runs the check once,
-  after the journals are listed and before serving; a refusal is logged at `Warn` and kept on the
+  after the journals are listed and before serving; a refused path is logged at `Warn` and an unset
+  one at `Info` (it is the default until the bootstrap passes it), and either is kept on the
   engine as the export's failure for T20.3, and `Start` goes on. Consumed by T20.3.
 - **Acceptance criteria:**
   - A path sharing a device, a btrfs device, a ZFS pool or a thin pool with a journal is refused,
