@@ -208,16 +208,25 @@ ditto-run --ref <branch> --bench --script bench/ditto/unmount_root_test.sh   # t
 
 Run by a user other than root, it first runs itself under `sudo -n` with `--can-sudo`, which
 only checks that it is root, then again under `sudo -n` with no arguments for the test; when
-sudo refuses the check, it exits 75 as not run. A sudoers rule that lets a user run only this
-script names its path alone, which allows both commands. A rule that pins the arguments has to
-allow `--can-sudo` and no arguments: one that allows `--can-sudo` alone passes the check, and
-the run then fails with sudo's exit status 1. Either rule gives that user root through what root
-runs there: the script, `unmount.sh`, which it sources, and the directories that hold them. It
-is safe only while those are owned by root and not writable by the user, which a user's own
-clone or a queued job's checkout is not. The script's internal `--in-namespace` part runs only
-in new network and mount namespaces, ones that neither PID 1 nor its parent is in; that keeps a
-stray call off the caller's `/run` and network, and is no boundary against a user who can change
-these files.
+sudo refuses the check, it exits 75 as not run, as it does when `/proc` is not its own PID
+namespace's. A sudoers rule that lets a user run only this script names its path alone, which
+allows both commands. A rule that pins the arguments has to allow `--can-sudo` and no arguments:
+one that allows `--can-sudo` alone passes the check, and the run then fails with sudo's exit
+status 1. Either rule gives that user root through what root runs there:
+
+- the script, `unmount.sh`, which it sources, and every directory above them, which must all be
+  owned by root and not writable by the user; a user's own clone or a queued job's checkout is
+  the user's;
+- every bare command the script runs, which root finds through sudo's `PATH`: safe under
+  `env_reset` with a `secure_path`, not with a directory the user can write on that `PATH`.
+
+The script's internal `--in-namespace` part runs only as the test's own run starts it: in new
+network and mount namespaces, which neither PID 1 nor its parent is in, with root as that parent.
+It refuses when it cannot read those. That keeps a stray call off the caller's `/run` and
+network. It is no boundary against a user who can change the files above, nor against a caller
+that a privileged service already put in private network and mount namespaces under a root
+parent, when sudo runs the command in its own process instead of as its child: the part then runs
+in those namespaces.
 
 It exports a scratch directory under `/var/tmp` from knfsd on 127.0.0.1, mounts it with the
 knfsd target's options, stops the server while the client holds dirty pages, and passes when

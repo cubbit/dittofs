@@ -19,8 +19,8 @@
 # after, and a change fails the test.
 #
 # It needs root, the kernel's NFS server and client, unshare, ip, mount, rpcbind, knfsd's tools
-# and mount.nfs, and an NFS client with the shutdown file; without one it says which and exits
-# 75, which dt reports as a command that ran nothing. Run by a user other than root, as a queued
+# and mount.nfs, an NFS client with the shutdown file, and /proc of its own PID namespace; without
+# one it says which and exits 75, which dt reports as a command that ran nothing. Run by a user other than root, as a queued
 # job is, it first runs itself under sudo -n with --can-sudo, which only checks that it is root,
 # then again under sudo -n with no arguments for the test; when sudo refuses the check, it exits
 # 75. On every exit it shuts down, kills and unmounts what it started, then stops its servers,
@@ -29,14 +29,18 @@
 # A sudoers rule that lets a user run only this script names its path alone, which allows both
 # commands. A rule that pins the arguments has to allow --can-sudo and no arguments: one that
 # allows --can-sudo alone passes the check, and the run then fails with sudo's exit status 1.
-# Either rule gives that user root through what root runs here: this script, unmount.sh, which
-# it sources, and the directories that hold them. It is safe only while those are owned by root
-# and not writable by the user, which a user's own clone or a queued job's checkout is not.
+# Either rule gives that user root through what root runs here. That is this script, unmount.sh,
+# which it sources, and every directory above them, which must all be owned by root and not
+# writable by the user; a user's own clone or a queued job's checkout is the user's. It is also
+# every bare command the script runs, which root finds through sudo's PATH: safe under env_reset
+# with a secure_path, not with a directory the user can write on that PATH.
 #
-# The --in-namespace part runs only in new network and mount namespaces, ones that neither PID 1
-# nor its parent is in, and refuses when it cannot read those links. That keeps a stray call off
-# the /run and the network of the namespace it was called from; it is no boundary against a user
-# who can change these files.
+# The --in-namespace part runs only as the run below starts it: in new network and mount
+# namespaces, which neither PID 1 nor its parent is in, with root as that parent. It refuses when
+# it cannot read those. That keeps a stray call off the caller's /run and network. It is no
+# boundary against a user who can change the files above, nor against a caller that a privileged
+# service already put in private network and mount namespaces under a root parent, when sudo runs
+# the command in its own process instead of as its child: the part then runs in those namespaces.
 #
 # Usage: bench/ditto/unmount_root_test.sh
 
@@ -143,12 +147,16 @@ if test "${1:-}" != --in-namespace; then
         command -v "$c" >/dev/null || skip "no $c on the PATH"
     done
     test -d /var/lib/nfs || skip "no /var/lib/nfs: knfsd's tools are not installed"
+    # The test reads its processes' state from /proc, which must be this PID namespace's.
+    { read -r PROC_PID _ </proc/self/stat; } 2>/dev/null
+    test "${PROC_PID:-}" = "$$" || skip "/proc is not this PID namespace's own"
     modprobe nfsd 2>/dev/null || true
     modprobe nfs 2>/dev/null || true
 
     TMP="$(mktemp -d /var/tmp/unmount-root-test.XXXXXX)"
     host_state >"$TMP/host-before"
-    # Private mounts, so nothing the namespace mounts reaches the host's mount table.
+    # Private mounts, so nothing the namespace mounts reaches the host's mount table. No --fork:
+    # the namespace part's parent is this run, which its guard checks.
     unshare --net --mount --propagation private -- "$SELF" --in-namespace "$TMP" &
     INNER=$!
     trap 'kill -TERM "$INNER" 2>/dev/null' INT TERM HUP
@@ -174,16 +182,18 @@ if test "${1:-}" != --in-namespace; then
     exit "$rc"
 fi
 
-# Only the run above starts this part, in the namespaces its unshare makes, which neither PID 1
-# nor that run, its parent, is in. Anywhere else its mounts would cover the caller's /run and its
-# server would start on the caller's network. A link it cannot read refuses too.
+# Only the run above starts this part, as its child, in the namespaces its unshare makes, which
+# neither PID 1 nor that run, its parent and root, is in. Anywhere else its mounts would cover the
+# caller's /run and its server would start on the caller's network. A sudo that runs the command
+# in its own process leaves the caller's process as the parent, hence the parent's uid. A link or
+# a status it cannot read refuses too.
 new_ns() {
     local me p1 pp
     me="$(readlink "/proc/self/ns/$1")" p1="$(readlink "/proc/1/ns/$1")" pp="$(readlink "/proc/$PPID/ns/$1")"
     test -n "$me" && test -n "$p1" && test -n "$pp" && test "$me" != "$p1" && test "$me" != "$pp"
 }
-if ! new_ns net || ! new_ns mnt; then
-    echo "--in-namespace runs only in new network and mount namespaces, which neither PID 1 nor its parent is in" >&2
+if ! new_ns net || ! new_ns mnt || test "$(awk '/^Uid:/ { print $2 }' "/proc/$PPID/status" 2>/dev/null)" != 0; then
+    echo "--in-namespace runs only as the test starts it: in new network and mount namespaces, which neither PID 1 nor its parent is in, with root as that parent" >&2
     exit 2
 fi
 
