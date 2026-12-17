@@ -140,10 +140,9 @@ func TestMaxHeaderLen(t *testing.T) {
 // well formed, is refused before anything is allocated: the reader accepts
 // no header the writer cannot make (RFC 3 §2.2).
 func TestParseHeaderRefusesPastTheWriteCap(t *testing.T) {
-	h := pastTheWriteCap()
-	raw := h.bytes()
-	if len(raw) <= maxHeaderLenV1 {
-		t.Fatalf("the header past the write cap is %d bytes, want more than %d", len(raw), maxHeaderLenV1)
+	raw := pastTheWriteCap().bytes()
+	if len(raw) != 42_349 {
+		t.Fatalf("the header past the write cap is %d bytes, want 42349", len(raw))
 	}
 	var rec allocRecord
 	_, err := parseHeader(bytes.NewReader(raw), rec.alloc)
@@ -155,10 +154,15 @@ func TestParseHeaderRefusesPastTheWriteCap(t *testing.T) {
 	}
 }
 
-// pastTheWriteCap is atEveryBound with a fourth census entry at its longest.
+// pastTheWriteCap is a header of 1,024 index entries and four census entries
+// of a 32-byte kind and a 255-byte ID, 42,349 bytes: one entry past the write
+// cap. Its counts are literals, so a change to the format's bounds cannot
+// move it.
 func pastTheWriteCap() rawHeader {
-	h := atEveryBound()
-	h.census = append(h.census, entry(maxCensus, 1, strings.Repeat("k", maxKindLen), strings.Repeat("i", maxIDLen)))
+	h := rawHeader{marker: marker, version: 1, chunks: 1024, count: -1}
+	for i := range 4 {
+		h.census = append(h.census, entry(uint16(i), 1, strings.Repeat("k", 32), strings.Repeat("i", 255)))
+	}
 	return h
 }
 
@@ -268,7 +272,6 @@ func TestParseHeaderRefusals(t *testing.T) {
 		}, "census count 4 is above 3", true},
 		{"an index that does not fit", func(h *rawHeader) { h.census = nil; h.chunks = 2; h.declare = 3 }, "header length 173 is outside [213, 213] for 3 chunks and 0 census entries", true},
 		{"a census that does not fit", func(h *rawHeader) { h.count = 3 }, "for 3 chunks and 3 census entries", true},
-		{"a census count above three", func(h *rawHeader) { h.count = 10 }, "census count 10 is above 3", true},
 		{"a length one byte below the counts' bound", func(h *rawHeader) { h.census = nil; h.length = fixedLen + 3*indexEntryLen - 1 }, "header length 212 is outside [213, 213]", true},
 		{"a length above the counts' bound", func(h *rawHeader) { h.length = maxHeaderLenV1 }, "for 3 chunks and 2 census entries", true},
 		{"a census entry past the header", func(h *rawHeader) {
