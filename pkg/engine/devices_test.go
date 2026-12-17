@@ -148,7 +148,7 @@ func TestARefusedDeviceLeavesTheOtherServing(t *testing.T) {
 	before := f.HandleOf(f.Second.Tag)
 	f.RefuseOpens(false)
 	deadline := time.Now().Add(deviceBound)
-	for !tags(t, f, f.Dir)[f.Share.Tag] {
+	for js := f.E.Stats().Journals[f.Dir]; js.Stats == nil || js.TagShares[f.Share.Tag] != f.Share.ID; js = f.E.Stats().Journals[f.Dir] {
 		if time.Now().After(deadline) {
 			t.Fatal("the refused device's share did not attach on the retry")
 		}
