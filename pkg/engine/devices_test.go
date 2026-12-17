@@ -13,6 +13,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -314,5 +315,71 @@ func TestADropOfAnUnplacedShareForgetsItsTagEverywhere(t *testing.T) {
 	}
 	if !tags(t, f, f.Dir)[f.Share.Tag] {
 		t.Errorf("the Drop took tag %d from device %s", f.Share.Tag, f.Dir)
+	}
+}
+
+// forgetRefused is a fault around a journal: every Forget fails, as on a
+// read-only or full device.
+type forgetRefused struct{ engine.Journal }
+
+var errForgetRefused = errors.New("forget refused")
+
+func (forgetRefused) Forget(context.Context, journal.ShareTag) error { return errForgetRefused }
+
+// The Drop of a share whose shards name no device's journal forgets its tag
+// only in a journal that lists it: a device that never held the tag, and
+// would refuse the forget, does not hold the Drop up.
+func TestADropOfAnUnplacedShareSkipsAJournalWithoutItsTag(t *testing.T) {
+	const first, mine = "spare", "unit" // the unit's journal is on the second device
+	u := newUnitWith(t, unitConfig{unstarted: true, deps: []func(*engine.Deps){func(d *engine.Deps) {
+		d.Devices = []string{first, mine}
+		open := d.Open
+		d.Open = func(ctx context.Context, dir string, floor journal.Version, expect journal.JournalID, marks []entity.SyncMark) (engine.Journal, error) {
+			if dir == first {
+				return forgetRefused{enginetest.NewFakeJournal()}, nil
+			}
+			return open(ctx, dir, floor, expect, marks)
+		}
+	}}})
+	for dir, id := range map[string][16]byte{first: {1}, mine: {2}} {
+		if err := u.fs.Store.RecordJournal(t.Context(), id, entity.NodeID{1}, entity.JournalDir(dir)); err != nil {
+			t.Fatalf("RecordJournal of %s: %v", dir, err)
+		}
+	}
+	foreign := [16]byte{3} // no device's journal
+	if err := metadatatest.PlaceShard(t.Context(), u.fs.Counts, u.fs.Store, u.share.ID, u.share.Shard, foreign); err != nil {
+		t.Fatalf("PlaceShard: %v", err)
+	}
+	if err := u.e.Start(t.Context(), []engine.Share{u.share}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := u.e.Drop(t.Context(), u.share.ID, u.share.Tag); err != nil {
+		t.Errorf("Drop of an unplaced share with device %s refusing forgets = %v, want nil", first, err)
+	}
+}
+
+// RFC 8 §2.5 step 1: each device's journal opens at the floor of its own
+// shares only, so a version limit raised on one device's share leaves the
+// other device's journal below it.
+func TestEachDeviceOpensAtItsOwnSharesFloor(t *testing.T) {
+	f, second, _, _ := twoDevices(t)
+	high := entity.VersionOf(1 << 62) // far above any version the clock issues
+	f.RestartAfter(func() {
+		if err := f.FS.Store.Lifecycle().RaiseVersionLimits(t.Context(), map[entity.ShareID]entity.JournalVersion{f.Second.ID: high}); err != nil {
+			t.Fatalf("RaiseVersionLimits: %v", err)
+		}
+	})
+	next := func(dir string) entity.JournalVersion {
+		js := f.E.Stats().Journals[dir]
+		if js.Stats == nil {
+			t.Fatalf("Stats has no figures for device %s", dir)
+		}
+		return entity.JournalVersion(js.Stats.NextVersion.Bytes())
+	}
+	if v := next(second); v.Less(high) {
+		t.Errorf("device %s's journal opened at %x, below its share's raised limit %x", second, v, high)
+	}
+	if v := next(f.Dir); !v.Less(high) {
+		t.Errorf("device %s's journal opened at %x, at or above the other device's share's limit %x", f.Dir, v, high)
 	}
 }
