@@ -146,10 +146,13 @@ func NewCopier(ix *index.Index, c *index.Counters, st *segment.Streams, un *unre
 
 // Copy copies the live content of seg, whose claim the caller holds. The
 // copies are appended but published nowhere: repoint and retirement are the
-// pass's. The whole source is read and checksum-verified before any part of
-// it is copied. A source unread after its reads abandons the unit with
-// nothing appended; a corrupt source is dropped through corrupt with the
-// file's append domain held.
+// pass's, and each copy's target segment stays pinned in the tracker from
+// its append until the caller releases it with Unpin — the pass releases a
+// unit's copies after its repoint or abandon — so the segment cannot retire
+// before the copy is published. The whole source is read and
+// checksum-verified before any part of it is copied. A source unread after
+// its reads abandons the unit with nothing appended; a corrupt source is
+// dropped through corrupt with the file's append domain held.
 func (c *Copier) Copy(ctx context.Context, seg core.SegmentID) (Result, error) {
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
@@ -492,10 +495,11 @@ func (c *Copier) appendFile(ctx context.Context, file core.FileID, srcs []source
 			// a timer, and a refusal standing after it is a real exhaust the
 			// caller is told about. Overturned by the pool's refill losing
 			// its event, when the wait must go.
-			pl, err := c.streams.For(file).AppendRoll(h, body, segment.Roll{Repack: true})
+			roll := segment.Roll{Repack: true, Pin: c.tracker}
+			pl, err := c.streams.For(file).AppendRoll(h, body, roll)
 			if err != nil && c.waitSpare != nil && ctx.Err() == nil &&
 				errors.Is(err, core.ErrNoSpace) && c.waitSpare(ctx) == nil {
-				pl, err = c.streams.For(file).AppendRoll(h, body, segment.Roll{Repack: true})
+				pl, err = c.streams.For(file).AppendRoll(h, body, roll)
 			}
 			if err != nil {
 				return err
@@ -507,6 +511,9 @@ func (c *Copier) appendFile(ctx context.Context, file core.FileID, srcs []source
 			// with ErrSegmentFull before placing — overturned by an
 			// AppendRoll that returns a no-byte placement with no error.
 			if pl.N <= 0 {
+				// The record landed and pinned its segment; no copy fact
+				// reaches the caller to carry the pin to its release.
+				c.tracker.Unpin(pl.Loc.Segment)
 				return fmt.Errorf("reclaim: the copy of file %v at offset %d placed %d of %d bytes", file, h.Extent.Off, pl.N, len(rest))
 			}
 			res.Copies = append(res.Copies, Copied{

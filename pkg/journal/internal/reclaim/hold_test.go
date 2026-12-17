@@ -884,6 +884,10 @@ func TestPin_KeepsASegmentHeldUntilItsLastRelease(t *testing.T) {
 	if len(fired) != 1 || fired[0] != seg {
 		t.Fatalf("candidates after the last release = %v, want [%d]: the last release crosses to not held", fired, seg)
 	}
+	tr.Unpin(seg)
+	if got := tr.Underflows(); got != 1 {
+		t.Fatalf("zero-counter releases = %d after releasing an unpinned segment, want 1", got)
+	}
 }
 
 func TestRegisterForgetPending_NotDroppableWhenSnapshotEmpties(t *testing.T) {
@@ -1027,6 +1031,36 @@ func TestCarryForgetRemovesTheCarriedHomeFromOlderSnapshots(t *testing.T) {
 	}
 	if snap := tr.forgetSnapshotOf(cp); slices.Contains(snap, cpHome) {
 		t.Fatalf("the carried snapshot %v names its own home %d, want it excluded", snap, cpHome)
+	}
+}
+
+func TestCarryForgetReleasesThePendingReappendPin(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	srcSeg, cpSeg, nextSeg, snapSeg := f.takeIn(t), f.takeIn(t), f.takeIn(t), f.takeIn(t)
+	src := forgetAt(80)
+	src.Tag = 1
+	src.Seg = srcSeg
+	src.Loc = segment.Location{Segment: srcSeg, Off: 100, Len: 20}
+	cp := src
+	cp.Seg = cpSeg
+	cp.Loc = segment.Location{Segment: cpSeg, Off: 200, Len: 20}
+	nextLoc := segment.Location{Segment: nextSeg, Off: 300, Len: 20}
+	tr.RegisterForget(src, []core.SegmentID{snapSeg})
+	// A failed window re-appended the forget before the carry registered the
+	// copy at its place, pinning the place it re-appended to.
+	tr.RegisterReappend(cp.Loc, nextLoc)
+	if !tr.Held(nextSeg) {
+		t.Fatalf("segment %d reads as unheld after the pending re-append, want its pin to hold it", nextSeg)
+	}
+	tr.CarryForget(src, cp)
+	atNew := cp
+	atNew.Seg, atNew.Loc = nextSeg, nextLoc
+	if got := tr.recs[cp.File][atNew]; got != 1 {
+		t.Fatalf("the re-appended forget has %d registrations, want its registration moved to segment %d", got, nextSeg)
+	}
+	if tr.Held(nextSeg) {
+		t.Fatalf("segment %d reads as held after the carry moved the forget there, want the pending re-append pin released", nextSeg)
 	}
 }
 

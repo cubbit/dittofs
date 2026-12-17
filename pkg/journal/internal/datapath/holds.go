@@ -84,8 +84,9 @@ func (c *Core) Hold(ctx context.Context, s *Share, cut core.SnapshotCut, marks m
 	// !HoldMarked rule an instant before its mark is raised, a hold that
 	// answered success would stand with no registration keeping its
 	// segment, and once the segment retired the fold of a crash would
-	// rebuild no mark of it (RFC 1 §3.11). The segment stays active through
-	// the window, so it cannot seal or retire behind the registration.
+	// rebuild no mark of it (RFC 1 §3.11). The append pins the segment
+	// until the registration counts the record, so it cannot seal or retire
+	// behind the mark and the registration.
 	locs := make([]segment.Location, 0, len(ids))
 	for i, id := range ids {
 		unlock := c.domains.Lock(id)
@@ -100,7 +101,7 @@ func (c *Core) Hold(ctx context.Context, s *Share, cut core.SnapshotCut, marks m
 			// re-test's answer, and one whose mark refused — unmarked, so
 			// droppable at the next event — still answers the registration
 			// contract every append path owes.
-			c.liveness.Register(rec)
+			c.liveness.RegisterPublished(rec)
 		}
 		unlock()
 		if err != nil {
@@ -164,7 +165,7 @@ func (c *Core) Unhold(ctx context.Context, s *Share, cut core.SnapshotCut) error
 	if err != nil {
 		return err
 	}
-	c.liveness.Register(rec)
+	c.liveness.RegisterPublished(rec)
 	if err := c.dur.WaitDurable(loc); err != nil {
 		return err
 	}
@@ -280,13 +281,13 @@ func (c *Core) Stamp(ctx context.Context, s *Share, id core.FileID, through core
 		c.headroom.Refund(draw)
 		return err
 	}
-	pl, err := c.streams.For(id).Append(format.RecordHeader{
+	pl, err := c.streams.For(id).AppendRoll(format.RecordHeader{
 		Kind:    format.KindStamp,
 		File:    id,
 		Seq:     seq,
 		Version: through,
 		Tag:     s.Tag,
-	}, format.RecordBody{Cut: cut})
+	}, format.RecordBody{Cut: cut}, segment.Roll{Pin: c.liveness})
 	if err != nil {
 		c.headroom.Refund(draw)
 		if pl.Loc != (segment.Location{}) {
@@ -299,7 +300,7 @@ func (c *Core) Stamp(ctx context.Context, s *Share, id core.FileID, through core
 	// The record is live while its stamp has a reader — a version of the
 	// file at or below through — the liveness rule the drop test answers,
 	// so no retirement or repack loses a stamp an offer still reads.
-	c.liveness.Register(reclaim.Rec{
+	c.liveness.RegisterPublished(reclaim.Rec{
 		Kind: format.KindStamp,
 		File: id,
 		Seg:  pl.Loc.Segment,
@@ -348,21 +349,22 @@ func (c *Core) Held(s *Share) int64 {
 // no retirement unlinking its segment while the marks its fold spells ride
 // it — as the open registers the hold records it folds — and the record
 // drops by the rules its kind has: a hold record once its mark is released,
-// an unhold once no segment holding a hold record of its cut remains. draw
-// is refunded when the append fails.
+// an unhold once no segment holding a hold record of its cut remains. The
+// append pins the record's segment, and the caller unpins it once it
+// registers the record. draw is refunded when the append fails.
 func (c *Core) appendHoldKind(s *Share, k format.Kind, id core.FileID, v core.Version, cut core.SnapshotCut, draw capacity.Draw) (segment.Location, reclaim.Rec, error) {
 	seq, err := c.counters.NextSeq()
 	if err != nil {
 		c.headroom.Refund(draw)
 		return segment.Location{}, reclaim.Rec{}, err
 	}
-	pl, err := c.streams.For(id).Append(format.RecordHeader{
+	pl, err := c.streams.For(id).AppendRoll(format.RecordHeader{
 		Kind:    k,
 		File:    id,
 		Seq:     seq,
 		Version: v,
 		Tag:     s.Tag,
-	}, format.RecordBody{Cut: cut})
+	}, format.RecordBody{Cut: cut}, segment.Roll{Pin: c.liveness})
 	if err != nil {
 		c.headroom.Refund(draw)
 		if pl.Loc != (segment.Location{}) {

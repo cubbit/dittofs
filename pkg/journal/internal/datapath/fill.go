@@ -117,6 +117,10 @@ func (c *Core) fillAndPublish(ctx context.Context, s *Share, id core.FileID, off
 	if hold := grant.Hold(); hold != nil {
 		roll = segment.Roll{Hold: hold}
 	}
+	// Each piece is unpublished between its append and its Fill, so the
+	// stream pins the segment of each inside the append; the piece unpins it
+	// once Fill answers or the append places nothing.
+	roll.Pin = c.liveness
 	// The payload still to append after each gap, counting the record
 	// overhead every later gap adds, so a split piece's claim covers the
 	// room the grant's remaining records can consume.
@@ -147,6 +151,7 @@ func (c *Core) fillAndPublish(ctx context.Context, s *Share, id core.FileID, off
 				return filled, err
 			}
 			if pl.N <= 0 {
+				c.liveness.Unpin(pl.Loc.Segment)
 				return filled, fmt.Errorf("datapath: the stream placed no byte of a %d-byte piece of file %v at offset %d", len(rest), id, g.Off+done)
 			}
 			grant.WrotePiece(pl.Loc.Len, int64(len(rest))-pl.N+suffix[gi+1])
@@ -166,6 +171,7 @@ func (c *Core) fillAndPublish(ctx context.Context, s *Share, id core.FileID, off
 				Record:  index.RecordAt{Segment: pl.Loc.Segment, Offset: uint32(pl.Loc.Off)},
 				Version: v,
 			}, seq, asOf)
+			c.liveness.Unpin(pl.Loc.Segment)
 			if err != nil {
 				if errors.Is(err, core.ErrStaleFill) {
 					c.fillRefused.Add(1)

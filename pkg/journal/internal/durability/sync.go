@@ -48,6 +48,14 @@ type Config struct {
 	// copy the tracker does not hold. Nil registers nothing.
 	ReappendRegister func(oldLoc, newLoc segment.Location)
 
+	// Pinner, when set, pins the segment each record the layer appends
+	// lands in until the record is named in the index or the liveness
+	// tracker — a loss record's registration, a content re-append's repoint,
+	// a header-only re-append's registration. A pin raised inside the append
+	// keeps a seal from completing before it, so no segment retires under a
+	// record not yet published. Nil pins nothing.
+	Pinner segment.Pinner
+
 	// ReappendAbandon, when set, is told the place of a header-only record
 	// whose append failed after its bytes reached the stream, so the
 	// tracker can drop a re-append handoff the caller will never register.
@@ -523,6 +531,9 @@ type Durability struct {
 	reappendRegister func(oldLoc, newLoc segment.Location)
 	// reappendAbandon is Config.ReappendAbandon.
 	reappendAbandon func(at segment.Location)
+	// pinner is Config.Pinner: the segments of records the layer appends
+	// stay pinned until the record is published.
+	pinner segment.Pinner
 
 	// readOnly is the journal's read-only entry, handed the failure that
 	// stopped a stream. New installs Enter; it is replaceable before Start.
@@ -676,6 +687,7 @@ func New(cfg Config) (*Durability, error) {
 		landed:           cfg.Landed,
 		reappendRegister: cfg.ReappendRegister,
 		reappendAbandon:  cfg.ReappendAbandon,
+		pinner:           cfg.Pinner,
 		index:            cfg.Index,
 		undo:             cfg.Undo,
 		made:             map[uint32]*stream{},
@@ -709,6 +721,15 @@ func New(cfg Config) (*Durability, error) {
 	d.reappend = d.reappendHeld
 	d.idleGate <- struct{}{}
 	return d, nil
+}
+
+// unpinSegment releases the segment a record's append pinned, once the record
+// is named in the index or the liveness tracker. A layer with no pinner does
+// nothing.
+func (d *Durability) unpinSegment(seg core.SegmentID) {
+	if d.pinner != nil {
+		d.pinner.Unpin(seg)
+	}
 }
 
 // changes returns the channel the next stream change closes.

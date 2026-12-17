@@ -229,14 +229,14 @@ func (c *Core) appendRelease(s *Share, id core.FileID, h core.Held, draw capacit
 		c.headroom.Refund(draw)
 		return segment.Location{}, err
 	}
-	pl, err := c.streams.For(id).Append(format.RecordHeader{
+	pl, err := c.streams.For(id).AppendRoll(format.RecordHeader{
 		Kind:    format.KindRelease,
 		File:    id,
 		Extent:  h.Extent,
 		Seq:     seq,
 		Version: h.Version,
 		Tag:     s.Tag,
-	}, format.RecordBody{})
+	}, format.RecordBody{}, segment.Roll{Pin: c.liveness})
 	if err != nil {
 		c.headroom.Refund(draw)
 		if pl.Loc != (segment.Location{}) {
@@ -246,7 +246,7 @@ func (c *Core) appendRelease(s *Share, id core.FileID, h core.Held, draw capacit
 	}
 	c.headroom.Drawn(draw, pl.Loc.Segment)
 	c.cap.Landed(s.Tag, pl.Loc.Len)
-	c.liveness.Register(reclaim.Rec{
+	c.liveness.RegisterPublished(reclaim.Rec{
 		Kind: format.KindRelease,
 		File: id,
 		Seg:  pl.Loc.Segment,

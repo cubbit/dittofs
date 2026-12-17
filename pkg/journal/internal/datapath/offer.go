@@ -1214,14 +1214,14 @@ func (c *Core) appendOffloaded(oc *offloadCall, id core.FileID, m reportMark) (b
 		c.headroom.Refund(draw)
 		return false, err
 	}
-	pl, err := c.streams.For(id).Append(format.RecordHeader{
+	pl, err := c.streams.For(id).AppendRoll(format.RecordHeader{
 		Kind:    format.KindOffloaded,
 		File:    id,
 		Extent:  m.e,
 		Seq:     seq,
 		Version: m.v,
 		Tag:     oc.s.Tag,
-	}, format.RecordBody{})
+	}, format.RecordBody{}, segment.Roll{Pin: c.liveness})
 	if err != nil {
 		c.headroom.Refund(draw)
 		if pl.Loc != (segment.Location{}) {
@@ -1241,7 +1241,7 @@ func (c *Core) appendOffloaded(oc *offloadCall, id core.FileID, m reportMark) (b
 	}
 	c.headroom.Drawn(draw, pl.Loc.Segment)
 	c.cap.Landed(oc.s.Tag, pl.Loc.Len)
-	c.liveness.Register(reclaim.Rec{
+	c.liveness.RegisterPublished(reclaim.Rec{
 		Kind: format.KindOffloaded,
 		File: id,
 		Seg:  pl.Loc.Segment,

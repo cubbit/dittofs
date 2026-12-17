@@ -177,6 +177,13 @@ type Tracker struct {
 	// counts. Withdraw it, or export it as a metric, if the stats ever
 	// report the re-tests' cost.
 	retested atomic.Int64
+	// underflows counts count releases that found their counter already at
+	// zero, so a test can see a double release that the safe clamp would
+	// otherwise hide.
+	//
+	// decision: tests read it through export_test.go; promote it into Stats
+	// if a running journal should expose unpaired releases.
+	underflows atomic.Uint64
 	// identities is each registered record's set of live placements, keyed
 	// by the record's identity (identityOf), then by the SEGMENT each
 	// placement sits in — holding the whole Rec of every placement still
@@ -575,6 +582,15 @@ func (t *Tracker) Register(rec Rec) {
 	for _, seg := range unpin {
 		t.Unpin(seg)
 	}
+}
+
+// RegisterPublished registers rec with the tracker and releases the pin its
+// append raised on rec.Seg, the pair every datapath append path runs once its
+// record is named. Call it only for a record whose AppendRoll pinned its
+// segment; a refused append owes both nothing.
+func (t *Tracker) RegisterPublished(rec Rec) {
+	t.Register(rec)
+	t.Unpin(rec.Seg)
 }
 
 // AbandonReappend records that the record at oldLoc will never be
@@ -1376,6 +1392,7 @@ func (t *Tracker) LiveRecords() int {
 func (t *Tracker) lowerCount(seg core.SegmentID, st *segState, n *atomic.Int64) {
 	st.mu.Lock()
 	if n.Load() <= 0 {
+		t.underflows.Add(1)
 		st.mu.Unlock()
 		return
 	}
@@ -2216,28 +2233,29 @@ func (t *Tracker) releaseHold(h endedHold) {
 	t.lowerCount(h.seg, st, &st.holds)
 }
 
-// Pin keeps seg held for one record appended to it that no index entry names
-// yet, until the Unpin that pairs it. The index counts a record's bytes only
-// once it is published, and a write publishes its pieces after the last one
-// is appended, so without the pin a piece in a segment the write's roll sealed
-// reads as nothing held and the segment can be retired under it.
+// Pin keeps seg held for one record appended to it that neither the index nor
+// the tracker names yet, until the Unpin that pairs it. A record is named
+// after its append — a write's or fill's piece published after its append, a
+// repack copy noted and repointed later, a header-only record registered
+// after it lands — so without the pin a segment its roll already sealed reads
+// as nothing held and can be retired under the record.
 //
 // decision: the stream calls Pin under its append lock, while the record's
 // append is still in flight and its segment is still Active, so the pin is
 // raised before a seal can complete and before any retirement can judge the
-// segment: the extents the write will publish are counted here first, which is
-// what keeps isHeld's rule true for a write publishing into a sealed segment.
-// Pin therefore asks the set nothing, for the segment is open and a set query
-// would run under the stream's lock against the lock order. Overturned by a
-// publish that names a record the append did not pin.
+// segment: the record is counted here first, which is what keeps isHeld's rule
+// true for a record published into a sealed segment. Pin therefore asks the
+// set nothing, for the segment is open and a set query would run under the
+// stream's lock against the lock order. Overturned by a publish that names a
+// record the append did not pin.
 func (t *Tracker) Pin(seg core.SegmentID) {
 	t.entry(seg).pins.Add(1)
 }
 
-// Unpin releases the pin of one record: the record is published and the
-// index counts it, or the write was refused and the record is dead weight the
-// segment may now drop. The last release on a segment holding nothing else
-// fires the candidate.
+// Unpin releases the pin of one record: the index or the tracker now names
+// it, or the write was refused and the record is dead weight the segment may
+// now drop. The last release on a segment holding nothing else fires the
+// candidate.
 func (t *Tracker) Unpin(seg core.SegmentID) {
 	st := t.stateOf(seg)
 	if st == nil {
@@ -2257,15 +2275,15 @@ func (t *Tracker) Unpin(seg core.SegmentID) {
 // reads and the segment answers not held while it holds something. The rule
 // holds because a segment is a candidacy only once sealed or ended, and no
 // path appends to a sealed or ended segment: its records and extents only
-// leave. One path does add extents to a sealed segment: an unreserved
-// write that publishes its pieces after the last append, whose earlier piece
-// sits in a segment its own roll sealed. It stays inside the rule through
-// pins, which count that piece here before anything can judge the segment.
-// Overturned by a path that adds extents to a segment retirement is
-// already judging — a copy landing there, a re-append outside the file
-// append domain — which needs a guarded or versioned read in its place. A
-// consumer of the candidate must also re-check Held under the claim its own
-// retirement takes, never act on the callback alone.
+// leave. Paths do add extents or records to a sealed segment after the
+// append that wrote them — the cases Pin names — and stay inside the rule
+// through pins, which count each such record here before the segment can
+// seal and until the index or tracker names it. Overturned by a path that
+// adds extents to a segment retirement
+// is already judging without that pin — a publish naming a record its
+// append did not pin — which needs a guarded or versioned read in its
+// place. A consumer of the candidate must also re-check Held under the
+// claim its own retirement takes, never act on the callback alone.
 func (t *Tracker) isHeld(seg core.SegmentID, st *segState) bool {
 	b := t.ix.SegmentBytes(seg)
 	if b.Held > 0 || b.Retained > 0 {
@@ -2330,10 +2348,10 @@ type segState struct {
 	// while no path re-appends an ended segment's records, so it reads
 	// zero; Held consults it for the day one does.
 	holds atomic.Int64
-	// pins counts the records appended to the segment that no index entry
-	// names yet: a write publishes its pieces only after the last one is
-	// appended, so a piece sits in a segment its roll already sealed with
-	// nothing the index counts. Pin raises it and Unpin lowers it.
+	// pins counts the records appended to the segment that neither the index
+	// nor the tracker names yet: a record is published after its append, so
+	// it can sit in a segment already sealed with nothing counting it. Pin
+	// raises it and Unpin lowers it.
 	pins atomic.Int64
 	// files are the files the segment's registered records named. Entries
 	// are never removed; the state leaves the tracker with the segment, and

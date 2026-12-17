@@ -159,17 +159,14 @@ func (c *Core) appendAndPublish(ctx context.Context, s *Share, id core.FileID, o
 	if hold := grant.Hold(); hold != nil {
 		roll = segment.Roll{Hold: hold}
 	}
-	if res == nil {
-		// An unreserved write may hold its pieces back, so the stream pins
-		// the segment of each one inside its append.
-		//
-		// ponytail: every unreserved write, a one-piece write included, pays
-		// one pin and one release, which locks the segment's state once; the
-		// stream cannot tell before an append whether more pieces follow.
-		// Upgrade to a lock-free release when a profile of small writes shows
-		// it.
-		roll.Pin = c.liveness
-	}
+	// Every piece is unpublished between its append and its publish, so the
+	// stream pins the segment of each inside the append.
+	//
+	// ponytail: every write, a one-piece write included, pays one pin and
+	// one release, which locks the segment's state once, because the
+	// publish always follows the append. Upgrade to a lock-free release when
+	// a profile of small writes shows it.
+	roll.Pin = c.liveness
 	// A reserved write's roll is replaced only while the reservation's hold has
 	// fallen behind what its still-undrawn bytes need. A hold at or above that
 	// figure has what those bytes' own rolls will take, so a replacement there
@@ -242,16 +239,20 @@ func (c *Core) appendAndPublish(ctx context.Context, s *Share, id core.FileID, o
 			// write contract that reports the extent a refused write held.
 			return core.Version{}, published, err
 		}
-		// The stream pinned an unreserved piece's segment inside the append, so
-		// the piece joins placed before anything can return and the deferred
-		// release finds it.
+		// The stream pinned the piece's segment inside the append, so an
+		// unreserved piece joins placed before anything can return and the
+		// deferred release finds it.
 		pc := piece{pl: pl, seq: seq, off: off + done}
 		if res == nil {
 			placed = append(placed, pc)
 		}
 		if pl.N <= 0 {
 			// A stream that places nothing and reports no error would have
-			// this loop append the same rest forever.
+			// this loop append the same rest forever. A reserved piece's
+			// pin is not in placed, so it releases here.
+			if res != nil {
+				c.liveness.Unpin(pl.Loc.Segment)
+			}
 			return core.Version{}, published, fmt.Errorf("datapath: the stream placed no byte of a %d-byte piece of file %v at offset %d", len(rest), id, off+done)
 		}
 		// The record is in its segment and counted as the share's: its
@@ -284,8 +285,10 @@ func (c *Core) appendAndPublish(ctx context.Context, s *Share, id core.FileID, o
 		if res == nil {
 			continue
 		}
-		if err := c.publishPiece(s, id, v, &grant, pc); err != nil {
-			return core.Version{}, published, err
+		perr := c.publishPiece(s, id, v, &grant, pc)
+		c.liveness.Unpin(pl.Loc.Segment)
+		if perr != nil {
+			return core.Version{}, published, perr
 		}
 		published += pl.N
 	}

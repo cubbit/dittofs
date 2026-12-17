@@ -15,6 +15,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
+	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 )
 
@@ -561,5 +562,64 @@ func TestWriteAt_PieceIsPinnedBeforeTheWriteGoesOn(t *testing.T) {
 	}
 	if !pinned.Load() {
 		t.Fatal("the piece's segment reads as holding nothing when the append returns, want it pinned inside the append")
+	}
+}
+
+// A reserved write's piece pins its segment until the publish counts it: a
+// seal and a retirement admitted in the gap between its append and its
+// publish must not take the segment under the piece the publish then names.
+func TestWriteReserved_PiecePinnedUntilItsPublish(t *testing.T) {
+	var c *Core
+	payload := []byte("the reserved write's piece")
+	f := testFile(16)
+	var target core.SegmentID
+	var once sync.Once
+	c, _ = newTestCore(t, func(o *coreOptions) {
+		o.afterAppend = func() {
+			once.Do(func() {
+				st := c.Streams().For(f)
+				id, ok := st.OpenSegment()
+				if !ok {
+					t.Fatal("the stream has no open segment after the reserved append")
+				}
+				target = id
+				if _, err := st.Seal(true); err != nil {
+					t.Fatalf("sealing the reserved piece's segment %d: %v", id, err)
+				}
+				if !c.Liveness().Held(id) {
+					if _, err := c.Retirer().Retire(id, segment.NotHeld); err != nil {
+						t.Fatalf("retiring the unheld segment %d: %v", id, err)
+					}
+				}
+			})
+		}
+	})
+	c.HoldRetirements()
+	s := mustShare(t, c, 1)
+	r := reserve(t, c, s, capacity.WriteCharge(int64(len(payload)), testSegmentCap), 1)
+	defer r.Release()
+	v, err := c.WriteReserved(context.Background(), s, r, f, 0, payload, 1)
+	if err != nil {
+		t.Fatalf("WriteReserved: %v", err)
+	}
+	buf := make([]byte, len(payload))
+	n, missing, _, _, err := c.ReadAt(context.Background(), s, f, 0, buf)
+	if err != nil || n != len(payload) || len(missing) != 0 || !bytes.Equal(buf, payload) {
+		t.Fatalf("ReadAt of the reserved write = %d bytes, missing %+v, err %v, %q; want %q whole", n, missing, err, buf, payload)
+	}
+	if target == 0 {
+		t.Fatal("the after-append hook never ran")
+	}
+	placed, ok := c.Index().Lookup(f, 0)
+	if !ok || placed.Version != v {
+		t.Fatalf("Lookup = %+v, %v, want the reserved write at version %v", placed, ok, v)
+	}
+	hd, _, err := c.Index().LoseSuperseded(f, core.Extent{Len: int64(len(payload))}, placed.Version, placed.Seq)
+	if err != nil {
+		t.Fatalf("LoseSuperseded: %v", err)
+	}
+	c.Account(hd)
+	if c.Liveness().Held(target) {
+		t.Fatalf("segment %d reads as held after its published piece left the index, want the append's pin released", target)
 	}
 }
