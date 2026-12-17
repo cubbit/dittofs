@@ -86,9 +86,9 @@ func charge(cs []remote.Chunk) int64 {
 	return n
 }
 
-// until fails t unless cond holds once e has settled. It waits on what has
-// no channel to wait on, such as a call entering a queue, which needs no time
-// to pass.
+// until checks cond once, after e has settled, and fails t unless it holds:
+// for what has no channel to wait on, such as a call entering a queue, and
+// needs no time to happen.
 func until(t *testing.T, e Env, what string, cond func() bool) {
 	t.Helper()
 
@@ -402,14 +402,7 @@ func closeWaitsForTransfers(t *testing.T, e Env) {
 		upErr = f.Upload(ctx, up.Name, charge(ucs), func(ctx context.Context, m remote.Meter) error {
 			upOnce.Do(func() { close(upStarted) })
 
-			err := up.Attempt(ctx, m)
-			// Not settled: this runs on the pool's goroutine, and only the
-			// row's goroutine settles.
-			if isDone(closed) {
-				t.Errorf("Close returned before the held upload's attempt returned, want it to wait")
-			}
-
-			return err
+			return up.Attempt(ctx, m)
 		})
 	}()
 

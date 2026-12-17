@@ -569,9 +569,9 @@ func TestOpenerUnregisterIsRefusedWhileAFlowIsOpenThenDropsTheCounters(t *testin
 }
 
 // The Group A suite holds when the store reads each body's bytes only as the
-// env's clock moves, one nanosecond a byte: a row sees a put's progress only
-// by waiting on it through Env.Wait, since settling moves no time, as a put
-// starved of CPU makes none while a row checks.
+// env's clock moves, one nanosecond a byte. Settling moves no time, so a row
+// sees a put's progress only by waiting on it through Env.Wait, as it must
+// for a put the host leaves unscheduled.
 func TestGroupASuiteOverAStoreThatReadsPutsOnlyAsTimePasses(t *testing.T) {
 	syncertest.Run(t, func(t *testing.T, m syncertest.Mode) (syncertest.Env, bool) {
 		e, ok := inMemory(t, m)
