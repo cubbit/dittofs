@@ -194,7 +194,8 @@ func TestARefusedDeviceLeavesTheOtherServing(t *testing.T) {
 
 // RFC 8 §2.5 step 1: a share whose shard names a journal no device
 // holds, and one whose two shards name the two devices' journals, are each
-// refused by name, at the start and at a Bind, while the other share serves.
+// refused by name, at the start and at a Bind, while the other share serves,
+// and its Drop forgets its tag in every device's journal.
 func TestAShareNamingNoOrTwoJournalsIsRefused(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -228,6 +229,23 @@ func TestAShareNamingNoOrTwoJournalsIsRefused(t *testing.T) {
 
 			bindNow(t, f, f.Second)
 			readBack(t, f, f.Second.ID, b, []byte("second device"))
+
+			// Its Drop forgets its tag in every journal: none is known to
+			// hold it, and the first device's does from before the restart.
+			if !tags(t, f, f.Dir)[f.Share.Tag] {
+				t.Fatalf("device %s's journal does not hold tag %d before the Drop", f.Dir, f.Share.Tag)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), deviceBound)
+			defer cancel()
+			if err := f.E.Drop(ctx, f.Share.ID, f.Share.Tag); err != nil {
+				t.Errorf("Drop of the refused share = %v, want nil", err)
+			}
+			if tags(t, f, f.Dir)[f.Share.Tag] {
+				t.Errorf("device %s's journal still holds the refused share's tag %d after its Drop", f.Dir, f.Share.Tag)
+			}
+			if !tags(t, f, second)[f.Second.Tag] {
+				t.Errorf("the refused share's Drop took tag %d from device %s", f.Second.Tag, second)
+			}
 		})
 	}
 }

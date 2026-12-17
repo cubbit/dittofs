@@ -1184,10 +1184,6 @@ func (e *Engine) DoneClones() int {
 // journal's read returned.
 func (e *Engine) JournalReadErr(err error) error { return e.journalReadErr(e.d.Devices[0], err) }
 
-// JournalErrOnForTest is journalErr: how the engine answers an error device
-// dir's journal returned.
-func (e *Engine) JournalErrOnForTest(dir string, err error) error { return e.journalErr(dir, err) }
-
 // DefaultUploadWorkers is the pass bound, in block targets, an engine takes
 // at New.
 const DefaultUploadWorkers = defaultUploadWorkers

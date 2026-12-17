@@ -231,7 +231,8 @@ func (fe *fileEntry) insert(op pendingOp) {
 func fileID(f entity.FileID) journal.FileID { return journal.NewFileID(f) }
 
 // journalErr is the content methods' answer for an error device dir's
-// journal returned, so no journal type crosses the content boundary.
+// journal returned, so no journal type crosses the content boundary. An empty
+// dir maps the error alone.
 func (e *Engine) journalErr(dir string, err error) error {
 	// A capacity refusal of a call that does not go through the refusal path
 	// (Forget at Drop is one) is answered by the table, uncounted and
@@ -268,9 +269,14 @@ func (e *Engine) journalErr(dir string, err error) error {
 
 // noteReadOnly logs journal_read_only at Error when device dir's journal
 // turns read-only, cause what entered the state, and its clear at Info once it
-// takes writes again (RFC 25 §3.4). A write's refusal and every sync's drain
-// on that device report the state.
+// takes writes again (RFC 25 §3.4). Every read-only refusal journalErr maps,
+// and every sync's drain on that device, report the state; an empty dir, as
+// Close passes, reports nothing.
 func (e *Engine) noteReadOnly(dir string, ro bool, cause error) {
+	if dir == "" {
+		return
+	}
+
 	k := condKey{name: conditionJournalReadOnly, of: dir}
 	if ro {
 		c, _ := readOnlyCondition(journal.ReadOnlyState{ReadOnly: true, Err: cause}, dir, journal.JournalID{})

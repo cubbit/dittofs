@@ -2,7 +2,6 @@ package engine_test
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"strings"
 	"syscall"
@@ -12,6 +11,8 @@ import (
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 )
 
 // conditionLines is the lines logs holds of condition name, its raises and its
@@ -230,24 +231,56 @@ func TestAReadOnlyJournalsConditionIsLogged(t *testing.T) {
 	checkLine(t, lines[1], name, 0, true, "unit", 2*time.Minute)
 }
 
-// journal_read_only's line names the device whose journal refused as
-// read-only, and only that device's drain logs its clear.
+// journal_read_only's line names the device of the share whose write the
+// journal refused as read-only, here the second of two, and only that
+// device's drain logs its clear.
 func TestAReadOnlyRefusalLogsItsDevice(t *testing.T) {
 	logs := newLogRecorder()
-	u := newUnit(t, func(d *engine.Deps) { d.Logger = slog.New(logs) })
+	spare := enginetest.NewFakeJournal()
 	const (
 		name  = "journal_read_only"
-		other = "another"
+		first = "spare"
+		mine  = "unit" // the unit's journal, on the second device
 	)
-	_ = u.e.JournalErrOnForTest(other, fmt.Errorf("write segment: %w", journal.ErrJournalReadOnly))
+	u := newUnitWith(t, unitConfig{unstarted: true, deps: []func(*engine.Deps){func(d *engine.Deps) {
+		d.Logger = slog.New(logs)
+		d.Devices = []string{first, mine}
+		open := d.Open
+		d.Open = func(ctx context.Context, dir string, floor journal.Version, expect journal.JournalID, marks []entity.SyncMark) (engine.Journal, error) {
+			if dir == first {
+				return spare, nil
+			}
+			return open(ctx, dir, floor, expect, marks)
+		}
+	}}})
+	ids := map[string][16]byte{first: {1}, mine: {2}}
+	for dir, id := range ids {
+		if err := u.fs.Store.RecordJournal(t.Context(), id, entity.NodeID{1}, entity.JournalDir(dir)); err != nil {
+			t.Fatalf("RecordJournal of %s: %v", dir, err)
+		}
+	}
+	if err := metadatatest.PlaceShard(t.Context(), u.fs.Counts, u.fs.Store, u.share.ID, u.share.Shard, ids[mine]); err != nil {
+		t.Fatalf("PlaceShard: %v", err)
+	}
+	if err := u.e.Start(t.Context(), []engine.Share{u.share}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := u.e.Bind(t.Context(), u.share); err != nil {
+		t.Fatalf("Bind: %v", err)
+	}
+	f := u.create(t, "a")
+	u.j.ReadOnly(syscall.EIO)
+	if _, err := u.e.Write(t.Context(), u.share.ID, f, 0, []byte("x"), engine.WriteOpts{Done: func() {}}); err == nil {
+		t.Fatal("a write to a read-only journal succeeded")
+	}
 	u.clock.Advance(time.Minute)
-	u.e.NoteWritableForTest("unit") // the unit's own drain clears nothing of the other device
-	u.e.NoteWritableForTest(other)
+	u.e.NoteWritableForTest(first) // the first device's drain clears nothing of the second's
+	u.e.NoteWritableForTest(mine)
 
 	lines := conditionLines(logs, name)
 	if len(lines) != 2 {
 		t.Fatalf("%d lines of %s, want its raise and its clear", len(lines), name)
 	}
-	checkLine(t, lines[0], name, slog.LevelError, false, other, 0)
-	checkLine(t, lines[1], name, 0, true, other, time.Minute)
+	checkLine(t, lines[0], name, slog.LevelError, false, mine, 0)
+	checkLine(t, lines[1], name, 0, true, mine, time.Minute)
 }

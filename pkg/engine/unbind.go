@@ -214,41 +214,49 @@ func (e *Engine) swapRemoved(b *binding) *binding {
 // records, and once the share's records are gone no start forgets them.
 // Overturned if an acknowledged loss can never bring the device back.
 //
-// decision: a share whose shards name no device's journal, or two, is
-// refused by name here as at its Bind, on every retry, and its tag is
-// forgotten in no journal: no journal is known to hold it. Revisit when
-// placement can move a share's shards between devices.
+// decision: a share whose shards name no device's journal, or two, has its
+// tag forgotten in every device's journal, and waits, as above, while any
+// device has none open: no placement says which journal holds it, and a
+// journal that never held the tag forgets nothing. Revisit when placement can
+// move a share's shards between devices.
 func (e *Engine) forget(ctx context.Context, id entity.ShareID, tag journal.ShareTag, dir string) error {
+	e.mu.Lock()
+	delete(e.placed, id)
+	e.mu.Unlock()
+
 	if tag == 0 {
 		return nil
 	}
 
+	dirs := []string{dir}
 	if dir == "" {
-		var err error
-		if dir, err = e.deviceFor(ctx, id); err != nil {
+		d, err := e.deviceFor(ctx, id)
+		if errors.Is(err, errUnplaced) || errors.Is(err, errSplit) {
+			dirs = e.d.Devices
+		} else if err != nil {
 			return err
+		} else {
+			dirs = []string{d}
 		}
 	}
 
-	e.mu.Lock()
-	vl := e.journalOn(dir)
-	e.mu.Unlock()
+	for _, d := range dirs {
+		e.mu.Lock()
+		vl := e.journalOn(d)
+		e.mu.Unlock()
 
-	if vl == nil {
-		return errNotStarted
+		if vl == nil {
+			return errNotStarted
+		}
+
+		if err := vl.j.Forget(ctx, tag); err != nil {
+			return fmt.Errorf(
+				"engine: drop share %v: forget the tag: %w",
+				id,
+				e.journalErr(d, err),
+			)
+		}
 	}
-
-	if err := vl.j.Forget(ctx, tag); err != nil {
-		return fmt.Errorf(
-			"engine: drop share %v: forget the tag: %w",
-			id,
-			e.journalErr(dir, err),
-		)
-	}
-
-	e.mu.Lock()
-	delete(e.placed, id)
-	e.mu.Unlock()
 
 	return nil
 }

@@ -137,9 +137,8 @@ func (p placement) refusals(devices []string, shares []Share) map[entity.ShareID
 // identity, or none listed, places the share on a node's one device.
 //
 // decision: a share whose shards name two journals is refused, whatever the
-// device count, since v1.1 places a share on one device: its handle, floor and
-// forget have one journal. Withdraw it when a share's shards can be placed on
-// several devices.
+// device count, since a share's handle, floor and forget have one journal.
+// Withdraw it when a share's shards can be placed on several devices.
 func deviceOf(devices []string, ids map[string]journal.JournalID, journals [][16]byte) (string, error) {
 	if len(journals) > 1 {
 		return "", fmt.Errorf("%w: %x", errSplit, journals)
