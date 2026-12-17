@@ -353,15 +353,21 @@ the API returns it as [RFC 23 §5.2](rfc-23-control-plane.md#5.2%20Roles) says.
 
    **How the default range meets a client's own IDs** depends on the protocol
    and on how the client learns them. Over NFSv4 with Kerberos, owners travel as
-   names, and over SMB as SIDs, so no range clashes. NFSv3 carries owners as
-   numbers under every flavor. With `AUTH_SYS` and `uidNumber` and `gidNumber`
-   in the directory, the client and the installation read the same numbers.
-   Only an ID the installation allocates, for an entry that has none, can then
-   clash with one a client uses. An operator keeps the uids and gids they assign
-   outside `id_range`. With `AUTH_SYS` and a client that maps SIDs to uids by
-   algorithm (SSSD's default, for example), the same user gets one uid on the
-   client and another on the server, and an ID the installation allocates can
-   be one the client maps to another user. This RFC does not solve that.
+   names, and over SMB as SIDs, so on a share served only that way no range
+   clashes. Over NFSv3 under every flavor, and over NFSv4 with `AUTH_SYS` or for
+   a principal with no name, owners travel as numbers; a principal first seen
+   over SMB still holds a uid from `id_range`, as above, so on a share also
+   exported that way the cases below apply. With `AUTH_SYS` and `uidNumber` and
+   `gidNumber` in the directory, a client that reads them and the installation
+   read the same numbers. Only an ID the installation allocates, for an entry
+   that has none or one rule 3 remints, can then clash with one a client uses,
+   and a client sending that uid acts as the principal holding it, with its
+   grants. An operator keeps the uids and gids they assign outside `id_range`.
+   With `AUTH_SYS` and a client that maps SIDs to uids by algorithm (SSSD's
+   default, for example), the same user gets one uid on the client and another
+   on the server, and an ID the installation allocates can be one the client
+   maps to another user, who then acts with that principal's grants. This RFC
+   does not solve that.
 
 > decision: a missing uid is allocated, never defaulted. A default makes every
 > principal without one the same principal to every check that reads a uid —

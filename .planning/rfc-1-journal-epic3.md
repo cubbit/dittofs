@@ -763,15 +763,16 @@ commits its fuzz target with a seed corpus, and every golden vector follows D1.
 - **Rules:** 2: does not apply (the mount table is the kernel's, not the journal's bytes).
   8: does not apply in CI: recorded mount tables. 9: `decision:` for D10.
 
-### 3.12 Probes: Windows cache-flush policy
+### 3.12 Probes: Windows cache-flush policy and NTFS compression
 
 - **Owner:** A. **Depends on:** 3.11.
 - **Deliverables:** `Check` on Windows refusing a volume whose write-cache buffer flushing is
   turned off by policy. The verdict from a device answer is portable, in `cachepolicy.go`,
   so its recorded-answer test runs on Linux CI; only the device query is Windows-only.
-  `Check` on Windows also refuses a directory with `FILE_ATTRIBUTE_COMPRESSED`, and the
-  open's per-segment check a segment with it, read through the recorded call table; the
-  attribute is never cleared.
+  `Check` on Windows also refuses a directory with `FILE_ATTRIBUTE_COMPRESSED`, and a
+  per-segment probe refuses a segment with it, both read through the recorded call table,
+  which gains `GetFileAttributes`; epic 7 calls the segment probe at open, as D8 wires
+  `Check`. The attribute is never cleared.
 - **Requirements:**
   - RFC 28 Appendix A: "Open **MUST** refuse a volume whose write-cache buffer flushing is
     turned off by policy, where the platform reports it".
@@ -840,7 +841,7 @@ flowchart TD
     T7 --> T9["3.9 macOS"]
     T7 --> T10["3.10 Windows"]
     T7 --> T11["3.11 Linux probes"]
-    T11 --> T12["3.12 Windows cache policy"]
+    T11 --> T12["3.12 Windows cache policy, compression"]
   end
   S2 --> T1 & T7
   RAW["2.13a raw, #3381"] -.-> T1 & T2 & T3 & T4 & T5

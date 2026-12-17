@@ -12,7 +12,8 @@ and code follows where the code differs from the RFC. Cluster-only questions lea
 The 13 issues went into 4 groups (identity, journal storage, data safety, cluster). Each group had 2
 independent reviewers: a code-architect agent (Opus) and a Fable agent. They checked each issue
 against `origin/develop` and the prior art, and the main claims were then checked again by hand.
-Where the 2 reviewers disagreed, the owner decided (marked **owner**).
+Where the 2 reviewers disagreed, the project owner, marmos91, decided (marked **owner**); *my
+call* marks a choice the design's author made and the owner approved with the design.
 
 ## Approaches
 

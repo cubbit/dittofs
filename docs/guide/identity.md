@@ -155,18 +155,22 @@ The default `identity.id_range` is 1 000 000 to 1 999 999 999. Whether it clashe
 with the uids your clients use depends on the protocol and on how they learn them:
 
 - **NFSv4 with Kerberos** (`sec=krb5*`), and **SMB**: owners travel as names, or as
-  SIDs over SMB, never as numbers, so no range clashes. NFSv3 shows owners as numbers
-  under every flavor, so the cases below apply to it even with Kerberos.
-- **`AUTH_SYS` with `uidNumber` and `gidNumber` in the directory**: the clients and
-  DittoFS read the same numbers. Only a uid DittoFS allocates, for an entry that has
-  none, can clash with one a client uses. Keep the uids and gids you set yourself
-  outside `identity.id_range`.
+  SIDs over SMB, never as numbers, so on a share served only this way no range
+  clashes. NFSv3 under every flavor, and NFSv4 with `AUTH_SYS` or for a user with no
+  name, show owners as numbers. A user first seen over SMB still gets a uid from
+  `identity.id_range`, so on a share also exported that way the cases below apply.
+- **`AUTH_SYS` with `uidNumber` and `gidNumber` in the directory**, read by the
+  clients (with SSSD, `ldap_id_mapping = False`): the clients and DittoFS read the
+  same numbers. Only a uid DittoFS allocates, for an entry that has none or one
+  that gets a new uid as above, can clash with one a client uses, and a client
+  user sending that uid acts as the DittoFS user holding it, with that user's
+  rights. Keep the uids and gids you set yourself outside `identity.id_range`.
 - **`AUTH_SYS` with a client that maps SIDs to uids by algorithm** (SSSD's default
   maps into 200 000 to 2 000 200 000): the same user gets one uid on the client and
   another on DittoFS, so files show the wrong owner, and a uid DittoFS allocates can
-  be one the client maps to another user. DittoFS does not solve this yet; use
-  Kerberos over NFSv4, or put `uidNumber` and `gidNumber` in the directory and have
-  the clients read them.
+  be one the client maps to another user, who then acts with that user's rights.
+  DittoFS does not solve this yet; use Kerberos over NFSv4 once it is served, or put
+  `uidNumber` and `gidNumber` in the directory and have the clients read them.
 
 ### Other identity settings
 

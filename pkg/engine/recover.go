@@ -729,8 +729,9 @@ func (e *Engine) raiseAtStart(ctx context.Context, o *opened) error {
 //
 // decision: with no journal recorded for the device, an empty directory fails
 // Start and a segment with no format file refuses the device's shares (RFC 8
-// §2.5, step 1). A node with any device whose directory holds no journal does
-// not start: it is a configuration error, not a lost device. Overturned by a
+// §2.5, step 1). A node with any device that has nothing recorded and whose
+// directory holds neither a journal nor a segment does not start: it is a
+// configuration error, not a lost device. Overturned by a
 // deployment that must serve its other devices while one is still being
 // initialised.
 func (e *Engine) refuseDevice(

@@ -361,13 +361,15 @@ finds, since a failed rename may or may not have happened. A crash before that
 unlink is durable leaves the old name, as a crash before any unlink's directory
 sync does, or the new name, which open re-adopts as a spare ([§3.1](#3.1%20Rebuilding)).
 **An unlink that fails retires nothing.** The segment stays in the set and stays
-accounted at its cap, so the journal never counts as free space the filesystem
+accounted at its size, so the journal never counts as free space the filesystem
 still holds. The journal retries the unlink until it succeeds or the journal
 closes, and a name already absent is an unlink done. Each failure is counted in
-`unlink_failures` ([RFC 1 §3.9](rfc-1-journal.md#3.9%20Metrics)) and does not make the journal read-only.
+`unlink_failures` ([RFC 1 §3.9](rfc-1-journal.md#3.9%20Metrics)) and does not by itself make the journal read-only:
+an `EROFS` still does ([RFC 1 §5.4](rfc-1-journal.md#5.4%20A%20journal%20that%20cannot%20write)).
 A failure that never clears, such as `EACCES` or an immutable file, keeps the
-bytes counted and `unlink_failures` rising; no health condition is raised, and
-a restart retries the unlink through open. A crash with the unlink pending
+bytes counted and `unlink_failures` rising; no health condition is raised. A
+restart retries the unlink through open, where a failure fails `Open` and with
+it the start ([RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)) until the file can be removed. A crash with the unlink pending
 leaves the file for open, as a crash before any unlink is durable does, above.
 Only growing the pool — at `Init`, when the journal's maximum is raised, or when
 no full-size retired segment is to hand — makes a new spare and pays the fill.
@@ -1955,13 +1957,15 @@ journal, with an error naming the journal identity and installation ID its
 holding a segment but no `format` file, with `ErrUnidentified`, as on such a directory
 whatever `expect` is; and on one
 holding none, as uninitialised. It **MUST NOT** create a journal in any of these cases. What a
-start then does is set by [RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing) step 1. Only an operator says what happened: a store
-volume that mounted late, a store lost, a device moved from another
-installation, or a node identity or directory changed, which the installation
-ID the error names tells apart from a lost store. The identity error also says whether the directory holds any segment.
+start then does is set by [RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing) step 1. Apart from an interrupted `Init` (below), only an operator says what
+happened: a store volume that mounted late, a store lost, a device moved from
+another installation, or a node identity or directory changed. Where a `format`
+file exists, the installation ID the error names tells a changed node identity or
+directory apart from a lost store; `ErrUnidentified` names none. The identity error also says whether the directory holds any segment.
 
-**The way out is to record the identity, then open with it.** No case needs a
-new journal, and none is created:
+**The way out is to record the identity, then open with it.** Except for an
+unidentified directory (below), no case needs a new journal, and open creates
+none:
 
 - **An interrupted `Init`.** `Init` writes the `format` file before its caller
   records the identity ([RFC 1 §3](rfc-1-journal.md#3.%20Interface)), so a crash between the two leaves a journal
@@ -2030,10 +2034,13 @@ new journal, and none is created:
 
 Every other case — a segment present, or another installation's ID — stays
 refused until an operator acts. A directory holding a segment but no `format`
-file, with nothing recorded, is refused as the others are, `Stats` naming the
-device and its shares ([RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)). The operator moves its segments away, or
-empties the directory, and runs the explicit initialisation step, which `Init`
-allows only in an empty directory.
+file, with nothing recorded and the metadata store present, is refused as the
+others are, `Stats` naming the device and its shares ([RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)). On an
+installation not yet finished, the operator moves its segments away, or empties
+the directory, and runs the explicit initialisation step again, which `Init`
+allows only in an empty directory; the device's shares attach at the next start,
+since this refusal is not retried. On a finished installation the step refuses
+to run ([RFC 13 §2.2](rfc-13-configuration.md#2.2%20A%20host%20holds%20only%20its%20bootstrap)), so the device stays refused: no route yet adds a journal for a device the store does not record.
 
 ## 4. Conformance
 
@@ -2351,8 +2358,8 @@ below.
 NTFS a compressed file keeps no blocks for its runs of zeros, so the zeros
 written at allocation leave the segment unallocated, an append can need space,
 and the headroom of [RFC 1 §6](rfc-1-journal.md#6.%20Capacity) is not guaranteed. The journal's directory and
-its segments **MUST NOT** have such compression (`FILE_ATTRIBUTE_COMPRESSED` on
-NTFS, which a file inherits from its directory at creation and which can be set
+its segments **MUST NOT** have NTFS compression (`FILE_ATTRIBUTE_COMPRESSED`,
+which a file inherits from its directory at creation and which can be set
 on one file by hand). An implementation **MUST** refuse a directory that has it
 at `Init` and at open, and a segment that has it at open, with
 `ErrUnsuitableStorage` naming the path and the rule. It **MUST NOT** clear the
@@ -2360,8 +2367,9 @@ attribute itself, as it never sets the copy-on-write one. A segment is not
 checked when it is created: compression set on the directory while the journal
 runs is found at the next open. **ZFS with compression on is a named
 exception**: there allocation reserves no blocks, so an append can fail with
-`ENOSPC`. That costs capacity, not data, since the failed write returns its
-error to the caller, and compression is ZFS's default, so the journal accepts it.
+`ENOSPC`. The failed write returns its error to the caller, so nothing it
+acknowledged is lost, and compression is commonly enabled on ZFS, so the journal
+accepts it.
 
 Snapshots and thin provisioning below the filesystem defeat allocation the same
 way: an APFS local snapshot shares the journal's blocks, and a thin-provisioned
@@ -2409,8 +2417,8 @@ Sync and unlink, per platform ([§2.2](#2.2%20Segments), [RFC 1 §5.2](rfc-1-jou
   NTFS honours. Open **MUST** refuse a volume whose write-cache buffer flushing
   is turned off by policy, where the platform reports it, as for `nobarrier`.
 
-**Every refusal of this appendix is made at `Init` as well as at open**, and
-returns `ErrUnsuitableStorage` ([RFC 1 §3](rfc-1-journal.md#3.%20Interface)). `Init` makes them before it creates
+**Every directory refusal of this appendix is made at `Init` as well as at
+open**; the compressed-segment refusal is made at open only. Each returns `ErrUnsuitableStorage` ([RFC 1 §3](rfc-1-journal.md#3.%20Interface)). `Init` makes them before it creates
 any file and before it checks that the directory is empty, so a directory open
 would refuse never receives a `format` file, and an operator never has to empty
 it by hand after fixing the mount. Open makes them before it writes anything,

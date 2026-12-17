@@ -5,8 +5,8 @@
 **Goal:** Close the 13 open sub-issues of #4072: write each decision into the RFC that owns it,
 change the code where it differs, and move the cluster-only issues out of v1.0.
 
-**Architecture:** 2 docs PRs carry every RFC edit. 4 code PRs follow, each small, each with its
-test. Issue housekeeping (close, comment, move) happens first and needs no code.
+**Architecture:** 2 docs PRs carry the RFC edits; Task 8 adds one sentence to RFC 18. 5 code
+PRs follow (Tasks 3, 4 with 5, 6, 7 and 8), each small, each with its test. Issue housekeeping (close, comment, move) happens first and needs no code.
 
 **Tech Stack:** Go, the RFCs under `docs/internals/rfcs/`, the plans under `.planning/`, `gh`.
 
@@ -59,7 +59,8 @@ No code. Use `gh`. Read each issue's comments first; post the comment, then chan
   4294967295 are accepted on create and by id_range", label `bug`, under #4072, milestone v1.0.
   Body: `validIDs` (`pkg/metadata/users.go`) refuses only 0 and 65534; `Settings.Validate`
   (`internal/identity/settings.go`) checks only `Lo > Hi`. Note its number for Task 8.
-- [ ] **Step 5: verify.** `gh api graphql` on #4072's `subIssuesSummary`: total 31, and the open
+- [ ] **Step 5: verify.** `gh api graphql` on #4072's `subIssuesSummary`: total 31 (the design's 33, less the 3 moved out in Step 3,
+  plus the new bug), and the open
   ones are #2985, #3513, #3601, #3626, #3646, #3784, #3806, #3807 and the new bug.
 
 ### Task 1: Docs PR 1 — journal storage, start rules, identity note
@@ -127,8 +128,8 @@ Branch `docs/4072-data-safety-rfc`. Closes #3646; part of #3806 and #3807.
 - Modify: `docs/internals/rfcs/rfc-8-engine.md` (§11.1, §11.2 row, §15 row)
 - Modify: `docs/internals/rfcs/rfc-25-observability.md` (§3.9 `journal_range_unreadable` source)
 - Modify: `.planning/rfc-1-journal-epic6.md` (R48, T6.2)
-- Read: `/private/tmp/claude-501/s/146153679851/scratchpad/review-3511-comments.md` (the proposed
-  §10.4 text, under "Proposed RFC 0 §10.4"; also `gh api repos/cubbit/dittofs/pulls/3511/comments`)
+- Read: `gh api repos/cubbit/dittofs/pulls/3511/comments` (the proposed §10.4 text, under
+  "Proposed RFC 0 §10.4")
 
 - [ ] **Step 1: #3646.** RFC 0 §10.4 "What a user is promised about damaged data", from the
   proposal, with these changes: *recoverable* is RFC 28's *unread*, *unrecoverable* is *corrupt*
@@ -194,7 +195,11 @@ Branch `feat/4072-journal-loss-counters` (shared with Task 5: one PR). After Tas
 - Modify: `pkg/journal/internal/datapath/stats.go` (carry the field)
 - Modify: `pkg/journal/stats.go` (`Counters.UnlinkFailures`)
 - Modify: `internal/node/stats.go` (the counter row)
-- Test: a new test in `pkg/journal/internal/segment/` beside the retire tests, and the node stats test
+- Modify: `pkg/journal/internal/datapath/stats_test.go` (`TestStatsEveryFieldIsServedOrNamed`
+  names the new field)
+- Test: a new test in `pkg/journal/internal/segment/` beside the retire tests, the node stats test,
+  and `TestRFC1B_UnlinkFailsThenSucceeds` in `pkg/journal/conformance`, which replaces the
+  `owner: epic 9` entry of `test/journal/trace.yaml`'s "unlink fails, then succeeds" row
 
 **Interfaces:**
 - Produces: `RetireCounters.UnlinkFailures uint64`; `journal.Counters.UnlinkFailures uint64`;
@@ -297,7 +302,8 @@ Branch `feat/3601-refuse-ntfs-compression`. After Task 1 merges. Windows only.
 **Files:**
 - Modify: `pkg/journal/internal/platform/cachepolicy_windows.go` (`checkDirVolume`) and
   `calls_windows.go` (a file-attribute call in the `calls` table)
-- Modify: the open path's per-segment check on Windows (where open checks each segment file)
+- Modify: `pkg/journal/open.go`: a new per-segment check on Windows after `platform.CheckDir`
+  (open has no per-segment check yet), and `calls_windows.go` gains `GetFileAttributes`
 - Test: `pkg/journal/internal/platform/*_windows_test.go`, through the recorded `calls` table
 
 **Interfaces:** the refusal is the existing unsuitable-storage refusal (`ErrUnsuitableStorage`),
