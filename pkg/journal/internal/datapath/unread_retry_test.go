@@ -46,8 +46,8 @@ func TestUnreadRangeReReadEvery60s(t *testing.T) {
 	if !reportedUnread(c, rec.Segment, int64(rec.Offset)) {
 		t.Fatalf("the per-segment report does not name the record's range at segment %d offset %d as unread", rec.Segment, rec.Offset)
 	}
-	if r := reportedRange(c, rec.Segment, int64(rec.Offset)); r.Len <= 0 {
-		t.Errorf("the reported range %+v has no length, want the bytes the failed read asked for", r)
+	if r := reportedRange(c, rec.Segment, int64(rec.Offset)); r.Len != 0 {
+		t.Errorf("the reported range %+v has length %d, want 0: a failed read learns no record length, and the read's span is not the record's", r, r.Len)
 	}
 
 	select {
@@ -77,6 +77,11 @@ func TestUnreadRangeReReadEvery60s(t *testing.T) {
 	}
 	if reportedUnread(c, rec.Segment, int64(rec.Offset)) {
 		t.Errorf("the range is still reported after the re-read of a healed device, want it gone")
+	}
+	// With nothing unread the worker waits for a segment to turn suspect and
+	// arms no timer.
+	if n := clk.Pending(); n != 0 {
+		t.Errorf("the clock holds %d pending waits once nothing is unread, want 0: an idle journal arms no re-read", n)
 	}
 	p := sentinels(4 << 10)
 	if _, _, _, _, err := c.ReadAt(context.Background(), s, f, 0, p); err != nil || !slices.Equal(p, pattern(4<<10, 1)) {
@@ -200,5 +205,160 @@ func recvWithin(t *testing.T, ch <-chan struct{}, what string) {
 	case <-ch:
 	case <-time.After(10 * time.Second):
 		t.Fatalf("%s did not happen within 10 s", what)
+	}
+}
+
+// clockedCore builds a core on clk whose re-read worker sends the clock's
+// Elapsed on the returned channel after each timed pass.
+func clockedCore(t *testing.T, clk kit.DrivenClock) (*Core, *kit.Seam, <-chan time.Duration) {
+	t.Helper()
+	passed := make(chan time.Duration, 8)
+	c, seam := newTestCore(t, func(o *coreOptions) {
+		o.clock = clk
+		o.unreadPassed = func() { passed <- clk.Elapsed() }
+	})
+	return c, seam, passed
+}
+
+// rereadOnce waits for the worker to arm its wait, moves the clock one period
+// and waits for the pass that wakes.
+func rereadOnce(t *testing.T, clk kit.DrivenClock, armed <-chan struct{}, passed <-chan time.Duration) {
+	t.Helper()
+	recvWithin(t, armed, "the worker's 60 s wait")
+	clk.Advance(unreadRetryEvery)
+	waitUnreadPass(t, passed)
+}
+
+// TestAReReadOfBytesThatDoNotVerifyKeepsTheRangeUnread holds RFC 28 section
+// 3.3's check on the periodic re-read: bytes it returns are checked as any
+// read's are. A device that heals into bytes that fail their checksum keeps
+// the range reported, and the access that reads the record next judges them.
+func TestAReReadOfBytesThatDoNotVerifyKeepsTheRangeUnread(t *testing.T) {
+	clk := kit.NewStopwatchClock()
+	c, seam, passed := clockedCore(t, clk)
+	s := mustShare(t, c, 1)
+	f := testFile(1)
+	if _, err := c.WriteAt(context.Background(), s, f, 0, pattern(4<<10, 1), 1); err != nil {
+		t.Fatal(err)
+	}
+	syncFiles(t, c, f)
+	rec := recordOf(t, c, f, 0).Record
+	corruptPayload(t, c, seam, f, 0)
+	armed := clk.Armed(unreadRetryEvery)
+	if err := seam.Schedule(kit.Failing(kit.OpRead, format.SegmentName(rec.Segment), 0, syscall.EIO)); err != nil {
+		t.Fatalf("fixture: schedule: %v", err)
+	}
+	if _, _, _, _, err := c.ReadAt(context.Background(), s, f, 0, sentinels(4<<10)); !errors.Is(err, core.ErrUnreadable) {
+		t.Fatalf("ReadAt of a record whose reads fail got err %v, want ErrUnreadable", err)
+	}
+	seam.SetFault(nil)
+	rereadOnce(t, clk, armed, passed)
+	if !reportedUnread(c, rec.Segment, int64(rec.Offset)) {
+		t.Errorf("the range left the report after a re-read whose bytes fail their checksum, want it still reported")
+	}
+	if got := c.Unread().SuspectSegments(); got != 1 {
+		t.Errorf("SuspectSegments after a re-read of bytes that do not verify = %d, want 1", got)
+	}
+	// The access reads the record and takes it to the corrupt path, which
+	// ends the unread state.
+	if _, _, _, _, err := c.ReadAt(context.Background(), s, f, 0, sentinels(4<<10)); errors.Is(err, core.ErrUnreadable) {
+		t.Fatalf("ReadAt after the device healed got err %v, want the corrupt path's answer, not ErrUnreadable", err)
+	}
+	if reportedUnread(c, rec.Segment, int64(rec.Offset)) {
+		t.Errorf("the range is still reported after an access judged its bytes, want it gone")
+	}
+}
+
+// TestAReReadPrunesADeadRange holds RFC 28 section 3.3's liveness rule on the
+// periodic re-read: an unread content record the index no longer names backs
+// nothing, so it neither stays reported nor keeps its segment suspect.
+func TestAReReadPrunesADeadRange(t *testing.T) {
+	clk := kit.NewStopwatchClock()
+	c, _, passed := clockedCore(t, clk)
+	s := mustShare(t, c, 1)
+	f := testFile(1)
+	if _, err := c.WriteAt(context.Background(), s, f, 0, pattern(16, 1), 1); err != nil {
+		t.Fatal(err)
+	}
+	syncFiles(t, c, f)
+	old := recordOf(t, c, f, 0).Record
+	if _, err := c.WriteAt(context.Background(), s, f, 0, pattern(16, 2), 2); err != nil {
+		t.Fatal(err)
+	}
+	syncFiles(t, c, f)
+	if c.Index().Names(f, old) {
+		t.Fatalf("fixture: the index still names the overwritten record at %+v", old)
+	}
+	ref := unread.Ref{SegmentRange: core.SegmentRange{Segment: old.Segment, Off: int64(old.Offset)}, Kind: unread.Content, File: f}
+	armed := clk.Armed(unreadRetryEvery)
+	c.Unread().Mark(ref)
+	rereadOnce(t, clk, armed, passed)
+	if c.Unread().Gated(ref) {
+		t.Errorf("the dead record at %+v is still held unread after a re-read, want it pruned", old)
+	}
+	if got := c.Unread().SuspectSegments(); got != 0 {
+		t.Errorf("SuspectSegments after the re-read pruned the dead range = %d, want 0", got)
+	}
+}
+
+// TestAReReadReadsRecordsNoFileOwns holds that the periodic re-read reaches
+// every shape an unread record with no file takes: a header-only record that
+// gates its tag (an unhold), one a seed knew only by its range, and a record a
+// repack carried as content with only its header's length. Once the device
+// answers, each one's bytes verify and its segment stops being suspect; a
+// header-only kind's gate stands for the next open, a carried one leaves.
+func TestAReReadReadsRecordsNoFileOwns(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		ref     func(r onDisk, tag core.ShareTag) unread.Ref
+		gateful bool
+	}{
+		{"an unhold gating its tag", func(r onDisk, tag core.ShareTag) unread.Ref {
+			return unread.Ref{SegmentRange: core.SegmentRange{Segment: r.Segment, Off: r.Header.Offset, Len: r.Header.Size()},
+				Kind: unread.HeaderOnly, Tag: tag, Record: format.KindUnhold}
+		}, true},
+		{"a record known by its range alone", func(r onDisk, _ core.ShareTag) unread.Ref {
+			return unread.Ref{SegmentRange: core.SegmentRange{Segment: r.Segment, Off: r.Header.Offset, Len: r.Header.Size()},
+				Kind: unread.HeaderOnly}
+		}, true},
+		{"a record a repack carried", func(r onDisk, _ core.ShareTag) unread.Ref {
+			return unread.Ref{SegmentRange: core.SegmentRange{Segment: r.Segment, Off: r.Header.Offset, Len: format.RecordHeaderSize},
+				Kind: unread.Content}
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clk := kit.NewStopwatchClock()
+			c, seam, passed := clockedCore(t, clk)
+			s := mustShare(t, c, 1)
+			f := testFile(1)
+			ctx := context.Background()
+			v1 := publish(t, c, f, 0, "0123456789abcdef")
+			syncFiles(t, c, f)
+			if err := c.Hold(ctx, s, 7, map[core.FileID]core.Version{testFile(2): v1}); err != nil {
+				t.Fatalf("Hold: %v", err)
+			}
+			if err := c.Unhold(ctx, s, 7); err != nil {
+				t.Fatalf("Unhold: %v", err)
+			}
+			var unhold onDisk
+			for _, r := range readRecords(t, seam) {
+				if r.Header.Kind == format.KindUnhold {
+					unhold = r
+				}
+			}
+			if unhold.Header.Kind != format.KindUnhold {
+				t.Fatal("fixture: no unhold record on disk")
+			}
+			ref := tc.ref(unhold, s.Tag)
+			armed := clk.Armed(unreadRetryEvery)
+			c.Unread().Mark(ref)
+			rereadOnce(t, clk, armed, passed)
+			if got := c.Unread().SuspectSegments(); got != 0 {
+				t.Errorf("SuspectSegments after the re-read of the record at %d of segment %d = %d, want 0: its bytes verify", ref.Off, ref.Segment, got)
+			}
+			if got := c.Unread().Gated(ref); got != tc.gateful {
+				t.Errorf("Gated after the re-read = %v, want %v", got, tc.gateful)
+			}
+		})
 	}
 }

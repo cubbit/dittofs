@@ -416,9 +416,15 @@ func (e *Engine) startOver(ctx context.Context, shares []Share, u *undo) (opened
 //
 // It is a read: of the engine's locks it takes only the lifecycle mutex,
 // which no content call takes, the condition set's, which is held for no
-// call but a condition's log line, and each removal loop's, held for no run and no store call (a log
-// write can make either of the last two wait); it reads the share table and the counters
-// without a lock and makes no I/O beyond each journal's Stats.
+// call but a condition's log line, each removal loop's, held for no run and no store call (a log
+// write can make either of the last two wait), and the unread raise times', held for no call;
+// it reads the share table and the counters without a lock and makes no I/O beyond each
+// journal's Stats. While a journal counts a suspect segment it also walks the journal's
+// segment listing, whose rows take each durability stream's mutex.
+//
+// ponytail: the walk lists every segment to find the suspect ones. Add a journal
+// accessor that lists only the suspect segments' unread ranges once Stats shows in a
+// profile of a journal with many segments.
 func (e *Engine) Stats() Stats {
 	e.mu.Lock()
 	s := e.health.clone()
