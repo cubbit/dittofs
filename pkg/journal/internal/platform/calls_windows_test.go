@@ -60,6 +60,9 @@ func TestSyscallTableIsReal(t *testing.T) {
 			got.getDiskFreeSpaceEx,
 			windows.GetDiskFreeSpaceEx,
 		},
+		{"findFirstFile", "windows.FindFirstFile", got.findFirstFile, windows.FindFirstFile},
+		{"findNextFile", "windows.FindNextFile", got.findNextFile, windows.FindNextFile},
+		{"findClose", "windows.FindClose", got.findClose, windows.FindClose},
 	}
 
 	table := reflect.ValueOf(got)
