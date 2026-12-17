@@ -181,6 +181,9 @@ type blockIn struct {
 // size on the chunk record if lookups over many-chunk blocks show in a
 // profile.
 func locate(r kv.Reader, share entity.ShareID, spans []entity.Span) error {
+	if !slices.ContainsFunc(spans, func(s entity.Span) bool { return s.Class == entity.Carved && !s.Ref.IsZeroRef() }) {
+		return nil // nothing to join: a file never offloaded pays nothing
+	}
 	var nss *shareNamespaces
 	at := make([]chunkIn, len(spans)) // zero for a span with no chunk
 	recs := map[chunkIn]*chunkRecord{}
