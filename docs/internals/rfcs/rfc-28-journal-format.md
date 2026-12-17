@@ -2358,10 +2358,10 @@ below.
 NTFS a compressed file keeps no blocks for its runs of zeros, so the zeros
 written at allocation leave the segment unallocated, an append can need space,
 and the headroom of [RFC 1 §6](rfc-1-journal.md#6.%20Capacity) is not guaranteed. The journal's directory and
-its segments **MUST NOT** have NTFS compression (`FILE_ATTRIBUTE_COMPRESSED`,
+the files in it **MUST NOT** have NTFS compression (`FILE_ATTRIBUTE_COMPRESSED`,
 which a file inherits from its directory at creation and which can be set
 on one file by hand). An implementation **MUST** refuse a directory that has it
-at `Init` and at open, and a segment that has it at open, with
+at `Init` and at open, and a directory holding a file that has it at open, with
 `ErrUnsuitableStorage` naming the path and the rule. It **MUST NOT** clear the
 attribute itself, as it never sets the copy-on-write one. A segment is not
 checked when it is created: compression set on the directory while the journal
@@ -2418,7 +2418,7 @@ Sync and unlink, per platform ([§2.2](#2.2%20Segments), [RFC 1 §5.2](rfc-1-jou
   is turned off by policy, where the platform reports it, as for `nobarrier`.
 
 **Every directory refusal of this appendix is made at `Init` as well as at
-open**; the compressed-segment refusal is made at open only. Each returns `ErrUnsuitableStorage` ([RFC 1 §3](rfc-1-journal.md#3.%20Interface)). `Init` makes them before it creates
+open**; the refusal of a directory holding a compressed file is made at open only. Each returns `ErrUnsuitableStorage` ([RFC 1 §3](rfc-1-journal.md#3.%20Interface)). `Init` makes them before it creates
 any file and before it checks that the directory is empty, so a directory open
 would refuse never receives a `format` file, and an operator never has to empty
 it by hand after fixing the mount. Open makes them before it writes anything,

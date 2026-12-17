@@ -2,104 +2,35 @@ package platform
 
 import (
 	"errors"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
-	"sync"
 	"testing"
-	"unsafe"
 
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
+	"github.com/cubbit/dittofs/pkg/journal/internal/platform/platformtest"
 
 	"golang.org/x/sys/windows"
 )
 
-// compressionFormatDefault is COMPRESSION_FORMAT_DEFAULT, the format
-// FSCTL_SET_COMPRESSION's input names to turn compression on (winnt.h).
-const compressionFormatDefault uint16 = 1
-
-// compress sets NTFS compression on path, a directory when dir is set, the
-// way an operator's compact /c does. A volume that cannot compress, one not
-// on NTFS, fails the test: no test in this package may skip.
-func compress(t *testing.T, path string, dir bool) {
+// junction makes link a junction to target, as mklink /J does.
+func junction(t *testing.T, link, target string) {
 	t.Helper()
 
-	p, err := windows.UTF16PtrFromString(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	var flags uint32
-	if dir {
-		flags = windows.FILE_FLAG_BACKUP_SEMANTICS
-	}
-
-	h, err := windows.CreateFile(
-		p,
-		windows.GENERIC_READ|windows.GENERIC_WRITE,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
-		nil,
-		windows.OPEN_EXISTING,
-		flags,
-		0,
-	)
-	if err != nil {
-		t.Fatalf("CreateFile of %s: %v", path, err)
-	}
-	defer func() { _ = windows.CloseHandle(h) }()
-
-	format := compressionFormatDefault
-	var returned uint32
-
-	err = windows.DeviceIoControl(
-		h,
-		windows.FSCTL_SET_COMPRESSION,
-		(*byte)(unsafe.Pointer(&format)),
-		uint32(unsafe.Sizeof(format)),
-		nil,
-		0,
-		&returned,
-		nil,
-	)
-	if err != nil {
-		t.Fatalf("FSCTL_SET_COMPRESSION on %s: %v", path, err)
-	}
-}
-
-// attributesRecorder returns the real table with GetFileAttributes logging
-// the path of each call and passing it to Windows, and the log.
-func attributesRecorder() (calls, func() []string) {
-	var (
-		mu  sync.Mutex
-		log []string
-	)
-
-	c := realTable
-	c.getFileAttributes = func(name *uint16) (uint32, error) {
-		mu.Lock()
-		log = append(log, windows.UTF16PtrToString(name))
-		mu.Unlock()
-
-		return windows.GetFileAttributes(name)
-	}
-
-	return c, func() []string {
-		mu.Lock()
-		defer mu.Unlock()
-
-		return slices.Clone(log)
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput(); err != nil {
+		t.Fatalf("mklink /J %s %s: %v: %s", link, target, err, out)
 	}
 }
 
 // TestCheckDirRefusesNTFSCompression sets real NTFS compression on a
-// journal directory, then on one segment of an uncompressed directory, and
-// asserts the check Init and open run refuses each with
-// ErrUnsuitableStorage naming the compressed path, through a table that
-// passes every call to Windows and logs the paths whose attributes it read.
-// The journal never clears the attribute, so each case also asserts it is
-// still set after the check.
+// journal directory, on one segment of an uncompressed directory, and on the
+// target of a junction named as the directory, and asserts the check Init
+// and open run refuses each with ErrUnsuitableStorage naming the compressed
+// path. The journal never clears the attribute, so each case also asserts
+// it is still set after the check.
 func TestCheckDirRefusesNTFSCompression(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -108,7 +39,7 @@ func TestCheckDirRefusesNTFSCompression(t *testing.T) {
 	}
 
 	compressedDir := t.TempDir()
-	compress(t, compressedDir, true)
+	platformtest.Compress(t, compressedDir, true)
 
 	plainDir := t.TempDir()
 	seg := filepath.Join(plainDir, "00000000000000000001.seg")
@@ -118,22 +49,25 @@ func TestCheckDirRefusesNTFSCompression(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(plainDir, "format"), []byte("format"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	compress(t, seg, false)
+	platformtest.Compress(t, seg, false)
+
+	// The junction itself carries no compression; only its target does.
+	linked := filepath.Join(t.TempDir(), "journal")
+	junction(t, linked, compressedDir)
 
 	for _, tc := range []struct {
-		name, dir, want string
+		name, dir, want, compressed string
 	}{
-		{"compressed directory", compressedDir, compressedDir},
-		{"compressed segment", plainDir, seg},
+		{"compressed directory", compressedDir, compressedDir, compressedDir},
+		{"compressed segment", plainDir, seg, seg},
+		{"junction to a compressed directory", linked, linked, compressedDir},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			table, logged := attributesRecorder()
-
 			for _, check := range []struct {
 				name string
 				run  func() error
 			}{
-				{"checkDirVolume", func() error { return checkDirVolume(table, tc.dir) }},
+				{"checkDirVolume", func() error { return checkDirVolume(realTable, tc.dir) }},
 				{"CheckDir", func() error { return CheckDir(tc.dir, nil) }},
 			} {
 				err := check.run()
@@ -148,21 +82,55 @@ func TestCheckDirRefusesNTFSCompression(t *testing.T) {
 				}
 			}
 
-			if got := logged(); !slices.Contains(got, tc.want) {
-				t.Errorf("GetFileAttributes was called on %q, want it called on %s", got, tc.want)
-			}
-
-			p, err := windows.UTF16PtrFromString(tc.want)
+			p, err := windows.UTF16PtrFromString(tc.compressed)
 			if err != nil {
 				t.Fatal(err)
 			}
 			attrs, err := windows.GetFileAttributes(p)
 			if err != nil {
-				t.Fatalf("GetFileAttributes of %s: %v", tc.want, err)
+				t.Fatalf("GetFileAttributes of %s: %v", tc.compressed, err)
 			}
 			if attrs&windows.FILE_ATTRIBUTE_COMPRESSED == 0 {
-				t.Errorf("attributes of %s after the check: got %#x, want FILE_ATTRIBUTE_COMPRESSED still set", tc.want, attrs)
+				t.Errorf("attributes of %s after the check: got %#x, want FILE_ATTRIBUTE_COMPRESSED still set", tc.compressed, attrs)
 			}
 		})
+	}
+}
+
+// TestProbeCompression pins what probeCompression reads: a compressed
+// subdirectory of the journal directory is not a file of it and passes, and
+// a directory that cannot be read fails the check as an error naming it,
+// never as a refusal.
+func TestProbeCompression(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "sub")
+	if err := os.Mkdir(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	platformtest.Compress(t, sub, true)
+
+	dirAttrs, files, err := probeCompression(dir)
+	if err != nil {
+		t.Fatalf("probeCompression of %s: %v", dir, err)
+	}
+	if len(files) != 0 {
+		t.Errorf("probeCompression of %s: got files %v, want none: a subdirectory is not a file", dir, files)
+	}
+	if err := checkCompression(dir, dirAttrs, files); err != nil {
+		t.Errorf("checkCompression of %s with a compressed subdirectory: got %v, want it accepted", dir, err)
+	}
+
+	missing := filepath.Join(dir, "missing")
+	err = checkDirVolume(realTable, missing)
+
+	var r *refusal
+	if errors.As(err, &r) {
+		t.Fatalf("checkDirVolume of %s: got refusal %v, want the stat's failure", missing, err)
+	}
+	var pe *fs.PathError
+	if !errors.As(err, &pe) || pe.Path != missing || !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("checkDirVolume of %s: got %v, want a not-exist PathError naming it", missing, err)
 	}
 }

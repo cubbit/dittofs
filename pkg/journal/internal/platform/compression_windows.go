@@ -1,23 +1,35 @@
 package platform
 
 import (
-	"errors"
-	"io/fs"
+	"fmt"
 	"os"
 	"path/filepath"
-
-	"golang.org/x/sys/windows"
+	"syscall"
 )
 
-// probeCompression reads, through the table c, the attributes of dir and of
-// each regular file in it, for checkCompression. A failed call is returned
-// as an error naming the call and the path, never as a refusal.
-func probeCompression(c calls, dir string) (uint32, []attrFile, error) {
-	dirAttrs, err := fileAttributes(c, dir)
+// probeCompression reads the NTFS attributes of dir and of each regular file
+// in it, for checkCompression. dir's attributes are its target's when dir is
+// a junction or a symbolic link, since os.Stat follows both. A failed read
+// is returned as an error naming the path, never as a refusal.
+//
+// ponytail: both reads go through package os, outside the calls table, so no
+// recorded table can fail or tear the stat or the listing; a test reaches a
+// failure only through a real path that cannot be read. Move them into the
+// table when a test must fail the listing partway.
+func probeCompression(dir string) (uint32, []attrFile, error) {
+	info, err := os.Stat(dir)
 	if err != nil {
 		return 0, nil, err
 	}
 
+	dirAttrs, err := attributesOf(dir, info)
+	if err != nil {
+		return 0, nil, err
+	}
+
+	// The listing carries each entry's attributes as the directory holds
+	// them, so no file is opened: a file the journal is unlinking, delete
+	// pending or gone, is read from the same listing as every other.
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return 0, nil, err
@@ -32,14 +44,12 @@ func probeCompression(c calls, dir string) (uint32, []attrFile, error) {
 
 		path := filepath.Join(dir, e.Name())
 
-		attrs, err := fileAttributes(c, path)
-		if errors.Is(err, fs.ErrNotExist) {
-			// decision: a file the listing saw that is gone when its
-			// attributes are read is skipped, as the Linux probe skips it:
-			// the journal unlinks segments as it rotates them, and a file
-			// that is gone holds no attribute.
-			continue
+		info, err := e.Info()
+		if err != nil {
+			return 0, nil, err
 		}
+
+		attrs, err := attributesOf(path, info)
 		if err != nil {
 			return 0, nil, err
 		}
@@ -50,17 +60,12 @@ func probeCompression(c calls, dir string) (uint32, []attrFile, error) {
 	return dirAttrs, files, nil
 }
 
-// fileAttributes returns GetFileAttributes' answer for path.
-func fileAttributes(c calls, path string) (uint32, error) {
-	p, err := windows.UTF16PtrFromString(path)
-	if err != nil {
-		return 0, &fs.PathError{Op: "GetFileAttributes", Path: path, Err: err}
+// attributesOf returns the Windows file attributes info carries for path.
+func attributesOf(path string, info os.FileInfo) (uint32, error) {
+	data, ok := info.Sys().(*syscall.Win32FileAttributeData)
+	if !ok {
+		return 0, fmt.Errorf("journal: %s: no Windows file attributes in %T", path, info.Sys())
 	}
 
-	attrs, err := c.getFileAttributes(p)
-	if err != nil {
-		return 0, &fs.PathError{Op: "GetFileAttributes", Path: path, Err: err}
-	}
-
-	return attrs, nil
+	return data.FileAttributes, nil
 }

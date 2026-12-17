@@ -54,7 +54,6 @@ func TestSyscallTableIsReal(t *testing.T) {
 			windows.GetVolumeNameForVolumeMountPoint,
 		},
 		{"deviceIoControl", "windows.DeviceIoControl", got.deviceIoControl, windows.DeviceIoControl},
-		{"getFileAttributes", "windows.GetFileAttributes", got.getFileAttributes, windows.GetFileAttributes},
 		{
 			"getDiskFreeSpaceEx",
 			"windows.GetDiskFreeSpaceEx",

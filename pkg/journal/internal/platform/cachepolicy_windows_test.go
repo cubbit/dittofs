@@ -168,9 +168,6 @@ func volumeDevice(volume string) string {
 
 func (r *volumeRecorder) table() calls {
 	return calls{
-		// The compression rule runs before the volume probe and reads the
-		// directory's real attributes; the recorder logs volume calls only.
-		getFileAttributes: windows.GetFileAttributes,
 		getVolumePathName: func(fileName *uint16, volumePathName *uint16, bufferLength uint32) error {
 			if err := r.add(volumeCall{
 				op:     "getVolumePathName",

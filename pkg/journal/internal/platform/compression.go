@@ -16,19 +16,19 @@ type attrFile struct {
 // checkCompression decides RFC 28 Appendix A's compression rule on gathered
 // attributes: a compressed file keeps no blocks for its runs of zeros, so a
 // segment's allocation does not hold. It refuses the directory when dirAttrs
-// has the compressed attribute, else the first file that has it; the
-// attribute is reported, never cleared.
+// has the compressed attribute, else the first file that has it. Nothing here
+// clears the attribute.
 //
-// decision: every regular file in the directory is checked, not only the
-// segments RFC 28 names, as the copy-on-write rule checks every file: a
-// compressed file there is either inherited from a directory that was
-// compressed, or set by hand, and the operator clears it either way.
-// Withdraw this if the journal's directory comes to hold a file the operator
-// may compress.
+// decision: every regular file is checked, not only segments, as the
+// copy-on-write rule checks every file, so the check fails closed. Withdraw
+// it if the directory comes to hold a file an operator may compress.
 //
-// decision: only NTFS's attribute is read. ZFS with compression is the
-// exception RFC 28 names and is accepted; Btrfs compression is off on the
-// copy-on-write-disabled files the Btrfs rules already require.
+// decision: the check runs at Init and at open, and in the read-only probe
+// before its spare, not before each spare a serving journal makes, so
+// compression set while the journal serves is refused at the next open. It
+// is an operator's act, and a spare made compressed costs capacity, not
+// data: an append that finds no space returns its error to the caller.
+// Withdraw it if the journal must refuse a compressed spare as it is made.
 func checkCompression(dir string, dirAttrs uint32, files []attrFile) error {
 	if dirAttrs&fileAttributeCompressed != 0 {
 		return &refusal{rule: ruleCompression, dir: dir, path: dir}

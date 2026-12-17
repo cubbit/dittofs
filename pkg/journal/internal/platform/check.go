@@ -137,12 +137,8 @@ func (r *refusal) Error() string {
 	case ruleCompression:
 		// The journal never clears the attribute itself; compact /u is
 		// Windows' own command that does.
-		if r.path == r.dir {
-			return fmt.Sprintf("journal: directory %s refused: NTFS compression is set on the directory, so a segment created in it keeps no blocks for its zeros and an append can need space the journal counted as held; clear it with compact /u on the directory while it is empty",
-				r.dir)
-		}
-		return fmt.Sprintf("journal: directory %s refused: file %s has NTFS compression set, so it keeps no blocks for its zeros and an append can need space the journal counted as held; clear it with compact /u on the file",
-			r.dir, r.path)
+		return fmt.Sprintf("journal: directory %s refused: %s has NTFS compression set; a compressed file keeps no blocks for its runs of zeros, so the space a segment allocates is not held; clear it with compact /u on %s",
+			r.dir, r.path, r.path)
 	}
 	return fmt.Sprintf("journal: directory %s refused", r.dir)
 }
