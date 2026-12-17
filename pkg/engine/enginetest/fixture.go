@@ -119,15 +119,16 @@ type Fixture struct {
 	Seam  *kit.Seam
 	Clock *sim.TestClock
 	Share engine.Share // the share as the engine binds it
-	// Second is a second share of the store, on the same journal, which no
-	// Start binds: a row binds it through Bind. SecondRoot is its root.
+	// Second is a second share of the store, on the same journal, or on the
+	// second device's under WithDevices, which no Start binds: a row binds it
+	// through Bind. SecondRoot is its root.
 	Second     engine.Share
 	SecondRoot entity.Handle
 	// Journal is the ID Init gave the fixture's journal, which the store
 	// records for Node and Dir, so its Lifecycle view answers it there.
 	Journal journal.JournalID
 	Node    entity.NodeID // the node the engine runs as, its Deps.Node
-	Dir     string        // the journal's directory, the engine's one device
+	Dir     string        // the journal's directory, the engine's first device
 	// Offload is the offload path's content wiring of the process running
 	// now: its carver, chain, material and puts. Every start composes it,
 	// whatever a row asks.
@@ -1477,6 +1478,9 @@ func (f *Fixture) startOrErr() error {
 		t.Fatalf("fixture: engine settings: %v", err)
 	}
 	shares := []engine.Share{f.Share}
+	if len(f.others) > 0 {
+		shares = append(shares, f.Second) // placed on its own device, so every start serves it there
+	}
 	if f.refuseFirst.Load() {
 		refused := f.Share
 		refused.Settings.MaxAge = 0

@@ -73,15 +73,14 @@ func (e *Engine) AppliedSettings() Settings {
 	return *e.settings.Load()
 }
 
-// SetJournalsForTest sets the journals the engine has open, each with the
-// limit last passed read from the journal itself. Start opens one journal
-// only, so this is the one way to give the engine two, for Bind's refusal of
-// them.
+// SetJournalsForTest sets the journals the engine has open, the i-th on the
+// i-th device Deps names, each with the limit last passed read from the
+// journal itself.
 func (e *Engine) SetJournalsForTest(js ...Journal) {
 	vls := make([]*versionLimit, 0, len(js))
 
-	for _, j := range js {
-		vl := newVersionLimit(j, marks{})
+	for i, j := range js {
+		vl := newVersionLimit(j, marks{dir: e.d.Devices[i]})
 		vl.last.Store(j.Stats().VersionLimit.Counter)
 		vls = append(vls, vl)
 	}

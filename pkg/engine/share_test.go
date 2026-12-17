@@ -699,10 +699,9 @@ func TestABindOfARaisedShardKeepsItsGrace(t *testing.T) {
 	}
 }
 
-// Bind attaches to the one journal open: with none it is unavailable and
-// reads no store; with two it is refused as not built, and neither journal
-// sees a Share.
-func TestBindNeedsExactlyOneJournal(t *testing.T) {
+// Bind attaches to its device's journal: with none open it is unavailable
+// and reads no store.
+func TestBindNeedsAJournal(t *testing.T) {
 	t.Run("none", func(t *testing.T) {
 		u := newUnitWith(t, unitConfig{unstarted: true})
 		u.fs.Counts.Take()
@@ -714,27 +713,6 @@ func TestBindNeedsExactlyOneJournal(t *testing.T) {
 
 		if got := u.fs.Counts.Take(); got != (kv.Counts{}) {
 			t.Errorf("the store saw %+v", got)
-		}
-	})
-
-	t.Run("two", func(t *testing.T) {
-		u := newUnitWith(t, unitConfig{unbound: true})
-		other := &recJournal{
-			FakeJournal: enginetest.NewFakeJournal(),
-		}
-		u.e.SetJournalsForTest(u.rec, other)
-
-		err := u.e.Bind(t.Context(), u.share)
-		if !errors.Is(err, vfserr.ErrUnavailable) || !strings.Contains(err.Error(), "more than one journal open") {
-			t.Errorf("Bind with two journals = %v, want the unbuilt refusal", err)
-		}
-
-		if u.rec.shares()+other.shares() != 0 {
-			t.Errorf("Share calls: %d and %d, want none", u.rec.shares(), other.shares())
-		}
-
-		if err := u.e.BindingOf(u.share.ID); !isDelay(err, vfserr.DelayFrozen) {
-			t.Errorf("the share is bound: %v", err)
 		}
 	})
 }

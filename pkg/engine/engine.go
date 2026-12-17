@@ -577,6 +577,14 @@ func (e *Engine) Stats() Stats {
 	// them, so one device's report never clears another's.
 	e.unreadRaised.stamp(s.Journals, e.d.Clock.Now(), e.d.Clock.Elapsed())
 
+	for id, b := range table {
+		if !b.removed {
+			sh := s.Shares[id]
+			sh.Device = b.dev
+			s.Shares[id] = sh
+		}
+	}
+
 	for _, c := range conds {
 		if c.Subject.Scope != ScopeShare {
 			continue
