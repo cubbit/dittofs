@@ -80,11 +80,12 @@ type fileEntry struct {
 	// file's group commit; a retried commit or a done clone keeps it longer.
 	// So a file staging less than a block target between commits reaches
 	// only the max_age or pressure trigger. The count is an estimate too:
-	// an overwrite counts twice, a truncate does not lower it, and a write
-	// replayed or rebuilt after a restart is not counted. Once the offload
-	// flag exists, keep the entry while the count is not zero and offload
-	// is on, and zero it when the file is removed; until then no pass would
-	// zero it.
+	// an overwrite counts twice and a truncate or deallocation does not
+	// lower it, so a file can be offered early, and a clone's copies or a
+	// write replayed or rebuilt after a restart are not counted. Once the
+	// offload flag exists, keep the entry while the count is not zero and
+	// offload is on, and zero it when the file is removed; until then no
+	// pass would zero it, and an entry would stay for every file written.
 	stagedBytes int64
 }
 
