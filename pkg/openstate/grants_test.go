@@ -609,6 +609,110 @@ func TestRevoke(t *testing.T) {
 	}
 }
 
+// A revoke enters a reference in its client's revoked set before it releases
+// the state, at a recall deadline and at an administrator's revoke alike.
+// Until the release, a renewal reports no revoked flag for it, as FreeState
+// still answers it held: a client told of a revoke frees what it was told of.
+// Catches the flag reported while FREE_STATEID is refused NFS4ERR_LOCKS_HELD.
+func TestRenewReportsNoRevokeOfStateStillHeld(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		cause RevokeReason
+	}{
+		{"recall deadline", RevokedGrant},
+		{"administrator", RevokedByAdmin},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			a := f.caller(t, nfs("host-a", 1, entity.NewUser()))
+			_, d := f.grantOpen(t, a, anyFile(), OpenRequest{Access: rd | wr, Want: rw})
+			k := refKey{d.ID.Shard, d.ID.Token}
+
+			f.idx.Lock()
+			f.revoked[k] = revokedRef{
+				client: a.Client, typ: StateGrant, cause: tc.cause, sessioned: f.refs[k].sessioned,
+			}
+			f.idx.Unlock()
+
+			// Nothing releases it here: delete the entry, so the at-rest check
+			// finds no reference both held and revoked.
+			t.Cleanup(func() {
+				f.idx.Lock()
+				delete(f.revoked, k)
+				f.idx.Unlock()
+			})
+
+			s, err := f.Renew(ctx, a.Client)
+			if err != nil {
+				t.Fatalf("Renew: %v", err)
+			}
+
+			if s.RecallableRevoked || s.AdminRevoked {
+				t.Errorf("renewal with the revoked delegation still held: "+
+					"RecallableRevoked %v, AdminRevoked %v; want neither",
+					s.RecallableRevoked, s.AdminRevoked)
+			}
+
+			err = f.Recovery().FreeState(ctx, a, grantRef(d.ID))
+			if !errors.Is(err, ErrLocksHeld) {
+				t.Errorf("FreeState of the delegation still held: %v, want ErrLocksHeld", err)
+			}
+		})
+	}
+}
+
+// An administrator's revoke whose delete of a persistent open's record is
+// refused keeps the open, parked as timed out, for the timer to close: until
+// it does, TestState answers the open held and a renewal reports no
+// AdminRevoked flag for it; once the timer closes it, the open is answered
+// revoked and the flag is reported. Catches a flag that never shows for an
+// open the revoke released late, and one shown while the open is answered
+// held.
+func TestAdminRevokeOfAParkedPersistentOpen(t *testing.T) {
+	fs, st := failingFS(t)
+	f := reopen(t, fs, &fakeClock{})
+	a := f.caller(t, nfs("host-a", 1, entity.NewUser()))
+	// No adapter asks a persistent open with an owned record yet; the table allows it.
+	a.Caps |= caps.WantOpenID
+	a.Sessioned = true // a persistent open is a session's
+	file, r := f.fileIn(t, "doc")
+	r.Access = rd
+	o := f.mustOpen(t, a, file, keep(r, entity.DurabilityPersistent, s1, time.Hour, 1))
+
+	// The revoke's record write passes, the open's delete is refused.
+	st.failFrom.Store(st.updates.Load() + 2)
+
+	if err := f.Revoke(ctx, a.Client); err != nil {
+		t.Fatalf("the revoke: %v", err)
+	}
+
+	st.failFrom.Store(0)
+
+	if errs := f.Recovery().TestState(ctx, a, []StateRef{o.Ref}); errs[0] != nil {
+		t.Errorf("TestState of the parked open: %v, want nil, held", errs[0])
+	}
+
+	if s, err := f.Renew(ctx, a.Client); err != nil || s.AdminRevoked {
+		t.Errorf("renewal with the parked open held: AdminRevoked %v, %v; want false, nil",
+			s.AdminRevoked, err)
+	}
+
+	f.idle(SweepEvery) // the next sweep, its delete passing
+
+	var rev *RevokedError
+
+	errs := f.Recovery().TestState(ctx, a, []StateRef{o.Ref})
+	if !errors.As(errs[0], &rev) || rev.Cause != RevokedByAdmin {
+		t.Errorf("TestState of the open the timer closed: %v, want ErrRevoked(RevokedByAdmin)",
+			errs[0])
+	}
+
+	if s, err := f.Renew(ctx, a.Client); err != nil || !s.AdminRevoked {
+		t.Errorf("renewal once the timer closed the open: AdminRevoked %v, %v; want true, nil",
+			s.AdminRevoked, err)
+	}
+}
+
 // No write caching is offered on a setuid or setgid file, and a mode change
 // setting either bit recalls the write caching of every grant on the file.
 func TestSetIDRecallsWriteCaching(t *testing.T) {

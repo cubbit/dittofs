@@ -55,7 +55,9 @@ type Proposal struct {
 	Confirm [8]byte         // Pending.Confirm
 }
 
-// ClientStatus is what a renewal reports beside the lease.
+// ClientStatus is what a renewal reports beside the lease. The revoked flags
+// count a reference in the revoked set only once its state is released: a
+// revoke enters the reference before it releases the state.
 type ClientStatus struct {
 	AdminRevoked      bool       // a reference an administrator revoked is in the client's revoked set
 	RecallableRevoked bool       // a grant revoked at its recall deadline is
