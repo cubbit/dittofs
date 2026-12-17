@@ -39,6 +39,10 @@ import (
 // Nothing failed is retried either. The ledger is in Track order, so the
 // first match is the oldest. The caller holds mu.
 func (st *stream) oldestLocked() (seen time.Duration, ok bool) {
+	// A dead view takes no timer sync.
+	if st.viewClosed {
+		return 0, false
+	}
 	for i := range st.ledger {
 		e := &st.ledger[i]
 		if e.done || !e.seenSet || st.covered(e.w.Loc) {

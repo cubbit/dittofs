@@ -3,6 +3,7 @@ package durability
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -146,6 +147,75 @@ func TestClosedStreamIsNotAFailedSync(t *testing.T) {
 	}
 }
 
+// TestClosedViewSyncIsNotAFailedSync pins that a sync whose fsync answers a
+// closed file is a closed view, not a failed sync window: the waiter gets
+// core.ErrClosed, no failure is counted or logged, the segment stays active
+// with no window, and the sync bound does not retry the dead view.
+func TestClosedViewSyncIsNotAFailedSync(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	logs := &errorCounter{}
+	r := newRigLogging(t, 1, nil, slog.New(logs))
+	r.d.Start(r.streams)
+	f := file(1)
+	a := r.appendWrite(t, f, 0, "a")
+	if err := r.seam.Schedule(kit.Failing(kit.OpSync, format.SegmentName(a.Segment), 1, fs.ErrClosed)); err != nil {
+		t.Fatal(err)
+	}
+	err := mustReturn(t, "Sync", r.syncAsync(context.Background(), f))
+	if !errors.Is(err, core.ErrClosed) || errors.Is(err, core.ErrSyncFailed) {
+		t.Fatalf("Sync over a closed view = %v, want core.ErrClosed and not a failed sync", err)
+	}
+	idle := func() {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		if err := r.d.WaitIdle(ctx); err != nil {
+			t.Fatalf("WaitIdle: %v", err)
+		}
+	}
+	idle()
+	if st := r.d.Stats(); st.Syncs != 1 || st.SyncFailures != 0 || st.LastSyncError != nil {
+		t.Errorf("Stats = %d syncs, %d sync failures, last error %+v, want 1, 0 and nil", st.Syncs, st.SyncFailures, st.LastSyncError)
+	}
+	if got := logs.n.Load(); got != 0 {
+		t.Errorf("%d Error logs for a closed view, want 0", got)
+	}
+	if got := logs.warns.Load(); got != 1 {
+		t.Errorf("%d Warn logs for a closed view, want 1", got)
+	}
+	if ws := r.windowsOf(0); len(ws) != 0 {
+		t.Errorf("windows = %+v, want none", ws)
+	}
+	if state, serr := r.set.State(a.Segment); serr != nil || state != segment.Active {
+		t.Errorf("segment state = %v, %v, want Active", state, serr)
+	}
+	before := r.syncsOf(a.Segment)
+	r.clock.Advance(2 * core.SyncBound)
+	r.d.made[0].wake()
+	idle()
+	if got := r.syncsOf(a.Segment); got != before {
+		t.Errorf("closed view saw %d fsyncs after the sync bound, want %d", got, before)
+	}
+	st := r.d.made[0]
+	st.mu.Lock()
+	st.want = true
+	st.mu.Unlock()
+	st.wake()
+	idle()
+	if got := r.syncsOf(a.Segment); got != before {
+		t.Errorf("closed view saw %d fsyncs from a waiting request, want %d", got, before)
+	}
+	st.mu.Lock()
+	want := st.want
+	st.mu.Unlock()
+	if want {
+		t.Error("closed-view sync left a waiting sync request set")
+	}
+	if r.timerArmed(0) {
+		t.Error("closed-view sync left the sync timer armed for the dead view")
+	}
+}
+
 // TestRollToAnUntrackedSegmentDoesNotSpin pins that a stream which rolled to a
 // segment holding no tracked record does not make the timer or a Sync waiter
 // sync that segment over and over: a record of the older segment whose seal
@@ -232,13 +302,18 @@ func TestRollToAnUntrackedSegmentDoesNotSpin(t *testing.T) {
 	}
 }
 
-// errorCounter is a slog handler that counts the records logged at Error.
-type errorCounter struct{ n atomic.Int64 }
+// errorCounter is a slog handler that counts the records logged at Error and Warn.
+type errorCounter struct {
+	n, warns atomic.Int64
+}
 
 func (c *errorCounter) Enabled(context.Context, slog.Level) bool { return true }
 func (c *errorCounter) Handle(_ context.Context, r slog.Record) error {
 	if r.Level >= slog.LevelError {
 		c.n.Add(1)
+	}
+	if r.Level == slog.LevelWarn {
+		c.warns.Add(1)
 	}
 	return nil
 }
