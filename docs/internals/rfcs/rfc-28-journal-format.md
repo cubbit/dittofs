@@ -2349,8 +2349,8 @@ NTFS, which a file inherits from its directory at creation and which can be set
 on one file by hand). An implementation **MUST** refuse a directory that has it
 at `Init` and at open, and a segment that has it at open, with
 `ErrUnsuitableStorage` naming the path and the rule. It **MUST NOT** clear the
-attribute itself, as it never sets the copy-on-write one: clearing it on each
-new segment is one more call per create that has to succeed, and leaves the
+attribute itself, as it never sets the copy-on-write one. Clearing it on each
+new segment is one more call per create that has to succeed. It also leaves the
 operator's directory set up wrong without telling them. An attribute set while
 the journal runs is found at the next open. **ZFS with compression on is a named
 exception**: there allocation reserves no blocks, so an append can fail with
