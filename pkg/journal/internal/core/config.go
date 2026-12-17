@@ -139,7 +139,9 @@ type DurabilityWait interface {
 type Settings struct {
 	// MaxBytes is the most local storage the journal allocates, in bytes. A
 	// write that would take it past this is refused with a NoSpaceError
-	// naming LimitJournal. Default: 80% of the filesystem's size at open.
+	// naming LimitJournal. Default: 80% of the filesystem's size at open,
+	// raised to the first spare stock when 80% would not hold it; a storage
+	// that reports no device size leaves the journal unbounded.
 	MaxBytes int64
 
 	// Streams is the number of append streams. Default: 16.

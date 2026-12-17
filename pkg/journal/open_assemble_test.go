@@ -218,6 +218,11 @@ func (f *assembledJournal) tryReopen(t *testing.T, floor Version, set func(*Sett
 		return nil, fmt.Errorf("the recovery over %s left the state half assembled", f.dir)
 	}
 	s := resolveDefaults(cfg.Settings)
+	maxBytes, _, _, err := resolveMax(cfg.Storage, s)
+	if err != nil {
+		return nil, err
+	}
+	s.MaxBytes = maxBytes
 	deps, state := continueFrom(st, datapath.Deps{
 		FS:            cfg.Storage,
 		Clock:         cfg.Clock,

@@ -21,18 +21,25 @@ import (
 // nothing reads records back.
 type NullFS struct {
 	storage.FS
+	sizer  storage.DeviceSizer
 	nulled *atomic.Int64
 }
 
 // NewNullFS returns a NullFS over the existing directory dir.
 func NewNullFS(dir string) NullFS {
-	return NullFS{FS: platform.NewOS(dir), nulled: new(atomic.Int64)}
+	os := platform.NewOS(dir)
+	return NullFS{FS: os, sizer: os, nulled: new(atomic.Int64)}
 }
 
 // Nulled returns how many bytes of record writes the storage dropped, which a
 // benchmark checks to prove its writes reached the null storage and not a
 // device.
 func (n NullFS) Nulled() int64 { return n.nulled.Load() }
+
+// DeviceSize returns the device's total size from the storage NullFS wraps.
+func (n NullFS) DeviceSize() (int64, error) {
+	return n.sizer.DeviceSize()
+}
 
 func (n NullFS) wrap(f storage.File, err error) (storage.File, error) {
 	if err != nil || f.Name() == format.FormatFileName || f.Name() == format.FormatTmpName {

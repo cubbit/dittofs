@@ -70,8 +70,8 @@ const JournalSpares = 2
 // running in parallel would multiply past a CI disk. The idle sealer's
 // threshold scales with the cap, a sixteenth of it, as the journal's and the
 // engine's fixtures scale theirs. A test's own WithSettings, appended after,
-// replaces it. maxBytes is the journal's maximum, zero for none. A fresh
-// slice each call, so a test appending to one aliases no other.
+// replaces it. maxBytes is the journal's maximum, zero for the default. A
+// fresh slice each call, so a test appending to one aliases no other.
 func journalOptions(maxBytes int64) []journal.Option {
 	s := journal.Settings{Streams: 2, SpareTarget: JournalSpares, IdleSealBytes: segmentCap / 16, MaxBytes: maxBytes}
 	journaltest.SetSegmentCap(&s, segmentCap)
@@ -83,7 +83,7 @@ const passphrase = "nodetest passphrase"
 
 // SmallJournal is the journal options the harness opens its journals with
 // unless Device gives others: a suitable mount, two append streams, segments
-// of 1 MiB and JournalSpares spares, no maximum.
+// of 1 MiB, JournalSpares spares and the default maximum.
 func SmallJournal() []journal.Option { return journalOptions(0) }
 
 // Harness is one node built over its own installation.
@@ -159,7 +159,7 @@ func Faults() Option { return func(o *options) { o.faults = true } }
 func APISocket(path string) Option { return func(o *options) { o.socket = path } }
 
 // JournalMax opens the harness's journal with a maximum of maxBytes, rather
-// than none.
+// than the default.
 func JournalMax(maxBytes int64) Option { return func(o *options) { o.maxBytes = maxBytes } }
 
 // StartAt starts the node's clock at at rather than at the shared start, for

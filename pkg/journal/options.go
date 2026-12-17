@@ -61,11 +61,22 @@ func WithSettings(s Settings) Option {
 	return Option{func(cfg *core.Config) { cfg.Settings = s }}
 }
 
-// MaxBytesOf returns the maximum footprint opts give a journal, as Open
-// would read it: the MaxBytes of the last WithSettings among them. Zero is no
-// maximum, a journal bounded by its filesystem's free space alone.
-func MaxBytesOf(opts ...Option) int64 {
-	return SettingsOf(opts...).MaxBytes
+// MaxBytesFor returns the maximum footprint a journal in dir would open with
+// under opts, as Open resolves it: the MaxBytes the last WithSettings names,
+// or 80% of the device holding dir when none is named and the storage reports
+// the device's size, raised to the journal's first spare stock when 80%
+// would not hold it. Zero leaves the journal without a maximum, as when its
+// storage reports no positive device size.
+func MaxBytesFor(dir string, opts ...Option) (int64, error) {
+	cfg, err := resolveConfig(dir, opts)
+	if err != nil {
+		return 0, err
+	}
+	max, _, _, err := resolveMax(cfg.Storage, resolveDefaults(cfg.Settings))
+	if err != nil {
+		return 0, err
+	}
+	return max, nil
 }
 
 // SettingsOf returns the settings opts give a journal, before Open resolves

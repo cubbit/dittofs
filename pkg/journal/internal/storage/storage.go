@@ -77,7 +77,8 @@ type File interface {
 
 // DeviceSizer is an FS that reports the total bytes of the device holding
 // its directory. An FS that cannot report it implements none, and the
-// journal's first-stock check skips it.
+// journal then leaves its maximum as the caller named it and skips the
+// first-stock check.
 type DeviceSizer interface {
 	DeviceSize() (int64, error)
 }
