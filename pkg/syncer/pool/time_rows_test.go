@@ -112,7 +112,7 @@ func TestTimeRowTermination(t *testing.T) {
 // 32 KiB/s, so the store's aggregate is far above the floor though each is
 // below it, and one trickles at 1 KiB/s. The trickling one's try fails as a
 // trickle within the floor's interval, uncounted toward health, and its
-// retry, on the healthy link, stores the block; the other 31 complete
+// retry, no longer slowed, stores the block; the other 31 complete
 // untripped.
 func TestTimeRowTrickleFails(t *testing.T) {
 	prof.Watch(t, prof.Options{})
@@ -148,7 +148,7 @@ func TestTimeRowTrickleFails(t *testing.T) {
 			}
 		}
 		if err := <-slowErr; err != nil {
-			t.Errorf("trickling Upload = %v, want nil after its retry on the healthy link", err)
+			t.Errorf("trickling Upload = %v, want nil after its retry, no longer slowed", err)
 		}
 		st := storeStats(t, e.s, e.id, pool.UploadHalf)
 		if st.Retries.Trickle != 1 || st.Retries.Floor+st.Retries.Stalled+st.Retries.Transient != 0 {

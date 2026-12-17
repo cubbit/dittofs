@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -95,6 +96,8 @@ func TestReputOfTheLargestBlockOnASlowLinkMeetsTheBound(t *testing.T) {
 				defer e.w.Inject(memory.Rule{Op: "put", Name: p.Name}, memory.Link(e.clock, 0, row.each/time.Duration(wire.Load())))()
 
 				release := make(chan struct{})
+				free := sync.OnceFunc(func() { close(release) })
+				time.AfterFunc(2*pool.FirstByteBound, free) // a try never cut still ends, so the row fails rather than hangs
 				defer e.w.Inject(memory.Rule{Op: "put", Name: p.Name, Count: 1}, memory.Hold(0, release))()
 				defer e.w.Inject(memory.Rule{Op: "put", Name: p.Name, Count: 1}, memory.Lose())()
 				var calls atomic.Int32
@@ -104,7 +107,7 @@ func TestReputOfTheLargestBlockOnASlowLinkMeetsTheBound(t *testing.T) {
 					case 1:
 						return p.Attempt(context.WithoutCancel(ctx), m) // runs on past its cut
 					case 2:
-						close(release)
+						free()
 					}
 					return p.Attempt(ctx, m)
 				}))
