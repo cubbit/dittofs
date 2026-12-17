@@ -1551,7 +1551,8 @@ every 60 s** ([RFC 1 §4.4](rfc-1-journal.md#4.4%20Inspection)). The re-read is 
 checked as any read's are, and bytes that verify end the unread state as any
 read does. So a range nothing accesses still ends once the device heals. At
 most one re-read of a range is in flight: a period that finds one pending
-skips. A re-read reads the record the range was reported for, at the same
+skips. Re-reads run under a per-journal bound on reads in flight; a range
+whose re-read a period does not reach is re-read in the next. A re-read reads the record the range was reported for, at the same
 segment and offset, and only while that segment is not retired; once the
 segment retires, its ranges leave the report and no re-read reaches it, so
 none ever reads a recycled segment. A read whose bytes come back within the

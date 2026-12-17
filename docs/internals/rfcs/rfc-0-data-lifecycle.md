@@ -1781,7 +1781,8 @@ The system promises:
 
 1. **It tries to recover on its own.** It **SHOULD** try to recover every
    recoverable fault, and **MUST NOT** wait for an operator to start the
-   attempt.
+   attempt. A journal found missing or foreign at open is the one exception
+   (promise 5).
 2. **A failure to recover is never only a log line.** A recovery that succeeds
    **MAY** be observable and **MAY** raise a health condition. A recovery that
    fails, and a fault no recovery applies to, **MUST** be observable and
@@ -1801,7 +1802,8 @@ The system promises:
    changed write verifier, and, once the SMB adapter serves files, on SMB by
    the failure of the next flush of each open across the loss. A dropped write
    whose client is not told reads, from the client's side, as stable. **A
-   failed sync fails the operation that asked for it** ([RFC 1 §5.3](rfc-1-journal.md#5.3%20A%20failed%20sync)). A write
+   failed sync window that is not re-appended fails the operation that asked
+   for it** ([RFC 1 §5.3](rfc-1-journal.md#5.3%20A%20failed%20sync)). A write
    the client was told failed was never stable, so its loss is not a drop this
    section forbids.
 5. **No data is dropped while a fault may still pass.** Under a recoverable
@@ -1823,12 +1825,33 @@ The system promises:
      though nothing proves its bytes gone: it waits for an operator
      ([RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)).
 
+These promises are the direction the system is held to. Where an owner RFC
+does not keep one yet, the owner's text governs until it is brought in line.
+The known gaps are:
+
+- promise 2: a corrupt dirty extent has no health condition in
+  [RFC 25 §3.9](rfc-25-observability.md#3.9%20The%20condition%20registry); it pages only through `corrupt_extents{data_loss}`
+  ([RFC 25 §7](rfc-25-observability.md#7.%20Alerting));
+- promise 2: a torn tail is never reported, since
+  [RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records) says it **MUST NOT** be reported as damage, and its row below
+  says **MAY**;
+- promise 3: I1 ([§9](#9.%20Invariants)) holds only outside the ceilings
+  [RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing) and [RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records) name;
+- promise 3: on a lost journal device, a stable append, hole fill or truncate
+  up whose existence was still pending reads as before, shorter or a hole,
+  not as **Lost** (§10's **Journal device lost** row);
+- promise 3: the unproven tail at open drops as torn, with no loss record, a
+  record that may have been answered stable
+  ([RFC 28 §3.3](rfc-28-journal-format.md#A%20read%20that%20fails%20is%20not%20a%20record%20that%20does%20not%20verify));
+- promise 3: where no file can be named, the loss raises the loss generation,
+  but [RFC 1 §3.8](rfc-1-journal.md#3.8%20Loss%20events) has no loss event that names only the location.
+
 The table below is informative. Each row points to the RFC that owns the
 behaviour.
 
 | Fault | Copy that may produce the bytes | Outcome | Reported | Owner |
 | --- | --- | --- | --- | --- |
-| crash, torn tail, found at open | none: the records were never synced | dropped as never written; the restart changes the write verifier, so the client resends (promise 4) | **MAY** | [RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records) |
+| crash, torn tail, found at open | none: no sync is proven to cover the records | dropped as never written; the restart changes the write verifier, so the client resends (promise 4) | **MAY** | [RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records) |
 | checksum fails, offloaded content | the remote tier | fetched again (promise 1) | **MAY** | [RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records) |
 | checksum fails, dirty content | none | **Lost** (promise 3). A synced append or hole fill whose existence was still pending reads **Lost** too, from its loss record. Any other write lost before its stability point reads as before, and the client resends (promise 4). §10's **Local content corrupt** row decides | **MUST**, a page | [§10](#10.%20Failure%20model), [RFC 1 §3.8](rfc-1-journal.md#3.8%20Loss%20events) |
 | read fails with an I/O error, while serving | the device | held as unread; reads of the files it holds fail until it reads again or an operator acknowledges it (promises 1, 5) | **MUST**, once the bounded retry fails | [RFC 28 §3.3](rfc-28-journal-format.md#A%20read%20that%20fails%20is%20not%20a%20record%20that%20does%20not%20verify), [RFC 8 §11.1](rfc-8-engine.md#11.1%20Health%20is%20derived%20from%20recent%20outcomes%2C%20offload%20included) |
