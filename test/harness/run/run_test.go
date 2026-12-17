@@ -134,11 +134,24 @@ func TestTestsRunUnderTheirLimits(t *testing.T) {
 `, map[string]string{
 		"t/a.sh": "exit 0\n",
 		"t/b.sh": "exit 3\n",
-		"t/c.sh": "sleep 30 & echo $! > \"$0.pid\"; wait\n",
+		"t/c.sh": "sleep 30 & echo $! > \"$0.pid\"; : > \"$0.ready\"; wait\n",
 		"t/d.sh": "echo ran > \"$0.ran\"\n",
-		"t/e.sh": "set -m; sleep 30 & echo $! > \"$0.pid\"; wait\n",
+		"t/e.sh": "set -m; sleep 30 & echo $! > \"$0.pid\"; : > \"$0.ready\"; wait\n",
 	})
-	rep, _ := runTarget(t, root, r, "s", false)
+	cells, err := Select(root, r, "s", "", "pr", nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A test's limit is reached once its script says it has written
+	// its child's pid, not a second after the script starts: on a busy machine
+	// that second can pass before the script gets that far, and then there is
+	// no child to look for. The pid file exists as soon as the shell opens it,
+	// before the pid is in it, so the script says so with a file of its own.
+	ready := func(test string) limitFunc { return limitOnFile(filepath.Join(root, test+".ready")) }
+	rep, err := Run(context.Background(), cells, Options{Root: root, Results: filepath.Join(root, "results"), Out: io.Discard, limitOf: ready})
+	if err != nil {
+		t.Fatal(err)
+	}
 	note := rep.Outcomes[0].Note
 	for _, want := range []string{"t/b.sh: `sh t/b.sh` exited 3", "t/c.sh: timed out after 1s", "t/e.sh: timed out after 1s"} {
 		if !strings.Contains(note, want) {
