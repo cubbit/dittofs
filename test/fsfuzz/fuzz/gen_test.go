@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -24,51 +25,53 @@ func testResolver() *sd.Resolver {
 // value in it resolves: sizes evaluate, descriptors parse, flags are known.
 func TestGeneratedPlansRoundTrip(t *testing.T) {
 	res := testResolver()
-	for gen := 1; gen <= LatestGen; gen++ {
-		for round := uint64(1); round <= 2000; round++ {
-			p, _ := Generate("smb", gen, round)
-			if len(p.Steps) != StepsPerPlan {
-				t.Fatalf("gen %d round %d: %d steps", gen, round, len(p.Steps))
-			}
-			users := map[string]bool{}
-			for _, s := range p.Steps {
-				users[s.User] = true
-			}
-			if len(users) < 2 {
-				t.Fatalf("gen %d round %d names one user", gen, round)
-			}
-			text := p.Format()
-			q, err := ParsePlan(strings.NewReader(text))
-			if err != nil {
-				t.Fatalf("gen %d round %d: parse: %v\n%s", gen, round, err, text)
-			}
-			if q.Format() != text {
-				t.Fatalf("gen %d round %d: round trip differs:\n%s\n---\n%s", gen, round, text, q.Format())
-			}
-			for _, s := range p.Steps {
-				for _, k := range []string{"off", "off2", "len"} {
-					if v, ok := s.Args[k]; ok {
-						if _, err := EvalSize(v); err != nil {
-							t.Fatalf("gen %d round %d: %v", gen, round, err)
+	for _, proto := range []string{"smb", "nfs"} {
+		for gen := 1; gen <= LatestGen; gen++ {
+			for round := uint64(1); round <= 2000; round++ {
+				p, _ := Generate(proto, gen, round)
+				if len(p.Steps) != StepsPerPlan {
+					t.Fatalf("%s gen %d round %d: %d steps", proto, gen, round, len(p.Steps))
+				}
+				users := map[string]bool{}
+				for _, s := range p.Steps {
+					users[s.User] = true
+				}
+				if len(users) < 2 {
+					t.Fatalf("%s gen %d round %d names one user", proto, gen, round)
+				}
+				text := p.Format()
+				q, err := ParsePlan(strings.NewReader(text))
+				if err != nil {
+					t.Fatalf("%s gen %d round %d: parse: %v\n%s", proto, gen, round, err, text)
+				}
+				if q.Format() != text {
+					t.Fatalf("%s gen %d round %d: round trip differs:\n%s\n---\n%s", proto, gen, round, text, q.Format())
+				}
+				for _, s := range p.Steps {
+					for _, k := range []string{"off", "off2", "len"} {
+						if v, ok := s.Args[k]; ok {
+							if _, err := EvalSize(v); err != nil {
+								t.Fatalf("%s gen %d round %d: %v", proto, gen, round, err)
+							}
 						}
 					}
-				}
-				if v, ok := s.Args["sd"]; ok {
-					if _, err := res.Parse(v); err != nil {
-						t.Fatalf("gen %d round %d: sd %q: %v", gen, round, v, err)
+					if v, ok := s.Args["sd"]; ok {
+						if _, err := res.Parse(v); err != nil {
+							t.Fatalf("%s gen %d round %d: sd %q: %v", proto, gen, round, v, err)
+						}
 					}
-				}
-				if s.Op == "open" {
-					if _, err := parseFlags(s.Args["flags"], openFlagNames); err != nil {
-						t.Fatalf("gen %d round %d: %v", gen, round, err)
+					if s.Op == "open" {
+						if _, err := parseFlags(s.Args["flags"], openFlagNames); err != nil {
+							t.Fatalf("%s gen %d round %d: %v", proto, gen, round, err)
+						}
 					}
-				}
-				if s.Op == "setsparse" && s.User != "admin" {
-					t.Fatalf("gen %d round %d: setsparse as %s", gen, round, s.User)
-				}
-				if s.Op == "symlink" {
-					if err := planPath(s.Args["target"]); err != nil {
-						t.Fatalf("gen %d round %d: target %q: %v", gen, round, s.Args["target"], err)
+					if s.Op == "setsparse" && s.User != "admin" {
+						t.Fatalf("%s gen %d round %d: setsparse as %s", proto, gen, round, s.User)
+					}
+					if s.Op == "symlink" {
+						if err := planPath(s.Args["target"]); err != nil {
+							t.Fatalf("%s gen %d round %d: target %q: %v", proto, gen, round, s.Args["target"], err)
+						}
 					}
 				}
 			}
@@ -159,6 +162,28 @@ func TestGeneratorV4IsFrozen(t *testing.T) {
 	}
 }
 
+// Test N of generator 5 is fixed too: NFS draws the link and node ops
+// without a gate and its own node-type domain.
+func TestGeneratorV5IsFrozen(t *testing.T) {
+	want := map[string]string{
+		"smb": "6470b66ff2d26e5837abdd0e2cd73b63364830ddc18a397b4f0c85e75c31be6e",
+		"nfs": "db8e84a795727a37000bc46c1d175de008dd1428134461fb138ef2d584a573d7",
+	}
+	for proto, pin := range want {
+		h := sha256.New()
+		for round := uint64(1); round <= 2000; round++ {
+			p, err := Generate(proto, 5, round)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.Write([]byte(p.Format()))
+		}
+		if got := hex.EncodeToString(h.Sum(nil)); got != pin {
+			t.Errorf("%s generator 5 changed: hash %s, pinned %s", proto, got, pin)
+		}
+	}
+}
+
 // Generator 4 draws the operations and the options that serve them together:
 // no symlink or readlink without mfsymlinks, no mknod without sfu.
 func TestGeneratorV4DrawsGatedOps(t *testing.T) {
@@ -214,6 +239,102 @@ func TestGeneratorV4KeepsV1StepsWithoutGates(t *testing.T) {
 		if stepsText(p4) != stepsText(p1) {
 			t.Fatalf("round %d: gen 4 differs from gen 1 without a gate:\n%s\n---\n%s", round, stepsText(p1), stepsText(p4))
 		}
+	}
+}
+
+// Generator 5 draws symlink, readlink and mknod for NFS without any mount
+// gate, draws every NFS node type, keeps device nodes admin-only, and is
+// deterministic.
+func TestGeneratorV5DrawsNFSLinksAndNodes(t *testing.T) {
+	seen := map[string]bool{}
+	types := map[string]bool{}
+	for round := uint64(1); round <= 20000; round++ {
+		p, err := Generate("nfs", 5, round)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q, err := Generate("nfs", 5, round)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Format() != q.Format() {
+			t.Fatalf("round %d: a rerun drew a different plan", round)
+		}
+		for _, s := range p.Steps {
+			if smbOnlyOps[s.Op] {
+				t.Fatalf("round %d: NFS plan draws SMB-only %s", round, s.Op)
+			}
+			switch s.Op {
+			case "symlink", "readlink", "mknod":
+				seen[s.Op] = true
+			}
+			if s.Op == "mknod" {
+				typ := s.Args["type"]
+				if !slices.Contains([]string{"fifo", "sock", "chr", "blk"}, typ) {
+					t.Fatalf("round %d: mknod type %q outside the NFS domain", round, typ)
+				}
+				types[typ] = true
+				if (typ == "chr" || typ == "blk") && s.User != "admin" {
+					t.Fatalf("round %d: %s node drawn as %s", round, typ, s.User)
+				}
+			}
+		}
+	}
+	for _, want := range []string{"symlink", "readlink", "mknod"} {
+		if !seen[want] {
+			t.Errorf("20000 rounds never drew %s", want)
+		}
+	}
+	for _, want := range []string{"fifo", "sock", "chr", "blk"} {
+		if !types[want] {
+			t.Errorf("20000 rounds never drew mknod type %s", want)
+		}
+	}
+}
+
+// Generator 5 changes no SMB step: its new operations are NFS-only.
+func TestGeneratorV5KeepsSMBV4Steps(t *testing.T) {
+	for round := uint64(1); round <= 5000; round++ {
+		p4, err := Generate("smb", 4, round)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p5, err := Generate("smb", 5, round)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stepsText(p4) != stepsText(p5) {
+			t.Fatalf("round %d: SMB gen 5 steps differ from gen 4:\n%s\n---\n%s", round, stepsText(p4), stepsText(p5))
+		}
+		if !maps.Equal(p4.MountOptions, p5.MountOptions) {
+			t.Fatalf("round %d: SMB gen 5 mount options differ: %v, want %v", round, p5.MountOptions, p4.MountOptions)
+		}
+	}
+}
+
+// Round 79698 is all admin until the device step is forced admin; the
+// two-user redraw must keep the plan valid (the device becomes a FIFO).
+func TestGeneratorV5TwoUserRedrawKeepsDeviceAdminOnly(t *testing.T) {
+	p, err := Generate("nfs", 5, 79698)
+	if err != nil {
+		t.Fatal(err)
+	}
+	users := map[string]bool{}
+	for _, s := range p.Steps {
+		users[s.User] = true
+		if s.Op == "mknod" && (s.Args["type"] == "chr" || s.Args["type"] == "blk") && s.User != "admin" {
+			t.Fatalf("step %s: %s node as %s", FormatStep(0, s), s.Args["type"], s.User)
+		}
+	}
+	if len(users) < 2 {
+		t.Fatal("round 79698 names one user")
+	}
+	last := p.Steps[len(p.Steps)-1]
+	if last.Op != "mknod" || last.Args["type"] != "fifo" {
+		t.Fatalf("round 79698 last step = %s, want the device turn into a fifo mknod", FormatStep(0, last))
+	}
+	if _, err := ParsePlan(strings.NewReader(p.Format())); err != nil {
+		t.Fatalf("round 79698 does not parse: %v\n%s", err, p.Format())
 	}
 }
 

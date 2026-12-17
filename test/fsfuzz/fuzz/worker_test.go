@@ -90,16 +90,18 @@ func TestWorkerLocal(t *testing.T) {
 // wait for a peer the plan never supplies.
 func TestWorkerLocalLinksAndNodes(t *testing.T) {
 	dir := t.TempDir()
-	link, fifo := filepath.Join(dir, "f1"), filepath.Join(dir, "p0")
+	link, fifo, sock := filepath.Join(dir, "f1"), filepath.Join(dir, "p0"), filepath.Join(dir, "s0")
 	reqs := []Request{
 		{Step: 1, Op: "symlink", Path: link, Target: "f0"},
 		{Step: 2, Op: "readlink", Path: link},
 		{Step: 3, Op: "lstat", Path: link},
 		{Step: 4, Op: "mknod", Path: fifo, Mode: 0o644 | unix.S_IFIFO},
 		{Step: 5, Op: "lstat", Path: fifo},
-		{Step: 6, Op: "readdir", Path: dir},
-		{Step: 7, Op: "open", Path: fifo, Flags: unix.O_RDONLY | unix.O_NONBLOCK, NoBlock: true, Slot2: "ref:alice.h0"},
-		{Step: 8, Op: "close", Slot: "ref:alice.h0"},
+		{Step: 6, Op: "mknod", Path: sock, Mode: 0o644 | unix.S_IFSOCK},
+		{Step: 7, Op: "lstat", Path: sock},
+		{Step: 8, Op: "readdir", Path: dir},
+		{Step: 9, Op: "open", Path: fifo, Flags: unix.O_RDONLY | unix.O_NONBLOCK, NoBlock: true, Slot2: "ref:alice.h0"},
+		{Step: 10, Op: "close", Slot: "ref:alice.h0"},
 	}
 	var in bytes.Buffer
 	enc := json.NewEncoder(&in)
@@ -118,7 +120,7 @@ func TestWorkerLocalLinksAndNodes(t *testing.T) {
 		}
 		reps = append(reps, r)
 	}
-	for i, want := range []int{0, 0, 0, 0, 0, 0, 0, 0} {
+	for i, want := range []int{0, 0, 0, 0, 0, 0, 0, 0, 0, 0} {
 		if reps[i].Errno != want {
 			t.Errorf("step %d: errno %s, want %s", i+1, errName(reps[i].Errno), errName(want))
 		}
@@ -132,8 +134,11 @@ func TestWorkerLocalLinksAndNodes(t *testing.T) {
 	if reps[4].Out.Stat.Type != "fifo" {
 		t.Errorf("lstat node type = %q, want fifo", reps[4].Out.Stat.Type)
 	}
-	wantDir := []DirEnt{{"f1", "symlink"}, {"p0", "fifo"}}
-	if got := reps[5].Out.Dir; len(got) != 2 || got[0] != wantDir[0] || got[1] != wantDir[1] {
+	if reps[6].Out.Stat.Type != "socket" {
+		t.Errorf("lstat node type = %q, want socket", reps[6].Out.Stat.Type)
+	}
+	wantDir := []DirEnt{{"f1", "symlink"}, {"p0", "fifo"}, {"s0", "socket"}}
+	if got := reps[7].Out.Dir; len(got) != len(wantDir) || got[0] != wantDir[0] || got[1] != wantDir[1] || got[2] != wantDir[2] {
 		t.Errorf("readdir = %+v, want %+v", got, wantDir)
 	}
 }

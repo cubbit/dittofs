@@ -11,14 +11,37 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cubbit/dittofs/test/fsfuzz/fuzz"
 )
 
 func TestMountOptions(t *testing.T) {
 	for _, vers := range []string{"3", "4.0", "4.1"} {
 		o := MountOptions(vers, "", nil)
-		for _, want := range []string{"vers=" + vers, "sec=sys", "noac", "lookupcache=none", "sync", "nosymfollow", "local_lock=none", "port=2049"} {
+		for _, want := range []string{"vers=" + vers, "sec=sys", "noac", "lookupcache=none", "sync", "nosuid", "nodev", "nosymfollow", "local_lock=none", "port=2049"} {
 			if !strings.Contains(o, want) {
 				t.Errorf("%s: missing %s in %s", vers, want, o)
+			}
+		}
+	}
+	for round := uint64(1); round <= 2000; round++ {
+		p, err := fuzz.Generate("nfs", fuzz.LatestGen, round)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, vers := range []string{"3", "4.0", "4.1"} {
+			for _, port := range []string{"", "12049"} {
+				o := MountOptions(vers, port, p.MountOptions)
+				for _, want := range []string{"nodev", "nosymfollow", "nosuid"} {
+					if !strings.Contains(","+o+",", ","+want+",") {
+						t.Fatalf("round %d vers %s port %q: missing %s in %s", round, vers, port, want, o)
+					}
+				}
+				for _, bad := range []string{"dev", "symfollow", "suid"} {
+					if strings.Contains(","+o+",", ","+bad+",") {
+						t.Fatalf("round %d vers %s port %q: %s present in %s", round, vers, port, bad, o)
+					}
+				}
 			}
 		}
 	}

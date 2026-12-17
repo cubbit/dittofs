@@ -69,6 +69,39 @@ func TestSymlinkInodeRelation(t *testing.T) {
 	}
 }
 
+// On NFS the mount carries nosymfollow: a path through a link does not follow
+// it, so the comparer must not relate the link's target inode or mark it
+// written through the link. The successful stat reply is synthetic, to reach
+// the relation code that would otherwise only see ELOOP.
+func TestSymlinkNoFollowOnNFS(t *testing.T) {
+	c := newComparer("nfs", "sd", testResolver())
+	c.symlink["f1"] = "f0"
+	stat := Step{Op: "stat", Args: map[string]string{"path": "f1"}}
+	r := Reply{Out: &Output{Stat: &StatOut{Type: "file", Ino: 10}}}
+	d := Reply{Out: &Output{Stat: &StatOut{Type: "file", Ino: 100}}}
+	if div, _ := c.compare(stat, r, d); div != nil {
+		t.Fatal(div)
+	}
+	if _, ok := c.ino[0]["f0"]; ok {
+		t.Error("nosymfollow related the target inode")
+	}
+	c.markWrites(Step{Op: "pwrite", Args: map[string]string{"path": "f1"}}, true)
+	if c.written["f0"] {
+		t.Error("nosymfollow marked the link target written")
+	}
+	// A direct write to the target is not a write to the link either: an
+	// lstat of the link reads the link's own times.
+	c = newComparer("nfs", "sd", testResolver())
+	c.symlink["f1"] = "f0"
+	c.markWrites(Step{Op: "pwrite", Args: map[string]string{"path": "f0"}}, true)
+	if !c.written["f0"] {
+		t.Fatal("direct write to the target was not recorded")
+	}
+	if c.wasWritten("f1") || c.dirty["f1"] {
+		t.Error("nosymfollow counted a write to the link target as a write to the link")
+	}
+}
+
 // A link names a path: renaming the target does not re-point it, and a file
 // renamed over the link stops being a link.
 func TestSymlinkMapAcrossRename(t *testing.T) {
