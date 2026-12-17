@@ -9,14 +9,14 @@ import "fmt"
 // waits on, admitted against the waiter bound as Add admits a call, with
 // displacement and eviction, and dropped by Leave. A queue length bounds a
 // flow's entries, and a join adds none, so it is never refused as QueueFull.
-// The first admitted join of an entry queued fresh converts it: its
-// starter's waiter becomes a joined caller of its flow (Join's doc says
-// when the starter leaves with Leave), and the entry holds no waiter of its own from
+// The first admitted join of an entry queued fresh converts it: its starter's
+// waiter becomes a joined caller of its flow (Join's doc says when the
+// starter leaves with Leave), and the entry holds no waiter of its own from
 // then on, a Requeue of it adding none. Any other entry keeps its own waiter
 // whenever queued, its starter's, as Requeue gives it, whatever its joins. So
 // each caller is one waiter, and waiters and running entries not converted
-// together stay within the bound plus the pool, as Requeue's decision has
-// it. Revisit if the pool needs a waiter per entry rather than per caller.
+// together stay within the bound plus the pool, as Requeue's decision has it.
+// Revisit if the pool needs a waiter per entry rather than per caller.
 //
 // decision: an entry stays joined once a caller joined it, after every joiner
 // has left too: Leave names a flow and class, not the entry, so the scheduler
@@ -28,14 +28,15 @@ import "fmt"
 // the bound against displacement.
 
 // Join counts a caller of flow f and class c joined to entry to, queued or
-// dispatched. The first join it admits of an entry never dispatched turns its
-// starter's waiter into a joined caller of the starter's flow and the entry's
-// class, which the starter then leaves with Leave; a refused join turns
-// nothing, and after the entry's first dispatch no join does, so a starter
-// whose entry's first admitted join came then calls no Leave: the entry holds
-// its waiter whenever queued, and a starter that leaves before the entry's
-// last caller stays counted until its dispatch or Remove, one waiter too many
-// and never one too few.
+// dispatched. The first join it admits of an entry not dispatched since its
+// last Add turns its starter's waiter into a joined caller of the starter's
+// flow and the entry's class, which the starter then leaves with Leave; a
+// refused join turns nothing, and after the entry's first dispatch no join
+// does, so a starter whose entry's first admitted join came then calls no
+// Leave: the entry holds its waiter whenever queued, and a starter that
+// leaves before the entry's last caller stays counted whenever the entry is
+// queued, until its Done, Remove or refusal, one waiter too many and never
+// one too few.
 //
 // Join returns the one entry, if any, refused in its place, its Refused set to
 // Displaced or Evicted, as Add does. Neither is ever to, nor any other entry a
@@ -122,14 +123,15 @@ func (s *Sched) Leave(f FlowKey, c Class) {
 // charge falls on f's demand deficit when it is dispatched. It is never
 // refused for the queue's length, which it may pass by the entries moved in,
 // as eviction may. No joined caller's waiter moves: the demanding caller's
-// stays on f, and a converted entry's starter on its own flow. It panics on an entry not queued or not
-// joined, and on a flow not open on e's store.
+// stays on f, and a converted entry's starter on its own flow. It panics on
+// an entry not queued or not joined, and on a flow not open on e's store.
 //
 // decision: a requeued entry keeps its admission and its backoff, since
 // requeued entries lead a queue, and the waiter it holds unless converted,
-// its starter's, moves with it, as its queue counts it. Its backoff then holds f's demand queue, as any requeued entry holds its
-// flow's, until Release. Convert that waiter to its starter's joined caller
-// at the join instead if the pool cannot tell which flow it sits on.
+// its starter's, moves with it, as its queue counts it. Its backoff then
+// holds f's demand queue, as any requeued entry holds its flow's, until
+// Release. Convert that waiter to its starter's joined caller at the join
+// instead if the pool cannot tell which flow it sits on.
 func (s *Sched) Rehome(e *Entry, f FlowKey) {
 	if e.state != waiting && e.state != backoff || !e.joined {
 		panic(fmt.Sprintf("sched: Rehome of an entry in state %d, joined %v", e.state, e.joined))

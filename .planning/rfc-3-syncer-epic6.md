@@ -317,21 +317,25 @@ T4.7), which this epic runs on the flight unchanged.
   joined caller is never displaced (E3's D7), and so neither is the entry it waits on: displacement
   passes over every entry with a caller joined to it, since refusing the entry would refuse its
   joined callers for the bound, from flows that may be below their share (RFC 3 S20). Eviction
-  passes over them too, as RFC 3 §2.9 states (decided 2026-12-17): it takes only queued
+  passes over them too, as RFC 3 §2.9 states: it takes only queued
   speculation no caller has joined, since refusing a joined one frees no slot, and a demand that
   finds only joined speculation queued is refused. An entry stays joined after its joiners leave,
   since `Leave(f, c)` names no entry. Joins may fill the bound, and no `Add` displaces them, as RFC
-  3 S20 allows when no waiter can be displaced (decided 2026-12-17).
-  On an entry's first admitted join, an entry queued and never dispatched is **converted**: its
+  3 S20 allows when no waiter can be displaced.
+  The rules on joined entries in this item were decided on 2026-12-17.
+  On an entry's first admitted join, an entry queued and not dispatched since its last `Add` is
+  **converted**: its
   starter's waiter becomes a joined caller of the starter's flow and class, and the entry holds no
   waiter of its own, now or on any later requeue. A starter that leaves a converted entry others
   still wait on drops its own waiter with `Leave` and the entry stays queued; `Remove` is for the
   last caller only. Any other entry keeps its starter's waiter whenever it is queued, a requeue
   included, so each caller is one waiter. The starter of an entry joined after its dispatch
   therefore cannot leave early: it stays counted whenever the entry is queued, until the entry is
-  dispatched or removed, one waiter too many and never too few (decided 2026-12-17). `Join` does
-  not say whether it converted (decided 2026-12-17): the pool records the conversion at the first
-  `Join` that returns no error while the entry is still queued and never dispatched, which it can
+  done, removed or refused, one waiter too many and never too few. The scheduler checks only that the flow holds a
+  joined caller of the class, so a wrong `Leave` from such a starter, while its flow holds another,
+  drops that caller's waiter unseen: the pool alone keeps this rule. `Join` does
+  not say whether it converted: the pool records the conversion at the first
+  `Join` that returns no error while the entry is still queued and not dispatched since its last `Add`, which it can
   tell since it calls `Next`. The pool never `Add`s an entry again while callers are joined to it,
   since `Add` clears its join marks: a retry of a joined flight is a `Requeue` or a new entry.
   `Rehome(e, f)` moves
@@ -339,10 +343,9 @@ T4.7), which this epic runs on the flight unchanged.
   at its tail, where its charge falls on `f`'s demand deficit when it is dispatched, keeping a
   requeued entry's pass through a hold (E4's D2), and is never refused for the queue's length, which
   it may pass by the entries it moved in, as E3's D8 lets eviction. A requeued entry that is not
-  converted holds its starter's waiter, so `Rehome` moves that waiter to `f` with it (decided
-  2026-12-17). No other waiter moves: the demanding caller's join stays on `f`, and a converted
-  entry's starter on its own flow. `Rehome` takes only a joined entry, so one never dispatched is
-  converted and holds no waiter to move. A running entry sits in no queue
+  converted holds its starter's waiter, so `Rehome` moves that waiter to `f` with it. No other waiter moves: the demanding caller's join stays on `f`, and a converted
+  entry's starter on its own flow. `Rehome` takes only a joined entry, so one not dispatched since
+  its last `Add` is converted and holds none. A running entry sits in no queue
   but was charged to its flow's
   deficit for its class at dispatch, and deficits are per flow and class (E3's D3), so promoting one
   is `Promote(e)`, which sets its `Class` to demand and moves that charge to the flow's demand

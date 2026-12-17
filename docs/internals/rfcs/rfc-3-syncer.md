@@ -1555,8 +1555,8 @@ Each half runs its own scheduler over its own pool:
   evicts the **youngest queued speculative** entry, of any flow, and takes its
   place; that entry's caller gets a refusal, as a speculative caller can
   ([§4.4](#4.4%20Speculation%20does%20not%20delay%20demand)). Only when no speculation that may be evicted is queued is a demand refused.
-  Both rules pass over two kinds of transfer, and a demand that finds only such
-  speculation queued is refused: one queued again after a throttling reply ([§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports)),
+  *(Amended 2026-12-17, after the user's acceptance.)* Both rules pass over
+  two kinds of transfer: one queued again after a throttling reply ([§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports)),
   which was admitted once, and one that another caller has joined ([§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch)),
   whose joined callers are waiters on their own flows, so refusing it frees no slot. Waiting
   outside the queue would be an unbounded queue under another name
@@ -1976,7 +1976,8 @@ holds across flows, not only within one: speculation is the lowest class of
 [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows), so no flow's guess is dispatched while any flow's reader waits, and a
 demand that finds its queue full evicts the youngest queued guess rather than
 being refused, passing over a guess queued again after a throttle or joined by
-another caller, as §2.9 states.
+another caller, as §2.9 states *(amended 2026-12-17, after the user's
+acceptance)*.
 
 ### 4.5 Speculation is executed here and decided elsewhere
 
