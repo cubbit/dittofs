@@ -93,6 +93,7 @@ To see what CI will run for your branch, `test/harness/bin/dt plan --tier pr --b
 | `lint-repo` | `dt docs --check`, `dt doctor`, the harness's own tests, the journal's fixed-wait check (`test/journal-test-sleeps`), the commit checks (the "Repo Checks" job) | pr | any machine |
 | `shellcheck` | every tracked shell script, at `--severity=warning` (the "ShellCheck" job) | pr | any machine |
 | `lint-extra` | gosec G115 (integer-overflow conversion) on the default build, the rule `lint-go` leaves off, against the baselined non-test findings in `.golangci-nightly.yml` | nightly | Linux, or dtc |
+| `deadcode` | `dt deadcode`: `golang.org/x/tools/cmd/deadcode` over every package and test on the default production build plus test tags (excluding `foundationdb`, `journal_plant_*` and `race`), for functions and methods no entry point can reach, against the baseline in `test/deadcode/baseline.txt` | nightly | Linux, or dtc |
 | `unit` | `go test -race` over every package; `-short` on pull requests | pr | any machine; `unit/windows` on Windows |
 | `journal-conformance` | the journal's conformance checks, behind their own tag: they fail until the journal they check is written, each a known failure | pr | any machine |
 | `engine-conformance` | the engine's conformance checks against the real journal, behind their own tag, red until the engine and journal calls they need land | pr | any machine |
@@ -1344,6 +1345,20 @@ Flags:
 ```text
       --config string   the codecov.yml whose component cards name the summary's rows (default "codecov.yml")
       --format string   md for the job summary, slack for the channel's text (default "md")
+```
+
+### `dt deadcode`
+
+Check functions and methods no entry point or test can reach against test/deadcode/baseline.txt
+
+```text
+dt deadcode [flags]
+```
+
+Flags:
+
+```text
+      --update[=true|false]   rewrite test/deadcode/baseline.txt from the current findings
 ```
 
 ### `dt docs`

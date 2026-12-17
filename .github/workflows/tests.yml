@@ -196,6 +196,7 @@ jobs:
                 or .suite == "fuzz-weekly"
                 or .suite == "fs-fuzz"
                 or .suite == "lint-extra"
+                or .suite == "deadcode"
                 or .suite == "settings-scan-smoke"
                 or .suite == "remote-bench"
                 or .suite == "reconcile-settings-smoke"
