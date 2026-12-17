@@ -378,6 +378,7 @@ func runTailProof(ctx context.Context, deps Deps, rd *reader, st *State, expect 
 	})
 	slices.Sort(st.Proof.FailedWindows)
 	sortTails(&st.Tails)
+	markCorruptOffloaded(&st.Tails, st.Kinds.offloadedMarks)
 	return nil
 }
 
@@ -389,7 +390,10 @@ func runTailProof(ctx context.Context, deps Deps, rd *reader, st *State, expect 
 // feed raised with them, while the settled fates, the proof's re-appends and
 // the attach pass's answer stand: the index the open keeps from here is a
 // rebuild's by construction, exactly the one a rebuild never fed the torn
-// records would hold.
+// records would hold. The fresh kinds pass's corrupt drops fold into the
+// settled tails as it returns them, replacing the first pass's kinds drops so
+// a record the torn coverer had hidden is confined and a remainder its torn
+// loss had shaped is judged again.
 //
 // The marks-raise phase runs between the rebuild and the proof, so its two
 // answers over the state the pass replaces are replayed over the fresh one
@@ -416,7 +420,7 @@ func runTailProof(ctx context.Context, deps Deps, rd *reader, st *State, expect 
 // when an open's profile shows this pass, and keep the rebuild as that
 // repair's test oracle.
 func rebuildExcludingTorn(ctx context.Context, deps Deps, rd *reader, st *State, expect core.JournalID, floor core.Version, torn map[index.RecordAt]bool, marks []core.SyncMark, takeBack map[core.Seq]int) error {
-	out, kinds, _, err := rebuildOver(ctx, deps, rd, st.Attached, expect, floor, torn, &st.Tails, marks)
+	out, kinds, tl, err := rebuildOver(ctx, deps, rd, st.Attached, expect, floor, torn, &st.Tails, marks)
 	if err != nil {
 		return err
 	}
@@ -441,6 +445,7 @@ func rebuildExcludingTorn(ctx context.Context, deps Deps, rd *reader, st *State,
 	}
 	st.Rebuilt = out
 	st.Kinds = kinds
+	st.Tails = tl
 	return nil
 }
 

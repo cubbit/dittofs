@@ -657,7 +657,9 @@ type rebuilt struct {
 // classing of the fresh scans answers the verdicts the pre-proof disk
 // earned, while the fates the proof settled are the homes the open keeps,
 // and the repoint's placement rules must read the settled ones — so no
-// classing runs for a caller that owns one.
+// classing runs for a caller that owns one. The fresh kinds pass's corrupt
+// drops still fold into the settled tails, replacing the first pass's, so a
+// record the excluded torn placements uncovered is reported and withdrawn.
 //
 // ponytail: one goroutine per segment, so a lone huge segment is walked by
 // one reader while the others idle behind the bound. Split a scan at
@@ -800,30 +802,25 @@ func rebuildIndex(ctx context.Context, rd *reader, identity core.JournalID, own 
 		}
 		return rebuilt{}, kindResults{}, tails{}, kerr
 	}
-	// The partly-superseded remainders verify before the classing, over the
-	// buffered records and through the same reader, so a rotten kept run
-	// reaches the classing as the corrupt drop it is.
-	if verr := ks.verifyRemainders(rd, identity, scans); verr != nil {
-		return rebuilt{}, kindResults{}, tails{}, verr
-	}
 	// The scanned segments' live write and fill payloads verify before the
-	// classing too, after the kinds pass has said which records its rules
-	// own, so a live payload the open itself found rotten reaches the
-	// classing as the corrupt drop it is.
-	if verr := ks.confineRotten(rd, identity, scans); verr != nil {
+	// classing, after the kinds pass has said which records its rules own,
+	// so a live payload the open itself found rotten reaches the classing as
+	// the corrupt drop it is.
+	if verr := ks.verifyPayloads(rd, identity, scans); verr != nil {
 		return rebuilt{}, kindResults{}, tails{}, verr
 	}
-	ks.markDropsOffloaded(scans)
+	ks.collectOffloadedMarks(scans)
 	// The classing reads the scans only after the kinds pass has confined
 	// every unread aside body onto them, so a lost loss record reaches the
 	// classing as the corrupt drop it is. A caller handing settled fates
 	// owns its classing's verdicts — the tail proof's second pass, whose
 	// fresh scans' classing would answer the pre-proof disk the first
-	// classing already judged — and skips both the classing and the
-	// subtraction over it.
+	// classing already judged — and skips the classing while keeping the
+	// fresh kinds pass's corrupt drops and copy subtraction over them.
 	var tl tails
 	if settled != nil {
-		tl = *settled
+		tl = mergeKindsDrops(*settled, scans, &ks)
+		sortTails(&tl)
 	} else {
 		var terr error
 		tl, terr = classifyTails(rd, identity, named, unverifiedSet(att), ks.Ranges, scans)

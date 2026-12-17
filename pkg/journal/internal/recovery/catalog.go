@@ -21,8 +21,12 @@ type droppedRecord struct {
 	Header format.RecordHeader
 	Err    error
 	Synced bool
-	// Offloaded is the bit markDropsOffloaded computes for a write or fill
-	// drop before the classing reports it.
+	// fromKinds marks a drop the payload fold appended, so a second rebuild
+	// pass replaces the first pass's fold drops with its own rather than
+	// duplicating them.
+	fromKinds bool
+	// Offloaded is the bit markCorruptOffloaded computes for a write or fill
+	// drop once the tail proof has collected every corrupt drop.
 	Offloaded bool
 }
 

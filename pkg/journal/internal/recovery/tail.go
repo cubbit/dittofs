@@ -434,7 +434,7 @@ func classifyTails(rd *reader, identity core.JournalID, named, unverified map[co
 				tornSlot = true
 			}
 		}
-		// decision: the kinds pass's fold (confineRotten) verifies every
+		// decision: the kinds pass's fold (verifyPayloads) verifies every
 		// live record payload in the segments the open scans, so a record
 		// those reads find rotten reaches this loop as a drop proved synced
 		// and the corrupt arm takes below; a record ending past the

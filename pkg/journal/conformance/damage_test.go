@@ -1954,11 +1954,10 @@ func (s *flipSite) wantNoByteChanged(t *testing.T, where string) {
 	s.wantAllExact(t, where, nil)
 }
 
-// wantLossNamed fails the test unless a loss event names r's extent as
-// corrupt with its offloaded bit as offloaded says. The event may be found
-// at open — a scanned segment verifies its live payloads there — or raised
-// by the read that drops a catalogued record.
-func wantLossNamed(t *testing.T, where string, f *journaltest.Fixture, r rec, offloaded bool) {
+// wantLossNamed fails the test unless exactly one loss event names r's
+// extent as corrupt with its offloaded bit as offloaded says, found at open
+// when atOpen is set and raised by the read when it is not.
+func wantLossNamed(t *testing.T, where string, f *journaltest.Fixture, r rec, offloaded, atOpen bool) {
 	t.Helper()
 
 	// A read that drops the record publishes its event after it returns —
@@ -1966,19 +1965,23 @@ func wantLossNamed(t *testing.T, where string, f *journaltest.Fixture, r rec, of
 	// is settled on the event before it is judged. Each flip names a record
 	// of its own, so an event for another extent from an earlier flip never
 	// matches.
-	var ev journal.LossEvent
-	found := false
+	var matches []journal.LossEvent
 	settles(func() bool {
-		found = false
+		matches = matches[:0]
 		for _, got := range f.J.Stats().Losses {
 			if got.File == r.id && got.Extent == r.extent && got.Reason == journal.LossCorrupt {
-				ev, found = got, true
+				matches = append(matches, got)
 			}
 		}
-		return found
+		return len(matches) == 1
 	})
-	if !found {
-		t.Fatalf("%s: no corrupt loss event names file %v extent %+v among %+v", where, r.id, r.extent, f.J.Stats().Losses)
+	if len(matches) != 1 {
+		t.Fatalf("%s: %d corrupt loss events name file %v extent %+v among %+v, want exactly one",
+			where, len(matches), r.id, r.extent, f.J.Stats().Losses)
+	}
+	ev := matches[0]
+	if ev.AtOpen != atOpen {
+		t.Fatalf("%s: the corrupt loss event is %+v, want AtOpen %t", where, ev, atOpen)
 	}
 	if ev.Offloaded != offloaded {
 		t.Fatalf("%s: the corrupt loss event is %+v, want offloaded %t", where, ev, offloaded)
@@ -2021,12 +2024,14 @@ type recordRegion struct {
 // S and the last marked one are never flipped: they are the neighbours read
 // after each flip.
 //
-// decision: an open may read the records or leave them to the read (RFC 28
-// sections 1 and 2.4), so the loss is looked for after the read and its rise
-// is accepted on the read or at the open. A reopen also replays the loss
-// records of earlier flips, which may raise the generation again, so it may
-// rise by at most one more per earlier flip; a site's first flip has none,
-// so there it must rise by exactly one.
+// decision: a scanned segment's open verifies its live payloads, so its loss
+// is reported at open and the generation rises there; a catalogued segment
+// leaves payload verification to the read that would serve the record (RFC 28
+// sections 2.3, 2.4 and 3.3), so the loss is looked for after the read and
+// rises on the read. A reopen also replays the loss records of earlier flips,
+// which may raise the generation again, so it may rise by at most one more
+// per earlier flip; a site's first flip has none, so there it must rise by
+// exactly one.
 func flipRecordBytes(t *testing.T, s *flipSite, bytes []int, offloaded, named bool) {
 	t.Helper()
 
@@ -2067,22 +2072,31 @@ func flipRecordBytes(t *testing.T, s *flipSite, bytes []int, offloaded, named bo
 				wantScanned(t, where, s.f, s.recovery, 0)
 			}
 
+			if named && s.scanned {
+				wantLossNamed(t, where, s.f, r, offloaded, true)
+			}
+
 			wantExtentMissing(t, s.f.Share(0), r.id, r.extent, where)
 			if named {
-				wantLossNamed(t, where, s.f, r, offloaded)
+				wantLossNamed(t, where, s.f, r, offloaded, s.scanned)
 			}
 
 			// Loss records of the earlier flips the reopen may have replayed.
 			replayed := uint64(k - 1)
 			got := s.f.J.Stats().LossGeneration
-			onRead := got == opened+1 && opened >= before && opened <= before+replayed
-			atOpen := got == opened && opened >= before+1 && opened <= before+1+replayed
 			switch {
 			case !named:
 			case offloaded && (opened != before || got != before):
 				t.Fatalf("%s: LossGeneration went from %d before the reopen to %d after it and %d after the read, on a loss the remote tier can repair, want it unchanged", where, before, opened, got)
-			case !offloaded && !onRead && !atOpen:
-				t.Fatalf("%s: LossGeneration went from %d before the reopen to %d after it and %d after the read, on a loss of content not yet offloaded, want it raised by one on the read or at the open, plus at most %d at the open for the loss records of earlier flips placed again", where, before, opened, got, replayed)
+			case offloaded:
+			case s.scanned:
+				if opened < before+1 || opened > before+1+replayed || got != opened {
+					t.Fatalf("%s: LossGeneration went from %d before the reopen to %d after it and %d after the read, on a scanned segment's loss of content not yet offloaded, want it raised by one at the open plus at most %d for earlier flips and unchanged by the read", where, before, opened, got, replayed)
+				}
+			default:
+				if got != opened+1 || opened < before || opened > before+replayed {
+					t.Fatalf("%s: LossGeneration went from %d before the reopen to %d after it and %d after the read, on a catalogued segment's loss of content not yet offloaded, want no rise from this loss at the open and a rise by one on the read, plus at most %d at the open for earlier flips", where, before, opened, got, replayed)
+				}
 			}
 
 			// A neighbour of each kind still reads after every flip.

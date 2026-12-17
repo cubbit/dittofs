@@ -599,8 +599,8 @@ func (p *Pool) Take(c Class) (core.SegmentID, error) {
 // whole and record-less, which the next open re-adopts as a spare. A failed
 // step leaves the spare accounted under the name the ledger holds and out
 // of every ready list, which the next open re-adopts too: nothing is lost,
-// nor handed out twice. Overturned by a rebuild that verifies payloads,
-// which would let a copy below its twin win and the floor go.
+// nor handed out twice. Overturned by a rebuild that verifies catalogued
+// payloads too, which would let a copy below its twin win and the floor go.
 func (p *Pool) TakeReserveAbove(floor core.SegmentID) (core.SegmentID, error) {
 	return p.takeClassAbove(Reserve, floor)
 }

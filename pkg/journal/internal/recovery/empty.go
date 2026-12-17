@@ -110,8 +110,9 @@ func (e *emptying) runRetire(ctx context.Context) error {
 			// serves in its place, and only the emptying reads that duplicate
 			// whole before the segment goes; with nothing to carry, the
 			// emptying retires the segment through the same call this step
-			// would. Withdrawn if the walk ever verifies every payload, so a
-			// served duplicate is proven whole before the open reaches here.
+			// would. Withdrawn if the rebuild verifies catalogued payloads
+			// too, so a served duplicate is proven whole before the open
+			// reaches here.
 			continue
 		default:
 			// decision: an Active row is never a retirement's candidate,

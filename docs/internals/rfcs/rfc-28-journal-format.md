@@ -1224,7 +1224,7 @@ skips a record whose copy with the same sequence number already verifies, payloa
 included, in a segment whose header verifies, that recovery does not end and whose sync
 has not failed in this open, this step's own new segments included. It then unlinks the
 ended segment and syncs the directory. Where a copy with equal numbers verifies both in an ended segment and in a segment the skip rule above accepts,
-recovery uses the latter's. That copy is not repointed to where it sits: the rebuild serves the greatest placement among the copies it keeps and verifies no payload, so a verifying copy below a rotten one would be served rotten again at the next open. Recovery instead carries the record into a segment whose id is above every copy it replaces, and a verifying copy left below it is retired as unheld by the next open, so no segment is held for the record. A crash part way
+recovery uses the latter's. That copy is not repointed to where it sits: in a segment read by its catalog the rebuild serves the greatest placement among the copies it keeps and verifies no payload at open, so a verifying copy below a rotten catalogued one would be served rotten again at the next open. A scanned segment's live payloads are verified at open, so a rotten copy there is confined and a lower verifying copy serves. Recovery instead carries the record into a segment whose id is above every copy it replaces, and a verifying copy left below it is retired as unheld by the next open, so no segment is held for the record. A crash part way
 leaves copies that the next open skips or, if it ends their segment, copies again, so no record is ever held twice.
 
 > decision: a segment recovery ends is emptied whole at open, not left for repack

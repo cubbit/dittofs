@@ -373,7 +373,7 @@ rfc28 / 4.4 / "Crashes":
 rfc28 / 4.4 / "Edits from outside":
   tests: [TestRFC28C_NeighboursSurvive, TestDamage_SegmentDeleted, TestRFC28C_FormatFile, TestRFC28C_UnidentifiedDirectory, TestRFC28C_JournalGone, TestDamage_UnnamedFileLeftAlone, TestRFC28C_TruncatedSealedSegment, TestRFC28C_ForeignSegment, TestDamage_DirectoryRestored, TestRFC28C_StaleExtent]
 rfc28 / 4.4 / edit / "bytes of a record changed":
-  tests: [TestRFC28C_NeighboursSurvive]
+  tests: [TestRFC28C_NeighboursSurvive, TestRFC28C_PayloadRotInAScannedSegmentIsACorruptLoss]
 rfc28 / 4.4 / edit / "a segment deleted":
   tests: [TestDamage_SegmentDeleted]
 rfc28 / 4.4 / edit / "the `format` file removed or changed":
@@ -547,7 +547,7 @@ rfc28 / 4.2 / C / "a mark proves only up to `Through`":
   owner: epic 7
   reason: 'Sync names its marks, and the journal serves each stream''s last one as Stats.SyncMarks, which follows the last sync that named a file of the stream, and takes MarksRecorded; the first three tests check what each mark claims and that the served entry covers what Sync returned. TestModel_RecordedMarksReachTheOpen runs the model target with the caller''s marks recorded in every shape an operation picks, and asserts the open takes that recorded set and every synced byte still serves. What remains is recovery''s use of a recorded mark past accepting it -- cutting a scanned tail at `Through`, counting a lost tail, running the reconcile -- asserted once a fault can damage synced bytes.'
 rfc28 / 4.2 / C / "a counted range is not counted again":
-  tests: [TestRFC28Reconciled_ACountedRangeThroughReconciledNotCountedAgain, TestRFC28Reconciled_ACrashKeepingSomePerRangeRecordsCountsTheRestAgain, TestRFC28C_PayloadRotInAScannedSegmentIsACorruptLoss]
+  tests: [TestRFC28Reconciled_ACountedRangeThroughReconciledNotCountedAgain, TestRFC28Reconciled_ACrashKeepingSomePerRangeRecordsCountsTheRestAgain]
   owner: epic 7
   reason: 'Reconciled names each counted range with a per-range reconciled record before the settle, and the next open counts the range again no more (T7.18): the row drives the truncate-shape range through the open, DropOlder, Reconciled and a reopen, asserting the per-range record on disk, the owed-free no-recount reopen and the settled journal. The partially-surviving per-range records are the second row above: a record naming one range planted beside a second whose record the crash lost, the reopen counts the one and owes the other.'
 rfc28 / 4.2 / C / "a held superseded piece stays owed":
