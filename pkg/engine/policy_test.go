@@ -123,7 +123,7 @@ func TestOffloadDueGathersSmallFilesWithinTheBound(t *testing.T) {
 		want = append(want, f.ID)
 	}
 	if got := dueIDs(passes); !slices.Equal(got, want) {
-		t.Errorf("offloadDue: files in %d passes differ from the %d due, oldest first", len(got), len(want))
+		t.Errorf("offloadDue: the %d files in passes are not the %d due, oldest first", len(got), len(want))
 	}
 }
 
