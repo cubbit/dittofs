@@ -30,8 +30,9 @@ import (
 // before it (salvageIndexW) sealed with associated data header ‖ kind 2, so a
 // reader refuses a file with no end, a count that is not the records it read,
 // a record copied over or moved past another, or bytes after the end: a copy
-// cut between records is never read as whole. The kind bytes are not sealed: a reader refuses
-// any kind but these two, and an end record that does not open.
+// cut between records is never read as whole. The kind bytes are not sealed:
+// a reader refuses any kind but these two, and an end record that does not
+// open.
 //
 // decision: the format is the engine's own until RFC 26's recovery import
 // defines the reader, which then owns it. Each record holds one version, as a

@@ -30,7 +30,7 @@ type Salvage struct {
 // NewSalvage returns a Salvage that takes each export's key wrapper, and the
 // function releasing it once the key is wrapped, from wrapper, such as Keys'.
 //
-// Compose does not build one: engine.Salvage's decision: says when a node
+// Compose does not build one: engine.Salvage's decision marker says when a node
 // does.
 func NewSalvage(wrapper func(ctx context.Context, j journal.JournalID, tag journal.ShareTag) (keys.SalvageWrapper, func(), error)) Salvage {
 	return Salvage{wrapper: wrapper}
