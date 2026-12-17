@@ -59,6 +59,10 @@ type soakOp struct {
 	// unrecorded is set when the process crashed with the op's existence not
 	// yet committed to the store.
 	unrecorded bool
+	// replayedAt is the crash's time for a growing truncate it left
+	// unrecorded: the journal records no time for a grow, so the next start
+	// re-applies it at its own clock's (pkg/engine/replay.go, stageGrow).
+	replayedAt time.Time
 }
 
 // stands reports whether o is acknowledged and no crash may have undone it.
@@ -378,11 +382,17 @@ func (f *fileModel) nfsCommit(proc int, v vfs.Verifier, err error) error {
 }
 
 // crashed marks the ops of process proc on f whose existence the store did
-// not hold when the process crashed: applied is the newest journal version its
-// record had applied.
-func (f *fileModel) crashed(proc int, applied entity.JournalVersion) {
+// not hold when the process crashed at at: applied is the newest journal
+// version its record had applied.
+func (f *fileModel) crashed(proc int, applied entity.JournalVersion, at time.Time) {
 	for _, o := range f.ops {
-		o.unrecorded = o.unrecorded || o.proc == proc && applied.Less(o.version)
+		if o.proc != proc || !applied.Less(o.version) {
+			continue
+		}
+		o.unrecorded = true
+		if o.kind == opTruncate && o.grow {
+			o.replayedAt = at
+		}
 	}
 }
 
@@ -544,7 +554,8 @@ func (f *fileModel) sizes() []int64 {
 
 // mtimes is every modify time f may have after a restart: the one after the
 // newest acknowledged op or after any op past it, or the creation's when no
-// op was acknowledged.
+// op was acknowledged, and the time of a crash that left a grow among them
+// to be replayed.
 func (f *fileModel) mtimes() []time.Time {
 	from := -1
 	for i, o := range f.ops {
@@ -561,6 +572,9 @@ func (f *fileModel) mtimes() []time.Time {
 
 	for _, o := range f.ops[from:] {
 		ts = append(ts, o.mtime)
+		if !o.replayedAt.IsZero() {
+			ts = append(ts, o.replayedAt)
+		}
 	}
 
 	return ts
@@ -879,6 +893,36 @@ func TestOracle(t *testing.T) {
 			"",
 		},
 		{
+			"O56 a grow a crash left unrecorded is replayed at the crash's time",
+			func(m *soakModel, f *fileModel) error {
+				write(f, 0, 'a', 8, true)
+				grow := f.add(
+					&soakOp{kind: opTruncate, off: 16, proc: 1, done: true, grow: true},
+					false,
+				)
+				grow.mtime, grow.version = t0.Add(time.Minute), entity.VersionOf(2)
+				at := t0.Add(time.Hour)
+				f.crashed(1, entity.VersionOf(1), at)
+				return f.stat(16, at)
+			},
+			"",
+		},
+		{
+			"O57 a grow the store held at the crash keeps its own time",
+			func(m *soakModel, f *fileModel) error {
+				write(f, 0, 'a', 8, true)
+				grow := f.add(
+					&soakOp{kind: opTruncate, off: 16, proc: 1, done: true, grow: true},
+					false,
+				)
+				grow.mtime, grow.version = t0.Add(time.Minute), entity.VersionOf(2)
+				at := t0.Add(time.Hour)
+				f.crashed(1, entity.VersionOf(2), at)
+				return f.stat(16, at)
+			},
+			"served modify time",
+		},
+		{
 			"O38 a growing truncate a Commit acknowledged is kept",
 			func(m *soakModel, f *fileModel) error {
 				write(f, 0, 'a', 8, true)
@@ -938,7 +982,7 @@ func TestOracle(t *testing.T) {
 				w := write(f, 0, 'b', 8, true)
 				old.version, w.version = entity.VersionOf(1), entity.VersionOf(2)
 				w.faulted = true
-				f.crashed(1, entity.VersionOf(1))
+				f.crashed(1, entity.VersionOf(1), t0)
 
 				if err := f.stat(4, old.mtime); err != nil {
 					return err
@@ -954,7 +998,7 @@ func TestOracle(t *testing.T) {
 				write(f, 0, 'a', 4, true)
 				w := write(f, 0, 'b', 4, true)
 				w.version, w.faulted = entity.VersionOf(2), true
-				f.crashed(1, entity.VersionOf(2))
+				f.crashed(1, entity.VersionOf(2), t0)
 
 				return read(m, f, 0, bytesOf('a', 4), false)
 			},
@@ -964,7 +1008,7 @@ func TestOracle(t *testing.T) {
 			"O53 a stable write no fault touched reads zero after a crash before its existence commit",
 			func(m *soakModel, f *fileModel) error {
 				write(f, 0, 'b', 4, true).version = entity.VersionOf(2)
-				f.crashed(1, entity.VersionOf(1))
+				f.crashed(1, entity.VersionOf(1), t0)
 
 				return read(m, f, 0, make([]byte, 4), false)
 			},

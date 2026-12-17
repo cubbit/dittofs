@@ -695,7 +695,7 @@ func (r *soakRun) restart() {
 		// A commit that lands between this read and the crash is taken as
 		// not made, which only accepts more of a write a fault lost.
 		for i, h := range r.files {
-			r.m.files[i].crashed(r.proc, r.c.Committed(h).Applied)
+			r.m.files[i].crashed(r.proc, r.c.Committed(h).Applied, r.c.Clock.Now())
 		}
 	}
 	switch how {
