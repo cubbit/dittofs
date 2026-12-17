@@ -9,7 +9,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -267,21 +266,34 @@ func largePuts(reqs []s3fault.Request) int {
 }
 
 // Opens of several namespaces at once on one client prove put integrity once
-// and each choose its mechanism; a proof that failed is not kept, and another
-// client, though on the same configuration, proves again.
+// and each choose its mechanism; a proof that failed, or found integrity
+// missing, is not kept, and another client, though on the same
+// configuration, proves again.
 func TestOpenProvesIntegrityOncePerClient(t *testing.T) {
 	const opens = 4
 
 	r := newOpenRig(t, s3fault.Emulator, nil)
-	// The first proof fails at its large put, so the next open proves again.
+
+	// The first proof fails at its large put: the seeded source draws its
+	// check namespace, the one the rule names.
 	r.tr.Inject(s3fault.Rule{Op: "PutObject", KeyPrefix: r.checkNS + "integrity/large", Times: 1},
 		s3fault.Answer(http.StatusInternalServerError, "InternalError", nil))
-	// The seeded source draws the first open's namespace, the faulted one, and
-	// no more; the opens after it draw theirs at random.
-	r.c.setCheckSources(nil, io.MultiReader(bytes.NewReader(checkSeed), rand.Reader))
 
 	if _, _, err := r.open(t); !errors.Is(err, remote.ErrTransient) {
 		t.Fatalf("Open with its large put failing = %v, want ErrTransient", err)
+	}
+
+	// The seeded source is spent; the opens after it draw at random, before
+	// any of them runs, since the check reads its source unlocked.
+	r.c.setCheckSources(nil, rand.Reader)
+
+	// The second proof finds integrity missing at its large puts, both sent
+	// with no checksum and so both stored.
+	r.tr.Inject(s3fault.Rule{Op: "PutObject", KeyPrefix: r.ns, MinBody: openBlock / 2, Times: 2},
+		s3fault.StripHeaders("X-Amz-Checksum-Crc32c", "X-Amz-Sdk-Checksum-Algorithm"))
+
+	if _, _, err := r.open(t); !errors.Is(err, remote.ErrInvalid) || !strings.Contains(err.Error(), featPutIntegrity.String()) {
+		t.Fatalf("Open with its large puts unchecked = %v, want ErrInvalid naming %s", err, featPutIntegrity)
 	}
 
 	var wg sync.WaitGroup
@@ -301,16 +313,16 @@ func TestOpenProvesIntegrityOncePerClient(t *testing.T) {
 		}
 
 		if err != nil {
-			t.Fatalf("Open %d of %d: %v", i+1, opens, err)
+			t.Fatalf("Open %d of %d at once: %v", i+1, opens, err)
 		}
 
 		if got := stores[i].Checksum(); got != remote.ChecksumCRC32C {
-			t.Errorf("Open %d chose %v, want CRC32C", i+1, got)
+			t.Errorf("Open %d of %d at once chose %v, want CRC32C", i+1, opens, got)
 		}
 	}
 
-	if got := largePuts(r.tr.Requests()); got != 2 {
-		t.Errorf("%d large proofs for the failed open and %d at once, want 2: the failed one and one more", got, opens)
+	if got := largePuts(r.tr.Requests()); got != 3 {
+		t.Errorf("%d large proofs across a failed open, a refused one and %d at once, want 3", got, opens)
 	}
 
 	other := newOpenRig(t, s3fault.Emulator, nil)

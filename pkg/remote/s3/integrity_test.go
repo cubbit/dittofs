@@ -1,6 +1,7 @@
 package s3
 
 import (
+	"context"
 	"crypto/x509"
 	"errors"
 	"log/slog"
@@ -84,6 +85,23 @@ func TestProveIntegrityRefusesNoLargestBlock(t *testing.T) {
 
 	if got := n.Load(); got != 0 {
 		t.Errorf("the service received %d requests, want 0", got)
+	}
+}
+
+// An open whose context ends while another open holds the proof returns the
+// context's error at once, and neither takes nor returns the proof.
+func TestProvedIntegrityWaitEndsWithTheContext(t *testing.T) {
+	c := &Client{proof: make(chan *choice, 1)} // empty: another open is proving
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if _, _, err := provedIntegrity(ctx, c, "ns/check/00/"); !errors.Is(err, context.Canceled) {
+		t.Errorf("provedIntegrity with its context ended while another proves = %v, want context.Canceled", err)
+	}
+
+	if n := len(c.proof); n != 0 {
+		t.Errorf("the proof slot holds %d after the cancelled wait, want 0: it is still the other open's", n)
 	}
 }
 

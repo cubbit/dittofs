@@ -72,10 +72,9 @@ func check(ctx context.Context, s *store) (Claim, verdict, error) {
 		cleanup(cctx, c, s.prefix, ns, s.choice.batch)
 	}()
 
-	// The largest object the store writes: a block, or a control object.
-	largest := max(c.cfg.MaxBlockSize, int64(remote.MaxControl))
+	largest := c.largest()
 
-	ch, v, err := provedIntegrity(ctx, c, ns, largest)
+	ch, v, err := provedIntegrity(ctx, c, ns)
 	if err != nil {
 		return Claim{}, verdict{}, err
 	}

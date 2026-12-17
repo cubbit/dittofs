@@ -1338,7 +1338,8 @@ how to test them: they are specific to each backend and live in its profile
   name is refused rather than guessed at.
 
 The check runs whenever a store is opened, since an endpoint can be upgraded or
-repointed between runs. It cleans up what it wrote, except the health object
+repointed between runs; only its put integrity proof, a property of the client
+configuration rather than of a prefix, runs once per client ([Appendix C.4](#C.4%20The%20capability%20check)). It cleans up what it wrote, except the health object
 ([§4.7](#4.7%20Health%20is%20one%20probe%20call)); a failed cleanup is logged, not fatal. An immutable store cleans up
 nothing ([§4.14](#4.14%20A%20backup%20location%20opens%20in%20one%20of%20two%20modes)), and adds a version at open only to re-put a recorded health
 object version found missing ([§4.7](#4.7%20Health%20is%20one%20probe%20call)).

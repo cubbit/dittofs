@@ -115,9 +115,9 @@ type Client struct {
 	// the steady-load test bounds the connections opened by it.
 	peerClosed atomic.Int64
 
-	// proof holds the choice put integrity was proved with, nil until an open
-	// proves it; an open takes it out while it reads or proves it, so opens of
-	// several namespaces at once prove it once (see provedIntegrity).
+	// proof is a one-slot lock holding the choice put integrity was proved
+	// with, nil until proved (see provedIntegrity); a channel rather than a
+	// mutex, so an open waiting on another's proof still honours its context.
 	proof chan *choice
 }
 
