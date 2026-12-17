@@ -90,8 +90,9 @@
         "refresh": 1,
         "multi": true,
         "includeAll": true,
+        "allValue": ".*",
         "sort": 1,
-        "regex": "/^nfs.*/",
+        "regex": "",
         "options": [],
         "current": {
           "selected": true,
