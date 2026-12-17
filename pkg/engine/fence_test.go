@@ -146,12 +146,20 @@ func (u *fenceUnit) outstanding(t *testing.T) {
 	eventually(t, "a write transaction outstanding", func() bool { n, _ := u.e.FenceBusy(); return n > 0 })
 }
 
-// advanceInSteps moves the clock by d a second at a time, letting the
-// engine's timers run between steps.
-func (u *fenceUnit) advanceInSteps(d time.Duration) {
-	for range int(d / time.Second) {
+// advanceInSteps moves the clock by d a second at a time and, after each
+// step, waits until the share's group commit and removal loop are idle, so
+// every retry a step made due has run before the next. It fails the test
+// after five seconds of a step, as eventually does.
+func (u *fenceUnit) advanceInSteps(t *testing.T, d time.Duration) {
+	t.Helper()
+	for i := range int(d / time.Second) {
 		u.clock.Advance(time.Second)
-		time.Sleep(time.Millisecond)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		err := u.e.Idle(ctx, u.share.ID)
+		cancel()
+		if err != nil {
+			t.Fatalf("after 5 s: the engine idle %d s into the steps: %v", i+1, err)
+		}
 	}
 }
 
@@ -263,11 +271,11 @@ func TestSelfFenceOnAnErroringStore(t *testing.T) {
 	eventually(t, "the commit failing", func() bool { _, failing := u.e.FenceBusy(); return failing })
 
 	// In steps, so the group commit retries throughout, each attempt failing.
-	u.advanceInSteps(29 * time.Second)
+	u.advanceInSteps(t, 29*time.Second)
 	if _, err := u.tryWrite(b); err != nil {
 		t.Fatalf("a write 29s into the failures: %v, want acknowledged", err)
 	}
-	u.advanceInSteps(2 * time.Second)
+	u.advanceInSteps(t, 2*time.Second)
 	if _, err := u.tryWrite(b); !fenced(err) {
 		t.Fatalf("a write 31s into the failures: %v, want ErrDelay(DelayCommit)", err)
 	}
@@ -588,7 +596,7 @@ func TestSelfFenceNotOnAFilesOwnFailure(t *testing.T) {
 	u.fault(t, sim.Rule{Op: kvtest.OpGet, Key: fileRecord(u.share.ID, a), Action: sim.FaultAction{Err: kv.ErrNotFound}})
 	u.commitInBackground(t, a)
 	eventually(t, "existence_commit_failing names the file", func() bool { return u.e.Failing(u.rec, a) })
-	u.advanceInSteps(time.Minute)
+	u.advanceInSteps(t, time.Minute)
 	if _, err := u.tryWrite(b); err != nil {
 		t.Errorf("a write after a minute of one file failing: %v, want acknowledged", err)
 	}
@@ -614,7 +622,7 @@ func TestSelfFenceNotOnAConflict(t *testing.T) {
 	)
 	u.commitInBackground(t, a)
 	eventually(t, "the conflicting file named failing", func() bool { return u.e.Failing(u.rec, a) })
-	u.advanceInSteps(time.Minute)
+	u.advanceInSteps(t, time.Minute)
 	if _, err := u.tryWrite(b); err != nil {
 		t.Errorf("a write after a minute of one file conflicting: %v, want acknowledged", err)
 	}
@@ -636,7 +644,7 @@ func TestSelfFenceNotOnAConflictAfterAStoreError(t *testing.T) {
 	)
 	u.commitInBackground(t, a)
 	eventually(t, "the conflicting file named failing", func() bool { return u.e.Failing(u.rec, a) })
-	u.advanceInSteps(time.Minute)
+	u.advanceInSteps(t, time.Minute)
 	if _, err := u.tryWrite(b); err != nil {
 		t.Errorf("a write after one store error then a minute of conflicts: %v, want acknowledged", err)
 	}
@@ -901,7 +909,7 @@ func TestSelfFenceNotOnARemovalsUndecodableRecord(t *testing.T) {
 	u.until(t, "the truncate's phase 2 removal_stalled", func() bool { return u.e.RemovalStalled(a) })
 
 	// In steps, so phase 2 retries throughout, each attempt failing.
-	u.advanceInSteps(31 * time.Second)
+	u.advanceInSteps(t, 31*time.Second)
 	if _, err := u.tryWrite(b); err != nil {
 		t.Fatalf("a write 31s into the removal's failures: %v, want acknowledged", err)
 	}
@@ -1021,11 +1029,11 @@ func TestSelfFenceOnAStoreRefusingWritesBesideEmptyMarks(t *testing.T) {
 	eventually(t, "existence_commit_failing names the file", func() bool { return u.e.Failing(u.rec, a) })
 
 	// In steps, so the group commit retries throughout, its marks committing.
-	u.advanceInSteps(29 * time.Second)
+	u.advanceInSteps(t, 29*time.Second)
 	if _, err := u.tryWrite(b); err != nil {
 		t.Fatalf("a write 29s into the failures: %v, want acknowledged", err)
 	}
-	u.advanceInSteps(2 * time.Second)
+	u.advanceInSteps(t, 2*time.Second)
 	if _, err := u.tryWrite(b); !fenced(err) {
 		t.Errorf("a write 31s into the failures: %v, want ErrDelay(DelayCommit)", err)
 	}
@@ -1095,11 +1103,11 @@ func TestSelfFenceOnAStoreRefusingWritesBesideAnUndecodableRecord(t *testing.T) 
 	u.commitInBackground(t, x)
 	eventually(t, "existence_commit_failing names both files", func() bool { return u.e.Failing(u.rec, a) && u.e.Failing(u.rec, x) })
 
-	u.advanceInSteps(29 * time.Second)
+	u.advanceInSteps(t, 29*time.Second)
 	if _, err := u.tryWrite(b); err != nil {
 		t.Fatalf("a write 29s into the failures: %v, want acknowledged", err)
 	}
-	u.advanceInSteps(2 * time.Second)
+	u.advanceInSteps(t, 2*time.Second)
 	if _, err := u.tryWrite(b); !fenced(err) {
 		t.Errorf("a write 31s into the failures: %v, want ErrDelay(DelayCommit)", err)
 	}
@@ -1160,7 +1168,7 @@ func TestSelfFenceOnARemovalFailingAtTheStoreBesideAnUndecodableRecord(t *testin
 	u.until(t, "both phase 2s removal_stalled", func() bool { return u.e.RemovalStalled(a) && u.e.RemovalStalled(x) })
 
 	// In steps, so both phase 2s retry throughout, each attempt failing.
-	u.advanceInSteps(31 * time.Second)
+	u.advanceInSteps(t, 31*time.Second)
 	if _, err := u.tryWrite(b); !fenced(err) {
 		t.Errorf("a write 31s into the removals' failures: %v, want ErrDelay(DelayCommit)", err)
 	}
@@ -1188,7 +1196,7 @@ func TestSelfFenceOnARemovalWhosePruneFailsAtTheStore(t *testing.T) {
 	}
 	u.until(t, "the phase 2 removal_stalled", func() bool { return u.e.RemovalStalled(x) })
 
-	u.advanceInSteps(31 * time.Second)
+	u.advanceInSteps(t, 31*time.Second)
 	if _, err := u.tryWrite(b); !fenced(err) {
 		t.Errorf("a write 31s into the prune's failures: %v, want ErrDelay(DelayCommit)", err)
 	}
@@ -1256,11 +1264,11 @@ func TestSelfFenceNotAfterOneStoreErrorOnACorruptFile(t *testing.T) {
 	u.commitInBackground(t, a)
 	eventually(t, "existence_commit_failing names the corrupt file", func() bool { return u.e.Failing(u.rec, a) })
 
-	u.advanceInSteps(31 * time.Second)
+	u.advanceInSteps(t, 31*time.Second)
 	if _, err := u.tryWrite(b); err != nil {
 		t.Errorf("a write 31s after the store error: %v, want acknowledged", err)
 	}
-	u.advanceInSteps(2 * time.Minute)
+	u.advanceInSteps(t, 2*time.Minute)
 	if c, ok := u.nodeFenced(); ok {
 		t.Errorf("node_fenced naming %v two and a half minutes after one store error, want none", c.Cause)
 	}
@@ -1290,9 +1298,9 @@ func TestSelfFenceOnAStoreRefusingWritesBesideAConflict(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// b's writes fail too: a retry of a or x starts a group commit that takes
-	// b, staged at 29 s before it, and a commit of b would end the store's
-	// failure before the write at 31 s reads the fence.
+	// x's writes fail; a's commit conflicts at every attempt. b's writes fail
+	// too: a retry of a or x after the write at 29 s starts a group commit
+	// that takes b, and a commit of b would end the store's failure.
 	refuse := sim.FaultAction{Err: syscall.ENOSPC}
 	u.fault(t,
 		sim.Rule{Op: kvtest.OpSet, Key: fileRecord(u.share.ID, x) + "*", Action: refuse},
@@ -1303,11 +1311,11 @@ func TestSelfFenceOnAStoreRefusingWritesBesideAConflict(t *testing.T) {
 	u.commitInBackground(t, x)
 	eventually(t, "existence_commit_failing names both files", func() bool { return u.e.Failing(u.rec, a) && u.e.Failing(u.rec, x) })
 
-	u.advanceInSteps(29 * time.Second)
+	u.advanceInSteps(t, 29*time.Second)
 	if _, err := u.tryWrite(b); err != nil {
 		t.Fatalf("a write 29s into the failures: %v, want acknowledged", err)
 	}
-	u.advanceInSteps(2 * time.Second)
+	u.advanceInSteps(t, 2*time.Second)
 	if _, err := u.tryWrite(b); !fenced(err) {
 		t.Errorf("a write 31s into the failures: %v, want ErrDelay(DelayCommit)", err)
 	}
