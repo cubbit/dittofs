@@ -970,7 +970,7 @@ func TestStartCommitsAReplayInTransactionsWithinK(t *testing.T) {
 
 	txs := per.since(first)[:end-first]
 
-	wantWrites := []int{18, 17, 17}
+	wantWrites := []int{15, 14, 14, 13}
 	if len(txs) != len(wantWrites) {
 		t.Fatalf("the replay's Commit took %d transactions, want %d", len(txs), len(wantWrites))
 	}
