@@ -116,6 +116,14 @@ func (s dirState) ownDue(at time.Duration) effect {
 // its own evidence. Revisit if a check probe's failure is ever to count
 // against the store it called.
 //
+// decision: a direction turned by shared evidence that a failed probeOwn
+// marks as its own takes that probe's error as its cause, keeping n and the
+// backoff: a store an outage turned that its own prefix then refuses for
+// quota reports the quota refusal, not the outage, while its re-admission is
+// not delayed. A direction already its own keeps the cause that turned it.
+// Raise n too if a store's re-admissions after such a refusal are seen to
+// fail again at once.
+//
 // decision: a run of own passes is not broken by the shared results that
 // arrive between them, which an own-evidence direction ignores, so its pair
 // can straddle a key-wide outage that paused own probes. Each pass still
@@ -155,7 +163,9 @@ func next(s dirState, e event, now time.Duration) (dirState, effect) {
 		s.lastProbe = e.err
 		if e.err != nil {
 			s.run = min(s.run, 0) - 1
-			s.byWindow = s.byWindow || (e.kind == probeOwn && s.unhealthy)
+			if e.kind == probeOwn && s.unhealthy && !s.byWindow {
+				s.byWindow, s.cause = true, e.err
+			}
 		} else {
 			s.run = max(s.run, 0) + 1
 		}

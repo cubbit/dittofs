@@ -15,6 +15,7 @@ var (
 	errXfer1  = fmt.Errorf("first try: %w", remote.ErrTransient)
 	errXfer2  = fmt.Errorf("second try: %w", remote.ErrTransient)
 	accessErr = &remote.DeniedError{Cause: remote.CauseAccess, Code: "AccessDenied"}
+	quotaErr  = &remote.DeniedError{Cause: remote.CauseQuota, Code: "QuotaExceeded"}
 )
 
 // step is one event fed to next at a time.
@@ -137,13 +138,20 @@ func TestNext(t *testing.T) {
 		{"a third failed probe of a shared turn schedules no own probe",
 			[]step{sharedFail(5*time.Second, errProbe1), sharedFail(5*time.Second, errProbe2), sharedFail(10*time.Second, errProbe1)},
 			want{unhealthy: true, n: 1, cause: errProbe2}},
-		{"a failed own probe makes a shared turn its own",
+		{"a failed own probe makes a shared turn its own, with its error the cause",
 			[]step{sharedFail(5*time.Second, errProbe1), sharedFail(5*time.Second, errProbe1), ownFail(6*time.Second, errProbe2)},
-			want{unhealthy: true, byWindow: true, n: 1, cause: errProbe1, ef: effect{ownProbeAt: 11 * time.Second}}},
+			want{unhealthy: true, byWindow: true, n: 1, cause: errProbe2, ef: effect{ownProbeAt: 11 * time.Second}}},
+		{"a quota verdict after an outage takes the quota cause and keeps n and the backoff",
+			[]step{sharedFail(5*time.Second, errProbe1), sharedFail(5*time.Second, errProbe2), ownFail(8*time.Second, quotaErr),
+				ownPass(9 * time.Second), ownPass(10 * time.Second)},
+			want{n: 1, ef: effect{turnedHealthy: true}}},
+		{"a quota verdict after an outage reports quota until re-admission",
+			[]step{sharedFail(5*time.Second, errProbe1), sharedFail(5*time.Second, errProbe2), ownFail(8*time.Second, quotaErr)},
+			want{unhealthy: true, byWindow: true, n: 1, cause: quotaErr, ef: effect{ownProbeAt: 13 * time.Second}}},
 		{"shared passes do not clear a shared turn made its own",
 			[]step{sharedFail(5*time.Second, errProbe1), sharedFail(5*time.Second, errProbe1), ownFail(6*time.Second, errProbe2),
 				sharedPass(20 * time.Second), sharedPass(20 * time.Second)},
-			want{unhealthy: true, byWindow: true, n: 1, cause: errProbe1}},
+			want{unhealthy: true, byWindow: true, n: 1, cause: errProbe2}},
 		{"a first own pass of a window trip asks for the second at once",
 			slices.Concat(windowTrip, []step{ownPass(47 * time.Second)}),
 			want{unhealthy: true, byWindow: true, n: 1, cause: errXfer2, ef: effect{ownProbeAt: 47 * time.Second}}},

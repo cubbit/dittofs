@@ -441,7 +441,10 @@ internal/node/content/
   - A `transferOK` sets *n* to one and clears the streak; a counting failure 30 s after the
     streak began trips the window; a non-counting failure changes nothing; while *n* is above
     one, a healthy state's `ErrDenied` transfer trips at once.
-  - The cause is the latest counted error before the turn, and stays until re-admission.
+  - The cause is the latest counted error before the turn, and stays until re-admission, except
+    that a direction turned by shared evidence that a failed own probe marks as its own takes
+    that probe's error as its cause, keeping *n* and the backoff (decided by the user on
+    2026-12-16), so a quota refusal found after an outage is reported as quota.
   - A success while unhealthy changes nothing (D1); a throttled probe leaves the run as it was;
     a get probe's `ErrNotFound` is a failure (R11).
 - **Tests:** at `next`, as tables, no clock and no store (kind 1 only: `now` is an argument). One
