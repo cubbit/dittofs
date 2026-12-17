@@ -259,9 +259,15 @@ func (l Lifecycle) SyncMarks(ctx context.Context, j [16]byte) (marks []entity.Sy
 // naming the replaced identity, and the next run, which names the journal the
 // device holds, rewrites the rest. The zero identity names no journal: it is
 // refused, and an index naming it, which only a store written before that
-// refusal holds, renames no shard, as every shard placed nowhere names it. A
-// recording of the device that lands while another renames its shards fails
-// the later one's last transaction as a conflict.
+// refusal holds, renames no shard, as every shard placed nowhere names it.
+//
+// decision: one device is recorded by one caller at a time, the
+// initialisation step or a recovery import, which record their devices one
+// after another. A run whose device another recording changed since it read
+// it fails its last transaction as a conflict, and rerun it renames the
+// shards it left behind; the run that committed first is not checked. Make
+// the device's index a lock taken by the first transaction if two callers can
+// ever record one device at once.
 func (s *Store) RecordJournal(
 	ctx context.Context,
 	id [16]byte,
@@ -314,10 +320,10 @@ func (s *Store) RecordJournal(
 			}
 		}
 
-		// The shards were renamed from the identity the device named before:
-		// another recording of the device since leaves them naming the wrong
-		// one, so this one is refused.
-		if replaced && cur != old {
+		// The shards were renamed from the identity the device named when
+		// this run read it: another recording of the device since then may
+		// leave them naming the wrong one, so this run is refused.
+		if cur != old {
 			return merrs.NewConflictError("RecordJournal", "the device's journal changed while its shards were renamed")
 		}
 

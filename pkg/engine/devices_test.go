@@ -276,3 +276,43 @@ func TestABindOnOneDeviceMatchesItsJournal(t *testing.T) {
 		t.Errorf("Bind of a share naming a foreign journal = %v, want a refusal naming %q", err, want)
 	}
 }
+
+// A Drop of a share whose shard names no device's journal waits while a
+// device has no journal open, as that device may hold the tag, and once every
+// device's journal is open forgets the tag where a journal holds it: here
+// the second device's.
+func TestADropOfAnUnplacedShareForgetsItsTagEverywhere(t *testing.T) {
+	f, second, _, _ := twoDevices(t)
+	f.RestartAfter(func() {
+		f.Place(f.Second, journal.JournalID{0xee})
+		f.RefuseOpens(true)
+	})
+	t.Cleanup(func() { f.RefuseOpens(false) })
+
+	ctx, cancel := context.WithTimeout(t.Context(), deviceBound)
+	defer cancel()
+	if err := f.E.Drop(ctx, f.Second.ID, f.Second.Tag); !errors.Is(err, vfserr.ErrUnavailable) {
+		t.Errorf("Drop with device %s refused = %v, want ErrUnavailable", f.Dir, err)
+	}
+	if !tags(t, f, second)[f.Second.Tag] {
+		t.Errorf("the waiting Drop forgot tag %d on device %s", f.Second.Tag, second)
+	}
+
+	f.RefuseOpens(false)
+	for deadline := time.Now().Add(deviceBound); f.E.Stats().Journals[f.Dir].Stats == nil; {
+		if time.Now().After(deadline) {
+			t.Fatal("the refused device's journal did not open on the retry")
+		}
+		f.Clock.Advance(retryEvery)
+		time.Sleep(10 * time.Millisecond) // a polling loop's pause: the retry runs on its own goroutine
+	}
+	if err := f.E.Drop(ctx, f.Second.ID, f.Second.Tag); err != nil {
+		t.Fatalf("Drop once every device is open = %v, want nil", err)
+	}
+	if tags(t, f, second)[f.Second.Tag] {
+		t.Errorf("device %s's journal still holds the dropped share's tag %d", second, f.Second.Tag)
+	}
+	if !tags(t, f, f.Dir)[f.Share.Tag] {
+		t.Errorf("the Drop took tag %d from device %s", f.Share.Tag, f.Dir)
+	}
+}

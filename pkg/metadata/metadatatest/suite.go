@@ -194,6 +194,7 @@ func Run(t *testing.T, open Opener) {
 		{"RecordJournalAgain", testRecordJournalAgain},
 		{"RecordJournalRewritesItsShards", testRecordJournalRewritesItsShards},
 		{"RecordJournalRewritesInBatches", testRecordJournalRewritesInBatches},
+		{"RecordJournalRefusesAChangedDevice", testRecordJournalRefusesAChangedDevice},
 		{"TagsNameEveryShardsJournal", testTagsNameEveryShardsJournal},
 		{"NextID", testNextID},
 		{"WriteAllOrNothing", testWriteAllOrNothing},

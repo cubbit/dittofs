@@ -630,7 +630,7 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
   succeeding on the clock's retry while the other device's journal stays the one it served (catches
   an engine-wide `unsuitable` flag, a single retry, or a `publishOpened` that replaces the served
   journal); `Stats` naming each device's figures under its own directory (catches a `Devices[0]`
-  read left); in `kvstoretest`, `RecordJournal` replacing an identity
+  read left); in `metadatatest` (the store's suite, `pkg/metadata`), `RecordJournal` replacing an identity
   rewrites every shard with no replica naming it and no other; over a store whose limits make `K` small and more shards on the
   device than one transaction holds, every shard is rewritten and no Update wrote more than `K` keys, and one cut
   off between two leaves the acknowledgement standing and the next run rewriting the rest (catches a rewrite in
