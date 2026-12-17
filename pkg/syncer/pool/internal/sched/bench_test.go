@@ -12,12 +12,19 @@ import (
 // entries a flow, and a waiter bound of eight times the pool, so the 2,000
 // entries queued at 1,000 flows fit it and no Add displaces one.
 const (
-	b2Pool     = 256
-	b2Cap      = 192
-	b2Queued   = 2 // entries each flow keeps queued
-	b2Waiters  = 2048
-	b2MaxFlows = 1000
+	b2Pool           = 256
+	b2CapNum         = 3
+	b2CapDen         = 4
+	b2Cap            = b2Pool * b2CapNum / b2CapDen
+	b2Queued         = 2 // entries each flow keeps queued
+	b2WaiterMultiple = 8
+	b2Waiters        = b2WaiterMultiple * b2Pool
+	b2MaxFlows       = 1000
 )
+
+// The waiter bound below the entries queued at the most flows fails to
+// compile, since an Add would then displace one.
+var _ = [b2Waiters - b2Queued*b2MaxFlows]struct{}{}
 
 // B2, the scheduler's cost (RFC 3 §7.4, §8.5): one dispatch, an Add, a Next
 // and a Done, with 1, 10, 100 and 1,000 flows waiting on one store, every
@@ -103,5 +110,9 @@ func benchDispatch(b *testing.B, n int, debt bool) {
 	b.ResetTimer()
 	for range b.N {
 		dispatch()
+	}
+	b.StopTimer()
+	if debt && !s.cls[Background].ring.empty() {
+		b.Fatalf("a flow is on the ring after %d dispatches over %d flows in debt, want every flow still parked", b.N, n)
 	}
 }

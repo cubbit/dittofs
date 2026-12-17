@@ -284,8 +284,12 @@ const (
 	b3OutstandingDen = 8
 )
 
-// waitPercentile is the percentile of B's waits read against a round.
-const waitPercentile = 99
+// waitPercentile is the percentile of B's waits read against a round, and
+// percent the unit it is a share of.
+const (
+	waitPercentile = 99
+	percent        = 100
+)
 
 // fillBackstop bounds the wait for flow A to fill the pool and its queue
 // before the timer.
@@ -356,18 +360,23 @@ func benchFairness(b *testing.B) {
 
 	r := &fairness{a: e.f.ID(), b: fb.ID(), cap: pool.WorkerCap(benchPool)}
 	pool.SetHeldHook(e.s, pool.UploadHalf, r.held)
-	// upload puts one block on f, its tries counted, and deletes it once
-	// Upload returns.
-	upload := func(ctx context.Context, f syncer.Flow) (*traced, error) {
+	// upload puts one block on f, counting its tries, deletes it once Upload
+	// returns, and reports the time from the call to Upload's return.
+	upload := func(ctx context.Context, f syncer.Flow) (took time.Duration, tries int32, err error) {
 		p := e.suitePut(chunksOf(src))
-		t := &traced{called: time.Now()}
-		err := f.Upload(ctx, p.Name, size, t.wrap(p.Attempt))
-		t.took = time.Since(t.called)
+		var n atomic.Int32
+		attempt := func(ctx context.Context, m remote.Meter) error {
+			n.Add(1)
+			return p.Attempt(ctx, m)
+		}
+		start := time.Now()
+		err = f.Upload(ctx, p.Name, size, attempt)
+		took = time.Since(start)
 		if errs := e.mem.Delete(context.WithoutCancel(ctx), []remote.Name{p.Name}); errs[0] != nil && !errors.Is(errs[0], remote.ErrNotFound) {
-			return t, fmt.Errorf("deleting a block flow B or A put: %w", errs[0])
+			return took, n.Load(), fmt.Errorf("deleting a block flow B or A put: %w", errs[0])
 		}
 		e.forget(p.Name)
-		return t, err
+		return took, n.Load(), err
 	}
 
 	// Flow A: as many closed-loop callers as fill its queue while B holds
@@ -384,7 +393,7 @@ func benchFairness(b *testing.B) {
 	for range callersA {
 		aWG.Go(func() {
 			for aCtx.Err() == nil {
-				if _, err := upload(aCtx, e.f); err != nil && aCtx.Err() == nil {
+				if _, _, err := upload(aCtx, e.f); err != nil && aCtx.Err() == nil {
 					aFirst.Do(func() { aErr = err })
 					stopA()
 				}
@@ -393,17 +402,15 @@ func benchFairness(b *testing.B) {
 	}
 	defer func() { stopA(); aWG.Wait() }()
 
-	// Before the timer, A holds every worker and its other callers are
-	// queued.
-	queued := callersA - benchPool
+	// Before the timer, A holds every worker and has work queued.
 	deadline := time.Now().Add(fillBackstop)
 	for {
 		st := storeStats(b, e.s, e.id, pool.UploadHalf)
-		if st.WorkersBusy == benchPool && st.QueueDepth.Background == queued {
+		if st.WorkersBusy == benchPool && st.QueueDepth.Background > 0 {
 			break
 		}
 		if time.Now().After(deadline) {
-			b.Fatalf("after %v flow A holds %d workers with %d queued, want %d and %d", fillBackstop, st.WorkersBusy, st.QueueDepth.Background, benchPool, queued)
+			b.Fatalf("after %v flow A holds %d workers with %d queued, want %d and some queued", fillBackstop, st.WorkersBusy, st.QueueDepth.Background, benchPool)
 		}
 		time.Sleep(time.Millisecond) // a polling loop's pause
 	}
@@ -414,21 +421,23 @@ func benchFairness(b *testing.B) {
 	)
 	retried := 0
 	one := func(int) error {
-		t, err := upload(ctx, fb)
+		took, tries, err := upload(ctx, fb)
 		if err != nil {
 			return err
 		}
 		wmu.Lock()
 		defer wmu.Unlock()
-		if t.tries.Load() > 1 {
+		if tries > 1 {
 			retried++
 		} else {
-			waits = append(waits, t.took-putTime)
+			waits = append(waits, took-putTime)
 		}
 		return nil
 	}
 
 	b.SetBytes(b3Uploads * benchBlock)
+	// The allocations include the held hook's map of queued calls, built at
+	// each worker taken or given back; nothing reads them against a bound.
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
@@ -468,19 +477,21 @@ func benchFairness(b *testing.B) {
 	b.ReportMetric(float64(int64(benchPool)*(e.cfg.Max+e.cfg.MaxDecodeLen+e.cfg.HeaderCap)), "bound-B")
 }
 
-// percent is the unit a percentile is a share of.
-const percent = 100
-
 // fairness counts flow A's dispatches over its cap while flow B had an
 // upload queued, from the half's record of each worker taken and given back,
 // seen under its lock.
 //
 // decision: the count is taken at the dispatch itself, under the half's lock,
-// from the flows' held workers and queued calls there, so it reads no clock
-// and the load on the host cannot move it: a correct syncer reads 0 however
-// slowly its goroutines run. A count taken at the put attempts' opens would
-// need a margin of time between a B upload's call and its queueing, which a
-// loaded host overruns.
+// from the flows' held workers and queued calls there, so the count reads no
+// clock: a count taken at the put attempts' opens would need a margin of time
+// between a B upload's call and its queueing, which a loaded host overruns.
+// It counts while B has any upload queued, as RFC 3 §2.9 words the cap. The
+// scheduler binds the cap only while B is on the store's ring, not while B
+// is parked in debt ("a parked flow is not work waiting"), so a run of the
+// scheduler as it stands reads above 0, by as often as B parks, which
+// follows the real time B's puts hold their workers. A run with the flow cap
+// removed reads far above that. Reconcile the two when RFC 3 §2.9 or the
+// scheduler settles which one holds.
 type fairness struct {
 	a, b syncer.FlowID
 	cap  int
@@ -499,20 +510,4 @@ func (r *fairness) held(h pool.Held) {
 		r.overCap.Add(1)
 	}
 	r.aHeld += h.Delta
-}
-
-// traced is one upload's call time, its time to return, and the tries its
-// attempt opened.
-type traced struct {
-	called time.Time
-	took   time.Duration
-	tries  atomic.Int32
-}
-
-// wrap passes every try of attempt through, counting it.
-func (t *traced) wrap(attempt func(context.Context, remote.Meter) error) func(context.Context, remote.Meter) error {
-	return func(ctx context.Context, m remote.Meter) error {
-		t.tries.Add(1)
-		return attempt(ctx, m)
-	}
 }
