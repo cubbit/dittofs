@@ -452,6 +452,10 @@ type AckResult struct {
     HoldFiles []FileID // files whose unread hold record it met, or whose dropped extent lay at or below a live hold mark
     Unnamed   bool     // a range nothing named: it may have held any file's hold
 } // the engine marks the snapshots RFC 28 §3.3 names failed from it
+type Unsynced struct {
+    From Version // the lowest version of the file's records no completed sync covers yet, or whose superseded bytes the journal has not lifted
+    Owed bool    // a Sync of the file would answer more than its records
+}
 type ShareTag uint32 // a share's tag in this installation: Share.Tag (RFC 16 §2.3), never given to another share; never 0, which marks the journal's own records
 ```
 
@@ -475,7 +479,7 @@ receives a context derived from it), `MarkOffloaded`, `Unmark`, `DropSuperseded`
 reads every segment. A call that only reads or changes
 memory and never waits takes none: `Share`, `Strand`,
 `Reserve`, `Draw`, `SetVersionLimit`, `Settle`, `Held`, `Extents`, `Files`,
-`DirtyFiles`, `Stats` and `MarksRecorded`. No `Close` takes one either, the journal's, a
+`DirtyFiles`, `Stats`, `MarksRecorded` and `Unsynced`. No `Close` takes one either, the journal's, a
 handle's or a reservation's, like the syncer's, the remote tier's, the engine's
 and GC's: the journal's and a handle's wait only for calls already in flight,
 each under its own context, and the journal's also joins its background work
@@ -1394,6 +1398,7 @@ Files() iter.Seq[FileID]                   // files of this share with a held ex
 Stats() Stats                              // the Journal's, not the Handle's (§3): journal-wide, with a per-share breakdown
 Losses() []LossEvent                       // the genuine read: marks the events its copy carries served (§3.8)
 DirtyFiles() iter.Seq2[FileID, time.Time]  // files with a held or retained extent whose offloaded bit is unset, each with its oldest dirty byte's write time
+Unsynced(id FileID) Unsynced               // From, the lowest version of id's records no completed sync covers yet, and Owed, whether a Sync of id would answer more than its records
 ```
 
 `Extents` reports what the journal holds, and is not an answer about what
@@ -1414,6 +1419,8 @@ counts: a removal after a snapshot cut leaves the held version only retained
 ([§3.11](#3.11%20Snapshot%20holds)), and a file dropped from the list then would never be
 offered, so its hold would never be released. It **MUST NOT** walk the placement index or read a record,
 and costs O(dirty files), not O(extents).
+
+`Unsynced` is what the engine's group commit reads to commit a file only up to its first uncovered record ([RFC 8 §5.2](rfc-8-engine.md#5.2%20Group%20commit%20is%20bounded%2C%20and%20retries%20only%20the%20files%20that%20conflict)). It answers from memory and **MUST NOT** wait on a sync. `From` is the lowest version of the file's records that no completed sync covers, or whose superseded bytes the journal has not lifted yet, taken over each stream's records and its pending failed windows. Zero when there are none. `Owed` is set when a Sync of the file would answer more than its records: a corrupt job queued for it, a failure no sync has told it of, a header-only record a read-only journal undid, a record with no version, or an unread record of the file, its tag or its content, or a drop left pending. A closed handle answers the zero value.
 
 `Stats` **MUST** be served from maintained counters: it **MUST NOT** walk the
 placement index or the segment set, or block a write. A statistic that only a
