@@ -70,6 +70,32 @@ func TestSyncMarksThroughACatalogue(t *testing.T) {
 	}
 }
 
+// TestSyncMarksLeaveOutATornTail holds the stream mark to the last record
+// that truly remains: a torn last record the tail proof cut off — its header
+// verified in a preallocated segment, its body did not — is named by no mark,
+// so the mark reports the record below it.
+func TestSyncMarksLeaveOutATornTail(t *testing.T) {
+	a := tailRec(200, 0x4100)
+	a.Seq = 100
+	b := tailRec(201, 0x8100)
+	b.Seq = 101
+	endA := endAfter(a)
+	full := buildSeg(2, a, b)
+	torn := full[:endA+format.RecordHeaderSize+raw.WriteMTimeSize+2]
+	torn = append(torn, make([]byte, testCap-int64(len(torn)))...)
+
+	r := newRig(t)
+	r.writeFormat()
+	r.plantSeg(2, torn)
+	st := runTails(t, r)
+
+	wantFate(t, st, 2, fateTornTail, endA)
+	want := []core.SyncMark{{Stream: 0, Segment: 2, Through: endA, Offset: endA, Sequence: 100}}
+	if got := st.SyncMarks(); !slices.Equal(got, want) {
+		t.Errorf("SyncMarks = %+v, want %+v: the torn tail is no part of the stream's mark", got, want)
+	}
+}
+
 // TestSyncMarksPreferTheCopyOverItsSource holds the Replaced source out of
 // the scans: a source whose own scan reads a higher sequence number than the
 // copy's, the placement the device lost, still yields the copy's entry. The

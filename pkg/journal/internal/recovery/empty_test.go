@@ -2099,3 +2099,51 @@ func TestEmptyingCarriesAReleaseWhoseRecordIsCopied(t *testing.T) {
 		t.Errorf("the released write is served after the emptying: %+v", p)
 	}
 }
+
+// TestEmptyingSkipsATornPlacement holds the tail proof's torn placement out
+// of the emptying's own walk: a torn record in an ended segment shares its
+// sequence, version and extent with a rotted twin the index serves from a
+// sealed predecessor. The torn placement was never written, so the emptying
+// leaves the twin's placement standing instead of treating the torn bytes
+// as a bad copy of it.
+func TestEmptyingSkipsATornPlacement(t *testing.T) {
+	file, other := kindsFile(1), kindsFile(2)
+	r := newRig(t)
+	r.writeFormat()
+
+	d := collectWrite(7, file, 100, 10, 0, 64)
+	sealed, _ := buildSealed(1, d)
+	sealed[format.SegmentHeaderSize+format.RecordHeaderSize+8+2] ^= 0xff // D's payload, rotted
+	r.plantSeg(1, sealed)
+
+	torn := collectWrite(7, file, 100, 10, 0, 64)
+	later := collectWrite(7, other, 101, 11, 0x100, 16)
+	seg := raw.SegmentHeader{Identity: journalID, ID: 2, Predecessor: 1}.Bytes()
+	tornAt := len(seg)
+	torn.Identity, torn.Segment, torn.RecordOffset = journalID, 2, uint32(tornAt)
+	seg = append(seg, torn.Bytes()...)
+	later.Identity, later.Segment, later.RecordOffset = journalID, 2, uint32(len(seg))
+	seg = append(seg, later.Bytes()...)
+	seg[tornAt+format.RecordHeaderSize+8+2] ^= 0xff // the torn record's payload
+	r.plantSeg(2, seg)
+
+	st, err := Run(context.Background(), r.runDeps(), core.Version{}, journalID, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := fateOf(t, st, 2); got.Kind != fateEnded {
+		t.Fatalf("segment 2's fate got %v at %d, want ended at the later record", got.Kind, got.Offset)
+	}
+
+	h := newEmptyingHarness(t, r, &st, segment.Targets{Reserve: 1})
+	if err := Emptying(context.Background(), h.deps, &st, journalID, core.Version{}, nil); err != nil {
+		t.Fatalf("Emptying: %v", err)
+	}
+	got, ok := st.Rebuilt.Index.Lookup(file, 0)
+	if !ok {
+		t.Fatalf("Lookup of the twin's extent missed after the emptying, want the sealed predecessor's placement kept: the torn placement was never written")
+	}
+	if got.Record.Segment != 1 || got.Seq != 100 || got.Version.Counter != 10 {
+		t.Errorf("Lookup of the twin's extent got %+v, want segment 1's record of sequence 100 at version 10", got)
+	}
+}

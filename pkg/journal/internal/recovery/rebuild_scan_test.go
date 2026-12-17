@@ -1268,7 +1268,7 @@ func TestScanSegmentZeroTailIsSearchedInWindows(t *testing.T) {
 	r.plantSeg(id, seg)
 	rec := newReadsOf(r.seam.FS())
 	rd := newReader(context.Background(), rec, r.clk, nil)
-	got, err := scanSegment(rd, journalID, SegmentInfo{ID: id, Header: format.SegmentHeader{Identity: journalID, ID: id}})
+	got, err := scanSegment(rd, journalID, SegmentInfo{ID: id, Header: format.SegmentHeader{Identity: journalID, ID: id}}, nil)
 	if err != nil {
 		t.Fatalf("scanSegment over a zero tail: %v", err)
 	}

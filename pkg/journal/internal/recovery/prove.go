@@ -73,6 +73,11 @@ type proof struct {
 	// ReappendedBytes is the payload bytes the re-append phase wrote back,
 	// the figure the served journal's own syncs count beside theirs.
 	ReappendedBytes int64
+
+	// Torn holds the placements the tail proof judged torn — records
+	// treated as never written — for the phases after the second rebuild,
+	// whose walks leave them out as the rebuild did.
+	Torn map[index.RecordAt]bool
 }
 
 // markerSync is the marker flow's answer for the one sync it made for a
@@ -360,6 +365,7 @@ func runTailProof(ctx context.Context, deps Deps, rd *reader, st *State, expect 
 		if err := rebuildExcludingTorn(ctx, deps, rd, st, expect, floor, tornSoFar, marks, takeBack); err != nil {
 			return err
 		}
+		st.Proof.Torn = tornSoFar
 	}
 
 	// The re-append takes the records in order, and the phases that re-prove
