@@ -1682,13 +1682,13 @@ func (e *Engine) attachLimit(ctx context.Context, s Share, vl *versionLimit) err
 	// A journal that refused a limit takes no new share: no raise will lift
 	// it, and its refusal is not retried (RFC 8 §2.7).
 	if vl.refused.Load() {
-		return e.journalErr(vl.refusal)
+		return e.journalErr(vl.open.dir, vl.refusal)
 	}
 
 	if e.stillDue(vl) {
 		if err := e.raiseLocked(ctx, vl, []entity.ShareID{s.ID}); err != nil {
 			if errors.Is(err, errLimitRefused) {
-				return e.journalErr(err)
+				return e.journalErr(vl.open.dir, err)
 			}
 
 			return storeErr(err)

@@ -699,8 +699,8 @@ func TestABindOfARaisedShardKeepsItsGrace(t *testing.T) {
 	}
 }
 
-// Bind attaches to its device's journal: with none open it is unavailable
-// and reads no store.
+// Bind attaches to its device's journal: with none open, or once the engine
+// closed, it is unavailable and reads no store.
 func TestBindNeedsAJournal(t *testing.T) {
 	t.Run("none", func(t *testing.T) {
 		u := newUnitWith(t, unitConfig{unstarted: true})
@@ -713,6 +713,23 @@ func TestBindNeedsAJournal(t *testing.T) {
 
 		if got := u.fs.Counts.Take(); got != (kv.Counts{}) {
 			t.Errorf("the store saw %+v", got)
+		}
+	})
+
+	t.Run("closed", func(t *testing.T) {
+		u := newUnit(t)
+		c := enginetest.AddShare(t, u.fs.Store, "c", 0)
+		if err := u.e.Close(t.Context()); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		u.fs.Counts.Take()
+
+		if err := u.e.Bind(t.Context(), c); !errors.Is(err, vfserr.ErrUnavailable) {
+			t.Errorf("Bind of a new share after Close = %v, want ErrUnavailable", err)
+		}
+
+		if got := u.fs.Counts.Take(); got != (kv.Counts{}) {
+			t.Errorf("Bind after Close: the store saw %+v, want nothing", got)
 		}
 	})
 }

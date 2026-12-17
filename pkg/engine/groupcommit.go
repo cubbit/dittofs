@@ -1493,7 +1493,7 @@ func (e *Engine) commitThrough(ctx context.Context, b *binding, f entity.FileID,
 			return errLost
 		}
 		if ro := b.j.Stats().ReadOnly; ro.ReadOnly {
-			return e.journalErr(readOnly(ro))
+			return e.journalErr(b.dev, readOnly(ro))
 		}
 		// A removal holding f's guard commits f's operations below it in its
 		// own phase 1, and no batch captures f meanwhile: wait for the guard

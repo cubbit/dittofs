@@ -239,10 +239,6 @@ func answeringRefusals[T any](
 
 		r, ok := capacityRefusal(err)
 		if !ok {
-			if errors.Is(err, journal.ErrJournalReadOnly) {
-				e.noteReadOnly(b.dev, true, err)
-			}
-
 			return got, err
 		}
 
@@ -366,7 +362,7 @@ func refusing[T any](
 ) (T, error) {
 	got, err := answeringRefusals(ctx, e, b, wait, call)
 	if err != nil && !answeredRefusal(err) {
-		err = e.journalErr(err)
+		err = e.journalErr(b.dev, err)
 	}
 
 	return got, err
@@ -427,7 +423,7 @@ func (e *Engine) relieved(
 
 	if serr != nil {
 		if errors.Is(serr, journal.ErrClosed) {
-			return e.journalErr(serr), false
+			return e.journalErr(b.dev, serr), false
 		}
 
 		return e.answeredAs(b, err, r, row{delay: vfserr.DelayCapacity}), false

@@ -152,12 +152,14 @@ func TestARefusedDeviceLeavesTheOtherServing(t *testing.T) {
 	}
 
 	// A retried open refused again leaves the served device's share alone.
+	// The retries run one after another, so once a second one opens the
+	// first has published its refusal.
 	tries := len(f.JournalOpenTimes())
-	f.Clock.Advance(retryEvery)
-	for deadline := time.Now().Add(deviceBound); len(f.JournalOpenTimes()) == tries; {
+	for deadline := time.Now().Add(deviceBound); len(f.JournalOpenTimes()) < tries+2; {
 		if time.Now().After(deadline) {
-			t.Fatal("the refused device's open was not retried")
+			t.Fatal("the refused device's open was not retried twice")
 		}
+		f.Clock.Advance(retryEvery)
 		time.Sleep(10 * time.Millisecond) // a polling loop's pause: the retry runs on its own goroutine
 	}
 	if got := f.E.Stats().Shares[f.Second.ID]; got.Device != second || got.Refused != nil {

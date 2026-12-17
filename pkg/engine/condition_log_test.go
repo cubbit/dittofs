@@ -2,6 +2,7 @@ package engine_test
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"strings"
 	"syscall"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
+	"github.com/cubbit/dittofs/pkg/journal"
 )
 
 // conditionLines is the lines logs holds of condition name, its raises and its
@@ -226,4 +228,26 @@ func TestAReadOnlyJournalsConditionIsLogged(t *testing.T) {
 	}
 	checkLine(t, lines[0], name, slog.LevelError, false, "unit", 0)
 	checkLine(t, lines[1], name, 0, true, "unit", 2*time.Minute)
+}
+
+// journal_read_only's line names the device whose journal refused as
+// read-only, and only that device's drain logs its clear.
+func TestAReadOnlyRefusalLogsItsDevice(t *testing.T) {
+	logs := newLogRecorder()
+	u := newUnit(t, func(d *engine.Deps) { d.Logger = slog.New(logs) })
+	const (
+		name  = "journal_read_only"
+		other = "another"
+	)
+	_ = u.e.JournalErrOnForTest(other, fmt.Errorf("write segment: %w", journal.ErrJournalReadOnly))
+	u.clock.Advance(time.Minute)
+	u.e.NoteWritableForTest("unit") // the unit's own drain clears nothing of the other device
+	u.e.NoteWritableForTest(other)
+
+	lines := conditionLines(logs, name)
+	if len(lines) != 2 {
+		t.Fatalf("%d lines of %s, want its raise and its clear", len(lines), name)
+	}
+	checkLine(t, lines[0], name, slog.LevelError, false, other, 0)
+	checkLine(t, lines[1], name, 0, true, other, time.Minute)
 }

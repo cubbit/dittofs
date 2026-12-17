@@ -89,11 +89,7 @@ func (e *Engine) Write(ctx context.Context, s entity.ShareID, f entity.FileID, o
 				return admitted{}, err
 			}
 
-			if errors.Is(err, journal.ErrJournalReadOnly) {
-				e.noteReadOnly(b.dev, true, err)
-			}
-
-			return admitted{}, e.journalErr(err)
+			return admitted{}, e.journalErr(b.dev, err)
 		}
 
 		return admitted{ver: ver, fe: fe}, nil
@@ -228,9 +224,9 @@ func (fe *fileEntry) insert(op pendingOp) {
 // fileID is f as the journal names it.
 func fileID(f entity.FileID) journal.FileID { return journal.NewFileID(f) }
 
-// journalErr is the content methods' answer for an error the journal
-// returned, so no journal type crosses the content boundary.
-func (e *Engine) journalErr(err error) error {
+// journalErr is the content methods' answer for an error device dir's
+// journal returned, so no journal type crosses the content boundary.
+func (e *Engine) journalErr(dir string, err error) error {
 	// A capacity refusal of a call that does not go through the refusal path
 	// (Forget at Drop is one) is answered by the table, uncounted and
 	// unlogged, as it answers no client write. A read-only journal is no
@@ -245,11 +241,11 @@ func (e *Engine) journalErr(err error) error {
 		return fmt.Errorf("engine: %v: %w", err, vfserr.ErrCorrupt)
 	case errors.Is(err, journal.ErrJournalReadOnly):
 		// A read-only journal refuses every write until it is reopened, so
-		// a refusal is expected and logged at Debug: noteReadOnly, called
-		// where the device is known, logs the state once. EROFS, a remount
-		// only an operator clears, is ErrReadOnly; any other cause may pass,
-		// so it is retry-later, DelayJournal (RFC 8 §11.2; the cause per RFC
-		// 17 §4.3).
+		// a refusal is expected and logged at Debug: noteReadOnly logs the
+		// state once. EROFS, a remount only an operator clears, is
+		// ErrReadOnly; any other cause may pass, so it is retry-later,
+		// DelayJournal (RFC 8 §11.2; the cause per RFC 17 §4.3).
+		e.noteReadOnly(dir, true, err)
 		e.d.Logger.Debug("journal read-only", "err", err)
 		if errors.Is(err, syscall.EROFS) {
 			return fmt.Errorf("engine: %v: %w", err, vfserr.ErrReadOnly)
@@ -287,10 +283,10 @@ func (e *Engine) noteReadOnly(dir string, ro bool, cause error) {
 // could not complete, are ErrIO, answered at once and never retried here, the
 // bytes kept (RFC 8 §12.1, RFC 17 §4.3). A write's EIO stays journalErr's
 // ErrUnavailable.
-func (e *Engine) journalReadErr(err error) error {
+func (e *Engine) journalReadErr(dir string, err error) error {
 	if errors.Is(err, syscall.EIO) || errors.Is(err, journal.ErrUnreadable) {
 		e.d.Logger.Error("journal device read failed", "err", err)
 		return fmt.Errorf("engine: %v: %w", err, vfserr.ErrIO)
 	}
-	return e.journalErr(err)
+	return e.journalErr(dir, err)
 }

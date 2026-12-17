@@ -7,6 +7,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
 	"github.com/cubbit/dittofs/pkg/sim"
@@ -140,7 +141,8 @@ func shardOf(t *testing.T, s *metadata.Store, id entity.ShareID) entity.ShardID 
 
 // RFC 16 §3.2: re-initialising a device rewrites every shard record naming
 // the identity it replaces to name the new one, and leaves a shard naming
-// another journal, or none, as it was.
+// another journal, or none, as it was. The zero identity, which every shard
+// placed nowhere names, is refused.
 func testRecordJournalRewritesItsShards(t *testing.T, kvo Opener) {
 	s, db := newStore(t, kvo)
 	node := entity.NodeID{1}
@@ -160,6 +162,10 @@ func testRecordJournalRewritesItsShards(t *testing.T, kvo Opener) {
 	}
 
 	must(t, s.RecordJournal(ctx, fresh, node, "/a"))
+
+	if err := s.RecordJournal(ctx, [16]byte{}, node, "/c"); !isCode(err, merrs.ErrInvalidArgument) {
+		t.Errorf("RecordJournal of the zero identity: %v, want an invalid argument", err)
+	}
 
 	want := map[string][16]byte{"a1": fresh, "a2": fresh, "b": other, "none": {}}
 	for name, w := range want {

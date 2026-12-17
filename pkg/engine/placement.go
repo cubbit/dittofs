@@ -35,19 +35,16 @@ type placement struct {
 // shards name (RFC 8 §2.5 step 1).
 func (e *Engine) place(ctx context.Context) (placement, error) {
 	p := placement{
-		ids:      make(map[string]journal.JournalID, len(e.d.Devices)),
 		of:       map[entity.ShareID]string{},
 		unplaced: map[entity.ShareID]error{},
 	}
 
-	for _, dir := range e.d.Devices {
-		id, err := e.d.Lifecycle.JournalID(ctx, e.d.Node, entity.JournalDir(dir))
-		if err != nil {
-			return placement{}, fmt.Errorf("engine: start: read the journal identity of %s: %w", dir, err)
-		}
-
-		p.ids[dir] = id
+	ids, err := e.journalIDs(ctx)
+	if err != nil {
+		return placement{}, fmt.Errorf("engine: start: %w", err)
 	}
+
+	p.ids = ids
 
 	tags, err := e.d.Lifecycle.Tags(ctx)
 	if err != nil {
@@ -68,6 +65,22 @@ func (e *Engine) place(ctx context.Context) (placement, error) {
 	}
 
 	return p, nil
+}
+
+// journalIDs is the journal identity the store records for each device.
+func (e *Engine) journalIDs(ctx context.Context) (map[string]journal.JournalID, error) {
+	ids := make(map[string]journal.JournalID, len(e.d.Devices))
+
+	for _, dir := range e.d.Devices {
+		id, err := e.d.Lifecycle.JournalID(ctx, e.d.Node, entity.JournalDir(dir))
+		if err != nil {
+			return nil, fmt.Errorf("read the journal identity of %s: %w", dir, err)
+		}
+
+		ids[dir] = id
+	}
+
+	return ids, nil
 }
 
 // on is what of the placement lives on device dir: the handed shares placed
@@ -172,11 +185,9 @@ func (e *Engine) deviceFor(ctx context.Context, id entity.ShareID) (string, erro
 		return "", fmt.Errorf("engine: read the journals of share %v: %w", id, err)
 	}
 
-	ids := make(map[string]journal.JournalID, len(e.d.Devices))
-	for _, d := range e.d.Devices {
-		if ids[d], err = e.d.Lifecycle.JournalID(ctx, e.d.Node, entity.JournalDir(d)); err != nil {
-			return "", fmt.Errorf("engine: read the journal identity of %s: %w", d, err)
-		}
+	ids, err := e.journalIDs(ctx)
+	if err != nil {
+		return "", fmt.Errorf("engine: %w", err)
 	}
 
 	if dir, err = deviceOf(e.d.Devices, ids, journals); err != nil {

@@ -309,7 +309,8 @@ rows' own assertions are RFC 8 §15's text; a row's requirement here names the l
   rejected for that memory. Prior art: none found.
 - **D5, a share's journal is its shard's primary journal identity, as the first part's epic 6 D10
   decided.** `entity.Shard` gains `Journal [16]byte`, RFC 16 §2's `Shard.Primary` journal identity,
-  written where the store creates the shard. A share has many shards and `entity.TagRecord` is one
+  written where the store creates the shard, the zero identity until the §6.1 placement row places
+  shards on a device. A share has many shards and `entity.TagRecord` is one
   per share, so one identity field could not show a share whose shards name two journals:
   `entity.TagRecord` gains `Journals [][16]byte`, the distinct identities the share's shards name,
   which `Tags` reads in the View that already reads each shard's `rm` row.
@@ -598,8 +599,8 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
 
 - **Track:** C. **Depends on:** none.
 - **Covers:** R20, R21.
-- **Deliverables:** `entity.Shard.Journal` and `entity.TagRecord.Journals`, written where `kvstore`
-  creates a shard and answered by `Tags` from every shard of the share (D5), and `Lifecycle.ShareJournals` for the one share `Bind` attaches, which
+- **Deliverables:** `entity.Shard.Journal` and `entity.TagRecord.Journals`, written where the store
+  creates a shard (the zero identity until the §6.1 placement row) and answered by `Tags` from every shard of the share (D5), and `Lifecycle.ShareJournals` for the one share `Bind` attaches, which
   `Bind` matches as `Start` does; `RecordJournal`'s rewrite of the shards with no replica naming a replaced
   identity, in transactions of at most `K` keys; `Start` opening each device's journal and matching each share to
   one, the first part's one-device check in `startOver` and its two `ponytail:`s (there and at the conditions'

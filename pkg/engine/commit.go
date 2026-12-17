@@ -49,7 +49,7 @@ func (e *Engine) Commit(ctx context.Context, s entity.ShareID, f entity.FileID, 
 	marks, err := e.syncMarks(sctx, b, fileID(f))
 	end(err)
 	if err != nil {
-		return vfserr.Verifier{}, 0, e.journalErr(err)
+		return vfserr.Verifier{}, 0, e.journalErr(b.dev, err)
 	}
 	if len(runs) > 0 {
 		// decision: appends and hole fills are never waited for: a crash
@@ -158,7 +158,7 @@ func (e *Engine) marksWait(ctx context.Context, b *binding, s entity.ShareID, f 
 		if !ok {
 			var err error
 			if marks, err = e.syncMarks(ctx, b, fileID(f)); err != nil {
-				return e.journalErr(err)
+				return e.journalErr(b.dev, err)
 			}
 		}
 	}
