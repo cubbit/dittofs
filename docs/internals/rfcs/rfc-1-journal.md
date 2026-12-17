@@ -1504,6 +1504,8 @@ synced, as its loss record says (below), and whether its loss is deferred
 ones in a bounded ring, each with a sequence number, and counts them all
 ([§3.9](#3.9%20Metrics)), so a poller sees every new event or knows how many it missed. The
 engine logs each one.
+Which losses may happen, and what each must report, is
+[RFC 0 §10.4](rfc-0-data-lifecycle.md#10.4%20What%20a%20user%20is%20promised%20about%20damaged%20data)'s; this section is how the journal records and reports them.
 
 **A loss is a record, and it names the exact record lost.** The journal appends
 a **loss record** for each record piece a loss event drops ([RFC 28 §2.3](rfc-28-journal-format.md#2.3%20Records)) before it
@@ -1639,7 +1641,8 @@ times `WriteAt` and counts read hits and misses itself. The counters live in
 | `syncs`, `sync_failures` | syncs issued, and failed ([§5.2](#5.2%20Syncing)); syncs against writes shows whether group commit works |
 | `sync_reappended_bytes` | bytes re-appended to a new segment after a failed sync ([§5.3](#5.3%20A%20failed%20sync)) |
 | `headroom_draws` | records without bytes appended from the reserved headroom while the journal was at its limit; a roll's seal counts here without drawing the headroom's ledger ([§6](#6.%20Capacity)) |
-| `corrupt_extents` | extents dropped as corrupt ([RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records)), labelled `outcome` = `data_loss` (offloaded bit unset) or `repairable` (set). Any `data_loss` is an alert |
+| `corrupt_extents` | extents dropped because their record failed verification ([RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records)), labelled `outcome` = `data_loss` (offloaded bit unset) or `repairable` (set). Any `data_loss` is an alert |
+| `acknowledged_extents` | extents dropped by an operator's acknowledgement of an unread range ([RFC 28 §3.3](rfc-28-journal-format.md#An%20operator%20acknowledges%20a%20range%20that%20never%20reads)), labelled `outcome` = `data_loss` (offloaded bit unset) or `repairable` (set). No alert of its own: the range already paged as `journal_range_unreadable` before the operator acknowledged it ([RFC 0 §10.4](rfc-0-data-lifecycle.md#10.4%20What%20a%20user%20is%20promised%20about%20damaged%20data)) |
 | `stale_extents` | extents dropped as older than offloaded content ([RFC 28 §3.2](rfc-28-journal-format.md#3.2%20Offload%20state%20after%20recovery)) |
 | `superseded_extents` | extents `DropOlder` dropped as older than metadata ([§3.3](#3.3%20Offload)) |
 | `torn_tails` | torn tails truncated at open; one per crashed stream is normal |

@@ -1753,6 +1753,100 @@ cold read ([RFC 8 §7.5](rfc-8-engine.md#7.5%20An%20unreachable%20remote%20fails
 Background work — offload, sweep, repair — is not a client request and **MAY**
 wait longer, under its own stated bound.
 
+### 10.4 What a user is promised about damaged data
+
+This section covers damaged content: the journal's records and the remote
+tier's blocks. A lost metadata store is not damaged content. Its files revert
+to the newest catalog backup, by an import an operator runs (§10's
+**Metadata store lost**).
+
+Two distinctions decide every case below.
+
+- A write is **stable** once a stability point covers it, or once it was
+  written stable ([§5.1](#5.1%20Write)). Before that it is **unstable**. Stability is the
+  client's promise, so the promises below follow it. It is not a *committed*
+  existence, which is metadata's ([§4.2](#4.2%20The%20residency%20function)).
+- A fault is **recoverable** when it returns no bytes. Software cannot tell a
+  device being rebuilt from one gone for good, or a network outage from a lost
+  bucket, so such a fault may still pass. In the journal it leaves its record
+  **unread** ([RFC 28 §3.3](rfc-28-journal-format.md#A%20read%20that%20fails%20is%20not%20a%20record%20that%20does%20not%20verify)): a read fails with an I/O error, as it does on
+  a device gone offline. On the remote tier it is a store
+  that does not answer, or answers with a transient error. A fault is
+  **unrecoverable** when it proves the bytes gone. Either the bytes are
+  **corrupt**: they come back and fail their checksum ([RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records)). Or they
+  are proven gone: a crash's torn tail, a failed sync whose pages the
+  operating system may have discarded ([RFC 1 §5.3](rfc-1-journal.md#5.3%20A%20failed%20sync)), a device an operator states
+  lost, or an unread range an operator acknowledges. An unrecoverable fault
+  still loses nothing where another copy verifies: the remote tier for content
+  already offloaded, the journal's own copy for a failed sync window, and
+  **(cluster)** a replica.
+
+The system promises:
+
+1. **It tries to recover on its own.** It **SHOULD** try to recover every
+   recoverable fault, and **MUST NOT** wait for an operator to start the
+   attempt.
+2. **A failure to recover is never only a log line.** A recovery that succeeds
+   **MAY** be observable and **MAY** raise a health condition. A recovery that
+   fails, and a fault no recovery applies to, **MUST** be observable and
+   **MUST** raise a health condition ([RFC 25 §3.9](rfc-25-observability.md#3.9%20The%20condition%20registry)), naming what it affects. A
+   recovery fails once its bound has passed without producing the bytes, not at
+   the first error.
+3. **Stable data is never dropped silently.** Stable data that is lost
+   **MUST** read as **Lost**, never as zeros or as the content it replaced (I1).
+   The loss **MUST** be reported by a loss event naming the affected file
+   ([RFC 1 §3.8](rfc-1-journal.md#3.8%20Loss%20events)), or, where no file can be named, the location that held it,
+   and **MUST** page an operator ([RFC 25 §7](rfc-25-observability.md#7.%20Alerting)). A loss an operator
+   acknowledged was already paged as the unread range it came from (5), so it
+   pages nothing more.
+4. **Unstable data lost to an unrecoverable fault MAY be dropped without an
+   operator**, and the client **MUST** be told, so that it resends: on NFS by a
+   changed write verifier; **(SMB)** once the SMB adapter serves files, by the
+   failure of the next flush of each open across the loss. A dropped write
+   whose client is not told reads, from the client's side, as stable. **A
+   failed sync fails the operation that asked for it.** The flush, commit or
+   stable write waiting on the sync **MUST** return the error. Where none
+   waits, the next one naming each file with a write in the failed window
+   **MUST** return it ([RFC 1 §5.3](rfc-1-journal.md#5.3%20A%20failed%20sync)). A write the client was told failed
+   was never stable, so its loss is not a drop this section forbids.
+5. **No data is dropped while a fault may still pass.** Under a recoverable
+   fault, stable and unstable data **MUST** stay held. Reads of it fail and
+   never serve older content; content the remote tier also holds is read from
+   there. Once its recovery fails (2), a health condition **MUST** name the
+   affected files where they can be known, and otherwise the location that
+   held them. The state ends on its own when the bytes read again. It also ends
+   when an operator acknowledges they never will, which makes the fault
+   unrecoverable and hands the data to 3 or 4 ([§10.2](#10.2%20No%20state%20requires%20intervention%20to%20leave)).
+
+The table below is informative. Each row points to the RFC that owns the
+behaviour.
+
+| Fault | Copy that may produce the bytes | Outcome | Reported | Owner |
+| --- | --- | --- | --- | --- |
+| crash, torn tail | none: the records were never synced | dropped as never written; the restart changes the write verifier, so the client resends (4) | **MAY** | [RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records) |
+| checksum fails, offloaded content | the remote tier | fetched again (1) | **MAY** | [RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records) |
+| checksum fails, dirty content | none | **Lost** (3), or, before its stability point, dropped and the client resends (4) | **MUST**, a page | [RFC 1 §3.8](rfc-1-journal.md#3.8%20Loss%20events) |
+| read fails with an I/O error | the device | held as unread; reads fail until it reads again or an operator acknowledges it (1, 5) | **MUST**, once the bounded retry fails | [RFC 28 §3.3](rfc-28-journal-format.md#A%20read%20that%20fails%20is%20not%20a%20record%20that%20does%20not%20verify), [RFC 8 §11.1](rfc-8-engine.md#11.1%20Health%20is%20derived%20from%20recent%20outcomes%2C%20offload%20included) |
+| remote unreachable, or a transient error | the remote tier | dirty content stays in the journal; reads of remote content fail until it answers (1, 5) | **MUST**, once the store turns unhealthy | [RFC 3 §2.8](rfc-3-syncer.md#2.8%20An%20unhealthy%20store%20refuses%20work), [RFC 8 §7.5](rfc-8-engine.md#7.5%20An%20unreachable%20remote%20fails%20the%20read%2C%20distinguishably) |
+| failed sync, bytes that match the checksum kept at write | the journal's own copy, or a read that matches that checksum | written again, nothing lost (1) | **MAY** | [RFC 1 §5.3](rfc-1-journal.md#5.3%20A%20failed%20sync) |
+| failed sync, no such bytes | none: the operating system may have dropped them | the waiting flush fails and the client resends (4) | **MUST** | [RFC 1 §5.3](rfc-1-journal.md#5.3%20A%20failed%20sync) |
+| journal device lost | the remote tier, for offloaded content | shares refused until an operator acknowledges the loss | **MUST** | [RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing) |
+
+> decision: rule 4 requires a resend signal, though the loss itself is
+> allowed, because the only party that still holds an unstable write is its
+> client, and a client told nothing discards its copy at its next commit. The
+> one exception is [§4.2](#4.2%20The%20residency%20function)'s: an unflushed write on a non-persistent SMB open
+> has no signal to give. Overturned by a protocol that lets the server ask for a
+> resend without changing the identity every client compares.
+
+> decision: a record that returns bytes failing its checksum is unrecoverable,
+> even on a device that may later repair it, such as a mirror rebuilt from its
+> good half. The loss is final, and stands if its bytes later come back right.
+> Holding it instead would keep every such extent unreadable for as long as
+> the device might repair it, with nothing to say when that ends. Overturned by
+> devices seen returning wrong bytes that a later read, after a rebuild,
+> returns right.
+
 ## 11. Open questions
 
 1. **What a retried transaction may close over** ([§9.2](#9.2%20Conflicts%20and%20their%20retries)) — a retried closure

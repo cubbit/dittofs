@@ -1543,7 +1543,17 @@ corruption. It keeps them held, and the segment holding it is **suspect**,
 reported and counted ([RFC 1 §3.7](rfc-1-journal.md#3.7%20State%20introspection)), until a read of the record returns bytes,
 which are then checked as any record's are. Every access to the record — a
 read, an offload, a repack — tries that read again, so the state ends once the
-device reads again.
+device reads again. This is [RFC 0 §10.4](rfc-0-data-lifecycle.md#10.4%20What%20a%20user%20is%20promised%20about%20damaged%20data)'s recoverable fault, and the rules
+below keep its promises 1, 2 and 5.
+
+**While an open journal reports a range as unread, it re-reads the range
+every 60 s** ([RFC 1 §4.4](rfc-1-journal.md#4.4%20Inspection)). The re-read is one attempt, as any later access
+is. One that returns bytes ends the unread state as any read does: the bytes
+are checked as any record's are. So a range nothing accesses still ends once
+the device heals. A read whose bytes come back within the bounded attempts
+leaves nothing unread, so no range is reported for it. While a range is
+reported, the engine raises `journal_range_unreadable` for it, naming the
+segment and the range ([RFC 8 §11.1](rfc-8-engine.md#11.1%20Health%20is%20derived%20from%20recent%20outcomes%2C%20offload%20included)).
 
 > decision: an I/O error suspends, a bad checksum discards. A failed read
 > returned no bytes, and the device may return them later or after a repair; a
@@ -1553,13 +1563,17 @@ device reads again.
 > back as bad bytes, so it is never discarded silently. Revisit if a device is
 > seen returning an I/O error for a torn write.
 
-> decision: no timer retries an unread record; offload and repack revisit every
-> dirty one, and a record nothing touches stays suspect until it is next read.
+> decision: no timer retries an unread record other than the 60 s re-read of
+> its reported range; offload and repack revisit every dirty one, and the
+> re-read reaches a record nothing else touches, so its health condition clears
+> within a minute of the device healing. A shorter period would load a failing
+> device with reads that cannot succeed.
 > A read blocked in the kernel cannot be cancelled, and the kernel has retried
 > before returning the error, so the 15 s bounds starting an attempt, not the
 > total: with attempts of similar length the total stays under about 30 s, and
-> the request is answered at its deadline whatever the attempt does. Overturned by suspect segments seen
-> outliving their fault because nothing read them.
+> the request is answered at its deadline whatever the attempt does. Overturned by
+> re-reads seen to slow a device's own rebuild, or a condition an operator needs
+> cleared sooner than a minute after the device heals.
 
 Two sites resolve an unread record rather than hold it, because each has
 another answer than waiting:

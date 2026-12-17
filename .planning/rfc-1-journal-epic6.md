@@ -304,7 +304,7 @@ are epic 9's; and the scan's resynchronisation (RFC 28 §3.3) is epic 7's.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R48 | The loss generation is raised by one on every loss event of a corrupt extent whose offloaded bit was unset, and on every failed sync window, once per window, not once per record | MUST | RFC 1 §3.8 | T6.2, T6.4 |
+| R48 | The loss generation is raised by one on every loss event of a corrupt or acknowledged extent whose offloaded bit was unset, and on every failed sync window, once per window, not once per record | MUST | RFC 1 §3.8 | T6.2, T6.4 |
 | R49 | It does not rise for a loss of content the remote tier holds: a corrupt extent whose offloaded bit was set, or a stale one whatever its bit. The event still reports the bit as it was | MUST NOT | RFC 1 §3.8 | T6.2 |
 | R50 | A failed sync resolved by re-appending does not raise it | MUST NOT | RFC 1 §3.8, §5.3 | T6.2, T6.5 |
 | R51 | It is raised before the event is published and before any `Sync` the failure fails returns | invariant | RFC 1 §3.8, §5.3 | T6.2, T6.4 |
@@ -742,9 +742,11 @@ pkg/journal/
   including those that fell out, and `Place(found at open)` for E7 (R46). The counters
   `corrupt_extents` (labelled `outcome` = `data_loss` or `repairable`) and `stale_extents`. A
   record already named by a loss record, in the ring or appended in this process, is not named
-  again (R47). `Lose` calls nothing outside the journal (R45). In
+  again (R47). The counter `acknowledged_extents`, labelled `outcome` the same way, counts the
+  extents an operator's acknowledgement of an unread range drops; `corrupt_extents` counts only
+  extents whose record failed verification. `Lose` calls nothing outside the journal (R45). In
   `internal/durability/generation.go`: the per-directory registry of D7, with the failed-sequence
-  list R34 and R83 share and the generation drawn from it, `Generation() uint64`, and its raising inside `Lose`: by one for a corrupt extent
+  list R34 and R83 share and the generation drawn from it, `Generation() uint64`, and its raising inside `Lose`: by one for a corrupt or acknowledged extent
   whose bit was unset, never for a corrupt extent whose bit was set or a stale one; and
   `RaiseWindow()` for a failed window, once per window, which T6.4 and T6.6 call. The raise
   happens before the event is published and before a failing `Sync` returns. The `decision:` and
@@ -761,7 +763,8 @@ pkg/journal/
   - `Lose` for a sequence number a loss record already names appends nothing and publishes
     nothing.
   - `corrupt_extents` is labelled `data_loss` when the bit was unset and `repairable` when set,
-    and a stale loss moves `stale_extents`.
+    an acknowledged loss moves `acknowledged_extents`, labelled the same way, and not
+    `corrupt_extents`, and a stale loss moves `stale_extents`.
   - With the journal at its maximum, a loss record is appended from the headroom.
   - A deferred loss appends no record, still drops the extent, raises the generation, publishes
     the event marked deferred and, if synced, is yielded by `Since` until `Settle` covers it.
@@ -770,8 +773,8 @@ pkg/journal/
     per-directory list. (The same in a read-only journal is T6.6's.)
   - A synced loss is a marker E4 yields to `Since` until `Settle` covers its version; an unsynced
     one is not.
-  - One corrupt dirty extent raises the generation by one; one corrupt offloaded extent and one
-    stale extent leave it where it was.
+  - One corrupt dirty extent raises the generation by one, as does one acknowledged dirty
+    extent; one corrupt offloaded extent and one stale extent leave it where it was.
   - A window with 50 records raises it once, and one resolved by re-appending not at all.
   - At the moment the event is readable in `Stats`, the generation already includes it; at the
     moment a failing `Sync` returns, it does.
