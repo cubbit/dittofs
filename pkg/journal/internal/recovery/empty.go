@@ -855,8 +855,8 @@ func (e *emptying) finish(ctx context.Context, id core.SegmentID, target core.Se
 // the older copies are gone, or the next open serves the twin again. The
 // hazard: a freed take below the floor would hold the only verifying copy
 // under the twin, which the next open serves rotten; so such a take is
-// skipped, never drawn, and a
-// low reserve spare is drawn only under a fresh id above the floor. When
+// skipped, never drawn, and a low reserve spare is drawn only under a fresh
+// id above the floor. When
 // every freed take is below the floor and the pool and headroom hold no
 // spare, the draw falls back to a past-limit make: the copy is never placed
 // low, and the open fails only if that draw itself fails, the ended segment

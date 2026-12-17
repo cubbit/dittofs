@@ -335,10 +335,10 @@ func scanSegment(rd *reader, identity core.JournalID, info SegmentInfo, skip map
 // classing's corrupt arm reads — walks with Newest set, so its records past
 // the synced-through stay for the tail proof rather than the kinds pass's
 // payload fold. forceScan turns the catalogue off, the test-only switch a
-// source-compare check needs. skip
-// holds placements the tail proof judged torn, handed to the walk: a named
-// segment read by its catalogue is a sealed predecessor the proof never
-// judges, so no skipped placement lies there.
+// source-compare check needs. skip holds placements the tail proof judged
+// torn, handed to the walk: a named segment read by its catalogue is a
+// sealed predecessor the proof never judges, so no skipped placement lies
+// there.
 func readSegment(rd *reader, identity core.JournalID, info SegmentInfo, named map[core.SegmentID]bool, forceScan bool, skip map[index.RecordAt]bool) (segmentScan, error) {
 	newest := !named[info.ID]
 	if forceScan || info.Unverified || !named[info.ID] {
@@ -806,10 +806,10 @@ func rebuildIndex(ctx context.Context, rd *reader, identity core.JournalID, own 
 	if verr := ks.verifyRemainders(rd, identity, scans); verr != nil {
 		return rebuilt{}, kindResults{}, tails{}, verr
 	}
-	// The newest segments' own synced records verify before the classing
-	// too, after the kinds pass has said which records its rules own, so a
-	// synced record the open itself found rotten reaches the classing as
-	// the corrupt drop it is.
+	// The scanned segments' live write and fill payloads verify before the
+	// classing too, after the kinds pass has said which records its rules
+	// own, so a live payload the open itself found rotten reaches the
+	// classing as the corrupt drop it is.
 	if verr := ks.confineRotten(rd, identity, scans); verr != nil {
 		return rebuilt{}, kindResults{}, tails{}, verr
 	}

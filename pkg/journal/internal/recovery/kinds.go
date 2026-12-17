@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"math"
 	"slices"
 	"sort"
 
@@ -973,22 +972,38 @@ type payloadCandidate struct {
 	rem  []core.Extent
 }
 
+// splitOverlap splits e around its overlap with cover: the parts before and
+// after it, the overlapping span, and whether they overlap at all.
+func splitOverlap(e, cover core.Extent) (before, over, after core.Extent, ok bool) {
+	end, coverEnd := e.Off+e.Len, cover.Off+cover.Len
+	lo, hi := max(e.Off, cover.Off), min(end, coverEnd)
+	if lo >= hi {
+		return core.Extent{}, core.Extent{}, core.Extent{}, false
+	}
+	if e.Off < lo {
+		before = core.Extent{Off: e.Off, Len: lo - e.Off}
+	}
+	over = core.Extent{Off: lo, Len: hi - lo}
+	if hi < end {
+		after = core.Extent{Off: hi, Len: end - hi}
+	}
+	return before, over, after, true
+}
+
 // subtract removes cover from the candidate's remaining runs.
 func (c *payloadCandidate) subtract(cover core.Extent) {
-	coverEnd := cover.Off + cover.Len
-	out := make([]core.Extent, 0, len(c.rem))
+	out := make([]core.Extent, 0, len(c.rem)+1)
 	for _, r := range c.rem {
-		end := r.Off + r.Len
-		lo, hi := max(r.Off, cover.Off), min(end, coverEnd)
-		if lo >= hi {
+		before, _, after, ok := splitOverlap(r, cover)
+		if !ok {
 			out = append(out, r)
 			continue
 		}
-		if r.Off < lo {
-			out = append(out, core.Extent{Off: r.Off, Len: lo - r.Off})
+		if before.Len > 0 {
+			out = append(out, before)
 		}
-		if hi < end {
-			out = append(out, core.Extent{Off: hi, Len: end - hi})
+		if after.Len > 0 {
+			out = append(out, after)
 		}
 	}
 	c.rem = out
@@ -1028,18 +1043,6 @@ func (cs *candidateFile) eachOverlap(e core.Extent, fn func(*payloadCandidate)) 
 	}
 }
 
-// coverageReach is the file span a content record removes or replaces.
-func coverageReach(rec index.Record) core.Extent {
-	switch rec.Kind {
-	case index.RecTruncate:
-		return core.Extent{Off: rec.Off, Len: math.MaxInt64 - rec.Off}
-	case index.RecDelete:
-		return core.Extent{Off: 0, Len: math.MaxInt64}
-	default:
-		return core.Extent{Off: rec.Off, Len: rec.Len}
-	}
-}
-
 // payloadMark is one record that sets or clears a content piece's offloaded
 // bit: an offloaded record, an unmark, or a fill's own mark.
 type payloadMark struct {
@@ -1050,6 +1053,15 @@ type payloadMark struct {
 	at      uint32
 }
 
+func comparePayloadMarks(a, b payloadMark) int {
+	return cmp.Or(cmp.Compare(a.numbers.Seq, b.numbers.Seq),
+		cmp.Compare(a.segment, b.segment), cmp.Compare(a.at, b.at))
+}
+
+func sortPayloadMarks(marks []payloadMark) {
+	slices.SortStableFunc(marks, comparePayloadMarks)
+}
+
 // offloadedRun is a span of a record's extent with one offloaded bit.
 type offloadedRun struct {
 	extent    core.Extent
@@ -1058,28 +1070,27 @@ type offloadedRun struct {
 
 // setOffloaded sets runs' bit over cover.
 func setOffloaded(runs []offloadedRun, cover core.Extent, offloaded bool) []offloadedRun {
-	coverEnd := cover.Off + cover.Len
-	out := make([]offloadedRun, 0, len(runs)+1)
+	out := make([]offloadedRun, 0, len(runs)+2)
 	for _, r := range runs {
-		end := r.extent.Off + r.extent.Len
-		lo, hi := max(r.extent.Off, cover.Off), min(end, coverEnd)
-		if lo >= hi {
+		before, over, after, ok := splitOverlap(r.extent, cover)
+		if !ok {
 			out = append(out, r)
 			continue
 		}
-		if r.extent.Off < lo {
-			out = append(out, offloadedRun{extent: core.Extent{Off: r.extent.Off, Len: lo - r.extent.Off}, offloaded: r.offloaded})
+		if before.Len > 0 {
+			out = append(out, offloadedRun{extent: before, offloaded: r.offloaded})
 		}
-		out = append(out, offloadedRun{extent: core.Extent{Off: lo, Len: hi - lo}, offloaded: offloaded})
-		if hi < end {
-			out = append(out, offloadedRun{extent: core.Extent{Off: hi, Len: end - hi}, offloaded: r.offloaded})
+		out = append(out, offloadedRun{extent: over, offloaded: offloaded})
+		if after.Len > 0 {
+			out = append(out, offloadedRun{extent: after, offloaded: r.offloaded})
 		}
 	}
 	return out
 }
 
 // recordOffloaded answers whether every byte of extent at version is
-// offloaded after its file's marks, applied in sequence order.
+// offloaded after its file's marks: marks whose version is at or above
+// version apply in sequence order, and lower-version marks are skipped.
 func recordOffloaded(extent core.Extent, version core.Version, marks []payloadMark) bool {
 	runs := []offloadedRun{{extent: extent}}
 	for _, m := range marks {
@@ -1097,18 +1108,23 @@ func recordOffloaded(extent core.Extent, version core.Version, marks []payloadMa
 }
 
 // markDropsOffloaded fills the offloaded bit of every write or fill drop the
-// open confined, from the marks the rebuilt file replays: an unmark clears
-// what an offloaded record or a fill's own mark set, in sequence order.
+// open confined, from the scans' effective marks replayed in sequence order:
+// an unmark clears what an offloaded record or a fill's own mark set. A fill
+// drop's own mark is added because the confined fill was filtered out of the
+// collected marks.
 func (ks *kindState) markDropsOffloaded(scans []segmentScan) {
 	files := map[core.FileID]bool{}
+	var drops []*droppedRecord
 	for i := range scans {
-		for _, d := range scans[i].Dropped {
+		for j := range scans[i].Dropped {
+			d := &scans[i].Dropped[j]
 			if knownLoss(d.Header) {
 				files[d.Header.File] = true
+				drops = append(drops, d)
 			}
 		}
 	}
-	if len(files) == 0 {
+	if len(drops) == 0 {
 		return
 	}
 	marksByFile := map[core.FileID][]payloadMark{}
@@ -1123,52 +1139,49 @@ func (ks *kindState) markDropsOffloaded(scans []segmentScan) {
 			switch rec.Kind {
 			case index.RecOffloaded, index.RecUnmark, index.RecFill:
 				marksByFile[rec.File] = append(marksByFile[rec.File], payloadMark{
-					kind: rec.Kind, numbers: rec.Numbers, extent: coverageReach(rec),
+					kind: rec.Kind, numbers: rec.Numbers, extent: rec.Reach(),
 					segment: rec.Segment, at: rec.At,
 				})
 			}
 		}
 	}
 	for _, marks := range marksByFile {
-		slices.SortStableFunc(marks, func(a, b payloadMark) int {
-			return cmp.Or(cmp.Compare(a.numbers.Seq, b.numbers.Seq),
-				cmp.Compare(a.segment, b.segment), cmp.Compare(a.at, b.at))
-		})
+		sortPayloadMarks(marks)
 	}
-	for i := range scans {
-		for j := range scans[i].Dropped {
-			d := &scans[i].Dropped[j]
-			if !knownLoss(d.Header) {
-				continue
-			}
-			marks := marksByFile[d.Header.File]
-			if d.Header.Kind == format.KindFill {
-				marks = slices.Clone(marks)
-				marks = append(marks, payloadMark{
-					kind:    index.RecFill,
-					numbers: index.Numbers{Version: d.Header.Version, Seq: d.Header.Seq},
-					extent:  d.Header.Extent, segment: scans[i].ID, at: uint32(d.Header.Offset),
-				})
-				slices.SortStableFunc(marks, func(a, b payloadMark) int {
-					return cmp.Or(cmp.Compare(a.numbers.Seq, b.numbers.Seq),
-						cmp.Compare(a.segment, b.segment), cmp.Compare(a.at, b.at))
-				})
-			}
-			d.Offloaded = recordOffloaded(d.Header.Extent, d.Header.Version, marks)
+	for _, d := range drops {
+		marks := marksByFile[d.Header.File]
+		if d.Header.Kind == format.KindFill {
+			marks = slices.Clone(marks)
+			marks = append(marks, payloadMark{
+				kind:    index.RecFill,
+				numbers: index.Numbers{Version: d.Header.Version, Seq: d.Header.Seq},
+				extent:  d.Header.Extent, segment: d.Header.Segment, at: uint32(d.Header.Offset),
+			})
+			sortPayloadMarks(marks)
 		}
+		d.Offloaded = recordOffloaded(d.Header.Extent, d.Header.Version, marks)
 	}
 }
 
-// confineRotten reads the payload of every live write and fill record in the
-// segments the open scans (the walk, never a verified catalog), the segment
-// proving the record synced — an unnamed segment sealed below its marker, a
-// record its synced-through reaches, or a segment a successor names — and
-// confines each one whose body fails its checksum, filing one corrupt drop
-// with the synced flag the proof carried (the classing's corrupt arm reports
-// it: damaged, a loss record appended at open, no cut, the segment's fate
-// the classing's verdicts alone). A record ending past the synced-through in
-// the newest segment is left wholly to the tail proof, whose first reads
-// answer it.
+// outranksCandidate reports whether rec hides c's bytes in the rebuilt
+// index: a write, fill or release outranks by its full numbers pair, while a
+// removal or clone target masks content strictly below its version.
+func outranksCandidate(rec index.Record, c *payloadCandidate) bool {
+	switch rec.Kind {
+	case index.RecWrite, index.RecFill, index.RecRelease:
+		return rec.Numbers.Compare(c.rec.Numbers) > 0
+	default:
+		return rec.Numbers.Version.Compare(c.rec.Numbers.Version) > 0
+	}
+}
+
+// confineRotten reads the payload of every live write and fill in the
+// segments the open scans (the walk, never a verified catalog), as far as
+// the segment proves the record synced — an unnamed segment sealed below its
+// marker, a record its synced-through reaches, or a segment a successor
+// names — and confines each one whose body fails its checksum, filing one
+// synced corrupt drop for the classing to report. A record ending past the
+// synced-through in the newest segment is left to the tail proof.
 //
 // A record wholly covered by a higher-precedence write, removal or synced
 // loss is not held and its payload is neither read nor reported. The fold
@@ -1195,7 +1208,10 @@ func (ks *kindState) confineRotten(rd *reader, identity core.JournalID, scans []
 			continue
 		}
 		for _, rec := range sc.Records {
-			if rec.Kind != index.RecWrite && rec.Kind != index.RecFill || rec.Len <= 0 {
+			if rec.Kind != index.RecWrite && rec.Kind != index.RecFill {
+				continue
+			}
+			if rec.Len <= 0 {
 				continue
 			}
 			if ks.withheldWhole(rec) {
@@ -1240,20 +1256,13 @@ func (ks *kindState) confineRotten(rd *reader, identity core.JournalID, scans []
 			if ks.confined[index.RecordAt{Segment: rec.Segment, Offset: rec.At}] {
 				continue
 			}
-			reach := coverageReach(rec)
+			reach := rec.Reach()
 			if reach.Len <= 0 {
 				continue
 			}
 			cs.eachOverlap(reach, func(c *payloadCandidate) {
-				switch rec.Kind {
-				case index.RecWrite, index.RecFill, index.RecRelease:
-					if rec.Numbers.Compare(c.rec.Numbers) <= 0 {
-						return
-					}
-				default:
-					if rec.Numbers.Version.Compare(c.rec.Numbers.Version) <= 0 {
-						return
-					}
+				if !outranksCandidate(rec, c) {
+					return
 				}
 				c.subtract(reach)
 			})

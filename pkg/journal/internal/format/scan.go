@@ -159,12 +159,11 @@ func ScanSegment(r io.ReaderAt, size int64, identity core.JournalID, segment cor
 //
 // decision: the bodies are skipped because the two checksums are separate —
 // the header verifies on its own, so the walk can find a record's boundaries
-// without reading its payload. Recovery's rebuild verifies each live write
-// and fill of the scanned segments whole after the walk (recovery/kinds.go),
-// and every other payload is verified wherever it is handed out; a
-// header-only walk keeps the payloads of dead records and catalogued
-// segments unread, and leaves the live-body reads to the fold that knows
-// liveness.
+// without reading its payload. Recovery's rebuild reads and verifies each
+// live write and fill of the scanned segments whole after the walk
+// (recovery/kinds.go); a header-only walk keeps dead records' and catalogued
+// segments' payloads unread. Overturned by a profile showing the walk's own
+// body reads cheaper than the separate pass.
 func ScanSegmentHeaders(r io.ReaderAt, size int64, identity core.JournalID, segment core.SegmentID) (Scan, error) {
 	return scan(r, size, identity, segment, true)
 }

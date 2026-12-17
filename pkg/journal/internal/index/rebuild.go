@@ -508,6 +508,9 @@ func reachOf(kind RecordKind, off, n int64) core.Extent {
 	}
 }
 
+// Reach returns the file span the record covers, removes or replaces.
+func (r Record) Reach() core.Extent { return reachOf(r.Kind, r.Off, r.Len) }
+
 // replayFile rebuilds one file from its buffered records, under its lock.
 func (b *rebuilder) replayFile(f *file, id core.FileID, recs []bufRec, retained []Retained, marks []HoldMark) error {
 	// A. Note every record's segment, tag and extent in the drop ranges,

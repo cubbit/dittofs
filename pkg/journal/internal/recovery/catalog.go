@@ -17,10 +17,12 @@ import (
 // catalogue's own read fills it for every record it confines, and the
 // tail's classing owns what it carries.
 type droppedRecord struct {
-	Entry     format.CatalogEntry
-	Header    format.RecordHeader
-	Err       error
-	Synced    bool
+	Entry  format.CatalogEntry
+	Header format.RecordHeader
+	Err    error
+	Synced bool
+	// Offloaded is the bit markDropsOffloaded computes for a write or fill
+	// drop before the classing reports it.
 	Offloaded bool
 }
 

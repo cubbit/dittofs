@@ -608,6 +608,21 @@ func TestATrailerProvenPredecessorReleasesItsTake(t *testing.T) {
 	wantCutLeft(t, r, st2, 1, before[format.SegmentName(1)])
 }
 
+// plantSealedPredecessor seals segment 1's bytes seg below its marker with
+// no catalog, and plants segment 2 with succ naming 1 as its predecessor.
+func plantSealedPredecessor(t *testing.T, seg []byte, succ raw.Record) *rig {
+	t.Helper()
+	seg = append(seg, raw.SealMarker{Identity: journalID, Segment: 1, Offset: uint64(len(seg))}.Bytes()...)
+	succ.Identity, succ.Segment, succ.RecordOffset = journalID, 2, uint32(format.SegmentHeaderSize)
+	seg2 := append(raw.SegmentHeader{Identity: journalID, ID: 2, Predecessor: 1}.Bytes(), succ.Bytes()...)
+
+	r := newRig(t)
+	r.writeFormat()
+	r.plantSeg(1, seg)
+	r.plantSeg(2, seg2)
+	return r
+}
+
 // TestASealedScannedPredecessorConfinesARottenPayload holds that a scanned
 // segment without a catalog payload-verifies its live records at open: a
 // write in a sealed predecessor whose header verifies and whose payload rots
@@ -616,16 +631,7 @@ func TestATrailerProvenPredecessorReleasesItsTake(t *testing.T) {
 func TestASealedScannedPredecessorConfinesARottenPayload(t *testing.T) {
 	seg := buildSeg(1, writeRec(200, 1, 0, 64))
 	seg[format.SegmentHeaderSize+format.RecordHeaderSize+8+2] ^= 0xff // the write's payload
-	seg = append(seg, raw.SealMarker{Identity: journalID, Segment: 1, Offset: uint64(len(seg))}.Bytes()...)
-
-	succ := writeRec(201, 2, 0x100, 16)
-	succ.Identity, succ.Segment, succ.RecordOffset = journalID, 2, uint32(format.SegmentHeaderSize)
-	seg2 := append(raw.SegmentHeader{Identity: journalID, ID: 2, Predecessor: 1}.Bytes(), succ.Bytes()...)
-
-	r := newRig(t)
-	r.writeFormat()
-	r.plantSeg(1, seg)
-	r.plantSeg(2, seg2)
+	r := plantSealedPredecessor(t, seg, writeRec(201, 2, 0x100, 16))
 	st := runTails(t, r)
 
 	if got := st.Tails.Corrupt; len(got) != 1 || got[0].Segment != 1 ||
@@ -653,16 +659,7 @@ func TestScannedPredecessorFillDropIsOffloaded(t *testing.T) {
 	})
 	seg := buildSeg(1, fill)
 	seg[format.SegmentHeaderSize+format.RecordHeaderSize+2] ^= 0xff
-	seg = append(seg, raw.SealMarker{Identity: journalID, Segment: 1, Offset: uint64(len(seg))}.Bytes()...)
-
-	succ := writeRec(201, 201, 0x100, 16)
-	succ.Identity, succ.Segment, succ.RecordOffset = journalID, 2, uint32(format.SegmentHeaderSize)
-	seg2 := append(raw.SegmentHeader{Identity: journalID, ID: 2, Predecessor: 1}.Bytes(), succ.Bytes()...)
-
-	r := newRig(t)
-	r.writeFormat()
-	r.plantSeg(1, seg)
-	r.plantSeg(2, seg2)
+	r := plantSealedPredecessor(t, seg, writeRec(201, 201, 0x100, 16))
 	st := runTails(t, r)
 
 	if got := st.Tails.Corrupt; len(got) != 1 || !got[0].Drop.Offloaded {
@@ -690,16 +687,7 @@ func TestConfineRottenSkipsCoveredPayloads(t *testing.T) {
 	payloadAt := func(recAt int64) int64 { return recAt + raw.WriteMTimeOffset + 8 }
 	seg[payloadAt(atOverwritten)+3] ^= 0xff
 	seg[payloadAt(atPunched)+5] ^= 0xff
-	seg = append(seg, raw.SealMarker{Identity: journalID, Segment: 1, Offset: uint64(len(seg))}.Bytes()...)
-
-	succ := writeRec(105, 205, 0x300, 16)
-	succ.Identity, succ.Segment, succ.RecordOffset = journalID, 2, uint32(format.SegmentHeaderSize)
-	seg2 := append(raw.SegmentHeader{Identity: journalID, ID: 2, Predecessor: 1}.Bytes(), succ.Bytes()...)
-
-	r := newRig(t)
-	r.writeFormat()
-	r.plantSeg(1, seg)
-	r.plantSeg(2, seg2)
+	r := plantSealedPredecessor(t, seg, writeRec(105, 205, 0x300, 16))
 	rec := newReadsOf(r.seam.FS())
 	deps := r.runDeps()
 	deps.FS = rec

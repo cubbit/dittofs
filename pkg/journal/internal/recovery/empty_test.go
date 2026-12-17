@@ -1835,8 +1835,9 @@ func TestTheGreatestMarkOfASegmentClassesTheRotAsSynced(t *testing.T) {
 // copy rots too, through the loss leg carrying a third copy from the sealed
 // segment 5. A carry into the take below the twin would lose to it at the
 // next open while a catalogued twin's payload stays unverified, and the take
-// would go as unheld; the carry draws above the twin, and a copy still verifies after
-// the second open, segment 5's other record superseded before it.
+// would go as unheld; the carry draws above the twin, and a copy still
+// verifies after the second open, segment 5's other record superseded before
+// it.
 func TestACarryOverARottenTwinSkipsAFreedTakeBelowIt(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
