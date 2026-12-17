@@ -21,6 +21,22 @@ type droppedRecord struct {
 	Header format.RecordHeader
 	Err    error
 	Synced bool
+	// fromKinds marks a drop the payload fold appended, so a second rebuild
+	// pass replaces the first pass's fold drops with its own rather than
+	// duplicating them.
+	fromKinds bool
+	// recordLen is the original record's payload length when a partial-run
+	// drop's header carries only one held run's extent.
+	recordLen int64
+	// markProven marks a corrupt drop the tail proof found below a mark's
+	// Through, re-judged by the second pass's copy subtraction.
+	markProven bool
+	// fromMarks marks a corrupt drop the marks raise appended, re-judged by
+	// the second pass's liveness and copy subtraction.
+	fromMarks bool
+	// Offloaded is the bit markCorruptOffloaded computes for a write or fill
+	// drop once the tail proof has collected every corrupt drop.
+	Offloaded bool
 }
 
 // headerFromEntry is the header a catalogue entry claims for its record:

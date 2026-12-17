@@ -9,6 +9,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
+	"github.com/cubbit/dittofs/pkg/journal/internal/index"
 )
 
 // fateKind says what the open does with one segment's tail.
@@ -65,6 +66,17 @@ func (c corruptRecord) at() int64 {
 	return c.header().Offset
 }
 
+// span is the record slot the drop names, from the header's offset to the end
+// of the original record even when a partial-run drop's extent names only a
+// held run.
+func (c corruptRecord) span() (int64, int64) {
+	h := c.header()
+	if c.Drop.recordLen > 0 {
+		return h.Offset, h.Offset + format.RecordSize(h.Kind, c.Drop.recordLen)
+	}
+	return h.Offset, h.Offset + h.Size()
+}
+
 // tails is the classing's answer for every own and unverified-header segment.
 type tails struct {
 	// Fates holds one fate per segment, ascending by id.
@@ -76,6 +88,15 @@ type tails struct {
 	// Corrupt holds the corrupt drops, ascending by segment, then by the
 	// offset of the record the drop names.
 	Corrupt []corruptRecord
+
+	// removed holds the drops subtractCopies removed from Corrupt, kept so
+	// the second rebuild pass can reassess them when a justifying twin is
+	// excluded as torn or corrupt.
+	removed []corruptRecord
+
+	// payloadKnown carries the first pass's payload verdicts to the second
+	// rebuild pass, which re-reads only candidates the exclusions exposed.
+	payloadKnown map[index.RecordAt]bool
 
 	// TornTails counts the torn tails the cut-and-seal phase truncated, one
 	// per torn-tail fate whose cut it made durable. It is the count the
@@ -97,7 +118,8 @@ type tails struct {
 	Ranges []core.NamedRange
 
 	// Covered holds, per segment, the byte spans of corrupt drops a live
-	// twin accounted for, so the range needs no loss record.
+	// twin or a dead record's cover accounted for, so the range needs no
+	// loss record.
 	Covered map[core.SegmentID][][2]int64
 
 	// Unbounded holds named predecessors whose truncated-away suffix no
@@ -434,16 +456,16 @@ func classifyTails(rd *reader, identity core.JournalID, named, unverified map[co
 				tornSlot = true
 			}
 		}
-		// decision: only the newest segment of each stream has its
-		// sync-proven payloads read at open (the kinds pass's fold,
-		// confineRotten), so a record those reads find rotten reaches this
-		// loop as a drop the fold proved synced and the corrupt arm takes
-		// below; a record ending past the synced-through belongs to the
-		// tail proof instead. Every other segment's payload is read by no
-		// open phase, so its rot is caught by the read that serves the
-		// record's extent, through the corrupt path that raises the loss
-		// event and drops it, and stays unreported until something reads
-		// it.
+		// decision: the kinds pass's fold (verifyPayloads) verifies every
+		// live record payload in the segments the open scans, so a record
+		// those reads find rotten reaches this loop as a drop proved synced
+		// and the corrupt arm takes below; a record ending past the
+		// synced-through in the newest segment belongs to the tail proof
+		// instead. A catalogued segment's content payloads are otherwise
+		// read by no open phase, so their rot is caught by the read that
+		// serves the record's extent, through the corrupt path that raises
+		// the loss event and drops it, and stays unreported until something
+		// reads it.
 		if damaged {
 			out.Damaged = append(out.Damaged, id)
 		}

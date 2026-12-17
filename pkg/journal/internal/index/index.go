@@ -347,6 +347,23 @@ func (ix *Index) SegmentGone(id core.FileID, seg core.SegmentID) {
 	})
 }
 
+// ClaimTag claims id for tag on an entry the index already holds and has no
+// owner. A file left with only a removal or loss marker after its content
+// was dropped needs its share's tag to stay listed by Files(tag), so the
+// engine replays the marker; an owned file and a file with no entry are left
+// alone. Both loss paths call it because a file whose only fed record was
+// confined or withheld first reaches the index through its loss marker:
+// applyCuts for a loss already on disk, and OpenLosses for a corrupt drop
+// the open appends or defers.
+func (ix *Index) ClaimTag(tag core.ShareTag, id core.FileID) {
+	_ = ix.fs.note(id, func(f *file) error {
+		if !f.tagged {
+			f.tagged, f.tag = true, tag
+		}
+		return nil
+	})
+}
+
 // NotePlaced notes a record the caller appended to its stream outside the
 // index's own publish calls — a carried header-only record, placed by a
 // reclamation pass the way the pass appends its content copies — over the

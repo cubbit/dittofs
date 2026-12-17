@@ -324,12 +324,12 @@ tests can cite them. Obligations E7b, E9a or E9b carry are in §1.2 and §4, not
 | R12 | On open the placement index is reconstructed, including a removal marker for every truncate, deallocate, delete and clone target record on disk and the fill floor buckets at the highest version on disk or in the floor; every rebuilt marker, and every synced loss record on disk but a `superseded` one, starts unsettled, so `Since` yields it until `Settle` covers it; precedence decides between two records covering one byte | MUST | RFC 28 §3.1, RFC 1 §3.10 | T7.2, T7.5, T7.6 |
 | R13 | The mapping from extents to records is derived: a catalog is never authoritative, the segments win where they disagree, and no second durable index or log of the catalog is kept | MUST NOT | RFC 28 §2.4 | T7.3 |
 | R14 | Recovery can rebuild by scan alone, and reads a sealed segment's catalog where it verifies | MUST, SHOULD adopted | RFC 28 §3.1 | T7.2, T7.3 |
-| R15 | Catalogs and scan produce an identical index | MUST | RFC 28 §3.1 | T7.3 |
+| R15 | Catalogs and scan produce an identical index wherever the records verify | MUST | RFC 28 §3.1 | T7.3 |
 | R16 | A short file, a trailer whose magic or checksum fails, no verifying seal marker for this segment at `footerOffset` − 32, an `entryCount` that does not fit, a footer checksum that fails, or a catalog layout version not recognised is "no footer": the segment is scanned, and none is an error | MUST | RFC 28 §2.4, §2.5 | T7.3 |
 | R17 | The active segments are always scanned, and a recycled segment's old trailer and footer are never read as its catalog | MUST | RFC 28 §2.4, §3.1 | T7.3 |
 | R18 | A header-only record whose payload the index needs (`loss`, `clone target`) is read at its catalog entry's `recordOffset` and verified like any record, and its header checked against the entry; a mismatch is corruption | MUST | RFC 28 §2.4 | T7.3 |
 | R19 | Recovery processes segments in any order, concurrently, and never depends on ascending segment order | MUST NOT | RFC 1 §4.3 | T7.2 |
-| R20 | A record wholly covered by a release, truncate, deallocate, delete, clone target or synced loss record that outranks it, named by a loss record (a `superseded` one only over its own extent), or of a tag a later forget record names, is not held, and recovery does not verify or report its payload; a record a `superseded` loss record names over part of its extent is held over the rest, which is verified, and dropped with a loss record of its own over each corrupt run | MUST NOT | RFC 28 §2.3, RFC 1 §3.8 | T7.2, T7.5 |
+| R20 | A record wholly covered by a write, fill, release, truncate, deallocate, delete, clone target or synced loss record that outranks it, named by a loss record (a `superseded` one only over its own extent), or of a tag a later forget record names, is not held, and recovery does not verify or report its payload; copies with equal numbers are both verified where scanned; a record a `superseded` loss record names over part of its extent is held over the rest, which is verified, and dropped with a loss record of its own over each corrupt run | MUST NOT | RFC 28 §2.3, RFC 1 §3.8 | T7.2, T7.5 |
 | R21 | A verifying header whose kind the segment's format version does not define fails the open in every range, the extension range included, and is never skipped by its length | invariant | RFC 28 §2.3 | T7.2 |
 | R22 | A record or a floor whose version has a non-zero epoch half, or a record whose version counter or sequence number is the largest 64-bit value, fails the open | MUST | RFC 1 §4.3 | T7.2, T7.6 |
 | R23 | An index over its extent bound at open still opens; `WriteAt` and `Fill` are then refused until the count drops below the bound | MUST | RFC 1 §4.2 | T7.6 |
@@ -669,9 +669,11 @@ test/journal/known.yaml  T7.12, T7.13, T7.15   entries removed and re-pointed
   segment's version does not define, a non-zero epoch, or a version counter or sequence number at
   the largest 64-bit value fails the open (R21, R22); a verifying `reconcile` or `reconciled`
   record fails it with `ErrNotImplemented` naming the kind and segment (D14, with its `decision:`
-  marker). The scanner's resync count is summed into `scan_resyncs` (R38, R66). The scan reads
-  headers only: a payload is read where a later subtask needs it (T7.3's header-only payloads,
-  T7.9's unproven tail, T7.13's copies), never for a record a later one wholly covers (R20).
+  marker). The scanner's resync count is summed into `scan_resyncs` (R38, R66). The walk reads
+  headers only; the kinds pass reads and verifies every live write and fill payload its proof
+  reaches in the scanned segments, never one a later record wholly covers (R20), and the tail
+  proof reads the unproven tails, leaving out each write and fill the index holds nowhere. A
+  catalogued segment leaves its content payloads to the read that would serve them.
 - **Acceptance criteria:**
   - A journal written, closed and rebuilt by scan alone holds exactly the extents the reference
     model holds, with the same versions and records.
@@ -685,14 +687,16 @@ test/journal/known.yaml  T7.12, T7.13, T7.15   entries removed and re-pointed
     and no segment changes.
   - A torn slot before a verifying record in a stream's newest segment is stepped over by
     resynchronising, and `scan_resyncs` counts one.
-  - A rebuild of segments that are not the newest of a stream reads no payload byte (the seam
-    counts reads).
+  - An open reads the payload of every live write and fill record in the segments it scans,
+    including those that are not the newest of a stream — the tail proof reads the unproven
+    tails — and none of a record a later one wholly covers (the seam counts reads).
 - **Tests:** scan-alone rebuild against the model over a seeded workload; shuffled-order and
   reader-count variants under `-race` (catches an order dependence or a race in the feed, R19);
   the kind-values and epoch rows (catches a skip by length, R21); the reconcile kinds (catches a
   kind decoded and ignored, D14); the `EIO` schedule on a segment read (catches a failed read
-  classed as zeros or as a bad record, R46); the torn slot (catches a resync not counted, R66); a seam read counter during rebuild (catches a
-  payload read, R20).
+  classed as zeros or as a bad record, R46); the torn slot (catches a resync not counted, R66); a
+  seam read counter during rebuild (catches a read of a covered record's payload, R20, and a
+  missing read of a live scanned one).
 
 ### T7.3 Rebuild by catalog
 
@@ -746,8 +750,8 @@ test/journal/known.yaml  T7.12, T7.13, T7.15   entries removed and re-pointed
   notes (the failed slot no record proves; the forward search's cost) go at the forward search.
   `FuzzOpen` (rule 2).
 - **Acceptance criteria:**
-  - In the newest segment, A and B synced, C written, A's payload corrupted: A is corruption, B is
-    held, C is cut as a torn tail.
+  - In the newest segment, A and B synced, C written, A's payload corrupted: the open verifies
+    the live payload and confines A as corruption, B is held, C is cut as a torn tail.
   - A zero slot with a verifying record after it is stepped over and reported as nothing; the
     same zeros below a later record's synced-through offset are corruption.
   - A segment named as a predecessor and truncated mid-record fails the open naming its missing

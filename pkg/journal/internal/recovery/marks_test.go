@@ -564,8 +564,8 @@ func TestLostTailWithACopyElsewhereBesideATornTail(t *testing.T) {
 }
 
 // TestLostTailOverAConfinedCopyRefuses holds the confined copy out of the
-// checks' one question: a copy the remainder pass confined — its kept run
-// failed the very read an open makes of a payload — verifies nowhere, so it
+// checks' one question: a copy the payload fold confined — its payload failed
+// the very read an open makes — verifies nowhere, so it
 // may not answer "does the record verify anywhere" for a mark. The shape is
 // the reviewer's: a lost tail on the marked segment, and across it the mark's
 // sequence number surviving only as the rotted kept run of a copy a synced
@@ -676,7 +676,7 @@ func TestASyncedRecordTheDeviceRotBelowThrough(t *testing.T) {
 		wantFate(t, st, id, fateEnded, endC)
 	})
 
-	t.Run("a copy elsewhere proceeds and reports the corruption", func(t *testing.T) {
+	t.Run("a copy elsewhere proceeds and damages the segment without a loss", func(t *testing.T) {
 		r, id, _, endC := rottedTail(t, true)
 
 		st, err := Run(context.Background(), r.runDeps(), core.Version{}, journalID, lostTailMark(id, 200, endC))
@@ -690,9 +690,8 @@ func TestASyncedRecordTheDeviceRotBelowThrough(t *testing.T) {
 		if len(st.Proof.Reappends) != 0 {
 			t.Errorf("Reappends got %+v, want none: a record whose first read failed keeps no copy the re-append could write back", st.Proof.Reappends)
 		}
-		if got := st.Tails.Corrupt; len(got) != 1 ||
-			got[0].Segment != id || got[0].Drop.Header.Seq != 200 || !got[0].Drop.Synced {
-			t.Errorf("Corrupt got %+v, want the one synced corrupt drop of sequence 200 in segment %d: the mark names the corruption the device returned", got, id)
+		if got := st.Tails.Corrupt; len(got) != 0 {
+			t.Errorf("Corrupt got %+v, want none: the healthy twin serves the record and no loss record is appended", got)
 		}
 		if got, want := st.Tails.Damaged, []core.SegmentID{id}; !slices.Equal(got, want) {
 			t.Errorf("Damaged got %v, want %v: a record the mark proves synced rotted on the device is reported damage", got, want)
@@ -736,14 +735,11 @@ func TestMarklessSegmentIsRetired(t *testing.T) {
 
 // TestASyncedCorruptCopyStaysUnraisedAcrossTheSecondPass plants the synced
 // record the device rotted below the mark's Through beside a torn record,
-// so the open runs the torn tail's second rebuild pass. The exclusion the
-// pass feeds covers torn placements alone, so the rotted record — judged
-// corruption the mark names, never torn — re-feeds over the fresh scan and
-// would re-raise the marks' presence map wholesale: a copy the proof's own
-// first read judged rotten holds nothing, and the decrement the proof made
-// must ride the pass to the fresh answer, or a record whose copies verify
-// nowhere comes back raised — and a mark whose only copy it was would read
-// as answered, failing the lost-tail check open.
+// so the open runs the second rebuild pass. The proof excludes both its torn
+// placement and the corrupt mark-proven one, so the fresh feed raises only
+// the other copies and a copy whose bytes verify nowhere comes back
+// unraised — a mark whose only copy it was would otherwise read as answered
+// and fail the lost-tail check open.
 func TestASyncedCorruptCopyStaysUnraisedAcrossTheSecondPass(t *testing.T) {
 	// planted builds the shape over a fresh directory: the marked segment
 	// holding A durable and C rotted below the mark's Through — corruption
@@ -781,9 +777,8 @@ func TestASyncedCorruptCopyStaysUnraisedAcrossTheSecondPass(t *testing.T) {
 		if got, want := st.Kinds.MarkedOnDisk[200], 1; got != want {
 			t.Errorf("the marks' map holds %d copies of sequence 200, want %d, the twin's alone: the copy the proof judged rotten raises the map no more over the second pass", got, want)
 		}
-		if got := st.Tails.Corrupt; len(got) != 1 ||
-			got[0].Segment != id || got[0].Drop.Header.Seq != 200 || !got[0].Drop.Synced {
-			t.Errorf("Corrupt got %+v, want the one synced corrupt drop of sequence 200 in segment %d: the mark names the corruption the device returned", got, id)
+		if got := st.Tails.Corrupt; len(got) != 0 {
+			t.Errorf("Corrupt got %+v, want none: the healthy twin serves the record and no loss record is appended", got)
 		}
 	})
 

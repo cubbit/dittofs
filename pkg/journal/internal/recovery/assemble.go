@@ -97,7 +97,8 @@ func runAssemble(_ context.Context, deps Deps, _ *reader, st *State, _ core.Jour
 			}
 		}
 		for _, d := range st.Rebuilt.Scans[i].Dropped {
-			if err := ctr.Observe(index.Numbers{Version: d.Header.Version, Seq: d.Header.Seq}); err != nil {
+			h := corruptRecord{Segment: st.Rebuilt.Scans[i].ID, Drop: d}.header()
+			if err := ctr.Observe(index.Numbers{Version: h.Version, Seq: h.Seq}); err != nil {
 				return err
 			}
 		}

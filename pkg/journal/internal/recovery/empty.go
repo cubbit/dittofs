@@ -110,8 +110,9 @@ func (e *emptying) runRetire(ctx context.Context) error {
 			// serves in its place, and only the emptying reads that duplicate
 			// whole before the segment goes; with nothing to carry, the
 			// emptying retires the segment through the same call this step
-			// would. Withdrawn if the walk ever verifies every payload, so a
-			// served duplicate is proven whole before the open reaches here.
+			// would. Withdrawn if the rebuild verifies catalogued payloads
+			// too, so a served duplicate is proven whole before the open
+			// reaches here.
 			continue
 		default:
 			// decision: an Active row is never a retirement's candidate,
@@ -353,9 +354,9 @@ func (e *emptying) oneSegment(ctx context.Context, id core.SegmentID, deferred [
 	// are not among them, so the emptying walks the ended segment once and
 	// reads each payload whole — the one read-back this open makes of it,
 	// never repeated once the segment is gone.
-	sc, serr := scanSegment(e.rd, e.identity, SegmentInfo{ID: id}, st.Proof.Torn)
+	sc, serr := scanSegment(e.rd, e.identity, SegmentInfo{ID: id}, st.Proof.Excluded)
 	if serr != nil && !isContextErr(serr) {
-		// Cannot happen: the same walk, with the tail proof's torn
+		// Cannot happen: the same walk, with the tail proof's excluded
 		// placements left out, read the segment at the rebuild, but a
 		// reread the bound did not clear refuses the open on its ranges
 		// like any read the pass makes — never judged on bytes it did not
@@ -427,19 +428,20 @@ func (e *emptying) oneSegment(ctx context.Context, id core.SegmentID, deferred [
 			// Why: the index serves the greatest copy among the kept
 			// segments, so any other verifying copy sits below the rotten
 			// twin. Repointing to it holds its segment only for this
-			// process; the next open's walk verifies no payload and serves
-			// the twin again, and the lower copy, held by nothing for this
-			// record, goes once its other records are superseded. A carry
-			// lands in a spare drawn above the twin (drawAbove), so the next
-			// open serves it and retires the stale duplicate as unheld; the
-			// duplicate lasts one open.
+			// process; a catalogued twin's payload stays unverified until
+			// read, so the next open serves the twin again, and the lower
+			// copy, held by nothing for this record, goes once its other
+			// records are superseded. A carry lands in a spare drawn above
+			// the twin (drawAbove), so the next open serves it and retires
+			// the stale duplicate as unheld; the duplicate lasts one open.
 			//
 			// The pool's reserve holds the spares an open re-adopts, whose
 			// old ids can sit below the twin; the draw passes the twin as its
 			// floor, so the reserve hands one above it, renaming a low one.
 			//
-			// Withdrawn when the walk verifies payloads or the open records a
-			// rotten placement, so a restart cannot serve the twin again.
+			// Withdrawn when the rebuild verifies catalogued payloads too or
+			// the open records a rotten placement, so a restart cannot serve
+			// the twin again.
 			from = twin
 		} else {
 			other, found, serr := e.standingCopy(rec, id)
@@ -472,12 +474,12 @@ func (e *emptying) oneSegment(ctx context.Context, id core.SegmentID, deferred [
 			// decision: the verifying copy is carried rather than the served
 			// piece repointed to it where it sits. A sealed copy can sit
 			// below a rotten twin the index serves, and the next open would
-			// serve the twin again over a repoint, its walk verifying no
-			// payload; an ended copy carried here is one its own leg then
+			// serve the twin again over a repoint, its catalog read verifying
+			// no payload; an ended copy carried here is one its own leg then
 			// finds served from the carry and skips. The duplicate left
 			// behind is the next open's to retire as unheld. Withdrawn when
-			// the walk verifies payloads, which makes a repoint survive a
-			// restart.
+			// the rebuild verifies catalogued payloads too, which makes a
+			// repoint survive a restart.
 			if other, b, found, derr := e.verifyingDuplicate(rec, id, true); derr != nil {
 				return derr
 			} else if found {
@@ -523,15 +525,18 @@ func (e *emptying) oneSegment(ctx context.Context, id core.SegmentID, deferred [
 					return lerr
 				}
 			}
+			h := format.RecordHeader{Kind: fedFormatKind(rec.Kind), File: rec.File,
+				Extent: core.Extent{Off: rec.Off, Len: rec.Len}, Version: rec.Numbers.Version, Seq: rec.Numbers.Seq}
 			lw, lerr := e.newLossWrite(durability.Loss{
-				Share:   rec.Tag,
-				File:    rec.File,
-				Extent:  core.Extent{Off: rec.Off, Len: rec.Len},
-				Version: rec.Numbers.Version,
-				Seq:     rec.Numbers.Seq,
-				Reason:  core.LossCorrupt,
-				Synced:  synced,
-				AtOpen:  true,
+				Share:     rec.Tag,
+				File:      rec.File,
+				Extent:    h.Extent,
+				Version:   rec.Numbers.Version,
+				Seq:       rec.Numbers.Seq,
+				Reason:    core.LossCorrupt,
+				Offloaded: dropOffloaded(h, id, int64(rec.At), st.Kinds.offloadedMarks),
+				Synced:    synced,
+				AtOpen:    true,
 				// The record's own segment carried the loss's bytes in
 				// transport, and the read-found loss names no deferral the
 				// holder would have to stand for.
@@ -847,22 +852,23 @@ func (e *emptying) finish(ctx context.Context, id core.SegmentID, target core.Se
 // it renames one above every id the directory held, needing no new space.
 // floor is zero for a copy that carries nothing in a twin's place.
 //
-// decision: a copy lands above every copy it replaces. The rule: the rebuild
-// serves the greatest placement among the kept copies of a record and
-// verifies no payload, so a carry in a rotten twin's place must take an id
-// above the twin and must stay held until the older copies are gone, or the
-// next open serves the twin again. The hazard: a freed take
-// below the floor would hold the only verifying copy under the twin, which
-// the next open serves rotten; so such a take is skipped, never drawn, and a
-// low reserve spare is drawn only under a fresh id above the floor. When
+// decision: a copy lands above every copy it replaces. The rule: a catalogued
+// segment's payload stays unverified until read, so the rebuild serves the
+// greatest placement among the kept copies of a record, and a carry in a
+// rotten twin's place must take an id above the twin and must stay held until
+// the older copies are gone, or the next open serves the twin again. The
+// hazard: a freed take below the floor would hold the only verifying copy
+// under the twin, which the next open serves rotten; so such a take is
+// skipped, never drawn, and a low reserve spare is drawn only under a fresh
+// id above the floor. When
 // every freed take is below the floor and the pool and headroom hold no
 // spare, the draw falls back to a past-limit make: the copy is never placed
 // low, and the open fails only if that draw itself fails, the ended segment
 // standing. A freed take at or below the floor is only skipped, not renamed
 // above it as the reserve's low spare is: the draw falls through to the
 // reserve, the headroom or a past-limit make, which alone answers its
-// refusal. Withdrawn when the rebuild verifies payloads, or the open records
-// a rotten placement so a restart cannot serve it again.
+// refusal. Withdrawn when the rebuild verifies catalogued payloads too, or
+// the open records a rotten placement so a restart cannot serve it again.
 func (e *emptying) drawAbove(floor core.SegmentID) (core.SegmentID, error) {
 	for i, id := range e.freed {
 		if id > floor {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"sort"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
@@ -74,10 +75,10 @@ type proof struct {
 	// the figure the served journal's own syncs count beside theirs.
 	ReappendedBytes int64
 
-	// Torn holds the placements the tail proof judged torn — records
-	// treated as never written — for the phases after the second rebuild,
-	// whose walks leave them out as the rebuild did.
-	Torn map[index.RecordAt]bool
+	// Excluded holds every placement the second rebuild left out, torn
+	// records and corrupt records the proof confined alike, for the later
+	// walks that must leave them out as the rebuild did.
+	Excluded map[index.RecordAt]bool
 }
 
 // markerSync is the marker flow's answer for the one sync it made for a
@@ -315,25 +316,21 @@ func runTailProof(ctx context.Context, deps Deps, rd *reader, st *State, expect 
 		}
 		pending = append(pending, f.ID)
 	}
-	slices.Sort(pending)
+	pending, globalCandAt := orderPendingTails(pending, scans, st.Kinds.WithheldAt)
+	pendingSet := make(map[core.SegmentID]bool, len(pending))
+	for _, id := range pending {
+		pendingSet[id] = true
+	}
+	verifiedPlaces := make(map[index.RecordAt]bool)
+	failedPlaces := make(map[index.RecordAt]bool)
 
-	// The placements of the records this run has judged torn, one added at
-	// each verdict: the second pass below is fed no record from a placement
-	// the proof judged torn — content and aside alike — while a copy of the
-	// record at another placement, a good one, is fed, so the record stays
-	// held by it. The exclusion is keyed by placement, not by numbers: two
-	// copies of one record share their numbers, and only the placement the
-	// verdict reached goes.
-	//
-	// The exclusion covers torn placements alone. A copy the first read
-	// judged bad below the mark's Through is corruption the mark names, never
-	// a tear, so its placement is excluded nowhere and re-feeds the second
-	// pass — re-raising the marks' presence map the proof's own decrement
-	// just lowered. One count per such sequence number joins below, which
-	// the second pass lowers the fresh map by again, so the raise's lowered
-	// answer survives the pass.
-	tornSoFar := make(map[index.RecordAt]bool)
-	takeBack := make(map[core.Seq]int, len(marks))
+	// The placements this proof left out of the feed, one added at each
+	// verdict: a torn record is treated as never written, and a record the
+	// first read found corrupt below a mark's Through is confined from the
+	// index the read that would serve it must not find. Content and aside
+	// kinds alike are excluded by placement, never by numbers, so a good copy
+	// of the record elsewhere still feeds.
+	skipSoFar := make(map[index.RecordAt]bool)
 
 	// The marks' per-segment sync points, the same last-wins value the
 	// raise's own set keeps: a first-read failure below one is never a
@@ -352,20 +349,21 @@ func runTailProof(ctx context.Context, deps Deps, rd *reader, st *State, expect 
 			// corruption verdict on the directory's bytes.
 			return fmt.Errorf("recovery: segment %d holds a fate no scan answers", id)
 		}
-		if err := proveTail(ctx, rd, st, expect, sc, fateByID[id], markerSyncOf[id], throughOf[id], tornSoFar, takeBack); err != nil {
+		if err := proveTail(ctx, rd, st, expect, sc, fateByID[id], markerSyncOf[id], throughOf[id], skipSoFar, pendingSet, globalCandAt, verifiedPlaces, failedPlaces); err != nil {
 			return err
 		}
 	}
 
-	// The torn tail's one second pass: every fate is settled above, so the
+	// The tail's one second pass: every fate is settled above, so the
 	// exclusion runs over a state no later verdict can still change, and
 	// the index, counters and scans the pass builds replace the
-	// first rebuild's wholesale.
-	if len(tornSoFar) > 0 {
-		if err := rebuildExcludingTorn(ctx, deps, rd, st, expect, floor, tornSoFar, marks, takeBack); err != nil {
+	// first rebuild's wholesale. A torn placement or a corrupt one the mark
+	// proved both take it, for every record that must not feed the index.
+	if len(skipSoFar) > 0 {
+		if err := rebuildExcludingTorn(ctx, deps, rd, st, expect, floor, skipSoFar, marks); err != nil {
 			return err
 		}
-		st.Proof.Torn = tornSoFar
+		st.Proof.Excluded = skipSoFar
 	}
 
 	// The re-append takes the records in order, and the phases that re-prove
@@ -378,29 +376,32 @@ func runTailProof(ctx context.Context, deps Deps, rd *reader, st *State, expect 
 	})
 	slices.Sort(st.Proof.FailedWindows)
 	sortTails(&st.Tails)
+	markCorruptOffloaded(&st.Tails, st.Kinds.offloadedMarks)
 	return nil
 }
 
 // rebuildExcludingTorn re-runs the rebuild's whole scan-and-feed over the
-// attached segments with every placement the tail proof judged torn excluded
-// from the feed — one record never written, held by no index entry, charged
-// to no segment, folded by nothing — and replaces the first pass's rebuilt
-// index and counters with the second pass's answer, the kinds state the new
-// feed raised with them, while the settled fates, the proof's re-appends and
-// the attach pass's answer stand: the index the open keeps from here is a
-// rebuild's by construction, exactly the one a rebuild never fed the torn
-// records would hold.
+// attached segments with every excluded placement left out — one record
+// never written, or one the mark proved corrupt and confined, held by no
+// index entry, charged to no segment, folded by nothing — and replaces the
+// first pass's rebuilt index and counters with the second pass's answer, the
+// kinds state the new feed raised with them, while the settled fates, the
+// proof's re-appends and the attach pass's answer stand: the index the open
+// keeps from here is a rebuild's by construction, exactly the one a rebuild
+// never fed the excluded records would hold. The fresh kinds pass's corrupt
+// drops fold into the settled tails as it returns them, replacing the first
+// pass's kinds drops so a record an excluded coverer had hidden is confined
+// and a remainder an excluded loss had shaped is judged again.
 //
 // The marks-raise phase runs between the rebuild and the proof, so its two
 // answers over the state the pass replaces are replayed over the fresh one
 // here: each mark's sequence number is re-observed on the fresh counters —
 // a drained directory still never reissues a number the caller's metadata
-// names — and the marks' presence map that the fresh feed raised is lowered
-// by takeBack, one count per copy the proof's first read judged bad below a
-// mark's Through, for its placement excludes nothing and the fresh feed
-// re-raises it. Everything else the raise owns — the withheld segments it
-// named, its corrupt folds and its verdicts — lives in st.Tails and st.Marks,
-// which the pass keeps.
+// names — and the marks' presence map is whatever the fresh feed raises over
+// the records the excluded placements left, since no excluded placement
+// feeds. Everything else the raise owns — the withheld segments it named, its
+// corrupt folds and its verdicts — lives in st.Tails and st.Marks, which the
+// pass keeps.
 //
 // The scans the first pass kept carry no converted records — nilled by the
 // rebuild's own ponytail, kept so a journal of millions of records does not
@@ -410,13 +411,14 @@ func runTailProof(ctx context.Context, deps Deps, rd *reader, st *State, expect 
 // state only below this pass, so nothing is left holding the pre-proof
 // index.
 //
-// ponytail: a torn tail costs the open a second rebuild pass over the
-// attached segments, excluding the torn placements, so the repaired index
-// is a rebuild's by construction. Replace it with an incremental repair
+// ponytail: a torn tail or a mark-proven corrupt record costs the open a
+// second rebuild pass over the attached segments, excluding those
+// placements, so the repaired index is a rebuild's by construction. Replace
+// it with an incremental repair
 // when an open's profile shows this pass, and keep the rebuild as that
 // repair's test oracle.
-func rebuildExcludingTorn(ctx context.Context, deps Deps, rd *reader, st *State, expect core.JournalID, floor core.Version, torn map[index.RecordAt]bool, marks []core.SyncMark, takeBack map[core.Seq]int) error {
-	out, kinds, _, err := rebuildOver(ctx, deps, rd, st.Attached, expect, floor, torn, &st.Tails, marks)
+func rebuildExcludingTorn(ctx context.Context, deps Deps, rd *reader, st *State, expect core.JournalID, floor core.Version, excluded map[index.RecordAt]bool, marks []core.SyncMark) error {
+	out, kinds, tl, err := rebuildOver(ctx, deps, rd, st.Attached, expect, floor, excluded, &st.Tails, marks)
 	if err != nil {
 		return err
 	}
@@ -428,19 +430,9 @@ func rebuildExcludingTorn(ctx context.Context, deps Deps, rd *reader, st *State,
 			return err
 		}
 	}
-	// The raise's presence-map half, lowered the way the proof lowered it:
-	// every copy the proof read and found bad below the mark's Through
-	// re-feeds here, so the raises the fresh feed re-made for them come
-	// off again — one unit per takeBack count, never below zero.
-	for seq, n := range takeBack {
-		for range n {
-			if m := kinds.MarkedOnDisk[seq]; m > 0 {
-				kinds.MarkedOnDisk[seq] = m - 1
-			}
-		}
-	}
 	st.Rebuilt = out
 	st.Kinds = kinds
+	st.Tails = tl
 	return nil
 }
 
@@ -465,12 +457,28 @@ func sortTails(tl *tails) {
 // flow's only reaches into storage are its reads and, where the marker flow
 // made none, the one sync between the two of them.
 //
-// takeBack collects, one count per copy, the sequence numbers whose marks'
-// presence-map raises the proof lowers for a first-read failure below
-// through: the exclusion the second pass feeds covers torn placements
-// alone, so such a copy's verdict — corruption, never torn — excludes
-// nothing, and the pass replays the lowering over the fresh map itself.
-func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID, sc *segmentScan, fate *segmentFate, marker markerSync, through int64, tornSoFar map[index.RecordAt]bool, takeBack map[core.Seq]int) error {
+// skipSoFar collects the placements the second rebuild pass leaves out: the
+// torn ones and the corrupt mark-proven ones, content and aside alike.
+// pendingSet names every segment the proof visits, so a dead record's
+// first-pass coverer still pending is not trusted as a standing cover;
+// globalCandAt names the unproven-tail candidates all pending segments hold,
+// so a coverer below another pending segment's sync point is standing.
+func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID, sc *segmentScan, fate *segmentFate, marker markerSync, through int64, skipSoFar map[index.RecordAt]bool, pendingSet map[core.SegmentID]bool, globalCandAt map[index.RecordAt]bool, verifiedPlaces, failedPlaces map[index.RecordAt]bool) error {
+	if skipSoFar == nil {
+		skipSoFar = map[index.RecordAt]bool{}
+	}
+	if pendingSet == nil {
+		pendingSet = map[core.SegmentID]bool{}
+	}
+	if globalCandAt == nil {
+		globalCandAt = map[index.RecordAt]bool{}
+	}
+	if verifiedPlaces == nil {
+		verifiedPlaces = map[index.RecordAt]bool{}
+	}
+	if failedPlaces == nil {
+		failedPlaces = map[index.RecordAt]bool{}
+	}
 	if marker != markerSyncFailed && (sc.SyncedThrough >= sc.RecordsEnd || sc.RecordsEnd <= format.SegmentHeaderSize) {
 		// No record can end past the synced-through the segment's own records
 		// name when the point reaches the last record's end, and a segment
@@ -484,6 +492,11 @@ func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID
 	if err != nil {
 		return err
 	}
+	candAt := make(map[index.RecordAt]bool, len(cands))
+	for _, h := range cands {
+		candAt[index.RecordAt{Segment: sc.ID, Offset: uint32(h.Offset)}] = true
+	}
+	sortTailCandidates(cands)
 
 	// The first read of each proof record, payload included: the bytes the
 	// reader serves are the only copy the re-append may keep a record's
@@ -528,6 +541,18 @@ func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID
 		selfHeld      = make(map[int64]bool, len(cands))
 	)
 	for _, h := range cands {
+		place := index.RecordAt{Segment: sc.ID, Offset: uint32(h.Offset)}
+		if (h.Kind == format.KindWrite || h.Kind == format.KindFill) &&
+			!st.tailRecordLive(*sc, h, verifiedPlaces, failedPlaces, candAt, globalCandAt, pendingSet) {
+			// decision: a dead write or fill is not read and counts as held
+			// for the tail's cut, so a segment may seal over a dead record
+			// whose own bytes were torn; the record is not held or served,
+			// and only a later fault removing its coverer can expose it, when
+			// the seal's proof reports it corrupt. Overturned by a rule that
+			// keeps a dead placement's tear state without reading it.
+			verifiedAt[h.Offset] = true // dead: not read, and never an unheld straddler
+			continue
+		}
 		var rec tailRecord
 		var ok bool
 		var err error
@@ -567,21 +592,16 @@ func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID
 				// the sync covered its bytes, so a failure there is
 				// corruption the mark names — a synced corrupt drop, its
 				// segment damaged and ended below, never a torn tail whose
-				// cut would seal a record the sync answered for. Its index
-				// entry stands as the classing leaves a rotted payload's:
-				// the read that serves its extent catches the rot through
-				// the corrupt path. No copy verifies, so nothing re-appends.
-				//
-				// The placement excludes nothing in the second pass below —
-				// the exclusion covers torn placements alone — so the copy
-				// re-feeds there and raises the fresh marks' map again; the
-				// decrement above rides takeBack for the pass to replay.
-				if h.Kind <= format.KindUnmark {
-					takeBack[h.Seq]++
-				}
+				// cut would seal a record the sync answered for. No copy
+				// verifies, so nothing re-appends; the placement is excluded
+				// from the second pass so the index does not keep the
+				// corrupt record, and its drop stays in the settled tails.
+				at := index.RecordAt{Segment: sc.ID, Offset: uint32(h.Offset)}
+				skipSoFar[at] = true
+				failedPlaces[place] = true
 				st.Tails.Corrupt = append(st.Tails.Corrupt, corruptRecord{
 					Segment: sc.ID,
-					Drop: droppedRecord{Header: h, Synced: true,
+					Drop: droppedRecord{Header: h, Synced: true, markProven: true,
 						Err: fmt.Errorf("%w: segment %d: the %s at %d fails its read below a mark's sync through %d",
 							core.ErrCorrupt, sc.ID, h.Kind, h.Offset, through)},
 				})
@@ -595,7 +615,9 @@ func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID
 			// content and aside kinds alike, so the fold, the charging and
 			// the aside decode all come to hold nothing of a record the
 			// journal never wrote.
-			tornSoFar[index.RecordAt{Segment: sc.ID, Offset: uint32(h.Offset)}] = true
+			at := index.RecordAt{Segment: sc.ID, Offset: uint32(h.Offset)}
+			skipSoFar[at] = true
+			failedPlaces[place] = true
 			if !torn || h.Offset < tornAt {
 				tornAt = h.Offset
 			}
@@ -604,6 +626,7 @@ func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID
 		}
 		verified = append(verified, rec)
 		verifiedAt[h.Offset] = true
+		verifiedPlaces[place] = true
 		heldEnd = max(heldEnd, h.Offset+h.Size())
 	}
 
@@ -626,6 +649,7 @@ func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID
 		// re-read from the set minus the candidates.
 		unreadRemains = rd.holdsUnreadExcept(sc.ID, selfHeld)
 		for _, h := range unreadCands {
+			place := index.RecordAt{Segment: sc.ID, Offset: uint32(h.Offset)}
 			buf := make([]byte, h.Size())
 			n, refused, rerr := rd.ReadAtDirect(f, name, buf, h.Offset)
 			if isContextErr(rerr) {
@@ -668,6 +692,7 @@ func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID
 				// same bytes never does.
 				st.Proof.Reappends = append(st.Proof.Reappends, tailRecord{Segment: sc.ID, At: h.Offset, Header: hd, First: buf[:n]})
 				verifiedAt[h.Offset] = true
+				verifiedPlaces[place] = true
 				heldEnd = max(heldEnd, h.Offset+h.Size())
 				resolved[h.Offset] = true
 				continue
@@ -676,12 +701,13 @@ func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID
 			if h.Offset < through {
 				// Bytes that read and do not verify below a mark's Through are
 				// corruption the mark proves, not a tear: a synced corrupt
-				// drop, its segment damaged. The placement excludes nothing in
-				// the second pass and never lowered the marks' map, so no
-				// takeBack rides it.
+				// drop, its segment damaged. The placement excludes from the
+				// second pass so the index does not keep the corrupt record.
+				skipSoFar[place] = true
+				failedPlaces[place] = true
 				st.Tails.Corrupt = append(st.Tails.Corrupt, corruptRecord{
 					Segment: sc.ID,
-					Drop: droppedRecord{Header: h, Synced: true,
+					Drop: droppedRecord{Header: h, Synced: true, markProven: true,
 						Err: fmt.Errorf("%w: segment %d: the %s at %d fails its re-read below a mark's sync through %d",
 							core.ErrCorrupt, sc.ID, h.Kind, h.Offset, through)},
 				})
@@ -691,7 +717,8 @@ func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID
 			}
 			// Torn: never written, no loss record, no damage. Its placement is
 			// excluded from the feed so the rebuilt state holds nothing of it.
-			tornSoFar[index.RecordAt{Segment: sc.ID, Offset: uint32(h.Offset)}] = true
+			skipSoFar[place] = true
+			failedPlaces[place] = true
 			if !torn || h.Offset < tornAt {
 				tornAt = h.Offset
 			}
@@ -995,6 +1022,228 @@ func tailCandidates(rd *reader, expect core.JournalID, sc segmentScan, withheld 
 		out = append(out, h)
 	}
 	return out, heldBelow, nil
+}
+
+// orderPendingTails orders the pending segments so a coverer's segment is
+// visited ahead of the segments holding the write or fill it covers, and
+// answers the placements that are unproven-tail candidates so a coverer below
+// a sync point is known as standing rather than pending. Cross-segment cover
+// checks are grouped by file and queried through each segment's offset-sorted
+// spans, so a file whose tail lives in one segment pays nothing and a sparse
+// tail pays only the spans its writes overlap.
+func orderPendingTails(pending []core.SegmentID, scans map[core.SegmentID]*segmentScan, withheld map[index.RecordAt]bool) ([]core.SegmentID, map[index.RecordAt]bool) {
+	global := map[index.RecordAt]bool{}
+	byFile := map[core.FileID]map[core.SegmentID][]index.Record{}
+	for _, id := range pending {
+		sc := scans[id]
+		if sc == nil {
+			continue // a fate no scan answers is refused by proveTail
+		}
+		judged := map[int64]bool{}
+		for _, d := range sc.Dropped {
+			judged[d.Header.Offset] = true
+			if d.Entry.RecordOffset != 0 {
+				judged[d.Entry.RecordOffset] = true
+			}
+		}
+		for _, rec := range sc.TailContent {
+			at := index.RecordAt{Segment: rec.Segment, Offset: rec.At}
+			if judged[int64(rec.At)] || withheld[at] {
+				continue
+			}
+			global[at] = true
+			segs := byFile[rec.File]
+			if segs == nil {
+				segs = map[core.SegmentID][]index.Record{}
+				byFile[rec.File] = segs
+			}
+			segs[id] = append(segs[id], rec)
+		}
+	}
+	edges := map[core.SegmentID]map[core.SegmentID]bool{}
+	indeg := map[core.SegmentID]int{}
+	for _, id := range pending {
+		indeg[id] = 0
+	}
+	addEdge := func(before, after core.SegmentID) {
+		if before == after {
+			return
+		}
+		if edges[before] == nil {
+			edges[before] = map[core.SegmentID]bool{}
+		}
+		if !edges[before][after] {
+			edges[before][after] = true
+			indeg[after]++
+		}
+	}
+	type tailSpan struct {
+		rec        index.Record
+		maxEnd     int64
+		maxNumbers index.Numbers
+	}
+	for _, segs := range byFile {
+		if len(segs) < 2 {
+			continue // no other segment of the file to order against
+		}
+		spans := make(map[core.SegmentID][]tailSpan, len(segs))
+		for seg, recs := range segs {
+			if len(recs) == 0 {
+				continue
+			}
+			sorted := slices.Clone(recs)
+			slices.SortStableFunc(sorted, func(a, b index.Record) int {
+				return cmp.Compare(a.Off, b.Off)
+			})
+			sp := make([]tailSpan, len(sorted))
+			var maxEnd int64
+			var maxNumbers index.Numbers
+			for i, rec := range sorted {
+				if end := rec.Off + rec.Reach().Len; end > maxEnd {
+					maxEnd = end
+				}
+				if rec.Numbers.Compare(maxNumbers) > 0 {
+					maxNumbers = rec.Numbers
+				}
+				sp[i] = tailSpan{rec: rec, maxEnd: maxEnd, maxNumbers: maxNumbers}
+			}
+			spans[seg] = sp
+		}
+		// ponytail: maxNumbers is a prefix maximum from index 0, so a higher
+		// record before lo still starts the walk; range maxima over [lo, hi)
+		// (a sparse table per span) close that if placement ever lets one
+		// segment mix numbers against another. Unreachable today, since a
+		// file's records sit on one stream whose later segments hold higher
+		// numbers.
+		covers := func(sp []tailSpan, lower index.Record) bool {
+			end := lower.Off + lower.Len
+			hi := sort.Search(len(sp), func(i int) bool { return sp[i].rec.Off >= end })
+			lo := sort.Search(hi, func(i int) bool { return sp[i].maxEnd > lower.Off })
+			if lo >= hi || sp[hi-1].maxNumbers.Compare(lower.Numbers) <= 0 {
+				return false
+			}
+			for i := lo; i < hi; i++ {
+				rec := sp[i].rec
+				reach := rec.Reach()
+				if reach.Len <= 0 || reach.Off+reach.Len <= lower.Off || reach.Off >= end {
+					continue
+				}
+				if outranksRecord(rec, lower) {
+					return true
+				}
+			}
+			return false
+		}
+		for lowerSeg, lowers := range segs {
+			for _, lower := range lowers {
+				if (lower.Kind != index.RecWrite && lower.Kind != index.RecFill) || lower.Len <= 0 {
+					continue
+				}
+				for higherSeg, higher := range spans {
+					if higherSeg == lowerSeg || edges[higherSeg][lowerSeg] {
+						continue
+					}
+					if covers(higher, lower) {
+						addEdge(higherSeg, lowerSeg)
+					}
+				}
+			}
+		}
+	}
+	out := make([]core.SegmentID, 0, len(pending))
+	done := map[core.SegmentID]bool{}
+	for len(out) < len(pending) {
+		pick := core.SegmentID(0)
+		found := false
+		for _, id := range pending {
+			if done[id] || indeg[id] != 0 {
+				continue
+			}
+			if !found || id < pick {
+				pick, found = id, true
+			}
+		}
+		if !found {
+			// ponytail: a cycle of pending segments each covering a record
+			// of the next falls back to segment-id order, so a lower record
+			// may see its coverer unproven and be treated as live; upgrade
+			// to record-order tail reads if a workload can form such cycles.
+			break
+		}
+		done[pick] = true
+		out = append(out, pick)
+		for next := range edges[pick] {
+			indeg[next]--
+		}
+	}
+	for _, id := range pending {
+		if !done[id] {
+			out = append(out, id)
+		}
+	}
+	return out, global
+}
+
+// sortTailCandidates puts the kinds that can cover content ahead of the
+// others, highest precedence first, so a lower write or fill meets its
+// higher coverer's verdict before its liveness is decided.
+func sortTailCandidates(cands []format.RecordHeader) {
+	cover := func(h format.RecordHeader) bool { return coversKind(h.Kind) }
+	slices.SortStableFunc(cands, func(a, b format.RecordHeader) int {
+		ac, bc := cover(a), cover(b)
+		if ac != bc {
+			if ac {
+				return -1
+			}
+			return 1
+		}
+		if !ac {
+			return 0
+		}
+		return index.Numbers{Version: b.Version, Seq: b.Seq}.
+			Compare(index.Numbers{Version: a.Version, Seq: a.Seq})
+	})
+}
+
+// tailRecordLive reports whether an unproven write or fill is held in the
+// rebuilt index or may be uncovered by a higher coverer the proof has not
+// yet proven valid: a record held nowhere whose winning coverers are standing
+// or verified covers is dead and is neither read nor reported.
+func (st *State) tailRecordLive(sc segmentScan, h format.RecordHeader, verified, failed, candAt, globalCandAt map[index.RecordAt]bool, pending map[core.SegmentID]bool) bool {
+	idx := st.Rebuilt.Index
+	if idx == nil {
+		return true
+	}
+	at := index.RecordAt{Segment: sc.ID, Offset: uint32(h.Offset)}
+	if len(idx.HeldAt(h.File, at)) > 0 {
+		return true
+	}
+	for _, other := range st.Kinds.Duplicates[copyKey{file: h.File, seq: h.Seq}] {
+		if len(idx.HeldAt(h.File, other)) > 0 {
+			return true
+		}
+	}
+	placed, _ := idx.Span(h.File, h.Extent)
+	for _, p := range placed {
+		if p.Version == h.Version && p.Seq == h.Seq {
+			return true
+		}
+		w := p.Record
+		if !pending[w.Segment] {
+			continue // standing cover, proven when it fed
+		}
+		if w.Segment == sc.ID {
+			if !candAt[w] {
+				continue // below the point the rebuild scanned, or dropped before the proof
+			}
+		} else if !globalCandAt[w] {
+			continue // already proven when the segment fed, or dropped before the proof
+		}
+		if failed[w] || !verified[w] {
+			return true // the coverer failed or has not been proven yet
+		}
+	}
+	return false
 }
 
 // proofUnread spells the unread ref of a proof record whose first read

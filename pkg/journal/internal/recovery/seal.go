@@ -326,15 +326,16 @@ func (st State) EndedSegments() []core.SegmentID {
 // promised.
 func corruptLoss(c corruptRecord) durability.Loss {
 	l := durability.Loss{
-		Share:   c.Drop.Header.Tag,
-		File:    c.Drop.Header.File,
-		Extent:  c.Drop.Header.Extent,
-		Version: c.Drop.Header.Version,
-		Seq:     c.Drop.Header.Seq,
-		Reason:  core.LossCorrupt,
-		Synced:  c.Drop.Synced,
-		AtOpen:  true,
-		Seg:     c.Segment,
+		Share:     c.Drop.Header.Tag,
+		File:      c.Drop.Header.File,
+		Extent:    c.Drop.Header.Extent,
+		Version:   c.Drop.Header.Version,
+		Seq:       c.Drop.Header.Seq,
+		Reason:    core.LossCorrupt,
+		Offloaded: c.Drop.Offloaded,
+		Synced:    c.Drop.Synced,
+		AtOpen:    true,
+		Seg:       c.Segment,
 	}
 	if c.Drop.Entry.RecordOffset != 0 {
 		h := headerFromEntry(c.Segment, c.Drop.Entry)
@@ -554,6 +555,9 @@ func OpenLosses(ctx context.Context, st *State, d *durability.Durability, headro
 				err = errors.Join(err, derr)
 			}
 			return err
+		}
+		if l.Synced && l.Reason != core.LossSuperseded && st.Rebuilt.Index != nil {
+			st.Rebuilt.Index.ClaimTag(l.Share, l.File)
 		}
 	}
 	return nil

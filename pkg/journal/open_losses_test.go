@@ -488,8 +488,9 @@ func TestOpenAtItsMaximumCarryingOverARottenTwinOpens(t *testing.T) {
 		t.Fatalf("the reopened journal's files hold %d bytes, want at most the maximum %d", got, maxBytes)
 	}
 
-	// The next open serves the greatest placement and verifies no payload:
-	// the carry outranks the twin, so the record still reads whole.
+	// The next open serves the greatest placement, a catalogued payload
+	// staying unverified: the carry outranks the twin, so the record still
+	// reads whole.
 	if err := errors.Join(h.Close(), j2.Close()); err != nil {
 		t.Fatalf("close the reopened journal: %v", err)
 	}
@@ -583,6 +584,51 @@ func TestCorruptDirtRecordRaisesGenerationDurably(t *testing.T) {
 	h2 := shareOf(t, j2, ownerTag)
 	if _, missing, _, _, err := h2.ReadAt(t.Context(), file, 0, p); err != nil || len(missing) != 1 {
 		t.Fatalf("reading the rotted extent after the reopen: n 0, missing %+v, err %v, want it lost still", missing, err)
+	}
+}
+
+// TestAMarkProvenCorruptWriteMasksItsLowerVersionBeforeServing holds that
+// a mark-proven corrupt write keeps the older version it covered from being
+// served, whether its loss record lands on the open reserve or defers.
+func TestAMarkProvenCorruptWriteMasksItsLowerVersionBeforeServing(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		headroom     int
+		wantDeferred bool
+	}{
+		{"loss on the open reserve", 2, false},
+		{"loss deferred past the reserve", 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := seededJournal(t)
+			file := fileOf(7)
+			older := plantRecord(1, ownerTag, file, 10, 10, 0, 32)
+			newer := plantRecord(1, ownerTag, file, 11, 11, 0, 32)
+			offs := plantSegment(t, f.seam, 960, older, newer)
+			atNewer := int64(offs[1])
+			endNewer := atNewer + format.RecordSize(format.KindWrite, 32)
+			rotPayload(t, f, format.SegmentName(960), atNewer+raw.WriteMTimeOffset+raw.WriteMTimeSize+2)
+			mark := []SyncMark{{Stream: 0, Segment: 960, Through: endNewer, Offset: endNewer, Sequence: 11}}
+			j, err := Open(context.Background(), f.dir, Version{}, f.id, mark,
+				f.opts(func(s *Settings) { s.HeadroomRecords = tc.headroom })...)
+			if err != nil {
+				t.Fatalf("Open over the mark-proven corrupt write: %v", err)
+			}
+			t.Cleanup(func() {
+				if err := j.Close(); err != nil && !errors.Is(err, ErrClosed) {
+					t.Errorf("close the journal: %v", err)
+				}
+			})
+			events := lossEvents(t, j, core.LossCorrupt)
+			if len(events) != 1 || !events[0].Synced || events[0].Deferred != tc.wantDeferred {
+				t.Fatalf("the corrupt loss events = %+v, want one synced loss deferred %t", events, tc.wantDeferred)
+			}
+			h := shareOf(t, j, ownerTag)
+			if _, missing, _, _, err := h.ReadAt(t.Context(), file, 0, make([]byte, 32)); err != nil ||
+				len(missing) != 1 || missing[0] != (Extent{Off: 0, Len: 32}) {
+				t.Fatalf("reading the extent under the corrupt write: missing %+v, err %v, want the older version masked", missing, err)
+			}
+		})
 	}
 }
 

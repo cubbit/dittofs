@@ -203,6 +203,61 @@ func TestRFC28C_SyncedDamageIsNotATornTail(t *testing.T) {
 	wantBytes(t, f.Share(1), other.id, 0, other.p)
 }
 
+// TestRFC28C_PayloadRotInAScannedSegmentIsACorruptLoss checks that a scanned
+// segment without its catalog verifies the payload of a live record at open:
+// a synced write whose header verifies and whose payload rots is dropped with
+// a corrupt loss record, and no range that names no record is counted for it.
+func TestRFC28C_PayloadRotInAScannedSegmentIsACorruptLoss(t *testing.T) {
+	f := journaltest.New(t)
+	const size = 64 << 10
+	recs, seg := fillSegment(t, f, 0, 0, size)
+	id := journaltest.File(0)
+	other := writeSynced(t, f, 1, 1, 0, size)
+	syncFiles(t, f.Share(0), id)
+	rotted := recs[2]
+	loc := entryAt(t, f, id, rotted.extent.Off).Location
+	f.Shutdown()
+	if err := f.TryCrash(); err != nil {
+		t.Fatalf("crash before the edit: %v", err)
+	}
+
+	name := segmentName(seg)
+	hdr := durable(t, f, name)
+	h, ok := raw.ParseRecordHeader(hdr[loc.Offset:loc.Offset+raw.RecordHeaderSize], f.ID())
+	if !ok {
+		t.Fatalf("the record at %d of %s does not parse", loc.Offset, name)
+	}
+	flipAt(t, f, name, loc.Offset+raw.WriteMTimeOffset+raw.WriteMTimeSize+int64(len(rotted.p))/2)
+	flipBit(t, f, name, int64(len(hdr))-raw.TrailerSize, 0) // no catalog: the open scans the segment
+
+	if err := f.TryReopen(); err != nil {
+		t.Fatalf("reopen over the scanned segment: %v", err)
+	}
+	st := f.J.Stats()
+	if len(st.Recovery.Ranges) != 0 || st.Recovery.Owed {
+		t.Fatalf("Recovery.Ranges = %+v, Owed = %v over a payload rot under a verifying header, want no range and nothing owed", st.Recovery.Ranges, st.Recovery.Owed)
+	}
+	found := false
+	for _, ev := range st.Losses {
+		if ev.File == id && ev.Extent == rotted.extent && ev.Reason == journal.LossCorrupt && ev.AtOpen {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("Stats.Losses = %+v, want a corrupt loss for %+v found at open", st.Losses, rotted.extent)
+	}
+	if got := lossRecordsOver(t, f, h.Seq, rotted.extent); got != 1 {
+		t.Fatalf("the directory holds %d loss records for the rotted record, want 1", got)
+	}
+	wantExtentMissing(t, f.Share(0), id, rotted.extent)
+	for i, r := range recs {
+		if i != 2 {
+			wantBytes(t, f.Share(0), id, r.extent.Off, r.p)
+		}
+	}
+	wantBytes(t, f.Share(1), other.id, 0, other.p)
+}
+
 // recordAt returns the offset of the first record header of kind at or past
 // from in the segment bytes b, searching at each 8-byte slot, or -1. A
 // header starts with the magic DJR1 and carries its kind in the fifth byte.
@@ -1603,7 +1658,7 @@ func TestRFC28C_SealMarkerCopiedIntoAPayload(t *testing.T) {
 	// time and its payload, which ends 8-aligned. The marker names the
 	// payload's first byte there, so it verifies exactly where it lies.
 	slot := loc.Offset + raw.RecordHeaderSize + 8 + size
-	marker := raw.SealMarker{Identity: journalIdentity(t, f), Segment: uint64(loc.Segment), Offset: uint64(slot + raw.WriteMTimeOffset + 8)}
+	marker := raw.SealMarker{Identity: journalIdentity(t, f), Segment: uint64(loc.Segment), Offset: uint64(slot + raw.WriteMTimeOffset + raw.WriteMTimeSize)}
 	p := append(marker.Bytes(), pattern(fmtTag("m", 0, 0, size), size-raw.SealMarkerSize)...)
 	write(t, h, id, size, p)
 

@@ -377,7 +377,7 @@ rfc28 / 4.4 / "Crashes":
 rfc28 / 4.4 / "Edits from outside":
   tests: [TestRFC28C_NeighboursSurvive, TestDamage_SegmentDeleted, TestRFC28C_FormatFile, TestRFC28C_UnidentifiedDirectory, TestRFC28C_JournalGone, TestDamage_UnnamedFileLeftAlone, TestRFC28C_TruncatedSealedSegment, TestRFC28C_ForeignSegment, TestDamage_DirectoryRestored, TestRFC28C_StaleExtent]
 rfc28 / 4.4 / edit / "bytes of a record changed":
-  tests: [TestRFC28C_NeighboursSurvive]
+  tests: [TestRFC28C_NeighboursSurvive, TestRFC28C_PayloadRotInAScannedSegmentIsACorruptLoss]
 rfc28 / 4.4 / edit / "a segment deleted":
   tests: [TestDamage_SegmentDeleted]
 rfc28 / 4.4 / edit / "the `format` file removed or changed":
