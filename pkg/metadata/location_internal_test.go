@@ -46,6 +46,27 @@ func TestCoveringLocationCost(t *testing.T) {
 	}
 }
 
+// A lookup over spans that name no chunk, a file never offloaded, reads
+// nothing more and allocates nothing for the join.
+func TestCoveringLocationNoChunkFree(t *testing.T) {
+	f := newContentFix(t, nil)
+	file := f.file(mib)
+	f.commit(file, nil, ref(0, mib/2, entity.ChunkHash{}, 1, 1)) // a zero ref, then uncarved
+	spans := f.spans(file, 0, mib)
+	if len(spans) != 2 {
+		t.Fatalf("Covering(0, %d): %d spans %+v, want a zero ref and an uncarved run", mib, len(spans), spans)
+	}
+	if err := f.s.kv.View(context.Background(), func(r kv.Reader) error {
+		var err error
+		if allocs := testing.AllocsPerRun(100, func() { err = locate(r, f.share, spans) }); allocs != 0 {
+			t.Errorf("locate over spans naming no chunk: %v allocations per call, want 0", allocs)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // countingWrap wraps the fixture's store in a counter it hands back.
 func countingWrap(c **kv.Counting) func(kv.KV) kv.KV {
 	return func(db kv.KV) kv.KV { *c = &kv.Counting{KV: db}; return *c }
