@@ -473,6 +473,11 @@ func benchFairness(b *testing.B) {
 	if r.aPeak < r.cap {
 		b.Fatalf("the held hook saw flow A hold at most %d workers, want at least its cap of %d", r.aPeak, r.cap)
 	}
+	// B's first uploads queue behind a pool A fills, so a hook that saw B's
+	// queue saw it beside A at its cap.
+	if r.beside == 0 {
+		b.Fatalf("the held hook never saw flow B queued while flow A held its cap of %d, want at least once", r.cap)
+	}
 	if n := r.overCap.Load(); n != 0 {
 		b.Fatalf("flow A dispatched past its cap of %d %d times while flow B had an upload queued and not parked in debt, want 0", r.cap, n)
 	}
@@ -515,18 +520,20 @@ func benchFairness(b *testing.B) {
 // A flow parked in debt is not work waiting and holds no other flow at its
 // cap (RFC 3 §2.9), so overCap leaves such dispatches out and is 0 on a
 // correct syncer; raw keeps them, and reads above 0 as often as B parks,
-// which follows the real time B's puts hold their workers. A flow whose
-// head waits out a throttled try's backoff is dispatched nothing new until
-// it has run (RFC 3 §2.4), and the scheduler takes it off the ring meanwhile,
-// so it holds no one at its cap either; RFC 3 §2.9 does not yet name that
-// case, and overCap does not leave it out. overCap holds at 0 only because
-// B3's store never throttles: settle §2.9's wording before B3 runs on one
-// that does.
+// which follows the real time B's puts hold their workers.
+//
+// ponytail: overCap counts a dispatch beside a B whose head waits out a
+// throttled try's backoff, which is dispatched nothing new until it has run
+// (RFC 3 §2.4) and holds no one at its cap, though RFC 3 §2.9 does not yet
+// name that case; it reads 0 only because B3's store never throttles. Leave
+// such heads out, as parked ones are, once §2.9 names them and B3 runs on a
+// store that throttles.
 type fairness struct {
 	a, b syncer.FlowID
 	cap  int
 
 	aHeld, aPeak int // A's workers and the most it held, under the half's lock
+	beside       int // held events seeing A at its cap with B queued, under the lock
 	overCap, raw atomic.Int64
 }
 
@@ -537,10 +544,14 @@ func (r *fairness) held(h pool.Held) {
 	if h.Flow != r.a {
 		return
 	}
-	if q := h.Queued[r.b]; h.Delta > 0 && r.aHeld >= r.cap && q.N[pool.Background] > 0 {
-		r.raw.Add(1)
-		if !q.Parked[pool.Background] {
-			r.overCap.Add(1)
+	q := h.Queued[r.b]
+	if r.aHeld >= r.cap && q.N[pool.Background] > 0 {
+		r.beside++
+		if h.Delta > 0 {
+			r.raw.Add(1)
+			if !q.Parked[pool.Background] {
+				r.overCap.Add(1)
+			}
 		}
 	}
 	r.aHeld += h.Delta
