@@ -25,7 +25,8 @@ var errRemoved = fmt.Errorf("engine: the share is being removed: %w", vfserr.Err
 // is a share being removed that start found past its offload step: it holds
 // the share's ID and tag and no journal or handle.
 type binding struct {
-	share Share // as attached: Limit is the limit the handle uses
+	share Share  // as attached: Limit is the limit the handle uses
+	dev   string // the device the share lives on; empty for a removed binding no start placed
 	j     Journal
 	vl    *versionLimit
 	h     Handle
@@ -141,6 +142,8 @@ func (e *Engine) Bind(ctx context.Context, s Share) error {
 		return err
 	}
 
+	dir, placeErr := e.deviceFor(ctx, s.ID)
+
 	e.mu.Lock()
 	_, busy := e.busy[s.ID]
 	b := e.table()[s.ID]
@@ -154,7 +157,11 @@ func (e *Engine) Bind(ctx context.Context, s Share) error {
 		e.mu.Unlock()
 
 		return &vfserr.Delay{Cause: vfserr.DelayFrozen}
-	case e.unsuitable && b.holdsNoJournal():
+	case b == nil && placeErr != nil:
+		e.mu.Unlock()
+
+		return placeErr
+	case e.unsuitable[dir] && b.holdsNoJournal():
 		if e.retrying.latest == nil {
 			e.retrying.latest = map[entity.ShareID]Share{}
 		}
@@ -171,12 +178,12 @@ func (e *Engine) Bind(ctx context.Context, s Share) error {
 		e.mu.Unlock()
 
 		return errRemoved
-	case b == nil && e.owed:
-		e.health.Shares[s.ID] = ShareStats{Device: e.d.Devices[0], Refused: errReconcileOwed}
+	case b == nil && e.owed[dir]:
+		e.health.Shares[s.ID] = ShareStats{Device: dir, Refused: errReconcileOwed}
 		e.mu.Unlock()
 
 		return fmt.Errorf("share %v: %w: %w", s.ID, errReconcileOwed, vfserr.ErrUnavailable)
-	case b == nil && len(e.journals) > 0 && e.health.Shares[s.ID].Refused != nil:
+	case b == nil && e.journalOn(dir) != nil && e.health.Shares[s.ID].Refused != nil:
 		e.mu.Unlock()
 
 		return heldBack(s.ID, e.health.Shares[s.ID].Refused)
@@ -202,11 +209,11 @@ func (e *Engine) Bind(ctx context.Context, s Share) error {
 		return nil
 	}
 
-	vl, err := e.onlyJournal()
-	if err != nil {
+	vl := e.journalOn(dir)
+	if vl == nil {
 		e.mu.Unlock()
 
-		return err
+		return errNotStarted
 	}
 
 	_, raised := e.raised[s.Shard]
@@ -323,18 +330,16 @@ func (b *binding) limit(s Share) error {
 	return nil
 }
 
-// onlyJournal is the journal a share attaches to, with its version limit: the
-// one open. The caller holds mu. With more than one open, the share's journal
-// is not known, as nothing the engine reads names it yet.
-func (e *Engine) onlyJournal() (*versionLimit, error) {
-	switch len(e.journals) {
-	case 0:
-		return nil, errNotStarted
-	case 1:
-		return e.journals[0], nil
+// journalOn is the journal open on device dir, with its version limit; nil
+// when none is. The caller holds mu.
+func (e *Engine) journalOn(dir string) *versionLimit {
+	for _, vl := range e.journals {
+		if vl.open.dir == dir {
+			return vl
+		}
 	}
 
-	return nil, fmt.Errorf("engine: more than one journal open, and nothing names the share's: %w", errUnbuilt)
+	return nil
 }
 
 // endCall ends the lifecycle call on share id.
@@ -434,6 +439,7 @@ func (e *Engine) limitAndPublish(
 
 	b := &binding{
 		share:       s,
+		dev:         vl.open.dir,
 		j:           vl.j,
 		vl:          vl,
 		h:           h,

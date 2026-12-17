@@ -1,0 +1,211 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
+)
+
+var (
+	// errUnplaced refuses a share whose shards name no journal of this node's
+	// devices: a foreign identity, or none on a node with several devices.
+	errUnplaced = errors.New("engine: the share's shards name no journal of this node's devices")
+	// errSplit refuses a share whose shards name more than one journal.
+	errSplit = errors.New("engine: the share's shards name more than one journal")
+)
+
+// placement is where the store places each share: the journal recorded for
+// each device, every share record's tag, and the device each record's shards
+// name, read at a start or a retried open.
+type placement struct {
+	ids  map[string]journal.JournalID
+	tags map[entity.ShareID]entity.TagRecord
+	of   map[entity.ShareID]string // the device of each share record placed on one
+	// unplaced is each share record placed on no device, with the refusal
+	// naming it.
+	unplaced map[entity.ShareID]error
+}
+
+// place reads the journal identity recorded for each device and every share
+// record's tag, and places each share record on the device whose journal its
+// shards name (RFC 8 §2.5 step 1).
+func (e *Engine) place(ctx context.Context) (placement, error) {
+	p := placement{
+		ids:      make(map[string]journal.JournalID, len(e.d.Devices)),
+		of:       map[entity.ShareID]string{},
+		unplaced: map[entity.ShareID]error{},
+	}
+
+	for _, dir := range e.d.Devices {
+		id, err := e.d.Lifecycle.JournalID(ctx, e.d.Node, entity.JournalDir(dir))
+		if err != nil {
+			return placement{}, fmt.Errorf("engine: start: read the journal identity of %s: %w", dir, err)
+		}
+
+		p.ids[dir] = id
+	}
+
+	tags, err := e.d.Lifecycle.Tags(ctx)
+	if err != nil {
+		return placement{}, fmt.Errorf("engine: start: read the shares' tags: %w", err)
+	}
+
+	p.tags = tags
+
+	for id, r := range tags {
+		dir, err := deviceOf(e.d.Devices, p.ids, r.Journals)
+		if err != nil {
+			p.unplaced[id] = fmt.Errorf("share %v: %w", id, err)
+
+			continue
+		}
+
+		p.of[id] = dir
+	}
+
+	return p, nil
+}
+
+// on is what of the placement lives on device dir: the handed shares placed
+// there, a share with no record counting as placed on the one device of a
+// node that has one, and every share record placed there with its tag.
+func (p placement) on(devices []string, dir string, shares []Share) ([]Share, map[entity.ShareID]entity.TagRecord) {
+	var mine []Share
+
+	for _, s := range shares {
+		d, placed := p.of[s.ID]
+		_, recorded := p.tags[s.ID]
+
+		if d == dir || (!placed && !recorded && len(devices) == 1) {
+			mine = append(mine, s)
+		}
+	}
+
+	tags := map[entity.ShareID]entity.TagRecord{}
+
+	for id, r := range p.tags {
+		if p.of[id] == dir {
+			tags[id] = r
+		}
+	}
+
+	return mine, tags
+}
+
+// refusals is every share the placement leaves on no device that a start
+// would serve: each handed share, and each share record not being removed,
+// with the refusal naming it.
+func (p placement) refusals(devices []string, shares []Share) map[entity.ShareID]error {
+	out := map[entity.ShareID]error{}
+
+	for id, err := range p.unplaced {
+		if p.tags[id].State == entity.TagServing {
+			out[id] = err
+		}
+	}
+
+	for _, s := range shares {
+		if err, ok := p.unplaced[s.ID]; ok {
+			out[s.ID] = err
+		} else if _, recorded := p.tags[s.ID]; !recorded && len(devices) > 1 {
+			out[s.ID] = fmt.Errorf("share %v: no share record names its journal: %w", s.ID, errUnplaced)
+		}
+	}
+
+	return out
+}
+
+// deviceOf is the device of devices whose recorded journal, in ids, is the
+// one identity journals lists: the identities a share's shards name. The zero
+// identity, or none listed, places the share on a node's one device.
+//
+// decision: a share whose shards name two journals is refused, whatever the
+// device count, since v1.1 places a share on one device: its handle, floor and
+// forget have one journal. Withdraw it when a share's shards can be placed on
+// several devices.
+func deviceOf(devices []string, ids map[string]journal.JournalID, journals [][16]byte) (string, error) {
+	if len(journals) > 1 {
+		return "", fmt.Errorf("%w: %x", errSplit, journals)
+	}
+
+	var id [16]byte
+	if len(journals) == 1 {
+		id = journals[0]
+	}
+
+	if id == ([16]byte{}) {
+		if len(devices) == 1 {
+			return devices[0], nil
+		}
+
+		return "", fmt.Errorf("%w: they name none, and the node has %d devices", errUnplaced, len(devices))
+	}
+
+	for _, dir := range devices {
+		if ids[dir] == id {
+			return dir, nil
+		}
+	}
+
+	return "", fmt.Errorf("%w: they name %x", errUnplaced, id)
+}
+
+// deviceFor is the device share id lives on: a node's one device, or the
+// one the last placement put it on, or else the one a fresh placement puts
+// it on, which it remembers. A share placed on no device is refused by name.
+//
+// ponytail: a share no start placed, on a node with several devices, costs a
+// read of every share's tag. Read the one share's shards once Binds of new
+// shares on such a node are frequent.
+func (e *Engine) deviceFor(ctx context.Context, id entity.ShareID) (string, error) {
+	if len(e.d.Devices) == 1 {
+		return e.d.Devices[0], nil
+	}
+
+	e.mu.Lock()
+	dir, ok := e.placed[id]
+	e.mu.Unlock()
+
+	if ok {
+		return dir, nil
+	}
+
+	p, err := e.place(ctx)
+	if err != nil {
+		return "", err
+	}
+
+	if err := p.unplaced[id]; err != nil {
+		return "", fmt.Errorf("engine: %w: %w", err, vfserr.ErrInvalid)
+	}
+
+	dir, ok = p.of[id]
+	if !ok {
+		return "", fmt.Errorf("engine: share %v: no share record names its journal: %w: %w", id, errUnplaced, vfserr.ErrInvalid)
+	}
+
+	e.mu.Lock()
+	e.placed[id] = dir
+	e.mu.Unlock()
+
+	return dir, nil
+}
+
+// placedOn is the device share id lives on as the engine knows it without a
+// read: its binding's, else the last placement's, else a node's one device;
+// empty when none says. The caller holds mu.
+func (e *Engine) placedOn(id entity.ShareID) string {
+	if b := e.table()[id]; b != nil && b.dev != "" {
+		return b.dev
+	}
+
+	if dir, ok := e.placed[id]; ok || len(e.d.Devices) > 1 {
+		return dir
+	}
+
+	return e.d.Devices[0]
+}

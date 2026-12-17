@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -60,8 +61,8 @@ const unreadableRetry = 60 * time.Second
 // table; the shares refused and the conditions raised; and the shards step 2
 // raised.
 type opened struct {
+	dir     string // the device
 	journal *versionLimit
-	id      journal.JournalID // the journal's identity as the store records it
 	table   bindings
 	stats   Stats
 	raised  []entity.ShardID
@@ -98,25 +99,31 @@ type opened struct {
 	unapplied []unappliedFile
 }
 
-// openJournal is start step 1 for the one device (RFC 8 §2.5): it reads the
-// journal identity, the shares' tags, version limits and floors from the
-// store, opens the journal with the identity and the largest floor, forgets
-// the tags of finished removals, gives each served share its handle, then
-// writes every served share's version limit and passes it to the journal.
-// Each thing it opens is pushed on u, for Start to close on a failure.
-func (e *Engine) openJournal(ctx context.Context, shares []Share, u *undo) (opened, error) {
-	dir := e.d.Devices[0]
-
-	id, err := e.d.Lifecycle.JournalID(ctx, e.d.Node, entity.JournalDir(dir))
-	if err != nil {
-		return opened{}, fmt.Errorf("engine: start: read the journal identity of %s: %w", dir, err)
+// takeBack takes back, in reverse, what the clones the steps rebuilt put on
+// the files.
+func (o *opened) takeBack() {
+	for i := len(o.undoRebuilds) - 1; i >= 0; i-- {
+		o.undoRebuilds[i]()
 	}
+}
 
-	tags, err := e.d.Lifecycle.Tags(ctx)
-	if err != nil {
-		return opened{}, fmt.Errorf("engine: start: read the shares' tags: %w", err)
-	}
-
+// openJournal is start step 1 for device dir (RFC 8 §2.5): over id, the
+// journal identity the store records for it, shares, the handed shares that
+// live there, and tags, the share records that do, it reads the shares'
+// version limits and floors from the store, opens the journal with the
+// identity and the largest floor, forgets the tags of finished removals,
+// gives each served share its handle, then writes every served share's
+// version limit and passes it to the journal. all is every share record of
+// the installation, whose tags step 5 strands none of. Each thing it opens is
+// pushed on u, for Start to close on a failure.
+func (e *Engine) openJournal(
+	ctx context.Context,
+	dir string,
+	id journal.JournalID,
+	shares []Share,
+	tags, all map[entity.ShareID]entity.TagRecord,
+	u *undo,
+) (opened, error) {
 	ids := floorShares(shares, tags)
 
 	limits, err := e.d.Lifecycle.VersionLimits(ctx, ids)
@@ -129,7 +136,7 @@ func (e *Engine) openJournal(ctx context.Context, shares []Share, u *undo) (open
 		return opened{}, fmt.Errorf("engine: start: read the version floor: %w", err)
 	}
 
-	expect := journal.JournalID(id)
+	expect := id
 	floor := journal.VersionFromBytes(openFloor(stored, limits))
 
 	// A device with no journal recorded has no marks either, and Open
@@ -137,7 +144,7 @@ func (e *Engine) openJournal(ctx context.Context, shares []Share, u *undo) (open
 	// generation.
 	var recorded []entity.SyncMark
 	var gen entity.OpenGen
-	if id != ([16]byte{}) {
+	if id != (journal.JournalID{}) {
 		if recorded, gen, err = e.d.Lifecycle.SyncMarks(ctx, id); err != nil {
 			return opened{}, fmt.Errorf("engine: start: read the sync marks of %s: %w", dir, err)
 		}
@@ -145,7 +152,10 @@ func (e *Engine) openJournal(ctx context.Context, shares []Share, u *undo) (open
 
 	j, err := e.d.Open(ctx, dir, floor, expect, recorded)
 	if err != nil {
-		return e.refuseDevice(dir, expect, shares, tags, err)
+		o, err := e.refuseDevice(dir, expect, shares, tags, err)
+		o.dir = dir
+
+		return o, err
 	}
 
 	u.push(j.Close)
@@ -154,7 +164,7 @@ func (e *Engine) openJournal(ctx context.Context, shares []Share, u *undo) (open
 		return opened{}, err
 	}
 
-	vl := newVersionLimit(j, marks{journal: id, gen: gen})
+	vl := newVersionLimit(j, marks{journal: id, gen: gen, dir: dir})
 
 	// decision: RFC 8 §2.5 gates each file until the reconcile visits it. A
 	// debt of lost writes alone is settled here: the open recovered their
@@ -186,17 +196,17 @@ func (e *Engine) openJournal(ctx context.Context, shares []Share, u *undo) (open
 			dir, shares, tags, errReconcileOwed,
 			unreconciledCondition(dir, expect, rec.Ranges, rec.UnnamedDebt, rec.Unaccounted),
 		)
-		o.journal, o.id, o.tags, o.owed = vl, expect, tags, true
+		o.dir, o.journal, o.tags, o.owed = dir, vl, all, true
 
 		return o, nil
 	}
 
 	o := opened{
+		dir:     dir,
 		journal: vl,
-		id:      expect,
-		table:   removedBindings(tags),
+		table:   removedBindings(dir, tags),
 		stats:   newStats(),
-		tags:    tags,
+		tags:    all,
 	}
 
 	// A share Bind would refuse is refused here alone: it is not attached,
@@ -240,6 +250,7 @@ func (e *Engine) openJournal(ctx context.Context, shares []Share, u *undo) (open
 
 		b := &binding{
 			share: s,
+			dev:   dir,
 			j:     j,
 			vl:    vl,
 			h:     h,
@@ -460,17 +471,17 @@ func (e *Engine) cloneSources(ctx context.Context, j Journal, s Share, floor jou
 // the start steps again over shares, until the journal attaches or Close
 // cancels it (RFC 8 §2.5). It runs only once Start has published, so a Start
 // that fails leaves none.
-func (e *Engine) retryUnsuitable(shares []Share) {
+func (e *Engine) retryUnsuitable(dir string, shares []Share) {
 	defer e.retrying.wg.Done()
 
 	for {
 		select {
-		case <-e.d.Clock.After(e.retryInterval()):
+		case <-e.d.Clock.After(e.retryInterval(dir)):
 		case <-e.retrying.ctx.Done():
 			return
 		}
 
-		if e.attachLate(e.retrying.ctx, e.latestShares(shares)) {
+		if e.attachLate(e.retrying.ctx, dir, e.latestShares(shares)) {
 			return
 		}
 	}
@@ -500,11 +511,11 @@ func (e *Engine) latestShares(shares []Share) []Share {
 // retryInterval is the wait before the next retried open: that of the
 // condition the latest open published, so each retry follows its cause. Any
 // other cause retries at the unsuitable interval.
-func (e *Engine) retryInterval() time.Duration {
+func (e *Engine) retryInterval(dir string) time.Duration {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	for _, c := range e.health.Journals[e.d.Devices[0]].Conditions {
+	for _, c := range e.health.Journals[dir].Conditions {
 		if c.Name == conditionJournalRangeUnreadable {
 			return unreadableRetry
 		}
@@ -525,20 +536,40 @@ func (e *Engine) retryInterval() time.Duration {
 // component it uses). The mutex covers only that check and the publish;
 // what the retry opened is closed after it is released, never across I/O
 // (RFC 8 §2.3), and Close joins the retry before it closes anything.
-func (e *Engine) attachLate(ctx context.Context, shares []Share) bool {
+func (e *Engine) attachLate(ctx context.Context, dir string, shares []Share) bool {
 	if e.closed.Load() {
 		return true
 	}
 
 	var u undo
 
-	o, err := e.startOver(ctx, shares, &u)
-	if err != nil {
-		e.retryFailed(ctx, err)
+	p, err := e.place(ctx)
+	if err == nil {
+		var tags map[entity.ShareID]entity.TagRecord
 
-		return false
+		// The device's shares as placed now: one moved off the device since
+		// is not attached here.
+		shares, tags = p.on(e.d.Devices, dir, shares)
+
+		var o opened
+
+		o, err = e.startOver(ctx, dir, p.ids[dir], shares, tags, p.tags, &u)
+		if err == nil {
+			return e.attached(dir, p, o, &u)
+		}
+
+		err = u.unwind(err)
 	}
 
+	e.retryFailed(ctx, dir, err)
+
+	return false
+}
+
+// attached ends a retried open of device dir whose steps succeeded: a journal
+// open is published as Start's is, unless Close began, and o's refusal ends
+// the retry or not as retryRefused says. It reports whether the retry is over.
+func (e *Engine) attached(dir string, p placement, o opened, u *undo) bool {
 	if o.journal == nil {
 		return e.retryRefused(&o)
 	}
@@ -558,14 +589,18 @@ func (e *Engine) attachLate(ctx context.Context, shares []Share) bool {
 		}
 
 		e.publishOpened(&o)
+
+		for id, d := range p.of {
+			if d == dir {
+				e.placed[id] = d
+			}
+		}
 	}
 
 	e.mu.Unlock()
 
 	if closed {
-		for i := len(o.undoRebuilds) - 1; i >= 0; i-- {
-			o.undoRebuilds[i]()
-		}
+		o.takeBack()
 
 		_ = u.unwind(errClosed)
 	}
@@ -591,10 +626,33 @@ func (e *Engine) retryRefused(o *opened) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	e.health = o.stats
-	e.unsuitable = o.unsuitable
+	e.publishHealth(o)
 
 	return !o.unsuitable
+}
+
+// publishHealth makes o's refusals and conditions the health of o's device,
+// replacing what it held for that device alone, and records whether the
+// device waits for a retried open. The caller holds mu.
+func (e *Engine) publishHealth(o *opened) {
+	h := e.health.clone()
+
+	for id, sh := range h.Shares {
+		if sh.Device == o.dir {
+			delete(h.Shares, id)
+		}
+	}
+
+	delete(h.Journals, o.dir)
+	maps.Copy(h.Shares, o.stats.Shares)
+	maps.Copy(h.Journals, o.stats.Journals)
+	e.health = h
+
+	if o.unsuitable {
+		e.unsuitable[o.dir] = true
+	} else {
+		delete(e.unsuitable, o.dir)
+	}
 }
 
 // logRefused logs each share the retried open refused for good, at Warn.
@@ -616,12 +674,10 @@ func (e *Engine) logRefused(o *opened) {
 // journal_range_unreadable keep the refusal that armed the retry while each
 // share's Refused names the newer error; refresh them too once anything
 // reads their cause across a failed retry.
-func (e *Engine) retryFailed(ctx context.Context, err error) {
+func (e *Engine) retryFailed(ctx context.Context, dir string, err error) {
 	if ctx.Err() != nil {
 		return
 	}
-
-	dir := e.d.Devices[0]
 
 	e.d.Logger.Warn("retried open of the journal failed", "device", dir, "err", err)
 
@@ -631,8 +687,10 @@ func (e *Engine) retryFailed(ctx context.Context, err error) {
 	h := e.health.clone()
 
 	for id, sh := range h.Shares {
-		sh.Refused = err
-		h.Shares[id] = sh
+		if sh.Device == dir {
+			sh.Refused = err
+			h.Shares[id] = sh
+		}
 	}
 
 	js := h.Journals[dir]
@@ -916,7 +974,8 @@ func (e *Engine) refuse(
 	c *Condition,
 ) opened {
 	o := opened{
-		table: removedBindings(tags),
+		dir:   dir,
+		table: removedBindings(dir, tags),
 		stats: newStats(),
 	}
 
@@ -1026,7 +1085,7 @@ func (e *Engine) writeLimits(
 // removedBindings is a table holding a removed binding for every share whose
 // removal has reached its offload step: its tag and no handle, so a content
 // call or a Bind naming it answers ErrStale (RFC 8 §12.1).
-func removedBindings(tags map[entity.ShareID]entity.TagRecord) bindings {
+func removedBindings(dir string, tags map[entity.ShareID]entity.TagRecord) bindings {
 	t := bindings{}
 
 	for id, r := range tags {
@@ -1039,6 +1098,7 @@ func removedBindings(tags map[entity.ShareID]entity.TagRecord) bindings {
 				ID:  id,
 				Tag: journal.ShareTag(r.Tag),
 			},
+			dev:     dir,
 			removed: true,
 		}
 	}
@@ -1046,7 +1106,7 @@ func removedBindings(tags map[entity.ShareID]entity.TagRecord) bindings {
 	return t
 }
 
-// deviceShares is every share on the one device and not being removed: each
+// deviceShares is every share on the device and not being removed: each
 // share record that is served, and each share handed to Start.
 func deviceShares(shares []Share, tags map[entity.ShareID]entity.TagRecord) []entity.ShareID {
 	seen := map[entity.ShareID]bool{}

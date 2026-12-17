@@ -251,11 +251,13 @@ func (l Lifecycle) SyncMarks(ctx context.Context, j [16]byte) (marks []entity.Sy
 // the old node or path never opens it. RFC 16 says nothing on that key;
 // withdraw this if it settles it.
 //
-// decision: a re-initialised device rewrites no shard record, because no
-// shard record names its primary's journal yet. Withdraw this when the shard
-// record carries that identity: this call must then rewrite it in
-// transactions of at most K keys each, the last of which writes the new
-// identity and the re-initialisation marker (RFC 16 §3.2).
+// Replacing a device's identity also rewrites, in the same transaction, every
+// shard record naming the replaced identity to name the new one, and no other,
+// so the device's shares follow it to the new journal (RFC 16 §3.2).
+//
+// ponytail: the rewrite walks every shard record of the installation in the
+// one transaction, so more shards on one device than K fail it. Batch it, under
+// the lost-journal acknowledgement's guard, once a device holds that many.
 func (s *Store) RecordJournal(
 	ctx context.Context,
 	id [16]byte,
@@ -283,6 +285,9 @@ func (s *Store) RecordJournal(
 				err = tx.Delete(journalKey(old))
 			} else {
 				err = deleteUnder(tx, journalKey(old))
+				if err == nil {
+					err = renameShardJournal(tx, old, id)
+				}
 			}
 
 			if err != nil {
@@ -319,6 +324,48 @@ func (s *Store) RecordJournal(
 
 		return tx.Set(index, encodeJournalIndex(id))
 	})
+}
+
+// renameShardJournal rewrites every shard record naming the journal identity
+// old to name id instead.
+func renameShardJournal(tx kv.Txn, old, id [16]byte) error {
+	prefix := []byte{keys.KindSH}
+
+	var rewrite []entity.Shard
+
+	for row, err := range tx.Scan(prefix, nil) {
+		if err != nil {
+			return err
+		}
+
+		// A shard's own record; its sub-records, such as its rm row, are longer.
+		if len(row.Key) != len(shardKey(0)) {
+			continue
+		}
+
+		shard, _, err := keys.ReadUint64(row.Key[len(prefix):])
+		if err != nil {
+			return err
+		}
+
+		sh, err := decodeShard(entity.ShardID(shard), row.Value)
+		if err != nil {
+			return err
+		}
+
+		if sh.Journal == old {
+			rewrite = append(rewrite, sh)
+		}
+	}
+
+	for _, sh := range rewrite {
+		sh.Journal = id
+		if err := tx.Set(shardKey(uint64(sh.ID)), encodeShard(sh)); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 // Tags is every share record of the installation, attached or not, being

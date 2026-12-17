@@ -302,7 +302,7 @@ func (e *Engine) drain(b *binding) journal.ReadOnlyState {
 		e.raiseCondition(condKey{conditionJournalSyncFailed, b.gc}, raising{
 			Condition: Condition{
 				Name:    conditionJournalSyncFailed,
-				Subject: e.journalSubject(),
+				Subject: journalSubject(b.gc.marks.dir),
 				Cause:   errSyncWindowFailed,
 				Detail:  "acknowledged writes were lost in a failed sync window; clears an hour after the latest",
 			},

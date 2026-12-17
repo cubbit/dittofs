@@ -192,6 +192,8 @@ func Run(t *testing.T, open Opener) {
 		{"RaiseVersionLimitsRace", testRaiseVersionLimitsRace},
 		{"JournalIDPerNodeAndDevice", testJournalIDPerNodeAndDevice},
 		{"RecordJournalAgain", testRecordJournalAgain},
+		{"RecordJournalRewritesItsShards", testRecordJournalRewritesItsShards},
+		{"TagsNameEveryShardsJournal", testTagsNameEveryShardsJournal},
 		{"NextID", testNextID},
 		{"WriteAllOrNothing", testWriteAllOrNothing},
 		{"WriteMoreAllOrNothing", testWriteMoreAllOrNothing},
