@@ -1312,7 +1312,7 @@ how to test them: they are specific to each backend and live in its profile
   proved it at that size. At the defaults the put limit is about 65 MiB, so the
   proof sends about 130 MiB under a checksum, two puts of it, or about 65 MiB under
   the ETag, one put ([Appendix C.4](#C.4%20The%20capability%20check)); it runs once per
-  client, so once per store configuration ([§4.10](#4.10%20The%20connection%20pool%20is%20derived%20from%20its%20callers)), not per namespace;
+  client until one proof succeeds, so once per store configuration ([§4.10](#4.10%20The%20connection%20pool%20is%20derived%20from%20its%20callers)), not per namespace;
 - the client's checksum mode is pinned explicitly in the profile, never left to
   a client library's default, which can change between releases;
 - the namespace claim ([§4.13](#4.13%20Control%20objects)) is read, and handed to the opener; the store
@@ -2484,9 +2484,9 @@ namespace, with the production client configuration of [Appendix C.3](#C.3%20How
    of a prefix: the first open on a client to prove it keeps the choice, and
    every later open on that client takes it without proving again; a proof that
    fails or finds integrity missing is not kept. On a versioned bucket the
-   cleanup leaves this step's noncurrent versions, one of the put limit's size,
-   on each open that proves it, and the later steps' small ones, with a delete
-   marker for each of this step's keys, per open.
+   cleanup leaves noncurrent versions of the put limit's size on each open that
+   runs the large proof, one or two, and on every open the later steps' small
+   ones and a delete marker for each check key.
 2. Put a 10-byte object in the configured storage class; get it at once, and
    expect it back, with that class reported (no class reported reads as
    `STANDARD`) and on [Appendix C.1](#C.1%20Required%20service%20features)'s list of classes

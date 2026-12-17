@@ -73,19 +73,16 @@ func proveIntegrity(ctx context.Context, c *Client, ns string, largest int64) (c
 // open proves again.
 //
 // decision: the proof is kept on the client, so it is shared only by opens
-// on one endpoint, bucket and credential, the configuration a client is built
-// from and never changes: NewClient fixes the credential in a static provider,
-// so an open under another credential is an open on another client, and
-// proves again. A provider that refreshes the credential under a live client
-// would have to drop the proof with it. Put integrity is a property of the
-// service under that configuration, not of a prefix, so a namespace opened
-// later inherits a proof it did not see. The cost: a service that stops
-// enforcing the checksum while the client lives is not seen until a new
-// client proves again; prove on every open, or expire the proof, if a
-// service is ever seen changing its enforcement in place. And opens started
-// together against a failing service prove in turn, each waiting on the one
-// before, bounded only by its own context; let waiters share a failure too if
-// opens at start are seen queuing behind a stalled service.
+// on one endpoint, bucket and credential, which a client is built from and
+// never changes: NewClient fixes the credential in a static provider, so an
+// open under another credential is an open on another client, and proves
+// again. Put integrity is a property of the service under that
+// configuration, not of a prefix. The costs: a service that stops enforcing
+// the checksum while the client lives is not seen until a new client proves
+// again, and opens against a failing service prove in turn, each bounded by
+// its own context. Expire the proof if a service is seen changing its
+// enforcement in place; share a failure across waiters if opens are seen
+// queuing behind a stalled service.
 func provedIntegrity(ctx context.Context, c *Client, ns string) (choice, verdict, error) {
 	var held *choice
 
@@ -105,7 +102,7 @@ func provedIntegrity(ctx context.Context, c *Client, ns string) (choice, verdict
 	}
 
 	ch, v, err := proveIntegrity(ctx, c, ns, c.largest())
-	if ch.proved { // every failure returns the zero choice
+	if err == nil && ch.proved {
 		held = &ch
 	}
 

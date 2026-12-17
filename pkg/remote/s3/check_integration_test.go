@@ -294,7 +294,7 @@ func TestOpenProvesIntegrityOncePerClient(t *testing.T) {
 
 	// A bound on the opens after the first, so one left waiting on a proof
 	// slot nobody returned fails its assertion instead of hanging the run.
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 
 	if _, _, err := Open(ctx, r.c, r.ns, remote.Mutable); !errors.Is(err, remote.ErrInvalid) || !strings.Contains(err.Error(), featPutIntegrity.String()) {
