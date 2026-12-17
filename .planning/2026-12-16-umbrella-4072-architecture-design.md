@@ -48,9 +48,9 @@ call* marks a choice the design's author made and the owner approved with the de
   the journal closes, and a name already absent counts as unlinked. Each failure is counted
   (`unlink_failures`, RFC 1 §3.9) and does not by itself make the journal read-only; an `EROFS` still does. A crash with the unlink
   pending is §3.4's orphan case. RFC 1 §9.4 Group B gets a test row.
-- **#3601.** RFC 28 Appendix A, beside the copy-on-write paragraph: the journal's directory and its
-  segments must not have NTFS compression. `Init` and open refuse a compressed directory, and open
-  refuses a compressed segment, with `ErrUnsuitableStorage`. The journal never clears the attribute
+- **#3601.** RFC 28 Appendix A, beside the copy-on-write paragraph: the journal's directory and the
+  files in it must not have NTFS compression. `Init` and open refuse a compressed directory, and open
+  refuses a directory holding a compressed file, segment or other, with `ErrUnsuitableStorage`. The journal never clears the attribute
   (owner decision on the issue). **ZFS with compression is a named exception (owner):** allocation
   reserves no blocks there, so an append can fail with `ENOSPC`. The failed write returns its error, so
   nothing acknowledged is lost, and compression is commonly enabled on ZFS. RFC 1 §9.4 Group A gets the row.
@@ -90,7 +90,8 @@ call* marks a choice the design's author made and the owner approved with the de
 2. **#3513.** `unlink_failures` counter in the retire path. The retry rate stays the retire
    worker's once per second (`retryEvery`); a backoff is out of scope.
 3. **#3601.** Windows check in `pkg/journal/internal/platform`: refuse `FILE_ATTRIBUTE_COMPRESSED`
-   on the directory at `Init` and open, and on each segment at open.
+   on the directory, and on each regular file in it, at `Init` and open. The attributes come from
+   `os.Stat` and the directory listing, not the `calls` table.
 4. **#3807.** `acknowledged_extents` in `pkg/journal/internal/durability/loss.go`; update
    `loss_test.go`'s acknowledged row; export the series.
 5. **#3806.** The engine derives `journal_range_unreadable` from the journal's reported unread

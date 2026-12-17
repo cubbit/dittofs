@@ -96,14 +96,15 @@ code PRs close them).
   `unlink_failures` row. RFC 1 §9.4 Group B: a row "unlink fails, then succeeds" (seam fails
   `remove` with EIO; used bytes unchanged, counter 1; after the fault clears, freed).
 - [ ] **Step 3: #3601.** RFC 28 Appendix A, after the copy-on-write paragraph: the journal's
-  directory and its segments must not have filesystem compression where compression frees the
+  directory and the files in it must not have filesystem compression where compression frees the
   zeros written at allocation (NTFS). `Init` and open refuse such a directory, and open refuses
-  such a segment, with the unsuitable-storage error naming the path and the rule; the journal never
-  clears the attribute. Then a named exception: on ZFS with compression on, allocation reserves no
-  blocks, an append can fail with a no-space error, the failed write returns its error so nothing acknowledged is lost, and the journal accepts it.
+  a directory holding such a file, with the unsuitable-storage error naming the path and the rule;
+  the journal never clears the attribute. Then a named exception: on ZFS with compression on,
+  allocation reserves no blocks, an append can fail with a no-space error, the failed write returns
+  its error so nothing acknowledged is lost, and the journal accepts it.
   Scope the "refused at `Init` as well as at open" list to directory refusals, and make the
-  compressed-segment refusal open-only. RFC 1 §9.4 Group A:
-  2 rows (compressed directory refused at start; a hand-compressed segment refused at open).
+  refusal of a directory holding a compressed file open-only. RFC 1 §9.4 Group A:
+  2 rows (compressed directory refused at start; a hand-compressed file refused at open).
 - [ ] **Step 4: #2985.** RFC 18 §2.3 rule 4: 1 paragraph on how the default `id_range` meets
   client ranges, in 3 cases: Kerberos (owners travel as names, no clash); `AUTH_SYS` with
   `uidNumber` in the directory (only minted IDs can clash; keep explicit uids outside the range);
@@ -301,26 +302,34 @@ Branch `feat/3806-range-unreadable-serving`. After Task 2 merges.
 Branch `feat/3601-refuse-ntfs-compression`. After Task 1 merges. Windows only.
 
 **Files:**
-- Modify: `pkg/journal/internal/platform/cachepolicy_windows.go` (`checkDirVolume`) and
-  `calls_windows.go` (a file-attribute call in the `calls` table)
-- Modify: `pkg/journal/open.go`: a new per-segment check on Windows after `platform.CheckDir`
-  (open has no per-segment check yet), and `calls_windows.go` gains `GetFileAttributes`
-- Test: `pkg/journal/internal/platform/*_windows_test.go`, through the recorded `calls` table
+- Modify: `pkg/journal/internal/platform/cachepolicy_windows.go` (`checkDirVolume` runs the
+  compression rule, then `checkVolumeCache`, the write-cache rule)
+- Create: `compression.go` (the verdict, portable) and `compression_windows.go` (the probe)
+- Test: `compression_test.go` (the verdict on every platform), and on Windows
+  `compression_windows_test.go` in `platform` and in `pkg/journal`, with real NTFS compression
 
 **Interfaces:** the refusal is the existing unsuitable-storage refusal (`ErrUnsuitableStorage`),
 naming the path and "NTFS compression".
 
-- [ ] **Step 1: failing tests.** Recorded table where the directory's attributes include
-  `FILE_ATTRIBUTE_COMPRESSED`: `CheckDir` returns `ErrUnsuitableStorage` and the message names the
-  directory. Second case: a directory without it and one segment with it: open refuses, naming the
-  segment.
+The probe reads the directory with `os.Stat`, which follows a junction to its target, and each
+regular file's attributes from the directory listing, so no file is opened and a file being
+unlinked cannot fail the check. It does not go through the `calls` table: a recorded table would
+only replay what the verdict test already covers, while the Windows tests set real compression
+(`FSCTL_SET_COMPRESSION`) on an NTFS temp directory. Every regular file is checked, not only segments, as the
+copy-on-write rule does, so the check fails closed. The check runs where `CheckDir` runs, at
+`Init` and open, so a segment compressed by hand is refused at the next open.
+
+- [ ] **Step 1: failing tests.** Verdict rows: compressed directory refused naming it; a
+  directory without it holding a compressed segment, or another compressed file, refused naming
+  the file. On Windows: real compression on a directory, a segment and a junction's
+  target; `Init` and `Open` refuse naming the path.
 - [ ] **Step 2: run them** on a Windows host or CI (`GOOS=windows go vet ./pkg/journal/...`
   locally). Expected: FAIL.
-- [ ] **Step 3: implement.** Read the attributes through the `calls` table (`GetFileAttributes`),
-  refuse when `FILE_ATTRIBUTE_COMPRESSED` is set. Never call `FSCTL_SET_COMPRESSION`.
+- [ ] **Step 3: implement.** Read the attributes, refuse when `FILE_ATTRIBUTE_COMPRESSED` is
+  set. The journal never calls `FSCTL_SET_COMPRESSION`.
 - [ ] **Step 4: pass** on Windows CI.
 - [ ] **Step 5: commit, review, PR.** `feat(journal): refuse an NTFS compressed directory or
-  segment`. PR closes #3601.
+  file`. PR closes #3601.
 
 ### Task 8: refuse uid and gid 4294967295 (new bug from Task 0)
 
