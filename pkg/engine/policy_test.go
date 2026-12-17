@@ -74,8 +74,12 @@ func TestOffloadDueUnderPressureTakesEveryFile(t *testing.T) {
 	}
 
 	got := dueIDs(offloadDue(testNow, journalStats{Workers: testWorkers, Pressure: true}, []shareView{view(files...)}))
-	if len(got) != len(files) {
-		t.Fatalf("offloadDue under pressure: %d files due, want all %d", len(got), len(files))
+	var want []entity.FileID
+	for _, f := range slices.Backward(files) { // oldest first
+		want = append(want, f.ID)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("offloadDue under pressure: due %v, want every file, oldest first, %v", got, want)
 	}
 }
 
@@ -166,9 +170,10 @@ func TestOffloadDueBoundsALargeFile(t *testing.T) {
 	if len(passes) != 2 {
 		t.Fatalf("offloadDue: %d passes, want 2: %+v", len(passes), passes)
 	}
-	for i, p := range passes {
-		if len(p.Files) != 1 || p.Limit != bound {
-			t.Errorf("pass %d: %d files, limit %d; want one file, limit %d", i, len(p.Files), p.Limit, bound)
+	for i, want := range []dirtyFile{small, large} {
+		p := passes[i]
+		if len(p.Files) != 1 || p.Files[0].ID != want.ID || p.Limit != bound {
+			t.Errorf("pass %d: files %v, limit %d; want only %v, limit %d", i, p.Files, p.Limit, want.ID, bound)
 		}
 	}
 }

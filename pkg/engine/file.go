@@ -74,11 +74,12 @@ type fileEntry struct {
 	// stagedBytes is the bytes Write staged since the file's last offloaded
 	// pass, which offloadDue reads as the file's dirty bytes.
 	//
-	// ponytail: an overwrite counts twice, so a file can be offered early;
-	// and the count goes with the entry once the file holds nothing pending,
-	// about one existence commit after its last write, so a file written
-	// slower than a block target per commit window is offered late, by the
-	// age trigger alone. Keeping the entry while the count is not zero would
+	// ponytail: an estimate. An overwrite counts twice and a truncate or
+	// deallocation does not lower it, so a file can be offered early; a
+	// write replayed after a restart is not counted, and the count goes with
+	// the entry once the file holds nothing pending, about one existence
+	// commit after its last write, so a file written slower than a block
+	// target per commit window is offered late, by the age trigger alone. Keeping the entry while the count is not zero would
 	// keep one per file ever written while nothing offloads. Take a per-file
 	// dirty-bytes figure from the journal once a measurement shows short
 	// blocks from early offers or late ones from a lost count.
