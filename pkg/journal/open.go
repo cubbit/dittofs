@@ -212,8 +212,8 @@ func namesIdentity(fs storage.FS, id JournalID) bool {
 // file is a journal Open cannot identify: it fails with ErrUnidentified and
 // is left as it is. With expect zero,
 // Open always fails: with an IdentityError naming the identity and
-// installation ID it found, and whether any segment is present, or with
-// ErrNoJournal. A format file of an unknown format version, or a record of an
+// installation ID it found, and whether any segment is present; with
+// ErrUnidentified on a segment and no format file; or with ErrNoJournal. A format file of an unknown format version, or a record of an
 // unknown kind or with a non-zero epoch, fails with ErrUnknownFormat; a
 // format file whose checksum does not verify fails with ErrCorrupt.
 //
