@@ -43,7 +43,16 @@ it too. A failure names its round and the report directory. Replaying needs the 
 first (`fixture up --proto smb --dut ref`), then at that commit
 `fsfuzz run --proto smb --dut ref --gen <report's gen> --from <round> --count 1`, or from the
 report's `minimized.plan` when minimisation completed (`original.plan` is always there). An
-interrupted NFS `run` stops the fixture, so bring it up again before replaying. The
+interrupted NFS `run` stops the fixture, so bring it up again before replaying. For the NFS
+cells, `rounds.txt` carries the same range, commit and replay line. Replay the reference
+control with `fixture up --proto nfs --vers 3 --dut ref`, then
+`fsfuzz run --proto nfs --dut ref --gen <report's gen> --from <round> --count 1` (or
+`--plan <report>/original.plan`), then `fixture down --proto nfs`. Replay the DittoFS cell on
+its own fixture (`fixture up --proto nfs --vers 3 --dut dfs --dut-server S --dut-port P
+--dut-export /export`), then `fsfuzz run --proto nfs --dut dfs --known
+test/fsfuzz/known-nfs.yaml --gen <report's gen> --from <round> --count 1`, or the simplest
+faithful route: check out the logged commit, set the cell's `from` and `n` to the logged
+round and 1, and run `dt run fs-fuzz/nfs/3`. The
 DittoFS base cell is skipped by the scheduled workflow until the node serves SMB; run by hand, it
 reports not run instead. A cancelled or timed-out NFS `fixture up` or `run` stops the fixture's
 kernel nfsd and removes its exports before exiting; a later NFS `fixture up` (with any state

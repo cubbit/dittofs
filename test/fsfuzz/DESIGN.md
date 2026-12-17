@@ -1496,9 +1496,9 @@ its generator version and its commit. The block's size is the measured round cos
 the cell's budget. With `--stop`, the rounds after the first divergence are not reported as not
 run, because the run exits 1 on that divergence rather than finishing the block. The DittoFS
 base cell stays not run, and off the workflow's schedule, until the node serves SMB. The NFS
-DittoFS cell `fs-fuzz/nfs` runs a fixed 50-round NFSv3 block against a DittoFS share beside
-the knfsd reference, starting non-blocking and stopping at the first untriaged divergence;
-new divergences are triaged under #8090.
+cells `fs-fuzz/knfsd` and `fs-fuzz/nfs` run random blocks sized from measured cost, the
+DittoFS cell against a DittoFS share beside the knfsd reference, starting non-blocking and
+stopping at the first untriaged divergence; new divergences are triaged under #8090.
 
 At the end of a `run`, a mount-option coverage table is written to
 `{reports}/mount-options.txt` and its path is printed: for every option and value the run's
@@ -1606,9 +1606,11 @@ until then the generator is unreleased and may change freely.
 
 ## 16. Open questions
 
-1. ~~**The cost of a round**~~ Settled: two hosted samples measured 1.13 s and 0.73 s a round;
-   the nightly block is 900 rounds, sized from the slower one within the 30-minute test limit
-   (§12.3).
+1. ~~**The cost of a round**~~ Settled: two hosted SMB samples measured 1.13 s and 0.73 s a
+   round, and the nightly SMB block is 900 rounds, sized from the slower one within the
+   30-minute test limit (§12.3). The NFS reference control runs 900 rounds from hosted
+   samples of 0.52 and 0.70 s a round; the NFS DittoFS cell runs 150 rounds from a local
+   clean sample of 19.8 s a round, with a much slower ref cell (2.88 s) than the hosted one.
 2. **Which combinations of profile and authentication** a scheduled run covers. The nightly
    control runs the defaults, `--auth ntlm --profile sd`; every one of the four is runnable by
    hand, and a scheduled krb5 or posix combination is still open (§12.3).
