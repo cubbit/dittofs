@@ -84,7 +84,7 @@ func TestLinuxPathID(t *testing.T) {
 		{name: "a mount hidden at its parent", salvage: "/srv/hidden/x", majMin: "259:5", journal: "/srv/lv/salvage", want: "shares block device nvme0n1"},
 		{name: "an escaped mount point on no block device", salvage: "/srv/with space/s", majMin: "0:60", journal: "/var/journal", want: "/srv/with space is a tmpfs mount on no block device"},
 		{name: "a loop device", salvage: "/srv/loop", majMin: "7:0", journal: "/var/journal", want: "block device loop0 is no disk"},
-		{name: "a partitioned RAID array's partitions", salvage: "/srv/md/salvage", majMin: "259:2", journal: "/srv/md/journal", want: "shares block device sde"},
+		{name: "a partitioned RAID array's partitions", salvage: "/srv/md/salvage", majMin: "259:2", journal: "/srv/md/journal", want: "shares block device sde1 with"},
 		{name: "a loop device's partition", salvage: "/srv/looppart", majMin: "259:0", journal: "/var/journal", want: "block device loop0p1 is no disk"},
 		{name: "a ZFS volume", salvage: "/srv/zvol", majMin: "230:0", journal: "/var/journal", want: "block device zd0 is no disk"},
 	} {
@@ -112,6 +112,7 @@ func TestMountOfRefusesAMalformedTable(t *testing.T) {
 	for _, tc := range []struct{ name, table, want string }{
 		{name: "no separator", table: "22 1 8:1 / / rw shared:1 ext4 /dev/sda1 rw\n", want: "malformed line"},
 		{name: "a bad escape", table: "22 1 8:1 / /a\\09 rw - ext4 /dev/sda1 rw\n", want: "malformed mount point"},
+		{name: "a bad escape in the source", table: "22 1 8:1 / /b rw - ext4 /dev/x\\9 rw\n", want: "malformed source"},
 		{name: "no mount holds the path", table: "22 1 8:1 / /a rw - ext4 /dev/sda1 rw\n", want: "no mount holds /b"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -224,11 +225,17 @@ func TestWindowsPathIDRefuses(t *testing.T) {
 		{name: "a Storage Spaces disk", ext: ext, desc: mustHex(t, descSpaces), want: "disk 0 is a Storage Spaces disk"},
 		{name: "a file-backed virtual disk", ext: ext, desc: mustHex(t, descFileBased), want: "disk 0 is a file-backed virtual disk"},
 		{name: "no header", ext: ext[:3], desc: desc, want: "volume disk extents: 3 bytes"},
+		{name: "a disk that does not answer", ext: ext, desc: nil, want: "disk 0: no answer"},
 		{name: "an extent cut short", ext: ext[:len(ext)-1], desc: desc, want: "for 1 extents"},
 		{name: "a descriptor without its bus type", ext: ext, desc: desc[:30], want: "storage device descriptor: 30 bytes"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := windowsPathID(1, tc.ext, func(uint32) ([]byte, error) { return tc.desc, nil })
+			_, err := windowsPathID(1, tc.ext, func(uint32) ([]byte, error) {
+				if tc.desc == nil {
+					return nil, errors.New("no answer")
+				}
+				return tc.desc, nil
+			})
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("windowsPathID over %d extent and %d descriptor bytes = %v, want an error containing %q", len(tc.ext), len(tc.desc), err, tc.want)
 			}
