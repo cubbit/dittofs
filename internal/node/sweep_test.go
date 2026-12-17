@@ -193,14 +193,14 @@ func TestSweepDeletesExpiredRecords(t *testing.T) {
 	}
 }
 
-// twelveKeyBatches reports a transaction entry limit that leaves a store's
-// batches twelve keys, beside the five records every batch may write. Every
-// call passes through to the KV beneath.
-type twelveKeyBatches struct{ kv.KV }
+// eighteenKeyBatches reports a transaction entry limit that leaves a store's
+// batches eighteen keys, the key budget's floor, beside the five records
+// every batch may write. Every call passes through to the KV beneath.
+type eighteenKeyBatches struct{ kv.KV }
 
-func (b twelveKeyBatches) Limits() kv.TxnLimits {
+func (b eighteenKeyBatches) Limits() kv.TxnLimits {
 	l := b.KV.Limits()
-	l.TxnEntries = 5 + 12
+	l.TxnEntries = 5 + 18
 	return l
 }
 
@@ -286,9 +286,9 @@ func TestAuditRefusedSweepsTheRest(t *testing.T) {
 // A backlog larger than one Sweep call deletes is cleared within one turn:
 // the sweep calls again at once while the store answers More.
 func TestSweepClearsABacklogInOneTurn(t *testing.T) {
-	const fit = 12 / 2 // idempotency records a twelve-key batch holds, two keys each
+	const fit = 18 / 2 // idempotency records an eighteen-key batch holds, two keys each
 	h := nodetest.New(t, nodetest.Watch(), nodetest.WithNew(func(cfg node.Config) (*node.Node, error) {
-		cfg.KV = twelveKeyBatches{cfg.KV}
+		cfg.KV = eighteenKeyBatches{cfg.KV}
 		return node.New(cfg)
 	}))
 	ch := watchSweep(h)

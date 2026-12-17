@@ -1745,7 +1745,7 @@ func TestNoVerifierBeforeTheRaiseCommits(t *testing.T) {
 // again raises every shard once more, the ones the first attempt raised
 // included, in as many transactions as K takes.
 func TestAFailedStartRaiseIsRedoneWhole(t *testing.T) {
-	const k = 7 // the key budget over limitKV: 12 entries less the 5 a batch's fixed records take
+	const k = 18 // the key budget over limitKV, its floor: 23 entries less the 5 a batch's fixed records take
 
 	var (
 		faults *kvtest.FaultKV
@@ -1756,7 +1756,7 @@ func TestAFailedStartRaiseIsRedoneWhole(t *testing.T) {
 		counts = &kv.Counting{
 			KV: limitKV{
 				KV:      memKV(tb),
-				entries: 12,
+				entries: 5 + k,
 			},
 		}
 		faults = kvtest.NewFaultKV(counts)

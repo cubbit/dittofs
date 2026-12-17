@@ -23,13 +23,13 @@ import (
 // A file evicted after its offload is read from the remote store alone.
 
 // smallBatchEntries is the store transaction's entry limit the clone rows
-// force, a limit that leaves K at nine once the key budget sets aside its five
-// fixed records, above the seven one item needs. A phase-2 batch then takes
+// force, a limit that leaves K at eighteen, the key budget's floor, once it
+// sets aside its five fixed records. A phase-2 batch then takes
 // one item of each kind, as it does for any K below 54, since a batch
 // reserves four keys and splits the rest over five kinds of ten keys each.
 // So the batches a clone takes follow its carved chunks, at least one each,
 // which the rows assert before they clone.
-const smallBatchEntries = 14
+const smallBatchEntries = 23
 
 // carvedAtLeast fails the row unless the first n bytes of file id carve into
 // at least want chunks, so a clone of them takes at least want batches. The

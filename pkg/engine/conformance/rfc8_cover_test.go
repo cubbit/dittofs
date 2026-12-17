@@ -389,7 +389,7 @@ func TestRFC8A_ExistenceAboveAsOf(t *testing.T) {
 // in the first share's namespace; a clone across two shards sharing a primary
 // is the cluster's.
 func TestRFC8A_SourceRegistrationRebuilt(t *testing.T) {
-	f := enginetest.NewWithSmallBatches(t, 14, enginetest.WithSegmentCap(mib))
+	f := enginetest.NewWithSmallBatches(t, 23, enginetest.WithSegmentCap(mib))
 	ctx := t.Context()
 
 	const n = 61440
