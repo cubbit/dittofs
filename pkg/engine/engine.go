@@ -305,11 +305,13 @@ func (e *Engine) Start(ctx context.Context, shares []Share) error {
 	// answers. Bound the check, a timeout counting as a refusal, once a node
 	// is found salvaging onto one.
 	salvage := checkSalvagePath(e.d.SalvagePath, e.d.Devices, salvagePathID)
-	// decision: an unset path logs at Info, not Warn. It is the default until
-	// the bootstrap passes salvage.path, and each export reports it anyway.
+	// decision: an unset path reads nothing and logs only at Debug, so a node
+	// that sets no salvage.path, the default while offload is off, starts as
+	// it did before the check. Raise it to Warn once the bootstrap passes the
+	// path; each export reports it anyway.
 	switch {
 	case errors.Is(salvage, errSalvageUnset):
-		e.d.Logger.Info("salvage path unset", "err", salvage)
+		e.d.Logger.Debug("salvage path unset", "err", salvage)
 	case salvage != nil:
 		e.d.Logger.Warn("salvage path refused", "path", e.d.SalvagePath, "err", salvage)
 	}

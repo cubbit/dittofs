@@ -500,7 +500,7 @@ test/journal/trace.yaml   T20.3 "stranded tag salvaged after serving": its reaso
   does not build on any other platform, so a `decision:` in `salvagepath.go` says a platform
   joining RFC 28 Appendix A adds its reader. `Start` runs the check once,
   after the journals are listed and before serving; a refused path is logged at `Warn` and an unset
-  one at `Info` (it is the default until the bootstrap passes it), and either is kept on the
+  one only at `Debug`, so a node with offload off starts as before, and either is kept on the
   engine as the export's failure for T20.3, and `Start` goes on. Consumed by T20.3.
 - **Acceptance criteria:**
   - A path sharing a device, a btrfs device, a ZFS pool or a thin pool with a journal is refused,
@@ -510,7 +510,7 @@ test/journal/trace.yaml   T20.3 "stranded tag salvaged after serving": its reaso
   - On macOS a path on another volume of a journal's APFS container is refused; on Windows a path
     on a journal's volume or disk, or on a Storage Spaces disk, is refused; a path on its own volume
     and disk is not.
-  - An unset path is refused as unset, and neither case fails `Start`.
+  - An unset path is refused as unset and logged nothing above `Debug`, and neither case fails `Start`.
 - **Tests:** at `checkSalvagePath`, table-driven over hand-built `pathID` values, one row per shared
   element and one with nothing shared (catches a comparison that misses one, R24); the Linux reader
   over recorded `mountinfo` and `/sys/block` trees in `testdata/` for two btrfs subvolumes, two ZFS
