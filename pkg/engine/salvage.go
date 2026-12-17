@@ -195,8 +195,8 @@ func (s salvager) export(ctx context.Context, j Journal, id journal.JournalID, f
 	}
 	renamed = true
 	if err := s.fsys.SyncDir(jdir); err != nil {
-		// The rename stands: a crash may undo it, and the next export writes
-		// the tag again.
+		// The export is removed, as a crash may undo its rename, and the next
+		// export writes the tag again.
 		return fmt.Errorf("engine: salvage tag %d: %w", tag, errors.Join(err, s.fsys.Remove(name)))
 	}
 	return nil
@@ -227,7 +227,7 @@ func writeRecords(ctx context.Context, h Handle, seal Seal, header []byte, f sal
 					m := missing[0]
 					return fmt.Errorf("file %x range [%d, %d) of a held extent reads missing", b, m.Off, m.Off+m.Len)
 				case len(held) == 0 || held[0].Extent.Off != off || held[0].Extent.Len <= 0 || held[0].Extent.Len > n:
-					return fmt.Errorf("file %x range [%d, %d) reads with no held range at its start", b, off, off+n)
+					return fmt.Errorf("file %x range [%d, %d) reads with no held range at its start within the read", b, off, off+n)
 				}
 				// One record per read: sealing in place overwrites the bytes
 				// past the first held range, which the next read reads again.

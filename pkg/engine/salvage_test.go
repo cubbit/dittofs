@@ -36,8 +36,11 @@ import (
 // the engine's constants so a writer that drifts from the format fails here.
 const (
 	exportFormat  = 1
-	exportBound   = 1 + 16 + 4 + 16 // format, journal ID, tag, export ID: what the salvage key is bound to
-	fileIDW       = 16
+	formatW       = 1
+	idW           = 16 // a journal, export or file ID
+	tagW          = 4
+	exportBound   = formatW + idW + tagW + idW // format, journal ID, tag, export ID: what the salvage key is bound to
+	fileIDW       = idW
 	offW          = 8
 	recordHead    = fileIDW + 2*offW // file ID, offset, length
 	word          = 4                // a length word
@@ -496,6 +499,48 @@ func (h missingHandle) ReadAt(ctx context.Context, id journal.FileID, off int64,
 	return h.Handle.ReadAt(ctx, id, off, p)
 }
 
+// wideJournal is a fault around the fake journal: its handle's reads of file
+// report the first held range one byte wider than the read.
+type wideJournal struct {
+	engine.Journal
+	file journal.FileID
+}
+
+func (j wideJournal) Share(tag journal.ShareTag, limit int64, floor journal.Version) (engine.Handle, error) {
+	h, err := j.Journal.Share(tag, limit, floor)
+	return wideHandle{h, j.file}, err
+}
+
+type wideHandle struct {
+	engine.Handle
+	file journal.FileID
+}
+
+func (h wideHandle) ReadAt(ctx context.Context, id journal.FileID, off int64, p []byte) (int, []journal.Extent, []journal.Held, journal.Version, error) {
+	n, missing, held, asOf, err := h.Handle.ReadAt(ctx, id, off, p)
+	if id == h.file && len(held) > 0 {
+		held[0].Extent.Len++
+	}
+	return n, missing, held, asOf, err
+}
+
+// A held range reported past the read fails the export and leaves nothing: a
+// writer sealing the buffer's stale bytes past the read as the file's fails
+// here.
+func TestSalvageExportFailsOnAHeldRangePastTheRead(t *testing.T) {
+	fj, _, _ := stranded(t)
+	s, _ := salvageKey(t)
+	dir := t.TempDir()
+	j := wideJournal{fj, journal.NewFileID([16]byte{'c'})}
+	err := engine.ExportTag(t.Context(), s, nil, j, salvageJournal, journal.Version{}, strandedTag, dir)
+	if err == nil || !strings.Contains(err.Error(), "reads with no held range at its start") {
+		t.Errorf("export over a held range wider than the read: %v, want it refused", err)
+	}
+	if exports, tmps := exportsIn(t, dir); len(exports)+len(tmps) != 0 {
+		t.Errorf("a failed export left %v and %v, want nothing", exports, tmps)
+	}
+}
+
 // A listed extent that reads missing fails the export naming the file and the
 // range, and leaves no .tmp- file: an export with a gap fails here.
 func TestSalvageExportFailsOnAHeldRangeReadMissing(t *testing.T) {
@@ -635,9 +680,10 @@ func FuzzSalvageExportReadsBack(f *testing.F) {
 	})
 }
 
-// mergedJournal is a journal whose handles list a file's touching extents as
-// one, as the journal does for pieces of one record: a wrapper around the real
-// fake journal, so one read spans ranges of different versions.
+// mergedJournal is a fault around the fake journal: its handles list a
+// file's touching extents as one, an Extents answer stale against ReadAt as a
+// write landing between the two would give, so one read spans held ranges of
+// different versions. The journal itself lists them apart.
 type mergedJournal struct{ engine.Journal }
 
 func (j mergedJournal) Share(tag journal.ShareTag, limit int64, floor journal.Version) (engine.Handle, error) {

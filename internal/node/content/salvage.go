@@ -24,16 +24,16 @@ import (
 // it, whose expanded key stays reachable until the Seal is dropped. The zero
 // Salvage holds no wrapper and fails every export.
 type Salvage struct {
-	wrapper WrapperFunc
+	wrapper func(ctx context.Context, j journal.JournalID, tag journal.ShareTag) (w keys.SalvageWrapper, release func(), err error)
 }
 
-// WrapperFunc returns the wrapper whose master key wraps the salvage keys of
-// journal j's tag, and the function that releases it once the key is wrapped.
-type WrapperFunc func(ctx context.Context, j journal.JournalID, tag journal.ShareTag) (w keys.SalvageWrapper, release func(), err error)
-
-// NewSalvage is the Salvage whose keys wrapper wraps: the content wiring
-// passes the stores' master keys' (Keys), a check a provider of its own.
-func NewSalvage(wrapper WrapperFunc) Salvage { return Salvage{wrapper: wrapper} }
+// NewSalvage returns the Salvage whose salvage keys wrapper's wrapper wraps;
+// wrapper also returns the function that releases it once the key is wrapped.
+// Compose passes the stores' master keys, Keys, and a check a provider of its
+// own.
+func NewSalvage(wrapper func(ctx context.Context, j journal.JournalID, tag journal.ShareTag) (keys.SalvageWrapper, func(), error)) Salvage {
+	return Salvage{wrapper: wrapper}
+}
 
 var _ engine.Salvage = Salvage{}
 
