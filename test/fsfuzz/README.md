@@ -10,7 +10,8 @@ The protocol is separate from the tool. `--proto smb` runs domain users over cif
 Samba reference; `--dut ref` compares that reference against a second reference server, which
 is the fixture's and comparer's control. The DittoFS SMB cell is reported not run until the
 node serves SMB. `--proto nfs` exports a local filesystem through knfsd and mounts it beside
-the reference (or DittoFS); NFSv3 runs the reference control and DittoFS cell nightly.
+the reference (or DittoFS); NFSv3 and NFSv4.0/4.1 are supported by the fixture, and the
+nightly suite runs the NFSv3 reference control and DittoFS cell.
 
 Linux only, as root. SMB needs `docker` (or `podman`), `mount.cifs` and `keyutils`, with
 `kinit` for `--auth krb5`. NFS needs the kernel NFS server (`nfs-kernel-server`/`exportfs`),

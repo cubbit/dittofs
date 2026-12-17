@@ -53,7 +53,7 @@ enter an NFS plan.
 
 Each protocol has its own **fixture** behind one `fuzz.Backend` seam: SMB brings up an AD-DC,
 a Samba member and two cifs mounts. An NFS backend exports a local filesystem
-through knfsd, mounted over NFSv3 today (v4 is a follow-up). The
+through knfsd, mounted over NFSv3 or NFSv4 (4.0 and 4.1). The
 reference and DittoFS sides always mount with the same options, and a reference run
 (`--dut ref`) compares a server against a second reference server, which is the fixture's and
 comparer's control.
@@ -193,8 +193,8 @@ differently from Samba — and reduce each one to a plan short enough to read.
 - **Not a correctness oracle.** Samba is a reference, not the specification. Where Samba is
   wrong or DittoFS deliberately differs, the divergence is listed as known (§12.2), with its
   reason, and does not fail the suite.
-- **NFSv3, not v4.** NFS runs against knfsd over v3; v4.0/v4.1 is a follow-up, and §7 stays
-  protocol-neutral where it can be.
+- **Not NFSv4.2 or Kerberos.** NFS runs against knfsd over v3, v4.0 or v4.1 with `sec=sys`;
+  NFS `sec` waits for Kerberos, and §7 stays protocol-neutral where it can be.
 - **Not performance.** No timing is compared.
 
 ## 2. Requirements
@@ -377,7 +377,7 @@ reference and RFC 22 both refuse it. Not drawable:
   every `EACCES` coming from the server.
 - `sec`, `cifsacl`, `serverino`, `nosharesock`, `soft`: fixed by the fixture, the profile, or
   the inode and hung-server rules (§9.4, §9.5). NFS `vers` stays the suite's matrix axis
-  (only v3 is served) and NFS `sec` waits for Kerberos.
+  and NFS `sec` waits for Kerberos.
 
 **Two profiles**, chosen per run:
 
@@ -1382,7 +1382,7 @@ under the same rule.
 
 ```
 fsfuzz fixture up --proto smb --dut ref [--auth ntlm|krb5] [--profile sd|posix]   # §3, state in /var/tmp/fsfuzz
-fsfuzz fixture up --proto nfs --vers 3 --dut ref                                  # §3, state in /var/tmp/fsfuzz-nfs
+fsfuzz fixture up --proto nfs --vers 3|4.0|4.1 --dut ref                          # §3, state in /var/tmp/fsfuzz-nfs
 fsfuzz run   --proto smb --from 1 --count 500 [--gen 4] [--minimise=false] [--stop] [--junit FILE]
 fsfuzz run   --proto smb --plan FILE              # one plan, e.g. a minimised one or a corpus entry
 fsfuzz plan  --round 4242 [--gen 1]   # print, don't run

@@ -1141,8 +1141,11 @@ suites:
       knfsd:
         # decision: 50 rounds while the NFS reference's cost per round is
         # unmeasured; raise it when the nightly budget is measured.
-        # decision: v3 first. NFSv4 mounts hang at the kernel level on the
-        # reference host, so v4 is a follow-up; the reference control runs v3.
+        # decision: v3 first in the nightly matrix. The v4.0/v4.1 fixture
+        # mounts work, but the matrix adds them (spelled 4.0 and 4.1) only
+        # after a ditto 50-round run's wall time fits the nightly budget
+        # (#8159). The DittoFS NFS cell runs v3 nightly; v4 waits until the
+        # matrix adds it.
         matrix: { nfs: ["3"] }
         cmd:
           - install -m 0755 {bin}/fsfuzz /var/tmp/fsfuzz-bin

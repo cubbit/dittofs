@@ -249,12 +249,12 @@ var nfsProtocol = Protocol{
 
 // nfsMountOptions are the client options a round may draw.
 //
-// decision: vers is the fixture's matrix axis and only v3 is served, so it is
-// not drawn. decision: sec stays sys until the fixture has Kerberos.
+// decision: vers is the fixture's matrix axis, so it is not drawn.
+// decision: sec stays sys until the fixture has Kerberos.
 // decision: nolock and local_lock are not drawable: both answer locks in the
 // client, which would compare two local lock managers rather than the servers
-// (RFC 29, the `nfs` mount mapping). decision: v4-only options wait for the
-// v4 fixture.
+// (RFC 29, the `nfs` mount mapping). decision: v4-only options wait for a
+// per-version gate in this table.
 var nfsMountOptions = []MountOption{
 	{Name: "ac", Default: "no", Values: []MountValue{
 		{V: "no", Drop: []string{"ac", "noac"}, Add: []string{"noac"}, W: 1},

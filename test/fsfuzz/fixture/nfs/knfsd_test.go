@@ -25,6 +25,11 @@ func TestMountOptions(t *testing.T) {
 	if !strings.Contains(MountOptions("3", "", nil), "mountproto=tcp") {
 		t.Error("v3 should name the mount protocol")
 	}
+	for _, vers := range []string{"4.0", "4.1"} {
+		if strings.Contains(MountOptions(vers, "", nil), "mountproto=tcp") {
+			t.Errorf("%s: mountproto=tcp is v3-only, present in %s", vers, MountOptions(vers, "", nil))
+		}
+	}
 	if o := MountOptions("4.1", "12049", nil); !strings.Contains(o, "port=12049") || strings.Contains(o, "mountport=") {
 		t.Errorf("the DittoFS port should override the default, and v4 names no mount port: %s", o)
 	}
@@ -36,13 +41,112 @@ func TestMountOptions(t *testing.T) {
 	}
 }
 
-func TestNFSDVersions(t *testing.T) {
-	list := "+3 +4 -4.0 +4.1\n"
-	flags, missing := nfsdVersions(list, []string{"3", "4.1"})
-	if len(missing) != 0 || strings.Join(flags, " ") != "-V 3 -V 4.1" {
-		t.Errorf("flags %v, missing %v, want -V 3 -V 4.1", flags, missing)
+func TestValidVers(t *testing.T) {
+	for _, vers := range []string{"3", "4.0", "4.1"} {
+		if err := validVers(vers); err != nil {
+			t.Errorf("validVers(%q) = %v, want nil", vers, err)
+		}
 	}
-	flags, missing = nfsdVersions(list, []string{"4.2"})
+	for _, vers := range []string{"", "2", "4", "4.2", "5"} {
+		if err := validVers(vers); err == nil {
+			t.Errorf("validVers(%q) = nil, want an error", vers)
+		}
+	}
+}
+
+func TestRPCVersion(t *testing.T) {
+	for vers, want := range map[string]string{"3": "3", "4.0": "4", "4.1": "4"} {
+		if got := rpcVersion(vers); got != want {
+			t.Errorf("rpcVersion(%q) = %q, want %q", vers, got, want)
+		}
+	}
+}
+
+func TestNFSDWant(t *testing.T) {
+	for vers, want := range map[string][]string{
+		"3":   {"3"},
+		"4.0": {"3", "4.0"},
+		"4.1": {"3", "4.1"},
+	} {
+		got := nfsdWant(vers)
+		if strings.Join(got, " ") != strings.Join(want, " ") {
+			t.Errorf("nfsdWant(%q) = %v, want %v", vers, got, want)
+		}
+	}
+}
+
+func TestNFSDEnabled(t *testing.T) {
+	for _, tc := range []struct {
+		list string
+		vers string
+		want bool
+	}{
+		{"+3 +4 +4.1 +4.2\n", "3", true},
+		{"+3 +4 +4.1 +4.2\n", "4.0", true},
+		{"+3 +4 +4.1 +4.2\n", "4.1", true},
+		{"-3 +4 +4.1 +4.2\n", "3", false},
+		{"+3 +4 -4.0 +4.1\n", "4.0", false},
+		{"-3 -4 -4.1 +4.2\n", "4.1", false},
+	} {
+		if got := nfsdEnabled(tc.list, tc.vers); got != tc.want {
+			t.Errorf("nfsdEnabled(%q, %q) = %v, want %v", tc.list, tc.vers, got, tc.want)
+		}
+	}
+}
+
+func TestGraceEnded(t *testing.T) {
+	for content, want := range map[string]bool{
+		"Y\n": true,
+		"Y":   true,
+		"N\n": false,
+		"N":   false,
+		"":    false,
+		"y\n": false,
+	} {
+		if got := graceEnded(content); got != want {
+			t.Errorf("graceEnded(%q) = %v, want %v", content, got, want)
+		}
+	}
+}
+
+func TestWaitGraceFile(t *testing.T) {
+	dir := t.TempDir()
+	ended := filepath.Join(dir, "ended")
+	if err := os.WriteFile(ended, []byte("Y\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitGraceFile(t.Context(), ended, time.Millisecond, 3); err != nil {
+		t.Errorf("waitGraceFile(Y) = %v, want nil", err)
+	}
+	if err := waitGraceFile(t.Context(), filepath.Join(dir, "missing"), time.Millisecond, 3); err == nil {
+		t.Error("waitGraceFile(missing) = nil, want a read error")
+	}
+	pending := filepath.Join(dir, "pending")
+	if err := os.WriteFile(pending, []byte("N\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitGraceFile(t.Context(), pending, time.Millisecond, 2); err == nil || !strings.Contains(err.Error(), "did not end") {
+		t.Errorf("waitGraceFile(N) = %v, want a timeout error", err)
+	}
+}
+
+func TestNFSDVersions(t *testing.T) {
+	for _, list := range []string{"+3 +4 -4.0 +4.1\n", "-3 +4 +4.1 +4.2\n"} {
+		flags, missing := nfsdVersions(list, nfsdWant("4.1"))
+		if len(missing) != 0 || strings.Join(flags, " ") != "-V 3 -V 4.1" {
+			t.Errorf("%q: flags %v, missing %v, want -V 3 -V 4.1", list, flags, missing)
+		}
+		flags, missing = nfsdVersions(list, nfsdWant("4.0"))
+		if len(missing) != 0 || strings.Join(flags, " ") != "-V 3 -V 4.0" {
+			t.Errorf("%q: flags %v, missing %v, want -V 3 -V 4.0", list, flags, missing)
+		}
+		flags, missing = nfsdVersions(list, nfsdWant("3"))
+		if len(missing) != 0 || strings.Join(flags, " ") != "-V 3" {
+			t.Errorf("%q: flags %v, missing %v, want -V 3", list, flags, missing)
+		}
+	}
+	list := "+3 +4 -4.0 +4.1\n"
+	flags, missing := nfsdVersions(list, []string{"4.2"})
 	if len(flags) != 0 || len(missing) != 1 || missing[0] != "4.2" {
 		t.Errorf("flags %v, missing %v, want 4.2 missing", flags, missing)
 	}
