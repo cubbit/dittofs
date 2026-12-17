@@ -311,6 +311,15 @@ func (p *Pass) unit(
 	// copies' flight ends with it, waking the drops that wait on it.
 	defer p.cop.guard.end(seg)
 	res, err := p.cop.Copy(ctx, seg)
+	// The copies' target segments stay pinned from each append through the
+	// note and the repoint that publishes their pieces in the index; a
+	// failed copy returns the copies it already appended, whose pins
+	// release here too.
+	defer func() {
+		for _, cp := range res.Copies {
+			p.tr.Unpin(cp.Loc.Segment)
+		}
+	}()
 	if err != nil {
 		// A copy that failed midway leaves the copies it already appended
 		// in the set under their shares' tags, so they are counted and

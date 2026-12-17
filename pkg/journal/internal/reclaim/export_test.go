@@ -46,6 +46,10 @@ func (t *Tracker) LivePlacementsOf(rec Rec) int {
 // visited since the tracker was built.
 func (t *Tracker) Retested() int64 { return t.retested.Load() }
 
+// Underflows answers how many count releases found their counter already at
+// zero since the tracker was built.
+func (t *Tracker) Underflows() uint64 { return t.underflows.Load() }
+
 // ForgetPendingOf reports whether rec's forget is still pending.
 func (t *Tracker) ForgetPendingOf(rec Rec) bool { return t.forgetPendingOf(rec) }
 

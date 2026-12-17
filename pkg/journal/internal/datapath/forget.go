@@ -205,11 +205,11 @@ func (c *Core) Forget(ctx context.Context, tag core.ShareTag) error {
 		c.headroom.Refund(draw)
 		return err
 	}
-	pl, err := c.streams.For(core.FileID{}).Append(format.RecordHeader{
+	pl, err := c.streams.For(core.FileID{}).AppendRoll(format.RecordHeader{
 		Kind: format.KindForget,
 		Seq:  seq,
 		Tag:  tag,
-	}, format.RecordBody{})
+	}, format.RecordBody{}, segment.Roll{Pin: c.liveness})
 	if err != nil {
 		// The record may have reached the stream's ledger before the
 		// error, so suppress its re-append rather than leave a record the
@@ -227,19 +227,18 @@ func (c *Core) Forget(ctx context.Context, tag core.ShareTag) error {
 	c.headroom.Drawn(draw, pl.Loc.Segment)
 	c.cap.Landed(tag, pl.Loc.Len)
 
-	// The forget record's liveness, registered the moment its bytes landed:
-	// the registration's own contract counts the record before its segment
-	// can seal — the removals register right beside their drawn append — and
-	// a record appended but unregistered leaves a window its segment may
-	// seal, retire as not-held and take with it, a crash handing the
-	// tracker back a durable forget nothing answered for while a below
-	// segment still stands with the tag's records for a rebuild to apply.
-	// The snapshot was taken after the barrier with the re-append ledger
-	// armed: the record is live while any segment that held the tag's records
-	// below it remains, so no retirement frees the record's own segment
-	// early, and every later error path — a refused drop, a marks refusal —
-	// still finds the record registered. The pending hold keeps it live even
-	// when its snapshot is empty, until CompleteForget resolves it.
+	// The forget record's liveness, registered the moment its bytes landed
+	// and before the append's pin on its segment releases: a record
+	// appended but unregistered leaves a window its segment may seal,
+	// retire as not-held and take with it, a crash handing the tracker back
+	// a durable forget nothing answered for while a below segment still
+	// stands with the tag's records for a rebuild to apply. The snapshot
+	// was taken after the barrier with the re-append ledger armed: the
+	// record is live while any segment that held the tag's records below it
+	// remains, so no retirement frees the record's own segment early, and
+	// every later error path — a refused drop, a marks refusal — still
+	// finds the record registered. The pending hold keeps it live even when
+	// its snapshot is empty, until CompleteForget resolves it.
 	forgetRec := reclaim.Rec{
 		Kind: format.KindForget,
 		Seg:  pl.Loc.Segment,
@@ -249,6 +248,7 @@ func (c *Core) Forget(ctx context.Context, tag core.ShareTag) error {
 		Loc:  pl.Loc,
 	}
 	c.liveness.RegisterForgetPending(forgetRec, below)
+	c.liveness.Unpin(pl.Loc.Segment)
 
 	// decision: nothing is dropped before the record is durable, so a
 	// failed window — the record unsynced, its segment ended — answers the

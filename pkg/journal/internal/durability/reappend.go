@@ -406,6 +406,7 @@ func (d *Durability) reappendEntry(st *stream, w *window, e entry) error {
 		return err
 	}
 	d.repointReappended(st, e, p.Loc)
+	d.unpinSegment(p.Loc.Segment)
 	if d.afterReappend != nil {
 		d.afterReappend(e.w.Tag, p.Loc.Segment)
 	}
@@ -431,10 +432,12 @@ func (d *Durability) reappendHeaderOnly(st *stream, w *window, e entry, id core.
 		return err
 	}
 	// A header-only record carries no index bytes, so the tracker must
-	// learn the copy's new home before the segment can seal or retire.
+	// learn the copy's new home before the segment can seal or retire; the
+	// append's pin holds the segment until the registration lands.
 	if d.reappendRegister != nil {
 		d.reappendRegister(e.w.Loc, p.Loc)
 	}
+	d.unpinSegment(p.Loc.Segment)
 	st.mu.Lock()
 	st.leaveWindowLocked(w, e, p.Loc)
 	st.mu.Unlock()
@@ -685,7 +688,7 @@ func (d *Durability) appendAgain(st *stream, h format.RecordHeader, body format.
 	// and windows and holds live only in memory. Revisit it the day the cap
 	// can differ between the segment a record was written in and the one it
 	// is re-appended to.
-	p, err := st.s.AppendRoll(nh, body, segment.Roll{Whole: true})
+	p, err := st.s.AppendRoll(nh, body, segment.Roll{Whole: true, Pin: d.pinner})
 	if err != nil {
 		return p, err
 	}
@@ -768,6 +771,7 @@ func (d *Durability) reappendHeld(st *stream, c ownedCopy) (segment.Location, er
 	if err != nil {
 		return segment.Location{}, err
 	}
+	defer d.unpinSegment(p.Loc.Segment)
 
 	from := index.RecordAt{Segment: c.Copy.Segment, Offset: uint32(c.Copy.Off)}
 	to := index.RecordAt{Segment: p.Loc.Segment, Offset: uint32(p.Loc.Off)}

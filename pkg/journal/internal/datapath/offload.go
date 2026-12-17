@@ -387,14 +387,14 @@ func (c *Core) appendHeader(tag core.ShareTag, id core.FileID, kind format.Kind,
 		c.headroom.Refund(draw)
 		return segment.Location{}, err
 	}
-	pl, err := c.streams.For(id).Append(format.RecordHeader{
+	pl, err := c.streams.For(id).AppendRoll(format.RecordHeader{
 		Kind:    kind,
 		File:    id,
 		Extent:  e,
 		Seq:     seq,
 		Version: v,
 		Tag:     tag,
-	}, format.RecordBody{})
+	}, format.RecordBody{}, segment.Roll{Pin: c.liveness})
 	if err != nil {
 		c.headroom.Refund(draw)
 		if pl.Loc != (segment.Location{}) {
@@ -404,7 +404,7 @@ func (c *Core) appendHeader(tag core.ShareTag, id core.FileID, kind format.Kind,
 	}
 	c.headroom.Drawn(draw, pl.Loc.Segment)
 	c.cap.Landed(tag, pl.Loc.Len)
-	c.liveness.Register(reclaim.Rec{
+	c.liveness.RegisterPublished(reclaim.Rec{
 		Kind: kind,
 		File: id,
 		Seg:  pl.Loc.Segment,

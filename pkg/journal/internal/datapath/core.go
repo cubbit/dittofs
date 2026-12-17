@@ -676,12 +676,13 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	}
 	c.domains = domains
 
-	// The liveness tracker is built after the retirer below, but the events
-	// that reach it through the closures named here — the loss records the
-	// durability layer appends, the segments its moves empty — first run
-	// once a data path does, which is never before d.Start; assigning tr
-	// early keeps the wiring's order readable while the closures stay safe.
-	var tr *reclaim.Tracker
+	// The liveness tracker is built before the durability layer, which pins
+	// each appended record's segment through it until the record is named.
+	// The callbacks that reach it below — loss registrations, the segments
+	// its moves empty and the candidate prompt — first run at the open
+	// registration below or on a data path, after c.retiring is assigned.
+	tr := reclaim.New(state.Index, func(seg core.SegmentID) { c.retiring.Prompt(seg) })
+	c.liveness = tr
 	var maker *segment.Maker
 	// The recorder is installed before anything is started: the pool's
 	// refill worker, the retirer, the sealer and the durability layer all
@@ -710,6 +711,7 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		ReappendAbandon: func(at segment.Location) {
 			tr.AbandonReappend(at)
 		},
+		Pinner:   tr,
 		Clock:    deps.Clock,
 		Domains:  domains,
 		Tracer:   deps.Tracer,
@@ -1071,13 +1073,10 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	// it to the retirer — the same executor a repack or a liveness-driven
 	// retirement reaches, whose queue and claim rules both stay its own.
 	//
-	// The tracker is built before the worker because the worker's
-	// constructor demands one, and the candidate it carries defers to the
-	// worker through the field because the worker cannot exist first: the
-	// candidate never fires before the assignment, the tracker's events
-	// running only on the data paths, which start below.
-	tr = reclaim.New(state.Index, func(seg core.SegmentID) { c.retiring.Prompt(seg) })
-	c.liveness = tr
+	// The worker's candidate callback defers to the worker through the field
+	// because the tracker cannot carry it before the worker exists; the
+	// callback never fires before this assignment, tracker events first
+	// running at the open registration below or on a data path.
 	c.retiring = reclaim.NewWorker(state.Set, tr, d, c.retirer)
 	// The unread set guards the retirement worker — a segment still holding
 	// a record no read returned never retires (the unread field's comment

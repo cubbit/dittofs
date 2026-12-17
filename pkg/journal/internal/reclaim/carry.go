@@ -247,12 +247,13 @@ func (c *Copier) carryDeferredLoss(ctx context.Context, seg core.SegmentID, entr
 	// nothing but dropped header-only records needs a tenth more than one
 	// segment's cap of repack reserve. Upgrade to sizing the reserve at
 	// 11/10 of a cap when a deferred loss is seen in the field.
-	pl, err := c.streams.For(entry.File).AppendRoll(h, body, segment.Roll{Repack: true})
+	roll := segment.Roll{Repack: true, Pin: c.tracker}
+	pl, err := c.streams.For(entry.File).AppendRoll(h, body, roll)
 	// The same refill race the copy's roll meets: one wait on the pool's
 	// settle before the refusal is the unit's.
 	if err != nil && c.waitSpare != nil && ctx.Err() == nil &&
 		errors.Is(err, core.ErrNoSpace) && c.waitSpare(ctx) == nil {
-		pl, err = c.streams.For(entry.File).AppendRoll(h, body, segment.Roll{Repack: true})
+		pl, err = c.streams.For(entry.File).AppendRoll(h, body, roll)
 	}
 	if err != nil {
 		if pl.Loc != (segment.Location{}) {
@@ -260,6 +261,9 @@ func (c *Copier) carryDeferredLoss(ctx context.Context, seg core.SegmentID, entr
 		}
 		return fmt.Errorf("reclaim: carrying segment %d: placing the deferred loss record of seq %d: %w", seg, entry.Seq, err)
 	}
+	// Pinned until the note and registration name it; a failed note
+	// leaves it dead weight.
+	defer c.tracker.Unpin(pl.Loc.Segment)
 	if c.drawn != nil {
 		c.drawn(draw, pl.Loc.Segment)
 	}
@@ -416,12 +420,13 @@ func (c *Copier) placeCarried(ctx context.Context, rec Rec, h format.RecordHeade
 		Version: h.Version,
 		Tag:     h.Tag,
 	}
-	pl, err := c.streams.For(rec.File).AppendRoll(nh, body, segment.Roll{Repack: true})
+	roll := segment.Roll{Repack: true, Pin: c.tracker}
+	pl, err := c.streams.For(rec.File).AppendRoll(nh, body, roll)
 	// The same wait-retry the copy's roll takes: the pool's refill racing
 	// the unit's next roll, parked on the settle once.
 	if err != nil && c.waitSpare != nil && ctx.Err() == nil &&
 		errors.Is(err, core.ErrNoSpace) && c.waitSpare(ctx) == nil {
-		pl, err = c.streams.For(rec.File).AppendRoll(nh, body, segment.Roll{Repack: true})
+		pl, err = c.streams.For(rec.File).AppendRoll(nh, body, roll)
 	}
 	if err != nil {
 		if pl.Loc != (segment.Location{}) {
@@ -429,6 +434,8 @@ func (c *Copier) placeCarried(ctx context.Context, rec Rec, h format.RecordHeade
 		}
 		return CarriedRec{}, fmt.Errorf("reclaim: placing the carried record of seq %d: %w", rec.Seq, err)
 	}
+	// Pinned until its registration and note below name the copy.
+	defer c.tracker.Unpin(pl.Loc.Segment)
 	cp := rec
 	cp.Seg = pl.Loc.Segment
 	cp.Loc = pl.Loc
@@ -606,6 +613,9 @@ func (t *Tracker) CarryForget(src, cp Rec) {
 	}
 	if reappend {
 		t.RegisterReappend(cp.Loc, next)
+		// The pending re-append's pin on the new home releases now the
+		// registration has moved there, as Register does for the same pin.
+		t.Unpin(next.Segment)
 	}
 }
 

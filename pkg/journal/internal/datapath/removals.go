@@ -277,14 +277,14 @@ func (c *Core) appendRemoval(ctx context.Context, s *Share, id core.FileID, spec
 			AsOf:  spec.spec.AsOf,
 		}
 	}
-	pl, err := c.streams.For(id).Append(format.RecordHeader{
+	pl, err := c.streams.For(id).AppendRoll(format.RecordHeader{
 		Kind:    spec.kind,
 		File:    id,
 		Extent:  spec.header,
 		Seq:     seq,
 		Version: v,
 		Tag:     s.Tag,
-	}, body)
+	}, body, segment.Roll{Pin: c.liveness})
 	if err != nil {
 		// The record never landed, so the headroom never spent it. Its
 		// bytes may still have reached the ledger, so a re-append that
@@ -303,7 +303,7 @@ func (c *Core) appendRemoval(ctx context.Context, s *Share, id core.FileID, spec
 	// while it carries it: the offer to the retirement worker below reads
 	// the tracker after the marker's cut, and a wrongly-ordered registration
 	// would offer the very segment the record keeps live.
-	c.liveness.Register(reclaim.Rec{
+	c.liveness.RegisterPublished(reclaim.Rec{
 		Kind: spec.kind,
 		File: id,
 		Seg:  pl.Loc.Segment,

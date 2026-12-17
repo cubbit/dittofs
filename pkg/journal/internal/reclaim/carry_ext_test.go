@@ -493,6 +493,11 @@ func TestCarryKeepsBothNumbers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Carry: %v", err)
 	}
+	// The pass releases the copies' pins once it repoints them; this row
+	// drives the copier alone and releases them before the class-rule check.
+	for _, cp := range res.Copies {
+		f.tracker.Unpin(cp.Loc.Segment)
+	}
 	if len(carry.Carried) != 1 {
 		t.Fatalf("Carry carried %d records (%+v), want the truncate alone", len(carry.Carried), carry.Carried)
 	}

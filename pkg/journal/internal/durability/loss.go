@@ -463,7 +463,7 @@ func (d *Durability) appendRecord(l Loss) (segment.Location, error) {
 		return segment.Location{}, fmt.Errorf("durability: the layer is not started: %w", core.ErrClosed)
 	}
 	s := streams.For(l.File)
-	placed, err := s.Append(h, body)
+	placed, err := s.AppendRoll(h, body, segment.Roll{Pin: d.pinner})
 	if err != nil {
 		if placed.Loc != (segment.Location{}) && d.reappendAbandon != nil {
 			d.reappendAbandon(placed.Loc)
@@ -473,11 +473,12 @@ func (d *Durability) appendRecord(l Loss) (segment.Location, error) {
 	if d.landed != nil {
 		d.landed(h.Tag, placed.Loc.Len)
 	}
-	// Registered between the append and the sync, so the record is named
-	// before the segment carrying it can seal.
+	// Registered between the append and the sync, with the append's pin
+	// holding the segment until the registration names the record.
 	if d.lossRegistered != nil {
 		d.lossRegistered(l, seq, placed.Loc)
 	}
+	d.unpinSegment(placed.Loc.Segment)
 	if d.beforeSync != nil {
 		d.beforeSync()
 	}

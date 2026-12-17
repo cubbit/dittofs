@@ -743,7 +743,7 @@ func (c *Core) appendOwnRecord(ctx context.Context, kind format.Kind, seq core.S
 	// The journal's own record: no file, no share, no extent — the kinds
 	// table writes them zero and refuses any other shape.
 	h := format.RecordHeader{Kind: kind, Seq: seq}
-	place, err := c.streams.For(core.FileID{}).Append(h, body)
+	place, err := c.streams.For(core.FileID{}).AppendRoll(h, body, segment.Roll{Pin: c.liveness})
 	if err != nil {
 		c.headroom.Refund(draw)
 		if place.Loc != (segment.Location{}) {
@@ -752,7 +752,7 @@ func (c *Core) appendOwnRecord(ctx context.Context, kind format.Kind, seq core.S
 		return segment.Location{}, 0, err
 	}
 	c.headroom.Drawn(draw, place.Loc.Segment)
-	c.liveness.Register(reclaim.Rec{
+	c.liveness.RegisterPublished(reclaim.Rec{
 		Kind: kind,
 		Seg:  place.Loc.Segment,
 		// The range the record names is the settling rule's other half:

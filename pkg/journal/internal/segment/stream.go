@@ -597,13 +597,15 @@ type Roll struct {
 	// Pin, when set, is told of the segment each record of the append lands
 	// in before the append leaves it, under the stream's append lock: the
 	// seal drains every appender before it completes, so the pin is raised
-	// before the segment can be sealed, and with it retired. Nil for an
-	// append whose record the index counts at once.
+	// before the segment can be sealed, and with it retired. Set by every
+	// append whose record is named in the index or the liveness tracker after
+	// the append returns; nil only where the caller's own ordering excludes
+	// retirement.
 	Pin Pinner
 }
 
-// Pinner keeps a segment held for a record the index does not count yet. Pin
-// runs under the stream's append lock.
+// Pinner keeps a segment held for a record neither the index nor the tracker
+// names yet. Pin runs under the stream's append lock.
 //
 // decision: Pin may take the tracker's table lock, a plain mutex under the
 // stream's append lock that the lock-order recorder never sees, so nothing
