@@ -139,10 +139,14 @@ Notes on what a row measures:
   block many times over.
 - `BenchmarkJ3_PointLookup` times a block of 100,000 `ReadAt` calls of one 64-byte extent each
   and reports `ns/lookup`, at 10^3 and 10^4 extents at the small sizes, and at one point per
-  decade between them (10^3, 10^4, 10^5, 10^6) at the full sizes. It is an upper bound: it
-  includes the pread syscall and the copy into the caller's buffer, and the public API cannot
-  time the index alone. RFC 1's "point lookup <= 1 µs at 10^6" is therefore not judged from
-  this row, and nothing is filled in as a measured target from it.
+  decade between them (10^3, 10^4, 10^5, 10^6) at the full sizes. It is the end-to-end upper
+  bound: it includes the pread syscall and the copy into the caller's buffer, and the ReadAt
+  row stays beside the index row as that upper bound.
+- `BenchmarkJ3_IndexPointLookup` times the index half alone — the file's `AsOf` and the
+  placement `Span` of one 64-byte extent — over the same extent counts, at `files=1` and
+  `files=1000` (the extents spread evenly over 1,000 files), and reports `ns/lookup`. It builds
+  the real placement index directly — one record per extent, no journal or storage — so no
+  pread or copy is timed. RFC 1's "point lookup <= 1 µs at 10^6" is judged from this row.
 - Sizes are the suite's fixed bursts: 128 MiB over all writers without a sync after each write,
   16 MiB with one; J2 spreads 128 MiB over its files; every burst stays under one segment, so a
   one-iteration run never rolls — except the overwrite rows and their raw twins, which stream
@@ -274,7 +278,7 @@ under which the maker only allocates and the pool's conditioning writes the zero
 | J1 overwrite random | 16 | `RawOverwriteRandom` | nosync: 268 / 16390 (1.6%), 5492 / 31224 (18%), 7608 / 28626 (27%), 6151 / 27878 (22%); sync: 10.8 / 2.7 (4×), 141 / 56.7 (2.5×), 351 / 172.1 (2×), 582 / 686.8 (85%) | none named: reported apart | none |
 | J1 large sequential, 30 GiB, one sync at its end | 1 | `RawLargeSequential` | 214 / 865 MB/s (25%; the twin flattering per the Notes), p99-write 837 µs, p99-write-waited 840 µs, 104.5 spare-refusals/iter — about one per roll of the ~120 a 30 GiB stream makes | none: the Notes' metrics | none |
 | J2 write scaling, each synced at its end | 1 to 64 | `RawScaling` | 150 / 912 (16%), 235 / 970 (24%), 182 / 990 (18%), 152.7 / 811 (19%) for 1, 4, 16, 64 files | within 5% of the filesystem, flat to 64 | not met on one run: 16 to 24% through 1 to 64 files, the peak at 4 files |
-| J3 `ReadAt` of one 64-byte extent, point per decade | 1 | | 2.32, 2.35, 2.46, 2.72 µs at 10^3 to 10^6 extents | ≤ 1 µs at 10^6 (index lookup) | none: not judged from this row (the figure includes the pread and the copy) |
+| J3 `ReadAt` of one 64-byte extent, point per decade | 1 | | 2.32, 2.35, 2.46, 2.72 µs at 10^3 to 10^6 extents | ≤ 1 µs at 10^6 (index lookup) | none from this row: the upper bound includes the pread and the copy; the target is judged on `BenchmarkJ3_IndexPointLookup` |
 | J3 warm 1 MiB read | 1 | | 12.0 GB/s | ≥ 2 GB/s | met, 6× over |
 
 The first reference full — 2026-11-27 08:30, `7e3505d0e`, carrying `#6472` and `#6511`,
@@ -294,8 +298,18 @@ overwrite-flush p50 1.387 ms, p99 1.610 ms — the probe that moved under the ba
 | J1 overwrite random | nosync: 281 / 16349 (1.7%), 7180 / 28108 (26%), 9001 / 23697 (38%), 7368 / 24784 (30%); sync: 10.7 / 2.7 (3.9×), 141 / 53.8 (2.6×), 338 / 179 (1.9×), 499 / 692 (72%) |
 | J1 large sequential, 30 GiB | 197 / 894 MB/s (22%), p99-write 365 µs, p99-write-waited 367 µs, 107 spare-refusals/iter — flat against the baseline's 104.5; at 0.35% of the calls, the refusals stay out of a p99's reach, so the waited figure rounds the plain one and cannot see the waits |
 | J2 write scaling, 1, 4, 16, 64 files | 451 / 554 (81%), 357 / 650 (55%), 275 / 884 (31%), 294 / 897 (33%) |
-| J3 point lookups, 10^3 to 10^6 | 2.23, 2.28, 2.47, 2.69 µs |
+| J3 `ReadAt` point lookups, 10^3 to 10^6 | 2.23, 2.28, 2.47, 2.69 µs |
 | J3 warm 1 MiB read | 12.9 GB/s |
+
+The index-only J3 row (`BenchmarkJ3_IndexPointLookup`) landed after both recorded fulls; the
+point-lookup target is judged on it, and the `ReadAt` rows above stay the end-to-end upper
+bound. A by-hand run of that row on the code adding it, 2026-12-17, full scale and ten counts
+of one iteration each under the host's run lock (box lines: AMD Ryzen 7 PRO 8700GE, 64 GB;
+Linux 7.0.0-48-generic, amd64; ext4 on `/dev/md2`, `rw,relatime`; sync bound 1 s; segment cap
+256 MiB; device-raw 4 KiB overwrite-flush p50 1.378 ms, p99 1.674 ms), gives medians for the
+10^3 and 10^6 sub-benchmarks of 190 / 176 ns per lookup at 10^3 extents and 466 / 476 ns at
+10^6 in one file / spread over 1,000 files, one allocation a lookup: the point-lookup target
+at 10^6 is met.
 
 Read the two tables with the device's own state in each: the raw probe moved from p50 3.08 ms
 (baseline) to 1.39 ms (reference), so a pair of runs cannot name a cause. What survives the

@@ -1064,9 +1064,8 @@ const (
 // J3: a ReadAt of one 64-byte extent over an index of n extents, timed as a
 // block of lookups since one is below the timer's resolution. It is an upper
 // bound of the index's own lookup: it includes the pread of the extent's
-// bytes from the segment and the copy into the caller's buffer, and the
-// public API gives no way to time the index alone, so the index lookup's
-// target is not judged from it.
+// bytes from the segment and the copy into the caller's buffer, so the index
+// lookup's target is judged on BenchmarkJ3_IndexPointLookup instead.
 func jbPointLookup(b *testing.B, n int) {
 	b.ReportAllocs()
 
@@ -1104,6 +1103,62 @@ func BenchmarkJ3_PointLookup(b *testing.B) {
 	// which index it looked in at either scale.
 	for _, n := range jbSizes(b).extents {
 		b.Run(fmt.Sprintf("extents=1e%d", int(math.Round(math.Log10(float64(n))))), func(b *testing.B) { jbPointLookup(b, n) })
+	}
+}
+
+// jbIndexPointLookupFiles is the file count of the index benchmark's spread
+// layout.
+const jbIndexPointLookupFiles = 1_000
+
+// J3's point lookup on the placement index alone: AsOf then Span of one
+// 64-byte extent over an index of n extents, with no pread or copy in the
+// timed region. BenchmarkJ3_PointLookup keeps the end-to-end ReadAt upper
+// bound; RFC 1's point-lookup target is judged on this row. The index holds
+// one file, or n extents spread evenly over the layout's files.
+func jbIndexPointLookup(b *testing.B, n, files int) {
+	b.ReportAllocs()
+	// The suite's guard: skips without the bench directory, refuses a
+	// RAM-backed one, and prints the box lines before this row's result.
+	_ = jbBase(b)
+
+	lookups := jbSizes(b).lookups
+	perFile := n / files
+	if perFile*files != n {
+		b.Fatalf("bench: %d extents over %d files does not divide evenly", n, files)
+	}
+	idx := journaltest.NewPointIndex(files, perFile, jbPointExtent, jbPointStride)
+	rng := rand.New(rand.NewPCG(1, 2))
+
+	b.ResetTimer()
+	var spent time.Duration
+	for range b.N {
+		start := time.Now()
+		for range lookups {
+			f := 0
+			if files > 1 {
+				f = rng.IntN(files)
+			}
+			off := int64(rng.IntN(perFile)) * jbPointStride
+			_, placed, missing := idx.Lookup(f, off, jbPointExtent)
+			if placed != 1 || missing != 0 {
+				b.Fatalf("bench: lookup file %d at %d: placed %d, missing %d, want one piece and no gap", f, off, placed, missing)
+			}
+		}
+		spent += time.Since(start)
+	}
+	b.StopTimer()
+
+	b.ReportMetric(float64(spent)/float64(b.N*lookups), "ns/lookup")
+}
+
+func BenchmarkJ3_IndexPointLookup(b *testing.B) {
+	// Each size is named by its own power of ten, and each layout by the
+	// files the index spreads over, so a figure's key names both.
+	for _, n := range jbSizes(b).extents {
+		for _, want := range []int{1, jbIndexPointLookupFiles} {
+			files := min(want, n)
+			b.Run(fmt.Sprintf("extents=1e%d/files=%d", jbDecades(n), files), func(b *testing.B) { jbIndexPointLookup(b, n, files) })
+		}
 	}
 }
 
