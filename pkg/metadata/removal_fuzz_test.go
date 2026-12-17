@@ -113,7 +113,7 @@ func FuzzRemovalRecord(f *testing.F) {
 	epochClone.Clone.AsOf = epoch
 	f.Add(fuzzVersion[:], encodeRemoval(epochClone))
 	negative := fuzzRemovals()[0]
-	negative.Extent = entity.ExtentOf(-1, entity.EndOfFile)
+	negative.Extent = entity.ExtentOf(-1, 0)
 	f.Add(fuzzVersion[:], encodeRemoval(negative))
 	unknown := fuzzRemovals()[0]
 	unknown.Kind = entity.RemoveClone + 1
@@ -138,13 +138,13 @@ func FuzzRemovalRecord(f *testing.F) {
 		if m.Extent.Offset < 0 || m.Extent.Length < 0 {
 			t.Fatalf("value %x: accepted extent %+v, want offset and length no lower than zero", value, m.Extent)
 		}
-		vs := []entity.JournalVersion{v, m.FileVersion}
 		if m.Kind < entity.RemoveTruncate || m.Kind > entity.RemoveClone {
 			t.Fatalf("value %x: accepted kind %d, want one of truncate to clone", value, m.Kind)
 		}
 		if (m.Kind == entity.RemoveClone) != (m.Clone != nil) {
-			t.Fatalf("value %x: accepted kind %v with clone spec %t, want a spec on a clone only", value, m.Kind, m.Clone != nil)
+			t.Fatalf("value %x: accepted kind %v with clone spec %t, want a spec exactly on a clone", value, m.Kind, m.Clone != nil)
 		}
+		vs := []entity.JournalVersion{v, m.FileVersion}
 		if m.Clone != nil {
 			vs = append(vs, m.Clone.AsOf)
 		}

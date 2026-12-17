@@ -166,7 +166,7 @@ func decodeRemoval(version entity.JournalVersion, b []byte) (entity.Removal, err
 	switch {
 	case start < 0 || end < start:
 		return entity.Removal{}, fileRecord(fmt.Errorf("%w: removal extent [%d, %d)", errMalformed, start, end))
-	case m.Kind < entity.RemoveTruncate || m.Kind > entity.RemoveClone:
+	case m.Kind.String() == "":
 		return entity.Removal{}, fileRecord(fmt.Errorf("%w: removal kind %d", errMalformed, m.Kind))
 	case (m.Kind == entity.RemoveClone) != (m.Clone != nil):
 		return entity.Removal{}, fileRecord(fmt.Errorf("%w: removal kind %v with clone spec %t", errMalformed, m.Kind, m.Clone != nil))
