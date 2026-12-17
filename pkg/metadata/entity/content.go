@@ -267,8 +267,8 @@ type Budget struct {
 	// chunk record written twice, repointed to the block and then counted,
 	// or once with the record of the live block it is adopted from. A ref
 	// that refs committed since its plan cut into several written parts
-	// takes a ref and a reverse key more for each further part; the commit
-	// applies only the files that fit K then.
+	// takes a ref and a reverse key more for each further part, which its
+	// plan could not count.
 	NewRef int
 	// Replaced is each cut a new ref makes in an existing ref, a piece this
 	// commit wrote included: the ref's delete and its reverse key's, at

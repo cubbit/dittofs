@@ -836,7 +836,7 @@ func (f *Fixture) stopService(clean bool) {
 	f.svc, f.serving = nil, false
 }
 
-// FloorEntries is the smallest entries a store opens over, which leaves K at
+// FloorEntries is the smallest entry limit a store opens over, which leaves K at
 // the key budget's floor.
 const FloorEntries = metadatatest.FloorEntries
 
