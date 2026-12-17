@@ -328,7 +328,9 @@ func TestSyncedReadStartsNoRound(t *testing.T) {
 		case <-h.entered:
 			t.Errorf("%s started a sync round, want none: its snapshot was already synced", c.name)
 			h.release()
-			<-res
+			if err := <-res; !errors.Is(err, c.want) {
+				t.Errorf("%s = %v, want %v", c.name, err, c.want)
+			}
 		}
 
 		if n := s.sync.syncs.Load() - before; n != 0 {

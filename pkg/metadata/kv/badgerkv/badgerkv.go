@@ -244,7 +244,6 @@ func (s *Store) durable(ts uint64) error {
 	if s.sync == nil || ts <= s.sync.synced.Load() {
 		return nil
 	}
-
 	return s.sync.wait(ts)
 }
 

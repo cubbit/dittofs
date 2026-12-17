@@ -115,7 +115,6 @@ func (y *syncer) wait(ts uint64) error {
 	y.mu.Lock()
 	if ts <= y.synced.Load() {
 		y.mu.Unlock()
-
 		return nil
 	}
 
@@ -188,7 +187,6 @@ func (y *syncer) syncWaiting() {
 		err = fmt.Errorf("%w; no commit after it is acknowledged until the store is reopened", err)
 		y.failed = err
 	}
-
 	for _, w := range batch {
 		w.ch <- err
 	}
@@ -204,9 +202,7 @@ func (y *syncer) release(ts uint64) {
 		if w.ts > ts {
 			return false
 		}
-
 		w.ch <- nil
-
 		return true
 	})
 }
