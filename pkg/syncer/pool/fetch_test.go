@@ -476,7 +476,9 @@ func registerCodec(t *testing.T, s syncer.Syncer) syncer.StoreID {
 }
 
 // A Fetch whose ctx ends while it is queued yields ctx's error once and
-// leaves its queue.
+// leaves its queue. It also guards the queued flight's end: were a flight its
+// last caller took out of its queue left unended, that caller would wait on
+// it forever, and the bubble would fail as deadlocked.
 func TestFetchCancelledWhileQueuedYieldsItsErrorOnce(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {

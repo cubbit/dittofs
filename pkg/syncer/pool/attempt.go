@@ -198,7 +198,9 @@ func (h *half) serve(ctx context.Context, cl *call, l *loop) error {
 		l.end(err)
 	}()
 	err = l.run(ctx)
-	if err != nil && errors.Is(context.Cause(ctx), errLeft) {
+	// Only the cancel is mapped: a store's own error that raced the last
+	// caller's leaving stays the transfer's.
+	if errors.Is(err, context.Canceled) && context.Cause(ctx) == errLeft {
 		err = errLeft
 	}
 	return err
@@ -564,8 +566,9 @@ func (l *loop) start(ctx context.Context) (tr *try, slow *time.Duration) {
 // decision: a get try relies on Store.Get returning once its ctx ends: a rule
 // cuts a get only through its ctx, so a Get that ignored it would hold its
 // flight past the first-byte bound and the slow-tail rule, its next try
-// waiting on it. Give the get try a goroutine of its own, as a put's, if a
-// store's Get is seen running on past its ctx.
+// waiting on it, and the flight's last caller, who waits for the flight it
+// cancelled, with it. Give the get try a goroutine of its own, as a put's, if
+// a store's Get is seen running on past its ctx.
 func (l *loop) try(tr *try, slow *time.Duration) bool {
 	m := tr.meter(l.h.clock, &l.moved)
 	if l.dir == remote.DirGet {

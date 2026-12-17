@@ -130,6 +130,31 @@ func TestFetchCancelledInTheLastChunksBodyYieldsNoError(t *testing.T) {
 	})
 }
 
+// A caller whose ctx ends, and who leaves, as the flight is about to hand it
+// the last chunk yields context.Canceled once, not a short stream that looks
+// whole: the store's stream ended whole, but the last chunk was handed to a
+// caller gone, so it was not delivered.
+func TestFetchLeftAsTheLastChunkIsHandedYieldsTheCancel(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e := newFetchEnv(t, 1)
+		name, cs, _ := e.putBlock(t, 1)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var hands int
+		pool.SetHandHook(e.s, pool.FetchHalf, func() {
+			if hands++; hands == len(cs) {
+				cancel()
+				synctest.Wait() // the caller has seen its ctx end and left
+			}
+		})
+		got, errs := drain(e.f.Fetch(ctx, name, nil))
+		if len(got) != len(cs)-1 || len(errs) != 1 || !errors.Is(errs[0], context.Canceled) {
+			t.Errorf("the fetch left as its last chunk was handed yielded %d of %d chunks and errors %v, want %d and context.Canceled once", len(got), len(cs), errs, len(cs)-1)
+		}
+	})
+}
+
 // A caller whose ctx ends mid-get hands health no outcome that counts or
 // says ok: its leaving says nothing about the store.
 func TestFetchCallerCancelledMidGetHandsHealthNothing(t *testing.T) {

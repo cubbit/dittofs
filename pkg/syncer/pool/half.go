@@ -53,10 +53,11 @@ type half struct {
 	heldHook func(cl *call, delta int64)
 
 	// flightHook, when set, runs on each flight's goroutine as it starts,
-	// before its get loop; endHook, once the store's stream has ended whole,
+	// before its get loop; handHook, as it is about to hand a chunk to the
+	// callers attached; endHook, once the store's stream has ended whole,
 	// before the flight gives its worker back. Only tests set them, before
 	// any call.
-	flightHook, endHook func()
+	flightHook, handHook, endHook func()
 
 	// onOutcome, when set, is handed each ended try's outcome (RFC 3 §2.8), on the
 	// transfer's goroutine and outside the lock; tests set it, before any
@@ -263,8 +264,7 @@ type call struct {
 	// fl, while the call is a fetch not yet dispatched, is its flight:
 	// dispatching it starts the flight's goroutine, and refusing it ends the
 	// flight, in place of the wake-up. Cleared under the lock by either, or
-	// by the flight's last caller taking it out of its queue. Until it is
-	// cleared, the call's flow may be rebound under the lock.
+	// by the flight's last caller taking it out of its queue.
 	fl *flight
 }
 
@@ -418,8 +418,15 @@ func (h *half) dispatch() {
 			h.dispatchHook()
 		}
 		if fl := cl.fl; fl != nil {
-			// Counted before go, by a goroutine inside the syncer, so Close
-			// waits for the flight even once its callers have left.
+			// Counted before go, while the flight's callers, inside until
+			// it ends, keep the count above zero, though dispatch may run
+			// on a goroutine that is not inside (a Flow.Close).
+			//
+			// decision: no test can see this count today, since the last
+			// caller waits for the flight it leaves, and the flight runs
+			// only its own leave after that. It keeps Close waiting for
+			// the flight itself, whoever waits on it; drop it only if every
+			// leaver is ever proved to wait.
 			cl.fl = nil
 			cl.f.p.enterHeld()
 			go fl.run()

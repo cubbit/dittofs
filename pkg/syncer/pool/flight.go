@@ -37,6 +37,7 @@ type flight struct {
 	mu        sync.Mutex
 	callers   []*caller
 	delivered bool // the store's stream ended whole: nothing more is to come
+	handed    int  // the chunks handed so far, to whichever callers were attached
 
 	// round is the callers handed the current chunk, on the flight's
 	// goroutine: a field so that handing a chunk allocates nothing.
@@ -54,6 +55,7 @@ type caller struct {
 	ch    chan remote.Chunk // what the flight hands it
 	next  chan struct{}     // its move past what it was handed
 	gone  chan struct{}     // closed as it leaves
+	got   int               // the chunks it yielded, read on its own goroutine
 }
 
 // startFlight queues a fetch of name and want in c's class on c's flow,
@@ -116,7 +118,11 @@ func (fl *flight) hand(c remote.Chunk) {
 	c.Keep = nil
 	fl.mu.Lock()
 	fl.round = append(fl.round[:0], fl.callers...)
+	fl.handed++
 	fl.mu.Unlock()
+	if fl.h.handHook != nil {
+		fl.h.handHook()
+	}
 	for _, cr := range fl.round {
 		select {
 		case cr.ch <- c:
@@ -155,6 +161,7 @@ func (fl *flight) stream(ctx context.Context, c *caller, yield func(remote.Chunk
 			if ctx.Err() != nil {
 				break
 			}
+			c.got++
 			if !yield(ch, nil) {
 				return
 			}
@@ -179,7 +186,7 @@ func (fl *flight) stream(ctx context.Context, c *caller, yield func(remote.Chunk
 var errLeft = errors.New("syncer: every caller left the fetch")
 
 // leave detaches c, once, and reports whether the store's stream had ended
-// whole. The last caller to leave cancels the flight, takes it out of its
+// whole with c yielding every chunk of it. The last caller to leave cancels the flight, takes it out of its
 // queue if it was not dispatched yet, and waits for it to end.
 func (fl *flight) leave(c *caller) (delivered bool) {
 	fl.mu.Lock()
@@ -213,7 +220,9 @@ func (fl *flight) leave(c *caller) (delivered bool) {
 		// counts as delivered.
 		<-fl.over
 	}
+	// Delivered only if c yielded every chunk handed: one it dropped, or one
+	// handed after it left, was not delivered to it.
 	fl.mu.Lock()
 	defer fl.mu.Unlock()
-	return fl.delivered
+	return fl.delivered && c.got == fl.handed
 }
