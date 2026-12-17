@@ -49,14 +49,16 @@ func TestCoveringLocationCost(t *testing.T) {
 // A lookup over spans that name no chunk, a file never offloaded, reads
 // nothing more and allocates nothing for the join.
 func TestCoveringLocationNoChunkFree(t *testing.T) {
-	f := newContentFix(t, nil)
+	var c *kv.Counting
+	f := newContentFix(t, countingWrap(&c))
 	file := f.file(mib)
 	f.commit(file, nil, ref(0, mib/2, entity.ChunkHash{}, 1, 1)) // a zero ref, then uncarved
 	spans := f.spans(file, 0, mib)
-	if len(spans) != 2 {
-		t.Fatalf("Covering(0, %d): %d spans %+v, want a zero ref and an uncarved run", mib, len(spans), spans)
+	if len(spans) != 2 || spans[0].Class != entity.Carved || !spans[0].Ref.IsZeroRef() || spans[1].Class != entity.Uncarved {
+		t.Fatalf("Covering(0, %d) = %+v, want a zero ref and an uncarved run", mib, spans)
 	}
-	if err := f.s.kv.View(context.Background(), func(r kv.Reader) error {
+	c.TakeReads()
+	if err := c.View(context.Background(), func(r kv.Reader) error {
 		var err error
 		if allocs := testing.AllocsPerRun(100, func() { err = locate(r, f.share, spans) }); allocs != 0 {
 			t.Errorf("locate over spans naming no chunk: %v allocations per call, want 0", allocs)
@@ -64,6 +66,9 @@ func TestCoveringLocationNoChunkFree(t *testing.T) {
 		return err
 	}); err != nil {
 		t.Fatal(err)
+	}
+	if reads := c.TakeReads(); reads != 0 {
+		t.Errorf("locate over spans naming no chunk: %d reads, want 0", reads)
 	}
 }
 

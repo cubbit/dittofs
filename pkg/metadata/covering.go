@@ -174,30 +174,27 @@ type blockIn struct {
 // chunk record the spans name in one batch, then their blocks' records in
 // another, each record once however many spans name it. A span whose chunk
 // record is gone, names a deleted block or names a block with no record
-// keeps a zero Loc.
+// keeps a zero Loc. Over spans that name no chunk, as every span of a file
+// never offloaded, it reads and allocates nothing.
 //
 // ponytail: each block record is read whole, every carried entry with it,
 // although only its state and size are decoded. Keep the block's
 // size on the chunk record if lookups over many-chunk blocks show in a
 // profile.
 func locate(r kv.Reader, share entity.ShareID, spans []entity.Span) error {
-	if !slices.ContainsFunc(spans, func(s entity.Span) bool { return s.Class == entity.Carved && !s.Ref.IsZeroRef() }) {
-		return nil // nothing to join: a file never offloaded pays nothing
+	if !slices.ContainsFunc(spans, namesChunk) {
+		return nil
 	}
-	var nss *shareNamespaces
+	nss, err := shareNamespacesOf(r, share)
+	if err != nil {
+		return err
+	}
 	at := make([]chunkIn, len(spans)) // zero for a span with no chunk
 	recs := map[chunkIn]*chunkRecord{}
 	var chunks []chunkIn // recs' keys, in read order
 	for i, s := range spans {
-		if s.Class != entity.Carved || s.Ref.IsZeroRef() {
+		if !namesChunk(s) {
 			continue
-		}
-		if nss == nil {
-			n, err := shareNamespacesOf(r, share)
-			if err != nil {
-				return err
-			}
-			nss = &n
 		}
 		ns, err := nss.namespace(s.Ref.NSGen)
 		if err != nil {
@@ -208,9 +205,6 @@ func locate(r kv.Reader, share entity.ShareID, spans []entity.Span) error {
 			recs[at[i]] = nil
 			chunks = append(chunks, at[i])
 		}
-	}
-	if len(chunks) == 0 {
-		return nil
 	}
 	keys := make([][]byte, len(chunks))
 	for j, c := range chunks {
@@ -274,6 +268,10 @@ func locate(r kv.Reader, share entity.ShareID, spans []entity.Span) error {
 	}
 	return nil
 }
+
+// namesChunk reports a span whose ref names a stored chunk: carved, and not
+// a zero ref.
+func namesChunk(s entity.Span) bool { return s.Class == entity.Carved && !s.Ref.IsZeroRef() }
 
 func covering(r kv.Reader, share entity.ShareID, file entity.FileID, want entity.Extent) ([]entity.Span, error) {
 	f, err := fileIn(r, share, file)
