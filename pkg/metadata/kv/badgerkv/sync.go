@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,7 +20,8 @@ import (
 // syncer is the store's group commit. Badger runs with its own sync off, and
 // every commit that has finished writing waits here for the next sync, which
 // covers all of them at once: concurrent Updates share one sync, and none is
-// acknowledged before it.
+// acknowledged before it. A read waits only until a sync covers its snapshot,
+// so one that the sync in flight covers returns when that sync ends.
 //
 // A sync covers what Badger writes between two syncs, which is not only its
 // active files: when a memtable or a value log fills, Badger starts a new file
@@ -58,7 +60,7 @@ type syncer struct {
 	syncs  atomic.Int64 // syncs run, for tests
 
 	mu      sync.Mutex
-	waiting []chan error
+	waiting []waiter
 	kick    chan struct{}
 	stop    chan struct{}
 	done    chan struct{}
@@ -70,6 +72,12 @@ type syncer struct {
 	// from is, per file kind, the newest file the last sync covered; a sync
 	// covers it and every newer one.
 	from map[string]int
+}
+
+// waiter is one call waiting for a sync that covers version ts.
+type waiter struct {
+	ts uint64
+	ch chan error
 }
 
 var fileKinds = []string{".mem", ".vlog"}
@@ -96,11 +104,21 @@ func newSyncer(db *badger.DB, dir string, syncFile func(string, bool) error) (*s
 	return y, nil
 }
 
-// wait returns once a sync that started after the call has completed.
-func (y *syncer) wait() error {
+// wait returns once every commit at or below version ts is durable: when a
+// completed sync covers ts, which may be the sync in flight. A ts no sync
+// version reaches, math.MaxUint64, waits for a sync that started after the
+// call, which is what a commit that has just been written needs.
+func (y *syncer) wait(ts uint64) error {
 	ch := make(chan error, 1)
+	// Checked under mu, which the loop takes after it raises synced, so the
+	// loop either finds this waiter or this check finds the raise.
 	y.mu.Lock()
-	y.waiting = append(y.waiting, ch)
+	if ts <= y.synced.Load() {
+		y.mu.Unlock()
+		return nil
+	}
+
+	y.waiting = append(y.waiting, waiter{ts: ts, ch: ch})
 	y.mu.Unlock()
 	select {
 	case y.kick <- struct{}{}:
@@ -149,8 +167,8 @@ func (y *syncer) syncWaiting() {
 		return
 	}
 	if y.failed != nil {
-		for _, ch := range batch {
-			ch <- y.failed
+		for _, w := range batch {
+			w.ch <- y.failed
 		}
 		return
 	}
@@ -164,13 +182,29 @@ func (y *syncer) syncWaiting() {
 	y.syncs.Add(1)
 	if err == nil {
 		y.synced.Store(ts)
+		y.release(ts)
 	} else if errors.Is(err, errSync) {
 		err = fmt.Errorf("%w; no commit after it is acknowledged until the store is reopened", err)
 		y.failed = err
 	}
-	for _, ch := range batch {
-		ch <- err
+	for _, w := range batch {
+		w.ch <- err
 	}
+}
+
+// release answers every queued waiter that a sync up to version ts covers:
+// they joined after this round took its batch, and need not wait for the next.
+func (y *syncer) release(ts uint64) {
+	y.mu.Lock()
+	defer y.mu.Unlock()
+
+	y.waiting = slices.DeleteFunc(y.waiting, func(w waiter) bool {
+		if w.ts > ts {
+			return false
+		}
+		w.ch <- nil
+		return true
+	})
 }
 
 func (y *syncer) syncFiles() error {

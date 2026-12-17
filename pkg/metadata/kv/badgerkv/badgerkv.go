@@ -244,7 +244,7 @@ func (s *Store) durable(ts uint64) error {
 	if s.sync == nil || ts <= s.sync.synced.Load() {
 		return nil
 	}
-	return s.sync.wait()
+	return s.sync.wait(ts)
 }
 
 func (s *Store) Update(ctx context.Context, fn func(kv.Txn) error) error {
