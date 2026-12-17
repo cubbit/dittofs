@@ -20,7 +20,14 @@ import (
 // acknowledges before RebuildFormat. It returns the fixture and the write.
 func rebuildFixture(t *testing.T) (*journaltest.Fixture, journal.FileID, []byte) {
 	t.Helper()
-	f := journaltest.New(t)
+	return rebuildFixtureWith(t)
+}
+
+// rebuildFixtureWith is rebuildFixture with opts added to the journal's
+// options.
+func rebuildFixtureWith(t *testing.T, opts ...journal.Option) (*journaltest.Fixture, journal.FileID, []byte) {
+	t.Helper()
+	f := journaltest.NewWithOptions(t, nil, opts...)
 	h, id := f.Share(0), journaltest.File(0)
 	p := bytes.Repeat([]byte("rebuild "), 512)
 	if _, err := h.WriteAt(t.Context(), id, 0, p, 0); err != nil {
@@ -107,8 +114,9 @@ func TestRebuildFormatRestoresAnUnreadableFormat(t *testing.T) {
 	}
 }
 
-// A journal whose taken segments name version 1 has its unreadable format file
-// rebuilt at version 1, the highest version any verifying header names.
+// A journal whose active version is 1 and whose taken segments name version 1
+// has its unreadable format file rebuilt at version 1, the higher of the
+// active version and the version its headers name.
 func TestRebuildFormatWritesTheVersionOfItsHeaders(t *testing.T) {
 	f, _, _ := rebuildFixture(t)
 	for _, name := range takenSegments(t, f.Dir) {
@@ -141,6 +149,51 @@ func TestRebuildFormatWritesTheVersionOfItsHeaders(t *testing.T) {
 	}
 	if ff.Version != 1 {
 		t.Errorf("rebuilt format version = %d, want 1, the highest version its headers name", ff.Version)
+	}
+}
+
+// A journal whose active format is version 2 and whose surviving headers all
+// name version 1 has its unreadable format file rebuilt at version 2, the
+// active version, and opens again.
+func TestRebuildFormatWritesTheActiveVersionOverOlderHeaders(t *testing.T) {
+	f, id, p := rebuildFixtureWith(t, journal.WithFormatVersion(journal.FormatVersion))
+	for _, name := range takenSegments(t, f.Dir) {
+		path := filepath.Join(f.Dir, name)
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		h, err := raw.ParseSegmentHeader(b[:format.SegmentHeaderSize])
+		if err != nil {
+			t.Fatalf("parse %s's header: %v", name, err)
+		}
+		v1 := raw.SegmentHeader{Version: 1, Identity: h.Identity, ID: h.ID, Predecessor: h.Predecessor}.Bytes()
+		copy(b[:format.SegmentHeaderSize], v1)
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatalf("rewrite %s's header: %v", name, err)
+		}
+	}
+
+	opts := []journal.Option{journal.WithStorage(f.Seam.FS()), journal.WithFormatVersion(journal.FormatVersion)}
+	if err := journal.RebuildFormat(t.Context(), f.Dir, f.ID(), journaltest.FixtureInstall, 0, nil, opts...); err != nil {
+		t.Fatalf("RebuildFormat: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(f.Dir, format.FormatFileName))
+	if err != nil {
+		t.Fatalf("read the rebuilt format file: %v", err)
+	}
+	ff, err := format.DecodeFormatFile(got)
+	if err != nil {
+		t.Fatalf("decode the rebuilt format file: %v", err)
+	}
+	if ff.Version != journal.FormatVersion {
+		t.Errorf("rebuilt format version = %d, want the active version %d", ff.Version, journal.FormatVersion)
+	}
+	f.Seam.SetFault(nil)
+	f.Reopen()
+	buf := make([]byte, len(p))
+	if _, _, _, _, err := f.Share(0).ReadAt(t.Context(), id, 0, buf); err != nil || !bytes.Equal(buf, p) {
+		t.Fatalf("ReadAt after the rebuild = %v, bytes match %v, want the synced write", err, bytes.Equal(buf, p))
 	}
 }
 

@@ -2024,10 +2024,11 @@ none:
   `*UnreadableRangesError` naming `format` ([RFC 1 §3](rfc-1-journal.md#3.%20Interface)), and once an operator
   acknowledges it ([§3.3](#An%20operator%20acknowledges%20a%20range%20that%20never%20reads)), `RebuildFormat` writes a new one by the
   whole-file replace of [§2.1](#2.1%20Layout) — the replace lands on new sectors — from
-  `expect`, the caller's installation ID, the format version and, from the
-  replication extension on, the generation the metadata store records for the
-  journal, writing the higher of the highest format version a verifying header
-  of `expect` names and the replication extension's where the store's journal record
+  `expect`, the caller's installation ID, the active journal format version
+  and, from the replication extension on, the generation the metadata store
+  records for the journal, writing the highest of the active journal format
+  version, the highest format version a verifying header of `expect` names and
+  the replication extension's version where the store's journal record
   carries a generation, so a journal whose extension was enabled after its
   newest segment was taken keeps its generation fencing. It does so
   only when at least one segment names `expect` — by a header that verifies
