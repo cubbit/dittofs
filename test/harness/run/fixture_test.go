@@ -294,6 +294,11 @@ func TestCommandOnTheClient(t *testing.T) {
 // is told to keep root, and dt's root wrapper carries it through sudo.
 func TestRootCommandOnTheClient(t *testing.T) {
 	fakeSudo(t)
+	tools := t.TempDir()
+	if err := os.WriteFile(filepath.Join(tools, "mount.nfs"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", tools+string(os.PathListSeparator)+os.Getenv("PATH"))
 	server := &fakeServer{client: []string{"nsenter", "--"}}
 	start, _ := fakeFixture(t, func(context.Context) (fixtureServer, error) { return server, nil })
 	root, r := repo(t, `suites:
