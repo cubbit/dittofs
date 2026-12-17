@@ -244,8 +244,8 @@ func testRecordJournalRewritesInBatches(t *testing.T, kvo Opener) {
 // A recording of a device whose index another recording changed after the
 // first read it fails its last transaction as a conflict, the index naming
 // the other's identity and the shards it renamed keeping its own, which a
-// rerun of the other recording does not rename back. The row follows the
-// decision: at Store.RecordJournal and changes with it.
+// rerun of the other recording does not rename back. The row pins that half of
+// the decision: at Store.RecordJournal and changes with it.
 func testRecordJournalRefusesAChangedDevice(t *testing.T, kvo Opener) {
 	clock := sim.NewTestClock(time.Unix(0, 0))
 	var faults *kvtest.FaultKV

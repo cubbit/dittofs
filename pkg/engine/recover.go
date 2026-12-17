@@ -785,8 +785,8 @@ func (e *Engine) raiseAtStart(ctx context.Context, o *opened) error {
 // Start as uninitialised and a directory of segments with no format file is
 // refused by name, while RFC 8 §2.5 lets no share that is not recorded fail
 // Start and RFC 28 §3.4 stops the start in every such case. The ceiling: one
-// uninitialised device, or any other error opening one device's journal,
-// stops the whole node, every other device's shares included.
+// uninitialised device, or any error opening one device's journal that is
+// not a refusal, stops the whole node, every other device's shares included.
 // Refuse that device's shares instead, if the RFCs settle on that reading.
 func (e *Engine) refuseDevice(
 	dir string,
