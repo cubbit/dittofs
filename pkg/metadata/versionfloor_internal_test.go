@@ -3,8 +3,10 @@ package metadata
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/metadata/kv"
 )
 
 // checkFloor asserts RFC 6 §8.3's index over the fixture's share: every
@@ -120,4 +122,60 @@ func TestFoldDirectoryIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.checkFloor()
+}
+
+// seekBudget fails a View's attempt with a conflict once its function has
+// sought more than limit times, as FoundationDB fails a read transaction that
+// outlives its 5 s window with transaction_too_old: every retry of a read
+// longer than the window fails the same way.
+type seekBudget struct {
+	kv.KV
+	limit int
+}
+
+func (b *seekBudget) View(ctx context.Context, fn func(kv.Reader) error) error {
+	return b.KV.View(ctx, func(r kv.Reader) error {
+		return fn(&budgetReader{Reader: r, left: b.limit})
+	})
+}
+
+type budgetReader struct {
+	kv.Reader
+	left int
+}
+
+func (r *budgetReader) Before(prefix, key []byte) (kv.KeyValue, bool, error) {
+	if r.left == 0 {
+		return kv.KeyValue{}, false, kv.ErrConflict
+	}
+	r.left--
+	return r.Reader.Before(prefix, key)
+}
+
+// The floor of many shares is read within a read transaction's window
+// however many shares there are: each share's buckets are read in a
+// transaction of their own, so a read that would outlive the window with
+// every share in one never runs.
+func TestVersionFloorOfManySharesFitsOneReadWindow(t *testing.T) {
+	// One share's buckets fit the budget, two shares' do not.
+	b := &seekBudget{limit: floorBuckets + floorBuckets/2}
+	f := newContentFix(t, func(db kv.KV) kv.KV { b.KV = db; return b })
+	a := chunk(1)
+	f.commit(f.file(mib), carry(a), ref(0, mib, a, 1, 1))
+	empty := entity.NewShareID() // a share with no file still costs its buckets' seeks
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second) // backstop: the old read retries until ctx ends
+	defer cancel()
+
+	one, err := f.s.VersionFloor(ctx, []entity.ShareID{f.share})
+	if err != nil || one.IsZero() {
+		t.Fatalf("VersionFloor of one share = %v, %v, want a non-zero floor", one, err)
+	}
+	both, err := f.s.VersionFloor(ctx, []entity.ShareID{f.share, empty})
+	if err != nil {
+		t.Fatalf("VersionFloor of two shares = %v, want the floor: each share read in its own transaction", err)
+	}
+	if both != one {
+		t.Errorf("VersionFloor of two shares = %v, want %v, the floor of the one holding a file", both, one)
+	}
 }

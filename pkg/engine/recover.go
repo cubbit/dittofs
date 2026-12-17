@@ -124,6 +124,14 @@ func (e *Engine) openJournal(ctx context.Context, shares []Share, u *undo) (open
 		return opened{}, fmt.Errorf("engine: start: read the version limits: %w", err)
 	}
 
+	// decision: the start's reads take Start's ctx, which carries no
+	// deadline, so on a store that is down or answers only conflicts a start
+	// waits rather than fails, as every read here does: a deadline on one of
+	// them would only move the wait to the next. No read here grows with the
+	// installation past what one store transaction holds, so a wait is the
+	// store's, never a read that cannot fit. Overturned if a start is seen
+	// waiting where an operator needed it to fail, when Start gets a deadline
+	// of its own.
 	stored, err := e.d.Content.VersionFloor(ctx, ids)
 	if err != nil {
 		return opened{}, fmt.Errorf("engine: start: read the version floor: %w", err)

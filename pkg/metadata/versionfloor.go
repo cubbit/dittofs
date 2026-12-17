@@ -62,28 +62,48 @@ func moveFloor(tx kv.Txn, share entity.ShareID, file entity.FileID, was, v entit
 // which bound every ref's newest and every applied. A journal opens above
 // it, and raises its counter above a share's floor before it serves a share
 // it did not serve when it opened. It reads the highest key of each bucket:
-// B seeks per share, whatever the share's size.
+// B seeks per share, whatever the share's size, each share in a read
+// transaction of its own.
+//
+// decision: one transaction per share, not one for all, so no read grows with
+// the number of shares: FoundationDB fails a read transaction older than 5 s,
+// and View retries it from the start, so one over every share of a large
+// installation would fail on every retry and never return. The shares' floors
+// are then read at different moments, which is safe because a version only
+// rises, and the reader needs a floor at or above each one's when it opens,
+// before it writes any. Overturned if a caller ever needs the floors of
+// several shares from one snapshot.
 func (s *Store) VersionFloor(ctx context.Context, shares []entity.ShareID) (floor entity.JournalVersion, err error) {
+	for _, share := range shares {
+		v, err := s.shareFloor(ctx, share)
+		if err != nil {
+			return entity.JournalVersion{}, err
+		}
+		floor = entity.MaxVersion(floor, v)
+	}
+	return floor, nil
+}
+
+// shareFloor is VersionFloor of one share, read in one transaction.
+func (s *Store) shareFloor(ctx context.Context, share entity.ShareID) (floor entity.JournalVersion, err error) {
 	err = s.kv.View(ctx, func(r kv.Reader) error {
 		floor = entity.JournalVersion{}
-		for _, share := range shares {
-			for b := range uint64(floorBuckets) {
-				pre := floorBucketPrefix(share, b)
-				// Every version's epoch half is zero, so 0xFF sorts above
-				// every key under the bucket.
-				last, ok, err := r.Before(pre, append(pre, 0xFF))
-				if err != nil {
-					return err
-				}
-				if !ok {
-					continue
-				}
-				v, _, err := keys.ReadVersion(last.Key[len(pre):])
-				if err != nil {
-					return err
-				}
-				floor = entity.MaxVersion(floor, v)
+		for b := range uint64(floorBuckets) {
+			pre := floorBucketPrefix(share, b)
+			// Every version's epoch half is zero, so 0xFF sorts above
+			// every key under the bucket.
+			last, ok, err := r.Before(pre, append(pre, 0xFF))
+			if err != nil {
+				return err
 			}
+			if !ok {
+				continue
+			}
+			v, _, err := keys.ReadVersion(last.Key[len(pre):])
+			if err != nil {
+				return err
+			}
+			floor = entity.MaxVersion(floor, v)
 		}
 		return nil
 	})
