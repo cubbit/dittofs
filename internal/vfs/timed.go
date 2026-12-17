@@ -74,7 +74,8 @@ func (t *opTable) get(op vfs.Op, p entity.Protocol, o int) prometheus.Observer {
 
 // observe records one call of op that started at start on the filesystem's
 // clock and answered *err: ok, error, or delay for ErrDelay. A call that
-// never returned left *err errNoReturn, and is an error.
+// never returned left *err errNoReturn, and is an error. A call answered
+// ErrUnavailable for a cause is logged at Error with it.
 func (fs *Filesystem) observe(ctx context.Context, op vfs.Op, start time.Duration, err *error) {
 	o := outcomeOK
 	switch {
@@ -83,6 +84,16 @@ func (fs *Filesystem) observe(ctx context.Context, op vfs.Op, start time.Duratio
 		o = outcomeDelay
 	default:
 		o = outcomeError
+	}
+	// A call the service could not serve is logged with its cause, which no
+	// adapter's status carries: the bare refusal of a filesystem not serving,
+	// which has none, is not.
+	//
+	// decision: every such call logs, with no rate limit, so a store failing
+	// every call logs every call. Rate-limit it if a failing store is seen
+	// flooding the log.
+	if *err != vfs.ErrUnavailable && errors.Is(*err, vfs.ErrUnavailable) {
+		fs.log.Error("vfs: call answered unavailable", "op", op.Label(), "error", *err)
 	}
 	p, _ := vfs.ProtocolFrom(ctx) // an emitter's read of the label
 	if int(p) >= protocolSlots {

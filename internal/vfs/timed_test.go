@@ -1,7 +1,11 @@
 package vfs
 
 import (
+	"bytes"
 	"errors"
+	"log/slog"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -10,6 +14,8 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/metadata/kv"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/vfs"
@@ -150,5 +156,61 @@ func TestACallThatPanicsIsTimedAsAnError(t *testing.T) {
 	}
 	if h := opSeconds(t, reg, "get_attr", "nfs3", "ok"); h != nil {
 		t.Errorf("vfs_op_seconds{op=get_attr,protocol=nfs3,outcome=ok} counted %d calls, want no series", h.GetSampleCount())
+	}
+}
+
+// lockedBuffer is a log sink the filesystem's goroutines and the test share.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// A call the store fails is answered unavailable and logged at Error with
+// the store's cause, which the adapter's status drops; a call a draining
+// filesystem refuses, a refusal with no cause, is not logged.
+func TestAnUnavailableAnswerLogsItsCause(t *testing.T) {
+	var logs lockedBuffer
+	db := &failKV{}
+	d := Deps{Logger: slog.New(slog.NewTextHandler(&logs, nil))}
+	s := startShares(t, newFixtureOver(t, d, metadatatest.NewFS(t, func(tb testing.TB) kv.KV { db.KV = memKV(tb); return db })), nil)
+	svc := s.Timed()
+	ctx := t.Context()
+	admin := proven(s.fs.Admin.Principal, inLab)
+
+	const cause = "the store's disk is gone"
+	db.failing(func(update bool) error {
+		if !update && onStack("metadata.Namespace.Lookup") {
+			return errors.New(cause)
+		}
+		return nil
+	})
+	if _, _, err := svc.Lookup(ctx, admin, s.fs.Root, []byte("f")); !errors.Is(err, vfs.ErrUnavailable) {
+		t.Fatalf("Lookup with the store failing = %v, want ErrUnavailable", err)
+	}
+	db.failing(nil)
+	got := logs.String()
+	if !strings.Contains(got, "level=ERROR") || !strings.Contains(got, "op=lookup") || !strings.Contains(got, cause) {
+		t.Errorf("log after a Lookup the store failed = %q, want an ERROR line naming op=lookup and %q", got, cause)
+	}
+
+	s.must(t, s.Drain(ctx))
+	before := logs.String()
+	if _, _, err := svc.Lookup(ctx, admin, s.fs.Root, []byte("f")); err != vfs.ErrUnavailable {
+		t.Fatalf("Lookup on a drained filesystem = %v, want the bare ErrUnavailable", err)
+	}
+	if after := logs.String(); strings.Contains(after[len(before):], "unavailable") {
+		t.Errorf("a drained filesystem's refusal logged %q, want nothing", after[len(before):])
 	}
 }
