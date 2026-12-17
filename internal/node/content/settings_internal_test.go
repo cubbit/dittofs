@@ -19,7 +19,7 @@ func TestWithSettingsKeepsTheBaseFields(t *testing.T) {
 	base.Streams = 8
 	base.SpareTarget = 8
 
-	got := journal.SettingsOf(withSettings(
+	got := journal.SettingsOf(WithSettings(
 		[]journal.Option{journal.WithSettings(base)},
 		journal.Settings{Streams: 2, SpareTarget: 2},
 	)...)

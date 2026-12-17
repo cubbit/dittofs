@@ -1354,6 +1354,111 @@ func TestMaxBytesFor(t *testing.T) {
 	}
 }
 
+// TestOpenDerivedMaximumOverItsLimitRefusesWrites pins what a journal that
+// grew past 80% of its device while unbounded does when it reopens under the
+// derived maximum: it opens, serves the records it holds, and refuses a new
+// write by the journal limit instead of expanding past it.
+func TestOpenDerivedMaximumOverItsLimitRefusesWrites(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	const cap = openSegmentCap
+	s := newSeam(t)
+	set := openSettings()
+	set.Streams = 1
+	set.HeadroomRecords = 1
+	set.SpareTarget = 1
+	base := append(openOptsDir(s, kit.NewStopwatchClock()), WithStorage(noDeviceSizeFS{FS: s.seam.FS()}))
+	id, err := Init(context.Background(), s.dir, installID, base...)
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+
+	// Unbounded, the journal grows past the maximum the reopen will derive
+	// from a five-segment device.
+	var wait core.SparesWait
+	opts := append(base[:len(base):len(base)], WithSettings(set), WithSparesReady(func(w core.SparesWait) { wait = w }))
+	j, err := Open(context.Background(), s.dir, Version{}, id, nil, opts...)
+	if err != nil {
+		t.Fatalf("Open unbounded: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := j.Close(); err != nil && !errors.Is(err, ErrClosed) {
+			t.Errorf("close the unbounded journal: %v", err)
+		}
+	})
+	if err := wait.WaitSpares(context.Background()); err != nil {
+		t.Fatalf("WaitSpares: %v", err)
+	}
+	if err := j.SetVersionLimit(openLimit); err != nil {
+		t.Fatalf("SetVersionLimit: %v", err)
+	}
+	h, err := j.Share(1, 0, Version{})
+	if err != nil {
+		t.Fatalf("Share: %v", err)
+	}
+	payload := make([]byte, 32<<10)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute) // backstop only; the wait is the settle
+	defer cancel()
+	for i := range 5 {
+		for {
+			_, err := h.WriteAt(context.Background(), fileOf(1), int64(i)*int64(len(payload)), payload, 1)
+			var ns *NoSpaceError
+			if errors.As(err, &ns) && ns.Limit == LimitSpare {
+				if werr := j.core.WaitSpares(ctx); werr != nil {
+					t.Fatalf("WaitSpares after write %d: %v", i, werr)
+				}
+				continue
+			}
+			if err != nil {
+				t.Fatalf("write %d under the unbounded journal: %v", i, err)
+			}
+			break
+		}
+	}
+	used := j.Stats().UsedBytes
+	if err := j.Close(); err != nil {
+		t.Fatalf("close the unbounded journal: %v", err)
+	}
+
+	// Reopening under the derived maximum of a five-segment device: 80% is
+	// four caps, which the written and spare segments already exceed.
+	const wantMax = 4 * cap
+	if used <= wantMax {
+		t.Fatalf("precondition: the unbounded journal used %d bytes, want more than the derived maximum %d", used, wantMax)
+	}
+	reopen := append(openOptsDir(s, kit.NewStopwatchClock()),
+		WithStorage(deviceSizerFS{FS: s.seam.FS(), size: 5 * cap}), WithSettings(set))
+	j2, err := Open(context.Background(), s.dir, Version{}, id, nil, reopen...)
+	if err != nil {
+		t.Fatalf("Open over the derived maximum: %v, want a journal that opens", err)
+	}
+	defer func() {
+		if err := j2.Close(); err != nil {
+			t.Errorf("close the reopened journal: %v", err)
+		}
+	}()
+	if err := j2.SetVersionLimit(openLimit); err != nil {
+		t.Fatalf("SetVersionLimit: %v", err)
+	}
+	if st := j2.Stats(); st.MaxBytes != wantMax {
+		t.Errorf("Stats().MaxBytes = %d, want %d", st.MaxBytes, int64(wantMax))
+	} else if st.UsedBytes <= st.MaxBytes {
+		t.Fatalf("precondition: the reopened journal used %d bytes, want more than the maximum %d", st.UsedBytes, st.MaxBytes)
+	}
+
+	h2 := shareOf(t, j2, ShareTag(1))
+	got := make([]byte, len(payload))
+	n, missing, _, _, err := h2.ReadAt(context.Background(), fileOf(1), 0, got)
+	if err != nil || n != len(payload) || len(missing) != 0 {
+		t.Fatalf("reading the written record over the maximum: n %d, missing %+v, err %v, want it served whole", n, missing, err)
+	}
+	_, err = h2.WriteAt(context.Background(), fileOf(1), 5*int64(len(payload)), make([]byte, 2*cap), 1)
+	var ns *NoSpaceError
+	if !errors.As(err, &ns) || ns.Limit != LimitJournal {
+		t.Fatalf("a write needing a segment over the derived maximum = %v, want a NoSpaceError naming the journal", err)
+	}
+}
+
 // An open whose configured first stock is larger than its device is refused
 // before the pool starts filling the device: the headroom, the repack
 // reserve, the reconcile spare and the content spares, each one segment cap.

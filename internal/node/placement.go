@@ -3,6 +3,7 @@ package node
 import (
 	"fmt"
 
+	"github.com/cubbit/dittofs/internal/node/content"
 	"github.com/cubbit/dittofs/pkg/journal"
 )
 
@@ -33,6 +34,14 @@ func judgePlacement(dev uint64, journals []placed) (beside []placed) {
 // the store's filesystem and has no maximum, and logs a warning for each
 // sharing it that has one. A store with no directory, a replicated one, is
 // not checked.
+//
+// decision: the check bounds a journal by 80% of the device, not the
+// filesystem's free space, and judges each journal alone: a filesystem
+// already more than 20% full can still fill under the store, and two
+// journals on one filesystem each derive 80%. The refusal fires only when a
+// journal's resolved maximum is zero, which no platform storage reports.
+// Overturn by deriving the default from free space, reserving the store's
+// room, or judging the journals together.
 func (n *Node) checkPlacement() error {
 	b := &n.cfg.Bootstrap
 	store := b.Metadata.Badger.Path
@@ -43,14 +52,18 @@ func (n *Node) checkPlacement() error {
 	if err != nil || !ok {
 		return err
 	}
-	// Every journal opens with the node's one set of journal options.
+	settings := journalSettingsByPath(b.Journals)
 	journals := make([]placed, 0, len(b.Journals))
 	for _, j := range b.Journals {
 		d, _, err := deviceOf(j.Path)
 		if err != nil {
 			return err
 		}
-		maxBytes, err := journal.MaxBytesFor(j.Path, n.cfg.Journal...)
+		opts := n.cfg.Journal
+		if over, ok := settings[j.Path]; ok {
+			opts = content.WithSettings(opts, over)
+		}
+		maxBytes, err := journal.MaxBytesFor(j.Path, opts...)
 		if err != nil {
 			return err
 		}

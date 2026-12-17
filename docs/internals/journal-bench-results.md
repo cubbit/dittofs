@@ -73,7 +73,8 @@ row needs its span besides its own journal's three spares (one content spare, on
 segment, one reserve, about 768 MiB at one stream), and its twin prepares the span again
 zero-filled. The bench journal names no capacity maximum: it names only the streams, and the
 settings' `MaxBytes` default, 80% of the device, is derived at open, so the real ceiling on
-every row is the smaller of 80% of the device and free disk.
+every row is the smaller of free disk and 80% of the device (or the first spare stock when
+that is larger).
 
 The large-file row streams 30 GiB at the full sizes, 512 MiB at the small ones. `JOURNAL_BENCH_LARGE_BYTES`
 sizes it for a bigger customer-shaped file instead — `100g` for a 100 GiB one; the value is a
