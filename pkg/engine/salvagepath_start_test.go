@@ -27,6 +27,11 @@ func TestStartKeepsSalvagePathRefusal(t *testing.T) {
 		d.SalvagePath = salvage
 	}}})
 	err := u.E.SalvageRefused()
+	// A developer's temporary directory may lie on tmpfs or overlay, which the
+	// check refuses as unknown before any journal; CI's lies on a disk.
+	if os.Getenv("CI") == "" && err != nil && strings.Contains(err.Error(), "cannot be checked") {
+		t.Skipf("the temporary directory cannot be checked on this host: %v", err)
+	}
 	if err == nil || !strings.Contains(err.Error(), "with journal "+dir) {
 		t.Fatalf("salvage.path %s in journal %s: kept refusal %v, want one naming the journal", salvage, dir, err)
 	}
