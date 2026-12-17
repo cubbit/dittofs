@@ -75,7 +75,7 @@ func check(ctx context.Context, s *store) (Claim, verdict, error) {
 	// The largest object the store writes: a block, or a control object.
 	largest := max(c.cfg.MaxBlockSize, int64(remote.MaxControl))
 
-	ch, v, err := proveIntegrity(ctx, c, ns, largest)
+	ch, v, err := provedIntegrity(ctx, c, ns, largest)
 	if err != nil {
 		return Claim{}, verdict{}, err
 	}
@@ -94,11 +94,12 @@ func check(ctx context.Context, s *store) (Claim, verdict, error) {
 
 	// decision: step 5 reads versioning after steps 1 to 4 have written, in
 	// Appendix C.4's order, and the cleanup deletes carry no version ID; so on
-	// a versioned bucket every open leaves noncurrent versions of the check's
-	// keys, one as large as the largest object, the put limit, about 65 MiB
-	// at the defaults per open and per prefix, which a mutable store never
-	// deletes. Read versioning before step 1 if refused opens on versioned
-	// buckets turn out to repeat.
+	// a versioned bucket an open leaves noncurrent versions of the check's
+	// keys, which a mutable store never deletes: the small ones on every open,
+	// and one as large as the largest object, the put limit, about 65 MiB at
+	// the defaults, on the open that proves put integrity, once per client.
+	// Read versioning before step 1 if refused opens on versioned buckets
+	// turn out to repeat.
 	if err := judgeSettings(ctx, c, s.prefix, ch, largest, &v); err != nil {
 		return Claim{}, verdict{}, err
 	}

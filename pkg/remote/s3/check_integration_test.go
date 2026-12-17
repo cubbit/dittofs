@@ -5,12 +5,16 @@ package s3
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -246,6 +250,76 @@ func TestOpenOnLocalStack(t *testing.T) {
 
 	if l := r.lines(t, "ERROR"); len(l) != 0 {
 		t.Errorf("Error lines %v, want none", l)
+	}
+}
+
+// largePuts counts the requests that put the large proof's correct object,
+// one per proof whatever the mechanism.
+func largePuts(reqs []s3fault.Request) int {
+	n := 0
+	for _, q := range reqs {
+		if q.Op == "PutObject" && strings.HasSuffix(q.Key, "/integrity/large") {
+			n++
+		}
+	}
+
+	return n
+}
+
+// Opens of several namespaces at once on one client prove put integrity once
+// and each choose its mechanism; a proof that failed is not kept, and another
+// client, though on the same configuration, proves again.
+func TestOpenProvesIntegrityOncePerClient(t *testing.T) {
+	const opens = 4
+
+	r := newOpenRig(t, s3fault.Emulator, nil)
+	// The first proof fails at its large put, so the next open proves again.
+	r.tr.Inject(s3fault.Rule{Op: "PutObject", KeyPrefix: r.checkNS + "integrity/large", Times: 1},
+		s3fault.Answer(http.StatusInternalServerError, "InternalError", nil))
+	// The seeded source draws the first open's namespace, the faulted one, and
+	// no more; the opens after it draw theirs at random.
+	r.c.setCheckSources(nil, io.MultiReader(bytes.NewReader(checkSeed), rand.Reader))
+
+	if _, _, err := r.open(t); !errors.Is(err, remote.ErrTransient) {
+		t.Fatalf("Open with its large put failing = %v, want ErrTransient", err)
+	}
+
+	var wg sync.WaitGroup
+	stores := make([]remote.Store, opens)
+	errs := make([]error, opens)
+	for i := range opens {
+		ns := r.tg.Namespace(t)
+		wg.Go(func() {
+			stores[i], _, errs[i] = Open(t.Context(), r.c, ns, remote.Mutable)
+		})
+	}
+	wg.Wait()
+
+	for i, err := range errs {
+		if stores[i] != nil {
+			t.Cleanup(func() { _ = stores[i].Close() })
+		}
+
+		if err != nil {
+			t.Fatalf("Open %d of %d: %v", i+1, opens, err)
+		}
+
+		if got := stores[i].Checksum(); got != remote.ChecksumCRC32C {
+			t.Errorf("Open %d chose %v, want CRC32C", i+1, got)
+		}
+	}
+
+	if got := largePuts(r.tr.Requests()); got != 2 {
+		t.Errorf("%d large proofs for the failed open and %d at once, want 2: the failed one and one more", got, opens)
+	}
+
+	other := newOpenRig(t, s3fault.Emulator, nil)
+	if _, _, err := other.open(t); err != nil {
+		t.Fatalf("Open on another client: %v", err)
+	}
+
+	if got := largePuts(other.tr.Requests()); got != 1 {
+		t.Errorf("another client ran %d large proofs, want 1 of its own", got)
 	}
 }
 

@@ -64,6 +64,48 @@ func proveIntegrity(ctx context.Context, c *Client, ns string, largest int64) (c
 	return ch, v, nil
 }
 
+// provedIntegrity is step 1 for an open on c: proveIntegrity in the check
+// namespace ns, run by the first open on c whose proof succeeds, and read
+// from c by every later open. An open waits while another proves, so opens
+// of many namespaces at once run the large proof once; one whose context
+// ends while it waits returns the context's error. A proof that fails, or
+// finds put integrity missing, is not kept, and the next open proves again.
+//
+// decision: the proof is kept on the client, so it is shared only by opens
+// on one endpoint, bucket and credential, the configuration a client is built
+// from and never changes: an open under another credential is an open on
+// another client, and proves again. Put integrity is a property of the
+// service under that configuration, not of a prefix, so a namespace opened
+// later inherits a proof it did not see. The cost: a service that stops
+// enforcing the checksum while the client lives is not seen until a new
+// client proves again; prove on every open, or expire the proof, if a
+// service is ever seen changing its enforcement in place.
+func provedIntegrity(ctx context.Context, c *Client, ns string, largest int64) (choice, verdict, error) {
+	var held *choice
+
+	select {
+	case held = <-c.proof:
+	case <-ctx.Done():
+		return choice{}, verdict{}, ctx.Err()
+	}
+
+	defer func() { c.proof <- held }()
+
+	if held != nil {
+		var v verdict
+		v.judge(featPutIntegrity, true)
+
+		return *held, v, nil
+	}
+
+	ch, v, err := proveIntegrity(ctx, c, ns, largest)
+	if err == nil && ch.proved {
+		held = &ch
+	}
+
+	return ch, v, err
+}
+
 // smallProof tries each checksum header in turn on checkBody, then the ETag.
 func smallProof(ctx context.Context, c *Client, ns string) (choice, bool, error) {
 	n := int64(len(checkBody))
@@ -120,11 +162,10 @@ func smallProof(ctx context.Context, c *Client, ns string) (choice, bool, error)
 // ErrInvalid and never retried. The cost is refusing such a service outright;
 // record a code per size if one is ever measured.
 //
-// ponytail: the large proof is at the put limit, about 65 MiB at the
-// defaults, since the store must prove the largest put it accepts; each open
-// puts it twice under a checksum (about 130 MiB) or once under the ETag
-// (about 65 MiB). Prove once per client configuration, not per namespace, when
-// opens of many namespaces on one configuration make that traffic show.
+// The large proof is at the put limit, about 65 MiB at the defaults, since
+// the store must prove the largest put it accepts: twice under a checksum
+// (about 130 MiB), once under the ETag (about 65 MiB), which is why
+// provedIntegrity runs it once per client rather than once per open.
 func largeProof(ctx context.Context, c *Client, key string, ch choice, size int64) (bool, error) {
 	if ch.sum == remote.ChecksumNone {
 		etag, refused, err := putSum(ctx, c, key, blockOf(size), size, remote.ChecksumNone, nil)
