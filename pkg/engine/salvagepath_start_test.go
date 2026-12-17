@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -11,27 +12,33 @@ import (
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 )
 
-// TestStartKeepsSalvagePathRefusal starts the engine with salvage.path inside
-// its journal's directory: Start succeeds, the share binds and its shard
-// serves (NewUnit fails the test otherwise), and the refusal kept for the
-// exports names the journal. One device: that every device is checked is
-// TestCheckSalvagePath's, since two temporary directories share one.
+// TestStartKeepsSalvagePathRefusal starts the engine with its journal in a
+// temporary directory and salvage.path beneath the test's working directory:
+// Start succeeds, the share binds and its shard serves (NewUnit fails the
+// test otherwise), and the refusal kept for the exports names the journal,
+// whether the two share a device or the journal's cannot be checked. On
+// Windows, where the working directory may lie on another volume, the path
+// lies in the journal's directory instead.
 func TestStartKeepsSalvagePathRefusal(t *testing.T) {
 	dir := t.TempDir()
-	salvage := filepath.Join(dir, "salvage")
-	if err := os.Mkdir(salvage, 0o700); err != nil {
+	wd, err := os.Getwd()
+	if err != nil {
 		t.Fatal(err)
+	}
+	salvage := filepath.Join(wd, "salvage-not-made")
+	if runtime.GOOS == "windows" {
+		salvage = filepath.Join(dir, "salvage")
 	}
 	u := enginetest.NewUnit(t, enginetest.UnitOptions{OpenState: true, Deps: []func(*engine.Deps){func(d *engine.Deps) {
 		d.Devices = []string{dir}
 		d.SalvagePath = salvage
 	}}})
-	// Where the temporary directory cannot be checked (tmpfs, overlay or a loop
-	// device), the path is refused before any journal.
-	err := u.E.SalvageRefused()
-	if err == nil || !strings.Contains(err.Error(), "salvage.path "+salvage+" refused") ||
-		!strings.Contains(err.Error(), "with journal "+dir) && !strings.Contains(err.Error(), "cannot be checked") {
-		t.Fatalf("salvage.path %s in journal %s: kept refusal %v, want one naming the journal or the unchecked device", salvage, dir, err)
+	err = u.E.SalvageRefused()
+	if os.Getenv("CI") == "" && err != nil && !strings.Contains(err.Error(), "journal "+dir) && strings.Contains(err.Error(), "cannot be checked") {
+		t.Skipf("the working directory cannot be checked on this host: %v", err)
+	}
+	if err == nil || !strings.Contains(err.Error(), "journal "+dir) {
+		t.Fatalf("salvage.path %s, journal %s: kept refusal %v, want one naming the journal", salvage, dir, err)
 	}
 }
 

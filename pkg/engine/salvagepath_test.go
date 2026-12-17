@@ -72,7 +72,7 @@ func TestCheckSalvagePathUnset(t *testing.T) {
 // source or the block devices can refuse it.
 func TestLinuxPathID(t *testing.T) {
 	root := os.DirFS(filepath.Join("testdata", "salvagepath", "host"))
-	journals := map[string]string{"/var/journal": "8:1", "/srv/lv/salvage": "253:6"}
+	journals := map[string]string{"/var/journal": "8:1", "/srv/lv/salvage": "253:6", "/srv/md/journal": "259:1"}
 	for _, tc := range []struct {
 		name, salvage, majMin, journal, want string
 	}{
@@ -81,9 +81,10 @@ func TestLinuxPathID(t *testing.T) {
 		{name: "thin volumes", salvage: "/srv/thin/salvage", majMin: "253:4", journal: "/srv/thin/journal", want: "block device sda2"},
 		{name: "LVs on separate disks", salvage: "/srv/lv/salvage", majMin: "253:6", journal: "/srv/lv/journal"},
 		{name: "the root filesystem", salvage: "/var/salvage", majMin: "8:1", journal: "/var/journal", want: "block device sda1"},
-		{name: "a mount hidden at its parent", salvage: "/srv/hidden/x", majMin: "8:48", journal: "/srv/lv/salvage", want: "block device sdd"},
+		{name: "a mount hidden at its parent", salvage: "/srv/hidden/x", majMin: "259:5", journal: "/srv/lv/salvage", want: "block device nvme0n1"},
 		{name: "an escaped mount point on no block device", salvage: "/srv/with space/s", majMin: "0:60", journal: "/var/journal", want: "/srv/with space is a tmpfs mount on no block device"},
 		{name: "a loop device", salvage: "/srv/loop", majMin: "7:0", journal: "/var/journal", want: "block device loop0 is no disk"},
+		{name: "a partitioned RAID array's partitions", salvage: "/srv/md/salvage", majMin: "259:2", journal: "/srv/md/journal", want: "block device sde"},
 		{name: "a loop device's partition", salvage: "/srv/looppart", majMin: "259:0", journal: "/var/journal", want: "block device loop0p1 is no disk"},
 		{name: "a ZFS volume", salvage: "/srv/zvol", majMin: "230:0", journal: "/var/journal", want: "block device zd0 is no disk"},
 	} {
@@ -122,33 +123,24 @@ func TestMountOfRefusesAMalformedTable(t *testing.T) {
 	}
 }
 
-// TestSalvagePathIDHost runs this host's reader over a salvage path not yet
-// made under a temporary directory and a journal directory beside it, which
-// lie on one device: the two are identified alike and share it. Where the
-// temporary directory cannot be checked (tmpfs, overlay or a loop
-// device), both are refused alike.
+// TestSalvagePathIDHost runs this host's reader over the test's working
+// directory and a salvage path not yet made beneath it, which lie on one
+// device: the two are identified and share it. The working directory, not a
+// temporary one, which may lie on tmpfs, overlay or a loop device the check
+// refuses as unknown; with the CI variable set it must be checkable, and
+// without it a working directory that is not skips.
 func TestSalvagePathIDHost(t *testing.T) {
-	switch runtime.GOOS {
-	case "linux", "darwin", "windows":
-	default:
-		t.Skipf("no salvage path reader on %s", runtime.GOOS)
-	}
-	dir := t.TempDir()
-	journal := filepath.Join(dir, "journal")
-	if err := os.Mkdir(journal, 0o700); err != nil {
+	wd, err := os.Getwd()
+	if err != nil {
 		t.Fatal(err)
 	}
-	salvage := filepath.Join(dir, "salvage", "not", "made")
-	p, perr := salvagePathID(salvage)
-	j, jerr := salvagePathID(journal)
-	switch {
-	case perr != nil || jerr != nil:
-		if fmt.Sprint(perr) != fmt.Sprint(jerr) {
-			t.Fatalf("salvagePathID(%s) = %v, salvagePathID(%s) = %v, want both refused alike", salvage, perr, journal, jerr)
-		}
-		t.Logf("this host's temporary directory cannot be checked: %v", perr)
-	case shared(p, j) == "":
-		t.Fatalf("salvagePathID(%s) = %+v and salvagePathID(%s) = %+v share nothing, want one device", salvage, p, journal, j)
+	salvage := filepath.Join(wd, "salvage", "not", "made")
+	err = checkSalvagePath(salvage, []string{wd}, salvagePathID)
+	if os.Getenv("CI") == "" && err != nil && strings.Contains(err.Error(), "cannot be checked") {
+		t.Skipf("the working directory cannot be checked on this host: %v", err)
+	}
+	if err == nil || !strings.Contains(err.Error(), "with journal "+wd) {
+		t.Fatalf("salvage %s over journal %s: %v, want a refusal naming the journal", salvage, wd, err)
 	}
 }
 
@@ -264,7 +256,10 @@ func TestExistingPath(t *testing.T) {
 	}
 	dangling := filepath.Join(dir, "dangling")
 	if err := os.Symlink(filepath.Join(dir, "gone"), dangling); err != nil {
-		t.Skipf("no symbolic link here: %v", err) // windows without the right to make one
+		if runtime.GOOS == "windows" {
+			t.Skipf("no right to make a symbolic link: %v", err)
+		}
+		t.Fatal(err)
 	}
 	for _, p := range []string{dangling, filepath.Join(dangling, "salvage")} {
 		if got, err := existingPath(p); err == nil {

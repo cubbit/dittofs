@@ -297,8 +297,8 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
   of one pool name different disks, which is stricter and safe. Any shared element refuses the path
   for this run, the refusal naming the journal and what it shares. RFC 28 Appendix A's platforms
   are Linux, macOS and Windows, so refusing every path elsewhere would leave a stranded tag on those
-  two unexportable and never forgotten; a platform outside the three refuses the path as
-  unsupported, a `decision:` at that refusal, withdrawn when a platform joins that appendix. The
+  two unexportable and never forgotten; the engine builds on no other platform, as the journal's
+  platform check does not, and a `decision:` says a platform joining that appendix adds its reader. The
   Storage Spaces refusal carries its own `decision:`, withdrawn if a Windows node must salvage onto
   one, and a file-backed virtual disk is refused with it, since its file may lie on a journal's
   volume. Refused as unknown too, each stricter than RFC 13 §2.2 and safe: on Linux, a mount on no
@@ -313,8 +313,8 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
   mount holds `Start`; and a disk name (an iSCSI LUN, an NVMe-oF namespace, a virtual machine's
   disk) is taken as its own disk, and a ZFS pool compared by name alone, though either may be thin
   on space a journal shares. A `salvage.path` holding a `..` element is refused, so a link
-  followed by `..` cannot send the export elsewhere than the check looked. The check is the engine's because it holds the
-  journal directories and is the export's only user; RFC 13 §2.2's node-level wording is met since
+  followed by `..` cannot send the export elsewhere than the check looked. The check is the
+  engine's because it holds the journal directories and is the export's only user; RFC 13 §2.2's node-level wording is met since
   the engine runs inside the node's start. Prior art: `lsblk`'s slave walk and `findmnt`'s source
   matching (from memory).
 - **D7, the export is one file per tag, written whole and synced before `Forget`.** The file is
@@ -456,7 +456,6 @@ pkg/engine/
   salvagepath_sysfs.go    T20.1 the mountinfo and sysfs readers over an fs.FS, built on every platform so their test runs everywhere
   salvagepath_darwin.go   T20.1 stat and statfs
   salvagepath_windows.go  T20.1 the volume serial and its disks' answers
-  salvagepath_other.go    T20.1 the refusal elsewhere
   background.go           T20.3 the 30 s loop (D14); T20.8 the material round
   health.go               T20.4 offload_stalled; T20.5 file_offload_failing, work_queue_stalled; T20.7 the drain figures and offload_age_exceeded; T20.8 ScopeNamespace, material_destroyed (the first part's file)
   drain.go                T20.6 WaitOffloaded (D13); T20.7 the drain ring and the share's age (D11, D12)
@@ -497,8 +496,9 @@ test/journal/trace.yaml   T20.3 "stranded tag salvaged after serving": its reaso
   pure macOS and Windows parses. In `salvagepath_sysfs.go`, built on every platform, the Linux
   reader over an `fs.FS` rooted at `/`, so a test hands it a recorded tree, fed by
   `salvagepath_linux.go`'s stat; in `salvagepath_darwin.go` and `salvagepath_windows.go`, D6's
-  thin calls into the OS feeding those parses; in `salvagepath_other.go`, the refusal and D6's
-  `decision:`. `Start` runs the check once,
+  thin calls into the OS feeding those parses. No `salvagepath_other.go`: the engine builds on no
+  other platform, since the journal's platform check does not, so a `decision:` in `salvagepath.go`
+  says a platform joining RFC 28 Appendix A adds its reader there. `Start` runs the check once,
   after the journals are listed and before serving; a refusal is logged at `Warn` and kept on the
   engine as the export's failure for T20.3, and `Start` goes on. Consumed by T20.3.
 - **Acceptance criteria:**
@@ -515,13 +515,16 @@ test/journal/trace.yaml   T20.3 "stranded tag salvaged after serving": its reaso
   over recorded `mountinfo` and `/sys/block` trees in `testdata/` for two btrfs subvolumes, two ZFS
   datasets of one pool, two thin volumes of one pool and two LVs on separate disks (catches a reader
   that misses a pool or a thin volume's leaves); the reader over `t.TempDir()` and a journal
-  directory beneath it, so one device (catches a reader that returns a per-path ID), on Linux in
+  directory beneath it, so one device (catches a reader that returns a per-path ID; on a host
+  whose temporary directory cannot be checked, such as tmpfs, overlay or a loop device, both are
+  refused alike instead), on Linux in
   `unit` and on Windows in `unit/windows` (no suite runs Go tests on macOS yet); the macOS and
   Windows parses, pure and run on every platform, over recorded mount sources for two volumes of
   one container and of two (catches a reader that compares volumes only) and over recorded disk
   extents and bus types (catches a Spaces disk accepted); at `Start`
   over the unit fixture, a path in a journal's directory: `Start` returns nil, the shares serve,
-  and the kept refusal names the journal (catches a refusal that stops the node, R25, R32). No
+  and the kept refusal names the journal, or the unchecked device on such a host (catches a
+  refusal that stops the node, R25, R32). No
   test double.
 - **Rules:** rule 8, the recorded trees; rule 9, D6's `decision:` markers.
 
