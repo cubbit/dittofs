@@ -1,6 +1,7 @@
 package metadatatest
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/metadata"
@@ -122,5 +123,73 @@ func testRecordJournalAgain(t *testing.T, kvo Opener) {
 
 	if got, err := s.Lifecycle().JournalID(ctx, node, dir); err != nil || got != second {
 		t.Errorf("JournalID after a re-initialisation: %x, %v; want %x", got, err, second)
+	}
+}
+
+// shardOf is share id's shard, as the store minted it.
+func shardOf(t *testing.T, s *metadata.Store, id entity.ShareID) entity.ShardID {
+	t.Helper()
+	sh, _, err := s.ControlPlane().Share(ctx, id)
+	must(t, err)
+	return sh.Shard
+}
+
+// RFC 16 §3.2: re-initialising a device rewrites every shard record naming
+// the identity it replaces to name the new one, and leaves a shard naming
+// another journal, or none, as it was.
+func testRecordJournalRewritesItsShards(t *testing.T, kvo Opener) {
+	s, db := newStore(t, kvo)
+	node := entity.NodeID{1}
+	old, other, fresh := [16]byte{1}, [16]byte{2}, [16]byte{3}
+	must(t, s.RecordJournal(ctx, old, node, "/a"))
+	must(t, s.RecordJournal(ctx, other, node, "/b"))
+
+	placed := map[string][16]byte{"a1": old, "a2": old, "b": other, "none": {}}
+	shards := map[string]entity.ShardID{}
+	for name, j := range placed {
+		sh := share(name, "/"+name)
+		must(t, errOf(CreateShare(ctx, s.ControlPlane(), sh)))
+		shards[name] = shardOf(t, s, sh.ID)
+		if j != ([16]byte{}) {
+			must(t, PlaceShard(ctx, db, s, sh.ID, shards[name], j))
+		}
+	}
+
+	must(t, s.RecordJournal(ctx, fresh, node, "/a"))
+
+	want := map[string][16]byte{"a1": fresh, "a2": fresh, "b": other, "none": {}}
+	for name, w := range want {
+		if got, err := s.Shard(ctx, shards[name]); err != nil || got.Journal != w {
+			t.Errorf("shard of %s after the re-initialisation names %x (%v), want %x", name, got.Journal, err, w)
+		}
+	}
+}
+
+// RFC 16 §2: Tags answers the distinct journal identities every shard of a
+// share names, not one shard's: a share created with no placement names the
+// zero identity, and one whose two shards name two journals names both.
+func testTagsNameEveryShardsJournal(t *testing.T, kvo Opener) {
+	s, db := newStore(t, kvo)
+	a, b := [16]byte{1}, [16]byte{2}
+	unplaced, split := share("unplaced", "/unplaced"), share("split", "/split")
+	must(t, errOf(CreateShare(ctx, s.ControlPlane(), unplaced)))
+	must(t, errOf(CreateShare(ctx, s.ControlPlane(), split)))
+	must(t, PlaceShard(ctx, db, s, split.ID, shardOf(t, s, split.ID), a))
+	const second = entity.ShardID(1 << 20) // a shard number no share was given
+	must(t, PlaceShard(ctx, db, s, split.ID, second, b))
+
+	got, err := s.Lifecycle().Tags(ctx)
+	must(t, err)
+	for _, c := range []struct {
+		name string
+		id   entity.ShareID
+		want [][16]byte
+	}{
+		{"unplaced", unplaced.ID, [][16]byte{{}}},
+		{"split", split.ID, [][16]byte{a, b}},
+	} {
+		if j := got[c.id].Journals; !slices.Equal(j, c.want) {
+			t.Errorf("Tags' journals of %s = %x, want %x", c.name, j, c.want)
+		}
 	}
 }

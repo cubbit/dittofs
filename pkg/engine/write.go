@@ -271,13 +271,16 @@ func (e *Engine) journalErr(err error) error {
 // writes again (RFC 25 §3.4). A write's refusal and every sync's drain report
 // the state.
 //
-// ponytail: one mark for the engine, as Start serves one journal. Key it by
-// journal once Start serves several.
+// ponytail: one mark for the engine, its line naming the first device though
+// Start serves every device, as the write and clone paths that note the state
+// do not pass their journal. Only the line is wrong for another device's
+// journal: Stats reports each journal's read-only state from its own Stats.
+// Key it by journal once a line naming the wrong device is reported.
 func (e *Engine) noteReadOnly(ro bool, cause error) {
 	k := condKey{name: conditionJournalReadOnly}
 	if ro {
 		c, _ := readOnlyCondition(journal.ReadOnlyState{ReadOnly: true, Err: cause}, e.d.Devices[0], journal.JournalID{})
-		c.Subject = e.journalSubject()
+		c.Subject = journalSubject(e.d.Devices[0])
 		e.raiseCondition(k, raising{Condition: c, level: slog.LevelError, logged: true})
 		e.readOnlyLogged.Store(true) // after the raise, so the clear below finds it
 		return

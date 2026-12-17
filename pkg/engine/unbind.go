@@ -73,7 +73,7 @@ func (e *Engine) beginLifecycle(id entity.ShareID, wants func(*binding) bool) (*
 		return nil, errClosed
 	case e.starting:
 		return nil, &vfserr.Delay{Cause: vfserr.DelayFrozen}
-	case e.unsuitable && e.table()[id].holdsNoJournal():
+	case e.table()[id].holdsNoJournal() && e.unsuitable[e.placedOn(id)]:
 		return nil, &vfserr.Delay{Cause: vfserr.DelayFrozen}
 	}
 
@@ -125,7 +125,7 @@ func (e *Engine) Drop(ctx context.Context, id entity.ShareID, tag journal.ShareT
 	}
 
 	if b == nil {
-		return e.forget(ctx, id, tag)
+		return e.forget(ctx, id, tag, "")
 	}
 
 	defer e.endCall(id)
@@ -150,7 +150,7 @@ func (e *Engine) Drop(ctx context.Context, id entity.ShareID, tag journal.ShareT
 		b = e.swapRemoved(b)
 	}
 
-	if err := e.forget(ctx, id, tag); err != nil {
+	if err := e.forget(ctx, id, tag, b.dev); err != nil {
 		return err
 	}
 
@@ -186,6 +186,7 @@ func (e *Engine) endShareWork(ctx context.Context, b *binding) error {
 func (e *Engine) swapRemoved(b *binding) *binding {
 	rb := &binding{
 		share:   Share{ID: b.share.ID, Tag: b.share.Tag},
+		dev:     b.dev,
 		removed: true,
 		seq:     b.seq,
 		files:   b.files,
@@ -203,25 +204,33 @@ func (e *Engine) swapRemoved(b *binding) *binding {
 	return rb
 }
 
-// forget runs the whole-tag Forget of share id's tag in the journal; tag 0
-// is no tag, and forgets nothing.
+// forget runs the whole-tag Forget of share id's tag in the journal of device
+// dir, the share's, which an empty dir has deviceFor find; tag 0 is no tag,
+// and forgets nothing.
 //
 // decision: with no journal open, a journal lost at Start among the cases,
 // forget answers ErrUnavailable rather than nil, so a removal waits for a
 // journal to forget the tag in: a lost device brought back holds the tag's
 // records, and once the share's records are gone no start forgets them.
 // Overturned if an acknowledged loss can never bring the device back.
-func (e *Engine) forget(ctx context.Context, id entity.ShareID, tag journal.ShareTag) error {
+func (e *Engine) forget(ctx context.Context, id entity.ShareID, tag journal.ShareTag, dir string) error {
 	if tag == 0 {
 		return nil
 	}
 
+	if dir == "" {
+		var err error
+		if dir, err = e.deviceFor(ctx, id); err != nil {
+			return err
+		}
+	}
+
 	e.mu.Lock()
-	vl, err := e.onlyJournal()
+	vl := e.journalOn(dir)
 	e.mu.Unlock()
 
-	if err != nil {
-		return err
+	if vl == nil {
+		return errNotStarted
 	}
 
 	if err := vl.j.Forget(ctx, tag); err != nil {
