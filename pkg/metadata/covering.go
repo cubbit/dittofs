@@ -269,8 +269,7 @@ func locate(r kv.Reader, share entity.ShareID, spans []entity.Span) error {
 	return nil
 }
 
-// namesChunk reports a span whose ref names a stored chunk: carved, and not
-// a zero ref.
+// namesChunk reports a span whose ref names a stored chunk.
 func namesChunk(s entity.Span) bool { return s.Class == entity.Carved && !s.Ref.IsZeroRef() }
 
 func covering(r kv.Reader, share entity.ShareID, file entity.FileID, want entity.Extent) ([]entity.Span, error) {
