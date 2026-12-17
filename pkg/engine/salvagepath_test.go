@@ -78,13 +78,13 @@ func TestLinuxPathID(t *testing.T) {
 	}{
 		{name: "btrfs subvolumes", salvage: "/srv/btrfs/salvage/x", majMin: "0:47", journal: "/srv/btrfs/journal", want: "btrfs filesystem /dev/sdb"},
 		{name: "ZFS datasets", salvage: "/srv/zfs/salvage", majMin: "0:51", journal: "/srv/zfs/journal/j", want: "ZFS pool tank"},
-		{name: "thin volumes", salvage: "/srv/thin/salvage", majMin: "253:4", journal: "/srv/thin/journal", want: "block device sda2"},
+		{name: "thin volumes", salvage: "/srv/thin/salvage", majMin: "253:4", journal: "/srv/thin/journal", want: "shares block device sda2"},
 		{name: "LVs on separate disks", salvage: "/srv/lv/salvage", majMin: "253:6", journal: "/srv/lv/journal"},
-		{name: "the root filesystem", salvage: "/var/salvage", majMin: "8:1", journal: "/var/journal", want: "block device sda1"},
-		{name: "a mount hidden at its parent", salvage: "/srv/hidden/x", majMin: "259:5", journal: "/srv/lv/salvage", want: "block device nvme0n1"},
+		{name: "the root filesystem", salvage: "/var/salvage", majMin: "8:1", journal: "/var/journal", want: "shares block device sda1"},
+		{name: "a mount hidden at its parent", salvage: "/srv/hidden/x", majMin: "259:5", journal: "/srv/lv/salvage", want: "shares block device nvme0n1"},
 		{name: "an escaped mount point on no block device", salvage: "/srv/with space/s", majMin: "0:60", journal: "/var/journal", want: "/srv/with space is a tmpfs mount on no block device"},
 		{name: "a loop device", salvage: "/srv/loop", majMin: "7:0", journal: "/var/journal", want: "block device loop0 is no disk"},
-		{name: "a partitioned RAID array's partitions", salvage: "/srv/md/salvage", majMin: "259:2", journal: "/srv/md/journal", want: "block device sde"},
+		{name: "a partitioned RAID array's partitions", salvage: "/srv/md/salvage", majMin: "259:2", journal: "/srv/md/journal", want: "shares block device sde"},
 		{name: "a loop device's partition", salvage: "/srv/looppart", majMin: "259:0", journal: "/var/journal", want: "block device loop0p1 is no disk"},
 		{name: "a ZFS volume", salvage: "/srv/zvol", majMin: "230:0", journal: "/var/journal", want: "block device zd0 is no disk"},
 	} {
@@ -124,7 +124,7 @@ func TestMountOfRefusesAMalformedTable(t *testing.T) {
 }
 
 // TestSalvagePathIDHost runs this host's reader over the test's working
-// directory and a salvage path not yet made beneath it, which lie on one
+// directory and a salvage path not yet made under its testdata, which lie on one
 // device: the two are identified and share it. It uses the working
 // directory, not a temporary one, which may lie on tmpfs, overlay or a loop
 // device that the check refuses as unknown; with the CI variable set it must be checkable, and
@@ -134,7 +134,8 @@ func TestSalvagePathIDHost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	salvage := filepath.Join(wd, "salvage", "not", "made")
+	// Not made, so it resolves to testdata, a directory other than wd.
+	salvage := filepath.Join(wd, "testdata", "salvage", "not", "made")
 	err = checkSalvagePath(salvage, []string{wd}, salvagePathID)
 	if os.Getenv("CI") == "" && err != nil && strings.Contains(err.Error(), "cannot be checked") {
 		t.Skipf("the working directory cannot be checked on this host: %v", err)
