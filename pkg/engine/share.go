@@ -142,6 +142,24 @@ func (e *Engine) Bind(ctx context.Context, s Share) error {
 		return err
 	}
 
+	// Answered before deviceFor, which reads the store.
+	e.mu.Lock()
+	switch {
+	case e.closed.Load():
+		e.mu.Unlock()
+
+		return errClosed
+	case e.starting:
+		e.mu.Unlock()
+
+		return &vfserr.Delay{Cause: vfserr.DelayFrozen}
+	case len(e.journals) == 0 && len(e.unsuitable) == 0 && len(e.owed) == 0:
+		e.mu.Unlock()
+
+		return errNotStarted
+	}
+	e.mu.Unlock()
+
 	dir, placeErr := e.deviceFor(ctx, s.ID)
 
 	e.mu.Lock()

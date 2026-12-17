@@ -239,6 +239,10 @@ func answeringRefusals[T any](
 
 		r, ok := capacityRefusal(err)
 		if !ok {
+			if errors.Is(err, journal.ErrJournalReadOnly) {
+				e.noteReadOnly(b.dev, true, err)
+			}
+
 			return got, err
 		}
 

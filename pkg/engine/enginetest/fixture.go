@@ -1322,9 +1322,11 @@ func (f *Fixture) startOrErr() error {
 	// fault injection: a row that runs it tests the refusal, not the shipped
 	// opener. Every other open goes through it.
 	d.Open = func(ctx context.Context, dir string, floor journal.Version, expect journal.JournalID, marks []entity.SyncMark) (engine.Journal, error) {
-		f.openTimesMu.Lock()
-		f.openTimes = append(f.openTimes, f.Clock.Now())
-		f.openTimesMu.Unlock()
+		if dir == f.Dir {
+			f.openTimesMu.Lock()
+			f.openTimes = append(f.openTimes, f.Clock.Now())
+			f.openTimesMu.Unlock()
+		}
 		if on, _ := f.refusing.Load(dir); on == true {
 			return nil, fmt.Errorf(
 				"journal: directory %s refused: mount has no barriers: %w",

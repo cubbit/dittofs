@@ -82,7 +82,7 @@ type Engine struct {
 	splits          atomic.Int64                                    // engine_group_commit_splits_total
 	stabilityPoints atomic.Int64                                    // engine_stability_points_total
 	pendingApplied  atomic.Int64                                    // engine_pending_existence_ops: operations committed
-	readOnlyLogged  atomic.Bool                                     // journal_read_only's raise was logged: see noteReadOnly
+	readOnlyLogged  sync.Map                                        // each device whose journal_read_only raise was logged: see noteReadOnly
 	hooks           struct{ taken, drained atomic.Pointer[func()] } // a test's seams: after a batch's take and a drain's read of the ring
 	beforeTake      atomic.Pointer[func()]                          // a test's seam: run before each take of a group commit's loop
 	fullChecked     atomic.Pointer[func()]                          // a test's seam: run each time a group commit's loop judged journal_full's room
@@ -257,7 +257,8 @@ var errStarted = fmt.Errorf("engine: already started: %w", vfserr.ErrInvalid)
 // engine is serving or as built, and Start may run again. A share refused
 // at step 1 does not fail Start: it is not attached, and Stats names it and
 // its device. Each device's journal opens, and its shares attach, on their
-// own: a device refused leaves the others serving, and is retried alone.
+// own: a device whose open is refused leaves the others serving, and is
+// retried alone. Any other step's failure on one device fails Start.
 // Start runs once: a second, or one while one runs, is refused.
 func (e *Engine) Start(ctx context.Context, shares []Share) error {
 	e.mu.Lock()
@@ -505,7 +506,7 @@ func (e *Engine) Stats() Stats {
 		}
 		for _, c := range conds {
 			if c.Subject.Scope == ScopeJournal && c.Subject.Name == dir {
-				c.Subject.ID, c.Subject.Name = hex.EncodeToString(id[:]), dir
+				c.Subject.ID = hex.EncodeToString(id[:])
 				js.Conditions = append(js.Conditions, c)
 			}
 		}

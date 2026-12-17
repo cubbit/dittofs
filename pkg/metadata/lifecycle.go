@@ -251,21 +251,48 @@ func (l Lifecycle) SyncMarks(ctx context.Context, j [16]byte) (marks []entity.Sy
 // the old node or path never opens it. RFC 16 says nothing on that key;
 // withdraw this if it settles it.
 //
-// Replacing a device's identity also rewrites, in the same transaction, every
-// shard record naming the replaced identity to name the new one, and no other,
-// so the device's shares follow it to the new journal (RFC 16 §3.2).
-//
-// ponytail: the rewrite walks every shard record of the installation in the
-// one transaction, so more shards on one device than K fail it. Batch it, under
-// the lost-journal acknowledgement's guard, once a device holds that many.
+// Replacing a device's identity first rewrites every shard record naming the
+// replaced identity to name the new one, and no other, so the device's shares
+// follow it to the new journal (RFC 16 §3.2). The rewrite runs in batches of
+// at most K shard records, each its own transaction, before the one that
+// writes the new identity: a run cut off between two leaves the device's index
+// naming the replaced identity, and the next run, which names the journal the
+// device holds, rewrites the rest.
 func (s *Store) RecordJournal(
 	ctx context.Context,
 	id [16]byte,
 	node entity.NodeID,
 	device entity.JournalDir,
 ) error {
+	index := journalIndexKey(node, device)
+
+	var (
+		old      [16]byte
+		replaced bool
+	)
+
+	err := s.kv.View(ctx, func(r kv.Reader) error {
+		b, ok, err := get(r, index)
+		if err != nil || !ok {
+			return err
+		}
+
+		old, err = decodeJournalIndex(b)
+		replaced = old != id
+
+		return err
+	})
+	if err != nil {
+		return err
+	}
+
+	if replaced {
+		if err := s.renameShardJournal(ctx, old, id); err != nil {
+			return err
+		}
+	}
+
 	return s.kv.Update(ctx, func(tx kv.Txn) error {
-		index := journalIndexKey(node, device)
 
 		b, ok, err := get(tx, index)
 		if err != nil {
@@ -285,9 +312,6 @@ func (s *Store) RecordJournal(
 				err = tx.Delete(journalKey(old))
 			} else {
 				err = deleteUnder(tx, journalKey(old))
-				if err == nil {
-					err = renameShardJournal(tx, old, id)
-				}
 			}
 
 			if err != nil {
@@ -327,45 +351,97 @@ func (s *Store) RecordJournal(
 }
 
 // renameShardJournal rewrites every shard record naming the journal identity
-// old to name id instead.
-func renameShardJournal(tx kv.Txn, old, id [16]byte) error {
+// old to name id instead, visiting at most K shard records a transaction and
+// resuming after the last one the batch before it visited. Each rewrite reads
+// the record in the transaction that writes it, so it replaces only a record
+// still naming old.
+func (s *Store) renameShardJournal(ctx context.Context, old, id [16]byte) error {
 	prefix := []byte{keys.KindSH}
+	n := max(1, s.k)
 
-	var rewrite []entity.Shard
+	var after []byte
 
-	for row, err := range tx.Scan(prefix, nil) {
-		if err != nil {
+	for {
+		var (
+			next []byte
+			done bool
+		)
+
+		err := s.kv.Update(ctx, func(tx kv.Txn) error {
+			next, done = after, true
+			visited := 0
+
+			var named []entity.ShardID
+
+			for row, err := range tx.Scan(prefix, next) {
+				if err != nil {
+					return err
+				}
+
+				// A shard's own record; its sub-records, such as its rm row, are longer.
+				if len(row.Key) != len(shardKey(0)) {
+					continue
+				}
+
+				if visited == n {
+					done = false
+
+					break
+				}
+
+				visited++
+				next = slices.Clone(row.Key)
+
+				shard, _, err := keys.ReadUint64(row.Key[len(prefix):])
+				if err != nil {
+					return err
+				}
+
+				sh, err := decodeShard(entity.ShardID(shard), row.Value)
+				if err != nil {
+					return err
+				}
+
+				if sh.Journal == old {
+					named = append(named, sh.ID)
+				}
+			}
+
+			// A scan is not tracked: each record is read again, tracked,
+			// so a concurrent change to it fails the transaction.
+			for _, shard := range named {
+				b, ok, err := get(tx, shardKey(uint64(shard)))
+				if err != nil {
+					return err
+				}
+
+				if !ok {
+					continue
+				}
+
+				sh, err := decodeShard(shard, b)
+				if err != nil {
+					return err
+				}
+
+				if sh.Journal != old {
+					continue
+				}
+
+				sh.Journal = id
+				if err := tx.Set(shardKey(uint64(shard)), encodeShard(sh)); err != nil {
+					return err
+				}
+			}
+
+			return nil
+		})
+		if err != nil || done {
 			return err
 		}
 
-		// A shard's own record; its sub-records, such as its rm row, are longer.
-		if len(row.Key) != len(shardKey(0)) {
-			continue
-		}
-
-		shard, _, err := keys.ReadUint64(row.Key[len(prefix):])
-		if err != nil {
-			return err
-		}
-
-		sh, err := decodeShard(entity.ShardID(shard), row.Value)
-		if err != nil {
-			return err
-		}
-
-		if sh.Journal == old {
-			rewrite = append(rewrite, sh)
-		}
+		after = next
 	}
-
-	for _, sh := range rewrite {
-		sh.Journal = id
-		if err := tx.Set(shardKey(uint64(sh.ID)), encodeShard(sh)); err != nil {
-			return err
-		}
-	}
-
-	return nil
 }
 
 // Tags is every share record of the installation, attached or not, being
@@ -500,6 +576,16 @@ func (l Lifecycle) TagState(ctx context.Context, share entity.ShareID) (st entit
 		return err
 	})
 	return st, err
+}
+
+// ShareJournals is the distinct journal identities share's shards name, as
+// Tags reads them for every share, for the one share a Bind attaches.
+func (l Lifecycle) ShareJournals(ctx context.Context, share entity.ShareID) (js [][16]byte, err error) {
+	err = l.s.kv.View(ctx, func(r kv.Reader) (err error) {
+		_, js, err = shareShards(r, share)
+		return err
+	})
+	return js, err
 }
 
 // tagState is how far share's removal has gone: the least step any of its

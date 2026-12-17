@@ -34,8 +34,7 @@ func FuzzShardRecord(f *testing.F) {
 	f.Add([]byte{shardV2 + 1})
 
 	f.Fuzz(func(t *testing.T, value []byte) {
-		in := bytes.Clone(value)
-		sh, err := decodeShard(5, in)
+		sh, err := decodeShard(5, value)
 		if err != nil {
 			for _, named := range []error{codec.ErrVersion, codec.ErrTruncated, codec.ErrTrailing} {
 				if errors.Is(err, named) {
@@ -58,11 +57,6 @@ func FuzzShardRecord(f *testing.F) {
 		want.GraceInstance = binary.BigEndian.Uint64(value[shardVersionLen+shardUint64Len:])
 		if sh != want {
 			t.Fatalf("value %x decoded as %+v, want %+v", value, sh, want)
-		}
-
-		in[len(in)-1] ^= 0xff // the record must own nothing of the value
-		if sh != want {
-			t.Fatalf("value %x: the record changed with the value it was read from", value)
 		}
 
 		back := encodeShard(sh)

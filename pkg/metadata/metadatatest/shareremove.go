@@ -150,8 +150,17 @@ type oneRowBatches struct{ kv.KV }
 
 func (b oneRowBatches) Limits() kv.TxnLimits {
 	l := b.KV.Limits()
-	l.TxnEntries = 5 + 12
+	l.TxnEntries = b.entries()
 	return l
+}
+
+// entries is the transaction entry limit oneRowBatches reports.
+func (oneRowBatches) entries() int {
+	const (
+		records = 5  // the records every batch may write
+		row     = 12 // the keys one row takes
+	)
+	return records + row
 }
 
 // A share's removal runs to its end in batches of one row each, the store

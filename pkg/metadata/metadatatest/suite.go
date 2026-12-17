@@ -193,6 +193,7 @@ func Run(t *testing.T, open Opener) {
 		{"JournalIDPerNodeAndDevice", testJournalIDPerNodeAndDevice},
 		{"RecordJournalAgain", testRecordJournalAgain},
 		{"RecordJournalRewritesItsShards", testRecordJournalRewritesItsShards},
+		{"RecordJournalRewritesInBatches", testRecordJournalRewritesInBatches},
 		{"TagsNameEveryShardsJournal", testTagsNameEveryShardsJournal},
 		{"NextID", testNextID},
 		{"WriteAllOrNothing", testWriteAllOrNothing},

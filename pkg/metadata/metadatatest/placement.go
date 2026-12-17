@@ -24,11 +24,12 @@ const (
 // shard s already lists for share is only renamed.
 //
 // decision: no store call writes a shard's journal identity, since a share is
-// created naming none until the control plane places it (the placement row
-// of the offload plan's deferrals), so a test placing a share on a device, or
-// giving one share a second shard, writes the records' bytes in the store's
-// layout. A store that reads them back through Shard and Tags checks that
-// layout. Replace it with the placement's own call once one exists.
+// created naming none until the control plane places it, so a test placing a
+// share on a device, or giving one share a second shard, writes the records'
+// bytes in the store's layout: encodeShard's record under shardKey, and the
+// share's shard row. A change to either layout changes this file too. A store
+// that reads them back through Shard and Tags checks that layout. Replace it
+// with the placement's own call once one exists.
 func PlaceShard(
 	ctx context.Context,
 	db kv.KV,

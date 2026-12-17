@@ -1,11 +1,15 @@
 package metadatatest
 
 import (
+	"errors"
 	"slices"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/metadata/kv"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
+	"github.com/cubbit/dittofs/pkg/sim"
 )
 
 func wantLimits(t *testing.T, s *metadata.Store, want map[entity.ShareID]entity.JournalVersion) {
@@ -165,6 +169,71 @@ func testRecordJournalRewritesItsShards(t *testing.T, kvo Opener) {
 	}
 }
 
+// RFC 16 §3.2, RFC 6 §5.2: over a store whose limits leave a batch room for
+// few keys, re-initialising a device that holds more shards than one batch
+// rewrites every one, and no transaction writes past the limit. A run cut off
+// between two batches leaves the device naming the replaced identity, and the
+// next run rewrites the rest.
+func testRecordJournalRewritesInBatches(t *testing.T, kvo Opener) {
+	var faults *kvtest.FaultKV
+	s, c := newStore(t, func(tb testing.TB) kv.KV {
+		faults = kvtest.NewFaultKV(oneRowBatches{kvo(tb)})
+		return faults
+	})
+	node, dir := entity.NodeID{1}, entity.JournalDir("/a")
+	old, fresh := [16]byte{1}, [16]byte{2}
+	must(t, s.RecordJournal(ctx, old, node, dir))
+
+	sh := share("many", "/many")
+	must(t, errOf(CreateShare(ctx, s.ControlPlane(), sh)))
+	const (
+		first  = entity.ShardID(1 << 20) // past every shard number a share was given
+		shards = 40                      // more than one batch of oneRowBatches holds
+	)
+	for i := range entity.ShardID(shards) {
+		must(t, PlaceShard(ctx, c, s, sh.ID, first+i, old))
+	}
+	naming := func(j [16]byte) int {
+		n := 0
+		for i := range entity.ShardID(shards) {
+			got, err := s.Shard(ctx, first+i)
+			must(t, err)
+			if got.Journal == j {
+				n++
+			}
+		}
+		return n
+	}
+
+	cut := errors.New("the second batch failed")
+	sched, err := sim.NewSchedule(1, nil, sim.Rule{Op: kvtest.OpUpdate, Key: "*", From: 2, Count: 1, Action: sim.FaultAction{Err: cut}})
+	must(t, err)
+	faults.SetFault(sched)
+	if err := s.RecordJournal(ctx, fresh, node, dir); !errors.Is(err, cut) {
+		t.Fatalf("RecordJournal with its second batch failed: %v, want %v", err, cut)
+	}
+	faults.SetFault(nil)
+	if got, err := s.Lifecycle().JournalID(ctx, node, dir); err != nil || got != old {
+		t.Errorf("JournalID after a cut-off rewrite: %x, %v; want the replaced %x", got, err, old)
+	}
+	if n := naming(fresh); n == 0 || n == shards {
+		t.Errorf("shards naming the new identity after a cut-off rewrite: %d, want some of %d", n, shards)
+	}
+
+	c.TakeUpdates()
+	must(t, s.RecordJournal(ctx, fresh, node, dir))
+	u := c.TakeUpdates()
+	if n := naming(fresh); n != shards {
+		t.Errorf("shards naming the new identity after the next run: %d, want %d", n, shards)
+	}
+	if limit := (oneRowBatches{}).entries(); u.Updates < 2 || u.MostWrites > limit {
+		t.Errorf("the rewrite ran %d transactions writing at most %d keys, want several of at most %d", u.Updates, u.MostWrites, limit)
+	}
+	if got, err := s.Lifecycle().JournalID(ctx, node, dir); err != nil || got != fresh {
+		t.Errorf("JournalID after the rewrite: %x, %v; want %x", got, err, fresh)
+	}
+}
+
 // RFC 16 §2: Tags answers the distinct journal identities every shard of a
 // share names, not one shard's: a share created with no placement names the
 // zero identity, and one whose two shards name two journals names both.
@@ -190,6 +259,9 @@ func testTagsNameEveryShardsJournal(t *testing.T, kvo Opener) {
 	} {
 		if j := got[c.id].Journals; !slices.Equal(j, c.want) {
 			t.Errorf("Tags' journals of %s = %x, want %x", c.name, j, c.want)
+		}
+		if j, err := s.Lifecycle().ShareJournals(ctx, c.id); err != nil || !slices.Equal(j, c.want) {
+			t.Errorf("ShareJournals of %s = %x, %v; want %x", c.name, j, err, c.want)
 		}
 	}
 }
