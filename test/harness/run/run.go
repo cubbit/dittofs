@@ -75,12 +75,16 @@ type Options struct {
 	Coverage bool      // --coverage: write a profile for a go-json cell's first pass, under one mode and whole-tree scope
 	start    startFunc // a fixture's start; nil is startFixture, and dt's own tests pass their own
 	limit    limitFunc // a cell's limit; nil is context.WithTimeout, and dt's own tests pass their own
+	limitOf  testLimit // each test's limit; nil is context.WithTimeout, and dt's own tests pass their own
 	self     string    // the dt {restart} runs; empty is this executable, and dt's own tests pass a dt they built
 }
 
-// limitFunc gives a cell's context, which its limit ends with
-// context.DeadlineExceeded, d after the cell starts.
+// limitFunc gives a cell's or a test's context, which its limit ends with
+// context.DeadlineExceeded, d after it starts.
 type limitFunc func(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
+
+// testLimit gives the limitFunc of the test it's given.
+type testLimit func(test string) limitFunc
 
 // Run runs the cells, each logged under a new directory in o.Results, where
 // summary.json holds every finished cell's results, in the cells' order: it's
@@ -628,7 +632,7 @@ func runCell(ctx context.Context, c Cell, o Options, dir, commit string) (res re
 		}
 	}
 	setupDone()
-	t := tester{cell: c, ctx: cellCtx, root: o.Root, dir: workdir, inside: inside, podman: podman, env: append(needs.Environ(), own...), own: own, vals: vals, lists: lists, paths: paths, lines: lines, server: server, restart: hook, out: w, log: log, coverage: o.Coverage}
+	t := tester{cell: c, ctx: cellCtx, root: o.Root, dir: workdir, inside: inside, podman: podman, env: append(needs.Environ(), own...), own: own, vals: vals, lists: lists, paths: paths, lines: lines, server: server, restart: hook, out: w, log: log, coverage: o.Coverage, limitOf: o.limitOf}
 	if c.Unit.Format == "go-json" {
 		result, note, tests := t.goJSON(c.Tests, o.Retry)
 		return report.Cell{Name: c.Name, Result: result, Note: note, Log: logName, Tests: tests}
@@ -986,6 +990,7 @@ type tester struct {
 	out, log io.Writer
 	capture  io.Writer // also gets the commands' output, for a reader
 	coverage bool      // --coverage: the first pass writes profiles under one mode
+	limitOf  testLimit // each test's limit, as Options gives it
 }
 
 // testRun is how one test's commands went.
@@ -1008,8 +1013,12 @@ type testRun struct {
 func (t tester) run(test string, limit time.Duration) testRun {
 	ctx := t.ctx
 	if limit > 0 {
+		with := limitFunc(context.WithTimeout)
+		if t.limitOf != nil {
+			with = t.limitOf(test)
+		}
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, limit)
+		ctx, cancel = with(ctx, limit)
 		defer cancel()
 	}
 	t.vals["test"] = cmp.Or(t.paths[test], test)
