@@ -120,7 +120,10 @@ type Salvage interface {
 }
 
 // Seal is one export's: Wrap is the wrapped key written beside it, and Seal
-// appends to dst one record's plain bytes sealed under aad.
+// appends to dst one record's plain bytes sealed under aad, as AES-256-GCM's
+// ciphertext ‖ tag ‖ the record's 12-byte nonce, at most 64 bytes past plain,
+// so dst may be plain[:0] with that room. A Seal is used by one export at a
+// time.
 type Seal interface {
 	Wrap() []byte
 	Seal(dst, aad, plain []byte) []byte

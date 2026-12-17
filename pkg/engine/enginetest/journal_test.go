@@ -301,8 +301,8 @@ func extentsOf(t *testing.T, j engine.Journal) {
 	if got, err := h.Extents(journal.NewFileID([16]byte{'n'})); err != nil || len(got) != 0 {
 		t.Errorf("Extents of a file the tag holds nothing of = %v, %v; want none", got, err)
 	}
-	var os *journal.OtherShareError
-	if _, err := h.Extents(other); !errors.As(err, &os) {
+	var owner *journal.OtherShareError
+	if _, err := h.Extents(other); !errors.As(err, &owner) {
 		t.Errorf("Extents of another tag's file = %v, want an OtherShareError", err)
 	}
 

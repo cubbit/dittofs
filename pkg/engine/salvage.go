@@ -22,8 +22,9 @@ import (
 //	record: file ID (16) ‖ offset (8) ‖ length (8) ‖ version length (4) ‖ version ‖ body length (4) ‖ body
 //
 // Every integer is big-endian. The header up to the export ID is the export
-// the salvage key is bound to; each body is the record's bytes sealed with
-// associated data header ‖ file ID ‖ offset ‖ version.
+// the salvage key is bound to; each body is the record's bytes sealed by the
+// export's Seal with associated data header ‖ file ID ‖ offset ‖ version, in
+// the layout Seal documents.
 //
 // decision: the format is the engine's own until RFC 26's recovery import
 // defines the reader, which then owns it. Each record holds one version, as a
@@ -102,8 +103,8 @@ type salvager struct {
 // export writes every held extent of tag on journal j, identified by id, to
 // one sealed file under dir (RFC 1 §3): <dir>/<journal ID hex>/tag-<tag>-<export
 // ID hex>.salvage, written as .tmp-<export ID hex> beside it and renamed once
-// complete and synced, its directory, mode 0700, synced after, and synced into
-// dir when the export created it. It reads through a handle of the tag
+// complete and synced, its directory, mode 0700, synced into dir before the
+// file is made and synced again after the rename. It reads through a handle of the tag
 // attached for the purpose with no limit at floor, the journal's floor, and
 // closes it before it returns. A held range that reads missing or fails
 // fails the export, naming the file and the range; a failed export removes its
@@ -147,16 +148,14 @@ func (s salvager) export(ctx context.Context, j Journal, id journal.JournalID, f
 	header = append(header, wrap...)
 
 	jdir := filepath.Join(dir, hex.EncodeToString(id[:]))
-	created := true
-	if err := s.fsys.Mkdir(jdir, salvageDirMode); errors.Is(err, fs.ErrExist) {
-		created = false
-	} else if err != nil {
+	if err := s.fsys.Mkdir(jdir, salvageDirMode); err != nil && !errors.Is(err, fs.ErrExist) {
 		return fmt.Errorf("engine: salvage tag %d: %w", tag, err)
 	}
-	if created {
-		if err := s.fsys.SyncDir(dir); err != nil {
-			return fmt.Errorf("engine: salvage tag %d: %w", tag, err)
-		}
+	// Synced on every export, not only the one that made jdir: one whose
+	// sync failed left jdir behind, and a later export finding it must not
+	// trust its entry is durable.
+	if err := s.fsys.SyncDir(dir); err != nil {
+		return fmt.Errorf("engine: salvage tag %d: %w", tag, err)
 	}
 	xid := hex.EncodeToString(exportID[:])
 	tmp := filepath.Join(jdir, ".tmp-"+xid)
@@ -164,9 +163,9 @@ func (s salvager) export(ctx context.Context, j Journal, id journal.JournalID, f
 	if err != nil {
 		return fmt.Errorf("engine: salvage tag %d: %w", tag, err)
 	}
-	open := true
+	open, renamed := true, false
 	defer func() {
-		if err == nil {
+		if err == nil || renamed {
 			return
 		}
 		if open {
@@ -194,6 +193,7 @@ func (s salvager) export(ctx context.Context, j Journal, id journal.JournalID, f
 	if err := s.fsys.Rename(tmp, name); err != nil {
 		return fmt.Errorf("engine: salvage tag %d: %w", tag, err)
 	}
+	renamed = true
 	if err := s.fsys.SyncDir(jdir); err != nil {
 		// The rename stands: a crash may undo it, and the next export writes
 		// the tag again.
@@ -226,7 +226,7 @@ func writeRecords(ctx context.Context, h Handle, seal Seal, header []byte, f sal
 				case len(missing) > 0:
 					m := missing[0]
 					return fmt.Errorf("file %x range [%d, %d) of a held extent reads missing", b, m.Off, m.Off+m.Len)
-				case len(held) == 0 || held[0].Extent.Off != off || held[0].Extent.Len <= 0:
+				case len(held) == 0 || held[0].Extent.Off != off || held[0].Extent.Len <= 0 || held[0].Extent.Len > n:
 					return fmt.Errorf("file %x range [%d, %d) reads with no held range at its start", b, off, off+n)
 				}
 				// One record per read: sealing in place overwrites the bytes

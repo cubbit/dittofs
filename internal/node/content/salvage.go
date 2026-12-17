@@ -18,16 +18,22 @@ import (
 )
 
 // Salvage is the engine's Salvage (RFC 1 §3): each export's key is a fresh
-// salvage key that Wrapper's wrapper draws and wraps (RFC 5 Appendix B.2),
-// and every record is sealed under AES-256-GCM, the AEAD that seals blocks.
-// The key is dropped before NewSeal returns: the Seal holds only the cipher
-// built from it. The zero Salvage holds no wrapper and fails every export.
+// salvage key its wrapper draws and wraps (RFC 5 Appendix B.2), and every
+// record is sealed under AES-256-GCM, the AEAD that seals blocks. The key is
+// cleared before NewSeal returns: the Seal holds only the cipher built from
+// it, whose expanded key stays reachable until the Seal is dropped. The zero
+// Salvage holds no wrapper and fails every export.
 type Salvage struct {
-	// Wrapper returns the wrapper whose master key wraps the salvage keys of
-	// journal j's tag, and the function that releases it once the key is
-	// wrapped.
-	Wrapper func(ctx context.Context, j journal.JournalID, tag journal.ShareTag) (w keys.SalvageWrapper, release func(), err error)
+	wrapper WrapperFunc
 }
+
+// WrapperFunc returns the wrapper whose master key wraps the salvage keys of
+// journal j's tag, and the function that releases it once the key is wrapped.
+type WrapperFunc func(ctx context.Context, j journal.JournalID, tag journal.ShareTag) (w keys.SalvageWrapper, release func(), err error)
+
+// NewSalvage is the Salvage whose keys wrapper wraps: the content wiring
+// passes the stores' master keys' (Keys), a check a provider of its own.
+func NewSalvage(wrapper WrapperFunc) Salvage { return Salvage{wrapper: wrapper} }
 
 var _ engine.Salvage = Salvage{}
 
@@ -38,16 +44,17 @@ var errNoMasterKey = fmt.Errorf("content: no store configuration holds a master 
 const (
 	salvageKeyLen = 32 // AES-256
 	gcmNonceLen   = 12
-	gcmCounterAt  = gcmNonceLen - 8 // a nonce's 8-byte counter fills its tail
+	gcmCounterW   = 8                         // a record's uint64 counter
+	gcmCounterAt  = gcmNonceLen - gcmCounterW // the counter fills the nonce's tail
 )
 
 // NewSeal draws and wraps a salvage key bound to export, and returns the Seal
 // over it. A wrapper's error, no master key among them, fails it.
 func (s Salvage) NewSeal(ctx context.Context, j journal.JournalID, tag journal.ShareTag, export []byte) (engine.Seal, error) {
-	if s.Wrapper == nil {
+	if s.wrapper == nil {
 		return nil, errNoMasterKey
 	}
-	w, release, err := s.Wrapper(ctx, j, tag)
+	w, release, err := s.wrapper(ctx, j, tag)
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +90,7 @@ type salvageSeal struct {
 func (s *salvageSeal) Wrap() []byte { return s.wrap }
 
 // Seal appends plain sealed under aad to dst, then the nonce: ciphertext ‖
-// tag ‖ nonce. dst may be plain[:0] with room for the 28 bytes it adds.
+// tag ‖ nonce. dst may be plain[:0] with room for the tag and the nonce.
 func (s *salvageSeal) Seal(dst, aad, plain []byte) []byte {
 	var nonce [gcmNonceLen]byte
 	binary.BigEndian.PutUint64(nonce[gcmCounterAt:], s.n)
@@ -91,7 +98,7 @@ func (s *salvageSeal) Seal(dst, aad, plain []byte) []byte {
 	return append(s.aead.Seal(dst, nonce[:], plain, aad), nonce[:]...)
 }
 
-// SalvageWrapper is the provider of the store configuration whose master key
+// salvageWrapper is the provider of the store configuration whose master key
 // wraps journal j's salvage keys, built over that configuration's committed
 // remote.materials, and the function that closes it.
 //
@@ -110,7 +117,7 @@ func (s *salvageSeal) Seal(dst, aad, plain []byte) []byte {
 // ponytail: builds a provider for each export, as VerifyEscrow does: one KDF
 // per key file of the store, in the escrow checks' slot. Ask the store's
 // running provider once the node holds one.
-func (k *Keys) SalvageWrapper(ctx context.Context, _ journal.JournalID, _ journal.ShareTag) (keys.SalvageWrapper, func(), error) {
+func (k *Keys) salvageWrapper(ctx context.Context, _ journal.JournalID, _ journal.ShareTag) (keys.SalvageWrapper, func(), error) {
 	if k.Records == nil || k.Settings == nil {
 		return nil, nil, fmt.Errorf("content: the node has not opened the store's key records: %w", keys.ErrMaterialUnavailable)
 	}
@@ -145,8 +152,8 @@ func (k *Keys) SalvageWrapper(ctx context.Context, _ journal.JournalID, _ journa
 	return nil, nil, errNoMasterKey
 }
 
-// salvageStores is the stores of the shares' namespaces, then of every
-// namespace, each in ID order.
+// salvageStores is the stores of the shares' namespaces, then those of the
+// other namespaces, each in ID order.
 func (k *Keys) salvageStores(ctx context.Context) (served, all [][16]byte, err error) {
 	for sh, err := range k.Settings.Shares(ctx) {
 		if err != nil {
@@ -166,7 +173,7 @@ func (k *Keys) salvageStores(ctx context.Context) (served, all [][16]byte, err e
 		if err != nil {
 			return nil, nil, fmt.Errorf("content: list the namespaces: %w: %w", keys.ErrMaterialUnavailable, err)
 		}
-		if n.Store != ([16]byte{}) {
+		if n.Store != ([16]byte{}) && !slices.Contains(served, n.Store) {
 			all = append(all, n.Store)
 		}
 	}

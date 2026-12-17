@@ -35,16 +35,17 @@ func (k *keptKey) WrapSalvageKey(ctx context.Context, export []byte) ([]byte, []
 	return key, wrap, err
 }
 
-// NewSeal leaves the key the wrapper returned zeroed, so the Seal reaches no
-// copy of it, and the Seal's records open under that key with the counter
-// nonce each carries after its tag. A Seal holding the key slice, or one
-// sealing under another key, fails here.
+// NewSeal leaves the key slice the wrapper returned zeroed, and the Seal's
+// records open under that key with the counter nonce each carries after its
+// tag, a new one per record. A NewSeal that leaves the key's bytes in the
+// slice, a Seal sealing under another key, or a nonce reused fails here. The
+// cipher the Seal holds keeps its expanded key, which no test can clear.
 func TestSalvageSealDropsItsKey(t *testing.T) {
 	kept := &keptKey{SalvageWrapper: keystest.NewMemory()}
 	released := false
-	s := Salvage{Wrapper: func(context.Context, journal.JournalID, journal.ShareTag) (keys.SalvageWrapper, func(), error) {
+	s := NewSalvage(func(context.Context, journal.JournalID, journal.ShareTag) (keys.SalvageWrapper, func(), error) {
 		return kept, func() { released = true }, nil
-	}}
+	})
 	seal, err := s.NewSeal(t.Context(), journal.JournalID{1}, 7, []byte("export"))
 	if err != nil {
 		t.Fatal(err)
@@ -87,9 +88,9 @@ func TestSalvageSealFailsWithNoWrapper(t *testing.T) {
 		t.Errorf("NewSeal of the zero Salvage: %v, want ErrMaterialUnavailable", err)
 	}
 	refused := errors.New("refused")
-	s := Salvage{Wrapper: func(context.Context, journal.JournalID, journal.ShareTag) (keys.SalvageWrapper, func(), error) {
+	s := NewSalvage(func(context.Context, journal.JournalID, journal.ShareTag) (keys.SalvageWrapper, func(), error) {
 		return nil, nil, refused
-	}}
+	})
 	if _, err := s.NewSeal(t.Context(), journal.JournalID{1}, 7, nil); !errors.Is(err, refused) {
 		t.Errorf("NewSeal over a refusing wrapper: %v, want its refusal", err)
 	}
@@ -148,7 +149,7 @@ func namespaceOn(t *testing.T, k *Keys, store [16]byte, shared bool) {
 // chosen wrapper draws names.
 func wrappedUnder(t *testing.T, k *Keys) ([]byte, error) {
 	t.Helper()
-	w, release, err := k.SalvageWrapper(t.Context(), journal.JournalID{1}, 7)
+	w, release, err := k.salvageWrapper(t.Context(), journal.JournalID{1}, 7)
 	if err != nil {
 		return nil, err
 	}

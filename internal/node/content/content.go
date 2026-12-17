@@ -66,7 +66,7 @@ func Compose(p Params) (*openstate.Table, engine.Deps, error) {
 	}
 	var salvage Salvage
 	if p.Keys != nil {
-		salvage.Wrapper = p.Keys.SalvageWrapper
+		salvage = NewSalvage(p.Keys.salvageWrapper)
 	}
 	return open, engine.Deps{
 		Node:    p.Node,
