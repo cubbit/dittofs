@@ -4,7 +4,7 @@ package integration
 
 import (
 	"context"
-	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -135,18 +135,32 @@ func benchB5Append(b *testing.B) {
 }
 
 // benchB5AppendInterval appends with no fsync, at the benchmark's existence
-// age: the existence commits are at most one per journal per existence
-// interval. The composition has one journal.
+// age, then counts the existence commits of the bench's files from the end of
+// the writes until every size is committed, and checks their shape, with
+// the composition's one journal.
 //
-// decision: an existence commit is a transaction that wrote a record of one
-// of the bench's files; the node's folds and the marks are other work, which
-// RFC 8 §15.4 does not bound here. The bound is ceil(elapsed/age), looser than
-// §15.4's one commit per interval only when the measured window is longer than
-// one age: a round split in two still fails in a window of at most one age.
-// The engine takes every file staged at or before its group commit's first
-// clock reading into that group commit, so splitting those files is a regression.
-// Each commit's file count is reported, so a split shows as two commits.
+// decision: RFC 8 §15.4's at most one per journal per existence interval is not
+// checked here, since a commit's start is read after its journal sync and so
+// is not the round's first clock reading. It needs the engine to report that
+// reading. The engine's own tests check that no round is taken before a file is
+// due, on an injected clock.
+//
+// decision: RFC 8 §5.2 commits every file synced since the last group commit
+// together, one transaction per bounded batch, and the 64 writers fit one
+// batch of benchMaxFiles, so a whole round is one commit of every file. A
+// group commit taken just before the window may begin its transaction inside
+// it, followed by the next round for the files written after its take: that
+// is legal. appendIntervalError tells it from a round split in two by file
+// counts, so the widest gap between a file's writes is measured and reported.
+// The gap runs from one write's start to the next write's end, so it overstates
+// the staging gap, and on the slow hosts it has reached several ages on every
+// run. A partial commit followed by another then fails as not told apart, and
+// fails either way: the gap only picks the message, so a split cannot hide.
 func benchB5AppendInterval(b *testing.B) {
+	if benchWriters > benchMaxFiles {
+		b.Fatalf("%d writers do not fit one batch of %d files: a whole round would be several commits", benchWriters, benchMaxFiles)
+	}
+
 	c := composeBench(b, benchWriters, benchExistenceAge, 0)
 	ctx := b.Context()
 	data := make([]byte, mib)
@@ -154,11 +168,25 @@ func benchB5AppendInterval(b *testing.B) {
 	b.ResetTimer()
 
 	for i := range b.N {
+		started := time.Now()
+
+		// since is when each file's last write began, zero before its first,
+		// gap the longest any file went between two writes, from one's start to
+		// the next one's end, so at least as long as between their staging.
+		// Each writer owns its slot.
+		since, gap := make([]time.Time, benchWriters), make([]time.Duration, benchWriters)
+
 		for k := range b5Bursts {
 			off := int64(i*b5Bursts+k) * mib
 			if err := together(ctx, benchWriters, func(ctx context.Context, w int) error {
+				begun := time.Now()
 				ref := vfs.Anonymous(c.files[w])
 				_, err := c.fs.Write(ctx, c.admin, ref, off, data, vfs.Unstable)
+				if !since[w].IsZero() {
+					gap[w] = max(gap[w], time.Since(since[w]))
+				}
+
+				since[w] = begun
 
 				return err
 			}); err != nil {
@@ -166,29 +194,27 @@ func benchB5AppendInterval(b *testing.B) {
 			}
 		}
 
+		widest := slices.Max(gap)
+
+		writes := time.Since(started)
+
 		// The creates and the write phase's commits are before the window.
 		commits, took := c.txns.window(func() {
 			c.awaitSizes(b, int64((i+1)*b5Bursts)*mib, 30*time.Second+10*benchExistenceAge)
 		})
 
-		intervals := int(math.Ceil(float64(took) / float64(benchExistenceAge)))
 		b.Logf(
-			"run %d: %d existence transactions, files in each %v, in %d existence intervals",
+			"run %d: existence commits %v in a window of %v, after writes of %v, "+
+				"widest gap between a file's writes %v",
 			i+1,
-			len(commits),
 			commits,
-			intervals,
+			took,
+			writes,
+			widest,
 		)
 
-		if len(commits) > intervals {
-			b.Fatalf(
-				"run %d: %d existence transactions, files in each %v, in %d existence intervals, "+
-					"want at most one per journal per interval",
-				i+1,
-				len(commits),
-				commits,
-				intervals,
-			)
+		if err := appendIntervalError(commits, benchWriters, widest, benchExistenceAge); err != nil {
+			b.Fatalf("run %d: %v; window %v, writes %v", i+1, err, took, writes)
 		}
 	}
 

@@ -42,10 +42,22 @@ type txnKeys struct {
 type txnRecord struct {
 	kv.KV
 
+	now func() time.Time // nil: time.Now
+
 	mu       sync.Mutex
 	recorded []txnKeys
+	began    []time.Time            // when each recorded transaction began, by index
 	watched  map[entity.FileID]bool // nil: every file record is a size
 	drains   int                    // how many times the record was emptied
+}
+
+// clock is the record's time: now, or the wall clock.
+func (r *txnRecord) clock() time.Time {
+	if r.now != nil {
+		return r.now()
+	}
+
+	return time.Now()
 }
 
 // recordTxn notes the keys one attempt of a transaction writes.
@@ -99,6 +111,8 @@ func (r *txnRecord) watch(ids []entity.FileID) {
 }
 
 func (r *txnRecord) Update(ctx context.Context, fn func(kv.Txn) error) error {
+	began := r.clock()
+
 	r.mu.Lock()
 	watched, drains := r.watched, r.drains
 	r.mu.Unlock()
@@ -119,6 +133,7 @@ func (r *txnRecord) Update(ctx context.Context, fn func(kv.Txn) error) error {
 
 	seen.straddled = r.drains != drains
 	r.recorded = append(r.recorded, seen)
+	r.began = append(r.began, began)
 
 	return nil
 }
@@ -126,26 +141,52 @@ func (r *txnRecord) Update(ctx context.Context, fn func(kv.Txn) error) error {
 // takeTxns returns the transactions committed since the last take or
 // takeTxns, in commit order, and resets the record.
 func (r *txnRecord) takeTxns() []txnKeys {
+	recorded, _ := r.takeTimed()
+
+	return recorded
+}
+
+// takeTimed is takeTxns with when each transaction began.
+func (r *txnRecord) takeTimed() ([]txnKeys, []time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	recorded := r.recorded
-	r.recorded = nil
+	recorded, began := r.recorded, r.began
+	r.recorded, r.began = nil, nil
 	r.drains++
 
-	return recorded
+	return recorded, began
+}
+
+// existenceCommit is one existence commit of a window: how many watched files
+// it wrote and when its transaction began, from the window's start. The time is
+// reported in failure and log messages, never checked.
+type existenceCommit struct {
+	files int
+	at    time.Duration
+}
+
+func (c existenceCommit) String() string {
+	return fmt.Sprintf("%d files at %v", c.files, c.at)
 }
 
 // window runs wait as a measurement window and returns the watched files'
 // existence commits of it, with how long it lasted. The clock starts before the
 // record is emptied, so that length covers every commit counted.
-func (r *txnRecord) window(wait func()) (commits []int, took time.Duration) {
-	start := time.Now()
+func (r *txnRecord) window(wait func()) (commits []existenceCommit, took time.Duration) {
+	start := r.clock()
 
 	r.takeTxns()
 	wait()
 
-	return existenceCommits(r.takeTxns()), time.Since(start)
+	txns, began := r.takeTimed()
+	for i, t := range txns {
+		if counted(t) {
+			commits = append(commits, existenceCommit{files: t.files, at: began[i].Sub(start)})
+		}
+	}
+
+	return commits, r.clock().Sub(start)
 }
 
 // take returns the committed transactions since the last take, those that
@@ -253,10 +294,87 @@ func existenceCommits(txns []txnKeys) []int {
 	var files []int
 
 	for _, t := range txns {
-		if t.size && !t.straddled {
+		if counted(t) {
 			files = append(files, t.files)
 		}
 	}
 
 	return files
+}
+
+// counted is whether t is an existence commit of the watched files that the
+// window counts: one that wrote a watched file's record and was not under way
+// when the record was emptied.
+func counted(t txnKeys) bool {
+	return t.size && !t.straddled
+}
+
+// windowRounds is how many existence commits a window may count: the round in
+// flight when the writes ended and the next, for the files written after its
+// take.
+const windowRounds = 2
+
+// appendIntervalError checks the shape the existence commits of an
+// append-interval window must have for RFC 8 §15.4's at most one per journal
+// per existence interval to hold. The interval itself is the engine's: take
+// takes nothing while a round is in flight, and a file is due one existence
+// age after its oldest write, so a round's first clock reading is at least one
+// age, less the time of one write, after the last one's when no batch fails.
+// That spacing is between the rounds' first clock readings, not between the
+// commits' starts (existenceCommit.at): a start is read after the round's
+// capture and its journal sync, so starts are only reported here and the check
+// is on counts.
+//
+// Every burst writes each of the files once, and the engine takes every file
+// staged at or before a group commit's first clock reading into that group
+// commit, in one transaction since the files fit one batch. When no file went
+// an age without a write (widest) each file was written again before the next
+// round: a whole round commits all the files. Only the last commit of the
+// window, the next round of the files written after the one before it was
+// taken, may carry fewer. One with fewer files followed by another is a round
+// split in two. The writes end before the window opens and the rounds run one
+// after another, so at most two commits count: the round in flight when the
+// writes ended and the next, for the files written after its take. A third is
+// another round or a split.
+//
+// decision: the check is on file counts, not on the commits' starts: a start is
+// read when the store transaction begins, after the journal sync of its batch,
+// which under the bench's load can take a large part of an age, so a split and
+// the next round cannot be told apart by time. widest below the age does not
+// prove the margin of the cut-off, since a write reads its clock before it is
+// written, so the check fails closed and widest only picks the message. A
+// commit under way when the record was emptied is not counted (straddled), so a
+// round split by a store that timed out, whose batch is halved, or by a file
+// retried alone, can show here as one partial commit that passes.
+func appendIntervalError(commits []existenceCommit, files int, widest, age time.Duration) error {
+	for i := 0; i+1 < len(commits); i++ {
+		if commits[i].files >= files {
+			continue
+		}
+
+		if widest >= age {
+			return fmt.Errorf(
+				"existence commits %v: commit %d carries %d of %d files, but a file went %v "+
+					"between two writes, not under the existence age %v, so a round may miss it "+
+					"and a split cannot be told apart",
+				commits, i+1, commits[i].files, files, widest, age,
+			)
+		}
+
+		return fmt.Errorf(
+			"existence commits %v, want at most one per existence interval: commit %d carries "+
+				"%d of %d files and another follows it, a round split in two",
+			commits, i+1, commits[i].files, files,
+		)
+	}
+
+	if len(commits) > windowRounds {
+		return fmt.Errorf(
+			"existence commits %v, want at most %d, the round in flight when the writes ended "+
+				"and the next: %d is another round or a split",
+			commits, windowRounds, len(commits),
+		)
+	}
+
+	return nil
 }
