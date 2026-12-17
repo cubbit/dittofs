@@ -137,7 +137,7 @@ func TestFetchCutAfterAChunkReportsItsErrorOnce(t *testing.T) {
 // nothing after. The borrow rule owes chunk 0's bytes only until the next
 // iteration, which is the error: the codec decodes chunk 1 into the buffer
 // chunk 0 was lent in before it finds the corruption, so a caller that needs
-// a chunk past its iteration calls Keep.
+// a chunk past its iteration copies it: the syncer clears Keep.
 func TestFetchCorruptAfterAChunkYieldsItVerifiedThenTheErrorOnce(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {

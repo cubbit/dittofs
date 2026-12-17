@@ -2,6 +2,7 @@ package pool
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
 
@@ -31,7 +32,7 @@ type flight struct {
 	l      *loop
 	want   []remote.ChunkRange
 	ctx    context.Context
-	cancel context.CancelFunc
+	cancel context.CancelCauseFunc
 
 	mu        sync.Mutex
 	callers   []*caller
@@ -64,15 +65,13 @@ func (h *half) startFlight(ctx context.Context, c *caller, name remote.Name, wan
 		return nil, err
 	}
 	fl := &flight{h: h, want: want, callers: []*caller{c}, over: make(chan struct{})}
-	fl.ctx, fl.cancel = context.WithCancel(context.WithoutCancel(ctx))
-	// Only a Fetch on a flow that is not background spends the budget's
-	// reserve (RFC 3 §2.4): Prefetch's class is speculation.
-	fl.l = &loop{name: name, dir: remote.DirGet, demand: c.class == sched.Demand}
+	fl.ctx, fl.cancel = context.WithCancelCause(context.WithoutCancel(ctx))
+	fl.l = &loop{name: name, dir: remote.DirGet}
 	fl.l.attempt = fl.get
 	fl.cl = h.newCall(c.flow, c.class, c.flow.p.fetchSize(want))
 	fl.cl.fl = fl
 	if err := h.admit(fl.cl); err != nil {
-		fl.cancel()
+		fl.cancel(nil)
 		return nil, c.flow.refusal(err)
 	}
 	return fl, nil
@@ -87,12 +86,14 @@ func (fl *flight) run() {
 	if h.flightHook != nil {
 		h.flightHook()
 	}
+	// Only a demand spends the budget's reserve (RFC 3 §2.4), read from the
+	// class the entry was dispatched in, not the one it queued in.
+	fl.l.demand = cl.e.Class == sched.Demand
 	if fl.ctx.Err() != nil {
 		// Every caller left as it was dispatched: no try runs, so the
 		// worker goes back uncharged.
 		h.mu.Lock()
-		h.s.Done(&cl.e, 0)
-		h.hold(cl, -1)
+		h.giveBack(cl)
 		h.dispatch()
 		h.mu.Unlock()
 		fl.end(nil)
@@ -104,7 +105,7 @@ func (fl *flight) run() {
 // end ends the flight with err, its callers told through over.
 func (fl *flight) end(err error) {
 	fl.err = err
-	fl.cancel()
+	fl.cancel(nil)
 	close(fl.over)
 }
 
@@ -141,13 +142,6 @@ func (fl *flight) finished() {
 	}
 }
 
-// abandoned reports whether no caller is left.
-func (fl *flight) abandoned() bool {
-	fl.mu.Lock()
-	defer fl.mu.Unlock()
-	return len(fl.callers) == 0
-}
-
 // stream yields to c's loop what the flight hands it, each chunk borrowed
 // until the loop body returns, until the flight ends, yielding its error once
 // if it has one, or the loop is left or ctx ends; ctx's error is yielded
@@ -180,9 +174,13 @@ func (fl *flight) stream(ctx context.Context, c *caller, yield func(remote.Chunk
 	}
 }
 
+// errLeft is the end of a transfer whose callers all left: it says nothing
+// about the store, so it hands health no outcome, and it fails nothing.
+var errLeft = errors.New("syncer: every caller left the fetch")
+
 // leave detaches c, once, and reports whether the store's stream had ended
-// whole. The last caller to leave cancels the flight, and takes it out of its
-// queue if it was not dispatched yet.
+// whole. The last caller to leave cancels the flight, takes it out of its
+// queue if it was not dispatched yet, and waits for it to end.
 func (fl *flight) leave(c *caller) (delivered bool) {
 	fl.mu.Lock()
 	i := slices.Index(fl.callers, c)
@@ -190,18 +188,32 @@ func (fl *flight) leave(c *caller) (delivered bool) {
 		fl.callers = slices.Delete(fl.callers, i, i+1)
 		close(c.gone)
 	}
-	last, delivered := i >= 0 && len(fl.callers) == 0, fl.delivered
+	last := i >= 0 && len(fl.callers) == 0
 	fl.mu.Unlock()
 	if last {
-		fl.cancel()
+		fl.cancel(errLeft)
 		h := fl.h
 		h.mu.Lock()
-		if h.s.Remove(&fl.cl.e) {
+		// Only a flight never dispatched is taken out here: once it ran, a
+		// requeued entry is its own loop's, whose wait sees the cancel and
+		// takes it out, and taking it here would give back a worker the
+		// flight does not hold.
+		queued := fl.cl.fl != nil && h.s.Remove(&fl.cl.e)
+		if queued {
 			h.unqueue(fl.cl)
 			fl.cl.fl = nil
 			h.dispatch()
 		}
 		h.mu.Unlock()
+		if queued {
+			fl.end(nil)
+		}
+		// The last caller waits for the flight it cancelled, so a stream
+		// whose last chunk it was handed, its codec not yet returned, still
+		// counts as delivered.
+		<-fl.over
 	}
-	return delivered
+	fl.mu.Lock()
+	defer fl.mu.Unlock()
+	return fl.delivered
 }

@@ -11,8 +11,9 @@ import (
 // Fetch waits in the flow's demand queue of the fetch half, or its background
 // queue on a background flow, then streams one Store.Get of name and want.
 //
-// ponytail: a fetch holds its worker until its caller's loop ends, so a Fetch
-// or Prefetch started inside another fetch's loop body waits until a worker
+// ponytail: a fetch holds its worker until its flight ends, its last caller
+// gone, so a Fetch or Prefetch started inside another fetch's loop body
+// waits until a worker
 // its store may use frees (a free worker is still refused while the store is
 // at its bound), until its ctx ends, or until a close refuses it; the outer
 // loop, and any Close, wait with it, and with a ctx that never ends and no
@@ -66,12 +67,12 @@ func (f *flow) fetch(ctx context.Context, c sched.Class, name remote.Name, want 
 // get is one get try, pulled on the flight's goroutine: it hands each chunk
 // of the store's Get to the flight's callers, its window paused while they
 // hold it, and returns nil once the stream ended whole, or the error that
-// ended it: the store's, or the try's ctx's once a rule cut it. Every error
-// ends the try unhanded (RFC 3 §1.3: an error ends the stream): the loop
-// retries it while the try has handed nothing, and the flight's callers are
-// told the transfer's error once. A try whose callers have all left ends with
-// nil, as a loop its caller left did: their leaving says nothing about the
-// store.
+// ended it: the store's, or the try's ctx's once a rule cut it or the last
+// caller left. Every error ends the try unhanded (RFC 3 §1.3: an error ends
+// the stream): the loop retries it while the try has handed nothing, and the
+// flight's callers are told the transfer's error once. ctx is checked as the
+// next chunk comes, not as the last one is handed, so a stream whose last
+// chunk was handed ends whole even if ctx ends before the codec returns.
 func (fl *flight) get(ctx context.Context, m remote.Meter) error {
 	l := fl.l
 	h, tr := l.h, l.lastTry
@@ -82,28 +83,20 @@ func (fl *flight) get(ctx context.Context, m remote.Meter) error {
 		l.inStore += now - pulled
 		pulled = now
 		if err == nil {
-			if !h.pauseWindow(tr) {
-				return fl.cut(ctx.Err())
-			}
-			fl.hand(ch)
-			h.resumeWindow(tr)
-			pulled = h.clock.Elapsed()
 			err = ctx.Err()
 		}
 		if err != nil {
-			return fl.cut(err)
+			return err
 		}
+		if !h.pauseWindow(tr) {
+			return ctx.Err()
+		}
+		fl.hand(ch)
+		h.resumeWindow(tr)
+		pulled = h.clock.Elapsed()
 	}
 	fl.finished()
 	return nil
-}
-
-// cut is a try's end by err, nil once no caller is left.
-func (fl *flight) cut(err error) error {
-	if fl.abandoned() {
-		return nil
-	}
-	return err
 }
 
 // fetchSize is a fetch's charge (RFC 3 §2.9): the sum of want's lengths, or

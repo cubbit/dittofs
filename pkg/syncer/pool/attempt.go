@@ -198,6 +198,9 @@ func (h *half) serve(ctx context.Context, cl *call, l *loop) error {
 		l.end(err)
 	}()
 	err = l.run(ctx)
+	if err != nil && errors.Is(context.Cause(ctx), errLeft) {
+		err = errLeft
+	}
 	return err
 }
 
@@ -244,6 +247,8 @@ func (l *loop) end(err error) {
 	h.mu.Lock()
 	now := h.clock.Elapsed()
 	if err == nil {
+		// errLeft skips this: a transfer every caller left proves nothing
+		// about the store's throttling or its errors.
 		if l.t.throttled == 0 {
 			if lim := h.s.Recover(sh.key); lim > 0 {
 				sh.limit.Store(int64(lim))
@@ -255,7 +260,11 @@ func (l *loop) end(err error) {
 	}
 	h.mu.Unlock()
 	switch {
-	case err == nil:
+	case err == nil, err == errLeft:
+		// decision: a transfer whose callers all left counts ok, as a loop
+		// its caller broke out of did before fetches had flights: a caller
+		// leaving fails nothing. Revisit if a dashboard reads ok as bytes
+		// delivered.
 		sh.outcomes[outcomeOK].Add(1)
 	case l.dir == remote.DirPut && l.lastTry != nil && l.lastTry.any.Load():
 		sh.outcomes[outcomeUnknown].Add(1)
@@ -761,9 +770,9 @@ func (h *half) chargeInflight(tr *try, now time.Duration) {
 }
 
 // pauseWindow stops tr's window, and its time in flight, while what it
-// fetched is with its caller (RFC 3 §2.4), marks tr as having yielded, and
-// reports whether it may be yielded: not once a rule or the caller's ctx
-// ended the try, even with a chunk read before the end. A trip and the
+// fetched is with its callers (RFC 3 §2.4), marks tr as having yielded, and
+// reports whether it may be yielded: not once a rule, or the flight's last
+// caller leaving, ended the try, even with a chunk read before the end. A trip and the
 // slow-tail rule's cut are made under the same lock, so a try they ended
 // yields nothing after it.
 // The bytes it moved stay its own, carried into its window's next unpaused

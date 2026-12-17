@@ -8,9 +8,12 @@ import (
 	"sync"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/remote"
+	"github.com/cubbit/dittofs/pkg/remote/memory"
+	"github.com/cubbit/dittofs/pkg/syncer"
 	"github.com/cubbit/dittofs/pkg/syncer/pool"
 )
 
@@ -86,13 +89,8 @@ func TestFetchCancelledAfterTheStoreAnsweredYieldsNoError(t *testing.T) {
 		name, cs, _ := e.putBlock(t, 1)
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		goOn := make(chan struct{})
-		pool.SetEndHook(e.s, pool.FetchHalf, func() {
-			cancel()
-			<-goOn
-		})
+		pool.SetEndHook(e.s, pool.FetchHalf, cancel)
 		got, errs := drain(e.f.Fetch(ctx, name, nil))
-		close(goOn)
 		if len(errs) != 0 {
 			t.Errorf("Fetch cancelled after the store answered yielded %v, want no error", errs)
 		}
@@ -102,9 +100,66 @@ func TestFetchCancelledAfterTheStoreAnsweredYieldsNoError(t *testing.T) {
 	})
 }
 
-// With the flight's goroutine paused at its start, its starter gone and Close
-// called, Close returns only once the flight has ended: the flight is counted
-// inside the syncer before its goroutine starts.
+// A caller that cancels its ctx in its loop body on the last chunk is owed
+// no error: the stream was handed whole, though the codec had not yet
+// returned when ctx ended. Each of several fetches checks it once.
+func TestFetchCancelledInTheLastChunksBodyYieldsNoError(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		const fetches = 8
+		e := newFetchEnv(t, 1)
+		name, cs, _ := e.putBlock(t, 1)
+		for i := range fetches {
+			ctx, cancel := context.WithCancel(t.Context())
+			var got []remote.Chunk
+			for c, err := range e.f.Fetch(ctx, name, nil) {
+				if err != nil {
+					t.Errorf("fetch %d cancelled in its last chunk's body yielded %v after %d chunks, want no error", i, err, len(got))
+					break
+				}
+				got = append(got, remote.Chunk{Hash: c.Hash})
+				if len(got) == len(cs) {
+					cancel()
+				}
+			}
+			cancel()
+			if len(got) != len(cs) {
+				t.Errorf("fetch %d yielded %d chunks, want %d", i, len(got), len(cs))
+			}
+		}
+	})
+}
+
+// A caller whose ctx ends mid-get hands health no outcome that counts or
+// says ok: its leaving says nothing about the store.
+func TestFetchCallerCancelledMidGetHandsHealthNothing(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e, o := getEnv(t, 1)
+		name, _, ranges := e.putBlock(t, 1)
+		release, _ := e.faults(t).Hold(remote.DirGet, ranges[1].Range.Off, 1)
+		defer release()
+		ctx, cancel := context.WithCancel(t.Context())
+		first, goOn, done := pausedFetch(e.f.Fetch(ctx, name, nil), nil)
+		<-first
+		close(goOn)
+		synctest.Wait()
+		cancel()
+		if res := <-done; len(res.errs) != 1 || !errors.Is(res.errs[0], context.Canceled) {
+			t.Errorf("the fetch cancelled mid-get yielded %v, want context.Canceled once", res.errs)
+		}
+		for _, x := range o.list() {
+			if x.OK || x.Counts {
+				t.Errorf("outcome %+v handed for a get its caller cancelled, want none that is ok or counts", x)
+			}
+		}
+	})
+}
+
+// With the flight's goroutine paused at its start and its starter's ctx
+// ended, neither the starter nor Close returns until the flight has ended:
+// the last caller waits for the flight it cancelled, and Close for every
+// flight. Once released, the starter yields context.Canceled once.
 func TestCloseWaitsForAFlightItsStarterLeft(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
@@ -122,8 +177,11 @@ func TestCloseWaitsForAFlightItsStarterLeft(t *testing.T) {
 		go func() { fetched <- refused(t, e.f.Fetch(ctx, name, nil)) }()
 		<-started
 		cancel()
-		if err := <-fetched; !errors.Is(err, context.Canceled) {
-			t.Fatalf("the starter whose ctx ended yielded %v, want context.Canceled", err)
+		synctest.Wait()
+		select {
+		case err := <-fetched:
+			t.Fatalf("the starter whose ctx ended returned %v with its flight paused, want it to wait for the flight", err)
+		default:
 		}
 
 		closed := make(chan error, 1)
@@ -138,8 +196,15 @@ func TestCloseWaitsForAFlightItsStarterLeft(t *testing.T) {
 		if err := <-closed; err != nil {
 			t.Errorf("Close = %v, want nil", err)
 		}
-		if busy := e.storeStats(t).WorkersBusy; busy != 0 {
-			t.Errorf("fetch half's busy workers once Close returned = %d, want 0", busy)
+		if err := <-fetched; !errors.Is(err, context.Canceled) {
+			t.Errorf("the starter whose ctx ended yielded %v, want context.Canceled", err)
+		}
+		st := e.storeStats(t)
+		if st.WorkersBusy != 0 {
+			t.Errorf("fetch half's busy workers once Close returned = %d, want 0", st.WorkersBusy)
+		}
+		if st.Transfers != (syncer.Outcomes{}) {
+			t.Errorf("transfers once Close returned = %+v, want none: a flight every caller left before it started runs no try", st.Transfers)
 		}
 	})
 }
@@ -162,17 +227,62 @@ func TestFetchQueuedOnAClosedFlowYieldsTheRefusalOnce(t *testing.T) {
 		if err := other.Close(); err != nil {
 			t.Fatalf("Flow.Close = %v, want nil", err)
 		}
-		if err := <-queued; !errors.Is(err, remote.ErrInvalid) {
-			t.Errorf("the fetch queued on a flow then closed yielded %v, want remote.ErrInvalid", err)
+		synctest.Wait()
+		select {
+		case err := <-queued:
+			if !errors.Is(err, remote.ErrInvalid) {
+				t.Errorf("the fetch queued on a flow then closed yielded %v, want remote.ErrInvalid", err)
+			}
+		default:
+			t.Error("the fetch queued on a flow then closed had not returned, want it refused")
 		}
 		release()
 		<-holder
 	})
 }
 
+// A fetch throttled once and queued again after its backoff, behind another
+// flow's fetch holding the pool of one, whose only caller then leaves, gives
+// back nothing it does not hold: once the other fetch ends, no worker is
+// busy and nothing is queued. The flight's own wait takes the requeued entry
+// out, not its last caller.
+func TestFetchLeftWhileRequeuedLeavesTheWorkersBalanced(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e := newFetchEnv(t, 1)
+		a, _, _ := e.putBlock(t, 1)
+		b, _, _ := e.putBlock(t, 2)
+		defer e.w.Inject(memory.Rule{Op: "get", Name: a, Count: 1}, memory.Fail(remote.ErrThrottled))()
+		held := make(chan struct{})
+		defer e.w.Inject(memory.Rule{Op: "get", Name: b}, memory.Hold(0, held))()
+		ctx, cancel := context.WithCancel(t.Context())
+		left := fetchAsync(e.f.Fetch(ctx, a, nil))
+		synctest.Wait() // a's first try throttled, its worker given back for the backoff
+		other := openFlow(t, e.s, e.id)
+		holder := fetchAsync(other.Fetch(t.Context(), b, nil))
+		time.Sleep(time.Second) // on the bubble's clock: past a's backoff, short of the first-byte bound
+		if q := e.storeStats(t).QueueDepth.Demand; q != 1 {
+			t.Fatalf("demand queue depth with a requeued behind the held fetch = %d, want 1", q)
+		}
+		cancel()
+		if res := <-left; len(res.errs) != 1 || !errors.Is(res.errs[0], context.Canceled) {
+			t.Errorf("the requeued fetch whose ctx ended yielded %v, want context.Canceled once", res.errs)
+		}
+		close(held)
+		<-holder
+		synctest.Wait()
+		if st := e.storeStats(t); st.WorkersBusy != 0 || st.QueueDepth.Demand != 0 {
+			t.Errorf("busy workers %d and demand queue depth %d once both fetches ended, want 0 and 0", st.WorkersBusy, st.QueueDepth.Demand)
+		}
+	})
+}
+
 // A warm fetch of 64 chunks allocates no more than one of 4: nothing is
 // allocated per chunk.
 func TestFetchAllocatesNothingPerChunk(t *testing.T) {
+	if prof.RaceEnabled {
+		t.Skip("the race detector allocates on its own; run this without it")
+	}
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
 		e := newFetchEnv(t, 1)

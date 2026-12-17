@@ -260,9 +260,11 @@ type call struct {
 	since time.Duration // when the call queued
 	start time.Duration // when it was dispatched
 
-	// fl, while the call is a queued fetch, is its flight: dispatching it
-	// starts the flight's goroutine, and refusing it ends the flight, in
-	// place of the wake-up. Cleared at either.
+	// fl, while the call is a fetch not yet dispatched, is its flight:
+	// dispatching it starts the flight's goroutine, and refusing it ends the
+	// flight, in place of the wake-up. Cleared under the lock by either, or
+	// by the flight's last caller taking it out of its queue. Until it is
+	// cleared, the call's flow may be rebound under the lock.
 	fl *flight
 }
 
@@ -352,8 +354,7 @@ func (h *half) wait(ctx context.Context, cl *call) error {
 		case cl.e.Refused == sched.None:
 			// Dispatched before the lock was taken: no attempt runs, so
 			// the worker goes back uncharged.
-			h.s.Done(&cl.e, 0)
-			h.hold(cl, -1)
+			h.giveBack(cl)
 		default:
 			return cl.e.Refused
 		}
@@ -397,6 +398,13 @@ func (h *half) done(cl *call, moved int64, inStore *time.Duration) {
 	h.dispatch()
 }
 
+// giveBack returns the worker of a call dispatched that runs no attempt,
+// uncharged. The caller holds the lock.
+func (h *half) giveBack(cl *call) {
+	h.s.Done(&cl.e, 0)
+	h.hold(cl, -1)
+}
+
 // dispatch wakes each entry the scheduler dispatches until no worker is free
 // or nothing may run. The caller holds the lock.
 func (h *half) dispatch() {
@@ -413,7 +421,7 @@ func (h *half) dispatch() {
 			// Counted before go, by a goroutine inside the syncer, so Close
 			// waits for the flight even once its callers have left.
 			cl.fl = nil
-			cl.f.p.hold()
+			cl.f.p.enterHeld()
 			go fl.run()
 			continue
 		}
