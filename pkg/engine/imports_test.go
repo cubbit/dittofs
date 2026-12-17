@@ -44,7 +44,8 @@ var allowed = map[string][]string{
 	// The test fixture composes the engine over the real journal, its seam and
 	// profiler, the real store on an in-memory kv.KV, and a test clock. The
 	// unit tests' start failure tests, and the fixture's rows of the self-fence,
-	// put the fault-injecting kv.KV under that store.
+	// put the fault-injecting kv.KV under that store. The salvage export's
+	// tests fail a read with a storage fault under the real journal.
 	module + "pkg/journal/journaltest":     {"enginetest", internalTests, unitTests},
 	module + "pkg/journal/journaltest/kit": {"enginetest", unitTests},
 	module + "internal/prof":               {"enginetest", unitTests},
@@ -64,8 +65,7 @@ var allowed = map[string][]string{
 	module + "internal/archtest": {internalTests},
 	// The salvage export's tests seal through the real key provider over a
 	// key file, and read the export back as an operator's tool would,
-	// unwrapping its key with the master key; a failing read is a storage
-	// fault under the real journal.
+	// unwrapping its key with the master key.
 	module + "internal/keyfile":            {unitTests},
 	module + "pkg/keyprovider":             {unitTests},
 	module + "pkg/transform/keys":          {unitTests},
@@ -149,6 +149,9 @@ func TestImportRuleRefusesFilesystemAndOpenState(t *testing.T) {
 		{module + "pkg/vfs/vfstest", false},
 		{module + "internal/vfs", false},
 		{module + "pkg/journal/journaltest", false},
+		{module + "pkg/journal/journaltest/kit", false},
+		{module + "internal/keyfile", false},
+		{module + "pkg/transform/keys/provider", false},
 		{module + "pkg/journal", true},
 		{module + "pkg/engine/enginetest", true},
 		{module + "pkg/metadata/entity", true},

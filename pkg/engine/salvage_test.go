@@ -500,7 +500,7 @@ func (h missingHandle) ReadAt(ctx context.Context, id journal.FileID, off int64,
 
 // misheldJournal is a fault around the fake journal: its handle's reads of file
 // report the first held range one byte wider than the read, or, with shift,
-// starting one byte into it at the read's length.
+// starting one byte into it with its own length.
 type misheldJournal struct {
 	engine.Journal
 	file  journal.FileID
