@@ -75,7 +75,14 @@ func (c *Core) Segments() []SegmentRow {
 			Unreclaimed: reclaim.Unreclaimed(r.Size, b.Held+b.Retained),
 		}
 		if c.unread.Suspect(r.ID) {
-			row.Suspect, row.Unread = true, c.unread.Ranges(r.ID)
+			row.Suspect = true
+			// Only the ranges no read has answered: a verified one still
+			// gates its file but read, so nothing reports it unread.
+			for _, ref := range c.unread.Refs(r.ID) {
+				if !ref.Verified {
+					row.Unread = append(row.Unread, ref.SegmentRange)
+				}
+			}
 		}
 		out = append(out, row)
 	}

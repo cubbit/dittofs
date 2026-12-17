@@ -466,6 +466,17 @@ func (s *Set) Due(now, every time.Duration) (due []Ref, next time.Duration) {
 	return due, next
 }
 
+// Attempted stamps ref's range as tried at now: the time a re-read of it
+// ended, which its next periodic re-read counts from.
+func (s *Set) Attempted(ref Ref, now time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if held, ok := s.entries[ref.Segment][ref.Off]; ok {
+		held.Tried = now
+		s.entries[ref.Segment][ref.Off] = held
+	}
+}
+
 // Suspected returns a channel that receives once a segment becomes suspect
 // after the last receive.
 func (s *Set) Suspected() <-chan struct{} { return s.suspected }

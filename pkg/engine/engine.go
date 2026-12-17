@@ -428,6 +428,7 @@ func (e *Engine) Stats() Stats {
 	table := e.table()
 	conds := e.conditions()
 
+	var unread []unreadRange
 	for _, j := range js { // Start serves one device: journals[0] is Devices[0]'s
 		dir := e.d.Devices[0]
 		js := s.Journals[dir]
@@ -459,11 +460,9 @@ func (e *Engine) Stats() Stats {
 		}
 		// The per-segment walk runs only while the journal counts a suspect
 		// segment; with none, every range it raised has cleared.
-		var unread []Condition
 		if st.SuspectSegments > 0 {
-			unread = unreadRangeConditions(j.j.Segments(), dir, id)
+			unread = append(unread, unreadRangeConditions(j.j.Segments(), dir, id)...)
 		}
-		js.Conditions = append(js.Conditions, e.unreadRaised.stamp(unread, e.d.Clock.Now())...)
 		// ponytail: every journal condition the set holds is reported for
 		// the one device Start serves, as Start's own ponytail says. Key
 		// them by the group commit's journal once Start serves more.
@@ -474,6 +473,14 @@ func (e *Engine) Stats() Stats {
 			}
 		}
 		s.Journals[dir] = js
+	}
+	// One stamp over every journal's ranges, so one device's report never
+	// clears another's.
+	e.unreadRaised.stamp(unread, e.d.Clock.Now())
+	for _, r := range unread {
+		js := s.Journals[r.dir]
+		js.Conditions = append(js.Conditions, r.c)
+		s.Journals[r.dir] = js
 	}
 
 	for _, c := range conds {

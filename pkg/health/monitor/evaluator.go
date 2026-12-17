@@ -16,10 +16,11 @@ import (
 //
 // ponytail: the evaluator holds only the sources the node adds, and the
 // watchdog covers only the loops the node starts; the engine's work scheduler
-// and an evaluator loop of its own are not watched, and conditions carry no
-// severity or since. Ceiling: RFC 25's full registry. Upgrade path: RFC 25's
-// own plan, which adds severity and since to the contract's Condition and
-// extends this package without changing what is built here.
+// and an evaluator loop of its own are not watched, conditions carry no
+// severity, and the evaluator does not export a condition's Since yet.
+// Ceiling: RFC 25's full registry. Upgrade path: RFC 25's own plan, which
+// adds severity to the contract's Condition, exports Since, and extends this
+// package without changing what is built here.
 type Evaluator struct {
 	mu      sync.Mutex
 	sources []health.Source
