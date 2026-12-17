@@ -1138,6 +1138,10 @@ func (ks *kindState) collectOffloadedMarks(scans []segmentScan) {
 	ks.offloadedMarks = marks
 }
 
+// ponytail: dropOffloaded clones and re-sorts the file's whole mark list for
+// each fill drop and recordOffloaded folds every mark for each drop; upgrade
+// to a per-file mark structure when a damage-heavy open shows it.
+//
 // dropOffloaded computes the offloaded bit of a corrupt write or fill drop
 // from the file's effective marks in sequence order: an unmark clears what an
 // offloaded record or a fill's own mark set. A fill drop's own mark is added
@@ -1223,8 +1227,9 @@ type filePayloads struct {
 }
 
 // verifyPayloads is the open's content-payload check over the segments it
-// scans (never a catalogued segment, whose content payloads stay for the
-// serving read). It reads every live write and fill at open: a record a
+// scans (never a catalogued segment's ordinary content, whose payloads stay
+// for the serving read; a superseded loss's kept remainder is still checked
+// wherever it sits). It reads every live write and fill at open: a record a
 // synced superseded loss names starts with the runs that loss leaves, and
 // every other record starts with its whole extent wherever the segment
 // proves it synced. A record wholly covered by a higher-precedence write,
@@ -1240,6 +1245,14 @@ type filePayloads struct {
 // the filter withholds that exact copy by location, never the seq it shares
 // with a healthy twin elsewhere. A read no bounded attempt cleared refuses
 // the open on the ranges the reader collected, never as a corrupt verdict.
+//
+// decision: a partly-superseded record's kept run still verifies the
+// record's whole payload, for the format's one checksum covers the whole
+// record; a record its loss extents cover whole, one another rule withholds
+// whole, or one a removal, release or mark names is verified not at all.
+// The whole-payload verify is the ceiling this pays for keeping the format's
+// one checksum; overturned by a ruled checksum per payload piece, which a
+// partly-superseded record could then verify by.
 //
 // ponytail: each file's records sort once and meet a segmented cover set
 // whose spans only grow, so a live candidate costs one O(log n) query plus
@@ -1264,7 +1277,7 @@ func (ks *kindState) verifyPayloads(rd *reader, identity core.JournalID, scans [
 	total := 0
 	for i := range scans {
 		sc := &scans[i]
-		if sc.Gone || sc.SealedByCatalog {
+		if sc.Gone {
 			continue
 		}
 		for _, rec := range sc.Records {
@@ -1283,7 +1296,11 @@ func (ks *kindState) verifyPayloads(rd *reader, identity core.JournalID, scans [
 			}
 			c := &payloadCandidate{rec: rec, scan: sc, synced: true}
 			base := core.Extent{Off: rec.Off, Len: rec.Len}
-			if sup, named := ks.superseded[rec.Numbers.Seq]; named {
+			sup, named := ks.superseded[rec.Numbers.Seq]
+			if sc.SealedByCatalog && !named {
+				continue
+			}
+			if named {
 				c.rem = keptRuns(base, sup.extents)
 				c.fromSuperseded, c.synced = true, sup.synced
 				if len(c.rem) == 0 {
@@ -1723,6 +1740,10 @@ func mergeKindsDrops(settled tails, scans []segmentScan, ks *kindState) tails {
 // joins the covered spans so its range still tiles, and it returns the kept
 // and dead drops so the second rebuild pass can reconsider the dead under
 // the fresh scans.
+// ponytail: each non-kinds drop walks every scan's records of its file and
+// each fill drop folds the file's whole mark list, so a damage-heavy open
+// pays drops × records or marks; upgrade to a per-file offset index and a
+// per-file mark sweep when a profile shows it.
 func (ks *kindState) removeDeadContentDrops(scans []segmentScan, drops []corruptRecord) (kept, dead []corruptRecord) {
 	markCovered := func(c corruptRecord) {
 		start, end := c.span()
@@ -1995,6 +2016,12 @@ func verifyContentBody(rd *reader, identity core.JournalID, rec index.Record) (b
 	h, derr := format.DecodeRecordHeader(hb[:n], identity, rec.Segment, int64(rec.At))
 	if derr != nil {
 		return false, nil // the bytes changed under the open: verification fails
+	}
+	if h.Kind != fedFormatKind(rec.Kind) || h.File != rec.File ||
+		h.Extent != (core.Extent{Off: rec.Off, Len: rec.Len}) ||
+		h.Seq != rec.Numbers.Seq || h.Version != rec.Numbers.Version ||
+		h.Tag != rec.Tag || h.Offset != int64(rec.At) {
+		return false, nil // a different record sits where rec did
 	}
 	body := make([]byte, h.BodySize())
 	bn, berr := rd.readBody(name, body, h.Offset+format.RecordHeaderSize)

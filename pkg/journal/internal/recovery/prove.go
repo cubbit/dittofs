@@ -544,6 +544,12 @@ func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID
 		place := index.RecordAt{Segment: sc.ID, Offset: uint32(h.Offset)}
 		if (h.Kind == format.KindWrite || h.Kind == format.KindFill) &&
 			!st.tailRecordLive(*sc, h, verifiedPlaces, failedPlaces, candAt, globalCandAt, pendingSet) {
+			// decision: a dead write or fill is not read and counts as held
+			// for the tail's cut, so a segment may seal over a dead record
+			// whose own bytes were torn; the record is not held or served,
+			// and only a later fault removing its coverer can expose it, when
+			// the seal's proof reports it corrupt. Overturned by a rule that
+			// keeps a dead placement's tear state without reading it.
 			verifiedAt[h.Offset] = true // dead: not read, and never an unheld straddler
 			continue
 		}

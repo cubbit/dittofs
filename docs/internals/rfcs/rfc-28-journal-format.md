@@ -682,7 +682,8 @@ read. A record wholly covered by a write, fill, release, truncate, deallocate, d
 clone target or synced loss record that outranks it ([RFC 1 §4.3](rfc-1-journal.md#4.3%20Versions)), named by a loss record (a `superseded` one
 only over its own extent, [RFC 1 §3.8](rfc-1-journal.md#3.8%20Loss%20events)), or of a
 tag a later forget record names, is not held, and recovery **MUST NOT** verify or
-report its payload. A record a `superseded` loss record names over part of its
+report its payload. Copies of one record with equal numbers are both verified
+where scanned, for neither outranks the other. A record a `superseded` loss record names over part of its
 extent is still held over the rest, so recovery verifies that rest, and if it is
 corrupt drops it with a loss record of its own over each run of it, as for any
 corrupt record ([§3.3](#3.3%20Torn%20and%20corrupt%20records)): the `superseded` one outranks older content only over
@@ -1055,13 +1056,13 @@ threshold stays open: sealing it would cost a footer and a new segment every
 **Recovery does not trust a tail it cannot prove synced.** After the process
 died but the host did not, records written and never synced are still in the
 operating system's cache: they verify at reopen, and a later power loss takes
-them. So in the newest segment of each stream, unless a seal marker proven on the device follows its last record ([§3.3](#3.3%20Torn%20and%20corrupt%20records)), every record past the highest
+them. So in the newest segment of each stream, unless a seal marker proven on the device follows its last record ([§3.3](#3.3%20Torn%20and%20corrupt%20records)), every held record past the highest
 synced-through offset any verifying record names ([§2.3](#2.3%20Records)) — past the last point
 a sync is proven to have reached — is **verified in place** before the journal
 serves: the journal syncs the segment, then re-reads each such record bypassing
 the page cache (direct I/O, [Appendix A](#Appendix%20A%20%E2%80%94%20platform%20profile)) and checks it against its checksums.
 A record that verifies there is on the device and stays where it is. Only a
-record that does not — or every record of the tail, when the sync fails, which is
+record that does not — or every held record of the tail, when the sync fails, which is
 a failed sync window ([RFC 1 §5.3](rfc-1-journal.md#5.3%20A%20failed%20sync)) — **MUST** be re-appended, keeping its numbers
 ([RFC 1 §4.3](rfc-1-journal.md#4.3%20Versions)), from a copy that verified at the first read, to a spare that is
 then synced; one that verified at neither read is dropped by
@@ -1300,7 +1301,7 @@ its synced loss cuts content of a strictly lower version over the runs still
 held, so a record it wholly covers below that version is not held and is
 neither verified nor reported, while a record at the same version with a lower
 sequence stays held and is verified in turn. A record of a newest unsealed
-segment's unproven tail is judged by the tail proof below, torn unless a seal
+segment's unproven tail is judged by the tail proof ([§3.1](#3.1%20Rebuilding)), torn unless a seal
 or sync mark proves it synced, and a record that is not held is not verified
 ([§2.3](#2.3%20Records)).
 
@@ -2217,7 +2218,7 @@ each region has its own required outcome:
 - a record header or live payload: caught at open by a scan, otherwise on the
   read that would serve it; the extent is dropped and reported as data loss or
   as repairable, by its offloaded bit ([§3.3](#3.3%20Torn%20and%20corrupt%20records)), or, for a header §3.3's scan finds corrupt,
-  run through the engine's metadata reconcile ([§3.3](#3.3%20Torn%20and%20corrupt%20records)); a payload flips in an
+  run through the engine's metadata reconcile ([§3.3](#3.3%20Torn%20and%20corrupt%20records)); a payload flip in an
   unproven tail record that no seal or sync mark proves synced is torn and cut,
   never reported;
 - a catalog entry, footer or trailer: recovery scans the segment instead

@@ -686,7 +686,7 @@ func TestConfineRottenSkipsCoveredPayloads(t *testing.T) {
 	atDeallocate := atPunched + format.RecordSize(format.KindWrite, 64)
 	atKept := atDeallocate + int64(raw.RecordHeaderSize)
 	seg := buildSeg(1, overwritten, winner, punched, deallocate, kept)
-	payloadAt := func(recAt int64) int64 { return recAt + raw.WriteMTimeOffset + 8 }
+	payloadAt := func(recAt int64) int64 { return recAt + raw.WriteMTimeOffset + raw.WriteMTimeSize }
 	seg[payloadAt(atOverwritten)+3] ^= 0xff
 	seg[payloadAt(atPunched)+5] ^= 0xff
 	r := plantSealedPredecessor(t, seg, writeRec(105, 205, 0x300, 16))
@@ -769,7 +769,7 @@ func TestVerifyPayloadsSkipsEveryHoldingCover(t *testing.T) {
 	const off, length = 0x100, 64
 	target := writeRec(100, 200, off, length)
 	atTarget := int64(format.SegmentHeaderSize)
-	payloadAt := atTarget + raw.WriteMTimeOffset + 8
+	payloadAt := atTarget + raw.WriteMTimeOffset + raw.WriteMTimeSize
 	targetPayload := [2]int64{payloadAt, payloadAt + length}
 
 	cases := []struct {
@@ -824,7 +824,7 @@ func TestVerifyPayloadsSkipsEveryHoldingCover(t *testing.T) {
 			atKept := int64(len(buildSeg(1, recs...)))
 			seg := buildSeg(1, append(recs, kept)...)
 			seg[payloadAt+3] ^= 0xff
-			keptPayload := [2]int64{atKept + raw.WriteMTimeOffset + 8, atKept + raw.WriteMTimeOffset + 8 + 32}
+			keptPayload := [2]int64{atKept + raw.WriteMTimeOffset + raw.WriteMTimeSize, atKept + raw.WriteMTimeOffset + raw.WriteMTimeSize + 32}
 			r := plantSealedPredecessor(t, seg, writeRec(400, 400, 0x200, 16))
 			reads := newReadsOf(r.seam.FS())
 			deps := r.runDeps()
@@ -864,7 +864,7 @@ func TestVerifyPayloadsConfinesOnlyHeldRunsOfAPartiallyCoveredRecord(t *testing.
 	winner := writeRec(101, 201, 0x120, 32)
 	seg := buildSeg(1, target, winner)
 	atTarget := int64(format.SegmentHeaderSize)
-	seg[atTarget+raw.WriteMTimeOffset+8+3] ^= 0xff
+	seg[atTarget+raw.WriteMTimeOffset+raw.WriteMTimeSize+3] ^= 0xff
 	r := plantSealedPredecessor(t, seg, writeRec(102, 202, 0x300, 16))
 	st := runTails(t, r)
 
@@ -891,10 +891,10 @@ func TestVerifyPayloadsConfinesRottenOverlappingWritesByVersion(t *testing.T) {
 		newer := writeRec(101, 201, 0x100, 64)
 		atOlder := int64(format.SegmentHeaderSize)
 		atNewer := atOlder + format.RecordSize(format.KindWrite, 64)
-		olderPayload := [2]int64{atOlder + raw.WriteMTimeOffset + 8, atOlder + raw.WriteMTimeOffset + 8 + 64}
+		olderPayload := [2]int64{atOlder + raw.WriteMTimeOffset + raw.WriteMTimeSize, atOlder + raw.WriteMTimeOffset + raw.WriteMTimeSize + 64}
 		seg := buildSeg(1, older, newer)
 		seg[olderPayload[0]+3] ^= 0xff
-		seg[atNewer+raw.WriteMTimeOffset+8+5] ^= 0xff
+		seg[atNewer+raw.WriteMTimeOffset+raw.WriteMTimeSize+5] ^= 0xff
 		r := plantSealedPredecessor(t, seg, writeRec(102, 202, 0x300, 16))
 		reads := newReadsOf(r.seam.FS())
 		deps := r.runDeps()
@@ -925,8 +925,8 @@ func TestVerifyPayloadsConfinesRottenOverlappingWritesByVersion(t *testing.T) {
 		atOlder := int64(format.SegmentHeaderSize)
 		atNewer := atOlder + format.RecordSize(format.KindWrite, 64)
 		seg := buildSeg(1, older, newer)
-		seg[atOlder+raw.WriteMTimeOffset+8+3] ^= 0xff
-		seg[atNewer+raw.WriteMTimeOffset+8+5] ^= 0xff
+		seg[atOlder+raw.WriteMTimeOffset+raw.WriteMTimeSize+3] ^= 0xff
+		seg[atNewer+raw.WriteMTimeOffset+raw.WriteMTimeSize+5] ^= 0xff
 		r := plantSealedPredecessor(t, seg, writeRec(102, 202, 0x300, 16))
 		st := runTails(t, r)
 
@@ -954,8 +954,8 @@ func TestTheSecondPassReusesTheFirstPassPayloadRead(t *testing.T) {
 	a.SyncedThrough = uint64(endA)
 	b := writeRec(201, 201, 0x8100, 64)
 	seg := buildSeg(2, a, b)
-	payloadAt := int64(format.SegmentHeaderSize) + raw.WriteMTimeOffset + 8
-	seg[endA+raw.WriteMTimeOffset+8+3] ^= 0xff // B's payload rots, tearing the unproven tail
+	payloadAt := int64(format.SegmentHeaderSize) + raw.WriteMTimeOffset + raw.WriteMTimeSize
+	seg[endA+raw.WriteMTimeOffset+raw.WriteMTimeSize+3] ^= 0xff // B's payload rots, tearing the unproven tail
 
 	r := newRig(t)
 	r.writeFormat()
@@ -993,8 +993,8 @@ func TestTheSecondPassConfinesARecordItsTornCovererHid(t *testing.T) {
 	newer.SyncedThrough = uint64(endOlder)
 	atNewer := endOlder
 	seg := buildSeg(2, older, newer)
-	seg[atOlder+raw.WriteMTimeOffset+8+2] ^= 0xff
-	seg[atNewer+raw.WriteMTimeOffset+8+4] ^= 0xff
+	seg[atOlder+raw.WriteMTimeOffset+raw.WriteMTimeSize+2] ^= 0xff
+	seg[atNewer+raw.WriteMTimeOffset+raw.WriteMTimeSize+4] ^= 0xff
 
 	r := newRig(t)
 	r.writeFormat()
@@ -1020,7 +1020,7 @@ func TestTheSecondPassConfinesARecordItsTornCovererHid(t *testing.T) {
 // order, an older mark does not apply, and an unmark clears it.
 func TestScannedPredecessorDropOffloadedBitFollowsMarks(t *testing.T) {
 	write := writeRec(100, 200, 0, 64)
-	corruptAt := int64(format.SegmentHeaderSize) + raw.WriteMTimeOffset + 8 + 2
+	corruptAt := int64(format.SegmentHeaderSize) + raw.WriteMTimeOffset + raw.WriteMTimeSize + 2
 	mark := func(kind uint8, seq, version uint64) raw.Record {
 		return rec(kind, func(r *raw.Record) {
 			r.FileID = write.FileID
@@ -1064,7 +1064,7 @@ func TestVerifyPayloadsJudgesRemaindersByHeldRuns(t *testing.T) {
 		loss := plantLossRec(tailFile(), 60, 61, 5, 0, 64, 1|4<<8)
 		winner := writeRec(70, 6, winnerOff, winnerLen)
 		seg := buildSeg(1, target, loss, winner)
-		seg[format.SegmentHeaderSize+raw.WriteMTimeOffset+8+70] ^= 0xff // the kept run's payload rots
+		seg[format.SegmentHeaderSize+raw.WriteMTimeOffset+raw.WriteMTimeSize+70] ^= 0xff // the kept run's payload rots
 		return seg
 	}
 
@@ -1084,7 +1084,7 @@ func TestVerifyPayloadsJudgesRemaindersByHeldRuns(t *testing.T) {
 		if p, ok := st.Rebuilt.Index.Lookup(tailFile(), 64); !ok || p.Seq != 70 {
 			t.Errorf("Lookup at 64 = %+v (%v), want the later write 70", p, ok)
 		}
-		payloadAt := int64(format.SegmentHeaderSize) + raw.WriteMTimeOffset + 8
+		payloadAt := int64(format.SegmentHeaderSize) + raw.WriteMTimeOffset + raw.WriteMTimeSize
 		for _, rd := range reads.saw() {
 			kind, id := format.ClassifyName(rd.name)
 			if kind == format.NameSegment && id == 1 && rd.off+rd.n > payloadAt+64 && rd.off < payloadAt+128 {
@@ -1119,7 +1119,7 @@ func TestDeadTailWriteCoveredFromAnotherPendingTailIsNotRead(t *testing.T) {
 	newer := writeRec(20, 10, 0x100, 64)
 	unrelated := writeRec(30, 20, 0x200, 32)
 	atOlder := int64(format.SegmentHeaderSize)
-	olderPayload := [2]int64{atOlder + raw.WriteMTimeOffset + 8, atOlder + raw.WriteMTimeOffset + 8 + 64}
+	olderPayload := [2]int64{atOlder + raw.WriteMTimeOffset + raw.WriteMTimeSize, atOlder + raw.WriteMTimeOffset + raw.WriteMTimeSize + 64}
 	seg2 := buildSeg(2, older, unrelated)
 	seg2[olderPayload[0]+2] ^= 0xff
 	seg3 := buildSeg(3, newer)
@@ -1154,7 +1154,7 @@ func TestDeadTailWriteBelowAnotherSegmentsSyncPointIsNotRead(t *testing.T) {
 	older := writeRec(10, 5, 0x100, 64)
 	newer := writeRec(20, 10, 0x100, 64)
 	atOlder := int64(format.SegmentHeaderSize)
-	olderPayload := [2]int64{atOlder + raw.WriteMTimeOffset + 8, atOlder + raw.WriteMTimeOffset + 8 + 64}
+	olderPayload := [2]int64{atOlder + raw.WriteMTimeOffset + raw.WriteMTimeSize, atOlder + raw.WriteMTimeOffset + raw.WriteMTimeSize + 64}
 	seg2 := buildSeg(2, older)
 	seg2[olderPayload[0]+2] ^= 0xff
 	endNewer := int64(format.SegmentHeaderSize) + format.RecordSize(format.KindWrite, 64)
@@ -1247,6 +1247,37 @@ func TestAConfinedRottenRecordANamedLossCoversLeavesNoDrop(t *testing.T) {
 	}
 }
 
+// TestCataloguedSupersededRemainderIsVerifiedAtOpen holds that a partly
+// superseded record in a catalogued segment verifies its kept run at open,
+// as RFC 28 §2.3 requires for a record still held over the rest.
+func TestCataloguedSupersededRemainderIsVerifiedAtOpen(t *testing.T) {
+	file := tailFile()
+	target := writeRec(60, 5, 0, 128)
+	loss := plantLossRec(file, 60, 61, 5, 0, 64, 1|4<<8)
+	b, _ := buildSealed(1, target, loss)
+	b[format.SegmentHeaderSize+raw.WriteMTimeOffset+raw.WriteMTimeSize+70] ^= 0xff // the kept run's payload rots
+	succ := writeRec(300, 300, 0x200, 16)
+	succ.Identity, succ.Segment, succ.RecordOffset = journalID, 2, uint32(format.SegmentHeaderSize)
+	seg2 := append(raw.SegmentHeader{Identity: journalID, ID: 2, Predecessor: 1}.Bytes(), succ.Bytes()...)
+	r := newRig(t)
+	r.writeFormat()
+	r.plantSeg(1, b)
+	r.plantSeg(2, seg2)
+	st := runTails(t, r)
+
+	if got := st.Tails.Corrupt; len(got) != 1 || got[0].Segment != 1 ||
+		got[0].Drop.Header.Seq != 60 || !got[0].Drop.Synced ||
+		got[0].Drop.Header.Extent != (core.Extent{Off: 64, Len: 64}) {
+		t.Errorf("Corrupt got %+v, want one synced corrupt drop of seq 60 over its kept run [64,128)", got)
+	}
+	if got := st.Tails.Damaged; !slices.Equal(got, []core.SegmentID{1}) {
+		t.Errorf("Damaged got %v, want [1]", got)
+	}
+	if p, ok := st.Rebuilt.Index.Lookup(file, 64); ok {
+		t.Errorf("Lookup at 64 = %+v, want a miss: the rotten kept run holds nothing", p)
+	}
+}
+
 // TestDeadTailWriteIsNotReadOrReported holds the liveness rule in the newest
 // unproven tail: a lower write wholly covered by a healthy higher write is
 // dead, so its rotten payload is neither read nor reported, with or without
@@ -1257,7 +1288,7 @@ func TestDeadTailWriteIsNotReadOrReported(t *testing.T) {
 	atOlder := int64(format.SegmentHeaderSize)
 	atNewer := atOlder + format.RecordSize(format.KindWrite, 64)
 	endNewer := atNewer + format.RecordSize(format.KindWrite, 64)
-	payloadAt := atOlder + raw.WriteMTimeOffset + 8
+	payloadAt := atOlder + raw.WriteMTimeOffset + raw.WriteMTimeSize
 	deadPayload := [2]int64{payloadAt, payloadAt + 64}
 
 	for _, tc := range []struct {
@@ -1316,7 +1347,7 @@ func TestTheSecondPassRestoresADropItsTornTwinSubtracted(t *testing.T) {
 	twin.Identity, twin.Segment, twin.RecordOffset = journalID, 2, uint32(format.SegmentHeaderSize)
 	seg2 := append(raw.SegmentHeader{Identity: journalID, ID: 2, Predecessor: 1}.Bytes(), twin.Bytes()...)
 	atTwin := int64(format.SegmentHeaderSize)
-	seg2[atTwin+raw.WriteMTimeOffset+8+2] ^= 0xff // twin payload rots, so the proof tears it
+	seg2[atTwin+raw.WriteMTimeOffset+raw.WriteMTimeSize+2] ^= 0xff // twin payload rots, so the proof tears it
 
 	r := newRig(t)
 	r.writeFormat()
@@ -1348,7 +1379,7 @@ func TestAMarkProvenCorruptWriteIsWithheldAndOffloaded(t *testing.T) {
 	})
 	seg := buildSeg(2, write, offloaded)
 	atWrite := int64(format.SegmentHeaderSize)
-	seg[atWrite+raw.WriteMTimeOffset+8+3] ^= 0xff
+	seg[atWrite+raw.WriteMTimeOffset+raw.WriteMTimeSize+3] ^= 0xff
 	end := int64(len(seg))
 	mark := []core.SyncMark{{Stream: 1, Segment: 2, Through: end, Offset: end, Sequence: 201}}
 
@@ -1378,7 +1409,7 @@ func TestDeadTailWriteCoveredFromAnotherSegmentIsNotRead(t *testing.T) {
 	newer := writeRec(20, 10, 0x100, 64)
 	atOlderRecord := int64(format.SegmentHeaderSize)
 	olderEnd := atOlderRecord + format.RecordSize(format.KindWrite, 64)
-	deadPayload := [2]int64{atOlderRecord + raw.WriteMTimeOffset + 8, atOlderRecord + raw.WriteMTimeOffset + 8 + 64}
+	deadPayload := [2]int64{atOlderRecord + raw.WriteMTimeOffset + raw.WriteMTimeSize, atOlderRecord + raw.WriteMTimeOffset + raw.WriteMTimeSize + 64}
 
 	unrelated := writeRec(30, 20, 0, 32)
 	unrelated.FileID = core.NewFileID([16]byte{9}).Bytes()

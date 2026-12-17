@@ -227,7 +227,7 @@ func TestRFC28C_PayloadRotInAScannedSegmentIsACorruptLoss(t *testing.T) {
 	if !ok {
 		t.Fatalf("the record at %d of %s does not parse", loc.Offset, name)
 	}
-	flipAt(t, f, name, loc.Offset+raw.WriteMTimeOffset+8+int64(len(rotted.p))/2)
+	flipAt(t, f, name, loc.Offset+raw.WriteMTimeOffset+raw.WriteMTimeSize+int64(len(rotted.p))/2)
 	flipBit(t, f, name, int64(len(hdr))-raw.TrailerSize, 0) // no catalog: the open scans the segment
 
 	if err := f.TryReopen(); err != nil {
@@ -1622,7 +1622,7 @@ func TestRFC28C_SealMarkerCopiedIntoAPayload(t *testing.T) {
 	// time and its payload, which ends 8-aligned. The marker names the
 	// payload's first byte there, so it verifies exactly where it lies.
 	slot := loc.Offset + raw.RecordHeaderSize + 8 + size
-	marker := raw.SealMarker{Identity: journalIdentity(t, f), Segment: uint64(loc.Segment), Offset: uint64(slot + raw.WriteMTimeOffset + 8)}
+	marker := raw.SealMarker{Identity: journalIdentity(t, f), Segment: uint64(loc.Segment), Offset: uint64(slot + raw.WriteMTimeOffset + raw.WriteMTimeSize)}
 	p := append(marker.Bytes(), pattern(fmtTag("m", 0, 0, size), size-raw.SealMarkerSize)...)
 	write(t, h, id, size, p)
 
