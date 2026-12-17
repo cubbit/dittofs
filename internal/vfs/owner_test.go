@@ -13,6 +13,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/settings"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/vfs"
+	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
 )
 
 // ownerShares is a share over a real identity server, its NFSv4 domain
@@ -177,5 +178,103 @@ func TestChownToBareNumber(t *testing.T) {
 	f = chown(r.Handle, 123, 456)
 	if f.Owner != carol.Principal || f.Group != staff.Principal {
 		t.Errorf("owner %v, group %v after a chown to 123:456 once records hold them; want carol %v and staff %v", f.Owner, f.Group, carol.Principal, staff.Principal)
+	}
+}
+
+// An owner or group a change names by spelling is found only once the call
+// is admitted: a caller the share refuses gets the same refusal whether the
+// owner string names a principal or no one, and an admitted caller's
+// SetAttr, Create and creating Open set the owner it names, or answer
+// ErrUnknownPrincipal for one no principal holds.
+func TestOwnerSpellingsAreFoundAfterAdmission(t *testing.T) {
+	s := ownerShares(t)
+	ctx := t.Context()
+	admin := proven(s.fs.Admin.Principal, inLab)
+	alice := s.user(t, "alice", "1500", s.share, entity.AccessReadWrite)
+	stranger := proven(s.user(t, "stranger", "1700", s.share, entity.AccessNone).Principal, inLab)
+	r, err := s.Create(ctx, admin, s.fs.Root, []byte("f"), vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: entity.Attrs{}.WithMode(0o644)})
+	s.must(t, err)
+	owner := func(text string) vfs.Owners {
+		return vfs.Owners{Owner: &vfs.Spelling{Scheme: vfs.SchemeOwner, Text: text}}
+	}
+	setAttr := func(c vfs.Call, text string) error {
+		_, err := s.SetAttr(ctx, c, vfs.Target{H: r.Handle}, vfs.AttrChange{Owners: owner(text)})
+		return err
+	}
+	create := func(c vfs.Call, text string) (vfs.Handle, error) {
+		cr, err := s.Create(ctx, c, s.fs.Root, []byte("by-"+text), vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: entity.Attrs{}.WithMode(0o644), Owners: owner(text)})
+		return cr.Handle, err
+	}
+	// An open is made from a connected client.
+	connected := func(c vfs.Call) vfs.Call {
+		t.Helper()
+		info := vfs.ClientInfo{Protocol: entity.ProtocolSMB, Name: []byte("pc"), Boot: [8]byte{1}, Recovery: entity.RecoverReconnect}
+		p, err := s.Propose(ctx, c, info)
+		s.must(t, err)
+		info.Proposal = &p
+		id, _, err := s.Connect(ctx, c, info, &vfstest.Callbacks{})
+		s.must(t, err)
+		c = smbCall(c)
+		c.Client = id
+		return c
+	}
+	adminSMB := connected(admin)
+	open := func(c vfs.Call, text string) (vfs.Handle, error) {
+		if c.Client == 0 {
+			c.Client = adminSMB.Client // a refused caller's open is refused at admission, before its client is read
+			c = smbCall(c)
+		}
+		req := byName(s.fs.Root, "opened-by-"+text, vfs.CreateNew, entity.ReadData)
+		req.Create.Owners = owner(text)
+		req.Backup = true // an SMB open is privileged, to make a file another principal owns, only with backup intent
+		or, err := s.Open(ctx, c, req)
+		return or.Ref.Handle, err
+	}
+	const held, unheld = "alice@corp.example", "nobody-here@corp.example"
+	for _, text := range []string{held, unheld} {
+		if err := setAttr(stranger, text); !errors.Is(err, vfs.ErrAccess) {
+			t.Errorf("a refused caller's SetAttr to owner %s: %v, want admission's ErrAccess", text, err)
+		}
+		if _, err := create(stranger, text); !errors.Is(err, vfs.ErrAccess) {
+			t.Errorf("a refused caller's Create owned by %s: %v, want admission's ErrAccess", text, err)
+		}
+		if _, err := open(stranger, text); !errors.Is(err, vfs.ErrAccess) {
+			t.Errorf("a refused caller's creating Open owned by %s: %v, want admission's ErrAccess", text, err)
+		}
+	}
+
+	if err := setAttr(admin, unheld); !errors.Is(err, vfs.ErrUnknownPrincipal) {
+		t.Errorf("SetAttr to owner %s: %v, want ErrUnknownPrincipal", unheld, err)
+	}
+	if _, err := create(admin, unheld); !errors.Is(err, vfs.ErrUnknownPrincipal) {
+		t.Errorf("Create owned by %s: %v, want ErrUnknownPrincipal", unheld, err)
+	}
+	if _, err := open(adminSMB, unheld); !errors.Is(err, vfs.ErrUnknownPrincipal) {
+		t.Errorf("creating Open owned by %s: %v, want ErrUnknownPrincipal", unheld, err)
+	}
+	for _, name := range []string{"by-" + unheld, "opened-by-" + unheld} {
+		if _, _, err := s.Lookup(ctx, admin, s.fs.Root, []byte(name)); !errors.Is(err, vfs.ErrNotFound) {
+			t.Errorf("after the refusal for its owner, %s looks up %v, want ErrNotFound: nothing made", name, err)
+		}
+	}
+	s.must(t, setAttr(admin, held))
+	ownerOf := func(h vfs.Handle) entity.Principal {
+		t.Helper()
+		f, err := s.GetAttr(ctx, admin, h)
+		s.must(t, err)
+		return f.Owner
+	}
+	if got := ownerOf(r.Handle); got != alice.Principal {
+		t.Errorf("owner after SetAttr to %s = %v, want alice %v", held, got, alice.Principal)
+	}
+	h, err := create(admin, held)
+	s.must(t, err)
+	if got := ownerOf(h); got != alice.Principal {
+		t.Errorf("owner of a Create owned by %s = %v, want alice %v", held, got, alice.Principal)
+	}
+	h, err = open(adminSMB, held)
+	s.must(t, err)
+	if got := ownerOf(h); got != alice.Principal {
+		t.Errorf("owner of a creating Open owned by %s = %v, want alice %v", held, got, alice.Principal)
 	}
 }

@@ -54,18 +54,19 @@ func (h *Handlers) setattr(ctx context.Context, r *core.Request, a setattrArgs) 
 	if attrs, err = h.keepNobody(ctx, r.Call, fh, &a.Attrs, attrs); err != nil {
 		return setattrRes{}, err
 	}
-	if attrs, err = h.attrChange(ctx, r.Call, &a.Attrs, attrs); err != nil {
+	own, err := owners(&a.Attrs)
+	if err != nil {
 		return setattrRes{}, err
 	}
 	acl, err := h.aclSet(ctx, r.Call, &a.Attrs)
 	if err != nil {
 		return setattrRes{}, err
 	}
-	if _, err := h.VFS.SetAttr(ctx, r.Call, t, vfs.AttrChange{Attrs: attrs, ModeMask: a.Attrs.modeMask(), ACL: acl}); err != nil {
+	if _, err := h.VFS.SetAttr(ctx, r.Call, t, vfs.AttrChange{Attrs: attrs, Owners: own, ModeMask: a.Attrs.modeMask(), ACL: acl}); err != nil {
 		// An owner or group change the caller may not make is NFS4ERR_PERM
 		// (RFC 8881 section 18.30.3), as chown(2) answers EPERM, whatever
 		// right the service's walk found missing.
-		if errors.Is(err, vfs.ErrAccess) && attrs.Mask&(vfs.AttrOwner|vfs.AttrGroup) != 0 {
+		if errors.Is(err, vfs.ErrAccess) && (attrs.Mask&(vfs.AttrOwner|vfs.AttrGroup) != 0 || own != vfs.Owners{}) {
 			err = vfs.ErrPerm
 		}
 		// A change applied in part answers, with its error, the attributes

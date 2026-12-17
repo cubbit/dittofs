@@ -181,6 +181,9 @@ func (fs *Filesystem) create(ctx context.Context, c vfs.Call, dir vfs.Handle, na
 		return vfs.CreateResult{}, err
 	}
 	defer release()
+	if ca.Attrs, err = fs.owners(ctx, c, ca.Attrs, ca.Owners); err != nil {
+		return vfs.CreateResult{}, err
+	}
 	unlock, err := fs.locks.Take(ctx, creating(dir))
 	if err != nil {
 		return vfs.CreateResult{}, errContended

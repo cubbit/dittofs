@@ -224,7 +224,7 @@ func (h *Handlers) aclSet(ctx context.Context, c vfs.Call, f *fattr) (*vfs.ACLSe
 // the create: mode_umask beside mode errUmaskMode, a mu_umask past the
 // permission bits errUmaskBits, mode_set_masked errNotSettable, since it is
 // a SETATTR's alone (RFC 8881 section 6.2.5) and a new file has no mode for
-// its mask to keep bits of, and every refusal of attrs, attrChange and
+// its mask to keep bits of, and every refusal of attrs, owners and
 // aclSet. A size is the caller's to clear first where its create sets none.
 func (h *Handlers) createAttrs(ctx context.Context, c vfs.Call, f *fattr, ca *vfs.CreateArgs) error {
 	// rest is f without mode_umask, which attrs, serving SETATTR, refuses.
@@ -251,7 +251,8 @@ func (h *Handlers) createAttrs(ctx context.Context, c vfs.Call, f *fattr, ca *vf
 	if f.has(attrModeUmask) {
 		attrs, ca.Umask = attrs.WithMode(f.ModeUmask.Mode), f.ModeUmask.Umask
 	}
-	if ca.Attrs, err = h.attrChange(ctx, c, f, attrs); err != nil {
+	ca.Attrs = attrs
+	if ca.Owners, err = owners(f); err != nil {
 		return err
 	}
 	ca.ACL, err = h.aclSet(ctx, c, f)

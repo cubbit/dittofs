@@ -438,13 +438,15 @@ func TestCreateAttrsAreTheSetattrTranslation(t *testing.T) {
 	for _, c := range []struct {
 		name  string
 		attrs []byte
+		e     adaptertest.Expect
 		want  uint32
 	}{
-		{"sec_label, not served", fattrVals(words(0), bitSecLabel), statusAttrNotSupp},
-		{"type, read-only", fattrVals(words(typeDir), bitType), statusInval},
-		{"an owner no principal holds", fattrVals(opaque([]byte("nobody-here@nowhere")), bitOwner), statusBadOwner},
+		{"sec_label, not served", fattrVals(words(0), bitSecLabel), adaptertest.Expect{}, statusAttrNotSupp},
+		{"type, read-only", fattrVals(words(typeDir), bitType), adaptertest.Expect{}, statusInval},
+		// The service finds the owner once it admits the Create.
+		{"an owner no principal holds", fattrVals(opaque([]byte("nobody-here@nowhere")), bitOwner), adaptertest.Expect{Call: vfs.OpCreate, NamesPrincipal: true}, statusBadOwner},
 	} {
-		got, _ := named(t, rn, rn.Mem.Admin(), 1, dir, nil, codeCreate, createOf(typeDir, nil, "refused", c.attrs), adaptertest.Expect{NamesPrincipal: true})
+		got, _ := named(t, rn, rn.Mem.Admin(), 1, dir, nil, codeCreate, createOf(typeDir, nil, "refused", c.attrs), c.e)
 		if !bytes.Equal(got, opHead(codeCreate, c.want)) {
 			t.Errorf("CREATE with %s answered %x, want %d", c.name, got, c.want)
 		}

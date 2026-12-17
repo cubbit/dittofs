@@ -233,34 +233,22 @@ func attrsOf(s sattr3) (vfs.Attrs, error) {
 	return a, nil
 }
 
-// attrChange is s as the service's change: attrsOf's, then its uid and gid
-// resolved through Find, one no record holds being that number's own
-// principal, so the file is owned by the bare number; with a directory
-// configured it is ErrUnknownPrincipal, which NFSv3 answers NFS3ERR_INVAL.
-//
-// decision: Find runs before SetAttr admits the call, so with a directory
-// configured a caller the share refuses learns whether a uid it names is
-// held, INVAL against the refusal; an AUTH_SYS uid is no secret. Overturned
-// when AttrChange carries a uid or gid for the service to resolve after
-// admission.
-func (h *Handlers) attrChange(ctx context.Context, c vfs.Call, s sattr3) (vfs.Attrs, error) {
+// attrChange is s as the service's change: attrsOf's, and its uid and gid as
+// spellings the service finds once it has admitted the call. One no record
+// holds is that number's own principal, so the file is owned by the bare
+// number; with a directory configured it is ErrUnknownPrincipal, which NFSv3
+// answers NFS3ERR_INVAL.
+func attrChange(s sattr3) (vfs.Attrs, vfs.Owners, error) {
 	a, err := attrsOf(s)
 	if err != nil {
-		return vfs.Attrs{}, err
+		return vfs.Attrs{}, vfs.Owners{}, err
 	}
+	var o vfs.Owners
 	if s.UID != nil {
-		p, err := h.VFS.Find(ctx, c, vfs.Spelling{Scheme: vfs.SchemeUID, Num: s.UID.Value})
-		if err != nil {
-			return vfs.Attrs{}, err
-		}
-		a = a.WithOwner(p)
+		o.Owner = &vfs.Spelling{Scheme: vfs.SchemeUID, Num: s.UID.Value}
 	}
 	if s.GID != nil {
-		p, err := h.VFS.Find(ctx, c, vfs.Spelling{Scheme: vfs.SchemeGID, Num: s.GID.Value})
-		if err != nil {
-			return vfs.Attrs{}, err
-		}
-		a = a.WithGroup(p)
+		o.Group = &vfs.Spelling{Scheme: vfs.SchemeGID, Num: s.GID.Value}
 	}
-	return a, nil
+	return a, o, nil
 }

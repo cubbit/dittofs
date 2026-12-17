@@ -49,11 +49,11 @@ func (h *Handlers) create(ctx context.Context, r *core.Request, a create3Args) (
 		if a.How.Mode == createUnchecked {
 			s, ca.Unchecked = a.How.Unchecked, true
 		}
-		attrs, err := h.attrChange(ctx, r.Call, s)
+		attrs, owners, err := attrChange(s)
 		if err != nil {
 			return diropres3{}, err
 		}
-		ca.Attrs = attrs
+		ca.Attrs, ca.Owners = attrs, owners
 	case createExclusive:
 		ca.Verifier = &a.How.Verf
 	}

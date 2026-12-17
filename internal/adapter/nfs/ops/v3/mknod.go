@@ -51,7 +51,7 @@ type devicedata3 struct {
 	Spec          specdata3
 }
 
-// mknod answers MKNOD: the sattr3 translated, its uid and gid found, then one
+// mknod answers MKNOD: the sattr3 translated, its uid and gid as spellings, then one
 // Create of the type, a device's specdata3 as CreateArgs.Dev, the major in
 // its high 32 bits as the service splits it back into File.Device.
 func (h *Handlers) mknod(ctx context.Context, r *core.Request, a mknod3Args) (diropres3, error) {
@@ -72,11 +72,11 @@ func (h *Handlers) mknod(ctx context.Context, r *core.Request, a mknod3Args) (di
 	default:
 		return diropres3{}, errBadType
 	}
-	attrs, err := h.attrChange(ctx, r.Call, s)
+	attrs, owners, err := attrChange(s)
 	if err != nil {
 		return diropres3{}, err
 	}
-	ca.Attrs = attrs
+	ca.Attrs, ca.Owners = attrs, owners
 	dir, _ := a.Where.Dir.handle()
 	res, err := h.VFS.Create(ctx, r.Call, dir, a.Where.Name, ca)
 	if err != nil {
