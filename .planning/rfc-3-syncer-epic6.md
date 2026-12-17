@@ -316,16 +316,28 @@ T4.7), which this epic runs on the flight unchanged.
   joined caller is never displaced (E3's D7), and so neither is the entry it waits on: displacement
   passes over every entry with a caller joined to it, since refusing the entry would refuse its
   joined callers for the bound, from flows that may be below their share (RFC 3 S20). Eviction
-  takes only queued speculation, whose callers are all speculative (below), as RFC 3 §2.9 lets it
-  refuse. A starter that leaves a queued entry others still wait on drops its own waiter with
-  `Leave` and the entry stays queued; `Remove` is for the last caller only. `Rehome(e, f)` moves
+  passes over them too, as RFC 3 §2.9 states (decided 2026-12-17): it takes only queued
+  speculation no caller has joined, since refusing a joined one frees no slot, and a demand that
+  finds only joined speculation queued is refused. An entry stays joined after its joiners leave,
+  since `Leave(f, c)` names no entry.
+  On an entry's first admitted join, an entry queued and never dispatched is **converted**: its
+  starter's waiter becomes a joined caller of the starter's flow and class, and the entry holds no
+  waiter of its own, now or on any later requeue. A starter that leaves a converted entry others
+  still wait on drops its own waiter with `Leave` and the entry stays queued; `Remove` is for the
+  last caller only. Any other entry keeps its starter's waiter whenever it is queued, a requeue
+  included, so each caller is one waiter. The starter of an entry joined after its dispatch
+  therefore cannot leave early: it stays counted until the entry is dispatched again or removed,
+  one waiter too many and never too few (decided 2026-12-17). `Join` does not say whether it
+  converted; the pool, which calls `Next`, knows whether the entry was dispatched. `Rehome(e, f)` moves
   a queued entry to flow `f`'s demand queue
   at its tail, where its charge falls on `f`'s demand deficit when it is dispatched, keeping a
   requeued entry's pass through a hold (E4's D2), and is never refused for the queue's length, which
-  it may pass by the entries it moved in, as E3's D8 lets eviction. No waiter moves: the entry's
-  stays on its starter's flow and the demanding caller's join on `f`, so `Rehome` changes no
-  flow's count, where moving the entry's waiter with it would count `f` twice and the starter's
-  caller, still attached, nowhere. A running entry sits in no queue
+  it may pass by the entries it moved in, as E3's D8 lets eviction. No caller's waiter moves: the
+  demanding caller's join stays on `f`, and a converted entry's starter stays a joined caller of
+  its own flow. One waiter moves (decided 2026-12-17): a requeued entry that is not converted holds
+  its starter's waiter in the queue it sits in, so `Rehome` moves that waiter to `f` with the
+  entry, and `f`'s queue counts it as its own. `Rehome` takes only a joined entry, so a fresh one
+  is always converted and holds no waiter to move. A running entry sits in no queue
   but was charged to its flow's
   deficit for its class at dispatch, and deficits are per flow and class (E3's D3), so promoting one
   is `Promote(e)`, which sets its `Class` to demand and moves that charge to the flow's demand
@@ -539,7 +551,7 @@ pkg/syncer/
   ```go
   func (s *Sched) Join(f FlowKey, c Class, to *Entry) (victims []*Entry, err error) // a waiter, never displacing or evicting to
   func (s *Sched) Leave(f FlowKey, c Class)
-  func (s *Sched) Rehome(e *Entry, f FlowKey) // a queued entry to f's demand queue, at its tail; never refused; no waiter moves
+  func (s *Sched) Rehome(e *Entry, f FlowKey) // a queued entry to f's demand queue, at its tail; never refused; no caller's waiter moves
   func (s *Sched) Promote(e *Entry)           // a running speculative or background entry to demand, its charge moved to the flow's demand deficit
   ```
 
@@ -554,7 +566,8 @@ pkg/syncer/
     it is refused.
   - After `Rehome`, the entry is dispatched as a demand of its new flow, before any queued
     background or speculation, and its old flow's queue holds one fewer; each flow's waiter count
-    is unchanged, the entry's waiter still on its starter's flow.
+    is unchanged, the entry's waiter still on its starter's flow, except for a requeued entry that
+    is not converted, whose starter's waiter moves with it (D4).
   - At a full bound, a call under its share never displaces an entry another caller has joined;
     when only such entries qualify, it is refused as E3's D7 refuses a call with nothing
     displaceable.
@@ -807,7 +820,8 @@ A suggestion only: one pull request per subtask works as well.
   still offer no victim. E3's D7 already counts joined callers as nothing displaceable, and S20's
   "unless no waiter can be displaced" covers it; the §2.9 sentence T3.4 lands, "holds a queued
   transfer of the call's class or a lower one", would read true only with "that no caller has
-  joined" after it.
+  joined" after it. RFC 3 §2.9 now says that both displacement and eviction pass over a joined
+  transfer (decided 2026-12-17).
 - **The least certain estimates** are T6.4 (the flight table, re-homes and promotions racing
   dispatch, leaves and `Close` under `-race`) and T6.5 (the detach timer, the buffer cap's wait and
   a `ctx` ending under a detached caller).

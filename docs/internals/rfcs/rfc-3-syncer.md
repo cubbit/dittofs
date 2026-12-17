@@ -1557,7 +1557,10 @@ Each half runs its own scheduler over its own pool:
   ([§4.4](#4.4%20Speculation%20does%20not%20delay%20demand)). Only when no speculation is queued is a demand refused.
   Both rules pass over a transfer queued again after a throttling reply ([§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports)):
   it was admitted once, so it is never displaced or evicted, and a demand that
-  finds only such speculation queued is refused. Waiting
+  finds only such speculation queued is refused. Both rules also pass over a
+  transfer that another caller has joined ([§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch)): each joined caller is a
+  waiter on its own flow, so refusing the transfer frees no slot, and a demand
+  that finds only joined speculation queued is refused. Waiting
   outside the queue would be an unbounded queue under another name
   ([§2.3](#2.3%20Backpressure%20propagates%3B%20it%20does%20not%20buffer)). The refusal travels back to whoever opened the flow — for a share's
   flow, that share's journal — and no other flow's work is refused because of
