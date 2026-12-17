@@ -31,9 +31,9 @@ import "fmt"
 // dispatched. The first join it admits of an entry not dispatched since its
 // last Add turns its starter's waiter into a joined caller of the starter's
 // flow and the entry's class, which the starter then leaves with Leave; a
-// refused join turns nothing, and after the entry's first dispatch no join
-// does, so a starter whose entry's first admitted join came then calls no
-// Leave: the entry holds its waiter whenever queued, and a starter that
+// refused join turns nothing, and after its dispatch since its last Add no
+// join does, so a starter whose entry's first admitted join came then calls
+// no Leave: the entry holds its waiter whenever queued, and a starter that
 // leaves before the entry's last caller stays counted whenever the entry is
 // queued, until its Done, Remove or refusal, one waiter too many and never
 // one too few.
