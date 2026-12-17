@@ -33,20 +33,20 @@ const maxBlockMaterials = 4
 // provider mints is at most this long; raise it when one is longer.
 const maxKeyRecordID = 8 + 16
 
-// Budget is the metadata contract's.
+// Budget is entity.Budget, the metadata contract's.
 type Budget = entity.Budget
 
-// The per-item keys of Budget, as commitBlock writes them.
+// The per-item keys of Budget, as commitBlock writes them at their worst.
 const (
-	budgetNewRef   = 4
-	budgetReplaced = 7
-	budgetBlock    = 3
-	budgetFile     = 1
+	budgetNewRef   = 4 // the ref, its reverse key, its chunk record written twice
+	budgetReplaced = 7 // the ref and reverse key deleted, two pieces and theirs, the chunk record
+	budgetBlock    = 3 // the intent's delete, the block record, its GC index key
+	budgetFile     = 1 // the offload fence
 	// floorKeys bounds the keys the commit of one 1-byte chunk in a block of
 	// its own writes, RFC 6's floor: one new ref, which lands inside one
 	// existing ref and splits it, one block and one file. A larger chunk, or
-	// one many refs name, may need more, and the engine ends its block
-	// before it.
+	// one many refs name, may need more, and the engine ends the stretch
+	// before it, down to one byte past the stretch's start.
 	//
 	// decision: the floor holds refs no pending removal masks. A removal not
 	// yet pruned that hides parts of the split's sides, or of the new ref,
@@ -80,13 +80,15 @@ func keyCost(key, value []byte) cost { return cost{len(key), len(value)} }
 // worstCosts are the worst cases of every key kind a batch writes, each from
 // the real encoders at their largest values, and of the keys an offload
 // commit reads with conflict tracking and does not write, as their bytes:
-// each read's key and its conflict range, since it stores no value. Its
-// fourth, the offload fence, is written, so fixed counts it.
+// each read's key and its conflict range, since it stores no value. RFC 6
+// §5.2's fourth tracked read, the offload fence, is also written, so fixed
+// already counts it.
 //
 // decision: an offload commit's per-item reads (the file record, the
 // share's namespaces, a chunk record and the block it names, the key
-// records of a kept ref's block) are not counted. Each is far smaller than b, the worst record's cost, which every
-// key an item writes is charged, and that slack covers them.
+// records of a kept ref's block) are not counted. Each is far smaller than
+// b, the worst record's cost, which every key an item writes is charged,
+// and that slack covers them.
 func worstCosts() (perKey, fixed []cost, reads int) {
 	var (
 		share = entity.ShareID{}
@@ -157,9 +159,8 @@ func keyBudget(l kv.TxnLimits) (int, error) {
 	if l.TxnEntries > 0 {
 		k = min(k, l.TxnEntries-len(fixed))
 	}
-	// One chunk's offload commit must fit, or the engine cannot end a block
-	// before a chunk that would pass K. It holds the smallest removal item,
-	// one ref piece under one overwrite record piece, too.
+	// One chunk's offload commit must fit, or the engine cannot end a
+	// stretch before a chunk that would pass K.
 	if k < floorKeys {
 		return 0, fmt.Errorf("%w: K is %d keys, below the floor of %d one chunk's offload commit writes", ErrLimits, k, floorKeys)
 	}

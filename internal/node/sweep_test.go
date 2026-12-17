@@ -195,8 +195,8 @@ func TestSweepDeletesExpiredRecords(t *testing.T) {
 }
 
 // floorBatches reports the smallest transaction entry limit a store opens
-// over, which leaves its batches the key budget's floor beside the five
-// records every batch may write. Every call passes through to the KV beneath.
+// over, which leaves its batches the key budget's floor beside the records
+// every batch may write. Every call passes through to the KV beneath.
 type floorBatches struct{ kv.KV }
 
 func (b floorBatches) Limits() kv.TxnLimits {
