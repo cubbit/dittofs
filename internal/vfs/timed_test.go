@@ -2,6 +2,7 @@ package vfs
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"log/slog"
 	"strings"
@@ -178,8 +179,9 @@ func (l *lockedBuffer) String() string {
 }
 
 // A call the store fails is answered unavailable and logged at Error with
-// the store's cause, which the adapter's status drops; a call a draining
-// filesystem refuses, a refusal with no cause, is not logged.
+// the store's cause, which the adapter's status drops. Not logged: a call
+// whose context ended in the store, as a client's disconnect ends it, and a
+// call a draining filesystem refuses, a refusal with no cause.
 func TestAnUnavailableAnswerLogsItsCause(t *testing.T) {
 	var logs lockedBuffer
 	db := &failKV{}
@@ -205,8 +207,25 @@ func TestAnUnavailableAnswerLogsItsCause(t *testing.T) {
 		t.Errorf("log after a Lookup the store failed = %q, want an ERROR line naming op=lookup and %q", got, cause)
 	}
 
-	s.must(t, s.Drain(ctx))
 	before := logs.String()
+	gone, disconnect := context.WithCancel(ctx)
+	db.failing(func(update bool) error {
+		if !update && onStack("metadata.Namespace.Lookup") {
+			disconnect()
+			return gone.Err()
+		}
+		return nil
+	})
+	if _, _, err := svc.Lookup(gone, admin, s.fs.Root, []byte("f")); err == nil {
+		t.Fatal("Lookup whose context ended in the store answered no error")
+	}
+	db.failing(nil)
+	if after := logs.String(); strings.Contains(after[len(before):], "unavailable") {
+		t.Errorf("a call whose context ended in the store logged %q, want nothing", after[len(before):])
+	}
+
+	s.must(t, s.Drain(ctx))
+	before = logs.String()
 	if _, _, err := svc.Lookup(ctx, admin, s.fs.Root, []byte("f")); err != vfs.ErrUnavailable {
 		t.Fatalf("Lookup on a drained filesystem = %v, want the bare ErrUnavailable", err)
 	}

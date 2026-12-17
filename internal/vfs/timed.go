@@ -86,13 +86,14 @@ func (fs *Filesystem) observe(ctx context.Context, op vfs.Op, start time.Duratio
 		o = outcomeError
 	}
 	// A call the service could not serve is logged with its cause, which no
-	// adapter's status carries: the bare refusal of a filesystem not serving,
-	// which has none, is not.
+	// adapter's status carries. Not logged: the bare refusal of a filesystem
+	// not serving, which has none, and a call whose own context ended, as a
+	// client's disconnect ends it, which the store's cause names only as text.
 	//
 	// decision: every such call logs, with no rate limit, so a store failing
 	// every call logs every call. Rate-limit it if a failing store is seen
 	// flooding the log.
-	if *err != vfs.ErrUnavailable && errors.Is(*err, vfs.ErrUnavailable) {
+	if *err != vfs.ErrUnavailable && errors.Is(*err, vfs.ErrUnavailable) && ctx.Err() == nil {
 		fs.log.Error("vfs: call answered unavailable", "op", op.Label(), "error", *err)
 	}
 	p, _ := vfs.ProtocolFrom(ctx) // an emitter's read of the label
