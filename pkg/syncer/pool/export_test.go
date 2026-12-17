@@ -163,10 +163,12 @@ type Held struct {
 	Quantum time.Duration
 }
 
-// Queued is one flow's calls queued in a half, by class, and its store.
+// Queued is one flow's calls queued in a half, by class, its store, and
+// whether its queue of each class is parked in debt.
 type Queued struct {
-	Store syncer.StoreID
-	N     [classes]int
+	Store  syncer.StoreID
+	N      [classes]int
+	Parked [classes]bool
 }
 
 // SetWatchHook makes half i run hook as each try's supervision starts,
@@ -186,6 +188,7 @@ func SetHeldHook(s syncer.Syncer, i int, hook func(Held)) {
 			n := q[w.f.id]
 			n.Store = w.f.store.id
 			n.N[w.e.Class]++
+			n.Parked[w.e.Class] = h.s.Parked(sched.FlowKey(w.f.id), w.e.Class)
 			q[w.f.id] = n
 		}
 		hook(Held{
