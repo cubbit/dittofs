@@ -1181,6 +1181,8 @@ type Callbacks interface {
 // and RevokedByAdmin end every piece of state the client holds (RFC 14 §4.3,
 // §5.3). Until the client frees what was revoked (FreeState), Renew reports
 // it by cause in ClientStatus, and a call naming it is refused ErrState (Revoked).
+// A persistent open an administrator's revoke could not close is answered
+// held until open state's timer closes it (RFC 14 §5.3).
 // A removed or moved share's state is the exception: DropShare deletes the
 // records that could list it, so a call naming it is StateError BadState and
 // no flag is set, since nothing could ever clear one (RFC 16 §2.3.2, RFC 14).
