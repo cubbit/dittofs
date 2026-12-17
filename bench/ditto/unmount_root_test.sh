@@ -39,9 +39,9 @@
 # namespaces, which neither PID 1 nor its parent is in, with root as that parent. It refuses when
 # it cannot read those. That keeps a stray call off the caller's /run and network. It is no
 # boundary against a user who can change the files above, nor against a caller already in private
-# network and mount namespaces whose parent is or becomes root's, as when its own parent exits and
-# a root reaper adopts it, if sudo runs the command in its own process instead of as its child:
-# the part then runs in those namespaces.
+# network and mount namespaces whose parent is or becomes a root process outside them, as when its
+# own parent exits and a root reaper adopts it, if sudo runs the command in its own process instead
+# of as its child: the part then runs in those namespaces.
 #
 # Usage: bench/ditto/unmount_root_test.sh
 
