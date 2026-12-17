@@ -151,8 +151,8 @@ type gate struct {
 
 // gates are the operations measured over small and large: an Attempt, and,
 // whose read the checksum mode does not change, a whole-block Get under
-// ChecksumNone. Neither allocates anything per chunk, so half of one is
-// each's ceiling.
+// ChecksumNone. Neither allocates anything per chunk, so the ceiling of each
+// is half of one.
 func gates(t *testing.T, small, large *allocRig) []gate {
 	n := [2]int{len(small.cs), len(large.cs)}
 	out := []gate{{fmt.Sprintf("Attempt under checksum %d", small.kind), small.attempt(t), large.attempt(t), n, 0.5}}

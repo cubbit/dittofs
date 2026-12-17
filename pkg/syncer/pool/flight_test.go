@@ -241,7 +241,9 @@ func TestCloseWaitsForAFlightItsStarterLeft(t *testing.T) {
 }
 
 // With a flight's get held inside the store, Close returns only once the get
-// has returned: released, it yields every chunk, and then Close returns.
+// has returned: released, it yields every chunk, and then Close returns. Its
+// starter is still attached, so this covers the held get, not the flight's
+// own count, which no test can see apart from its callers'.
 func TestCloseWaitsForAFlightsGet(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
@@ -320,7 +322,13 @@ func TestFetchLeftWhileRequeuedLeavesTheWorkersBalanced(t *testing.T) {
 		synctest.Wait() // a's first try throttled, its worker given back for the backoff
 		other := openFlow(t, e.s, e.id)
 		holder := fetchAsync(other.Fetch(t.Context(), b, nil))
-		time.Sleep(time.Second) // on the bubble's clock: past a's backoff, short of the first-byte bound
+		// On the bubble's clock: past a's first throttled backoff, whose
+		// ceiling is twice the base, and short of the first-byte bound.
+		wait := 4 * pool.BackoffBase
+		if wait >= pool.FirstByteBound {
+			t.Fatalf("wait %v reaches the first-byte bound %v, want it short of it", wait, pool.FirstByteBound)
+		}
+		time.Sleep(wait)
 		if q := e.storeStats(t).QueueDepth.Demand; q != 1 {
 			t.Fatalf("demand queue depth with a requeued behind the held fetch = %d, want 1", q)
 		}

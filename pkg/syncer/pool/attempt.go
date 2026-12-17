@@ -256,8 +256,8 @@ func (l *loop) end(err error) {
 		// decision: a transfer whose callers all left counts ok, as a loop
 		// its caller broke out of did before fetches had flights: a caller
 		// leaving fails nothing. It neither raises the throttle limit nor
-		// refunds the budget: it proves nothing about the store. Revisit if a dashboard reads ok as bytes
-		// delivered.
+		// refunds the budget: it proves nothing about the store. Revisit if
+		// a dashboard reads ok as bytes delivered.
 		sh.outcomes[outcomeOK].Add(1)
 	case l.dir == remote.DirPut && l.lastTry != nil && l.lastTry.any.Load():
 		sh.outcomes[outcomeUnknown].Add(1)
@@ -359,7 +359,7 @@ func (l *loop) closed() error {
 }
 
 // ended is the transfer's error once its retries stopped short: err, the
-// last try's, unless the caller's ctx ended first.
+// last try's, unless the loop's ctx ended first.
 func (l *loop) ended(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -369,7 +369,7 @@ func (l *loop) ended(ctx context.Context, err error) error {
 
 // retry spends an error attempt and a budget token on the next try and waits
 // its backoff holding the worker, and reports whether the try may start: not
-// once the attempts are spent, the budget is empty, the caller's ctx ended or
+// once the attempts are spent, the budget is empty, the loop's ctx ended or
 // the flow closed.
 //
 // decision: a floor, stall, trickle or first-byte trip takes a token like any
@@ -432,7 +432,7 @@ func (l *loop) pause(ctx context.Context, d time.Duration) bool {
 // backoff, releases it and waits to be dispatched again. With none left it
 // keeps the worker, for the caller to report the throttling. It reports
 // whether the next try may start, holding the worker again; when not, err is
-// a refusal or the caller's ctx ending that ended the transfer, or nil when
+// a refusal or the loop's ctx ending that ended the transfer, or nil when
 // the attempts are spent.
 func (l *loop) requeue(ctx context.Context) (ok bool, err error) {
 	h, cl, sh := l.h, l.cl, l.cl.sh
@@ -499,7 +499,7 @@ func (l *loop) requeue(ctx context.Context) (ok bool, err error) {
 }
 
 // verdict is what the returned try tr says: a trip's when a time rule ended
-// it and its error is that cancellation or nil, the caller's ctx ending's,
+// it and its error is that cancellation or nil, the loop's ctx ending's,
 // uncounted, or classify's.
 func (l *loop) verdict(ctx context.Context, tr *try) (verdict, trip) {
 	if ctx.Err() != nil {
@@ -574,8 +574,8 @@ func (l *loop) try(tr *try, slow *time.Duration) bool {
 
 // finish ends tr with the error its call of attempt returned: no rule
 // cancels it from here on, and the watchdog stops folding it. Its ctx is
-// released, a cause a rule set kept, so no try outlives its call in its
-// caller's ctx.
+// released, a cause a rule set kept, so no try outlives its call in the
+// loop's ctx.
 func (l *loop) finish(tr *try, err error) {
 	tr.returned.Store(true)
 	l.h.mu.Lock()
@@ -782,8 +782,8 @@ func (h *half) pauseWindow(tr *try) bool {
 	return true
 }
 
-// resumeWindow restarts tr's window and its time in flight once its caller
-// handed the chunk back.
+// resumeWindow restarts tr's window and its time in flight once every caller
+// attached moved past the chunk or left.
 func (h *half) resumeWindow(tr *try) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

@@ -25,8 +25,8 @@ const (
 
 // half is one direction's pool: its scheduler and the callers queued in it,
 // under one lock that no other half shares (RFC 3 §1.2). A worker is a slot:
-// a dispatched caller runs its transfer on its own goroutine and returns the
-// slot when it ends.
+// a dispatched Upload runs on its caller's goroutine, a fetch on its
+// flight's, and each returns the slot when it ends.
 //
 // The lock is held only for scheduler calls and the wake-ups they produce,
 // never across a transfer or a wait.
