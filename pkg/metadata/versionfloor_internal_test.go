@@ -164,7 +164,7 @@ func TestVersionFloorOfManySharesFitsOneReadWindow(t *testing.T) {
 	f.commit(f.file(mib), carry(a), ref(0, mib, a, 1, 1))
 	empty := entity.NewShareID() // a share with no file still costs its buckets' seeks
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second) // backstop: the old read retries until ctx ends
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second) // backstop: a read that outlives its transaction retries until ctx ends
 	defer cancel()
 
 	one, err := f.s.VersionFloor(ctx, []entity.ShareID{f.share})
@@ -177,5 +177,14 @@ func TestVersionFloorOfManySharesFitsOneReadWindow(t *testing.T) {
 	}
 	if both != one {
 		t.Errorf("VersionFloor of two shares = %v, want %v, the floor of the one holding a file", both, one)
+	}
+
+	// A share whose read fails fails the floor: one that skipped it could open
+	// the journal below that share's versions.
+	b.limit = floorBuckets - 1
+	short, cancelShort := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer cancelShort()
+	if got, err := f.s.VersionFloor(short, []entity.ShareID{f.share, empty}); err == nil {
+		t.Errorf("VersionFloor with no share readable in one transaction = %v, nil, want the read's error", got)
 	}
 }
