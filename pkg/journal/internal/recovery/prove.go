@@ -591,21 +591,11 @@ func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID
 			}
 			// A record whose bytes read and do not verify is torn: never
 			// re-appended, never reported, never damage, and held nowhere
-			// once the second pass below excludes its placement — content
-			// and aside kinds alike go into the exclusion, for the fold,
-			// the charging and the aside decode must all come to hold
-			// nothing of a record the journal never wrote.
+			// once the second pass below scans without its placement —
+			// content and aside kinds alike, so the fold, the charging and
+			// the aside decode all come to hold nothing of a record the
+			// journal never wrote.
 			tornSoFar[index.RecordAt{Segment: sc.ID, Offset: uint32(h.Offset)}] = true
-			if h.Kind > format.KindUnmark {
-				// decision: an aside record is held only in the scan's
-				// aside list, which no built phase reads yet — the kinds'
-				// rules are the later marks phase's — so dropping it
-				// changes nothing a caller can see today, and the state
-				// must still not claim it once one is.
-				sc.Aside = slices.DeleteFunc(sc.Aside, func(a asideRecord) bool {
-					return a.Header.Offset == h.Offset
-				})
-			}
 			if !torn || h.Offset < tornAt {
 				tornAt = h.Offset
 			}
@@ -702,11 +692,6 @@ func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID
 			// Torn: never written, no loss record, no damage. Its placement is
 			// excluded from the feed so the rebuilt state holds nothing of it.
 			tornSoFar[index.RecordAt{Segment: sc.ID, Offset: uint32(h.Offset)}] = true
-			if h.Kind > format.KindUnmark {
-				sc.Aside = slices.DeleteFunc(sc.Aside, func(a asideRecord) bool {
-					return a.Header.Offset == h.Offset
-				})
-			}
 			if !torn || h.Offset < tornAt {
 				tornAt = h.Offset
 			}
