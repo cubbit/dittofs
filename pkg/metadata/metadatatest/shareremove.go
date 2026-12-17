@@ -145,12 +145,13 @@ func testDeleteShareRacesRename(t *testing.T, kvo Opener) {
 
 // oneRowBatches reports a transaction entry limit that leaves a store's
 // batches room for one row each: the five records every batch may write, and
-// twelve keys. Every call passes through to the backend beneath.
+// eighteen keys, the key budget's floor. Every call passes through to the
+// backend beneath.
 type oneRowBatches struct{ kv.KV }
 
 func (b oneRowBatches) Limits() kv.TxnLimits {
 	l := b.KV.Limits()
-	l.TxnEntries = 5 + 12
+	l.TxnEntries = 5 + 18
 	return l
 }
 

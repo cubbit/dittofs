@@ -189,7 +189,7 @@ func newCutUnit(t *testing.T) *fenceUnit {
 	fu := &fenceUnit{logs: newLogRecorder()}
 	fu.unit = newUnitWith(t, unitConfig{
 		kv: func(k kv.KV) kv.KV {
-			fu.faults = kvtest.NewFaultKV(limitKV{KV: k, entries: 12})
+			fu.faults = kvtest.NewFaultKV(limitKV{KV: k, entries: 23})
 			return fu.faults
 		},
 		deps: []func(*engine.Deps){func(d *engine.Deps) { d.Logger = slog.New(fu.logs) }},

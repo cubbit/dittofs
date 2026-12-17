@@ -695,7 +695,7 @@ func TestARemovalCrashedBetweenBatchesResumesAndReadsRemovedThroughout(t *testin
 	db.left.Store(-1)
 
 	r := newRig(t, withStore(func(tb testing.TB) kv.KV {
-		db.KV = limitKV{memKV(tb), 14}
+		db.KV = limitKV{memKV(tb), 23}
 
 		return db
 	}))

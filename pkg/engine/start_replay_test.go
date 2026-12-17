@@ -927,13 +927,18 @@ func TestASecondStartReplaysNothing(t *testing.T) {
 // several, as the store splits it by its key budget, handed over as one
 // ordered batch.
 func TestStartCommitsAReplayInTransactionsWithinK(t *testing.T) {
+	const (
+		replayEntries = 23 // K at its floor, 18, beside the 5 a batch's fixed records take
+		writes        = 40 // a write of 4 KiB every 8 KiB, more than one transaction holds
+	)
+
 	var per *kvPerTx
 
 	r := newRig(t, withStore(func(tb testing.TB) kv.KV {
 		c := &kv.Counting{
 			KV: limitKV{
 				KV:      memKV(tb),
-				entries: 12,
+				entries: replayEntries,
 			},
 		}
 		per = &kvPerTx{
@@ -947,7 +952,7 @@ func TestStartCommitsAReplayInTransactionsWithinK(t *testing.T) {
 
 	var last journal.Version
 
-	for i := range int64(11) {
+	for i := range int64(writes) {
 		last = r.write(t, f, 8192*i, 4096, writeMtime)
 	}
 
@@ -964,19 +969,18 @@ func TestStartCommitsAReplayInTransactionsWithinK(t *testing.T) {
 
 	txs := per.since(first)[:end-first]
 
-	if len(txs) != 5 {
-		t.Fatalf("the replay's Commit took %d transactions, want 5", len(txs))
+	wantWrites := []int{18, 17, 17}
+	if len(txs) != len(wantWrites) {
+		t.Fatalf("the replay's Commit took %d transactions, want %d", len(txs), len(wantWrites))
 	}
-
-	wantWrites := []int{7, 6, 6, 6, 6}
 
 	for i, u := range txs {
 		if u.Updates != 1 || u.MostWrites != wantWrites[i] {
 			t.Errorf("transaction %d: %+v, want one update writing %d keys", i+1, u, wantWrites[i])
 		}
 
-		if u.MostWrites > 12 {
-			t.Errorf("transaction %d wrote %d keys, the backend holds 12", i+1, u.MostWrites)
+		if u.MostWrites > replayEntries {
+			t.Errorf("transaction %d wrote %d keys, the backend holds %d", i+1, u.MostWrites, replayEntries)
 		}
 	}
 
@@ -984,8 +988,8 @@ func TestStartCommitsAReplayInTransactionsWithinK(t *testing.T) {
 		t.Errorf("%d Commit calls, want 1", n)
 	}
 
-	if got := r.file(t, h); got.Size != 86016 {
-		t.Errorf("size %d, want 86016", got.Size)
+	if got, want := r.file(t, h).Size, int64(8192*(writes-1)+4096); got != want {
+		t.Errorf("size %d, want %d", got, want)
 	}
 
 	if a := r.applied(t, f); a != jver(last) {
