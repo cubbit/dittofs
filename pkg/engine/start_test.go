@@ -1399,6 +1399,19 @@ func TestBindOfARemovedShareIsStaleWithNoJournalOpen(t *testing.T) {
 	}
 }
 
+// Before any Start, a Bind of a share an Unbind removed answers ErrStale, as
+// once started.
+func TestBindAfterAnUnbindBeforeStartIsStale(t *testing.T) {
+	u := newUnitWith(t, unitConfig{unstarted: true})
+	if err := u.e.Unbind(t.Context(), u.share.ID, false); err != nil {
+		t.Fatalf("Unbind before Start = %v, want nil", err)
+	}
+
+	if err := u.e.Bind(t.Context(), u.share); !errors.Is(err, vfserr.ErrStale) {
+		t.Errorf("Bind of unbound share %v before Start = %v, want ErrStale", u.share.ID, err)
+	}
+}
+
 // A Bind of a share being removed answers ErrStale, opens no handle and
 // changes nothing, never a state change that reports it served.
 func TestBindOfARemovedShareIsStale(t *testing.T) {
