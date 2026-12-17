@@ -35,15 +35,17 @@ func (f *flow) Prefetch(ctx context.Context, name remote.Name, want []remote.Chu
 
 // fetch is a fetch of class c. Nothing happens until its iterator is first
 // pulled: the call then queues in the fetch half charged at fetchSize(want),
-// and once dispatched pulls the store's Get with each try's meter, yielding
-// each chunk and error as it comes, and retrying a get that failed before it
-// yielded anything within RFC 3 §2.4's bounds. The slot is returned when the
-// stream ends or the caller leaves the loop, and the call is counted inside
-// the syncer from the first pull to then, so Close waits for the loop. A
-// refusal, ctx ending while queued, or the error that ended the transfer
-// unyielded, is yielded once. The time in the store, each pull of Get to the
-// chunk it gives, is what the store's rate is folded from; the time in the
-// caller's loop body is not.
+// and once dispatched its flight pulls the store's Get with each try's meter
+// on a goroutine of its own, handing each chunk to the caller, who yields it,
+// and retrying a get that failed before it handed anything within RFC 3
+// §2.4's bounds. A refusal, ctx ending while queued or while the flight runs,
+// or the error that ended the transfer, is yielded once and ends the stream.
+// Leaving the loop, or ctx ending, detaches the caller, and the flight's get
+// stops once no caller is left; the slot is returned when the flight ends.
+// The call is counted inside the syncer from the first pull to its return,
+// and the flight from its dispatch to its end, so Close waits for both. The
+// time in the store, each pull of Get to the chunk it gives, is what the
+// store's rate is folded from; the time a caller holds a chunk is not.
 func (f *flow) fetch(ctx context.Context, c sched.Class, name remote.Name, want []remote.ChunkRange) iter.Seq2[remote.Chunk, error] {
 	return func(yield func(remote.Chunk, error) bool) {
 		if err := f.p.enter(); err != nil {
@@ -51,52 +53,46 @@ func (f *flow) fetch(ctx context.Context, c sched.Class, name remote.Name, want 
 			return
 		}
 		defer f.p.leave()
-		// Only a Fetch on a flow that is not background spends the budget's
-		// reserve (RFC 3 §2.4): Prefetch's class is speculation.
-		l := &loop{name: name, dir: remote.DirGet, demand: c == sched.Demand}
-		l.attempt = func(ctx context.Context, m remote.Meter) error { return l.get(ctx, m, want, yield) }
-		if err := f.p.halves[fetchHalf].transfer(ctx, f, c, f.p.fetchSize(want), l); err != nil && !l.passed {
+		cr := &caller{flow: f, class: c, ch: make(chan delivery), next: make(chan struct{}), gone: make(chan struct{})}
+		fl, err := f.p.halves[fetchHalf].startFlight(ctx, cr, name, want)
+		if err != nil {
 			yield(remote.Chunk{}, err)
+			return
 		}
+		fl.stream(ctx, cr, yield)
 	}
 }
 
-// get is one get try, pulled on the caller's goroutine: it yields each chunk
-// and each error of the store's Get, its window paused while the caller holds
-// them, and returns the error that ended it. Until anything is yielded, an
-// error the loop may retry ends the try unyielded, as does the try's ctx
-// ending at any point, so the loop retries it or reports it once; every other
-// error is yielded as it comes, and the stream goes on as the store's Get
-// decides. It returns the last error it yielded, with l.passed set, once the
-// stream ends or the caller leaves the loop.
-func (l *loop) get(ctx context.Context, m remote.Meter, want []remote.ChunkRange, yield func(remote.Chunk, error) bool) error {
+// get is one get try, pulled on the flight's goroutine: it hands each chunk
+// of the store's Get to the flight's callers, its window paused while they
+// hold it, and returns the error that ended it, nil once the stream ended, or
+// the try's ctx's error once a rule cut it or no caller is left. Every error
+// ends the try unhanded (RFC 3 §1.3: an error ends the stream): the loop
+// retries it while the try has handed nothing, and the flight hands the
+// transfer's error once.
+func (fl *flight) get(ctx context.Context, m remote.Meter) error {
+	l := fl.l
 	h, tr := l.h, l.lastTry
-	l.passed = false
-	var last error
 	pulled := h.clock.Elapsed()
 	defer func() { l.inStore += h.clock.Elapsed() - pulled }()
-	for ch, err := range l.cl.f.store.store.Get(ctx, l.name, want, m) {
+	for ch, err := range l.cl.f.store.store.Get(ctx, l.name, fl.want, m) {
 		now := h.clock.Elapsed()
 		l.inStore += now - pulled
 		pulled = now
-		if err != nil && (ctx.Err() != nil || !tr.yielded && classify(err, remote.DirGet).retry != noRetry) {
+		if err != nil {
 			return err
 		}
 		if !h.pauseWindow(tr) {
 			return ctx.Err()
 		}
-		ok := yield(ch, err)
+		fl.hand(ch, nil)
 		h.resumeWindow(tr)
 		pulled = h.clock.Elapsed()
-		if err != nil {
-			last = err
-		}
-		if !ok {
-			break
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 	}
-	l.passed = last != nil
-	return last
+	return nil
 }
 
 // fetchSize is a fetch's charge (RFC 3 §2.9): the sum of want's lengths, or

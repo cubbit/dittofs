@@ -267,3 +267,12 @@ const (
 	TailWindow           = tailWindow
 	TailSharePercent     = tailSharePercent
 )
+
+// SetFlightHook makes half i run hook on each flight's goroutine as it
+// starts, before its get loop. Call it before any transfer.
+func SetFlightHook(s syncer.Syncer, i int, hook func()) { s.(*pool).halves[i].flightHook = hook }
+
+// SetEndHook makes half i run hook on each flight's goroutine once its
+// stream has ended, before its callers are told. Call it before any
+// transfer.
+func SetEndHook(s syncer.Syncer, i int, hook func()) { s.(*pool).halves[i].endHook = hook }

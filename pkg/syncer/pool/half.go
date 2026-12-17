@@ -52,6 +52,11 @@ type half struct {
 	// +1, or gives back, -1; only tests set it, before any call.
 	heldHook func(cl *call, delta int64)
 
+	// flightHook, when set, runs on each flight's goroutine as it starts,
+	// before its get loop; endHook, once its stream has ended, before its
+	// callers are told. Only tests set them, before any call.
+	flightHook, endHook func()
+
 	// onOutcome, when set, is handed each ended try's outcome (RFC 3 §2.8), on the
 	// transfer's goroutine and outside the lock; tests set it, before any
 	// call, until health sets it in New.
@@ -361,7 +366,7 @@ func (h *half) wait(ctx context.Context, cl *call) error {
 //
 // decision: the flow is corrected by the whole time it held the worker, and
 // the store's rate is folded from the time spent in the store alone, inStore
-// when set. A fetch holds its worker while its caller's loop body runs
+// when set. A fetch holds its worker while its callers' loop bodies run
 // between chunks; that time is the flow's, so its flow pays for it, but it
 // says nothing of the store's throughput (RFC 3 §2.4, §2.9), so one slow
 // reader does not lower the rate every flow on the store is charged at. An

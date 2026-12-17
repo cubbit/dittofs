@@ -44,10 +44,9 @@ const (
 // errSlowTail is the cause a try the slow-tail rule cancels ends with.
 var errSlowTail = errors.New("syncer: cancelled as a slow tail")
 
-// errAbandoned is the end of a fetch whose caller's loop body panicked: the
-// transfer is counted failed, and its try and worker are given back as the
-// panic unwinds, so a caller that recovers it leaks neither.
-var errAbandoned = errors.New("syncer: abandoned by a panic in the caller's loop body")
+// errAbandoned is the end of a transfer whose loop panicked: the transfer is
+// counted failed, and its try and worker are given back as the panic unwinds.
+var errAbandoned = errors.New("syncer: abandoned by a panic in the transfer's loop")
 
 // tripCause is the cause a try a time rule ends is cancelled with: the rule,
 // and whether the trip counts toward health.
@@ -86,12 +85,12 @@ type try struct {
 	// folds.
 	own window
 
-	// Whether a get try yielded anything, a chunk or an error: written
-	// under the half's lock on the caller's goroutine, which reads it
-	// without; the try's supervisor, watch, reads it under the lock. No rule
-	// cuts a try that yielded at the first-byte bound or as a slow tail:
-	// the caller's time with what it was given is not the store's, and a
-	// get that yielded is never retried.
+	// Whether a get try handed its callers a chunk: written under the
+	// half's lock on the flight's goroutine, which reads it without; the
+	// try's supervisor, watch, reads it under the lock. No rule cuts a try
+	// that yielded at the first-byte bound or as a slow tail: the callers'
+	// time with what they were given is not the store's, and a get that
+	// yielded is never retried.
 	yielded bool
 }
 
@@ -128,7 +127,7 @@ func (tr *try) meter(clock Clock, total *atomic.Int64) remote.Meter {
 
 // loop is one transfer's tries on the slot it was dispatched to (RFC 3
 // §2.4): an Upload's, each try on a goroutine of its own supervised by the
-// loop, or a fetch's, each try on the caller's goroutine supervised beside
+// loop, or a fetch's, each try on its flight's goroutine supervised beside
 // it.
 type loop struct {
 	h       *half
@@ -149,11 +148,9 @@ type loop struct {
 	last     error          // the error of the last try that failed, or of the slow tail it cut
 	wg       sync.WaitGroup // the tries started, a slow-tail one running on included
 
-	// A get's, on the caller's goroutine: the time in the store's Get since
-	// the worker was last dispatched, and whether the last try's error
-	// reached the caller.
+	// A get's, on its flight's goroutine: the time in the store's Get since
+	// the worker was last dispatched.
 	inStore time.Duration
-	passed  bool
 }
 
 // upload runs Upload's loop in the half: it admits and queues the call, waits
@@ -174,14 +171,19 @@ func (h *half) transfer(ctx context.Context, f *flow, c sched.Class, size int64,
 	if err != nil {
 		return err
 	}
+	return h.serve(ctx, cl, l)
+}
 
+// serve runs l on cl, a call dispatched and holding its worker, and returns
+// its verdict once every try it started has returned and the worker is back.
+func (h *half) serve(ctx context.Context, cl *call, l *loop) error {
 	l.h, l.cl, l.holding = h, cl, true
 	h.mu.Lock()
 	l.since = h.clock.Elapsed() // read under the lock: the tail's rings stay chronological
 	cl.sh.tail.dispatched(l.since)
 	h.mu.Unlock()
 
-	err = errAbandoned
+	err := errAbandoned
 	defer func() {
 		if l.holding {
 			var inStore *time.Duration
@@ -539,29 +541,21 @@ func (l *loop) start(ctx context.Context) (tr *try, slow *time.Duration) {
 // try runs tr and supervises it until it returns, reporting false, or until
 // the slow-tail rule cancels it, reporting true. A put's try runs on a
 // goroutine of its own, so a cancelled one runs on beside its retry; a get's
-// runs on the caller's goroutine, which pulls its stream, and is supervised
+// runs on its flight's goroutine, which pulls its stream, and is supervised
 // from another, so try returns only once its stream has ended.
 //
 // decision: a get try relies on Store.Get returning once its ctx ends: a rule
 // cuts a get only through its ctx, so a Get that ignored it would hold its
-// caller past the first-byte bound and the slow-tail rule, its next try
+// flight past the first-byte bound and the slow-tail rule, its next try
 // waiting on it. Give the get try a goroutine of its own, as a put's, if a
 // store's Get is seen running on past its ctx.
-func (l *loop) try(tr *try, slow *time.Duration) (cut bool) {
+func (l *loop) try(tr *try, slow *time.Duration) bool {
 	m := tr.meter(l.h.clock, &l.moved)
 	if l.dir == remote.DirGet {
 		c := make(chan bool, 1)
 		go func() { c <- l.watch(tr, slow) }()
-		// decision: a try abandoned by a panic in the caller's loop body
-		// hands health no outcome, as a slow-tail cut hands none: it says
-		// nothing about the store.
-		err := errAbandoned
-		defer func() {
-			l.finish(tr, err)
-			cut = <-c
-		}()
-		err = l.attempt(tr.ctx, m)
-		return false
+		l.finish(tr, l.attempt(tr.ctx, m))
+		return <-c
 	}
 	l.wg.Go(func() { l.finish(tr, l.attempt(tr.ctx, m)) })
 	return l.watch(tr, slow)

@@ -8,6 +8,7 @@ import (
 	"iter"
 	"math"
 	"slices"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -89,28 +90,47 @@ func gets(mem *memory.Store) []remote.Name {
 	return out
 }
 
-// A block put through the codec and fetched through a Flow by two
-// non-adjacent ranges yields exactly those two chunks, in want's order, a
-// range named twice yields its chunk twice, and an empty want yields every
-// chunk: want reaches Store.Get as given, by Fetch and by Prefetch. The
-// in-memory store's record keeps no ranges, so the chunks yielded are what
-// shows want unchanged; the count of gets measures the codec, which reads
-// ranges adjacent in want with one request.
+// wantsRecorder passes every call through to the store it wraps and records
+// the want of each Get that reaches it.
+type wantsRecorder struct {
+	syncer.Store
+	mu    sync.Mutex
+	wants [][]remote.ChunkRange
+}
+
+func (r *wantsRecorder) Get(ctx context.Context, name remote.Name, want []remote.ChunkRange, m remote.Meter) iter.Seq2[remote.Chunk, error] {
+	r.mu.Lock()
+	r.wants = append(r.wants, slices.Clone(want))
+	r.mu.Unlock()
+	return r.Store.Get(ctx, name, want, m)
+}
+
+func (r *wantsRecorder) asked() [][]remote.ChunkRange {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.wants)
+}
+
+// Each shape of want reaches the store's Get as given, by Fetch and by
+// Prefetch, and yields exactly its chunks in want's order: one range, every
+// range, two adjacent, two not adjacent in either order, the same range
+// twice, which yields its chunk twice, a range ending at the block's last
+// byte, and an empty want, which asks for the whole block. The count of gets
+// measures the codec, which reads ranges adjacent in want with one request.
 func TestFetchPassesWantToTheStoreAsGiven(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
 		e := newFetchEnv(t, 2)
 		name, cs, ranges := e.putBlock(t, 1)
+		rec := &wantsRecorder{Store: e.codec}
+		f := openFlow(t, e.s, registerStore(t, e.s, "recorded", rec))
+		last := chunksPerBlock - 1
 		for _, call := range []struct {
 			name  string
 			fetch func(context.Context, remote.Name, []remote.ChunkRange) iter.Seq2[remote.Chunk, error]
 		}{
-			{"Fetch", func(ctx context.Context, n remote.Name, w []remote.ChunkRange) iter.Seq2[remote.Chunk, error] {
-				return e.f.Fetch(ctx, n, w)
-			}},
-			{"Prefetch", func(ctx context.Context, n remote.Name, w []remote.ChunkRange) iter.Seq2[remote.Chunk, error] {
-				return e.f.Prefetch(ctx, n, w)
-			}},
+			{"Fetch", f.Fetch},
+			{"Prefetch", f.Prefetch},
 		} {
 			for _, tc := range []struct {
 				what  string
@@ -118,13 +138,20 @@ func TestFetchPassesWantToTheStoreAsGiven(t *testing.T) {
 				got   []remote.Chunk
 				nGets int // the codec's requests: ranges adjacent in want share one
 			}{
+				{"chunk 1", ranges[1:2], cs[1:2], 1},
+				{"every chunk", ranges, cs, 1},
+				{"chunks 0 and 1, adjacent", ranges[:2], cs[:2], 1},
 				{"chunks 0 and 2", []remote.ChunkRange{ranges[0], ranges[2]}, []remote.Chunk{cs[0], cs[2]}, 2},
 				{"chunks 2 and 0", []remote.ChunkRange{ranges[2], ranges[0]}, []remote.Chunk{cs[2], cs[0]}, 2},
 				{"chunk 1 twice", []remote.ChunkRange{ranges[1], ranges[1]}, []remote.Chunk{cs[1], cs[1]}, 2},
+				{"the chunk ending at the block's last byte", ranges[last:], cs[last:], 1},
 				{"an empty want", nil, cs, 1},
 			} {
-				before := len(gets(e.mem))
+				before, asked := len(gets(e.mem)), len(rec.asked())
 				got, errs := drain(call.fetch(t.Context(), name, tc.want))
+				if a := rec.asked()[asked:]; len(a) != 1 || !slices.Equal(a[0], tc.want) {
+					t.Errorf("%s of %s asked the store for %v, want one Get of %v", call.name, tc.what, a, tc.want)
+				}
 				if len(errs) != 0 {
 					t.Errorf("%s of %s yielded errors %v, want none", call.name, tc.what, errs)
 				}
@@ -297,8 +324,9 @@ func TestFetchChargesTheRangesSumCappedAtTheLargestBlock(t *testing.T) {
 	})
 }
 
-// A caller that leaves the loop after one chunk returns the fetch's worker
-// at once, while the rest of the block is still held in the store.
+// A caller that leaves the loop after one chunk ends the store's read and
+// returns the fetch's worker at once, while the rest of the block is still
+// held in the store.
 func TestFetchLeftAfterOneChunkReturnsItsWorker(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
@@ -334,6 +362,9 @@ func TestFetchLeftAfterOneChunkReturnsItsWorker(t *testing.T) {
 		ss := e.storeStats(t)
 		if ss.WorkersBusy != 0 {
 			t.Fatalf("fetch half's busy workers after the loop was left = %d, want 0", ss.WorkersBusy)
+		}
+		if n := e.mem.Load().InFlight; n != 0 {
+			t.Errorf("gets in flight in the store once the loop was left = %d, want 0: the read stops", n)
 		}
 		if res, _ := drain(e.f.Fetch(t.Context(), name, nil)); len(res) != chunksPerBlock {
 			t.Errorf("the next Fetch on the pool of one yielded %d chunks, want %d", len(res), chunksPerBlock)
