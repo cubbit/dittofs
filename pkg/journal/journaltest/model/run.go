@@ -1091,6 +1091,12 @@ func (r *Run) restart(s Step) error {
 	// It also clears the marks a Sync returned before it: a pre-restart mark
 	// may name a segment that was retired and whose id a fresh segment has
 	// since taken.
+	//
+	// decision: a mark returned before a restart is not recordable after it:
+	// its proof is in-process (RFC 1 §3.1), and the segment ids a new open
+	// issues exceed only the marks handed to Open and those on disk (RFC 28
+	// §3.3), so its segment's id can be reissued. Withdraw if a mark carries
+	// proof the reopened journal can still check.
 	r.armed, r.torn, r.faulted, r.lost = false, false, false, 0
 	r.synced = [2][]journal.SyncMark{}
 	for _, ev := range r.tgt.Losses() {
