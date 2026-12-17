@@ -380,14 +380,16 @@ func (m *Memory) Read(ctx context.Context, s entity.ShareID, f entity.FileID, of
 	return copy(dst, b[off:]), nil
 }
 
+// Truncate stages the new size. Over a store a shrinking one then commits
+// f's pending existence, as the engine's removal does (RFC 8 §8.1).
 func (m *Memory) Truncate(ctx context.Context, s entity.ShareID, f entity.FileID, size int64) error {
 	if size < 0 {
 		return vfs.ErrInvalid
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	j, err := m.bound(s, f)
 	if err != nil {
+		m.mu.Unlock()
 		return err
 	}
 	fl := m.file(f)
@@ -398,27 +400,34 @@ func (m *Memory) Truncate(ctx context.Context, s entity.ShareID, f entity.FileID
 	}
 	fl.grow(size)
 	m.stage(j, fl, o)
+	m.mu.Unlock()
+	if o.cut != 0 && m.store != nil {
+		return m.CommitExistence(ctx, s, f)
+	}
 	return nil
 }
 
+// Deallocate stages the removal of [off, off+n). Over a store it then
+// commits f's pending existence, as the engine's removal does (RFC 8 §8.1).
 func (m *Memory) Deallocate(ctx context.Context, s entity.ShareID, f entity.FileID, off, n int64) error {
 	if outside(off, n) {
 		return vfs.ErrInvalid
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	j, err := m.bound(s, f)
-	if err != nil {
+	if err != nil || n == 0 {
+		m.mu.Unlock()
 		return err
-	}
-	if n == 0 {
-		return nil
 	}
 	fl := m.file(f)
 	from, to := min(off, int64(len(fl.b))), min(off+n, int64(len(fl.b)))
 	clear(fl.b[from:to])
 	clear(fl.data[from:to])
 	m.stage(j, fl, op{cut: entity.RemoveDeallocate, x: entity.Extent{Offset: off, Length: n}, mtime: engine.Suspended(ctx)&entity.TimeModify == 0})
+	m.mu.Unlock()
+	if m.store != nil {
+		return m.CommitExistence(ctx, s, f)
+	}
 	return nil
 }
 
@@ -471,9 +480,17 @@ func (m *Memory) release(ctx context.Context, s entity.ShareID, f entity.FileID)
 	return ops, nil
 }
 
+// Clone copies x. Over a store it then commits the pending existence of its
+// destination and its source, as the engine's clone does (RFC 8 §8.1); a
+// Copy commits neither.
 func (m *Memory) Clone(ctx context.Context, srcShare entity.ShareID, src entity.FileID, dstShare entity.ShareID, dst entity.FileID, x vfs.Extent) error {
-	_, _, err := m.Copy(ctx, srcShare, src, dstShare, dst, []vfs.Extent{x})
-	return err
+	if _, _, err := m.Copy(ctx, srcShare, src, dstShare, dst, []vfs.Extent{x}); err != nil || m.store == nil {
+		return err
+	}
+	if err := m.CommitExistence(ctx, dstShare, dst); err != nil || src == dst {
+		return err
+	}
+	return m.CommitExistence(ctx, srcShare, src)
 }
 
 // Copy copies xs in order, all at once: Memory has no chunk to fail part-way

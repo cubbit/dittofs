@@ -74,3 +74,48 @@ func TestAnMtimeSetAfterAStagedWriteSurvivesIt(t *testing.T) {
 		})
 	}
 }
+
+// RFC 14 §2.2 over the engine: a deallocate through an open that suspended
+// the modification time commits its change time and leaves Modify alone;
+// through another open of the file it moves Modify to its change time.
+func TestADeallocateLeavesAloneTheModifyTimeItsOpenSuspends(t *testing.T) {
+	c := compose(t)
+	ctx := t.Context()
+	h, _ := c.File("f")
+	// The file's record is stamped with the wall clock and a content change
+	// keeps the later of its time and the record's, so the engine's clock is
+	// moved past the record's before anything is timed.
+	c.Clock.Advance(time.Since(c.Clock.Now()) + time.Second)
+	pc := c.smb(t, "pc", c.FS.Admin.Principal)
+	frozen := c.open(t, pc, "f", entity.DurabilityNone)
+	other := c.open(t, pc, "f", entity.DurabilityNone)
+	if _, err := c.fs.Write(ctx, pc, other, 0, []byte("abcd"), vfs.Unstable); err != nil {
+		t.Fatalf("the write: %v", err)
+	}
+	if _, err := c.fs.SetAttr(ctx, pc, vfs.Target{H: h, Open: &frozen}, vfs.AttrChange{Suspend: entity.TimeModify}); err != nil {
+		t.Fatalf("SetAttr suspending Modify: %v", err)
+	}
+	attr := func() vfs.File {
+		t.Helper()
+		f, err := c.fs.GetAttr(ctx, pc, h)
+		if err != nil {
+			t.Fatalf("GetAttr: %v", err)
+		}
+		return f
+	}
+	before := attr()
+	c.Clock.Advance(time.Second)
+	if _, err := c.fs.Deallocate(ctx, pc, frozen, 0, 1); err != nil {
+		t.Fatalf("the deallocate through the suspending open: %v", err)
+	}
+	if got := attr(); !got.Modify.Equal(before.Modify) || !before.Change.Before(got.Change) {
+		t.Errorf("a deallocate through the open suspending Modify: Modify %v Change %v, want Modify %v and a Change after %v", got.Modify, got.Change, before.Modify, before.Change)
+	}
+	c.Clock.Advance(time.Second)
+	if _, err := c.fs.Deallocate(ctx, pc, other, 2, 1); err != nil {
+		t.Fatalf("the deallocate through another open: %v", err)
+	}
+	if got := attr(); !got.Modify.Equal(got.Change) || !got.Modify.After(before.Modify) {
+		t.Errorf("a deallocate through another open: Modify %v, want the change time %v, after %v", got.Modify, got.Change, before.Modify)
+	}
+}

@@ -52,13 +52,7 @@ type Subject struct {
 // a failing chunk, clone_max_len, two write namespaces (ErrCross), a share
 // being removed (ErrStale), and the Done of a write a loss drops. Each belongs
 // to the engine's own tests until Memory gains the capability.
-//
-// Nor does any case assert when a file's pending existence commits: the
-// engine commits it at a shrinking truncate, a deallocate and a clone, on
-// source and destination (RFC 8 §8.1), calling its writes' Dones and leaving
-// its Overlay not pending, where Memory keeps them pending until
-// CommitExistence or Delete. Assert it once Memory commits at those points
-// too.
+
 func Run(t *testing.T, newSubject func(t *testing.T) Subject) {
 	cases := []struct {
 		name string
@@ -72,6 +66,7 @@ func Run(t *testing.T, newSubject func(t *testing.T) Subject) {
 		{"ASuspendedModifyTimeIsLeftAlone", aSuspendedModifyTimeIsLeftAlone},
 		{"ASuspendedContentChangeLeavesTheModifyTimeAlone", aSuspendedContentChangeLeavesTheModifyTimeAlone},
 		{"DoneIsCalledOnceByTheExistenceCommit", doneIsCalledOnceByTheExistenceCommit},
+		{"ARemovalOrACloneCommitsThePendingExistence", aRemovalOrACloneCommitsThePendingExistence},
 		{"TruncateReadsBackAsEndOfFileOrZeros", truncateReadsBack},
 		{"DeallocateReadsBackAsZeros", deallocateReadsBackAsZeros},
 		{"AllocationReportsHolesAndData", allocationReportsHolesAndData},
@@ -408,6 +403,63 @@ func doneIsCalledOnceByTheExistenceCommit(t *testing.T, s Subject) {
 	}
 	if n := empty.Load(); n != 1 {
 		t.Errorf("a write of no byte had its Done called %d times, want 1", n)
+	}
+}
+
+// A shrinking truncate, a deallocate and a clone commit the pending
+// existence of the files they change, a clone's source and destination both
+// (RFC 8 §8.1): once each returns, the writes staged before it have had
+// their Dones called and the file's Overlay is not pending.
+func aRemovalOrACloneCommitsThePendingExistence(t *testing.T, s Subject) {
+	if s.Times == nil {
+		t.Skip("the subject commits to no store (Subject.Times)")
+	}
+	ctx := t.Context()
+	ops := []struct {
+		name string
+		do   func(src, dst entity.FileID) error
+	}{
+		{"truncate down", func(_, dst entity.FileID) error { return s.Content.Truncate(ctx, s.Share, dst, 1) }},
+		{"deallocate", func(_, dst entity.FileID) error { return s.Content.Deallocate(ctx, s.Share, dst, 0, 1) }},
+		{"clone", func(src, dst entity.FileID) error {
+			return s.Content.Clone(ctx, s.Share, src, s.Share, dst, vfs.Extent{Len: 2})
+		}},
+	}
+	for _, op := range ops {
+		t.Run(op.name, func(t *testing.T) {
+			src, dst := s.File(t), s.File(t)
+			var srcDone, dstDone atomic.Int32
+			if _, err := s.Content.Write(ctx, s.Share, src, 0, []byte("abcd"), engine.WriteOpts{Done: func() { srcDone.Add(1) }}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Content.Write(ctx, s.Share, dst, 0, []byte("wxyz"), engine.WriteOpts{Done: func() { dstDone.Add(1) }}); err != nil {
+				t.Fatal(err)
+			}
+			s.Clock.Advance(time.Second)
+			if err := op.do(src, dst); err != nil {
+				t.Fatalf("%s: %v", op.name, err)
+			}
+			files := []struct {
+				name string
+				f    entity.FileID
+				done *atomic.Int32
+			}{{"destination", dst, &dstDone}}
+			if op.name == "clone" {
+				files = append(files, struct {
+					name string
+					f    entity.FileID
+					done *atomic.Int32
+				}{"source", src, &srcDone})
+			}
+			for _, c := range files {
+				if n := c.done.Load(); n != 1 {
+					t.Errorf("%s: the %s's pending write had its Done called %d times, want 1", op.name, c.name, n)
+				}
+				if _, pending := s.overlay(t, c.f); pending {
+					t.Errorf("%s: the %s's Overlay is pending, want its existence committed", op.name, c.name)
+				}
+			}
+		})
 	}
 }
 

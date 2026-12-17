@@ -35,7 +35,9 @@ func TestRunOnFilePassesMemory(t *testing.T) {
 // A chown commits the file's pending existence, after which the file's size
 // and its owner's usage are read from the store alone: what the write and the
 // change after it left, a removal's included, with no removal left half done.
-// A clone into the file is charged its source's data, not its holes.
+// A clone into the file is charged its source's data, not its holes, and
+// commits its source's existence too, so the owner of both is charged the
+// source's data as well.
 func TestAnExistenceCommitReachesTheStore(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -53,7 +55,7 @@ func TestAnExistenceCommitReachesTheStore(t *testing.T) {
 		{"a clone of data past the end", cloneInto(func(ctx context.Context, s *memory.Service, src vfs.Handle) error {
 			_, err := s.Write(ctx, s.Admin(), vfs.Anonymous(src), 0, []byte("abcd"), vfs.Unstable)
 			return err
-		}, 8, 4), 12, 12},
+		}, 8, 4), 12, 12 + 4}, // the file's 12 and the source's "abcd"
 		{"a clone of a hole past the end", cloneInto(func(ctx context.Context, s *memory.Service, src vfs.Handle) error {
 			return truncate(100)(ctx, s, entity.File{}, src)
 		}, 10, 100), 110, 10},
