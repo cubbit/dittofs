@@ -145,9 +145,12 @@ type Fixture struct {
 	// store that commits nothing does; Stall sets it.
 	stalled atomic.Bool
 
-	// refuse makes the engine's Open answer as a journal does for a
-	// directory the platform profile refuses.
-	refuse atomic.Bool
+	// refusing holds each device directory whose Open the engine's opener
+	// answers as a journal does for a directory the platform profile refuses.
+	refusing sync.Map // string → bool
+	// others are the devices WithDevices adds after Dir, each with its own
+	// journal, whose shares the fixture places there.
+	others []device
 	// failAfterOpen names the segment whose reads fail once each open of the
 	// journal returns: see FailReadsAfterOpen.
 	failAfterOpen atomic.Pointer[[]string]
@@ -1008,6 +1011,7 @@ func newFixture(t *testing.T, wrap func(kv.KV) kv.KV, opts ...Option) *Fixture {
 	f.Share = ShareOf(t, f.FS.Store, f.FS.Share.ID, 0)
 
 	f.addSecond()
+	f.addOthers()
 
 	t.Cleanup(func() { f.stop(true) })
 	f.start()
@@ -1040,7 +1044,7 @@ func (f *Fixture) ShareOpens(tag journal.ShareTag) int64 {
 // platform profile refuses, naming the rule and the directory (RFC 1 §3), or
 // stops doing so. The journal's own check is not run.
 func (f *Fixture) RefuseOpens(on bool) {
-	f.refuse.Store(on)
+	f.RefuseOpensOn(f.Dir, on)
 }
 
 // RestartAfter stops the process cleanly, runs change over the stopped
@@ -1303,6 +1307,13 @@ func (f *Fixture) store(marks []entity.SyncMark) {
 	f.marksMu.Unlock()
 }
 
+// openedHandle notes h, which an engine of the fixture opened on tag.
+func (f *Fixture) openedHandle(tag journal.ShareTag, h engine.Handle) {
+	f.handles.Store(tag, h)
+	n, _ := f.shareOpens.LoadOrStore(tag, new(atomic.Int64))
+	n.(*atomic.Int64).Add(1)
+}
+
 // HandleOf is the handle the running engine opened on tag.
 func (f *Fixture) HandleOf(tag journal.ShareTag) engine.Handle {
 	f.t.Helper()
@@ -1354,7 +1365,7 @@ func (f *Fixture) startOrErr() error {
 	f.crashed = new(atomic.Bool)
 	opens, d, err := content.Compose(content.Params{
 		Node:    f.Node,
-		Devices: []string{f.Dir},
+		Devices: f.devices(),
 		Store:   f.FS.Store,
 		Clock:   f.Clock,
 		Logger:  f.logger,
@@ -1376,11 +1387,14 @@ func (f *Fixture) startOrErr() error {
 		f.openTimesMu.Lock()
 		f.openTimes = append(f.openTimes, f.Clock.Now())
 		f.openTimesMu.Unlock()
-		if f.refuse.Load() {
+		if on, _ := f.refusing.Load(dir); on == true {
 			return nil, fmt.Errorf(
 				"journal: directory %s refused: mount has no barriers: %w",
 				dir, journal.ErrUnsuitableStorage,
 			)
+		}
+		if dir != f.Dir {
+			return f.openOther(ctx, dir, floor, expect, marks, crashed)
 		}
 		f.handedIn.Store(&marks)
 		f.store(marks)
@@ -1413,12 +1427,7 @@ func (f *Fixture) startOrErr() error {
 			}
 		}
 
-		opened := func(tag journal.ShareTag, h engine.Handle) {
-			f.handles.Store(tag, h)
-			n, _ := f.shareOpens.LoadOrStore(tag, new(atomic.Int64))
-			n.(*atomic.Int64).Add(1)
-		}
-		wj := wrapJournal(j, crashed, opened, f.synced)
+		wj := wrapJournal(j, crashed, f.openedHandle, f.synced)
 		f.opened.Store(&wj)
 		return wj, nil
 	}
