@@ -1436,6 +1436,42 @@ func TestRFC28C_UnknownVersion(t *testing.T) {
 	wantNoFooter(t, f, s)
 }
 
+// TestRFC28C_SuspendedTimesMask checks that a removal record's
+// suspended-times mask round-trips through the journal and survives a reopen
+// through a sealed segment's layout-2 catalog.
+func TestRFC28C_SuspendedTimesMask(t *testing.T) {
+	const segCap = 8 << 10
+	f := journaltest.NewWithSegmentCap(t, segCap, nil)
+	h := f.Share(0)
+	id := journaltest.File(0)
+	mask := journal.TimeModify
+	f.WaitSpares()
+	if _, err := h.Truncate(journal.WithSuspended(t.Context(), mask), id, 4); err != nil {
+		t.Fatalf("Truncate: %v", err)
+	}
+	if _, err := h.WriteAt(t.Context(), id, 0, make([]byte, segCap+1024), 0); err != nil {
+		t.Fatalf("WriteAt: %v", err)
+	}
+	f.WaitSeals()
+	f.Reopen()
+
+	if got := f.J.Stats().Recovery.CatalogSegments; got == 0 {
+		t.Fatal("the reopened journal read no segment by its catalog")
+	}
+	var got []journal.Change
+	for ch, err := range f.Share(0).Since(t.Context(), id, journal.Version{}) {
+		if err != nil {
+			t.Fatalf("Since: %v", err)
+		}
+		if ch.Kind == journal.ChangeTruncate {
+			got = append(got, ch)
+		}
+	}
+	if len(got) != 1 || got[0].Suspend != mask {
+		t.Fatalf("truncate markers after the catalog read = %+v, want one with mask %#x", got, mask)
+	}
+}
+
 // TestRFC28C_ScanResynchronises checks that a scan meeting a record whose
 // header does not verify refuses that record alone and resumes at the next
 // header that does, counting the resynchronisation once; that a scan walking
