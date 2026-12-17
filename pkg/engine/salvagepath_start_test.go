@@ -20,7 +20,7 @@ func TestStartKeepsSalvagePathRefusal(t *testing.T) {
 	if err := os.Mkdir(salvage, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	u := enginetest.NewUnit(t, enginetest.UnitOptions{Deps: []func(*engine.Deps){func(d *engine.Deps) {
+	u := enginetest.NewUnit(t, enginetest.UnitOptions{OpenState: true, Deps: []func(*engine.Deps){func(d *engine.Deps) {
 		d.Devices = []string{dir}
 		d.SalvagePath = salvage
 	}}})
@@ -36,7 +36,7 @@ func TestStartKeepsSalvagePathRefusal(t *testing.T) {
 // TestStartKeepsSalvagePathUnset starts the engine with no salvage.path: Start
 // succeeds and the refusal kept is the unset path's.
 func TestStartKeepsSalvagePathUnset(t *testing.T) {
-	u := enginetest.NewUnit(t, enginetest.UnitOptions{})
+	u := enginetest.NewUnit(t, enginetest.UnitOptions{OpenState: true})
 	if err := u.E.SalvageRefused(); !errors.Is(err, engine.ErrSalvageUnset) {
 		t.Fatalf("no salvage.path: kept refusal %v, want ErrSalvageUnset", err)
 	}
