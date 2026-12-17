@@ -156,9 +156,10 @@ type NodeStats struct {
 }
 
 // ShareStats is one share, as Stats reports it. Device is the device a served
-// share lives on, set only with Deps.JournalPerDevice. Device and Refused are set for a share refused at start, or
-// refused by Bind over a journal that owes a reconcile: its device, and why;
-// Refused alone for one placed on no device.
+// share lives on, set only with Deps.JournalPerDevice. Device and Refused are
+// set for a share refused at start, or refused by Bind over a journal that
+// owes a reconcile: its device, and why; Refused alone for one placed on no
+// device.
 type ShareStats struct {
 	Device     string
 	Refused    error
