@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest"
 )
 
@@ -126,6 +127,10 @@ func TestUnknownSuspendedBitsAreIgnored(t *testing.T) {
 		t.Fatalf("Truncate: %v", err)
 	}
 	want := journal.TimeModify | journal.TimeAccess
+	_, b := firstSegment(t, f)
+	if got := recordHeaderAt(t, b, format.KindTruncate)[5]; got != uint8(want) {
+		t.Errorf("truncate record suspended-times mask = %#x, want %#x", got, want)
+	}
 	check := func(t *testing.T, h *journal.Handle) {
 		t.Helper()
 		var got []journal.Change

@@ -2194,8 +2194,9 @@ func TestEdge_OpenUnrecognisedFormatVersion(t *testing.T) {
 	}
 	wantUntouched(t, f, before)
 
-	// A newer version is refused the same way; an older one opens and is
-	// raised by TestOpen_RaisesAVersion1Format.
+	// A newer version is refused the same way; an older one opens under its
+	// active format version and is not raised, as TestOpen_KeepsAVersion1Format
+	// and TestActiveFormatVersion1WritesVersion1 check.
 }
 
 // repackSegment repacks one segment at the cap so a retire is what the call

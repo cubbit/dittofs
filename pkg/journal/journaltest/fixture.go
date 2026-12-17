@@ -164,8 +164,10 @@ type Fixture struct {
 
 // New initialises a journal in a new temporary directory and opens it, with
 // two append streams, a FixtureMaxBytes maximum and segments of
-// FixtureSegmentCap bytes. The journal and every handle are closed, and the
-// profiler's checks run, when the test ends.
+// FixtureSegmentCap bytes, under the first active journal format version;
+// a check of another version passes journal.WithFormatVersion through
+// NewWithOptions. The journal and every handle are closed, and the profiler's
+// checks run, when the test ends.
 func New(tb testing.TB) *Fixture {
 	tb.Helper()
 	return newFixture(tb, nil, true, FixtureSegmentCap, nil)
