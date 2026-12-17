@@ -579,12 +579,15 @@ func noSrcCallAfterUpload(t *testing.T, e Env) {
 		open := sync.OnceFunc(func() { close(gate) })
 		defer open()
 
+		// held closes once the store has read the bytes before the hold,
+		// or once the put or the Upload has returned short of it.
+		hold := sync.OnceFunc(func() { close(held) })
+
 		var (
-			moved    atomic.Int64
-			calls    atomic.Int64
-			putOnce  sync.Once // a second call reaches the assertions, not a double close
-			heldOnce sync.Once
-			err      error
+			moved   atomic.Int64
+			calls   atomic.Int64
+			putOnce sync.Once // a second call reaches the assertions, not a double close
+			err     error
 		)
 
 		go func() {
@@ -595,9 +598,8 @@ func noSrcCallAfterUpload(t *testing.T, e Env) {
 				late("attempt called")
 
 				counted := remote.Meter{Moved: func(n int64) {
-					// The hold sits at body byte chunkLen.
 					if moved.Add(n) >= chunkLen {
-						heldOnce.Do(func() { close(held) })
+						hold()
 					}
 
 					if m.Moved != nil {
@@ -606,9 +608,7 @@ func noSrcCallAfterUpload(t *testing.T, e Env) {
 				}}
 				err := p.Attempt(ctx, counted)
 
-				// A put that ended short of the hold ends the row's wait
-				// for it too, which then fails naming the hold.
-				heldOnce.Do(func() { close(held) })
+				hold()
 				putOnce.Do(func() { close(putDone) })
 				<-gate
 
@@ -616,15 +616,14 @@ func noSrcCallAfterUpload(t *testing.T, e Env) {
 			})
 
 			returned.Store(true)
+			hold()
 		}()
 
 		if tc.cancel {
-			// The put's progress is waited on as an event, never polled: a
-			// put's bytes may reach the store only as the clock moves.
 			e.Wait(held)
 
 			if moved.Load() < chunkLen {
-				t.Fatalf("%s: the put returned having moved %d bytes, want it held at body byte %d", tc.name, moved.Load(), chunkLen)
+				t.Fatalf("%s: the put returned after %d calls having moved %d bytes, want it held at body byte %d", tc.name, calls.Load(), moved.Load(), chunkLen)
 			}
 
 			cancel()
