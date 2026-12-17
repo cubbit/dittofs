@@ -965,10 +965,10 @@ files() {
     test "$failed" -eq 0
 }
 
-# big_list COMPACT: the bigwrite points a pair runs. A compact pair defaults to the 30 GiB
-# points the score and the shared DittoFS directory need; an explicit BIG_LIST is run as given.
+# big_list: the bigwrite points a compact pair runs. It defaults to the 30 GiB points the score
+# and the shared DittoFS directory need; an explicit BIG_LIST is run as given.
 big_list() {
-    if test "$1" = yes && test "${BIG_LIST_SET:-}" != yes; then
+    if test "${BIG_LIST_SET:-}" != yes; then
         echo "30g:1 30g:4"
     else
         echo "$BIG_LIST_FULL"
@@ -1387,7 +1387,7 @@ if test "$SMOKE" = no; then
 fi
 export BIGWRITE_BOX
 BIG_LIST_FULL="${BIG_LIST_FULL:-$BIG_LIST}"
-COMPACT_BIG_LIST="$(big_list yes)"
+COMPACT_BIG_LIST="$(big_list)"
 THREADS_LIST_FULL="${THREADS_LIST_FULL:-$THREADS_LIST}"
 BS_LIST_FULL="${BS_LIST_FULL:-$BS_LIST}"
 RW_LIST_FULL="${RW_LIST_FULL:-$RW_LIST}"

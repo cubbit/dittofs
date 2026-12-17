@@ -800,23 +800,21 @@ class BigListSelection(unittest.TestCase):
     """night.sh runs an explicit BIG_LIST as given; without one a compact pair defaults to the
     30 GiB points the score and the shared DittoFS directory need."""
 
-    def run_big_list(self, compact, big_list_full, big_list_set):
+    def run_big_list(self, big_list_full, big_list_set):
         r = subprocess.run(
-            ["bash", "-c", "set -euo pipefail\n" + extract_function("big_list")
-             + '\nbig_list "$1"', "_", compact],
+            ["bash", "-c", "set -euo pipefail\n" + extract_function("big_list") + "\nbig_list"],
             capture_output=True, text=True,
-            env={**os.environ, "BIG_LIST_FULL": big_list_full, "BIG_LIST_SET": big_list_set})
+            env={**{k: v for k, v in os.environ.items()
+                     if k not in ("BIG_LIST_FULL", "BIG_LIST_SET")},
+                 "BIG_LIST_FULL": big_list_full, "BIG_LIST_SET": big_list_set})
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout.strip()
 
     def test_unset_list_keeps_the_compact_default(self):
-        self.assertEqual(self.run_big_list("yes", "30g:1 30g:2 30g:4 100g:1 90g:4", ""), "30g:1 30g:4")
-        self.assertEqual(self.run_big_list("no", "30g:1 30g:2 30g:4 100g:1 90g:4", ""),
-                         "30g:1 30g:2 30g:4 100g:1 90g:4")
+        self.assertEqual(self.run_big_list("30g:1 30g:2 30g:4 100g:1 90g:4", ""), "30g:1 30g:4")
 
-    def test_explicit_list_is_honoured_everywhere(self):
-        self.assertEqual(self.run_big_list("yes", "1g:1", "yes"), "1g:1")
-        self.assertEqual(self.run_big_list("no", "1g:1", "yes"), "1g:1")
+    def test_explicit_list_is_honoured(self):
+        self.assertEqual(self.run_big_list("1g:1", "yes"), "1g:1")
 
     def test_the_explicit_flag_is_captured_before_the_defaults_and_exported(self):
         with open(os.path.join(HERE, "night.sh")) as f:
@@ -842,7 +840,7 @@ class BigListSelection(unittest.TestCase):
                   "export BIG_LIST BIG_LIST_SET\n"
                   + extract_function("big_list") + "\n"
                   'if test "${CHILD:-}" = 1; then\n'
-                  '  BIG_LIST_FULL="$BIG_LIST"; big_list yes\n'
+                  '  BIG_LIST_FULL="$BIG_LIST"; big_list\n'
                   "else\n"
                   '  CHILD=1 exec bash -c "$SCRIPT"\n'
                   "fi\n")
@@ -868,14 +866,34 @@ class BigListSelection(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(r.stdout.strip(), want)
 
-    def test_the_pair_loop_uses_the_selected_list(self):
-        """The compact export and the core nfs backfill go through the selected list, so the
-        compact branches cannot silently fall back to a hard-coded pair."""
+    def test_the_pair_loop_exports_the_selected_list(self):
+        """night.sh's pair loop up to its targets, run as written: the bigwrite list each pair
+        exports, for the default list and for explicit ones."""
         with open(os.path.join(HERE, "night.sh")) as f:
             src = f.read()
-        self.assertIn('COMPACT_BIG_LIST="$(big_list yes)"', src)
-        self.assertIn('export BIG_LIST="$COMPACT_BIG_LIST"', src)
-        self.assertIn('for _bp in $COMPACT_BIG_LIST; do', src)
+        start = src.index("\nexport BIGWRITE_BOX\n")
+        loop = src[start:src.index('            for target in "${order[@]}"; do', start)]
+        loop = loop.replace('if test -x "$WORK/build/bin/dfs"; then', "if true; then")
+        script = ("set -euo pipefail\n" + extract_function("tobytes") + extract_function("big_list")
+                  + "REPEATS=1 DAY=0 SMOKE=no FLOOR_MIBS=100 START_BOX=420 COMPARISONS='nfs nfs-v41'\n"
+                  + "THREADS_LIST='1 2 4 8' BS_LIST='4k 64k 1m' RW_LIST=read FILE_SETS=4k\n"
+                  + loop + '            echo "$pair $BIG_LIST"\n        done\n    done\nfi\n')
+        for big_list, flag, want in (
+                ("30g:1 30g:2 30g:4 100g:1 90g:4", "no",
+                 ["nfs 30g:1 30g:2 30g:4 100g:1 90g:4", "nfs-v41 30g:1 30g:4"]),
+                ("1g:1", "yes", ["nfs 1g:1", "nfs-v41 1g:1"]),
+                ("30g:2 100g:1", "yes", ["nfs 30g:2 100g:1", "nfs-v41 30g:2 100g:1"]),
+                ("30g:1 30g:2 30g:4 100g:1 90g:4", "yes",
+                 ["nfs 30g:1 30g:2 30g:4 100g:1 90g:4", "nfs-v41 30g:1 30g:2 30g:4 100g:1 90g:4"]),
+                ("100g:1", "no", ["nfs 100g:1 30g:1 30g:4", "nfs-v41 30g:1 30g:4"])):
+            with self.subTest(BIG_LIST=big_list, BIG_LIST_SET=flag):
+                env = {k: v for k, v in os.environ.items()
+                       if k not in ("BIG_LIST_FULL", "THREADS_LIST_FULL", "BS_LIST_FULL",
+                                    "RW_LIST_FULL", "FILE_SETS_FULL", "COMPACT_BIG_LIST")}
+                r = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
+                                   env={**env, "BIG_LIST": big_list, "BIG_LIST_SET": flag})
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(r.stdout.splitlines(), want)
 
     def test_a_trimmed_compact_night_reports_the_30g_points_not_measured(self):
         work = tempfile.mkdtemp()
