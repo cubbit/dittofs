@@ -292,7 +292,12 @@ func TestOpenProvesIntegrityOncePerClient(t *testing.T) {
 	r.tr.Inject(s3fault.Rule{Op: "PutObject", KeyPrefix: r.ns, MinBody: openBlock / 2, Times: 2},
 		s3fault.StripHeaders("X-Amz-Checksum-Crc32c", "X-Amz-Sdk-Checksum-Algorithm"))
 
-	if _, _, err := r.open(t); !errors.Is(err, remote.ErrInvalid) || !strings.Contains(err.Error(), featPutIntegrity.String()) {
+	// A bound on the opens after the first, so one left waiting on a proof
+	// slot nobody returned fails its assertion instead of hanging the run.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+
+	if _, _, err := Open(ctx, r.c, r.ns, remote.Mutable); !errors.Is(err, remote.ErrInvalid) || !strings.Contains(err.Error(), featPutIntegrity.String()) {
 		t.Fatalf("Open with its large puts unchecked = %v, want ErrInvalid naming %s", err, featPutIntegrity)
 	}
 
@@ -302,7 +307,7 @@ func TestOpenProvesIntegrityOncePerClient(t *testing.T) {
 	for i := range opens {
 		ns := r.tg.Namespace(t)
 		wg.Go(func() {
-			stores[i], _, errs[i] = Open(t.Context(), r.c, ns, remote.Mutable)
+			stores[i], _, errs[i] = Open(ctx, r.c, ns, remote.Mutable)
 		})
 	}
 	wg.Wait()

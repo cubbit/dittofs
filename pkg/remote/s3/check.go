@@ -96,8 +96,10 @@ func check(ctx context.Context, s *store) (Claim, verdict, error) {
 	// a versioned bucket an open leaves noncurrent versions of the check's
 	// keys, which a mutable store never deletes: steps 2 to 4's small ones on
 	// every open, and step 1's, one as large as the largest object, the put
-	// limit, about 65 MiB at the defaults, only on the open that proves put
-	// integrity, once per client.
+	// limit, about 65 MiB at the defaults, only on an open that proves put
+	// integrity, so once per client unless a proof fails after its large put.
+	// An open that took the proof from the client still deletes step 1's
+	// keys, a delete marker each.
 	// Read versioning before step 1 if refused opens on versioned buckets
 	// turn out to repeat.
 	if err := judgeSettings(ctx, c, s.prefix, ch, largest, &v); err != nil {

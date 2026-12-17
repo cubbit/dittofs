@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/remote"
@@ -96,8 +97,19 @@ func TestProvedIntegrityWaitEndsWithTheContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	if _, _, err := provedIntegrity(ctx, c, "ns/check/00/"); !errors.Is(err, context.Canceled) {
-		t.Errorf("provedIntegrity with its context ended while another proves = %v, want context.Canceled", err)
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := provedIntegrity(ctx, c, "ns/check/00/")
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("provedIntegrity with its context ended while another proves = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Minute):
+		t.Fatal("provedIntegrity still waits for the proof with its context ended")
 	}
 
 	if n := len(c.proof); n != 0 {

@@ -65,11 +65,12 @@ func proveIntegrity(ctx context.Context, c *Client, ns string, largest int64) (c
 }
 
 // provedIntegrity is step 1 for an open on c: proveIntegrity in the check
-// namespace ns at c's largest object, run by the first open on c whose proof
-// succeeds, and read from c by every later open. An open waits while another proves, so opens
-// of many namespaces at once run the large proof once; one whose context
-// ends while it waits returns the context's error. A proof that fails, or
-// finds put integrity missing, is not kept, and the next open proves again.
+// namespace ns at c's largest object, run by each open on c until one
+// succeeds, and read from c by every open after it. An open waits while
+// another proves, so opens of many namespaces at once run the large proof
+// once; one whose context ends while it waits returns the context's error. A
+// proof that fails, or finds put integrity missing, is not kept, and the next
+// open proves again.
 //
 // decision: the proof is kept on the client, so it is shared only by opens
 // on one endpoint, bucket and credential, the configuration a client is built
@@ -81,7 +82,10 @@ func proveIntegrity(ctx context.Context, c *Client, ns string, largest int64) (c
 // later inherits a proof it did not see. The cost: a service that stops
 // enforcing the checksum while the client lives is not seen until a new
 // client proves again; prove on every open, or expire the proof, if a
-// service is ever seen changing its enforcement in place.
+// service is ever seen changing its enforcement in place. And opens started
+// together against a failing service prove in turn, each waiting on the one
+// before, bounded only by its own context; let waiters share a failure too if
+// opens at start are seen queuing behind a stalled service.
 func provedIntegrity(ctx context.Context, c *Client, ns string) (choice, verdict, error) {
 	var held *choice
 
@@ -101,7 +105,7 @@ func provedIntegrity(ctx context.Context, c *Client, ns string) (choice, verdict
 	}
 
 	ch, v, err := proveIntegrity(ctx, c, ns, c.largest())
-	if err == nil && ch.proved {
+	if ch.proved { // every failure returns the zero choice
 		held = &ch
 	}
 
