@@ -145,7 +145,7 @@ that off.
 
 A directory user or group gets a DittoFS identity the first time it signs in or a grant
 names it. Its uid or gid is the entry's `uidNumber` or `gidNumber`. An entry with none,
-or with `0`, `65534` or a number another user already holds, gets one from
+or with `0`, `65534`, `4294967295` or a number another user already holds, gets one from
 `identity.id_range` instead. That number is kept, so it does not change at the next
 sign-in.
 

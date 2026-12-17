@@ -5,9 +5,10 @@ type User = Resource[UserSpec, struct{}]
 
 // UserSpec is what an operator declares of a user: its name; its uid, absent
 // for none, which a create leaving it out allocates in the installation's ID
-// range, and never 0, root's; its e-mail address, optional, never defaulted and naming nothing to
-// a file check; whether it is disabled, which refuses it on every
-// protocol and on the API; its Kerberos name, absent for none, which a
+// range, and never 0, root's, or 4294967295, (uid_t)-1; its e-mail address,
+// optional, never defaulted and naming nothing to a file check; whether it
+// is disabled, which refuses it on every protocol and on the API; its
+// Kerberos name, absent for none, which a
 // write links for the directory user SID the directory holds under it; and
 // its role in the management API, absent for none, which only an admin
 // gives or changes. A user created with a role and no uid or Kerberos name

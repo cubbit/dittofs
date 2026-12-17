@@ -142,7 +142,7 @@ func TestLastAdmin(t *testing.T) {
 }
 
 // A user's uid and a group's name and gid change by an edit, read back
-// from the store; a create or an edit naming uid or gid 0 is refused 400
+// from the store; a create or an edit naming uid or gid 0 or 4294967295 is refused 400
 // naming the field.
 func TestPrincipalEdits(t *testing.T) {
 	s := serve(t, as(entity.RoleOperator, false))
@@ -173,10 +173,13 @@ func TestPrincipalEdits(t *testing.T) {
 		{http.MethodPost, "/api/v1/users", `{"spec":{"name":"zero","uid":0}}`, "spec.uid"},
 		{http.MethodPost, "/api/v1/groups", `{"spec":{"name":"zero","gid":0}}`, "spec.gid"},
 		{http.MethodPut, "/api/v1/groups/" + g.ID, `{"spec":{"name":"crew","gid":0}}`, "spec.gid"},
+		{http.MethodPost, "/api/v1/users", `{"spec":{"name":"none","uid":4294967295}}`, "spec.uid"},
+		{http.MethodPost, "/api/v1/groups", `{"spec":{"name":"none","gid":4294967295}}`, "spec.gid"},
+		{http.MethodPut, "/api/v1/groups/" + g.ID, `{"spec":{"name":"crew","gid":4294967295}}`, "spec.gid"},
 	} {
-		r := s.do(t, tc.method, tc.path, tc.body, "Idempotency-Key", "z-"+tc.path, "If-Match", r.header.Get("ETag"))
+		r := s.do(t, tc.method, tc.path, tc.body, "Idempotency-Key", "z-"+tc.body, "If-Match", r.header.Get("ETag"))
 		if p := r.problem(t); r.status != http.StatusBadRequest || p.Field != tc.field {
-			t.Errorf("%s %s naming 0: answered %d %+v, want 400 naming %s", tc.method, tc.path, r.status, p, tc.field)
+			t.Errorf("%s %s %s: answered %d %+v, want 400 naming %s", tc.method, tc.path, tc.body, r.status, p, tc.field)
 		}
 	}
 }

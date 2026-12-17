@@ -73,11 +73,15 @@ func numberOf(ids entity.ProtocolIDs, scheme entity.ProtocolScheme) *uint32 {
 }
 
 // withNumber is ids with its spelling in scheme set to n, removed for nil,
-// every other spelling kept as it is. A spec naming 0 is refused naming
-// field: 0 is root's and no principal's spelling.
+// every other spelling kept as it is. A spec naming 0 or entity.NoID is
+// refused naming field: 0 is root's and 4294967295 is (uid_t)-1, neither a
+// principal's spelling.
 func withNumber(ids entity.ProtocolIDs, scheme entity.ProtocolScheme, n *uint32, field string) (entity.ProtocolIDs, error) {
-	if n != nil && *n == 0 {
+	switch {
+	case n != nil && *n == 0:
 		return nil, &fieldError{field: field, detail: "0 is root's, held by rule; leave it out to allocate one"}
+	case n != nil && *n == entity.NoID:
+		return nil, &fieldError{field: field, detail: "4294967295 is (uid_t)-1, which no principal holds; leave it out to allocate one"}
 	}
 	out := slices.DeleteFunc(slices.Clone(ids), func(id entity.ProtocolID) bool { return id.Scheme == scheme })
 	if n != nil {

@@ -102,9 +102,10 @@ func DirectoryOf(snap *settings.Snapshot, node entity.NodeID) (*directory.Record
 // checkSettings is the identity section's write check, run inside the
 // write's transaction on the section the write leaves. A write of id_range,
 // a put or a delete back to the default, is refused when the range's high end
-// reaches entity.NoID, 4294967295, or is at or below the uid or the gid counter's high-water mark: the counters
-// never fall, so the next uid or gid, past the mark, would lie past the high
-// end, and every later create drawing one would fail. A write of
+// reaches entity.NoID, 4294967295, or is at or below the uid or the gid
+// counter's high-water mark: the counters never fall, so the next uid or gid,
+// past the mark, would lie past the high end, and every later create drawing
+// one would fail. A write of
 // netbios_name is refused when it equals the directory record's NetBIOS
 // domain, read tracked. A write of any other key passes unread, so a range
 // already used up never refuses one.

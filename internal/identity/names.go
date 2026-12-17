@@ -68,7 +68,7 @@ var wellKnownSIDs = []struct {
 }
 
 // anonymousID is the uid and gid the well-known anonymous holds by rule.
-const anonymousID = 65534
+const anonymousID = entity.AnonymousID
 
 // reservedIDs is the uid and gid each of root and anonymous holds by rule.
 var reservedIDs = map[uint32]entity.Principal{0: entity.RootPrincipal, anonymousID: entity.AnonymousPrincipal}

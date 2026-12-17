@@ -128,7 +128,7 @@ func (c controlTx) draw(counter byte, lo, hi uint32, reserved bool, spell func(u
 		var ids []entity.ProtocolID
 		var ks [][]byte
 		for ; n <= uint64(hi) && len(ns) < width; n++ {
-			if reserved && n == 65534 {
+			if reserved && n == entity.AnonymousID {
 				continue
 			}
 			id, err := spell(uint32(n))

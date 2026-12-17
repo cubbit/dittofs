@@ -180,6 +180,10 @@ const (
 // group is ever set to it, so it is no bare number.
 const NoID = 1<<32 - 1
 
+// AnonymousID is the uid and gid the well-known anonymous holds by rule,
+// nobody's on most Unix systems.
+const AnonymousID = 65534
+
 // FixedID reports whether id has the fixed form, the zero ID among them.
 func FixedID(id PrincipalID) bool {
 	return [FixedIDZeros]byte(id[:FixedIDZeros]) == [FixedIDZeros]byte{}

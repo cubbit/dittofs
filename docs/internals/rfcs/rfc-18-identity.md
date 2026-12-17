@@ -558,7 +558,7 @@ so an operator's own next call sees it.
 | the directory record | a new client and an empty directory cache; lookups in flight finish on the old client |
 | `identity.ntlm` turned off | as §3.5 says |
 | the `Installation` record's `Join` written not joined (a leave, §3.5) | the secure channel closed, pass-through refused and every pass-through session's next call refused, the machine password's derived keys dropped with no retention, rotations no longer scheduled; a Kerberos context under a derived key served until its `Expires` |
-| `identity.id_range` | applies to the next allocation, the higher of the range's low end and one past the counter, and `ErrNoSpace` past its high end; no existing ID moves. Since the counters never rewind (§2.3), a write whose `Hi` is at or below the uid or gid counter's high-water mark could never allocate again, so it is refused `ErrInvalid` before it commits, the counters read tracked in its transaction ([RFC 13 §6](rfc-13-configuration.md#6.%20Validation)); only a write of `identity.id_range` is checked, so a range used up refuses no other `identity.*` write. A write whose `Hi` reaches 4294967295 is refused `ErrInvalid` too; a range stored before that refusal still reads, and its allocation stops below 4294967295 |
+| `identity.id_range` | applies to the next allocation, the higher of the range's low end and one past the counter, and `ErrNoSpace` past its high end; no existing ID moves. Since the counters never rewind (§2.3), a write whose `Hi` is at or below the uid or gid counter's high-water mark could never allocate again, so it is refused `ErrInvalid` before it commits, the counters read tracked in its transaction ([RFC 13 §6](rfc-13-configuration.md#6.%20Validation)); only a write of `identity.id_range` is checked, so a range used up refuses no other `identity.*` write. A write whose `Hi` reaches 4294967295 is refused `ErrInvalid` too; a range stored before that refusal still reads, and its allocation stops below 4294967295. Once a counter reaches 4294967294 no range is left above it, so every later write of `identity.id_range` is refused, a delete back to the default included |
 
 **Restart.** Every table is in memory and is lost: evidence (clients sign in
 again), the replay cache (§3.3), the logon throttle (§3.1) and the caches, which
@@ -2606,7 +2606,7 @@ alice's still signs in as alice.
 | --- | --- | --- |
 | ID1 | Every comparison of identity compares `PrincipalID`s, never a spelling, and every cache of a caller is keyed by everything it was derived from. | §10 one uid, two proofs; client in the key |
 | ID2 | No ID given to a principal is given to another: `PrincipalID`, allocated uid, gid and RID alike. | §10 no reuse (RFC 16's suite) |
-| ID3 | No uid or gid is ever a default; every user with a file spelling has a uid and a SID, every group a gid and a SID; a principal with no uid acts on files as `Anonymous` and no grant names it. 0 is root's and 65534 anonymous's alone. | §10 one uid, two proofs; SID-less directory; no file spelling |
+| ID3 | No uid or gid is ever a default; every user with a file spelling has a uid and a SID, every group a gid and a SID; a principal with no uid acts on files as `Anonymous` and no grant names it. 0 is root's and 65534 anonymous's alone; 4294967295, (uid_t)-1, is no principal's. | §10 one uid, two proofs; SID-less directory; no file spelling |
 | ID4 | A SID never changes once given. | §10 SID-less directory |
 | ID5 | A store or directory error is never read as "no such principal", and never yields a session, a guest, anonymous or a default grant; a failed sign-in yields no session. | §10 error is not "unknown"; no map to guest |
 | ID6 | `Admin` is set only from a share grant, for a proof of `Secret` or above; `Claimed` and `None` callers are never `authenticated`. | §10 admin needs proof |
@@ -2627,7 +2627,7 @@ alice's still signs in as alice.
 | Sign-in latency | `identity_authentication_seconds{mechanism}` | histogram (`request`) |
 | Records identity minted | `identity_mints_total{kind}`: `machine`, `user`, `group` | counter |
 | Mints whose name another principal held or §4.6 refuses (§4.1) | `identity_mints_unnamed_total{kind}`: `user`, `group` | counter |
-| Directory mints whose `uidNumber` or `gidNumber` was 0, 65534 or an ID another principal holds, and got an allocated ID (§2.3) | `identity_mints_remapped_total{kind}`: `user`, `group` | counter |
+| Directory mints whose `uidNumber` or `gidNumber` was 0, 65534, 4294967295 or an ID another principal holds, and got an allocated ID (§2.3) | `identity_mints_remapped_total{kind}`: `user`, `group` | counter |
 | Directory principals left without a name by a rename (§5.1) | `identity_renames_unnamed_total{kind}`: `user`, `group` | counter |
 | Refreshes of a directory principal's name or e-mail that resolution could not write and served the caller anyway (§5.1) | `identity_directory_refresh_failures_total{kind}`: `user`, `group` | counter |
 | Rotation confirms whose key version number differs from the tag (§3.5) | `identity_machine_key_version_mismatches_total` | counter |

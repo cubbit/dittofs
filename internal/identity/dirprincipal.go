@@ -24,7 +24,7 @@ import (
 // holds.
 var remappedSpec = metrics.Spec{
 	Name:   "identity_mints_remapped_total",
-	Help:   "Directory principals minted with an allocated uid or gid in place of the entry's reserved or held one, by kind.",
+	Help:   "Directory principals minted with an allocated uid or gid in place of the entry's 0, 65534, 4294967295 or one another principal holds, by kind.",
 	Labels: []string{"kind"},
 }
 
@@ -450,7 +450,7 @@ func (s *Server) mintDir(ctx context.Context, st *State, entries []directory.Ans
 	}
 	for _, r := range remapped {
 		s.remapped.WithLabelValues(r.p.Kind.String()).Inc()
-		s.logger.WarnContext(ctx, "identity: directory principal minted with an allocated ID in place of the entry's reserved or held one",
+		s.logger.WarnContext(ctx, "identity: directory principal minted with an allocated ID in place of the entry's 0, 65534, 4294967295 or one another principal holds",
 			"kind", r.p.Kind.String(), "principal", r.p.ID.String(), "id", r.id)
 	}
 	if short {
@@ -463,9 +463,8 @@ func (s *Server) mintDir(ctx context.Context, st *State, entries []directory.Ans
 // allocates: the entry's ID; its SID, or a RID for none; its uidNumber, or a
 // group's gidNumber, or an allocated one for none, for 0 or 65534, which
 // root and anonymous hold, for 4294967295, which no principal holds (RFC 18
-// §2.3, §4.3), or for one held reports
-// another principal holds. from is the entry's number an allocated one
-// replaced, nil when none was.
+// §2.3, §4.3), or for one that held reports another principal holds. from is
+// the entry's number an allocated one replaced, nil when none was.
 //
 // decision: a uidNumber or gidNumber another principal already holds is
 // replaced by an allocated one, as 0 and 65534 are, rather than failing the

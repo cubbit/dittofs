@@ -472,6 +472,14 @@ func expected(stored, expect uint64) error {
 // one scheme: a principal has at most one spelling per scheme, so
 // fileSpellings' check that a scheme is held and keepSID's that the old SID
 // is kept each pin the one spelling.
+//
+// decision: a principal stored with entity.NoID before this check is not
+// migrated. Reads still find it through the index, so it still owns its
+// files and a lookup of its owner string finds it. Every whole-record
+// put of it is refused, not only one changing its ID: a password change, a
+// disable or rename, and provisioning re-marking it on each revision all
+// fail until one edit gives it another uid or gid. Migrate it, or exempt a
+// put that keeps the stored ID, if such a principal is found in the field.
 func validIDs(ids entity.ProtocolIDs, schemes ...entity.ProtocolScheme) error {
 	for i, id := range ids {
 		if !slices.Contains(schemes, id.Scheme) || id.Value == "" {
@@ -485,8 +493,11 @@ func validIDs(ids entity.ProtocolIDs, schemes ...entity.ProtocolScheme) error {
 			if err != nil || strconv.FormatUint(n, 10) != id.Value {
 				return merrs.NewInvalidArgumentError(id.Scheme.String() + " " + id.Value + " is not a canonical decimal")
 			}
-			if n == 0 || n == 65534 || n == entity.NoID {
-				return merrs.NewInvalidArgumentError(id.Scheme.String() + " " + id.Value + " is root's, anonymous's or (uid_t)-1, held by rule")
+			if n == 0 || n == entity.AnonymousID {
+				return merrs.NewInvalidArgumentError(id.Scheme.String() + " " + id.Value + " is root's or anonymous's, held by rule")
+			}
+			if n == entity.NoID {
+				return merrs.NewInvalidArgumentError(id.Scheme.String() + " " + id.Value + " is (uid_t)-1, which no principal holds")
 			}
 		}
 		if slices.ContainsFunc(ids[:i], func(o entity.ProtocolID) bool { return o.Scheme == id.Scheme }) {
