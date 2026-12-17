@@ -302,7 +302,9 @@ const fillBackstop = 10 * time.Second
 // is b3Uploads of B's uploads; every block of either flow is deleted once
 // its Upload returns.
 // It reports B's p99 wait as a share of one round, wait-p99/round, beside
-// round-ns, a-over-cap and b-retried, and B's throughput.
+// round-ns, a-over-cap, a-over-cap-raw and b-retried, and B's throughput.
+// It fails unless a-over-cap, A's dispatches past its cap beside a B not
+// parked in debt, is 0.
 //
 // decision: both flows upload, unlike RFC 3 §7.4's setup of uploads beside
 // fetches. Uploads and fetches run in separate halves that share no worker,
@@ -452,6 +454,9 @@ func benchFairness(b *testing.B) {
 	if aErr != nil {
 		b.Fatalf("flow A: %v", aErr)
 	}
+	if n := r.overCap.Load(); n != 0 {
+		b.Fatalf("flow A dispatched past its cap of %d %d times while flow B had an upload queued and not parked in debt, want 0", r.cap, n)
+	}
 	e.mu.Lock()
 	n := len(e.census)
 	e.mu.Unlock()
@@ -473,6 +478,7 @@ func benchFairness(b *testing.B) {
 	b.ReportMetric(float64(p99)/float64(round), "wait-p99/round")
 	b.ReportMetric(float64(round), "round-ns")
 	b.ReportMetric(float64(r.overCap.Load())/float64(b.N), "a-over-cap")
+	b.ReportMetric(float64(r.raw.Load())/float64(b.N), "a-over-cap-raw")
 	b.ReportMetric(float64(retried)/float64(b.N), "b-retried")
 	b.ReportMetric(float64(peak), "peak-heap-B")
 	b.ReportMetric(float64(int64(benchPool)*(e.cfg.Max+e.cfg.MaxDecodeLen+e.cfg.HeaderCap)), "bound-B")
@@ -480,35 +486,37 @@ func benchFairness(b *testing.B) {
 
 // fairness counts flow A's dispatches over its cap while flow B had an
 // upload queued, from the half's record of each worker taken and given back,
-// seen under its lock.
+// seen under its lock: overCap those beside a B not parked in debt, which
+// the cap forbids, and raw every one, parked or not.
 //
 // decision: the count is taken at the dispatch itself, under the half's lock,
-// from the flows' held workers and queued calls there, so the count reads no
-// clock: a count taken at the put attempts' opens would need a margin of time
+// from the flows' held workers and queued calls there, so it reads no clock:
+// a count taken at the put attempts' opens would need a margin of time
 // between a B upload's call and its queueing, which a loaded host overruns.
-// It counts while B has any upload queued, as RFC 3 §2.9 words the cap. The
-// scheduler binds the cap only while B is on the store's ring, not while B
-// is parked in debt ("a parked flow is not work waiting"), so a run of the
-// scheduler as it stands reads above 0, by as often as B parks, which
-// follows the real time B's puts hold their workers. A run with the flow cap
-// removed reads far above that. Reconcile the two when RFC 3 §2.9 or the
-// scheduler settles which one holds.
+// A flow parked in debt is not work waiting and holds no other flow at its
+// cap (RFC 3 §2.9), so overCap leaves such dispatches out and is 0 on a
+// correct syncer; raw keeps them, and reads above 0 as often as B parks,
+// which follows the real time B's puts hold their workers.
 type fairness struct {
 	a, b syncer.FlowID
 	cap  int
 
-	aHeld   int // A's workers, under the half's lock
-	overCap atomic.Int64
+	aHeld        int // A's workers, under the half's lock
+	overCap, raw atomic.Int64
 }
 
 // held is the half's held hook: a worker A takes while it already holds its
-// cap and B has an upload queued is a dispatch over A's cap.
+// cap and B has an upload queued is a dispatch over A's cap, one the cap
+// forbids unless B is parked in debt.
 func (r *fairness) held(h pool.Held) {
 	if h.Flow != r.a {
 		return
 	}
-	if h.Delta > 0 && r.aHeld >= r.cap && h.Queued[r.b].N[pool.Background] > 0 {
-		r.overCap.Add(1)
+	if q := h.Queued[r.b]; h.Delta > 0 && r.aHeld >= r.cap && q.N[pool.Background] > 0 {
+		r.raw.Add(1)
+		if !q.Parked[pool.Background] {
+			r.overCap.Add(1)
+		}
 	}
 	r.aHeld += h.Delta
 }
