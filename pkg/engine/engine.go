@@ -253,7 +253,7 @@ var errStarted = fmt.Errorf("engine: already started: %w", vfserr.ErrInvalid)
 
 // errDevices refuses a Start over more than one journal device without
 // per-device journals.
-var errDevices = fmt.Errorf("engine: more than one journal device, and per-device journals are off: %w", errUnbuilt)
+var errDevices = fmt.Errorf("engine: more than one journal device, and no shard record names its share's journal: %w", errUnbuilt)
 
 // Start runs the start steps over shares, each complete before the next, and
 // serves the shares once they have all run (RFC 8 §2.5). A step that fails
@@ -526,7 +526,9 @@ func (e *Engine) Stats() Stats {
 	}
 
 	for id, b := range table {
-		if !b.removed {
+		// A default node names only a refused share's device, as before
+		// per-device journals.
+		if !b.removed && e.d.JournalPerDevice {
 			sh := s.Shares[id]
 			sh.Device = b.dev
 			s.Shares[id] = sh

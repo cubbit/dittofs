@@ -353,9 +353,14 @@ func testTagsNameEveryShardsJournal(t *testing.T, kvo Opener) {
 	// at a share's first shard with no rm row; TagsWithJournals reads every
 	// shard record and the split share's second rm row as well.
 	const (
+		shareRecords = 2 // each share's own record
+		firstRmRows  = 2 // each share's first shard's rm row, where Tags stops
 		shardRecords = 3 // the unplaced share's one shard and the split share's two
 		laterRmRows  = 1 // the split share's second shard's rm row
 	)
+	if plainReads.Gets != shareRecords+firstRmRows {
+		t.Errorf("Tags made %d gets, want %d: a share record and its first shard's rm row each", plainReads.Gets, shareRecords+firstRmRows)
+	}
 	if withReads := db.Take(); withReads.Gets-plainReads.Gets != shardRecords+laterRmRows {
 		t.Errorf("Tags made %d gets, TagsWithJournals %d: want Tags to read %d fewer, no shard record",
 			plainReads.Gets, withReads.Gets, shardRecords+laterRmRows)

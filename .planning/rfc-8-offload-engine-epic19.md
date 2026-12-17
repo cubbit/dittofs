@@ -326,7 +326,7 @@ rows' own assertions are RFC 8 §15's text; a row's requirement here names the l
   `Journals` lists more than one identity, whatever the device count. The `Drop` of such a share
   forgets its tag in each device's journal that lists it, and waits while any device has no journal
   open, since no placement says which journal holds it. The re-initialisation's
-  `RecordJournal` rewrites, as a compare-and-swap on each, every shard whose primary names the replaced identity and that has no replica, in
+  `RecordJournalMovingShards` rewrites, as a compare-and-swap on each, every shard whose primary names the replaced identity and that has no replica, in
   transactions of at most `K` keys each, the one that writes the new identity last (RFC 16 §3.2, RFC 6 §5.2); a shard with replicas is left as it is (RFC 10 §2.2). Whether the
   rewrite also resets the primary's join incarnation is open (RFC 16 §3.2). `ShareJournals(ctx, share)` on
   `Lifecycle` reads the same identities for the one share `Bind` attaches (T19.6), matched as `Start`
@@ -610,11 +610,11 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
 - **Track:** C. **Depends on:** none.
 - **Covers:** R20, R21.
 - **Deliverables:** `entity.Shard.Journal` and `entity.TagRecord.Journals`, written where the store
-  creates a shard (the zero identity until the §6.1 placement row) and answered by `Tags` from every shard of the share (D5), and `Lifecycle.ShareJournals` for the one share `Bind` attaches, which
-  `Bind` matches as `Start` does; `RecordJournal`'s rewrite of the shards with no replica naming a replaced
+  creates a shard (the zero identity until the §6.1 placement row) and answered by `TagsWithJournals` from every shard of the share (D5), and `Lifecycle.ShareJournals` for the one share `Bind` attaches, which
+  `Bind` matches as `Start` does; `RecordJournalMovingShards`' rewrite of the shards with no replica naming a replaced
   identity, in transactions of at most `K` keys; `Start` opening each device's journal and matching each share to
-  one, the first part's one-device check in `startOver` and its two `ponytail:`s (there and at the conditions'
-  report), deleted, and every read of `Devices[0]` replaced by the device the journal or the share
+  one, the first part's one-device check kept for a node without `Deps.JournalPerDevice` and its two
+  `ponytail:`s (there and at the conditions' report) deleted, and every read of `Devices[0]` replaced by the device the journal or the share
   lives on: `openJournal`'s, the retry's interval and failure log (`retryInterval`, `retryFailed`),
   `Stats`' loop, and the repack's `FreeSpace` call, which reads its own journal's device. The
   engine's journal state, single today, keyed by device: `journals` and `journalID`, which
@@ -640,7 +640,7 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
   succeeding on the clock's retry while the other device's journal stays the one it served (catches
   an engine-wide `unsuitable` flag, a single retry, or a `publishOpened` that replaces the served
   journal); `Stats` naming each device's figures under its own directory (catches a `Devices[0]`
-  read left); in `metadatatest` (the store's suite, `pkg/metadata`), `RecordJournal` replacing an identity
+  read left); in `metadatatest` (the store's suite, `pkg/metadata`), `RecordJournalMovingShards` replacing an identity
   rewrites every shard with no replica naming it and no other; over a store whose limits make `K` small and more shards on the
   device than one transaction holds, every shard is rewritten and no Update wrote more than `K` keys, and one cut
   off between two leaves the acknowledgement standing and the next run rewriting the rest (catches a rewrite in

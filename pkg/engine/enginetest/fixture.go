@@ -142,7 +142,7 @@ type Fixture struct {
 	// others are the devices WithDevices adds after Dir, each with its own
 	// journal, whose shares the fixture places there.
 	others []device
-	// perDevice turns on the engine's per-device journals.
+	// perDevice turns on the engine's per-device journals: WithDevices sets it.
 	perDevice bool
 	// failAfterOpen names the segment whose reads fail once each open of the
 	// journal returns: see FailReadsAfterOpen.
