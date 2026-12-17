@@ -240,7 +240,7 @@ func TestATruncateOverAReappendedRecordStillOutranksIt(t *testing.T) {
 	if _, err := ix.WriteRetain(1, f, Placed{Extent: x, Record: orig, Version: wrote.Version}, wrote.Seq); err != nil {
 		t.Fatalf("WriteRetain: %v", err)
 	}
-	if _, err := ix.fs.update(f, func(fl *file) error { fl.truncate(0, cut.Version); return nil }); err != nil {
+	if _, err := ix.fs.update(f, func(fl *file) error { fl.truncate(0, cut.Version, 0); return nil }); err != nil {
 		t.Fatalf("truncate: %v", err)
 	}
 	if _, _, err := ix.RepointRecord(f, orig, again); err != nil {

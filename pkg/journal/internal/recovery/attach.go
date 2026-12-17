@@ -70,17 +70,21 @@ type Attached struct {
 // opening the segments under journal id. log takes the caller's logger; nil
 // discards. It unlinks every .spare.tmp and nothing else; a name the
 // classifier does not recognise is left alone, logged once each at Debug.
-// A segment header of a format version the pass cannot open fails it with
-// ErrUnknownFormat. A header read that no bounded attempt completed leaves
-// the segment classed nowhere and the range in rd, and does not fail the
-// pass here; the open refuses on what rd collected. The context is checked
-// before each name, and a read the open's own cancellation cut fails the
-// pass with the context's error, collected nowhere — a cancelled open never
-// answers with a segment silently missing, and changes nothing the pass
-// made but .spare.tmp unlinks.
-func attach(ctx context.Context, fsys storage.FS, rd *reader, id core.JournalID, log *slog.Logger) (Attached, error) {
+// A segment header of a format version the pass cannot open, or newer than
+// maxVersion, fails it with ErrUnknownFormat; maxVersion zero reads as the
+// newest version this binary knows. A header read that no bounded attempt
+// completed leaves the segment classed nowhere and the range in rd, and does
+// not fail the pass here; the open refuses on what rd collected. The context
+// is checked before each name, and a read the open's own cancellation cut
+// fails the pass with the context's error, collected nowhere — a cancelled
+// open never answers with a segment silently missing, and changes nothing
+// the pass made but .spare.tmp unlinks.
+func attach(ctx context.Context, fsys storage.FS, rd *reader, id core.JournalID, log *slog.Logger, maxVersion uint16) (Attached, error) {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
+	}
+	if maxVersion == 0 {
+		maxVersion = format.FormatVersion
 	}
 	if err := ctx.Err(); err != nil {
 		return Attached{}, err
@@ -122,7 +126,7 @@ func attach(ctx context.Context, fsys storage.FS, rd *reader, id core.JournalID,
 			if sid > att.MaxID {
 				att.MaxID = sid
 			}
-			if err := att.attachSegment(rd, name, sid, id); err != nil {
+			if err := att.attachSegment(rd, name, sid, id, maxVersion); err != nil {
 				return Attached{}, err
 			}
 		default:
@@ -152,7 +156,7 @@ func attach(ctx context.Context, fsys storage.FS, rd *reader, id core.JournalID,
 // context's error, collected nowhere, so a segment is never silently
 // missing from the answer. A header of a version the pass cannot open
 // fails the pass; anything else is a class the later phases decide.
-func (att *Attached) attachSegment(rd *reader, name string, sid core.SegmentID, id core.JournalID) error {
+func (att *Attached) attachSegment(rd *reader, name string, sid core.SegmentID, id core.JournalID, maxVersion uint16) error {
 	// The bytes the read actually returned, and only those, are handed to
 	// the decoder: a short file is judged on its own length, never on the
 	// zeros a full-size buffer pads it with.
@@ -177,6 +181,10 @@ func (att *Attached) attachSegment(rd *reader, name string, sid core.SegmentID, 
 	h, derr := format.DecodeSegmentHeader(b, id)
 	switch {
 	case derr == nil:
+		if h.Version > maxVersion {
+			return fmt.Errorf("%w: segment %d names format version %d, newer than the format file's %d",
+				core.ErrUnknownFormat, sid, h.Version, maxVersion)
+		}
 		att.Own = append(att.Own, SegmentInfo{ID: sid, Header: h})
 	case errors.Is(derr, format.ErrForeign):
 		// Reported and left untouched, as the orphan decision at the
@@ -184,15 +192,6 @@ func (att *Attached) attachSegment(rd *reader, name string, sid core.SegmentID, 
 		att.Foreign = append(att.Foreign, SegmentInfo{ID: sid, Header: h})
 		att.Rejected++
 	case errors.Is(derr, format.ErrUnknownVersion):
-		// decision: "newer than the format file's" is not told here from
-		// "unknown to this binary": the decoder compares the header's
-		// version against the one version this binary reads, and the
-		// format file of any directory the open reached past names that
-		// same version, so the one refusal covers both halves of the
-		// rule. Add a comparison of the header's version with the format
-		// file's once a second format version exists, from which a
-		// binary could read a directory whose format file names an older
-		// version than one of its segments.
 		return fmt.Errorf("%w: segment %d: %v", core.ErrUnknownFormat, sid, derr)
 	default:
 		// Damaged, or whatever else the decoder returns that no rule

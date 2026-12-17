@@ -419,6 +419,7 @@ func (c *Copier) placeCarried(ctx context.Context, rec Rec, h format.RecordHeade
 		Seq:     h.Seq,
 		Version: h.Version,
 		Tag:     h.Tag,
+		Suspend: h.Suspend,
 	}
 	roll := segment.Roll{Repack: true, Pin: c.tracker}
 	pl, err := c.streams.For(rec.File).AppendRoll(nh, body, roll)

@@ -105,7 +105,7 @@ func TestHandleMovesNameTheSegmentsTheyTouched(t *testing.T) {
 			name:  "ApplyRemoval",
 			setup: threeSegments,
 			run: func(t *testing.T, ix *Index) []core.SegmentID {
-				_, segs, err := ix.ApplyRemoval(testTag, testFile, core.ChangeDeallocate, ext(0, 4096), ver(4), 4, rec(4, 0), nil)
+				_, segs, err := ix.ApplyRemoval(testTag, testFile, core.ChangeDeallocate, ext(0, 4096), ver(4), 4, rec(4, 0), nil, 0)
 				if err != nil {
 					t.Fatalf("ApplyRemoval: %v", err)
 				}

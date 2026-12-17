@@ -78,7 +78,7 @@ func TestFailWindowDropsAGapUnderNoHold(t *testing.T) {
 	ix := New(1 << 20)
 	writeRetained(t, ix, write(0, 4096, rec(1, 0), 5))
 	writeRetained(t, ix, write(0, 4096, rec(2, 0), 10))
-	if _, err := ix.fs.update(testFile, func(f *file) error { return f.deallocate(ext(0, 4096), ver(11)) }); err != nil {
+	if _, err := ix.fs.update(testFile, func(f *file) error { return f.deallocate(ext(0, 4096), ver(11), 0) }); err != nil {
 		t.Fatal(err)
 	}
 

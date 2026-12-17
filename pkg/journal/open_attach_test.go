@@ -158,10 +158,49 @@ func TestOpen_SegmentHeaderRetryThenRefusal(t *testing.T) {
 	}
 }
 
+// TestOpen_RaisesAVersion1Format opens a journal whose format file names
+// version 1, holds it readable, and leaves the format file naming the newest
+// version with the same identity and installation.
+func TestOpen_RaisesAVersion1Format(t *testing.T) {
+	s := newSeam(t)
+	id, err := s.init(t)
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	v1 := format.AppendFormatFile(nil, format.FormatFile{Version: 1, Identity: id, Installation: installID})
+	f, err := s.seam.Open(format.FormatFileName)
+	if err != nil {
+		t.Fatalf("open the format file: %v", err)
+	}
+	if _, err := f.WriteAt(v1, 0); err != nil {
+		t.Fatalf("write the version-1 format file: %v", err)
+	}
+	if err := errors.Join(f.Sync(), f.Close()); err != nil {
+		t.Fatalf("sync the version-1 format file: %v", err)
+	}
+
+	j, err := Open(context.Background(), s.dir, Version{}, id, nil, openOptsDir(s, kit.NewStopwatchClock())...)
+	if err != nil {
+		t.Fatalf("Open over a version-1 format file: %v", err)
+	}
+	defer func() { _ = j.Close() }()
+
+	got, err := s.seam.Durable(format.FormatFileName)
+	if err != nil {
+		t.Fatalf("read the raised format file: %v", err)
+	}
+	ff, err := format.DecodeFormatFile(got)
+	if err != nil {
+		t.Fatalf("decode the raised format file: %v", err)
+	}
+	if ff.Version != format.FormatVersion || ff.Identity != id || ff.Installation != installID {
+		t.Errorf("raised format file = %+v, want version %d, identity %v and installation %v",
+			ff, format.FormatVersion, id, installID)
+	}
+}
+
 // TestOpen_NewerHeaderVersionFailsTheOpen pins that a segment header of a
-// newer format version — a version above the binary's and, with only one
-// format version in existence, above the format file's too, which is the
-// same refusal until a second one exists — fails the open with
+// newer format version — one above the binary's — fails the open with
 // ErrUnknownFormat and leaves the directory exactly as it stands: the
 // segment is neither unlinked, zeroed nor judged damaged, and its bytes
 // are never read past the header the decoder refused.
@@ -173,9 +212,9 @@ func TestOpen_NewerHeaderVersionFailsTheOpen(t *testing.T) {
 	}
 	seg := format.SegmentName(1)
 	// A header that verifies by checksum, names the journal's identity and
-	// names format version 2 — a newer format than the binary reads — as a
-	// writer of a later version would have left it.
-	s.plantSegment(t, seg, raw.SegmentHeader{Version: 2, Identity: id, ID: 1}.Bytes())
+	// names a future format version — a newer format than the binary reads —
+	// as a writer of a later version would have left it.
+	s.plantSegment(t, seg, raw.SegmentHeader{Version: format.FormatVersion + 1, Identity: id, ID: 1}.Bytes())
 	before, derr := s.seam.Durable(seg)
 	if derr != nil {
 		t.Fatalf("read the planted segment: %v", derr)
@@ -183,7 +222,7 @@ func TestOpen_NewerHeaderVersionFailsTheOpen(t *testing.T) {
 
 	_, err = Open(context.Background(), s.dir, Version{}, id, nil, openOptsDir(s, kit.NewStopwatchClock())...)
 	if !errors.Is(err, ErrUnknownFormat) {
-		t.Fatalf("Open over a segment of format version 2 got err %v, want ErrUnknownFormat", err)
+		t.Fatalf("Open over a segment of a future format version got err %v, want ErrUnknownFormat", err)
 	}
 	if !strings.Contains(err.Error(), "1") {
 		t.Errorf("Open: the refusal %q does not name the segment it refused", err)

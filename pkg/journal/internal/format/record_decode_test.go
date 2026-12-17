@@ -200,8 +200,10 @@ func TestDecodeRecordHeaderRefusesFields(t *testing.T) {
 	}
 	perGolden := map[string][]ref{}
 
-	// Reserved bytes at 5, 6 and 7: each is its own case.
-	for _, i := range []int{5, 6, 7} {
+	// Reserved bytes at 6 and 7: each is its own case. Byte 5 carries the
+	// suspended-times mask on a removal record, and a mask on a kind that is
+	// not a removal is refused.
+	for _, i := range []int{6, 7} {
 		perGolden["release"] = append(perGolden["release"], ref{
 			name: fmt.Sprintf("a non-zero reserved byte at %d", i),
 			set:  func(b []byte) { b[i] = 0xff },
@@ -209,6 +211,12 @@ func TestDecodeRecordHeaderRefusesFields(t *testing.T) {
 			say:  "reserved bytes are not zero",
 		})
 	}
+	perGolden["write"] = append(perGolden["write"], ref{
+		name: "a suspended-times mask on a non-removal kind",
+		set:  func(b []byte) { b[5] = 0xff },
+		err:  ErrDamaged,
+		say:  "carries a suspended-times mask",
+	})
 
 	// Each 64-bit field that a core int64 must hold, set past its top, then
 	// the two overflow rules, each built from in-range halves so only the

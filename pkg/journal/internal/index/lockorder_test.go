@@ -94,7 +94,7 @@ func TestIndexUnderRecorder(t *testing.T) {
 				t.Errorf("Lose: %v", err)
 				return
 			}
-			if _, _, err := ix.ApplyRemoval(tag, recordedIDs[(i+2)%len(recordedIDs)], core.ChangeDeallocate, e, core.Version{Counter: v + 4}, core.Seq(v+4), r, nil); err != nil && !errors.Is(err, core.ErrZeroLength) {
+			if _, _, err := ix.ApplyRemoval(tag, recordedIDs[(i+2)%len(recordedIDs)], core.ChangeDeallocate, e, core.Version{Counter: v + 4}, core.Seq(v+4), r, nil, 0); err != nil && !errors.Is(err, core.ErrZeroLength) {
 				t.Errorf("ApplyRemoval: %v", err)
 				return
 			}

@@ -77,9 +77,14 @@ func FuzzSegmentHeader(f *testing.F) {
 	f.Add(slices.Clone(pred[:47]))
 	f.Add(append(slices.Clone(pred), 0x00))
 
-	v2 := slices.Clone(pred)
-	binary.LittleEndian.PutUint16(v2[4:6], 2)
-	f.Add(v2)
+	future := slices.Clone(pred)
+	binary.LittleEndian.PutUint16(future[4:6], FormatVersion+1)
+	f.Add(future)
+
+	older := slices.Clone(pred)
+	binary.LittleEndian.PutUint16(older[4:6], MinFormatVersion)
+	rechecksumHeader(older)
+	f.Add(older)
 
 	other := testSegmentHeader
 	other.Identity = otherIdentity

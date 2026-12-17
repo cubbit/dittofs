@@ -84,7 +84,7 @@ func TestExtentCountCountsHeldRetainedAndMarkers(t *testing.T) {
 	if c := fs.extentCount(); c != 2 { // one held of the new write, one retained
 		t.Fatalf("after writeRetain, count = %d, want 2", c)
 	}
-	if _, err := fs.update(id, func(f *file) error { return f.deallocate(ext(0, 2), ver(3)) }); err != nil {
+	if _, err := fs.update(id, func(f *file) error { return f.deallocate(ext(0, 2), ver(3), 0) }); err != nil {
 		t.Fatalf("deallocate: %v", err)
 	}
 	// The deallocation narrows the new piece's head away and keeps a
@@ -138,7 +138,7 @@ func TestExtentCountMatchesWalk(t *testing.T) {
 			fs.settleRemovals(id, ver(uint64(rng.IntN(16))))
 		case 3, 4: // deallocate, sometimes of nothing
 			_, err := fs.update(id, func(f *file) error {
-				return f.deallocate(ext(int64(rng.IntN(64))*4, int64(rng.IntN(4))), ver(uint64(rng.IntN(16))))
+				return f.deallocate(ext(int64(rng.IntN(64))*4, int64(rng.IntN(4))), ver(uint64(rng.IntN(16))), 0)
 			})
 			if err != nil && !errors.Is(err, core.ErrZeroLength) {
 				t.Fatal(err)
@@ -146,9 +146,9 @@ func TestExtentCountMatchesWalk(t *testing.T) {
 		case 5: // truncate or delete
 			if _, err := fs.update(id, func(f *file) error {
 				if rng.IntN(2) == 0 {
-					f.truncate(int64(rng.IntN(64))*4, ver(uint64(rng.IntN(16))))
+					f.truncate(int64(rng.IntN(64))*4, ver(uint64(rng.IntN(16))), 0)
 				} else {
-					f.delete(ver(uint64(rng.IntN(16)) + 1))
+					f.delete(ver(uint64(rng.IntN(16))+1), 0)
 				}
 				return nil
 			}); err != nil {
@@ -325,15 +325,15 @@ func TestFillAddsIsExact(t *testing.T) {
 			f.write(write(8, 8, rec(1, 0), 5))
 		}, ext(0, 8)},
 		{"masked whole by a marker", func(f *file) {
-			_ = f.deallocate(ext(0, 8), ver(5))
+			_ = f.deallocate(ext(0, 8), ver(5), 0)
 		}, ext(0, 8)},
 		{"half masked by a marker", func(f *file) {
-			_ = f.deallocate(ext(0, 4), ver(5))
+			_ = f.deallocate(ext(0, 4), ver(5), 0)
 		}, ext(0, 8)},
 		{"across pieces, a gap and a marker", func(f *file) {
 			f.write(write(0, 4, rec(1, 0), 5))
 			f.write(write(8, 4, rec(1, 64), 5))
-			_ = f.deallocate(ext(12, 4), ver(5))
+			_ = f.deallocate(ext(12, 4), ver(5), 0)
 		}, ext(0, 16)},
 	}
 	for _, c := range cases {
@@ -550,7 +550,7 @@ func TestBoundRefusesTheWritePastIt(t *testing.T) {
 	// A truncate is never refused by the bound, and lowers the count: it is
 	// how the engine gets out of the refusal.
 	if _, err := fs.update(id, func(f *file) error {
-		f.truncate(4096, ver(1<<40))
+		f.truncate(4096, ver(1<<40), 0)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -633,7 +633,7 @@ func TestPunchesPastAllowanceRefused(t *testing.T) {
 			}
 			continue
 		}
-		if _, err := fs.commit(id, a, func(f *file) error { return f.deallocate(e, ver(2)) }); err != nil {
+		if _, err := fs.commit(id, a, func(f *file) error { return f.deallocate(e, ver(2), 0) }); err != nil {
 			t.Fatal(err)
 		}
 		if c := fs.extentCount(); c > ceiling+1 {
@@ -655,10 +655,10 @@ func TestPunchesPastAllowanceRefused(t *testing.T) {
 	}
 
 	// A truncate and a delete are never refused.
-	if _, err := fs.update(id, func(f *file) error { f.truncate(4096, ver(3)); return nil }); err != nil {
+	if _, err := fs.update(id, func(f *file) error { f.truncate(4096, ver(3), 0); return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fs.update(border, func(f *file) error { f.delete(ver(3)); return nil }); err != nil {
+	if _, err := fs.update(border, func(f *file) error { f.delete(ver(3), 0); return nil }); err != nil {
 		t.Fatal(err)
 	}
 
@@ -740,7 +740,7 @@ func TestSplittingRemovalsRefusedAtTheCeiling(t *testing.T) {
 	// Its commit replaces the reservation with the same two entries — the
 	// piece's split halves and the marker — leaving the count at the ceiling
 	// above it by the one marker the deallocation added.
-	if _, err := fs.commit(id, a, func(f *file) error { return f.deallocate(ext(4096, 4096), ver(2)) }); err != nil {
+	if _, err := fs.commit(id, a, func(f *file) error { return f.deallocate(ext(4096, 4096), ver(2), 0) }); err != nil {
 		t.Fatal(err)
 	}
 	if c := fs.extentCount(); c != ceiling+1 {

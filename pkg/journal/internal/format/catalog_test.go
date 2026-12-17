@@ -32,7 +32,7 @@ type noFooterCase struct {
 func noFooterCases() []noFooterCase {
 	return []noFooterCase{
 		{"bad magic", func(seg, tr []byte) { copy(tr[0:4], "DJX1") }, `magic "DJX1", want "DJT1"`},
-		{"layout version 2", func(seg, tr []byte) { binary.LittleEndian.PutUint16(tr[4:6], 2) }, "unrecognised catalog layout version"},
+		{"layout version 3", func(seg, tr []byte) { binary.LittleEndian.PutUint16(tr[4:6], 3) }, "unrecognised catalog layout version"},
 		{"non-zero flags", func(seg, tr []byte) { binary.LittleEndian.PutUint16(tr[6:8], 1) }, "flags"},
 		{"a non-zero reserved byte in the trailer at 24", func(seg, tr []byte) { tr[24] = 0xff }, "reserved bytes are not zero"},
 		{"a non-zero reserved byte in the trailer at 25", func(seg, tr []byte) { tr[25] = 0xff }, "reserved bytes are not zero"},
@@ -44,9 +44,13 @@ func noFooterCases() []noFooterCase {
 		{"footerOffset past the trailer", func(seg, tr []byte) { binary.LittleEndian.PutUint64(tr[8:16], uint64(maxSegmentSize)) }, "is past the trailer at 416"},
 		{"entryCount that does not fit", func(seg, tr []byte) { binary.LittleEndian.PutUint32(tr[16:20], 3) }, "entryCount 3 does not fit"},
 		{"no verifying seal marker", func(seg, tr []byte) { clear(seg[testFooterOffset-32 : testFooterOffset]) }, "no seal marker verifies"},
-		{"a non-zero reserved byte in an entry at 61", func(seg, tr []byte) { seg[testFooterOffset+61] = 0xff }, "reserved bytes are not zero"},
+		{"a suspended-times mask on a non-removal entry", func(seg, tr []byte) { seg[testFooterOffset+72+61] = 0xff }, "carries a suspended-times mask"},
 		{"a non-zero reserved byte in an entry at 62", func(seg, tr []byte) { seg[testFooterOffset+62] = 0xff }, "reserved bytes are not zero"},
 		{"a non-zero reserved byte in an entry at 63", func(seg, tr []byte) { seg[testFooterOffset+63] = 0xff }, "reserved bytes are not zero"},
+		{"a non-zero reserved byte in an entry at 61 under layout 1", func(seg, tr []byte) {
+			binary.LittleEndian.PutUint16(tr[4:6], 1)
+			seg[testFooterOffset+61] = 0xff
+		}, "reserved bytes are not zero"},
 		{"a non-zero reserved byte in an entry at 68", func(seg, tr []byte) { seg[testFooterOffset+68] = 0xff }, "reserved bytes are not zero"},
 		{"a non-zero reserved byte in an entry at 69", func(seg, tr []byte) { seg[testFooterOffset+69] = 0xff }, "reserved bytes are not zero"},
 		{"a non-zero reserved byte in an entry at 70", func(seg, tr []byte) { seg[testFooterOffset+70] = 0xff }, "reserved bytes are not zero"},

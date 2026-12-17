@@ -21,6 +21,7 @@ type marker struct {
 	extent  core.Extent
 	version core.Version
 	kind    core.ChangeKind // the removal that left it
+	suspend core.TimeMask   // the times the removal left alone
 	clone   *core.CloneSpec // a clone target's spec; nil for every other kind
 }
 
@@ -32,19 +33,19 @@ func extentEnd(e core.Extent) int64 { return e.Off + e.Len }
 
 // truncate stops holding everything at or beyond size below v, narrowing a
 // piece that straddles it, and leaves a marker from size to the end of the
-// file.
-func (f *file) truncate(size int64, v core.Version) {
-	f.remove(marker{extent: toEnd(size), version: v, kind: core.ChangeTruncate})
+// file carrying suspend.
+func (f *file) truncate(size int64, v core.Version, suspend core.TimeMask) {
+	f.remove(marker{extent: toEnd(size), version: v, kind: core.ChangeTruncate, suspend: suspend})
 }
 
-// deallocate stops holding e below v and leaves a marker over it. A
-// zero-length e is refused with ErrZeroLength and changes nothing: its
-// record's length 0 would read as a removal to the end of the file.
-func (f *file) deallocate(e core.Extent, v core.Version) error {
+// deallocate stops holding e below v and leaves a marker over it carrying
+// suspend. A zero-length e is refused with ErrZeroLength and changes nothing:
+// its record's length 0 would read as a removal to the end of the file.
+func (f *file) deallocate(e core.Extent, v core.Version, suspend core.TimeMask) error {
 	if e.Len == 0 {
 		return core.ErrZeroLength
 	}
-	f.remove(marker{extent: e, version: v, kind: core.ChangeDeallocate})
+	f.remove(marker{extent: e, version: v, kind: core.ChangeDeallocate, suspend: suspend})
 	return nil
 }
 
@@ -140,17 +141,17 @@ func (f *file) loseSuperseded(e core.Extent, v core.Version, dropped core.Seq) e
 }
 
 // delete stops holding every extent of the file below v and leaves a marker
-// over the whole file.
-func (f *file) delete(v core.Version) {
-	f.remove(marker{extent: toEnd(0), version: v, kind: core.ChangeDelete})
+// over the whole file carrying suspend.
+func (f *file) delete(v core.Version, suspend core.TimeMask) {
+	f.remove(marker{extent: toEnd(0), version: v, kind: core.ChangeDelete, suspend: suspend})
 }
 
 // cloneTarget stops holding (spec.DstOff, spec.Len) below v as deallocate
-// does, and leaves a marker keeping its own copy of spec, so a restart that
-// learns of it from Since resumes the clone rather than applying a plain
-// removal. A zero-length spec is refused with ErrZeroLength and changes
-// nothing.
-func (f *file) cloneTarget(spec core.CloneSpec, v core.Version) error {
+// does, and leaves a marker keeping its own copy of spec and suspend, so a
+// restart that learns of it from Since resumes the clone rather than applying
+// a plain removal. A zero-length spec is refused with ErrZeroLength and
+// changes nothing.
+func (f *file) cloneTarget(spec core.CloneSpec, v core.Version, suspend core.TimeMask) error {
 	if spec.Len == 0 {
 		return core.ErrZeroLength
 	}
@@ -158,6 +159,7 @@ func (f *file) cloneTarget(spec core.CloneSpec, v core.Version) error {
 		extent:  core.Extent{Off: spec.DstOff, Len: spec.Len},
 		version: v,
 		kind:    core.ChangeCloneTarget,
+		suspend: suspend,
 		clone:   &spec,
 	})
 	return nil
@@ -218,10 +220,11 @@ func (f *file) remove(m marker) {
 }
 
 // markerStands reports whether an unsettled marker identical to m — the same
-// version, extent, kind and spec — already sits among ms.
+// version, extent, kind, suspended-times mask and spec — already sits among ms.
 func markerStands(ms []marker, m marker) bool {
 	return slices.ContainsFunc(ms, func(x marker) bool {
 		return x.version == m.version && x.extent == m.extent && x.kind == m.kind &&
+			x.suspend == m.suspend &&
 			((x.clone == nil) == (m.clone == nil)) &&
 			(x.clone == nil || *x.clone == *m.clone)
 	})
@@ -369,7 +372,7 @@ func (fs *files) fill(tag core.ShareTag, id core.FileID, p Placed, seq core.Seq,
 //
 // It also returns the ids of the segments whose held counters the removal
 // lowered, distinct and ascending, nil when it lowered none.
-func (fs *files) applyRemoval(tag core.ShareTag, id core.FileID, k core.ChangeKind, e core.Extent, v core.Version, seq core.Seq, at RecordAt, spec *core.CloneSpec) (HeldDelta, []core.SegmentID, error) {
+func (fs *files) applyRemoval(tag core.ShareTag, id core.FileID, k core.ChangeKind, e core.Extent, v core.Version, seq core.Seq, at RecordAt, spec *core.CloneSpec, suspend core.TimeMask) (HeldDelta, []core.SegmentID, error) {
 	// The tag check runs first, as every journal call's does, before the
 	// zero-length refusal and before anything is admitted or noted.
 	var err error
@@ -394,13 +397,13 @@ func (fs *files) applyRemoval(tag core.ShareTag, id core.FileID, k core.ChangeKi
 		}
 		switch k {
 		case core.ChangeTruncate:
-			f.truncate(e.Off, v)
+			f.truncate(e.Off, v, suspend)
 		case core.ChangeDeallocate:
-			return f.deallocate(e, v)
+			return f.deallocate(e, v, suspend)
 		case core.ChangeDelete:
-			f.delete(v)
+			f.delete(v, suspend)
 		case core.ChangeCloneTarget:
-			return f.cloneTarget(*spec, v)
+			return f.cloneTarget(*spec, v, suspend)
 		}
 		return nil
 	})

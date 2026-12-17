@@ -108,7 +108,7 @@ func (c *Core) Since(ctx context.Context, s *Share, id core.FileID, from core.Ve
 				yield(core.Change{}, err)
 				return
 			}
-			out := core.Change{Kind: ch.Kind, Extent: ch.Extent, Version: ch.Version, Clone: ch.Clone, Over: ch.Over}
+			out := core.Change{Kind: ch.Kind, Extent: ch.Extent, Version: ch.Version, Suspend: ch.Suspend, Clone: ch.Clone, Over: ch.Over}
 			if ch.Kind != core.ChangeWrite {
 				if !yield(out, nil) {
 					return

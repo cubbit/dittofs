@@ -16,11 +16,14 @@ const (
 	// TrailerSize is the size of the trailer that ends a segment carrying
 	// a footer: the file's last 32 bytes.
 	TrailerSize = 32
-)
 
-// catalogLayoutVersion is the catalog layout this package writes and reads:
-// independent of the format file's own version.
-const catalogLayoutVersion uint16 = 1
+	// minCatalogLayoutVersion is the oldest catalog layout this package reads.
+	minCatalogLayoutVersion uint16 = 1
+
+	// catalogLayoutVersion is the catalog layout this package writes and
+	// reads: independent of the format file's own version.
+	catalogLayoutVersion uint16 = 2
+)
 
 // CatalogEntry is one footer entry: where a record sits in the segment and
 // what its header says. It carries no payload of its own — a record whose
@@ -42,6 +45,9 @@ type CatalogEntry struct {
 	Version core.Version // the content version the record carries
 	Kind    Kind         // which record this is
 	Tag     core.ShareTag
+	// Suspend is the times a removal or clone record leaves alone; zero for
+	// every other kind.
+	Suspend core.TimeMask
 }
 
 // Footer is a verified segment footer: where its entries start, and the
@@ -90,6 +96,9 @@ func AppendCatalogEntry(dst []byte, e CatalogEntry) []byte {
 	if e.RecordOffset%8 != 0 {
 		panic(fmt.Sprintf("format: catalog entry record offset %d is not a multiple of 8", e.RecordOffset))
 	}
+	if e.Suspend != 0 && !e.Kind.IsRemoval() {
+		panic(fmt.Sprintf("format: catalog entry of kind %d carries a suspended-times mask %#x, want 0", uint8(e.Kind), uint8(e.Suspend)))
+	}
 
 	file := e.File.Bytes()
 	dst = append(dst, file[:]...)
@@ -100,7 +109,7 @@ func AppendCatalogEntry(dst []byte, e CatalogEntry) []byte {
 	dst = binary.LittleEndian.AppendUint64(dst, e.Version.Epoch)
 	dst = binary.LittleEndian.AppendUint64(dst, e.Version.Counter)
 	dst = append(dst, uint8(e.Kind))
-	dst = append(dst, 0, 0, 0) // reserved
+	dst = append(dst, uint8(e.Suspend), 0, 0) // suspended-times mask, reserved
 	dst = binary.LittleEndian.AppendUint32(dst, uint32(e.Tag))
 	return binary.LittleEndian.AppendUint32(dst, 0) // reserved
 }
@@ -197,6 +206,7 @@ func ReadFooter(r io.ReaderAt, size int64, identity core.JournalID, segment core
 	if got, want := binary.LittleEndian.Uint32(trailer[20:24]), crc32c(footer); got != want {
 		return Footer{}, noFooter("footer checksum 0x%08x, want the CRC32C of %d entry bytes: 0x%08x", got, len(footer), want)
 	}
+	layout := binary.LittleEndian.Uint16(trailer[4:6])
 
 	entries := make([]CatalogEntry, 0, entryCount)
 	// Below a seal marker that verifies, a segment's records sit
@@ -211,7 +221,7 @@ func ReadFooter(r io.ReaderAt, size int64, identity core.JournalID, segment core
 	// only rule that can catch it.
 	end := int64(SegmentHeaderSize)
 	for i := range entryCount {
-		e, derr := decodeCatalogEntry(footer[i*CatalogEntrySize : (i+1)*CatalogEntrySize])
+		e, derr := decodeCatalogEntry(footer[i*CatalogEntrySize:(i+1)*CatalogEntrySize], layout)
 		if derr != nil {
 			return Footer{}, derr
 		}
@@ -319,8 +329,8 @@ func readTrailer(r io.ReaderAt, size int64) (trailer []byte, footerOffset uint64
 	if string(trailer[0:4]) != "DJT1" {
 		return nil, 0, noFooter("magic %q, want %q", trailer[0:4], "DJT1")
 	}
-	if version := binary.LittleEndian.Uint16(trailer[4:6]); version != catalogLayoutVersion {
-		return nil, 0, noFooter("unrecognised catalog layout version %d, want %d", version, catalogLayoutVersion)
+	if version := binary.LittleEndian.Uint16(trailer[4:6]); version < minCatalogLayoutVersion || version > catalogLayoutVersion {
+		return nil, 0, noFooter("unrecognised catalog layout version %d, want %d to %d", version, minCatalogLayoutVersion, catalogLayoutVersion)
 	}
 	if flags := binary.LittleEndian.Uint16(trailer[6:8]); flags != 0 {
 		return nil, 0, noFooter("flags 0x%04x, read as an unrecognised version: none are defined", flags)
@@ -353,11 +363,13 @@ func readTrailer(r io.ReaderAt, size int64) (trailer []byte, footerOffset uint64
 	return trailer, footerOffset, nil
 }
 
-// decodeCatalogEntry reads one 72-byte entry, refusing everything the
-// trailer's reading rules do not spell but this reader holds a footer to:
-// reserved bytes, an unknown kind, bounds the entry's int64 columns cannot
-// hold. An error wraps ErrNoFooter, naming its own rule.
-func decodeCatalogEntry(b []byte) (CatalogEntry, error) {
+// decodeCatalogEntry reads one 72-byte entry of layout, refusing everything
+// the trailer's reading rules do not spell but this reader holds a footer
+// to: reserved bytes, an unknown kind, bounds the entry's int64 columns
+// cannot hold. Layout 1 has no suspended-times mask and keeps its byte at
+// [61] zero; layout 2 carries the mask there. An error wraps ErrNoFooter,
+// naming its own rule.
+func decodeCatalogEntry(b []byte, layout uint16) (CatalogEntry, error) {
 	e := CatalogEntry{
 		File:         core.NewFileID([16]byte(b[0:16])),
 		Extent:       core.Extent{Off: int64(binary.LittleEndian.Uint64(b[16:24])), Len: int64(binary.LittleEndian.Uint64(b[28:36]))},
@@ -367,11 +379,18 @@ func decodeCatalogEntry(b []byte) (CatalogEntry, error) {
 		Kind:         Kind(b[60]),
 		Tag:          core.ShareTag(binary.LittleEndian.Uint32(b[64:68])),
 	}
+	if layout == catalogLayoutVersion {
+		e.Suspend = core.TimeMask(b[61])
+	}
 
 	// The trailer's reserved-bytes decision — recorded at its own check in
-	// ReadFooter — holds for an entry's two ranges too: non-zero bytes are
-	// refused as no footer rather than ignored.
-	if !zero(b[61:64]) || !zero(b[68:72]) {
+	// ReadFooter — holds for an entry's reserved ranges too: non-zero bytes
+	// are refused as no footer rather than ignored.
+	entryReservedZero := zero(b[62:64])
+	if layout < catalogLayoutVersion {
+		entryReservedZero = entryReservedZero && b[61] == 0
+	}
+	if !entryReservedZero || !zero(b[68:72]) {
 		return CatalogEntry{}, noFooter("reserved bytes are not zero")
 	}
 
@@ -389,6 +408,9 @@ func decodeCatalogEntry(b []byte) (CatalogEntry, error) {
 	// The kind itself must still be one this format version defines:
 	if !e.Kind.known() {
 		return CatalogEntry{}, noFooter("entry of unknown kind %d, want one of 1-16", uint8(e.Kind))
+	}
+	if e.Suspend != 0 && !e.Kind.IsRemoval() {
+		return CatalogEntry{}, noFooter("entry of kind %s carries a suspended-times mask %#x, want 0", e.Kind, uint8(e.Suspend))
 	}
 
 	// decision: a non-zero epoch in an entry is read as no footer, not an

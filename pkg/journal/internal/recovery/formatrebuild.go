@@ -23,6 +23,9 @@ type FormatEvidence struct {
 	// and ForeignIdentity that identity; zero where none does.
 	Foreign         core.SegmentID
 	ForeignIdentity core.JournalID
+	// Version is the highest format version a verifying header naming expect
+	// carries; zero when no such header verified.
+	Version uint16
 }
 
 // ReadFormatEvidence reads every segment header of the directory through the
@@ -84,6 +87,7 @@ func ReadFormatEvidence(ctx context.Context, deps Deps, expect core.JournalID, a
 		switch {
 		case derr == nil && !ackedSlot:
 			ev.Names = true
+			ev.Version = max(ev.Version, h.Version)
 			continue
 		case errors.Is(derr, format.ErrForeign) && !ackedSlot:
 			if ev.Foreign == 0 {

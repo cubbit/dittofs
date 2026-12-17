@@ -60,7 +60,7 @@ func TestStartRefusesAnActiveVersionPastTheBinarysRange(t *testing.T) {
 		t,
 		nodetest.Watch(),
 		nodetest.WithNew(func(cfg node.Config) (*node.Node, error) {
-			metadatatest.WriteActive(t, cfg.KV, map[entity.Format]uint32{entity.FormatJournal: 2})
+			metadatatest.WriteActive(t, cfg.KV, map[entity.Format]uint32{entity.FormatJournal: 3})
 			return node.NewStepping(s.stepped)(cfg)
 		}),
 	)
@@ -68,12 +68,12 @@ func TestStartRefusesAnActiveVersionPastTheBinarysRange(t *testing.T) {
 	err := h.Node().Start(t.Context())
 	if err == nil || !strings.Contains(err.Error(), "start step register:") {
 		t.Fatalf(
-			"Start over journal format 2: got %v, want the refusal at start step register",
+			"Start over journal format 3: got %v, want the refusal at start step register",
 			err,
 		)
 	}
 
-	if w := "journal format 2 is active, this node reads 1 to 1"; !strings.Contains(
+	if w := "journal format 3 is active, this node reads 1 to 2"; !strings.Contains(
 		err.Error(),
 		w,
 	) {
@@ -162,14 +162,14 @@ func TestStartRegistersItsRangesAndTheFormatSeries(t *testing.T) {
 	}
 
 	ones := map[string]float64{"store": 1, "journal": 1, "block": 1, "settings": 1}
-	for _, name := range []string{
-		"format_active_version",
-		"format_supported_min",
-		"format_supported_max",
-	} {
+	for _, name := range []string{"format_active_version", "format_supported_min"} {
 		if got := formatGauges(t, h.Metrics(), name); !maps.Equal(got, ones) {
 			t.Errorf("%s after Start: %v, want one sample per format at 1: %v", name, got, ones)
 		}
+	}
+	maxs := map[string]float64{"store": 1, "journal": 2, "block": 1, "settings": 1}
+	if got := formatGauges(t, h.Metrics(), "format_supported_max"); !maps.Equal(got, maxs) {
+		t.Errorf("format_supported_max after Start: %v, want %v", got, maxs)
 	}
 }
 

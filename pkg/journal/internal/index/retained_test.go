@@ -298,7 +298,7 @@ func TestRemovalLeavesRetainedAndFailedWindowStopsAtIt(t *testing.T) {
 	var f file
 	f.write(write(0, 8, rec(1, 0), 1))
 	f.writeRetain(write(0, 8, rec(2, 0), 2))
-	f.truncate(4, ver(3))
+	f.truncate(4, ver(3), 0)
 	assertRetained(t, &f, kept(piece(0, 8, rec(1, 0), 0, 1, false), 2))
 	out, covers, _ := f.failWindow([]WindowRecord{failed(rec(2, 0), 2)}, nil)
 	want := []Retained{kept(piece(4, 4, rec(1, 0), 4, 1, false), 2)}

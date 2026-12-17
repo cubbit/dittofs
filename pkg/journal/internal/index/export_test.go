@@ -233,7 +233,7 @@ func (m *ModelIndex) Truncate(tag core.ShareTag, id core.FileID, size int64) (co
 		if err := f.recorded(r.Segment, e, n, tag, id); err != nil {
 			return err
 		}
-		f.truncate(size, v)
+		f.truncate(size, v, 0)
 		return nil
 	})
 	m.note(d)
@@ -262,7 +262,7 @@ func (m *ModelIndex) Deallocate(tag core.ShareTag, id core.FileID, e core.Extent
 		if err := f.recorded(r.Segment, e, n, tag, id); err != nil {
 			return err
 		}
-		return f.deallocate(e, v)
+		return f.deallocate(e, v, 0)
 	})
 	m.note(d)
 	return v, err
@@ -283,7 +283,7 @@ func (m *ModelIndex) Delete(tag core.ShareTag, id core.FileID) (core.Version, er
 		if err := f.recorded(r.Segment, toEnd(0), n, tag, id); err != nil {
 			return err
 		}
-		f.delete(v)
+		f.delete(v, 0)
 		return nil
 	})
 	m.note(d)

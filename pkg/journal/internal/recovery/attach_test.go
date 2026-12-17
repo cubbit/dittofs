@@ -76,8 +76,8 @@ func (r *rig) write(name string, b []byte) {
 	}
 }
 
-// writeFormat makes the journal's format file, version 1, under its final
-// name; the attach pass reads only its version.
+// writeFormat makes the journal's format file, of the newest version, under
+// its final name; the attach pass reads only its version.
 func (r *rig) writeFormat() {
 	r.t.Helper()
 	r.write(format.FormatFileName, format.AppendFormatFile(nil, format.FormatFile{
@@ -112,7 +112,7 @@ func (r *rig) listing() []string {
 func (r *rig) run(ctx context.Context) (Attached, []core.SegmentRange) {
 	r.t.Helper()
 	rd := newReader(ctx, r.seam.FS(), r.clk, nil)
-	att, err := attach(ctx, r.seam.FS(), rd, journalID, nil)
+	att, err := attach(ctx, r.seam.FS(), rd, journalID, nil, format.FormatVersion)
 	if err != nil {
 		r.t.Fatalf("attach: %v", err)
 	}
@@ -256,19 +256,28 @@ func TestAttachUnrecognisedNamesLeftAlone(t *testing.T) {
 func TestAttachUnknownHeaderVersion(t *testing.T) {
 	r := newRig(t)
 	r.writeFormat()
-	// A header of format version 2 that verifies by its checksum and names
-	// this journal, so the decoder reads it whole and refuses it on the
-	// version alone — the one refusal the attach pass must fail the open
+	// A header of a future format version that verifies by its checksum and
+	// names this journal, so the decoder reads it whole and refuses it on
+	// the version alone — the one refusal the attach pass must fail the open
 	// with rather than classing the segment damaged.
-	r.write(format.SegmentName(4), raw.SegmentHeader{Version: 2, Identity: journalID, ID: 4}.Bytes())
+	r.write(format.SegmentName(4), raw.SegmentHeader{Version: format.FormatVersion + 1, Identity: journalID, ID: 4}.Bytes())
 
 	rd := newReader(context.Background(), r.seam.FS(), r.clk, nil)
-	_, err := attach(context.Background(), r.seam.FS(), rd, journalID, nil)
+	_, err := attach(context.Background(), r.seam.FS(), rd, journalID, nil, format.FormatVersion)
 	if !errors.Is(err, core.ErrUnknownFormat) {
 		t.Errorf("attach: a segment of an unknown version got err %v, want ErrUnknownFormat", err)
 	}
 	if !slices.Contains(r.listing(), format.SegmentName(4)) {
 		t.Errorf("attach: the segment of the unknown version was unlinked; directory holds %v", r.listing())
+	}
+
+	// A header newer than the format file's fails the same way.
+	r2 := newRig(t)
+	r2.writeFormat()
+	r2.write(format.SegmentName(5), raw.SegmentHeader{Version: format.FormatVersion, Identity: journalID, ID: 5}.Bytes())
+	rd2 := newReader(context.Background(), r2.seam.FS(), r2.clk, nil)
+	if _, err := attach(context.Background(), r2.seam.FS(), rd2, journalID, nil, format.MinFormatVersion); !errors.Is(err, core.ErrUnknownFormat) {
+		t.Errorf("attach: a segment newer than the format file got err %v, want ErrUnknownFormat", err)
 	}
 }
 
@@ -291,7 +300,7 @@ func TestAttachZeroHeaderSlot(t *testing.T) {
 			r.write(format.SegmentName(6), tc.b)
 
 			rd := newReader(context.Background(), r.seam.FS(), r.clk, nil)
-			att, err := attach(context.Background(), r.seam.FS(), rd, journalID, nil)
+			att, err := attach(context.Background(), r.seam.FS(), rd, journalID, nil, format.FormatVersion)
 			if err != nil {
 				t.Fatalf("attach: %v", err)
 			}
@@ -389,7 +398,7 @@ func TestAttachHeaderReadFailsAllAttempts(t *testing.T) {
 	r.failReads(format.SegmentName(12), 0) // every read
 
 	rd := newReader(context.Background(), r.seam.FS(), r.clk, nil)
-	att, err := attach(context.Background(), r.seam.FS(), rd, journalID, nil)
+	att, err := attach(context.Background(), r.seam.FS(), rd, journalID, nil, format.FormatVersion)
 	if err != nil {
 		t.Fatalf("attach: a failed header read failed the pass itself: %v", err)
 	}
@@ -427,7 +436,7 @@ func TestAttachCancelledContext(t *testing.T) {
 	cancel()
 
 	rd := newReader(ctx, r.seam.FS(), r.clk, nil)
-	_, err := attach(ctx, r.seam.FS(), rd, journalID, nil)
+	_, err := attach(ctx, r.seam.FS(), rd, journalID, nil, format.FormatVersion)
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("attach: a cancelled context got err %v, want context.Canceled", err)
 	}
@@ -458,7 +467,7 @@ func TestAttachCancelledMidPass(t *testing.T) {
 	done := make(chan error, 1)
 	rd := newReader(ctx, r.seam.FS(), r.clk, nil)
 	go func() {
-		_, err := attach(ctx, r.seam.FS(), rd, journalID, nil)
+		_, err := attach(ctx, r.seam.FS(), rd, journalID, nil, format.FormatVersion)
 		done <- err
 	}()
 
@@ -526,7 +535,7 @@ func TestAttachCancelPropagatesThroughAFailingSegmentRead(t *testing.T) {
 	done := make(chan error, 1)
 	rd := newReader(ctx, r.seam.FS(), r.clk, nil)
 	go func() {
-		_, err := attach(ctx, r.seam.FS(), rd, journalID, nil)
+		_, err := attach(ctx, r.seam.FS(), rd, journalID, nil, format.FormatVersion)
 		done <- err
 	}()
 

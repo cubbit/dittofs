@@ -434,7 +434,7 @@ func (f *copyFixture) plantRemovalUnderTags(t *testing.T, diskTag, indexTag core
 		t.Fatalf("Append of the %s record: %v", kind, err)
 	}
 	at := index.RecordAt{Segment: pl.Loc.Segment, Offset: uint32(pl.Loc.Off)}
-	hd, _, err := f.ix.ApplyRemoval(indexTag, file, change, over, v, seq, at, nil)
+	hd, _, err := f.ix.ApplyRemoval(indexTag, file, change, over, v, seq, at, nil, 0)
 	if err != nil {
 		t.Fatalf("ApplyRemoval of the %s: %v", kind, err)
 	}

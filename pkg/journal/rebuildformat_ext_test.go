@@ -260,7 +260,7 @@ func TestRebuildFormatLeavesANewerVersionsFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the format file: %v", err)
 	}
-	newer := raw.Format{Version: 2, Identity: f.ID(), Installation: journaltest.FixtureInstall}.Bytes()
+	newer := raw.Format{Version: 3, Identity: f.ID(), Installation: journaltest.FixtureInstall}.Bytes()
 	if _, err := ff.WriteAt(newer, 0); err != nil {
 		t.Fatalf("write the newer format file: %v", err)
 	}
@@ -271,7 +271,7 @@ func TestRebuildFormatLeavesANewerVersionsFile(t *testing.T) {
 	before := formatWrites(f)
 	err = journal.RebuildFormat(t.Context(), f.Dir, f.ID(), journaltest.FixtureInstall, 0, nil, journal.WithStorage(f.Seam.FS()))
 	if !errors.Is(err, journal.ErrUnknownFormat) {
-		t.Fatalf("RebuildFormat over a version-2 format file returned %v, want ErrUnknownFormat", err)
+		t.Fatalf("RebuildFormat over a future-version format file returned %v, want ErrUnknownFormat", err)
 	}
 	if got := formatWrites(f); got != before {
 		t.Fatalf("the refused rebuild wrote the format file %d times, want none: a newer version's file is never overwritten", got-before)

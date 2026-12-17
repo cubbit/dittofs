@@ -182,13 +182,17 @@ type RecordBody struct {
 // checkFields refuses a header whose fields the kinds table gives as 0, and
 // whose required extents are not what its kind spells. A field the table
 // gives as 0 is written as zero, so a header holding more is not one the
-// journal could have written.
+// journal could have written. A suspended-times mask is carried by a removal
+// record alone.
 //
 // decision: the zero-field rules are refused as damage, the stricter
 // reading — the kinds table writes a field as "0" and says no more about a
 // reader's duty. Relax them, field by field, if the format's owner rules
 // that a reader ignores them.
 func checkFields(h RecordHeader) error {
+	if h.Suspend != 0 && !h.Kind.IsRemoval() {
+		return fmt.Errorf("%w: %s carries a suspended-times mask %#x, want 0", ErrDamaged, h.Kind, uint8(h.Suspend))
+	}
 	switch h.Kind {
 	case KindTruncate:
 		if h.Extent.Len != 0 {

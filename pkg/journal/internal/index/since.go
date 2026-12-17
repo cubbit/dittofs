@@ -21,9 +21,10 @@ type Change struct {
 	// Seq and Skip are a held extent's record sequence number and the offset
 	// in the record's payload of the extent's first byte; zero for a marker.
 	// They let the caller verify the record against the extent.
-	Seq   core.Seq
-	Skip  uint32
-	Clone *core.CloneSpec // a clone target's spec, a copy the caller may keep; nil otherwise
+	Seq     core.Seq
+	Skip    uint32
+	Suspend core.TimeMask   // the times a removal or clone marker leaves alone; zero for a held extent
+	Clone   *core.CloneSpec // a clone target's spec, a copy the caller may keep; nil otherwise
 	// Over is a write's runs where it superseded another write of the file
 	// whose version is above the Since's from, in offset order, disjoint and
 	// not adjacent, each inside the write's extent; nil for anything else.
@@ -76,7 +77,7 @@ func (fs *files) since(id core.FileID, from core.Version, out []Change) []Change
 			}
 		}
 		for _, m := range f.markers[f.firstAbove(from):] {
-			c := Change{Kind: m.kind, Extent: m.extent, Version: m.version}
+			c := Change{Kind: m.kind, Extent: m.extent, Version: m.version, Suspend: m.suspend}
 			if m.clone != nil {
 				spec := *m.clone
 				c.Clone = &spec

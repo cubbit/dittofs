@@ -19,6 +19,7 @@ const NoStream uint32 = 1<<32 - 1
 // SegmentHeader is the header at offset 0 of every segment: whose journal
 // the segment is, its id, and the segment its stream sealed before it.
 type SegmentHeader struct {
+	Version     uint16 // the format version; FormatVersion when zero
 	Identity    core.JournalID
 	ID          core.SegmentID // the id in the segment's file name; never 0
 	Predecessor core.SegmentID // 0 for none
@@ -28,14 +29,18 @@ type SegmentHeader struct {
 // AppendSegmentHeader appends h's 48 bytes to dst and returns the result:
 // the magic, the format version, the identity, the id, the predecessor, the
 // stream, and the checksum of the bytes this call appends, never of a
-// caller's prefix. The checksum is not seeded with the identity, so another
-// journal's segment verifies here and is told apart by the identity it
-// names, not reported as damage.
+// caller's prefix. A zero Version writes FormatVersion. The checksum is not
+// seeded with the identity, so another journal's segment verifies here and is
+// told apart by the identity it names, not reported as damage.
 func AppendSegmentHeader(dst []byte, h SegmentHeader) []byte {
 	start := len(dst)
+	version := h.Version
+	if version == 0 {
+		version = FormatVersion
+	}
 
 	dst = append(dst, 'D', 'J', 'H', '1')
-	dst = binary.LittleEndian.AppendUint16(dst, FormatVersion)
+	dst = binary.LittleEndian.AppendUint16(dst, version)
 	dst = append(dst, 0, 0) // reserved
 	dst = append(dst, h.Identity[:]...)
 	dst = binary.LittleEndian.AppendUint64(dst, uint64(h.ID))
@@ -45,8 +50,8 @@ func AppendSegmentHeader(dst []byte, h SegmentHeader) []byte {
 }
 
 // DecodeSegmentHeader reads a segment header, opened under journal's
-// identity. An error matching ErrDamaged means the bytes are not a
-// version-1 segment header; one matching ErrUnknownVersion means it verifies
+// identity. An error matching ErrDamaged means the bytes are not a segment
+// header this binary reads; one matching ErrUnknownVersion means it verifies
 // but names a version this binary does not read; one matching ErrForeign
 // means it verifies and belongs to another journal, and it comes with the
 // decoded header, so the caller can report whose segment it is. A slot of
@@ -68,14 +73,15 @@ func DecodeSegmentHeader(b []byte, journal core.JournalID) (SegmentHeader, error
 	if len(b) != SegmentHeaderSize {
 		// decision: a header of another length is judged for its version
 		// first, as the format's rules order it: a later version may change
-		// the size, so its length is never judged by version 1's rules.
+		// the size, so its length is never judged by the known versions'
+		// rules.
 		version := binary.LittleEndian.Uint16(b[4:6])
-		if version != FormatVersion {
-			return h, fmt.Errorf("%w: version %d, want %d", ErrUnknownVersion, version, FormatVersion)
+		if version < MinFormatVersion || version > FormatVersion {
+			return h, fmt.Errorf("%w: version %d, want %d to %d", ErrUnknownVersion, version, MinFormatVersion, FormatVersion)
 		}
 		return h, fmt.Errorf("%w: %d bytes, want %d", ErrDamaged, len(b), SegmentHeaderSize)
 	}
-	// decision: a header of version 1's size is judged by its checksum
+	// decision: a header of a known version's size is judged by its checksum
 	// before its version field. The format's own rules disagree here: its
 	// table of regions has a flipped bit in a segment header reported as
 	// damage with the segment's records still attached, while its segment
@@ -88,15 +94,11 @@ func DecodeSegmentHeader(b []byte, journal core.JournalID) (SegmentHeader, error
 	if got, want := binary.LittleEndian.Uint32(b[44:48]), crc32c(b[0:44]); got != want {
 		return h, fmt.Errorf("%w: checksum 0x%08x, want the CRC32C of [0,44): 0x%08x", ErrDamaged, got, want)
 	}
-	// The comparison is against the one version this package reads, the
-	// same as "not newer than the format file's" while only version 1
-	// exists: the format file has named version 1 since the journal was
-	// created, so a header that verifies and reads version 1 is in step
-	// with any format file a version-1 binary could have written.
-	if version := binary.LittleEndian.Uint16(b[4:6]); version != FormatVersion {
-		return h, fmt.Errorf("%w: version %d, want %d", ErrUnknownVersion, version, FormatVersion)
+	if version := binary.LittleEndian.Uint16(b[4:6]); version < MinFormatVersion || version > FormatVersion {
+		return h, fmt.Errorf("%w: version %d, want %d to %d", ErrUnknownVersion, version, MinFormatVersion, FormatVersion)
 	}
 
+	h.Version = binary.LittleEndian.Uint16(b[4:6])
 	h.Identity = core.JournalID(b[8:24])
 	h.ID = core.SegmentID(binary.LittleEndian.Uint64(b[24:32]))
 	h.Predecessor = core.SegmentID(binary.LittleEndian.Uint64(b[32:40]))

@@ -217,7 +217,7 @@ func (c *copier) writeTarget(id core.SegmentID, recs []format.RecordHeader, bodi
 		buf = format.AppendRecord(buf, c.identity, h, bodies[i])
 		entries = append(entries, format.CatalogEntry{
 			File: h.File, Extent: h.Extent, RecordOffset: h.Offset,
-			Seq: h.Seq, Version: h.Version, Kind: h.Kind, Tag: h.Tag,
+			Seq: h.Seq, Version: h.Version, Kind: h.Kind, Tag: h.Tag, Suspend: h.Suspend,
 		})
 	}
 	marker := int64(len(buf))

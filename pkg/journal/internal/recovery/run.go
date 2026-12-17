@@ -132,6 +132,11 @@ type Deps struct {
 	// read the footer a verified successor names, the test-only switch
 	// that lets a check compare the two sources' answers.
 	rebuildForceScan bool
+
+	// FormatVersion is the version the journal's format file names: a
+	// segment header naming a newer version fails the open. Zero reads as
+	// the newest version this binary knows.
+	FormatVersion uint16
 }
 
 // State is what recovery rebuilt of the journal's state: the attach pass's
@@ -320,7 +325,7 @@ var phases = [...]phase{
 // runAttach is the attach pass as a phase of the run: over the reader the
 // run built, so its collected ranges reach the open's refusal below.
 func runAttach(ctx context.Context, deps Deps, rd *reader, st *State, expect core.JournalID, _ core.Version, _ []core.SyncMark) error {
-	att, err := attach(ctx, deps.FS, rd, expect, deps.Log)
+	att, err := attach(ctx, deps.FS, rd, expect, deps.Log, deps.FormatVersion)
 	st.Attached = att
 	return err
 }

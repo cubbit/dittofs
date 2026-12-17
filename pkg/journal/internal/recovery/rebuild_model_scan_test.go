@@ -239,7 +239,7 @@ func (r *modelRig) write(name string, b []byte) {
 	}
 }
 
-// writeFormat writes the fixture's format file, version 1.
+// writeFormat writes the fixture's format file, of the newest version.
 func (r *modelRig) writeFormat() {
 	r.t.Helper()
 	r.write(format.FormatFileName, format.AppendFormatFile(nil, format.FormatFile{

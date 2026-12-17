@@ -23,6 +23,9 @@ type RecordHeader struct {
 	Seq     core.Seq       // the journal's global append order
 	Version core.Version   // the content version the record carries
 	Tag     core.ShareTag  // the share whose limits the record counts against
+	// Suspend is the times a removal or clone record leaves alone; zero for
+	// every other kind.
+	Suspend core.TimeMask
 
 	// SyncedThrough is the offset in this segment up to which a sync had
 	// completed when the record was written.
@@ -63,10 +66,11 @@ func RecordSize(k Kind, length int64) int64 {
 
 // AppendRecord appends h's header, body and padding to dst, seeded with the
 // journal identity, and returns the result: a 96-byte header with its two
-// checksum slots and reserved bytes written zero, the body laid out by the
-// kind, and zero padding to the next multiple of 8. Both checksums are
-// computed over slices of dst this call appends, never over a caller's
-// prefix. It allocates nothing beyond the append when dst has capacity.
+// checksum slots and reserved bytes written zero, its suspended-times mask
+// byte at [5], the body laid out by the kind, and zero padding to the next
+// multiple of 8. Both checksums are computed over slices of dst this call
+// appends, never over a caller's prefix. It allocates nothing beyond the
+// append when dst has capacity.
 //
 // The body is laid out by the kind: for a write the modification time then
 // the payload; a fill its payload; a loss the dropped sequence number then
@@ -164,7 +168,8 @@ const RecordAlign = 8
 // bytes are not a record of this journal: a wrong length, magic or checksum
 // against this identity's seed, reserved bytes that are not zero, a stored own
 // offset that is not a multiple of 8, a field outside the bounds or breaking the
-// kinds table's zero-field rules, or a header of a kind with no body whose
+// kinds table's zero-field rules, a suspended-times mask on a kind that is not a
+// removal, or a header of a kind with no body whose
 // payload slot is not the checksum of no bytes — another journal's record
 // lands here too, indistinguishable from damage, as with a seal marker, which
 // is what the seed is for. An error matching ErrWrongPlace
@@ -219,7 +224,7 @@ func DecodeRecordHeader(b []byte, identity core.JournalID, segment core.SegmentI
 	// decision: non-zero reserved bytes are refused as damage, the
 	// stricter reading — the table writes them as zero and says no more.
 	// Accept them if the format's owner rules that a reader ignores them.
-	if !zero(b[5:8]) {
+	if !zero(b[6:8]) {
 		return RecordHeader{}, fmt.Errorf("%w: reserved bytes are not zero", ErrDamaged)
 	}
 
@@ -231,6 +236,7 @@ func DecodeRecordHeader(b []byte, identity core.JournalID, segment core.SegmentI
 		Seq:           core.Seq(binary.LittleEndian.Uint64(b[48:56])),
 		Version:       core.Version{Epoch: epoch, Counter: binary.LittleEndian.Uint64(b[64:72])},
 		Tag:           core.ShareTag(binary.LittleEndian.Uint32(b[72:76])),
+		Suspend:       core.TimeMask(b[5]),
 		SyncedThrough: int64(binary.LittleEndian.Uint64(b[76:84])),
 		PayloadCRC:    binary.LittleEndian.Uint32(b[payloadCRCOff : payloadCRCOff+4]),
 		Offset:        storedOffset,
@@ -452,7 +458,7 @@ func checkRecord(h RecordHeader, body RecordBody) {
 func appendHeaderFields(dst []byte, h RecordHeader) []byte {
 	dst = append(dst, 'D', 'J', 'R', '1')
 	dst = append(dst, uint8(h.Kind))
-	dst = append(dst, 0, 0, 0) // reserved
+	dst = append(dst, uint8(h.Suspend), 0, 0) // suspended-times mask, reserved
 	dst = binary.LittleEndian.AppendUint64(dst, uint64(h.Segment))
 	file := h.File.Bytes()
 	dst = append(dst, file[:]...)

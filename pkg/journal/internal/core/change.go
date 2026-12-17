@@ -27,7 +27,10 @@ type Change struct {
 	Kind    ChangeKind
 	Extent  Extent  // the held extent, or the extent a removal marker covers
 	Version Version // the content version of the change
-	Mtime   int64   // a write's modification time as WriteAt was given it; 0 for every other kind
+	// Suspend is the times a removal or clone marker leaves alone, as the
+	// call that appended it carried them; 0 for a write and a loss.
+	Suspend TimeMask
+	Mtime   int64 // a write's modification time as WriteAt was given it; 0 for every other kind
 	// Clone is the clone target's spec; nil for every other kind.
 	Clone *CloneSpec
 	// Over is, for a write, the runs inside Extent where it superseded

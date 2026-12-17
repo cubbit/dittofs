@@ -364,8 +364,8 @@ func TestCatalogDemotesEveryNoFooterToAScan(t *testing.T) {
 			b[footerOffset(b, ents)] ^= 0xff
 			return b
 		}},
-		{"trailer layout 2", func(b []byte, id core.SegmentID, ents []format.CatalogEntry) []byte {
-			tr := raw.Trailer(2, uint64(footerOffset(b, ents)), rawEntries(ents)...)
+		{"trailer layout 3", func(b []byte, id core.SegmentID, ents []format.CatalogEntry) []byte {
+			tr := raw.Trailer(3, uint64(footerOffset(b, ents)), rawEntries(ents)...)
 			replaceTrailer(b, tr)
 			return b
 		}},

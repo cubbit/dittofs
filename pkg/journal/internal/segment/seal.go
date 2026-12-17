@@ -257,6 +257,9 @@ func checkSeal(set *Set, id core.SegmentID, marker int64, entries []format.Catal
 		if e.Version.Epoch != 0 {
 			return fmt.Errorf("%w: entry %d carries a version epoch %d, want 0", ErrBadCatalog, i, e.Version.Epoch)
 		}
+		if e.Suspend != 0 && !e.Kind.IsRemoval() {
+			return fmt.Errorf("%w: entry %d of kind %d carries a suspended-times mask %#x, want 0", ErrBadCatalog, i, uint8(e.Kind), uint8(e.Suspend))
+		}
 		if e.Extent.Off < 0 || e.Extent.Len < 0 || e.Extent.Off+e.Extent.Len < 0 {
 			return fmt.Errorf("%w: entry %d carries a negative extent %+v", ErrBadCatalog, i, e.Extent)
 		}

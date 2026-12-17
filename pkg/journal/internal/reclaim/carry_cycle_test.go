@@ -40,7 +40,7 @@ func (f *copyFixture) plantTruncateAt(t *testing.T, tag core.ShareTag, file core
 	}
 	at := index.RecordAt{Segment: pl.Loc.Segment, Offset: uint32(pl.Loc.Off)}
 	hd, _, err := f.ix.ApplyRemoval(tag, file, core.ChangeTruncate,
-		core.Extent{Off: size, Len: math.MaxInt64 - size}, v, seq, at, nil)
+		core.Extent{Off: size, Len: math.MaxInt64 - size}, v, seq, at, nil, 0)
 	if err != nil {
 		t.Fatalf("ApplyRemoval of the truncate: %v", err)
 	}

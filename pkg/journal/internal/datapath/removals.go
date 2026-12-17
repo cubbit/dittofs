@@ -141,12 +141,13 @@ func (c *Core) CloneTarget(ctx context.Context, s *Share, id core.FileID, spec c
 // the extent its header names, the extent its marker covers and, for a clone
 // target, the spec its record and marker carry.
 type removal struct {
-	class  capacity.RecordClass
-	change core.ChangeKind
-	kind   format.Kind
-	header core.Extent
-	marker core.Extent
-	spec   *core.CloneSpec
+	class   capacity.RecordClass
+	change  core.ChangeKind
+	kind    format.Kind
+	header  core.Extent
+	marker  core.Extent
+	suspend core.TimeMask
+	spec    *core.CloneSpec
 	// bad is the shape refusal the call earned, returned once the file's tag
 	// has been checked, so another share's file is refused before its own
 	// extent is looked at.
@@ -189,6 +190,7 @@ func (c *Core) remove(ctx context.Context, s *Share, id core.FileID, spec remova
 		return core.Version{}, err
 	}
 	defer exit()
+	spec.suspend = core.Suspended(ctx)
 	if err := c.checkTag(s, id); err != nil {
 		return core.Version{}, err
 	}
@@ -284,6 +286,7 @@ func (c *Core) appendRemoval(ctx context.Context, s *Share, id core.FileID, spec
 		Seq:     seq,
 		Version: v,
 		Tag:     s.Tag,
+		Suspend: spec.suspend,
 	}, body, segment.Roll{Pin: c.liveness})
 	if err != nil {
 		// The record never landed, so the headroom never spent it. Its
@@ -336,7 +339,7 @@ func (c *Core) appendRemoval(ctx context.Context, s *Share, id core.FileID, spec
 	// keeps counted, and the next admitted operation sees it. Overturned by
 	// reserving the allowance before the append, which needs the entries a
 	// removal will add known ahead of the index change that decides them.
-	hd, moved, err := c.index.ApplyRemoval(s.Tag, id, spec.change, spec.marker, v, seq, index.RecordAt{Segment: pl.Loc.Segment, Offset: uint32(pl.Loc.Off)}, spec.spec)
+	hd, moved, err := c.index.ApplyRemoval(s.Tag, id, spec.change, spec.marker, v, seq, index.RecordAt{Segment: pl.Loc.Segment, Offset: uint32(pl.Loc.Off)}, spec.spec, spec.suspend)
 	if err != nil {
 		// The claim's refusal is unreachable here, the tag having been
 		// checked under this same domain a moment ago; the record stays on

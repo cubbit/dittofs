@@ -386,7 +386,7 @@ func (h *history) step() {
 		v := h.draw()
 		size := int64(h.rng.IntN(64)) * 4096
 		r := h.note(RecTruncate, id, v, ext(size, 0))
-		change(h.t, &h.fs, id, func(f *file) error { f.truncate(size, v); return nil })
+		change(h.t, &h.fs, id, func(f *file) error { f.truncate(size, v, 0); return nil })
 		h.removals = append(h.removals, r)
 		h.pending = nil
 
@@ -394,14 +394,14 @@ func (h *history) step() {
 		off, n := h.randExt()
 		v := h.draw()
 		r := h.note(RecDeallocate, id, v, ext(off, n))
-		change(h.t, &h.fs, id, func(f *file) error { return f.deallocate(ext(off, n), v) })
+		change(h.t, &h.fs, id, func(f *file) error { return f.deallocate(ext(off, n), v, 0) })
 		h.removals = append(h.removals, r)
 		h.pending = nil
 
 	case 9: // delete
 		v := h.draw()
 		r := h.note(RecDelete, id, v, ext(0, 0))
-		change(h.t, &h.fs, id, func(f *file) error { f.delete(v); return nil })
+		change(h.t, &h.fs, id, func(f *file) error { f.delete(v, 0); return nil })
 		h.removals = append(h.removals, r)
 		h.pending = nil
 
@@ -419,7 +419,7 @@ func (h *history) step() {
 		change(h.t, &h.fs, id, func(f *file) error {
 			return f.recorded(seg, notedExtent(r), r.Numbers, 7, id)
 		})
-		change(h.t, &h.fs, id, func(f *file) error { return f.cloneTarget(spec, v) })
+		change(h.t, &h.fs, id, func(f *file) error { return f.cloneTarget(spec, v, 0) })
 		h.recs = append(h.recs, r)
 		h.removals = append(h.removals, r)
 		h.pending = nil

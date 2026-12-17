@@ -9,6 +9,7 @@ import "github.com/cubbit/dittofs/pkg/journal/internal/core"
 // internal/core.
 type (
 	Version        = core.Version
+	TimeMask       = core.TimeMask
 	FileID         = core.FileID
 	Extent         = core.Extent
 	Held           = core.Held
@@ -27,6 +28,12 @@ type (
 	SyncMark       = core.SyncMark
 	SegmentRange   = core.SegmentRange
 	AckResult      = core.AckResult
+)
+
+// The suspended-times mask bits; see TimeMask.
+const (
+	TimeModify = core.TimeModify
+	TimeAccess = core.TimeAccess
 )
 
 // The loss reasons; see LossReason.

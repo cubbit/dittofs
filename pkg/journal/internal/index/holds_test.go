@@ -171,7 +171,7 @@ func TestRemovalRetainsWhatAMarkKeeps(t *testing.T) {
 	if err := ix.AddHoldMark(testFile, HoldMark{Tag: testTag, Cut: 1, Version: ver(2)}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := ix.ApplyRemoval(testTag, testFile, core.ChangeTruncate, toEnd(0), ver(4), 4, rec(2, 0), nil); err != nil {
+	if _, _, err := ix.ApplyRemoval(testTag, testFile, core.ChangeTruncate, toEnd(0), ver(4), 4, rec(2, 0), nil, 0); err != nil {
 		t.Fatal(err)
 	}
 	rs := retainedOf(ix)
@@ -240,7 +240,7 @@ func TestStampsPruneAndAnswerTheEarliest(t *testing.T) {
 	}
 	// v1 leaves the file: the stamp through v1 no version reads goes with
 	// the next stamp.
-	if _, _, err := ix.ApplyRemoval(testTag, testFile, core.ChangeDeallocate, ext(0, 8), ver(5), 5, rec(2, 0), nil); err != nil {
+	if _, _, err := ix.ApplyRemoval(testTag, testFile, core.ChangeDeallocate, ext(0, 8), ver(5), 5, rec(2, 0), nil, 0); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := ix.AddStamp(testFile, Stamp{Through: ver(5), Cut: 12}); err != nil {
@@ -298,7 +298,7 @@ func TestFailWindowUnderAMark(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeRetained(t, ix, write(0, 4096, rec(2, 0), 10))
-	if _, err := ix.fs.update(testFile, func(f *file) error { return f.deallocate(ext(0, 4096), ver(11)) }); err != nil {
+	if _, err := ix.fs.update(testFile, func(f *file) error { return f.deallocate(ext(0, 4096), ver(11), 0) }); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := ix.FailWindow(testFile, []WindowRecord{failed(rec(2, 0), 10)}); err != nil {
@@ -363,7 +363,7 @@ func TestAStampKeepsACommittedVersionUntilItsSuccessorCommits(t *testing.T) {
 	if _, _, err := ix.AddStamp(testFile, Stamp{Through: ver(1), Cut: 3}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := ix.ApplyRemoval(testTag, testFile, core.ChangeDeallocate, ext(0, 8), ver(6), 6, rec(2, 0), nil); err != nil {
+	if _, _, err := ix.ApplyRemoval(testTag, testFile, core.ChangeDeallocate, ext(0, 8), ver(6), 6, rec(2, 0), nil, 0); err != nil {
 		t.Fatal(err)
 	}
 	if rs := retainedOf(ix); len(rs) != 1 || rs[0].Version != ver(1) || !rs[0].KeptBySnapshot {

@@ -378,6 +378,7 @@ func (s seamDir) makePredecessorTmp(t *testing.T) format.FormatFile {
 		t.Fatalf("open the predecessor's format.tmp: %v", err)
 	}
 	predecessor := format.FormatFile{
+		Version:      format.FormatVersion,
 		Identity:     core.JournalID{0x0d, 0x0a, 0x07, 0x0a},
 		Installation: installID,
 	}

@@ -20,6 +20,7 @@ func rawEntry(e CatalogEntry) (out [raw.CatalogEntrySize]byte) {
 		Seq:          uint64(e.Seq),
 		Version:      raw.Version{Epoch: e.Version.Epoch, Counter: e.Version.Counter},
 		Kind:         uint8(e.Kind),
+		Suspend:      uint8(e.Suspend),
 		Tag:          uint32(e.Tag),
 	}.Bytes()
 }
@@ -47,20 +48,21 @@ func TestTrailerGolden(t *testing.T) {
 	// entry, so all three accounts must agree byte for byte.
 	rawA := rawEntry(testEntryA)
 	rawB := rawEntry(testEntryB)
-	rawBytes := raw.Trailer(1, uint64(testFooterOffset), rawA, rawB)
+	rawBytes := raw.Trailer(catalogLayoutVersion, uint64(testFooterOffset), rawA, rawB)
 	if !bytes.Equal(append(append(rawA[:], rawB[:]...), rawBytes...), golden) {
 		t.Errorf("raw's bytes =\n% x\nwant the golden file\n% x", append(append(rawA[:], rawB[:]...), rawBytes...), golden)
 	}
 
 	// The trailer the golden's last 32 bytes spell, per the conformance
-	// row: magic DJT1, layout version 1, footerOffset the seal marker's
-	// offset plus 32. The seal marker sits at footerOffset - 32 = 240.
+	// row: magic DJT1, the newest layout version, footerOffset the seal
+	// marker's offset plus 32. The seal marker sits at footerOffset - 32 =
+	// 240.
 	trailer := golden[len(golden)-TrailerSize:]
 	if got := string(trailer[0:4]); got != "DJT1" {
 		t.Errorf("the golden's magic is %q, want %q", got, "DJT1")
 	}
-	if got := binary.LittleEndian.Uint16(trailer[4:6]); got != 1 {
-		t.Errorf("the golden's layout version is %d, want 1", got)
+	if got := binary.LittleEndian.Uint16(trailer[4:6]); got != catalogLayoutVersion {
+		t.Errorf("the golden's layout version is %d, want %d", got, catalogLayoutVersion)
 	}
 	if got := int64(binary.LittleEndian.Uint64(trailer[8:16])); got != testFooterOffset {
 		t.Errorf("the golden's footerOffset is %d, want %d", got, testFooterOffset)

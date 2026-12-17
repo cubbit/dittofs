@@ -177,16 +177,16 @@ func (w *deltaWorld) run(f *deltaFile, kind int) {
 		wantTag = f.tag
 	case opTruncate:
 		size, v := int64(w.rng.IntN(4096)), ver(w.next())
-		d, err = w.through(f, f.tag, func(x *file) error { x.truncate(size, v); return nil })
+		d, err = w.through(f, f.tag, func(x *file) error { x.truncate(size, v, 0); return nil })
 	case opDeallocate:
 		e, v := w.extent(), ver(w.next())
-		d, err = w.through(f, f.tag, func(x *file) error { return x.deallocate(e, v) })
+		d, err = w.through(f, f.tag, func(x *file) error { return x.deallocate(e, v, 0) })
 	case opDelete:
 		v := ver(w.next())
-		d, err = w.through(f, f.tag, func(x *file) error { x.delete(v); return nil })
+		d, err = w.through(f, f.tag, func(x *file) error { x.delete(v, 0); return nil })
 	case opClone:
 		spec, v := core.CloneSpec{DstOff: int64(w.rng.IntN(4096)), Len: 1 + int64(w.rng.IntN(2048))}, ver(w.next())
-		d, err = w.through(f, f.tag, func(x *file) error { return x.cloneTarget(spec, v) })
+		d, err = w.through(f, f.tag, func(x *file) error { return x.cloneTarget(spec, v, 0) })
 	case opRelease:
 		e := w.extent()
 		d, err = w.through(f, f.tag, func(x *file) error { _, err := x.held.release(e, nil); return err })

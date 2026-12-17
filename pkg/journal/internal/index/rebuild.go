@@ -60,6 +60,7 @@ type Record struct {
 	At       uint32
 	Off, Len int64
 	Numbers  Numbers
+	Suspend  core.TimeMask   // removal and clone records' suspended-times mask
 	Clone    *core.CloneSpec // RecCloneTarget only
 }
 
@@ -78,6 +79,7 @@ type bufRec struct {
 	at      uint32
 	off, n  int64
 	numbers Numbers
+	suspend core.TimeMask
 	clone   *core.CloneSpec
 }
 
@@ -324,7 +326,7 @@ func (b *rebuilder) Feed(r Record) error {
 	}
 	s.bufs[r.File] = append(s.bufs[r.File], bufRec{
 		kind: r.Kind, tag: r.Tag, seg: r.Segment, at: r.At, off: r.Off, n: r.Len,
-		numbers: r.Numbers, clone: r.Clone,
+		numbers: r.Numbers, suspend: r.Suspend, clone: r.Clone,
 	})
 	s.mu.Unlock()
 	return nil
@@ -706,15 +708,15 @@ func (f *file) fold(recs []bufRec) ([]bufRec, error) {
 		case RecTruncate, RecDeallocate, RecDelete, RecCloneTarget:
 			switch r.kind {
 			case RecTruncate:
-				f.truncate(e.Off, r.numbers.Version)
+				f.truncate(e.Off, r.numbers.Version, r.suspend)
 			case RecDeallocate:
-				if err := f.deallocate(e, r.numbers.Version); err != nil {
+				if err := f.deallocate(e, r.numbers.Version, r.suspend); err != nil {
 					return nil, err
 				}
 			case RecDelete:
-				f.delete(r.numbers.Version)
+				f.delete(r.numbers.Version, r.suspend)
 			default:
-				if err := f.cloneTarget(*r.clone, r.numbers.Version); err != nil {
+				if err := f.cloneTarget(*r.clone, r.numbers.Version, r.suspend); err != nil {
 					return nil, err
 				}
 			}

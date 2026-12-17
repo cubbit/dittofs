@@ -118,7 +118,7 @@ func Init(ctx context.Context, dir string, install InstallationID, opts ...Optio
 	if err != nil {
 		return JournalID{}, err
 	}
-	b := format.AppendFormatFile(nil, format.FormatFile{Identity: id, Installation: install})
+	b := format.AppendFormatFile(nil, format.FormatFile{Version: format.FormatVersion, Identity: id, Installation: install})
 
 	// Every failure from the write on leaves a file behind, so each takes
 	// the write away before returning, the failure itself as the answer.
@@ -210,12 +210,14 @@ func namesIdentity(fs storage.FS, id JournalID) bool {
 // holding neither a format file nor a segment, and with an IdentityError
 // when it holds another journal. A directory holding a segment and no format
 // file is a journal Open cannot identify: it fails with ErrUnidentified and
-// is left as it is. With expect zero, Open always fails: with an
-// IdentityError naming the identity and installation ID it found, and
-// whether any segment is present; with ErrUnidentified, as above; or with
-// ErrNoJournal. A format file of an unknown format version, or a record of
-// an unknown kind or with a non-zero epoch, fails with ErrUnknownFormat; a
-// format file whose checksum does not verify fails with ErrCorrupt.
+// is left as it is. With expect zero,
+// Open always fails: with an IdentityError naming the identity and
+// installation ID it found, and whether any segment is present, or with
+// ErrNoJournal. A format file of an unknown format version, or a record of an
+// unknown kind or with a non-zero epoch, fails with ErrUnknownFormat; a
+// format file whose checksum does not verify fails with ErrCorrupt. A known
+// older format version is raised to FormatVersion before recovery, the format
+// file replaced whole.
 //
 // floor is the larger of the highest content version the caller has recorded
 // for any file of the journal's shares and the smallest durable version limit
@@ -327,6 +329,16 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 				Log:    cfg.Logger,
 			}, names)}
 	}
+	// An older journal's format is raised before anything writes a record of
+	// a newer version; the replacement is whole, so a crash leaves either
+	// version standing and the next open raises it again.
+	formatVersion := ff.Version
+	if ff.Version < format.FormatVersion {
+		if err := replaceFormat(cfg.Storage, format.FormatFile{Version: format.FormatVersion, Identity: ff.Identity, Installation: ff.Installation}); err != nil {
+			return nil, fmt.Errorf("journal: raise the format version to %d: %w", format.FormatVersion, err)
+		}
+		ff.Version = format.FormatVersion
+	}
 	s := resolveDefaults(cfg.Settings)
 	maxBytes, device, sized, err := resolveMax(cfg.Storage, s)
 	if err != nil {
@@ -368,6 +380,7 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 			SpareTargets:  buildTargets(s),
 			Dir:           dir,
 			Acked:         cfg.Acknowledged,
+			FormatVersion: formatVersion,
 		}
 		st, err := recovery.Run(ctx, recoveryDeps, floor, expect, marks)
 		if err != nil {

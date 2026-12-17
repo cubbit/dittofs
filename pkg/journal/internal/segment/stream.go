@@ -1246,6 +1246,7 @@ func (s *Stream) AppendRoll(h format.RecordHeader, body format.RecordBody, r Rol
 				Version:      h.Version,
 				Kind:         h.Kind,
 				Tag:          h.Tag,
+				Suspend:      h.Suspend,
 			})
 		} else {
 			// A failed write ends its segment (R48, RFC 28 §2.2): its slot

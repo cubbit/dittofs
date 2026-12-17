@@ -22,7 +22,7 @@ func TestVersionsHaveAFirstVersion(t *testing.T) {
 func TestVersionsIsACopy(t *testing.T) {
 	want := map[entity.Format]entity.VersionRange{
 		entity.FormatStore:    {Min: 1, Max: 1},
-		entity.FormatJournal:  {Min: 1, Max: 1},
+		entity.FormatJournal:  {Min: 1, Max: 2},
 		entity.FormatBlock:    {Min: 1, Max: 1},
 		entity.FormatSettings: {Min: 1, Max: 1},
 	}
