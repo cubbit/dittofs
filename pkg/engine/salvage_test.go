@@ -53,7 +53,7 @@ var (
 // salvageKey is a real provider over a fresh key file, as the content wiring
 // builds one, and the master key the file holds, which an operator's tool
 // unwraps a salvage key with.
-func salvageKey(t *testing.T) (engine.Salvage, []byte) {
+func salvageKey(t testing.TB) (engine.Salvage, []byte) {
 	t.Helper()
 	const pass = "the salvage test's passphrase"
 	raw, err := keyprovider.GenerateWeakKeyFile(pass)
@@ -74,7 +74,7 @@ func salvageKey(t *testing.T) (engine.Salvage, []byte) {
 	}}, master
 }
 
-func newProvider(t *testing.T, cfg provider.Config) *provider.Provider {
+func newProvider(t testing.TB, cfg provider.Config) *provider.Provider {
 	t.Helper()
 	p, err := provider.New(t.Context(), cfg, provider.Deps{
 		Records: keystest.NewRecords(), Rand: rand.Reader, Store: [16]byte{1},
@@ -406,19 +406,15 @@ func TestSalvageExportsTakeFreshKeysBoundToTheirRecords(t *testing.T) {
 	}
 }
 
-// A provider holding no master key refuses the seal, and the export writes
-// nothing at all, not even its directory: a plaintext fallback or a partial
-// export fails here.
+// With no store configuration holding a master key the content wiring refuses
+// the seal, and the export writes nothing at all, not even its directory: a
+// plaintext fallback or a partial export fails here.
 func TestSalvageExportWithoutAMasterKeyWritesNothing(t *testing.T) {
 	j, _, _ := stranded(t)
-	p := newProvider(t, provider.Config{})
-	s := content.Salvage{Wrapper: func(context.Context, journal.JournalID, journal.ShareTag) (keys.SalvageWrapper, func(), error) {
-		return p, func() {}, nil
-	}}
 	dir := t.TempDir()
-	err := engine.ExportTag(t.Context(), s, nil, j, salvageJournal, journal.Version{}, strandedTag, dir)
-	if !errors.Is(err, keys.ErrNotEscrowed) {
-		t.Errorf("export with no master key: %v, want the provider's refusal", err)
+	err := engine.ExportTag(t.Context(), content.Salvage{}, nil, j, salvageJournal, journal.Version{}, strandedTag, dir)
+	if !errors.Is(err, keys.ErrMaterialUnavailable) {
+		t.Errorf("export with no master key: %v, want the wiring's refusal", err)
 	}
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
 		t.Errorf("salvage path after a refused seal holds %v, %v; want nothing", entries, err)
@@ -544,4 +540,91 @@ func TestSalvageExportReadsThroughOneBuffer(t *testing.T) {
 	if got := after.TotalAlloc - before.TotalAlloc; got >= budget {
 		t.Errorf("an export of a 64 MiB extent allocated %d bytes, want under %d", got, budget)
 	}
+}
+
+// An export of any set of writes on the stranded tag, read back by the
+// independent reader above, holds exactly the bytes and versions the
+// journal's own reads serve, each held byte once: a writer whose records
+// overlap, skip a byte, or frame a field apart from the reader's layout fails
+// here. Each four input bytes are one write: its file, offset and length.
+func FuzzSalvageExportReadsBack(f *testing.F) {
+	f.Add([]byte{0, 0, 10, 20, 0, 5, 3, 1, 1, 0, 0, 255})
+	f.Add([]byte{2, 255, 255, 255, 2, 0, 0, 1})
+	s, master := salvageKey(f)
+	f.Fuzz(func(t *testing.T, in []byte) {
+		const writeW, maxWrites, files = 4, 32, 3
+		j := enginetest.NewFakeJournal()
+		if err := j.SetVersionLimit(journal.Version{Counter: 1 << 40}); err != nil {
+			t.Fatal(err)
+		}
+		h, err := j.Share(strandedTag, 0, journal.Version{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i+writeW <= len(in) && i < maxWrites*writeW; i += writeW {
+			id := journal.NewFileID([16]byte{in[i] % files})
+			off := int64(binary.BigEndian.Uint16(in[i+1:])) * 64
+			n := int(in[i+3])*16 + 1
+			b := make([]byte, n)
+			rand.Read(b)
+			if _, err := h.WriteAt(t.Context(), id, off, b, 1); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := h.Close(); err != nil {
+			t.Fatal(err)
+		}
+		dir := t.TempDir()
+		if err := engine.ExportTag(t.Context(), s, nil, j, salvageJournal, journal.Version{}, strandedTag, dir); err != nil {
+			t.Fatal(err)
+		}
+		exports, _ := exportsIn(t, dir)
+		if len(exports) != 1 {
+			t.Fatalf("an export left %v, want one file", exports)
+		}
+		b, err := os.ReadFile(filepath.Join(dir, hex.EncodeToString(salvageJournal[:]), exports[0]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		x, err := readExport(b, master)
+		if err != nil {
+			t.Fatalf("read the export back: %v", err)
+		}
+		h, err = j.Share(strandedTag, 0, journal.Version{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := h.Close(); err != nil {
+				t.Error(err)
+			}
+		}()
+		seen := map[[16]byte]int64{}
+		for _, r := range slices.SortedFunc(slices.Values(x.records), byPlace) {
+			id := journal.NewFileID(r.file)
+			p := make([]byte, r.n)
+			_, missing, held, _, err := h.ReadAt(t.Context(), id, r.off, p)
+			if err != nil || len(missing) != 0 || len(held) != 1 || held[0].Version.Bytes() != r.version || !bytes.Equal(p, r.plain) {
+				t.Fatalf("record of %x at [%d, %d): the journal reads it as %v, missing %v, held %v; want one held range of version %x with the record's bytes",
+					r.file[:1], r.off, r.off+r.n, err, missing, held, r.version)
+			}
+			if r.off < seen[r.file] {
+				t.Fatalf("record of %x at %d overlaps the one before, which ends at %d", r.file[:1], r.off, seen[r.file])
+			}
+			seen[r.file] = r.off + r.n
+		}
+		var held, exported int64
+		for id := range h.Files() {
+			exts, _ := h.Extents(id)
+			for _, e := range exts {
+				held += e.Len
+			}
+		}
+		for _, r := range x.records {
+			exported += r.n
+		}
+		if exported != held {
+			t.Fatalf("the export holds %d bytes, the tag holds %d", exported, held)
+		}
+	})
 }

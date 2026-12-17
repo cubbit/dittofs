@@ -226,7 +226,7 @@ func writeRecords(ctx context.Context, h Handle, seal Seal, header []byte, f sal
 				case len(missing) > 0:
 					m := missing[0]
 					return fmt.Errorf("file %x range [%d, %d) of a held extent reads missing", b, m.Off, m.Off+m.Len)
-				case len(held) == 0 || held[0].Extent.Off != off:
+				case len(held) == 0 || held[0].Extent.Off != off || held[0].Extent.Len <= 0:
 					return fmt.Errorf("file %x range [%d, %d) reads with no held range at its start", b, off, off+n)
 				}
 				// One record per read: sealing in place overwrites the bytes
