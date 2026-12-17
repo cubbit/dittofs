@@ -491,6 +491,14 @@ pkg/syncer/
     func (fl *flight) run(slot slot)       // the flight's goroutine: E4's get loop, the hand-off
     ```
 
+    As built (2026-12-17), T6.2 differs in shape, not in rule: `startFlight(ctx, c, name, want)`;
+    `run()`, the worker carried on the flight's call `fl.cl`, whose `e` is the entry; `caller.ch` is
+    a `chan remote.Chunk` beside `next` and `gone`; `key`, `done` and `wants` are absent, arriving
+    with the flight table and joins (T6.4, T6.6, T6.7). Two rules T6.4 inherits: only the last
+    caller waits for the flight it leaves, so a joined caller leaving before the end needs its own
+    delivered check; and a cancelled flight ends with `errLeft`, so a join must not attach to a
+    flight once its last caller has left.
+
   - `fetch.go`: E3's T3.6 `Fetch` and `Prefetch` over one flight per call, every chunk handed off and
     released once the caller's loop body returns; an error yielded once; `ctx` ending or the loop
     left removes the caller, and the last one leaving cancels the flight and returns its slot; a
