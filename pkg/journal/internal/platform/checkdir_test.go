@@ -29,6 +29,7 @@ func TestRefusalMatchesErrUnsuitableStorage(t *testing.T) {
 		ruleCachePolicy,
 		ruleDataJournal,
 		ruleKernel,
+		ruleCompression,
 	} {
 		r := &refusal{rule: rule, dir: "/journal", mount: "/", path: "/journal"}
 		if !errors.Is(r, core.ErrUnsuitableStorage) {

@@ -58,6 +58,9 @@ const (
 	// ruleKernel: the kernel is older than 4.13, where ext4, XFS and Btrfs
 	// each began recording a writeback error per file.
 	ruleKernel
+	// ruleCompression: on Windows, the directory or a file in it has NTFS
+	// compression set.
+	ruleCompression
 )
 
 // refusal is a directory refused by a rule of RFC 28 Appendix A.
@@ -73,7 +76,8 @@ type refusal struct {
 	option string
 	// path is what the rule refused: the directory for ruleSubvolume, the
 	// directory or the file holding the attribute for ruleCopyOnWrite and
-	// ruleDataJournal, the volume GUID path for ruleCachePolicy.
+	// ruleDataJournal, the volume GUID path for ruleCachePolicy, the
+	// directory or the compressed file for ruleCompression.
 	path string
 }
 
@@ -130,6 +134,11 @@ func (r *refusal) Error() string {
 			"so no sync reaches the device; in Device Manager, open the disk's Policies tab and clear "+
 			"\"Turn off Windows write-cache buffer flushing on the device\"",
 			r.dir, r.mount, r.path)
+	case ruleCompression:
+		// The journal never clears the attribute itself; compact /u is
+		// Windows' own command that does.
+		return fmt.Sprintf("journal: directory %s refused: %s has NTFS compression set; a compressed file keeps no blocks for its runs of zeros, so the space a segment allocates is not held; clear it with compact /u on %s",
+			r.dir, r.path, r.path)
 	}
 	return fmt.Sprintf("journal: directory %s refused", r.dir)
 }
@@ -176,15 +185,16 @@ var (
 // mount without cache flushes, ext4 data journaling (the data=journal mode
 // or the journal-data attribute on the directory or a file), a Btrfs
 // directory that is not a subvolume root, and a Btrfs directory or file
-// keeping copy-on-write; on Windows a volume with write-cache buffer
-// flushing turned off by policy — with its message naming the rule, the directory and what to change; any
+// keeping copy-on-write; on Windows NTFS compression on the directory or a
+// file in it, and a volume with write-cache buffer flushing turned off by
+// policy — with its message naming the rule, the directory and what to change; any
 // other error as itself, which says nothing about whether the directory is
 // suitable; and nil for a suitable one.
 //
 // The verdict runs on gathered inputs, so it builds on every platform.
 // gather, when not nil, is what reads those inputs for the check; nil takes
 // the platform's own check: the real probe on Linux, the volume's cache
-// policy on Windows, and on darwin none, whose answer accepts every
+// policy and NTFS compression on Windows, and on darwin none, whose answer accepts every
 // directory since the profile names no rule it can read. A gather's error is returned as itself, never as a refusal.
 func CheckDir(dir string, gather storage.Gather) error {
 	if gather == nil {

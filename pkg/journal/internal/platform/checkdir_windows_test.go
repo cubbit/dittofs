@@ -90,9 +90,12 @@ func TestCheckDirOSRealVolume(t *testing.T) {
 			t.Fatalf("directory %s: got %v, want the directory accepted or refused as unsuitable", dir, err)
 		}
 
+		// A compressed directory, or a compressed file in the volume's root,
+		// is refused by the compression rule before the volume is asked:
+		// the host's own compression, not a test bug.
 		var r *refusal
-		if !errors.As(err, &r) || r.rule != ruleCachePolicy {
-			t.Fatalf("directory %s: got %v, want a cache-policy refusal", dir, err)
+		if !errors.As(err, &r) || (r.rule != ruleCachePolicy && r.rule != ruleCompression) {
+			t.Fatalf("directory %s: got %v, want a cache-policy or compression refusal", dir, err)
 		}
 	}
 

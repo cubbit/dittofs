@@ -350,7 +350,7 @@ func TestCheckWriteCachePolicyVolume(t *testing.T) {
 			r := newVolumeRecorder()
 			r.failNext("deviceIoControl", tc.cause)
 
-			wantPass(t, checkDirVolume(r.table(), dir))
+			wantPass(t, checkVolumeCache(r.table(), dir))
 		})
 	}
 
@@ -363,7 +363,7 @@ func TestCheckWriteCachePolicyVolume(t *testing.T) {
 		r := newVolumeRecorder()
 		r.failNext("deviceIoControl", windows.ERROR_IO_DEVICE)
 
-		wantError(t, checkDirVolume(r.table(), dir), errCacheQueryFailed)
+		wantError(t, checkVolumeCache(r.table(), dir), errCacheQueryFailed)
 	})
 
 	// One row per gather step failing: each is the failure of the call named
@@ -415,7 +415,7 @@ func TestCheckWriteCachePolicyVolume(t *testing.T) {
 			r := newVolumeRecorder()
 			r.failNext(tc.op, tc.cause)
 
-			wantCallFailure(t, checkDirVolume(r.table(), dir), tc.wantOp, tc.wantPath, tc.cause)
+			wantCallFailure(t, checkVolumeCache(r.table(), dir), tc.wantOp, tc.wantPath, tc.cause)
 		})
 	}
 
@@ -429,7 +429,7 @@ func TestCheckWriteCachePolicyVolume(t *testing.T) {
 		r := newVolumeRecorder()
 		r.failNext("closeHandle", windows.ERROR_INVALID_HANDLE)
 
-		wantCallFailure(t, checkDirVolume(r.table(), dir), "CloseHandle", device, windows.ERROR_INVALID_HANDLE)
+		wantCallFailure(t, checkVolumeCache(r.table(), dir), "CloseHandle", device, windows.ERROR_INVALID_HANDLE)
 	})
 }
 
