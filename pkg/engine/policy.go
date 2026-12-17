@@ -44,7 +44,9 @@ type shareView struct {
 type dirtyFile struct {
 	ID entity.FileID
 	// Dirty is the file's staged bytes, as the engine's file state counts
-	// them; zero when unknown, as after a restart.
+	// them; zero when unknown, as after a restart or once the file's entry
+	// was dropped. The caller hands a positive Target, a carver block target,
+	// and MaxAge, which Bind refuses unless positive.
 	Dirty int64
 	// Oldest is the file's oldest dirty write; the zero time, as the
 	// journal's DirtyFiles answers after a rebuild, is older than any
