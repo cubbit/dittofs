@@ -158,7 +158,7 @@ can cite them.
 | R9 | B1: the syncer's own overhead, at one pool size, once through the syncer and once as raw calls on the in-memory store; target throughput through the syncer at least 97% of raw, read on D1's `fast` link | bound | RFC 3 §7.4, B1; §8.5, B1 | T9.1 |
 | R10 | B1: no allocation per chunk once warm, buffers being reused, reported beside the raw twin's allocations | bound | RFC 3 §7.4, B1; §8.4, "allocations" | T9.1 |
 | R11 | B2: one transfer dispatched with 1, 10, 100 and 1,000 flows waiting; target at most 1 µs at 1,000, and flat from 1 | bound | RFC 3 §7.4, B2; §8.5, B2; §2.9 | T9.2 |
-| R12 | B3: one flow saturating uploads on a slow store while a second uploading to it wants fewer workers than the first's cap leaves free, so only the cap holds the first back (D3); target the second flow's p99 queue wait within one round, and the first given no worker while it holds its cap and the second has work waiting, counted at each dispatch (`a-over-cap`, read against a run with the cap removed until D3's amendment of 2026-12-17 is settled, then against 0). A round in time is ceil(flows waiting / pool) transfers of the largest encoded block, retries excluded (D3), so one transfer for B3's two flows. The cross-half shape of RFC 3 §7.4 is B5's mixed shape (R23) | bound | RFC 3 §7.4, B3; §8.5, B3; §2.9 | T9.2 |
+| R12 | B3: one flow saturating uploads on a slow store while a second uploading to it wants fewer workers than the first's cap leaves free, so only the cap holds the first back (D3); target the second flow's p99 queue wait within one round, and the first given no worker while it holds its cap and the second has work waiting that is not parked in debt, counted at each dispatch (`a-over-cap`, 0 on a correct syncer; RFC 3 §2.9 as amended 2026-12-17: a flow parked in debt is not work waiting). A round in time is ceil(flows waiting / pool) transfers of the largest encoded block, retries excluded (D3), so one transfer for B3's two flows. The cross-half shape of RFC 3 §7.4 is B5's mixed shape (R23) | bound | RFC 3 §7.4, B3; §8.5, B3; §2.9 | T9.2 |
 | R13 | B4: N readers on one cold chunk make one transfer, whatever N | bound | RFC 3 §7.4, B4; §8.5 ("B4 is a count") | T9.2's follow-up, blocked by T6.4 (T9.2's amendment) |
 | R14 | B5: the syncer over the store, and raw calls on the same store at the same pool size: `codec.Store`'s put attempt and `Get`, encoding and checksum included, called directly at the configured `upload_workers` and `fetch_workers`; target at least 95% of raw, below 90% a regression | bound | RFC 3 §7.4, B5; §8.5, B5 | T9.4 |
 | R15 | B5 reports its throughput as a fraction of the raw calls', with the pools' occupancy beside it | invariant | RFC 3 §7.4 | T9.4 |
@@ -298,15 +298,15 @@ a schedule, which is RFC 4's (§1.2).
     upload called but not yet queued, or queued after A's dispatch but before A's attempt opens,
     out of the count; on a 200 ms link a dispatch reaches its attempt in microseconds. A
     `decision:` marker at the count says so; withdraw the margin if a correct run reads above 0.
-  - *Amended 2026-12-17, as T9.2 landed:* a margin of time is overrun on a loaded host, so the
-    count is taken instead at the dispatch itself, under the half's lock, from the pool's held
-    hook: a dispatch to A while A already holds at least its cap and B has an upload queued. It
-    reads no clock, and no wrapper store is registered. A first run read above 0 with the cap
-    in place and far above that with the per-flow gate removed: the scheduler binds the cap only
-    while B is on the store's ring, not while B is parked in debt ("a parked flow is not work
-    waiting"), which this count, worded as RFC 3 §2.9 words the cap, does not exclude. Which of
-    the two holds is open; until it is settled, `a-over-cap` is read against a run with the
-    cap removed, not against 0.
+  - *Amended 2026-12-17, as T9.2 landed, the user's decision the same day:* a margin of time is
+    overrun on a loaded host, so the count is taken instead at the dispatch itself, under the
+    half's lock, from the pool's held hook: a dispatch to A while A already holds at least its
+    cap and B has an upload queued that is not parked in debt. It reads no clock, and no
+    wrapper store is registered. RFC 3 §2.9 is amended to match the scheduler: a flow parked
+    in debt, waiting out the rounds its overrun owes, is not work waiting and holds no other
+    flow at its cap. B3 asserts that count is 0 and reports beside it the raw count, every A
+    dispatch past its cap while B had an upload queued, parked or not, which reads above 0 on
+    a correct syncer as often as B parks.
   - B's uploads whose put attempt ran more than once were retried, a slow-tail
     retry or otherwise, and a round excludes retries, so they leave `wait-p99/round`'s samples and
     are reported as `b-retried`.
