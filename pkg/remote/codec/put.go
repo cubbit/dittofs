@@ -69,10 +69,12 @@ type Put struct {
 	// counts the puts that failed with remote.ErrCorrupt, however much of
 	// their body the store read, or with another error once their whole body
 	// went out, so the service may have stored their bytes unchecked; clean is
-	// that count as it stood when the last put to store the block started,
-	// set only when none was counted while it ran: the store holds the
-	// checked block while clean equals suspect. changed is closed, and
-	// replaced, at each change of running or parked.
+	// the largest of that count as it stood when each put that stored the
+	// block started, 0 before any did, and stays below suspect while a put
+	// counted in suspect failed after the latest of them started: once a put
+	// stored the block, the store holds the checked block while clean equals
+	// suspect. changed is closed, and replaced, at each change of running or
+	// parked.
 	running, parked int
 	suspect, clean  uint64
 	changed         chan struct{}
