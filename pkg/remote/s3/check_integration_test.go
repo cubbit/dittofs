@@ -312,11 +312,13 @@ func TestOpenProvesIntegrityOncePerClient(t *testing.T) {
 	}
 	wg.Wait()
 
-	for i, err := range errs {
-		if stores[i] != nil {
-			t.Cleanup(func() { _ = stores[i].Close() })
+	for _, s := range stores {
+		if s != nil {
+			t.Cleanup(func() { _ = s.Close() })
 		}
+	}
 
+	for i, err := range errs {
 		if err != nil {
 			t.Fatalf("Open %d of %d at once: %v", i+1, opens, err)
 		}
@@ -342,7 +344,7 @@ func TestOpenProvesIntegrityOncePerClient(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = other.Close() })
 
-	s, _, err := Open(t.Context(), other, r.tg.Namespace(t), remote.Mutable)
+	s, _, err := Open(ctx, other, r.tg.Namespace(t), remote.Mutable)
 	if err != nil {
 		t.Fatalf("Open on another client: %v", err)
 	}
