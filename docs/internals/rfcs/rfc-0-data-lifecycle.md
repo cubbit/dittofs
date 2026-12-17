@@ -1802,14 +1802,15 @@ The system promises:
    changed write verifier, and, once the SMB adapter serves files, on SMB by
    the failure of the next flush of each open across the loss. A dropped write
    whose client is not told reads, from the client's side, as stable. **A
-   failed sync window that is not re-appended fails the operation that asked
-   for it** ([RFC 1 §5.3](rfc-1-journal.md#5.3%20A%20failed%20sync)). A write
+   failed sync window that is not re-appended fails the next `Sync` naming
+   each file it held** ([RFC 1 §5.3](rfc-1-journal.md#5.3%20A%20failed%20sync)). A write
    the client was told failed was never stable, so its loss is not a drop this
    section forbids.
 5. **No data is dropped while a fault may still pass.** Under a recoverable
    fault, stable and unstable data **MUST** stay held. Reads of it fail and
    never serve older content; content the remote tier also holds is read from
-   there. Once its recovery fails (promise 2), a health condition **MUST** name
+   there, unless the record makes its whole file unread
+   ([RFC 28 §3.3](rfc-28-journal-format.md#A%20read%20that%20fails%20is%20not%20a%20record%20that%20does%20not%20verify)), when that content fails too. Once its recovery fails (promise 2), a health condition **MUST** name
    the affected files where they can be known, and otherwise the location that
    held them. The state ends on its own when the bytes read again. It also ends
    when an operator acknowledges they never will, which makes the fault
@@ -1832,9 +1833,9 @@ The known gaps are:
 - promise 2: a corrupt dirty extent has no health condition in
   [RFC 25 §3.9](rfc-25-observability.md#3.9%20The%20condition%20registry); it pages only through `corrupt_extents{data_loss}`
   ([RFC 25 §7](rfc-25-observability.md#7.%20Alerting));
-- promise 2: a torn tail is never reported, since
-  [RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records) says it **MUST NOT** be reported as damage, and its row below
-  says **MAY**;
+- promise 2: a torn tail raises no health condition: `torn_tails` counts
+  it, but [RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records) says it **MUST NOT** be reported as damage, and its
+  row below says **MAY**;
 - promise 3: I1 ([§9](#9.%20Invariants)) holds only outside the ceilings
   [RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing) and [RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records) name;
 - promise 3: on a lost journal device, a stable append, hole fill or truncate

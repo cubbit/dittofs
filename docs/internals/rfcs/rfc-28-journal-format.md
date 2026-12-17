@@ -1546,8 +1546,8 @@ read, an offload, a repack — tries that read again, so the state ends once the
 device reads again. This is [RFC 0 §10.4](rfc-0-data-lifecycle.md#10.4%20What%20a%20user%20is%20promised%20about%20damaged%20data)'s recoverable fault, and the rules
 below keep its promises 1, 2 and 5.
 
-**While an open journal reports a range as unread, it MUST re-read the range
-every 60 s** ([RFC 1 §4.4](rfc-1-journal.md#4.4%20Inspection)). The re-read is one attempt; bytes it returns are
+**While an open journal reports a range as unread, it MUST keep re-reading
+the range, at most once per 60 s** ([RFC 1 §4.4](rfc-1-journal.md#4.4%20Inspection)). The re-read is one attempt; bytes it returns are
 checked as any read's are, and bytes that verify end the unread state as any
 read does. So a range nothing accesses still ends once the device heals. A
 journal re-reads one range at a time, so at most one re-read per journal is in
