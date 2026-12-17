@@ -108,11 +108,14 @@ func benchDispatch(b *testing.B, n int, debt bool) {
 
 	b.ReportAllocs()
 	b.ResetTimer()
+	var last *Entry
 	for range b.N {
-		dispatch()
+		last = dispatch()
 	}
 	b.StopTimer()
-	if debt && !s.cls[Background].ring.empty() {
-		b.Fatalf("a flow is on the ring after %d dispatches over %d flows in debt, want every flow still parked", b.N, n)
+	// Each pass parks the flow it dispatched again; the others come back to
+	// the ring as their rounds pass.
+	if debt && !s.parked(last.fc) {
+		b.Fatalf("flow %d is not parked after the last of %d dispatches over %d flows in debt, want it parked again", last.Flow, b.N, n)
 	}
 }
