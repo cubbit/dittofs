@@ -47,6 +47,8 @@ func TestSettingsValidate(t *testing.T) {
 		{"empty", func(s *identity.Settings) { s.NetBIOSName = "" }, true},
 		{"range of one ID", func(s *identity.Settings) { s.IDRange = entity.IDRange{Lo: 5, Hi: 5} }, false},
 		{"range Lo above Hi", func(s *identity.Settings) { s.IDRange = entity.IDRange{Lo: 6, Hi: 5} }, true},
+		{"range reaching NoID", func(s *identity.Settings) { s.IDRange = entity.IDRange{Lo: 5, Hi: entity.NoID} }, true},
+		{"range ending below NoID", func(s *identity.Settings) { s.IDRange = entity.IDRange{Lo: 5, Hi: entity.NoID - 1} }, false},
 		{"no stale grace", func(s *identity.Settings) { s.DirectoryStaleGrace = 0 }, false},
 		{"negative stale grace", func(s *identity.Settings) { s.DirectoryStaleGrace = -time.Second }, true},
 	} {

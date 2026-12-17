@@ -487,6 +487,9 @@ func validIDs(ids entity.ProtocolIDs, schemes ...entity.ProtocolScheme) error {
 			if n == 0 || n == 65534 {
 				return merrs.NewInvalidArgumentError(id.Scheme.String() + " " + id.Value + " is root's or anonymous's, held by rule")
 			}
+			if n == entity.NoID {
+				return merrs.NewInvalidArgumentError(id.Scheme.String() + " " + id.Value + " is (uid_t)-1, which chown reads as \"leave unchanged\": no principal's")
+			}
 		}
 		if slices.ContainsFunc(ids[:i], func(o entity.ProtocolID) bool { return o.Scheme == id.Scheme }) {
 			return merrs.NewInvalidArgumentError("one " + id.Scheme.String() + " per principal")

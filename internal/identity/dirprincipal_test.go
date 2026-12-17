@@ -313,12 +313,14 @@ func TestFindDirectorySIDMintsOnlyWithMint(t *testing.T) {
 }
 
 // A directory principal's uid and gid are the entry's, but 0 and 65534,
-// which root and anonymous hold, are replaced by allocated ones and counted.
+// which root and anonymous hold, and 4294967295, (uid_t)-1, which no one may,
+// are replaced by allocated ones and counted.
 func TestDirectoryMintRemapsReservedIDs(t *testing.T) {
 	e := newAD(t)
 	e.d.AddUser(t, "u2000", map[string][][]byte{"uidNumber": attr("2000")})
 	e.d.AddUser(t, "zero", map[string][][]byte{"uidNumber": attr("0")})
 	e.d.AddUser(t, "anon", map[string][][]byte{"uidNumber": attr("65534")})
+	e.d.AddUser(t, "minus1", map[string][][]byte{"uidNumber": attr(fmt.Sprint(entity.NoID))})
 	dave := e.d.AddUser(t, "dave", map[string][][]byte{"uidNumber": attr("3000")})
 	e.d.AddGroup(t, "nogroup", map[string][][]byte{"gidNumber": attr("65534"), "member": attr(dave)})
 
@@ -331,9 +333,9 @@ func TestDirectoryMintRemapsReservedIDs(t *testing.T) {
 			t.Errorf("identity_mints_remapped_total{kind=%s} after the 2000 mint %v, want 0", kind, got)
 		}
 	}
-	for _, name := range []string{"zero", "anon"} {
+	for _, name := range []string{"zero", "anon", "minus1"} {
 		p := e.mustFind(t, sidOf(t, e.entry(t, directory.ByUserName, name)), true)
-		if got := e.num(t, p, pid.SchemeUID); got == 0 || got == 65534 {
+		if got := e.num(t, p, pid.SchemeUID); got == 0 || got == 65534 || got == entity.NoID {
 			t.Errorf("%s's uid %d, want an allocated one", name, got)
 		}
 	}
@@ -342,7 +344,7 @@ func TestDirectoryMintRemapsReservedIDs(t *testing.T) {
 	if got := e.num(t, g, pid.SchemeGID); got == 65534 {
 		t.Errorf("nogroup's gid %d, want an allocated one", got)
 	}
-	for kind, want := range map[string]float64{"user": 2, "group": 1} {
+	for kind, want := range map[string]float64{"user": 3, "group": 1} {
 		if got := e.counter(t, "identity_mints_remapped_total", "kind", kind); got != want {
 			t.Errorf("identity_mints_remapped_total{kind=%s} %v, want %v", kind, got, want)
 		}
