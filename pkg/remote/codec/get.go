@@ -81,9 +81,10 @@ type get struct {
 	m       remote.Meter
 	yield   func(remote.Chunk, error) bool
 	took    time.Duration
-	decoded bool   // a body reached Chain.Decode, so took measures one
-	plain   []byte // the decode buffer, reused once the caller's iteration moves on
-	keep    func() // every chunk's Keep: drops plain, so the next decode allocates
+	decoded bool         // a body reached Chain.Decode, so took measures one
+	plain   []byte       // the decode buffer, reused once the caller's iteration moves on
+	keep    func()       // every chunk's Keep: drops plain, so the next decode allocates
+	src     sourceReader // read's, reused so a body's read allocates nothing
 }
 
 // whole reads the block in one request and decodes it.
@@ -177,7 +178,8 @@ func (g *get) block(r io.Reader, record []transform.Encoded) {
 // end, never a store's error that is or wraps io.ErrUnexpectedEOF (RFC 4
 // §4.8).
 func (g *get) read(r io.Reader, c remote.Chunk, b []byte, short func() string) bool {
-	src := &sourceReader{r: r}
+	src := &g.src
+	*src = sourceReader{r: r}
 	_, err := io.ReadFull(src, b)
 	switch {
 	case err == nil:
