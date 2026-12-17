@@ -16,7 +16,7 @@ type dirState struct {
 	// window, an ErrDenied re-trip, or a failed own probe. Only its own probes
 	// re-admit it.
 	byWindow            bool
-	cause               error         // the latest counted error before the turn; nil while healthy
+	cause               error         // the error that turned it, or the own probe's that marked a shared turn its own; nil while healthy
 	n                   int           // the backoff's count, from one
 	turned, readmitted  time.Duration // readmitted is -1 before the first re-admission
 	run                 int           // consecutive probe results since the last turn: >0 passes, <0 failures

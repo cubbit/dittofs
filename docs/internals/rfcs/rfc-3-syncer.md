@@ -1382,7 +1382,11 @@ cause — `quota` when the service says it is full, `size` when a body limit
 refused a block put, `access` otherwise
 ([RFC 4 §4.8](rfc-4-remote-tier.md#4.8%20Errors%20are%20a%20closed%20set)) — `ErrTransient` for an unreachable or stalled store,
 `ErrCorrupt` for puts that keep failing in transit, or `ErrDrift`. Where the
-outcomes that turned it differ, the latest one counted decides. `Flow.Health(d)`
+outcomes that turned it differ, the latest one counted decides. A direction an
+outage the shared probe saw turned, that a probe of the store's own namespace
+then finds failing on its own, takes that probe's error as its cause, keeping *n*
+and its backoff, so a quota refusal found after an outage reports quota.
+`Flow.Health(d)`
 returns nil while `d` is healthy and otherwise an error naming the store and
 wrapping that cause; `Flow.Healthy(d)` is `Flow.Health(d) == nil`. The engine
 needs the cause, not only the state: a put direction refused for quota is a
@@ -2043,7 +2047,7 @@ keeps it from holding its share's flow at its cap while that share's reads wait.
 | S23 | No transfer holds a worker while moving under a quarter of its store's mean per-transfer rate for the floor's interval. |
 | S24 | A raw transfer moves exactly the recorded size of opaque bytes, never decodes them, and an upload returns the version the store recorded. |
 | S25 | A direction registered without a probe is never probed; while unhealthy it turns healthy once its re-admission backoff has run, so it never latches. |
-| S26 | Every unhealthy direction reports the cause that turned it; a quota refusal is distinguishable from an access refusal and from an outage. |
+| S26 | Every unhealthy direction reports the cause that turned it, or the error of the own probe that found a shared turn to be the store's own; a quota refusal is distinguishable from an access refusal and from an outage. |
 | S27 | Destroyed material is reported as itself, never as `ErrCorrupt`, and never counts toward health. |
 | S28 | A direction is re-admitted no sooner than its re-admission backoff, the probe interval × 2^(*n*−1) up to 15 minutes, where *n* rises each time it turns unhealthy within 60 s of re-admission or with `ErrDenied`, and returns to one on a successful transfer in that direction; it is never latched. |
 

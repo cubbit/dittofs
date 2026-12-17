@@ -180,7 +180,7 @@ can cite them.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R19 | An unhealthy direction keeps the error class that turned it: `ErrDenied` with its cause, quota, size or access, `ErrTransient` or `ErrCorrupt`. Where the outcomes that turned it differ, the latest one counted decides, so a quota refusal is told apart from an access refusal and from an outage | invariant | RFC 3 §2.8; §6, RFC 3 S26 | T5.1, T5.2, T5.4 |
+| R19 | An unhealthy direction keeps the error class that turned it: `ErrDenied` with its cause, quota, size or access, `ErrTransient` or `ErrCorrupt`. Where the outcomes that turned it differ, the latest one counted decides, so a quota refusal is told apart from an access refusal and from an outage. A direction turned by shared evidence that a failed own probe marks as its own takes that probe's error, keeping *n* and the backoff (the user's decision of 2026-12-16) | invariant | RFC 3 §2.8; §6, RFC 3 S26 | T5.1, T5.2, T5.4 |
 | R20 | `Flow.Health(d)` is nil while `d` is healthy, and otherwise an error naming the store and wrapping that cause; `Flow.Healthy(d)` is `Flow.Health(d) == nil`. Both read memory and never call the backend | invariant | RFC 3 §1.3; §2.8 | T5.2 |
 | R21 | Health is not persisted, and a lifetime count is never its source: it is the latest probes, or the window of failures since the last success | MUST NOT | RFC 3 §2.7; §2.8; §7.3 | T5.1 |
 | R22 | `Unregister` ends the store's probes and its health state | invariant | RFC 3 §1.3; §7.2, "§1.3 unregister" | T5.2 |
@@ -444,7 +444,7 @@ internal/node/content/
   - The cause is the latest counted error before the turn, and stays until re-admission, except
     that a direction turned by shared evidence that a failed own probe marks as its own takes
     that probe's error as its cause, keeping *n* and the backoff (decided by the user on
-    2026-12-16), so a quota refusal found after an outage is reported as quota.
+    2026-12-16).
   - A success while unhealthy changes nothing (D1); a throttled probe leaves the run as it was;
     a get probe's `ErrNotFound` is a failure (R11).
 - **Tests:** at `next`, as tables, no clock and no store (kind 1 only: `now` is an argument). One
@@ -727,6 +727,9 @@ wait for probes to end at shutdown and at `Unregister`.
     which missed the check probe; four needs their decision. §2.8's "a dead or recovered store is
     still seen within about one interval" reads "within §8.5's bounds" in the same amendment, so
     the two sections agree (T5.2, the user's decision of 2026-11-26).
+  - The cause of a shared turn found to be the store's own, decided by the user on 2026-12-16.
+    §2.8 and RFC 3 S26 read that such a direction takes the own probe's error as its cause,
+    keeping *n* and its backoff (T5.1).
 - **RFC 25 §5.2 and RFC 3 §2.8 disagree on a summary line** (D10). This epic follows RFC 3, the
   owner; RFC 25 §5.2's sentence would name RFC 3 §2.8's two lines as the exception.
 - **The plan's epic 5 outline names an unprobed direction re-admitted by its backoff.** That is row
