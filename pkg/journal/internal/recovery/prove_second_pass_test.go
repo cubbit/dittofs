@@ -51,6 +51,34 @@ func noTornReport(t *testing.T, st State) {
 	}
 }
 
+// TestSyncedRecordBelowATornTailStaysConfined holds a torn record's verified
+// header as proof for the records below it: its synced-through covers a
+// rotted write in the same segment, and the second rebuild still confines
+// that write as a synced corrupt drop rather than feeding it back.
+func TestSyncedRecordBelowATornTailStaysConfined(t *testing.T) {
+	w := writeRec(100, 200, 0, 64)
+	endW := endAfter(w)
+	torn := writeRec(101, 201, 0x100, 4096)
+	torn.SyncedThrough = uint64(endW)
+	seg := buildSeg(2, w, torn)
+	seg[format.SegmentHeaderSize+format.RecordHeaderSize+8+2] ^= 0xff // W's payload, rotted
+	seg[endW+format.RecordHeaderSize+8+2] ^= 0xff                     // T's payload, rotted
+	seg = append(seg, make([]byte, testCap-int64(len(seg)))...)
+
+	r := newRig(t)
+	r.writeFormat()
+	r.plantSeg(2, seg)
+
+	st := runTails(t, r)
+
+	if got := st.Tails.Corrupt; len(got) != 1 || got[0].Segment != 2 || got[0].Drop.Header.Seq != 100 || !got[0].Drop.Synced {
+		t.Errorf("Corrupt got %+v, want the one synced corrupt drop of sequence 100 in segment 2", got)
+	}
+	if got := st.Rebuilt.Index.FileEntries(tailFile()); len(got) != 0 {
+		t.Errorf("the index holds %d entries of the file, want none: the synced corrupt write stays confined across the second pass", len(got))
+	}
+}
+
 // TestATornRecordOverASyncedWriteRestoresItsPlacement holds the torn rule's
 // own claim: a torn record is treated as never written, so the index must
 // come out exactly as it would had the rebuild never been fed the record —

@@ -353,10 +353,11 @@ func (e *emptying) oneSegment(ctx context.Context, id core.SegmentID, deferred [
 	// are not among them, so the emptying walks the ended segment once and
 	// reads each payload whole — the one read-back this open makes of it,
 	// never repeated once the segment is gone.
-	sc, serr := scanSegment(e.rd, e.identity, SegmentInfo{ID: id})
+	sc, serr := scanSegment(e.rd, e.identity, SegmentInfo{ID: id}, st.Proof.Torn)
 	if serr != nil && !isContextErr(serr) {
-		// Cannot happen: the same walk read the segment at the rebuild, but
-		// a reread the bound did not clear refuses the open on its ranges
+		// Cannot happen: the same walk, with the tail proof's torn
+		// placements left out, read the segment at the rebuild, but a
+		// reread the bound did not clear refuses the open on its ranges
 		// like any read the pass makes — never judged on bytes it did not
 		// return.
 		if ranges := e.rd.Unreadable(); len(ranges) > 0 {

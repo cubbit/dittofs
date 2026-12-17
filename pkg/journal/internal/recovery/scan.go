@@ -153,6 +153,13 @@ func (a readerAt) ReadAt(p []byte, off int64) (int, error) {
 // A segment too short to hold the first record slot scans empty: its bytes
 // are the tail phases' to judge, and nothing here fails the open.
 //
+// skip holds placements the tail proof judged torn — records treated as
+// never written — and the walk leaves them out of its records, asides,
+// verified end and stream mark alike, so a torn record contributes no
+// record and no stream mark; its verified header still folds its
+// synced-through proof for the records below it, and RecordsEnd stays the
+// last verifying header's end.
+//
 // decision: a reconcile or reconciled record fails the scan with
 // ErrNotImplemented, which the engine never retries, rather than being fed,
 // skipped or set aside: the metadata reconcile that record names is not
@@ -160,7 +167,7 @@ func (a readerAt) ReadAt(p []byte, off int64) (int, error) {
 // ceiling is an open that cannot serve such a segment at all — no
 // reconcile record may be read past until the reconcile work lands, which
 // is what withdraws this marker.
-func scanSegment(rd *reader, identity core.JournalID, info SegmentInfo) (segmentScan, error) {
+func scanSegment(rd *reader, identity core.JournalID, info SegmentInfo, skip map[index.RecordAt]bool) (segmentScan, error) {
 	// The size goes through the same bound every byte read takes: an open
 	// or a Size the device does not answer is retried on the bound's own
 	// gates, and one no bounded attempt completes is collected as the
@@ -193,14 +200,20 @@ func scanSegment(rd *reader, identity core.JournalID, info SegmentInfo) (segment
 
 	for _, rec := range walk.Records {
 		h := rec.Header
+		// A verified header carries the sync point the writer had reached
+		// when it wrote the record, so a torn record's header still proves
+		// the bytes of the records below it synced.
+		if h.SyncedThrough > sc.SyncedThrough {
+			sc.SyncedThrough = h.SyncedThrough
+		}
+		if skip[index.RecordAt{Segment: info.ID, Offset: uint32(h.Offset)}] {
+			continue // torn: treated as never written
+		}
 		// Every kind meets the largest-value rule, content or aside: the
 		// numbers a record carries are refused whatever its kind's own
 		// rules do with them.
 		if err := checkNumbers(h); err != nil {
 			return sc, err
-		}
-		if h.SyncedThrough > sc.SyncedThrough {
-			sc.SyncedThrough = h.SyncedThrough
 		}
 		switch {
 		case h.Kind <= format.KindUnmark: // the content kinds, 1–9
@@ -293,8 +306,8 @@ func scanSegment(rd *reader, identity core.JournalID, info SegmentInfo) (segment
 		}
 		sc.VerifiedEnd = h.Offset + h.Size()
 		// The pair the recovery's stream marks read, kept for every record
-		// the scan kept — a body the walk could not verify drops its record
-		// above, and so reaches none of this.
+		// the scan kept — a body the walk could not verify, or a torn
+		// placement left out above, reaches none of this.
 		sc.LastSeq, sc.LastEnd = h.Seq, h.Offset+h.Size()
 	}
 	if werr != nil {
@@ -321,11 +334,14 @@ func scanSegment(rd *reader, identity core.JournalID, info SegmentInfo) (segment
 // one no verified own header names as predecessor, the same claim the
 // classing's corrupt arm reads — walks with Newest set, so the kinds pass's
 // fold reads its synced records' payloads whole. forceScan turns the
-// catalogue off, the test-only switch a source-compare check needs.
-func readSegment(rd *reader, identity core.JournalID, info SegmentInfo, named map[core.SegmentID]bool, forceScan bool) (segmentScan, error) {
+// catalogue off, the test-only switch a source-compare check needs. skip
+// holds placements the tail proof judged torn, handed to the walk: a named
+// segment read by its catalogue is a sealed predecessor the proof never
+// judges, so no skipped placement lies there.
+func readSegment(rd *reader, identity core.JournalID, info SegmentInfo, named map[core.SegmentID]bool, forceScan bool, skip map[index.RecordAt]bool) (segmentScan, error) {
 	newest := !named[info.ID]
 	if forceScan || info.Unverified || !named[info.ID] {
-		sc, err := scanSegment(rd, identity, info)
+		sc, err := scanSegment(rd, identity, info, skip)
 		sc.Newest = newest
 		return sc, err
 	}
@@ -336,7 +352,7 @@ func readSegment(rd *reader, identity core.JournalID, info SegmentInfo, named ma
 	// The demotion: a named segment whose trailer holds no verifying
 	// footer — a segment sealed at a crash holds a marker but no trailer —
 	// falls back to the walk, whose answer the catalogued one must match.
-	sc, err = scanSegment(rd, identity, info)
+	sc, err = scanSegment(rd, identity, info, skip)
 	sc.Newest = newest
 	return sc, err
 }
@@ -630,15 +646,17 @@ type rebuilt struct {
 // it own every change the open makes.
 //
 // skip holds placements the tail proof judged torn — a record treated as
-// never written, so it is never noted, never charged, never fed and raises
-// no copy, exactly a record the rebuild never saw; it is the one input the
-// proof's second pass hands the rebuild, and nil is the rebuild phase's
-// own call, where every scanned record feeds. settled, where not nil, is
-// the tail classing the second pass settled its fates in: the classing of
-// the fresh scans answers the verdicts the pre-proof disk earned, while
-// the fates the proof settled are the homes the open keeps, and the
-// repoint's placement rules must read the settled ones — so no classing
-// runs for a caller that owns one.
+// never written — handed to the walk, which leaves them out of its records,
+// asides, verified end and stream mark while still folding a torn header's
+// synced-through proof: it is never noted, never charged, never fed and
+// raises no copy, exactly a record the rebuild never saw; it is the one
+// input the proof's second pass hands the rebuild, and nil is the rebuild
+// phase's own call, where every scanned record feeds. settled, where not
+// nil, is the tail classing the second pass settled its fates in: the
+// classing of the fresh scans answers the verdicts the pre-proof disk
+// earned, while the fates the proof settled are the homes the open keeps,
+// and the repoint's placement rules must read the settled ones — so no
+// classing runs for a caller that owns one.
 //
 // ponytail: one goroutine per segment, so a lone huge segment is walked by
 // one reader while the others idle behind the bound. Split a scan at
@@ -713,7 +731,7 @@ func rebuildIndex(ctx context.Context, rd *reader, identity core.JournalID, own 
 			srd.acked = rd.acked
 			defer func() { _ = srd.Close() }()
 			workers[i] = srd
-			scans[i], errs[i] = readSegment(srd, identity, own[i], named, forceScan)
+			scans[i], errs[i] = readSegment(srd, identity, own[i], named, forceScan, skip)
 			if segmentGoneErr(errs[i]) {
 				// The segment left the set under the fold: no facts of it
 				// exist anywhere a later phase reads, so its answer is a
@@ -864,13 +882,6 @@ func rebuildIndex(ctx context.Context, rd *reader, identity core.JournalID, own 
 	for _, i := range byID {
 		sc := &scans[i]
 		for _, rec := range sc.Records {
-			// A placement the proof judged torn is never part of any answer
-			// the state keeps: no note, no charge, no copy, no feed — the
-			// record was never written, and a rebuild that never saw it
-			// raises nothing of it anywhere.
-			if skip[index.RecordAt{Segment: rec.Segment, Offset: rec.At}] {
-				continue
-			}
 			if ferr := filter.feed(rec, b.Feed); ferr != nil {
 				// The refused record's error answers as the phase's other
 				// refusals do: as the unreadable ranges when any range was
@@ -884,7 +895,7 @@ func rebuildIndex(ctx context.Context, rd *reader, identity core.JournalID, own 
 		// The aside headers charge their own slots beside the records the
 		// feed charged, before the scan keeps only what the later phases
 		// read — the header of an aside is the one placement its bytes have.
-		filter.chargeAsides(sc, skip)
+		filter.chargeAsides(sc)
 		// The index buffer holds what the record said; the scan keeps only
 		// what the later phases read, so a journal of millions of records
 		// does not hold every converted record twice.

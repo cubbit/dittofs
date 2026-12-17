@@ -1560,9 +1560,7 @@ func (f *feedFilter) charge(seg core.SegmentID, tag core.ShareTag, size, payload
 // and tag its own header names — the whole size of its slot, no payload —
 // beside the content records the feed charges: the append charged each of
 // them too, so a segment holding nothing but asides still answers the
-// figures the running journal left on it. skip keeps out an aside placement
-// the tail proof judged torn, which charges like any other record the
-// journal never wrote.
+// figures the running journal left on it.
 //
 // decision: a record the walk confined as a corrupt drop — a clone target
 // whose body did not verify, an aside body that failed — charges nothing,
@@ -1571,11 +1569,8 @@ func (f *feedFilter) charge(seg core.SegmentID, tag core.ShareTag, size, payload
 // figures of a reopened journal therefore miss only bytes that are on their
 // way out; overturned by a tail phase that ever leaves a confined record's
 // bytes on the segment it keeps.
-func (f *feedFilter) chargeAsides(sc *segmentScan, skip map[index.RecordAt]bool) {
+func (f *feedFilter) chargeAsides(sc *segmentScan) {
 	for _, a := range sc.Aside {
-		if skip[index.RecordAt{Segment: a.Header.Segment, Offset: uint32(a.Header.Offset)}] {
-			continue
-		}
 		f.charge(a.Header.Segment, a.Header.Tag, a.Header.Size(), 0)
 	}
 }

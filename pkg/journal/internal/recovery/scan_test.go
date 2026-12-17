@@ -58,7 +58,7 @@ func (r *rig) scan(id core.SegmentID, identity core.JournalID) (segmentScan, err
 	r.t.Helper()
 	rd := newReader(context.Background(), r.seam.FS(), r.clk, nil)
 	return scanSegment(rd, identity, SegmentInfo{ID: id,
-		Header: format.SegmentHeader{Identity: identity, ID: id}})
+		Header: format.SegmentHeader{Identity: identity, ID: id}}, nil)
 }
 
 // plantSeg writes the segment id's file from bytes b, as a synced writer
@@ -493,7 +493,7 @@ func TestScanSegmentRetriesAFailedReadThenSucceeds(t *testing.T) {
 	failing.failReads(format.SegmentName(id), 0)
 
 	rd := newReader(context.Background(), failing.seam.FS(), failing.clk, nil)
-	_, err = scanSegment(rd, journalID, SegmentInfo{ID: id})
+	_, err = scanSegment(rd, journalID, SegmentInfo{ID: id}, nil)
 	if err == nil {
 		t.Fatalf("scanSegment with every attempt failing returned no error, want the fault it never cleared")
 	}
@@ -692,7 +692,7 @@ func TestScanSegmentRetriesAFailedSizeThenSucceeds(t *testing.T) {
 	before := failing.fileBytes(format.SegmentName(id))
 
 	rd := newReader(context.Background(), failing.seam.FS(), failing.clk, nil)
-	_, err = scanSegment(rd, journalID, SegmentInfo{ID: id})
+	_, err = scanSegment(rd, journalID, SegmentInfo{ID: id}, nil)
 	if err == nil {
 		t.Fatalf("scanSegment with every size open failing returned no error, want the fault it never cleared")
 	}
