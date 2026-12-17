@@ -1159,3 +1159,41 @@ func TestAMarkProvenCorruptWriteIsWithheldAndOffloaded(t *testing.T) {
 		t.Errorf("Damaged got %v, want [2]", st.Tails.Damaged)
 	}
 }
+
+// TestDeadTailWriteCoveredFromAnotherSegmentIsNotRead holds cross-segment
+// liveness: a dead write in one pending tail covered by a healthy higher
+// write in another pending tail is neither read nor reported, even when a
+// mark proves its bytes synced.
+func TestDeadTailWriteCoveredFromAnotherSegmentIsNotRead(t *testing.T) {
+	older := writeRec(10, 5, 0x100, 64)
+	newer := writeRec(20, 10, 0x100, 64)
+	atOlderRecord := int64(format.SegmentHeaderSize)
+	olderEnd := atOlderRecord + format.RecordSize(format.KindWrite, 64)
+	deadPayload := [2]int64{atOlderRecord + raw.WriteMTimeOffset + 8, atOlderRecord + raw.WriteMTimeOffset + 8 + 64}
+
+	seg2 := buildSeg(2, older)
+	seg2[deadPayload[0]+2] ^= 0xff
+	seg3 := buildSeg(3, newer)
+
+	r := newRig(t)
+	r.writeFormat()
+	r.plantSeg(2, seg2)
+	r.plantSeg(3, seg3)
+	reads := newReadsOf(r.seam.FS())
+	deps := r.runDeps()
+	deps.FS = reads
+	marks := []core.SyncMark{{Stream: 1, Segment: 2, Through: olderEnd, Offset: olderEnd, Sequence: 10}}
+	st, err := Run(context.Background(), deps, core.Version{}, journalID, marks)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(st.Tails.Corrupt) != 0 || len(st.Tails.Damaged) != 0 {
+		t.Errorf("Corrupt = %+v, Damaged = %v, want none: the other segment's higher write covers the dead record whole", st.Tails.Corrupt, st.Tails.Damaged)
+	}
+	for _, rd := range reads.saw() {
+		kind, id := format.ClassifyName(rd.name)
+		if kind == format.NameSegment && id == 2 && rd.off+rd.n > deadPayload[0] && rd.off < deadPayload[1] {
+			t.Errorf("Run read [%d,+%d) over the dead write payload [%d,%d), want it unread", rd.off, rd.n, deadPayload[0], deadPayload[1])
+		}
+	}
+}

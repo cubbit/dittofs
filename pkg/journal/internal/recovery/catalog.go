@@ -28,6 +28,9 @@ type droppedRecord struct {
 	// recordLen is the original record's payload length when a partial-run
 	// drop's header carries only one held run's extent.
 	recordLen int64
+	// markProven marks a corrupt drop the tail proof found below a mark's
+	// Through, re-judged by the second pass's copy subtraction.
+	markProven bool
 	// Offloaded is the bit markCorruptOffloaded computes for a write or fill
 	// drop once the tail proof has collected every corrupt drop.
 	Offloaded bool

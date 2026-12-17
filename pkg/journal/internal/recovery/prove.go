@@ -320,11 +320,18 @@ func runTailProof(ctx context.Context, deps Deps, rd *reader, st *State, expect 
 		}
 		pending = append(pending, f.ID)
 	}
-	slices.Sort(pending)
+	slices.SortFunc(pending, func(a, b core.SegmentID) int {
+		if sc := scans[b].MaxCover.Compare(scans[a].MaxCover); sc != 0 {
+			return sc
+		}
+		return cmp.Compare(a, b)
+	})
 	pendingSet := make(map[core.SegmentID]bool, len(pending))
 	for _, id := range pending {
 		pendingSet[id] = true
 	}
+	verifiedPlaces := make(map[index.RecordAt]bool)
+	failedPlaces := make(map[index.RecordAt]bool)
 
 	// The placements this proof left out of the feed, one added at each
 	// verdict: a torn record is treated as never written, and a record the
@@ -353,7 +360,7 @@ func runTailProof(ctx context.Context, deps Deps, rd *reader, st *State, expect 
 			// corruption verdict on the directory's bytes.
 			return fmt.Errorf("recovery: segment %d holds a fate no scan answers", id)
 		}
-		if err := proveTail(ctx, rd, st, expect, sc, fateByID[id], markerSyncOf[id], throughOf[id], tornSoFar, skipSoFar, pendingSet); err != nil {
+		if err := proveTail(ctx, rd, st, expect, sc, fateByID[id], markerSyncOf[id], throughOf[id], tornSoFar, skipSoFar, pendingSet, verifiedPlaces, failedPlaces); err != nil {
 			return err
 		}
 	}
@@ -416,9 +423,10 @@ func runTailProof(ctx context.Context, deps Deps, rd *reader, st *State, expect 
 // state only below this pass, so nothing is left holding the pre-proof
 // index.
 //
-// ponytail: a torn tail costs the open a second rebuild pass over the
-// attached segments, excluding the torn placements, so the repaired index
-// is a rebuild's by construction. Replace it with an incremental repair
+// ponytail: a torn tail or a mark-proven corrupt record costs the open a
+// second rebuild pass over the attached segments, excluding those
+// placements, so the repaired index is a rebuild's by construction. Replace
+// it with an incremental repair
 // when an open's profile shows this pass, and keep the rebuild as that
 // repair's test oracle.
 func rebuildExcludingTorn(ctx context.Context, deps Deps, rd *reader, st *State, expect core.JournalID, floor core.Version, excluded map[index.RecordAt]bool, marks []core.SyncMark) error {
@@ -465,7 +473,22 @@ func sortTails(tl *tails) {
 // torn ones and the corrupt mark-proven ones, content and aside alike.
 // pendingSet names every segment the proof visits, so a dead record's
 // first-pass coverer still pending is not trusted as a standing cover.
-func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID, sc *segmentScan, fate *segmentFate, marker markerSync, through int64, tornSoFar, skipSoFar map[index.RecordAt]bool, pendingSet map[core.SegmentID]bool) error {
+func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID, sc *segmentScan, fate *segmentFate, marker markerSync, through int64, tornSoFar, skipSoFar map[index.RecordAt]bool, pendingSet map[core.SegmentID]bool, verifiedPlaces, failedPlaces map[index.RecordAt]bool) error {
+	if tornSoFar == nil {
+		tornSoFar = map[index.RecordAt]bool{}
+	}
+	if skipSoFar == nil {
+		skipSoFar = map[index.RecordAt]bool{}
+	}
+	if pendingSet == nil {
+		pendingSet = map[core.SegmentID]bool{}
+	}
+	if verifiedPlaces == nil {
+		verifiedPlaces = map[index.RecordAt]bool{}
+	}
+	if failedPlaces == nil {
+		failedPlaces = map[index.RecordAt]bool{}
+	}
 	if marker != markerSyncFailed && (sc.SyncedThrough >= sc.RecordsEnd || sc.RecordsEnd <= format.SegmentHeaderSize) {
 		// No record can end past the synced-through the segment's own records
 		// name when the point reaches the last record's end, and a segment
@@ -484,8 +507,6 @@ func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID
 		candAt[index.RecordAt{Segment: sc.ID, Offset: uint32(h.Offset)}] = true
 	}
 	sortTailCandidates(cands)
-	verifiedPlaces := make(map[index.RecordAt]bool)
-	failedPlaces := make(map[index.RecordAt]bool)
 
 	// The first read of each proof record, payload included: the bytes the
 	// reader serves are the only copy the re-append may keep a record's
@@ -584,7 +605,7 @@ func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID
 				failedPlaces[place] = true
 				st.Tails.Corrupt = append(st.Tails.Corrupt, corruptRecord{
 					Segment: sc.ID,
-					Drop: droppedRecord{Header: h, Synced: true,
+					Drop: droppedRecord{Header: h, Synced: true, markProven: true,
 						Err: fmt.Errorf("%w: segment %d: the %s at %d fails its read below a mark's sync through %d",
 							core.ErrCorrupt, sc.ID, h.Kind, h.Offset, through)},
 				})
@@ -691,7 +712,7 @@ func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID
 				failedPlaces[place] = true
 				st.Tails.Corrupt = append(st.Tails.Corrupt, corruptRecord{
 					Segment: sc.ID,
-					Drop: droppedRecord{Header: h, Synced: true,
+					Drop: droppedRecord{Header: h, Synced: true, markProven: true,
 						Err: fmt.Errorf("%w: segment %d: the %s at %d fails its re-read below a mark's sync through %d",
 							core.ErrCorrupt, sc.ID, h.Kind, h.Offset, through)},
 				})

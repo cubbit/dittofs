@@ -108,6 +108,23 @@ type segmentScan struct {
 	// fills it for each clone target whose body did not verify, with Entry
 	// zero and Synced unset. What it carries is the tail's to own.
 	Dropped []droppedRecord
+
+	// MaxCover is the highest numbers pair among the content and removal
+	// records the scan attached, so the tail proof can visit coverers ahead
+	// of what they cover across segments.
+	MaxCover index.Numbers
+}
+
+// noteMaxCover records rec's numbers in the scan's MaxCover when rec can
+// cover content.
+func (sc *segmentScan) noteMaxCover(rec index.Record) {
+	switch rec.Kind {
+	case index.RecWrite, index.RecFill, index.RecRelease, index.RecTruncate,
+		index.RecDeallocate, index.RecDelete, index.RecCloneTarget:
+		if rec.Numbers.Compare(sc.MaxCover) > 0 {
+			sc.MaxCover = rec.Numbers
+		}
+	}
 }
 
 // readerAt adapts the open's reader to io.ReaderAt for one file name, so
@@ -153,12 +170,12 @@ func (a readerAt) ReadAt(p []byte, off int64) (int, error) {
 // A segment too short to hold the first record slot scans empty: its bytes
 // are the tail phases' to judge, and nothing here fails the open.
 //
-// skip holds placements the tail proof judged torn — records treated as
-// never written — and the walk leaves them out of its records, asides,
-// verified end and stream mark alike, so a torn record contributes no
-// record and no stream mark; its verified header still folds its
-// synced-through proof for the records below it, and RecordsEnd stays the
-// last verifying header's end.
+// skip holds placements the tail proof excluded — torn records treated as
+// never written and mark-proven corrupt records confined from the index —
+// and the walk leaves them out of its records, asides, verified end and
+// stream mark alike, so an excluded record contributes no record and no
+// stream mark; its verified header still folds its synced-through proof for
+// the records below it, and RecordsEnd stays the last verifying header's end.
 //
 // decision: a reconcile or reconciled record fails the scan with
 // ErrNotImplemented, which the engine never retries, rather than being fed,
@@ -344,10 +361,16 @@ func readSegment(rd *reader, identity core.JournalID, info SegmentInfo, named ma
 	if forceScan || info.Unverified || !named[info.ID] {
 		sc, err := scanSegment(rd, identity, info, skip)
 		sc.Newest = newest
+		for _, rec := range sc.Records {
+			sc.noteMaxCover(rec)
+		}
 		return sc, err
 	}
 	sc, byCatalog, err := catalogSegment(rd, identity, info)
 	if err != nil || byCatalog {
+		for _, rec := range sc.Records {
+			sc.noteMaxCover(rec)
+		}
 		return sc, err
 	}
 	// The demotion: a named segment whose trailer holds no verifying
@@ -355,6 +378,9 @@ func readSegment(rd *reader, identity core.JournalID, info SegmentInfo, named ma
 	// falls back to the walk, whose answer the catalogued one must match.
 	sc, err = scanSegment(rd, identity, info, skip)
 	sc.Newest = newest
+	for _, rec := range sc.Records {
+		sc.noteMaxCover(rec)
+	}
 	return sc, err
 }
 
@@ -646,20 +672,21 @@ type rebuilt struct {
 // Nothing is written: the phase reads, feeds and finishes; the phases after
 // it own every change the open makes.
 //
-// skip holds placements the tail proof judged torn — a record treated as
-// never written — handed to the walk, which leaves them out of its records,
-// asides, verified end and stream mark while still folding a torn header's
-// synced-through proof: it is never noted, never charged, never fed and
-// raises no copy, exactly a record the rebuild never saw; it is the one
-// input the proof's second pass hands the rebuild, and nil is the rebuild
-// phase's own call, where every scanned record feeds. settled, where not
+// skip holds placements the tail proof excluded — torn records treated as
+// never written and mark-proven corrupt records confined from the index —
+// handed to the walk, which leaves them out of its records, asides,
+// verified end and stream mark while still folding an excluded header's
+// synced-through proof: an excluded record is never noted, never charged,
+// never fed and raises no copy, exactly a record the rebuild never saw; it
+// is the input the proof's second pass hands the rebuild, and nil is the
+// rebuild phase's own call, where every scanned record feeds. settled, where not
 // nil, is the tail classing the second pass settled its fates in: the
 // classing of the fresh scans answers the verdicts the pre-proof disk
 // earned, while the fates the proof settled are the homes the open keeps,
 // and the repoint's placement rules must read the settled ones — so no
 // classing runs for a caller that owns one. The fresh kinds pass's corrupt
 // drops still fold into the settled tails, replacing the first pass's, so a
-// record the excluded torn placements uncovered is reported and withdrawn.
+// record an excluded placement uncovered is reported and withdrawn.
 //
 // ponytail: one goroutine per segment, so a lone huge segment is walked by
 // one reader while the others idle behind the bound. Split a scan at
@@ -831,9 +858,10 @@ func rebuildIndex(ctx context.Context, rd *reader, identity core.JournalID, own 
 		// a record feeds: the drops it leaves are the ones the tail's append
 		// phase will report, and every one of them named a copy that never
 		// feeds.
+		tl.Corrupt, tl.removed = ks.removeDeadContentDrops(scans, tl.Corrupt)
 		tl.Corrupt = ks.subtractCopies(scans, tl)
 		tl.Covered = ks.subtracted
-		tl.removed = slices.Clone(ks.removedCorrupt)
+		tl.removed = append(tl.removed, ks.removedCorrupt...)
 	}
 	// The marks' own numbers seed the kinds' answer before the feed: each
 	// entry the feed raises stands for a walk-attached copy carrying the

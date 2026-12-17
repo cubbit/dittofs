@@ -180,10 +180,11 @@ type kindResults struct {
 	// verifies nowhere. Rule-withheld copies raise, for a record the failed
 	// list, a loss or a forget withheld is as sound as any fed one, judged
 	// by the header the walk verified. The tail's proof lowers the count by
-	// one for each copy its first read judged bad, for a copy judged rotten
-	// or torn holds nothing and its placement verifies the record nowhere,
-	// the record's only honest copies being what raises the number. The
-	// lost-tail check reads the map, with the aside headers and the
+	// one for each copy its first read judged bad, and its second rebuild
+	// raises only the copies the excluded placements left, for a copy judged
+	// rotten or torn holds nothing and its placement verifies the record
+	// nowhere, the record's only honest copies being what raises the number.
+	// The lost-tail check reads the map, with the aside headers and the
 	// re-append set, as the answer to whether the number names a copy that
 	// verifies anywhere; the aside kinds never feed, so their headers the
 	// check answers from the scans themselves. Nil until the rebuild is
@@ -1441,13 +1442,13 @@ func dropIdentityOf(c corruptRecord) dropIdentity {
 }
 
 // mergeKindsDrops folds a second rebuild pass's corrupt drops into the
-// settled tails. Kept drops the proof, marks phase or classing added stay;
-// the first pass's kinds drops are replaced by the fresh ones; and classing
-// drops the first pass's copy subtraction removed are restored for the fresh
-// copy subtraction, so a drop whose justifying twin is excluded comes back
-// while Covered is rebuilt from the surviving verdicts. A drop another phase
-// already reported is not added twice, and each added drop's segment joins
-// the damaged set.
+// settled tails. Kept drops the marks phase added stay; the first pass's
+// kinds drops are replaced by the fresh ones; classing drops the first pass's
+// copy subtraction removed are restored for the fresh copy subtraction; and
+// mark-proven proof drops are re-judged by that subtraction too, so a drop
+// whose justifying twin is excluded comes back while Covered is rebuilt from
+// the surviving verdicts. A drop another phase already reported is not added
+// twice, and each added drop's segment joins the damaged set.
 func mergeKindsDrops(settled tails, scans []segmentScan, ks *kindState) tails {
 	out := make([]corruptRecord, 0, len(settled.Corrupt))
 	seen := map[dropIdentity]bool{}
@@ -1457,14 +1458,24 @@ func mergeKindsDrops(settled tails, scans []segmentScan, ks *kindState) tails {
 			slices.Sort(settled.Damaged)
 		}
 	}
+	var evaluate []corruptRecord
 	for _, c := range settled.Corrupt {
 		if c.Drop.fromKinds {
 			continue
 		}
+		k := dropIdentityOf(c)
+		if c.Drop.markProven {
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+			evaluate = append(evaluate, c)
+			markDamaged(c.Segment)
+			continue
+		}
 		out = append(out, c)
-		seen[dropIdentityOf(c)] = true
+		seen[k] = true
 	}
-	var evaluate []corruptRecord
 	for _, c := range settled.removed {
 		if c.Drop.fromKinds {
 			continue
@@ -1496,12 +1507,75 @@ func mergeKindsDrops(settled tails, scans []segmentScan, ks *kindState) tails {
 		}
 	}
 	if len(evaluate) > 0 {
+		evaluate, _ = ks.removeDeadContentDrops(scans, evaluate)
 		evaluate = ks.subtractCopies(scans, tails{Fates: settled.Fates, Corrupt: evaluate})
 	}
 	settled.Corrupt = append(out, evaluate...)
 	settled.Covered = ks.subtracted
 	settled.removed = nil
 	return settled
+}
+
+// removeDeadContentDrops takes out every non-mark-proven write or fill
+// corrupt drop whose record a higher-precedence record, removal or synced
+// loss wholly covers in the scans, or, for a sweep-found record, one the
+// feed withholds whole; it returns the kept and dead drops so the second
+// rebuild pass can reconsider the dead under the fresh scans.
+func (ks *kindState) removeDeadContentDrops(scans []segmentScan, drops []corruptRecord) (kept, dead []corruptRecord) {
+	for _, c := range drops {
+		h := c.header()
+		if c.Drop.fromKinds || c.Drop.markProven || !knownLoss(h) || h.Extent.Len <= 0 {
+			kept = append(kept, c)
+			continue
+		}
+		if c.Drop.Entry.RecordOffset == 0 &&
+			ks.withheldWhole(index.Record{Tag: h.Tag, Numbers: index.Numbers{Version: h.Version, Seq: h.Seq}}) {
+			dead = append(dead, c)
+			continue
+		}
+		cand := payloadCandidate{rem: []core.Extent{{Off: h.Extent.Off, Len: h.Extent.Len}}}
+		for _, lo := range ks.Losses {
+			if !lo.Ev.Synced {
+				continue
+			}
+			if (lo.Ev.Reason == core.LossSuperseded && lo.Dropped == h.Seq) ||
+				h.Version.Compare(lo.Ev.Version) < 0 {
+				cand.subtract(lo.Ev.Extent)
+			}
+		}
+		for i := range scans {
+			if scans[i].Gone {
+				continue
+			}
+			for _, rec := range scans[i].Records {
+				if rec.File != h.File || rec.Kind == index.RecOffloaded || rec.Kind == index.RecUnmark {
+					continue
+				}
+				if ks.withheldWhole(rec) || ks.confined[index.RecordAt{Segment: rec.Segment, Offset: rec.At}] {
+					continue
+				}
+				var outranks bool
+				switch rec.Kind {
+				case index.RecWrite, index.RecFill, index.RecRelease:
+					outranks = rec.Numbers.Compare(index.Numbers{Version: h.Version, Seq: h.Seq}) > 0
+				case index.RecTruncate, index.RecDeallocate, index.RecDelete, index.RecCloneTarget:
+					outranks = rec.Numbers.Version.Compare(h.Version) > 0
+				}
+				if !outranks {
+					continue
+				}
+				if reach := rec.Reach(); reach.Len > 0 {
+					cand.subtract(reach)
+				}
+			}
+		}
+		if len(cand.rem) == 0 {
+			dead = append(dead, c)
+			continue
+		}
+		kept = append(kept, c)
+	}
+	return kept, dead
 }
 
 // subtractCopies is the bad-copy half of the copies rule, run once the tail's
@@ -1570,7 +1644,8 @@ func (ks *kindState) subtractCopies(scans []segmentScan, tl tails) []corruptReco
 	}
 	out := tl.Corrupt[:0]
 	for _, c := range tl.Corrupt {
-		for _, s := range live[c.Drop.Header.Seq] {
+		h := c.header()
+		for _, s := range live[h.Seq] {
 			if s != c.Segment {
 				// A bad copy does not mask the good one that replaced it.
 				start, end := c.span()

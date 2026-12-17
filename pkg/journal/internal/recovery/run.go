@@ -349,8 +349,9 @@ func runRebuild(ctx context.Context, deps Deps, rd *reader, st *State, expect co
 // rebuildOver dispatches the rebuild over the segments the attach pass
 // answer names, the whole of what runRebuild and the tail proof's second
 // pass read, so the two can never scan one segment two ways: skip holds the
-// placements the second pass excludes from the feed — a record the proof
-// judged torn, treated as never written — and settled, where not nil, is
+// placements the second pass excludes from the feed — torn records treated
+// as never written and mark-proven corrupt records confined from the index —
+// and settled, where not nil, is
 // the tail classing whose fates the repoint reads in the second pass's
 // place: the fresh scans' classing answers the pre-proof verdicts, while
 // the fates the proof settled are the homes the open really keeps.
