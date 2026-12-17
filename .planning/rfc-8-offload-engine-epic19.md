@@ -319,13 +319,18 @@ rows' own assertions are RFC 8 §15's text; a row's requirement here names the l
   installations are new ones only, and a second device is added only once placement exists (the §6.1
   row); with several, for shards with no replica, a share whose
   `Journals` lists no device's journal, zero included, is refused by name, and so is one whose
-  `Journals` lists more than one identity, whatever the device count. The re-initialisation's
+  `Journals` lists more than one identity, whatever the device count. The `Drop` of such a share
+  forgets its tag in each device's journal that lists it, and waits while any device has no journal
+  open, since no placement says which journal holds it. The re-initialisation's
   `RecordJournal` rewrites, as a compare-and-swap on each, every shard whose primary names the replaced identity and that has no replica, in
   transactions of at most `K` keys each, the one that writes the new identity last (RFC 16 §3.2, RFC 6 §5.2); a shard with replicas is left as it is (RFC 10 §2.2). Whether the
   rewrite also resets the primary's join incarnation is open (RFC 16 §3.2). `ShareJournals(ctx, share)` on
   `Lifecycle` reads the same identities for the one share `Bind` attaches (T19.6), matched as `Start`
   matches them. A `decision:` at
   the match: one share's shards on two journals are refused, since v1.1 places a share on one device.
+  One caller records a device at a time (the initialisation step or a recovery import); a run whose
+  device's index changed since it read it fails as a conflict and leaves the shards it renamed naming
+  its identity, so a second concurrent caller first makes the index a lock held across the rewrite.
   Which device a new share goes to is the control plane's, a §6.1 row added here. Start over several
   devices lands in this epic (T19.6, 5 man-days), as the user decided on 2026-11-26: two rows this
   epic owns need two devices, and epic 12 left `WithDevices` to it. Rejected: deferring T19.6 with
@@ -635,7 +640,9 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
   device than one transaction holds, every shard is rewritten and no Update wrote more than `K` keys, and one cut
   off between two leaves the acknowledgement standing and the next run rewriting the rest (catches a rewrite in
   one transaction, which fails at the RFC's own scale);
-  a `Bind` of a share added after `Start` attaching on the journal its shard names. Doubles: the injected clock.
+  a `Bind` of a share added after `Start` attaching on the journal its shard names; the `Drop` of a share
+  whose shards name no device's journal waiting while a device is refused, then forgetting the tag only
+  where a journal lists it. Doubles: the injected clock.
 - **Rules:** rule 2, the shard record's fuzz target; rule 9, D5's `decision:`.
 
 ### T19.7 The late attach's steps 6 and 7
