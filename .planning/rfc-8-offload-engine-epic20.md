@@ -297,8 +297,8 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
   of one pool name different disks, which is stricter and safe. Any shared element refuses the path
   for this run, the refusal naming the journal and what it shares. RFC 28 Appendix A's platforms
   are Linux, macOS and Windows, so refusing every path elsewhere would leave a stranded tag on those
-  two unexportable and never forgotten; the engine builds on no other platform, as the journal's
-  platform check does not, and a `decision:` says a platform joining that appendix adds its reader. The
+  two unexportable and never forgotten; like the journal, the engine does not build on any other
+  platform, and a `decision:` says a platform joining that appendix adds its reader. The
   Storage Spaces refusal carries its own `decision:`, withdrawn if a Windows node must salvage onto
   one, and a file-backed virtual disk is refused with it, since its file may lie on a journal's
   volume. Refused as unknown too, each stricter than RFC 13 §2.2 and safe: on Linux, a mount on no
@@ -496,9 +496,9 @@ test/journal/trace.yaml   T20.3 "stranded tag salvaged after serving": its reaso
   pure macOS and Windows parses. In `salvagepath_sysfs.go`, built on every platform, the Linux
   reader over an `fs.FS` rooted at `/`, so a test hands it a recorded tree, fed by
   `salvagepath_linux.go`'s stat; in `salvagepath_darwin.go` and `salvagepath_windows.go`, D6's
-  thin calls into the OS feeding those parses. No `salvagepath_other.go`: the engine builds on no
-  other platform, since the journal's platform check does not, so a `decision:` in `salvagepath.go`
-  says a platform joining RFC 28 Appendix A adds its reader there. `Start` runs the check once,
+  thin calls into the OS feeding those parses. No `salvagepath_other.go`: like the journal, the engine
+  does not build on any other platform, so a `decision:` in `salvagepath.go` says a platform
+  joining RFC 28 Appendix A adds its reader there. `Start` runs the check once,
   after the journals are listed and before serving; a refusal is logged at `Warn` and kept on the
   engine as the export's failure for T20.3, and `Start` goes on. Consumed by T20.3.
 - **Acceptance criteria:**
@@ -514,17 +514,20 @@ test/journal/trace.yaml   T20.3 "stranded tag salvaged after serving": its reaso
   element and one with nothing shared (catches a comparison that misses one, R24); the Linux reader
   over recorded `mountinfo` and `/sys/block` trees in `testdata/` for two btrfs subvolumes, two ZFS
   datasets of one pool, two thin volumes of one pool and two LVs on separate disks (catches a reader
-  that misses a pool or a thin volume's leaves); the reader over `t.TempDir()` and a journal
-  directory beneath it, so one device (catches a reader that returns a per-path ID; on a host
-  whose temporary directory cannot be checked, such as tmpfs, overlay or a loop device, both are
-  refused alike instead), on Linux in
+  that misses a pool or a thin volume's leaves); the reader over the test's working directory
+  and a salvage path not yet made beneath it, so one device (catches a reader that returns a
+  per-path ID); the working directory rather than `t.TempDir()`, which may lie on tmpfs, overlay
+  or a loop device the check refuses as unknown, a refusal that fails the row with `CI` set and
+  skips it without; on Linux in
   `unit` and on Windows in `unit/windows` (no suite runs Go tests on macOS yet); the macOS and
   Windows parses, pure and run on every platform, over recorded mount sources for two volumes of
   one container and of two (catches a reader that compares volumes only) and over recorded disk
   extents and bus types (catches a Spaces disk accepted); at `Start`
-  over the unit fixture, a path in a journal's directory: `Start` returns nil, the shares serve,
-  and the kept refusal names the journal, or the unchecked device on such a host (catches a
-  refusal that stops the node, R25, R32). No
+  over the unit fixture, the journal in `t.TempDir()` and the path beneath the working directory
+  (in the journal's directory on Windows, whose working directory may lie on another volume):
+  `Start` returns nil, the shares serve, and the kept refusal names the journal, whether the two
+  share a device or the journal's cannot be checked (catches a refusal that stops the node, R25,
+  R32). No
   test double.
 - **Rules:** rule 8, the recorded trees; rule 9, D6's `decision:` markers.
 
