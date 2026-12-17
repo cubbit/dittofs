@@ -217,8 +217,12 @@ func locate(r kv.Reader, share entity.ShareID, spans []entity.Span) error {
 	if err != nil {
 		return err
 	}
-	sizes := map[blockIn]int64{} // -1 for a block that names no location
-	var blocks []blockIn         // sizes' keys, in read order
+	// The size of each block that names a location: live or retired, with a
+	// record. A decoded size is kept whatever its value, so a corrupt one
+	// reaches the reader's checks rather than reading as Lost.
+	sizes := map[blockIn]int64{}
+	var blocks []blockIn // the blocks the records name, in read order
+	seen := map[blockIn]bool{}
 	for j, v := range vals {
 		if v == nil {
 			continue // pruned with its block
@@ -229,17 +233,17 @@ func locate(r kv.Reader, share entity.ShareID, spans []entity.Span) error {
 		}
 		recs[chunks[j]] = &rec
 		b := blockIn{chunks[j].ns, rec.Block}
-		if _, ok := sizes[b]; !ok {
-			sizes[b] = -1
+		if !seen[b] {
+			seen[b] = true
 			blocks = append(blocks, b)
 		}
 	}
 	if len(blocks) == 0 {
 		return nil
 	}
-	keys = make([][]byte, 0, len(blocks))
-	for _, b := range blocks {
-		keys = append(keys, blockKey(b.ns, b.name))
+	keys = make([][]byte, len(blocks))
+	for k, b := range blocks {
+		keys[k] = blockKey(b.ns, b.name)
 	}
 	if vals, err = r.GetMany(keys); err != nil {
 		return err
@@ -261,7 +265,7 @@ func locate(r kv.Reader, share entity.ShareID, spans []entity.Span) error {
 		if rec == nil {
 			continue
 		}
-		if size := sizes[blockIn{c.ns, rec.Block}]; size >= 0 {
+		if size, ok := sizes[blockIn{c.ns, rec.Block}]; ok {
 			spans[i].Loc = entity.Location{Block: rec.Block, Position: rec.Position, Length: rec.Length, BlockSize: size}
 		}
 	}

@@ -12,10 +12,7 @@ import (
 )
 
 func init() {
-	locationBackends = append(locationBackends, struct {
-		name string
-		open contentFixOpener
-	}{"foundationdb", func(t testing.TB, wrap func(kv.KV) kv.KV) *cfix {
+	locationBackends = append(locationBackends, locationBackend{"foundationdb", func(t testing.TB, wrap func(kv.KV) kv.KV) *cfix {
 		clk := &clock{t: time.Unix(1_800_000_000, 0)}
 		return newContentFixOver(t, fdbkvtest.Open(t, fdbkv.Options{Clock: clk.now}), clk, wrap)
 	}})
