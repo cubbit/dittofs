@@ -37,9 +37,13 @@ const chunkLen = 16 << 10
 //
 // decision: the rows bound a wait by a count of polls, since syncertest may
 // read no clock (RFC 3 §1.4) and every wait it bounds needs no time to pass.
-// An opener that runs the rows outside a bubble, over a real store, must give
-// them spare CPU, or the bound runs short. A flake under such an opener
-// overturns it: the opener then supplies the bound through Env.
+// The count is still a bound in real time, inside a bubble too: a polling
+// row never blocks, so the bubble's clock stands still while it polls, and a
+// goroutine the host does not schedule makes no progress. So a row polls only
+// for what needs no store progress, such as a call entering a queue, and
+// waits on a store's progress as an event through Env.Wait. An opener must
+// give the rows spare CPU, or the bound runs short. A flake under such an
+// opener overturns it: the opener then supplies the bound through Env.
 const pollBound = 100_000
 
 // bothProbes is the probes every row registers a store with.
@@ -430,9 +434,9 @@ func closeWaitsForTransfers(t *testing.T, e Env) {
 	first, last, body, fetchDone := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
 
 	// A row that fails before it ends the loop body ends it as it ends, so
-	// the fetch returns and the syncer's Close is not held by it.
+	// the fetch returns rather than hold the syncer's Close.
 	endBody := sync.OnceFunc(func() { close(body) })
-	t.Cleanup(endBody)
+	defer endBody()
 
 	var (
 		got  []remote.Chunk
@@ -571,9 +575,9 @@ func noSrcCallAfterUpload(t *testing.T, e Env) {
 		putDone, gate, done, held := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
 
 		// A row that fails before it opens the gate opens it as it ends, so
-		// the attempt returns and the syncer's Close is not held by it.
+		// the attempt returns rather than hold the syncer's Close.
 		open := sync.OnceFunc(func() { close(gate) })
-		t.Cleanup(open)
+		defer open()
 
 		var (
 			moved    atomic.Int64
@@ -591,8 +595,7 @@ func noSrcCallAfterUpload(t *testing.T, e Env) {
 				late("attempt called")
 
 				counted := remote.Meter{Moved: func(n int64) {
-					// The put has reached its hold once the store has read
-					// the bytes before it.
+					// The hold sits at body byte chunkLen.
 					if moved.Add(n) >= chunkLen {
 						heldOnce.Do(func() { close(held) })
 					}
@@ -603,6 +606,9 @@ func noSrcCallAfterUpload(t *testing.T, e Env) {
 				}}
 				err := p.Attempt(ctx, counted)
 
+				// A put that ended short of the hold ends the row's wait
+				// for it too, which then fails naming the hold.
+				heldOnce.Do(func() { close(held) })
 				putOnce.Do(func() { close(putDone) })
 				<-gate
 
@@ -613,7 +619,14 @@ func noSrcCallAfterUpload(t *testing.T, e Env) {
 		}()
 
 		if tc.cancel {
+			// The put's progress is waited on as an event, never polled: a
+			// put's bytes may reach the store only as the clock moves.
 			e.Wait(held)
+
+			if moved.Load() < chunkLen {
+				t.Fatalf("%s: the put returned having moved %d bytes, want it held at body byte %d", tc.name, moved.Load(), chunkLen)
+			}
+
 			cancel()
 		}
 

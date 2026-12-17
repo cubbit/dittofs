@@ -567,20 +567,16 @@ func TestOpenerUnregisterIsRefusedWhileAFlowIsOpenThenDropsTheCounters(t *testin
 	})
 }
 
-// A put whose bytes reach the store only as the env's clock moves: one
-// nanosecond per byte, so a row's put advances only while every goroutine in
-// the bubble waits, as a put starved of CPU does while a row polls.
-const starvedPerByte = time.Nanosecond
-
-// The Group A suite holds when the store reads each put's bytes only as time
-// passes: a row waits on its puts' progress as an event, never as a count of
-// polls that passes while the put's goroutine is not scheduled.
+// The Group A suite holds when the store reads each body's bytes only as the
+// env's clock moves, one nanosecond a byte: a row that polls for a put's
+// progress, rather than wait on it, never sees it, since the bubble's clock
+// stands still while the row polls, as a put starved of CPU does.
 func TestGroupASuiteOverAStoreThatReadsPutsOnlyAsTimePasses(t *testing.T) {
 	syncertest.Run(t, func(t *testing.T, m syncertest.Mode) (syncertest.Env, bool) {
 		e, ok := inMemory(t, m)
 		if ok {
-			if _, linked := e.Faults.Link(0, starvedPerByte); !linked {
-				t.Fatalf("Faults.Link(0, %v) refused, want it given", starvedPerByte)
+			if _, linked := e.Faults.Link(0, time.Nanosecond); !linked {
+				t.Fatalf("Faults.Link(0, %v) refused, want it given", time.Nanosecond)
 			}
 		}
 		return e, ok
