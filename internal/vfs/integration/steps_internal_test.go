@@ -207,6 +207,33 @@ func TestStepTotalsKeepAUniformSample(t *testing.T) {
 	}
 }
 
+func TestStepTotalsWired(t *testing.T) {
+	// More steps than the sample keeps, so the check must read the count.
+	n := stepKept + 3
+	steps := stepTotals{}
+	steps.add(stepSamples{"engine-commit": make([]time.Duration, n)})
+
+	if err := steps.wired("engine-commit", n, "fsyncs"); err != nil {
+		t.Errorf("wired with %d engine-commit steps for %d fsyncs = %v, want nil", n, n, err)
+	}
+
+	for _, c := range []struct {
+		name string
+		want int
+		ops  string
+		msg  string
+	}{
+		{"engine-commit", n + 1, "fsyncs", "got 4099 engine-commit steps, want 4100 fsyncs"},
+		{"engine-commit", n - 1, "fsyncs", "got 4099 engine-commit steps, want 4098 fsyncs"},
+		{"engine-write", 64, "writes", "got 0 engine-write steps, want 64 writes"},
+	} {
+		err := steps.wired(c.name, c.want, c.ops)
+		if err == nil || err.Error() != c.msg {
+			t.Errorf("wired(%s, %d, %s) = %v, want %q", c.name, c.want, c.ops, err, c.msg)
+		}
+	}
+}
+
 // openKV is a Badger store under t.TempDir.
 func openKV(t *testing.T) kv.KV {
 	t.Helper()

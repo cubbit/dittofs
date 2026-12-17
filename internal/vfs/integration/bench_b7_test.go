@@ -642,6 +642,12 @@ func benchB7(b *testing.B) {
 	b.ReportMetric(float64(touchedAll)/float64(max(evaluated, 1)), "k/evaluated-burst")
 	b.ReportMetric(float64(stormTotal)/stormed.Seconds(), "chmods/s")
 	b.ReportMetric(slowest, "slowest-burst-chmods/s")
+
+	// Each fsync calls the engine's Commit once, through timedContent.
+	if err := steps.wired("engine-commit", len(fsyncs), "fsyncs"); err != nil {
+		b.Fatal(err)
+	}
+
 	steps.report(b)
 
 	if bursts := b.N * (b5Bursts - 1); 2*evaluated < bursts {

@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"maps"
 	"math/rand/v2"
@@ -200,6 +201,22 @@ func (t *stepTotal) keep(d time.Duration) {
 	if i := t.pick.IntN(t.n); i < stepKept {
 		t.kept[i] = d
 	}
+}
+
+// wired is an error unless step name was recorded want times, once for each
+// of the run's ops: a timed wrapper left out of the composition records
+// nothing, and its rows would vanish from the report with no failure.
+func (a stepTotals) wired(name string, want int, ops string) error {
+	got := 0
+	if t := a[name]; t != nil {
+		got = t.n
+	}
+
+	if got != want {
+		return fmt.Errorf("got %d %s steps, want %d %s", got, name, want, ops)
+	}
+
+	return nil
 }
 
 // report reports each step's p50 and p99 in microseconds and its count, as

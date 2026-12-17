@@ -142,6 +142,12 @@ func benchB5Append(b *testing.B) {
 	b.ReportMetric(float64(mostMarks), "marks-txn/burst")
 	b.ReportMetric(float64(mostBoth), "marks-and-other-txn/burst")
 	b.ReportMetric(float64(mostOthers), "other-txn/burst")
+
+	// Each fsync calls the engine's Commit once, through timedContent.
+	if err := steps.wired("engine-commit", len(fsyncs), "fsyncs"); err != nil {
+		b.Fatal(err)
+	}
+
 	steps.report(b)
 }
 
@@ -333,5 +339,11 @@ func benchB5Overwrite(b *testing.B) {
 	b.ReportMetric(0, "ns/op") // waits and polling are in the wall time: keep benchstat off it
 	b.ReportMetric(microseconds(percentile(fsyncs, 99)), "fsync-p99-µs")
 	b.ReportMetric(float64(most), "txn/burst")
+
+	// Each fsync calls the engine's Commit once, through timedContent.
+	if err := steps.wired("engine-commit", len(fsyncs), "fsyncs"); err != nil {
+		b.Fatal(err)
+	}
+
 	steps.report(b)
 }
