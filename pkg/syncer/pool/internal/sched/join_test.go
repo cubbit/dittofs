@@ -131,7 +131,7 @@ func TestDemandJoinEvictsPastJoinedSpeculation(t *testing.T) {
 	r.checkWaiters("after the join")
 
 	if err != nil || len(v) != 1 || v[0] != spec[0] || v[0].Refused != Evicted {
-		t.Fatalf("Join = %v, %v; want the oldest speculation %p evicted, passing over the joined %p", v, err, spec[0], spec[1])
+		t.Fatalf("Join = %v, %v, oldest speculation refused as %v; want the oldest %p evicted, passing over the joined %p", v, err, spec[0].Refused, spec[0], spec[1])
 	}
 }
 
