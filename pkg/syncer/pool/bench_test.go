@@ -523,11 +523,9 @@ func benchFairness(b *testing.B) {
 // which follows the real time B's puts hold their workers.
 //
 // ponytail: overCap counts a dispatch beside a B whose head waits out a
-// throttled try's backoff, which is dispatched nothing new until it has run
-// (RFC 3 §2.4) and holds no one at its cap, though RFC 3 §2.9 does not yet
-// name that case; it reads 0 only because B3's store never throttles. Leave
-// such heads out, as parked ones are, once §2.9 names them and B3 runs on a
-// store that throttles.
+// throttled try's backoff, which RFC 3 §2.9 exempts from the cap as it does a
+// parked flow; it reads 0 only because B3's store never throttles. Leave such
+// heads out, as parked ones are, if B3 ever runs on a store that throttles.
 type fairness struct {
 	a, b syncer.FlowID
 	cap  int
