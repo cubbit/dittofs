@@ -190,6 +190,9 @@ func (r *Reader) Len() int {
 	return int(n)
 }
 
+// Err reports the first error, for a reader that stops before the end.
+func (r *Reader) Err() error { return r.err }
+
 // Done reports the first error, or ErrTrailing if bytes remain.
 func (r *Reader) Done() error {
 	if r.err == nil && len(r.b) > 0 {
