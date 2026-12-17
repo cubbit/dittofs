@@ -33,7 +33,8 @@ func dueIDs(passes []offloadPass) []entity.FileID {
 
 // Each trigger alone makes a file due, and each near miss does not: a file
 // one byte short of the target, one a second short of the maximum age, and
-// one a client asked to make durable, which offloadDue has no input for.
+// one a client asked to make durable: offloadDue has no input for that, so
+// the row is a fresh small file, due by nothing.
 // Pressure makes every dirty file due.
 func TestOffloadDueTriggers(t *testing.T) {
 	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
@@ -88,9 +89,10 @@ func TestOffloadDueGathersSmallFilesWithinTheBound(t *testing.T) {
 	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
 	stale := now.Add(-2 * testMaxAge)
 
+	// Handed newest first, so the passes' order is offloadDue's own.
 	var in []dirtyFile
 	for i := range files {
-		in = append(in, dirtyFile{ID: entity.NewFileID(), Dirty: size, Oldest: stale.Add(time.Duration(i) * time.Millisecond)})
+		in = append(in, dirtyFile{ID: entity.NewFileID(), Dirty: size, Oldest: stale.Add(time.Duration(files-i) * time.Millisecond)})
 	}
 	sv := view(in...)
 	bound := int64(testWorkers) * testTarget
@@ -108,8 +110,8 @@ func TestOffloadDueGathersSmallFilesWithinTheBound(t *testing.T) {
 		if p.Share != sv.Share {
 			t.Errorf("pass %d: share %v, want %v", i, p.Share, sv.Share)
 		}
-		if p.Limit != bound {
-			t.Errorf("pass %d: limit %d, want %d", i, p.Limit, bound)
+		if p.Limit != bound || p.Widen != testTarget {
+			t.Errorf("pass %d: limit %d, widen %d; want %d, %d", i, p.Limit, p.Widen, bound, testTarget)
 		}
 		if n := int64(len(p.Files)) * size; n > bound {
 			t.Errorf("pass %d: %d dirty bytes, above the bound %d", i, n, bound)
@@ -117,7 +119,7 @@ func TestOffloadDueGathersSmallFilesWithinTheBound(t *testing.T) {
 	}
 
 	var want []entity.FileID
-	for _, f := range in {
+	for _, f := range slices.Backward(in) {
 		want = append(want, f.ID)
 	}
 	if got := dueIDs(passes); !slices.Equal(got, want) {
@@ -135,7 +137,7 @@ func TestOffloadDuePutsAFailingFileAlone(t *testing.T) {
 	nearly := dirtyFile{ID: entity.NewFileID(), Dirty: 1, Oldest: stale, Failures: failingPasses - 1}
 	healthy := dirtyFile{ID: entity.NewFileID(), Dirty: 1, Oldest: stale.Add(2 * time.Second)}
 
-	passes := offloadDue(now, journalStats{Workers: testWorkers}, []shareView{view(nearly, failing, healthy)})
+	passes := offloadDue(now, journalStats{Workers: testWorkers}, []shareView{view(healthy, failing, nearly)})
 
 	var got []string
 	for _, p := range passes {
@@ -149,8 +151,8 @@ func TestOffloadDuePutsAFailingFileAlone(t *testing.T) {
 }
 
 // A large file due is offered in a pass bounded by the limit, so the journal
-// offers it as a sequence of passes; a small file due beside it is not
-// gathered into a pass already past the bound.
+// offers it as a sequence of passes; it is not gathered into the pass of an
+// older small file, which it would take past the bound.
 func TestOffloadDueBoundsALargeFile(t *testing.T) {
 	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
 	bound := int64(testWorkers) * testTarget
@@ -164,6 +166,51 @@ func TestOffloadDueBoundsALargeFile(t *testing.T) {
 	for i, p := range passes {
 		if len(p.Files) != 1 || p.Limit != bound {
 			t.Errorf("pass %d: %d files, limit %d; want one file, limit %d", i, len(p.Files), p.Limit, bound)
+		}
+	}
+}
+
+// Files of unknown size, as every file after a restart, are packed as a block
+// target each, so they spread over passes of Workers files rather than all
+// landing in one.
+func TestOffloadDuePacksUnknownSizesAsATarget(t *testing.T) {
+	const files = 3 * testWorkers
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	var in []dirtyFile
+	for range files {
+		in = append(in, dirtyFile{ID: entity.NewFileID()})
+	}
+
+	passes := offloadDue(now, journalStats{Workers: testWorkers}, []shareView{view(in...)})
+	if len(passes) != files/testWorkers {
+		t.Fatalf("offloadDue: %d passes for %d files of unknown size, want %d", len(passes), files, files/testWorkers)
+	}
+	for i, p := range passes {
+		if len(p.Files) != testWorkers {
+			t.Errorf("pass %d: %d files, want %d", i, len(p.Files), testWorkers)
+		}
+	}
+}
+
+// Each share's files go into passes of their own, named for the share and
+// bounded by its own block target.
+func TestOffloadDueKeepsSharesApart(t *testing.T) {
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	a := view(dirtyFile{ID: entity.NewFileID(), Dirty: 1, Oldest: now.Add(-2 * testMaxAge)})
+	b := view(dirtyFile{ID: entity.NewFileID(), Dirty: 1, Oldest: now.Add(-2 * testMaxAge)})
+	b.Target = 2 * testTarget
+
+	passes := offloadDue(now, journalStats{Workers: testWorkers}, []shareView{a, b})
+	if len(passes) != 2 {
+		t.Fatalf("offloadDue: %d passes over two shares, want 2: %+v", len(passes), passes)
+	}
+	for i, sv := range []shareView{a, b} {
+		p := passes[i]
+		if p.Share != sv.Share || len(p.Files) != 1 || p.Files[0].ID != sv.Files[0].ID {
+			t.Errorf("pass %d: share %v files %v, want share %v file %v", i, p.Share, p.Files, sv.Share, sv.Files[0].ID)
+		}
+		if want := int64(testWorkers) * sv.Target; p.Limit != want {
+			t.Errorf("pass %d: limit %d, want %d", i, p.Limit, want)
 		}
 	}
 }

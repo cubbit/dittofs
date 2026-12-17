@@ -14,8 +14,12 @@ import (
 // to the target, and a pass's Done for the file zeroes the count.
 func TestWriteCountsStagedBytes(t *testing.T) {
 	u := newUnit(t)
-	if got := u.e.UploadWorkers(); got != 128 {
-		t.Errorf("UploadWorkers after New = %d, want 128", got)
+	if got := u.e.UploadWorkers(); got != engine.DefaultUploadWorkers {
+		t.Errorf("UploadWorkers after New = %d, want %d", got, engine.DefaultUploadWorkers)
+	}
+	u.e.SetUploadWorkers(engine.DefaultUploadWorkers / 2)
+	if got := u.e.UploadWorkers(); got != engine.DefaultUploadWorkers/2 {
+		t.Errorf("UploadWorkers after SetUploadWorkers(%d) = %d", engine.DefaultUploadWorkers/2, got)
 	}
 
 	f := entity.NewFileID()

@@ -1100,6 +1100,10 @@ func (e *Engine) DoneClones() int {
 // journal's read returned.
 func (e *Engine) JournalReadErr(err error) error { return e.journalReadErr(err) }
 
+// DefaultUploadWorkers is the pass bound, in block targets, an engine takes
+// at New.
+const DefaultUploadWorkers = defaultUploadWorkers
+
 // UploadWorkers is the pass bound, in block targets, the engine hands
 // offloadDue.
 func (e *Engine) UploadWorkers() int { return e.uploadWorkers }
