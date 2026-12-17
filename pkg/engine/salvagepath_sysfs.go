@@ -22,10 +22,19 @@ const (
 	octalEscapeLen = 4 // a backslash and three octal digits
 )
 
-// backedPrefixes name the block devices, and their partitions, whose space
-// lies in a file or a pool their slaves do not show: a loop device, a ZFS
-// volume, a network block device, a userspace block device.
-var backedPrefixes = []string{"loop", "zd", "nbd", "ublkb"}
+// diskPrefixes name the leaf block devices, and their partitions, taken as
+// disks: SCSI, SATA and USB, NVMe, virtio, Xen, IDE and MMC. Any other leaf
+// (a loop device, a ZFS volume, a network, Ceph or userspace block device)
+// may take its space from a file or a pool its slaves do not show, so it is
+// refused, which is stricter than RFC 13 §2.2 and safe.
+//
+// ponytail: a disk name says nothing of what lies behind it, so an iSCSI
+// LUN, an NVMe-oF namespace or a virtual machine's disk, each possibly thin
+// on one remote pool with a journal's, is taken as its own disk; and a ZFS
+// pool is compared by its name alone, though its vdevs may be a file or a
+// thin volume beside a journal's. Read the pool's vdevs, or refuse such
+// disks, once a node is found salvaging onto shared remote space.
+var diskPrefixes = []string{"sd", "nvme", "vd", "xvd", "hd", "mmcblk"}
 
 // mount is one mountinfo line, as the path check reads it.
 type mount struct {
@@ -42,7 +51,7 @@ type mount struct {
 // volume share it too, and so do two partitions' volumes on one disk's
 // device-mapper, which is stricter than RFC 13 §2.2 and safe. A mount that
 // is neither on a block device nor a known pool (overlay, a network or FUSE
-// filesystem, tmpfs) cannot be checked, nor can a device backedPrefixes
+// filesystem, tmpfs) cannot be checked, nor can a leaf no diskPrefixes
 // names.
 func linuxPathID(root fs.FS, p string, device uint64, devMajMin string) (pathID, error) {
 	b, err := fs.ReadFile(root, procMountinfo)
@@ -67,7 +76,7 @@ func linuxPathID(root fs.FS, p string, device uint64, devMajMin string) (pathID,
 		return pathID{}, err
 	}
 	if name == "" {
-		return pathID{}, fmt.Errorf("%s lies on %s, a %s mount on no block device, whose free space cannot be checked", p, m.point, m.fsType)
+		return pathID{}, fmt.Errorf("%s is a %s mount on no block device, whose free space cannot be checked", m.point, m.fsType)
 	}
 	id.leaves, err = leaves(root, name)
 	return id, err
@@ -205,16 +214,17 @@ func readTrim(root fs.FS, name string) string {
 }
 
 // leaves is the block devices name reaches through its slaves that have none
-// of their own; a partition, which sys/block does not list, is one.
+// of their own, each a disk or a disk's partition, which sys/block does not
+// list.
 func leaves(root fs.FS, name string) ([]string, error) {
-	for _, prefix := range backedPrefixes {
-		if strings.HasPrefix(name, prefix) {
-			return nil, fmt.Errorf("block device %s lies in a file or a ZFS pool, whose free space cannot be checked", name)
-		}
-	}
 	slaves, err := fs.ReadDir(root, path.Join(sysBlock, name, "slaves"))
 	if errors.Is(err, fs.ErrNotExist) || (err == nil && len(slaves) == 0) {
-		return []string{name}, nil
+		for _, prefix := range diskPrefixes {
+			if strings.HasPrefix(name, prefix) {
+				return []string{name}, nil
+			}
+		}
+		return nil, fmt.Errorf("block device %s is no disk, and may take its free space from a file or a pool that cannot be checked", name)
 	}
 	if err != nil {
 		return nil, err
