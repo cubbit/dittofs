@@ -1214,25 +1214,31 @@ func TestRemoveDeadContentDropsMatchesTheLossFile(t *testing.T) {
 
 // TestAConfinedRottenRecordANamedLossCoversLeavesNoDrop holds the dead-drop
 // withholding rule for a footer-confined write whose header rotted: a synced
-// whole loss naming its seq, or a later forget of its tag, leaves no corrupt
-// drop to report.
+// whole loss naming its seq, a later forget of its tag, or a higher write
+// covering it leaves no corrupt drop to report, and its slot still tiles the
+// covered spans.
 func TestAConfinedRottenRecordANamedLossCoversLeavesNoDrop(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		cover []raw.Record
+		name    string
+		cover   []raw.Record
+		wantSeq core.Seq
 	}{
 		{"a synced whole loss names it", []raw.Record{
 			plantLossRec(tailFile(), 201, 202, 201, 0x8100, 64, 1|1<<8),
-		}},
+		}, 0},
 		{"a later forget covers its tag", []raw.Record{
 			forgetRec(7, 202),
-		}},
+		}, 0},
+		{"a higher write covers it", []raw.Record{
+			writeRec(300, 300, 0x8100, 64),
+		}, 300},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			target := writeRec(201, 201, 0x8100, 64)
 			recs := append(tc.cover, target)
 			b, ents := buildSealed(1, recs...)
-			b[ents[len(ents)-1].RecordOffset] ^= 0xff // the write's header rots
+			targetOff := ents[len(ents)-1].RecordOffset
+			b[targetOff] ^= 0xff // the write's header rots
 			r := newRig(t)
 			r.writeFormat()
 			r.plantSeg(1, b)
@@ -1240,8 +1246,16 @@ func TestAConfinedRottenRecordANamedLossCoversLeavesNoDrop(t *testing.T) {
 			if len(st.Tails.Corrupt) != 0 {
 				t.Errorf("Corrupt = %+v, want none: the record another rule covers whole is not reported", st.Tails.Corrupt)
 			}
-			if _, ok := st.Rebuilt.Index.Lookup(tailFile(), 0x8100); ok {
+			want := [][2]int64{{targetOff, targetOff + format.RecordSize(format.KindWrite, 64)}}
+			if got := st.Tails.Covered[1]; !slices.Equal(got, want) {
+				t.Errorf("Covered spans got %v, want %v: a dead drop's slot still tiles its range", got, want)
+			}
+			p, ok := st.Rebuilt.Index.Lookup(tailFile(), 0x8100)
+			if tc.wantSeq == 0 && ok {
 				t.Error("Lookup at 0x8100 hit, want a miss: the withheld record holds nothing")
+			}
+			if tc.wantSeq != 0 && (!ok || p.Seq != tc.wantSeq) {
+				t.Errorf("Lookup at 0x8100 = %+v (%v), want write %d", p, ok, tc.wantSeq)
 			}
 		})
 	}

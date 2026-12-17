@@ -972,7 +972,10 @@ func newPayloadCover(edges []int64) *payloadCover {
 	edges = slices.Compact(edges)
 	c := &payloadCover{coords: edges}
 	if len(edges) > 1 {
-		c.full = make([]bool, 4*(len(edges)-1))
+		// Four slots per leaf is the usual bound for a recursive segment
+		// tree indexed from one.
+		const slotsPerLeaf = 4
+		c.full = make([]bool, slotsPerLeaf*(len(edges)-1))
 	}
 	return c
 }
@@ -1259,10 +1262,12 @@ type filePayloads struct {
 // the covered gaps it returns and the reads verify each live candidate's
 // whole body. Corrupt records add their held runs as a cut for lower
 // versions only, so a pile of corrupt same-version records over one extent
-// can still re-query its shared uncovered runs per record. The body I/O is
-// bounded by the segments the open scans, never by the catalogued history.
-// The upgrade verifies each record lazily on its first read past the open
-// when a profile shows the open's body pass in one.
+// can still re-query its shared uncovered runs per record, and N corrupt
+// records of one version over N uncovered gaps can emit O(n²) runs and
+// drops. The body I/O is bounded by the segments the open scans, never by
+// the catalogued history. The upgrade verifies each record lazily on its
+// first read past the open when a profile shows the open's body pass in
+// one.
 func (ks *kindState) verifyPayloads(rd *reader, identity core.JournalID, scans []segmentScan, known map[index.RecordAt]bool) error {
 	files := map[core.FileID]*filePayloads{}
 	getFile := func(id core.FileID) *filePayloads {

@@ -1078,8 +1078,9 @@ func orderPendingTails(pending []core.SegmentID, scans map[core.SegmentID]*segme
 		}
 	}
 	type tailSpan struct {
-		rec    index.Record
-		maxEnd int64
+		rec        index.Record
+		maxEnd     int64
+		maxNumbers index.Numbers
 	}
 	for _, segs := range byFile {
 		if len(segs) < 2 {
@@ -1096,11 +1097,15 @@ func orderPendingTails(pending []core.SegmentID, scans map[core.SegmentID]*segme
 			})
 			sp := make([]tailSpan, len(sorted))
 			var maxEnd int64
+			var maxNumbers index.Numbers
 			for i, rec := range sorted {
 				if end := rec.Off + rec.Reach().Len; end > maxEnd {
 					maxEnd = end
 				}
-				sp[i] = tailSpan{rec: rec, maxEnd: maxEnd}
+				if rec.Numbers.Compare(maxNumbers) > 0 {
+					maxNumbers = rec.Numbers
+				}
+				sp[i] = tailSpan{rec: rec, maxEnd: maxEnd, maxNumbers: maxNumbers}
 			}
 			spans[seg] = sp
 		}
@@ -1108,6 +1113,9 @@ func orderPendingTails(pending []core.SegmentID, scans map[core.SegmentID]*segme
 			end := lower.Off + lower.Len
 			hi := sort.Search(len(sp), func(i int) bool { return sp[i].rec.Off >= end })
 			lo := sort.Search(hi, func(i int) bool { return sp[i].maxEnd > lower.Off })
+			if lo >= hi || sp[hi-1].maxNumbers.Compare(lower.Numbers) <= 0 {
+				return false
+			}
 			for i := lo; i < hi; i++ {
 				rec := sp[i].rec
 				reach := rec.Reach()
