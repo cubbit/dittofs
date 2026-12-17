@@ -142,7 +142,7 @@ func TestTestsRunUnderTheirLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// decision: a test's limit is reached once its script says it has written
+	// A test's limit is reached once its script says it has written
 	// its child's pid, not a second after the script starts: on a busy machine
 	// that second can pass before the script gets that far, and then there is
 	// no child to look for. The pid file exists as soon as the shell opens it,

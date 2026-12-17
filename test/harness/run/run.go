@@ -79,8 +79,9 @@ type Options struct {
 	self     string    // the dt {restart} runs; empty is this executable, and dt's own tests pass a dt they built
 }
 
-// limitFunc gives a cell's or a test's context, which its limit ends with
-// context.DeadlineExceeded, d after it starts.
+// limitFunc gives a cell's or a test's context, which its limit ends. The
+// default, context.WithTimeout, ends it with context.DeadlineExceeded d after
+// it starts; one that dt's own tests pass may end it on an event instead.
 type limitFunc func(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
 
 // testLimit gives the limitFunc of the test it's given.
