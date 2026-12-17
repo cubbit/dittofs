@@ -79,21 +79,15 @@ func soakList(seed uint64, count int) ([]uint64, error) {
 //
 // ponytail: a fixed list finds only what these seeds reach. Upgrade to a
 // time-boxed run of fresh seeds, each one logged, when the nightly budget
-// allows it or the list has found nothing for a month, and once the
-// quarantined seeds of the nightly list pass. A seed takes 0.2 to 0.5 s
+// allows it or the list has found nothing for a month. A seed takes 0.2 to 0.5 s
 // without -race; until then the nightly run replays seeds 1 to its
 // -soak.seeds.
 var soakSeeds = []uint64{1, 2, 10, 15, 17}
 
 // soakQuarantined are the seeds that do not gate: they run, but feed no count
-// of the list's floor, which they could not reach. Seeds 4, 5, 6, 16, 19, 24
-// and 36, of the nightly list, fail when a later process starts, after a
-// refusal to serve: the SMB open of a file finds the share frozen, a refusal
-// reconcileRefusal does not name. A seed that fails by reading wrong bytes is
-// not listed: that is a defect to report, not a flake.
-var soakQuarantined = map[uint64]bool{
-	4: true, 5: true, 6: true, 15: true, 16: true, 19: true, 24: true, 36: true,
-}
+// of the list's floor, which they could not reach. A seed that fails by
+// reading wrong bytes is not listed: that is a defect to report, not a flake.
+var soakQuarantined = map[uint64]bool{15: true}
 
 // The growth tolerated from the end of a seed's first round, the warm-up, to
 // the end of its last. Measured over seeds 1 to 40 without -race on a laptop
