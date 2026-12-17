@@ -5,10 +5,10 @@
 # Taken: through the host's runner, with the go test flags engine-bench measures with (-count=4 -benchtime=1x -tags=engine_bench -run ^$ -bench .) and -timeout=60m and DITTOFS_BENCH_DIR in the package directory.
 # Compare: benchstat -ignore commit,device-raw baseline.txt new.txt, since both lines change on every run and benchstat compares nothing without it.
 # The B9/stable-unheld lines carry no holds or shared: the unheld run holds nothing, so the bench no longer reports both 0 values, and they are cut from the lines measured here.
-# No headroom is set, since these figures miss RFC 8 section 15.4 in every run, and each miss is a design finding:
-#   transactions per burst, bounded at 1 per journal per burst, with one journal in this composition:
-#     B5/append 5, 4, 4 (#8139), B5/overwrite 5, 6, 5, 5 (#7823), B9/stable 10, 12, 12, 11 (#8139),
-#     B9/stable-unheld 8, 6, 9, 5 (#8139), B9/stable-held 9, 9, 7, 9 (#8139).
+# No headroom is set. The transactions per burst are reported, not a miss: RFC 8 section 15.4 bounds them at 1 per batch or marks write, never 1 per file or write, and how many batches a burst forms depends on when each Sync returns:
+#     B5/append 5, 4, 4, B5/overwrite 5, 6, 5, 5, B9/stable 10, 12, 12, 11,
+#     B9/stable-unheld 8, 6, 9, 5, B9/stable-held 9, 9, 7, 9.
+# These figures miss RFC 8 section 15.4 in every run, and each miss is a design finding:
 #   B7 fsync p99 within 2x of B5's: 3.18x of B5/overwrite at the medians, 2.32x to 3.93x across every pair of runs.
 #   B9 stable write p99 within 2x of unstable: 145x at the medians, 120x to 151x across every pair of runs.
 #   B9 stable-held write p99 within 2x of stable-unheld: 7.3x at the medians, 6.5x to 9.0x across every pair of runs.

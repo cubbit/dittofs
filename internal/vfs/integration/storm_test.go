@@ -54,18 +54,17 @@ func (z *stormSizer) next() (n, workers int64) {
 
 	// decision: from burst 2 on, N stays between half and twice the N before
 	// it. The limit bounds the expected k, not the real one: N sized for an
-	// expected k of 4 gives 2 after one step up and 8 after one step down, and
-	// the real k is about Poisson around it (41% under 2 at an expected 2, 18%
-	// over 10 at an expected 8), so a well sized burst one step off is often
-	// out of the window anyway. It stops one bad measurement from moving N far:
-	// one stalled burst asked for about 80 times the N before it (560 to 44 896,
-	// 7 doublings). The cost: a burst 1 too small by about 16 times reaches
-	// the window's centre (expected k 4) only at burst 5, and by about 40 times
-	// its edge (expected k 10) only there, so from somewhere between the two
-	// sizes fewer than the 4 of 7 bursts B7 needs are evaluated and the run
+	// expected k of 4 gives 8 after one step down, and the real k is about
+	// Poisson around it (18% over 10 at an expected 8), so a well sized burst
+	// one step off is sometimes over the window's top of 10 anyway; a burst
+	// under the target is still evaluated. It stops one bad measurement from
+	// moving N far: one stalled burst asked for about 80 times the N before it
+	// (560 to 44 896, 7 doublings). The cost: a burst 1 too small by about 40
+	// times reaches the window's top (expected k 10) only at burst 5, so from
+	// that size fewer than the 4 of 7 bursts B7 needs are evaluated and the run
 	// fails. With the running chmods counted, a replay of the bench host's
-	// logged runs puts bursts 2 and 3 inside 2 to 10 in all of them, so no
-	// larger step is needed. Overturned if bursts 2 and 3 stay out of 2 to 10.
+	// logged runs puts bursts 2 and 3 at k 10 or under in all of them, so no
+	// larger step is needed. Overturned if bursts 2 and 3 stay over 10.
 	if z.prevN > 0 {
 		n = min(max(n, z.prevN/2, benchWriters), 2*z.prevN, b7Files)
 	}
