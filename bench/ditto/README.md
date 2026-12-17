@@ -224,9 +224,9 @@ The script's internal `--in-namespace` part runs only as the test's own run star
 network and mount namespaces, which neither PID 1 nor its parent is in, with root as that parent.
 It refuses when it cannot read those. That keeps a stray call off the caller's `/run` and
 network. It is no boundary against a user who can change the files above, nor against a caller
-that a privileged service already put in private network and mount namespaces under a root
-parent, when sudo runs the command in its own process instead of as its child: the part then runs
-in those namespaces.
+already in private network and mount namespaces whose parent is or becomes root's, as when its
+own parent exits and a root reaper adopts it, if sudo runs the command in its own process instead
+of as its child: the part then runs in those namespaces.
 
 It exports a scratch directory under `/var/tmp` from knfsd on 127.0.0.1, mounts it with the
 knfsd target's options, stops the server while the client holds dirty pages, and passes when

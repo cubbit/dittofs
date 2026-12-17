@@ -20,11 +20,11 @@
 #
 # It needs root, the kernel's NFS server and client, unshare, ip, mount, rpcbind, knfsd's tools
 # and mount.nfs, an NFS client with the shutdown file, and /proc of its own PID namespace; without
-# one it says which and exits 75, which dt reports as a command that ran nothing. Run by a user other than root, as a queued
-# job is, it first runs itself under sudo -n with --can-sudo, which only checks that it is root,
-# then again under sudo -n with no arguments for the test; when sudo refuses the check, it exits
-# 75. On every exit it shuts down, kills and unmounts what it started, then stops its servers,
-# and fails if anything of its own is left.
+# one it says which and exits 75, which dt reports as a command that ran nothing. Run by a user
+# other than root, as a queued job is, it first runs itself under sudo -n with --can-sudo, which
+# only checks that it is root, then again under sudo -n with no arguments for the test; when sudo
+# refuses the check, it exits 75. On every exit it shuts down, kills and unmounts what it started,
+# then stops its servers, and fails if anything of its own is left.
 #
 # A sudoers rule that lets a user run only this script names its path alone, which allows both
 # commands. A rule that pins the arguments has to allow --can-sudo and no arguments: one that
@@ -38,9 +38,10 @@
 # The --in-namespace part runs only as the run below starts it: in new network and mount
 # namespaces, which neither PID 1 nor its parent is in, with root as that parent. It refuses when
 # it cannot read those. That keeps a stray call off the caller's /run and network. It is no
-# boundary against a user who can change the files above, nor against a caller that a privileged
-# service already put in private network and mount namespaces under a root parent, when sudo runs
-# the command in its own process instead of as its child: the part then runs in those namespaces.
+# boundary against a user who can change the files above, nor against a caller already in private
+# network and mount namespaces whose parent is or becomes root's, as when its own parent exits and
+# a root reaper adopts it, if sudo runs the command in its own process instead of as its child:
+# the part then runs in those namespaces.
 #
 # Usage: bench/ditto/unmount_root_test.sh
 
@@ -185,8 +186,9 @@ fi
 # Only the run above starts this part, as its child, in the namespaces its unshare makes, which
 # neither PID 1 nor that run, its parent and root, is in. Anywhere else its mounts would cover the
 # caller's /run and its server would start on the caller's network. A sudo that runs the command
-# in its own process leaves the caller's process as the parent, hence the parent's uid. A link or
-# a status it cannot read refuses too.
+# in its own process leaves the caller's process as the parent, hence the parent's uid. It reads
+# the real uid: a parent that holds root only as its effective uid, as a setuid helper does, is
+# not that run. A link or a status it cannot read refuses too.
 new_ns() {
     local me p1 pp
     me="$(readlink "/proc/self/ns/$1")" p1="$(readlink "/proc/1/ns/$1")" pp="$(readlink "/proc/$PPID/ns/$1")"
