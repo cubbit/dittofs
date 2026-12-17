@@ -31,7 +31,9 @@ import (
 // Mode. Its codec's Config.Census answers for each block its puts store,
 // since Put.Stored carries only the ranges. A row may close the syncer
 // itself, so the opener's cleanup accepts Close's closed refusal, an error
-// wrapping remote.ErrInvalid, as the in-memory opener's does.
+// wrapping remote.ErrInvalid, as the in-memory opener's does. A Hold's wait
+// ends once the call's ctx does, so a row that fails holding a call lets
+// the syncer's Close drain.
 type Opener func(t *testing.T, m Mode) (e Env, ok bool)
 
 // Mode is what a row asks of the chain the opener builds.

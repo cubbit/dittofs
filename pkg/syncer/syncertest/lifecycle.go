@@ -575,11 +575,12 @@ func noSrcCallAfterUpload(t *testing.T, e Env) {
 		putDone, gate, done, held := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
 
 		// A row that fails before it opens the gate opens it as it ends, so
-		// the attempt returns rather than hold the syncer's Close.
+		// the attempt returns rather than hold the syncer's Close; a row that
+		// passes opens it below.
 		open := sync.OnceFunc(func() { close(gate) })
 		defer open()
 
-		// held closes once the store has read the bytes before the hold,
+		// held closes once the store has read up to the hold,
 		// or once the put or the Upload has returned short of it.
 		hold := sync.OnceFunc(func() { close(held) })
 
@@ -622,8 +623,8 @@ func noSrcCallAfterUpload(t *testing.T, e Env) {
 		if tc.cancel {
 			e.Wait(held)
 
-			if moved.Load() < chunkLen {
-				t.Fatalf("%s: the put returned after %d calls having moved %d bytes, want it held at body byte %d", tc.name, calls.Load(), moved.Load(), chunkLen)
+			if n := moved.Load(); n < chunkLen {
+				t.Fatalf("%s: the put returned after %d calls having moved %d bytes, want it to read up to its hold at body byte %d", tc.name, calls.Load(), n, chunkLen)
 			}
 
 			cancel()
