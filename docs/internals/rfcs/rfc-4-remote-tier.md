@@ -2484,9 +2484,9 @@ namespace, with the production client configuration of [Appendix C.3](#C.3%20How
    of a prefix: the first open on a client to prove it keeps the choice, and
    every later open on that client takes it without proving again; a proof that
    fails or finds integrity missing is not kept. On a versioned bucket the
-   cleanup leaves noncurrent versions of the put limit's size on each open that
-   runs the large proof, one or two, and on every open the later steps' small
-   ones and a delete marker for each check key.
+   cleanup leaves noncurrent versions on each open that runs this step, at most
+   two of the put limit's size, and on each open the later steps' small ones and
+   a delete marker for each check key.
 2. Put a 10-byte object in the configured storage class; get it at once, and
    expect it back, with that class reported (no class reported reads as
    `STANDARD`) and on [Appendix C.1](#C.1%20Required%20service%20features)'s list of classes
