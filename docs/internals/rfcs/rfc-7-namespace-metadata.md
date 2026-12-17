@@ -2453,7 +2453,8 @@ otherwise commit after it and overwrite it with their own times.
 A `SetAttrs` that sets `Modify` or `Access` to a given time **MUST** be applied
 through an existence commit ([§2.5](#2.5%20Where%20%60size%60%20lives)) that first commits every write to the file
 staged before it and then applies the given times in the same transaction, after
-them. Writes staged later advance `Modify` as any write does. Nothing is carried
+them. A write, truncate or clone staged later sets `Modify` to its own time, even
+past a time set in the future, as POSIX has a write set it to now. Nothing is carried
 through the journal: once that commit lands no earlier write remains to overwrite
 the value, and recovery re-applies only writes above the file's `Applied`
 ([RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)), all of which came later. The cost is one journal sync and one
