@@ -491,14 +491,14 @@ test/journal/trace.yaml   T20.3 "stranded tag salvaged after serving": its reaso
 - **Covers:** R24, R25, R32 (RFC 13's salvage leg).
 - **Deliverables:** `Deps.SalvagePath string`, the bootstrap's `salvage.path`, empty when unset. In
   `salvagepath.go`, `checkSalvagePath(path string, journals []string, id func(string) (pathID,
-  error)) error`, a pure comparison of each journal's `pathID` (device, mount source, device-mapper
-  leaves) against the path's, naming the journal it shares with and what it shares, beside the
+  error)) error`, a pure comparison of each journal's `pathID` (device, the pool or filesystem
+  sharing its free space, the leaf block devices or disks) against the path's, naming the journal it shares with and what it shares, beside the
   pure macOS and Windows parses. In `salvagepath_sysfs.go`, built on every platform, the Linux
   reader over an `fs.FS` rooted at `/`, so a test hands it a recorded tree, fed by
   `salvagepath_linux.go`'s stat; in `salvagepath_darwin.go` and `salvagepath_windows.go`, D6's
   thin calls into the OS feeding those parses. No `salvagepath_other.go`: like the journal, the engine
   does not build on any other platform, so a `decision:` in `salvagepath.go` says a platform
-  joining RFC 28 Appendix A adds its reader there. `Start` runs the check once,
+  joining RFC 28 Appendix A adds its reader. `Start` runs the check once,
   after the journals are listed and before serving; a refusal is logged at `Warn` and kept on the
   engine as the export's failure for T20.3, and `Start` goes on. Consumed by T20.3.
 - **Acceptance criteria:**
@@ -526,8 +526,9 @@ test/journal/trace.yaml   T20.3 "stranded tag salvaged after serving": its reaso
   over the unit fixture, the journal in `t.TempDir()` and the path beneath the working directory
   (in the journal's directory on Windows, whose working directory may lie on another volume):
   `Start` returns nil, the shares serve, and the kept refusal names the journal, whether the two
-  share a device or the journal's cannot be checked (catches a refusal that stops the node, R25,
-  R32). No
+  share a device or the journal's cannot be checked; without `CI`, a host where the two lie on
+  separate disks or the working directory cannot be checked skips (catches a refusal that stops
+  the node, R25, R32). No
   test double.
 - **Rules:** rule 8, the recorded trees; rule 9, D6's `decision:` markers.
 
