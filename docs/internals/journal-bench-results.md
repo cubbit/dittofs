@@ -304,7 +304,12 @@ overwrite-flush p50 1.387 ms, p99 1.610 ms — the probe that moved under the ba
 
 The index-only J3 row (`BenchmarkJ3_IndexPointLookup`) landed after both recorded fulls; the
 point-lookup target is judged on it, and the `ReadAt` rows above stay the end-to-end upper
-bound.
+bound. A by-hand run of that row on 2026-12-17, full scale and ten counts of one iteration
+each under the host's run lock (commit `c796df22f`, box lines: AMD Ryzen 7 PRO 8700GE, 64 GB;
+Linux 7.0.0-48-generic, amd64; ext4 on `/dev/md2`, `rw,relatime`; sync bound 1 s; segment cap
+256 MiB; device-raw 4 KiB overwrite-flush p50 1.378 ms, p99 1.674 ms), gives medians of
+190 / 176 ns per lookup at 10^3 extents and 466 / 476 ns at 10^6 in one file / spread over
+1,000 files, one allocation a lookup: the point-lookup target at 10^6 is met.
 
 Read the two tables with the device's own state in each: the raw probe moved from p50 3.08 ms
 (baseline) to 1.39 ms (reference), so a pair of runs cannot name a cause. What survives the
