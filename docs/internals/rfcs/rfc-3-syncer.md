@@ -498,7 +498,7 @@ from every flow on it ([§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work)).
 
 `name` is the block's name ([RFC 2 §4.2](rfc-2-carver.md#4.2%20A%20block)). With `want` it is everything
 [RFC 4 §3.4](rfc-4-remote-tier.md#3.4%20Every%20read%20is%20verified%20by%20the%20codec)'s verified read needs. The syncer passes both through and **MUST NOT**
-interpret them, except to sum the lengths of `want` for scheduling ([§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows)).
+interpret them, except to sum the lengths of `want` for scheduling ([§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows)), to resume a fetch ([§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports)) and to join one ([§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch)).
 
 **Both directions stream, one chunk at a time.** The header indexes every
 chunk's body with its plaintext hash, each body decodes on its own
