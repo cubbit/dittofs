@@ -181,7 +181,7 @@ rows' own assertions are RFC 8 §15's text; a row's requirement here names the l
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R20 | `Start` opens the journal of each device `Deps.Devices` names, and a share gets its handle on the journal it lives on, counts in that journal's floor only and is forgotten there | MUST | RFC 8 §2.1, §2.3, §2.5 step 1, §2.6; RFC 11 §2.1 | T19.6 |
-| R21 | A share refused on one device does not fail `Start`; the other devices' shares serve | MUST | RFC 8 §2.5 | T19.6, T19.7 |
+| R21 | A share refused on one device does not fail `Start`; the other devices' shares serve. Except: a device with nothing recorded and neither a journal nor a segment in its directory fails `Start` as uninitialised | MUST | RFC 8 §2.5 | T19.6, T19.7 |
 | R22 | Once a retried open succeeds, the engine attaches the journal's shares as a bound share is, raises their incarnations at attach, runs steps 3 to 6 and step 7's reseed for that journal, serves each file once step 3 has run for it, and then clears the condition | MUST | RFC 8 §2.5 | T19.7 |
 | R23 | §2.5 unsuitable journal at start (two devices), and §2.5 unread range at start but its acknowledged-range leg (D9) | test row | RFC 8 §15.1 | T19.7 |
 

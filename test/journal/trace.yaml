@@ -22,6 +22,12 @@ rfc1 / 9.4 / A / "refusal":
 rfc1 / 9.4 / A / "unsuitable storage refused":
   owner: epic 7
   reason: 'Init and Open refuse what epic 3''s Appendix A probes reject'
+rfc1 / 9.4 / A / "compressed directory refused":
+  owner: epic 7
+  reason: 'Init and Open refuse what epic 3''s Windows probe (T3.12) rejects: a compressed directory'
+rfc1 / 9.4 / A / "compressed segment refused":
+  owner: epic 7
+  reason: 'Open refuses what epic 3''s Windows probe (T3.12) rejects: a compressed segment'
 rfc1 / 9.4 / A / "a failed number is never issued again":
   owner: epic 7
   reason: 'T7.6 rebuilds the counters at reopen; the row''s test lands with it'
@@ -131,6 +137,9 @@ rfc1 / 9.4 / B / "freed means freed":
   tests: [TestRFC1B_FreedMeansFreed]
 rfc1 / 9.4 / B / "storage returned":
   tests: [TestRFC1B_StorageReturned]
+rfc1 / 9.4 / B / "unlink fails, then succeeds":
+  owner: epic 9
+  reason: 'the retire path keeps no unlink_failures counter yet; the change that adds it brings a conformance test for the row'
 rfc1 / 9.4 / B / "reclaim not starved":
   tests: [TestRFC1B_ReclaimNotStarved]
 rfc1 / 9.4 / B / "removals do not wait on offload":

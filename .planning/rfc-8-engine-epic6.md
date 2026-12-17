@@ -241,9 +241,9 @@ subtasks and tests can cite them. Sections are RFC 8's unless named.
 | R13 | `New` opens nothing; `Start` runs its steps in order, each complete before the next; a failing step closes in reverse what earlier steps opened and returns its error, so the engine is serving or as built | invariant | §2.5 | T6.3 |
 | R14 | The engine opens each journal itself through `Deps.Open`, with the floor and the identity read from the store; start never creates a journal | invariant | §2.5 step 1 | T6.3 |
 | R15 | The floor a journal opens with is at least every share's version floor and version limit (D5) | invariant | §2.5 step 1, §2.7; RFC 28 §3.1; RFC 1 §3, §4.3 | T6.3, T6.7 |
-| R16 | A journal missing or foreign where one is recorded (an `Open` with a recorded `expect` answering `ErrNoJournal`, an `IdentityError` or `ErrUnidentified`): every share on that device (D10) is refused, each named in `Stats` with its device, and `Start` does not fail for it | MUST | §2.5 step 1, RFC 28 §3.4 | T6.3 |
+| R16 | A journal missing or foreign where one is recorded (an `Open` with a recorded `expect` answering `ErrNoJournal`, an `IdentityError` or `ErrUnidentified`): every share on that device (D10) is refused, each named in `Stats` with its device, and `Start` does not fail for it; zero `expect`: see R18 | MUST | §2.5 step 1, RFC 28 §3.4 | T6.3 |
 | R17 | The directory of a missing or foreign journal is never opened as a new journal until an operator acknowledges the loss | MUST NOT | §2.5 step 1, RFC 28 §3.4 | T6.3 |
-| R18 | An `Open` with no identity recorded for this node's device (zero `expect`) always fails. When the directory holds a journal, every share on that device is refused by name, `Stats` naming the device and the journal identity and installation ID the error names, and `Start` does not fail: the journal is foreign, or of this installation and not recorded (a changed node identity or directory, an interrupted `Init`), never the metadata store lost, and it serves only once `RecordJournal` records it, at a later start. When it holds none, `Start` fails as uninitialised | invariant | §2.5 step 1, RFC 28 §3.4 | T6.3 |
+| R18 | An `Open` with no identity recorded for this node's device (zero `expect`) always fails. When the directory holds a journal, every share on that device is refused by name, `Stats` naming the device and the journal identity and installation ID the error names, and `Start` does not fail: the journal is foreign, or of this installation and not recorded (a changed node identity or directory, an interrupted `Init`), never the metadata store lost, and it serves only once `RecordJournal` records it, at a later start. When it holds a segment but no `format` file, `Open` answers `ErrUnidentified`: every share on that device is refused by name and `Start` does not fail, and the directory is never opened as a new journal. When it holds none, `Start` fails as uninitialised and creates nothing | invariant | §2.5 step 1, RFC 28 §3.4 | T6.3 |
 | R19 | A share whose removal has reached its offload step is never attached at start; once the journal is open and before any share attaches, `Forget` runs for every tag `Stats` names whose share's removal reads forgotten | invariant | §2.5 step 1, §2.3 | T6.3 |
 | R20 | Before any version is issued, every served share's limit is written at the journal's next version plus one block, and passed with `SetVersionLimit` only once every write of it has committed; the floor at `Open` and every mark keep the epoch half zero | MUST | §2.5 step 1, §2.7, RFC 1 §4.3 | T6.3, T6.7 |
 | R21 | An error a check meets at `Open`, rather than a refusal it makes, fails `Start` as any failing step does | invariant | §2.5 (`decision:`) | T6.3 |
@@ -634,8 +634,9 @@ name that rewrite, the offload plan's T19.6 does it (D10).
   unidentifiable (`ErrNoJournal`, `ErrIdentityMismatch`, `ErrUnidentified`) refusing its
   shares by name and raising `journal_lost` (R16); with zero `expect`, a directory holding
   a journal refusing the device's shares by name as not recorded, naming the identity and
-  installation ID the error names, and one holding none failing `Start` as uninitialised
-  (R18); any other error failing
+  installation ID the error names, one holding a segment and no `format` file
+  (`ErrUnidentified`) refusing the device's shares by name with `Start` going on, and one
+  holding none failing `Start` as uninitialised (R18); any other error failing
   `Start` (R21); `Tags`' forgotten tags forgotten, its offloaded ones not attached, and both
   kept in the table in D9's removed state (R19, D2); each share
   given a handle on the journal its shard's record names (D10), at the larger of its floor
@@ -663,7 +664,10 @@ name that rewrite, the offload plan's T19.6 does it (D10).
   the error mapped before `expect` is read, and a changed node identity taken for a lost
   store, R18); with a recorded `expect`, an
   `Open` answering `ErrUnidentified`: the device's shares refused by name and `Start`
-  succeeds (R16); one device recorded as B, with share Y's shard naming B and share X's
+  succeeds (R16); a device with no recorded identity whose directory holds a segment and no
+  `format` file, which `Open` with zero `expect` answers with `ErrUnidentified`: the
+  device's shares refused by name, `Start` succeeds, and nothing is created in the
+  directory (R18); one device recorded as B, with share Y's shard naming B and share X's
   naming A, as after a re-initialisation whose rewrite was missed: X is refused by name with
   no `Share` call on any journal, Y serves, and `Start` succeeds (catches a share given its
   device's journal without its shard's identity matched, D10); an `Open` that returns an

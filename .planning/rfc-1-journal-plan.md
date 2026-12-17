@@ -884,7 +884,7 @@ Subtasks, numbered and named as their issues and the epic 3 document have them. 
 - T3.9 Platform, macOS: F_FULLFSYNC and F_PREALLOCATE (#3477)
 - T3.10 Platform, Windows: share-delete, FlushFileBuffers, directory flush, allocation (#3478)
 - T3.11 Probes, Linux: mount options, copy-on-write and Btrfs subvolume (#3479)
-- T3.12 Probes: Windows cache-flush policy (#3480)
+- T3.12 Probes: Windows cache-flush policy and NTFS compression (#3480)
 
 ### Epic 4 — Placement index and versions ⛔ (12 subtasks, B)
 

@@ -160,8 +160,9 @@ or the check and the later epic acts on it.
 | Appendix A | "Open **MUST** refuse a copy-on-write filesystem mounted without cache flushes (`nobarrier` on Btrfs)" | 3.11; epic 7 |
 | Appendix A | "Open **MUST** refuse a filesystem mounted without cache flushes where the mount options say so (`nobarrier` or `barrier=0` on ext4, `nobarrier` on older XFS)" | 3.11; epic 7 |
 | Appendix A | "Open **MUST** refuse a volume whose write-cache buffer flushing is turned off by policy, where the platform reports it" | 3.12; epic 7 |
+| Appendix A | "The journal's directory and its segments **MUST NOT** have NTFS compression": a directory refused at `Init` and at open, a segment at open | 3.12; epic 7 |
 | Appendix A | "The same check **MUST** refuse a directory that holds a file without the attribute" | 3.11; epic 7 |
-| Appendix A | "**Every refusal of this appendix is made at `Init` as well as at open**, and returns `ErrUnsuitableStorage`", `Init` "before it creates any file and before it checks that the directory is empty"; open "before it writes anything, and not on a directory that does not exist" | 3.11, 3.12 (the probe); epic 7 (`Init` and open call it, and return the error) |
+| Appendix A | "**Every directory refusal of this appendix is made at `Init` as well as at open**", the compressed-segment refusal at open only, each returning `ErrUnsuitableStorage`, `Init` "before it creates any file and before it checks that the directory is empty"; open "before it writes anything, and not on a directory that does not exist" | 3.11, 3.12 (the probe); epic 7 (`Init` and open call it, and return the error) |
 
 ---
 
@@ -762,19 +763,27 @@ commits its fuzz target with a seed corpus, and every golden vector follows D1.
 - **Rules:** 2: does not apply (the mount table is the kernel's, not the journal's bytes).
   8: does not apply in CI: recorded mount tables. 9: `decision:` for D10.
 
-### 3.12 Probes: Windows cache-flush policy
+### 3.12 Probes: Windows cache-flush policy and NTFS compression
 
 - **Owner:** A. **Depends on:** 3.11.
 - **Deliverables:** `Check` on Windows refusing a volume whose write-cache buffer flushing is
   turned off by policy. The verdict from a device answer is portable, in `cachepolicy.go`,
   so its recorded-answer test runs on Linux CI; only the device query is Windows-only.
+  `Check` on Windows also refuses a directory with `FILE_ATTRIBUTE_COMPRESSED`, and a
+  per-segment probe refuses a segment with it, both read through the recorded call table,
+  which gains `GetFileAttributes`; epic 7 calls the segment probe at open, as D8 wires
+  `Check`. The attribute is never cleared.
 - **Requirements:**
   - RFC 28 Appendix A: "Open **MUST** refuse a volume whose write-cache buffer flushing is
     turned off by policy, where the platform reports it".
+  - RFC 28 Appendix A: "The journal's directory and its segments **MUST NOT** have NTFS
+    compression" and "It **MUST NOT** clear the attribute itself".
 - **Done when:**
   - in `TestCheckWriteCachePolicy`, against recorded device answers, the policy-off case
     refuses, and the policy-on and not-reported cases pass (RFC 28 Appendix A: "where the
-    platform reports it").
+    platform reports it");
+  - against recorded attributes, a compressed directory and, in an uncompressed directory,
+    one compressed segment each refuse with `ErrUnsuitableStorage` naming the path.
 - **Rules:** 2: does not apply, the answers are the platform's. 8: does not apply in CI:
   recorded answers.
 
@@ -832,7 +841,7 @@ flowchart TD
     T7 --> T9["3.9 macOS"]
     T7 --> T10["3.10 Windows"]
     T7 --> T11["3.11 Linux probes"]
-    T11 --> T12["3.12 Windows cache policy"]
+    T11 --> T12["3.12 Windows cache policy, compression"]
   end
   S2 --> T1 & T7
   RAW["2.13a raw, #3381"] -.-> T1 & T2 & T3 & T4 & T5
