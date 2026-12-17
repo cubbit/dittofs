@@ -507,7 +507,7 @@ pkg/syncer/
   - Chunk 1 is yielded while the get is held at chunk 2's first body byte.
   - An error ends the stream after one yield; chunks yielded before it were verified, and their
     bytes are owed only until the next iteration, which is the error: a caller that needs them
-    later calls `Keep`. Decided by the user on 2026-12-17: a chunk failing verification is decoded
+    later copies them, since the syncer clears `Keep` (D1). Decided by the user on 2026-12-17: a chunk failing verification is decoded
     into the buffer the chunk before it was lent in, so that chunk's bytes change before the
     `ErrCorrupt` is yielded.
   - Leaving the loop after one chunk ends the store's read and returns the slot, under the leak
