@@ -269,7 +269,7 @@ func TestACloneAcrossDevicesIsRefused(t *testing.T) {
 // whose shard names a journal the device does not hold is refused at its
 // Bind, as the start refuses it.
 func TestABindOnOneDeviceMatchesItsJournal(t *testing.T) {
-	f := enginetest.New(t, enginetest.WithJournalPerDevice())
+	f := enginetest.New(t, enginetest.WithDevices(1))
 	foreign := enginetest.AddShare(t, f.FS.Store, "foreign", 0)
 	f.Place(foreign, journal.JournalID{0xee})
 	const want = "name no journal of this node's devices"
@@ -388,10 +388,10 @@ func TestEachDeviceOpensAtItsOwnSharesFloor(t *testing.T) {
 	}
 }
 
-// Without per-device journals, the default, a Bind reads no share's journals:
-// a share whose shard names a foreign journal binds on the one device, as
-// before per-device journals.
-func TestADefaultBindReadsNoShareJournals(t *testing.T) {
+// Without per-device journals, the default, a Bind ignores a share's
+// journals: a share whose shard names a foreign journal binds on the one
+// device, as before per-device journals.
+func TestADefaultBindIgnoresShardJournals(t *testing.T) {
 	u := newUnit(t)
 	c := enginetest.AddShare(t, u.fs.Store, "c", 0)
 	if err := metadatatest.PlaceShard(t.Context(), u.fs.Counts, u.fs.Store, c.ID, c.Shard, [16]byte{0xee}); err != nil {
@@ -399,5 +399,23 @@ func TestADefaultBindReadsNoShareJournals(t *testing.T) {
 	}
 	if err := u.e.Bind(t.Context(), c); err != nil {
 		t.Errorf("Bind on a default node of a share naming a foreign journal = %v, want nil", err)
+	}
+}
+
+// Without per-device journals, the default, Start ignores a share's journals:
+// a share whose shard names a foreign journal is served on the one device,
+// and Stats names no served share's device, as before per-device journals.
+func TestADefaultStartIgnoresShardJournals(t *testing.T) {
+	f := enginetest.New(t)
+	f.RestartAfter(func() { f.Place(f.Share, journal.JournalID{0xee}) })
+	sh := f.E.Stats().Shares[f.Share.ID]
+	if sh.Refused != nil {
+		t.Errorf("default Start refused a share naming a foreign journal: %v, want it served", sh.Refused)
+	}
+	if sh.Device != "" {
+		t.Errorf("Stats names served share %v's device %q, want none", f.Share.ID, sh.Device)
+	}
+	if got := f.E.Stats().Journals[f.Dir].TagShares[f.Share.Tag]; got != f.Share.ID {
+		t.Errorf("device %s's tag %d is attached to share %v, want %v", f.Dir, f.Share.Tag, got, f.Share.ID)
 	}
 }

@@ -59,12 +59,6 @@ func (e *Engine) place(ctx context.Context) (placement, error) {
 	p.tags = tags
 
 	for id, r := range tags {
-		if !e.d.JournalPerDevice {
-			p.of[id] = e.d.Devices[0] // the one device Start allows
-
-			continue
-		}
-
 		dir, err := deviceOf(e.d.Devices, p.ids, r.Journals)
 		if err != nil {
 			p.unplaced[id] = fmt.Errorf("share %v: %w", id, err)
