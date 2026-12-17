@@ -5,23 +5,23 @@ Decisions checked against: the palace, the RFCs, `.planning/` and the code's mar
 
 ## 1. Summary
 
-| Lens | High | Med | Low | Questions | Refuted | Unverified |
-| --- | --- | --- | --- | --- | --- | --- |
-| simplify | 0 | 0 | 7 | 1 | 3 | 0 |
-| structure | 0 | 0 | 6 | 0 | 3 | 0 |
-| tests | 0 | 1 | 7 | 0 | 1 | 0 |
-| bugs | 0 | 0 | 2 | 0 | 0 | 0 |
-| security | 0 | 0 | 1 | 0 | 0 | 0 |
-| slop | 0 | 0 | 4 | 1 | 0 | 0 |
-| docs | 0 | 6 | 5 | 0 | 1 | 0 |
-| practices | 0 | 0 | 7 | 1 | 0 | 0 |
+| Lens | High | Med | Low | Questions | Refuted | Known | Unverified |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| simplify | 0 | 0 | 7 | 1 | 3 | 0 | 0 |
+| structure | 0 | 0 | 6 | 0 | 3 | 0 | 0 |
+| tests | 0 | 1 | 7 | 0 | 1 | 0 | 0 |
+| bugs | 0 | 0 | 2 | 0 | 0 | 0 | 0 |
+| security | 0 | 0 | 1 | 0 | 0 | 0 | 0 |
+| slop | 0 | 0 | 4 | 1 | 0 | 0 | 0 |
+| docs | 0 | 5 | 5 | 0 | 2 | 1 | 0 |
+| practices | 0 | 0 | 7 | 1 | 0 | 1 | 0 |
 
-59 findings, two of them already known (#5259). Nothing is high. 46 survived the verifier, 37
-once the ones several lenses found are merged, in 8 epics of about 11.5 man-days.
+59 findings, two of them already known (#5259). Nothing is high. 45 survived the verifier, 36
+once the ones several lenses found are merged, in 8 epics of about 11.5 man-days. docs-7 was
+refuted in review.
 
-The worst is documentation: six passages of `docs/internals/smb-protocol.md` and
-`architecture.md` describe the deleted v1 adapter (its handlers, credit windows, choke points and
-config keys) as the code that runs today. Next come tests that cannot fail: two refusal rows that
+The worst is documentation: five passages of `docs/internals/smb-protocol.md` describe the
+deleted v1 adapter (its handlers, credit windows and config keys) as the code that runs today. Next come tests that cannot fail: two refusal rows that
 another check refuses first, and a freshness test whose seed fails for the wrong reason. The
 codec generator has two checks that fail open on tag layouts no type uses yet, and `FuzzRecord`,
 the fuzz target of the first parser a client reaches, never runs past its seeds. The rest is
@@ -97,9 +97,10 @@ check against an oracle of their own. Every lens ran.
 
 - **tests-1** (med) `internal/adapter/smb/wire/codec_test.go:431`: two "past their maximum" rows
   cannot fail. "negotiate contexts past their maximum" (count 17) and "dialects past their
-  maximum" (65 dialects) claim more data than the 162-byte body holds, so `errOffset` and
-  `errBody` refuse them before the maximum check is reached, and the loop only checks
-  `err == nil`. Why: remove the decode-side maximum checks, the bound on what a peer can make
+  maximum" (65 dialects) are refused by the maximum check today (`Chain` and `Next` check it
+  first, codec.go:296 and :162), but both also claim more data than the 162-byte body holds, so
+  with that check removed `errOffset` (the contexts) and `errBody` (the dialects) refuse them
+  instead, and the loop only checks `err == nil`. Why: remove the decode-side maximum checks, the bound on what a peer can make
   the server allocate, and both rows stay green (`CLAUDE.md`, "A test must be able to fail").
   Fix: give each input the bytes its claim needs, export the sentinels through
   `export_test.go`, and assert `errors.Is(err, wire.ErrMax)` per row. Verified: confirmed against
@@ -176,11 +177,6 @@ check against an oracle of their own. Every lens ran.
   of it runs, and line 1027 of the same doc says the adapter serves no command. Fix: a design
   banner at the top, as `architecture.md` has, and "the design has" for "DittoFS implements".
   Verified: confirmed.
-- **docs-7** (med) `docs/internals/architecture.md:180`: the ownership checks are said to live at
-  choke points in `response.go`, `handlers/auth_helper.go` and `pending/pending_registry.go`;
-  none exist, and the router checks nothing yet. Fix: mark the SMB bullets as RFC 22 design to
-  build. Verified: confirmed for the choke-point bullets; the durable-handle lines further down
-  sit under the doc's design banner and were refuted.
 - **docs-4** (low) `docs/internals/smb-protocol.md:230`: the READ buffer pool names
   `internal/adapter/pool` and `SMBResponseBase.ReleaseData`, neither of which exists. Fix:
   delete it or point to RFC 20 §5.3. Verified: downgraded to low; the note just above it already
@@ -194,8 +190,8 @@ check against an oracle of their own. Every lens ran.
   carried session and tree into the reply (`AppendReply` copies the request's). Fix: say what a
   caller must do once those readers exist. Also: slop-2. Verified: confirmed, narrowed: the
   plan reference on line 99 is known (#5259 point 5).
-- **docs-11** (low) `internal/adapter/smb/wire/gen/gen.go:126`: the generator's docs (and
-  main.go:1) say every declared struct gets the full codec; only tagged structs and the ones they
+- **docs-11** (low) `internal/adapter/smb/wire/gen/gen.go:126`: the generator's doc says every
+  declared struct gets the full codec (main.go:1 reads the same way, more softly); only tagged structs and the ones they
   hold do, and a held struct gets no `DecodeWire` or `EncodeWire`. Fix: say so. Verified:
   confirmed.
 - **docs-13** (low) `internal/adapter/smb/wire/header.go:1`: wire's package doc leaves out the
@@ -291,7 +287,9 @@ Known: practices-1 is #5259 (point 5).
   text, which puts E3 at Testing P1; if v1.0's first use case is NFS, E3 is Testing P2. Which
   holds, and should the file follow the milestone?
 - **The docs, E5**: rewrite `smb-protocol.md`'s v1 sections now, or give the doc a design banner
-  until the RFC 22 epics resume?
+  until the RFC 22 epics resume? And its priority: `priorities.md`'s User documentation covers
+  `docs/guide/`, the README and the CLI help, and Architecture covers the RFCs, so no rule matches
+  `docs/internals` pages that are not RFCs. The file says to leave it unset and ask a person.
 - **#5259**: E1 deletes `structMax`, which also settles the structMax part of #5259's point 5.
   Close that part with E1, or keep #5259 as it is and file the `[]uint16` doubling beside it?
 
@@ -306,6 +304,7 @@ Known: practices-1 is #5259 (point 5).
 | structure-3 | the generator cannot write into package wire | it fails loudly at build time, no shared type exists, and the plan puts each command's codec in `ops/` |
 | structure-5 | wire calls the record a "message" | MS-SMB2 2.1 names the Direct TCP payload SMB2Message; wire follows the spec |
 | tests-6 | the concurrency test shares no state | `unit` runs with `-race`, so a shared write added later is flagged, which sequential calls would not do |
+| docs-7 | `architecture.md`'s choke points name files that do not exist | the section opens (`architecture.md:167`) by saying its choke points and the durable-handle flow name v1's adapters, deleted on this branch; refuted in review |
 | docs-12 | RFC 20 §5.1's tag example has no `max=` | the table shows one tag key per row; the row above shows `max`, and §5.2 states the rule |
 
 ## 6. Unverified: needs a run
@@ -323,7 +322,7 @@ None: every verdict was reached by reading.
 | E2 | Security (a board draft) | security-1 | 0.25 | none | board draft | Bugs P3.1 |
 | E3 | Wire decoding tests that can fail, and fuzzing past the seeds | tests-1, practices-2, tests-2, practices-7, tests-9, slop-1 | 3 | E1 | test | Testing P1 (see §4) |
 | E4 | Tests that guard nothing, and tests of a server production never builds | tests-8, tests-4, tests-5, tests-7 | 1.25 | none | test | Testing P3 |
-| E5 | The SMB internals docs describe the deleted v1 adapter | docs-1, docs-2, docs-3, docs-5, docs-6, docs-7, docs-4, docs-8 | 2 | none | documentation | User documentation P3 (see §4) |
+| E5 | The SMB internals docs describe the deleted v1 adapter | docs-1, docs-2, docs-3, docs-5, docs-6, docs-4, docs-8 | 2 | none | documentation | unset, for a maintainer (see §4) |
 | E6 | Comments and doc comments that no longer match the code | docs-10, slop-3, docs-11, docs-13, practices-4, practices-5, practices-6 | 1 | none | documentation | Tech debt P3 |
 | E7 | One helper per idea, and one name per idea, before the first command | structure-6, simplify-11, simplify-2, simplify-3, simplify-5, simplify-8, structure-4, structure-8 | 2.75 | E1, E3 | tech-debt | Tech debt P3 |
 | E8 | Failure messages that name the want (a sweep, if wanted) | practices-9 | 0.25 | none | test | Testing P3 |
@@ -372,9 +371,9 @@ structure-6 does, so whichever lands second rebases.
 
 A contributor's first map of the adapter leads to files that do not exist, and the credit and
 dialect sections give defaults and config keys the code and RFC 22 contradict. Findings: docs-1,
-docs-2, docs-3, docs-5, docs-6, docs-7, docs-4, docs-8. Acceptance:
-`rg -n 'internal/adapter/smb/(handlers|session|pending|response\.go|dispatch\.go)' docs/internals`
-returns nothing; `rg -n 'min_dialect|max_dialect' docs/internals/smb-protocol.md` returns
+docs-2, docs-3, docs-5, docs-6, docs-4, docs-8. Acceptance:
+`rg -n 'internal/adapter/smb/(handlers|session|pending|response\.go|dispatch\.go)' docs/internals/smb-protocol.md docs/internals/acl-design.md`
+returns nothing (the RFCs' snapshot rows and `architecture.md`'s bannered section keep theirs); `rg -n 'min_dialect|max_dialect' docs/internals/smb-protocol.md` returns
 nothing; every "DittoFS implements" sentence about an unserved command sits under a design
 banner or says "the design". Depends on: none. Parallel: yes.
 
@@ -393,8 +392,8 @@ uses the new names. Parallel: yes.
 Each duplicate and each name with two meanings is cheaper to fix now, while no ops struct uses
 the tags, than after the first commands land. Findings: structure-6, simplify-11, simplify-2,
 simplify-3, simplify-5, simplify-8, structure-4, structure-8. Acceptance: `core.NewServer`
-refuses a missing `VFS` and `Budgets`, and `rg -n 'Deps.VFS' internal/adapter/smb internal/adapter/nfs`
-returns nothing; `rg -n '"smb"' internal/adapter/smb --glob '!*_test.go'` returns one line;
+refuses a missing `VFS` and `Budgets`, and `rg -n 'Deps\.VFS' internal/adapter/smb internal/adapter/nfs --glob '!*_test.go'`
+returns nothing; `rg -n 'Protocol: "smb"' internal/adapter/smb/protocol` returns nothing;
 `rg -n 'ErrUnaddressable' internal/adapter/smb` returns nothing; no tag, type or method named
 `chain` or `member` means a list of contexts. Depends on: E1, so the refactor does not move a
 generator bug out of sight, and E3, so it runs under tests that can fail; its renames move what
