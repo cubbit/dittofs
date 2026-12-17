@@ -240,13 +240,13 @@ func TestRegisterRefusalKeepsRecord(t *testing.T) {
 
 	first := nodeRecord(t, s)
 
-	metadatatest.WriteActive(t, db, map[entity.Format]uint32{entity.FormatJournal: 2})
+	metadatatest.WriteActive(t, db, map[entity.Format]uint32{entity.FormatJournal: 3})
 
 	again := gateNode
 	again.Address = "10.0.0.2:12049"
 
 	if err := Register(ctx, s, again, reg); err == nil {
-		t.Fatal("register under journal format 2: accepted, want refused")
+		t.Fatal("register under journal format 3: accepted, want refused")
 	}
 
 	if rec := nodeRecord(t, s); !reflect.DeepEqual(rec, first) {
@@ -254,10 +254,10 @@ func TestRegisterRefusalKeepsRecord(t *testing.T) {
 	}
 
 	fresh, freshDB := gateStore(t)
-	metadatatest.WriteActive(t, freshDB, map[entity.Format]uint32{entity.FormatJournal: 2})
+	metadatatest.WriteActive(t, freshDB, map[entity.Format]uint32{entity.FormatJournal: 3})
 
 	if err := Register(ctx, fresh, gateNode, metrics.New("v", "c")); err == nil {
-		t.Fatal("register on a new store under journal format 2: accepted, want refused")
+		t.Fatal("register on a new store under journal format 3: accepted, want refused")
 	}
 
 	if rec := nodeRecord(t, fresh); !reflect.DeepEqual(rec, entity.Node{ID: gateNode.ID}) {
@@ -321,7 +321,7 @@ func TestRegisterRecordsRanges(t *testing.T) {
 	got := nodeRecord(t, s).Formats
 	want := map[entity.Format]entity.VersionRange{
 		entity.FormatStore:    {Min: 1, Max: 1},
-		entity.FormatJournal:  {Min: 1, Max: 1},
+		entity.FormatJournal:  {Min: 1, Max: 2},
 		entity.FormatBlock:    {Min: 1, Max: 1},
 		entity.FormatSettings: {Min: 1, Max: 1},
 	}

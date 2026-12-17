@@ -21,7 +21,8 @@ func FuzzFormatFile(f *testing.F) {
 	f.Add(slices.Clone(golden[:55]))
 	f.Add(slices.Clone(golden[:5]))
 	f.Add(append(slices.Clone(golden), 0x00))
-	f.Add(raw.Format{Version: 2, Identity: testIdentity, Installation: testInstallation}.Bytes())
+	f.Add(raw.Format{Version: FormatVersion, Identity: testIdentity, Installation: testInstallation}.Bytes())
+	f.Add(raw.Format{Version: FormatVersion + 1, Identity: testIdentity, Installation: testInstallation}.Bytes())
 
 	generation := slices.Clone(golden)
 	copy(generation[40:48], []byte{0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48})
@@ -77,9 +78,14 @@ func FuzzSegmentHeader(f *testing.F) {
 	f.Add(slices.Clone(pred[:47]))
 	f.Add(append(slices.Clone(pred), 0x00))
 
-	v2 := slices.Clone(pred)
-	binary.LittleEndian.PutUint16(v2[4:6], 2)
-	f.Add(v2)
+	future := slices.Clone(pred)
+	binary.LittleEndian.PutUint16(future[4:6], FormatVersion+1)
+	f.Add(future)
+
+	older := slices.Clone(pred)
+	binary.LittleEndian.PutUint16(older[4:6], MinFormatVersion)
+	rechecksumHeader(older)
+	f.Add(older)
 
 	other := testSegmentHeader
 	other.Identity = otherIdentity
@@ -328,6 +334,18 @@ func FuzzRecord(f *testing.F) {
 	binary.LittleEndian.PutUint32(misaligned[88:92], 4)
 	rechecksumRecord(misaligned, testIdentity)
 	f.Add(misaligned, uint64(testSegment), int64(4))
+
+	// A rechecksummed masked truncate reaches the mask validation and
+	// verifies; a write with byte 5 set reaches the non-carrier refusal.
+	maskedTruncate := slices.Clone(readGolden(f, "record_truncate"))
+	maskedTruncate[recordSuspendOff] = uint8(core.TimeModify)
+	rechecksumRecord(maskedTruncate, testIdentity)
+	f.Add(maskedTruncate, uint64(testSegment), recordGoldens(f)["truncate"].h.Offset)
+
+	maskedWrite := slices.Clone(readGolden(f, "record_write"))
+	maskedWrite[recordSuspendOff] = uint8(core.TimeModify)
+	rechecksumRecord(maskedWrite, testIdentity)
+	f.Add(maskedWrite, uint64(testSegment), recordGoldens(f)["write"].h.Offset)
 
 	f.Add([]byte(nil), uint64(testSegment), testOffset)
 	f.Add(make([]byte, RecordHeaderSize), uint64(testSegment), testOffset)

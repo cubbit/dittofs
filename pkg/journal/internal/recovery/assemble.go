@@ -114,6 +114,7 @@ func runAssemble(_ context.Context, deps Deps, _ *reader, st *State, _ core.Jour
 		kinds[f.ID] = f.Kind
 	}
 	set := segment.NewSet(deps.SegmentCap, deps.Log)
+	set.SetFormatVersion(deps.WriteFormatVersion)
 	scans := slices.Clone(st.Rebuilt.Scans)
 	slices.SortFunc(scans, func(a, b segmentScan) int { return cmp.Compare(a.ID, b.ID) })
 	adopted := make(map[core.SegmentID]bool, len(st.Spares.Adopted))

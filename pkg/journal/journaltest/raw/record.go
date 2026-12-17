@@ -39,6 +39,7 @@ type Record struct {
 	Seq      uint64 // sequence number
 	Version  Version
 	Tag      uint32 // share tag
+	Suspend  uint8  // suspended-times mask at [5]
 
 	// SyncedThrough is the offset in this segment a sync had completed
 	// through when the record was written, at [76,84).
@@ -145,6 +146,7 @@ func (r Record) Bytes() []byte {
 	copy(b[0:4], "DJR1")
 
 	b[4] = r.Kind
+	b[5] = r.Suspend
 	binary.LittleEndian.PutUint64(b[8:16], r.Segment)
 	copy(b[16:32], r.FileID[:])
 
@@ -175,6 +177,7 @@ type RecordHeader struct {
 	Seq          uint64
 	Version      Version
 	Tag          uint32
+	Suspend      uint8
 	RecordOffset uint32
 }
 
@@ -197,6 +200,7 @@ func ParseRecordHeader(b []byte, identity [16]byte) (RecordHeader, bool) {
 		Seq:          binary.LittleEndian.Uint64(b[48:56]),
 		Version:      Version{Epoch: binary.LittleEndian.Uint64(b[56:64]), Counter: binary.LittleEndian.Uint64(b[64:72])},
 		Tag:          binary.LittleEndian.Uint32(b[72:76]),
+		Suspend:      b[5],
 		RecordOffset: binary.LittleEndian.Uint32(b[88:92]),
 	}
 	copy(h.FileID[:], b[16:32])

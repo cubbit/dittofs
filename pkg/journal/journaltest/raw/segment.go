@@ -15,7 +15,7 @@ const SegmentHeaderSize = 48
 // decision: Bytes writes stream number 0, because no check plants a segment
 // that needs another value. Make it a field when one does.
 type SegmentHeader struct {
-	Version     uint16 // the format version; 0 means 1, as the journal's headers write
+	Version     uint16 // the format version; 0 writes version 1, the layout test planters assume
 	Identity    [16]byte
 	ID          uint64 // the segment's id, the one in its file name
 	Predecessor uint64 // the id of the segment its stream sealed before it, or 0 for none

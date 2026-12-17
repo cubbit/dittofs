@@ -13,6 +13,7 @@ type Entry struct {
 	Seq          uint64 // sequence number
 	Version      Version
 	Kind         uint8
+	Suspend      uint8  // suspended-times mask at [61]
 	Tag          uint32 // share tag
 }
 
@@ -27,6 +28,7 @@ func (e Entry) Bytes() [CatalogEntrySize]byte {
 	binary.LittleEndian.PutUint64(b[44:52], e.Version.Epoch)
 	binary.LittleEndian.PutUint64(b[52:60], e.Version.Counter)
 	b[60] = e.Kind
+	b[61] = e.Suspend
 	binary.LittleEndian.PutUint32(b[64:68], e.Tag)
 	return b
 }

@@ -114,7 +114,7 @@ func plantFormatFile(t *testing.T, seam *kit.Seam) {
 		t.Fatalf("create the format file: %v", err)
 	}
 	if _, err := f.WriteAt(format.AppendFormatFile(nil, format.FormatFile{
-		Identity: inspectIdentity, Installation: inspectInstall,
+		Version: format.MinFormatVersion, Identity: inspectIdentity, Installation: inspectInstall,
 	}), 0); err != nil {
 		t.Fatalf("write the format file: %v", err)
 	}

@@ -48,6 +48,7 @@ var (
 // both, so a decode with testIdentity succeeds and one with otherIdentity
 // reports foreign.
 var testSegmentHeader = SegmentHeader{
+	Version:     FormatVersion,
 	Identity:    testIdentity,
 	ID:          testSegment,
 	Predecessor: testPredecessor,

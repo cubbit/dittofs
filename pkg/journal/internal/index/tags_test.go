@@ -282,7 +282,7 @@ func TestFilesClaimedByNamesOwnerAndRival(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, _, err := ix.ApplyRemoval(owner, f2, core.ChangeDelete, core.Extent{Off: 0, Len: math.MaxInt64},
-		core.Version{Counter: 2}, 3, RecordAt{Segment: 1, Offset: 64}, nil); err != nil {
+		core.Version{Counter: 2}, 3, RecordAt{Segment: 1, Offset: 64}, nil, 0); err != nil {
 		t.Fatal(err)
 	}
 	ix.Settle(f2, core.Version{Counter: 2})

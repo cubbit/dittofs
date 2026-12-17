@@ -248,27 +248,27 @@ func TestMutatorDeltas(t *testing.T) {
 			return fs.fill(rival, id, write(4096, 4096, rec(2, 0), 5), 1, ver(1))
 		}, zero, isOther},
 
-		{"truncate/hit: all the dirty content", dirty4k, through(owner, ok(func(f *file) { f.truncate(0, ver(10)) })),
+		{"truncate/hit: all the dirty content", dirty4k, through(owner, ok(func(f *file) { f.truncate(0, ver(10), 0) })),
 			at(HeldDelta{HeldBytes: -4096, DirtyBytes: -4096, Dirty: BecameClean}), nil},
-		{"truncate/hit: part of it", func(f *file) { f.write(write(0, 8192, rec(1, 0), 1)) }, through(owner, ok(func(f *file) { f.truncate(4096, ver(10)) })),
+		{"truncate/hit: part of it", func(f *file) { f.write(write(0, 8192, rec(1, 0), 1)) }, through(owner, ok(func(f *file) { f.truncate(4096, ver(10), 0) })),
 			at(HeldDelta{HeldBytes: -4096, DirtyBytes: -4096}), nil},
-		{"truncate/miss: beyond the end", dirty4k, through(owner, ok(func(f *file) { f.truncate(8192, ver(10)) })), zero, nil},
-		{"truncate/refusal", dirty4k, through(rival, ok(func(f *file) { f.truncate(0, ver(10)) })), zero, isOther},
+		{"truncate/miss: beyond the end", dirty4k, through(owner, ok(func(f *file) { f.truncate(8192, ver(10), 0) })), zero, nil},
+		{"truncate/refusal", dirty4k, through(rival, ok(func(f *file) { f.truncate(0, ver(10), 0) })), zero, isOther},
 
-		{"deallocate/hit", dirty4k, through(owner, func(f *file) error { return f.deallocate(ext(0, 4096), ver(10)) }),
+		{"deallocate/hit", dirty4k, through(owner, func(f *file) error { return f.deallocate(ext(0, 4096), ver(10), 0) }),
 			at(HeldDelta{HeldBytes: -4096, DirtyBytes: -4096, Dirty: BecameClean}), nil},
-		{"deallocate/miss: over a gap", dirty4k, through(owner, func(f *file) error { return f.deallocate(ext(8192, 4096), ver(10)) }), zero, nil},
-		{"deallocate/refusal: zero length", dirty4k, through(owner, func(f *file) error { return f.deallocate(ext(0, 0), ver(10)) }), zero, is(core.ErrZeroLength)},
+		{"deallocate/miss: over a gap", dirty4k, through(owner, func(f *file) error { return f.deallocate(ext(8192, 4096), ver(10), 0) }), zero, nil},
+		{"deallocate/refusal: zero length", dirty4k, through(owner, func(f *file) error { return f.deallocate(ext(0, 0), ver(10), 0) }), zero, is(core.ErrZeroLength)},
 
-		{"delete/hit", dirty4k, through(owner, ok(func(f *file) { f.delete(ver(10)) })),
+		{"delete/hit", dirty4k, through(owner, ok(func(f *file) { f.delete(ver(10), 0) })),
 			at(HeldDelta{HeldBytes: -4096, DirtyBytes: -4096, Dirty: BecameClean}), nil},
-		{"delete/miss: a file holding nothing", nil, through(owner, ok(func(f *file) { f.delete(ver(10)) })), zero, nil},
-		{"delete/refusal", dirty4k, through(rival, ok(func(f *file) { f.delete(ver(10)) })), zero, isOther},
+		{"delete/miss: a file holding nothing", nil, through(owner, ok(func(f *file) { f.delete(ver(10), 0) })), zero, nil},
+		{"delete/refusal", dirty4k, through(rival, ok(func(f *file) { f.delete(ver(10), 0) })), zero, isOther},
 
-		{"cloneTarget/hit", dirty4k, through(owner, func(f *file) error { return f.cloneTarget(core.CloneSpec{DstOff: 0, Len: 4096}, ver(10)) }),
+		{"cloneTarget/hit", dirty4k, through(owner, func(f *file) error { return f.cloneTarget(core.CloneSpec{DstOff: 0, Len: 4096}, ver(10), 0) }),
 			at(HeldDelta{HeldBytes: -4096, DirtyBytes: -4096, Dirty: BecameClean}), nil},
-		{"cloneTarget/miss", dirty4k, through(owner, func(f *file) error { return f.cloneTarget(core.CloneSpec{DstOff: 8192, Len: 4096}, ver(10)) }), zero, nil},
-		{"cloneTarget/refusal: zero length", dirty4k, through(owner, func(f *file) error { return f.cloneTarget(core.CloneSpec{DstOff: 0, Len: 0}, ver(10)) }), zero, is(core.ErrZeroLength)},
+		{"cloneTarget/miss", dirty4k, through(owner, func(f *file) error { return f.cloneTarget(core.CloneSpec{DstOff: 8192, Len: 4096}, ver(10), 0) }), zero, nil},
+		{"cloneTarget/refusal: zero length", dirty4k, through(owner, func(f *file) error { return f.cloneTarget(core.CloneSpec{DstOff: 0, Len: 0}, ver(10), 0) }), zero, is(core.ErrZeroLength)},
 
 		{"release/hit: offloaded content", offloaded4k, through(owner, func(f *file) error { _, err := f.held.release(ext(0, 4096), nil); return err }),
 			at(HeldDelta{HeldBytes: -4096}), nil},
@@ -375,7 +375,7 @@ func TestFillClaimsTheFile(t *testing.T) {
 		asOf := fs.asOf(id)
 		change(t, &fs, id, func(f *file) error {
 			f.write(write(0, 4, rec(1, 0), 2))
-			f.delete(ver(3))
+			f.delete(ver(3), 0)
 			return nil
 		})
 		fs.settleRemovals(id, ver(3))

@@ -108,7 +108,7 @@ func TestOverIsEmptyForMarkersAndLoss(t *testing.T) {
 	id := fid(1)
 	change(t, &fs, id, func(f *file) error {
 		f.write(write(0, k4, rec(1, 0), 3))
-		f.truncate(0, ver(4))
+		f.truncate(0, ver(4), 0)
 		f.write(write(0, k4, rec(1, 64), 5))
 		return nil
 	})

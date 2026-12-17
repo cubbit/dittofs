@@ -276,6 +276,7 @@ func sealAnswers(rd *reader, identity core.JournalID, id core.SegmentID, sc segm
 			Version:      h.Version,
 			Kind:         h.Kind,
 			Tag:          h.Tag,
+			Suspend:      h.Suspend,
 		})
 		if end := h.Offset + h.Size(); end > marker {
 			// decision: the raise can carry the seal's own footprint — the

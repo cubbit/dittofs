@@ -43,7 +43,7 @@ func TestInspectRace(t *testing.T) {
 						}
 						f.write(write(off, 4096, rec(seg, uint32(off)), v.Counter))
 						if i%5 == 0 {
-							_ = f.deallocate(ext(off, 4096), ver(counter.Add(1)))
+							_ = f.deallocate(ext(off, 4096), ver(counter.Add(1)), 0)
 						}
 						if i%7 == 0 {
 							f.settleRemovals(ver(counter.Load()))

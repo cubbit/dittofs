@@ -100,10 +100,12 @@ func WriteSeal(set *Set, ref Ref, identity core.JournalID, id core.SegmentID,
 	if synced == nil {
 		panic("segment: WriteSeal needs the function that reports its syncs")
 	}
+	version := set.FormatVersion()
+	layout := format.CatalogLayout(version)
 
 	// The validation, no I/O: a refusal makes no seam call and no ledger
 	// change, so nothing about the segment moved.
-	if err := checkSeal(set, id, marker, entries); err != nil {
+	if err := checkSeal(set, id, marker, entries, layout); err != nil {
 		return SealResult{}, err
 	}
 
@@ -137,12 +139,12 @@ func WriteSeal(set *Set, ref Ref, identity core.JournalID, id core.SegmentID,
 		make([]byte, 0, format.SealMarkerSize+format.CatalogEntrySize*len(entries)),
 		identity, format.SealMarker{Segment: id, Offset: marker})
 	for _, e := range entries {
-		markerAndFooter = format.AppendCatalogEntry(markerAndFooter, e)
+		markerAndFooter = format.AppendCatalogEntryVersion(markerAndFooter, version, e)
 	}
 	footer := markerAndFooter[format.SealMarkerSize:]
 	earlyEnd := footerOff + int64(len(footer)) + format.TrailerSize
 
-	if err := writeSealSteps(ref, markerAndFooter, footer, marker, footerOff, early, set.cap); err != nil {
+	if err := writeSealSteps(ref, markerAndFooter, footer, marker, footerOff, early, set.cap, version); err != nil {
 		set.OweEnd(id)
 		if unerr := set.End(id); unerr != nil {
 			err = errors.Join(err, unerr)
@@ -233,7 +235,7 @@ func WriteSeal(set *Set, ref Ref, identity core.JournalID, id core.SegmentID,
 // the trailer fit before the cap. A violation answers ErrBadCatalog, or
 // the ledger's own refusal, and nothing else runs: no seam call, no ledger
 // change, and no encoder panic on entries the writer was handed as data.
-func checkSeal(set *Set, id core.SegmentID, marker int64, entries []format.CatalogEntry) error {
+func checkSeal(set *Set, id core.SegmentID, marker int64, entries []format.CatalogEntry, layout uint16) error {
 	if err := sealableSegment(set, id); err != nil {
 		return err
 	}
@@ -256,6 +258,15 @@ func checkSeal(set *Set, id core.SegmentID, marker int64, entries []format.Catal
 		}
 		if e.Version.Epoch != 0 {
 			return fmt.Errorf("%w: entry %d carries a version epoch %d, want 0", ErrBadCatalog, i, e.Version.Epoch)
+		}
+		if !e.Suspend.Known() {
+			return fmt.Errorf("%w: entry %d of kind %d carries a suspended-times mask %#x naming an unknown time", ErrBadCatalog, i, uint8(e.Kind), uint8(e.Suspend))
+		}
+		if e.Suspend != 0 && !e.Kind.CarriesSuspend() {
+			return fmt.Errorf("%w: entry %d of kind %d carries a suspended-times mask %#x, want 0", ErrBadCatalog, i, uint8(e.Kind), uint8(e.Suspend))
+		}
+		if layout < 2 && e.Suspend != 0 {
+			return fmt.Errorf("%w: entry %d of kind %d carries a suspended-times mask %#x, which catalog layout 1 cannot write", ErrBadCatalog, i, uint8(e.Kind), uint8(e.Suspend))
 		}
 		if e.Extent.Off < 0 || e.Extent.Len < 0 || e.Extent.Off+e.Extent.Len < 0 {
 			return fmt.Errorf("%w: entry %d carries a negative extent %+v", ErrBadCatalog, i, e.Extent)
@@ -302,13 +313,13 @@ func sealableSegment(set *Set, id core.SegmentID) error {
 // two ranges meet.
 // A short write with a nil error is io.ErrShortWrite; any other failure is
 // the write's own.
-func writeSealSteps(ref Ref, markerAndFooter, footer []byte, marker, footerOff int64, early bool, cap int64) error {
+func writeSealSteps(ref Ref, markerAndFooter, footer []byte, marker, footerOff int64, early bool, cap int64, version uint16) error {
 	if early {
 		buf := markerAndFooter
-		buf = format.AppendTrailer(buf, footerOff, footer)
+		buf = format.AppendTrailerVersion(buf, version, footerOff, footer)
 		return writeWhole(ref, buf, marker)
 	}
-	trailer := format.AppendTrailer(nil, footerOff, footer)
+	trailer := format.AppendTrailerVersion(nil, version, footerOff, footer)
 	if footerOff+int64(len(footer)) == cap-format.TrailerSize {
 		return writeWhole(ref, append(markerAndFooter, trailer...), marker)
 	}

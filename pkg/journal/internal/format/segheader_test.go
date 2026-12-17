@@ -21,7 +21,7 @@ func TestSegmentHeaderGolden(t *testing.T) {
 		h      SegmentHeader
 	}{
 		{"with a predecessor", "segheader_pred", testSegmentHeader},
-		{"with no predecessor", "segheader_nopred", SegmentHeader{Identity: testIdentity, ID: testSegment, Predecessor: 0, Stream: testStream}},
+		{"with no predecessor", "segheader_nopred", SegmentHeader{Version: FormatVersion, Identity: testIdentity, ID: testSegment, Predecessor: 0, Stream: testStream}},
 	} {
 		golden := readGolden(t, c.golden)
 
@@ -30,13 +30,13 @@ func TestSegmentHeaderGolden(t *testing.T) {
 			t.Errorf("%s: AppendSegmentHeader =\n% x\nwant the golden file\n% x", c.name, encoded, golden)
 		}
 
-		// raw hard-codes version 1 and stream 0, so the golden with its
-		// stream zeroed and rechecksummed is what raw writes: the stream,
-		// which raw cannot set, is checked against the golden file alone.
+		// raw writes stream 0, so the golden with its stream zeroed is what
+		// raw writes: the stream, which raw cannot set, is checked against the
+		// golden file alone.
 		zeroed := slices.Clone(golden)
 		clear(zeroed[40:44])
 		rechecksumHeader(zeroed)
-		other := raw.SegmentHeader{Identity: testIdentity, ID: uint64(c.h.ID), Predecessor: uint64(c.h.Predecessor)}.Bytes()
+		other := raw.SegmentHeader{Version: FormatVersion, Identity: testIdentity, ID: uint64(c.h.ID), Predecessor: uint64(c.h.Predecessor)}.Bytes()
 		if !bytes.Equal(zeroed, other) {
 			t.Errorf("%s: golden with a zero stream =\n% x\nwant raw's bytes\n% x", c.name, zeroed, other)
 		}
@@ -48,6 +48,19 @@ func TestSegmentHeaderGolden(t *testing.T) {
 		if h != c.h {
 			t.Errorf("%s: decoded %+v, want %+v", c.name, h, c.h)
 		}
+	}
+}
+
+// A segment header with no version set is written as the newest format
+// version, the one new segments in a current journal carry.
+func TestSegmentHeaderWritesTheNewestVersionByDefault(t *testing.T) {
+	b := AppendSegmentHeader(nil, SegmentHeader{Identity: testIdentity, ID: testSegment, Stream: testStream})
+	h, err := DecodeSegmentHeader(b, testIdentity)
+	if err != nil {
+		t.Fatalf("DecodeSegmentHeader = %v, want no error", err)
+	}
+	if h.Version != FormatVersion {
+		t.Errorf("decoded version = %d, want %d", h.Version, FormatVersion)
 	}
 }
 
@@ -109,13 +122,13 @@ func TestDecodeSegmentHeaderTellsAForeignSegment(t *testing.T) {
 	}
 }
 
-// TestDecodeSegmentHeaderRefusesAnUnknownVersion pins that a header of
-// version 1's size whose checksum verifies but names a version this binary
-// does not read is refused; and a header of another length is judged for its
-// version first, never by version 1's rules — a later version may change the
-// size, so its length is never judged by version 1's.
+// TestDecodeSegmentHeaderRefusesAnUnknownVersion pins that a header of a
+// known version's size whose checksum verifies but names a version this
+// binary does not read is refused; and a header of another length is judged
+// for its version first, never by the known versions' rules — a later version
+// may change the size, so its length is never judged by theirs.
 func TestDecodeSegmentHeaderRefusesAnUnknownVersion(t *testing.T) {
-	for _, version := range []uint16{0, 2} {
+	for _, version := range []uint16{0, FormatVersion + 1} {
 		b := slices.Clone(readGolden(t, "segheader_pred"))
 		binary.LittleEndian.PutUint16(b[4:6], version)
 		rechecksumHeader(b)
@@ -125,16 +138,28 @@ func TestDecodeSegmentHeaderRefusesAnUnknownVersion(t *testing.T) {
 	}
 
 	long := append(slices.Clone(readGolden(t, "segheader_pred")), 0)
-	binary.LittleEndian.PutUint16(long[4:6], 2)
+	binary.LittleEndian.PutUint16(long[4:6], FormatVersion+1)
 	if _, err := DecodeSegmentHeader(long, testIdentity); !errors.Is(err, ErrUnknownVersion) {
-		t.Errorf("DecodeSegmentHeader(a 49-byte version-2 header) = %v, want an error matching ErrUnknownVersion", err)
+		t.Errorf("DecodeSegmentHeader(a 49-byte future-version header) = %v, want an error matching ErrUnknownVersion", err)
 	}
 
 	stale := slices.Clone(readGolden(t, "segheader_pred"))
-	binary.LittleEndian.PutUint16(stale[4:6], 2)
+	binary.LittleEndian.PutUint16(stale[4:6], FormatVersion+1)
 	stale[47] ^= 0xff // a later version's checksum is still wrong
 	if _, err := DecodeSegmentHeader(stale, testIdentity); !errors.Is(err, ErrDamaged) || errors.Is(err, ErrUnknownVersion) {
-		t.Errorf("DecodeSegmentHeader(a version-2 header with a wrong checksum) = %v, want an error matching ErrDamaged and not ErrUnknownVersion", err)
+		t.Errorf("DecodeSegmentHeader(a future-version header with a wrong checksum) = %v, want an error matching ErrDamaged and not ErrUnknownVersion", err)
+	}
+
+	// An older version's header stays readable.
+	v1 := slices.Clone(readGolden(t, "segheader_pred"))
+	binary.LittleEndian.PutUint16(v1[4:6], 1)
+	rechecksumHeader(v1)
+	h, err := DecodeSegmentHeader(v1, testIdentity)
+	if err != nil {
+		t.Fatalf("DecodeSegmentHeader(a version-1 header) = %v, want no error", err)
+	}
+	if h.Version != 1 {
+		t.Errorf("decoded version = %d, want 1", h.Version)
 	}
 }
 
@@ -160,8 +185,9 @@ func TestDecodeSegmentHeaderRefusesAFlippedBit(t *testing.T) {
 	}
 }
 
-// TestDecodeSegmentHeaderRefusesAWrongLength pins that a version-1 header of
-// any other length fails the decode like a bad checksum, whatever the length.
+// TestDecodeSegmentHeaderRefusesAWrongLength pins that a header of a known
+// version of any other length fails the decode like a bad checksum, whatever
+// the length.
 func TestDecodeSegmentHeaderRefusesAWrongLength(t *testing.T) {
 	golden := readGolden(t, "segheader_pred")
 

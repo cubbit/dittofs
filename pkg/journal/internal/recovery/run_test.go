@@ -611,8 +611,8 @@ func TestReadFormat_DecodesTheFileAndPassesDamageThrough(t *testing.T) {
 			b[52] ^= 1
 			return b
 		}, format.ErrDamaged},
-		{"version 2", func(b []byte) []byte {
-			return raw.Format{Version: 2, Identity: core.JournalID(b[8:24]), Installation: core.InstallationID(b[24:40])}.Bytes()
+		{"future version", func(b []byte) []byte {
+			return raw.Format{Version: format.FormatVersion + 1, Identity: core.JournalID(b[8:24]), Installation: core.InstallationID(b[24:40])}.Bytes()
 		}, format.ErrUnknownVersion},
 	}
 	for _, c := range cases {

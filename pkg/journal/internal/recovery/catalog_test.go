@@ -137,13 +137,13 @@ func appendSealed(b []byte, id core.SegmentID, ents []format.CatalogEntry) []byt
 	ident := journalID
 	b = append(b, raw.SealMarker{Identity: ident, Segment: uint64(id), Offset: uint64(markerOff)}.Bytes()...)
 	raws := rawEntries(ents)
-	// 1 is the catalog layout version this format writes. The entries come
+	// 2 is the newest catalog layout this format writes. The entries come
 	// first — raw.Trailer checksums them but appends only its own 32 bytes.
 	var footer []byte
 	for _, e := range raws {
 		footer = append(footer, e[:]...)
 	}
-	return append(append(b, footer...), raw.Trailer(1, uint64(markerOff+raw.SealMarkerSize), raws...)...)
+	return append(append(b, footer...), raw.Trailer(2, uint64(markerOff+raw.SealMarkerSize), raws...)...)
 }
 
 // rawEntries encodes catalogue entries the way the seal writer's footer
@@ -160,6 +160,7 @@ func rawEntries(ents []format.CatalogEntry) [][raw.CatalogEntrySize]byte {
 			Seq:          uint64(e.Seq),
 			Version:      raw.Version(e.Version),
 			Kind:         uint8(e.Kind),
+			Suspend:      uint8(e.Suspend),
 			Tag:          uint32(e.Tag),
 		}.Bytes())
 	}
@@ -364,8 +365,8 @@ func TestCatalogDemotesEveryNoFooterToAScan(t *testing.T) {
 			b[footerOffset(b, ents)] ^= 0xff
 			return b
 		}},
-		{"trailer layout 2", func(b []byte, id core.SegmentID, ents []format.CatalogEntry) []byte {
-			tr := raw.Trailer(2, uint64(footerOffset(b, ents)), rawEntries(ents)...)
+		{"trailer layout 3", func(b []byte, id core.SegmentID, ents []format.CatalogEntry) []byte {
+			tr := raw.Trailer(3, uint64(footerOffset(b, ents)), rawEntries(ents)...)
 			replaceTrailer(b, tr)
 			return b
 		}},
@@ -424,6 +425,21 @@ func TestCatalogDemotesEveryNoFooterToAScan(t *testing.T) {
 			// so the footer is refused.
 			replaceTrailer(b, raw.Trailer(1, uint64(footerOffset(b, ents))))
 			return b
+		}},
+		{"entry mask differs from its record", func(b []byte, id core.SegmentID, ents []format.CatalogEntry) []byte {
+			off := footerOffset(b, ents)
+			es := rawEntries(ents)
+			for i := range ents {
+				if ents[i].Kind.CarriesSuspend() {
+					es[i][61] = uint8(core.TimeModify)
+					break
+				}
+			}
+			out := slices.Clone(b[:off])
+			for _, e := range es {
+				out = append(out, e[:]...)
+			}
+			return append(out, raw.Trailer(2, uint64(off), es...)...)
 		}},
 	}
 

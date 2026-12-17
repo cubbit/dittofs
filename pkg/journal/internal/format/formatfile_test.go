@@ -11,16 +11,31 @@ import (
 
 // TestFormatFileGolden pins the encoder's bytes against a hand-written golden
 // file and against raw's account of the same fields, and pins the decoder
-// against them.
+// against them. The version-1 golden stays readable, and the encoder writes
+// the newest version by default.
 func TestFormatFileGolden(t *testing.T) {
-	golden := readGolden(t, "format_v1")
+	v1 := readGolden(t, "format_v1")
 
-	encoded := AppendFormatFile(nil, testFormatFile)
-	if !bytes.Equal(encoded, golden) {
+	otherV1 := raw.Format{Version: 1, Identity: testIdentity, Installation: testInstallation}.Bytes()
+	if !bytes.Equal(v1, otherV1) {
+		t.Errorf("version-1 golden =\n% x\nwant raw's bytes\n% x", v1, otherV1)
+	}
+
+	ff1, err := DecodeFormatFile(v1)
+	if err != nil {
+		t.Fatalf("DecodeFormatFile(format_v1) = %v, want no error", err)
+	}
+	if ff1.Version != 1 || ff1.Identity != testIdentity || ff1.Installation != testInstallation {
+		t.Errorf("DecodeFormatFile(format_v1) = %+v, want version 1 with identity % x and installation % x",
+			ff1, testIdentity, testInstallation)
+	}
+
+	golden := readGolden(t, "format_v2")
+	if encoded := AppendFormatFile(nil, testFormatFile); !bytes.Equal(encoded, golden) {
 		t.Errorf("AppendFormatFile =\n% x\nwant the golden file\n% x", encoded, golden)
 	}
 
-	other := raw.Format{Version: 1, Identity: testIdentity, Installation: testInstallation}.Bytes()
+	other := raw.Format{Version: FormatVersion, Identity: testIdentity, Installation: testInstallation}.Bytes()
 	if !bytes.Equal(golden, other) {
 		t.Errorf("golden =\n% x\nwant raw's bytes\n% x", golden, other)
 	}
@@ -28,6 +43,9 @@ func TestFormatFileGolden(t *testing.T) {
 	f, err := DecodeFormatFile(golden)
 	if err != nil {
 		t.Fatalf("DecodeFormatFile(golden) = %v, want no error", err)
+	}
+	if f.Version != FormatVersion {
+		t.Errorf("version = %d, want %d", f.Version, FormatVersion)
 	}
 	if f.Identity != testIdentity {
 		t.Errorf("identity = % x, want % x", f.Identity, testIdentity)
@@ -41,7 +59,7 @@ func TestFormatFileGolden(t *testing.T) {
 // than overwriting it, and that the CRC covers only the 56 bytes it writes.
 func TestAppendFormatFileAppendsToDst(t *testing.T) {
 	prefix := []byte{0xee, 0xbe, 0xef}
-	golden := readGolden(t, "format_v1")
+	golden := readGolden(t, "format_v2")
 
 	if got := AppendFormatFile(slices.Clone(prefix), testFormatFile); !bytes.Equal(got, append(slices.Clone(prefix), golden...)) {
 		t.Errorf("AppendFormatFile with a prefix =\n% x\nwant the prefix then the golden file\n% x", got, append(prefix, golden...))
@@ -104,18 +122,18 @@ func TestDecodeFormatFileRefusesAFlippedBit(t *testing.T) {
 
 // TestDecodeFormatFileRefusesAnUnknownVersion pins that a version this binary
 // does not recognise is refused, whatever the file's length or checksum: a
-// later version may have another size, so version 1's rules never judge its
-// bytes.
+// later version may have another size, so the known versions' rules never
+// judge its bytes.
 func TestDecodeFormatFileRefusesAnUnknownVersion(t *testing.T) {
-	v2 := raw.Format{Version: 2, Identity: testIdentity, Installation: testInstallation}.Bytes()
-	v2Long := append(slices.Clone(v2), 0)
-	if _, err := DecodeFormatFile(v2Long); !errors.Is(err, ErrUnknownVersion) {
-		t.Errorf("DecodeFormatFile(a 57-byte version-2 file) = %v, want an error matching ErrUnknownVersion", err)
+	future := raw.Format{Version: FormatVersion + 1, Identity: testIdentity, Installation: testInstallation}.Bytes()
+	futureLong := append(slices.Clone(future), 0)
+	if _, err := DecodeFormatFile(futureLong); !errors.Is(err, ErrUnknownVersion) {
+		t.Errorf("DecodeFormatFile(a 57-byte future-version file) = %v, want an error matching ErrUnknownVersion", err)
 	}
 
-	v2[len(v2)-1] ^= 0xff // a stale checksum is never judged, either
-	if _, err := DecodeFormatFile(v2); !errors.Is(err, ErrUnknownVersion) {
-		t.Errorf("DecodeFormatFile(a version-2 file with a stale checksum) = %v, want an error matching ErrUnknownVersion", err)
+	future[len(future)-1] ^= 0xff // a stale checksum is never judged, either
+	if _, err := DecodeFormatFile(future); !errors.Is(err, ErrUnknownVersion) {
+		t.Errorf("DecodeFormatFile(a future-version file with a stale checksum) = %v, want an error matching ErrUnknownVersion", err)
 	}
 }
 

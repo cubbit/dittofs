@@ -307,6 +307,10 @@ rfc28 / 4.2 / C / "a failed append's record":
   tests: [TestRFC28C_FailedAppendRecordIsReadFromItsBytes]
 rfc28 / 4.2 / C / "a bad copy does not mask a good one":
   tests: [TestRFC28C_BadCopyDoesNotMaskAGoodOne]
+rfc28 / 4.2 / C / "suspended-times mask":
+  tests: [TestRFC28C_SuspendedTimesMask]
+  owner: journal
+  reason: 'the encoder and decoder goldens live in pkg/journal/internal/format; this checks the journal round-trip through a sealed catalog'
 rfc28 / 4.2 / C / "record layout":
   owner: epic 3
   reason: 'golden vectors of the encoders'

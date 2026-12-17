@@ -50,7 +50,7 @@ func Restamp(ctx context.Context, dir string, expect JournalID, install Installa
 	if err := platform.CheckDir(dir, cfg.MountProbe); err != nil {
 		return err
 	}
-	return replaceFormat(cfg.Storage, format.FormatFile{Identity: expect, Installation: install})
+	return replaceFormat(cfg.Storage, format.FormatFile{Version: ff.Version, Identity: expect, Installation: install})
 }
 
 // RebuildFormat writes a fresh format file for the journal in dir whose
@@ -74,11 +74,12 @@ func Restamp(ctx context.Context, dir string, expect JournalID, install Installa
 // binary does not read is a newer binary's, never rebuilt: the call fails
 // with ErrUnknownFormat and writes nothing.
 //
-// The version written is the format version this binary reads and writes,
-// the one version any header that verifies here names: a header of another
-// version decodes as naming nothing. A generation needs the replication
-// extension's version, which this binary does not know, so a non-zero gen
-// fails with ErrUnknownFormat and writes nothing.
+// The version written is the higher of the highest format version a verifying
+// header naming expect carries and the active journal format version
+// WithFormatVersion names (the first version when unset): a header of a
+// version this binary does not read decodes as naming nothing. A generation
+// needs the replication extension's version, which this binary does not know,
+// so a non-zero gen fails with ErrUnknownFormat and writes nothing.
 //
 // decision: a gen this binary cannot write is refused rather than dropped,
 // because the generation is what fences a replicated journal, and a format
@@ -134,7 +135,8 @@ func RebuildFormat(ctx context.Context, dir string, expect JournalID, install In
 	if err := platform.CheckDir(dir, cfg.MountProbe); err != nil {
 		return err
 	}
-	return replaceFormat(cfg.Storage, format.FormatFile{Identity: expect, Installation: install})
+	version := max(ev.Version, cfg.FormatVersion)
+	return replaceFormat(cfg.Storage, format.FormatFile{Version: version, Identity: expect, Installation: install})
 }
 
 // listJournal lists dir and answers the names it holds, refusing as

@@ -85,7 +85,7 @@ func (e *Engine) guard(ctx context.Context, b *binding, f entity.FileID, kind en
 	gone := fe.forgetOver(f, x) // a done clone over x is a retry's no more
 	e.files.unlock(f, fe)
 	e.unremember(gone...)
-	return &removal{b: b, f: f, x: x, kind: kind, at: e.d.Clock.Now()}, nil
+	return &removal{b: b, f: f, x: x, kind: kind, at: e.d.Clock.Now(), suspend: Suspended(ctx)}, nil
 }
 
 // unguard releases fe's guard and wakes its waiters. The caller holds its lock.
@@ -203,7 +203,6 @@ func (e *Engine) Truncate(ctx context.Context, s entity.ShareID, f entity.FileID
 	if err != nil {
 		return err
 	}
-	r.suspend = Suspended(ctx)
 	committed, err := e.d.Existence.Size(ctx, s, f)
 	if err != nil {
 		e.release(r, false)
@@ -245,8 +244,6 @@ func (e *Engine) Deallocate(ctx context.Context, s entity.ShareID, f entity.File
 	if err != nil {
 		return err
 	}
-	r.suspend = Suspended(ctx)
-
 	committed, err := e.d.Existence.Size(ctx, s, f)
 	if err != nil {
 		e.release(r, false)
@@ -334,7 +331,7 @@ func (e *Engine) Delete(ctx context.Context, s entity.ShareID, f entity.FileID) 
 	}
 	r.v = v
 	e.issued(b.vl, v)
-	op := entity.RemoveOp{Kind: entity.RemoveRelease, Extent: r.x, Version: entity.JournalVersion(v.Bytes()), Time: r.at}
+	op := entity.RemoveOp{Kind: entity.RemoveRelease, Extent: r.x, Version: entity.JournalVersion(v.Bytes()), Time: r.at, Suspend: r.suspend}
 	switch err := e.tryPhase1(ctx, r, op); {
 	case err == nil:
 		return nil, nil

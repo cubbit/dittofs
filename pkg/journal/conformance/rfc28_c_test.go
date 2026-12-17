@@ -1428,12 +1428,48 @@ func TestRFC28C_UnknownVersion(t *testing.T) {
 	b := durable(t, f, s.name)
 	footerOffset, entries := trailerOf(t, b)
 
-	// The same trailer, with version 2 in place of 1 and its checksum over
-	// that: a reader that checks the version last meets a trailer that
-	// verifies.
-	overwrite(t, f, s.name, int64(len(b))-raw.TrailerSize, raw.Trailer(2, uint64(footerOffset), entries...))
+	// The same trailer, with a future layout version in place of the
+	// current one and its checksum over that: a reader that checks the
+	// version last meets a trailer that verifies.
+	overwrite(t, f, s.name, int64(len(b))-raw.TrailerSize, raw.Trailer(3, uint64(footerOffset), entries...))
 	f.Reopen()
 	wantNoFooter(t, f, s)
+}
+
+// TestRFC28C_SuspendedTimesMask checks that a removal record's
+// suspended-times mask round-trips through the journal and survives a reopen
+// through a sealed segment's layout-2 catalog.
+func TestRFC28C_SuspendedTimesMask(t *testing.T) {
+	const segCap = 8 << 10
+	f := journaltest.NewWithSegmentCapOptions(t, segCap, nil, journal.WithFormatVersion(journal.FormatVersion))
+	h := f.Share(0)
+	id := journaltest.File(0)
+	mask := journal.TimeModify
+	f.WaitSpares()
+	if _, err := h.Truncate(journal.WithSuspended(t.Context(), mask), id, 4); err != nil {
+		t.Fatalf("Truncate: %v", err)
+	}
+	if _, err := h.WriteAt(t.Context(), id, 0, make([]byte, segCap+1024), 0); err != nil {
+		t.Fatalf("WriteAt: %v", err)
+	}
+	f.WaitSeals()
+	f.Reopen()
+
+	if got := f.J.Stats().Recovery.CatalogSegments; got == 0 {
+		t.Fatal("the reopened journal read no segment by its catalog")
+	}
+	var got []journal.Change
+	for ch, err := range f.Share(0).Since(t.Context(), id, journal.Version{}) {
+		if err != nil {
+			t.Fatalf("Since: %v", err)
+		}
+		if ch.Kind == journal.ChangeTruncate {
+			got = append(got, ch)
+		}
+	}
+	if len(got) != 1 || got[0].Suspend != mask {
+		t.Fatalf("truncate markers after the catalog read = %+v, want one with mask %#x", got, mask)
+	}
 }
 
 // TestRFC28C_ScanResynchronises checks that a scan meeting a record whose
@@ -3562,8 +3598,8 @@ func TestRFC28C_FormatFile(t *testing.T) {
 		{"55 bytes", func() { truncateSegment(t, f, "format", raw.FormatSize-1) }, []error{journal.ErrCorrupt, journal.ErrUnknownFormat}},
 		{"57 bytes", func() { overwrite(t, f, "format", raw.FormatSize, []byte{0}) }, []error{journal.ErrCorrupt, journal.ErrUnknownFormat}},
 		{"a bad checksum", func() { flipAt(t, f, "format", 52) }, []error{journal.ErrCorrupt}},
-		{"version 2", func() {
-			overwrite(t, f, "format", 0, raw.Format{Version: 2, Identity: parsed.Identity, Installation: parsed.Installation}.Bytes())
+		{"future version", func() {
+			overwrite(t, f, "format", 0, raw.Format{Version: 3, Identity: parsed.Identity, Installation: parsed.Installation}.Bytes())
 		}, []error{journal.ErrUnknownFormat}},
 	}
 	for _, leg := range legs {

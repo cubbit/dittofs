@@ -55,6 +55,13 @@ func resolveConfig(dir string, opts []Option) (core.Config, error) {
 	if cfg.Budget != nil && cfg.Budget.Limit() < 0 {
 		return core.Config{}, fmt.Errorf("%w: the descriptor budget's limit is negative", core.ErrInvalidSetting)
 	}
+	if cfg.FormatVersion == 0 {
+		cfg.FormatVersion = format.MinFormatVersion
+	}
+	if cfg.FormatVersion < format.MinFormatVersion || cfg.FormatVersion > format.FormatVersion {
+		return core.Config{}, fmt.Errorf("%w: active journal format version %d is outside %d to %d",
+			core.ErrUnknownFormat, cfg.FormatVersion, format.MinFormatVersion, format.FormatVersion)
+	}
 
 	if cfg.Storage == nil && cfg.StorageOf != nil {
 		cfg.Storage = cfg.StorageOf(dir)
@@ -66,15 +73,17 @@ func resolveConfig(dir string, opts []Option) (core.Config, error) {
 }
 
 // Init creates a new journal in dir, writing into its format file a fresh
-// journal identity and install, the installation ID the same initialisation
-// step records in the metadata store. It returns the identity, for the caller
-// to record as the journal it expects in dir.
+// journal identity, install, the installation ID the same initialisation
+// step records in the metadata store, and the active journal format version
+// WithFormatVersion names (the first version when unset). It returns the
+// identity, for the caller to record as the journal it expects in dir.
 //
 // Init reads no time and needs no clock. It is the only call that creates a
 // journal, and only in an empty directory: it refuses, with ErrNotEmpty and
 // writing nothing, a directory that holds any entry but a format.tmp, which
 // an Init that crashed before its rename leaves. A negative setting is
-// refused with ErrInvalidSetting.
+// refused with ErrInvalidSetting, and a format version this binary does not
+// read with ErrUnknownFormat.
 func Init(ctx context.Context, dir string, install InstallationID, opts ...Option) (JournalID, error) {
 	cfg, err := resolveConfig(dir, opts)
 	if err != nil {
@@ -118,7 +127,7 @@ func Init(ctx context.Context, dir string, install InstallationID, opts ...Optio
 	if err != nil {
 		return JournalID{}, err
 	}
-	b := format.AppendFormatFile(nil, format.FormatFile{Identity: id, Installation: install})
+	b := format.AppendFormatFile(nil, format.FormatFile{Version: cfg.FormatVersion, Identity: id, Installation: install})
 
 	// Every failure from the write on leaves a file behind, so each takes
 	// the write away before returning, the failure itself as the answer.
@@ -210,12 +219,16 @@ func namesIdentity(fs storage.FS, id JournalID) bool {
 // holding neither a format file nor a segment, and with an IdentityError
 // when it holds another journal. A directory holding a segment and no format
 // file is a journal Open cannot identify: it fails with ErrUnidentified and
-// is left as it is. With expect zero, Open always fails: with an
-// IdentityError naming the identity and installation ID it found, and
-// whether any segment is present; with ErrUnidentified, as above; or with
-// ErrNoJournal. A format file of an unknown format version, or a record of
-// an unknown kind or with a non-zero epoch, fails with ErrUnknownFormat; a
-// format file whose checksum does not verify fails with ErrCorrupt.
+// is left as it is. With expect zero,
+// Open always fails: with an IdentityError naming the identity and
+// installation ID it found, and whether any segment is present, or with
+// ErrNoJournal. A format file of an unknown format version, a format file
+// whose version differs from the active journal format version WithFormatVersion
+// names (the first version when unset), or a record of an unknown kind or
+// with a non-zero epoch, fails with ErrUnknownFormat; a format file whose
+// checksum does not verify fails with ErrCorrupt. Open writes the active
+// version and never raises the journal's format file at open: a raise comes
+// through the control plane's raise-format gate (RFC 13 §5.5).
 //
 // floor is the larger of the highest content version the caller has recorded
 // for any file of the journal's shares and the smallest durable version limit
@@ -327,6 +340,14 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 				Log:    cfg.Logger,
 			}, names)}
 	}
+	// A node writes the installation's active journal format and never raises
+	// the journal's version at open: the journal's format file and the active
+	// version must agree, and a raise comes through the control plane's
+	// raise-format gate (RFC 13 §5.5).
+	if ff.Version != cfg.FormatVersion {
+		return nil, fmt.Errorf("%w: the journal format file names version %d, the installation's active journal format version is %d",
+			ErrUnknownFormat, ff.Version, cfg.FormatVersion)
+	}
 	s := resolveDefaults(cfg.Settings)
 	maxBytes, device, sized, err := resolveMax(cfg.Storage, s)
 	if err != nil {
@@ -357,17 +378,19 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 		}
 		started := cfg.Clock.Elapsed()
 		recoveryDeps := recovery.Deps{
-			FS:            cfg.Storage,
-			Clock:         cfg.Clock,
-			Tracer:        cfg.Tracer,
-			Log:           cfg.Logger,
-			Failed:        failed,
-			FailedWindows: failedWindows,
-			ExtentLimit:   s.ExtentLimit,
-			SegmentCap:    core.SegmentCapOf(s),
-			SpareTargets:  buildTargets(s),
-			Dir:           dir,
-			Acked:         cfg.Acknowledged,
+			FS:                 cfg.Storage,
+			Clock:              cfg.Clock,
+			Tracer:             cfg.Tracer,
+			Log:                cfg.Logger,
+			Failed:             failed,
+			FailedWindows:      failedWindows,
+			ExtentLimit:        s.ExtentLimit,
+			SegmentCap:         core.SegmentCapOf(s),
+			SpareTargets:       buildTargets(s),
+			Dir:                dir,
+			Acked:              cfg.Acknowledged,
+			FormatVersion:      ff.Version,
+			WriteFormatVersion: cfg.FormatVersion,
 		}
 		st, err := recovery.Run(ctx, recoveryDeps, floor, expect, marks)
 		if err != nil {
@@ -394,6 +417,7 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 			Streams:           s.Streams,
 			SegmentCap:        core.SegmentCapOf(s),
 			ExtentLimit:       s.ExtentLimit,
+			FormatVersion:     cfg.FormatVersion,
 			Descriptors:       cfg.Budget,
 			Targets:           buildTargets(s),
 			HeadroomRecords:   s.HeadroomRecords,
@@ -637,17 +661,18 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 	}
 
 	c, err := datapath.New(datapath.Deps{
-		FS:          cfg.Storage,
-		Clock:       cfg.Clock,
-		Tracer:      cfg.Tracer,
-		Log:         cfg.Logger,
-		Dir:         dir,
-		Identity:    ff.Identity,
-		Streams:     s.Streams,
-		SegmentCap:  core.SegmentCapOf(s),
-		ExtentLimit: s.ExtentLimit,
-		Descriptors: cfg.Budget,
-		Targets:     buildTargets(s),
+		FS:            cfg.Storage,
+		Clock:         cfg.Clock,
+		Tracer:        cfg.Tracer,
+		Log:           cfg.Logger,
+		Dir:           dir,
+		Identity:      ff.Identity,
+		Streams:       s.Streams,
+		SegmentCap:    core.SegmentCapOf(s),
+		ExtentLimit:   s.ExtentLimit,
+		FormatVersion: cfg.FormatVersion,
+		Descriptors:   cfg.Budget,
+		Targets:       buildTargets(s),
 
 		HeadroomRecords:   s.HeadroomRecords,
 		MaxBytes:          s.MaxBytes,

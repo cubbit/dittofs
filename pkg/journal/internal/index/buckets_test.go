@@ -74,7 +74,7 @@ func TestFloorBuckets(t *testing.T) {
 		id := idInBucketN(tb, i)
 		change(t, &fs, id, func(f *file) error {
 			f.write(write(0, 4, rec(core.SegmentID(i+1), 0), uint64(2*i+1)))
-			f.delete(ver(uint64(2*i + 2)))
+			f.delete(ver(uint64(2*i+2)), 0)
 			return nil
 		})
 		fs.settleRemovals(id, ver(uint64(2*i+2)))
@@ -96,7 +96,7 @@ func TestFloorBuckets(t *testing.T) {
 	const yw, yd = 2*others + 1, 2*others + 2
 	change(t, &fs, y, func(f *file) error {
 		f.write(write(0, 4, rec(1, 0), yw))
-		f.delete(ver(yd))
+		f.delete(ver(yd), 0)
 		return nil
 	})
 	fs.settleRemovals(y, ver(yd))
@@ -128,7 +128,7 @@ func TestDeleteInTheSameBucketRefuses(t *testing.T) {
 
 	change(t, &fs, z, func(f *file) error {
 		f.write(write(0, 4, rec(1, 0), 7))
-		f.delete(ver(8))
+		f.delete(ver(8), 0)
 		return nil
 	})
 	fs.settleRemovals(z, ver(8))
@@ -213,8 +213,8 @@ func TestStaleFill(t *testing.T) {
 		id := fid(1)
 		asOf := fs.asOf(id)
 		change(t, &fs, id, func(f *file) error {
-			f.truncate(0, ver(1))
-			f.truncate(16, ver(2))
+			f.truncate(0, ver(1), 0)
+			f.truncate(16, ver(2), 0)
 			return nil
 		})
 		if _, err := fs.fill(1, id, write(4, 8, rec(1, 0), 0), 1, asOf); !errors.Is(err, core.ErrStaleFill) {
@@ -233,8 +233,8 @@ func TestStaleFill(t *testing.T) {
 		id := fid(1)
 		asOf := fs.asOf(id)
 		change(t, &fs, id, func(f *file) error {
-			f.truncate(0, ver(1))
-			f.truncate(16, ver(2))
+			f.truncate(0, ver(1), 0)
+			f.truncate(16, ver(2), 0)
 			return nil
 		})
 		fs.settleRemovals(id, ver(2))
@@ -278,7 +278,7 @@ func TestFillAtOrAboveTheChangeVersionIsAccepted(t *testing.T) {
 		id := fid(1)
 		change(t, &fs, id, func(f *file) error {
 			f.write(write(0, 4, rec(1, 0), 5))
-			f.delete(ver(6))
+			f.delete(ver(6), 0)
 			return nil
 		})
 		fs.settleRemovals(id, ver(6))
@@ -314,7 +314,7 @@ func TestFillAtOrAboveTheChangeVersionIsAccepted(t *testing.T) {
 		x, y := idInBucket(0), idInBucket(0, id)
 		change(t, &fs, y, func(f *file) error {
 			f.write(write(0, 4, rec(2, 0), 100))
-			f.delete(ver(101))
+			f.delete(ver(101), 0)
 			return nil
 		})
 		fs.settleRemovals(y, ver(101))
@@ -338,11 +338,11 @@ func TestWhatRaisesTheChangeVersion(t *testing.T) {
 			f.write(write(0, 4, rec(1, 0), v.Counter))
 			return nil
 		}},
-		{"a truncate", func(f *file, v core.Version) error { f.truncate(4, v); return nil }},
-		{"a deallocate", func(f *file, v core.Version) error { return f.deallocate(ext(4, 8), v) }},
-		{"a delete", func(f *file, v core.Version) error { f.delete(v); return nil }},
+		{"a truncate", func(f *file, v core.Version) error { f.truncate(4, v, 0); return nil }},
+		{"a deallocate", func(f *file, v core.Version) error { return f.deallocate(ext(4, 8), v, 0) }},
+		{"a delete", func(f *file, v core.Version) error { f.delete(v, 0); return nil }},
 		{"a clone target", func(f *file, v core.Version) error {
-			return f.cloneTarget(core.CloneSpec{Src: fid(9), SrcOff: 100, DstOff: 4, Len: 8, AsOf: ver(1)}, v)
+			return f.cloneTarget(core.CloneSpec{Src: fid(9), SrcOff: 100, DstOff: 4, Len: 8, AsOf: ver(1)}, v, 0)
 		}},
 	}
 	for i, r := range raises {
@@ -409,7 +409,7 @@ func TestDropRaisesTheBucketToTheEntryVersion(t *testing.T) {
 	// A drop of an entry at change version 7 raises the bucket to 7.
 	change(t, &fs, a, func(f *file) error {
 		f.write(write(0, 4, rec(1, 0), 6))
-		f.delete(ver(7))
+		f.delete(ver(7), 0)
 		return nil
 	})
 	fs.settleRemovals(a, ver(7))
@@ -423,7 +423,7 @@ func TestDropRaisesTheBucketToTheEntryVersion(t *testing.T) {
 	// A later drop at v3 in the same bucket leaves the bucket at 7.
 	change(t, &fs, b, func(f *file) error {
 		f.write(write(0, 4, rec(2, 0), 2))
-		f.delete(ver(3))
+		f.delete(ver(3), 0)
 		return nil
 	})
 	fs.settleRemovals(b, ver(3))
@@ -493,7 +493,7 @@ func TestDropRaisesTheBucketToTheEntryVersion(t *testing.T) {
 	d := idInBucket(0, a, b, c, e)
 	change(t, &fs, d, func(f *file) error {
 		f.write(write(0, 4, rec(3, 0), 12))
-		f.delete(ver(13))
+		f.delete(ver(13), 0)
 		return nil
 	})
 	fs.settleRemovals(d, ver(13))
@@ -576,7 +576,7 @@ func TestStaleFillKeepsTheEntryNotingItsRecord(t *testing.T) {
 	other := idInBucket(bucketOf(id), id)
 	change(t, &fs, other, func(f *file) error {
 		f.write(write(0, 4, rec(1, 0), 9))
-		f.delete(ver(10))
+		f.delete(ver(10), 0)
 		return nil
 	})
 	fs.settleRemovals(other, ver(10))
@@ -661,7 +661,7 @@ func TestBucketRaiseRacesReads(t *testing.T) {
 			defer dropping.Done()
 			_, _ = fs.update(ids[i], func(f *file) error {
 				f.write(write(0, 4, rec(1, 0), uint64(2*i+1)))
-				f.delete(ver(uint64(2*i + 2)))
+				f.delete(ver(uint64(2*i+2)), 0)
 				return nil
 			})
 			fs.settleRemovals(ids[i], ver(uint64(2*i+2)))

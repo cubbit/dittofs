@@ -50,6 +50,21 @@ func (s seamDir) init(t *testing.T) (JournalID, error) {
 		WithMountProbe(platformtest.SuitableGather(s.dir)), WithStorage(s.seam.FS()))
 }
 
+// An active journal format version this binary does not read is refused by
+// Init before it touches the directory.
+func TestInit_RefusesAnUnknownActiveFormatVersion(t *testing.T) {
+	s := newSeam(t)
+	_, err := Init(context.Background(), s.dir, installID,
+		WithMountProbe(platformtest.SuitableGather(s.dir)), WithStorage(s.seam.FS()),
+		WithFormatVersion(format.FormatVersion+1))
+	if !errors.Is(err, ErrUnknownFormat) {
+		t.Fatalf("Init with an unknown active format version returned %v, want ErrUnknownFormat", err)
+	}
+	if names := s.listSeam(t); len(names) != 0 {
+		t.Errorf("the refused Init wrote %v into the directory, want nothing", names)
+	}
+}
+
 // assertNoCalls fails the test when any storage call reached the seam: the
 // checks that must reach nowhere read the seam's own counters, a record of
 // what reached the real files, rather than a storage built to fail.
@@ -378,6 +393,7 @@ func (s seamDir) makePredecessorTmp(t *testing.T) format.FormatFile {
 		t.Fatalf("open the predecessor's format.tmp: %v", err)
 	}
 	predecessor := format.FormatFile{
+		Version:      format.FormatVersion,
 		Identity:     core.JournalID{0x0d, 0x0a, 0x07, 0x0a},
 		Installation: installID,
 	}

@@ -25,16 +25,16 @@ func TestRemovalsSurviveToSince(t *testing.T) {
 	ra, rb, rc := rec(1, 0), rec(1, 64), rec(1, 128)
 	change(t, &fs, a, func(f *file) error {
 		f.write(write(0, 16, ra, 2))
-		f.truncate(8, ver(5))
+		f.truncate(8, ver(5), 0)
 		return nil
 	})
 	change(t, &fs, b, func(f *file) error {
 		f.write(write(0, 16, rb, 3))
-		return f.deallocate(ext(4, 4), ver(6))
+		return f.deallocate(ext(4, 4), ver(6), 0)
 	})
 	change(t, &fs, c, func(f *file) error {
 		f.write(write(0, 16, rc, 4))
-		f.delete(ver(7))
+		f.delete(ver(7), 0)
 		return nil
 	})
 
@@ -100,7 +100,7 @@ func TestSinceIsInVersionOrder(t *testing.T) {
 	change(t, &fs, id, func(f *file) error {
 		f.write(write(32, 4, r1, 2))
 		f.write(write(0, 4, r2, 4))
-		if err := f.deallocate(ext(8, 4), ver(3)); err != nil {
+		if err := f.deallocate(ext(8, 4), ver(3), 0); err != nil {
 			return err
 		}
 		f.fill(write(8, 4, r3, 3))
@@ -186,7 +186,7 @@ func TestSinceReadsAConsistentView(t *testing.T) {
 	change(t, &fs, id, func(f *file) error {
 		f.write(write(0, 4, rec(1, 0), 1))
 		f.write(write(4, 4, rec(1, 4), 1))
-		return f.deallocate(ext(16, 4), ver(2))
+		return f.deallocate(ext(16, 4), ver(2), 0)
 	})
 
 	done := make(chan struct{})
@@ -204,7 +204,7 @@ func TestSinceReadsAConsistentView(t *testing.T) {
 				f.settleRemovals(ver(v))
 				f.write(write(0, 4, rec(core.SegmentID(v), 0), v))
 				f.write(write(4, 4, rec(core.SegmentID(v), 4), v))
-				return f.deallocate(ext(16, 4), ver(v+1))
+				return f.deallocate(ext(16, 4), ver(v+1), 0)
 			})
 			v++
 		}

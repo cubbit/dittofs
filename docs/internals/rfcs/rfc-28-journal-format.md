@@ -209,7 +209,7 @@ One directory per journal, containing:
 
 | Name | Is |
 | --- | --- |
-| `format` | the format version, the **journal identity** — a random 128-bit value chosen when the journal is created and never changed — and the **installation ID** the explicit initialisation step wrote ([RFC 1 §3](rfc-1-journal.md#3.%20Interface)), all covered by a checksum; byte layout below. From the replication extension's version on it also holds the journal's **generation**, which only that extension changes: it is raised, and swapped into the metadata store, at every open of the journal and every acquisition and renewal of its node's lease — at open and acquisition before anything is served from it — and a journal whose swap loses serves nothing more ([RFC 10 §2.2](rfc-10-journal-replication.md#2.2%20One%20journal%20carries%20many%20shards)). An unrecognised version, or a checksum that does not verify, **MUST** fail the open, not be upgraded or repaired silently. |
+| `format` | the format version, the **journal identity** — a random 128-bit value chosen when the journal is created and never changed — and the **installation ID** the explicit initialisation step wrote ([RFC 1 §3](rfc-1-journal.md#3.%20Interface)), all covered by a checksum; byte layout below. From the replication extension's version on it also holds the journal's **generation**, which only that extension changes: it is raised, and swapped into the metadata store, at every open of the journal and every acquisition and renewal of its node's lease — at open and acquisition before anything is served from it — and a journal whose swap loses serves nothing more ([RFC 10 §2.2](rfc-10-journal-replication.md#2.2%20One%20journal%20carries%20many%20shards)). The file names the installation's **active journal format version** ([RFC 13 §5.5](rfc-13-configuration.md#5.5%20A%20node%20joins%20only%20where%20its%20versions%20overlap)): `Init` writes that version, and a node never raises the file at open. A file whose version differs from the active journal format fails the open, and raising the format comes through the control plane's raise-format gate. An unrecognised version, or a checksum that does not verify, **MUST** fail the open, not be upgraded or repaired silently. |
 | `node-id` | the node's identity, checksummed; byte layout below. Written by the node after `Init`, never by the journal, which leaves it alone ([RFC 13 §2.2](rfc-13-configuration.md#2.2%20A%20host%20holds%20only%20its%20bootstrap)) |
 | `<id>.seg` | a segment: its id ([§2.2](#2.2%20Segments)) in 20 decimal digits, zero-padded, so names sort as ids do |
 
@@ -232,7 +232,7 @@ and covered by their structure's checksum, which every structure puts last.
 | Offset | Size | Field |
 | --- | --- | --- |
 | 0 | 4 | magic, `DJF1` |
-| 4 | 2 | format version: 1 for this RFC; each later version names what it adds |
+| 4 | 2 | format version: 1 for this RFC; version 2 adds the suspended-times mask at record byte 5 and catalog entry byte 61; each later version names what it adds |
 | 6 | 2 | reserved, zero |
 | 8 | 16 | journal identity |
 | 24 | 16 | installation ID, a 128-bit value |
@@ -240,8 +240,10 @@ and covered by their structure's checksum, which every structure puts last.
 | 48 | 4 | reserved, zero |
 | 52 | 4 | CRC32C over bytes `[0, 52)`, not seeded |
 
-Open reads the version first and fails on one it does not recognise; for
-version 1 a file of any length but 56 bytes fails the open like a bad checksum.
+Open reads the version first and fails on one it does not recognise or one
+that differs from the installation's active journal format version passed to
+it; it never raises or replaces the file at open. For every known version a
+file of any length but 56 bytes fails the open like a bad checksum.
 **The file is replaced whole, never edited in place.** `Init`, and every later
 rewrite (`Restamp` after a lost store, [§3.4](#3.4%20Unattachable%20files), and the replication extension's
 generation), writes the
@@ -607,7 +609,8 @@ padding; 96 bytes.
 | --- | --- | --- |
 | 0 | 4 | magic, the ASCII bytes `DJR1` |
 | 4 | 1 | record kind |
-| 5 | 3 | reserved, zero |
+| 5 | 1 | in format version 2, the suspended-times mask on a `truncate`, `deallocate`, `delete` or `clone target` record; zero for every other kind and written zero by format-1 writers |
+| 6 | 2 | reserved, zero |
 | 8 | 8 | segment id |
 | 16 | 16 | `FileID` |
 | 32 | 8 | file offset |
@@ -658,6 +661,20 @@ time**: nanoseconds since the Unix epoch, UTC, that the write sets as the file's
 existence commit and a replay after a crash set `mtime` from the newest write's
 value, and never from the clock at commit, so a suspended time stays suspended and a
 replayed write keeps the time the client saw. No other kind carries the field.
+
+In format version 2, a `truncate`, `deallocate`, `delete` or `clone target`
+record carries the part of the **suspended-times mask** a `write` expresses as
+modification time 0: header byte 5 is the mask its open suspended
+([RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open)), and the header checksum
+covers it. A replay and a rebuilt clone pass it to the existence commit and to
+the clone's copies, so the times the open suspended stay alone across a
+restart. Every other kind carries zero there, and a writer of format version 1
+always wrote zero there. Records carry no format version of their own, and a
+segment created under version 1 can receive later version-2 records after the
+active journal format and format file are raised to version 2, so a format-2
+reader reads a non-zero byte 5 as the mask whatever the segment header's
+version, while a format-1 reader refuses it as a reserved byte. A bit outside the times [RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open)
+defines is refused as damage.
 
 A record starts at a multiple of 8 bytes within its segment: the modification
 time for `write`, then the payload, of `length` bytes for `write` and `fill`, 16 bytes for `loss` and `reconciled`, 56 for `clone target`, 8 for `hold`, `unhold` and `stamp`, and none otherwise, is followed by zero
@@ -784,7 +801,7 @@ successor starts before the header naming the sealed segment is written
 | Offset | Size | Field |
 | --- | --- | --- |
 | 0 | 4 | magic, `DJT1` |
-| 4 | 2 | catalog layout version, 1 for this layout; independent of the `format` file's |
+| 4 | 2 | catalog layout version: 2 when written under active journal format version 2, 1 under version 1; its numbering is independent of the `format` file's |
 | 6 | 2 | flags; none defined, so a nonzero value is read as an unrecognised version |
 | 8 | 8 | `footerOffset` — absolute offset of the first footer entry: just past the seal marker, which itself begins just past the last record ([§2.2](#2.2%20Segments)) |
 | 16 | 4 | `entryCount` |
@@ -808,7 +825,8 @@ against the seeded record header it leads to ([§2.4](#2.4%20The%20segment%20cat
 | 44 | 8 | content version, epoch half ([RFC 1 §4.3](rfc-1-journal.md#4.3%20Versions)) |
 | 52 | 8 | content version, counter half |
 | 60 | 1 | record kind ([§2.3](#2.3%20Records)) |
-| 61 | 3 | reserved, zero |
+| 61 | 1 | in catalog layout 2, the suspended-times mask on a `truncate`, `deallocate`, `delete` or `clone target` record; reserved, zero, in layout 1 and for every other kind |
+| 62 | 2 | reserved, zero |
 | 64 | 4 | share tag ([RFC 1 §3](rfc-1-journal.md#3.%20Interface)) |
 | 68 | 4 | reserved, zero |
 
@@ -2006,10 +2024,11 @@ none:
   `*UnreadableRangesError` naming `format` ([RFC 1 §3](rfc-1-journal.md#3.%20Interface)), and once an operator
   acknowledges it ([§3.3](#An%20operator%20acknowledges%20a%20range%20that%20never%20reads)), `RebuildFormat` writes a new one by the
   whole-file replace of [§2.1](#2.1%20Layout) — the replace lands on new sectors — from
-  `expect`, the caller's installation ID, the format version and, from the
-  replication extension on, the generation the metadata store records for the
-  journal, writing the higher of the highest format version a verifying header
-  of `expect` names and the replication extension's where the store's journal record
+  `expect`, the caller's installation ID, the active journal format version
+  and, from the replication extension on, the generation the metadata store
+  records for the journal, writing the highest of the active journal format
+  version, the highest format version a verifying header of `expect` names and
+  the replication extension's version where the store's journal record
   carries a generation, so a journal whose extension was enabled after its
   newest segment was taken keeps its generation fencing. It does so
   only when at least one segment names `expect` — by a header that verifies
@@ -2175,8 +2194,9 @@ A check here fails by **coming back up describing something other than what is o
 | [§2.3](#2.3%20Records) record layout | Encode a record of every kind; assert the bytes match the committed golden headers, a header checksummed under another journal identity does not verify, and every record starts at a multiple of 8. |
 | [§2.3](#2.3%20Records) kind values | Golden vectors, one per kind of the kinds table, with fixed identity, `FileID`, tag, offsets, version and payload: assert each encodes to the committed bytes and decodes back, that the kind byte is the table's value, and that every payload and zero field is as the table gives. Flip a verifying header's kind to 17 and to 128, re-checksumming it; assert both fail the open and neither is skipped. |
 | [§2.2](#2.2%20Segments) segment header and seal marker | Golden vectors for a segment header with and without a predecessor, and for a seal marker: assert the committed bytes. Write a segment under another identity; assert its header verifies and the segment is reported as foreign, not damaged. Copy a seal marker into a write's payload; assert a scan does not stop at it. A marker inside the span of a record whose header verifies is payload, for a writer never seals inside a record; one the forward search finds past damage that no verified record covers is only a candidate seal, refuted when a record attaches past it, header and body both verifying, and the seal when none does. Past such a marker found after a range, put a record whose header verifies and whose body does not; assert both the verifying and the header-only scan seal at the marker, attach nothing past it and refuse nothing. |
-| [§2.1](#2.1%20Layout) `format` file | Golden vector for a version-1 `format` file: assert the committed 56 bytes. Assert a 55- or 57-byte file, a bad checksum and version 2 each fail the open. Crash after `format.tmp` is synced but before the rename, and again after the rename before the directory sync; assert each reopen sees the old file or the new one whole. |
-| [§2.5](#2.5%20Catalog%20layout) trailer | Golden vector for a trailer over two entries: assert magic `DJT1`, version 1, and `footerOffset` equal to the seal marker's offset plus 32. |
+| [§2.1](#2.1%20Layout) `format` file | Golden vectors for version-1 and version-2 `format` files: assert the committed 56 bytes. Assert a 55- or 57-byte file, a bad checksum and a future version each fail the open. Open a journal with active version 1: assert its version-1 `format` file is unchanged, its segment headers are version 1, records write byte 5 zero and catalogs write layout 1; open one with active version 2: assert version-2 headers, masked records and layout-2 catalogs. Assert a file whose version differs from the active version and a segment header newer than the file each fail the open. Crash after `format.tmp` is synced but before the rename, and again after the rename before the directory sync; assert each reopen sees the old file or the new one whole. |
+| [§2.3](#2.3%20Records) suspended-times mask | Encode every `truncate`, `deallocate`, `delete` and `clone target` record with a non-zero mask; assert the mask round-trips, a `write` or `release` record with a mask and an unknown mask bit are refused as damaged, and a layout-1 entry with its byte clear reads as no mask. Seal a segment whose records carry masks under active version 2: assert layout-2 catalog entries carry them; under active version 1 assert records, segment headers and layout-1 catalogs write byte 5 and byte 61 zero, and a layout-1 trailer reads byte 61 as reserved. A format-2 reader reads a non-zero byte 5 in any segment as the mask, since records carry no version of their own. |
+| [§2.5](#2.5%20Catalog%20layout) trailer | Golden vector for a trailer over two entries: assert magic `DJT1`, layout version 2, and `footerOffset` equal to the seal marker's offset plus 32. |
 
 ### 4.3 Benchmarks
 

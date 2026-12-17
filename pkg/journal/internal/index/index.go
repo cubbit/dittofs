@@ -191,8 +191,8 @@ func (ix *Index) LoseSuperseded(id core.FileID, e core.Extent, v core.Version, d
 // and that is what the note is for. Overturned by a removal whose record never
 // outranks anything, which the drop query could then answer without its
 // segment.
-func (ix *Index) ApplyRemoval(tag core.ShareTag, id core.FileID, k core.ChangeKind, e core.Extent, v core.Version, seq core.Seq, at RecordAt, spec *core.CloneSpec) (HeldDelta, []core.SegmentID, error) {
-	return ix.fs.applyRemoval(tag, id, k, e, v, seq, at, spec)
+func (ix *Index) ApplyRemoval(tag core.ShareTag, id core.FileID, k core.ChangeKind, e core.Extent, v core.Version, seq core.Seq, at RecordAt, spec *core.CloneSpec, suspend core.TimeMask) (HeldDelta, []core.SegmentID, error) {
+	return ix.fs.applyRemoval(tag, id, k, e, v, seq, at, spec, suspend)
 }
 
 // Lookup returns the held piece of id that covers off, and false when none

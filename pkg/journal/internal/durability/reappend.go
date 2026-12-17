@@ -673,6 +673,7 @@ func (d *Durability) appendAgain(st *stream, h format.RecordHeader, body format.
 		Seq:     h.Seq,
 		Version: h.Version,
 		Tag:     h.Tag,
+		Suspend: h.Suspend,
 	}
 	// decision: a re-append lands whole, because it is the same record in a
 	// new place under its original sequence number, and one old record must

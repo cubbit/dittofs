@@ -167,7 +167,7 @@ func TestRemovalRefusedByTheIndexDrawsNoVersion(t *testing.T) {
 	other := testFile(2)
 	for k := int64(0); len(c.Index().FileEntries(other)) < ceiling; k++ {
 		at := index.RecordAt{Segment: core.SegmentID(1 + k/16), Offset: uint32(k%16) * 8}
-		if _, _, err := c.Index().ApplyRemoval(s.Tag, other, core.ChangeDeallocate, core.Extent{Off: k * 8, Len: 8}, ver(uint64(k)+1), core.Seq(uint64(k)+1), at, nil); err != nil {
+		if _, _, err := c.Index().ApplyRemoval(s.Tag, other, core.ChangeDeallocate, core.Extent{Off: k * 8, Len: 8}, ver(uint64(k)+1), core.Seq(uint64(k)+1), at, nil, 0); err != nil {
 			t.Fatalf("padding the count: %v", err)
 		}
 	}
@@ -215,7 +215,7 @@ func TestRefusedReleaseCountsOneIndexRefusal(t *testing.T) {
 	other := testFile(2)
 	for k := int64(0); len(c.Index().FileEntries(other)) < ceiling; k++ {
 		at := index.RecordAt{Segment: core.SegmentID(1 + k/16), Offset: uint32(k%16) * 8}
-		if _, _, err := c.Index().ApplyRemoval(s.Tag, other, core.ChangeDeallocate, core.Extent{Off: k * 8, Len: 8}, ver(uint64(k)+1), core.Seq(uint64(k)+1), at, nil); err != nil {
+		if _, _, err := c.Index().ApplyRemoval(s.Tag, other, core.ChangeDeallocate, core.Extent{Off: k * 8, Len: 8}, ver(uint64(k)+1), core.Seq(uint64(k)+1), at, nil, 0); err != nil {
 			t.Fatalf("padding the count: %v", err)
 		}
 	}
@@ -277,7 +277,7 @@ func TestRemovalAppliesPastTheBoundWhenItsPreCheckWonTheRace(t *testing.T) {
 	other := testFile(2)
 	for k := int64(0); len(c.Index().FileEntries(other)) < ceiling; k++ {
 		at := index.RecordAt{Segment: core.SegmentID(100 + k/16), Offset: uint32(k%16) * 8}
-		if _, _, err := c.Index().ApplyRemoval(s.Tag, other, core.ChangeDeallocate, core.Extent{Off: k * 8, Len: 8}, ver(uint64(k)+1), core.Seq(uint64(k)+1), at, nil); err != nil {
+		if _, _, err := c.Index().ApplyRemoval(s.Tag, other, core.ChangeDeallocate, core.Extent{Off: k * 8, Len: 8}, ver(uint64(k)+1), core.Seq(uint64(k)+1), at, nil, 0); err != nil {
 			hold.Release()
 			t.Fatalf("padding the count: %v", err)
 		}

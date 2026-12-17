@@ -253,7 +253,7 @@ func (c *Core) reapplyUnread(ref unread.Ref) (cleared bool, err error) {
 		})
 	}
 	hd, moved, aerr := c.index.ApplyRemoval(h.Tag, h.File, ap.Change, ap.Marker, h.Version, h.Seq,
-		index.RecordAt{Segment: ref.Segment, Offset: uint32(ref.Off)}, ap.Clone)
+		index.RecordAt{Segment: ref.Segment, Offset: uint32(ref.Off)}, ap.Clone, ap.Suspend)
 	if aerr != nil {
 		// The registration stands: the record is on disk and the next
 		// rebuild learns its effect from it, whatever this run cannot apply.
@@ -273,10 +273,11 @@ func (c *Core) reapplyUnread(ref unread.Ref) (cleared bool, err error) {
 // which the liveness registration notes, and the marker's, which the removal
 // stops holding — and a clone target's spec, which its marker carries.
 type removalApply struct {
-	Change core.ChangeKind
-	Extent core.Extent     // the header extent the record carries
-	Marker core.Extent     // the extent the removal stops holding
-	Clone  *core.CloneSpec // the clone target's spec, its marker carried facts
+	Change  core.ChangeKind
+	Extent  core.Extent     // the header extent the record carries
+	Marker  core.Extent     // the extent the removal stops holding
+	Suspend core.TimeMask   // the times the removal leaves alone
+	Clone   *core.CloneSpec // the clone target's spec, its marker carried facts
 }
 
 // kindApplyOf carries one gated record's verified header and body onto the
@@ -298,14 +299,14 @@ func kindApplyOf(h format.RecordHeader, vb format.RecordBody) (removalApply, boo
 		if h.Extent.Len != 0 {
 			return removalApply{}, false
 		}
-		return removalApply{Change: core.ChangeTruncate, Extent: h.Extent, Marker: toEnd(h.Extent.Off)}, true
+		return removalApply{Change: core.ChangeTruncate, Extent: h.Extent, Marker: toEnd(h.Extent.Off), Suspend: h.Suspend}, true
 	case format.KindDeallocate:
-		return removalApply{Change: core.ChangeDeallocate, Extent: h.Extent, Marker: h.Extent}, true
+		return removalApply{Change: core.ChangeDeallocate, Extent: h.Extent, Marker: h.Extent, Suspend: h.Suspend}, true
 	case format.KindDelete:
 		if h.Extent != (core.Extent{}) {
 			return removalApply{}, false
 		}
-		return removalApply{Change: core.ChangeDelete, Extent: h.Extent, Marker: toEnd(0)}, true
+		return removalApply{Change: core.ChangeDelete, Extent: h.Extent, Marker: toEnd(0), Suspend: h.Suspend}, true
 	case format.KindCloneTarget:
 		// The record's body IS the spec — a clone target's fixed body the
 		// verifying read decoded — so presence is a shape question on the
@@ -323,7 +324,7 @@ func kindApplyOf(h format.RecordHeader, vb format.RecordBody) (removalApply, boo
 			AsOf: vb.Clone.AsOf,
 		}
 		return removalApply{Change: core.ChangeCloneTarget, Extent: h.Extent,
-			Marker: h.Extent, Clone: &spec}, true
+			Marker: h.Extent, Suspend: h.Suspend, Clone: &spec}, true
 	}
 	return removalApply{}, false
 }

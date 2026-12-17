@@ -834,6 +834,11 @@ func (s *Stream) AppendRoll(h format.RecordHeader, body format.RecordBody, r Rol
 		// reason the unknown kind does.
 		return Placed{}, fmt.Errorf("%w: file offset %d is below 0", ErrBadRecord, h.Extent.Off)
 	}
+	if s.set.FormatVersion() < 2 {
+		// Version-1 writers write byte 5 zero on every record; the entry and
+		// mask the stream keeps match the bytes it writes.
+		h.Suspend = 0
+	}
 
 	// The roll options that do not fit the record are refused here too,
 	// before the lock, the same way the record's own bugs are: a hold
@@ -1168,12 +1173,12 @@ func (s *Stream) AppendRoll(h format.RecordHeader, body format.RecordBody, r Rol
 		if hasPayload {
 			prefix = getRecordPrefix()
 			var pad []byte
-			buf, pad = format.AppendRecordPrefix(prefix.b[:0], s.identity, h, body)
+			buf, pad = format.AppendRecordPrefixVersion(prefix.b[:0], s.identity, s.set.FormatVersion(), h, body)
 			prefix.b = buf
 			prefix.bufs = [...][]byte{buf, body.Payload, pad}
 			n, werr = ref.WritevAt(prefix.bufs[:], off)
 		} else {
-			buf = format.AppendRecord(make([]byte, 0, size), s.identity, h, body)
+			buf = format.AppendRecordVersion(make([]byte, 0, size), s.identity, s.set.FormatVersion(), h, body)
 			n, werr = ref.WriteAt(buf, off)
 		}
 		if werr == nil && int64(n) != size {
@@ -1246,6 +1251,7 @@ func (s *Stream) AppendRoll(h format.RecordHeader, body format.RecordBody, r Rol
 				Version:      h.Version,
 				Kind:         h.Kind,
 				Tag:          h.Tag,
+				Suspend:      h.Suspend,
 			})
 		} else {
 			// A failed write ends its segment (R48, RFC 28 §2.2): its slot
@@ -1532,6 +1538,7 @@ func (s *Stream) roll(hasPayload bool, r Roll, opening bool) (err error) {
 	// lock ranks above that one's, so it is never taken under it.
 	s.set.SetStream(id, s.no)
 	buf := format.AppendSegmentHeader(nil, format.SegmentHeader{
+		Version:     s.set.FormatVersion(),
 		Identity:    s.identity,
 		ID:          id,
 		Predecessor: pred,

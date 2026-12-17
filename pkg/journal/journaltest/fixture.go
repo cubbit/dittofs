@@ -164,8 +164,10 @@ type Fixture struct {
 
 // New initialises a journal in a new temporary directory and opens it, with
 // two append streams, a FixtureMaxBytes maximum and segments of
-// FixtureSegmentCap bytes. The journal and every handle are closed, and the
-// profiler's checks run, when the test ends.
+// FixtureSegmentCap bytes, under the first active journal format version;
+// a check of another version passes journal.WithFormatVersion through
+// NewWithOptions. The journal and every handle are closed, and the profiler's
+// checks run, when the test ends.
 func New(tb testing.TB) *Fixture {
 	tb.Helper()
 	return newFixture(tb, nil, true, FixtureSegmentCap, nil)
@@ -307,7 +309,9 @@ func bareFixture(tb testing.TB, fault sim.Fault, segCap int64, set func(*journal
 	// The suitable mount comes first, so a caller's own probe option, passed
 	// through NewWithOptions, replaces it; the fixture's clock, settings and
 	// storage stay the last word on theirs.
-	f.opts = append([]journal.Option{journal.WithMountProbe(f.mountProbe)}, append(opts[:len(opts):len(opts)],
+	f.opts = append([]journal.Option{
+		journal.WithMountProbe(f.mountProbe),
+	}, append(opts[:len(opts):len(opts)],
 		journal.WithClock(clock), journal.WithSettings(settings),
 		journal.WithSparesReady(f.takeSparesWait),
 		journal.WithIdlePassReady(f.takeIdlePass),

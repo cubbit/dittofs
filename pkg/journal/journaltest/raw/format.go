@@ -36,8 +36,8 @@ func (f Format) Bytes() []byte {
 
 // ParseFormat reads the version, identity and installation ID of a format
 // file. A wrong size, magic or checksum is an error. The version is read, not
-// required to be 1, so a test can rebuild a journal's file under another
-// version.
+// required to be the newest, so a test can rebuild a journal's file under
+// another version.
 //
 // ponytail: every version must be 56 bytes, though the size is stated for
 // version 1 only. Read the version first and size the file by it when a check

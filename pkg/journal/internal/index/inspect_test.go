@@ -116,13 +116,13 @@ func TestInspectFileEntries(t *testing.T) {
 		if err := f.recorded(3, ext(100, 8), nums(6, 6), 7, id); err != nil {
 			return err
 		}
-		if err := f.deallocate(ext(100, 8), ver(6)); err != nil {
+		if err := f.deallocate(ext(100, 8), ver(6), 0); err != nil {
 			return err
 		}
 		if err := f.recorded(3, ext(200, 0), nums(7, 7), 7, id); err != nil {
 			return err
 		}
-		f.truncate(200, ver(7))
+		f.truncate(200, ver(7), 0)
 		if err := f.recorded(3, ext(0, 0), nums(8, 8), 7, id); err != nil {
 			return err
 		}
@@ -132,7 +132,7 @@ func TestInspectFileEntries(t *testing.T) {
 		if err := f.recorded(3, ext(160, 8), nums(9, 9), 7, id); err != nil {
 			return err
 		}
-		if err := f.cloneTarget(spec, ver(9)); err != nil {
+		if err := f.cloneTarget(spec, ver(9), 0); err != nil {
 			return err
 		}
 		// The first record holds [0, 32) whole at v10; a write inside it at
@@ -225,9 +225,9 @@ func TestInspectToEndMarker(t *testing.T) {
 			t.Fatalf("entries = %v, want the %s and one write", got, msg)
 		}
 	}
-	entries(func(f *file) error { f.truncate(100, ver(2)); return nil },
+	entries(func(f *file) error { f.truncate(100, ver(2), 0); return nil },
 		markerEntry(core.ChangeTruncate, 100, math.MaxInt64-100, 2), "truncate marker {100, MaxInt64-100} @v2")
-	entries(func(f *file) error { f.delete(ver(2)); return nil },
+	entries(func(f *file) error { f.delete(ver(2), 0); return nil },
 		markerEntry(core.ChangeDelete, 0, math.MaxInt64, 2), "delete marker {0, MaxInt64} @v2")
 }
 
@@ -251,10 +251,10 @@ func TestInspectOrderTieBreaks(t *testing.T) {
 		f.retained.add(Retained{Piece: Piece{Extent: ext(2, 4), Record: rec(1, 8192), Version: ver(1)}, By: ver(5)})
 		// Markers inserted as remove inserts them: applied v5 first, the slice
 		// keeps v3 before v5, version order.
-		if err := f.deallocate(ext(2, 4), ver(5)); err != nil {
+		if err := f.deallocate(ext(2, 4), ver(5), 0); err != nil {
 			return err
 		}
-		if err := f.deallocate(ext(2, 4), ver(3)); err != nil {
+		if err := f.deallocate(ext(2, 4), ver(3), 0); err != nil {
 			return err
 		}
 		f.write(write(2, 4, rec(1, 0), 8))
@@ -284,7 +284,7 @@ func TestInspectCloneSpecIsACopy(t *testing.T) {
 		if err := f.recorded(1, ext(4, 8), nums(2, 2), 1, id); err != nil {
 			return err
 		}
-		return f.cloneTarget(spec, ver(2))
+		return f.cloneTarget(spec, ver(2), 0)
 	})
 	entries := inspectFile(&fs, id)
 	if len(entries) != 1 || entries[0].Clone == nil {
@@ -348,7 +348,7 @@ func TestInspectOrderStableAtSize(t *testing.T) {
 	id := fid(1)
 	change(t, &fs, id, func(f *file) error {
 		for v := uint64(1); v <= 40; v++ {
-			if err := f.deallocate(ext(int64(v%4), 4), ver(v)); err != nil {
+			if err := f.deallocate(ext(int64(v%4), 4), ver(v), 0); err != nil {
 				return err
 			}
 		}

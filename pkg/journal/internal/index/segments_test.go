@@ -174,16 +174,16 @@ func TestSegmentBytesMatchWalk(t *testing.T) {
 				id := ids[rng.IntN(len(ids))]
 				size := rng.Int64N(512)
 				nextVersion++
-				_, _ = fs.update(id, func(f *file) error { f.truncate(size, ver(nextVersion)); return nil })
+				_, _ = fs.update(id, func(f *file) error { f.truncate(size, ver(nextVersion), 0); return nil })
 			case 5: // punch
 				id := ids[rng.IntN(len(ids))]
 				off, n := inRange(512, 64)
 				nextVersion++
-				_, _ = fs.update(id, func(f *file) error { return f.deallocate(ext(off, n), ver(nextVersion)) })
+				_, _ = fs.update(id, func(f *file) error { return f.deallocate(ext(off, n), ver(nextVersion), 0) })
 			case 6: // delete, then settle, so the marker leaves with the walk
 				id := ids[rng.IntN(len(ids))]
 				nextVersion++
-				_, _ = fs.update(id, func(f *file) error { f.delete(ver(nextVersion)); return nil })
+				_, _ = fs.update(id, func(f *file) error { f.delete(ver(nextVersion), 0); return nil })
 				fs.settleRemovals(id, ver(nextVersion))
 			case 7: // a window syncs: what its records retained leaves
 				wi := rng.IntN(2)
@@ -589,7 +589,7 @@ func TestFailWindowSettleNeverDipsASegmentItDoesNotWrite(t *testing.T) {
 	_, _ = fs.update(id, func(f *file) error {
 		f.write(write(0, 8, rec(1, 0), 1))
 		f.writeRetain(write(0, 8, b.Record, 2)) // seg 1: 8 retained by v2
-		f.truncate(0, ver(3))                   // B no longer held; A stays retained
+		f.truncate(0, ver(3), 0)                // B no longer held; A stays retained
 		return nil
 	})
 	start := make(chan struct{})

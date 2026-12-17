@@ -386,6 +386,7 @@ func contentRecord(rd *reader, identity core.JournalID, h format.RecordHeader) (
 		File:    h.File,
 		Tag:     h.Tag,
 		Numbers: index.Numbers{Version: h.Version, Seq: h.Seq},
+		Suspend: h.Suspend,
 	}
 	switch h.Kind {
 	case format.KindWrite:

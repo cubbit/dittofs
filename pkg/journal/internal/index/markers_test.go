@@ -47,11 +47,11 @@ var removals = []struct {
 	extent core.Extent
 	apply  func(f *file, v core.Version) error
 }{
-	{"truncate", core.ChangeTruncate, ext(4, math.MaxInt64-4), func(f *file, v core.Version) error { f.truncate(4, v); return nil }},
-	{"deallocate", core.ChangeDeallocate, ext(4, 8), func(f *file, v core.Version) error { return f.deallocate(ext(4, 8), v) }},
-	{"delete", core.ChangeDelete, ext(0, math.MaxInt64-0), func(f *file, v core.Version) error { f.delete(v); return nil }},
+	{"truncate", core.ChangeTruncate, ext(4, math.MaxInt64-4), func(f *file, v core.Version) error { f.truncate(4, v, 0); return nil }},
+	{"deallocate", core.ChangeDeallocate, ext(4, 8), func(f *file, v core.Version) error { return f.deallocate(ext(4, 8), v, 0) }},
+	{"delete", core.ChangeDelete, ext(0, math.MaxInt64-0), func(f *file, v core.Version) error { f.delete(v, 0); return nil }},
 	{"clone target", core.ChangeCloneTarget, ext(4, 8), func(f *file, v core.Version) error {
-		return f.cloneTarget(core.CloneSpec{Src: fid(9), SrcOff: 100, DstOff: 4, Len: 8, AsOf: ver(1)}, v)
+		return f.cloneTarget(core.CloneSpec{Src: fid(9), SrcOff: 100, DstOff: 4, Len: 8, AsOf: ver(1)}, v, 0)
 	}},
 }
 
@@ -82,6 +82,24 @@ func TestRemovalIsNotGatedOnTheOffloadedBit(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Re-applying the same removal with another suspended-times mask, as an unread
+// record re-read after a catalog-fed marker, replaces that marker's mask rather
+// than keeping two markers at one version.
+func TestAReappliedRemovalReplacesItsMask(t *testing.T) {
+	var fs files
+	id := fid(1)
+	change(t, &fs, id, func(f *file) error {
+		f.truncate(4, ver(5), 0)
+		f.truncate(4, ver(5), core.TimeModify)
+		return nil
+	})
+	var ms []marker
+	fs.view(id, func(f *file) { ms = slices.Clone(f.markers) })
+	if len(ms) != 1 || ms[0].suspend != core.TimeModify {
+		t.Fatalf("markers after the re-applied truncate = %+v, want one carrying TimeModify", ms)
 	}
 }
 
@@ -147,8 +165,8 @@ func TestRemovalKeepsContentAtOrAboveItsVersion(t *testing.T) {
 // would, after a restart, remove everything from its offset on.
 func TestZeroLengthRemovalIsRefused(t *testing.T) {
 	for name, apply := range map[string]func(*file) error{
-		"deallocate":   func(f *file) error { return f.deallocate(ext(4, 0), ver(3)) },
-		"clone target": func(f *file) error { return f.cloneTarget(core.CloneSpec{Src: fid(9), DstOff: 4, Len: 0}, ver(3)) },
+		"deallocate":   func(f *file) error { return f.deallocate(ext(4, 0), ver(3), 0) },
+		"clone target": func(f *file) error { return f.cloneTarget(core.CloneSpec{Src: fid(9), DstOff: 4, Len: 0}, ver(3), 0) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			var fs files
@@ -206,7 +224,7 @@ func TestTruncateEdgeCases(t *testing.T) {
 		change(t, &fs, id, func(f *file) error {
 			f.write(write(0, 8, a, 2))
 			f.write(write(16, 8, b, 3))
-			f.truncate(4, ver(4))
+			f.truncate(4, ver(4), 0)
 			return nil
 		})
 		want := []Piece{{Extent: ext(0, 4), Record: a, Version: ver(2)}}
@@ -225,7 +243,7 @@ func TestTruncateEdgeCases(t *testing.T) {
 		a, b := rec(1, 0), rec(1, 64)
 		change(t, &fs, id, func(f *file) error {
 			f.write(write(0, 8, a, 2))
-			f.truncate(0, ver(3))
+			f.truncate(0, ver(3), 0)
 			f.write(write(0, 4, b, 4))
 			return nil
 		})
@@ -246,8 +264,8 @@ func TestTruncateEdgeCases(t *testing.T) {
 		a := rec(1, 0)
 		change(t, &fs, id, func(f *file) error {
 			f.write(write(0, 16, a, 2))
-			f.truncate(4, ver(3))
-			f.truncate(16, ver(4))
+			f.truncate(4, ver(3), 0)
+			f.truncate(16, ver(4), 0)
 			return nil
 		})
 		var placed []Placed
@@ -273,7 +291,7 @@ func TestTruncateEdgeCases(t *testing.T) {
 		a := rec(1, 0)
 		change(t, &fs, id, func(f *file) error {
 			f.write(write(0, 8, a, 2))
-			f.truncate(math.MaxInt64, ver(3))
+			f.truncate(math.MaxInt64, ver(3), 0)
 			return nil
 		})
 		want := []Change{
@@ -298,7 +316,7 @@ func TestDeallocateEdgeCases(t *testing.T) {
 		a := rec(1, 0)
 		change(t, &fs, id, func(f *file) error {
 			f.write(write(0, 12, a, 2))
-			return f.deallocate(ext(4, 4), ver(3))
+			return f.deallocate(ext(4, 4), ver(3), 0)
 		})
 		want := []Piece{
 			{Extent: ext(0, 4), Record: a, Skip: 0, Version: ver(2)},
@@ -320,7 +338,7 @@ func TestDeallocateEdgeCases(t *testing.T) {
 			f.write(write(8, 4, b, 3))
 			f.write(write(16, 4, c, 4))
 			f.write(write(20, 8, d, 5))
-			return f.deallocate(ext(4, 20), ver(6))
+			return f.deallocate(ext(4, 20), ver(6), 0)
 		})
 		want := []Piece{
 			{Extent: ext(0, 4), Record: a, Skip: 0, Version: ver(2)},
@@ -379,14 +397,14 @@ func TestFillHoldsOutsideTheMarker(t *testing.T) {
 		// The newer marker lies at the lower offset, so the masks arrive out
 		// of offset order: a fill walking them in version order would hold
 		// [0, 10) at the first and bring back what the second removed.
-		if err := f.deallocate(ext(10, 2), ver(3)); err != nil {
+		if err := f.deallocate(ext(10, 2), ver(3), 0); err != nil {
 			return err
 		}
-		if err := f.deallocate(ext(4, 4), ver(5)); err != nil {
+		if err := f.deallocate(ext(4, 4), ver(5), 0); err != nil {
 			return err
 		}
 		// The v1 marker below the fill masks nothing.
-		f.truncate(0, ver(1))
+		f.truncate(0, ver(1), 0)
 		f.fill(Placed{Extent: ext(0, 16), Record: r, Skip: 32, Version: ver(2)})
 		return nil
 	})
@@ -403,10 +421,10 @@ func TestFillHoldsOutsideTheMarker(t *testing.T) {
 	// back to its own end: [8, 16) lies under the outer marker still.
 	nested := fid(2)
 	change(t, &fs, nested, func(f *file) error {
-		if err := f.deallocate(ext(0, 16), ver(3)); err != nil {
+		if err := f.deallocate(ext(0, 16), ver(3), 0); err != nil {
 			return err
 		}
-		if err := f.deallocate(ext(4, 4), ver(4)); err != nil {
+		if err := f.deallocate(ext(4, 4), ver(4), 0); err != nil {
 			return err
 		}
 		f.fill(Placed{Extent: ext(0, 16), Record: r, Version: ver(2)})
@@ -436,7 +454,7 @@ func TestCloneSpecIsKept(t *testing.T) {
 	want := spec
 	change(t, &fs, id, func(f *file) error {
 		f.write(write(0, 16, rec(1, 0), 2))
-		return f.cloneTarget(spec, ver(12))
+		return f.cloneTarget(spec, ver(12), 0)
 	})
 	spec.Src, spec.Len = fid(10), 99
 
@@ -477,7 +495,7 @@ func TestMarkerKeepsTheEntry(t *testing.T) {
 	id := fid(1)
 	change(t, &fs, id, func(f *file) error {
 		f.write(write(0, 8, rec(1, 0), 2))
-		f.delete(ver(3))
+		f.delete(ver(3), 0)
 		return nil
 	})
 	if !present(&fs, id) {
@@ -518,11 +536,11 @@ func TestSettleDropsOnlyMarkersAtOrBelow(t *testing.T) {
 	var fs files
 	id := fid(1)
 	change(t, &fs, id, func(f *file) error {
-		f.truncate(8, ver(9))
-		if err := f.deallocate(ext(0, 2), ver(3)); err != nil {
+		f.truncate(8, ver(9), 0)
+		if err := f.deallocate(ext(0, 2), ver(3), 0); err != nil {
 			return err
 		}
-		f.truncate(4, ver(6))
+		f.truncate(4, ver(6), 0)
 		return nil
 	})
 	fs.settleRemovals(id, ver(6))

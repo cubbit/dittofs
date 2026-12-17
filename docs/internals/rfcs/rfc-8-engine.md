@@ -3227,9 +3227,8 @@ It masks nothing, so it has no first transaction.
    hole: the extent's merged hole, at *v*, under the merged hole's own start key ([§8.2](#8.2%20Deallocate%20records%20a%20hole%3B%20it%20does%20not%20write%20zeros)).
    A truncate's or deallocate's phase 1 moves the file's change time, and its
    modification time unless the call's suspended times (`WithSuspended`) name Modify: the times the open it
-   came through suspended, as a write's `Suspend` does ([RFC 17 §5.1](rfc-17-vfs.md#5.1%20Write)). The mask
-   is held in memory only, since the journal's removal record carries none, so
-   a truncate or deallocate replayed at a start moves Modify whatever it suspended ([§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)).
+   came through suspended, as a write's `Suspend` does ([RFC 17 §5.1](rfc-17-vfs.md#5.1%20Write)). The journal
+   records the mask on the removal record, so a truncate or deallocate replayed at a start leaves Modify alone when its mask names it too ([RFC 28 §2.3](rfc-28-journal-format.md#2.3%20Records)).
 4. Release the guard, `Settle(id, v)`, post `RemovalPending(file)` ([§6.1](#6.1%20The%20work%20queue)),
    and return. A pending release has returned its retry channel already, and
    runs this step once its retried phase 1 commits.
@@ -3543,8 +3542,8 @@ refusal of the first chunk returns the error.
    there, joined holes included. A crash between the two leaves the clone's
    journal marker, from which start rebuilds the clone ([§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)). As a truncate's or
    deallocate's does ([§8.1](#8.1%20A%20removal%20is%20one%20transaction%2C%20then%20batches)), phase 1 leaves the destination's modification time
-   alone when the call's suspended times name Modify; a clone rebuilt at a
-   start moves it, the journal's clone marker carrying no mask. Release the
+   alone when the call's suspended times name Modify, and so does a clone
+   rebuilt at a start from its marker ([RFC 28 §2.3](rfc-28-journal-format.md#2.3%20Records)). Release the
    guard and `Settle(dst, v)`.
 5. **Phase 2**, once `Hold` has taken over the source's open ([§2.6](#2.6%20Dependencies%20and%20wiring)), batches within the key budget `K` through `Resume`, metadata only:
    each resolves its source extent by the covering lookup ([RFC 6 §8.1](rfc-6-block-metadata.md#8.1%20Covering%20lookup)).

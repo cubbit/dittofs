@@ -698,7 +698,7 @@ func (e *Engine) runClone(c *cloneRun) {
 		// as size does for the loop's reservation. stage returns the refusal
 		// raw, its entry lock released.
 		_, err = e.stage(ctx, r, func(*fileEntry) (journal.Version, error) {
-			return c.db.h.CloneTarget(ctx, fileID(c.dst), c.spec)
+			return c.db.h.CloneTarget(journal.WithSuspended(ctx, journal.TimeMask(c.suspend)), fileID(c.dst), c.spec)
 		}, opClone, dx, nil)
 		if answer, ok := tableAnswer(err); ok {
 			err = answer

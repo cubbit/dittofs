@@ -38,6 +38,7 @@ import (
 	"sync/atomic"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
+	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/lockorder"
 )
 
@@ -172,12 +173,16 @@ type Set struct {
 	// it reports what the recorder ranks, nothing more. Overturned the day
 	// mu must hold across anything — a callback, a callback's locks, or a
 	// second mutex — and the leaf marker goes with it.
-	mu     lockorder.Mutex
-	cap    int64
-	log    *slog.Logger
-	segs   map[core.SegmentID]*entry
-	spares map[core.SegmentID]struct{}
-	tags   core.TagTally
+	mu  lockorder.Mutex
+	cap int64
+	// formatVersion is the active journal format version streams of this set
+	// write segment headers, records and catalogs under; zero reads as the
+	// newest this binary reads.
+	formatVersion uint16
+	log           *slog.Logger
+	segs          map[core.SegmentID]*entry
+	spares        map[core.SegmentID]struct{}
+	tags          core.TagTally
 	// over is each share tag's record bytes that are not payload — headers,
 	// padding and the whole of every payload-free record — kept beside tags
 	// and folded back by the same retirement.
@@ -324,6 +329,19 @@ func NewSet(segCap int64, log *slog.Logger) *Set {
 // record a stream appends to one of its segments ends past. It is fixed when
 // the set is made and takes no lock.
 func (s *Set) Cap() int64 { return s.cap }
+
+// SetFormatVersion makes the set's writers encode under the active journal
+// format version v, as the installation records it. It runs before the set
+// serves writers; zero leaves the newest this binary reads.
+func (s *Set) SetFormatVersion(v uint16) { s.formatVersion = v }
+
+// FormatVersion returns the format version the set's writers encode under.
+func (s *Set) FormatVersion() uint16 {
+	if s.formatVersion == 0 {
+		return format.FormatVersion
+	}
+	return s.formatVersion
+}
 
 // OnSeal registers fn as the set's seal observer: called with the id of each
 // segment a Seal closed, once the segment turned Sealed and with no lock of

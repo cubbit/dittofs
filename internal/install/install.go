@@ -273,6 +273,19 @@ func initStore(ctx context.Context, d Deps, opts []journal.Option, log *slog.Log
 // installation's journal is not initialised again; one of another
 // installation is refused by name, and nothing is taken from it.
 func initJournals(ctx context.Context, d Deps, opts []journal.Option, st *metadata.Store, inst [16]byte, log *slog.Logger) (entity.NodeID, error) {
+	in, err := st.Installation(ctx)
+	if err != nil {
+		return entity.NodeID{}, fmt.Errorf("install: read the installation: %w", err)
+	}
+	version := in.Active[entity.FormatJournal]
+	if version == 0 {
+		version = entity.FormatJournal.FirstVersion()
+	}
+	if version > uint32(journal.FormatVersion) {
+		return entity.NodeID{}, fmt.Errorf("install: the installation's active journal format version %d is above this binary's %d: %w",
+			version, journal.FormatVersion, journal.ErrUnknownFormat)
+	}
+	opts = append(opts[:len(opts):len(opts)], journal.WithFormatVersion(uint16(version)))
 	var node entity.NodeID
 	for _, j := range d.Bootstrap.Journals {
 		dir := j.Path

@@ -37,6 +37,7 @@ func headerFromEntry(segID core.SegmentID, e format.CatalogEntry) format.RecordH
 		Seq:     e.Seq,
 		Version: e.Version,
 		Tag:     e.Tag,
+		Suspend: e.Suspend,
 		Offset:  e.RecordOffset,
 	}
 }
@@ -456,6 +457,10 @@ func entryMatchesHeader(e format.CatalogEntry, h format.RecordHeader) error {
 	if e.Tag != h.Tag {
 		return fmt.Errorf("%w: segment %d: the record at %d names the share tag %d, the entry %d",
 			errEntryMismatch, h.Segment, h.Offset, h.Tag, e.Tag)
+	}
+	if e.Suspend != h.Suspend {
+		return fmt.Errorf("%w: segment %d: the record at %d carries the suspended-times mask %#x, the entry %#x",
+			errEntryMismatch, h.Segment, h.Offset, uint8(h.Suspend), uint8(e.Suspend))
 	}
 	return nil
 }
