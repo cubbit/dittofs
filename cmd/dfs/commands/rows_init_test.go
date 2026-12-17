@@ -244,8 +244,8 @@ func TestInitRowStartOnEmptyStorageCreatesNothing(t *testing.T) {
 // With the option, a start over empty storage and two journal directories
 // creates one installation: the store's installation ID is the one both
 // format files record, and both directories hold the same node-id. Whether
-// the node then serves is not asserted: the engine serves one journal device
-// only, and the option's serving over one is the start option's own test.
+// the node then serves is not asserted: the option's serving is the start
+// option's own test, and serving over several devices the engine's.
 func TestInitRowOptionCreatesOverTwoDirectories(t *testing.T) {
 	dir := t.TempDir()
 	skipUnsuitableMount(t, dir)
@@ -568,25 +568,20 @@ func TestInitRowGoldenVector(t *testing.T) {
 
 // A recorded journal device replaced by an empty directory: the start writes
 // nothing into it, so the directory stays fit for a new journal, whose Init
-// then succeeds. The start must end on the engine's refusal of two devices,
-// which comes after the step writing missing node-id copies, so that step ran
-// and still wrote nothing. The step writing its copy afterwards is not run:
-// dfs init refuses a finished installation, so no command re-initialises one
+// then succeeds. The start must reach the node listening, the engine's start
+// leaving the replaced device's journal lost and serving the other, which
+// comes after the step writing missing node-id copies, so that step ran and
+// still wrote nothing. The step writing its copy afterwards is not run: dfs
+// init refuses a finished installation, so no command re-initialises one
 // device yet.
 func TestInitRowReplacedDeviceLeftEmpty(t *testing.T) {
 	in := installTwo(t, nodeUUID)
 	emptied(t, in.second)
 
-	code, _, log := runWith(t, in.config)
+	_, _, log := refusedWith(t, in.config)
 
-	if line := firstError(log); code == 0 ||
-		!strings.Contains(line, "more than one journal device") {
-		t.Errorf(
-			"dfs start with a replaced device: exit %d, error %q\n"+
-				"want non-zero, the engine's refusal of more than one journal device",
-			code,
-			line,
-		)
+	if !apiAddr.MatchString(log) {
+		t.Errorf("dfs start with a replaced device did not reach the node listening, want the other device served\n%s", log)
 	}
 
 	isEmpty(t, "replaced journal directory after the start", in.second)
@@ -731,8 +726,8 @@ func TestInitRowNewIdentityRefusesTheShares(t *testing.T) {
 // of the first run in the store and every format file, and one identity in
 // every directory; a third run is refused as a finished installation. Over
 // one directory the store is initialised and its journal refused; over two,
-// the first journal is initialised too. The start then serves only over one:
-// the engine serves one journal device only.
+// the first journal is initialised too. The start is served over one only:
+// serving over several devices is the engine's own tests'.
 func TestInitRowInterruptedInitRunAgain(t *testing.T) {
 	for _, devices := range []int{1, 2} {
 		t.Run(
