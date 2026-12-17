@@ -62,8 +62,8 @@ sync and to end a segment, and epic 4's index to drop and re-hold extents.
   zero-filled, reported as a loss that tells an offloaded extent from a dirty one, and its segment
   is reported damaged, unless another copy of it verifies;
 - `LastSyncError`, `SyncDuration`, `ReadOnly`, `Losses`, `LossGeneration`, `DamagedSegments`, and
-  the counters `syncs`, `sync_failures`, `sync_reappended_bytes`, `corrupt_extents` and
-  `stale_extents` are served from maintained state, and the `sync` span is emitted.
+  the counters `syncs`, `sync_failures`, `sync_reappended_bytes`, `corrupt_extents`,
+  `acknowledged_extents` and `stale_extents` are served from maintained state, and the `sync` span is emitted.
 
 ### 1.1 In scope
 
@@ -204,7 +204,7 @@ sync and to end a segment, and epic 4's index to drop and re-hold extents.
 | --- | --- | --- |
 | 1 Unit tests | all | every R-number has a test that can fail, except R45, checked in review. Subtasks use E5's streams and tracker, E4's index and E3's codecs as they stand, and E2's seam, clock and fault schedule. Until E7 and E8 wire `Open` and `WriteAt`, a test drives the streams and the index directly and writes the records itself through E5's `Append` |
 | 2 Fuzz | T6.1, T6.3, T6.5, T6.7 | there is no parser of bytes here. T6.1 and T6.3 fuzz-drive interleavings of write, sync, failed sync and cancel against an oracle of what each `Sync` may return (R14, R17). T6.5 fuzz-drives the window's content (kinds, sizes, a failed re-read) against the rule that a record is either re-appended whole or failed. T6.7 drives a flipped byte at every offset of a record through the handler, and the property is that the extents are dropped or another copy is used, and never a served byte (R54) |
-| 3 Metrics and tracing | T6.1, T6.2, T6.3, T6.5, T6.6, T6.7 | `syncs`, `SyncDuration`, `LastSyncError`, `sync_failures`, `sync_reappended_bytes`, `Losses`, `LossGeneration`, `corrupt_extents` (labelled `outcome`), `stale_extents`, `DamagedSegments` and `ReadOnly` are maintained at the event that changes them and read without a walk. The `sync` span wraps a sync that is issued, with no journal lock held. A refused reservation, `fill`, offload and repack passes are E8's and E9's; open and recovery are E7's |
+| 3 Metrics and tracing | T6.1, T6.2, T6.3, T6.5, T6.6, T6.7 | `syncs`, `SyncDuration`, `LastSyncError`, `sync_failures`, `sync_reappended_bytes`, `Losses`, `LossGeneration`, `corrupt_extents` and `acknowledged_extents` (each labelled `outcome`), `stale_extents`, `DamagedSegments` and `ReadOnly` are maintained at the event that changes them and read without a walk. The `sync` span wraps a sync that is issued, with no journal lock held. A refused reservation, `fill`, offload and repack passes are E8's and E9's; open and recovery are E7's |
 | 4 Profiling | T6.1, T6.3, T6.6, T6.8 | every test runs under E2's profiler. The sync leader, the timer goroutines and the probe are where goroutines could leak. T6.3 asserts the window ledger shrinks to zero when syncs succeed and holds nothing after a window is resolved. T6.1 asserts zero allocations per `Track` outside `-race` |
 | 5 Public and internals, `-race` | T6.1, T6.2, T6.3, T6.4, T6.5, T6.6, T6.7, T6.8 | internal API now; `Handle.Sync`, `ReadAt` and `Stats` behaviour is tested in E8, their consumer, and the loss rows that need `Open` in E7. T6.6 also tests the public errors and the `ReadOnly` field, which it adds. Concurrency is exercised under `-race` where subtasks list it |
 | 6 Known failures | none | every conformance row of this area needs `Open`, which E7 and E8 wire. This epic turns none green and adds none. §6 names, for each subtask, the conformance rows that stay red until `Open` exists, so the epic that wires it removes them from the list |
@@ -304,7 +304,7 @@ are epic 9's; and the scan's resynchronisation (RFC 28 §3.3) is epic 7's.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R48 | The loss generation is raised by one on every loss event of a corrupt extent whose offloaded bit was unset, and on every failed sync window, once per window, not once per record | MUST | RFC 1 §3.8 | T6.2, T6.4 |
+| R48 | The loss generation is raised by one on every loss event of a corrupt or acknowledged extent whose offloaded bit was unset, and on every failed sync window, once per window, not once per record | MUST | RFC 1 §3.8 | T6.2, T6.4 |
 | R49 | It does not rise for a loss of content the remote tier holds: a corrupt extent whose offloaded bit was set, or a stale one whatever its bit. The event still reports the bit as it was | MUST NOT | RFC 1 §3.8 | T6.2 |
 | R50 | A failed sync resolved by re-appending does not raise it | MUST NOT | RFC 1 §3.8, §5.3 | T6.2, T6.5 |
 | R51 | It is raised before the event is published and before any `Sync` the failure fails returns | invariant | RFC 1 §3.8, §5.3 | T6.2, T6.4 |
@@ -328,7 +328,7 @@ are epic 9's; and the scan's resynchronisation (RFC 28 §3.3) is epic 7's.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R62 | `LastSyncError`, `SyncDuration`, `ReadOnly`, `Losses`, `LossGeneration`, `DamagedSegments` and the counters `syncs`, `sync_failures`, `sync_reappended_bytes`, `corrupt_extents` and `stale_extents` are served from maintained counters: no walk of the index or the segment set, and no lock a write needs | MUST | RFC 1 §3.7, §3.9 | T6.1, T6.2, T6.3, T6.5, T6.6, T6.7 |
+| R62 | `LastSyncError`, `SyncDuration`, `ReadOnly`, `Losses`, `LossGeneration`, `DamagedSegments` and the counters `syncs`, `sync_failures`, `sync_reappended_bytes`, `corrupt_extents`, `acknowledged_extents` and `stale_extents` are served from maintained counters: no walk of the index or the segment set, and no lock a write needs | MUST | RFC 1 §3.7, §3.9 | T6.1, T6.2, T6.3, T6.5, T6.6, T6.7 |
 | R63 | What an operator needs to tell a wedged journal from a slow one, when syncing is failing or the journal is read-only, is readable from one `Stats` call | MUST | RFC 1 §3.8 | T6.3, T6.6 |
 | R64 | `LastSyncError` is the most recent sync failure, and when it happened | invariant | RFC 1 §3.7 | T6.3 |
 | R89 | While the journal is read-only, epic 5's background workers (the pool's refill, the idle seal, retirement's unlinks) take no spare, create no file and write nothing. This epic gives them the state; epic 5's workers consult it (its R89). The refill is RFC 1 §5.4's "takes no spare"; stopping the idle seal and the unlinks is this breakdown's decision | MUST, decision | RFC 1 §5.4, §9.4 B | T6.6 |
@@ -742,11 +742,14 @@ pkg/journal/
   including those that fell out, and `Place(found at open)` for E7 (R46). The counters
   `corrupt_extents` (labelled `outcome` = `data_loss` or `repairable`) and `stale_extents`. A
   record already named by a loss record, in the ring or appended in this process, is not named
-  again (R47). `Lose` calls nothing outside the journal (R45). In
+  again (R47). The counter `acknowledged_extents`, labelled `outcome` as `corrupt_extents` is,
+  counts the extents an operator's acknowledgement of an unread range drops; `corrupt_extents`
+  counts only extents whose record failed verification. `Lose` calls nothing outside the journal (R45). In
   `internal/durability/generation.go`: the per-directory registry of D7, with the failed-sequence
-  list R34 and R83 share and the generation drawn from it, `Generation() uint64`, and its raising inside `Lose`: by one for a corrupt extent
-  whose bit was unset, never for a corrupt extent whose bit was set or a stale one; and
-  `RaiseWindow()` for a failed window, once per window, which T6.4 and T6.6 call. The raise
+  list R34 and R83 share and the generation drawn from it, and `Generation() uint64`. `Lose`
+  raises the generation by one for a corrupt or acknowledged extent whose bit was unset, never
+  for a corrupt extent whose bit was set or a stale one. `RaiseWindow()` raises it for a failed
+  window, once per window; T6.4 and T6.6 call it. The raise
   happens before the event is published and before a failing `Sync` returns. The `decision:` and
   `ponytail:` markers of D7 sit here.
 - **Acceptance criteria:**
@@ -761,7 +764,8 @@ pkg/journal/
   - `Lose` for a sequence number a loss record already names appends nothing and publishes
     nothing.
   - `corrupt_extents` is labelled `data_loss` when the bit was unset and `repairable` when set,
-    and a stale loss moves `stale_extents`.
+    an acknowledged loss moves `acknowledged_extents` and not `corrupt_extents`, and a stale
+    loss moves `stale_extents`.
   - With the journal at its maximum, a loss record is appended from the headroom.
   - A deferred loss appends no record, still drops the extent, raises the generation, publishes
     the event marked deferred and, if synced, is yielded by `Since` until `Settle` covers it.
@@ -770,8 +774,8 @@ pkg/journal/
     per-directory list. (The same in a read-only journal is T6.6's.)
   - A synced loss is a marker E4 yields to `Since` until `Settle` covers its version; an unsynced
     one is not.
-  - One corrupt dirty extent raises the generation by one; one corrupt offloaded extent and one
-    stale extent leave it where it was.
+  - One corrupt dirty extent raises the generation by one, as does one acknowledged dirty
+    extent; one corrupt offloaded extent and one stale extent leave it where it was.
   - A window with 50 records raises it once, and one resolved by re-appending not at all.
   - At the moment the event is readable in `Stats`, the generation already includes it; at the
     moment a failing `Sync` returns, it does.

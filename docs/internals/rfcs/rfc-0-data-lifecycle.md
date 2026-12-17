@@ -1753,6 +1753,138 @@ cold read ([RFC 8 §7.5](rfc-8-engine.md#7.5%20An%20unreachable%20remote%20fails
 Background work — offload, sweep, repair — is not a client request and **MAY**
 wait longer, under its own stated bound.
 
+### 10.4 What a user is promised about damaged data
+
+This section covers damaged content: the journal's records and the remote
+tier's blocks. A lost metadata store is not damaged content. Its files revert
+to the newest catalog backup, by an import an operator runs (§10's
+**Metadata store lost**).
+
+Two distinctions decide every case below.
+
+- A write is **stable** once a stability point covers it, or once it was
+  written stable ([§5.1](#5.1%20Write)). Before that it is **unstable**. Stability is the
+  client's promise, so the promises below follow it. It is not a *committed*
+  existence, which is metadata's ([§4.2](#4.2%20The%20residency%20function)).
+- A fault is **recoverable** when it returns no bytes and so may still pass:
+  an **unread** journal record ([RFC 28 §3.3](rfc-28-journal-format.md#A%20read%20that%20fails%20is%20not%20a%20record%20that%20does%20not%20verify)), or a remote store that does not
+  answer or answers a transient error ([RFC 3 §2.8](rfc-3-syncer.md#2.8%20An%20unhealthy%20store%20refuses%20work)).
+- A fault is **unrecoverable** when it proves the bytes gone: a **corrupt**
+  record, a torn tail ([RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records)), a failed sync ([RFC 1 §5.3](rfc-1-journal.md#5.3%20A%20failed%20sync)), or a device or
+  unread range an operator acknowledges lost.
+
+An unrecoverable fault still loses nothing where another copy verifies: the
+remote tier for content already offloaded, the journal's own copy for a failed
+sync window, and **(cluster)** a replica.
+
+The system promises:
+
+1. **It tries to recover on its own.** It **SHOULD** try to recover every
+   recoverable fault, and **MUST NOT** wait for an operator to start the
+   attempt. A journal found missing or foreign at open is the one exception
+   (promise 5).
+2. **A failure to recover is never only a log line.** A recovery that succeeds
+   **MAY** be observable and **MAY** raise a health condition. A recovery that
+   fails, and a fault no recovery applies to, **MUST** be observable and
+   **MUST** raise a health condition ([RFC 25 §3.9](rfc-25-observability.md#3.9%20The%20condition%20registry)), naming what it affects. A
+   recovery fails once its bound has passed without producing the bytes, not at
+   the first error.
+3. **Stable data is never dropped silently.** Stable data that is lost
+   **MUST** read as **Lost**, never as zeros or as the content it replaced (I1).
+   The loss **MUST** be reported by a loss event naming the affected file
+   ([RFC 1 §3.8](rfc-1-journal.md#3.8%20Loss%20events)), or, where no file can be named, the location that held it,
+   and **MUST** page an operator ([RFC 25 §7](rfc-25-observability.md#7.%20Alerting)). An acknowledgement is the
+   exception: it is the operator's own act, so it is the report for every
+   extent it drops, other files' extents an unnamed range's acknowledgement
+   drops included. `acknowledged_extents` counts them all ([RFC 1 §3.9](rfc-1-journal.md#3.9%20Metrics)).
+4. **Unstable data lost to an unrecoverable fault MAY be dropped without an
+   operator**, and the client **MUST** be told, so that it resends: on NFS by a
+   changed write verifier, and, once the SMB adapter serves files, on SMB by
+   the failure of the next flush of each open across the loss. A dropped write
+   whose client is not told reads, from the client's side, as stable. **A
+   failed sync window that is not re-appended fails the next `Sync` naming
+   each file it held** ([RFC 1 §5.3](rfc-1-journal.md#5.3%20A%20failed%20sync)). A write
+   the client was told failed was never stable, so its loss is not a drop this
+   section forbids.
+5. **No data is dropped while a fault may still pass.** Under a recoverable
+   fault, stable and unstable data **MUST** stay held. Reads of it fail and
+   never serve older content; content the remote tier also holds is read from
+   there, unless the record makes its whole file unread
+   ([RFC 28 §3.3](rfc-28-journal-format.md#A%20read%20that%20fails%20is%20not%20a%20record%20that%20does%20not%20verify)), when that content fails too. Once its recovery fails (promise 2), a health condition **MUST** name
+   the affected files where they can be known, and otherwise the location that
+   held them. The state ends on its own when the bytes read again. It also ends
+   when an operator acknowledges they never will, which makes the fault
+   unrecoverable and hands the data to promise 3 or 4 ([§10.2](#10.2%20No%20state%20requires%20intervention%20to%20leave)). Three
+   exceptions are not held:
+   - an unread record of a failed sync window is failed with the window: its
+     write was never answered as stable, and the client resends (promise 4,
+     [RFC 28 §3.3](rfc-28-journal-format.md#A%20read%20that%20fails%20is%20not%20a%20record%20that%20does%20not%20verify));
+   - a dead unread record, one that backs no held or retained extent, is
+     unlinked with its segment without a read: dropping it loses nothing
+     ([RFC 28 §3.3](rfc-28-journal-format.md#A%20read%20that%20fails%20is%20not%20a%20record%20that%20does%20not%20verify));
+   - a journal found missing or foreign at open is treated as a lost device,
+     though nothing proves its bytes gone: it waits for an operator
+     ([RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)).
+
+These promises are the direction the system is held to. Where an owner RFC
+does not keep one yet, the owner's text governs until it is brought in line.
+The known gaps are:
+
+- promise 2: a corrupt dirty extent has no health condition in
+  [RFC 25 §3.9](rfc-25-observability.md#3.9%20The%20condition%20registry); it pages only through `corrupt_extents{data_loss}`
+  ([RFC 25 §7](rfc-25-observability.md#7.%20Alerting));
+- promise 2: a torn tail raises no health condition: `torn_tails` counts
+  it, but [RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records) says it **MUST NOT** be reported as damage, and its
+  row below says **MAY**;
+- promise 3: I1 ([§9](#9.%20Invariants)) holds only outside the ceilings
+  [RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing) and [RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records) name;
+- promise 3: on a lost journal device, a stable append, hole fill or truncate
+  up whose existence was still pending reads as before, shorter or a hole,
+  not as **Lost** (§10's **Journal device lost** row);
+- promise 3: the unproven tail at open drops as torn, with no loss record, a
+  record that may have been answered stable
+  ([RFC 28 §3.3](rfc-28-journal-format.md#A%20read%20that%20fails%20is%20not%20a%20record%20that%20does%20not%20verify));
+- promise 3: where no file can be named, the loss raises the loss generation,
+  but [RFC 1 §3.8](rfc-1-journal.md#3.8%20Loss%20events) has no loss event that names only the location.
+
+The table below is informative. Each row points to the RFC that owns the
+behaviour.
+
+| Fault | Copy that may produce the bytes | Outcome | Reported | Owner |
+| --- | --- | --- | --- | --- |
+| crash, torn tail, found at open | none: no sync is proven to cover the records | dropped as never written; the restart changes the write verifier, so the client resends (promise 4) | **MAY** | [RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records) |
+| checksum fails, offloaded content | the remote tier | fetched again (promise 1) | **MAY** | [RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records) |
+| checksum fails, dirty content | none | **Lost** (promise 3). A synced append or hole fill whose existence was still pending reads **Lost** too, from its loss record. Any other write lost before its stability point reads as before, and the client resends (promise 4). §10's **Local content corrupt** row decides | **MUST**, a page | [§10](#10.%20Failure%20model), [RFC 1 §3.8](rfc-1-journal.md#3.8%20Loss%20events) |
+| read fails with an I/O error, while serving | the device | held as unread; reads of the files it holds fail until it reads again or an operator acknowledges it (promises 1, 5) | **MUST**, once the bounded retry fails | [RFC 28 §3.3](rfc-28-journal-format.md#A%20read%20that%20fails%20is%20not%20a%20record%20that%20does%20not%20verify), [RFC 8 §11.1](rfc-8-engine.md#11.1%20Health%20is%20derived%20from%20recent%20outcomes%2C%20offload%20included) |
+| read fails with an I/O error, at open, on a range nothing names | the device | the journal's shares are refused and the open retried until it reads or an operator acknowledges it (promises 1, 5) | **MUST** | [RFC 28 §3.3](rfc-28-journal-format.md#A%20read%20that%20fails%20is%20not%20a%20record%20that%20does%20not%20verify), [RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing) |
+| remote unreachable, or a transient error | the remote tier | dirty content stays in the journal; reads of remote content fail until it answers (promises 1, 5) | **MUST**, once the store turns unhealthy | [RFC 3 §2.8](rfc-3-syncer.md#2.8%20An%20unhealthy%20store%20refuses%20work), [RFC 8 §7.5](rfc-8-engine.md#7.5%20An%20unreachable%20remote%20fails%20the%20read%2C%20distinguishably) |
+| failed sync, bytes that match the checksum kept at write | the journal's own copy, or a read that matches that checksum | written again, nothing lost (promise 1) | **MAY** | [RFC 1 §5.3](rfc-1-journal.md#5.3%20A%20failed%20sync) |
+| failed sync, no such bytes | none: the operating system may have dropped them | the waiting flush fails and the client resends (promise 4) | **MUST** | [RFC 1 §5.3](rfc-1-journal.md#5.3%20A%20failed%20sync) |
+| journal device lost, or missing or foreign, found at open | the remote tier, for offloaded content | shares refused until an operator acknowledges the loss | **MUST** | [RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing) |
+
+> decision: promise 4 requires a resend signal, though the loss itself is
+> allowed, because the only party that still holds an unstable write is its
+> client, and a client told nothing discards its copy at its next commit. The
+> one exception is [§4.2](#4.2%20The%20residency%20function)'s: an unflushed write on a non-persistent SMB open
+> has no signal to give. Overturned by a protocol that lets the server ask for a
+> resend without changing the identity every client compares.
+
+> decision: a journal found missing or foreign at open waits for an operator,
+> though it returned no bytes and so is recoverable by promise 5's test.
+> Software cannot tell a device remounted in the wrong place, or rebuilt
+> empty, from one gone for good, and retrying would serve the shares at once
+> if an empty or other journal ever answered. Overturned by devices seen to
+> vanish and return on their own, such as hot-plugged disks, with a journal
+> identity that proves the returning one is the same journal.
+
+> decision: a record that returns bytes failing its checksum is unrecoverable,
+> even on a device that may later repair it, such as a mirror rebuilt from its
+> good half. The loss is final, and stands if its bytes later come back right.
+> Holding it instead would keep every such extent unreadable for as long as
+> the device might repair it, with nothing to say when that ends. Overturned by
+> devices seen returning wrong bytes that a later read, after a rebuild,
+> returns right.
+
 ## 11. Open questions
 
 1. **What a retried transaction may close over** ([§9.2](#9.2%20Conflicts%20and%20their%20retries)) — a retried closure

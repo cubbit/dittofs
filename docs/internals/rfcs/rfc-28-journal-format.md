@@ -1554,7 +1554,22 @@ corruption. It keeps them held, and the segment holding it is **suspect**,
 reported and counted ([RFC 1 §3.7](rfc-1-journal.md#3.7%20State%20introspection)), until a read of the record returns bytes,
 which are then checked as any record's are. Every access to the record — a
 read, an offload, a repack — tries that read again, so the state ends once the
-device reads again.
+device reads again. This is [RFC 0 §10.4](rfc-0-data-lifecycle.md#10.4%20What%20a%20user%20is%20promised%20about%20damaged%20data)'s recoverable fault, and the rules
+below keep its promises 1, 2 and 5.
+
+**While an open journal reports a range as unread, it MUST keep re-reading
+the range, at most once per 60 s** ([RFC 1 §4.4](rfc-1-journal.md#4.4%20Inspection)). The re-read is one attempt; bytes it returns are
+checked as any read's are, and bytes that verify end the unread state as any
+read does. So a range nothing accesses still ends once the device heals. A
+journal re-reads one range at a time, so at most one re-read per journal is in
+flight, and a range is re-read at most once per 60 s, counted from the end of
+its last attempt. A re-read reads the record the range was reported for, at the same
+segment and offset, and only while that segment is not retired; once the
+segment retires, its ranges leave the report and no re-read reaches it, so
+none ever reads a recycled segment. A read whose bytes come back within the
+bounded attempts leaves nothing unread, so no range is reported for it. The
+health condition the engine derives from the report is
+[RFC 8 §11.1](rfc-8-engine.md#11.1%20Health%20is%20derived%20from%20recent%20outcomes%2C%20offload%20included)'s.
 
 > decision: an I/O error suspends, a bad checksum discards. A failed read
 > returned no bytes, and the device may return them later or after a repair; a
@@ -1564,13 +1579,19 @@ device reads again.
 > back as bad bytes, so it is never discarded silently. Revisit if a device is
 > seen returning an I/O error for a torn write.
 
-> decision: no timer retries an unread record; offload and repack revisit every
-> dirty one, and a record nothing touches stays suspect until it is next read.
+> decision: no timer retries an unread record other than the 60 s re-read of
+> its reported range; offload and repack revisit every dirty one, and the
+> re-read reaches a record nothing else touches, so what the engine derives
+> from the report clears within a minute of the device healing. The re-read is
+> the journal's own timer, apart from the engine's 60 s retry of an open a
+> range refused ([RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)), which runs while no journal is open. A
+> shorter period would load a failing device with reads that cannot succeed.
 > A read blocked in the kernel cannot be cancelled, and the kernel has retried
 > before returning the error, so the 15 s bounds starting an attempt, not the
 > total: with attempts of similar length the total stays under about 30 s, and
-> the request is answered at its deadline whatever the attempt does. Overturned by suspect segments seen
-> outliving their fault because nothing read them.
+> the request is answered at its deadline whatever the attempt does. Overturned by
+> re-reads seen to slow a device's own rebuild, or a condition an operator needs
+> cleared sooner than a minute after the device heals.
 
 Two sites resolve an unread record rather than hold it, because each has
 another answer than waiting:
@@ -1690,7 +1711,8 @@ the two do the same:
    carries the synced flag, in the unproven tail at open too: an I/O error is never a torn write (above),
    and the record may have been answered as stable, so it reads **Lost**, never
    as the write it replaced. The files report the loss by [RFC 0 §10](rfc-0-data-lifecycle.md#10.%20Failure%20model)'s
-   **Local content corrupt** path, and the loss generation rises. An unread
+   **Local content corrupt** path, and the loss generation rises for each
+   extent whose offloaded bit was unset ([RFC 1 §3.8](rfc-1-journal.md#3.8%20Loss%20events)). An unread
    header-only record has no extent of its own and never becomes a loss itself
    ([RFC 1 §5.3](rfc-1-journal.md#5.3%20A%20failed%20sync)). What it does depends on its kind. An unread `stamp` drops
    nothing: a lost stamp is rebuilt from metadata ([RFC 1 §3.11](rfc-1-journal.md#3.11%20Snapshot%20holds)). An unread

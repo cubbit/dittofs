@@ -1507,6 +1507,8 @@ synced, as its loss record says (below), and whether its loss is deferred
 ones in a bounded ring, each with a sequence number, and counts them all
 ([§3.9](#3.9%20Metrics)), so a poller sees every new event or knows how many it missed. The
 engine logs each one.
+Which losses may happen, and what each must report, is
+[RFC 0 §10.4](rfc-0-data-lifecycle.md#10.4%20What%20a%20user%20is%20promised%20about%20damaged%20data)'s; this section is how the journal records and reports them.
 
 **A loss is a record, and it names the exact record lost.** The journal appends
 a **loss record** for each record piece a loss event drops ([RFC 28 §2.3](rfc-28-journal-format.md#2.3%20Records)) before it
@@ -1643,7 +1645,8 @@ times `WriteAt` and counts read hits and misses itself. The counters live in
 | `syncs`, `sync_failures` | syncs issued, and failed ([§5.2](#5.2%20Syncing)); syncs against writes shows whether group commit works |
 | `sync_reappended_bytes` | bytes re-appended to a new segment after a failed sync ([§5.3](#5.3%20A%20failed%20sync)) |
 | `headroom_draws` | records without bytes appended from the reserved headroom while the journal was at its limit; a roll's seal counts here without drawing the headroom's ledger ([§6](#6.%20Capacity)) |
-| `corrupt_extents` | extents dropped as corrupt ([RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records)), labelled `outcome` = `data_loss` (offloaded bit unset) or `repairable` (set). Any `data_loss` is an alert |
+| `corrupt_extents` | extents dropped because their record failed verification ([RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records)), labelled `outcome` = `data_loss` (offloaded bit unset) or `repairable` (set). Any `data_loss` is an alert |
+| `acknowledged_extents` | extents dropped by an operator's acknowledgement of an unread range ([RFC 28 §3.3](rfc-28-journal-format.md#An%20operator%20acknowledges%20a%20range%20that%20never%20reads)), labelled `outcome` = `data_loss` (offloaded bit unset) or `repairable` (set). No alert of its own: the acknowledgement is the operator's own report ([RFC 0 §10.4](rfc-0-data-lifecycle.md#10.4%20What%20a%20user%20is%20promised%20about%20damaged%20data)) |
 | `stale_extents` | extents dropped as older than offloaded content ([RFC 28 §3.2](rfc-28-journal-format.md#3.2%20Offload%20state%20after%20recovery)) |
 | `superseded_extents` | extents `DropOlder` dropped as older than metadata ([§3.3](#3.3%20Offload)) |
 | `torn_tails` | torn tails truncated at open; one per crashed stream is normal |
@@ -2109,7 +2112,7 @@ bulk — and to verify it against the segments, without mutating the store and
 without stopping it.
 
 It **MUST** also expose per-segment accounting: for each segment, its id, seal
-state, allocated storage, held bytes, whether it is damaged (as `DamagedSegments` counts), and whether it is suspect, and for a suspect one each unread range as an offset and a length ([RFC 28 §3.3](rfc-28-journal-format.md#A%20read%20that%20fails%20is%20not%20a%20record%20that%20does%20not%20verify)), which the acknowledgement names. A damaged
+state, allocated storage, held bytes, whether it is damaged (as `DamagedSegments` counts), and whether it is suspect, and for a suspect one each unread range as an offset and a length ([RFC 28 §3.3](rfc-28-journal-format.md#A%20read%20that%20fails%20is%20not%20a%20record%20that%20does%20not%20verify)), which the acknowledgement names. A range leaves the report once a read, the periodic re-read included, returns its bytes; [RFC 28 §3.3](rfc-28-journal-format.md#A%20read%20that%20fails%20is%20not%20a%20record%20that%20does%20not%20verify) owns the period. A damaged
 segment an open emptied and unlinked, or retired before emptying, keeps its row under its old id until the journal closes, marked retired, with no
 storage and no held bytes. `Stats` ([§3.7](#3.7%20State%20introspection)) is the total; this is the breakdown behind it.
 
@@ -3654,6 +3657,7 @@ A check here fails by **reaching a state it cannot leave**, or by consuming with
 | [§7.2](#7.2%20Repack) repack aimed at a share | Fill share A to its limit with records interleaved in segments mostly holding share B's unreclaimed bytes, and leave sparser segments of B alone elsewhere; `Repack` with A's scope. Assert `freed` comes from segments holding A's records and A's `UsedBytes` falls. Repeat with a segment-set scope naming two segments; assert only they are repacked. A journal-wide pass spends its budget on B's sparser segments. |
 | [§6](#6.%20Capacity) segment and record accounting | Each `Stats` read is taken with the spare pool at its target and no write or reservation in flight. Write records into an allocated segment; assert the journal's `UsedBytes` − `Spares` × the segment cap does not move while the share's `UsedBytes` rises by each record's bytes and `ReservedBytes` returns to zero after each. Let the segment go idle past the seal threshold; assert the seal truncates its unwritten tail and the journal's `UsedBytes` − `Spares` × the segment cap falls by it. Fill another until it seals full; assert it is not truncated and stays accounted at its cap. |
 | [§3.3](#3.3%20Offload) pins bounded across offers | Run eight concurrent offers, each over a file with dirty extents scattered one per segment across 200 segments. Assert `PinnedSegments` never exceeds the journal-wide bound plus eight, and each offer still offers at least one extent. A per-offer cap alone lets eight offers pin 512. |
+| [RFC 28 §3.3](rfc-28-journal-format.md#A%20read%20that%20fails%20is%20not%20a%20record%20that%20does%20not%20verify) the unread range is re-read | On an open journal with an injected clock, make a held record's reads fail at the seam past the bounded retry. Assert the per-segment report ([§4.4](#4.4%20Inspection)) names the unread range, and no re-read reaches the seam before 60 s. Heal the device and advance past 60 s; assert one re-read ran, its bytes were verified, and the range left the report. Repeat with a second re-read due while the first is stalled; assert it is skipped. Supersede the record so it is dead and let repack retire its segment; assert the range left the report and no re-read reaches the segment afterwards, even once its file is recycled. |
 
 #### Group C — recovery
 
@@ -3697,7 +3701,7 @@ A check here fails by **leaving an operator unable to tell which of two opposite
 | [§3.7](#3.7%20State%20introspection) backlog age | Write, advance the virtual clock, offload part; assert `OldestDirty` is the write time of the oldest extent still dirty. |
 | [§3.7](#3.7%20State%20introspection) backlog age after reopen | Write dirty content and a newer one, offload part and reopen; assert `OldestDirty` counts the rebuilt dirty file's missing write time at the journal's open time while `DirtyFiles` yields the zero time, and that newer writes' times count as the rebuilt extents are offloaded. |
 | [§3.7](#3.7%20State%20introspection) clean bytes count as occupancy | Fill the journal to its maximum with filled, offloaded content and nothing dirty or released. Assert `UsedBytes` is at the maximum while `DirtyBytes` and `UnreclaimedBytes` are zero, so a trigger on allocated occupancy fires and one on dirty plus unreclaimed bytes does not. |
-| [§3.9](#3.9%20Metrics) metrics are reachable | Drive every condition a metric names — a refused reservation, a failed sync, a corrupt dirty extent, a rejected segment, a torn tail — and assert each moves its metric through `Stats`. |
+| [§3.9](#3.9%20Metrics) metrics are reachable | Drive every condition a metric names — a refused reservation, a failed sync, a corrupt dirty extent, a rejected segment, a torn tail — and assert each moves its metric through `Stats`. Acknowledge an unread dirty record; assert `acknowledged_extents` moves with `outcome` = `data_loss` and `corrupt_extents` does not. |
 | [§3.8](#3.8%20Loss%20events) loss events | Drop a corrupt dirty extent and a stale one; assert each appears in `Losses` with its file, extent, reason and bit, and that a poller that missed events can tell how many. |
 | [§4.1](#4.1%20What%20it%20must%20answer) segment held-bytes | Write, release and repack across several segments; assert the per-segment counter matches a recomputed walk at every step. |
 | [§4.4](#4.4%20Inspection) verification reports | Introduce a deliberate index/segment disagreement; assert verification names it and changes nothing. |
