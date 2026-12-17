@@ -259,8 +259,11 @@ suites:
   # decision: the NFSv3 and NFSv4 codecs run only in fuzz-weekly. A target replays its seeds
   # before it mutates, and theirs, every golden file once per codec, outlast five minutes, so
   # here they would only replay what unit runs already.
-  # ponytail: about three targets more fill the test limit, and past it the cell outlasts
-  # journal-soak. Split it then into options, one cell per owner, rather than cut each
+  # decision: the removal rebuild's three decoders, the index key, the removal record and the
+  # ref, fuzz two minutes each: each reads a few fixed-width fields, and fuzz-weekly gives them
+  # their hour. That brings the cell to about 102 of the 115 minutes.
+  # ponytail: about two five-minute targets more fill the test limit, and past it the cell
+  # outlasts journal-soak. Split it then into options, one cell per owner, rather than cut each
   # target's time again.
   fuzz:
     tier: nightly
@@ -276,6 +279,9 @@ suites:
       - go test -run=^$ -fuzz=^FuzzJournal$ -fuzztime=5m -fuzzminimizetime=0 ./pkg/journal/
       - go test -run=^$ -fuzz=^FuzzAESGCMDecode$ -fuzztime=5m ./pkg/transform/encrypt/aesgcm/
       - go test -run=^$ -fuzz=^FuzzKeyRecordRow$ -fuzztime=5m ./pkg/metadata/
+      - go test -run=^$ -fuzz=^FuzzRemovalIndexKey$ -fuzztime=2m ./pkg/metadata/
+      - go test -run=^$ -fuzz=^FuzzRemovalRecord$ -fuzztime=2m ./pkg/metadata/
+      - go test -run=^$ -fuzz=^FuzzRef$ -fuzztime=2m ./pkg/metadata/
       - go test -run=^$ -fuzz=^FuzzKeysObject$ -fuzztime=5m ./pkg/transform/keys/provider/
       - { sh: 't=FuzzSched; p=./pkg/syncer/pool/internal/sched/; go test -list "^$t$" $p | grep -qx $t && go test -run=^$ -fuzz="^$t$" -fuzztime=5m $p' }
       # The NFS and SMB codecs' round trips but NFSv3's and NFSv4's, each listed before it is

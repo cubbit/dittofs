@@ -138,6 +138,11 @@ func decodeRemoval(version entity.JournalVersion, b []byte) (entity.Removal, err
 	}
 	m := entity.Removal{Version: version}
 	start, end := int64(r.Uint64()), int64(r.Uint64())
+	// No writer records an extent below zero or ending before it starts,
+	// and Extent.End clamps one past EndOfFile, so neither writes back.
+	if start < 0 || end < start {
+		return entity.Removal{}, fileRecord(fmt.Errorf("%w: removal extent [%d, %d)", errMalformed, start, end))
+	}
 	m.Extent = entity.ExtentOf(start, end)
 	m.Kind = entity.RemovalKind(r.Uint8())
 	m.Cut = entity.SnapshotCut(r.Uint64())
