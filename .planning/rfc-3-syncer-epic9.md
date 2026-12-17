@@ -158,7 +158,7 @@ can cite them.
 | R9 | B1: the syncer's own overhead, at one pool size, once through the syncer and once as raw calls on the in-memory store; target throughput through the syncer at least 97% of raw, read on D1's `fast` link | bound | RFC 3 §7.4, B1; §8.5, B1 | T9.1 |
 | R10 | B1: no allocation per chunk once warm, buffers being reused, reported beside the raw twin's allocations | bound | RFC 3 §7.4, B1; §8.4, "allocations" | T9.1 |
 | R11 | B2: one transfer dispatched with 1, 10, 100 and 1,000 flows waiting; target at most 1 µs at 1,000, and flat from 1 | bound | RFC 3 §7.4, B2; §8.5, B2; §2.9 | T9.2 |
-| R12 | B3: one flow saturating uploads on a slow store while a second uploading to it wants fewer workers than the first's cap leaves free, so only the cap holds the first back (D3); target the second flow's p99 queue wait within one round, and the first given no worker while it holds its cap and the second has work waiting that is not parked in debt, counted at each dispatch (`a-over-cap`, 0 on a correct syncer; RFC 3 §2.9 as amended 2026-12-17: a flow parked in debt is not work waiting). A round in time is ceil(flows waiting / pool) transfers of the largest encoded block, retries excluded (D3), so one transfer for B3's two flows. The cross-half shape of RFC 3 §7.4 is B5's mixed shape (R23) | bound | RFC 3 §7.4, B3; §8.5, B3; §2.9 | T9.2 |
+| R12 | B3: one flow saturating uploads on a slow store while a second uploading to it wants fewer workers than the first's cap leaves free, so only the cap holds the first back (D3); target the second flow's p99 queue wait within one round, and the first given no worker while it holds its cap and the second has work waiting that is neither parked in debt nor waiting out a throttled try's backoff, counted at each dispatch (`a-over-cap`, 0 on a correct syncer; RFC 3 §2.9 as amended 2026-12-17: neither such flow is work waiting, nor holds another flow at its cap). A round in time is ceil(flows waiting / pool) transfers of the largest encoded block, retries excluded (D3), so one transfer for B3's two flows. The cross-half shape of RFC 3 §7.4 is B5's mixed shape (R23) | bound | RFC 3 §7.4, B3; §8.5, B3; §2.9 | T9.2 |
 | R13 | B4: N readers on one cold chunk make one transfer, whatever N | bound | RFC 3 §7.4, B4; §8.5 ("B4 is a count") | T9.2's follow-up, blocked by T6.4 (T9.2's amendment) |
 | R14 | B5: the syncer over the store, and raw calls on the same store at the same pool size: `codec.Store`'s put attempt and `Get`, encoding and checksum included, called directly at the configured `upload_workers` and `fetch_workers`; target at least 95% of raw, below 90% a regression | bound | RFC 3 §7.4, B5; §8.5, B5 | T9.4 |
 | R15 | B5 reports its throughput as a fraction of the raw calls', with the pools' occupancy beside it | invariant | RFC 3 §7.4 | T9.4 |
@@ -302,9 +302,11 @@ a schedule, which is RFC 4's (§1.2).
     overrun on a loaded host, so the count is taken instead at the dispatch itself, under the
     half's lock, from the pool's held hook: a dispatch to A while A already holds at least its
     cap and B has an upload queued that is not parked in debt. It reads no clock, and no
-    wrapper store is registered. RFC 3 §2.9 is amended to match the scheduler: a flow parked
-    in debt, waiting out the rounds its overrun owes, is not work waiting and holds no other
-    flow at its cap. B3 asserts that count is 0 and reports beside it the raw count, every A
+    wrapper store is registered. RFC 3 §2.9 is amended to match the scheduler:
+    a flow parked in debt, waiting out the rounds its overrun owes, is not work waiting and
+    holds no other flow at its cap, nor is or does one whose head waits out a throttled try's
+    backoff (RFC 3 §2.4), which the scheduler holds off every ring meanwhile. B3's count
+    leaves out only the parked case, since its store never throttles. B3 asserts that count is 0 and reports beside it the raw count, every A
     dispatch past its cap while B had an upload queued, parked or not, which reads above 0 on
     a correct syncer as often as B parks.
   - B's uploads whose put attempt ran more than once were retried, a slow-tail
