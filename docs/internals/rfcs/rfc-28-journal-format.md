@@ -1549,10 +1549,10 @@ below keep its promises 1, 2 and 5.
 **While an open journal reports a range as unread, it MUST re-read the range
 every 60 s** ([RFC 1 §4.4](rfc-1-journal.md#4.4%20Inspection)). The re-read is one attempt; bytes it returns are
 checked as any read's are, and bytes that verify end the unread state as any
-read does. So a range nothing accesses still ends once the device heals. At
-most one re-read of a range is in flight: a period that finds one pending
-skips. Re-reads run under a per-journal bound on reads in flight; a range
-whose re-read a period does not reach is re-read in the next. A re-read reads the record the range was reported for, at the same
+read does. So a range nothing accesses still ends once the device heals. A
+journal re-reads one range at a time, so at most one re-read per journal is in
+flight, and a range is re-read at most once per 60 s, counted from the end of
+its last attempt. A re-read reads the record the range was reported for, at the same
 segment and offset, and only while that segment is not retired; once the
 segment retires, its ranges leave the report and no re-read reaches it, so
 none ever reads a recycled segment. A read whose bytes come back within the
