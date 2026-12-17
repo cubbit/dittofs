@@ -23,7 +23,39 @@ const (
 	// catalogLayoutVersion is the catalog layout this package writes and
 	// reads: independent of the format file's own version.
 	catalogLayoutVersion uint16 = 2
+
+	// The catalog entry's suspended-times mask and the reserved bytes
+	// after it.
+	catalogEntrySuspendOff  = 61
+	catalogEntryReservedOff = 62
+	catalogEntryReservedEnd = 64
 )
+
+// CatalogLayout returns the catalog layout version a writer of journal format
+// version writes: layout 2 (carrying the suspended-times mask) from format
+// version 2, layout 1 before it.
+func CatalogLayout(formatVersion uint16) uint16 {
+	if formatVersion < suspendTimesVersion {
+		return minCatalogLayoutVersion
+	}
+	return catalogLayoutVersion
+}
+
+// AppendCatalogEntryVersion appends e as a writer of format version writes
+// it: the suspended-times mask is written only from format version 2, so a
+// version-1 writer writes byte 61 zero whatever e carries.
+func AppendCatalogEntryVersion(dst []byte, version uint16, e CatalogEntry) []byte {
+	if version < suspendTimesVersion {
+		e.Suspend = 0
+	}
+	return AppendCatalogEntry(dst, e)
+}
+
+// AppendTrailerVersion appends the trailer of the catalog layout a writer of
+// format version writes.
+func AppendTrailerVersion(dst []byte, version uint16, footerOffset int64, footer []byte) []byte {
+	return appendTrailer(dst, CatalogLayout(version), footerOffset, footer)
+}
 
 // CatalogEntry is one footer entry: where a record sits in the segment and
 // what its header says. It carries no payload of its own — a record whose
@@ -392,13 +424,14 @@ func decodeCatalogEntry(b []byte, layout uint16) (CatalogEntry, error) {
 		Tag:          core.ShareTag(binary.LittleEndian.Uint32(b[64:68])),
 	}
 	if layout >= catalogLayoutVersion {
-		e.Suspend = core.TimeMask(b[61])
+		e.Suspend = core.TimeMask(b[catalogEntrySuspendOff])
 	}
 
 	// The trailer's reserved-bytes decision — recorded at its own check in
 	// ReadFooter — holds for an entry's reserved ranges too: non-zero bytes
 	// are refused as no footer rather than ignored.
-	if !zero(b[62:64]) || !zero(b[68:72]) || (layout < catalogLayoutVersion && b[61] != 0) {
+	if !zero(b[catalogEntryReservedOff:catalogEntryReservedEnd]) || !zero(b[68:72]) ||
+		(layout < catalogLayoutVersion && b[catalogEntrySuspendOff] != 0) {
 		return CatalogEntry{}, noFooter("reserved bytes are not zero")
 	}
 

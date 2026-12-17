@@ -307,7 +307,9 @@ func bareFixture(tb testing.TB, fault sim.Fault, segCap int64, set func(*journal
 	// The suitable mount comes first, so a caller's own probe option, passed
 	// through NewWithOptions, replaces it; the fixture's clock, settings and
 	// storage stay the last word on theirs.
-	f.opts = append([]journal.Option{journal.WithMountProbe(f.mountProbe)}, append(opts[:len(opts):len(opts)],
+	f.opts = append([]journal.Option{
+		journal.WithMountProbe(f.mountProbe),
+	}, append(opts[:len(opts):len(opts)],
 		journal.WithClock(clock), journal.WithSettings(settings),
 		journal.WithSparesReady(f.takeSparesWait),
 		journal.WithIdlePassReady(f.takeIdlePass),

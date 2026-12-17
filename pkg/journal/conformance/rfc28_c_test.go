@@ -1441,7 +1441,7 @@ func TestRFC28C_UnknownVersion(t *testing.T) {
 // through a sealed segment's layout-2 catalog.
 func TestRFC28C_SuspendedTimesMask(t *testing.T) {
 	const segCap = 8 << 10
-	f := journaltest.NewWithSegmentCap(t, segCap, nil)
+	f := journaltest.NewWithSegmentCapOptions(t, segCap, nil, journal.WithFormatVersion(journal.FormatVersion))
 	h := f.Share(0)
 	id := journaltest.File(0)
 	mask := journal.TimeModify

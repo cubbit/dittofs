@@ -640,6 +640,79 @@ func TestCarryUnsettledTruncateAlways(t *testing.T) {
 	}
 }
 
+// TestCarryKeepsTheSuspendedMask carries a truncate record whose call
+// suspended Modify: the carried copy keeps the mask on disk and the reopened
+// index still yields it in Since.
+func TestCarryKeepsTheSuspendedMask(t *testing.T) {
+	f := newCopyFixture(t)
+	file := copyFile(0x44)
+	const size = int64(8)
+	unlock := f.core.Domains().Lock(file)
+	v, err := f.counters.Draw()
+	if err != nil {
+		t.Fatalf("Draw: %v", err)
+	}
+	seq, err := f.counters.NextSeq()
+	if err != nil {
+		t.Fatalf("NextSeq: %v", err)
+	}
+	pl, err := f.core.Streams().For(file).Append(format.RecordHeader{
+		Kind: format.KindTruncate, File: file, Extent: core.Extent{Off: size}, Seq: seq, Version: v,
+		Tag: copyTag, Suspend: core.TimeModify,
+	}, format.RecordBody{})
+	if err != nil {
+		t.Fatalf("Append of the truncate: %v", err)
+	}
+	at := index.RecordAt{Segment: pl.Loc.Segment, Offset: uint32(pl.Loc.Off)}
+	hd, _, err := f.ix.ApplyRemoval(copyTag, file, core.ChangeTruncate,
+		core.Extent{Off: size, Len: math.MaxInt64 - size}, v, seq, at, nil, core.TimeModify)
+	if err != nil {
+		t.Fatalf("ApplyRemoval of the truncate: %v", err)
+	}
+	f.core.Account(hd)
+	trec := reclaim.Rec{
+		Kind: format.KindTruncate, File: file, Seg: pl.Loc.Segment, Ext: core.Extent{Off: size},
+		Pair: index.Numbers{Version: v, Seq: seq}, Seq: seq, Tag: copyTag, Loc: pl.Loc,
+	}
+	f.tracker.Register(trec)
+	unlock()
+
+	f.sealSource(t, file)
+	f.waitSpares(t)
+	carry, err := f.copier().Carry(context.Background(), trec.Seg, reclaim.Result{})
+	if err != nil {
+		t.Fatalf("Carry: %v", err)
+	}
+	if len(carry.Carried) != 1 {
+		t.Fatalf("Carry carried %d records (%+v), want the truncate", len(carry.Carried), carry.Carried)
+	}
+	cr := carry.Carried[0]
+
+	f.shutdown(t)
+	_, ix2, fed := f.reopen(t)
+	var copied *format.RecordHeader
+	for i := range fed {
+		if fed[i].Kind == format.KindTruncate && fed[i].Segment == cr.To.Segment && fed[i].Offset == int64(cr.To.Offset) {
+			copied = &fed[i]
+		}
+	}
+	if copied == nil {
+		t.Fatalf("the reopen did not scan the carried truncate at %+v", cr.To)
+	}
+	if copied.Suspend != core.TimeModify {
+		t.Errorf("carried truncate mask = %#x, want %#x", copied.Suspend, core.TimeModify)
+	}
+	var got core.TimeMask
+	for _, ch := range ix2.Since(file, core.Version{}) {
+		if ch.Kind == core.ChangeTruncate && ch.Version == v {
+			got = ch.Suspend
+		}
+	}
+	if got != core.TimeModify {
+		t.Errorf("reopened truncate marker mask = %#x, want %#x", got, core.TimeModify)
+	}
+}
+
 // TestCarrySkipsForgottenTag carries a segment holding records of two tags
 // whose first is being forgotten: the forgotten tag's record is appended
 // and registered nowhere, the other tag's record carries.

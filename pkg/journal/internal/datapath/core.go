@@ -81,6 +81,9 @@ type Deps struct {
 	// fsync hook so WaiterSync can report the segment and origin of a
 	// caller's Sync-led fsync. Production wiring leaves it false.
 	ObserveCallerSync bool
+	// FormatVersion is the installation's active journal format version, the
+	// version writers encode; zero writes the newest this binary reads.
+	FormatVersion uint16
 }
 
 // State is the in-memory state a Core continues from. A zero State builds a
@@ -646,6 +649,11 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	if state.Set == nil {
 		state.Set = segment.NewSet(deps.SegmentCap, deps.Log)
 	}
+	formatVersion := deps.FormatVersion
+	if formatVersion == 0 {
+		formatVersion = format.FormatVersion
+	}
+	state.Set.SetFormatVersion(formatVersion)
 	extentLimit := deps.ExtentLimit
 	if o.extentLimit != 0 {
 		extentLimit = o.extentLimit

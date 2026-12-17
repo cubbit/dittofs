@@ -97,8 +97,8 @@ func TestRebuildFormatRestoresAnUnreadableFormat(t *testing.T) {
 		t.Fatalf("read the rebuilt format file: %v", err)
 	}
 	ff, err := format.DecodeFormatFile(got)
-	if err != nil || ff.Version != format.FormatVersion || ff.Identity != f.ID() || ff.Installation != install {
-		t.Fatalf("the rebuilt format file decodes to %+v, %v, want version %d, identity %x and installation %x", ff, err, format.FormatVersion, f.ID(), install)
+	if err != nil || ff.Version != format.MinFormatVersion || ff.Identity != f.ID() || ff.Installation != install {
+		t.Fatalf("the rebuilt format file decodes to %+v, %v, want version %d, identity %x and installation %x", ff, err, format.MinFormatVersion, f.ID(), install)
 	}
 	f.Reopen()
 	buf := make([]byte, len(p))

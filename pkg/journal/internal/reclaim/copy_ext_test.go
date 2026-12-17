@@ -1727,6 +1727,7 @@ func (f *copyFixture) reopen(t *testing.T) (recovery.State, *index.Index, []form
 				Off:     r.Header.Extent.Off,
 				Len:     r.Header.Extent.Len,
 				Numbers: index.Numbers{Version: r.Header.Version, Seq: r.Header.Seq},
+				Suspend: r.Header.Suspend,
 			}); err != nil {
 				t.Fatalf("feeding the record of segment %d at %d to the rebuild: %v", si.ID, r.Header.Offset, err)
 			}

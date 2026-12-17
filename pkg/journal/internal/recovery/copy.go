@@ -66,6 +66,14 @@ type copier struct {
 	taken []core.SegmentID
 }
 
+// writeVersion is the active journal format version the copier writes under.
+func (c *copier) writeVersion() uint16 {
+	if c.deps.WriteFormatVersion == 0 {
+		return format.FormatVersion
+	}
+	return c.deps.WriteFormatVersion
+}
+
 // copy writes recs into one spare the draw closure hands back, seals it, and
 // returns the target's id with at, the offsets the records landed at, aligned
 // with recs. The records land whole and in order, contiguous
@@ -112,6 +120,9 @@ func (c *copier) copy(ctx context.Context, recs []copyInput) (target core.Segmen
 		body, verr := format.VerifyRecordBody(r.Bytes[format.RecordHeaderSize:format.RecordHeaderSize+h.BodySize()], c.identity, h)
 		if verr != nil {
 			return 0, nil, fmt.Errorf("the record of seq %d at %d of segment %d does not verify as the copier's input: %w", r.Seq, r.At, r.Segment, verr)
+		}
+		if c.writeVersion() < 2 {
+			h.Suspend = 0
 		}
 		whole = append(whole, h)
 		bodies = append(bodies, body)
@@ -191,6 +202,7 @@ func (c *copier) writeTarget(id core.SegmentID, recs []format.RecordHeader, bodi
 	// cap, taken as the segment it becomes for this one write, and ended by
 	// the seal writer itself where a step fails.
 	set := segment.NewSet(c.deps.SegmentCap, c.deps.Log)
+	set.SetFormatVersion(c.writeVersion())
 	if err := set.AdoptSpare(id); err != nil {
 		return nil, err
 	}
@@ -203,7 +215,12 @@ func (c *copier) writeTarget(id core.SegmentID, recs []format.RecordHeader, bodi
 	// stream, for its records come from several — the ended sources are never
 	// a predecessor a later open would have to answer for — then each record
 	// re-encoded at the offset it lands at.
-	buf := format.AppendSegmentHeader(nil, format.SegmentHeader{Identity: c.identity, ID: id, Stream: format.NoStream})
+	buf := format.AppendSegmentHeader(nil, format.SegmentHeader{
+		Version:  c.writeVersion(),
+		Identity: c.identity,
+		ID:       id,
+		Stream:   format.NoStream,
+	})
 	entries := make([]format.CatalogEntry, 0, len(recs))
 	at := make([]int64, len(recs))
 	for i := range recs {
@@ -214,7 +231,7 @@ func (c *copier) writeTarget(id core.SegmentID, recs []format.RecordHeader, bodi
 		// none had when each record was written: the first sync the target's
 		// bytes reach is the seal writer's own first step.
 		h.SyncedThrough = 0
-		buf = format.AppendRecord(buf, c.identity, h, bodies[i])
+		buf = format.AppendRecordVersion(buf, c.identity, c.writeVersion(), h, bodies[i])
 		entries = append(entries, format.CatalogEntry{
 			File: h.File, Extent: h.Extent, RecordOffset: h.Offset,
 			Seq: h.Seq, Version: h.Version, Kind: h.Kind, Tag: h.Tag, Suspend: h.Suspend,

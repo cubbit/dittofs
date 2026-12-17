@@ -122,7 +122,12 @@ func AppendReconcile(ctx context.Context, st *State, ra ReconcileAppend) error {
 		Seq:     seq,
 	}
 	body := format.RecordBody{}
-	buf := format.AppendSegmentHeader(nil, format.SegmentHeader{Identity: ra.Identity, ID: id, Stream: format.NoStream})
+	buf := format.AppendSegmentHeader(nil, format.SegmentHeader{
+		Version:  ra.Set.FormatVersion(),
+		Identity: ra.Identity,
+		ID:       id,
+		Stream:   format.NoStream,
+	})
 	buf = format.AppendRecord(buf, ra.Identity, h, body)
 
 	if err := writeReconcileFile(ra.FS, id, buf); err != nil {

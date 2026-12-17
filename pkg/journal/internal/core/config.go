@@ -25,6 +25,10 @@ type Config struct {
 	// different directories, each through its own.
 	StorageOf func(dir string) storage.FS
 
+	// FormatVersion is the installation's active journal format version,
+	// the version writers encode; zero reads as the format's first version.
+	FormatVersion uint16
+
 	// MountProbe, when not nil, gathers the platform check's inputs for the
 	// directory instead of the platform's own probe. It is the hook the
 	// journal's tree passes through WithMountProbe; production callers set

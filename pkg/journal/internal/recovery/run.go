@@ -137,6 +137,11 @@ type Deps struct {
 	// segment header naming a newer version fails the open. Zero reads as
 	// the newest version this binary knows.
 	FormatVersion uint16
+
+	// WriteFormatVersion is the installation's active journal format
+	// version, the version recovery's writers encode; zero writes the newest
+	// this binary knows.
+	WriteFormatVersion uint16
 }
 
 // State is what recovery rebuilt of the journal's state: the attach pass's
@@ -425,6 +430,9 @@ func rebuildReaders(deps Deps) int {
 func Run(ctx context.Context, deps Deps, floor core.Version, expect core.JournalID, marks []core.SyncMark) (st State, err error) {
 	if err := ctx.Err(); err != nil {
 		return State{}, err
+	}
+	if deps.WriteFormatVersion == 0 {
+		deps.WriteFormatVersion = format.FormatVersion
 	}
 	ctx, endOpen := startSpan(ctx, deps, core.SpanOpen)
 	defer func() { endOpen(err) }()

@@ -1,6 +1,9 @@
 package journal
 
-import "github.com/cubbit/dittofs/pkg/journal/internal/core"
+import (
+	"github.com/cubbit/dittofs/pkg/journal/internal/core"
+	"github.com/cubbit/dittofs/pkg/journal/internal/format"
+)
 
 // decision: the value types are declared in internal/core and re-exported
 // here as aliases. The journal's internal packages need them, and this package
@@ -28,6 +31,13 @@ type (
 	SyncMark       = core.SyncMark
 	SegmentRange   = core.SegmentRange
 	AckResult      = core.AckResult
+)
+
+// The journal format versions this binary reads and writes; see
+// WithFormatVersion.
+const (
+	MinFormatVersion = format.MinFormatVersion
+	FormatVersion    = format.FormatVersion
 )
 
 // The suspended-times mask bits; see TimeMask.

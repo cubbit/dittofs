@@ -57,7 +57,7 @@ func TestRemovalAndCloneRecordsCarryTheSuspendedMask(t *testing.T) {
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			f := journaltest.New(t)
+			f := journaltest.NewWithOptions(t, nil, journal.WithFormatVersion(journal.FormatVersion))
 			id := journaltest.File(0)
 			c.op(t, f.Share(0), id)
 			check := func(t *testing.T, h *journal.Handle) {
@@ -86,7 +86,7 @@ func TestRemovalAndCloneRecordsCarryTheSuspendedMask(t *testing.T) {
 // catalog, not only one recovered by scanning.
 func TestASealedSegmentCatalogCarriesTheSuspendedMask(t *testing.T) {
 	const segCap = 8 << 10
-	f := journaltest.NewWithSegmentCap(t, segCap, nil)
+	f := journaltest.NewWithSegmentCapOptions(t, segCap, nil, journal.WithFormatVersion(journal.FormatVersion))
 	h := f.Share(0)
 	id := journaltest.File(0)
 	mask := journal.TimeModify
@@ -120,7 +120,7 @@ func TestASealedSegmentCatalogCarriesTheSuspendedMask(t *testing.T) {
 // Bits outside the times defined for a suspended mask are ignored, so a
 // context carrying them records and replays only the defined times.
 func TestUnknownSuspendedBitsAreIgnored(t *testing.T) {
-	f := journaltest.New(t)
+	f := journaltest.NewWithOptions(t, nil, journal.WithFormatVersion(journal.FormatVersion))
 	id := journaltest.File(0)
 	if _, err := f.Share(0).Truncate(journal.WithSuspended(t.Context(), journal.TimeMask(0xff)), id, 4); err != nil {
 		t.Fatalf("Truncate: %v", err)

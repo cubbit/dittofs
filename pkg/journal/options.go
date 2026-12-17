@@ -61,6 +61,14 @@ func WithSettings(s Settings) Option {
 	return Option{func(cfg *core.Config) { cfg.Settings = s }}
 }
 
+// WithFormatVersion sets the installation's active journal format version,
+// the version Init writes into the format file and a journal writes into its
+// records, segment headers and catalogs. Zero reads as the first version.
+// Init and Open refuse a version this binary does not read.
+func WithFormatVersion(v uint16) Option {
+	return Option{func(cfg *core.Config) { cfg.FormatVersion = v }}
+}
+
 // MaxBytesFor returns the maximum footprint a journal in dir would open with
 // under opts, as Open resolves it: the MaxBytes the last WithSettings names,
 // or 80% of the device holding dir when none is named and the storage reports

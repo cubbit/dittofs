@@ -175,16 +175,20 @@ func writeVersion1Format(t *testing.T, s seamDir, id JournalID, install Installa
 	}
 }
 
-// TestOpen_RaisesAVersion1Format opens a journal whose format file names
-// version 1, holds it readable, and leaves the format file naming the newest
-// version with the same identity and installation.
-func TestOpen_RaisesAVersion1Format(t *testing.T) {
+// TestOpen_KeepsAVersion1Format opens a journal whose format file names
+// version 1 while the installation's active journal format is version 1, and
+// leaves the format file unchanged.
+func TestOpen_KeepsAVersion1Format(t *testing.T) {
 	s := newSeam(t)
 	id, err := s.init(t)
 	if err != nil {
 		t.Fatalf("Init: %v", err)
 	}
 	writeVersion1Format(t, s, id, installID)
+	before, err := s.seam.Durable(format.FormatFileName)
+	if err != nil {
+		t.Fatalf("read the version-1 format file: %v", err)
+	}
 
 	j, err := Open(context.Background(), s.dir, Version{}, id, nil, openOptsDir(s, kit.NewStopwatchClock())...)
 	if err != nil {
@@ -194,42 +198,75 @@ func TestOpen_RaisesAVersion1Format(t *testing.T) {
 
 	got, err := s.seam.Durable(format.FormatFileName)
 	if err != nil {
-		t.Fatalf("read the raised format file: %v", err)
+		t.Fatalf("read the format file after open: %v", err)
 	}
 	ff, err := format.DecodeFormatFile(got)
 	if err != nil {
-		t.Fatalf("decode the raised format file: %v", err)
+		t.Fatalf("decode the format file after open: %v", err)
 	}
-	if ff.Version != format.FormatVersion || ff.Identity != id || ff.Installation != installID {
-		t.Errorf("raised format file = %+v, want version %d, identity %v and installation %v",
-			ff, format.FormatVersion, id, installID)
+	if ff.Version != 1 || ff.Identity != id || ff.Installation != installID {
+		t.Errorf("format file after open = %+v, want version 1, identity %v and installation %v", ff, id, installID)
+	}
+	if !slices.Equal(before, got) {
+		t.Errorf("Open changed the version-1 format file: got %x, want %x", got, before)
 	}
 }
 
-// A version-1 format file beside a version-2 segment opens and raises the
-// format file to version 2, consistently on every retry.
-func TestOpen_V1FormatBesideAV2SegmentOpens(t *testing.T) {
+// TestOpen_RefusesAVersion1FormatUnderActiveVersion2 pins that Open never
+// raises a journal's format file to the newest version the binary reads: the
+// active journal format must already be the file's version.
+func TestOpen_RefusesAVersion1FormatUnderActiveVersion2(t *testing.T) {
 	s := newSeam(t)
 	id, err := s.init(t)
 	if err != nil {
 		t.Fatalf("Init: %v", err)
 	}
 	writeVersion1Format(t, s, id, installID)
-	s.plantSegment(t, format.SegmentName(1), raw.SegmentHeader{Version: format.FormatVersion, Identity: id, ID: 1}.Bytes())
-
-	j, err := Open(context.Background(), s.dir, Version{}, id, nil, openOptsDir(s, kit.NewStopwatchClock())...)
+	before, err := s.seam.Durable(format.FormatFileName)
 	if err != nil {
-		t.Fatalf("Open over a version-1 format file and version-2 segment: %v", err)
+		t.Fatalf("read the version-1 format file: %v", err)
 	}
-	defer func() { _ = j.Close() }()
 
+	opts := append(openOptsDir(s, kit.NewStopwatchClock()), WithFormatVersion(format.FormatVersion))
+	_, err = Open(context.Background(), s.dir, Version{}, id, nil, opts...)
+	if !errors.Is(err, ErrUnknownFormat) {
+		t.Fatalf("Open of a version-1 format file under active version %d returned %v, want ErrUnknownFormat", format.FormatVersion, err)
+	}
 	got, err := s.seam.Durable(format.FormatFileName)
 	if err != nil {
-		t.Fatalf("read the raised format file: %v", err)
+		t.Fatalf("read the format file after the refused open: %v", err)
 	}
-	ff, err := format.DecodeFormatFile(got)
-	if err != nil || ff.Version != format.FormatVersion {
-		t.Errorf("raised format file = %+v, %v, want version %d", ff, err, format.FormatVersion)
+	if !slices.Equal(before, got) {
+		t.Errorf("the refused open changed the format file: got %x, want %x", got, before)
+	}
+}
+
+// TestOpen_V1FormatBesideAV2SegmentRefuses refuses a segment whose header
+// names a newer version than the journal's format file, leaving the format
+// file unchanged.
+func TestOpen_V1FormatBesideAV2SegmentRefuses(t *testing.T) {
+	s := newSeam(t)
+	id, err := s.init(t)
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	writeVersion1Format(t, s, id, installID)
+	before, err := s.seam.Durable(format.FormatFileName)
+	if err != nil {
+		t.Fatalf("read the version-1 format file: %v", err)
+	}
+	s.plantSegment(t, format.SegmentName(1), raw.SegmentHeader{Version: format.FormatVersion, Identity: id, ID: 1}.Bytes())
+
+	_, err = Open(context.Background(), s.dir, Version{}, id, nil, openOptsDir(s, kit.NewStopwatchClock())...)
+	if !errors.Is(err, ErrUnknownFormat) {
+		t.Fatalf("Open over a version-1 format file and version-2 segment returned %v, want ErrUnknownFormat", err)
+	}
+	got, err := s.seam.Durable(format.FormatFileName)
+	if err != nil {
+		t.Fatalf("read the format file after the refused open: %v", err)
+	}
+	if !slices.Equal(before, got) {
+		t.Errorf("the refused open changed the format file: got %x, want %x", got, before)
 	}
 }
 

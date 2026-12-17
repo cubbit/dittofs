@@ -21,6 +21,7 @@ func PlantBareReconcile(tb testing.TB, f *Fixture, id core.SegmentID, seq core.S
 		Seq:     seq,
 	}
 	buf := format.AppendSegmentHeader(nil, format.SegmentHeader{
+		Version:  format.MinFormatVersion,
 		Identity: f.ID(),
 		ID:       id,
 	})

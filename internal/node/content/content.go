@@ -73,6 +73,19 @@ func Compose(p Params) (*openstate.Table, engine.Deps, error) {
 			if over, ok := p.JournalSettings[dir]; ok {
 				opts = WithSettings(opts, over)
 			}
+			in, err := p.Store.Installation(ctx)
+			if err != nil {
+				return nil, err
+			}
+			version := in.Active[entity.FormatJournal]
+			if version == 0 {
+				version = entity.FormatJournal.FirstVersion()
+			}
+			if version > uint32(journal.FormatVersion) {
+				return nil, fmt.Errorf("%w: the installation's active journal format version %d is above this binary's %d",
+					journal.ErrUnknownFormat, version, journal.FormatVersion)
+			}
+			opts = append(opts, journal.WithFormatVersion(uint16(version)))
 			j, err := journal.Open(ctx, dir, floor, expect, marks, opts...)
 			if err != nil {
 				return nil, err

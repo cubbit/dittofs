@@ -335,6 +335,18 @@ func FuzzRecord(f *testing.F) {
 	rechecksumRecord(misaligned, testIdentity)
 	f.Add(misaligned, uint64(testSegment), int64(4))
 
+	// A rechecksummed masked truncate reaches the mask validation and
+	// verifies; a write with byte 5 set reaches the non-carrier refusal.
+	maskedTruncate := slices.Clone(readGolden(f, "record_truncate"))
+	maskedTruncate[recordSuspendOff] = uint8(core.TimeModify)
+	rechecksumRecord(maskedTruncate, testIdentity)
+	f.Add(maskedTruncate, uint64(testSegment), recordGoldens(f)["truncate"].h.Offset)
+
+	maskedWrite := slices.Clone(readGolden(f, "record_write"))
+	maskedWrite[recordSuspendOff] = uint8(core.TimeModify)
+	rechecksumRecord(maskedWrite, testIdentity)
+	f.Add(maskedWrite, uint64(testSegment), recordGoldens(f)["write"].h.Offset)
+
 	f.Add([]byte(nil), uint64(testSegment), testOffset)
 	f.Add(make([]byte, RecordHeaderSize), uint64(testSegment), testOffset)
 

@@ -191,7 +191,11 @@ func (c *Core) remove(ctx context.Context, s *Share, id core.FileID, spec remova
 		return core.Version{}, err
 	}
 	defer exit()
-	spec.suspend = core.Suspended(ctx)
+	// A version-1 journal writes no mask; its marker matches the record its
+	// rebuild will read back.
+	if c.set.FormatVersion() >= 2 {
+		spec.suspend = core.Suspended(ctx)
+	}
 	if err := c.checkTag(s, id); err != nil {
 		return core.Version{}, err
 	}

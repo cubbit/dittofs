@@ -64,6 +64,26 @@ func RecordSize(k Kind, length int64) int64 {
 	return (RecordHeaderSize + bodySize(k, length) + 7) &^ 7
 }
 
+// AppendRecordVersion appends h's record as a writer of format version
+// version writes it: the suspended-times mask is written only from format
+// version 2, so a version-1 writer writes byte 5 zero whatever h carries.
+func AppendRecordVersion(dst []byte, identity core.JournalID, version uint16, h RecordHeader, body RecordBody) []byte {
+	if version < suspendTimesVersion {
+		h.Suspend = 0
+	}
+	return AppendRecord(dst, identity, h, body)
+}
+
+// AppendRecordPrefixVersion is AppendRecordVersion for AppendRecordPrefix: a
+// version-1 writer writes the suspended-times mask zero, and a version-2
+// writer writes h's.
+func AppendRecordPrefixVersion(dst []byte, identity core.JournalID, version uint16, h RecordHeader, body RecordBody) (prefix, pad []byte) {
+	if version < suspendTimesVersion {
+		h.Suspend = 0
+	}
+	return AppendRecordPrefix(dst, identity, h, body)
+}
+
 // AppendRecord appends h's header, body and padding to dst, seeded with the
 // journal identity, and returns the result: a 96-byte header with its two
 // checksum slots and reserved bytes written zero, its suspended-times mask
@@ -151,6 +171,15 @@ func AppendRecord(dst []byte, identity core.JournalID, h RecordHeader, body Reco
 	return dst
 }
 
+// The record header's suspended-times mask and reserved bytes, and the first
+// format version that writes the mask.
+const (
+	recordSuspendOff    = 5
+	recordReservedOff   = 6
+	recordReservedEnd   = 8
+	suspendTimesVersion = 2
+)
+
 // payloadCRCOff is where a record header keeps its seeded payload checksum, at
 // [84,88).
 const payloadCRCOff = 84
@@ -224,7 +253,7 @@ func DecodeRecordHeader(b []byte, identity core.JournalID, segment core.SegmentI
 	// decision: non-zero reserved bytes are refused as damage, the
 	// stricter reading — the table writes them as zero and says no more.
 	// Accept them if the format's owner rules that a reader ignores them.
-	if !zero(b[6:8]) {
+	if !zero(b[recordReservedOff:recordReservedEnd]) {
 		return RecordHeader{}, fmt.Errorf("%w: reserved bytes are not zero", ErrDamaged)
 	}
 
@@ -236,7 +265,7 @@ func DecodeRecordHeader(b []byte, identity core.JournalID, segment core.SegmentI
 		Seq:           core.Seq(binary.LittleEndian.Uint64(b[48:56])),
 		Version:       core.Version{Epoch: epoch, Counter: binary.LittleEndian.Uint64(b[64:72])},
 		Tag:           core.ShareTag(binary.LittleEndian.Uint32(b[72:76])),
-		Suspend:       core.TimeMask(b[5]),
+		Suspend:       core.TimeMask(b[recordSuspendOff]),
 		SyncedThrough: int64(binary.LittleEndian.Uint64(b[76:84])),
 		PayloadCRC:    binary.LittleEndian.Uint32(b[payloadCRCOff : payloadCRCOff+4]),
 		Offset:        storedOffset,

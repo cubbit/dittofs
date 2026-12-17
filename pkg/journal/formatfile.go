@@ -75,8 +75,9 @@ func Restamp(ctx context.Context, dir string, expect JournalID, install Installa
 // with ErrUnknownFormat and writes nothing.
 //
 // The version written is the highest format version a verifying header naming
-// expect carries, or this binary's newest when none names one: a header of a
-// version this binary does not read decodes as naming nothing. A generation
+// expect carries, or the active journal format version WithFormatVersion names
+// (the first version when unset) when none names one: a header of a version
+// this binary does not read decodes as naming nothing. A generation
 // needs the replication extension's version, which this binary does not know,
 // so a non-zero gen fails with ErrUnknownFormat and writes nothing.
 //
@@ -136,7 +137,7 @@ func RebuildFormat(ctx context.Context, dir string, expect JournalID, install In
 	}
 	version := ev.Version
 	if version == 0 {
-		version = format.FormatVersion
+		version = cfg.FormatVersion
 	}
 	return replaceFormat(cfg.Storage, format.FormatFile{Version: version, Identity: expect, Installation: install})
 }

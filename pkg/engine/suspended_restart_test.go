@@ -2,6 +2,7 @@ package engine_test
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 	"time"
 
@@ -74,6 +75,49 @@ func TestASuspendedRemovalKeepsModifyAcrossARestart(t *testing.T) {
 				assertSuspendedModify(t, suspend, before, f.Committed(h), c.name+" across the restart")
 			})
 		}
+	}
+}
+
+// A Delete through an open that suspended Modify records the mask on its
+// journal marker, which survives the crash and replays the release.
+func TestADeleteRecordCarriesTheSuspendedMask(t *testing.T) {
+	for _, suspend := range []entity.TimeMask{entity.TimeModify, 0} {
+		t.Run("delete/suspend="+suspendName(suspend), func(t *testing.T) {
+			f := enginetest.New(t)
+			ctx := t.Context()
+			_, id := f.File("f")
+			if _, err := f.E.Write(ctx, f.Share.ID, id, 0, bytes.Repeat([]byte{'a'}, 4096),
+				engine.WriteOpts{Done: func() {}}); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+			if err := f.E.CommitExistence(ctx, f.Share.ID, id); err != nil {
+				t.Fatalf("commit existence: %v", err)
+			}
+			if _, err := f.FS.Store.Namespace().Unlink(ctx, f.FS.Admin, f.FS.Root, []byte("f")); err != nil {
+				t.Fatalf("unlink: %v", err)
+			}
+			f.FailUpdatesAfter(0)
+			retry, err := f.E.Delete(engine.WithSuspended(ctx, suspend), f.Share.ID, id)
+			if err != nil || retry == nil {
+				t.Fatalf("Delete = %v, %v; want a pending retry channel and nil", retry, err)
+			}
+			var got []journal.Change
+			for ch, err := range f.Handle().Since(ctx, journal.NewFileID(id), journal.Version{}) {
+				if err != nil {
+					t.Fatalf("Since: %v", err)
+				}
+				if ch.Kind == journal.ChangeDelete {
+					got = append(got, ch)
+				}
+			}
+			if len(got) != 1 || got[0].Suspend != journal.TimeMask(suspend) {
+				t.Fatalf("delete markers = %+v, want one with mask %#x", got, suspend)
+			}
+			f.Crash()
+			if _, err := f.FS.Store.Existence().Size(ctx, f.Share.ID, id); !errors.Is(err, entity.ErrStale) {
+				t.Errorf("released file after the restart: %v, want it gone", err)
+			}
+		})
 	}
 }
 

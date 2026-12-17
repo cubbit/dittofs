@@ -195,16 +195,19 @@ type Fixture struct {
 	syncs   []SyncCall
 	stored  []entity.SyncMark
 
-	compose     func(*Fixture, *engine.Engine) Service // builds the service each process start composes; nil for none
-	settings    journal.Settings                       // the settings every open of the journal in Dir takes
-	engine      *engine.Settings                       // the settings every engine applies; nil applies Settings
-	failed      *engine.Engine                         // the engine of the last failed start, kept running until the next stop
-	openTimesMu sync.Mutex
-	openTimes   []time.Time                     // the clock's time at each of the engine's opens of the journal in Dir, refused ones included
-	block       uint64                          // the engine's version block; zero is its default
-	free        func(dir string) (int64, error) // the engine's free-space read; nil asks the filesystem
-	svc         Service                         // the service running now, built by compose
-	serving     bool                            // svc was started and is not yet stopped
+	compose  func(*Fixture, *engine.Engine) Service // builds the service each process start composes; nil for none
+	settings journal.Settings                       // the settings every open of the journal in Dir takes
+	// journalFormatVersion is the journal format version the fixture's
+	// installation records as active, and the version its journal writes.
+	journalFormatVersion uint16
+	engine               *engine.Settings // the settings every engine applies; nil applies Settings
+	failed               *engine.Engine   // the engine of the last failed start, kept running until the next stop
+	openTimesMu          sync.Mutex
+	openTimes            []time.Time                     // the clock's time at each of the engine's opens of the journal in Dir, refused ones included
+	block                uint64                          // the engine's version block; zero is its default
+	free                 func(dir string) (int64, error) // the engine's free-space read; nil asks the filesystem
+	svc                  Service                         // the service running now, built by compose
+	serving              bool                            // svc was started and is not yet stopped
 }
 
 // batchHold holds the removal batches of the engine running now at their span
@@ -726,6 +729,13 @@ func WithSegmentCap(n int64) Option {
 	}
 }
 
+// WithJournalFormatVersion makes the fixture's installation record v as its
+// active journal format version and its journal write it. The default is the
+// newest version this binary reads.
+func WithJournalFormatVersion(v uint16) Option {
+	return func(f *Fixture) { f.journalFormatVersion = v }
+}
+
 // WithRefusedSecond hands every start the second share beside the first with
 // a zero tag, which the engine refuses, so a start reads the clones of the
 // first share's files to hold back the shares a refused one is tied to.
@@ -920,15 +930,16 @@ func newFixture(t *testing.T, wrap func(kv.KV) kv.KV, opts ...Option) *Fixture {
 	seam.SetFault(watch)
 	clock := sim.NewTestClock(fixtureStart)
 	f := &Fixture{
-		Seam:     seam,
-		Clock:    clock,
-		Node:     fixtureNode,
-		Dir:      dir,
-		t:        t,
-		logger:   slog.New(slog.NewTextHandler(t.Output(), nil)),
-		ended:    make(chan struct{}, 64),
-		settings: fixtureSettings,
-		watch:    watch,
+		Seam:                 seam,
+		Clock:                clock,
+		Node:                 fixtureNode,
+		Dir:                  dir,
+		t:                    t,
+		logger:               slog.New(slog.NewTextHandler(t.Output(), nil)),
+		ended:                make(chan struct{}, 64),
+		settings:             fixtureSettings,
+		journalFormatVersion: journal.FormatVersion,
+		watch:                watch,
 	}
 	for _, o := range opts {
 		o(f)
@@ -955,6 +966,9 @@ func newFixture(t *testing.T, wrap func(kv.KV) kv.KV, opts ...Option) *Fixture {
 		f.kv.left.Store(-1)
 
 		return f.kv
+	})
+	metadatatest.WriteActive(t, f.kv, map[entity.Format]uint32{
+		entity.FormatJournal: uint32(f.journalFormatVersion),
 	})
 
 	err = f.FS.Store.RecordJournal(
@@ -1450,7 +1464,10 @@ func (f *Fixture) startOrErr() error {
 // opens or initialises with: a mount taken as suitable, reached through the
 // crash-simulating seam, reading the fixture's clock.
 func (f *Fixture) journalOptions() []journal.Option {
-	return []journal.Option{journaltest.SuitableMount(), journal.WithStorage(f.Seam.FS()), journal.WithClock(f.Clock)}
+	return []journal.Option{
+		journaltest.SuitableMount(), journal.WithStorage(f.Seam.FS()), journal.WithClock(f.Clock),
+		journal.WithFormatVersion(f.journalFormatVersion),
+	}
 }
 
 // closeDeadline bounds the fixture's engine close. The fixture closes over a

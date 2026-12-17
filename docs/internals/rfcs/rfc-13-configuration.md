@@ -714,14 +714,6 @@ the old active versions; it raises one only through the same control-plane
 call, never at open. Until that call the old binary can still be started on the
 same store, so a single node rolls back by reinstalling it.
 
-**The journal's format is raised at open.** Until the control plane's
-raise-format call is built, the journal is the one shared format with a second
-version: a binary reading a newer journal format raises an older recognised
-`format` file to the newest version it reads at its open, before recovery
-writes a record of that version ([RFC 28 §2.1](rfc-28-journal-format.md#2.1%20Layout)). An
-old binary then refuses the journal, and an open that fails past the raise
-leaves the raised file. Every other format keeps the active version as above.
-
 ## 6. Validation
 
 **Refused, never replaced** ([RFC 0 §1.2](rfc-0-data-lifecycle.md#1.2%20Component%20autonomy)). A value out of range, of the wrong
