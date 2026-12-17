@@ -258,8 +258,10 @@ func (l Lifecycle) SyncMarks(ctx context.Context, j [16]byte) (marks []entity.Sy
 // writes the new identity: a run cut off between two leaves the device's index
 // naming the replaced identity, and the next run, which names the journal the
 // device holds, rewrites the rest. The zero identity names no journal: it is
-// refused, and a device recorded under it renames no shard, as every shard
-// placed nowhere names it. One device is recorded by one caller at a time.
+// refused, and an index naming it, which only a store written before that
+// refusal holds, renames no shard, as every shard placed nowhere names it. A
+// recording of the device that lands while another renames its shards fails
+// the later one's last transaction as a conflict.
 func (s *Store) RecordJournal(
 	ctx context.Context,
 	id [16]byte,
@@ -305,19 +307,28 @@ func (s *Store) RecordJournal(
 			return err
 		}
 
+		var cur [16]byte
 		if ok {
-			old, err := decodeJournalIndex(b)
-			if err != nil {
+			if cur, err = decodeJournalIndex(b); err != nil {
 				return err
 			}
+		}
 
+		// The shards were renamed from the identity the device named before:
+		// another recording of the device since leaves them naming the wrong
+		// one, so this one is refused.
+		if replaced && cur != old {
+			return merrs.NewConflictError("RecordJournal", "the device's journal changed while its shards were renamed")
+		}
+
+		if ok {
 			// A journal this one replaces takes its open generation and sync
 			// marks with it, at most one key per stream; recorded again, a
 			// journal keeps its own.
-			if old == id {
-				err = tx.Delete(journalKey(old))
+			if cur == id {
+				err = tx.Delete(journalKey(cur))
 			} else {
-				err = deleteUnder(tx, journalKey(old))
+				err = deleteUnder(tx, journalKey(cur))
 			}
 
 			if err != nil {
@@ -456,10 +467,12 @@ func (s *Store) renameShardJournal(ctx context.Context, old, id [16]byte) error 
 // every row is at forgotten or later, Offloaded when every row is at
 // offloaded or later, and Serving otherwise, a shard with no row included.
 //
+// Each share's Journals is the distinct identities its shards' records name.
+//
 // It walks the shares in ShareID order in batches of K, each its own View,
 // so no transaction reads every share, and each batch resumes after the last
 // share the one before it read. A share is read whole in one View, its record
-// and its shards' rm rows from one snapshot. Every share the walk visits
+// and its shards' records and rm rows from one snapshot. Every share the walk visits
 // counts toward K, one with no record included, so a run of such shares
 // cannot make one View read past K of them.
 //

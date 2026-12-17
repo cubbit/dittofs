@@ -259,7 +259,8 @@ suites:
   # decision: the NFSv3 and NFSv4 codecs run only in fuzz-weekly. A target replays its seeds
   # before it mutates, and theirs, every golden file once per codec, outlast five minutes, so
   # here they would only replay what unit runs already.
-  # ponytail: about three targets more fill the test limit, and past it the cell outlasts
+  # ponytail: about three targets past those seventeen fill the test limit (the shard record's
+  # is one), and past it the cell outlasts
   # journal-soak. Split it then into options, one cell per owner, rather than cut each
   # target's time again.
   fuzz:

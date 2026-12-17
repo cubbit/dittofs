@@ -14,6 +14,7 @@ pkg/remote/codec/FuzzHeader owner=marmos91
 pkg/remote/s3/FuzzContentRange owner=marmos91
 pkg/transform/encrypt/aesgcm/FuzzAESGCMDecode owner=marmos91
 pkg/metadata/FuzzKeyRecordRow owner=marmos91
+pkg/metadata/FuzzShardRecord owner=marmos91
 pkg/transform/keys/provider/FuzzKeysObject owner=marmos91
 pkg/syncer/pool/internal/sched/FuzzSched owner=marmos91
 # The journal against its model. The fuzzer's own minimization is off: the target shrinks a
