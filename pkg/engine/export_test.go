@@ -292,6 +292,7 @@ func (e *Engine) SetPrimary(s entity.ShareID, node entity.NodeID, nodeEpoch, inc
 		incarnation: incarnation,
 		primary:     primary{node, nodeEpoch},
 		gc:          old.gc,
+		dev:         old.dev,
 	}
 	b.state.Store(old.state.Load())
 	b.settings.Store(old.settings.Load())

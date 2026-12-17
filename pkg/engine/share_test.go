@@ -700,8 +700,25 @@ func TestABindOfARaisedShardKeepsItsGrace(t *testing.T) {
 }
 
 // Bind attaches to its device's journal: with none open, or once the engine
-// closed, it is unavailable and reads no store.
+// closed, it is unavailable and reads no store, with per-device journals off
+// or on.
 func TestBindNeedsAJournal(t *testing.T) {
+	t.Run("none, per-device journals on", func(t *testing.T) {
+		u := newUnitWith(t, unitConfig{unstarted: true, deps: []func(*engine.Deps){func(d *engine.Deps) {
+			d.JournalPerDevice = true
+		}}})
+		u.fs.Counts.Take()
+
+		err := u.e.Bind(t.Context(), u.share)
+		if !errors.Is(err, engine.ErrNotStarted) || !errors.Is(err, vfserr.ErrUnavailable) {
+			t.Errorf("Bind with no journal = %v, want the not-started ErrUnavailable", err)
+		}
+
+		if got := u.fs.Counts.Take(); got != (kv.Counts{}) {
+			t.Errorf("the store saw %+v", got)
+		}
+	})
+
 	t.Run("none", func(t *testing.T) {
 		u := newUnitWith(t, unitConfig{unstarted: true})
 		u.fs.Counts.Take()
