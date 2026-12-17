@@ -512,6 +512,14 @@ func (e *Engine) Stats() Stats {
 		s.Journals[dir] = js
 	}
 
+	for id, b := range table {
+		if !b.removed {
+			sh := s.Shares[id]
+			sh.Device = b.dev
+			s.Shares[id] = sh
+		}
+	}
+
 	for _, c := range conds {
 		if c.Subject.Scope != ScopeShare {
 			continue

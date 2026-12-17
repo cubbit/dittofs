@@ -140,8 +140,8 @@ func TestARefusedDeviceLeavesTheOtherServing(t *testing.T) {
 	if got := f.E.Stats().Shares[f.Share.ID]; got.Device != f.Dir || !errors.Is(got.Refused, journal.ErrUnsuitableStorage) {
 		t.Errorf("the refused share's stats are %+v, want device %s refused as unsuitable", got, f.Dir)
 	}
-	if _, ok := f.E.Stats().Shares[f.Second.ID]; ok {
-		t.Errorf("Stats names the served device's share %v among the refused", f.Second.ID)
+	if got := f.E.Stats().Shares[f.Second.ID]; got.Device != second || got.Refused != nil {
+		t.Errorf("the served share's stats are %+v, want device %s and no refusal", got, second)
 	}
 
 	opens := f.ShareOpens(f.Second.Tag)

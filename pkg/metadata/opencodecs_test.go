@@ -63,7 +63,7 @@ func openCodecCases() []codecCase {
 		{"lock", lk, encodeLock(lk), "01" + hexU64(7) + "016f" + hexU64(^uint64(0)) + "01",
 			func(b []byte) (any, error) { return decodeLock(9, 100, 4, b) }},
 		{"shard", entity.Shard{ID: 3, Incarnation: 5, GraceInstance: 4}, encodeShard(entity.Shard{ID: 3, Incarnation: 5, GraceInstance: 4}),
-			"01" + hexU64(5) + hexU64(4),
+			"02" + hexU64(5) + hexU64(4) + strings.Repeat("00", 16),
 			func(b []byte) (any, error) { return decodeShard(3, b) }},
 		{"delete pending", dp, encodeDeletePending(dp), "01" + f16(1) + "0161" + ph + hexU32(0x10000) + "01",
 			func(b []byte) (any, error) { return decodeDeletePending(b) }},
@@ -80,7 +80,7 @@ func TestOpenCodecs(t *testing.T) {
 			if err != nil || !reflect.DeepEqual(got, c.value) {
 				t.Fatalf("round trip:\n got %+v, %v\nwant %+v", got, err, c.value)
 			}
-			if _, err := c.dec(append([]byte{2}, c.enc[1:]...)); !errors.Is(err, codec.ErrVersion) {
+			if _, err := c.dec(append([]byte{0xee}, c.enc[1:]...)); !errors.Is(err, codec.ErrVersion) {
 				t.Errorf("unknown version: %v", err)
 			}
 			if _, err := c.dec(append(c.enc, 0)); !errors.Is(err, codec.ErrTrailing) {

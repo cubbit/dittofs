@@ -23,8 +23,8 @@ type device struct {
 // every one recorded in the store. The fixture's own share stays on the first
 // device, Dir, which every per-device control (Seam, RefuseOpens, FailReads,
 // Reinit) acts on, and the second share is placed on the second device,
-// which DeviceOf names; each share names its device's journal. A count of one
-// is the fixture as it is.
+// which DeviceOf names, and handed to every start beside the first; each
+// share names its device's journal. A count of one is the fixture as it is.
 func WithDevices(n int) Option {
 	return func(f *Fixture) { f.others = make([]device, max(n-1, 0)) }
 }
