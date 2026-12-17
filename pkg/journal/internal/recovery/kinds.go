@@ -321,8 +321,14 @@ type kindState struct {
 	confined map[index.RecordAt]bool
 
 	// subtracted holds, per segment, the byte spans of corrupt drops a
-	// live twin accounted for, so the range needs no loss record.
+	// live twin or a dead record's cover accounted for, so the range needs
+	// no loss record.
 	subtracted map[core.SegmentID][][2]int64
+
+	// payloadKnown holds per placement whether the payload verified (true)
+	// or failed (false), so the second rebuild pass reuses the first pass's
+	// reads and checks only candidates the exclusions exposed.
+	payloadKnown map[index.RecordAt]bool
 
 	// removedCorrupt holds the drops subtractCopies removed, so the first
 	// rebuild pass can hand them to the second for reassessment.
@@ -909,7 +915,6 @@ type payloadCandidate struct {
 	rem            []core.Extent
 	fromSuperseded bool
 	synced         bool
-	done           bool
 }
 
 // splitOverlap splits e around its overlap with cover: the parts before and
@@ -932,6 +937,9 @@ func splitOverlap(e, cover core.Extent) (before, over, after core.Extent, ok boo
 
 // subtract removes cover from the candidate's remaining runs.
 func (c *payloadCandidate) subtract(cover core.Extent) {
+	if len(c.rem) == 0 {
+		return
+	}
 	out := make([]core.Extent, 0, len(c.rem)+1)
 	for _, r := range c.rem {
 		before, _, after, ok := splitOverlap(r, cover)
@@ -949,38 +957,90 @@ func (c *payloadCandidate) subtract(cover core.Extent) {
 	c.rem = out
 }
 
-// candidateFile indexes one file's payload candidates by offset for
-// coverage queries.
-type candidateFile struct {
-	cands  []*payloadCandidate
-	maxEnd []int64
+// payloadCover holds one file's byte spans already covered for the
+// candidates still to be judged, over the compressed endpoints of every
+// extent the file's pass touches. Covers only accumulate: a covered range is
+// set once, a fully covered extent answers no runs without descending, and a
+// candidate gets back only its uncovered runs.
+type payloadCover struct {
+	coords []int64
+	full   []bool
 }
 
-func newCandidateFile(cands []*payloadCandidate) *candidateFile {
-	slices.SortStableFunc(cands, func(a, b *payloadCandidate) int {
-		return cmp.Compare(a.rec.Off, b.rec.Off)
-	})
-	cs := &candidateFile{cands: cands, maxEnd: make([]int64, len(cands))}
-	var maxEnd int64
-	for i, c := range cands {
-		maxEnd = max(maxEnd, c.rec.Off+c.rec.Len)
-		cs.maxEnd[i] = maxEnd
+func newPayloadCover(edges []int64) *payloadCover {
+	slices.Sort(edges)
+	edges = slices.Compact(edges)
+	c := &payloadCover{coords: edges}
+	if len(edges) > 1 {
+		c.full = make([]bool, 4*(len(edges)-1))
 	}
-	return cs
+	return c
 }
 
-// eachOverlap calls fn for every candidate whose original extent overlaps e.
-func (cs *candidateFile) eachOverlap(e core.Extent, fn func(*payloadCandidate)) {
-	end := e.Off + e.Len
-	hi := sort.Search(len(cs.cands), func(i int) bool { return cs.cands[i].rec.Off >= end })
-	lo := sort.Search(hi, func(i int) bool { return cs.maxEnd[i] > e.Off })
-	for i := lo; i < hi; i++ {
-		c := cs.cands[i]
-		if c.rec.Off+c.rec.Len <= e.Off {
+func (c *payloadCover) add(e core.Extent) {
+	if e.Len <= 0 || len(c.coords) < 2 {
+		return
+	}
+	lo := sort.Search(len(c.coords), func(i int) bool { return c.coords[i] >= e.Off })
+	hi := sort.Search(len(c.coords), func(i int) bool { return c.coords[i] >= e.Off+e.Len })
+	if lo >= hi {
+		return
+	}
+	c.cover(1, 0, len(c.coords)-1, lo, hi)
+}
+
+func (c *payloadCover) cover(node, l, r, ql, qr int) {
+	if c.full[node] || qr <= l || r <= ql {
+		return
+	}
+	if ql <= l && r <= qr {
+		c.full[node] = true
+		return
+	}
+	mid := (l + r) / 2
+	c.cover(node*2, l, mid, ql, qr)
+	c.cover(node*2+1, mid, r, ql, qr)
+	if c.full[node*2] && c.full[node*2+1] {
+		c.full[node] = true
+	}
+}
+
+// remaining answers the runs of runs that no covered span overlaps,
+// ascending.
+func (c *payloadCover) remaining(runs []core.Extent) []core.Extent {
+	if len(c.coords) < 2 {
+		return runs
+	}
+	var out []core.Extent
+	for _, e := range runs {
+		if e.Len <= 0 {
 			continue
 		}
-		fn(c)
+		lo := sort.Search(len(c.coords), func(i int) bool { return c.coords[i] >= e.Off })
+		hi := sort.Search(len(c.coords), func(i int) bool { return c.coords[i] >= e.Off+e.Len })
+		if lo < hi {
+			c.collect(1, 0, len(c.coords)-1, lo, hi, &out)
+		}
 	}
+	return out
+}
+
+func (c *payloadCover) collect(node, l, r, ql, qr int, out *[]core.Extent) {
+	if c.full[node] || qr <= l || r <= ql {
+		return
+	}
+	if r-l == 1 {
+		e := core.Extent{Off: c.coords[l], Len: c.coords[r] - c.coords[l]}
+		if n := len(*out); n > 0 && (*out)[n-1].Off+(*out)[n-1].Len == e.Off {
+			(*out)[n-1].Len += e.Len
+			return
+		}
+		*out = append(*out, e)
+		return
+	}
+	mid := (l + r) / 2
+	c.collect(node*2, l, mid, ql, qr, out)
+	c.collect(node*2+1, mid, r, ql, qr, out)
 }
 
 // payloadMark is one record that sets or clears a content piece's offloaded
@@ -1110,15 +1170,35 @@ func markCorruptOffloaded(tl *tails, marks map[core.FileID][]payloadMark) {
 	}
 }
 
-// outranksCandidate reports whether rec hides c's bytes in the rebuilt
+// coversKind reports whether a record of format kind k can cover, cut or
+// remove content.
+func coversKind(k format.Kind) bool {
+	switch k {
+	case format.KindWrite, format.KindFill, format.KindRelease, format.KindTruncate,
+		format.KindDeallocate, format.KindDelete, format.KindCloneTarget:
+		return true
+	}
+	return false
+}
+
+// coversContent reports whether a fed record of kind k can cover, cut or
+// remove content.
+func coversContent(k index.RecordKind) bool {
+	if k < index.RecWrite || k > index.RecUnmark {
+		return false
+	}
+	return coversKind(fedFormatKind(k))
+}
+
+// outranksRecord reports whether rec hides other's bytes in the rebuilt
 // index: a write, fill or release outranks by its full numbers pair, while a
 // removal or clone target masks content strictly below its version.
-func outranksCandidate(rec index.Record, c *payloadCandidate) bool {
+func outranksRecord(rec, other index.Record) bool {
 	switch rec.Kind {
 	case index.RecWrite, index.RecFill, index.RecRelease:
-		return rec.Numbers.Compare(c.rec.Numbers) > 0
+		return rec.Numbers.Compare(other.Numbers) > 0
 	default:
-		return rec.Numbers.Version.Compare(c.rec.Numbers.Version) > 0
+		return rec.Numbers.Version.Compare(other.Numbers.Version) > 0
 	}
 }
 
@@ -1133,6 +1213,15 @@ func syncedAtOpen(sc *segmentScan, rec index.Record) bool {
 	return end <= sc.SyncedThrough
 }
 
+// filePayloads holds one file's records for the payload pass: its write and
+// fill candidates, the records that stand as covers without a payload check,
+// and the synced losses naming pieces of the file.
+type filePayloads struct {
+	cands    []*payloadCandidate
+	standing []index.Record
+	losses   []OpenLoss
+}
+
 // verifyPayloads is the open's content-payload check over the segments it
 // scans (never a catalogued segment, whose content payloads stay for the
 // serving read). It reads every live write and fill at open: a record a
@@ -1141,8 +1230,8 @@ func syncedAtOpen(sc *segmentScan, rec index.Record) bool {
 // proves it synced. A record wholly covered by a higher-precedence write,
 // fill, release, removal or synced loss is not held and is neither read nor
 // reported. Records are judged highest precedence first, so a record that
-// fails confines only the runs still held and stops covering the records
-// beneath it.
+// fails confines only the runs still held; its synced loss cuts those runs
+// from records of strictly lower version.
 //
 // A record whose payload fails its checksum confines its held runs as
 // corrupt drops on its own scan — one per run, each carrying the run's
@@ -1152,19 +1241,27 @@ func syncedAtOpen(sc *segmentScan, rec index.Record) bool {
 // with a healthy twin elsewhere. A read no bounded attempt cleared refuses
 // the open on the ranges the reader collected, never as a corrupt verdict.
 //
-// ponytail: the liveness sweep visits every rebuilt record once against the
-// candidate files, and the reads verify each live candidate's whole body, so
-// a scan open pays one linear pass over the records plus one body read per
-// live record in the segments it scans. The scan's own body I/O is bounded by
-// those segments, never by the cataloged history. The upgrade verifies each
-// record lazily on its first read past the open when a profile shows the
-// open's body pass in one.
-func (ks *kindState) verifyPayloads(rd *reader, identity core.JournalID, scans []segmentScan) error {
-	var (
-		cands       []*payloadCandidate
-		byFile      = map[core.FileID][]*payloadCandidate{}
-		candidateAt = map[index.RecordAt]bool{}
-	)
+// ponytail: each file's records sort once and meet a segmented cover set
+// whose spans only grow, so a live candidate costs one O(log n) query plus
+// the covered gaps it returns and the reads verify each live candidate's
+// whole body. Corrupt records add their held runs as a cut for lower
+// versions only, so a pile of corrupt same-version records over one extent
+// can still re-query its shared uncovered runs per record. The body I/O is
+// bounded by the segments the open scans, never by the catalogued history.
+// The upgrade verifies each record lazily on its first read past the open
+// when a profile shows the open's body pass in one.
+func (ks *kindState) verifyPayloads(rd *reader, identity core.JournalID, scans []segmentScan, known map[index.RecordAt]bool) error {
+	files := map[core.FileID]*filePayloads{}
+	getFile := func(id core.FileID) *filePayloads {
+		f := files[id]
+		if f == nil {
+			f = &filePayloads{}
+			files[id] = f
+		}
+		return f
+	}
+	candidateAt := map[index.RecordAt]bool{}
+	total := 0
 	for i := range scans {
 		sc := &scans[i]
 		if sc.Gone || sc.SealedByCatalog {
@@ -1185,8 +1282,9 @@ func (ks *kindState) verifyPayloads(rd *reader, identity core.JournalID, scans [
 				continue
 			}
 			c := &payloadCandidate{rec: rec, scan: sc, synced: true}
+			base := core.Extent{Off: rec.Off, Len: rec.Len}
 			if sup, named := ks.superseded[rec.Numbers.Seq]; named {
-				c.rem = keptRuns(core.Extent{Off: rec.Off, Len: rec.Len}, sup.extents)
+				c.rem = keptRuns(base, sup.extents)
 				c.fromSuperseded, c.synced = true, sup.synced
 				if len(c.rem) == 0 {
 					continue
@@ -1195,14 +1293,15 @@ func (ks *kindState) verifyPayloads(rd *reader, identity core.JournalID, scans [
 				if !syncedAtOpen(sc, rec) {
 					continue
 				}
-				c.rem = []core.Extent{{Off: rec.Off, Len: rec.Len}}
+				c.rem = []core.Extent{base}
 			}
-			cands = append(cands, c)
-			byFile[rec.File] = append(byFile[rec.File], c)
+			f := getFile(rec.File)
+			f.cands = append(f.cands, c)
 			candidateAt[at] = true
+			total++
 		}
 	}
-	if len(cands) == 0 {
+	if total == 0 {
 		return nil
 	}
 
@@ -1210,23 +1309,13 @@ func (ks *kindState) verifyPayloads(rd *reader, identity core.JournalID, scans [
 	// releases and removals cut lower content, and write/fill copies the
 	// open leaves unverified (catalogued segments, unproven tails, records
 	// their own loss cut away whole) stand as the index they feed.
-	var standing []index.Record
 	for i := range scans {
 		sc := &scans[i]
 		if sc.Gone {
 			continue
 		}
 		for _, rec := range sc.Records {
-			switch rec.Kind {
-			case index.RecWrite, index.RecFill:
-				if rec.Len <= 0 {
-					continue
-				}
-			case index.RecRelease, index.RecTruncate, index.RecDeallocate, index.RecDelete, index.RecCloneTarget:
-				if rec.Reach().Len <= 0 {
-					continue
-				}
-			default:
+			if !coversContent(rec.Kind) || rec.Reach().Len <= 0 {
 				continue
 			}
 			if ks.withheldWhole(rec) {
@@ -1236,111 +1325,219 @@ func (ks *kindState) verifyPayloads(rd *reader, identity core.JournalID, scans [
 			if ks.confined[at] || candidateAt[at] {
 				continue
 			}
-			standing = append(standing, rec)
-		}
-	}
-
-	files := make(map[core.FileID]*candidateFile, len(byFile))
-	for id, cs := range byFile {
-		files[id] = newCandidateFile(cs)
-	}
-	for _, rec := range standing {
-		cs := files[rec.File]
-		if cs == nil {
-			continue
-		}
-		reach := rec.Reach()
-		if reach.Len <= 0 {
-			continue
-		}
-		cs.eachOverlap(reach, func(c *payloadCandidate) {
-			if outranksCandidate(rec, c) {
-				c.subtract(reach)
+			if f := files[rec.File]; f != nil {
+				f.standing = append(f.standing, rec)
 			}
-		})
+		}
 	}
 	for _, lo := range ks.Losses {
-		if !lo.Ev.Synced {
+		if !lo.Ev.Synced || lo.Ev.Extent.Len <= 0 {
 			continue
 		}
-		cs := files[lo.Ev.File]
-		if cs == nil {
-			continue
+		if f := files[lo.Ev.File]; f != nil {
+			f.losses = append(f.losses, lo)
 		}
-		reach := lo.Ev.Extent
-		if reach.Len <= 0 {
-			continue
-		}
-		cs.eachOverlap(reach, func(c *payloadCandidate) {
-			if (lo.Ev.Reason == core.LossSuperseded && c.rec.Numbers.Seq == lo.Dropped) ||
-				c.rec.Numbers.Version.Compare(lo.Ev.Version) < 0 {
-				c.subtract(reach)
-			}
-		})
 	}
 
-	slices.SortStableFunc(cands, func(a, b *payloadCandidate) int {
-		return cmp.Or(
-			b.rec.Numbers.Compare(a.rec.Numbers),
-			cmp.Compare(b.rec.Segment, a.rec.Segment),
-			cmp.Compare(b.rec.At, a.rec.At),
-		)
+	ids := slices.Collect(maps.Keys(files))
+	slices.SortFunc(ids, func(a, b core.FileID) int {
+		ab, bb := a.Bytes(), b.Bytes()
+		return bytes.Compare(ab[:], bb[:])
 	})
-	addCover := func(c *payloadCandidate) {
-		rec := c.rec
-		reach := rec.Reach()
-		if cs := files[rec.File]; cs != nil {
-			cs.eachOverlap(reach, func(other *payloadCandidate) {
-				if other == c || other.done || !outranksCandidate(rec, other) {
-					return
-				}
-				other.subtract(reach)
-			})
-		}
-	}
-	for _, c := range cands {
-		c.done = true
-		if len(c.rem) == 0 {
-			// The record is not held, so it is not read; it still feeds and
-			// masks lower content over its reach where its own loss cut
-			// leaves no piece for the coverage above to record.
-			addCover(c)
-			continue
-		}
-		rec := c.rec
-		verified, err := verifyContentBody(rd, identity, rec)
-		if err != nil {
+	for _, id := range ids {
+		if err := ks.verifyFilePayloads(rd, identity, files[id], known); err != nil {
 			return err
 		}
-		if verified {
-			addCover(c)
-			continue
+	}
+	return nil
+}
+
+// payloadEvent is one write, fill or release of a file's payload pass: a
+// candidate to judge, or a standing copy that covers lower numbers.
+type payloadEvent struct {
+	version core.Version
+	seq     core.Seq
+	cand    *payloadCandidate
+	cover   *index.Record
+}
+
+// payloadCut is a span that covers candidates of a strictly lower version
+// only, flushed once the version's candidates have all been judged.
+type payloadCut struct {
+	version core.Version
+	extent  core.Extent
+}
+
+// verifyFilePayloads runs the payload pass for one file's records, in
+// precedence order: a record's cover applies to every record of strictly
+// lower numbers, while a removal, synced loss or corrupt record's runs cut
+// only records of strictly lower version.
+func (ks *kindState) verifyFilePayloads(rd *reader, identity core.JournalID, f *filePayloads, known map[index.RecordAt]bool) error {
+	events := make([]payloadEvent, 0, len(f.cands)+len(f.standing))
+	for _, c := range f.cands {
+		events = append(events, payloadEvent{version: c.rec.Numbers.Version, seq: c.rec.Numbers.Seq, cand: c})
+	}
+	var cuts []payloadCut
+	for i := range f.standing {
+		rec := f.standing[i]
+		switch rec.Kind {
+		case index.RecWrite, index.RecFill, index.RecRelease:
+			events = append(events, payloadEvent{version: rec.Numbers.Version, seq: rec.Numbers.Seq, cover: &rec})
+		default:
+			cuts = append(cuts, payloadCut{version: rec.Numbers.Version, extent: rec.Reach()})
 		}
-		kind := fedFormatKind(rec.Kind)
-		at := index.RecordAt{Segment: rec.Segment, Offset: rec.At}
-		ks.confined[at] = true
-		msg := fmt.Errorf("%w: segment %d: the %s at %d fails its payload checksum at open",
-			core.ErrCorrupt, rec.Segment, kind, rec.At)
-		if c.fromSuperseded {
-			msg = fmt.Errorf("%w: segment %d: the %s at %d fails its own verification over the run its loss did not supersede",
-				core.ErrCorrupt, rec.Segment, kind, rec.At)
+	}
+	for _, lo := range f.losses {
+		cuts = append(cuts, payloadCut{version: lo.Ev.Version, extent: lo.Ev.Extent})
+	}
+	slices.SortStableFunc(events, func(a, b payloadEvent) int {
+		if c := b.version.Compare(a.version); c != 0 {
+			return c
 		}
-		for _, run := range c.rem {
-			if run.Len <= 0 {
-				continue
+		if c := cmp.Compare(b.seq, a.seq); c != 0 {
+			return c
+		}
+		if (a.cand == nil) != (b.cand == nil) {
+			if a.cand != nil {
+				return -1
 			}
-			c.scan.Dropped = append(c.scan.Dropped, droppedRecord{
-				Header: format.RecordHeader{
-					Kind: kind, Segment: rec.Segment, File: rec.File, Extent: run,
-					Seq: rec.Numbers.Seq, Version: rec.Numbers.Version, Tag: rec.Tag,
-					Offset: int64(rec.At),
-				},
-				Synced:    c.synced,
-				Err:       msg,
-				fromKinds: true,
-				recordLen: rec.Len,
-			})
+			return 1
 		}
+		if a.cand == nil {
+			return 0
+		}
+		return cmp.Or(
+			cmp.Compare(b.cand.rec.Segment, a.cand.rec.Segment),
+			cmp.Compare(b.cand.rec.At, a.cand.rec.At),
+		)
+	})
+	slices.SortStableFunc(cuts, func(a, b payloadCut) int {
+		return b.version.Compare(a.version)
+	})
+
+	var edges []int64
+	addEdges := func(e core.Extent) {
+		if e.Len > 0 {
+			edges = append(edges, e.Off, e.Off+e.Len)
+		}
+	}
+	for _, c := range f.cands {
+		addEdges(core.Extent{Off: c.rec.Off, Len: c.rec.Len})
+		for _, r := range c.rem {
+			addEdges(r)
+		}
+	}
+	for i := range f.standing {
+		addEdges(f.standing[i].Reach())
+	}
+	for _, lo := range f.losses {
+		addEdges(lo.Ev.Extent)
+	}
+	cover := newPayloadCover(edges)
+
+	ci := 0
+	flushAbove := func(v core.Version) {
+		for ci < len(cuts) && cuts[ci].version.Compare(v) > 0 {
+			cover.add(cuts[ci].extent)
+			ci++
+		}
+	}
+	flushAt := func(v core.Version, pending []core.Extent) {
+		for _, e := range pending {
+			cover.add(e)
+		}
+		for ci < len(cuts) && cuts[ci].version.Compare(v) == 0 {
+			cover.add(cuts[ci].extent)
+			ci++
+		}
+	}
+	for start := 0; start < len(events); {
+		v := events[start].version
+		end := start
+		for end < len(events) && events[end].version.Compare(v) == 0 {
+			end++
+		}
+		flushAbove(v)
+		var pending []core.Extent
+		for g := start; g < end; {
+			seq := events[g].seq
+			ge := g
+			for ge < end && events[ge].seq == seq {
+				ge++
+			}
+			// Equal numbers do not cover each other, so every candidate in
+			// the group queries the covers of strictly higher numbers first.
+			for k := g; k < ge; k++ {
+				if c := events[k].cand; c != nil {
+					c.rem = cover.remaining(c.rem)
+				}
+			}
+			var full []index.Record
+			for k := g; k < ge; k++ {
+				c := events[k].cand
+				if c == nil {
+					full = append(full, *events[k].cover)
+					continue
+				}
+				if len(c.rem) == 0 {
+					// The record is not held, so it is not read; it still
+					// feeds and masks lower content over its reach where its
+					// own loss cut leaves no piece for the coverage above to
+					// record.
+					full = append(full, c.rec)
+					continue
+				}
+				rec := c.rec
+				at := index.RecordAt{Segment: rec.Segment, Offset: rec.At}
+				verified, ok := known[at]
+				if !ok {
+					var err error
+					verified, err = verifyContentBody(rd, identity, rec)
+					if err != nil {
+						return err
+					}
+				}
+				if ks.payloadKnown == nil {
+					ks.payloadKnown = map[index.RecordAt]bool{}
+				}
+				ks.payloadKnown[at] = verified
+				if verified {
+					full = append(full, rec)
+					continue
+				}
+				kind := fedFormatKind(rec.Kind)
+				ks.confined[at] = true
+				msg := fmt.Errorf("%w: segment %d: the %s at %d fails its payload checksum at open",
+					core.ErrCorrupt, rec.Segment, kind, rec.At)
+				if c.fromSuperseded {
+					msg = fmt.Errorf("%w: segment %d: the %s at %d fails its own verification over the run its loss did not supersede",
+						core.ErrCorrupt, rec.Segment, kind, rec.At)
+				}
+				for _, run := range c.rem {
+					if run.Len <= 0 {
+						continue
+					}
+					c.scan.Dropped = append(c.scan.Dropped, droppedRecord{
+						Header: format.RecordHeader{
+							Kind: kind, Segment: rec.Segment, File: rec.File, Extent: run,
+							Seq: rec.Numbers.Seq, Version: rec.Numbers.Version, Tag: rec.Tag,
+							Offset: int64(rec.At),
+						},
+						Synced:    c.synced,
+						Err:       msg,
+						fromKinds: true,
+						recordLen: rec.Len,
+					})
+					pending = append(pending, run)
+				}
+			}
+			for _, rec := range full {
+				cover.add(rec.Reach())
+			}
+			g = ge
+		}
+		flushAt(v, pending)
+		start = end
 	}
 	return nil
 }
@@ -1372,6 +1569,9 @@ func (ks *kindState) applyCuts(ix *index.Index) error {
 			_, _, err = ix.LoseSuperseded(lo.Ev.File, lo.Ev.Extent, lo.Ev.Version, lo.Dropped)
 		} else {
 			_, _, err = ix.Lose(lo.Ev.File, lo.Ev.Extent, lo.Ev.Version)
+			if err == nil {
+				ix.ClaimTag(lo.Ev.Share, lo.Ev.File)
+			}
 		}
 		if err != nil {
 			return err
@@ -1519,10 +1719,18 @@ func mergeKindsDrops(settled tails, scans []segmentScan, ks *kindState) tails {
 // removeDeadContentDrops takes out every non-mark-proven write or fill
 // corrupt drop whose record a higher-precedence record, removal or synced
 // loss wholly covers in the scans, one an effective whole loss names whose
-// append did not fail, or one a later forget covers; it returns the kept
+// append did not fail, or one a later forget covers; a removed drop's slot
+// joins the covered spans so its range still tiles, and it returns the kept
 // and dead drops so the second rebuild pass can reconsider the dead under
 // the fresh scans.
 func (ks *kindState) removeDeadContentDrops(scans []segmentScan, drops []corruptRecord) (kept, dead []corruptRecord) {
+	markCovered := func(c corruptRecord) {
+		start, end := c.span()
+		if ks.subtracted == nil {
+			ks.subtracted = map[core.SegmentID][][2]int64{}
+		}
+		ks.subtracted[c.Segment] = append(ks.subtracted[c.Segment], [2]int64{start, end})
+	}
 	for _, c := range drops {
 		h := c.header()
 		if c.Drop.fromKinds || c.Drop.markProven || !knownLoss(h) || h.Extent.Len <= 0 {
@@ -1531,10 +1739,12 @@ func (ks *kindState) removeDeadContentDrops(scans []segmentScan, drops []corrupt
 		}
 		if f, ok := ks.forget[h.Tag]; ok && h.Seq < f {
 			dead = append(dead, c)
+			markCovered(c)
 			continue
 		}
 		if ks.whole[h.Seq] && !ks.failed[h.Seq] {
 			dead = append(dead, c)
+			markCovered(c)
 			continue
 		}
 		cand := payloadCandidate{rem: []core.Extent{{Off: h.Extent.Off, Len: h.Extent.Len}}}
@@ -1546,26 +1756,26 @@ func (ks *kindState) removeDeadContentDrops(scans []segmentScan, drops []corrupt
 				h.Version.Compare(lo.Ev.Version) < 0 {
 				cand.subtract(lo.Ev.Extent)
 			}
+			if len(cand.rem) == 0 {
+				break
+			}
 		}
+		target := index.Record{File: h.File, Numbers: index.Numbers{Version: h.Version, Seq: h.Seq}}
 		for i := range scans {
-			if scans[i].Gone {
+			if scans[i].Gone || len(cand.rem) == 0 {
 				continue
 			}
 			for _, rec := range scans[i].Records {
-				if rec.File != h.File || rec.Kind == index.RecOffloaded || rec.Kind == index.RecUnmark {
+				if len(cand.rem) == 0 {
+					break
+				}
+				if !coversContent(rec.Kind) || rec.File != h.File {
 					continue
 				}
 				if ks.withheldWhole(rec) || ks.confined[index.RecordAt{Segment: rec.Segment, Offset: rec.At}] {
 					continue
 				}
-				var outranks bool
-				switch rec.Kind {
-				case index.RecWrite, index.RecFill, index.RecRelease:
-					outranks = rec.Numbers.Compare(index.Numbers{Version: h.Version, Seq: h.Seq}) > 0
-				case index.RecTruncate, index.RecDeallocate, index.RecDelete, index.RecCloneTarget:
-					outranks = rec.Numbers.Version.Compare(h.Version) > 0
-				}
-				if !outranks {
+				if !outranksRecord(rec, target) {
 					continue
 				}
 				if reach := rec.Reach(); reach.Len > 0 {
@@ -1575,6 +1785,7 @@ func (ks *kindState) removeDeadContentDrops(scans []segmentScan, drops []corrupt
 		}
 		if len(cand.rem) == 0 {
 			dead = append(dead, c)
+			markCovered(c)
 			continue
 		}
 		kept = append(kept, c)

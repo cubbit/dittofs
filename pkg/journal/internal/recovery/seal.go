@@ -555,6 +555,9 @@ func OpenLosses(ctx context.Context, st *State, d *durability.Durability, headro
 			}
 			return err
 		}
+		if l.Synced && l.Reason != core.LossSuperseded && st.Rebuilt.Index != nil {
+			st.Rebuilt.Index.ClaimTag(l.Share, l.File)
+		}
 	}
 	return nil
 }

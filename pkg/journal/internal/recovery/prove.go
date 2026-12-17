@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"sort"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
@@ -73,11 +74,6 @@ type proof struct {
 	// ReappendedBytes is the payload bytes the re-append phase wrote back,
 	// the figure the served journal's own syncs count beside theirs.
 	ReappendedBytes int64
-
-	// Torn holds the placements the tail proof judged torn — records
-	// treated as never written — for the phases after the second rebuild,
-	// whose walks leave them out as the rebuild did.
-	Torn map[index.RecordAt]bool
 
 	// Excluded holds every placement the second rebuild left out, torn
 	// records and corrupt records the proof confined alike, for the later
@@ -333,9 +329,7 @@ func runTailProof(ctx context.Context, deps Deps, rd *reader, st *State, expect 
 	// first read found corrupt below a mark's Through is confined from the
 	// index the read that would serve it must not find. Content and aside
 	// kinds alike are excluded by placement, never by numbers, so a good copy
-	// of the record elsewhere still feeds. tornSoFar and skipSoFar share the
-	// torn entries; skipSoFar also holds the mark-proven corrupt placements.
-	tornSoFar := make(map[index.RecordAt]bool)
+	// of the record elsewhere still feeds.
 	skipSoFar := make(map[index.RecordAt]bool)
 
 	// The marks' per-segment sync points, the same last-wins value the
@@ -355,7 +349,7 @@ func runTailProof(ctx context.Context, deps Deps, rd *reader, st *State, expect 
 			// corruption verdict on the directory's bytes.
 			return fmt.Errorf("recovery: segment %d holds a fate no scan answers", id)
 		}
-		if err := proveTail(ctx, rd, st, expect, sc, fateByID[id], markerSyncOf[id], throughOf[id], tornSoFar, skipSoFar, pendingSet, globalCandAt, verifiedPlaces, failedPlaces); err != nil {
+		if err := proveTail(ctx, rd, st, expect, sc, fateByID[id], markerSyncOf[id], throughOf[id], skipSoFar, pendingSet, globalCandAt, verifiedPlaces, failedPlaces); err != nil {
 			return err
 		}
 	}
@@ -369,7 +363,6 @@ func runTailProof(ctx context.Context, deps Deps, rd *reader, st *State, expect 
 		if err := rebuildExcludingTorn(ctx, deps, rd, st, expect, floor, skipSoFar, marks); err != nil {
 			return err
 		}
-		st.Proof.Torn = tornSoFar
 		st.Proof.Excluded = skipSoFar
 	}
 
@@ -470,10 +463,7 @@ func sortTails(tl *tails) {
 // first-pass coverer still pending is not trusted as a standing cover;
 // globalCandAt names the unproven-tail candidates all pending segments hold,
 // so a coverer below another pending segment's sync point is standing.
-func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID, sc *segmentScan, fate *segmentFate, marker markerSync, through int64, tornSoFar, skipSoFar map[index.RecordAt]bool, pendingSet map[core.SegmentID]bool, globalCandAt map[index.RecordAt]bool, verifiedPlaces, failedPlaces map[index.RecordAt]bool) error {
-	if tornSoFar == nil {
-		tornSoFar = map[index.RecordAt]bool{}
-	}
+func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID, sc *segmentScan, fate *segmentFate, marker markerSync, through int64, skipSoFar map[index.RecordAt]bool, pendingSet map[core.SegmentID]bool, globalCandAt map[index.RecordAt]bool, verifiedPlaces, failedPlaces map[index.RecordAt]bool) error {
 	if skipSoFar == nil {
 		skipSoFar = map[index.RecordAt]bool{}
 	}
@@ -620,7 +610,6 @@ func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID
 			// the aside decode all come to hold nothing of a record the
 			// journal never wrote.
 			at := index.RecordAt{Segment: sc.ID, Offset: uint32(h.Offset)}
-			tornSoFar[at] = true
 			skipSoFar[at] = true
 			failedPlaces[place] = true
 			if !torn || h.Offset < tornAt {
@@ -722,7 +711,6 @@ func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID
 			}
 			// Torn: never written, no loss record, no damage. Its placement is
 			// excluded from the feed so the rebuilt state holds nothing of it.
-			tornSoFar[place] = true
 			skipSoFar[place] = true
 			failedPlaces[place] = true
 			if !torn || h.Offset < tornAt {
@@ -1033,14 +1021,13 @@ func tailCandidates(rd *reader, expect core.JournalID, sc segmentScan, withheld 
 // orderPendingTails orders the pending segments so a coverer's segment is
 // visited ahead of the segments holding the write or fill it covers, and
 // answers the placements that are unproven-tail candidates so a coverer below
-// a sync point is known as standing rather than pending.
+// a sync point is known as standing rather than pending. Cross-segment cover
+// checks are grouped by file and queried through each segment's offset-sorted
+// spans, so a file whose tail lives in one segment pays nothing and a sparse
+// tail pays only the spans its writes overlap.
 func orderPendingTails(pending []core.SegmentID, scans map[core.SegmentID]*segmentScan, withheld map[index.RecordAt]bool) ([]core.SegmentID, map[index.RecordAt]bool) {
-	type tailEntry struct {
-		seg core.SegmentID
-		rec index.Record
-	}
 	global := map[index.RecordAt]bool{}
-	var entries []tailEntry
+	byFile := map[core.FileID]map[core.SegmentID][]index.Record{}
 	for _, id := range pending {
 		sc := scans[id]
 		if sc == nil {
@@ -1059,7 +1046,12 @@ func orderPendingTails(pending []core.SegmentID, scans map[core.SegmentID]*segme
 				continue
 			}
 			global[at] = true
-			entries = append(entries, tailEntry{seg: id, rec: rec})
+			segs := byFile[rec.File]
+			if segs == nil {
+				segs = map[core.SegmentID][]index.Record{}
+				byFile[rec.File] = segs
+			}
+			segs[id] = append(segs[id], rec)
 		}
 	}
 	edges := map[core.SegmentID]map[core.SegmentID]bool{}
@@ -1079,24 +1071,63 @@ func orderPendingTails(pending []core.SegmentID, scans map[core.SegmentID]*segme
 			indeg[after]++
 		}
 	}
-	for _, lower := range entries {
-		if lower.rec.Kind != index.RecWrite && lower.rec.Kind != index.RecFill {
-			continue
+	type tailSpan struct {
+		rec    index.Record
+		maxEnd int64
+	}
+	for _, segs := range byFile {
+		if len(segs) < 2 {
+			continue // no other segment of the file to order against
 		}
-		lowerExt := core.Extent{Off: lower.rec.Off, Len: lower.rec.Len}
-		for _, higher := range entries {
-			if higher.seg == lower.seg || higher.rec.File != lower.rec.File {
+		spans := make(map[core.SegmentID][]tailSpan, len(segs))
+		for seg, recs := range segs {
+			if len(recs) == 0 {
 				continue
 			}
-			if !outranksCandidate(higher.rec, &payloadCandidate{rec: lower.rec}) {
-				continue
+			sorted := slices.Clone(recs)
+			slices.SortStableFunc(sorted, func(a, b index.Record) int {
+				return cmp.Compare(a.Off, b.Off)
+			})
+			sp := make([]tailSpan, len(sorted))
+			var maxEnd int64
+			for i, rec := range sorted {
+				if end := rec.Off + rec.Reach().Len; end > maxEnd {
+					maxEnd = end
+				}
+				sp[i] = tailSpan{rec: rec, maxEnd: maxEnd}
 			}
-			reach := higher.rec.Reach()
-			if reach.Len <= 0 || lowerExt.Len <= 0 ||
-				reach.Off >= lowerExt.Off+lowerExt.Len || lowerExt.Off >= reach.Off+reach.Len {
-				continue
+			spans[seg] = sp
+		}
+		covers := func(sp []tailSpan, lower index.Record) bool {
+			end := lower.Off + lower.Len
+			hi := sort.Search(len(sp), func(i int) bool { return sp[i].rec.Off >= end })
+			lo := sort.Search(hi, func(i int) bool { return sp[i].maxEnd > lower.Off })
+			for i := lo; i < hi; i++ {
+				rec := sp[i].rec
+				reach := rec.Reach()
+				if reach.Len <= 0 || reach.Off+reach.Len <= lower.Off || reach.Off >= end {
+					continue
+				}
+				if outranksRecord(rec, lower) {
+					return true
+				}
 			}
-			addEdge(higher.seg, lower.seg)
+			return false
+		}
+		for lowerSeg, lowers := range segs {
+			for _, lower := range lowers {
+				if (lower.Kind != index.RecWrite && lower.Kind != index.RecFill) || lower.Len <= 0 {
+					continue
+				}
+				for higherSeg, higher := range spans {
+					if higherSeg == lowerSeg || edges[higherSeg][lowerSeg] {
+						continue
+					}
+					if covers(higher, lower) {
+						addEdge(higherSeg, lowerSeg)
+					}
+				}
+			}
 		}
 	}
 	out := make([]core.SegmentID, 0, len(pending))
@@ -1113,7 +1144,7 @@ func orderPendingTails(pending []core.SegmentID, scans map[core.SegmentID]*segme
 			}
 		}
 		if !found {
-			// shortcut: a cycle of pending segments each covering a record
+			// ponytail: a cycle of pending segments each covering a record
 			// of the next falls back to segment-id order, so a lower record
 			// may see its coverer unproven and be treated as live; upgrade
 			// to record-order tail reads if a workload can form such cycles.
@@ -1137,14 +1168,7 @@ func orderPendingTails(pending []core.SegmentID, scans map[core.SegmentID]*segme
 // others, highest precedence first, so a lower write or fill meets its
 // higher coverer's verdict before its liveness is decided.
 func sortTailCandidates(cands []format.RecordHeader) {
-	cover := func(h format.RecordHeader) bool {
-		switch h.Kind {
-		case format.KindWrite, format.KindFill, format.KindRelease,
-			format.KindTruncate, format.KindDeallocate, format.KindDelete, format.KindCloneTarget:
-			return true
-		}
-		return false
-	}
+	cover := func(h format.RecordHeader) bool { return coversKind(h.Kind) }
 	slices.SortStableFunc(cands, func(a, b format.RecordHeader) int {
 		ac, bc := cover(a), cover(b)
 		if ac != bc {

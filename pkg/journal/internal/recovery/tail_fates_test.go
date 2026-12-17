@@ -881,32 +881,104 @@ func TestVerifyPayloadsConfinesOnlyHeldRunsOfAPartiallyCoveredRecord(t *testing.
 	}
 }
 
-// TestVerifyPayloadsConfinesBothOfTwoOverlappingRottenWrites holds that a
-// rotten higher record does not stand in for the lower record it hid: once
-// the higher record fails, the lower record is held and is verified and
-// confined in turn.
-func TestVerifyPayloadsConfinesBothOfTwoOverlappingRottenWrites(t *testing.T) {
-	older := writeRec(100, 200, 0x100, 64)
-	newer := writeRec(101, 201, 0x100, 64)
-	atOlder := int64(format.SegmentHeaderSize)
-	atNewer := atOlder + format.RecordSize(format.KindWrite, 64)
-	seg := buildSeg(1, older, newer)
-	seg[atOlder+raw.WriteMTimeOffset+8+3] ^= 0xff
-	seg[atNewer+raw.WriteMTimeOffset+8+5] ^= 0xff
-	r := plantSealedPredecessor(t, seg, writeRec(102, 202, 0x300, 16))
-	st := runTails(t, r)
+// TestVerifyPayloadsConfinesRottenOverlappingWritesByVersion holds that a
+// rotten higher record's synced loss cuts lower-version content over its
+// held runs: a strictly lower version is neither read nor reported, while a
+// same-version lower sequence stays held and is verified and confined too.
+func TestVerifyPayloadsConfinesRottenOverlappingWritesByVersion(t *testing.T) {
+	t.Run("a strictly lower version is covered by the higher rotten write's loss", func(t *testing.T) {
+		older := writeRec(100, 200, 0x100, 64)
+		newer := writeRec(101, 201, 0x100, 64)
+		atOlder := int64(format.SegmentHeaderSize)
+		atNewer := atOlder + format.RecordSize(format.KindWrite, 64)
+		olderPayload := [2]int64{atOlder + raw.WriteMTimeOffset + 8, atOlder + raw.WriteMTimeOffset + 8 + 64}
+		seg := buildSeg(1, older, newer)
+		seg[olderPayload[0]+3] ^= 0xff
+		seg[atNewer+raw.WriteMTimeOffset+8+5] ^= 0xff
+		r := plantSealedPredecessor(t, seg, writeRec(102, 202, 0x300, 16))
+		reads := newReadsOf(r.seam.FS())
+		deps := r.runDeps()
+		deps.FS = reads
+		st, err := Run(context.Background(), deps, core.Version{}, journalID, nil)
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if got := st.Tails.Corrupt; len(got) != 1 ||
+			got[0].Drop.Header.Seq != 101 ||
+			got[0].Drop.Header.Extent != (core.Extent{Off: 0x100, Len: 64}) {
+			t.Errorf("Corrupt got %+v, want the higher rotten write's drop alone", got)
+		}
+		if got := st.Tails.Damaged; !slices.Equal(got, []core.SegmentID{1}) {
+			t.Errorf("Damaged got %v, want [1]", got)
+		}
+		for _, rd := range reads.saw() {
+			kind, id := format.ClassifyName(rd.name)
+			if kind == format.NameSegment && id == 1 && rd.off+rd.n > olderPayload[0] && rd.off < olderPayload[1] {
+				t.Errorf("Run read [%d,+%d) over the lower-version rotten payload [%d,%d), want it unread", rd.off, rd.n, olderPayload[0], olderPayload[1])
+			}
+		}
+	})
 
-	if got := st.Tails.Corrupt; len(got) != 2 ||
-		got[0].Drop.Header.Seq != 100 || got[1].Drop.Header.Seq != 101 ||
-		got[0].Drop.Header.Extent != (core.Extent{Off: 0x100, Len: 64}) ||
-		got[1].Drop.Header.Extent != (core.Extent{Off: 0x100, Len: 64}) {
-		t.Errorf("Corrupt got %+v, want the drops of both rotten overlapping writes", got)
+	t.Run("a same-version lower sequence stays held and is confined too", func(t *testing.T) {
+		older := writeRec(100, 201, 0x100, 64)
+		newer := writeRec(101, 201, 0x100, 64)
+		atOlder := int64(format.SegmentHeaderSize)
+		atNewer := atOlder + format.RecordSize(format.KindWrite, 64)
+		seg := buildSeg(1, older, newer)
+		seg[atOlder+raw.WriteMTimeOffset+8+3] ^= 0xff
+		seg[atNewer+raw.WriteMTimeOffset+8+5] ^= 0xff
+		r := plantSealedPredecessor(t, seg, writeRec(102, 202, 0x300, 16))
+		st := runTails(t, r)
+
+		if got := st.Tails.Corrupt; len(got) != 2 ||
+			got[0].Drop.Header.Seq != 100 || got[1].Drop.Header.Seq != 101 ||
+			got[0].Drop.Header.Extent != (core.Extent{Off: 0x100, Len: 64}) ||
+			got[1].Drop.Header.Extent != (core.Extent{Off: 0x100, Len: 64}) {
+			t.Errorf("Corrupt got %+v, want the drops of both rotten overlapping writes", got)
+		}
+		if got := st.Tails.Damaged; !slices.Equal(got, []core.SegmentID{1}) {
+			t.Errorf("Damaged got %v, want [1]", got)
+		}
+		if p, ok := st.Rebuilt.Index.Lookup(tailFile(), 0x100); ok {
+			t.Errorf("Lookup at 0x100 = %+v, want a miss: both rotten copies withhold", p)
+		}
+	})
+}
+
+// TestTheSecondPassReusesTheFirstPassPayloadRead holds that a healthy
+// payload the first pass verified is not read again when the tail proof's
+// second rebuild pass runs.
+func TestTheSecondPassReusesTheFirstPassPayloadRead(t *testing.T) {
+	endA := int64(format.SegmentHeaderSize) + format.RecordSize(format.KindWrite, 64)
+	a := writeRec(200, 200, 0x4100, 64)
+	a.SyncedThrough = uint64(endA)
+	b := writeRec(201, 201, 0x8100, 64)
+	seg := buildSeg(2, a, b)
+	payloadAt := int64(format.SegmentHeaderSize) + raw.WriteMTimeOffset + 8
+	seg[endA+raw.WriteMTimeOffset+8+3] ^= 0xff // B's payload rots, tearing the unproven tail
+
+	r := newRig(t)
+	r.writeFormat()
+	r.plantSeg(2, seg)
+	reads := newReadsOf(r.seam.FS())
+	deps := r.runDeps()
+	deps.FS = reads
+	st, err := Run(context.Background(), deps, core.Version{}, journalID, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
 	}
-	if got := st.Tails.Damaged; !slices.Equal(got, []core.SegmentID{1}) {
-		t.Errorf("Damaged got %v, want [1]", got)
+	if got := planted(st); got != 1 {
+		t.Errorf("the index holds %d entries, want 1: only A holds", got)
 	}
-	if _, ok := st.Rebuilt.Index.Lookup(tailFile(), 0x100); ok {
-		t.Error("Lookup at 0x100 hit, want a miss: both rotten copies withhold")
+	n := 0
+	for _, rd := range reads.saw() {
+		kind, id := format.ClassifyName(rd.name)
+		if kind == format.NameSegment && id == 2 && rd.off+rd.n > payloadAt && rd.off < payloadAt+64 {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("Run read A's payload %d times, want once: the second pass reuses the first pass's verdict", n)
 	}
 }
 
@@ -937,8 +1009,8 @@ func TestTheSecondPassConfinesARecordItsTornCovererHid(t *testing.T) {
 	if got := st.Tails.Damaged; !slices.Equal(got, []core.SegmentID{2}) {
 		t.Errorf("Damaged got %v, want [2]: the second pass confined the hidden record", got)
 	}
-	if _, ok := st.Rebuilt.Index.Lookup(tailFile(), 0x100); ok {
-		t.Error("Lookup at 0x100 hit, want a miss: the hidden rotten record holds nothing")
+	if p, ok := st.Rebuilt.Index.Lookup(tailFile(), 0x100); ok {
+		t.Errorf("Lookup at 0x100 = %+v, want a miss: the hidden rotten record holds nothing", p)
 	}
 }
 
@@ -1133,6 +1205,10 @@ func TestRemoveDeadContentDropsMatchesTheLossFile(t *testing.T) {
 	ks.Losses[0].Ev.File = file
 	if kept, dead := ks.removeDeadContentDrops(nil, []corruptRecord{drop}); len(kept) != 0 || len(dead) != 1 {
 		t.Errorf("removeDeadContentDrops over the same file's loss got kept %d, dead %d, want the drop dead", len(kept), len(dead))
+	}
+	want := [][2]int64{{48, 48 + format.RecordSize(format.KindWrite, 64)}}
+	if got := ks.subtracted[1]; !slices.Equal(got, want) {
+		t.Errorf("subtracted spans got %v, want %v: a dead drop's slot still tiles its range", got, want)
 	}
 }
 

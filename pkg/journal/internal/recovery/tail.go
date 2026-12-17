@@ -9,6 +9,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
+	"github.com/cubbit/dittofs/pkg/journal/internal/index"
 )
 
 // fateKind says what the open does with one segment's tail.
@@ -93,6 +94,10 @@ type tails struct {
 	// excluded as torn or corrupt.
 	removed []corruptRecord
 
+	// payloadKnown carries the first pass's payload verdicts to the second
+	// rebuild pass, which re-reads only candidates the exclusions exposed.
+	payloadKnown map[index.RecordAt]bool
+
 	// TornTails counts the torn tails the cut-and-seal phase truncated, one
 	// per torn-tail fate whose cut it made durable. It is the count the
 	// journal's torn_tails counter reads: set by the seal phase alone.
@@ -113,7 +118,8 @@ type tails struct {
 	Ranges []core.NamedRange
 
 	// Covered holds, per segment, the byte spans of corrupt drops a live
-	// twin accounted for, so the range needs no loss record.
+	// twin or a dead record's cover accounted for, so the range needs no
+	// loss record.
 	Covered map[core.SegmentID][][2]int64
 
 	// Unbounded holds named predecessors whose truncated-away suffix no

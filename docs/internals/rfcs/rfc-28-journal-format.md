@@ -1224,7 +1224,7 @@ skips a record whose copy with the same sequence number already verifies, payloa
 included, in a segment whose header verifies, that recovery does not end and whose sync
 has not failed in this open, this step's own new segments included. It then unlinks the
 ended segment and syncs the directory. Where a copy with equal numbers verifies both in an ended segment and in a segment the skip rule above accepts,
-recovery uses the latter's. That copy is not repointed to where it sits: in a segment read by its catalog the rebuild serves the greatest placement among the copies it keeps and verifies no payload at open, so a verifying copy below a rotten catalogued one would be served rotten again at the next open. A scanned segment's live payloads are verified at open, so a rotten copy there is confined and a lower verifying copy serves. Recovery instead carries the record into a segment whose id is above every copy it replaces, and a verifying copy left below it is retired as unheld by the next open, so no segment is held for the record. A crash part way
+recovery uses the latter's. That copy is not repointed to where it sits. In a segment read by its catalog the rebuild serves the greatest placement among the copies it keeps and verifies no payload at open, so a verifying copy below a rotten catalogued one would be served rotten again at the next open. A scanned segment's live payloads are verified at open, so a rotten copy there is confined and a lower verifying copy serves. Where recovery carries a record, in either kind of segment, the copy lands in a segment whose id is above every copy it replaces, and a verifying copy left below it is retired as unheld by the next open, so no segment is held for the record. A crash part way
 leaves copies that the next open skips or, if it ends their segment, copies again, so no record is ever held twice.
 
 > decision: a segment recovery ends is emptied whole at open, not left for repack
@@ -1296,9 +1296,13 @@ backs from the placement index, so that the journal no longer claims to hold
 them, and **MUST NOT** serve any byte from that record. On a segment the open
 scans, a synced write or fill record whose header verifies and whose payload
 does not is found at open, confined to itself, and reported as corrupt there;
-a record of a newest unsealed segment's unproven tail is judged by the tail
-proof (§3.3), torn unless a seal or sync mark proves it synced, and a record
-that is not held is not verified ([§2.3](#2.3%20Records)).
+its synced loss cuts content of a strictly lower version over the runs still
+held, so a record it wholly covers below that version is not held and is
+neither verified nor reported, while a record at the same version with a lower
+sequence stays held and is verified in turn. A record of a newest unsealed
+segment's unproven tail is judged by the tail proof below, torn unless a seal
+or sync mark proves it synced, and a record that is not held is not verified
+([§2.3](#2.3%20Records)).
 
 For a record whose extent is known, that is the whole of the recovery action. A
 range that names no record also needs the metadata reconcile below. The action is
@@ -2149,7 +2153,7 @@ A check here fails by **coming back up describing something other than what is o
 | Requirement | Check |
 | --- | --- |
 | [§3.1](#3.1%20Rebuilding) rebuild | Write a non-zero pattern, `Sync` part of it, simulate a crash ([RFC 1 §1.3](rfc-1-journal.md#1.3%20It%20is%20testable%20on%20its%20own)) mid-write and reopen; assert every extent covered by a returned `Sync` reads its pattern and the last verified record is the tail. |
-| [§3.1](#3.1%20Rebuilding) sources agree | Build the placement index from catalogs and by full scan of the same store; assert both are identical. |
+| [§3.1](#3.1%20Rebuilding) sources agree | Build the placement index from catalogs and by full scan of the same store of verifying records; assert both are identical wherever the records verify. |
 | [§3.3](#3.3%20Torn%20and%20corrupt%20records) synced damage is not a torn tail | In the newest segment, sync records A and B, write C, then corrupt A's payload; reopen; assert A is reported as corruption, not truncated as a torn tail, and B is still held. |
 | [§3.2](#3.2%20Offload%20state%20after%20recovery) bits survive restart | Offload and mark an extent, write another and leave it dirty, crash and reopen; before any `MarkOffloaded`, assert `Release` permits the first and refuses the second. Crash before the offloaded record syncs; assert the extent comes back unmarked, never the reverse. |
 | [§3.2](#3.2%20Offload%20state%20after%20recovery) reseed by version | Offload A, overwrite with B, crash before B is offloaded; `MarkOffloaded` the extent at A's versions; assert B stays unmarked and `Release` refuses it. |

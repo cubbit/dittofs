@@ -121,10 +121,7 @@ func (sc *segmentScan) noteTailContent() {
 		return
 	}
 	for _, rec := range sc.Records {
-		switch rec.Kind {
-		case index.RecWrite, index.RecFill, index.RecRelease, index.RecTruncate,
-			index.RecDeallocate, index.RecDelete, index.RecCloneTarget:
-		default:
+		if !coversContent(rec.Kind) {
 			continue
 		}
 		end := int64(rec.At) + format.RecordSize(fedFormatKind(rec.Kind), rec.Len)
@@ -833,8 +830,14 @@ func rebuildIndex(ctx context.Context, rd *reader, identity core.JournalID, own 
 	// The scanned segments' live write and fill payloads verify before the
 	// classing, after the kinds pass has said which records its rules own,
 	// so a live payload the open itself found rotten reaches the classing as
-	// the corrupt drop it is.
-	if verr := ks.verifyPayloads(rd, identity, scans); verr != nil {
+	// the corrupt drop it is. The tail proof's second pass hands over the
+	// first pass's verdicts, so it reads only candidates the exclusions
+	// exposed.
+	var knownPayload map[index.RecordAt]bool
+	if settled != nil {
+		knownPayload = settled.payloadKnown
+	}
+	if verr := ks.verifyPayloads(rd, identity, scans, knownPayload); verr != nil {
 		return rebuilt{}, kindResults{}, tails{}, verr
 	}
 	ks.collectOffloadedMarks(scans)
@@ -963,6 +966,7 @@ func rebuildIndex(ctx context.Context, rd *reader, identity core.JournalID, own 
 	}
 	out.ScanResyncs = resyncs
 	out.ByCatalog = byCatalog
+	tl.payloadKnown = ks.payloadKnown
 	return out, ks.kindResults, tl, nil
 }
 
