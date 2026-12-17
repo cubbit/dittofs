@@ -19,9 +19,13 @@ const (
 	sysBlock       = "sys/block"
 	procMountinfo  = "proc/self/mountinfo"
 	mapperPrefix   = "/dev/mapper/"
-	zvolPrefix     = "zd" // a ZFS volume's block device, zd0 and on
-	octalEscapeLen = 4    // a backslash and three octal digits
+	octalEscapeLen = 4 // a backslash and three octal digits
 )
+
+// backedPrefixes name the block devices, and their partitions, whose space
+// lies in a file or a pool their slaves do not show: a loop device, a ZFS
+// volume, a network block device, a userspace block device.
+var backedPrefixes = []string{"loop", "zd", "nbd", "ublkb"}
 
 // mount is one mountinfo line, as the path check reads it.
 type mount struct {
@@ -38,8 +42,8 @@ type mount struct {
 // volume share it too, and so do two partitions' volumes on one disk's
 // device-mapper, which is stricter than RFC 13 §2.2 and safe. A mount that
 // is neither on a block device nor a known pool (overlay, a network or FUSE
-// filesystem, tmpfs) cannot be checked, nor can a loop device or a ZFS
-// volume, whose space lies in a file or a pool the leaves do not show.
+// filesystem, tmpfs) cannot be checked, nor can a device backedPrefixes
+// names.
 func linuxPathID(root fs.FS, p string, device uint64, devMajMin string) (pathID, error) {
 	b, err := fs.ReadFile(root, procMountinfo)
 	if err != nil {
@@ -78,8 +82,7 @@ func linuxPathID(root fs.FS, p string, device uint64, devMajMin string) (pathID,
 // Walk the parent IDs, as the journal's own platform check does, if one is
 // ever found matched to a hidden mount.
 func mountOf(table, p, devMajMin string) (mount, error) {
-	var best, onDev mount
-	found, foundDev := false, false
+	var best, onDev mount // a found mount has a non-empty point
 	for line := range strings.Lines(table) {
 		f := strings.Fields(line)
 		sep := -1
@@ -104,17 +107,17 @@ func mountOf(table, p, devMajMin string) (mount, error) {
 			continue
 		}
 		m := mount{majMin: f[mountMajMin], point: point, fsType: f[sep+1], source: source}
-		if !found || len(point) >= len(best.point) {
-			best, found = m, true
+		if len(point) >= len(best.point) {
+			best = m
 		}
-		if m.majMin == devMajMin && (!foundDev || len(point) >= len(onDev.point)) {
-			onDev, foundDev = m, true
+		if m.majMin == devMajMin && len(point) >= len(onDev.point) {
+			onDev = m
 		}
 	}
 	switch {
-	case foundDev:
+	case onDev.point != "":
 		return onDev, nil
-	case found:
+	case best.point != "":
 		return best, nil
 	}
 	return mount{}, fmt.Errorf("mountinfo: no mount holds %s", p)
@@ -204,8 +207,10 @@ func readTrim(root fs.FS, name string) string {
 // leaves is the block devices name reaches through its slaves that have none
 // of their own; a partition, which sys/block does not list, is one.
 func leaves(root fs.FS, name string) ([]string, error) {
-	if _, err := fs.Stat(root, path.Join(sysBlock, name, "loop")); err == nil || strings.HasPrefix(name, zvolPrefix) {
-		return nil, fmt.Errorf("block device %s lies in a file or a ZFS pool, whose free space cannot be checked", name)
+	for _, prefix := range backedPrefixes {
+		if strings.HasPrefix(name, prefix) {
+			return nil, fmt.Errorf("block device %s lies in a file or a ZFS pool, whose free space cannot be checked", name)
+		}
 	}
 	slaves, err := fs.ReadDir(root, path.Join(sysBlock, name, "slaves"))
 	if errors.Is(err, fs.ErrNotExist) || (err == nil && len(slaves) == 0) {

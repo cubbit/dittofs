@@ -300,7 +300,16 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
   two unexportable and never forgotten; a platform outside the three refuses the path as
   unsupported, a `decision:` at that refusal, withdrawn when a platform joins that appendix. The
   Storage Spaces refusal carries its own `decision:`, withdrawn if a Windows node must salvage onto
-  one. The check is the engine's because it holds the
+  one, and a file-backed virtual disk is refused with it, since its file may lie on a journal's
+  volume. Refused as unknown too, each stricter than RFC 13 §2.2 and safe: on Linux, a mount on no
+  block device and no known pool (overlay, tmpfs, a network or FUSE filesystem), so a container
+  must mount a real volume for `salvage.path`, and a loop device, a ZFS volume, a network or
+  userspace block device, whose space lies in a file or pool their slaves do not show; a dangling
+  link, or any lookup error but a name not yet made, whose nearest existing ancestor is checked
+  instead. `ponytail:` markers record the rest: the check is not yet shared with
+  `backups.spill_path` and `events.path`; a macOS disk image reads as its own disk; a btrfs path
+  under a hidden mount is matched by prefix; and the check takes no context, so a hung network
+  mount holds `Start`. The check is the engine's because it holds the
   journal directories and is the export's only user; RFC 13 §2.2's node-level wording is met since
   the engine runs inside the node's start. Prior art: `lsblk`'s slave walk and `findmnt`'s source
   matching (from memory).
@@ -438,11 +447,11 @@ pkg/engine/
   share.go                T20.7 validShare refuses a non-positive OffloadAgeAlert (the first part's file)
   policy.go               T20.4 offloadHealth, RFC 8 §3.1's health (D2)
   salvage.go              T20.2 the export writer and its format (D7, D8); T20.3 the export rounds, Forget after, stranded_export_failed (D14)
-  salvagepath.go          T20.1 the path check's comparison (D6)
+  salvagepath.go          T20.1 the path check's comparison (D6), and the pure macOS and Windows parses with the Storage Spaces refusal
   salvagepath_linux.go    T20.1 stat, feeding the readers below
   salvagepath_sysfs.go    T20.1 the mountinfo and sysfs readers over an fs.FS, built on every platform so their test runs everywhere
-  salvagepath_darwin.go   T20.1 stat and the APFS container
-  salvagepath_windows.go  T20.1 the volume serial, its disks and the Storage Spaces refusal
+  salvagepath_darwin.go   T20.1 stat and statfs
+  salvagepath_windows.go  T20.1 the volume serial and its disks' answers
   salvagepath_other.go    T20.1 the refusal elsewhere
   background.go           T20.3 the 30 s loop (D14); T20.8 the material round
   health.go               T20.4 offload_stalled; T20.5 file_offload_failing, work_queue_stalled; T20.7 the drain figures and offload_age_exceeded; T20.8 ScopeNamespace, material_destroyed (the first part's file)

@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -71,8 +72,10 @@ func shared(a, b pathID) string {
 }
 
 // existingPath is p absolute with its links resolved, or, while p does not
-// resolve, its nearest ancestor that does: salvage.path may not exist yet,
-// and the export creates it on its ancestor's filesystem.
+// exist, its nearest ancestor that does: salvage.path may not exist yet, and
+// the export creates it on its ancestor's filesystem. Any other error, such
+// as a permission refused, a link loop or a dangling link, is returned,
+// never walked past.
 func existingPath(p string) (string, error) {
 	p, err := filepath.Abs(p)
 	if err != nil {
@@ -80,8 +83,13 @@ func existingPath(p string) (string, error) {
 	}
 	for {
 		real, err := filepath.EvalSymlinks(p)
-		if err == nil {
-			return real, nil
+		if !errors.Is(err, fs.ErrNotExist) {
+			return real, err
+		}
+		// A name that exists but does not resolve, a dangling link, is
+		// refused: its target's filesystem is not its parent's.
+		if _, lerr := os.Lstat(p); !errors.Is(lerr, fs.ErrNotExist) {
+			return "", err
 		}
 		up := filepath.Dir(p)
 		if up == p {

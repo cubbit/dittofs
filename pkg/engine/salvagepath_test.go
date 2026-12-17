@@ -83,6 +83,7 @@ func TestLinuxPathID(t *testing.T) {
 		{name: "a mount hidden at its parent", salvage: "/srv/hidden/x", majMin: "8:48", journal: "/srv/lv/salvage", want: "block device sdd"},
 		{name: "an escaped mount point on no block device", salvage: "/srv/with space/s", majMin: "0:60", journal: "/var/journal", want: "lies on /srv/with space, a tmpfs mount on no block device"},
 		{name: "a loop device", salvage: "/srv/loop", majMin: "7:0", journal: "/var/journal", want: "block device loop0 lies in a file"},
+		{name: "a loop device's partition", salvage: "/srv/looppart", majMin: "259:0", journal: "/var/journal", want: "block device loop0p1 lies in a file"},
 		{name: "a ZFS volume", salvage: "/srv/zvol", majMin: "230:0", journal: "/var/journal", want: "block device zd0 lies in a file or a ZFS pool"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -136,7 +137,9 @@ func TestSalvagePathIDHost(t *testing.T) {
 	}
 	salvage := filepath.Join(dir, "salvage", "not", "made")
 	err := checkSalvagePath(salvage, []string{journal}, salvagePathID)
-	if err != nil && strings.Contains(err.Error(), "cannot be checked") && !strings.Contains(err.Error(), "with journal") {
+	// A developer's temporary directory may lie on tmpfs or overlay, which the
+	// check refuses as unknown; CI's lies on a disk, so there it must pass.
+	if os.Getenv("CI") == "" && err != nil && strings.Contains(err.Error(), "cannot be checked") {
 		t.Skipf("the temporary directory cannot be checked on this host: %v", err)
 	}
 	if err == nil || !strings.Contains(err.Error(), "with journal "+journal) {
@@ -242,4 +245,36 @@ func mustHex(t *testing.T, s string) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+// TestExistingPath resolves a path not yet made to its nearest ancestor, and
+// returns an error it cannot see past rather than walking up over it.
+func TestExistingPath(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := existingPath(filepath.Join(dir, "not", "made")); err != nil || got != dir {
+		t.Fatalf("existingPath of a path not made under %s = %q, %v, want %q", dir, got, err, dir)
+	}
+	dangling := filepath.Join(dir, "dangling")
+	if err := os.Symlink(filepath.Join(dir, "gone"), dangling); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{dangling, filepath.Join(dangling, "salvage")} {
+		if got, err := existingPath(p); err == nil {
+			t.Fatalf("existingPath(%s) through a dangling link = %q, nil, want its error", p, got)
+		}
+	}
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("a directory's permissions refuse no lookup on windows or to root")
+	}
+	locked := filepath.Join(dir, "locked")
+	if err := os.Mkdir(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+	if got, err := existingPath(filepath.Join(locked, "salvage")); err == nil {
+		t.Fatalf("existingPath under a directory refusing lookups = %q, nil, want its error", got)
+	}
 }
