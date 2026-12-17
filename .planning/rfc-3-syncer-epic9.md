@@ -298,6 +298,15 @@ a schedule, which is RFC 4's (§1.2).
     upload called but not yet queued, or queued after A's dispatch but before A's attempt opens,
     out of the count; on a 200 ms link a dispatch reaches its attempt in microseconds. A
     `decision:` marker at the count says so; withdraw the margin if a correct run reads above 0.
+  - *Amended 2026-12-17, as T9.2 landed:* a margin of time is overrun on a loaded host, so the
+    count is taken instead at the dispatch itself, under the half's lock, from the pool's held
+    hook: a dispatch to A while A already holds at least its cap and B has an upload queued. It
+    reads no clock, and no wrapper store is registered. A first run read above 0 with the cap
+    in place and far above that with the per-flow gate removed: the scheduler binds the cap only
+    while B is on the store's ring, not while B is parked in debt ("a parked flow is not work
+    waiting"), which this count, worded as RFC 3 §2.9 words the cap, does not exclude. Which of
+    the two holds is open; until it is settled, `a-over-cap` is read against a run with the
+    cap removed, not against 0.
   - B's uploads whose put the wrapper saw opened more than once were retried, a slow-tail
     retry or otherwise, and a round excludes retries, so they leave `wait-p99/round`'s samples and
     are reported as `b-retried`.
