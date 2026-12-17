@@ -323,6 +323,7 @@ func TestDirectoryMintRemapsReservedIDs(t *testing.T) {
 	e.d.AddUser(t, "none", map[string][][]byte{"uidNumber": attr("4294967295")})
 	dave := e.d.AddUser(t, "dave", map[string][][]byte{"uidNumber": attr("3000")})
 	e.d.AddGroup(t, "nogroup", map[string][][]byte{"gidNumber": attr("65534"), "member": attr(dave)})
+	e.d.AddGroup(t, "nonegroup", map[string][][]byte{"gidNumber": attr("4294967295"), "member": attr(dave)})
 
 	p := e.mustFind(t, sidOf(t, e.entry(t, directory.ByUserName, "u2000")), true)
 	if got := e.num(t, p, pid.SchemeUID); got != 2000 {
@@ -339,12 +340,14 @@ func TestDirectoryMintRemapsReservedIDs(t *testing.T) {
 			t.Errorf("%s's uid %d, want an allocated one", name, got)
 		}
 	}
-	e.mustFind(t, sidOf(t, e.entry(t, directory.ByUserName, "dave")), true) // mints nogroup
-	g := e.mustFind(t, sidOf(t, e.entry(t, directory.ByGroupName, "nogroup")), false)
-	if got := e.num(t, g, pid.SchemeGID); got == 65534 {
-		t.Errorf("nogroup's gid %d, want an allocated one", got)
+	e.mustFind(t, sidOf(t, e.entry(t, directory.ByUserName, "dave")), true) // mints nogroup and nonegroup
+	for _, name := range []string{"nogroup", "nonegroup"} {
+		g := e.mustFind(t, sidOf(t, e.entry(t, directory.ByGroupName, name)), false)
+		if got := e.num(t, g, pid.SchemeGID); got == 65534 || got == 4294967295 {
+			t.Errorf("%s's gid %d, want an allocated one", name, got)
+		}
 	}
-	for kind, want := range map[string]float64{"user": 3, "group": 1} {
+	for kind, want := range map[string]float64{"user": 3, "group": 2} {
 		if got := e.counter(t, "identity_mints_remapped_total", "kind", kind); got != want {
 			t.Errorf("identity_mints_remapped_total{kind=%s} %v, want %v", kind, got, want)
 		}

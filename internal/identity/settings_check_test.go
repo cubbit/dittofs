@@ -297,3 +297,50 @@ func TestCheckValidateLineNamesField(t *testing.T) {
 		t.Errorf("put of identity.id_range lo 6, hi 5 = %v, want %q", err, want)
 	}
 }
+
+// A write of identity.id_range whose high end reaches 4294967295, (uid_t)-1,
+// is refused ErrInvalid naming the key; one ending just below it commits.
+func TestCheckRefusesIDRangeReachingNoID(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	st := newStore(t)
+	err := putSetting(st.ControlPlane(), entity.RoleAdmin, "identity.id_range", idRange(1, entity.NoID))
+	if line := "setting (installation): identity.id_range: high end 4294967295"; !errors.Is(err, settings.ErrInvalid) || !strings.HasPrefix(err.Error(), line) {
+		t.Errorf("put of identity.id_range ending at 4294967295 = %v, want ErrInvalid starting %q", err, line)
+	}
+	if err := putSetting(st.ControlPlane(), entity.RoleAdmin, "identity.id_range", idRange(1, entity.NoID-1)); err != nil {
+		t.Errorf("put of identity.id_range ending at 4294967294 = %v, want committed", err)
+	}
+}
+
+// A range ending at 4294967295 stored before writes refused it still reads,
+// and the server applies it: refusing it at the read would stop the node
+// applying every identity setting.
+func TestStoredIDRangeReachingNoIDReads(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	st := newStore(t)
+	want := entity.IDRange{Lo: 1_000_000, Hi: entity.NoID}
+	err := st.ControlPlane().Write(context.Background(), entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
+		_, err := tx.PutSetting(entity.Setting{Scope: installationScope, Key: "identity.id_range", Value: []byte(idRange(want.Lo, want.Hi))}, 0)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, refused, err := settings.Read(context.Background(), st.Nodes(), settings.Table{identity.Section()}, entity.NodeID{})
+	if err != nil || len(refused) != 0 {
+		t.Fatalf("read of a stored range ending at 4294967295: refused %v (%v), want read", refused, err)
+	}
+	got, err := identity.SettingsOf(snap, entity.NodeID{})
+	if err != nil || got.IDRange != want {
+		t.Fatalf("identity settings of the stored range: %+v (%v), want range %+v", got.IDRange, err, want)
+	}
+	s, err := identity.New(identity.Deps{Store: st, Clock: sim.NewTestClock(time.Unix(0, 0))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := state(1)
+	in.Settings = got
+	if err := s.Apply(in); err != nil {
+		t.Fatalf("Apply of the stored range ending at 4294967295: %v, want applied", err)
+	}
+}

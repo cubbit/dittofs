@@ -336,7 +336,8 @@ the API returns it as [RFC 23 §5.2](rfc-23-control-plane.md#5.2%20Roles) says.
 3. A uid or gid the operator assigns, or the directory supplies, **MAY** be any
    value no current principal holds. 0 is root's and 65534 anonymous's
    (§2.1): neither is ever allocated, and either is refused for any other
-   principal. 4294967295 is no principal's uid or gid. A directory entry
+   principal. 4294967295, `(uid_t)-1`, is refused for every principal, and
+   `identity.id_range` **MUST** end below it. A directory entry
    whose `uidNumber` or `gidNumber` is one of these three,
    or one another principal already holds, gets an allocated one instead, and
    the mint is counted (`identity_mints_remapped_total`, §9.2): failing the
@@ -557,7 +558,7 @@ so an operator's own next call sees it.
 | the directory record | a new client and an empty directory cache; lookups in flight finish on the old client |
 | `identity.ntlm` turned off | as §3.5 says |
 | the `Installation` record's `Join` written not joined (a leave, §3.5) | the secure channel closed, pass-through refused and every pass-through session's next call refused, the machine password's derived keys dropped with no retention, rotations no longer scheduled; a Kerberos context under a derived key served until its `Expires` |
-| `identity.id_range` | applies to the next allocation, the higher of the range's low end and one past the counter, and `ErrNoSpace` past its high end; no existing ID moves. Since the counters never rewind (§2.3), a write whose `Hi` is at or below the uid or gid counter's high-water mark could never allocate again, so it is refused `ErrInvalid` before it commits, the counters read tracked in its transaction ([RFC 13 §6](rfc-13-configuration.md#6.%20Validation)); only a write of `identity.id_range` is checked, so a range used up refuses no other `identity.*` write |
+| `identity.id_range` | applies to the next allocation, the higher of the range's low end and one past the counter, and `ErrNoSpace` past its high end; no existing ID moves. Since the counters never rewind (§2.3), a write whose `Hi` is at or below the uid or gid counter's high-water mark could never allocate again, so it is refused `ErrInvalid` before it commits, the counters read tracked in its transaction ([RFC 13 §6](rfc-13-configuration.md#6.%20Validation)); only a write of `identity.id_range` is checked, so a range used up refuses no other `identity.*` write. A write whose `Hi` reaches 4294967295 is refused `ErrInvalid` too; a range stored before that refusal still reads, and its allocation stops below 4294967295 |
 
 **Restart.** Every table is in memory and is lost: evidence (clients sign in
 again), the replay cache (§3.3), the logon throttle (§3.1) and the caches, which

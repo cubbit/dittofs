@@ -64,6 +64,7 @@ func (c controlTx) allocate(kind entity.PrincipalKind, ids entity.ProtocolIDs, e
 		}
 		return domainSID(install.ID, n), nil
 	}
+	// a uid or gid range stops below entity.NoID, which no principal holds
 	for _, d := range []struct {
 		on      bool
 		scheme  entity.ProtocolScheme
@@ -71,8 +72,8 @@ func (c controlTx) allocate(kind entity.PrincipalKind, ids entity.ProtocolIDs, e
 		lo, hi  uint32
 		spell   func(uint32) (entity.ProtocolID, error)
 	}{
-		{a.UID, entity.SchemeUID, idUID, a.Range.Lo, a.Range.Hi, decimal(entity.SchemeUID)},
-		{a.GID, entity.SchemeGID, idGID, a.Range.Lo, a.Range.Hi, decimal(entity.SchemeGID)},
+		{a.UID, entity.SchemeUID, idUID, a.Range.Lo, min(a.Range.Hi, entity.NoID-1), decimal(entity.SchemeUID)},
+		{a.GID, entity.SchemeGID, idGID, a.Range.Lo, min(a.Range.Hi, entity.NoID-1), decimal(entity.SchemeGID)},
 		{a.RID, entity.SchemeSID, idRID, firstRID, math.MaxUint32, rid},
 	} {
 		if !d.on {

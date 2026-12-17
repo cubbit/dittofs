@@ -73,6 +73,14 @@ const anonymousID = 65534
 // reservedIDs is the uid and gid each of root and anonymous holds by rule.
 var reservedIDs = map[uint32]entity.Principal{0: entity.RootPrincipal, anonymousID: entity.AnonymousPrincipal}
 
+// heldByRule reports whether n is no directory entry's to keep: root's or
+// anonymous's, or entity.NoID, which stays out of reservedIDs since that
+// map answers with a holder and NoID has none.
+func heldByRule(n uint32) bool {
+	_, reserved := reservedIDs[n]
+	return reserved || n == entity.NoID
+}
+
 // deferred refuses a scheme Spell and Find do not serve yet.
 //
 // decision: oidc answers ErrInvalid, not ErrUnknownPrincipal: it needs its

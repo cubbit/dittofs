@@ -102,12 +102,18 @@ func DirectoryOf(snap *settings.Snapshot, node entity.NodeID) (*directory.Record
 // checkSettings is the identity section's write check, run inside the
 // write's transaction on the section the write leaves. A write of id_range,
 // a put or a delete back to the default, is refused when the range's high end
-// is at or below the uid or the gid counter's high-water mark: the counters
+// reaches entity.NoID, 4294967295, or is at or below the uid or the gid counter's high-water mark: the counters
 // never fall, so the next uid or gid, past the mark, would lie past the high
 // end, and every later create drawing one would fail. A write of
 // netbios_name is refused when it equals the directory record's NetBIOS
 // domain, read tracked. A write of any other key passes unread, so a range
 // already used up never refuses one.
+//
+// decision: the NoID bound is checked at the write only, never in Validate,
+// which also runs at every read: a range stored before the bound existed
+// then still reads, and the store's allocator never draws NoID from it.
+// Withdraw it, moving the bound into Validate, once no stored range can end
+// at NoID.
 //
 // decision: the marks are checked at the write only, never again at Apply,
 // since a second answer read later could refuse a range the write committed
@@ -128,6 +134,10 @@ func checkSettings(tx entity.ControlPlaneTx, w settings.Write, s Settings) error
 	}
 	if w.Key != "identity.id_range" {
 		return nil
+	}
+	if s.IDRange.Hi >= entity.NoID {
+		return w.Refuse(fmt.Sprintf("high end %d reaches %d, (uid_t)-1, which is no principal's uid or gid; set a high end below it",
+			s.IDRange.Hi, entity.NoID))
 	}
 	uid, gid, err := tx.IDHighWater()
 	if err != nil {
@@ -227,9 +237,6 @@ func settingString(tx entity.ControlPlaneTx, key string) (string, bool, error) {
 func (s Settings) Validate() error {
 	if s.IDRange.Lo > s.IDRange.Hi {
 		return fmt.Errorf("id_range: low end %d above high end %d", s.IDRange.Lo, s.IDRange.Hi)
-	}
-	if s.IDRange.Hi >= entity.NoID {
-		return fmt.Errorf("id_range: high end %d reaches %d, which is no principal's uid or gid", s.IDRange.Hi, uint32(entity.NoID))
 	}
 	if s.DirectoryStaleGrace < 0 {
 		return fmt.Errorf("directory_stale_grace: %v is negative", s.DirectoryStaleGrace)

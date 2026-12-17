@@ -490,7 +490,7 @@ func dirSpellings(a directory.Answer, rng entity.IDRange, held func(entity.Proto
 		num, scheme = a.GID, entity.SchemeGID
 	}
 	if num != nil {
-		if _, reserved := reservedIDs[*num]; !reserved && *num != entity.NoID {
+		if !heldByRule(*num) {
 			id := entity.ProtocolID{Scheme: scheme, Value: strconv.FormatUint(uint64(*num), 10)}
 			taken, err := held(id)
 			if err != nil {

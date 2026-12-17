@@ -485,11 +485,8 @@ func validIDs(ids entity.ProtocolIDs, schemes ...entity.ProtocolScheme) error {
 			if err != nil || strconv.FormatUint(n, 10) != id.Value {
 				return merrs.NewInvalidArgumentError(id.Scheme.String() + " " + id.Value + " is not a canonical decimal")
 			}
-			if n == 0 || n == 65534 {
-				return merrs.NewInvalidArgumentError(id.Scheme.String() + " " + id.Value + " is root's or anonymous's, held by rule")
-			}
-			if n == entity.NoID {
-				return merrs.NewInvalidArgumentError(id.Scheme.String() + " " + id.Value + " is (uid_t)-1, no principal's")
+			if n == 0 || n == 65534 || n == entity.NoID {
+				return merrs.NewInvalidArgumentError(id.Scheme.String() + " " + id.Value + " is root's, anonymous's or (uid_t)-1, held by rule")
 			}
 		}
 		if slices.ContainsFunc(ids[:i], func(o entity.ProtocolID) bool { return o.Scheme == id.Scheme }) {

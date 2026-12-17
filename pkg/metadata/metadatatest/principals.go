@@ -71,6 +71,31 @@ func testReservedIDsRefused(t *testing.T, kvo Opener) {
 			}
 		}
 	}
+	// An edit naming one is refused as a create is, and the record keeps its
+	// IDs.
+	for i, n := range []string{"0", "65534", "4294967295"} {
+		was := fmt.Sprint(1_500_000 + i)
+		u := user("eu"+n, uid(was))
+		gen, err := cp.PutUser(ctx, u, 0, entity.Alloc{})
+		must(t, err)
+		u.IDs[0] = uid(n)
+		if _, err := cp.PutUser(ctx, u, gen, entity.Alloc{}); !isCode(err, merrs.ErrInvalidArgument) {
+			t.Errorf("edit of a user to uid %s: %v, want invalid argument", n, err)
+		}
+		g := group("eg" + n)
+		g.IDs[0] = gid(was)
+		gen, err = cp.PutGroup(ctx, g, 0, entity.Alloc{})
+		must(t, err)
+		g.IDs[0] = gid(n)
+		if _, err := cp.PutGroup(ctx, g, gen, entity.Alloc{}); !isCode(err, merrs.ErrInvalidArgument) {
+			t.Errorf("edit of a group to gid %s: %v, want invalid argument", n, err)
+		}
+		for id, want := range map[entity.ProtocolID]entity.Principal{uid(was): u.Principal, gid(was): g.Principal} {
+			if got, err := p.ByProtocolID(ctx, id); err != nil || got != want {
+				t.Errorf("ByProtocolID(%s %s) after a refused edit to %s = %v, %v; want %v", id.Scheme, id.Value, n, got, err, want)
+			}
+		}
+	}
 }
 
 // A machine record holds its Kerberos name and nothing else.
@@ -499,7 +524,8 @@ func testAllocNeverRepeats(t *testing.T, kvo Opener) {
 
 // A uid the operator assigned at the counter's next value is skipped, while
 // a gid of the same value is not: each scheme has its own rows. A range
-// spanning 65534 allocates past it.
+// spanning 65534 allocates past it, and one ending at 4294967295 stops
+// before it.
 func testAllocSkipsHeldIDs(t *testing.T, kvo Opener) {
 	s, _ := newStore(t, kvo)
 	must(t, errOf(s.ControlPlane().PutUser(ctx, user("op", uid("1000000")), 0, entity.Alloc{})))
@@ -516,6 +542,24 @@ func testAllocSkipsHeldIDs(t *testing.T, kvo Opener) {
 		if got, _ := allocUser(t, s, fmt.Sprint("u", i), r); got != want {
 			t.Errorf("uid %d of a range spanning 65534: %s, want %s", i, got, want)
 		}
+	}
+
+	// A range ending at 4294967295, (uid_t)-1, stops short of it.
+	s, _ = newStore(t, kvo)
+	end := entity.IDRange{Lo: entity.NoID - 1, Hi: entity.NoID}
+	if got, _ := allocUser(t, s, "last", end); got != "4294967294" {
+		t.Errorf("uid of a range ending at 4294967295: %s, want 4294967294", got)
+	}
+	if got := allocGroup(t, s, "last", end); got != "4294967294" {
+		t.Errorf("gid of a range ending at 4294967295: %s, want 4294967294", got)
+	}
+	if _, err := s.ControlPlane().PutUser(ctx, user("next"), 0, entity.Alloc{UID: true, RID: true, Range: end}); !isCode(err, merrs.ErrNoSpace) {
+		t.Errorf("a second uid of a range ending at 4294967295: %v, want no space", err)
+	}
+	g := group("next")
+	g.IDs = nil
+	if _, err := s.ControlPlane().PutGroup(ctx, g, 0, entity.Alloc{GID: true, RID: true, Range: end}); !isCode(err, merrs.ErrNoSpace) {
+		t.Errorf("a second gid of a range ending at 4294967295: %v, want no space", err)
 	}
 }
 

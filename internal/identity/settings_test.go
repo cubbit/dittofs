@@ -1,7 +1,6 @@
 package identity_test
 
 import (
-	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -48,8 +47,8 @@ func TestSettingsValidate(t *testing.T) {
 		{"empty", func(s *identity.Settings) { s.NetBIOSName = "" }, true},
 		{"range of one ID", func(s *identity.Settings) { s.IDRange = entity.IDRange{Lo: 5, Hi: 5} }, false},
 		{"range Lo above Hi", func(s *identity.Settings) { s.IDRange = entity.IDRange{Lo: 6, Hi: 5} }, true},
-		{"range to 4294967294", func(s *identity.Settings) { s.IDRange = entity.IDRange{Lo: 1, Hi: math.MaxUint32 - 1} }, false},
-		{"range to 4294967295", func(s *identity.Settings) { s.IDRange = entity.IDRange{Lo: 1, Hi: math.MaxUint32} }, true},
+		// read back as stored: only a write of such a range is refused
+		{"range to 4294967295", func(s *identity.Settings) { s.IDRange = entity.IDRange{Lo: 1, Hi: entity.NoID} }, false},
 		{"no stale grace", func(s *identity.Settings) { s.DirectoryStaleGrace = 0 }, false},
 		{"negative stale grace", func(s *identity.Settings) { s.DirectoryStaleGrace = -time.Second }, true},
 	} {
@@ -60,16 +59,6 @@ func TestSettingsValidate(t *testing.T) {
 				t.Errorf("Validate(%+v) = %v, want refused %v", s, err, tc.refuse)
 			}
 		})
-	}
-}
-
-// An id_range reaching 4294967295, (uid_t)-1, is refused naming id_range:
-// the allocator would otherwise hand out a value chown reads as "unchanged".
-func TestSettingsValidateRefusesNoID(t *testing.T) {
-	s := identity.DefaultSettings()
-	s.IDRange = entity.IDRange{Lo: 1, Hi: math.MaxUint32}
-	if err := s.Validate(); err == nil || !strings.Contains(err.Error(), "id_range") {
-		t.Errorf("Validate of id_range %+v = %v, want an error naming id_range", s.IDRange, err)
 	}
 }
 

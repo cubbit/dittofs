@@ -281,26 +281,40 @@ func TestARefusedReloadFailsTheOperation(t *testing.T) {
 	}
 }
 
-// A reload of a file giving a user uid 4294967295, (uid_t)-1, ends failed
-// invalid at that user, and every record stays as revision 1 left it: no
-// bob, the lease unchanged and GET /nodes at revision 1.
-func TestAReloadNamingUIDMaxIsRefused(t *testing.T) {
-	r := newReloader(t, siteFile)
-	applied := leaseRow(t, r.h)
-	writeProvisioning(t, r.path, strings.Replace(strings.Replace(siteFile2, "bob: {}", "bob: {uid: 4294967295}", 1), "20s", "30s", 1))
+// A reload of a file giving a user uid 4294967295, or a group gid
+// 4294967295, (uid_t)-1, ends failed invalid at that item, and every record
+// stays as revision 1 left it: no bob, the lease unchanged and GET /nodes at
+// revision 1.
+func TestAReloadNamingNoIDIsRefused(t *testing.T) {
+	file := strings.Replace(siteFile2, "20s", "30s", 1)
+	for _, tc := range []struct {
+		name, file, field string
+	}{
+		{"uid", strings.Replace(file, "bob: {}", "bob: {uid: 4294967295}", 1), "users.bob"},
+		{"gid", file + "groups:\n  staff: {gid: 4294967295}\n", "groups.staff"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newReloader(t, siteFile)
+			applied := leaseRow(t, r.h)
+			writeProvisioning(t, r.path, tc.file)
 
-	ended := r.ended(t, r.reload(t).ID)
-	if ended.State != apiv1.OpFailed || ended.Error == nil || ended.Error.Code != "invalid" || ended.Error.Field != "users.bob" {
-		t.Fatalf("the reload giving bob uid 4294967295: %s with error %+v, want failed invalid at users.bob", ended.State, ended.Error)
-	}
-	if userExists(t, r.h, "bob") {
-		t.Error("user bob after the refused reload: found, want none")
-	}
-	if got := leaseRow(t, r.h); got != applied {
-		t.Errorf("open_state.lease after the refused reload: %s, want revision 1's %s", got, applied)
-	}
-	if got := provisionedOf(t, r.h); got == nil || got.Revision != 1 {
-		t.Errorf("GET /nodes after the refused reload: provisioned %+v, want revision 1, the last applied", got)
+			ended := r.ended(t, r.reload(t).ID)
+			if ended.State != apiv1.OpFailed || ended.Error == nil || ended.Error.Code != "invalid" || ended.Error.Field != tc.field {
+				t.Fatalf("the reload naming %s 4294967295: %s with error %+v, want failed invalid at %s", tc.name, ended.State, ended.Error, tc.field)
+			}
+			if userExists(t, r.h, "bob") {
+				t.Error("user bob after the refused reload: found, want none")
+			}
+			if _, found, err := r.h.Store().ControlPlane().GroupNamed(t.Context(), "staff"); err != nil || found {
+				t.Errorf("group staff after the refused reload: found %v (%v), want none", found, err)
+			}
+			if got := leaseRow(t, r.h); got != applied {
+				t.Errorf("open_state.lease after the refused reload: %s, want revision 1's %s", got, applied)
+			}
+			if got := provisionedOf(t, r.h); got == nil || got.Revision != 1 {
+				t.Errorf("GET /nodes after the refused reload: provisioned %+v, want revision 1, the last applied", got)
+			}
+		})
 	}
 }
 
