@@ -411,7 +411,7 @@ func (e *Engine) attach(ctx context.Context, s Share, vl *versionLimit, raised b
 
 	h, err := vl.j.Share(s.Tag, s.Limit, journal.VersionFromBytes(floor))
 	if err != nil {
-		return e.journalErr(err)
+		return e.journalErr(vl.open.dir, err)
 	}
 
 	inc, err := e.raise(ctx, s, raised)
@@ -428,7 +428,7 @@ func (e *Engine) attach(ctx context.Context, s Share, vl *versionLimit, raised b
 		}
 
 		if cerr := h.Close(); cerr != nil {
-			return errors.Join(err, e.journalErr(cerr))
+			return errors.Join(err, e.journalErr(vl.open.dir, cerr))
 		}
 
 		return err

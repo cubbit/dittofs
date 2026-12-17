@@ -620,7 +620,7 @@ func (e *Engine) prepare(ctx context.Context, c *cloneRun, x vfserr.Extent) erro
 			return err
 		}
 
-		return e.journalErr(err)
+		return e.journalErr(c.db.dev, err)
 	}
 	c.spec.AsOf = asOf
 	return nil

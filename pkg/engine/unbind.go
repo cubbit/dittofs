@@ -144,7 +144,7 @@ func (e *Engine) Drop(ctx context.Context, id entity.ShareID, tag journal.ShareT
 		// journal's does, or closed it: a retry's close then answers
 		// ErrClosed, which is a closed handle.
 		if err := b.h.Close(); err != nil && !errors.Is(err, journal.ErrClosed) {
-			return fmt.Errorf("engine: drop share %v: close handle: %w", id, e.journalErr(err))
+			return fmt.Errorf("engine: drop share %v: close handle: %w", id, e.journalErr(b.dev, err))
 		}
 
 		b = e.swapRemoved(b)
@@ -213,6 +213,11 @@ func (e *Engine) swapRemoved(b *binding) *binding {
 // journal to forget the tag in: a lost device brought back holds the tag's
 // records, and once the share's records are gone no start forgets them.
 // Overturned if an acknowledged loss can never bring the device back.
+//
+// decision: a share whose shards name no device's journal, or two, is
+// refused by name here as at its Bind, on every retry, and its tag is
+// forgotten in no journal: no journal is known to hold it. Revisit when
+// placement can move a share's shards between devices.
 func (e *Engine) forget(ctx context.Context, id entity.ShareID, tag journal.ShareTag, dir string) error {
 	if tag == 0 {
 		return nil
@@ -237,9 +242,13 @@ func (e *Engine) forget(ctx context.Context, id entity.ShareID, tag journal.Shar
 		return fmt.Errorf(
 			"engine: drop share %v: forget the tag: %w",
 			id,
-			e.journalErr(err),
+			e.journalErr(dir, err),
 		)
 	}
+
+	e.mu.Lock()
+	delete(e.placed, id)
+	e.mu.Unlock()
 
 	return nil
 }

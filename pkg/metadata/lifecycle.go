@@ -257,13 +257,19 @@ func (l Lifecycle) SyncMarks(ctx context.Context, j [16]byte) (marks []entity.Sy
 // at most K shard records, each its own transaction, before the one that
 // writes the new identity: a run cut off between two leaves the device's index
 // naming the replaced identity, and the next run, which names the journal the
-// device holds, rewrites the rest.
+// device holds, rewrites the rest. The zero identity names no journal: it is
+// refused, and a device recorded under it renames no shard, as every shard
+// placed nowhere names it. One device is recorded by one caller at a time.
 func (s *Store) RecordJournal(
 	ctx context.Context,
 	id [16]byte,
 	node entity.NodeID,
 	device entity.JournalDir,
 ) error {
+	if id == ([16]byte{}) {
+		return merrs.NewInvalidArgumentError("the zero journal identity names no journal")
+	}
+
 	index := journalIndexKey(node, device)
 
 	var (
@@ -278,7 +284,7 @@ func (s *Store) RecordJournal(
 		}
 
 		old, err = decodeJournalIndex(b)
-		replaced = old != id
+		replaced = old != id && old != [16]byte{}
 
 		return err
 	})
@@ -572,7 +578,7 @@ func nextShare(r kv.Reader, prefix, after []byte) (id entity.ShareID, found bool
 // share: Forgotten once every shard's rm row is at forgotten or later.
 func (l Lifecycle) TagState(ctx context.Context, share entity.ShareID) (st entity.TagState, err error) {
 	err = l.s.kv.View(ctx, func(r kv.Reader) (err error) {
-		st, err = tagState(r, share)
+		st, _, err = shareShards(r, share)
 		return err
 	})
 	return st, err
@@ -588,14 +594,8 @@ func (l Lifecycle) ShareJournals(ctx context.Context, share entity.ShareID) (js 
 	return js, err
 }
 
-// tagState is how far share's removal has gone: the least step any of its
-// shards' rm rows reached, a shard with no row counting as not started.
-func tagState(r kv.Reader, share entity.ShareID) (entity.TagState, error) {
-	st, _, err := shareShards(r, share)
-	return st, err
-}
-
-// shareShards is how far share's removal has gone, as tagState answers it,
+// shareShards is how far share's removal has gone: the least step any of its
+// shards' rm rows reached, a shard with no row counting as not started,
 // and the distinct journal identities its shards' records name, zero
 // included, in shard order. A shard with no record names the zero identity.
 func shareShards(r kv.Reader, share entity.ShareID) (entity.TagState, [][16]byte, error) {
