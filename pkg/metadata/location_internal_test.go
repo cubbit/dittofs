@@ -51,12 +51,11 @@ func testCoveringLocation(t *testing.T, open contentFixOpener) {
 	ctx := context.Background()
 	var c *kv.Counting
 	f := open(t, countingWrap(&c))
-	// The share's namespace is its second generation: a location read in the
-	// first generation's namespace finds no chunk record.
-	rows(t, f.s, namespacesKey(f.share), encodeNamespaces(shareNamespaces{
-		Namespaces: []entity.NamespaceGen{{Generation: 0, Namespace: entity.NamespaceID{0xEE}}, {Generation: 1, Namespace: f.ns}},
-		Write:      1,
-	}))
+	// The refs are committed at the share's second generation, then a third
+	// becomes the write one: a location read in any namespace but the one the
+	// refs' generation names finds no chunk record.
+	gens := []entity.NamespaceGen{{Generation: 0, Namespace: entity.NamespaceID{0xEE}}, {Generation: 1, Namespace: f.ns}}
+	rows(t, f.s, namespacesKey(f.share), encodeNamespaces(shareNamespaces{Namespaces: gens, Write: 1}))
 
 	const (
 		blockSize = 4 * mib
@@ -81,6 +80,10 @@ func testCoveringLocation(t *testing.T, open contentFixOpener) {
 			ref(0, mib, a, 1, 1), ref(mib, mib, b, 1, 1), ref(2*mib, mib, entity.ChunkHash{}, 1, 1), again}}}}); err != nil {
 		t.Fatal(err)
 	}
+
+	rows(t, f.s, namespacesKey(f.share), encodeNamespaces(shareNamespaces{
+		Namespaces: append(gens, entity.NamespaceGen{Generation: 2, Namespace: entity.NamespaceID{0xEF}}), Write: 2,
+	}))
 
 	locA := entity.Location{Block: name, Position: posA, Length: lenA, BlockSize: blockSize}
 	locB := entity.Location{Block: name, Position: posB, Length: lenB, BlockSize: blockSize}
@@ -117,7 +120,10 @@ func testCoveringLocation(t *testing.T, open contentFixOpener) {
 
 	// The block moves to deleted with its refs still live, as only a wrong
 	// count lets it: its reverse keys are gone, so the deleter's check passes.
-	blk, _ := f.block(name)
+	blk, ok := f.block(name)
+	if !ok {
+		t.Fatal("the committed block has no record")
+	}
 	blk.State, blk.NotBefore = entity.BlockRetired, f.clk.now().AddDate(0, 0, -1)
 	rows(t, f.s, blockKey(f.ns, name), encodeBlock(blk), retiredKey(f.ns, blk.NotBefore, name), encodeEmpty())
 	for _, h := range []entity.ChunkHash{a, b} {
@@ -195,7 +201,7 @@ func testCoveringLocationCost(t *testing.T, open contentFixOpener) {
 	spans := f.spans(file, at*unit, extent*unit)
 	got, reads := c.Take(), c.TakeReads()
 	if len(spans) != extent {
-		t.Fatalf("%d spans, want %d", len(spans), extent)
+		t.Fatalf("Covering(%d, %d): %d spans, want %d", at*unit, extent*unit, len(spans), extent)
 	}
 	for i, s := range spans {
 		if s.Loc.Length != chunkLen {
