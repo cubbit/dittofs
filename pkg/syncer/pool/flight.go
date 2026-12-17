@@ -9,15 +9,22 @@ import (
 	"github.com/cubbit/dittofs/pkg/syncer/pool/internal/sched"
 )
 
-// flight is one dispatched fetch (RFC 3 §4.3). Its get loop runs on a
-// goroutine of its own, which holds the fetch's worker and hands each chunk to
-// every caller attached, the starter included, and lets the codec decode the
-// next chunk only once each has moved past it or left (RFC 3 §4.1, §4.2). Its
-// ctx is cut from the starter's, so no caller's deadline ends it, and is
-// cancelled once no caller is left, which stops the store's read.
+// flight is one fetch, from its queueing to its end (RFC 3 §4.3). Once it is
+// dispatched, its get loop runs on a goroutine of its own, which holds the
+// fetch's worker and hands each chunk to every caller attached, the starter
+// included, and lets the codec decode the next chunk only once each has moved
+// past it or left (RFC 3 §4.1, §4.2). Its ctx is cut from the starter's, so no
+// caller's deadline ends it, and is cancelled once no caller is left, which
+// stops the store's read, or takes the fetch out of its queue.
 //
 // ponytail: a lone caller pays one channel hand-off per chunk. Let the caller
 // drive the codec until a first join if a benchmark shows the hand-off.
+//
+// decision: the get runs on the flight's goroutine, which recovers no panic,
+// as an Upload's attempt runs on one of the syncer's: a panic in a store's Get
+// ends the process rather than reaching the caller's goroutine. Recover in
+// run, hand the callers the error and re-panic there if a store is seen to
+// panic in a way its callers could survive.
 type flight struct {
 	h      *half
 	cl     *call
@@ -26,12 +33,16 @@ type flight struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	mu      sync.Mutex
-	callers []*caller
-	ended   bool // nothing more will be handed: set before over closes
+	mu        sync.Mutex
+	callers   []*caller
+	delivered bool // the store's stream ended whole: nothing more is to come
 
-	round []*caller     // the callers handed the current chunk, on the flight's goroutine
-	over  chan struct{} // closed once the flight has ended and given its worker back
+	// round is the callers handed the current chunk, on the flight's
+	// goroutine: a field so that handing a chunk allocates nothing.
+	round []*caller
+
+	err  error         // the transfer's error or refusal, set before over closes
+	over chan struct{} // closed once the flight has ended, its worker given back
 }
 
 // caller is one Fetch or Prefetch call attached to a flight. Its channels are
@@ -39,75 +50,75 @@ type flight struct {
 type caller struct {
 	flow  *flow
 	class sched.Class
-	ch    chan delivery // what the flight hands it
-	next  chan struct{} // its move past what it was handed
-	gone  chan struct{} // closed as it leaves
-}
-
-// delivery is one chunk, or the error that ends the stream.
-type delivery struct {
-	c   remote.Chunk
-	err error
+	ch    chan remote.Chunk // what the flight hands it
+	next  chan struct{}     // its move past what it was handed
+	gone  chan struct{}     // closed as it leaves
 }
 
 // startFlight queues a fetch of name and want in c's class on c's flow,
-// charged at want's size, and once it is dispatched starts its flight with c
-// attached. It returns the refusal or ctx's ending that came first. A call
-// whose ctx ends while queued is taken out of its queue, and one dispatched
-// as its ctx ends gives its worker back, by wait.
-//
-// The goroutine that dispatches the flight, itself inside the syncer, counts
-// the flight inside before its go statement, so Close waits for the flight's
-// get even when the starter leaves before the flight's first instruction.
+// charged at want's size, with c attached, and returns it once queued, or the
+// refusal that came first. Dispatching it starts its goroutine (see
+// dispatch); c waits for it in stream.
 func (h *half) startFlight(ctx context.Context, c *caller, name remote.Name, want []remote.ChunkRange) (*flight, error) {
-	p := c.flow.p
-	cl, err := h.queue(ctx, c.flow, c.class, p.fetchSize(want))
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	fl := &flight{h: h, cl: cl, want: want, callers: []*caller{c}, over: make(chan struct{})}
+	fl := &flight{h: h, want: want, callers: []*caller{c}, over: make(chan struct{})}
 	fl.ctx, fl.cancel = context.WithCancel(context.WithoutCancel(ctx))
 	// Only a Fetch on a flow that is not background spends the budget's
 	// reserve (RFC 3 §2.4): Prefetch's class is speculation.
 	fl.l = &loop{name: name, dir: remote.DirGet, demand: c.class == sched.Demand}
-	fl.l.attempt = func(ctx context.Context, m remote.Meter) error { return fl.get(ctx, m) }
-	p.inside.Add(1)
-	go fl.run()
+	fl.l.attempt = fl.get
+	fl.cl = h.newCall(c.flow, c.class, c.flow.p.fetchSize(want))
+	fl.cl.fl = fl
+	if err := h.admit(fl.cl); err != nil {
+		fl.cancel()
+		return nil, c.flow.refusal(err)
+	}
 	return fl, nil
 }
 
-// run is the flight's goroutine: the get loop on the dispatched worker, then
-// the transfer's error, if any, handed once.
+// run is the flight's goroutine from its dispatch, counted inside the syncer
+// by the goroutine that dispatched it: the get loop on the worker, then the
+// flight's end.
 func (fl *flight) run() {
-	defer fl.cl.f.p.leave()
-	if fl.h.flightHook != nil {
-		fl.h.flightHook()
+	h, cl := fl.h, fl.cl
+	defer cl.f.p.leave()
+	if h.flightHook != nil {
+		h.flightHook()
 	}
-	if err := fl.h.serve(fl.ctx, fl.cl, fl.l); err != nil {
-		fl.hand(remote.Chunk{}, err)
+	if fl.ctx.Err() != nil {
+		// Every caller left as it was dispatched: no try runs, so the
+		// worker goes back uncharged.
+		h.mu.Lock()
+		h.s.Done(&cl.e, 0)
+		h.hold(cl, -1)
+		h.dispatch()
+		h.mu.Unlock()
+		fl.end(nil)
+		return
 	}
-	fl.mu.Lock()
-	fl.ended = true
-	fl.mu.Unlock()
-	if fl.h.endHook != nil {
-		fl.h.endHook()
-	}
+	fl.end(h.serve(fl.ctx, cl, fl.l))
+}
+
+// end ends the flight with err, its callers told through over.
+func (fl *flight) end(err error) {
+	fl.err = err
 	fl.cancel()
 	close(fl.over)
 }
 
-// hand gives c, or err, to every caller attached, c's Keep cleared, since
-// only the flight may keep a buffer the codec reuses, and returns once each
-// has moved past it or left (RFC 3 §4.3).
-func (fl *flight) hand(c remote.Chunk, err error) {
+// hand gives c to every caller attached, its Keep cleared, since only the
+// flight may keep a buffer the codec reuses, and returns once each has moved
+// past it or left (RFC 3 §4.3).
+func (fl *flight) hand(c remote.Chunk) {
 	c.Keep = nil
-	d := delivery{c: c, err: err}
 	fl.mu.Lock()
 	fl.round = append(fl.round[:0], fl.callers...)
 	fl.mu.Unlock()
 	for _, cr := range fl.round {
 		select {
-		case cr.ch <- d:
+		case cr.ch <- c:
 		case <-cr.gone:
 		}
 	}
@@ -119,44 +130,78 @@ func (fl *flight) hand(c remote.Chunk, err error) {
 	}
 }
 
-// stream yields to c's loop what the flight hands it, each chunk borrowed
-// until the loop body returns, until the flight ends, an error was yielded,
-// the loop is left or ctx ends; ctx's error is yielded once, unless the
-// flight had nothing more to hand. c leaves the flight as stream returns.
-func (fl *flight) stream(ctx context.Context, c *caller, yield func(remote.Chunk, error) bool) {
-	defer fl.leave(c)
-	for {
-		var d delivery
-		select {
-		case d = <-c.ch:
-		case <-fl.over:
-			return
-		case <-ctx.Done():
-		}
-		if err := ctx.Err(); err != nil {
-			if !fl.leave(c) {
-				yield(remote.Chunk{}, err)
-			}
-			return
-		}
-		if !yield(d.c, d.err) || d.err != nil {
-			return
-		}
-		c.next <- struct{}{}
+// finished marks the store's stream as ended whole, so a caller whose ctx
+// ends from here on is owed no error.
+func (fl *flight) finished() {
+	fl.mu.Lock()
+	fl.delivered = true
+	fl.mu.Unlock()
+	if fl.h.endHook != nil {
+		fl.h.endHook()
 	}
 }
 
-// leave detaches c, once, and cancels the flight once no caller is left. It
-// reports whether the flight had ended, so nothing was left for c.
-func (fl *flight) leave(c *caller) (ended bool) {
+// abandoned reports whether no caller is left.
+func (fl *flight) abandoned() bool {
 	fl.mu.Lock()
 	defer fl.mu.Unlock()
-	if i := slices.Index(fl.callers, c); i >= 0 {
+	return len(fl.callers) == 0
+}
+
+// stream yields to c's loop what the flight hands it, each chunk borrowed
+// until the loop body returns, until the flight ends, yielding its error once
+// if it has one, or the loop is left or ctx ends; ctx's error is yielded
+// once, unless the store's stream had ended whole. c leaves the flight as
+// stream returns.
+func (fl *flight) stream(ctx context.Context, c *caller, yield func(remote.Chunk, error) bool) {
+	defer fl.leave(c)
+	for {
+		select {
+		case ch := <-c.ch:
+			if ctx.Err() != nil {
+				break
+			}
+			if !yield(ch, nil) {
+				return
+			}
+			c.next <- struct{}{}
+			continue
+		case <-fl.over:
+			if fl.err != nil {
+				yield(remote.Chunk{}, fl.err)
+			}
+			return
+		case <-ctx.Done():
+		}
+		if !fl.leave(c) {
+			yield(remote.Chunk{}, ctx.Err())
+		}
+		return
+	}
+}
+
+// leave detaches c, once, and reports whether the store's stream had ended
+// whole. The last caller to leave cancels the flight, and takes it out of its
+// queue if it was not dispatched yet.
+func (fl *flight) leave(c *caller) (delivered bool) {
+	fl.mu.Lock()
+	i := slices.Index(fl.callers, c)
+	if i >= 0 {
 		fl.callers = slices.Delete(fl.callers, i, i+1)
 		close(c.gone)
-		if len(fl.callers) == 0 {
-			fl.cancel()
-		}
 	}
-	return fl.ended
+	last, delivered := i >= 0 && len(fl.callers) == 0, fl.delivered
+	fl.mu.Unlock()
+	if last {
+		fl.cancel()
+		h := fl.h
+		h.mu.Lock()
+		if h.s.Remove(&fl.cl.e) {
+			h.unqueue(fl.cl)
+			fl.cl.fl = nil
+			h.dispatch()
+		}
+		h.mu.Unlock()
+	}
+	return delivered
 }

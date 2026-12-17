@@ -366,6 +366,9 @@ func TestFetchLeftAfterOneChunkReturnsItsWorker(t *testing.T) {
 		if ss.WorkersBusy != 0 {
 			t.Fatalf("fetch half's busy workers after the loop was left = %d, want 0", ss.WorkersBusy)
 		}
+		if st := ss.Transfers; st.OK != 1 || st.Failed != 0 {
+			t.Errorf("transfers once the loop was left = %+v, want 1 ok and none failed: a caller leaving says nothing about the store", st)
+		}
 		if res, _ := drain(e.f.Fetch(t.Context(), name, nil)); len(res) != chunksPerBlock {
 			t.Errorf("the next Fetch on the pool of one yielded %d chunks, want %d", len(res), chunksPerBlock)
 		}
@@ -421,8 +424,9 @@ func TestCloseWaitsForAFetchLoopHeldMidStream(t *testing.T) {
 }
 
 // A fetch whose caller's ctx ends while its get is held mid-stream, after
-// chunk 0, yields the ctx's error at once and gives its worker back: the
-// caller's ctx is the one that reaches Store.Get.
+// chunk 0, yields the ctx's error at once, ends the store's read and gives
+// its worker back: the caller, the flight's last, cancels the flight's ctx,
+// which is the one that reaches Store.Get.
 func TestFetchCancelledMidStreamYieldsItsErrorAndFreesItsWorker(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
@@ -444,15 +448,19 @@ func TestFetchCancelledMidStreamYieldsItsErrorAndFreesItsWorker(t *testing.T) {
 		select {
 		case res = <-fetch:
 		default:
-			// The get is held only by the store's hold, which a ctx that
-			// never reached the store does not end: release it, so the
-			// row fails here rather than hang.
+			// The get is held only by the store's hold, which a flight left
+			// uncancelled does not end: release it, so the row fails here
+			// rather than hang.
 			t.Errorf("the fetch whose ctx ended with its get held had not returned, want it ended by its ctx")
 			release()
 			res = <-fetch
 		}
 		if len(res.errs) != 1 || !errors.Is(res.errs[0], context.Canceled) {
 			t.Errorf("the fetch cancelled mid-stream yielded errors %v, want one wrapping context.Canceled", res.errs)
+		}
+		synctest.Wait()
+		if n := e.mem.Load().InFlight; n != 0 {
+			t.Errorf("gets in flight in the store once the cancelled fetch returned = %d, want 0: the read stops", n)
 		}
 		if busy := e.storeStats(t).WorkersBusy; busy != 0 {
 			t.Errorf("fetch half's busy workers once the cancelled fetch returned = %d, want 0", busy)

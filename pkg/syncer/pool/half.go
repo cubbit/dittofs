@@ -53,8 +53,9 @@ type half struct {
 	heldHook func(cl *call, delta int64)
 
 	// flightHook, when set, runs on each flight's goroutine as it starts,
-	// before its get loop; endHook, once its stream has ended, before its
-	// callers are told. Only tests set them, before any call.
+	// before its get loop; endHook, once the store's stream has ended whole,
+	// before the flight gives its worker back. Only tests set them, before
+	// any call.
 	flightHook, endHook func()
 
 	// onOutcome, when set, is handed each ended try's outcome (RFC 3 §2.8), on the
@@ -258,6 +259,11 @@ type call struct {
 	fh    *flowHalf
 	since time.Duration // when the call queued
 	start time.Duration // when it was dispatched
+
+	// fl, while the call is a queued fetch, is its flight: dispatching it
+	// starts the flight's goroutine, and refusing it ends the flight, in
+	// place of the wake-up. Cleared at either.
+	fl *flight
 }
 
 func (h *half) addStore(s *store) {
@@ -403,6 +409,14 @@ func (h *half) dispatch() {
 		if h.dispatchHook != nil {
 			h.dispatchHook()
 		}
+		if fl := cl.fl; fl != nil {
+			// Counted before go, by a goroutine inside the syncer, so Close
+			// waits for the flight even once its callers have left.
+			cl.fl = nil
+			cl.f.p.hold()
+			go fl.run()
+			continue
+		}
 		close(cl.wake)
 	}
 }
@@ -422,6 +436,11 @@ func (h *half) refuse(e *sched.Entry) {
 	cl := h.waiting[e]
 	h.unqueue(cl)
 	cl.sh.refused[e.Refused].Add(1)
+	if fl := cl.fl; fl != nil {
+		cl.fl = nil
+		fl.end(cl.f.refusal(e.Refused))
+		return
+	}
 	close(cl.wake)
 }
 

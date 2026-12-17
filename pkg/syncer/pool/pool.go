@@ -205,6 +205,11 @@ func (p *pool) enter() error {
 	return nil
 }
 
+// hold counts one more caller in for a caller already inside, who hands
+// it on; it is never refused, since the one handing it on keeps the count
+// above zero until it is taken.
+func (p *pool) hold() { p.inside.Add(1) }
+
 // leave counts a caller out, releasing Close when it was the last one.
 func (p *pool) leave() {
 	if p.inside.Add(-1) == 0 && p.closed.Load() {

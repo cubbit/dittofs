@@ -44,8 +44,10 @@ const (
 // errSlowTail is the cause a try the slow-tail rule cancels ends with.
 var errSlowTail = errors.New("syncer: cancelled as a slow tail")
 
-// errAbandoned is the end of a transfer whose loop panicked: the transfer is
-// counted failed, and its try and worker are given back as the panic unwinds.
+// errAbandoned is the end of a transfer whose loop's own code panicked: the
+// transfer is counted failed, and its worker is given back as the panic
+// unwinds. A panic in a store's Get or an Upload's attempt runs on a
+// goroutine of the syncer's and is not recovered.
 var errAbandoned = errors.New("syncer: abandoned by a panic in the transfer's loop")
 
 // tripCause is the cause a try a time rule ends is cancelled with: the rule,
@@ -206,13 +208,7 @@ func (h *half) queue(ctx context.Context, f *flow, c sched.Class, size int64) (*
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	cl := &call{
-		f:    f,
-		e:    sched.Entry{Flow: sched.FlowKey(f.id), Class: c, Size: size},
-		wake: make(chan struct{}),
-		sh:   &f.store.halves[h.i],
-		fh:   &f.halves[h.i],
-	}
+	cl := h.newCall(f, c, size)
 	if err := h.admit(cl); err != nil {
 		return nil, f.refusal(err)
 	}
@@ -220,6 +216,18 @@ func (h *half) queue(ctx context.Context, f *flow, c sched.Class, size int64) (*
 		return nil, f.refusal(err)
 	}
 	return cl, nil
+}
+
+// newCall is a call of class c on flow f in the half, charged at size, not
+// yet admitted.
+func (h *half) newCall(f *flow, c sched.Class, size int64) *call {
+	return &call{
+		f:    f,
+		e:    sched.Entry{Flow: sched.FlowKey(f.id), Class: c, Size: size},
+		wake: make(chan struct{}),
+		sh:   &f.store.halves[h.i],
+		fh:   &f.halves[h.i],
+	}
 }
 
 // end counts the ended transfer and, on a success, raises its store's

@@ -53,7 +53,7 @@ func (f *flow) fetch(ctx context.Context, c sched.Class, name remote.Name, want 
 			return
 		}
 		defer f.p.leave()
-		cr := &caller{flow: f, class: c, ch: make(chan delivery), next: make(chan struct{}), gone: make(chan struct{})}
+		cr := &caller{flow: f, class: c, ch: make(chan remote.Chunk), next: make(chan struct{}), gone: make(chan struct{})}
 		fl, err := f.p.halves[fetchHalf].startFlight(ctx, cr, name, want)
 		if err != nil {
 			yield(remote.Chunk{}, err)
@@ -65,11 +65,13 @@ func (f *flow) fetch(ctx context.Context, c sched.Class, name remote.Name, want 
 
 // get is one get try, pulled on the flight's goroutine: it hands each chunk
 // of the store's Get to the flight's callers, its window paused while they
-// hold it, and returns the error that ended it, nil once the stream ended, or
-// the try's ctx's error once a rule cut it or no caller is left. Every error
+// hold it, and returns nil once the stream ended whole, or the error that
+// ended it: the store's, or the try's ctx's once a rule cut it. Every error
 // ends the try unhanded (RFC 3 §1.3: an error ends the stream): the loop
-// retries it while the try has handed nothing, and the flight hands the
-// transfer's error once.
+// retries it while the try has handed nothing, and the flight's callers are
+// told the transfer's error once. A try whose callers have all left ends with
+// nil, as a loop its caller left did: their leaving says nothing about the
+// store.
 func (fl *flight) get(ctx context.Context, m remote.Meter) error {
 	l := fl.l
 	h, tr := l.h, l.lastTry
@@ -79,20 +81,29 @@ func (fl *flight) get(ctx context.Context, m remote.Meter) error {
 		now := h.clock.Elapsed()
 		l.inStore += now - pulled
 		pulled = now
+		if err == nil {
+			if !h.pauseWindow(tr) {
+				return fl.cut(ctx.Err())
+			}
+			fl.hand(ch)
+			h.resumeWindow(tr)
+			pulled = h.clock.Elapsed()
+			err = ctx.Err()
+		}
 		if err != nil {
-			return err
-		}
-		if !h.pauseWindow(tr) {
-			return ctx.Err()
-		}
-		fl.hand(ch, nil)
-		h.resumeWindow(tr)
-		pulled = h.clock.Elapsed()
-		if err := ctx.Err(); err != nil {
-			return err
+			return fl.cut(err)
 		}
 	}
+	fl.finished()
 	return nil
+}
+
+// cut is a try's end by err, nil once no caller is left.
+func (fl *flight) cut(err error) error {
+	if fl.abandoned() {
+		return nil
+	}
+	return err
 }
 
 // fetchSize is a fetch's charge (RFC 3 §2.9): the sum of want's lengths, or

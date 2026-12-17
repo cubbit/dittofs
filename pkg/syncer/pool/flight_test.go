@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
 	"testing"
 	"testing/synctest"
 
@@ -75,8 +76,9 @@ func TestFetchYieldsEachChunkBeforeTheNextIsRead(t *testing.T) {
 	})
 }
 
-// A caller whose ctx ends once the flight's stream has ended, before its
-// call returned, yields no error: the store had answered everything.
+// A caller whose ctx ends once the store's stream has ended whole, before
+// the flight gives its worker back and before the call returned, yields no
+// error: the store had answered everything.
 func TestFetchCancelledAfterTheStoreAnsweredYieldsNoError(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
@@ -109,6 +111,8 @@ func TestCloseWaitsForAFlightItsStarterLeft(t *testing.T) {
 		e := newFetchEnv(t, 1)
 		name, _, _ := e.putBlock(t, 1)
 		started, goOn := make(chan struct{}), make(chan struct{})
+		release := sync.OnceFunc(func() { close(goOn) })
+		defer release() // a failed check lets the flight end, so it leaks nothing
 		pool.SetFlightHook(e.s, pool.FetchHalf, func() {
 			close(started)
 			<-goOn
@@ -127,18 +131,42 @@ func TestCloseWaitsForAFlightItsStarterLeft(t *testing.T) {
 		synctest.Wait()
 		select {
 		case err := <-closed:
-			t.Errorf("Close returned %v with the flight paused at its start, want it to wait", err)
-			close(goOn) // let the flight end, so the failure leaks nothing
-			return
+			t.Fatalf("Close returned %v with the flight paused at its start, want it to wait", err)
 		default:
 		}
-		close(goOn)
+		release()
 		if err := <-closed; err != nil {
 			t.Errorf("Close = %v, want nil", err)
 		}
 		if busy := e.storeStats(t).WorkersBusy; busy != 0 {
 			t.Errorf("fetch half's busy workers once Close returned = %d, want 0", busy)
 		}
+	})
+}
+
+// A fetch queued behind another flow's, its flow closed before it is
+// dispatched, yields the flow's refusal once, wrapping remote.ErrInvalid: the
+// refusal reaches a flight that never ran.
+func TestFetchQueuedOnAClosedFlowYieldsTheRefusalOnce(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e := newFetchEnv(t, 1)
+		name, _, _ := e.putBlock(t, 1)
+		release, _ := e.faults(t).Hold(remote.DirGet, 0, 1)
+		holder := fetchAsync(e.f.Fetch(t.Context(), name, nil))
+		synctest.Wait()
+		other := openFlow(t, e.s, e.id)
+		queued := make(chan error, 1)
+		go func() { queued <- refused(t, other.Fetch(t.Context(), name, nil)) }()
+		synctest.Wait()
+		if err := other.Close(); err != nil {
+			t.Fatalf("Flow.Close = %v, want nil", err)
+		}
+		if err := <-queued; !errors.Is(err, remote.ErrInvalid) {
+			t.Errorf("the fetch queued on a flow then closed yielded %v, want remote.ErrInvalid", err)
+		}
+		release()
+		<-holder
 	})
 }
 
