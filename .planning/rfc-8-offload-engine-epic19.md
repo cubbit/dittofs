@@ -308,7 +308,11 @@ rows' own assertions are RFC 8 §15's text; a row's requirement here names the l
   offloaded bit to reseed and counts as visited. The option of a visited bit per held file was
   rejected for that memory. Prior art: none found.
 - **D5, a share's journal is its shard's primary journal identity, as the first part's epic 6 D10
-  decided.** `entity.Shard` gains `Journal [16]byte`, RFC 16 §2's `Shard.Primary` journal identity,
+  decided.** All of it sits behind `Deps.JournalPerDevice`, off by default until the offload flag
+  (epic 21) turns it on, so a default node behaves as before: `Start` refuses more than one device,
+  `Tags` reads no shard record (`TagsWithJournals` does), `Bind` reads no share's journals, a shard
+  naming the zero identity is written at version 1, and `RecordJournal` rewrites no shard
+  (`RecordJournalMovingShards` does). `entity.Shard` gains `Journal [16]byte`, RFC 16 §2's `Shard.Primary` journal identity,
   written where the store creates the shard, the zero identity until the §6.1 placement row places
   shards on a device. A share has many shards and `entity.TagRecord` is one
   per share, so one identity field could not show a share whose shards name two journals:

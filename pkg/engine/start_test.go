@@ -1506,6 +1506,22 @@ func TestAStartWhileOneRunsIsRefused(t *testing.T) {
 	}
 }
 
+// Without per-device journals, the default, Start over more than one journal
+// device fails as not built and opens nothing, as before them.
+func TestStartRefusesMoreThanOneDevice(t *testing.T) {
+	s := newStarter(t, withStartDeps(func(d *engine.Deps) {
+		d.Devices = []string{startDevice, "other"}
+	}))
+
+	if err := s.start(t); !errors.Is(err, engine.ErrUnbuilt) {
+		t.Errorf("Start over two devices = %v, want the unbuilt refusal", err)
+	}
+
+	if n := len(s.openCalls()); n != 0 {
+		t.Errorf("Open was called %d times, want never", n)
+	}
+}
+
 // No share is served before its journal has its version limit: until
 // SetVersionLimit returns a write answers ErrDelay with DelayFrozen and
 // reaches no journal, and by then every served share's limit is committed

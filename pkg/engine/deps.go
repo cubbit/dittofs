@@ -20,6 +20,10 @@ type Deps struct {
 	// devices under it.
 	Node    entity.NodeID
 	Devices []string // one journal directory per device; Start opens each
+	// JournalPerDevice serves a journal on each of Devices, each share on the
+	// journal its shards name. Off, the default, Start refuses more than one
+	// device and reads no share's journals, as before per-device journals.
+	JournalPerDevice bool
 	// Open opens the journal in dir with the floor, the identity and the
 	// sync marks the store recorded for it, each naming its stream.
 	Open      func(ctx context.Context, dir string, floor journal.Version, expect journal.JournalID, marks []entity.SyncMark) (Journal, error)
@@ -151,6 +155,7 @@ type Lifecycle interface {
 	JournalID(ctx context.Context, node entity.NodeID, device entity.JournalDir) ([16]byte, error)
 	SyncMarks(ctx context.Context, j [16]byte) ([]entity.SyncMark, entity.OpenGen, error)
 	Tags(ctx context.Context) (map[entity.ShareID]entity.TagRecord, error)
+	TagsWithJournals(ctx context.Context) (map[entity.ShareID]entity.TagRecord, error)
 	ShareJournals(ctx context.Context, share entity.ShareID) ([][16]byte, error)
 	VersionLimits(ctx context.Context, shares []entity.ShareID) (map[entity.ShareID]entity.JournalVersion, error)
 	RaiseVersionLimits(ctx context.Context, to map[entity.ShareID]entity.JournalVersion) error

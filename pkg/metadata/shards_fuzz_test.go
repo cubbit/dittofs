@@ -23,8 +23,9 @@ const (
 // refusal is a named error; and a record it accepts is checked against the
 // bytes on their own terms: a version 1 value of its two counters naming the
 // zero journal, a version 2 value of the counters and the journal identity,
-// each read big-endian at its offset, and the encoder writing it back as the
-// version 2 value of the same fields.
+// each read big-endian at its offset, and the encoder writing it back with
+// the same fields: at version 1 when it names the zero journal, else at
+// version 2.
 func FuzzShardRecord(f *testing.F) {
 	// A record written before the journal identity existed, and one after.
 	f.Add(codec.NewWriter(v1).Uint64(3).Uint64(2).Encode())
@@ -60,8 +61,13 @@ func FuzzShardRecord(f *testing.F) {
 		}
 
 		back := encodeShard(sh)
-		if back[0] != shardV2 || !bytes.Equal(back[shardVersionLen:shardV1Len], value[shardVersionLen:shardV1Len]) ||
-			!bytes.Equal(back[shardV1Len:], want.Journal[:]) {
+		wantVer, wantLen := byte(shardV2), shardV2Len
+		if want.Journal == ([16]byte{}) {
+			wantVer, wantLen = v1, shardV1Len
+		}
+		if back[0] != wantVer || len(back) != wantLen ||
+			!bytes.Equal(back[shardVersionLen:shardV1Len], value[shardVersionLen:shardV1Len]) ||
+			(wantVer == shardV2 && !bytes.Equal(back[shardV1Len:], want.Journal[:])) {
 			t.Fatalf("value %x re-encoded as %x", value, back)
 		}
 	})
