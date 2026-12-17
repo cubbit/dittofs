@@ -836,6 +836,10 @@ func (f *Fixture) stopService(clean bool) {
 	f.svc, f.serving = nil, false
 }
 
+// FloorEntries is the smallest entries a store opens over, which leaves K at
+// the key budget's floor.
+const FloorEntries = metadatatest.FloorEntries
+
 // NewWithSmallBatches is New over a store whose transactions hold at most
 // entries keys, so a removal of several holes takes several batches.
 func NewWithSmallBatches(t *testing.T, entries int, opts ...Option) *Fixture {

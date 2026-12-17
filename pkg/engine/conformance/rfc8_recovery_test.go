@@ -388,7 +388,7 @@ func unfinishedOf(t *testing.T, f *enginetest.Fixture) []metadata.UnfinishedRemo
 // A removal crashed between two batches resumes at the restart: the extent
 // reads as removed before the loop runs and after, and the record is pruned.
 func TestRFC8A_RemovalCrashedBetweenBatchesResumes(t *testing.T) {
-	f := enginetest.NewWithSmallBatches(t, 23)
+	f := enginetest.NewWithSmallBatches(t, enginetest.FloorEntries)
 	_, id := f.File("a")
 	write(t, f, id, 0, bytes.Repeat([]byte("a"), 24576))
 

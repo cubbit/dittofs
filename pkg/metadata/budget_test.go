@@ -14,21 +14,22 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 )
 
-// costs is b, the worst cost of one key, and F, the fixed bytes of a batch,
-// as keyBudget sums them.
-func costs() (b, F int) {
-	perKey, fixed, reads := worstCosts()
+// costs is b, the worst cost of one key, and the bytes of a batch's fixed
+// records, as keyBudget sums them; the reads F adds are floorReads'.
+func costs() (b, fixed int) {
+	perKey, fs, _ := worstCosts()
 	for _, c := range perKey {
 		b = max(b, c.bytes())
 	}
-	for _, c := range append(fixed, reads...) {
-		F += c.bytes()
+	for _, c := range fs {
+		fixed += c.bytes()
 	}
-	return b, F
+	return b, fixed
 }
 
 func TestKeyBudget(t *testing.T) {
-	b, F := costs()
+	b, Fw := costs()
+	F := Fw + floorReads()
 	_, fixed, _ := worstCosts()
 	base := kv.TxnLimits{Key: 1 << 16, Value: 1 << 20, TxnBytes: 8 << 20, TxnEntries: 0}
 	k, err := keyBudget(base)
@@ -64,7 +65,7 @@ func TestKeyBudget(t *testing.T) {
 func TestOpenComputesKeyBudget(t *testing.T) {
 	s := openStore(t)
 	if got := s.Content().Budget().K; got != s.k || got < floorKeys {
-		t.Fatalf("Budget().K = %d, store K %d, floor %d", got, s.k, floorKeys)
+		t.Fatalf("Budget().K = %d, want the store's K %d, at least the floor %d", got, s.k, floorKeys)
 	}
 	t.Logf("K on badger in memory: %d", s.k)
 }
@@ -96,21 +97,22 @@ func TestKeyFloor(t *testing.T) {
 	}
 }
 
-// floorReads is what an offload commit's tracked reads cost beside the
+// floorReads is the bytes of an offload commit's tracked reads beside the
 // fence, as RFC 6 §5.2 names them, built here rather than by the store: its
 // put intent, the primary's node record, and one key record per material
-// at the longest ID the provider mints, every byte one that the key
-// encoding escapes. A read's cost is its key and its conflict range.
-func floorReads() (keys [][]byte, cost int) {
+// at the longest ID the provider mints, every byte one the key encoding
+// escapes. A read's cost is its key and its conflict range.
+func floorReads() int {
 	var ns entity.NamespaceID
-	keys = [][]byte{intentKey(ns, entity.BlockName{}), nodeKey(entity.NodeID{})}
+	reads := [][]byte{intentKey(ns, entity.BlockName{}), nodeKey(entity.NodeID{})}
 	for range maxBlockMaterials {
-		keys = append(keys, keyRecordKeyOf(ns, bytes.Repeat([]byte{0}, maxKeyRecordID)))
+		reads = append(reads, keyRecordKeyOf(ns, bytes.Repeat([]byte{0}, maxKeyRecordID)))
 	}
-	for _, k := range keys {
-		cost += 2 * len(k)
+	n := 0
+	for _, k := range reads {
+		n += 2 * len(k)
 	}
-	return keys, cost
+	return n
 }
 
 // keyRecordKeyOf is a data key's record key, NS‖ns‖key‖kind‖keyID, as
@@ -120,22 +122,19 @@ func keyRecordKeyOf(ns entity.NamespaceID, id []byte) []byte {
 }
 
 // runKeyFloor is RFC 6 §11.2's "K floor" row over the backend open builds,
-// with the limits lowered by limitsKV, which enforces them: limits giving K
-// one below the floor are refused, naming both; at the floor the store opens
-// and one chunk's commit, its tracked reads made, commits within them. Then
-// each Budget count is held to the keys kv.Counting sees the commit write.
+// with the limits lowered by limitsKV: limits one byte below those that give
+// K the floor are refused, naming K and the floor; at them the store opens
+// with K at the floor. One byte is a stronger gap than the row's one key's
+// cost, since K only grows with the limit, and it pins F, reads included,
+// from both sides. Then each commit kv.Counting watches writes exactly the
+// keys tallied beside it, within what Budget charges its items, and the
+// floor's commit, one chunk splitting a ref, within K.
 func runKeyFloor(t *testing.T, open func(testing.TB) kv.KV) {
 	ctx := context.Background()
-	b, _ := costs()
-	_, fixed, _ := worstCosts()
-	Fw := 0
-	for _, c := range fixed {
-		Fw += c.bytes()
-	}
-	reads, readCost := floorReads()
+	b, fixed := costs()
 	db := open(t)
 	at := db.Limits()
-	at.TxnEntries, at.TxnBytes = 0, Fw+readCost+floorKeys*b
+	at.TxnEntries, at.TxnBytes = 0, fixed+floorReads()+floorKeys*b
 
 	below := at
 	below.TxnBytes--
@@ -154,46 +153,42 @@ func runKeyFloor(t *testing.T, open func(testing.TB) kv.KV) {
 
 	counts := &kv.Counting{KV: limitsKV{KV: open(t), lim: at}}
 	f := newContentFixOn(t, counts, nil)
-	if got := f.s.Content().Budget(); got.K != floorKeys {
-		t.Fatalf("Budget().K at the floor's limits = %d, want %d", got.K, floorKeys)
-	}
 	budget := f.s.Content().Budget()
+	if budget.K != floorKeys {
+		t.Fatalf("Budget().K at the floor's limits = %d, want %d", budget.K, floorKeys)
+	}
 
-	// commit intends name, then commits bc after the tracked reads, in one
-	// transaction, and returns the most keys an Update of the commit wrote.
-	commit := func(bc BlockCommit, tracked ...[]byte) int {
+	// commit intends and commits a block of chunks with files' refs, and
+	// checks the keys its transaction wrote: exactly want, and within
+	// charged, what Budget charges the commit's items.
+	commit := func(what string, chunks []ChunkAt, files []FileCommit, want, charged int) {
 		t.Helper()
-		bc.Namespace = f.ns
-		if err := f.s.Content().Intend(ctx, f.ns, bc.Name, Intent{Domain: DomainShard}); err != nil {
+		name := f.name()
+		if err := f.s.Content().Intend(ctx, f.ns, name, Intent{Domain: DomainShard}); err != nil {
 			t.Fatal(err)
 		}
 		counts.TakeUpdates()
-		err := f.s.kv.Update(ctx, func(tx kv.Txn) error {
-			for _, k := range tracked {
-				if _, _, err := get(tx, k); err != nil {
-					return err
-				}
-			}
-			_, err := commitBlock(tx, bc)
-			return err
-		})
-		if err != nil {
-			t.Fatalf("commit of %s within the floor's limits: %v", bc.Name, err)
+		if _, err := f.s.Content().Commit(ctx, BlockCommit{Namespace: f.ns, Name: name, Chunks: chunks, Files: files}); err != nil {
+			t.Fatalf("%s: commit within the floor's limits: %v", what, err)
 		}
-		return counts.TakeUpdates().MostWrites
+		got := counts.TakeUpdates().MostWrites
+		if got != want {
+			t.Errorf("%s wrote %d keys, want %d", what, got, want)
+		}
+		if got > charged || got > budget.K {
+			t.Errorf("%s wrote %d keys, over the Budget's %d or K %d", what, got, charged, budget.K)
+		}
 	}
 	one := func(file entity.FileID, refs ...entity.ChunkRef) FileCommit {
 		return FileCommit{Share: f.share, File: file, Refs: refs}
 	}
 
-	// A block of a new chunk with one ref and two files with none: the chunk
-	// record repointed and then counted, and a fence per file.
+	// The intent's delete, E's record repointed and counted, three fences,
+	// E's ref and its reverse key, the block record.
 	f1, f2, f3 := f.file(mib), f.file(mib), f.file(mib)
 	e := chunk(5)
-	if got, want := commit(BlockCommit{Name: f.name(), Chunks: carry(e), Files: []FileCommit{one(f1, ref(0, mib, e, 1, 1)), one(f2), one(f3)}}),
-		budget.Block+3*budget.File+budget.NewRef; got > want {
-		t.Errorf("a block, a new chunk's ref and three files wrote %d keys, over the Budget's %d", got, want)
-	}
+	commit("a block, a new chunk's ref and three files", carry(e), []FileCommit{one(f1, ref(0, mib, e, 1, 1)), one(f2), one(f3)},
+		9, budget.Block+3*budget.File+budget.NewRef)
 
 	// X carries A, under a ref of file, and C, under none: C's record names
 	// live X with no count.
@@ -201,100 +196,52 @@ func runKeyFloor(t *testing.T, open func(testing.TB) kv.KV) {
 	a, c := chunk(1), chunk(2)
 	x, _ := f.commit(file, carry(a, c), ref(0, 3*mib, a, 1, 1))
 
-	// A ref of C on another file adopts it: its record counted, and X's
-	// record with it; the block, owning no record, is born retired.
-	if got, want := commit(BlockCommit{Name: f.name(), Chunks: carry(c), Files: []FileCommit{one(f2, ref(0, mib, c, 2, 2))}}),
-		budget.Block+budget.File+budget.NewRef; got > want {
-		t.Errorf("one ref adopting a chunk wrote %d keys, over the Budget's %d", got, want)
-	}
-
-	// The floor's commit: one chunk's ref inside A's, which it splits, with
-	// every tracked read RFC 6 §5.2 counts.
-	d := chunk(3)
-	if got := commit(BlockCommit{Name: f.name(), Chunks: carry(d), Files: []FileCommit{one(file, ref(mib, mib, d, 2, 2))}}, reads...); got > floorKeys {
-		t.Errorf("one chunk's commit splitting a ref wrote %d keys, over the floor's %d", got, floorKeys)
-	}
-	if refs := f.refs(file); len(refs) != 3 || refs[1].Chunk != d {
-		t.Errorf("file's refs after the floor's commit = %+v, want A's split around D's", refs)
-	}
+	// A ref of C adopts it. The intent's delete, the fence, the ref and its
+	// reverse key, C's record counted, X's record, and the block, owning no
+	// record, born retired: its record and its GC index key.
+	commit("one ref adopting a chunk", carry(c), []FileCommit{one(f2, ref(0, mib, c, 2, 2))},
+		8, budget.Block+budget.File+budget.NewRef)
 	if rec, _ := f.chunkRec(c); rec.Block != x || rec.Refcount != 1 {
 		t.Errorf("C after its adoption = %+v, want owned by X, counted once", rec)
 	}
+
+	// The floor's commit: one chunk's ref inside A's, which it splits. The
+	// intent's delete, D's record repointed and counted, the fence, A's ref
+	// and reverse key deleted, two pieces and their reverse keys, A's record,
+	// D's ref and reverse key, the block record.
+	d := chunk(3)
+	commit("one chunk's commit splitting a ref", carry(d), []FileCommit{one(file, ref(mib, mib, d, 2, 2))},
+		14, budget.Block+budget.File+budget.NewRef+budget.Replaced)
+	if refs := f.refs(file); len(refs) != 3 || refs[1].Chunk != d {
+		t.Errorf("file's refs after the floor's commit = %+v, want A's split around D's", refs)
+	}
+
+	// Two chunks inside A's left piece: the second cuts a piece the first
+	// cut wrote, so Replaced is charged per cut. Over the floor's tally, a
+	// record repointed, a cut and a ref more, each chunk counted.
+	g, h := chunk(6), chunk(7)
+	commit("two refs cutting one ref twice", carry(g, h), []FileCommit{one(file, ref(mib/4, 1, g, 3, 3), ref(mib/2, 1, h, 3, 3))},
+		24, budget.Block+budget.File+2*budget.NewRef+2*budget.Replaced)
+
+	// A ref replacing the last ref of a chunk whose block then retires: the
+	// intent's delete, K's record repointed and counted, the fence, the old
+	// ref and its reverse key, the new ref and its reverse key, the old
+	// chunk's record, its block's record and GC index key, the block record.
+	last, old, k := f.file(mib), chunk(8), chunk(9)
+	y, _ := f.commit(last, carry(old), ref(0, mib, old, 1, 1))
+	commit("one ref retiring a block", carry(k), []FileCommit{one(last, ref(0, mib, k, 2, 2))},
+		12, budget.Block+budget.File+budget.NewRef+budget.Replaced)
+	if blk, _ := f.block(y); blk.State != entity.BlockRetired {
+		t.Errorf("the replaced chunk's block after its last ref = %+v, want retired", blk)
+	}
 }
 
-// limitsKV reports lim as its limits and enforces them as TxnLimits counts
-// them: a transaction past TxnBytes or TxnEntries fails with
-// kv.ErrTooLarge, from the call that took it there. Every call passes
-// through to the backend, whose own limits are larger.
+// limitsKV reports lim as its limits, so a store opened over it derives K
+// from them. Every call passes through to the backend, whose own limits are
+// larger.
 type limitsKV struct {
 	kv.KV
 	lim kv.TxnLimits
 }
 
 func (l limitsKV) Limits() kv.TxnLimits { return l.lim }
-
-func (l limitsKV) Update(ctx context.Context, fn func(kv.Txn) error) error {
-	return l.KV.Update(ctx, func(tx kv.Txn) error { return fn(&limitsTxn{Txn: tx, lim: l.lim}) })
-}
-
-type limitsTxn struct {
-	kv.Txn
-	lim            kv.TxnLimits
-	bytes, entries int
-}
-
-func (t *limitsTxn) charge(n, entries int) error {
-	t.bytes += n
-	t.entries += entries
-	if t.bytes > t.lim.TxnBytes || (t.lim.TxnEntries > 0 && t.entries > t.lim.TxnEntries) {
-		return fmt.Errorf("%w: %d bytes, %d entries", kv.ErrTooLarge, t.bytes, t.entries)
-	}
-	return nil
-}
-
-func (t *limitsTxn) Get(key []byte) ([]byte, error) {
-	if err := t.charge(len(key), 0); err != nil {
-		return nil, err
-	}
-	return t.Txn.Get(key)
-}
-
-func (t *limitsTxn) GetMany(ks [][]byte) ([][]byte, error) {
-	for _, k := range ks {
-		if err := t.charge(len(k), 0); err != nil {
-			return nil, err
-		}
-	}
-	return t.Txn.GetMany(ks)
-}
-
-func (t *limitsTxn) Guard(key []byte) error {
-	if err := t.charge(len(key), 0); err != nil {
-		return err
-	}
-	return t.Txn.Guard(key)
-}
-
-func (t *limitsTxn) GuardRange(prefix []byte) error {
-	if err := t.charge(len(prefix), 0); err != nil {
-		return err
-	}
-	return t.Txn.GuardRange(prefix)
-}
-
-func (t *limitsTxn) Set(key, value []byte) error {
-	if len(key) > t.lim.Key || len(value) > t.lim.Value {
-		return fmt.Errorf("%w: a record of %d+%d bytes", kv.ErrTooLarge, len(key), len(value))
-	}
-	if err := t.charge(len(key)+len(value), 1); err != nil {
-		return err
-	}
-	return t.Txn.Set(key, value)
-}
-
-func (t *limitsTxn) Delete(key []byte) error {
-	if err := t.charge(len(key), 1); err != nil {
-		return err
-	}
-	return t.Txn.Delete(key)
-}

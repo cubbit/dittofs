@@ -143,7 +143,7 @@ func testSweepExpires(t *testing.T, d Durable) {
 // One due record more than a batch holds takes two calls: the first deletes
 // those that fit and reports More, the second the last.
 func testSweepBatches(t *testing.T, d Durable) {
-	const fit = 18 / 2 // source counts a batch of eighteen keys holds, two keys each
+	const fit = (FloorEntries - 5) / 2 // source counts a batch of the key budget's floor holds, two keys each
 	clk := newClock()
 	open := d(t, clk.Now)
 	db := open()
