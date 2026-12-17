@@ -15,10 +15,19 @@ type contentFixOpener func(t testing.TB, wrap func(kv.KV) kv.KV) *cfix
 
 // locationBackends are the backends the location tests run over here:
 // Badger in memory and on disk. The foundationdb build adds FoundationDB.
-var locationBackends = []struct {
+type locationBackend struct {
 	name string
 	open contentFixOpener
-}{
+}
+
+// The join's reads beyond the lookup's own: the namespaces record, then the
+// chunk records and the block records, each in one call.
+const (
+	namespaceRecords = 1
+	joinReads        = 3
+)
+
+var locationBackends = []locationBackend{
 	{"memory", newContentFix},
 	{"disk", func(t testing.TB, wrap func(kv.KV) kv.KV) *cfix {
 		return newContentFixWith(t, badgerkv.Options{Dir: t.TempDir()}, wrap)
@@ -64,12 +73,14 @@ func testCoveringLocation(t *testing.T, open contentFixOpener) {
 		posB      = posA + lenA
 		lenB      = mib / 2
 		fileSize  = 4 * mib
-		tail      = 7 * mib / 2 // past the last ref: uncarved
+		againOff  = 3 * mib
+		againLen  = mib / 2
+		tail      = againOff + againLen // past the last ref: uncarved
 	)
 	file := f.file(fileSize)
 	a, b := chunk(1), chunk(2)
-	again := ref(3*mib, mib/2, a, 1, 1) // A's second half, a second span of A
-	again.Skip = mib / 2
+	again := ref(againOff, againLen, a, 1, 1) // A's second half, a second span of A
+	again.Skip = mib - againLen               // into A's 1 MiB of file bytes
 	name := f.name()
 	if err := f.s.Content().Intend(ctx, f.ns, name, Intent{Domain: DomainShard}); err != nil {
 		t.Fatal(err)
@@ -112,14 +123,15 @@ func testCoveringLocation(t *testing.T, open contentFixOpener) {
 	f.spans(file, tail, fileSize-tail)
 	base, baseReads := c.Take(), c.TakeReads()
 	check("committed", locA, locB, none, locA)
-	const chunkRecords, blockRecords, joinReads = 2, 1, 3
-	if got, reads := c.Take(), c.TakeReads(); got.Gets != base.Gets+1+chunkRecords+blockRecords || reads != baseReads+joinReads {
+	const chunkRecords, blockRecords = 2, 1
+	if got, reads := c.Take(), c.TakeReads(); got.Gets != base.Gets+namespaceRecords+chunkRecords+blockRecords || reads != baseReads+joinReads {
 		t.Errorf("join cost: %d gets in %d reads, want %d gets in %d reads",
-			got.Gets, reads, base.Gets+1+chunkRecords+blockRecords, baseReads+joinReads)
+			got.Gets, reads, base.Gets+namespaceRecords+chunkRecords+blockRecords, baseReads+joinReads)
 	}
 
-	// The block moves to deleted with its refs still live, as only a wrong
-	// count lets it: its reverse keys are gone, so the deleter's check passes.
+	// The block is retired with its refs still live, as only a wrong count
+	// lets it, and its reverse keys are gone, so the deleter's check passes
+	// when it moves the block to deleted next.
 	blk, ok := f.block(name)
 	if !ok {
 		t.Fatal("the committed block has no record")
@@ -209,10 +221,10 @@ func testCoveringLocationCost(t *testing.T, open contentFixOpener) {
 		}
 	}
 	// The namespaces, the extent's distinct chunks, their one block.
-	if want := base.Gets + 1 + extent + 1; got.Gets != want {
+	const blockRecords = 1 // every chunk is in the one block
+	if want := base.Gets + namespaceRecords + extent + blockRecords; got.Gets != want {
 		t.Errorf("gets = %d, want %d", got.Gets, want)
 	}
-	const joinReads = 3
 	if reads != baseReads+joinReads {
 		t.Errorf("reads = %d, want %d", reads, baseReads+joinReads)
 	}
