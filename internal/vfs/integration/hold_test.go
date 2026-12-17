@@ -78,18 +78,7 @@ func (c *composition) startClone(t *testing.T, src, dst vfs.Handle, x vfs.Extent
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), backstop)
 		defer cancel()
-		var err error
-		for {
-			if err = c.spares(ctx, cloneSpares); err != nil {
-				break
-			}
-			_, err = c.fs.Clone(ctx, c.admin, copyArgs(src, dst, x))
-			var d *vfs.Delay
-			if !errors.As(err, &d) || d.Cause != vfs.DelayCapacity {
-				break
-			}
-		}
-		ch <- err
+		ch <- c.cloneSpared(ctx, src, dst, x)
 	}()
 	select {
 	case <-entered:
@@ -99,6 +88,22 @@ func (c *composition) startClone(t *testing.T, src, dst vfs.Handle, x vfs.Extent
 		t.Fatalf("the clone's phase 1 did not reach the store within %v", backstop)
 	}
 	return ch, release
+}
+
+// cloneSpared clones x from src to dst as the administrator once the journal
+// holds the spares its reservation asks for, sending it again, as a client
+// does, while it is refused for capacity before its phase 1 (see startClone).
+func (c *composition) cloneSpared(ctx context.Context, src, dst vfs.Handle, x vfs.Extent) error {
+	for {
+		if err := c.spares(ctx, cloneSpares); err != nil {
+			return err
+		}
+		_, err := c.fs.Clone(ctx, c.admin, copyArgs(src, dst, x))
+		var d *vfs.Delay
+		if !errors.As(err, &d) || d.Cause != vfs.DelayCapacity {
+			return err
+		}
+	}
 }
 
 // spares returns once the composition's journal holds want content spares:

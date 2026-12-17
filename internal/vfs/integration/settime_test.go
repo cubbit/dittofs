@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -98,8 +99,9 @@ func TestAnOperationAfterAFutureMtimeSetsItsOwnTime(t *testing.T) {
 			if _, err := c.fs.Write(t.Context(), c.admin, vfs.Anonymous(src), 0, []byte("cloned"), vfs.Unstable); err != nil {
 				return err
 			}
-			_, err := c.fs.Clone(t.Context(), c.admin, copyArgs(src, h, vfs.Extent{Len: 6}))
-			return err
+			ctx, cancel := context.WithTimeout(t.Context(), backstop)
+			defer cancel()
+			return c.cloneSpared(ctx, src, h, vfs.Extent{Len: 6})
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
