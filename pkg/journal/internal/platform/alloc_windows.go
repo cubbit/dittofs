@@ -24,7 +24,8 @@ var zeros [zeroChunk]byte
 // as could the larger of two Allocate calls on one file at once; the journal
 // does neither, as it allocates each segment once, when it creates it (RFC 28
 // §2.2). Then it writes zeros over the whole range, in writes of at most 1
-// MiB, so bytes a write had put there read as zeros afterwards.
+// MiB, so bytes a write had put there read as zeros afterwards, as the
+// storage.File contract allows.
 //
 // It does not sync: the storage.File contract leaves that to the caller
 // ("Sync makes every WriteAt, Allocate and Truncate that returned before it

@@ -19,12 +19,12 @@ import (
 //
 // No zeros are written, as RFC 28 Appendix A asks on macOS: bytes past the
 // old end read as zeros once the size is set, and bytes a write had put
-// inside the range stay. It does not sync: the caller's Sync makes the
-// allocation durable. A range no file can hold fails with EINVAL, and an
-// empty range does nothing, both before any system call. The descriptor is
-// reached through the file's own reference, so a concurrent Close cannot
-// release it during the calls. On a closed file a valid, non-empty range
-// fails with fs.ErrClosed before any system call.
+// inside the range stay, as the storage.File contract allows. It does not
+// sync: the caller's Sync makes the allocation durable. A range no file can
+// hold fails with EINVAL, and an empty range does nothing, both before any
+// system call. The descriptor is reached through the file's own reference, so
+// a concurrent Close cannot release it during the calls. On a closed file a
+// valid, non-empty range fails with fs.ErrClosed before any system call.
 //
 // decision: the size is set only when the file ends before the range's end,
 // so Allocate never shrinks a file: cutting it would drop the records written

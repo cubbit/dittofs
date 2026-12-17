@@ -108,6 +108,9 @@ var held []storage.File
 //     extends the file sparsely by its own decision, so only the size is
 //     checked here. platform's TestAllocateCalls checks the blocks the
 //     filesystem allocated.
+//   - Allocate's "Bytes a write already reached inside the range may read as
+//     before or as zeros": it pins no one answer, and the journal allocates a
+//     segment before any write reaches it.
 //   - Sync's "It is a data-only sync, or a full sync where the platform
 //     requires one": the call is seen only beneath the storage. platform's
 //     TestSyncCalls checks it there.
@@ -305,6 +308,20 @@ var contract = []contractCase{
 
 		expectSize(t, f, 6+2*4096+3)
 		expectRead(t, f, "record"+string(make([]byte, 2*4096+3)), 0)
+	}},
+	{"An empty range does nothing", func(t *testing.T, c env) {
+		f := create(t, c.fs, "a")
+
+		defer closeFile(t, f)
+
+		write(t, f, "ten bytes!", 0)
+
+		if err := f.Allocate(4096, 0); err != nil {
+			t.Fatalf("Allocate(4096, 0): %v", err)
+		}
+
+		expectSize(t, f, 10)
+		expectRead(t, f, "ten bytes!", 0)
 	}},
 	{"Sync makes every WriteAt, Allocate and Truncate that returned before it durable", func(t *testing.T, c env) {
 		f := create(t, c.fs, "a")

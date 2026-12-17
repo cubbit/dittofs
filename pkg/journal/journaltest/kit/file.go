@@ -358,7 +358,7 @@ func (sf *seamFile) WriteAt(p []byte, off int64) (int, error) {
 }
 
 // Allocate extends the file to cover the n bytes at off, as sparse space that
-// reads as zeros. It never shrinks the file.
+// reads as zeros. It never shrinks the file, and an empty range does nothing.
 //
 // decision: allocation is a sparse extension, not fallocate, because the
 // test components may use the standard library only. A full device is a
@@ -375,7 +375,7 @@ func (sf *seamFile) Allocate(off, n int64) error {
 		return err
 	}
 
-	if off+n <= size {
+	if n == 0 || off+n <= size {
 		return nil
 	}
 
