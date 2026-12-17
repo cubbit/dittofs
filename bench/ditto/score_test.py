@@ -791,9 +791,113 @@ class BigwriteRestart(unittest.TestCase):
         with open(os.path.join(HERE, "night.sh")) as f:
             src = f.read()
         dispatch = src.index('\ncase "${1:-}" in\n')
-        for fn in ("stop", "tobytes", "drop_caches", "log"):
+        for fn in ("stop", "tobytes", "drop_caches", "log", "big_list"):
             with self.subTest(function=fn):
                 self.assertLess(re.search(rf"^{fn}\(\) ", src, re.M).start(), dispatch)
+
+
+class BigListSelection(unittest.TestCase):
+    """night.sh runs an explicit BIG_LIST as given; without one a compact pair defaults to the
+    30 GiB points the score and the shared DittoFS directory need."""
+
+    def run_big_list(self, compact, big_list_full, big_list_set):
+        r = subprocess.run(
+            ["bash", "-c", "set -euo pipefail\n" + extract_function("big_list")
+             + '\nbig_list "$1"', "_", compact],
+            capture_output=True, text=True,
+            env={**os.environ, "BIG_LIST_FULL": big_list_full, "BIG_LIST_SET": big_list_set})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def test_unset_list_keeps_the_compact_default(self):
+        self.assertEqual(self.run_big_list("yes", "30g:1 30g:2 30g:4 100g:1 90g:4", ""), "30g:1 30g:4")
+        self.assertEqual(self.run_big_list("no", "30g:1 30g:2 30g:4 100g:1 90g:4", ""),
+                         "30g:1 30g:2 30g:4 100g:1 90g:4")
+
+    def test_explicit_list_is_honoured_everywhere(self):
+        self.assertEqual(self.run_big_list("yes", "1g:1", "yes"), "1g:1")
+        self.assertEqual(self.run_big_list("no", "1g:1", "yes"), "1g:1")
+
+    def test_the_explicit_flag_is_captured_before_the_defaults_and_exported(self):
+        with open(os.path.join(HERE, "night.sh")) as f:
+            src = f.read()
+        flag = src.index('if test -z "${BIG_LIST_SET:-}"')
+        self.assertLess(flag, src.index(': "${BIG_LIST:=1g:1}"'))
+        self.assertLess(src.index('BIG_LIST_DEFAULT="30g:1 30g:2 30g:4 100g:1 90g:4"'), flag)
+        self.assertLess(flag, src.index(': "${BIG_LIST:=$BIG_LIST_DEFAULT}"'))
+        self.assertIn("export BIG_LIST_SET", src[flag:flag + 800])
+
+    def test_the_explicit_flag_survives_the_harness_reexec(self):
+        """An unset BIG_LIST stays unset across night.sh's re-exec: the child inherits BIG_LIST
+        filled with the default, and must not read that as an explicit list."""
+        with open(os.path.join(HERE, "night.sh")) as f:
+            src = f.read()
+        start = src.index("BIG_LIST_DEFAULT=")
+        end = src.index("export BIG_LIST_SET", start) + len("export BIG_LIST_SET")
+        capture = "\n".join(line for line in src[start:end].splitlines()
+                             if not line.lstrip().startswith("#"))
+        self.assertIn("export BIG_LIST_SET", capture)
+        script = ("set -euo pipefail\n" + capture + "\n"
+                  ': "${BIG_LIST:=$BIG_LIST_DEFAULT}"\n'
+                  "export BIG_LIST BIG_LIST_SET\n"
+                  + extract_function("big_list") + "\n"
+                  'if test "${CHILD:-}" = 1; then\n'
+                  '  BIG_LIST_FULL="$BIG_LIST"; big_list yes\n'
+                  "else\n"
+                  '  CHILD=1 exec bash -c "$SCRIPT"\n'
+                  "fi\n")
+        cases = [(True, "30g:1 30g:4"), (False, "1g:1"), ("old", "30g:1 30g:4"),
+                 ("old-explicit", "1g:1"), ("default", "30g:1 30g:2 30g:4 100g:1 90g:4")]
+        for unset, want in cases:
+            env = {k: v for k, v in os.environ.items() if k not in ("BIG_LIST", "BIG_LIST_SET", "CHILD")}
+            env["SCRIPT"] = script
+            env["WORK"] = "/var/tmp/dittofs-perf"
+            if unset is False:
+                env["BIG_LIST"] = "1g:1"
+            elif unset == "old":
+                # A pre-change starter exports its filled default without BIG_LIST_SET.
+                env["BIG_LIST"] = "30g:1 30g:2 30g:4 100g:1 90g:4"
+            elif unset == "old-explicit":
+                env["BIG_LIST"] = "1g:1"
+            elif unset == "default":
+                env["BIG_LIST"] = "30g:1 30g:2 30g:4 100g:1 90g:4"
+            argv0 = "bash"
+            if unset in ("old", "old-explicit"):
+                argv0 = "/var/tmp/dittofs-perf/harness/abc/bench/ditto/night.sh"
+            r = subprocess.run(["bash", "-c", script, argv0], capture_output=True, text=True, env=env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(r.stdout.strip(), want)
+
+    def test_the_pair_loop_uses_the_selected_list(self):
+        """The compact export and the core nfs backfill go through the selected list, so the
+        compact branches cannot silently fall back to a hard-coded pair."""
+        with open(os.path.join(HERE, "night.sh")) as f:
+            src = f.read()
+        self.assertIn('COMPACT_BIG_LIST="$(big_list yes)"', src)
+        self.assertIn('export BIG_LIST="$COMPACT_BIG_LIST"', src)
+        self.assertIn('for _bp in $COMPACT_BIG_LIST; do', src)
+
+    def test_a_trimmed_compact_night_reports_the_30g_points_not_measured(self):
+        work = tempfile.mkdtemp()
+        try:
+            night = competitor_night(work, "2026-11-11", systems=("s3fs",), v41=False)
+            for t in ("dittofs-nfs", "knfsd", "s3fs"):
+                b = os.path.join(night, "r1", t, "bigwrite")
+                for name in os.listdir(b):
+                    if name.startswith("bigwrite-") and name.endswith(".json"):
+                        os.remove(os.path.join(b, name))
+                with open(os.path.join(b, "bigwrite-1g-t1.json"), "w") as f:
+                    json.dump(fio(350 * 2**20), f)
+            out, extra = score(night)
+            fig = extra["figures"]["s3fs"]
+            self.assertIsNone(fig["areas"]["large sequential writes"])
+            self.assertIsNone(fig["score"])
+            self.assertIn("NFS vs s3fs large sequential writes: incomplete, large sequential writes, 30G x 1 thread not measured",
+                          extra["failures"])
+            self.assertIsNotNone(extra["figures"]["nfs"]["score"])
+            self.assertEqual(night_gate(night), 1)
+        finally:
+            shutil.rmtree(work)
 
 
 if __name__ == "__main__":

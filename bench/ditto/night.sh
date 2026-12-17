@@ -69,6 +69,9 @@
 #   FLOOR_MIBS       bigwrite's throughput floor, MiB/s (default 100): its time box is the points'
 #                    bytes over it, so a smaller floor gives a slower host more room to finish
 #   MIN_FREE_GB      free space each target's data needs at its start, GiB (default 80)
+#   BIG_LIST         bigwrite's points, <size>[kmg]:<threads>; the compact comparisons default to
+#                    30g:1 30g:4 and an explicit list is run as given everywhere. A compact list
+#                    missing either 30g:1 or 30g:4 leaves the large-writes area "not measured".
 # A step that fails or times out, a night that can't be scored, or one whose summary carries
 # any failure at all or is missing the figure of a core comparison it ran (smb, nfs, nfs-v41),
 # makes the exit status 1, so dt's cell fails; a competitor area the two-copy guard emptied is
@@ -111,6 +114,24 @@ PERF_USER="${PERF_USER:-dittofs-perf}"
 LOCK="${LOCK:-/var/tmp/dittofs-scenarios}"
 CALIBRATION="${CALIBRATION:-no}"
 SMOKE="${SMOKE:-no}"
+# Whether the operator set BIG_LIST, before the defaults below fill it: the compact comparisons
+# run an explicit list instead of their 30 GiB pair. Internal; a harness re-exec inherits it.
+BIG_LIST_DEFAULT="30g:1 30g:2 30g:4 100g:1 90g:4"
+_handover=no
+case "${0:-}" in "$WORK/harness/"*) _handover=yes ;; esac
+if test -z "${BIG_LIST_SET:-}"; then
+    # A pre-change starter fills and exports BIG_LIST_DEFAULT without the flag: under its
+    # harness tree that default string is not read as explicit. An inherited flag is kept so a
+    # harness re-exec does not mistake the filled default for an explicit list.
+    if test -n "${BIG_LIST:-}" && { test "$_handover" = no || test "$BIG_LIST" != "$BIG_LIST_DEFAULT"; }; then
+        BIG_LIST_SET=yes
+    else
+        BIG_LIST_SET=no
+    fi
+fi
+if test "$BIG_LIST_SET" = yes && test -z "${BIG_LIST:-}"; then BIG_LIST_SET=no; fi
+test "$BIG_LIST_SET" = yes || BIG_LIST_SET=no
+export BIG_LIST_SET
 
 if test "$SMOKE" = yes; then
     : "${BOX:=600}" "${FILE_SIZE:=64m}" "${RUNTIME:=5}" "${RAMP:=1}" "${BS_LIST:=64k}" "${THREADS_LIST:=2}"
@@ -130,7 +151,7 @@ test "$CALIBRATION" = no || : "${REPEATS:=3}"
 # journal, which v2 does not size (the first night past the store create shows whether it holds
 # the point) — and it must clear the 85% line of a 500 GB-class data disk (about 396 GiB):
 # four times 90 GiB is 360 GiB.
-: "${BIG_LIST:=30g:1 30g:2 30g:4 100g:1 90g:4}"
+: "${BIG_LIST:=$BIG_LIST_DEFAULT}"
 export HERE PERF_USER SMOKE PORT_API PORT_DFS PORT_NFS PORT_DEAD NFS_OPTS NFS41_OPTS DATA FILE_SIZE RUNTIME RAMP \
     RW_LIST BS_LIST THREADS_LIST USERS_LIST VHDX_SIZE MAILBOX_RUNTIME MAILBOX FILE_SETS FILES BIG_LIST
 
@@ -944,6 +965,16 @@ files() {
     test "$failed" -eq 0
 }
 
+# big_list COMPACT: the bigwrite points a pair runs. A compact pair defaults to the 30 GiB
+# points the score and the shared DittoFS directory need; an explicit BIG_LIST is run as given.
+big_list() {
+    if test "$1" = yes && test "${BIG_LIST_SET:-}" != yes; then
+        echo "30g:1 30g:4"
+    else
+        echo "$BIG_LIST_FULL"
+    fi
+}
+
 # tobytes SIZE: an fio-style size (1k, 512m, 30g, 100g) in bytes.
 tobytes() {
     local n="${1%[kKmMgG]}" u="${1: -1}"
@@ -1356,6 +1387,7 @@ if test "$SMOKE" = no; then
 fi
 export BIGWRITE_BOX
 BIG_LIST_FULL="${BIG_LIST_FULL:-$BIG_LIST}"
+COMPACT_BIG_LIST="$(big_list yes)"
 THREADS_LIST_FULL="${THREADS_LIST_FULL:-$THREADS_LIST}"
 BS_LIST_FULL="${BS_LIST_FULL:-$BS_LIST}"
 RW_LIST_FULL="${RW_LIST_FULL:-$RW_LIST}"
@@ -1405,10 +1437,9 @@ if test -x "$WORK/build/bin/dfs"; then
             test "$SMOKE" = no || COMPACT=no
             export COMPACT
             if test "$COMPACT" = yes; then
-                # The compact set is fixed, whatever the operator's full list: the core NFS
-                # run is guaranteed below to hold these points too, so the shared DittoFS
-                # directory always has them.
-                export BIG_LIST="30g:1 30g:4" THREADS_LIST="1 8" BS_LIST="4k 1m" \
+                # Compact pairs default to the points the core NFS run holds too, so the shared
+                # DittoFS directory has them; an explicit BIG_LIST is run as given on both sides.
+                export BIG_LIST="$COMPACT_BIG_LIST" THREADS_LIST="1 8" BS_LIST="4k 1m" \
                     RW_LIST="read randread write randwrite" FILE_SETS="4k 64k 1792k"
             else
                 # The core NFS comparison keeps 1 and 8 threads: a competitor reuses its
@@ -1418,11 +1449,10 @@ if test -x "$WORK/build/bin/dfs"; then
                         case " $THREADS_LIST_FULL " in *" $_th "*) ;; *) THREADS_LIST_FULL="$THREADS_LIST_FULL $_th" ;; esac
                     done
                     export THREADS_LIST="$THREADS_LIST_FULL"
-                    # A competitor reuses this directory, so the compact points must be here.
-                    if ! [[ " $BIG_LIST_FULL " == *" 30g:1 "* && " $BIG_LIST_FULL " == *" 30g:4 "* ]]; then
-                        case " $BIG_LIST_FULL " in *" 30g:1 "*) ;; *) BIG_LIST_FULL="$BIG_LIST_FULL 30g:1" ;; esac
-                        case " $BIG_LIST_FULL " in *" 30g:4 "*) ;; *) BIG_LIST_FULL="$BIG_LIST_FULL 30g:4" ;; esac
-                    fi
+                    # A competitor reuses this directory: add any compact points the list lacks.
+                    for _bp in $COMPACT_BIG_LIST; do
+                        case " $BIG_LIST_FULL " in *" $_bp "*) ;; *) BIG_LIST_FULL="$BIG_LIST_FULL $_bp" ;; esac
+                    done
                     case " $BS_LIST_FULL " in *" 4k "*) ;; *) BS_LIST_FULL="$BS_LIST_FULL 4k" ;; esac
                     case " $BS_LIST_FULL " in *" 1m "*) ;; *) BS_LIST_FULL="$BS_LIST_FULL 1m" ;; esac
                     for _rw in read randread write randwrite; do
