@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"maps"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"sync"
@@ -139,21 +140,76 @@ func (s *stepRecorder) closeWindow() stepSamples {
 	return took
 }
 
-// add appends o's samples to a's.
-func (a stepSamples) add(o stepSamples) {
-	for name, d := range o {
-		a[name] = append(a[name], d...)
+// stepKept is how many samples of each step a run keeps for its percentiles.
+//
+// decision: a run keeps a uniform sample of stepKept durations per step, a
+// reservoir, and counts every one, so its memory does not grow with its
+// length while step-<name>-n stays exact. A step under the bound keeps every
+// sample and reports exactly what keeping all of them did: B5 and B7 record
+// 512 commits a run at -benchtime=1x, as their suite runs them. B9's busy
+// steps, up to hundreds of thousands of samples a run (207853 store-view
+// samples in one unstable run), report the percentiles of the sample, whose
+// rank at p99 is off by about 0.16 percent, one standard error. Overturned
+// by a p99 that moves between runs of one host by more than the benchmark's
+// own noise, or a step whose tail needs more samples: raise stepKept, or keep
+// a histogram.
+const stepKept = 1 << 12
+
+// stepSeed seeds every step's reservoir, so a run of the same samples keeps
+// the same ones.
+const stepSeed = 1
+
+// stepTotals is a run's steps, by name, added a window at a time.
+type stepTotals map[string]*stepTotal
+
+// stepTotal is one step of a run: how many samples it had, and the ones kept.
+// Each step picks from its own source, so the order the steps are added in
+// does not change which samples are kept.
+type stepTotal struct {
+	n    int
+	kept []time.Duration
+	pick *rand.Rand
+}
+
+// add adds o's samples to a's.
+func (a stepTotals) add(o stepSamples) {
+	for name, took := range o {
+		t := a[name]
+		if t == nil {
+			t = &stepTotal{pick: rand.New(rand.NewPCG(stepSeed, stepSeed))}
+			a[name] = t
+		}
+
+		for _, d := range took {
+			t.keep(d)
+		}
+	}
+}
+
+// keep counts d and keeps it: always under the bound, past it with odds
+// stepKept in n, in place of a kept sample picked at random, so every sample
+// of the run is kept with the same odds (Vitter's algorithm R).
+func (t *stepTotal) keep(d time.Duration) {
+	t.n++
+	if len(t.kept) < stepKept {
+		t.kept = append(t.kept, d)
+
+		return
+	}
+
+	if i := t.pick.IntN(t.n); i < stepKept {
+		t.kept[i] = d
 	}
 }
 
 // report reports each step's p50 and p99 in microseconds and its count, as
 // step-<name>-p50-µs, step-<name>-p99-µs and step-<name>-n.
-func (a stepSamples) report(r metricReporter) {
+func (a stepTotals) report(r metricReporter) {
 	for _, name := range slices.Sorted(maps.Keys(a)) {
-		took := a[name]
-		r.ReportMetric(microseconds(percentile(took, 50)), "step-"+name+"-p50-µs")
-		r.ReportMetric(microseconds(percentile(took, 99)), "step-"+name+"-p99-µs")
-		r.ReportMetric(float64(len(took)), "step-"+name+"-n")
+		t := a[name]
+		r.ReportMetric(microseconds(percentile(t.kept, 50)), "step-"+name+"-p50-µs")
+		r.ReportMetric(microseconds(percentile(t.kept, 99)), "step-"+name+"-p99-µs")
+		r.ReportMetric(float64(t.n), "step-"+name+"-n")
 	}
 }
 

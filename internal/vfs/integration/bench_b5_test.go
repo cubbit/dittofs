@@ -61,7 +61,7 @@ func benchB5Append(b *testing.B) {
 
 	var fsyncs []time.Duration
 
-	steps := stepSamples{}
+	steps := stepTotals{}
 
 	most, mostMarks, mostOthers, mostBoth := 0, 0, 0, 0
 
@@ -257,7 +257,7 @@ func benchB5Overwrite(b *testing.B) {
 
 	var fsyncs []time.Duration
 
-	steps := stepSamples{}
+	steps := stepTotals{}
 
 	most := 0
 

@@ -80,10 +80,16 @@ func TestStepRecorderKeepsOnlyTheOpenWindow(t *testing.T) {
 	second := s.closeWindow()
 	wantSteps(t, second, stepSamples{"a": {6 * time.Millisecond}})
 
-	all := stepSamples{}
+	all := stepTotals{}
 	all.add(first)
 	all.add(second)
-	wantSteps(t, all, stepSamples{
+
+	got := stepSamples{}
+	for name, s := range all {
+		got[name] = s.kept
+	}
+
+	wantSteps(t, got, stepSamples{
 		"a": {2 * time.Millisecond, 3 * time.Millisecond, 6 * time.Millisecond},
 		"b": {4 * time.Millisecond},
 	})
@@ -103,16 +109,18 @@ func TestStepRecorderDropsWhatWaitedAcrossAWindow(t *testing.T) {
 	wantSteps(t, s.closeWindow(), stepSamples{"fresh": {2 * time.Millisecond}})
 }
 
-func TestStepSamplesReportEmpty(t *testing.T) {
+func TestStepTotalsReportEmpty(t *testing.T) {
 	got := metricSink{}
-	stepSamples{}.report(got)
+	stepTotals{}.report(got)
 
 	if len(got) != 0 {
 		t.Errorf("reported metrics of no steps = %v, want none", got)
 	}
 
 	// A step with no sample reports zeros rather than failing.
-	stepSamples{"a": nil}.report(got)
+	steps := stepTotals{}
+	steps.add(stepSamples{"a": nil})
+	steps.report(got)
 
 	want := metricSink{"step-a-p50-µs": 0, "step-a-p99-µs": 0, "step-a-n": 0}
 	if !maps.Equal(got, want) {
@@ -120,14 +128,20 @@ func TestStepSamplesReportEmpty(t *testing.T) {
 	}
 }
 
-func TestStepSamplesReport(t *testing.T) {
+// A run under the bound keeps every sample, so it reports the percentiles of
+// all of them.
+func TestStepTotalsReportUnderTheBound(t *testing.T) {
 	a := make([]time.Duration, 0, 100)
 	for i := 100; i >= 1; i-- {
 		a = append(a, time.Duration(i)*time.Microsecond)
 	}
 
+	steps := stepTotals{}
+	steps.add(stepSamples{"a": a[:50], "b": {7 * time.Microsecond}})
+	steps.add(stepSamples{"a": a[50:]})
+
 	got := metricSink{}
-	stepSamples{"a": a, "b": {7 * time.Microsecond}}.report(got)
+	steps.report(got)
 
 	want := metricSink{
 		"step-a-p50-µs": 50, "step-a-p99-µs": 99, "step-a-n": 100,
@@ -135,6 +149,61 @@ func TestStepSamplesReport(t *testing.T) {
 	}
 	if !maps.Equal(got, want) {
 		t.Errorf("reported metrics = %v, want %v", got, want)
+	}
+}
+
+// Past the bound a step keeps stepKept samples, and still counts every one.
+func TestStepTotalsCountPastTheBound(t *testing.T) {
+	const n = 3*stepKept + 5
+
+	steps := stepTotals{}
+
+	for w := range 3 {
+		took := make([]time.Duration, 0, n/3+5)
+		for i := w; i < n; i += 3 {
+			took = append(took, time.Duration(i+1))
+		}
+
+		steps.add(stepSamples{"a": took})
+	}
+
+	got := metricSink{}
+	steps.report(got)
+
+	if got["step-a-n"] != n {
+		t.Errorf("step-a-n = %v, want %d", got["step-a-n"], n)
+	}
+
+	if kept := len(steps["a"].kept); kept != stepKept {
+		t.Errorf("samples kept of %d = %d, want %d", n, kept, stepKept)
+	}
+}
+
+// The kept samples are a uniform sample of the run, not its first or last
+// ones: samples added in increasing order report percentiles near those of
+// all of them. The bands are 2 percent of rank at p50 and 0.5 percent at
+// p99: about 2.5 and 3.2 standard errors of a sample of stepKept, whose
+// standard errors are 0.78 and 0.16 percent.
+func TestStepTotalsKeepAUniformSample(t *testing.T) {
+	const n = 40 * stepKept
+
+	took := make([]time.Duration, n)
+	for i := range took {
+		took[i] = time.Duration(i+1) * time.Microsecond
+	}
+
+	steps := stepTotals{}
+	steps.add(stepSamples{"a": took})
+
+	got := metricSink{}
+	steps.report(got)
+
+	if p50 := got["step-a-p50-µs"]; p50 < 0.48*n || p50 > 0.52*n {
+		t.Errorf("step-a-p50-µs of 1 to %d µs = %v, want within [%v, %v]", n, p50, 0.48*n, 0.52*n)
+	}
+
+	if p99 := got["step-a-p99-µs"]; p99 < 0.985*n || p99 > 0.995*n {
+		t.Errorf("step-a-p99-µs of 1 to %d µs = %v, want within [%v, %v]", n, p99, 0.985*n, 0.995*n)
 	}
 }
 

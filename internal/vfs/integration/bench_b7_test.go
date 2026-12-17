@@ -445,7 +445,7 @@ func benchB7(b *testing.B) {
 
 	var fsyncs []time.Duration
 
-	steps := stepSamples{}
+	steps := stepTotals{}
 
 	most, evaluated, touchedAll, stormTotal := 0, 0, 0, 0
 

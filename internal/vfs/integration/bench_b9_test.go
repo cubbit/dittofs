@@ -123,7 +123,7 @@ func benchB9(b *testing.B, s vfs.Stability, appender b9Appender) {
 
 	var miss error
 
-	steps := stepSamples{}
+	steps := stepTotals{}
 
 	var appended b9Appended
 
