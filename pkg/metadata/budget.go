@@ -55,6 +55,12 @@ const (
 	// removal's phase 2 prunes it. Count those pieces in the floor if a file
 	// is ever seen held back by them.
 	//
+	// ponytail: the floor counts the offload commit alone. A removal's
+	// phase-2 batch takes one item of each kind below K = 4 + 5 ×
+	// batchItemKeys, so at a K near the floor it writes more than K. Raise
+	// the floor to that, or size phase-2 batches by their items' keys, when
+	// a backend's entry limit comes near the floor.
+	//
 	// ponytail: no history move is counted, since no snapshot cut is
 	// recorded yet and a replaced ref moves nowhere. When cuts land, count
 	// the moves a replaced ref under a live cut makes in Replaced and the

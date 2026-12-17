@@ -41,8 +41,8 @@ func TestKeyBudget(t *testing.T) {
 	}
 	entries := base
 	entries.TxnEntries = 50
-	if k, _ := keyBudget(entries); k != 50-e {
-		t.Errorf("entry-bound K = %d, want %d", k, 50-e)
+	if k, err := keyBudget(entries); err != nil || k != 50-e {
+		t.Errorf("entry-bound K = %d, %v; want %d", k, err, 50-e)
 	}
 	// A read writes no entry: the entry floor is the fixed records and the
 	// floor's keys.
@@ -186,8 +186,8 @@ func runKeyFloor(t *testing.T, open func(testing.TB) kv.KV) {
 		if got > charged {
 			t.Errorf("%s wrote %d keys, over the Budget's %d", what, got, charged)
 		}
-		if exact && got != charged {
-			t.Errorf("%s at its items' worst wrote %d keys, want the Budget's %d", what, got, charged)
+		if exact && want != charged {
+			t.Errorf("%s at its items' worst: the Budget charges %d keys, want %d", what, charged, want)
 		}
 	}
 	one := func(file entity.FileID, refs ...entity.ChunkRef) FileCommit {
@@ -207,17 +207,35 @@ func runKeyFloor(t *testing.T, open func(testing.TB) kv.KV) {
 	a, c := chunk(1), chunk(2)
 	x, _ := f.commit(file, carry(a, c), ref(0, 3*mib, a, 1, 1))
 
-	// A ref of C adopts it, beside a file with no refs. The intent's delete,
+	// A ref of C adopts it, beside a file committing no refs. The intent's delete,
 	// two fences, the ref and its reverse key, C's record counted, X's
 	// record, and the block, owning no record, born retired: its record and
 	// its GC index key. Every item at its worst.
 	commit("one ref adopting a chunk", carry(c), []FileCommit{one(f2, ref(0, mib, c, 2, 2)), one(f1)},
 		9, budget.Block+2*budget.File+budget.NewRef, true)
+	// Beside two files committing no refs, a fence more: File pinned.
+	c2 := chunk(12)
+	f.commit(f3, carry(c2)) // C2's record names a live block, with no count
+	f.commit(f3, carry(chunk(13)), ref(0, mib, chunk(13), 1, 1))
+	commit("one ref adopting a chunk beside two files", carry(c2), []FileCommit{one(f2, ref(mib/2, mib/2, c2, 3, 3)), one(f1), one(f3)},
+		10, budget.Block+3*budget.File+budget.NewRef, true)
+
+	// Two refs adopting chunks of two live blocks: the intent's delete, the
+	// fence, per ref its ref, reverse key, chunk record and block record,
+	// and the block born retired. NewRef pinned apart from Block.
+	p1, p2, q1, q2 := chunk(14), chunk(15), chunk(16), chunk(17)
+	pf := f.file(2 * mib)
+	f.commit(pf, carry(p1, p2), ref(0, mib, p1, 1, 1))
+	f.commit(pf, carry(q1, q2), ref(mib, mib, q1, 1, 1))
+	two := f.file(mib)
+	commit("two refs adopting chunks of two blocks", carry(p2, q2), []FileCommit{one(two, ref(0, mib/2, p2, 1, 1), ref(mib/2, mib/2, q2, 1, 1))},
+		12, budget.Block+budget.File+2*budget.NewRef, true)
+
 	if rec, _ := f.chunkRec(c); rec.Block != x || rec.Refcount != 1 {
 		t.Errorf("C after its adoption = %+v, want owned by X, counted once", rec)
 	}
 
-	// The floor's commit: one chunk's ref inside A's, which it splits. The
+	// One chunk's commit splitting a ref: D's ref inside A's. The
 	// intent's delete, D's record repointed and counted, the fence, A's ref
 	// and reverse key deleted, two pieces and their reverse keys, A's record,
 	// D's ref and reverse key, the block record.
@@ -225,17 +243,17 @@ func runKeyFloor(t *testing.T, open func(testing.TB) kv.KV) {
 	commit("one chunk's commit splitting a ref", carry(d), []FileCommit{one(file, ref(mib, mib, d, 2, 2))},
 		14, budget.Block+budget.File+budget.NewRef+budget.Replaced, false)
 	if refs := f.refs(file); len(refs) != 3 || refs[1].Chunk != d {
-		t.Errorf("file's refs after the floor's commit = %+v, want A's split around D's", refs)
+		t.Errorf("file's refs after the split's commit = %+v, want A's split around D's", refs)
 	}
 
 	// Two chunks inside A's left piece: the second cuts a piece the first
-	// cut wrote, so Replaced is charged per cut. Over the floor's tally, a
+	// cut wrote, so Replaced is charged per cut. Over the split's tally, a
 	// record repointed, a cut and a ref more, each chunk counted.
 	g, h := chunk(6), chunk(7)
 	commit("two refs cutting one ref twice", carry(g, h), []FileCommit{one(file, ref(mib/4, 1, g, 3, 3), ref(mib/2, 1, h, 3, 3))},
 		24, budget.Block+budget.File+2*budget.NewRef+2*budget.Replaced, false)
 
-	// The floor's other commit: one ref adopting a chunk splits a ref. The
+	// The floor's commit: one ref adopting a chunk splits a ref. The
 	// intent's delete, the fence, the ref and its reverse key, the adopted
 	// record and its live block's, the cut's seven, the block born retired:
 	// its record and its GC index key. It writes the floor exactly.
