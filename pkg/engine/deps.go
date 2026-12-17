@@ -113,6 +113,9 @@ type Handle interface {
 // wrapped under the installation's current master key and bound to export
 // (RFC 5 Appendix B.2). The engine never holds the key: the composition root
 // draws and wraps it, and hands back only what seals.
+//
+// decision: nothing in a node takes one yet, so a node runs no salvage; the
+// offload feature flag, default off, adds it to Deps when it lands.
 type Salvage interface {
 	NewSeal(ctx context.Context, journal journal.JournalID, tag journal.ShareTag, export []byte) (Seal, error)
 }

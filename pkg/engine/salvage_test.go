@@ -213,7 +213,7 @@ func readExport(b, master []byte) (salvageExport, error) {
 		}
 		body := b[at : at+bn]
 		at += bn
-		raad := slices.Concat(header, r.file[:], binary.BigEndian.AppendUint64(nil, uint64(r.off)), r.version[:])
+		raad := slices.Concat(header, r.file[:], binary.BigEndian.AppendUint64(nil, uint64(r.off)), r.version[:], binary.BigEndian.AppendUint64(nil, uint64(len(x.records))))
 		nonce := body[len(body)-gcmNonce:]
 		if r.plain, err = k.Open(nil, nonce, body[:len(body)-gcmNonce], raad); err != nil {
 			return x, fmt.Errorf("open the record of %x at %d: %w", r.file, r.off, err)
@@ -442,10 +442,11 @@ func TestSalvageExportsTakeFreshKeysBoundToTheirRecords(t *testing.T) {
 	}
 }
 
-// An export ends in a sealed count of its records, so a copy cut between
-// records, missing a record, or with bytes past its end fails the reader:
-// a writer with no end record, or one counting other than the records it
-// wrote, fails the whole export here.
+// An export ends in a sealed count of its records, and each record is sealed
+// to its place, so a copy cut between records, missing a record, with one
+// copied over or moved past another, or with bytes past its end fails the
+// reader. A writer with no end record, counting other than the records it
+// wrote, or sealing no record's place fails the export's first read here.
 func TestSalvageExportEndsInASealedCountOfItsRecords(t *testing.T) {
 	j, _, _ := stranded(t)
 	s, master := salvageKey(t)
@@ -465,8 +466,8 @@ func TestSalvageExportEndsInASealedCountOfItsRecords(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the export: %v", err)
 	}
-	if len(x.records) < 2 || len(x.starts) != len(x.records)+1 {
-		t.Fatalf("the export holds %d records starting at %v, want at least two and one end", len(x.records), x.starts)
+	if len(x.records) < 3 || len(x.starts) != len(x.records)+1 {
+		t.Fatalf("the export holds %d records starting at %v, want at least three and one end", len(x.records), x.starts)
 	}
 	end := x.starts[len(x.starts)-1]
 	last := x.starts[len(x.starts)-2]
@@ -479,7 +480,9 @@ func TestSalvageExportEndsInASealedCountOfItsRecords(t *testing.T) {
 		{"cut between two records", b[:last], "no end record"},
 		{"its last record dropped", slices.Concat(b[:last], b[end:]), "the end record counts"},
 		{"a byte after its end", append(bytes.Clone(b), 0), "not the file's last bytes"},
-		{"its end record's count flipped", slices.Concat(b[:len(b)-gcmNonce-1], []byte{b[len(b)-gcmNonce-1] ^ 1}, b[len(b)-gcmNonce:]), "open the end record"},
+		{"its end record's count flipped", slices.Concat(b[:end+kindW+word], []byte{b[end+kindW+word] ^ 1}, b[end+kindW+word+1:]), "open the end record"},
+		{"its first record copied over its second", slices.Concat(b[:x.starts[1]], b[x.starts[0]:x.starts[1]], b[x.starts[2]:]), "open the record"},
+		{"its first two records swapped", slices.Concat(b[:x.starts[0]], b[x.starts[1]:x.starts[2]], b[x.starts[0]:x.starts[1]], b[x.starts[2]:]), "open the record"},
 	} {
 		if _, err := readExport(c.b, master); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("an export %s reads with %v, want %q", c.name, err, c.want)

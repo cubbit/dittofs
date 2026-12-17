@@ -24,11 +24,14 @@ import (
 //
 // Every integer is big-endian. The header up to the export ID is the export
 // the salvage key is bound to; each record's body is its bytes sealed by the
-// export's Seal with associated data header ‖ file ID ‖ offset ‖ version, in
-// the layout Seal documents. The end record's body is the count of records
-// before it (8) sealed with associated data header ‖ kind 2, so a reader
-// refuses a file with no end, a count that is not the records it read, or
-// bytes after the end: a copy cut between records is never read as whole.
+// export's Seal with associated data header ‖ file ID ‖ offset ‖ version ‖
+// index, the record's place in the export from 0 (8), in the layout Seal
+// documents. The end record's body is the count of records before it (8)
+// sealed with associated data header ‖ kind 2, so a reader refuses a file
+// with no end, a count that is not the records it read, a record copied over
+// or moved past another, or bytes after the end: a copy cut between records
+// is never read as whole. The kind bytes are not sealed: a reader refuses
+// any kind but these two, and an end record that does not open.
 //
 // decision: the format is the engine's own until RFC 26's recovery import
 // defines the reader, which then owns it. Each record holds one version, as a
@@ -63,7 +66,7 @@ const (
 	salvageFileMode fs.FileMode = 0o600
 )
 
-// salvageFS is the filesystem calls an export makes. The engine passes osFS;
+// salvageFS is the filesystem calls an export makes. osFS is the real one;
 // a check passes a recorder around it, so the syncs and the rename are
 // asserted to reach the filesystem.
 type salvageFS interface {
@@ -217,7 +220,7 @@ func writeRecords(ctx context.Context, h Handle, seal Seal, header []byte, f sal
 	var count uint64
 	buf := make([]byte, salvagePiece+salvageSealRoom)
 	head := make([]byte, 0, salvageRecordHeadW)
-	aad := make([]byte, 0, len(header)+salvageIDW+salvageOffW+salvageVersionW)
+	aad := make([]byte, 0, len(header)+salvageIDW+salvageOffW+salvageVersionW+salvageOffW)
 	for fid := range h.Files() {
 		b := fid.Bytes()
 		exts, err := h.Extents(fid)
@@ -246,6 +249,7 @@ func writeRecords(ctx context.Context, h Handle, seal Seal, header []byte, f sal
 				aad = append(aad, b[:]...)
 				aad = binary.BigEndian.AppendUint64(aad, uint64(r.Extent.Off))
 				aad = append(aad, v[:]...)
+				aad = binary.BigEndian.AppendUint64(aad, count)
 				body := seal.Seal(p[:0], aad, p[:r.Extent.Len])
 
 				head = append(head[:0], salvageRecord)

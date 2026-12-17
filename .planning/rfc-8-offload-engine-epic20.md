@@ -140,7 +140,7 @@ cited by number and title and not copied.
 | rule 8, **Real dependencies for properties of those dependencies** ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T20.1, T20.3 | the export on a real directory, its syncs and renames asserted through a pass-through recorder around the real filesystem calls (D7); `Forget` over the first part's real journal on a real directory for the restart leg; the path check's Linux readers over recorded `mountinfo` and `sysfs` trees |
 | rule 9, **Code comment conventions** ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T20.1 to T20.8 | RFC 1 §3's salvage `ponytail:` (every held extent) and `decision:` (after serving) at the export; this epic's markers, each named in §4 |
 | rule 10, **A test must be able to fail** ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | all | every test names the planted break it catches; R1's "never folded" is a review rule, which the rule leaves as one |
-| rule 11, **A symbol is exported only if the RFC's interface uses it** | T20.1, T20.2, T20.7, T20.8 | exported: `Deps.SalvagePath`; `Deps.Salvage` with `Salvage` and `Seal` (RFC 1 §3's export, D5); `ShareSettings.OffloadAgeAlert` (RFC 13 Appendix B, D9); `Deps.MaterialInUse` (D10); `offload.Stats.OffloadedBytes`, read by the engine across its own package boundary (D11); the content wiring's two constructors. `offloadHealth`, the drain ring and the export writer are unexported |
+| rule 11, **A symbol is exported only if the RFC's interface uses it** | T20.1, T20.2, T20.7, T20.8 | exported: `Deps.SalvagePath`; `Salvage` and `Seal` (RFC 1 §3's export, D5), which `Deps` takes only behind the offload feature flag; `ShareSettings.OffloadAgeAlert` (RFC 13 Appendix B, D9); `Deps.MaterialInUse` (D10); `offload.Stats.OffloadedBytes`, read by the engine across its own package boundary (D11); the content wiring's two constructors. `offloadHealth`, the drain ring and the export writer are unexported |
 | rule 12, **Each subtask creates only what it declares** | all | `Handle.Extents` joins `Handle` with the export that first calls it (T20.2); each `Deps` member with its first caller; `ScopeNamespace` joins the first part's scope aliases with `material_destroyed` (T20.8) |
 
 ## 3. Requirements and invariants
@@ -311,10 +311,12 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
   wrap, length-prefixed), a sequence of records, and one end record. Each record is a kind byte
   (1), the `FileID` (16 bytes), the offset and length (8 bytes each, big-endian), the content
   version as the journal's opaque bytes, and the body sealed with associated data
-  `header ‖ FileID ‖ offset ‖ version`. The end record is a kind byte (2) and a body sealing the
+  `header ‖ FileID ‖ offset ‖ version ‖ index`, the index the record's place in the export from 0
+  (8 bytes), so a record copied over or moved past another fails to open. The end record is a kind byte (2) and a body sealing the
   count of records before it (8 bytes) with associated data `header ‖ 2`, so a reader refuses a
   file with no end record, a count other than the records it read, or bytes after the end: a copy
-  cut between records is never read as a whole export. A record covers at most 1 MiB
+  cut between records is never read as a whole export. The kind bytes are not sealed: a reader
+  refuses any other kind, and an end record that does not open. A record covers at most 1 MiB
   and one `Held` range of `ReadAt`, which is where the version comes from. A range of a listed
   extent that `ReadAt` reports `missing`, or a read error, fails the export, naming the file and the
   range: an export with a gap is not one of "every held extent" (RFC 1 §3), and the `Forget` after
@@ -437,7 +439,7 @@ On `feat/storage-v2`.
 
 ```text
 pkg/engine/
-  deps.go                 T20.1 Deps.SalvagePath; T20.2 Deps.Salvage, Salvage, Seal, Handle.Extents; T20.8 Deps.MaterialInUse
+  deps.go                 T20.1 Deps.SalvagePath; T20.2 Salvage, Seal, Handle.Extents (Deps.Salvage behind the offload flag); T20.8 Deps.MaterialInUse
   types.go                T20.7 ShareSettings.OffloadAgeAlert
   share.go                T20.7 validShare refuses a non-positive OffloadAgeAlert (the first part's file)
   policy.go               T20.4 offloadHealth, RFC 8 §3.1's health (D2)
@@ -520,7 +522,9 @@ test/journal/trace.yaml   T20.3 "stranded tag salvaged after serving": its reaso
 
 - **Track:** A. **Depends on:** S2. S5's salvage-key wrap.
 - **Covers:** R26, R27, R28, R29.
-- **Deliverables:** `Deps.Salvage Salvage` with `Salvage` and `Seal` (D5), refused nil by `New`;
+- **Deliverables:** `Salvage` and `Seal` (D5), with no `Deps.Salvage` yet: a node takes one only
+  behind the offload feature flag, default off, which the integration epic wires, so a default node
+  is as without salvage;
   in `internal/node/content/salvage.go`, its implementation over `keys.SalvageWrapper` and the
   block AEAD, with D5's `decision:` on the configuration. `Handle.Extents(id journal.FileID)
   ([]journal.Extent, error)`, as `*journal.Handle` has it, and `FakeHandle.Extents` with an "agrees

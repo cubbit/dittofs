@@ -32,7 +32,8 @@ type Salvage struct {
 //
 // decision: Compose does not build one, so a node runs no salvage and its
 // engine is as without it. The offload feature flag, default off, wires
-// Keys' wrapper in when it lands, and only when it is on.
+// Keys' wrapper in when it lands, and only when it is on. Keys.Settings lists
+// shares and namespaces for that wrapper alone.
 func NewSalvage(wrapper func(ctx context.Context, j journal.JournalID, tag journal.ShareTag) (keys.SalvageWrapper, func(), error)) Salvage {
 	return Salvage{wrapper: wrapper}
 }
