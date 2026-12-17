@@ -948,7 +948,10 @@ func (v clients) Active(ctx context.Context, c entity.ClientID) error {
 	return v.t.active(Caller{Client: c})
 }
 
-// status is what c's revoked set and the grace instances it owes report.
+// status is what c's revoked set and the grace instances it owes report. A
+// revoked reference still held is not reported yet: a revoke enters the set
+// before it releases the state, and until then resolve answers it held, so a
+// client told of it would be refused the free.
 //
 // ponytail: a scan of every revoked reference, O(revoked), per renewal; the
 // set is empty unless something was revoked and not yet freed. Count each
@@ -962,8 +965,9 @@ func (t *Table) status(c entity.ClientID) ClientStatus {
 	s.ReclaimNeeded = len(s.Reclaim) > 0
 	t.idx.Lock()
 	defer t.idx.Unlock()
-	for _, r := range t.revoked {
-		if r.client == c {
+
+	for k, r := range t.revoked {
+		if _, held := t.refs[k]; r.client == c && !held {
 			s.AdminRevoked = s.AdminRevoked || r.cause == RevokedByAdmin
 			s.RecallableRevoked = s.RecallableRevoked || r.cause == RevokedGrant
 		}
