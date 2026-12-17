@@ -140,15 +140,16 @@ func TestOffloadDuePutsAFailingFileAlone(t *testing.T) {
 	nearly := dirtyFile{ID: entity.NewFileID(), Dirty: 1, Oldest: stale, Failures: failingPasses - 1}
 	healthy := dirtyFile{ID: entity.NewFileID(), Dirty: 1, Oldest: stale.Add(2 * time.Second)}
 
-	passes := offloadDue(testNow, journalStats{Workers: testWorkers}, []shareView{view(healthy, failing, nearly)})
+	sv := view(healthy, failing, nearly)
+	passes := offloadDue(testNow, journalStats{Workers: testWorkers}, []shareView{sv})
 
 	var got []string
 	for _, p := range passes {
 		got = append(got, fmt.Sprint(p.Files))
 	}
 	for i, p := range passes {
-		if p.Limit != testWorkers*testTarget || p.Widen != testTarget {
-			t.Errorf("pass %d: limit %d, widen %d; want %d, %d", i, p.Limit, p.Widen, testWorkers*testTarget, testTarget)
+		if p.Share != sv.Share || p.Limit != testWorkers*testTarget || p.Widen != testTarget {
+			t.Errorf("pass %d: share %v, limit %d, widen %d; want %v, %d, %d", i, p.Share, p.Limit, p.Widen, sv.Share, testWorkers*testTarget, testTarget)
 		}
 	}
 	alone := fmt.Sprint([]passFile{{ID: failing.ID, Oldest: failing.Oldest}})
@@ -215,8 +216,8 @@ func TestOffloadDueKeepsSharesApart(t *testing.T) {
 		if p.Share != sv.Share || len(p.Files) != 1 || p.Files[0].ID != sv.Files[0].ID {
 			t.Errorf("pass %d: share %v files %v, want share %v file %v", i, p.Share, p.Files, sv.Share, sv.Files[0].ID)
 		}
-		if want := int64(testWorkers) * sv.Target; p.Limit != want {
-			t.Errorf("pass %d: limit %d, want %d", i, p.Limit, want)
+		if want := int64(testWorkers) * sv.Target; p.Limit != want || p.Widen != sv.Target {
+			t.Errorf("pass %d: limit %d, widen %d; want %d, %d", i, p.Limit, p.Widen, want, sv.Target)
 		}
 	}
 }

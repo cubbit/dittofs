@@ -76,7 +76,7 @@ type fileEntry struct {
 	//
 	// ponytail: an estimate. An overwrite counts twice and a truncate or
 	// deallocation does not lower it, so a file can be offered early; a
-	// write replayed after a restart is not counted, and the count goes with
+	// write replayed or rebuilt after a restart is not counted, and the count goes with
 	// the entry once the file holds nothing pending, about one existence
 	// commit after its last write, so a file written slower than a block
 	// target per commit window is offered late, by the age trigger alone.
