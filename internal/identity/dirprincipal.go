@@ -20,7 +20,8 @@ import (
 
 // remappedSpec counts the directory principals minted with an allocated uid
 // or gid in place of the entry's: 0 or 65534, which root and anonymous hold,
-// or one another principal already holds.
+// 4294967295, which no principal holds, or one another principal already
+// holds.
 var remappedSpec = metrics.Spec{
 	Name:   "identity_mints_remapped_total",
 	Help:   "Directory principals minted with an allocated uid or gid in place of the entry's reserved or held one, by kind.",
@@ -461,7 +462,8 @@ func (s *Server) mintDir(ctx context.Context, st *State, entries []directory.Ans
 // dirSpellings is the spellings a's record is minted with and what the mint
 // allocates: the entry's ID; its SID, or a RID for none; its uidNumber, or a
 // group's gidNumber, or an allocated one for none, for 0 or 65534, which
-// root and anonymous hold (RFC 18 §2.3, §4.3), or for one held reports
+// root and anonymous hold, for 4294967295, which no principal holds (RFC 18
+// §2.3, §4.3), or for one held reports
 // another principal holds. from is the entry's number an allocated one
 // replaced, nil when none was.
 //
@@ -488,7 +490,7 @@ func dirSpellings(a directory.Answer, rng entity.IDRange, held func(entity.Proto
 		num, scheme = a.GID, entity.SchemeGID
 	}
 	if num != nil {
-		if _, reserved := reservedIDs[*num]; !reserved {
+		if _, reserved := reservedIDs[*num]; !reserved && *num != entity.NoID {
 			id := entity.ProtocolID{Scheme: scheme, Value: strconv.FormatUint(uint64(*num), 10)}
 			taken, err := held(id)
 			if err != nil {

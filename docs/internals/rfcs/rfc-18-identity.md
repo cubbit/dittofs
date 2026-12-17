@@ -336,7 +336,8 @@ the API returns it as [RFC 23 §5.2](rfc-23-control-plane.md#5.2%20Roles) says.
 3. A uid or gid the operator assigns, or the directory supplies, **MAY** be any
    value no current principal holds. 0 is root's and 65534 anonymous's
    (§2.1): neither is ever allocated, and either is refused for any other
-   principal. A directory entry whose `uidNumber` or `gidNumber` is one of them,
+   principal. 4294967295 is no principal's uid or gid. A directory entry
+   whose `uidNumber` or `gidNumber` is one of these three,
    or one another principal already holds, gets an allocated one instead, and
    the mint is counted (`identity_mints_remapped_total`, §9.2): failing the
    mint would refuse more than that entry, since a user mints in one batch with

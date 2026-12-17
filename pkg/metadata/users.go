@@ -466,11 +466,12 @@ func expected(stored, expect uint64) error {
 }
 
 // validIDs refuses a scheme the principal's kind may not carry, an empty
-// spelling, a UID or GID not in canonical decimal or reserved to root (0) or
-// anonymous (65534), a linked SID on any spelling but krb or one that is
-// not a domain account's, and a second ID of one scheme: a principal has at most one
-// spelling per scheme, so fileSpellings' check that a scheme is held and
-// keepSID's that the old SID is kept each pin the one spelling.
+// spelling, a UID or GID not in canonical decimal, reserved to root (0) or
+// anonymous (65534), or (uid_t)-1 (entity.NoID), a linked SID on any
+// spelling but krb or one that is not a domain account's, and a second ID of
+// one scheme: a principal has at most one spelling per scheme, so
+// fileSpellings' check that a scheme is held and keepSID's that the old SID
+// is kept each pin the one spelling.
 func validIDs(ids entity.ProtocolIDs, schemes ...entity.ProtocolScheme) error {
 	for i, id := range ids {
 		if !slices.Contains(schemes, id.Scheme) || id.Value == "" {
@@ -486,6 +487,9 @@ func validIDs(ids entity.ProtocolIDs, schemes ...entity.ProtocolScheme) error {
 			}
 			if n == 0 || n == 65534 {
 				return merrs.NewInvalidArgumentError(id.Scheme.String() + " " + id.Value + " is root's or anonymous's, held by rule")
+			}
+			if n == entity.NoID {
+				return merrs.NewInvalidArgumentError(id.Scheme.String() + " " + id.Value + " is (uid_t)-1, no principal's")
 			}
 		}
 		if slices.ContainsFunc(ids[:i], func(o entity.ProtocolID) bool { return o.Scheme == id.Scheme }) {

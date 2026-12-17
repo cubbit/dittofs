@@ -228,6 +228,9 @@ func (s Settings) Validate() error {
 	if s.IDRange.Lo > s.IDRange.Hi {
 		return fmt.Errorf("id_range: low end %d above high end %d", s.IDRange.Lo, s.IDRange.Hi)
 	}
+	if s.IDRange.Hi >= entity.NoID {
+		return fmt.Errorf("id_range: high end %d reaches %d, which is no principal's uid or gid", s.IDRange.Hi, uint32(entity.NoID))
+	}
 	if s.DirectoryStaleGrace < 0 {
 		return fmt.Errorf("directory_stale_grace: %v is negative", s.DirectoryStaleGrace)
 	}
