@@ -83,7 +83,7 @@ type Env struct {
 	// decision: Settle is synctest.Wait, so an opener that gives it runs the
 	// rows under synctest.Test; a goroutine blocked other than durably (a
 	// lock held across a store call, a channel made outside the bubble)
-	// delays it. Outside a bubble nothing shows when every goroutine is
+	// holds it, for good if that goroutine stays blocked. Outside a bubble nothing shows when every goroutine is
 	// blocked, so an opener over a real store could give only a real-time
 	// grace: its positive checks would fail on a slow host and its negative
 	// checks pass. A real-store opener overturns it: run the rows that settle

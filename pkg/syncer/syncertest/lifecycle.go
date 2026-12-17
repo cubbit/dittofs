@@ -385,15 +385,13 @@ func closeWaitsForTransfers(t *testing.T, e Env) {
 	relGet, ok := e.Faults.Hold(remote.DirGet, ranges[1].Range.Off, 1)
 	given(t, ok, fmt.Sprintf("a hold of a get at body byte %d", ranges[1].Range.Off))
 
-	closed := make(chan struct{})
-
 	ucs := chunks(e, "uploaded", 1)
 	up := e.NewPut(seqOf(ucs))
 	upStarted, upDone := make(chan struct{}), make(chan struct{})
 
 	var (
 		upErr  error
-		upOnce sync.Once // a pool calling attempt again reaches the assertions, not a double close
+		upOnce sync.Once // a pool calling attempt again does not close upStarted twice
 	)
 
 	go func() {
@@ -443,6 +441,8 @@ func closeWaitsForTransfers(t *testing.T, e Env) {
 	}()
 
 	e.Wait(first)
+
+	closed := make(chan struct{})
 
 	var closeErr error
 
