@@ -65,9 +65,9 @@ var fixtureInstall = journal.InstallationID{'e', 'n', 'g', 'i', 'n', 'e'}
 var fixtureSettings = journal.Settings{Streams: 2, SpareTarget: 2}
 
 // fixtureDefaultMaxBytes is the journal maximum the fixture opens with when
-// a test names none: large enough for every row, and independent of the host
-// filesystem's size.
-const fixtureDefaultMaxBytes = 4 << 30
+// a test names none: large enough for every row's spares and writes, and
+// independent of the host filesystem's size.
+const fixtureDefaultMaxBytes = 64 << 30
 
 // SegmentCap is the format's segment size, in bytes: what every segment the
 // fixture's journal opens gives unless the row names another with
