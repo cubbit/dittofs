@@ -211,7 +211,7 @@ func (e *Engine) Truncate(ctx context.Context, s entity.ShareID, f entity.FileID
 	}
 
 	grow, err := e.stageAnswering(ctx, r, func(fe *fileEntry) (journal.Version, error) {
-		return b.h.Truncate(ctx, fileID(f), size)
+		return b.h.Truncate(withSuspend(ctx, r.suspend), fileID(f), size)
 	}, opTruncate, journal.Extent{Off: size}, func(fe *fileEntry) bool {
 		current, _ := replaySize(committed, fe.ops)
 
@@ -259,7 +259,7 @@ func (e *Engine) Deallocate(ctx context.Context, s entity.ShareID, f entity.File
 			return journal.Version{}, err
 		}
 
-		return b.h.Deallocate(ctx, fileID(f), x)
+		return b.h.Deallocate(withSuspend(ctx, r.suspend), fileID(f), x)
 	}, opDeallocate, x, nil); err != nil {
 		e.release(r, false)
 		return err
@@ -313,6 +313,7 @@ func (e *Engine) Delete(ctx context.Context, s entity.ShareID, f entity.FileID) 
 	if err != nil {
 		return nil, undropped(err)
 	}
+	r.suspend = Suspended(ctx)
 
 	// decision: a journal that answers its Delete read-only is unavailable,
 	// not retry-later as other calls are: it may have turned read-only while
@@ -321,7 +322,7 @@ func (e *Engine) Delete(ctx context.Context, s entity.ShareID, f entity.FileID) 
 	// journal tells a Delete it refused from one it dropped and lost.
 	readOnly := false
 	v, err := refusing(ctx, e, b, true, func() (journal.Version, error) {
-		v, err := b.h.Delete(ctx, fileID(f))
+		v, err := b.h.Delete(withSuspend(ctx, r.suspend), fileID(f))
 		readOnly = errors.Is(err, journal.ErrJournalReadOnly)
 		return v, err
 	})
@@ -334,7 +335,7 @@ func (e *Engine) Delete(ctx context.Context, s entity.ShareID, f entity.FileID) 
 	}
 	r.v = v
 	e.issued(b.vl, v)
-	op := entity.RemoveOp{Kind: entity.RemoveRelease, Extent: r.x, Version: entity.JournalVersion(v.Bytes()), Time: r.at}
+	op := entity.RemoveOp{Kind: entity.RemoveRelease, Extent: r.x, Version: entity.JournalVersion(v.Bytes()), Time: r.at, Suspend: r.suspend}
 	switch err := e.tryPhase1(ctx, r, op); {
 	case err == nil:
 		return nil, nil
@@ -540,7 +541,7 @@ func (e *Engine) keepSize(
 		return nil
 	}
 
-	v, err := r.b.h.Truncate(ctx, fileID(r.f), size)
+	v, err := r.b.h.Truncate(withSuspend(ctx, r.suspend), fileID(r.f), size)
 	if err != nil {
 		return err
 	}
@@ -555,6 +556,15 @@ func (e *Engine) keepSize(
 	e.issued(r.b.vl, v)
 
 	return nil
+}
+
+// withSuspend returns ctx carrying m as the suspended times the journal
+// records on the call's removal or clone record; ctx itself when m is zero.
+func withSuspend(ctx context.Context, m entity.TimeMask) context.Context {
+	if m == 0 {
+		return ctx
+	}
+	return journal.WithSuspended(ctx, journal.TimeMask(m))
 }
 
 // replaySize is the size the file's operations leave over committed: a

@@ -184,22 +184,12 @@ type suspendedKey struct{}
 // Clone or Copy called with it leaves alone, as WriteOpts.Suspend is a
 // write's: those the open the call came through suspended. Of them only the
 // modification time is one these calls move; the change time moves whatever
-// m names.
+// m names. The journal records the mask on the call's removal or clone
+// record, so a replayed or rebuilt operation leaves them alone too.
 //
 // decision: the mask rides the context, as the admitted hook does, rather
 // than a parameter of each of the four calls, which every caller of them
 // would pass as none. Make it a parameter if a second option joins it.
-//
-// decision: only the journal's removal and clone records lack the mask, so a
-// truncate, deallocate or clone replayed or rebuilt at a start, a grow
-// included (stageGrow), moves the modification time. A suspended write is not
-// in this gap: its record holds modification time 0, and replay keeps it
-// (stageWrite), except above a clone marker, where rebuildMarker stages every
-// write as moving it, a client write outside the extent included, since its
-// record is not told from a copy's. So a persistent open (RFC 14 §2.2),
-// whose mask outlives a crash, can see its frozen Modify move after one, for
-// an operation still uncommitted then. Overturned once those records carry
-// the mask.
 func WithSuspended(ctx context.Context, m entity.TimeMask) context.Context {
 	return context.WithValue(ctx, suspendedKey{}, m)
 }

@@ -84,16 +84,18 @@ func (e *Engine) rebuildRun(o *opened, db *binding, dst entity.FileID, spec jour
 // the one its record carries, as the entry keeps one time per operation.
 // Carry the record's time in the entry if a client is seen reading a write's
 // time moved by a restart.
-func (e *Engine) rebuildMarker(ctx context.Context, o *opened, b *binding, f entity.FileID, spec journal.CloneSpec, v journal.Version, above []replayStep) error {
+func (e *Engine) rebuildMarker(ctx context.Context, o *opened, b *binding, f entity.FileID, spec journal.CloneSpec, v journal.Version, suspend entity.TimeMask, above []replayStep) error {
 	c, err := e.rebuildRun(o, b, f, spec)
 	if err != nil {
 		return err
 	}
+	c.suspend = suspend
 
 	r, err := e.guard(ctx, b, f, entity.RemoveClone, c.rd.Extent)
 	if err != nil {
 		return fmt.Errorf("engine: start: rebuild the clone into file %v: %w", f, err)
 	}
+	r.suspend = suspend
 	var inserted []journal.Version // the versions of the operations this rebuild put on the entry
 	o.undoRebuilds = append(o.undoRebuilds, func() {
 		fe := e.files.lockFor(f)
@@ -122,11 +124,11 @@ func (e *Engine) rebuildMarker(ctx context.Context, o *opened, b *binding, f ent
 		}
 
 		copied := s.extent.Off >= dx.Off && opEnd(s.extent) <= opEnd(dx)
-		// decision: a rebuilt clone moves the modification time whatever it
-		// suspended: its phase 1 runs with no mask, as the journal's clone record
-		// carries none; see WithSuspended.
+		// A write's recorded modification time of 0 leaves Modify alone, as
+		// one suspended through its open does, a rebuilt clone's copies
+		// included.
 		fe.insert(pendingOp{version: s.version, kind: opWrite, extent: s.extent, at: r.at,
-			setsMtime: true, lost: s.lost, over: s.over, copy: copied})
+			setsMtime: s.mtime != 0, lost: s.lost, over: s.over, copy: copied})
 		inserted = append(inserted, s.version)
 
 		if copied {

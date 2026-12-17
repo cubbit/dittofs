@@ -217,6 +217,7 @@ type replayStep struct {
 	kind    journal.ChangeKind // ChangeWrite for a merged write, else the marker's kind
 	extent  journal.Extent
 	mtime   int64           // the write's modification time in nanoseconds, 0 when none is known
+	suspend entity.TimeMask // the times a removal or clone marker leaves alone
 	lost    []entity.Extent // the runs of the write the journal lost after its sync
 	over    []entity.Extent // the runs where the held pieces superseded another write above applied
 	clone   *journal.CloneSpec
@@ -277,6 +278,7 @@ func stepsOf(changes []journal.Change) []replayStep {
 				version: c.Version,
 				kind:    c.Kind,
 				extent:  c.Extent,
+				suspend: entity.TimeMask(c.Suspend),
 				clone:   c.Clone,
 			})
 		}
@@ -349,7 +351,7 @@ func (r *replayer) clone(ctx context.Context, s replayStep, above []replayStep) 
 		return nil
 	}
 
-	return r.e.rebuildMarker(ctx, r.o, r.b, r.f, *s.clone, s.version, above)
+	return r.e.rebuildMarker(ctx, r.o, r.b, r.f, *s.clone, s.version, s.suspend, above)
 }
 
 // apply applies step s.
@@ -420,19 +422,21 @@ func (r *replayer) stageWrite(s replayStep) {
 
 // stageGrow adds a truncate at or above the file's size, which masks nothing
 // and commits as a write does, setting the modification time to the
-// restart's.
-//
-// decision: a grow suspended by its open moves the modification time here
-// too, as the journal records no mask; see WithSuspended.
+// restart's unless the recorded mask suspended it.
 func (r *replayer) stageGrow(s replayStep) {
+	mtime := r.now
+	if s.suspend&entity.TimeModify != 0 {
+		mtime = time.Time{}
+	}
 	r.batch = append(r.batch, pendingOp{
-		version: s.version,
-		kind:    opTruncate,
-		extent:  journal.Extent{Off: s.extent.Off},
-		at:      r.now,
-		grow:    true,
+		version:   s.version,
+		kind:      opTruncate,
+		extent:    journal.Extent{Off: s.extent.Off},
+		at:        r.now,
+		grow:      true,
+		setsMtime: s.suspend&entity.TimeModify == 0,
 	})
-	r.mtimes = append(r.mtimes, r.now)
+	r.mtimes = append(r.mtimes, mtime)
 	r.size = s.extent.Off
 }
 
@@ -565,6 +569,7 @@ func (r *replayer) remove(
 		Kind:    kind,
 		Extent:  x,
 		Time:    r.now,
+		Suspend: s.suspend,
 	}
 
 	err = r.e.d.Existence.Remove(ctx, r.b.share.ID, r.f, 0, op, nil, r.marksWrite(marks))
