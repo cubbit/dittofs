@@ -34,8 +34,7 @@ var _ = [b2Waiters - b2Queued*b2MaxFlows]struct{}{}
 // nothing allocates and no flow's queue empties, which would reset its
 // deficit (RFC 3 §2.9). Under flows=debt every flow is put one quantum in
 // debt before the timer, and each Done reports the charge plus one quantum,
-// so every pass leaves the flow in debt, parked in the wheel but for a
-// pass a quantum's worth of passes apart, whatever b.N.
+// so every pass leaves the flow in debt, whatever b.N.
 //
 // decision: B2 times the scheduler alone, not a dispatch through the pool.
 // Through the pool a dispatch also wakes the waiting caller's goroutine,
