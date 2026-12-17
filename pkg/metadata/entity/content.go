@@ -265,7 +265,10 @@ type Budget struct {
 	K int // the most keys one transaction may write
 	// NewRef is a ref the commit writes: the ref, its reverse key, and its
 	// chunk record written twice, repointed to the block and then counted,
-	// or once with the record of the live block it is adopted from.
+	// or once with the record of the live block it is adopted from. A ref
+	// that refs committed since its plan cut into several written parts
+	// takes a ref and a reverse key more for each further part; the commit
+	// applies only the files that fit K then.
 	NewRef int
 	// Replaced is each cut a new ref makes in an existing ref, a piece this
 	// commit wrote included: the ref's delete and its reverse key's, at
