@@ -16,15 +16,19 @@ import (
 )
 
 // The salvage export's format (RFC 1 §3). A file holds a header, then one
-// record per sealed piece:
+// record per sealed piece, then one end record:
 //
 //	header: format (1) ‖ journal ID (16) ‖ tag (4) ‖ export ID (16) ‖ wrap length (4) ‖ wrap
-//	record: file ID (16) ‖ offset (8) ‖ length (8) ‖ version length (4) ‖ version ‖ body length (4) ‖ body
+//	record: kind 1 (1) ‖ file ID (16) ‖ offset (8) ‖ length (8) ‖ version length (4) ‖ version ‖ body length (4) ‖ body
+//	end:    kind 2 (1) ‖ body length (4) ‖ body
 //
 // Every integer is big-endian. The header up to the export ID is the export
-// the salvage key is bound to; each body is the record's bytes sealed by the
+// the salvage key is bound to; each record's body is its bytes sealed by the
 // export's Seal with associated data header ‖ file ID ‖ offset ‖ version, in
-// the layout Seal documents.
+// the layout Seal documents. The end record's body is the count of records
+// before it (8) sealed with associated data header ‖ kind 2, so a reader
+// refuses a file with no end, a count that is not the records it read, or
+// bytes after the end: a copy cut between records is never read as whole.
 //
 // decision: the format is the engine's own until RFC 26's recovery import
 // defines the reader, which then owns it. Each record holds one version, as a
@@ -32,6 +36,9 @@ import (
 // §2.5's "older versions included" then needs.
 const (
 	salvageFormat   = 1
+	salvageRecord   = 1 // a record's kind byte
+	salvageEnd      = 2 // the end record's kind byte
+	salvageKindW    = 1
 	salvageFormatW  = 1  // the format byte
 	salvageIDW      = 16 // a journal, export or file ID
 	salvageTagW     = 4  // a tag
@@ -43,7 +50,7 @@ const (
 	// its wrap.
 	salvageExportW = salvageFormatW + salvageIDW + salvageTagW + salvageIDW
 	// salvageRecordHeadW is a record's bytes before its body.
-	salvageRecordHeadW = salvageIDW + 2*salvageOffW + salvageLenW + salvageVersionW + salvageLenW
+	salvageRecordHeadW = salvageKindW + salvageIDW + 2*salvageOffW + salvageLenW + salvageVersionW + salvageLenW
 
 	// salvagePiece is the most of a held range one record covers, so an export
 	// reads through one buffer of it whatever an extent's length.
@@ -204,8 +211,10 @@ func (s salvager) export(ctx context.Context, j Journal, id journal.JournalID, f
 
 // writeRecords writes one sealed record per held piece of every file h's tag
 // holds, at most salvagePiece bytes and one held range each, reading through
-// one buffer that each record is sealed in place in.
+// one buffer that each record is sealed in place in, then the end record
+// sealing their count.
 func writeRecords(ctx context.Context, h Handle, seal Seal, header []byte, f salvageFile) error {
+	var count uint64
 	buf := make([]byte, salvagePiece+salvageSealRoom)
 	head := make([]byte, 0, salvageRecordHeadW)
 	aad := make([]byte, 0, len(header)+salvageIDW+salvageOffW+salvageVersionW)
@@ -239,7 +248,8 @@ func writeRecords(ctx context.Context, h Handle, seal Seal, header []byte, f sal
 				aad = append(aad, v[:]...)
 				body := seal.Seal(p[:0], aad, p[:r.Extent.Len])
 
-				head = append(head[:0], b[:]...)
+				head = append(head[:0], salvageRecord)
+				head = append(head, b[:]...)
 				head = binary.BigEndian.AppendUint64(head, uint64(r.Extent.Off))
 				head = binary.BigEndian.AppendUint64(head, uint64(r.Extent.Len))
 				head = binary.BigEndian.AppendUint32(head, salvageVersionW)
@@ -252,8 +262,18 @@ func writeRecords(ctx context.Context, h Handle, seal Seal, header []byte, f sal
 					return err
 				}
 				off += r.Extent.Len
+				count++
 			}
 		}
 	}
-	return nil
+	aad = append(aad[:0], header...)
+	aad = append(aad, salvageEnd)
+	body := seal.Seal(buf[:0], aad, binary.BigEndian.AppendUint64(buf[:0], count))
+	head = append(head[:0], salvageEnd)
+	head = binary.BigEndian.AppendUint32(head, uint32(len(body)))
+	if _, err := f.Write(head); err != nil {
+		return err
+	}
+	_, err := f.Write(body)
+	return err
 }

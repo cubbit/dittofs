@@ -168,8 +168,6 @@ func New(d Deps) (*Engine, error) {
 		{"Clock", d.Clock == nil},
 		{"Logger", d.Logger == nil},
 		{"Tracer", d.Tracer == nil},
-
-		{"Salvage", d.Salvage == nil},
 	} {
 		if m.missing {
 			return nil, fmt.Errorf("engine: Deps.%s is missing", m.name)

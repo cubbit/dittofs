@@ -41,8 +41,12 @@ const (
 	tagW          = 4
 	exportBound   = formatW + idW + tagW + idW // format, journal ID, tag, export ID: what the salvage key is bound to
 	offW          = 8
-	recordHead    = idW + 2*offW // file ID, offset, length
-	word          = 4            // a length word
+	kindW         = 1
+	recordKind    = 1
+	endKind       = 2
+	recordHead    = kindW + idW + 2*offW // kind, file ID, offset, length
+	countW        = 8                    // the end record's count of records
+	word          = 4                    // a length word
 	gcmNonce      = 12
 	salvageKind   = "salvage-key" // RFC 5 Appendix B.2's kind of a salvage key's wrap
 	storedWrapMin = 1 + 2 + word  // provider kind, master-key ID length, wrap length
@@ -108,11 +112,15 @@ type salvageExport struct {
 	tag     uint32
 	key     []byte
 	records []salvageRecord
+	// starts is where each record begins in the file, the end record last.
+	starts []int
 }
 
 // readExport reads b, an export file, unwrapping its salvage key with master
 // under RFC 5's salvage-key associated data and opening each record under
-// header ‖ file ID ‖ offset ‖ version, as nothing of the seal is kept.
+// header ‖ file ID ‖ offset ‖ version, as nothing of the seal is kept. It
+// refuses a file whose end record is missing, does not open under header ‖
+// kind, counts other than the records before it, or has bytes after it.
 func readExport(b, master []byte) (salvageExport, error) {
 	var x salvageExport
 	if len(b) < exportBound+word || b[0] != exportFormat {
@@ -158,15 +166,39 @@ func readExport(b, master []byte) (salvageExport, error) {
 		return x, err
 	}
 
-	for at < len(b) {
-		var r salvageRecord
-		if len(b) < at+recordHead+word {
-			return x, errors.New("a record head runs past the file")
+	for {
+		if at == len(b) {
+			return x, errors.New("no end record: the export is cut short")
 		}
+		x.starts = append(x.starts, at)
+		if b[at] == endKind {
+			if len(b) < at+kindW+word {
+				return x, errors.New("an end record head runs past the file")
+			}
+			bn := int(binary.BigEndian.Uint32(b[at+kindW:]))
+			at += kindW + word
+			if len(b) != at+bn || bn < gcmNonce {
+				return x, errors.New("the end record is not the file's last bytes")
+			}
+			body := b[at:]
+			count, err := k.Open(nil, body[len(body)-gcmNonce:], body[:len(body)-gcmNonce], append(slices.Clone(header), endKind))
+			if err != nil {
+				return x, fmt.Errorf("open the end record: %w", err)
+			}
+			if len(count) != countW || binary.BigEndian.Uint64(count) != uint64(len(x.records)) {
+				return x, fmt.Errorf("the end record counts %x, the export holds %d records", count, len(x.records))
+			}
+			return x, nil
+		}
+		var r salvageRecord
+		if len(b) < at+recordHead+word || b[at] != recordKind {
+			return x, errors.New("a record head runs past the file or has no record kind")
+		}
+		at += kindW
 		copy(r.file[:], b[at:])
 		r.off = int64(binary.BigEndian.Uint64(b[at+idW:]))
 		r.n = int64(binary.BigEndian.Uint64(b[at+idW+offW:]))
-		at += recordHead
+		at += recordHead - kindW
 		vn := int(binary.BigEndian.Uint32(b[at:]))
 		at += word
 		if vn != len(r.version) || len(b) < at+vn+word {
@@ -191,7 +223,6 @@ func readExport(b, master []byte) (salvageExport, error) {
 		}
 		x.records = append(x.records, r)
 	}
-	return x, nil
 }
 
 func gcmOf(key []byte) (cipher.AEAD, error) {
@@ -393,7 +424,7 @@ func TestSalvageExportsTakeFreshKeysBoundToTheirRecords(t *testing.T) {
 	b := files[0]
 	wrapAt := exportBound + word
 	garbled := bytes.Clone(b)
-	garbled[len(garbled)-1] ^= 1 // the last record's body
+	garbled[len(garbled)-1] ^= 1 // the end record's body
 	if _, err := readExport(garbled, master); err == nil {
 		t.Error("an export with a flipped body byte reads, want the record refused")
 	}
@@ -404,10 +435,55 @@ func TestSalvageExportsTakeFreshKeysBoundToTheirRecords(t *testing.T) {
 	}
 	moved := bytes.Clone(b)
 	first := wrapAt + int(binary.BigEndian.Uint32(b[exportBound:]))
-	off := moved[first+idW : first+idW+offW]
+	off := moved[first+kindW+idW : first+kindW+idW+offW]
 	binary.BigEndian.PutUint64(off, binary.BigEndian.Uint64(off)+1<<20)
 	if _, err := readExport(moved, master); err == nil || !strings.Contains(err.Error(), "open the record") {
 		t.Errorf("an export whose first body moved to another offset reads with %v, want its record refused", err)
+	}
+}
+
+// An export ends in a sealed count of its records, so a copy cut between
+// records, missing a record, or with bytes past its end fails the reader:
+// a writer with no end record, or one counting other than the records it
+// wrote, fails the whole export here.
+func TestSalvageExportEndsInASealedCountOfItsRecords(t *testing.T) {
+	j, _, _ := stranded(t)
+	s, master := salvageKey(t)
+	dir := t.TempDir()
+	if err := engine.ExportTag(t.Context(), s, nil, j, salvageJournal, journal.Version{}, strandedTag, dir); err != nil {
+		t.Fatal(err)
+	}
+	exports, _ := exportsIn(t, dir)
+	if len(exports) != 1 {
+		t.Fatalf("after one export the directory holds %v, want one", exports)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, hex.EncodeToString(salvageJournal[:]), exports[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	x, err := readExport(b, master)
+	if err != nil {
+		t.Fatalf("read the export: %v", err)
+	}
+	if len(x.records) < 2 || len(x.starts) != len(x.records)+1 {
+		t.Fatalf("the export holds %d records starting at %v, want at least two and one end", len(x.records), x.starts)
+	}
+	end := x.starts[len(x.starts)-1]
+	last := x.starts[len(x.starts)-2]
+	for _, c := range []struct {
+		name string
+		b    []byte
+		want string
+	}{
+		{"cut before its end record", b[:end], "no end record"},
+		{"cut between two records", b[:last], "no end record"},
+		{"its last record dropped", slices.Concat(b[:last], b[end:]), "the end record counts"},
+		{"a byte after its end", append(bytes.Clone(b), 0), "not the file's last bytes"},
+		{"its end record's count flipped", slices.Concat(b[:len(b)-gcmNonce-1], []byte{b[len(b)-gcmNonce-1] ^ 1}, b[len(b)-gcmNonce:]), "open the end record"},
+	} {
+		if _, err := readExport(c.b, master); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("an export %s reads with %v, want %q", c.name, err, c.want)
+		}
 	}
 }
 

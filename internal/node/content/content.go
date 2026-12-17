@@ -49,9 +49,6 @@ type Params struct {
 	// replaces that field of the settings Journal gives the device; the
 	// other fields, and a device named in no entry, keep Journal's.
 	JournalSettings map[string]journal.Settings
-	// Keys reads the stores' master keys, which wrap each salvage export's
-	// key; nil holds none, and fails every export.
-	Keys *Keys
 }
 
 // Compose builds open state over p.Store and returns it with the engine's
@@ -63,10 +60,6 @@ func Compose(p Params) (*openstate.Table, engine.Deps, error) {
 	open, err := openstate.New(openstate.Deps{Records: p.Store, Clients: p.Store.Clients(), Opens: p.Store.Opens(), Node: p.Node, Clock: p.Clock, Rand: rand.Reader, Logger: p.Logger})
 	if err != nil {
 		return nil, engine.Deps{}, err
-	}
-	var salvage Salvage
-	if p.Keys != nil {
-		salvage = NewSalvage(p.Keys.salvageWrapper)
 	}
 	return open, engine.Deps{
 		Node:    p.Node,
@@ -93,7 +86,6 @@ func Compose(p Params) (*openstate.Table, engine.Deps, error) {
 		Clock:     p.Clock,
 		Logger:    p.Logger,
 		Tracer:    noTrace,
-		Salvage:   salvage,
 	}, nil
 }
 

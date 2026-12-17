@@ -337,7 +337,6 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 		Tracer:          cfg.Tracer,
 		Journal:         cfg.Journal,
 		JournalSettings: journalSettingsByPath(cfg.Bootstrap.Journals),
-		Keys:            keys,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("node: %w", err)

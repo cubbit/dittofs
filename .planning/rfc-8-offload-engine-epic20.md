@@ -308,9 +308,13 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
   `<salvage.path>/<journal ID hex>/tag-<tag>-<export ID hex>.salvage`, its directory mode 0700,
   written as `.tmp-<export ID hex>` and renamed once complete. It holds a header (a format version,
   the journal ID, the tag, the 16-byte export ID: the bytes the salvage key is bound to, then the
-  wrap, length-prefixed) and a sequence of records, each the `FileID` (16 bytes), the offset and
-  length (8 bytes each, big-endian), the content version as the journal's opaque bytes, and the body
-  sealed with associated data `header ‖ FileID ‖ offset ‖ version`. A record covers at most 1 MiB
+  wrap, length-prefixed), a sequence of records, and one end record. Each record is a kind byte
+  (1), the `FileID` (16 bytes), the offset and length (8 bytes each, big-endian), the content
+  version as the journal's opaque bytes, and the body sealed with associated data
+  `header ‖ FileID ‖ offset ‖ version`. The end record is a kind byte (2) and a body sealing the
+  count of records before it (8 bytes) with associated data `header ‖ 2`, so a reader refuses a
+  file with no end record, a count other than the records it read, or bytes after the end: a copy
+  cut between records is never read as a whole export. A record covers at most 1 MiB
   and one `Held` range of `ReadAt`, which is where the version comes from. A range of a listed
   extent that `ReadAt` reports `missing`, or a read error, fails the export, naming the file and the
   range: an export with a gap is not one of "every held extent" (RFC 1 §3), and the `Forget` after
@@ -532,6 +536,8 @@ test/journal/trace.yaml   T20.3 "stranded tag salvaged after serving": its reaso
 - **Acceptance criteria:**
   - An exported tag holds every held extent of the tag, byte for byte after unsealing, each record
     with its `FileID`, offset and version; nothing of another tag.
+  - The file ends in its sealed record count: a copy cut between records, missing a record, with
+    its end record altered or with bytes after it fails the reader.
   - No plaintext byte of the tag appears in the file; the wrap unwraps with the master key; two
     exports of one tag use different keys.
   - A `NewSeal` refused for a missing master key writes nothing and leaves no `.tmp-` file.

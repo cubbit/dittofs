@@ -30,8 +30,6 @@ type Deps struct {
 	Clock     Clock
 	Logger    *slog.Logger
 	Tracer    Tracer
-	// Salvage seals each stranded tag's salvage export (RFC 1 §3).
-	Salvage Salvage
 
 	// VersionBlock is the versions one raise of a share's version limit
 	// covers, and how far above the journal's next version start writes it;

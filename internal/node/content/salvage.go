@@ -28,8 +28,11 @@ type Salvage struct {
 }
 
 // NewSalvage returns a Salvage that takes each export's key wrapper, and the
-// function releasing it once the key is wrapped, from wrapper. Compose passes
-// Keys' wrapper.
+// function releasing it once the key is wrapped, from wrapper, such as Keys'.
+//
+// decision: Compose does not build one, so a node runs no salvage and its
+// engine is as without it. The offload feature flag, default off, wires
+// Keys' wrapper in when it lands, and only when it is on.
 func NewSalvage(wrapper func(ctx context.Context, j journal.JournalID, tag journal.ShareTag) (keys.SalvageWrapper, func(), error)) Salvage {
 	return Salvage{wrapper: wrapper}
 }
