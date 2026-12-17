@@ -470,6 +470,9 @@ linters:
       - path: "(^|/)\\Qpkg/engine/enginetest/fake_segments.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qm.freed += uint64(freed)\\E\\s*$"
+      - path: "(^|/)\\Qpkg/engine/enginetest/openstate.go\\E$"
+        linters: [gosec]
+        source: "^\\s*\\QRanges: []openstate.LockRange{{ByteRange: openstate.ByteRange{Length: uint64(n)}, Exclusive: true}},\\E\\s*$"
       - path: "(^|/)\\Qpkg/engine/recover.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qfrac := uint64(margin % time.Second)\\E\\s*$"
@@ -559,7 +562,7 @@ linters:
         source: "^\\s*\\Qv := int16(binary.BigEndian.Uint16(e[p:]))\\E\\s*$"
       - path: "(^|/)\\Qpkg/journal/internal/capacity/reserve.go\\E$"
         linters: [gosec]
-        source: "^\\s*\\Qreturn nil, c.refuse(ctx, core.NoSpaceError{Limit: core.LimitVersion, Missing: int64(missing), Unit: core.UnitVersions})\\E\\s*$"
+        source: "^\\s*\\Qreturn c.refuse(ctx, core.NoSpaceError{Limit: core.LimitVersion, Missing: int64(missing), Unit: core.UnitVersions})\\E\\s*$"
       - path: "(^|/)\\Qpkg/journal/internal/datapath/acknowledge.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qat := index.RecordAt{Segment: ref.Segment, Offset: uint32(ref.Off)}\\E\\s*$"
@@ -1003,6 +1006,9 @@ linters:
         source: "^\\s*\\Qreturn codec.NewWriter(v1).Uint64(m.Segment).Uint64(uint64(m.Through)).Uint64(uint64(m.Offset)).Uint64(m.Sequence).Encode()\\E\\s*$"
       - path: "(^|/)\\Qpkg/metadata/filecodecs.go\\E$"
         linters: [gosec]
+        source: "^\\s*\\QFixed(f.StreamOf[:]).Fixed(f.RemovedThrough[:]).Uint64(uint64(f.RemovedFrom)).Encode()\\E\\s*$"
+      - path: "(^|/)\\Qpkg/metadata/filecodecs.go\\E$"
+        linters: [gosec]
         source: "^\\s*\\QUint64(uint64(f.MaxSpan)).Uint64(uint64(f.MaxOverwrite)).\\E\\s*$"
       - path: "(^|/)\\Qpkg/metadata/filecodecs.go\\E$"
         linters: [gosec]
@@ -1013,6 +1019,9 @@ linters:
       - path: "(^|/)\\Qpkg/metadata/filecodecs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qf.MaxSpan = int64(r.Uint64())\\E\\s*$"
+      - path: "(^|/)\\Qpkg/metadata/filecodecs.go\\E$"
+        linters: [gosec]
+        source: "^\\s*\\Qf.RemovedFrom = int64(r.Uint64())\\E\\s*$"
       - path: "(^|/)\\Qpkg/metadata/filecodecs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qf.Size = int64(r.Uint64())\\E\\s*$"
@@ -1133,12 +1142,30 @@ linters:
       - path: "(^|/)\\Qpkg/secrets/envelope.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qenv = binary.BigEndian.AppendUint32(env, uint32(len(wrapped)))\\E\\s*$"
+      - path: "(^|/)\\Qpkg/syncer/pool/floor.go\\E$"
+        linters: [gosec]
+        source: "^\\s*\\QlhsHi, lhsLo := bits.Mul64(uint64(own), uint64(ts*trickleDen))\\E\\s*$"
+      - path: "(^|/)\\Qpkg/syncer/pool/floor.go\\E$"
+        linters: [gosec]
+        source: "^\\s*\\QrhsHi, rhsLo := bits.Mul64(uint64(aggregate), uint64(floorSlots))\\E\\s*$"
+      - path: "(^|/)\\Qpkg/syncer/pool/internal/sched/sched.go\\E$"
+        linters: [gosec]
+        source: "^\\s*\\Qcredit += max(time.Duration(fc.given(0)), 0)\\E\\s*$"
+      - path: "(^|/)\\Qpkg/syncer/pool/internal/sched/sched.go\\E$"
+        linters: [gosec]
+        source: "^\\s*\\Qfc.bank = max(fc.bank, min(fc.bank+int64(min(given-limit, uint64(own))), own))\\E\\s*$"
       - path: "(^|/)\\Qpkg/syncer/pool/internal/sched/sched.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qfc.deficit = satAdd(fc.deficit, int64(min(given, limit)))\\E\\s*$"
       - path: "(^|/)\\Qpkg/syncer/pool/internal/sched/sched.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qfunc bitOf(est int64) int { return bits.Len64(uint64(est)) - 1 }\\E\\s*$"
+      - path: "(^|/)\\Qpkg/syncer/pool/internal/sched/sched.go\\E$"
+        linters: [gosec]
+        source: "^\\s*\\Qg += uint64(q)\\E\\s*$"
+      - path: "(^|/)\\Qpkg/syncer/pool/internal/sched/sched.go\\E$"
+        linters: [gosec]
+        source: "^\\s*\\Qg += uint64(q) - uint64(fc.recQ)\\E\\s*$"
       - path: "(^|/)\\Qpkg/syncer/pool/internal/sched/sched.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qhi, lo := bits.Mul64(uint64(size), uint64(time.Second))\\E\\s*$"
@@ -1153,7 +1180,7 @@ linters:
         source: "^\\s*\\Qk.qsum += uint64(q) * d\\E\\s*$"
       - path: "(^|/)\\Qpkg/syncer/pool/internal/sched/sched.go\\E$"
         linters: [gosec]
-        source: "^\\s*\\Qlimit := uint64(max(-fc.deficit, 0)) + uint64(q)\\E\\s*$"
+        source: "^\\s*\\Qlimit := uint64(max(-fc.deficit, 0)) + uint64(q) + uint64(keep)\\E\\s*$"
       - path: "(^|/)\\Qpkg/syncer/pool/internal/sched/sched.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qns, _ := bits.Div64(hi, lo, uint64(x.rate))\\E\\s*$"
@@ -1168,7 +1195,7 @@ linters:
         source: "^\\s*\\Qs.wheelFlow(fc, sc.round+rounds(need-int64(given), ownQuantum(sc.st)))\\E\\s*$"
       - path: "(^|/)\\Qpkg/syncer/pool/internal/sched/sched.go\\E$"
         linters: [gosec]
-        source: "^\\s*\\Qsc.qsum += uint64(s.cls[sc.c].quantum())\\E\\s*$"
+        source: "^\\s*\\Qsc.qsum += uint64(s.roundQuantum(sc))\\E\\s*$"
       - path: "(^|/)\\Qpkg/transform/chain/chainid.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qb := []byte{byte(len(steps))}\\E\\s*$"
