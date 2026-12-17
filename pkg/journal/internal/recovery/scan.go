@@ -87,10 +87,10 @@ type segmentScan struct {
 	VerifiedEnd int64
 
 	// Newest says no verified own header names this segment a predecessor: it
-	// is the newest of its stream, the one segment per stream whose synced
-	// records' payloads the open reads whole (the kinds pass's fold,
-	// recovery/kinds.go); every other segment's payloads stay unread until
-	// the read that serves them.
+	// is the newest of its stream, the one segment per stream whose records
+	// past the synced-through the tail proof reads. A scanned segment's live
+	// payloads are verified at open whether it is newest or a named
+	// predecessor (recovery/kinds.go).
 	Newest bool
 
 	// LastSeq is the sequence number of the last record the scan kept —
@@ -332,9 +332,10 @@ func scanSegment(rd *reader, identity core.JournalID, info SegmentInfo, skip map
 // record contradicts, while every unnamed or unverified-header segment takes
 // the walk, never offered a catalogue. The newest segment of a stream — the
 // one no verified own header names as predecessor, the same claim the
-// classing's corrupt arm reads — walks with Newest set, so the kinds pass's
-// fold reads its synced records' payloads whole. forceScan turns the
-// catalogue off, the test-only switch a source-compare check needs. skip
+// classing's corrupt arm reads — walks with Newest set, so its records past
+// the synced-through stay for the tail proof rather than the kinds pass's
+// payload fold. forceScan turns the catalogue off, the test-only switch a
+// source-compare check needs. skip
 // holds placements the tail proof judged torn, handed to the walk: a named
 // segment read by its catalogue is a sealed predecessor the proof never
 // judges, so no skipped placement lies there.
@@ -812,6 +813,7 @@ func rebuildIndex(ctx context.Context, rd *reader, identity core.JournalID, own 
 	if verr := ks.confineRotten(rd, identity, scans); verr != nil {
 		return rebuilt{}, kindResults{}, tails{}, verr
 	}
+	ks.markDropsOffloaded(scans)
 	// The classing reads the scans only after the kinds pass has confined
 	// every unread aside body onto them, so a lost loss record reaches the
 	// classing as the corrupt drop it is. A caller handing settled fates

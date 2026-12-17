@@ -434,16 +434,15 @@ func classifyTails(rd *reader, identity core.JournalID, named, unverified map[co
 				tornSlot = true
 			}
 		}
-		// decision: only the newest segment of each stream has its
-		// sync-proven payloads read at open (the kinds pass's fold,
-		// confineRotten), so a record those reads find rotten reaches this
-		// loop as a drop the fold proved synced and the corrupt arm takes
-		// below; a record ending past the synced-through belongs to the
-		// tail proof instead. Every other segment's payload is read by no
-		// open phase, so its rot is caught by the read that serves the
+		// decision: the kinds pass's fold (confineRotten) verifies every
+		// live record payload in the segments the open scans, so a record
+		// those reads find rotten reaches this loop as a drop proved synced
+		// and the corrupt arm takes below; a record ending past the
+		// synced-through in the newest segment belongs to the tail proof
+		// instead. A catalogued segment's content payloads are read by no
+		// open phase, so their rot is caught by the read that serves the
 		// record's extent, through the corrupt path that raises the loss
-		// event and drops it, and stays unreported until something reads
-		// it.
+		// event and drops it, and stays unreported until something reads it.
 		if damaged {
 			out.Damaged = append(out.Damaged, id)
 		}

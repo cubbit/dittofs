@@ -1954,36 +1954,34 @@ func (s *flipSite) wantNoByteChanged(t *testing.T, where string) {
 	s.wantAllExact(t, where, nil)
 }
 
-// wantLossNamed fails the test unless exactly one loss event since the open
-// names r's extent as corrupt with its offloaded bit as offloaded says.
-//
-// decision: at open the ring receives every loss record on disk, marked as
-// found at open, in no fixed order with a loss the open itself finds, so
-// the new loss is the one event not marked so, rather than the newest. The
-// ring is bounded without a size given and holds the most recent events,
-// which a loss just published is among; it is not searched for older ones.
+// wantLossNamed fails the test unless a loss event names r's extent as
+// corrupt with its offloaded bit as offloaded says. The event may be found
+// at open — a scanned segment verifies its live payloads there — or raised
+// by the read that drops a catalogued record.
 func wantLossNamed(t *testing.T, where string, f *journaltest.Fixture, r rec, offloaded bool) {
 	t.Helper()
 
-	// The read that drops the record publishes its event after it returns —
+	// A read that drops the record publishes its event after it returns —
 	// the stream worker appends and syncs the loss record first — so the ring
-	// is settled on the event before it is judged.
-	var since []journal.LossEvent
-	if !settles(func() bool {
-		since = since[:0]
-		for _, ev := range f.J.Stats().Losses {
-			if !ev.AtOpen {
-				since = append(since, ev)
+	// is settled on the event before it is judged. Each flip names a record
+	// of its own, so an event for another extent from an earlier flip never
+	// matches.
+	var ev journal.LossEvent
+	found := false
+	settles(func() bool {
+		found = false
+		for _, got := range f.J.Stats().Losses {
+			if got.File == r.id && got.Extent == r.extent && got.Reason == journal.LossCorrupt {
+				ev, found = got, true
 			}
 		}
-		return len(since) == 1
-	}) {
-		losses := f.J.Stats().Losses
-		t.Fatalf("%s: %d loss events since the open among the %d in the ring, want one: %+v", where, len(since), len(losses), losses)
+		return found
+	})
+	if !found {
+		t.Fatalf("%s: no corrupt loss event names file %v extent %+v among %+v", where, r.id, r.extent, f.J.Stats().Losses)
 	}
-
-	if ev := since[0]; ev.File != r.id || ev.Extent != r.extent || ev.Reason != journal.LossCorrupt || ev.Offloaded != offloaded {
-		t.Fatalf("%s: the loss event since the open is %+v, want file %v, extent %+v, corrupt, offloaded %t", where, ev, r.id, r.extent, offloaded)
+	if ev.Offloaded != offloaded {
+		t.Fatalf("%s: the corrupt loss event is %+v, want offloaded %t", where, ev, offloaded)
 	}
 }
 

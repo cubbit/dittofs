@@ -1189,16 +1189,16 @@ func (f readRec) Size() (int64, error)                          { return f.f.Siz
 func (f readRec) Close() error                                  { return f.f.Close() }
 func (f readRec) Name() string                                  { return f.name }
 
-// TestTheRebuildReadsNoPayloadOfAnyNewestOrOlderSegment holds the no-payload-read
-// half of the scan rule: no recorded read of the open's walking phases —
-// the attach pass and the rebuild — overlaps a write or fill record's
-// payload range, in any segment, newest or older alike, for the header-only
-// walk reads no write's or fill's body anywhere, and a clone target's
-// 56-byte spec is the one body the scan reads back whole, by design. The
-// tail proof's phase is outside this rule by its own: it reads the
-// unproven tail's records whole, payload included, as the proof's tests
-// pin, so it is not run over the plant here.
-func TestTheRebuildReadsNoPayloadOfAnyNewestOrOlderSegment(t *testing.T) {
+// TestTheRebuildReadsNoUnprovenPayload holds the unproven-tail half of the
+// scan rule: no recorded read of the open's walking phases — the attach
+// pass and the rebuild — overlaps a write or fill record's payload range
+// when no segment proves the record synced, for the header-only walk leaves
+// the unproven tail to the tail proof, and a clone target's 56-byte spec is
+// the one body the scan reads back whole, by design. The tail proof's phase
+// is outside this rule by its own: it reads the unproven tail's records
+// whole, payload included, as the proof's tests pin, so it is not run over
+// the plant here.
+func TestTheRebuildReadsNoUnprovenPayload(t *testing.T) {
 	r := newRig(t)
 	r.writeFormat()
 	payloads := r.plantStepsPayloads(seededSteps(3), stepsPerSegment)

@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"slices"
+	"sort"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/durability"
@@ -892,9 +894,9 @@ func keptRuns(e core.Extent, cuts []core.Extent) []core.Extent {
 // every write and fill a synced superseded loss names keeps a run outside
 // the union of the loss extents only by feeding clipped, so its whole
 // payload is read through the open's reader and verified here — beside the
-// newest-segment sync-proven reads the fold below makes (confineRotten),
-// one of an open's content-payload checks, for a record whose kept bytes
-// would never meet a serving read that verifies them.
+// live-record reads the fold below makes (confineRotten), one of an open's
+// content-payload checks, for a record whose kept bytes would never meet a
+// serving read that verifies them.
 //
 // The record that fails confines its kept runs as corrupt drops on its own
 // scan — one per run, each carrying the run's extent over the record's own
@@ -962,76 +964,343 @@ func (ks *kindState) verifyRemainders(rd *reader, identity core.JournalID, scs [
 	return nil
 }
 
-// confineRotten reads, for the newest segment of each stream alone, the
-// payload of every write and fill the segment itself proves synced — a
-// record whose whole end a verifying record's synced-through reaches, or a
-// segment sealed below its marker — and confines each one whose body fails
-// its checksum, filing one corrupt drop with the synced flag the proof
-// carried (the classing's corrupt arm reports it: damaged, a loss record
-// appended at open, no cut, the segment's fate the classing's verdicts
-// alone). The bytes a sync answered for can rot, and no serving read may
-// ever reach a record the journal reported lost, so the open itself is the
-// only reader that can catch them. A record ending past the synced-through
-// is left wholly to the tail proof, whose candidates are exactly those and
-// whose first reads answer them; the mark-proven arm there stays the
-// caller's acknowledged half of the same rule.
+// payloadCandidate is one write or fill record a scanned segment proves
+// synced, with the runs of its extent no higher-precedence record or synced
+// loss covers. It is live while any run remains.
+type payloadCandidate struct {
+	rec  index.Record
+	scan *segmentScan
+	rem  []core.Extent
+}
+
+// subtract removes cover from the candidate's remaining runs.
+func (c *payloadCandidate) subtract(cover core.Extent) {
+	coverEnd := cover.Off + cover.Len
+	out := make([]core.Extent, 0, len(c.rem))
+	for _, r := range c.rem {
+		end := r.Off + r.Len
+		lo, hi := max(r.Off, cover.Off), min(end, coverEnd)
+		if lo >= hi {
+			out = append(out, r)
+			continue
+		}
+		if r.Off < lo {
+			out = append(out, core.Extent{Off: r.Off, Len: lo - r.Off})
+		}
+		if hi < end {
+			out = append(out, core.Extent{Off: hi, Len: end - hi})
+		}
+	}
+	c.rem = out
+}
+
+// candidateFile indexes one file's payload candidates by offset for
+// coverage queries.
+type candidateFile struct {
+	cands  []*payloadCandidate
+	maxEnd []int64
+}
+
+func newCandidateFile(cands []*payloadCandidate) *candidateFile {
+	slices.SortStableFunc(cands, func(a, b *payloadCandidate) int {
+		return cmp.Compare(a.rec.Off, b.rec.Off)
+	})
+	cs := &candidateFile{cands: cands, maxEnd: make([]int64, len(cands))}
+	var maxEnd int64
+	for i, c := range cands {
+		maxEnd = max(maxEnd, c.rec.Off+c.rec.Len)
+		cs.maxEnd[i] = maxEnd
+	}
+	return cs
+}
+
+// eachOverlap calls fn for every candidate whose original extent overlaps e.
+func (cs *candidateFile) eachOverlap(e core.Extent, fn func(*payloadCandidate)) {
+	end := e.Off + e.Len
+	hi := sort.Search(len(cs.cands), func(i int) bool { return cs.cands[i].rec.Off >= end })
+	lo := sort.Search(hi, func(i int) bool { return cs.maxEnd[i] > e.Off })
+	for i := lo; i < hi; i++ {
+		c := cs.cands[i]
+		if c.rec.Off+c.rec.Len <= e.Off {
+			continue
+		}
+		fn(c)
+	}
+}
+
+// coverageReach is the file span a content record removes or replaces.
+func coverageReach(rec index.Record) core.Extent {
+	switch rec.Kind {
+	case index.RecTruncate:
+		return core.Extent{Off: rec.Off, Len: math.MaxInt64 - rec.Off}
+	case index.RecDelete:
+		return core.Extent{Off: 0, Len: math.MaxInt64}
+	default:
+		return core.Extent{Off: rec.Off, Len: rec.Len}
+	}
+}
+
+// payloadMark is one record that sets or clears a content piece's offloaded
+// bit: an offloaded record, an unmark, or a fill's own mark.
+type payloadMark struct {
+	kind    index.RecordKind
+	numbers index.Numbers
+	extent  core.Extent
+	segment core.SegmentID
+	at      uint32
+}
+
+// offloadedRun is a span of a record's extent with one offloaded bit.
+type offloadedRun struct {
+	extent    core.Extent
+	offloaded bool
+}
+
+// setOffloaded sets runs' bit over cover.
+func setOffloaded(runs []offloadedRun, cover core.Extent, offloaded bool) []offloadedRun {
+	coverEnd := cover.Off + cover.Len
+	out := make([]offloadedRun, 0, len(runs)+1)
+	for _, r := range runs {
+		end := r.extent.Off + r.extent.Len
+		lo, hi := max(r.extent.Off, cover.Off), min(end, coverEnd)
+		if lo >= hi {
+			out = append(out, r)
+			continue
+		}
+		if r.extent.Off < lo {
+			out = append(out, offloadedRun{extent: core.Extent{Off: r.extent.Off, Len: lo - r.extent.Off}, offloaded: r.offloaded})
+		}
+		out = append(out, offloadedRun{extent: core.Extent{Off: lo, Len: hi - lo}, offloaded: offloaded})
+		if hi < end {
+			out = append(out, offloadedRun{extent: core.Extent{Off: hi, Len: end - hi}, offloaded: r.offloaded})
+		}
+	}
+	return out
+}
+
+// recordOffloaded answers whether every byte of extent at version is
+// offloaded after its file's marks, applied in sequence order.
+func recordOffloaded(extent core.Extent, version core.Version, marks []payloadMark) bool {
+	runs := []offloadedRun{{extent: extent}}
+	for _, m := range marks {
+		if m.numbers.Version.Compare(version) < 0 {
+			continue
+		}
+		runs = setOffloaded(runs, m.extent, m.kind != index.RecUnmark)
+	}
+	for _, r := range runs {
+		if !r.offloaded {
+			return false
+		}
+	}
+	return true
+}
+
+// markDropsOffloaded fills the offloaded bit of every write or fill drop the
+// open confined, from the marks the rebuilt file replays: an unmark clears
+// what an offloaded record or a fill's own mark set, in sequence order.
+func (ks *kindState) markDropsOffloaded(scans []segmentScan) {
+	files := map[core.FileID]bool{}
+	for i := range scans {
+		for _, d := range scans[i].Dropped {
+			if knownLoss(d.Header) {
+				files[d.Header.File] = true
+			}
+		}
+	}
+	if len(files) == 0 {
+		return
+	}
+	marksByFile := map[core.FileID][]payloadMark{}
+	for i := range scans {
+		for _, rec := range scans[i].Records {
+			if !files[rec.File] {
+				continue
+			}
+			if ks.withheldWhole(rec) || ks.confined[index.RecordAt{Segment: rec.Segment, Offset: rec.At}] {
+				continue
+			}
+			switch rec.Kind {
+			case index.RecOffloaded, index.RecUnmark, index.RecFill:
+				marksByFile[rec.File] = append(marksByFile[rec.File], payloadMark{
+					kind: rec.Kind, numbers: rec.Numbers, extent: coverageReach(rec),
+					segment: rec.Segment, at: rec.At,
+				})
+			}
+		}
+	}
+	for _, marks := range marksByFile {
+		slices.SortStableFunc(marks, func(a, b payloadMark) int {
+			return cmp.Or(cmp.Compare(a.numbers.Seq, b.numbers.Seq),
+				cmp.Compare(a.segment, b.segment), cmp.Compare(a.at, b.at))
+		})
+	}
+	for i := range scans {
+		for j := range scans[i].Dropped {
+			d := &scans[i].Dropped[j]
+			if !knownLoss(d.Header) {
+				continue
+			}
+			marks := marksByFile[d.Header.File]
+			if d.Header.Kind == format.KindFill {
+				marks = slices.Clone(marks)
+				marks = append(marks, payloadMark{
+					kind:    index.RecFill,
+					numbers: index.Numbers{Version: d.Header.Version, Seq: d.Header.Seq},
+					extent:  d.Header.Extent, segment: scans[i].ID, at: uint32(d.Header.Offset),
+				})
+				slices.SortStableFunc(marks, func(a, b payloadMark) int {
+					return cmp.Or(cmp.Compare(a.numbers.Seq, b.numbers.Seq),
+						cmp.Compare(a.segment, b.segment), cmp.Compare(a.at, b.at))
+				})
+			}
+			d.Offloaded = recordOffloaded(d.Header.Extent, d.Header.Version, marks)
+		}
+	}
+}
+
+// confineRotten reads the payload of every live write and fill record in the
+// segments the open scans (the walk, never a verified catalog), the segment
+// proving the record synced — an unnamed segment sealed below its marker, a
+// record its synced-through reaches, or a segment a successor names — and
+// confines each one whose body fails its checksum, filing one corrupt drop
+// with the synced flag the proof carried (the classing's corrupt arm reports
+// it: damaged, a loss record appended at open, no cut, the segment's fate
+// the classing's verdicts alone). A record ending past the synced-through in
+// the newest segment is left wholly to the tail proof, whose first reads
+// answer it.
 //
-// The fold runs after the kinds pass, and the records the kinds themselves
-// name are left to their rules: a seq a synced loss record supersedes the
-// remainder pass owns, for it read the record's kept run itself and
-// confined exactly that, and a record a rule withholds whole feeds nothing
-// and serves nothing — a fold that judged it would file a fresh drop at
-// every open for a record no read would ever serve.
+// A record wholly covered by a higher-precedence write, removal or synced
+// loss is not held and its payload is neither read nor reported. The fold
+// runs after the kinds pass, and the records the kinds themselves name are
+// left to their rules: a seq a synced loss record supersedes the remainder
+// pass owns, and a record a rule withholds whole feeds nothing and serves
+// nothing.
 //
-// ponytail: the read walks each newest segment's sync-proven records
-// linearly, one body per record, so an open pays about one extra read of
-// that segment's proven prefix per stream — bounded by the newest segment
-// per stream, never by the WAL's history. The cost is the extra body reads,
-// so the upgrade cuts those: verify each record lazily, on its first read
-// past the open, when a profile shows the open's body pass in one.
+// ponytail: the liveness sweep visits every rebuilt record once against the
+// candidate files, and the reads verify each live candidate's whole body, so
+// a scan open pays one linear pass over the records plus one body read per
+// live record in the segments it scans. The scan's own body I/O is bounded by
+// those segments, never by the cataloged history. The upgrade verifies each
+// record lazily on its first read past the open when a profile shows the
+// open's body pass in one.
 func (ks *kindState) confineRotten(rd *reader, identity core.JournalID, scans []segmentScan) error {
+	var (
+		cands  []*payloadCandidate
+		byFile = map[core.FileID][]*payloadCandidate{}
+	)
 	for i := range scans {
 		sc := &scans[i]
-		if !sc.Newest || len(sc.Records) == 0 {
+		if sc.Gone || sc.SealedByCatalog {
 			continue
 		}
 		for _, rec := range sc.Records {
-			if rec.Kind != index.RecWrite && rec.Kind != index.RecFill {
+			if rec.Kind != index.RecWrite && rec.Kind != index.RecFill || rec.Len <= 0 {
 				continue
 			}
-			// Only a record the segment proves synced whole is the open's
-			// to judge here. Everything ending past the synced-through the
-			// tail proof reads; a seal proves the whole records area, whose
-			// every record ends below the marker.
-			end := int64(rec.At) + format.RecordSize(fedFormatKind(rec.Kind), rec.Len)
-			if !sc.Sealed && end > sc.SyncedThrough {
+			if ks.withheldWhole(rec) {
+				continue
+			}
+			if _, named := ks.superseded[rec.Numbers.Seq]; named {
 				continue
 			}
 			at := index.RecordAt{Segment: rec.Segment, Offset: rec.At}
-			if _, named := ks.superseded[rec.Numbers.Seq]; named || ks.confined[at] || ks.withheldWhole(rec) {
+			if ks.confined[at] {
 				continue
 			}
-			verified, err := verifyContentBody(rd, identity, rec)
-			if err != nil {
-				return err
-			}
-			if verified {
+			end := int64(rec.At) + format.RecordSize(fedFormatKind(rec.Kind), rec.Len)
+			if sc.Newest && !sc.Sealed && end > sc.SyncedThrough {
 				continue
 			}
-			kind := fedFormatKind(rec.Kind)
-			ks.confined[at] = true
-			sc.Dropped = append(sc.Dropped, droppedRecord{
-				Header: format.RecordHeader{
-					Kind: kind, Segment: rec.Segment, File: rec.File,
-					Extent:  core.Extent{Off: rec.Off, Len: rec.Len},
-					Seq:     rec.Numbers.Seq,
-					Version: rec.Numbers.Version, Tag: rec.Tag, Offset: int64(rec.At),
-				},
-				Synced: true,
-				Err: fmt.Errorf("%w: segment %d: the %s at %d fails its payload checksum at open",
-					core.ErrCorrupt, rec.Segment, kind, rec.At),
+			c := &payloadCandidate{rec: rec, scan: sc, rem: []core.Extent{{Off: rec.Off, Len: rec.Len}}}
+			cands = append(cands, c)
+			byFile[rec.File] = append(byFile[rec.File], c)
+		}
+	}
+	if len(cands) == 0 {
+		return nil
+	}
+
+	files := make(map[core.FileID]*candidateFile, len(byFile))
+	for id, cs := range byFile {
+		files[id] = newCandidateFile(cs)
+	}
+	for i := range scans {
+		for _, rec := range scans[i].Records {
+			if rec.Kind == index.RecOffloaded || rec.Kind == index.RecUnmark {
+				continue
+			}
+			cs := files[rec.File]
+			if cs == nil {
+				continue
+			}
+			if ks.withheldWhole(rec) {
+				continue
+			}
+			if ks.confined[index.RecordAt{Segment: rec.Segment, Offset: rec.At}] {
+				continue
+			}
+			reach := coverageReach(rec)
+			if reach.Len <= 0 {
+				continue
+			}
+			cs.eachOverlap(reach, func(c *payloadCandidate) {
+				switch rec.Kind {
+				case index.RecWrite, index.RecFill, index.RecRelease:
+					if rec.Numbers.Compare(c.rec.Numbers) <= 0 {
+						return
+					}
+				default:
+					if rec.Numbers.Version.Compare(c.rec.Numbers.Version) <= 0 {
+						return
+					}
+				}
+				c.subtract(reach)
 			})
 		}
+	}
+	for _, lo := range ks.Losses {
+		if !lo.Ev.Synced {
+			continue
+		}
+		cs := files[lo.Ev.File]
+		if cs == nil {
+			continue
+		}
+		cs.eachOverlap(lo.Ev.Extent, func(c *payloadCandidate) {
+			if lo.Ev.Reason == core.LossSuperseded && c.rec.Numbers.Seq == lo.Dropped ||
+				c.rec.Numbers.Version.Compare(lo.Ev.Version) < 0 {
+				c.subtract(lo.Ev.Extent)
+			}
+		})
+	}
+
+	for _, c := range cands {
+		if len(c.rem) == 0 {
+			continue
+		}
+		rec := c.rec
+		verified, err := verifyContentBody(rd, identity, rec)
+		if err != nil {
+			return err
+		}
+		if verified {
+			continue
+		}
+		kind := fedFormatKind(rec.Kind)
+		at := index.RecordAt{Segment: rec.Segment, Offset: rec.At}
+		ks.confined[at] = true
+		c.scan.Dropped = append(c.scan.Dropped, droppedRecord{
+			Header: format.RecordHeader{
+				Kind: kind, Segment: rec.Segment, File: rec.File,
+				Extent:  core.Extent{Off: rec.Off, Len: rec.Len},
+				Seq:     rec.Numbers.Seq,
+				Version: rec.Numbers.Version, Tag: rec.Tag, Offset: int64(rec.At),
+			},
+			Synced: true,
+			Err: fmt.Errorf("%w: segment %d: the %s at %d fails its payload checksum at open",
+				core.ErrCorrupt, rec.Segment, kind, rec.At),
+		})
 	}
 	return nil
 }
@@ -1281,10 +1550,9 @@ func sortedCopyKeys(m map[copyKey][]index.RecordAt) []copyKey {
 
 // verifyContentBody reads one buffered content record's header and whole body
 // through the open's bound and verifies both. The remainder pass reads the
-// one payload a superseded record keeps feeding, this fold reads each
-// sync-proven write and fill the newest segment of a stream holds, and
-// every other content payload an open serves is verified by the read that
-// hands it out.
+// one payload a superseded record keeps feeding, this fold reads each live
+// write and fill of the segments the open scans, and every catalogued
+// content payload is verified by the read that hands it out.
 //
 // It answers whether the record may stand as the fold found it: true when the
 // body verified, and also true when no read returned the body — the record is

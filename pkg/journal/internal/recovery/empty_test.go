@@ -1732,8 +1732,9 @@ func verifyingCopies(t *testing.T, r *rig, seq uint64) int {
 // TestACopyBelowARottenServedTwinDoesNotOutliveTheNextOpen holds the rot
 // branch across a restart: the ended segment 3, a sealed copy in 2 that
 // verifies and a greater sealed twin in 4 the index serves whose body rots.
-// A copy below the twin loses to it at the next open, whose walk verifies
-// no payload, so the ended copy is carried above it. Then a sealed segment
+// A copy below the twin loses to it at the next open while a catalogued
+// twin's payload stays unverified, so the ended copy is carried above it.
+// Then a sealed segment
 // supersedes 2's other record, a second open retires 2 as unheld, and a
 // copy of the record must still verify.
 func TestACopyBelowARottenServedTwinDoesNotOutliveTheNextOpen(t *testing.T) {
@@ -1832,9 +1833,9 @@ func TestTheGreatestMarkOfASegmentClassesTheRotAsSynced(t *testing.T) {
 // then the ended segment 4's record is carried in the place of its rotten
 // twin in the sealed segment 7 — through the rot branch, or, when 4's own
 // copy rots too, through the loss leg carrying a third copy from the sealed
-// segment 5. A carry into the take below the twin would lose to the twin at
-// the next open, whose walk verifies no payload, and the take would go as
-// unheld; the carry draws above the twin, and a copy still verifies after
+// segment 5. A carry into the take below the twin would lose to it at the
+// next open while a catalogued twin's payload stays unverified, and the take
+// would go as unheld; the carry draws above the twin, and a copy still verifies after
 // the second open, segment 5's other record superseded before it.
 func TestACarryOverARottenTwinSkipsAFreedTakeBelowIt(t *testing.T) {
 	for _, tc := range []struct {
@@ -1991,8 +1992,9 @@ func TestTheCopyOutranksARottenTwinAcrossTwoOpens(t *testing.T) {
 // floor over the pool's own reserve: the spare 1 the spares phase re-adopts
 // into the repack reserve keeps its old id, below the twin 7 whose copy of
 // the ended segment 4's record rots before the emptying reads it. A carry
-// into that spare would lose to the twin at the next open, whose walk
-// verifies no payload; the carry lands in that spare renamed above the twin.
+// into that spare would lose to the twin at the next open while a catalogued
+// twin's payload stays unverified; the carry lands in that spare renamed
+// above the twin.
 func TestACarryOverARottenTwinRenamesAnAdoptedReserveSpareBelowIt(t *testing.T) {
 	file := tailFile()
 	r := newRig(t)

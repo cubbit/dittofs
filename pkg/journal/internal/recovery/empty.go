@@ -427,19 +427,20 @@ func (e *emptying) oneSegment(ctx context.Context, id core.SegmentID, deferred [
 			// Why: the index serves the greatest copy among the kept
 			// segments, so any other verifying copy sits below the rotten
 			// twin. Repointing to it holds its segment only for this
-			// process; the next open's walk verifies no payload and serves
-			// the twin again, and the lower copy, held by nothing for this
-			// record, goes once its other records are superseded. A carry
-			// lands in a spare drawn above the twin (drawAbove), so the next
-			// open serves it and retires the stale duplicate as unheld; the
-			// duplicate lasts one open.
+			// process; a catalogued twin's payload stays unverified until
+			// read, so the next open serves the twin again, and the lower
+			// copy, held by nothing for this record, goes once its other
+			// records are superseded. A carry lands in a spare drawn above
+			// the twin (drawAbove), so the next open serves it and retires
+			// the stale duplicate as unheld; the duplicate lasts one open.
 			//
 			// The pool's reserve holds the spares an open re-adopts, whose
 			// old ids can sit below the twin; the draw passes the twin as its
 			// floor, so the reserve hands one above it, renaming a low one.
 			//
-			// Withdrawn when the walk verifies payloads or the open records a
-			// rotten placement, so a restart cannot serve the twin again.
+			// Withdrawn when the rebuild verifies catalogued payloads too or
+			// the open records a rotten placement, so a restart cannot serve
+			// the twin again.
 			from = twin
 		} else {
 			other, found, serr := e.standingCopy(rec, id)
@@ -472,12 +473,12 @@ func (e *emptying) oneSegment(ctx context.Context, id core.SegmentID, deferred [
 			// decision: the verifying copy is carried rather than the served
 			// piece repointed to it where it sits. A sealed copy can sit
 			// below a rotten twin the index serves, and the next open would
-			// serve the twin again over a repoint, its walk verifying no
-			// payload; an ended copy carried here is one its own leg then
+			// serve the twin again over a repoint, its catalog read verifying
+			// no payload; an ended copy carried here is one its own leg then
 			// finds served from the carry and skips. The duplicate left
 			// behind is the next open's to retire as unheld. Withdrawn when
-			// the walk verifies payloads, which makes a repoint survive a
-			// restart.
+			// the rebuild verifies catalogued payloads too, which makes a
+			// repoint survive a restart.
 			if other, b, found, derr := e.verifyingDuplicate(rec, id, true); derr != nil {
 				return derr
 			} else if found {
@@ -847,13 +848,14 @@ func (e *emptying) finish(ctx context.Context, id core.SegmentID, target core.Se
 // it renames one above every id the directory held, needing no new space.
 // floor is zero for a copy that carries nothing in a twin's place.
 //
-// decision: a copy lands above every copy it replaces. The rule: the rebuild
-// serves the greatest placement among the kept copies of a record and
-// verifies no payload, so a carry in a rotten twin's place must take an id
-// above the twin and must stay held until the older copies are gone, or the
-// next open serves the twin again. The hazard: a freed take
-// below the floor would hold the only verifying copy under the twin, which
-// the next open serves rotten; so such a take is skipped, never drawn, and a
+// decision: a copy lands above every copy it replaces. The rule: a catalogued
+// segment's payload stays unverified until read, so the rebuild serves the
+// greatest placement among the kept copies of a record, and a carry in a
+// rotten twin's place must take an id above the twin and must stay held until
+// the older copies are gone, or the next open serves the twin again. The
+// hazard: a freed take below the floor would hold the only verifying copy
+// under the twin, which the next open serves rotten; so such a take is
+// skipped, never drawn, and a
 // low reserve spare is drawn only under a fresh id above the floor. When
 // every freed take is below the floor and the pool and headroom hold no
 // spare, the draw falls back to a past-limit make: the copy is never placed
@@ -861,8 +863,8 @@ func (e *emptying) finish(ctx context.Context, id core.SegmentID, target core.Se
 // standing. A freed take at or below the floor is only skipped, not renamed
 // above it as the reserve's low spare is: the draw falls through to the
 // reserve, the headroom or a past-limit make, which alone answers its
-// refusal. Withdrawn when the rebuild verifies payloads, or the open records
-// a rotten placement so a restart cannot serve it again.
+// refusal. Withdrawn when the rebuild verifies catalogued payloads too, or
+// the open records a rotten placement so a restart cannot serve it again.
 func (e *emptying) drawAbove(floor core.SegmentID) (core.SegmentID, error) {
 	for i, id := range e.freed {
 		if id > floor {

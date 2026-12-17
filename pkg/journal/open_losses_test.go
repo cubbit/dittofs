@@ -488,8 +488,9 @@ func TestOpenAtItsMaximumCarryingOverARottenTwinOpens(t *testing.T) {
 		t.Fatalf("the reopened journal's files hold %d bytes, want at most the maximum %d", got, maxBytes)
 	}
 
-	// The next open serves the greatest placement and verifies no payload:
-	// the carry outranks the twin, so the record still reads whole.
+	// The next open serves the greatest placement, a catalogued payload
+	// staying unverified: the carry outranks the twin, so the record still
+	// reads whole.
 	if err := errors.Join(h.Close(), j2.Close()); err != nil {
 		t.Fatalf("close the reopened journal: %v", err)
 	}

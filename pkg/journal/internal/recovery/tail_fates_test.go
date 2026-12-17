@@ -608,6 +608,135 @@ func TestATrailerProvenPredecessorReleasesItsTake(t *testing.T) {
 	wantCutLeft(t, r, st2, 1, before[format.SegmentName(1)])
 }
 
+// TestASealedScannedPredecessorConfinesARottenPayload holds that a scanned
+// segment without a catalog payload-verifies its live records at open: a
+// write in a sealed predecessor whose header verifies and whose payload rots
+// is confined as a synced corrupt drop, its segment is damaged, and no
+// unnamed range is counted for it.
+func TestASealedScannedPredecessorConfinesARottenPayload(t *testing.T) {
+	seg := buildSeg(1, writeRec(200, 1, 0, 64))
+	seg[format.SegmentHeaderSize+format.RecordHeaderSize+8+2] ^= 0xff // the write's payload
+	seg = append(seg, raw.SealMarker{Identity: journalID, Segment: 1, Offset: uint64(len(seg))}.Bytes()...)
+
+	succ := writeRec(201, 2, 0x100, 16)
+	succ.Identity, succ.Segment, succ.RecordOffset = journalID, 2, uint32(format.SegmentHeaderSize)
+	seg2 := append(raw.SegmentHeader{Identity: journalID, ID: 2, Predecessor: 1}.Bytes(), succ.Bytes()...)
+
+	r := newRig(t)
+	r.writeFormat()
+	r.plantSeg(1, seg)
+	r.plantSeg(2, seg2)
+	st := runTails(t, r)
+
+	if got := st.Tails.Corrupt; len(got) != 1 || got[0].Segment != 1 ||
+		got[0].Drop.Header.Extent != (core.Extent{Off: 0, Len: 64}) || !got[0].Drop.Synced {
+		t.Errorf("Corrupt got %+v, want one synced corrupt drop of the write in segment 1", got)
+	}
+	if got := st.Tails.Damaged; !slices.Equal(got, []core.SegmentID{1}) {
+		t.Errorf("Damaged got %v, want [1]: the segment holding the rotted payload is damaged", got)
+	}
+	if got := st.Tails.Ranges; len(got) != 0 {
+		t.Errorf("Ranges got %+v, want none: the verifying header names the record", got)
+	}
+	if _, ok := st.Rebuilt.Index.Lookup(tailFile(), 0); ok {
+		t.Error("Lookup of the rotted write hit, want a miss: the corrupt record holds nothing")
+	}
+}
+
+// TestScannedPredecessorFillDropIsOffloaded holds the offloaded bit a corrupt
+// fill's drop reports: filled content is offloaded, so its loss event is
+// repairable rather than data loss.
+func TestScannedPredecessorFillDropIsOffloaded(t *testing.T) {
+	fill := rec(2, func(r *raw.Record) {
+		r.Seq, r.Version, r.Offset, r.Length = 200, raw.Version{Counter: 200}, 0, 64
+		r.Fill = &raw.FillBody{Payload: make([]byte, 64)}
+	})
+	seg := buildSeg(1, fill)
+	seg[format.SegmentHeaderSize+format.RecordHeaderSize+2] ^= 0xff
+	seg = append(seg, raw.SealMarker{Identity: journalID, Segment: 1, Offset: uint64(len(seg))}.Bytes()...)
+
+	succ := writeRec(201, 201, 0x100, 16)
+	succ.Identity, succ.Segment, succ.RecordOffset = journalID, 2, uint32(format.SegmentHeaderSize)
+	seg2 := append(raw.SegmentHeader{Identity: journalID, ID: 2, Predecessor: 1}.Bytes(), succ.Bytes()...)
+
+	r := newRig(t)
+	r.writeFormat()
+	r.plantSeg(1, seg)
+	r.plantSeg(2, seg2)
+	st := runTails(t, r)
+
+	if got := st.Tails.Corrupt; len(got) != 1 || !got[0].Drop.Offloaded {
+		t.Errorf("Corrupt got %+v, want one offloaded corrupt drop of the fill", got)
+	}
+}
+
+// TestConfineRottenSkipsCoveredPayloads holds the liveness rule: a record a
+// higher-precedence write or removal covers is not held, so its rotten
+// payload is neither read at open nor reported as corruption.
+func TestConfineRottenSkipsCoveredPayloads(t *testing.T) {
+	overwritten := writeRec(100, 200, 0, 64)
+	winner := writeRec(101, 201, 0, 64)
+	punched := writeRec(102, 202, 0x100, 64)
+	deallocate := rec(5, func(r *raw.Record) {
+		r.FileID, r.Seq, r.Version = overwritten.FileID, 103, raw.Version{Counter: 203}
+		r.Offset, r.Length = 0x100, 64
+	})
+	kept := writeRec(104, 204, 0x200, 64)
+
+	atOverwritten := int64(format.SegmentHeaderSize)
+	atWinner := atOverwritten + format.RecordSize(format.KindWrite, 64)
+	atPunched := atWinner + format.RecordSize(format.KindWrite, 64)
+	seg := buildSeg(1, overwritten, winner, punched, deallocate, kept)
+	payloadAt := func(recAt int64) int64 { return recAt + raw.WriteMTimeOffset + 8 }
+	seg[payloadAt(atOverwritten)+3] ^= 0xff
+	seg[payloadAt(atPunched)+5] ^= 0xff
+	seg = append(seg, raw.SealMarker{Identity: journalID, Segment: 1, Offset: uint64(len(seg))}.Bytes()...)
+
+	succ := writeRec(105, 205, 0x300, 16)
+	succ.Identity, succ.Segment, succ.RecordOffset = journalID, 2, uint32(format.SegmentHeaderSize)
+	seg2 := append(raw.SegmentHeader{Identity: journalID, ID: 2, Predecessor: 1}.Bytes(), succ.Bytes()...)
+
+	r := newRig(t)
+	r.writeFormat()
+	r.plantSeg(1, seg)
+	r.plantSeg(2, seg2)
+	rec := newReadsOf(r.seam.FS())
+	deps := r.runDeps()
+	deps.FS = rec
+	st, err := Run(context.Background(), deps, core.Version{}, journalID, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(st.Tails.Corrupt) != 0 || len(st.Tails.Damaged) != 0 {
+		t.Errorf("Corrupt = %+v, Damaged = %v, want none: the covered records hold nothing", st.Tails.Corrupt, st.Tails.Damaged)
+	}
+	if p, ok := st.Rebuilt.Index.Lookup(tailFile(), 0); !ok || p.Seq != 101 {
+		t.Errorf("Lookup at 0 = %+v (%v), want the newer write 101", p, ok)
+	}
+	if _, ok := st.Rebuilt.Index.Lookup(tailFile(), 0x100); ok {
+		t.Error("Lookup at 0x100 hit, want a miss: the deallocate removed the write")
+	}
+	if p, ok := st.Rebuilt.Index.Lookup(tailFile(), 0x200); !ok || p.Seq != 104 {
+		t.Errorf("Lookup at 0x200 = %+v (%v), want the write 104", p, ok)
+	}
+
+	dead := [][2]int64{
+		{payloadAt(atOverwritten), payloadAt(atOverwritten) + 64},
+		{payloadAt(atPunched), payloadAt(atPunched) + 64},
+	}
+	for _, rd := range rec.saw() {
+		kind, id := format.ClassifyName(rd.name)
+		if kind != format.NameSegment || id != 1 {
+			continue
+		}
+		for _, span := range dead {
+			if rd.off+rd.n > span[0] && rd.off < span[1] {
+				t.Errorf("Run read [%d,+%d) over the covered payload [%d,%d), want it unread", rd.off, rd.n, span[0], span[1])
+			}
+		}
+	}
+}
+
 // TestASealedNewestSegmentConfinesRotPastTheSyncedThrough pins the fold's
 // sealed arm: the synced-through no header named proves a record of a
 // sealed segment whole — the marker proves the whole records area — so a
