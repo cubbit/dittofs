@@ -5,10 +5,12 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"syscall"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/prof"
@@ -45,6 +47,10 @@ var targets = []target{
 		},
 	},
 }
+
+// errInvalid is the error the operating system names an invalid argument
+// with: EINVAL, and ERROR_INVALID_PARAMETER on Windows (contract_windows_test.go).
+var errInvalid error = syscall.EINVAL
 
 // contractCase checks one sentence of storage.go's contract.
 type contractCase struct {
@@ -108,9 +114,6 @@ var held []storage.File
 //     extends the file sparsely by its own decision, so only the size is
 //     checked here. platform's TestAllocateCalls checks the blocks the
 //     filesystem allocated.
-//   - Allocate's "Bytes a write already reached inside the range may read as
-//     before or as zeros": it pins no one answer, and the journal allocates a
-//     segment before any write reaches it.
 //   - Sync's "It is a data-only sync, or a full sync where the platform
 //     requires one": the call is seen only beneath the storage. platform's
 //     TestSyncCalls checks it there.
@@ -309,19 +312,50 @@ var contract = []contractCase{
 		expectSize(t, f, 6+2*4096+3)
 		expectRead(t, f, "record"+string(make([]byte, 2*4096+3)), 0)
 	}},
-	{"An empty range does nothing", func(t *testing.T, c env) {
+	{"Bytes a write already reached inside the range may read as before or as zeros", func(t *testing.T, c env) {
 		f := create(t, c.fs, "a")
-
 		defer closeFile(t, f)
+		write(t, f, "record", 0)
 
-		write(t, f, "ten bytes!", 0)
-
-		if err := f.Allocate(4096, 0); err != nil {
-			t.Fatalf("Allocate(4096, 0): %v", err)
+		if err := f.Allocate(0, 4096); err != nil {
+			t.Fatalf("Allocate(0, 4096): %v", err)
 		}
 
-		expectSize(t, f, 10)
-		expectRead(t, f, "ten bytes!", 0)
+		p := make([]byte, len("record"))
+		if n, err := f.ReadAt(p, 0); n != len(p) || err != nil {
+			t.Fatalf("ReadAt %d at 0: %d, %v", len(p), n, err)
+		}
+
+		if string(p) != "record" && !bytes.Equal(p, make([]byte, len(p))) {
+			t.Fatalf("ReadAt at 0 after Allocate: %q; want %q or %d zero bytes", p, "record", len(p))
+		}
+	}},
+	{"An empty range does nothing", func(t *testing.T, c env) {
+		f := create(t, c.fs, "a")
+		defer closeFile(t, f)
+		write(t, f, "ten bytes!", 0)
+
+		for _, off := range []int64{0, 10, 4096} {
+			if err := f.Allocate(off, 0); err != nil {
+				t.Fatalf("Allocate(%d, 0): %v", off, err)
+			}
+
+			expectSize(t, f, 10)
+			expectRead(t, f, "ten bytes!", 0)
+		}
+	}},
+	{"A range no file can hold fails", func(t *testing.T, c env) {
+		f := create(t, c.fs, "a")
+		defer closeFile(t, f)
+		write(t, f, "ten bytes!", 0)
+
+		for _, rg := range []struct{ off, n int64 }{{-1, 0}, {5, -3}, {math.MaxInt64, 1}} {
+			if err := f.Allocate(rg.off, rg.n); !errors.Is(err, errInvalid) {
+				t.Fatalf("Allocate(%d, %d): %v; want an error matching %v", rg.off, rg.n, err, errInvalid)
+			}
+
+			expectSize(t, f, 10)
+		}
 	}},
 	{"Sync makes every WriteAt, Allocate and Truncate that returned before it durable", func(t *testing.T, c env) {
 		f := create(t, c.fs, "a")

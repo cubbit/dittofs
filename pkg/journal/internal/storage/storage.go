@@ -54,7 +54,7 @@ type File interface {
 	// them needs no new space. Bytes no write has reached read as zeros.
 	// Bytes a write already reached inside the range may read as before or
 	// as zeros: a caller allocates a range before it writes to it. An empty
-	// range does nothing.
+	// range does nothing. A range no file can hold fails.
 	Allocate(off, n int64) error
 
 	// Sync makes every WriteAt, Allocate and Truncate that returned before it
