@@ -497,7 +497,7 @@ func benchFairness(b *testing.B) {
 // fairness counts flow A's dispatches over its cap while flow B had an
 // upload queued, from the half's record of each worker taken and given back,
 // seen under its lock: overCap those beside a B not parked in debt, which
-// the cap forbids, and raw every one, parked or not.
+// the cap forbids on B3's store, and raw every one, parked or not.
 //
 // decision: the count is taken at the dispatch itself, under the half's lock,
 // from the flows' held workers and queued calls there, so it reads no clock:
@@ -510,8 +510,10 @@ func benchFairness(b *testing.B) {
 //
 // ponytail: overCap counts a dispatch beside a B whose head waits out a
 // throttled try's backoff, which RFC 3 §2.9 exempts from the cap as it does a
-// parked flow; it reads 0 only because B3's store never throttles. Leave such
-// heads out, as parked ones are, if B3 ever runs on a store that throttles.
+// parked flow; it reads 0 because B3's store never throttles, and on one that
+// did, it could count a dispatch once the store's throttle limit is back at
+// the cap while B's head still waits. Leave such heads out, as parked ones
+// are, if B3 ever runs on a store that throttles.
 type fairness struct {
 	a, b syncer.FlowID
 	cap  int
@@ -523,7 +525,7 @@ type fairness struct {
 
 // held is the half's held hook: a worker A takes while it already holds its
 // cap and B has an upload queued is a dispatch over A's cap, one the cap
-// forbids unless B is parked in debt.
+// forbids on B3's store unless B is parked in debt.
 func (r *fairness) held(h pool.Held) {
 	if h.Flow != r.a {
 		return
