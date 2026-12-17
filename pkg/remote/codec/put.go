@@ -376,13 +376,6 @@ func (p *Put) newPlan(ctx context.Context, buf []byte, took *time.Duration) (*pl
 	if len(h.index) == 0 {
 		return nil, fmt.Errorf("codec: a block of no chunk: %w", remote.ErrInvalid)
 	}
-	// Every chunk is encoded under the whole census, or under part of it where
-	// a transform declined the chunk, so RFC 4 §3.2's per-chunk bound holds
-	// once the census's own does, at any chunk count; it also meets the
-	// reader's bound of censusStages per chunk.
-	if len(h.census) > censusStages {
-		return nil, fmt.Errorf("codec: a census of %d entries, past the %d each chunk carries: %w", len(h.census), censusStages, remote.ErrInvalid)
-	}
 	if s.cfg.Name(p.nonce, h.chain, h.ids()) != p.name {
 		return nil, fmt.Errorf("codec: block name %x does not match its nonce, chain ID and chunks: %w", p.name, remote.ErrInvalid)
 	}

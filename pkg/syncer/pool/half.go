@@ -90,8 +90,8 @@ func newHalf(i int, workers int, maxBlock int64, clock Clock) *half {
 
 // LargestBlock is the largest encoded block c gives (RFC 3 §2.2), the one
 // figure for the syncer's memory and charges, at the current block target.
-// Fetch memory is to be bounded per worker from the read cap,
-// codec.MaxHeaderLen, not from this figure. It is the header cap plus the
+// Fetch memory is to be bounded per worker from the header cap, which the
+// read cap codec.MaxHeaderLen equals, not from this figure. It is the header cap plus the
 // encoded bound of every chunk a block can carry. A block holds at most
 // MaxChunks chunks, each at most Max bytes, and closes at the chunk cap or at
 // the first chunk that takes its carried bytes to the target, so its chunks'
