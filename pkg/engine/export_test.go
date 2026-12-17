@@ -1099,3 +1099,14 @@ func (e *Engine) DoneClones() int {
 // JournalReadErr is journalReadErr: how the engine answers an error the
 // journal's read returned.
 func (e *Engine) JournalReadErr(err error) error { return e.journalReadErr(err) }
+
+// ErrSalvageUnset is the refusal of an unset salvage.path.
+var ErrSalvageUnset = errSalvageUnset
+
+// SalvageRefused is why the last Start refused Deps.SalvagePath, nil when it
+// took it.
+func (e *Engine) SalvageRefused() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.salvageRefused
+}

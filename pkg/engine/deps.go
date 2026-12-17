@@ -20,6 +20,10 @@ type Deps struct {
 	// devices under it.
 	Node    entity.NodeID
 	Devices []string // one journal directory per device; Start opens each
+	// SalvagePath is the bootstrap's salvage.path, where stranded tags are
+	// exported (RFC 1 §3), empty when unset. Start checks it against every
+	// device; an unset or refused path does not stop the node.
+	SalvagePath string
 	// Open opens the journal in dir with the floor, the identity and the
 	// sync marks the store recorded for it, each naming its stream.
 	Open      func(ctx context.Context, dir string, floor journal.Version, expect journal.JournalID, marks []entity.SyncMark) (Journal, error)
