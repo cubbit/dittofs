@@ -123,6 +123,7 @@ func testCoveringLocation(t *testing.T, open contentFixOpener) {
 	for _, h := range []entity.ChunkHash{a, b} {
 		f.deleteUnder(reversePrefix(f.ns, h))
 	}
+	check("block retired", locA, locB, none, locA) // its object is still there
 	blocks := f.s.Blocks(f.ns)
 	if errs := blocks.MarkDeleted(ctx, []entity.BlockName{name}); errs[0] != nil {
 		t.Fatalf("MarkDeleted: %v", errs[0])
