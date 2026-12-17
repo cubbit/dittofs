@@ -255,6 +255,19 @@ type Span struct {
 	Ref       ChunkRef       // the covering ref, clipped to the span, when Carved
 	Overwrite JournalVersion // when an overwrite record made it Uncarved, that record's version
 	Applied   JournalVersion // the file's applied when the lookup read it
+	// Loc is where Ref's chunk is, when Carved and not a zero ref; zero when
+	// its chunk record is gone, names a deleted block or names a block with
+	// no record. Only Content.Covering sets it: a clone's batches and
+	// Allocation read the same runs without it.
+	Loc Location
+}
+
+// Location is where a chunk's body is: its block, its position and length
+// there, and the block's encoded size. It carries no refcount, so two
+// answers compare by where the chunk is.
+type Location struct {
+	Block                       BlockName
+	Position, Length, BlockSize int64
 }
 
 // RemovalKind is the operation a removal record recorded.

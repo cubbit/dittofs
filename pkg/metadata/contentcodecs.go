@@ -244,15 +244,10 @@ func encodeBlock(b entity.Block) []byte {
 }
 
 func decodeBlock(name entity.BlockName, v []byte) (entity.Block, error) {
-	r, err := open(v)
+	b, r, err := decodeBlockHead(name, v)
 	if err != nil {
 		return entity.Block{}, err
 	}
-	b := entity.Block{Name: name, State: entity.BlockState(r.Uint8()), NotBefore: readTime(r)}
-	b.MarkedAt = readTime(r)
-	b.Live, b.Dead = int64(r.Uint64()), int64(r.Uint64())
-	b.DeadAt = readTime(r)
-	b.Size = int64(r.Uint64())
 	b.Generation = r.Uint8()
 	if n := r.Len(); n > 0 {
 		b.Carried = make([]entity.Carried, n)
@@ -262,6 +257,22 @@ func decodeBlock(name entity.BlockName, v []byte) (entity.Block, error) {
 		}
 	}
 	return b, r.Done()
+}
+
+// decodeBlockHead decodes a block record up to its Size, which comes before
+// its carried list, and returns the reader positioned after it: a reader
+// that needs only the state and size pays nothing for the block's chunks.
+func decodeBlockHead(name entity.BlockName, v []byte) (entity.Block, *codec.Reader, error) {
+	r, err := open(v)
+	if err != nil {
+		return entity.Block{}, nil, err
+	}
+	b := entity.Block{Name: name, State: entity.BlockState(r.Uint8()), NotBefore: readTime(r)}
+	b.MarkedAt = readTime(r)
+	b.Live, b.Dead = int64(r.Uint64()), int64(r.Uint64())
+	b.DeadAt = readTime(r)
+	b.Size = int64(r.Uint64())
+	return b, r, r.Err()
 }
 
 // IntentDomain is what a put intent's epoch is the epoch of.
