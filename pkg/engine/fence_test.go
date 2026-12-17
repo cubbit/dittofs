@@ -146,9 +146,9 @@ func (u *fenceUnit) outstanding(t *testing.T) {
 	eventually(t, "a write transaction outstanding", func() bool { n, _ := u.e.FenceBusy(); return n > 0 })
 }
 
-// advanceInSteps moves the clock by d a second at a time, the share's loops
-// idle before each step and after the last, so every retry a step makes due
-// runs before the next step and before the test reads the fence.
+// advanceInSteps moves the clock by d a second at a time, waiting for the
+// share's loops to idle before each step and after the last, so every retry a
+// step makes due runs before the next step and before the test reads the fence.
 func (u *fenceUnit) advanceInSteps(t *testing.T, d time.Duration) {
 	t.Helper()
 	for range int(d / time.Second) {
@@ -901,7 +901,7 @@ func TestSelfFenceNotOnARemovalsUndecodableRecord(t *testing.T) {
 	if err := u.e.Truncate(t.Context(), u.share.ID, a, 0); err != nil {
 		t.Fatalf("the truncate's phase 1: %v", err)
 	}
-	u.until(t, "the truncate's phase 2 removal_stalled", func() bool { return u.e.RemovalStalled(a) })
+	u.idleUntil(t, "the truncate's phase 2 removal_stalled", func() bool { return u.e.RemovalStalled(a) })
 
 	// In steps, so phase 2 retries throughout, each attempt failing.
 	u.advanceInSteps(t, 31*time.Second)
@@ -1160,7 +1160,7 @@ func TestSelfFenceOnARemovalFailingAtTheStoreBesideAnUndecodableRecord(t *testin
 		}
 	}
 	u.fault(t, deletes, sim.Rule{Op: kvtest.OpSet, Key: fileRecord(u.share.ID, x) + "‖*", Action: refused})
-	u.until(t, "both phase 2s removal_stalled", func() bool { return u.e.RemovalStalled(a) && u.e.RemovalStalled(x) })
+	u.idleUntil(t, "both phase 2s removal_stalled", func() bool { return u.e.RemovalStalled(a) && u.e.RemovalStalled(x) })
 
 	// In steps, so both phase 2s retry throughout, each attempt failing.
 	u.advanceInSteps(t, 31*time.Second)
@@ -1189,7 +1189,7 @@ func TestSelfFenceOnARemovalWhosePruneFailsAtTheStore(t *testing.T) {
 	if err := u.e.Truncate(t.Context(), u.share.ID, x, 0); err != nil {
 		t.Fatalf("the truncate's phase 1: %v", err)
 	}
-	u.until(t, "the phase 2 removal_stalled", func() bool { return u.e.RemovalStalled(x) })
+	u.idleUntil(t, "the phase 2 removal_stalled", func() bool { return u.e.RemovalStalled(x) })
 
 	u.advanceInSteps(t, 31*time.Second)
 	if _, err := u.tryWrite(b); !fenced(err) {
