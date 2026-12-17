@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -215,45 +216,61 @@ func (e *Engine) swapRemoved(b *binding) *binding {
 // Overturned if an acknowledged loss can never bring the device back.
 //
 // decision: a share whose shards name no device's journal, or two, has its
-// tag forgotten in every device's journal, and waits, as above, while any
-// device has none open: no placement says which journal holds it, and a
-// journal that never held the tag forgets nothing. Revisit when placement can
-// move a share's shards between devices.
-func (e *Engine) forget(ctx context.Context, id entity.ShareID, tag journal.ShareTag, dir string) error {
-	e.mu.Lock()
-	delete(e.placed, id)
-	e.mu.Unlock()
+// tag forgotten in each device's journal that lists it, and waits, as above,
+// while any device has none open: no placement says which journal holds it.
+// A journal that lists no record of the tag is left alone, so it takes no
+// forget record. Revisit when placement can move a share's shards between
+// devices.
+func (e *Engine) forget(ctx context.Context, id entity.ShareID, tag journal.ShareTag, dir string) (err error) {
+	// The cached placement goes once the tag is forgotten; deviceFor below
+	// may have cached it again.
+	defer func() {
+		if err == nil {
+			e.mu.Lock()
+			delete(e.placed, id)
+			e.mu.Unlock()
+		}
+	}()
 
 	if tag == 0 {
 		return nil
 	}
 
-	dirs := []string{dir}
+	dirs, all := []string{dir}, false
 	if dir == "" {
 		d, err := e.deviceFor(ctx, id)
-		if errors.Is(err, errUnplaced) || errors.Is(err, errSplit) {
-			dirs = e.d.Devices
-		} else if err != nil {
+		switch {
+		case errors.Is(err, errUnplaced), errors.Is(err, errSplit):
+			dirs, all = e.d.Devices, true
+		case err != nil:
 			return err
-		} else {
-			dirs = []string{d}
+		default:
+			dirs[0] = d
 		}
 	}
 
-	for _, d := range dirs {
-		e.mu.Lock()
-		vl := e.journalOn(d)
-		e.mu.Unlock()
+	vls := make([]*versionLimit, 0, len(dirs))
 
-		if vl == nil {
-			return errNotStarted
+	e.mu.Lock()
+	for _, d := range dirs {
+		vls = append(vls, e.journalOn(d))
+	}
+	e.mu.Unlock()
+
+	if slices.Contains(vls, nil) {
+		return errNotStarted
+	}
+
+	for _, vl := range vls {
+		if _, held := vl.j.Stats().Shares[tag]; all && !held {
+			continue
 		}
 
 		if err := vl.j.Forget(ctx, tag); err != nil {
 			return fmt.Errorf(
 				"engine: drop share %v: forget the tag: %w",
 				id,
-				e.journalErr(d, err),
+				e.journalErr(vl.open.dir, err),
 			)
 		}
 	}

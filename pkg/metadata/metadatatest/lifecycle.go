@@ -4,6 +4,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -237,6 +238,58 @@ func testRecordJournalRewritesInBatches(t *testing.T, kvo Opener) {
 	}
 	if got, err := s.Lifecycle().JournalID(ctx, node, dir); err != nil || got != fresh {
 		t.Errorf("JournalID after the rewrite: %x, %v; want %x", got, err, fresh)
+	}
+}
+
+// A recording of a device whose index another recording changed after the
+// first read it fails its last transaction as a conflict, the index naming
+// the other's identity, and run again it finishes, the shards and the index
+// naming its identity.
+func testRecordJournalRefusesAChangedDevice(t *testing.T, kvo Opener) {
+	clock := sim.NewTestClock(time.Unix(0, 0))
+	var faults *kvtest.FaultKV
+	s, c := newStore(t, func(tb testing.TB) kv.KV {
+		faults = kvtest.NewFaultKV(kvo(tb))
+		return faults
+	})
+	node, dir := entity.NodeID{1}, entity.JournalDir("/a")
+	x, y, z := [16]byte{1}, [16]byte{2}, [16]byte{3}
+	must(t, s.RecordJournal(ctx, x, node, dir))
+	sh := share("held", "/held")
+	must(t, errOf(CreateShare(ctx, s.ControlPlane(), sh)))
+	shard := shardOf(t, s, sh.ID)
+	must(t, PlaceShard(ctx, c, s, sh.ID, shard, x))
+
+	// The run's second Update, its last after one batch of renames, waits on
+	// the clock while the other recording lands.
+	const hold = time.Hour
+	sched, err := sim.NewSchedule(1, clock, sim.Rule{Op: kvtest.OpUpdate, Key: "*", From: 2, Count: 1, Action: sim.FaultAction{Delay: hold}})
+	must(t, err)
+	held := clock.Armed(hold)
+	faults.SetFault(sched)
+	done := make(chan error, 1)
+	go func() { done <- s.RecordJournal(ctx, y, node, dir) }()
+	select {
+	case <-held:
+	case <-time.After(time.Minute):
+		t.Fatal("the first recording's last transaction did not wait")
+	}
+	faults.SetFault(nil)
+	must(t, s.RecordJournal(ctx, z, node, dir))
+	clock.Advance(hold)
+	if err := <-done; !isCode(err, merrs.ErrConflict) {
+		t.Fatalf("RecordJournal over a device recorded since it read it: %v, want a conflict", err)
+	}
+	if got, err := s.Lifecycle().JournalID(ctx, node, dir); err != nil || got != z {
+		t.Errorf("JournalID after the refused run: %x, %v; want %x", got, err, z)
+	}
+
+	must(t, s.RecordJournal(ctx, y, node, dir))
+	if got, err := s.Lifecycle().JournalID(ctx, node, dir); err != nil || got != y {
+		t.Errorf("JournalID after the rerun: %x, %v; want %x", got, err, y)
+	}
+	if got, err := s.Shard(ctx, shard); err != nil || got.Journal != y {
+		t.Errorf("the shard after the rerun names %x (%v), want %x", got.Journal, err, y)
 	}
 }
 
