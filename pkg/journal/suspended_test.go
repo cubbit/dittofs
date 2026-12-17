@@ -117,6 +117,35 @@ func TestASealedSegmentCatalogCarriesTheSuspendedMask(t *testing.T) {
 	}
 }
 
+// Bits outside the times defined for a suspended mask are ignored, so a
+// context carrying them records and replays only the defined times.
+func TestUnknownSuspendedBitsAreIgnored(t *testing.T) {
+	f := journaltest.New(t)
+	id := journaltest.File(0)
+	if _, err := f.Share(0).Truncate(journal.WithSuspended(t.Context(), journal.TimeMask(0xff)), id, 4); err != nil {
+		t.Fatalf("Truncate: %v", err)
+	}
+	want := journal.TimeModify | journal.TimeAccess
+	check := func(t *testing.T, h *journal.Handle) {
+		t.Helper()
+		var got []journal.Change
+		for ch, err := range h.Since(t.Context(), id, journal.Version{}) {
+			if err != nil {
+				t.Fatalf("Since: %v", err)
+			}
+			if ch.Kind == journal.ChangeTruncate {
+				got = append(got, ch)
+			}
+		}
+		if len(got) != 1 || got[0].Suspend != want {
+			t.Errorf("truncate markers = %+v, want one with mask %#x", got, want)
+		}
+	}
+	check(t, f.Share(0))
+	f.Crash()
+	check(t, f.Share(0))
+}
+
 // A call whose context carries no mask records zero, so Since yields zero for
 // it.
 func TestARemovalWithoutASuspendedMaskRecordsZero(t *testing.T) {

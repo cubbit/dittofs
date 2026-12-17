@@ -206,6 +206,33 @@ func TestOpen_RaisesAVersion1Format(t *testing.T) {
 	}
 }
 
+// A version-1 format file beside a version-2 segment opens and raises the
+// format file to version 2, consistently on every retry.
+func TestOpen_V1FormatBesideAV2SegmentOpens(t *testing.T) {
+	s := newSeam(t)
+	id, err := s.init(t)
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	writeVersion1Format(t, s, id, installID)
+	s.plantSegment(t, format.SegmentName(1), raw.SegmentHeader{Version: format.FormatVersion, Identity: id, ID: 1}.Bytes())
+
+	j, err := Open(context.Background(), s.dir, Version{}, id, nil, openOptsDir(s, kit.NewStopwatchClock())...)
+	if err != nil {
+		t.Fatalf("Open over a version-1 format file and version-2 segment: %v", err)
+	}
+	defer func() { _ = j.Close() }()
+
+	got, err := s.seam.Durable(format.FormatFileName)
+	if err != nil {
+		t.Fatalf("read the raised format file: %v", err)
+	}
+	ff, err := format.DecodeFormatFile(got)
+	if err != nil || ff.Version != format.FormatVersion {
+		t.Errorf("raised format file = %+v, %v, want version %d", ff, err, format.FormatVersion)
+	}
+}
+
 // Restamp changes only the installation ID of a version-1 journal's format
 // file, leaving it at version 1.
 func TestRestamp_KeepsVersion1(t *testing.T) {

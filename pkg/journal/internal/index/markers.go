@@ -203,15 +203,20 @@ func (f *file) remove(m marker) {
 		})
 	}
 	f.held.cutBelow(m.extent, m.version)
-	// decision: a removal whose identical marker already stands is not
-	// inserted twice. Two synced loss records can leave the same removal
-	// in one open — two losses of the same file, extent and version naming
-	// different sequence numbers — and a second copy of the marker would
-	// tell Since of one change twice while the two are settled together
-	// anyway. The identically-shaped copy is what is refused: a different
-	// removal at the same version still reports. Overturned by a caller
-	// ruled to read a marker's copy count.
-	if !markerStands(f.markers, m) {
+	// decision: a removal whose marker of the same version, extent, kind and
+	// spec already stands updates that marker's suspended-times mask rather
+	// than inserting a second one. Two synced loss records can leave the same
+	// removal in one open — two losses of the same file, extent and version
+	// naming different sequence numbers — and a second copy of the marker
+	// would tell Since of one change twice while the two are settled together
+	// anyway. An unread removal first fed from a catalog entry and later
+	// re-applied from its verified header likewise replaces the catalog
+	// entry's mask with the record's. A different removal at the same version
+	// still reports. Overturned by a caller ruled to read a marker's copy
+	// count.
+	if i := slices.IndexFunc(f.markers, func(x marker) bool { return sameMarker(x, m) }); i >= 0 {
+		f.markers[i].suspend = m.suspend
+	} else {
 		f.markers = slices.Insert(f.markers, f.firstAbove(m.version), m)
 	}
 	if m.version.Compare(f.change) > 0 {
@@ -219,15 +224,12 @@ func (f *file) remove(m marker) {
 	}
 }
 
-// markerStands reports whether an unsettled marker identical to m — the same
-// version, extent, kind, suspended-times mask and spec — already sits among ms.
-func markerStands(ms []marker, m marker) bool {
-	return slices.ContainsFunc(ms, func(x marker) bool {
-		return x.version == m.version && x.extent == m.extent && x.kind == m.kind &&
-			x.suspend == m.suspend &&
-			((x.clone == nil) == (m.clone == nil)) &&
-			(x.clone == nil || *x.clone == *m.clone)
-	})
+// sameMarker reports whether x and m name the same removal: the same version,
+// extent, kind and spec, whatever suspended-times mask each carries.
+func sameMarker(x, m marker) bool {
+	return x.version == m.version && x.extent == m.extent && x.kind == m.kind &&
+		((x.clone == nil) == (m.clone == nil)) &&
+		(x.clone == nil || *x.clone == *m.clone)
 }
 
 // firstAbove returns the index of the file's first marker whose version is

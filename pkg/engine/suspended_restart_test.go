@@ -85,10 +85,13 @@ func suspendName(m entity.TimeMask) string {
 }
 
 // The engine converts between its suspended-times bits and the journal's, so
-// the two masks must name the same times.
+// the two masks must name the same times, and bits outside them are ignored.
 func TestSuspendedMaskBitsMatchTheJournal(t *testing.T) {
 	if journal.TimeModify != journal.TimeMask(entity.TimeModify) || journal.TimeAccess != journal.TimeMask(entity.TimeAccess) {
 		t.Fatal("entity and journal suspended-time bits differ")
+	}
+	if got, want := engine.Suspended(engine.WithSuspended(t.Context(), ^entity.TimeMask(0))), entity.TimeModify|entity.TimeAccess; got != want {
+		t.Errorf("Suspended of all-bit mask = %#x, want the defined times %#x", got, want)
 	}
 }
 

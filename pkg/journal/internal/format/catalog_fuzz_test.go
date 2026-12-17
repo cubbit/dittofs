@@ -29,10 +29,15 @@ func FuzzFooter(f *testing.F) {
 	f.Add(slices.Clone(golden[:len(golden)-1]), uint64(testSegment))
 	f.Add(append(slices.Clone(golden), 0x00), uint64(testSegment))
 
-	v2 := slices.Clone(golden)
-	binary.LittleEndian.PutUint16(v2[len(v2)-TrailerSize+4:len(v2)-TrailerSize+6], 2)
-	rechecksumFooter(v2)
-	f.Add(v2, uint64(testSegment))
+	future := slices.Clone(golden)
+	binary.LittleEndian.PutUint16(future[len(future)-TrailerSize+4:len(future)-TrailerSize+6], catalogLayoutVersion+1)
+	rechecksumFooter(future)
+	f.Add(future, uint64(testSegment))
+
+	layout1 := slices.Clone(golden)
+	binary.LittleEndian.PutUint16(layout1[len(layout1)-TrailerSize+4:len(layout1)-TrailerSize+6], 1)
+	rechecksumFooter(layout1)
+	f.Add(layout1, uint64(testSegment))
 
 	flags := slices.Clone(golden)
 	binary.LittleEndian.PutUint16(flags[len(flags)-TrailerSize+6:len(flags)-TrailerSize+8], 1)
@@ -86,9 +91,10 @@ func FuzzFooter(f *testing.F) {
 			t.Fatalf("re-encoded entries =\n% x\nwant the input's own\n% x", entries, in[footer.Offset:footer.Offset+int64(len(footer.Entries))*CatalogEntrySize])
 		}
 
-		trailer := AppendTrailer(nil, footer.Offset, entries)
+		layout := binary.LittleEndian.Uint16(in[len(in)-TrailerSize+4 : len(in)-TrailerSize+6])
+		trailer := appendTrailer(nil, layout, footer.Offset, entries)
 		if !slices.Equal(trailer, in[len(in)-TrailerSize:]) {
-			t.Fatalf("AppendTrailer =\n% x\nwant the input's own trailer\n% x", trailer, in[len(in)-TrailerSize:])
+			t.Fatalf("appendTrailer(layout %d) =\n% x\nwant the input's own trailer\n% x", layout, trailer, in[len(in)-TrailerSize:])
 		}
 
 		// The extent check the reader holds, seen to hold: the last

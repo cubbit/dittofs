@@ -201,8 +201,8 @@ func TestDecodeRecordHeaderRefusesFields(t *testing.T) {
 	perGolden := map[string][]ref{}
 
 	// Reserved bytes at 6 and 7: each is its own case. Byte 5 carries the
-	// suspended-times mask on a removal record, and a mask on a kind that is
-	// not a removal is refused.
+	// suspended-times mask on a truncate, deallocate, delete or clone target
+	// record, and a mask on a kind that does not carry one is refused.
 	for _, i := range []int{6, 7} {
 		perGolden["release"] = append(perGolden["release"], ref{
 			name: fmt.Sprintf("a non-zero reserved byte at %d", i),

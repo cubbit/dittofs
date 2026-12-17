@@ -85,6 +85,24 @@ func TestRemovalIsNotGatedOnTheOffloadedBit(t *testing.T) {
 	}
 }
 
+// Re-applying the same removal with another suspended-times mask, as an unread
+// record re-read after a catalog-fed marker, replaces that marker's mask rather
+// than keeping two markers at one version.
+func TestAReappliedRemovalReplacesItsMask(t *testing.T) {
+	var fs files
+	id := fid(1)
+	change(t, &fs, id, func(f *file) error {
+		f.truncate(4, ver(5), 0)
+		f.truncate(4, ver(5), core.TimeModify)
+		return nil
+	})
+	var ms []marker
+	fs.view(id, func(f *file) { ms = slices.Clone(f.markers) })
+	if len(ms) != 1 || ms[0].suspend != core.TimeModify {
+		t.Fatalf("markers after the re-applied truncate = %+v, want one carrying TimeModify", ms)
+	}
+}
+
 // TestRemovalLeavesAMarker checks that each removal leaves a marker with its
 // extent and version and no location, until settled. A to-end removal's
 // extent is kept as running to MaxInt64, never as its record's length 0,

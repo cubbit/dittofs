@@ -8,11 +8,11 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 )
 
-// A removal record's suspended-times mask survives encoding and decoding, and
-// a mask on a kind that is not a removal is refused.
+// A truncate, deallocate, delete or clone target record's suspended-times
+// mask survives encoding and decoding.
 func TestARemovalRecordCarriesTheSuspendedMask(t *testing.T) {
 	mask := core.TimeModify | core.TimeAccess
-	for _, kind := range []Kind{KindRelease, KindTruncate, KindDeallocate, KindDelete, KindCloneTarget} {
+	for _, kind := range []Kind{KindTruncate, KindDeallocate, KindDelete, KindCloneTarget} {
 		want := wantRecordAt(t, strings.ReplaceAll(kind.String(), " ", "_"))
 		want.h.Suspend = mask
 		b := AppendRecord(nil, testIdentity, want.h, want.body)
@@ -27,9 +27,10 @@ func TestARemovalRecordCarriesTheSuspendedMask(t *testing.T) {
 }
 
 // A catalog entry of the newest layout carries the suspended-times mask; a
-// mask on a non-removal entry is refused.
+// mask on a kind that does not carry one is refused.
 func TestACatalogEntryCarriesTheSuspendedMask(t *testing.T) {
 	e := testEntryA
+	e.Kind = KindTruncate
 	e.Suspend = core.TimeModify
 	b := AppendCatalogEntry(nil, e)
 	got, err := decodeCatalogEntry(b, catalogLayoutVersion)
@@ -42,12 +43,55 @@ func TestACatalogEntryCarriesTheSuspendedMask(t *testing.T) {
 
 	bad := testEntryB
 	bad.Suspend = core.TimeModify
-	defer func() {
-		if recover() == nil {
-			t.Error("AppendCatalogEntry of a non-removal entry with a mask returned; want a panic")
-		}
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("AppendCatalogEntry of a non-carrying entry with a mask returned; want a panic")
+			}
+		}()
+		AppendCatalogEntry(nil, bad)
 	}()
-	AppendCatalogEntry(nil, bad)
+	badb := AppendCatalogEntry(nil, testEntryB)
+	badb[61] = uint8(core.TimeModify)
+	if _, err := decodeCatalogEntry(badb, catalogLayoutVersion); !errors.Is(err, ErrNoFooter) {
+		t.Errorf("decodeCatalogEntry of a non-carrying entry with a mask = %v, want an error matching ErrNoFooter", err)
+	}
+}
+
+// A release record and a catalog entry of one carry no suspended-times mask.
+func TestAReleaseRecordRefusesASuspendedMask(t *testing.T) {
+	w := wantRecordAt(t, "release")
+	b := AppendRecord(nil, testIdentity, w.h, w.body)
+	b[5] = uint8(core.TimeModify)
+	rechecksumRecord(b, testIdentity)
+	if _, err := DecodeRecordHeader(b[:RecordHeaderSize], testIdentity, testSegment, w.h.Offset); !errors.Is(err, ErrDamaged) {
+		t.Errorf("DecodeRecordHeader of a release with a mask = %v, want an error matching ErrDamaged", err)
+	}
+	w.h.Suspend = core.TimeModify
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("AppendRecord of a release with a mask returned; want a panic")
+			}
+		}()
+		AppendRecord(nil, testIdentity, w.h, w.body)
+	}()
+
+	e := testEntryA
+	eb := AppendCatalogEntry(nil, e)
+	eb[61] = uint8(core.TimeModify)
+	if _, err := decodeCatalogEntry(eb, catalogLayoutVersion); !errors.Is(err, ErrNoFooter) {
+		t.Errorf("decodeCatalogEntry of a release with a mask = %v, want an error matching ErrNoFooter", err)
+	}
+	e.Suspend = core.TimeModify
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("AppendCatalogEntry of a release with a mask returned; want a panic")
+			}
+		}()
+		AppendCatalogEntry(nil, e)
+	}()
 }
 
 // A version-1 catalog entry with no mask field still reads, and its reserved
@@ -68,7 +112,7 @@ func TestALayout1CatalogEntryHasNoMask(t *testing.T) {
 
 // A mask on a write record is a caller bug at the encoder and damage at the
 // decoder.
-func TestANonRemovalRecordRefusesASuspendedMask(t *testing.T) {
+func TestANonCarrierRecordRefusesASuspendedMask(t *testing.T) {
 	w := wantRecordAt(t, "write")
 	b := AppendRecord(nil, testIdentity, w.h, w.body)
 	b[5] = uint8(core.TimeModify)
@@ -98,6 +142,7 @@ func TestAnUnknownSuspendedBitIsRefused(t *testing.T) {
 	}
 
 	e := testEntryA
+	e.Kind = KindTruncate
 	eb := AppendCatalogEntry(nil, e)
 	eb[61] = uint8(unknown)
 	if _, err := decodeCatalogEntry(eb, catalogLayoutVersion); !errors.Is(err, ErrNoFooter) {

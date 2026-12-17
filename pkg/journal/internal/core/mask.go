@@ -21,10 +21,11 @@ func (m TimeMask) Known() bool {
 // suspendedKey is the context key of the times a call leaves alone.
 type suspendedKey struct{}
 
-// WithSuspended returns ctx carrying m, the times a removal or clone call
-// leaves alone.
+// WithSuspended returns ctx carrying m restricted to the times defined here,
+// the times a removal or clone call leaves alone. Bits outside those times
+// are ignored.
 func WithSuspended(ctx context.Context, m TimeMask) context.Context {
-	return context.WithValue(ctx, suspendedKey{}, m)
+	return context.WithValue(ctx, suspendedKey{}, m&(TimeModify|TimeAccess))
 }
 
 // Suspended is the times ctx carries for its call to leave alone, none when

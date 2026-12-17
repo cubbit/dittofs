@@ -609,7 +609,7 @@ padding; 96 bytes.
 | --- | --- | --- |
 | 0 | 4 | magic, the ASCII bytes `DJR1` |
 | 4 | 1 | record kind |
-| 5 | 1 | in format version 2, the suspended-times mask on a removal or clone record; zero for every other kind and in version 1 |
+| 5 | 1 | in format version 2, the suspended-times mask on a `truncate`, `deallocate`, `delete` or `clone target` record; zero for every other kind and written zero by format-1 writers |
 | 6 | 2 | reserved, zero |
 | 8 | 8 | segment id |
 | 16 | 16 | `FileID` |
@@ -662,15 +662,19 @@ existence commit and a replay after a crash set `mtime` from the newest write's
 value, and never from the clock at commit, so a suspended time stays suspended and a
 replayed write keeps the time the client saw. No other kind carries the field.
 
-In format version 2, a `release`, `truncate`, `deallocate`, `delete` or `clone
-target` record carries the part of the **suspended-times mask** a `write`
-expresses as modification time 0: header byte 5 is the mask its open suspended
+In format version 2, a `truncate`, `deallocate`, `delete` or `clone target`
+record carries the part of the **suspended-times mask** a `write` expresses as
+modification time 0: header byte 5 is the mask its open suspended
 ([RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open)), and the header checksum
 covers it. A replay and a rebuilt clone pass it to the existence commit and to
 the clone's copies, so the times the open suspended stay alone across a
-restart. Every other kind, and every version-1 record, carries zero there; a
-bit outside the times [RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open) defines is
-refused as damage.
+restart. Every other kind carries zero there, and a writer of format version 1
+always wrote zero there. Records carry no format version of their own, and a
+segment created under version 1 can receive later version-2 records after the
+format file is raised, so a format-2 reader reads a non-zero byte 5 as the mask
+whatever the segment header's version, while a format-1 reader refuses it as a
+reserved byte. A bit outside the times [RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open)
+defines is refused as damage.
 
 A record starts at a multiple of 8 bytes within its segment: the modification
 time for `write`, then the payload, of `length` bytes for `write` and `fill`, 16 bytes for `loss` and `reconciled`, 56 for `clone target`, 8 for `hold`, `unhold` and `stamp`, and none otherwise, is followed by zero
@@ -821,7 +825,7 @@ against the seeded record header it leads to ([§2.4](#2.4%20The%20segment%20cat
 | 44 | 8 | content version, epoch half ([RFC 1 §4.3](rfc-1-journal.md#4.3%20Versions)) |
 | 52 | 8 | content version, counter half |
 | 60 | 1 | record kind ([§2.3](#2.3%20Records)) |
-| 61 | 1 | in catalog layout 2, the suspended-times mask on a removal or clone record; reserved, zero, in layout 1 and for every other kind |
+| 61 | 1 | in catalog layout 2, the suspended-times mask on a `truncate`, `deallocate`, `delete` or `clone target` record; reserved, zero, in layout 1 and for every other kind |
 | 62 | 2 | reserved, zero |
 | 64 | 4 | share tag ([RFC 1 §3](rfc-1-journal.md#3.%20Interface)) |
 | 68 | 4 | reserved, zero |
@@ -2190,7 +2194,7 @@ A check here fails by **coming back up describing something other than what is o
 | [§2.3](#2.3%20Records) kind values | Golden vectors, one per kind of the kinds table, with fixed identity, `FileID`, tag, offsets, version and payload: assert each encodes to the committed bytes and decodes back, that the kind byte is the table's value, and that every payload and zero field is as the table gives. Flip a verifying header's kind to 17 and to 128, re-checksumming it; assert both fail the open and neither is skipped. |
 | [§2.2](#2.2%20Segments) segment header and seal marker | Golden vectors for a segment header with and without a predecessor, and for a seal marker: assert the committed bytes. Write a segment under another identity; assert its header verifies and the segment is reported as foreign, not damaged. Copy a seal marker into a write's payload; assert a scan does not stop at it. A marker inside the span of a record whose header verifies is payload, for a writer never seals inside a record; one the forward search finds past damage that no verified record covers is only a candidate seal, refuted when a record attaches past it, header and body both verifying, and the seal when none does. Past such a marker found after a range, put a record whose header verifies and whose body does not; assert both the verifying and the header-only scan seal at the marker, attach nothing past it and refuse nothing. |
 | [§2.1](#2.1%20Layout) `format` file | Golden vectors for version-1 and version-2 `format` files: assert the committed 56 bytes. Assert a 55- or 57-byte file, a bad checksum and a future version each fail the open. Open a version-1 file: assert it opens and its `format` is raised to version 2 with the same identity and installation. Crash after `format.tmp` is synced but before the rename, and again after the rename before the directory sync; assert each reopen sees the old file or the new one whole. |
-| [§2.3](#2.3%20Records) suspended-times mask | Encode every removal and clone record with a non-zero mask; assert the mask round-trips, a non-removal record with a mask is refused as damaged, and a version-1 record with the byte clear reads as no mask. Seal a segment whose records carry masks: assert layout-2 catalog entries carry them and a layout-1 trailer reads its byte as reserved. |
+| [§2.3](#2.3%20Records) suspended-times mask | Encode every `truncate`, `deallocate`, `delete` and `clone target` record with a non-zero mask; assert the mask round-trips, a `write` or `release` record with a mask and an unknown mask bit are refused as damaged, and a layout-1 entry with its byte clear reads as no mask. Seal a segment whose records carry masks: assert layout-2 catalog entries carry them and a layout-1 trailer reads byte 61 as reserved. A format-2 reader reads a non-zero byte 5 in any segment as the mask, since records carry no version of their own. |
 | [§2.5](#2.5%20Catalog%20layout) trailer | Golden vector for a trailer over two entries: assert magic `DJT1`, layout version 2, and `footerOffset` equal to the seal marker's offset plus 32. |
 
 ### 4.3 Benchmarks

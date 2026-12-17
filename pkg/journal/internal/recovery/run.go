@@ -133,9 +133,9 @@ type Deps struct {
 	// that lets a check compare the two sources' answers.
 	rebuildForceScan bool
 
-	// FormatVersion is the format version the journal's format file named
-	// before any raise at open: a segment header naming a newer version
-	// fails the open. Zero reads as the newest version this binary knows.
+	// FormatVersion is the version the journal's format file names: a
+	// segment header naming a newer version fails the open. Zero reads as
+	// the newest version this binary knows.
 	FormatVersion uint16
 }
 

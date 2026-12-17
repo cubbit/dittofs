@@ -23,8 +23,8 @@ type RecordHeader struct {
 	Seq     core.Seq       // the journal's global append order
 	Version core.Version   // the content version the record carries
 	Tag     core.ShareTag  // the share whose limits the record counts against
-	// Suspend is the times a removal or clone record leaves alone; zero for
-	// every other kind.
+	// Suspend is the times a truncate, deallocate, delete or clone target
+	// record leaves alone; zero for every other kind.
 	Suspend core.TimeMask
 
 	// SyncedThrough is the offset in this segment up to which a sync had

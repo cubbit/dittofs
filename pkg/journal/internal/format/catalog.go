@@ -45,8 +45,8 @@ type CatalogEntry struct {
 	Version core.Version // the content version the record carries
 	Kind    Kind         // which record this is
 	Tag     core.ShareTag
-	// Suspend is the times a removal or clone record leaves alone; zero for
-	// every other kind.
+	// Suspend is the times a truncate, deallocate, delete or clone target
+	// record leaves alone; zero for every other kind.
 	Suspend core.TimeMask
 }
 
@@ -102,7 +102,7 @@ func AppendCatalogEntry(dst []byte, e CatalogEntry) []byte {
 	if !e.Suspend.Known() {
 		panic(fmt.Sprintf("format: catalog entry of kind %d carries a suspended-times mask %#x naming an unknown time", uint8(e.Kind), uint8(e.Suspend)))
 	}
-	if e.Suspend != 0 && !e.Kind.IsRemoval() {
+	if e.Suspend != 0 && !e.Kind.CarriesSuspend() {
 		panic(fmt.Sprintf("format: catalog entry of kind %d carries a suspended-times mask %#x, want 0", uint8(e.Kind), uint8(e.Suspend)))
 	}
 
@@ -133,6 +133,12 @@ func AppendCatalogEntry(dst []byte, e CatalogEntry) []byte {
 // marker cannot precede the first record slot at 48) or off the multiple of
 // 8 a slot starts at.
 func AppendTrailer(dst []byte, footerOffset int64, footer []byte) []byte {
+	return appendTrailer(dst, catalogLayoutVersion, footerOffset, footer)
+}
+
+// appendTrailer is AppendTrailer under layout, for the fuzz invariant over
+// footers read under an older layout.
+func appendTrailer(dst []byte, layout uint16, footerOffset int64, footer []byte) []byte {
 	if len(footer)%CatalogEntrySize != 0 {
 		panic(fmt.Sprintf("format: trailer footer of %d bytes, want a whole number of %d-byte entries", len(footer), CatalogEntrySize))
 	}
@@ -152,7 +158,7 @@ func AppendTrailer(dst []byte, footerOffset int64, footer []byte) []byte {
 	start := len(dst)
 
 	dst = append(dst, 'D', 'J', 'T', '1')
-	dst = binary.LittleEndian.AppendUint16(dst, catalogLayoutVersion)
+	dst = binary.LittleEndian.AppendUint16(dst, layout)
 	dst = append(dst, 0, 0) // flags; none defined
 	dst = binary.LittleEndian.AppendUint64(dst, uint64(footerOffset))
 	dst = binary.LittleEndian.AppendUint32(dst, uint32(len(footer)/CatalogEntrySize))
@@ -399,15 +405,15 @@ func decodeCatalogEntry(b []byte, layout uint16) (CatalogEntry, error) {
 	// decision: the kinds table's zero-field rules — the fields a kind
 	// spells as 0, which the record decoder refuses as damage — are not
 	// applied to entries, here or at the writer, the suspended-times mask
-	// excepted: a non-zero mask on a non-removal kind in layout 2 is not a
-	// header any writer of this format could have produced. An entry is a
-	// summary a writer derives from a record's header, and the record's own
-	// decode polices its shape where the rule costs a record; nothing in
-	// the footer's reading list reaches past the entry's own columns. Any
-	// reader wanting the kinds' shapes in the entries takes back a
-	// header-only summary and loses what the record's decode already
-	// holds. Overturned if the format's owner rules the footer must
-	// refuse an entry that breaks the kinds table's spellings.
+	// excepted: a non-zero mask on a kind that does not carry one in layout
+	// 2 is not a header any writer of this format could have produced. An
+	// entry is a summary a writer derives from a record's header, and the
+	// record's own decode polices its shape where the rule costs a record;
+	// nothing in the footer's reading list reaches past the entry's own
+	// columns. Any reader wanting the kinds' shapes in the entries takes
+	// back a header-only summary and loses what the record's decode already
+	// holds. Overturned if the format's owner rules the footer must refuse
+	// an entry that breaks the kinds table's spellings.
 	//
 	// The kind itself must still be one this format version defines:
 	if !e.Kind.known() {
@@ -416,7 +422,7 @@ func decodeCatalogEntry(b []byte, layout uint16) (CatalogEntry, error) {
 	if !e.Suspend.Known() {
 		return CatalogEntry{}, noFooter("entry of kind %s carries a suspended-times mask %#x naming an unknown time", e.Kind, uint8(e.Suspend))
 	}
-	if e.Suspend != 0 && !e.Kind.IsRemoval() {
+	if e.Suspend != 0 && !e.Kind.CarriesSuspend() {
 		return CatalogEntry{}, noFooter("entry of kind %s carries a suspended-times mask %#x, want 0", e.Kind, uint8(e.Suspend))
 	}
 

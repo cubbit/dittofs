@@ -329,7 +329,6 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 				Log:    cfg.Logger,
 			}, names)}
 	}
-	formatVersion := ff.Version
 	s := resolveDefaults(cfg.Settings)
 	maxBytes, device, sized, err := resolveMax(cfg.Storage, s)
 	if err != nil {
@@ -341,10 +340,8 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 	}
 	// An older journal's format is raised before anything writes a record of
 	// a newer version; the replacement is whole, so a crash leaves either
-	// version standing and the next open raises it again. Recovery still
-	// receives the version the file named before the raise, so a segment
-	// header newer than the file's is refused even though any repair runs
-	// after the raise.
+	// version standing and the next open raises it again. Recovery reads
+	// segment headers against the raised file's version.
 	if ff.Version < format.FormatVersion {
 		if err := replaceFormat(cfg.Storage, format.FormatFile{Identity: ff.Identity, Installation: ff.Installation}); err != nil {
 			return nil, fmt.Errorf("journal: raise the format version to %d: %w", format.FormatVersion, err)
@@ -382,7 +379,7 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 			SpareTargets:  buildTargets(s),
 			Dir:           dir,
 			Acked:         cfg.Acknowledged,
-			FormatVersion: formatVersion,
+			FormatVersion: format.FormatVersion,
 		}
 		st, err := recovery.Run(ctx, recoveryDeps, floor, expect, marks)
 		if err != nil {

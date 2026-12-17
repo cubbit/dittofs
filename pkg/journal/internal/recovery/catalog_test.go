@@ -430,7 +430,7 @@ func TestCatalogDemotesEveryNoFooterToAScan(t *testing.T) {
 			off := footerOffset(b, ents)
 			es := rawEntries(ents)
 			for i := range ents {
-				if format.Kind(ents[i].Kind).IsRemoval() {
+				if ents[i].Kind.CarriesSuspend() {
 					es[i][61] = uint8(core.TimeModify)
 					break
 				}

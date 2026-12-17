@@ -21,7 +21,8 @@ func FuzzFormatFile(f *testing.F) {
 	f.Add(slices.Clone(golden[:55]))
 	f.Add(slices.Clone(golden[:5]))
 	f.Add(append(slices.Clone(golden), 0x00))
-	f.Add(raw.Format{Version: 2, Identity: testIdentity, Installation: testInstallation}.Bytes())
+	f.Add(raw.Format{Version: FormatVersion, Identity: testIdentity, Installation: testInstallation}.Bytes())
+	f.Add(raw.Format{Version: FormatVersion + 1, Identity: testIdentity, Installation: testInstallation}.Bytes())
 
 	generation := slices.Clone(golden)
 	copy(generation[40:48], []byte{0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48})
