@@ -141,6 +141,9 @@ rfc1 / 9.4 / B / "no deadlock":
   reason: 'the lock-order half: the lock-order recorder is internal to the data path; the public half is the test'
 rfc1 / 9.4 / B / "background joined":
   tests: [TestRFC1B_BackgroundJoined]
+rfc1 / 9.4 / B / "the unread range is re-read":
+  owner: epic 9
+  reason: 'the journal''s 60 s re-read of a reported unread range is not built yet; it extends the unread set'
 rfc1 / 9.4 / B / "removal records dropped per extent":
   tests: [TestRFC1B_RemovalRecordsDroppedPerExtent]
 rfc1 / 9.4 / B / "repack aimed at a share":
