@@ -36,9 +36,11 @@ type DirtyFile struct {
 type dirtyList struct {
 	mu sync.Mutex
 	m  map[core.FileID]dirtyEntry
+	// openedAt is the journal's open time, the second a zero (missing) oldest
+	// dirty time counts at in byTime; DirtyFiles still yields that zero.
+	openedAt time.Time
 	// byTime counts the listed files by the whole second of their oldest dirty
-	// time (Unix seconds, rounded down). Files with an unknown (zero) time are
-	// not counted.
+	// time (Unix seconds, rounded down).
 	byTime map[int64]int
 	// keys is a min-heap of the seconds byTime holds, with lazy deletion: a
 	// second is pushed when byTime first holds it and popped from the top
@@ -71,8 +73,8 @@ type dirtyList struct {
 	oldest atomic.Int64
 }
 
-// noOldest is the oldest value of a list that counts no file with a known
-// time. No Unix second a clock reads equals it.
+// noOldest is the oldest value of a list that counts no file. No Unix second
+// a clock reads equals it.
 //
 // It is also the mask oldest stores a second under, its sign bit flipped, so
 // the zero value of a list reads as "none counted": a stored 0 is noOldest.
@@ -123,7 +125,10 @@ func (h *secHeap) pop() {
 
 func (l *dirtyList) count(t time.Time, n int) {
 	if t.IsZero() {
-		return
+		t = l.openedAt
+		if t.IsZero() {
+			return
+		}
 	}
 	if l.byTime == nil {
 		l.byTime = make(map[int64]int)
@@ -165,8 +170,8 @@ func (l *dirtyList) settleOldest() {
 
 // oldestDirty returns the start of the second of the oldest dirty write of any
 // file, so it can overstate that write's age by under a second and never
-// understates it, or the zero time when no listed file has a known one. It is
-// one atomic load of the value apply maintains.
+// understates it, or the zero time when nothing is listed. It is one atomic
+// load of the value apply maintains.
 func (c *Core) oldestDirty() time.Time {
 	if k := c.dirtyFiles.oldest.Load() ^ noOldest; k != noOldest {
 		return time.Unix(k, 0)

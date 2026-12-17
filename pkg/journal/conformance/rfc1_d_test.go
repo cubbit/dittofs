@@ -284,7 +284,9 @@ func TestRFC1D_StatsCostIsFlat(t *testing.T) {
 }
 
 // TestRFC1D_BacklogAge checks that OldestDirty is the write time of the
-// oldest extent still dirty, and moves on when that extent is offloaded.
+// oldest extent still dirty, and moves on when that extent is offloaded. After
+// a reopen, a rebuilt dirty file's missing write time counts at the journal's
+// open time while DirtyFiles yields the zero time for it.
 func TestRFC1D_BacklogAge(t *testing.T) {
 	f := journaltest.New(t)
 	h := f.Share(0)
@@ -293,7 +295,7 @@ func TestRFC1D_BacklogAge(t *testing.T) {
 	v0 := write(t, h, journaltest.File(0), 0, pattern("old", 4096))
 	f.Advance(time.Minute)
 	t1 := f.Now()
-	write(t, h, journaltest.File(1), 0, pattern("new", 4096))
+	v1 := write(t, h, journaltest.File(1), 0, pattern("new", 4096))
 
 	if got := f.J.Stats().OldestDirty; !got.Equal(t0) {
 		t.Fatalf("OldestDirty = %v with the first write still dirty, want its write time %v", got, t0)
@@ -301,6 +303,46 @@ func TestRFC1D_BacklogAge(t *testing.T) {
 	mark(t, h, journaltest.File(0), journal.Extent{Off: 0, Len: 4096}, v0)
 	if got := f.J.Stats().OldestDirty; !got.Equal(t1) {
 		t.Fatalf("OldestDirty = %v once the first write was offloaded, want the second's write time %v", got, t1)
+	}
+
+	f.Advance(time.Minute)
+	reopenedAt := f.Now()
+	f.Reopen()
+	h = f.Share(0)
+	if got := f.J.Stats().OldestDirty; !got.Equal(reopenedAt) {
+		t.Fatalf("OldestDirty = %v after the reopen with a rebuilt dirty file, want the journal's open time %v", got, reopenedAt)
+	}
+	listed := 0
+	for id, when := range h.DirtyFiles() {
+		listed++
+		if id != journaltest.File(1) || !when.IsZero() {
+			t.Fatalf("DirtyFiles after the reopen yielded file %v at %v, want only file 1 at the zero time it carries", id, when)
+		}
+	}
+	if listed != 1 {
+		t.Fatalf("DirtyFiles after the reopen listed %d files, want the one rebuilt dirty file", listed)
+	}
+
+	f.Advance(time.Minute)
+	t2 := f.Now()
+	v2 := write(t, h, journaltest.File(2), 0, pattern("later", 4096))
+	f.Advance(time.Minute)
+	t3 := f.Now()
+	v3 := write(t, h, journaltest.File(1), 4096, pattern("extended", 4096))
+	if got := f.J.Stats().OldestDirty; !got.Equal(reopenedAt) {
+		t.Fatalf("OldestDirty = %v with the rebuilt dirty extent and newer writes, want the rebuilt file's open time %v", got, reopenedAt)
+	}
+	mark(t, h, journaltest.File(1), journal.Extent{Off: 0, Len: 4096}, v1)
+	if got := f.J.Stats().OldestDirty; !got.Equal(t2) {
+		t.Fatalf("OldestDirty = %v once the rebuilt extent was offloaded, want the newer write's time %v", got, t2)
+	}
+	mark(t, h, journaltest.File(2), journal.Extent{Off: 0, Len: 4096}, v2)
+	if got := f.J.Stats().OldestDirty; !got.Equal(t3) {
+		t.Fatalf("OldestDirty = %v once the other file was offloaded, want the remaining write's time %v", got, t3)
+	}
+	mark(t, h, journaltest.File(1), journal.Extent{Off: 4096, Len: 4096}, v3)
+	if got := f.J.Stats().OldestDirty; !got.IsZero() {
+		t.Fatalf("OldestDirty = %v with nothing dirty, want the zero time", got)
 	}
 }
 

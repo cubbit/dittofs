@@ -57,10 +57,9 @@ type HeldDelta struct {
 	// second, so it can overstate the oldest write's age by under a second and
 	// never understates it.
 	//
-	// decision: content a rebuild restores carries no write time, so a file
-	// rebuilt dirty reports the zero time until recovery supplies the times.
-	// Overturned if the dirty-file list is read for ageing before recovery
-	// fills them in.
+	// decision: a rebuild restores no write time, so its dirty bytes carry
+	// zero in DirtyFiles and count at the journal's open time in Stats.
+	// Overturned if recovery restores each write's time.
 	OldestDirty time.Time
 }
 

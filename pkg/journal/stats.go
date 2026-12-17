@@ -170,8 +170,9 @@ type Stats struct {
 	DirtyBytes int64
 
 	// OldestDirty is when the oldest held extent whose offloaded bit is unset
-	// was written: the age of the upload backlog. Zero when nothing is dirty.
-	// Kind: value.
+	// was written: the age of the upload backlog. Zero when nothing is dirty;
+	// a rebuilt dirty file's missing write time counts at the journal's open
+	// time. Kind: value.
 	OldestDirty time.Time
 
 	// Files is the number of files with at least one held extent. Kind: gauge.

@@ -58,6 +58,31 @@ func TestDirtyFilesCarryTheWritesClockTime(t *testing.T) {
 	wantListed(t, c, s, "a later write to a", map[core.FileID]time.Time{a: t0, b: t1})
 }
 
+// A zero (missing) dirty write time counts at the journal's open time for
+// OldestDirty while DirtyFiles yields the zero time.
+func TestOldestDirtyCountsMissingTimeAtOpen(t *testing.T) {
+	c, clk := dirtyClockCore(t)
+	s := mustShare(t, c, 1)
+	opened := clk.Now().Truncate(time.Second)
+	missing, later := testFile(1), testFile(2)
+	c.Account(index.HeldDelta{Tag: 1, File: missing, Dirty: index.BecameDirty})
+	if got := c.oldestDirty(); !got.Equal(opened) {
+		t.Fatalf("oldest dirty = %v with only a missing-time dirty file, want the journal's open time %v", got, opened)
+	}
+	wantListed(t, c, s, "missing time", map[core.FileID]time.Time{missing: {}})
+
+	clk.Advance(time.Minute)
+	t1 := clk.Now().Truncate(time.Second)
+	mustWrite(t, c, s, later, 0, make([]byte, 4096))
+	if got := c.oldestDirty(); !got.Equal(opened) {
+		t.Fatalf("oldest dirty = %v with a missing-time file and a newer write, want the journal's open time %v", got, opened)
+	}
+	c.Account(index.HeldDelta{Tag: 1, File: missing, Dirty: index.BecameClean})
+	if got := c.oldestDirty(); !got.Equal(t1) {
+		t.Fatalf("oldest dirty = %v once the missing-time file went clean, want the newer write's time %v", got, t1)
+	}
+}
+
 // A file stays listed while a retained piece holds an unset byte, with that
 // piece's time, and takes the survivor's time once the sync lifts the piece.
 // It is dropped when nothing unset remains.

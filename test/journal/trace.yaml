@@ -221,6 +221,8 @@ rfc1 / 9.4 / D / "named inequalities hold":
   tests: [TestRFC1D_NamedInequalitiesHold]
 rfc1 / 9.4 / D / "backlog age":
   tests: [TestRFC1D_BacklogAge]
+rfc1 / 9.4 / D / "backlog age after reopen":
+  tests: [TestRFC1D_BacklogAge]
 rfc1 / 9.4 / D / "clean bytes count as occupancy":
   tests: [TestRFC1D_CleanBytesCountAsOccupancy]
 rfc1 / 9.4 / D / "metrics are reachable":

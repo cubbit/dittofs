@@ -1472,7 +1472,10 @@ holds them.
 `OldestDirty` says how long content has waited to reach the remote tier: a
 backlog that grows old is content one device failure away from loss, whatever
 its size ([RFC 8 §14](rfc-8-engine.md#14.%20Observability)). The journal keeps it without a walk, from the
-dirty extents ordered by write time.
+dirty extents ordered by write time. A write a rebuild restores carries no
+write time: its dirty file carries the zero time, which `DirtyFiles` yields
+and `OldestDirty` counts at the journal's open time, so the age counts from
+the open and undercounts the wait before it.
 
 `Stats` **MUST** be safe to call concurrently with every other operation. It is
 not a consistent snapshot of the journal, and **MUST NOT** take a lock a write
@@ -3692,6 +3695,7 @@ A check here fails by **leaving an operator unable to tell which of two opposite
 | [§3.7](#3.7%20State%20introspection) stats are cheap | Poll `Stats` under concurrent write load; assert it takes no lock a write holds across its append and its cost does not grow with extents or segments. |
 | [§3.7](#3.7%20State%20introspection) named inequalities hold | Poll `Stats` in a tight loop under concurrent writes, releases, truncates and repack; assert every sample keeps `DirtyBytes` ≤ `HeldBytes`, `ReservedBytes` ≥ 0 and `UsedBytes` ≥ the storage the seam reports allocated. |
 | [§3.7](#3.7%20State%20introspection) backlog age | Write, advance the virtual clock, offload part; assert `OldestDirty` is the write time of the oldest extent still dirty. |
+| [§3.7](#3.7%20State%20introspection) backlog age after reopen | Write dirty content and a newer one, offload part and reopen; assert `OldestDirty` counts the rebuilt dirty file's missing write time at the journal's open time while `DirtyFiles` yields the zero time, and that newer writes' times count as the rebuilt extents are offloaded. |
 | [§3.7](#3.7%20State%20introspection) clean bytes count as occupancy | Fill the journal to its maximum with filled, offloaded content and nothing dirty or released. Assert `UsedBytes` is at the maximum while `DirtyBytes` and `UnreclaimedBytes` are zero, so a trigger on allocated occupancy fires and one on dirty plus unreclaimed bytes does not. |
 | [§3.9](#3.9%20Metrics) metrics are reachable | Drive every condition a metric names — a refused reservation, a failed sync, a corrupt dirty extent, a rejected segment, a torn tail — and assert each moves its metric through `Stats`. |
 | [§3.8](#3.8%20Loss%20events) loss events | Drop a corrupt dirty extent and a stale one; assert each appears in `Losses` with its file, extent, reason and bit, and that a poller that missed events can tell how many. |

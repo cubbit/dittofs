@@ -410,7 +410,8 @@ func (h *Handle) Files() iter.Seq[FileID] {
 //
 // The iteration runs over a copy taken when DirtyFiles is called, so a caller
 // may write or release while ranging and sees none of it. A file whose write
-// time is not known, as after a rebuild, carries the zero time.
+// time is not known, as after a rebuild, carries the zero time; Stats counts
+// that time at the journal's open time.
 func (h *Handle) DirtyFiles() iter.Seq2[FileID, time.Time] {
 	files := h.j.core.DirtyFiles(h.s)
 	return func(yield func(FileID, time.Time) bool) {

@@ -85,19 +85,14 @@ func entriesFrom(es []index.Entry) []IndexEntry {
 // extent whose offloaded bit is unset, the whole content of the list an open
 // starts its dirty list from, so a file nothing seeded answers unlisted until
 // a write of its own lands. Every delta carries the file's owner tag and the
-// zero write time content a rebuild restores carries; a file a removal marker
-// left holding nothing seeds nothing, for it accounts no bytes either. The
-// axes follow the account path's own meanings: held every held extent's
-// length, dirty the held bytes whose offloaded bit is unset, retained every
-// retained extent's length — while the dirty-file list's membership counts a
-// retained extent with the bit unset as dirty, exactly as the index's own
-// deltas do. It reads the index and mutates nothing.
-//
-// decision: at this stage only the reopen seam's rows call it. The journal's
-// own open — the step that runs the recovery, builds the core from what it
-// assembled and hands the seed's deltas to the core the way a running
-// journal's writes land — is the wiring that calls it in production and is
-// not built yet. Withdrawn when that open step lands.
+// zero write time content a rebuild restores carries, which Stats counts at
+// the journal's open time; a file a removal marker left holding nothing seeds
+// nothing, for it accounts no bytes either. The axes follow the account
+// path's own meanings: held every held extent's length, dirty the held bytes
+// whose offloaded bit is unset, retained every retained extent's length —
+// while the dirty-file list's membership counts a retained extent with the
+// bit unset as dirty, exactly as the index's own deltas do. It reads the
+// index and mutates nothing.
 func dirtySeed(ix *index.Index) []index.HeldDelta {
 	var out []index.HeldDelta
 	for id, es := range ix.InspectAll() {
