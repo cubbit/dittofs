@@ -257,6 +257,29 @@ type Span struct {
 	Applied   JournalVersion // the file's applied when the lookup read it
 }
 
+// Budget is K and the keys an offload commit writes per item at their worst
+// case, so a caller packing a commit keeps it within K. A zero ref takes
+// NewRef as its bound. A ref naming a chunk the block does not carry is
+// not counted: no commit makes one.
+type Budget struct {
+	K int // the most keys one transaction may write
+	// NewRef is a ref the commit writes: the ref, its reverse key, and its
+	// chunk record written twice, repointed to the block and then counted,
+	// or once with the record of the live block it is adopted from.
+	NewRef int
+	// Replaced is each cut a new ref makes in an existing ref, a piece this
+	// commit wrote included: the ref's delete and its reverse key's, the
+	// two pieces left and their reverse keys, the chunk and block records
+	// its count reaches, and the block's GC index key deleted and written.
+	// A pending removal that hides part of a piece adds a ref and a reverse
+	// key for each further piece it leaves.
+	Replaced int
+	// Block is a block commit's own: the intent's delete, the block record,
+	// and its GC index key when it is born retired.
+	Block int
+	File  int // each file in the commit: its offload fence
+}
+
 // RemovalKind is the operation a removal record recorded.
 type RemovalKind uint8
 

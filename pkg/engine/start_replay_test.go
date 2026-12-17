@@ -22,6 +22,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -928,8 +929,8 @@ func TestASecondStartReplaysNothing(t *testing.T) {
 // ordered batch.
 func TestStartCommitsAReplayInTransactionsWithinK(t *testing.T) {
 	const (
-		replayEntries = 23 // K at its floor, 18, beside the 5 a batch's fixed records take
-		writes        = 40 // a write of 4 KiB every 8 KiB, more than one transaction holds
+		k      = metadatatest.FloorEntries - 5 // K at its floor, less the 5 a batch's fixed records take
+		writes = 40                            // a write of 4 KiB every 8 KiB, more than one transaction holds
 	)
 
 	var per *kvPerTx
@@ -938,7 +939,7 @@ func TestStartCommitsAReplayInTransactionsWithinK(t *testing.T) {
 		c := &kv.Counting{
 			KV: limitKV{
 				KV:      memKV(tb),
-				entries: replayEntries,
+				entries: metadatatest.FloorEntries,
 			},
 		}
 		per = &kvPerTx{
@@ -979,8 +980,8 @@ func TestStartCommitsAReplayInTransactionsWithinK(t *testing.T) {
 			t.Errorf("transaction %d: %+v, want one update writing %d keys", i+1, u, wantWrites[i])
 		}
 
-		if u.MostWrites > replayEntries {
-			t.Errorf("transaction %d wrote %d keys, the backend holds %d", i+1, u.MostWrites, replayEntries)
+		if u.MostWrites > k {
+			t.Errorf("transaction %d wrote %d keys, past K %d", i+1, u.MostWrites, k)
 		}
 	}
 

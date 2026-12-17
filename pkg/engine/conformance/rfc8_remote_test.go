@@ -29,7 +29,7 @@ import (
 // reserves four keys and splits the rest over five kinds of ten keys each.
 // So the batches a clone takes follow its carved chunks, at least one each,
 // which the rows assert before they clone.
-const smallBatchEntries = 23
+const smallBatchEntries = enginetest.FloorEntries
 
 // carvedAtLeast fails the row unless the first n bytes of file id carve into
 // at least want chunks, so a clone of them takes at least want batches. The

@@ -143,15 +143,20 @@ func testDeleteShareRacesRename(t *testing.T, kvo Opener) {
 	}
 }
 
+// FloorEntries is the smallest transaction entry limit a store opens over:
+// the five records every batch may write, and the key budget's floor of
+// eighteen keys, one chunk's offload commit. A test forcing small batches
+// sets it.
+const FloorEntries = 5 + 18
+
 // oneRowBatches reports a transaction entry limit that leaves a store's
-// batches room for one row each: the five records every batch may write, and
-// eighteen keys, the key budget's floor. Every call passes through to the
-// backend beneath.
+// batches room for one row each, FloorEntries. Every call passes through to
+// the backend beneath.
 type oneRowBatches struct{ kv.KV }
 
 func (b oneRowBatches) Limits() kv.TxnLimits {
 	l := b.KV.Limits()
-	l.TxnEntries = 5 + 18
+	l.TxnEntries = FloorEntries
 	return l
 }
 

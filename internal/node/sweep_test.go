@@ -21,6 +21,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/sim"
 )
 
@@ -193,14 +194,14 @@ func TestSweepDeletesExpiredRecords(t *testing.T) {
 	}
 }
 
-// eighteenKeyBatches reports a transaction entry limit that leaves a store's
-// batches eighteen keys, the key budget's floor, beside the five records
-// every batch may write. Every call passes through to the KV beneath.
-type eighteenKeyBatches struct{ kv.KV }
+// floorBatches reports the smallest transaction entry limit a store opens
+// over, which leaves its batches the key budget's floor beside the five
+// records every batch may write. Every call passes through to the KV beneath.
+type floorBatches struct{ kv.KV }
 
-func (b eighteenKeyBatches) Limits() kv.TxnLimits {
+func (b floorBatches) Limits() kv.TxnLimits {
 	l := b.KV.Limits()
-	l.TxnEntries = 5 + 18
+	l.TxnEntries = metadatatest.FloorEntries
 	return l
 }
 
@@ -286,9 +287,9 @@ func TestAuditRefusedSweepsTheRest(t *testing.T) {
 // A backlog larger than one Sweep call deletes is cleared within one turn:
 // the sweep calls again at once while the store answers More.
 func TestSweepClearsABacklogInOneTurn(t *testing.T) {
-	const fit = 18 / 2 // idempotency records an eighteen-key batch holds, two keys each
+	const fit = (metadatatest.FloorEntries - 5) / 2 // idempotency records a batch at the floor holds, two keys each
 	h := nodetest.New(t, nodetest.Watch(), nodetest.WithNew(func(cfg node.Config) (*node.Node, error) {
-		cfg.KV = eighteenKeyBatches{cfg.KV}
+		cfg.KV = floorBatches{cfg.KV}
 		return node.New(cfg)
 	}))
 	ch := watchSweep(h)

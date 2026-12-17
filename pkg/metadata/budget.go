@@ -8,10 +8,11 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 )
 
 // ErrLimits is a backend whose limits cannot hold a record this store
-// writes at its worst case, or a batch of one item.
+// writes at its worst case, or one chunk's offload commit.
 var ErrLimits = errors.New("metadata: backend limits too small")
 
 // maxCarried is the most chunks one block may carry, the block format's cap.
@@ -32,26 +33,8 @@ const maxBlockMaterials = 4
 // provider mints is at most this long; raise it when one is longer.
 const maxKeyRecordID = 8 + 16
 
-// Budget is K and the keys an offload commit writes per item at their worst
-// case, so a caller packing a commit can keep it within K. A zero ref takes
-// NewRef as its bound, and a ref a pending removal splits counts once per
-// piece it writes.
-type Budget struct {
-	K int // the most keys one commit may write
-	// NewRef is a ref the commit writes: the ref, its reverse key, and its
-	// chunk record written twice, repointed to the block and then counted,
-	// or once and the record of the live block it is adopted from.
-	NewRef int
-	// Replaced is each existing ref the commit replaces, at worst split: its
-	// delete and its reverse key's, the two pieces and their reverse keys,
-	// the chunk and block records its count reaches, and the block's GC
-	// index key deleted and written.
-	Replaced int
-	// Block is a block commit's own: the intent's delete, the block record,
-	// and its GC index key when it is born retired.
-	Block int
-	File  int // each file in the commit: its offload fence
-}
+// Budget is the metadata contract's.
+type Budget = entity.Budget
 
 // The per-item keys of Budget, as commitBlock writes them.
 const (
@@ -62,6 +45,12 @@ const (
 	// floorKeys is the most keys the commit of one 1-byte chunk in a block of
 	// its own writes: one new ref, which lands inside one existing ref and
 	// splits it, one block and one file.
+	//
+	// decision: the floor holds a split ref no pending removal masks. A
+	// removal not yet pruned that hides parts of the split's sides leaves a
+	// piece more for each part, two keys each, so such a commit can pass K
+	// at the floor until the removal's phase 2 prunes it. Count those pieces
+	// in the floor if a file is ever seen held back by them.
 	floorKeys = budgetNewRef + budgetReplaced + budgetBlock + budgetFile
 )
 
@@ -82,15 +71,14 @@ func keyCost(key, value []byte) cost { return cost{len(key), len(value)} }
 
 // worstCosts are the worst cases of every key kind a batch writes, each from
 // the real encoders at their largest values, and of the keys an offload
-// commit reads with conflict tracking and does not write. A read stores no
-// value, so its cost is its key and its conflict range.
+// commit reads with conflict tracking and does not write, as their bytes:
+// each read's key and its conflict range, since it stores no value.
 //
-// decision: only the offload commit's fixed reads are counted here. Its
-// per-item reads, the file record, the share's namespaces, a chunk's record
-// and the block it names, are each far smaller than b, the worst record, at
-// which every key an item writes is charged, while the keys an item writes
-// beside them are not.
-func worstCosts() (perKey, fixed, reads []cost) {
+// decision: an offload commit's per-item reads (the file record, the
+// share's namespaces, a chunk record and the block it names) are not
+// counted. Each is far smaller than b, the worst record's cost, which every
+// key an item writes is charged, and that slack covers them.
+func worstCosts() (perKey, fixed []cost, reads int) {
 	var (
 		share = entity.ShareID{}
 		file  = entity.FileID{}
@@ -125,15 +113,10 @@ func worstCosts() (perKey, fixed, reads []cost) {
 	}
 	// The offload fence, the commit's fourth tracked read, is written, so
 	// fixed counts it.
-	reads = []cost{{key: len(intentKey(ns, name))}, {key: len(nodeKey(entity.NodeID{}))}}
-	// Each 0x00 byte of an ID is escaped to two in the key.
-	material, _, err := encodeKeyRecord(ns, keyRow{Kind: "data-key", ID: string(make([]byte, maxKeyRecordID)), State: "current"})
-	if err != nil {
-		panic(err) // a kind and state the view names
-	}
-	for range maxBlockMaterials {
-		reads = append(reads, cost{key: len(material)})
-	}
+	// A key record's ID of 0x00 bytes, each escaped to two, is its longest key.
+	material := keys.String(append(keyRecordPrefix(ns), keys.KeyData), make([]byte, maxKeyRecordID))
+	reads = cost{key: len(intentKey(ns, name))}.bytes() + cost{key: len(nodeKey(entity.NodeID{}))}.bytes() +
+		maxBlockMaterials*cost{key: len(material)}.bytes()
 	return perKey, fixed, reads
 }
 
@@ -162,9 +145,7 @@ func keyBudget(l kv.TxnLimits) (int, error) {
 		}
 		F += c.bytes()
 	}
-	for _, c := range reads {
-		F += c.bytes()
-	}
+	F += reads
 	k := (l.TxnBytes - F) / b
 	if l.TxnEntries > 0 {
 		k = min(k, l.TxnEntries-len(fixed))
