@@ -929,8 +929,8 @@ func TestASecondStartReplaysNothing(t *testing.T) {
 // ordered batch.
 func TestStartCommitsAReplayInTransactionsWithinK(t *testing.T) {
 	const (
-		k      = metadatatest.FloorEntries - 5 // K at its floor, less the 5 a batch's fixed records take
-		writes = 40                            // a write of 4 KiB every 8 KiB, more than one transaction holds
+		k      = metadatatest.FloorKeys // K, at its floor
+		writes = 40                     // a write of 4 KiB every 8 KiB, more than one transaction holds
 	)
 
 	var per *kvPerTx

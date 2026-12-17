@@ -39,18 +39,26 @@ type Budget = entity.Budget
 // The per-item keys of Budget, as commitBlock writes them.
 const (
 	budgetNewRef   = 4
-	budgetReplaced = 10
+	budgetReplaced = 7
 	budgetBlock    = 3
 	budgetFile     = 1
-	// floorKeys is the most keys the commit of one 1-byte chunk in a block of
-	// its own writes: one new ref, which lands inside one existing ref and
-	// splits it, one block and one file.
+	// floorKeys bounds the keys the commit of one 1-byte chunk in a block of
+	// its own writes, RFC 6's floor: one new ref, which lands inside one
+	// existing ref and splits it, one block and one file. A larger chunk, or
+	// one many refs name, may need more, and the engine ends its block
+	// before it.
 	//
-	// decision: the floor holds a split ref no pending removal masks. A
-	// removal not yet pruned that hides parts of the split's sides leaves a
-	// piece more for each part, two keys each, so such a commit can pass K
-	// at the floor until the removal's phase 2 prunes it. Count those pieces
-	// in the floor if a file is ever seen held back by them.
+	// decision: the floor holds refs no pending removal masks. A removal not
+	// yet pruned that hides parts of the split's sides, or of the new ref,
+	// leaves a piece more for each part, two keys each and a cut more for a
+	// part of the new ref, so such a commit can pass K at the floor until the
+	// removal's phase 2 prunes it. Count those pieces in the floor if a file
+	// is ever seen held back by them.
+	//
+	// ponytail: no history move is counted, since no snapshot cut is
+	// recorded yet and a replaced ref moves nowhere. When cuts land, count
+	// the moves a replaced ref under a live cut makes in Replaced and the
+	// floor.
 	floorKeys = budgetNewRef + budgetReplaced + budgetBlock + budgetFile
 )
 
@@ -72,11 +80,12 @@ func keyCost(key, value []byte) cost { return cost{len(key), len(value)} }
 // worstCosts are the worst cases of every key kind a batch writes, each from
 // the real encoders at their largest values, and of the keys an offload
 // commit reads with conflict tracking and does not write, as their bytes:
-// each read's key and its conflict range, since it stores no value.
+// each read's key and its conflict range, since it stores no value. Its
+// fourth, the offload fence, is written, so fixed counts it.
 //
 // decision: an offload commit's per-item reads (the file record, the
-// share's namespaces, a chunk record and the block it names) are not
-// counted. Each is far smaller than b, the worst record's cost, which every
+// share's namespaces, a chunk record and the block it names, the key
+// records of a kept ref's block) are not counted. Each is far smaller than b, the worst record's cost, which every
 // key an item writes is charged, and that slack covers them.
 func worstCosts() (perKey, fixed []cost, reads int) {
 	var (
@@ -111,10 +120,8 @@ func worstCosts() (perKey, fixed []cost, reads int) {
 		keyCost(offloadFenceKey(share, file), encodeFence(fence{math.MaxUint64, math.MaxUint64})),
 		{key: len(fileKey(share, file)), value: 1 << 10}, // the File record a batch may rewrite
 	}
-	// The offload fence, the commit's fourth tracked read, is written, so
-	// fixed counts it.
 	// A key record's ID of 0x00 bytes, each escaped to two, is its longest key.
-	material := keys.String(append(keyRecordPrefix(ns), keys.KeyData), make([]byte, maxKeyRecordID))
+	material := keyRecordKey(ns, keys.KeyData, make([]byte, maxKeyRecordID))
 	reads = cost{key: len(intentKey(ns, name))}.bytes() + cost{key: len(nodeKey(entity.NodeID{}))}.bytes() +
 		maxBlockMaterials*cost{key: len(material)}.bytes()
 	return perKey, fixed, reads

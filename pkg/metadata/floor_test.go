@@ -26,7 +26,7 @@ func (e entriesKV) Limits() kv.TxnLimits {
 }
 
 // FloorEntries, which the tests forcing small batches set, is the smallest
-// entry limit a store opens over: one fewer is refused.
+// entry limit a store opens over, with K at FloorKeys: one fewer is refused.
 func TestFloorEntriesIsTheSmallestThatOpens(t *testing.T) {
 	db, err := badgerkv.Open(badgerkv.Options{})
 	if err != nil {
@@ -43,7 +43,11 @@ func TestFloorEntriesIsTheSmallestThatOpens(t *testing.T) {
 	if _, err := metadata.Open(t.Context(), entriesKV{db, metadatatest.FloorEntries - 1}); !errors.Is(err, metadata.ErrLimits) {
 		t.Errorf("Open at FloorEntries-1 = %v, want ErrLimits", err)
 	}
-	if _, err := metadata.Open(t.Context(), entriesKV{db, metadatatest.FloorEntries}); err != nil {
-		t.Errorf("Open at FloorEntries: %v", err)
+	s, err := metadata.Open(t.Context(), entriesKV{db, metadatatest.FloorEntries})
+	if err != nil {
+		t.Fatalf("Open at FloorEntries: %v", err)
+	}
+	if k := s.Content().Budget().K; k != metadatatest.FloorKeys {
+		t.Errorf("K at FloorEntries = %d, want FloorKeys %d", k, metadatatest.FloorKeys)
 	}
 }
