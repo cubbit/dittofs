@@ -359,12 +359,12 @@ func TestFetchLeftAfterOneChunkReturnsItsWorker(t *testing.T) {
 			t.Error("the loop left after one chunk had not ended, want it ended with the rest of the block held")
 		}
 		synctest.Wait()
+		if n := e.mem.Load().InFlight; n != 0 {
+			t.Errorf("gets in flight in the store once the loop was left = %d, want 0: the read stops", n)
+		}
 		ss := e.storeStats(t)
 		if ss.WorkersBusy != 0 {
 			t.Fatalf("fetch half's busy workers after the loop was left = %d, want 0", ss.WorkersBusy)
-		}
-		if n := e.mem.Load().InFlight; n != 0 {
-			t.Errorf("gets in flight in the store once the loop was left = %d, want 0: the read stops", n)
 		}
 		if res, _ := drain(e.f.Fetch(t.Context(), name, nil)); len(res) != chunksPerBlock {
 			t.Errorf("the next Fetch on the pool of one yielded %d chunks, want %d", len(res), chunksPerBlock)

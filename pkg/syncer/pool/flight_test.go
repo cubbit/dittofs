@@ -127,7 +127,9 @@ func TestCloseWaitsForAFlightItsStarterLeft(t *testing.T) {
 		synctest.Wait()
 		select {
 		case err := <-closed:
-			t.Fatalf("Close returned %v with the flight paused at its start, want it to wait", err)
+			t.Errorf("Close returned %v with the flight paused at its start, want it to wait", err)
+			close(goOn) // let the flight end, so the failure leaks nothing
+			return
 		default:
 		}
 		close(goOn)
