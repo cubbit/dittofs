@@ -1117,6 +1117,8 @@ const jbIndexPointLookupFiles = 1_000
 // one file, or n extents spread evenly over the layout's files.
 func jbIndexPointLookup(b *testing.B, n, files int) {
 	b.ReportAllocs()
+	// The suite's guard: skips without the bench directory, refuses a
+	// RAM-backed one, and prints the box lines before this row's result.
 	_ = jbBase(b)
 
 	lookups := jbSizes(b).lookups
@@ -1131,22 +1133,15 @@ func jbIndexPointLookup(b *testing.B, n, files int) {
 	var spent time.Duration
 	for range b.N {
 		start := time.Now()
-		if files == 1 {
-			for range lookups {
-				off := int64(rng.IntN(n)) * jbPointStride
-				placed, missing := idx.Lookup(0, off, jbPointExtent)
-				if placed != 1 || missing != 0 {
-					b.Fatalf("bench: lookup at %d: placed %d, missing %d, want one piece and no gap", off, placed, missing)
-				}
+		for range lookups {
+			f := 0
+			if files > 1 {
+				f = rng.IntN(files)
 			}
-		} else {
-			for range lookups {
-				f := rng.IntN(files)
-				off := int64(rng.IntN(perFile)) * jbPointStride
-				placed, missing := idx.Lookup(f, off, jbPointExtent)
-				if placed != 1 || missing != 0 {
-					b.Fatalf("bench: lookup file %d at %d: placed %d, missing %d, want one piece and no gap", f, off, placed, missing)
-				}
+			off := int64(rng.IntN(perFile)) * jbPointStride
+			placed, missing := idx.Lookup(f, off, jbPointExtent)
+			if placed != 1 || missing != 0 {
+				b.Fatalf("bench: lookup file %d at %d: placed %d, missing %d, want one piece and no gap", f, off, placed, missing)
 			}
 		}
 		spent += time.Since(start)
@@ -1160,19 +1155,9 @@ func BenchmarkJ3_IndexPointLookup(b *testing.B) {
 	// Each size is named by its own power of ten, and each layout by the
 	// files the index spreads over, so a figure's key names both.
 	for _, n := range jbSizes(b).extents {
-		for _, row := range []struct {
-			name  string
-			files int
-		}{
-			{"files=1", 1},
-			{"files=1000", jbIndexPointLookupFiles},
-		} {
-			files := min(row.files, n)
-			name := fmt.Sprintf("extents=1e%d/%s", jbDecades(n), row.name)
-			if files != row.files {
-				name = fmt.Sprintf("extents=1e%d/files=%d", jbDecades(n), files)
-			}
-			b.Run(name, func(b *testing.B) { jbIndexPointLookup(b, n, files) })
+		for _, want := range []int{1, jbIndexPointLookupFiles} {
+			files := min(want, n)
+			b.Run(fmt.Sprintf("extents=1e%d/files=%d", jbDecades(n), files), func(b *testing.B) { jbIndexPointLookup(b, n, files) })
 		}
 	}
 }

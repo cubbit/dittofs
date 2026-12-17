@@ -6,8 +6,8 @@ import (
 )
 
 // PointIndex is a placement index with no journal or storage behind it, built
-// for the point-lookup benchmark: files files, each holding perFile extents of
-// length extent at stride stride, one record per extent.
+// for the point-lookup benchmark: the requested number of files, each holding
+// the requested number of extents, one record per extent.
 type PointIndex struct {
 	ix  *index.Index
 	ids []core.FileID
@@ -17,10 +17,10 @@ type PointIndex struct {
 // publish runs, claiming every file under one share tag. Each extent gets its
 // own record, version and sequence number.
 func NewPointIndex(files, perFile int, extent, stride int64) *PointIndex {
-	if files <= 0 || perFile <= 0 || extent <= 0 || stride <= 0 {
-		panic("journaltest: NewPointIndex needs positive files, perFile, extent and stride")
+	if files <= 0 || perFile <= 0 || extent <= 0 || stride < extent {
+		panic("journaltest: NewPointIndex needs positive files, perFile and extent, and stride at least extent")
 	}
-	ix := index.New(int64(files*perFile) + 1)
+	ix := index.New(int64(files * perFile))
 	ids := make([]core.FileID, files)
 	for f := range ids {
 		ids[f] = core.NewFileID(File(f).Bytes())
