@@ -429,6 +429,11 @@ func closeWaitsForTransfers(t *testing.T, e Env) {
 	// The loop body sits on the last chunk until body closes.
 	first, last, body, fetchDone := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
 
+	// A row that fails before it ends the loop body ends it as it ends, so
+	// the fetch returns and the syncer's Close is not held by it.
+	endBody := sync.OnceFunc(func() { close(body) })
+	t.Cleanup(endBody)
+
 	var (
 		got  []remote.Chunk
 		errs []error
@@ -485,7 +490,7 @@ func closeWaitsForTransfers(t *testing.T, e Env) {
 	e.Wait(last)
 	notReturned(t, "Close", closed, "while the caller sat in its loop body on the fetch's last chunk")
 
-	close(body)
+	endBody()
 	e.Wait(fetchDone)
 	e.Wait(closed)
 
@@ -563,13 +568,19 @@ func noSrcCallAfterUpload(t *testing.T, e Env) {
 		}
 
 		ctx, cancel := context.WithCancel(t.Context())
-		putDone, gate, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		putDone, gate, done, held := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
+
+		// A row that fails before it opens the gate opens it as it ends, so
+		// the attempt returns and the syncer's Close is not held by it.
+		open := sync.OnceFunc(func() { close(gate) })
+		t.Cleanup(open)
 
 		var (
-			moved   atomic.Int64
-			calls   atomic.Int64
-			putOnce sync.Once // a second call reaches the assertions, not a double close
-			err     error
+			moved    atomic.Int64
+			calls    atomic.Int64
+			putOnce  sync.Once // a second call reaches the assertions, not a double close
+			heldOnce sync.Once
+			err      error
 		)
 
 		go func() {
@@ -580,7 +591,11 @@ func noSrcCallAfterUpload(t *testing.T, e Env) {
 				late("attempt called")
 
 				counted := remote.Meter{Moved: func(n int64) {
-					moved.Add(n)
+					// The put has reached its hold once the store has read
+					// the bytes before it.
+					if moved.Add(n) >= chunkLen {
+						heldOnce.Do(func() { close(held) })
+					}
 
 					if m.Moved != nil {
 						m.Moved(n)
@@ -598,15 +613,13 @@ func noSrcCallAfterUpload(t *testing.T, e Env) {
 		}()
 
 		if tc.cancel {
-			// The put has reached its hold once the store has read the
-			// bytes before it.
-			until(t, tc.name+": the put reaching its hold", func() bool { return moved.Load() >= chunkLen })
+			e.Wait(held)
 			cancel()
 		}
 
 		e.Wait(putDone)
 		notReturned(t, tc.name+": Upload", done, "while its attempt was still running")
-		close(gate)
+		open()
 		e.Wait(done)
 
 		// bounded wait is the assertion: the put succeeds or its ctx ends, so
