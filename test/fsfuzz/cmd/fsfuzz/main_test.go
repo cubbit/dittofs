@@ -137,8 +137,8 @@ func TestJUnitRounds(t *testing.T) {
 }
 
 // A reference control starts with no known list, so a DittoFS divergence cannot
-// hide a control failure; an explicit file still applies, and a DittoFS side
-// reads its protocol's list.
+// hide a control failure; an explicit file still applies, is checked against
+// the protocol's mount domain, and a DittoFS side reads its protocol's list.
 func TestLoadKnown(t *testing.T) {
 	repo := t.TempDir()
 	known := filepath.Join(repo, "test", "fsfuzz", "known-smb.yaml")
@@ -163,6 +163,13 @@ func TestLoadKnown(t *testing.T) {
 	}
 	if _, err := loadKnown("dfs", "nfs", filepath.Join(repo, "missing.yaml"), repo); err == nil {
 		t.Error("a missing explicit known file was accepted")
+	}
+	bad := filepath.Join(repo, "bad-nfs.yaml")
+	if err := os.WriteFile(bad, []byte("divergences:\n  - signature: stat:size:dir\n    reason: accepted\n    issue: \"#1\"\n    where: {cache: strict}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadKnown("dfs", "nfs", bad, repo); err == nil || !strings.Contains(err.Error(), "not a nfs mount value") {
+		t.Errorf("a where outside the NFS mount domain: %v", err)
 	}
 }
 

@@ -293,10 +293,20 @@ func TestCommandOnTheClient(t *testing.T) {
 // A root suite's command runs as root on the fixture's client: the fixture
 // is told to keep root, and dt's root wrapper carries it through sudo.
 func TestRootCommandOnTheClient(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("namespaced clients are Linux's")
+	}
 	fakeSudo(t)
+	// mount.nfs satisfies the nfs-client need the fixture implies; nsenter
+	// passes through the separator so the real wrapper runs without namespaces.
 	tools := t.TempDir()
-	if err := os.WriteFile(filepath.Join(tools, "mount.nfs"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-		t.Fatal(err)
+	for name, body := range map[string]string{
+		"mount.nfs": "#!/bin/sh\nexit 0\n",
+		"nsenter":   "#!/bin/sh\nsep=0\nfor a; do if [ \"$a\" = -- ]; then sep=1; break; fi; done\n[ \"$sep\" = 1 ] || exit 2\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n",
+	} {
+		if err := os.WriteFile(filepath.Join(tools, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	t.Setenv("PATH", tools+string(os.PathListSeparator)+os.Getenv("PATH"))
 	server := &fakeServer{client: []string{"nsenter", "--"}}

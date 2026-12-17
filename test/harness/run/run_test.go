@@ -269,8 +269,12 @@ func TestBlocked(t *testing.T) {
 	if why, _ := Blocked(units["goclient"], nil, check); why != "dt doesn't run go test on a namespaced client yet" {
 		t.Errorf("goclient: %q", why)
 	}
-	if why, unmet := Blocked(units["rootclient"], nil, check); why != "" || unmet != nil {
-		t.Errorf("rootclient: %q %q", why, unmet)
+	want := ""
+	if runtime.GOOS != "linux" {
+		want = "dt sets up namespaced clients only on Linux yet"
+	}
+	if why, unmet := Blocked(units["rootclient"], nil, check); why != want || unmet != nil {
+		t.Errorf("rootclient: %q %q, want %q", why, unmet, want)
 	}
 }
 
