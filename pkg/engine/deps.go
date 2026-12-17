@@ -51,6 +51,9 @@ type Journal interface {
 	Forget(ctx context.Context, tag journal.ShareTag) error
 	Strand(tag journal.ShareTag) error
 	Stats() journal.Stats
+	// Segments is the journal's per-segment accounting (RFC 1 §4.4), whose
+	// suspect rows name the unread ranges journal_range_unreadable reports.
+	Segments() []journal.SegmentInfo
 	// LossGeneration is the journal's loss generation without the rest of
 	// Stats: the write verifier samples it on every write and commit.
 	LossGeneration() uint64

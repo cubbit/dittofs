@@ -444,6 +444,7 @@ var journalGauges = []gaugeSpec{
 	{"OpenDescriptors", "open_descriptors", "Open segment descriptors.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.OpenDescriptors) }},
 	{"DescriptorLimit", "descriptor_limit", "The bound open descriptors are held under.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.DescriptorLimit) }},
 	{"DamagedSegments", "damaged_segments", "Segments holding records that do not verify.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.DamagedSegments) }},
+	{"SuspectSegments", "suspect_segments", "Segments holding a range a read failed on and no read has answered since.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.SuspectSegments) }},
 	{"RemovalMarkers", "removal_markers", "Removal markers not yet settled: a caller that never settles.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.RemovalMarkers) }},
 	{"VersionsLeft", "versions_left", "Versions remaining below the limit.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.VersionsLeft) }},
 	{"VersionLimit", "version_limit", "The version limit: no version is issued at or above it.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.VersionLimit.Counter) }},
@@ -532,10 +533,6 @@ var journalExcluded = map[string]exclusion{
 	// decision: SparesError is the last failed make's error, text for the
 	// journal_spares_unready condition rather than a level to chart.
 	"SparesError": {reason: "the last failed spare make's error, carried by the journal_spares_unready condition, not a level"},
-	// decision: SuspectSegments is carried but never set — nothing
-	// maintains a source for it — and a zero would claim nothing is
-	// suspect. The series lands with its source.
-	"SuspectSegments": {reason: "carried but never set: a zero would claim nothing is suspect; the series lands with its source"},
 	// decision: Losses is a bounded list of events and a series per event
 	// needs the file label, which RFC 25 §2.8 forbids; loss_generation
 	// carries every loss past, and the loss events' detail is the tracer's

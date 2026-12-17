@@ -453,6 +453,16 @@ func (f *Fixture) FailReads(segment string) {
 	}
 }
 
+// FailReadOnce makes the next read of the named segment fail with the
+// device's EIO, and the reads after it succeed: a fault the journal's
+// bounded retry outlasts.
+func (f *Fixture) FailReadOnce(segment string) {
+	f.t.Helper()
+	if err := f.watch.rules(kit.Failing(kit.OpRead, segment, 1, syscall.EIO)); err != nil {
+		f.t.Fatalf("fixture: schedule a read failure: %v", err)
+	}
+}
+
 // readFaults is a rule per segment failing every read of it with the device's EIO.
 func readFaults(segments []string) []kit.Rule {
 	rules := make([]kit.Rule, len(segments))

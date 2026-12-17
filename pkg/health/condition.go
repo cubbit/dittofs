@@ -1,6 +1,9 @@
 package health
 
-import "fmt"
+import (
+	"fmt"
+	"time"
+)
 
 // Scope is the kind of thing a condition is about.
 type Scope uint8
@@ -48,6 +51,9 @@ type Condition struct {
 	Subject Subject
 	Cause   error  // the error or reason that raised it
 	Detail  string // a constant message and the figures that matter
+	// Since is when the condition was first raised, for a source that keeps
+	// it; zero for one that does not.
+	Since time.Time
 }
 
 // Source is what a component implements to publish its conditions: it

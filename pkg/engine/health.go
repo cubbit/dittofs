@@ -75,6 +75,79 @@ func readOnlyCondition(ro journal.ReadOnlyState, dir string, id journal.JournalI
 	}, true
 }
 
+// unreadRangeConditions is journal_range_unreadable for each unread range a
+// serving journal reports in segs, naming its segment and range, for the
+// journal id of device dir. The condition clears once the journal stops
+// reporting the range: a read, its 60 s re-read or an acknowledgement.
+func unreadRangeConditions(segs []journal.SegmentInfo, dir string, id journal.JournalID) []Condition {
+	var out []Condition
+	for _, s := range segs {
+		for _, r := range s.UnreadRanges {
+			out = append(out, Condition{
+				Name:    conditionJournalRangeUnreadable,
+				Subject: Subject{Scope: ScopeJournal, ID: hex.EncodeToString(id[:]), Name: dir},
+				Cause:   journal.ErrUnreadable,
+				Detail: fmt.Sprintf("segment %d at %d for %d bytes; reads of the files it holds fail until it reads or is acknowledged",
+					s.ID, r.Off, r.Len),
+			})
+		}
+	}
+	return out
+}
+
+// reraiseWindow is how long a cleared unread range keeps its first raise
+// time: reported again within it, its condition is raised as of that time,
+// so a device that heals and fails between re-reads still pages.
+const reraiseWindow = 15 * time.Minute
+
+// raiseTimes remembers when each condition was first raised, keyed by its
+// detail, which names one range, and when it cleared.
+type raiseTimes struct {
+	mu sync.Mutex
+	m  map[string]raised
+}
+
+// raised is one condition's first raise and, once no read reports it, its
+// clearing.
+type raised struct{ at, cleared time.Time }
+
+// stamp sets each condition's Since to its first raise: now for one not
+// raised before, or raised and cleared more than reraiseWindow ago. A
+// remembered condition absent from conds is cleared at now, and forgotten
+// once reraiseWindow has passed since.
+func (r *raiseTimes) stamp(conds []Condition, now time.Time) []Condition {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(conds) == 0 && len(r.m) == 0 {
+		return nil
+	}
+	if r.m == nil {
+		r.m = map[string]raised{}
+	}
+	live := make(map[string]bool, len(conds))
+	for i, c := range conds {
+		live[c.Detail] = true
+		e, ok := r.m[c.Detail]
+		if !ok || (!e.cleared.IsZero() && now.Sub(e.cleared) > reraiseWindow) {
+			e.at = now
+		}
+		e.cleared = time.Time{}
+		r.m[c.Detail] = e
+		conds[i].Since = e.at
+	}
+	for k, e := range r.m {
+		switch {
+		case live[k]:
+		case e.cleared.IsZero():
+			e.cleared = now
+			r.m[k] = e
+		case now.Sub(e.cleared) > reraiseWindow:
+			delete(r.m, k)
+		}
+	}
+	return conds
+}
+
 // sparesUnreadyCondition is journal_spares_unready for the journal id of
 // device dir when its pool has not reached its targets and its latest make
 // failed, and whether it is raised. It names the error, so an operator sees

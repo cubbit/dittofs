@@ -56,6 +56,9 @@ type Engine struct {
 	health    Stats                       // the shares refused at start and the conditions raised
 
 	conds conditionSet // the conditions raised as the engine runs
+	// unreadRaised is when each unread range the serving journal reports was
+	// first raised, kept past its clearing for reraiseWindow.
+	unreadRaised raiseTimes
 
 	// closed is set under mu when Close begins: every call answers
 	// ErrUnavailable from then on, and every publish checks it under mu. It
@@ -454,6 +457,13 @@ func (e *Engine) Stats() Stats {
 		if c, ok := sparesUnreadyCondition(st, dir, id); ok {
 			js.Conditions = append(js.Conditions, c)
 		}
+		// The per-segment walk runs only while the journal counts a suspect
+		// segment; with none, every range it raised has cleared.
+		var unread []Condition
+		if st.SuspectSegments > 0 {
+			unread = unreadRangeConditions(j.j.Segments(), dir, id)
+		}
+		js.Conditions = append(js.Conditions, e.unreadRaised.stamp(unread, e.d.Clock.Now())...)
 		// ponytail: every journal condition the set holds is reported for
 		// the one device Start serves, as Start's own ponytail says. Key
 		// them by the group commit's journal once Start serves more.
