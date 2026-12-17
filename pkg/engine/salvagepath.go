@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 )
 
 // errSalvageUnset refuses an export when the bootstrap sets no salvage.path.
@@ -38,6 +39,11 @@ type pathID struct {
 func checkSalvagePath(path string, journals []string, id func(string) (pathID, error)) error {
 	if path == "" {
 		return errSalvageUnset
+	}
+	// A link followed by "..", cleaned away before the check resolves the
+	// link, would have the check and the export reach different directories.
+	if slices.Contains(strings.Split(filepath.ToSlash(path), "/"), "..") {
+		return fmt.Errorf("engine: salvage.path %s refused: it holds a \"..\" element", path)
 	}
 	p, err := id(path)
 	if err != nil {

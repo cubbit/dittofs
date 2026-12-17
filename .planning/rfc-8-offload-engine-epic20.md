@@ -303,13 +303,17 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
   one, and a file-backed virtual disk is refused with it, since its file may lie on a journal's
   volume. Refused as unknown too, each stricter than RFC 13 §2.2 and safe: on Linux, a mount on no
   block device and no known pool (overlay, tmpfs, a network or FUSE filesystem), so a container
-  must mount a real volume for `salvage.path`, and a loop device, a ZFS volume, a network or
-  userspace block device, whose space lies in a file or pool their slaves do not show; a dangling
+  must mount a real volume for `salvage.path`, and a leaf block device that is no disk (SCSI,
+  SATA, NVMe, virtio, Xen, IDE or MMC), such as a loop device, a ZFS volume, or a network, Ceph or
+  userspace block device, whose space may lie in a file or pool its slaves do not show; a dangling
   link, or any lookup error but a name not yet made, whose nearest existing ancestor is checked
   instead. `ponytail:` markers record the rest: the check is not yet shared with
   `backups.spill_path` and `events.path`; a macOS disk image reads as its own disk; a btrfs path
-  under a hidden mount is matched by prefix; and the check takes no context, so a hung network
-  mount holds `Start`. The check is the engine's because it holds the
+  under a hidden mount is matched by prefix; the check takes no context, so a hung network
+  mount holds `Start`; and a disk name (an iSCSI LUN, an NVMe-oF namespace, a virtual machine's
+  disk) is taken as its own disk, and a ZFS pool compared by name alone, though either may be thin
+  on space a journal shares. A `salvage.path` holding a `..` element is refused, so a link
+  followed by `..` cannot send the export elsewhere than the check looked. The check is the engine's because it holds the
   journal directories and is the export's only user; RFC 13 §2.2's node-level wording is met since
   the engine runs inside the node's start. Prior art: `lsblk`'s slave walk and `findmnt`'s source
   matching (from memory).
@@ -489,11 +493,12 @@ test/journal/trace.yaml   T20.3 "stranded tag salvaged after serving": its reaso
 - **Deliverables:** `Deps.SalvagePath string`, the bootstrap's `salvage.path`, empty when unset. In
   `salvagepath.go`, `checkSalvagePath(path string, journals []string, id func(string) (pathID,
   error)) error`, a pure comparison of each journal's `pathID` (device, mount source, device-mapper
-  leaves) against the path's, naming the journal it shares with and what it shares. In
-  `salvagepath_linux.go`, the reader over an `fs.FS` rooted at `/`, so a test hands it a recorded
-  tree; in `salvagepath_darwin.go` and `salvagepath_windows.go`, D6's readers on macOS and Windows,
-  each a thin call into the OS feeding a pure parse; in `salvagepath_other.go`, the refusal and
-  D6's `decision:`. `Start` runs the check once,
+  leaves) against the path's, naming the journal it shares with and what it shares, beside the
+  pure macOS and Windows parses. In `salvagepath_sysfs.go`, built on every platform, the Linux
+  reader over an `fs.FS` rooted at `/`, so a test hands it a recorded tree, fed by
+  `salvagepath_linux.go`'s stat; in `salvagepath_darwin.go` and `salvagepath_windows.go`, D6's
+  thin calls into the OS feeding those parses; in `salvagepath_other.go`, the refusal and D6's
+  `decision:`. `Start` runs the check once,
   after the journals are listed and before serving; a refusal is logged at `Warn` and kept on the
   engine as the export's failure for T20.3, and `Start` goes on. Consumed by T20.3.
 - **Acceptance criteria:**
