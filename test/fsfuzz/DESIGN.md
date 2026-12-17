@@ -1491,15 +1491,17 @@ part way still reports the rounds it finished. One test per corpus plan
 The suite runs nightly on a random block of rounds: the start is drawn from `/dev/urandom` and
 logged with the range and commit, so a failure replays with
 `fsfuzz run --gen <report's gen> --from <round> --count 1` or from the round's minimised plan
-when minimisation completed; `original.plan` is written before it, and the report records both
-its generator version and its commit. The block's size is the measured round cost fitted into
+when minimisation completed (the NFS cells run `--minimise=false`, so they replay
+`original.plan`); `original.plan` is written before it, and the report records both its
+generator version and its commit. The block's size is the measured round cost fitted into
 the cell's budget. With `--stop`, the rounds after the first divergence are not reported as not
 run, because the run exits 1 on that divergence rather than finishing the block. The DittoFS
 base cell stays not run, and off the workflow's schedule, until the node serves SMB. The NFS
-cells `fs-fuzz/knfsd` and `fs-fuzz/nfs` run random blocks sized from measured cost. The
-reference control compares knfsd with itself; the DittoFS cell compares a DittoFS share
-beside it, starts non-blocking and stops at the first untriaged divergence; new divergences
-are triaged under #8090.
+cells `fs-fuzz/knfsd` and `fs-fuzz/nfs` run random blocks. The reference control compares
+knfsd with itself on a block sized from hosted measurements; the DittoFS cell compares a
+DittoFS share with the knfsd reference on a block sized from a local sample scaled to hosted
+cost, pending a hosted sample, starts non-blocking and stops at the first untriaged
+divergence; new divergences are triaged under #8090.
 
 At the end of a `run`, a mount-option coverage table is written to
 `{reports}/mount-options.txt` and its path is printed: for every option and value the run's
