@@ -330,12 +330,25 @@ func TestOpenProvesIntegrityOncePerClient(t *testing.T) {
 		t.Errorf("%d large proofs across a failed open, a refused one and %d at once, want 3", got, opens)
 	}
 
-	other := newOpenRig(t, s3fault.Emulator, nil)
-	if _, _, err := other.open(t); err != nil {
+	// Another client on the same target, under the same watch.
+	cfg := r.config()
+	cfg.MaxBlockSize = openBlock
+
+	var otr *s3fault.Transport
+
+	other, err := NewClient(cfg, r.deps(slog.New(slog.DiscardHandler), &calls{}, &otr, nil))
+	if err != nil {
+		t.Fatalf("NewClient of another client: %v", err)
+	}
+	t.Cleanup(func() { _ = other.Close() })
+
+	s, _, err := Open(t.Context(), other, r.tg.Namespace(t), remote.Mutable)
+	if err != nil {
 		t.Fatalf("Open on another client: %v", err)
 	}
+	t.Cleanup(func() { _ = s.Close() })
 
-	if got := largePuts(other.tr.Requests()); got != 1 {
+	if got := largePuts(otr.Requests()); got != 1 {
 		t.Errorf("another client ran %d large proofs, want 1 of its own", got)
 	}
 }
