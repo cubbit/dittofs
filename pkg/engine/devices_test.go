@@ -131,7 +131,11 @@ func TestARefusedDeviceLeavesTheOtherServing(t *testing.T) {
 	f.RestartAfter(func() { f.RefuseOpens(true) })
 	t.Cleanup(func() { f.RefuseOpens(false) })
 
-	bindNow(t, f, f.Second) // answered, not ErrDelay: only the first device waits
+	// A share no start was handed, placed on the served device: its Bind is
+	// answered, not ErrDelay, as only the refused device's shares wait.
+	third := enginetest.AddShare(t, f.FS.Store, "third", 0)
+	f.Place(third, journal.JournalID(f.E.Stats().Journals[second].ID))
+	bindNow(t, f, third)
 	readBack(t, f, f.Second.ID, b, []byte("second device"))
 
 	if err := f.E.Bind(t.Context(), f.Share); !errors.Is(err, vfserr.ErrDelay) {
