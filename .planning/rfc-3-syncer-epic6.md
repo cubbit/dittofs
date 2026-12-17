@@ -496,7 +496,8 @@ pkg/syncer/
     a `chan remote.Chunk` beside `next` and `gone`; `key`, `done` and `wants` are absent, arriving
     with the flight table and joins (T6.4, T6.6, T6.7). Two rules T6.4 inherits: only the last
     caller waits for the flight it leaves, so a joined caller leaving before the end needs its own
-    delivered check; and a cancelled flight ends with `errLeft`, so a join must not attach to a
+    delivered check, and a caller's yielded count is compared with the chunks handed since it
+    joined, not since the flight started; and a cancelled flight ends with `errLeft`, so a join must not attach to a
     flight once its last caller has left.
 
   - `fetch.go`: E3's T3.6 `Fetch` and `Prefetch` over one flight per call, every chunk handed off and
