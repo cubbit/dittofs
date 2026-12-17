@@ -90,6 +90,23 @@ func (c *Core) Files(s *Share) []core.FileID {
 	return c.index.Files(s.Tag)
 }
 
+// Unsynced returns what of id no completed sync covers yet, with an unread
+// record of the file or its share owed as a Sync would refuse it; the zero
+// answer once the handle is closed.
+func (c *Core) Unsynced(s *Share, id core.FileID) core.Unsynced {
+	exit, err := s.enter()
+	if err != nil {
+		return core.Unsynced{}
+	}
+	defer exit()
+
+	u := c.dur.Unsynced(id)
+	u.Owed = u.Owed || c.unread.FilesUnread(id) || c.unread.TagsUnread(s.Tag) ||
+		len(c.unread.ContentRefs(id)) > 0
+
+	return u
+}
+
 // LiveRecords reports how many header-only record registrations the journal's
 // liveness registry holds live. It is the read-out the inspection surface
 // serves its callers; see the tracker's own LiveRecords for what the count

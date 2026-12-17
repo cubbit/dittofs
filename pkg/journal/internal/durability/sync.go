@@ -883,8 +883,10 @@ type stream struct {
 	// it again by its count.
 	//
 	// ponytail: one entry per unsynced record, bounded by what a stream
-	// accepts within one sync bound. Durable scans it linearly. Upgrade
-	// to a per-file index when a profile shows the scan.
+	// accepts within one sync bound. Durable and Unsynced scan it linearly,
+	// Unsynced once per other file a group commit started by a commit now
+	// takes, holding this lock. Upgrade to a per-file index when a profile
+	// shows the scan.
 	ledger []entry
 	// synced is the largest offset a sync reported, per segment.
 	synced map[core.SegmentID]int64
@@ -2270,6 +2272,54 @@ func (d *Durability) snapshot() []*stream {
 		return *v
 	}
 	return nil
+}
+
+// Unsynced returns what of id no completed sync covers yet, read on every
+// stream under the stream's lock: the lowest version of its records a ledger
+// holds not completed or a pending window holds, and whether a corrupt job,
+// an untold failure or an undone header-only record is owed to it. It never
+// waits on a sync. A record with no version is answered as owed, since no
+// From can sit below it.
+func (d *Durability) Unsynced(id core.FileID) core.Unsynced {
+	var u core.Unsynced
+	for _, st := range d.snapshot() {
+		st.unsyncedOf(id, &u)
+	}
+
+	return u
+}
+
+// unsyncedOf lowers u.From to the version of each of id's records this
+// stream has not completed, its ledger's and its pending windows', and sets
+// u.Owed for what the stream owes id beside them.
+func (st *stream) unsyncedOf(id core.FileID, u *core.Unsynced) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+
+	lower := func(e *entry) {
+		switch {
+		case e.w.File != id:
+		case e.w.Version == (core.Version{}):
+			u.Owed = true
+		case u.From == (core.Version{}) || e.w.Version.Compare(u.From) < 0:
+			u.From = e.w.Version
+		}
+	}
+
+	for i := range st.ledger {
+		if !st.ledger[i].done {
+			lower(&st.ledger[i])
+		}
+	}
+
+	for _, w := range st.windows {
+		for i := range w.entries {
+			lower(&w.entries[i])
+		}
+	}
+
+	_, corrupt := st.owedCorruptLocked([]core.FileID{id})[id]
+	u.Owed = u.Owed || corrupt || len(st.marks[id]) > 0 || st.undone[id] != nil
 }
 
 // targetsOf returns, for each id, the last record of that file in each

@@ -52,6 +52,19 @@ type SyncMark struct {
 	Sequence uint64
 }
 
+// Unsynced is what of one file no completed sync covers yet. From is the
+// lowest version of the file's records a sync has not covered, or whose
+// superseded bytes the journal has not lifted yet, zero when there is none:
+// every record of the file below From is durable. Owed is that a Sync of the
+// file would answer more than its records: a corrupt job queued for it, a
+// failure no Sync has told it of, a header-only record a read-only journal
+// undid, or an unread record. The zero Unsynced is a file every record of
+// which a sync covered.
+type Unsynced struct {
+	From Version
+	Owed bool
+}
+
 // SegmentRange is a byte range of one segment: Len bytes starting at file
 // offset Off of segment Segment.
 type SegmentRange struct {
