@@ -60,6 +60,9 @@ type Engine struct {
 	starting  bool                        // a Start runs: a lifecycle call answers ErrDelay
 	started   bool                        // a Start succeeded
 	health    Stats                       // the shares refused at start and the conditions raised
+	// salvageRefused is why the last Start refused Deps.SalvagePath, nil when
+	// it took it: every stranded tag's export fails with it (RFC 1 §3).
+	salvageRefused error
 
 	conds conditionSet // the conditions raised as the engine runs
 	// unreadRaised is when each journal's journal_range_unreadable was first
@@ -292,6 +295,14 @@ func (e *Engine) Start(ctx context.Context, shares []Share) error {
 	e.starting = true
 	e.mu.Unlock()
 
+	// The salvage path is checked against every device at every start, before
+	// serving, and a refusal is kept for the exports rather than failing Start
+	// (RFC 1 §3, RFC 13 §2.2).
+	salvage := checkSalvagePath(e.d.SalvagePath, e.d.Devices, salvagePathID)
+	if salvage != nil {
+		e.d.Logger.Warn("salvage path refused", "path", e.d.SalvagePath, "err", salvage)
+	}
+
 	o, err := e.start(ctx, shares)
 	if err == nil {
 		for id, sh := range o.stats.Shares {
@@ -322,6 +333,7 @@ func (e *Engine) Start(ctx context.Context, shares []Share) error {
 
 	e.publishOpened(&o)
 	e.started = true
+	e.salvageRefused = salvage
 
 	if o.unsuitable {
 		e.retrying.wg.Add(1)

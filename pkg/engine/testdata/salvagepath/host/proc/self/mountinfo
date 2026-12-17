@@ -1,0 +1,10 @@
+22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw,errors=remount-ro
+30 22 0:45 /@journal /srv/btrfs/journal rw,relatime shared:10 - btrfs /dev/sdb rw,space_cache=v2,subvolid=256,subvol=/@journal
+31 22 0:46 /@salvage /srv/btrfs/salvage rw,relatime shared:11 - btrfs /dev/sdb rw,space_cache=v2,subvolid=257,subvol=/@salvage
+32 22 0:50 / /srv/zfs/journal rw,relatime shared:12 - zfs tank/journal rw,xattr,noacl
+33 22 0:51 / /srv/zfs/salvage rw,relatime shared:13 - zfs tank/salvage rw,xattr,noacl
+34 22 253:3 / /srv/thin/journal rw,relatime shared:14 - xfs /dev/mapper/vg0-thin1 rw,attr2,inode64,noquota
+35 22 253:4 / /srv/thin/salvage rw,relatime shared:15 - xfs /dev/mapper/vg0-thin2 rw,attr2,inode64,noquota
+36 22 253:5 / /srv/lv/journal rw,relatime shared:16 - xfs /dev/mapper/vg1-journal rw,attr2,inode64,noquota
+37 22 253:6 / /srv/lv/salvage rw,relatime shared:17 - xfs /dev/mapper/vg2-salvage rw,attr2,inode64,noquota
+38 22 0:60 / /srv/with\040space rw,nosuid,nodev shared:18 - tmpfs tmpfs rw,size=1048576k

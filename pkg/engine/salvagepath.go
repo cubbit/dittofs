@@ -1,0 +1,132 @@
+package engine
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+)
+
+// errSalvageUnset refuses an export when the bootstrap sets no salvage.path.
+var errSalvageUnset = errors.New("engine: salvage.path is unset")
+
+// pathID is what a directory shares with another: its device, what shares its
+// free space by name, and the block devices beneath it. Two directories that
+// agree on any element share a device, a filesystem or free space (RFC 13
+// §2.2). A non-empty unknown says the directory cannot be checked, and why.
+type pathID struct {
+	device  uint64   // the stat device; the volume serial on Windows
+	pool    string   // a btrfs filesystem, a ZFS pool, an APFS container
+	leaves  []string // the block devices or disks it lies on
+	unknown string
+}
+
+// checkSalvagePath refuses path when it shares a device, a filesystem or free
+// space with any of journals, naming the journal and what they share, or
+// when it or a journal cannot be identified (RFC 1 §3, RFC 13 §2.2). Each
+// journal is compared with the path, so a journal added since the last start
+// is checked against it. An unset path is refused as errSalvageUnset.
+func checkSalvagePath(path string, journals []string, id func(string) (pathID, error)) error {
+	if path == "" {
+		return errSalvageUnset
+	}
+	p, err := id(path)
+	if err != nil {
+		return fmt.Errorf("engine: salvage.path %s refused: %w", path, err)
+	}
+	if p.unknown != "" {
+		return fmt.Errorf("engine: salvage.path %s refused: %s", path, p.unknown)
+	}
+	for _, dir := range journals {
+		j, err := id(dir)
+		if err != nil {
+			return fmt.Errorf("engine: salvage.path %s refused: journal %s: %w", path, dir, err)
+		}
+		if j.unknown != "" {
+			return fmt.Errorf("engine: salvage.path %s refused: journal %s: %s", path, dir, j.unknown)
+		}
+		if what := shared(p, j); what != "" {
+			return fmt.Errorf("engine: salvage.path %s refused: it shares %s with journal %s", path, what, dir)
+		}
+	}
+	return nil
+}
+
+// shared names the first element a and b share, or "" when none.
+func shared(a, b pathID) string {
+	if a.device == b.device {
+		return fmt.Sprintf("device %#x", a.device)
+	}
+	if a.pool != "" && a.pool == b.pool {
+		return a.pool
+	}
+	for _, l := range a.leaves {
+		if slices.Contains(b.leaves, l) {
+			return "block device " + l
+		}
+	}
+	return ""
+}
+
+// apfsDisk matches the whole disk of a macOS mount source: every volume
+// diskNsM of an APFS container diskN shares its free space.
+var apfsDisk = regexp.MustCompile(`^/dev/(disk[0-9]+)s[0-9]+`)
+
+// darwinPathID is a macOS directory's identity from its stat device and the
+// mount source statfs reports.
+func darwinPathID(device uint64, source string) pathID {
+	id := pathID{device: device}
+	if m := apfsDisk.FindStringSubmatch(source); m != nil {
+		id.pool = "container " + m[1]
+	}
+	return id
+}
+
+// The Windows structures the volume's disks are read from (winioctl.h).
+const (
+	dword = 4 // a DWORD's width
+	// VOLUME_DISK_EXTENTS: NumberOfDiskExtents, padded to the 8-byte
+	// alignment of the DISK_EXTENT array that follows.
+	diskExtentsHeader = 8
+	// DISK_EXTENT: DiskNumber padded to 8, StartingOffset, ExtentLength.
+	diskExtentSize = 8 + 8 + 8
+	// STORAGE_DEVICE_DESCRIPTOR's BusType follows Version, Size, four
+	// one-byte fields and four DWORD offsets.
+	busTypeOffset = dword + dword + 4 + 4*dword
+	busTypeSpaces = 0x10 // STORAGE_BUS_TYPE's BusTypeSpaces
+)
+
+// windowsPathID is a Windows directory's identity from its volume serial, the
+// VOLUME_DISK_EXTENTS its volume answers, and each disk's
+// STORAGE_DEVICE_DESCRIPTOR, which descriptor reads.
+//
+// decision: a volume on a Storage Spaces disk cannot be checked, since two
+// thin spaces of one pool name different disks yet share the pool's free
+// space; it is refused as unknown, which is stricter than RFC 13 §2.2 and
+// safe. Withdraw it if a Windows node must salvage onto Storage Spaces.
+func windowsPathID(serial uint32, extents []byte, descriptor func(disk uint32) ([]byte, error)) (pathID, error) {
+	if len(extents) < diskExtentsHeader {
+		return pathID{}, fmt.Errorf("volume disk extents: %d bytes", len(extents))
+	}
+	n := binary.LittleEndian.Uint32(extents)
+	if uint64(len(extents)) < diskExtentsHeader+uint64(n)*diskExtentSize {
+		return pathID{}, fmt.Errorf("volume disk extents: %d bytes for %d extents", len(extents), n)
+	}
+	id := pathID{device: uint64(serial)}
+	for i := range n {
+		disk := binary.LittleEndian.Uint32(extents[diskExtentsHeader+i*diskExtentSize:])
+		d, err := descriptor(disk)
+		if err != nil {
+			return pathID{}, fmt.Errorf("disk %d: %w", disk, err)
+		}
+		if len(d) < busTypeOffset+dword {
+			return pathID{}, fmt.Errorf("disk %d: storage device descriptor: %d bytes", disk, len(d))
+		}
+		if binary.LittleEndian.Uint32(d[busTypeOffset:]) == busTypeSpaces {
+			id.unknown = fmt.Sprintf("disk %d is a Storage Spaces disk, whose pool's free space cannot be checked", disk)
+		}
+		id.leaves = append(id.leaves, fmt.Sprintf("PhysicalDrive%d", disk))
+	}
+	return id, nil
+}
