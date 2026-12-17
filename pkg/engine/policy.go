@@ -46,7 +46,8 @@ type dirtyFile struct {
 	// upper bound on its dirty bytes, zero when unknown, as after a restart.
 	Dirty int64
 	// Oldest is the file's oldest dirty write; the zero time, as the
-	// journal's DirtyFiles answers after a rebuild, makes the file due.
+	// journal's DirtyFiles answers after a rebuild, is older than any
+	// maximum age, so the file is due.
 	Oldest   time.Time
 	Failures int // consecutive failed passes
 }
@@ -92,7 +93,7 @@ func offloadDue(now time.Time, s journalStats, shares []shareView) []offloadPass
 		var due []dirtyFile
 
 		for _, f := range sh.Files {
-			if s.Pressure || f.Dirty >= sh.Target || f.Oldest.IsZero() || now.Sub(f.Oldest) >= sh.MaxAge {
+			if s.Pressure || f.Dirty >= sh.Target || now.Sub(f.Oldest) >= sh.MaxAge {
 				due = append(due, f)
 			}
 		}
