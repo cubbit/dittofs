@@ -66,7 +66,7 @@ paragraph; the reference-box run, its record, and the RFC 3 amendments it suppor
 
 - **The counts CI gates on** (RFC 3 §8.4): allocations per chunk (E7, `unit/syncer-allocs`),
   queue operations per dispatch, fairness, peak in flight and the waiter counts (E3), retries
-  (E4), single flight (E6). Each benchmark here stands on its count and asserts nothing.
+  (E4), single flight (E6). Each benchmark here stands on its count and asserts nothing, but for B3's `a-over-cap`, which reads no clock (D3's amendment of 2026-12-17).
 - **RFC 3 §8.5's two health latencies:** E5's checks on the virtual clock.
 - **The soak** (RFC 3 §8.1): the RFC 3 plan's §6.1 row owned by RFC 8 offload plan epic 22.
 - **The real-backend checks** (RFC 3 §8.1's "Real backend" kind): the §6.1 row owned by RFC 8
@@ -129,7 +129,7 @@ number and title, not copied.
 | rule 7, v2 ignores v1 | all | Nothing reads `pkg/block`. The benchmarks are test files, which import RFC 4's codec, its stores and `s3fault` as amended RFC 0 §1.2 allows; T9.1's sampler adds `runtime/metrics` to `internal/prof` only |
 | rule 8, real dependencies for properties of those dependencies ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T9.4, T9.5 | B5 is the rule's last clause: the S3 store against LocalStack over HTTPS and against a real service, where credentials are. Nothing needs a disk |
 | rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T9.1, T9.2, T9.3, T9.4 | `decision:` markers at B2's level (D2), at B3's round (D3), at the peak memory B1 reports (D4), at B3's dispatch count and its margin (D3), at B5's census lookup and its bandwidth record (D6) and on the `syncer-bench` entry (D5); a `ponytail:` at the sampler (D4) |
-| rule 10, a test must be able to fail ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T9.1, T9.3 | The sampler's test fails on a sampler that reads the heap only at `stop`, and on one whose finalizer still runs after `stop`. The cell's guard is seen to fail on a run missing one expected result line. A figure is never asserted, so no figure needs a planted failure |
+| rule 10, a test must be able to fail ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T9.1, T9.3 | The sampler's test fails on a sampler that reads the heap only at `stop`, and on one whose finalizer still runs after `stop`. The cell's guard is seen to fail on a run missing one expected result line. A figure is never asserted, so no figure needs a planted failure; B3's `a-over-cap`, a count that reads no clock, is asserted 0 and is seen to fail with the per-flow cap removed (D3's amendment of 2026-12-17) |
 | rule 11, a symbol is exported only if the RFC's interface uses it | T9.1 | One export, `prof.PeakLiveHeap`, which two packages' benchmarks call (B1, B3 and B4 in `pool`, B5 in `content`), and `internal/prof` exists to serve tests. No syncer symbol is added |
 | rule 12, each subtask creates only what it declares | all | The sampler lands with B1, its first consumer; the cells with the benchmarks they run (T9.3), and B5's option with B5 |
 
@@ -146,7 +146,7 @@ can cite them.
 | R2 | B1, B3 and B4 run on the in-memory store with a simulated link, a per-call latency and a per-byte time, neither ever zero: a backend that returns instantly never binds the pool. B2 runs on the scheduler alone (D2), as T9.3's amendment of §8.1 says | MUST NOT | RFC 3 §7.3; §7.4; §8.1, "Benchmark" | T9.1, T9.2, T9.3 |
 | R3 | B5 runs on a real store: a local emulator of the remote service, and a real service where credentials are | invariant | RFC 3 §7.4; §8.1, "Benchmark"; §8.6, "Suites" | T9.4, T9.5 |
 | R4 | Each benchmark reports throughput, allocations and peak memory; B2, which holds no transfer, reports dispatches per second and allocations | invariant | RFC 3 §7.4 | T9.1, T9.2, T9.4 |
-| R5 | A benchmark never gates a change; what gates one is the counts of RFC 3 §8.4, each standing behind one benchmark | invariant | RFC 3 §7.4; §8.1, "Benchmark"; §8.4; RFC index, "Test tiers" | T9.3 |
+| R5 | A benchmark never gates a change; what gates one is the counts of RFC 3 §8.4, each standing behind one benchmark. B3's `a-over-cap` is the one count a benchmark asserts, 0, since it reads no clock and fails a run only where the cap is broken (D3's amendment of 2026-12-17) | invariant | RFC 3 §7.4; §8.1, "Benchmark"; §8.4; RFC index, "Test tiers" | T9.3 |
 | R6 | A benchmark that did not run is a failure: a run missing any expected result line, or a B5 skipped because no store was reachable, fails its cell, its reason reported | invariant | RFC index, "A check that did not run is a failure" | T9.3, T9.4 |
 | R7 | The benchmarks run in a manual suite of the syncer's own, B5 against a real service only where credentials are, and RFC 3 §8.6's suites paragraph names the suite | invariant | RFC 3 §8.6, "Suites" | T9.3, T9.4 |
 | R8 | B5's store is built as production builds it, so the harness is not a second construction standing in for the node's | invariant | RFC index, "What must not stand in" | T9.4 |
@@ -289,7 +289,7 @@ a schedule, which is RFC 4's (§1.2).
     `CLAUDE.md` allows). RFC 3 §2.9 binds the per-flow cap only while another flow on the store
     has work waiting, and takes no worker back, so A's most busy workers cannot tell a correct
     syncer from one with no cap: A starts each workload holding the whole pool, and B's closed
-    loop often has nothing queued. What the cap forbids is a dispatch, so B3 counts those:
+    loop often has nothing queued. What the cap forbids is a dispatch, so B3 counts those *(the count below is superseded by the amendment of 2026-12-17)*:
     `a-over-cap`, A's first put attempts per block (a retry is
     left out, since the cap is read at a transfer's dispatch, not its tries) opened while A already held at least its cap and one
     of B's uploads had been called more than 1 ms earlier and had not yet opened its put attempt.
@@ -627,7 +627,7 @@ docs/internals/testing.md  T9.3  regenerated by dt docs
   - In `pool`'s `bench_test.go`:
     - `BenchmarkB3` (D3): the slow store under `Link` at 200 ms per call; per iteration 1,000 of
       flow B's uploads, P/8 of them outstanding at once, while flow A keeps the upload half's queue
-      full, every block of either flow deleted once its `Upload` returns (D1); metrics `wait-p99/round` over B's unretried uploads, `round-ns`, `a-over-cap` and `b-retried` (D3); the cap and
+      full, every block of either flow deleted once its `Upload` returns (D1); metrics `wait-p99/round` over B's unretried uploads, `round-ns`, `a-over-cap`, asserted 0, `a-over-cap-raw` and `b-retried` (D3 as amended); the cap and
       the link as configuration lines printed once by a parent benchmark; the peak heap as in B1;
       D3's `decision:` marker.
     - `BenchmarkB4`: N of 1, 10, 100 and 1,000 readers on one cold chunk of a stored block, each
@@ -659,7 +659,8 @@ docs/internals/testing.md  T9.3  regenerated by dt docs
   - B2 prints eight results in ns per dispatch, read against R11's 1 µs and against each other
     for flatness, with no allocation per dispatch once the flows exist; none asserted (R5).
   - B3 prints the second flow's p99 upload wait against the round, `b-retried` beside it, and
-    `a-over-cap` with the upload pool's cap printed as a configuration line (R12). It issues no
+    `a-over-cap` with the upload pool's cap printed as a configuration line (R12); it fails unless
+    `a-over-cap` is 0, and prints `a-over-cap-raw` beside it (D3's amendment). It issues no
     fetch.
   - *(Moved with B4 by the amendment above.)* B4 prints `gets/op`, `slow-tail/op`, MB/s and the peak heap at every N, with its link's
     lines.
