@@ -61,7 +61,7 @@ const (
 // holds nothing, so both would be 0 by construction.
 //
 // Each run also reports the steps of its write bursts, as stepRecorder lists
-// them; the appender's calls that end in a burst count among them.
+// them; the appender's steps recorded during a burst count among them.
 func BenchmarkB9(b *testing.B) {
 	b.Run("stable/writers=64", func(b *testing.B) {
 		benchB9(b, vfs.FileSync, b9NoAppend)

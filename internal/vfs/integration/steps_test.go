@@ -25,8 +25,9 @@ import (
 // composition owns, never by the code under test:
 //
 //   - vfs-before-engine: from a call's start to its first engine call, the
-//     filesystem's admission and file lookup;
-//   - engine-write and engine-commit: the engine's Write and Commit;
+//     filesystem's admission of the call and its wait for the file's lock;
+//   - engine-overlay, engine-allocation, engine-write and engine-commit: the
+//     engine's Overlay, Allocation, Write and Commit;
 //   - engine-sync, engine-existence-commit and engine-removal-batch: the
 //     engine's spans of those names, from the tracer it is built with;
 //   - existence-overwrites: the engine's check for committed content under a
@@ -35,8 +36,13 @@ import (
 //     store's transactions, as timedKV says;
 //   - chmod: a B7 storm chmod.
 //
-// A step is kept when it ends in the window, whoever started it, so a step
-// running across a window's edge counts in the window it ends in.
+// A step is kept when it is recorded while a window is open, whoever started
+// it, so a step running across a window's edge counts in the window it is
+// recorded in.
+//
+// Steps overlap, so their rows must not be summed: the store reads inside
+// engine-allocation, which asks the store, also count in store-view and
+// store-view-wait.
 //
 // decision: the engine's waits after its sync and Badger's sync of each
 // round are not timed alone, since no wrapper reaches them. The waits are
@@ -44,13 +50,17 @@ import (
 // marks wait, after every commit; a marks wait that syncs the file again does
 // it outside engine-sync. Together they are about engine-commit less
 // engine-sync and existence-overwrites. Badger's sync is inside
-// store-update-commit and store-view-wait. Time them alone through a span
+// store-update-commit, for an Update that succeeds, and store-view-wait; the
+// sync of an Update that fails is in store-update only. Time them alone through a span
 // or a store metric once a p99 needs them apart.
 type stepRecorder struct {
 	now func() time.Time
 
+	// open is written under mu; record also reads it without, so that a step
+	// that ends outside a window takes no lock.
+	open atomic.Bool
+
 	mu   sync.Mutex
-	open bool
 	took stepSamples
 }
 
@@ -68,10 +78,15 @@ func newStepRecorder(now func() time.Time) *stepRecorder {
 
 // record keeps that step name took d, if a window is open.
 func (s *stepRecorder) record(name string, d time.Duration) {
+	if !s.open.Load() {
+		return
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.open {
+	// The window may have closed before the lock was taken.
+	if s.open.Load() {
 		s.took[name] = append(s.took[name], d)
 	}
 }
@@ -81,7 +96,8 @@ func (s *stepRecorder) openWindow() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.open, s.took = true, stepSamples{}
+	s.took = stepSamples{}
+	s.open.Store(true)
 }
 
 // closeWindow stops keeping and returns what was kept since openWindow.
@@ -90,7 +106,8 @@ func (s *stepRecorder) closeWindow() stepSamples {
 	defer s.mu.Unlock()
 
 	took := s.took
-	s.open, s.took = false, nil
+	s.open.Store(false)
+	s.took = nil
 
 	return took
 }
@@ -115,9 +132,10 @@ func (a stepSamples) report(r metricReporter) {
 
 // timedKV passes every call through to the store's KV and times Update and
 // View: store-update and store-view from the call to its return;
-// store-update-commit from the last run of fn to the return, the Badger
-// commit and the wait for the sync after it; store-view-wait from the call
-// to the first run of fn, the wait for the sync of what the view reads.
+// store-update-commit, for an Update that succeeds, from the last run of fn to
+// the return, the Badger commit and the wait for the sync after it;
+// store-view-wait from the call to the first run of fn, the wait for the sync
+// of what the view reads.
 type timedKV struct {
 	kv.KV
 
@@ -139,7 +157,7 @@ func (t timedKV) Update(ctx context.Context, fn func(kv.Txn) error) error {
 	end := t.steps.now()
 	t.steps.record("store-update", end.Sub(start))
 
-	if !fnEnd.IsZero() {
+	if err == nil {
 		t.steps.record("store-update-commit", end.Sub(fnEnd))
 	}
 
@@ -205,10 +223,11 @@ func (t timedExistence) Overwrites(
 	return yes, err
 }
 
-// timedContent is the engine as the filesystem calls it, timing Write and
-// Commit as engine-write and engine-commit. A benchmark call marked with
-// withCallStart also records vfs-before-engine: from the call's start to its
-// first engine call, the filesystem's own work before the engine.
+// timedContent is the engine as the filesystem calls it, timing Overlay,
+// Allocation, Write and Commit as engine-overlay, engine-allocation,
+// engine-write and engine-commit. A benchmark call marked with withCallStart
+// also records vfs-before-engine: from the call's start to the first of these
+// it makes, the filesystem's own work before the engine.
 type timedContent struct {
 	filesystem.Content
 
@@ -234,6 +253,27 @@ func (t timedContent) engineCall(ctx context.Context, step string) func() {
 	}
 
 	return func() { t.steps.record(step, t.steps.now().Sub(start)) }
+}
+
+func (t timedContent) Overlay(
+	ctx context.Context,
+	s entity.ShareID,
+	f entity.FileID,
+) (filesystem.Overlay, bool, error) {
+	defer t.engineCall(ctx, "engine-overlay")()
+
+	return t.Content.Overlay(ctx, s, f)
+}
+
+func (t timedContent) Allocation(
+	ctx context.Context,
+	s entity.ShareID,
+	f entity.FileID,
+	off, limit int64,
+) (entity.Span, error) {
+	defer t.engineCall(ctx, "engine-allocation")()
+
+	return t.Content.Allocation(ctx, s, f, off, limit)
 }
 
 func (t timedContent) Write(

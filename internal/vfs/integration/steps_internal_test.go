@@ -15,6 +15,8 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
+	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -192,40 +194,220 @@ func TestTimedKVView(t *testing.T) {
 	})
 }
 
-// traceKey is the context key the inner tracer of TestTimedTracer sets.
-type traceKey struct{}
-
-func TestTimedTracer(t *testing.T) {
+// A View the store retries counts its wait to the first run of fn: the fault
+// answers the first get a conflict, so fn runs twice.
+func TestTimedKVViewRetried(t *testing.T) {
 	steps := openSteps()
+	fault := kvtest.NewFaultKV(openKV(t))
+	db := timedKV{KV: fault, steps: steps}
 
-	var ended []error
-
-	inner := func(ctx context.Context, op string, _ ...slog.Attr) (context.Context, func(error)) {
-		end := func(err error) { ended = append(ended, err) }
-		return context.WithValue(ctx, traceKey{}, op), end
-	}
-	trace := timedTracer(steps, inner)
-
-	// Reads: 1 ms and 4 ms for the first span, 9 ms and 16 ms for the second.
-	failed := errors.New("failed")
-
-	ctx, end := trace(t.Context(), "engine.sync")
-	if got := ctx.Value(traceKey{}); got != "engine.sync" {
-		t.Errorf("span context carries %v, want the inner tracer's engine.sync", got)
+	if err := fault.Update(t.Context(), setK); err != nil {
+		t.Fatalf("update: %v", err)
 	}
 
-	end(failed)
-	_, end = trace(t.Context(), "engine.existence_commit")
-	end(nil)
+	schedule, err := sim.NewSchedule(1, nil, sim.Rule{
+		Op:     kvtest.OpGet,
+		Key:    "*",
+		Count:  1,
+		Action: sim.FaultAction{Err: kv.ErrConflict},
+	})
+	if err != nil {
+		t.Fatalf("schedule: %v", err)
+	}
 
-	if !slices.Equal(ended, []error{failed, nil}) {
-		t.Errorf("inner span ends = %v, want [%v <nil>]", ended, failed)
+	fault.SetFault(schedule)
+
+	// Reads: 1 ms at the call, 4 ms as fn first starts, 9 and 16 ms in its
+	// two runs, 25 ms on return.
+	runs := 0
+
+	err = db.View(t.Context(), func(r kv.Reader) error {
+		steps.now()
+
+		runs++
+		_, err := r.Get([]byte("k"))
+
+		return err
+	})
+	if err != nil || runs != 2 {
+		t.Errorf("retried view = %v after %d runs of fn, want nil after 2", err, runs)
 	}
 
 	wantSteps(t, steps.closeWindow(), stepSamples{
-		"engine-sync":             {3 * time.Millisecond},
-		"engine-existence-commit": {7 * time.Millisecond},
+		"store-view":      {24 * time.Millisecond},
+		"store-view-wait": {3 * time.Millisecond},
 	})
+}
+
+// An Update the store retries counts its commit from the last run of fn: the
+// fault answers the first get a conflict, so fn runs twice.
+func TestTimedKVUpdateRetried(t *testing.T) {
+	steps := openSteps()
+	fault := kvtest.NewFaultKV(openKV(t))
+	db := timedKV{KV: fault, steps: steps}
+
+	if err := fault.Update(t.Context(), setK); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+
+	schedule, err := sim.NewSchedule(1, nil, sim.Rule{
+		Op:     kvtest.OpGet,
+		Key:    "*",
+		Count:  1,
+		Action: sim.FaultAction{Err: kv.ErrConflict},
+	})
+	if err != nil {
+		t.Fatalf("schedule: %v", err)
+	}
+
+	fault.SetFault(schedule)
+
+	// Reads: 1 ms at the call, 4 and 9 ms in and after the first run of fn,
+	// 16 and 25 ms in and after the second, 36 ms on return.
+	runs := 0
+
+	err = db.Update(t.Context(), func(tx kv.Txn) error {
+		steps.now()
+
+		runs++
+		_, err := tx.Get([]byte("k"))
+
+		return err
+	})
+	if err != nil || runs != 2 {
+		t.Errorf("retried update = %v after %d runs of fn, want nil after 2", err, runs)
+	}
+
+	wantSteps(t, steps.closeWindow(), stepSamples{
+		"store-update":        {35 * time.Millisecond},
+		"store-update-commit": {11 * time.Millisecond},
+	})
+}
+
+func TestTimedKVUpdateThatFails(t *testing.T) {
+	steps := openSteps()
+	db := timedKV{KV: openKV(t), steps: steps}
+	failed := errors.New("failed")
+
+	// Reads: 1 ms at the call, 4 ms once fn returns, 9 ms on return.
+	if err := db.Update(t.Context(), func(kv.Txn) error { return failed }); !errors.Is(err, failed) {
+		t.Fatalf("timed update = %v, want %v", err, failed)
+	}
+
+	wantSteps(t, steps.closeWindow(), stepSamples{"store-update": {8 * time.Millisecond}})
+}
+
+func TestTimedTracer(t *testing.T) {
+	c := compose(t)
+	before := len(c.Spans())
+
+	steps := openSteps()
+
+	// The kit's tracer, reading the clock once as each span opens, so the
+	// opening takes an interval of its own and a span timed from after it
+	// shows.
+	ticking := func(ctx context.Context, op string, attrs ...slog.Attr) (context.Context, func(error)) {
+		steps.now()
+
+		return c.Trace(ctx, op, attrs...)
+	}
+	trace := timedTracer(steps, ticking)
+
+	// Reads: 1, 4 and 9 ms for the outer span's start, its opening and the
+	// inner span's start, 16 ms for the inner opening, 25 and 36 ms for their
+	// ends.
+	ctx, endOuter := trace(t.Context(), "engine.sync")
+	_, endInner := trace(ctx, "engine.existence_commit")
+	endInner(nil)
+	endOuter(nil)
+
+	// The engine kit's tracer keeps a span once ended, under the span of the
+	// context it was opened in.
+	got := c.Spans()[before:]
+	if len(got) != 2 || got[0].Name != "engine.existence_commit" || got[1].Name != "engine.sync" {
+		t.Fatalf("spans ended = %v, want engine.existence_commit then engine.sync", got)
+	}
+
+	if got[0].Parent != got[1] {
+		t.Errorf("parent of %s = %v, want the engine.sync span", got[0].Name, got[0].Parent)
+	}
+
+	wantSteps(t, steps.closeWindow(), stepSamples{
+		"engine-existence-commit": {16 * time.Millisecond},
+		"engine-sync":             {35 * time.Millisecond},
+	})
+}
+
+// tickingExistence passes Overwrites through, reading the clock once inside
+// it, so the call takes an interval of its own and a step timed from the wrong
+// side of it shows.
+type tickingExistence struct {
+	engine.Existence
+
+	now func() time.Time
+}
+
+func (t tickingExistence) Overwrites(
+	ctx context.Context,
+	share entity.ShareID,
+	file entity.FileID,
+	runs []entity.Extent,
+) (bool, error) {
+	t.now()
+
+	return t.Existence.Overwrites(ctx, share, file, runs)
+}
+
+// tickingContent is tickingExistence for the engine calls timedContent times.
+type tickingContent struct {
+	filesystem.Content
+
+	now func() time.Time
+}
+
+func (t tickingContent) Overlay(
+	ctx context.Context,
+	s entity.ShareID,
+	f entity.FileID,
+) (filesystem.Overlay, bool, error) {
+	t.now()
+
+	return t.Content.Overlay(ctx, s, f)
+}
+
+func (t tickingContent) Allocation(
+	ctx context.Context,
+	s entity.ShareID,
+	f entity.FileID,
+	off, limit int64,
+) (entity.Span, error) {
+	t.now()
+
+	return t.Content.Allocation(ctx, s, f, off, limit)
+}
+
+func (t tickingContent) Write(
+	ctx context.Context,
+	s entity.ShareID,
+	f entity.FileID,
+	off int64,
+	p []byte,
+	o filesystem.WriteOpts,
+) (vfs.Verifier, error) {
+	t.now()
+
+	return t.Content.Write(ctx, s, f, off, p, o)
+}
+
+func (t tickingContent) Commit(
+	ctx context.Context,
+	s entity.ShareID,
+	f entity.FileID,
+	off, n int64,
+) (vfs.Verifier, uint64, error) {
+	t.now()
+
+	return t.Content.Commit(ctx, s, f, off, n)
 }
 
 func TestTimedExistenceOverwrites(t *testing.T) {
@@ -234,11 +416,15 @@ func TestTimedExistenceOverwrites(t *testing.T) {
 
 	steps := openSteps()
 
-	var e engine.Existence = timedExistence{Existence: c.FS.Store.Existence(), steps: steps}
+	var e engine.Existence = timedExistence{
+		Existence: tickingExistence{Existence: c.FS.Store.Existence(), now: steps.now},
+		steps:     steps,
+	}
 
 	runs := []entity.Extent{{Offset: 0, Length: 7}}
 
-	// Reads: 1 and 4 ms around the first call, 9 and 16 ms around the second.
+	// Reads: 1, 4 and 9 ms before, in and after the first call, 16, 25 and
+	// 36 ms for the second.
 	got, err := e.Overwrites(t.Context(), c.Share.ID, id, runs)
 	if err != nil || got {
 		t.Errorf("timed Overwrites of empty f = %v, %v, want false, nil", got, err)
@@ -250,35 +436,59 @@ func TestTimedExistenceOverwrites(t *testing.T) {
 	}
 
 	wantSteps(t, steps.closeWindow(), stepSamples{
-		"existence-overwrites": {3 * time.Millisecond, 7 * time.Millisecond},
+		"existence-overwrites": {8 * time.Millisecond, 20 * time.Millisecond},
 	})
 }
 
 func TestTimedContentFirstEngineCall(t *testing.T) {
 	steps := openSteps()
 	c := composeOver(t, func(_ *composition, e filesystem.Content) filesystem.Content {
-		return timedContent{Content: e, steps: steps}
+		return timedContent{Content: tickingContent{Content: e, now: steps.now}, steps: steps}
 	})
 	h, _ := c.File("f")
 
-	// Reads: 1 ms at the call's start, 4 and 9 ms around the engine's Write,
-	// 16 and 25 ms around its Commit.
-	ctx := steps.withCallStart(t.Context())
+	write := func(ctx context.Context) {
+		t.Helper()
 
-	_, err := c.fs.Write(ctx, c.admin, vfs.Anonymous(h), 0, []byte("content"), vfs.FileSync)
-	if err != nil {
-		t.Fatalf("write f: %v", err)
+		_, err := c.fs.Write(ctx, c.admin, vfs.Anonymous(h), 0, []byte("content"), vfs.FileSync)
+		if err != nil {
+			t.Fatalf("write f: %v", err)
+		}
 	}
 
-	// No call start: the engine's Commit is timed (36 and 49 ms), nothing
-	// before it.
+	// Each engine call reads the clock before, in and after it. The first
+	// write lands past the size of an empty file: Overlay, Overlay, Write,
+	// Overlay, Commit, after one read for the call's start (1 ms).
+	write(steps.withCallStart(t.Context()))
+
+	wantSteps(t, steps.closeWindow(), stepSamples{
+		"vfs-before-engine": {3 * time.Millisecond},
+		"engine-overlay":    {12 * time.Millisecond, 24 * time.Millisecond, 48 * time.Millisecond},
+		"engine-write":      {36 * time.Millisecond},
+		"engine-commit":     {60 * time.Millisecond},
+	})
+
+	// The second writes over that content, so Allocation is asked for it.
+	steps.openWindow()
+	write(steps.withCallStart(t.Context()))
+
+	wantSteps(t, steps.closeWindow(), stepSamples{
+		"vfs-before-engine": {35 * time.Millisecond},
+		"engine-overlay":    {76 * time.Millisecond, 100 * time.Millisecond, 124 * time.Millisecond},
+		"engine-allocation": {88 * time.Millisecond},
+		"engine-write":      {112 * time.Millisecond},
+		"engine-commit":     {136 * time.Millisecond},
+	})
+
+	// No call start: the engine calls are timed, nothing before them.
+	steps.openWindow()
+
 	if _, err := c.fs.Commit(t.Context(), c.admin, vfs.Anonymous(h), 0, 0); err != nil {
 		t.Fatalf("commit f: %v", err)
 	}
 
 	wantSteps(t, steps.closeWindow(), stepSamples{
-		"vfs-before-engine": {3 * time.Millisecond},
-		"engine-write":      {5 * time.Millisecond},
-		"engine-commit":     {9 * time.Millisecond, 13 * time.Millisecond},
+		"engine-overlay": {148 * time.Millisecond},
+		"engine-commit":  {160 * time.Millisecond},
 	})
 }

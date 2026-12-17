@@ -124,8 +124,8 @@ const (
 // The profiler's heap slack for B7 is derived at b7HeapSlack.
 //
 // The run also reports the steps stepRecorder lists for its fsync bursts
-// after the warm-up, the bursts fsync-p99-µs counts, the storm's chmods that
-// end in a burst among them.
+// after the warm-up, the bursts fsync-p99-µs counts, the storm's steps
+// recorded during a burst among them.
 // The steps are let go before the heap check, so they add nothing to it.
 func BenchmarkB7(b *testing.B) {
 	b.Run("overwrite/writers=64/chmod=1000ps", benchB7)
