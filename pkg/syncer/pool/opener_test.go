@@ -207,6 +207,7 @@ func (e *env) suite(tb testing.TB) syncertest.Env {
 			return remote.Chunk{Hash: sha256.Sum256(plain), Bytes: plain}
 		},
 		Wait:        func(done <-chan struct{}) { e.wait(tb, done) },
+		Settle:      synctest.Wait,
 		Faults:      e.faults(tb),
 		MaxChunk:    e.maxChunk, // the codec's, which the rows' chunks must fit
 		BlockTarget: e.cfg.BlockTarget,
@@ -571,4 +572,20 @@ func TestOpenerUnregisterIsRefusedWhileAFlowIsOpenThenDropsTheCounters(t *testin
 			}
 		}
 	})
+}
+
+// The Group A suite holds when the store reads each body's bytes only as the
+// env's clock moves, one nanosecond a byte. Settling moves no time, so a row
+// sees a put's progress only by waiting on it through Env.Wait, as it must
+// for a put the host leaves unscheduled.
+func TestGroupASuiteOverAStoreThatReadsPutsOnlyAsTimePasses(t *testing.T) {
+	syncertest.Run(t, func(t *testing.T, m syncertest.Mode) (syncertest.Env, bool) {
+		e, ok := inMemory(t, m)
+		if ok {
+			if _, linked := e.Faults.Link(0, time.Nanosecond); !linked {
+				t.Fatalf("Faults.Link(0, %v) refused, want it given", time.Nanosecond)
+			}
+		}
+		return e, ok
+	}, synctest.Test)
 }

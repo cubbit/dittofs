@@ -150,12 +150,12 @@ func (c *calls) wrap(attempt func(context.Context, remote.Meter) error) func(con
 }
 
 // noLateCall fails t if a call of attempt starts after Upload returned.
-func (c *calls) noLateCall(t *testing.T) {
+func (c *calls) noLateCall(t *testing.T, e Env) {
 	t.Helper()
 
-	// bounded wait is the assertion: the Upload returned, so no pool calls
-	// attempt again, and a late call needs no time to start.
-	if polled(func() bool { return c.late.Load() > 0 }) {
+	// The Upload returned, so no pool calls attempt again, and a late call
+	// needs no time to start.
+	if settled(e, func() bool { return c.late.Load() > 0 }) {
 		t.Errorf("attempt called %d times after Upload returned, want none", c.late.Load())
 	}
 }
@@ -211,7 +211,7 @@ func unknownIsFailure(t *testing.T, e Env) {
 		t.Fatalf("Upload after one lost reply = %v, want nil once its retry stored the block", err)
 	}
 
-	c.noLateCall(t)
+	c.noLateCall(t, e)
 
 	if got := c.n.Load(); got != 2 {
 		t.Errorf("calls of attempt = %d, want 2: the lost reply's and its retry", got)
@@ -378,7 +378,7 @@ func throttledThrough(t *testing.T, e Env, n int) {
 		t.Errorf("calls of attempt after %d throttled replies = %d, want %d", n, got, want)
 	}
 
-	c.noLateCall(t)
+	c.noLateCall(t, e)
 }
 
 // seedLink is the per-call link time the seeding upload is slowed by, after
@@ -463,7 +463,7 @@ func slowTailBesideRetry(t *testing.T, e Env) {
 	}()
 
 	e.Wait(retryOut)
-	notReturned(t, "Upload", done, "with its slow-tail-cancelled attempt still held")
+	notReturned(t, e, "Upload", done, "with its slow-tail-cancelled attempt still held")
 	open()
 	e.Wait(done)
 
@@ -487,7 +487,7 @@ func slowTailBesideRetry(t *testing.T, e Env) {
 		t.Errorf("src read %d times through the codec, want at most %d", got, maxSrcReads)
 	}
 
-	c.noLateCall(t)
+	c.noLateCall(t, e)
 }
 
 // largest is the largest block's chunks under e: a first chunk sized so the

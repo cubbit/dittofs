@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"iter"
-	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -32,15 +31,6 @@ func init() {
 // block header for a few chunks, so a hold at that body byte lands inside
 // the first chunk's bytes.
 const chunkLen = 16 << 10
-
-// pollBound is how many times until polls before it fails its row.
-//
-// decision: the rows bound a wait by a count of polls, since syncertest may
-// read no clock (RFC 3 §1.4) and every wait it bounds needs no time to pass.
-// An opener that runs the rows outside a bubble, over a real store, must give
-// them spare CPU, or the bound runs short. A flake under such an opener
-// overturns it: the opener then supplies the bound through Env.
-const pollBound = 100_000
 
 // bothProbes is the probes every row registers a store with.
 var bothProbes = syncer.Probes{PutProbe: true, GetProbe: true}
@@ -96,30 +86,25 @@ func charge(cs []remote.Chunk) int64 {
 	return n
 }
 
-// until polls cond, yielding between polls, and fails t once pollBound polls
-// pass without it. It waits on what has no channel to wait on, such as a
-// call entering a queue, which needs no time to pass.
-func until(t *testing.T, what string, cond func() bool) {
+// until checks cond once, after e has settled, and fails t unless it holds:
+// for what has no channel to wait on, such as a call entering a queue, and
+// needs no time to happen.
+func until(t *testing.T, e Env, what string, cond func() bool) {
 	t.Helper()
 
-	if !polled(cond) {
-		t.Fatalf("%s did not happen within %d polls", what, pollBound)
+	if !settled(e, cond) {
+		t.Fatalf("%s had not happened once every goroutine had settled", what)
 	}
 }
 
-// polled polls cond, yielding between polls, and reports whether it held
-// within pollBound polls. A row reads no clock (RFC 3 §1.4), so a bound on a
-// wait that needs no time to pass is a count of polls.
-func polled(cond func() bool) bool {
-	for range pollBound {
-		if cond() {
-			return true
-		}
+// settled reports whether cond holds once e has settled: once every
+// goroutine has done all it can without time passing. A row reads no clock
+// (RFC 3 §1.4), so it bounds a wait that needs no time to pass by the
+// settling.
+func settled(e Env, cond func() bool) bool {
+	e.Settle()
 
-		runtime.Gosched()
-	}
-
-	return false
+	return cond()
 }
 
 // firstErr ranges over seq and returns the first error it yields, failing t
@@ -294,7 +279,7 @@ func flowCloseRefusesQueued(t *testing.T, e Env) {
 	}
 
 	// Every upload has entered once each is running or counted in the queue.
-	until(t, "every upload running, queued or returned", func() bool {
+	until(t, e, "every upload running, queued or returned", func() bool {
 		n := queued(e.Syncer, f)
 		for _, u := range ups {
 			if u.ran.Load() || isDone(u.done) {
@@ -315,7 +300,7 @@ func flowCloseRefusesQueued(t *testing.T, e Env) {
 		closeErr = f.Close()
 	}()
 
-	until(t, "Flow.Close returning while every put is held", func() bool { return isDone(closing) })
+	until(t, e, "Flow.Close returning while every put is held", func() bool { return isDone(closing) })
 
 	if closeErr != nil {
 		t.Fatalf("Flow.Close with uploads queued and running = %v, want nil", closeErr)
@@ -326,11 +311,11 @@ func flowCloseRefusesQueued(t *testing.T, e Env) {
 	refused := 0
 
 	for i, u := range ups {
-		// bounded wait is the assertion: a queued upload Flow.Close leaves
-		// unrefused neither runs nor returns, and a refusal reaches no store,
-		// so it needs no time to pass.
-		if !polled(func() bool { return u.ran.Load() || isDone(u.done) }) {
-			t.Errorf("upload %d not running at Flow.Close had neither run nor returned within %d polls, want it refused at once with remote.ErrInvalid", i, pollBound)
+		// A queued upload Flow.Close leaves unrefused neither runs nor
+		// returns, and a refusal reaches no store, so it needs no time to
+		// pass.
+		if !settled(e, func() bool { return u.ran.Load() || isDone(u.done) }) {
+			t.Errorf("upload %d not running at Flow.Close had neither run nor returned once every goroutine had settled, want it refused at once with remote.ErrInvalid", i)
 			continue
 		}
 
@@ -361,13 +346,13 @@ func flowCloseRefusesQueued(t *testing.T, e Env) {
 	}
 }
 
-// notReturned fails t, naming when, if done closes within pollBound polls.
-func notReturned(t *testing.T, call string, done <-chan struct{}, when string) {
+// notReturned fails t, naming when, if done has closed once e has settled.
+func notReturned(t *testing.T, e Env, call string, done <-chan struct{}, when string) {
 	t.Helper()
 
-	// bounded wait is the assertion: the call is blocked on what the row
-	// holds, so it never returns, and a wrong return needs no time to pass.
-	if polled(func() bool { return isDone(done) }) {
+	// The call is blocked on what the row holds, so it never returns, and a
+	// wrong return needs no time to pass.
+	if settled(e, func() bool { return isDone(done) }) {
 		t.Errorf("%s returned %s, want it to wait", call, when)
 	}
 }
@@ -400,15 +385,13 @@ func closeWaitsForTransfers(t *testing.T, e Env) {
 	relGet, ok := e.Faults.Hold(remote.DirGet, ranges[1].Range.Off, 1)
 	given(t, ok, fmt.Sprintf("a hold of a get at body byte %d", ranges[1].Range.Off))
 
-	closed := make(chan struct{})
-
 	ucs := chunks(e, "uploaded", 1)
 	up := e.NewPut(seqOf(ucs))
 	upStarted, upDone := make(chan struct{}), make(chan struct{})
 
 	var (
 		upErr  error
-		upOnce sync.Once // a pool calling attempt again reaches the assertions, not a double close
+		upOnce sync.Once // a pool calling attempt again does not close upStarted twice
 	)
 
 	go func() {
@@ -417,10 +400,7 @@ func closeWaitsForTransfers(t *testing.T, e Env) {
 		upErr = f.Upload(ctx, up.Name, charge(ucs), func(ctx context.Context, m remote.Meter) error {
 			upOnce.Do(func() { close(upStarted) })
 
-			err := up.Attempt(ctx, m)
-			notReturned(t, "Close", closed, "before the held upload's attempt returned")
-
-			return err
+			return up.Attempt(ctx, m)
 		})
 	}()
 
@@ -428,6 +408,11 @@ func closeWaitsForTransfers(t *testing.T, e Env) {
 
 	// The loop body sits on the last chunk until body closes.
 	first, last, body, fetchDone := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
+
+	// A row that fails before it ends the loop body ends it as it ends, so
+	// the fetch returns rather than hold the syncer's Close.
+	endBody := sync.OnceFunc(func() { close(body) })
+	defer endBody()
 
 	var (
 		got  []remote.Chunk
@@ -457,6 +442,8 @@ func closeWaitsForTransfers(t *testing.T, e Env) {
 
 	e.Wait(first)
 
+	closed := make(chan struct{})
+
 	var closeErr error
 
 	go func() {
@@ -465,9 +452,9 @@ func closeWaitsForTransfers(t *testing.T, e Env) {
 		closeErr = e.Syncer.Close()
 	}()
 
-	// Close has begun once it refuses a new flow; a flow the poll opens first
-	// is closed again.
-	until(t, "Close refusing a new flow", func() bool {
+	// Close has begun once it refuses a new flow; a flow it opened instead is
+	// closed again.
+	until(t, e, "Close refusing a new flow", func() bool {
 		g, err := e.Syncer.OpenFlow(id, false)
 		if err == nil {
 			_ = g.Close()
@@ -475,17 +462,17 @@ func closeWaitsForTransfers(t *testing.T, e Env) {
 
 		return err != nil
 	})
-	notReturned(t, "Close", closed, "with an upload and a fetch held mid-stream")
+	notReturned(t, e, "Close", closed, "with an upload and a fetch held mid-stream")
 
 	relPut()
 	e.Wait(upDone)
-	notReturned(t, "Close", closed, "with the upload returned and the fetch held mid-stream")
+	notReturned(t, e, "Close", closed, "with the upload returned and the fetch held mid-stream")
 
 	relGet()
 	e.Wait(last)
-	notReturned(t, "Close", closed, "while the caller sat in its loop body on the fetch's last chunk")
+	notReturned(t, e, "Close", closed, "while the caller sat in its loop body on the fetch's last chunk")
 
-	close(body)
+	endBody()
 	e.Wait(fetchDone)
 	e.Wait(closed)
 
@@ -563,7 +550,17 @@ func noSrcCallAfterUpload(t *testing.T, e Env) {
 		}
 
 		ctx, cancel := context.WithCancel(t.Context())
-		putDone, gate, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		putDone, gate, done, held := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
+
+		// A row that fails before it opens the gate opens it as it ends, so
+		// the attempt returns rather than hold the syncer's Close; a row that
+		// passes opens it below.
+		open := sync.OnceFunc(func() { close(gate) })
+		defer open()
+
+		// held closes once the store has read up to the hold,
+		// or once the put or the Upload has returned short of it.
+		hold := sync.OnceFunc(func() { close(held) })
 
 		var (
 			moved   atomic.Int64
@@ -580,7 +577,9 @@ func noSrcCallAfterUpload(t *testing.T, e Env) {
 				late("attempt called")
 
 				counted := remote.Meter{Moved: func(n int64) {
-					moved.Add(n)
+					if moved.Add(n) >= chunkLen {
+						hold()
+					}
 
 					if m.Moved != nil {
 						m.Moved(n)
@@ -588,6 +587,7 @@ func noSrcCallAfterUpload(t *testing.T, e Env) {
 				}}
 				err := p.Attempt(ctx, counted)
 
+				hold()
 				putOnce.Do(func() { close(putDone) })
 				<-gate
 
@@ -595,24 +595,27 @@ func noSrcCallAfterUpload(t *testing.T, e Env) {
 			})
 
 			returned.Store(true)
+			hold()
 		}()
 
 		if tc.cancel {
-			// The put has reached its hold once the store has read the
-			// bytes before it.
-			until(t, tc.name+": the put reaching its hold", func() bool { return moved.Load() >= chunkLen })
+			e.Wait(held)
+
+			if n := moved.Load(); n < chunkLen {
+				t.Fatalf("%s: the put returned after %d calls having moved %d bytes, want it to read up to its hold at body byte %d", tc.name, calls.Load(), n, chunkLen)
+			}
+
 			cancel()
 		}
 
 		e.Wait(putDone)
-		notReturned(t, tc.name+": Upload", done, "while its attempt was still running")
-		close(gate)
+		notReturned(t, e, tc.name+": Upload", done, "while its attempt was still running")
+		open()
 		e.Wait(done)
 
-		// bounded wait is the assertion: the put succeeds or its ctx ends, so
-		// no pool retries it, and a call after Upload returned needs no time
-		// to start.
-		if polled(func() bool { return calls.Load() > 1 }) {
+		// The put succeeds or its ctx ends, so no pool retries it, and a call
+		// after Upload returned needs no time to start.
+		if settled(e, func() bool { return calls.Load() > 1 }) {
 			t.Errorf("%s: attempt called %d times, want once: a call after Upload returned", tc.name, calls.Load())
 		}
 

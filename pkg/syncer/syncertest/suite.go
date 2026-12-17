@@ -31,7 +31,9 @@ import (
 // Mode. Its codec's Config.Census answers for each block its puts store,
 // since Put.Stored carries only the ranges. A row may close the syncer
 // itself, so the opener's cleanup accepts Close's closed refusal, an error
-// wrapping remote.ErrInvalid, as the in-memory opener's does.
+// wrapping remote.ErrInvalid, as the in-memory opener's does. A Hold's wait
+// ends once the call's ctx does, so a row that fails holding a call lets
+// the syncer's Close drain.
 type Opener func(t *testing.T, m Mode) (e Env, ok bool)
 
 // Mode is what a row asks of the chain the opener builds.
@@ -70,6 +72,23 @@ type Env struct {
 	// Wait returns once done closes, letting the syncer's time pass: a row
 	// never moves time or sleeps itself (RFC 3 §1.4).
 	Wait func(done <-chan struct{})
+
+	// Settle returns once every goroutine of the syncer, the store and the
+	// row has done all it can without time passing: each is blocked on what
+	// only another call, a release or the clock's moving ends. It moves no
+	// time. A row settles, on its own goroutine only, before it checks what
+	// needs no time to happen, such as a call entering a queue, or that
+	// something has not happened.
+	//
+	// decision: Settle is synctest.Wait, so an opener that gives it runs the
+	// rows under synctest.Test; a goroutine blocked other than durably (a
+	// lock held across a store call, a channel made outside the bubble)
+	// holds it, for good if that goroutine stays blocked. Outside a bubble nothing shows when every goroutine is
+	// blocked, so an opener over a real store could give only a real-time
+	// grace: its positive checks would fail on a slow host and its negative
+	// checks pass. A real-store opener overturns it: run the rows that settle
+	// only in the bubble, or give each of their waits a channel.
+	Settle func()
 
 	// MaxChunk is the largest chunk a put through NewPut may carry, and
 	// BlockTarget the block target of the syncer's namespaces: together they
@@ -335,6 +354,7 @@ func missing(e Env) []string {
 		{"NewPut", e.NewPut == nil},
 		{"Chunk", e.Chunk == nil},
 		{"Wait", e.Wait == nil},
+		{"Settle", e.Settle == nil},
 	} {
 		if f.nil {
 			miss = append(miss, f.name)
