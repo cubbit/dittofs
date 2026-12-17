@@ -958,6 +958,10 @@ type stream struct {
 	// whose newest record is in the segment of the location it is given.
 	trackedSeg atomic.Uint64
 	closed     bool
+	// viewClosed is set by the worker when a sync meets a closed file: the
+	// stream's storage view is dead, so waiters get core.ErrClosed and no
+	// timer syncs it again, while the worker still drains its corrupt queue.
+	viewClosed bool
 	// want is set by the waiter that leads a sync and cleared by the worker
 	// as it starts one; wantSync is true while want was set or joined by a
 	// caller's Sync, rather than only an internal re-append or another wait.
@@ -1851,7 +1855,8 @@ func (st *stream) inWindowLocked(loc segment.Location) bool {
 // from the file's newest record the index names (Config.Latest), which a
 // sync already covered. The error is a
 // *core.SyncError when a sync covering a record failed, core.ErrClosed once
-// the layer stopped, and ctx.Err() when ctx is done first; a cancelled caller
+// the layer stopped or the stream's storage view closed, and ctx.Err() when
+// ctx is done first; a cancelled caller
 // changes no state and the sync it may have led runs on for the other
 // waiters. Once the journal is read-only, a failure matches
 // core.ErrJournalReadOnly too: a content record it failed is reported as a
@@ -2130,8 +2135,9 @@ func (c cand) mark(no uint32) core.SyncMark {
 }
 
 // WaitDurable returns nil once the record at the location is durable,
-// core.ErrClosed once the layer stopped, or, once the journal is read-only
-// and the record is failed, the refusal, which matches
+// core.ErrClosed once the layer stopped or the stream's storage view closed,
+// or, once the journal is read-only and the record is failed, the refusal,
+// which matches
 // core.ErrJournalReadOnly. It takes no context and never returns a
 // *core.SyncError. A record of a segment whose sync failed is re-appended
 // by the failed window's resolution — a header-only one from the bytes the
@@ -2643,7 +2649,7 @@ func (st *stream) check(ids []core.FileID, targets []target, cs []cand, failFast
 	if !pending {
 		return false, false, owed, nil
 	}
-	if st.closed {
+	if st.closed || st.viewClosed {
 		if owed != nil {
 			return false, false, owed, nil
 		}

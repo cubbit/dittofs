@@ -98,7 +98,9 @@ func (d *Durability) run(st *stream) {
 
 // syncStep issues the sync a waiter asked for, or, when the timer fired and the
 // oldest uncovered record is past the bound, the bound's sync, with no lock
-// held, unless the journal is read-only.
+// held, unless the journal is read-only. A sync that meets a closed file
+// marks the stream's view closed and is answered like a closed stream: no
+// failure is counted or recorded.
 // A failure is recorded against the segment the sync was of, as the stream
 // reports it, and is never retried: the segment's tracker froze at the
 // failure and will not report it again.
@@ -114,11 +116,13 @@ func (d *Durability) syncStep(st *stream, fired bool) {
 		now = d.clock.Elapsed()
 	}
 	st.mu.Lock()
-	if d.Admit() != nil {
+	if d.Admit() != nil || st.viewClosed {
 		// A read-only journal issues no sync, neither one a waiter asked for
 		// nor the bound's: every record it would cover is failed, and its
 		// failure would overwrite the counters that describe the entering
-		// one and end the active segment for nothing.
+		// one and end the active segment for nothing. A closed view takes no
+		// further syncs either: no sync can reach it while the worker drains
+		// its corrupt queue.
 		st.want = false
 		st.wantSync = false
 		st.mu.Unlock()
@@ -166,20 +170,37 @@ func (d *Durability) syncStep(st *stream, fired bool) {
 	// under mu.
 	var failedAt time.Time
 	var failedMono time.Duration
-	if issued && err != nil && !errors.Is(err, segment.ErrStreamClosed) && !errors.Is(err, segment.ErrSegmentEnded) {
+	ended := errors.Is(err, segment.ErrSegmentEnded)
+	closing := errors.Is(err, segment.ErrStreamClosed)
+	closedView := !ended && streamEnded(err)
+	if issued && err != nil && !ended && !closedView {
 		failedAt, failedMono = d.clock.Now(), d.clock.Elapsed()
 	}
 
 	st.mu.Lock()
 	failed := false
-	closing := errors.Is(err, segment.ErrStreamClosed)
-	ended := errors.Is(err, segment.ErrSegmentEnded)
+	// Every issued sync is counted, even one whose fsync met a closed view.
+	if issued && !ended && !closing {
+		st.syncs.Add(1)
+		st.sum.Add(int64(took))
+		st.buckets[bucketOf(took)].Add(1)
+	}
 	switch {
 	case closing:
 		// The stream closed under the worker: nothing failed, so waiters get
 		// core.ErrClosed from check and no failure is counted or recorded.
 		st.closed = true
 		d.log.Debug("journal sync skipped, stream closed", "stream", st.no)
+	case closedView:
+		// decision: a closed file classifies the view as dead rather than
+		// failed for this worker's syncs, because io/fs.ErrClosed is what a
+		// crash or a close answers, never a device's I/O error, and the
+		// durability layer already treats it as a closed view. Other paths
+		// keep their own closed-view handling. Like enterStopped, this fails
+		// open to a journal bug that closes a file under a running stream;
+		// withdraw it if a closed file can ever be a live view.
+		st.viewClosed = true
+		d.log.Warn("journal sync skipped, closed view", "stream", st.no, "err", err)
 	case ended:
 		// A failed append or seal ended the segment first: no sync was
 		// issued for it and nothing new failed, so nothing is counted. Its
@@ -197,9 +218,6 @@ func (d *Durability) syncStep(st *stream, fired bool) {
 			d.log.Debug("journal sync refused, no fsync issued", "stream", st.no, "err", err)
 		}
 	default:
-		st.syncs.Add(1)
-		st.sum.Add(int64(took))
-		st.buckets[bucketOf(took)].Add(1)
 		if err != nil {
 			failed = true
 			st.failures.Add(1)
