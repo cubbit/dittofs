@@ -75,20 +75,41 @@ func readOnlyCondition(ro journal.ReadOnlyState, dir string, id journal.JournalI
 	}, true
 }
 
+// unreadRange is one journal_range_unreadable condition and the range it
+// names, by which its first raise is remembered.
+type unreadRange struct {
+	key unreadKey
+	dir string // the device whose conditions it joins
+	c   Condition
+}
+
+// unreadKey names one unread range: its journal, segment and offset. Its
+// length is left out, for the paths that mark a range can know more or less
+// of the record.
+type unreadKey struct {
+	journal journal.JournalID
+	segment journal.SegmentID
+	off     int64
+}
+
 // unreadRangeConditions is journal_range_unreadable for each unread range a
 // serving journal reports in segs, naming its segment and range, for the
 // journal id of device dir. The condition clears once the journal stops
 // reporting the range: a read, its 60 s re-read or an acknowledgement.
-func unreadRangeConditions(segs []journal.SegmentInfo, dir string, id journal.JournalID) []Condition {
-	var out []Condition
+func unreadRangeConditions(segs []journal.SegmentInfo, dir string, id journal.JournalID) []unreadRange {
+	var out []unreadRange
 	for _, s := range segs {
 		for _, r := range s.UnreadRanges {
-			out = append(out, Condition{
-				Name:    conditionJournalRangeUnreadable,
-				Subject: Subject{Scope: ScopeJournal, ID: hex.EncodeToString(id[:]), Name: dir},
-				Cause:   journal.ErrUnreadable,
-				Detail: fmt.Sprintf("segment %d at %d for %d bytes; reads of the files it holds fail until it reads or is acknowledged",
-					s.ID, r.Off, r.Len),
+			out = append(out, unreadRange{
+				key: unreadKey{journal: id, segment: s.ID, off: r.Off},
+				dir: dir,
+				c: Condition{
+					Name:    conditionJournalRangeUnreadable,
+					Subject: Subject{Scope: ScopeJournal, ID: hex.EncodeToString(id[:]), Name: dir},
+					Cause:   journal.ErrUnreadable,
+					Detail: fmt.Sprintf("segment %d at %d for %d bytes; reads of the files it holds fail until it reads or is acknowledged",
+						s.ID, r.Off, r.Len),
+				},
 			})
 		}
 	}
@@ -100,40 +121,46 @@ func unreadRangeConditions(segs []journal.SegmentInfo, dir string, id journal.Jo
 // so a device that heals and fails between re-reads still pages.
 const reraiseWindow = 15 * time.Minute
 
-// raiseTimes remembers when each condition was first raised, keyed by its
-// detail, which names one range, and when it cleared.
+// raiseTimes remembers when each unread range was first raised and, once no
+// journal reports it, when it cleared.
 type raiseTimes struct {
 	mu sync.Mutex
-	m  map[string]raised
+	m  map[unreadKey]raised
 }
 
-// raised is one condition's first raise and, once no read reports it, its
-// clearing.
+// raised is one range's first raise and its clearing, zero while reported.
 type raised struct{ at, cleared time.Time }
 
-// stamp sets each condition's Since to its first raise: now for one not
-// raised before, or raised and cleared more than reraiseWindow ago. A
-// remembered condition absent from conds is cleared at now, and forgotten
-// once reraiseWindow has passed since.
-func (r *raiseTimes) stamp(conds []Condition, now time.Time) []Condition {
+// decision: a range's clear time is when stamp first sees it gone, so the
+// window is counted from the first Stats after the journal stopped reporting
+// it, not from the read that ended it; the node reads Stats every second, so
+// the error is about a second. Overturned by a journal that reports when each
+// range left its report.
+//
+// stamp sets each range's condition Since to its first raise: now for one
+// not raised before, or cleared more than reraiseWindow ago. rs is every
+// range every journal reports now, so a remembered range absent from it is
+// cleared at now, and forgotten once reraiseWindow has passed since.
+func (r *raiseTimes) stamp(rs []unreadRange, now time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if len(conds) == 0 && len(r.m) == 0 {
-		return nil
+	if len(rs) == 0 && len(r.m) == 0 {
+		return
 	}
 	if r.m == nil {
-		r.m = map[string]raised{}
+		r.m = map[unreadKey]raised{}
 	}
-	live := make(map[string]bool, len(conds))
-	for i, c := range conds {
-		live[c.Detail] = true
-		e, ok := r.m[c.Detail]
+	live := make(map[unreadKey]bool, len(rs))
+	for i := range rs {
+		k := rs[i].key
+		live[k] = true
+		e, ok := r.m[k]
 		if !ok || (!e.cleared.IsZero() && now.Sub(e.cleared) > reraiseWindow) {
 			e.at = now
 		}
 		e.cleared = time.Time{}
-		r.m[c.Detail] = e
-		conds[i].Since = e.at
+		r.m[k] = e
+		rs[i].c.Since = e.at
 	}
 	for k, e := range r.m {
 		switch {
@@ -145,7 +172,6 @@ func (r *raiseTimes) stamp(conds []Condition, now time.Time) []Condition {
 			delete(r.m, k)
 		}
 	}
-	return conds
 }
 
 // sparesUnreadyCondition is journal_spares_unready for the journal id of

@@ -45,7 +45,9 @@ type Subject struct {
 }
 
 // Condition is one health condition a component raises. It is derived, never
-// latched: a condition its source no longer returns is cleared.
+// latched: a condition its source no longer returns is cleared. A source may
+// still remember when it first raised one, carried in Since, so a condition
+// that clears and comes back soon keeps its first raise.
 type Condition struct {
 	Name    string // as RFC 25's condition table spells it
 	Subject Subject

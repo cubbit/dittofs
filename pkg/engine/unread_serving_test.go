@@ -135,9 +135,9 @@ func TestRangeUnreadableWhileServing(t *testing.T) {
 
 		// The acknowledgement carries the segment's other records forward, so
 		// the device reads again first; nothing reads the unread range before
-		// the acknowledgement drops it. The counters acknowledged_extents and
-		// corrupt_extents the row asserts here are not built yet: only the
-		// condition is checked.
+		// the acknowledgement drops it. The row's acknowledged_extents and
+		// corrupt_extents assertions wait until the acknowledged_extents
+		// counter exists: only the condition is checked.
 		f.HealReads()
 		if _, err := f.AcknowledgeUnread(); err != nil {
 			t.Fatalf("acknowledge the unread range: %v", err)

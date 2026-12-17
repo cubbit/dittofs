@@ -52,20 +52,28 @@ func (c *Core) retryGatedUnread(ctx context.Context, id core.FileID, tag core.Sh
 			c.retryForgetUnread(ref)
 			continue
 		}
-		// The file's append domain serialises re-applies of its records
-		// against each other and against writes: two readers of a gated file
-		// apply a given record once, whichever reached it first — the
-		// re-apply's own Unread check answers the second.
-		unlock := c.domains.Lock(ref.File)
-		cleared, err := c.reapplyUnread(ref)
-		if err != nil {
-			unlock()
+		if err := c.retryHeaderOnly(ref); err != nil {
 			return err
 		}
-		if cleared {
-			c.unread.Clear(ref)
-		}
-		unlock()
+	}
+	return nil
+}
+
+// retryHeaderOnly re-applies one header-only record of a file under the
+// file's append domain and clears its ref when the re-apply clears the gate.
+// The domain serialises re-applies of the file's records against each other
+// and against writes: two readers of a gated file apply a given record once,
+// whichever reached it first — the re-apply's own Gated check answers the
+// second. An index refusal is returned.
+func (c *Core) retryHeaderOnly(ref unread.Ref) error {
+	unlock := c.domains.Lock(ref.File)
+	defer unlock()
+	cleared, err := c.reapplyUnread(ref)
+	if err != nil {
+		return err
+	}
+	if cleared {
+		c.unread.Clear(ref)
 	}
 	return nil
 }
