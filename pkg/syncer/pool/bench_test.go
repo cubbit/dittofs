@@ -516,9 +516,12 @@ func benchFairness(b *testing.B) {
 // cap (RFC 3 §2.9), so overCap leaves such dispatches out and is 0 on a
 // correct syncer; raw keeps them, and reads above 0 as often as B parks,
 // which follows the real time B's puts hold their workers. A flow whose
-// head waits out a throttled try's backoff is off the ring too and holds no
-// one at its cap; overCap does not leave those out, and holds at 0 only
-// because B3's store never throttles. Leave them out too if it ever does.
+// head waits out a throttled try's backoff is dispatched nothing new until
+// it has run (RFC 3 §2.4), and the scheduler takes it off the ring meanwhile,
+// so it holds no one at its cap either; RFC 3 §2.9 does not yet name that
+// case, and overCap does not leave it out. overCap holds at 0 only because
+// B3's store never throttles: settle §2.9's wording before B3 runs on one
+// that does.
 type fairness struct {
 	a, b syncer.FlowID
 	cap  int
