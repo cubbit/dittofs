@@ -61,9 +61,9 @@ func TestJoinAtFullBound(t *testing.T) {
 	}
 }
 
-// A demand join evicts the youngest queued speculation but never the entry
-// it joins, and with no other speculation queued it is refused (a join that
-// evicts its own target).
+// A demand join evicts the youngest queued speculation no caller joined, so
+// never the entry it joins, and with only joined speculation queued it is
+// refused (a join that evicts its own target).
 func TestDemandJoinEvicts(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -113,6 +113,25 @@ func TestAddPassesOverJoinedEntries(t *testing.T) {
 
 	if got := r.fc(1, Background).len; got != 4 {
 		t.Fatalf("flow 1 holds %d joined entries after the refused call, want its 4", got)
+	}
+}
+
+// Eviction passes over every joined speculation, not only the join's
+// target: the youngest is joined, so the older one is evicted (an eviction
+// that skips only its target takes the joined one).
+func TestDemandJoinEvictsPastJoinedSpeculation(t *testing.T) {
+	r := cfgRig(t, Config{Pool: 1, Cap: 1, QueueLen: 5, Waiters: 10, MaxBlock: block})
+	r.store(1, 1, 2)
+	r.add(1, Demand, block, 5)
+	r.add(2, Background, block, 1)
+	spec := r.add(2, Speculation, block, 3)
+	r.join(2, Speculation, spec[1])
+
+	v, err := r.s.Join(1, Demand, spec[2])
+	r.checkWaiters("after the join")
+
+	if err != nil || len(v) != 1 || v[0] != spec[0] || v[0].Refused != Evicted {
+		t.Fatalf("Join = %v, %v; want the oldest speculation %p evicted, passing over the joined %p", v, err, spec[0], spec[1])
 	}
 }
 
@@ -277,10 +296,13 @@ func TestJoinsOfRequeuedEntries(t *testing.T) {
 			}
 
 			// The starter of an entry joined after its dispatch holds no
-			// joined caller, so it cannot leave early: its waiter stays the
+			// joined caller, so Leave refuses it while its flow holds no
+			// other joined caller of the class; its waiter stays the
 			// entry's, counted while the entry is queued.
 			if tc.joinAt == atRunning {
-				if msg := panicOf(func() { r.s.Leave(1, Speculation) }); !strings.Contains(msg, "holds no joined caller") {
+				if msg := panicOf(func() { r.s.Leave(1, Speculation) }); msg == "" {
+					t.Fatalf("the starter's Leave of an unconverted entry did not panic, want it refused as holding no joined caller")
+				} else if !strings.Contains(msg, "holds no joined caller") {
 					t.Fatalf("the starter's Leave of an unconverted entry panicked with %q, want it refused as holding no joined caller", msg)
 				}
 
