@@ -40,10 +40,9 @@ const (
 	idW           = 16 // a journal, export or file ID
 	tagW          = 4
 	exportBound   = formatW + idW + tagW + idW // format, journal ID, tag, export ID: what the salvage key is bound to
-	fileIDW       = idW
 	offW          = 8
-	recordHead    = fileIDW + 2*offW // file ID, offset, length
-	word          = 4                // a length word
+	recordHead    = idW + 2*offW // file ID, offset, length
+	word          = 4            // a length word
 	gcmNonce      = 12
 	salvageKind   = "salvage-key" // RFC 5 Appendix B.2's kind of a salvage key's wrap
 	storedWrapMin = 1 + 2 + word  // provider kind, master-key ID length, wrap length
@@ -165,8 +164,8 @@ func readExport(b, master []byte) (salvageExport, error) {
 			return x, errors.New("a record head runs past the file")
 		}
 		copy(r.file[:], b[at:])
-		r.off = int64(binary.BigEndian.Uint64(b[at+fileIDW:]))
-		r.n = int64(binary.BigEndian.Uint64(b[at+fileIDW+offW:]))
+		r.off = int64(binary.BigEndian.Uint64(b[at+idW:]))
+		r.n = int64(binary.BigEndian.Uint64(b[at+idW+offW:]))
 		at += recordHead
 		vn := int(binary.BigEndian.Uint32(b[at:]))
 		at += word
@@ -405,7 +404,7 @@ func TestSalvageExportsTakeFreshKeysBoundToTheirRecords(t *testing.T) {
 	}
 	moved := bytes.Clone(b)
 	first := wrapAt + int(binary.BigEndian.Uint32(b[exportBound:]))
-	off := moved[first+fileIDW : first+fileIDW+offW]
+	off := moved[first+idW : first+idW+offW]
 	binary.BigEndian.PutUint64(off, binary.BigEndian.Uint64(off)+1<<20)
 	if _, err := readExport(moved, master); err == nil || !strings.Contains(err.Error(), "open the record") {
 		t.Errorf("an export whose first body moved to another offset reads with %v, want its record refused", err)
@@ -500,44 +499,60 @@ func (h missingHandle) ReadAt(ctx context.Context, id journal.FileID, off int64,
 }
 
 // wideJournal is a fault around the fake journal: its handle's reads of file
-// report the first held range one byte wider than the read.
+// report the first held range one byte wider than the read, or, with shift,
+// starting one byte into it.
 type wideJournal struct {
 	engine.Journal
-	file journal.FileID
+	file  journal.FileID
+	shift bool // the range starts one byte into the read instead
 }
 
 func (j wideJournal) Share(tag journal.ShareTag, limit int64, floor journal.Version) (engine.Handle, error) {
 	h, err := j.Journal.Share(tag, limit, floor)
-	return wideHandle{h, j.file}, err
+	return wideHandle{h, j.file, j.shift}, err
 }
 
 type wideHandle struct {
 	engine.Handle
-	file journal.FileID
+	file  journal.FileID
+	shift bool
 }
 
 func (h wideHandle) ReadAt(ctx context.Context, id journal.FileID, off int64, p []byte) (int, []journal.Extent, []journal.Held, journal.Version, error) {
 	n, missing, held, asOf, err := h.Handle.ReadAt(ctx, id, off, p)
 	if id == h.file && len(held) > 0 {
-		held[0].Extent.Len++
+		if h.shift {
+			held[0].Extent.Off++
+			held[0].Extent.Len--
+		} else {
+			held[0].Extent.Len++
+		}
 	}
 	return n, missing, held, asOf, err
 }
 
-// A held range reported past the read fails the export and leaves nothing: a
-// writer sealing the buffer's stale bytes past the read as the file's fails
-// here.
+// A held range reported past the read's end, or starting after its start,
+// fails the export and leaves nothing: a writer sealing the buffer's stale
+// bytes past the read, or recording a range at the read's offset that starts
+// later, fails here.
 func TestSalvageExportFailsOnAHeldRangePastTheRead(t *testing.T) {
-	fj, _, _ := stranded(t)
-	s, _ := salvageKey(t)
-	dir := t.TempDir()
-	j := wideJournal{fj, journal.NewFileID([16]byte{'c'})}
-	err := engine.ExportTag(t.Context(), s, nil, j, salvageJournal, journal.Version{}, strandedTag, dir)
-	if err == nil || !strings.Contains(err.Error(), "reads with no held range at its start") {
-		t.Errorf("export over a held range wider than the read: %v, want it refused", err)
-	}
-	if exports, tmps := exportsIn(t, dir); len(exports)+len(tmps) != 0 {
-		t.Errorf("a failed export left %v and %v, want nothing", exports, tmps)
+	for _, c := range []struct {
+		name  string
+		shift bool
+	}{{"wider than the read", false}, {"starting into the read", true}} {
+		t.Run(c.name, func(t *testing.T) {
+			fj, _, _ := stranded(t)
+			s, _ := salvageKey(t)
+			dir := t.TempDir()
+			j := wideJournal{fj, journal.NewFileID([16]byte{'c'}), c.shift}
+			err := engine.ExportTag(t.Context(), s, nil, j, salvageJournal, journal.Version{}, strandedTag, dir)
+			if err == nil || !strings.Contains(err.Error(), "reads with no held range at its start") {
+				t.Errorf("export over a held range %s: %v, want it refused", c.name, err)
+			}
+			if exports, tmps := exportsIn(t, dir); len(exports)+len(tmps) != 0 {
+				t.Errorf("a failed export left %v and %v, want nothing", exports, tmps)
+			}
+		})
 	}
 }
 

@@ -69,11 +69,11 @@ func TestSalvageSealDropsItsKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, plain := range [][]byte{[]byte("first"), []byte("second")} {
-		buf := append(make([]byte, 0, len(plain)+64), plain...)
+		const sealRoom = 64 // the engine's Seal contract: at most this past plain
+		buf := append(make([]byte, 0, len(plain)+sealRoom), plain...)
 		body := seal.Seal(buf[:0], []byte("aad"), buf)
-		// The engine's Seal contract: at most 64 bytes past plain, in place.
-		if over := len(body) - len(plain); over != aead.Overhead()+gcmNonceLen || over > 64 || &body[0] != &buf[0] {
-			t.Errorf("record %d sealed %d bytes past its plain, in place %v; want the tag and nonce, %d, within 64, in place", i, over, &body[0] == &buf[0], aead.Overhead()+gcmNonceLen)
+		if over := len(body) - len(plain); over != aead.Overhead()+gcmNonceLen || &body[0] != &buf[0] {
+			t.Errorf("record %d sealed %d bytes past its plain, in place %v; want the tag and nonce, %d, in place within the room", i, over, &body[0] == &buf[0], aead.Overhead()+gcmNonceLen)
 		}
 		nonce := body[len(body)-gcmNonceLen:]
 		if got := binary.BigEndian.Uint64(nonce[gcmCounterAt:]); got != uint64(i) {

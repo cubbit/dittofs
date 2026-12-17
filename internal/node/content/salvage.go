@@ -27,10 +27,9 @@ type Salvage struct {
 	wrapper func(ctx context.Context, j journal.JournalID, tag journal.ShareTag) (w keys.SalvageWrapper, release func(), err error)
 }
 
-// NewSalvage returns the Salvage whose salvage keys wrapper's wrapper wraps;
-// wrapper also returns the function that releases it once the key is wrapped.
-// Compose passes the stores' master keys, Keys, and a check a provider of its
-// own.
+// NewSalvage returns a Salvage that takes each export's key wrapper, and the
+// function releasing it once the key is wrapped, from wrapper. Compose passes
+// Keys' wrapper.
 func NewSalvage(wrapper func(ctx context.Context, j journal.JournalID, tag journal.ShareTag) (keys.SalvageWrapper, func(), error)) Salvage {
 	return Salvage{wrapper: wrapper}
 }

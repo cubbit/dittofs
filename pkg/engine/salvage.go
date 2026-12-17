@@ -108,7 +108,7 @@ type salvager struct {
 // attached for the purpose with no limit at floor, the journal's floor, and
 // closes it before it returns. A held range that reads missing or fails
 // fails the export, naming the file and the range; a failed export removes its
-// .tmp- file.
+// .tmp- file, or the renamed export when the sync after the rename fails.
 //
 // ponytail: exports every held extent of the tag, its one version each, with
 // no record of which ranges a previous export already holds. Export only
