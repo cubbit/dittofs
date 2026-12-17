@@ -71,6 +71,16 @@ type fileEntry struct {
 	guarded        atomic.Bool     // a removal holds the file's guard: read without mu by a capture
 	guardDone      chan struct{}   // non-nil while guarded, closed when the guard is released
 	removing       *entity.Extent  // the extent of the removal in flight, until its phase 1 ends
+	// stagedBytes is the bytes Write staged since the file's last offloaded
+	// pass, which offloadDue reads as the file's dirty bytes.
+	//
+	// ponytail: an overwrite counts twice, so a file can be offered before
+	// its dirty bytes truly reach the block target, an early offer, never a
+	// lost one; and the count goes with the entry once the file holds
+	// nothing pending, leaving the file to the age trigger. Take a per-file
+	// dirty-bytes figure from the journal once a measurement shows short
+	// blocks from early offers or late ones from a lost count.
+	stagedBytes int64
 }
 
 // empty reports the entry holds nothing. The caller holds mu.
@@ -294,4 +304,29 @@ type lockWaits struct {
 func (w *lockWaits) record(d time.Duration) {
 	w.count.Add(1)
 	w.total.Add(int64(d))
+}
+
+// staged is f's staged bytes, read under its entry's lock: zero when f has
+// nothing pending.
+func (fs *files) staged(f entity.FileID) int64 {
+	fe := fs.lockOf(f)
+	if fe == nil {
+		return 0
+	}
+	n := fe.stagedBytes
+	fs.unlock(f, fe)
+	return n
+}
+
+// offloaded zeroes f's staged bytes, as a pass that offloaded f does at its
+// Done.
+//
+// decision: reached only from a test until the offload pass, which calls it
+// at each file's Done, lands; it is here so Write's count has its reset
+// beside it.
+func (fs *files) offloaded(f entity.FileID) {
+	if fe := fs.lockOf(f); fe != nil {
+		fe.stagedBytes = 0
+		fs.unlock(f, fe)
+	}
 }
