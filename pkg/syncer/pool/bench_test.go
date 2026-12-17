@@ -310,9 +310,9 @@ const (
 const fillBackstop = 10 * time.Second
 
 // B3, fairness under load (RFC 3 §7.4, §8.5): flow A keeps the upload
-// half's queue full on a slow store while flow B, on the same store, keeps
-// P/b3OutstandingDen uploads outstanding, fewer than the P − cap workers A's cap leaves
-// free, so only the cap holds A back. One iteration is b3Uploads of B's
+// half's queue full on a slow store while flow B, on the same store,
+// keeps P/b3OutstandingDen uploads outstanding, fewer than the P − cap
+// workers A's cap leaves free, so only the cap holds A back. One iteration is b3Uploads of B's
 // uploads; every block of either flow is deleted once its Upload returns.
 // It reports B's p99 wait as a share of one round, wait-p99/round, beside
 // round-ns, a-over-cap and b-retried, and B's throughput.
@@ -394,8 +394,8 @@ func benchFairness(b *testing.B) {
 	}
 
 	// Flow A: as many closed-loop callers as fill its queue while B holds
-	// its P/b3OutstandingDen workers and A the rest, so A always has work waiting and none
-	// of its calls is refused.
+	// its P/b3OutstandingDen workers and A the rest, so A always has work
+	// waiting and none of its calls is refused.
 	outstanding := benchPool / b3OutstandingDen
 	callersA := benchPool - outstanding + pool.QueueMultiple*benchPool
 	aCtx, stopA := context.WithCancel(ctx)
