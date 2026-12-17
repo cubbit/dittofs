@@ -1490,8 +1490,9 @@ part way still reports the rounds it finished. One test per corpus plan
 
 The suite runs nightly on a random block of rounds: the start is drawn from `/dev/urandom` and
 logged with the range and commit, so a failure replays with
-`fsfuzz run --gen <report's gen> --from <round> --count 1` or from the round's minimised plan
-when minimisation completed (the NFS cells run `--minimise=false`, so they replay
+`fsfuzz run --proto <proto> --dut <ref|dfs> --gen <report's gen> --from <round> --count 1`
+or from the round's minimised plan when minimisation completed (the NFS cells run
+`--minimise=false`, so they have no minimised plan and replay from `--gen`/`--from` or
 `original.plan`); `original.plan` is written before it, and the report records both its
 generator version and its commit. The block's size is the measured round cost fitted into
 the cell's budget. With `--stop`, the rounds after the first divergence are not reported as not
@@ -1499,9 +1500,9 @@ run, because the run exits 1 on that divergence rather than finishing the block.
 base cell stays not run, and off the workflow's schedule, until the node serves SMB. The NFS
 cells `fs-fuzz/knfsd` and `fs-fuzz/nfs` run random blocks. The reference control compares
 knfsd with itself on a block sized from hosted measurements; the DittoFS cell compares a
-DittoFS share with the knfsd reference on a block sized from a local sample scaled to hosted
-cost, pending a hosted sample, starts non-blocking and stops at the first untriaged
-divergence; new divergences are triaged under #8090.
+DittoFS share with the knfsd reference on a block sized from a local sample with probe time
+removed, scaled to hosted cost, pending a hosted sample; it starts non-blocking and stops at
+the first untriaged divergence. New divergences are triaged under #8090.
 
 At the end of a `run`, a mount-option coverage table is written to
 `{reports}/mount-options.txt` and its path is printed: for every option and value the run's
@@ -1612,9 +1613,10 @@ until then the generator is unreleased and may change freely.
 1. ~~**The cost of a round**~~ Settled: two hosted SMB samples measured 1.13 s and 0.73 s a
    round, and the nightly SMB block is 900 rounds, sized from the slower one within the
    30-minute test limit (§12.3). The NFS reference control runs 900 rounds from hosted
-   samples of 0.52, 0.70 and 0.76 s a round; the NFS DittoFS cell runs 150 rounds from a
-   local clean 4-round sample of 19.8 s a round, scaled by the slowest hosted/local ref ratio
-   to ~5.2 s a round hosted (~13 min for 150 rounds), pending a hosted DittoFS sample.
+   samples of 0.52, 0.70 and 0.76 s a round; the NFS DittoFS cell runs 300 rounds from a
+   local sample whose ~45 s of probes were removed (~8.7 s a clean round), scaled by the
+   slowest hosted/local ref ratio to ~2.3 s a round hosted (~11.7 min for 300 rounds),
+   pending a hosted DittoFS sample.
 2. **Which combinations of profile and authentication** a scheduled run covers. The nightly
    control runs the defaults, `--auth ntlm --profile sd`; every one of the four is runnable by
    hand, and a scheduled krb5 or posix combination is still open (§12.3).
