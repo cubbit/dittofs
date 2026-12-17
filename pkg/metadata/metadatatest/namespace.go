@@ -14,6 +14,19 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 )
 
+// shareNamespace is the share's first namespace, the one its blocks live in.
+func shareNamespace(t testing.TB, s *metadata.Store, share entity.ShareID) entity.NamespaceID {
+	t.Helper()
+	for sh, err := range s.ControlPlane().Shares(ctx) {
+		must(t, err)
+		if sh.ID == share && len(sh.Namespaces) > 0 {
+			return sh.Namespaces[0].Namespace
+		}
+	}
+	t.Fatalf("share %v has no namespace", share)
+	return entity.NamespaceID{}
+}
+
 // fs is one share in a fresh store, with an administrator who may do
 // anything and a handle on the share's root.
 type fs struct {
