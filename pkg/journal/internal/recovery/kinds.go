@@ -175,8 +175,8 @@ type kindResults struct {
 
 	// MarkedOnDisk holds one entry per sequence number a caller's sync mark
 	// names, a count of the walk-attached copies carrying the number that
-	// the feed met — save one the remainder pass confined, which raises
-	// nothing: its kept run failed the very read that would prove it, so it
+	// the feed met — save one the payload fold confined, which raises
+	// nothing: its payload failed the very read that would prove it, so it
 	// verifies nowhere. Rule-withheld copies raise, for a record the failed
 	// list, a loss or a forget withheld is as sound as any fed one, judged
 	// by the header the walk verified. The tail's proof lowers the count by
@@ -312,16 +312,20 @@ type kindState struct {
 	// identical loss records — a copy carried forward — report one loss.
 	pieces map[lossPiece]bool
 
-	// confined holds, by location, the content records whose superseded kept
-	// remainder did not verify: the feed withholds that exact copy — never
-	// its sequence number, or a healthy equal-seq twin elsewhere would
-	// withhold with it — and the corrupt drops its kept runs became name the
-	// same place for the classing and the append a later open makes.
+	// confined holds, by location, the content records whose payload did not
+	// verify: the feed withholds that exact copy — never its sequence
+	// number, or a healthy equal-seq twin elsewhere would withhold with it —
+	// and the corrupt drops its held runs became name the same place for the
+	// classing and the append a later open makes.
 	confined map[index.RecordAt]bool
 
 	// subtracted holds, per segment, the byte spans of corrupt drops a
 	// live twin accounted for, so the range needs no loss record.
 	subtracted map[core.SegmentID][][2]int64
+
+	// removedCorrupt holds the drops subtractCopies removed, so the first
+	// rebuild pass can hand them to the second for reassessment.
+	removedCorrupt []corruptRecord
 
 	// copies holds, per fed record — its file and the seq every copy
 	// carries — where the fed copies sit, for the repoint pass after the
@@ -809,9 +813,9 @@ func (ks *kindState) effectiveAsides(dl, df []decoded) (effLoss, effForget []boo
 // withheldWhole reports whether a rule drops rec whole, whatever a
 // superseded loss names over an extent beside it: a seq on the failed
 // list, a whole loss name, or a forget of the record's tag above its seq.
-// The feed's whole-withhold and the remainder pass's skip read this one
+// The feed's whole-withhold and the payload fold's skip read this one
 // answer, so a record one rule drops whole is never read back at open — its
-// kept runs confine nowhere while it withholds anyway, and a rotten record
+// held runs confine nowhere while it withholds anyway, and a rotten record
 // another rule already holds whole would otherwise confine fresh at every
 // open, its corrupt drop naming a record the feed serves nothing of.
 func (ks *kindState) withheldWhole(rec index.Record) bool {
@@ -866,8 +870,8 @@ func fromFormat(r format.LossReason) core.LossReason {
 // a record a synced superseded loss names that the loss's own cut does not
 // take, its extent minus the union of every extent the loss records naming
 // it cover. The record feeds whole and the cut splits it after the rebuild
-// finishes; this shape is the remainder pass's alone — what it verifies and
-// what a rotten record's confinements name — never the feed's.
+// finishes; this shape is the payload fold's remainder check alone — what it
+// verifies and what a rotten record's confinements name — never the feed's.
 func keptRuns(e core.Extent, cuts []core.Extent) []core.Extent {
 	cs := slices.Clone(cuts)
 	slices.SortFunc(cs, func(a, b core.Extent) int { return cmp.Compare(a.Off, b.Off) })
@@ -1073,11 +1077,27 @@ func (ks *kindState) collectOffloadedMarks(scans []segmentScan) {
 	ks.offloadedMarks = marks
 }
 
+// dropOffloaded computes the offloaded bit of a corrupt write or fill drop
+// from the file's effective marks in sequence order: an unmark clears what an
+// offloaded record or a fill's own mark set. A fill drop's own mark is added
+// because the confined or dropped fill was filtered out of the collected
+// marks.
+func dropOffloaded(h format.RecordHeader, segment core.SegmentID, at int64, marks map[core.FileID][]payloadMark) bool {
+	fileMarks := marks[h.File]
+	if h.Kind == format.KindFill {
+		fileMarks = slices.Clone(fileMarks)
+		fileMarks = append(fileMarks, payloadMark{
+			kind:    index.RecFill,
+			numbers: index.Numbers{Version: h.Version, Seq: h.Seq},
+			extent:  h.Extent, segment: segment, at: uint32(at),
+		})
+		sortPayloadMarks(fileMarks)
+	}
+	return recordOffloaded(h.Extent, h.Version, fileMarks)
+}
+
 // markCorruptOffloaded fills the offloaded bit of every corrupt write or fill
-// drop once the tail proof has collected all of them, from the final marks in
-// sequence order: an unmark clears what an offloaded record or a fill's own
-// mark set. A fill drop's own mark is added because the confined or dropped
-// fill was filtered out of the collected marks.
+// drop once the tail proof has collected all of them.
 func markCorruptOffloaded(tl *tails, marks map[core.FileID][]payloadMark) {
 	for i := range tl.Corrupt {
 		c := &tl.Corrupt[i]
@@ -1085,17 +1105,7 @@ func markCorruptOffloaded(tl *tails, marks map[core.FileID][]payloadMark) {
 		if !knownLoss(h) {
 			continue
 		}
-		fileMarks := marks[h.File]
-		if h.Kind == format.KindFill {
-			fileMarks = slices.Clone(fileMarks)
-			fileMarks = append(fileMarks, payloadMark{
-				kind:    index.RecFill,
-				numbers: index.Numbers{Version: h.Version, Seq: h.Seq},
-				extent:  h.Extent, segment: c.Segment, at: uint32(h.Offset),
-			})
-			sortPayloadMarks(fileMarks)
-		}
-		c.Drop.Offloaded = recordOffloaded(h.Extent, h.Version, fileMarks)
+		c.Drop.Offloaded = dropOffloaded(h, c.Segment, h.Offset, marks)
 	}
 }
 
@@ -1327,6 +1337,7 @@ func (ks *kindState) verifyPayloads(rd *reader, identity core.JournalID, scans [
 				Synced:    c.synced,
 				Err:       msg,
 				fromKinds: true,
+				recordLen: rec.Len,
 			})
 		}
 	}
@@ -1429,16 +1440,23 @@ func dropIdentityOf(c corruptRecord) dropIdentity {
 	}
 }
 
-// mergeKindsDrops folds a second rebuild pass's kinds-pass drops into the
-// settled tails: the first pass's kinds drops are replaced by the fresh
-// ones, which re-judged liveness and remainders without the torn records,
-// while drops the proof, marks phase or classing added stay. A fresh drop
-// whose record another phase already reported is not added twice; the fresh
-// drops pass the copy subtraction the classing's first pass would have run
-// over them, and every fresh drop's segment joins the damaged set.
+// mergeKindsDrops folds a second rebuild pass's corrupt drops into the
+// settled tails. Kept drops the proof, marks phase or classing added stay;
+// the first pass's kinds drops are replaced by the fresh ones; and classing
+// drops the first pass's copy subtraction removed are restored for the fresh
+// copy subtraction, so a drop whose justifying twin is excluded comes back
+// while Covered is rebuilt from the surviving verdicts. A drop another phase
+// already reported is not added twice, and each added drop's segment joins
+// the damaged set.
 func mergeKindsDrops(settled tails, scans []segmentScan, ks *kindState) tails {
 	out := make([]corruptRecord, 0, len(settled.Corrupt))
 	seen := map[dropIdentity]bool{}
+	markDamaged := func(id core.SegmentID) {
+		if !slices.Contains(settled.Damaged, id) {
+			settled.Damaged = append(settled.Damaged, id)
+			slices.Sort(settled.Damaged)
+		}
+	}
 	for _, c := range settled.Corrupt {
 		if c.Drop.fromKinds {
 			continue
@@ -1446,7 +1464,19 @@ func mergeKindsDrops(settled tails, scans []segmentScan, ks *kindState) tails {
 		out = append(out, c)
 		seen[dropIdentityOf(c)] = true
 	}
-	var fresh []corruptRecord
+	var evaluate []corruptRecord
+	for _, c := range settled.removed {
+		if c.Drop.fromKinds {
+			continue
+		}
+		k := dropIdentityOf(c)
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		evaluate = append(evaluate, c)
+		markDamaged(c.Segment)
+	}
 	for i := range scans {
 		if scans[i].Gone {
 			continue
@@ -1461,25 +1491,16 @@ func mergeKindsDrops(settled tails, scans []segmentScan, ks *kindState) tails {
 				continue
 			}
 			seen[k] = true
-			fresh = append(fresh, c)
-			if !slices.Contains(settled.Damaged, scans[i].ID) {
-				settled.Damaged = append(settled.Damaged, scans[i].ID)
-				slices.Sort(settled.Damaged)
-			}
+			evaluate = append(evaluate, c)
+			markDamaged(scans[i].ID)
 		}
 	}
-	if len(fresh) > 0 {
-		fresh = ks.subtractCopies(scans, tails{Fates: settled.Fates, Corrupt: fresh})
+	if len(evaluate) > 0 {
+		evaluate = ks.subtractCopies(scans, tails{Fates: settled.Fates, Corrupt: evaluate})
 	}
-	settled.Corrupt = append(out, fresh...)
-	if len(ks.subtracted) > 0 {
-		if settled.Covered == nil {
-			settled.Covered = map[core.SegmentID][][2]int64{}
-		}
-		for seg, spans := range ks.subtracted {
-			settled.Covered[seg] = append(settled.Covered[seg], spans...)
-		}
-	}
+	settled.Corrupt = append(out, evaluate...)
+	settled.Covered = ks.subtracted
+	settled.removed = nil
 	return settled
 }
 
@@ -1506,7 +1527,7 @@ func (ks *kindState) subtractCopies(scans []segmentScan, tl tails) []corruptReco
 	}
 	// live is every seq a surviving home holds a FED record of, in
 	// whichever segment: the one membership test below, not one per drop.
-	// A location the remainder pass confined never joins, for the open
+	// A location the payload fold confined never joins, for the open
 	// itself found that copy rotten: two rotten twins would each count the
 	// other live, both would subtract and neither drop would ever reach the
 	// loss record a later open appends for it — the very copy the open
@@ -1552,11 +1573,12 @@ func (ks *kindState) subtractCopies(scans []segmentScan, tl tails) []corruptReco
 		for _, s := range live[c.Drop.Header.Seq] {
 			if s != c.Segment {
 				// A bad copy does not mask the good one that replaced it.
-				h := c.header()
+				start, end := c.span()
 				if ks.subtracted == nil {
 					ks.subtracted = map[core.SegmentID][][2]int64{}
 				}
-				ks.subtracted[c.Segment] = append(ks.subtracted[c.Segment], [2]int64{h.Offset, h.Offset + h.Size()})
+				ks.subtracted[c.Segment] = append(ks.subtracted[c.Segment], [2]int64{start, end})
+				ks.removedCorrupt = append(ks.removedCorrupt, c)
 				goto subtract
 			}
 		}
@@ -1778,7 +1800,7 @@ func appendSeg(segs []core.SegmentID, id core.SegmentID) []core.SegmentID {
 //
 //   - a seq on the failed list, a forget of the record's tag above its seq,
 //     or a loss record naming the seq whole withholds the record whole;
-//   - a location the remainder pass confined withholds that exact copy — by
+//   - a location the payload fold confined withholds that exact copy — by
 //     where it sits, never by its seq, or a healthy equal-seq twin elsewhere
 //     would withhold with it;
 //   - a synced superseded loss naming the record shapes nothing here: the
@@ -1799,9 +1821,9 @@ func appendSeg(segs []core.SegmentID, id core.SegmentID) []core.SegmentID {
 //
 // Before any rule decides anything, the record raises the marks' own note:
 // a walk-attached copy carrying a sequence number a caller's sync mark names
-// sets that number's entry, save where the remainder pass confined this
-// copy — its kept run failed the one read an open makes of a payload, so the
-// record verifies nowhere and no mark may lean on it. A rule-withheld copy
+// sets that number's entry, save where the payload fold confined this copy —
+// its payload failed the one read an open makes, so the record verifies
+// nowhere and no mark may lean on it. A rule-withheld copy
 // raises like a fed one, for its bytes are as sound as any attached
 // record's judged by every check the format makes at open.
 func (f *feedFilter) feed(rec index.Record, do func(index.Record) error) error {

@@ -564,8 +564,8 @@ func TestLostTailWithACopyElsewhereBesideATornTail(t *testing.T) {
 }
 
 // TestLostTailOverAConfinedCopyRefuses holds the confined copy out of the
-// checks' one question: a copy the remainder pass confined — its kept run
-// failed the very read an open makes of a payload — verifies nowhere, so it
+// checks' one question: a copy the payload fold confined — its payload failed
+// the very read an open makes — verifies nowhere, so it
 // may not answer "does the record verify anywhere" for a mark. The shape is
 // the reviewer's: a lost tail on the marked segment, and across it the mark's
 // sequence number surviving only as the rotted kept run of a copy a synced

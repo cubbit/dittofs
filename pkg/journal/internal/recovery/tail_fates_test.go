@@ -53,10 +53,10 @@ func runTails(t *testing.T, r *rig) State {
 
 func planted(st State) int { return len(st.Rebuilt.Index.FileEntries(tailFile())) }
 
-// A's payload rots under a header that verifies. The newest segment's
-// sync-proven payloads are the one content the open reads back (the kinds
-// pass's fold), and the synced-through B and C name proves A synced past its
-// own end, so the open finds the rot itself: A confines as a synced corrupt
+// A's payload rots under a header that verifies. The scanned segment's live
+// payloads are verified at open (the kinds pass's fold), and the
+// synced-through B and C name proves A synced past its own end, so the open
+// finds the rot itself: A confines as a synced corrupt
 // drop — the loss record the open appends names its extent, and no serving
 // read ever reaches a record reported lost — while B and C attach and the
 // segment keeps the intact fate its own verdicts draw, never a torn tail
@@ -807,7 +807,10 @@ func TestVerifyPayloadsSkipsEveryHoldingCover(t *testing.T) {
 				r.Clone = &raw.CloneBody{Share: srcShare(), File: srcFile(), Off: 0x101, AsOf: raw.Version{Counter: 9}}
 			}),
 		}},
-		{"a synced loss names it", []raw.Record{
+		{"a synced loss outranks it", []raw.Record{
+			plantLossRec(tailFile(), 999, 101, 201, off, length, 1|1<<8),
+		}},
+		{"a whole loss names it", []raw.Record{
 			plantLossRec(tailFile(), 100, 101, 200, off, length, 1|1<<8),
 		}},
 		{"a forget covers its tag", []raw.Record{
@@ -816,10 +819,13 @@ func TestVerifyPayloadsSkipsEveryHoldingCover(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			kept := writeRec(300, 300, 0x300, 32)
 			recs := append([]raw.Record{target}, tc.covers...)
-			seg := buildSeg(1, recs...)
+			atKept := int64(len(buildSeg(1, recs...)))
+			seg := buildSeg(1, append(recs, kept)...)
 			seg[payloadAt+3] ^= 0xff
-			r := plantSealedPredecessor(t, seg, writeRec(300, 300, 0x200, 16))
+			keptPayload := [2]int64{atKept + raw.WriteMTimeOffset + 8, atKept + raw.WriteMTimeOffset + 8 + 32}
+			r := plantSealedPredecessor(t, seg, writeRec(400, 400, 0x200, 16))
 			reads := newReadsOf(r.seam.FS())
 			deps := r.runDeps()
 			deps.FS = reads
@@ -830,11 +836,21 @@ func TestVerifyPayloadsSkipsEveryHoldingCover(t *testing.T) {
 			if len(st.Tails.Corrupt) != 0 || len(st.Tails.Damaged) != 0 {
 				t.Errorf("Corrupt = %+v, Damaged = %v, want none: the covered record holds nothing", st.Tails.Corrupt, st.Tails.Damaged)
 			}
+			sawLive := false
 			for _, rd := range reads.saw() {
 				kind, id := format.ClassifyName(rd.name)
-				if kind == format.NameSegment && id == 1 && rd.off+rd.n > targetPayload[0] && rd.off < targetPayload[1] {
+				if kind != format.NameSegment || id != 1 {
+					continue
+				}
+				if rd.off+rd.n > targetPayload[0] && rd.off < targetPayload[1] {
 					t.Errorf("Run read [%d,+%d) over the covered payload [%d,%d), want it unread", rd.off, rd.n, targetPayload[0], targetPayload[1])
 				}
+				if rd.off+rd.n > keptPayload[0] && rd.off < keptPayload[1] {
+					sawLive = true
+				}
+			}
+			if !sawLive {
+				t.Errorf("Run never read the live write's payload [%d,%d), want the scanned segment's live records verified at open", keptPayload[0], keptPayload[1])
 			}
 		})
 	}
@@ -1020,4 +1036,126 @@ func TestVerifyPayloadsJudgesRemaindersByHeldRuns(t *testing.T) {
 			t.Error("Lookup at 96 hit, want a miss: the corrupt remainder withholds whole")
 		}
 	})
+}
+
+// TestDeadTailWriteIsNotReadOrReported holds the liveness rule in the newest
+// unproven tail: a lower write wholly covered by a healthy higher write is
+// dead, so its rotten payload is neither read nor reported, with or without
+// a sync mark proving the tail synced.
+func TestDeadTailWriteIsNotReadOrReported(t *testing.T) {
+	older := writeRec(10, 5, 0x100, 64)
+	newer := writeRec(20, 10, 0x100, 64)
+	atOlder := int64(format.SegmentHeaderSize)
+	atNewer := atOlder + format.RecordSize(format.KindWrite, 64)
+	endNewer := atNewer + format.RecordSize(format.KindWrite, 64)
+	payloadAt := atOlder + raw.WriteMTimeOffset + 8
+	deadPayload := [2]int64{payloadAt, payloadAt + 64}
+
+	for _, tc := range []struct {
+		name  string
+		marks []core.SyncMark
+	}{
+		{"unmarked tail", nil},
+		{"a sync mark proves the tail", []core.SyncMark{{Stream: 1, Segment: 2, Through: endNewer, Offset: endNewer, Sequence: 20}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			seg := buildSeg(2, older, newer)
+			seg[payloadAt+2] ^= 0xff
+			r := newRig(t)
+			r.writeFormat()
+			r.plantSeg(2, seg)
+			reads := newReadsOf(r.seam.FS())
+			deps := r.runDeps()
+			deps.FS = reads
+			st, err := Run(context.Background(), deps, core.Version{}, journalID, tc.marks)
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if len(st.Tails.Corrupt) != 0 || len(st.Tails.Damaged) != 0 {
+				t.Errorf("Corrupt = %+v, Damaged = %v, want none: the higher write covers the dead record whole", st.Tails.Corrupt, st.Tails.Damaged)
+			}
+			if p, ok := st.Rebuilt.Index.Lookup(tailFile(), 0x100); !ok || p.Seq != 20 {
+				t.Errorf("Lookup at 0x100 = %+v (%v), want the higher write 20", p, ok)
+			}
+			for _, rd := range reads.saw() {
+				kind, id := format.ClassifyName(rd.name)
+				if kind == format.NameSegment && id == 2 && rd.off+rd.n > deadPayload[0] && rd.off < deadPayload[1] {
+					t.Errorf("Run read [%d,+%d) over the dead write payload [%d,%d), want it unread", rd.off, rd.n, deadPayload[0], deadPayload[1])
+				}
+			}
+		})
+	}
+}
+
+// TestTheSecondPassRestoresADropItsTornTwinSubtracted holds the settled
+// tails' removed-drop bookkeeping: a corrupt clone target's first-pass drop
+// is subtracted because a live equal-sequence twin feeds, and when the tail
+// proof excludes that twin as torn the second pass restores the drop and
+// clears the stale Covered span.
+func TestTheSecondPassRestoresADropItsTornTwinSubtracted(t *testing.T) {
+	clone := rec(7, func(r *raw.Record) {
+		r.FileID = tailFile().Bytes()
+		r.Seq, r.Version = 100, raw.Version{Counter: 200}
+		r.Offset, r.Length = 0x100, 16
+		r.Clone = &raw.CloneBody{Share: srcShare(), File: srcFile(), Off: 0x101, AsOf: raw.Version{Counter: 9}}
+	})
+	seg1 := buildSeg(1, clone)
+	seg1[format.SegmentHeaderSize+raw.RecordHeaderSize+2] ^= 0xff // clone body rots
+	seg1 = append(seg1, raw.SealMarker{Identity: journalID, Segment: 1, Offset: uint64(len(seg1))}.Bytes()...)
+
+	twin := writeRec(100, 201, 0x200, 64)
+	twin.Identity, twin.Segment, twin.RecordOffset = journalID, 2, uint32(format.SegmentHeaderSize)
+	seg2 := append(raw.SegmentHeader{Identity: journalID, ID: 2, Predecessor: 1}.Bytes(), twin.Bytes()...)
+	atTwin := int64(format.SegmentHeaderSize)
+	seg2[atTwin+raw.WriteMTimeOffset+8+2] ^= 0xff // twin payload rots, so the proof tears it
+
+	r := newRig(t)
+	r.writeFormat()
+	r.plantSeg(1, seg1)
+	r.plantSeg(2, seg2)
+	st := runTails(t, r)
+
+	if got := st.Tails.Corrupt; len(got) != 1 || got[0].Segment != 1 ||
+		got[0].Drop.Header.Seq != 100 || got[0].Drop.Header.Kind != format.KindCloneTarget {
+		t.Errorf("Corrupt got %+v, want the restored corrupt drop of the clone target in segment 1", got)
+	}
+	if len(st.Tails.Covered) != 0 {
+		t.Errorf("Covered = %+v, want none: the twin that justified the subtraction is torn", st.Tails.Covered)
+	}
+	if got := st.Tails.Damaged; !slices.Equal(got, []core.SegmentID{1}) {
+		t.Errorf("Damaged got %v, want [1]", got)
+	}
+}
+
+// TestAMarkProvenCorruptWriteIsWithheldAndOffloaded holds the mark-proven
+// corrupt path: a write that rots below a mark's Through is reported as a
+// synced corrupt drop, removed from the rebuilt index, and carries the
+// offloaded bit its file's offloaded mark sets.
+func TestAMarkProvenCorruptWriteIsWithheldAndOffloaded(t *testing.T) {
+	write := writeRec(200, 200, 0x8100, 64)
+	offloaded := rec(8, func(r *raw.Record) {
+		r.FileID = write.FileID
+		r.Seq, r.Version, r.Offset, r.Length = 201, raw.Version{Counter: 200}, 0x8100, 64
+	})
+	seg := buildSeg(2, write, offloaded)
+	atWrite := int64(format.SegmentHeaderSize)
+	seg[atWrite+raw.WriteMTimeOffset+8+3] ^= 0xff
+	end := int64(len(seg))
+	mark := []core.SyncMark{{Stream: 1, Segment: 2, Through: end, Offset: end, Sequence: 201}}
+
+	r := newRig(t)
+	r.writeFormat()
+	r.plantSeg(2, seg)
+	st := runWithMarks(t, r, mark)
+
+	if got := st.Tails.Corrupt; len(got) != 1 || got[0].Drop.Header.Seq != 200 ||
+		!got[0].Drop.Synced || !got[0].Drop.Offloaded {
+		t.Errorf("Corrupt got %+v, want the one synced offloaded corrupt drop of seq 200", got)
+	}
+	if _, ok := st.Rebuilt.Index.Lookup(tailFile(), 0x8100); ok {
+		t.Error("Lookup at 0x8100 hit, want a miss: the mark-proven corrupt write is withheld from the index")
+	}
+	if !slices.Equal(st.Tails.Damaged, []core.SegmentID{2}) {
+		t.Errorf("Damaged got %v, want [2]", st.Tails.Damaged)
+	}
 }

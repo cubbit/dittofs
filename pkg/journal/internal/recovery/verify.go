@@ -81,8 +81,8 @@ type FoldResult struct {
 // before the answer counts"; a cancellation or deadline answers as itself.
 //
 // decision: the calls beneath the fold — the scans, decodeAsides, the
-// remainder and rotten proofs, classifyTails, the feed and Finish — write
-// only what they return: the one scratch index, its counters and the tails.
+// payload fold, classifyTails, the feed and Finish — write only what they
+// return: the one scratch index, its counters and the tails.
 // The phases that change the directory (the seal, the reconcile, the spares,
 // the emptying) are Run's, none reachable from this call, so the diff Verify
 // draws cannot re-run them by accident. Overturned by a fold-side cache or

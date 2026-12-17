@@ -678,8 +678,8 @@ synced-through offset lies past it, a sync mark's `Through` in its segment does
 ([§3.3](#3.3%20Torn%20and%20corrupt%20records)), or a verifying seal marker follows it, and marks the end of what was written only where no verifying header follows it ([§2.2](#2.2%20Segments), [§3.3](#3.3%20Torn%20and%20corrupt%20records)).
 
 A record whose payload checksum does not verify **MUST NOT** be used to serve a
-read. A record wholly covered by a release, truncate, deallocate, delete, clone target
-or synced loss record that outranks it ([RFC 1 §4.3](rfc-1-journal.md#4.3%20Versions)), named by a loss record (a `superseded` one
+read. A record wholly covered by a write, fill, release, truncate, deallocate, delete,
+clone target or synced loss record that outranks it ([RFC 1 §4.3](rfc-1-journal.md#4.3%20Versions)), named by a loss record (a `superseded` one
 only over its own extent, [RFC 1 §3.8](rfc-1-journal.md#3.8%20Loss%20events)), or of a
 tag a later forget record names, is not held, and recovery **MUST NOT** verify or
 report its payload. A record a `superseded` loss record names over part of its
@@ -1294,8 +1294,10 @@ the catalog feeds every content kind, so the extent reads dirty.
 When a record is found not to verify, the journal **MUST** remove the extents it
 backs from the placement index, so that the journal no longer claims to hold
 them, and **MUST NOT** serve any byte from that record. On a segment the open
-scans, a write or fill record whose header verifies and whose payload does not
-is found at open, confined to itself, and reported as corrupt there; a record
+scans, a synced write or fill record whose header verifies and whose payload
+does not is found at open, confined to itself, and reported as corrupt there;
+a record of a newest unsealed segment's unproven tail is judged by the tail
+proof (§3.3), torn unless a seal or sync mark proves it synced, and a record
 that is not held is not verified ([§2.3](#2.3%20Records)).
 
 For a record whose extent is known, that is the whole of the recovery action. A
@@ -2211,7 +2213,9 @@ each region has its own required outcome:
 - a record header or live payload: caught at open by a scan, otherwise on the
   read that would serve it; the extent is dropped and reported as data loss or
   as repairable, by its offloaded bit ([§3.3](#3.3%20Torn%20and%20corrupt%20records)), or, for a header §3.3's scan finds corrupt,
-  run through the engine's metadata reconcile ([§3.3](#3.3%20Torn%20and%20corrupt%20records));
+  run through the engine's metadata reconcile ([§3.3](#3.3%20Torn%20and%20corrupt%20records)); a payload flips in an
+  unproven tail record that no seal or sync mark proves synced is torn and cut,
+  never reported;
 - a catalog entry, footer or trailer: recovery scans the segment instead
   ([§3.1](#3.1%20Rebuilding)) and no byte served changes;
 - a segment header: the segment is reported as damaged if the header is proven
@@ -2264,7 +2268,7 @@ assert *when* the journal notices, not *whether*:
 
 | Edit | Noticed | Outcome |
 | --- | --- | --- |
-| bytes of a record changed | at open when the segment is scanned, otherwise on the read that serves it; not at open when a catalog is used ([§2.4](#2.4%20The%20segment%20catalog)) | the extent is dropped and reported ([§3.3](#3.3%20Torn%20and%20corrupt%20records)) |
+| bytes of a record changed | at open when the segment is scanned and the record is synced (an unproven-tail record is judged torn unless a seal or mark proves it synced), otherwise on the read that serves it; not at open when a catalog is used ([§2.4](#2.4%20The%20segment%20catalog)) | the extent is dropped and reported, or the unproven torn tail is cut ([§3.3](#3.3%20Torn%20and%20corrupt%20records)) |
 | a segment deleted | not by the journal | its extents are no longer held, and dirty ones resolve as **Lost** at the engine on read ([RFC 0 §6.1](rfc-0-data-lifecycle.md#6.1%20Resolution)) |
 | the `format` file removed or changed | at open | open fails ([§2.1](#2.1%20Layout), [§3.4](#3.4%20Unattachable%20files)) |
 | the whole directory deleted, emptied or replaced | at open, by the identity the caller expects ([§3.4](#3.4%20Unattachable%20files)) | open fails; no new journal is created until an operator acknowledges the loss |

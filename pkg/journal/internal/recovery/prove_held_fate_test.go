@@ -85,7 +85,7 @@ func TestAHeldRecordOfAnEarlierPhaseKeepsTheSegmentIntact(t *testing.T) {
 					}
 				}
 				fate := &segmentFate{ID: 2, Kind: fateEnded}
-				if err := proveTail(context.Background(), rd, &st, journalID, sc, fate, a.marker, 0, nil, nil); err != nil {
+				if err := proveTail(context.Background(), rd, &st, journalID, sc, fate, a.marker, 0, nil, nil, nil); err != nil {
 					t.Fatalf("proveTail: %v", err)
 				}
 				want := fateEnded

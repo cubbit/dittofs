@@ -833,6 +833,7 @@ func rebuildIndex(ctx context.Context, rd *reader, identity core.JournalID, own 
 		// feeds.
 		tl.Corrupt = ks.subtractCopies(scans, tl)
 		tl.Covered = ks.subtracted
+		tl.removed = slices.Clone(ks.removedCorrupt)
 	}
 	// The marks' own numbers seed the kinds' answer before the feed: each
 	// entry the feed raises stands for a walk-attached copy carrying the

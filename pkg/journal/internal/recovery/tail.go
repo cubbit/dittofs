@@ -65,6 +65,17 @@ func (c corruptRecord) at() int64 {
 	return c.header().Offset
 }
 
+// span is the record slot the drop names, from the header's offset to the end
+// of the original record even when a partial-run drop's extent names only a
+// held run.
+func (c corruptRecord) span() (int64, int64) {
+	h := c.header()
+	if c.Drop.recordLen > 0 {
+		return h.Offset, h.Offset + format.RecordSize(h.Kind, c.Drop.recordLen)
+	}
+	return h.Offset, h.Offset + h.Size()
+}
+
 // tails is the classing's answer for every own and unverified-header segment.
 type tails struct {
 	// Fates holds one fate per segment, ascending by id.
@@ -76,6 +87,11 @@ type tails struct {
 	// Corrupt holds the corrupt drops, ascending by segment, then by the
 	// offset of the record the drop names.
 	Corrupt []corruptRecord
+
+	// removed holds the drops subtractCopies removed from Corrupt, kept so
+	// the second rebuild pass can reassess them when a justifying twin is
+	// excluded as torn or corrupt.
+	removed []corruptRecord
 
 	// TornTails counts the torn tails the cut-and-seal phase truncated, one
 	// per torn-tail fate whose cut it made durable. It is the count the

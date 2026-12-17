@@ -670,9 +670,10 @@ test/journal/known.yaml  T7.12, T7.13, T7.15   entries removed and re-pointed
   the largest 64-bit value fails the open (R21, R22); a verifying `reconcile` or `reconciled`
   record fails it with `ErrNotImplemented` naming the kind and segment (D14, with its `decision:`
   marker). The scanner's resync count is summed into `scan_resyncs` (R38, R66). The walk reads
-  headers only; the kinds pass reads and verifies every live write and fill payload of the
-  segments the open scans, never one a later record wholly covers (R20). A catalogued segment
-  leaves its content payloads to the read that would serve them.
+  headers only; the kinds pass reads and verifies every live write and fill payload its proof
+  reaches in the scanned segments, never one a later record wholly covers (R20), and the tail
+  proof reads the unproven tails, leaving out each write and fill the index holds nowhere. A
+  catalogued segment leaves its content payloads to the read that would serve them.
 - **Acceptance criteria:**
   - A journal written, closed and rebuilt by scan alone holds exactly the extents the reference
     model holds, with the same versions and records.
@@ -686,9 +687,9 @@ test/journal/known.yaml  T7.12, T7.13, T7.15   entries removed and re-pointed
     and no segment changes.
   - A torn slot before a verifying record in a stream's newest segment is stepped over by
     resynchronising, and `scan_resyncs` counts one.
-  - A rebuild reads the payload of every live write and fill record in the segments it scans,
-    including those that are not the newest of a stream, and none of a record a later one wholly
-    covers (the seam counts reads).
+  - An open reads the payload of every live write and fill record in the segments it scans,
+    including those that are not the newest of a stream — the tail proof reads the unproven
+    tails — and none of a record a later one wholly covers (the seam counts reads).
 - **Tests:** scan-alone rebuild against the model over a seeded workload; shuffled-order and
   reader-count variants under `-race` (catches an order dependence or a race in the feed, R19);
   the kind-values and epoch rows (catches a skip by length, R21); the reconcile kinds (catches a

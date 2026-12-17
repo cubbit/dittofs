@@ -29,7 +29,8 @@ func (st State) corruptNamed() bool {
 		if knownLoss(h) {
 			continue
 		}
-		if st.accounted(c.Segment, h.Offset, h.Offset+h.Size()) {
+		start, end := c.span()
+		if st.accounted(c.Segment, start, end) {
 			continue
 		}
 		return false
@@ -91,11 +92,11 @@ func (st State) rangesNamed() bool {
 			if c.Segment != r.Segment {
 				continue
 			}
-			h := c.header()
-			if !knownLoss(h) {
+			if !knownLoss(c.header()) {
 				continue
 			}
-			lo, hi := max(r.Start, h.Offset), min(r.End, h.Offset+h.Size())
+			start, end := c.span()
+			lo, hi := max(r.Start, start), min(r.End, end)
 			if lo < hi {
 				covered = append(covered, [2]int64{lo, hi})
 			}

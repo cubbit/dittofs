@@ -354,9 +354,9 @@ func (e *emptying) oneSegment(ctx context.Context, id core.SegmentID, deferred [
 	// are not among them, so the emptying walks the ended segment once and
 	// reads each payload whole — the one read-back this open makes of it,
 	// never repeated once the segment is gone.
-	sc, serr := scanSegment(e.rd, e.identity, SegmentInfo{ID: id}, st.Proof.Torn)
+	sc, serr := scanSegment(e.rd, e.identity, SegmentInfo{ID: id}, st.Proof.Excluded)
 	if serr != nil && !isContextErr(serr) {
-		// Cannot happen: the same walk, with the tail proof's torn
+		// Cannot happen: the same walk, with the tail proof's excluded
 		// placements left out, read the segment at the rebuild, but a
 		// reread the bound did not clear refuses the open on its ranges
 		// like any read the pass makes — never judged on bytes it did not
@@ -525,15 +525,18 @@ func (e *emptying) oneSegment(ctx context.Context, id core.SegmentID, deferred [
 					return lerr
 				}
 			}
+			h := format.RecordHeader{Kind: fedFormatKind(rec.Kind), File: rec.File,
+				Extent: core.Extent{Off: rec.Off, Len: rec.Len}, Version: rec.Numbers.Version, Seq: rec.Numbers.Seq}
 			lw, lerr := e.newLossWrite(durability.Loss{
-				Share:   rec.Tag,
-				File:    rec.File,
-				Extent:  core.Extent{Off: rec.Off, Len: rec.Len},
-				Version: rec.Numbers.Version,
-				Seq:     rec.Numbers.Seq,
-				Reason:  core.LossCorrupt,
-				Synced:  synced,
-				AtOpen:  true,
+				Share:     rec.Tag,
+				File:      rec.File,
+				Extent:    h.Extent,
+				Version:   rec.Numbers.Version,
+				Seq:       rec.Numbers.Seq,
+				Reason:    core.LossCorrupt,
+				Offloaded: dropOffloaded(h, id, int64(rec.At), st.Kinds.offloadedMarks),
+				Synced:    synced,
+				AtOpen:    true,
 				// The record's own segment carried the loss's bytes in
 				// transport, and the read-found loss names no deferral the
 				// holder would have to stand for.

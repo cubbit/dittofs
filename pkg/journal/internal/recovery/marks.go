@@ -324,8 +324,8 @@ func runMarksLostTail(ctx context.Context, _ Deps, _ *reader, st *State, _ core.
 
 // seqVerifies answers whether a copy of the record carrying seq verifies
 // anywhere: the feed's map, one count per walk-attached copy save one the
-// remainder pass confined, whose kept run failed the one read an open makes
-// of a payload, and less one copy whose first read the tail's proof judged
+// payload fold confined, whose payload failed the one read an open makes,
+// and less one copy whose first read the tail's proof judged
 // bad, for a copy judged rotten or torn holds nothing and its placement
 // verifies the record nowhere — the aside headers the scans keep, for an
 // aside kind never feeds, and the records the tail's proof verified at
