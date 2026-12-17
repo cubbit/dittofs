@@ -138,11 +138,6 @@ func decodeRemoval(version entity.JournalVersion, b []byte) (entity.Removal, err
 	}
 	m := entity.Removal{Version: version}
 	start, end := int64(r.Uint64()), int64(r.Uint64())
-	// No writer records an extent below zero or ending before it starts,
-	// and Extent.End clamps one past EndOfFile, so neither writes back.
-	if start < 0 || end < start {
-		return entity.Removal{}, fileRecord(fmt.Errorf("%w: removal extent [%d, %d)", errMalformed, start, end))
-	}
 	m.Extent = entity.ExtentOf(start, end)
 	m.Kind = entity.RemovalKind(r.Uint8())
 	m.Cut = entity.SnapshotCut(r.Uint64())
@@ -155,14 +150,22 @@ func decodeRemoval(version entity.JournalVersion, b []byte) (entity.Removal, err
 		m.FileVersion = readVersion(r)
 	}
 	m.Shard = r.Uint64()
+	vs := []entity.JournalVersion{version, m.FileVersion}
 	if r.Bool() {
 		c := &entity.CloneSpec{SrcShare: entity.ShareID(readFileID(r)), Src: readFileID(r)}
 		c.SrcOff, c.DstOff, c.Len = int64(r.Uint64()), int64(r.Uint64()), int64(r.Uint64())
 		c.AsOf = readVersion(r)
 		m.Clone = c
-		return m, fileRecord(checkEpochs(r, version, c.AsOf))
+		vs = append(vs, c.AsOf)
 	}
-	return m, fileRecord(checkEpochs(r, version, m.FileVersion))
+	if err := checkEpochs(r, vs...); err != nil {
+		return m, fileRecord(err)
+	}
+	// No writer records an extent below zero or one ending before it starts.
+	if start < 0 || end < start {
+		return entity.Removal{}, fileRecord(fmt.Errorf("%w: removal extent [%d, %d)", errMalformed, start, end))
+	}
+	return m, nil
 }
 
 // fence is the (shard, epoch) a file's commits on one path must carry.

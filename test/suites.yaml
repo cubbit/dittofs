@@ -279,9 +279,9 @@ suites:
       - go test -run=^$ -fuzz=^FuzzJournal$ -fuzztime=5m -fuzzminimizetime=0 ./pkg/journal/
       - go test -run=^$ -fuzz=^FuzzAESGCMDecode$ -fuzztime=5m ./pkg/transform/encrypt/aesgcm/
       - go test -run=^$ -fuzz=^FuzzKeyRecordRow$ -fuzztime=5m ./pkg/metadata/
-      - go test -run=^$ -fuzz=^FuzzRemovalIndexKey$ -fuzztime=2m ./pkg/metadata/
-      - go test -run=^$ -fuzz=^FuzzRemovalRecord$ -fuzztime=2m ./pkg/metadata/
-      - go test -run=^$ -fuzz=^FuzzRef$ -fuzztime=2m ./pkg/metadata/
+      - { sh: 't=FuzzRemovalIndexKey; p=./pkg/metadata/; go test -list "^$t$" $p | grep -qx $t && go test -run=^$ -fuzz="^$t$" -fuzztime=2m $p' }
+      - { sh: 't=FuzzRemovalRecord; p=./pkg/metadata/; go test -list "^$t$" $p | grep -qx $t && go test -run=^$ -fuzz="^$t$" -fuzztime=2m $p' }
+      - { sh: 't=FuzzRef; p=./pkg/metadata/; go test -list "^$t$" $p | grep -qx $t && go test -run=^$ -fuzz="^$t$" -fuzztime=2m $p' }
       - go test -run=^$ -fuzz=^FuzzKeysObject$ -fuzztime=5m ./pkg/transform/keys/provider/
       - { sh: 't=FuzzSched; p=./pkg/syncer/pool/internal/sched/; go test -list "^$t$" $p | grep -qx $t && go test -run=^$ -fuzz="^$t$" -fuzztime=5m $p' }
       # The NFS and SMB codecs' round trips but NFSv3's and NFSv4's, each listed before it is
