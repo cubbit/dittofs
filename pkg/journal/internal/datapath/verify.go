@@ -475,9 +475,12 @@ func (f cacheFile) WriteAt(_ []byte, _ int64) (int, error) {
 	return 0, errors.New("datapath: the fold's file view writes nothing")
 }
 
-// Allocate answers nothing: the fold writes nowhere. This read-only view is
-// the one storage.File that refuses even an empty range.
-func (f cacheFile) Allocate(_, _ int64) error {
+// Allocate does nothing for a valid empty range, as the contract says, and
+// refuses every other range: the fold writes nowhere.
+func (f cacheFile) Allocate(off, n int64) error {
+	if n == 0 && off >= 0 {
+		return nil
+	}
 	return errors.New("datapath: the fold's file view writes nothing")
 }
 

@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"syscall"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/prof"
@@ -47,10 +46,6 @@ var targets = []target{
 		},
 	},
 }
-
-// errInvalid is the error the operating system names an invalid argument
-// with: EINVAL, and ERROR_INVALID_PARAMETER on Windows (contract_windows_test.go).
-var errInvalid error = syscall.EINVAL
 
 // contractCase checks one sentence of storage.go's contract.
 type contractCase struct {
@@ -320,6 +315,8 @@ var contract = []contractCase{
 		if err := f.Allocate(0, 4096); err != nil {
 			t.Fatalf("Allocate(0, 4096): %v", err)
 		}
+
+		expectSize(t, f, 4096)
 
 		p := make([]byte, len("record"))
 		if n, err := f.ReadAt(p, 0); n != len(p) || err != nil {

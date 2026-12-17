@@ -11,10 +11,12 @@ import (
 // errorInvalidParameter is Windows' ERROR_INVALID_PARAMETER.
 const errorInvalidParameter = 87
 
+// errInvalid is the error the operating system names an invalid argument with.
+const errInvalid = syscall.Errno(errorInvalidParameter)
+
 // The operating system's storage is implemented on Windows, so the contract
 // runs on it here, on NTFS.
 func init() {
-	errInvalid = syscall.Errno(errorInvalidParameter)
 	targets = append(targets, target{
 		name: "platform.OS",
 		open: func(t *testing.T, dir string) storage.FS {
