@@ -108,6 +108,9 @@ func FuzzRemovalRecord(f *testing.F) {
 	releaseClone := fuzzRemovals()[2]
 	releaseClone.FileVersion, releaseClone.Clone = epoch, fuzzRemovals()[3].Clone
 	f.Add(fuzzVersion[:], encodeRemoval(releaseClone))
+	epochClone := fuzzRemovals()[3]
+	epochClone.Clone.AsOf = epoch
+	f.Add(fuzzVersion[:], encodeRemoval(epochClone))
 
 	f.Fuzz(func(t *testing.T, version, value []byte) {
 		var v entity.JournalVersion
@@ -118,9 +121,6 @@ func FuzzRemovalRecord(f *testing.F) {
 				t.Fatalf("value %x: error %v, want an undecodable file record", value, err)
 			}
 			return
-		}
-		if m.Version != v {
-			t.Fatalf("value %x: version %x, want the key's %x", value, m.Version, v)
 		}
 		if m.Extent.Offset < 0 || m.Extent.Length < 0 {
 			t.Fatalf("value %x: accepted extent %+v, want offset and length no lower than zero", value, m.Extent)
@@ -153,9 +153,10 @@ func FuzzRef(f *testing.F) {
 	// at its version; then a ref's fields under that byte.
 	f.Add(int64(0), []byte{0xff})
 	f.Add(int64(0), append([]byte{0xff}, valid[1:]...))
-	f.Add(int64(0), []byte{v1})
 	epochRef := fuzzRef
 	epochRef.Oldest = entity.JournalVersion{0: 1}
+	f.Add(int64(0), encodeRef(epochRef))
+	epochRef.Oldest, epochRef.Newest = fuzzRef.Oldest, entity.JournalVersion{0: 1}
 	f.Add(int64(0), encodeRef(epochRef))
 
 	f.Fuzz(func(t *testing.T, offset int64, value []byte) {

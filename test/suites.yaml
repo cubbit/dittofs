@@ -271,7 +271,7 @@ suites:
       - go test -run=^$ -fuzz=^FuzzReferenceBounds$ -fuzztime=5m ./pkg/carver/internal/carvetest/
       - go test -run=^$ -fuzz=^FuzzLZ4Decode$ -fuzztime=5m ./pkg/transform/compress/lz4/
       - go test -run=^$ -fuzz=^FuzzZstdDecode$ -fuzztime=5m ./pkg/transform/compress/zstd/
-      # Each remote line lists its target before fuzzing it, under one name, so a renamed
+      # Each line in braces lists its target before fuzzing it, under one name, so a renamed
       # target fails the line rather than fuzzing nothing.
       - { sh: 't=FuzzGet; p=./pkg/remote/codec/; go test -list "^$t$" $p | grep -qx $t && go test -run=^$ -fuzz="^$t$" -fuzztime=5m $p' }
       - { sh: 't=FuzzHeader; p=./pkg/remote/codec/; go test -list "^$t$" $p | grep -qx $t && go test -run=^$ -fuzz="^$t$" -fuzztime=5m $p' }
