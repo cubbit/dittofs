@@ -1,7 +1,9 @@
 package engine_test
 
 import (
+	"bytes"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -48,10 +50,17 @@ func TestStartKeepsSalvagePathRefusal(t *testing.T) {
 }
 
 // TestStartKeepsSalvagePathUnset starts the engine with no salvage.path: Start
-// succeeds and the refusal kept is the unset path's.
+// succeeds, logs nothing at Info or above, and the refusal kept is the unset
+// path's.
 func TestStartKeepsSalvagePathUnset(t *testing.T) {
-	u := enginetest.NewUnit(t, enginetest.UnitOptions{OpenState: true})
+	var logged bytes.Buffer
+	u := enginetest.NewUnit(t, enginetest.UnitOptions{OpenState: true, Deps: []func(*engine.Deps){func(d *engine.Deps) {
+		d.Logger = slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	}}})
 	if err := u.E.SalvageRefused(); !errors.Is(err, engine.ErrSalvageUnset) {
 		t.Fatalf("no salvage.path: kept refusal %v, want ErrSalvageUnset", err)
+	}
+	if strings.Contains(logged.String(), "salvage") {
+		t.Fatalf("no salvage.path: Start logged %q at Info or above, want nothing about it", logged.String())
 	}
 }
