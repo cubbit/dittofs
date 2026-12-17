@@ -104,7 +104,7 @@ func (c *Core) retryForgetUnread(ref unread.Ref) {
 	if derr != nil || h.Kind != format.KindForget || h.Size() != ref.Len {
 		return // bytes that are not the record's own
 	}
-	if _, verr := format.VerifyRecordBody(b[format.RecordHeaderSize:format.RecordHeaderSize+h.DataSize()], c.identity, h); verr != nil {
+	if _, verr := format.VerifyRecordBody(b[format.RecordHeaderSize:], c.identity, h); verr != nil {
 		return
 	}
 	// A forget's effect drops nothing at run time: the record's bytes have
@@ -201,7 +201,7 @@ func (c *Core) reapplyUnread(ref unread.Ref) (cleared bool, err error) {
 	if h.File != ref.File || h.Tag != ref.Tag || h.Offset != ref.Off || h.Size() != ref.Len {
 		return false, nil // another record's bytes, or a changed shape
 	}
-	vb, verr := format.VerifyRecordBody(b[format.RecordHeaderSize:format.RecordHeaderSize+h.DataSize()], c.identity, h)
+	vb, verr := format.VerifyRecordBody(b[format.RecordHeaderSize:], c.identity, h)
 	if verr != nil {
 		return false, nil
 	}
@@ -362,38 +362,12 @@ func (c *Core) contentUnread(ctx context.Context, id core.FileID, applied *core.
 			return false, err
 		}
 		at := index.RecordAt{Segment: ref.Segment, Offset: uint32(ref.Off)}
-		if !c.index.Names(id, at) {
+		held, live := c.retryContent(ctx, st, id, at)
+		if !live {
 			continue // dead: nothing serves from it
 		}
-		held := c.index.HeldAt(id, at)
-		var pieces []index.Placed
-		for _, p := range held {
-			placed, _ := c.index.Span(id, p.Extent)
-			for _, pc := range placed {
-				if pc.Record == at {
-					pieces = append(pieces, pc)
-				}
-			}
-		}
-		if len(pieces) == 0 {
-			// A record the index names only as a retained piece — its extent
-			// overwritten before any access tried it — is retried through
-			// those pieces: the buffered verified read clears it as for any
-			// content record, and the file's gate lifts with it.
-			for _, r := range c.index.Retained(id) {
-				if r.Record == at {
-					pieces = append(pieces, index.Placed{Extent: r.Extent, Record: r.Record, Skip: r.Skip,
-						Version: r.Version, Seq: r.Seq, Tag: r.Tag})
-				}
-			}
-		}
-		if len(pieces) > 0 {
-			bp := recordBufs.Get().(*[]byte)
-			_, _, _, _, _ = c.readRecordHeld(ctx, st, id, at, pieces, bp, false)
-			recordBufs.Put(bp)
-			if err := ctx.Err(); err != nil {
-				return false, err
-			}
+		if err := ctx.Err(); err != nil {
+			return false, err
 		}
 		if !c.unread.Gated(ref) {
 			continue
@@ -407,6 +381,42 @@ func (c *Core) contentUnread(ctx context.Context, id core.FileID, applied *core.
 		gated = true
 	}
 	return gated, nil
+}
+
+// retryContent reads the content record at at of file id once more, through
+// the pieces the index places at it — held, or retained when its extent was
+// overwritten before any access tried it — so a read that returns bytes
+// clears it and one that fails keeps it unread. live is false for a record
+// the index no longer names: it is dead, nothing serves from it and nothing
+// reads it. held is the record's held pieces.
+func (c *Core) retryContent(ctx context.Context, st *segment.Stream, id core.FileID, at index.RecordAt) (held []index.Piece, live bool) {
+	if !c.index.Names(id, at) {
+		return nil, false
+	}
+	held = c.index.HeldAt(id, at)
+	var pieces []index.Placed
+	for _, p := range held {
+		placed, _ := c.index.Span(id, p.Extent)
+		for _, pc := range placed {
+			if pc.Record == at {
+				pieces = append(pieces, pc)
+			}
+		}
+	}
+	if len(pieces) == 0 {
+		for _, r := range c.index.Retained(id) {
+			if r.Record == at {
+				pieces = append(pieces, index.Placed{Extent: r.Extent, Record: r.Record, Skip: r.Skip,
+					Version: r.Version, Seq: r.Seq, Tag: r.Tag})
+			}
+		}
+	}
+	if len(pieces) > 0 {
+		bp := recordBufs.Get().(*[]byte)
+		_, _, _, _, _ = c.readRecordHeld(ctx, st, id, at, pieces, bp, false)
+		recordBufs.Put(bp)
+	}
+	return held, true
 }
 
 // aboveApplied reports whether the record at at carries a version above

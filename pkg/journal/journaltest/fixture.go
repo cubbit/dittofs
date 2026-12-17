@@ -1342,6 +1342,10 @@ func (f *Fixture) Drop(op, key string) {
 // Advance moves the journal's clock by d, firing every timer it reaches.
 func (f *Fixture) Advance(d time.Duration) { f.clock.Advance(d) }
 
+// Armed returns a channel closed once the journal next arms a wait of exactly
+// d on its clock, so a test advances only past a timer it knows is set.
+func (f *Fixture) Armed(d time.Duration) <-chan struct{} { return f.clock.Armed(d) }
+
 // Pending returns how many timers the fixture's clock holds that no Advance
 // has reached yet. A timer is armed only when the component that owns it gets
 // there, so a count that names the timer a test is about to wait on keeps an

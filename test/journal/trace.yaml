@@ -151,8 +151,9 @@ rfc1 / 9.4 / B / "no deadlock":
 rfc1 / 9.4 / B / "background joined":
   tests: [TestRFC1B_BackgroundJoined]
 rfc1 / 9.4 / B / "the unread range is re-read":
+  tests: [TestRFC1B_TheUnreadRangeIsReRead]
   owner: epic 9
-  reason: 'the journal''s 60 s re-read of a reported unread range is not built yet; it extends the unread set'
+  reason: 'the test asserts the range stays reported until 60 s on the journal''s clock and leaves the report after the re-read of a healed device. The stalled re-read skipping the next period and the retired segment no re-read reaches are not asserted here: the worker runs one pass at a time and reads only ranges the unread set still holds, which a retirement drops'
 rfc1 / 9.4 / B / "removal records dropped per extent":
   tests: [TestRFC1B_RemovalRecordsDroppedPerExtent]
 rfc1 / 9.4 / B / "repack aimed at a share":

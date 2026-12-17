@@ -192,6 +192,10 @@ func (j *FakeJournal) Share(tag journal.ShareTag, limit int64, floor journal.Ver
 	return h, nil
 }
 
+// Segments reports no segment: the fake holds no segment files, so no
+// range of one is ever unread.
+func (j *FakeJournal) Segments() []journal.SegmentInfo { return nil }
+
 // LossGeneration reports the journal's loss generation, the figure Stats
 // serves, without the rest of the snapshot.
 func (j *FakeJournal) LossGeneration() uint64 {

@@ -27,6 +27,9 @@ var (
 
 type journalOf struct{ *journal.Journal }
 
+// Segments is the journal's per-segment accounting, read through Inspect.
+func (j journalOf) Segments() []journal.SegmentInfo { return j.Inspect().Segments() }
+
 func (j journalOf) Share(tag journal.ShareTag, limit int64, floor journal.Version) (Handle, error) {
 	h, err := j.Journal.Share(tag, limit, floor)
 	if err != nil {
