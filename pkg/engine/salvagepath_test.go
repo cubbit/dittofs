@@ -37,9 +37,8 @@ func TestCheckSalvagePath(t *testing.T) {
 		{name: "pool", path: "/s", journals: map[string]pathID{"/j": {device: 2, pool: "ZFS pool scratch"}}, order: []string{"/j"}, want: "shares ZFS pool scratch with journal /j"},
 		{name: "leaf", path: "/s", journals: map[string]pathID{"/j": {device: 2, leaves: []string{"sdy", "sdz"}}}, order: []string{"/j"}, want: "shares block device sdz with journal /j"},
 		{name: "a journal added on the path's device", path: "/s", journals: map[string]pathID{"/j": {device: 2}, "/k": {device: 1}}, order: []string{"/j", "/k"}, want: "with journal /k"},
-		{name: "a journal that cannot be checked", path: "/s", journals: map[string]pathID{"/j": {device: 2, unknown: "on Spaces"}}, order: []string{"/j"}, want: "journal /j: on Spaces"},
 		{name: "a journal that cannot be identified", path: "/s", journals: map[string]pathID{}, order: []string{"/j"}, want: "journal /j: no identity for /j"},
-		{name: "a path that cannot be checked", path: "/u", journals: map[string]pathID{"/u": {device: 3, unknown: "unsupported"}}, want: "salvage.path /u refused: unsupported"},
+		{name: "a path that cannot be identified", path: "/u", journals: map[string]pathID{"/j": {device: 2}}, order: []string{"/j"}, want: "salvage.path /u refused: no identity for /u"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ids := map[string]pathID{"/s": salvage}
@@ -66,42 +65,64 @@ func TestCheckSalvagePathUnset(t *testing.T) {
 
 // TestLinuxPathID reads a recorded host's mount table and sys/block: two
 // btrfs subvolumes of one filesystem, two ZFS datasets of one pool, two thin
-// volumes of one pool, two LVs on separate disks, and a mount point with an
-// escaped space. Each path has a device of its own, so only the mount source
-// or the block devices can refuse it.
+// volumes of one pool, two LVs on separate disks, a mount point with an
+// escaped space, a mount hidden by a later one at its parent, a loop device
+// and a ZFS volume. Each path has a device of its own, so only the mount
+// source or the block devices can refuse it.
 func TestLinuxPathID(t *testing.T) {
 	root := os.DirFS(filepath.Join("testdata", "salvagepath", "host"))
-	var devs = map[string]uint64{}
-	id := func(p string) (pathID, error) {
-		if _, ok := devs[p]; !ok {
-			devs[p] = uint64(len(devs) + 1)
-		}
-		return linuxPathID(root, p, devs[p])
-	}
+	journals := map[string]string{"/var/journal": "8:1", "/srv/lv/salvage": "253:6"}
 	for _, tc := range []struct {
-		name, salvage, journal, want string
+		name, salvage, majMin, journal, want string
 	}{
-		{name: "btrfs subvolumes", salvage: "/srv/btrfs/salvage/x", journal: "/srv/btrfs/journal", want: "btrfs filesystem /dev/sdb"},
-		{name: "ZFS datasets", salvage: "/srv/zfs/salvage", journal: "/srv/zfs/journal/j", want: "ZFS pool tank"},
-		{name: "thin volumes", salvage: "/srv/thin/salvage", journal: "/srv/thin/journal", want: "block device sda2"},
-		{name: "LVs on separate disks", salvage: "/srv/lv/salvage", journal: "/srv/lv/journal"},
-		{name: "an escaped mount point", salvage: "/srv/with space/s", journal: "/var/journal"},
-		{name: "the root filesystem", salvage: "/var/salvage", journal: "/var/journal", want: "block device sda1"},
+		{name: "btrfs subvolumes", salvage: "/srv/btrfs/salvage/x", majMin: "0:47", journal: "/srv/btrfs/journal", want: "btrfs filesystem /dev/sdb"},
+		{name: "ZFS datasets", salvage: "/srv/zfs/salvage", majMin: "0:51", journal: "/srv/zfs/journal/j", want: "ZFS pool tank"},
+		{name: "thin volumes", salvage: "/srv/thin/salvage", majMin: "253:4", journal: "/srv/thin/journal", want: "block device sda2"},
+		{name: "LVs on separate disks", salvage: "/srv/lv/salvage", majMin: "253:6", journal: "/srv/lv/journal"},
+		{name: "the root filesystem", salvage: "/var/salvage", majMin: "8:1", journal: "/var/journal", want: "block device sda1"},
+		{name: "a mount hidden at its parent", salvage: "/srv/hidden/x", majMin: "8:48", journal: "/srv/lv/salvage", want: "block device sdd"},
+		{name: "an escaped mount point on no block device", salvage: "/srv/with space/s", majMin: "0:60", journal: "/var/journal", want: "lies on /srv/with space, a tmpfs mount on no block device"},
+		{name: "a loop device", salvage: "/srv/loop", majMin: "7:0", journal: "/var/journal", want: "block device loop0 lies in a file"},
+		{name: "a ZFS volume", salvage: "/srv/zvol", majMin: "230:0", journal: "/var/journal", want: "block device zd0 lies in a file or a ZFS pool"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// The salvage path's device is 1 and each journal's its own, and
+			// a journal not in the table matches its mount by prefix.
+			id := func(p string) (pathID, error) {
+				if p == tc.salvage {
+					return linuxPathID(root, p, 1, tc.majMin)
+				}
+				return linuxPathID(root, p, 2, journals[p])
+			}
 			err := checkSalvagePath(tc.salvage, []string{tc.journal}, id)
 			switch {
 			case tc.want == "" && err != nil:
 				t.Fatalf("salvage %s, journal %s: %v, want taken", tc.salvage, tc.journal, err)
 			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
-				t.Fatalf("salvage %s, journal %s: %v, want a refusal sharing %q", tc.salvage, tc.journal, err, tc.want)
+				t.Fatalf("salvage %s, journal %s: %v, want a refusal containing %q", tc.salvage, tc.journal, err, tc.want)
 			}
 		})
 	}
 }
 
-// TestSalvagePathIDHost runs this host's reader over a temporary directory and
-// a journal directory beneath it, which lie on one device.
+func TestMountOfRefusesAMalformedTable(t *testing.T) {
+	for _, tc := range []struct{ name, table, want string }{
+		{name: "no separator", table: "22 1 8:1 / / rw shared:1 ext4 /dev/sda1 rw\n", want: "malformed line"},
+		{name: "a bad escape", table: "22 1 8:1 / /a\\09 rw - ext4 /dev/sda1 rw\n", want: "malformed mount point"},
+		{name: "no mount holds the path", table: "22 1 8:1 / /a rw - ext4 /dev/sda1 rw\n", want: "no mount holds /b"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := mountOf(tc.table, "/b", "8:1")
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("mountOf(%q) = %v, want an error containing %q", tc.table, err, tc.want)
+			}
+		})
+	}
+}
+
+// TestSalvagePathIDHost runs this host's reader over a salvage path not yet
+// made under a temporary directory and a journal directory beside it, which
+// lie on one device.
 func TestSalvagePathIDHost(t *testing.T) {
 	switch runtime.GOOS {
 	case "linux", "darwin", "windows":
@@ -113,9 +134,13 @@ func TestSalvagePathIDHost(t *testing.T) {
 	if err := os.Mkdir(journal, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	err := checkSalvagePath(dir, []string{journal}, salvagePathID)
+	salvage := filepath.Join(dir, "salvage", "not", "made")
+	err := checkSalvagePath(salvage, []string{journal}, salvagePathID)
+	if err != nil && strings.Contains(err.Error(), "cannot be checked") && !strings.Contains(err.Error(), "with journal") {
+		t.Skipf("the temporary directory cannot be checked on this host: %v", err)
+	}
 	if err == nil || !strings.Contains(err.Error(), "with journal "+journal) {
-		t.Fatalf("salvage %s over journal %s: %v, want a refusal naming the journal", dir, journal, err)
+		t.Fatalf("salvage %s over journal %s: %v, want a refusal naming the journal", salvage, journal, err)
 	}
 }
 
@@ -143,42 +168,39 @@ func TestDarwinPathID(t *testing.T) {
 }
 
 // Recorded Windows answers: VOLUME_DISK_EXTENTS with one extent, and a
-// STORAGE_DEVICE_DESCRIPTOR whose BusType is NVMe (0x11) or Spaces (0x10).
+// STORAGE_DEVICE_DESCRIPTOR whose BusType is NVMe (0x11), Spaces (0x10) or
+// FileBackedVirtual (0x0f).
 const (
-	extentsDisk0 = "01000000" + "00000000" + "00000000" + "00000000" + "0000100000000000" + "00000000e8000000"
-	extentsDisk1 = "01000000" + "00000000" + "01000000" + "00000000" + "0000100000000000" + "00000000e8000000"
-	descNVMe     = "01000000" + "40000000" + "00000000" + "28000000" + "30000000" + "38000000" + "00000000" + "11000000" + "0000000000000000"
-	descSpaces   = "01000000" + "40000000" + "00000000" + "28000000" + "30000000" + "38000000" + "00000000" + "10000000" + "0000000000000000"
+	extentsDisk0  = "01000000" + "00000000" + "00000000" + "00000000" + "0000100000000000" + "00000000e8000000"
+	extentsDisk1  = "01000000" + "00000000" + "01000000" + "00000000" + "0000100000000000" + "00000000e8000000"
+	descHead      = "01000000" + "40000000" + "00000000" + "28000000" + "30000000" + "38000000" + "00000000"
+	descTail      = "0000000000000000"
+	descNVMe      = descHead + "11000000" + descTail
+	descSpaces    = descHead + "10000000" + descTail
+	descFileBased = descHead + "0f000000" + descTail
 )
 
 func TestWindowsPathID(t *testing.T) {
 	type vol struct {
 		serial  uint32
 		extents string
-		desc    string
 	}
 	for _, tc := range []struct {
 		name             string
 		salvage, journal vol
 		want             string
 	}{
-		{name: "own volume and disk", salvage: vol{1, extentsDisk1, descNVMe}, journal: vol{2, extentsDisk0, descNVMe}},
-		{name: "one volume", salvage: vol{2, extentsDisk1, descNVMe}, journal: vol{2, extentsDisk0, descNVMe}, want: "device 0x2"},
-		{name: "one disk", salvage: vol{1, extentsDisk0, descNVMe}, journal: vol{2, extentsDisk0, descNVMe}, want: "block device PhysicalDrive0"},
-		{name: "a Storage Spaces path", salvage: vol{1, extentsDisk1, descSpaces}, journal: vol{2, extentsDisk0, descNVMe}, want: "Storage Spaces"},
-		{name: "a Storage Spaces journal", salvage: vol{1, extentsDisk1, descNVMe}, journal: vol{2, extentsDisk0, descSpaces}, want: "Storage Spaces"},
+		{name: "own volume and disk", salvage: vol{1, extentsDisk1}, journal: vol{2, extentsDisk0}},
+		{name: "one volume", salvage: vol{2, extentsDisk1}, journal: vol{2, extentsDisk0}, want: "device 0x2"},
+		{name: "one disk", salvage: vol{1, extentsDisk0}, journal: vol{2, extentsDisk0}, want: "block device PhysicalDrive0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ids := map[string]pathID{}
-			for p, v := range map[string]vol{"/s": tc.salvage, "/j": tc.journal} {
-				ext, desc := mustHex(t, v.extents), mustHex(t, v.desc)
-				id, err := windowsPathID(v.serial, ext, func(uint32) ([]byte, error) { return desc, nil })
-				if err != nil {
-					t.Fatalf("windowsPathID(%s): %v", p, err)
-				}
-				ids[p] = id
+			desc := mustHex(t, descNVMe)
+			id := func(p string) (pathID, error) {
+				v := map[string]vol{"/s": tc.salvage, "/j": tc.journal}[p]
+				return windowsPathID(v.serial, mustHex(t, v.extents), func(uint32) ([]byte, error) { return desc, nil })
 			}
-			err := checkSalvagePath("/s", []string{"/j"}, idsOf(ids))
+			err := checkSalvagePath("/s", []string{"/j"}, id)
 			switch {
 			case tc.want == "" && err != nil:
 				t.Fatalf("checkSalvagePath: %v, want taken", err)
@@ -189,21 +211,25 @@ func TestWindowsPathID(t *testing.T) {
 	}
 }
 
-func TestWindowsPathIDShort(t *testing.T) {
+// TestWindowsPathIDRefuses refuses a disk it cannot check and an answer cut
+// short.
+func TestWindowsPathIDRefuses(t *testing.T) {
 	ext := mustHex(t, extentsDisk0)
 	desc := mustHex(t, descNVMe)
 	for _, tc := range []struct {
-		name      string
-		ext, desc []byte
+		name, want string
+		ext, desc  []byte
 	}{
-		{name: "no header", ext: ext[:4], desc: desc},
-		{name: "an extent cut short", ext: ext[:len(ext)-1], desc: desc},
-		{name: "a descriptor without its bus type", ext: ext, desc: desc[:30]},
+		{name: "a Storage Spaces disk", ext: ext, desc: mustHex(t, descSpaces), want: "disk 0 is a Storage Spaces disk"},
+		{name: "a file-backed virtual disk", ext: ext, desc: mustHex(t, descFileBased), want: "disk 0 is a file-backed virtual disk"},
+		{name: "no header", ext: ext[:3], desc: desc, want: "volume disk extents: 3 bytes"},
+		{name: "an extent cut short", ext: ext[:len(ext)-1], desc: desc, want: "for 1 extents"},
+		{name: "a descriptor without its bus type", ext: ext, desc: desc[:30], want: "storage device descriptor: 30 bytes"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := windowsPathID(1, tc.ext, func(uint32) ([]byte, error) { return tc.desc, nil })
-			if err == nil {
-				t.Fatalf("windowsPathID over %d extent and %d descriptor bytes = nil, want an error", len(tc.ext), len(tc.desc))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("windowsPathID over %d extent and %d descriptor bytes = %v, want an error containing %q", len(tc.ext), len(tc.desc), err, tc.want)
 			}
 		})
 	}

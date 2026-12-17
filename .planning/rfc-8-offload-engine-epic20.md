@@ -439,7 +439,8 @@ pkg/engine/
   policy.go               T20.4 offloadHealth, RFC 8 §3.1's health (D2)
   salvage.go              T20.2 the export writer and its format (D7, D8); T20.3 the export rounds, Forget after, stranded_export_failed (D14)
   salvagepath.go          T20.1 the path check's comparison (D6)
-  salvagepath_linux.go    T20.1 stat, mountinfo and sysfs readers
+  salvagepath_linux.go    T20.1 stat, feeding the readers below
+  salvagepath_sysfs.go    T20.1 the mountinfo and sysfs readers over an fs.FS, built on every platform so their test runs everywhere
   salvagepath_darwin.go   T20.1 stat and the APFS container
   salvagepath_windows.go  T20.1 the volume serial, its disks and the Storage Spaces refusal
   salvagepath_other.go    T20.1 the refusal elsewhere

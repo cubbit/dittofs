@@ -279,6 +279,11 @@ func (e *Engine) Start(ctx context.Context, shares []Share) error {
 	// The salvage path is checked against every device at every start, before
 	// serving, and a refusal is kept for the exports rather than failing Start
 	// (RFC 1 §3, RFC 13 §2.2).
+	//
+	// ponytail: the check's stat and mount reads take no context, so a
+	// salvage.path on a hung network mount holds Start until the mount
+	// answers. Bound the check, a timeout counting as a refusal, once a node
+	// is found salvaging onto one.
 	salvage := checkSalvagePath(e.d.SalvagePath, e.d.Devices, salvagePathID)
 	if salvage != nil {
 		e.d.Logger.Warn("salvage path refused", "path", e.d.SalvagePath, "err", salvage)

@@ -65,7 +65,8 @@ var allowed = map[string][]string{
 	// The operation sequence harness that the engine's fuzz target runs under.
 	module + "test/fuzz": {unitTests},
 	// The engine reads free space through the system packages' statfs and
-	// GetDiskFreeSpaceEx, rather than wrapping the Win32 call by hand.
+	// GetDiskFreeSpaceEx, and the salvage path's identity through their stat,
+	// statfs, volume calls and DeviceIoControl, whose answers it parses.
 	"golang.org/x/sys/unix":    {"."},
 	"golang.org/x/sys/windows": {"."},
 }
