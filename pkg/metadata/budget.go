@@ -26,12 +26,17 @@ const maxCarried = 1024
 const maxBlockMaterials = 4
 
 // maxKeyRecordID is the longest key-record ID the floor counts: an export
-// key's, an 8-byte generation and a 16-byte minted ID.
+// key's, a big-endian uint64 generation and a minted ID.
 //
 // decision: the key-record view stores an ID of any length, so a longer one
 // read by a commit would pass the bytes the floor counts. Every ID the key
-// provider mints is at most this long; raise it when one is longer.
-const maxKeyRecordID = 8 + keys.IDLen // a big-endian uint64 generation, then a minted ID
+// provider mints is a UUID, mintedIDLen bytes; raise it when one is longer.
+const maxKeyRecordID = generationLen + mintedIDLen
+
+const (
+	generationLen = 8  // an export key's uint64 generation
+	mintedIDLen   = 16 // a UUID, the key provider's minted ID
+)
 
 // Budget is entity.Budget, the metadata contract's.
 type Budget = entity.Budget
@@ -52,12 +57,12 @@ const (
 	// yet pruned that hides parts of the split's sides, or of the new ref,
 	// leaves one more piece, a ref and its reverse key, for each hidden part,
 	// and a hidden part of the new ref costs one more cut, so such a commit
-	// can pass K at the floor until the removal's phase 2 prunes it. Count those pieces in the floor if a file
-	// is ever seen held back by them.
+	// can pass K at the floor until the removal's phase 2 prunes it. Count
+	// those pieces in the floor if a file is ever seen held back by them.
 	//
 	// ponytail: the floor counts the offload commit alone. A removal's
 	// phase-2 batch takes one item of each kind until K reaches 4 + kinds ×
-	// batchItemKeys, 34 keys for a removal and 54 for a clone, so below that
+	// batchItemKeys, today 34 keys for a removal and 54 for a clone, so below that
 	// it can write more than K. Raise the floor to 54, or size phase-2
 	// batches by their items' keys, when a backend reports limits giving a
 	// K below 54.
