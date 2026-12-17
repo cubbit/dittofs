@@ -189,8 +189,8 @@ func TestAJournalFullThatStaysIsLogged(t *testing.T) {
 }
 
 // A journal turned read-only logs journal_read_only once at Error, however
-// many writes it refuses, and its clear at Info; Stats reports it once, from
-// the journal's own state.
+// many writes it refuses, and its clear at Info once its own device's drain
+// finds it writable; Stats reports it once, from the journal's own state.
 func TestAReadOnlyJournalsConditionIsLogged(t *testing.T) {
 	logs := newLogRecorder()
 	u := newUnit(t, func(d *engine.Deps) { d.Logger = slog.New(logs) })
@@ -215,13 +215,15 @@ func TestAReadOnlyJournalsConditionIsLogged(t *testing.T) {
 		t.Errorf("Stats reports %s %d times, want once", name, reported)
 	}
 	u.clock.Advance(time.Minute)
-	u.e.NoteWritableForTest()
-	u.e.NoteWritableForTest() // a later drain logs no second clear
+	u.e.NoteWritableForTest("another") // another device's drain clears nothing here
+	u.clock.Advance(time.Minute)
+	u.e.NoteWritableForTest("unit")
+	u.e.NoteWritableForTest("unit") // a later drain logs no second clear
 
 	lines := conditionLines(logs, name)
 	if len(lines) != 2 {
 		t.Fatalf("%d lines of %s, want its raise and its clear", len(lines), name)
 	}
 	checkLine(t, lines[0], name, slog.LevelError, false, "unit", 0)
-	checkLine(t, lines[1], name, 0, true, "unit", time.Minute)
+	checkLine(t, lines[1], name, 0, true, "unit", 2*time.Minute)
 }

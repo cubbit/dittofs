@@ -154,18 +154,11 @@ func deviceOf(devices []string, ids map[string]journal.JournalID, journals [][16
 	return "", fmt.Errorf("%w: they name %x", errUnplaced, id)
 }
 
-// deviceFor is the device share id lives on: a node's one device, or the
-// one the last placement put it on, or else the one a fresh placement puts
-// it on, which it remembers. A share placed on no device is refused by name.
-//
-// ponytail: a share no start placed, on a node with several devices, costs a
-// read of every share's tag. Read the one share's shards once Binds of new
-// shares on such a node are frequent.
+// deviceFor is the device share id lives on: the one the last placement put
+// it on, or else the one its shards' journals name now, matched as Start
+// matches them, which it remembers. A share placed on no device is refused by
+// name.
 func (e *Engine) deviceFor(ctx context.Context, id entity.ShareID) (string, error) {
-	if len(e.d.Devices) == 1 {
-		return e.d.Devices[0], nil
-	}
-
 	e.mu.Lock()
 	dir, ok := e.placed[id]
 	e.mu.Unlock()
@@ -174,18 +167,20 @@ func (e *Engine) deviceFor(ctx context.Context, id entity.ShareID) (string, erro
 		return dir, nil
 	}
 
-	p, err := e.place(ctx)
+	journals, err := e.d.Lifecycle.ShareJournals(ctx, id)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("engine: read the journals of share %v: %w", id, err)
 	}
 
-	if err := p.unplaced[id]; err != nil {
-		return "", fmt.Errorf("engine: %w: %w", err, vfserr.ErrInvalid)
+	ids := make(map[string]journal.JournalID, len(e.d.Devices))
+	for _, d := range e.d.Devices {
+		if ids[d], err = e.d.Lifecycle.JournalID(ctx, e.d.Node, entity.JournalDir(d)); err != nil {
+			return "", fmt.Errorf("engine: read the journal identity of %s: %w", d, err)
+		}
 	}
 
-	dir, ok = p.of[id]
-	if !ok {
-		return "", fmt.Errorf("engine: share %v: no share record names its journal: %w: %w", id, errUnplaced, vfserr.ErrInvalid)
+	if dir, err = deviceOf(e.d.Devices, ids, journals); err != nil {
+		return "", fmt.Errorf("engine: share %v: %w: %w", id, err, vfserr.ErrInvalid)
 	}
 
 	e.mu.Lock()

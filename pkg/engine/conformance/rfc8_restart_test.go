@@ -1117,6 +1117,9 @@ func TestRFC8A_UnreadRangeAtStart(t *testing.T) {
 		_, a := f.File("a")
 		p := pattern(pageSize, 220)
 		offWrite(t, f, a, 0, p)
+		if _, _, err := f.E.Commit(bounded(t), f.Share.ID, a, 0, int64(len(p))); err != nil {
+			t.Fatalf("Commit the first device's write: %v", err)
+		}
 		if err := f.E.Bind(bounded(t), f.Second); err != nil {
 			t.Fatalf("Bind the second share: %v", err)
 		}

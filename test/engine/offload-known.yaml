@@ -591,27 +591,27 @@
   issue: '#6322'
 
 - test: TestRFC8A_UnreadRangeAtStart/the_range_reads_again
-  message: 'fixture: no durable segment holds the bytes'
+  message: 'the share over the unread range is attached'
   status: fail
   fix: planned
   category: feature
-  reason: 'RFC 8 section 2.5 unread range at start over two devices, the leg where the shares over an unreadable range stay unattached under journal_range_unreadable, retried at 60 s, and attach with no restart once the range reads. Fails at the row''s own segment lookup, which finds no durable segment holding the first share''s bytes as nothing synced them before the restart; epic 19''s T19.7 owns the row and turns it green.'
+  reason: 'RFC 8 section 2.5 unread range at start over two devices, the leg where the shares over an unreadable range stay unattached under journal_range_unreadable, retried at 60 s, and attach with no restart once the range reads. Fails at the start, which attaches the share over the first device''s unreadable range and raises no journal_range_unreadable; epic 19''s T19.7 owns the row and turns it green.'
   issue: '#6322'
 
 - test: TestRFC8A_UnreadRangeAtStart/the_range_acknowledged
-  message: 'fixture: no durable segment holds the bytes'
+  message: 'the share over the unread range is attached'
   status: fail
   fix: planned
   category: feature
-  reason: 'RFC 8 section 2.5 unread range at start over two devices, the leg where an acknowledged range attaches the shares with their loss sequences raised and nothing stale served. Fails at the row''s own segment lookup, which finds no durable segment holding the first share''s bytes as nothing synced them before the restart; epic 19''s T19.7 owns the row and turns it green, up to the acknowledgement it then meets, which is RFC 28''s plan''s (epic 19''s D9) and whose deferral row turns it green.'
+  reason: 'RFC 8 section 2.5 unread range at start over two devices, the leg where an acknowledged range attaches the shares with their loss sequences raised and nothing stale served. Fails at the start, which attaches the share over the first device''s unreadable range and raises no journal_range_unreadable; epic 19''s T19.7 owns the row and turns it green, up to the acknowledgement it then meets, which is RFC 28''s plan''s (epic 19''s D9) and whose deferral row turns it green.'
   issue: '#6586'
 
 - test: TestRFC8A_UnreadRangeAtStart/unsuitable_on_the_retry
-  message: 'fixture: no durable segment holds the bytes'
+  message: 'the share over the unread range is attached'
   status: fail
   fix: planned
   category: feature
-  reason: 'RFC 8 section 2.5 unread range at start over two devices, the leg where a retried open failing as unsuitable storage switches the condition and its interval to unsuitable storage. Fails at the row''s own segment lookup, which finds no durable segment holding the first share''s bytes as nothing synced them before the restart; epic 19''s T19.7 owns the row and turns it green.'
+  reason: 'RFC 8 section 2.5 unread range at start over two devices, the leg where a retried open failing as unsuitable storage switches the condition and its interval to unsuitable storage. Fails at the start, which attaches the share over the first device''s unreadable range and raises no journal_range_unreadable; epic 19''s T19.7 owns the row and turns it green.'
   issue: '#6322'
 
 - test: TestRFC8A_ReseedGatesOfferAndEviction/an_unsynced_commit_record_with_the_journal_full

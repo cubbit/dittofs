@@ -193,6 +193,7 @@ type Lifecycle interface {
 	JournalID(ctx context.Context, node entity.NodeID, device entity.JournalDir) ([16]byte, error)
 	SyncMarks(ctx context.Context, j [16]byte) ([]entity.SyncMark, entity.OpenGen, error)
 	Tags(ctx context.Context) (map[entity.ShareID]entity.TagRecord, error)
+	ShareJournals(ctx context.Context, share entity.ShareID) ([][16]byte, error)
 	VersionLimits(ctx context.Context, shares []entity.ShareID) (map[entity.ShareID]entity.JournalVersion, error)
 	RaiseVersionLimits(ctx context.Context, to map[entity.ShareID]entity.JournalVersion) error
 	RaiseAtStart(ctx context.Context, shards []entity.ShardID) (map[entity.ShardID]uint64, error)

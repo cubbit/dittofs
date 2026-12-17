@@ -148,7 +148,6 @@ func (e *Engine) openJournal(
 		return opened{}, fmt.Errorf("engine: start: read the version floor: %w", err)
 	}
 
-	expect := id
 	floor := journal.VersionFromBytes(openFloor(stored, limits))
 
 	// A device with no journal recorded has no marks either, and Open
@@ -162,12 +161,9 @@ func (e *Engine) openJournal(
 		}
 	}
 
-	j, err := e.d.Open(ctx, dir, floor, expect, recorded)
+	j, err := e.d.Open(ctx, dir, floor, id, recorded)
 	if err != nil {
-		o, err := e.refuseDevice(dir, expect, shares, tags, err)
-		o.dir = dir
-
-		return o, err
+		return e.refuseDevice(dir, id, shares, tags, err)
 	}
 
 	u.push(j.Close)
@@ -206,7 +202,7 @@ func (e *Engine) openJournal(
 	if rec.Owed {
 		o := e.refuse(
 			dir, shares, tags, errReconcileOwed,
-			unreconciledCondition(dir, expect, rec.Ranges, rec.UnnamedDebt, rec.Unaccounted),
+			unreconciledCondition(dir, id, rec.Ranges, rec.UnnamedDebt, rec.Unaccounted),
 		)
 		o.dir, o.journal, o.tags, o.owed = dir, vl, all, true
 

@@ -293,6 +293,12 @@ func (e *Engine) Clone(ctx context.Context, srcShare entity.ShareID, src entity.
 	if sb.share.Namespace != db.share.Namespace {
 		return &vfserr.CrossError{Kind: vfserr.CrossNamespace}
 	}
+	// The clone entry names its source in the destination's journal, and a
+	// start rebuilds it from that journal's shares alone, so both shares must
+	// live on one device's journal.
+	if sb.dev != db.dev {
+		return &vfserr.CrossError{Kind: vfserr.OtherShard}
+	}
 	// decision: a clone is joined only once its step 1 is done (preparing): a
 	// retry meeting it in step 1, where the first call's own context still
 	// governs and its end refuses the clone, meets its registrations and
@@ -745,7 +751,7 @@ func (e *Engine) attempt(ctx context.Context, c *cloneRun, r *removal) answer {
 			case errors.Is(err, journal.ErrJournalReadOnly):
 				// Refused until the journal is reopened: noteReadOnly logs
 				// the state once, not once per retry.
-				e.noteReadOnly(true, err)
+				e.noteReadOnly(c.db.dev, true, err)
 				e.d.Logger.Debug("a clone's copies refused by the read-only journal: retried", "src", c.src, "dst", c.dst, "err", err)
 			case c.rd.space.Load():
 				// decision: a clone waiting for journal space waits as any

@@ -89,6 +89,10 @@ func (e *Engine) Write(ctx context.Context, s entity.ShareID, f entity.FileID, o
 				return admitted{}, err
 			}
 
+			if errors.Is(err, journal.ErrJournalReadOnly) {
+				e.noteReadOnly(b.dev, true, err)
+			}
+
 			return admitted{}, lateErr(e.journalErr(err))
 		}
 
@@ -247,11 +251,11 @@ func (e *Engine) journalErr(err error) error {
 		return fmt.Errorf("engine: %v: %w", err, vfserr.ErrCorrupt)
 	case errors.Is(err, journal.ErrJournalReadOnly):
 		// A read-only journal refuses every write until it is reopened, so
-		// a refusal is expected and logged at Debug: noteReadOnly logs the
-		// state once. EROFS, a remount only an operator
-		// clears, is ErrReadOnly; any other cause may pass, so it is
-		// retry-later, DelayJournal (RFC 8 §11.2; the cause per RFC 17 §4.3).
-		e.noteReadOnly(true, err)
+		// a refusal is expected and logged at Debug: noteReadOnly, called
+		// where the device is known, logs the state once. EROFS, a remount
+		// only an operator clears, is ErrReadOnly; any other cause may pass,
+		// so it is retry-later, DelayJournal (RFC 8 §11.2; the cause per RFC
+		// 17 §4.3).
 		e.d.Logger.Debug("journal read-only", "err", err)
 		if errors.Is(err, syscall.EROFS) {
 			return fmt.Errorf("engine: %v: %w", err, vfserr.ErrReadOnly)
@@ -266,27 +270,20 @@ func (e *Engine) journalErr(err error) error {
 	return fmt.Errorf("engine: %v: %w", err, vfserr.ErrUnavailable)
 }
 
-// noteReadOnly logs journal_read_only at Error when the journal turns
-// read-only, cause what entered the state, and its clear at Info once it takes
-// writes again (RFC 25 §3.4). A write's refusal and every sync's drain report
-// the state.
-//
-// ponytail: one mark for the engine, its line naming the first device though
-// Start serves every device, as the write and clone paths that note the state
-// do not pass their journal. Only the line is wrong for another device's
-// journal: Stats reports each journal's read-only state from its own Stats.
-// Key it by journal once a line naming the wrong device is reported.
-func (e *Engine) noteReadOnly(ro bool, cause error) {
-	k := condKey{name: conditionJournalReadOnly}
+// noteReadOnly logs journal_read_only at Error when device dir's journal
+// turns read-only, cause what entered the state, and its clear at Info once it
+// takes writes again (RFC 25 §3.4). A write's refusal and every sync's drain
+// on that device report the state.
+func (e *Engine) noteReadOnly(dir string, ro bool, cause error) {
+	k := condKey{name: conditionJournalReadOnly, of: dir}
 	if ro {
-		c, _ := readOnlyCondition(journal.ReadOnlyState{ReadOnly: true, Err: cause}, e.d.Devices[0], journal.JournalID{})
-		c.Subject = journalSubject(e.d.Devices[0])
+		c, _ := readOnlyCondition(journal.ReadOnlyState{ReadOnly: true, Err: cause}, dir, journal.JournalID{})
+		c.Subject = journalSubject(dir)
 		e.raiseCondition(k, raising{Condition: c, level: slog.LevelError, logged: true})
-		e.readOnlyLogged.Store(true) // after the raise, so the clear below finds it
+		e.readOnlyLogged.Store(dir, struct{}{}) // after the raise, so the clear below finds it
 		return
 	}
-	// A load first: every sync's drain comes here, nearly always with no mark.
-	if e.readOnlyLogged.Load() && e.readOnlyLogged.CompareAndSwap(true, false) {
+	if _, ok := e.readOnlyLogged.LoadAndDelete(dir); ok {
 		e.clearCondition(k)
 	}
 }

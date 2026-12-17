@@ -136,6 +136,9 @@ func TestARefusedDeviceLeavesTheOtherServing(t *testing.T) {
 	third := enginetest.AddShare(t, f.FS.Store, "third", 0)
 	f.Place(third, journal.JournalID(f.E.Stats().Journals[second].ID))
 	bindNow(t, f, third)
+	if got := f.E.Stats().Journals[second].TagShares[third.Tag]; got != third.ID {
+		t.Errorf("device %s's journal serves tag %d as share %v, want the third share %v", second, third.Tag, got, third.ID)
+	}
 	readBack(t, f, f.Second.ID, b, []byte("second device"))
 
 	if err := f.E.Bind(t.Context(), f.Share); !errors.Is(err, vfserr.ErrDelay) {
@@ -146,6 +149,19 @@ func TestARefusedDeviceLeavesTheOtherServing(t *testing.T) {
 	}
 	if got := f.E.Stats().Shares[f.Second.ID]; got.Device != second || got.Refused != nil {
 		t.Errorf("the served share's stats are %+v, want device %s and no refusal", got, second)
+	}
+
+	// A retried open refused again leaves the served device's share alone.
+	tries := len(f.JournalOpenTimes())
+	f.Clock.Advance(retryEvery)
+	for deadline := time.Now().Add(deviceBound); len(f.JournalOpenTimes()) == tries; {
+		if time.Now().After(deadline) {
+			t.Fatal("the refused device's open was not retried")
+		}
+		time.Sleep(10 * time.Millisecond) // a polling loop's pause: the retry runs on its own goroutine
+	}
+	if got := f.E.Stats().Shares[f.Second.ID]; got.Device != second || got.Refused != nil {
+		t.Errorf("after a refused retry the served share's stats are %+v, want device %s and no refusal", got, second)
 	}
 
 	opens := f.ShareOpens(f.Second.Tag)
@@ -160,6 +176,9 @@ func TestARefusedDeviceLeavesTheOtherServing(t *testing.T) {
 		time.Sleep(10 * time.Millisecond) // a polling loop's pause: the retry runs on its own goroutine
 	}
 	bindNow(t, f, f.Share)
+	if got := f.E.Stats().Shares[f.Share.ID]; got.Device != f.Dir || got.Refused != nil {
+		t.Errorf("the late-attached share's stats are %+v, want device %s and no refusal", got, f.Dir)
+	}
 
 	readBack(t, f, f.Share.ID, a, []byte("first device"))
 	readBack(t, f, f.Second.ID, b, []byte("second device"))
@@ -171,7 +190,7 @@ func TestARefusedDeviceLeavesTheOtherServing(t *testing.T) {
 	}
 }
 
-// RFC 8 §2.5 step 1 (D5): a share whose shard names a journal no device
+// RFC 8 §2.5 step 1: a share whose shard names a journal no device
 // holds, and one whose two shards name the two devices' journals, are each
 // refused by name, at the start and at a Bind, while the other share serves.
 func TestAShareNamingNoOrTwoJournalsIsRefused(t *testing.T) {
@@ -193,7 +212,7 @@ func TestAShareNamingNoOrTwoJournalsIsRefused(t *testing.T) {
 			f, second, _, b := twoDevices(t)
 			id, err := f.FS.Store.Lifecycle().JournalID(t.Context(), f.Node, entity.JournalDir(second))
 			if err != nil {
-				t.Fatal(err)
+				t.Fatalf("JournalID of device %s: %v", second, err)
 			}
 			f.RestartAfter(func() { c.place(f, id) })
 
@@ -208,5 +227,32 @@ func TestAShareNamingNoOrTwoJournalsIsRefused(t *testing.T) {
 			bindNow(t, f, f.Second)
 			readBack(t, f, f.Second.ID, b, []byte("second device"))
 		})
+	}
+}
+
+// RFC 8 §9.1: a clone between shares on two devices' journals is refused as
+// across shards, as a start rebuilds a clone from its destination's journal
+// alone.
+func TestACloneAcrossDevicesIsRefused(t *testing.T) {
+	f, _, a, b := twoDevices(t)
+	ctx, cancel := context.WithTimeout(t.Context(), deviceBound)
+	defer cancel()
+	err := f.E.Clone(ctx, f.Share.ID, a, f.Second.ID, b, vfserr.Extent{Len: int64(len("first device"))})
+	var cross *vfserr.CrossError
+	if !errors.As(err, &cross) || cross.Kind != vfserr.OtherShard {
+		t.Errorf("Clone across devices = %v, want a CrossError of kind OtherShard", err)
+	}
+}
+
+// RFC 8 §2.5 step 1: on a one-device node, a share added after the start
+// whose shard names a journal the device does not hold is refused at its
+// Bind, as the start refuses it.
+func TestABindOnOneDeviceMatchesItsJournal(t *testing.T) {
+	f := enginetest.New(t)
+	foreign := enginetest.AddShare(t, f.FS.Store, "foreign", 0)
+	f.Place(foreign, journal.JournalID{0xee})
+	const want = "name no journal of this node's devices"
+	if err := f.E.Bind(t.Context(), foreign); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("Bind of a share naming a foreign journal = %v, want a refusal naming %q", err, want)
 	}
 }
