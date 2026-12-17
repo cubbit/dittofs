@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -358,12 +359,22 @@ func (sf *seamFile) WriteAt(p []byte, off int64) (int, error) {
 }
 
 // Allocate extends the file to cover the n bytes at off, as sparse space that
-// reads as zeros. It never shrinks the file.
+// reads as zeros. It never shrinks the file. A range no file can hold fails
+// with errInvalid, and an empty range does nothing, both before the call is
+// counted, held or faulted, as the platforms return before any system call.
 //
 // decision: allocation is a sparse extension, not fallocate, because the
 // test components may use the standard library only. A full device is a
 // fault the test injects, not something this call reaches.
 func (sf *seamFile) Allocate(off, n int64) error {
+	if off < 0 || n < 0 || off > math.MaxInt64-n {
+		return &fs.PathError{Op: OpAllocate, Path: sf.name, Err: errInvalid}
+	}
+
+	if n == 0 {
+		return nil
+	}
+
 	defer sf.seam.call()()
 	if _, err := sf.enter(OpAllocate); err != nil {
 		return err

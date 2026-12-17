@@ -21,8 +21,8 @@ var zeros [zeroChunk]byte
 // filesystem has no fallocate for the file, zeros written over the range
 // allocate it instead. It does not sync: the caller's Sync makes the
 // allocation durable, as it does a WriteAt. Bytes no write has reached read
-// as zeros, either way; bytes a write had put inside the range stay where
-// fallocate allocated it, and read as zeros where the zero writes did. A range
+// as zeros, either way; bytes a write had put inside the range stay as written
+// when fallocate allocated it, and read as zeros when the zero writes did. A range
 // no file can hold fails with EINVAL, and an empty range does nothing, both
 // before any system call. The descriptor is reached through the file's own
 // reference, so a concurrent Close cannot release it during the calls. On a

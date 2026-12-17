@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1730,5 +1731,37 @@ func TestADurableImagePastTheCapIsSpilled(t *testing.T) {
 	}
 	if got := onDisk(t, s, "copy"); got != want {
 		t.Fatalf("after a crash copy holds %d bytes not the synced ones", len(got))
+	}
+}
+
+// TestAllocateOfAnEmptyOrInvalidRangeReturnsBeforeTheFault checks that an
+// empty range and a range no file can hold return before the call is counted
+// or faulted, as the platforms return before any system call.
+func TestAllocateOfAnEmptyOrInvalidRangeReturnsBeforeTheFault(t *testing.T) {
+	s := newSeam(t)
+	f := create(t, s, "seg")
+	failOn(t, s, OpAllocate)
+
+	for _, rg := range []struct {
+		off, n int64
+		want   error
+	}{
+		{0, 0, nil},
+		{4096, 0, nil},
+		{-1, 0, errInvalid},
+		{5, -3, errInvalid},
+		{math.MaxInt64, 1, errInvalid},
+	} {
+		if err := f.Allocate(rg.off, rg.n); !errors.Is(err, rg.want) || (rg.want == nil) != (err == nil) {
+			t.Errorf("Allocate(%d, %d) under a failing fault: %v, want %v", rg.off, rg.n, err, rg.want)
+		}
+		if got := s.Calls(OpAllocate); got != 0 {
+			t.Fatalf("Allocate(%d, %d): Calls(%s) = %d, want 0", rg.off, rg.n, OpAllocate, got)
+		}
+	}
+
+	wantEIO(t, OpAllocate, f.Allocate(0, 1))
+	if got := s.Calls(OpAllocate); got != 1 {
+		t.Fatalf("Allocate(0, 1): Calls(%s) = %d, want 1", OpAllocate, got)
 	}
 }

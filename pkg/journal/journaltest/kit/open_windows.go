@@ -7,6 +7,11 @@ import (
 	"syscall"
 )
 
+// errInvalid is the error a range no file can hold fails with,
+// ERROR_INVALID_PARAMETER as the platform's Allocate returns it. The standard
+// library does not export it, so it is named here by its value.
+const errInvalid = syscall.Errno(87)
+
 // openFile opens path for the seam. It takes only the two flag sets the seam
 // uses, O_RDWR and O_RDWR|O_CREATE|O_EXCL, and refuses any other.
 //

@@ -427,9 +427,9 @@ func TestAllocateInvalidRange(t *testing.T) {
 // whole file back. A shorter file grows to the range's end and the range
 // reads as zeros (RFC 28 §2.2: "An allocated region no record has reached
 // reads as zeros."); a file already at or past that end keeps its size. In
-// every case the bytes before the range, and after it, are untouched. What a
-// range a write had reached reads afterwards is left open by the storage.File
-// contract, so it is not checked here; on a grown file NTFS reads zeros past
+// every case the bytes before the range, and after it, are untouched. The
+// storage.File contract lets a range a write had reached read as before or as
+// zeros, so it is not checked here; on a grown file NTFS reads zeros past
 // the valid data length whether or not zeros were written, so the zero
 // writes themselves are checked through the table, by TestAllocateCalls.
 func TestAllocateOnDisk(t *testing.T) {
