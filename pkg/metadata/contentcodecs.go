@@ -161,9 +161,15 @@ func decodeRemoval(version entity.JournalVersion, b []byte) (entity.Removal, err
 	if err := checkEpochs(r, vs...); err != nil {
 		return m, fileRecord(err)
 	}
-	// No writer records an extent below zero or one ending before it starts.
-	if start < 0 || end < start {
+	// No writer records an extent below zero or one ending before it starts,
+	// a kind it does not name, or a clone's spec on any kind but a clone's.
+	switch {
+	case start < 0 || end < start:
 		return entity.Removal{}, fileRecord(fmt.Errorf("%w: removal extent [%d, %d)", errMalformed, start, end))
+	case m.Kind < entity.RemoveTruncate || m.Kind > entity.RemoveClone:
+		return entity.Removal{}, fileRecord(fmt.Errorf("%w: removal kind %d", errMalformed, m.Kind))
+	case (m.Kind == entity.RemoveClone) != (m.Clone != nil):
+		return entity.Removal{}, fileRecord(fmt.Errorf("%w: removal kind %v with clone spec %t", errMalformed, m.Kind, m.Clone != nil))
 	}
 	return m, nil
 }

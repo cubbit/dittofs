@@ -88,10 +88,11 @@ func FuzzRemovalIndexKey(f *testing.F) {
 
 // FuzzRemovalRecord decodes any bytes as a removal record's value. Nothing
 // panics; a refusal is an undecodable file record; what it accepts holds an
-// extent no lower than zero that ends no earlier than it starts and versions
-// with no epoch, and is written back as the very bytes it read, so no field
-// was read past the value or left unread. The decoder reads nothing else, so
-// those bytes decode to the same removal.
+// extent no lower than zero that ends no earlier than it starts, a named
+// kind, a clone's spec exactly when it is a clone, and versions with no
+// epoch, and is written back as the very bytes it read, so no field was read
+// past the value or left unread. The decoder reads nothing else, so those
+// bytes decode to the same removal.
 func FuzzRemovalRecord(f *testing.F) {
 	for _, m := range fuzzRemovals() {
 		f.Add(fuzzVersion[:], encodeRemoval(m))
@@ -105,12 +106,24 @@ func FuzzRemovalRecord(f *testing.F) {
 	backwards := fuzzRemovals()[1]
 	backwards.Extent = entity.Extent{Offset: 8, Length: -4}
 	f.Add(fuzzVersion[:], encodeRemoval(backwards))
-	releaseClone := fuzzRemovals()[2]
-	releaseClone.FileVersion, releaseClone.Clone = epoch, fuzzRemovals()[3].Clone
-	f.Add(fuzzVersion[:], encodeRemoval(releaseClone))
+	epochRelease := fuzzRemovals()[2]
+	epochRelease.FileVersion = epoch
+	f.Add(fuzzVersion[:], encodeRemoval(epochRelease))
 	epochClone := fuzzRemovals()[3]
 	epochClone.Clone.AsOf = epoch
 	f.Add(fuzzVersion[:], encodeRemoval(epochClone))
+	negative := fuzzRemovals()[0]
+	negative.Extent = entity.ExtentOf(-1, entity.EndOfFile)
+	f.Add(fuzzVersion[:], encodeRemoval(negative))
+	unknown := fuzzRemovals()[0]
+	unknown.Kind = entity.RemoveClone + 1
+	f.Add(fuzzVersion[:], encodeRemoval(unknown))
+	specOnTruncate := fuzzRemovals()[0]
+	specOnTruncate.Clone = fuzzRemovals()[3].Clone
+	f.Add(fuzzVersion[:], encodeRemoval(specOnTruncate))
+	cloneWithoutSpec := fuzzRemovals()[3]
+	cloneWithoutSpec.Clone = nil
+	f.Add(fuzzVersion[:], encodeRemoval(cloneWithoutSpec))
 
 	f.Fuzz(func(t *testing.T, version, value []byte) {
 		var v entity.JournalVersion
@@ -126,6 +139,12 @@ func FuzzRemovalRecord(f *testing.F) {
 			t.Fatalf("value %x: accepted extent %+v, want offset and length no lower than zero", value, m.Extent)
 		}
 		vs := []entity.JournalVersion{v, m.FileVersion}
+		if m.Kind < entity.RemoveTruncate || m.Kind > entity.RemoveClone {
+			t.Fatalf("value %x: accepted kind %d, want one of truncate to clone", value, m.Kind)
+		}
+		if (m.Kind == entity.RemoveClone) != (m.Clone != nil) {
+			t.Fatalf("value %x: accepted kind %v with clone spec %t, want a spec on a clone only", value, m.Kind, m.Clone != nil)
+		}
 		if m.Clone != nil {
 			vs = append(vs, m.Clone.AsOf)
 		}
