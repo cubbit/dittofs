@@ -541,10 +541,13 @@ The header checksum **MUST** cover every other header field, the payload
 checksum included, so between them the two cover the whole record. An
 implementation **MUST NOT** exclude any header field from coverage.
 
-They are separate so that a scan can trust a record's boundaries without reading
-its payload: the header verifies on its own, and a scan reads the length from it
-and steps over a payload it has no reason to check, such as one wholly covered by
-a later record (below).
+They are separate so that a scan can trust a record's boundaries without first
+reading its payload: the header verifies on its own, and a scan reads the length
+from it and steps over a payload it has no reason to check, such as one wholly
+covered by a later record (below). Recovery's scan **MUST** read and verify the
+whole payload of every write and fill record it holds, and **MUST NOT** verify or
+report the payload of a record that is not held (below); a segment read by its
+catalog leaves its content payloads to the read that would serve them ([§2.4](#2.4%20The%20segment%20catalog)).
 
 **One payload checksum covers the whole payload**, so a record verifies only
 while every byte of its payload is intact. No operation frees or alters part of
@@ -756,7 +759,8 @@ second durable log of it: the record headers already are that log.
 A catalog describes records, not held extents; recovery applies precedence
 ([RFC 1 §4.3](rfc-1-journal.md#4.3%20Versions)) to decide what is held. Reading a catalog verifies the layout, not each
 payload, so corruption is caught at the first read rather than at open ([§2.3](#2.3%20Records),
-[§3.3](#3.3%20Torn%20and%20corrupt%20records)). A read **MUST** check the record header it finds against the catalog entry
+[§3.3](#3.3%20Torn%20and%20corrupt%20records)); a scan verifies the live payloads
+it reads ([§2.3](#2.3%20Records), [§3.1](#3.1%20Rebuilding)). A read **MUST** check the record header it finds against the catalog entry
 that sent it there; a mismatch is corruption of the catalog. Recovery makes
 that check at open for every entry it reads: the footer is what is wrong, so
 the segment is demoted to a scan, which indexes the record from its own header
@@ -1018,12 +1022,15 @@ alone, and **SHOULD** read catalogs where they verify:
 | Source | Cost at open | Available when |
 | --- | --- | --- |
 | **Segment catalogs** ([§2.4](#2.4%20The%20segment%20catalog)) | one small read per sealed segment, plus a scan of each active segment | a segment carries a verifying catalog |
-| **Scan** | reads enough of every segment to touch every record header | always |
+| **Scan** | reads every record header and every live payload of every segment | always |
 
-**Both MUST produce an identical index**; a catalog is an optimisation that any
-failure demotes to a scan, and a conformance check builds the index both ways and
-asserts equality ([RFC 1 §9](rfc-1-journal.md#9.%20Conformance)). A scan's cost grows with content held, and for densely
-packed small records approaches reading everything the journal holds.
+**Both MUST produce an identical index** wherever the records verify; a catalog
+is an optimisation that any failure demotes to a scan, and a conformance check
+builds the index both ways and asserts equality ([RFC 1 §9](rfc-1-journal.md#9.%20Conformance)). A record whose payload does not
+verify is dropped by the scan that reads it, while a catalog indexes it until
+the read that would serve it drops it ([§2.3](#2.3%20Records)); the sources need
+not agree on a segment holding one. A scan's cost grows with content held, and
+for densely packed small records approaches reading everything the journal holds.
 
 **The active segments are always scanned**, because they carry no footer; an
 active segment that was recycled still holds its old life's trailer bytes only
@@ -1286,7 +1293,10 @@ the catalog feeds every content kind, so the extent reads dirty.
 
 When a record is found not to verify, the journal **MUST** remove the extents it
 backs from the placement index, so that the journal no longer claims to hold
-them, and **MUST NOT** serve any byte from that record.
+them, and **MUST NOT** serve any byte from that record. On a segment the open
+scans, a write or fill record whose header verifies and whose payload does not
+is found at open, confined to itself, and reported as corrupt there; a record
+that is not held is not verified ([§2.3](#2.3%20Records)).
 
 For a record whose extent is known, that is the whole of the recovery action. A
 range that names no record also needs the metadata reconcile below. The action is
@@ -2198,9 +2208,9 @@ Three kinds of damage, each injected systematically, not by example.
 **Bit corruption.** One bit is flipped in turn in every region on disk, and
 each region has its own required outcome:
 
-- a record header or payload: caught at open by a scan, otherwise on the read
-  that would serve it; the extent is dropped and reported as data loss or as
-  repairable, by its offloaded bit ([§3.3](#3.3%20Torn%20and%20corrupt%20records)), or, for a header §3.3's scan finds corrupt,
+- a record header or live payload: caught at open by a scan, otherwise on the
+  read that would serve it; the extent is dropped and reported as data loss or
+  as repairable, by its offloaded bit ([§3.3](#3.3%20Torn%20and%20corrupt%20records)), or, for a header §3.3's scan finds corrupt,
   run through the engine's metadata reconcile ([§3.3](#3.3%20Torn%20and%20corrupt%20records));
 - a catalog entry, footer or trailer: recovery scans the segment instead
   ([§3.1](#3.1%20Rebuilding)) and no byte served changes;
@@ -2254,7 +2264,7 @@ assert *when* the journal notices, not *whether*:
 
 | Edit | Noticed | Outcome |
 | --- | --- | --- |
-| bytes of a record changed | on the read that serves it; not at open when a catalog is used ([§2.4](#2.4%20The%20segment%20catalog)) | the extent is dropped and reported ([§3.3](#3.3%20Torn%20and%20corrupt%20records)) |
+| bytes of a record changed | at open when the segment is scanned, otherwise on the read that serves it; not at open when a catalog is used ([§2.4](#2.4%20The%20segment%20catalog)) | the extent is dropped and reported ([§3.3](#3.3%20Torn%20and%20corrupt%20records)) |
 | a segment deleted | not by the journal | its extents are no longer held, and dirty ones resolve as **Lost** at the engine on read ([RFC 0 §6.1](rfc-0-data-lifecycle.md#6.1%20Resolution)) |
 | the `format` file removed or changed | at open | open fails ([§2.1](#2.1%20Layout), [§3.4](#3.4%20Unattachable%20files)) |
 | the whole directory deleted, emptied or replaced | at open, by the identity the caller expects ([§3.4](#3.4%20Unattachable%20files)) | open fails; no new journal is created until an operator acknowledges the loss |

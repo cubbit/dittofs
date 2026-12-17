@@ -669,9 +669,10 @@ test/journal/known.yaml  T7.12, T7.13, T7.15   entries removed and re-pointed
   segment's version does not define, a non-zero epoch, or a version counter or sequence number at
   the largest 64-bit value fails the open (R21, R22); a verifying `reconcile` or `reconciled`
   record fails it with `ErrNotImplemented` naming the kind and segment (D14, with its `decision:`
-  marker). The scanner's resync count is summed into `scan_resyncs` (R38, R66). The scan reads
-  headers only: a payload is read where a later subtask needs it (T7.3's header-only payloads,
-  T7.9's unproven tail, T7.13's copies), never for a record a later one wholly covers (R20).
+  marker). The scanner's resync count is summed into `scan_resyncs` (R38, R66). The walk reads
+  headers only; the kinds pass reads and verifies every live write and fill payload of the
+  segments the open scans, never one a later record wholly covers (R20). A catalogued segment
+  leaves its content payloads to the read that would serve them.
 - **Acceptance criteria:**
   - A journal written, closed and rebuilt by scan alone holds exactly the extents the reference
     model holds, with the same versions and records.
@@ -685,14 +686,16 @@ test/journal/known.yaml  T7.12, T7.13, T7.15   entries removed and re-pointed
     and no segment changes.
   - A torn slot before a verifying record in a stream's newest segment is stepped over by
     resynchronising, and `scan_resyncs` counts one.
-  - A rebuild of segments that are not the newest of a stream reads no payload byte (the seam
-    counts reads).
+  - A rebuild reads the payload of every live write and fill record in the segments it scans,
+    including those that are not the newest of a stream, and none of a record a later one wholly
+    covers (the seam counts reads).
 - **Tests:** scan-alone rebuild against the model over a seeded workload; shuffled-order and
   reader-count variants under `-race` (catches an order dependence or a race in the feed, R19);
   the kind-values and epoch rows (catches a skip by length, R21); the reconcile kinds (catches a
   kind decoded and ignored, D14); the `EIO` schedule on a segment read (catches a failed read
-  classed as zeros or as a bad record, R46); the torn slot (catches a resync not counted, R66); a seam read counter during rebuild (catches a
-  payload read, R20).
+  classed as zeros or as a bad record, R46); the torn slot (catches a resync not counted, R66); a
+  seam read counter during rebuild (catches a read of a covered record's payload, R20, and a
+  missing read of a live scanned one).
 
 ### T7.3 Rebuild by catalog
 
@@ -746,8 +749,8 @@ test/journal/known.yaml  T7.12, T7.13, T7.15   entries removed and re-pointed
   notes (the failed slot no record proves; the forward search's cost) go at the forward search.
   `FuzzOpen` (rule 2).
 - **Acceptance criteria:**
-  - In the newest segment, A and B synced, C written, A's payload corrupted: A is corruption, B is
-    held, C is cut as a torn tail.
+  - In the newest segment, A and B synced, C written, A's payload corrupted: the open verifies
+    the live payload and confines A as corruption, B is held, C is cut as a torn tail.
   - A zero slot with a verifying record after it is stepped over and reported as nothing; the
     same zeros below a later record's synced-through offset are corruption.
   - A segment named as a predecessor and truncated mid-record fails the open naming its missing
