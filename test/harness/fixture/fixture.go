@@ -92,10 +92,16 @@ type Server struct {
 }
 
 // Command is argv as a cell's test runs it, in dir with env added: on the
-// fixture's namespaced client, as the user dt runs as, or else as it is.
-func (s *Server) Command(argv []string, dir string, env []string) ([]string, error) {
+// fixture's namespaced client, as the user dt runs as, or without setpriv on
+// a root suite (whose caller runs it as root), or else as it is.
+func (s *Server) Command(argv []string, dir string, env []string, root bool) ([]string, error) {
 	if s.clients == nil {
 		return argv, nil
+	}
+	if root {
+		// Without setpriv: the caller supplies root and environment (sudoIn
+		// when dt runs as a user, or the inherited environment as root).
+		return s.clients.enter(1, dir, argv...), nil
 	}
 	return s.clients.asUser(argv, dir, env)
 }

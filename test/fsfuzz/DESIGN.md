@@ -39,7 +39,8 @@ after which earlier operation, while which lock is held by whom.
 - **Minimised:** a failing round is replayed, then shrunk one step at a time to the smallest
   plan that still diverges the same way, and that plan is what is reported.
 - **Registered with `dt`** as suite `fs-fuzz`: nightly on a random block of rounds, with its
-  SMB reference control; the DittoFS base cell stays off the schedule until the node serves SMB.
+  SMB and NFS reference controls and the NFS DittoFS cell; the DittoFS SMB base cell stays
+  off the schedule until the node serves SMB.
 
 ### Protocols and references
 
@@ -294,7 +295,8 @@ Rules:
 
 The DittoFS side is built from the checkout under test, as the user, by `dt` into `{bin}`
 ([RFC 29 §3](../../docs/internals/rfcs/rfc-29-test-harness.md#Getting%20%60dt%60): root never runs `go build`).
-While the node serves no SMB, that side is reported not run.
+While the node serves no SMB, the SMB side is reported not run; the NFS side runs against
+the node's NFSv3 server.
 
 So that the fixture and the comparer can be tested before that, `--dut ref` runs the
 reference server against a second, independent reference server: the same image, its own
@@ -1406,12 +1408,14 @@ are gone is not used to stop a running server.
 
 ### 12.2 Known divergences and the corpus
 
-- `test/fsfuzz/known-smb.yaml` lists accepted divergences, one entry per signature and mount
-  option scope, each with a `reason` and either an `issue` (a number or a URL) or, when
-  DittoFS differs by design, a `spec` citing the rule it follows (`spec: RFC 22 §12.2`).
+- `test/fsfuzz/known-smb.yaml` and `test/fsfuzz/known-nfs.yaml` list accepted divergences,
+  one entry per signature and mount option scope for their protocol, each with a `reason`
+  and either an `issue` (a number or a URL) or, when DittoFS differs by design, a `spec`
+  citing the rule it follows (`spec: RFC 22 §12.2`).
   `run` refuses a file with an entry that has neither, an issue that is neither a number nor
   a URL, a field it does not know, a signature and `where` listed twice, or a `where` key or
-  value outside the protocol's mount domain.
+  value outside the protocol's mount domain. An explicit `--known` path that does not exist
+  is refused; a DittoFS side's default protocol file may be absent and loads as empty.
   An entry excuses that signature only under the mount options it names, and only for a
   signature it names exactly, per RFC 29's grading rule that a known-failure entry
   names one check, not a class of outcomes. `where` is a map of option to value, as RFC 29
@@ -1440,9 +1444,12 @@ are gone is not used to stop a running server.
 
 ### 12.3 Under `dt`
 
-`fs-fuzz` is a suite of [RFC 29](../../docs/internals/rfcs/rfc-29-test-harness.md)'s registry, with needs
-`[linux, root, docker, smb-client]` and a fixture that brings up §3's DC, reference and DittoFS and
-mounts both shares. It reports one JUnit test case per round (`fs-fuzz/round-<N>`), graded by `dt`
+`fs-fuzz` is a suite of [RFC 29](../../docs/internals/rfcs/rfc-29-test-harness.md)'s registry.
+Its SMB options need `[linux, root, docker, smb-client]` and a fixture that brings up §3's DC,
+reference and DittoFS and mounts both shares; its NFS options need `[linux, root, knfsd,
+nfs-client, rpcbind]` (the `knfsd` control also needs `port:2049`) and export the reference
+beside the DittoFS share. It reports one JUnit
+test case per round (`fs-fuzz/round-<N>`), graded by `dt`
 like every other suite: `run --junit FILE` writes each round as a JUnit test case, which the
 suite's `junit` format reads. A round that passed, or met only known divergences, passes; one
 with a new divergence fails, its message the signature, the step and §11.4's report directory;
@@ -1459,7 +1466,10 @@ when minimisation completed; `original.plan` is written before it, and the repor
 its generator version and its commit. The block's size is the measured round cost fitted into
 the cell's budget. With `--stop`, the rounds after the first divergence are not reported as not
 run, because the run exits 1 on that divergence rather than finishing the block. The DittoFS
-base cell stays not run, and off the workflow's schedule, until the node serves SMB.
+base cell stays not run, and off the workflow's schedule, until the node serves SMB. The NFS
+DittoFS cell `fs-fuzz/nfs` runs a fixed 50-round NFSv3 block against a DittoFS share beside
+the knfsd reference, starting non-blocking and stopping at the first untriaged divergence;
+new divergences are triaged under #8090.
 
 At the end of a `run`, a mount-option coverage table is written to
 `{reports}/mount-options.txt` and its path is printed: for every option and value the run's
@@ -1558,8 +1568,9 @@ Each step ships on its own and is useful alone.
 6. **The rest of §7.** Truncate, fallocate, lseek, copy, clone, rename, link, xattrs, times;
    the `posix` profile with `chmod` and `chown`.
 7. **Minimisation.** Replay, step removal, parameter shrinking, reports.
-8. **Harness.** The `fs-fuzz` suite, `known-smb.yaml`, the corpus, JUnit results. The SMB
-   control runs nightly on a random block of rounds; the DittoFS base cell waits for the node.
+8. **Harness.** The `fs-fuzz` suite, `known-smb.yaml`, `known-nfs.yaml`, the corpus, JUnit
+   results. The SMB and NFS controls run nightly, the NFS DittoFS cell runs nightly
+   non-blocking, and the SMB DittoFS base cell waits for the node.
 
 Generator version 1 is released at the end of step 6, once every operation it draws exists;
 until then the generator is unreleased and may change freely.

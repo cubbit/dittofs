@@ -68,11 +68,17 @@ func (c *clients) server() string { return c.subnet + ".1" }
 // in is argv run as root in client i's namespaces, in directory wd when it
 // isn't "".
 func (c *clients) in(i int, wd string, argv ...string) []string {
+	return asRoot(c.enter(i, wd, argv...)...)
+}
+
+// enter is argv run in client i's namespaces without changing whom it runs
+// as: the caller wraps it in asRoot or asUser as needed.
+func (c *clients) enter(i int, wd string, argv ...string) []string {
 	enter := []string{"nsenter", "--net=/run/netns/" + c.name(i), "--mount=" + c.ns(i, "mnt"), "--uts=" + c.ns(i, "uts")}
 	if wd != "" {
 		enter = append(enter, "--wd="+wd)
 	}
-	return asRoot(append(append(enter, "--"), argv...)...)
+	return append(append(enter, "--"), argv...)
 }
 
 // ns is the file that keeps client i's mount or UTS namespace.

@@ -9,7 +9,8 @@ also holds names nothing created yet.
 The protocol is separate from the tool. `--proto smb` runs domain users over cifs against a
 Samba reference; `--dut ref` compares that reference against a second reference server, which
 is the fixture's and comparer's control. The DittoFS SMB cell is reported not run until the
-node serves SMB. `--proto nfs` exports a local filesystem through knfsd and mounts it beside the reference (or DittoFS); NFSv3 and the reference control run today.
+node serves SMB. `--proto nfs` exports a local filesystem through knfsd and mounts it beside
+the reference (or DittoFS); NFSv3 runs the reference control and DittoFS cell nightly.
 
 Linux only, as root. SMB needs `docker` (or `podman`), `mount.cifs` and `keyutils`, with
 `kinit` for `--auth krb5`. NFS needs the kernel NFS server (`nfs-kernel-server`/`exportfs`),
@@ -34,8 +35,10 @@ go build -o /var/tmp/fsfuzz-bin ./test/fsfuzz/cmd/fsfuzz   # as yourself, not ro
 /var/tmp/fsfuzz-bin fixture down --proto smb               # --proto nfs for an NFS fixture
 ```
 
-Nightly, `dt` runs `fs-fuzz/samba` on a random block of rounds. The log names the range and
-commit, and a failure names its round and the report directory. Replaying needs the fixture up
+Nightly, `dt` runs `fs-fuzz/samba` on a random block of rounds, `fs-fuzz/knfsd` as the NFSv3
+reference control, and `fs-fuzz/nfs` with DittoFS as the NFSv3 DUT. The random cells' log names
+the range and commit; dt's log records the commit for every cell, and a failure report names
+it too. A failure names its round and the report directory. Replaying needs the fixture up
 first (`fixture up --proto smb --dut ref`), then at that commit
 `fsfuzz run --proto smb --dut ref --gen <report's gen> --from <round> --count 1`, or from the
 report's `minimized.plan` when minimisation completed (`original.plan` is always there). An
@@ -49,8 +52,12 @@ directory under the same parent) reclaims a this-boot server a killed run left. 
 before a change to `ref.sh` keeps its old reference image, so rounds silently skip the options
 that change added: run `fixture down` and `fixture up` again, since `fixture up` rebuilds it.
 
-`fixture up --dut dfs` is the DittoFS side. It writes `env.json` with the reason dt reports
-the rounds not run, until the node serves SMB.
+`fixture up --proto smb --dut dfs` is the DittoFS SMB side. It writes `env.json` with the
+reason dt reports the rounds not run, until the node serves SMB. For NFS, `fixture up --proto
+nfs --vers 3 --dut dfs` takes `--dut-server`, `--dut-port` and `--dut-export` from the dt
+fixture. The nightly `fs-fuzz/nfs` cell runs inside dt's namespaced client and mounts the nfsd
+filesystem again there first (`mount -t nfsd nfsd /proc/fs/nfsd`), so the reference exports on
+the client's own network stack rather than the host's.
 
 Build both as yourself: the rest runs as root, and root running `go build` would leave root's
 files in your Go caches. The workers run the fuzzer under the domain users' uids, so it goes
@@ -79,6 +86,8 @@ included; `dt` grades 75 as not run), 2 the command could not start.
 
 - `known-smb.yaml` — accepted SMB divergences, one per signature, each with its reason and an
   issue, or a `spec` citing the rule for a by-design difference (DESIGN.md §12.2).
+- `known-nfs.yaml` — accepted NFS divergences, in the same format; the nightly `fs-fuzz/nfs`
+  cell passes it explicitly to `run`.
 - `corpus/` — minimised plans of fixed bugs, replayed with `run --plan`.
 
 | Package | What |

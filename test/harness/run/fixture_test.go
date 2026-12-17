@@ -26,13 +26,14 @@ import (
 // {mount} when mount is set. Each reset says which share in the cell's
 // output.
 type fakeServer struct {
-	stops    int
-	resets   int
-	err      error // what Stop reports
-	resetErr error // what Reset reports
-	mount    string
-	client   []string  // what Command puts before a command, as a client would
-	out      io.Writer // the cell's output
+	stops      int
+	resets     int
+	err        error // what Stop reports
+	resetErr   error // what Reset reports
+	mount      string
+	client     []string  // what Command puts before a command, as a client would
+	clientRoot bool      // the root flag Command was last called with
+	out        io.Writer // the cell's output
 }
 
 func (f *fakeServer) Placeholders() map[string]string {
@@ -50,7 +51,8 @@ func (f *fakeServer) Reset(_ context.Context, share string) error {
 	return f.resetErr
 }
 
-func (f *fakeServer) Command(argv []string, _ string, _ []string) ([]string, error) {
+func (f *fakeServer) Command(argv []string, _ string, _ []string, root bool) ([]string, error) {
+	f.clientRoot = root
 	return append(slices.Clone(f.client), argv...), nil
 }
 
@@ -285,6 +287,51 @@ func TestCommandOnTheClient(t *testing.T) {
 	rep, out := runTarget(t, root, r, "c", false, start)
 	if o := rep.Outcomes[0]; o.Result != report.Passed || !strings.Contains(out, "[dt] $ env ON_CLIENT=yes sh -c") {
 		t.Errorf("outcome %+v\n%s", o, out)
+	}
+}
+
+// A root suite's command runs as root on the fixture's client: the fixture
+// is told to keep root, and dt's root wrapper carries it through sudo.
+func TestRootCommandOnTheClient(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("namespaced clients are Linux's")
+	}
+	fakeSudo(t)
+	// mount.nfs satisfies the nfs-client need the fixture implies; nsenter
+	// passes through the separator so the real wrapper runs without namespaces.
+	tools := t.TempDir()
+	for name, body := range map[string]string{
+		"mount.nfs": "#!/bin/sh\nexit 0\n",
+		"nsenter":   "#!/bin/sh\nsep=0\nfor a; do if [ \"$a\" = -- ]; then sep=1; break; fi; done\n[ \"$sep\" = 1 ] || exit 2\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n",
+	} {
+		if err := os.WriteFile(filepath.Join(tools, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", tools+string(os.PathListSeparator)+os.Getenv("PATH"))
+	server := &fakeServer{client: []string{"nsenter", "--"}}
+	start, _ := fakeFixture(t, func(context.Context) (fixtureServer, error) { return server, nil })
+	root, r := repo(t, `suites:
+  c:
+    cmd: "true"
+    needs: [root]
+    fixture: { profile: memory, nfs: export, client: namespace }
+`, withBins(map[string]string{"go.mod": goModule["go.mod"]}))
+	rep, out := runTarget(t, root, r, "c", false, start)
+	if o := rep.Outcomes[0]; o.Result != report.Passed {
+		t.Fatalf("outcome %+v\n%s", o, out)
+	}
+	if !server.clientRoot {
+		t.Error("the fixture's Command was not told the suite runs as root")
+	}
+	line := ""
+	for _, l := range strings.Split(out, "\n") {
+		if strings.HasPrefix(l, "[dt] $ ") && strings.HasSuffix(l, "nsenter -- true") {
+			line = l
+		}
+	}
+	if line == "" || !strings.Contains(line, "sudo -n env -C ") || strings.Index(line, "sudo -n env -C ") > strings.Index(line, "nsenter -- true") {
+		t.Errorf("root command not wrapped through sudo and nsenter in order:\n%s", out)
 	}
 }
 

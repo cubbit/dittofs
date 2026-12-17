@@ -137,8 +137,8 @@ func TestJUnitRounds(t *testing.T) {
 }
 
 // A reference control starts with no known list, so a DittoFS divergence cannot
-// hide a control failure; an explicit file still applies, and a DittoFS side
-// reads its protocol's list.
+// hide a control failure; an explicit file still applies, is checked against
+// the protocol's mount domain, and a DittoFS side reads its protocol's list.
 func TestLoadKnown(t *testing.T) {
 	repo := t.TempDir()
 	known := filepath.Join(repo, "test", "fsfuzz", "known-smb.yaml")
@@ -152,11 +152,24 @@ func TestLoadKnown(t *testing.T) {
 	if err != nil || got != nil {
 		t.Errorf("ref with no explicit file = %v, %v; want nil, nil", got, err)
 	}
+	if got, err := loadKnown("dfs", "nfs", "", repo); err != nil || got == nil {
+		t.Errorf("dfs nfs known: %v, %v", got, err)
+	}
 	if got, err := loadKnown("dfs", "smb", "", repo); err != nil || !got.Match("x", nil) {
 		t.Errorf("dfs default path = %v, %v; want the entry", got, err)
 	}
 	if got, err := loadKnown("ref", "smb", known, repo); err != nil || !got.Match("x", nil) {
 		t.Errorf("ref with an explicit file = %v, %v; want the entry", got, err)
+	}
+	if _, err := loadKnown("dfs", "nfs", filepath.Join(repo, "missing.yaml"), repo); err == nil {
+		t.Error("a missing explicit known file was accepted")
+	}
+	bad := filepath.Join(repo, "bad-nfs.yaml")
+	if err := os.WriteFile(bad, []byte("divergences:\n  - signature: stat:size:dir\n    reason: accepted\n    issue: \"#1\"\n    where: {cache: strict}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadKnown("dfs", "nfs", bad, repo); err == nil || !strings.Contains(err.Error(), "not a nfs mount value") {
+		t.Errorf("a where outside the NFS mount domain: %v", err)
 	}
 }
 
