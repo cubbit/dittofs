@@ -742,13 +742,14 @@ pkg/journal/
   including those that fell out, and `Place(found at open)` for E7 (R46). The counters
   `corrupt_extents` (labelled `outcome` = `data_loss` or `repairable`) and `stale_extents`. A
   record already named by a loss record, in the ring or appended in this process, is not named
-  again (R47). The counter `acknowledged_extents`, labelled `outcome` the same way, counts the
-  extents an operator's acknowledgement of an unread range drops; `corrupt_extents` counts only
-  extents whose record failed verification. `Lose` calls nothing outside the journal (R45). In
+  again (R47). The counter `acknowledged_extents`, labelled `outcome` as `corrupt_extents` is,
+  counts the extents an operator's acknowledgement of an unread range drops; `corrupt_extents`
+  counts only extents whose record failed verification. `Lose` calls nothing outside the journal (R45). In
   `internal/durability/generation.go`: the per-directory registry of D7, with the failed-sequence
-  list R34 and R83 share and the generation drawn from it, `Generation() uint64`, and its raising inside `Lose`: by one for a corrupt or acknowledged extent
-  whose bit was unset, never for a corrupt extent whose bit was set or a stale one; and
-  `RaiseWindow()` for a failed window, once per window, which T6.4 and T6.6 call. The raise
+  list R34 and R83 share and the generation drawn from it, and `Generation() uint64`. `Lose`
+  raises the generation by one for a corrupt or acknowledged extent whose bit was unset, never
+  for a corrupt extent whose bit was set or a stale one. `RaiseWindow()` raises it for a failed
+  window, once per window; T6.4 and T6.6 call it. The raise
   happens before the event is published and before a failing `Sync` returns. The `decision:` and
   `ponytail:` markers of D7 sit here.
 - **Acceptance criteria:**
@@ -763,8 +764,8 @@ pkg/journal/
   - `Lose` for a sequence number a loss record already names appends nothing and publishes
     nothing.
   - `corrupt_extents` is labelled `data_loss` when the bit was unset and `repairable` when set,
-    an acknowledged loss moves `acknowledged_extents`, labelled the same way, and not
-    `corrupt_extents`, and a stale loss moves `stale_extents`.
+    an acknowledged loss moves `acknowledged_extents` and not `corrupt_extents`, and a stale
+    loss moves `stale_extents`.
   - With the journal at its maximum, a loss record is appended from the headroom.
   - A deferred loss appends no record, still drops the extent, raises the generation, publishes
     the event marked deferred and, if synced, is yielded by `Since` until `Settle` covers it.
