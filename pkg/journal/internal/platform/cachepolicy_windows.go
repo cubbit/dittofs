@@ -228,13 +228,23 @@ func probeVolume(c calls, dir string) (cacheProbe, error) {
 	return p, gatherErr
 }
 
-// checkDirVolume decides whether the volume of dir may hold a journal: it
-// gathers the verdict's inputs through the table c with probeVolume and
-// runs checkCacheProbe on them, so the refusal of RFC 28 Appendix A — a
-// volume whose write-cache buffer flushing is turned off by policy — is
-// answered at Init and at open. A gather error is returned as itself, never
-// as a refusal.
+// checkDirVolume decides whether dir and its volume may hold a journal under
+// RFC 28 Appendix A, through the table c: first the compression rule, on the
+// attributes of dir and its files that probeCompression reads, then the
+// write-cache rule — a volume whose write-cache buffer flushing is turned
+// off by policy — on the inputs probeVolume gathers, so both are answered at
+// Init and at open. A gather error is returned as itself, never as a
+// refusal.
 func checkDirVolume(c calls, dir string) error {
+	dirAttrs, files, err := probeCompression(c, dir)
+	if err != nil {
+		return err
+	}
+
+	if err := checkCompression(dir, dirAttrs, files); err != nil {
+		return err
+	}
+
 	p, err := probeVolume(c, dir)
 	if err != nil {
 		return err

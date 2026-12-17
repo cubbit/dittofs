@@ -3,7 +3,8 @@ package platform
 import "golang.org/x/sys/windows"
 
 // calls is the table of system calls the storage makes on a file's handle or
-// on the directory's, and checkDirVolume makes on the directory's volume.
+// on the directory's, and checkDirVolume makes on the directory, its files
+// and its volume.
 // Each entry is the golang.org/x/sys/windows function itself, never a
 // wrapper, and an argument the call takes as a command is passed as data, so
 // a test that swaps the table sees each call with its arguments as Windows
@@ -68,6 +69,7 @@ type calls struct {
 		bytesReturned *uint32,
 		overlapped *windows.Overlapped,
 	) error
+	getFileAttributes func(name *uint16) (uint32, error)
 }
 
 // realTable is the table NewOS gives every OS.
@@ -83,6 +85,7 @@ var realTable = calls{
 	getVolumeNameForVolumeMountPoint: windows.GetVolumeNameForVolumeMountPoint,
 	getDiskFreeSpaceEx:               windows.GetDiskFreeSpaceEx,
 	deviceIoControl:                  windows.DeviceIoControl,
+	getFileAttributes:                windows.GetFileAttributes,
 }
 
 // unsynced returns c with FlushFileBuffers answering at once, without

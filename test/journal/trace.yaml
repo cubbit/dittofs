@@ -24,10 +24,10 @@ rfc1 / 9.4 / A / "unsuitable storage refused":
   reason: 'Init and Open refuse what epic 3''s Appendix A probes reject'
 rfc1 / 9.4 / A / "compressed directory refused":
   owner: epic 7
-  reason: 'Init and Open refuse what epic 3''s Windows probe (T3.12) rejects: a compressed directory'
+  reason: 'the probe half lives outside the conformance package: platform''s TestCheckCompression pins the verdict on every platform, and TestCheckDirRefusesNTFSCompression sets real NTFS compression on a directory and asserts the check Init and Open run refuses it with ErrUnsuitableStorage naming the directory and the rule, the attribute left set. Not asserted here: Init and Open themselves refusing on Windows, and Init creating no file, which land with the conformance suite''s Windows run'
 rfc1 / 9.4 / A / "compressed segment refused":
   owner: epic 7
-  reason: 'Open refuses what epic 3''s Windows probe (T3.12) rejects: a compressed segment'
+  reason: 'the probe half lives outside the conformance package: platform''s TestCheckCompression pins the verdict on every platform, and TestCheckDirRefusesNTFSCompression sets real NTFS compression on one segment of an uncompressed directory and asserts the check Open runs refuses it with ErrUnsuitableStorage naming the segment and the rule, the attribute left set. Not asserted here: Open itself refusing on Windows, which lands with the conformance suite''s Windows run'
 rfc1 / 9.4 / A / "a failed number is never issued again":
   owner: epic 7
   reason: 'T7.6 rebuilds the counters at reopen; the row''s test lands with it'
