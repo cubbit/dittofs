@@ -47,12 +47,15 @@ interrupted NFS `run` stops the fixture, so bring it up again before replaying. 
 cells, `rounds.txt` carries the same range, commit and replay line. Replay the reference
 control with `fixture up --proto nfs --vers 3 --dut ref`, then
 `fsfuzz run --proto nfs --dut ref --gen <report's gen> --from <round> --count 1` (or
-`--plan <report>/original.plan`), then `fixture down --proto nfs`. Replay the DittoFS cell on
-its own fixture (`fixture up --proto nfs --vers 3 --dut dfs --dut-server S --dut-port P
---dut-export /export`), then `fsfuzz run --proto nfs --dut dfs --known
-test/fsfuzz/known-nfs.yaml --gen <report's gen> --from <round> --count 1`, or the simplest
-faithful route: check out the logged commit, set the cell's `from` and `n` to the logged
-round and 1, and run `dt run fs-fuzz/nfs/3`. The
+`--plan <report>/original.plan`), then `fixture down --proto nfs`. For the DittoFS cell the
+faithful route is `dt`: check out the logged commit, replace the cell's `n=150` with `n=1`
+and its random `from=` assignment with the logged round in the `fs-fuzz/nfs` command, then
+run `dt run fs-fuzz/nfs/3`, which provides the fixture's DittoFS share (`squash: none`, users
+20001-20003 and gids 21000, 21002, 21003), namespaced client and reference knfsd. By hand,
+after bringing up that share, run `fixture up --proto nfs --vers 3 --dut dfs --dut-server S
+--dut-port P --dut-export /export` (S and P from the share), then
+`fsfuzz run --proto nfs --dut dfs --known test/fsfuzz/known-nfs.yaml --gen <report's gen>
+--from <round> --count 1` or `--plan <report>/original.plan`. The
 DittoFS base cell is skipped by the scheduled workflow until the node serves SMB; run by hand, it
 reports not run instead. A cancelled or timed-out NFS `fixture up` or `run` stops the fixture's
 kernel nfsd and removes its exports before exiting; a later NFS `fixture up` (with any state

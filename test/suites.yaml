@@ -1163,29 +1163,32 @@ suites:
         # decision: 900 rounds. Hosted nightly samples of the 50-round block
         # measured 0.52 and 0.70 s a round, with ~11 s of probes and ~0.3 s for
         # fixture up; 900 at the slower figure is ~10.5 min, inside the 10-15
-        # minute nightly budget. The random start and --stop match the samba
-        # control, and the timeout covers a block plus stability replays.
+        # minute nightly budget. The sizes are for hosted runners: a local ref
+        # cell measured 2.88 s a round. The random start and --stop match the
+        # samba control, and the timeout covers a block plus stability replays.
         # decision: v3 first in the nightly matrix. The v4.0/v4.1 fixture
         # mounts work, but the matrix adds them (spelled 4.0 and 4.1) only
-        # after a ditto 50-round run's wall time fits the nightly budget
+        # after the DittoFS cell's wall time on v4 fits the nightly budget
         # (#8159). The DittoFS NFS cell runs v3 nightly; v4 waits until the
         # matrix adds it.
         matrix: { nfs: ["3"] }
         cmd:
           - install -m 0755 {bin}/fsfuzz /var/tmp/fsfuzz-bin
           - /var/tmp/fsfuzz-bin fixture up --proto nfs --vers {nfs} --dut ref
-          - { sh: 'n=900; r=$(od -An -N4 -tu4 /dev/urandom) || exit 1; from=$(( r % 1000000000 + 1 )); c=$(git describe --always --abbrev=9 --dirty --exclude=\* 2>/dev/null) || c=unknown; mkdir -p {out}/fs-fuzz || exit 1; echo "fs-fuzz: rounds $from..$((from + n - 1)) at $c; replay a failure from its report at that commit (gen and commit inside): fsfuzz fixture up --proto nfs --vers {nfs} --dut ref, then fsfuzz run --proto nfs --dut ref --gen G --from N --count 1, or fsfuzz run --proto nfs --dut ref --plan <report>/original.plan; fsfuzz fixture down --proto nfs after" | tee {out}/fs-fuzz/rounds.txt; exec /var/tmp/fsfuzz-bin run --proto nfs --dut ref --from "$from" --count "$n" --minimise=false --stop --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml' }
+          - { sh: 'n=900; r=$(od -An -N4 -tu4 /dev/urandom) || exit 1; from=$(( r % 1000000000 + 1 )); c=$(git describe --always --abbrev=9 --dirty --exclude=\* 2>/dev/null) || c=unknown; mkdir -p {out}/fs-fuzz || exit 1; echo "fs-fuzz: rounds $from..$((from + n - 1)) at $c; replay a failure from its report at that commit (gen and commit inside): fsfuzz fixture up --proto nfs --vers 3 --dut ref, then fsfuzz run --proto nfs --dut ref --gen G --from N --count 1, or fsfuzz run --proto nfs --dut ref --plan <report>/original.plan; fsfuzz fixture down --proto nfs after" | tee {out}/fs-fuzz/rounds.txt; exec /var/tmp/fsfuzz-bin run --proto nfs --dut ref --from "$from" --count "$n" --minimise=false --stop --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml' }
           - /var/tmp/fsfuzz-bin fixture down --proto nfs
         needs: [linux, root, knfsd, nfs-client, rpcbind, "port:2049"]
         blocking: false
         timeout: { test: 20m, cell: 25m }
       nfs:
-        # decision: 150 rounds. A local clean sample took 19.8 s a round and
-        # 2.1 s for fixture up on this host, whose ref cell measured 2.88 s a
-        # round against hosted nightly samples of 0.52-0.70 s; sized at the
-        # slower end within the 10-15 minute nightly budget, and re-size from
-        # dt history once hosted samples land.
-        # --stop ends the block at the first untriaged divergence. The
+        # decision: 150 rounds, from a local clean 4-round sample of 19.8 s a
+        # round (measurement-only known file) and 2.1 s for fixture up on a
+        # host whose ref cell measured 2.88 s a round against hosted nightly
+        # samples of 0.52-0.70 s. Scaling by the ref ratio gives ~4.8 s a round
+        # hosted, so 150 rounds are ~12 min inside the 10-15 minute budget;
+        # re-size from dt history once a hosted DittoFS sample lands.
+        # --stop ends the block at the first untriaged divergence; until #8090
+        # records the size:dir divergences it stops at round 1 each night. The
         # namespaced client gives the reference its own rpcbind and statd
         # beside the DittoFS share, which registers on the host's rpcbind.
         # decision: the reference knfsd mounts its nfsd filesystem again inside
@@ -1221,7 +1224,10 @@ suites:
           - /var/tmp/fsfuzz-bin fixture down --proto nfs
         needs: [linux, root, knfsd, nfs-client, rpcbind]
         blocking: false
-        timeout: { test: 20m, cell: 25m }
+        # The estimate above is ~12 min on hosted runners; 30m covers it with
+        # headroom for a slower DittoFS round or a divergence's stability
+        # replays until a hosted sample replaces the estimate.
+        timeout: { test: 30m, cell: 35m }
 
   # Each platform's own client mounts the fixture's share over SMB, and the workloads run over the
   # mount. The suite itself runs on linux, and also sees its blocks reach the bucket.

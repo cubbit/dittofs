@@ -1496,9 +1496,10 @@ its generator version and its commit. The block's size is the measured round cos
 the cell's budget. With `--stop`, the rounds after the first divergence are not reported as not
 run, because the run exits 1 on that divergence rather than finishing the block. The DittoFS
 base cell stays not run, and off the workflow's schedule, until the node serves SMB. The NFS
-cells `fs-fuzz/knfsd` and `fs-fuzz/nfs` run random blocks sized from measured cost, the
-DittoFS cell against a DittoFS share beside the knfsd reference, starting non-blocking and
-stopping at the first untriaged divergence; new divergences are triaged under #8090.
+cells `fs-fuzz/knfsd` and `fs-fuzz/nfs` run random blocks sized from measured cost. The
+reference control compares knfsd with itself; the DittoFS cell compares a DittoFS share
+beside it, starts non-blocking and stops at the first untriaged divergence; new divergences
+are triaged under #8090.
 
 At the end of a `run`, a mount-option coverage table is written to
 `{reports}/mount-options.txt` and its path is printed: for every option and value the run's
@@ -1610,7 +1611,8 @@ until then the generator is unreleased and may change freely.
    round, and the nightly SMB block is 900 rounds, sized from the slower one within the
    30-minute test limit (§12.3). The NFS reference control runs 900 rounds from hosted
    samples of 0.52 and 0.70 s a round; the NFS DittoFS cell runs 150 rounds from a local
-   clean sample of 19.8 s a round, with a much slower ref cell (2.88 s) than the hosted one.
+   clean 4-round sample of 19.8 s a round, scaled by the hosted/local ref ratio to ~4.8 s a
+   round hosted (~12 min for 150 rounds), pending a hosted DittoFS sample.
 2. **Which combinations of profile and authentication** a scheduled run covers. The nightly
    control runs the defaults, `--auth ntlm --profile sd`; every one of the four is runnable by
    hand, and a scheduled krb5 or posix combination is still open (§12.3).
