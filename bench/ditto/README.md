@@ -125,7 +125,12 @@ the matrix at 1 and 8 threads (8 scored points), the six small-file points, and 
 with 1 and 4 threads. The full 90–100 GiB points are impossible for the S3-backed mounts, whose
 write also lands in the cache and the object store on the same data disk; the guard counts both
 copies. With the compact set a system's night fits beside the core comparison; the core `nfs`
-comparison keeps the full set.
+comparison keeps the full set. An explicit `BIG_LIST` replaces the compact 30 GiB pair and is run
+as given everywhere, including the core `nfs` comparison, so passing the full list also sends the
+90–100 GiB points to compact pairs (trim it to the compact points when competitors run). A list
+missing either `30g:1` or `30g:4` leaves a compact comparison's large-writes area "not measured",
+so it has no figure and the run fails; when `nfs-v41` is in `COMPARISONS` this loses a core
+figure.
 
 Targets and servers:
 
@@ -277,8 +282,9 @@ the same goes in the `perf-night` suite's `env`. With both comparisons and bigwr
 GB per target, three repeats take most of the night's 11-hour window, so a calibration week under
 `dt` also raises the suite's limit and stop beyond the normal night's (`timeout: { test: 12h }` and
 a `STOP_AFTER` to match, five minutes before it) — and if the host cannot fit the three repeats in,
-the week calibrates with `BIG_LIST` trimmed (say the 30 GB points alone), which leaves the trimmed
-points unflagged until a later calibration week measures them. A calibration night cut short is
+the week calibrates with `BIG_LIST` trimmed (exactly `30g:1 30g:4` when competitors run, so they
+do not pick up unscored points), which leaves the trimmed points unflagged until a later calibration
+week measures them. A calibration night cut short is
 counted by its complete repeats' rule: a comparison with a missing repeat contributes no area,
 figure or aggregate band for that night, though the points it did complete in every repeat still
 contribute theirs, so weeks that keep losing their last repeat trim `BIG_LIST` down rather than
