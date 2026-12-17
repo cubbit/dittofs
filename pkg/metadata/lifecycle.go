@@ -254,7 +254,7 @@ func (l Lifecycle) SyncMarks(ctx context.Context, j [16]byte) (marks []entity.Sy
 // decision: a re-initialised device rewrites no shard record here, as a
 // default node places no shard on a journal: every shard names the zero
 // identity. RecordJournalMovingShards is the call that does, for a node with
-// per-device journals; the installer calls this one until they can be on.
+// per-device journals.
 func (s *Store) RecordJournal(
 	ctx context.Context,
 	id [16]byte,

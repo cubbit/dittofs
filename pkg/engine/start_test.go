@@ -1383,6 +1383,22 @@ func startedWithRemovals(t *testing.T) (*starter, removals) {
 	return s, w
 }
 
+// After a Start whose device was refused, so no journal is open, a Bind of a
+// share being removed still answers ErrStale, as before per-device journals.
+func TestBindOfARemovedShareIsStaleWithNoJournalOpen(t *testing.T) {
+	s := newStarter(t, noRecord())
+	offloaded := s.removing(t, "offloaded", entity.TagOffloaded)
+	s.openErr = journal.ErrUnidentified
+
+	if err := s.e.Start(t.Context(), []engine.Share{s.one, offloaded}); err != nil {
+		t.Fatalf("Start over a refused device = %v, want nil", err)
+	}
+
+	if err := s.e.Bind(t.Context(), offloaded); !errors.Is(err, vfserr.ErrStale) {
+		t.Errorf("Bind of removed share %v with no journal open = %v, want ErrStale", offloaded.ID, err)
+	}
+}
+
 // A Bind of a share being removed answers ErrStale, opens no handle and
 // changes nothing, never a state change that reports it served.
 func TestBindOfARemovedShareIsStale(t *testing.T) {

@@ -317,7 +317,7 @@ rows' own assertions are RFC 8 §15's text; a row's requirement here names the l
   shards on a device. A share has many shards and `entity.TagRecord` is one
   per share, so one identity field could not show a share whose shards name two journals:
   `entity.TagRecord` gains `Journals [][16]byte`, the distinct identities the share's shards name,
-  which `Tags` reads in the View that already reads each shard's `rm` row.
+  which `TagsWithJournals` reads in the View that already reads each shard's `rm` row.
   `Start` matches it against the identity `JournalID` answers for each device. A zero identity is
   allowed only while `Deps.Devices` names one device, and binds to it, with no backfill since
   installations are new ones only, and a second device is added only once placement exists (the §6.1
@@ -325,8 +325,8 @@ rows' own assertions are RFC 8 §15's text; a row's requirement here names the l
   `Journals` lists no device's journal, zero included, is refused by name, and so is one whose
   `Journals` lists more than one identity, whatever the device count. The `Drop` of such a share
   forgets its tag in each device's journal that lists it, and waits while any device has no journal
-  open, since no placement says which journal holds it. The re-initialisation's
-  `RecordJournalMovingShards` rewrites, as a compare-and-swap on each, every shard whose primary names the replaced identity and that has no replica, in
+  open, since no placement says which journal holds it. With per-device journals on, the
+  re-initialisation's `RecordJournalMovingShards` rewrites, as a compare-and-swap on each, every shard whose primary names the replaced identity and that has no replica, in
   transactions of at most `K` keys each, the one that writes the new identity last (RFC 16 §3.2, RFC 6 §5.2); a shard with replicas is left as it is (RFC 10 §2.2). Whether the
   rewrite also resets the primary's join incarnation is open (RFC 16 §3.2). `ShareJournals(ctx, share)` on
   `Lifecycle` reads the same identities for the one share `Bind` attaches (T19.6), matched as `Start`
@@ -635,7 +635,7 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
   share read back after a restart, each journal's `Stats` naming its own tag only (catches a share on
   the wrong journal, R20); one device refused at the fake's `Open`, the other share serving (R21); a
   share naming a third identity refused by name, and a share whose two shards name the two devices'
-  journals refused by name (catches `Tags` reading one shard's identity, D5); with one device
+  journals refused by name (catches `TagsWithJournals` reading one shard's identity, D5); with one device
   refused, a `Bind` of the other device's share answered at once, and the refused device's open
   succeeding on the clock's retry while the other device's journal stays the one it served (catches
   an engine-wide `unsuitable` flag, a single retry, or a `publishOpened` that replaces the served

@@ -408,14 +408,15 @@ func TestADefaultBindIgnoresShardJournals(t *testing.T) {
 func TestADefaultStartIgnoresShardJournals(t *testing.T) {
 	f := enginetest.New(t)
 	f.RestartAfter(func() { f.Place(f.Share, journal.JournalID{0xee}) })
-	sh := f.E.Stats().Shares[f.Share.ID]
+	st := f.E.Stats()
+	sh := st.Shares[f.Share.ID]
 	if sh.Refused != nil {
 		t.Errorf("default Start refused a share naming a foreign journal: %v, want it served", sh.Refused)
 	}
 	if sh.Device != "" {
 		t.Errorf("Stats names served share %v's device %q, want none", f.Share.ID, sh.Device)
 	}
-	if got := f.E.Stats().Journals[f.Dir].TagShares[f.Share.Tag]; got != f.Share.ID {
+	if got := st.Journals[f.Dir].TagShares[f.Share.Tag]; got != f.Share.ID {
 		t.Errorf("device %s's tag %d is attached to share %v, want %v", f.Dir, f.Share.Tag, got, f.Share.ID)
 	}
 }
