@@ -15,6 +15,9 @@ const (
 	testMaxAge  = time.Minute
 )
 
+// testNow is the clock reading every offloadDue test decides at.
+var testNow = time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+
 // view is one share's view holding files.
 func view(files ...dirtyFile) shareView {
 	return shareView{Share: entity.NewShareID(), MaxAge: testMaxAge, Target: testTarget, Files: files}
@@ -37,7 +40,7 @@ func dueIDs(passes []offloadPass) []entity.FileID {
 // the row is a fresh small file, due by nothing.
 // Pressure makes every dirty file due.
 func TestOffloadDueTriggers(t *testing.T) {
-	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	now := testNow
 	fresh := now.Add(-time.Second) // well inside the maximum age
 
 	for _, c := range []struct {
@@ -66,7 +69,7 @@ func TestOffloadDueTriggers(t *testing.T) {
 
 // Under pressure every dirty file is due, whatever its bytes and age.
 func TestOffloadDueUnderPressureTakesEveryFile(t *testing.T) {
-	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	now := testNow
 	var files []dirtyFile
 	for i := range 10 {
 		files = append(files, dirtyFile{ID: entity.NewFileID(), Dirty: int64(i + 1), Oldest: now.Add(-time.Duration(i) * time.Second)})
@@ -79,14 +82,14 @@ func TestOffloadDueUnderPressureTakesEveryFile(t *testing.T) {
 }
 
 // A thousand small due files are gathered into passes, each offering at most
-// Workers block targets of dirty bytes through its limit, and every file is
-// in exactly one pass, oldest first.
+// Workers block targets of dirty bytes through its limit and filled to
+// exactly that, and every file is in exactly one pass, oldest first.
 func TestOffloadDueGathersSmallFilesWithinTheBound(t *testing.T) {
 	const (
-		files = 1000
-		size  = 300 << 10 // a small file's dirty bytes: under a block target
+		files = 1024
+		size  = 256 << 10 // a small file's dirty bytes: a whole fraction of the bound
 	)
-	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	now := testNow
 	stale := now.Add(-2 * testMaxAge)
 
 	// Handed newest first, so the passes' order is offloadDue's own.
@@ -130,7 +133,7 @@ func TestOffloadDueGathersSmallFilesWithinTheBound(t *testing.T) {
 // A file failing failingPasses times in a row is alone in its pass, beside
 // healthy files gathered into one; one failing a pass fewer is gathered.
 func TestOffloadDuePutsAFailingFileAlone(t *testing.T) {
-	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	now := testNow
 	stale := now.Add(-2 * testMaxAge)
 
 	failing := dirtyFile{ID: entity.NewFileID(), Dirty: 1, Oldest: stale.Add(time.Second), Failures: failingPasses}
@@ -154,7 +157,7 @@ func TestOffloadDuePutsAFailingFileAlone(t *testing.T) {
 // offers it as a sequence of passes; it is not gathered into the pass of an
 // older small file, which it would take past the bound.
 func TestOffloadDueBoundsALargeFile(t *testing.T) {
-	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	now := testNow
 	bound := int64(testWorkers) * testTarget
 	large := dirtyFile{ID: entity.NewFileID(), Dirty: 3 * bound, Oldest: now}
 	small := dirtyFile{ID: entity.NewFileID(), Dirty: 1, Oldest: now.Add(-2 * testMaxAge)}
@@ -175,7 +178,7 @@ func TestOffloadDueBoundsALargeFile(t *testing.T) {
 // landing in one.
 func TestOffloadDuePacksUnknownSizesAsATarget(t *testing.T) {
 	const files = 3 * testWorkers
-	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	now := testNow
 	var in []dirtyFile
 	for range files {
 		in = append(in, dirtyFile{ID: entity.NewFileID()})
@@ -195,7 +198,7 @@ func TestOffloadDuePacksUnknownSizesAsATarget(t *testing.T) {
 // Each share's files go into passes of their own, named for the share and
 // bounded by its own block target.
 func TestOffloadDueKeepsSharesApart(t *testing.T) {
-	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	now := testNow
 	a := view(dirtyFile{ID: entity.NewFileID(), Dirty: 1, Oldest: now.Add(-2 * testMaxAge)})
 	b := view(dirtyFile{ID: entity.NewFileID(), Dirty: 1, Oldest: now.Add(-2 * testMaxAge)})
 	b.Target = 2 * testTarget
@@ -212,5 +215,17 @@ func TestOffloadDueKeepsSharesApart(t *testing.T) {
 		if want := int64(testWorkers) * sv.Target; p.Limit != want {
 			t.Errorf("pass %d: limit %d, want %d", i, p.Limit, want)
 		}
+	}
+}
+
+// A pass bound of zero workers is taken as one, never as no bound or a pass
+// per file: two small due files share one pass of one block target.
+func TestOffloadDueFloorsWorkersAtOne(t *testing.T) {
+	stale := testNow.Add(-2 * testMaxAge)
+	sv := view(dirtyFile{ID: entity.NewFileID(), Dirty: 1, Oldest: stale}, dirtyFile{ID: entity.NewFileID(), Dirty: 1, Oldest: stale})
+
+	passes := offloadDue(testNow, journalStats{}, []shareView{sv})
+	if len(passes) != 1 || len(passes[0].Files) != 2 || passes[0].Limit != testTarget {
+		t.Errorf("offloadDue with zero workers: %+v, want one pass of both files, limit %d", passes, testTarget)
 	}
 }

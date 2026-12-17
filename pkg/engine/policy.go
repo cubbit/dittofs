@@ -48,7 +48,8 @@ type dirtyFile struct {
 	Dirty int64
 	// Oldest is the file's oldest dirty write; the zero time, as the
 	// journal's DirtyFiles answers after a rebuild, is older than any
-	// maximum age, so the file is due.
+	// maximum age, so the file is due. A caller without the journal's
+	// figure gives the file's oldest pending write, never the zero time.
 	Oldest   time.Time
 	Failures int // consecutive failed passes
 }
@@ -83,9 +84,10 @@ type offloadPass struct {
 // client's request for durability included, makes it due. Each share's due
 // files, oldest first, are gathered into passes of at most Workers block
 // targets of dirty bytes, a file of unknown size counted as one target; a
-// file failing failingPasses times or more in a
-// row has a pass of its own, so no block it fails shares another file's
-// bytes. It does no I/O and keeps no state.
+// file failing failingPasses times or more in a row has a pass of its own,
+// so no block it fails shares another file's bytes. Passes come share after
+// share: a caller wanting the oldest first across shares merges them by
+// their files' Oldest. It does no I/O and keeps no state.
 func offloadDue(now time.Time, s journalStats, shares []shareView) []offloadPass {
 	var passes []offloadPass
 

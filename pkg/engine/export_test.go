@@ -1116,5 +1116,5 @@ func (e *Engine) SetUploadWorkers(n int) { e.uploadWorkers = n }
 // offloaded pass, zero when f has nothing pending.
 func (e *Engine) StagedBytes(f entity.FileID) int64 { return e.files.staged(f) }
 
-// Offloaded zeroes f's staged-bytes count, as a pass's Done for f does.
-func (e *Engine) Offloaded(f entity.FileID) { e.files.offloaded(f) }
+// PassDone zeroes f's staged-bytes count, as a pass's Done for f does.
+func (e *Engine) PassDone(f entity.FileID) { e.files.offloaded(f) }

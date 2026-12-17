@@ -310,6 +310,10 @@ func (w *lockWaits) record(d time.Duration) {
 
 // staged is f's staged bytes, read under its entry's lock: zero when f has
 // nothing pending.
+//
+// decision: reached only from a test until the offload source, which fills
+// each dirty file's bytes from it, lands; it is here so Write's count has
+// its reader beside it.
 func (fs *files) staged(f entity.FileID) int64 {
 	fe := fs.lockOf(f)
 	if fe == nil {

@@ -34,7 +34,7 @@ func TestWriteCountsStagedBytes(t *testing.T) {
 		t.Errorf("StagedBytes after two writes of half a block target = %d, want %d", got, carver.MinBlockTarget)
 	}
 
-	u.e.Offloaded(f)
+	u.e.PassDone(f)
 	if got := u.e.StagedBytes(f); got != 0 {
 		t.Errorf("StagedBytes after the pass's Done = %d, want 0", got)
 	}
