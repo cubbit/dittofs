@@ -92,25 +92,50 @@ type unreadKey struct {
 	off     int64
 }
 
-// unreadRangeConditions is journal_range_unreadable for each unread range a
-// serving journal reports in segs, naming its segment and range, for the
-// journal id of device dir. The condition clears once the journal stops
-// reporting the range: a read, its 60 s re-read or an acknowledgement.
+// maxUnreadConditions is how many journal_range_unreadable conditions one
+// serving journal raises at most (RFC 8 §11.1's proposal): a failing device
+// can leave many ranges unread, and one condition each would flood the set.
+const maxUnreadConditions = 16
+
+// unreadRangeConditions is journal_range_unreadable for the unread ranges a
+// serving journal reports in segs, naming each one's segment and range, for
+// the journal id of device dir: at most maxUnreadConditions of them, for the
+// ranges lowest by segment and offset, the last giving how many it does not
+// list. A condition clears once the journal stops reporting its range: a
+// read, its 60 s re-read or an acknowledgement.
 func unreadRangeConditions(segs []journal.SegmentInfo, dir string, id journal.JournalID) []unreadRange {
-	var out []unreadRange
+	var ranges []journal.SegmentRange
 	for _, s := range segs {
 		for _, r := range s.UnreadRanges {
-			out = append(out, unreadRange{
-				key: unreadKey{journal: id, segment: s.ID, off: r.Off},
-				dir: dir,
-				c: Condition{
-					Name:    conditionJournalRangeUnreadable,
-					Subject: Subject{Scope: ScopeJournal, ID: hex.EncodeToString(id[:]), Name: dir},
-					Cause:   journal.ErrUnreadable,
-					Detail: fmt.Sprintf("segment %d at %d for %d bytes; reads of the files it holds fail until it reads or is acknowledged",
-						s.ID, r.Off, r.Len),
-				},
-			})
+			r.Segment = s.ID
+			ranges = append(ranges, r)
+		}
+	}
+	slices.SortFunc(ranges, func(a, b journal.SegmentRange) int {
+		return cmp.Or(cmp.Compare(a.Segment, b.Segment), cmp.Compare(a.Off, b.Off))
+	})
+	unlisted := max(len(ranges)-maxUnreadConditions, 0)
+	ranges = ranges[:len(ranges)-unlisted]
+	out := make([]unreadRange, len(ranges))
+	for i, r := range ranges {
+		detail := fmt.Sprintf("segment %d at %d for %d bytes; reads of the files it holds fail until it reads or is acknowledged",
+			r.Segment, r.Off, r.Len)
+		if unlisted > 0 && i == len(ranges)-1 {
+			noun := "range"
+			if unlisted > 1 {
+				noun = "ranges"
+			}
+			detail += fmt.Sprintf("; %d more unread %s not listed", unlisted, noun)
+		}
+		out[i] = unreadRange{
+			key: unreadKey{journal: id, segment: r.Segment, off: r.Off},
+			dir: dir,
+			c: Condition{
+				Name:    conditionJournalRangeUnreadable,
+				Subject: Subject{Scope: ScopeJournal, ID: hex.EncodeToString(id[:]), Name: dir},
+				Cause:   journal.ErrUnreadable,
+				Detail:  detail,
+			},
 		}
 	}
 	return out

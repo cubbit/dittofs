@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -56,4 +57,40 @@ func TestUnreadRaiseTimes(t *testing.T) {
 			t.Errorf("raiseTimes holds %d ranges %v after the window past their clearing, want none", len(r.m), r.m)
 		}
 	})
+}
+
+// TestUnreadRangeConditionsAreCapped holds RFC 8 §11.1's bound: of 17 unread
+// ranges a journal reports, out of segment order, 16 conditions are raised,
+// for the ranges lowest by segment and offset in that order, and the last one
+// raised gives the one range it does not list.
+func TestUnreadRangeConditionsAreCapped(t *testing.T) {
+	var segs []journal.SegmentInfo
+	// Segments 9 down to 1, two ranges each but the last, reported highest
+	// first: 17 ranges.
+	for seg := journal.SegmentID(9); seg >= 1; seg-- {
+		info := journal.SegmentInfo{ID: seg}
+		for off := int64(1); off >= 0; off-- {
+			if seg == 9 && off == 0 {
+				continue
+			}
+			info.UnreadRanges = append(info.UnreadRanges, journal.SegmentRange{Segment: seg, Off: off * 4096, Len: 64})
+		}
+		segs = append(segs, info)
+	}
+	got := unreadRangeConditions(segs, "dev", journal.JournalID{1})
+	if len(got) != 16 {
+		t.Fatalf("%d conditions from 17 unread ranges, want 16", len(got))
+	}
+	for i, r := range got {
+		want := unreadKey{journal: journal.JournalID{1}, segment: journal.SegmentID(i/2 + 1), off: int64(i%2) * 4096}
+		if r.key != want {
+			t.Errorf("condition %d names %+v, want %+v: the lowest by segment and offset, in order", i, r.key, want)
+		}
+	}
+	if last := got[15].c.Detail; !strings.Contains(last, "1 more unread range not listed") {
+		t.Errorf("the last condition's detail is %q, want it to give the 1 range not listed", last)
+	}
+	if first := got[0].c.Detail; strings.Contains(first, "not listed") {
+		t.Errorf("the first condition's detail is %q, want no count of ranges not listed", first)
+	}
 }
