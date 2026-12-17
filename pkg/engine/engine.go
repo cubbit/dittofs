@@ -121,7 +121,8 @@ type Engine struct {
 	// share is refused, and so is any a Bind brings later. mu guards it.
 	owed bool
 
-	block uint64 // the versions one raise of the version limit covers
+	block   uint64 // the versions one raise of the version limit covers
+	raising raises // the version limit raises running
 
 	// uploadWorkers is the pass bound, in block targets, offloadDue reads
 	// through journalStats.Workers.
@@ -130,7 +131,6 @@ type Engine struct {
 	// with the upload_workers setting once the node loads it into Settings,
 	// at no migration, since nothing persists it.
 	uploadWorkers int
-	raising       raises // the version limit raises running
 
 	// passing is the share passes in flight, which Close cancels and joins.
 	passing sharePasses
@@ -187,19 +187,19 @@ func New(d Deps) (*Engine, error) {
 	d.Content = fencedContent{d.Content, f}
 	d.Lifecycle = fencedLifecycle{d.Lifecycle, f}
 	e := &Engine{
-		fence:         f,
-		d:             d,
-		files:         newFiles(d.Clock),
-		done:          list.New(),
-		doneCap:       doneClones,
-		instance:      instanceID(),
-		busy:          map[entity.ShareID]struct{}{},
-		raised:        map[entity.ShardID]struct{}{},
-		ended:         make(chan struct{}),
-		stopping:      make(chan struct{}),
-		block:         cmp.Or(d.VersionBlock, defaultVersionBlock),
-		uploadWorkers: defaultUploadWorkers,
+		fence:    f,
+		d:        d,
+		files:    newFiles(d.Clock),
+		done:     list.New(),
+		doneCap:  doneClones,
+		instance: instanceID(),
+		busy:     map[entity.ShareID]struct{}{},
+		raised:   map[entity.ShardID]struct{}{},
+		ended:    make(chan struct{}),
+		stopping: make(chan struct{}),
+		block:    cmp.Or(d.VersionBlock, defaultVersionBlock),
 	}
+	e.uploadWorkers = defaultUploadWorkers
 	if e.d.FreeSpace == nil {
 		e.d.FreeSpace = freeSpace
 	}
