@@ -75,16 +75,16 @@ type fileEntry struct {
 	// pass, which offloadDue reads as the file's dirty bytes.
 	//
 	// ponytail: the count goes with the entry, which is dropped once the
-	// file's pending writes have all committed, about existence_age (1 s by
-	// default) after its last write; so a file that stages less than a
-	// block target between such pauses reaches only the max_age or pressure
-	// trigger. It is an estimate too: an overwrite counts twice and a
-	// truncate or deallocation does not lower it, so a file can be offered
-	// early, and a write replayed or rebuilt after a restart is not counted.
-	// Once the offload flag exists, keep the entry alive while the count is
-	// not zero on a share with offload on, and zero it when the file is
-	// removed; until then nothing zeroes it, and an entry would stay for
-	// every file ever written.
+	// file holds nothing pending: at most existence_age after its last
+	// write, and at once when an fsync commits it or another file's group
+	// commit takes it. So a file that stages less than a block target
+	// between those commits reaches only the max_age or pressure trigger.
+	// It is an estimate too: an overwrite counts twice and a truncate or
+	// deallocation does not lower it, so a file can be offered early, and
+	// a write replayed or rebuilt after a restart is not counted. Once the
+	// offload flag exists, keep the entry alive while the count is not zero
+	// and offload is on, and zero it when the file is removed; until then
+	// nothing zeroes it.
 	stagedBytes int64
 }
 
