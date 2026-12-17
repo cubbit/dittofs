@@ -1896,10 +1896,11 @@ func TestHeldRecallGoesToAnotherBoundSessionAtTheEnd(t *testing.T) {
 	answer(t, b, recallReply(t, rec, 0))
 }
 
-// A recall still on a connection bound when its session ends is not carried
-// to the client's next session: the client can still answer it there
-// (RFC 8881 section 2.10.6.2).
-func TestRecallInFlightAtTheEndIsNotCarried(t *testing.T) {
+// A recall still on a connection bound when its session ends, unanswered,
+// is carried to the client's next session: the sweep after the client's next
+// session sends it on that session's first slot at sequence ID 1, as pynfs's
+// DSESS9003 expects (RFC 8881 sections 2.10.6.2 and 18.37.3).
+func TestRecallInFlightAtTheEndIsCarried(t *testing.T) {
 	n := newDownNode(t)
 
 	a := client(t, n.addr)
@@ -1919,7 +1920,10 @@ func TestRecallInFlightAtTheEndIsNotCarried(t *testing.T) {
 
 	n.tick(t, protocol.SweepPeriod)
 
-	nothingRead(t, c)
+	rec := callOn(t, c, "C, the new session's back connection")
+	recalled(t, rec, h)
+	wantSlotSeq(t, "the carried recall", rec, 0, 1)
+	answer(t, c, recallReply(t, rec, 0))
 }
 
 // A recall the client answered NFS4ERR_DELAY, held for the sweep to send

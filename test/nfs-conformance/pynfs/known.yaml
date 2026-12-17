@@ -212,13 +212,6 @@
   category: env
   reason: 'pynfs omits it: the LAYOUTRETURN tests'' flags (pnfs) don''t include all, which the run selects'
   where: {minor: ["1", "2"]}
-- test: DSESS9003
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'A CB_RECALL left unanswered on a destroyed session is not sent again over the client''s new session, so the test gets no callback.'
-  issue: '#8194'
-  where: {minor: ["1", "2"]}
 - test: CALLBACK1
   status: fail
   fix: wontfix

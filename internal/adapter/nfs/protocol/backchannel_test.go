@@ -1050,3 +1050,44 @@ func TestSessionErrorWakesAWaitingSend(t *testing.T) {
 		t.Fatal("the waiting Send was never woken by the session error")
 	}
 }
+
+// A recall in flight on a connection still bound when its session is
+// destroyed, unanswered, goes to the client's next back channel: the client
+// destroyed the only session that could answer it, and the delegation
+// outlives the session (RFC 8881 section 18.37.3). Its XID no longer routes to
+// the ended channel, so a late answer to it is not applied there.
+func TestDestroyCarriesARecallInFlightToTheNextBackChannel(t *testing.T) {
+	reg, _ := registry(t, 1<<20)
+	spec := Spec{
+		Fore:     ask(1, 4<<10, 0, 1),
+		Back:     ask(2, 4<<10, 0, 1),
+		Callback: sysCallback(),
+	}
+	old := mustCreate(t, reg, 7, spec)
+
+	one, bound := &core.Conn{}, new(Bound)
+	if old.Back.Bind(one, bound) != nil {
+		t.Fatal("Bind of the connection's state said no")
+	}
+
+	if err := old.Back.Send(context.Background(), []cb.Argop{recallOf(1)}); err != nil {
+		t.Fatalf("Send answered %v, want it sent", err)
+	}
+
+	reg.Destroy(context.Background(), old.ID)
+
+	if bound.issued(1) != nil {
+		t.Error("the connection still routes XID 1 to the destroyed session's channel")
+	}
+
+	next := mustCreate(t, reg, 7, spec)
+	if next.Back.Bind(&core.Conn{}, new(Bound)) != nil {
+		t.Fatal("Bind of the new session's connection said no")
+	}
+
+	reg.tick(context.Background())
+
+	if got := onSlot(next.Back, 0); got != 1 {
+		t.Errorf("the new session's slot 0 holds recall %d, want 1: the recall left unanswered on the destroyed session is sent again", got)
+	}
+}
