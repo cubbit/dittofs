@@ -90,8 +90,8 @@ call* marks a choice the design's author made and the owner approved with the de
 2. **#3513.** `unlink_failures` counter in the retire path. The retry rate stays the retire
    worker's once per second (`retryEvery`); a backoff is out of scope.
 3. **#3601.** Windows check in `pkg/journal/internal/platform`: refuse `FILE_ATTRIBUTE_COMPRESSED`
-   on the directory, and on each regular file in it, at `Init` and open. The attributes come from
-   `os.Stat` and the directory listing, not the `calls` table.
+   on the directory, and on each regular file in it, at `Init` and open. The attributes are read
+   through the `calls` table: the directory's handle and the directory listing.
 4. **#3807.** `acknowledged_extents` in `pkg/journal/internal/durability/loss.go`; update
    `loss_test.go`'s acknowledged row; export the series.
 5. **#3806.** The engine derives `journal_range_unreadable` from the journal's reported unread

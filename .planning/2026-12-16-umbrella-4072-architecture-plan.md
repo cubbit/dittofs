@@ -303,20 +303,21 @@ Branch `feat/3601-refuse-ntfs-compression`. After Task 1 merges. Windows only.
 
 **Files:**
 - Modify: `pkg/journal/internal/platform/cachepolicy_windows.go` (`checkDirVolume` runs the
-  compression rule, then `checkVolumeCache`, the write-cache rule)
+  compression rule, then `checkVolumeCache`, the write-cache rule) and `calls_windows.go` (the
+  listing's calls, `FindFirstFile`, `FindNextFile` and `FindClose`, in the `calls` table)
 - Create: `compression.go` (the verdict, portable) and `compression_windows.go` (the probe)
 - Test: `compression_test.go` (the verdict on every platform), and on Windows
-  `compression_windows_test.go` in `platform` and in `pkg/journal`, with real NTFS compression
+  `compression_windows_test.go` in `platform` (real NTFS compression, and each call of the probe
+  failed through the `calls` table) and in `pkg/journal`
 
 **Interfaces:** the refusal is the existing unsuitable-storage refusal (`ErrUnsuitableStorage`),
 naming the path and "NTFS compression".
 
-The probe reads the directory with `os.Stat`, which follows a junction to its target, and each
-regular file's attributes from the directory listing, so no file is opened and a file being
-unlinked cannot fail the check. It does not go through the `calls` table: a recorded table would
-only replay what the verdict test already covers, while the Windows tests set real compression
-(`FSCTL_SET_COMPRESSION`) on an NTFS temp directory. Every regular file is checked, not only segments, as the
-copy-on-write rule does, so the check fails closed. The check runs where `CheckDir` runs, at
+The probe reads every attribute through the `calls` table. It opens the directory
+(`CreateFile`, `GetFileInformationByHandle`), which follows a junction to its target, and reads
+each regular file's attributes from the directory listing (`FindFirstFile`, `FindNextFile`), so
+no file is opened and a file being unlinked cannot fail the check. Every regular file is checked,
+not only segments, as the copy-on-write rule does, so the check fails closed. The check runs where `CheckDir` runs, at
 `Init` and open, so a segment compressed by hand is refused at the next open.
 
 - [ ] **Step 1: failing tests.** Verdict rows: compressed directory refused naming it; a
@@ -325,7 +326,7 @@ copy-on-write rule does, so the check fails closed. The check runs where `CheckD
   target; `Init` and `Open` refuse naming the path.
 - [ ] **Step 2: run them** on a Windows host or CI (`GOOS=windows go vet ./pkg/journal/...`
   locally). Expected: FAIL.
-- [ ] **Step 3: implement.** Read the attributes, refuse when `FILE_ATTRIBUTE_COMPRESSED` is
+- [ ] **Step 3: implement.** Read the attributes through the `calls` table, refuse when `FILE_ATTRIBUTE_COMPRESSED` is
   set. The journal never calls `FSCTL_SET_COMPRESSION`.
 - [ ] **Step 4: pass** on Windows CI.
 - [ ] **Step 5: commit, review, PR.** `feat(journal): refuse an NTFS compressed directory or
