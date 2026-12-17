@@ -50,12 +50,13 @@ func testWellKnownUserRefused(t *testing.T, kvo Opener) {
 	}
 }
 
-// uid and gid 0 and 65534 are root's and anonymous's by rule: no write
-// gives them to a user or group, so no index row maps them to one.
+// uid and gid 0 and 65534 are root's and anonymous's by rule, and
+// 4294967295, (uid_t)-1, is no principal's: no write gives them to a user or
+// group, so no index row maps them to one.
 func testReservedIDsRefused(t *testing.T, kvo Opener) {
 	s, _ := newStore(t, kvo)
 	cp, p := s.ControlPlane(), s.Principals()
-	for _, n := range []string{"0", "65534"} {
+	for _, n := range []string{"0", "65534", fmt.Sprint(entity.NoID)} {
 		if _, err := cp.PutUser(ctx, user("u"+n, uid(n)), 0, entity.Alloc{}); !isCode(err, merrs.ErrInvalidArgument) {
 			t.Errorf("user with uid %s: %v, want invalid argument", n, err)
 		}

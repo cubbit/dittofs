@@ -219,7 +219,8 @@ func settingString(tx entity.ControlPlaneTx, key string) (string, bool, error) {
 	return v, true, nil
 }
 
-// Validate refuses a range whose low end is above its high end, a negative
+// Validate refuses a range whose low end is above its high end or whose high
+// end is entity.NoID, which no principal may hold, a negative
 // stale grace, a NetBIOS name that is empty, longer than 15 bytes or holds a
 // byte outside [A-Z0-9-], and an NFSv4 domain validNFS4Domain refuses, each
 // error opening with the field's name and a colon, by which the settings
@@ -227,6 +228,9 @@ func settingString(tx entity.ControlPlaneTx, key string) (string, bool, error) {
 func (s Settings) Validate() error {
 	if s.IDRange.Lo > s.IDRange.Hi {
 		return fmt.Errorf("id_range: low end %d above high end %d", s.IDRange.Lo, s.IDRange.Hi)
+	}
+	if s.IDRange.Hi == entity.NoID {
+		return fmt.Errorf("id_range: high end %d is (uid_t)-1, which no principal may hold", s.IDRange.Hi)
 	}
 	if s.DirectoryStaleGrace < 0 {
 		return fmt.Errorf("directory_stale_grace: %v is negative", s.DirectoryStaleGrace)
