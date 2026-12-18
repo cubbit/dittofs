@@ -136,17 +136,17 @@ func (g *group) drain() {
 // alone. It alone takes the held failure as its own verdict, turning, or
 // marked, as if its window had tripped; the others take the two passes, and the
 // shared probe moves to the member checked, the first after it whose own
-// namespace is not known to fail; with none, the failure stands. A check that fails, or is not sent
-// behind a hung call, counts for the group: the held failure and every check
-// result go to every member as shared evidence, the held one carrying the
-// failed check's error to every member but the called store. A throttled check
-// is inconclusive and drops the round; so does a check whose store leaves, or
-// whose loop stops, and the next probe then goes at once. So one store's prefix
-// never turns, or holds, the whole key unhealthy, and one spurious pass cannot
-// single out the called store during a key-wide outage. The cost is one or two
-// probes per suspected outage, and one check probe per interval in each
-// direction while a key-wide outage lasts. Revisit if the check probes show in
-// a service's request bill during outages.
+// namespace is not known to fail; with none, the failure stands. A check that
+// fails, or is not sent behind a hung call, counts for the group: the held
+// failure and every check result go to every member as shared evidence, the
+// held one carrying the failed check's error to every member but the called
+// store. A throttled check is inconclusive and drops the round; so does a check
+// whose store leaves, or whose loop stops, and the next probe then goes at
+// once. So one store's prefix never turns, or holds, the whole key unhealthy,
+// and one spurious pass cannot single out the called store during a key-wide
+// outage. The cost is one or two probes per suspected outage, and one check
+// probe per interval in each direction while a key-wide outage lasts. Revisit
+// if the check probes show in a service's request bill during outages.
 func (g *group) round() time.Duration {
 	g.mu.Lock()
 	rep := g.rep

@@ -958,9 +958,10 @@ func TestReRegisteringWaitsForTheKeysCancelledProbe(t *testing.T) {
 	})
 }
 
-// Close racing an Unregister that is still ending its store's loop, the last
-// of its key, behind a probe a backend holds past its cancel: Close waits for
-// that loop too, so no probe runs once it returned.
+// Close racing an Unregister that is still ending its store's loop, its own
+// under the zero key and the key's last otherwise, behind a probe a backend
+// holds past its cancel: Close waits for that loop too, so no probe runs once
+// it returned.
 func TestCloseWaitsForALoopUnregisterIsEnding(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -976,6 +977,9 @@ func TestCloseWaitsForALoopUnregisterIsEnding(t *testing.T) {
 				t.Cleanup(release)
 				a := r.join(t, "a", "g", tc.key, deaf)
 				r.sleepTo(interval + time.Second)
+				if es := r.log.of("a", remote.DirPut); len(es) != 1 || es[0].out != -1 {
+					t.Fatalf("a's put probes %+v, want one, still held", es)
+				}
 				if err := a.f.Close(); err != nil {
 					t.Fatalf("Flow.Close = %v, want nil", err)
 				}
@@ -993,6 +997,13 @@ func TestCloseWaitsForALoopUnregisterIsEnding(t *testing.T) {
 				release()
 				if err := <-closed; err != nil {
 					t.Fatalf("Close = %v, want nil", err)
+				}
+				for _, d := range []remote.Direction{remote.DirPut, remote.DirGet} {
+					for _, e := range r.log.of("a", d) {
+						if e.out == -1 {
+							t.Errorf("a's %v probe %+v still running once Close returned", d, e)
+						}
+					}
 				}
 				if err := <-left; err != nil {
 					t.Fatalf("Unregister(a) = %v, want nil", err)
