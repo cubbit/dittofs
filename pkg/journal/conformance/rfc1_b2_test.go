@@ -1668,6 +1668,7 @@ func TestRFC1B_NoDeadlock(t *testing.T) {
 	if len(rep.Unsupported)+len(rep.Unindexed)+len(rep.BadFooters) != 0 || rep.FootprintMismatch != 0 {
 		t.Fatalf("the index does not verify after the concurrent run: %+v", rep)
 	}
+	f.CheckTwoOfEach()
 }
 
 // TestRFC1B_BackgroundJoined checks that closing the journal with a repack in

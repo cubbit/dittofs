@@ -1,6 +1,10 @@
 # A file truncated to zero and written again holds only the new bytes, and
 # the truncate's marker spans the whole old file. A crash keeps both: the
 # truncate is durable on return, and the write was synced.
+# A second file on the other share keeps the journal at two files on two
+# streams and two shares.
+write s=1 f=1 len=8 b=99
+sync s=1 f=1
 write len=32 b=65
 sync
 truncate

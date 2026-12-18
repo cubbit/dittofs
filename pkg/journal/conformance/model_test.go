@@ -59,12 +59,10 @@ func TestModel(t *testing.T) {
 
 	// The journal chooses the stream each record goes to, when a segment
 	// rolls and what a repack frees, so the sequences can only be shown to
-	// have reached them after they ran. The streams show where the records
-	// landed, not that the streams were ever appended to at once.
+	// have reached them after they ran. Every sequence's journal is held to
+	// two files on two streams and two shares.
 	if r := reached(); !t.Failed() {
-		if r.Streams < 2 {
-			t.Errorf("no sequence left its records on more than %d append stream(s); the test asks for two files on two streams", r.Streams)
-		}
+		r.CheckTwoOfEach(t)
 		if r.Sealed == 0 || r.Freed == 0 {
 			t.Errorf("the sequences sealed at most %d segment(s) and their repacks freed %d bytes; the test asks for segment rolls and repacks that move records", r.Sealed, r.Freed)
 		}

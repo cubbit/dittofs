@@ -2,6 +2,10 @@
 # offered: the report marks only the offered version, so the new bytes stay
 # dirty and a release of the reported extent is refused until they are
 # offloaded too.
+# A second file on the other share keeps the journal at two files on two
+# streams and two shares.
+write s=0 f=0 len=8 b=99
+sync s=0 f=0
 write s=1 f=3 len=32 b=48
 offload s=1 f=3 off=8 len=8 b=120 pick=1
 release s=1 f=3

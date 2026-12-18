@@ -5,3 +5,8 @@ write len=32 b=65
 truncate
 write len=8 b=97
 read len=32
+
+# A second file on the other share keeps the journal at two files on two
+# streams and two shares.
+write s=1 f=1 len=8 b=99
+sync s=1 f=1

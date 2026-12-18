@@ -78,8 +78,40 @@ func TestDataPathReached(t *testing.T) {
 	steps := model.GenerateWithin(model.DefaultSeed, model.DefaultSteps, model.DataPathOps)
 	model.CheckDataPath(t, fmt.Sprintf("data-path-seed-%d.txt", model.DefaultSeed), steps, open,
 		fmt.Sprintf("drawn from seed %d, %d steps", model.DefaultSeed, model.DefaultSteps))
-	if r := reached(); r.Files < 2 || r.Shares < 2 {
-		t.Fatalf("the sequence reached %d file(s) through %d share(s), want at least 2 of each", r.Files, r.Shares)
+	if r := reached(); !t.Failed() {
+		r.CheckTwoOfEach(t)
+	}
+}
+
+// CheckTwoOfEach holds every sequence's journal to the floor, so a short
+// journal fails even when another sequence's journal reaches two of each.
+func TestCheckTwoOfEachFailsAShortSequenceJournal(t *testing.T) {
+	open, reached := DataPathTargets(t)
+	run := func(steps ...model.Step) {
+		t.Helper()
+		tgt, done, err := open()
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		err = model.RunDataPath(t.Context(), tgt, steps)
+		done()
+		if err != nil {
+			t.Fatalf("run: %v", err)
+		}
+	}
+	run(model.Step{Op: model.OpWrite, File: 0, Share: 0, Len: 8})
+	run(model.Step{Op: model.OpWrite, File: 0, Share: 0, Len: 8},
+		model.Step{Op: model.OpWrite, File: 1, Share: 1, Len: 8})
+
+	rec := &errorRecorder{TB: t}
+	reached().CheckTwoOfEach(rec)
+	if len(rec.errors) != 3 {
+		t.Fatalf("the check reported %q, want the short journal's three failures", rec.errors)
+	}
+	for _, err := range rec.errors {
+		if !strings.Contains(err, "journal 1") {
+			t.Fatalf("failure %q does not name the short journal 1", err)
+		}
 	}
 }
 

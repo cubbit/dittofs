@@ -82,6 +82,49 @@ func TestAFailedWindowDropsTheUnsyncedFillOverAnOffloadedRecord(t *testing.T) {
 	}
 }
 
+// The played journal reports the unsynced fill's loss and the model accepts
+// it, so a sequence that offloads and refills before a failed window runs to
+// the end: the durable offloaded write stays and the unsynced fill drops.
+func TestPlayedAgreesOnAnUnsyncedFillOverADurableOffloadedWrite(t *testing.T) {
+	p := newPlayed(t)
+	if err := runText(t, p, `
+write off=135 len=1 b=214
+offload off=45 len=1 b=239 pick=217
+fail_window
+release
+read off=181 len=1
+fill f=2
+sync
+`); err != nil {
+		t.Fatalf("the played journal self-refused: %v", err)
+	}
+	var durableWrite, droppedFill bool
+	var writeRec *record
+	for _, r := range p.j.files[fileOf(0)].recs {
+		switch {
+		case r.kind == kindWrite && r.ver == ver(1):
+			if r.dropped {
+				t.Fatal("the durable offloaded write was dropped")
+			}
+			durableWrite, writeRec = r.durable, r
+		case r.kind == kindFill && r.dropped:
+			droppedFill = true
+		}
+	}
+	if !durableWrite || !droppedFill {
+		t.Fatalf("after the failed window the durable write was durable %v and the fill was dropped %v, want both", durableWrite, droppedFill)
+	}
+	if writeRec == nil || !p.j.files[fileOf(0)].recordOffloaded(writeRec, ext(135, 1)) {
+		t.Fatal("the durable v1 write did not survive offloaded")
+	}
+	loss := slices.IndexFunc(p.ring, func(ev journal.LossEvent) bool {
+		return ev.File == fileOf(0) && ev.Extent == ext(135, 1) && ev.Version == ver(1) && ev.Reason == journal.LossFailedWindow
+	})
+	if loss < 0 {
+		t.Fatalf("the failed window's losses %+v name no fill at [135,136) version 1", p.ring)
+	}
+}
+
 // A failed window drops only unsynced records: an offloaded record an offer
 // made durable is not lost, whatever the event's Offloaded flag says.
 func TestAFailedWindowDoesNotDropADurableOffloadedRecord(t *testing.T) {

@@ -76,6 +76,7 @@ func newAllocRig(t *testing.T) *allocRig {
 		stub(t, "ReadAt", err)
 		t.Fatalf("one read of held bytes: %v", err)
 	}
+	f.CheckTwoOfEach()
 
 	return &allocRig{
 		f:     f,
@@ -142,7 +143,7 @@ func newOtherAllocRig(t *testing.T) *otherAllocRig {
 
 	f := journaltest.New(t)
 	ctx := t.Context()
-	h := f.Share(0)
+	h, h1 := f.Share(0), f.Share(1)
 	id := journaltest.File(0)
 	write(t, h, id, 0, pattern("counted-clean", countedWrite))
 
@@ -168,7 +169,7 @@ func newOtherAllocRig(t *testing.T) *otherAllocRig {
 	var markVersion journal.Version
 	for k := range allocWorkOps {
 		off := int64(k) * allocWorkStride
-		markVersion = write(t, h, idMark, off, markBuf)
+		markVersion = write(t, h1, idMark, off, markBuf)
 		markExts[k] = journal.Extent{Off: off, Len: allocWorkPiece}
 	}
 	unmarkExts := make([]journal.Extent, allocWorkOps)
@@ -192,7 +193,11 @@ func newOtherAllocRig(t *testing.T) *otherAllocRig {
 		stub(t, "Extents", err)
 		t.Fatalf("one read of the held extents: %v", err)
 	}
-	res, err := h.Reserve(1024, 1)
+	var res *journal.Reservation
+	err = f.RetrySpare(func() error {
+		res, err = h.Reserve(1024, 1)
+		return err
+	})
 	if err != nil {
 		stub(t, "Reserve", err)
 		t.Fatalf("one reservation: %v", err)
@@ -222,7 +227,7 @@ func newOtherAllocRig(t *testing.T) *otherAllocRig {
 			t.Fatalf("MarkOffloaded measured past its %d working extents", allocWorkOps)
 			return
 		}
-		if err := h.MarkOffloaded(ctx, idMark, markExts[k:k+1], journal.Version{}, markVersion); err != nil {
+		if err := h1.MarkOffloaded(ctx, idMark, markExts[k:k+1], journal.Version{}, markVersion); err != nil {
 			stub(t, "MarkOffloaded", err)
 			t.Fatalf("measured mark %d: %v", k, err)
 		}
@@ -239,6 +244,7 @@ func newOtherAllocRig(t *testing.T) *otherAllocRig {
 			t.Fatalf("measured unmark %d: %v", k, err)
 		}
 	}
+	f.CheckTwoOfEach()
 
 	return &otherAllocRig{
 		f:         f,

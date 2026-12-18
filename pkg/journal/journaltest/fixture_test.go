@@ -84,6 +84,106 @@ func TestAbandonLeavesTheJournalUnclosed(t *testing.T) {
 	}
 }
 
+// CheckTwoOfEach fails a journal built with fewer than two files, two append
+// streams or two shares, and passes one carrying two of each.
+func TestCheckTwoOfEach(t *testing.T) {
+	ids := FilesOver(3, fixtureStreams)
+	cases := []struct {
+		name    string
+		writes  []struct{ share, file int }
+		deletes []struct{ share, file int }
+		set     func(*journal.Settings)
+		want    []string
+	}{
+		{name: "two files on two streams through two shares", writes: []struct{ share, file int }{{0, 0}, {1, 1}}},
+		{name: "one file on one stream through one share", writes: []struct{ share, file int }{{0, 0}},
+			want: []string{"1 file(s)", "1 append stream(s)", "1 share(s)"}},
+		{name: "two files on one stream through two shares", writes: []struct{ share, file int }{{0, 0}, {1, 1}},
+			set: func(s *journal.Settings) { s.Streams = 1 }, want: []string{"1 append stream(s)"}},
+		{name: "two files on two streams through one share", writes: []struct{ share, file int }{{0, 0}, {0, 1}},
+			want: []string{"1 share(s)"}},
+		{name: "a marker-only file adds no file or stream", writes: []struct{ share, file int }{{0, 0}, {1, 1}},
+			deletes: []struct{ share, file int }{{0, 2}}},
+		{name: "one data file and one marker-only file", writes: []struct{ share, file int }{{0, 0}},
+			deletes: []struct{ share, file int }{{0, 1}}, want: []string{"1 file(s)", "1 append stream(s)", "1 share(s)"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			rec := &errorRecorder{TB: t}
+			f := newFixture(rec, nil, true, FixtureSegmentCap, c.set)
+			for _, w := range c.writes {
+				h, id := f.Share(w.share), ids[w.file]
+				err := f.RetrySpare(func() error {
+					_, err := h.WriteAt(t.Context(), id, 0, []byte("x"), 0)
+					return err
+				})
+				if err != nil {
+					t.Fatalf("write file %d through share %d: %v", w.file, w.share, err)
+				}
+			}
+			for _, d := range c.deletes {
+				h, id := f.Share(d.share), ids[d.file]
+				err := f.RetrySpare(func() error {
+					_, err := h.Delete(t.Context(), id)
+					return err
+				})
+				if err != nil {
+					t.Fatalf("delete file %d through share %d: %v", d.file, d.share, err)
+				}
+			}
+			f.CheckTwoOfEach()
+			f.close()
+			if c.want == nil {
+				if len(rec.errors) != 0 {
+					t.Fatalf("a journal carrying two of each failed the check: %q", rec.errors)
+				}
+				return
+			}
+			if len(rec.errors) != len(c.want) {
+				t.Fatalf("the check reported %q, want %d failure(s)", rec.errors, len(c.want))
+			}
+			for i, want := range c.want {
+				if !strings.Contains(rec.errors[i], want) {
+					t.Errorf("failure %d = %q, want it to name %q", i, rec.errors[i], want)
+				}
+			}
+		})
+	}
+}
+
+// Reach.CheckTwoOfEach fails each count below two on its own, for every
+// journal the sequences opened.
+func TestReachCheckTwoOfEach(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		r    Reach
+		want []string
+	}{
+		{"two of each", Reach{journals: []journalCarry{{files: 2, streams: 2, shares: 2}}}, nil},
+		{"one file", Reach{journals: []journalCarry{{files: 1, streams: 2, shares: 2}}}, []string{"1 file(s)"}},
+		{"one stream", Reach{journals: []journalCarry{{files: 2, streams: 1, shares: 2}}}, []string{"1 append stream(s)"}},
+		{"one share", Reach{journals: []journalCarry{{files: 2, streams: 2, shares: 1}}}, []string{"1 share(s)"}},
+		{"a short journal among two", Reach{journals: []journalCarry{
+			{files: 2, streams: 2, shares: 2},
+			{files: 1, streams: 2, shares: 2},
+		}}, []string{"journal 2: 1 file(s)"}},
+		{"no journal", Reach{}, []string{"no journal"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rec := &errorRecorder{TB: t}
+			c.r.CheckTwoOfEach(rec)
+			if len(rec.errors) != len(c.want) {
+				t.Fatalf("the check reported %q, want %d failure(s)", rec.errors, len(c.want))
+			}
+			for i, want := range c.want {
+				if !strings.Contains(rec.errors[i], want) {
+					t.Errorf("failure %d = %q, want it to name %q", i, rec.errors[i], want)
+				}
+			}
+		})
+	}
+}
+
 // The calls that may be made on a fixture with no journal in its directory,
 // each checked for what it leaves behind on both of its outcomes, so the
 // checks hold with the journal stubbed and once it exists.

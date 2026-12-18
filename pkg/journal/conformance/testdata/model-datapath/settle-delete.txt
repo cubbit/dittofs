@@ -14,3 +14,8 @@ read s=1 f=1 len=64
 delete s=1 f=1
 settle s=1 f=1 pick=255
 read s=1 f=1 len=64
+
+# A second file on the other share keeps the journal at two files on two
+# streams and two shares.
+write s=0 f=0 len=8 b=99
+sync s=0 f=0

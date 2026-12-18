@@ -15,8 +15,8 @@ import (
 // crash allows, runs every generated sequence to the end: the runner drives
 // the model only where it can follow.
 func TestRunFollowsAnHonestJournal(t *testing.T) {
-	for seed := range uint64(5) {
-		steps := Generate(seed, 200)
+	for seed := range uint64(8) {
+		steps := Generate(seed, DefaultSteps)
 		n, err := runSteps(t.Context(), newPlayed(t), steps)
 		if err != nil {
 			t.Fatalf("seed %d: %v", seed, err)
@@ -347,11 +347,13 @@ fill off=32 len=4 pick=255
 // crashes and reopens: none is skipped for a file holding more settled
 // markers than a crash may leave in doubt. And its fills fill: a fill finds
 // something offloaded, from its own file or another, in at least ten of the
-// default seed's own. The seeds after it are held to a sum, since one seed's
-// count turns on where its crashes fall among its offloads.
+// default seed's own. The default sweep is the default seed and the six after
+// it: seven seeds, held to a total of at least seventy fills across the seven
+// (ten per seed on average), since one seed's count turns on where its
+// crashes fall among its offloads.
 func TestTheDefaultSequenceRunsItsCrashesAndFills(t *testing.T) {
 	sum := 0
-	for seed := uint64(DefaultSeed); seed < DefaultSeed+6; seed++ {
+	for seed := uint64(DefaultSeed); seed < DefaultSeed+7; seed++ {
 		steps := Generate(seed, DefaultSteps)
 		restarts, fills := 0, 0
 		for _, s := range steps {
@@ -375,8 +377,8 @@ func TestTheDefaultSequenceRunsItsCrashesAndFills(t *testing.T) {
 		}
 		sum += filled
 	}
-	if sum < 60 {
-		t.Fatalf("%d fill steps filled over the first six seeds, want at least 60", sum)
+	if sum < 70 {
+		t.Fatalf("%d fill steps filled over the first seven seeds, want at least 70", sum)
 	}
 }
 
