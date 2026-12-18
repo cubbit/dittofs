@@ -579,7 +579,8 @@ has its own node-type domain, `fifo`, `sock`, `chr` and `blk`; `chr` and `blk` a
 1–4 keep their pinned plans; every NFS open is bounded from version 5's runner on, including
 replays of older NFS plans (§7.1).
 
-**Version 6** adds the NFS `vers` option (`Since: 6`, default 3, values 3/4.0/4.1). The
+**Version 6** adds the NFS `vers` option (`Since: 6`, default 3, values 3/4.0/4.1; the
+default is not drawn, so plans carry 4.0 or 4.1). The
 fixture serves every version it can on each start, and a round remounts both sides at the
 version its effective set names; v4 epochs are selected by the plan, not by `fixture up
 --vers`. A generator 6 run requires the `--vers 3` base so a plan without a drawn version
