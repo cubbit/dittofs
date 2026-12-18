@@ -70,19 +70,19 @@
 #                    bytes over it, so a smaller floor gives a slower host more room to finish
 #   MIN_FREE_GB      free space each target's data needs at its start, GiB (default 80)
 #   BIG_LIST         bigwrite's points, <size>[kmg]:<threads>; the compact comparisons default to
-#                    30g:1 30g:4 and an explicit list is run as given everywhere. The night
-#                    records an explicit list in its big_list file: a competitor comparison whose
-#                    30g:1 or 30g:4 it leaves out reports its large-writes area not measured and
-#                    scores the other three, while nfs-v41 keeps its full set, so the same list
+#                    30g:1 30g:4 and an explicit list is run as given everywhere. The night records
+#                    an explicit list in its big_list file: when it leaves out 30g:1 or 30g:4, a
+#                    competitor comparison reports its large-writes area not measured and scores the
+#                    other three, while nfs-v41 is still scored on its full set, so the same list
 #                    leaves its area incomplete and the night failing.
-# A step that fails or times out, a night that can't be scored, or one whose summary carries
-# any failure at all or is missing the figure of a core comparison it ran (smb, nfs, nfs-v41),
-# makes the exit status 1, so dt's cell fails; a competitor area the two-copy guard emptied is
-# a note, not a missing figure. A flag is no failure, Slack gets it. A night whose only failure is
-# DittoFS's SMB start refused at the mount's ENOTSUP, while RFC 22's negotiation is not landed,
-# exits 3 instead (see finish), the status a known.yaml entry excuses whenever dt's cell runs
-# the SMB comparison before then. A run that never takes the lock exits 75 instead; barring
-# that, the cell and the summary agree.
+# A step that fails or times out, a night that can't be scored, or one whose summary carries any
+# failure at all or is missing the figure of a core comparison it ran (smb, nfs, nfs-v41), makes the
+# exit status 1, so dt's cell fails; a competitor area the two-copy guard emptied, or one an
+# explicit BIG_LIST left out, is a note, not a missing figure. A flag is no failure, Slack gets it.
+# A night whose only failure is DittoFS's SMB start refused at the mount's ENOTSUP, while RFC 22's
+# negotiation is not landed, exits 3 instead (see finish), the status a known.yaml entry excuses
+# whenever dt's cell runs the SMB comparison before then. A run that never takes the lock exits 75
+# instead; barring that, the cell and the summary agree.
 # Results: /var/tmp/dittofs-perf/<date>/ for the scheduled night (a run by hand: <date>-<time>/,
 # a smoke run: smoke-<date>-<time>/), kept 30 days.
 set -euo pipefail
@@ -1310,8 +1310,8 @@ finish() {
     # comparison COMPARISONS left out is never a missing figure.
     # decision: only a core figure (smb, nfs, nfs-v41) is required here. A competitor's failed
     # step or incomplete area still reaches the summary's failures; only an area its baseline's
-    # disk guard emptied is a note. Require competitor figures here too if one ever enters the
-    # aggregate or the bands.
+    # disk guard emptied, or an explicit BIG_LIST left out, is a note. Require competitor figures
+    # here too if one ever enters the aggregate or the bands.
     if test "$rc" -eq 0 && { awk -F'\t' 'NR > 1 && ($4 == "fail" || $4 == "timeout") { f = 1 } END { exit !f }' "$NIGHT/steps.tsv" ||
         ! python3 -c 'import json, sys; e = json.load(open(sys.argv[1]))["results"]["extra"]; f = e["figures"]; core = [f[c]["score"] for c in ("smb", "nfs", "nfs-v41") if c in f]; sys.exit(not f or any(x is None for x in core) or bool(e.get("failures")))' "$NIGHT/summary.json"; }; then
         rc=1

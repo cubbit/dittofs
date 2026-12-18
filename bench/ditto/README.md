@@ -128,11 +128,11 @@ copies. With the compact set a system's night fits beside the core comparison; t
 comparison keeps the full set. An explicit `BIG_LIST` replaces the compact 30 GiB pair and is run
 as given everywhere, including the core `nfs` comparison, so passing the full list also sends the
 90–100 GiB points to compact pairs (trim it to the compact points when competitors run). A list
-set by hand is recorded in the night's `big_list` file. A competitor comparison whose `30g:1` or
-`30g:4` that list leaves out reports its large-writes area "not measured", a note rather than a
-failure, and scores its other three areas; the post gives that figure as "on 3 of 4 areas", so
-it never reads as a full night's. `nfs-v41` keeps its full set: the same list leaves its
-large-writes area incomplete, so it has no figure and the run fails. A night that lost those
+set by hand is recorded in the night's `big_list` file. When that list leaves out `30g:1` or
+`30g:4`, a competitor comparison reports its large-writes area "not measured", a note rather than
+a failure, and scores its other three areas; the post gives that figure as "on 3 of 4 areas", so
+it never reads as a full night's. `nfs-v41` is still scored on its full set: the same list leaves
+its large-writes area incomplete, so it has no figure and the run fails. A night that lost those
 points with no explicit list recorded is incomplete for every comparison.
 
 Targets and servers:
@@ -251,15 +251,16 @@ NFS state differs afterwards, or its cleanup leaves anything behind.
 A point's value on a target is the median of its repeats. Its ratio is DittoFS's performance over
 its baseline's: a throughput as it is, a time or a latency inverted, so 100% means as fast as the
 baseline. Each area scores the geometric mean of its points' ratios, and each comparison's figure
-is the geometric mean of its four area scores, so each area weighs the same whatever its number
-of points. The areas are sequential, random, small files and mailbox over SMB; sequential, random,
-small files and large sequential writes over NFS.
+is the geometric mean of its four area scores (three when an explicit `BIG_LIST` leaves out a
+competitor's large writes, as above), so each area weighs the same whatever its number of points.
+The areas are sequential, random, small files and mailbox over SMB; sequential, random, small
+files and large sequential writes over NFS.
 
 A comparison counts only when it is complete: every step feeding it finished, and each of its
 points has a value above zero on both its targets in every repeat. A night with an incomplete
 comparison posts the complete figure and names the missing one; a night with no complete figure
-at all says so. Either way the night fails, except that a competitor area the guard emptied is
-a note. What it stores for later nights is what it
+at all says so. Either way the night fails, except that a competitor area the guard emptied, or
+one an explicit `BIG_LIST` left out, is a note. What it stores for later nights is what it
 measured: a night with no complete figure stores no figure, while one with a single complete
 figure stores that figure too; either way it stores every point and area it did measure, and
 the later nights' medians use them — the 7-day comparisons run per entity, and a night that
@@ -477,8 +478,8 @@ cron rather than `setup.sh cron`'s. There the checkout is `dt`'s, at develop's l
 `night.sh` runs it as it is, with no fetch and no hand-over, and also leaves `summary.json` and
 `slack.txt` in the cell's results. A step that fails or times out, a night that can't be
 scored, or one whose summary carries any failure at all or is missing the figure of a core
-comparison it ran, makes `night.sh` exit 1, which fails the cell; a guard-emptied competitor
-area is a note, and a flag doesn't fail. A night whose
+comparison it ran, makes `night.sh` exit 1, which fails the cell; a competitor area the guard
+emptied or an explicit `BIG_LIST` left out is a note, and a flag doesn't fail. A night whose
 only failure is DittoFS's SMB start refused at the mount's ENOTSUP, while RFC 22's negotiation
 is not landed, with both baselines measured in every area
 and each point above zero in every repeat, exits 3, the state a `known.yaml` entry matching

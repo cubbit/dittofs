@@ -569,7 +569,8 @@ def score_comparison(cmp_name, values, meta, steps, repeats, dropped, not_run=fr
     Which side a skip hit decides what main calls it: one side skipped while the other measured
     is a failure, both sides skipped is a note. not_run holds the named points the night's
     explicit BIG_LIST left out: an area that lost any of them is not measured, the figure's
-    "unmeasured" names it, and the figure is the geometric mean of the other areas."""
+    "unmeasured" names it, and the figure is the geometric mean of the other areas. A smoke run
+    scores what it measured, so it leaves no area unmeasured."""
     cmp = COMPARISONS[cmp_name]
     ditto, base = cmp["targets"]
     attrs = {name: m for (c, name), m in meta.items() if c == cmp_name}
@@ -609,7 +610,7 @@ def score_comparison(cmp_name, values, meta, steps, repeats, dropped, not_run=fr
                        "ratio": perf(statistics.median(d.values())) / perf(statistics.median(b.values())),
                        "repeat_ratios": [perf(d[r]) / perf(b[r]) for r in repeats]}
     loose = os.environ.get("SMOKE") == "yes" and cmp.get("kind") == "nfs" and bool(cmp.get("points"))
-    unmeasured = [a for a, names in cmp.get("points", {}).items() if not_run & set(names)]
+    unmeasured = [] if loose else [a for a, names in cmp.get("points", {}).items() if not_run & set(names)]
     points = {n: p for n, p in points.items() if p["area"] not in unmeasured}
     for a, names in cmp.get("points", {}).items():
         for name in names:
@@ -752,7 +753,8 @@ def main():
         for a in fig.get("unmeasured", ()):
             notes.append(f"{COMPARISONS[cmp_name]['label']} {a}: not measured, the night's BIG_LIST "
                          f"({' '.join(big_list)}) left out "
-                         + ", ".join(label(n).split(", ", 1)[-1] for n in sorted(not_run)))
+                         + ", ".join(label(n).split(", ", 1)[-1]
+                                     for n in sorted(not_run & set(COMPARISONS[cmp_name]["points"][a]))))
     guard_emptied = set()
     for cmp_name, why in incomplete.items():
         allowed = {name for names in COMPARISONS[cmp_name].get("points", {}).values() for name in names}

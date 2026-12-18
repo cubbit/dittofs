@@ -944,11 +944,13 @@ class BigListSelection(unittest.TestCase):
             night = self.trimmed_night(work, big_list="1g:1")
             out, extra = score(night)
             fig = extra["figures"]["s3fs"]
+            self.assertIn("unmeasured", fig)
             self.assertEqual(fig["unmeasured"], ["large sequential writes"])
             self.assertIsNone(fig["areas"]["large sequential writes"])
             seq, rnd, files = (fig["areas"][a] for a in ("sequential", "random", "small files"))
             self.assertAlmostEqual(fig["score"], (seq * rnd * files) ** (1 / 3), places=9)
-            self.assertEqual(len(fig["points"]), 14, "the figure holds the points it is scored on")
+            other = sum(len(v) for a, v in load_score().COMPACT_POINTS.items() if a != "large sequential writes")
+            self.assertEqual(len(fig["points"]), other, "the figure holds the points it is scored on")
             self.assertEqual(extra["failures"], [])
             self.assertIn("NFS vs s3fs large sequential writes: not measured, the night's BIG_LIST (1g:1) "
                           "left out 30G x 1 thread, 30G x 4 threads", extra["notes"])
@@ -964,6 +966,20 @@ class BigListSelection(unittest.TestCase):
             out, _ = score(night)
             self.assertRegex(out.splitlines()[0], r"^DittoFS at \d+% of s3fs over NFS vs s3fs on 3 of 4 areas;")
             self.assertEqual(night_gate(night), 0)
+        finally:
+            shutil.rmtree(work)
+
+    def test_a_smoke_run_scores_what_it_measured_under_an_explicit_list(self):
+        """A smoke run scores the points it measured, so an explicit list leaves nothing out."""
+        work = tempfile.mkdtemp()
+        try:
+            night = self.trimmed_night(work, big_list="1g:1")
+            _, extra = score(night, env={"SMOKE": "yes"})
+            fig = extra["figures"]["s3fs"]
+            self.assertNotIn("unmeasured", fig)
+            self.assertIn("bigwrite-1g-t1", fig["points"])
+            self.assertIsNotNone(fig["areas"]["large sequential writes"])
+            self.assertFalse([n for n in extra["notes"] if "BIG_LIST" in n], extra["notes"])
         finally:
             shutil.rmtree(work)
 
