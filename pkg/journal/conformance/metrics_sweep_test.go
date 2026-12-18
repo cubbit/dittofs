@@ -28,9 +28,13 @@ import (
 // engine exporter lands, when this sweep keeps its Stats assertions and the
 // exporter's tests assert the names.
 //
-// decision: the superseded loss reason has no subtest here: it raises no
-// figure Stats serves. Overturned by a counter Stats serves for it, when its
-// subtest goes in beside the others'.
+// decision: the superseded loss reason has no subtest here, though Stats
+// serves its counter, SupersededExtents: only an open's reconcile writes a
+// superseded loss, over content its metadata marks newer, and no public call
+// this sweep stages drives one. The durability layer's own tests count it,
+// so only the mapping through Stats goes unchecked here. Overturned by a
+// fixture that drives a reconcile to a superseded drop, when its subtest
+// goes in beside the others'.
 func TestMetrics_ConditionsMoveTheirMetric(t *testing.T) {
 	// A clean sync raises the sync counter and leaves the failure counter
 	// flat.
@@ -201,11 +205,6 @@ func TestMetrics_ConditionsMoveTheirMetric(t *testing.T) {
 		}
 	})
 
-	// A journal whose storage turns read-only names the read-only state:
-	// ReadOnly set, the error carried, no spare yet. The sync that EROFS
-	// failed is a failed sync too, so its counter rises beside the state —
-	// a journal that counts the failure but never names the read-only
-	// state, or names it while counting nothing, fails one of the two.
 	// An operator's acknowledgement of an unread dirty record raises the
 	// acknowledged data-loss counter and leaves the corrupt pair and the
 	// acknowledged repairable counter flat: the record was never read
@@ -233,8 +232,8 @@ func TestMetrics_ConditionsMoveTheirMetric(t *testing.T) {
 			t.Fatalf("Acknowledge: %v", err)
 		}
 		after := f.J.Stats().Counters
-		if after.AcknowledgedExtentsDataLoss <= before.AcknowledgedExtentsDataLoss {
-			t.Fatalf("an acknowledged dirty record moved Counters.AcknowledgedExtentsDataLoss from %d to %d, want it risen", before.AcknowledgedExtentsDataLoss, after.AcknowledgedExtentsDataLoss)
+		if got, want := after.AcknowledgedExtentsDataLoss, before.AcknowledgedExtentsDataLoss+1; got != want {
+			t.Fatalf("an acknowledged dirty record moved Counters.AcknowledgedExtentsDataLoss from %d to %d, want %d: one piece dropped", before.AcknowledgedExtentsDataLoss, got, want)
 		}
 		for _, c := range []struct {
 			counter       string
@@ -250,6 +249,11 @@ func TestMetrics_ConditionsMoveTheirMetric(t *testing.T) {
 		}
 	})
 
+	// A journal whose storage turns read-only names the read-only state:
+	// ReadOnly set, the error carried, no spare yet. The sync that EROFS
+	// failed is a failed sync too, so its counter rises beside the state —
+	// a journal that counts the failure but never names the read-only
+	// state, or names it while counting nothing, fails one of the two.
 	t.Run("read_only", func(t *testing.T) {
 		f := journaltest.New(t)
 		h, id := f.Share(0), journaltest.File(0)
