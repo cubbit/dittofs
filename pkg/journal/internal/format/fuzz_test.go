@@ -272,10 +272,11 @@ func FuzzSeal(f *testing.F) {
 // FuzzRecord drives the record decoder with any bytes read at any segment
 // and offset. Whatever arrives, it either decodes or matches exactly one
 // outcome class, never a panic; a decode that fits the header but not the
-// body verifies only the header; and whatever comes back is exactly what
-// the bytes contain: a decoded header names the place it was read at, and
-// a verified record re-encodes to exactly the bytes it was read from,
-// padding included.
+// body verifies only the header; a multi-piece piece-checksum record's
+// partial table and piece checks agree with the whole-record verify; and
+// whatever comes back is exactly what the bytes contain: a decoded header
+// names the place it was read at, and a verified record re-encodes to
+// exactly the bytes it was read from, padding included.
 func FuzzRecord(f *testing.F) {
 	// The 14 goldens at their own place, one at the wrong segment and one
 	// at the wrong offset, then their foil bytes, each of which a real
@@ -357,6 +358,17 @@ func FuzzRecord(f *testing.F) {
 	})
 	f.Add(v3TwoPiece, uint64(testSegment), twoPiece.Offset)
 
+	// The v3 write with one byte flipped in its checksum table and one
+	// flipped in its second piece: the partial table or piece check and the
+	// whole verify must both refuse each.
+	v3TableFlipped := slices.Clone(v3TwoPiece)
+	v3TableFlipped[RecordHeaderSize+WriteMTimeSize+PieceSize+1] ^= 0xff
+	f.Add(v3TableFlipped, uint64(testSegment), twoPiece.Offset)
+
+	v3PieceFlipped := slices.Clone(v3TwoPiece)
+	v3PieceFlipped[RecordHeaderSize+WriteMTimeSize+PieceSize] ^= 0xff
+	f.Add(v3PieceFlipped, uint64(testSegment), twoPiece.Offset)
+
 	f.Add([]byte(nil), uint64(testSegment), testOffset)
 	f.Add(make([]byte, RecordHeaderSize), uint64(testSegment), testOffset)
 
@@ -409,7 +421,26 @@ func FuzzRecord(f *testing.F) {
 		if int64(len(in)) < end {
 			return
 		}
-		body, err := VerifyRecordBody(in[RecordHeaderSize:end], testIdentity, h)
+		data := in[RecordHeaderSize:end]
+		partial := h.Layout == LayoutPieceChecksums && h.PieceCount() > 1
+		partialOK := false
+		if partial {
+			table := data[h.BodySize():]
+			partialOK = VerifyPayloadTable(table, testIdentity, h) == nil
+			if partialOK {
+				for i := range h.PieceCount() {
+					p0, p1 := h.PieceBounds(i)
+					if VerifyPayloadPiece(testIdentity, h, table, i, data[p0:p1]) != nil {
+						partialOK = false
+						break
+					}
+				}
+			}
+		}
+		body, err := VerifyRecordBody(data, testIdentity, h)
+		if partial && (err == nil) != partialOK {
+			t.Fatalf("VerifyRecordBody = %v, partial table and piece checks pass = %v; want agreement", err, partialOK)
+		}
 		if err != nil {
 			matched := 0
 			for _, class := range []error{ErrDamaged, ErrNonZeroEpoch} {
@@ -428,7 +459,7 @@ func FuzzRecord(f *testing.F) {
 		// A verified payload is the input's own bytes, never a copy
 		// the decoder made: re-encoding it reproduces the input.
 		if h.Kind == KindWrite || h.Kind == KindFill {
-			if !payloadWithin(body.Payload, in[RecordHeaderSize:end], h) {
+			if !payloadWithin(body.Payload, data, h) {
 				t.Fatalf("the verified payload is not the input's own bytes")
 			}
 		}

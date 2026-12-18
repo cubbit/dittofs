@@ -619,8 +619,10 @@ func (oc *offloadCall) assemble(cap Capture) *offerFile {
 		}
 	}
 
-	// Every carried record is read whole and verified here, before the call
-	// syncs and calls the callback: a record that does not verify goes to
+	// Every carried record's served bytes are read and verified here, before
+	// the call syncs and calls the callback: a format-3 multi-piece record
+	// verifies its checksum table and the pieces the placements cover, and
+	// every other record verifies whole. A record that does not verify goes to
 	// the corruption rule, and its placements are carried as bad ones a
 	// read fails on, so no byte of it is ever served; a record the journal
 	// met unread is tried apart, and one whose bytes no read returns is left
@@ -1343,10 +1345,10 @@ func (p *offerPins) PinnedSegments() int {
 // callback runs. A read outside the offered extents fails with ErrNotOffered
 // and one after the callback returned with ErrOfferEnded, rather than
 // returning other bytes. It returns no byte it has not verified: before any
-// byte of a record is copied out, the record's whole payload has been read
-// and verified by this read, and a record that does not verify fails the
-// read with ErrCorrupt, after the corruption rule has had its word, whatever
-// the rule decided.
+// byte of a record is copied out, the byte's piece (or the whole record when
+// it has no checksum table) has been read and verified by this read, and a
+// record that does not verify fails the read with ErrCorrupt, after the
+// corruption rule has had its word, whatever the rule decided.
 type offerReader struct {
 	c      *Core
 	id     core.FileID
@@ -1367,8 +1369,8 @@ func (r offerReader) ReadAt(p []byte, off int64) (int, error) {
 	if !covered(r.served, off, end) {
 		return 0, core.ErrNotOffered
 	}
-	// The distinct records the read touches, read whole and verified before
-	// any byte is copied out, each once per read.
+	// The distinct records the read touches, read and verified before any
+	// byte is copied out, each once per read.
 	pieces := map[index.RecordAt][]index.Placed{}
 	for i := range r.served {
 		p := &r.served[i]
@@ -1440,13 +1442,14 @@ func covered(served []offerPlacement, off, end int64) bool {
 // only its table and served pieces, and every other record verifies whole. A
 // read that fails takes that read's attempts and marks its record unread,
 // its segment suspect, and a read that returns bytes clears the mark (RFC 28
-// section 3.3 — the offer is one of the paragraph's own sites). One that fails a check is handed to the corruption
-// rule a read hands such a record to, under the sequence number the offer's
-// placements carry. It answers the record's payload, aliasing bp, or an
-// error: ErrUnreadable for a record no attempt read, a segment gone, or
-// ErrCorrupt for a record the corruption rule has decided on — dropped or
-// served from a copy, this read still fails, so the callback abandons that
-// part of the pass, as the offer's own contract reads.
+// section 3.3 — the offer is one of the paragraph's own sites). One that
+// fails a check is handed to the corruption rule a read hands such a record
+// to, under the sequence number the offer's placements carry. It answers the
+// record's payload, aliasing bp, or an error: ErrUnreadable for a record no
+// attempt read, a segment gone, or ErrCorrupt for a record the corruption
+// rule has decided on — dropped or served from a copy, this read still
+// fails, so the callback abandons that part of the pass, as the offer's own
+// contract reads.
 func (c *Core) readOffered(ctx context.Context, st *segment.Stream, id core.FileID, at index.RecordAt, pieces []index.Placed, bp *[]byte) (recordPayload, error) {
 	payload, h, _, verdict, err := c.readRecordHeld(ctx, st, id, at, pieces, bp, false)
 	switch {

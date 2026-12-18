@@ -82,6 +82,10 @@ type Seam struct {
 	calls    map[string]int
 	callsFor map[[2]string]int
 
+	// readBytes is the bytes ReadAt and ReadAtDirect have returned, on any
+	// file, as ReadBytes reports them.
+	readBytes int64
+
 	// callsForOrder is the insertion order of callsFor's keys, oldest
 	// first, bounded by callsForCap: the per-name records the seam keeps
 	// are what an hours-long soak's churn would grow past the profiler's
@@ -568,6 +572,14 @@ func (s *Seam) CallsFor(op, name string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.callsFor[[2]string{op, name}]
+}
+
+// ReadBytes returns how many bytes ReadAt and ReadAtDirect have returned, on
+// any file: what a check counting storage bytes compares across a call.
+func (s *Seam) ReadBytes() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.readBytes
 }
 
 func (s *Seam) Create(name string) (storage.File, error) { return s.FS().Create(name) }

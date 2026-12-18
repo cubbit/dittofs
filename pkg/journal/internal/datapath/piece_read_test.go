@@ -22,7 +22,7 @@ func TestPieceReadFetchesOnlyTheServedPiece(t *testing.T) {
 	}
 	const off, size = 512<<10 + 100, 4 << 10
 	p := sentinels(size)
-	reads := seam.Calls(kit.OpRead)
+	reads, readBytes := seam.Calls(kit.OpRead), seam.ReadBytes()
 	n, missing, held, _, err := c.ReadAt(context.Background(), s, f, off, p)
 	if err != nil {
 		t.Fatalf("ReadAt: %v", err)
@@ -40,6 +40,11 @@ func TestPieceReadFetchesOnlyTheServedPiece(t *testing.T) {
 	// of the megabyte is never read.
 	if got := seam.Calls(kit.OpRead) - reads; got != 3 {
 		t.Fatalf("the read made %d storage reads, want 3: header, table and one piece", got)
+	}
+	wantBytes := int64(format.RecordHeaderSize) + int64(format.PieceSize) +
+		format.PieceChecksumSize*int64(len(data)/format.PieceSize)
+	if got := seam.ReadBytes() - readBytes; got > wantBytes {
+		t.Fatalf("the read fetched %d storage bytes, want at most %d: header, table and one piece", got, wantBytes)
 	}
 }
 
@@ -124,7 +129,7 @@ func TestPieceReadRefusesDamagedChecksumTable(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := recordOf(t, c, f, 0).Record
-	const tableEntry = 4 * (format.PieceSize*16/format.PieceSize - 1) // last piece's 4-byte entry
+	const tableEntry = format.PieceChecksumSize * (1<<20/format.PieceSize - 1) // last piece's entry
 	tableStart := payloadStart(r) + 1<<20
 	flip(t, seam, r.Segment, tableStart+tableEntry+1)
 

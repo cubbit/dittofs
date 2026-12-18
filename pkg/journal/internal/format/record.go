@@ -18,6 +18,14 @@ const RecordHeaderSize = 96
 // time.
 const PieceSize = 64 << 10
 
+// WriteMTimeSize is the width of a write record's modification time, the
+// little-endian bytes ahead of its payload in the body.
+const WriteMTimeSize = 8
+
+// PieceChecksumSize is the width of one entry in a piece-checksum record's
+// checksum table.
+const PieceChecksumSize = 4
+
 // PieceChecksumsVersion is the first journal format version that writes
 // piece-checksum records.
 const PieceChecksumsVersion uint16 = 3
@@ -127,14 +135,14 @@ func (h RecordHeader) PieceBounds(i int) (start, end int64) {
 	switch h.Kind {
 	case KindWrite:
 		if i == 0 {
-			end = 8 + min(size, h.Extent.Len)
+			end = WriteMTimeSize + min(size, h.Extent.Len)
 			if h.Extent.Len == 0 {
-				end = 8
+				end = WriteMTimeSize
 			}
 			return 0, end
 		}
-		start = 8 + int64(i)*size
-		end = 8 + min(int64(i+1)*size, h.Extent.Len)
+		start = WriteMTimeSize + int64(i)*size
+		end = WriteMTimeSize + min(int64(i+1)*size, h.Extent.Len)
 		return start, end
 	case KindFill:
 		start = int64(i) * size
@@ -157,7 +165,7 @@ func (h RecordHeader) TableSize() int64 {
 	if n <= 1 {
 		return 0
 	}
-	return 4 * int64(n)
+	return PieceChecksumSize * int64(n)
 }
 
 // DataSize returns the bytes after the header before padding: the body and
@@ -177,17 +185,17 @@ func (h RecordHeader) Size() int64 {
 // int64. The decoder and encoder refuse a header whose data does not, so no
 // header they accept reaches the unchecked Size with a length that wraps it.
 func (h RecordHeader) dataSizeChecked() (int64, bool) {
-	if h.Extent.Len < 0 || h.Kind == KindWrite && h.Extent.Len > math.MaxInt64-8 {
+	if h.Extent.Len < 0 || h.Kind == KindWrite && h.Extent.Len > math.MaxInt64-WriteMTimeSize {
 		return 0, false
 	}
 	body := bodySize(h.Kind, h.Extent.Len)
 	table := int64(0)
 	if h.Layout == LayoutPieceChecksums {
 		if n := h.PieceCount(); n > 1 {
-			if int64(n) > math.MaxInt64/4 {
+			if int64(n) > math.MaxInt64/PieceChecksumSize {
 				return 0, false
 			}
-			table = 4 * int64(n)
+			table = PieceChecksumSize * int64(n)
 		}
 	}
 	if body > math.MaxInt64-table {
@@ -244,13 +252,13 @@ func PayloadFit(version uint16, k Kind, room int64) int64 {
 		return rest
 	}
 	best := int64(PieceSize)
-	q := rest / (int64(PieceSize) + 4)
+	q := rest / (int64(PieceSize) + PieceChecksumSize)
 	for _, n := range []int64{q - 1, q, q + 1, 2} {
 		if n < 2 || n > math.MaxInt64/int64(PieceSize) {
 			continue
 		}
 		piece := n * int64(PieceSize)
-		limit := rest - 4*n
+		limit := rest - PieceChecksumSize*n
 		if limit < 0 {
 			continue
 		}
@@ -357,22 +365,11 @@ func AppendRecord(dst []byte, identity core.JournalID, h RecordHeader, body Reco
 	bodyBytes := dst[bodyStart:]
 	var payloadCRC uint32
 	if h.Layout == LayoutPieceChecksums {
-		n := h.PieceCount()
-		if n <= 1 {
-			if n == 0 {
-				payloadCRC = crc32cSeeded(seed, nil)
-			} else {
-				p0, p1 := h.PieceBounds(0)
-				payloadCRC = pieceSeededCRC(seed, 0, bodyBytes[p0:p1])
-			}
-		} else {
-			tableStart := len(dst)
-			for i := range n {
-				p0, p1 := h.PieceBounds(i)
-				dst = binary.LittleEndian.AppendUint32(dst, pieceSeededCRC(seed, i, bodyBytes[p0:p1]))
-			}
-			payloadCRC = crc32cSeeded(seed, dst[tableStart:])
+		mtime, pieceBody := []byte(nil), bodyBytes
+		if h.Kind == KindWrite {
+			mtime, pieceBody = bodyBytes[:WriteMTimeSize], body.Payload
 		}
+		dst, payloadCRC = appendPieceChecksums(dst, seed, h, mtime, pieceBody)
 	} else {
 		payloadCRC = crc32cSeeded(seed, bodyBytes)
 	}
@@ -603,7 +600,8 @@ func VerifyPayloadPiece(identity core.JournalID, h RecordHeader, table []byte, p
 		return fmt.Errorf("%w: piece %d body of %d bytes, want %d", ErrDamaged, piece, len(body), end-start)
 	}
 	got := pieceSeededCRC(identitySeed(identity), piece, body)
-	if want := binary.LittleEndian.Uint32(table[4*piece : 4*piece+4]); got != want {
+	off := PieceChecksumSize * piece
+	if want := binary.LittleEndian.Uint32(table[off : off+PieceChecksumSize]); got != want {
 		return fmt.Errorf("%w: payload piece %d checksum 0x%08x, want 0x%08x", ErrDamaged, piece, got, want)
 	}
 	return nil
@@ -632,7 +630,8 @@ func VerifyRecordBody(data []byte, identity core.JournalID, h RecordHeader) (Rec
 		for i := range h.PieceCount() {
 			p0, p1 := h.PieceBounds(i)
 			got := pieceSeededCRC(seed, i, body[p0:p1])
-			if want := binary.LittleEndian.Uint32(table[4*i : 4*i+4]); got != want {
+			off := PieceChecksumSize * i
+			if want := binary.LittleEndian.Uint32(table[off : off+PieceChecksumSize]); got != want {
 				return RecordBody{}, fmt.Errorf("%w: payload piece %d checksum 0x%08x, want 0x%08x", ErrDamaged, i, got, want)
 			}
 		}
@@ -654,8 +653,8 @@ func VerifyRecordBody(data []byte, identity core.JournalID, h RecordHeader) (Rec
 	var out RecordBody
 	switch h.Kind {
 	case KindWrite:
-		out.MTime = int64(binary.LittleEndian.Uint64(body[0:8]))
-		out.Payload = body[8:] // aliases the input, as a slice of the caller's buffer may
+		out.MTime = int64(binary.LittleEndian.Uint64(body[:WriteMTimeSize]))
+		out.Payload = body[WriteMTimeSize:] // aliases the input, as a slice of the caller's buffer may
 	case KindFill:
 		out.Payload = body
 	case KindLoss:
@@ -822,6 +821,41 @@ func zeroTail(tailDst []byte, pad int) []byte {
 	return tail
 }
 
+// pieceCRC returns piece i's seeded checksum of a piece-checksum record:
+// mtime is a write's modification time bytes and body its payload; for every
+// other kind mtime is nil and body is the record's whole body.
+func pieceCRC(seed uint32, h RecordHeader, i int, mtime, body []byte) uint32 {
+	if h.Kind == KindWrite {
+		if i == 0 {
+			end := min(int64(len(body)), int64(PieceSize))
+			return crc32cSeeded(crc32cSeeded(pieceSeed(seed, 0), mtime), body[:end])
+		}
+		p0, p1 := h.PieceBounds(i)
+		return pieceSeededCRC(seed, i, body[p0-WriteMTimeSize:p1-WriteMTimeSize])
+	}
+	p0, p1 := h.PieceBounds(i)
+	return pieceSeededCRC(seed, i, body[p0:p1])
+}
+
+// appendPieceChecksums computes a piece-checksum record's header payload
+// checksum, appending its checksum table to dst when the record has more than
+// one piece. mtime is a write's modification time bytes and body the bytes
+// after it; for every other kind mtime is nil and body is the whole body.
+func appendPieceChecksums(dst []byte, seed uint32, h RecordHeader, mtime, body []byte) ([]byte, uint32) {
+	n := h.PieceCount()
+	if n <= 1 {
+		if n == 0 {
+			return dst, crc32cSeeded(seed, nil)
+		}
+		return dst, pieceCRC(seed, h, 0, mtime, body)
+	}
+	start := len(dst)
+	for i := range n {
+		dst = binary.LittleEndian.AppendUint32(dst, pieceCRC(seed, h, i, mtime, body))
+	}
+	return dst, crc32cSeeded(seed, dst[start:])
+}
+
 // AppendRecordPrefix encodes a write or a fill as AppendRecord would, split
 // so its payload is never copied: it appends the header and, for a write, the
 // modification time into dst and returns the checksum table (when the record
@@ -844,37 +878,11 @@ func AppendRecordPrefix(dst, tailDst []byte, identity core.JournalID, h RecordHe
 	mtime := dst[bodyStart:]
 	var payloadCRC uint32
 	if h.Layout == LayoutPieceChecksums {
-		n := h.PieceCount()
-		if n <= 1 {
-			if n == 0 {
-				payloadCRC = crc32cSeeded(seed, nil)
-			} else if h.Kind == KindWrite {
-				end := min(int64(len(body.Payload)), int64(PieceSize))
-				crc := crc32cSeeded(pieceSeed(seed, 0), mtime)
-				payloadCRC = crc32cSeeded(crc, body.Payload[:end])
-			} else {
-				end := min(int64(len(body.Payload)), int64(PieceSize))
-				payloadCRC = pieceSeededCRC(seed, 0, body.Payload[:end])
-			}
-		} else {
-			tail = tailDst[:0]
-			shift := int64(0)
-			if h.Kind == KindWrite {
-				shift = 8
-			}
-			for i := range n {
-				var crc uint32
-				if h.Kind == KindWrite && i == 0 {
-					crc = crc32cSeeded(pieceSeed(seed, 0), mtime)
-					crc = crc32cSeeded(crc, body.Payload[:min(int64(len(body.Payload)), int64(PieceSize))])
-				} else {
-					p0, p1 := h.PieceBounds(i)
-					crc = pieceSeededCRC(seed, i, body.Payload[p0-shift:p1-shift])
-				}
-				tail = binary.LittleEndian.AppendUint32(tail, crc)
-			}
-			payloadCRC = crc32cSeeded(seed, tail)
+		head := mtime
+		if h.Kind != KindWrite {
+			head = nil
 		}
+		tail, payloadCRC = appendPieceChecksums(tailDst[:0], seed, h, head, body.Payload)
 	} else {
 		// The seeded checksum chains: over the modification time, then on
 		// over the payload, as AppendRecord's one pass over the body would

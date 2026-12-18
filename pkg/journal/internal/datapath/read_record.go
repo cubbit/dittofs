@@ -114,7 +114,7 @@ func (c *Core) readRecord(ctx context.Context, st *segment.Stream, id core.FileI
 	// 3 the first read is the header alone, since a multi-piece record reads
 	// only the pieces it serves.
 	first := int64(format.RecordHeaderSize)
-	if c.set.FormatVersion() < 3 {
+	if c.set.FormatVersion() < format.PieceChecksumsVersion {
 		first = min(format.RecordHeaderSize+coveredBody(pieces), max(c.set.Cap()-off, format.RecordHeaderSize))
 	}
 	buf := recordBuf(bp, first)
@@ -142,6 +142,8 @@ func (c *Core) readRecord(ctx context.Context, st *segment.Stream, id core.FileI
 	if !headerMatches(h, id, pieces) {
 		return recordPayload{}, h, 0, recordMismatch, nil
 	}
+	// A format-3 header met under an older active version takes the whole
+	// path: only an active version 3 journal writes piece-checksum records.
 	if c.set.FormatVersion() >= format.PieceChecksumsVersion && h.Layout == format.LayoutPieceChecksums && h.PieceCount() > 1 {
 		return c.readPieceRecord(ctx, ref, identity, at, h, pieces, bp, needMTime)
 	}
@@ -180,32 +182,26 @@ func (c *Core) readPieceRecord(ctx context.Context, ref segment.Ref, identity co
 		return recordPayload{}, format.RecordHeader{}, 0, 0, err
 	}
 	n := h.PieceCount()
+	onlyMTime := needMTime && h.Kind == format.KindWrite
 	firstPiece, lastPiece := 0, 0
-	if len(pieces) > 0 {
-		firstPiece = n - 1
+	// The only caller asking for mtime is Since, which ignores the payload:
+	// a write's piece 0 alone carries its modification time, so reading it
+	// alone serves Since without verifying every piece through the change's
+	// own.
+	if len(pieces) > 0 && !onlyMTime {
+		firstPiece = n
 		for _, pc := range pieces {
 			if pc.Extent.Len <= 0 {
 				continue
 			}
 			fp := int(int64(pc.Skip) / format.PieceSize)
 			lp := int((int64(pc.Skip) + pc.Extent.Len - 1) / format.PieceSize)
-			if fp < firstPiece {
-				firstPiece = fp
-			}
-			if lp > lastPiece {
-				lastPiece = lp
-			}
+			firstPiece = min(firstPiece, fp)
+			lastPiece = max(lastPiece, lp)
 		}
-		if firstPiece > lastPiece {
-			firstPiece, lastPiece = 0, 0
+		if firstPiece == n {
+			firstPiece = 0
 		}
-	}
-	if needMTime && h.Kind == format.KindWrite {
-		// The only caller asking for mtime is Since, which ignores the
-		// payload: a write's piece 0 alone carries its modification time,
-		// so reading it alone serves Since without verifying every piece
-		// through the change's own.
-		firstPiece, lastPiece = 0, 0
 	}
 	if lastPiece >= n {
 		lastPiece = n - 1
@@ -253,19 +249,16 @@ func (c *Core) readPieceRecord(ctx context.Context, ref segment.Ref, identity co
 			return recordPayload{}, h, 0, recordBodyBad, nil
 		}
 	}
-	shift := int64(0)
-	if h.Kind == format.KindWrite {
-		shift = 8
-	}
 	if h.Kind == format.KindWrite && firstPiece == 0 {
-		mtime = int64(binary.LittleEndian.Uint64(bodyData[:8]))
+		mtime = int64(binary.LittleEndian.Uint64(bodyData[:format.WriteMTimeSize]))
+		bodyData = bodyData[format.WriteMTimeSize:]
 	}
-	if firstPiece == 0 && h.Kind == format.KindWrite {
-		bodyData = bodyData[8:]
-	}
-	payloadOff := bodyStart - shift
-	if firstPiece == 0 {
-		payloadOff = 0
+	payloadOff := int64(0)
+	if firstPiece > 0 {
+		payloadOff = bodyStart
+		if h.Kind == format.KindWrite {
+			payloadOff -= format.WriteMTimeSize
+		}
 	}
 	return recordPayload{off: payloadOff, data: bodyData}, h, mtime, recordVerifies, nil
 }

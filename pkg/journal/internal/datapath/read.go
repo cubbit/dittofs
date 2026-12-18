@@ -38,9 +38,11 @@ const spanScratchPieces = 4
 //
 // asOf is read with the file's append domain held, and the span resolved after
 // it is released (see readAsOf). Each distinct record the span names is read
-// once, whole, with no lock held, and no byte of it is copied into p until its
-// header decoded at its own place, matched every index entry that named it,
-// and its whole payload verified. A record that fails a check is handed to
+// once, with no lock held, and no byte of it is copied into p until its header
+// decoded at its own place, matched every index entry that named it, and the
+// bytes it serves were verified: the checksum table and served pieces for a
+// format-3 multi-piece record, the whole payload otherwise. A record that
+// fails a check is handed to
 // Corrupt under the sequence number its index entries carry, whatever its
 // header says: its pieces are served from the copy Corrupt names, or reported
 // missing when Corrupt dropped them. A record whose segment was retired

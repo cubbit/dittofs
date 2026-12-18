@@ -50,6 +50,21 @@ func FuzzFooter(f *testing.F) {
 	fullSeal := sealedSegment(f, []CatalogEntry{testEntryA}, 4000)
 	f.Add(fullSeal, uint64(testSegment))
 
+	// A format-3 footer whose write entry carries the piece-checksum record
+	// layout in byte 62: its tiling includes the checksum table past the
+	// body.
+	v3Entry := CatalogEntry{
+		File:         testRecordFile,
+		Extent:       core.Extent{Off: testRecordFileOffset, Len: PieceSize + 1},
+		RecordOffset: SegmentHeaderSize,
+		Seq:          testRecordSeq,
+		Version:      testRecordVersion,
+		Kind:         KindWrite,
+		Tag:          testRecordTag,
+		Layout:       LayoutPieceChecksums,
+	}
+	f.Add(sealedSegment(f, []CatalogEntry{v3Entry}, 0), uint64(testSegment))
+
 	f.Add([]byte(nil), uint64(testSegment))
 	f.Add(make([]byte, TrailerSize), uint64(testSegment))
 
@@ -84,7 +99,7 @@ func FuzzFooter(f *testing.F) {
 			if e.RecordOffset != end {
 				t.Fatalf("the entry at recordOffset %d does not begin where the record before it ends, %d", e.RecordOffset, end)
 			}
-			end = e.RecordOffset + RecordHeader{Kind: e.Kind, Extent: core.Extent{Len: e.Extent.Len}}.Size()
+			end = e.RecordOffset + RecordHeader{Kind: e.Kind, Extent: core.Extent{Len: e.Extent.Len}, Layout: e.Layout}.Size()
 			entries = AppendCatalogEntry(entries, e)
 		}
 		if !slices.Equal(entries, in[footer.Offset:footer.Offset+int64(len(footer.Entries))*CatalogEntrySize]) {
