@@ -23,15 +23,25 @@ func (m *Model) Issued() version {
 // stands above it and the version limit counts from there. A v at or below
 // the versions already issued changes nothing.
 //
+// Provenance: model-agreement, with RFC 1 §4.3's version limit and §6's
+// reserved-write spend. A version at or above the limit is refused because
+// RFC 1 §4.3 forbids issuing one there; the spend itself is the journal's
+// documented behaviour for a spare refusal after the draw, so the model takes
+// the target's word for it. The rule's single independent guard is the retry
+// target's at-most-one-spend check, which fails any attempt that draws more
+// than one version, successful or refused.
+//
 // decision: a spent version is taken on the target's word, read from the
 // counter around the refused attempt, and only bounded by the limit: the
 // journal draws a write's version before the spare pool may refuse its roll
 // and does not give it back, and the target's retry hides that refusal, so
 // nothing the model sees could tell the versions apart. A journal that spends
-// versions for no refusal is caught by the draw step's check of NextVersion
-// only while no spare refusal comes between the two, since the target's word
-// covers every version below the counter after the refusal. Withdraw it if the
-// journal ever gives a refused write's version back.
+// extra versions inside one call is caught by the retry target's
+// at-most-one-spend check; one that draws outside a retried call is caught by
+// the draw step's check of NextVersion only while no spare refusal comes
+// between the two, since the target's word covers every version below the
+// counter after the refusal. Withdraw it if the journal ever gives a refused
+// write's version back.
 func (m *Model) Spent(v version) error {
 	if v.Compare(m.Issued()) <= 0 {
 		return nil

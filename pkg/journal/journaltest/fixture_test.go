@@ -567,6 +567,46 @@ func TestArmWriteTearsTheNextModelWriteOnce(t *testing.T) {
 	}
 }
 
+// A write to the armed segment from outside a model handle's Core.WriteAt,
+// as a seal or re-append runs in the background, passes even while a model
+// handle's write is in flight, and does not spend or note the armed tear; the
+// model handle's own write still meets it.
+func TestArmWriteIgnoresWritesOutsideTheModelHandle(t *testing.T) {
+	f := New(t)
+	h, id := f.Share(0), File(0)
+	if err := f.RetrySpare(func() error { _, err := h.WriteAt(t.Context(), id, 0, []byte("first"), 0); return err }); err != nil {
+		t.Fatalf("first write: %v", err)
+	}
+	seg, ok := f.armWrite(8)
+	if !ok {
+		t.Fatal("armWrite armed nothing behind a write")
+	}
+
+	file, err := f.Seam.Open(format.SegmentName(seg))
+	if err != nil {
+		t.Fatalf("opening the armed segment: %v", err)
+	}
+	f.inWrite.Store(true)
+	_, err = file.WriteAt([]byte("background-write"), 1024)
+	f.inWrite.Store(false)
+	if cerr := file.Close(); cerr != nil {
+		t.Fatalf("closing the armed segment: %v", cerr)
+	}
+	if err != nil || f.WriteFaulted() {
+		t.Fatalf("a write outside a model handle's on the armed segment: err %v, faulted %v, want it to pass untouched", err, f.WriteFaulted())
+	}
+
+	f.inWrite.Store(true)
+	_, err = h.WriteAt(t.Context(), id, 8, []byte("tear-me!"), 0)
+	f.inWrite.Store(false)
+	if !errors.Is(err, syscall.EIO) {
+		t.Fatalf("the model handle's write returned %v, want the device's error", err)
+	}
+	if !f.WriteFaulted() {
+		t.Fatal("WriteFaulted did not report the model handle's torn write")
+	}
+}
+
 // A Quiesce that runs out its bound pays it once: the fixture then skips the
 // wait, so an input of advances on a stream that never settles costs one bound. The
 // flag is a field of the fixture, so a new fixture starts without it.
@@ -583,11 +623,17 @@ func TestQuiesceRunsOutItsBoundOnce(t *testing.T) {
 	if !f.settleExhausted.Load() {
 		t.Fatal("the bound ran out and the fixture did not note it")
 	}
+	if got := f.QuiesceBoundHits(); got != 1 {
+		t.Fatalf("QuiesceBoundHits after the first wait = %d, want 1", got)
+	}
 	start = time.Now()
 	for range 20 {
 		f.Quiesce()
 	}
 	if rest := time.Since(start); rest >= f.quiesceBound {
 		t.Fatalf("20 later Quiesce calls took %v, want less than one bound %v: the wait was paid again", rest, f.quiesceBound)
+	}
+	if got := f.QuiesceBoundHits(); got != 1 {
+		t.Fatalf("QuiesceBoundHits after 20 more calls = %d, want 1: the wait was paid again", got)
 	}
 }

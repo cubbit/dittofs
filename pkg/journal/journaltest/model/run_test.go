@@ -427,8 +427,9 @@ func TestSkippedReportsTheLastStep(t *testing.T) {
 }
 
 // restartsOf drives six crash steps through a run limited to limit restarts
-// and returns how many reached the journal and how many answered skipped.
-func restartsOf(t *testing.T, limit int) (crashed, skipped int) {
+// and returns how many reached the journal, how many answered skipped and how
+// many of those were skipped at the restart cap.
+func restartsOf(t *testing.T, limit int) (crashed, skipped, capHits int) {
 	t.Helper()
 	s := &spy{played: newPlayed(t)}
 	r := StartRun(t.Context(), s, New(), false)
@@ -446,23 +447,23 @@ func restartsOf(t *testing.T, limit int) (crashed, skipped int) {
 			t.Fatalf("restart %d: model and journal out of step: %v", i, err)
 		}
 	}
-	return len(s.crashes()), skipped
+	return len(s.crashes()), skipped, r.RestartCapHits()
 }
 
 // A run limited to three restarts restarts the journal for the first three
-// restart steps and skips the other three.
+// restart steps and skips the other three, each at the cap.
 func TestLimitRestartsSkipsTheRestartsPastTheLimit(t *testing.T) {
-	crashed, skipped := restartsOf(t, 3)
-	if crashed != 3 || skipped != 3 {
-		t.Fatalf("limit 3: %d restarts reached the journal and %d steps skipped, want 3 and 3", crashed, skipped)
+	crashed, skipped, capHits := restartsOf(t, 3)
+	if crashed != 3 || skipped != 3 || capHits != 3 {
+		t.Fatalf("limit 3: %d restarts reached the journal, %d steps skipped, %d cap hits; want 3, 3 and 3", crashed, skipped, capHits)
 	}
 }
 
-// Without a limit every restart step restarts the journal.
+// Without a limit every restart step restarts the journal and none hits a cap.
 func TestRestartsAreUnlimitedByDefault(t *testing.T) {
-	crashed, skipped := restartsOf(t, 0)
-	if crashed != 6 || skipped != 0 {
-		t.Fatalf("no limit: %d restarts reached the journal and %d steps skipped, want 6 and 0", crashed, skipped)
+	crashed, skipped, capHits := restartsOf(t, 0)
+	if crashed != 6 || skipped != 0 || capHits != 0 {
+		t.Fatalf("no limit: %d restarts reached the journal, %d steps skipped, %d cap hits; want 6, 0 and 0", crashed, skipped, capHits)
 	}
 }
 

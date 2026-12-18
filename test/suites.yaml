@@ -193,8 +193,10 @@ suites:
       # past its size and the release cut with one stopping at half the extent, which the model
       # fuzz and the model's runs must find. The planted builds
       # break the packages' other tests by design, so only these tests run. The journal fuzz's
-      # planted row wraps the model target's view to flip a read-back byte after a sync, and
-      # needs its tag only to keep that file out of untagged runs.
+      # planted rows flip a read-back byte after a sync and wrap its target and fixture with
+      # faults across the four invariant families — a skipped sync, a lost or duplicated loss
+      # report, a leaked file or spare, and a burned version spend — and need the tag only to
+      # keep that file out of untagged runs.
       journal-plant:
         cmd:
           - go test -tags=journal_plant_split -timeout=2m -run=^TestFuzzFindsPlantedSplit$ ./pkg/journal/internal/index/
@@ -294,7 +296,21 @@ suites:
       - { sh: 't=FuzzGet; p=./pkg/remote/codec/; go test -list "^$t$" $p | grep -qx $t && go test -run=^$ -fuzz="^$t$" -fuzztime=5m $p' }
       - { sh: 't=FuzzHeader; p=./pkg/remote/codec/; go test -list "^$t$" $p | grep -qx $t && go test -run=^$ -fuzz="^$t$" -fuzztime=5m $p' }
       - { sh: 't=FuzzContentRange; p=./pkg/remote/s3/; go test -list "^$t$" $p | grep -qx $t && go test -run=^$ -fuzz="^$t$" -fuzztime=5m $p' }
-      - go test -run=^$ -fuzz=^FuzzJournal$ -fuzztime=5m -fuzzminimizetime=0 ./pkg/journal/
+      # The journal target runs its mutation canary beside it and then checks the report its
+      # run wrote: the planted faults must turn the cell red, and the per-op floors, the
+      # non-empty corpus, the completed baseline and the full duration must all hold.
+      - sh: |
+          d={out}/journal-fuzz; rm -rf "$d"; mkdir -p "$d"
+          go test -tags=journal_plant_fuzz -count=1 -timeout=2m -run=^TestJournalFuzzFindsPlantedBug$ ./pkg/journal/ || exit 1
+          go test -tags=journal_plant_fuzz -count=1 -timeout=6m -run=^TestJournalFuzzInvariantsFindPlantedFaults$ ./pkg/journal/ || exit 1
+          s=0
+          DITTOFS_FUZZ_STATS_DIR="$d" go test -run=^$ -fuzz=^FuzzJournal$ -fuzztime=5m -fuzzminimizetime=0 ./pkg/journal/ > "$d/fuzz.log" 2>&1 || s=$?
+          cat "$d/fuzz.log"
+          r=0
+          DITTOFS_FUZZ_STATS_DIR="$d" DITTOFS_FUZZ_LOG="$d/fuzz.log" DITTOFS_FUZZ_REPORT="$d/report.txt" go test -v -count=1 -run=^TestJournalFuzzReport$ ./pkg/journal/ || r=$?
+          if [ -f "$d/report.txt" ]; then cat "$d/report.txt"; fi
+          test "$s" -ne 0 || s=$r
+          exit "$s"
       - go test -run=^$ -fuzz=^FuzzAESGCMDecode$ -fuzztime=5m ./pkg/transform/encrypt/aesgcm/
       - go test -run=^$ -fuzz=^FuzzKeyRecordRow$ -fuzztime=5m ./pkg/metadata/
       - go test -run=^$ -fuzz=^FuzzKeysObject$ -fuzztime=5m ./pkg/transform/keys/provider/

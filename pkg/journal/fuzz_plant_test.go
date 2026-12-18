@@ -6,12 +6,14 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/model"
 	"github.com/cubbit/dittofs/test/fuzz"
@@ -88,6 +90,18 @@ const plantCrashSeed = `write(share=0, file=0, off=0, len=2048, pattern=0x01)
 sync(share=0, file=0)
 crash()`
 
+// plantReadSeed reads an empty file: it takes and makes no spare, so a
+// leaked file is not masked by a pending spare accounting for one.
+const plantReadSeed = `read(share=0, file=0, off=0, len=1)`
+
+// plantLossSeed writes a second unsynced write and fails its sync window, so
+// the journal publishes a loss event the loss-report mutations can duplicate.
+const plantLossSeed = `write(share=0, file=0, off=0, len=64, pattern=0x01)
+sync(share=0, file=0)
+write(share=0, file=0, off=66, len=64, pattern=0x02)
+fail_window()
+sync(share=0, file=0)`
+
 // plantChild marks the process that runs the corrupted program and is meant
 // to fail.
 const plantChild = "JOURNAL_FUZZ_PLANTED_CHILD"
@@ -132,6 +146,9 @@ type faultyFootprint struct {
 	fault string
 	reads int
 }
+
+// Dir reports the journal directory of the wrapped target.
+func (f *faultyFootprint) Dir() string { return f.Target.(footprint).Dir() }
 
 // Share serves a handle whose sync answers without making anything durable,
 // under the skipped_sync fault.
@@ -185,9 +202,46 @@ func (f *faultyFootprint) Stats() journal.Stats {
 		if f.reads%2 == 1 {
 			st.Losses = append(st.Losses, journal.LossEvent{SeqNum: uint64(f.reads)})
 		}
+	case "losses_double":
+		st.Losses = f.duplicateLoss(st.Losses)
+	case "losses_lost":
+		st.Losses = dropNewestLoss(st.Losses)
 	}
 
 	return st
+}
+
+// Losses serves the wrapped target's loss events, duplicating the newest under
+// the losses_double fault so the model sees the same loss reported twice, or
+// dropping it under losses_lost so the model sees no loss at all.
+func (f *faultyFootprint) Losses() []journal.LossEvent {
+	events := f.Target.Losses()
+	switch f.fault {
+	case "losses_double":
+		events = f.duplicateLoss(events)
+	case "losses_lost":
+		events = dropNewestLoss(events)
+	}
+	return events
+}
+
+// dropNewestLoss removes the newest event from the report.
+func dropNewestLoss(events []journal.LossEvent) []journal.LossEvent {
+	if len(events) == 0 {
+		return events
+	}
+	return events[:len(events)-1]
+}
+
+// duplicateLoss appends the newest event under the next sequence number, so
+// the report stays strictly ordered while naming a byte lost twice.
+func (f *faultyFootprint) duplicateLoss(events []journal.LossEvent) []journal.LossEvent {
+	if f.fault != "losses_double" || len(events) == 0 {
+		return events
+	}
+	dup := events[len(events)-1]
+	dup.SeqNum++
+	return append(events, dup)
 }
 
 // plantedFootprint is journalTarget with its fixture wrapped by
@@ -195,12 +249,31 @@ func (f *faultyFootprint) Stats() journal.Stats {
 func plantedFootprint(fault string) fuzz.Target[*world, *model.Model] {
 	t := journalTarget()
 	t.NewReal = func(env *fuzz.Env) (*world, error) {
-		open, _ := journaltest.ModelTargets(env.T)
-		tgt, done, err := open()
+		var (
+			tgt  model.Target
+			done func()
+			err  error
+		)
+		switch fault {
+		case "version_burn", "version_burn_success":
+			tgt, done, err = journaltest.PlantedSpendTwoTarget(env.T, fault == "version_burn_success")
+		default:
+			open, _ := journaltest.ModelTargets(env.T)
+			tgt, done, err = open()
+		}
 		if err != nil {
 			return nil, err
 		}
 		env.Cleanup(done)
+		if fault == "leaked_spare" {
+			// An empty file named as a segment allocates no block, so only
+			// the file-count check can see it.
+			dir := tgt.(interface{ Dir() string }).Dir()
+			name := format.SegmentName(999999999)
+			if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
+				return nil, err
+			}
+		}
 
 		return &world{ctx: context.Background(), tgt: &faultyFootprint{Target: tgt, fault: fault}}, nil
 	}
@@ -208,45 +281,64 @@ func plantedFootprint(fault string) fuzz.Target[*world, *model.Model] {
 	return t
 }
 
-// TestJournalFuzzInvariantsFindPlantedFaults runs the synced write of
-// plantSeed through a target whose storage figure or loss report is corrupted,
-// one fault per row: each must fail on its own invariant's text, in a process
-// of its own for the reason TestJournalFuzzFindsPlantedBug gives, and the
-// same program must pass on the clean target.
+// plantSeedFor returns the program a planted fault is shown on.
+func plantSeedFor(fault string) string {
+	switch fault {
+	case "skipped_sync":
+		return plantCrashSeed
+	case "losses_double", "losses_lost":
+		return plantLossSeed
+	case "leaked_spare":
+		return plantReadSeed
+	}
+	return plantSeed
+}
+
+// TestJournalFuzzInvariantsFindPlantedFaults runs one program through a target
+// whose journal, storage figure or loss report is corrupted, one fault per
+// row: each must fail on its own invariant's text, in a process of its own for
+// the reason TestJournalFuzzFindsPlantedBug gives, and the same programs must
+// pass on the clean target.
 func TestJournalFuzzInvariantsFindPlantedFaults(t *testing.T) {
 	if fault := os.Getenv(plantChild); fault != "" {
 		bad := plantedFootprint(fault)
-		seed := plantSeed
-		if fault == "skipped_sync" {
-			seed = plantCrashSeed
-		}
-		fuzz.Deterministic(t, bad, fuzz.Seed(bad, seed))
+		fuzz.Deterministic(t, bad, fuzz.Seed(bad, plantSeedFor(fault)))
 
 		return
 	}
 
-	for fault, want := range map[string]string{
-		"storage":       "a segment grew past its cap",
-		"storage_total": "a segment file is left outside the journal's accounts",
-		"losses_order":  "each event is reported once, in order",
-		"losses_reread": "a read takes none away",
-		"skipped_sync":  "held by a synced write at v1, but the journal reports them missing: a synced write was lost",
-	} {
-		t.Run(fault, func(t *testing.T) {
+	cases := []struct {
+		fault, want string
+		invariant   bool
+	}{
+		{"storage", "a segment grew past its cap", true},
+		{"storage_total", "a segment file is left outside the journal's accounts", true},
+		{"leaked_spare", "segment and spare files, more than", true},
+		{"losses_order", "each event is reported once, in order", true},
+		{"losses_reread", "a read takes none away", true},
+		{"losses_double", "a byte is lost once", false},
+		{"losses_lost", "no file it names lost a write to a failed window", false},
+		{"skipped_sync", "held by a synced write at v1, but the journal reports them missing: a synced write was lost", false},
+		{"version_burn", "multi-version burn", false},
+		{"version_burn_success", "multi-version burn", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.fault, func(t *testing.T) {
 			cmd := exec.Command(os.Args[0], "-test.run=^TestJournalFuzzInvariantsFindPlantedFaults$", "-test.timeout=2m")
-			cmd.Env = append(os.Environ(), plantChild+"="+fault)
+			cmd.Env = append(os.Environ(), plantChild+"="+tc.fault)
 			out, err := cmd.CombinedOutput()
 			if err == nil {
-				t.Fatalf("the planted %s fault was not found: the program passed:\n%s", fault, out)
+				t.Fatalf("the planted %s fault was not found: the program passed:\n%s", tc.fault, out)
 			}
-			// The skipped sync is the content comparison's to find, the rest an invariant's.
-			if (fault != "skipped_sync" && !strings.Contains(string(out), "invariant: ")) || !strings.Contains(string(out), want) {
-				t.Errorf("the failure output does not name the invariant's %q:\n%s", want, out)
+			if (tc.invariant && !strings.Contains(string(out), "invariant: ")) || !strings.Contains(string(out), tc.want) {
+				t.Errorf("the failure output does not name %q:\n%s", tc.want, out)
 			}
 			t.Logf("the corrupted program failed as planted:\n%s", out)
 		})
 	}
 
 	clean := journalTarget()
-	fuzz.Deterministic(t, clean, fuzz.Seed(clean, plantSeed))
+	for _, seed := range []string{plantSeed, plantLossSeed, plantCrashSeed, plantReadSeed} {
+		fuzz.Deterministic(t, clean, fuzz.Seed(clean, seed))
+	}
 }

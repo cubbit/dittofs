@@ -5,12 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/model"
 	"github.com/cubbit/dittofs/test/fuzz"
@@ -24,6 +28,9 @@ type world struct {
 
 	// run is set by Link, which the harness calls before the first step.
 	run *model.Run
+	// steps counts the operations the input ran, so an input whose program
+	// decoded to no steps is told apart from one that ran.
+	steps int
 }
 
 func newWorld(env *fuzz.Env) (*world, error) {
@@ -344,7 +351,19 @@ func paramsOf(o jop) []fuzz.Param {
 // The margin is nearer 2.5x than 8x: do not raise the cap on a smaller figure.
 const maxRestartsPerInput = 8
 
+// journalTarget is the journal's fuzz target. Its oracle provenance is:
+// compare and model agreement for the step apparatus (journaltest/model),
+// RFC-derived for boundedStorage and lossesOnce (see each), and model
+// agreement for the model target's retry-spend rule.
 func journalTarget() fuzz.Target[*world, *model.Model] {
+	target, _ := journalTargetWithStats()
+	return target
+}
+
+// journalTargetWithStats returns the journal target and the process's
+// statistics its operations and inputs record.
+func journalTargetWithStats() (fuzz.Target[*world, *model.Model], *journalFuzzStats) {
+	stats := newJournalFuzzStats()
 	ops := make([]fuzz.Op[*world, *model.Model], len(jops))
 	for i, o := range jops {
 		ops[i] = fuzz.Op[*world, *model.Model]{
@@ -353,6 +372,8 @@ func journalTarget() fuzz.Target[*world, *model.Model] {
 			Covers: coversOf(o),
 			Params: paramsOf(o),
 			Real: func(_ *fuzz.Env, w *world, a fuzz.Args) fuzz.Result {
+				stats.ops[i].Add(1)
+				w.steps++
 				if err := w.run.Step(o.build(a)); err != nil {
 					return jResult{false, err.Error()}
 				}
@@ -371,10 +392,30 @@ func journalTarget() fuzz.Target[*world, *model.Model] {
 		}
 	}
 
-	return fuzz.Target[*world, *model.Model]{
-		Name:     "journal",
-		Ops:      ops,
-		NewReal:  newWorld,
+	target := fuzz.Target[*world, *model.Model]{
+		Name: "journal",
+		Ops:  ops,
+		NewReal: func(env *fuzz.Env) (*world, error) {
+			w, err := newWorld(env)
+			if err != nil {
+				return nil, err
+			}
+			stats.executedInputs.Add(1)
+			// prof.Cleanup drops the closure once run, so the model state it
+			// reads does not stay reachable at the watch's heap check.
+			prof.Cleanup(env.T, func() {
+				if w.steps == 0 {
+					stats.decodeDeaths.Add(1)
+				}
+				if w.run != nil {
+					stats.restartCapHits.Add(int64(w.run.RestartCapHits()))
+				}
+				if q, ok := w.tgt.(interface{ QuiesceBoundHits() int64 }); ok {
+					stats.quiesceBoundHits.Add(q.QuiesceBoundHits())
+				}
+			})
+			return w, nil
+		},
 		NewModel: func() *model.Model { return model.New() },
 		Link: func(_ *fuzz.Env, w *world, m *model.Model) {
 			w.run = model.StartRun(w.ctx, w.tgt, m, true)
@@ -416,6 +457,7 @@ func journalTarget() fuzz.Target[*world, *model.Model] {
 		Invariants: []fuzz.Invariant[*world]{boundedStorage, lossesOnce},
 		MaxSteps:   64,
 	}
+	return target, stats
 }
 
 // journalSeeds are the programs every plain go test runs.
@@ -1315,12 +1357,17 @@ func allJournalSeeds() []string {
 // -fuzzminimizetime=0 turns off the fuzzer's minimization: the harness shrinks
 // a failing program itself.
 func FuzzJournal(f *testing.F) {
-	target := journalTarget()
+	target, stats := journalTargetWithStats()
 	for _, s := range allJournalSeeds() {
 		f.Add(fuzz.Seed(target, s))
 	}
 
 	fuzz.Fuzz(f, target)
+	if dir := os.Getenv(fuzzStatsDirEnv); dir != "" {
+		if err := stats.write(dir); err != nil {
+			f.Errorf("journal fuzz stats: %v", err)
+		}
+	}
 }
 
 // TestJournalSeedsRunTheSameTwice holds every seed to the same trace in two
@@ -1329,6 +1376,71 @@ func TestJournalSeedsRunTheSameTwice(t *testing.T) {
 	target := journalTarget()
 	for _, s := range allJournalSeeds() {
 		fuzz.Deterministic(t, target, fuzz.Seed(target, s))
+	}
+}
+
+// TestJournalCrashersReplayTheSameTwice holds every committed crasher to the
+// same trace in two runs.
+func TestJournalCrashersReplayTheSameTwice(t *testing.T) {
+	dir := filepath.Join("testdata", "fuzz", "FuzzJournal")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := journalTarget()
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		data, err := readFuzzCorpusFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			t.Fatalf("%s: %v", e.Name(), err)
+		}
+		if len(data) == 0 || len(fuzz.Decode(target, data)) == 0 {
+			t.Fatalf("%s: decoded to no input", e.Name())
+		}
+		fuzz.Deterministic(t, target, data)
+	}
+}
+
+// readFuzzCorpusFile reads the input bytes of a committed Go fuzz corpus
+// file: the header line and then the []byte argument, Go-quoted. CRLF line
+// endings from a Windows checkout are read as LF.
+func readFuzzCorpusFile(path string) ([]byte, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	text := strings.ReplaceAll(string(b), "\r\n", "\n")
+	lines := strings.Split(strings.TrimSpace(text), "\n")
+	if len(lines) != 2 || lines[0] != "go test fuzz v1" {
+		return nil, fmt.Errorf("want a go test fuzz v1 file with one argument, got %d lines", len(lines))
+	}
+	lit := strings.TrimSpace(lines[1])
+	lit, ok := strings.CutPrefix(lit, "[]byte(")
+	if !ok || !strings.HasSuffix(lit, ")") {
+		return nil, fmt.Errorf("want a []byte argument, got %q", lines[1])
+	}
+	unquoted, err := strconv.Unquote(strings.TrimSuffix(lit, ")"))
+	if err != nil {
+		return nil, err
+	}
+	return []byte(unquoted), nil
+}
+
+// TestReadFuzzCorpusFileReadsCRLF holds the corpus reader to a file checked
+// out with Windows line endings.
+func TestReadFuzzCorpusFileReadsCRLF(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "crasher")
+	if err := os.WriteFile(path, []byte("go test fuzz v1\r\n[]byte(\"ab\\x00\")\r\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	data, err := readFuzzCorpusFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "ab\x00"; string(data) != want {
+		t.Fatalf("read %q, want %q", data, want)
 	}
 }
 
@@ -1541,8 +1653,10 @@ func TestJournalFaultSeedsFireTheirFaults(t *testing.T) {
 }
 
 // footprint is what a model target that holds a journal fixture answers to
-// the invariants: the journal's own figures and the storage under them.
+// the invariants: the journal's own figures, its directory and the storage
+// under them.
 type footprint interface {
+	Dir() string
 	Footprint() (allocated, largest, perSegment int64, err error)
 	Stats() journal.Stats
 }
@@ -1555,25 +1669,21 @@ type footprint interface {
 //     counts the headroom and repack-reserve spares in it with every other
 //     segment, which Segments and Spares leave out;
 //   - no one file holds more blocks than one segment, so a segment or repack
-//     output that grew past its cap is seen.
+//     output that grew past its cap is seen;
+//   - the directory holds no more segment or spare files than the Segments
+//     and AllSpares the journal's accounts name, so a single leaked file is
+//     seen even when the allocated bytes stay inside the total bound.
 //
 // The two reads are bracketed, Stats then the directory then Stats, and the
 // larger UsedBytes bounds: a file the directory walk saw was made before it
 // (the later Stats counts it) or retired after it (the earlier Stats counts
 // it). Stats is no consistent snapshot, so one read could not bound it.
 //
-// decision: the total bound cannot see one leaked file. The fixture's
-// journal accounts for 118 to 125 segments through its headroom, almost all
-// sparse, so UsedBytes stands far above the blocks a leak adds; the per-file
-// bound is what a runaway file trips, and a leaked file of a segment's size or
-// less passes. A count of the directory's files against ceil(UsedBytes/cap) is
-// no remedy: UsedBytes is not a file count, because a segment is accounted at
-// its cap only until a torn-tail cut or its seal shortens it, so each short
-// sealed segment adds less than one cap to the sum while holding a whole file,
-// and the directory legitimately holds 0 to 3 files more than the quotient.
-// The right count is Segments plus the spares of every class, which the set's
-// own counters hold and Stats does not expose. Add the file-count check when
-// Stats carries the all-class spare count.
+// Provenance: RFC-derived. RFC 1 §3.7 states that UsedBytes is at least the
+// storage the segments allocate and accounts every segment and spare at its
+// cap, and RFC 28 §2.2 fixes a segment at its cap. The file count is the same
+// ledger conservation rule: the segment and spare files the directory holds
+// are the Segments and AllSpares the journal's accounts name.
 //
 // decision: the journal is open at every invariant, as the harness runs them
 // after a step has ended, and a crash or reopen step either reopens before it
@@ -1595,6 +1705,10 @@ func boundedStorage(_ *fuzz.Env, w *world) error {
 	fp, ok := w.tgt.(footprint)
 	if !ok {
 		return nil
+	}
+
+	if err := checkJournalFiles(fp); err != nil {
+		return err
 	}
 
 	before := fp.Stats()
@@ -1619,6 +1733,71 @@ func boundedStorage(_ *fuzz.Env, w *world) error {
 	return nil
 }
 
+// checkJournalFiles holds the directory's segment and spare file count to the
+// files the journal's accounts name. The accounts are an upper bound only: a
+// spare is accounted before its file is created and a segment's account falls
+// only after its unlink, so a valid directory can hold fewer files than the
+// accounts name for a moment, while an extra file is a leak. A count above
+// both bracketed reads is retried to let a transient file from a background
+// make or retire pass, and a persistent one is reported.
+//
+// decision: three bracketed attempts rather than looping until the check
+// passes, so a persistent leak fails instead of spinning the invariant. The
+// retry count is a fixed bound: a transient mismatch from a spare take or
+// recycle between the separate atomic loads of Segments and AllSpares in one
+// Stats read clears once the move lands, and a real leaked file stays above
+// the accounts through all three attempts.
+//
+// decision: only an excess is checked, not a shortfall. A file missing while
+// its account is still held is the legal order of a make or a retirement, and
+// the count exists to catch a file outside the accounts; a lasting missing
+// file surfaces in the journal's open or reads.
+func checkJournalFiles(fp footprint) error {
+	var have, want int
+	for range 3 {
+		before := fp.Stats()
+		var err error
+		have, err = countJournalFiles(fp.Dir())
+		if err != nil {
+			return fmt.Errorf("reading the journal's directory: %w", err)
+		}
+		after := fp.Stats()
+		want = max(before.Segments+before.AllSpares, after.Segments+after.AllSpares)
+		if have <= want {
+			return nil
+		}
+	}
+
+	return fmt.Errorf("the journal's directory holds %d segment and spare files, more than the %d its accounts name: a file is left outside the journal's accounts", have, want)
+}
+
+// countJournalFiles counts the regular files in dir that are not the journal's
+// identity files or their temporary copies, as the allocated storage check
+// counts them.
+func countJournalFiles(dir string) (int, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0, err
+	}
+
+	n := 0
+	for _, e := range entries {
+		if !e.Type().IsRegular() {
+			continue
+		}
+		switch e.Name() {
+		case format.FormatFileName, format.FormatTmpName, format.NodeIDFileName, format.NodeIDTmpName:
+			continue
+		}
+		n++
+	}
+	return n, nil
+}
+
+// Provenance: RFC-derived. RFC 1 §3.8 gives each loss event a sequence number
+// and says a poller sees every new event or knows how many it missed, and
+// §3.7 says a Stats read marks no event served.
+//
 // lossesOnce holds the loss events the journal reports to one sequence of
 // numbers, each once, and a second read to carry on the first. The run applies
 // an event by its number and skips any it has applied, so an event reported

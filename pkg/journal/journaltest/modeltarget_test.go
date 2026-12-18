@@ -111,13 +111,17 @@ func TestAFailedOpenIsAReopenError(t *testing.T) {
 type spendOnce struct {
 	*fixtureTarget
 	armed bool
-	// draws is how many versions the armed attempt draws before it is refused.
+	// draws is how many versions the armed attempt draws before it is refused
+	// or, with succeed, before it goes on to the real write.
 	draws int
 	// prefix, when above zero, is how many bytes of the armed write the
 	// attempt appends and syncs, as a refused multi-piece write leaves its
 	// first piece on disk, before it is refused: the attempt draws its one
 	// version by that append instead of by a bare draw.
 	prefix int
+	// succeed lets the armed attempt go on to the real write after drawing
+	// instead of returning a refusal.
+	succeed bool
 }
 
 func (x *spendOnce) Share(i int) model.Handle {
@@ -157,7 +161,9 @@ func (h spendingHandle) WriteAt(ctx context.Context, id journal.FileID, off int6
 					return err
 				}
 			}
-			return &journal.NoSpaceError{Limit: journal.LimitSpare, Missing: 1, Unit: journal.UnitSegments}
+			if !h.x.succeed {
+				return &journal.NoSpaceError{Limit: journal.LimitSpare, Missing: 1, Unit: journal.UnitSegments}
+			}
 		}
 		h.f.inWrite.Store(true)
 		defer h.f.inWrite.Store(false)
@@ -218,6 +224,26 @@ func TestARefusedAttemptThatSpentTwoVersionsFailsTheStep(t *testing.T) {
 	err = r.Step(model.Step{Op: model.OpWrite, Len: 8, Byte: 1})
 	if err == nil || !strings.Contains(err.Error(), "multi-version burn") {
 		t.Fatalf("a refused attempt that drew two versions: got %v, want a failure naming the multi-version burn", err)
+	}
+}
+
+// A successful attempt that draws a version before the call's own has spent
+// two versions for one call: the at-most-one-spend check fails the step
+// naming the burn rather than the model booking the extra version as a
+// phantom refused attempt.
+func TestASuccessfulAttemptThatSpentTwoVersionsFailsTheStep(t *testing.T) {
+	open, _ := ModelTargets(t)
+	tgt, done, err := open()
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer done()
+	x := &spendOnce{fixtureTarget: tgt.(*fixtureTarget), armed: true, draws: 1, succeed: true}
+	r := model.StartRun(t.Context(), x, model.New(), false)
+
+	err = r.Step(model.Step{Op: model.OpWrite, Len: 8, Byte: 1})
+	if err == nil || !strings.Contains(err.Error(), "multi-version burn") {
+		t.Fatalf("a successful attempt that spent two versions: got %v, want a failure naming the multi-version burn", err)
 	}
 }
 

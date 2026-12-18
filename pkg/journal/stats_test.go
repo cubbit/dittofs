@@ -194,7 +194,7 @@ func TestStatsFromDistinct(t *testing.T) {
 	ro := errors.New("read-only cause")
 	in := datapath.Stats{
 		MaxBytes: 1, UsedBytes: 2, ReservedBytes: 3, HeldBytes: 4, DirtyBytes: 5,
-		OldestDirty: at, Files: 6, ExtentCount: 7, DropRanges: 8, Segments: 9, Sealed: 10, Spares: 23,
+		OldestDirty: at, Files: 6, ExtentCount: 7, DropRanges: 8, Segments: 9, Sealed: 10, Spares: 23, AllSpares: 28,
 		SparesTarget: 25, HeadroomSparesTarget: 26, ReconcileSparesTarget: 27,
 		SparesReady:      true,
 		SparesError:      boom,
@@ -221,7 +221,7 @@ func TestStatsFromDistinct(t *testing.T) {
 
 	want := Stats{
 		MaxBytes: 1, UsedBytes: 2, ReservedBytes: 3, HeldBytes: 4, DirtyBytes: 5,
-		OldestDirty: at, Files: 6, ExtentCount: 7, DropRanges: 8, Segments: 9, Sealed: 10, Spares: 23,
+		OldestDirty: at, Files: 6, ExtentCount: 7, DropRanges: 8, Segments: 9, Sealed: 10, Spares: 23, AllSpares: 28,
 		SparesTarget: 25, HeadroomSparesTarget: 26, ReconcileSparesTarget: 27,
 		SparesReady:      true,
 		SparesError:      boom,

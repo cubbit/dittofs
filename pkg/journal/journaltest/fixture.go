@@ -127,8 +127,10 @@ type Fixture struct {
 	// settleExhausted is whether a Quiesce has run out its bound: the later
 	// ones do not wait again. quiesceBound, when set, replaces the package
 	// bound, and settledProbe replaces the index check: both are set by a
-	// test of the wait itself, and read only by Quiesce.
+	// test of the wait itself, and read only by Quiesce. quiesceBounds counts
+	// the waits that ran out their bound, which the test can read.
 	settleExhausted atomic.Bool
+	quiesceBounds   atomic.Int64
 	quiesceBound    time.Duration
 	settledProbe    func() bool
 
@@ -953,8 +955,10 @@ func (f *Fixture) armWindow(match func(journal.SegmentID) bool) (journal.Segment
 // armWrite arms the segment of the newest held write against the next write a
 // model handle makes to it: torn after n bytes, failing with EIO. It
 // reports false, arming nothing, when the index holds no content. The fault
-// fires once, only while a model handle's write is running, and the fixture
-// notes that it did: see WriteFaulted.
+// fires once, only on a write through the handle's own Core.WriteAt while a
+// model handle's write is running, never on a write the journal makes in the
+// background to the same segment, and the fixture notes that it did: see
+// WriteFaulted.
 func (f *Fixture) armWrite(n int) (journal.SegmentID, bool) {
 	f.tb.Helper()
 
@@ -964,7 +968,9 @@ func (f *Fixture) armWrite(n int) (journal.SegmentID, bool) {
 	}
 
 	name := format.SegmentName(seg)
-	fault, err := sim.NewSchedule(1, f.clock, kit.Tearing(kit.OpWrite, name, 1, n, syscall.EIO))
+	rule := kit.Tearing(kit.OpWrite, name, 1, n, syscall.EIO)
+	rule.Caller = "*datapath.(*Core).WriteAt*"
+	fault, err := sim.NewSchedule(1, f.clock, rule)
 	if err != nil {
 		f.tb.Fatalf("fixture: fault the write to %s: %v", name, err)
 	}
@@ -1046,6 +1052,9 @@ func (f *Fixture) Quiesce() {
 				err := w.WaitIdle(ctx)
 				cancel()
 				if err != nil && !errors.Is(err, core.ErrClosed) {
+					if bound > 0 {
+						f.quiesceBounds.Add(1)
+					}
 					f.settleExhausted.Store(true)
 					return
 				}
@@ -1066,11 +1075,18 @@ func (f *Fixture) Quiesce() {
 			time.Sleep(50 * time.Microsecond)
 		}
 		if !time.Now().Before(deadline) {
+			if bound > 0 {
+				f.quiesceBounds.Add(1)
+			}
 			f.settleExhausted.Store(true)
 			return
 		}
 	}
 }
+
+// QuiesceBoundHits returns how many Quiesce calls on this fixture ran out
+// their bound: zero when the journal settled within it every time.
+func (f *Fixture) QuiesceBoundHits() int64 { return f.quiesceBounds.Load() }
 
 // settledNow is settled, or the per-fixture probe a test sets in its place.
 func (f *Fixture) settledNow() bool {
@@ -1135,6 +1151,26 @@ func (g gatedFault) At(op string, key []byte) (time.Duration, int, error) {
 		return 0, 0, nil
 	}
 	d, n, err := g.Fault.At(op, key)
+	if n != 0 || err != nil {
+		g.fired.Store(true)
+	}
+	return d, n, err
+}
+
+// AtSite is At over the call's site, so a write outside the armed handle's
+// path neither fires nor spends the rule.
+func (g gatedFault) AtSite(op string, key []byte, site sim.Site) (time.Duration, int, error) {
+	if !g.gate.Load() {
+		return 0, 0, nil
+	}
+	var d time.Duration
+	var n int
+	var err error
+	if f, ok := g.Fault.(sim.SiteFault); ok {
+		d, n, err = f.AtSite(op, key, site)
+	} else {
+		d, n, err = g.Fault.At(op, key)
+	}
 	if n != 0 || err != nil {
 		g.fired.Store(true)
 	}
