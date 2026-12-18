@@ -54,6 +54,14 @@
 // sequence from a seed, and ReadCorpus reads the sequences kept, which are
 // replayed before any seed.
 //
+// # Crash coverage of Forget
+//
+// The model's Forget is not a crash oracle for the forget record itself. It
+// applies an accepted forget as durable on return, so a crash after it keeps
+// the tag dropped, but it does not model a crash during the forget, the
+// forget record's durability or the liveness of its segment. The conformance
+// crash-and-reopen rows cover those.
+//
 // decision: the model decides, against the real journal, writes, fills,
 // truncates, deallocates, clone targets, deletes, settles, crashes, reopens,
 // the forget of a share's tag and the one sync window a fail_window step

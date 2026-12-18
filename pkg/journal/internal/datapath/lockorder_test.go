@@ -1041,3 +1041,128 @@ func TestRecorderWiring_CallbackUnderHeldAppendReported(t *testing.T) {
 		t.Fatalf("no HeldAtCallback report under a held append domain: the callback's check never fired:\n%+v", vs[before:])
 	}
 }
+
+// TestRecorder_ForgetBarrierBesideConcurrentOffers runs Forget for several
+// tags while another share's offload offers and their reports keep appending,
+// under the lock-order recorder. Forget's barrier takes each forgotten file's
+// append domain in turn while reports take their own files' domains and the
+// index and capacity locks; the run must record no violation and every call
+// must finish within the watchdog.
+func TestRecorder_ForgetBarrierBesideConcurrentOffers(t *testing.T) {
+	c, rec, shares := newRecordedCore(t)
+	ctx := context.Background()
+	offering := shares[1]
+
+	// Several tags with a file each, spread over both streams, so the forget
+	// barriers walk more than one domain while offers run.
+	tags := []core.ShareTag{shares[0].Tag}
+	if err := shares[0].Close(); err != nil {
+		t.Fatalf("closing the first share: %v", err)
+	}
+	for i := 1; i <= 4; i++ {
+		tag := core.ShareTag(100 + i)
+		s, err := c.Share(tag, 0, core.Version{})
+		if err != nil {
+			t.Fatalf("Share(%d): %v", tag, err)
+		}
+		f := streamFileID(c, i%2)
+		if _, err := c.WriteAt(ctx, s, f, 0, []byte("forget me"), 1); err != nil {
+			t.Fatalf("WriteAt for tag %d: %v", tag, err)
+		}
+		if err := s.Close(); err != nil {
+			t.Fatalf("Close of tag %d: %v", tag, err)
+		}
+		tags = append(tags, tag)
+	}
+
+	offered := streamFileID(c, 1)
+	if _, err := c.WriteAt(ctx, offering, offered, 0, []byte("offer"), 1); err != nil {
+		t.Fatalf("WriteAt of the offered file: %v", err)
+	}
+
+	const maxRounds = 64
+	started := make(chan struct{})
+	stop := make(chan struct{})
+	var startedOnce sync.Once
+	var offers atomic.Int64
+	workerDone := make(chan error, 1)
+	go func() {
+		finish := func(err error) {
+			assertHeldNone(t, rec, "the offer worker")
+			workerDone <- err
+		}
+		for range maxRounds {
+			select {
+			case <-stop:
+				finish(nil)
+				return
+			default:
+			}
+			v, err := c.WriteAt(ctx, offering, offered, 0, []byte("offer"), 1)
+			if err != nil {
+				finish(fmt.Errorf("WriteAt of the offered file: %w", err))
+				return
+			}
+			err = c.OffloadMany(ctx, offering, []Capture{{ID: offered, Through: v}}, 0, 0,
+				func(_ context.Context, offers []Offer, report func(core.FileID, []core.Extent) error) error {
+					for _, o := range offers {
+						if len(o.Dirty) == 0 {
+							continue
+						}
+						exts := make([]core.Extent, 0, len(o.Dirty))
+						for _, d := range o.Dirty {
+							exts = append(exts, d.Extent)
+						}
+						if err := report(o.ID, exts); err != nil {
+							return err
+						}
+					}
+					return nil
+				})
+			if err != nil {
+				finish(fmt.Errorf("OffloadMany: %w", err))
+				return
+			}
+			offers.Add(1)
+			startedOnce.Do(func() { close(started) })
+		}
+		finish(nil)
+	}()
+
+	select {
+	case <-started:
+	case err := <-workerDone:
+		t.Fatalf("the offer worker ended before its first offer: %v", err)
+	case <-time.After(recordedWatchdog):
+		recordedDump(t, "the offer worker before its first offer")
+		abandonRecorded(t, c)
+		t.Fatalf("the offer worker did not complete an offer within %s", recordedWatchdog)
+	}
+
+	forgot := make(chan error, 1)
+	go func() {
+		finish := func(err error) {
+			assertHeldNone(t, rec, "the forget goroutine")
+			forgot <- err
+		}
+		for _, tag := range tags {
+			if err := c.Forget(ctx, tag); err != nil {
+				finish(fmt.Errorf("Forget(%d): %w", tag, err))
+				return
+			}
+		}
+		finish(nil)
+	}()
+	if err := recordedJoin(t, c, "the recorded forgets beside offers", forgot); err != nil {
+		t.Fatalf("Forget beside concurrent offers: %v", err)
+	}
+	close(stop)
+	if err := recordedJoin(t, c, "the offer worker after the forgets", workerDone); err != nil {
+		t.Fatalf("the offer worker: %v", err)
+	}
+	if got := offers.Load(); got < 1 {
+		t.Fatalf("the offer worker completed %d offers, want at least one", got)
+	}
+	assertNoRecordedViolations(t, rec, "the recorded forget beside concurrent offers")
+	assertHeldNone(t, rec, "the test goroutine")
+}
