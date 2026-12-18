@@ -741,7 +741,14 @@ func TestLeaseExpiresASilentClient(t *testing.T) {
 	if _, err := f.resolve(Caller{Client: quiet}, file, ref); !errors.Is(err, ErrBadState) {
 		t.Errorf("the expired client's state: %v, want released", err)
 	}
-	if e := f.sink.endedOf(quiet); len(e) != 1 || len(e[0].shards) != 1 || e[0].shards[0] != 5 {
+	// The lease timer, woken by the same advance, may be the sweep that ends
+	// the client: it raises ClientEnded once it releases the client step, so
+	// the event can trail this test's own sweep. Wait for it to arrive.
+	e := f.sink.endedOf(quiet)
+	for deadline := time.Now().Add(5 * time.Second); len(e) == 0 && time.Now().Before(deadline); e = f.sink.endedOf(quiet) {
+		time.Sleep(time.Millisecond)
+	}
+	if len(e) != 1 || len(e[0].shards) != 1 || e[0].shards[0] != 5 {
 		t.Errorf("ClientEnded for the expired client: %+v, want once with shard 5", e)
 	}
 	if _, err := f.Renew(ctx, busy); err != nil {
