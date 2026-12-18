@@ -407,6 +407,30 @@ every size, since each sync then batches more writes into one flush, and the rat
 streams grow. The 1m sync rows swing most (±24 to ±64% elsewhere in that row) and are the last
 to read. RFC 1 §9.6 judges its target on the 16-stream column.
 
+Cold-page writes — medians of the ten counts in the 2026-12-15 full run
+(`20261215T073005Z-6595776c6b58/bench.txt`, commit `v0.36.0-2637-g6595776c6`; box lines:
+AMD Ryzen 7 PRO 8700GE, 64 GB; Linux 7.0.0-48-generic, amd64; ext4 on `/dev/md2`,
+`rw,relatime`; sync bound 1 s; segment cap 256 MiB; full scale; device-raw 4 KiB
+overwrite-flush p50 1.381 ms, p99 1.605 ms). The run carries the Linux read-ahead hint
+(#6795) already, and its J1–J5 rows completed before the run stopped at J6; its
+`resident-%` reads 100 on every resident row and 0 on every evicted one.
+
+| Size | Writers | Resident MB/s (p99 µs) | Evicted MB/s (p99 µs) |
+| --- | ---: | ---: | ---: |
+| 4k | 1 | 1,002 (7.05) | 953 (8.42) |
+| 4k | 16 | 1,932 (443) | 1,663 (521) |
+| 64k | 1 | 6,447 (19.3) | 3,274 (37.8) |
+| 64k | 16 | 9,104 (727) | 2,614 (5,278) |
+| 1m | 1 | 9,976 (271) | 3,996 (503) |
+| 1m | 16 | 13,063 (5,562) | 2,825 (18,882) |
+
+The evicted rows are the same bursts over spares whose pages `posix_fadvise(POSIX_FADV_DONTNEED)`
+dropped before the timer: at 4 KiB the journal is within 5% (one writer) and 14% (16 writers) of
+the resident rate, at 64 KiB it is 51% and 29% of it, and at 1 MiB 40% and 22% of it, with the
+16-writer p99 rising to tens of milliseconds at 64 KiB and 1 MiB. `BenchmarkRawColdPages` is the
+one-file raw twin with and without the 104-byte record head, resident and evicted; it and the
+other new rows are selected by the scheduled full and small runs that record their figures next.
+
 ## Davide's MacBook
 
 A desktop run, comparable only with this machine's earlier figures. Not yet recorded.
