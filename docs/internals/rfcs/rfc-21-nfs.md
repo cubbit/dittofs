@@ -749,8 +749,11 @@ the wire:
   `Pending` proposal, while that record's client holds state, an unrevoked
   session included (RFC 8881 §2.4.2); one whose client holds none, or whose
   lease has lapsed, **MUST** be allowed (RFC 8881 §2.4.3 and §18.35.5 case 3,
-  RFC 7530 §9.1.2): it is proposed as a new owner's, under a new client ID,
-  and its confirm ends the old one
+  RFC 7530 §9.1.2): it is proposed as a new owner's, under a new client ID.
+  An `EXCHANGE_ID` ends the old client ID at once, so a `CREATE_SESSION`
+  under it is then `NFS4ERR_STALE_CLIENTID` (RFC 8881 §18.35.5 case 3); a
+  `SETCLIENTID`'s old client ID lasts until its `SETCLIENTID_CONFIRM` ends it
+  (RFC 7530 §16.33.5)
   ([RFC 14 §2.9](rfc-14-open-state.md#2.9%20Clients%20pending%20confirmation),
   which says what holding state is). The rule is one for `SETCLIENTID` and
   `EXCHANGE_ID`, which share one name space, whichever of the two made the

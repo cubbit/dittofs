@@ -37,8 +37,9 @@ type Clients interface {
 	// held by the node that answered it. A name another principal holds, or
 	// a protected one the call does not prove the machine credential for, is
 	// StateError ClientInUse while the record's client holds state; one
-	// holding none is proposed as a new owner's, under a new client ID, whose
-	// confirm ends the old one (RFC 8881 §2.4.3, RFC 7530 §9.1.2).
+	// holding none is proposed as a new owner's, under a new client ID (RFC
+	// 8881 §2.4.3, RFC 7530 §9.1.2): a status client's proposal ends the old
+	// one at once, a refusal client's confirm ends it.
 	Propose(ctx context.Context, c Call, info ClientInfo) (Proposal, error)
 	// Connect registers info, confirming info.Proposal where set, with cb as
 	// the client's one Callbacks, the latest Connect's replacing any earlier.
