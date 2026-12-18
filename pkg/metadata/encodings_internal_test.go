@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"testing"
@@ -47,6 +48,16 @@ func TestCommitRecordsEncodings(t *testing.T) {
 	}
 	if !reflect.DeepEqual(blk.Encodings, census()) {
 		t.Errorf("retired block %s encodings:\n got %+v\nwant %+v", name, blk.Encodings, census())
+	}
+
+	// Its move to deleted writes the record a third time.
+	f.due(name)
+	if errs := f.s.Blocks(f.ns).MarkDeleted(context.Background(), []entity.BlockName{name}); errs[0] != nil {
+		t.Fatalf("MarkDeleted(%s): %v", name, errs[0])
+	}
+	blk, _ = f.block(name)
+	if blk.State != entity.BlockDeleted || !reflect.DeepEqual(blk.Encodings, census()) {
+		t.Errorf("deleted block %s: state %v, encodings %+v, want deleted with %+v", name, blk.State, blk.Encodings, census())
 	}
 	f.checkCounts()
 }
