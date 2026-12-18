@@ -462,8 +462,14 @@ func runCmd(args []string) (int, error) {
 		if p.Proto != env.Proto {
 			return 2, fmt.Errorf("plan is for protocol %s, fixture is %s", p.Proto, env.Proto)
 		}
+		if err := checkBaseVersion(env.Proto, env.Vers, p.Gen); err != nil {
+			return 2, err
+		}
 		plans = append(plans, p)
 	} else {
+		if err := checkBaseVersion(env.Proto, env.Vers, *gen); err != nil {
+			return 2, err
+		}
 		for n := *from; n < *from+*count; n++ {
 			p, err := fuzz.Generate(env.Proto, *gen, n)
 			if err != nil {
@@ -471,13 +477,6 @@ func runCmd(args []string) (int, error) {
 			}
 			plans = append(plans, p)
 		}
-	}
-	runGen := *gen
-	if *planFile != "" && len(plans) > 0 {
-		runGen = plans[0].Gen
-	}
-	if err := checkBaseVersion(env.Proto, env.Vers, runGen); err != nil {
-		return 2, err
 	}
 	// A reference-vs-reference control compares Samba with itself, so DittoFS's
 	// accepted divergences must not mask a control failure. Load the protocol's
@@ -596,6 +595,9 @@ func checkBaseVersion(proto, envVers string, gen int) error {
 	o := pr.MountOption("vers")
 	if o == nil || envVers == o.Default {
 		return nil
+	}
+	if envVers == "" {
+		return fmt.Errorf("NFS fixture has no recorded --vers; generator %d needs a --vers %s fixture (use --gen 5, or bring the fixture up with --vers %s)", gen, o.Default, o.Default)
 	}
 	return fmt.Errorf("NFS fixture is --vers %q; generator %d draws the version in the plan and needs a --vers %s base (use --gen 5, or a --vers %s fixture)", envVers, gen, o.Default, o.Default)
 }

@@ -583,8 +583,8 @@ replays of older NFS plans (§7.1).
 fixture serves every version it can on each start, and a round remounts both sides at the
 version its effective set names; v4 epochs are selected by the plan, not by `fixture up
 --vers`. A generator 6 run requires the `--vers 3` base so a plan without a drawn version
-cannot replay differently; generator 5 and earlier keep their plans and pins. SMB plans are
-unchanged from version 5. The nightly NFS cells stay on `--gen 5` until the timing run fits
+cannot replay differently; generator 5 and earlier keep their plans and pins. SMB steps and option
+draws are unchanged from version 5; only the header's gen changes. The nightly NFS cells stay on `--gen 5` until the timing run fits
 the budget; see §12.3.
 
 ### 5.2 Shape
@@ -1423,7 +1423,7 @@ under the same rule.
 ```
 fsfuzz fixture up --proto smb --dut ref [--auth ntlm|krb5] [--profile sd|posix]   # §3, state in /var/tmp/fsfuzz
 fsfuzz fixture up --proto nfs --vers 3|4.0|4.1 --dut ref                          # §3, state in /var/tmp/fsfuzz-nfs; gen 6+ needs --vers 3
-fsfuzz run   --proto smb --from 1 --count 500 [--gen 5] [--minimise=false] [--stop] [--junit FILE]
+fsfuzz run   --proto smb --from 1 --count 500 [--gen 6] [--minimise=false] [--stop] [--junit FILE]
 fsfuzz run   --proto smb --plan FILE              # one plan, e.g. a minimised one or a corpus entry
 fsfuzz plan  --round 4242 [--gen 1]   # print, don't run
 fsfuzz fixture down --proto smb|nfs

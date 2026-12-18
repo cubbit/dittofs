@@ -1187,7 +1187,8 @@ suites:
         # draws NFS 4.0/4.1 from the plan on a v3 base. The nightly stays on
         # --gen 5 (NFSv3) until a ditto gen 6 timing run's wall time fits the
         # nightly budget (#8418, #8372); flip both NFS commands to generator 6
-        # in the follow-up after that timing and a green reference control.
+        # in the follow-up after that timing and a green reference control;
+        # that follow-up updates #8418 and #8372 as well.
         # Every fixture up enables all supported versions and waits for v4
         # grace (~10 s) even on a v3 block.
         matrix: { nfs: ["3"] }

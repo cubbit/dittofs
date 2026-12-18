@@ -926,9 +926,12 @@ func (c Config) exportAndStart(ctx context.Context) error {
 	}
 	list, _ := os.ReadFile("/proc/fs/nfsd/versions")
 	want := nfsdWant()
-	flags, _, err := nfsdStartFlags(string(list), want, c.Vers)
+	flags, missing, err := nfsdStartFlags(string(list), want, c.Vers)
 	if err != nil {
 		return err
+	}
+	if len(missing) > 0 && c.Log != nil {
+		fmt.Fprintf(c.Log, "[fixture] the kernel does not list NFS %s; those epochs will be not run\n", strings.Join(missing, ", "))
 	}
 	args := []string{"--host", refIP, "--port", "2049", "--no-udp", "--grace-time", strconv.Itoa(graceTimeSeconds), "--lease-time", "15"}
 	args = append(args, flags...)

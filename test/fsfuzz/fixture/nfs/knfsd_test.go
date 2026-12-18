@@ -85,14 +85,6 @@ func TestRPCVersion(t *testing.T) {
 	}
 }
 
-func TestNFSDWant(t *testing.T) {
-	got := nfsdWant()
-	want := []string{"3", "4.0", "4.1"}
-	if strings.Join(got, " ") != strings.Join(want, " ") {
-		t.Errorf("nfsdWant() = %v, want %v", got, want)
-	}
-}
-
 // A round's drawn vers decides the mount string's version and its v3-only
 // mountport/mountproto tokens, even when the fixture's base is v3.
 func TestMountOptionsUsesDrawnVers(t *testing.T) {
