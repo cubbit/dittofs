@@ -108,15 +108,10 @@ func (f *assembledJournal) opts(set func(*Settings)) []Option {
 	}
 }
 
-// settings returns the settings every open of the harness resolves: the
-// small cap, two streams, two content spares and the fixture's headroom, so a
-// settled pool is a handful of small files rather than the defaults' dozens.
-// The caller passes set to narrow a setting.
+// settings returns the settings every open of the harness resolves, narrowed
+// by set.
 func (f *assembledJournal) settings(set func(*Settings)) Settings {
 	s := openSettings()
-	s.Streams = 2
-	s.SpareTarget = 2
-	s.HeadroomRecords = 1024
 	if set != nil {
 		set(&s)
 	}

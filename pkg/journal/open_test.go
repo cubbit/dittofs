@@ -32,11 +32,14 @@ const openSegmentCap = 64 << 10
 // the journal, as the journal issues nothing until its first limit.
 var openLimit = Version{Counter: 1 << 40}
 
-// openSettings returns the settings with a small segment cap, so the pool's
-// spares stay small in a temporary directory.
+// openSettings returns the settings with a small segment cap and fixture-sized
+// streams and headroom records: the default headroom record count over this
+// cap would make the pool fill hundreds of spares per open.
 func openSettings() Settings {
 	var s Settings
 	core.SetSegmentCap(&s, openSegmentCap)
+	s.Streams = 2
+	s.HeadroomRecords = 1024
 	return s
 }
 
