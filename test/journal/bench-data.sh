@@ -15,14 +15,14 @@ block_rate=100000
 mutex_fraction=100
 
 case $group in
-j1) pattern='^Benchmark(J1_|RawSequential$|RawSequentialOneFile$|RawRandom$|RawLargeSequential$|RawOverwriteSequential$|RawOverwriteRandom$)' ;;
+j1) pattern='^Benchmark(J1_|RawSequential$|RawSequentialOneFile$|RawRandom$|RawRandomOneFile$|RawLargeSequential$|RawOverwriteSequential$|RawOverwriteRandom$|RawColdPages$|RawWriteAtP99$)' ;;
 # j1a and j1b are j1 split for the nightly cell's per-test limit: each half
 # stays under it on a loaded host, where the whole group does not. j1 remains
 # the hand run's group.
-j1a) pattern='^Benchmark(J1_WriteSequential|J1_WriteRandom|J1_OverwriteSequential|J1_OverwriteRandom|RawOverwriteSequential$)' ;;
-j1b) pattern='^Benchmark(J1_LargeSequential|J1_MixedDurability|J1_WriteColdPages|RawSequential$|RawSequentialOneFile$|RawRandom$|RawOverwriteRandom$|RawLargeSequential$)' ;;
+j1a) pattern='^Benchmark(J1_WriteSequential|J1_WriteRandom|RawRandomOneFile$)' ;;
+j1b) pattern='^Benchmark(J1_OverwriteSequential|J1_OverwriteRandom|J1_WriteAtP99|J1_LargeSequential|J1_MixedDurability|J1_WriteColdPages|RawSequential$|RawSequentialOneFile$|RawRandom$|RawOverwriteSequential$|RawOverwriteRandom$|RawLargeSequential$|RawColdPages$|RawWriteAtP99$)' ;;
 j2) pattern='^Benchmark(J2_|RawScaling$)' ;;
-j3) pattern='^BenchmarkJ3_' ;;
+j3) pattern='^Benchmark(J3_|Stats$|RawSmallRead$)' ;;
 *) echo "bench-data.sh: unknown group $group" >&2; exit 2 ;;
 esac
 
