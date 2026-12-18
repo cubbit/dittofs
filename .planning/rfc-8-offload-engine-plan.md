@@ -191,7 +191,7 @@ request closes #5757 (`Closes #5757`).
   (the offloaded loss); §6.4 guard across a removal; §8.3 transfer survives a removal; §2.5 restart
   re-offer; §2.5 journal gone (the acknowledgement); §2.5 attach after a device loss (the
   acknowledgement); §2.5 metadata reconcile; §2.5 `Bind` takes over the reconcile's handle; §2.5
-  unsuitable journal at start; §2.5 unread range at start; §2.5 refused match; §2.5 reseed gates offer and eviction; §6.6
+  unsuitable journal at start; §2.5 unread range at start; §2.5 refused match (epic 19's T19.6 writes it green, not one of epic 12's rows); §2.5 reseed gates offer and eviction; §6.6
   minted names and intents; §6.7 widening; §6.7 stretch ends; §9.1 clone keeps writes outside its
   extent (offload half); §9.1 no pre-clone fill (a leg this plan adds, a demand read's fill stalled,
   since the row's own leg pre-warms and is deferred with `PreWarm`, §6.1); §6.4 guard is not a fence (the cluster stage's, #6580); §7.1 stale ref; §7.1 the
@@ -1002,6 +1002,7 @@ hold.
 - Every put intent of this node's shards abandoned before serving (`AbandonShardIntents`); the
   re-offer under a new name.
 - The late attach running steps 6 and 7; the acknowledged lost journal's shares served.
+- A share the journal match refuses: `share_journal_unmatched`, and a `Bind` answering `ErrUnavailable`, not retried.
 - The reconcile's scope, its per-file visits and the pieces `DropOlder` drops, the loss sequence's raise.
 - Gating of each call RFC 8 §2.5 names on a file not yet visited, and the walk's own pace.
 - Retries under `journal_unreconciled`; `DropOlder`'s and `Reconciled`'s refusals; the named segments
