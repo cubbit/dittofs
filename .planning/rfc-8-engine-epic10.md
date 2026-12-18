@@ -367,7 +367,7 @@ of §15.4's decision block is R23.
   per change as a smoke test, and `benchstat` against a stored baseline after every merge;
   RFC 29 §4.10 is to get that step (decided, change pending, §9 point 2). `engine-bench` does neither until S4:
   before it no benchmark can complete over the real journal. The per-change smoke is then a
-  `tier: pr` entry with `-benchtime=1x` and `blocking: { pr: false }`, as `bench-smoke` has. T10.5 delivers it with its select entry:
+  `tier: pr` entry with `-benchtime=1x` and `blocking: { pr: false }`, as `bench-smoke` has (the engine smoke shipped with `blocking: false` instead, non-blocking in every tier as `vfs-bench/smoke` is, until a hosted runner's time has settled). T10.5 delivers it with its select entry:
   `bench-smoke` is itself on the branch's skip list, so it is the shape of the entry, not a
   precedent that runs there.
 - **D8, B9 is adapted twice.** It runs through `vfs.Service` over the composition, not
@@ -664,7 +664,7 @@ internal/vfs/integration/
   `pr` budget, which `engine-conformance` shares, from `dt plan --tier pr --estimate`;
   `engine-soak-long`, `tier: nightly`, registered once the soak is green, with its share of
   the nightly budget from `dt plan --tier nightly --estimate`; the per-change benchmark smoke
-  of D7, a `tier: pr` entry with `-benchtime=1x` and `blocking: { pr: false }`; and their
+  of D7, a `tier: pr` entry with `-benchtime=1x` and `blocking: { pr: false }` (shipped as `blocking: false`, see D7); and their
   names in the plan step's select in `.github/workflows/tests.yml`, since a suite runs on the
   branch only once the select names it. `baseline.txt`, the benchmark lines of B5, B7 and B9
   from a run of four (D6) on the named reference box over the benchmark composition (D12), its
