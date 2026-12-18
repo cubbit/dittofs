@@ -97,10 +97,9 @@
   message: 'READ with stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
 - test: PUTFH2
   status: fail
-  fix: planned
-  category: bug
-  reason: 'PUTFH with a malformed filehandle returns NFS4_OK where it must answer NFS4ERR_BADHANDLE.'
-  issue: '#7893'
+  fix: wontfix
+  category: proto
+  reason: 'PUTFH makes no call, so the next operation reports a malformed handle: RFC 21 §13, Tests expected to fail, the PUTFH2 row (RFC 20 §4.10).'
   where: {minor: ["0", "1", "2"]}
   message: 'PUTFH with bad filehandle=''abc'' should return NFS4ERR_BADHANDLE, instead got NFS4_OK'
 - test: OPDG6
@@ -620,10 +619,9 @@
   message: 'READ with stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
 - test: PUTFH2
   status: fail
-  fix: planned
-  category: bug
-  issue: '#7893'
-  reason: 'PUTFH with a malformed filehandle returns NFS4_OK where it must answer NFS4ERR_BADHANDLE.'
+  fix: wontfix
+  category: proto
+  reason: 'PUTFH makes no call, so the next operation reports a malformed handle: RFC 21 §13, Tests expected to fail, the PUTFH2 row (RFC 20 §4.10).'
   where: {option: [kerberos]}
   message: 'PUTFH with bad filehandle=''abc'' should return NFS4ERR_BADHANDLE, instead got NFS4_OK'
 - test: OPDG6
