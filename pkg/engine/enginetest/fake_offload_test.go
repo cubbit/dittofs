@@ -102,7 +102,7 @@ func offloadThrough(t *testing.T, j engine.Journal) {
 		t.Errorf("offer at limit 6 = %+v, want %+v: the last extent cut at the limit", got, want)
 	}
 
-	dirty := j.Stats().DirtyBytes
+	dirty := j.Stats().Shares[1].DirtyBytes
 	var late journal.Offer
 	var lateReport func(...journal.Extent) error
 	offer(v3, 1<<20, func(o journal.Offer, report func(...journal.Extent) error) {
@@ -117,7 +117,7 @@ func offloadThrough(t *testing.T, j engine.Journal) {
 		}
 		late, lateReport = o, report
 	})
-	if got := j.Stats().DirtyBytes; got != dirty-4 {
+	if got := j.Stats().Shares[1].DirtyBytes; got != dirty-4 {
 		t.Errorf("DirtyBytes after reporting [0, 4) = %d, want %d", got, dirty-4)
 	}
 	if _, err := late.Offered.ReadAt(make([]byte, 1), 0); !errors.Is(err, journal.ErrOfferEnded) {
