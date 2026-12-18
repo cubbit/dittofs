@@ -26,9 +26,13 @@ func TestModel_DataPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the corpus: %v", err)
 	}
-	open, reached := journaltest.DataPathTargets(t)
+	// decision: the corpus files are minimal sequences shrunk to the rule
+	// each keeps, so they run on a target of their own without the generated
+	// sweep's per-journal floor. Overturned if a corpus sequence is rewritten
+	// to carry two files on two streams and two shares.
+	openCorpus, _ := journaltest.DataPathTargets(t)
 	for _, seq := range corpus {
-		model.CheckDataPath(t, seq.Name, seq.Steps, open, "kept as "+seq.Name)
+		model.CheckDataPath(t, seq.Name, seq.Steps, openCorpus, "kept as "+seq.Name)
 	}
 
 	// The model takes a data-path fill's version on trust — the caller
@@ -36,6 +40,7 @@ func TestModel_DataPath(t *testing.T) {
 	// issued — so a journal drawing a version for a fill again would pass
 	// whatever sequence the one seeded draw happens to miss. Several fixed
 	// seeds beside it make that a matter of which one trips.
+	open, reached := journaltest.DataPathTargets(t)
 	seed := modelSeed(t)
 	model.CheckDataPath(t, fmt.Sprintf("seed-%d.txt", seed), model.GenerateWithin(seed, model.DefaultSteps, model.DataPathOps), open,
 		fmt.Sprintf("drawn from seed %d, %d steps", seed, model.DefaultSteps))

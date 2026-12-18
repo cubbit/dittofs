@@ -48,23 +48,28 @@ func TestModel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the corpus: %v", err)
 	}
-	open, reached := journaltest.ModelTargets(t)
+	// decision: the corpus files are minimal sequences shrunk to the rule
+	// each keeps, so they run on a target of their own without the generated
+	// sweep's per-journal floor. Overturned if a corpus sequence is rewritten
+	// to carry two files on two streams and two shares.
+	openCorpus, corpusReach := journaltest.ModelTargets(t)
 	for _, seq := range corpus {
-		model.Check(t, seq.Name, seq.Steps, open, "kept as "+seq.Name)
+		model.Check(t, seq.Name, seq.Steps, openCorpus, "kept as "+seq.Name)
 	}
 
+	open, reached := journaltest.ModelTargets(t)
 	seed := modelSeed(t)
 	model.Check(t, fmt.Sprintf("seed-%d.txt", seed), model.Generate(seed, model.DefaultSteps), open,
 		fmt.Sprintf("drawn from seed %d, %d steps", seed, model.DefaultSteps))
 
 	// The journal chooses the stream each record goes to, when a segment
 	// rolls and what a repack frees, so the sequences can only be shown to
-	// have reached them after they ran. The streams show where the records
-	// landed, not that the streams were ever appended to at once.
+	// have reached them after they ran. The generated sweep's every journal
+	// is held to two files on two streams and two shares.
 	if r := reached(); !t.Failed() {
 		r.CheckTwoOfEach(t)
-		if r.Sealed == 0 || r.Freed == 0 {
-			t.Errorf("the sequences sealed at most %d segment(s) and their repacks freed %d bytes; the test asks for segment rolls and repacks that move records", r.Sealed, r.Freed)
+		if cr := corpusReach(); max(cr.Sealed, r.Sealed) == 0 || cr.Freed+r.Freed == 0 {
+			t.Errorf("the sequences sealed at most %d segment(s) and their repacks freed %d bytes; the test asks for segment rolls and repacks that move records", max(cr.Sealed, r.Sealed), cr.Freed+r.Freed)
 		}
 	}
 }

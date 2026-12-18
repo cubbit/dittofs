@@ -83,6 +83,38 @@ func TestDataPathReached(t *testing.T) {
 	}
 }
 
+// CheckTwoOfEach holds every sequence's journal to the floor, so a short
+// journal fails even when another sequence's journal reaches two of each.
+func TestCheckTwoOfEachFailsAShortSequenceJournal(t *testing.T) {
+	open, reached := DataPathTargets(t)
+	run := func(steps ...model.Step) {
+		t.Helper()
+		tgt, done, err := open()
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		err = model.RunDataPath(t.Context(), tgt, steps)
+		done()
+		if err != nil {
+			t.Fatalf("run: %v", err)
+		}
+	}
+	run(model.Step{Op: model.OpWrite, File: 0, Share: 0, Len: 8})
+	run(model.Step{Op: model.OpWrite, File: 0, Share: 0, Len: 8},
+		model.Step{Op: model.OpWrite, File: 1, Share: 1, Len: 8})
+
+	rec := &errorRecorder{TB: t}
+	reached().CheckTwoOfEach(rec)
+	if len(rec.errors) != 3 {
+		t.Fatalf("the check reported %q, want the short journal's three failures", rec.errors)
+	}
+	for _, err := range rec.errors {
+		if !strings.Contains(err, "journal 1") {
+			t.Fatalf("failure %q does not name the short journal 1", err)
+		}
+	}
+}
+
 // A journal that does not open after a crash is the journal's failure, which
 // the model reports as a divergence; a crash that could not be made is not.
 func TestAFailedOpenIsAReopenError(t *testing.T) {

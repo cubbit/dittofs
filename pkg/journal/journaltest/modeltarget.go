@@ -23,25 +23,13 @@ import (
 // header and footer.
 const ModelSegmentCap = 2 << 10
 
-// CheckTwoOfEach fails tb when the sequences did not reach at least two files
-// on two append streams and two shares, the environment floor RFC 1 §9.3 sets
-// for a check's journals.
-func (r Reach) CheckTwoOfEach(tb testing.TB) {
-	tb.Helper()
-	checkTwoOfEach(tb, "reached", r.Files, r.Streams, r.Shares)
-}
-
 // Reach is what the sequences a ModelTargets or a DataPathTargets journal
 // opened reached of the journal, which the journal chooses and the test can
 // only observe.
 type Reach struct {
-	// Streams is how many distinct append streams the sequences' records sat
-	// on, counted as calls appended their content.
-	Streams int
-	// Files is the distinct files the sequences' calls named.
-	Files int
-	// Shares is the distinct shares the sequences' calls went through.
-	Shares int
+	// journals is what each sequence's journal carried, one entry per journal
+	// opened, which CheckTwoOfEach holds to the two-of-each floor.
+	journals []journalCarry
 	// Sealed is the most sealed segments one journal had, before a repack or
 	// when its sequence ended.
 	Sealed int
@@ -66,10 +54,29 @@ type Reach struct {
 	Capacity int
 }
 
-// recorder counts what the calls through the handles reached — the distinct
-// files named, the distinct shares served, the append streams the records sat
-// on — into Reach. The handles' wrapper consults it on each call; nothing but
-// the counts depends on it.
+// journalCarry is what one sequence's journal carried: the distinct files and
+// shares its calls named, and the distinct append streams its records sat on.
+type journalCarry struct {
+	files, streams, shares int
+}
+
+// CheckTwoOfEach fails tb when any sequence's journal carried fewer than two
+// files, two append streams or two shares, the environment floor RFC 1 §9.3
+// sets for a check's journals.
+func (r Reach) CheckTwoOfEach(tb testing.TB) {
+	tb.Helper()
+	if len(r.journals) == 0 {
+		tb.Errorf("reached: no journal to check")
+		return
+	}
+	for i, j := range r.journals {
+		checkTwoOfEach(tb, fmt.Sprintf("journal %d", i+1), j.files, j.streams, j.shares)
+	}
+}
+
+// recorder counts one sequence journal's calls: the distinct files named, the
+// distinct shares served, the append streams the records sat on. The handles'
+// wrapper consults it on each call; nothing but the counts depends on it.
 type recorder struct {
 	files   map[journal.FileID]bool
 	shares  map[int]bool
@@ -79,14 +86,8 @@ type recorder struct {
 
 // saw counts one call naming file id through share i.
 func (r *recorder) saw(i int, id journal.FileID) {
-	if !r.shares[i] {
-		r.shares[i] = true
-		r.reach.Shares++
-	}
-	if !r.files[id] {
-		r.files[id] = true
-		r.reach.Files++
-	}
+	r.shares[i] = true
+	r.files[id] = true
 }
 
 // sawStream counts the append stream the journal placed file id's entries on
@@ -110,9 +111,13 @@ func (r *recorder) sawStream(f *Fixture, id journal.FileID) {
 		}
 		if stream, ok := of[e.Location.Segment]; ok {
 			r.streams[stream] = true
-			r.reach.Streams = len(r.streams)
 		}
 	}
+}
+
+// carry returns what the journal's calls and records carried.
+func (r *recorder) carry() journalCarry {
+	return journalCarry{files: len(r.files), streams: len(r.streams), shares: len(r.shares)}
 }
 
 // ModelTargets returns open, the function that opens a fresh fixture
@@ -147,10 +152,10 @@ func DataPathTargets(t testing.TB) (open func() (model.Target, func(), error), r
 func targets(t testing.TB, indexed bool) (open func() (model.Target, func(), error), reached func() Reach) {
 	parent := t.TempDir()
 	var reach Reach
-	rec := &recorder{files: map[journal.FileID]bool{}, shares: map[int]bool{}, streams: map[uint32]bool{}, reach: &reach}
 	reached = func() Reach { return reach }
 	open = func() (model.Target, func(), error) {
 		tb := &attemptTB{TB: t, parent: parent}
+		rec := &recorder{files: map[journal.FileID]bool{}, shares: map[int]bool{}, streams: map[uint32]bool{}, reach: &reach}
 		var tgt *fixtureTarget
 		err := tb.guard(func() {
 			f := newFixture(tb, nil, false, ModelSegmentCap, nil)
@@ -163,6 +168,7 @@ func targets(t testing.TB, indexed bool) (open func() (model.Target, func(), err
 			return nil, nil, err
 		}
 		done := func() {
+			reach.journals = append(reach.journals, rec.carry())
 			tgt.countSealed()
 			tb.finish()
 		}

@@ -608,9 +608,9 @@ func FilesOver(n, streams int) []journal.FileID {
 
 // CheckTwoOfEach fails f's test when the journal open now carries fewer than
 // two files on two append streams or fewer than two shares, the environment
-// floor RFC 1 §9.3 sets for a check's journals. Files are those with index
-// entries, shares are the owner tags those entries name, and streams are those
-// the non-marker entries' records sit on, read through the inspection read-out.
+// floor RFC 1 §9.3 sets for a check's journals. Files are those with non-marker
+// index entries, shares are the owner tags those entries name, and streams are
+// those the entries' records sit on, read through the inspection read-out.
 func (f *Fixture) CheckTwoOfEach() {
 	f.tb.Helper()
 	if f.J == nil {
@@ -621,8 +621,8 @@ func (f *Fixture) CheckTwoOfEach() {
 	checkTwoOfEach(f.tb, "journal", files, streams, shares)
 }
 
-// carried counts what j carries: the files with index entries, the append
-// streams those entries' non-marker records sit on, and the owner tags the
+// carried counts what j carries: the files with non-marker index entries, the
+// append streams those entries' records sit on, and the owner tags those
 // entries name.
 func carried(j *journal.Journal) (files, streams, shares int) {
 	in := j.Inspect()
@@ -630,39 +630,48 @@ func carried(j *journal.Journal) (files, streams, shares int) {
 	for _, s := range in.Segments() {
 		segStream[s.ID] = s.Stream
 	}
+	filesOn := make(map[journal.FileID]bool)
 	used := make(map[uint32]bool)
 	tags := make(map[journal.ShareTag]bool)
-	for _, entries := range in.All() {
-		if len(entries) == 0 {
-			continue
-		}
-		files++
+	for id, entries := range in.All() {
 		for _, e := range entries {
-			if e.Tag != 0 {
-				tags[e.Tag] = true
-			}
+			// A marker names no record and holds no bytes, so a file with only
+			// markers counts as no file.
 			if e.Kind == journal.EntryMarker {
 				continue
 			}
-			if stream, ok := segStream[e.Location.Segment]; ok {
-				used[stream] = true
+			stream, ok := segStream[e.Location.Segment]
+			if !ok {
+				continue
+			}
+			filesOn[id] = true
+			used[stream] = true
+			// Tag 0 is no share: Journal.Share refuses it, and fixture tags
+			// start at 1.
+			if e.Tag != 0 {
+				tags[e.Tag] = true
 			}
 		}
 	}
-	return files, len(used), len(tags)
+	return len(filesOn), len(used), len(tags)
 }
 
-// checkTwoOfEach reports each count below two as a failure of what is named.
+// twoOfEach is the least files, append streams and shares RFC 1 §9.3 asks a
+// check's journal to carry: two files across two append streams and two shares.
+const twoOfEach = 2
+
+// checkTwoOfEach reports each count below twoOfEach as a failure of what is
+// named.
 func checkTwoOfEach(tb testing.TB, what string, files, streams, shares int) {
 	tb.Helper()
-	if files < 2 {
-		tb.Errorf("%s: %d file(s), want at least 2", what, files)
+	if files < twoOfEach {
+		tb.Errorf("%s: %d file(s), want at least %d", what, files, twoOfEach)
 	}
-	if streams < 2 {
-		tb.Errorf("%s: records sit on %d append stream(s), want at least 2", what, streams)
+	if streams < twoOfEach {
+		tb.Errorf("%s: records sit on %d append stream(s), want at least %d", what, streams, twoOfEach)
 	}
-	if shares < 2 {
-		tb.Errorf("%s: %d share(s), want at least 2", what, shares)
+	if shares < twoOfEach {
+		tb.Errorf("%s: %d share(s), want at least %d", what, shares, twoOfEach)
 	}
 }
 
