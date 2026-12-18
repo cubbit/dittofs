@@ -179,6 +179,14 @@ func (w *walk) close() {
 		w.touch(scope)
 	}
 
+	// decision: a row of a scope not kept, other than the installation's and
+	// this node's, goes into its level only when its section is already
+	// rebuilt whole. That holds because the walk reads the scopes in key
+	// order, kind first, and the installation and node kinds sort before
+	// every per-instance kind (entity.ScopeKind), so the wide scope that makes
+	// a section whole, kept or dropped, is met before any narrow row of it. A
+	// wider kind sorting after a narrower one breaks this: the narrow rows
+	// read before it would be missing from the whole rebuild.
 	held := kept || scope.Kind == entity.ScopeInstallation ||
 		scope.Kind == entity.ScopeNode && scope.ID == w.node
 
