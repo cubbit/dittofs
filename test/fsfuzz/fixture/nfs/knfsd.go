@@ -661,9 +661,9 @@ func nfsdVersions(list string, want []string) (flags []string, missing []string)
 			continue
 		}
 		listed[v] = true
-		// +4/-4 name the whole v4 family.
+		// A bare 4 is the 4.0 minor version, matching nfsdEnabled.
 		if v == "4" {
-			listed["4.0"], listed["4.1"] = true, true
+			listed["4.0"] = true
 		}
 	}
 	for _, v := range want {
@@ -674,6 +674,33 @@ func nfsdVersions(list string, want []string) (flags []string, missing []string)
 		}
 	}
 	return flags, missing
+}
+
+// nfsdStartFlags returns the -V flags for the wanted versions the kernel
+// carries. Only a missing base version refuses the start; a missing v4 minor
+// is left out of the start and makes a v4 epoch's mount not run.
+func nfsdStartFlags(list string, want []string, base string) (flags, missing []string, err error) {
+	flags, missing = nfsdVersions(list, want)
+	if slices.Contains(missing, base) {
+		return nil, missing, fmt.Errorf("the kernel does not serve NFS %s", base)
+	}
+	return flags, missing, nil
+}
+
+// nfsdWaitMajors names the RPC service majors to wait for after rpc.nfsd
+// starts, from the versions it actually enabled, in stable order.
+func nfsdWaitMajors(after string, want []string) []string {
+	var majors []string
+	for _, v := range want {
+		if !nfsdEnabled(after, v) {
+			continue
+		}
+		m := rpcVersion(v)
+		if !slices.Contains(majors, m) {
+			majors = append(majors, m)
+		}
+	}
+	return majors
 }
 
 // Up exports and mounts the reference, and the Dut side.
@@ -899,11 +926,9 @@ func (c Config) exportAndStart(ctx context.Context) error {
 	}
 	list, _ := os.ReadFile("/proc/fs/nfsd/versions")
 	want := nfsdWant()
-	flags, missing := nfsdVersions(string(list), want)
-	// The base version must be served for up to succeed; a missing v4 minor
-	// only makes a v4 epoch's mount fail and be graded not run.
-	if slices.Contains(missing, c.Vers) {
-		return fmt.Errorf("the kernel does not serve NFS %s", c.Vers)
+	flags, _, err := nfsdStartFlags(string(list), want, c.Vers)
+	if err != nil {
+		return err
 	}
 	args := []string{"--host", refIP, "--port", "2049", "--no-udp", "--grace-time", strconv.Itoa(graceTimeSeconds), "--lease-time", "15"}
 	args = append(args, flags...)
@@ -958,22 +983,13 @@ func (c Config) exportAndStart(ctx context.Context) error {
 	if err := c.startMountd(ctx); err != nil {
 		return err
 	}
-	majors := []string{}
-	for _, v := range want {
-		if slices.Contains(missing, v) {
-			continue
-		}
-		m := rpcVersion(v)
-		if !slices.Contains(majors, m) {
-			majors = append(majors, m)
-		}
-	}
-	for _, m := range majors {
+	afterList := string(after)
+	for _, m := range nfsdWaitMajors(afterList, want) {
 		if err := waitRPC(ctx, m); err != nil {
 			return err
 		}
 	}
-	if nfsdEnabled(string(after), "4.0") || nfsdEnabled(string(after), "4.1") {
+	if nfsdEnabled(afterList, "4.0") || nfsdEnabled(afterList, "4.1") {
 		return waitGrace(ctx)
 	}
 	return nil

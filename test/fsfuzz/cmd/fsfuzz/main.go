@@ -582,8 +582,9 @@ func runCmd(args []string) (int, error) {
 }
 
 // checkBaseVersion refuses a generator 6+ NFS run whose fixture base is not
-// the protocol's vers default. The plan must describe the version on its own,
-// so a replay never depends on the fixture's --vers.
+// the protocol's vers default. The fixture base is the single version the
+// suite matrix names; a generator 6 plan must not depend on it for the rounds
+// whose effective set leaves vers at the default.
 func checkBaseVersion(proto, envVers string, gen int) error {
 	if proto != "nfs" || gen < 6 {
 		return nil
@@ -596,7 +597,7 @@ func checkBaseVersion(proto, envVers string, gen int) error {
 	if o == nil || envVers == o.Default {
 		return nil
 	}
-	return fmt.Errorf("NFS fixture is --vers %q; generator %d draws the version in the plan and needs a --vers %s base (use --gen 5, or a --vers 3 fixture)", envVers, gen, o.Default)
+	return fmt.Errorf("NFS fixture is --vers %q; generator %d draws the version in the plan and needs a --vers %s base (use --gen 5, or a --vers %s fixture)", envVers, gen, o.Default, o.Default)
 }
 
 // failureMeta is the report header a divergence needs beyond the result itself.

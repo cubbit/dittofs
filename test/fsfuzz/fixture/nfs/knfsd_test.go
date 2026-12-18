@@ -533,3 +533,39 @@ func TestMountOptionsDrawOverFixedSet(t *testing.T) {
 		}
 	}
 }
+
+// Only a missing base version refuses an NFS fixture start; a missing v4
+// minor leaves its flags out and lets v4 epochs be not run.
+func TestNFSDStartFlags(t *testing.T) {
+	list := "+3 +4\n"
+	flags, missing, err := nfsdStartFlags(list, nfsdWant(), "3")
+	if err != nil {
+		t.Fatalf("v3 base with no 4.1: %v", err)
+	}
+	if strings.Join(flags, " ") != "-V 3 -V 4.0" || strings.Join(missing, " ") != "4.1" {
+		t.Errorf("flags %v, missing %v; want -V 3 -V 4.0 and missing 4.1", flags, missing)
+	}
+	if _, _, err := nfsdStartFlags(list, nfsdWant(), "4.1"); err == nil {
+		t.Error("missing base 4.1 did not refuse the start")
+	}
+}
+
+func TestNFSDWaitMajors(t *testing.T) {
+	for _, tc := range []struct {
+		after string
+		want  string
+	}{
+		{"+3 +4 +4.1 +4.2\n", "3 4"},
+		{"-3 +4 +4.1\n", "4"},
+		{"+3 -4 -4.1\n", "3"},
+		{"+3 +4.0\n", "3 4"},
+	} {
+		if got := strings.Join(nfsdWaitMajors(tc.after, nfsdWant()), " "); got != tc.want {
+			t.Errorf("nfsdWaitMajors(%q) = %q, want %q", tc.after, got, tc.want)
+		}
+	}
+	flags, missing := nfsdVersions("+3 +4\n", nfsdWant())
+	if strings.Join(flags, " ") != "-V 3 -V 4.0" || strings.Join(missing, " ") != "4.1" {
+		t.Errorf("bare +4 listed 4.1: flags %v, missing %v", flags, missing)
+	}
+}

@@ -80,8 +80,8 @@ func TestLoadKnownValidatesWhere(t *testing.T) {
 	}
 }
 
-// An NFS known entry can be scoped to a drawn version, and a gen-5 plan on a
-// 4.1 base matches it through the effective set.
+// An NFS known entry can be scoped to a version, and a gen-5 plan on a 4.1
+// base matches it through the effective set.
 func TestKnownWhereNFSScopesVers(t *testing.T) {
 	dir := t.TempDir()
 	load := func(where string) error {

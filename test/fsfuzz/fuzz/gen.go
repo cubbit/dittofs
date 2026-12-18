@@ -27,7 +27,8 @@ const LatestGen = 6
 // symlink, readlink and mknod where the mount options carry them, and the
 // mfsymlinks and sfu options that make them reach the server. Version 5 draws
 // the same operations for NFS without a mount gate, and adds sock, chr and
-// blk to the NFS node-type domain (chr and blk admin-only).
+// blk to the NFS node-type domain (chr and blk admin-only). Version 6 draws
+// the NFS version per epoch; SMB plans are unchanged from version 5.
 func Generate(proto string, gen int, round uint64) (*Plan, error) {
 	pr, err := ProtocolFor(proto)
 	if err != nil {
