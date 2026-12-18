@@ -3,6 +3,7 @@ package enginetest
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -259,6 +260,16 @@ func forgetRules(t *testing.T, j engine.Journal) {
 		t.Errorf("Forget of a tag that holds nothing = %v, want nil", err)
 	}
 
+	other, err := j.Share(3, 0, journal.Version{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, other, fileB, 0, "two")
+	if err := other.Close(); err != nil {
+		t.Fatal(err)
+	}
+	otherUsed := j.Stats().Shares[3].UsedBytes
+
 	h, err := j.Share(1, 0, journal.Version{})
 	if err != nil {
 		t.Fatal(err)
@@ -279,8 +290,8 @@ func forgetRules(t *testing.T, j engine.Journal) {
 	if err := j.Forget(canceled, 1); !errors.Is(err, context.Canceled) {
 		t.Errorf("Forget with a done context = %v, want context.Canceled", err)
 	}
-	if _, ok := j.Stats().Shares[1]; !ok {
-		t.Fatal("the Forget with a done context dropped the tag from Stats().Shares")
+	if got := j.Stats().Shares[1].HeldBytes; got != 5 {
+		t.Errorf("the Forget with a done context left held bytes %d, want 5", got)
 	}
 
 	if err := j.Forget(ctx, 1); err != nil {
@@ -291,6 +302,25 @@ func forgetRules(t *testing.T, j engine.Journal) {
 	}
 	if err := j.Forget(ctx, 1); err != nil {
 		t.Errorf("a second Forget = %v, want nil", err)
+	}
+	if got := j.Stats().Shares[3]; got.HeldBytes != 3 || got.DirtyBytes != 3 || got.UsedBytes != otherUsed {
+		t.Errorf("the other tag after forgetting tag 1 = %+v, want held and dirty 3 and used %d", got, otherUsed)
+	}
+	other, err = j.Share(3, 0, journal.Version{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for id := range other.Files() {
+		if id == fileB {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("forgetting tag 1 dropped the other tag's file")
+	}
+	if err := other.Close(); err != nil {
+		t.Fatal(err)
 	}
 
 	h, err = j.Share(1, 0, journal.Version{})
@@ -306,6 +336,9 @@ func forgetRules(t *testing.T, j engine.Journal) {
 
 	if err := j.Close(); err != nil {
 		t.Fatal(err)
+	}
+	if got := j.Stats(); !reflect.DeepEqual(got, journal.Stats{}) {
+		t.Errorf("Stats after Close = %+v, want the zero Stats", got)
 	}
 	if err := j.Forget(ctx, 1); !errors.Is(err, journal.ErrClosed) {
 		t.Errorf("Forget after Close = %v, want ErrClosed", err)
@@ -364,6 +397,19 @@ func statsShares(t *testing.T, j engine.Journal) {
 	if attached.Limit != limit || attached.HeldBytes != 5 || attached.DirtyBytes != 5 || attached.UsedBytes == 0 {
 		t.Errorf("an attached share with five bytes = %+v, want limit %d, held and dirty 5 and used > 0", attached, limit)
 	}
+	res, err := h.Reserve(64, 1)
+	if err != nil {
+		t.Fatalf("Reserve: %v", err)
+	}
+	if got := j.Stats().Shares[1].ReservedBytes; got <= 0 {
+		t.Errorf("the share's ReservedBytes = %d with a reservation open, want it counted", got)
+	}
+	if err := res.Close(); err != nil {
+		t.Fatalf("Reservation.Close: %v", err)
+	}
+	if got := j.Stats().Shares[1].ReservedBytes; got != 0 {
+		t.Errorf("the share's ReservedBytes = %d after the reservation closed, want 0", got)
+	}
 
 	if err := h.Close(); err != nil {
 		t.Fatal(err)
@@ -388,21 +434,22 @@ func statsShares(t *testing.T, j engine.Journal) {
 	if err := third.Close(); err != nil {
 		t.Fatal(err)
 	}
+	thirdUsed := j.Stats().Shares[3].UsedBytes
 	if err := j.Forget(ctx, 1); err != nil {
 		t.Fatalf("Forget: %v", err)
 	}
 	if _, ok := j.Stats().Shares[1]; ok {
 		t.Error("the forgotten tag is still listed in Stats().Shares")
 	}
-	if got := j.Stats().Shares[3]; got.HeldBytes != 3 || got.DirtyBytes != 3 {
-		t.Errorf("the other tag after forgetting tag 1 = %+v, want held and dirty 3", got)
+	if got := j.Stats().Shares[3]; got.HeldBytes != 3 || got.DirtyBytes != 3 || got.UsedBytes != thirdUsed {
+		t.Errorf("the other tag after forgetting tag 1 = %+v, want held and dirty 3 and used %d", got, thirdUsed)
 	}
 
 	if err := j.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if got := j.Stats().Shares; len(got) != 0 {
-		t.Errorf("Stats().Shares after Close = %v, want none", got)
+	if got := j.Stats(); !reflect.DeepEqual(got, journal.Stats{}) {
+		t.Errorf("Stats after Close = %+v, want the zero Stats", got)
 	}
 }
 

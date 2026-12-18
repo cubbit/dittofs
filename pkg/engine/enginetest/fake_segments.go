@@ -310,14 +310,24 @@ func (j *FakeJournal) segStats(s *journal.Stats) {
 		}
 	}
 
+	open := map[journal.ShareTag]bool{}
 	for _, h := range j.handles {
 		if h.closed {
 			continue
 		}
+		open[h.tag] = true
 		st := shares[h.tag]
 		st.Limit = h.limit
 		st.ReservedBytes = j.reservedTag[h.tag]
 		shares[h.tag] = st
+	}
+	for tag, st := range shares {
+		if open[tag] {
+			continue
+		}
+		if st.HeldBytes == 0 && st.DirtyBytes == 0 && st.UsedBytes == 0 && st.UnreclaimedBytes == 0 && st.UnreclaimedEndedBytes == 0 && st.ReservedBytes == 0 {
+			delete(shares, tag)
+		}
 	}
 
 	s.UsedBytes = j.allocated()

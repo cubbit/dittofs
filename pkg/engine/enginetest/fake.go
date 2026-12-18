@@ -289,7 +289,7 @@ func (j *FakeJournal) Stats() journal.Stats {
 		if h.closed {
 			continue
 		}
-		s.Shares[h.tag] = journal.ShareStats{Limit: h.limit}
+		s.Shares[h.tag] = journal.ShareStats{Limit: h.limit, ReservedBytes: j.reservedTag[h.tag]}
 	}
 	for tag, n := range j.held {
 		ts := s.Shares[tag]
@@ -303,6 +303,12 @@ func (j *FakeJournal) Stats() journal.Stats {
 		ts.UsedBytes = n
 		s.Shares[tag] = ts
 		s.UsedBytes += n
+	}
+	for tag, n := range j.reservedTag {
+		if ts, ok := s.Shares[tag]; ok {
+			ts.ReservedBytes = n
+			s.Shares[tag] = ts
+		}
 	}
 
 	if j.sm != nil {

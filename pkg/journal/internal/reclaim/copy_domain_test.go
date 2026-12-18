@@ -1,11 +1,14 @@
 package reclaim_test
 
 import (
+	"bytes"
 	"go/ast"
 	"go/parser"
+	"go/printer"
 	"go/token"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -14,21 +17,47 @@ type seqCallSite struct {
 	file  string
 	pos   token.Pos
 	scope ast.Node
+	args  []string
+}
+
+type domainLockCall struct {
+	file  string
+	pos   token.Pos
+	scope ast.Node
+	arg   string
+}
+
+type unlockCall struct {
+	pos   token.Pos
+	scope ast.Node
 }
 
 // TestCopyDrawsItsSequenceNumbersUnderTheFileAppendDomain guards the
 // structural invariant a copy draws its sequence number while the file's
 // append domain is held: the forget barrier waits for that domain before it
 // draws the forget record's sequence number, so a copy's number must never be
-// drawn ahead of it. Every NextSeq call in the package's non-test source is
-// either preceded by a dom.Lock in the same function scope or made only from
-// call sites that hold one; copy.go's single call is in appendFile.
+// drawn ahead of it. Every NextSeq reference in the package's non-test source
+// is a direct call preceded by an unconditional c.dom.Lock in the same
+// function scope with no plain unlock before it, or in a function reached
+// only through call sites that hold the domain for the argument they pass;
+// copy.go's single call is in appendFile.
 func TestCopyDrawsItsSequenceNumbersUnderTheFileAppendDomain(t *testing.T) {
 	fset := token.NewFileSet()
-	var nextSeqCalls []seqCallSite
-	lockCalls := map[ast.Node][]token.Pos{}
-	callSites := map[string][]seqCallSite{}
-	funcNames := map[ast.Node]string{}
+	var (
+		nextSeqCalls []seqCallSite
+		nextSeqRefs  int
+		lockCalls    = map[ast.Node][]domainLockCall{}
+		unlockCalls  = map[ast.Node][]unlockCall{}
+		callSites    = map[string][]seqCallSite{}
+		funcNames    = map[ast.Node]string{}
+		render       = func(e ast.Expr) string {
+			var b bytes.Buffer
+			if err := printer.Fprint(&b, fset, e); err != nil {
+				return ""
+			}
+			return b.String()
+		}
+	)
 
 	entries, err := os.ReadDir(".")
 	if err != nil {
@@ -51,10 +80,12 @@ func TestCopyDrawsItsSequenceNumbersUnderTheFileAppendDomain(t *testing.T) {
 				return true
 			}
 			stack = append(stack, n)
+			scopeIndex := -1
 			var scope ast.Node
 			for i := len(stack) - 1; i >= 0; i-- {
 				switch stack[i].(type) {
 				case *ast.FuncDecl, *ast.FuncLit:
+					scopeIndex = i
 					scope = stack[i]
 				}
 				if scope != nil {
@@ -64,25 +95,40 @@ func TestCopyDrawsItsSequenceNumbersUnderTheFileAppendDomain(t *testing.T) {
 			if fd, ok := n.(*ast.FuncDecl); ok && fd.Name != nil {
 				funcNames[fd] = fd.Name.Name
 			}
+			if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == "NextSeq" {
+				nextSeqRefs++
+			}
 			call, ok := n.(*ast.CallExpr)
 			if !ok {
 				return true
 			}
+			conditional := false
+			for i := scopeIndex + 1; i < len(stack)-1; i++ {
+				switch stack[i].(type) {
+				case *ast.IfStmt, *ast.ForStmt, *ast.RangeStmt, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt:
+					conditional = true
+				}
+			}
+			parentIsDefer := len(stack) >= 2 && func() bool {
+				_, ok := stack[len(stack)-2].(*ast.DeferStmt)
+				return ok
+			}()
 			if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
-				if sel.Sel.Name == "NextSeq" {
-					if scope == nil {
-						t.Errorf("%s: NextSeq call outside a function", name)
-						return true
-					}
+				if sel.Sel.Name == "NextSeq" && scope != nil {
 					nextSeqCalls = append(nextSeqCalls, seqCallSite{file: name, pos: call.Pos(), scope: scope})
 				}
 				if sel.Sel.Name == "Lock" {
 					if inner, ok := sel.X.(*ast.SelectorExpr); ok && inner.Sel.Name == "dom" {
-						if scope != nil {
-							lockCalls[scope] = append(lockCalls[scope], call.Pos())
+						if base, ok := inner.X.(*ast.Ident); ok && base.Name == "c" && !conditional && scope != nil && len(call.Args) == 1 {
+							lockCalls[scope] = append(lockCalls[scope], domainLockCall{
+								file: name, pos: call.Pos(), scope: scope, arg: render(call.Args[0]),
+							})
 						}
 					}
 				}
+			}
+			if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "unlock" && !parentIsDefer && scope != nil {
+				unlockCalls[scope] = append(unlockCalls[scope], unlockCall{pos: call.Pos(), scope: scope})
 			}
 			callee := ""
 			switch fn := call.Fun.(type) {
@@ -92,19 +138,38 @@ func TestCopyDrawsItsSequenceNumbersUnderTheFileAppendDomain(t *testing.T) {
 				callee = fn.Sel.Name
 			}
 			if callee != "" && scope != nil {
-				callSites[callee] = append(callSites[callee], seqCallSite{file: name, pos: call.Pos(), scope: scope})
+				args := make([]string, 0, len(call.Args))
+				for _, a := range call.Args {
+					args = append(args, render(a))
+				}
+				callSites[callee] = append(callSites[callee], seqCallSite{file: name, pos: call.Pos(), scope: scope, args: args})
 			}
 			return true
 		})
 	}
 
-	lockedBefore := func(scope ast.Node, pos token.Pos) bool {
-		for _, p := range lockCalls[scope] {
-			if p < pos {
-				return true
+	lockBefore := func(scope ast.Node, pos token.Pos) (domainLockCall, bool) {
+		var best domainLockCall
+		found := false
+		for _, l := range lockCalls[scope] {
+			if l.pos >= pos {
+				continue
+			}
+			unlocked := false
+			for _, u := range unlockCalls[scope] {
+				if l.pos < u.pos && u.pos < pos {
+					unlocked = true
+					break
+				}
+			}
+			if unlocked {
+				continue
+			}
+			if !found || l.pos > best.pos {
+				best, found = l, true
 			}
 		}
-		return false
+		return best, found
 	}
 	var calledOnlyLocked func(scope ast.Node, seen map[string]bool) bool
 	calledOnlyLocked = func(scope ast.Node, seen map[string]bool) bool {
@@ -123,7 +188,10 @@ func TestCopyDrawsItsSequenceNumbersUnderTheFileAppendDomain(t *testing.T) {
 		}
 		next[name] = true
 		for _, s := range sites {
-			if lockedBefore(s.scope, s.pos) {
+			if l, ok := lockBefore(s.scope, s.pos); ok {
+				if !slices.Contains(s.args, l.arg) {
+					return false
+				}
 				continue
 			}
 			if !calledOnlyLocked(s.scope, next) {
@@ -133,8 +201,11 @@ func TestCopyDrawsItsSequenceNumbersUnderTheFileAppendDomain(t *testing.T) {
 		return true
 	}
 
+	if nextSeqRefs != len(nextSeqCalls) {
+		t.Errorf("the package references NextSeq %d times but calls it directly %d times: hold every draw to a direct call under the file append domain", nextSeqRefs, len(nextSeqCalls))
+	}
 	for _, s := range nextSeqCalls {
-		if lockedBefore(s.scope, s.pos) || calledOnlyLocked(s.scope, map[string]bool{}) {
+		if _, ok := lockBefore(s.scope, s.pos); ok || calledOnlyLocked(s.scope, map[string]bool{}) {
 			continue
 		}
 		t.Errorf("%s: NextSeq at %v is drawn outside the file append domain: take the file's domain before drawing the sequence number", s.file, fset.Position(s.pos))

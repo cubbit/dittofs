@@ -59,8 +59,9 @@
 // The model's Forget is not a crash oracle for the forget record itself. It
 // applies an accepted forget as durable on return, so a crash after it keeps
 // the tag dropped, but it does not model a crash during the forget, the
-// forget record's durability or the liveness of its segment. The conformance
-// crash-and-reopen rows cover those.
+// forget record's durability or the liveness of its segment. The journal's
+// conformance crash-and-reopen rows and its internal datapath tests cover
+// those.
 //
 // decision: the model decides, against the real journal, writes, fills,
 // truncates, deallocates, clone targets, deletes, settles, crashes, reopens,
