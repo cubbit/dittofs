@@ -370,10 +370,12 @@ func (t *Table) holdsState(rec entity.ClientRecord) bool {
 // Propose answers ErrClientInUse for a name another principal holds, and for a
 // name whose record is protected when c.Proved is false, while the record's
 // client holds state; one holding none is proposed as a new owner, under a new
-// ID, and its confirm ends the old one.
+// ID. A status client's proposal ends the old ID at once, a refusal client's
+// confirm ends it.
 func (v clients) Propose(ctx context.Context, c Client, from netip.Addr) (Proposal, error) {
 	t := v.t
-	if _, err := t.running(); err != nil {
+	sink, err := t.running()
+	if err != nil {
 		return Proposal{}, err
 	}
 	rec, err := admit(c)
@@ -403,7 +405,31 @@ func (v clients) Propose(ctx context.Context, c Client, from netip.Addr) (Propos
 	found = found && !t.lapsed(cur.ID) // its confirm expires it first
 	refused := found && (refuses(cur, rec.Owner) || cur.Protect && !c.Proved)
 	inUse := err == nil && refused && t.holdsState(cur)
+	out := outbox{timer: true}
+	var ended *entity.ClientRecord
+	if err == nil && refused && !inUse && rec.Recovery == entity.RecoverStatus {
+		// decision: a status client's new owner ends the old record at the
+		// proposal, as an expiry ends it, so the old ID is stale before any
+		// confirm (RFC 8881 §18.35.5 case 3). A refusal client's waits for
+		// its confirm, which RFC 7530 §16.33.5 keeps the old ID until. A new
+		// owner who never confirms leaves the name with no record, which
+		// case 3 accepts. The incoming call's kind decides, not the old
+		// record's, since one record kind serves both: an EXCHANGE_ID ends a
+		// record a SETCLIENTID confirmed, and a SETCLIENTID over a status
+		// client's record waits for its confirm. The end is reported as a
+		// lease expiry, since no revoke reason names a new owner; the record
+		// holds no state here, so nothing revoked is miscounted.
+		gone, ok, xerr := t.endLocked(ctx, cur.ID, &out)
+		if err, found, refused = xerr, false, false; ok {
+			ended = &gone
+		}
+	}
 	t.cstep.Unlock()
+	if ended != nil {
+		sink.ClientEnded(ended.ID, shardsOf(*ended), RevokedLeaseExpired)
+	}
+	out.raise(t, sink)
+	t.serveFiles(ctx, sink, out.serve)
 	switch {
 	case err != nil:
 		return Proposal{}, err

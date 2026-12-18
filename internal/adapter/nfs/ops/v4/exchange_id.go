@@ -163,8 +163,9 @@ func bootOf(verifier [8]byte, minor byte) [8]byte {
 // ExchangeID answers EXCHANGE_ID (RFC 8881 section 18.35): it reads the owner
 // with ClientByName first, then a confirmed owner with the same verifier and
 // principal is answered its client ID again, any other is a proposal the
-// adapter holds for CREATE_SESSION to confirm. It writes nothing: the
-// service's ClientByName, Propose and Record change no state.
+// adapter holds for CREATE_SESSION to confirm. It writes nothing itself, and
+// the service's ClientByName, Propose and Record change no state, except that
+// a new owner's Propose ends a record whose client holds none.
 func (h *Handlers) ExchangeID(
 	ctx context.Context,
 	r *core.Request,
@@ -235,8 +236,9 @@ func (h *Handlers) ExchangeID(
 	}
 
 	// Another owner's name is refused only while its client holds state: one
-	// holding none is proposed to the caller as a new owner, and its confirm
-	// ends the old client ID (RFC 8881 sections 2.4.3 and 18.35.5, case 3).
+	// holding none is proposed to the caller as a new owner, and the proposal
+	// ends the old client ID at once (RFC 8881 sections 2.4.3 and 18.35.5,
+	// case 3).
 	if found && !sameOwner && cur.HoldsState {
 		return exchangeIDRes{}, &vfs.StateError{Kind: vfs.StateClientInUse}
 	}

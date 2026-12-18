@@ -263,8 +263,9 @@ than by a `Connect` (§4.5); a two-step client's `Connect` with no proposal
 never reboots (§2.9); from another principal, where the record has an `Owner`,
 it is refused with `ErrClientInUse` while the client holds state, so a client
 cannot take over another's name and the state under it; a name whose client
-holds none passes to the caller as a new owner, under a new ID, and its
-confirm ends the old one (§2.9). The one exception is a two-step client's
+holds none passes to the caller as a new owner, under a new ID, and the
+proposal of a status client, or the confirm of a refusal client, ends the old
+one (§2.9). The one exception is a two-step client's
 rebind, which holds the client ID rather than naming the client: it compares
 principals only when the record has `Protect` (§2.9).
 
@@ -1050,7 +1051,7 @@ is a `Client` that exists only as its `Pending`, in the answering node's
 memory. Two rules hold a proposal:
 
 1. it changes no state, and a new `Boot` does not expire the old client ID
-   until its confirm;
+   until its confirm; the one exception is a status client's new owner, below;
 2. a name has at most one, and a later proposal replaces it.
 
 A confirm is accepted only at the answering node, from `Pending.Owner`, naming
@@ -1074,11 +1075,15 @@ is no state. The rule is one for every two-step client, whichever operation
 made the record: an NFSv4.1 client holding a session keeps its name from an
 NFSv4.0 `SETCLIENTID` too, and one that has ended its sessions and holds
 nothing else does not. A proposal over a
-record whose client holds none is a new owner's: a new `Pending.ID`, and its
-confirm, checking again that the client holds none, deletes the old record and
-ends its ID, as an expiry ends it, before it writes the caller's (RFC 8881
-§2.4.3 and §18.35.5 case 3, RFC 7530 §9.1.2: a server **MUST** allow a client
-owner with no state, or whose lease has expired, to another principal). The
+record whose client holds none is a new owner's, under a new `Pending.ID`
+(RFC 8881 §2.4.3, RFC 7530 §9.1.2: a server **MUST** allow a client owner with
+no state, or whose lease has expired, to another principal). For a status
+client the proposal itself deletes the old record and ends its ID, as an
+expiry ends it, so the ID is stale before any confirm (RFC 8881 §18.35.5
+case 3), and a new owner who never confirms leaves the name with no record.
+For a refusal client the confirm does so instead, checking again that the
+client holds none, before it writes the caller's: the old ID lasts until then
+(RFC 7530 §16.33.5). The
 wire walk is [RFC 21 §3.5](rfc-21-nfs.md#3.5%20Confirming%20a%20client)'s.
 
 A two-step client, one whose `Recovery` is status or refusal (§4.4), is created
@@ -3609,7 +3614,7 @@ Deleted numbers are not reused.
 | L34 | A deferred delete runs as the principal that marked the file, never as the last closer. | P with delete access opens delete-on-close; Q without opens too; P closes, then Q: the name is removed. Q cannot set delete pending: `ErrAccess`. An open asking delete on close without delete access: `ErrInvalid`, no open made. |
 | L35 | (cluster) A recursive watch whose subtree crosses into another shard is completed with enumerate-directory when a change there matches it. | Register a recursive watch above a child shard on another primary; create a file in the child: the watch completes with enumerate-directory. |
 | L36 | Deny modes are judged per stream, and across a file and its streams only for delete; an open of a named stream keeps its base file alive, and cannot delete on close, set the disposition or rename; no open suspends the change time. | Open a stream deny-write over SMB; open the base for write over NFS: granted, since deny modes are per stream; with the stream's open still held, an NFSv3 `WRITE` to the base: accepted, since an anonymous write is judged only against the base file's opens; unlink the base's name: the stream open keeps the file alive. On a second file, open a stream sharing read and write but not delete: an NFS `REMOVE` and `RENAME` of the base's name, and an SMB open of the base asking delete, each `ErrShareViolation`. On a third file, open the base asking delete, then a stream that does not share delete: `ErrShareViolation`. On a fourth file, open the base for read sharing read and write but not delete, then a stream asking delete: granted; with both closed, open a stream asking delete, then the base for read sharing read and write but not delete: granted. Open a stream with delete access and delete on close: `ErrInvalid`, no open made. Through a stream open holding delete access, set, then clear, the disposition: `ErrInvalid` both times, and its close unlinks nothing; through it, a rename's `CheckChange`: `ErrInvalid`, and the base file keeps its name. Suspend the change time on an SMB open and write: the change attribute advanced. |
-| L38 | A proposal changes no state until its confirm; it is volatile in the answering node's open state and confirmed only by its principal within one lease period; its caps count per source address, an IPv6 /64 as one. | A confirmed client holds a lock; `Propose` its owner with a new verifier: the lock held and no record written; confirm from another principal: refused. Seventeen proposals from one /64 under the default per-source cap: the seventeenth `ErrDelay`; with `open_state.proposals_per_source` raised, the cap is the setting's. Principal Q replaces P's pending proposal for a new name: counted. Two hosts alternate proposals under one name: each reboot counted, `client_reboot_loop` raised. RFC 21 §13 holds the wire walk. |
+| L38 | A proposal changes no state until its confirm, except that a status client's new owner ends a record holding none (§2.9); it is volatile in the answering node's open state and confirmed only by its principal within one lease period; its caps count per source address, an IPv6 /64 as one. | A confirmed client holds a lock; `Propose` its owner with a new verifier: the lock held and no record written; confirm from another principal: refused. A client holding nothing, another principal's `Propose`: a status client's record gone and `ClientEnded` raised before any confirm, a refusal client's kept. Seventeen proposals from one /64 under the default per-source cap: the seventeenth `ErrDelay`; with `open_state.proposals_per_source` raised, the cap is the setting's. Principal Q replaces P's pending proposal for a new name: counted. Two hosts alternate proposals under one name: each reboot counted, `client_reboot_loop` raised. RFC 21 §13 holds the wire walk. |
 | L39 | No worker waits on a blocked lock: a waiter is volatile, served first in, first out per range, barred only where its blockers are, and ends only on what §2.10 lists, a replaced callback waiter or a refused callback grant answered; an NLM grant is resent, released for a silence only when withdrawn after fifteen minutes; no adapter answers a waiting request other than as granted before `CancelLock` returns. | Hold an exclusive lock; owners request blocking exclusive A, shared B, exclusive C while a fourth takes non-waiting shared locks on the held range; release: A first, B, then C, the fourth refused while A waits, no worker held. Owner A1 holds byte 0 and A2 of the same client waits exclusive on [0, ∞): another client's lock on [4096, 8192) is granted. Two blocking NLM locks of one owner on one file: the first is reported `LockWaitOver(granted=false)` when the second replaces it. A callback waiter whose grant would take its client past the range cap: reported `LockWaitOver(granted=false)` when the range frees, nothing held, and the next waiter considered. A poll waiter that stops polling loses its reservation after a lease period. An NLM grant whose acknowledgements are dropped for ten minutes is still resent and held; past fifteen it is withdrawn and the next waiter granted; a refusal releases it. Race a cancel against an unlock 10⁴ times: granted and held, or cancelled and none held. |
 | L40 | Each primary holds at most 4096 caching grants per client; a client at the budget is offered none, and is asked once per climb to the budget to return down to 2048 where its protocol can be asked. | An NFSv4.1 client opens 5000 files at one primary: grants stop at 4096 and one `Sink.RecallAny` names 2048; return 100, climb back to 4096: a second `RecallAny`. Over SMB: leases stop at 4096, every lease held stays, and one is offered again once the count falls. |
 | L41 | A client's `Expires` is volatile; its `Adapter` is durable, written only in the step of the change it belongs to, and only over the bytes the writer read. | `AddSession` with new bytes, restart, `Record` through another node: the bytes as written and one session. Two `AddSession`s expecting the same bytes race: one writes, the other writes nothing and is answered `ErrRecordChanged` with the first's record. 10⁵ clients renew for two lease periods: no record write; restart the lease owner: none expired within a lease period. A renewal racing the sweep that expires it: the client stays. RFC 21 N18 holds the `CREATE_SESSION` replay. |

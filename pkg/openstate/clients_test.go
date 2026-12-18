@@ -277,12 +277,41 @@ func TestANameHoldingNoStatePassesToItsCaller(t *testing.T) {
 	}
 }
 
+// A new owner's proposal over a name whose client holds no state ends the old
+// ID at once for a status client, so it is stale before any confirm (RFC 8881
+// §18.35.5 case 3). A refusal client's old ID lasts until the new owner's
+// confirm (RFC 7530 §16.33.5).
+func TestANewOwnersProposalEndsAStatusClientAtOnce(t *testing.T) {
+	for _, tc := range []struct {
+		kind  entity.RecoveryKind
+		ended bool
+	}{{entity.RecoverStatus, true}, {entity.RecoverRefusal, false}} {
+		t.Run(tc.kind.String(), func(t *testing.T) {
+			f := newFixture(t)
+			old := f.connect(t, nfsAs("host-a", tc.kind))
+			take := nfsAs("host-a", tc.kind) // the same name, another principal
+
+			if _, err := f.Propose(ctx, take, addr); err != nil {
+				t.Fatalf("Propose: %v, want a proposal", err)
+			}
+			_, err := f.Record(ctx, old)
+			if gone := errors.Is(err, ErrStaleClient); gone != tc.ended {
+				t.Errorf("the old ID's record after the proposal: %v; ended %v, want %v", err, gone, tc.ended)
+			}
+			if n, want := len(f.sink.endedOf(old)), map[bool]int{true: 1}[tc.ended]; n != want {
+				t.Errorf("the proposal raised ClientEnded for the old ID %d times, want %d", n, want)
+			}
+		})
+	}
+}
+
 // While the client holding a name holds state and its lease runs, the name
 // stays its own: another principal's proposal is ErrClientInUse, and so is
-// the confirm of one made before the state was taken, and the record stays
-// with its state. A session and nothing else is state too, as an NFSv4.1
-// client holds one before it opens anything (RFC 8881 §2.4.2, §18.35.5
-// case 3).
+// the confirm of one a refusal client's name was proposed under before the
+// state was taken, and the record stays with its state; a status client's
+// name proposed while it held nothing has already ended. A session and
+// nothing else is state too, as an NFSv4.1 client holds one before it opens
+// anything (RFC 8881 §2.4.2, §18.35.5 case 3).
 func TestANameHoldingStateStaysInUse(t *testing.T) {
 	for name, take := range map[string]func(t *testing.T, f *fixture, a Caller, file FileKey){
 		"a session": func(t *testing.T, f *fixture, a Caller, file FileKey) {
@@ -297,36 +326,45 @@ func TestANameHoldingStateStaysInUse(t *testing.T) {
 			f.mustLock(t, a, file, LockReq{Owner: owner(a, "lo"), Ranges: []LockRange{x(0, 10)}})
 		},
 	} {
-		t.Run(name, func(t *testing.T) {
-			f := newFixture(t)
-			alice := entity.NewUser()
-			a := f.caller(t, nfs("host-a", 1, alice))
-			other := nfs("host-a", 1, entity.NewUser())
+		for _, kind := range []entity.RecoveryKind{entity.RecoverStatus, entity.RecoverRefusal} {
+			t.Run(name+"/"+kind.String(), func(t *testing.T) {
+				f := newFixture(t)
+				c := nfsAs("host-a", kind)
+				alice := c.Owner
+				a := f.caller(t, c)
+				other := nfsAs("host-a", kind) // the same name, another principal
 
-			p, err := f.Propose(ctx, other, addr)
-			if err != nil {
-				t.Fatalf("a proposal while the client holds nothing: %v, want one", err)
-			}
-			take(t, f, a, in(1))
+				var early *Proposal
+				if kind == entity.RecoverRefusal {
+					p, err := f.Propose(ctx, other, addr)
+					if err != nil {
+						t.Fatalf("a proposal while the client holds nothing: %v, want one", err)
+					}
+					early = &p
+				}
+				take(t, f, a, in(1))
 
-			if _, err := f.Propose(ctx, other, addr); !errors.Is(err, ErrClientInUse) {
-				t.Errorf("a proposal while the client holds %s: %v, want ErrClientInUse", name, err)
-			}
-			if _, _, err := f.Connect(ctx, other, &p); !errors.Is(err, ErrClientInUse) {
-				t.Errorf("the confirm of a proposal made before %s was taken: %v, want ErrClientInUse", name, err)
-			}
-			rec, err := f.Record(ctx, a.Client)
-			if err != nil || rec.Owner != alice {
-				t.Errorf("the record after the refusals: %+v, %v; want alice's kept", rec.ClientRecord, err)
-			}
-			held := f.holdsAny(a.Client) || len(rec.Reach.Sessions) > 0
-			if ended := f.sink.endedOf(a.Client); !held || len(ended) != 0 {
-				t.Errorf("after the refusals the client holds state %v, ended %v; want its state kept", held, ended)
-			}
-			if got, found, same, err := f.ByName(ctx, other.Protocol, other.Name, other.Owner); err != nil || !found || same || !got.HoldsState {
-				t.Errorf("ByName for the other principal: HoldsState %v (found %v, same owner %v, %v), want true", got.HoldsState, found, same, err)
-			}
-		})
+				if _, err := f.Propose(ctx, other, addr); !errors.Is(err, ErrClientInUse) {
+					t.Errorf("a proposal while the client holds %s: %v, want ErrClientInUse", name, err)
+				}
+				if early != nil {
+					if _, _, err := f.Connect(ctx, other, early); !errors.Is(err, ErrClientInUse) {
+						t.Errorf("the confirm of a proposal made before %s was taken: %v, want ErrClientInUse", name, err)
+					}
+				}
+				rec, err := f.Record(ctx, a.Client)
+				if err != nil || rec.Owner != alice {
+					t.Errorf("the record after the refusals: %+v, %v; want alice's kept", rec.ClientRecord, err)
+				}
+				held := f.holdsAny(a.Client) || len(rec.Reach.Sessions) > 0
+				if ended := f.sink.endedOf(a.Client); !held || len(ended) != 0 {
+					t.Errorf("after the refusals the client holds state %v, ended %v; want its state kept", held, ended)
+				}
+				if got, found, same, err := f.ByName(ctx, other.Protocol, other.Name, other.Owner); err != nil || !found || same || !got.HoldsState {
+					t.Errorf("ByName for the other principal: HoldsState %v (found %v, same owner %v, %v), want true", got.HoldsState, found, same, err)
+				}
+			})
+		}
 	}
 }
 
