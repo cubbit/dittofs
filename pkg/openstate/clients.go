@@ -413,7 +413,12 @@ func (v clients) Propose(ctx context.Context, c Client, from netip.Addr) (Propos
 		// confirm (RFC 8881 §18.35.5 case 3). A refusal client's waits for
 		// its confirm, which RFC 7530 §16.33.5 keeps the old ID until. A new
 		// owner who never confirms leaves the name with no record, which
-		// case 3 accepts.
+		// case 3 accepts. The incoming call's kind decides, not the old
+		// record's, since one record kind serves both: an EXCHANGE_ID ends a
+		// record a SETCLIENTID confirmed, and a SETCLIENTID over a status
+		// client's record waits for its confirm. The end is reported as a
+		// lease expiry, since no revoke reason names a new owner; the record
+		// holds no state here, so nothing revoked is miscounted.
 		gone, ok, xerr := t.endLocked(ctx, cur.ID, &out)
 		if err, found, refused = xerr, false, false; ok {
 			ended = &gone
