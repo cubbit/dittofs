@@ -28,6 +28,10 @@ var archTable = []archtest.Row{
 			"pkg/workqueue",
 			"internal/statfs",
 			"pkg/engine/offload",
+			// Through the offload pipeline only: the direct-import rule
+			// keeps the engine's own files off the carver.
+			"pkg/carver",
+			"pkg/carver/internal/params",
 		},
 		But:  []string{"pkg/journal/internal/platform/platformtest"},
 		Libs: archtest.EntityLibs("golang.org/x/sys/..."),
@@ -47,7 +51,6 @@ var archTable = []archtest.Row{
 			"pkg/carver",
 			"pkg/carver/internal/params",
 			"internal/statfs", // through the journal, not offload's own
-
 		},
 		But:  []string{"pkg/journal/internal/platform/platformtest"},
 		Libs: archtest.EntityLibs("golang.org/x/sys/..."),
@@ -119,6 +122,16 @@ func TestImportWalkRefusesImplementations(t *testing.T) {
 	want = []string{"pkg/engine/offload reaches pkg/carver/carve, which row pkg/engine/offload does not allow"}
 	if got := archtest.Check(archTable, off); !slices.Equal(got, want) {
 		t.Errorf("offload's violations: got %q, want %q", got, want)
+	}
+
+	// The engine reaches the carver's root through the pipeline, as it
+	// imports it.
+	through := archtest.Graph{
+		Roots:   []string{m("pkg/engine")},
+		Imports: map[string][]string{m("pkg/engine"): {m("pkg/engine/offload")}, m("pkg/engine/offload"): {m("pkg/carver")}, m("pkg/carver"): {m("pkg/carver/internal/params")}},
+	}
+	if got := archtest.Check(archTable, through); len(got) != 0 {
+		t.Errorf("the engine reaching the carver's root through offload: violations %q, want none", got)
 	}
 
 	g.Imports[m("pkg/engine")] = []string{m("pkg/workqueue")}
