@@ -21,10 +21,11 @@ type seqCallSite struct {
 }
 
 type domainLockCall struct {
-	file  string
-	pos   token.Pos
-	scope ast.Node
-	arg   string
+	file    string
+	pos     token.Pos
+	scope   ast.Node
+	arg     string
+	release string
 }
 
 type unlockCall struct {
@@ -37,10 +38,11 @@ type unlockCall struct {
 // append domain is held: the forget barrier waits for that domain before it
 // draws the forget record's sequence number, so a copy's number must never be
 // drawn ahead of it. Every NextSeq reference in the package's non-test source
-// is a direct call preceded by an unconditional c.dom.Lock in the same
-// function scope with no plain unlock before it, or in a function reached
-// only through call sites that hold the domain for the argument they pass;
-// copy.go's single call is in appendFile.
+// is a direct call preceded by an unconditional c.dom.Lock on the stream's
+// file in the same function scope with no early release before it, or in a
+// function reached only through call sites that hold the domain for the
+// argument they pass; copy.go's single call is in appendFile. The scan reads
+// the literal c.dom.Lock shape, not an alias.
 func TestCopyDrawsItsSequenceNumbersUnderTheFileAppendDomain(t *testing.T) {
 	fset := token.NewFileSet()
 	var (
@@ -48,6 +50,7 @@ func TestCopyDrawsItsSequenceNumbersUnderTheFileAppendDomain(t *testing.T) {
 		nextSeqRefs  int
 		lockCalls    = map[ast.Node][]domainLockCall{}
 		unlockCalls  = map[ast.Node][]unlockCall{}
+		streamFiles  = map[ast.Node][]string{}
 		callSites    = map[string][]seqCallSite{}
 		funcNames    = map[ast.Node]string{}
 		render       = func(e ast.Expr) string {
@@ -120,15 +123,38 @@ func TestCopyDrawsItsSequenceNumbersUnderTheFileAppendDomain(t *testing.T) {
 				if sel.Sel.Name == "Lock" {
 					if inner, ok := sel.X.(*ast.SelectorExpr); ok && inner.Sel.Name == "dom" {
 						if base, ok := inner.X.(*ast.Ident); ok && base.Name == "c" && !conditional && scope != nil && len(call.Args) == 1 {
+							release := ""
+							if len(stack) >= 2 {
+								if assign, ok := stack[len(stack)-2].(*ast.AssignStmt); ok && len(assign.Lhs) == 1 {
+									if id, ok := assign.Lhs[0].(*ast.Ident); ok {
+										release = id.Name
+									}
+								}
+							}
 							lockCalls[scope] = append(lockCalls[scope], domainLockCall{
-								file: name, pos: call.Pos(), scope: scope, arg: render(call.Args[0]),
+								file: name, pos: call.Pos(), scope: scope, arg: render(call.Args[0]), release: release,
 							})
 						}
 					}
 				}
+				if sel.Sel.Name == "For" && scope != nil && len(call.Args) == 1 {
+					if streams, ok := sel.X.(*ast.SelectorExpr); ok && streams.Sel.Name == "streams" {
+						if base, ok := streams.X.(*ast.Ident); ok && base.Name == "c" {
+							streamFiles[scope] = append(streamFiles[scope], render(call.Args[0]))
+						}
+					}
+				}
 			}
-			if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "unlock" && !parentIsDefer && scope != nil {
-				unlockCalls[scope] = append(unlockCalls[scope], unlockCall{pos: call.Pos(), scope: scope})
+			if id, ok := call.Fun.(*ast.Ident); ok && !parentIsDefer && scope != nil {
+				release := id.Name == "unlock"
+				for _, l := range lockCalls[scope] {
+					if l.release != "" && l.release == id.Name {
+						release = true
+					}
+				}
+				if release {
+					unlockCalls[scope] = append(unlockCalls[scope], unlockCall{pos: call.Pos(), scope: scope})
+				}
 			}
 			callee := ""
 			switch fn := call.Fun.(type) {
@@ -205,7 +231,13 @@ func TestCopyDrawsItsSequenceNumbersUnderTheFileAppendDomain(t *testing.T) {
 		t.Errorf("the package references NextSeq %d times but calls it directly %d times: hold every draw to a direct call under the file append domain", nextSeqRefs, len(nextSeqCalls))
 	}
 	for _, s := range nextSeqCalls {
-		if _, ok := lockBefore(s.scope, s.pos); ok || calledOnlyLocked(s.scope, map[string]bool{}) {
+		if l, ok := lockBefore(s.scope, s.pos); ok {
+			if !slices.Contains(streamFiles[s.scope], l.arg) {
+				t.Errorf("%s: NextSeq at %v holds %q's domain, want the file its stream serves %v", s.file, fset.Position(s.pos), l.arg, streamFiles[s.scope])
+			}
+			continue
+		}
+		if calledOnlyLocked(s.scope, map[string]bool{}) {
 			continue
 		}
 		t.Errorf("%s: NextSeq at %v is drawn outside the file append domain: take the file's domain before drawing the sequence number", s.file, fset.Position(s.pos))

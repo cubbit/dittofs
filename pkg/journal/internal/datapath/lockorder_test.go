@@ -1051,6 +1051,7 @@ type forgetBarrierPlan struct {
 	once    sync.Once
 	reached chan struct{}
 	release chan struct{}
+	locks   atomic.Int64
 }
 
 type forgetBarrierDomains struct {
@@ -1060,6 +1061,7 @@ type forgetBarrierDomains struct {
 
 func (d forgetBarrierDomains) Lock(id core.FileID) func() {
 	if p := d.plan.Load(); p != nil && id == p.file {
+		p.locks.Add(1)
 		p.once.Do(func() {
 			close(p.reached)
 			<-p.release
@@ -1197,6 +1199,9 @@ func TestRecorder_ForgetBarrierBesideConcurrentOffers(t *testing.T) {
 
 	if err := recordedJoin(t, c, "the recorded forgets beside offers", forgot); err != nil {
 		t.Fatalf("Forget beside concurrent offers: %v", err)
+	}
+	if got := p.locks.Load(); got < 2 {
+		t.Fatalf("the gated file was locked %d times across the forget, want the barrier and the drop", got)
 	}
 	if err := recordedJoin(t, c, "the offer worker after the forgets", workerDone); err != nil {
 		t.Fatalf("the offer worker: %v", err)

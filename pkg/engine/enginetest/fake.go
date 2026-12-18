@@ -304,12 +304,6 @@ func (j *FakeJournal) Stats() journal.Stats {
 		s.Shares[tag] = ts
 		s.UsedBytes += n
 	}
-	for tag, n := range j.reservedTag {
-		if ts, ok := s.Shares[tag]; ok {
-			ts.ReservedBytes = n
-			s.Shares[tag] = ts
-		}
-	}
 
 	if j.sm != nil {
 		j.segStats(&s)
@@ -526,6 +520,14 @@ func (j *FakeJournal) Forget(ctx context.Context, tag journal.ShareTag) error {
 	if !holds {
 		for _, f := range j.files {
 			if f.tag == tag && (len(f.pieces) > 0 || len(f.changes) > 0) {
+				holds = true
+				break
+			}
+		}
+	}
+	if !holds && j.sm != nil {
+		for _, seg := range j.sm.segs {
+			if !seg.retired && (seg.rec[tag] > 0 || seg.unrec[tag] > 0) {
 				holds = true
 				break
 			}

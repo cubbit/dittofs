@@ -46,6 +46,54 @@ func TestRepackWithoutSegmentsIsNotImplemented(t *testing.T) {
 	}
 }
 
+// Forget clears the tag's live bytes in its segments and its empty tag
+// leaves Stats().Shares once its last segment retires.
+func TestForgetClearsSegmentLiveBytesAndEmptyTagFigure(t *testing.T) {
+	j := NewFakeJournal()
+	if err := j.SetVersionLimit(ver(1 << 40)); err != nil {
+		t.Fatal(err)
+	}
+	j.SegmentCap(100, 0)
+	h1, err := j.Share(1, 0, journal.Version{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h2, err := j.Share(2, 0, journal.Version{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, h1, fileA, 0, strings.Repeat("a", 40))
+	write(t, h1, fileA, 50, strings.Repeat("b", 10))
+	write(t, h2, fileB, 0, strings.Repeat("c", 40))
+	write(t, h2, fileB, 0, strings.Repeat("d", 40))
+	if err := h1.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Forget(t.Context(), 1); err != nil {
+		t.Fatal(err)
+	}
+	freed, err := j.Repack(t.Context(), 10, journal.RepackScope{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if freed == 0 {
+		t.Fatalf("Repack freed %d, want the ended segment retired: the forgotten tag's live bytes must not spend the budget", freed)
+	}
+
+	if _, err := h2.Delete(t.Context(), fileB); err != nil {
+		t.Fatal(err)
+	}
+	if err := h2.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.Repack(t.Context(), 100, journal.RepackScope{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := j.Stats().Shares[2]; ok {
+		t.Error("Stats().Shares lists tag 2 after its last segment retired")
+	}
+}
+
 // Superseded bytes are unreclaimed at once, or with the sync timer held only
 // from the file's next Sync, and an active segment's bytes are not ended.
 func TestSupersededBytesAreUnreclaimedFromTheSync(t *testing.T) {
