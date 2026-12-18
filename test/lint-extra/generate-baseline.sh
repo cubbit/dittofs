@@ -3,6 +3,12 @@
 # Review the diff: every added rule is a finding you are accepting, and a
 # removed one a finding that was fixed.
 #
+# Use this for a whole-tree drift no change could have caught: a type or
+# signature change, a toolchain or linter bump, or a direct push. Do not
+# regenerate it as the standard fix for a red pull request: a new benign
+# conversion gets //nolint:gosec // reason, and an edited or removed baselined
+# line updates or removes its rule in the same change.
+#
 # Requires Go, python3 and network access for the golangci-lint module.
 set -euo pipefail
 

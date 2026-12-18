@@ -48,6 +48,23 @@ suites:
       # The build that ships, then the FoundationDB backend, which builds only with its tag.
       - golangci-lint run --timeout=5m
       - golangci-lint run --build-tags=foundationdb --timeout=5m
+      # gosec G115 on the lines changed since {base}, against .golangci-nightly.yml's
+      # baseline; an unused baseline rule fails too, counted over the whole tree.
+      # decision: {base}, not origin/develop, so stacked and main pull requests, the
+      # merge queue and pushes compare with their own base. Without one (schedule,
+      # dispatch) it is skipped and lint-extra's whole-tree run stands. Overturned if
+      # lint-extra stops running the whole tree.
+      # decision: changed lines only, so an existing tree-wide finding does not block
+      # every pull request. Overturned if the baseline nears empty or the whole tree
+      # fits the budget.
+      # decision: whole tree when the change edits the baseline, off-diff findings
+      # otherwise reach only the nightly. Overturned if baseline edits stop being
+      # allowed in pull requests.
+      # decision: git rename detection off for the diff run, so moved baselined lines
+      # are seen at their new path. Overturned if golangci-lint handles renames itself.
+      # decision: the unused-rule check runs only on Linux, whose build the baseline
+      # is. Overturned if the baseline becomes platform-independent.
+      - test/lint-extra/g115.sh {base}
   lint-repo:
     job: Repo Checks
     parallel: true
@@ -89,6 +106,7 @@ suites:
       - test/no-comment-references.sh
       - test/skip-reasons_test.sh
       - test/skip-reasons.sh
+      - test/lint-extra/g115_test.sh            # g115.sh's base preflight, baseline fallback and unused-rule check
       # The tests that read the docs and the RFCs. A docs-only change plans no unit cell, on its
       # pull request or in the merge queue, so they run here, on every change. A test renamed in
       # its package drops out of this list without a word: rename it here too.
@@ -115,12 +133,15 @@ suites:
           esac
           printf '%s\0' "$f"
         done | xargs -0 shellcheck --severity=warning
-  # The bug-finding rule lint-go leaves off: G115, integer-overflow conversion.
-  # .golangci-nightly.yml's exclusions hold every existing non-`_test.go` finding,
-  # so a red night is a new one; an unused exclusion fails it too. The cell uses
-  # the sha256-checked release tarball lint-go fetches, installed by tests.yml.
-  # -v is what makes the unused-exclusion line show. The baseline is the Linux
-  # build's, so a Mac goes to dtc like e2e does.
+  # The bug-finding rule's whole-tree backstop: G115, integer-overflow conversion.
+  # Pull requests check only their changed lines in lint-go through g115.sh;
+  # this nightly run checks every line, catching findings no line diff sees
+  # (an untouched line after a type or signature change, a toolchain or linter
+  # bump, or a direct push). .golangci-nightly.yml's exclusions hold every
+  # existing non-`_test.go` finding, so a red night is a new one; an unused
+  # exclusion fails it too. The cell uses the sha256-checked release tarball
+  # lint-go fetches, installed by tests.yml. The baseline is the Linux build's,
+  # so a Mac goes to dtc like e2e does.
   # decision: blocking, so a new finding reaches develop-status and gets triaged.
   # decision: nightly, not pr: about a minute over the tree, and its findings need
   # triage. Overturned if the baseline nears empty and the run fits the pr budget.
@@ -129,20 +150,12 @@ suites:
   # decision: default build only: the run job has no libfdb_c for foundationdb,
   # and lint-go covers that build with the base linters. Overturned when the run
   # job has libfdb_c.
-  # Regenerate the baseline with test/lint-extra/generate-baseline.sh.
+  # Regenerate the baseline with test/lint-extra/generate-baseline.sh only for
+  # drift no change could have caught.
   lint-extra:
     tier: nightly
     needs: [linux]
-    cmd:
-      sh: |
-        out=$(golangci-lint run -v -c .golangci-nightly.yml --timeout=5m ./... 2>&1)
-        rc=$?
-        printf '%s\n' "$out"
-        if [ "$rc" -ne 0 ]; then exit "$rc"; fi
-        if printf '%s\n' "$out" | grep -q 'Skipped 0 issues by rules'; then
-          echo "lint-extra: the baseline has an unused exclusion; regenerate it" >&2
-          exit 1
-        fi
+    cmd: test/lint-extra/g115.sh
     timeout: { test: 10m, cell: 15m }
   # deadcode reports functions and methods no production entry point or test
   # can reach, against the baseline in test/deadcode/baseline.txt: a new

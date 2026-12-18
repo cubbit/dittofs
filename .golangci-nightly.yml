@@ -1,13 +1,23 @@
-# lint-extra: the bug-finding rule lint-go leaves off. G115 (integer-overflow
-# conversion) is the one rule the static-analysis trial found a real bug with, a
-# SID's sub-authority count truncated to eight bits; every existing
+# gosec G115 (integer-overflow conversion), the bug-finding rule lint-go leaves
+# off its default config. Both test/lint-extra/g115.sh {base} in lint-go (only
+# a change's lines) and the nightly lint-extra run (the whole tree) read this
+# baseline. G115 is the one rule the static-analysis trial found a real bug
+# with, a SID's sub-authority count truncated to eight bits; every existing
 # non-`_test.go` finding (test-support packages included) is baselined below, so
-# a red night is a new one. Default build only.
+# a new finding is red and an unused baseline rule fails too. Default build only.
+#
+# Baseline policy:
+# - A change that edits or removes a baselined line updates or removes its rule
+#   in the same change; the unused-rule check fails otherwise.
+# - A new benign conversion uses //nolint:gosec // reason instead of a rule.
+# - Add a rule only for a moved or renamed line.
+# - Regenerate with test/lint-extra/generate-baseline.sh only for drift no
+#   change could have caught (a type change, a toolchain or linter bump, or a
+#   direct push), and do so when the log reports an unused rule.
+#
 # A rule matches a file and one line's text, so a new line identical to a
 # baselined line in the same file is not reported. gofmt re-aligning a baselined
-# line changes its text, so that finding reappears as a red night.
-# Regenerate with test/lint-extra/generate-baseline.sh, and do so when the log
-# reports an unused exclusion.
+# line changes its text, so that finding reappears.
 version: "2"
 run:
   timeout: 5m
