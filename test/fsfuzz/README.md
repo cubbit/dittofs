@@ -93,7 +93,8 @@ JUnit test case per round, which is how `dt` reports each round (DESIGN.md §12.
 
 Generator 6, the default, adds the NFS version (`vers=4.0` or `4.1` drawn per epoch, `3`
 stays the default and the required `--vers 3` fixture base; use `--gen 5` for the old
-fixed-v3 plans). Generator 5 added `symlink`, `readlink` and `mknod` to the NFS plans
+v3 plans (which draw no `vers`)). Generator 5 added `symlink`, `readlink` and `mknod` to
+the NFS plans
 (generator 4 did the same for SMB, gated on its mount options). Generator 2 and later also
 draw the client's mount options from the round's seed — generator 3 adds an older SMB dialect
 (`vers=2.1`, `3.0` or `3.02`; `3.1.1` stays the default), and generator 4 the

@@ -1190,7 +1190,8 @@ suites:
         # in the follow-up after that timing and a green reference control;
         # that follow-up updates #8418 and #8372 as well.
         # Every fixture up enables all supported versions and waits for v4
-        # grace (~10 s) even on a v3 block.
+        # grace (~10 s normally, up to ~60 s if v4 does not come up) even on
+        # a v3 block.
         matrix: { nfs: ["3"] }
         cmd:
           - install -m 0755 {bin}/fsfuzz /var/tmp/fsfuzz-bin
