@@ -21,6 +21,11 @@ import (
 // metadata reconcile exists. The fault is aimed at the removal's own write
 // through its call site, so no data write or background seal can take it.
 func TestALostRemovalRecordRefusesTheShares(t *testing.T) {
+	// The journal's segment cap: far above what this test writes, and small
+	// enough that the fault seam's snapshot at each sync and the scan at the
+	// reopen stay cheap under the race detector, well inside the context.
+	const segCap = 1 << 20
+
 	for _, tc := range []struct {
 		name   string
 		action sim.FaultAction
@@ -29,7 +34,7 @@ func TestALostRemovalRecordRefusesTheShares(t *testing.T) {
 		{"lost", sim.FaultAction{TearAfter: sim.Lose}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := compose(t)
+			c := compose(t, enginetest.WithSegmentCap(segCap))
 			h, _ := c.File("f")
 
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
