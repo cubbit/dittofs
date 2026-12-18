@@ -1089,19 +1089,15 @@ func TestBackChannelSeqMisorderedOnTheOnlySlotMakesItSilent(t *testing.T) {
 	}
 }
 
-// A call the client did not run, refused by its program, answered
-// NFS4ERR_DELAY by CB_SEQUENCE, or answered NFS4ERR_RETRY_UNCACHED_REP though
-// it was never sent before, leaves its slot's sequence ID as it was
-// (RFC 8881 section 2.10.6.1.2).
+// A call the client did not run, refused by its program, or answered
+// NFS4ERR_RETRY_UNCACHED_REP though it was never sent before, leaves its
+// slot's sequence ID as it was (RFC 8881 section 2.10.6.1.2).
 func TestBackChannelRefusedCallKeepsTheSequenceID(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		reply func(t *testing.T, rec []byte) []byte
 	}{
 		{"PROG_UNAVAIL", unavailReply},
-		{"NFS4ERR_DELAY", func(t *testing.T, rec []byte) []byte {
-			return statusReply(t, rec, cbDelay)
-		}},
 		{"NFS4ERR_RETRY_UNCACHED_REP on a fresh call", func(t *testing.T, rec []byte) []byte {
 			return statusReply(t, rec, cbRetryUncached)
 		}},
@@ -1139,6 +1135,28 @@ func TestBackChannelTwoRefusalsMakeItSilent(t *testing.T) {
 
 	if err := p.sendCall(t, 100*time.Millisecond); !errors.Is(err, protocol.ErrChannelSilent) {
 		t.Errorf("Send after two refusals answered %v, want ErrChannelSilent", err)
+	}
+}
+
+// A CB_SEQUENCE answered NFS4ERR_DELAY is an answer: it ends a run of
+// refusals, so a refusal before it and one after leave the channel live.
+func TestBackChannelSequenceDelayEndsARefusalRun(t *testing.T) {
+	_, _, c, p := node(t, 2)
+
+	for _, reply := range []func(t *testing.T, rec []byte) []byte{
+		unavailReply,
+		func(t *testing.T, rec []byte) []byte {
+			return statusReply(t, rec, cbDelay)
+		},
+		unavailReply,
+	} {
+		p.mustSend(t)
+		answer(t, c, reply(t, readCall(t, c)))
+		p.sequence(t, c)
+	}
+
+	if err := p.sendCall(t, 100*time.Millisecond); err != nil {
+		t.Errorf("Send after a refusal, a delay and a refusal answered %v, want it sent", err)
 	}
 }
 
