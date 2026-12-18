@@ -631,7 +631,7 @@ var corruptExtents = journalDesc("corrupt_extents_total", "Extents dropped as co
 // superseded drops that carry its loss to other pieces.
 const acknowledgedExtentsName = "dittofs_journal_acknowledged_extents_total"
 
-var acknowledgedExtents = journalDesc("acknowledged_extents_total", "Pieces of unread records an operator's acknowledgement dropped, counted once their loss record is appended or deferred.", "journal", "outcome")
+var acknowledgedExtents = journalDesc("acknowledged_extents_total", "Pieces of unread records an operator's acknowledgement dropped, counted once their loss record is placed or deferred.", "journal", "outcome")
 
 // The descriptor counters, labelled by the kind of open (RFC 1 §3.9).
 const (
