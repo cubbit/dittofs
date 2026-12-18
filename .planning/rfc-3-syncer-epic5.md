@@ -156,7 +156,7 @@ can cite them.
 | R7 | Two consecutive failed probes make a direction unhealthy, and two consecutive passing ones make it healthy again, once its backoff has run and except as R14 restricts | invariant | RFC 3 §2.8; §6, RFC 3 S15 | T5.1, T5.2 |
 | R8 | After a failed probe, and after a first success while unhealthy, the next probe is sent at once, not an interval later | invariant | RFC 3 §2.8; §2.10, "probe interval" | T5.2 |
 | R9 | A probe is bounded in time, and one that does not return within its bound is a failed probe | MUST | RFC 3 §2.8; §8.2, "Probes" | T5.2 |
-| R10 | An unhealthy direction keeps being probed | MUST | RFC 3 §2.8; §6, RFC 3 S15 | T5.2 |
+| R10 | An unhealthy direction keeps being probed | MUST | RFC 3 §2.8; §6, RFC 3 S15 | T5.2, T5.4 |
 | R11 | Every probe error but `ErrThrottled` is a failed probe, a get probe's `ErrNotFound` included: the health object it reads is one the store guarantees. `ErrThrottled` is neither a pass nor a failure | invariant | RFC 4 §4.7; RFC 3 §1.3, `ErrThrottled` "is backpressure, not failure" | T5.1, T5.2 |
 
 **The failure window**
@@ -269,7 +269,10 @@ the counters T5.5 keeps as E3's D11 does.
   once the rest of it answers; while a key-wide outage lasts that costs one check probe per
   interval in each direction. A check answered `ErrThrottled` is inconclusive (R11) and drops the
   round, as does a check whose store leaves, or whose loop stops; the next probe is then sent at
-  once, or an interval later after a throttled check. A `decision:` marker says so. Prior art:
+  once, or an interval later after a throttled check. The check, and the shared role it hands on,
+  go only to a member not own-evidence, whose namespace is not known to fail; with none, the
+  failed pair stands. When the check fails, the called store takes its own failure, and every
+  other member the failed check's error, as the cause. A `decision:` marker says so. Prior art:
   none found.
 - **D3, one slot per group, ordered: the shared probe first, own probes only after a pass. This
   answers RFC 4 plan epic 8's §9 point 3.** The group's loop is its slot: it is the only
