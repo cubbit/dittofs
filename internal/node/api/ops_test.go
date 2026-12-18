@@ -20,6 +20,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/health/monitor"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
+	"github.com/cubbit/dittofs/pkg/settings"
 	"github.com/google/uuid"
 )
 
@@ -346,7 +347,7 @@ func TestListingsPageByCursor(t *testing.T) {
 		if _, err := s.db.RaiseNodeEpoch(t.Context(), id); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.nodes.RegisterNode(t.Context(), entity.Node{ID: id, Address: "10.0.0.1:12049", Roles: entity.NodeRoleProtocol | entity.NodeRoleStorage, Binary: "v0.20.0"}); err != nil {
+		if _, err := s.nodes.RegisterNode(t.Context(), entity.Node{ID: id, Address: "10.0.0.1:12049", Roles: entity.NodeRoleProtocol | entity.NodeRoleStorage, Binary: "v0.20.0", Formats: settings.Versions()}); err != nil {
 			t.Fatal(err)
 		}
 		if r := s.do(t, http.MethodPut, knobAt(uuid.NewString()), `{"spec":{"value":"x"}}`, "If-None-Match", "*"); r.status != http.StatusOK {
@@ -479,7 +480,7 @@ func TestNodeBinaryVersion(t *testing.T) {
 	if _, err := s.db.RaiseNodeEpoch(t.Context(), id); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.nodes.RegisterNode(t.Context(), entity.Node{ID: id, Address: "10.0.0.1:12049", Roles: entity.NodeRoleProtocol | entity.NodeRoleStorage, Binary: "v0.20.0"}); err != nil {
+	if _, err := s.nodes.RegisterNode(t.Context(), entity.Node{ID: id, Address: "10.0.0.1:12049", Roles: entity.NodeRoleProtocol | entity.NodeRoleStorage, Binary: "v0.20.0", Formats: settings.Versions()}); err != nil {
 		t.Fatal(err)
 	}
 	want := apiv1.Node{ID: uuid.UUID(id).String(), Generation: 2, Status: apiv1.NodeStatus{Address: "10.0.0.1:12049", Binary: "v0.20.0"}}

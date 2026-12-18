@@ -35,7 +35,16 @@ func testTheRecordedJournalOpens(t *testing.T, opt Option) {
 	if err != nil || id == ([16]byte{}) {
 		t.Fatalf("JournalID of the node's device: got %x, %v; want the recorded journal", id, err)
 	}
-	j, err := journal.Open(t.Context(), dev, journal.Version{}, id, nil, journal.WithClock(h.Clock()), journaltest.SuitableMount())
+	in, err := h.Store().Installation(t.Context())
+	if err != nil {
+		t.Fatalf("installation: %v", err)
+	}
+	version := in.Active[entity.FormatJournal]
+	if version == 0 {
+		version = entity.FormatJournal.FirstVersion()
+	}
+	j, err := journal.Open(t.Context(), dev, journal.Version{}, id, nil,
+		journal.WithClock(h.Clock()), journaltest.SuitableMount(), journal.WithFormatVersion(uint16(version)))
 	if err != nil {
 		t.Fatalf("journal.Open of the device with the recorded identity: got %v, want it open", err)
 	}

@@ -15,6 +15,7 @@ import (
 	"github.com/cubbit/dittofs/internal/node/api"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
+	"github.com/cubbit/dittofs/pkg/settings"
 )
 
 // markRevision is the revision of the provisioning file these tests mark
@@ -147,7 +148,7 @@ func newManagedFixture(t *testing.T, s *served) managedFixture {
 	f.store = "/api/v1/stores/" + st
 	f.storeID = uuid.MustParse(st)
 	f.nodeID = uuid.New()
-	if _, err := s.nodes.RegisterNode(t.Context(), entity.Node{ID: entity.NodeID(f.nodeID), Address: "10.0.0.1:12049", Roles: entity.NodeRoleProtocol | entity.NodeRoleStorage, Binary: "v0.20.0"}); err != nil {
+	if _, err := s.nodes.RegisterNode(t.Context(), entity.Node{ID: entity.NodeID(f.nodeID), Address: "10.0.0.1:12049", Roles: entity.NodeRoleProtocol | entity.NodeRoleStorage, Binary: "v0.20.0", Formats: settings.Versions()}); err != nil {
 		t.Fatal(err)
 	}
 	f.adapter = "/api/v1/adapters/nfs"
