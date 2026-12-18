@@ -493,6 +493,36 @@ func TestExchangeIDOtherPrincipalTakesANameHoldingNoState(t *testing.T) {
 	}
 }
 
+// A name whose client's lease has lapsed passes to another principal even
+// while the client still holds a session: EXCHANGE_ID answers a new client
+// ID, not NFS4ERR_CLID_INUSE (RFC 21 section 3.5). The sweep that the lease's
+// end wakes is refused the record's delete, so the call finds the old client
+// known with its lease ended, not gone: the last check fails the test if the
+// sweep did end the record.
+func TestExchangeIDOtherPrincipalTakesALapsedName(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	n := newNode(t, rn, 7)
+	old, seq := n.propose(t, plain(rn), "client-a")
+	wantCreated(t, n.create(t, plain(rn), plainAsk(old, seq), builds))
+	leaseRunOut(t, rn)
+
+	got := n.do(t, alice(t, rn), args("client-a", verifier2, 0, spNone()))
+	wantStatus(t, got, statusOK)
+
+	if id := clientID(got); id == old || field(got, offFlags) != flagsNonPNFS {
+		t.Errorf(
+			"the other principal was answered client %d, flags %#x; want a new client, %#x",
+			id,
+			field(got, offFlags),
+			flagsNonPNFS,
+		)
+	}
+
+	if _, err := rn.Mem.Record(t.Context(), plain(rn), old); err != nil {
+		t.Errorf("the lapsed client's record: %v, want it still known", err)
+	}
+}
+
 // A second principal asking for the name of a confirmed owner that holds an
 // open is refused CLID_INUSE with its own verifier or another, holds no
 // proposal and leaves the record as it was (RFC 8881 section 18.35.5, case 3).

@@ -193,6 +193,42 @@ func TestSetClientIDConfirmOtherPrincipal(t *testing.T) {
 	wantStatus(t, n.confirm(t, plain(rn), id, replyConfirm, connects), statusOK)
 }
 
+// The confirm checks the old client again: one that took state after another
+// principal's SETCLIENTID was answered a new client ID keeps its name, and the
+// other's SETCLIENTID_CONFIRM is NFS4ERR_CLID_INUSE, after one Connect the
+// service refused. The proposal stays in the node and in the service, so the
+// same confirm again is refused the same way, not NFS4ERR_STALE_CLIENTID, and
+// the old client stays known (RFC 21 section 3.5).
+func TestSetClientIDConfirmRechecksTheOldClient(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	n := newNode(t, rn, 7)
+	old := seed0(t, rn, plain(rn), "client-a", verifier0, "tcp", otherAddr, false)
+	other := alice(t, rn)
+
+	got := n.set(t, other, setArgs("client-a", verifier0, callbackNetID, callbackAddr, 99))
+	wantStatus(t, got, statusOK)
+
+	id := clientID(got)
+	if id == old {
+		t.Fatalf("the other principal was answered the old client ID %d, want a new one", id)
+	}
+
+	holdState(t, rn, plain(rn), old)
+
+	confirm := [8]byte(got[offClientID+wire.XDRHyper : offClientID+2*wire.XDRHyper])
+	wantStatus(t, n.confirm(t, other, id, confirm, connects), statusInUse)
+
+	if !n.holds() {
+		t.Error("the node's proposal is gone after a refused confirm, want it kept")
+	}
+
+	wantStatus(t, n.confirm(t, other, id, confirm, connects), statusInUse)
+
+	if _, err := rn.Mem.Record(t.Context(), plain(rn), old); err != nil {
+		t.Errorf("the old client's record after the refused confirms: %v, want it kept", err)
+	}
+}
+
 // A repeat from a principal other than the record's owner is
 // NFS4ERR_CLID_INUSE, with no write.
 func TestSetClientIDConfirmRepeatedOtherPrincipal(t *testing.T) {
