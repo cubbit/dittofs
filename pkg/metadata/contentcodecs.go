@@ -1,8 +1,8 @@
 package metadata
 
 import (
+	"encoding/binary"
 	"fmt"
-	"math"
 	"slices"
 	"time"
 
@@ -240,6 +240,9 @@ func decodeChunk(h entity.ChunkHash, b []byte) (chunkRecord, error) {
 // of it can meet version 2.
 const blockV2 = 2
 
+// transformIDLen is an encoding's transform ID, a big-endian uint16.
+const transformIDLen = 2
+
 func encodeBlock(b entity.Block) []byte {
 	ver := byte(v1)
 	if len(b.Encodings) > 0 {
@@ -259,7 +262,7 @@ func encodeBlock(b entity.Block) []byte {
 	}
 	w.Len(len(b.Encodings))
 	for _, e := range b.Encodings {
-		w.Uint32(uint32(e.Transform)).Uint8(e.Version).Bool(e.Applied).Len(len(e.Material))
+		w.Fixed(binary.BigEndian.AppendUint16(nil, e.Transform)).Uint8(e.Version).Bool(e.Applied).Len(len(e.Material))
 		for _, m := range e.Material {
 			w.String(m.Kind).String(m.ID).Fixed(m.Fingerprint[:])
 		}
@@ -286,28 +289,27 @@ func decodeBlock(name entity.BlockName, v []byte) (entity.Block, error) {
 		}
 	}
 	if ver == blockV2 {
-		if b.Encodings, err = readEncodings(r); err != nil {
-			return entity.Block{}, err
+		b.Encodings = readEncodings(r)
+		// None is written at version 1, so each block has one encoded form.
+		if r.Done() == nil && len(b.Encodings) == 0 {
+			return entity.Block{}, fmt.Errorf("%w: a version %d block record with no encodings", errMalformed, blockV2)
 		}
 	}
 	return b, r.Done()
 }
 
-// readEncodings reads a version 2 block record's encodings, refusing none,
-// which version 1 writes, and a transform ID past uint16, so a block has one
-// encoding.
-func readEncodings(r *codec.Reader) ([]entity.Encoding, error) {
+func readEncodings(r *codec.Reader) []entity.Encoding {
 	n := r.Len()
 	if n == 0 {
-		return nil, fmt.Errorf("%w: a version %d block record with no encodings", errMalformed, blockV2)
+		return nil
 	}
 	es := make([]entity.Encoding, n)
 	for i := range es {
-		id := r.Uint32()
-		if id > math.MaxUint16 {
-			return nil, fmt.Errorf("%w: transform ID %d", errMalformed, id)
+		var id uint16
+		if b := r.Fixed(transformIDLen); b != nil {
+			id = binary.BigEndian.Uint16(b)
 		}
-		es[i] = entity.Encoding{Transform: uint16(id), Version: r.Uint8(), Applied: r.Bool()}
+		es[i] = entity.Encoding{Transform: id, Version: r.Uint8(), Applied: r.Bool()}
 		if m := r.Len(); m > 0 {
 			es[i].Material = make([]entity.MaterialRef, m)
 			for j := range es[i].Material {
@@ -317,7 +319,7 @@ func readEncodings(r *codec.Reader) ([]entity.Encoding, error) {
 			}
 		}
 	}
-	return es, nil
+	return es
 }
 
 // IntentDomain is what a put intent's epoch is the epoch of.
