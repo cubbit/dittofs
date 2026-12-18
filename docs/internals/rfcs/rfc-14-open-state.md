@@ -1649,7 +1649,8 @@ a recall that cannot be sent is revoked at its deadline. `Destroy` reaches the
 lease owner, which refuses it with `ErrClientBusy` while `Reach.Sessions`
 still lists a session or the client holds any state — its revoked set not
 included — releasing nothing, and
-otherwise deletes the record.
+otherwise deletes the record. An open a revoke could not close (§5.3) is held
+state until the timer closes it.
 
 ### 4.2 Grace makes volatile state safe
 
@@ -1791,10 +1792,12 @@ grace still refuses it.
 
 When a client's lease expires or its state is revoked, every open, deny mode,
 lock, lock waiter ([§2.10](#2.10%20Lock%20waiters)), grant and watch it held
-**MUST** be released, in every view that records it. The release is a mark,
-not a scan: in one step each primary marks the client ended in its client
-index, and from then on every check treats its state as absent. The entries are
-then removed file by file, each under that file's entry mutex, walking a
+**MUST** be released, in every view that records it, but for a persistent open
+a revoke could not close, which keeps its deny modes until the timer closes it
+([§5.3](#5.3%20A%20recall%20MUST%20end%20within%20a%20bounded%20time)).
+The release is a mark, not a scan: in one step each primary marks the client
+ended in its client index, and from then on every check treats its state as
+absent. The entries are then removed file by file, each under that file's entry mutex, walking a
 snapshot of the per-client index, without blocking requests on other files.
 No request sees part of an ended client's state. State one protocol dropped and
 another still counts refuses conflicting requests against a holder that no
@@ -2102,7 +2105,9 @@ client's `Owner`, as such a request on held state is `ErrNotYours`. Were no
 owner kept, such a request would move none, and an owner that opened again
 after the revoke would meet `ErrBadSeqID` on its next request from a client
 that counted the answer. Until the client frees one with `FreeState`,
-which answers success and removes it, the reference is answered `ErrRevoked`;
+which answers success and removes it, the reference is answered `ErrRevoked`,
+except a persistent open an administrator's revoke could not close, which is
+answered held until the timer (§11.2) closes it (below);
 the renewal flag clears when the set is empty. A call judged by its holder
 (`Caller.ByHolder`, §11.3) that presents a revoked reference is judged as the
 entry's client, and is answered `ErrRevoked` only when its principal is the
@@ -2124,7 +2129,8 @@ lease period, and later I/O under it is refused.
 **An administrator's revoke follows the same path.** It releases every open,
 lock and grant the client holds, as an expiry does
 ([§4.3](#4.3%20An%20expired%20lease%20releases%20everything%20it%20held%2C%20everywhere)),
-so other clients may take them at once, but keeps each one's reference in the
+so other clients may take them at once, all but a persistent open it cannot
+close (below). It keeps each one's reference in the
 revoked set, marked with its cause, and keeps the client record and its
 sessions. A call naming one is answered `ErrRevoked`, carrying its cause —
 administrator or recall deadline — and `ClientStatus.AdminRevoked` is set
@@ -2133,7 +2139,15 @@ reference has its adapter call `FreeState` once it has answered the reference
 revoked, and the reference is bad after. The client then opens afresh under its
 own client ID. A client with no `Owner` has no revoked set to be told by: its
 revoke is an expiry, which deletes its record. Either revoke raises one
-`Revoked` with the administrator's cause and no `ClientEnded`. A revoked
+`Revoked` with the administrator's cause and no `ClientEnded`. A persistent
+open whose record the store refuses to delete is not released at once, though
+its lock states are: it stays, for the timer to close at a later sweep, and
+until then its reference is answered as held, not `ErrRevoked`, and `FreeState` of it is refused
+`ErrLocksHeld`; that close raises no second `Revoked`, since a second
+administrator's cause would end state the client took after the revoke
+([RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks)). An adapter that keeps the
+client's `ClientStatus` learns of that close at its next renewal. That open is
+still held until then, so it makes `Destroy` busy. A released revoked
 reference is not state a client holds, so it never makes `Destroy` busy
 (RFC 8881 §18.50.3 lists sessions, opens, locks, delegations, layouts and
 wants); `Destroy` drops the revoked set with the record.
@@ -3606,7 +3620,7 @@ Deleted numbers are not reused.
 | L47 | Grace lasts one lease period and ends earlier only when every client its records name has finished reclaiming; a request refused `ErrGrace` and held pending outlives it. | Fail over with two recorded NFSv4.1 clients that complete: grace ends early. With an NFSv4.0 client or NLM host recorded besides: the full lease period, and an SMB open held pending through it is granted when grace ends. Each end, early or timed, raises one `Sink.GraceEnded` naming the share and shard, after the `Closed` of every unreclaimed durable open. |
 | L48 | Every durable open is recorded at `F‖id‖op‖openID` of the file or stream it opens, and every durable lock beneath its open; no other key records that a file is held open, and no key an open-state call writes is a shard record's. A clone's source open is one, of its own role: grace end never closes it, only the clone's last batch does. | Make every kind of durable open — of an unlinked file, of its named stream, a persistent open with locks; scan the store: every key but the client record lies under `F‖id‖op‖`, and none is a shard record. A share root's open writes none. Race a release against each durable-open write, both orders: never both commit. A clone source open survives grace end and closes at the clone's last batch. |
 | L49 | A state reference carries its type, shard, grace-instance bits and ≥64 random bits; a miss is stale in grace or for another instance's bits, bad otherwise. | A recall misses its deadline: `ErrRevoked` until `FreeState`. An expired client's references are `ErrBadState`, as a forged one. A single-node restart under an NFSv4.0 lock: `ErrStaleState`, and the reclaim granted. Restart 40 times: a reference of the first instance is never answered as anything but stale or bad. **(cluster)** After a batch move, `TestState` and `FreeState` answer as before and a reconnect by the old `FileId` succeeds; fail the receiving shard over: the moved reference is stale, the forwarding entry kept, and works after the reclaim. |
-| L50 | An expired or revoked client's state is released in every view; an administrator's revoke keeps its record, sessions and revoked references, each answered revoked until freed, and empties its `Shards`, so no reclaim survives a restart; an ownerless client's revoke deletes its record; `Destroy` releases nothing. | Grant through one adapter, let the lease expire, open conflictingly through the other: granted without a restart. Revoke a client: its state is released for others at once, each reference `ErrRevoked` with `AdminRevoked` set and `RecallableRevoked` clear until freed. Revoke X, let Y take its lock, restart: X's reclaim is `ErrNoGrace`, and its next ordinary open lists the shard again. Revoke an NLM host and restart: no notice, no record, a reclaim `ErrNoGrace`. `Destroy` with a session or state: `ErrClientBusy`, nothing released; with only revoked references: the record and its revoked set gone. |
+| L50 | An expired or revoked client's state is released in every view; an administrator's revoke keeps its record, sessions and revoked references, each answered revoked until freed (but a persistent open it could not close at once stays, answered held, until the timer closes it, §5.3), and empties its `Shards`, so no reclaim survives a restart; an ownerless client's revoke deletes its record; `Destroy` releases nothing. | Grant through one adapter, let the lease expire, open conflictingly through the other: granted without a restart. Revoke a client: its state is released for others at once, but for a persistent open whose record delete fails, each reference `ErrRevoked` with `AdminRevoked` set and `RecallableRevoked` clear until freed; a persistent open whose record delete fails is instead answered held, setting no flag, until the timer closes it, and then as the others. Revoke X, let Y take its lock, restart: X's reclaim is `ErrNoGrace`, and its next ordinary open lists the shard again. Revoke an NLM host and restart: no notice, no record, a reclaim `ErrNoGrace`. `Destroy` with a session or state: `ErrClientBusy`, nothing released; with only revoked references: the record and its revoked set gone. |
 | L51 | No grant with write caching is offered on a file whose mode has the setuid or setgid bit, and a mode change that sets either bit recalls the write caching of every grant held on the file. | Open a setuid file for write as a non-owner: no write grant offered, over NFS and SMB, and for setgid. Grant a write delegation, then set setuid from another client: the delegation is recalled before the mode change returns; a `ChangeSetID` from the holder itself recalls its own write caching too. pjdfstest `chmod/12.t` is the e2e half (§13). |
 | L52 | An SMB logoff closes only its own session's opens and releases nothing else; a node leaves `Reach.Sessions` at its last session of the client, and the record is not released while any node remains. | Two sessions under one `ClientGuid` each hold opens; log one off: only its opens close, and the node stays listed. Log the other off: one `Disconnect` with `Last`, the node unlisted and the record released. Hold one idle session on each of two nodes with no open: the record stays until both end. Race a `SESSION_SETUP` against a node's last `LOGOFF`: the node is listed exactly when it holds a session, and the setup does not wait for the `LOGOFF`. Restart a listed node: its old entry counts as absent and `Destroy` succeeds. Mark a listed node lapsed and let it take a new lease with its session alive: it is listed again at the new epoch. `LOGOFF` the last session holding a delete-on-close open: the file is released. Make one primary unreachable during a `LOGOFF`: the entry stays until a repeat succeeds there. Re-list a node at a new epoch while its last session ends, the re-list's `Connect` landing before the `Disconnect`: the `Disconnect` returns the new `Gen`, the adapter's repeat unlists the node, and the record is released; again with the `Connect` landing after the `Disconnect` removed the entry: the adapter, finding no session on return, sends `Disconnect` with the re-list's `Gen`, the node is unlisted and the record released. Drop a `SESSION_SETUP`'s connection while its `Connect` is in flight: the same. Authenticate a second session while the first's `Connect` is in flight, so it skips its own, then drop the first's connection and return its `Connect` before the second reaches the session table: no `Disconnect` is sent, and the node stays listed. Repeat a `Disconnect` after the record is released: `ErrStaleClient`, counted as success. Count a second session behind a first's `Connect` in flight, then drop the second's connection before it reaches the session table: the node's last `LOGOFF` sends `Disconnect` with `Last`. Fail the first's `Connect` while a second skips its own: the second sends its own `Connect`, and serves only once the node is listed. Drop the first's connection while its `Connect` is in flight, with a second counted behind it, so that `Connect` fails: the first is uncounted once, the second sends its own `Connect`, and no `Disconnect` is sent. |
 | L53 | (cluster) The opens of sessions held by a node whose node lease lapsed are timed as disconnected from the lapse. | Kill the node holding a session with SMB durable opens: each `Timeout` starts at the lapse, and a reconnect through another node finds them. |

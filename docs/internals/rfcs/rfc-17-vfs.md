@@ -901,7 +901,7 @@ type Clients interface {
 	Owns(ctx context.Context, c Call, cl ClientID) (bool, error) // whether cl's record has Protect set and the call's mapped principal (RFC 18 §6.1) is its Owner: NFSv4.1's SP4_MACH_CRED check, which the adapter makes after its own check of the call's proof, before each operation the client's state protection names; StateError StaleClient for a record ended or gone; changes nothing
 	ChannelDown(ctx context.Context, c Call, cl ClientID) error // the node holding cl's back channel, when that connection goes: sets RFC 14 §4.1's Reach.Down if the record's Reach.Callback names this node, and changes nothing otherwise; cl is offered no grant until a Connect re-registers the channel (§3.2); StateError StaleClient once the record is released
 	Disconnect(ctx context.Context, c Call, cl ClientID, s SessionRef, end SessionEnd) (uint64, error) // ends one session: SMB LOGOFF, a failed re-authentication's teardown or the last channel's end; NFSv4.1 DESTROY_SESSION, which closes no open, with Last only. Last removes this node's Reach.Sessions entry in the same step, only at end.Gen, and otherwise returns the entry's newer Gen, on which the adapter decides again; StateError StaleClient once the record is released, which the adapter counts as success; its closes reach Sink.Closed (RFC 14 §2.1, §11.1)
-	Destroy(ctx context.Context, c Call, cl ClientID) error                   // DESTROY_CLIENTID; StateError ClientBusy while held state remains, revoked references not counted
+	Destroy(ctx context.Context, c Call, cl ClientID) error                   // DESTROY_CLIENTID; StateError ClientBusy while held state remains, released revoked references not counted
 	ReclaimComplete(ctx context.Context, c Call, cl ClientID, shown []GraceRef) error // the instances ClientStatus.Reclaim showed it; ends only those
 	FreeState(ctx context.Context, c Call, cl ClientID, s StateRef) error // a revoked reference, or a lock state holding no locks; a zero cl with c.ByHolder frees it for the reference's holder (§3.0)
 	TestState(ctx context.Context, c Call, cl ClientID, s []StateRef) []error // TEST_STATEID: one answer per stateid, nothing changed
@@ -1182,6 +1182,8 @@ type Callbacks interface {
 // and RevokedByAdmin end every piece of state the client holds (RFC 14 §4.3,
 // §5.3). Until the client frees what was revoked (FreeState), Renew reports
 // it by cause in ClientStatus, and a call naming it is refused ErrState (Revoked).
+// A persistent open an administrator's revoke could not close is answered
+// held until open state's timer closes it (RFC 14 §5.3).
 // A removed or moved share's state is the exception: DropShare deletes the
 // records that could list it, so a call naming it is StateError BadState and
 // no flag is set, since nothing could ever clear one (RFC 16 §2.3.2, RFC 14).
