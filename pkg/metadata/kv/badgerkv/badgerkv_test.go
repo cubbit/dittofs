@@ -189,36 +189,69 @@ func TestNowStaysUnderCeiling(t *testing.T) {
 	}
 }
 
-// Concurrent commits share syncs: fewer syncs run than commits.
+// Commits that wait while a sync round is in flight share the next round:
+// the commits queued behind a held round cost one round more between them,
+// not one each. The round is held so that they overlap however the scheduler
+// runs them; left to it, one P can run the commits one after another, each
+// finding the syncer idle.
 func TestConcurrentCommitsShareSyncs(t *testing.T) {
-	s := open(t, Options{Dir: t.TempDir()})
-	defer func() {
-		if err := s.Close(); err != nil {
-			t.Error(err)
-		}
-	}()
+	h := newHoldRounds()
+	s := openQuiet(t, h)
 	before := s.sync.syncs.Load()
+
+	h.hold()
+
+	first := make(chan error, 1)
+	go func() {
+		first <- setKey(s, "first")
+	}()
+
+	// Backstop only: a round that never answers its waiters would otherwise
+	// hang to the package timeout.
+	backstop := time.After(time.Minute)
+
+	select {
+	case <-h.entered:
+	case err := <-first:
+		t.Fatalf("update in the held round returned %v before its round synced a file", err)
+	case <-backstop:
+		t.Fatal("the held round never reached its file sync")
+	}
+
 	const writers = 32
-	var wg sync.WaitGroup
+
 	errs := make(chan error, writers)
 	for w := range writers {
-		wg.Add(1)
 		go func() {
-			defer wg.Done()
-			errs <- s.Update(context.Background(), func(tx kv.Txn) error {
-				return tx.Set([]byte{byte(w)}, []byte("v"))
-			})
+			errs <- setKey(s, fmt.Sprintf("w%d", w))
 		}()
 	}
-	wg.Wait()
-	close(errs)
-	for err := range errs {
+
+	waitJoined(t, s, writers)
+	h.release()
+
+	select {
+	case err := <-first:
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("update in the held round = %v, want nil", err)
+		}
+	case <-backstop:
+		t.Fatal("update in the held round never returned")
+	}
+
+	for i := range writers {
+		select {
+		case err := <-errs:
+			if err != nil {
+				t.Fatalf("update queued behind the held round = %v, want nil", err)
+			}
+		case <-backstop:
+			t.Fatalf("%d of %d updates queued behind the held round never returned", writers-i, writers)
 		}
 	}
-	if n := s.sync.syncs.Load() - before; n >= writers {
-		t.Errorf("%d syncs for %d concurrent commits: they did not share syncs", n, writers)
+
+	if n := s.sync.syncs.Load() - before; n != 2 {
+		t.Errorf("%d rounds for one held commit and %d queued behind it, want 2: the queued commits did not share one round", n, writers)
 	}
 }
 
