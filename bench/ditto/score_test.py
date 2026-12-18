@@ -41,6 +41,10 @@ The behaviours this file pins, none of them starting a server or needing root:
   still holds a deleted point's bytes, as DittoFS's journal does, skips exactly the
   points one that frees them skips; a restart that fails ends the step; and the stop it
   restarts with sits above the subcommands, where night.sh bigwrite can call it.
+- Only the scheduled night, the one dt starts, takes its date's results directory, the
+  history's and the published pages' night: a run by hand goes to <date>-<time>/ even when
+  it starts first, so it never pushes that day's night out; a smoke run goes to
+  smoke-<date>-<time>/, and a second scheduled run of a day beside the first.
 
 The fixtures are synthetic nights written out to a real directory and scored by the
 real score.py in a subprocess; the summary's extra carries the assertions. The stub ss
@@ -916,6 +920,44 @@ class BigListSelection(unittest.TestCase):
             self.assertEqual(night_gate(night), 1)
         finally:
             shutil.rmtree(work)
+
+
+class NightDirectory(unittest.TestCase):
+    """night_dir, the run's results directory, through the real function with date stubbed."""
+
+    STAMP = "2026-12-17-020532"
+
+    def night_dir(self, work, smoke="no", dt_out=None):
+        bin_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, bin_dir)
+        with open(os.path.join(bin_dir, "date"), "w") as f:
+            f.write(f"#!/bin/sh\necho {self.STAMP}\n")
+        os.chmod(os.path.join(bin_dir, "date"), 0o755)
+        env = {k: v for k, v in os.environ.items() if k not in ("DT_OUT", "SMOKE", "WORK")}
+        env.update(PATH=bin_dir + os.pathsep + env.get("PATH", ""), WORK=work, SMOKE=smoke)
+        if dt_out is not None:
+            env["DT_OUT"] = dt_out
+        r = subprocess.run(["bash", "-c", "set -euo pipefail\n" + extract_function("night_dir") + "\nnight_dir"],
+                           capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def test_only_the_scheduled_night_takes_the_date(self):
+        work = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, work)
+        day, stamp = os.path.join(work, "2026-12-17"), os.path.join(work, self.STAMP)
+        self.assertEqual(self.night_dir(work, dt_out="/out"), day, "the scheduled night")
+        self.assertEqual(self.night_dir(work), stamp, "a run by hand, the date still free")
+        self.assertEqual(self.night_dir(work, smoke="yes", dt_out="/out"),
+                         os.path.join(work, "smoke-" + self.STAMP), "a smoke run")
+        os.mkdir(day)
+        self.assertEqual(self.night_dir(work, dt_out="/out"), stamp, "a second scheduled run")
+
+    def test_the_night_is_named_by_night_dir(self):
+        with open(os.path.join(HERE, "night.sh")) as f:
+            src = f.read()
+        self.assertEqual(len(re.findall(r'^NIGHT=', src, re.M)), 1)
+        self.assertIn('\nNIGHT="$(night_dir)"\n', src)
 
 
 if __name__ == "__main__":

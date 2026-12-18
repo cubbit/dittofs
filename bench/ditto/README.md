@@ -194,7 +194,9 @@ CALIBRATION=no COMPARISONS="nfs juicefs juicefs-v41" ROTATE=0 BIG_LIST="30g:1 30
   STOP_AFTER=14400 HARNESS=local bench/ditto/night.sh
 ```
 
-Pass when every step is `ok`, each named comparison has a figure at each version, and a
+Its results go to `/var/tmp/dittofs-perf/<date>-<time>/`, as every run by hand's do, so it never
+takes the date's directory from the scheduled night. Pass when every step is `ok`, each named
+comparison has a figure at each version, and a
 `kill -9` mid-run followed by a rerun reclaims the competitor servers and mounts it owns
 (a stale core NFS mount may still need one manual `umount`).
 
@@ -388,7 +390,10 @@ bench/ditto/nfs_night.sh` runs every step once, short, in a few minutes. The hos
 
 ## Results
 
-`/var/tmp/dittofs-perf/<date>/`, kept 30 days:
+`/var/tmp/dittofs-perf/<date>/` for the scheduled night, the one `dt` starts; a run by hand
+goes to `<date>-<time>/` and a smoke run to `smoke-<date>-<time>/`. Only `<date>/` directories are
+nights to the history `score.py` compares with and to the published performance pages. Each is
+kept 30 days:
 
 - `steps.tsv` and `night.log`: each step's status and time, and the night's log;
 - `r<repeat>/<target>/`: fio's JSON per point, its per-second bandwidth and IOPS logs, the
