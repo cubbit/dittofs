@@ -26,10 +26,15 @@ const b5Bursts = 8
 // Its name, fsync-p99-µs, is the v1 baseline's, so benchstat pairs the two.
 // The append and overwrite runs also report the steps of their fsync bursts,
 // as stepRecorder lists them.
+//
+// The mixed case, appenders beside files that fsync every few milliseconds,
+// is outside the B5 row of RFC 8 §15.4: its fsync p99 is over the fsyncs of
+// its window, and its rates are reported, not checked.
 func BenchmarkB5(b *testing.B) {
 	b.Run("append/writers=64", benchB5Append)
 	b.Run("append-interval/writers=64", benchB5AppendInterval)
 	b.Run("overwrite/writers=64", benchB5Overwrite)
+	b.Run("mixed/writers=64", benchB5Mixed)
 }
 
 // benchB5AppendAge is the existence age of the append bursts: far longer than
