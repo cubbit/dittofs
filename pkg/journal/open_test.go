@@ -32,12 +32,36 @@ const openSegmentCap = 64 << 10
 // the journal, as the journal issues nothing until its first limit.
 var openLimit = Version{Counter: 1 << 40}
 
-// openSettings returns the settings with a small segment cap, so the pool's
-// spares stay small in a temporary directory.
+// openStreams and openHeadroomRecords match the journal fixture's compact
+// sizing, keeping the pool's spare stock to a handful of small segments.
+const (
+	openStreams         = 2
+	openHeadroomRecords = 1024
+)
+
+// openSettings returns the settings with a small segment cap and fixture-sized
+// streams and headroom records: the production defaults of 16 streams and
+// 65,536 headroom records would make the pool fill 258 spares per open over
+// this cap.
 func openSettings() Settings {
 	var s Settings
 	core.SetSegmentCap(&s, openSegmentCap)
+	s.Streams = openStreams
+	s.HeadroomRecords = openHeadroomRecords
 	return s
+}
+
+// TestOpenSettings_SpareStockStaysSmall fails openSettings that leave the
+// production 16 streams and 65,536 headroom records over the small test cap:
+// the pool would fill 258 spares per open, where the fixture-sized stock is 9
+// segments and four concurrent opens can outlast WaitSpares' backstop.
+func TestOpenSettings_SpareStockStaysSmall(t *testing.T) {
+	const maxSpares = 32 // far below the default 258, leaving room for sizing drift
+	s := resolveDefaults(openSettings())
+	targets := buildTargets(s)
+	if got := targets.Content + targets.Headroom + targets.Reserve + targets.Reconcile; got > maxSpares {
+		t.Fatalf("openSettings spare stock = %d segments (%+v), want at most %d", got, targets, maxSpares)
+	}
 }
 
 // openOpts returns the options an open takes: the test clock, the settings, a

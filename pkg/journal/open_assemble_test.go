@@ -108,15 +108,10 @@ func (f *assembledJournal) opts(set func(*Settings)) []Option {
 	}
 }
 
-// settings returns the settings every open of the harness resolves: the
-// small cap, two streams, two content spares and the fixture's headroom, so a
-// settled pool is a handful of small files rather than the defaults' dozens.
-// The caller passes set to narrow a setting.
+// settings returns the settings every open of the harness resolves from
+// openSettings, narrowed by set.
 func (f *assembledJournal) settings(set func(*Settings)) Settings {
 	s := openSettings()
-	s.Streams = 2
-	s.SpareTarget = 2
-	s.HeadroomRecords = 1024
 	if set != nil {
 		set(&s)
 	}
@@ -135,7 +130,7 @@ func (f *assembledJournal) settings(set func(*Settings)) Settings {
 // reads.
 func plantSparePool(t *testing.T, f *assembledJournal, last core.SegmentID) {
 	t.Helper()
-	s := f.settings(nil)
+	s := resolveDefaults(f.settings(nil))
 	targets := buildTargets(s)
 	set := segment.NewSet(core.SegmentCapOf(s), nil)
 	m := segment.NewMaker(f.seam.FS(), set, 1<<40, last, nil)
