@@ -47,16 +47,16 @@ the twins are, so a floor beside them and with 64 samples a p99 that is the maxi
 directory, sync bound, segment cap and writers)
 and the raw twins `BenchmarkRawSequential`, `BenchmarkRawSequentialOneFile`, `BenchmarkRawRandom`,
 `BenchmarkRawRandomOneFile`, `BenchmarkRawScaling`, `BenchmarkRawLargeSequential`,
-`BenchmarkRawOverwriteSequential`, `BenchmarkRawOverwriteRandom`, `BenchmarkRawWriteAtP99`,
-`BenchmarkRawColdPages` and `BenchmarkRawSmallRead`, which
+`BenchmarkRawOverwriteSequential`, `BenchmarkRawOverwriteRandom`, `BenchmarkRawWriteAtP99`
+and `BenchmarkRawColdPages`, which
 write the same bytes through `os` with the same block size, writers and sync pattern as the row
-they twin (16 writers for J1's twins, n files for `RawScaling`'s J2, one writer and one sync at the
-file's end for `RawLargeSequential`'s row; an overwrite twin takes
+they twin (the row's writers for J1's twins, sixteen for most and one for the one-writer rows;
+n files for `RawScaling`'s J2; one writer and one sync at the file's end for
+`RawLargeSequential`'s row; an overwrite twin takes
 the row's halved streamed span and, for the random one, its with-replacement draw;
 `RawRandomOneFile` twins J1's one-stream random rows with one shared file;
 `RawWriteAtP99` twins the one-writer-per-stream and 16-writer configurations; `RawColdPages` is one
-file with and without a 104-byte record head, resident and evicted; `RawSmallRead` is random
-4 KiB-aligned reads over a file of J3's small-read span and offsets). A raw file is given its
+file with and without a 104-byte record head, resident and evicted). A raw file is given its
 full span, zero-filled and synced, before the timer starts, as the journal's segments are
 preallocated, and is flushed with `fdatasync` on Linux and `F_FULLFSYNC` on macOS, as the
 journal flushes. Read each J row as a fraction of its twin of the same name. Run it twice, then
@@ -72,8 +72,9 @@ passes the check, so name the real device. The mount options are empty on macOS.
 
 Free space: a 16-stream journal makes about 8.25 GiB of spares when it opens (16 content, 16
 headroom, one per stream, and one reserve, each a 256 MiB segment), and J2, J3 and J1's
-16-stream sequential rows open one per count, so each needs that much free on the device
-besides the bytes it writes. The large-file
+16-stream rows (sequential, random, overwrite and WriteAt p99) open one per count, so each needs
+that much free on the device besides the bytes it writes. The Stats layout rows open a 1 MiB
+test segment cap, about 34 MiB of spares at 16 streams. The large-file
 row needs its span besides its own journal's three spares (one content spare, one headroom
 segment, one reserve, about 768 MiB at one stream), and its twin prepares the span again
 zero-filled. The bench journal names no capacity maximum: it names only the streams, and the
@@ -115,12 +116,6 @@ Notes on what a row measures:
   page states, writing each record either as a block-aligned payload alone or with the format's
   104-byte record head before the payload into a preallocated, synced file. Both rows need the
   Linux-specific eviction and residency checks and skip elsewhere.
-- `BenchmarkJ3_SmallRead` reads 1,024 random 4 KiB-aligned offsets from files written in 4 KiB,
-  64 KiB and 1 MiB records over the scale's warm-read span, after one warming pass over the same
-  offsets, and reports `ns/read`. `BenchmarkRawSmallRead` twins the raw 4 KiB read over a file of
-  the same span and offsets. RFC 1 §9.6 judges the 1 MiB-record row against within 2× of the
-  64 KiB-record row; the single payload checksum reads and checks the whole record on a small read
-  (RFC 28 §2.3's ponytail), so the row measures the gap that upgrade targets.
 - `BenchmarkJ3_SyncClean` syncs one file with nothing unsynced at 10^3, 10^4 and 10^5 extents
   (64-byte extents at a 128-byte stride), one Sync per op; its mark comes from the file's newest
   record the index names, so the row shows whether finding that record grows with the file. The
@@ -129,8 +124,10 @@ Notes on what a row measures:
   scale's extent counts (10^3 to 10^6 full, 10^3 and 10^4 small); one share across 1, 4 and 16
   streams and across 1, 4 and 16 segments (the layout rows open a test segment cap of 1 MiB and
   report the `segments` they measured); 1, 10, 100 and 1,000 shares; and a poller running beside
-  a 16-writer, one-stream 64 KiB-block J1 write burst (`under-load`). RFC 1 §9.6's target is
-  ≤ 1 µs at one share, flat across extents and segments; growth with the share count is allowed.
+  a 16-writer, one-stream 64 KiB-block J1 write burst (`under-load`). Every measured row runs the
+  same batch of 1,000 calls per count, so the per-batch columns compare across rows and `ns/call`
+  divides it. RFC 1 §9.6's target is ≤ 1 µs at one share, flat across extents and segments;
+  growth with the share count is allowed.
 - `BenchmarkJ1_LargeSequential` is the customer-shaped write: one writer, one file tens of
   gigabytes long (30 GiB at the full sizes), 1 MiB blocks, one sync at the file's end (its report
   is this list's rows above: MB/s, `p99-write-µs`, `p99-write-waited-µs`, `spare-refusals/iter`).
@@ -252,10 +249,10 @@ below and carried forward by the scheduled ones: create and overwrite are report
 drawing each block once (the Notes above); the index sizes between 10^3 and 10^6 by J3's
 point per decade at the full sizes; and the 256 MiB mixed stream of RFC 1 §9.6's J1 by the
 mixed case, which streams it as the RFC sets it, rolls beside the small writer included
-(the Notes' sizes bullet). The cold-page write rows, the small-read row and its RFC 1 §9.6
-target, the clean-Sync row, the multi-stream random and overwrite rows, the copy-excluded
-`WriteAt` p99 rows and the `Stats` rows are built in the same bench set and recorded in the
-dedicated host section below.
+(the Notes' sizes bullet). The cold-page write rows, the clean-Sync row, the multi-stream random
+and overwrite rows, the copy-excluded `WriteAt` p99 rows and the `Stats` rows are built in the same
+bench set and selected by the scheduled runs; the cold-page write rows' reference-host figures are
+recorded below.
 
 Of the keep-or-change decisions, only the segment cap has a row that exercises it — the
 large-file row's sustained rolls; the sync bound and the idle seal wait for theirs (the table
@@ -425,9 +422,9 @@ overwrite-flush p50 1.381 ms, p99 1.605 ms). The run carries the Linux read-ahea
 | 1m | 16 | 13,063 (5,562) | 2,825 (18,882) |
 
 The evicted rows are the same bursts over spares whose pages `posix_fadvise(POSIX_FADV_DONTNEED)`
-dropped before the timer: at 4 KiB the journal is within 5% (one writer) and 14% (16 writers) of
-the resident rate, at 64 KiB it is 51% and 29% of it, and at 1 MiB 40% and 22% of it, with the
-16-writer p99 rising to tens of milliseconds at 64 KiB and 1 MiB. `BenchmarkRawColdPages` is the
+dropped before the timer: at 4 KiB the journal reaches 95% (one writer) and 86% (16 writers) of
+the resident rate, at 64 KiB 51% and 29%, and at 1 MiB 40% and 22%, with the 16-writer p99
+rising to 5.3 ms and 18.9 ms at 64 KiB and 1 MiB for 16 writers. `BenchmarkRawColdPages` is the
 one-file raw twin with and without the 104-byte record head, resident and evicted; it and the
 other new rows are selected by the scheduled full and small runs that record their figures next.
 

@@ -27,6 +27,7 @@ import (
 // whose spares the cache already dropped, fails instead of measuring the
 // other half's state. resident-% reports what the check saw.
 func BenchmarkJ1_WriteColdPages(b *testing.B) {
+	pageCacheSupported(b)
 	sc := jbSizes(b)
 	for _, blk := range jbBlocks {
 		if blk.name == "256k" || !slices.Contains(sc.blocks, blk.name) {
@@ -61,6 +62,7 @@ const jbColdHeadBytes = 104
 // does and fails when it does not hold the named state; resident-% reports
 // what the check saw.
 func BenchmarkRawColdPages(b *testing.B) {
+	pageCacheSupported(b)
 	sc := jbSizes(b)
 	for _, blk := range jbBlocks {
 		if blk.name == "256k" || !slices.Contains(sc.blocks, blk.name) {
@@ -112,7 +114,8 @@ func jbRawCold(b *testing.B, block, writers, head int, pages string) {
 	ops := int(span) / block
 	record := int64(head + block)
 	perIter := int64(ops) * record
-	region := (perIter*int64(b.N) + int64(block) - 1) / int64(block) * int64(block)
+	align := max(int64(block), int64(os.Getpagesize()))
+	region := (perIter*int64(b.N) + align - 1) / align * align
 
 	dir := jbBase(b)
 	f, err := os.Create(filepath.Join(dir, "raw"))

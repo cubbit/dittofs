@@ -8,6 +8,8 @@ import "testing"
 // with posix_fadvise and counts with mincore, as Linux has them on amd64 and arm64.
 const pageCacheSkip = "the check evicts with posix_fadvise(POSIX_FADV_DONTNEED) and counts resident pages with mincore, as Linux has them on amd64 and arm64"
 
+func pageCacheSupported(tb testing.TB) { tb.Skip(pageCacheSkip) }
+
 func evictPages(tb testing.TB, _ string) { tb.Skip(pageCacheSkip) }
 
 func residentPages(tb testing.TB, _ string) (in, all int64) {

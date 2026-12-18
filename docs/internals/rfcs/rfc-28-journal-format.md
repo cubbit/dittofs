@@ -567,9 +567,7 @@ it moves would carry rotted bytes forward under a fresh, valid checksum.
 > are as large as the writes that made them, so random small reads of content
 > written in large writes pay up to the record's size per read. Upgrade to a
 > payload checksum per 64 KiB of payload, each covering its own piece, when
-> J3's warm small-read rate over large records misses its target (RFC 1 §9.6:
-> 4 KiB reads from 1 MiB records within 2× of the same read from 64 KiB
-> records).
+> J3's warm small-read rate over large records misses its target.
 
 An unrecognised record kind fails the open like an unrecognised format ([§2.1](#2.1%20Layout)).
 **A kind added later is a new format version**: a newer binary opens a journal of

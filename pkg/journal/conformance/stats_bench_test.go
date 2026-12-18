@@ -12,12 +12,11 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/journaltest"
 )
 
-// The Stats row's batch of calls per iteration, so the timer's own reading
-// is small beside the measured calls, and the segment cap of the layout rows
-// that vary segment and stream counts without writing whole default-sized
-// segments.
+// The Stats row's batch of calls per measurement, one count for every row so
+// the per-batch columns compare, and the segment cap of the layout rows that
+// vary segment and stream counts without writing whole default-sized segments.
 const (
-	jbStatsCalls   = 10_000
+	jbStatsCalls   = 1_000
 	jbStatsSegCap  = 1 << 20
 	jbStatsSpanOps = 64 << 10
 )
@@ -47,9 +46,9 @@ func BenchmarkStats(b *testing.B) {
 	b.Run("under-load", jbStatsUnderLoad)
 }
 
-// jbStatsMeasure times calls Stats calls per iteration and reports their
+// jbStatsMeasure runs Stats jbStatsCalls times per iteration and reports the
 // average as ns/call.
-func jbStatsMeasure(b *testing.B, j *journal.Journal, calls int) {
+func jbStatsMeasure(b *testing.B, j *journal.Journal) {
 	b.Helper()
 	b.ReportAllocs()
 
@@ -57,14 +56,14 @@ func jbStatsMeasure(b *testing.B, j *journal.Journal, calls int) {
 	b.ResetTimer()
 	for range b.N {
 		start := time.Now()
-		for range calls {
+		for range jbStatsCalls {
 			_ = j.Stats()
 		}
 		spent += time.Since(start)
 	}
 	b.StopTimer()
 
-	b.ReportMetric(float64(spent)/float64(b.N*calls), "ns/call")
+	b.ReportMetric(float64(spent)/float64(b.N*jbStatsCalls), "ns/call")
 }
 
 func jbStatsEmpty(b *testing.B) {
@@ -74,7 +73,7 @@ func jbStatsEmpty(b *testing.B) {
 	if st.ExtentCount != 0 || len(st.Shares) != 1 {
 		b.Fatalf("bench: empty journal Stats = %d extents, %d shares, want 0 extents and the one open share", st.ExtentCount, len(st.Shares))
 	}
-	jbStatsMeasure(b, j, jbStatsCalls)
+	jbStatsMeasure(b, j)
 }
 
 func jbStatsExtents(b *testing.B, n int) {
@@ -90,7 +89,7 @@ func jbStatsExtents(b *testing.B, n int) {
 	if st := j.Stats(); st.ExtentCount != int64(n) {
 		b.Fatalf("bench: journal holds %d extents, want %d", st.ExtentCount, n)
 	}
-	jbStatsMeasure(b, j, jbStatsCalls)
+	jbStatsMeasure(b, j)
 }
 
 func jbStatsStreams(b *testing.B, streams int) {
@@ -104,11 +103,14 @@ func jbStatsStreams(b *testing.B, streams int) {
 			b.Fatalf("bench: write stream %d: %v", w, err)
 		}
 	}
+	if err := pool.WaitSpares(b.Context()); err != nil {
+		b.Fatalf("bench: pool wait after taking streams' segments: %v", err)
+	}
 	st := j.Stats()
 	if st.Segments < streams {
 		b.Fatalf("bench: journal holds %d segments, want at least the %d streams' active segments", st.Segments, streams)
 	}
-	jbStatsMeasure(b, j, jbStatsCalls)
+	jbStatsMeasure(b, j)
 	b.ReportMetric(float64(st.Segments), "segments")
 }
 
@@ -132,7 +134,7 @@ func jbStatsSegments(b *testing.B, want int) {
 	if err := pool.WaitSpares(b.Context()); err != nil {
 		b.Fatalf("bench: pool wait after filling segments: %v", err)
 	}
-	jbStatsMeasure(b, j, jbStatsCalls)
+	jbStatsMeasure(b, j)
 	b.ReportMetric(float64(st.Segments), "segments")
 }
 
@@ -158,21 +160,10 @@ func jbStatsShares(b *testing.B, shares int) {
 	if len(st.Shares) != shares {
 		b.Fatalf("bench: Stats names %d shares, want %d", len(st.Shares), shares)
 	}
-	calls := jbStatsCalls
-	switch {
-	case shares >= 1000:
-		calls = 100
-	case shares >= 100:
-		calls = 1_000
-	case shares >= 10:
-		calls = 5_000
-	}
-	jbStatsMeasure(b, j, calls)
+	jbStatsMeasure(b, j)
 }
 
 func jbStatsUnderLoad(b *testing.B) {
-	b.ReportAllocs()
-
 	sc := jbSizes(b)
 	_, j, h, pool := jbOpen(b, 1)
 	sink := jbJournal{b: b, h: h, pool: pool}

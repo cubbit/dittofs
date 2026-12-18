@@ -101,6 +101,19 @@ func TestJournalBenchRowsAreSelected(t *testing.T) {
 	if len(nightly) == 0 {
 		t.Fatal("journal-bench-data names no nightly group")
 	}
+	handPattern, ok := patterns["j1"]
+	if !ok {
+		t.Fatal("bench-data.sh has no j1 hand-run group")
+	}
+	hand := regexp.MustCompile(handPattern)
+	var split []*regexp.Regexp
+	for _, group := range []string{"j1a", "j1b", "j1c"} {
+		pattern, ok := patterns[group]
+		if !ok {
+			t.Fatalf("bench-data.sh has no %s split group", group)
+		}
+		split = append(split, regexp.MustCompile(pattern))
+	}
 
 	for _, name := range benchFuncs(t) {
 		if slices.Contains(manualProbes, name) {
@@ -124,6 +137,16 @@ func TestJournalBenchRowsAreSelected(t *testing.T) {
 		}
 		if !matched {
 			t.Errorf("journal-bench-data: benchmark %s is missed by every nightly group pattern %v", name, nightly)
+		}
+		inSplit := false
+		for _, re := range split {
+			if re.MatchString(name) {
+				inSplit = true
+				break
+			}
+		}
+		if inSplit && !hand.MatchString(name) {
+			t.Errorf("bench-data.sh: benchmark %s is in a j1 split group but missed by the j1 hand-run pattern %q", name, handPattern)
 		}
 	}
 }
