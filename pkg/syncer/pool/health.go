@@ -2,6 +2,7 @@ package pool
 
 import (
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/remote"
@@ -234,3 +235,71 @@ func readmit(s dirState, now time.Duration) (dirState, effect) {
 
 	return s, effect{turnedHealthy: true}
 }
+
+// unhealthy is a direction's published state while it is unhealthy: the
+// Flow.Health error, built once at the turn, naming the store and wrapping
+// the cause. A nil *unhealthy is a healthy direction.
+type unhealthy struct{ err error }
+
+// halfName names direction i of the halves in a health error.
+func halfName(i int) string {
+	if i == fetchHalf {
+		return "get"
+	}
+
+	return "put"
+}
+
+// step feeds e, at now, to st's direction i under its lock, and publishes the
+// direction's snapshot when its state or its cause changed (D7's read-copy-
+// update: admit and Flow.Health load it and take no lock). It returns the
+// state before and after.
+func (st *store) step(i int, e event, now time.Duration) (before, after dirState) {
+	sh := &st.halves[i]
+	sh.hmu.Lock()
+	defer sh.hmu.Unlock()
+	before = sh.hs
+	after, ef := next(before, e, now)
+	sh.hs = after
+	switch {
+	case ef.turnedHealthy:
+		sh.health.Store(nil)
+	case after.unhealthy && (ef.turnedUnhealthy || after.byWindow != before.byWindow):
+		sh.health.Store(&unhealthy{err: fmt.Errorf("syncer: store %q is %s-unhealthy: %w", st.name, halfName(i), after.cause)})
+	}
+
+	return before, after
+}
+
+// healthErr is direction i of st's Flow.Health: nil while healthy, one atomic
+// load, no lock.
+func (st *store) healthErr(i int) error {
+	if u := st.halves[i].health.Load(); u != nil {
+		return u.err
+	}
+
+	return nil
+}
+
+// halfOf is direction d's half, false for a direction outside the two.
+func halfOf(d remote.Direction) (int, bool) {
+	switch d {
+	case remote.DirPut:
+		return upHalf, true
+	case remote.DirGet:
+		return fetchHalf, true
+	}
+
+	return 0, false
+}
+
+func (f *flow) Health(d remote.Direction) error {
+	i, ok := halfOf(d)
+	if !ok {
+		return fmt.Errorf("syncer: %w: health of direction %d", remote.ErrInvalid, d)
+	}
+
+	return f.store.healthErr(i)
+}
+
+func (f *flow) Healthy(d remote.Direction) bool { return f.Health(d) == nil }

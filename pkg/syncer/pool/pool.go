@@ -48,10 +48,6 @@ func CheckWorkers(n int) error {
 	return nil
 }
 
-// errNotBuilt is what the health calls answer until their behaviour is
-// written.
-var errNotBuilt = errors.New("syncer: not built yet")
-
 // Clock is the time the syncer reads, the subset of the node's one clock it
 // uses: every window, bound and backoff it keeps is a difference of monotonic
 // time (RFC 8 §2.1, RFC 3 §1.4).
@@ -139,6 +135,7 @@ func New(cfg Config) (syncer.Syncer, error) {
 		maxBlock: maxBlock,
 		halves:   [halves]*half{newHalf(upHalf, cfg.UploadWorkers, maxBlock, cfg.Clock), newHalf(fetchHalf, cfg.FetchWorkers, maxBlock, cfg.Clock)},
 		stores:   make(map[syncer.StoreID]*store),
+		groups:   make(map[groupKey]*group),
 		drained:  make(chan struct{}),
 	}, nil
 }
@@ -158,6 +155,7 @@ type pool struct {
 	mu     sync.Mutex
 	lastID uint64 // the last StoreID or FlowID minted, both from this one count
 	stores map[syncer.StoreID]*store
+	groups map[groupKey]*group // the shared probes of non-zero keys
 
 	// closed is set by Close. inside counts the callers inside the syncer: a
 	// caller adds one, then reads closed and, if set, takes its one back and
@@ -182,6 +180,7 @@ type store struct {
 	probes syncer.Probes
 	flows  map[syncer.FlowID]*flow
 	halves [halves]storeHalf
+	groups [halves]*group // its probe group in each direction
 }
 
 // errClosed is the refusal of a call after Close.
@@ -239,31 +238,73 @@ func (p *pool) register(name string, st syncer.Store, probe syncer.ProbeKey, pro
 	}
 	id := syncer.StoreID(p.mint())
 	s := &store{id: id, name: name, store: st, probe: probe, probes: probes, flows: make(map[syncer.FlowID]*flow)}
-	for _, h := range p.halves {
+	for i, h := range p.halves {
 		h.addStore(s)
+		p.join(s, i)
 	}
 	p.stores[id] = s
 	return id, nil
 }
 
+// join adds s to its probe group in direction i, making the group when s's
+// key has none or is the zero key. The caller holds p.mu.
+func (p *pool) join(s *store, i int) {
+	k := groupKey{key: s.probe, i: i}
+	g, ok := p.groups[k]
+	switch {
+	case ok:
+		g.join(s)
+	default:
+		g = newGroup(p.cfg.Clock, i, s)
+		if s.probe != (syncer.ProbeKey{}) {
+			p.groups[k] = g
+		}
+	}
+	s.groups[i] = g
+}
+
+// Unregister also takes the store out of its probe groups, ending a group's
+// loop with its last member, and returns once the store's probe in flight,
+// cancelled, and an ended loop have returned; the probe's result is dropped.
 func (p *pool) Unregister(id syncer.StoreID) error {
+	waits, err := p.unregister(id)
+	for _, w := range waits {
+		<-w
+	}
+	return err
+}
+
+// unregister drops store id under p.mu and returns what Unregister waits on
+// once it released the lock.
+func (p *pool) unregister(id syncer.StoreID) ([]<-chan struct{}, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed.Load() {
-		return errClosed()
+		return nil, errClosed()
 	}
 	s, ok := p.stores[id]
 	switch {
 	case !ok:
-		return fmt.Errorf("syncer: %w: store %d is not registered", remote.ErrInvalid, id)
+		return nil, fmt.Errorf("syncer: %w: store %d is not registered", remote.ErrInvalid, id)
 	case len(s.flows) > 0:
-		return fmt.Errorf("syncer: %w: store %q has %d flows open", remote.ErrInvalid, s.name, len(s.flows))
+		return nil, fmt.Errorf("syncer: %w: store %q has %d flows open", remote.ErrInvalid, s.name, len(s.flows))
 	}
 	delete(p.stores, id)
-	for _, h := range p.halves {
+	var waits []<-chan struct{}
+	for i, h := range p.halves {
 		h.removeStore(s)
+		g := s.groups[i]
+		empty, inFlight := g.leave(s)
+		if inFlight != nil {
+			waits = append(waits, inFlight)
+		}
+		if empty {
+			delete(p.groups, groupKey{key: s.probe, i: i})
+			close(g.stop)
+			waits = append(waits, g.ended)
+		}
 	}
-	return nil
+	return waits, nil
 }
 
 func (p *pool) OpenFlow(id syncer.StoreID, background bool) (syncer.Flow, error) {
@@ -299,7 +340,11 @@ func (p *pool) Close() error {
 	// caller that entered before the flag but has not queued yet is refused
 	// as closed when it does. The flows stay in the registry: a flow dies
 	// with its syncer.
+	// The probe loops stop too, each waiting for its probe in flight, so no
+	// probe runs once Close returns and the health snapshots stay as they
+	// are.
 	p.mu.Lock()
+	loops := map[*group]struct{}{}
 	for _, s := range p.stores {
 		for _, f := range s.flows {
 			f.close()
@@ -307,8 +352,17 @@ func (p *pool) Close() error {
 				h.closeFlow(f)
 			}
 		}
+		for _, g := range s.groups {
+			if _, ok := loops[g]; !ok {
+				close(g.stop)
+				loops[g] = struct{}{}
+			}
+		}
 	}
 	p.mu.Unlock()
+	for g := range loops {
+		<-g.ended
+	}
 	if p.inside.Load() == 0 {
 		p.release()
 	}
@@ -346,10 +400,6 @@ func (f *flow) ID() syncer.FlowID { return f.id }
 func (f *flow) errClosed() error {
 	return fmt.Errorf("syncer: %w: flow %d is closed", remote.ErrInvalid, f.id)
 }
-
-func (f *flow) Healthy(remote.Direction) bool { return false }
-
-func (f *flow) Health(remote.Direction) error { return errNotBuilt }
 
 // Close takes the flow off its store, so Unregister can drop the store once
 // every flow on it is closed. A second Close, or a Close after the syncer's,

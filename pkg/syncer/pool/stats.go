@@ -105,7 +105,9 @@ func (p *pool) Stats() syncer.Stats {
 				Displaced:   r[sched.Displaced].Load(),
 				Evicted:     r[sched.Evicted].Load(),
 				Closed:      r[sched.Closed].Load(),
+				Unhealthy:   sh.unhealthy.Load(),
 			}
+			ss.ProbeDuration = sh.probeDur.load()
 			h.Stores = append(h.Stores, ss)
 		}
 		slices.SortFunc(h.Stores, func(a, b syncer.StoreStats) int { return cmp.Compare(a.Store, b.Store) })
