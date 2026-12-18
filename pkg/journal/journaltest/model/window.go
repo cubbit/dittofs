@@ -16,13 +16,14 @@ import (
 //
 // The model cannot see which records share a segment, so which of its
 // unsynced writes and fills a window held is the journal's to say, through
-// these events. Offloaded is checked against the offloaded bits the model
-// holds. What it checks is what the contract holds the journal to: a record
-// that a Sync returned for is never lost, an event names bytes an unsynced
-// record of that version holds, and no byte is lost twice. What the journal
-// then serves is checked by Compare, byte by byte, so a record the journal
-// dropped without an event, or an event for one it still serves, is seen
-// there.
+// these events. Offloaded is checked against the dropped record's own bit, over
+// bytes the file still holds, rather than the offloaded bit the file serves
+// now, for a file the model still holds. What it checks is what the contract
+// holds the journal to: a record that a Sync returned for is never lost, an
+// event names bytes an unsynced record of that version holds, and no byte is
+// lost twice. What the journal then serves is checked by Compare, byte by
+// byte, so a record the journal dropped without an event, or an event for one
+// it still serves, is seen there.
 //
 // A dropped record still counts in the file's change version, which a read
 // reports and a stale fill is refused against: the journal does not lower it.
@@ -77,10 +78,20 @@ func (m *Model) Lose(ev journal.LossEvent) error {
 	case ev.Share != f.tag:
 		return m.mismatch(op, ev.File, "the journal reports %s at %v lost under share %d, the file's share is %d", fmtExtent(ev.Extent), ev.Version, ev.Share, f.tag)
 	}
-	if ev.Offloaded && !coveredBy(ev.Extent, m.current(ev.File).offloaded) {
-		return m.mismatch(op, ev.File, "the journal reports %s lost as offloaded, but the model holds those bytes dirty", fmtExtent(ev.Extent))
+	var held, lossable []extent
+	if ev.Offloaded {
+		// A durable record survives a failed window, so bytes it holds over the
+		// dropped record are not the dropped record's lost piece.
+		for _, h := range m.current(ev.File).spans {
+			held = append(held, h.ext)
+			if !h.rec.durable {
+				lossable = append(lossable, h.ext)
+			}
+		}
+		if !coveredBy(ev.Extent, held) {
+			return m.mismatch(op, ev.File, "the journal reports %s lost as offloaded, but the model does not hold those bytes", fmtExtent(ev.Extent))
+		}
 	}
-
 	var recs []*record
 	var covered []extent
 	var durable *record
@@ -103,6 +114,9 @@ func (m *Model) Lose(ev journal.LossEvent) error {
 			recs = append(recs, r)
 			continue
 		}
+		if ev.Offloaded && (!f.recordOffloaded(r, x) || !coveredBy(x, lossable)) {
+			return m.mismatch(op, ev.File, "the journal reports %s lost as offloaded, but the model holds those bytes dirty", fmtExtent(ev.Extent))
+		}
 		lo, hi := int(x.Off-r.ext.Off), int(end(x)-r.ext.Off)
 		if lo > 0 {
 			recs = append(recs, r.piece(0, lo))
@@ -124,6 +138,22 @@ func (m *Model) Lose(ev journal.LossEvent) error {
 	f.recs = recs
 	m.oweLoss(ev)
 	return nil
+}
+
+// recordOffloaded reports whether r's bytes inside x are all offloaded: a fill
+// is offloaded by construction, and a write where a mark of its version covers
+// the bytes.
+func (f *file) recordOffloaded(r *record, x extent) bool {
+	if r.kind == kindFill {
+		return true
+	}
+	var marks []extent
+	for _, mk := range f.recs {
+		if mk.kind == kindMark && mk.ver == r.ver {
+			marks = append(marks, mk.ext)
+		}
+	}
+	return coveredBy(x, marks)
 }
 
 // forgottenRec is the version and extent of an unsynced write or fill of a
