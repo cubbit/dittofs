@@ -29,7 +29,7 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 41, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1). Past it, an unknown key is refused, so the misspelt "remote.compresion" is no longer the failure; the issue''s open part is that a used namespace''s bucket and prefix edits must be refused, at `test -e /tmp/e1.rc`, unless a key the settings table still lacks fails the `unknown_key` check at line 56 first. (#3048)'
+  reason: 'Stops at line 41, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1). Past it, an unknown key is refused, so the misspelt "remote.compresion" is no longer the failure. (#3048)'
   issue: '#3615'
   message: ': line 41: smbclient //127.0.0.1/used'
 - test: test/scenarios/12-smb-encryption-roundtrip-s.sh
@@ -43,14 +43,14 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 8, where the store create is refused unknown_key for remote.compression: compression is a stage of the store''s `remote.transforms`, which the settings table declares with RFC 5''s T9.1 (roadmap v1.1). Past it, its first SMB call (line 18) fails as every scenario''s does (#3615); past that, with compression, a file starting with the DFCMP magic reads back wrong once evicted, at `cmp /tmp/z/magic.bin /tmp/back/magic.bin`. (#2897)'
+  reason: 'Stops at line 8, where the store create is refused unknown_key for remote.compression: compression is a stage of the store''s `remote.transforms`, which the settings table declares with RFC 5''s T9.1 (roadmap v1.1). Past it, its first SMB call (line 18) fails as every scenario''s does (#3615).'
   issue: '#6477'
   message: ': line 8: S='
 - test: test/scenarios/20-smb-nfs-case-across-adapters-xs.sh
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 16: libnfs 5.0.2 speaks NFSv4.0 only, and the node answers its SETCLIENTID NFS4ERR_NOTSUPP until RFC 21''s T8.10 reaches develop with T8.6 (#7083), and NFSv4.0''s OPEN_CONFIRM with T9.6 (#6901). Past it, its first SMB call (line 21) fails as every scenario''s does (#3615); past that, NFS is case-sensitive and SMB is not on the same share, and an SMB create of Readme overwrites README, at the name count check. (#3037)'
+  reason: 'Stops at line 16: libnfs 5.0.2 speaks NFSv4.0 only, and the node answers its SETCLIENTID NFS4ERR_NOTSUPP until RFC 21''s T8.10 reaches develop with T8.6 (#7083), and NFSv4.0''s OPEN_CONFIRM with T9.6 (#6901). Past it, its first SMB call (line 21) fails as every scenario''s does (#3615).'
   issue: '#6508'
   message: ': line 16: nfs-cp /tmp/upper.txt'
 - test: test/scenarios/21-smb-nfs-concurrent-creates-xs.sh
@@ -113,7 +113,7 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 20, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1). Past it, the new CLI has no recycle bin, so a delete creates no #recycle, at `nfs-ls ''nfs://127.0.0.1/shared?version=4&uid=1000&gid=1000'' | grep recycle`. With it back, the first user to delete owns #recycle and the second user''s delete fails. If the unguarded `del t1.txt` (line 22) is refused, the run stops a line earlier. (#2920)'
+  reason: 'Stops at line 20, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1). Past it, the new CLI has no recycle bin, so a delete creates no #recycle, at `nfs-ls ''nfs://127.0.0.1/shared?version=4&uid=1000&gid=1000'' | grep recycle`. If the unguarded `del t1.txt` (line 22) is refused, the run stops a line earlier. (#2920)'
   issue: '#3615'
   message: ': line 20: smbclient //127.0.0.1/shared'
 - test: test/scenarios/40-smb-dedup-same-content-xs.sh
@@ -141,7 +141,7 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 12, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1). Past it, a file deleted while open over NFS reads back as zeros through its open handle once evicted, at `cmp /tmp/held /tmp/f`. (#2927)'
+  reason: 'Stops at line 12, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1).'
   issue: '#3615'
   message: ': line 12: smbclient //127.0.0.1/test'
 - test: test/scenarios/44-smb-unlink-crash-gc-xs.sh
@@ -155,9 +155,9 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 12, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1). Past it, a share that still has a snapshot is removed, at `test "$R" = refused`. (#2973)'
+  reason: 'Stops at line 10, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1).'
   issue: '#3615'
-  message: ': line 12: smbclient //127.0.0.1/test'
+  message: ': line 10: smbclient //127.0.0.1/test'
 - test: test/scenarios/46-smb-truncate-gc-frees-tail-xs.sh
   status: fail
   fix: planned
@@ -176,9 +176,9 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 20, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1). Past it, content already stored through one share is never uploaded to the second share''s block store, at its bucket count check. (#3041)'
+  reason: 'Stops at line 19, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1).'
   issue: '#3615'
-  message: ': line 20: smbclient //127.0.0.1/export'
+  message: ': line 19: smbclient //127.0.0.1/export'
 - test: test/scenarios/52-smb-2shares-small-large-gc-xs.sh
   status: fail
   fix: planned
@@ -232,7 +232,7 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 15, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1). Past it, a snapshot taken with S3 down restores content written after it, at the restore comparison. (#2928)'
+  reason: 'Stops at line 15, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1).'
   issue: '#3615'
   message: ': line 15: smbclient //127.0.0.1/test'
 - test: test/scenarios/73-smb-nfs-crash-restart-m.sh

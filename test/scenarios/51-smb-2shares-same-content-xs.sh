@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # A-07: two shares on different block stores but one metadata store. A file
 # written to /export, then the same content to /cubbit: /cubbit's bucket must get the data, and
-# /cubbit must read it back after its caches are evicted. Fails today: the upload is skipped
-# (the content is already known) and the cold read on /cubbit returns an I/O error.
+# /cubbit must read it back after its caches are evicted.
 
 rclone mkdir s3:export
 S="$(dfs-store export)"
