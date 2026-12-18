@@ -625,6 +625,12 @@ const corruptExtentsName = "dittofs_journal_corrupt_extents_total"
 
 var corruptExtents = journalDesc("corrupt_extents_total", "Extents dropped as corrupt; any data_loss is an alert.", "journal", "outcome")
 
+// acknowledgedExtentsName is the series of the extents an operator's
+// acknowledgement dropped, by the outcome their offloaded bit names.
+const acknowledgedExtentsName = "dittofs_journal_acknowledged_extents_total"
+
+var acknowledgedExtents = journalDesc("acknowledged_extents_total", "Extents dropped by an operator's acknowledgement of an unread range.", "journal", "outcome")
+
 // The descriptor counters, labelled by the kind of open (RFC 1 §3.9).
 const (
 	descriptorOverrunsName     = "dittofs_journal_descriptor_overruns_total"
@@ -648,6 +654,7 @@ func journalDeps() map[string]*prometheus.Desc {
 		out["dittofs_journal_"+c.name] = journalDesc(c.name, c.help, "journal")
 	}
 	out[corruptExtentsName] = corruptExtents
+	out[acknowledgedExtentsName] = acknowledgedExtents
 	out[descriptorOverrunsName] = descriptorOverruns
 	out[descriptorOpenFailuresName] = descriptorOpenFailures
 	for _, g := range journalGauges {
@@ -755,6 +762,8 @@ func (c *journalSeries) Collect(ch chan<- prometheus.Metric) {
 		}
 		ch <- prometheus.MustNewConstMetric(corruptExtents, prometheus.CounterValue, float64(s.Counters.CorruptExtentsDataLoss), id, "data_loss")
 		ch <- prometheus.MustNewConstMetric(corruptExtents, prometheus.CounterValue, float64(s.Counters.CorruptExtentsRepairable), id, "repairable")
+		ch <- prometheus.MustNewConstMetric(acknowledgedExtents, prometheus.CounterValue, float64(s.Counters.AcknowledgedExtentsDataLoss), id, "data_loss")
+		ch <- prometheus.MustNewConstMetric(acknowledgedExtents, prometheus.CounterValue, float64(s.Counters.AcknowledgedExtentsRepairable), id, "repairable")
 		ch <- prometheus.MustNewConstMetric(descriptorOverruns, prometheus.CounterValue, float64(s.Counters.DescriptorOverrunsRead), id, "read")
 		ch <- prometheus.MustNewConstMetric(descriptorOverruns, prometheus.CounterValue, float64(s.Counters.DescriptorOverrunsWrite), id, "write")
 		ch <- prometheus.MustNewConstMetric(descriptorOpenFailures, prometheus.CounterValue, float64(s.Counters.DescriptorOpenFailuresRead), id, "read")

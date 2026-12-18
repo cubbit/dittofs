@@ -105,6 +105,8 @@ func answeredBy(t *testing.T) map[string]string {
 	// as for any other figure.
 	add("Counters.CorruptExtentsDataLoss", corruptExtentsSeries)
 	add("Counters.CorruptExtentsRepairable", corruptExtentsSeries)
+	add("Counters.AcknowledgedExtentsDataLoss", acknowledgedExtentsName)
+	add("Counters.AcknowledgedExtentsRepairable", acknowledgedExtentsName)
 	// The descriptor counters are two fields under one series each, split by
 	// the kind label, as the corrupt pair is by outcome.
 	add("Counters.DescriptorOverrunsRead", descriptorOverrunsName)
@@ -259,7 +261,7 @@ func statsSnapshot() *journal.Stats {
 			IndexRefusals: 220, SegmentReopens: 221, SpareRefusals: 222, DoubleRetires: 223,
 			DescriptorOverrunsRead: 224, DescriptorOverrunsWrite: 225,
 			DescriptorOpenFailuresRead: 226, DescriptorOpenFailuresWrite: 227,
-			UnlinkFailures: 228,
+			UnlinkFailures: 228, AcknowledgedExtentsDataLoss: 229, AcknowledgedExtentsRepairable: 230,
 		},
 		RejectedSegments: 126, ReadOnly: journal.ReadOnlyState{ReadOnly: true},
 		Recovery:       journal.RecoveryStats{CatalogSegments: 127, ScannedSegments: 128, Duration: 129 * time.Second},
@@ -335,6 +337,7 @@ func TestJournalSeriesReadTheirFields(t *testing.T) {
 	for key, series := range answered {
 		switch key {
 		case "Counters.CorruptExtentsDataLoss", "Counters.CorruptExtentsRepairable",
+			"Counters.AcknowledgedExtentsDataLoss", "Counters.AcknowledgedExtentsRepairable",
 			"Counters.DescriptorOverrunsRead", "Counters.DescriptorOverrunsWrite",
 			"Counters.DescriptorOpenFailuresRead", "Counters.DescriptorOpenFailuresWrite":
 			continue
@@ -418,6 +421,10 @@ func TestJournalSeriesReadTheirFields(t *testing.T) {
 	// The descriptor counters are one series each, labelled by the kind of
 	// open; no other label distinguishes their two sources.
 	for series, want := range map[string]map[string]float64{
+		acknowledgedExtentsName: {
+			"journal=" + journalHex + ",outcome=data_loss,":  229,
+			"journal=" + journalHex + ",outcome=repairable,": 230,
+		},
 		descriptorOverrunsName: {
 			"journal=" + journalHex + ",kind=read,":  224,
 			"journal=" + journalHex + ",kind=write,": 225,
@@ -429,7 +436,7 @@ func TestJournalSeriesReadTheirFields(t *testing.T) {
 	} {
 		got := scr[series]
 		if len(got) != 2 {
-			t.Fatalf("%s holds %d samples, want one per kind: %v", series, len(got), got)
+			t.Fatalf("%s holds %d samples, want one per label value: %v", series, len(got), got)
 		}
 		for labels, want := range want {
 			if v, ok := got[labels]; !ok || v != want {

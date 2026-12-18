@@ -47,6 +47,7 @@ type Counters struct {
 	StaleExtents, SupersededExtents, TornTails, ScanResyncs     uint64
 	IndexRefusals, SegmentReopens, SpareRefusals, DoubleRetires uint64
 	UnlinkFailures                                              uint64
+	AcknowledgedExtentsDataLoss, AcknowledgedExtentsRepairable  uint64
 	DescriptorOverrunsRead, DescriptorOverrunsWrite             uint64
 	DescriptorOpenFailuresRead, DescriptorOpenFailuresWrite     uint64
 }
@@ -213,8 +214,9 @@ func (c *Core) Stats() Stats {
 	s.Counters = Counters{
 		WrittenBytes: c.WrittenBytes(), FilledBytes: c.FilledBytes(), FillRefused: c.FillRefused(),
 		OfferedBytes: c.OfferedBytes(), MarkedBytes: c.MarkedBytes(), ReleasedBytes: c.ReleasedBytes(),
-		FreedBytes:         rc.FreedBytes,
-		UnlinkFailures:     rc.UnlinkFailures,
+		FreedBytes:                  rc.FreedBytes,
+		UnlinkFailures:              rc.UnlinkFailures,
+		AcknowledgedExtentsDataLoss: d.AcknowledgedDataLoss, AcknowledgedExtentsRepairable: d.AcknowledgedRepairable,
 		RepackedBytes:      c.repackedBytes.Load(),
 		ReservationRefused: c.cap.RefusedCount(),
 		Syncs:              d.Syncs, SyncFailures: d.SyncFailures, SyncReappendedBytes: d.ReappendedBytes,

@@ -258,6 +258,10 @@ type Part struct {
 	// CorruptRepairable counts the corrupt-record losses whose data was
 	// offloaded.
 	CorruptRepairable uint64
+	// AcknowledgedDataLoss counts the extents an operator's acknowledgement
+	// dropped whose data was not offloaded, and AcknowledgedRepairable those
+	// whose data was.
+	AcknowledgedDataLoss, AcknowledgedRepairable uint64
 	// StaleExtents counts the losses of the stale reason.
 	StaleExtents uint64
 	// SupersededExtents counts the losses of the superseded reason, which
@@ -448,6 +452,8 @@ type Durability struct {
 	lmu               sync.Mutex
 	corruptDataLoss   uint64
 	corruptRepairable uint64
+	ackDataLoss       uint64
+	ackRepairable     uint64
 	stale             uint64
 	superseded        uint64
 
@@ -1685,6 +1691,7 @@ func (d *Durability) Stats() Part {
 	p.LossGeneration = d.dir.load()
 	p.CorruptDataLoss = d.corruptDataLoss
 	p.CorruptRepairable = d.corruptRepairable
+	p.AcknowledgedDataLoss, p.AcknowledgedRepairable = d.ackDataLoss, d.ackRepairable
 	p.StaleExtents = d.stale
 	p.SupersededExtents = d.superseded
 	d.lmu.Unlock()

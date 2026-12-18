@@ -113,24 +113,26 @@ func TestLoseMapsEachReasonToItsFormatReason(t *testing.T) {
 // on a stale or offloaded loss, and a counter bumped under the wrong reason.
 func TestLoseRaisesTheGenerationAndCountsByReasonAndOffloadedBit(t *testing.T) {
 	cases := []struct {
-		name       string
-		reason     core.LossReason
-		offloaded  bool
-		raises     uint64
-		dataLoss   uint64
-		repairable uint64
-		stale      uint64
+		name          string
+		reason        core.LossReason
+		offloaded     bool
+		raises        uint64
+		dataLoss      uint64
+		repairable    uint64
+		stale         uint64
+		ackDataLoss   uint64
+		ackRepairable uint64
 	}{
-		{"corrupt dirty", core.LossCorrupt, false, 1, 1, 0, 0},
-		{"corrupt offloaded", core.LossCorrupt, true, 0, 0, 1, 0},
-		{"superseded dirty", core.LossSuperseded, false, 0, 0, 0, 0},
-		{"superseded offloaded", core.LossSuperseded, true, 0, 0, 0, 0},
-		{"acknowledged dirty", core.LossAcknowledged, false, 1, 0, 0, 0},
-		{"acknowledged offloaded", core.LossAcknowledged, true, 0, 0, 0, 0},
-		{"stale dirty", core.LossStale, false, 0, 0, 0, 1},
-		{"stale offloaded", core.LossStale, true, 0, 0, 0, 1},
-		{"failed window dirty", core.LossFailedWindow, false, 0, 0, 0, 0},
-		{"failed window offloaded", core.LossFailedWindow, true, 0, 0, 0, 0},
+		{"corrupt dirty", core.LossCorrupt, false, 1, 1, 0, 0, 0, 0},
+		{"corrupt offloaded", core.LossCorrupt, true, 0, 0, 1, 0, 0, 0},
+		{"superseded dirty", core.LossSuperseded, false, 0, 0, 0, 0, 0, 0},
+		{"superseded offloaded", core.LossSuperseded, true, 0, 0, 0, 0, 0, 0},
+		{"acknowledged dirty", core.LossAcknowledged, false, 1, 0, 0, 0, 1, 0},
+		{"acknowledged clean", core.LossAcknowledged, true, 0, 0, 0, 0, 0, 1},
+		{"stale dirty", core.LossStale, false, 0, 0, 0, 1, 0, 0},
+		{"stale offloaded", core.LossStale, true, 0, 0, 0, 1, 0, 0},
+		{"failed window dirty", core.LossFailedWindow, false, 0, 0, 0, 0, 0, 0},
+		{"failed window offloaded", core.LossFailedWindow, true, 0, 0, 0, 0, 0, 0},
 	}
 	for i, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -149,9 +151,19 @@ func TestLoseRaisesTheGenerationAndCountsByReasonAndOffloadedBit(t *testing.T) {
 			if p.LossGeneration != c.raises {
 				t.Errorf("Stats().LossGeneration = %d, want %d", p.LossGeneration, c.raises)
 			}
-			if p.CorruptDataLoss != c.dataLoss || p.CorruptRepairable != c.repairable || p.StaleExtents != c.stale {
-				t.Errorf("counters data loss %d, repairable %d, stale %d, want %d, %d, %d",
-					p.CorruptDataLoss, p.CorruptRepairable, p.StaleExtents, c.dataLoss, c.repairable, c.stale)
+			for _, n := range []struct {
+				counter   string
+				got, want uint64
+			}{
+				{"CorruptDataLoss", p.CorruptDataLoss, c.dataLoss},
+				{"CorruptRepairable", p.CorruptRepairable, c.repairable},
+				{"StaleExtents", p.StaleExtents, c.stale},
+				{"AcknowledgedDataLoss", p.AcknowledgedDataLoss, c.ackDataLoss},
+				{"AcknowledgedRepairable", p.AcknowledgedRepairable, c.ackRepairable},
+			} {
+				if n.got != n.want {
+					t.Errorf("Stats().%s = %d, want %d", n.counter, n.got, n.want)
+				}
 			}
 			if len(p.Losses) != 1 || p.Losses[0].Reason != c.reason || p.Losses[0].Offloaded != c.offloaded {
 				t.Errorf("Stats().Losses = %+v, want one event of reason %d offloaded %v", p.Losses, c.reason, c.offloaded)
