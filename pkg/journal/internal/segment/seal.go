@@ -271,7 +271,7 @@ func checkSeal(set *Set, id core.SegmentID, marker int64, entries []format.Catal
 		if !e.Layout.Known() {
 			return fmt.Errorf("%w: entry %d of kind %d carries an unknown record layout %d", ErrBadCatalog, i, uint8(e.Kind), uint8(e.Layout))
 		}
-		if layout < 3 && e.Layout != format.LayoutWholeBody {
+		if layout < format.PieceChecksumsVersion && e.Layout != format.LayoutWholeBody {
 			return fmt.Errorf("%w: entry %d of kind %d carries record layout %d, which catalog layout %d cannot write", ErrBadCatalog, i, uint8(e.Kind), uint8(e.Layout), layout)
 		}
 		if e.Extent.Off < 0 || e.Extent.Len < 0 || e.Extent.Off+e.Extent.Len < 0 {

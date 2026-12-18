@@ -114,3 +114,59 @@ func TestRFC28C_CatalogLayoutV3(t *testing.T) {
 	const off, n = 64<<10 + 17, 4 << 10
 	wantBytes(t, f.Share(0), r.id, off, r.p[off:off+n])
 }
+
+// TestRFC28C_DamagedChecksumTable checks the table checksum at the read
+// path: damaging an entry for a piece the read does not serve still makes
+// ReadAt refuse the record, because the table is verified before any piece.
+func TestRFC28C_DamagedChecksumTable(t *testing.T) {
+	const (
+		segCap = 4 << 20
+		recLen = 1 << 20
+	)
+	f := journaltest.NewWithSegmentCapOptions(t, segCap, nil, journal.WithFormatVersion(journal.FormatVersion))
+	f.WaitSpares()
+	id := journaltest.File(0)
+	p := pattern("v3-table", recLen)
+	write(t, f.Share(0), id, 0, p)
+	syncFiles(t, f.Share(0), id)
+	loc := entryAt(t, f, id, 0).Location
+	tableStart := loc.Offset + raw.RecordHeaderSize + 8 + recLen
+	flipAt(t, f, segmentName(loc.Segment), tableStart+4*15+1)
+	wantExtentMissing(t, f.Share(0), id, journal.Extent{Off: 0, Len: 4 << 10})
+}
+
+// TestRFC28C_PieceDamageFoundAtReopen checks the whole-record half of the
+// safety argument: after a read serves an intact piece of a record whose
+// last piece is damaged, reopening scans and verifies the whole record and
+// reports it corrupt instead of serving it.
+func TestRFC28C_PieceDamageFoundAtReopen(t *testing.T) {
+	const (
+		segCap = 4 << 20
+		recLen = 1 << 20
+	)
+	f := journaltest.NewWithSegmentCapOptions(t, segCap, nil, journal.WithFormatVersion(journal.FormatVersion))
+	f.WaitSpares()
+	id := journaltest.File(0)
+	p := pattern("v3-reopen", recLen)
+	write(t, f.Share(0), id, 0, p)
+	if _, err := f.Sync(0, id); err != nil {
+		t.Fatalf("sync the file: %v", err)
+	}
+	loc := entryAt(t, f, id, 0).Location
+	flipAt(t, f, segmentName(loc.Segment), loc.Offset+raw.RecordHeaderSize+8+recLen-1)
+
+	wantBytes(t, f.Share(0), id, 0, p[:4<<10])
+	f.Crash()
+
+	wantExtentMissing(t, f.Share(0), id, journal.Extent{Off: 0, Len: 4 << 10})
+	var found bool
+	for _, ev := range f.J.Stats().Losses {
+		if ev.File == id && ev.Reason == journal.LossCorrupt {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("the reopen reported no corrupt loss for the damaged record: %+v", f.J.Stats().Losses)
+	}
+}

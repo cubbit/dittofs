@@ -142,7 +142,7 @@ func (c *Core) readRecord(ctx context.Context, st *segment.Stream, id core.FileI
 	if !headerMatches(h, id, pieces) {
 		return recordPayload{}, h, 0, recordMismatch, nil
 	}
-	if c.set.FormatVersion() >= 3 && h.Layout == format.LayoutPieceChecksums && h.PieceCount() > 1 {
+	if c.set.FormatVersion() >= format.PieceChecksumsVersion && h.Layout == format.LayoutPieceChecksums && h.PieceCount() > 1 {
 		return c.readPieceRecord(ctx, ref, identity, at, h, pieces, bp, needMTime)
 	}
 	need := int64(format.RecordHeaderSize) + h.DataSize()
@@ -206,9 +206,6 @@ func (c *Core) readPieceRecord(ctx context.Context, ref segment.Ref, identity co
 		// so reading it alone serves Since without verifying every piece
 		// through the change's own.
 		firstPiece, lastPiece = 0, 0
-	}
-	if firstPiece < 0 {
-		firstPiece = 0
 	}
 	if lastPiece >= n {
 		lastPiece = n - 1

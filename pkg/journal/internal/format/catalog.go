@@ -45,7 +45,7 @@ func CatalogLayout(formatVersion uint16) uint16 {
 	switch {
 	case formatVersion < suspendTimesVersion:
 		return minCatalogLayoutVersion
-	case formatVersion < pieceChecksumsVersion:
+	case formatVersion < PieceChecksumsVersion:
 		return suspendTimesCatalogLayout
 	default:
 		return catalogLayoutVersion
@@ -59,7 +59,7 @@ func AppendCatalogEntryVersion(dst []byte, version uint16, e CatalogEntry) []byt
 	if version < suspendTimesVersion {
 		e.Suspend = 0
 	}
-	if version < pieceChecksumsVersion {
+	if version < PieceChecksumsVersion {
 		e.Layout = LayoutWholeBody
 	}
 	return AppendCatalogEntry(dst, e)

@@ -1435,11 +1435,12 @@ func covered(served []offerPlacement, off, end int64) bool {
 	return false
 }
 
-// readOffered reads one offered record whole and verifies it, through the
-// held read (readRecordHeld): a read that fails takes that read's attempts
-// and marks its record unread, its segment suspect, and a read that returns
-// bytes clears the mark (RFC 28 section 3.3 — the offer is one of the
-// paragraph's own sites). One that fails a check is handed to the corruption
+// readOffered reads one offered record's served bytes and verifies them
+// through the held read (readRecordHeld): a v3 multi-piece record verifies
+// only its table and served pieces, and every other record verifies whole. A
+// read that fails takes that read's attempts and marks its record unread,
+// its segment suspect, and a read that returns bytes clears the mark (RFC 28
+// section 3.3 — the offer is one of the paragraph's own sites). One that fails a check is handed to the corruption
 // rule a read hands such a record to, under the sequence number the offer's
 // placements carry. It answers the record's payload, aliasing bp, or an
 // error: ErrUnreadable for a record no attempt read, a segment gone, or

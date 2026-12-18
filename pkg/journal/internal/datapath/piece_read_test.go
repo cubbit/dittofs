@@ -110,3 +110,26 @@ func TestSinceOfLargeWriteVerifiesOnlyPieceZero(t *testing.T) {
 		t.Fatal("Since dropped the record for a piece it did not serve")
 	}
 }
+
+// A damaged table is refused before any piece check, even when the piece
+// the read serves has an intact entry and intact body: VerifyPayloadTable
+// runs on every partial read, so corrupting an unserved table entry drops
+// the whole record.
+func TestPieceReadRefusesDamagedChecksumTable(t *testing.T) {
+	c, seam := newTestCore(t, func(o *coreOptions) { o.segmentCap = 4 << 20 })
+	s := mustShare(t, c, 1)
+	f := testFile(1)
+	data := pattern(1<<20, 13)
+	if _, err := c.WriteAt(context.Background(), s, f, 0, data, 1); err != nil {
+		t.Fatal(err)
+	}
+	r := recordOf(t, c, f, 0).Record
+	const tableEntry = 4 * (format.PieceSize*16/format.PieceSize - 1) // last piece's 4-byte entry
+	tableStart := payloadStart(r) + 1<<20
+	flip(t, seam, r.Segment, tableStart+tableEntry+1)
+
+	readUntouched(t, c, s, f, 0, 4<<10, []core.Extent{{Off: 0, Len: 4 << 10}})
+	if _, ok := c.Index().Lookup(f, 0); ok {
+		t.Fatal("the record with a damaged checksum table is still held")
+	}
+}

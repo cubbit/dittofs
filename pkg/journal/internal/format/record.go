@@ -18,9 +18,9 @@ const RecordHeaderSize = 96
 // time.
 const PieceSize = 64 << 10
 
-// pieceChecksumsVersion is the first journal format version that writes
+// PieceChecksumsVersion is the first journal format version that writes
 // piece-checksum records.
-const pieceChecksumsVersion = 3
+const PieceChecksumsVersion uint16 = 3
 
 // RecordLayout says how a record's payload checksum covers its bytes.
 type RecordLayout uint8
@@ -42,7 +42,7 @@ func (l RecordLayout) Known() bool { return l >= LayoutWholeBody && l <= LayoutP
 // LayoutForVersion returns the record layout a writer of journal format
 // version writes.
 func LayoutForVersion(version uint16) RecordLayout {
-	if version >= pieceChecksumsVersion {
+	if version >= PieceChecksumsVersion {
 		return LayoutPieceChecksums
 	}
 	return LayoutWholeBody
@@ -230,7 +230,7 @@ func RecordSizeFor(version uint16, k Kind, length int64) int64 {
 // a negative result means not even a zero-length payload fits.
 func PayloadFit(version uint16, k Kind, room int64) int64 {
 	fixed := int64(RecordHeaderSize) + bodySize(k, 0)
-	if version < pieceChecksumsVersion || (k != KindWrite && k != KindFill) {
+	if version < PieceChecksumsVersion || (k != KindWrite && k != KindFill) {
 		if room < fixed {
 			return -1
 		}

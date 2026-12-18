@@ -312,8 +312,8 @@ rfc28 / 4.2 / C / "suspended-times mask":
   owner: journal
   reason: 'the encoder and decoder goldens live in pkg/journal/internal/format; this checks the journal round-trip through a sealed layout-3 catalog'
 rfc28 / 4.2 / C / "record layout":
-  tests: [TestRFC28C_PieceChecksumRecord]
-  reason: 'golden vectors of the encoders live in pkg/journal/internal/format; this checks format version 3 records and piece-served reads end to end'
+  tests: [TestRFC28C_PieceChecksumRecord, TestRFC28C_DamagedChecksumTable, TestRFC28C_PieceDamageFoundAtReopen]
+  reason: 'golden vectors of the encoders live in pkg/journal/internal/format; these check format version 3 records, piece-served reads, table checks and reopen whole verification end to end'
 rfc28 / 4.2 / C / "kind values":
   tests: [TestRFC28C_KindValuesRefused]
   owner: epic 3
