@@ -144,8 +144,12 @@ else
 	ok "linter failure: exit and output pass through"
 fi
 
-# An unused baseline rule fails on Linux.
-FAKE_OUT='Skipped 0 issues by rules: [x]' run "$dir"
+# An unused baseline rule fails on Linux, even after enough output to fill a pipe.
+many=''
+for _ in $(seq 1 5000); do
+	many="${many}level=info msg=line"$'\n'
+done
+FAKE_OUT="${many}Skipped 0 issues by rules: [x]" run "$dir"
 status=$?
 if [ "$status" -eq 0 ]; then
 	fail "unused rule: exited 0"
@@ -154,7 +158,7 @@ elif [ "$status" -ne 1 ]; then
 elif ! grep -q 'a baseline rule matches nothing' "$WORK/out"; then
 	fail "unused rule: message missing: $(cat "$WORK/out")"
 else
-	ok "unused rule: fails on Linux"
+	ok "unused rule: fails on Linux with large output"
 fi
 
 # A diff-processor warning fails.

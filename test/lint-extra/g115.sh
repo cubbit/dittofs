@@ -49,12 +49,12 @@ if [ "$rc" -ne 0 ]; then
   exit "$rc"
 fi
 
-if printf '%s\n' "$out" | grep -q "Can't process results by diff processor"; then
+if grep -q "Can't process results by diff processor" <<<"$out"; then
   echo "g115: golangci-lint could not diff against the base" >&2
   exit 1
 fi
 
-if [ "$goos" = linux ] && printf '%s\n' "$out" | grep -q 'Skipped 0 issues by rules'; then
+if [ "$goos" = linux ] && grep -q 'Skipped 0 issues by rules' <<<"$out"; then
   echo "g115: a baseline rule matches nothing: if its line moved or changed, update the rule in .golangci-nightly.yml; if the conversion is gone, remove it" >&2
   exit 1
 fi
