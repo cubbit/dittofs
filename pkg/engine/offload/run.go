@@ -10,7 +10,8 @@ import (
 
 // Run takes one pass's files through the pipeline and answers one result per
 // file of p.Files, in its order. A file is Done when nothing of it is left
-// unreported, and Retry otherwise, its content left Dirty for a later pass:
+// unreported or its share is removed, and Retry otherwise, its content left
+// Dirty for a later pass:
 // the pipeline retries nothing across passes itself. Every state after the
 // capture runs inside the offer's callback, since the offered bytes are
 // readable only there; the registry's release runs when Run returns.
@@ -24,15 +25,20 @@ func Run(ctx context.Context, d Deps, p Pass) []workqueue.Result {
 	}
 	defer c.end()
 
-	removed := false
+	removed, asked := false, false
 	err = d.Offers.OffloadMany(ctx, c.throughs, p.Limit, p.Widen, func(ctx context.Context, offers []journal.Offer, report func(journal.FileID, []journal.Extent) error) error {
 		c.offered(p, offers)
 		// Asked once, before the first block's intent: a share being removed
 		// puts nothing more (RFC 8 §8.3).
-		removed = p.Removed()
+		removed, asked = p.Removed(), true
 		return nil
 	})
-	if err == nil && removed {
+	if !asked {
+		// An offer refused before its callback, as for a share being
+		// removed, still ends a removed share's files Done.
+		removed = p.Removed()
+	}
+	if removed {
 		return slices.Repeat([]workqueue.Result{{Outcome: workqueue.Done}}, len(p.Files))
 	}
 	// Nothing is carved yet, so whatever a file had dirty is left unreported;

@@ -4,8 +4,9 @@
 // and the engine's own declarations embed those ports, so one value of the
 // engine's Deps satisfies both.
 //
-// It imports the standard library, the metadata entities, the journal's and
-// the components' contracts and the work scheduler, never an implementation
-// and never os: what it makes durable it makes through its ports, and its
+// It imports the standard library, the metadata entities, the components'
+// contracts and the work scheduler, never os, and never an implementation but
+// the journal's, until the journal's contract is split out of it, as the
+// engine does: what it makes durable it makes through its ports, and its
 // state is rebuilt by offering again.
 package offload

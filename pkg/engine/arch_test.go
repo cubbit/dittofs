@@ -47,7 +47,8 @@ var archTable = []archtest.Row{
 			"pkg/workqueue",
 			"pkg/carver",
 			"pkg/carver/internal/params",
-			"internal/statfs",
+			"internal/statfs", // through the journal, not offload's own
+
 		},
 		But:  []string{"pkg/journal/internal/platform/platformtest"},
 		Libs: archtest.EntityLibs("golang.org/x/sys/..."),
