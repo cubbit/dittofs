@@ -10,7 +10,12 @@ failure the 7 nights before did not have; same, only ones they had; clear, none.
 A night may also hold competitor comparisons — NFS-Ganesha, JuiceFS, rclone and s3fs, at NFSv3
 and NFSv4.1 — scored against the same DittoFS result directory at that version, on the compact
 point set. Their figures are tracked, never flagged, and never enter the aggregate: the aggregate
-is the core SMB and NFS figures alone.
+is the core SMB and NFS figures alone. A night run with an explicit BIG_LIST, which night.sh
+records in RUN_DIR/big_list, may leave out a competitor's 30 GiB points: that comparison's
+large-writes area is then not measured, a note rather than a failure, and its figure is the
+geometric mean of its other three areas, which the title says. nfs-v41 keeps its full point
+set, so the same list leaves it incomplete. A smoke run scores what it measured instead, so
+under any list it leaves no area unmeasured and scores nfs-v41 too.
 
 The night holds two core comparisons, each DittoFS against a baseline: over SMB against Samba
 (targets dittofs and samba) and over NFS against the kernel's NFS server (targets dittofs-nfs and
@@ -556,14 +561,17 @@ def drive_wear(run):
     return out
 
 
-def score_comparison(cmp_name, values, meta, steps, repeats, dropped):
+def score_comparison(cmp_name, values, meta, steps, repeats, dropped, not_run=frozenset()):
     """One comparison's points, areas and figure, with why it is incomplete when it is. Points
     the disk guard skipped on either target are dropped rather than scored: on a host whose
     space trims them that is the normal way the set scales, and a dropped point is never scored
     for either side. A comparison that lost every point of an area to the guard has no figure
     there — main reports that area empty and the night as having no figure, not a scored zero.
     Which side a skip hit decides what main calls it: one side skipped while the other measured
-    is a failure, both sides skipped is a note."""
+    is a failure, both sides skipped is a note. not_run holds the named points the night's
+    explicit BIG_LIST left out: an area that lost any of them is not measured, the figure's
+    "unmeasured" names it, and the figure is the geometric mean of the other areas. A smoke run
+    scores what it measured, so it leaves no area unmeasured."""
     cmp = COMPARISONS[cmp_name]
     ditto, base = cmp["targets"]
     attrs = {name: m for (c, name), m in meta.items() if c == cmp_name}
@@ -603,19 +611,24 @@ def score_comparison(cmp_name, values, meta, steps, repeats, dropped):
                        "ratio": perf(statistics.median(d.values())) / perf(statistics.median(b.values())),
                        "repeat_ratios": [perf(d[r]) / perf(b[r]) for r in repeats]}
     loose = os.environ.get("SMOKE") == "yes" and cmp.get("kind") == "nfs" and bool(cmp.get("points"))
+    unmeasured = [] if loose else [a for a, names in cmp.get("points", {}).items() if not_run & set(names)]
     for a, names in cmp.get("points", {}).items():
         for name in names:
-            if loose:
+            if loose or a in unmeasured:
                 continue
             if name not in attrs and name not in dropped:
                 incomplete.setdefault(a, f"{label(name)} not measured")
-    for a in cmp["areas"]:
+    scored = [a for a in cmp["areas"] if a not in unmeasured]
+    for a in scored:
         if not any(p["area"] == a for p in points.values()):
             incomplete.setdefault(a, "no points")
     areas, score = headline({n: p["ratio"] for n, p in points.items()},
                             {n: p["area"] for n, p in points.items()},
-                            cmp["areas"], [a for a in cmp["areas"] if a not in incomplete])
-    return {"score": score, "areas": areas, "points": points}, incomplete
+                            scored, [a for a in scored if a not in incomplete])
+    fig = {"score": score, "areas": {a: areas.get(a) for a in cmp["areas"]}, "points": points}
+    if unmeasured:
+        fig["unmeasured"] = unmeasured
+    return fig, incomplete
 
 
 def main():
@@ -719,14 +732,30 @@ def main():
     notes = list(skip_notes)
 
     repeats = sorted((rdir.rsplit("/r", 1)[1] for rdir in glob.glob(f"{run}/r[0-9]*")), key=int)
+    # The explicit BIG_LIST night.sh recorded, as point names: a competitor's 30 GiB point it
+    # left out was not run, which is not a lost value. Without the file the list was the default.
+    big_list = None
+    if os.path.exists(f"{run}/big_list"):
+        big_list = open(f"{run}/big_list").read().split()
+    ran_big = {"bigwrite-{}-t{}".format(*p.lower().split(":", 1)) for p in big_list or () if ":" in p}
     figures, incomplete = {}, {}
     for cmp_name in ran:
         # A point skipped on one side is dropped from that comparison's figure too, as it
         # always was: the failure below names the side that skipped it.
         skipped_here = cmp_dropped[cmp_name] | {n for (c, n) in one_sided if c == cmp_name}
-        fig, why = score_comparison(cmp_name, values, meta, steps, repeats, skipped_here)
+        not_run = set()
+        # A blank record is an operator's slip, not a list: it leaves nothing out.
+        if big_list and is_competitor(cmp_name):
+            not_run = {n for names in COMPARISONS[cmp_name].get("points", {}).values() for n in names
+                       if n.startswith("bigwrite-") and n not in ran_big}
+        fig, why = score_comparison(cmp_name, values, meta, steps, repeats, skipped_here, not_run)
         figures[cmp_name] = fig
         incomplete[cmp_name] = why
+        for a in fig.get("unmeasured", ()):
+            notes.append(f"{COMPARISONS[cmp_name]['label']} {a}: not measured, the night's BIG_LIST "
+                         f"({' '.join(big_list)}) left out "
+                         + ", ".join(label(n).split(", ", 1)[-1]
+                                     for n in sorted(not_run & set(COMPARISONS[cmp_name]["points"][a]))))
     guard_emptied = set()
     for cmp_name, why in incomplete.items():
         allowed = {name for names in COMPARISONS[cmp_name].get("points", {}).values() for name in names}
@@ -927,6 +956,13 @@ def main():
     complete = [c for c in ran if figures[c]["score"] is not None]
     mark = ":warning: " if new_flags or new_failures else ""
 
+    def on_areas(c):
+        """How many of a comparison's areas its figure covers, when an explicit BIG_LIST left
+        one out, so the title never gives it as a full night's figure."""
+        n = len(COMPARISONS[c]["areas"])
+        left = n - len(figures[c].get("unmeasured", ()))
+        return f" on {left} of {n} areas" if left < n else ""
+
     def past_aggregates(nights_which):
         """The aggregate over the nights whose figures are all there, as a night computes it —
         gated exactly as the aggregate's flags are: a night counts only when it measured
@@ -953,7 +989,7 @@ def main():
         title += f" and vs knfsd {pct(figures['nfs']['score'])}; geometric mean of the figures, {npts} points{trend})"
         for c in complete:
             if c not in AGGREGATE:
-                title += f"; vs {COMPARISONS[c]['against']} over {COMPARISONS[c]['label']} {pct(figures[c]['score'])}"
+                title += f"; vs {COMPARISONS[c]['against']} over {COMPARISONS[c]['label']} {pct(figures[c]['score'])}{on_areas(c)}"
         missing = [COMPARISONS[x]["label"] for x in ran if x not in complete]
         if missing:
             title += f"; the {' and '.join(missing)} comparison incomplete tonight"
@@ -962,12 +998,12 @@ def main():
         c = shown[0]
         cmp = COMPARISONS[c]
         missing = [COMPARISONS[x]["label"] for x in ran if x not in complete]
-        title = f"{mark}DittoFS at {pct(figures[c]['score'])} of {cmp['against']} over {cmp['label']}"
+        title = f"{mark}DittoFS at {pct(figures[c]['score'])} of {cmp['against']} over {cmp['label']}{on_areas(c)}"
         for x in shown[1:]:
-            title += f", and at {pct(figures[x]['score'])} of {COMPARISONS[x]['against']} over {COMPARISONS[x]['label']}"
+            title += f", and at {pct(figures[x]['score'])} of {COMPARISONS[x]['against']} over {COMPARISONS[x]['label']}{on_areas(x)}"
         for x in complete:
             if x not in shown:
-                title += f"; vs {COMPARISONS[x]['against']} over {COMPARISONS[x]['label']} {pct(figures[x]['score'])}"
+                title += f"; vs {COMPARISONS[x]['against']} over {COMPARISONS[x]['label']} {pct(figures[x]['score'])}{on_areas(x)}"
         if missing:
             title += f"; the {' and '.join(missing)} comparison incomplete tonight"
     else:
@@ -982,7 +1018,7 @@ def main():
         title = f":x: Nightly performance: incomplete, no {core}figure tonight ({why or 'no points'})"
         for c in complete:
             if c not in AGGREGATE and c != "nfs-v41":
-                title += f"; vs {COMPARISONS[c]['against']} over {COMPARISONS[c]['label']} {pct(figures[c]['score'])}"
+                title += f"; vs {COMPARISONS[c]['against']} over {COMPARISONS[c]['label']} {pct(figures[c]['score'])}{on_areas(c)}"
     if off:
         title += f"; the {' and '.join(COMPARISONS[c]['label'] for c in off)} comparison off"
 
@@ -994,19 +1030,27 @@ def main():
         points = figures[c]["points"]
         if not points:
             continue
-        worst = min(points, key=lambda n: points[n]["ratio"])
-        line = f"Worst over {cmp['label']}: {label(worst)} at {pct(points[worst]['ratio'])}."
-        if c == "smb":
-            logons = sorted((n for n in points if n.startswith("mailbox-logon")),
-                            key=lambda n: int(n.rsplit("-u", 1)[1]))
-            if logons:
-                n = logons[-1]
-                line += f" Mailbox, {n.rsplit('-u', 1)[1]} users: logon {1 / points[n]['ratio']:.1f}x Samba's time."
-        lines.append(line)
+        unmeasured = figures[c].get("unmeasured", ())
+        # An area the list left out shows no figures, so none of its points is the worst.
+        shown = [n for n in points if points[n]["area"] not in unmeasured]
+        if shown:
+            worst = min(shown, key=lambda n: points[n]["ratio"])
+            line = f"Worst over {cmp['label']}: {label(worst)} at {pct(points[worst]['ratio'])}."
+            if c == "smb":
+                logons = sorted((n for n in points if n.startswith("mailbox-logon")),
+                                key=lambda n: int(n.rsplit("-u", 1)[1]))
+                if logons:
+                    n = logons[-1]
+                    line += f" Mailbox, {n.rsplit('-u', 1)[1]} users: logon {1 / points[n]['ratio']:.1f}x Samba's time."
+            lines.append(line)
         median = f" (median of {len(repeats)} repeats)" if len(repeats) > 1 else ""
         unit = f" in {cmp['unit']}" if "unit" in cmp else ""
         lines.append(f"{cmp['label']}, DittoFS vs {cmp['against']}{unit}{median}:")
         for a, v in figures[c]["areas"].items():
+            # An area the list left out has no figures to show, even for a point it did run.
+            if a in unmeasured:
+                lines.append(f"{a.capitalize()} not measured")
+                continue
             shown = re.sub(r"\{([\w-]+)\}", lambda m: figure(m.group(1), points, cmp["targets"]), FIGURES[c][a])
             lines.append(f"{a.capitalize()} {pct(v) if v is not None else 'incomplete'}: {shown}")
     if mode == "night" and not bands:
