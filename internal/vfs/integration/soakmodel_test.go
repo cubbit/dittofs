@@ -47,7 +47,8 @@ type soakOp struct {
 	// answered.
 	acked bool
 	// faulted is set when the schedule lost the op's journal record: in the
-	// op's own call, or credited to it as written since its file's last sync.
+	// op's own call, or for a write credited to it as written since its
+	// file's last sync.
 	faulted bool
 	// dropped is set on an unstable write whose sync window failed: it reads
 	// as the file did before it, until a resend writes it again.
@@ -67,14 +68,14 @@ type soakOp struct {
 
 // stands reports whether o is acknowledged and no crash may have undone it.
 //
-// decision: an acknowledged write whose journal record the schedule lost, and
-// whose existence the store did not hold at the crash, may read as the file
-// did before it. Such a write adds to committed content or replaces content
-// not committed either, so nothing in the store names it, and a device that
-// acknowledges a sync it did not do leaves the next open no trace (RFC 28
-// §3.3's decision on uncommitted appends). Once the store holds the
-// existence, the loss must read Lost or refuse the share, and the oracle
-// asks for that. Withdraw this if RFC 28 stops accepting the loss.
+// decision: an acknowledged write or truncate up whose journal record the
+// schedule lost, and whose existence the store did not hold at the crash, may
+// read as the file did before it. Such an operation adds to committed content
+// or replaces content not committed either, so nothing in the store names it,
+// and a device that acknowledges a sync it did not do leaves the next open no
+// trace (RFC 28 §3.3's decision on uncommitted appends). Once the store holds
+// the existence, the loss must show, and the oracle asks for that. Withdraw
+// this if RFC 28 stops accepting the loss.
 func (o *soakOp) stands() bool { return o.acked && (!o.faulted || !o.unrecorded) }
 
 // covers reports whether o's effect reaches offset at, and the byte it
@@ -205,10 +206,10 @@ func (f *fileModel) commit(proc int, off, length int64, v vfs.Verifier, err erro
 }
 
 // credit marks faulted every write of process proc, in every file, not yet
-// acknowledged: a loss that fired in a call other than a write's own append
-// lands on a record written since its file's last sync, and the soak cannot
-// tell which. A write of an earlier process is not credited: the restart
-// between already settled what it left.
+// acknowledged: a loss that fired in a call other than a write's or a growing
+// truncate's own call lands on a record written since its file's last sync,
+// and the soak cannot tell which. A write of an earlier process is not
+// credited: the restart between already settled what it left.
 func (m *soakModel) credit(proc int) {
 	for _, f := range m.files {
 		for _, o := range f.ops {
@@ -1013,6 +1014,51 @@ func TestOracle(t *testing.T) {
 				return read(m, f, 0, make([]byte, 4), false)
 			},
 			"read zero where",
+		},
+		{
+			"O58 a stable hole fill lost before its existence commit reads the truncate's zeros",
+			func(m *soakModel, f *fileModel) error {
+				write(f, 0, 'a', 16, true)
+				cut := f.add(&soakOp{kind: opTruncate, off: 8, proc: 1, done: true}, false)
+				cut.mtime, cut.version = t0.Add(time.Minute), entity.VersionOf(1)
+				grow := f.add(&soakOp{kind: opTruncate, off: 16, proc: 1, done: true, grow: true}, false)
+				grow.mtime = t0.Add(2 * time.Minute)
+				w := write(f, 8, 'b', 4, true)
+				w.version, w.faulted = entity.VersionOf(2), true
+				f.crashed(1, entity.VersionOf(1), t0)
+
+				return read(m, f, 8, make([]byte, 4), false)
+			},
+			"",
+		},
+		{
+			"O59 a growing truncate lost before its existence commit reads as before it",
+			func(m *soakModel, f *fileModel) error {
+				old := write(f, 0, 'a', 4, true)
+				grow := f.add(&soakOp{kind: opTruncate, off: 16, proc: 1, done: true, grow: true}, false)
+				grow.mtime, grow.version, grow.faulted = t0.Add(time.Minute), entity.VersionOf(2), true
+				f.commit(1, 0, 0, vA, nil)
+				f.crashed(1, entity.VersionOf(1), t0)
+				if err := f.stat(4, old.mtime); err != nil {
+					return err
+				}
+
+				return read(m, f, 0, bytesOf('a', 4), false)
+			},
+			"",
+		},
+		{
+			"O60 a growing truncate lost after its existence commit keeps its grown size",
+			func(m *soakModel, f *fileModel) error {
+				old := write(f, 0, 'a', 4, true)
+				grow := f.add(&soakOp{kind: opTruncate, off: 16, proc: 1, done: true, grow: true}, false)
+				grow.mtime, grow.version, grow.faulted = t0.Add(time.Minute), entity.VersionOf(2), true
+				f.commit(1, 0, 0, vA, nil)
+				f.crashed(1, entity.VersionOf(2), t0)
+
+				return f.stat(4, old.mtime)
+			},
+			"served size 4",
 		},
 		{
 			"O28 a loss found after an SMB open, flushed without ErrLost",
