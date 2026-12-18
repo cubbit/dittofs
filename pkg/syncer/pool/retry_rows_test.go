@@ -327,6 +327,52 @@ func TestRetryRowThrottlingHoldsTheFlow(t *testing.T) {
 	})
 }
 
+// RFC 3 §7.2, "§2.4 throttling lowers concurrency", its "stays near it":
+// two flows each hold three puts in flight, gated, and then one put each
+// that the store throttles, which lowers the limit and holds both flows in
+// their backoff with nothing to dispatch. The six puts in flight at the
+// throttling then succeed: they ran above the lowered limit, so the limit
+// stays where the throttling put it. A pool that raises the limit for every
+// success climbs by six while every flow is held.
+func TestRetryRowThrottleLimitHoldsInBackoff(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		const inFlight = 3 // each flow's gated puts
+		e, _ := loopEnv(t, 16)
+		se := e.suite(t)
+		fs := []syncer.Flow{e.f, openFlow(t, e.s, e.id)}
+		gate := make(chan struct{})
+		var errs []<-chan error
+		for i, f := range fs {
+			for j := range inFlight {
+				p := blockOf(se, i*inFlight+j, 1, 100)
+				errs = append(errs, uploadAsync(t.Context(), f, p, gated(gate, p.Attempt)))
+			}
+		}
+		synctest.Wait()
+		for i, f := range fs {
+			p := blockOf(se, len(fs)*inFlight+i, 1, 100)
+			defer e.w.Inject(memory.Rule{Op: "put", Name: p.Name, Count: 1}, memory.Fail(remote.ErrThrottled))()
+			errs = append(errs, uploadAsync(t.Context(), f, p, p.Attempt))
+		}
+		synctest.Wait() // both throttled, both flows held in backoff
+		lowered := storeStats(t, e.s, e.id, pool.UploadHalf).ThrottleLimit
+		if cap := pool.WorkerCap(16); lowered >= cap {
+			t.Fatalf("throttle limit after the throttling = %d, want below the cap, %d", lowered, cap)
+		}
+		close(gate)
+		synctest.Wait() // the gated puts succeed; both throttled puts still in backoff
+		if got := storeStats(t, e.s, e.id, pool.UploadHalf).ThrottleLimit; got != lowered {
+			t.Errorf("throttle limit once the puts in flight at the throttling succeeded, every flow held in backoff = %d, want %d: none ran under the lowered limit", got, lowered)
+		}
+		for i, c := range errs {
+			if err := <-c; err != nil {
+				t.Errorf("Upload %d = %v, want nil", i, err)
+			}
+		}
+	})
+}
+
 // callTimes wraps an attempt to record the time of each call, passing it
 // through.
 type callTimes struct {

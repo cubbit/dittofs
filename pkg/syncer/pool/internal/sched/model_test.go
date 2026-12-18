@@ -1558,13 +1558,18 @@ func (m *model) throttle(e *sched.Entry) int {
 	return x.bound
 }
 
-func (m *model) recover(k sched.StoreKey) int {
-	x, ok := m.stores[k]
-	if !ok || x.removed {
+// recover raises the limit of e's store by one, up to the cap, only for an
+// entry dispatched since the store's last halving.
+func (m *model) recover(e *sched.Entry) int {
+	me := m.entries[e]
+	if me == nil || me.fc.sc.st.removed {
 		return 0
 	}
 
-	m.setBound(x, min(x.bound+1, m.cfg.Cap))
+	x := me.fc.sc.st
+	if me.burst == x.halvings {
+		m.setBound(x, min(x.bound+1, m.cfg.Cap))
+	}
 
 	return x.bound
 }
@@ -2126,16 +2131,6 @@ func (r *run) step() {
 	}
 }
 
-// anyStore draws a store key ever registered, removed ones included, or 0
-// when none was.
-func (r *run) anyStore() sched.StoreKey {
-	if r.key == 0 {
-		return 0
-	}
-
-	return sched.StoreKey(1 + r.src.intn(int(r.key)))
-}
-
 func (r *run) throttle() {
 	if es := r.inState(granted); len(es) > 0 {
 		r.doThrottle(es[r.src.intn(len(es))])
@@ -2180,20 +2175,36 @@ func (r *run) doThrottle(e *sched.Entry) {
 }
 
 func (r *run) recover() {
-	if st := r.anyStore(); st != 0 {
-		r.doRecover(st)
+	if len(r.ents) > 0 {
+		r.doRecover(r.ents[r.src.intn(len(r.ents))])
 	}
 }
 
-// doRecover recovers st on both.
-func (r *run) doRecover(st sched.StoreKey) {
-	r.record(op{opRecover, int64(st), 0, 0})
+// doRecover recovers e's store on both.
+func (r *run) doRecover(e *sched.Entry) {
+	r.record(op{opRecover, int64(slices.Index(r.ents, e)), 0, 0})
 
-	got, want := r.s.Recover(st), r.m.recover(st)
-	r.logf("Recover(%d) = %d", st, got)
+	me := r.m.entries[e]
+	live := me != nil && !me.fc.sc.st.removed
+	var st sched.StoreKey
+	var before int
+	if live {
+		st, before = me.fc.sc.st.key, me.fc.sc.st.bound
+	}
+
+	got, want := r.s.Recover(e), r.m.recover(e)
+	r.logf("Recover(%s) = %d", r.name(e), got)
 
 	if got != want {
-		r.failf("Recover(%d) = %d, the model %d", st, got, want)
+		r.failf("Recover(%s) = %d, the model %d", r.name(e), got, want)
+
+		return
+	}
+
+	// A transfer in flight at its store's last lowering ran above that
+	// limit: its success does not raise it.
+	if last, ok := r.lowered[st]; live && ok && r.sent[e] <= last && got > before {
+		r.failf("Recover(%s) raised store %d's limit %d to %d, a transfer in flight at its last lowering", r.name(e), st, before, got)
 	}
 }
 
@@ -2488,7 +2499,7 @@ const (
 	opDone                      // entry index, held
 	opRemove                    // entry index
 	opThrottle                  // entry index
-	opRecover                   // store
+	opRecover                   // entry index
 	opRequeue                   // entry index
 	opRelease                   // entry index
 )
@@ -2563,7 +2574,7 @@ func replay(cfg sched.Config, ops []op) *run {
 
 			r.doThrottle(r.ents[o.a])
 		case opRecover:
-			r.doRecover(sched.StoreKey(o.a))
+			r.doRecover(r.ents[o.a])
 		case opRequeue:
 			if me := r.entry(o.a); me == nil || me.state != granted {
 				r.failf("replay op %d: entry %d not held", i, o.a)

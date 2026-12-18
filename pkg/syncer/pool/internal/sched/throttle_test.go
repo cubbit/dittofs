@@ -36,8 +36,8 @@ func (r *rig) drain() []*Entry {
 // A store holding 96 of a pool of 128 throttled once has a limit of 48, and
 // 48 again throttled while it still holds 96; throttled as it holds 48, 24,
 // 12, 6 and 3, each reached by a dispatch after the last reply, it falls to
-// 24, 12, 6, 3 and 1, and stays at 1. Recover raises
-// it one at a time back to the cap of 96 and no further. A limit that halves
+// 24, 12, 6, 3 and 1, and stays at 1. Recover of a transfer dispatched
+// after the last halving raises it one at a time back to the cap of 96 and no further. A limit that halves
 // itself rather than what the store holds stays at 48 for a store holding 8
 // at the cap; this one falls to 4.
 func TestThrottleHalvesWhatTheStoreHolds(t *testing.T) {
@@ -76,14 +76,20 @@ func TestThrottleHalvesWhatTheStoreHolds(t *testing.T) {
 				}
 			}
 
+			// A transfer dispatched after the last halving recovers it.
+			for _, e := range running {
+				r.over(e, 0)
+			}
+
+			after := r.next()
 			last := tc.steps[len(tc.steps)-1].want
 			for want := last + 1; want <= 96; want++ {
-				if got := r.s.Recover(1); got != want {
+				if got := r.s.Recover(after); got != want {
 					t.Fatalf("Recover from %d = %d, want %d", want-1, got, want)
 				}
 			}
 
-			if got := r.s.Recover(1); got != 96 {
+			if got := r.s.Recover(after); got != 96 {
 				t.Fatalf("Recover at the cap of 96 = %d, want 96", got)
 			}
 		})
@@ -102,6 +108,72 @@ func TestThrottleHalvesWhatTheStoreHolds(t *testing.T) {
 
 	if got := r.s.Throttle(e); got != 0 {
 		t.Fatalf("Throttle of an entry of a removed store = %d, want 0", got)
+	}
+}
+
+// Pool 128, cap 96. Two flows on one store hold 16 workers; one transfer
+// of each is throttled, which lowers the limit to 8, and requeued, so both
+// flows are held in backoff with nothing to dispatch. The other 14, in
+// flight at the throttling, then succeed: the limit stays 8, since none ran
+// under it. Released, a retry dispatched under the limit succeeds and
+// raises it to 9. A Recover that raises for every success climbs to 22
+// while every flow is held.
+func TestRecoverRaisesOnlyUnderTheLoweredLimit(t *testing.T) {
+	const (
+		perFlow  = 8 // each flow's transfers in flight
+		lowered  = 2 * perFlow / 2
+		queuedBy = 4 // each flow's transfers queued behind them
+	)
+
+	r := newRig(t, 128, 96)
+	r.store(1, 1, 2)
+	r.add(1, Background, block, perFlow)
+	r.add(2, Background, block, perFlow)
+
+	run := r.drain()
+	if len(run) != 2*perFlow {
+		t.Fatalf("two flows of %d each dispatched %d, want %d", perFlow, len(run), 2*perFlow)
+	}
+
+	r.add(1, Background, block, queuedBy)
+	r.add(2, Background, block, queuedBy)
+
+	var throttled []*Entry
+	for _, f := range []FlowKey{1, 2} {
+		i := slices.IndexFunc(run, func(e *Entry) bool { return e.Flow == f })
+		e := run[i]
+		run = slices.Delete(run, i, i+1)
+
+		if got := r.s.Throttle(e); got != lowered {
+			t.Fatalf("Throttle of flow %d's transfer = %d, want %d", f, got, lowered)
+		}
+
+		r.s.Requeue(e)
+		throttled = append(throttled, e)
+	}
+
+	for _, e := range run {
+		r.over(e, 0)
+
+		if got := r.s.Recover(e); got != lowered {
+			t.Fatalf("Recover of a transfer in flight at the throttling, every flow held = %d, want %d: it ran above the lowered limit", got, lowered)
+		}
+
+		if e := r.s.Next(); e != nil {
+			t.Fatalf("Next with every flow held in backoff = %s, want nil", named(e, throttled...))
+		}
+	}
+
+	r.s.Release(throttled[0])
+
+	if e := r.next(); e != throttled[0] {
+		t.Fatalf("Next after releasing a = %s, want a", named(e, throttled...))
+	}
+
+	r.over(throttled[0], 0)
+
+	if got := r.s.Recover(throttled[0]); got != lowered+1 {
+		t.Fatalf("Recover of a retry dispatched under the lowered limit = %d, want %d", got, lowered+1)
 	}
 }
 
@@ -139,12 +211,16 @@ func TestThrottleLimitInertAtCap(t *testing.T) {
 				t.Fatalf("Throttle holding 8 = %d, want 4", got)
 			}
 
-			for range tc.recovers {
-				r.s.Recover(1)
-			}
-
 			for _, e := range run {
 				r.over(e, 0)
+			}
+
+			// Recovered by a transfer dispatched under the lowered limit.
+			if tc.recovers > 0 {
+				after := r.drain()
+				for range tc.recovers {
+					r.s.Recover(after[0])
+				}
 			}
 
 			if tc.other {

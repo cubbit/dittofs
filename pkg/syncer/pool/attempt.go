@@ -235,7 +235,7 @@ func (l *loop) end(err error) {
 	now := h.clock.Elapsed()
 	if err == nil {
 		if l.t.throttled == 0 {
-			if lim := h.s.Recover(sh.key); lim > 0 {
+			if lim := h.s.Recover(&l.cl.e); lim > 0 {
 				sh.limit.Store(int64(lim))
 			}
 		}

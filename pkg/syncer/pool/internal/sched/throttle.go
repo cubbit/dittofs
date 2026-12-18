@@ -17,7 +17,8 @@ package sched
 // and a reply to a transfer dispatched since the last halving halves again,
 // so a store sent work at its lowered limit that throttles again is sent
 // half of it. "Completed without throttling" is a transfer that ended in
-// success with no throttling reply: the caller calls Recover only then. At
+// success with no throttling reply: the caller calls Recover only then, and
+// it raises the limit only for a transfer dispatched since the last halving. At
 // the cap the limit is inert and only the cap binds, beside another store's
 // waiting work alone, so a lone busy store still holds the whole pool; once
 // lowered below the cap it binds whatever else waits (the bound's rules in
@@ -59,16 +60,31 @@ func (s *Sched) Throttle(e *Entry) (limit int) {
 	return x.bound
 }
 
-// Recover raises st's throttle limit by one, up to the cap, for a transfer
-// completed without throttling, and returns it; 0 for a store not
-// registered, or removed.
-func (s *Sched) Recover(st StoreKey) (limit int) {
-	x, ok := s.stores[st]
-	if !ok || x.removed {
+// Recover raises the throttle limit of e's store by one, up to the cap, for
+// e's transfer completed without throttling, and returns it: only when e was
+// dispatched since the store's last halving, so it ran under the limit that
+// halving set. A transfer dispatched before it leaves the limit as it is.
+// It returns 0 for an entry never dispatched, or of a removed store.
+//
+// decision: "each transfer that then completes without throttling" counts
+// only a transfer dispatched after the lowering. The transfers in flight at a
+// throttling reply ran above the lowered limit and belong to its burst, as
+// their replies do in Throttle: were their successes to raise it, the limit
+// would climb back while every flow on the store is held in backoff, with
+// nothing dispatched under it.
+func (s *Sched) Recover(e *Entry) (limit int) {
+	if e.fc == nil {
 		return 0
 	}
 
-	s.setBound(st, min(x.bound+1, s.cfg.Cap))
+	x := e.fc.sc.st
+	if x.removed {
+		return 0
+	}
+
+	if e.burst == x.halvings {
+		s.setBound(x.key, min(x.bound+1, s.cfg.Cap))
+	}
 
 	return x.bound
 }
