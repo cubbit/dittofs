@@ -167,8 +167,9 @@ type heldCall struct {
 
 // retireHeldLocked drops the held calls past their deadline, each with its
 // slot retired, and returns those still inside it: a client that answered
-// nothing of a call for a whole callback deadline will not be asked on that
-// slot again (RFC 24 section 5.1). The caller holds the channel's mutex.
+// nothing of a call for a whole callback deadline, or answered its
+// CB_SEQUENCE NFS4ERR_DELAY each time for that deadline, will not be asked on
+// that slot again (RFC 24 section 5.1). The caller holds the channel's mutex.
 //
 // decision: a held call goes out on its own session alone, and the flag that
 // asks the client for a new connection rides that session's SEQUENCE replies
@@ -231,7 +232,7 @@ func (b *BackChannel) resendLocked(held []heldCall, p backPair) [][]byte {
 // message (its XID is at its head, and a re-send rewrites it in a copy), the
 // connection, state and XID it was last sent under, the sequence ID it
 // carries, its first sending's reading on the sessions' clock and whether a
-// bind or a close re-sent it already. Its slot's record holds it, so the
+// bind, a close or the sweep re-sent it already. Its slot's record holds it, so the
 // node keeps it with no goroutine and no queue of its own, and holds no
 // more of them than the channel has slots (RFC 21 section 3.1;
 // RFC 24 section 6.1).
@@ -738,6 +739,19 @@ func (b *BackChannel) replyLocked(c *core.Conn, r wire.Reply) (found bool, out [
 
 		b.giveLocked(idx, &out)
 		b.wakeLocked()
+
+		return true, out
+	case seq.Status == wire.NFS4ErrDelay:
+		// The client is busy, perhaps still on this very call: the call is
+		// sent again in full on the same slot and sequence ID, so the slot
+		// stays its own, held as a closed connection leaves a call, for the
+		// sweep to send again until its first sending's deadline; a freed
+		// slot would send another call the client reads as this one's retry
+		// (RFC 8881 sections 2.10.6.2 and 15.1.1.3).
+		e.w.forget(e.xid)
+
+		b.refusals = 0
+		e.c, e.w, e.xid = nil, nil, 0
 
 		return true, out
 	default:
