@@ -2,8 +2,10 @@ package integration
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"maps"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"sync"
@@ -28,8 +30,11 @@ import (
 //     filesystem's admission of the call and its wait for the file's lock;
 //   - engine-overlay, engine-allocation, engine-write and engine-commit: the
 //     engine's Overlay, Allocation, Write and Commit;
-//   - engine-sync, engine-existence-commit and engine-removal-batch: the
-//     engine's spans of those names, from the tracer it is built with;
+//   - span-engine-sync, span-engine-existence-commit and
+//     span-engine-removal-batch: the engine's spans engine.sync,
+//     engine.existence_commit and engine.removal_batch, from the tracer it is
+//     built with; the span- prefix keeps a span apart from a wrapper's step,
+//     so a span named engine.write is never summed into engine-write;
 //   - existence-overwrites: the engine's check for committed content under a
 //     stability point;
 //   - store-update, store-update-commit, store-view and store-view-wait: the
@@ -54,11 +59,11 @@ import (
 // round are not timed alone, since no wrapper reaches them. The waits are
 // commitThrough, for a commit that overwrites committed content, and the
 // marks wait, after every commit; a marks wait that syncs the file again does
-// it outside engine-sync. Together they are about engine-commit less
-// engine-sync and existence-overwrites. commitThrough waits on the group
+// it outside span-engine-sync. Together they are about engine-commit less
+// span-engine-sync and existence-overwrites. commitThrough waits on the group
 // commit, whose journal sync, in syncAndCommit, is in no step, and whose
-// existence commit is engine-existence-commit: that step runs inside the wait,
-// so it lies inside engine-commit less those two as well. Badger's sync is
+// existence commit is span-engine-existence-commit: that step runs inside the
+// wait, so it lies inside engine-commit less those two as well. Badger's sync is
 // inside store-update-commit, for an Update that succeeds, and
 // store-view-wait; the sync of an Update that fails is in store-update only.
 // Time them alone through a span or a store metric once a p99 needs them
@@ -136,21 +141,93 @@ func (s *stepRecorder) closeWindow() stepSamples {
 	return took
 }
 
-// add appends o's samples to a's.
-func (a stepSamples) add(o stepSamples) {
-	for name, d := range o {
-		a[name] = append(a[name], d...)
+// stepKept is how many samples of each step a run keeps for its percentiles.
+//
+// decision: a run keeps a uniform sample of stepKept durations per step, a
+// reservoir, and counts every one, so its memory does not grow with its
+// length while step-<name>-n stays exact. A step under the bound keeps every
+// sample and reports exactly what keeping all of them did: B5 and B7 record
+// 512 commits a run at -benchtime=1x, as their suite runs them. B9's busy
+// steps, up to hundreds of thousands of samples a run (207,853 store-view
+// samples in one unstable run), report the percentiles of the sample, whose
+// rank at p99 is off by about 0.16 percent, one standard error. Overturned
+// by a p99 that moves between runs of one host by more than the benchmark's
+// own noise, or a step whose tail needs more samples: raise stepKept, or keep
+// a histogram.
+const stepKept = 1 << 12
+
+// stepSeed seeds every step's reservoir, so a run of the same samples keeps
+// the same ones.
+const stepSeed = 1
+
+// stepTotals is a run's steps, by name, added a window at a time.
+type stepTotals map[string]*stepTotal
+
+// stepTotal is one step of a run: how many samples it had, and the ones kept.
+// Each step has its own generator, so the order the steps are added in does
+// not change which samples are kept. All are seeded with stepSeed, so steps
+// with the same count keep samples at the same positions.
+type stepTotal struct {
+	n    int
+	kept []time.Duration
+	pick *rand.Rand
+}
+
+// add adds o's samples to a's.
+func (a stepTotals) add(o stepSamples) {
+	for name, took := range o {
+		t := a[name]
+		if t == nil {
+			t = &stepTotal{pick: rand.New(rand.NewPCG(stepSeed, stepSeed))}
+			a[name] = t
+		}
+
+		for _, d := range took {
+			t.keep(d)
+		}
 	}
+}
+
+// keep counts d and keeps it: always under the bound, past it with odds
+// stepKept in n, in place of a kept sample picked at random, so every sample
+// of the run is kept with the same odds (Vitter's algorithm R).
+func (t *stepTotal) keep(d time.Duration) {
+	t.n++
+	if len(t.kept) < stepKept {
+		t.kept = append(t.kept, d)
+
+		return
+	}
+
+	if i := t.pick.IntN(t.n); i < stepKept {
+		t.kept[i] = d
+	}
+}
+
+// wired is an error unless step name was recorded want times, once for each
+// of the run's ops: a timed wrapper left out of the composition records
+// nothing, and its rows would vanish from the report with no failure.
+func (a stepTotals) wired(name string, want int, ops string) error {
+	got := 0
+	if t := a[name]; t != nil {
+		got = t.n
+	}
+
+	if got != want {
+		return fmt.Errorf("got %d %s steps, want %d %s", got, name, want, ops)
+	}
+
+	return nil
 }
 
 // report reports each step's p50 and p99 in microseconds and its count, as
 // step-<name>-p50-µs, step-<name>-p99-µs and step-<name>-n.
-func (a stepSamples) report(r metricReporter) {
+func (a stepTotals) report(r metricReporter) {
 	for _, name := range slices.Sorted(maps.Keys(a)) {
-		took := a[name]
-		r.ReportMetric(microseconds(percentile(took, 50)), "step-"+name+"-p50-µs")
-		r.ReportMetric(microseconds(percentile(took, 99)), "step-"+name+"-p99-µs")
-		r.ReportMetric(float64(len(took)), "step-"+name+"-n")
+		t := a[name]
+		r.ReportMetric(microseconds(percentile(t.kept, 50)), "step-"+name+"-p50-µs")
+		r.ReportMetric(microseconds(percentile(t.kept, 99)), "step-"+name+"-p99-µs")
+		r.ReportMetric(float64(t.n), "step-"+name+"-n")
 	}
 }
 
@@ -211,7 +288,8 @@ func (t timedKV) View(ctx context.Context, fn func(kv.Reader) error) error {
 	return err
 }
 
-// spanStep is the step name of span op: engine.sync is engine-sync.
+// spanStep is the step name of span op, after its span- prefix: engine.sync
+// is span-engine-sync.
 var spanStep = strings.NewReplacer(".", "-", "_", "-")
 
 // timedTracer is inner, timing every span from its start to its end.
@@ -222,7 +300,7 @@ func timedTracer(steps *stepRecorder, inner engine.Tracer) engine.Tracer {
 
 		return ctx, func(err error) {
 			end(err)
-			steps.record(spanStep.Replace(op), steps.now().Sub(start))
+			steps.record("span-"+spanStep.Replace(op), steps.now().Sub(start))
 		}
 	}
 }

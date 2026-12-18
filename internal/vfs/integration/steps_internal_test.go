@@ -3,6 +3,7 @@ package integration
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
@@ -80,10 +81,16 @@ func TestStepRecorderKeepsOnlyTheOpenWindow(t *testing.T) {
 	second := s.closeWindow()
 	wantSteps(t, second, stepSamples{"a": {6 * time.Millisecond}})
 
-	all := stepSamples{}
+	all := stepTotals{}
 	all.add(first)
 	all.add(second)
-	wantSteps(t, all, stepSamples{
+
+	got := stepSamples{}
+	for name, total := range all {
+		got[name] = total.kept
+	}
+
+	wantSteps(t, got, stepSamples{
 		"a": {2 * time.Millisecond, 3 * time.Millisecond, 6 * time.Millisecond},
 		"b": {4 * time.Millisecond},
 	})
@@ -103,16 +110,18 @@ func TestStepRecorderDropsWhatWaitedAcrossAWindow(t *testing.T) {
 	wantSteps(t, s.closeWindow(), stepSamples{"fresh": {2 * time.Millisecond}})
 }
 
-func TestStepSamplesReportEmpty(t *testing.T) {
+func TestStepTotalsReportEmpty(t *testing.T) {
 	got := metricSink{}
-	stepSamples{}.report(got)
+	stepTotals{}.report(got)
 
 	if len(got) != 0 {
 		t.Errorf("reported metrics of no steps = %v, want none", got)
 	}
 
 	// A step with no sample reports zeros rather than failing.
-	stepSamples{"a": nil}.report(got)
+	steps := stepTotals{}
+	steps.add(stepSamples{"a": nil})
+	steps.report(got)
 
 	want := metricSink{"step-a-p50-µs": 0, "step-a-p99-µs": 0, "step-a-n": 0}
 	if !maps.Equal(got, want) {
@@ -120,14 +129,20 @@ func TestStepSamplesReportEmpty(t *testing.T) {
 	}
 }
 
-func TestStepSamplesReport(t *testing.T) {
+// A run under the bound keeps every sample, so it reports the percentiles of
+// all of them.
+func TestStepTotalsReportUnderTheBound(t *testing.T) {
 	a := make([]time.Duration, 0, 100)
 	for i := 100; i >= 1; i-- {
 		a = append(a, time.Duration(i)*time.Microsecond)
 	}
 
+	steps := stepTotals{}
+	steps.add(stepSamples{"a": a[:50], "b": {7 * time.Microsecond}})
+	steps.add(stepSamples{"a": a[50:]})
+
 	got := metricSink{}
-	stepSamples{"a": a, "b": {7 * time.Microsecond}}.report(got)
+	steps.report(got)
 
 	want := metricSink{
 		"step-a-p50-µs": 50, "step-a-p99-µs": 99, "step-a-n": 100,
@@ -135,6 +150,88 @@ func TestStepSamplesReport(t *testing.T) {
 	}
 	if !maps.Equal(got, want) {
 		t.Errorf("reported metrics = %v, want %v", got, want)
+	}
+}
+
+// Past the bound a step keeps stepKept samples, and still counts every one.
+func TestStepTotalsCountPastTheBound(t *testing.T) {
+	const n = 3*stepKept + 5
+
+	steps := stepTotals{}
+
+	for w := range 3 {
+		took := make([]time.Duration, 0, n/3+5)
+		for i := w; i < n; i += 3 {
+			took = append(took, time.Duration(i+1))
+		}
+
+		steps.add(stepSamples{"a": took})
+	}
+
+	got := metricSink{}
+	steps.report(got)
+
+	if got["step-a-n"] != n {
+		t.Errorf("step-a-n = %v, want %d", got["step-a-n"], n)
+	}
+
+	if kept := len(steps["a"].kept); kept != stepKept {
+		t.Errorf("samples kept of %d = %d, want %d", n, kept, stepKept)
+	}
+}
+
+// The kept samples are a uniform sample of the run, not its first or last
+// ones: samples added in increasing order report percentiles near those of
+// all of them. The bands are 2 percent of rank at p50 and 0.5 percent at
+// p99: about 2.5 and 3.2 standard errors of a sample of stepKept, whose
+// standard errors are 0.78 and 0.16 percent.
+func TestStepTotalsKeepAUniformSample(t *testing.T) {
+	const n = 40 * stepKept
+
+	took := make([]time.Duration, n)
+	for i := range took {
+		took[i] = time.Duration(i+1) * time.Microsecond
+	}
+
+	steps := stepTotals{}
+	steps.add(stepSamples{"a": took})
+
+	got := metricSink{}
+	steps.report(got)
+
+	if p50 := got["step-a-p50-µs"]; p50 < 0.48*n || p50 > 0.52*n {
+		t.Errorf("step-a-p50-µs of 1 to %d µs = %v, want within [%v, %v]", n, p50, 0.48*n, 0.52*n)
+	}
+
+	if p99 := got["step-a-p99-µs"]; p99 < 0.985*n || p99 > 0.995*n {
+		t.Errorf("step-a-p99-µs of 1 to %d µs = %v, want within [%v, %v]", n, p99, 0.985*n, 0.995*n)
+	}
+}
+
+func TestStepTotalsWired(t *testing.T) {
+	// More steps than the sample keeps, so the check must read the count.
+	n := stepKept + 3
+	steps := stepTotals{}
+	steps.add(stepSamples{"engine-commit": make([]time.Duration, n)})
+
+	if err := steps.wired("engine-commit", n, "fsyncs"); err != nil {
+		t.Errorf("wired with %d engine-commit steps for %d fsyncs = %v, want nil", n, n, err)
+	}
+
+	for _, c := range []struct {
+		name string
+		want int
+		ops  string
+		msg  string
+	}{
+		{"engine-commit", n + 1, "fsyncs", fmt.Sprintf("got %d engine-commit steps, want %d fsyncs", n, n+1)},
+		{"engine-commit", n - 1, "fsyncs", fmt.Sprintf("got %d engine-commit steps, want %d fsyncs", n, n-1)},
+		{"engine-write", 64, "writes", "got 0 engine-write steps, want 64 writes"},
+	} {
+		err := steps.wired(c.name, c.want, c.ops)
+		if err == nil || err.Error() != c.msg {
+			t.Errorf("wired(%s, %d, %s) = %v, want %q", c.name, c.want, c.ops, err, c.msg)
+		}
 	}
 }
 
@@ -376,9 +473,22 @@ func TestTimedTracer(t *testing.T) {
 	}
 
 	wantSteps(t, steps.closeWindow(), stepSamples{
-		"engine-existence-commit": {16 * time.Millisecond},
-		"engine-sync":             {35 * time.Millisecond},
+		"span-engine-existence-commit": {16 * time.Millisecond},
+		"span-engine-sync":             {35 * time.Millisecond},
 	})
+}
+
+// A span named like a wrapper's step, engine.write beside timedContent's
+// engine-write, must keep a name of its own, or the two are summed as one.
+func TestTimedTracerSpanNamedLikeAWrapperStep(t *testing.T) {
+	steps := openSteps()
+	c := compose(t)
+
+	// Reads: 1 ms at the span's start, 4 ms at its end.
+	_, end := timedTracer(steps, c.Trace)(t.Context(), "engine.write")
+	end(nil)
+
+	wantSteps(t, steps.closeWindow(), stepSamples{"span-engine-write": {3 * time.Millisecond}})
 }
 
 // tickingExistence passes Overwrites through, reading the clock once inside

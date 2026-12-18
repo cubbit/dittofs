@@ -123,7 +123,7 @@ func benchB9(b *testing.B, s vfs.Stability, appender b9Appender) {
 
 	var miss error
 
-	steps := stepSamples{}
+	steps := stepTotals{}
 
 	var appended b9Appended
 
@@ -247,6 +247,16 @@ func benchB9(b *testing.B, s vfs.Stability, appender b9Appender) {
 	b.ReportMetric(float64(most), "txn/burst")
 	b.ReportMetric(float64(split), "splits")
 	b.ReportMetric(float64(updates)/float64(max(len(writes), 1)), "txn/write")
+
+	// Each write calls the engine's Write once, through timedContent; the
+	// appender's writes land in the bursts' windows too, so its runs are
+	// left out.
+	if appender == b9NoAppend {
+		if err := steps.wired("engine-write", len(writes), "writes"); err != nil {
+			b.Fatal(err)
+		}
+	}
+
 	steps.report(b)
 
 	if appender != b9NoAppend {
