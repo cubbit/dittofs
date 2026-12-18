@@ -14,7 +14,7 @@ import (
 const StepsPerPlan = 12
 
 // LatestGen is the newest generator version, the default.
-const LatestGen = 5
+const LatestGen = 6
 
 // Generate returns round's plan for a protocol and generator version.
 //
@@ -44,6 +44,8 @@ func Generate(proto string, gen int, round uint64) (*Plan, error) {
 		return genV4(pr, round), nil
 	case 5:
 		return genV5(pr, round), nil
+	case 6:
+		return genV6(pr, round), nil
 	}
 	return nil, fmt.Errorf("unknown generator version %d", gen)
 }
@@ -92,6 +94,14 @@ func genV4(pr *Protocol, round uint64) *Plan {
 func genV5(pr *Protocol, round uint64) *Plan {
 	opts := drawMountOptions(pr, 5, round)
 	p := genSteps(pr, 5, round, pr.OpsFor(5, opts))
+	p.MountOptions = opts
+	return p
+}
+
+// genV6 draws gen 5's steps and adds the NFS version to the option table.
+func genV6(pr *Protocol, round uint64) *Plan {
+	opts := drawMountOptions(pr, 6, round)
+	p := genSteps(pr, 6, round, pr.OpsFor(6, opts))
 	p.MountOptions = opts
 	return p
 }

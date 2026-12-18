@@ -325,3 +325,39 @@ func TestResolveRunsTreeSetupOutsideProtocol(t *testing.T) {
 		t.Fatalf("resolve tree step: %v, want it resolved", err)
 	}
 }
+
+// NFS vers is a drawable domain at generator 6, and EffectiveOn keeps a gen
+// <=5 run on a v4 fixture honest about the version it mounted.
+func TestNFSVersDomainAndEffectiveOn(t *testing.T) {
+	pr, err := ProtocolFor("nfs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := pr.MountOption("vers")
+	if o == nil || o.Default != "3" || o.Since != 6 {
+		t.Fatalf("vers option %+v, want Default 3 Since 6", o)
+	}
+	for _, v := range []string{"3", "4.0", "4.1"} {
+		if !pr.HasMountValue("vers", v) {
+			t.Errorf("vers=%s is not in the domain", v)
+		}
+	}
+	for _, v := range []string{"2", "4", "4.2", "5", ""} {
+		if pr.HasMountValue("vers", v) {
+			t.Errorf("vers=%q should not be in the domain", v)
+		}
+	}
+	if got := pr.EffectiveOn(map[string]string{"vers": "4.1"}, nil)["vers"]; got != "4.1" {
+		t.Errorf("gen 5 on a 4.1 base: effective vers %q, want 4.1", got)
+	}
+	if got := pr.EffectiveOn(map[string]string{"vers": "4.1"}, map[string]string{"vers": "4.0"})["vers"]; got != "4.0" {
+		t.Errorf("drawn vers did not win: %q, want 4.0", got)
+	}
+	if got := pr.EffectiveOn(map[string]string{"vers": "4.2"}, nil)["vers"]; got != "3" {
+		t.Errorf("base outside the domain took effect: %q, want the default 3", got)
+	}
+	smb, _ := ProtocolFor("smb")
+	if got := smb.EffectiveOn(nil, map[string]string{"cache": "strict"})["vers"]; got != "3.1.1" {
+		t.Errorf("SMB with an empty base: vers %q, want its default", got)
+	}
+}

@@ -10,8 +10,9 @@ The protocol is separate from the tool. `--proto smb` runs domain users over cif
 Samba reference; `--dut ref` compares that reference against a second reference server, which
 is the fixture's and comparer's control. The DittoFS SMB cell is reported not run until the
 node serves SMB. `--proto nfs` exports a local filesystem through knfsd and mounts it beside
-the reference (or DittoFS); NFSv3 and NFSv4.0/4.1 are supported by the fixture, and the
-nightly suite runs the NFSv3 reference control and DittoFS cell.
+the reference (or DittoFS); NFSv3 and NFSv4.0/4.1 are supported by the fixture. Generator 6
+draws the NFS version per epoch, while the nightly suite still runs the NFSv3 reference
+control and DittoFS cell on `--gen 5` until the generator 6 timing run fits the budget.
 
 Linux only, as root. SMB needs `docker` (or `podman`), `mount.cifs` and `keyutils`, with
 `kinit` for `--auth krb5`. NFS needs the kernel NFS server (`nfs-kernel-server`/`exportfs`),
@@ -37,7 +38,8 @@ go build -o /var/tmp/fsfuzz-bin ./test/fsfuzz/cmd/fsfuzz   # as yourself, not ro
 ```
 
 Nightly, `dt` runs `fs-fuzz/samba` on a random block of rounds, `fs-fuzz/knfsd` as the NFSv3
-reference control, and `fs-fuzz/nfs` with DittoFS as the NFSv3 DUT. The random cells' log names
+reference control, and `fs-fuzz/nfs` with DittoFS as the NFSv3 DUT; both NFS cells pass
+`--gen 5` until the generator 6 timing run fits the budget. The random cells' log names
 the range and commit; dt's log records the commit for every cell, and a failure report names
 it too. A failure names its round and the report directory. Replaying needs the fixture up
 first (`fixture up --proto smb --dut ref`), then at that commit
@@ -89,12 +91,14 @@ the fixture's state (`/var/tmp/fsfuzz`, or `/var/tmp/fsfuzz-nfs` for `--proto nf
 unless `--state`; its parent must already exist, and be owned by root or by you). `run --junit FILE` also writes one
 JUnit test case per round, which is how `dt` reports each round (DESIGN.md §12.3).
 
-Generator 5, the default, adds `symlink`, `readlink` and `mknod` to the NFS plans (generator 4
-did the same for SMB, gated on its mount options). Generator 2 and later also draw the client's
-mount options from the round's seed — generator 3 adds an older SMB dialect (`vers=2.1`, `3.0`
-or `3.02`; `3.1.1` stays the default), and generator 4 the `mfsymlinks`/`sfu` encodings under
-which SMB plans draw `symlink`, `readlink` and `mknod` — and prints them in the plan header
-(`mount-options=...`); both shares mount with the same set,
+Generator 6, the default, adds the NFS version (`vers=4.0` or `4.1` drawn per epoch, `3`
+stays the default and the required `--vers 3` fixture base; use `--gen 5` for the old
+fixed-v3 plans). Generator 5 added `symlink`, `readlink` and `mknod` to the NFS plans
+(generator 4 did the same for SMB, gated on its mount options). Generator 2 and later also
+draw the client's mount options from the round's seed — generator 3 adds an older SMB dialect
+(`vers=2.1`, `3.0` or `3.02`; `3.1.1` stays the default), and generator 4 the
+`mfsymlinks`/`sfu` encodings under which SMB plans draw `symlink`, `readlink` and `mknod` —
+and prints them in the plan header (`mount-options=...`); both shares mount with the same set,
 and the set changes once per `MountEpoch` rounds so a run does not remount every round. At
 the end of a run the coverage of every option value the run's generator can draw is written
 to `fsfuzz-reports/mount-options.txt`, and its path is printed.

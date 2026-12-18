@@ -362,3 +362,51 @@ func TestCoverageUsesThePlanGenerator(t *testing.T) {
 		}
 	}
 }
+
+// The NFS coverage table reports the drawn versions at generator 6 and omits
+// them before.
+func TestCoverageNamesNFSVers(t *testing.T) {
+	read := func(gen int) string {
+		c := newCoverage("nfs", gen)
+		c.record(nil, &fuzz.Result{})
+		dir := t.TempDir()
+		if err := c.write(dir); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(filepath.Join(dir, "mount-options.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	six := read(6)
+	for _, want := range []string{"vers", "4.0", "4.1"} {
+		if !strings.Contains(six, want) {
+			t.Errorf("generator 6 NFS coverage omits %s:\n%s", want, six)
+		}
+	}
+	five := read(5)
+	if strings.Contains(five, "vers") {
+		t.Errorf("generator 5 NFS coverage lists vers it cannot draw:\n%s", five)
+	}
+}
+
+// A gen-6 NFS run needs the v3 base fixture so the plan's effective version
+// never depends on the fixture. Old generators still run on any base.
+func TestNFSBaseVersionGuard(t *testing.T) {
+	if err := checkBaseVersion("nfs", "4.1", 6); err == nil || !strings.Contains(err.Error(), "--gen 5") {
+		t.Errorf("nfs gen 6 on --vers 4.1: %v, want a refusal naming --gen 5", err)
+	}
+	if err := checkBaseVersion("nfs", "", 6); err == nil {
+		t.Error("nfs gen 6 with no fixture version was accepted")
+	}
+	if err := checkBaseVersion("nfs", "3", 6); err != nil {
+		t.Errorf("nfs gen 6 on the v3 base: %v", err)
+	}
+	if err := checkBaseVersion("nfs", "4.1", 5); err != nil {
+		t.Errorf("nfs gen 5 on --vers 4.1: %v", err)
+	}
+	if err := checkBaseVersion("smb", "", 6); err != nil {
+		t.Errorf("smb has no --vers base: %v", err)
+	}
+}

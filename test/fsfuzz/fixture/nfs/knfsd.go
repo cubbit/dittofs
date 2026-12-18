@@ -577,18 +577,22 @@ func stateDir(dir string, create bool) error {
 // to the server's NFSv4 lock operations. nolock is not used: the reference's
 // own lockd is the v3 server here.
 func MountOptions(vers string, port string, opts map[string]string) string {
-	o := []string{"vers=" + vers, "proto=tcp", "sec=sys", "soft", "timeo=100", "retrans=2",
+	effective := vers
+	if v, ok := opts["vers"]; ok && v != "" {
+		effective = v
+	}
+	o := []string{"vers=" + effective, "proto=tcp", "sec=sys", "soft", "timeo=100", "retrans=2",
 		"noac", "lookupcache=none", "sync", "nosharecache", "nosuid", "nodev", "nosymfollow",
 		"rsize=1048576", "wsize=1048576"}
 	if port != "" {
 		o = append(o, "port="+port)
-		if vers == "3" {
+		if !isV4(effective) {
 			o = append(o, "mountport="+port)
 		}
 	} else {
 		o = append(o, "port=2049")
 	}
-	if !isV4(vers) {
+	if !isV4(effective) {
 		o = append(o, "mountproto=tcp")
 	}
 	o = append(o, "local_lock=none")
@@ -618,14 +622,11 @@ func rpcVersion(vers string) string {
 
 // nfsdWant names the versions rpc.nfsd should enable for a run.
 //
-// decision: v4 runs also enable v3 so the host keeps serving the versions
-// this fixture is matrixed over; the client pins vers=, so extra versions
-// enabled by nfs.conf do not affect the run.
-func nfsdWant(vers string) []string {
-	if isV4(vers) {
-		return []string{"3", vers}
-	}
-	return []string{"3"}
+// decision: every start enables every supported version the kernel carries,
+// because a generator 6 epoch may draw any of them. The run's base version
+// must be among them; a missing v4 minor only makes v4 epochs not run.
+func nfsdWant() []string {
+	return []string{"3", "4.0", "4.1"}
 }
 
 // nfsdEnabled reports whether /proc/fs/nfsd/versions lists vers enabled.
@@ -897,9 +898,12 @@ func (c Config) exportAndStart(ctx context.Context) error {
 		_ = os.Chmod(p, 0o777)
 	}
 	list, _ := os.ReadFile("/proc/fs/nfsd/versions")
-	flags, missing := nfsdVersions(string(list), nfsdWant(c.Vers))
-	if len(missing) > 0 {
-		return fmt.Errorf("the kernel does not serve NFS %s", strings.Join(missing, ", "))
+	want := nfsdWant()
+	flags, missing := nfsdVersions(string(list), want)
+	// The base version must be served for up to succeed; a missing v4 minor
+	// only makes a v4 epoch's mount fail and be graded not run.
+	if slices.Contains(missing, c.Vers) {
+		return fmt.Errorf("the kernel does not serve NFS %s", c.Vers)
 	}
 	args := []string{"--host", refIP, "--port", "2049", "--no-udp", "--grace-time", strconv.Itoa(graceTimeSeconds), "--lease-time", "15"}
 	args = append(args, flags...)
@@ -954,10 +958,22 @@ func (c Config) exportAndStart(ctx context.Context) error {
 	if err := c.startMountd(ctx); err != nil {
 		return err
 	}
-	if err := waitRPC(ctx, c.Vers); err != nil {
-		return err
+	majors := []string{}
+	for _, v := range want {
+		if slices.Contains(missing, v) {
+			continue
+		}
+		m := rpcVersion(v)
+		if !slices.Contains(majors, m) {
+			majors = append(majors, m)
+		}
 	}
-	if isV4(c.Vers) {
+	for _, m := range majors {
+		if err := waitRPC(ctx, m); err != nil {
+			return err
+		}
+	}
+	if nfsdEnabled(string(after), "4.0") || nfsdEnabled(string(after), "4.1") {
 		return waitGrace(ctx)
 	}
 	return nil

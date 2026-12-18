@@ -338,13 +338,14 @@ Both shares **MUST** be mounted with the same options, and the options are part 
 with Administrator's credentials, so the mount's own session — the one the passthrough ioctl
 uses (§7.2) — is admin's.
 
-**Generator version 2 draws deviations from this set; version 3 adds the SMB dialect, and
-version 4 the client-side symlink and special-file encodings.** A round may change up to
+**Generator version 2 draws deviations from this set; version 3 adds the SMB dialect,
+version 4 the client-side symlink and special-file encodings, and version 6 the NFS
+version.** A round may change up to
 three of the options above whose effect is on the client's transport, caching, negotiated
-dialect, or the encoding in which it stores a symlink or special file — `cache`, `actimeo`,
-`nolease`, `nohandlecache`, `rsize`, `wsize`, `seal` for SMB, with `vers` from version 3 and
-`mfsymlinks`/`sfu` from version 4; `ac`,
-`lookupcache`, `sync`, `rsize`, `wsize`, `timeo`, `nconnect`, `cto` for NFS — and the plan's
+dialect or version, or the encoding in which it stores a symlink or special file — `cache`,
+`actimeo`, `nolease`, `nohandlecache`, `rsize`, `wsize`, `seal` for SMB, with `vers` from
+version 3 and `mfsymlinks`/`sfu` from version 4; `ac`, `lookupcache`, `sync`, `rsize`,
+`wsize`, `timeo`, `nconnect`, `cto` for NFS, with NFS `vers` from version 6 — and the plan's
 header prints
 them (`mount-options=...`). Both shares **MUST** still mount with the same set, so a
 divergence is the server's and not the client's; a combination the reference refuses is not
@@ -376,8 +377,10 @@ reference and RFC 22 both refuse it. Not drawable:
 - SMB `noperm` and `multiuser`: `multiuser` implies `noperm`, and the fixed set relies on
   every `EACCES` coming from the server.
 - `sec`, `cifsacl`, `serverino`, `nosharesock`, `soft`: fixed by the fixture, the profile, or
-  the inode and hung-server rules (§9.4, §9.5). NFS `vers` stays the suite's matrix axis
-  and NFS `sec` waits for Kerberos.
+  the inode and hung-server rules (§9.4, §9.5). NFS `sec` waits for Kerberos (v1.1). NFS
+  `vers` is drawn from generator 6 with 3 as the default and 4.0/4.1 as deviations; the
+  matrix value is the base version, and a generator 6 run requires `--vers 3` (an older
+  generator still runs on `--vers 4.x`).
 
 **Two profiles**, chosen per run:
 
@@ -570,11 +573,18 @@ whose gate is absent is not a plan this version could have drawn.
 
 **Version 5** draws the same three operations for NFS without a mount gate: they reach the
 server directly on v3 (on v4 SYMLINK and MKNOD are made by CREATE, READLINK its own operation). The NFS protocol
-table covers v3, v4.0 and v4.1 (the nightly matrix runs v3; NFSv4 mount options are #8087). NFS
+table covers v3, v4.0 and v4.1. NFS
 has its own node-type domain, `fifo`, `sock`, `chr` and `blk`; `chr` and `blk` are drawn only as
 `admin`, with device number 0:0 (§6.10). SMB steps are unchanged from version 4, and versions
 1–4 keep their pinned plans; every NFS open is bounded from version 5's runner on, including
 replays of older NFS plans (§7.1).
+
+**Version 6** adds the NFS `vers` option (`Since: 6`, default 3, values 3/4.0/4.1). The
+fixture serves every version it can on each start, and a round remounts both sides at the
+version its effective set names; v4 epochs are selected by the plan, not by `fixture up
+--vers`. A generator 6 run requires the `--vers 3` base so a plan without a drawn version
+cannot replay differently; generator 5 and earlier keep their plans and pins. The nightly NFS
+cells stay on `--gen 5` until the timing run fits the budget; see §12.3.
 
 ### 5.2 Shape
 
@@ -1411,7 +1421,7 @@ under the same rule.
 
 ```
 fsfuzz fixture up --proto smb --dut ref [--auth ntlm|krb5] [--profile sd|posix]   # §3, state in /var/tmp/fsfuzz
-fsfuzz fixture up --proto nfs --vers 3|4.0|4.1 --dut ref                          # §3, state in /var/tmp/fsfuzz-nfs
+fsfuzz fixture up --proto nfs --vers 3|4.0|4.1 --dut ref                          # §3, state in /var/tmp/fsfuzz-nfs; gen 6+ needs --vers 3
 fsfuzz run   --proto smb --from 1 --count 500 [--gen 5] [--minimise=false] [--stop] [--junit FILE]
 fsfuzz run   --proto smb --plan FILE              # one plan, e.g. a minimised one or a corpus entry
 fsfuzz plan  --round 4242 [--gen 1]   # print, don't run
@@ -1502,7 +1512,9 @@ cells `fs-fuzz/knfsd` and `fs-fuzz/nfs` run random blocks. The reference control
 knfsd with itself on a block sized from hosted measurements; the DittoFS cell compares a
 DittoFS share with the knfsd reference on a block sized from a bench-host sample, pending a
 hosted runner sample; it starts non-blocking and stops at the first untriaged divergence.
-New divergences are triaged under #8090.
+Both NFS cells stay on `--gen 5` until a generator 6 timing run fits the nightly budget,
+after which the v4 epochs drawn by generator 6 are added. New divergences are triaged under
+#8090.
 
 At the end of a `run`, a mount-option coverage table is written to
 `{reports}/mount-options.txt` and its path is printed: for every option and value the run's
