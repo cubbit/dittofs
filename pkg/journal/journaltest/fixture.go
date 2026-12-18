@@ -606,6 +606,66 @@ func FilesOver(n, streams int) []journal.FileID {
 	return out
 }
 
+// CheckTwoOfEach fails f's test when the journal open now carries fewer than
+// two files on two append streams or fewer than two shares, the environment
+// floor RFC 1 §9.3 sets for a check's journals. Files are those with index
+// entries, shares are the owner tags those entries name, and streams are those
+// the non-marker entries' records sit on, read through the inspection read-out.
+func (f *Fixture) CheckTwoOfEach() {
+	f.tb.Helper()
+	if f.J == nil {
+		f.tb.Errorf("journal: no open journal to check")
+		return
+	}
+	files, streams, shares := carried(f.J)
+	checkTwoOfEach(f.tb, "journal", files, streams, shares)
+}
+
+// carried counts what j carries: the files with index entries, the append
+// streams those entries' non-marker records sit on, and the owner tags the
+// entries name.
+func carried(j *journal.Journal) (files, streams, shares int) {
+	in := j.Inspect()
+	segStream := make(map[journal.SegmentID]uint32)
+	for _, s := range in.Segments() {
+		segStream[s.ID] = s.Stream
+	}
+	used := make(map[uint32]bool)
+	tags := make(map[journal.ShareTag]bool)
+	for _, entries := range in.All() {
+		if len(entries) == 0 {
+			continue
+		}
+		files++
+		for _, e := range entries {
+			if e.Tag != 0 {
+				tags[e.Tag] = true
+			}
+			if e.Kind == journal.EntryMarker {
+				continue
+			}
+			if stream, ok := segStream[e.Location.Segment]; ok {
+				used[stream] = true
+			}
+		}
+	}
+	return files, len(used), len(tags)
+}
+
+// checkTwoOfEach reports each count below two as a failure of what is named.
+func checkTwoOfEach(tb testing.TB, what string, files, streams, shares int) {
+	tb.Helper()
+	if files < 2 {
+		tb.Errorf("%s: %d file(s), want at least 2", what, files)
+	}
+	if streams < 2 {
+		tb.Errorf("%s: records sit on %d append stream(s), want at least 2", what, streams)
+	}
+	if shares < 2 {
+		tb.Errorf("%s: %d share(s), want at least 2", what, shares)
+	}
+}
+
 // Crash simulates a power loss under the journal and opens it again on what
 // the loss left. The journal from before the crash is closed, but through a
 // view of the seam the crash ended, so nothing it does while closing reaches

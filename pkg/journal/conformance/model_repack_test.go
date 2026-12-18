@@ -46,11 +46,14 @@ const forgetSteps = 64
 func TestModel_RepackAndForget(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
-	open, _ := journaltest.DataPathTargets(t)
+	open, reached := journaltest.DataPathTargets(t)
 	for seed := uint64(1); seed <= forgetSeeds; seed++ {
 		steps := losingCrashes(model.GenerateWithin(seed, forgetSteps, model.ForgetOps))
 		model.CheckDataPath(t, fmt.Sprintf("forget-seed-%d.txt", seed), steps, open,
 			fmt.Sprintf("drawn from seed %d, %d steps", seed, forgetSteps))
+	}
+	if r := reached(); !t.Failed() {
+		r.CheckTwoOfEach(t)
 	}
 }
 
@@ -64,12 +67,19 @@ func TestModel_RepackAndForget(t *testing.T) {
 func TestModel_RepackHeavyDraws(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
-	open, _ := journaltest.DataPathTargets(t)
+	open, reached := journaltest.DataPathTargets(t)
 	tgt, done, err := open()
 	if err != nil {
 		t.Fatalf("opening the journal for the heavy repack draw: %v", err)
 	}
-	defer done()
+	finished := false
+	finish := func() {
+		if !finished {
+			finished = true
+			done()
+		}
+	}
+	defer finish()
 	steps := losingCrashes(model.GenerateWithin(3, 200, model.RepackOps))
 	// The bounded wait is the assertion: no clock can be injected into the
 	// target's repack, and a draw that never finishes must fail this test
@@ -84,5 +94,9 @@ func TestModel_RepackHeavyDraws(t *testing.T) {
 			model.CheckDataPath(t, "repack-heavy-seed-3.txt", steps, open, "drawn from seed 3, 200 steps")
 		}
 		t.Fatalf("the 200-step heavy repack draw: %v", err)
+	}
+	finish()
+	if r := reached(); !t.Failed() {
+		r.CheckTwoOfEach(t)
 	}
 }

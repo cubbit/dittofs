@@ -35,4 +35,7 @@ func TestModel_DataPathCrashes(t *testing.T) {
 			t.Errorf("seed %d: no crash step reached the journal, want at least one: the run compared nothing after a storage loss", seed)
 		}
 	}
+	if r := reached(); !t.Failed() {
+		r.CheckTwoOfEach(t)
+	}
 }

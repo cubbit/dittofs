@@ -84,6 +84,82 @@ func TestAbandonLeavesTheJournalUnclosed(t *testing.T) {
 	}
 }
 
+// CheckTwoOfEach fails a journal built with fewer than two files, two append
+// streams or two shares, and passes one carrying two of each.
+func TestCheckTwoOfEach(t *testing.T) {
+	ids := FilesOver(2, fixtureStreams)
+	cases := []struct {
+		name   string
+		writes []struct{ share, file int }
+		set    func(*journal.Settings)
+		want   []string
+	}{
+		{"two files on two streams through two shares", []struct{ share, file int }{{0, 0}, {1, 1}}, nil, nil},
+		{"one file on one stream through one share", []struct{ share, file int }{{0, 0}}, nil, []string{"1 file(s)", "1 append stream(s)", "1 share(s)"}},
+		{"two files on one stream through two shares", []struct{ share, file int }{{0, 0}, {1, 1}}, func(s *journal.Settings) { s.Streams = 1 }, []string{"1 append stream(s)"}},
+		{"two files on two streams through one share", []struct{ share, file int }{{0, 0}, {0, 1}}, nil, []string{"1 share(s)"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			rec := &errorRecorder{TB: t}
+			f := newFixture(rec, nil, true, FixtureSegmentCap, c.set)
+			for _, w := range c.writes {
+				h, id := f.Share(w.share), ids[w.file]
+				err := f.RetrySpare(func() error {
+					_, err := h.WriteAt(t.Context(), id, 0, []byte("x"), 0)
+					return err
+				})
+				if err != nil {
+					t.Fatalf("write file %d through share %d: %v", w.file, w.share, err)
+				}
+			}
+			f.CheckTwoOfEach()
+			f.close()
+			if c.want == nil {
+				if len(rec.errors) != 0 {
+					t.Fatalf("a journal carrying two of each failed the check: %q", rec.errors)
+				}
+				return
+			}
+			if len(rec.errors) != len(c.want) {
+				t.Fatalf("the check reported %q, want %d failure(s)", rec.errors, len(c.want))
+			}
+			for i, want := range c.want {
+				if !strings.Contains(rec.errors[i], want) {
+					t.Errorf("failure %d = %q, want it to name %q", i, rec.errors[i], want)
+				}
+			}
+		})
+	}
+}
+
+// Reach.CheckTwoOfEach fails each count below two on its own.
+func TestReachCheckTwoOfEach(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		r    Reach
+		want []string
+	}{
+		{"two of each", Reach{Files: 2, Streams: 2, Shares: 2}, nil},
+		{"one file", Reach{Files: 1, Streams: 2, Shares: 2}, []string{"1 file(s)"}},
+		{"one stream", Reach{Files: 2, Streams: 1, Shares: 2}, []string{"1 append stream(s)"}},
+		{"one share", Reach{Files: 2, Streams: 2, Shares: 1}, []string{"1 share(s)"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rec := &errorRecorder{TB: t}
+			c.r.CheckTwoOfEach(rec)
+			if len(rec.errors) != len(c.want) {
+				t.Fatalf("the check reported %q, want %d failure(s)", rec.errors, len(c.want))
+			}
+			for i, want := range c.want {
+				if !strings.Contains(rec.errors[i], want) {
+					t.Errorf("failure %d = %q, want it to name %q", i, rec.errors[i], want)
+				}
+			}
+		})
+	}
+}
+
 // The calls that may be made on a fixture with no journal in its directory,
 // each checked for what it leaves behind on both of its outcomes, so the
 // checks hold with the journal stubbed and once it exists.

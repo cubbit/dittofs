@@ -114,26 +114,16 @@ func TestModelManySeeds(t *testing.T) {
 		return
 	}
 
-	// What the seeds reached of what only the journal chooses: the shares and
-	// files their calls named, and the segment rolls their writes make over
-	// the rig's small caps. Over one seed the assertions pin the fixed draw;
-	// over the nightly counts they pin the alphabet.
+	// What the seeds reached of what only the journal chooses: the shares,
+	// files and streams the sequences touched, and the segment rolls their
+	// writes make over the rig's small caps. Over one seed the assertions pin
+	// the fixed draw; over the nightly counts they pin the alphabet.
 	//
-	// decision: the append streams a finished sequence's live records sit on
-	// are not asserted: a single draw's end state leaves whichever streams
-	// its removals emptied bare, so one seed cannot pin two live append
-	// streams at once and the two-stream assertion stays with the corpus run
-	// TestModel makes over committed sequences; and the bytes repacks freed
-	// are not asserted either: the alphabet draws a repack, but a seed's draw
-	// may hold none, or none that frees a byte, so no lower bound on the
-	// freed bytes holds for every seed.
+	// decision: the bytes repacks freed are not asserted: the alphabet draws a
+	// repack, but a seed's draw may hold none, or none that frees a byte, so
+	// no lower bound on the freed bytes holds for every seed.
 	if r := reached(); !t.Failed() {
-		if r.Files < 2 {
-			t.Errorf("reached: Files = %d, want at least 2: the draws name four files", r.Files)
-		}
-		if r.Shares < 2 {
-			t.Errorf("reached: Shares = %d, want at least 2: the draws call through both shares", r.Shares)
-		}
+		r.CheckTwoOfEach(t)
 		if r.Sealed == 0 {
 			t.Errorf("reached: Sealed = %d, want segment rolls: the draws write enough to fill the rig's small segments", r.Sealed)
 		}

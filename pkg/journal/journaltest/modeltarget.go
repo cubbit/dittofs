@@ -23,12 +23,20 @@ import (
 // header and footer.
 const ModelSegmentCap = 2 << 10
 
+// CheckTwoOfEach fails tb when the sequences did not reach at least two files
+// on two append streams and two shares, the environment floor RFC 1 §9.3 sets
+// for a check's journals.
+func (r Reach) CheckTwoOfEach(tb testing.TB) {
+	tb.Helper()
+	checkTwoOfEach(tb, "reached", r.Files, r.Streams, r.Shares)
+}
+
 // Reach is what the sequences a ModelTargets or a DataPathTargets journal
 // opened reached of the journal, which the journal chooses and the test can
 // only observe.
 type Reach struct {
-	// Streams is the most append streams the records of any one sequence
-	// were on when it ended.
+	// Streams is how many distinct append streams the sequences' records sat
+	// on, counted as calls appended their content.
 	Streams int
 	// Files is the distinct files the sequences' calls named.
 	Files int
@@ -59,12 +67,14 @@ type Reach struct {
 }
 
 // recorder counts what the calls through the handles reached — the distinct
-// files named, the distinct shares served — into Reach. The handles' wrapper
-// consults it on each call; nothing but the counts depends on it.
+// files named, the distinct shares served, the append streams the records sat
+// on — into Reach. The handles' wrapper consults it on each call; nothing but
+// the counts depends on it.
 type recorder struct {
-	files  map[journal.FileID]bool
-	shares map[int]bool
-	reach  *Reach
+	files   map[journal.FileID]bool
+	shares  map[int]bool
+	streams map[uint32]bool
+	reach   *Reach
 }
 
 // saw counts one call naming file id through share i.
@@ -76,6 +86,32 @@ func (r *recorder) saw(i int, id journal.FileID) {
 	if !r.files[id] {
 		r.files[id] = true
 		r.reach.Files++
+	}
+}
+
+// sawStream counts the append stream the journal placed file id's entries on
+// once a call appended content for it, stopping once every stream is counted.
+func (r *recorder) sawStream(f *Fixture, id journal.FileID) {
+	if len(r.streams) >= fixtureStreams || f.J == nil {
+		return
+	}
+	in := f.J.Inspect()
+	entries, err := in.File(id)
+	if err != nil {
+		return
+	}
+	of := make(map[journal.SegmentID]uint32)
+	for _, s := range in.Segments() {
+		of[s.ID] = s.Stream
+	}
+	for _, e := range entries {
+		if e.Kind == journal.EntryMarker {
+			continue
+		}
+		if stream, ok := of[e.Location.Segment]; ok {
+			r.streams[stream] = true
+			r.reach.Streams = len(r.streams)
+		}
 	}
 }
 
@@ -111,7 +147,7 @@ func DataPathTargets(t testing.TB) (open func() (model.Target, func(), error), r
 func targets(t testing.TB, indexed bool) (open func() (model.Target, func(), error), reached func() Reach) {
 	parent := t.TempDir()
 	var reach Reach
-	rec := &recorder{files: map[journal.FileID]bool{}, shares: map[int]bool{}, reach: &reach}
+	rec := &recorder{files: map[journal.FileID]bool{}, shares: map[int]bool{}, streams: map[uint32]bool{}, reach: &reach}
 	reached = func() Reach { return reach }
 	open = func() (model.Target, func(), error) {
 		tb := &attemptTB{TB: t, parent: parent}
@@ -127,7 +163,6 @@ func targets(t testing.TB, indexed bool) (open func() (model.Target, func(), err
 			return nil, nil, err
 		}
 		done := func() {
-			reach.Streams = max(reach.Streams, tgt.streams())
 			tgt.countSealed()
 			tb.finish()
 		}
@@ -511,31 +546,6 @@ func (x *fixtureTarget) SyncMarks() []journal.SyncMark { return x.f.J.SyncMarks(
 
 func (x *fixtureTarget) Floor() journal.Version { return x.f.Floor() }
 
-// streams returns how many append streams hold the records the journal's
-// index points at now: none when no journal is open, as after a reopen that
-// failed.
-func (x *fixtureTarget) streams() int {
-	if x.f.J == nil {
-		return 0
-	}
-	in := x.f.J.Inspect()
-	of := map[journal.SegmentID]uint32{}
-	for _, s := range in.Segments() {
-		of[s.ID] = s.Stream
-	}
-	used := map[uint32]bool{}
-	for _, entries := range in.All() {
-		for _, e := range entries {
-			if e.Kind != journal.EntryMarker {
-				if stream, ok := of[e.Location.Segment]; ok {
-					used[stream] = true
-				}
-			}
-		}
-	}
-	return len(used)
-}
-
 // noIndex is a view seen through model.View alone: embedding the interface
 // hides the index HandleView also carries, so Compare skips the index's
 // answers rather than reaching a journal whose inspection does not answer.
@@ -618,6 +628,9 @@ func (h spareRetry) WriteAt(ctx context.Context, id journal.FileID, off int64, p
 	h.f.inWrite.Store(true)
 	defer h.f.inWrite.Store(false)
 	err = h.retry(func() error { v, err = h.Handle.WriteAt(ctx, id, off, p, mtime); return err })
+	if err == nil {
+		h.rec.sawStream(h.f, id)
+	}
 	return v, err
 }
 
@@ -638,7 +651,11 @@ func (h spareRetry) ReadAt(ctx context.Context, id journal.FileID, off int64, p 
 
 func (h spareRetry) Fill(ctx context.Context, id journal.FileID, off int64, p []byte, asOf, v journal.Version) error {
 	h.saw(id)
-	return h.retry(func() error { return h.Handle.Fill(ctx, id, off, p, asOf, v) })
+	err := h.retry(func() error { return h.Handle.Fill(ctx, id, off, p, asOf, v) })
+	if err == nil {
+		h.rec.sawStream(h.f, id)
+	}
+	return err
 }
 
 func (h spareRetry) Offload(ctx context.Context, id journal.FileID, through journal.Version, limit, widen int64, fn func(ctx context.Context, o journal.Offer, report func(offloaded []journal.Extent) error) error) error {
@@ -701,6 +718,9 @@ type spareRetryReservation struct {
 func (r spareRetryReservation) WriteAt(ctx context.Context, id journal.FileID, off int64, p []byte, mtime int64) (v journal.Version, err error) {
 	r.h.saw(id)
 	err = r.retry(func() error { v, err = r.Reservation.WriteAt(ctx, id, off, p, mtime); return err })
+	if err == nil {
+		r.h.rec.sawStream(r.h.f, id)
+	}
 	return v, err
 }
 

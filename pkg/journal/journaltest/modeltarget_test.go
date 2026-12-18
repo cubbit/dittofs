@@ -78,8 +78,8 @@ func TestDataPathReached(t *testing.T) {
 	steps := model.GenerateWithin(model.DefaultSeed, model.DefaultSteps, model.DataPathOps)
 	model.CheckDataPath(t, fmt.Sprintf("data-path-seed-%d.txt", model.DefaultSeed), steps, open,
 		fmt.Sprintf("drawn from seed %d, %d steps", model.DefaultSeed, model.DefaultSteps))
-	if r := reached(); r.Files < 2 || r.Shares < 2 {
-		t.Fatalf("the sequence reached %d file(s) through %d share(s), want at least 2 of each", r.Files, r.Shares)
+	if r := reached(); !t.Failed() {
+		r.CheckTwoOfEach(t)
 	}
 }
 

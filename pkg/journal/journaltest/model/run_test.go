@@ -13,8 +13,7 @@ import (
 
 // A journal that answers every call as the RFC allows, and keeps any state a
 // crash allows, runs every generated sequence to the end: the runner drives
-// the model only where it can follow. The first eight seeds include the draws
-// that offload, fill and fail a window over the same bytes.
+// the model only where it can follow.
 func TestRunFollowsAnHonestJournal(t *testing.T) {
 	for seed := range uint64(8) {
 		steps := Generate(seed, DefaultSteps)
@@ -349,8 +348,9 @@ fill off=32 len=4 pick=255
 // markers than a crash may leave in doubt. And its fills fill: a fill finds
 // something offloaded, from its own file or another, in at least ten of the
 // default seed's own. The default sweep is the default seed and the six after
-// it: seven seeds, held to a sum of at least ten fills each, since one seed's
-// count turns on where its crashes fall among its offloads.
+// it: seven seeds, held to a total of at least seventy fills across the seven
+// (ten per seed on average), since one seed's count turns on where its
+// crashes fall among its offloads.
 func TestTheDefaultSequenceRunsItsCrashesAndFills(t *testing.T) {
 	sum := 0
 	for seed := uint64(DefaultSeed); seed < DefaultSeed+7; seed++ {
