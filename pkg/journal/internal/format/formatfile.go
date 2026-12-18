@@ -15,7 +15,7 @@ const (
 	MinFormatVersion uint16 = 1
 
 	// FormatVersion is the newest format version this package writes and reads.
-	FormatVersion uint16 = 2
+	FormatVersion uint16 = 3
 )
 
 // knownVersion reports whether v is a format version this binary reads.

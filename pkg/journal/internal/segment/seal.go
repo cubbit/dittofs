@@ -268,6 +268,12 @@ func checkSeal(set *Set, id core.SegmentID, marker int64, entries []format.Catal
 		if layout < 2 && e.Suspend != 0 {
 			return fmt.Errorf("%w: entry %d of kind %d carries a suspended-times mask %#x, which catalog layout 1 cannot write", ErrBadCatalog, i, uint8(e.Kind), uint8(e.Suspend))
 		}
+		if !e.Layout.Known() {
+			return fmt.Errorf("%w: entry %d of kind %d carries an unknown record layout %d", ErrBadCatalog, i, uint8(e.Kind), uint8(e.Layout))
+		}
+		if layout < format.PieceChecksumsVersion && e.Layout != format.LayoutWholeBody {
+			return fmt.Errorf("%w: entry %d of kind %d carries record layout %d, which catalog layout %d cannot write", ErrBadCatalog, i, uint8(e.Kind), uint8(e.Layout), layout)
+		}
 		if e.Extent.Off < 0 || e.Extent.Len < 0 || e.Extent.Off+e.Extent.Len < 0 {
 			return fmt.Errorf("%w: entry %d carries a negative extent %+v", ErrBadCatalog, i, e.Extent)
 		}
@@ -279,7 +285,7 @@ func checkSeal(set *Set, id core.SegmentID, marker int64, entries []format.Catal
 	end := int64(format.SegmentHeaderSize)
 	if len(entries) > 0 {
 		last := entries[len(entries)-1]
-		whole := format.RecordHeader{Kind: last.Kind, Extent: core.Extent{Len: last.Extent.Len}}.Size()
+		whole := format.RecordHeader{Kind: last.Kind, Extent: core.Extent{Len: last.Extent.Len}, Layout: last.Layout}.Size()
 		end = last.RecordOffset + whole
 	}
 	if end != marker {

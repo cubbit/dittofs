@@ -115,7 +115,7 @@ func rereadCopy(t *testing.T, r *rig, target core.SegmentID, at int64, want tail
 	if h.Size() != want.Header.Size() {
 		t.Fatalf("the copy of seq %d grew: %d bytes, want the record's own %d", want.Header.Seq, h.Size(), want.Header.Size())
 	}
-	if _, verr := format.VerifyRecordBody(b[at+format.RecordHeaderSize:at+want.Header.Size()], journalID, h); verr != nil {
+	if _, verr := format.VerifyRecordBody(b[at+format.RecordHeaderSize:at+format.RecordHeaderSize+want.Header.DataSize()], journalID, h); verr != nil {
 		t.Fatalf("the copy of seq %d does not verify: %v", want.Header.Seq, verr)
 	}
 	return h
@@ -569,4 +569,35 @@ func TestReappendFallsBackWhenNoReserveSpareWasAdopted(t *testing.T) {
 func st0MaxID(t *testing.T, r *rig) core.SegmentID {
 	t.Helper()
 	return segment.HighestID(r.listing())
+}
+
+func TestCopierTargetSizeFollowsWriteVersion(t *testing.T) {
+	const n = format.PieceSize + 1
+	h := format.RecordHeader{
+		Kind:    format.KindWrite,
+		Segment: 1,
+		File:    tailFile(),
+		Extent:  core.Extent{Len: n},
+		Seq:     1,
+		Version: core.Version{Counter: 1},
+		Tag:     1,
+		Offset:  format.SegmentHeaderSize,
+	}
+	rec := format.AppendRecordVersion(nil, journalID, format.MinFormatVersion, h, format.RecordBody{
+		MTime: 1, Payload: make([]byte, n),
+	})
+	c := &copier{deps: Deps{WriteFormatVersion: format.FormatVersion}, identity: journalID}
+	sizes, err := c.targetSizes([]copyInput{{
+		Bytes: rec, Segment: 1, At: format.SegmentHeaderSize, Seq: 1, Version: h.Version,
+	}})
+	if err != nil {
+		t.Fatalf("targetSizes: %v", err)
+	}
+	want := format.RecordSizeFor(format.FormatVersion, format.KindWrite, n)
+	if len(sizes) != 1 || sizes[0] != want {
+		t.Fatalf("targetSizes = %v, want [%d]", sizes, want)
+	}
+	if legacy := format.RecordSizeFor(format.MinFormatVersion, format.KindWrite, n); want <= legacy {
+		t.Fatalf("format 3 record size %d does not exceed legacy %d for a two-piece write", want, legacy)
+	}
 }

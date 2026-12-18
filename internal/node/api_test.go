@@ -25,6 +25,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
+	"github.com/cubbit/dittofs/pkg/settings"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
@@ -470,7 +471,7 @@ func TestTheConnectionsOfAnotherNodeAreNotFound(t *testing.T) {
 	started(t, h)
 	t.Cleanup(func() { close(release) }) // before Stop, which a read still held would hold
 	addr, _ := h.Node().Addrs()
-	other := entity.Node{ID: entity.NodeID(uuid.New()), Address: "192.0.2.7:12049", Roles: entity.NodeRoleProtocol | entity.NodeRoleStorage}
+	other := entity.Node{ID: entity.NodeID(uuid.New()), Address: "192.0.2.7:12049", Roles: entity.NodeRoleProtocol | entity.NodeRoleStorage, Formats: settings.Versions()}
 	if _, err := h.Store().Nodes().RegisterNode(t.Context(), other); err != nil {
 		t.Fatalf("register another node: %v", err)
 	}

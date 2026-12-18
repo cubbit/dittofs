@@ -32,7 +32,7 @@ type noFooterCase struct {
 func noFooterCases() []noFooterCase {
 	return []noFooterCase{
 		{"bad magic", func(seg, tr []byte) { copy(tr[0:4], "DJX1") }, `magic "DJX1", want "DJT1"`},
-		{"layout version 3", func(seg, tr []byte) { binary.LittleEndian.PutUint16(tr[4:6], 3) }, "unrecognised catalog layout version"},
+		{"layout version 4", func(seg, tr []byte) { binary.LittleEndian.PutUint16(tr[4:6], 4) }, "unrecognised catalog layout version"},
 		{"non-zero flags", func(seg, tr []byte) { binary.LittleEndian.PutUint16(tr[6:8], 1) }, "flags"},
 		{"a non-zero reserved byte in the trailer at 24", func(seg, tr []byte) { tr[24] = 0xff }, "reserved bytes are not zero"},
 		{"a non-zero reserved byte in the trailer at 25", func(seg, tr []byte) { tr[25] = 0xff }, "reserved bytes are not zero"},
@@ -45,11 +45,15 @@ func noFooterCases() []noFooterCase {
 		{"entryCount that does not fit", func(seg, tr []byte) { binary.LittleEndian.PutUint32(tr[16:20], 3) }, "entryCount 3 does not fit"},
 		{"no verifying seal marker", func(seg, tr []byte) { clear(seg[testFooterOffset-32 : testFooterOffset]) }, "no seal marker verifies"},
 		{"a suspended-times mask on a non-removal entry", func(seg, tr []byte) { seg[testFooterOffset+72+61] = 0xff }, "carries a suspended-times mask"},
-		{"a non-zero reserved byte in an entry at 62", func(seg, tr []byte) { seg[testFooterOffset+62] = 0xff }, "reserved bytes are not zero"},
+		{"an unknown record layout in an entry at 62", func(seg, tr []byte) { seg[testFooterOffset+62] = 0xff }, "unknown record layout 255"},
 		{"a non-zero reserved byte in an entry at 63", func(seg, tr []byte) { seg[testFooterOffset+63] = 0xff }, "reserved bytes are not zero"},
 		{"a non-zero reserved byte in an entry at 61 under layout 1", func(seg, tr []byte) {
 			binary.LittleEndian.PutUint16(tr[4:6], 1)
 			seg[testFooterOffset+61] = 0xff
+		}, "reserved bytes are not zero"},
+		{"a non-zero record layout in an entry at 62 under layout 2", func(seg, tr []byte) {
+			binary.LittleEndian.PutUint16(tr[4:6], 2)
+			seg[testFooterOffset+62] = 1
 		}, "reserved bytes are not zero"},
 		{"a non-zero reserved byte in an entry at 68", func(seg, tr []byte) { seg[testFooterOffset+68] = 0xff }, "reserved bytes are not zero"},
 		{"a non-zero reserved byte in an entry at 69", func(seg, tr []byte) { seg[testFooterOffset+69] = 0xff }, "reserved bytes are not zero"},
@@ -112,6 +116,12 @@ func noFooterCases() []noFooterCase {
 			clear(seg[testFooterOffset+72+16 : testFooterOffset+72+24])
 			binary.LittleEndian.PutUint64(seg[testFooterOffset+72+28:testFooterOffset+72+36], math.MaxInt64-RecordHeaderSize-8)
 		}, "write length 9223372036854775703 leaves the record no room"},
+		{"a last write whose piece-checksum table leaves the record no room", func(seg, tr []byte) {
+			seg[testFooterOffset+72+60] = uint8(KindWrite)
+			seg[testFooterOffset+72+62] = uint8(LayoutPieceChecksums)
+			clear(seg[testFooterOffset+72+16 : testFooterOffset+72+24])
+			binary.LittleEndian.PutUint64(seg[testFooterOffset+72+28:testFooterOffset+72+36], math.MaxInt64-RecordHeaderSize-8-7)
+		}, "write length 9223372036854775696 leaves the record no room"},
 		{"a last fill whose length leaves its record no room", func(seg, tr []byte) {
 			seg[testFooterOffset+72+60] = uint8(KindFill)
 			clear(seg[testFooterOffset+72+16 : testFooterOffset+72+24])

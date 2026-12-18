@@ -834,6 +834,7 @@ func (s *Stream) AppendRoll(h format.RecordHeader, body format.RecordBody, r Rol
 		// reason the unknown kind does.
 		return Placed{}, fmt.Errorf("%w: file offset %d is below 0", ErrBadRecord, h.Extent.Off)
 	}
+	h.Layout = format.LayoutForVersion(s.set.FormatVersion())
 	if s.set.FormatVersion() < 2 {
 		// Version-1 writers write byte 5 zero on every record; the entry and
 		// mask the stream keeps match the bytes it writes.
@@ -1002,8 +1003,7 @@ func (s *Stream) AppendRoll(h format.RecordHeader, body format.RecordBody, r Rol
 		// consume one spare after another for a record that fits nowhere.
 		// The refusal reserves nothing, so it leaves the stream exactly
 		// where it was.
-		emptyRoom := ((s.set.cap - format.SegmentHeaderSize - sealRoom(1)) &^ 7) -
-			(int64(format.RecordHeaderSize) + format.RecordHeader{Kind: h.Kind}.BodySize())
+		emptyRoom := format.PayloadFit(s.set.FormatVersion(), h.Kind, (s.set.cap-format.SegmentHeaderSize-sealRoom(1))&^7)
 		if emptyRoom < 0 || len(body.Payload) > 0 && emptyRoom < 1 || r.Whole && int64(len(body.Payload)) > emptyRoom {
 			s.appendMu.Unlock()
 			return Placed{}, ErrSegmentFull
@@ -1041,11 +1041,9 @@ func (s *Stream) AppendRoll(h format.RecordHeader, body format.RecordBody, r Rol
 			// the slot's grid — never by a search, so a refusal costs the
 			// same as a fit.
 			if size+sealRoom(s.count+1) > s.set.cap-s.next {
-				// The bytes of body a piece takes besides its payload,
-				// named by the format's own body-size table: a write its
-				// modification time, and nothing for a fill.
-				overhead := int64(format.RecordHeaderSize) + format.RecordHeader{Kind: h.Kind}.BodySize()
-				fit := ((s.set.cap - s.next - sealRoom(s.count+1)) &^ 7) - overhead
+				// The payload length whose record fits the aligned room
+				// left, from the format's own size rules.
+				fit := format.PayloadFit(s.set.FormatVersion(), h.Kind, (s.set.cap-s.next-sealRoom(s.count+1))&^7)
 				if hasPayload && fit >= 1 && !r.Whole {
 					// The whole record does not fit, so the payload
 					// cannot either: the record's own padded size is a
@@ -1128,7 +1126,7 @@ func (s *Stream) AppendRoll(h format.RecordHeader, body format.RecordBody, r Rol
 			s.lastAppend = now
 		}
 		s.count++
-		s.room.Store(WriteRoom(s.set.cap, s.next, s.count))
+		s.room.Store(WriteRoomFor(s.set.FormatVersion(), s.set.cap, s.next, s.count))
 		s.fresh.Store(false)
 		// The reservation names its segment to the end's notifier: the
 		// completion below is the one that clears the name, and the event
@@ -1172,10 +1170,11 @@ func (s *Stream) AppendRoll(h format.RecordHeader, body format.RecordBody, r Rol
 		)
 		if hasPayload {
 			prefix = getRecordPrefix()
-			var pad []byte
-			buf, pad = format.AppendRecordPrefixVersion(prefix.b[:0], s.identity, s.set.FormatVersion(), h, body)
+			var tail []byte
+			buf, tail = format.AppendRecordPrefixVersion(prefix.b[:0], prefix.tail[:0], s.identity, s.set.FormatVersion(), h, body)
 			prefix.b = buf
-			prefix.bufs = [...][]byte{buf, body.Payload, pad}
+			prefix.tail = tail
+			prefix.bufs = [...][]byte{buf, body.Payload, tail}
 			n, werr = ref.WritevAt(prefix.bufs[:], off)
 		} else {
 			buf = format.AppendRecordVersion(make([]byte, 0, size), s.identity, s.set.FormatVersion(), h, body)
@@ -1252,6 +1251,7 @@ func (s *Stream) AppendRoll(h format.RecordHeader, body format.RecordBody, r Rol
 				Kind:         h.Kind,
 				Tag:          h.Tag,
 				Suspend:      h.Suspend,
+				Layout:       h.Layout,
 			})
 		} else {
 			// A failed write ends its segment (R48, RFC 28 §2.2): its slot
@@ -1827,32 +1827,48 @@ func (s *Stream) Room() int64 {
 // the two answers are the same figure for the rest of the stream's life.
 func (s *Stream) RoomForPick() int64 {
 	if s.fresh.Load() {
-		return EmptyRoom(s.set.Cap())
+		return EmptyRoomFor(s.set.FormatVersion(), s.set.Cap())
 	}
 	return s.room.Load()
 }
 
-// WriteRoom is the payload bytes one more write record takes in a segment of
-// cap bytes whose next record starts at next with count records already in
-// it: the seal's reserve counts the record's footer entry, the remainder is
-// floored to the record's 8-byte grid, and the record costs its header and
-// the write kind's own body bytes. Stream.Room and the capacity admission
-// both draw their figures from it, so they cannot disagree.
+// WriteRoom is the legacy-layout twin of WriteRoomFor, for tests and
+// callers that name no format version.
 func WriteRoom(cap, next, count int64) int64 {
-	room := ((cap - next - sealRoom(count+1)) &^ 7) -
-		(int64(format.RecordHeaderSize) + format.RecordHeader{Kind: format.KindWrite}.BodySize())
-	return max(room, 0)
+	return WriteRoomFor(format.MinFormatVersion, cap, next, count)
 }
 
-// EmptyRoom is WriteRoom of an empty segment of cap bytes: the most payload
-// one write record takes anywhere.
+// WriteRoomFor is the payload bytes one more write record takes in a segment
+// of cap bytes whose next record starts at next with count records already in
+// it, under journal format version version: the seal's reserve counts the
+// record's footer entry, the remainder is floored to the record's 8-byte
+// grid, and the record costs its header, body, checksum table and padding.
+// Stream.Room and the capacity admission both draw their figures from it, so
+// they cannot disagree.
+func WriteRoomFor(version uint16, cap, next, count int64) int64 {
+	room := (cap - next - sealRoom(count+1)) &^ 7
+	return max(format.PayloadFit(version, format.KindWrite, room), 0)
+}
+
+// EmptyRoom is the legacy-layout twin of EmptyRoomFor.
 func EmptyRoom(cap int64) int64 { return WriteRoom(cap, format.SegmentHeaderSize, 0) }
 
-// RecordBytes is what one write record of n payload bytes costs: the
-// header, the write kind's fixed body bytes, the payload and the padding to
-// the record's 8-byte grid.
+// EmptyRoomFor is WriteRoomFor of an empty segment of cap bytes: the most
+// payload one write record takes anywhere.
+func EmptyRoomFor(version uint16, cap int64) int64 {
+	return WriteRoomFor(version, cap, format.SegmentHeaderSize, 0)
+}
+
+// RecordBytes is the legacy-layout twin of RecordBytesFor.
 func RecordBytes(n int64) int64 {
 	return format.RecordHeader{Kind: format.KindWrite, Extent: core.Extent{Len: n}}.Size()
+}
+
+// RecordBytesFor is what one write record of n payload bytes costs under
+// journal format version version: header, fixed body, payload, checksum table
+// and padding to the record's 8-byte grid.
+func RecordBytesFor(version uint16, n int64) int64 {
+	return format.RecordSizeFor(version, format.KindWrite, n)
 }
 
 // rollSettle settles the roll whose gate the caller armed: the gate is

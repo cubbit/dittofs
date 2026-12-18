@@ -13,7 +13,7 @@ var versions = map[entity.Format]entity.VersionRange{
 	entity.FormatStore: {Min: 1, Max: 1},
 	// The journal's format file version, FormatVersion in
 	// pkg/journal/internal/format/formatfile.go.
-	entity.FormatJournal: {Min: 1, Max: 2},
+	entity.FormatJournal: {Min: 1, Max: 3},
 	// The block format, which has one version so far (RFC 4 §3.5).
 	entity.FormatBlock: {Min: 1, Max: 1},
 	// The settings record schema (RFC 13 §2.3).

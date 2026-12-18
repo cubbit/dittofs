@@ -683,13 +683,17 @@ format ([§5.4](#5.4%20A%20format%20version%20is%20written%20only%20once%20every
 messages nodes exchange. For each, the installation records one **active
 version**, the one written, and each node registers the range it can read and
 write, at every start, in its node record. A format whose entry is absent reads
-as its **first version**, a fixed value per format: the
-initialisation step writes no entry for a format other than the store format,
-so none exists until a raise, the gate compares against the first version like
-any active version, a raise starts from it, and an absent entry alone is not a
-refusal: a binary whose range does not hold the first version refuses. A raised
-entry only rises: it is never lowered or removed, since a removed one would read
-as the first version again.
+as its **first version**, a fixed value per format: the explicit initialisation
+step writes, for a fresh installation, the newest journal format version the
+installing binary writes as the journal format's active version, and writes no
+entry for any other format; an existing installation's missing entry reads as
+its first version, the gate compares against it like any active version, a raise
+starts from it, and an absent entry alone is not a refusal: a binary whose range
+does not hold the first version refuses. The initialisation step is the only
+other writer of an active version and never rewrites one: opening a store or
+starting a node neither raises nor lowers an entry. A raised entry only rises:
+it is never lowered or removed, since a removed one would read as the first
+version again.
 
 - **A node refuses to start** in an installation, and a binary refuses to open a
   store, when any active version lies outside the range it registers. It names

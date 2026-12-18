@@ -163,19 +163,21 @@ func TestEveryConfigSeriesIsOnTheNodeRegistry(t *testing.T) {
 		}
 	}
 
-	// A fresh installation records no active entry, so every format but the
-	// store's reads as its first version (RFC 13 §5.5).
+	// A fresh installation records the newest journal format it wrote; every
+	// other format but the store's has no entry and reads as its first
+	// version (RFC 13 §5.5).
 	active := map[string]float64{}
 	for f := range settings.Versions() {
 		active[f.String()] = float64(f.FirstVersion())
 	}
+	active[entity.FormatJournal.String()] = float64(settings.Versions()[entity.FormatJournal].Max)
 
 	active["store"] = float64(h.Store().Format())
 
 	if got := formatGauges(t, reg, "format_active_version"); !maps.Equal(got, active) {
 		t.Errorf(
-			"format_active_version after Start: got %v, want the store's format and "+
-				"every other format's first version: %v",
+			"format_active_version after Start: got %v, want the store's format, the "+
+				"newest journal format and every other format's first version: %v",
 			got,
 			active,
 		)

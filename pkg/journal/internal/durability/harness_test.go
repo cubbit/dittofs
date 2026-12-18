@@ -282,7 +282,7 @@ func (e *env) durableRecordsAndBodies() ([]format.RecordHeader, []format.RecordB
 			if err != nil {
 				break // the zero tail of a segment ends the scan
 			}
-			bodyEnd := off + format.RecordHeaderSize + h.BodySize()
+			bodyEnd := off + format.RecordHeaderSize + h.DataSize()
 			if bodyEnd > int64(len(raw)) {
 				e.t.Fatalf("record at %d of segment %d runs past the durable bytes", off, id)
 			}

@@ -911,6 +911,20 @@ func TestCallsAreCountedPerOperationAndFile(t *testing.T) {
 	if got := s.Calls(OpSyncDir); got != 2 {
 		t.Fatalf("Calls(sync_dir) = %d, want 2", got)
 	}
+
+	if got := s.ReadBytes(); got != 0 {
+		t.Fatalf("ReadBytes before any read = %d, want 0", got)
+	}
+	b := make([]byte, 2)
+	if n, err := f.ReadAt(b, 0); err != nil || n != 2 {
+		t.Fatalf("ReadAt = %d, %v; want 2, nil", n, err)
+	}
+	if n, err := f.ReadAtDirect(b, 0); err != nil || n != 2 {
+		t.Fatalf("ReadAtDirect = %d, %v; want 2, nil", n, err)
+	}
+	if got := s.ReadBytes(); got != 4 {
+		t.Fatalf("ReadBytes after two 2-byte reads = %d, want 4", got)
+	}
 }
 
 func TestRefusedCrashChangesNothing(t *testing.T) {

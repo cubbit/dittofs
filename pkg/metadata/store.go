@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 
@@ -133,12 +134,24 @@ func SettingSchema(max uint32) Option {
 	return func(s *Store) { s.settingSchema = max }
 }
 
+// InitOption sets a value of the Installation record Init writes.
+type InitOption func(*entity.Installation)
+
+// InitialActive records the active versions a fresh store starts with,
+// raised only for the formats the initialisation step chooses: the record is
+// written once by Init and never rewritten by Open or by a later Init, which
+// refuses an initialised store.
+func InitialActive(active map[entity.Format]uint32) InitOption {
+	return func(in *entity.Installation) { in.Active = maps.Clone(active) }
+}
+
 // Init creates the store: the format record at the newest format, the
-// Installation record with the ID the initialisation step minted and a fresh
-// instance, and ShareList at zero, in one
-// transaction. It refuses a store that already has a format record, so two
-// racing initialisations cannot both commit. Opening never initialises.
-func Init(ctx context.Context, db kv.KV, install [16]byte) error {
+// Installation record with the ID the initialisation step minted, a fresh
+// instance and the active versions InitialActive sets, and ShareList at zero,
+// in one transaction. It refuses a store that already has a format record, so
+// two racing initialisations cannot both commit. Opening never initialises
+// and never changes the active versions of an existing store.
+func Init(ctx context.Context, db kv.KV, install [16]byte, opts ...InitOption) error {
 	return db.Update(ctx, func(tx kv.Txn) error {
 		if _, err := tx.Get(keys.Format); err == nil {
 			return ErrInitialised
@@ -149,6 +162,9 @@ func Init(ctx context.Context, db kv.KV, install [16]byte) error {
 			return err
 		}
 		in := entity.Installation{ID: install, Instance: uuid.New()}
+		for _, o := range opts {
+			o(&in)
+		}
 		for _, kvs := range [][2][]byte{
 			{keys.Format, encodeFormat(format{Version: MaxFormat, Folds: knownFolds})},
 			{installationKey, encodeInstallation(in)},

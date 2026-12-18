@@ -33,3 +33,22 @@ func identitySeed(identity core.JournalID) uint32 {
 func crc32cSeeded(seed uint32, b []byte) uint32 {
 	return crc32.Update(seed, castagnoli, b)
 }
+
+// pieceSeed continues seed over a piece index as eight little-endian bytes,
+// binding a piece checksum to the piece's position in its record. It walks
+// the table over the eight index bytes directly, as identitySeed does, so no
+// array escapes to the heap on every piece checksum.
+func pieceSeed(seed uint32, index int) uint32 {
+	crc := ^seed
+	u := uint64(index)
+	for i := range 8 {
+		crc = castagnoli[byte(crc)^byte(u>>(8*i))] ^ crc>>8
+	}
+	return ^crc
+}
+
+// pieceSeededCRC returns the checksum of one payload piece: the journal
+// identity, then the piece's index, then the piece's covered bytes.
+func pieceSeededCRC(seed uint32, index int, b []byte) uint32 {
+	return crc32cSeeded(pieceSeed(seed, index), b)
+}

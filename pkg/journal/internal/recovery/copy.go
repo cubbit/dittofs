@@ -74,6 +74,24 @@ func (c *copier) writeVersion() uint16 {
 	return c.deps.WriteFormatVersion
 }
 
+// targetSizes returns the whole size each input takes when the copier
+// re-encodes it under writeVersion, which can differ from its source size
+// when the source record has another checksum layout.
+func (c *copier) targetSizes(recs []copyInput) ([]int64, error) {
+	sizes := make([]int64, len(recs))
+	for i, r := range recs {
+		if len(r.Bytes) < format.RecordHeaderSize {
+			return nil, fmt.Errorf("the record of seq %d at %d of segment %d kept %d bytes, want its %d-byte header at least", r.Seq, r.At, r.Segment, len(r.Bytes), format.RecordHeaderSize)
+		}
+		h, derr := format.DecodeRecordHeader(r.Bytes[:format.RecordHeaderSize], c.identity, r.Segment, r.At)
+		if derr != nil {
+			return nil, fmt.Errorf("the record of seq %d at %d of segment %d does not decode as the copier's input: %w", r.Seq, r.At, r.Segment, derr)
+		}
+		sizes[i] = format.RecordSizeFor(c.writeVersion(), h.Kind, h.Extent.Len)
+	}
+	return sizes, nil
+}
+
 // copy writes recs into one spare the draw closure hands back, seals it, and
 // returns the target's id with at, the offsets the records landed at, aligned
 // with recs. The records land whole and in order, contiguous
@@ -114,16 +132,17 @@ func (c *copier) copy(ctx context.Context, recs []copyInput) (target core.Segmen
 		// The body is judged only on the bytes the input actually kept: a
 		// slice naming bytes past their end would decide on bytes no read
 		// returned, so a short input is refused for its own length.
-		if int64(len(r.Bytes)) < format.RecordHeaderSize+h.BodySize() {
-			return 0, nil, fmt.Errorf("the record of seq %d at %d of segment %d kept %d bytes, want its %d-byte header and the %d-byte body it names", r.Seq, r.At, r.Segment, len(r.Bytes), format.RecordHeaderSize, h.BodySize())
+		if int64(len(r.Bytes)) < format.RecordHeaderSize+h.DataSize() {
+			return 0, nil, fmt.Errorf("the record of seq %d at %d of segment %d kept %d bytes, want its %d-byte header and the %d-byte data it names", r.Seq, r.At, r.Segment, len(r.Bytes), format.RecordHeaderSize, h.DataSize())
 		}
-		body, verr := format.VerifyRecordBody(r.Bytes[format.RecordHeaderSize:format.RecordHeaderSize+h.BodySize()], c.identity, h)
+		body, verr := format.VerifyRecordBody(r.Bytes[format.RecordHeaderSize:format.RecordHeaderSize+h.DataSize()], c.identity, h)
 		if verr != nil {
 			return 0, nil, fmt.Errorf("the record of seq %d at %d of segment %d does not verify as the copier's input: %w", r.Seq, r.At, r.Segment, verr)
 		}
 		if c.writeVersion() < 2 {
 			h.Suspend = 0
 		}
+		h.Layout = format.LayoutForVersion(c.writeVersion())
 		whole = append(whole, h)
 		bodies = append(bodies, body)
 		end += h.Size()
@@ -234,7 +253,7 @@ func (c *copier) writeTarget(id core.SegmentID, recs []format.RecordHeader, bodi
 		buf = format.AppendRecordVersion(buf, c.identity, c.writeVersion(), h, bodies[i])
 		entries = append(entries, format.CatalogEntry{
 			File: h.File, Extent: h.Extent, RecordOffset: h.Offset,
-			Seq: h.Seq, Version: h.Version, Kind: h.Kind, Tag: h.Tag, Suspend: h.Suspend,
+			Seq: h.Seq, Version: h.Version, Kind: h.Kind, Tag: h.Tag, Suspend: h.Suspend, Layout: h.Layout,
 		})
 	}
 	marker := int64(len(buf))
@@ -422,14 +441,14 @@ func runReappend(ctx context.Context, deps Deps, rd *reader, st *State, expect c
 	for i, rec := range pending {
 		st.Proof.Replaced = append(st.Proof.Replaced, replacedRecord{
 			Source: rec.Segment, Target: target,
-			End: at[i] + rec.Header.Size(), Seq: rec.Header.Seq,
+			End: at[i] + format.RecordSizeFor(c.writeVersion(), rec.Header.Kind, rec.Header.Extent.Len), Seq: rec.Header.Seq,
 		})
 	}
 	// The bytes the phase wrote back, the figure the served journal reports
 	// beside its own syncs' re-appends: the pending list alone, for the
 	// sealed copies the skip filtered out wrote nothing here.
 	for _, rec := range pending {
-		st.Proof.ReappendedBytes += int64(rec.Header.BodySize())
+		st.Proof.ReappendedBytes += rec.Header.DataSize()
 	}
 	// The drawn spares are segments now — sealed targets and failed ones —
 	// so the adoptions they came from answer to no pool wiring later.
@@ -500,7 +519,7 @@ func sealedCopy(st *State, h format.RecordHeader) (core.SegmentID, int64, bool) 
 	case h.Kind == format.KindWrite || h.Kind == format.KindFill:
 		p, ok := st.Rebuilt.Index.Lookup(h.File, h.Extent.Off)
 		if ok && p.Seq == h.Seq && p.Version == h.Version && sealedFate(st, p.Record.Segment) {
-			return p.Record.Segment, int64(p.Record.Offset) + h.Size(), true
+			return p.Record.Segment, sealedRecordEnd(st, p.Record, h), true
 		}
 		return 0, 0, false
 	case h.Kind <= format.KindUnmark:
@@ -523,6 +542,27 @@ func sealedCopy(st *State, h format.RecordHeader) (core.SegmentID, int64, bool) 
 		}
 		return 0, 0, false
 	}
+}
+
+// sealedRecordEnd returns the end of the copy of source's record the index
+// placed at at, using the copy's own record layout from the rebuilt scan
+// when one holds it, since re-encoding under a newer format version can
+// change the size the source header counts.
+func sealedRecordEnd(st *State, at index.RecordAt, source format.RecordHeader) int64 {
+	for i := range st.Rebuilt.Scans {
+		sc := &st.Rebuilt.Scans[i]
+		if sc.ID != at.Segment {
+			continue
+		}
+		for _, rec := range sc.Records {
+			if rec.At != at.Offset || rec.File != source.File ||
+				rec.Numbers.Seq != source.Seq || rec.Numbers.Version != source.Version {
+				continue
+			}
+			return int64(at.Offset) + format.RecordSizeForLayout(rec.Layout, fedFormatKind(rec.Kind), rec.Len)
+		}
+	}
+	return int64(at.Offset) + source.Size()
 }
 
 // sealedFate answers whether the settled fates hold segment id sealed: the

@@ -6,10 +6,11 @@ import (
 )
 
 // recordOverhead bounds what a content record takes besides its payload: the
-// header, a write's modification time and the padding to the slot's grid,
-// rounded up. Each class adds it to its power of two, so a power-of-two
-// payload — the common write size — lands in its own class, not the next.
-const recordOverhead = 128
+// header, a write's modification time, the piece-checksum table when the
+// record has more than one piece, and the padding to the slot's grid, rounded
+// up. Each class adds it to its power of two, so a power-of-two payload — the
+// common write size — lands in its own class, not the next.
+const recordOverhead = 256
 
 // The record classes span 4 KiB to 1 MiB payloads; a smaller record takes
 // the smallest class, and a larger one is not pooled.
@@ -73,21 +74,24 @@ func putRecordBuf(p *[]byte) {
 }
 
 // recordWriteBufs is the buffers of a content record's vectored write: its
-// prefix, its payload and its padding.
+// prefix, its payload and its tail (the checksum table, when any, then its
+// padding).
 const recordWriteBufs = 3
 
 // recordPrefix is a content record's pooled prefix: b holds its header and a
-// write's modification time, and bufs the three buffers of its vectored
-// write, kept here so the slice the write takes is not allocated per call.
+// write's modification time, tail holds its checksum table and padding, and
+// bufs the three buffers of its vectored write, kept here so the slices the
+// write takes are not allocated per call.
 type recordPrefix struct {
 	b    []byte
+	tail []byte
 	bufs [recordWriteBufs][]byte
 }
 
 // recordPrefixes holds the prefixes of content records, shared by every
 // stream as recordBufs is: a prefix never outlives the append that drew it.
 var recordPrefixes = sync.Pool{New: func() any {
-	return &recordPrefix{b: make([]byte, 0, recordOverhead)}
+	return &recordPrefix{b: make([]byte, 0, recordOverhead), tail: make([]byte, 0, recordOverhead)}
 }}
 
 // getRecordPrefix returns an empty prefix, to be handed back through
@@ -100,6 +104,7 @@ func getRecordPrefix() *recordPrefix {
 // no caller's payload alive. The caller keeps no slice of it.
 func putRecordPrefix(p *recordPrefix) {
 	p.b = p.b[:0]
+	p.tail = p.tail[:0]
 	p.bufs = [recordWriteBufs][]byte{}
 	recordPrefixes.Put(p)
 }

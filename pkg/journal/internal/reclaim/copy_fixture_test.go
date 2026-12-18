@@ -590,7 +590,7 @@ func (f *copyFixture) readBack(t *testing.T, at index.RecordAt) (format.RecordHe
 	if err != nil {
 		t.Fatalf("DecodeRecordHeader in %s: %v", name, err)
 	}
-	body := make([]byte, h.BodySize())
+	body := make([]byte, h.DataSize())
 	if _, err := file.ReadAt(body, int64(at.Offset)+format.RecordHeaderSize); err != nil {
 		t.Fatalf("reading a body in %s: %v", name, err)
 	}

@@ -124,7 +124,7 @@ func (sc *segmentScan) noteTailContent() {
 		if !coversContent(rec.Kind) {
 			continue
 		}
-		end := int64(rec.At) + format.RecordSize(fedFormatKind(rec.Kind), rec.Len)
+		end := int64(rec.At) + format.RecordSizeForLayout(rec.Layout, fedFormatKind(rec.Kind), rec.Len)
 		if end > sc.SyncedThrough {
 			sc.TailContent = append(sc.TailContent, rec)
 		}
@@ -412,6 +412,7 @@ func contentRecord(rd *reader, identity core.JournalID, h format.RecordHeader) (
 		Tag:     h.Tag,
 		Numbers: index.Numbers{Version: h.Version, Seq: h.Seq},
 		Suspend: h.Suspend,
+		Layout:  h.Layout,
 	}
 	switch h.Kind {
 	case format.KindWrite:
@@ -470,7 +471,7 @@ func contentRecord(rd *reader, identity core.JournalID, h format.RecordHeader) (
 // read until it reads — and the answer is errHeldUnread, which the callers
 // skip the record by.
 func asideBody(rd *reader, identity core.JournalID, h format.RecordHeader) (format.RecordBody, error) {
-	body := make([]byte, h.BodySize())
+	body := make([]byte, h.DataSize())
 	n, rerr := rd.readBody(format.SegmentName(h.Segment), body, h.Offset+format.RecordHeaderSize)
 	if rerr != nil && !errors.Is(rerr, io.EOF) {
 		if isContextErr(rerr) {
@@ -523,7 +524,7 @@ func asideUnread(h format.RecordHeader) unread.Ref {
 // the caller records it as dropped and the tail's classing decides whether
 // it is a crash's tear or damage.
 func cloneSpec(rd *reader, identity core.JournalID, h format.RecordHeader) (*core.CloneSpec, error) {
-	body := make([]byte, h.BodySize())
+	body := make([]byte, h.DataSize())
 	n, rerr := rd.readBody(format.SegmentName(h.Segment), body, h.Offset+format.RecordHeaderSize)
 	if rerr != nil && !errors.Is(rerr, io.EOF) {
 		// A read the bound did not clear holds the record unread — the
@@ -540,11 +541,11 @@ func cloneSpec(rd *reader, identity core.JournalID, h format.RecordHeader) (*cor
 		rd.hold(asideUnread(h))
 		return nil, errHeldUnread
 	}
-	if int64(n) < h.BodySize() {
+	if int64(n) < h.DataSize() {
 		return nil, fmt.Errorf("%w: segment %d: the clone target at %d holds %d of its %d body bytes",
-			core.ErrCorrupt, h.Segment, h.Offset, n, h.BodySize())
+			core.ErrCorrupt, h.Segment, h.Offset, n, h.DataSize())
 	}
-	verified, verr := format.VerifyRecordBody(body, identity, h)
+	verified, verr := format.VerifyRecordBody(body[:min(int64(len(body)), h.DataSize())], identity, h)
 	if errors.Is(verr, format.ErrNonZeroEpoch) {
 		// A version of a later epoch is a format this binary does not read,
 		// as a header carrying one is, not damage.

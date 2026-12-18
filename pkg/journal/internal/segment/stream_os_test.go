@@ -100,7 +100,7 @@ func TestStreamOnRealStorageAllocatesNoMoreThanAccounted(t *testing.T) {
 		if err != nil {
 			t.Fatalf("record %d does not decode: %v", i+1, err)
 		}
-		body := make([]byte, h.BodySize())
+		body := make([]byte, h.DataSize())
 		if _, err := s.ReadAt(1, body, loc.Off+format.RecordHeaderSize); err != nil {
 			t.Fatalf("ReadAt of record %d's body: %v", i+1, err)
 		}

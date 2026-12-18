@@ -629,7 +629,7 @@ func (c *Core) verifyOneRecord(ctx context.Context, id core.FileID, e index.Entr
 		// of the place itself would refuse the same way.
 		return false, nil
 	}
-	whole := make([]byte, format.RecordHeaderSize+h.BodySize())
+	whole := make([]byte, format.RecordHeaderSize+h.DataSize())
 	if _, err := readretry.Do(ctx, c.clock, readretry.Attempts, func() error {
 		ref, aerr := c.cache.Acquire(e.Record.Segment)
 		if aerr != nil {
@@ -642,7 +642,7 @@ func (c *Core) verifyOneRecord(ctx context.Context, id core.FileID, e index.Entr
 	}); err != nil {
 		return false, err
 	}
-	if _, verr := format.VerifyRecordBody(whole[format.RecordHeaderSize:], c.identity, h); verr != nil {
+	if _, verr := format.VerifyRecordBody(whole[format.RecordHeaderSize:format.RecordHeaderSize+h.DataSize()], c.identity, h); verr != nil {
 		return false, nil // the payload fails its checksum: unsupported
 	}
 	return true, nil

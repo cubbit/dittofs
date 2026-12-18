@@ -79,7 +79,7 @@ func checkHeldReadable(t *testing.T, r *rig, f core.FileID, want string) {
 		if err != nil || n < int(hdr.Size()) {
 			t.Fatalf("record at %+v: decode %v, read %d", p.Record, err, n)
 		}
-		body, err := format.VerifyRecordBody(buf[format.RecordHeaderSize:format.RecordHeaderSize+hdr.BodySize()], rigIdentity, hdr)
+		body, err := format.VerifyRecordBody(buf[format.RecordHeaderSize:format.RecordHeaderSize+hdr.DataSize()], rigIdentity, hdr)
 		if err != nil {
 			t.Fatalf("record at %+v: %v", p.Record, err)
 		}

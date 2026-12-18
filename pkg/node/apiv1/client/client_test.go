@@ -18,6 +18,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/node/apiv1/client"
+	"github.com/cubbit/dittofs/pkg/settings"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/google/uuid"
 )
@@ -853,7 +854,7 @@ func TestListRefusesARepeatedCursor(t *testing.T) {
 func TestReads(t *testing.T) {
 	s := serve(t, admin())
 	c := dial(t, s.url, newClock())
-	node, err := s.nodes.RegisterNode(t.Context(), entity.Node{ID: entity.NodeID(uuid.New()), Address: "10.0.0.7:12049", Roles: entity.NodeRoleProtocol | entity.NodeRoleStorage, Binary: "v9"})
+	node, err := s.nodes.RegisterNode(t.Context(), entity.Node{ID: entity.NodeID(uuid.New()), Address: "10.0.0.7:12049", Roles: entity.NodeRoleProtocol | entity.NodeRoleStorage, Binary: "v9", Formats: settings.Versions()})
 	if err != nil {
 		t.Fatalf("register a node: %v", err)
 	}

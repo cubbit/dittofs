@@ -225,7 +225,8 @@ func initStore(ctx context.Context, d Deps, opts []journal.Option, log *slog.Log
 			return nil, [16]byte{}, nil, err
 		}
 		inst := uuid.New()
-		switch err := metadata.Init(ctx, d.KV, inst); {
+		active := map[entity.Format]uint32{entity.FormatJournal: uint32(journal.FormatVersion)}
+		switch err := metadata.Init(ctx, d.KV, inst, metadata.InitialActive(active)); {
 		case err == nil:
 			log.Info("install: metadata store initialised", "installation", inst)
 			if err := d.done("store"); err != nil {

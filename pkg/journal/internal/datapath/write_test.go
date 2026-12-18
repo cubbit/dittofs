@@ -59,7 +59,7 @@ func readRecords(t *testing.T, seam *kit.Seam) []onDisk {
 			t.Fatalf("ScanSegment %s: %v", name, err)
 		}
 		for _, r := range sc.Records {
-			buf := make([]byte, r.Header.BodySize())
+			buf := make([]byte, r.Header.DataSize())
 			if _, err := f.ReadAt(buf, r.Header.Offset+format.RecordHeaderSize); err != nil && len(buf) > 0 {
 				t.Fatalf("reading a body in %s: %v", name, err)
 			}

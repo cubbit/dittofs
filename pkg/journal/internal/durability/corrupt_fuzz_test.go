@@ -101,7 +101,7 @@ func FuzzCorruptEveryByte(f *testing.F) {
 // payload checksum covers.
 func bodySize() int {
 	h := format.RecordHeader{Kind: format.KindWrite, Extent: core.Extent{Len: int64(len(fuzzPayload))}}
-	return int(h.BodySize())
+	return int(h.DataSize())
 }
 
 // recordSize is the bytes one record of fuzzPayload takes in its segment.
@@ -120,7 +120,7 @@ func verifyAsAReader(rec []byte, w written, start int64) ([]byte, error) {
 	if h.File != w.c.File || h.Seq != w.c.Seq || h.Version != w.c.Version || h.Extent != w.c.Extent {
 		return nil, errCatalogMismatch
 	}
-	body, err := format.VerifyRecordBody(rec[format.RecordHeaderSize:format.RecordHeaderSize+int(h.BodySize())], rigIdentity, h)
+	body, err := format.VerifyRecordBody(rec[format.RecordHeaderSize:format.RecordHeaderSize+int(h.DataSize())], rigIdentity, h)
 	if err != nil {
 		return nil, err
 	}

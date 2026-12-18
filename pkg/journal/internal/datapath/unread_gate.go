@@ -104,7 +104,7 @@ func (c *Core) retryForgetUnread(ref unread.Ref) {
 	if derr != nil || h.Kind != format.KindForget || h.Size() != ref.Len {
 		return // bytes that are not the record's own
 	}
-	if _, verr := format.VerifyRecordBody(b[format.RecordHeaderSize:], c.identity, h); verr != nil {
+	if _, verr := format.VerifyRecordBody(b[format.RecordHeaderSize:format.RecordHeaderSize+h.DataSize()], c.identity, h); verr != nil {
 		return
 	}
 	// A forget's effect drops nothing at run time: the record's bytes have
@@ -201,7 +201,7 @@ func (c *Core) reapplyUnread(ref unread.Ref) (cleared bool, err error) {
 	if h.File != ref.File || h.Tag != ref.Tag || h.Offset != ref.Off || h.Size() != ref.Len {
 		return false, nil // another record's bytes, or a changed shape
 	}
-	vb, verr := format.VerifyRecordBody(b[format.RecordHeaderSize:], c.identity, h)
+	vb, verr := format.VerifyRecordBody(b[format.RecordHeaderSize:format.RecordHeaderSize+h.DataSize()], c.identity, h)
 	if verr != nil {
 		return false, nil
 	}
@@ -389,7 +389,7 @@ func (c *Core) contentUnread(ctx context.Context, id core.FileID, applied *core.
 		}
 		if len(pieces) > 0 {
 			bp := recordBufs.Get().(*[]byte)
-			_, _, _, _, _ = c.readRecordHeld(ctx, st, id, at, pieces, bp)
+			_, _, _, _, _ = c.readRecordHeld(ctx, st, id, at, pieces, bp, false)
 			recordBufs.Put(bp)
 			if err := ctx.Err(); err != nil {
 				return false, err

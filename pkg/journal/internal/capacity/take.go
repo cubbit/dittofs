@@ -91,6 +91,10 @@ type Config struct {
 	// takes no lock and makes no I/O.
 	Room func(stream int) int64
 
+	// FormatVersion is the active journal format version whose record sizes
+	// the admission charges; zero uses the newest this binary reads.
+	FormatVersion uint16
+
 	// ReadySpares reports the content spares an unreserved take can reach:
 	// the ready ones less those owed to open holds.
 	ReadySpares func() int
@@ -782,7 +786,7 @@ func (c *Capacity) take(ctx context.Context, r Request, dst *Grant) error {
 	// stream that cut a payload anywhere but an empty segment's edge could
 	// draw more than one extra piece, and the overshoot would exceed one
 	// header.
-	bytes := recordSplit(r.Payload, roomNow, c.cfg.SegmentCap)
+	bytes := recordSplitFor(c.formatVersion(), r.Payload, roomNow, c.cfg.SegmentCap)
 	// The room this grant can claim is what the stream names less what
 	// the grants still open on it already hold. The split a write's
 	// appends can draw is bounded by that claim twice over: the bytes the
@@ -857,11 +861,11 @@ func (c *Capacity) take(ctx context.Context, r Request, dst *Grant) error {
 		// and the piece it insures may never draw, so no segment the
 		// maximum must afford exists on its account. A hold that cannot
 		// serve the slack answers with the pool's own refusal at once.
-		sparesN = sparesBeyondRoom(r.Payload, roomLeft, c.cfg.SegmentCap) + 1
+		sparesN = sparesBeyondRoomFor(c.formatVersion(), r.Payload, roomLeft, c.cfg.SegmentCap) + 1
 		slack = 1
 	default:
 		spareHolder = true
-		sparesN = sparesBeyondRoom(r.Payload, 0, c.cfg.SegmentCap)
+		sparesN = sparesBeyondRoomFor(c.formatVersion(), r.Payload, 0, c.cfg.SegmentCap)
 	}
 	if slack > 0 {
 		// decision: the slack spare rides the hold only while the pool's
@@ -918,9 +922,9 @@ func (c *Capacity) take(ctx context.Context, r Request, dst *Grant) error {
 		case r.Payload <= max(roomLeft, 0):
 			published = 1
 		case roomLeft > 0:
-			published = 1 + int64(sparesBeyondRoom(r.Payload, roomLeft, c.cfg.SegmentCap))
+			published = 1 + int64(sparesBeyondRoomFor(c.formatVersion(), r.Payload, roomLeft, c.cfg.SegmentCap))
 		default:
-			published = int64(max(sparesBeyondRoom(r.Payload, 0, c.cfg.SegmentCap), 1))
+			published = int64(max(sparesBeyondRoomFor(c.formatVersion(), r.Payload, 0, c.cfg.SegmentCap), 1))
 		}
 		adds += published - 1
 	}
@@ -1675,7 +1679,7 @@ func (g *Grant) WrotePiece(n, rest int64) {
 			eat = min64(n+format.CatalogEntrySize, g.roomPart)
 		}
 		roomPart := g.roomPart - eat
-		if tail := tailRoomCharge(rest, g.c.cfg.SegmentCap); tail > roomPart {
+		if tail := tailRoomChargeFor(g.c.formatVersion(), rest, g.c.cfg.SegmentCap); tail > roomPart {
 			roomPart = tail
 		}
 		if delta := roomPart - g.roomPart; delta != 0 {
@@ -1711,7 +1715,7 @@ func (g *Grant) Prepare(rest int64) {
 	}
 	g.lane.mu.Lock()
 	defer g.lane.mu.Unlock()
-	if want := tailRoomCharge(rest, g.c.cfg.SegmentCap); want > g.roomPart {
+	if want := tailRoomChargeFor(g.c.formatVersion(), rest, g.c.cfg.SegmentCap); want > g.roomPart {
 		g.lane.room.Add(want - g.roomPart)
 		g.roomPart = want
 	}
@@ -2089,6 +2093,15 @@ func (c *Capacity) staleFigure(tag core.ShareTag, tally, copies int64) int64 {
 	return max(0, tally-(settled-copies))
 }
 
+// formatVersion returns the format version the admission charges record
+// sizes under.
+func (c *Capacity) formatVersion() uint16 {
+	if c.cfg.FormatVersion == 0 {
+		return format.FormatVersion
+	}
+	return c.cfg.FormatVersion
+}
+
 // refuse counts one refusal — the reservation_refused counter and one
 // reserve_refused span, ended with the refusal's own error — and returns
 // that error for the caller to answer with. Called with mu released: the
@@ -2115,10 +2128,14 @@ func (c *Capacity) refuse(ctx context.Context, ns core.NoSpaceError) *core.NoSpa
 // bytes over the cap name two, and a hold sized by bytes admits a write whose
 // next-to-last roll is refused.
 func sparesBeyondRoom(payload, room, cap int64) int {
+	return sparesBeyondRoomFor(format.MinFormatVersion, payload, room, cap)
+}
+
+func sparesBeyondRoomFor(version uint16, payload, room, cap int64) int {
 	if payload <= 0 || payload <= room {
 		return 0
 	}
-	empty := segment.EmptyRoom(cap)
+	empty := segment.EmptyRoomFor(version, cap)
 	if empty <= 0 {
 		// A segment that cannot hold the first record at all leaves the
 		// pieces undefined — the stream will refuse the append itself —
@@ -2142,6 +2159,10 @@ func sparesBeyondRoom(payload, room, cap int64) int {
 // forms the stream's own fit and Room draw, so the admission and the
 // stream can never disagree about the figure.
 func recordSplit(payload, room, cap int64) int64 {
+	return recordSplitFor(format.MinFormatVersion, payload, room, cap)
+}
+
+func recordSplitFor(version uint16, payload, room, cap int64) int64 {
 	if payload <= 0 {
 		return 0
 	}
@@ -2156,15 +2177,15 @@ func recordSplit(payload, room, cap int64) int64 {
 	rest := payload
 	if room >= payload {
 		// The whole write sits in the active segment: one record.
-		return segment.RecordBytes(payload)
+		return segment.RecordBytesFor(version, payload)
 	}
-	empty := segment.EmptyRoom(cap)
+	empty := segment.EmptyRoomFor(version, cap)
 	if empty <= 0 {
 		// A segment that cannot hold the first record at all leaves the
 		// sum undefined; the caller's appends cannot place even the
 		// first byte, so the ask is the payload alone and the very next
 		// limit in the order answers the write.
-		return segment.RecordBytes(payload)
+		return segment.RecordBytesFor(version, payload)
 	}
 	if room > 0 {
 		rest -= room
@@ -2176,13 +2197,13 @@ func recordSplit(payload, room, cap int64) int64 {
 	pieces := (rest-1)/empty + 1
 	full := pieces - 1
 	tail := rest - full*empty
-	each := segment.RecordBytes(empty)
+	each := segment.RecordBytesFor(version, empty)
 	// The sum is taken only when the product cannot wrap: a piece count
 	// near MaxInt64 over its record size names a write no limit could hold,
 	// so the figure returns the largest an int64 names and the take's own
 	// overflow-safe refusals answer with it, never a wrapped negative an
 	// admission could mistake for a fit.
-	if full > 0 && full > (math.MaxInt64-2*each-2*segment.RecordBytes(payload))/each {
+	if full > 0 && full > (math.MaxInt64-2*each-2*segment.RecordBytesFor(version, payload))/each {
 		return math.MaxInt64
 	}
 	var total int64
@@ -2190,34 +2211,35 @@ func recordSplit(payload, room, cap int64) int64 {
 		// The first record takes the room the segment still has; the
 		// pieces past it are empty segments' whole records but the
 		// tail's.
-		total = segment.RecordBytes(min64(payload, room)) + full*each
+		total = segment.RecordBytesFor(version, min64(payload, room)) + full*each
 		if tail > 0 {
-			total += segment.RecordBytes(tail)
+			total += segment.RecordBytesFor(version, tail)
 		}
 	} else {
 		// No room at all: every piece is an empty segment's whole
 		// record but the tail's.
 		total = full * each
 		if tail > 0 {
-			total += segment.RecordBytes(tail)
+			total += segment.RecordBytesFor(version, tail)
 		}
 	}
 	return total
 }
 
-// tailRoomCharge bounds the room bytes one remaining piece of a split write
-// can consume: the roomless cap of a segment's payload, or the remaining
-// payload when it is smaller, as one write record with its footer entry.
-func tailRoomCharge(payload, cap int64) int64 {
+// tailRoomChargeFor bounds the room bytes one remaining piece of a split
+// write can consume under journal format version version: the roomless cap of
+// a segment's payload, or the remaining payload when it is smaller, as one
+// write record with its footer entry.
+func tailRoomChargeFor(version uint16, payload, cap int64) int64 {
 	if payload <= 0 {
 		return 0
 	}
-	empty := segment.EmptyRoom(cap)
+	empty := segment.EmptyRoomFor(version, cap)
 	take := payload
 	if empty > 0 && take > empty {
 		take = empty
 	}
-	return segment.RecordBytes(take) + format.CatalogEntrySize
+	return segment.RecordBytesFor(version, take) + format.CatalogEntrySize
 }
 
 // readySpares caps what ready spares can cover at the need: a pool readier

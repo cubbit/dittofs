@@ -350,7 +350,7 @@ func TestRebuildFormatLeavesANewerVersionsFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the format file: %v", err)
 	}
-	newer := raw.Format{Version: 3, Identity: f.ID(), Installation: journaltest.FixtureInstall}.Bytes()
+	newer := raw.Format{Version: 4, Identity: f.ID(), Installation: journaltest.FixtureInstall}.Bytes()
 	if _, err := ff.WriteAt(newer, 0); err != nil {
 		t.Fatalf("write the newer format file: %v", err)
 	}

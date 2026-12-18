@@ -22,31 +22,45 @@ const (
 
 	// catalogLayoutVersion is the catalog layout this package writes and
 	// reads: independent of the format file's own version.
-	catalogLayoutVersion uint16 = 2
+	catalogLayoutVersion uint16 = 3
 
-	// The catalog entry's suspended-times mask and the reserved bytes
-	// after it.
+	// suspendTimesCatalogLayout is the layout that carries the
+	// suspended-times mask (format version 2); it precedes the record-layout
+	// column (format version 3).
+	suspendTimesCatalogLayout uint16 = 2
+
+	// The catalog entry's suspended-times mask, record layout and the
+	// reserved bytes after them.
 	catalogEntrySuspendOff  = 61
-	catalogEntryReservedOff = 62
+	catalogEntryLayoutOff   = 62
+	catalogEntryReservedOff = 63
 	catalogEntryReservedEnd = 64
 )
 
 // CatalogLayout returns the catalog layout version a writer of journal format
 // version writes: layout 2 (carrying the suspended-times mask) from format
-// version 2, layout 1 before it.
+// version 2, layout 3 (carrying the record layout) from format version 3,
+// layout 1 before it.
 func CatalogLayout(formatVersion uint16) uint16 {
-	if formatVersion < suspendTimesVersion {
+	switch {
+	case formatVersion < suspendTimesVersion:
 		return minCatalogLayoutVersion
+	case formatVersion < PieceChecksumsVersion:
+		return suspendTimesCatalogLayout
+	default:
+		return catalogLayoutVersion
 	}
-	return catalogLayoutVersion
 }
 
 // AppendCatalogEntryVersion appends e as a writer of format version writes
-// it: the suspended-times mask is written only from format version 2, so a
-// version-1 writer writes byte 61 zero whatever e carries.
+// it: the suspended-times mask is written only from format version 2 and the
+// record layout only from format version 3.
 func AppendCatalogEntryVersion(dst []byte, version uint16, e CatalogEntry) []byte {
 	if version < suspendTimesVersion {
 		e.Suspend = 0
+	}
+	if version < PieceChecksumsVersion {
+		e.Layout = LayoutWholeBody
 	}
 	return AppendCatalogEntry(dst, e)
 }
@@ -80,6 +94,9 @@ type CatalogEntry struct {
 	// Suspend is the times a truncate, deallocate, delete or clone target
 	// record leaves alone; zero for every other kind.
 	Suspend core.TimeMask
+	// Layout is the record's checksum layout, in catalog layout 3; zero
+	// (whole body) for every entry of an older layout.
+	Layout RecordLayout
 }
 
 // Footer is a verified segment footer: where its entries start, and the
@@ -93,8 +110,8 @@ type Footer struct {
 // AppendCatalogEntry appends e's 72 bytes to dst and returns the result: the
 // file, the extent, the record's offset in the segment, the sequence number,
 // the version in its two halves, the kind, the suspended-times mask at byte
-// 61 (zero unless the kind is a removal), the tag, and reserved bytes
-// written zero.
+// 61 (zero unless the kind is a removal), the record layout at byte 62, the
+// tag, and reserved bytes written zero.
 //
 // It panics — caller bugs, refused at the call and never encoded onto disk,
 // as the record encoder's conventions have it: what a writer could write and
@@ -137,6 +154,9 @@ func AppendCatalogEntry(dst []byte, e CatalogEntry) []byte {
 	if e.Suspend != 0 && !e.Kind.CarriesSuspend() {
 		panic(fmt.Sprintf("format: catalog entry of kind %d carries a suspended-times mask %#x, want 0", uint8(e.Kind), uint8(e.Suspend)))
 	}
+	if !e.Layout.Known() {
+		panic(fmt.Sprintf("format: catalog entry of kind %d carries an unknown record layout %d", uint8(e.Kind), uint8(e.Layout)))
+	}
 
 	file := e.File.Bytes()
 	dst = append(dst, file[:]...)
@@ -147,7 +167,7 @@ func AppendCatalogEntry(dst []byte, e CatalogEntry) []byte {
 	dst = binary.LittleEndian.AppendUint64(dst, e.Version.Epoch)
 	dst = binary.LittleEndian.AppendUint64(dst, e.Version.Counter)
 	dst = append(dst, uint8(e.Kind))
-	dst = append(dst, uint8(e.Suspend), 0, 0) // suspended-times mask, reserved
+	dst = append(dst, uint8(e.Suspend), uint8(e.Layout), 0) // suspend mask, record layout, reserved
 	dst = binary.LittleEndian.AppendUint32(dst, uint32(e.Tag))
 	return binary.LittleEndian.AppendUint32(dst, 0) // reserved
 }
@@ -309,31 +329,21 @@ func ReadFooter(r io.ReaderAt, size int64, identity core.JournalID, segment core
 }
 
 // entryRecordEnd returns the entry's record's end: its offset plus the whole
-// size the entry implies, header, body and padding, as RecordHeader.Size
-// counts the entry's kind and length. The tiling the reader holds the
-// entries to needs every record's end, not only the footer's last, so the
-// size guards the footer's reading list spells over its last record are
-// applied to each entry here.
-//
-// Only a write's or a fill's body grows with the entry's length, so only
-// their length can drive the record's whole size past what an int64 holds.
-// Size() — the one account of a record's sizes — is guarded rather than
-// duplicated: its padding step adds 7 after the constants, so each band
-// takes the 7 in, and a length above it would wrap Size()'s own arithmetic
-// and is refused before the call. Every other kind's body is a constant,
-// bounded with the header far below MaxInt64, and no segmented column
-// reaches near it either.
+// size the entry implies, header, body, checksum table and padding, as
+// RecordHeader.Size counts the entry's kind, length and layout. The tiling
+// the reader holds the entries to needs every record's end, not only the
+// footer's last, so the size checks are applied to each entry here.
 //
 // The record's own offset is added to it and the recordOffset column still
 // tops at MaxUint32: the end sum is guarded where it is taken.
 func entryRecordEnd(e CatalogEntry) (int64, error) {
-	if e.Kind == KindWrite && e.Extent.Len > math.MaxInt64-RecordHeaderSize-8-7 {
-		return 0, noFooter("write length %d leaves the record no room to end before MaxInt64", e.Extent.Len)
+	whole, ok := (RecordHeader{Kind: e.Kind, Extent: core.Extent{Len: e.Extent.Len}, Layout: e.Layout}).wholeSizeChecked()
+	if !ok {
+		if e.Kind == KindWrite || e.Kind == KindFill {
+			return 0, noFooter("%s length %d leaves the record no room to end before MaxInt64", e.Kind, e.Extent.Len)
+		}
+		return 0, noFooter("%s record of {Off:%d Len:%d} leaves the record no room to end before MaxInt64", e.Kind, e.Extent.Off, e.Extent.Len)
 	}
-	if e.Kind == KindFill && e.Extent.Len > math.MaxInt64-RecordHeaderSize-7 {
-		return 0, noFooter("fill length %d leaves the record no room to end before MaxInt64", e.Extent.Len)
-	}
-	whole := RecordHeader{Kind: e.Kind, Extent: core.Extent{Len: e.Extent.Len}}.Size()
 	if whole > math.MaxInt64-e.RecordOffset {
 		return 0, noFooter("recordOffset %d plus the record's size %d leaves the record no room to end before MaxInt64", e.RecordOffset, whole)
 	}
@@ -423,15 +433,22 @@ func decodeCatalogEntry(b []byte, layout uint16) (CatalogEntry, error) {
 		Kind:         Kind(b[60]),
 		Tag:          core.ShareTag(binary.LittleEndian.Uint32(b[64:68])),
 	}
-	if layout >= catalogLayoutVersion {
+	if layout >= suspendTimesCatalogLayout {
 		e.Suspend = core.TimeMask(b[catalogEntrySuspendOff])
+	}
+	if layout >= catalogLayoutVersion {
+		e.Layout = RecordLayout(b[catalogEntryLayoutOff])
+		if !e.Layout.Known() {
+			return CatalogEntry{}, noFooter("entry of unknown record layout %d, want 0 or 1", uint8(e.Layout))
+		}
 	}
 
 	// The trailer's reserved-bytes decision — recorded at its own check in
 	// ReadFooter — holds for an entry's reserved ranges too: non-zero bytes
 	// are refused as no footer rather than ignored.
 	if !zero(b[catalogEntryReservedOff:catalogEntryReservedEnd]) || !zero(b[68:72]) ||
-		(layout < catalogLayoutVersion && b[catalogEntrySuspendOff] != 0) {
+		(layout < suspendTimesCatalogLayout && b[catalogEntrySuspendOff] != 0) ||
+		(layout < catalogLayoutVersion && b[catalogEntryLayoutOff] != 0) {
 		return CatalogEntry{}, noFooter("reserved bytes are not zero")
 	}
 

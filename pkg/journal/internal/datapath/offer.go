@@ -619,8 +619,10 @@ func (oc *offloadCall) assemble(cap Capture) *offerFile {
 		}
 	}
 
-	// Every carried record is read whole and verified here, before the call
-	// syncs and calls the callback: a record that does not verify goes to
+	// Every carried record's served bytes are read and verified here, before
+	// the call syncs and calls the callback: a format-3 multi-piece record
+	// verifies its checksum table and the pieces the placements cover, and
+	// every other record verifies whole. A record that does not verify goes to
 	// the corruption rule, and its placements are carried as bad ones a
 	// read fails on, so no byte of it is ever served; a record the journal
 	// met unread is tried apart, and one whose bytes no read returns is left
@@ -751,7 +753,7 @@ func (oc *offloadCall) verify(f *offerFile) {
 			dropped[at] = true
 			continue
 		}
-		read := func() ([]byte, error) {
+		read := func() (recordPayload, error) {
 			bp := recordBufs.Get().(*[]byte)
 			defer recordBufs.Put(bp)
 			return c.readOffered(oc.ctx, st, f.id, at, pieces, bp)
@@ -1343,10 +1345,10 @@ func (p *offerPins) PinnedSegments() int {
 // callback runs. A read outside the offered extents fails with ErrNotOffered
 // and one after the callback returned with ErrOfferEnded, rather than
 // returning other bytes. It returns no byte it has not verified: before any
-// byte of a record is copied out, the record's whole payload has been read
-// and verified by this read, and a record that does not verify fails the
-// read with ErrCorrupt, after the corruption rule has had its word, whatever
-// the rule decided.
+// byte of a record is copied out, the byte's piece (or the whole record when
+// it has no checksum table) has been read and verified by this read, and a
+// record that does not verify fails the read with ErrCorrupt, after the
+// corruption rule has had its word, whatever the rule decided.
 type offerReader struct {
 	c      *Core
 	id     core.FileID
@@ -1367,8 +1369,8 @@ func (r offerReader) ReadAt(p []byte, off int64) (int, error) {
 	if !covered(r.served, off, end) {
 		return 0, core.ErrNotOffered
 	}
-	// The distinct records the read touches, read whole and verified before
-	// any byte is copied out, each once per read.
+	// The distinct records the read touches, read and verified before any
+	// byte is copied out, each once per read.
 	pieces := map[index.RecordAt][]index.Placed{}
 	for i := range r.served {
 		p := &r.served[i]
@@ -1391,7 +1393,7 @@ func (r offerReader) ReadAt(p []byte, off int64) (int, error) {
 			recordBufs.Put(bp)
 		}
 	}()
-	payloads := make(map[index.RecordAt][]byte, len(pieces))
+	payloads := make(map[index.RecordAt]recordPayload, len(pieces))
 	for at, ps := range pieces {
 		bp := recordBufs.Get().(*[]byte)
 		bps = append(bps, bp)
@@ -1410,8 +1412,7 @@ func (r offerReader) ReadAt(p []byte, off int64) (int, error) {
 		}
 		payload := payloads[pl.at]
 		dst := p[lo-off : hi-off]
-		src := payload[int64(pl.skip)+lo-pl.extent.Off : int64(pl.skip)+hi-pl.extent.Off]
-		n += copy(dst, src)
+		n += copy(dst, payload.slice(int64(pl.skip)+lo-pl.extent.Off, hi-lo))
 	}
 	return n, nil
 }
@@ -1436,32 +1437,34 @@ func covered(served []offerPlacement, off, end int64) bool {
 	return false
 }
 
-// readOffered reads one offered record whole and verifies it, through the
-// held read (readRecordHeld): a read that fails takes that read's attempts
-// and marks its record unread, its segment suspect, and a read that returns
-// bytes clears the mark (RFC 28 section 3.3 — the offer is one of the
-// paragraph's own sites). One that fails a check is handed to the corruption
-// rule a read hands such a record to, under the sequence number the offer's
-// placements carry. It answers the record's payload, aliasing bp, or an
-// error: ErrUnreadable for a record no attempt read, a segment gone, or
-// ErrCorrupt for a record the corruption rule has decided on — dropped or
-// served from a copy, this read still fails, so the callback abandons that
-// part of the pass, as the offer's own contract reads.
-func (c *Core) readOffered(ctx context.Context, st *segment.Stream, id core.FileID, at index.RecordAt, pieces []index.Placed, bp *[]byte) ([]byte, error) {
-	payload, h, _, verdict, err := c.readRecordHeld(ctx, st, id, at, pieces, bp)
+// readOffered reads one offered record's served bytes and verifies them
+// through the held read (readRecordHeld): a v3 multi-piece record verifies
+// only its table and served pieces, and every other record verifies whole. A
+// read that fails takes that read's attempts and marks its record unread,
+// its segment suspect, and a read that returns bytes clears the mark (RFC 28
+// section 3.3 — the offer is one of the paragraph's own sites). One that
+// fails a check is handed to the corruption rule a read hands such a record
+// to, under the sequence number the offer's placements carry. It answers the
+// record's payload, aliasing bp, or an error: ErrUnreadable for a record no
+// attempt read, a segment gone, or ErrCorrupt for a record the corruption
+// rule has decided on — dropped or served from a copy, this read still
+// fails, so the callback abandons that part of the pass, as the offer's own
+// contract reads.
+func (c *Core) readOffered(ctx context.Context, st *segment.Stream, id core.FileID, at index.RecordAt, pieces []index.Placed, bp *[]byte) (recordPayload, error) {
+	payload, h, _, verdict, err := c.readRecordHeld(ctx, st, id, at, pieces, bp, false)
 	switch {
 	case err != nil:
-		return nil, err
+		return recordPayload{}, err
 	case verdict == recordVerifies:
 		return payload, nil
 	}
 	if slices.ContainsFunc(pieces, func(pc index.Placed) bool { return pc.Seq == 0 }) {
-		return nil, fmt.Errorf("datapath: index entry of file %v at %+v carries no sequence number", id, at)
+		return recordPayload{}, fmt.Errorf("datapath: index entry of file %v at %+v carries no sequence number", id, at)
 	}
 	r := reading{c: c, ctx: ctx, id: id, st: st}
 	cr := r.corruption(recordPieces{at: at, pieces: pieces}, h, verdict)
 	if _, cerr := c.dur.Corrupt(ctx, cr); cerr != nil {
-		return nil, cerr
+		return recordPayload{}, cerr
 	}
-	return nil, core.ErrCorrupt
+	return recordPayload{}, core.ErrCorrupt
 }

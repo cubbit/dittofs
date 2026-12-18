@@ -170,10 +170,15 @@ func (sf *seamFile) ReadAt(p []byte, off int64) (int, error) {
 		return 0, err
 	}
 	defer sf.seam.mu.Unlock()
+	var n int
+	var err error
 	if sf.node.stale {
-		return sf.readDurable(p, off)
+		n, err = sf.readDurable(p, off)
+	} else {
+		n, err = sf.f.ReadAt(p, off)
 	}
-	return sf.f.ReadAt(p, off)
+	sf.seam.readBytes += int64(n)
+	return n, err
 }
 
 // ReadAtDirect serves the file's durable image.
@@ -187,7 +192,9 @@ func (sf *seamFile) ReadAtDirect(p []byte, off int64) (int, error) {
 		return 0, err
 	}
 	defer sf.seam.mu.Unlock()
-	return sf.readDurable(p, off)
+	n, err := sf.readDurable(p, off)
+	sf.seam.readBytes += int64(n)
+	return n, err
 }
 
 // durableImage is node.durableImage read through the open file rather than

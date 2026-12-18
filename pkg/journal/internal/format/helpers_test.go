@@ -415,7 +415,7 @@ func sealedSegment(t testing.TB, entries []CatalogEntry, gap int) []byte {
 		if last.RecordOffset < 0 {
 			t.Fatalf("entry record offset %d is below 0", last.RecordOffset)
 		}
-		sealOff = last.RecordOffset + RecordHeader{Kind: last.Kind, Extent: core.Extent{Len: last.Extent.Len}}.Size()
+		sealOff = last.RecordOffset + RecordHeader{Kind: last.Kind, Extent: core.Extent{Len: last.Extent.Len}, Layout: last.Layout}.Size()
 	}
 	if sealOff%8 != 0 {
 		t.Fatalf("seal marker offset %d is not a multiple of 8", sealOff)

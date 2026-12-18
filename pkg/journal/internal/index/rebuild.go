@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
+	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 )
 
 // RecordKind is the kind of an on-disk record the rebuild interprets. The
@@ -60,8 +61,9 @@ type Record struct {
 	At       uint32
 	Off, Len int64
 	Numbers  Numbers
-	Suspend  core.TimeMask   // removal and clone records' suspended-times mask
-	Clone    *core.CloneSpec // RecCloneTarget only
+	Suspend  core.TimeMask       // removal and clone records' suspended-times mask
+	Layout   format.RecordLayout // the record's checksum layout on disk
+	Clone    *core.CloneSpec     // RecCloneTarget only
 }
 
 // errRebuilt is returned by Feed and Retain once Finish has begun: a shard

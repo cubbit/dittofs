@@ -38,9 +38,11 @@ const spanScratchPieces = 4
 //
 // asOf is read with the file's append domain held, and the span resolved after
 // it is released (see readAsOf). Each distinct record the span names is read
-// once, whole, with no lock held, and no byte of it is copied into p until its
-// header decoded at its own place, matched every index entry that named it,
-// and its whole payload verified. A record that fails a check is handed to
+// once, with no lock held, and no byte of it is copied into p until its header
+// decoded at its own place, matched every index entry that named it, and the
+// bytes it serves were verified: the checksum table and served pieces for a
+// format-3 multi-piece record, the whole payload otherwise. A record that
+// fails a check is handed to
 // Corrupt under the sequence number its index entries carry, whatever its
 // header says: its pieces are served from the copy Corrupt names, or reported
 // missing when Corrupt dropped them. A record whose segment was retired
@@ -184,7 +186,7 @@ func (r *reading) serve(placed []index.Placed, again bool) error {
 func (r *reading) serveRecord(g recordPieces, again bool) error {
 	bp := recordBufs.Get().(*[]byte)
 	defer recordBufs.Put(bp)
-	payload, h, _, verdict, err := r.c.readRecordHeld(r.ctx, r.st, r.id, g.at, g.pieces, bp)
+	payload, h, _, verdict, err := r.c.readRecordHeld(r.ctx, r.st, r.id, g.at, g.pieces, bp, false)
 	switch {
 	case segmentGone(err):
 		return r.resolveAgain(g, again)
@@ -242,7 +244,7 @@ func (r *reading) serveRecord(g recordPieces, again bool) error {
 	// copy that fails after its repoint must be dropped by the read that found
 	// it.
 	at := index.RecordAt{Segment: out.Copy.Segment, Offset: uint32(out.Copy.Off)}
-	payload, _, _, verdict, err = r.c.readRecord(r.ctx, r.st, r.id, at, g.pieces, bp)
+	payload, _, _, verdict, err = r.c.readRecord(r.ctx, r.st, r.id, at, g.pieces, bp, false)
 	switch {
 	case segmentGone(err):
 		r.miss(g.pieces)
@@ -329,10 +331,10 @@ func (r *reading) resolveAgain(g recordPieces, again bool) error {
 
 // copyOut copies each piece's bytes of a verified payload into p and records
 // the piece as held.
-func (r *reading) copyOut(payload []byte, pieces []index.Placed) {
+func (r *reading) copyOut(payload recordPayload, pieces []index.Placed) {
 	for _, pc := range pieces {
 		dst := r.p[pc.Extent.Off-r.off:][:pc.Extent.Len]
-		r.n += copy(dst, payload[pc.Skip:int64(pc.Skip)+pc.Extent.Len])
+		r.n += copy(dst, payload.slice(int64(pc.Skip), pc.Extent.Len))
 		r.held = append(r.held, core.Held{Extent: pc.Extent, Version: pc.Version})
 	}
 }

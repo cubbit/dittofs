@@ -36,11 +36,11 @@ func TestAppendRecordPrefixMatchesAppendRecord(t *testing.T) {
 					body.MTime = testWriteMTime
 				}
 				want := AppendRecord(nil, testIdentity, h, body)
-				prefix, pad := AppendRecordPrefix(bytes.Clone(dst), testIdentity, h, body)
+				prefix, tail := AppendRecordPrefix(bytes.Clone(dst), nil, testIdentity, h, body)
 				if !bytes.HasPrefix(prefix, dst) {
 					t.Fatalf("kind %d, %d payload bytes: prefix = %x, want it to keep dst %x", kind, n, prefix, dst)
 				}
-				got := append(append(bytes.Clone(prefix[len(dst):]), body.Payload...), pad...)
+				got := append(append(bytes.Clone(prefix[len(dst):]), body.Payload...), tail...)
 				if !bytes.Equal(got, want) {
 					t.Errorf("kind %d, %d payload bytes, %d bytes in dst: split record = %x, want %x", kind, n, len(dst), got, want)
 				}
@@ -77,7 +77,7 @@ func TestAppendRecordPrefixRefuses(t *testing.T) {
 					t.Errorf("%s: AppendRecordPrefix panicked with %q, want it to mention %q", c.name, got, c.want)
 				}
 			}()
-			AppendRecordPrefix(nil, testIdentity, c.h, c.body)
+			AppendRecordPrefix(nil, nil, testIdentity, c.h, c.body)
 		}()
 	}
 }

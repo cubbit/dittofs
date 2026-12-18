@@ -333,7 +333,7 @@ func (c *Capacity) takeLane(ctx context.Context, r Request, dst *Grant) (bool, i
 	}
 	// The same figures the section moves for a write its room covers: the
 	// record's bytes and its footer entry, no slack (see Take).
-	bytes := recordSplit(r.Payload, roomNow, c.cfg.SegmentCap)
+	bytes := recordSplitFor(c.formatVersion(), r.Payload, roomNow, c.cfg.SegmentCap)
 	roomPart := min64(bytes+format.CatalogEntrySize, roomLeft)
 	dst.c = c
 	dst.tag = r.Tag

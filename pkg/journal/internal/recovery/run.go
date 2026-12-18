@@ -233,8 +233,8 @@ type Reporting struct {
 	TornTails        int
 	ScanResyncs      int
 
-	// ReappendedBytes is the payload bytes the re-append phase wrote back
-	// into its sealed target: the records a failed sync left unproven on
+	// ReappendedBytes is the record data bytes the re-append phase wrote
+	// back into its sealed target: the records a failed sync left unproven on
 	// the device, copied out of whatever the tail's proof read whole. The
 	// running journal's syncs count their own beside them.
 	ReappendedBytes int64

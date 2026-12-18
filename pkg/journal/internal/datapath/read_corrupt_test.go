@@ -178,7 +178,12 @@ func assertDroppedSynced(t *testing.T, c *Core, seam *kit.Seam, s *Share, f core
 	}
 }
 
-func TestReadByteFlippedAtRecordEndServesNothing(t *testing.T) {
+// A byte flipped in a piece this read does not verify stays invisible to the
+// read that serves another piece of the same record; a read that serves the
+// damaged piece verifies it, fails it and drops the whole record through
+// Corrupt. Under piece checksums a record is verified piece by piece as it is
+// read, never whole before every read.
+func TestReadOfADamagedPieceDropsTheRecord(t *testing.T) {
 	c, seam := newTestCore(t, func(o *coreOptions) { o.segmentCap = 4 << 20 })
 	// A tag of its own, so a loss that names no share shows.
 	s := mustShare(t, c, 3)
@@ -192,11 +197,23 @@ func TestReadByteFlippedAtRecordEndServesNothing(t *testing.T) {
 	if last := recordOf(t, c, f, 1<<20-1).Record; last != r {
 		t.Fatalf("the write landed in more than one record: %+v %+v", r, last)
 	}
-	// The last payload byte: far from the 4 KiB the read asks for, so only a
-	// read that verifies the whole payload sees it.
+	// The last payload byte is in the record's last piece, far from the first
+	// piece the read below verifies: that read succeeds and leaves the record
+	// held.
 	flip(t, seam, r.Segment, payloadStart(r)+1<<20-1)
+	readUntouched(t, c, s, f, 0, 0, nil)
+	p := sentinels(4 << 10)
+	if n, missing, _, _, err := c.ReadAt(context.Background(), s, f, 0, p); err != nil || n != len(p) || len(missing) != 0 {
+		t.Fatalf("read of an intact piece = %d, %v, %v; want it served", n, missing, err)
+	}
+	if _, ok := c.Index().Lookup(f, 0); !ok {
+		t.Fatal("the record was dropped before the read that verifies its damaged piece")
+	}
 
-	readUntouched(t, c, s, f, 0, 4<<10, []core.Extent{{Off: 0, Len: 4 << 10}})
+	// The read covering the damaged piece verifies it and hands the record to
+	// Corrupt, which drops the whole record.
+	const off = int64(1<<20 - 4<<10)
+	readUntouched(t, c, s, f, off, 4<<10, []core.Extent{{Off: off, Len: 4 << 10}})
 	if _, ok := c.Index().Lookup(f, 0); ok {
 		t.Fatal("the record that does not verify is still held: Corrupt did not drop it")
 	}
@@ -270,7 +287,7 @@ func forgeHeader(t *testing.T, seam *kit.Seam, r index.RecordAt, h format.Record
 	if err != nil {
 		t.Fatalf("the forged header does not decode: %v", err)
 	}
-	if _, err := format.VerifyRecordBody(whole[format.RecordHeaderSize:format.RecordHeaderSize+fh.BodySize()], testIdentity, fh); err != nil {
+	if _, err := format.VerifyRecordBody(whole[format.RecordHeaderSize:format.RecordHeaderSize+fh.DataSize()], testIdentity, fh); err != nil {
 		t.Fatalf("the forged record does not verify: %v", err)
 	}
 }

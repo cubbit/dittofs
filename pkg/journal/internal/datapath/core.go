@@ -190,6 +190,9 @@ type coreOptions struct {
 	statsStep func(point string)
 	// tracer is the Tracer the core's Deps carry; nil means no tracing.
 	tracer core.Tracer
+	// formatVersion is the active journal format version Deps carries; zero
+	// uses the newest this binary reads.
+	formatVersion uint16
 	// state is the State newCore continues from; the zero State builds fresh.
 	state State
 	// targets replaces the pool's spare targets; the zero value keeps the
@@ -971,6 +974,7 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		Tracer:         deps.Tracer,
 		MaxBytes:       maxBytes,
 		SegmentCap:     state.Set.Cap(),
+		FormatVersion:  formatVersion,
 	})
 	sink := d.Sink
 	if o.wrapSink != nil {

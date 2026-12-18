@@ -71,8 +71,8 @@ type proof struct {
 	// credit the copy to the source's stream.
 	Superseded []replacedRecord
 
-	// ReappendedBytes is the payload bytes the re-append phase wrote back,
-	// the figure the served journal's own syncs count beside theirs.
+	// ReappendedBytes is the record data bytes the re-append phase wrote
+	// back, the figure the served journal's own syncs count beside theirs.
 	ReappendedBytes int64
 
 	// Excluded holds every placement the second rebuild left out, torn
@@ -671,9 +671,12 @@ func proveTail(ctx context.Context, rd *reader, st *State, expect core.JournalID
 				verifies bool
 			)
 			if int64(n) >= format.RecordHeaderSize {
-				if h, derr := format.DecodeRecordHeader(buf[:format.RecordHeaderSize], expect, sc.ID, h.Offset); derr == nil {
-					if _, verr := format.VerifyRecordBody(buf[format.RecordHeaderSize:n], expect, h); verr == nil {
-						hd, verifies = h, true
+				if decoded, derr := format.DecodeRecordHeader(buf[:format.RecordHeaderSize], expect, sc.ID, h.Offset); derr == nil {
+					end := format.RecordHeaderSize + decoded.DataSize()
+					if int64(n) >= end {
+						if _, verr := format.VerifyRecordBody(buf[format.RecordHeaderSize:end], expect, decoded); verr == nil {
+							hd, verifies = decoded, true
+						}
 					}
 				}
 			}
@@ -1296,7 +1299,7 @@ func tailFirst(rd *reader, expect core.JournalID, seg core.SegmentID, name strin
 	if derr != nil {
 		return tailRecord{}, false, nil
 	}
-	body := make([]byte, h.BodySize())
+	body := make([]byte, h.DataSize())
 	nb, rerr := rd.readBody(name, body, at+format.RecordHeaderSize)
 	if rerr != nil && !errors.Is(rerr, io.EOF) {
 		return tailRecord{}, false, rerr
@@ -1304,7 +1307,7 @@ func tailFirst(rd *reader, expect core.JournalID, seg core.SegmentID, name strin
 	if _, verr := format.VerifyRecordBody(body[:nb], expect, h); verr != nil {
 		return tailRecord{}, false, nil
 	}
-	first := make([]byte, 0, format.RecordHeaderSize+h.BodySize())
+	first := make([]byte, 0, format.RecordHeaderSize+h.DataSize())
 	first = append(first, head[:n]...)
 	first = append(first, body[:nb]...)
 	return tailRecord{Segment: seg, At: at, Header: h, First: first}, true, nil

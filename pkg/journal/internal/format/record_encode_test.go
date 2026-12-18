@@ -121,7 +121,7 @@ func TestAppendRecordPanics(t *testing.T) {
 			h.Extent.Off = 0
 			h.Extent.Len = math.MaxInt64 - 50
 			return h
-		}(), write.body, "size -9223372036854775752 leaves no room for itself"},
+		}(), write.body, "write length 9223372036854775757 leaves the record no room for itself"},
 		{"a write whose payload is not its length", write.h, RecordBody{MTime: write.body.MTime, Payload: write.body.Payload[:4]}, "payload of 4 bytes"},
 		{"a write with an empty payload and a non-zero length", write.h, RecordBody{MTime: write.body.MTime}, "payload of 0 bytes"},
 		{"a release carrying a payload", wantRecordAt(t, "release").h, RecordBody{Payload: []byte{1}}, "carries a payload"},

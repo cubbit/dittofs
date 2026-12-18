@@ -2,6 +2,7 @@ package format
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"slices"
 	"testing"
@@ -30,7 +31,12 @@ func TestFormatFileGolden(t *testing.T) {
 			ff1, testIdentity, testInstallation)
 	}
 
-	golden := readGolden(t, "format_v2")
+	v2 := readGolden(t, "format_v2")
+	if ff2, err := DecodeFormatFile(v2); err != nil || ff2.Version != 2 {
+		t.Errorf("DecodeFormatFile(format_v2) = (%+v, %v), want version 2 and no error", ff2, err)
+	}
+
+	golden := readGolden(t, "format_v3")
 	if encoded := AppendFormatFile(nil, testFormatFile); !bytes.Equal(encoded, golden) {
 		t.Errorf("AppendFormatFile =\n% x\nwant the golden file\n% x", encoded, golden)
 	}
@@ -59,7 +65,7 @@ func TestFormatFileGolden(t *testing.T) {
 // than overwriting it, and that the CRC covers only the 56 bytes it writes.
 func TestAppendFormatFileAppendsToDst(t *testing.T) {
 	prefix := []byte{0xee, 0xbe, 0xef}
-	golden := readGolden(t, "format_v2")
+	golden := readGolden(t, "format_v3")
 
 	if got := AppendFormatFile(slices.Clone(prefix), testFormatFile); !bytes.Equal(got, append(slices.Clone(prefix), golden...)) {
 		t.Errorf("AppendFormatFile with a prefix =\n% x\nwant the prefix then the golden file\n% x", got, append(prefix, golden...))
@@ -107,10 +113,10 @@ func TestDecodeFormatFileRefusesAFlippedBit(t *testing.T) {
 
 			_, err := DecodeFormatFile(b)
 			var want error
-			switch off {
-			case 4, 5:
+			version := binary.LittleEndian.Uint16(b[4:6])
+			if version < MinFormatVersion || version > FormatVersion {
 				want = ErrUnknownVersion
-			default:
+			} else {
 				want = ErrDamaged
 			}
 			if !errors.Is(err, want) {

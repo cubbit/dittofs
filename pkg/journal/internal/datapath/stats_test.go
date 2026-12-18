@@ -124,7 +124,7 @@ func driveStats(t *testing.T) []statsScenario {
 		syncFiles(t, c, f)
 		waitIn(t, 5*time.Second, "the sync to be counted", func() bool { return c.Durability().Stats().Syncs > 0 })
 		r := recordOf(t, c, f, 0).Record
-		flip(t, seam, r.Segment, payloadStart(r)+1<<20-1)
+		flip(t, seam, r.Segment, payloadStart(r)+10)
 		readUntouched(t, c, s, f, 0, 4<<10, []core.Extent{{Off: 0, Len: 4 << 10}})
 		// The loss is recorded by the durability worker, so wait for it.
 		lossOf(t, c, f)
@@ -141,7 +141,7 @@ func driveStats(t *testing.T) []statsScenario {
 		}
 		syncFiles(t, c, f)
 		r := recordOf(t, c, f, 0).Record
-		flip(t, seam, r.Segment, payloadStart(r)-8+1<<20-1)
+		flip(t, seam, r.Segment, payloadStart(r)-8+10)
 		readUntouched(t, c, s, f, 0, 4<<10, []core.Extent{{Off: 0, Len: 4 << 10}})
 		lossOf(t, c, f)
 		out = append(out, statsScenario{"corrupt offloaded", c.Stats()})

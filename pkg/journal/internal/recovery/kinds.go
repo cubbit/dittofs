@@ -1216,7 +1216,7 @@ func syncedAtOpen(sc *segmentScan, rec index.Record) bool {
 	if !sc.Newest || sc.Sealed {
 		return true
 	}
-	end := int64(rec.At) + format.RecordSize(fedFormatKind(rec.Kind), rec.Len)
+	end := int64(rec.At) + format.RecordSizeForLayout(rec.Layout, fedFormatKind(rec.Kind), rec.Len)
 	return end <= sc.SyncedThrough
 }
 
@@ -1250,12 +1250,11 @@ type filePayloads struct {
 // the open on the ranges the reader collected, never as a corrupt verdict.
 //
 // decision: a partly-superseded record's kept run still verifies the
-// record's whole payload, for the format's one checksum covers the whole
-// record; a record its loss extents cover whole, one another rule withholds
-// whole, or one a removal, release or mark names is verified not at all.
-// The whole-payload verify is the ceiling this pays for keeping the format's
-// one checksum; overturned by a ruled checksum per payload piece, which a
-// partly-superseded record could then verify by.
+// record's whole payload, even under format 3's piece checksums, because
+// recovery verifies whole records; a serving read is the path that verifies
+// only the pieces it serves. A record its loss extents cover whole, one
+// another rule withholds whole, or one a removal, release or mark names is
+// verified not at all.
 //
 // ponytail: each file's records sort once and meet a segmented cover set
 // whose spans only grow, so a live candidate costs one O(log n) query plus
@@ -1543,7 +1542,7 @@ func (ks *kindState) verifyFilePayloads(rd *reader, identity core.JournalID, f *
 						Header: format.RecordHeader{
 							Kind: kind, Segment: rec.Segment, File: rec.File, Extent: run,
 							Seq: rec.Numbers.Seq, Version: rec.Numbers.Version, Tag: rec.Tag,
-							Offset: int64(rec.At),
+							Offset: int64(rec.At), Layout: rec.Layout,
 						},
 						Synced:    c.synced,
 						Err:       msg,
@@ -2013,7 +2012,7 @@ func verifyContentBody(rd *reader, identity core.JournalID, rec index.Record) (b
 		}
 		rd.hold(unread.Ref{
 			SegmentRange: core.SegmentRange{Segment: rec.Segment, Off: int64(rec.At),
-				Len: format.RecordSize(fedFormatKind(rec.Kind), rec.Len)},
+				Len: format.RecordSizeForLayout(rec.Layout, fedFormatKind(rec.Kind), rec.Len)},
 			Kind: unreadKindFor(fedFormatKind(rec.Kind)), File: rec.File, Tag: rec.Tag,
 		})
 		return true, nil // the record is held unread, never judged
@@ -2028,7 +2027,7 @@ func verifyContentBody(rd *reader, identity core.JournalID, rec index.Record) (b
 		h.Tag != rec.Tag || h.Offset != int64(rec.At) {
 		return false, nil // a different record sits where rec did
 	}
-	body := make([]byte, h.BodySize())
+	body := make([]byte, h.DataSize())
 	bn, berr := rd.readBody(name, body, h.Offset+format.RecordHeaderSize)
 	if berr != nil && !errors.Is(berr, io.EOF) {
 		if isContextErr(berr) {
@@ -2036,7 +2035,7 @@ func verifyContentBody(rd *reader, identity core.JournalID, rec index.Record) (b
 		}
 		rd.hold(unread.Ref{
 			SegmentRange: core.SegmentRange{Segment: rec.Segment, Off: int64(rec.At),
-				Len: format.RecordSize(fedFormatKind(rec.Kind), rec.Len)},
+				Len: format.RecordSizeForLayout(rec.Layout, fedFormatKind(rec.Kind), rec.Len)},
 			Kind: unreadKindFor(fedFormatKind(rec.Kind)), File: rec.File, Tag: rec.Tag,
 		})
 		return true, nil // the record is held unread, never judged
@@ -2235,7 +2234,7 @@ func (f *feedFilter) noteCopy(rec index.Record) {
 // the placement its own slot spells, per copy, for every copy's bytes keep
 // its own segment held until its own release.
 func (f *feedFilter) note(rec index.Record) {
-	size := format.RecordSize(fedFormatKind(rec.Kind), rec.Len)
+	size := format.RecordSizeForLayout(rec.Layout, fedFormatKind(rec.Kind), rec.Len)
 	payload := int64(0)
 	if rec.Kind == index.RecWrite || rec.Kind == index.RecFill {
 		payload = rec.Len
