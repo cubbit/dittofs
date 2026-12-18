@@ -191,7 +191,7 @@ request closes #5757 (`Closes #5757`).
   (the offloaded loss); §6.4 guard across a removal; §8.3 transfer survives a removal; §2.5 restart
   re-offer; §2.5 journal gone (the acknowledgement); §2.5 attach after a device loss (the
   acknowledgement); §2.5 metadata reconcile; §2.5 `Bind` takes over the reconcile's handle; §2.5
-  unsuitable journal at start; §2.5 unread range at start; §2.5 reseed gates offer and eviction; §6.6
+  unsuitable journal at start; §2.5 unread range at start; §2.5 refused match; §2.5 reseed gates offer and eviction; §6.6
   minted names and intents; §6.7 widening; §6.7 stretch ends; §9.1 clone keeps writes outside its
   extent (offload half); §9.1 no pre-clone fill (a leg this plan adds, a demand read's fill stalled,
   since the row's own leg pre-warms and is deferred with `PreWarm`, §6.1); §6.4 guard is not a fence (the cluster stage's, #6580); §7.1 stale ref; §7.1 the
@@ -981,10 +981,10 @@ epic 7b writes their suite rows (§1.4), so the epic does the reseed first and t
 lands; its rows over the real journal stay red until then. **Owns:** RFC 8 §2.5 steps 6 and 7 (the reseed and the reconcile, but the replica
 clauses, D9), the restart re-offer and intent abandonment before serving, the late attach's steps 6
 and 7, §2.3's reconcile clauses in `Unbind`, §2.5's `Bind` takeover of the reconcile's handle, the
-operator's acknowledgement (§6 point 1: the record bound to the lost `JournalID`, its `Lifecycle` read and its consumption at `RecordJournal` or at the recorded journal's open), §11.2's crash row, `journal_unreconciled`; RFC 16 §3.1's
+operator's acknowledgement (§6 point 1: the record bound to the lost `JournalID`, its `Lifecycle` read and its consumption at `RecordJournal` or at the recorded journal's open), §11.2's crash row, `journal_unreconciled`, `share_journal_unmatched`; RFC 16 §3.1's
 `Refs` and the `Census` view, RFC 6 §10.1's `Versions`. **Done when:** RFC 8 §15.1's "§2.5 restart re-offer", "§2.5 reseed
 gates offer and eviction", "§2.5 journal gone" and "§2.5 attach after a device loss" (the
-acknowledgement), "§2.5 unsuitable journal at start", "§2.5 unread range at start", "§2.5 metadata
+acknowledgement), "§2.5 unsuitable journal at start", "§2.5 unread range at start", "§2.5 refused match", "§2.5 metadata
 reconcile" (single-node cases), "§2.5 `Bind` takes over the reconcile's handle", "§4.1 verifier inputs"
 (the offloaded loss), "§5.1 durable commits", "§10.4 destroyed material" (its crash leg), §15.2's "§2.3 removal during a reconcile", and §15.3's "§2.5 reseed", turn green; RFC 8 E30 and E36
 hold.
