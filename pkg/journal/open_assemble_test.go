@@ -108,8 +108,8 @@ func (f *assembledJournal) opts(set func(*Settings)) []Option {
 	}
 }
 
-// settings returns the settings every open of the harness resolves, narrowed
-// by set.
+// settings returns the settings every open of the harness resolves from
+// openSettings, narrowed by set.
 func (f *assembledJournal) settings(set func(*Settings)) Settings {
 	s := openSettings()
 	if set != nil {
