@@ -258,7 +258,9 @@ each row's concurrency. One named **reference box** carries the series over
 time, so a change between two commits reads as a change in the code and not in
 the hardware; results from other boxes are compared only with themselves. A
 target is stated against something measured on the same box (the filesystem,
-the hash, the link), so it holds on any hardware.
+the hash, the link), so it holds on any hardware, unless the ratio itself
+depends on the box, as a hash's rate does on the instructions the CPU offers:
+then the RFC names the box the target holds on.
 
 **A proposed target is replaced once, by measurement.** A benchmark target or a
 setting's default an RFC marks proposed is a starting value, and the two settle

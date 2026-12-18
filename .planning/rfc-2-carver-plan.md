@@ -657,14 +657,14 @@ nightly; RFC 2's suites paragraph names each new suite.
   reference box, the dedicated host (`needs: [linux, host:dedicated]`, `metrics: go-bench`, as
   `journal-bench-data`): K1 to K3 with §10.6's SIMD and toolchain fields, each checked against its
   §10.5 ratio, in the shape of RFC 29's `TestBLAKE3FasterThanSHA256`. That is the K1 after merge
-  RFC 2 §10.4 relies on: a warm-up over the whole chunk drops K1 from over 20× BLAKE3 to about
-  2×, under the 10× target. The host runs develop's latest commit, so the series starts when the
-  carver reaches develop.
+  RFC 2 §10.4 relies on to see a warm-up that crept back over the whole chunk, which reads the
+  whole chunk where the search reads about three quarters of it. The host runs develop's latest
+  commit, so the series starts when the carver reaches develop.
 - `carver-bench`'s `arm64` option, nightly on the harness's `macos` host, arm64
   (`needs: [macos]`): the golden vectors and the allocation counts, gated; K1 to K3 recorded and
-  not checked, as `journal-bench-data` records its figures, since K2's 90 % target sits about 6 %
-  under the 96 % measured on arm64 (RFC 2 Appendix A.2), a margin a noisy neighbour on the shared
-  hosted runner crosses with no code change.
+  not checked, as `journal-bench-data` records its figures, since §10.5's speed targets hold on
+  the reference box only, and a noisy neighbour on the shared hosted runner moves its ratios with
+  no code change.
 - `carver-bench`'s `corpus` option, `tier: manual`: K4 and K5 over D7's corpus, reported against
   §10.5, since a check may not fetch (RFC 2 §1.3).
 - D8's full-size sweep in a nightly cell.

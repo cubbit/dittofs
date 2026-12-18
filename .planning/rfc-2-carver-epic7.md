@@ -127,9 +127,9 @@ another epic's, the row says so.
 | R1 | K1: `NextBoundary` over 64 MiB of seeded random bytes, at every profile, reporting MB/s (`go test`'s 10^6 bytes a second) and its allocations, run nightly on the reference box | test row | RFC 2 §9.1 K1, §10.1 (Benchmark), §9 ("One fixed profile **MUST NOT** be the only settings under test"); E3's T3.2 | T7.1 |
 | R2 | K2: `Cut` over the same input, hashing included, beside BLAKE3 alone over the same bytes, each reporting MB/s, so the difference is the carver's own cost | test row | RFC 2 §9.1 K2; E4's T4.4 | T7.1 |
 | R3 | K3: `Cut` over all-zero and short-period input, where chunks run to `Max`, reporting MB/s | test row | RFC 2 §9.1 K3, §3.8 | T7.1 |
-| R4 | Each speed target is stated against BLAKE3 alone over the same bytes on the same box: K1 at least 10 × BLAKE3's rate, K2 at least 90 % of it, K3 at least 50 % of K2, at every profile; a nightly run below one fails | bound | RFC 2 §10.5; RFC index, Recording results ("A target is stated against something measured on the same box") | T7.1 |
+| R4 | Each speed target is stated against BLAKE3 alone over the same bytes on the same box and holds on the reference box: K1 at least 0.30 × BLAKE3's rate, K2 at least 0.21 × it, K3 at least 0.74 × K2, at every profile, as settled in December 2026 from the proposed 10 ×, 90 % and 50 % (D7); a nightly run below one fails | bound | RFC 2 §10.5; RFC index, Recording results ("A target is stated against something measured on the same box") | T7.1 |
 | R5 | K1 to K3 make no allocation | bound | RFC 2 §9.1 K1 ("zero allocations"), §10.5 (allocations: none) | T7.1 |
-| R6 | K1, run nightly, is what sees a warm-up that crept back over the whole chunk, which changes no output and so no count: the boundary search falls from over 20 × BLAKE3's rate to about 2 × | invariant | RFC 2 §10.4 (last paragraph), §3.4, Appendix A.2 | T7.1 |
+| R6 | K1, run nightly, is the check meant to see a warm-up that crept back over the whole chunk, which changes no output and so no count: the warm-up reads the whole chunk where the search reads about three quarters of it, and a planted warm-up on the reference box shows whether K1 falls under its target | invariant | RFC 2 §10.4 (last paragraph), §3.4, Appendix A.2 | T7.1 |
 | R7 | K1 to K3 run on at least two CPU architectures, because the ratios differ between them | invariant | RFC 2 §9.1, Appendix A.2 | T7.1, T7.3 |
 | R8 | Speed and quality are measured separately, and speed alone never decides a profile: no speed figure stands in for K4 or K5 | invariant | RFC 2 §9.1 | T7.1, T7.2 |
 | R9 | No timed check runs per change: K1 to K3 run nightly, K4 and K5 by hand | invariant | RFC index, Test tiers ("No timed check runs per change"); RFC 2 §10.1 (Benchmark), §10.4 | T7.1, T7.2 |
@@ -277,15 +277,15 @@ E5). §10.1's "no crash test, no soak and no concurrency test" describes the des
   vectors through `internal/blake3`, the allocation counts and every fuzz target's seeds pass on
   arm64 or turn the cell red; then `bench.sh speed`, then `ratios -record`, which keeps every
   presence and allocation check, skips the ratios, and fails unless the run's header says
-  `goarch: arm64`, so it never passes an amd64 run unchecked. K2's 90 % target sits about 6 % under the
-  96 % measured on arm64 (Appendix A.2), a margin a noisy neighbour on a shared hosted runner
-  crosses with no code change, and R11 forbids gating another box against the reference box's
-  targets. The cell is the harness's macOS host, arm64 (`needs: [macos]`), the one non-x86 runner
-  it has. Fuzzing past the seeds stays on amd64: what differs on arm64 is BLAKE3's code path, which
-  the vectors hold, and the fold hashes nothing, so this hands E5's "`FuzzFold` at full size on the
-  second architecture" back as its seeds on arm64. A `decision:` in the option's comment says the
-  speeds are recorded, not checked, until an arm64 machine is set aside as a reference box. Prior
-  art: `journal-bench-data`'s "collected, never checked" (checked). Applied by T7.3.
+  `goarch: arm64`, so it never passes an amd64 run unchecked. §10.5's speed targets hold on the
+  reference box only, a noisy neighbour on a shared hosted runner moves its ratios with no code
+  change, and R11 forbids gating another box against the reference box's targets. The cell is the
+  harness's macOS host, arm64 (`needs: [macos]`), the one non-x86 runner it has. Fuzzing past the
+  seeds stays on amd64: what differs on arm64 is BLAKE3's code path, which the vectors hold, and the
+  fold hashes nothing, so this hands E5's "`FuzzFold` at full size on the second architecture" back
+  as its seeds on arm64. A `decision:` in the option's comment says the speeds are recorded, not
+  checked, until an arm64 machine is set aside as a reference box. Prior art: `journal-bench-data`'s
+  "collected, never checked" (checked). Applied by T7.3.
 
 - **D6, the full sweep runs only when asked for by a flag.** `unit` passes `-short` only on pull
   requests (`args: { pr: "-short" }` in `test/suites.yaml` on `feat/storage-v2`, checked), so after
@@ -315,7 +315,11 @@ E5). §10.1's "no crash test, no soak and no concurrency test" describes the des
   proposed value, "proposed" dropped, its figures beside it and the headroom stated as none: a
   figure that repeats to the byte needs no margin, and a missed one is R13's design finding. §10.5 states each result with the commit, the box, the toolchain and the
   SIMD extensions, and `ratios`' constants change in the same pull request. Prior art: the index's
-  rule, which this applies. Applied by T7.1 and T7.2.
+  rule, which this applies. Applied by T7.1 and T7.2. Outcome, December 2026: K1 and K2 measured
+  below their proposed floors on every night, since under §3.2's bounds the search reads about
+  three quarters of each chunk, not A.2's 3 %, so the settling stopped there. RFC 2's author
+  withdrew both for that reason and set K1 to K3 at 90 % of the lowest nightly median, rounded
+  down to two significant figures: K1 ≥ 0.30, K2 ≥ 0.21 and K3 ≥ 0.74 (RFC 2 §10.5).
 
 - **D8, the full sweep is a suite of its own in the `carver` group, which amends §10.6's one
   suite.** An option of `carver-bench` inherits the suite's `tests: [speed]` and
@@ -383,11 +387,11 @@ docs/internals/testing.md         T7.1, T7.2, T7.3, T7.4  regenerated by dt docs
     // naming each target missed, benchmark absent or allocation counted.
     package main
 
-    // Targets of RFC 2 §10.5, as ratios of medians (D1, D7).
+    // Targets of RFC 2 §10.5, as ratios of medians, settled on the reference box (D1, D7).
     const (
-        k1OverBLAKE3 = 10.0 // Search's rate over BLAKE3's, in BenchmarkNextBoundary
-        k2OverBLAKE3 = 0.90 // Random's rate over BLAKE3's, in BenchmarkCut
-        k3OverK2     = 0.50 // Zeros' and Period64's rate over Random's, in BenchmarkCut
+        k1OverBLAKE3 = 0.30 // Search's rate over BLAKE3's, in BenchmarkNextBoundary
+        k2OverBLAKE3 = 0.21 // Random's rate over BLAKE3's, in BenchmarkCut
+        k3OverK2     = 0.74 // Zeros' and Period64's rate over Random's, in BenchmarkCut
     )
 
     // medians reads go test -bench output: each benchmark's median per unit, keyed "NAME UNIT"

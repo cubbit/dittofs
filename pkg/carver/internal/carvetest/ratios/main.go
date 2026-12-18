@@ -28,9 +28,10 @@ import (
 // runs seconds apart in one process; so a host that drifts across the run
 // moves both medians alike, and its drift cancels on average, not pass by
 // pass. A ratio cannot see a regression that slows BLAKE3 and Cut
-// together, a backing losing its assembly path or a toolchain regression: the
-// absolute medians dt history keeps for each night are where a row more than
-// 10 % worse than the last reference-box result is read, by hand.
+// together, a backing losing its assembly path or a toolchain regression: each
+// night's speed.txt in the cell's results on the host keeps the absolute rates,
+// where a row more than 10 % worse than the last reference-box result is read,
+// by hand.
 const (
 	k1OverBLAKE3 = 0.30 // Search's rate over BLAKE3's, in BenchmarkNextBoundary
 	k2OverBLAKE3 = 0.21 // Random's rate over BLAKE3's, in BenchmarkCut
