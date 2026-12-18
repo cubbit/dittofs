@@ -215,7 +215,7 @@ func TestSetClientIDConfirmRechecksTheOldClient(t *testing.T) {
 
 	holdState(t, rn, plain(rn), old)
 
-	confirm := [8]byte(got[offClientID+8 : offClientID+16])
+	confirm := [8]byte(got[offClientID+wire.XDRHyper : offClientID+2*wire.XDRHyper])
 	wantStatus(t, n.confirm(t, other, id, confirm, connects), statusInUse)
 
 	if !n.holds() {
