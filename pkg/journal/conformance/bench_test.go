@@ -228,15 +228,24 @@ func (jbClock) After(d time.Duration) <-chan struct{} {
 // the journal's own directory, the name a reopen takes.
 func jbOpen(b *testing.B, streams int) (string, *journal.Journal, *journal.Handle, journaltest.SparesWait) {
 	b.Helper()
+	return jbOpenCap(b, streams, journaltest.SegmentCap)
+}
+
+// jbOpenCap is jbOpen with a segment cap override for a row that varies
+// segment or stream counts without writing whole default-sized segments.
+func jbOpenCap(b *testing.B, streams int, segCap int64) (string, *journal.Journal, *journal.Handle, journaltest.SparesWait) {
+	b.Helper()
 
 	dir := filepath.Join(jbBase(b), "journal")
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		b.Fatalf("bench: journal directory: %v", err)
 	}
+	settings := journal.Settings{Streams: streams}
+	journaltest.SetSegmentCap(&settings, segCap)
 	var pool journaltest.SparesWait
 	opts := []journal.Option{
 		journal.WithClock(jbClock{origin: time.Now()}),
-		journal.WithSettings(journal.Settings{Streams: streams}),
+		journal.WithSettings(settings),
 		journaltest.WithSparesReady(&pool),
 	}
 	ctx := b.Context()
@@ -265,15 +274,15 @@ func jbOpen(b *testing.B, streams int) (string, *journal.Journal, *journal.Handl
 	// takes, the headroom's one per stream and the reserve's one at the
 	// default settings.
 	deadline := time.Now().Add(30 * time.Minute)
-	want := int64(2*streams+2) * journaltest.SegmentCap
+	want := int64(2*streams+2) * segCap
 	for {
 		st := j.Stats()
-		if st.Spares >= streams+1 && st.RepackReserveBytes >= journaltest.SegmentCap && st.UsedBytes >= want {
+		if st.Spares >= streams+1 && st.RepackReserveBytes >= segCap && st.UsedBytes >= want {
 			break
 		}
 		if time.Now().After(deadline) {
 			b.Fatalf("bench: the pool made %d of %d spares and reserve %d of %d bytes, footprint %d of %d",
-				st.Spares, streams+1, st.RepackReserveBytes, int64(journaltest.SegmentCap), st.UsedBytes, want)
+				st.Spares, streams+1, st.RepackReserveBytes, segCap, st.UsedBytes, want)
 		}
 		time.Sleep(time.Millisecond)
 	}
@@ -842,6 +851,21 @@ func BenchmarkJ1_WriteRandom(b *testing.B) {
 	})
 }
 
+// J1's random rows across stream counts: the same collision-free placement
+// and per-writer permutations as the sequential stream rows, with writers
+// spread evenly over 1, 4 or 16 streams. RawRandomOneFile twins the one-stream
+// rows and RawRandom twins the 4- and 16-stream rows.
+func jbWriteRandomOver(b *testing.B, streams int) {
+	jbForEachMode(b, jbPatterns, func(b *testing.B, spec jbSpec) {
+		spec.random = true
+		jbBurst(b, jbJournalOver(b, streams, spec.writers), spec)
+	})
+}
+
+func BenchmarkJ1_WriteRandomStreams1(b *testing.B)  { jbWriteRandomOver(b, 1) }
+func BenchmarkJ1_WriteRandomStreams4(b *testing.B)  { jbWriteRandomOver(b, 4) }
+func BenchmarkJ1_WriteRandomStreams16(b *testing.B) { jbWriteRandomOver(b, 16) }
+
 // jbOverwrite is one overwrite row's spec from the create spec jbForEachMode
 // hands it — the one place the halving and the rewrite flags are set, so the
 // row and its raw twin can never drift apart in span: the journal only
@@ -881,6 +905,54 @@ func BenchmarkJ1_OverwriteRandom(b *testing.B) {
 	jbForEachMode(b, jbPatterns, func(b *testing.B, spec jbSpec) {
 		jbBurst(b, jbJournalJ1(b, spec), jbOverwrite(spec, true))
 	})
+}
+
+// J1's overwrite rows at the default 16 streams: the same halved streamed
+// span, rewrite flags and raw twins as the one-stream overwrite rows, with
+// writers placed one per stream. The 16-file raw twins RawOverwriteSequential
+// and RawOverwriteRandom match this stream count; the sequential sync rows
+// read against RawSequential as the one-stream rows do.
+func jbOverwriteStreams16(b *testing.B, random bool) {
+	jbForEachMode(b, jbPatterns, func(b *testing.B, spec jbSpec) {
+		jbBurst(b, jbJournalOver(b, jbWriters, spec.writers), jbOverwrite(spec, random))
+	})
+}
+
+func BenchmarkJ1_OverwriteSequentialStreams16(b *testing.B) { jbOverwriteStreams16(b, false) }
+func BenchmarkJ1_OverwriteRandomStreams16(b *testing.B)     { jbOverwriteStreams16(b, true) }
+
+// J1's WriteAt p99 at one writer per stream: a single writer on one stream
+// and the default sixteen writers on sixteen streams, over every block size
+// without a sync after each write. The call is timed apart from any Sync. A
+// platform file that takes a vectored write sends a content record's header,
+// payload and padding with one write and copies no payload, so the figure is
+// copy-excluded there; a platform without one copies the payload inside
+// WriteAt. The 16-writer rows read beside RawWriteAtP99's same names; the
+// one-writer rows likewise have a one-file raw twin.
+func BenchmarkJ1_WriteAtP99(b *testing.B) {
+	jbWriteAtP99(b, func(b *testing.B, streams, writers int) jbSink {
+		return jbJournalOver(b, streams, writers)
+	})
+}
+
+// jbWriteAtP99 runs the WriteAt p99 blocks and writer counts through open,
+// which builds the sink of a row's streams and writers.
+func jbWriteAtP99(b *testing.B, open func(b *testing.B, streams, writers int) jbSink) {
+	sc := jbSizes(b)
+	for _, blk := range jbBlocks {
+		if !slices.Contains(sc.blocks, blk.name) {
+			continue
+		}
+		for _, cfg := range []struct {
+			name             string
+			writers, streams int
+		}{{"w1-s1", 1, 1}, {"w16-s16", jbWriters, jbWriters}} {
+			b.Run(blk.name+"/"+cfg.name, func(b *testing.B) {
+				spec := jbSpec{writers: cfg.writers, block: blk.bytes, span: sc.burstStreamed / int64(cfg.writers)}
+				jbBurst(b, open(b, cfg.streams, cfg.writers), spec)
+			})
+		}
+	}
 }
 
 // BenchmarkRawOverwriteSequential twins the sequential overwrite row's
@@ -1167,7 +1239,7 @@ func BenchmarkJ3_IndexPointLookup(b *testing.B) {
 // names, so the row shows whether finding that record grows with the file.
 // The sizes are fixed, not scaled: they are the decades the cost was measured
 // at when it walked every extent of the file.
-func BenchmarkSyncClean(b *testing.B) {
+func BenchmarkJ3_SyncClean(b *testing.B) {
 	for _, n := range []int{1_000, 10_000, 100_000} {
 		b.Run(fmt.Sprintf("extents=1e%d", int(math.Round(math.Log10(float64(n))))), func(b *testing.B) {
 			b.ReportAllocs()
@@ -1278,6 +1350,23 @@ func BenchmarkRawRandom(b *testing.B) {
 	jbForEachMode(b, jbPatterns, func(b *testing.B, spec jbSpec) {
 		spec.random = true
 		jbBurst(b, jbOpenRaw(b, spec.writers), spec)
+	})
+}
+
+// BenchmarkRawRandomOneFile is RawRandom with its writers sharing one file,
+// each at its own region: the twin of J1's one-stream random rows.
+func BenchmarkRawRandomOneFile(b *testing.B) {
+	jbForEachMode(b, jbPatterns, func(b *testing.B, spec jbSpec) {
+		spec.random = true
+		jbBurst(b, &jbOneFile{jbRaw: jbOpenRaw(b, 1), writers: spec.writers}, spec)
+	})
+}
+
+// BenchmarkRawWriteAtP99 twins BenchmarkJ1_WriteAtP99: the same block sizes,
+// writer counts and streams' file counts, one raw file per writer.
+func BenchmarkRawWriteAtP99(b *testing.B) {
+	jbWriteAtP99(b, func(b *testing.B, _, writers int) jbSink {
+		return jbOpenRaw(b, writers)
 	})
 }
 

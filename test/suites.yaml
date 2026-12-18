@@ -424,7 +424,7 @@ suites:
       # The bench pattern's quotes rule out the flow style shellcheck's and engine-bench's
       # single-quoted lines use, so the entry takes the literal block the shellcheck one does.
       - sh: |
-          test -n "$DITTOFS_BENCH_DIR" || { echo "set DITTOFS_BENCH_DIR to a directory on the device under test" >&2; exit 2; }; n=10; test -z "$JOURNAL_BENCH_COUNT" || n=$JOURNAL_BENCH_COUNT; case $n in [!1-9]*|*[!0-9]*) echo "JOURNAL_BENCH_COUNT must be a number of 1 or more, without a leading zero" >&2; exit 2;; esac; go test -count=$n -benchtime=1x -timeout=290m -tags=journal_conformance,journal_bench -run ^$ -bench '^Benchmark(J[1-9]_|Raw)' ./pkg/journal/conformance/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; test $s -ne 0 || grep -q '^BenchmarkJ' {out}/bench.txt || { echo "no BenchmarkJ benchmark ran" >&2; exit 2; }; exit $s
+          test -n "$DITTOFS_BENCH_DIR" || { echo "set DITTOFS_BENCH_DIR to a directory on the device under test" >&2; exit 2; }; n=10; test -z "$JOURNAL_BENCH_COUNT" || n=$JOURNAL_BENCH_COUNT; case $n in [!1-9]*|*[!0-9]*) echo "JOURNAL_BENCH_COUNT must be a number of 1 or more, without a leading zero" >&2; exit 2;; esac; go test -count=$n -benchtime=1x -timeout=290m -tags=journal_conformance,journal_bench -run ^$ -bench '^Benchmark(J[1-9]_|Raw|Stats)' ./pkg/journal/conformance/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; test $s -ne 0 || grep -q '^BenchmarkJ' {out}/bench.txt || { echo "no BenchmarkJ benchmark ran" >&2; exit 2; }; exit $s
     tier: manual
     timeout: { test: 300m, cell: 310m }
   # The engine's conformance checks, behind their own tag for the same reason: they run
@@ -1290,9 +1290,9 @@ suites:
   # .metrics) for dt history, and {out} keeps each group's bench.txt-shaped file (for
   # benchstat), its cpu, mutex, block and heap profiles, and meta.txt (toolchain, filesystem
   # and mount options, the device's raw fsync probe). One test per group because the reader
-  # reads per named test; test/journal/bench-data.sh runs it. j1 is split into j1a and j1b
-  # so each stays under the test limit on a loaded host; the hand run's j1 keeps the whole
-  # group. Four tests at the 30m test limit need the 120m cell. DITTOFS_BENCH_DIR,
+  # reads per named test; test/journal/bench-data.sh runs it. j1 is split into j1a, j1b and
+  # j1c so each stays under the test limit on a loaded host; the hand run's j1 keeps the whole
+  # group. Five tests at the 30m test limit need the 150m cell. DITTOFS_BENCH_DIR,
   # unset being exit 2 as journal-bench's, is the host's data drive
   # below, which the host owner confirmed.
   # needs host:dedicated, not a shared runner, whose busy neighbours' noise the throughput
@@ -1318,14 +1318,14 @@ suites:
   # benchmark, which a go-json cell grades as failed.
   journal-bench-data:
     cmd: test/journal/bench-data.sh {test} {out}
-    tests: [j1a, j1b, j2, j3]
+    tests: [j1a, j1b, j1c, j2, j3]
     env: { DITTOFS_BENCH_DIR: /srv/perf/data/journal-bench }
     format: exit
     metrics: go-bench
     tier: nightly
     blocking: false
     needs: [linux, host:dedicated]
-    timeout: { test: 30m, cell: 120m }
+    timeout: { test: 30m, cell: 150m }
   # RFC 20 §6.10's end-to-end benchmark over NFS on the dedicated host: DittoFS's NFS adapter
   # against the kernel's NFS server, GETATTR and LOOKUP a second through the scripted client,
   # fio's 1 MiB sequential throughput on NFSv3 and NFSv4.1 with nconnect 1 and 4, a 4 KiB write's

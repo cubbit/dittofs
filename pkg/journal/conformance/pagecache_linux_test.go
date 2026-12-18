@@ -18,6 +18,9 @@ import (
 // this package may not import golang.org/x/sys, which does.
 const fadvDontNeed = 4
 
+// pageCacheSupported is a no-op where the page-cache checks run.
+func pageCacheSupported(testing.TB) {}
+
 // evictPages drops every clean cached page of the regular files under root,
 // the state memory pressure, a restart or a recycled segment's age leaves them
 // in. The journal syncs a spare when it makes it, so all a spare's pages are
