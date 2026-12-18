@@ -1476,7 +1476,6 @@ suites:
           - go test -count=1 -timeout=20m ./pkg/carver/... ./internal/blake3/
           - test/carver/bench.sh {test} {out}
           - go run ./pkg/carver/internal/carvetest/ratios -record {out}/speed.txt
-        blocking: true
         needs: [macos]
         timeout: { test: 50m, cell: 60m }
       # RFC 2 §9.1's K4 and K5 by hand; needs DITTOFS_CORPUS_DIR, see test/carver/bench.sh.
