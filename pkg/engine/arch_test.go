@@ -28,8 +28,9 @@ var archTable = []archtest.Row{
 			"pkg/workqueue",
 			"internal/statfs",
 			"pkg/engine/offload",
-			// Through the offload pipeline only: the direct-import rule
-			// keeps the engine's own files off the carver.
+			// Admitted ahead for the offload pipeline's carver port, which
+			// nothing imports yet; the direct-import rule keeps the engine's
+			// own files off the carver.
 			"pkg/carver",
 			"pkg/carver/internal/params",
 		},
@@ -124,8 +125,8 @@ func TestImportWalkRefusesImplementations(t *testing.T) {
 		t.Errorf("offload's violations: got %q, want %q", got, want)
 	}
 
-	// The engine reaches the carver's root through the pipeline, as it
-	// imports it.
+	// The engine may reach the carver's root through the pipeline, once the
+	// pipeline's carver port imports it.
 	through := archtest.Graph{
 		Roots:   []string{m("pkg/engine")},
 		Imports: map[string][]string{m("pkg/engine"): {m("pkg/engine/offload")}, m("pkg/engine/offload"): {m("pkg/carver")}, m("pkg/carver"): {m("pkg/carver/internal/params")}},

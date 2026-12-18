@@ -20,9 +20,10 @@ type Deps struct {
 }
 
 // Pass is one pass over one share's files, as its caller hands it to Run.
+// Every field is set; Run checks none of them.
 type Pass struct {
-	Files        []entity.FileID
-	Limit, Widen int64 // the bounds handed to OffloadMany
+	Files        []entity.FileID // the share's own: Capture commits them under its binding
+	Limit, Widen int64           // the bounds handed to OffloadMany
 
 	// Capture takes the files' guards in file-identity order, syncs them and
 	// commits their pending existence, and answers each file's Through, the
