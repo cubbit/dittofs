@@ -593,13 +593,14 @@ func checkBaseVersion(proto, envVers string, gen int) error {
 		return err
 	}
 	o := pr.MountOption("vers")
-	if o == nil || envVers == o.Default {
+	if o == nil || gen < o.Since || envVers == o.Default {
 		return nil
 	}
+	prev := o.Since - 1
 	if envVers == "" {
-		return fmt.Errorf("NFS fixture has no recorded --vers; generator %d needs a --vers %s fixture (use --gen 5, or bring the fixture up with --vers %s)", gen, o.Default, o.Default)
+		return fmt.Errorf("NFS fixture has no recorded --vers; generator %d needs a --vers %s fixture (use --gen %d, or bring the fixture up with --vers %s)", gen, o.Default, prev, o.Default)
 	}
-	return fmt.Errorf("NFS fixture is --vers %q; generator %d draws the version in the plan and needs a --vers %s base (use --gen 5, or a --vers %s fixture)", envVers, gen, o.Default, o.Default)
+	return fmt.Errorf("NFS fixture is --vers %q; generator %d draws the version in the plan and needs a --vers %s base (use --gen %d, or a --vers %s fixture)", envVers, gen, o.Default, prev, o.Default)
 }
 
 // failureMeta is the report header a divergence needs beyond the result itself.

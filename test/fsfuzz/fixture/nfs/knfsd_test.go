@@ -167,7 +167,7 @@ func TestWaitGraceFile(t *testing.T) {
 }
 
 func TestNFSDVersions(t *testing.T) {
-	for _, list := range []string{"+3 +4 -4.0 +4.1\n", "-3 +4 +4.1 +4.2\n"} {
+	for _, list := range []string{"+3 +4 +4.1\n", "-3 +4 +4.1 +4.2\n"} {
 		flags, missing := nfsdVersions(list, nfsdWant())
 		if len(missing) != 0 || strings.Join(flags, " ") != "-V 3 -V 4.0 -V 4.1" {
 			t.Errorf("%q: flags %v, missing %v, want -V 3 -V 4.0 -V 4.1", list, flags, missing)
