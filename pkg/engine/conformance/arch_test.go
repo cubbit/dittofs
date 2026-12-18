@@ -16,6 +16,7 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"io/fs"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -24,9 +25,16 @@ import (
 // The engine's package, type-checked from its source, test files left out.
 func enginePackage(t *testing.T) (*token.FileSet, []*ast.File, *types.Package, *types.Info) {
 	t.Helper()
-	bp, err := build.ImportDir("..", 0)
+	return packageAt(t, "..")
+}
+
+// packageAt is the package in dir, type-checked from its source, test files
+// left out, with each of planted, a file's source, checked beside them.
+func packageAt(t *testing.T, dir string, planted ...string) (*token.FileSet, []*ast.File, *types.Package, *types.Info) {
+	t.Helper()
+	bp, err := build.ImportDir(dir, 0)
 	if err != nil {
-		t.Fatalf("the engine's package: %v", err)
+		t.Fatalf("the package in %s: %v", dir, err)
 	}
 	fset := token.NewFileSet()
 	var files []*ast.File
@@ -37,8 +45,39 @@ func enginePackage(t *testing.T) (*token.FileSet, []*ast.File, *types.Package, *
 		}
 		files = append(files, f)
 	}
+	for i, src := range planted {
+		f, err := parser.ParseFile(fset, fmt.Sprintf("planted%d.go", i), src, 0)
+		if err != nil {
+			t.Fatalf("parse the planted source: %v", err)
+		}
+		files = append(files, f)
+	}
 	pkg, info := typeCheck(t, fset, files)
 	return fset, files, pkg, info
+}
+
+// productionPackages is every directory under the engine's holding a
+// production package: the test fixture and this package are the tests'.
+func productionPackages(t *testing.T) []string {
+	t.Helper()
+	var dirs []string
+	err := filepath.WalkDir("..", func(dir string, d fs.DirEntry, err error) error {
+		if err != nil || !d.IsDir() {
+			return err
+		}
+		switch d.Name() {
+		case "testdata", "enginetest", "conformance":
+			return filepath.SkipDir
+		}
+		if bp, err := build.ImportDir(dir, 0); err == nil && len(bp.GoFiles) > 0 {
+			dirs = append(dirs, dir)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk the engine's packages: %v", err)
+	}
+	return dirs
 }
 
 // sourcePackage type-checks src, one file of a package importing only the
@@ -128,9 +167,22 @@ func use(d Deps) {
 		t.Fatalf("seeded source: uncalled %v, want %v", got, want)
 	}
 
-	_, files, pkg, info := enginePackage(t)
-	if got := uncalled(files, pkg, info); len(got) > 0 {
-		t.Errorf("the engine never calls %d declared methods: %v", len(got), got)
+	// A method planted on a port of the offload pipeline, a package of its
+	// own, is reported there: the walk reaches every production package.
+	_, files, pkg, info := packageAt(t, "../offload", "package offload\ntype Store interface{ Covering() }\n")
+	if got, want := uncalled(files, pkg, info), []string{"Store.Covering"}; !slices.Equal(got, want) {
+		t.Fatalf("offload with a planted port: uncalled %v, want %v", got, want)
+	}
+
+	dirs := productionPackages(t)
+	if !slices.Contains(dirs, filepath.Join("..", "offload")) {
+		t.Fatalf("the production packages %v leave out offload", dirs)
+	}
+	for _, dir := range dirs {
+		_, files, pkg, info := packageAt(t, dir)
+		if got := uncalled(files, pkg, info); len(got) > 0 {
+			t.Errorf("%s never calls %d declared methods: %v", pkg.Path(), len(got), got)
+		}
 	}
 }
 

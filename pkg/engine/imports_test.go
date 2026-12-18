@@ -64,16 +64,22 @@ var allowed = map[string][]string{
 	// material errors a fetch ends with, both contracts; its unit tests fetch
 	// through RFC 3's syncer over the codec over that store, the codec's
 	// chain over RFC 5's in-memory key provider.
-	module + "pkg/remote":                   {".", "enginetest", "conformance", unitTests},
+	module + "pkg/remote":                   {".", "enginetest", "conformance", "offload", unitTests},
 	module + "pkg/remote/memory":            {"enginetest", "conformance", unitTests},
 	module + "pkg/remote/codec":             {unitTests},
 	module + "pkg/syncer/pool":              {unitTests},
-	module + "pkg/transform":                {unitTests},
+	module + "pkg/transform":                {"offload", unitTests},
 	module + "pkg/transform/chain":          {unitTests},
 	module + "pkg/transform/encrypt/aesgcm": {unitTests},
 	module + "pkg/transform/keys":           {".", unitTests},
 	module + "pkg/transform/keystest":       {unitTests},
 	module + "internal/archtest":            {internalTests},
+	// The offload pipeline's ports are typed over the components' contracts:
+	// the carver's root, whose settings it holds sealed, and the transform
+	// chain's, never the carver's cut or fold, the chain's stages or the
+	// remote store's codec (RFC 8 §2.8). The carver's internal parameters,
+	// which its root reaches, Go's internal rule keeps out of a direct import.
+	module + "pkg/carver": {"offload"},
 	// The operation sequence harness that the engine's fuzz target runs under.
 	module + "test/fuzz": {unitTests},
 	// The engine reads free space through the system packages' statfs and
@@ -180,6 +186,9 @@ func TestImportRuleRefusesFilesystemAndOpenState(t *testing.T) {
 // forbidden returns why the package at rel, a slash-separated path relative
 // to this directory, may not import path, or "" when it may.
 func forbidden(rel, path string) string {
+	if rel == "offload" && path == "os" {
+		return "the offload pipeline persists nothing of its own"
+	}
 	first, _, _ := strings.Cut(path, "/")
 	if !strings.Contains(first, ".") || within(path, module+"pkg/engine") {
 		return ""
@@ -226,6 +235,41 @@ func packageImports(t *testing.T, dir string) (imports, internal, xtest []string
 		}
 	}
 	return imports, pkg.TestImports, pkg.XTestImports
+}
+
+// TestImportRuleKeepsOffloadOnContracts pins the offload pipeline's row: its
+// production files take the components' contracts and refuse their
+// implementations and os, which its tests may import.
+func TestImportRuleKeepsOffloadOnContracts(t *testing.T) {
+	for _, c := range []struct {
+		path    string
+		allowed bool
+	}{
+		{module + "pkg/carver", true},
+		{module + "pkg/carver/carve", false},
+		{module + "pkg/carver/assembler", false},
+		{module + "pkg/transform", true},
+		{module + "pkg/transform/chain", false},
+		{module + "pkg/remote", true},
+		{module + "pkg/remote/codec", false},
+		{module + "pkg/syncer", true},
+		{module + "pkg/syncer/pool", false},
+		{module + "pkg/journal", true},
+		{module + "pkg/workqueue", true},
+		{module + "pkg/metadata", false},
+		{"os", false},
+		{"context", true},
+	} {
+		if got := forbidden("offload", c.path) == ""; got != c.allowed {
+			t.Errorf("offload importing %s: allowed %v, want %v", c.path, got, c.allowed)
+		}
+	}
+	if why := forbidden("offload_test", "os"); why != "" {
+		t.Errorf("offload's tests may not import os: %s", why)
+	}
+	if forbidden(".", module+"pkg/carver") == "" {
+		t.Errorf("the engine's own files may import the carver's root, want only offload")
+	}
 }
 
 // TestImportRuleKeepsTheCompositionInTests pins that the unit composition's
