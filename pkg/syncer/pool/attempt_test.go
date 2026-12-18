@@ -283,7 +283,7 @@ func TestUploadLeavesNoTryOrWatchdogBehind(t *testing.T) {
 		if err := e.f.Upload(t.Context(), p.Name, 1, r.wrap(p.Attempt)); err != nil {
 			t.Fatalf("Upload = %v, want nil", err)
 		}
-		calls, puts := r.entered.Load(), len(e.mem.Load().Calls)
+		calls, puts := r.entered.Load(), callsOf(e.mem, "put")
 		if calls != 3 || r.returned.Load() != calls {
 			t.Errorf("calls of attempt entered %d, returned %d at Upload's return, want 3 and 3", calls, r.returned.Load())
 		}
@@ -296,8 +296,8 @@ func TestUploadLeavesNoTryOrWatchdogBehind(t *testing.T) {
 		if got := r.entered.Load(); got != calls {
 			t.Errorf("calls of attempt after Upload returned and an hour passed = %d, want %d", got, calls)
 		}
-		if got := len(e.mem.Load().Calls); got != puts {
-			t.Errorf("store calls after Upload returned = %d, want %d", got, puts)
+		if got := callsOf(e.mem, "put"); got != puts {
+			t.Errorf("store puts after Upload returned = %d, want %d", got, puts)
 		}
 	})
 }

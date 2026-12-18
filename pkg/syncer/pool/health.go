@@ -241,7 +241,15 @@ func readmit(s dirState, now time.Duration) (dirState, effect) {
 // the cause. A nil *unhealthy is a healthy direction.
 type unhealthy struct{ err error }
 
-// halfName names direction i of the halves in a health error.
+// dirOf is half i's direction, and halfName its name in a health error.
+func dirOf(i int) remote.Direction {
+	if i == fetchHalf {
+		return remote.DirGet
+	}
+
+	return remote.DirPut
+}
+
 func halfName(i int) string {
 	if i == fetchHalf {
 		return "get"
@@ -251,8 +259,8 @@ func halfName(i int) string {
 }
 
 // step feeds e, at now, to st's direction i under its lock, and publishes the
-// direction's snapshot when its state or its cause changed (D7's read-copy-
-// update: admit and Flow.Health load it and take no lock). It returns the
+// direction's snapshot when its state or its cause changed, a read-copy-
+// update: admit and Flow.Health load it and take no lock. It returns the
 // state before and after.
 func (st *store) step(i int, e event, now time.Duration) (before, after dirState) {
 	sh := &st.halves[i]

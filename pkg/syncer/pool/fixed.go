@@ -136,8 +136,3 @@ const (
 	retripWindow  = 60 * time.Second
 	failureWindow = 30 * time.Second
 )
-
-// probeBound bounds each health probe: the first-byte bound, since a probe is
-// one request whose answer is its first byte, so the two cannot drift apart
-// (RFC 3 §2.8, §2.10).
-const probeBound = firstByteBound

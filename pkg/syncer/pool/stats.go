@@ -105,7 +105,7 @@ func (p *pool) Stats() syncer.Stats {
 				Displaced:   r[sched.Displaced].Load(),
 				Evicted:     r[sched.Evicted].Load(),
 				Closed:      r[sched.Closed].Load(),
-				Unhealthy:   sh.unhealthy.Load(),
+				Unhealthy:   sh.refusedUnhealthy.Load(),
 			}
 			ss.ProbeDuration = sh.probeDur.load()
 			h.Stores = append(h.Stores, ss)
