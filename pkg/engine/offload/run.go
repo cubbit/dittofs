@@ -9,9 +9,9 @@ import (
 )
 
 // Run takes one pass's files through the pipeline and answers one result per
-// file of p.Files, in its order. A file is Done when nothing of it is left
-// unreported or its share is removed, and Retry otherwise, its content left
-// Dirty for a later pass:
+// file of p.Files, in its order. Until the pipeline carves, every file is
+// Retry, its content left Dirty for a later pass, unless its share is
+// removed, which ends it Done:
 // the pipeline retries nothing across passes itself. Every state after the
 // capture runs inside the offer's callback, since the offered bytes are
 // readable only there; the registry's release runs when Run returns.
