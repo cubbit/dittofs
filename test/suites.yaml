@@ -150,7 +150,7 @@ suites:
   # strict -test run covers test-only helpers; the baseline suppresses
   # planned-but-unwired findings, keyed by import path and function.
   # decision: blocking, so a new finding reaches develop-status and gets triaged.
-  # decision: nightly, not pr: several minutes over the tree in memory-bounded
+  # decision: nightly, not pr: about a minute over the tree in memory-bounded
   # chunks, and its findings need triage. Overturned if the run fits the pr budget.
   # decision: not in groups.lint, so a local `dt run lint` stays the PR set.
   # Overturned if it joins the PR lint set.

@@ -44,6 +44,10 @@ const baselineHeader = "# Dead code unreachable from every production entry poin
 	"# plus test tags (foundationdb, journal_plant_* and race excluded).\n" +
 	"# Keyed by import path and function name; regenerate with dt deadcode --update.\n"
 
+// minShrinkPercent is the lowest percentage of existing baseline entries an
+// update may keep without ALLOW_SHRINK=1.
+const minShrinkPercent = 80
+
 // Options controls a run.
 type Options struct {
 	Update      bool
@@ -51,7 +55,6 @@ type Options struct {
 	AllowShrink bool
 	ChunkSize   int
 	GOOS        string
-	Tool        []string
 }
 
 type finding struct {
@@ -85,6 +88,18 @@ func Run(ctx context.Context, root string, out, errOut io.Writer, opts Options) 
 		return 1, nil
 	}
 
+	baseline := filepath.Join(root, BaselinePath)
+	existing, err := readBaseline(baseline)
+	missing := errors.Is(err, os.ErrNotExist)
+	if err != nil && !missing {
+		_, _ = fmt.Fprintln(errOut, err)
+		return 2, nil
+	}
+	if !opts.Update && missing {
+		_, _ = fmt.Fprintf(errOut, "deadcode: %s is missing; run dt deadcode --update\n", BaselinePath)
+		return 2, nil
+	}
+
 	module, err := goListModule(ctx, root)
 	if err != nil {
 		_, _ = fmt.Fprintln(errOut, err)
@@ -106,107 +121,40 @@ func Run(ctx context.Context, root string, out, errOut io.Writer, opts Options) 
 	}
 	chunks := splitChunks(packages, roots, opts.ChunkSize)
 
-	loadedCount := map[string]int{}
-	rootCount := map[string]int{}
-	deadCount := map[finding]int{}
+	results := make([]chunkResult, 0, len(chunks))
 	for _, chunk := range chunks {
-		res, err := analyseChunk(ctx, root, module, chunk, opts)
+		res, err := analyseChunk(ctx, root, module, chunk)
 		if err != nil {
 			_, _ = fmt.Fprintln(errOut, err)
 			return 2, nil
 		}
-		for pkg := range res.loaded {
-			loadedCount[pkg]++
-		}
-		for pkg := range res.roots {
-			rootCount[pkg]++
-		}
-		for key := range res.keys {
-			deadCount[key]++
-		}
+		results = append(results, res)
 	}
-	keys := make([]string, 0, len(deadCount))
-	seen := map[string]bool{}
-	for key, dead := range deadCount {
-		need := loadedCount[key.pkg]
-		if key.test {
-			need = rootCount[key.pkg]
-		}
-		if need == 0 {
-			_, _ = fmt.Fprintf(errOut, "deadcode: reported a finding in %s, which go list -deps did not load\n", key.pkg)
-			return 2, nil
-		}
-		if dead > need {
-			_, _ = fmt.Fprintf(errOut, "deadcode: chunk results disagree (%d > %d) on %s %s\n", dead, need, key.pkg, key.fn)
-			return 2, nil
-		}
-		if dead == need {
-			line := key.pkg + "\t" + key.fn
-			if !seen[line] {
-				seen[line] = true
-				keys = append(keys, line)
-			}
-		}
+	keys, err := merge(results)
+	if err != nil {
+		_, _ = fmt.Fprintln(errOut, err)
+		return 2, nil
 	}
-	slices.Sort(keys)
-	baseline := filepath.Join(root, BaselinePath)
 
 	if opts.Update {
-		existing, err := readBaseline(baseline)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return 2, err
-		}
-		if len(keys) == 0 && !opts.AllowEmpty {
-			_, _ = fmt.Fprintln(errOut, "refusing to write an empty baseline; set ALLOW_EMPTY=1 if the tree really has no dead code")
+		if msg := updateGuard(keys, existing, opts.AllowEmpty, opts.AllowShrink); msg != "" {
+			_, _ = fmt.Fprintln(errOut, msg)
 			return 1, nil
-		}
-		if len(existing) > 0 && len(keys)*5 < len(existing)*4 && !opts.AllowShrink {
-			_, _ = fmt.Fprintf(errOut, "refusing to shrink the baseline from %d to %d entries; set ALLOW_SHRINK=1 to override\n", len(existing), len(keys))
-			return 1, nil
-		}
-		var b bytes.Buffer
-		b.WriteString(baselineHeader)
-		for _, line := range keys {
-			b.WriteString(line + "\n")
 		}
 		tmp := baseline + ".tmp"
-		if err := os.WriteFile(tmp, b.Bytes(), 0o644); err != nil {
-			return 2, err
+		if err := os.WriteFile(tmp, renderBaseline(keys), 0o644); err != nil {
+			_, _ = fmt.Fprintln(errOut, err)
+			return 2, nil
 		}
 		if err := os.Rename(tmp, baseline); err != nil {
-			return 2, err
+			_, _ = fmt.Fprintln(errOut, err)
+			return 2, nil
 		}
 		_, _ = fmt.Fprintf(out, "deadcode: wrote %d baseline entries\n", len(keys))
 		return 0, nil
 	}
 
-	existing, err := readBaseline(baseline)
-	if errors.Is(err, os.ErrNotExist) {
-		_, _ = fmt.Fprintf(errOut, "deadcode: %s is missing; run dt deadcode --update\n", BaselinePath)
-		return 2, nil
-	}
-	if err != nil {
-		return 2, err
-	}
-	baseSet := map[string]bool{}
-	for _, k := range existing {
-		baseSet[k] = true
-	}
-	curSet := map[string]bool{}
-	for _, k := range keys {
-		curSet[k] = true
-	}
-	var added, stale []string
-	for _, k := range keys {
-		if !baseSet[k] {
-			added = append(added, k)
-		}
-	}
-	for _, k := range existing {
-		if !curSet[k] {
-			stale = append(stale, k)
-		}
-	}
+	added, stale := compare(keys, existing)
 	if len(added) > 0 || len(stale) > 0 {
 		if len(added) > 0 {
 			_, _ = fmt.Fprintf(out, "deadcode: new finding(s) not in %s:\n", BaselinePath)
@@ -227,9 +175,139 @@ func Run(ctx context.Context, root string, out, errOut io.Writer, opts Options) 
 	return 0, nil
 }
 
+// parseFindings turns one deadcode output into findings keyed by package,
+// function and whether the function is in a _test.go file.
+func parseFindings(module string, out []byte) (map[finding]bool, error) {
+	keys := map[finding]bool{}
+	sc := bufio.NewScanner(bytes.NewReader(out))
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		m := outputLine.FindStringSubmatch(line)
+		if m == nil {
+			return nil, fmt.Errorf("deadcode: unreadable output: %s", line)
+		}
+		file := m[1]
+		dir := filepath.ToSlash(filepath.Dir(file))
+		pkg := module
+		if dir != "." && dir != "" {
+			pkg += "/" + dir
+		}
+		keys[finding{pkg: pkg, fn: m[4], test: strings.HasSuffix(file, "_test.go")}] = true
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	return keys, nil
+}
+
+// merge keeps a finding only when every chunk that loaded its package reported
+// it; a _test.go finding counts only chunks whose roots include the package.
+func merge(chunks []chunkResult) ([]string, error) {
+	loadedCount := map[string]int{}
+	rootCount := map[string]int{}
+	deadCount := map[finding]int{}
+	for _, res := range chunks {
+		for pkg := range res.loaded {
+			loadedCount[pkg]++
+		}
+		for pkg := range res.roots {
+			rootCount[pkg]++
+		}
+		for key := range res.keys {
+			deadCount[key]++
+		}
+	}
+	seen := map[string]bool{}
+	var keys []string
+	for key, dead := range deadCount {
+		need := loadedCount[key.pkg]
+		if key.test {
+			need = rootCount[key.pkg]
+		}
+		if need == 0 {
+			return nil, fmt.Errorf("deadcode: reported a finding in %s, which go list -deps did not load", key.pkg)
+		}
+		if dead > need {
+			return nil, fmt.Errorf("deadcode: chunk results disagree (%d > %d) on %s %s", dead, need, key.pkg, key.fn)
+		}
+		if dead == need {
+			line := key.pkg + "\t" + key.fn
+			if !seen[line] {
+				seen[line] = true
+				keys = append(keys, line)
+			}
+		}
+	}
+	slices.Sort(keys)
+	return keys, nil
+}
+
+// compare returns the keys absent from the baseline and the baseline entries
+// absent from the keys.
+func compare(keys, baseline []string) (added, stale []string) {
+	keySet := map[string]bool{}
+	for _, k := range keys {
+		keySet[k] = true
+	}
+	baseSet := map[string]bool{}
+	for _, k := range baseline {
+		baseSet[k] = true
+	}
+	for _, k := range keys {
+		if !baseSet[k] {
+			added = append(added, k)
+		}
+	}
+	for _, k := range baseline {
+		if !keySet[k] {
+			stale = append(stale, k)
+		}
+	}
+	slices.Sort(added)
+	slices.Sort(stale)
+	return added, stale
+}
+
+// updateGuard returns the refusal message for an unsafe baseline update, or "".
+func updateGuard(keys, existing []string, allowEmpty, allowShrink bool) string {
+	if len(keys) == 0 && !allowEmpty {
+		return "refusing to write an empty baseline; set ALLOW_EMPTY=1 if the tree really has no dead code"
+	}
+	if len(existing) > 0 && len(keys)*100 < len(existing)*minShrinkPercent && !allowShrink {
+		return fmt.Sprintf("refusing to shrink the baseline from %d to %d entries; set ALLOW_SHRINK=1 to override", len(existing), len(keys))
+	}
+	return ""
+}
+
+// renderBaseline formats the header and sorted keys as a baseline file.
+func renderBaseline(keys []string) []byte {
+	var b bytes.Buffer
+	b.WriteString(baselineHeader)
+	for _, line := range keys {
+		b.WriteString(line + "\n")
+	}
+	return b.Bytes()
+}
+
+// childEnv is the short environment the go commands see: no GOFLAGS,
+// GOWORK, GOARCH or GOOS from the caller, and a fixed memory bound.
+func childEnv() []string {
+	var env []string
+	for _, key := range []string{"PATH", "HOME", "TMPDIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "GOROOT", "GOPATH", "GOCACHE", "GOMODCACHE", "GOPROXY", "GOSUMDB", "GONOSUMDB", "GONOPROXY", "GOINSECURE", "GOPRIVATE", "GOTOOLCHAIN", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR", "CC", "CGO_ENABLED"} {
+		if v, ok := os.LookupEnv(key); ok {
+			env = append(env, key+"="+v)
+		}
+	}
+	return append(env, "GOOS=linux", "GOGC=50", "GOWORK=off", "GOENV=off")
+}
+
 func runGo(ctx context.Context, root string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = root
+	cmd.Env = childEnv()
 	out, err := cmd.Output()
 	if err != nil {
 		var ee *exec.ExitError
@@ -304,20 +382,12 @@ func splitChunks(packages []string, roots map[string]bool, size int) [][]string 
 	return chunks
 }
 
-func analyseChunk(ctx context.Context, root, module string, chunk []string, opts Options) (chunkResult, error) {
-	tool := opts.Tool
-	if len(tool) == 0 {
-		tool = []string{"go", "run", "golang.org/x/tools/cmd/deadcode@" + Version}
-	}
-	args := append(slices.Clone(tool[1:]), "-test", "-tags="+Tags)
+func analyseChunk(ctx context.Context, root, module string, chunk []string) (chunkResult, error) {
+	args := []string{"run", "golang.org/x/tools/cmd/deadcode@" + Version, "-test", "-tags=" + Tags}
 	args = append(args, chunk...)
-	cmd := exec.CommandContext(ctx, tool[0], args...)
+	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = root
-	env := os.Environ()
-	if os.Getenv("GOGC") == "" {
-		env = append(env, "GOGC=50")
-	}
-	cmd.Env = env
+	cmd.Env = childEnv()
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
@@ -334,27 +404,11 @@ func analyseChunk(ctx context.Context, root, module string, chunk []string, opts
 	for _, p := range deps {
 		res.loaded[p] = true
 	}
-	sc := bufio.NewScanner(&stdout)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
-		}
-		m := outputLine.FindStringSubmatch(line)
-		if m == nil {
-			return chunkResult{}, fmt.Errorf("deadcode: unreadable output: %s", line)
-		}
-		file := m[1]
-		dir := filepath.ToSlash(filepath.Dir(file))
-		pkg := module
-		if dir != "." && dir != "" {
-			pkg += "/" + dir
-		}
-		res.keys[finding{pkg: pkg, fn: m[4], test: strings.HasSuffix(file, "_test.go")}] = true
-	}
-	if err := sc.Err(); err != nil {
+	keys, err := parseFindings(module, stdout.Bytes())
+	if err != nil {
 		return chunkResult{}, err
 	}
+	res.keys = keys
 	return res, nil
 }
 

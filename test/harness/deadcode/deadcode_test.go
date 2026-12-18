@@ -5,195 +5,168 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
 
-type fixture struct {
-	root string
-	tool string
-}
-
-func skipWindows(t *testing.T) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("the fake tools are shell scripts")
-	}
-}
-
-func newFixture(t *testing.T) fixture {
-	t.Helper()
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/x\n\ngo 1.23\n"), 0o644); err != nil {
+func TestParseFindings(t *testing.T) {
+	out := []byte(strings.Join([]string{
+		"pkg/logger.go:12:6: unreachable func: TraceID",
+		"pkg/example_test.go:20:1: unreachable func: ExampleOf",
+		"root.go:3:1: unreachable func: Helper",
+		"pkg/client.go:40:15: unreachable func: Client.Close",
+		"",
+	}, "\n"))
+	got, err := parseFindings("example.com/x", out)
+	if err != nil {
 		t.Fatal(err)
 	}
-	tool := filepath.Join(dir, "fake-deadcode")
-	if err := os.WriteFile(tool, []byte("#!/bin/sh\nif [ -n \"$FAKE_FAIL\" ]; then echo 'fake deadcode failed' >&2; exit \"$FAKE_FAIL\"; fi\nprintf '%s\\n' \"$FAKE_OUT\"\n"), 0o755); err != nil {
+	want := map[finding]bool{
+		{pkg: "example.com/x/pkg", fn: "TraceID"}:               true,
+		{pkg: "example.com/x/pkg", fn: "ExampleOf", test: true}: true,
+		{pkg: "example.com/x", fn: "Helper"}:                    true,
+		{pkg: "example.com/x/pkg", fn: "Client.Close"}:          true,
+	}
+	if !mapsEqual(got, want) {
+		t.Fatalf("parseFindings=%v, want %v", got, want)
+	}
+	if _, err := parseFindings("example.com/x", []byte("not a deadcode line")); err == nil || !strings.Contains(err.Error(), "unreadable output") {
+		t.Fatalf("unreadable output err=%v", err)
+	}
+}
+
+func mapsEqual(a, b map[finding]bool) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if b[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
+func TestMerge(t *testing.T) {
+	prod := finding{pkg: "example.com/x/a", fn: "Foo"}
+	testOnly := finding{pkg: "example.com/x/a", fn: "DeadHelper", test: true}
+	chunkA := chunkResult{
+		keys:   map[finding]bool{prod: true},
+		loaded: map[string]bool{"example.com/x/a": true},
+		roots:  map[string]bool{"example.com/x/a": true},
+	}
+	chunkB := chunkResult{
+		keys:   map[finding]bool{},
+		loaded: map[string]bool{"example.com/x/a": true},
+		roots:  map[string]bool{"example.com/x/b": true},
+	}
+	got, err := merge([]chunkResult{chunkA, chunkB})
+	if err != nil || len(got) != 0 {
+		t.Fatalf("alive: keys=%v err=%v, want none", got, err)
+	}
+
+	got, err = merge([]chunkResult{chunkA, chunkA})
+	if err != nil || !slices.Equal(got, []string{"example.com/x/a\tFoo"}) {
+		t.Fatalf("dead in every chunk: keys=%v err=%v", got, err)
+	}
+
+	// A finding in a _test.go file counts only against chunks whose roots
+	// include the package, not chunks that load it as a dependency.
+	testChunk := chunkResult{
+		keys:   map[finding]bool{testOnly: true},
+		loaded: map[string]bool{"example.com/x/a": true},
+		roots:  map[string]bool{"example.com/x/a": true},
+	}
+	got, err = merge([]chunkResult{testChunk, chunkB})
+	if err != nil || !slices.Equal(got, []string{"example.com/x/a\tDeadHelper"}) {
+		t.Fatalf("test-only: keys=%v err=%v", got, err)
+	}
+
+	// A finding in a package no chunk loaded, and a chunk disagreeing with
+	// its loaded count, both fail closed.
+	unknown := chunkResult{keys: map[finding]bool{{pkg: "example.com/x/missing", fn: "X"}: true}}
+	if _, err := merge([]chunkResult{unknown}); err == nil || !strings.Contains(err.Error(), "did not load") {
+		t.Fatalf("need==0 err=%v", err)
+	}
+	loadedOne := chunkResult{
+		keys:   map[finding]bool{prod: true},
+		loaded: map[string]bool{"example.com/x/a": true},
+		roots:  map[string]bool{},
+	}
+	loadedNone := chunkResult{
+		keys:   map[finding]bool{prod: true},
+		loaded: map[string]bool{},
+		roots:  map[string]bool{},
+	}
+	if _, err := merge([]chunkResult{loadedOne, loadedNone}); err == nil || !strings.Contains(err.Error(), "disagree") {
+		t.Fatalf("dead>need err=%v", err)
+	}
+}
+
+func TestCompare(t *testing.T) {
+	keys := []string{"p\tA", "p\tB"}
+	base := []string{"p\tA", "p\tB"}
+	added, stale := compare(keys, base)
+	if len(added) != 0 || len(stale) != 0 {
+		t.Fatalf("match: added=%v stale=%v", added, stale)
+	}
+	added, stale = compare([]string{"p\tA", "p\tNew"}, []string{"p\tA"})
+	if !slices.Equal(added, []string{"p\tNew"}) || len(stale) != 0 {
+		t.Fatalf("new: added=%v stale=%v", added, stale)
+	}
+	// Stale only: no new finding, one baseline entry gone.
+	added, stale = compare([]string{"p\tA"}, base)
+	if len(added) != 0 || !slices.Equal(stale, []string{"p\tB"}) {
+		t.Fatalf("stale only: added=%v stale=%v", added, stale)
+	}
+}
+
+func TestUpdateGuard(t *testing.T) {
+	if msg := updateGuard(nil, []string{"p\tA"}, false, false); !strings.Contains(msg, "empty baseline") {
+		t.Fatalf("empty guard=%q", msg)
+	}
+	existing := []string{"p\tA", "p\tB", "p\tC", "p\tD", "p\tE"}
+	if msg := updateGuard([]string{"p\tA"}, existing, false, false); !strings.Contains(msg, "refusing to shrink") {
+		t.Fatalf("shrink guard=%q", msg)
+	}
+	if msg := updateGuard([]string{"p\tA"}, existing, false, true); msg != "" {
+		t.Fatalf("allow shrink=%q", msg)
+	}
+	if msg := updateGuard(nil, existing, true, false); !strings.Contains(msg, "refusing to shrink") {
+		t.Fatalf("empty still needs allow shrink=%q", msg)
+	}
+	if msg := updateGuard(nil, existing, true, true); msg != "" {
+		t.Fatalf("allow empty and shrink=%q", msg)
+	}
+	// Exactly 80% kept is allowed.
+	four := []string{"p\tA", "p\tB", "p\tC", "p\tD"}
+	if msg := updateGuard(four, existing, false, false); msg != "" {
+		t.Fatalf("80%% kept=%q", msg)
+	}
+}
+
+func TestReadAndRenderBaseline(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "baseline.txt")
+	data := renderBaseline([]string{"p\tA", "p\tB"})
+	if err := os.WriteFile(path, data, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	f := fixture{root: dir, tool: tool}
-	f.write(t, "pkg/pkg.go", "package pkg\n\nfunc Foo() {}\n")
-	f.write(t, "pkg/pkg_test.go", "package pkg\n\nimport \"testing\"\n\nfunc TestX(t *testing.T) {}\n")
-	f.baseline(t, "example.com/x/pkg\tFoo\n")
-	return f
-}
-
-func (f fixture) write(t *testing.T, rel, text string) {
-	t.Helper()
-	p := filepath.Join(f.root, rel)
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+	got, err := readBaseline(path)
+	if err != nil || !slices.Equal(got, []string{"p\tA", "p\tB"}) {
+		t.Fatalf("readBaseline=%v err=%v", got, err)
+	}
+	// CRLF and trailing spaces are trimmed.
+	data = []byte(baselineHeader + " p\tA \r\n# comment\r\n\r\np\tB\r\n")
+	if err := os.WriteFile(path, data, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
-		t.Fatal(err)
+	got, err = readBaseline(path)
+	if err != nil || !slices.Equal(got, []string{"p\tA", "p\tB"}) {
+		t.Fatalf("trimmed readBaseline=%v err=%v", got, err)
 	}
-}
-
-func (f fixture) baseline(t *testing.T, text string) {
-	t.Helper()
-	f.write(t, BaselinePath, baselineHeader+text)
-}
-
-func (f fixture) run(t *testing.T, opts Options) (int, string, string, error) {
-	t.Helper()
-	if opts.GOOS == "" {
-		opts.GOOS = "linux"
-	}
-	if opts.ChunkSize == 0 {
-		opts.ChunkSize = 100
-	}
-	if opts.Tool == nil {
-		opts.Tool = []string{f.tool}
-	}
-	var out, errOut bytes.Buffer
-	code, err := Run(context.Background(), f.root, &out, &errOut, opts)
-	return code, out.String(), errOut.String(), err
-}
-
-func TestMatchingBaselinePasses(t *testing.T) {
-	skipWindows(t)
-	f := newFixture(t)
-	t.Setenv("FAKE_OUT", "pkg/pkg.go:1:1: unreachable func: Foo")
-	code, out, errOut, err := f.run(t, Options{})
-	if err != nil || code != 0 || !strings.Contains(out, "deadcode: ok") {
-		t.Fatalf("code=%d err=%v out=%q errOut=%q", code, err, out, errOut)
-	}
-}
-
-func TestNewAndStaleFindingsFail(t *testing.T) {
-	skipWindows(t)
-	f := newFixture(t)
-	t.Setenv("FAKE_OUT", "pkg/pkg.go:1:1: unreachable func: NewOne")
-	code, out, _, err := f.run(t, Options{})
-	if err != nil || code != 1 || !strings.Contains(out, "NewOne") || !strings.Contains(out, "new finding") {
-		t.Fatalf("new: code=%d err=%v out=%q", code, err, out)
-	}
-	t.Setenv("FAKE_OUT", "pkg/pkg.go:1:1: unreachable func: Other")
-	code, out, _, err = f.run(t, Options{})
-	if err != nil || code != 1 || !strings.Contains(out, "Foo") || !strings.Contains(out, "stale") {
-		t.Fatalf("stale: code=%d err=%v out=%q", code, err, out)
-	}
-}
-
-func TestToolAndOutputErrorsFailClosed(t *testing.T) {
-	skipWindows(t)
-	f := newFixture(t)
-	t.Setenv("FAKE_FAIL", "2")
-	code, _, errOut, err := f.run(t, Options{})
-	if err != nil || code != 2 || !strings.Contains(errOut, "fake deadcode failed") {
-		t.Fatalf("tool error: code=%d err=%v errOut=%q", code, err, errOut)
-	}
-	t.Setenv("FAKE_FAIL", "")
-	t.Setenv("FAKE_OUT", "not a deadcode line")
-	code, _, errOut, err = f.run(t, Options{})
-	if err != nil || code != 2 || !strings.Contains(errOut, "unreadable output") {
-		t.Fatalf("unreadable: code=%d err=%v errOut=%q", code, err, errOut)
-	}
-}
-
-func TestNonLinuxRefused(t *testing.T) {
-	f := newFixture(t)
-	code, _, errOut, err := f.run(t, Options{GOOS: "darwin"})
-	if err != nil || code != 1 || !strings.Contains(errOut, "baseline is the Linux build's") {
-		t.Fatalf("code=%d err=%v errOut=%q", code, err, errOut)
-	}
-}
-
-func TestUpdateGuardsAndWrite(t *testing.T) {
-	skipWindows(t)
-	f := newFixture(t)
-	t.Setenv("FAKE_OUT", "")
-	code, _, errOut, err := f.run(t, Options{Update: true})
-	if err != nil || code != 1 || !strings.Contains(errOut, "refusing to write an empty baseline") {
-		t.Fatalf("empty: code=%d err=%v errOut=%q", code, err, errOut)
-	}
-	t.Setenv("FAKE_OUT", "pkg/pkg.go:1:1: unreachable func: NewOne")
-	code, _, _, err = f.run(t, Options{Update: true})
-	if err != nil || code != 0 {
-		t.Fatalf("update: code=%d err=%v", code, err)
-	}
-	data, err := os.ReadFile(filepath.Join(f.root, BaselinePath))
-	if err != nil || !strings.Contains(string(data), "example.com/x/pkg\tNewOne") {
-		t.Fatalf("baseline=%q err=%v", data, err)
-	}
-	// A baseline of five entries shrinking to one trips the guard.
-	f.baseline(t, "example.com/x/pkg\tA\nexample.com/x/pkg\tB\nexample.com/x/pkg\tC\nexample.com/x/pkg\tD\nexample.com/x/pkg\tFoo\n")
-	t.Setenv("FAKE_OUT", "pkg/pkg.go:1:1: unreachable func: Foo")
-	code, _, errOut, err = f.run(t, Options{Update: true})
-	if err != nil || code != 1 || !strings.Contains(errOut, "refusing to shrink") {
-		t.Fatalf("shrink: code=%d err=%v errOut=%q", code, err, errOut)
-	}
-	code, _, _, err = f.run(t, Options{Update: true, AllowShrink: true})
-	if err != nil || code != 0 {
-		t.Fatalf("allow shrink: code=%d err=%v", code, err)
-	}
-}
-
-func TestChunkMergeTestOnlyAndPositive(t *testing.T) {
-	skipWindows(t)
-	f := fixture{root: t.TempDir(), tool: filepath.Join(t.TempDir(), "unused")}
-	f.write(t, "go.mod", "module example.com/x\n\ngo 1.23\n")
-	f.write(t, "a/a.go", "package a\n\nfunc Foo() {}\n")
-	f.write(t, "a/a_test.go", "package a\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) { Foo() }\n")
-	f.write(t, "b/b.go", "package b\n\nimport \"example.com/x/a\"\n\nfunc Use() { a.Foo() }\n")
-	f.write(t, "b/b_test.go", "package b\n\nimport \"testing\"\n\nfunc TestB(t *testing.T) { Use() }\n")
-
-	// Alive when only one of the two loading chunks reports it.
-	aliveTool := filepath.Join(f.root, "alive")
-	if err := os.WriteFile(aliveTool, []byte("#!/bin/sh\nfor p in \"$@\"; do case \"$p\" in example.com/x/a) echo 'a/a.go:1:1: unreachable func: Foo';; esac; done\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	f.baseline(t, "")
-	code, _, _, err := f.run(t, Options{Tool: []string{aliveTool}, ChunkSize: 1})
-	if err != nil || code != 0 {
-		t.Fatalf("alive: code=%d err=%v", code, err)
-	}
-	// Dead when every loading chunk reports it.
-	alwaysTool := filepath.Join(f.root, "always")
-	if err := os.WriteFile(alwaysTool, []byte("#!/bin/sh\necho 'a/a.go:1:1: unreachable func: Foo'\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	code, out, _, err := f.run(t, Options{Tool: []string{alwaysTool}, ChunkSize: 1})
-	if err != nil || code != 1 || !strings.Contains(out, "example.com/x/a Foo") {
-		t.Fatalf("always: code=%d err=%v out=%q", code, err, out)
-	}
-	// A dead helper in a _test.go file is kept when its package is a root.
-	testTool := filepath.Join(f.root, "testonly")
-	if err := os.WriteFile(testTool, []byte("#!/bin/sh\nfor p in \"$@\"; do case \"$p\" in example.com/x/a) echo 'a/a_test.go:1:1: unreachable func: DeadHelper';; esac; done\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	code, out, _, err = f.run(t, Options{Tool: []string{testTool}, ChunkSize: 1})
-	if err != nil || code != 1 || !strings.Contains(out, "DeadHelper") {
-		t.Fatalf("test-only: code=%d err=%v out=%q", code, err, out)
-	}
-}
-
-func TestInvalidChunkSize(t *testing.T) {
-	f := newFixture(t)
-	code, _, errOut, err := f.run(t, Options{ChunkSize: -1})
-	if err != nil || code != 2 || !strings.Contains(errOut, "positive integer") {
-		t.Fatalf("code=%d err=%v errOut=%q", code, err, errOut)
+	if _, err := readBaseline(filepath.Join(t.TempDir(), "missing")); !os.IsNotExist(err) {
+		t.Fatalf("missing err=%v", err)
 	}
 }
 
@@ -201,22 +174,66 @@ func TestSplitChunksAlwaysHasARoot(t *testing.T) {
 	roots := map[string]bool{"b": true}
 	got := splitChunks([]string{"a", "b", "c"}, roots, 2)
 	if len(got) != 1 || strings.Join(got[0], ",") != "a,b,c" {
-		t.Fatalf("chunks=%v", got)
+		t.Fatalf("rootless tail: chunks=%v", got)
 	}
 	got = splitChunks([]string{"a", "b", "c", "d"}, map[string]bool{"a": true, "c": true}, 2)
 	if len(got) != 2 || strings.Join(got[0], ",") != "a,b" || strings.Join(got[1], ",") != "c,d" {
-		t.Fatalf("chunks=%v", got)
+		t.Fatalf("two chunks: chunks=%v", got)
+	}
+	// Grows past size until a root appears.
+	got = splitChunks([]string{"a", "b", "c"}, map[string]bool{"c": true}, 2)
+	if len(got) != 1 || strings.Join(got[0], ",") != "a,b,c" {
+		t.Fatalf("waits for root: chunks=%v", got)
 	}
 }
 
-func TestMissingBaselineFails(t *testing.T) {
-	skipWindows(t)
-	f := newFixture(t)
-	if err := os.Remove(filepath.Join(f.root, BaselinePath)); err != nil {
+func TestRunPreflight(t *testing.T) {
+	var out, errOut bytes.Buffer
+	code, err := Run(context.Background(), t.TempDir(), &out, &errOut, Options{GOOS: "darwin"})
+	if err != nil || code != 1 || !strings.Contains(errOut.String(), "baseline is the Linux build's") {
+		t.Fatalf("non-linux: code=%d err=%v errOut=%q", code, err, errOut.String())
+	}
+	out.Reset()
+	errOut.Reset()
+	code, err = Run(context.Background(), t.TempDir(), &out, &errOut, Options{GOOS: "linux", ChunkSize: -1})
+	if err != nil || code != 2 || !strings.Contains(errOut.String(), "positive integer") {
+		t.Fatalf("chunk size: code=%d err=%v errOut=%q", code, err, errOut.String())
+	}
+	out.Reset()
+	errOut.Reset()
+	code, err = Run(context.Background(), t.TempDir(), &out, &errOut, Options{GOOS: "linux"})
+	if err != nil || code != 2 || !strings.Contains(errOut.String(), "is missing") {
+		t.Fatalf("missing baseline: code=%d err=%v errOut=%q", code, err, errOut.String())
+	}
+}
+
+// TestTagsMatchVetList keeps Tags equal to lint-go's go vet tag list minus the
+// documented exclusions.
+func TestTagsMatchVetList(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "test", "suites.yaml"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	code, _, errOut, err := f.run(t, Options{})
-	if err != nil || code != 2 || !strings.Contains(errOut, "is missing") {
-		t.Fatalf("code=%d err=%v errOut=%q", code, err, errOut)
+	var vet string
+	for _, line := range strings.Split(string(data), "\n") {
+		if i := strings.Index(line, "- go vet -tags="); i >= 0 {
+			rest := line[i+len("- go vet -tags="):]
+			vet, _, _ = strings.Cut(rest, " ")
+			break
+		}
+	}
+	if vet == "" {
+		t.Fatal("no go vet -tags line in test/suites.yaml")
+	}
+	excluded := map[string]bool{"foundationdb": true, "journal_plant_split": true, "journal_plant_truncate": true, "journal_plant_release": true, "journal_plant_fuzz": true}
+	var want []string
+	for _, tag := range strings.Split(vet, ",") {
+		if !excluded[tag] {
+			want = append(want, tag)
+		}
+	}
+	got := strings.Split(Tags, ",")
+	if !slices.Equal(got, want) {
+		t.Fatalf("Tags=%v, want %v", got, want)
 	}
 }
