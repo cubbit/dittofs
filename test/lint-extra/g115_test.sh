@@ -26,6 +26,7 @@ repo() {
 	chmod +x "$dir/test/lint-extra/g115.sh"
 	printf 'baseline\n' >"$dir/.golangci-nightly.yml"
 	git -C "$dir" init -q
+	git -C "$dir" config commit.gpgsign false
 	git -C "$dir" config user.email test@example.com
 	git -C "$dir" config user.name Test
 	git -C "$dir" add -A
@@ -159,6 +160,17 @@ elif ! grep -q 'a baseline rule matches nothing' "$WORK/out"; then
 	fail "unused rule: message missing: $(cat "$WORK/out")"
 else
 	ok "unused rule: fails on Linux with large output"
+fi
+
+# An unused baseline rule also fails in base mode on Linux.
+FAKE_OUT='Skipped 0 issues by rules: [x]' run "$dir" base
+status=$?
+if [ "$status" -eq 0 ]; then
+	fail "base unused rule: exited 0"
+elif [ "$status" -ne 1 ]; then
+	fail "base unused rule: want exit 1, got $status"
+else
+	ok "base unused rule: fails on Linux"
 fi
 
 # A diff-processor warning fails.
