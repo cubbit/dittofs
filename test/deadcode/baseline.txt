@@ -71,6 +71,7 @@ github.com/cubbit/dittofs/internal/logger	TypeStr
 github.com/cubbit/dittofs/internal/logger	UID
 github.com/cubbit/dittofs/internal/logger	Username
 github.com/cubbit/dittofs/internal/logger	With
+github.com/cubbit/dittofs/pkg/engine/enginetest	WithJournalFormatVersion
 github.com/cubbit/dittofs/pkg/journal/conformance	versionAt
 github.com/cubbit/dittofs/pkg/journal/journaltest	FilesOnStream
 github.com/cubbit/dittofs/pkg/metadata/kv/kvtest	NowAcrossStores

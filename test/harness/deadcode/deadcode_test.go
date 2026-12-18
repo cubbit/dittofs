@@ -122,6 +122,20 @@ func TestCompare(t *testing.T) {
 	}
 }
 
+func TestReportComparisonStaleOnlyFails(t *testing.T) {
+	var out, errOut bytes.Buffer
+	code := reportComparison([]string{"p\tA"}, []string{"p\tA", "p\tB"}, &out, &errOut)
+	if code != 1 || !strings.Contains(out.String(), "stale baseline") || strings.Contains(out.String(), "new finding") {
+		t.Fatalf("stale-only: code=%d out=%q errOut=%q", code, out.String(), errOut.String())
+	}
+	out.Reset()
+	errOut.Reset()
+	code = reportComparison([]string{"p\tA", "p\tNew"}, []string{"p\tA"}, &out, &errOut)
+	if code != 1 || !strings.Contains(out.String(), "new finding") || !strings.Contains(out.String(), "p New") {
+		t.Fatalf("new-only: code=%d out=%q errOut=%q", code, out.String(), errOut.String())
+	}
+}
+
 func TestUpdateGuard(t *testing.T) {
 	if msg := updateGuard(nil, []string{"p\tA"}, false, false); !strings.Contains(msg, "empty baseline") {
 		t.Fatalf("empty guard=%q", msg)

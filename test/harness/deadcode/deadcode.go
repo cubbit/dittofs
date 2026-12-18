@@ -154,6 +154,12 @@ func Run(ctx context.Context, root string, out, errOut io.Writer, opts Options) 
 		return 0, nil
 	}
 
+	return reportComparison(keys, existing, out, errOut), nil
+}
+
+// reportComparison writes the baseline diff report and returns the check's exit
+// code: 1 when any finding is new or stale, 0 when they match.
+func reportComparison(keys, existing []string, out, errOut io.Writer) int {
 	added, stale := compare(keys, existing)
 	if len(added) > 0 || len(stale) > 0 {
 		if len(added) > 0 {
@@ -169,10 +175,10 @@ func Run(ctx context.Context, root string, out, errOut io.Writer, opts Options) 
 			}
 		}
 		_, _ = fmt.Fprintf(errOut, "deadcode: wire or delete new findings; run dt deadcode --update only for stale entries\n")
-		return 1, nil
+		return 1
 	}
 	_, _ = fmt.Fprintf(out, "deadcode: ok (%d findings match baseline)\n", len(keys))
-	return 0, nil
+	return 0
 }
 
 // parseFindings turns one deadcode output into findings keyed by package,
