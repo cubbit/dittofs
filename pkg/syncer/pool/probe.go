@@ -12,10 +12,6 @@ import (
 	"github.com/cubbit/dittofs/pkg/syncer"
 )
 
-// checkMembers is the least group a check probe can run in: the called store
-// and one other member to check.
-const checkMembers = 2
-
 // groupKey names a shared probe: a non-zero ProbeKey and a direction's half.
 // A store under the zero key has groups of its own, kept in no map.
 type groupKey struct {
@@ -46,7 +42,7 @@ type group struct {
 	rep     *store
 	calling *store
 	cancel  context.CancelFunc
-	done    chan struct{}
+	done    <-chan struct{}
 
 	stop  chan struct{} // closed, under the registry's lock, to end the loop
 	ended chan struct{} // closed once the loop returned
@@ -58,13 +54,7 @@ type group struct {
 // closes, as if that loop's call were this one's.
 func newGroup(clock Clock, i int, st *store, prev <-chan struct{}) *group {
 	g := &group{clock: clock, i: i, members: []*store{st}, rep: st, stop: make(chan struct{}), ended: make(chan struct{})}
-	if prev != nil {
-		g.done = make(chan struct{})
-		go func() {
-			<-prev
-			close(g.done)
-		}()
-	}
+	g.done = prev
 	go g.run()
 	return g
 }
@@ -148,9 +138,9 @@ func (g *group) drain() {
 // and the shared probe moves to the next member. A check that fails, or is
 // not sent behind a hung call, counts for the group: the held failure and
 // every check result go to every member as shared evidence, the held one
-// carrying the failed check's error to every member but the called store. A throttled check
-// is inconclusive and drops the round; so does a check whose store leaves, or
-// whose loop stops, and the next probe then goes at once. So one store's
+// carrying the failed check's error to every member but the called store. A
+// throttled check is inconclusive and drops the round; so does a check whose
+// store leaves, or whose loop stops, and the next probe then goes at once. So one store's
 // prefix never turns, or holds, the whole key unhealthy, and one spurious
 // pass cannot single out the called store during a key-wide outage. The cost
 // is one or two probes per suspected outage, and one check probe per
@@ -212,7 +202,7 @@ func (g *group) round() time.Duration {
 			g.deliver(nil, c, rep)
 		}
 		g.mu.Lock()
-		if g.rep == rep {
+		if g.rep == rep && slices.Contains(g.members, chk) {
 			g.rep = chk
 		}
 		g.mu.Unlock()
@@ -226,7 +216,8 @@ func (g *group) round() time.Duration {
 		rep.step(g.i, event{kind: probeShared, err: err}, g.clock.Elapsed())
 		g.mu.Unlock()
 	}
-	wait := g.deliver(nil, checks[len(checks)-1], rep)
+	g.deliver(nil, checks[len(checks)-1], rep)
+	var wait time.Duration
 	for _, c := range checks {
 		wait = g.deliver(nil, c, skip)
 	}
@@ -342,15 +333,12 @@ func (g *group) sound(st *store) *store {
 }
 
 // suspect reports whether a failure of the shared probe is checked on
-// another member before it counts: one exists, and the failure would turn a
+// another member before it counts: the failure would turn a
 // healthy member, completing its failed run, or hold one that shared
 // evidence turned. A member that ignores shared evidence is neither.
 func (g *group) suspect() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if len(g.members) < checkMembers {
-		return false
-	}
 	for _, m := range g.members {
 		s := m.state(g.i)
 		if !s.byWindow && (s.unhealthy || s.run <= 1-probesToTurn) {

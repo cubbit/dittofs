@@ -706,6 +706,9 @@ func TestOldestStoresPrefixDoesNotHoldTheKey(t *testing.T) {
 		}
 
 		var denied *remote.DeniedError
+		if err := a.f.Health(remote.DirPut); !errors.As(err, &denied) || denied.Cause != remote.CauseAccess {
+			t.Fatalf("a's Health(put) at the turn = %v, want its own access denial", err)
+		}
 		if err := b.f.Health(remote.DirPut); !errors.Is(err, remote.ErrTransient) || errors.As(err, &denied) {
 			t.Fatalf("b's Health(put) = %v, want its own check's transient failure, not a's denial", err)
 		}
@@ -952,6 +955,43 @@ func TestReRegisteringWaitsForTheKeysCancelledProbe(t *testing.T) {
 			t.Errorf("b's put unhealthy: %v", b.f.Health(remote.DirPut))
 		}
 		r.log.noOverlap(t)
+	})
+}
+
+// Close racing an Unregister that is still ending its store's loop, the last
+// of its key, behind a probe a backend holds past its cancel: Close waits for
+// that loop too, so no probe runs once it returned.
+func TestCloseWaitsForALoopUnregisterIsEnding(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		r := newProbeRig(t, 1)
+		deaf := make(chan struct{})
+		var once sync.Once
+		release := func() { once.Do(func() { close(deaf) }) }
+		t.Cleanup(release)
+		a := r.join(t, "a", "g", sharedKey, deaf)
+		r.sleepTo(interval + time.Second)
+		if err := a.f.Close(); err != nil {
+			t.Fatalf("Flow.Close = %v, want nil", err)
+		}
+		left := make(chan error, 1)
+		go func() { left <- r.s.Unregister(a.id) }()
+		synctest.Wait()
+		closed := make(chan error, 1)
+		go func() { closed <- r.s.Close() }()
+		synctest.Wait()
+		select {
+		case err := <-closed:
+			t.Fatalf("Close = %v returned with a's cancelled probe still held, want it to wait", err)
+		default:
+		}
+		release()
+		if err := <-closed; err != nil {
+			t.Fatalf("Close = %v, want nil", err)
+		}
+		if err := <-left; err != nil {
+			t.Fatalf("Unregister(a) = %v, want nil", err)
+		}
 	})
 }
 
