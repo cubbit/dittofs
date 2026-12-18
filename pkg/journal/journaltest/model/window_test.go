@@ -161,7 +161,7 @@ func TestRecordOffloadedChecksAFillOrAMatchingMark(t *testing.T) {
 		t.Fatal("a write's bytes are offloaded past its mark")
 	}
 	m.append(f, &record{kind: kindMark, ext: ext(4, 4), ver: ver(2)})
-	if f.recordOffloaded(write, ext(4, 8)) {
+	if f.recordOffloaded(write, ext(4, 4)) {
 		t.Fatal("a mark of another version offloaded the write")
 	}
 }
