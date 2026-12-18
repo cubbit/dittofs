@@ -18,12 +18,15 @@ package sched
 // so a store sent work at its lowered limit that throttles again is sent
 // half of it. "Completed without throttling" is a transfer that ended in
 // success with no throttling reply: the caller calls Recover only then, and
-// it raises the limit only for a transfer dispatched since the last halving. At
+// it raises the limit only for a transfer dispatched since the last halving,
+// since one in flight at it ran above the lowered limit; were its success to
+// raise it, the limit would climb back while every flow on the store is held
+// in backoff, with nothing dispatched under it. At
 // the cap the limit is inert and only the cap binds, beside another store's
 // waiting work alone, so a lone busy store still holds the whole pool; once
 // lowered below the cap it binds whatever else waits (the bound's rules in
-// caps.go). Revisit the burst's edge if a store is seen to need a second
-// halving from the late replies of one burst.
+// caps.go). Revisit the burst's edge, which Recover's raise follows too, if a
+// store is seen to need a second halving from the late replies of one burst.
 //
 // decision: a half of two workers cannot lower its concurrency by
 // throttling: its cap is one, so the halved limit equals the cap and is
@@ -60,18 +63,10 @@ func (s *Sched) Throttle(e *Entry) (limit int) {
 	return x.bound
 }
 
-// Recover raises the throttle limit of e's store by one, up to the cap, for
-// e's transfer completed without throttling, and returns it: only when e was
-// dispatched since the store's last halving, so it ran under the limit that
-// halving set. A transfer dispatched before it leaves the limit as it is.
-// It returns 0 for an entry never dispatched, or of a removed store.
-//
-// decision: "each transfer that then completes without throttling" counts
-// only a transfer dispatched after the lowering. The transfers in flight at a
-// throttling reply ran above the lowered limit and belong to its burst, as
-// their replies do in Throttle: were their successes to raise it, the limit
-// would climb back while every flow on the store is held in backoff, with
-// nothing dispatched under it.
+// Recover raises the throttle limit of e's store by one, up to the cap, when
+// e was dispatched since the store's last halving, and returns it; 0 for an
+// entry never added, or of a removed store. The caller calls it after Done,
+// so it cannot judge e's state as Throttle does.
 func (s *Sched) Recover(e *Entry) (limit int) {
 	if e.fc == nil {
 		return 0

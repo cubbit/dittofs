@@ -37,9 +37,9 @@ func (r *rig) drain() []*Entry {
 // 48 again throttled while it still holds 96; throttled as it holds 48, 24,
 // 12, 6 and 3, each reached by a dispatch after the last reply, it falls to
 // 24, 12, 6, 3 and 1, and stays at 1. Recover of a transfer dispatched
-// after the last halving raises it one at a time back to the cap of 96 and no further. A limit that halves
-// itself rather than what the store holds stays at 48 for a store holding 8
-// at the cap; this one falls to 4.
+// after the last halving raises it one at a time back to the cap of 96 and
+// no further. A limit that halves itself rather than what the store holds
+// stays at 48 for a store holding 8 at the cap; this one falls to 4.
 func TestThrottleHalvesWhatTheStoreHolds(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -120,9 +120,9 @@ func TestThrottleHalvesWhatTheStoreHolds(t *testing.T) {
 // while every flow is held.
 func TestRecoverRaisesOnlyUnderTheLoweredLimit(t *testing.T) {
 	const (
-		perFlow  = 8 // each flow's transfers in flight
-		lowered  = 2 * perFlow / 2
-		queuedBy = 4 // each flow's transfers queued behind them
+		perFlow  = 8       // each flow's transfers in flight
+		lowered  = perFlow // half the 2*perFlow held
+		queuedBy = 4       // each flow's transfers queued behind them
 	)
 
 	r := newRig(t, 128, 96)
@@ -217,9 +217,9 @@ func TestThrottleLimitInertAtCap(t *testing.T) {
 
 			// Recovered by a transfer dispatched under the lowered limit.
 			if tc.recovers > 0 {
-				after := r.drain()
+				after := r.next()
 				for range tc.recovers {
-					r.s.Recover(after[0])
+					r.s.Recover(after)
 				}
 			}
 
