@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -274,12 +275,17 @@ func (a Adapter) validate(r *refusals) {
 			r.refuse(d.field, "%s is not positive", d.d)
 		}
 	}
+	// The pipeline lowercases a name to match it, so two names that lowercase
+	// alike name one operation; EqualFold differs from that on a few runes.
+	disabled := make(map[string]bool, len(a.DisabledOperations))
 	for i, op := range a.DisabledOperations {
 		field := fmt.Sprintf("DisabledOperations[%d]", i)
 		if op == "" {
 			r.refuse(field, "empty operation name")
-		} else if slices.Contains(a.DisabledOperations[:i], op) {
+		} else if name := strings.ToLower(op); disabled[name] {
 			r.refuse(field, "%q is listed twice", op)
+		} else {
+			disabled[name] = true
 		}
 	}
 }

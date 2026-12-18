@@ -104,6 +104,8 @@ func TestValidateRefusesNamingTheField(t *testing.T) {
 		{"nfs zero read", "ReadTimeout", nfs(func(s *NFS) { s.ReadTimeout = 0 })},
 		{"nfs empty disabled op", "DisabledOperations[0]", nfs(func(s *NFS) { s.DisabledOperations = []string{""} })},
 		{"smb repeated disabled op", "DisabledOperations[1]", smb(func(s *SMB) { s.DisabledOperations = []string{"READ", "READ"} })},
+		{"nfs disabled op repeated in another case", "DisabledOperations[1]", nfs(func(s *NFS) { s.DisabledOperations = []string{"READ", "read"} })},
+		{"nfs disabled op repeated with a dotted capital I", "DisabledOperations[1]", nfs(func(s *NFS) { s.DisabledOperations = []string{"WRITE", "WR\u0130TE"} })},
 		{"nfs empty TLS mode", "TLS.Mode", nfs(func(s *NFS) { s.TLS.Mode = "" })},
 		{"nfs cert with TLS off", "TLS.CertFile", nfs(func(s *NFS) { s.TLS.CertFile = "tls.crt" })},
 		{"nfs key with TLS off", "TLS.KeyFile", nfs(func(s *NFS) { s.TLS.KeyFile = "tls.key" })},
