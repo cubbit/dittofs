@@ -43,6 +43,19 @@ func openSettings() Settings {
 	return s
 }
 
+// TestOpenSettings_SpareStockStaysSmall fails openSettings that leave the
+// production headroom records over the small test cap: the pool would fill
+// hundreds of spares per open and four concurrent opens exceed WaitSpares'
+// backstop on a slow platform.
+func TestOpenSettings_SpareStockStaysSmall(t *testing.T) {
+	const maxSpares = 10
+	s := resolveDefaults(openSettings())
+	targets := buildTargets(s)
+	if got := targets.Content + targets.Headroom + targets.Reserve + targets.Reconcile; got > maxSpares {
+		t.Fatalf("openSettings spare stock = %d segments (%+v), want at most %d", got, targets, maxSpares)
+	}
+}
+
 // openOpts returns the options an open takes: the test clock, the settings, a
 // suitable mount for the platform check — a host's own mount table says
 // nothing about a test's temporary directory, so the real verdict is fed one

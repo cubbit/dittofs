@@ -130,7 +130,7 @@ func (f *assembledJournal) settings(set func(*Settings)) Settings {
 // reads.
 func plantSparePool(t *testing.T, f *assembledJournal, last core.SegmentID) {
 	t.Helper()
-	s := f.settings(nil)
+	s := resolveDefaults(f.settings(nil))
 	targets := buildTargets(s)
 	set := segment.NewSet(core.SegmentCapOf(s), nil)
 	m := segment.NewMaker(f.seam.FS(), set, 1<<40, last, nil)
