@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/journal"
@@ -89,6 +90,24 @@ func TestBytesHiddenByARemovalDoNotBreakTheOrder(t *testing.T) {
 	ok(t, j.WriteAt(shareA, fid(1), 0, fill('A', 10), 0, ver(1), nil))
 	ok(t, j.Deallocate(shareA, fid(1), ext(0, 4), ver(2), nil))
 	ok(t, m.Compare(t.Context(), shareA, modelView{j, shareA}))
+}
+
+// A forget is durable on return: a crash after it keeps the tag dropped,
+// unsynced writes included, and the file can be claimed anew.
+func TestCrashAfterForgetLeavesTheTagDropped(t *testing.T) {
+	m := New()
+	ok(t, m.WriteAt(shareA, fid(1), 0, fill('A', 10), 0, ver(1), nil))
+	ok(t, m.Sync(shareA, []journal.FileID{fid(1)}, nil))
+	ok(t, m.WriteAt(shareA, fid(1), 5, fill('B', 4), 0, ver(2), nil))
+	if got := m.Forget(shareA); !slices.Equal(got, []fileID{fid(1)}) {
+		t.Fatalf("Forget dropped %v, want [%v]", got, fid(1))
+	}
+	ok(t, m.Crash())
+	ok(t, m.Reopen(ver(10)))
+
+	empty := New()
+	ok(t, m.Compare(t.Context(), shareA, modelView{empty, shareA}))
+	ok(t, m.WriteAt(shareA, fid(1), 0, fill('C', 1), 0, ver(11), nil))
 }
 
 // A removal is durable on return, so a crash never undoes it, synced or not.

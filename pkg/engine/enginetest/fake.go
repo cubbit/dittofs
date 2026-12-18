@@ -271,6 +271,9 @@ func (j *FakeJournal) SkipTo(to uint64) {
 func (j *FakeJournal) Stats() journal.Stats {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if j.closed {
+		return journal.Stats{}
+	}
 	s := journal.Stats{
 		Losses:         slices.Clone(j.losses),
 		LossGeneration: j.gen,
@@ -282,11 +285,17 @@ func (j *FakeJournal) Stats() journal.Stats {
 		Recovery:       journal.RecoveryStats{Owed: j.owed, Unaccounted: j.unaccounted, UnnamedDebt: j.unnamed},
 	}
 
-	for tag, n := range j.held {
-		s.Shares[tag] = journal.ShareStats{
-			HeldBytes:  n,
-			DirtyBytes: max(0, n-j.offloaded[tag]),
+	for _, h := range j.handles {
+		if h.closed {
+			continue
 		}
+		s.Shares[h.tag] = journal.ShareStats{Limit: h.limit, ReservedBytes: j.reservedTag[h.tag]}
+	}
+	for tag, n := range j.held {
+		ts := s.Shares[tag]
+		ts.HeldBytes = n
+		ts.DirtyBytes = max(0, n-j.offloaded[tag])
+		s.Shares[tag] = ts
 		s.HeldBytes += n
 	}
 	for tag, n := range j.used {
@@ -483,13 +492,21 @@ func (j *FakeJournal) nextSeq() uint64 {
 
 // Forget drops tag whole: every file of the tag and the bytes it holds. It is
 // refused with ErrHandleOpen while a handle of tag is open, and forgetting a
-// tag that holds nothing succeeds.
-func (j *FakeJournal) Forget(_ context.Context, tag journal.ShareTag) error {
+// tag that holds nothing succeeds. Tag 0 is refused with ErrInvalidSetting, a
+// done context answers its error before anything changes, a read-only journal
+// refuses a tag that holds anything, and the tag leaves the stranded set.
+func (j *FakeJournal) Forget(ctx context.Context, tag journal.ShareTag) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	j.mu.Lock()
 
 	defer j.mu.Unlock()
 
-	if j.closed {
+	switch {
+	case tag == 0:
+		return journal.ErrInvalidSetting
+	case j.closed:
 		return journal.ErrClosed
 	}
 
@@ -497,6 +514,27 @@ func (j *FakeJournal) Forget(_ context.Context, tag journal.ShareTag) error {
 		if h.tag == tag && !h.closed {
 			return journal.ErrHandleOpen
 		}
+	}
+
+	holds := j.held[tag] > 0 || j.used[tag] > 0
+	if !holds {
+		for _, f := range j.files {
+			if f.tag == tag && (len(f.pieces) > 0 || len(f.changes) > 0) {
+				holds = true
+				break
+			}
+		}
+	}
+	if !holds && j.sm != nil {
+		for _, seg := range j.sm.segs {
+			if !seg.retired && (seg.rec[tag] > 0 || seg.unrec[tag] > 0) {
+				holds = true
+				break
+			}
+		}
+	}
+	if holds && j.refusal != nil {
+		return j.refusal
 	}
 
 	for id, f := range j.files {
@@ -507,6 +545,16 @@ func (j *FakeJournal) Forget(_ context.Context, tag journal.ShareTag) error {
 
 	delete(j.held, tag)
 	delete(j.used, tag)
+	delete(j.offloaded, tag)
+	j.stranded = slices.DeleteFunc(j.stranded, func(t journal.ShareTag) bool { return t == tag })
+
+	if j.sm != nil {
+		for _, seg := range j.sm.segs {
+			delete(seg.rec, tag)
+			delete(seg.live, tag)
+			delete(seg.unrec, tag)
+		}
+	}
 
 	return nil
 }

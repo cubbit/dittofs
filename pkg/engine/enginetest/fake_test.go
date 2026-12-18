@@ -404,6 +404,87 @@ func TestFakeReadOnlyEndsAtAReopen(t *testing.T) {
 	}
 }
 
+// A read-only journal refuses Forget of a tag that holds records, leaves the
+// tag and its stranded mark whole, and forgets an empty tag; once writable
+// again, a successful Forget clears the tag's stranded mark.
+func TestFakeForgetOnAReadOnlyJournalAndStrandedTag(t *testing.T) {
+	j, h := fake(t, 0)
+	write(t, h, fileA, 0, "x")
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Strand(1); err != nil {
+		t.Fatal(err)
+	}
+	j.ReadOnly(syscall.EROFS)
+
+	if err := j.Forget(t.Context(), 1); !errors.Is(err, journal.ErrJournalReadOnly) {
+		t.Errorf("Forget of a tag with records on a read-only journal = %v, want ErrJournalReadOnly", err)
+	}
+	if got := j.Stats().Shares[1].HeldBytes; got != 1 {
+		t.Errorf("the refused Forget left held bytes %d, want 1", got)
+	}
+	if got := j.Stranded(); !slices.Equal(got, []journal.ShareTag{1}) {
+		t.Errorf("the refused Forget left stranded %v, want [1]", got)
+	}
+	if err := j.Forget(t.Context(), 2); err != nil {
+		t.Errorf("Forget of an empty tag on a read-only journal = %v, want nil", err)
+	}
+
+	j.Reopen()
+	if err := j.Strand(1); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Forget(t.Context(), 1); err != nil {
+		t.Fatalf("Forget after the reopen: %v", err)
+	}
+	if got := j.Stranded(); len(got) != 0 {
+		t.Errorf("the successful Forget left stranded %v, want none", got)
+	}
+}
+
+// A tag that holds only segment bytes is still held over a read-only Forget,
+// so the fake refuses it as the journal does.
+func TestFakeForgetCountsSegmentOnlyBytesOnAReadOnlyJournal(t *testing.T) {
+	j := NewFakeJournal()
+	if err := j.SetVersionLimit(ver(1 << 40)); err != nil {
+		t.Fatal(err)
+	}
+	j.SegmentCap(100, 0)
+	j.AddEnded(1, 10)
+	j.ReadOnly(syscall.EROFS)
+
+	if err := j.Forget(t.Context(), 1); !errors.Is(err, journal.ErrJournalReadOnly) {
+		t.Errorf("Forget of a tag holding only segment bytes on a read-only journal = %v, want ErrJournalReadOnly", err)
+	}
+	if got := j.Stats().Shares[1].UsedBytes; got != 10 {
+		t.Errorf("the refused Forget left used bytes %d, want 10", got)
+	}
+}
+
+// Forget clears the tag's offloaded bytes, so a later write under the tag
+// reports its own dirty bytes.
+func TestFakeForgetClearsOffloadedBytes(t *testing.T) {
+	j, h := fake(t, 0)
+	write(t, h, fileA, 0, "aa")
+	j.SetOffloaded(1, 2)
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Forget(t.Context(), 1); err != nil {
+		t.Fatal(err)
+	}
+
+	h, err := j.Share(1, 0, journal.Version{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, h, fileB, 0, "bbb")
+	if got := j.Stats().Shares[1]; got.HeldBytes != 3 || got.DirtyBytes != 3 {
+		t.Errorf("after forget and rewrite the tag = %+v, want held and dirty 3", got)
+	}
+}
+
 // A tag's dirty bytes are its held bytes less those marked offloaded, as
 // RFC 1 §3.7 has them (dirty is at most held).
 func TestFakeStatsReportsDirtyBytesBelowHeld(t *testing.T) {

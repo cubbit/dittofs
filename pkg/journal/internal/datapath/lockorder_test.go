@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
+	"github.com/cubbit/dittofs/pkg/journal/internal/durability"
 	"github.com/cubbit/dittofs/pkg/journal/internal/lockorder"
 )
 
@@ -1040,4 +1041,174 @@ func TestRecorderWiring_CallbackUnderHeldAppendReported(t *testing.T) {
 	if !sawCallback {
 		t.Fatalf("no HeldAtCallback report under a held append domain: the callback's check never fired:\n%+v", vs[before:])
 	}
+}
+
+// forgetBarrierPlan parks the first Lock of file before it takes the real
+// append domain, so a test can hold Forget inside its barrier while offers
+// run.
+type forgetBarrierPlan struct {
+	file    core.FileID
+	once    sync.Once
+	reached chan struct{}
+	release chan struct{}
+	locks   atomic.Int64
+}
+
+type forgetBarrierDomains struct {
+	durability.Domains
+	plan *atomic.Pointer[forgetBarrierPlan]
+}
+
+func (d forgetBarrierDomains) Lock(id core.FileID) func() {
+	if p := d.plan.Load(); p != nil && id == p.file {
+		p.locks.Add(1)
+		p.once.Do(func() {
+			close(p.reached)
+			<-p.release
+		})
+	}
+	return d.Domains.Lock(id)
+}
+
+// TestRecorder_ForgetBarrierBesideConcurrentOffers parks Forget inside its
+// barrier and runs offload offers and their reports while it waits there,
+// under the lock-order recorder. Forget's barrier takes each forgotten file's
+// append domain in turn while reports take their own files' domains and the
+// index and capacity locks; the run must record no violation and every call
+// must finish within the watchdog.
+func TestRecorder_ForgetBarrierBesideConcurrentOffers(t *testing.T) {
+	var plan atomic.Pointer[forgetBarrierPlan]
+	c, rec, shares := newRecordedCoreOpts(t, func(o *coreOptions) {
+		o.wrapDomains = func(d durability.Domains) durability.Domains {
+			return forgetBarrierDomains{Domains: d, plan: &plan}
+		}
+	})
+	ctx := context.Background()
+	offering := shares[1]
+
+	// Several tags with a file each, spread over both streams, so the forget
+	// barriers walk more than one domain while offers run.
+	tags := []core.ShareTag{shares[0].Tag}
+	if err := shares[0].Close(); err != nil {
+		t.Fatalf("closing the first share: %v", err)
+	}
+	var barrierFile core.FileID
+	var forgotten []core.FileID
+	for i := 1; i <= 4; i++ {
+		tag := core.ShareTag(100 + i)
+		s, err := c.Share(tag, 0, core.Version{})
+		if err != nil {
+			t.Fatalf("Share(%d): %v", tag, err)
+		}
+		f := streamFileID(c, i%2)
+		if _, err := c.WriteAt(ctx, s, f, 0, []byte("forget me"), 1); err != nil {
+			t.Fatalf("WriteAt for tag %d: %v", tag, err)
+		}
+		if err := s.Close(); err != nil {
+			t.Fatalf("Close of tag %d: %v", tag, err)
+		}
+		if i == 1 {
+			barrierFile = f
+		}
+		tags = append(tags, tag)
+		forgotten = append(forgotten, f)
+	}
+	syncFiles(t, c, forgotten...)
+
+	offered := streamFileID(c, 1)
+	var reports atomic.Int64
+	offerOnce := func() error {
+		v, err := c.WriteAt(ctx, offering, offered, 0, []byte("offer"), 1)
+		if err != nil {
+			return fmt.Errorf("WriteAt of the offered file: %w", err)
+		}
+		return c.OffloadMany(ctx, offering, []Capture{{ID: offered, Through: v}}, 0, 0,
+			func(_ context.Context, offers []Offer, report func(core.FileID, []core.Extent) error) error {
+				reported := false
+				for _, o := range offers {
+					if len(o.Dirty) == 0 {
+						continue
+					}
+					exts := make([]core.Extent, 0, len(o.Dirty))
+					for _, d := range o.Dirty {
+						exts = append(exts, d.Extent)
+					}
+					if err := report(o.ID, exts); err != nil {
+						return err
+					}
+					reported = true
+				}
+				if !reported {
+					return fmt.Errorf("the offer carried no dirty extent to report")
+				}
+				reports.Add(1)
+				return nil
+			})
+	}
+	if err := offerOnce(); err != nil {
+		t.Fatalf("seeding offer: %v", err)
+	}
+
+	p := &forgetBarrierPlan{file: barrierFile, reached: make(chan struct{}), release: make(chan struct{})}
+	var releaseOnce sync.Once
+	releaseBarrier := func() { releaseOnce.Do(func() { close(p.release) }) }
+	t.Cleanup(releaseBarrier)
+	plan.Store(p)
+
+	forgot := make(chan error, 1)
+	go func() {
+		finish := func(err error) {
+			assertHeldNone(t, rec, "the forget goroutine")
+			forgot <- err
+		}
+		for _, tag := range tags {
+			if err := c.Forget(ctx, tag); err != nil {
+				finish(fmt.Errorf("Forget(%d): %w", tag, err))
+				return
+			}
+		}
+		finish(nil)
+	}()
+	recordedAwait(t, c, "Forget's barrier on the gated file", p.reached)
+
+	before := reports.Load()
+	if err := offerOnce(); err != nil {
+		releaseBarrier()
+		t.Fatalf("offer while Forget waits in its barrier: %v", err)
+	}
+	if got := reports.Load(); got <= before {
+		releaseBarrier()
+		t.Fatalf("the offer while Forget waited in its barrier reported %d times, want a report", got-before)
+	}
+
+	workerDone := make(chan error, 1)
+	go func() {
+		finish := func(err error) {
+			assertHeldNone(t, rec, "the offer worker")
+			workerDone <- err
+		}
+		for range 16 {
+			if err := offerOnce(); err != nil {
+				finish(err)
+				return
+			}
+		}
+		finish(nil)
+	}()
+	releaseBarrier()
+
+	if err := recordedJoin(t, c, "the recorded forgets beside offers", forgot); err != nil {
+		t.Fatalf("Forget beside concurrent offers: %v", err)
+	}
+	if got := p.locks.Load(); got < 2 {
+		t.Fatalf("the gated file was locked %d times across the forget, want the barrier and the drop", got)
+	}
+	if err := recordedJoin(t, c, "the offer worker after the forgets", workerDone); err != nil {
+		t.Fatalf("the offer worker: %v", err)
+	}
+	if got := reports.Load(); got < before+2 {
+		t.Fatalf("reports completed across the parked and resumed forget = %d, want at least 2 beyond the seed", got-before)
+	}
+	assertNoRecordedViolations(t, rec, "the recorded forget beside concurrent offers")
+	assertHeldNone(t, rec, "the test goroutine")
 }

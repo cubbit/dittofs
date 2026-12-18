@@ -588,6 +588,61 @@ func TestForgetConnectionDropsOnceNoneRemains(t *testing.T) {
 	}
 }
 
+// The forget record lands in the same active segment that holds the tag's
+// records below it. Its liveness snapshot excludes its own segment, so once
+// the record is durable nothing holds that segment: it retires and leaves the
+// set after it is sealed and dropped.
+func TestForgetReleasesTheSegmentHoldingItsRecord(t *testing.T) {
+	c, _ := newTestCore(t)
+	s := mustShare(t, c, forgetTag)
+	f := testFile(2)
+	stream := c.Streams().IndexFor(f)
+	c.Streams().SeedStream(core.FileID{}, uint32(stream))
+	publishUnder(t, c, forgetTag, f, 0, []byte("one"))
+	p, ok := c.index.Lookup(f, 0)
+	if !ok {
+		t.Fatalf("the planted write left no placement")
+	}
+	seg := p.Record.Segment
+	if open, ok := c.Streams().For(core.FileID{}).OpenSegment(); !ok || open != seg {
+		t.Fatalf("the zero file's active segment = %d (%v), want the tag's segment %d", open, ok, seg)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	if err := c.Forget(context.Background(), forgetTag); err != nil {
+		t.Fatalf("Forget: %v", err)
+	}
+	if open, ok := c.Streams().For(core.FileID{}).OpenSegment(); !ok || open != seg {
+		t.Fatalf("after Forget the zero file's active segment = %d (%v), want the shared segment %d", open, ok, seg)
+	}
+	if c.liveness.Held(seg) {
+		t.Fatalf("the forget record still holds its own segment %d after Forget returned", seg)
+	}
+
+	draw, err := c.headroom.Admit(capacity.Seal)
+	if err != nil || !draw.Append {
+		t.Fatalf("the seal marker's admission: draw %+v, err %v", draw, err)
+	}
+	if _, err := c.Streams().For(core.FileID{}).SealOpen(seg, true); err != nil {
+		c.headroom.Refund(draw)
+		t.Fatalf("seal the forget record's segment: %v", err)
+	}
+	c.headroom.Drawn(draw, 0)
+	if !settledWithin(func() bool {
+		if _, err := c.set.State(seg); err != nil {
+			return true
+		}
+		if _, err := c.Repack(context.Background(), testSegmentCap, reclaim.Scope{Segments: []core.SegmentID{seg}}); err != nil {
+			t.Fatalf("a pass over the forget record's segment: %v", err)
+		}
+		return false
+	}) {
+		t.Fatalf("the forget record's segment did not leave the set within %v of the passes that dropped it", forgetDeadline)
+	}
+}
+
 // A second Forget of a tag whose first is still running is refused with the
 // same wrapped ErrHandleOpen a Share reads, so the second cannot clear the
 // first's mark mid-drop and cut a handle the caller attached in the gap.

@@ -1034,15 +1034,15 @@ func TestACleanCloseNeverForgetsAndLeavesNothingToReapply(t *testing.T) {
 		t.Errorf("Close forgot %v, want nothing", got)
 	}
 
-	if _, ok := r.j.Stats().Shares[r.one.Tag]; !ok {
-		t.Errorf("the journal no longer lists tag %d after a clean Close", r.one.Tag)
-	}
-
 	if got := r.applied(t, f); got != version {
 		t.Errorf("applied %v after Close, want the write's %v", got, version)
 	}
 
 	r.restart(t)
+
+	if _, ok := r.j.Stats().Shares[r.one.Tag]; !ok {
+		t.Errorf("the journal no longer lists tag %d after a clean Close and reopen", r.one.Tag)
+	}
 
 	mark := len(r.j.log())
 
