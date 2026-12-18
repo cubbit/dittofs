@@ -84,7 +84,7 @@ func (c *Core) fillAndPublish(ctx context.Context, s *Share, id core.FileID, off
 	for _, g := range gaps {
 		payload += g.Len
 	}
-	payload += int64(len(gaps)-1) * (segment.RecordBytes(0) + 7)
+	payload += int64(len(gaps)-1) * (segment.RecordBytesFor(c.set.FormatVersion(), 0) + 7)
 	last := gaps[len(gaps)-1]
 	stream := c.streams.For(id)
 	var grant capacity.Grant
@@ -126,7 +126,7 @@ func (c *Core) fillAndPublish(ctx context.Context, s *Share, id core.FileID, off
 	// room the grant's remaining records can consume.
 	suffix := make([]int64, len(gaps)+1)
 	for i := len(gaps) - 1; i >= 0; i-- {
-		suffix[i] = suffix[i+1] + gaps[i].Len + segment.RecordBytes(0) + format.RecordAlign - 1
+		suffix[i] = suffix[i+1] + gaps[i].Len + segment.RecordBytesFor(c.set.FormatVersion(), 0) + format.RecordAlign - 1
 	}
 	var filled int64
 	// decision: a failure on a later piece leaves the earlier pieces held

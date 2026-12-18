@@ -15,8 +15,8 @@ func TestRecordClassIsTheSmallestThatHoldsTheRecord(t *testing.T) {
 	}{
 		{104, 0, true},
 		{4096 + 104, 0, true},
-		{4096 + 128, 0, true},
-		{4096 + 129, 1, true},
+		{4096 + recordOverhead, 0, true},
+		{4096 + recordOverhead + 1, 1, true},
 		{65536 + 104, 4, true},
 		{1<<20 + 104, 8, true},
 		{maxPooledRecord, 8, true},

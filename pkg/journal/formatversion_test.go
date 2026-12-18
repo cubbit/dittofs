@@ -56,7 +56,7 @@ func firstSegment(t *testing.T, f *journaltest.Fixture) (string, []byte) {
 func recordHeaderAt(t *testing.T, b []byte, kind format.Kind) []byte {
 	t.Helper()
 	for off := int64(format.SegmentHeaderSize); off+format.RecordHeaderSize <= int64(len(b)); off += format.RecordAlign {
-		if string(b[off:off+4]) == "DJR1" && format.Kind(b[off+4]) == kind {
+		if (string(b[off:off+4]) == "DJR1" || string(b[off:off+4]) == "DJR2") && format.Kind(b[off+4]) == kind {
 			return b[off : off+format.RecordHeaderSize]
 		}
 	}
@@ -117,21 +117,21 @@ func TestActiveFormatVersion1WritesVersion1(t *testing.T) {
 // writes version-2 format files, segment headers and records, carrying the
 // suspended-times mask in record byte 5 across a crash.
 func TestActiveFormatVersion2WritesVersion2(t *testing.T) {
-	f := journaltest.NewWithOptions(t, nil, journal.WithFormatVersion(journal.FormatVersion))
+	f := journaltest.NewWithOptions(t, nil, journal.WithFormatVersion(2))
 	id := journaltest.File(0)
 	if _, err := f.Share(0).Truncate(journal.WithSuspended(t.Context(), journal.TimeModify), id, 4); err != nil {
 		t.Fatalf("Truncate: %v", err)
 	}
 
-	if ff := durableFormat(t, f); ff.Version != journal.FormatVersion {
-		t.Fatalf("format file version = %d, want %d", ff.Version, journal.FormatVersion)
+	if ff := durableFormat(t, f); ff.Version != 2 {
+		t.Fatalf("format file version = %d, want %d", ff.Version, 2)
 	}
 	if got := suspendedTruncateMarker(t, f.Share(0), id); got.Suspend != journal.TimeModify {
 		t.Errorf("live truncate marker mask = %#x, want %#x", got.Suspend, journal.TimeModify)
 	}
 	_, b := firstSegment(t, f)
-	if got := binary.LittleEndian.Uint16(b[4:6]); got != journal.FormatVersion {
-		t.Errorf("segment header version = %d, want %d", got, journal.FormatVersion)
+	if got := binary.LittleEndian.Uint16(b[4:6]); got != 2 {
+		t.Errorf("segment header version = %d, want %d", got, 2)
 	}
 	if got := recordHeaderAt(t, b, format.KindTruncate)[5]; got != uint8(journal.TimeModify) {
 		t.Errorf("truncate record suspended-times mask = %#x, want %#x", got, journal.TimeModify)
@@ -154,7 +154,8 @@ func TestSealedCatalogFollowsActiveFormatVersion(t *testing.T) {
 		layout  uint16
 	}{
 		{"version 1", journal.MinFormatVersion, 0, 1},
-		{"version 2", journal.FormatVersion, journal.TimeModify, 2},
+		{"version 2", 2, journal.TimeModify, 2},
+		{"version 3", journal.FormatVersion, journal.TimeModify, 3},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := journaltest.NewWithSegmentCapOptions(t, segCap, nil, journal.WithFormatVersion(c.version))

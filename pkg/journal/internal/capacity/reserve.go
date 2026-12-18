@@ -414,8 +414,8 @@ func (r *Reservation) DrawInto(payload int64, dst *Grant) error {
 		r.c.mu.Unlock()
 		return core.ErrClosed
 	}
-	bytes := WriteCharge(payload, r.c.cfg.SegmentCap)
-	if base := recordSplit(payload, 0, r.c.cfg.SegmentCap); base > r.leftBytes {
+	bytes := WriteChargeFor(r.c.formatVersion(), payload, r.c.cfg.SegmentCap)
+	if base := recordSplitFor(r.c.formatVersion(), payload, 0, r.c.cfg.SegmentCap); base > r.leftBytes {
 		// The write's least record bytes — the split of a stream with no room —
 		// are what the ask named for it; short of them the reservation never
 		// covered this write.
@@ -502,12 +502,17 @@ func (r *Reservation) DrawInto(payload int64, dst *Grant) error {
 // figure to cover every room its writes can find, or by the writes' own record
 // bytes where they are expected in room; Draw covers both.
 func WriteCharge(payload, segCap int64) int64 {
+	return WriteChargeFor(format.MinFormatVersion, payload, segCap)
+}
+
+// WriteChargeFor is WriteCharge under journal format version version.
+func WriteChargeFor(version uint16, payload, segCap int64) int64 {
 	if payload <= 0 {
 		return 0
 	}
 	// The extra is one record of no payload: its header, the write kind's
 	// fixed body bytes and the padding to the record grid.
-	return recordSplit(payload, 0, segCap) + segment.RecordBytes(0)
+	return recordSplitFor(version, payload, 0, segCap) + segment.RecordBytesFor(version, 0)
 }
 
 // NeedsSpares returns the spares the reservation's still-undrawn bytes need: the

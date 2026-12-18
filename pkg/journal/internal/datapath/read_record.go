@@ -2,6 +2,7 @@ package datapath
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -55,54 +56,75 @@ func recordBuf(bp *[]byte, n int64) []byte {
 	return *bp
 }
 
-// readRecord reads the record at at of file id whole through st into *bp and
-// verifies it against pieces, the index entries of id that name it. Its first
-// read takes the header and the body the pieces need, so a record the pieces
-// cover whole costs one storage read; it decodes the header at its own place
-// and checks it against every piece, reads whatever of the body the first
-// read did not reach, then verifies the whole body against the header's
-// payload checksum. It returns the record's payload only when every check
-// passed; otherwise payload is nil and verdict says which check failed. h is
-// the decoded header, and zero when the header did not decode. mtime is the
-// modification time a write record carries: 0 for a fill, and whenever the
-// record does not verify. payload aliases
-// *bp: the caller copies it out before it hands *bp back to recordBufs.
+// recordPayload is a verified span of a record's payload: data holds payload
+// bytes starting at payload offset off. It is the whole payload for a legacy
+// or one-piece record, and the contiguous range of verified payload pieces a
+// read asked for in a multi-piece record. data aliases the pooled buffer the
+// caller passed as *bp, and is copied out before it is handed back.
+type recordPayload struct {
+	off  int64
+	data []byte
+}
+
+// slice returns n payload bytes starting at payload offset off.
+func (p recordPayload) slice(off, n int64) []byte {
+	start := off - p.off
+	return p.data[start : start+n]
+}
+
+// readRecord reads the record at at of file id through st into *bp and
+// verifies it against pieces, the index entries of id that name it. Under
+// active format version 3 a record whose payload is more than one piece reads
+// and verifies only the pieces the pieces cover; for needMTime it reads only
+// a write's piece 0, which carries its modification time (Since ignores the
+// returned payload). Every other version, and every one-piece record, reads
+// and verifies the whole record. It decodes the header at its own place and
+// checks it against every piece. It returns the verified payload only when
+// every check passed; otherwise data is nil and verdict says which check
+// failed. h is the decoded header, and zero when the header did not decode.
+// mtime is the modification time a write record carries when its first piece
+// was verified: 0 for a fill, when the first piece was not read and the
+// record did not verify.
 //
 // err is an I/O error, a short read, a closed stream or a cancelled ctx: it
 // shows nothing about the record, so the verdict is zero and the caller
 // changes nothing. A segment that is gone comes back as an error matching
 // segment.ErrSegmentGone, which segmentGone tells apart.
 //
-// Each call takes one segment reference, makes its one or two reads through
-// it (two only when the pieces end before the record does) and releases it,
-// so nothing is held when it returns: a retirement of the segment that begins
+// Each call takes one segment reference and releases it before returning, so
+// nothing is held when it returns: a retirement of the segment that begins
 // while the record is read waits for the reference, and one that began before
 // finds the read refused with segment.ErrSegmentGone.
-func (c *Core) readRecord(ctx context.Context, st *segment.Stream, id core.FileID, at index.RecordAt, pieces []index.Placed, bp *[]byte) (payload []byte, h format.RecordHeader, mtime int64, verdict recordVerdict, err error) {
+func (c *Core) readRecord(ctx context.Context, st *segment.Stream, id core.FileID, at index.RecordAt, pieces []index.Placed, bp *[]byte, needMTime bool) (payload recordPayload, h format.RecordHeader, mtime int64, verdict recordVerdict, err error) {
 	if err = ctx.Err(); err != nil {
-		return nil, format.RecordHeader{}, 0, 0, err
+		return recordPayload{}, format.RecordHeader{}, 0, 0, err
 	}
 	ref, err := st.AcquireRead(at.Segment)
 	if err != nil {
-		return nil, format.RecordHeader{}, 0, 0, fmt.Errorf("datapath: reading the record at segment %d offset %d: %w", at.Segment, at.Offset, err)
+		return recordPayload{}, format.RecordHeader{}, 0, 0, fmt.Errorf("datapath: reading the record at segment %d offset %d: %w", at.Segment, at.Offset, err)
 	}
 	// The one reference is released before readRecord returns, so before the
 	// caller hands a record that fails a check to Corrupt, whose append domain
 	// ranks above the storage guard.
 	defer ref.Release()
-	// The first read is sized from the pieces, never past the segment's cap,
-	// and must reach at least the header; the header alone decides the body.
 	off := int64(at.Offset)
-	first := min(format.RecordHeaderSize+coveredBody(pieces), max(c.set.Cap()-off, format.RecordHeaderSize))
+	identity := st.Identity()
+	// Under active versions before 3 all records are whole-body layout and
+	// the first read takes the header with the bytes the pieces cover; under
+	// 3 the first read is the header alone, since a multi-piece record reads
+	// only the pieces it serves.
+	first := int64(format.RecordHeaderSize)
+	if c.set.FormatVersion() < 3 {
+		first = min(format.RecordHeaderSize+coveredBody(pieces), max(c.set.Cap()-off, format.RecordHeaderSize))
+	}
 	buf := recordBuf(bp, first)
 	got, err := readAtLeast(ref, at.Segment, buf, off, format.RecordHeaderSize)
 	if err != nil {
-		return nil, format.RecordHeader{}, 0, 0, err
+		return recordPayload{}, format.RecordHeader{}, 0, 0, err
 	}
-	identity := st.Identity()
 	h, derr := format.DecodeRecordHeader(buf[:format.RecordHeaderSize], identity, at.Segment, off)
 	if derr != nil {
-		return nil, format.RecordHeader{}, 0, recordHeaderDamaged, nil
+		return recordPayload{}, format.RecordHeader{}, 0, recordHeaderDamaged, nil
 	}
 	// The overrun check comes before the body is sized from the header: a
 	// record whose body the segment cannot hold is bad on its header alone,
@@ -115,20 +137,17 @@ func (c *Core) readRecord(ctx context.Context, st *segment.Stream, id core.FileI
 	// refused as damaged. Overturned by a segment size that can change
 	// between opens, which would bound by the segment's own recorded size.
 	if int64(at.Offset)+h.Size() > c.set.Cap() {
-		return nil, format.RecordHeader{}, 0, recordHeaderDamaged, nil
+		return recordPayload{}, format.RecordHeader{}, 0, recordHeaderDamaged, nil
 	}
 	if !headerMatches(h, id, pieces) {
-		return nil, h, 0, recordMismatch, nil
+		return recordPayload{}, h, 0, recordMismatch, nil
 	}
-	// ponytail: the whole body is read and checked however few of its bytes
-	// the read asks for, because the one payload checksum covers the whole
-	// payload and no byte of it may be handed out unchecked: a 4 KiB read of
-	// a 1 MiB record reads and verifies the megabyte. Upgrade to a payload
-	// checksum per 64 KiB of payload, a format change, when warm small-read
-	// rates over large records miss their target.
-	need := format.RecordHeaderSize + h.BodySize()
+	if c.set.FormatVersion() >= 3 && h.Layout == format.LayoutPieceChecksums && h.PieceCount() > 1 {
+		return c.readPieceRecord(ctx, ref, identity, at, h, pieces, bp, needMTime)
+	}
+	need := int64(format.RecordHeaderSize) + h.DataSize()
 	if int64(got) < need {
-		// The rest of the body, after the bytes the first read kept.
+		// The rest of the record, after the bytes the first read kept.
 		if int64(cap(*bp)) < need {
 			grown := make([]byte, need)
 			copy(grown, buf[:got])
@@ -136,15 +155,122 @@ func (c *Core) readRecord(ctx context.Context, st *segment.Stream, id core.FileI
 		}
 		*bp = (*bp)[:need]
 		if err = readFull(ref, at.Segment, (*bp)[got:need], off+int64(got)); err != nil {
-			return nil, format.RecordHeader{}, 0, 0, err
+			return recordPayload{}, format.RecordHeader{}, 0, 0, err
 		}
 		buf = *bp
+	} else if int64(len(buf)) > need {
+		buf = buf[:need]
 	}
 	rb, verr := format.VerifyRecordBody(buf[format.RecordHeaderSize:need], identity, h)
 	if verr != nil {
-		return nil, h, 0, recordBodyBad, nil
+		return recordPayload{}, h, 0, recordBodyBad, nil
 	}
-	return rb.Payload, h, rb.MTime, recordVerifies, nil
+	return recordPayload{off: 0, data: rb.Payload}, h, rb.MTime, recordVerifies, nil
+}
+
+// readPieceRecord reads only the payload pieces a read of a multi-piece
+// record serves (or only piece 0 when needMTime asks for a write's
+// modification time, with the returned payload unused), verifies the
+// checksum table and each piece read, and returns the contiguous range of
+// verified payload bytes covering them. A failed table or piece check is
+// recordBodyBad, which lets the caller hand the whole record to Corrupt
+// without serving any of its bytes.
+func (c *Core) readPieceRecord(ctx context.Context, ref segment.Ref, identity core.JournalID, at index.RecordAt, h format.RecordHeader, pieces []index.Placed, bp *[]byte, needMTime bool) (payload recordPayload, gotH format.RecordHeader, mtime int64, verdict recordVerdict, err error) {
+	if err = ctx.Err(); err != nil {
+		return recordPayload{}, format.RecordHeader{}, 0, 0, err
+	}
+	n := h.PieceCount()
+	firstPiece, lastPiece := 0, 0
+	if len(pieces) > 0 {
+		firstPiece = n - 1
+		for _, pc := range pieces {
+			if pc.Extent.Len <= 0 {
+				continue
+			}
+			fp := int(int64(pc.Skip) / format.PieceSize)
+			lp := int((int64(pc.Skip) + pc.Extent.Len - 1) / format.PieceSize)
+			if fp < firstPiece {
+				firstPiece = fp
+			}
+			if lp > lastPiece {
+				lastPiece = lp
+			}
+		}
+		if firstPiece > lastPiece {
+			firstPiece, lastPiece = 0, 0
+		}
+	}
+	if needMTime && h.Kind == format.KindWrite {
+		// The only caller asking for mtime is Since, which ignores the
+		// payload: a write's piece 0 alone carries its modification time,
+		// so reading it alone serves Since without verifying every piece
+		// through the change's own.
+		firstPiece, lastPiece = 0, 0
+	}
+	if firstPiece < 0 {
+		firstPiece = 0
+	}
+	if lastPiece >= n {
+		lastPiece = n - 1
+	}
+	bodyStart, _ := h.PieceBounds(firstPiece)
+	_, bodyEnd := h.PieceBounds(lastPiece)
+	rangeLen := bodyEnd - bodyStart
+	tableSize := h.TableSize()
+	off := int64(at.Offset)
+	total := rangeLen + tableSize
+	var table, bodyData []byte
+	if lastPiece == n-1 {
+		if rangeLen+tableSize > int64(cap(*bp)) {
+			*bp = make([]byte, total)
+		}
+		*bp = (*bp)[:total]
+		buf := *bp
+		if err = readFull(ref, at.Segment, buf, off+format.RecordHeaderSize+bodyStart); err != nil {
+			return recordPayload{}, format.RecordHeader{}, 0, 0, err
+		}
+		bodyData = buf[:rangeLen]
+		table = buf[rangeLen:]
+	} else {
+		if total > int64(cap(*bp)) {
+			*bp = make([]byte, total)
+		}
+		*bp = (*bp)[:total]
+		buf := *bp
+		table = buf[:tableSize]
+		bodyData = buf[tableSize:]
+		if err = readFull(ref, at.Segment, table, off+format.RecordHeaderSize+h.BodySize()); err != nil {
+			return recordPayload{}, format.RecordHeader{}, 0, 0, err
+		}
+		if err = readFull(ref, at.Segment, bodyData, off+format.RecordHeaderSize+bodyStart); err != nil {
+			return recordPayload{}, format.RecordHeader{}, 0, 0, err
+		}
+	}
+	if err := format.VerifyPayloadTable(table, identity, h); err != nil {
+		return recordPayload{}, h, 0, recordBodyBad, nil
+	}
+	for i := firstPiece; i <= lastPiece; i++ {
+		start, end := h.PieceBounds(i)
+		pieceBody := bodyData[start-bodyStart : end-bodyStart]
+		if err := format.VerifyPayloadPiece(identity, h, table, i, pieceBody); err != nil {
+			return recordPayload{}, h, 0, recordBodyBad, nil
+		}
+	}
+	shift := int64(0)
+	if h.Kind == format.KindWrite {
+		shift = 8
+	}
+	if h.Kind == format.KindWrite && firstPiece == 0 {
+		mtime = int64(binary.LittleEndian.Uint64(bodyData[:8]))
+	}
+	if firstPiece == 0 && h.Kind == format.KindWrite {
+		bodyData = bodyData[8:]
+	}
+	payloadOff := bodyStart - shift
+	if firstPiece == 0 {
+		payloadOff = 0
+	}
+	return recordPayload{off: payloadOff, data: bodyData}, h, mtime, recordVerifies, nil
 }
 
 // readRecordHeld reads a record as readRecord does, through the unread set:
@@ -193,7 +319,7 @@ func (c *Core) readRecord(ctx context.Context, st *segment.Stream, id core.FileI
 // error, and a segment gone mid-read reaches its own leg instead of
 // marking the record unread. Overturned by a Try variant that takes the
 // read's classification per attempt.
-func (c *Core) readRecordHeld(ctx context.Context, st *segment.Stream, id core.FileID, at index.RecordAt, pieces []index.Placed, bp *[]byte) (payload []byte, h format.RecordHeader, mtime int64, verdict recordVerdict, err error) {
+func (c *Core) readRecordHeld(ctx context.Context, st *segment.Stream, id core.FileID, at index.RecordAt, pieces []index.Placed, bp *[]byte, needMTime bool) (payload recordPayload, h format.RecordHeader, mtime int64, verdict recordVerdict, err error) {
 	ref := unread.Ref{SegmentRange: core.SegmentRange{Segment: at.Segment, Off: int64(at.Offset)},
 		Kind: unread.Content, File: id}
 	// A Direct-marked ref answers the tail-origin rule: the set's stored
@@ -214,7 +340,7 @@ func (c *Core) readRecordHeld(ctx context.Context, st *segment.Stream, id core.F
 	if direct {
 		first, aerr := st.AcquireRead(at.Segment)
 		if aerr != nil {
-			return nil, format.RecordHeader{}, 0, 0, fmt.Errorf("%w: the record at segment %d offset %d: %v",
+			return recordPayload{}, format.RecordHeader{}, 0, 0, fmt.Errorf("%w: the record at segment %d offset %d: %v",
 				core.ErrUnreadable, at.Segment, at.Offset, aerr)
 		}
 		defer first.Release()
@@ -236,16 +362,16 @@ func (c *Core) readRecordHeld(ctx context.Context, st *segment.Stream, id core.F
 					// The body is sliced only over bytes the second read
 					// returned: a failed or short read keeps the record
 					// unread and never serves short.
-					if (derr == nil || errors.Is(derr, io.EOF)) && int64(dn) >= h.Size() &&
+					if (derr == nil || errors.Is(derr, io.EOF)) && int64(dn) >= format.RecordHeaderSize+h.DataSize() &&
 						headerMatches(h, id, pieces) {
-						_, vberr := format.VerifyRecordBody(whole[format.RecordHeaderSize:dn], c.identity, h)
+						_, vberr := format.VerifyRecordBody(whole[format.RecordHeaderSize:format.RecordHeaderSize+h.DataSize()], c.identity, h)
 						if vberr == nil {
 							// The device's own bytes verify: the record is
 							// no longer unread, but it has no synced copy, so
 							// it stays a refusal until the next open's tail
 							// proof re-appends it.
 							c.unread.Verify(ref)
-							return nil, format.RecordHeader{}, 0, 0, fmt.Errorf("%w: the record at segment %d offset %d awaits its re-append",
+							return recordPayload{}, format.RecordHeader{}, 0, 0, fmt.Errorf("%w: the record at segment %d offset %d awaits its re-append",
 								core.ErrUnreadable, at.Segment, at.Offset)
 						}
 					}
@@ -260,12 +386,12 @@ func (c *Core) readRecordHeld(ctx context.Context, st *segment.Stream, id core.F
 		// stands, exactly as a failed buffered read does below — be the
 		// error its own or the checksum's word over zeros.
 		c.unread.Mark(ref)
-		return nil, format.RecordHeader{}, 0, 0, fmt.Errorf("%w: the record at segment %d offset %d: %v",
+		return recordPayload{}, format.RecordHeader{}, 0, 0, fmt.Errorf("%w: the record at segment %d offset %d: %v",
 			core.ErrUnreadable, at.Segment, at.Offset, derr)
 	}
 	_, _ = readretry.Do(ctx, c.clock, attempts, func() error {
 		var rerr error
-		payload, h, mtime, verdict, rerr = c.readRecord(ctx, st, id, at, pieces, bp)
+		payload, h, mtime, verdict, rerr = c.readRecord(ctx, st, id, at, pieces, bp, needMTime)
 		lastErr, complete = rerr, true
 		return rerr
 	})
@@ -283,18 +409,18 @@ func (c *Core) readRecordHeld(ctx context.Context, st *segment.Stream, id core.F
 		if complete && !segmentGone(lastErr) {
 			c.unread.Mark(ref)
 		}
-		return nil, format.RecordHeader{}, 0, 0, ctx.Err()
+		return recordPayload{}, format.RecordHeader{}, 0, 0, ctx.Err()
 	}
 	if lastErr != nil && segmentGone(lastErr) {
-		return nil, format.RecordHeader{}, 0, 0, lastErr
+		return recordPayload{}, format.RecordHeader{}, 0, 0, lastErr
 	}
 	if complete {
 		c.unread.Mark(ref)
-		return nil, format.RecordHeader{}, 0, 0, fmt.Errorf("%w: the record at segment %d offset %d: %w",
+		return recordPayload{}, format.RecordHeader{}, 0, 0, fmt.Errorf("%w: the record at segment %d offset %d: %w",
 			core.ErrUnreadable, at.Segment, at.Offset, lastErr)
 	}
 	// No attempt ran: the bound itself refused the whole read.
-	return nil, format.RecordHeader{}, 0, 0, core.ErrUnreadable
+	return recordPayload{}, format.RecordHeader{}, 0, 0, core.ErrUnreadable
 }
 
 // isCtxErr reports whether err is a cancellation or a deadline.

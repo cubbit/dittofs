@@ -1486,14 +1486,14 @@ func TestRFC28C_UnknownVersion(t *testing.T) {
 	// The same trailer, with a future layout version in place of the
 	// current one and its checksum over that: a reader that checks the
 	// version last meets a trailer that verifies.
-	overwrite(t, f, s.name, int64(len(b))-raw.TrailerSize, raw.Trailer(3, uint64(footerOffset), entries...))
+	overwrite(t, f, s.name, int64(len(b))-raw.TrailerSize, raw.Trailer(4, uint64(footerOffset), entries...))
 	f.Reopen()
 	wantNoFooter(t, f, s)
 }
 
 // TestRFC28C_SuspendedTimesMask checks that a removal record's
 // suspended-times mask round-trips through the journal and survives a reopen
-// through a sealed segment's layout-2 catalog.
+// through a sealed segment's layout-3 catalog.
 func TestRFC28C_SuspendedTimesMask(t *testing.T) {
 	const segCap = 8 << 10
 	f := journaltest.NewWithSegmentCapOptions(t, segCap, nil, journal.WithFormatVersion(journal.FormatVersion))
@@ -3654,7 +3654,7 @@ func TestRFC28C_FormatFile(t *testing.T) {
 		{"57 bytes", func() { overwrite(t, f, "format", raw.FormatSize, []byte{0}) }, []error{journal.ErrCorrupt, journal.ErrUnknownFormat}},
 		{"a bad checksum", func() { flipAt(t, f, "format", 52) }, []error{journal.ErrCorrupt}},
 		{"future version", func() {
-			overwrite(t, f, "format", 0, raw.Format{Version: 3, Identity: parsed.Identity, Installation: parsed.Installation}.Bytes())
+			overwrite(t, f, "format", 0, raw.Format{Version: journal.FormatVersion + 1, Identity: parsed.Identity, Installation: parsed.Installation}.Bytes())
 		}, []error{journal.ErrUnknownFormat}},
 	}
 	for _, leg := range legs {

@@ -129,7 +129,7 @@ func (r *rig) lossesOnDisk(t *testing.T) []lossOnDisk {
 			if err != nil {
 				break
 			}
-			end := off + format.RecordHeaderSize + h.BodySize()
+			end := off + format.RecordHeaderSize + h.DataSize()
 			if end > int64(len(raw)) {
 				t.Fatalf("record at %d of segment %d runs past the durable bytes", off, id)
 			}

@@ -310,10 +310,10 @@ rfc28 / 4.2 / C / "a bad copy does not mask a good one":
 rfc28 / 4.2 / C / "suspended-times mask":
   tests: [TestRFC28C_SuspendedTimesMask]
   owner: journal
-  reason: 'the encoder and decoder goldens live in pkg/journal/internal/format; this checks the journal round-trip through a sealed catalog'
+  reason: 'the encoder and decoder goldens live in pkg/journal/internal/format; this checks the journal round-trip through a sealed layout-3 catalog'
 rfc28 / 4.2 / C / "record layout":
-  owner: epic 3
-  reason: 'golden vectors of the encoders'
+  tests: [TestRFC28C_PieceChecksumRecord]
+  reason: 'golden vectors of the encoders live in pkg/journal/internal/format; this checks format version 3 records and piece-served reads end to end'
 rfc28 / 4.2 / C / "kind values":
   tests: [TestRFC28C_KindValuesRefused]
   owner: epic 3
@@ -323,12 +323,11 @@ rfc28 / 4.2 / C / "segment header and seal marker":
   owner: epic 3
   reason: 'the encoding half: golden vectors of the encoders, compared with raw'
 rfc28 / 4.2 / C / "`format` file":
-  tests: [TestRFC28C_FormatFile]
-  owner: epic 3
-  reason: 'the encoding half: golden vectors of the encoders, compared with raw'
+  tests: [TestRFC28C_FormatFile, TestRFC28C_PieceChecksumRecord, TestRFC28C_CatalogLayoutV3]
+  reason: 'golden vectors of the encoders live in pkg/journal/internal/format; these check active format version 3 end to end'
 rfc28 / 4.2 / C / "trailer":
-  owner: epic 3
-  reason: 'golden vectors of the encoders'
+  tests: [TestRFC28C_CatalogLayoutV3]
+  reason: 'golden vectors of the encoders live in pkg/journal/internal/format; this checks a sealed layout-3 trailer'
 
 rfc1 / 9.2 / "Extent shape":
   tests: [TestEdge_ZeroLengthWrite, TestEdge_WriteNearLargestOffset, TestEdge_ThreeWaySplit,

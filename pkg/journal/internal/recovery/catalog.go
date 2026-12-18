@@ -54,6 +54,7 @@ func headerFromEntry(segID core.SegmentID, e format.CatalogEntry) format.RecordH
 		Version: e.Version,
 		Tag:     e.Tag,
 		Suspend: e.Suspend,
+		Layout:  e.Layout,
 		Offset:  e.RecordOffset,
 	}
 }
@@ -361,7 +362,7 @@ func catalogHold(rd *reader, seg core.SegmentID, e format.CatalogEntry) {
 	// already covers, and a runtime re-apply of it must not register a
 	// second unit over the same record.
 	rd.hold(unread.Ref{
-		SegmentRange: core.SegmentRange{Segment: seg, Off: e.RecordOffset, Len: format.RecordSize(e.Kind, e.Extent.Len)},
+		SegmentRange: core.SegmentRange{Segment: seg, Off: e.RecordOffset, Len: format.RecordSizeForLayout(e.Layout, e.Kind, e.Extent.Len)},
 		Kind:         unreadKindFor(e.Kind),
 		File:         e.File,
 		Tag:          e.Tag,
@@ -477,6 +478,10 @@ func entryMatchesHeader(e format.CatalogEntry, h format.RecordHeader) error {
 	if e.Suspend != h.Suspend {
 		return fmt.Errorf("%w: segment %d: the record at %d carries the suspended-times mask %#x, the entry %#x",
 			errEntryMismatch, h.Segment, h.Offset, uint8(h.Suspend), uint8(e.Suspend))
+	}
+	if e.Layout != h.Layout {
+		return fmt.Errorf("%w: segment %d: the record at %d carries record layout %d, the entry %d",
+			errEntryMismatch, h.Segment, h.Offset, uint8(h.Layout), uint8(e.Layout))
 	}
 	return nil
 }

@@ -968,7 +968,7 @@ func decodeKept(id core.JournalID, e entry) (format.RecordHeader, format.RecordB
 	if err != nil {
 		return format.RecordHeader{}, format.RecordBody{}, fmt.Errorf("durability: the kept record of seq %d does not decode: %w", e.w.Seq, err)
 	}
-	end := format.RecordHeaderSize + h.BodySize()
+	end := format.RecordHeaderSize + h.DataSize()
 	if int64(len(b)) < end {
 		return format.RecordHeader{}, format.RecordBody{}, fmt.Errorf("durability: the kept record of seq %d has %d bytes, want %d", e.w.Seq, len(b), end)
 	}
@@ -1031,7 +1031,7 @@ func (d *Durability) rereadRecord(st *stream, e entry) (format.RecordHeader, for
 		return unverified("the header names another record", nil)
 	}
 	h.PayloadCRC = e.w.PayloadCRC
-	body, err := format.VerifyRecordBody(buf[format.RecordHeaderSize:format.RecordHeaderSize+h.BodySize()], id, h)
+	body, err := format.VerifyRecordBody(buf[format.RecordHeaderSize:format.RecordHeaderSize+h.DataSize()], id, h)
 	if err != nil {
 		return unverified("the body does not match the kept checksum", err)
 	}

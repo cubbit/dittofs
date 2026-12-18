@@ -1678,3 +1678,58 @@ skip select carry the new test prefix.
 
 **Not checked**: wall-clock movement on the reference host; Linux amd64 allocation counts
 (only darwin/arm64 was run).
+
+## Iteration 9 — 2026-12-18: piece checksums for warm small reads (format version 3)
+
+**Context.** The nightly NFS run `2026-12-17-180413` (commit `34e0c723c`) showed
+`rand-read-4k-t1` at 18.04 MiB/s against knfsd's 129.80 MiB/s (13.9%) and
+`seq-read-4k-t1` at 19.93 against 142.11 MiB/s (14.0%), with mean fio latency
+about 216 µs. The layout files are written with `--bs=1m`, so every read point
+hit 1 MiB journal records, and every 4 KiB `ReadAt` read and CRC32C-verified the
+whole record (a ~216 µs read in the prototype). Fresh installations also
+recorded no active journal format, so they kept writing format 1 (`DJR1`) even
+after formats 2 and 3 existed.
+
+**Implemented — journal format version 3.**
+
+- **Record layout.** `DJR2` records divide the body into 64 KiB payload pieces;
+  a write's piece 0 also covers its 8-byte modification time. Each piece
+  checksum is CRC32C seeded with the journal identity, then the piece index as
+  eight little-endian bytes, then the covered bytes. A one-piece record keeps
+  its checksum in header bytes `[84,88)` with no table, so its size is
+  unchanged; a multi-piece record appends a four-byte-per-piece table after the
+  body before padding, with the table's seeded CRC32C in `[84,88)`.
+- **Read path.** A serving `ReadAt` verifies the checksum table and only the
+  piece(s) it serves (and piece 0 for a write's modification time); a scan,
+  recovery, repack copy and re-append verify the whole record. A failed served
+  piece hands the whole record to `Corrupt`, while a corrupt unserved piece does
+  not fail a read of an intact piece.
+- **Catalog and sizing.** Catalog layout 3 carries the record layout in entry
+  byte 62; stream room/split and capacity admission are version-aware; legacy
+  `DJR1` records remain readable and writable. Fresh installations record the
+  newest journal format as active during initialisation only; existing
+  installations are not rewritten and still wait on the raise-format gate
+  (#8442).
+- **Benchmark.** `BenchmarkJ3_SmallRead` measures warm random 4 KiB `ReadAt`
+  over 4 KiB, 64 KiB and 1 MiB records under active version 3 with a raw pread
+  twin; RFC 1 §9.6's J3 row and target now include the 1 MiB-vs-64 KiB ratio.
+
+**Measured — developer box (Apple M5, APFS, `DITTOFS_BENCH_SCALE=small`, warm
+cache, 1×, noisy; not a reference-host result).** Comparing active version 1
+against version 3 with the same benchmark body:
+
+| Stored record | Format 1 | Format 3 | Change |
+| --- | ---: | ---: | ---: |
+| 4 KiB | ~2.8–3.6 µs/read | ~2.3–2.8 µs/read | similar |
+| 64 KiB | ~18–44 µs/read | ~25–35 µs/read | similar (no intended gain) |
+| 1 MiB | ~0.61–1.05 ms/read | ~19–40 µs/read | **~20–30× faster** |
+
+A clean pair measured 626 µs → 26.8 µs per 4 KiB read from 1 MiB records
+(~23×). A fixed 8-byte heap escape in `pieceSeed` briefly made each version-3
+piece checksum allocate; walking the CRC table over the eight index bytes
+directly removed it, leaving version 3 at the same 1 allocation per read as
+version 1. The first 1 MiB-vs-64 KiB ratio on the small local row was 1.20×
+against the ≤2× target.
+
+**Not checked:** the Linux reference-host and NFS nightly reruns; existing
+installations need the raise-format gate to reach format 3.

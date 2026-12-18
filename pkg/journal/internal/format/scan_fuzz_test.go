@@ -435,8 +435,8 @@ func fuzzAssertInvariants(t *testing.T, mode string, seg []byte, scan Scan, err 
 			// The body the bytes hold re-verifies and matches the one
 			// the scan attached, fixed fields alone — what a scan
 			// hangs out is never an extent the bytes do not contain.
-			body := make([]byte, h.BodySize())
-			copy(body, seg[at+int64(RecordHeaderSize):at+int64(RecordHeaderSize)+h.BodySize()])
+			body := make([]byte, h.DataSize())
+			copy(body, seg[at+int64(RecordHeaderSize):at+int64(RecordHeaderSize)+h.DataSize()])
 			verified, verErr := VerifyRecordBody(body, identity, h)
 			if verErr != nil {
 				t.Fatalf("%s: record at %d body does not verify: %v", mode, at, verErr)
@@ -524,8 +524,8 @@ func fuzzAssertInvariants(t *testing.T, mode string, seg []byte, scan Scan, err 
 		if off+decoded.Size() > size {
 			t.Fatalf("%s: refused header %d at %d runs past the size %d", mode, i, off, size)
 		}
-		body := make([]byte, decoded.BodySize())
-		copy(body, seg[off+int64(RecordHeaderSize):off+int64(RecordHeaderSize)+decoded.BodySize()])
+		body := make([]byte, decoded.DataSize())
+		copy(body, seg[off+int64(RecordHeaderSize):off+int64(RecordHeaderSize)+decoded.DataSize()])
 		if _, verErr := VerifyRecordBody(body, identity, decoded); verErr == nil {
 			t.Errorf("%s: refused header %d at %d has a body that verifies, want it handed back exactly because it does not", mode, i, off)
 		}

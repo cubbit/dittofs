@@ -128,7 +128,8 @@ func AppendReconcile(ctx context.Context, st *State, ra ReconcileAppend) error {
 		ID:       id,
 		Stream:   format.NoStream,
 	})
-	buf = format.AppendRecord(buf, ra.Identity, h, body)
+	h.Layout = format.LayoutForVersion(ra.Set.FormatVersion())
+	buf = format.AppendRecordVersion(buf, ra.Identity, ra.Set.FormatVersion(), h, body)
 
 	if err := writeReconcileFile(ra.FS, id, buf); err != nil {
 		return err

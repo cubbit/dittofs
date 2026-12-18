@@ -159,6 +159,9 @@ func (f *fix) installed() {
 	if in.SigningKey == (entity.SecretRef{}) {
 		f.t.Errorf("installation's signing key: unset, want the one the last write set")
 	}
+	if got := in.Active[entity.FormatJournal]; got != uint32(journal.FormatVersion) {
+		f.t.Errorf("installation's active journal format version: %d, want the newest %d", got, journal.FormatVersion)
+	}
 	node, err := bootstrap.NodeID(f.b)
 	if err != nil {
 		f.t.Fatalf("the node's identity over every journal directory: %v", err)
@@ -175,7 +178,8 @@ func (f *fix) installed() {
 		if err != nil || rec != [16]byte(jid) {
 			f.t.Errorf("journal recorded for %s: got %x, %v; want its format's %x", j.Path, rec, err, jid)
 		}
-		jn, err := journal.Open(ctx, j.Path, journal.Version{}, jid, nil, f.opts()...)
+		opts := append(f.opts(), journal.WithFormatVersion(uint16(in.Active[entity.FormatJournal])))
+		jn, err := journal.Open(ctx, j.Path, journal.Version{}, jid, nil, opts...)
 		if err != nil {
 			f.t.Errorf("open %s with its recorded identity: %v", j.Path, err)
 			continue
@@ -390,7 +394,9 @@ func TestConcurrentInitRefusesTheFreshKey(t *testing.T) {
 			t.Errorf("StorageKey: got fresh=false, want true over a store no run initialised")
 		}
 		// The other run's Init lands between this key and this run's Init.
-		if err := metadata.Init(ctx, f.db, other); err != nil {
+		if err := metadata.Init(ctx, f.db, other, metadata.InitialActive(map[entity.Format]uint32{
+			entity.FormatJournal: uint32(journal.FormatVersion),
+		})); err != nil {
 			return nil, err
 		}
 		return f.key, nil

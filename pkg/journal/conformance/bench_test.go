@@ -235,6 +235,20 @@ func jbOpen(b *testing.B, streams int) (string, *journal.Journal, *journal.Handl
 // segment or stream counts without writing whole default-sized segments.
 func jbOpenCap(b *testing.B, streams int, segCap int64) (string, *journal.Journal, *journal.Handle, journaltest.SparesWait) {
 	b.Helper()
+	return jbOpenWith(b, streams, segCap, 0)
+}
+
+// jbOpenVersion is jbOpen under journal format version version; zero keeps
+// the journal's default first version, for rows recorded before format 3.
+func jbOpenVersion(b *testing.B, streams int, version uint16) (string, *journal.Journal, *journal.Handle, journaltest.SparesWait) {
+	b.Helper()
+	return jbOpenWith(b, streams, journaltest.SegmentCap, version)
+}
+
+// jbOpenWith is jbOpen under a segment cap override and a journal format
+// version; a zero version keeps the journal's default first version.
+func jbOpenWith(b *testing.B, streams int, segCap int64, version uint16) (string, *journal.Journal, *journal.Handle, journaltest.SparesWait) {
+	b.Helper()
 
 	dir := filepath.Join(jbBase(b), "journal")
 	if err := os.Mkdir(dir, 0o700); err != nil {
@@ -247,6 +261,9 @@ func jbOpenCap(b *testing.B, streams int, segCap int64) (string, *journal.Journa
 		journal.WithClock(jbClock{origin: time.Now()}),
 		journal.WithSettings(settings),
 		journaltest.WithSparesReady(&pool),
+	}
+	if version != 0 {
+		opts = append(opts, journal.WithFormatVersion(version))
 	}
 	ctx := b.Context()
 	id, err := journal.Init(ctx, dir, jbInstall, opts...)
@@ -1293,6 +1310,117 @@ func BenchmarkJ3_WarmRead1m(b *testing.B) {
 	for range b.N {
 		readAll()
 	}
+}
+
+// BenchmarkJ3_SmallRead is J3's warm random 4 KiB read over records of one
+// size: 4 KiB, 64 KiB and 1 MiB, under active journal format version 3, with
+// a raw pread twin over a file of the same span on the same filesystem. Its
+// target is that a 4 KiB read from 1 MiB records stays within 2× of one from
+// 64 KiB records (RFC 1 §9.6).
+func BenchmarkJ3_SmallRead(b *testing.B) {
+	for _, c := range []struct {
+		name string
+		size int
+	}{
+		{"4k", 4 << 10},
+		{"64k", 64 << 10},
+		{"1m", 1 << 20},
+	} {
+		b.Run("record="+c.name+"/journal", func(b *testing.B) { jbSmallReadJournal(b, c.size, journal.FormatVersion) })
+		b.Run("record="+c.name+"/raw", func(b *testing.B) { jbSmallReadRaw(b, c.size) })
+	}
+}
+
+// jbSmallReadJournal times random 4 KiB ReadAt calls over a file whose held
+// records are record bytes each, under active format version 3.
+func jbSmallReadJournal(b *testing.B, record int, version uint16) {
+	b.ReportAllocs()
+
+	warm := jbSizes(b).warmBytes
+	reads := jbSizes(b).lookups
+	_, _, h, _ := jbOpenVersion(b, 1, version)
+	id := journaltest.File(0)
+	sink := jbJournal{b: b, h: h}
+	p := make([]byte, record)
+	for off := int64(0); off < warm; off += int64(record) {
+		if _, err := sink.write(0, off, p); err != nil {
+			b.Fatalf("bench: fill the file at %d: %v", off, err)
+		}
+	}
+	buf := make([]byte, 4<<10)
+	readAt := func(off int64) {
+		if _, missing, _, _, err := h.ReadAt(b.Context(), id, off, buf); err != nil || len(missing) != 0 {
+			b.Fatalf("bench: read at %d: missing %v, err %v", off, missing, err)
+		}
+	}
+	// Warm the operating system's cache over the same span before timing.
+	for off := int64(0); off < warm; off += int64(len(buf)) {
+		readAt(off)
+	}
+	blocks := warm / int64(len(buf))
+	rng := rand.New(rand.NewPCG(1, 2))
+
+	b.SetBytes(int64(reads) * int64(len(buf)))
+	b.ResetTimer()
+	var spent time.Duration
+	for range b.N {
+		start := time.Now()
+		for range reads {
+			readAt(int64(rng.IntN(int(blocks))) * int64(len(buf)))
+		}
+		spent += time.Since(start)
+	}
+	b.StopTimer()
+	b.ReportMetric(float64(spent)/float64(b.N*reads), "ns/read")
+}
+
+// jbSmallReadRaw is the raw pread twin of jbSmallReadJournal: random 4 KiB
+// reads from a warm file of the same span.
+func jbSmallReadRaw(b *testing.B, record int) {
+	b.ReportAllocs()
+
+	warm := jbSizes(b).warmBytes
+	reads := jbSizes(b).lookups
+	dir := jbBase(b)
+	f, err := os.Create(filepath.Join(dir, fmt.Sprintf("raw-%d", record)))
+	if err != nil {
+		b.Fatalf("bench: raw file: %v", err)
+	}
+	b.Cleanup(func() { _ = f.Close() })
+	chunk := make([]byte, 1<<20)
+	for off := int64(0); off < warm; off += int64(len(chunk)) {
+		n := min(int64(len(chunk)), warm-off)
+		if _, err := f.WriteAt(chunk[:n], off); err != nil {
+			b.Fatalf("bench: fill raw file at %d: %v", off, err)
+		}
+	}
+	if err := f.Sync(); err != nil {
+		b.Fatalf("bench: sync raw file: %v", err)
+	}
+	buf := make([]byte, 4<<10)
+	readAt := func(off int64) {
+		if n, err := f.ReadAt(buf, off); err != nil || n != len(buf) {
+			b.Fatalf("bench: raw read at %d: %d bytes, err %v", off, n, err)
+		}
+	}
+	for off := int64(0); off < warm; off += int64(len(buf)) {
+		readAt(off)
+	}
+	blocks := warm / int64(len(buf))
+	rng := rand.New(rand.NewPCG(1, 2))
+
+	b.SetBytes(int64(reads) * int64(len(buf)))
+	b.ResetTimer()
+	var spent time.Duration
+	for range b.N {
+		start := time.Now()
+		for range reads {
+			readAt(int64(rng.IntN(int(blocks))) * int64(len(buf)))
+		}
+		spent += time.Since(start)
+	}
+	b.StopTimer()
+	b.ReportMetric(float64(spent)/float64(b.N*reads), "ns/read")
 }
 
 // The raw twins, on the same filesystem with J1's writers, blocks and sync

@@ -42,7 +42,7 @@ func (c *Core) ReserveInto(ctx context.Context, s *Share, bytes int64, writes in
 // segment has, the split at the cap and the one record a split straddling a
 // partly filled segment appends included.
 func (c *Core) WriteCharge(payload int64) int64 {
-	return capacity.WriteCharge(payload, c.segCap)
+	return capacity.WriteChargeFor(c.set.FormatVersion(), payload, c.segCap)
 }
 
 // WriteReserved appends p at off of file id as a write record drawn from the

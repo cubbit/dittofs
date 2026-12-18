@@ -444,10 +444,11 @@ type Installation struct {
 	// Active is the version written for each shared format other than the
 	// store format, raised only by the control plane's gate once every
 	// registered node's range holds the new version, never by a binary
-	// opening the store (RFC 13 §5.5, RFC 16 §2.3). A format with no entry
-	// reads as its first version, Format.FirstVersion. It keeps every format
-	// it reads, one this binary does not know included, so a start can
-	// refuse it.
+	// opening the store (RFC 13 §5.5, RFC 16 §2.3). A fresh installation's
+	// initialisation records the newest journal format version it writes as
+	// the journal format's active version; a format with no entry reads as
+	// its first version, Format.FirstVersion. It keeps every format it reads,
+	// one this binary does not know included, so a start can refuse it.
 	Active map[Format]uint32
 }
 

@@ -158,7 +158,7 @@ func streamReadRecord(t *testing.T, e streamEnv, loc segment.Location) (format.R
 	if err != nil {
 		t.Fatalf("the record at %d does not decode: %v", loc.Off, err)
 	}
-	body := make([]byte, h.BodySize())
+	body := make([]byte, h.DataSize())
 	if _, err := e.s.ReadAt(loc.Segment, body, loc.Off+format.RecordHeaderSize); err != nil {
 		t.Fatalf("ReadAt of the record body at %d: %v", loc.Off, err)
 	}

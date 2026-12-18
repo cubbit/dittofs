@@ -336,7 +336,7 @@ func (sc *scanner) examine(off int64) slot {
 	}
 
 	switch {
-	case string(b[:4]) == "DJR1":
+	case string(b[:4]) == "DJR1" || string(b[:4]) == "DJR2":
 		if n > first {
 			if b, err = sc.extend(off, n); err != nil {
 				return slot{outcome: slotStop, err: err}
@@ -433,7 +433,7 @@ func (sc *scanner) examineRecord(b []byte, off int64) slot {
 // only on a record its forward search finds past a candidate seal, whose
 // body alone tells a record from a torn write's debris (scanner.search).
 func (sc *scanner) examineBody(h RecordHeader, off int64) slot {
-	bs := h.BodySize()
+	bs := h.DataSize()
 	if int64(cap(sc.body)) < bs {
 		// bs fits the segment by the overrun check above, so it is the
 		// whole size needed: no doubling growth, which could allocate up

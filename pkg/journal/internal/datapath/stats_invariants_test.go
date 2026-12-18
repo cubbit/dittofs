@@ -469,7 +469,7 @@ func TestRFC1D_CorruptReadFiguresMatchIndex(t *testing.T) {
 	syncFiles(t, c, f)
 	wantStatsMatchIndexNow(t, c, "before the corruption", 1)
 	r := recordOf(t, c, f, 0).Record
-	flip(t, seam, r.Segment, payloadStart(r)+1<<20-1)
+	flip(t, seam, r.Segment, payloadStart(r)+10)
 	readUntouched(t, c, s, f, 0, 4<<10, []core.Extent{{Off: 0, Len: 4 << 10}})
 	wantStatsMatchIndex(t, c, "after the drop", 1)
 	if st := c.Stats(); st.HeldBytes != 0 || st.DirtyBytes != 0 {

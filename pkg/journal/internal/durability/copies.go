@@ -199,7 +199,7 @@ func (d *Durability) readCopy(st *stream, c copyEntry) (copyVerdict, error) {
 		return copyBad, nil
 	}
 	h.PayloadCRC = c.checksum
-	body := buf[format.RecordHeaderSize : format.RecordHeaderSize+h.BodySize()]
+	body := buf[format.RecordHeaderSize : format.RecordHeaderSize+h.DataSize()]
 	if _, err := format.VerifyRecordBody(body, id, h); err != nil {
 		return copyBad, nil
 	}

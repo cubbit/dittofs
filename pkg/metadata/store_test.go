@@ -110,6 +110,36 @@ func TestInitThenOpen(t *testing.T) {
 	}
 }
 
+// Init records the active versions InitialActive names, copies its map, and
+// never rewrites them: a second Init is refused and the record keeps the
+// first values.
+func TestInitRecordsInitialActiveOnlyOnce(t *testing.T) {
+	ctx := context.Background()
+	db := memKV(t)
+	active := map[entity.Format]uint32{entity.FormatJournal: 3}
+	if err := Init(ctx, db, uuid.New(), InitialActive(active)); err != nil {
+		t.Fatal(err)
+	}
+	active[entity.FormatJournal] = 9
+	if err := Init(ctx, db, uuid.New(), InitialActive(map[entity.Format]uint32{entity.FormatJournal: 1})); !errors.Is(err, ErrInitialised) {
+		t.Fatalf("second Init: %v, want ErrInitialised", err)
+	}
+	st, err := Open(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := st.Installation(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := in.Active[entity.FormatJournal]; got != 3 {
+		t.Fatalf("active journal format version = %d, want 3", got)
+	}
+	if len(in.Active) != 1 {
+		t.Fatalf("active versions = %v, want only the journal format", in.Active)
+	}
+}
+
 // Two racing initialisations: exactly one commits.
 func TestInitRace(t *testing.T) {
 	db := memKV(t)

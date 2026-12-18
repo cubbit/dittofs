@@ -72,7 +72,7 @@ func (c corruptRecord) at() int64 {
 func (c corruptRecord) span() (int64, int64) {
 	h := c.header()
 	if c.Drop.recordLen > 0 {
-		return h.Offset, h.Offset + format.RecordSize(h.Kind, c.Drop.recordLen)
+		return h.Offset, h.Offset + format.RecordSizeForLayout(h.Layout, h.Kind, c.Drop.recordLen)
 	}
 	return h.Offset, h.Offset + h.Size()
 }

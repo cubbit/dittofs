@@ -751,7 +751,7 @@ func (oc *offloadCall) verify(f *offerFile) {
 			dropped[at] = true
 			continue
 		}
-		read := func() ([]byte, error) {
+		read := func() (recordPayload, error) {
 			bp := recordBufs.Get().(*[]byte)
 			defer recordBufs.Put(bp)
 			return c.readOffered(oc.ctx, st, f.id, at, pieces, bp)
@@ -1391,7 +1391,7 @@ func (r offerReader) ReadAt(p []byte, off int64) (int, error) {
 			recordBufs.Put(bp)
 		}
 	}()
-	payloads := make(map[index.RecordAt][]byte, len(pieces))
+	payloads := make(map[index.RecordAt]recordPayload, len(pieces))
 	for at, ps := range pieces {
 		bp := recordBufs.Get().(*[]byte)
 		bps = append(bps, bp)
@@ -1410,8 +1410,7 @@ func (r offerReader) ReadAt(p []byte, off int64) (int, error) {
 		}
 		payload := payloads[pl.at]
 		dst := p[lo-off : hi-off]
-		src := payload[int64(pl.skip)+lo-pl.extent.Off : int64(pl.skip)+hi-pl.extent.Off]
-		n += copy(dst, src)
+		n += copy(dst, payload.slice(int64(pl.skip)+lo-pl.extent.Off, hi-lo))
 	}
 	return n, nil
 }
@@ -1447,21 +1446,21 @@ func covered(served []offerPlacement, off, end int64) bool {
 // ErrCorrupt for a record the corruption rule has decided on — dropped or
 // served from a copy, this read still fails, so the callback abandons that
 // part of the pass, as the offer's own contract reads.
-func (c *Core) readOffered(ctx context.Context, st *segment.Stream, id core.FileID, at index.RecordAt, pieces []index.Placed, bp *[]byte) ([]byte, error) {
-	payload, h, _, verdict, err := c.readRecordHeld(ctx, st, id, at, pieces, bp)
+func (c *Core) readOffered(ctx context.Context, st *segment.Stream, id core.FileID, at index.RecordAt, pieces []index.Placed, bp *[]byte) (recordPayload, error) {
+	payload, h, _, verdict, err := c.readRecordHeld(ctx, st, id, at, pieces, bp, false)
 	switch {
 	case err != nil:
-		return nil, err
+		return recordPayload{}, err
 	case verdict == recordVerifies:
 		return payload, nil
 	}
 	if slices.ContainsFunc(pieces, func(pc index.Placed) bool { return pc.Seq == 0 }) {
-		return nil, fmt.Errorf("datapath: index entry of file %v at %+v carries no sequence number", id, at)
+		return recordPayload{}, fmt.Errorf("datapath: index entry of file %v at %+v carries no sequence number", id, at)
 	}
 	r := reading{c: c, ctx: ctx, id: id, st: st}
 	cr := r.corruption(recordPieces{at: at, pieces: pieces}, h, verdict)
 	if _, cerr := c.dur.Corrupt(ctx, cr); cerr != nil {
-		return nil, cerr
+		return recordPayload{}, cerr
 	}
-	return nil, core.ErrCorrupt
+	return recordPayload{}, core.ErrCorrupt
 }

@@ -37,7 +37,7 @@ func (r *rig) durableHeaders(t *testing.T) ([]format.RecordHeader, []format.Reco
 			if err != nil {
 				break
 			}
-			end := off + format.RecordHeaderSize + h.BodySize()
+			end := off + format.RecordHeaderSize + h.DataSize()
 			if end > int64(len(raw)) {
 				t.Fatalf("record at %d of segment %d runs past the durable bytes", off, id)
 			}
@@ -1247,7 +1247,7 @@ func failV11(t *testing.T, fr *failRig, a, b segment.Location, v10 core.Version,
 	if _, err := fr.d.made[0].s.ReadAt(p.Record.Segment, buf, int64(p.Record.Offset)); err != nil && !errors.Is(err, io.EOF) {
 		t.Fatalf("reading v10 where the index holds it: %v", err)
 	}
-	body, err := format.VerifyRecordBody(buf[format.RecordHeaderSize:format.RecordHeaderSize+h.BodySize()], rigIdentity, h)
+	body, err := format.VerifyRecordBody(buf[format.RecordHeaderSize:format.RecordHeaderSize+h.DataSize()], rigIdentity, h)
 	if err != nil || string(body.Payload) != "aaaa" {
 		t.Fatalf("the record the index holds v10 at carries %q, %v, want v10's bytes", body.Payload, err)
 	}

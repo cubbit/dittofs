@@ -223,7 +223,9 @@ little-endian 128-bit integer; this holds in the record header, the catalog
 entry and a `clone target` payload's `AsOf`. **CRC32C** is the Castagnoli CRC of RFC 3720 §B.4 (reflected,
 initial value and final XOR all ones), stored as a little-endian 32-bit integer.
 Where a checksum is **seeded with the journal identity**, it is the CRC32C of
-the 16 identity bytes followed by the bytes it covers; otherwise it is the CRC32C
+the 16 identity bytes followed by the bytes it covers; a piece checksum is seeded
+with the journal identity and then the piece index as eight little-endian bytes,
+and continued over the piece's covered bytes; otherwise a checksum is the CRC32C
 of those bytes alone. Magic values are ASCII. Reserved bytes are written as zero
 and covered by their structure's checksum, which every structure puts last.
 
@@ -232,7 +234,7 @@ and covered by their structure's checksum, which every structure puts last.
 | Offset | Size | Field |
 | --- | --- | --- |
 | 0 | 4 | magic, `DJF1` |
-| 4 | 2 | format version: 1 for this RFC; version 2 adds the suspended-times mask at record byte 5 and catalog entry byte 61; each later version names what it adds |
+| 4 | 2 | format version: 1 for this RFC; version 2 adds the suspended-times mask at record byte 5 and catalog entry byte 61; version 3 adds per-64 KiB piece payload checksums in `DJR2` records with a checksum table, and catalog entry byte 62 carrying the record layout; each later version names what it adds |
 | 6 | 2 | reserved, zero |
 | 8 | 16 | journal identity |
 | 24 | 16 | installation ID, a 128-bit value |
@@ -502,7 +504,7 @@ been sealed, which is how recovery tells a crash from a truncation
 | 24 | 4 | reserved, zero |
 | 28 | 4 | CRC32C over bytes `[0, 28)`, seeded with the journal identity |
 
-A scan tells a slot by its first four bytes: `DJR1` a record header ([§2.3](#2.3%20Records)),
+A scan tells a slot by its first four bytes: `DJR1` or `DJR2` a record header ([§2.3](#2.3%20Records)),
 `DJS1` a seal marker, all zeros the zero-slot rule of [§3.3](#3.3%20Torn%20and%20corrupt%20records), anything else torn or corrupt by
 [§3.3](#3.3%20Torn%20and%20corrupt%20records). A
 seal marker verifies only if its checksum does under this journal's identity and
@@ -551,23 +553,41 @@ whole payload of every write and fill record it holds, and **MUST NOT** verify o
 report the payload of a record that is not held (below); a segment read by its
 catalog leaves its content payloads to the read that would serve them ([§2.4](#2.4%20The%20segment%20catalog)).
 
-**One payload checksum covers the whole payload**, so a record verifies only
-while every byte of its payload is intact. No operation frees or alters part of
-a record's payload; storage is freed in whole segments only ([RFC 1 §7.1](rfc-1-journal.md#7.1%20Releasing%20storage)).
+**Payload checksums cover pieces from format version 3.** Format versions 1 and
+2 carry one payload checksum over the whole body (magic `DJR1`). Format version
+3 (magic `DJR2`) divides the body into pieces of 64 KiB: a `write`'s first piece
+also covers its 8-byte modification time, so a `write` of no payload has one
+piece covering the time; a `fill` of no payload has none; a fixed-body kind has
+one; and a kind with no body has none. Piece `i` covers payload bytes `[i*64 KiB,
+(i+1)*64 KiB)` (the last shorter); a write's piece 0 covers its modification time
+then the first up to 64 KiB of its payload. Each piece's checksum is CRC32C
+seeded with the journal identity and then the piece index as eight little-endian
+bytes, continued over the piece's covered bytes.
+
+A record of at most one piece keeps its single piece checksum in header bytes
+`[84,88)` and has no table, so its byte size is unchanged from the whole-body
+layout. A record of more than one piece stores a checksum table of four bytes per
+piece, little-endian in piece order, after the body and before the padding, and
+header bytes `[84,88)` hold the CRC32C seeded with the journal identity of that
+table's bytes; the header checksum covers that field. No operation frees or
+alters part of a record's payload; storage is freed in whole segments only
+([RFC 1 §7.1](rfc-1-journal.md#7.1%20Releasing%20storage)).
 
 **No byte leaves a record unverified.** Every path that hands a record's bytes
 to anyone — `ReadAt`, `Offered` ([RFC 1 §3.3](rfc-1-journal.md#3.3%20Offload)), a repack copy ([RFC 1 §7.2](rfc-1-journal.md#7.2%20Repack)), a re-append after
-a failed sync ([RFC 1 §5.3](rfc-1-journal.md#5.3%20A%20failed%20sync)) — **MUST** first read that record's whole payload and verify
-its payload checksum, and **MUST NOT** hand out or copy any part of a record
-that does not verify. A partial read or a partial copy that checks only the part
-it moves would carry rotted bytes forward under a fresh, valid checksum.
+a failed sync ([RFC 1 §5.3](rfc-1-journal.md#5.3%20A%20failed%20sync)) — **MUST** verify the bytes it hands out or copies, and **MUST
+NOT** hand out or copy any part of a record that does not verify. For a
+whole-body (`DJR1`) record that means the whole payload and its checksum. For a
+piece-checksum (`DJR2`) record a read **MAY** verify only the checksum table and
+the pieces it serves — a write's piece 0 whenever its modification time is needed
+— while a scan, recovery, repack copy or re-append **MUST** verify the whole
+record, the table and every piece. A failed table or piece checksum is damage and
+no byte of that record is served.
 
 > [!note] ponytail
-> A read of 4 KiB from a 1 MiB record reads and checks the whole megabyte. Records
-> are as large as the writes that made them, so random small reads of content
-> written in large writes pay up to the record's size per read. Upgrade to a
-> payload checksum per 64 KiB of payload, each covering its own piece, when
-> J3's warm small-read rate over large records misses its target.
+> The piece size is 64 KiB; J3's warm small-read row measures 4 KiB reads from
+> 1 MiB records against 64 KiB records ([RFC 1 §9.6](rfc-1-journal.md#9.6%20Benchmarks)).
+> Revisit the constant when the row shows the choice wrong.
 
 An unrecognised record kind fails the open like an unrecognised format ([§2.1](#2.1%20Layout)).
 **A kind added later is a new format version**: a newer binary opens a journal of
@@ -596,10 +616,10 @@ over a removal resurrects what it removed.
 | sequence number | 51 207 | the order this journal appended records in |
 | content version | (0, 9 314) | which bytes these are, and which of two overlapping records is newer ([RFC 1 §4.3](rfc-1-journal.md#4.3%20Versions)) |
 | synced-through offset | 183 500 800 | how far this segment was synced when the record was written; lets recovery tell a torn tail from corruption ([§3.3](#3.3%20Torn%20and%20corrupt%20records)) |
-| payload checksum | CRC32C | detects damage to the bytes |
+| payload checksum | CRC32C | detects damage to the bytes: the whole body in `DJR1`; in `DJR2` the one piece's checksum, or for a multi-piece record the CRC32C of the checksum table after the body |
 | header checksum | CRC32C | detects damage to every field above, payload checksum included |
 | modification time | 2026-10-07 09:05:00.123 | `write` only: the `mtime` the write sets, or zero when the open suspended it; covered by the payload checksum |
-| payload | 64 KiB of data | the bytes themselves; only `write` and `fill` carry content. A `loss` record's payload is 16 bytes: the sequence number of the record it drops, then a flag word whose lowest bit says the dropped record was synced ([RFC 1 §3.8](rfc-1-journal.md#3.8%20Loss%20events)). A `clone target` record's payload is 56 bytes: the source `ShareID`, the source `FileID`, the source offset and `AsOf`, a 16-byte content version like the header's; its file offset and length are the spec's `DstOff` and `Len` ([RFC 1 §3.6](rfc-1-journal.md#3.6%20Truncate%2C%20deallocate%20and%20delete)) |
+| payload | 64 KiB of data | the bytes themselves; only `write` and `fill` carry content. A multi-piece `DJR2` record follows it with its 4-byte-per-piece checksum table before the padding. A `loss` record's payload is 16 bytes: the sequence number of the record it drops, then a flag word whose lowest bit says the dropped record was synced ([RFC 1 §3.8](rfc-1-journal.md#3.8%20Loss%20events)). A `clone target` record's payload is 56 bytes: the source `ShareID`, the source `FileID`, the source offset and `AsOf`, a 16-byte content version like the header's; its file offset and length are the spec's `DstOff` and `Len` ([RFC 1 §3.6](rfc-1-journal.md#3.6%20Truncate%2C%20deallocate%20and%20delete)) |
 
 Only `write` and `fill` carry content. Every other kind — `loss`, `clone
 target`, `hold`, `unhold` and `stamp` with their fixed payloads included, and `reconciled` with its range — changes what the earlier records mean: a `release` stops holding an extent, an
@@ -610,7 +630,7 @@ padding; 96 bytes.
 
 | Offset | Size | Field |
 | --- | --- | --- |
-| 0 | 4 | magic, the ASCII bytes `DJR1` |
+| 0 | 4 | magic, the ASCII bytes `DJR1` for the whole-body layout (formats 1 and 2) or `DJR2` for the piece-checksum layout (format 3 and later) |
 | 4 | 1 | record kind |
 | 5 | 1 | in format version 2, the suspended-times mask on a `truncate`, `deallocate`, `delete` or `clone target` record; zero for every other kind and written zero by format-1 writers |
 | 6 | 2 | reserved, zero |
@@ -623,7 +643,7 @@ padding; 96 bytes.
 | 64 | 8 | content version, counter half |
 | 72 | 4 | share tag |
 | 76 | 8 | synced-through offset |
-| 84 | 4 | payload checksum |
+| 84 | 4 | payload checksum: for `DJR1` the seeded CRC32C of the body; for single-piece `DJR2` its seeded piece checksum; for multi-piece `DJR2` the seeded CRC32C of the checksum table after the body |
 | 88 | 4 | the record's own offset in its segment; 32 bits, as the catalog's `recordOffset` ([§2.5](#2.5%20Catalog%20layout)) |
 | 92 | 4 | header checksum, over bytes `[0, 92)` |
 
@@ -660,7 +680,8 @@ the journal's, not a share's, and carry tag zero, which no share is given ([RFC 
 A `write` record is followed, before its payload, by an 8-byte **modification
 time**: nanoseconds since the Unix epoch, UTC, that the write sets as the file's
 `mtime`, or zero when the caller's open has suspended modification-time updates
-([RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open)). The payload checksum covers it. The
+([RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open)). The payload checksum covers it:
+in `DJR1` the whole-body checksum, and in `DJR2` the write's piece 0 checksum. The
 existence commit and a replay after a crash set `mtime` from the newest write's
 value, and never from the clock at commit, so a suspended time stays suspended and a
 replayed write keeps the time the client saw. No other kind carries the field.
@@ -672,18 +693,26 @@ modification time 0: header byte 5 is the mask its open suspended
 covers it. A replay and a rebuilt clone pass it to the existence commit and to
 the clone's copies, so the times the open suspended stay alone across a
 restart. Every other kind carries zero there, and a writer of format version 1
-always wrote zero there. Records carry no format version of their own, and a
-segment created under version 1 can receive later version-2 records after the
-active journal format and format file are raised to version 2, so a format-2
-reader reads a non-zero byte 5 as the mask whatever the segment header's
-version, while a format-1 reader refuses it as a reserved byte. A bit outside the times [RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open)
-defines is refused as damage.
+always wrote zero there. A record names its checksum layout by magic rather than
+its format version: `DJR1` records use the whole-body layout and `DJR2` records
+the piece-checksum layout. A segment created under an older format can receive
+later records after the active journal format and format file are raised, so a
+segment may hold both layouts and both versions' header fields; a reader of
+format 2 or later reads a non-zero byte 5 as the mask whatever the segment
+header's version, while a format-1 reader refuses it as a reserved byte. A bit
+outside the times [RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open) defines is refused as damage.
 
-A record starts at a multiple of 8 bytes within its segment: the modification
-time for `write`, then the payload, of `length` bytes for `write` and `fill`, 16 bytes for `loss` and `reconciled`, 56 for `clone target`, 8 for `hold`, `unhold` and `stamp`, and none otherwise, is followed by zero
-padding to the next multiple of 8, which no checksum covers and a reader ignores.
-Both checksums are CRC32C **seeded with the journal identity**: each is the CRC32C
-of the 16-byte journal identity of [§2.1](#2.1%20Layout) followed by the bytes it covers. A
+A record starts at a multiple of 8 bytes within its segment: after the 96-byte
+header comes the body its kind lays out — the modification time for `write`, then
+the payload, of `length` bytes for `write` and `fill`, 16 bytes for `loss` and
+`reconciled`, 56 for `clone target`, 8 for `hold`, `unhold` and `stamp`, and none
+otherwise — then, for a `DJR2` record of more than one piece, its checksum table
+of four bytes per piece, followed by zero padding to the next multiple of 8,
+which no checksum covers and a reader ignores. Both checksums are CRC32C
+**seeded with the journal identity**: each is the CRC32C of the 16-byte journal
+identity of [§2.1](#2.1%20Layout) followed by the bytes it covers; a piece
+checksum continues that CRC32C over the piece index as eight little-endian bytes
+before the piece's covered bytes. A
 header verifies only if its magic matches, its checksum verifies under this
 journal's identity, and its segment id and own offset are the segment and offset
 it was read at. So bytes
@@ -694,8 +723,8 @@ damage ([§3.3](#3.3%20Torn%20and%20corrupt%20records)). A header slot that is a
 synced-through offset lies past it, a sync mark's `Through` in its segment does
 ([§3.3](#3.3%20Torn%20and%20corrupt%20records)), or a verifying seal marker follows it, and marks the end of what was written only where no verifying header follows it ([§2.2](#2.2%20Segments), [§3.3](#3.3%20Torn%20and%20corrupt%20records)).
 
-A record whose payload checksum does not verify **MUST NOT** be used to serve a
-read. A record wholly covered by a write, fill, release, truncate, deallocate, delete,
+A record whose payload checksum or piece checksum does not verify **MUST NOT** be
+used to serve a read. A record wholly covered by a write, fill, release, truncate, deallocate, delete,
 clone target or synced loss record that outranks it ([RFC 1 §4.3](rfc-1-journal.md#4.3%20Versions)), named by a loss record (a `superseded` one
 only over its own extent, [RFC 1 §3.8](rfc-1-journal.md#3.8%20Loss%20events)), or of a
 tag a later forget record names, is not held, and recovery **MUST NOT** verify or
@@ -723,8 +752,8 @@ persist an index, under the rules below.
 **The persisted index is the segment catalog**, written into a footer at the end
 of the segment. When a segment is sealed it becomes immutable ([§2.2](#2.2%20Segments)), and an
 implementation **SHOULD** then append a catalog describing every record in it: for each, the `FileID`, file offset, length, kind, sequence number and content
-version, and the record's offset within the segment. An entry carries no
-payload: a header-only record whose payload the index needs — a `loss` record's
+version, its checksum layout, and the record's offset within the segment. An
+entry carries no payload: a header-only record whose payload the index needs — a `loss` record's
 dropped sequence number and flags, a `clone target`'s spec, a `hold`'s, an
 `unhold`'s or a `stamp`'s 8 bytes, a `reconciled`'s range — is read at its `recordOffset` and verified
 like any record ([§2.3](#2.3%20Records)). Those kinds are not rare — a stamp per file per
@@ -779,7 +808,8 @@ A catalog describes records, not held extents; recovery applies precedence
 payload, so corruption is caught at the first read rather than at open ([§2.3](#2.3%20Records),
 [§3.3](#3.3%20Torn%20and%20corrupt%20records)); a scan verifies the live payloads
 it reads ([§2.3](#2.3%20Records), [§3.1](#3.1%20Rebuilding)). A read **MUST** check the record header it finds against the catalog entry
-that sent it there; a mismatch is corruption of the catalog. Recovery makes
+that sent it there — file, extent, kind, sequence number, version, tag,
+suspended-times mask and record layout; a mismatch is corruption of the catalog. Recovery makes
 that check at open for every entry it reads: the footer is what is wrong, so
 the segment is demoted to a scan, which indexes the record from its own header
 and serves it, and no loss is recorded.
@@ -806,7 +836,7 @@ successor starts before the header naming the sealed segment is written
 | Offset | Size | Field |
 | --- | --- | --- |
 | 0 | 4 | magic, `DJT1` |
-| 4 | 2 | catalog layout version: 2 when written under active journal format version 2, 1 under version 1; its numbering is independent of the `format` file's |
+| 4 | 2 | catalog layout version: 3 when written under active journal format version 3, 2 under version 2, 1 under version 1; its numbering is independent of the `format` file's |
 | 6 | 2 | flags; none defined, so a nonzero value is read as an unrecognised version |
 | 8 | 8 | `footerOffset` — absolute offset of the first footer entry: just past the seal marker, which itself begins just past the last record ([§2.2](#2.2%20Segments)) |
 | 16 | 4 | `entryCount` |
@@ -830,8 +860,9 @@ against the seeded record header it leads to ([§2.4](#2.4%20The%20segment%20cat
 | 44 | 8 | content version, epoch half ([RFC 1 §4.3](rfc-1-journal.md#4.3%20Versions)) |
 | 52 | 8 | content version, counter half |
 | 60 | 1 | record kind ([§2.3](#2.3%20Records)) |
-| 61 | 1 | in catalog layout 2, the suspended-times mask on a `truncate`, `deallocate`, `delete` or `clone target` record; reserved, zero, in layout 1 and for every other kind |
-| 62 | 2 | reserved, zero |
+| 61 | 1 | in catalog layout 2 and later, the suspended-times mask on a `truncate`, `deallocate`, `delete` or `clone target` record; reserved, zero, in layout 1 and for every other kind |
+| 62 | 1 | in catalog layout 3, the record's checksum layout: 0 for whole-body (`DJR1`), 1 for piece checksums (`DJR2`); reserved, zero, in layouts 1 and 2 |
+| 63 | 1 | reserved, zero |
 | 64 | 4 | share tag ([RFC 1 §3](rfc-1-journal.md#3.%20Interface)) |
 | 68 | 4 | reserved, zero |
 
@@ -2208,12 +2239,12 @@ A check here fails by **coming back up describing something other than what is o
 | [§3.3](#3.3%20Torn%20and%20corrupt%20records) a partly superseded record is still checked | Write Q, v3 of a file over [0, 128K), then R, v5 over the same extent, in a segment with no catalog; `DropOlder` over [0, 64K) below v7, so a `superseded` loss record names that piece of R; corrupt R's payload and reopen. Assert a corrupt loss record names R over [64K, 128K), [64K, 128K) reads **Lost** and never Q's bytes, the loss is reported, and a second reopen appends no other loss record for R. A design that skips a record any loss record names leaves Q to serve over the kept piece. |
 | [§3.3](#3.3%20Torn%20and%20corrupt%20records) an open at an exhausted headroom | Fill the journal to its maximum and append removals, unmarks and the loss records of failed windows until one is refused naming the headroom; corrupt one synced record that superseded content still on disk, in a sealed segment and separately in a segment the open ends; crash and reopen. Assert the open succeeds, one synced loss record names the corrupt record, the superseded content is never served, the ended segment is emptied, and a third open appends no second loss record for it. Then corrupt more records than the open reserve holds, every one a synced append past its file's committed end or a synced write into a hole, none of whose existence has committed, and reopen; assert the open succeeds, every corrupt record is dropped and reported, those past the reserve marked deferred, and loss records for exactly the reserve's worth are on disk. Of the deferred ones, take one append and one hole fill; before any `Settle`, assert `Files` lists both files, `Since` yields both as losses above `applied`, and both ranges read **Lost**, not past the end of file or as zeros. Then `Settle` both files past those versions; assert neither is yielded again and neither segment is retired on its own. Leave the headroom exhausted and make the segments holding the deferred records the only repack candidates, one of them holding nothing else live; assert repack selects and retires them, their targets carry the deferred loss records, the settled ones included, and the headroom refills. With the reserve already spent, corrupt a synced record in a segment the open ends; assert the open defers it and the emptying's target carries its loss record. Separately, draw the headroom down to the open reserve, fail a sync and the spare's so the journal turns read-only failing records, corrupt more synced records than the reserve holds, and reopen in place; assert the reopen succeeds, the failed records' loss records are on the reserve before any corrupt record's and none of theirs is deferred. Repeat with more failed records than the reserve holds; assert the reopen succeeds, appends none past the reserve, empties each segment still holding one without it, and that none of them reads back after the process restarts, which loses the list. Crash at every step between the target's write and the source's unlink, dropping unsynced writes; assert each reopen either finds the target's loss record synced or the dropped record still on disk, and the superseded content is never served. A design that draws an open's loss records on the headroom any running record can drain fails the first open; one that waits on the headroom to write a deferred loss record wedges with no other candidate; one that unlinks the source before the target's sync serves superseded content; one that leaves a deferred loss out of `Files` or `Since` reads a lost write as a hole; one that forgets a deferred loss once settled brings back what it superseded; one that lets corrupt records take the reserve first fails the reopen after read-only at every retry. |
 | [§3.3](#3.3%20Torn%20and%20corrupt%20records) an ended segment is emptied once | End a segment at open (a torn slot before a verifying record), with a record that a later record proves synced corrupted, and empty it into a recycled spare; give another segment a corrupted synced record that superseded content still on disk, and nothing else live, and leave an untaken spare and a dead segment sealed full, with the pool below its target. Crash at every step of the emptying with writes reordered, the retirements before it included, and reopen twice: once with the process killed, and once with power lost right after the second open's unlink. Assert every record the ended segment held reads back each time, none is held twice, each corrupt record's loss is still reported by exactly one loss record, after a crash before the unlink too, `DamagedSegments` still counts the retired segment under its old id, the superseded content is never served, the spare is kept, and the dead segment is recycled. With power lost after the first open synced its target and before the ended segment's unlink was durable, assert the second open re-appends none of that segment's records. Then fail the target's sync; assert the records go to another spare and no loss record names them. Give the ended segment a record that verifies at the scan and fails when read for the copy; assert exactly one loss record names it, in the target. Give a second ended segment a verifying copy of that record with its numbers; assert no loss record names it and it reads back. Fail the second target's sync too; assert the open fails with the sync error, takes no third spare, and the ended segment is still on disk. Fail the first target's sync again with no spare left; assert the open fails and the ended segment is still on disk. Reopen a journal whose ended segments were emptied; assert no target is synced or re-read at that open. A design that lets two ended segments skip each other's copies, or skips a copy only the page cache holds, loses a synced record; one that unlinks a segment before its loss record is durable serves superseded content; one that retires the first open's target copies the ended segment again. |
-| [§2.3](#2.3%20Records) record layout | Encode a record of every kind; assert the bytes match the committed golden headers, a header checksummed under another journal identity does not verify, and every record starts at a multiple of 8. |
+| [§2.3](#2.3%20Records) record layout | Encode a record of every kind; assert the committed `DJR1` golden headers match byte for byte, a header checksummed under another journal identity does not verify, and every record starts at a multiple of 8. Round-trip every kind under formats 1, 2 and 3, asserting `DJR2` and the piece-checksum layout under format 3 for fixed-body and header-only kinds as well as write and fill. For format 3, assert piece boundaries at 0, 65535, 65536, 65537 and 1 MiB, that a one-piece record keeps its size and header checksum, that a multi-piece record places its checksum table after the body before padding with the table CRC in `[84,88)`, that piece checksums bind the piece index, and that flipping any piece or table byte is refused as damage. Assert a 4 KiB read of a 1 MiB record verifies only its checksum table and the served piece(s), corrupting an unserved piece leaves it readable, and a read straddling a 64 KiB boundary checks both pieces. |
 | [§2.3](#2.3%20Records) kind values | Golden vectors, one per kind of the kinds table, with fixed identity, `FileID`, tag, offsets, version and payload: assert each encodes to the committed bytes and decodes back, that the kind byte is the table's value, and that every payload and zero field is as the table gives. Flip a verifying header's kind to 17 and to 128, re-checksumming it; assert both fail the open and neither is skipped. |
 | [§2.2](#2.2%20Segments) segment header and seal marker | Golden vectors for a segment header with and without a predecessor, and for a seal marker: assert the committed bytes. Write a segment under another identity; assert its header verifies and the segment is reported as foreign, not damaged. Copy a seal marker into a write's payload; assert a scan does not stop at it. A marker inside the span of a record whose header verifies is payload, for a writer never seals inside a record; one the forward search finds past damage that no verified record covers is only a candidate seal, refuted when a record attaches past it, header and body both verifying, and the seal when none does. Past such a marker found after a range, put a record whose header verifies and whose body does not; assert both the verifying and the header-only scan seal at the marker, attach nothing past it and refuse nothing. |
-| [§2.1](#2.1%20Layout) `format` file | Golden vectors for version-1 and version-2 `format` files: assert the committed 56 bytes. Assert a 55- or 57-byte file, a bad checksum and a future version each fail the open. Open a journal with active version 1: assert its version-1 `format` file is unchanged, its segment headers are version 1, records write byte 5 zero and catalogs write layout 1; open one with active version 2: assert version-2 headers, masked records and layout-2 catalogs. Assert a file whose version differs from the active version and a segment header newer than the file each fail the open. Crash after `format.tmp` is synced but before the rename, and again after the rename before the directory sync; assert each reopen sees the old file or the new one whole. |
-| [§2.3](#2.3%20Records) suspended-times mask | Encode every `truncate`, `deallocate`, `delete` and `clone target` record with a non-zero mask; assert the mask round-trips, a `write` or `release` record with a mask and an unknown mask bit are refused as damaged, and a layout-1 entry with its byte clear reads as no mask. Seal a segment whose records carry masks under active version 2: assert layout-2 catalog entries carry them; under active version 1 assert records, segment headers and layout-1 catalogs write byte 5 and byte 61 zero, and a layout-1 trailer reads byte 61 as reserved. A format-2 reader reads a non-zero byte 5 in any segment as the mask, since records carry no version of their own. |
-| [§2.5](#2.5%20Catalog%20layout) trailer | Golden vector for a trailer over two entries: assert magic `DJT1`, layout version 2, and `footerOffset` equal to the seal marker's offset plus 32. |
+| [§2.1](#2.1%20Layout) `format` file | Golden vectors for version-1, version-2 and version-3 `format` files: assert the committed 56 bytes. Assert a 55- or 57-byte file, a bad checksum and a future version each fail the open. Open a journal with active version 1: assert its version-1 `format` file is unchanged, its segment headers are version 1, records write byte 5 zero and catalogs write layout 1; open one with active version 2: assert version-2 headers, masked records and layout-2 catalogs; open one with active version 3: assert version-3 headers, `DJR2` records and layout-3 catalogs carrying record layout. Assert a file whose version differs from the active version and a segment header newer than the file each fail the open. A fresh installation records the newest journal format version as active; an existing installation's absent entry keeps reading as version 1 and opening never rewrites it. Crash after `format.tmp` is synced but before the rename, and again after the rename before the directory sync; assert each reopen sees the old file or the new one whole. |
+| [§2.3](#2.3%20Records) suspended-times mask | Encode every `truncate`, `deallocate`, `delete` and `clone target` record with a non-zero mask; assert the mask round-trips, a `write` or `release` record with a mask and an unknown mask bit are refused as damaged, and a layout-1 entry with its byte clear reads as no mask. Seal a segment whose records carry masks under active version 2: assert layout-2 catalog entries carry them; under active version 1 assert records, segment headers and layout-1 catalogs write byte 5 and byte 61 zero, and a layout-1 trailer reads byte 61 as reserved. A reader of format 2 or later reads a non-zero byte 5 in a `DJR1` record as the mask, since `DJR1` records carry no format-version byte of their own. |
+| [§2.5](#2.5%20Catalog%20layout) trailer | Golden vector for a trailer over two entries: assert magic `DJT1`, layout version 3, and `footerOffset` equal to the seal marker's offset plus 32. |
 
 ### 4.3 Benchmarks
 

@@ -677,6 +677,10 @@ func (e *emptying) oneSegment(ctx context.Context, id core.SegmentID, deferred [
 		}
 		return nil
 	}
+	sizes, err := c.targetSizes(natural)
+	if err != nil {
+		return err
+	}
 	target, at, err := c.copy(ctx, natural)
 	if err != nil {
 		if derr := endFailed(0); derr != nil {
@@ -749,7 +753,7 @@ func (e *emptying) oneSegment(ctx context.Context, id core.SegmentID, deferred [
 		}
 		st.Proof.Replaced = append(st.Proof.Replaced, replacedRecord{
 			Source: id, Target: target,
-			End: at[i] + int64(len(ins[i].in.Bytes)), Seq: ins[i].in.Seq,
+			End: at[i] + sizes[i], Seq: ins[i].in.Seq,
 		})
 	}
 	// The carried registrations, notes and loss records: each copy registers
@@ -763,7 +767,7 @@ func (e *emptying) oneSegment(ctx context.Context, id core.SegmentID, deferred [
 		}
 		cp := rec
 		cp.Seg = target
-		cp.Loc = segment.Location{Segment: target, Off: at[i], Len: int64(len(ins[i].in.Bytes))}
+		cp.Loc = segment.Location{Segment: target, Off: at[i], Len: sizes[i]}
 		if rec.Kind == format.KindForget {
 			deps.Liveness.RegisterForget(cp, forgetSnapshot(st, rec))
 		} else if rec.Kind == format.KindLoss && !rec.Synced {
@@ -1064,15 +1068,15 @@ func readRecordWhole(rd *reader, identity core.JournalID, id core.SegmentID, off
 	if derr != nil {
 		return nil, h, true, nil
 	}
-	full := make([]byte, format.RecordHeaderSize+int64(h.BodySize()))
+	full := make([]byte, format.RecordHeaderSize+h.DataSize())
 	fn, rerr := rd.ReadAt(name, full, off)
 	if rerr != nil && !errors.Is(rerr, io.EOF) {
 		return nil, h, false, unreadRefusal(rd, rerr)
 	}
-	if int64(fn) < format.RecordHeaderSize+int64(h.BodySize()) {
+	if int64(fn) < format.RecordHeaderSize+h.DataSize() {
 		return nil, h, true, nil // short of the body the header sizes: the same rot
 	}
-	if _, verr := format.VerifyRecordBody(full[format.RecordHeaderSize:], identity, h); verr != nil {
+	if _, verr := format.VerifyRecordBody(full[format.RecordHeaderSize:format.RecordHeaderSize+h.DataSize()], identity, h); verr != nil {
 		return nil, h, true, nil
 	}
 	return full, h, false, nil
@@ -1106,7 +1110,12 @@ func (e *emptying) newLossWrite(l durability.Loss) (lossWrite, error) {
 		Offloaded: l.Offloaded,
 		Reason:    format.LossReasonOf(l.Reason),
 	}}
-	at := format.AppendRecord(nil, e.identity, h, body)
+	version := e.deps.WriteFormatVersion
+	if version == 0 {
+		version = format.FormatVersion
+	}
+	h.Layout = format.LayoutForVersion(version)
+	at := format.AppendRecordVersion(nil, e.identity, version, h, body)
 	// The registration the copy carries, mirrors what the kinds pass builds
 	// for a loss record it reads back: the copy registers live at the
 	// placement it lands.
@@ -1157,10 +1166,10 @@ func (e *emptying) lossOnDisk(l durability.Loss) bool {
 	if state, err := e.st.Assembled.Set.State(e.st.Proof.ReappendTarget); e.st.Proof.ReappendTarget != 0 && err == nil && state == segment.Sealed {
 		for _, rec := range e.st.Proof.Reappends {
 			h := rec.Header
-			if h.Kind != format.KindLoss || h.Extent != l.Extent || int64(len(rec.First)) < format.RecordHeaderSize+h.BodySize() {
+			if h.Kind != format.KindLoss || h.Extent != l.Extent || int64(len(rec.First)) < format.RecordHeaderSize+h.DataSize() {
 				continue
 			}
-			if body, err := format.VerifyRecordBody(rec.First[format.RecordHeaderSize:format.RecordHeaderSize+h.BodySize()], e.identity, h); err == nil && body.Loss.Dropped == l.Seq {
+			if body, err := format.VerifyRecordBody(rec.First[format.RecordHeaderSize:format.RecordHeaderSize+h.DataSize()], e.identity, h); err == nil && body.Loss.Dropped == l.Seq {
 				return true
 			}
 		}

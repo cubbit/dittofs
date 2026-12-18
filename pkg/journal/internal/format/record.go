@@ -8,9 +8,45 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 )
 
-// RecordHeaderSize is the size of a record header; the body and then the
+// RecordHeaderSize is the size of a record header; the body, the checksum
+// table when a piece-checksum record has more than one piece, and then the
 // padding to the next multiple of 8 follow it.
 const RecordHeaderSize = 96
+
+// PieceSize is the payload bytes one checksum piece of a piece-checksum
+// record covers: a write record's first piece also covers its modification
+// time.
+const PieceSize = 64 << 10
+
+// pieceChecksumsVersion is the first journal format version that writes
+// piece-checksum records.
+const pieceChecksumsVersion = 3
+
+// RecordLayout says how a record's payload checksum covers its bytes.
+type RecordLayout uint8
+
+const (
+	// LayoutWholeBody is the DJR1 layout of formats 1 and 2: one seeded
+	// checksum over the whole body, kept in the header.
+	LayoutWholeBody RecordLayout = iota
+	// LayoutPieceChecksums is the DJR2 layout of format 3 and later: each
+	// 64 KiB payload piece has its own seeded checksum, in the header for a
+	// one-piece record and in a table after the body for a record of more
+	// than one piece.
+	LayoutPieceChecksums
+)
+
+// Known reports whether l is a record layout this binary reads.
+func (l RecordLayout) Known() bool { return l >= LayoutWholeBody && l <= LayoutPieceChecksums }
+
+// LayoutForVersion returns the record layout a writer of journal format
+// version writes.
+func LayoutForVersion(version uint16) RecordLayout {
+	if version >= pieceChecksumsVersion {
+		return LayoutPieceChecksums
+	}
+	return LayoutWholeBody
+}
 
 // RecordHeader is a record's 96-byte header: what the record is, which file
 // and extent of it, where in the journal it was written, and the two
@@ -26,6 +62,11 @@ type RecordHeader struct {
 	// Suspend is the times a truncate, deallocate, delete or clone target
 	// record leaves alone; zero for every other kind.
 	Suspend core.TimeMask
+	// Layout is the record's checksum layout: DJR1 whole-body or DJR2 piece
+	// checksums. DecodeRecordHeader reads it from the magic; the versioned
+	// encoders set it from the format version; its zero value is the legacy
+	// whole-body layout.
+	Layout RecordLayout
 
 	// SyncedThrough is the offset in this segment up to which a sync had
 	// completed when the record was written.
@@ -49,39 +90,196 @@ func (h RecordHeader) BodySize() int64 {
 	return bodySize(h.Kind, h.Extent.Len)
 }
 
-// Size returns the bytes the record takes as a whole, the multiple of 8 its
-// header, body and padding occupy. It panics on an unknown kind, as
-// BodySize does.
-func (h RecordHeader) Size() int64 {
-	return RecordSize(h.Kind, h.Extent.Len)
+// PieceCount returns how many payload pieces the record's body is cut into:
+// none for a kind with no body, one for a fixed-body kind, and for a write
+// or fill one per 64 KiB of payload, the last shorter; a write of no payload
+// has one piece covering its modification time.
+func (h RecordHeader) PieceCount() int {
+	switch h.Kind {
+	case KindWrite:
+		n := h.Extent.Len / PieceSize
+		if h.Extent.Len%PieceSize != 0 || n == 0 {
+			n++
+		}
+		return int(n)
+	case KindFill:
+		if h.Extent.Len <= 0 {
+			return 0
+		}
+		return int((h.Extent.Len-1)/PieceSize + 1)
+	default:
+		if bodySize(h.Kind, h.Extent.Len) == 0 {
+			return 0
+		}
+		return 1
+	}
 }
 
-// RecordSize answers a record's whole size from its kind and the length its
-// header names: the same bytes Size spells for a whole header, for a reader
-// that converted the header away but still owes the record's placement or
-// accounting. It panics on an unknown kind, as BodySize does.
+// PieceBounds returns piece i's byte range in the record's body, after the
+// header and before any checksum table or padding. It panics for an index
+// outside the record's pieces.
+func (h RecordHeader) PieceBounds(i int) (start, end int64) {
+	n := h.PieceCount()
+	if i < 0 || i >= n {
+		panic(fmt.Sprintf("format: piece %d outside 0-%d of kind %s", i, n, h.Kind))
+	}
+	size := int64(PieceSize)
+	switch h.Kind {
+	case KindWrite:
+		if i == 0 {
+			end = 8 + min(size, h.Extent.Len)
+			if h.Extent.Len == 0 {
+				end = 8
+			}
+			return 0, end
+		}
+		start = 8 + int64(i)*size
+		end = 8 + min(int64(i+1)*size, h.Extent.Len)
+		return start, end
+	case KindFill:
+		start = int64(i) * size
+		end = min(int64(i+1)*size, h.Extent.Len)
+		return start, end
+	default:
+		return 0, h.BodySize()
+	}
+}
+
+// TableSize returns the bytes of the checksum table that follows the body: 4
+// bytes per piece when the layout is piece checksums and the record has more
+// than one piece, and zero otherwise. A one-piece record keeps its checksum
+// in the header, so adding pieces never changes a small record's size.
+func (h RecordHeader) TableSize() int64 {
+	if h.Layout != LayoutPieceChecksums {
+		return 0
+	}
+	n := h.PieceCount()
+	if n <= 1 {
+		return 0
+	}
+	return 4 * int64(n)
+}
+
+// DataSize returns the bytes after the header before padding: the body and
+// then the checksum table when one is present.
+func (h RecordHeader) DataSize() int64 {
+	return h.BodySize() + h.TableSize()
+}
+
+// Size returns the bytes the record takes as a whole, the multiple of 8 its
+// header, body, checksum table and padding occupy. It panics on an unknown
+// kind, as BodySize does.
+func (h RecordHeader) Size() int64 {
+	return (RecordHeaderSize + h.DataSize() + 7) &^ 7
+}
+
+// dataSizeChecked returns DataSize and whether its arithmetic fits in an
+// int64. The decoder and encoder refuse a header whose data does not, so no
+// header they accept reaches the unchecked Size with a length that wraps it.
+func (h RecordHeader) dataSizeChecked() (int64, bool) {
+	if h.Extent.Len < 0 || h.Kind == KindWrite && h.Extent.Len > math.MaxInt64-8 {
+		return 0, false
+	}
+	body := bodySize(h.Kind, h.Extent.Len)
+	table := int64(0)
+	if h.Layout == LayoutPieceChecksums {
+		if n := h.PieceCount(); n > 1 {
+			if int64(n) > math.MaxInt64/4 {
+				return 0, false
+			}
+			table = 4 * int64(n)
+		}
+	}
+	if body > math.MaxInt64-table {
+		return 0, false
+	}
+	return body + table, true
+}
+
+// wholeSizeChecked returns Size and whether its arithmetic fits in an int64.
+func (h RecordHeader) wholeSizeChecked() (int64, bool) {
+	data, ok := h.dataSizeChecked()
+	if !ok || data > math.MaxInt64-RecordHeaderSize-7 {
+		return 0, false
+	}
+	return (RecordHeaderSize + data + 7) &^ 7, true
+}
+
+// RecordSize answers a legacy record's whole size from its kind and the
+// length its header names: the same bytes Size spells for a whole header of
+// the whole-body layout. It panics on an unknown kind, as BodySize does.
 func RecordSize(k Kind, length int64) int64 {
-	return (RecordHeaderSize + bodySize(k, length) + 7) &^ 7
+	return RecordSizeForLayout(LayoutWholeBody, k, length)
+}
+
+// RecordSizeForLayout answers a record's whole size for layout: header, body,
+// checksum table when the layout has one, and padding.
+func RecordSizeForLayout(layout RecordLayout, k Kind, length int64) int64 {
+	return (RecordHeader{Kind: k, Extent: core.Extent{Len: length}, Layout: layout}).Size()
+}
+
+// RecordSizeFor answers the whole size of a record a writer of journal format
+// version writes, from its kind and the length its header names.
+func RecordSizeFor(version uint16, k Kind, length int64) int64 {
+	return RecordSizeForLayout(LayoutForVersion(version), k, length)
+}
+
+// PayloadFit returns the largest payload length a write or fill record of
+// format version fits in room bytes, the record's aligned whole size being at
+// most room. room is expected to be a multiple of 8, as a segment's room is;
+// a negative result means not even a zero-length payload fits.
+func PayloadFit(version uint16, k Kind, room int64) int64 {
+	fixed := int64(RecordHeaderSize) + bodySize(k, 0)
+	if version < pieceChecksumsVersion || (k != KindWrite && k != KindFill) {
+		if room < fixed {
+			return -1
+		}
+		return room - fixed
+	}
+	if room < fixed {
+		return -1
+	}
+	rest := room - fixed
+	if rest <= PieceSize {
+		return rest
+	}
+	best := int64(PieceSize)
+	q := rest / (int64(PieceSize) + 4)
+	for _, n := range []int64{q - 1, q, q + 1, 2} {
+		if n < 2 || n > math.MaxInt64/int64(PieceSize) {
+			continue
+		}
+		piece := n * int64(PieceSize)
+		limit := rest - 4*n
+		if limit < 0 {
+			continue
+		}
+		l := min(piece, limit)
+		if l > (n-1)*int64(PieceSize) && l > best {
+			best = l
+		}
+	}
+	return best
 }
 
 // AppendRecordVersion appends h's record as a writer of format version
 // version writes it: the suspended-times mask is written only from format
-// version 2, so a version-1 writer writes byte 5 zero whatever h carries.
+// version 2, and the piece-checksum layout from format version 3.
 func AppendRecordVersion(dst []byte, identity core.JournalID, version uint16, h RecordHeader, body RecordBody) []byte {
 	if version < suspendTimesVersion {
 		h.Suspend = 0
 	}
+	h.Layout = LayoutForVersion(version)
 	return AppendRecord(dst, identity, h, body)
 }
 
-// AppendRecordPrefixVersion is AppendRecordVersion for AppendRecordPrefix: a
-// version-1 writer writes the suspended-times mask zero, and a version-2
-// writer writes h's.
-func AppendRecordPrefixVersion(dst []byte, identity core.JournalID, version uint16, h RecordHeader, body RecordBody) (prefix, pad []byte) {
+// AppendRecordPrefixVersion is AppendRecordVersion for AppendRecordPrefix.
+func AppendRecordPrefixVersion(dst, tailDst []byte, identity core.JournalID, version uint16, h RecordHeader, body RecordBody) (prefix, tail []byte) {
 	if version < suspendTimesVersion {
 		h.Suspend = 0
 	}
-	return AppendRecordPrefix(dst, identity, h, body)
+	h.Layout = LayoutForVersion(version)
+	return AppendRecordPrefix(dst, tailDst, identity, h, body)
 }
 
 // AppendRecord appends h's header, body and padding to dst, seeded with the
@@ -156,10 +354,33 @@ func AppendRecord(dst []byte, identity core.JournalID, h RecordHeader, body Reco
 		dst = binary.LittleEndian.AppendUint32(dst, body.Reconciled.End)
 	}
 
+	bodyBytes := dst[bodyStart:]
+	var payloadCRC uint32
+	if h.Layout == LayoutPieceChecksums {
+		n := h.PieceCount()
+		if n <= 1 {
+			if n == 0 {
+				payloadCRC = crc32cSeeded(seed, nil)
+			} else {
+				p0, p1 := h.PieceBounds(0)
+				payloadCRC = pieceSeededCRC(seed, 0, bodyBytes[p0:p1])
+			}
+		} else {
+			tableStart := len(dst)
+			for i := range n {
+				p0, p1 := h.PieceBounds(i)
+				dst = binary.LittleEndian.AppendUint32(dst, pieceSeededCRC(seed, i, bodyBytes[p0:p1]))
+			}
+			payloadCRC = crc32cSeeded(seed, dst[tableStart:])
+		}
+	} else {
+		payloadCRC = crc32cSeeded(seed, bodyBytes)
+	}
+
 	// The checksum slots redone, so the whole record is covered. Both are
 	// over slices of dst from start, never over a caller's prefix, and
 	// derived from the seed, never a slice of the identity.
-	binary.LittleEndian.PutUint32(dst[start+payloadCRCOff:start+payloadCRCOff+4], crc32cSeeded(seed, dst[bodyStart:]))
+	binary.LittleEndian.PutUint32(dst[start+payloadCRCOff:start+payloadCRCOff+4], payloadCRC)
 	binary.LittleEndian.PutUint32(dst[start+headerCRCOff:start+RecordHeaderSize], crc32cSeeded(seed, dst[start:start+headerCRCOff]))
 
 	// The padding lines the record up within its segment, not within dst:
@@ -215,8 +436,14 @@ func DecodeRecordHeader(b []byte, identity core.JournalID, segment core.SegmentI
 	if len(b) != RecordHeaderSize {
 		return RecordHeader{}, fmt.Errorf("%w: %d bytes, want %d", ErrDamaged, len(b), RecordHeaderSize)
 	}
-	if string(b[0:4]) != "DJR1" {
-		return RecordHeader{}, fmt.Errorf("%w: magic %q, want %q", ErrDamaged, b[0:4], "DJR1")
+	var layout RecordLayout
+	switch string(b[0:4]) {
+	case "DJR1":
+		layout = LayoutWholeBody
+	case "DJR2":
+		layout = LayoutPieceChecksums
+	default:
+		return RecordHeader{}, fmt.Errorf("%w: magic %q, want %q or %q", ErrDamaged, b[0:4], "DJR1", "DJR2")
 	}
 	// A header seeded with another journal's identity fails here and is
 	// indistinguishable from damage — that is what the seed is for. Unlike
@@ -266,6 +493,7 @@ func DecodeRecordHeader(b []byte, identity core.JournalID, segment core.SegmentI
 		Version:       core.Version{Epoch: epoch, Counter: binary.LittleEndian.Uint64(b[64:72])},
 		Tag:           core.ShareTag(binary.LittleEndian.Uint32(b[72:76])),
 		Suspend:       core.TimeMask(b[recordSuspendOff]),
+		Layout:        layout,
 		SyncedThrough: int64(binary.LittleEndian.Uint64(b[76:84])),
 		PayloadCRC:    binary.LittleEndian.Uint32(b[payloadCRCOff : payloadCRCOff+4]),
 		Offset:        storedOffset,
@@ -289,8 +517,12 @@ func DecodeRecordHeader(b []byte, identity core.JournalID, segment core.SegmentI
 	if h.Extent.Off+h.Extent.Len < 0 {
 		return RecordHeader{}, fmt.Errorf("%w: file offset %d plus length %d overflows", ErrDamaged, uint64(h.Extent.Off), uint64(h.Extent.Len))
 	}
-	if offset+h.Size() < 0 {
-		return RecordHeader{}, fmt.Errorf("%w: own offset %d plus the record's size %d overflows", ErrDamaged, offset, h.Size())
+	whole, ok := h.wholeSizeChecked()
+	if !ok {
+		return RecordHeader{}, fmt.Errorf("%w: %s length %d leaves the record no room before MaxInt64: the record's size overflows", ErrDamaged, h.Kind, h.Extent.Len)
+	}
+	if offset < 0 || whole > math.MaxInt64-offset {
+		return RecordHeader{}, fmt.Errorf("%w: own offset %d plus the record's size %d overflows", ErrDamaged, offset, whole)
 	}
 
 	// A kind with no body stores the seeded checksum of no bytes at
@@ -336,29 +568,87 @@ func DecodeLossBody(b []byte) (Loss, error) {
 	}, nil
 }
 
-// VerifyRecordBody checks a record's whole body, of the length the header
-// names, against the header's payload checksum, and decodes it. It is the
-// only verify function: every path that hands a record's bytes to anyone
-// goes through it and hands out no part of a record that does not verify. On
-// any failure it returns the zero body — no payload slice, never part of
-// one — and an error matching ErrDamaged, or ErrNonZeroEpoch for a clone
-// target whose AsOf carries a non-zero epoch half. It panics, through
-// BodySize, when handed a header of an unknown kind.
-//
-// ponytail: a read of 4 KiB from a 1 MiB record reads and checks the whole
-// megabyte, because the one checksum covers the whole payload and nothing
-// may be handed out that was not checked whole. Upgrade to a payload checksum
-// per 64 KiB of payload, each covering its own piece, when warm small-read
-// rates over large records miss their target.
-func VerifyRecordBody(body []byte, identity core.JournalID, h RecordHeader) (RecordBody, error) {
-	if int64(len(body)) != h.BodySize() {
-		return RecordBody{}, fmt.Errorf("%w: body of %d bytes, want the %d the header names", ErrDamaged, len(body), h.BodySize())
+// VerifyPayloadTable checks a piece-checksum record's checksum table, the
+// TableSize bytes that follow its body, against the checksum the header
+// carries. It is for a reader that verifies only some of a record's pieces;
+// VerifyRecordBody checks the table and every piece for a whole record. A
+// mismatch is damage.
+func VerifyPayloadTable(table []byte, identity core.JournalID, h RecordHeader) error {
+	if h.Layout != LayoutPieceChecksums || h.PieceCount() <= 1 {
+		return fmt.Errorf("%w: a %s record of %d pieces has no checksum table", ErrDamaged, h.Kind, h.PieceCount())
 	}
-	// A header of a kind with no body passes an empty body here, whose
-	// checksum is the identity seed continued over no bytes — the checksum
-	// its header carries.
-	if got, want := crc32cSeeded(identitySeed(identity), body), h.PayloadCRC; got != want {
-		return RecordBody{}, fmt.Errorf("%w: payload checksum 0x%08x, want the CRC32C of the identity then the body: 0x%08x", ErrDamaged, got, want)
+	if int64(len(table)) != h.TableSize() {
+		return fmt.Errorf("%w: checksum table of %d bytes, want %d", ErrDamaged, len(table), h.TableSize())
+	}
+	if got, want := crc32cSeeded(identitySeed(identity), table), h.PayloadCRC; got != want {
+		return fmt.Errorf("%w: payload checksum table 0x%08x, want the CRC32C of the identity then the table: 0x%08x", ErrDamaged, got, want)
+	}
+	return nil
+}
+
+// VerifyPayloadPiece checks one piece's body bytes against its entry in a
+// verified checksum table. A mismatch is damage.
+func VerifyPayloadPiece(identity core.JournalID, h RecordHeader, table []byte, piece int, body []byte) error {
+	if h.Layout != LayoutPieceChecksums || h.PieceCount() <= 1 {
+		return fmt.Errorf("%w: a %s record of %d pieces has no checksum table", ErrDamaged, h.Kind, h.PieceCount())
+	}
+	if int64(len(table)) != h.TableSize() {
+		return fmt.Errorf("%w: checksum table of %d bytes, want %d", ErrDamaged, len(table), h.TableSize())
+	}
+	if piece < 0 || piece >= h.PieceCount() {
+		return fmt.Errorf("%w: piece %d outside 0-%d", ErrDamaged, piece, h.PieceCount())
+	}
+	start, end := h.PieceBounds(piece)
+	if int64(len(body)) != end-start {
+		return fmt.Errorf("%w: piece %d body of %d bytes, want %d", ErrDamaged, piece, len(body), end-start)
+	}
+	got := pieceSeededCRC(identitySeed(identity), piece, body)
+	if want := binary.LittleEndian.Uint32(table[4*piece : 4*piece+4]); got != want {
+		return fmt.Errorf("%w: payload piece %d checksum 0x%08x, want 0x%08x", ErrDamaged, piece, got, want)
+	}
+	return nil
+}
+
+// VerifyRecordBody checks a record's whole stored data after its header, of
+// DataSize bytes — the body, then the checksum table when the record has more
+// than one piece — against the header's payload checksum, and decodes it. It
+// is the whole-record verify: every path that hands out or copies the whole
+// record, or scans one at open, goes through it and hands out no part of a
+// record that does not verify. On any failure it returns the zero body — no
+// payload slice, never part of one — and an error matching ErrDamaged, or
+// ErrNonZeroEpoch for a clone target whose AsOf carries a non-zero epoch
+// half. It panics, through BodySize, when handed a header of an unknown kind.
+func VerifyRecordBody(data []byte, identity core.JournalID, h RecordHeader) (RecordBody, error) {
+	if int64(len(data)) != h.DataSize() {
+		return RecordBody{}, fmt.Errorf("%w: record data of %d bytes, want the %d the header names", ErrDamaged, len(data), h.DataSize())
+	}
+	body := data[:h.BodySize()]
+	seed := identitySeed(identity)
+	if h.Layout == LayoutPieceChecksums && h.PieceCount() > 1 {
+		table := data[h.BodySize():]
+		if got, want := crc32cSeeded(seed, table), h.PayloadCRC; got != want {
+			return RecordBody{}, fmt.Errorf("%w: payload checksum table 0x%08x, want the CRC32C of the identity then the table: 0x%08x", ErrDamaged, got, want)
+		}
+		for i := range h.PieceCount() {
+			p0, p1 := h.PieceBounds(i)
+			got := pieceSeededCRC(seed, i, body[p0:p1])
+			if want := binary.LittleEndian.Uint32(table[4*i : 4*i+4]); got != want {
+				return RecordBody{}, fmt.Errorf("%w: payload piece %d checksum 0x%08x, want 0x%08x", ErrDamaged, i, got, want)
+			}
+		}
+	} else {
+		var got uint32
+		if h.Layout == LayoutPieceChecksums && h.PieceCount() == 1 {
+			got = pieceSeededCRC(seed, 0, body)
+		} else {
+			// A header of a kind with no body passes an empty body here,
+			// whose checksum is the identity seed continued over no bytes
+			// — the checksum its header carries.
+			got = crc32cSeeded(seed, body)
+		}
+		if got != h.PayloadCRC {
+			return RecordBody{}, fmt.Errorf("%w: payload checksum 0x%08x, want 0x%08x", ErrDamaged, got, h.PayloadCRC)
+		}
 	}
 
 	var out RecordBody
@@ -418,6 +708,9 @@ func checkRecord(h RecordHeader, body RecordBody) {
 	if !h.Kind.known() {
 		panic(fmt.Sprintf("format: unknown kind %d", uint8(h.Kind)))
 	}
+	if !h.Layout.Known() {
+		panic(fmt.Sprintf("format: unknown record layout %d", uint8(h.Layout)))
+	}
 	if h.Offset < 0 {
 		panic(fmt.Sprintf("format: record offset %d is below 0", h.Offset))
 	}
@@ -441,8 +734,12 @@ func checkRecord(h RecordHeader, body RecordBody) {
 	if h.Extent.Off+h.Extent.Len < 0 {
 		panic(fmt.Sprintf("format: file offset %d plus the length %d overflows", h.Extent.Off, h.Extent.Len))
 	}
-	if h.Offset+h.Size() < 0 {
-		panic(fmt.Sprintf("format: the record's size %d leaves no room for itself at %d", h.Size(), h.Offset))
+	whole, ok := h.wholeSizeChecked()
+	if !ok {
+		panic(fmt.Sprintf("format: %s length %d leaves the record no room for itself before MaxInt64", h.Kind, h.Extent.Len))
+	}
+	if whole > math.MaxInt64-h.Offset {
+		panic(fmt.Sprintf("format: the record's size %d leaves no room for itself at %d", whole, h.Offset))
 	}
 	if h.Version.Epoch != 0 {
 		panic(fmt.Sprintf("format: version epoch %d is above 0", h.Version.Epoch))
@@ -485,7 +782,11 @@ func checkRecord(h RecordHeader, body RecordBody) {
 // appendHeaderFields appends a record header's 96 bytes, both checksum slots
 // zero.
 func appendHeaderFields(dst []byte, h RecordHeader) []byte {
-	dst = append(dst, 'D', 'J', 'R', '1')
+	if h.Layout == LayoutPieceChecksums {
+		dst = append(dst, 'D', 'J', 'R', '2')
+	} else {
+		dst = append(dst, 'D', 'J', 'R', '1')
+	}
 	dst = append(dst, uint8(h.Kind))
 	dst = append(dst, uint8(h.Suspend), 0, 0) // suspended-times mask, reserved
 	dst = binary.LittleEndian.AppendUint64(dst, uint64(h.Segment))
@@ -508,18 +809,27 @@ func appendHeaderFields(dst []byte, h RecordHeader) []byte {
 	return dst
 }
 
-// recordPad is the zeros a record's padding is written from. Nothing writes
-// to it, so every record's padding slices the same zeros.
-var recordPad [RecordAlign]byte
+// zeroTail returns pad zero bytes in tailDst when it has the capacity,
+// clearing them, and a new slice otherwise. The returned bytes never alias a
+// package-global array: a pooled caller keeps them as its next tailDst, and
+// a multi-piece checksum table may append into that capacity.
+func zeroTail(tailDst []byte, pad int) []byte {
+	if cap(tailDst) < pad {
+		return make([]byte, pad)
+	}
+	tail := tailDst[:pad]
+	clear(tail)
+	return tail
+}
 
 // AppendRecordPrefix encodes a write or a fill as AppendRecord would, split
 // so its payload is never copied: it appends the header and, for a write, the
-// modification time, with both checksums computed over the payload where it
-// lies, and returns them with the padding the record ends with. prefix,
-// body.Payload and pad, written in order, are AppendRecord's bytes for the
-// same arguments. It panics on what AppendRecord panics on, and on a kind
-// that carries no payload.
-func AppendRecordPrefix(dst []byte, identity core.JournalID, h RecordHeader, body RecordBody) (prefix, pad []byte) {
+// modification time into dst and returns the checksum table (when the record
+// has more than one piece) and zero padding in tailDst, whose existing bytes
+// are discarded. prefix, body.Payload and tail, written in order, are
+// AppendRecord's bytes for the same arguments. It panics on what AppendRecord
+// panics on, and on a kind that carries no payload.
+func AppendRecordPrefix(dst, tailDst []byte, identity core.JournalID, h RecordHeader, body RecordBody) (prefix, tail []byte) {
 	if h.Kind != KindWrite && h.Kind != KindFill {
 		panic(fmt.Sprintf("format: kind %d carries no payload to split off", uint8(h.Kind)))
 	}
@@ -531,11 +841,55 @@ func AppendRecordPrefix(dst []byte, identity core.JournalID, h RecordHeader, bod
 	if h.Kind == KindWrite {
 		dst = binary.LittleEndian.AppendUint64(dst, uint64(body.MTime))
 	}
-	// The seeded checksum chains: over the modification time, then on over
-	// the payload, as AppendRecord's one pass over the body would run.
-	crc := crc32cSeeded(crc32cSeeded(seed, dst[bodyStart:]), body.Payload)
-	binary.LittleEndian.PutUint32(dst[start+payloadCRCOff:start+payloadCRCOff+4], crc)
+	mtime := dst[bodyStart:]
+	var payloadCRC uint32
+	if h.Layout == LayoutPieceChecksums {
+		n := h.PieceCount()
+		if n <= 1 {
+			if n == 0 {
+				payloadCRC = crc32cSeeded(seed, nil)
+			} else if h.Kind == KindWrite {
+				end := min(int64(len(body.Payload)), int64(PieceSize))
+				crc := crc32cSeeded(pieceSeed(seed, 0), mtime)
+				payloadCRC = crc32cSeeded(crc, body.Payload[:end])
+			} else {
+				end := min(int64(len(body.Payload)), int64(PieceSize))
+				payloadCRC = pieceSeededCRC(seed, 0, body.Payload[:end])
+			}
+		} else {
+			tail = tailDst[:0]
+			shift := int64(0)
+			if h.Kind == KindWrite {
+				shift = 8
+			}
+			for i := range n {
+				var crc uint32
+				if h.Kind == KindWrite && i == 0 {
+					crc = crc32cSeeded(pieceSeed(seed, 0), mtime)
+					crc = crc32cSeeded(crc, body.Payload[:min(int64(len(body.Payload)), int64(PieceSize))])
+				} else {
+					p0, p1 := h.PieceBounds(i)
+					crc = pieceSeededCRC(seed, i, body.Payload[p0-shift:p1-shift])
+				}
+				tail = binary.LittleEndian.AppendUint32(tail, crc)
+			}
+			payloadCRC = crc32cSeeded(seed, tail)
+		}
+	} else {
+		// The seeded checksum chains: over the modification time, then on
+		// over the payload, as AppendRecord's one pass over the body would
+		// run.
+		payloadCRC = crc32cSeeded(crc32cSeeded(seed, mtime), body.Payload)
+	}
+	binary.LittleEndian.PutUint32(dst[start+payloadCRCOff:start+payloadCRCOff+4], payloadCRC)
 	binary.LittleEndian.PutUint32(dst[start+headerCRCOff:start+RecordHeaderSize], crc32cSeeded(seed, dst[start:start+headerCRCOff]))
-	n := len(dst) - start + len(body.Payload)
-	return dst, recordPad[:(RecordAlign-n%RecordAlign)%RecordAlign]
+	total := len(dst) - start + len(body.Payload) + len(tail)
+	pad := (RecordAlign - total%RecordAlign) % RecordAlign
+	if h.Layout == LayoutPieceChecksums && h.PieceCount() > 1 {
+		for range pad {
+			tail = append(tail, 0)
+		}
+		return dst, tail
+	}
+	return dst, zeroTail(tailDst, pad)
 }

@@ -279,7 +279,7 @@ func (c *Copier) readSource(ctx context.Context, seg core.SegmentID, file core.F
 			// answer names the source corrupt.
 			return head, nil
 		}
-		body := make([]byte, h.BodySize())
+		body := make([]byte, h.DataSize())
 		if _, err := ref.ReadAt(body, int64(rec.Offset)+format.RecordHeaderSize); err != nil {
 			return nil, err
 		}

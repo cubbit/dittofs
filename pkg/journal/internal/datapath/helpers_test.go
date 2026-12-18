@@ -107,6 +107,7 @@ func buildCore(t testing.TB, o coreOptions) (*Core, *kit.Seam) {
 		ExtentLimit:   1 << 20,
 		Descriptors:   core.NewDescriptorBudget(64),
 		Tracer:        o.tracer,
+		FormatVersion: o.formatVersion,
 		Targets:       targets,
 		Check:         o.check,
 		IdleSealBytes: o.idleSealBytes,

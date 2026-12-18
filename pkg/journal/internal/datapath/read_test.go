@@ -233,11 +233,11 @@ func TestReadHeldNamesEachPieceVersionReadingEachRecordOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadAt: %v", err)
 	}
-	// Two records, each read once, and each in one storage read: the pieces
-	// reach the end of each record's payload, so the header and the whole
-	// body come in the call that reads the header.
-	if got := seam.Calls(kit.OpRead) - reads; got != 2 {
-		t.Fatalf("the read made %d storage reads, want 2: one per distinct record", got)
+	// Two records, each read once: under active version 3 each record's
+	// header is read first and its body second, so two storage reads per
+	// record.
+	if got := seam.Calls(kit.OpRead) - reads; got != 4 {
+		t.Fatalf("the read made %d storage reads, want 4: two per distinct record", got)
 	}
 	if n != 8<<10 || len(missing) != 0 || !bytes.Equal(p, want) {
 		t.Fatalf("n = %d missing %v, bytes equal %v", n, missing, bytes.Equal(p, want))
@@ -332,7 +332,7 @@ func TestReadBoundsARecordByTheSetItsSegmentsRollAt(t *testing.T) {
 // bytes the first read kept in a buffer grown from empty, and the payload
 // handed back is the whole record's, verified whole.
 func TestReadRecordReadsTheRestOfTheBodyOnlyWhenThePiecesEndShort(t *testing.T) {
-	c, seam := newTestCore(t)
+	c, seam := newTestCore(t, func(o *coreOptions) { o.formatVersion = 1 })
 	s := mustShare(t, c, 1)
 	f := testFile(1)
 	data := pattern(16<<10, 3)
@@ -348,14 +348,14 @@ func TestReadRecordReadsTheRestOfTheBodyOnlyWhenThePiecesEndShort(t *testing.T) 
 				t.Fatalf("the span names %d pieces, want the one record's", len(placed))
 			}
 			before := seam.Calls(kit.OpRead)
-			payload, _, _, verdict, err := c.readRecord(context.Background(), c.streams.For(f), f, placed[0].Record, placed, new([]byte))
+			payload, _, _, verdict, err := c.readRecord(context.Background(), c.streams.For(f), f, placed[0].Record, placed, new([]byte), false)
 			if err != nil || verdict != recordVerifies {
 				t.Fatalf("readRecord = verdict %d, %v; want it to verify", verdict, err)
 			}
 			if got := seam.Calls(kit.OpRead) - before; got != tc.reads {
 				t.Fatalf("readRecord made %d storage reads, want %d", got, tc.reads)
 			}
-			if !bytes.Equal(payload, data) {
+			if !bytes.Equal(payload.data, data) {
 				t.Fatal("the payload handed back is not the record's whole payload")
 			}
 		})

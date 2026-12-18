@@ -347,6 +347,16 @@ func FuzzRecord(f *testing.F) {
 	rechecksumRecord(maskedWrite, testIdentity)
 	f.Add(maskedWrite, uint64(testSegment), recordGoldens(f)["write"].h.Offset)
 
+	// Version-3 records: a one-piece fixed-body record, and a two-piece
+	// write whose checksum table follows its body.
+	v3Release := AppendRecordVersion(nil, testIdentity, 3, recordGoldens(f)["release"].h, RecordBody{})
+	f.Add(v3Release, uint64(testSegment), recordGoldens(f)["release"].h.Offset)
+	twoPiece := testPieceWriteHeader(PieceSize + 1)
+	v3TwoPiece := AppendRecordVersion(nil, testIdentity, 3, twoPiece, RecordBody{
+		MTime: testWriteMTime, Payload: make([]byte, PieceSize+1),
+	})
+	f.Add(v3TwoPiece, uint64(testSegment), twoPiece.Offset)
+
 	f.Add([]byte(nil), uint64(testSegment), testOffset)
 	f.Add(make([]byte, RecordHeaderSize), uint64(testSegment), testOffset)
 
@@ -395,7 +405,7 @@ func FuzzRecord(f *testing.F) {
 		// body verifies and re-encodes, to the input followed by its
 		// own zero padding. The encoding of the body is the decoder's
 		// inverse, so the record round trips.
-		end := RecordHeaderSize + h.BodySize()
+		end := RecordHeaderSize + h.DataSize()
 		if int64(len(in)) < end {
 			return
 		}
