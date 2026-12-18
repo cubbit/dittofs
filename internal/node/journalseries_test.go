@@ -100,9 +100,9 @@ func answeredBy(t *testing.T) map[string]string {
 	for _, c := range journalCounters {
 		add("Counters."+c.field, "dittofs_journal_"+c.name)
 	}
-	// The corrupt pair is two fields under one series, split by the
-	// outcome label: distinct keys, so the duplicate check holds for them
-	// as for any other figure.
+	// The corrupt and acknowledged pairs are two fields under one series
+	// each, split by the outcome label: distinct keys, so the duplicate
+	// check holds for them as for any other figure.
 	add("Counters.CorruptExtentsDataLoss", corruptExtentsSeries)
 	add("Counters.CorruptExtentsRepairable", corruptExtentsSeries)
 	add("Counters.AcknowledgedExtentsDataLoss", acknowledgedExtentsName)
@@ -418,7 +418,8 @@ func TestJournalSeriesReadTheirFields(t *testing.T) {
 		}
 	}
 
-	// The descriptor counters are one series each, labelled by the kind of
+	// The acknowledged pair is one series labelled by the outcome, and the
+	// descriptor counters one series each labelled by the kind of
 	// open; no other label distinguishes their two sources.
 	for series, want := range map[string]map[string]float64{
 		acknowledgedExtentsName: {

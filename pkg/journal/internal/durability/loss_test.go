@@ -116,6 +116,7 @@ func TestLoseRaisesTheGenerationAndCountsByReasonAndOffloadedBit(t *testing.T) {
 		name          string
 		reason        core.LossReason
 		offloaded     bool
+		acked         bool // the drop an acknowledgement's cut made
 		raises        uint64
 		dataLoss      uint64
 		repairable    uint64
@@ -123,16 +124,21 @@ func TestLoseRaisesTheGenerationAndCountsByReasonAndOffloadedBit(t *testing.T) {
 		ackDataLoss   uint64
 		ackRepairable uint64
 	}{
-		{"corrupt dirty", core.LossCorrupt, false, 1, 1, 0, 0, 0, 0},
-		{"corrupt offloaded", core.LossCorrupt, true, 0, 0, 1, 0, 0, 0},
-		{"superseded dirty", core.LossSuperseded, false, 0, 0, 0, 0, 0, 0},
-		{"superseded offloaded", core.LossSuperseded, true, 0, 0, 0, 0, 0, 0},
-		{"acknowledged dirty", core.LossAcknowledged, false, 1, 0, 0, 0, 1, 0},
-		{"acknowledged clean", core.LossAcknowledged, true, 0, 0, 0, 0, 0, 1},
-		{"stale dirty", core.LossStale, false, 0, 0, 0, 1, 0, 0},
-		{"stale offloaded", core.LossStale, true, 0, 0, 0, 1, 0, 0},
-		{"failed window dirty", core.LossFailedWindow, false, 0, 0, 0, 0, 0, 0},
-		{"failed window offloaded", core.LossFailedWindow, true, 0, 0, 0, 0, 0, 0},
+		{"corrupt dirty", core.LossCorrupt, false, false, 1, 1, 0, 0, 0, 0},
+		{"corrupt offloaded", core.LossCorrupt, true, false, 0, 0, 1, 0, 0, 0},
+		{"superseded dirty", core.LossSuperseded, false, false, 0, 0, 0, 0, 0, 0},
+		{"superseded offloaded", core.LossSuperseded, true, false, 0, 0, 0, 0, 0, 0},
+		{"acknowledged dirty", core.LossAcknowledged, false, true, 1, 0, 0, 0, 1, 0},
+		{"acknowledged clean", core.LossAcknowledged, true, true, 0, 0, 0, 0, 0, 1},
+		// A loss of reason acknowledged the cut did not make — one carried
+		// to a moved or superseded piece — raises by its reason and bit but
+		// counts nothing.
+		{"acknowledged placement dirty", core.LossAcknowledged, false, false, 1, 0, 0, 0, 0, 0},
+		{"acknowledged placement clean", core.LossAcknowledged, true, false, 0, 0, 0, 0, 0, 0},
+		{"stale dirty", core.LossStale, false, false, 0, 0, 0, 1, 0, 0},
+		{"stale offloaded", core.LossStale, true, false, 0, 0, 0, 1, 0, 0},
+		{"failed window dirty", core.LossFailedWindow, false, false, 0, 0, 0, 0, 0, 0},
+		{"failed window offloaded", core.LossFailedWindow, true, false, 0, 0, 0, 0, 0, 0},
 	}
 	for i, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -140,6 +146,7 @@ func TestLoseRaisesTheGenerationAndCountsByReasonAndOffloadedBit(t *testing.T) {
 			l := loss(core.Seq(i + 1))
 			l.Reason = c.reason
 			l.Offloaded = c.offloaded
+			l.Acknowledged = c.acked
 
 			if _, err := e.d.Lose(context.Background(), l); err != nil {
 				t.Fatalf("Lose: %v", err)

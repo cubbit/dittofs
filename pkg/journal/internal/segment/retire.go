@@ -66,9 +66,10 @@ type RetireCounters struct {
 	// FreedBytes is the storage actually returned by retiring segments: to
 	// the filesystem by an unlink, or to the spare pool by a recycle.
 	FreedBytes uint64
-	// UnlinkFailures is the removes of a retiring segment's names that
-	// failed with anything but absence: each leaves the segment in the set,
-	// its bytes still counted, for a retry.
+	// UnlinkFailures is the failed attempts to remove a retiring segment's
+	// names, one per retirement pass that fails with anything but absence:
+	// each leaves the segment in the set, its bytes still counted, for the
+	// next pass to retry.
 	UnlinkFailures uint64
 }
 
