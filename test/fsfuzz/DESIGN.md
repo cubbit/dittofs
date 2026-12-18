@@ -1494,8 +1494,8 @@ logged with the range and commit, so a failure replays with
 or from the round's minimised plan when minimisation completed (the NFS cells run
 `--minimise=false`, so they have no minimised plan and replay from `--gen`/`--from` or
 `original.plan`); `original.plan` is written before it, and the report records both its
-generator version and its commit. The block's size is the measured round cost fitted into
-the cell's budget. With `--stop`, the rounds after the first divergence are not reported as not
+generator version and its commit. The block's size is fitted into the cell's budget from the
+round cost measured or estimated for that cell. With `--stop`, the rounds after the first divergence are not reported as not
 run, because the run exits 1 on that divergence rather than finishing the block. The DittoFS
 base cell stays not run, and off the workflow's schedule, until the node serves SMB. The NFS
 cells `fs-fuzz/knfsd` and `fs-fuzz/nfs` run random blocks. The reference control compares

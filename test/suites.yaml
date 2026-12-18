@@ -1160,10 +1160,10 @@ suites:
           - /var/tmp/fsfuzz-bin fixture down
         blocking: false
       knfsd:
-        # decision: 800 rounds. Four hosted nightly samples of the 50-round
-        # block measured 0.52, 0.70, 0.76 and 1.05 s a round, with ~11 s of
-        # probes and ~0.3 s for fixture up; 800 at the slowest figure is
-        # ~14.0 min with probes, inside the 10-15 minute nightly budget. The
+        # decision: 800 rounds. Six hosted nightly samples of the 50-round
+        # block measured 0.52-1.05 s a round, with ~11 s of probes and ~0.3 s
+        # for fixture up; 800 at the slowest figure is ~14.2 min with probes,
+        # inside the 10-15 minute nightly budget. The
         # sizes are for hosted runners: a local ref cell measured 2.88 s a
         # round. The random start and --stop match the samba control, and the
         # timeout covers a block plus stability replays.
@@ -1192,8 +1192,8 @@ suites:
         # measurement-only known file and re-size from dt history.
         # --stop ends the block at the first untriaged divergence; until #8090
         # records the size:dir divergences it stops within its first few
-        # rounds. The
-        # namespaced client gives the reference its own rpcbind and statd beside
+        # rounds. The namespaced client gives the reference its own rpcbind
+        # and statd beside
         # the DittoFS share, which registers on the host's rpcbind.
         # decision: the reference knfsd mounts its nfsd filesystem again inside
         # the client's network namespace, so it exports and listens there

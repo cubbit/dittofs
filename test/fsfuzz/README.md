@@ -52,20 +52,21 @@ faithful route is `dt`: check out the logged commit, replace the cell's `n=260` 
 and its random `from=` assignment with the failing round from its report in the `fs-fuzz/nfs`
 command, then run `dt run fs-fuzz/nfs/3`; the local edit makes that report's commit
 `-dirty`. `dt` provides the fixture's DittoFS share (`squash: none`, users 20001-20003 and
-gids 21000, 21002, 21003), namespaced client and reference knfsd. By hand: create a client
-network namespace and run `mount -t nfsd nfsd /proc/fs/nfsd` there (dt's namespace and mount
-are removed with its fixture); bring up the share; run `fixture up --proto nfs --vers 3 --dut
-dfs --dut-server S --dut-port P --dut-export /export`, taking S and P from dt's `[dt]
-fixture: NFS serves /export at S:P` line or the share's `dfs`; then `fsfuzz run --proto nfs
---dut dfs --known test/fsfuzz/known-nfs.yaml --gen <report's gen> --from <round> --count 1`
-or `--plan <report>/original.plan`; then `fixture down --proto nfs`. The NFS blocks are sized
-for hosted runners; use a small `n` for a local run, since a full block can exceed the cell
-timeout. A timeout returns before the command list's `fixture down`; when dt runs as a user,
-fsfuzz's signal handler tears the fixture down, but when dt runs as root the fixture can be
-left behind. The DittoFS base cell is skipped by the scheduled workflow until the node serves
-SMB; run by hand, it reports not run instead. A cancelled or timed-out NFS `fixture up` or `run` stops the fixture's
-kernel nfsd and removes its exports before exiting on SIGINT/SIGTERM; a later NFS `fixture up` (with any state
-directory under the same parent) reclaims a this-boot server a killed run left. An SMB timed-out run still stops before
+gids 21000, 21002, 21003), namespaced client and reference knfsd. By hand, run the following inside a client network namespace (dt's namespace and mount are
+removed with its fixture): start `rpcbind` and `rpc.statd` there, run `mount -t nfsd nfsd
+/proc/fs/nfsd`, and bring up the share. Run `fixture up --proto nfs --vers 3 --dut dfs
+--dut-server S --dut-port P --dut-export /export`, taking S and P from dt's `[dt] fixture:
+NFS serves /export at S:P` line or the share's `dfs`; then `fsfuzz run --proto nfs --dut dfs
+--known test/fsfuzz/known-nfs.yaml --gen <report's gen> --from <round> --count 1` or `--plan
+<report>/original.plan`; then `fixture down --proto nfs`, all inside that namespace. The NFS
+blocks are sized for hosted runners; use a small `n` for a local run, since a full block can
+exceed the cell timeout. A timeout returns before the command list's `fixture down`; when dt
+runs as a user, fsfuzz's signal handler tears the fixture down, but when dt runs as root the
+fixture can be left behind. The DittoFS base cell is skipped by the scheduled workflow until
+the node serves SMB; run by hand, it reports not run instead. A cancelled or timed-out NFS
+`fixture up` or `run` stops the fixture's kernel nfsd and removes its exports before exiting
+on SIGINT/SIGTERM; a later NFS `fixture up` (with any state directory under the same parent)
+reclaims a this-boot server a killed run left. An SMB timed-out run still stops before
 `fixture down`, so on a host you keep, run
 `/var/tmp/fsfuzz-bin fixture down --proto smb` by hand before the next one. A fixture started
 before a change to `ref.sh` keeps its old reference image, so rounds silently skip the options
