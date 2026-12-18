@@ -988,13 +988,28 @@ func (c Config) exportAndStart(ctx context.Context) error {
 		return err
 	}
 	afterList := string(after)
+	baseMajor := rpcVersion(c.Vers)
 	for _, m := range nfsdWaitMajors(afterList, want) {
 		if err := waitRPC(ctx, m); err != nil {
+			if m != baseMajor && !isV4(c.Vers) {
+				if c.Log != nil {
+					fmt.Fprintf(c.Log, "[fixture] NFS %s did not answer; v4 epochs will be not run: %v\n", m, err)
+				}
+				continue
+			}
 			return err
 		}
 	}
 	if nfsdEnabled(afterList, "4.0") || nfsdEnabled(afterList, "4.1") {
-		return waitGrace(ctx)
+		if err := waitGrace(ctx); err != nil {
+			if !isV4(c.Vers) {
+				if c.Log != nil {
+					fmt.Fprintf(c.Log, "[fixture] NFSv4 grace did not end; v4 epochs will be not run: %v\n", err)
+				}
+				return nil
+			}
+			return err
+		}
 	}
 	return nil
 }

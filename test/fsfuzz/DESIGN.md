@@ -295,8 +295,8 @@ Rules:
 
 The DittoFS side is built from the checkout under test, as the user, by `dt` into `{bin}`
 ([RFC 29 §3](../../docs/internals/rfcs/rfc-29-test-harness.md#Getting%20%60dt%60): root never runs `go build`).
-While the node serves no SMB, the SMB side is reported not run; the NFS side runs against
-the node's NFSv3 server.
+While the node serves no SMB, the SMB side is reported not run; the nightly NFS DittoFS
+cell runs against the node's NFSv3 server on `--gen 5`, while generator 6 can draw v4 epochs.
 
 So that the fixture and the comparer can be tested before that, `--dut ref` runs the
 reference server against a second, independent reference server: the same image, its own
@@ -585,8 +585,10 @@ fixture serves every version it can on each start, and a round remounts both sid
 version its effective set names; v4 epochs are selected by the plan, not by `fixture up
 --vers`. A generator 6 run requires the `--vers 3` base so a plan without a drawn version
 cannot replay differently; generator 5 and earlier keep their plans and pins. SMB steps and option
-draws are unchanged from version 5; only the header's gen changes. The nightly NFS cells stay on `--gen 5` until the timing run fits
-the budget; see §12.3.
+draws are unchanged from version 5; only the header's gen changes. A DittoFS v4 mount
+failure is graded not run (the NFS fixture cannot tell a refusal from liveness), so the
+coverage table's not-run count must be watched when the nightly flips. The nightly NFS
+cells stay on `--gen 5` until the timing run fits the budget; see §12.3.
 
 ### 5.2 Shape
 

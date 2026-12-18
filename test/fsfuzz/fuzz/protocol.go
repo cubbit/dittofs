@@ -280,7 +280,7 @@ var nfsProtocol = Protocol{
 // serves: 3, 4.0 and 4.1. 3 stays the default (and the fixture base at gen 6),
 // so the existing matrix and tests stay on v3 unless an epoch draws v4.0 or
 // v4.1. The suite's matrix is therefore the base version, not the drawn one.
-// decision: sec stays sys; Kerberos is deferred to v1.1.
+// decision: sec stays sys: the fixture has no Kerberos.
 // decision: nolock and local_lock are not drawable: both answer locks in the
 // client, which would compare two local lock managers rather than the servers
 // (RFC 29, the `nfs` mount mapping).
