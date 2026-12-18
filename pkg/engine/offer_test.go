@@ -91,10 +91,12 @@ func TestAPassTakesItsGuardsInFileIdentityOrder(t *testing.T) {
 	}
 
 	d, p := passOver(t, u, hi, lo)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second) // a backstop: the pass ends however it waits
+	defer cancel()
 	ran := make(chan struct{})
 	go func() {
 		defer close(ran)
-		offload.Run(t.Context(), d, p)
+		offload.Run(ctx, d, p)
 	}()
 	// Polls the condition itself; the deadline is the backstop.
 	deadline := time.Now().Add(10 * time.Second)
