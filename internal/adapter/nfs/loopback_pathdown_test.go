@@ -1896,6 +1896,35 @@ func TestHeldRecallGoesToAnotherBoundSessionAtTheEnd(t *testing.T) {
 	answer(t, b, recallReply(t, rec, 0))
 }
 
+// A recall the client refused SYSTEM_ERR on the session's own connection,
+// which then carries its DESTROY_SESSION, is carried to the client's next
+// session, as pynfs's DSESS9003 does it.
+func TestRecallRefusedThenDestroyedIsCarried(t *testing.T) {
+	n := newDownNode(t)
+
+	a := client(t, n.addr)
+	sess := n.session(t, a, nil)
+
+	g, h := n.grant(t, sess, "f")
+	mustRecall(t, n.last(t), g, h)
+	rec := readCall(t, a)
+
+	r := golden(t, cbReplyGolden)[:cbrAccept]
+	copy(r, rec[:wire.XIDLen])
+	answer(t, a, append(r, words(wire.AcceptSystemErr)...))
+
+	wantCompound(t, "DESTROY_SESSION", a, loneCall(opDestroySession, sess.ID[:]), 0, 1)
+
+	c := client(t, n.addr)
+	n.session(t, c, sess)
+
+	n.tick(t, protocol.SweepPeriod)
+
+	again := callOn(t, c, "C, the new session's back connection")
+	recalled(t, again, h)
+	answer(t, c, recallReply(t, again, 0))
+}
+
 // A recall still on a connection bound when its session ends, unanswered,
 // is carried to the client's next session: the sweep after the client's next
 // session sends it on that session's first slot at sequence ID 1, as pynfs's
