@@ -1030,21 +1030,25 @@ def main():
         points = figures[c]["points"]
         if not points:
             continue
-        worst = min(points, key=lambda n: points[n]["ratio"])
-        line = f"Worst over {cmp['label']}: {label(worst)} at {pct(points[worst]['ratio'])}."
-        if c == "smb":
-            logons = sorted((n for n in points if n.startswith("mailbox-logon")),
-                            key=lambda n: int(n.rsplit("-u", 1)[1]))
-            if logons:
-                n = logons[-1]
-                line += f" Mailbox, {n.rsplit('-u', 1)[1]} users: logon {1 / points[n]['ratio']:.1f}x Samba's time."
-        lines.append(line)
+        unmeasured = figures[c].get("unmeasured", ())
+        # An area the list left out shows no figures, so none of its points is the worst.
+        shown = [n for n in points if points[n]["area"] not in unmeasured]
+        if shown:
+            worst = min(shown, key=lambda n: points[n]["ratio"])
+            line = f"Worst over {cmp['label']}: {label(worst)} at {pct(points[worst]['ratio'])}."
+            if c == "smb":
+                logons = sorted((n for n in points if n.startswith("mailbox-logon")),
+                                key=lambda n: int(n.rsplit("-u", 1)[1]))
+                if logons:
+                    n = logons[-1]
+                    line += f" Mailbox, {n.rsplit('-u', 1)[1]} users: logon {1 / points[n]['ratio']:.1f}x Samba's time."
+            lines.append(line)
         median = f" (median of {len(repeats)} repeats)" if len(repeats) > 1 else ""
         unit = f" in {cmp['unit']}" if "unit" in cmp else ""
         lines.append(f"{cmp['label']}, DittoFS vs {cmp['against']}{unit}{median}:")
         for a, v in figures[c]["areas"].items():
             # An area the list left out has no figures to show, even for a point it did run.
-            if a in figures[c].get("unmeasured", ()):
+            if a in unmeasured:
                 lines.append(f"{a.capitalize()} not measured")
                 continue
             shown = re.sub(r"\{([\w-]+)\}", lambda m: figure(m.group(1), points, cmp["targets"]), FIGURES[c][a])
