@@ -108,8 +108,8 @@ func jbStatsStreams(b *testing.B, streams int) {
 	if st.Segments < streams {
 		b.Fatalf("bench: journal holds %d segments, want at least the %d streams' active segments", st.Segments, streams)
 	}
-	b.ReportMetric(float64(st.Segments), "segments")
 	jbStatsMeasure(b, j, jbStatsCalls)
+	b.ReportMetric(float64(st.Segments), "segments")
 }
 
 func jbStatsSegments(b *testing.B, want int) {
@@ -132,8 +132,8 @@ func jbStatsSegments(b *testing.B, want int) {
 	if err := pool.WaitSpares(b.Context()); err != nil {
 		b.Fatalf("bench: pool wait after filling segments: %v", err)
 	}
-	b.ReportMetric(float64(st.Segments), "segments")
 	jbStatsMeasure(b, j, jbStatsCalls)
+	b.ReportMetric(float64(st.Segments), "segments")
 }
 
 func jbStatsShares(b *testing.B, shares int) {

@@ -14,14 +14,18 @@ import (
 	"github.com/cubbit/dittofs/test/harness/registry"
 )
 
-// benchFuncs returns the names of the J1 to J3, Stats and raw-twin benchmark
-// functions in the journal's conformance package, whatever build tags they
-// carry: a row the runner patterns never select is invisible, so the patterns
-// and the functions are checked against each other.
+// manualProbes are the standalone probe benchmarks outside the RFC 1 J rows
+// and the scheduled bench set, which the runner patterns do not select.
+var manualProbes = []string{"BenchmarkCommitStorm", "BenchmarkRollStopNull", "BenchmarkWriteCostNull"}
+
+// benchFuncs returns the names of the benchmark functions in the journal's
+// conformance package, whatever build tags they carry: a row the runner
+// patterns never select is invisible, so the patterns and the functions are
+// checked against each other.
 func benchFuncs(t *testing.T) []string {
 	t.Helper()
 
-	files, err := filepath.Glob(filepath.Join(suitesRoot, "pkg/journal/conformance/*_bench_test.go"))
+	files, err := filepath.Glob(filepath.Join(suitesRoot, "pkg/journal/conformance/*_test.go"))
 	if err != nil {
 		t.Fatalf("glob benchmark files: %v", err)
 	}
@@ -37,11 +41,8 @@ func benchFuncs(t *testing.T) []string {
 			if !ok || fn.Recv != nil {
 				continue
 			}
-			for _, prefix := range []string{"BenchmarkJ1_", "BenchmarkJ2_", "BenchmarkJ3_", "BenchmarkStats", "BenchmarkRaw"} {
-				if strings.HasPrefix(fn.Name.Name, prefix) {
-					names = append(names, fn.Name.Name)
-					break
-				}
+			if strings.HasPrefix(fn.Name.Name, "Benchmark") {
+				names = append(names, fn.Name.Name)
 			}
 		}
 	}
@@ -65,10 +66,10 @@ func benchPattern(t *testing.T, s *registry.Suite) string {
 	return m[1]
 }
 
-// TestJournalBenchRowsAreSelected holds every J1 to J3, Stats and raw-twin
-// benchmark to the full journal-bench pattern and to at least one of the
-// nightly small groups: a row missing from both never runs in a scheduled
-// cell.
+// TestJournalBenchRowsAreSelected holds every conformance benchmark to the
+// full journal-bench pattern, the manual probes aside, and every J1 to J3,
+// Stats and raw-twin row to at least one of the nightly small groups: a row
+// missing from them never runs in a scheduled cell.
 func TestJournalBenchRowsAreSelected(t *testing.T) {
 	reg, err := registry.Load(suitesRoot)
 	if err != nil {
@@ -97,10 +98,22 @@ func TestJournalBenchRowsAreSelected(t *testing.T) {
 		}
 		nightly = append(nightly, pattern)
 	}
+	if len(nightly) == 0 {
+		t.Fatal("journal-bench-data names no nightly group")
+	}
 
 	for _, name := range benchFuncs(t) {
+		if slices.Contains(manualProbes, name) {
+			continue
+		}
 		if !full.MatchString(name) {
 			t.Errorf("journal-bench: benchmark %s is missed by the full pattern %q", name, full.String())
+			continue
+		}
+		if !strings.HasPrefix(name, "BenchmarkJ1_") && !strings.HasPrefix(name, "BenchmarkJ2_") &&
+			!strings.HasPrefix(name, "BenchmarkJ3_") && !strings.HasPrefix(name, "BenchmarkStats") &&
+			!strings.HasPrefix(name, "BenchmarkRaw") {
+			continue
 		}
 		matched := false
 		for _, pattern := range nightly {

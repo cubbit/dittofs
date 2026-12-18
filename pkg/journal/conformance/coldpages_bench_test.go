@@ -37,20 +37,7 @@ func BenchmarkJ1_WriteColdPages(b *testing.B) {
 				b.Run(fmt.Sprintf("%s/w%d/pages=%s", blk.name, w, pages), func(b *testing.B) {
 					spec := jbSpec{writers: w, block: blk.bytes, span: sc.burstStreamed / int64(w)}
 					sink := jbJournalOpen(b, 1)
-					root := os.Getenv(benchDirEnv)
-					if pages == "evicted" {
-						evictPages(b, root)
-					}
-					in, all := residentPages(b, root)
-					if all == 0 {
-						b.Fatalf("bench: no page of a file under %s to measure", root)
-					}
-					switch frac := float64(in) / float64(all); {
-					case pages == "evicted" && frac > 0.01:
-						b.Fatalf("bench: %d of %d pages still resident after the eviction, want at most 1%%: the half would measure resident pages", in, all)
-					case pages == "resident" && frac < 0.9:
-						b.Fatalf("bench: %d of %d pages resident before the burst, want at least 90%%: the cache dropped the spares the half names resident", in, all)
-					}
+					in, all := jbCheckPages(b, os.Getenv(benchDirEnv), pages)
 					jbBurst(b, sink, spec)
 					// After the burst: the timer's reset drops what was reported before it.
 					b.ReportMetric(100*float64(in)/float64(all), "resident-%")
@@ -95,6 +82,27 @@ func BenchmarkRawColdPages(b *testing.B) {
 	}
 }
 
+// jbCheckPages evicts the pages under dir for the evicted half and fails when
+// the cache does not hold the state pages names; it returns the resident and
+// total pages it saw.
+func jbCheckPages(b *testing.B, dir, pages string) (in, all int64) {
+	b.Helper()
+	if pages == "evicted" {
+		evictPages(b, dir)
+	}
+	in, all = residentPages(b, dir)
+	if all == 0 {
+		b.Fatalf("bench: no page of a file under %s to measure", dir)
+	}
+	switch frac := float64(in) / float64(all); {
+	case pages == "evicted" && frac > 0.01:
+		b.Fatalf("bench: %d of %d pages still resident after the eviction, want at most 1%%: the half would measure resident pages", in, all)
+	case pages == "resident" && frac < 0.9:
+		b.Fatalf("bench: %d of %d pages resident before the burst, want at least 90%%: the cache dropped the pages the half names resident", in, all)
+	}
+	return in, all
+}
+
 func jbRawCold(b *testing.B, block, writers, head int, pages string) {
 	b.Helper()
 	b.ReportAllocs()
@@ -116,19 +124,7 @@ func jbRawCold(b *testing.B, block, writers, head int, pages string) {
 	if err := raw.prepare(int64(writers) * region); err != nil {
 		b.Fatalf("bench: prepare the raw file: %v", err)
 	}
-	if pages == "evicted" {
-		evictPages(b, dir)
-	}
-	in, all := residentPages(b, dir)
-	if all == 0 {
-		b.Fatalf("bench: no page of a file under %s to measure", dir)
-	}
-	switch frac := float64(in) / float64(all); {
-	case pages == "evicted" && frac > 0.01:
-		b.Fatalf("bench: %d of %d pages still resident after the eviction, want at most 1%%: the half would measure resident pages", in, all)
-	case pages == "resident" && frac < 0.9:
-		b.Fatalf("bench: %d of %d pages resident before the burst, want at least 90%%: the cache dropped the pages the half names resident", in, all)
-	}
+	in, all := jbCheckPages(b, dir, pages)
 
 	buf := make([]byte, record)
 	took := make([][]time.Duration, writers)

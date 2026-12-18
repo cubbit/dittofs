@@ -241,9 +241,7 @@ func jbOpenCap(b *testing.B, streams int, segCap int64) (string, *journal.Journa
 		b.Fatalf("bench: journal directory: %v", err)
 	}
 	settings := journal.Settings{Streams: streams}
-	if segCap != journaltest.SegmentCap {
-		journaltest.SetSegmentCap(&settings, segCap)
-	}
+	journaltest.SetSegmentCap(&settings, segCap)
 	var pool journaltest.SparesWait
 	opts := []journal.Option{
 		journal.WithClock(jbClock{origin: time.Now()}),
@@ -932,6 +930,14 @@ func BenchmarkJ1_OverwriteRandomStreams16(b *testing.B)     { jbOverwriteStreams
 // WriteAt. The 16-writer rows read beside RawWriteAtP99's same names; the
 // one-writer rows likewise have a one-file raw twin.
 func BenchmarkJ1_WriteAtP99(b *testing.B) {
+	jbWriteAtP99(b, func(b *testing.B, streams, writers int) jbSink {
+		return jbJournalOver(b, streams, writers)
+	})
+}
+
+// jbWriteAtP99 runs the WriteAt p99 blocks and writer counts through open,
+// which builds the sink of a row's streams and writers.
+func jbWriteAtP99(b *testing.B, open func(b *testing.B, streams, writers int) jbSink) {
 	sc := jbSizes(b)
 	for _, blk := range jbBlocks {
 		if !slices.Contains(sc.blocks, blk.name) {
@@ -943,7 +949,7 @@ func BenchmarkJ1_WriteAtP99(b *testing.B) {
 		}{{"w1-s1", 1, 1}, {"w16-s16", jbWriters, jbWriters}} {
 			b.Run(blk.name+"/"+cfg.name, func(b *testing.B) {
 				spec := jbSpec{writers: cfg.writers, block: blk.bytes, span: sc.burstStreamed / int64(cfg.writers)}
-				jbBurst(b, jbJournalOver(b, cfg.streams, cfg.writers), spec)
+				jbBurst(b, open(b, cfg.streams, cfg.writers), spec)
 			})
 		}
 	}
@@ -1480,21 +1486,9 @@ func BenchmarkRawRandomOneFile(b *testing.B) {
 // BenchmarkRawWriteAtP99 twins BenchmarkJ1_WriteAtP99: the same block sizes,
 // writer counts and streams' file counts, one raw file per writer.
 func BenchmarkRawWriteAtP99(b *testing.B) {
-	sc := jbSizes(b)
-	for _, blk := range jbBlocks {
-		if !slices.Contains(sc.blocks, blk.name) {
-			continue
-		}
-		for _, cfg := range []struct {
-			name             string
-			writers, streams int
-		}{{"w1-s1", 1, 1}, {"w16-s16", jbWriters, jbWriters}} {
-			b.Run(blk.name+"/"+cfg.name, func(b *testing.B) {
-				spec := jbSpec{writers: cfg.writers, block: blk.bytes, span: sc.burstStreamed / int64(cfg.writers)}
-				jbBurst(b, jbOpenRaw(b, cfg.streams), spec)
-			})
-		}
-	}
+	jbWriteAtP99(b, func(b *testing.B, _, writers int) jbSink {
+		return jbOpenRaw(b, writers)
+	})
 }
 
 // BenchmarkRawScaling is the twin of J2: the same bytes over n files of J2's
