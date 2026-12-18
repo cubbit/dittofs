@@ -3774,8 +3774,9 @@ What follows from the service owning it:
   is to make the call and map its error.
 - **`PUTFH` makes no call.** It sets the current filehandle; the next
   operation's call admits it. A stale or refused handle is reported on that
-  operation, with the status the error table gives — as RFC 8881 allows,
-  since a server need not validate a handle until it is used.
+  operation, with the status the error table gives, and a handle of no valid
+  form is `NFS4ERR_STALE` there. This departs from RFC 8881 §15.1.2.1, where
+  `NFS4ERR_BADHANDLE` is the check `PUTFH` makes.
 - **Mount-crossing attributes are formatted, not computed.** `fsid` and the
   pseudo directory's change attribute come back in the `vfs.File` the service
   returns, and a share root's `mounted_on_fileid` in the `vfs.FilesystemInfo`
