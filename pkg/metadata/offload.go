@@ -108,8 +108,6 @@ func (c Content) Commit(ctx context.Context, bc BlockCommit) (CommitResult, erro
 type counts map[entity.ChunkHash]int64
 
 func commitBlock(tx kv.Txn, bc BlockCommit) (CommitResult, error) {
-	// A block carries each chunk once: the engine never packs one twice, and
-	// a repeat would count the chunk twice against the block's live count.
 	// The floor counts maxBlockMaterials key-record reads per commit, so a
 	// block naming more would pass the budget it was planned within.
 	materials := 0
@@ -119,6 +117,8 @@ func commitBlock(tx kv.Txn, bc BlockCommit) (CommitResult, error) {
 	if materials > maxBlockMaterials {
 		return nil, fmt.Errorf("%w: block %s names %d materials, more than %d", ErrInconsistent, bc.Name, materials, maxBlockMaterials)
 	}
+	// A block carries each chunk once: the engine never packs one twice, and
+	// a repeat would count the chunk twice against the block's live count.
 	seen := make(map[entity.ChunkHash]bool, len(bc.Chunks))
 	for _, ch := range bc.Chunks {
 		if seen[ch.Hash] {

@@ -87,8 +87,8 @@ func contentCodecCases() []codecCase {
 		{"block with encodings", encoded, encodeBlock(encoded),
 			"02" + "01" + hexU64(1_800_000_000) + "00000000" + hexU64(1_800_000_001) + "00000000" + hexU64(0) + hexU64(10) + hexU64(1_800_000_000) + "00000000" +
 				hexU64(4<<20) + "01" + "01" + hex.EncodeToString(hash[:]) + hexU64(100) +
-				"02" + "00000002" + "01" + "01" + "01" + "08" + hex.EncodeToString([]byte("data-key")) + "02" + hex.EncodeToString([]byte("k1")) + hex.EncodeToString(fp[:]) +
-				"00000001" + "03" + "00" + "00",
+				"02" + "0002" + "01" + "01" + "01" + "08" + hex.EncodeToString([]byte("data-key")) + "02" + hex.EncodeToString([]byte("k1")) + hex.EncodeToString(fp[:]) +
+				"0001" + "03" + "00" + "00",
 			func(b []byte) (any, error) { return decodeBlock(bname, b) }},
 		{"intent", Intent{Domain: DomainShard, ID: 0, Epoch: 41, NodeEpoch: 3}, encodeIntent(Intent{Domain: DomainShard, Epoch: 41, NodeEpoch: 3}),
 			"01" + "01" + hexU64(0) + hexU64(41) + strings.Repeat("00", 16) + hexU64(3),

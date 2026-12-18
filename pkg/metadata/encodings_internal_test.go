@@ -1,7 +1,6 @@
 package metadata
 
 import (
-	"context"
 	"errors"
 	"reflect"
 	"testing"
@@ -21,25 +20,14 @@ func census() []entity.Encoding {
 	}
 }
 
-func (f *cfix) commitEncoded(file entity.FileID, encs []entity.Encoding, chunks []ChunkAt, refs ...entity.ChunkRef) (entity.BlockName, error) {
-	f.t.Helper()
-	ctx := context.Background()
-	name := f.name()
-	if err := f.s.Content().Intend(ctx, f.ns, name, Intent{Domain: DomainShard}); err != nil {
-		f.t.Fatal(err)
-	}
-	_, err := f.tryCommitEncoded(name, file, encs, chunks, refs...)
-	return name, err
-}
-
 // A committed block's record reads back with its commit's encodings, every
 // field, and keeps them when a later commit's count change rewrites it.
 func TestCommitRecordsEncodings(t *testing.T) {
 	f := newContentFix(t, nil)
 	file := f.file(mib)
 	a := chunk(1)
-	name, err := f.commitEncoded(file, census(), carry(a), ref(0, mib, a, 1, 1))
-	if err != nil {
+	name := f.name()
+	if _, err := f.tryCommitEncoded(name, file, census(), carry(a), ref(0, mib, a, 1, 1)); err != nil {
 		t.Fatal(err)
 	}
 	blk, ok := f.block(name)
@@ -63,29 +51,38 @@ func TestCommitRecordsEncodings(t *testing.T) {
 	f.checkCounts()
 }
 
-// A commit naming more materials than the floor counts is refused, and
-// writes nothing: its intent stays.
+// A commit naming more materials than the floor counts, over all its
+// encodings, is refused and writes nothing; one naming as many commits.
 func TestCommitRefusesTooManyMaterials(t *testing.T) {
 	f := newContentFix(t, nil)
 	file := f.file(mib)
 	a := chunk(1)
-	over := []entity.Encoding{{Transform: 2, Version: 1, Applied: true,
-		Material: make([]entity.MaterialRef, maxBlockMaterials-1)}, {Transform: 3, Material: make([]entity.MaterialRef, 2)}}
-	name, err := f.commitEncoded(file, over, carry(a), ref(0, mib, a, 1, 1))
-	if !errors.Is(err, ErrInconsistent) {
+	name := f.name()
+	over := []entity.Encoding{{Transform: 2, Material: make([]entity.MaterialRef, maxBlockMaterials-1)},
+		{Transform: 3, Material: make([]entity.MaterialRef, 2)}}
+	if _, err := f.tryCommitEncoded(name, file, over, carry(a), ref(0, mib, a, 1, 1)); !errors.Is(err, ErrInconsistent) {
 		t.Fatalf("commit naming %d materials: err %v, want ErrInconsistent", maxBlockMaterials+1, err)
 	}
 	if _, ok := f.block(name); ok {
 		t.Errorf("refused commit wrote block %s", name)
 	}
-	at := over[:1]
-	at[0].Material = make([]entity.MaterialRef, maxBlockMaterials)
+	if _, ok := f.chunkRec(a); ok {
+		t.Errorf("refused commit wrote chunk %s", a)
+	}
+	at := []entity.Encoding{{Transform: 2, Material: make([]entity.MaterialRef, maxBlockMaterials)}}
 	if _, err := f.tryCommitEncoded(name, file, at, carry(a), ref(0, mib, a, 1, 1)); err != nil {
 		t.Fatalf("commit naming %d materials after the refusal: %v", maxBlockMaterials, err)
 	}
+	f.checkCounts()
 }
 
-func (f *cfix) tryCommitEncoded(name entity.BlockName, file entity.FileID, encs []entity.Encoding, chunks []ChunkAt, refs ...entity.ChunkRef) (CommitResult, error) {
-	return f.s.Content().Commit(context.Background(), BlockCommit{Namespace: f.ns, Name: name, Size: 4 * mib, Chunks: chunks,
-		Files: []FileCommit{{Share: f.share, File: file, Refs: refs}}, Encodings: encs})
+// A version 2 block record with no encodings is refused, since version 1
+// is that block's one encoded form.
+func TestBlockRecordV2NeedsEncodings(t *testing.T) {
+	v1rec := encodeBlock(entity.Block{Size: 1})
+	v2rec := append([]byte{blockV2}, v1rec[1:]...)
+	v2rec = append(v2rec, 0) // an encodings count of zero
+	if _, err := decodeBlock(bname, v2rec); !errors.Is(err, errMalformed) {
+		t.Errorf("version 2 block record with no encodings: err %v, want errMalformed", err)
+	}
 }

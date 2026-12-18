@@ -195,13 +195,18 @@ func (f *cfix) commit(file entity.FileID, chunks []ChunkAt, refs ...entity.Chunk
 }
 
 func (f *cfix) tryCommit(name entity.BlockName, file entity.FileID, chunks []ChunkAt, refs ...entity.ChunkRef) (CommitResult, error) {
+	return f.tryCommitEncoded(name, file, nil, chunks, refs...)
+}
+
+// tryCommitEncoded is tryCommit of a block whose put reported encs.
+func (f *cfix) tryCommitEncoded(name entity.BlockName, file entity.FileID, encs []entity.Encoding, chunks []ChunkAt, refs ...entity.ChunkRef) (CommitResult, error) {
 	ctx := context.Background()
 	c := f.s.Content()
 	if err := c.Intend(ctx, f.ns, name, Intent{Domain: DomainShard}); err != nil && !errors.Is(err, ErrInconsistent) {
 		return nil, err
 	}
 	return c.Commit(ctx, BlockCommit{Namespace: f.ns, Name: name, Size: 4 * mib, Chunks: chunks,
-		Files: []FileCommit{{Share: f.share, File: file, Refs: refs}}})
+		Files: []FileCommit{{Share: f.share, File: file, Refs: refs}}, Encodings: encs})
 }
 
 func carry(hs ...entity.ChunkHash) []ChunkAt {
