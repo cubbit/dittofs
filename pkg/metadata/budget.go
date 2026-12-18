@@ -111,6 +111,13 @@ func worstCosts() (perKey, fixed []cost, reads int) {
 		big   = int64(math.MaxInt64)
 		v     = entity.VersionOf(math.MaxUint64)
 	)
+	// decision: the worst block record carries no encodings, so K is what
+	// it was before blocks recorded them. A block's encodings name at most
+	// maxBlockMaterials materials, a few hundred bytes beside its carried
+	// list's 40 KiB, and every other key an item writes is charged this
+	// record's cost while costing far less, so that slack holds them. Count
+	// the worst encodings here, bounding each Kind and ID, when a backend's
+	// value limit comes within a few hundred bytes of this record.
 	carried := make([]entity.Carried, maxCarried)
 	block := entity.Block{State: entity.BlockRetired, NotBefore: time.Unix(1<<40, 0), DeadAt: time.Unix(1<<40, 0),
 		Live: big, Dead: big, Size: big, Carried: carried}

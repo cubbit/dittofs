@@ -39,6 +39,12 @@ func contentCodecCases() []codecCase {
 		Kind: entity.RemoveRelease, Done: true, FileVersion: entity.VersionOf(6), Shard: 5}
 	blk := entity.Block{Name: bname, State: entity.BlockRetired, NotBefore: t0, MarkedAt: t0.Add(time.Second), Live: 0, Dead: 10, DeadAt: t0,
 		Size: 4 << 20, Generation: 1, Carried: []entity.Carried{{Hash: hash, Length: 100}}}
+	fp := [32]byte{0: 0xF1, 31: 0x01}
+	encoded := blk
+	encoded.Encodings = []entity.Encoding{
+		{Transform: 2, Version: 1, Applied: true, Material: []entity.MaterialRef{{Kind: "data-key", ID: "k1", Fingerprint: fp}}},
+		{Transform: 1, Version: 3},
+	}
 	return []codecCase{
 		{"ref", ref, encodeRef(ref),
 			"01" + hex.EncodeToString(hash[:]) + "00000001" + hexU64(512) + hexU64(1<<20) + v16(1) + v16(2) + hexU64(3),
@@ -77,6 +83,12 @@ func contentCodecCases() []codecCase {
 		{"block", blk, encodeBlock(blk),
 			"01" + "01" + hexU64(1_800_000_000) + "00000000" + hexU64(1_800_000_001) + "00000000" + hexU64(0) + hexU64(10) + hexU64(1_800_000_000) + "00000000" +
 				hexU64(4<<20) + "01" + "01" + hex.EncodeToString(hash[:]) + hexU64(100),
+			func(b []byte) (any, error) { return decodeBlock(bname, b) }},
+		{"block with encodings", encoded, encodeBlock(encoded),
+			"02" + "01" + hexU64(1_800_000_000) + "00000000" + hexU64(1_800_000_001) + "00000000" + hexU64(0) + hexU64(10) + hexU64(1_800_000_000) + "00000000" +
+				hexU64(4<<20) + "01" + "01" + hex.EncodeToString(hash[:]) + hexU64(100) +
+				"02" + "00000002" + "01" + "01" + "01" + "08" + hex.EncodeToString([]byte("data-key")) + "02" + hex.EncodeToString([]byte("k1")) + hex.EncodeToString(fp[:]) +
+				"00000001" + "03" + "00" + "00",
 			func(b []byte) (any, error) { return decodeBlock(bname, b) }},
 		{"intent", Intent{Domain: DomainShard, ID: 0, Epoch: 41, NodeEpoch: 3}, encodeIntent(Intent{Domain: DomainShard, Epoch: 41, NodeEpoch: 3}),
 			"01" + "01" + hexU64(0) + hexU64(41) + strings.Repeat("00", 16) + hexU64(3),
