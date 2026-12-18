@@ -20,6 +20,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -525,7 +526,12 @@ func runCmd(args []string) (int, error) {
 		if stopped(stopping) {
 			return 0, nil
 		}
-		tc := junitCase{Code: fmt.Sprintf("round-%d", p.Round), Name: fmt.Sprintf("round-%d", p.Round), Classname: "fs-fuzz"}
+		tc := junitCase{
+			Code:      fmt.Sprintf("round-%d", p.Round),
+			Name:      fmt.Sprintf("round-%d", p.Round),
+			Classname: "fs-fuzz",
+			Time:      fmt.Sprintf("%.3f", res.Duration.Seconds()),
+		}
 		switch {
 		case res.Err != nil:
 			notRun++
@@ -569,7 +575,7 @@ func runCmd(args []string) (int, error) {
 	if err := cov.write(*reports); err != nil {
 		// The table is diagnostic: not writing it must not change the run's
 		// exit status, which reports the rounds themselves.
-		fmt.Fprintf(os.Stderr, "mount-option coverage: %v\n", err)
+		fmt.Fprintf(os.Stderr, "mount-option coverage and round timing: %v\n", err)
 	}
 	return exitCode(failed, notRun), nil
 }
@@ -648,10 +654,13 @@ type covCell struct{ rounds, passed, known, diverged, notRun int }
 // that mounted with it, so a run says what it explored and what it never
 // drew. A round counts for every option's effective value, defaults included.
 type coverage struct {
-	proto  string
-	opts   []fuzz.MountOption
-	cells  map[string]map[string]*covCell
-	rounds int
+	proto    string
+	opts     []fuzz.MountOption
+	cells    map[string]map[string]*covCell
+	rounds   int
+	sameSet  []time.Duration
+	changed  []time.Duration
+	remounts []time.Duration
 }
 
 // coverageGen is the generator whose domain the coverage table reports: a
@@ -685,15 +694,24 @@ func newCoverage(proto string, gen int) *coverage {
 }
 
 func (c *coverage) record(drawn map[string]string, res *fuzz.Result) {
-	if c.opts == nil {
-		return
-	}
 	pr, err := fuzz.ProtocolFor(c.proto)
 	if err != nil {
 		return
 	}
-	eff := pr.Effective(drawn)
 	c.rounds++
+	// A zero Duration is a hand-built result; real runs always have one.
+	if res.Err == nil && res.Diverge == nil && len(res.Known) == 0 && res.Duration > 0 {
+		if res.Remounted {
+			c.changed = append(c.changed, res.Duration)
+			c.remounts = append(c.remounts, res.Remount)
+		} else {
+			c.sameSet = append(c.sameSet, res.Duration)
+		}
+	}
+	if c.opts == nil {
+		return
+	}
+	eff := pr.Effective(drawn)
 	for _, o := range c.opts {
 		cell := c.cells[o.Name][eff[o.Name]]
 		if cell == nil {
@@ -716,12 +734,14 @@ func (c *coverage) record(drawn map[string]string, res *fuzz.Result) {
 
 // write saves the coverage table and prints its path.
 func (c *coverage) write(dir string) error {
-	if c.opts == nil || c.rounds == 0 {
+	if c.rounds == 0 {
 		return nil
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "# mount-option coverage, %s, %d rounds\n", c.proto, c.rounds)
-	fmt.Fprintf(&b, "%-14s %-10s %7s %7s %6s %8s %7s\n", "option", "value", "rounds", "passed", "known", "diverged", "notrun")
+	if c.opts != nil {
+		fmt.Fprintf(&b, "# mount-option coverage, %s, %d rounds\n", c.proto, c.rounds)
+		fmt.Fprintf(&b, "%-14s %-10s %7s %7s %6s %8s %7s\n", "option", "value", "rounds", "passed", "known", "diverged", "notrun")
+	}
 	for _, o := range c.opts {
 		for _, v := range o.Values {
 			cell := c.cells[o.Name][v.V]
@@ -736,6 +756,21 @@ func (c *coverage) write(dir string) error {
 				o.Name, v.V, cell.rounds, cell.passed, cell.known, cell.diverged, cell.notRun, mark)
 		}
 	}
+	roundNoun, remountNoun := "rounds", "remounts"
+	if len(c.sameSet)+len(c.changed) == 1 {
+		roundNoun = "round"
+	}
+	if len(c.remounts) == 1 {
+		remountNoun = "remount"
+	}
+	if b.Len() > 0 {
+		b.WriteByte('\n')
+	}
+	fmt.Fprintf(&b, "# round timing, %s: %d timed %s, %d %s\n",
+		c.proto, len(c.sameSet)+len(c.changed), roundNoun, len(c.remounts), remountNoun)
+	writeTiming(&b, "same-set round", c.sameSet)
+	writeTiming(&b, "first-after-change round", c.changed)
+	writeTiming(&b, "remount hook", c.remounts)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
@@ -743,8 +778,27 @@ func (c *coverage) write(dir string) error {
 	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
 		return err
 	}
-	fmt.Printf("mount-option coverage: %s\n", path)
+	fmt.Printf("mount-option coverage and round timing: %s\n", path)
 	return nil
+}
+
+// writeTiming writes the median and p90 of one class of durations in seconds.
+func writeTiming(b *strings.Builder, label string, ds []time.Duration) {
+	if len(ds) == 0 {
+		fmt.Fprintf(b, "%-24s n=0\n", label)
+		return
+	}
+	s := append([]time.Duration(nil), ds...)
+	slices.Sort(s)
+	median := s[len(s)/2]
+	if len(s)%2 == 0 {
+		lo, hi := s[len(s)/2-1], s[len(s)/2]
+		median = lo + (hi-lo)/2
+	}
+	// Nearest-rank p90: ceil(0.9*n)-1.
+	p90 := s[(len(s)*9+9)/10-1]
+	fmt.Fprintf(b, "%-24s n=%d median=%.3fs p90=%.3fs\n",
+		label, len(s), median.Seconds(), p90.Seconds())
 }
 
 // dutMismatch reports a DUT the caller asked for that the fixture is not.
@@ -767,6 +821,7 @@ type junitCase struct {
 	Code      string        `xml:"code,attr"`
 	Name      string        `xml:"name,attr"`
 	Classname string        `xml:"classname,attr"`
+	Time      string        `xml:"time,attr,omitempty"`
 	Failure   *junitMessage `xml:"failure"`
 	Skipped   *junitMessage `xml:"skipped"`
 	Out       string        `xml:"system-out,omitempty"`

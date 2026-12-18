@@ -195,7 +195,8 @@ differently from Samba — and reduce each one to a plan short enough to read.
   reason, and does not fail the suite.
 - **Not NFSv4.2 or Kerberos.** NFS runs against knfsd over v3, v4.0 or v4.1 with `sec=sys`;
   NFS `sec` waits for Kerberos, and §7 stays protocol-neutral where it can be.
-- **Not performance.** No timing is compared.
+- **Not performance.** No timing is compared; the diagnostic round timings (§12.3) only
+  size the nightly.
 
 ## 2. Requirements
 
@@ -547,9 +548,12 @@ one plan forever, and a report always states both numbers.
 **Version 2** draws the steps and tree through version 1's code unchanged and adds the
 client mount options (§3.4). The options come from their own PCG stream, seeded with
 `(N / MountEpoch, mountSalt)`, so drawing them never moves a step and every round in one
-epoch mounts with the same set. `MountEpoch` is part of version 2 and is frozen with it: a
-remount costs about as much as a round, and an epoch of 10 keeps the nightly budget while
-still changing options from night to night.
+epoch mounts with the same set. `MountEpoch` is part of version 2 and is frozen with it:
+changing it moves every pinned hash from version 2 onward, so a different value needs a new
+generator version whose draw path uses its own epoch. Generators 2 through 5 keep 10; the
+round timing table in §12.3 can measure the remount cost and same-set round cost on
+`--dut ref`, so the nightly block can be sized from measured time rather than an assumed
+remount price.
 
 **Version 3** draws the steps and tree through version 1's code unchanged and adds the SMB
 dialect to the shared mount-option table (§3.4). The new option carries `Since: 3` in the shared
@@ -1480,7 +1484,8 @@ nfs-client, rpcbind]` (the `knfsd` control also needs `port:2049`) and export th
 beside the DittoFS share. It reports one JUnit
 test case per round (`fs-fuzz/round-<N>`), graded by `dt`
 like every other suite: `run --junit FILE` writes each round as a JUnit test case, which the
-suite's `junit` format reads. A round that passed, or met only known divergences, passes; one
+suite's `junit` format reads, with `time` the original round's wall seconds (excluding any
+stability replay or minimisation). A round that passed, or met only known divergences, passes; one
 with a new divergence fails, its message the signature, the step and §11.4's report directory;
 one not run is skipped, with why. The file is rewritten after every round, so a run stopped
 part way still reports the rounds it finished. One test per corpus plan
@@ -1506,6 +1511,34 @@ generator can draw, the rounds whose effective set had it and how they ended, so
 says what it explored and marks a value it never drew. Rounds are drawn in `MountEpoch`
 groups, so a run aligned to an epoch boundary puts every round of a set under one value; a
 run that starts mid-epoch counts only the rounds it ran.
+
+The same file ends with a round timing section: the median and p90 seconds of a same-set
+round, the first round after an option-set change (which includes the worker close before
+the remount hook, the hook itself and the first sign-in on the fresh mount), and the
+remount hook itself, including the SMB Kerberos fixture work. Workers are closed and
+respawned every round, not only after a change. The section is written for every
+uninterrupted run with at least one round, even when no round qualified for a timing class.
+It counts completed rounds that neither failed, diverged nor met a known divergence, and
+filters the remount hook row the same way; because a value that tends to meet a known
+divergence drops out, some option sets can be under-sampled in a DittoFS run. The command
+mounts the fixed set before round 1, so the first round remounts only when its drawn set
+differs from the fixed set, and the startup mount itself is not timed. Besides a failed
+remount retry, a failed `ResetDut` or recovery remount leaves the mount unknown, and
+minimisation can change the mounted option set; the next round then counts as
+first-after-change though its drawn set did not change. A same-set round's p90 may include
+a recovery remount (`serverino` loss or a `ResetDut` in cleanup), which is not separated
+from the round time.
+
+To measure the remount cost, run epoch-aligned rounds on `--dut ref` under SMB
+`--auth ntlm`, SMB `--auth krb5` and NFSv3; one generator that changes options (the
+default, generator 5) already yields both classes of round. Aim for at least ten option-set
+changes (about 270 rounds: a quarter of epochs keep the fixed set and adjacent equal sets
+do not remount); 300 rounds is a good target for a steadier p90. The difference between a
+first-after-change round and a same-set round estimates the cost the nightly pays per
+epoch, but plan cost varies, so use the remount hook median as a floor (the hook excludes
+the worker close, which the difference includes). Size the block so
+`rounds * same-set cost + remounts * extra` fits the cell's test timeout with headroom,
+remembering that the remount count includes retries triggered without a drawn-set change.
 
 
 ### 12.4 Opening an issue for a divergence
@@ -1606,9 +1639,10 @@ until then the generator is unreleased and may change freely.
 
 ## 16. Open questions
 
-1. ~~**The cost of a round**~~ Settled: two hosted samples measured 1.13 s and 0.73 s a round;
-   the nightly block is 900 rounds, sized from the slower one within the 30-minute test limit
-   (§12.3).
+1. **The cost of a round.** Two hosted generator-1 samples measured 1.13 s and 0.73 s a
+   round, and the nightly block is 900 rounds sized from the slower one within the 30-minute
+   test limit. Those samples predate option-set remounts; the round timing table (§12.3)
+   measures the remount term so the block can be sized again from the current generator.
 2. **Which combinations of profile and authentication** a scheduled run covers. The nightly
    control runs the defaults, `--auth ntlm --profile sd`; every one of the four is runnable by
    hand, and a scheduled krb5 or posix combination is still open (§12.3).
