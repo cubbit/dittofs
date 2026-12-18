@@ -86,7 +86,7 @@ func Advance(
 
 		// A row whose key does not parse names no scope: Read skips it, and
 		// it does not end the run of the scope it sits in.
-		if s.Scope.Kind == 0 {
+		if s.Scope.Kind == noScope {
 			continue
 		}
 
@@ -135,13 +135,17 @@ type row struct {
 	bad     bool
 }
 
+// notInPrev is the prev row count of a scope prev did not hold, never a run's
+// count, so the scope is always kept.
+const notInPrev = -1
+
 // open starts scope's run of rows: every prev scope before it, which the walk
-// did not see, is dropped, and scope's prev row count is taken, -1 for one
-// prev did not hold.
+// did not see, is dropped, and scope's prev row count is taken, notInPrev for
+// one prev did not hold.
 func (w *walk) open(scope entity.SettingScope) {
 	w.drop(&scope)
 
-	w.was = -1
+	w.was = notInPrev
 	if len(w.prev) > 0 && w.prev[0].scope == scope {
 		w.was = w.prev[0].rows
 		w.prev = w.prev[1:]
