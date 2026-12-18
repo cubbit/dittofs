@@ -54,10 +54,15 @@ func TestPassesOverFilesInOppositeOrdersNeverDeadlock(t *testing.T) {
 	const rounds = 1000
 	for i := range rounds {
 		var wg sync.WaitGroup
+		start := make(chan struct{})
 		for _, files := range [][]entity.FileID{{a, b}, {b, a}} {
 			d, p := passOver(t, u, files...)
-			wg.Go(func() { offload.Run(ctx, d, p) })
+			wg.Go(func() {
+				<-start
+				offload.Run(ctx, d, p)
+			})
 		}
+		close(start)
 		wg.Wait()
 		if ctx.Err() != nil {
 			t.Fatalf("round %d of %d: two passes over {a, b} and {b, a} still waited at the backstop: they deadlocked", i, rounds)
@@ -117,14 +122,14 @@ func TestRegisterRunsUnderTheGuardsAndReleasesOnce(t *testing.T) {
 		registered++
 		for _, f := range []entity.FileID{a, b} {
 			if !u.e.GuardTaken(f) {
-				t.Errorf("at Register the guard of %x is free, want it held by the pass", f)
+				t.Errorf("at Register the guard of %v is free, want it held by the pass", f)
 			}
 		}
 		return func() {
 			releases++
 			for _, f := range []entity.FileID{a, b} {
 				if u.e.GuardTaken(f) {
-					t.Errorf("at the registry's release the guard of %x is held, want it released", f)
+					t.Errorf("at the registry's release the guard of %v is held, want it released", f)
 				}
 			}
 		}
