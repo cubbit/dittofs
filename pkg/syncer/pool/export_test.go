@@ -249,6 +249,7 @@ func BudgetTenths(s syncer.Syncer, i int, id syncer.StoreID) int64 {
 // The loop's fixed inputs.
 const (
 	FirstByteBound       = firstByteBound
+	ProbeInterval        = probeInterval
 	FloorWindow          = floorWindow
 	FloorRate            = floorRate
 	FloorSlots           = floorSlots

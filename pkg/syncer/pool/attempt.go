@@ -220,6 +220,12 @@ func (h *half) queue(ctx context.Context, f *flow, c sched.Class, size int64) (*
 	}
 	// A direction that turned while the call queued refuses it here, before
 	// its first try: the worker goes back uncharged, as at a ctx's end.
+	//
+	// decision: only admission and this first dispatch are refused; a
+	// transfer dispatched before the turn runs its retries, a throttled try's
+	// requeue included, since a running transfer is not cancelled for health
+	// (RFC 3 §2.8). Refuse a retry too if a turned store is seen spending its
+	// retry budget during outages.
 	if err := f.store.healthErr(h.i); err != nil {
 		h.mu.Lock()
 		h.giveBack(cl)
