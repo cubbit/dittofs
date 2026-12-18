@@ -360,13 +360,15 @@ func TestRetryRowThrottleLimitHoldsInBackoff(t *testing.T) {
 			t.Fatalf("workers busy before the throttling = %d, want %d", got, want)
 		}
 		close(replies)
-		synctest.Wait() // both throttled, both flows held in backoff
-		lowered := storeStats(t, e.s, e.id, pool.UploadHalf).ThrottleLimit
-		if limit := pool.WorkerCap(workers); lowered >= limit {
-			t.Fatalf("throttle limit after the throttling = %d, want below the cap, %d", lowered, limit)
+		// Both throttled; their backoff timers wait on the bubble's clock,
+		// which no Wait advances, so both flows stay held (not asserted).
+		synctest.Wait()
+		lowered := len(fs) * (inFlight + 1) / 2 // one halving of what the store held
+		if got := storeStats(t, e.s, e.id, pool.UploadHalf).ThrottleLimit; got != lowered {
+			t.Fatalf("throttle limit after one burst = %d, want %d, half the workers held", got, lowered)
 		}
 		close(gate)
-		synctest.Wait() // the gated puts succeed; both throttled puts still in backoff
+		synctest.Wait() // the gated puts succeed
 		if got := storeStats(t, e.s, e.id, pool.UploadHalf).ThrottleLimit; got != lowered {
 			t.Errorf("throttle limit once the puts in flight at the throttling succeeded, every flow held in backoff = %d, want %d: none ran under the lowered limit", got, lowered)
 		}

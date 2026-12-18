@@ -86,7 +86,7 @@ type Entry struct {
 	state  uint8
 	charge int64
 	kept   bool   // requeued and queued: it keeps its admission (Requeue)
-	burst  uint32 // its store's halvings when it was dispatched (Throttle)
+	burst  uint32 // its store's halvings when it was dispatched (Throttle, Recover)
 }
 
 // The states of an entry: neither queued nor dispatched, queued, holding a
