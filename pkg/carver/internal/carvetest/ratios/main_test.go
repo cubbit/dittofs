@@ -11,14 +11,14 @@ import (
 var targets = []int{65536, 262144}
 
 // base is each sub-benchmark's rate in MB/s with every target met: K1 at
-// 15 × BLAKE3, K2 at 0.95, K3 at about 0.79 of K2.
+// 0.4 × BLAKE3, K2 at 0.25, K3 at 0.8 of K2.
 var base = map[string]float64{
-	"BenchmarkNextBoundary/%d/Search": 30000,
+	"BenchmarkNextBoundary/%d/Search": 800,
 	"BenchmarkNextBoundary/%d/BLAKE3": 2000,
-	"BenchmarkCut/%d/Random":          1900,
+	"BenchmarkCut/%d/Random":          500,
 	"BenchmarkCut/%d/BLAKE3":          2000,
-	"BenchmarkCut/%d/Zeros":           1500,
-	"BenchmarkCut/%d/Period64":        1500,
+	"BenchmarkCut/%d/Zeros":           400,
+	"BenchmarkCut/%d/Period64":        400,
 }
 
 // sample is one line's figures: its rate, and its allocs/op field, which
@@ -81,38 +81,38 @@ func TestCheck(t *testing.T) {
 	}{
 		{name: "every target met", goarch: "amd64"},
 		{
-			name: "K1 at 9.9 × BLAKE3 at one Target", goarch: "amd64",
-			edit: set("BenchmarkNextBoundary/262144/Search", 19800),
-			want: []string{"K1 at Target 262144: BenchmarkNextBoundary/262144/Search is 9.9 of BenchmarkNextBoundary/262144/BLAKE3's rate, want at least 10"},
+			name: "K1 at 0.29 × BLAKE3 at one Target", goarch: "amd64",
+			edit: set("BenchmarkNextBoundary/262144/Search", 580),
+			want: []string{"K1 at Target 262144: BenchmarkNextBoundary/262144/Search is 0.29 of BenchmarkNextBoundary/262144/BLAKE3's rate, want at least 0.3"},
 		},
 		{
-			name: "K2 at 0.89", goarch: "amd64",
-			edit: set("BenchmarkCut/65536/Random", 1780),
-			want: []string{"K2 at Target 65536: BenchmarkCut/65536/Random is 0.89 of BenchmarkCut/65536/BLAKE3's rate, want at least 0.9"},
+			name: "K2 at 0.2", goarch: "amd64",
+			edit: set("BenchmarkCut/65536/Random", 400),
+			want: []string{"K2 at Target 65536: BenchmarkCut/65536/Random is 0.2 of BenchmarkCut/65536/BLAKE3's rate, want at least 0.21"},
 		},
 		{
-			name: "Period64 at 0.49 of Random", goarch: "amd64",
-			edit: set("BenchmarkCut/65536/Period64", 931),
-			want: []string{"K3 at Target 65536: BenchmarkCut/65536/Period64 is 0.49 of BenchmarkCut/65536/Random's rate, want at least 0.5"},
+			name: "Period64 at 0.73 of Random", goarch: "amd64",
+			edit: set("BenchmarkCut/65536/Period64", 365),
+			want: []string{"K3 at Target 65536: BenchmarkCut/65536/Period64 is 0.73 of BenchmarkCut/65536/Random's rate, want at least 0.74"},
 		},
 		{
-			name: "Zeros at 0.49 of Random", goarch: "amd64",
-			edit: set("BenchmarkCut/262144/Zeros", 931),
-			want: []string{"K3 at Target 262144: BenchmarkCut/262144/Zeros is 0.49 of BenchmarkCut/262144/Random's rate, want at least 0.5"},
+			name: "Zeros at 0.73 of Random", goarch: "amd64",
+			edit: set("BenchmarkCut/262144/Zeros", 365),
+			want: []string{"K3 at Target 262144: BenchmarkCut/262144/Zeros is 0.73 of BenchmarkCut/262144/Random's rate, want at least 0.74"},
 		},
 		{
 			name: "K1 exactly at its target", goarch: "amd64",
-			edit: set("BenchmarkNextBoundary/65536/Search", 20000),
+			edit: set("BenchmarkNextBoundary/65536/Search", 600),
 		},
 		{
-			// The median, 21000, is 10.5 × BLAKE3; the mean, about 18910, is
-			// under 9.5 ×.
+			// The median, 640, is 0.32 × BLAKE3; the mean, 577, is under
+			// 0.29 ×.
 			name: "one sample of ten far below the rest", goarch: "amd64",
 			edit: func(pass int, n string, s *sample) bool {
 				if n == "BenchmarkNextBoundary/65536/Search" {
-					s.mbps = 21000
+					s.mbps = 640
 					if pass == 3 {
-						s.mbps = 100
+						s.mbps = 10
 					}
 				}
 				return true
@@ -179,7 +179,7 @@ func TestCheck(t *testing.T) {
 		},
 		{
 			name: "record passes ratios below target", goarch: "arm64", record: true,
-			edit: set("BenchmarkNextBoundary/65536/Search", 1000),
+			edit: set("BenchmarkNextBoundary/65536/Search", 100),
 		},
 		{
 			name: "record still fails a missing line", goarch: "arm64", record: true,
