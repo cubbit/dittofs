@@ -140,6 +140,12 @@ type piece struct {
 
 func (p piece) end() int64 { return p.off + int64(len(p.b)) }
 
+// slice is p's bytes in [lo, hi), which lie within p, as a piece of their own.
+func (p piece) slice(lo, hi int64) piece {
+	p.b, p.off = p.b[lo-p.off:hi-p.off], lo
+	return p
+}
+
 // NewFakeJournal returns an empty fake journal. It issues no version until
 // SetVersionLimit, as the journal does not.
 func NewFakeJournal() *FakeJournal {
@@ -600,8 +606,9 @@ func (j *FakeJournal) Stranded() []journal.ShareTag {
 // SetOffloaded makes n of tag's held bytes offloaded, so Stats reports them
 // held but not dirty.
 //
-// It counts apart from the bits an offer's report sets, so a test sets one
-// or the other.
+// ponytail: it counts bytes apart from the offloaded bits an offer's report
+// sets, so a test uses one or the other, never both. Move its callers to the
+// report path, and delete it, once they write the bytes they mark.
 func (j *FakeJournal) SetOffloaded(tag journal.ShareTag, n int64) {
 	j.mu.Lock()
 
@@ -621,10 +628,10 @@ func (j *FakeJournal) cut(f *fakeFile, from, to int64) (newest journal.Version, 
 			continue
 		}
 		if p.off < from {
-			kept = append(kept, piece{p.off, p.b[:from-p.off], p.v, p.mtime, p.seg, p.offloaded})
+			kept = append(kept, p.slice(p.off, from))
 		}
 		if p.end() > to {
-			kept = append(kept, piece{to, p.b[to-p.off:], p.v, p.mtime, p.seg, p.offloaded})
+			kept = append(kept, p.slice(to, p.end()))
 		}
 		j.held[f.tag] -= min(p.end(), to) - max(p.off, from)
 		if j.sm != nil {

@@ -107,10 +107,10 @@ func (h *FakeHandle) offer(files []journal.Capture, limit int64) ([]fakeOffer, e
 // each extent of offloaded, after checking every extent lies within one
 // offered extent of id's offer; an extent superseded since marks nothing.
 func (h *FakeHandle) report(offers []fakeOffer, id journal.FileID, offloaded []journal.Extent) error {
-	var o *fakeOffer
-	for i := range offers {
-		if offers[i].ID == id {
-			o = &offers[i]
+	var dirty []journal.OfferedExtent
+	for _, o := range offers {
+		if o.ID == id {
+			dirty = o.Dirty
 		}
 	}
 	type mark struct {
@@ -120,7 +120,7 @@ func (h *FakeHandle) report(offers []fakeOffer, id journal.FileID, offloaded []j
 	var marks []mark
 	for _, x := range offloaded {
 		found := false
-		for _, d := range offerDirty(o) {
+		for _, d := range dirty {
 			if x.Off >= d.Extent.Off && x.Off+x.Len <= d.Extent.Off+d.Extent.Len {
 				marks, found = append(marks, mark{x, d.Version}), true
 				break
@@ -142,14 +142,6 @@ func (h *FakeHandle) report(offers []fakeOffer, id journal.FileID, offloaded []j
 	return nil
 }
 
-// offerDirty is o's offered extents, none for a nil offer.
-func offerDirty(o *fakeOffer) []journal.OfferedExtent {
-	if o == nil {
-		return nil
-	}
-	return o.Dirty
-}
-
 // markPieces sets the offloaded bit over x of the pieces holding version v,
 // splitting a piece x crosses at x's ends.
 func markPieces(pieces []piece, x journal.Extent, v journal.Version) []piece {
@@ -162,11 +154,13 @@ func markPieces(pieces []piece, x journal.Extent, v journal.Version) []piece {
 		}
 		lo, hi := max(p.off, from), min(p.end(), to)
 		if p.off < lo {
-			out = append(out, piece{p.off, p.b[:lo-p.off], p.v, p.mtime, p.seg, p.offloaded})
+			out = append(out, p.slice(p.off, lo))
 		}
-		out = append(out, piece{lo, p.b[lo-p.off : hi-p.off], p.v, p.mtime, p.seg, true})
+		mid := p.slice(lo, hi)
+		mid.offloaded = true
+		out = append(out, mid)
 		if hi < p.end() {
-			out = append(out, piece{hi, p.b[hi-p.off:], p.v, p.mtime, p.seg, p.offloaded})
+			out = append(out, p.slice(hi, p.end()))
 		}
 	}
 	return out

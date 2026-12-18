@@ -659,6 +659,11 @@ func (e *Engine) OffloadPass(s entity.ShareID, files []entity.FileID, limit int6
 	}, nil
 }
 
+// OfferGuard takes files' guards as an offload pass's capture does.
+func (e *Engine) OfferGuard(ctx context.Context, files ...entity.FileID) (unlock func(), err error) {
+	return e.offerGuard(ctx, identityOrder(files))
+}
+
 // GuardTaken reports whether f's guard is held, by a removal or a pass.
 func (e *Engine) GuardTaken(f entity.FileID) bool {
 	fe := e.files.lockOf(f)

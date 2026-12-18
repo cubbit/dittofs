@@ -169,8 +169,8 @@ func use(d Deps) {
 
 	// A method planted on a port of the offload pipeline, a package of its
 	// own, is reported there: the walk reaches every production package.
-	_, files, pkg, info := packageAt(t, "../offload", "package offload\ntype Store interface{ Covering() }\n")
-	if got, want := uncalled(files, pkg, info), []string{"Store.Covering"}; !slices.Equal(got, want) {
+	_, files, pkg, info := packageAt(t, "../offload", "package offload\ntype Planted interface{ Covering() }\n")
+	if got, want := uncalled(files, pkg, info), []string{"Planted.Covering"}; !slices.Equal(got, want) {
 		t.Fatalf("offload with a planted port: uncalled %v, want %v", got, want)
 	}
 
