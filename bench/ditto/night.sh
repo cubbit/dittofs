@@ -80,7 +80,8 @@
 # exits 3 instead (see finish), the status a known.yaml entry excuses whenever dt's cell runs
 # the SMB comparison before then. A run that never takes the lock exits 75 instead; barring
 # that, the cell and the summary agree.
-# Results: /var/tmp/dittofs-perf/<date>/ (a smoke run: smoke-<date>-<time>/), kept 30 days.
+# Results: /var/tmp/dittofs-perf/<date>/ for the scheduled night (a run by hand: <date>-<time>/,
+# a smoke run: smoke-<date>-<time>/), kept 30 days.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -1195,11 +1196,24 @@ test "$DEADLINE" -gt "$(date +%s)" || DEADLINE="$(date -d "tomorrow ${STOP_AT:-0
 test -z "${STOP_AFTER:-}" || DEADLINE=$(($(date +%s) + STOP_AFTER))
 RESERVE=600 # what the hard stop leaves for the cleanup and the summary
 START_BOX=420 # a target's start, and each bigwrite point's restart of it
-# A night's results are in <date>/, the history score.py compares with; a smoke run or a second run
-# the same day goes elsewhere.
-NIGHT="$WORK/$(date +%F)"
-test "$SMOKE" = no || NIGHT="$WORK/smoke-$(date +%F-%H%M%S)"
-test ! -e "$NIGHT" || NIGHT="$WORK/$(date +%F-%H%M%S)"
+# night_dir prints the run's results directory. A night's results are in <date>/, the history
+# score.py compares with and the published nights are read from, and only the scheduled night,
+# the one dt starts, takes it: a run by hand that started first the same day would push that
+# day's night out of both. A run by hand goes to <date>-<time>/, as does a second scheduled run
+# of a day; a smoke run, to smoke-<date>-<time>/.
+night_dir() {
+    local stamp day
+    stamp="$(date +%F-%H%M%S)"
+    day="${stamp%-*}"
+    if test "$SMOKE" != no; then
+        echo "$WORK/smoke-$stamp"
+    elif test -n "${DT_OUT:-}" && test ! -e "$WORK/$day"; then
+        echo "$WORK/$day"
+    else
+        echo "$WORK/$stamp"
+    fi
+}
+NIGHT="$(night_dir)"
 mkdir -p "$NIGHT"
 export NIGHT RUN="$WORK/run" CALIBRATION
 date +%s >"$NIGHT/started"
