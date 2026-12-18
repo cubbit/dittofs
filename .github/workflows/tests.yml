@@ -336,13 +336,13 @@ jobs:
           sudo mount -o loop "$img" /tmp/dittofs-e2e
           sudo chmod 755 /tmp/dittofs-e2e
 
-      # The same for the server dt starts for pjdfstest, pynfs, cthon04 and
-      # nfstest, whose data is under the cell's results, allocated up front
-      # for the same reason: a fixture's start waits for its journal's spares,
-      # which on a sparse image a full root disk stops short. lost+found goes,
-      # so the results hold only runs.
+      # The same for the server dt starts for pjdfstest, pynfs, cthon04,
+      # nfstest and the fs-fuzz DittoFS NFS cell, whose data is under the
+      # cell's results, allocated up front for the same reason: a fixture's
+      # start waits for its journal's spares, which on a sparse image a full
+      # root disk stops short. lost+found goes, so the results hold only runs.
       - name: Mount a journal-grade directory for the fixture server's data
-        if: matrix.suite == 'pjdfstest' || matrix.suite == 'pynfs' || matrix.suite == 'cthon04' || matrix.suite == 'nfstest'
+        if: matrix.suite == 'pjdfstest' || matrix.suite == 'pynfs' || matrix.suite == 'cthon04' || matrix.suite == 'nfstest' || matrix.name == 'fs-fuzz/nfs/3'
         run: |
           img="$RUNNER_TEMP/results.img"
           if ! fallocate -l 12G "$img"; then

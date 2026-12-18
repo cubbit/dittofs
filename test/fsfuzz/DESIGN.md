@@ -1612,11 +1612,11 @@ until then the generator is unreleased and may change freely.
 
 1. ~~**The cost of a round**~~ Settled: two hosted SMB samples measured 1.13 s and 0.73 s a
    round, and the nightly SMB block is 900 rounds, sized from the slower one within the
-   30-minute test limit (§12.3). The NFS reference control runs 900 rounds from hosted
-   samples of 0.52, 0.70 and 0.76 s a round; the NFS DittoFS cell runs 300 rounds from a
-   local sample whose ~45 s of probes were removed (~8.7 s a clean round), scaled by the
-   slowest hosted/local ref ratio to ~2.3 s a round hosted (~11.7 min for 300 rounds),
-   pending a hosted DittoFS sample.
+   30-minute test limit (§12.3). The NFS reference control runs 800 rounds from hosted
+   samples of 0.52, 0.70, 0.76 and 1.05 s a round (~14 min at the slowest with probes);
+   the NFS DittoFS cell runs 260 rounds from a local sample whose ~45 s of probes were
+   removed (~8.7 s a clean round), scaled by the slowest hosted/local ref ratio to ~3.2 s
+   a round hosted (~14 min with probes), pending a hosted DittoFS sample.
 2. **Which combinations of profile and authentication** a scheduled run covers. The nightly
    control runs the defaults, `--auth ntlm --profile sd`; every one of the four is runnable by
    hand, and a scheduled krb5 or posix combination is still open (§12.3).

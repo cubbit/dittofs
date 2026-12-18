@@ -48,7 +48,7 @@ cells, `rounds.txt` carries their own range, commit and replay line. Replay the 
 control with `fixture up --proto nfs --vers 3 --dut ref`, then
 `fsfuzz run --proto nfs --dut ref --gen <report's gen> --from <round> --count 1` (or
 `--plan <report>/original.plan`), then `fixture down --proto nfs`. For the DittoFS cell the
-faithful route is `dt`: check out the logged commit, replace the cell's `n=300` with `n=1`
+faithful route is `dt`: check out the logged commit, replace the cell's `n=260` with `n=1`
 and its random `from=` assignment with the failing round from its report in the `fs-fuzz/nfs`
 command, then run `dt run fs-fuzz/nfs/3`; the local edit makes that report's commit
 `-dirty`. `dt` provides the fixture's DittoFS share (`squash: none`, users 20001-20003 and
