@@ -5,12 +5,12 @@ and the metadata reconcile, the late attach of a journal refused at `Start`, the
 acknowledgement, `Bind`'s takeover of the reconcile's handle, the restart re-offer, the stop's joins),
 §2.3 (`Unbind`'s cancel of the reconcile's visit), §2.1 and §2.6 (`Refs`, one journal per device),
 §5.1 (the loss sequence at a start past an acknowledged loss, and the reconcile's raise), §10.4 (the
-reseed's clearing of destroyed material), §11.1 (`journal_unreconciled`), §11.2's "Crash" and "Local
+reseed's clearing of destroyed material), §11.1 (`journal_unreconciled`, `share_journal_unmatched`), §11.2's "Crash" and "Local
 corruption naming no record" rows, §13's E30 and E36, §14 (`engine_reseed_files_remaining`,
 `engine_ledger_mismatches_total`, the reseed's root span), and these rows: §15.1's "§2.5 restart
 re-offer", "§2.5 journal gone" and "§2.5 attach after a device loss" (the acknowledgement), "§2.5
 metadata reconcile" (single-node cases), "§2.5 `Bind` takes over the reconcile's handle", "§2.5
-unsuitable journal at start", "§2.5 unread range at start", "§2.5 reseed gates offer and eviction",
+unsuitable journal at start", "§2.5 unread range at start", "§2.5 refused match", "§2.5 reseed gates offer and eviction",
 "§4.1 verifier inputs" (the offloaded loss), "§5.1 durable commits", "§10.4 destroyed material" (its
 crash leg); §15.2's "§2.3 removal during a reconcile"; §15.3's "§2.5 reseed".
 [RFC 6](../docs/internals/rfcs/rfc-6-block-metadata.md) §10.1 (`Existence.Versions`, the `Census`
@@ -124,9 +124,9 @@ cited by number and title and not copied.
 
 | Rule | Subtasks | How |
 | --- | --- | --- |
-| rule 1, **Independent unit tests** ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | all | engine tests over the first part's unit fixture and its in-memory journal, `kvstore` over the in-memory `kv.KV`; store views over `kvstoretest`'s backends; the store's key-record view (the RFC 5 plan's epic 6) for key records and `keystest`'s provider for the notice (its epic 8); no double but the injected clock, kind 3 faults and per-instance hooks set from `export_test.go` |
+| rule 1, **Independent unit tests** ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | all | engine tests over the first part's unit fixture and its in-memory journal, `kvstore` over the in-memory `kv.KV`; store views over `kvstoretest`'s backends; the store's key-record view (the RFC 5 plan's epic 6) for key records and `keystest`'s provider for the notice (its epic 8); no double but the injected clock, kind 3 faults and per-instance hooks set from `export_test.go`; T19.6's node leg runs the node harness over the real engine |
 | rule 2, **Fuzz the key and ref decoders the queue's rebuild reads** | T19.1, T19.6 | the census delta and total records and the shard record with its journal identity each gain a decode fuzz target in the nightly `fuzz` suite, seeded with a record written without the new field where one existed |
-| rule 3, **Observability follows RFC 25** | T19.3, T19.10, T19.11 | `engine_reseed_files_remaining` into `JournalStats.ReseedFilesRemaining`, `engine_ledger_mismatches_total` into `Stats.LedgerMismatches`, a ledger mismatch logged at `Warn` with its file and extent, a reseed's root span; `journal_unreconciled` per share or per journal in `Stats` |
+| rule 3, **Observability follows RFC 25** | T19.3, T19.6, T19.10, T19.11 | `engine_reseed_files_remaining` into `JournalStats.ReseedFilesRemaining`, `engine_ledger_mismatches_total` into `Stats.LedgerMismatches`, a ledger mismatch logged at `Warn` with its file and extent, a reseed's root span; `journal_unreconciled` per share or per journal in `Stats`, `share_journal_unmatched` per share in `Stats`, naming the refusal it met and the identities the shards name |
 | rule 4, **Profiling** | T19.3, T19.10, T19.12 | the reseed walk, the reconcile walk and the lost journal's retry are goroutines the fixture's `prof.Watch` checks across `Close`; no allocation assertion: neither is a hot path RFC 8 names |
 | rule 5, **Public interface and internals** ([`CLAUDE.md`, "Verifying a change"](../CLAUDE.md#verifying-a-change)) | all | the reseed's bit is asserted at the journal's `Release` and an eviction, which consume it; a reconcile's drop at a read; the census at the view RFC 5 epic 10 reads; the acknowledgement at `Start`'s `Stats` |
 | rule 6, **Known failures shrink** | T19.2 to T19.5, T19.7, T19.8, T19.10 to T19.12 | each row's entry leaves `test/engine/offload-known.yaml` in the change that turns it green; T19.2 rewrites every entry whose message was `WithRefs`'s refusal, T19.10 every one whose message was `ReopenOwingReconcile`'s |
@@ -181,9 +181,10 @@ rows' own assertions are RFC 8 §15's text; a row's requirement here names the l
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R20 | `Start` opens the journal of each device `Deps.Devices` names, and a share gets its handle on the journal it lives on, counts in that journal's floor only and is forgotten there | MUST | RFC 8 §2.1, §2.3, §2.5 step 1, §2.6; RFC 11 §2.1 | T19.6 |
-| R21 | A share refused on one device does not fail `Start`; the other devices' shares serve. Except: a device with nothing recorded and neither a journal nor a segment in its directory fails `Start` as uninitialised | MUST | RFC 8 §2.5 | T19.6, T19.7 |
+| R21 | A share refused on one device does not fail `Start`; the other devices' shares serve. Except: a device with nothing recorded and neither a journal nor a segment in its directory fails `Start` as uninitialised. A share the match refuses raises `share_journal_unmatched`, naming the refusal and the identities its shards name, and its `Bind` answers `ErrUnavailable`, not retried; `Stats.Shares[id].Refused` records the refusal, a `Bind`'s as a `Start`'s, so the node treats it as final. A share so refused answers reads and writes `ErrDelay` with `DelayFrozen` and attaches at the next `Start` once the match passes, a `Bind` of it answering `ErrUnavailable` until then | MUST | RFC 8 §2.5, §11.1 | T19.6, T19.7 |
 | R22 | Once a retried open succeeds, the engine attaches the journal's shares as a bound share is, raises their incarnations at attach, runs steps 3 to 6 and step 7's reseed for that journal, serves each file once step 3 has run for it, and then clears the condition | MUST | RFC 8 §2.5 | T19.7 |
 | R23 | §2.5 unsuitable journal at start (two devices), and §2.5 unread range at start but its acknowledged-range leg (D9) | test row | RFC 8 §15.1 | T19.7 |
+| R23a | §2.5 refused match | test row | RFC 8 §15.1 | T19.6 |
 
 **The lost-journal acknowledgement**
 
@@ -318,7 +319,20 @@ rows' own assertions are RFC 8 §15's text; a row's requirement here names the l
   installations are new ones only, and a second device is added only once placement exists (the §6.1
   row); with several, for shards with no replica, a share whose
   `Journals` lists no device's journal, zero included, is refused by name, and so is one whose
-  `Journals` lists more than one identity, whatever the device count. The re-initialisation's
+  `Journals` lists more than one identity, whatever the device count. Each of the three refusals (no
+  device's journal named, a zero identity beside several devices, more than one identity) raises
+  `share_journal_unmatched`
+  (RFC 8 §11.1), and a `Bind` the match refuses answers `ErrUnavailable` and is not retried:
+  the refusal is kept until the next `Start`, as for a share `Start` refused, so a retry gets the same
+  answer. The refusal is recorded in `Stats.Shares[id].Refused`,
+  whether `Start` or a `Bind` of a new share met it, as `errReconcileOwed`'s is: the node treats a
+  `Bind`'s `ErrUnavailable` as final only when `Refused` is set (`internal/node/reconcile.go`,
+  `heldBackAtStart`), and `heldBack` answers every later `Bind` of the share. The condition names the
+  refusal and the identities the shards name. A share so refused answers reads and writes `ErrDelay`
+  with `DelayFrozen` and attaches at the next `Start` once the match passes, a `Bind` of it answering
+  `ErrUnavailable` until then. A refused share's removal has no
+  handle to join, and its `Drop` runs the whole-tag `Forget` on each device journal that names its tag.
+  The re-initialisation's
   `RecordJournal` rewrites, as a compare-and-swap on each, every shard whose primary names the replaced identity and that has no replica, in
   transactions of at most `K` keys each, the one that writes the new identity last (RFC 16 §3.2, RFC 6 §5.2); a shard with replicas is left as it is (RFC 10 §2.2). Whether the
   rewrite also resets the primary's join incarnation is open (RFC 16 §3.2). `ShareJournals(ctx, share)` on
@@ -422,12 +436,13 @@ pkg/engine/
   loss.go                 T19.8  the journal's loss floor at 1 while the reinit marker stands (D7)
   reconcile.go            T19.10 the visit and the gate; T19.11 retries and the end; T19.12 the handle's owner
   engine.go, repack.go    T19.6  the journal state keyed by device, Stats per device, a journal's own device's FreeSpace
-  share.go, unbind.go     T19.12 Bind's takeover, Unbind's cancel, Drop's wait
+  share.go, unbind.go     T19.6  Bind's match and the refusal it records, Drop's Forget on each journal that names the tag; T19.12 Bind's takeover, Unbind's cancel, Drop's wait
   close.go                T19.3  the reseed joined; T19.12 the closing handles joined
-  health.go               T19.11 journal_unreconciled
+  health.go               T19.6  share_journal_unmatched; T19.11 journal_unreconciled
   enginetest/             T19.2  WithRefs, DropRefs; T19.3 HoldNextVisit, its idempotent release pinned by a unit row; T19.6 WithDevices(n), DeviceOf, RefuseOpensOn; T19.8 AcknowledgeLoss; T19.10 ReopenOwingReconcile, ImportRef; T19.12 the two reconcile holds
   enginetest/journal.go   T19.3  MarkOffloaded; T19.10 DropOlder, Reconciled, each after its suite row
   conformance/            the rows' entries removed, each with the subtask that turns it green
+internal/node/reconcile_test.go  T19.6  a test only: a refused Bind ends as a final refusal, over the node harness and the real engine, as `TestReconcileRetriesABindTheEngineRefused` runs; no production code, which epic 21 owns
 test/engine/offload-known.yaml  T19.2  messages rewritten; T19.4 to T19.12 entries removed
 .planning/rfc-8-offload-engine-plan.md  the two §6.1 rows of D5 and D9; the census row over relocation and import (D1)
 docs/internals/rfcs/rfc-8-engine.md     T19.8  §15.1's "§2.5 journal gone" row wording (D6)
@@ -446,7 +461,7 @@ inputs" (`TestRFC8A_VerifierUnchangedByAnOffloadedLoss`), T19.5; "§2.5 unsuitab
 "§2.5 attach after a device loss" (`TestRFC8A_AttachAfterDeviceLossAcknowledged`), T19.8; "§2.5
 metadata reconcile" (`TestRFC8A_MetadataReconcile`), T19.11; "§2.5 `Bind` takes over the reconcile's
 handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during a reconcile"
-(`TestRFC8B_RemovalDuringAReconcile`), T19.12.
+(`TestRFC8B_RemovalDuringAReconcile`), T19.12. The row "§2.5 refused match" has no epic 12 test and no known failure: T19.6 writes its test, green from the start.
 
 ### T19.1 The `Census` view, counted at a block record's creation and prune
 
@@ -597,7 +612,7 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
 **Subtask T19.6 estimate: 6.5 man-days.**
 
 - **Track:** C. **Depends on:** none.
-- **Covers:** R20, R21.
+- **Covers:** R20, R21, R23a.
 - **Deliverables:** `entity.Shard.Journal` and `entity.TagRecord.Journals`, written where `kvstore`
   creates a shard and answered by `Tags` from every shard of the share (D5), and `Lifecycle.ShareJournals` for the one share `Bind` attaches, which
   `Bind` matches as `Start` does; `RecordJournal`'s rewrite of the shards with no replica naming a replaced
@@ -610,7 +625,12 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
   `publishOpened` replaces rather than adds to, the `unsuitable` flag that gates `Bind`, `Unbind`
   and `Drop`, now answered for the shares of a refused device only, and `retrying`, one retry per
   refused device over that device's shares, each joined by `Close`; a share whose `Journals` lists
-  no device's journal, or more than one, refused by name with D5's `decision:`; `WithDevices(n)` made
+  no device's journal, or more than one, refused by name with D5's `decision:`, raising
+  `share_journal_unmatched`; a `Bind` it refuses answering `ErrUnavailable`, not retried, with
+  the refusal recorded in `Stats.Shares[id].Refused` (as `errReconcileOwed`'s is), whether `Start` or a
+  `Bind` of a new share met it; a refused share's `Drop` running the whole-tag `Forget` on each device
+  journal whose `Stats` names its tag (`forget` goes through `onlyJournal` today, which refuses with
+  more than one journal); `WithDevices(n)` made
   real, the fixture writing each share's journal identity; the shard record's fuzz target. Consumed by
   T19.7 and T19.8.
 - **Acceptance criteria:**
@@ -620,11 +640,31 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
   - The first part's single-device rows pass unchanged with zero identities.
   - With one device refused and one served, a `Bind` of a served share is answered, and the refused
     device's retry attaches only its own shares.
-- **Tests:** at `Stats` and a read, over the unit fixture with two in-memory journals: a write to each
+- **Tests:** the row "§2.5 refused match"; at `Stats` and a read, over the unit fixture with two in-memory journals: a write to each
   share read back after a restart, each journal's `Stats` naming its own tag only (catches a share on
   the wrong journal, R20); one device refused at the fake's `Open`, the other share serving (R21); a
   share naming a third identity refused by name, and a share whose two shards name the two devices'
-  journals refused by name (catches `Tags` reading one shard's identity, D5); with one device
+  journals refused by name, each raising `share_journal_unmatched`, and a share with a zero identity
+  beside two devices refused the same way, `Stats` naming each refused share and a read of it
+  answering `ErrDelay` with `DelayFrozen`; a `Bind` of such a share answering `ErrUnavailable`, with the refusal
+  in `Stats.Shares[id].Refused`; a `Bind` of a new share with the same refusal answering
+  `ErrUnavailable` and publishing nothing, with the condition raised, the refusal in
+  `Stats.Shares[id].Refused` and no retry scheduled, and a second `Bind` of it answered by `heldBack`,
+  still `ErrUnavailable`, after the shards are corrected too; the shares attached, read back and the
+  condition cleared by a new `Start` over corrected shards; and the share's removal clearing the
+  condition with no device journal's `Stats` naming its tag; in a new test in `internal/node/reconcile_test.go`, not `TestReconcileRetriesABindTheEngineRefused`
+  (which forces its refusal with a KV fault and records no `Refused`), over the node harness and the
+  real engine, a `Bind` of a share whose shard names a journal identity that is not the harness's one
+  device's ending as a final refusal, no error counted and no re-bind on the backoff; the harness
+  installs one device, so the zero identity and two journals refusals run in the engine tests only,
+  and writing that foreign identity depends on the `entity.Shard.Journal` deliverable above, and whether
+  `h.Store()` or `h.KV()` can write it is not checked (catches a refusal with no `Refused`, which
+  the node retries every 1 s to 30 s, `Tags` reading one shard's identity, D5, a zero identity
+  bound to one of several devices, a refusal that raises nothing, a refused share's read answered
+  `ErrStale` or served, a binding published before the match, a retry armed for the refusal, a
+  `Bind` that runs the match again and attaches a refused share before the next `Start`, a refusal
+  or condition kept across a `Start` over corrected shards, or a `Drop` that forgets the tag on one
+  journal only or leaves the condition raised); with one device
   refused, a `Bind` of the other device's share answered at once, and the refused device's open
   succeeding on the clock's retry while the other device's journal stays the one it served (catches
   an engine-wide `unsuitable` flag, a single retry, or a `publishOpened` that replaces the served
@@ -635,7 +675,7 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
   off between two leaves the acknowledgement standing and the next run rewriting the rest (catches a rewrite in
   one transaction, which fails at the RFC's own scale);
   a `Bind` of a share added after `Start` attaching on the journal its shard names. Doubles: the injected clock.
-- **Rules:** rule 2, the shard record's fuzz target; rule 9, D5's `decision:`.
+- **Rules:** rule 2, the shard record's fuzz target; rule 3, `share_journal_unmatched` in `Stats`; rule 9, D5's `decision:`.
 
 ### T19.7 The late attach's steps 6 and 7
 
