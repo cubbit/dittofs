@@ -11,10 +11,12 @@ import (
 	"time"
 )
 
-// TestMain runs the tests, unless ownGroupEnv names a test script: then this
-// binary is that script's child, for TestTestsRunUnderTheirLimits.
+// TestMain runs the tests, unless ownGroupEnv names a test script and the
+// binary has no arguments, as t/e.sh starts it: then this binary is that
+// script's child, for TestTestsRunUnderTheirLimits. go test always passes
+// flags, so a stray ownGroupEnv can't turn a test run into a child.
 func TestMain(m *testing.M) {
-	if script := os.Getenv(ownGroupEnv); script != "" {
+	if script := os.Getenv(ownGroupEnv); script != "" && len(os.Args) == 1 {
 		os.Exit(ownGroup(script))
 	}
 	os.Exit(m.Run())
