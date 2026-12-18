@@ -143,13 +143,14 @@ func (l *removalLoop) run() {
 		}
 		var timer <-chan struct{}
 		if wait >= 0 {
-			if f := l.e.seams.arming.Load(); f != nil {
+			if f := l.e.removalArm.Load(); f != nil {
 				(*f)()
 			}
 			timer = l.e.d.Clock.After(wait)
 			// The timer counts wait from when it is armed: a clock that
 			// reached the deadline since next read it would leave it a
-			// whole wait late, so next looks again.
+			// whole wait late, so next looks again; the look must follow
+			// the arm, or a clock moving between the two is missed.
 			if !l.e.d.Clock.Now().Before(start.Add(wait)) {
 				continue
 			}

@@ -605,7 +605,7 @@ func (e *Engine) SharePassesStarted() int64 {
 // OnRemovalArm sets f to run each time the removal loop, having read the
 // clock and found an item's backoff not passed, is about to arm its timer.
 func (e *Engine) OnRemovalArm(f func()) {
-	e.seams.arming.Store(&f)
+	e.removalArm.Store(&f)
 }
 
 // OnSharePass sets f to run when a share pass has started and before its
