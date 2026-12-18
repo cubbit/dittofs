@@ -10,6 +10,12 @@
 # have, and breaks the release flow, which needs main to be an ancestor of
 # develop. A released line that needs a bump gets it through a hotfix
 # (scripts/hotfix.sh).
+#
+# Every ecosystem assigns its PRs to marmos91. Assign Reviewers skips a
+# Dependabot PR, whose token is read-only, and Dependabot's own reviewers
+# setting is retired in favour of CODEOWNERS, so without this a bump sits with
+# no one until someone notices it. An assignee is not a review request: the
+# assignee requests one.
 version: 2
 updates:
   - package-ecosystem: gomod
@@ -18,6 +24,7 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    assignees: [marmos91]
     groups:
       # One PR per ecosystem-week instead of one per module: these travel
       # together in go.sum anyway, and a single PR runs CI once.
@@ -36,6 +43,7 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    assignees: [marmos91]
     groups:
       operator-dependencies:
         patterns:
@@ -53,6 +61,7 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    assignees: [marmos91]
     groups:
       actions:
         patterns:
