@@ -80,8 +80,10 @@ type Loss struct {
 	Seg core.SegmentID
 
 	// Acknowledged marks the drop an operator's acknowledgement made of an
-	// unread record's piece. Only such a loss, once its record is appended
-	// or deferred, moves the acknowledged counters: the other losses of
+	// unread record's piece. Only such a loss moves the acknowledged
+	// counters, once its record is placed or deferred — a record placed but
+	// unsynced counts too, for its piece stays taken and a retry of the drop
+	// finds it named and counts nothing: the other losses of
 	// reason acknowledged — the placement and superseded drops that carry
 	// an acknowledgement's loss to a moved or older piece — count nothing.
 	Acknowledged bool
@@ -320,9 +322,9 @@ func (d *Durability) loseMoved(ctx context.Context, l Loss, moved []core.Segment
 		d.corruptDataLoss++
 	case l.Reason == core.LossCorrupt:
 		d.corruptRepairable++
-	case l.Acknowledged && recErr == nil && !l.Offloaded:
+	case l.Acknowledged && (recErr == nil || at != (segment.Location{})) && !l.Offloaded:
 		d.ackDataLoss++
-	case l.Acknowledged && recErr == nil:
+	case l.Acknowledged && (recErr == nil || at != (segment.Location{})):
 		d.ackRepairable++
 	case l.Reason == core.LossStale:
 		d.stale++

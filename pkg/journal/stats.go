@@ -418,7 +418,7 @@ type Counters struct {
 	// AcknowledgedExtentsDataLoss is the number of pieces of unread records
 	// an operator's acknowledgement dropped with their offloaded bit unset,
 	// and AcknowledgedExtentsRepairable the number with it set: each counted
-	// once its loss record is appended or deferred, and never the placement
+	// once its loss record is placed or deferred, and never the placement
 	// or superseded drops that carry the loss to other pieces.
 	AcknowledgedExtentsDataLoss, AcknowledgedExtentsRepairable uint64
 

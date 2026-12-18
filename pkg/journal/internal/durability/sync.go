@@ -261,7 +261,7 @@ type Part struct {
 	// AcknowledgedDataLoss counts the pieces an operator's acknowledgement
 	// dropped of an unread record whose data was not offloaded, and
 	// AcknowledgedRepairable those whose data was: each counted once its
-	// loss record is appended or deferred, and never the placement or
+	// loss record is placed or deferred, and never the placement or
 	// superseded drops that carry the loss to other pieces.
 	AcknowledgedDataLoss, AcknowledgedRepairable uint64
 	// StaleExtents counts the losses of the stale reason.
