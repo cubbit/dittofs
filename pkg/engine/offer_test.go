@@ -14,6 +14,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
+	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 	"github.com/cubbit/dittofs/pkg/workqueue"
 )
 
@@ -343,8 +344,33 @@ func TestACaptureOverAnUnboundShareOffersNothing(t *testing.T) {
 	u.unbind(t)
 	rs := offload.Run(backstop(t), d, p)
 
-	if len(rs) != 1 || rs[0].Outcome != workqueue.Retry || rs[0].Err == nil || errors.Is(rs[0].Err, context.DeadlineExceeded) {
+	if len(rs) != 1 || rs[0].Outcome != workqueue.Retry || !errors.Is(rs[0].Err, vfserr.ErrStale) {
 		t.Errorf("results %v, want [Retry] with the share's refusal", rs)
+	}
+}
+
+// A self-fenced node commits nothing, so its capture refuses with the fence
+// before it takes a guard.
+func TestACaptureOnAFencedNodeTakesNoGuard(t *testing.T) {
+	u := newFenceUnit(t)
+	f := u.create(t, "a")
+	u.write(t, f, 0, []byte("aaaa"))
+	u.fence(t)
+
+	d, p := passOver(t, u.unit, f)
+	p.Register = func([]journal.Offer) func() {
+		t.Error("Register ran for a pass on a fenced node, want nothing offered")
+		return func() {}
+	}
+	held := false
+	p.Removed = func() bool { held = u.e.GuardTaken(f); return false }
+	rs := offload.Run(backstop(t), d, p)
+
+	if len(rs) != 1 || rs[0].Outcome != workqueue.Retry || !fenced(rs[0].Err) {
+		t.Errorf("results %v, want [Retry] with the fence's refusal", rs)
+	}
+	if held {
+		t.Error("the fenced capture held the file's guard, want none taken")
 	}
 }
 
