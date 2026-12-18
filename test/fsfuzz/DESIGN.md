@@ -1500,9 +1500,9 @@ run, because the run exits 1 on that divergence rather than finishing the block.
 base cell stays not run, and off the workflow's schedule, until the node serves SMB. The NFS
 cells `fs-fuzz/knfsd` and `fs-fuzz/nfs` run random blocks. The reference control compares
 knfsd with itself on a block sized from hosted measurements; the DittoFS cell compares a
-DittoFS share with the knfsd reference on a block sized from a local sample with probe time
-removed, scaled to hosted cost, pending a hosted sample; it starts non-blocking and stops at
-the first untriaged divergence. New divergences are triaged under #8090.
+DittoFS share with the knfsd reference on a block sized from a bench-host sample, pending a
+hosted runner sample; it starts non-blocking and stops at the first untriaged divergence.
+New divergences are triaged under #8090.
 
 At the end of a `run`, a mount-option coverage table is written to
 `{reports}/mount-options.txt` and its path is printed: for every option and value the run's
@@ -1614,9 +1614,8 @@ until then the generator is unreleased and may change freely.
    round, and the nightly SMB block is 900 rounds, sized from the slower one within the
    30-minute test limit (§12.3). The NFS reference control runs 800 rounds from hosted
    samples of 0.52, 0.70, 0.76 and 1.05 s a round (~14 min at the slowest with probes);
-   the NFS DittoFS cell runs 260 rounds from a local sample whose ~45 s of probes were
-   removed (~8.7 s a clean round), scaled by the slowest hosted/local ref ratio to ~3.2 s
-   a round hosted (~14 min with probes), pending a hosted DittoFS sample.
+   the NFS DittoFS cell runs 150 rounds from a bench-host sample of ~5 s a clean known
+   round (~12.5 min of rounds, ~13.3 min with probes), pending a hosted runner sample.
 2. **Which combinations of profile and authentication** a scheduled run covers. The nightly
    control runs the defaults, `--auth ntlm --profile sd`; every one of the four is runnable by
    hand, and a scheduled krb5 or posix combination is still open (§12.3).
