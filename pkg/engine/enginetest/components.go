@@ -19,17 +19,19 @@ func (c component) String() string {
 	return [nComponents]string{"carver", "chain", "syncer", "Refs"}[c]
 }
 
-// builtComponents is every component the fixture can compose; none yet. Only this file
+// builtComponents is every component the fixture can compose. Only this file
 // names what is composed: the epic that composes a component adds it here and
 // builds it in the same change.
-func builtComponents() []component { return nil }
+func builtComponents() []component { return []component{carver, chain} }
 
 // WithCarver asks for the carver and the assembler, as the node's content
-// wiring builds them; New refuses it by name until the fixture composes it.
+// wiring builds them. Every start composes them, through the content
+// wiring's Offload, at Target; the option only records that a row needs them.
 func WithCarver() Option { return asking(carver) }
 
-// WithChain asks for the transform chain over an in-memory key provider; New
-// refuses it by name until the fixture composes it.
+// WithChain asks for the transform chain over an in-memory key provider, one
+// per store configuration. Every start composes it, through the content
+// wiring's Offload; the option only records that a row needs it.
 func WithChain() Option { return asking(chain) }
 
 // WithSyncer asks for the syncer over an in-memory remote store, through the

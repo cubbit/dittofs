@@ -63,7 +63,9 @@ var allowed = map[string][]string{
 	// The engine's own package reads the remote tier's errors and the
 	// material errors a fetch ends with, both contracts; its unit tests fetch
 	// through RFC 3's syncer over the codec over that store, the codec's
-	// chain over RFC 5's in-memory key provider.
+	// chain over RFC 5's in-memory key provider. The fixture's store
+	// configuration composes the chain over the key provider's contract and
+	// its in-memory provider, which WrapKeys wraps.
 	module + "pkg/remote":                   {".", "enginetest", "conformance", "offload", unitTests},
 	module + "pkg/remote/memory":            {"enginetest", "conformance", unitTests},
 	module + "pkg/remote/codec":             {unitTests},
@@ -71,8 +73,8 @@ var allowed = map[string][]string{
 	module + "pkg/transform":                {"offload", unitTests},
 	module + "pkg/transform/chain":          {unitTests},
 	module + "pkg/transform/encrypt/aesgcm": {unitTests},
-	module + "pkg/transform/keys":           {".", unitTests},
-	module + "pkg/transform/keystest":       {unitTests},
+	module + "pkg/transform/keys":           {".", "enginetest", unitTests},
+	module + "pkg/transform/keystest":       {"enginetest", unitTests},
 	module + "internal/archtest":            {internalTests},
 	// The offload pipeline's ports are typed over the components' contracts:
 	// the carver's root, whose settings it holds sealed, and the transform
