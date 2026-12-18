@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -320,6 +322,64 @@ func TestBeforeStopsAtItsPrefix(t *testing.T) {
 		}
 
 		snap.Discard()
+	}
+}
+
+// No commit writes Badger's value log, which the syncer relies on to sync a
+// value-log file only once: after commits of the largest value Limits
+// admits, at Badger's memtable size and at the suite's smaller one, the
+// value log holds its 20-byte header alone once the store is closed, which
+// cuts the file to what was written.
+func TestCommitsLeaveTheValueLogUnwritten(t *testing.T) {
+	mems := map[string]int64{"default memtable": 0, "suite memtable": suiteMemTable}
+	for name, mem := range mems {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			s := open(t, Options{Dir: dir, MemTableSize: mem})
+
+			value := make([]byte, s.Limits().Value)
+			for i := range 3 {
+				err := s.Update(t.Context(), func(tx kv.Txn) error {
+					return tx.Set(fmt.Appendf(nil, "k%d", i), value)
+				})
+				if err != nil {
+					t.Fatalf("commit %d: %v", i, err)
+				}
+			}
+
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			ents, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			vlogs := 0
+
+			for _, e := range ents {
+				if !strings.HasSuffix(e.Name(), ".vlog") {
+					continue
+				}
+
+				vlogs++
+
+				info, err := e.Info()
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				if info.Size() != 20 {
+					t.Errorf("%s holds %d bytes after %d-byte commits, want 20, its header alone",
+						e.Name(), info.Size(), len(value))
+				}
+			}
+
+			if vlogs == 0 {
+				t.Fatalf("no .vlog file in %s after Close, want the one Open created", dir)
+			}
+		})
 	}
 }
 

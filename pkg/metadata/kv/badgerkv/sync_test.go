@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -539,5 +542,99 @@ func TestConcurrentCallsSeeOnlyDurableCommits(t *testing.T) {
 
 	for err := range errs {
 		t.Error(err)
+	}
+}
+
+// A round syncs the memtable WAL every time but a value-log file only in the
+// first round that sees it: no commit writes one, so its header, which Badger
+// writes when it creates the file, is all a sync has to cover.
+func TestRoundSyncsAValueLogOnce(t *testing.T) {
+	dir := t.TempDir()
+	create := func(name string) {
+		t.Helper()
+
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	create("00001.mem")
+	create("000001.vlog")
+
+	var got []string
+
+	// A failed open is a plain error, which fails only its own round.
+	openErr := errors.New("open failed")
+	failVlog := true
+	y := &syncer{
+		dir:  dir,
+		from: map[string]int{".mem": 1, ".vlog": 1},
+		syncFile: func(path string, dataOnly bool) error {
+			got = append(got, fmt.Sprintf("%s dataOnly=%t", filepath.Base(path), dataOnly))
+			if failVlog && filepath.Ext(path) == ".vlog" {
+				return openErr
+			}
+
+			return syncFileOS(path, dataOnly)
+		},
+	}
+	round := func(want ...string) {
+		t.Helper()
+
+		got = nil
+
+		if err := y.syncFiles(); err != nil {
+			t.Fatal(err)
+		}
+
+		if !slices.Equal(got, want) {
+			t.Errorf("round synced %q, want %q", got, want)
+		}
+	}
+
+	if err := y.syncFiles(); !errors.Is(err, openErr) {
+		t.Fatalf("round with a failed value-log open returned %v, want %v", err, openErr)
+	}
+
+	failVlog = false
+	// The failed round synced no value-log file, so the next one syncs it.
+	round("000001.vlog dataOnly=true", "00001.mem dataOnly=true")
+	round("00001.mem dataOnly=true")
+	create("000002.vlog")
+	round("000002.vlog dataOnly=false", "00001.mem dataOnly=true")
+	round("00001.mem dataOnly=true")
+}
+
+// The first round after Open syncs the value-log file Open created, since no
+// earlier sync covered its header.
+func TestFirstRoundAfterOpenSyncsValueLog(t *testing.T) {
+	var (
+		mu   sync.Mutex
+		vlog int
+	)
+
+	s := open(t, Options{Dir: t.TempDir(), SyncFile: func(path string, dataOnly bool) error {
+		if filepath.Ext(path) == ".vlog" {
+			mu.Lock()
+			vlog++
+			mu.Unlock()
+		}
+
+		return syncFileOS(path, dataOnly)
+	}})
+	t.Cleanup(func() {
+		if err := s.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+
+	if err := setKey(s, "a"); err != nil {
+		t.Fatal(err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	if vlog == 0 {
+		t.Error("first round after Open synced no value-log file, want the one Open created")
 	}
 }

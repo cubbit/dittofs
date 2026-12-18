@@ -128,7 +128,7 @@ sequenceDiagram
   B->>S: committed, wait()
   C->>S: committed, wait()
   Note over S: one batch: every waiter so far
-  S->>D: fdatasync WAL and value log files<br/>(fsync + dir sync for new files)
+  S->>D: fdatasync WAL files, value log once<br/>(fsync + dir sync for new files)
   D-->>S: done
   S-->>A: durable
   S-->>B: durable
@@ -579,7 +579,7 @@ A throwaway benchmark, not committed, ran the same operations through both on 13
 
 > **Where the new store is behind.**
 >
-> **A single client's create on disk is slightly slower:** 1.35–1.55 ms against 1.3 ms. A create is one commit and one sync, and the new store's sync flushes the write-ahead log (0.75–0.9 ms, the device flush), the value log (0.1–0.2 ms) and, for a new file, the directory, where the old store's flushes only its log. Skipping the value-log flush when that file has not changed would need Badger's internal write offset, since Badger preallocates the file and writes it through a memory mapping. It is not worth the code.
+> **A single client's create on disk is slightly slower:** 1.35 to 1.55 ms against 1.3 ms. A create is one commit and one sync, and the new store's sync flushes the write-ahead log (0.75 to 0.9 ms, the device flush), the value log (0.1 to 0.2 ms) and, for a new file, the directory, where the old store's flushes only its log. Since then the value-log flush is gone: no value reaches the value log (Open caps every value below Badger's value threshold), so the syncer flushes a value-log file only in the first sync that sees it.
 >
 > **Disk runs slow down after a few minutes of syncing, and the drive is why.** Back to back, a single create went from about 1.6 ms to about 4 ms. A raw 4 KiB write and fdatasync on a plain file, with no Badger involved, slowed the same way, from 0.83 ms to 2.9 ms, and both recovered after a minute or two idle. The test machine's drive is a consumer NVMe without power-loss protection, where every sync is a real cache flush; under sustained flushing it drops into a slower mode. A burst of 200,000 creates from 64 clients left later creates unaffected, so it is not Badger's flushes or compaction. Each disk figure here comes from a run of its own.
 >
