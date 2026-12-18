@@ -153,7 +153,7 @@ up to one interval late, so stage 2's fake-clock cases advance past one interval
   ```
 - The service's own `Start` then calls `Recovery.ServeShard(ctx, share, s, instance)` for each
   shard this node serves (§11.2), passing the shard's grace instance, which the node's start
-  transaction raises (piece 0's follow-up). The table installs the shard's persistent opens (its
+  transactions raise (piece 0's follow-up). The table installs the shard's persistent opens (its
   clone-source opens from piece 8) before anything there is answered, enters grace and arms the
   shard's timers.
 
@@ -291,7 +291,7 @@ carries #3329's, and so on to #3400 and #3399), so piece 0 lands beside pieces 2
 | `OpenRecord`, `LockRecord`, `DeleteRecord`; a stream's open keeps its base file | `Open`, `Lock`, `DeletePending` | #3335 |
 | `Clients.ByShard` (L3: tell every named client to reclaim) | `Shards(id)` only | #3362 |
 | a durable open's name and lease version; a persistent open's lock change in one transaction | none; `PutLock`, `DeleteLock`, a range each | #3399 |
-| `RaiseAtStart` in the node's start transaction and at an attach whose open state the node does not hold, `RaiseAtAttach` at one whose open state it holds (RFC 16 §3, RFC 14 §4.4); `GraceInstance` per shard, the instance `ServeShard` is given | `RaiseIncarnations`, the start form only (#3463) | the follow-up below; the split is engine epic 6's T6.1 |
+| `RaiseAtStart` in the node's start transactions and at an attach whose open state the node does not hold, `RaiseAtAttach` at one whose open state it holds (RFC 16 §3, RFC 14 §4.4); `GraceInstance` per shard, the instance `ServeShard` is given | `RaiseIncarnations`, the start form only (#3463) | the follow-up below; the split is engine epic 6's T6.1 |
 
 `ClientRecord` is `ID`, `Protocol`, `Name`, `Boot`, `Owner`, `Protect`, `Recovery`, `Lease`,
 `Reach`, `Ended` and `Adapter`, with each shard of `Shards` a `CL‖id‖sh‖shard` key holding its
@@ -306,10 +306,10 @@ RFC 14 §11.1 matches (#3414):
 
 Where the built calls still differ from §11.1, one store PR after piece 7 closes the gap:
 - `RaiseIncarnations(ctx)` and `GraceInstance(shard)` are built (RFC 16 §4.2): the node's start
-  transaction raises every shard's instance, and the service passes it to `ServeShard`. Without
-  them a restart serves a shard under the instance it had, and once grace ends an old stateid's
-  instance bits match, so the miss answers bad state rather than stale and the client never
-  reclaims. Nothing calls `ServeShard` before stage 2, so this lands before stage 2's open piece;
+  transactions, as many as the key budget `K` takes (RFC 8 §2.5 step 2), raise every shard's
+  instance, and the service passes it to `ServeShard`. Without them a restart serves a shard
+  under the instance it had, and once grace ends an old stateid's instance bits match, so the
+  miss answers bad state rather than stale and the client never reclaims. Nothing calls `ServeShard` before stage 2, so this lands before stage 2's open piece;
 - `NSMState` and `RaiseNSMState(ctx, n)` become `NoticeState` and `RaiseNoticeState(ctx)`, which
   picks the number, so `recovery.go`'s retry loop goes;
 - `Opens.Durable` returns index entries, so each install reads `Get`, `Locks` and `DeletePending`
