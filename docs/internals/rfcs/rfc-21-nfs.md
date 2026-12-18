@@ -705,7 +705,8 @@ the call travels primary → that node → the client's connection.
   A revocation reaches the callbacks on a goroutine of the service's, so a
   `SEQUENCE` before it does is served the copy from before the revocation.
   The close of a persistent open a revoke could not close at once reaches
-  the copy at the next renewal, up to one interval later (§5.1).
+  the copy at the next renewal, up to one interval later, though no NFS open is
+  persistent (§5.1).
   **(cluster)** Another node's report of the channel never reaches this copy;
   refreshing it from the record is the cluster's part. Another node's
   revocation reaches it at the next renewal, up to one interval later.
@@ -1047,7 +1048,9 @@ after open state's timer
 second revocation
 ([RFC 14 §5.3](rfc-14-open-state.md#5.3%20A%20recall%20MUST%20end%20within%20a%20bounded%20time));
 an NFS open is never persistent
-([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)). The session stays usable, so the client frees what was revoked and opens
+([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens),
+[RFC 17 §3.0](rfc-17-vfs.md#3.0%20Value%20types)). The session stays usable,
+so the client frees what was revoked and opens
 again under the same client ID. An NFSv4.0 client has neither the flag nor
 `FREE_STATEID`: its stateid is answered `NFS4ERR_ADMIN_REVOKED` once, and the
 adapter then calls `FreeState` for it on the client's behalf, so a later use is
