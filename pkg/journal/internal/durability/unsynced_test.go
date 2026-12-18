@@ -63,7 +63,7 @@ func TestUnsyncedNamesAFileOwedACorruptJob(t *testing.T) {
 // two segments of one stream and a window of the other, with another file's
 // lower record and the file's done record left out; a re-appended record,
 // which keeps its first version, lowers the answer; and each debt a Sync of
-// the file would answer or wait for (an untold failure, an undone refusal,
+// the file would answer or wait for (an untold failure, a failed segment's report, an undone refusal,
 // a queued corrupt job, a record with no version) is owed on its own.
 func TestUnsyncedAnswersTheLowestUncoveredVersionAndEveryDebt(t *testing.T) {
 	r := newRigUnstarted(t, 2)
@@ -133,6 +133,11 @@ func TestUnsyncedAnswersTheLowestUncoveredVersionAndEveryDebt(t *testing.T) {
 			"an untold failure", s0,
 			func() { s0.marks[f] = []mark{{window: 1}} },
 			func() { delete(s0.marks, f) },
+		},
+		{
+			"a failed segment's report", s0,
+			func() { s0.owed = map[core.SegmentID][]core.FileID{1: {f}} },
+			func() { delete(s0.owed, 1) },
 		},
 		{
 			"an undone refusal", s0,

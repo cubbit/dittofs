@@ -714,6 +714,10 @@ func (g *groupCommit) take() (batch []taken, last bool, wait time.Duration) {
 		maxFiles = 1
 	}
 	for _, c := range ready[:min(len(ready), maxFiles)] {
+		// decision: a file that turns due by age after a round began is capped
+		// like every other file the round takes, as RFC 8 §5.2 words it: the
+		// round was started by requests to commit now alone, and the file's
+		// unsynced tail waits for the next round.
 		batch = append(batch, taken{c.f, g.due[c.f].b, g.narrow && !c.now})
 		delete(g.due, c.f)
 		g.took[c.f] = true
@@ -1004,8 +1008,10 @@ func (e *Engine) capture(b *binding, f entity.FileID, capped bool) (c captured, 
 	}
 
 	if capped {
+		// capped stays set for a file with nothing unsynced too: the batch's
+		// sync must not name it, or a write landing before the sync runs
+		// would make the sync wait for that newer write.
 		u := b.h.Unsynced(fileID(f))
-		capped = u.Owed || u.From != (journal.Version{})
 
 		if n = claimable(fe.ops, u.From); u.Owed {
 			n = 0

@@ -2277,7 +2277,8 @@ func (d *Durability) snapshot() []*stream {
 // Unsynced returns what of id no completed sync covers yet, read on every
 // stream under the stream's lock: the lowest version of its records a ledger
 // holds not completed or a pending window holds, and whether a corrupt job,
-// an untold failure or an undone header-only record is owed to it. It never
+// an untold failure, a report of a failed segment whose window is not taken
+// yet, or an undone header-only record is owed to it. It never
 // waits on a sync. A record with no version is answered as owed, since no
 // From can sit below it.
 func (d *Durability) Unsynced(id core.FileID) core.Unsynced {
@@ -2319,7 +2320,8 @@ func (st *stream) unsyncedOf(id core.FileID, u *core.Unsynced) {
 	}
 
 	_, corrupt := st.owedCorruptLocked([]core.FileID{id})[id]
-	u.Owed = u.Owed || corrupt || len(st.marks[id]) > 0 || st.undone[id] != nil
+	u.Owed = u.Owed || corrupt || len(st.marks[id]) > 0 || st.undone[id] != nil ||
+		st.owesLocked([]core.FileID{id})
 }
 
 // targetsOf returns, for each id, the last record of that file in each

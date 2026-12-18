@@ -92,7 +92,9 @@ func (c *Core) Files(s *Share) []core.FileID {
 
 // Unsynced returns what of id no completed sync covers yet, with an unread
 // record of the file or its share owed as a Sync would refuse it; the zero
-// answer once the handle is closed.
+// answer once the handle is closed. Unlike Sync it does not check the file's
+// tag: id must be a file of s, and one of another share is answered with its
+// own state.
 func (c *Core) Unsynced(s *Share, id core.FileID) core.Unsynced {
 	exit, err := s.enter()
 	if err != nil {

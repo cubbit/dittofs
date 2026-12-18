@@ -422,7 +422,7 @@ func (h *Handle) Files() iter.Seq[FileID] {
 // record). A record a sync covered counts until the journal has lifted the
 // bytes it superseded, as Sync waits for that too. It reads memory only and
 // never waits on a sync, so it takes no context. A closed handle answers the
-// zero Unsynced, which a caller treats as a file to Sync.
+// zero Unsynced, which says nothing of the file.
 func (h *Handle) Unsynced(id FileID) Unsynced {
 	return h.j.core.Unsynced(h.s, id)
 }

@@ -220,7 +220,8 @@ func TestACrashAfterANowCommitKeepsWhatItCommittedOfASyncedFile(t *testing.T) {
 }
 
 // A write that lands on a synced file after the batch captured it, while the
-// batch syncs, is not committed by that batch: it waits for its own age.
+// batch syncs, is not committed by that batch: it waits for its own age. The
+// batch's sync does not name b either, so it does not wait for that write.
 func TestAWriteAfterTheCaptureIsNotCommittedByTheRound(t *testing.T) {
 	f := enginetest.New(t)
 	_, a := f.File("a")
@@ -234,8 +235,18 @@ func TestAWriteAfterTheCaptureIsNotCommittedByTheRound(t *testing.T) {
 	}
 
 	writeTen(t, f, a)
+
+	// The first sync naming a is the commit's own stability point, before
+	// the group commit captures anything: the write goes in on the second,
+	// the batch's.
+	named := 0
+
 	f.AfterSync(func(ids []journal.FileID) bool {
 		if !slices.Contains(ids, ja) {
+			return false
+		}
+
+		if named++; named < 2 {
 			return false
 		}
 
@@ -244,11 +255,19 @@ func TestAWriteAfterTheCaptureIsNotCommittedByTheRound(t *testing.T) {
 		return true
 	})
 
+	from := len(f.Syncs())
+
 	commitNow(t, f, a)
+
+	if named < 2 {
+		t.Fatalf("syncs naming a = %d, want the batch's after the stability point's", named)
+	}
 
 	if got := f.Committed(hb).Size; got != 10 {
 		t.Errorf("b's committed size after a's commit = %d, want 10: not the later write", got)
 	}
+
+	noSyncNamed(t, f, from, b)
 }
 
 // A failed window on b's newer write, the one no sync covered when a commit
