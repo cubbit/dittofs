@@ -962,37 +962,44 @@ func TestReRegisteringWaitsForTheKeysCancelledProbe(t *testing.T) {
 // of its key, behind a probe a backend holds past its cancel: Close waits for
 // that loop too, so no probe runs once it returned.
 func TestCloseWaitsForALoopUnregisterIsEnding(t *testing.T) {
-	prof.Watch(t, prof.Options{})
-	synctest.Test(t, func(t *testing.T) {
-		r := newProbeRig(t, 1)
-		deaf := make(chan struct{})
-		var once sync.Once
-		release := func() { once.Do(func() { close(deaf) }) }
-		t.Cleanup(release)
-		a := r.join(t, "a", "g", sharedKey, deaf)
-		r.sleepTo(interval + time.Second)
-		if err := a.f.Close(); err != nil {
-			t.Fatalf("Flow.Close = %v, want nil", err)
-		}
-		left := make(chan error, 1)
-		go func() { left <- r.s.Unregister(a.id) }()
-		synctest.Wait()
-		closed := make(chan error, 1)
-		go func() { closed <- r.s.Close() }()
-		synctest.Wait()
-		select {
-		case err := <-closed:
-			t.Fatalf("Close = %v returned with a's cancelled probe still held, want it to wait", err)
-		default:
-		}
-		release()
-		if err := <-closed; err != nil {
-			t.Fatalf("Close = %v, want nil", err)
-		}
-		if err := <-left; err != nil {
-			t.Fatalf("Unregister(a) = %v, want nil", err)
-		}
-	})
+	for _, tc := range []struct {
+		name string
+		key  syncer.ProbeKey
+	}{{"zero key", syncer.ProbeKey{}}, {"shared key", sharedKey}} {
+		t.Run(tc.name, func(t *testing.T) {
+			prof.Watch(t, prof.Options{})
+			synctest.Test(t, func(t *testing.T) {
+				r := newProbeRig(t, 1)
+				deaf := make(chan struct{})
+				var once sync.Once
+				release := func() { once.Do(func() { close(deaf) }) }
+				t.Cleanup(release)
+				a := r.join(t, "a", "g", tc.key, deaf)
+				r.sleepTo(interval + time.Second)
+				if err := a.f.Close(); err != nil {
+					t.Fatalf("Flow.Close = %v, want nil", err)
+				}
+				left := make(chan error, 1)
+				go func() { left <- r.s.Unregister(a.id) }()
+				synctest.Wait()
+				closed := make(chan error, 1)
+				go func() { closed <- r.s.Close() }()
+				synctest.Wait()
+				select {
+				case err := <-closed:
+					t.Fatalf("Close = %v returned with a's cancelled probe still held, want it to wait", err)
+				default:
+				}
+				release()
+				if err := <-closed; err != nil {
+					t.Fatalf("Close = %v, want nil", err)
+				}
+				if err := <-left; err != nil {
+					t.Fatalf("Unregister(a) = %v, want nil", err)
+				}
+			})
+		})
+	}
 }
 
 // Flow.Health and Flow.Healthy read the published snapshot and take no lock:

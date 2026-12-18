@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -160,6 +159,7 @@ type pool struct {
 	stores map[syncer.StoreID]*store
 	groups map[groupKey]*group          // the shared probes of non-zero keys
 	ending map[groupKey]<-chan struct{} // an emptied group's ended, until it closes
+	unregs sync.WaitGroup               // the Unregisters still waiting, which Close waits for
 
 	// closed is set by Close. inside counts the callers inside the syncer: a
 	// caller adds one, then reads closed and, if set, takes its one back and
@@ -272,44 +272,49 @@ func (p *pool) join(s *store, i int) {
 // loop with its last member, and returns once the store's probe in flight,
 // cancelled, and an ended loop have returned; the probe's result is dropped.
 func (p *pool) Unregister(id syncer.StoreID) error {
-	waits, ended, err := p.unregister(id)
+	waits, err := p.unregister(id)
+	if err != nil {
+		return err
+	}
+	defer p.unregs.Done()
 	for _, w := range waits {
 		<-w
 	}
-	if len(ended) > 0 {
-		p.mu.Lock()
-		for k, e := range ended {
-			if p.ending[k] == e {
-				delete(p.ending, k)
-			}
+	// An ended is set in ending only by the Unregister that emptied its
+	// group, so one found among waits is this call's, not replaced since.
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for k, e := range p.ending {
+		if slices.Contains(waits, e) {
+			delete(p.ending, k)
 		}
-		p.mu.Unlock()
 	}
-	return err
+	return nil
 }
 
 // unregister drops store id under p.mu and returns what Unregister waits on
-// once it released the lock, and the ends it put in ending, by key.
-func (p *pool) unregister(id syncer.StoreID) ([]<-chan struct{}, map[groupKey]<-chan struct{}, error) {
+// once it released the lock; on success it counts the call in unregs, which
+// Unregister releases once it waited.
+func (p *pool) unregister(id syncer.StoreID) ([]<-chan struct{}, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed.Load() {
-		return nil, nil, errClosed()
+		return nil, errClosed()
 	}
 	s, ok := p.stores[id]
 	switch {
 	case !ok:
-		return nil, nil, fmt.Errorf("syncer: %w: store %d is not registered", remote.ErrInvalid, id)
+		return nil, fmt.Errorf("syncer: %w: store %d is not registered", remote.ErrInvalid, id)
 	case len(s.flows) > 0:
-		return nil, nil, fmt.Errorf("syncer: %w: store %q has %d flows open", remote.ErrInvalid, s.name, len(s.flows))
+		return nil, fmt.Errorf("syncer: %w: store %q has %d flows open", remote.ErrInvalid, s.name, len(s.flows))
 	}
+	p.unregs.Add(1)
 	delete(p.stores, id)
 	// An emptied group leaves the map at once, its ended kept in ending
 	// until it closes: a store registering under its key meanwhile starts a
 	// new group whose first probe waits for the old loop's cancelled call, so
 	// the key never has two probes in flight in one direction.
 	var waits []<-chan struct{}
-	ended := make(map[groupKey]<-chan struct{})
 	for i, h := range p.halves {
 		h.removeStore(s)
 		g := s.groups[i]
@@ -323,11 +328,11 @@ func (p *pool) unregister(id syncer.StoreID) ([]<-chan struct{}, map[groupKey]<-
 			close(g.stop)
 			waits = append(waits, g.ended)
 			if s.probe != (syncer.ProbeKey{}) {
-				p.ending[k], ended[k] = g.ended, g.ended
+				p.ending[k] = g.ended
 			}
 		}
 	}
-	return waits, ended, nil
+	return waits, nil
 }
 
 func (p *pool) OpenFlow(id syncer.StoreID, background bool) (syncer.Flow, error) {
@@ -366,8 +371,10 @@ func (p *pool) Close() error {
 	// as closed when it does. The flows stay in the registry: a flow dies
 	// with its syncer.
 	// The probe loops stop too, each waiting for its probe in flight, and
-	// Close waits for the loops an Unregister is still ending, so no probe
-	// runs once Close returns and the health snapshots stay as they are.
+	// Close waits for every Unregister still ending its store's probes, so no
+	// probe runs once Close returns and the health snapshots stay as they
+	// are. An Unregister counts itself under p.mu before closed is seen set,
+	// so none is added once Close holds p.mu.
 	p.mu.Lock()
 	loops := map[*group]struct{}{}
 	for _, s := range p.stores {
@@ -384,14 +391,11 @@ func (p *pool) Close() error {
 			}
 		}
 	}
-	ending := slices.Collect(maps.Values(p.ending))
 	p.mu.Unlock()
 	for g := range loops {
 		<-g.ended
 	}
-	for _, e := range ending {
-		<-e
-	}
+	p.unregs.Wait()
 	if p.inside.Load() == 0 {
 		p.release()
 	}
