@@ -70,8 +70,11 @@
 #                    bytes over it, so a smaller floor gives a slower host more room to finish
 #   MIN_FREE_GB      free space each target's data needs at its start, GiB (default 80)
 #   BIG_LIST         bigwrite's points, <size>[kmg]:<threads>; the compact comparisons default to
-#                    30g:1 30g:4 and an explicit list is run as given everywhere. A compact list
-#                    missing either 30g:1 or 30g:4 leaves the large-writes area "not measured".
+#                    30g:1 30g:4 and an explicit list is run as given everywhere. The night
+#                    records an explicit list in its big_list file: a competitor comparison whose
+#                    30g:1 or 30g:4 it leaves out reports its large-writes area not measured and
+#                    scores the other three, while nfs-v41 keeps its full set, so the same list
+#                    leaves its area incomplete and the night failing.
 # A step that fails or times out, a night that can't be scored, or one whose summary carries
 # any failure at all or is missing the figure of a core comparison it ran (smb, nfs, nfs-v41),
 # makes the exit status 1, so dt's cell fails; a competitor area the two-copy guard emptied is
@@ -1219,6 +1222,9 @@ export NIGHT RUN="$WORK/run" CALIBRATION
 date +%s >"$NIGHT/started"
 echo "$HARNESS" >"$NIGHT/harness"
 echo "$COMPARISONS" >"$NIGHT/comparisons"
+# An explicit BIG_LIST, so score.py can tell the points an operator left out from points a
+# night lost.
+test "$BIG_LIST_SET" = no || echo "$BIG_LIST" >"$NIGHT/big_list"
 echo "night.sh: $NIGHT"
 exec >>"$NIGHT/night.log" 2>&1
 log "start: harness $HARNESS, comparisons $COMPARISONS, calibration $CALIBRATION, smoke $SMOKE, $REPEATS repeat(s), matrix files $FILE_SIZE, hard stop $(date -d "@$DEADLINE" '+%F %T')"

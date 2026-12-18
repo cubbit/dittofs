@@ -45,6 +45,10 @@ The behaviours this file pins, none of them starting a server or needing root:
   history's and the published pages' night: a run by hand goes to <date>-<time>/ even when
   it starts first, so it never pushes that day's night out; a smoke run goes to
   smoke-<date>-<time>/, and a second scheduled run of a day beside the first.
+- A competitor night run with an explicit BIG_LIST, which night.sh records, reports the
+  large-writes area the list left out not measured, a note and no failure, and scores the
+  other three areas, which its title says; nfs-v41 keeps its full set, and a night with no
+  record of an explicit list that lost the same points stays incomplete.
 
 The fixtures are synthetic nights written out to a real directory and scored by the
 real score.py in a subprocess; the summary's extra carries the assertions. The stub ss
@@ -899,27 +903,99 @@ class BigListSelection(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertEqual(r.stdout.splitlines(), want)
 
-    def test_a_trimmed_compact_night_reports_the_30g_points_not_measured(self):
+    def trimmed_night(self, work, v41=False, big_list=None):
+        """A competitor night whose bigwrite ran 1g:1 alone on every target; big_list writes
+        night.sh's record of the explicit list an operator set."""
+        night = competitor_night(work, "2026-11-11", systems=("s3fs",), v41=v41)
+        for t in os.listdir(os.path.join(night, "r1")):
+            b = os.path.join(night, "r1", t, "bigwrite")
+            if not os.path.isdir(b):
+                continue
+            for name in os.listdir(b):
+                if name.startswith("bigwrite-") and name.endswith(".json"):
+                    os.remove(os.path.join(b, name))
+            with open(os.path.join(b, "bigwrite-1g-t1.json"), "w") as f:
+                json.dump(fio(350 * 2**20), f)
+        if big_list is not None:
+            with open(os.path.join(night, "big_list"), "w") as f:
+                f.write(big_list + "\n")
+        return night
+
+    def test_a_compact_night_that_lost_its_30g_points_is_incomplete(self):
+        """No record of an explicit list: the 30 GiB points were lost, not left out."""
         work = tempfile.mkdtemp()
         try:
-            night = competitor_night(work, "2026-11-11", systems=("s3fs",), v41=False)
-            for t in ("dittofs-nfs", "knfsd", "s3fs"):
-                b = os.path.join(night, "r1", t, "bigwrite")
-                for name in os.listdir(b):
-                    if name.startswith("bigwrite-") and name.endswith(".json"):
-                        os.remove(os.path.join(b, name))
-                with open(os.path.join(b, "bigwrite-1g-t1.json"), "w") as f:
-                    json.dump(fio(350 * 2**20), f)
+            night = self.trimmed_night(work)
             out, extra = score(night)
             fig = extra["figures"]["s3fs"]
             self.assertIsNone(fig["areas"]["large sequential writes"])
             self.assertIsNone(fig["score"])
+            self.assertNotIn("unmeasured", fig)
             self.assertIn("NFS vs s3fs large sequential writes: incomplete, large sequential writes, 30G x 1 thread not measured",
                           extra["failures"])
             self.assertIsNotNone(extra["figures"]["nfs"]["score"])
             self.assertEqual(night_gate(night), 1)
         finally:
             shutil.rmtree(work)
+
+    def test_an_explicit_big_list_scores_a_competitor_on_its_other_areas(self):
+        work = tempfile.mkdtemp()
+        try:
+            night = self.trimmed_night(work, big_list="1g:1")
+            out, extra = score(night)
+            fig = extra["figures"]["s3fs"]
+            self.assertEqual(fig["unmeasured"], ["large sequential writes"])
+            self.assertIsNone(fig["areas"]["large sequential writes"])
+            seq, rnd, files = (fig["areas"][a] for a in ("sequential", "random", "small files"))
+            self.assertAlmostEqual(fig["score"], (seq * rnd * files) ** (1 / 3), places=9)
+            self.assertEqual(len(fig["points"]), 14, "the figure holds the points it is scored on")
+            self.assertEqual(extra["failures"], [])
+            self.assertIn("NFS vs s3fs large sequential writes: not measured, the night's BIG_LIST (1g:1) "
+                          "left out 30G x 1 thread, 30G x 4 threads", extra["notes"])
+            lines = out.splitlines()
+            self.assertRegex(lines[0], r"; vs s3fs over NFS vs s3fs \d+% on 3 of 4 areas")
+            self.assertTrue(any(line.startswith("Large sequential writes not measured: ") for line in lines), out)
+            self.assertIsNotNone(extra["figures"]["nfs"]["score"])
+            self.assertNotIn("unmeasured", extra["figures"]["nfs"])
+            self.assertEqual(night_gate(night), 0)
+            # The competitor alone, as COMPARISONS=s3fs runs it: its figure heads the title.
+            with open(os.path.join(night, "comparisons"), "w") as f:
+                f.write("s3fs\n")
+            out, _ = score(night)
+            self.assertRegex(out.splitlines()[0], r"^DittoFS at \d+% of s3fs over NFS vs s3fs on 3 of 4 areas;")
+            self.assertEqual(night_gate(night), 0)
+        finally:
+            shutil.rmtree(work)
+
+    def test_an_explicit_big_list_leaves_nfs_v41_incomplete(self):
+        """nfs-v41 is a core figure on the compact set: an explicit list never trims it."""
+        work = tempfile.mkdtemp()
+        try:
+            night = self.trimmed_night(work, v41=True, big_list="1g:1")
+            _, extra = score(night)
+            self.assertIsNone(extra["figures"]["nfs-v41"]["score"])
+            self.assertNotIn("unmeasured", extra["figures"]["nfs-v41"])
+            self.assertIn("NFSv4.1 large sequential writes: incomplete, large sequential writes, 30G x 1 thread not measured",
+                          extra["failures"])
+            self.assertIsNotNone(extra["figures"]["s3fs-v41"]["score"])
+            self.assertEqual(night_gate(night), 1)
+        finally:
+            shutil.rmtree(work)
+
+    def test_the_night_records_an_explicit_list_alone(self):
+        with open(os.path.join(HERE, "night.sh")) as f:
+            line = next(x for x in f if '"$NIGHT/big_list"' in x and not x.lstrip().startswith("#"))
+        for flag, want in (("yes", "1g:1\n"), ("no", None)):
+            with self.subTest(BIG_LIST_SET=flag):
+                night = tempfile.mkdtemp()
+                try:
+                    r = subprocess.run(["bash", "-c", "set -euo pipefail\n" + line], capture_output=True, text=True,
+                                       env={**os.environ, "NIGHT": night, "BIG_LIST": "1g:1", "BIG_LIST_SET": flag})
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    path = os.path.join(night, "big_list")
+                    self.assertEqual(open(path).read() if os.path.exists(path) else None, want)
+                finally:
+                    shutil.rmtree(night)
 
 
 class NightDirectory(unittest.TestCase):

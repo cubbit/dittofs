@@ -128,9 +128,12 @@ copies. With the compact set a system's night fits beside the core comparison; t
 comparison keeps the full set. An explicit `BIG_LIST` replaces the compact 30 GiB pair and is run
 as given everywhere, including the core `nfs` comparison, so passing the full list also sends the
 90–100 GiB points to compact pairs (trim it to the compact points when competitors run). A list
-missing either `30g:1` or `30g:4` leaves a compact comparison's large-writes area "not measured",
-so it has no figure and the run fails; when `nfs-v41` is in `COMPARISONS` this loses a core
-figure.
+set by hand is recorded in the night's `big_list` file. A competitor comparison whose `30g:1` or
+`30g:4` that list leaves out reports its large-writes area "not measured", a note rather than a
+failure, and scores its other three areas; the post gives that figure as "on 3 of 4 areas", so
+it never reads as a full night's. `nfs-v41` keeps its full set: the same list leaves its
+large-writes area incomplete, so it has no figure and the run fails. A night that lost those
+points with no explicit list recorded is incomplete for every comparison.
 
 Targets and servers:
 
