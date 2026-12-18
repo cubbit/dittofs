@@ -18,14 +18,12 @@ package sched
 // so a store sent work at its lowered limit that throttles again is sent
 // half of it. "Completed without throttling" is a transfer that ended in
 // success with no throttling reply: the caller calls Recover only then, and
-// it raises the limit only for a transfer dispatched since the last halving,
-// since one in flight at it ran above the lowered limit; were its success to
-// raise it, the limit would climb back while every flow on the store is held
-// in backoff, with nothing dispatched under it. At
-// the cap the limit is inert and only the cap binds, beside another store's
-// waiting work alone, so a lone busy store still holds the whole pool; once
-// lowered below the cap it binds whatever else waits (the bound's rules in
-// caps.go). Revisit the burst's edge, which Recover's raise follows too, if a
+// it raises the limit only for a transfer dispatched since the last halving:
+// one in flight then ran above the lowered limit, and its success would raise
+// it while every flow on the store is held in backoff. At the cap the limit
+// is inert and only the cap binds, beside another store's waiting work
+// alone, so a lone busy store still holds the whole pool; once lowered below
+// the cap it binds whatever else waits (the bound's rules in caps.go). Revisit the burst's edge, which Recover's raise follows too, if a
 // store is seen to need a second halving from the late replies of one burst.
 //
 // decision: a half of two workers cannot lower its concurrency by

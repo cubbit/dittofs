@@ -2574,6 +2574,12 @@ func replay(cfg sched.Config, ops []op) *run {
 
 			r.doThrottle(r.ents[o.a])
 		case opRecover:
+			if o.a < 0 || o.a >= int64(len(r.ents)) {
+				r.failf("replay op %d: no entry %d", i, o.a)
+
+				break
+			}
+
 			r.doRecover(r.ents[o.a])
 		case opRequeue:
 			if me := r.entry(o.a); me == nil || me.state != granted {
