@@ -110,6 +110,94 @@ func TestAFailedWindowClaimingDirtyBytesOffloadedDiverges(t *testing.T) {
 	}
 }
 
+// A fill superseded over part of its extent by a newer dirty write, both in
+// one failed window, is reported first at its whole extent offloaded, before
+// the write's own loss: the flag belongs to the dropped fill record's bytes,
+// not to the dirty write currently served over them.
+func TestAFailedWindowReportsAFillSupersededByADirtyWrite(t *testing.T) {
+	m := New()
+	id, tag := fileOf(2), tagOf(1)
+	ok(t, m.Fill(tag, id, 0, []byte("fill"), m.maxSeen, version{}, nil))
+	ok(t, m.WriteAt(tag, id, 0, []byte("W"), 0, ver(3), nil))
+	ok(t, m.Lose(journal.LossEvent{SeqNum: 1, Share: tag, File: id, Extent: ext(0, 4), Version: version{}, Reason: journal.LossFailedWindow, Offloaded: true}))
+	ok(t, m.Lose(journal.LossEvent{SeqNum: 2, Share: tag, File: id, Extent: ext(0, 1), Version: ver(3), Reason: journal.LossFailedWindow}))
+	if st := m.current(id); st.holds() {
+		t.Fatalf("after the window the file holds %v, want nothing", heldSpans(t, m, id))
+	}
+}
+
+// A fill's bytes are offloaded by construction; a write's only where marks
+// of its version cover them.
+func TestRecordOffloadedChecksAFillOrAMatchingMark(t *testing.T) {
+	m := New()
+	id, tag := fileOf(0), tagOf(0)
+	ok(t, m.WriteAt(tag, id, 0, fill('W', 8), 0, ver(1), nil))
+	ok(t, m.Fill(tag, id, 8, fill('F', 4), ver(1), ver(2), nil))
+	f := m.files[id]
+	var write, fillRec *record
+	for _, r := range f.recs {
+		switch r.kind {
+		case kindWrite:
+			write = r
+		case kindFill:
+			fillRec = r
+		}
+	}
+	if write == nil || fillRec == nil {
+		t.Fatal("the model holds no write and fill record")
+	}
+	if !f.recordOffloaded(fillRec, ext(8, 4)) {
+		t.Fatal("a fill's bytes are not offloaded")
+	}
+	if f.recordOffloaded(write, ext(0, 8)) {
+		t.Fatal("an unmarked write's bytes are offloaded")
+	}
+	m.append(f, &record{kind: kindMark, ext: ext(0, 2), ver: ver(1)})
+	m.append(f, &record{kind: kindMark, ext: ext(2, 4), ver: ver(1)})
+	if !f.recordOffloaded(write, ext(0, 4)) {
+		t.Fatal("a marked write's covered bytes are not offloaded")
+	}
+	if f.recordOffloaded(write, ext(0, 8)) {
+		t.Fatal("a write's bytes are offloaded past its mark")
+	}
+	m.append(f, &record{kind: kindMark, ext: ext(4, 4), ver: ver(2)})
+	if f.recordOffloaded(write, ext(4, 4)) {
+		t.Fatal("a mark of another version offloaded the write")
+	}
+}
+
+// A loss claiming offloaded bytes the file no longer holds is refused, even
+// when the dropped record is a fill whose own bytes carry the bit.
+func TestAFailedWindowClaimingReleasedBytesOffloadedDiverges(t *testing.T) {
+	m := New()
+	id, tag := fileOf(0), tagOf(0)
+	ok(t, m.Fill(tag, id, 0, fill('F', 4), version{}, version{}, nil))
+	ok(t, m.Release(tag, id, []extent{ext(1, 1)}, nil))
+	err := m.Lose(journal.LossEvent{SeqNum: 1, Share: tag, File: id, Extent: ext(0, 4), Version: version{}, Reason: journal.LossFailedWindow, Offloaded: true})
+	if !errors.Is(err, ErrDiverged) || !strings.Contains(err.Error(), "does not hold those bytes") {
+		t.Fatalf("got %v, want a divergence naming the bytes the file no longer holds", err)
+	}
+}
+
+// A loss naming a byte held over the dropped fill by a durable write is
+// refused: the window does not drop the durable write, so the fill's held
+// piece stops where that write begins.
+func TestAFailedWindowClaimingBytesOverADurableWriteOffloadedDiverges(t *testing.T) {
+	m := New()
+	id, tag := fileOf(0), tagOf(0)
+	ok(t, m.Fill(tag, id, 0, fill('F', 4), version{}, version{}, nil))
+	ok(t, m.WriteAt(tag, id, 2, fill('W', 1), 0, ver(3), nil))
+	for _, r := range m.files[id].recs {
+		if r.kind == kindWrite {
+			r.durable = true
+		}
+	}
+	err := m.Lose(journal.LossEvent{SeqNum: 1, Share: tag, File: id, Extent: ext(0, 4), Version: version{}, Reason: journal.LossFailedWindow, Offloaded: true})
+	if !errors.Is(err, ErrDiverged) || !strings.Contains(err.Error(), "holds those bytes dirty") {
+		t.Fatalf("got %v, want a divergence naming the durable write's bytes", err)
+	}
+}
+
 // failing is a played journal whose answers a test bends: the faults of the
 // journal under test, each of which the model must see.
 type failing struct {
