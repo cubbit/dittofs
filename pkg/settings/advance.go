@@ -321,12 +321,15 @@ func (w *walk) finish(prev *Snapshot) (*Snapshot, *Pass, map[string]error, error
 }
 
 // rebuildPart is a copy of was with the instances or things of the kept scope
-// instances built again from their levels, as build builds them, and those
-// with no level left removed. It mirrors build's sequence, so a change to
-// build is made here too: TestAdvanceMatchesRead compares Advance to Read.
+// instances built again by build, and those with no level left removed. A
+// section rebuilt in part holds levels only of the scopes close kept and of
+// the installation and this node, and build reads no other node's level in a
+// shape RFC 13 allows (an Override's wide scope is wider than its narrow one),
+// so it decodes again only the kept instances and the wide value an Override
+// reads. Building through build keeps Advance's values Read's own.
 func (w *walk) rebuildPart(sec *Section, was *entry) *entry {
 	ids := w.ids[sec]
-	byScope := w.levels[sec]
+	got := build(sec, w.levels[sec], w.node)
 	e := *was
 
 	if sec.scope.form == formPerThing {
@@ -334,19 +337,7 @@ func (w *walk) rebuildPart(sec *Section, was *entry) *entry {
 		maps.DeleteFunc(e.things, func(k thingAt, _ outcome) bool {
 			return ids[k.id]
 		})
-
-		for key, at := range byScope {
-			if !ids[key.scope.ID] {
-				continue
-			}
-
-			got := finish(sec, overlay(sec, outcome{value: sec.def}, at), at.rows, key.scope)
-			nameThing(got.err, sec.prefix, key.thing)
-			e.things[thingAt{
-				id:    key.scope.ID,
-				thing: key.thing,
-			}] = got
-		}
+		maps.Copy(e.things, got.things)
 
 		return &e
 	}
@@ -356,51 +347,16 @@ func (w *walk) rebuildPart(sec *Section, was *entry) *entry {
 		return ids[id]
 	})
 
-	if perInstance(sec.scope.wide) {
-		for key, at := range byScope {
-			if ids[key.scope.ID] {
-				got := overlay(sec, outcome{value: sec.def}, at)
-				e.instances[key.scope.ID] = finish(sec, got, at.rows, key.scope)
-			}
+	for id, o := range got.instances {
+		// A wide value refused in its decode refuses every instance with the
+		// base's own refusal, which err counts once, by identity with the
+		// base's. The base kept is was's, so such an instance carries was's
+		// refusal.
+		if o.err != nil && o.err == got.base.err {
+			o = was.base
 		}
 
-		return &e
-	}
-
-	// An Override whose instances are per instance: each rebuilt instance is
-	// decoded over the wide value before its own required keys and Validate,
-	// as build does. A refused wide value is was's own, so every instance
-	// carries the base's refusal itself and err counts it once.
-	wideScope := entity.SettingScope{
-		Kind: sec.scope.wide,
-	}
-	if wideScope.Kind == entity.ScopeNode {
-		wideScope.ID = w.node
-	}
-
-	wide := byScope[levelKey{scope: wideScope}]
-
-	base := overlay(sec, outcome{value: sec.def}, wide)
-	if base.err != nil {
-		base = was.base
-	}
-
-	var wideRows []entity.Setting
-	if wide != nil {
-		wideRows = wide.rows
-	}
-
-	for key, at := range byScope {
-		if key.scope.Kind != sec.scope.narrow || !ids[key.scope.ID] {
-			continue
-		}
-
-		e.instances[key.scope.ID] = finish(
-			sec,
-			overlay(sec, base, at),
-			append(slices.Clone(wideRows), at.rows...),
-			key.scope,
-		)
+		e.instances[id] = o
 	}
 
 	return &e
