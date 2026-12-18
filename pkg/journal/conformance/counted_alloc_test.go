@@ -193,7 +193,11 @@ func newOtherAllocRig(t *testing.T) *otherAllocRig {
 		stub(t, "Extents", err)
 		t.Fatalf("one read of the held extents: %v", err)
 	}
-	res, err := h.Reserve(1024, 1)
+	var res *journal.Reservation
+	err = f.RetrySpare(func() error {
+		res, err = h.Reserve(1024, 1)
+		return err
+	})
 	if err != nil {
 		stub(t, "Reserve", err)
 		t.Fatalf("one reservation: %v", err)
