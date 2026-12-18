@@ -487,7 +487,8 @@ internal/node/content/
     a loop with its last member and handing the shared probe to the next member; a store
     registering under a key whose emptied loop has not ended starts a new group whose first
     probe waits for that loop's cancelled call;
-    `Close` stops every loop and waits for it on a channel, holding no lock (E3's D12), beside
+    `Close` stops every loop and waits for it on a channel, and for every `Unregister` still
+    ending its store's probes, holding no lock (E3's D12), beside
     E3's D6 wait for callers.
   - `health.go`: D7's snapshot, `Flow.Health` and `Flow.Healthy` over it.
   - `half.go`: `admit` refuses an unhealthy direction right after the closed check and before the
