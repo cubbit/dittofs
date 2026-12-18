@@ -107,12 +107,13 @@ func TestJournalBenchRowsAreSelected(t *testing.T) {
 	}
 	hand := regexp.MustCompile(handPattern)
 	var split []*regexp.Regexp
-	for _, group := range []string{"j1a", "j1b", "j1c"} {
-		pattern, ok := patterns[group]
-		if !ok {
-			t.Fatalf("bench-data.sh has no %s split group", group)
+	for group, pattern := range patterns {
+		if strings.HasPrefix(group, "j1") && group != "j1" {
+			split = append(split, regexp.MustCompile(pattern))
 		}
-		split = append(split, regexp.MustCompile(pattern))
+	}
+	if len(split) == 0 {
+		t.Fatal("bench-data.sh has no j1 split groups")
 	}
 
 	for _, name := range benchFuncs(t) {
