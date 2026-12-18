@@ -27,6 +27,29 @@ var archTable = []archtest.Row{
 			"pkg/vfs/vfserr",
 			"pkg/workqueue",
 			"internal/statfs",
+			"pkg/engine/offload",
+		},
+		But:  []string{"pkg/journal/internal/platform/platformtest"},
+		Libs: archtest.EntityLibs("golang.org/x/sys/..."),
+	},
+	// The offload pipeline reaches the components' contracts, and the
+	// carver's internal parameters through its root, never the carver's cut
+	// or fold, the transform chain's stages or the remote store's codec (RFC
+	// 8 §2.8); the journal's implementation only until its contract is split
+	// out, as the engine does.
+	{
+		Pkg: "pkg/engine/offload",
+		Reach: []string{
+			"pkg/journal",
+			"pkg/journal/internal/...",
+			"pkg/metadata/entity",
+			"pkg/workqueue",
+			"pkg/carver",
+			"pkg/carver/internal/params",
+			"pkg/transform",
+			"pkg/remote",
+			"pkg/syncer",
+			"internal/statfs",
 		},
 		But:  []string{"pkg/journal/internal/platform/platformtest"},
 		Libs: archtest.EntityLibs("golang.org/x/sys/..."),
@@ -71,7 +94,8 @@ func TestImportWalk(t *testing.T) {
 }
 
 // The table refuses the metadata store's implementation and the health
-// monitor, and the store reached through a package the engine may reach.
+// monitor, and the store reached through a package the engine may reach; and
+// the carver's cut in the offload pipeline, beside its root and parameters.
 func TestImportWalkRefusesImplementations(t *testing.T) {
 	m := func(p string) string { return archtest.Module + p }
 	g := archtest.Graph{
@@ -88,6 +112,15 @@ func TestImportWalkRefusesImplementations(t *testing.T) {
 	}
 	if got := archtest.Check(archTable, g); !slices.Equal(got, want) {
 		t.Errorf("violations: got %q, want %q", got, want)
+	}
+
+	off := archtest.Graph{
+		Roots:   []string{m("pkg/engine/offload")},
+		Imports: map[string][]string{m("pkg/engine/offload"): {m("pkg/carver"), m("pkg/carver/carve")}, m("pkg/carver"): {m("pkg/carver/internal/params")}},
+	}
+	want = []string{"pkg/engine/offload reaches pkg/carver/carve, which row pkg/engine/offload does not allow"}
+	if got := archtest.Check(archTable, off); !slices.Equal(got, want) {
+		t.Errorf("offload's violations: got %q, want %q", got, want)
 	}
 
 	g.Imports[m("pkg/engine")] = []string{m("pkg/workqueue")}
