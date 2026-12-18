@@ -442,6 +442,7 @@ func benchB7(b *testing.B) {
 	ctx := b.Context()
 	data := make([]byte, mib)
 	c.fill(b, b5Bursts*mib)
+	c.settlePool(b)
 
 	var fsyncs []time.Duration
 
