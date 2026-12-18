@@ -7,3 +7,8 @@ fail_window s=1 f=3 off=212 len=1 b=131 pick=20
 offload f=2 off=11 len=1 b=201 pick=188
 sync f=2 off=96 len=1 b=160 pick=173
 repack off=18 len=1 b=176 pick=230
+
+# A second file on the other share keeps the journal at two files on two
+# streams and two shares.
+write s=1 f=0 len=8 b=99
+sync s=1 f=0

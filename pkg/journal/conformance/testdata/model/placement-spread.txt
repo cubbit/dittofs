@@ -16,3 +16,8 @@ repack
 reopen
 read s=0 f=1 len=64
 read s=0 f=0 len=64
+
+# A second file on the other share keeps the journal at two files on two
+# streams and two shares.
+write s=1 f=3 len=8 b=99
+sync s=1 f=3
