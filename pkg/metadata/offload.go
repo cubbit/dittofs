@@ -57,6 +57,7 @@ type BlockCommit struct {
 	Size      int64 // the block's encoded bytes
 	Chunks    []ChunkAt
 	Files     []FileCommit
+	Encodings []entity.Encoding // the put's census, recorded on the block
 }
 
 // CommitResult is, per file, the extents now offloaded: refs applied, and
@@ -109,6 +110,15 @@ type counts map[entity.ChunkHash]int64
 func commitBlock(tx kv.Txn, bc BlockCommit) (CommitResult, error) {
 	// A block carries each chunk once: the engine never packs one twice, and
 	// a repeat would count the chunk twice against the block's live count.
+	// The floor counts maxBlockMaterials key-record reads per commit, so a
+	// block naming more would pass the budget it was planned within.
+	materials := 0
+	for _, e := range bc.Encodings {
+		materials += len(e.Material)
+	}
+	if materials > maxBlockMaterials {
+		return nil, fmt.Errorf("%w: block %s names %d materials, more than %d", ErrInconsistent, bc.Name, materials, maxBlockMaterials)
+	}
 	seen := make(map[entity.ChunkHash]bool, len(bc.Chunks))
 	for _, ch := range bc.Chunks {
 		if seen[ch.Hash] {
@@ -179,7 +189,7 @@ func commitBlock(tx kv.Txn, bc BlockCommit) (CommitResult, error) {
 
 	// The block record, with live counting the chunk records it owns that
 	// any ref names.
-	block := entity.Block{Name: bc.Name, Size: bc.Size, Live: preLive, Carried: make([]entity.Carried, len(bc.Chunks))}
+	block := entity.Block{Name: bc.Name, Size: bc.Size, Live: preLive, Carried: make([]entity.Carried, len(bc.Chunks)), Encodings: bc.Encodings}
 	for i, ch := range bc.Chunks {
 		block.Carried[i] = entity.Carried{Hash: ch.Hash, Length: ch.Length}
 	}
