@@ -1,12 +1,13 @@
 # The engine's offload rows that fail today, one entry per test, never a pattern, each naming
-# the epic expected to turn it green. Every row composes the carver, the chain and the syncer,
-# so each fails at the fixture's refusal of the carver, its first component, until those are
-# composed; the entry keys on the test's name, so the shared refusal describes only that test.
+# the epic expected to turn it green. Every row composes the carver, the chain and the syncer;
+# the fixture composes the carver and the chain, so each fails at its refusal of the syncer
+# until that is composed; the entry keys on the test's name, so the shared refusal describes
+# only that test.
 # A test whose legs are subtests has an entry per subtest and none of its own: the grader
 # counts a parent failing only through known subtests as known.
 # A test that starts to pass fails the run: remove its entry in the change that turned it green.
 - test: TestRFC8A_PerBlockReporting
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -14,7 +15,7 @@
   issue: '#6280'
 
 - test: TestRFC8A_GuardAcrossARemoval
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -22,7 +23,7 @@
   issue: '#6280'
 
 - test: TestRFC8A_GuardIsNotAFence
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -30,7 +31,7 @@
   issue: '#6580'
 
 - test: TestRFC8A_MintedNamesAndIntents
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -38,7 +39,7 @@
   issue: '#6280'
 
 - test: TestRFC8A_Widening
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -46,7 +47,7 @@
   issue: '#6280'
 
 - test: TestRFC8A_StretchEnds
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -54,7 +55,7 @@
   issue: '#6280'
 
 - test: TestRFC8A_TransferSurvivesARemoval/truncate
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -62,7 +63,7 @@
   issue: '#6280'
 
 - test: TestRFC8A_TransferSurvivesARemoval/deallocate
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -70,7 +71,7 @@
   issue: '#6280'
 
 - test: TestRFC8A_TransferSurvivesARemoval/release
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -78,7 +79,7 @@
   issue: '#6280'
 
 - test: TestRFC8A_TransferSurvivesARemoval/clone
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -86,7 +87,7 @@
   issue: '#6280'
 
 - test: TestRFC8A_OverwriteOfAnOffloadedExtentWaitsForExistence
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -94,7 +95,7 @@
   issue: '#6280'
 
 - test: TestRFC8A_DurableCommits
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -102,7 +103,7 @@
   issue: '#6315'
 
 - test: TestRFC8A_RestartReoffer
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -110,7 +111,7 @@
   issue: '#6315'
 
 - test: TestRFC8A_StaleRef
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -118,7 +119,7 @@
   issue: '#6459'
 
 - test: TestRFC8A_TheOrderOfAReadsSteps
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -126,7 +127,7 @@
   issue: '#6459'
 
 - test: TestRFC8A_StreamingVerified
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -134,7 +135,7 @@
   issue: '#6459'
 
 - test: TestRFC8A_FillCannotFailARead
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -142,7 +143,7 @@
   issue: '#6459'
 
 - test: TestRFC8A_FillLosesToAWrite
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -150,7 +151,7 @@
   issue: '#6459'
 
 - test: TestRFC8A_Reresolution
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -158,7 +159,7 @@
   issue: '#6459'
 
 - test: TestRFC8A_ZeroRefUnderAnOverwrite
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -166,7 +167,7 @@
   issue: '#6459'
 
 - test: TestRFC8A_CloneKeepsWritesOutsideItsExtentOffloaded
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -174,7 +175,7 @@
   issue: '#6459'
 
 - test: TestRFC8A_NoPreCloneFill
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -182,7 +183,7 @@
   issue: '#6459'
 
 - test: TestRFC8A_LostSourceRunCarried
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -190,7 +191,7 @@
   issue: '#6459'
 
 - test: TestRFC8A_OneSourceState/batches
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -198,7 +199,7 @@
   issue: '#6459'
 
 - test: TestRFC8A_OneSourceState/self-clone
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -206,7 +207,7 @@
   issue: '#6459'
 
 - test: TestRFC8A_OneSourceState/unlink-and-close
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -214,7 +215,7 @@
   issue: '#6459'
 
 - test: TestRFC8A_OneSourceState/stalled-release
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -222,7 +223,7 @@
   issue: '#6468'
 
 - test: TestRFC8A_CloneResumedAtAFullLimitWithTheRemoteDown
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -230,7 +231,7 @@
   issue: '#6194'
 
 - test: TestRFC8A_RetryLaterAtTheStore/reachable
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -238,7 +239,7 @@
   issue: '#6194'
 
 - test: TestRFC8A_RetryLaterAtTheStore/unreachable
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -246,7 +247,7 @@
   issue: '#6194'
 
 - test: TestRFC8A_RetryLaterAtTheStore/quota
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -254,7 +255,7 @@
   issue: '#6194'
 
 - test: TestRFC8A_RetryLaterAtTheStore/size
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -262,7 +263,7 @@
   issue: '#6194'
 
 - test: TestRFC8A_RetryLaterAtTheStore/access
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -270,7 +271,7 @@
   issue: '#6194'
 
 - test: TestRFC8A_DestroyedMaterial/data-key
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -278,7 +279,7 @@
   issue: '#6194'
 
 - test: TestRFC8A_DestroyedMaterial/master-key
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -286,7 +287,7 @@
   issue: '#6194'
 
 - test: TestRFC8A_DestroyedMaterial/record-marked
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -294,7 +295,7 @@
   issue: '#6194'
 
 - test: TestRFC8A_DestroyedMaterial/commit-to-mark
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -302,7 +303,7 @@
   issue: '#6194'
 
 - test: TestRFC8A_DestroyedMaterial/no-current
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -310,7 +311,7 @@
   issue: '#6194'
 
 - test: TestRFC8A_DestroyedMaterialCrashBeforeUnmark
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -326,7 +327,7 @@
   issue: '#6280'
 
 - test: TestRFC8B_HealthPerDirection
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -334,7 +335,7 @@
   issue: '#6212'
 
 - test: TestRFC8B_OffloadHealth
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -350,7 +351,7 @@
   issue: '#6459'
 
 - test: TestRFC8B_StrandedExportFailed
-  message: 'fixture: the chain is not composed'
+  message: 'fixture: the stranded-tag writer is not built'
   status: fail
   fix: planned
   category: feature
@@ -358,7 +359,7 @@
   issue: '#6212'
 
 - test: TestRFC8B_DrainNamesItsBlocker
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -374,7 +375,7 @@
   issue: '#6212'
 
 - test: TestRFC8B_JoinWaitsForAPassInAStalledPut
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -390,7 +391,7 @@
   issue: '#6368'
 
 - test: TestRFC8A_VerifierUnchangedByAnOffloadedLoss
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -430,7 +431,7 @@
   issue: '#6315'
 
 - test: TestRFC8A_MetadataReconcile/pieces_below_their_version
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -438,7 +439,7 @@
   issue: '#6315'
 
 - test: TestRFC8A_MetadataReconcile/a_deleted_file_with_held_content
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -446,7 +447,7 @@
   issue: '#6315'
 
 - test: TestRFC8A_MetadataReconcile/operations_visit_first
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -454,7 +455,7 @@
   issue: '#6315'
 
 - test: TestRFC8A_MetadataReconcile/a_group_commit_during_the_reconcile
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -462,7 +463,7 @@
   issue: '#6315'
 
 - test: TestRFC8A_MetadataReconcile/a_clone_left_before_its_phase_1
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -470,7 +471,7 @@
   issue: '#6315'
 
 - test: TestRFC8A_MetadataReconcile/a_failed_metadata_read
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -478,7 +479,7 @@
   issue: '#6315'
 
 - test: TestRFC8A_MetadataReconcile/a_refused_DropOlder
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -486,7 +487,7 @@
   issue: '#6315'
 
 - test: TestRFC8A_MetadataReconcile/a_crash_with_a_share_unattached
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -494,7 +495,7 @@
   issue: '#6315'
 
 - test: TestRFC8A_MetadataReconcile/read-only_mid-reconcile
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -502,7 +503,7 @@
   issue: '#6315'
 
 - test: TestRFC8A_MetadataReconcile/a_drop_the_journal_did_not_record
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -638,7 +639,7 @@
   issue: '#6315'
 
 - test: TestRFC8A_ReseedGatesOfferAndEviction/an_unsynced_commit_record_with_the_journal_full
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -646,7 +647,7 @@
   issue: '#6315'
 
 - test: TestRFC8A_ReseedGatesOfferAndEviction/a_bit_whose_ref_was_deleted
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -654,7 +655,7 @@
   issue: '#6315'
 
 - test: TestRFC8B_OccupancyTriggersEviction
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -662,7 +663,7 @@
   issue: '#6194'
 
 - test: TestRFC8B_RefusalLoop/offloaded_content_over_every_segment
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -670,7 +671,7 @@
   issue: '#6194'
 
 - test: TestRFC8B_RefusalLoop/dirty_content_with_the_remote_available
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -678,7 +679,7 @@
   issue: '#6194'
 
 - test: TestRFC8B_RepackReserveOverReleasedSegments
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -686,7 +687,7 @@
   issue: '#6194'
 
 - test: TestRFC8B_PacingLaw
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -702,7 +703,7 @@
   issue: '#6315'
 
 - test: TestRFC8B_NoCrossShareSlowdownColdReads
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -710,7 +711,7 @@
   issue: '#6459'
 
 - test: TestRFC8C_Reseed
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -718,7 +719,7 @@
   issue: '#6315'
 
 - test: TestRFC8C_SettingsPoolHalf
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -726,7 +727,7 @@
   issue: '#6280'
 
 - test: TestRFC14_L9
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -734,7 +735,7 @@
   issue: '#6194'
 
 - test: TestV20OffloadHalf/dirty_bytes_are_a_delay_until_offload_frees_them
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -742,7 +743,7 @@
   issue: '#6194'
 
 - test: TestV20OffloadHalf/an_unreachable_store_past_the_deadline_is_still_a_delay
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
@@ -750,7 +751,7 @@
   issue: '#6194'
 
 - test: TestV20OffloadHalf/a_store_denying_puts_is_no_space_at_once
-  message: 'fixture: the carver is not composed'
+  message: 'fixture: the syncer is not composed'
   status: fail
   fix: planned
   category: feature
