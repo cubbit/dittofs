@@ -100,8 +100,7 @@ func TestAPassTakesItsGuardsInFileIdentityOrder(t *testing.T) {
 	}
 
 	d, p := passOver(t, u, hi, lo)
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second) // a backstop: the pass ends however it waits
-	defer cancel()
+	ctx := backstop(t)
 	ran := make(chan struct{})
 	go func() {
 		defer close(ran)
@@ -155,9 +154,7 @@ func TestAFileNamedTwiceIsOfferedOnce(t *testing.T) {
 		offered = len(offers)
 		return func() {}
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second) // a backstop: a pass waiting on its own guard
-	defer cancel()
-	rs := offload.Run(ctx, d, p)
+	rs := offload.Run(backstop(t), d, p)
 
 	if offered != 1 || len(rs) != 2 {
 		t.Errorf("a pass over {f, f}: %d offers and %d results, want one offer and two results", offered, len(rs))
@@ -207,8 +204,9 @@ func TestAWriteAfterTheCaptureIsNotOffered(t *testing.T) {
 
 // RFC 8 §6.4: the pass registers its offers while it still holds every
 // file's guard, so a removal waiting on a guard finds the pass registered;
-// the registry's release runs once, when the pass returns, the guards then
-// released.
+// the guards are released once Register returns, so a removal waits only for
+// the capture; the registry's release, which the pass's caller supplies with
+// Register, runs once, when the pass returns.
 func TestRegisterRunsUnderTheGuardsAndReleasesOnce(t *testing.T) {
 	u := newUnit(t)
 	a, b := u.create(t, "a"), u.create(t, "b")
@@ -232,6 +230,14 @@ func TestRegisterRunsUnderTheGuardsAndReleasesOnce(t *testing.T) {
 				}
 			}
 		}
+	}
+	p.Removed = func() bool {
+		for _, f := range []entity.FileID{a, b} {
+			if u.e.GuardTaken(f) {
+				t.Errorf("after Register returned the guard of %v is held, want it released", f)
+			}
+		}
+		return false
 	}
 	offload.Run(backstop(t), d, p)
 
@@ -300,6 +306,28 @@ func TestAFailedCaptureOffersNothingAndRetries(t *testing.T) {
 	}
 }
 
+// RFC 8 §8.3: a capture that fails over a share being removed ends each file
+// Done, as the drop that cut it short leaves nothing of the share to offload.
+func TestAFailedCaptureOfARemovedShareEndsDone(t *testing.T) {
+	db := &failingKV{}
+	db.left.Store(-1)
+	u := newUnitOver(t, func(k kv.KV) kv.KV { db.KV = k; return db })
+	f := u.create(t, "a")
+	u.write(t, f, 0, []byte("aaaa"))
+	db.left.Store(0)
+
+	d, p := passOver(t, u, f)
+	p.Removed = func() bool { return true }
+	// The capture's commit is retried until its deadline, which ends it.
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	rs := offload.Run(ctx, d, p)
+
+	if len(rs) != 1 || rs[0].Outcome != workqueue.Done || rs[0].Err != nil {
+		t.Errorf("results %v, want [Done] for a removed share's failed capture", rs)
+	}
+}
+
 // RFC 8 §8.3: an offer that fails ends each file Retry with its failure,
 // unless the share is removed, which ends each file Done.
 func TestAFailedOfferRetriesUnlessTheShareIsRemoved(t *testing.T) {
@@ -335,8 +363,9 @@ func (refusedOffers) OffloadMany(context.Context, []journal.Capture, int64, int6
 	return errOfferRefused
 }
 
-// A file a start held out of service is not committed by the capture, which
-// would wait on it for ever: the pass ends, and its guard is released.
+// A file a start held out of service is left out of the capture, whose commit
+// would wait on it for ever and whose offer could not see a removal's unread
+// marker: the pass ends, offers only the other file, and releases the guards.
 func TestAnUnappliedFileDoesNotStallThePass(t *testing.T) {
 	u := newUnit(t)
 	a, b := u.create(t, "a"), u.create(t, "b")
@@ -345,12 +374,22 @@ func TestAnUnappliedFileDoesNotStallThePass(t *testing.T) {
 	u.e.HoldUnapplied(u.share.ID, a)
 
 	d, p := passOver(t, u, a, b)
+	var offered []journal.FileID
+	p.Register = func(offers []journal.Offer) func() {
+		for _, o := range offers {
+			offered = append(offered, o.ID)
+		}
+		return func() {}
+	}
 	rs := offload.Run(backstop(t), d, p)
 
 	for i, r := range rs {
 		if errors.Is(r.Err, context.DeadlineExceeded) {
 			t.Errorf("file %d: %v, want the pass to end before its backstop", i, r.Err)
 		}
+	}
+	if !slices.Equal(offered, []journal.FileID{journal.NewFileID(b)}) {
+		t.Errorf("offered %v, want only the applied file %v", offered, b)
 	}
 	if u.e.GuardTaken(a) {
 		t.Error("after the pass the unapplied file's guard is held, want it released")

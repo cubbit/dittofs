@@ -49,7 +49,8 @@ func (e *Engine) offerGuard(ctx context.Context, files []entity.FileID) (unlock 
 // offerCapture is an offload pass's capture over share b's files: it takes
 // their guards, then commits each file's pending existence through the group
 // commit, which syncs it first, and answers each file's Through, the version
-// that commit covered, once per file, in file-identity order. A write staged
+// that commit covered, once per file, in file-identity order, leaving out a
+// file a start held out of service. A write staged
 // after it answers is above its file's Through, so the offer leaves it for a
 // later pass. On an error it releases the guards.
 //
@@ -67,19 +68,23 @@ func (e *Engine) offerCapture(ctx context.Context, b *binding, files []entity.Fi
 	if err != nil {
 		return nil, nil, err
 	}
-	throughs = make([]journal.Capture, len(files))
-	for i, f := range files {
+	throughs = make([]journal.Capture, 0, len(files))
+	for _, f := range files {
+		// A file a start held out of service never commits, and its unread
+		// record may be a removal's marker the offer cannot see: it is left
+		// out of the offer, so the pass answers it Retry.
+		if e.unapplied.has(unappliedKey{share: b.share.ID, file: f}) {
+			continue
+		}
 		through, err := e.stagedThrough(ctx, b, f)
-		// A file a start held out of service never commits; the offer leaves
-		// it out behind its unread record, so the pass answers it Retry.
-		if err == nil && !e.unapplied.has(unappliedKey{share: b.share.ID, file: f}) {
+		if err == nil {
 			err = e.commitThrough(ctx, b, f, through)
 		}
 		if err != nil {
 			unlock()
 			return nil, nil, err
 		}
-		throughs[i] = journal.Capture{ID: fileID(f), Through: through}
+		throughs = append(throughs, journal.Capture{ID: fileID(f), Through: through})
 	}
 	return throughs, unlock, nil
 }

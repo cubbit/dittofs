@@ -21,6 +21,9 @@ import (
 func Run(ctx context.Context, d Deps, p Pass) []workqueue.Result {
 	c, err := capture(ctx, p)
 	if err != nil {
+		if p.Removed() {
+			return slices.Repeat([]workqueue.Result{{Outcome: workqueue.Done}}, len(p.Files))
+		}
 		return slices.Repeat([]workqueue.Result{{Outcome: workqueue.Retry, Err: err}}, len(p.Files))
 	}
 	defer c.end()
