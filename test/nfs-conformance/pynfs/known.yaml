@@ -99,7 +99,7 @@
   status: fail
   fix: wontfix
   category: proto
-  reason: 'PUTFH makes no call, so the next operation reports a malformed handle: RFC 21 §13, Tests expected to fail, the PUTFH2 row (RFC 20 §4.10).'
+  reason: 'PUTFH makes no call, so the next operation answers a malformed handle NFS4ERR_STALE, against RFC 8881 §15.1.2.1: RFC 21 §13, Tests expected to fail, the PUTFH2 row (RFC 20 §4.10).'
   where: {minor: ["0", "1", "2"]}
   message: 'PUTFH with bad filehandle=''abc'' should return NFS4ERR_BADHANDLE, instead got NFS4_OK'
 - test: OPDG6
@@ -621,7 +621,7 @@
   status: fail
   fix: wontfix
   category: proto
-  reason: 'PUTFH makes no call, so the next operation reports a malformed handle: RFC 21 §13, Tests expected to fail, the PUTFH2 row (RFC 20 §4.10).'
+  reason: 'PUTFH makes no call, so the next operation answers a malformed handle NFS4ERR_STALE, against RFC 8881 §15.1.2.1: RFC 21 §13, Tests expected to fail, the PUTFH2 row (RFC 20 §4.10).'
   where: {option: [kerberos]}
   message: 'PUTFH with bad filehandle=''abc'' should return NFS4ERR_BADHANDLE, instead got NFS4_OK'
 - test: OPDG6
