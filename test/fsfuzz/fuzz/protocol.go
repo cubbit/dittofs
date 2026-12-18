@@ -328,6 +328,8 @@ var nfsMountOptions = []MountOption{
 		{V: "yes", Drop: []string{"cto", "nocto"}, W: 1},
 		{V: "no", Drop: []string{"cto", "nocto"}, Add: []string{"nocto"}, W: 1},
 	}},
+	// A version change cannot be applied to an existing mount: the fixture
+	// unmounts both sides and mounts them again at the new version.
 	{Name: "vers", Default: "3", Since: 6, Values: []MountValue{
 		{V: "3", Drop: []string{"vers"}, Add: []string{"vers=3"}, W: 1},
 		{V: "4.0", Drop: []string{"vers"}, Add: []string{"vers=4.0"}, W: 1},

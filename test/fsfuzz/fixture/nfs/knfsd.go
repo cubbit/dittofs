@@ -572,7 +572,8 @@ func stateDir(dir string, create bool) error {
 	return nil
 }
 
-// MountOptions is the client mount's options for one NFS version. Both sides
+// MountOptions is the client mount's options for one NFS base version and the
+// round's drawn options; a drawn opts["vers"] overrides the base. Both sides
 // use the same set; v3 sends flock and OFD locks to NLM, while v4 sends them
 // to the server's NFSv4 lock operations. nolock is not used: the reference's
 // own lockd is the v3 server here.
