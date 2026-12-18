@@ -35,12 +35,12 @@ type groupKey struct {
 type group struct {
 	clock Clock
 	i     int // the half of the direction probed
-	dir   remote.Direction
 
 	// Under mu: the members, oldest first; the store the shared probe calls;
 	// and the call in flight, its store, its cancel and done, closed once its
-	// Health returned, all nil while none is. mu is taken after the
-	// registry's and before a member's health lock.
+	// Health returned, all nil while none is; done is first the ended of the
+	// key's previous loop, when it may still wait on a call. mu is taken
+	// after the registry's and before a member's health lock.
 	mu      sync.Mutex
 	members []*store
 	rep     *store
@@ -53,9 +53,18 @@ type group struct {
 }
 
 // newGroup makes the group of direction i with st its first member, and
-// starts its loop: the first probe runs one interval later.
-func newGroup(clock Clock, i int, st *store) *group {
-	g := &group{clock: clock, i: i, dir: dirOf(i), members: []*store{st}, rep: st, stop: make(chan struct{}), ended: make(chan struct{})}
+// starts its loop: the first probe runs one interval later, and is not sent
+// before prev, the ended of the key's previous loop when it is still ending,
+// closes, as if that loop's call were this one's.
+func newGroup(clock Clock, i int, st *store, prev <-chan struct{}) *group {
+	g := &group{clock: clock, i: i, members: []*store{st}, rep: st, stop: make(chan struct{}), ended: make(chan struct{})}
+	if prev != nil {
+		g.done = make(chan struct{})
+		go func() {
+			<-prev
+			close(g.done)
+		}()
+	}
 	go g.run()
 	return g
 }
@@ -101,8 +110,6 @@ func (g *group) run() {
 			select {
 			case <-g.clock.After(wait):
 			case <-g.stop:
-				g.drain()
-				return
 			}
 		}
 		select {
@@ -119,7 +126,7 @@ func (g *group) run() {
 func (g *group) drain() {
 	g.mu.Lock()
 	done := g.done
-	if done != nil {
+	if g.cancel != nil {
 		g.cancel()
 	}
 	g.mu.Unlock()
@@ -140,7 +147,8 @@ func (g *group) drain() {
 // or marked, as if its window had tripped; the others take the two passes,
 // and the shared probe moves to the next member. A check that fails, or is
 // not sent behind a hung call, counts for the group: the held failure and
-// every check result go to every member as shared evidence. A throttled check
+// every check result go to every member as shared evidence, the held one
+// carrying the failed check's error to every member but the called store. A throttled check
 // is inconclusive and drops the round; so does a check whose store leaves, or
 // whose loop stops, and the next probe then goes at once. So one store's
 // prefix never turns, or holds, the whole key unhealthy, and one spurious
@@ -171,13 +179,13 @@ func (g *group) round() time.Duration {
 		skip = rep
 	}
 	g.mu.Lock()
-	var chk *store
-	if slices.Contains(g.members, rep) && len(g.members) >= checkMembers {
-		chk = g.after(rep)
-	}
+	in, chk := slices.Contains(g.members, rep), g.sound(rep)
 	g.mu.Unlock()
-	if chk == nil {
-		return 0 // rep, or every other member, left since suspect: probe again
+	switch {
+	case !in:
+		return 0 // rep left since suspect: probe the next at once
+	case chk == nil:
+		return g.deliver(rep, err, skip) // no other member can vouch for the key
 	}
 	var checks []error
 	for range probesToTurn {
@@ -205,12 +213,20 @@ func (g *group) round() time.Duration {
 		}
 		g.mu.Lock()
 		if g.rep == rep {
-			g.rep = g.after(rep)
+			g.rep = chk
 		}
 		g.mu.Unlock()
 		return probeInterval
 	}
-	wait := g.deliver(rep, err, skip)
+	// The held failure counts for every member, but only the called store
+	// takes its error: the others take the failed check's, which is not about
+	// the called store's prefix, as their cause.
+	if skip == nil {
+		g.mu.Lock()
+		rep.step(g.i, event{kind: probeShared, err: err}, g.clock.Elapsed())
+		g.mu.Unlock()
+	}
+	wait := g.deliver(nil, checks[len(checks)-1], rep)
 	for _, c := range checks {
 		wait = g.deliver(nil, c, skip)
 	}
@@ -279,7 +295,7 @@ func (g *group) call(st *store) (kept bool, err error) {
 	start := g.clock.Elapsed()
 	var herr error
 	go func() {
-		herr = st.store.Health(ctx, g.dir)
+		herr = st.store.Health(ctx, dirOf(g.i))
 		g.mu.Lock()
 		if g.done == done {
 			g.calling, g.cancel, g.done = nil, nil, nil
@@ -311,11 +327,18 @@ func (g *group) has(st *store) bool {
 	return slices.Contains(g.members, st)
 }
 
-// after is the member after st, wrapping to the oldest; st itself in a group
-// of one. The caller holds mu.
-func (g *group) after(st *store) *store {
+// sound is the first member after st, wrapping, that is not own-evidence, so
+// whose own namespace is not known to be failing; nil when there is none.
+// The caller holds mu.
+func (g *group) sound(st *store) *store {
 	at := slices.Index(g.members, st)
-	return g.members[(at+1)%len(g.members)]
+	for k := 1; k < len(g.members); k++ {
+		m := g.members[(at+k)%len(g.members)]
+		if !m.state(g.i).byWindow {
+			return m
+		}
+	}
+	return nil
 }
 
 // suspect reports whether a failure of the shared probe is checked on
@@ -347,8 +370,17 @@ func (st *store) state(i int) dirState {
 
 // deliver hands err, the result of a probe of called, nil for a check
 // probe's, to every member but skip: to called as its own evidence while it
-// is own-evidence, to the others as shared evidence. It reports whether a member that took it is half way
-// through a pair: healthy after one failure, or unhealthy after one pass.
+// is own-evidence, to the others as shared evidence. It returns the wait
+// before the next probe: none while a member that took it is part way
+// through a run that would turn it, healthy after a failure or unhealthy
+// after a pass, an interval otherwise.
+//
+// decision: a failed probe while already unhealthy is followed an interval
+// later, as is a pass that is not the first since a failure, so a dead store
+// is not probed back to back, and a result alternating pass and fail is sent
+// at most twice per interval. Each member's own state decides, not the
+// group's, so a store joining an unhealthy group gets its second failure at
+// once.
 func (g *group) deliver(called *store, err error, skip *store) time.Duration {
 	g.mu.Lock()
 	defer g.mu.Unlock()
