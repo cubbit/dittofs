@@ -25,8 +25,8 @@ import (
 
 // rig is a syncer with one store registered and one flow open on it, and the
 // in-memory store, under the fault wrapper, that the attempts put to. The
-// registry makes no Store call, so the store is registered with none and the
-// attempts reach the in-memory store themselves.
+// store registered is a codec over another in-memory store, which only its
+// probes reach; the attempts reach the rig's store themselves.
 type rig struct {
 	s   syncer.Syncer
 	mem *memory.Store
@@ -51,6 +51,7 @@ func newRigOf(t *testing.T, cfg pool.Config) *rig {
 	if err != nil {
 		t.Fatalf("New(%+v) = %v, want nil", cfg, err)
 	}
+	closeAtCleanup(t, s)
 	mem := memory.New(time.Now, remote.ChecksumNone)
 	r := &rig{s: s, mem: mem, w: memory.Wrap(mem)}
 	r.id = register(t, s, "a")

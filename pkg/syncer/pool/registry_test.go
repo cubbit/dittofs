@@ -13,20 +13,17 @@ import (
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/syncer"
-	"github.com/cubbit/dittofs/pkg/syncer/pool"
 )
 
-// The registry makes no Store call, so its tests register through
-// RegisterNoStore, with no Store behind the id.
+// bothProbes is a registration with both directions probed.
 var bothProbes = syncer.Probes{PutProbe: true, GetProbe: true}
 
+// register registers, under name and the zero key, a codec over a fresh
+// in-memory store, which its probes reach; the row's transfers bring their
+// own attempts.
 func register(t *testing.T, s syncer.Syncer, name string) syncer.StoreID {
 	t.Helper()
-	id, err := pool.RegisterNoStore(s, name)
-	if err != nil {
-		t.Fatalf("Register(%q) = %v, want nil", name, err)
-	}
-	return id
+	return registerStore(t, s, name, newCodec(t, envMax, remote.ChecksumNone).codec)
 }
 
 func openFlow(tb testing.TB, s syncer.Syncer, id syncer.StoreID) syncer.Flow {
@@ -91,7 +88,7 @@ func TestRegistryRefusesEachInvalidCall(t *testing.T) {
 		{"Register after Close", func(t *testing.T) error {
 			s := newSyncer(t)
 			closeSyncer(t, s)
-			_, err := pool.RegisterNoStore(s, "a")
+			_, err := s.Register("a", newCodec(t, envMax, remote.ChecksumNone).codec, syncer.ProbeKey{}, bothProbes)
 			return err
 		}},
 		{"Unregister of a StoreID never minted", func(t *testing.T) error {
