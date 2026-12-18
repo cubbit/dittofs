@@ -264,7 +264,13 @@ the counters T5.5 keeps as E3's D11 does.
   slot cannot send, because it still waits on a hung call, fails as D4 says, so a backend that
   ignores `ctx` turns the group unhealthy rather than freezing it healthy. A whole key is
   therefore never turned, or held, unhealthy by one store's prefix, at the cost of one or two
-  probes per suspected outage. A `decision:` marker says so. Prior art: none found.
+  probes per suspected outage. A failure that would only hold members a shared turn left
+  unhealthy is checked the same way, so a key is never held unhealthy by its oldest store's prefix
+  once the rest of it answers; while a key-wide outage lasts that costs one check probe per
+  interval in each direction. A check answered `ErrThrottled` is inconclusive (R11) and drops the
+  round, as does a check whose store leaves, or whose loop stops; the next probe is then sent at
+  once, or an interval later after a throttled check. A `decision:` marker says so. Prior art:
+  none found.
 - **D3, one slot per group, ordered: the shared probe first, own probes only after a pass. This
   answers RFC 4 plan epic 8's §9 point 3.** The group's loop is its slot: it is the only
   goroutine that calls `Health` for the group, so at most one probe runs at a time (R6). Each
@@ -503,10 +509,10 @@ internal/node/content/
   - After `Unregister`, no probe of the store's is sent, a probe of it in flight has returned and
     changed nothing, and with its group's last member gone, the loop has ended.
 - **Tests:** through `Syncer` and `Flow` over `codec.Store` on the in-memory store, under E2's
-  wrapper, in E3's bubble (kinds 2, 3 and 1). Probes are counted by a rule on `Op: "health"`,
-  injected before every other rule so its `When` sees every call, which records each call's
-  entry time and direction and returns false: the recording wrapper that passes every call
-  through, never answering (`CLAUDE.md`, "Writing tests"). Backend calls of a refused transfer
+  wrapper, in E3's bubble (kinds 2, 3 and 1). Probes are recorded by a wrapper over each
+  registered `Store` that records each `Health` call's store, direction, entry and return time and
+  passes the call through, never answering (`CLAUDE.md`, "Writing tests"); the same wrapper holds
+  a probe ignoring its `ctx` where a row needs a backend that does not honour cancellation. Backend calls of a refused transfer
   are counted the same way on `put` and `get`. One helper over that record asserts no two
   entries of a group and direction overlap, and every probe test calls it (R6).
   - RFC 3 §7.2's "§2.8 refusal contained" (catches a refusal that queues, or one that refuses the
