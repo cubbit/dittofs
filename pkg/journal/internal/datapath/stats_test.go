@@ -140,14 +140,21 @@ func driveStats(t *testing.T) []statsScenario {
 	// An operator's acknowledgement of an unread record drops its extent:
 	// data lost when the bytes were the client's, repairable when a fill
 	// placed them.
-	for _, offloaded := range []bool{false, true} {
+	for _, ack := range []struct {
+		name      string
+		offloaded bool
+		kind      format.Kind
+	}{
+		{"acknowledged", false, format.KindWrite},
+		{"acknowledged offloaded", true, format.KindFill},
+	} {
 		// The acknowledgement repacks the record's segment, which draws the
 		// repack reserve.
 		c, _ := newTestCore(t, func(o *coreOptions) { o.targets = segment.Targets{Content: 2 * testStreams, Reserve: 1} })
 		s := mustShare(t, c, 1)
 		f := testFile(1)
 		const size = 4096
-		if offloaded {
+		if ack.offloaded {
 			if err := c.Fill(ctx, s, f, 0, ff(size), ver(0), ver(1)); err != nil {
 				t.Fatalf("Fill: %v", err)
 			}
@@ -156,13 +163,9 @@ func driveStats(t *testing.T) []statsScenario {
 		}
 		syncFiles(t, c, f)
 		placed := recordOf(t, c, f, 0).Record
-		kind := format.KindWrite
-		if offloaded {
-			kind = format.KindFill
-		}
 		ref := unread.Ref{
 			SegmentRange: core.SegmentRange{Segment: placed.Segment, Off: int64(placed.Offset),
-				Len: format.RecordSize(kind, size)},
+				Len: format.RecordSize(ack.kind, size)},
 			Kind: unread.Content,
 			File: f,
 		}
@@ -171,13 +174,9 @@ func driveStats(t *testing.T) []statsScenario {
 		if _, err := c.Acknowledge(ctx, []core.SegmentRange{ref.SegmentRange}, false); err != nil {
 			t.Fatalf("Acknowledge: %v", err)
 		}
-		name := "acknowledged"
-		if offloaded {
-			name = "acknowledged offloaded"
-		}
 		// The repack drew the reserve: read the figures once the pool made it again.
 		waitIn(t, 5*time.Second, "the repack reserve to be made again", func() bool { return c.Stats().RepackReserveBytes > 0 })
-		out = append(out, statsScenario{name, c.Stats()})
+		out = append(out, statsScenario{ack.name, c.Stats()})
 	}
 
 	// A byte flipped in a synced record drops it as a corrupt loss.
