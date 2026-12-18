@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -271,14 +272,14 @@ func (p *pool) join(s *store, i int) {
 // loop with its last member, and returns once the store's probe in flight,
 // cancelled, and an ended loop have returned; the probe's result is dropped.
 func (p *pool) Unregister(id syncer.StoreID) error {
-	waits, err := p.unregister(id)
+	waits, ended, err := p.unregister(id)
 	for _, w := range waits {
 		<-w
 	}
-	if len(waits) > 0 {
+	if len(ended) > 0 {
 		p.mu.Lock()
-		for k, e := range p.ending {
-			if slices.Contains(waits, e) {
+		for k, e := range ended {
+			if p.ending[k] == e {
 				delete(p.ending, k)
 			}
 		}
@@ -288,19 +289,19 @@ func (p *pool) Unregister(id syncer.StoreID) error {
 }
 
 // unregister drops store id under p.mu and returns what Unregister waits on
-// once it released the lock.
-func (p *pool) unregister(id syncer.StoreID) ([]<-chan struct{}, error) {
+// once it released the lock, and the ends it put in ending, by key.
+func (p *pool) unregister(id syncer.StoreID) ([]<-chan struct{}, map[groupKey]<-chan struct{}, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed.Load() {
-		return nil, errClosed()
+		return nil, nil, errClosed()
 	}
 	s, ok := p.stores[id]
 	switch {
 	case !ok:
-		return nil, fmt.Errorf("syncer: %w: store %d is not registered", remote.ErrInvalid, id)
+		return nil, nil, fmt.Errorf("syncer: %w: store %d is not registered", remote.ErrInvalid, id)
 	case len(s.flows) > 0:
-		return nil, fmt.Errorf("syncer: %w: store %q has %d flows open", remote.ErrInvalid, s.name, len(s.flows))
+		return nil, nil, fmt.Errorf("syncer: %w: store %q has %d flows open", remote.ErrInvalid, s.name, len(s.flows))
 	}
 	delete(p.stores, id)
 	// An emptied group leaves the map at once, its ended kept in ending
@@ -308,6 +309,7 @@ func (p *pool) unregister(id syncer.StoreID) ([]<-chan struct{}, error) {
 	// new group whose first probe waits for the old loop's cancelled call, so
 	// the key never has two probes in flight in one direction.
 	var waits []<-chan struct{}
+	ended := make(map[groupKey]<-chan struct{})
 	for i, h := range p.halves {
 		h.removeStore(s)
 		g := s.groups[i]
@@ -321,11 +323,11 @@ func (p *pool) unregister(id syncer.StoreID) ([]<-chan struct{}, error) {
 			close(g.stop)
 			waits = append(waits, g.ended)
 			if s.probe != (syncer.ProbeKey{}) {
-				p.ending[k] = g.ended
+				p.ending[k], ended[k] = g.ended, g.ended
 			}
 		}
 	}
-	return waits, nil
+	return waits, ended, nil
 }
 
 func (p *pool) OpenFlow(id syncer.StoreID, background bool) (syncer.Flow, error) {
@@ -349,9 +351,10 @@ func (p *pool) OpenFlow(id syncer.StoreID, background bool) (syncer.Flow, error)
 // Close stops accepting work, refuses every queued transfer as closed, stops
 // every probe loop, and returns once no caller is inside the syncer, no
 // registry call is under way and no probe runs; the transfers already running
-// finish. A syncer never closed keeps its probe loops running. A second Close is a call after
-// Close and is refused. Close called from inside a transfer call or a Fetch
-// loop body deadlocks, and a loop body that never ends holds it.
+// finish. A syncer never closed keeps its probe loops running. A second Close
+// is a call after Close and is refused. Close called from inside a transfer
+// call or a Fetch loop body deadlocks, and a loop body that never ends holds
+// it.
 func (p *pool) Close() error {
 	if !p.closed.CompareAndSwap(false, true) {
 		return errClosed()
@@ -362,9 +365,9 @@ func (p *pool) Close() error {
 	// caller that entered before the flag but has not queued yet is refused
 	// as closed when it does. The flows stay in the registry: a flow dies
 	// with its syncer.
-	// The probe loops stop too, each waiting for its probe in flight, so no
-	// probe runs once Close returns and the health snapshots stay as they
-	// are.
+	// The probe loops stop too, each waiting for its probe in flight, and
+	// Close waits for the loops an Unregister is still ending, so no probe
+	// runs once Close returns and the health snapshots stay as they are.
 	p.mu.Lock()
 	loops := map[*group]struct{}{}
 	for _, s := range p.stores {
@@ -381,9 +384,13 @@ func (p *pool) Close() error {
 			}
 		}
 	}
+	ending := slices.Collect(maps.Values(p.ending))
 	p.mu.Unlock()
 	for g := range loops {
 		<-g.ended
+	}
+	for _, e := range ending {
+		<-e
 	}
 	if p.inside.Load() == 0 {
 		p.release()
