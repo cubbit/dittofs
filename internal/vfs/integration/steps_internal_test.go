@@ -3,6 +3,7 @@ package integration
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
@@ -85,8 +86,8 @@ func TestStepRecorderKeepsOnlyTheOpenWindow(t *testing.T) {
 	all.add(second)
 
 	got := stepSamples{}
-	for name, s := range all {
-		got[name] = s.kept
+	for name, total := range all {
+		got[name] = total.kept
 	}
 
 	wantSteps(t, got, stepSamples{
@@ -223,8 +224,8 @@ func TestStepTotalsWired(t *testing.T) {
 		ops  string
 		msg  string
 	}{
-		{"engine-commit", n + 1, "fsyncs", "got 4099 engine-commit steps, want 4100 fsyncs"},
-		{"engine-commit", n - 1, "fsyncs", "got 4099 engine-commit steps, want 4098 fsyncs"},
+		{"engine-commit", n + 1, "fsyncs", fmt.Sprintf("got %d engine-commit steps, want %d fsyncs", n, n+1)},
+		{"engine-commit", n - 1, "fsyncs", fmt.Sprintf("got %d engine-commit steps, want %d fsyncs", n, n-1)},
 		{"engine-write", 64, "writes", "got 0 engine-write steps, want 64 writes"},
 	} {
 		err := steps.wired(c.name, c.want, c.ops)
@@ -481,12 +482,10 @@ func TestTimedTracer(t *testing.T) {
 // engine-write, must keep a name of its own, or the two are summed as one.
 func TestTimedTracerSpanNamedLikeAWrapperStep(t *testing.T) {
 	steps := openSteps()
-	inner := func(ctx context.Context, _ string, _ ...slog.Attr) (context.Context, func(error)) {
-		return ctx, func(error) {}
-	}
+	c := compose(t)
 
 	// Reads: 1 ms at the span's start, 4 ms at its end.
-	_, end := timedTracer(steps, inner)(t.Context(), "engine.write")
+	_, end := timedTracer(steps, c.Trace)(t.Context(), "engine.write")
 	end(nil)
 
 	wantSteps(t, steps.closeWindow(), stepSamples{"span-engine-write": {3 * time.Millisecond}})

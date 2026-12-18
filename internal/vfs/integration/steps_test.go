@@ -148,7 +148,7 @@ func (s *stepRecorder) closeWindow() stepSamples {
 // length while step-<name>-n stays exact. A step under the bound keeps every
 // sample and reports exactly what keeping all of them did: B5 and B7 record
 // 512 commits a run at -benchtime=1x, as their suite runs them. B9's busy
-// steps, up to hundreds of thousands of samples a run (207853 store-view
+// steps, up to hundreds of thousands of samples a run (207,853 store-view
 // samples in one unstable run), report the percentiles of the sample, whose
 // rank at p99 is off by about 0.16 percent, one standard error. Overturned
 // by a p99 that moves between runs of one host by more than the benchmark's
@@ -164,8 +164,9 @@ const stepSeed = 1
 type stepTotals map[string]*stepTotal
 
 // stepTotal is one step of a run: how many samples it had, and the ones kept.
-// Each step picks from its own source, so the order the steps are added in
-// does not change which samples are kept.
+// Each step has its own generator, so the order the steps are added in does
+// not change which samples are kept. All are seeded with stepSeed, so steps
+// with the same count keep samples at the same positions.
 type stepTotal struct {
 	n    int
 	kept []time.Duration
