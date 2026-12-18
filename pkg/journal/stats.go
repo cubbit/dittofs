@@ -452,6 +452,11 @@ type Counters struct {
 	// one succeeds.
 	UnlinkFailures uint64
 
+	// AcknowledgedExtentsDataLoss is the number of extents dropped by an
+	// operator's acknowledgement of an unread range with their offloaded bit
+	// unset, and AcknowledgedExtentsRepairable the number with it set.
+	AcknowledgedExtentsDataLoss, AcknowledgedExtentsRepairable uint64
+
 	// The descriptor counters of RFC 1 §7.4, by the kind of open: opens made
 	// past the bound because no descriptor under it could be closed, and
 	// opens the system refused.

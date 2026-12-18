@@ -313,6 +313,10 @@ func (d *Durability) loseMoved(ctx context.Context, l Loss, moved []core.Segment
 		d.corruptDataLoss++
 	case l.Reason == core.LossCorrupt:
 		d.corruptRepairable++
+	case l.Reason == core.LossAcknowledged && !l.Offloaded:
+		d.ackDataLoss++
+	case l.Reason == core.LossAcknowledged:
+		d.ackRepairable++
 	case l.Reason == core.LossStale:
 		d.stale++
 	case l.Reason == core.LossSuperseded:

@@ -15,6 +15,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
 	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
+	"github.com/cubbit/dittofs/pkg/journal/internal/unread"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 )
 
@@ -136,6 +137,49 @@ func driveStats(t *testing.T) []statsScenario {
 		out = append(out, statsScenario{"unlink failure", c.Stats()})
 	}
 
+	// An operator's acknowledgement of an unread record drops its extent:
+	// data lost when the bytes were the client's, repairable when a fill
+	// placed them.
+	for _, offloaded := range []bool{false, true} {
+		// The acknowledgement repacks the record's segment, which draws the
+		// repack reserve.
+		c, _ := newTestCore(t, func(o *coreOptions) { o.targets = segment.Targets{Content: 2 * testStreams, Reserve: 1} })
+		s := mustShare(t, c, 1)
+		f := testFile(1)
+		const size = 4096
+		if offloaded {
+			if err := c.Fill(ctx, s, f, 0, ff(size), ver(0), ver(1)); err != nil {
+				t.Fatalf("Fill: %v", err)
+			}
+		} else {
+			mustWrite(t, c, s, f, 0, make([]byte, size))
+		}
+		syncFiles(t, c, f)
+		placed := recordOf(t, c, f, 0).Record
+		kind := format.KindWrite
+		if offloaded {
+			kind = format.KindFill
+		}
+		ref := unread.Ref{
+			SegmentRange: core.SegmentRange{Segment: placed.Segment, Off: int64(placed.Offset),
+				Len: format.RecordSize(kind, size)},
+			Kind: unread.Content,
+			File: f,
+		}
+		c.Unread().Mark(ref)
+		waitIn(t, 5*time.Second, "the pool to settle at its targets", func() bool { return c.Stats().SparesReady })
+		if _, err := c.Acknowledge(ctx, []core.SegmentRange{ref.SegmentRange}, false); err != nil {
+			t.Fatalf("Acknowledge: %v", err)
+		}
+		name := "acknowledged"
+		if offloaded {
+			name = "acknowledged offloaded"
+		}
+		// The repack drew the reserve: read the figures once the pool made it again.
+		waitIn(t, 5*time.Second, "the repack reserve to be made again", func() bool { return c.Stats().RepackReserveBytes > 0 })
+		out = append(out, statsScenario{name, c.Stats()})
+	}
+
 	// A byte flipped in a synced record drops it as a corrupt loss.
 	{
 		c, seam := newTestCore(t, func(o *coreOptions) { o.segmentCap = 4 << 20 })
@@ -221,17 +265,19 @@ func driveStats(t *testing.T) []statsScenario {
 // counters the condition names, read through Core.Stats, and no other.
 func TestStatsMetricsMoveOnTheirCondition(t *testing.T) {
 	want := map[string][]string{
-		"writes":            {"WrittenBytes", "FilledBytes", "Syncs"},
-		"stale fill":        {"WrittenBytes", "FillRefused"},
-		"index bound":       {"WrittenBytes", "IndexRefusals"},
-		"share limit":       {"WrittenBytes", "ReservationRefused"},
-		"retire":            {"WrittenBytes", "FreedBytes", "DoubleRetires"},
-		"unlink failure":    {"WrittenBytes", "UnlinkFailures"},
-		"corrupt":           {"WrittenBytes", "Syncs", "CorruptExtentsDataLoss"},
-		"corrupt offloaded": {"FilledBytes", "Syncs", "CorruptExtentsRepairable"},
-		"sync failure":      {"WrittenBytes", "Syncs", "SyncFailures", "SyncReappendedBytes"},
-		"read-only":         {"WrittenBytes", "ReservationRefused"},
-		"headroom":          {"WrittenBytes", "HeadroomDraws"},
+		"writes":                 {"WrittenBytes", "FilledBytes", "Syncs"},
+		"stale fill":             {"WrittenBytes", "FillRefused"},
+		"index bound":            {"WrittenBytes", "IndexRefusals"},
+		"share limit":            {"WrittenBytes", "ReservationRefused"},
+		"retire":                 {"WrittenBytes", "FreedBytes", "DoubleRetires"},
+		"unlink failure":         {"WrittenBytes", "UnlinkFailures"},
+		"corrupt":                {"WrittenBytes", "Syncs", "CorruptExtentsDataLoss"},
+		"corrupt offloaded":      {"FilledBytes", "Syncs", "CorruptExtentsRepairable"},
+		"acknowledged":           {"WrittenBytes", "Syncs", "AcknowledgedExtentsDataLoss", "RepackedBytes", "FreedBytes"},
+		"acknowledged offloaded": {"FilledBytes", "Syncs", "AcknowledgedExtentsRepairable", "RepackedBytes", "FreedBytes"},
+		"sync failure":           {"WrittenBytes", "Syncs", "SyncFailures", "SyncReappendedBytes"},
+		"read-only":              {"WrittenBytes", "ReservationRefused"},
+		"headroom":               {"WrittenBytes", "HeadroomDraws"},
 	}
 	for _, sc := range driveStats(t) {
 		v := reflect.ValueOf(sc.s.Counters)
@@ -289,7 +335,6 @@ var statsUnserved = map[string]string{
 	"Counters.OfferedBytes":      "no scenario here drives an offer; the offload tests raise it through the pass that offers, TestOffload_ReportBelowHalfTheHeadroomAppendsNoRecord among them, outside these scenarios",
 	"Counters.MarkedBytes":       "no scenario here drives a report; the offload tests raise it through the marks a report makes, TestOffload_ReportBelowHalfTheHeadroomAppendsNoRecord among them, outside these scenarios",
 	"Counters.ReleasedBytes":     "release is not built yet",
-	"Counters.RepackedBytes":     "no core fixture here runs a repack; the pass's tests in internal/reclaim drive it through the core, so this mapping is checked outside these scenarios",
 	"PinnedSegments":             "the offer's pins set it, and no scenario drives an offer; TestOffload_PinCountReturnsToZero raises it, outside these scenarios",
 	"SuspectSegments":            "the unread set keeps it, and no scenario drives an unread record; TestOffload_UnreadRecordTriedApart raises it, outside these scenarios",
 	"Recovery":                   "recovery reporting is not in the core's figures",
@@ -301,7 +346,6 @@ var statsUnserved = map[string]string{
 	"Counters.SupersededExtents": "needs a superseded loss; the durability layer's tests drive it; no core fixture drives it here, so the Core.Stats mapping of it is unchecked",
 	"Counters.SpareRefusals":     "needs a roll with no spare ready; the pool's tests drive it; no core fixture drives it here, so the Core.Stats mapping of it is unchecked",
 	"Counters.SegmentReopens":    "needs a closed descriptor reopened; the descriptor tests drive it; no core fixture drives it here, so the Core.Stats mapping of it is unchecked",
-	"RepackReserveBytes":         "the test core's pool targets no repack reserve",
 	"HeadroomSparesShort":        "zero once the pool has settled, which every scenario waits for; the pool's own test drives the nonzero reading, so the Core.Stats mapping of it is unchecked",
 	"ReconcileSpares":            "no core fixture opens over a counted range, so no reconcile record draws the class; the pool's own tests drive the ready count and the core's mapping reads the pool's counter it is wired to",
 	"ReconcileSparesTarget":      "the test core's pool targets no reconcile spare; the open's buildTargets sets one, and TestStatsServesThePoolsTargets covers the mapping",
