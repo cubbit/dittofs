@@ -173,11 +173,15 @@ func (fs *Filesystem) pause() {
 // holes under the pending writes, as the existence commit does, if a client
 // is seen judging a file by its space used before its writes commit.
 //
-// decision: the times and the version are the later of the overlay's and the
+// decision: ctime and the version are the later of the overlay's and the
 // record's, not the overlay's alone: a metadata change committed after a
 // staged write stamps the record later than the overlay, and the overlay's
-// would move ctime and the change attribute backward. An explicit mtime is
-// not overtaken by it, as SetAttr commits the writes staged before it first.
+// would move ctime and the change attribute backward. Modify is the
+// overlay's when a pending operation moved it, even past a time a client set
+// in the future, as a write sets it to now (RFC 7 §9.5): no metadata change
+// but an explicit set moves Modify, and SetAttr commits the writes staged
+// before one first, so a pending operation's time is the newest. A clock
+// stepped back can therefore move Modify back.
 // Overturned once metadata changes draw from the engine's version counter and
 // are replayed by the overlay in order.
 //
@@ -202,7 +206,10 @@ func withOverlay(f vfs.File, o Overlay, pending bool) vfs.File {
 		f.Size = max(f.Size, o.Size)
 	}
 	f.Charged = min(charged, f.Size)
-	f.Modify, f.Change = later(f.Modify, o.Mtime), later(f.Change, o.Ctime)
+	if !o.Mtime.IsZero() {
+		f.Modify = o.Mtime
+	}
+	f.Change = later(f.Change, o.Ctime)
 	f.Version = entity.MaxVersion(o.Version, entity.VersionOf(f.Version.Counter()+uint64(o.Above(f.Applied))))
 	return f
 }

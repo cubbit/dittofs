@@ -448,7 +448,13 @@ func (s *existState) apply(op PendingOp) error {
 	default:
 		return fileFailed(merrs.NewInvalidArgumentError(fmt.Sprintf("unknown operation %d", op.Kind)))
 	}
-	s.f.Modify, s.f.Change = later(s.f.Modify, op.Mtime), later(s.f.Change, op.Ctime)
+	// An operation that moves Modify sets it to its own time, as POSIX has a
+	// write set it to now, even past a time a client set in the future: every
+	// operation staged before an explicit set committed first (RFC 7 §9.5).
+	if !op.Mtime.IsZero() {
+		s.f.Modify = op.Mtime
+	}
+	s.f.Change = later(s.f.Change, op.Ctime)
 	s.f.Applied = entity.MaxVersion(s.f.Applied, op.Version)
 	return nil
 }

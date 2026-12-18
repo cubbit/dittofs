@@ -396,7 +396,7 @@ func removePhase1(tx kv.Txn, share entity.ShareID, file entity.FileID, epoch uin
 	was := f.Version
 	f.Applied = op.Version
 	if op.Suspend&entity.TimeModify == 0 {
-		f.Modify = later(f.Modify, op.Time)
+		f.Modify = op.Time // its own time, as a write sets it (RFC 7 §9.5)
 	}
 	f.Change = later(f.Change, op.Time)
 	f.Version = nextFileVersion(tx, entity.MaxVersion(f.Version, f.Applied))
