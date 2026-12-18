@@ -20,12 +20,13 @@ Decisions checked against: the palace, the RFCs, `.planning/` and the code's mar
 once the ones several lenses found are merged, in 8 epics of about 11.5 man-days. docs-7 was
 refuted in review.
 
-The worst is documentation: five passages of `docs/internals/smb-protocol.md` describe the
-deleted v1 adapter (its handlers, credit windows and config keys) as the code that runs today. Next come tests that cannot fail: two refusal rows that
-another check refuses first, and a freshness test whose seed fails for the wrong reason. The
-codec generator has two checks that fail open on tag layouts no type uses yet, and `FuzzRecord`,
-the fuzz target of the first parser a client reaches, never runs past its seeds. The rest is
-small: names, duplicated helpers and comments that drifted.
+The worst is documentation: five passages of `docs/internals/smb-protocol.md` describe the deleted
+v1 adapter (its handlers, credit windows and config keys) as the code that runs today. Next come
+tests that cannot fail: two refusal rows that would still pass, through another check, with the
+maximum check they test removed, and a freshness test whose seed fails for the wrong reason. The
+codec generator has two checks that fail open on tag layouts no type uses yet, and `FuzzRecord`, the
+fuzz target of the first parser a client reaches, never runs past its seeds. The rest is small:
+names, duplicated helpers and comments that drifted.
 
 Healthy: framing, the header and chain walk, the reply size cap and admission held up under the
 security read; the module records 16 `decision:` and 3 `ponytail:` markers; both fuzz targets
@@ -89,9 +90,8 @@ check against an oracle of their own. Every lens ran.
 
 ### security
 
-- **security-1** (low) `internal/adapter/smb/wire`: an unbounded-length class finding, latent on
-  the builds released today. Its path, evidence and fix go to a maintainer privately, as
-  `REVIEW.md` §2 says. Verified: confirmed.
+- **security-1** (low) `internal/adapter/smb/wire`: an unbounded-length class finding. Its path,
+  evidence and fix go to a maintainer privately, as `REVIEW.md` §2 says. Verified: confirmed.
 
 ### tests
 
@@ -100,8 +100,9 @@ check against an oracle of their own. Every lens ran.
   maximum" (65 dialects) are refused by the maximum check today (`Chain` and `Next` check it
   first, codec.go:296 and :162), but both also claim more data than the 162-byte body holds, so
   with that check removed `errOffset` (the contexts) and `errBody` (the dialects) refuse them
-  instead, and the loop only checks `err == nil`. Why: remove the decode-side maximum checks, the bound on what a peer can make
-  the server allocate, and both rows stay green (`CLAUDE.md`, "A test must be able to fail").
+  instead, and the loop only checks `err == nil`. Why: remove the decode-side maximum checks,
+  the bound on what a peer can make the server allocate, and both rows stay green (`CLAUDE.md`,
+  "A test must be able to fail").
   Fix: give each input the bytes its claim needs, export the sentinels through
   `export_test.go`, and assert `errors.Is(err, wire.ErrMax)` per row. Verified: confirmed against
   the golden bytes: 17 × 8 = 136 is more than the 114 bytes left, and 130 more than 126.
@@ -191,9 +192,9 @@ check against an oracle of their own. Every lens ran.
   caller must do once those readers exist. Also: slop-2. Verified: confirmed, narrowed: the
   plan reference on line 99 is known (#5259 point 5).
 - **docs-11** (low) `internal/adapter/smb/wire/gen/gen.go:126`: the generator's doc says every
-  declared struct gets the full codec (main.go:1 reads the same way, more softly); only tagged structs and the ones they
-  hold do, and a held struct gets no `DecodeWire` or `EncodeWire`. Fix: say so. Verified:
-  confirmed.
+  declared struct gets the full codec (main.go:1 reads the same way, more softly); only tagged
+  structs and the ones they hold do, and a held struct gets no `DecodeWire` or `EncodeWire`. Fix:
+  say so. Verified: confirmed.
 - **docs-13** (low) `internal/adapter/smb/wire/header.go:1`: wire's package doc leaves out the
   codec runtime, the package's largest file, and the generator. Fix: a `wire/doc.go` covering
   framing, the header codec, the runtime and `gen/`. Also: structure-9. Verified: confirmed.
@@ -340,8 +341,8 @@ returns nothing. Depends on: none. Parallel: yes.
 
 ### E2: Security (a board draft)
 
-One latent finding of the unbounded-length class in `internal/adapter/smb/wire`; its details are
-in the board draft. Findings: security-1. Acceptance: in the draft. Depends on: none.
+One finding of the unbounded-length class in `internal/adapter/smb/wire`; its details are in the
+board draft. Findings: security-1. Acceptance: in the draft. Depends on: none.
 Parallel: yes.
 
 ### E3: Wire decoding tests that can fail, and fuzzing past the seeds
@@ -373,8 +374,9 @@ A contributor's first map of the adapter leads to files that do not exist, and t
 dialect sections give defaults and config keys the code and RFC 22 contradict. Findings: docs-1,
 docs-2, docs-3, docs-5, docs-6, docs-4, docs-8. Acceptance:
 `rg -n 'internal/adapter/smb/(handlers|session|pending|response\.go|dispatch\.go)' docs/internals/smb-protocol.md docs/internals/acl-design.md`
-returns nothing (the RFCs' snapshot rows and `architecture.md`'s bannered section keep theirs); `rg -n 'min_dialect|max_dialect' docs/internals/smb-protocol.md` returns
-nothing; every "DittoFS implements" sentence about an unserved command sits under a design
+returns nothing (the RFCs' snapshot rows and `architecture.md`'s bannered section keep theirs);
+`rg -n 'min_dialect|max_dialect' docs/internals/smb-protocol.md`
+returns nothing; every "DittoFS implements" sentence about an unserved command sits under a design
 banner or says "the design". Depends on: none. Parallel: yes.
 
 ### E6: Comments and doc comments that no longer match the code
