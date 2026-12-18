@@ -386,12 +386,18 @@ func (e *Encrypts) signal() {
 // longer exists. A namespace that exists and holds no encrypts is an error,
 // so it is answered as encrypting and retried rather than read as false.
 func (e *Encrypts) read(ctx context.Context, ns entity.NamespaceID) (v, gone bool, err error) {
-	row, found, err := e.cp.Setting(ctx, entity.SettingScope{Kind: entity.ScopeNamespace, ID: ns}, KeyEncrypts)
+	return readEncrypts(ctx, e.cp, ns)
+}
+
+// readEncrypts is ns's bound encrypts as cp holds it; gone when ns has no
+// record, and an error when ns holds no encrypts or one not true or false.
+func readEncrypts(ctx context.Context, cp NamespaceReader, ns entity.NamespaceID) (v, gone bool, err error) {
+	row, found, err := cp.Setting(ctx, entity.SettingScope{Kind: entity.ScopeNamespace, ID: ns}, KeyEncrypts)
 	if err != nil {
 		return false, false, err
 	}
 	if !found {
-		_, exists, err := e.cp.Namespace(ctx, ns)
+		_, exists, err := cp.Namespace(ctx, ns)
 		switch {
 		case err != nil:
 			return false, false, err

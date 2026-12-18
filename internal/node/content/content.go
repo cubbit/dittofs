@@ -49,6 +49,9 @@ type Params struct {
 	// replaces that field of the settings Journal gives the device; the
 	// other fields, and a device named in no entry, keep Journal's.
 	JournalSettings map[string]journal.Settings
+	// Configs are the store configurations NewOffload builds the offload
+	// path's wiring over, one chain and provider each; Compose reads none.
+	Configs []StoreConfig
 }
 
 // Compose builds open state over p.Store and returns it with the engine's
