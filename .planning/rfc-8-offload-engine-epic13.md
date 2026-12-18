@@ -171,7 +171,7 @@ tests can cite them. "§6.1.1" is RFC 8's unless another RFC is named; "(as amen
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R31 | A source is registered before `Start`, its `Limits` fixed for its life, and dispatch begins at `Start` | MUST | §6.1.1 | T13.1 |
-| R32 | `SetTenant` adds a tenant, running its source's `Rebuild` for it, whose posts take the tenant's reservation, so a tenant the node gains has its work rebuilt; or changes a tenant live, its weight, backoff and pause applying without a restart; it refuses a `Weight` below 1, a `BackoffMin` not positive and a `BackoffMax` below `BackoffMin` with an error naming the field (D10) | MUST | §6.1.1, §13 E23 | T13.1, T13.3, T13.5 |
+| R32 | `SetTenant` adds a tenant, running its source's `Rebuild` for it, so a tenant the node gains has its work rebuilt; or changes a tenant live, its weight, backoff and pause applying without a restart; it refuses a `Weight` below 1, a `BackoffMin` not positive and a `BackoffMax` below `BackoffMin` with an error naming the field (D10) | MUST | §6.1.1, §13 E23 | T13.1, T13.3 |
 | R33 | `CancelTenant` drops the tenant's entries and cancels its runs, so no entry of the tenant is dispatched once it returns, and refuses the tenant's posts until `SetTenant`; a cancel during the tenant's `Rebuild` wins | MUST | §6.1.1, §2.3 | T13.5 |
 | R34 | A `StopTenant` result acts as `CancelTenant` for its item's tenant | MUST | §6.1.1 | T13.5 |
 | R35 | `WaitTenant` returns once every run of the tenant in flight at the call has returned | MUST | §6.1.1, §2.3 | T13.5 |
@@ -545,7 +545,7 @@ docs/internals/rfcs/rfc-8-engine.md   this pull request: §6.1.1's Stats gains R
 **Subtask T13.5 estimate: 4.5 man-days.**
 
 - **Track:** A. **Depends on:** T13.1.
-- **Covers:** R7, R27, R28, R29, R32, R33, R34, R35, R38.
+- **Covers:** R7, R27, R28, R29, R33, R34, R35, R38.
 - **Deliverables:** in `tenant.go`, each tenant's reservation by R27, recomputed when a tenant is
   added, changed or cancelled; a post for an absent key past it dropped and counted in `Dropped`;
   `SetTenant` refusing what D13 refuses and evicting what it shrinks; the posts a tenant's
@@ -578,7 +578,7 @@ docs/internals/rfcs/rfc-8-engine.md   this pull request: §6.1.1's Stats gains R
   a tenant's `Rebuild` held while its source posts the same key twice and then twice its
   reservation in new keys: once released, one entry for the repeated key and the tenant at its
   reservation, the rest counted in `Dropped` (catches staging that holds more than the
-  reservation, D10); `Total` + 1 tenants of equal weight, and a reweighting whose floors would pass `Total`, each
+  reservation, R28, D10); `Total` + 1 tenants of equal weight, and a reweighting whose floors would pass `Total`, each
   refused (catches reservations past the total, R29); `Total` 12 and four tenants of equal weight
   added one at a time, each filled before the next is added, no run in flight: the source's entries
   never above 12 and the dropped excess counted (catches an eviction left out, R29, D13); a tenant with entries and runs in flight,
