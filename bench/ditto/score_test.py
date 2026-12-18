@@ -982,8 +982,9 @@ class BigListSelection(unittest.TestCase):
         finally:
             shutil.rmtree(work)
 
-    def test_an_unmeasured_area_shows_no_figures(self):
-        """A list naming 30g:1 alone: the area is not measured, and its measured 30g:1 is not shown."""
+    def test_an_unmeasured_area_shows_no_figures_and_keeps_its_points(self):
+        """A list naming 30g:1 alone: the area is not measured and its measured 30g:1 is not shown,
+        but the night stores it, as it stores every point it measured."""
         work = tempfile.mkdtemp()
         try:
             night = competitor_night(work, "2026-11-11", systems=("s3fs",), v41=False)
@@ -994,7 +995,11 @@ class BigListSelection(unittest.TestCase):
             with open(os.path.join(night, "big_list"), "w") as f:
                 f.write("30g:1\n")
             out, extra = score(night)
-            self.assertEqual(extra["figures"]["s3fs"]["unmeasured"], ["large sequential writes"])
+            fig = extra["figures"]["s3fs"]
+            self.assertEqual(fig["unmeasured"], ["large sequential writes"])
+            self.assertIn("bigwrite-30g-t1", fig["points"])
+            seq, rnd, files = (fig["areas"][a] for a in ("sequential", "random", "small files"))
+            self.assertAlmostEqual(fig["score"], (seq * rnd * files) ** (1 / 3), places=9)
             self.assertIn("Large sequential writes not measured", out.splitlines())
             self.assertNotIn("30G, 1 thread n/a", out)
         finally:

@@ -611,7 +611,6 @@ def score_comparison(cmp_name, values, meta, steps, repeats, dropped, not_run=fr
                        "repeat_ratios": [perf(d[r]) / perf(b[r]) for r in repeats]}
     loose = os.environ.get("SMOKE") == "yes" and cmp.get("kind") == "nfs" and bool(cmp.get("points"))
     unmeasured = [] if loose else [a for a, names in cmp.get("points", {}).items() if not_run & set(names)]
-    points = {n: p for n, p in points.items() if p["area"] not in unmeasured}
     for a, names in cmp.get("points", {}).items():
         for name in names:
             if loose or a in unmeasured:
