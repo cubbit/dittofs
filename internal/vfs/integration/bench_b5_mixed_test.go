@@ -96,6 +96,10 @@ func benchB5MixedWith(b *testing.B, k int) {
 		b.Fatalf("bench: the content to overwrite: %v", err)
 	}
 
+	// Best effort: the rolls of the timed appends set the pool to work again,
+	// and that work is part of what the run measures.
+	c.settlePool(b)
+
 	var (
 		writes, fsyncs []time.Duration
 		window         time.Duration

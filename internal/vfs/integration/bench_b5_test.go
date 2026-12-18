@@ -63,6 +63,9 @@ func benchB5Append(b *testing.B) {
 	data := make([]byte, mib)
 
 	c.fill(b, mib)
+	// Best effort: the rolls of the timed appends set the pool to work again,
+	// and that work is part of what the run measures.
+	c.settlePool(b)
 
 	var fsyncs []time.Duration
 
@@ -187,6 +190,10 @@ func benchB5AppendInterval(b *testing.B) {
 	ctx := b.Context()
 	data := make([]byte, mib)
 
+	// Best effort: the rolls of the timed appends set the pool to work again,
+	// and that work is part of what the run measures.
+	c.settlePool(b)
+
 	b.ResetTimer()
 
 	for i := range b.N {
@@ -265,6 +272,7 @@ func benchB5Overwrite(b *testing.B) {
 	}
 
 	c.awaitSizes(b, b5Bursts*mib, 30*time.Second+10*benchExistenceAge)
+	c.settlePool(b)
 
 	var fsyncs []time.Duration
 

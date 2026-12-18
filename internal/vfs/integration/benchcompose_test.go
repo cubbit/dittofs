@@ -58,6 +58,9 @@ type bench struct {
 	counts *kv.Counting
 	txns   *txnRecord    // the committed transactions, classified by the keys they wrote
 	steps  *stepRecorder // the time of each step of a call, while a window is open
+	// poolIdle waits for the journal's spare pool to write nothing in the
+	// background (nodeComposition.awaitPoolIdle).
+	poolIdle func(context.Context) error
 }
 
 // composeBench builds the benchmark composition, with existence age age, and
@@ -113,13 +116,14 @@ func composeBenchOn(
 	store := nc.store
 
 	c := &bench{
-		fs:     nc.fs,
-		e:      nc.e,
-		store:  store,
-		share:  nc.share,
-		counts: store.Counts,
-		txns:   rec,
-		steps:  steps,
+		fs:       nc.fs,
+		e:        nc.e,
+		store:    store,
+		share:    nc.share,
+		counts:   store.Counts,
+		txns:     rec,
+		steps:    steps,
+		poolIdle: nc.awaitPoolIdle,
 	}
 	c.signIn(b)
 
@@ -433,4 +437,26 @@ func togetherWithin(
 	}
 
 	return nil
+}
+
+// settlePool waits, before a benchmark's timer starts, until the journal's
+// spare pool writes nothing in the background, so the timed calls do not
+// share the device with the pool making and conditioning the spares the
+// composition asked for. It logs how long the wait took, and fails the
+// benchmark when the pool did not settle in time.
+//
+// decision: composeBench does not settle the pool itself: a benchmark calls
+// settlePool after its last untimed write, which can take spares and set the
+// pool to work again. B9 does not call it: its runs keep the setup they were
+// compared on, and moving it to a settled pool is a change of its own.
+func (c *bench) settlePool(b *testing.B) {
+	b.Helper()
+
+	start := time.Now()
+
+	if err := c.poolIdle(b.Context()); err != nil {
+		b.Fatalf("bench: spare pool: %v", err)
+	}
+
+	b.Logf("bench: spare pool idle after %v", time.Since(start))
 }
