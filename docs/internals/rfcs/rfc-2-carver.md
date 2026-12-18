@@ -1686,8 +1686,8 @@ chunks with the same hashes.
 
 The first row of each pair is what matters, because a real pass hashes what it
 cuts: the fix is worth about **1.4×** on the server CPU and more on arm64. After
-it, BLAKE3 is **97%** of the pass (96% on arm64), so there is no point optimising
-the chunker further. The machines differ because the EPYC's gear hash is about
+it, BLAKE3 is **97%** of the pass (96% on arm64), so under A.1's masks there was
+no point optimising the chunker further. The machines differ because the EPYC's gear hash is about
 1.9× the M1's while its BLAKE3 is only about 1.3×; both ratios were measured.
 
 These figures were taken under A.1's masks, where every chunk ends about 30 KB past `Min`, so the
