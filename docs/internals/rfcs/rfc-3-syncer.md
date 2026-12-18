@@ -1316,7 +1316,7 @@ each direction on its own:
   failed probe, and after a first success while unhealthy, the syncer probes
   again at once rather than waiting an interval, so one spurious result costs a
   round trip, not an interval, and a dead or recovered store is still seen
-  within about one interval;
+  within [§8.5](#8.5%20Performance%20targets)'s bounds;
 - a direction also turns unhealthy when every transfer in it over a stated
   window ([§2.10](#2.10%20Two%20settings%2C%20and%20everything%20else%20fixed)) failed with an error that counts toward health ([§1.3](#1.3%20Interface)),
   although its probe passed — a store that answers the probe but refuses puts
@@ -1450,8 +1450,8 @@ whatever the load and however long it lasts.
 
 Each line also names the direction; a store unhealthy in both logs two outages.
 
-A refused call returns an error that names the store and wraps the probe's
-error, so the caller can tell an unhealthy store from a failed transfer without
+A refused call returns an error that names the store and wraps the direction's
+cause, so the caller can tell an unhealthy store from a failed transfer without
 logging its own diagnosis. A caller **SHOULD** log such an error at debug at
 most: the syncer's lines are the record of the outage.
 
@@ -2277,7 +2277,7 @@ recorded in absolute numbers.
 | B3 | a fetch's queue wait while another flow saturates uploads | p99 within one round |
 | B5 | throughput through the syncer on a real store | ≥ 95% of raw calls on the same store at the same pool size; below 90% is a regression |
 | — | peak memory per half | ≤ pool × the per-transfer figure of [§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound), plus 10% |
-| — | a failed store refused | within one probe interval plus the probe's bound |
+| — | a failed store refused | within one probe interval plus the probe's bound when probes fail at once, and plus four bounds when they hang |
 | — | a recovered store accepting work | within one probe interval |
 
 B4 is a count, not a speed, and is fully checked in CI.
