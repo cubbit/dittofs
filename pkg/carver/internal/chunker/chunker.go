@@ -50,7 +50,10 @@ func NextBoundary(s params.Settings, buf []byte, final bool) int {
 	shiftBefore, shiftAfter := uint(64-before), uint(64-after)
 
 	i := lo - 1
-	fp := warm(g, (*[window]byte)(buf[lo-window:lo]))
+	var fp uint64
+	for _, b := range buf[:lo] {
+		fp = fp<<1 + g[b]
+	}
 
 	for {
 		shift := shiftBefore
