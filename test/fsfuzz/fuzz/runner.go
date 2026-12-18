@@ -169,12 +169,14 @@ type Runner struct {
 	self     string
 	log      io.Writer
 
-	mu      sync.Mutex
-	workers map[string]*workerProc
-	attempt int
-	rounds  int // rounds since the last DittoFS share reset
-	known   *Known
-	mount   mountState // the option set both shares are mounted with
+	mu          sync.Mutex
+	workers     map[string]*workerProc
+	attempt     int
+	rounds      int // rounds since the last DittoFS share reset
+	known       *Known
+	mount       mountState // the option set both shares are mounted with
+	remounted   bool       // EnsureMount remounted for the last round
+	remountTime time.Duration
 }
 
 // mountState is what the runner believes both shares are mounted with. The
@@ -219,12 +221,14 @@ func (r *Runner) EnsureMount(opts map[string]string) error {
 	}
 	r.mu.Lock()
 	same := !r.mount.needs(opts)
+	r.remounted, r.remountTime = false, 0
 	r.mu.Unlock()
 	if same {
 		return nil
 	}
 	r.Close()
-	if err := r.hooks.Remount(opts); err != nil {
+	dur, err := timedRemount(r.hooks.Remount, opts, time.Now)
+	if err != nil {
 		// Try to put the fixed set back. If even that fails, the mounts are
 		// unknown: record no set, so the next round mounts again instead of
 		// trusting a mount that may not be there.
@@ -243,6 +247,7 @@ func (r *Runner) EnsureMount(opts map[string]string) error {
 	}
 	r.mu.Lock()
 	r.mount.done(opts)
+	r.remounted, r.remountTime = true, dur
 	r.mu.Unlock()
 	return nil
 }
@@ -822,13 +827,33 @@ type StepResult struct {
 
 // Result is one run of one plan.
 type Result struct {
-	Plan    *Plan
-	Dir     string
-	Steps   []StepResult
-	Diverge *Divergence
-	Known   []string // known divergences met and passed over
-	Err     error    // the run itself failed: fixture, setup, plan error
-	DutLog  string
+	Plan      *Plan
+	Dir       string
+	Steps     []StepResult
+	Diverge   *Divergence
+	Known     []string // known divergences met and passed over
+	Err       error    // the run itself failed: fixture, setup, plan error
+	DutLog    string
+	Duration  time.Duration // wall time of the whole round
+	Remount   time.Duration // time inside the remount hook (including its stop-lock wait)
+	Remounted bool          // the round remounted on a set change or retry after the mount was unknown
+}
+
+// timedRemount measures one remount hook call against now, so the measurement
+// logic is testable with an injected clock.
+func timedRemount(remount func(map[string]string) error, opts map[string]string, now func() time.Time) (time.Duration, error) {
+	start := now()
+	err := remount(opts)
+	return now().Sub(start), err
+}
+
+// applyRemountTiming copies the last EnsureMount's result onto res.
+func (r *Runner) applyRemountTiming(res *Result) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.remounted {
+		res.Remount, res.Remounted = r.remountTime, true
+	}
 }
 
 // Signature returns the divergence signature, or "".
@@ -846,6 +871,8 @@ func (r *Runner) Run(p *Plan) *Result {
 	dir := fmt.Sprintf("r%d-a%d", p.Round, r.attempt)
 	r.mu.Unlock()
 	res := &Result{Plan: p, Dir: dir}
+	start := time.Now()
+	defer func() { res.Duration = time.Since(start) }()
 	if err := r.ensureMount(p.MountOptions); err != nil {
 		eff := r.effectiveOptions(p.MountOptions)
 		// livenessKnown is false on NFS: its fixture cannot tell an
@@ -864,6 +891,7 @@ func (r *Runner) Run(p *Plan) *Result {
 		}
 		return res
 	}
+	r.applyRemountTiming(res)
 	defer func() {
 		if r.env.Proto != "nfs" {
 			if b, err := os.ReadFile("/proc/mounts"); err == nil {

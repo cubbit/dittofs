@@ -101,8 +101,10 @@ draw the client's mount options from the round's seed — generator 3 adds an ol
 `mfsymlinks`/`sfu` encodings under which SMB plans draw `symlink`, `readlink` and `mknod` —
 and prints them in the plan header (`mount-options=...`); both shares mount with the same set,
 and the set changes once per `MountEpoch` rounds so a run does not remount every round. At
-the end of a run the coverage of every option value the run's generator can draw is written
-to `fsfuzz-reports/mount-options.txt`, and its path is printed.
+the end of an uninterrupted run the coverage of every option value the run's generator can
+draw is written to `fsfuzz-reports/mount-options.txt`, and its path is printed. The same file records the
+median and p90 timings of same-set rounds, option-set changes and the remount hook.
+A round's JUnit `time` is its original run only, not any stability replay or minimisation.
 
 Test N is always the same plan for a generator version (`--gen`, default the newest). A
 diverging round is replayed three times; a stable one is minimised, and its report —
