@@ -68,6 +68,39 @@ func TestVersionFloor(t *testing.T) {
 	}
 }
 
+// The floor reads every bucket: with one file in each, the newest version
+// is put in each bucket in turn, and the floor must follow it there.
+func TestVersionFloorReadsEveryBucket(t *testing.T) {
+	f := newContentFix(t, nil)
+	ctx := context.Background()
+	inBucket := map[uint64]entity.FileID{}
+	for len(inBucket) < floorBuckets { // a file's bucket comes from its random ID
+		id := f.file(0)
+		if _, ok := inBucket[floorBucket(id)]; !ok {
+			inBucket[floorBucket(id)] = id
+		}
+	}
+	prev, err := f.s.VersionFloor(ctx, []entity.ShareID{f.share})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for b := range uint64(floorBuckets) {
+		f.exist(inBucket[b], write(uint64(b)+1, 0, mib))
+		want := f.get(inBucket[b]).Version // the store stamps the commit's own version
+		if !prev.Less(want) {
+			t.Fatalf("bucket %d: the file's Version %d is not above the floor before it, %d", b, want.Counter(), prev.Counter())
+		}
+		got, err := f.s.VersionFloor(ctx, []entity.ShareID{f.share})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Errorf("with the newest Version %d in bucket %d, the floor is %d, want it", want.Counter(), b, got.Counter())
+		}
+		prev = got
+	}
+}
+
 // A share's version limit is only ever raised, and a raise for a share with
 // no record changes nothing.
 func TestVersionLimitsAreOnlyRaised(t *testing.T) {
