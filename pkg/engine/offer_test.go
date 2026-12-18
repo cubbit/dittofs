@@ -288,7 +288,7 @@ func TestAFailedCaptureOffersNothingAndRetries(t *testing.T) {
 		return func() {}
 	}
 	// The capture's commit is retried until its deadline, which ends the
-	// capture: it is the failure the pass reports, not a backstop.
+	// capture: the deadline is the failure the pass reports, not a backstop.
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()
 	rs := offload.Run(ctx, d, p)
@@ -325,6 +325,26 @@ func TestAFailedCaptureOfARemovedShareEndsDone(t *testing.T) {
 
 	if len(rs) != 1 || rs[0].Outcome != workqueue.Done || rs[0].Err != nil {
 		t.Errorf("results %v, want [Done] for a removed share's failed capture", rs)
+	}
+}
+
+// The capture is the share's work: over a share an unbind has shut, it
+// refuses before it commits or offers anything.
+func TestACaptureOverAnUnboundShareOffersNothing(t *testing.T) {
+	u := newUnit(t)
+	f := u.create(t, "a")
+	u.write(t, f, 0, []byte("aaaa"))
+
+	d, p := passOver(t, u, f)
+	p.Register = func([]journal.Offer) func() {
+		t.Error("Register ran for a pass over an unbound share, want nothing offered")
+		return func() {}
+	}
+	u.unbind(t)
+	rs := offload.Run(backstop(t), d, p)
+
+	if len(rs) != 1 || rs[0].Outcome != workqueue.Retry || rs[0].Err == nil || errors.Is(rs[0].Err, context.DeadlineExceeded) {
+		t.Errorf("results %v, want [Retry] with the share's refusal", rs)
 	}
 }
 
@@ -387,6 +407,9 @@ func TestAnUnappliedFileDoesNotStallThePass(t *testing.T) {
 		if errors.Is(r.Err, context.DeadlineExceeded) {
 			t.Errorf("file %d: %v, want the pass to end before its backstop", i, r.Err)
 		}
+	}
+	if got, want := outcomes(rs), []workqueue.Outcome{workqueue.Retry, workqueue.Retry}; !slices.Equal(got, want) {
+		t.Errorf("outcomes %v, want %v", got, want)
 	}
 	if !slices.Equal(offered, []journal.FileID{journal.NewFileID(b)}) {
 		t.Errorf("offered %v, want only the applied file %v", offered, b)

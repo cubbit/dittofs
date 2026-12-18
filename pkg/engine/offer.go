@@ -63,6 +63,16 @@ func (e *Engine) offerGuard(ctx context.Context, files []entity.FileID) (unlock 
 // source sets that deadline per pass; take each guard without waiting, and
 // answer a busy file Retry, if removals are seen to queue behind passes.
 func (e *Engine) offerCapture(ctx context.Context, b *binding, files []entity.FileID) (throughs []journal.Capture, unlock func(), err error) {
+	// The capture is the share's work, as a commit is: an unbind waits it out
+	// and a share being removed refuses it. A self-fenced node commits
+	// nothing, so it refuses before it takes a guard.
+	if !b.gate.enter() {
+		return nil, nil, errRemoved
+	}
+	defer b.gate.leave()
+	if err := e.fenceGate(b); err != nil {
+		return nil, nil, err
+	}
 	files = identityOrder(files)
 	unlock, err = e.offerGuard(ctx, files)
 	if err != nil {

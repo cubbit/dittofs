@@ -19,26 +19,21 @@ import (
 // decision: only tests call Run until the binding's offload source runs
 // passes through it; nothing else holds its signature until then.
 func Run(ctx context.Context, d Deps, p Pass) []workqueue.Result {
-	c, err := capture(ctx, p)
-	if err != nil {
-		if p.Removed() {
-			return slices.Repeat([]workqueue.Result{{Outcome: workqueue.Done}}, len(p.Files))
-		}
-		return slices.Repeat([]workqueue.Result{{Outcome: workqueue.Retry, Err: err}}, len(p.Files))
-	}
-	defer c.end()
-
 	removed, asked := false, false
-	err = d.Offers.OffloadMany(ctx, c.throughs, p.Limit, p.Widen, func(ctx context.Context, offers []journal.Offer, report func(journal.FileID, []journal.Extent) error) error {
-		c.offered(p, offers)
-		// Asked once, before the first block's intent: a share being removed
-		// puts nothing more (RFC 8 §8.3).
-		removed, asked = p.Removed(), true
-		return nil
-	})
+	c, err := capture(ctx, p)
+	if err == nil {
+		defer c.end()
+		err = d.Offers.OffloadMany(ctx, c.throughs, p.Limit, p.Widen, func(ctx context.Context, offers []journal.Offer, report func(journal.FileID, []journal.Extent) error) error {
+			c.offered(p, offers)
+			// Asked once, before the first block's intent: a share being
+			// removed puts nothing more (RFC 8 §8.3).
+			removed, asked = p.Removed(), true
+			return nil
+		})
+	}
 	if !asked {
-		// An offer refused before its callback, as for a share being
-		// removed, still ends a removed share's files Done.
+		// A capture that failed, or an offer refused before its callback, as
+		// for a share being removed, still ends a removed share's files Done.
 		removed = p.Removed()
 	}
 	if removed {
