@@ -55,6 +55,12 @@ func (e *Engine) offerGuard(ctx context.Context, files []entity.FileID) (unlock 
 //
 // decision: only tests reach it until the binding's offload source hands it
 // to offload.Run; nothing else holds its signature until then.
+//
+// decision: it waits on a busy guard while holding the guards it took, and
+// retries a failing existence commit, both until ctx ends, so the caller's
+// deadline bounds how long a removal of the pass's files waits. The offload
+// source sets that deadline per pass; take each guard without waiting, and
+// answer a busy file Retry, if removals are seen to queue behind passes.
 func (e *Engine) offerCapture(ctx context.Context, b *binding, files []entity.FileID) (throughs []journal.Capture, unlock func(), err error) {
 	files = identityOrder(files)
 	unlock, err = e.offerGuard(ctx, files)
@@ -64,7 +70,9 @@ func (e *Engine) offerCapture(ctx context.Context, b *binding, files []entity.Fi
 	throughs = make([]journal.Capture, len(files))
 	for i, f := range files {
 		through, err := e.stagedThrough(ctx, b, f)
-		if err == nil {
+		// A file a start held out of service never commits; the offer leaves
+		// it out behind its unread record, so the pass answers it Retry.
+		if err == nil && !e.unapplied.has(unappliedKey{share: b.share.ID, file: f}) {
 			err = e.commitThrough(ctx, b, f, through)
 		}
 		if err != nil {
@@ -86,8 +94,7 @@ func identityOrder(files []entity.FileID) []entity.FileID {
 // stagedThrough is the newest version any write of f staged so far can hold:
 // the one below the journal's next, read once the writes admitted to f have
 // reached the journal and none is admitted, so every later write of f is
-// above it. The caller holds f's guard, which keeps every other operation of
-// f out.
+// above it: f's lock keeps a new write from being admitted until it returns.
 func (e *Engine) stagedThrough(ctx context.Context, b *binding, f entity.FileID) (journal.Version, error) {
 	fe := e.files.lockFor(f)
 	defer e.files.unlock(f, fe)

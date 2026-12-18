@@ -159,7 +159,6 @@ func TestImportRuleRefusesFilesystemAndOpenState(t *testing.T) {
 		{module + "pkg/openstate", false},
 		{module + "internal/node/content", false},
 		{module + "pkg/vfs/vfserr", true},
-		{module + "pkg/syncer", true},
 		{module + "pkg/syncer/pool", false},
 		{module + "pkg/health", true},
 		{module + "pkg/health/monitor", false},
@@ -227,8 +226,8 @@ func packageImports(t *testing.T, dir string) (imports, internal, xtest []string
 }
 
 // TestImportRuleKeepsOffloadOnContracts pins the offload pipeline's row: its
-// production files take the carver's root and the journal's, the syncer's and
-// the scheduler's contracts, and refuse the components' implementations and
+// production files take the carver's root and the journal's and the scheduler's
+// contracts, and refuse the components' implementations and
 // os, which its tests may import.
 func TestImportRuleKeepsOffloadOnContracts(t *testing.T) {
 	for _, c := range []struct {

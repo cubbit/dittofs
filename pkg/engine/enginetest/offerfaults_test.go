@@ -29,7 +29,9 @@ func TestOfferFaultsReachOnlyTheirFile(t *testing.T) {
 			o := NewOfferFaults(h)
 			c.set(o, a)
 			all := journal.Version{Counter: 1 << 40}
+			seen := 0
 			err := o.OffloadMany(t.Context(), []journal.Capture{{ID: a, Through: all}, {ID: b, Through: all}}, 1<<20, 0, func(_ context.Context, offers []journal.Offer, _ func(journal.FileID, []journal.Extent) error) error {
+				seen = len(offers)
 				for _, of := range offers {
 					p := make([]byte, 4)
 					_, err := of.Offered.ReadAt(p, 0)
@@ -46,6 +48,9 @@ func TestOfferFaultsReachOnlyTheirFile(t *testing.T) {
 			})
 			if err != nil {
 				t.Fatal(err)
+			}
+			if seen != 2 {
+				t.Errorf("%d offers, want one per file", seen)
 			}
 		})
 	}

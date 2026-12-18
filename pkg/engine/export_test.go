@@ -624,6 +624,10 @@ func (e *Engine) GuardHeld(f entity.FileID) bool {
 // OffloadPass is an offload pass over share s's files, at limit, as the
 // engine hands one to offload.Run: its Offers the share's handle and its
 // Capture the engine's own. Register and Removed are the caller's.
+//
+// ponytail: the engine's half of a pass is built here, in test code, until
+// the offload source builds it; move it into the engine then, and point this
+// at it, so the tests exercise the production seam.
 func (e *Engine) OffloadPass(s entity.ShareID, files []entity.FileID, limit int64) (offload.Deps, offload.Pass, error) {
 	b, err := e.boundOf(s)
 	if err != nil {
@@ -641,6 +645,20 @@ func (e *Engine) OffloadPass(s entity.ShareID, files []entity.FileID, limit int6
 // OfferGuard takes files' guards as an offload pass's capture does.
 func (e *Engine) OfferGuard(ctx context.Context, files ...entity.FileID) (unlock func(), err error) {
 	return e.offerGuard(ctx, identityOrder(files))
+}
+
+// HoldUnapplied holds share s's file f out of service, as a start that
+// skipped its step 3 does, with no retry of it.
+func (e *Engine) HoldUnapplied(s entity.ShareID, f entity.FileID) {
+	u := &e.unapplied
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.files == nil {
+		u.files = map[unappliedKey]unappliedFile{}
+	}
+	k := unappliedKey{share: s, file: f}
+	u.files[k] = unappliedFile{key: k}
+	u.n.Store(int64(len(u.files)))
 }
 
 // GuardTaken reports whether f's guard is held, by a removal or a pass.

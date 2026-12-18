@@ -157,8 +157,14 @@ func chunkIDUnder(t *testing.T, p *keystest.Memory, ns entity.NamespaceID, encry
 	}
 	var chunking [keyLen]byte
 	if encrypts {
-		cid, _ := p.Current(t.Context(), ns, keys.KindChunkingKey)
-		ck, _ := p.Get(t.Context(), cid)
+		cid, err := p.Current(t.Context(), ns, keys.KindChunkingKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ck, err := p.Get(t.Context(), cid)
+		if err != nil {
+			t.Fatal(err)
+		}
 		chunking = [keyLen]byte(ck)
 	}
 	s, err := carve.NewSettings(offloadTarget, encrypts, chunking, [keyLen]byte(k))
