@@ -2,8 +2,6 @@
 # A snapshot pins its blocks against GC (RFC 12 §8.3 S1, §2.8; SN-03). a.bin and b.bin, then snapshot s1,
 # then both deleted and GC run: the bucket must keep at least their bytes, and restoring s1 must bring both
 # back intact, read cold from S3. Last, removing /test must be refused while it still has a snapshot.
-# Fails today at the last check: the share is removed although its snapshot exists. GC sweeps nothing
-# and the restore matches.
 
 mkdir /tmp/src /tmp/back
 head -c 8M /dev/urandom >/tmp/src/a.bin
