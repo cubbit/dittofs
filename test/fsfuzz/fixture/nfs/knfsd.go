@@ -932,7 +932,7 @@ func (c Config) exportAndStart(ctx context.Context) error {
 		return err
 	}
 	if len(missing) > 0 && c.Log != nil {
-		fmt.Fprintf(c.Log, "[fixture] the kernel does not list NFS %s; those epochs will be not run\n", strings.Join(missing, ", "))
+		_, _ = fmt.Fprintf(c.Log, "[fixture] the kernel does not list NFS %s; those epochs will be not run\n", strings.Join(missing, ", "))
 	}
 	args := []string{"--host", refIP, "--port", "2049", "--no-udp", "--grace-time", strconv.Itoa(graceTimeSeconds), "--lease-time", "15"}
 	args = append(args, flags...)
@@ -993,7 +993,7 @@ func (c Config) exportAndStart(ctx context.Context) error {
 		if err := waitRPC(ctx, m); err != nil {
 			if m != baseMajor && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 				if c.Log != nil {
-					fmt.Fprintf(c.Log, "[fixture] NFS %s did not answer; rounds using it will be not run: %v\n", m, err)
+					_, _ = fmt.Fprintf(c.Log, "[fixture] NFS %s did not answer; rounds using it will be not run: %v\n", m, err)
 				}
 				continue
 			}
@@ -1004,7 +1004,7 @@ func (c Config) exportAndStart(ctx context.Context) error {
 		if err := waitGrace(ctx); err != nil {
 			if !isV4(c.Vers) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 				if c.Log != nil {
-					fmt.Fprintf(c.Log, "[fixture] NFSv4 grace did not end; v4 rounds will be not run: %v\n", err)
+					_, _ = fmt.Fprintf(c.Log, "[fixture] NFSv4 grace did not end; v4 rounds will be not run: %v\n", err)
 				}
 				return nil
 			}
