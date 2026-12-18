@@ -469,7 +469,7 @@
 
               # Auto-updated by .github/workflows/nix-update-hash.yml on go.mod/go.sum changes.
               # Manual: go run scripts/update-nix-hash.go
-              vendorHash = "sha256-VrFgUqVDrue1ahWxPP37aq21S5sMvz6FEscNWhbjCug=";
+              vendorHash = "sha256-+6YfCsOR4YBCRx6I84dwvPHXKmbExUC8KUurbbsApns=";
 
               ldflags = [
                 "-s"
