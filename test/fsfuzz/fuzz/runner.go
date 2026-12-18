@@ -847,10 +847,7 @@ func (r *Runner) Run(p *Plan) *Result {
 	r.mu.Unlock()
 	res := &Result{Plan: p, Dir: dir}
 	if err := r.ensureMount(p.MountOptions); err != nil {
-		eff := map[string]string{}
-		if pr, perr := ProtocolFor(r.env.Proto); perr == nil {
-			eff = pr.Effective(p.MountOptions)
-		}
+		eff := r.effectiveOptions(p.MountOptions)
 		// livenessKnown is false on NFS: its fixture cannot tell an
 		// unreachable server from a refused option, so both stay not run.
 		d, isKnown := classifyMountFailure(err, r.env.Proto != "nfs", r.dutAlive(), r.known, eff)
@@ -1258,6 +1255,21 @@ func sweepFatal(res *Result, sr StepResult) bool {
 	return true
 }
 
+// effectiveOptions is the effective option set with the fixture's base version
+// filled in when the plan did not draw one, so a gen <=5 NFS run on a --vers 4.x
+// fixture matches known entries by the version it actually mounted.
+func (r *Runner) effectiveOptions(opts map[string]string) map[string]string {
+	pr, err := ProtocolFor(r.env.Proto)
+	if err != nil {
+		return map[string]string{}
+	}
+	var base map[string]string
+	if r.env.Proto == "nfs" && r.env.Vers != "" {
+		base = map[string]string{"vers": r.env.Vers}
+	}
+	return pr.EffectiveOn(base, opts)
+}
+
 // unchanging are the operations that change nothing a later step sees. lseek
 // is not one: it moves the slot's offset, which a later write uses.
 var unchanging = map[string]bool{
@@ -1274,8 +1286,8 @@ var unchanging = map[string]bool{
 // another signature.
 func (r *Runner) ends(res *Result, s Step, d *Divergence) bool {
 	eff := map[string]string{}
-	if pr, err := ProtocolFor(r.env.Proto); err == nil && res.Plan != nil {
-		eff = pr.Effective(res.Plan.MountOptions)
+	if res.Plan != nil {
+		eff = r.effectiveOptions(res.Plan.MountOptions)
 	}
 	if r.known == nil || !r.known.Match(d.Sig, eff) {
 		res.Diverge = d

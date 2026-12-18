@@ -79,3 +79,30 @@ func TestLoadKnownValidatesWhere(t *testing.T) {
 		}
 	}
 }
+
+// An NFS known entry can be scoped to a version, and a gen-5 plan on a 4.1
+// base matches it through the effective set.
+func TestKnownWhereNFSScopesVers(t *testing.T) {
+	dir := t.TempDir()
+	load := func(where string) error {
+		p := filepath.Join(dir, "known.yaml")
+		text := "divergences:\n- {signature: stat:size:file, reason: r, issue: \"#1\", where: {" + where + "}}\n"
+		if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := LoadKnown(p, "nfs")
+		return err
+	}
+	if err := load("vers: \"4.1\""); err != nil {
+		t.Errorf("vers=4.1 where refused: %v", err)
+	}
+	if err := load("vers: \"4.2\""); err == nil {
+		t.Error("vers=4.2 where accepted")
+	}
+	pr, _ := ProtocolFor("nfs")
+	eff := pr.EffectiveOn(map[string]string{"vers": "4.1"}, nil)
+	k := &Known{Entries: []KnownEntry{{Signature: "stat:size:file", Reason: "r", Issue: "#1", Where: map[string]string{"vers": "4.1"}}}}
+	if !k.Match("stat:size:file", eff) {
+		t.Error("a gen 5 plan on a 4.1 base did not match where vers=4.1")
+	}
+}

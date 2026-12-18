@@ -276,12 +276,18 @@ var nfsProtocol = Protocol{
 
 // nfsMountOptions are the client options a round may draw.
 //
-// decision: vers is the fixture's matrix axis, so it is not drawn.
-// decision: sec stays sys until the fixture has Kerberos.
+// decision: vers is drawn from generator 6 among the versions the fixture
+// serves: 3, 4.0 and 4.1. 3 stays the default (and the fixture base at gen 6),
+// so the existing matrix and tests stay on v3 unless an epoch draws v4.0 or
+// v4.1. The suite's matrix is therefore the base version, not the drawn one.
+// decision: sec stays sys: the fixture has no Kerberos.
 // decision: nolock and local_lock are not drawable: both answer locks in the
 // client, which would compare two local lock managers rather than the servers
-// (RFC 29, the `nfs` mount mapping). decision: v4-only options wait for a
-// per-version gate in this table.
+// (RFC 29, the `nfs` mount mapping).
+// decision: no v4-only option is drawn: the options above are valid on all
+// three versions, minorversion repeats vers, clientaddr is host plumbing, and
+// trunking/migration need several server addresses or fs_locations. Revisit
+// if a v4-only client behaviour becomes meaningful on one loopback server.
 var nfsMountOptions = []MountOption{
 	{Name: "ac", Default: "no", Values: []MountValue{
 		{V: "no", Drop: []string{"ac", "noac"}, Add: []string{"noac"}, W: 1},
@@ -321,6 +327,13 @@ var nfsMountOptions = []MountOption{
 	{Name: "cto", Default: "yes", Values: []MountValue{
 		{V: "yes", Drop: []string{"cto", "nocto"}, W: 1},
 		{V: "no", Drop: []string{"cto", "nocto"}, Add: []string{"nocto"}, W: 1},
+	}},
+	// A version change cannot be applied to an existing mount: the fixture
+	// unmounts both sides and mounts them again at the new version.
+	{Name: "vers", Default: "3", Since: 6, Values: []MountValue{
+		{V: "3", Drop: []string{"vers"}, Add: []string{"vers=3"}, W: 1},
+		{V: "4.0", Drop: []string{"vers"}, Add: []string{"vers=4.0"}, W: 1},
+		{V: "4.1", Drop: []string{"vers"}, Add: []string{"vers=4.1"}, W: 1},
 	}},
 }
 
@@ -424,6 +437,24 @@ func (p *Protocol) Effective(opts map[string]string) map[string]string {
 	}
 	for k, v := range opts {
 		if p.HasMountValue(k, v) {
+			m[k] = v
+		}
+	}
+	return m
+}
+
+// EffectiveOn is Effective with the fixture's base options filling anything the
+// plan did not draw. A gen <=5 NFS plan never carries vers, so on a --vers 4.x
+// fixture its effective set would otherwise claim vers=3 and match the wrong
+// known entries. An empty base and a base value outside the option's domain
+// change nothing.
+func (p *Protocol) EffectiveOn(base, opts map[string]string) map[string]string {
+	m := p.Effective(opts)
+	for k, v := range base {
+		if _, drawn := opts[k]; drawn {
+			continue
+		}
+		if v != "" && p.HasMountValue(k, v) {
 			m[k] = v
 		}
 	}

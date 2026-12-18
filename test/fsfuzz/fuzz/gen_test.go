@@ -184,6 +184,27 @@ func TestGeneratorV5IsFrozen(t *testing.T) {
 	}
 }
 
+// Test N of generator 6 is fixed too: NFS draws its version per epoch.
+func TestGeneratorV6IsFrozen(t *testing.T) {
+	want := map[string]string{
+		"smb": "11aab6ba0c7a3c5650080944d30f632729a3ba9c2ad1d5f95feb7d43f979bd64",
+		"nfs": "d11714f4dbe69abbbdad7d209ae016ef7216513911aee42e84ee6c3be4b374da",
+	}
+	for proto, pin := range want {
+		h := sha256.New()
+		for round := uint64(1); round <= 2000; round++ {
+			p, err := Generate(proto, 6, round)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.Write([]byte(p.Format()))
+		}
+		if got := hex.EncodeToString(h.Sum(nil)); got != pin {
+			t.Errorf("%s generator 6 changed: hash %s, pinned %s", proto, got, pin)
+		}
+	}
+}
+
 // Generator 4 draws the operations and the options that serve them together:
 // no symlink or readlink without mfsymlinks, no mknod without sfu.
 func TestGeneratorV4DrawsGatedOps(t *testing.T) {

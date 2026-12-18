@@ -1183,16 +1183,20 @@ suites:
         # sizes are for hosted runners: a local ref cell measured 2.88 s a
         # round. The random start and --stop match the samba control, and the
         # timeout covers a block plus stability replays.
-        # decision: v3 first in the nightly matrix. The v4.0/v4.1 fixture
-        # mounts work, but the matrix adds them (spelled 4.0 and 4.1) only
-        # after the DittoFS cell's wall time on v4 fits the nightly budget
-        # (#8159). The DittoFS NFS cell runs v3 nightly; v4 waits until the
-        # matrix adds it.
+        # decision: the matrix value is the base version, and generator 6
+        # draws NFS 4.0/4.1 from the plan on a v3 base. The nightly stays on
+        # --gen 5 (NFSv3) until a ditto gen 6 timing run's wall time fits the
+        # nightly budget (#8418, #8372); flip both NFS commands to generator 6
+        # in the follow-up after that timing and a green reference control;
+        # that follow-up updates #8418 and #8372 as well.
+        # Every fixture up enables all supported versions and waits for v4
+        # grace (~10 s normally, up to ~60 s if v4 does not come up) even on
+        # a v3 block.
         matrix: { nfs: ["3"] }
         cmd:
           - install -m 0755 {bin}/fsfuzz /var/tmp/fsfuzz-bin
           - /var/tmp/fsfuzz-bin fixture up --proto nfs --vers {nfs} --dut ref
-          - { sh: 'v={nfs}; n=800; r=$(od -An -N4 -tu4 /dev/urandom) || exit 1; from=$(( r % 1000000000 + 1 )); c=$(git describe --always --abbrev=9 --dirty --exclude=\* 2>/dev/null) || c=unknown; mkdir -p {out}/fs-fuzz || exit 1; echo "fs-fuzz: rounds $from..$((from + n - 1)) at $c; replay a failure from its report at that commit (gen and commit inside): fsfuzz fixture up --proto nfs --vers $v --dut ref, then fsfuzz run --proto nfs --dut ref --gen G --from N --count 1, or fsfuzz run --proto nfs --dut ref --plan <report>/original.plan; fsfuzz fixture down --proto nfs after" | tee {out}/fs-fuzz/rounds.txt; exec /var/tmp/fsfuzz-bin run --proto nfs --dut ref --from "$from" --count "$n" --minimise=false --stop --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml' }
+          - { sh: 'v={nfs}; n=800; r=$(od -An -N4 -tu4 /dev/urandom) || exit 1; from=$(( r % 1000000000 + 1 )); c=$(git describe --always --abbrev=9 --dirty --exclude=\* 2>/dev/null) || c=unknown; mkdir -p {out}/fs-fuzz || exit 1; echo "fs-fuzz: rounds $from..$((from + n - 1)) at $c; replay a failure from its report at that commit (gen and commit inside): fsfuzz fixture up --proto nfs --vers $v --dut ref, then fsfuzz run --proto nfs --dut ref --gen G --from N --count 1, or fsfuzz run --proto nfs --dut ref --plan <report>/original.plan; fsfuzz fixture down --proto nfs after" | tee {out}/fs-fuzz/rounds.txt; exec /var/tmp/fsfuzz-bin run --proto nfs --dut ref --gen 5 --from "$from" --count "$n" --minimise=false --stop --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml' }
           - /var/tmp/fsfuzz-bin fixture down --proto nfs
         needs: [linux, root, knfsd, nfs-client, rpcbind, "port:2049"]
         blocking: false
@@ -1211,6 +1215,9 @@ suites:
         # rounds. The namespaced client gives the reference its own rpcbind
         # and statd beside
         # the DittoFS share, which registers on the host's rpcbind.
+        # decision: stays on --gen 5 (NFSv3) until the generator 6 timing run
+        # fits the nightly budget; generator 6 then draws the version per
+        # epoch on a v3 base (DESIGN §5.1).
         # decision: the reference knfsd mounts its nfsd filesystem again inside
         # the client's network namespace, so it exports and listens there
         # rather than on the host's stack.
@@ -1240,7 +1247,7 @@ suites:
           - install -m 0755 {bin}/fsfuzz /var/tmp/fsfuzz-bin
           - mount -t nfsd nfsd /proc/fs/nfsd
           - /var/tmp/fsfuzz-bin fixture up --proto nfs --vers {nfs} --dut dfs --dut-server {server} --dut-port {nfs-port} --dut-export /export
-          - { sh: 'n=260; r=$(od -An -N4 -tu4 /dev/urandom) || exit 1; from=$(( r % 1000000000 + 1 )); c=$(git describe --always --abbrev=9 --dirty --exclude=\* 2>/dev/null) || c=unknown; mkdir -p {out}/fs-fuzz || exit 1; echo "fs-fuzz: rounds $from..$((from + n - 1)) at $c; replay a failure from its report at that commit (gen and commit inside; see test/fsfuzz/README.md for the NFS fixture): fsfuzz run --proto nfs --dut dfs --known test/fsfuzz/known-nfs.yaml --gen G --from N --count 1, or fsfuzz run --proto nfs --dut dfs --known test/fsfuzz/known-nfs.yaml --plan <report>/original.plan" | tee {out}/fs-fuzz/rounds.txt; exec /var/tmp/fsfuzz-bin run --proto nfs --dut dfs --from "$from" --count "$n" --minimise=false --stop --known test/fsfuzz/known-nfs.yaml --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml' }
+          - { sh: 'n=260; r=$(od -An -N4 -tu4 /dev/urandom) || exit 1; from=$(( r % 1000000000 + 1 )); c=$(git describe --always --abbrev=9 --dirty --exclude=\* 2>/dev/null) || c=unknown; mkdir -p {out}/fs-fuzz || exit 1; echo "fs-fuzz: rounds $from..$((from + n - 1)) at $c; replay a failure from its report at that commit (gen and commit inside; see test/fsfuzz/README.md for the NFS fixture): fsfuzz run --proto nfs --dut dfs --known test/fsfuzz/known-nfs.yaml --gen G --from N --count 1, or fsfuzz run --proto nfs --dut dfs --known test/fsfuzz/known-nfs.yaml --plan <report>/original.plan" | tee {out}/fs-fuzz/rounds.txt; exec /var/tmp/fsfuzz-bin run --proto nfs --dut dfs --gen 5 --from "$from" --count "$n" --minimise=false --stop --known test/fsfuzz/known-nfs.yaml --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml' }
           - /var/tmp/fsfuzz-bin fixture down --proto nfs
         needs: [linux, root, knfsd, nfs-client, rpcbind]
         blocking: false
