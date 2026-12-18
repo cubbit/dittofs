@@ -199,7 +199,8 @@ func (h *half) transfer(ctx context.Context, f *flow, c sched.Class, size int64,
 
 // queue admits and queues a call of class c on flow f in the half, charged
 // at size, and waits until it is dispatched, returning it holding its worker,
-// or the refusal or ctx's ending that came first.
+// or the refusal or ctx's ending that came first. A call dispatched once its
+// direction turned unhealthy gives its worker back and is refused.
 func (h *half) queue(ctx context.Context, f *flow, c sched.Class, size int64) (*call, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -216,6 +217,17 @@ func (h *half) queue(ctx context.Context, f *flow, c sched.Class, size int64) (*
 	}
 	if err := h.wait(ctx, cl); err != nil {
 		return nil, f.refusal(err)
+	}
+	// A direction that turned while the call queued refuses it here, before
+	// its first try: the worker goes back uncharged, as at a ctx's end.
+	if err := f.store.healthErr(h.i); err != nil {
+		h.mu.Lock()
+		h.s.Done(&cl.e, 0)
+		h.hold(cl, -1)
+		cl.sh.unhealthy.Add(1)
+		h.dispatch()
+		h.mu.Unlock()
+		return nil, err
 	}
 	return cl, nil
 }
