@@ -87,6 +87,11 @@ func composeBenchOn(
 ) *bench {
 	b.Helper()
 
+	settings, err := benchScaleOf(os.Getenv(benchScaleEnv), settings)
+	if err != nil {
+		b.Fatal(err)
+	}
+
 	// Registered first, so its checks run after every other cleanup.
 	prof.Watch(b, prof.Options{HeapSlack: heapSlack})
 
