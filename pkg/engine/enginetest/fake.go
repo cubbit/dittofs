@@ -133,6 +133,9 @@ type piece struct {
 	v     journal.Version
 	mtime int64
 	seg   *fseg // the segment holding it, with the segment model on
+	// offloaded is the piece's offloaded bit, set by an offer's report: it
+	// stays held and is no longer dirty, so no later offer carries it.
+	offloaded bool
 }
 
 func (p piece) end() int64 { return p.off + int64(len(p.b)) }
@@ -285,7 +288,7 @@ func (j *FakeJournal) Stats() journal.Stats {
 	for tag, n := range j.held {
 		s.Shares[tag] = journal.ShareStats{
 			HeldBytes:  n,
-			DirtyBytes: max(0, n-j.offloaded[tag]),
+			DirtyBytes: max(0, n-j.offloaded[tag]-j.offloadedBits(tag)),
 		}
 		s.HeldBytes += n
 	}
@@ -545,9 +548,8 @@ func (j *FakeJournal) Stranded() []journal.ShareTag {
 // SetOffloaded makes n of tag's held bytes offloaded, so Stats reports them
 // held but not dirty.
 //
-// ponytail: the fake offloads no extent by itself, so only a test marks bytes
-// offloaded, by count and not by extent. Track the offloaded bit per piece
-// when a test needs which bytes are dirty.
+// It counts apart from the bits an offer's report sets, so a test sets one
+// or the other.
 func (j *FakeJournal) SetOffloaded(tag journal.ShareTag, n int64) {
 	j.mu.Lock()
 
@@ -567,10 +569,10 @@ func (j *FakeJournal) cut(f *fakeFile, from, to int64) (newest journal.Version, 
 			continue
 		}
 		if p.off < from {
-			kept = append(kept, piece{p.off, p.b[:from-p.off], p.v, p.mtime, p.seg})
+			kept = append(kept, piece{p.off, p.b[:from-p.off], p.v, p.mtime, p.seg, p.offloaded})
 		}
 		if p.end() > to {
-			kept = append(kept, piece{to, p.b[to-p.off:], p.v, p.mtime, p.seg})
+			kept = append(kept, piece{to, p.b[to-p.off:], p.v, p.mtime, p.seg, p.offloaded})
 		}
 		j.held[f.tag] -= min(p.end(), to) - max(p.off, from)
 		if j.sm != nil {
@@ -751,7 +753,7 @@ func (h *FakeHandle) writeAt(
 		seg.live[h.tag] += n
 	}
 
-	f.pieces = append(f.pieces, piece{off, slices.Clone(p), v, mtime, seg})
+	f.pieces = append(f.pieces, piece{off, slices.Clone(p), v, mtime, seg, false})
 	slices.SortFunc(f.pieces, func(a, b piece) int { return cmp.Compare(a.off, b.off) })
 	j.held[h.tag] += int64(len(p))
 	f.asOf = v

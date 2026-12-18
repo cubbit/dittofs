@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/pkg/engine/offload"
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -618,6 +619,33 @@ func (e *Engine) NotifyVersionLimitForTest(s entity.ShareID) {
 func (e *Engine) GuardHeld(f entity.FileID) bool {
 	fe := e.files.entryOf(f)
 	return fe != nil && fe.guarded.Load()
+}
+
+// OffloadPass is an offload pass over share s's files, at limit, as the
+// engine hands one to offload.Run: its Offers the share's handle and its
+// Capture the engine's own. Register and Removed are the caller's.
+func (e *Engine) OffloadPass(s entity.ShareID, files []entity.FileID, limit int64) (offload.Deps, offload.Pass, error) {
+	b, err := e.boundOf(s)
+	if err != nil {
+		return offload.Deps{}, offload.Pass{}, err
+	}
+	return offload.Deps{Offers: b.h}, offload.Pass{
+		Files: files,
+		Limit: limit,
+		Capture: func(ctx context.Context, files []entity.FileID) ([]journal.Capture, func(), error) {
+			return e.offerCapture(ctx, b, files)
+		},
+	}, nil
+}
+
+// GuardTaken reports whether f's guard is held, by a removal or a pass.
+func (e *Engine) GuardTaken(f entity.FileID) bool {
+	fe := e.files.lockOf(f)
+	if fe == nil {
+		return false
+	}
+	defer e.files.unlock(f, fe)
+	return fe.guardDone != nil
 }
 
 // RemovalStalled reports whether f has an item removal_stalled on a loop.
