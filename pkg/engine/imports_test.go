@@ -61,7 +61,12 @@ var allowed = map[string][]string{
 	// every build tag's files together.
 	module + "pkg/remote":        {"enginetest", "conformance", "offload"},
 	module + "pkg/remote/memory": {"enginetest", "conformance"},
-	module + "internal/archtest": {internalTests},
+	// The key provider's contract and its in-memory provider, which the
+	// fixture's store configuration composes the chain over and WrapKeys
+	// wraps.
+	module + "pkg/transform/keys":     {"enginetest"},
+	module + "pkg/transform/keystest": {"enginetest"},
+	module + "internal/archtest":      {internalTests},
 	// The offload pipeline's ports are typed over the components' contracts:
 	// the carver's root, whose settings it holds sealed, and the transform
 	// chain's, never the carver's cut or fold, the chain's stages or the
