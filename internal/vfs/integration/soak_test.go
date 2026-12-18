@@ -1027,11 +1027,12 @@ func (r *soakRun) resend(ctx context.Context, i int, v vfs.Verifier) {
 // attribute credits the faults fired since the last call to the oracle, and
 // reports whether any of them failed its operation: one fired in the call
 // just made, or with no call in flight since the one before. A lost record in
-// call k is call k's own when k is a write; in any other call it is credited
-// to every write since its file's last sync, since the soak cannot tell whose
-// record it was. One with no call in flight is credited to no range. A failed
-// sync makes every file with an unacknowledged write owe one failure. own is
-// the op the call k issued, if any.
+// call k is call k's own when k is a write or a growing truncate; in any other
+// call it is credited to every write since its file's last sync, since the
+// soak cannot tell whose record it was. One with no call in flight is
+// credited to no range. A failed sync makes every file with an
+// unacknowledged write owe one failure. own is the op the call k issued, if
+// any.
 func (r *soakRun) attribute(own ...*soakOp) bool {
 	failed := false
 	for _, f := range r.log.since(r.seen) {
@@ -1047,7 +1048,8 @@ func (r *soakRun) attribute(own ...*soakOp) bool {
 		case !f.lostRecord():
 		case f.call == 0:
 			r.m.unattributed++
-		case len(own) > 0 && own[0] != nil && own[0].kind == opWrite && f.call == r.calls:
+		case len(own) > 0 && own[0] != nil && f.call == r.calls &&
+			(own[0].kind == opWrite || own[0].kind == opTruncate && own[0].grow):
 			own[0].faulted = true
 		default:
 			r.m.credit(r.proc)
@@ -1404,6 +1406,22 @@ func TestSoakAttribute(t *testing.T) {
 				c.want,
 			)
 		}
+	}
+
+	r.calls = 10
+	trunc := &soakOp{kind: opTruncate, proc: 1, done: true, grow: true}
+	fire(10, firedFault{side: "journal", op: kit.OpWrite, tear: sim.Lose})
+	r.attribute(trunc)
+	if !trunc.faulted {
+		t.Error("call 10, a lost record in the growing truncate's own call: faulted false, want true")
+	}
+
+	r.calls = 11
+	cut := &soakOp{kind: opTruncate, proc: 1, done: true}
+	fire(11, firedFault{side: "journal", op: kit.OpWrite, tear: sim.Lose})
+	r.attribute(cut)
+	if cut.faulted {
+		t.Error("call 11, a losing shrinking truncate: faulted true, want false")
 	}
 }
 
