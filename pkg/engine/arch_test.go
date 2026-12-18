@@ -32,11 +32,11 @@ var archTable = []archtest.Row{
 		But:  []string{"pkg/journal/internal/platform/platformtest"},
 		Libs: archtest.EntityLibs("golang.org/x/sys/..."),
 	},
-	// The offload pipeline reaches the components' contracts, and the
-	// carver's internal parameters through its root, never the carver's cut
-	// or fold, the transform chain's stages or the remote store's codec (RFC
-	// 8 §2.8); the journal's implementation only until its contract is split
-	// out, as the engine does.
+	// The offload pipeline reaches the carver's root and its internal
+	// parameters, never the carver's cut or fold (RFC 8 §2.8); the journal's
+	// implementation only until its contract is split out, as the engine
+	// does. Each other component's contract joins with the port that first
+	// types over it.
 	{
 		Pkg: "pkg/engine/offload",
 		Reach: []string{
@@ -46,9 +46,6 @@ var archTable = []archtest.Row{
 			"pkg/workqueue",
 			"pkg/carver",
 			"pkg/carver/internal/params",
-			"pkg/transform",
-			"pkg/remote",
-			"pkg/syncer",
 			"internal/statfs",
 		},
 		But:  []string{"pkg/journal/internal/platform/platformtest"},

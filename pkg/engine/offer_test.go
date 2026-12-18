@@ -1,7 +1,9 @@
 package engine_test
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"testing"
@@ -48,11 +50,11 @@ func TestPassesOverFilesInOppositeOrdersNeverDeadlock(t *testing.T) {
 	u.write(t, a, 0, []byte("aaaa"))
 	u.write(t, b, 0, []byte("bbbb"))
 
-	// The backstop: a deadlock holds both passes until it cancels them.
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-	defer cancel()
 	const rounds = 1000
 	for i := range rounds {
+		// Each round's backstop: a deadlock holds both passes until it
+		// cancels them.
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		var wg sync.WaitGroup
 		start := make(chan struct{})
 		for _, files := range [][]entity.FileID{{a, b}, {b, a}} {
@@ -64,8 +66,91 @@ func TestPassesOverFilesInOppositeOrdersNeverDeadlock(t *testing.T) {
 		}
 		close(start)
 		wg.Wait()
-		if ctx.Err() != nil {
+		cancel()
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			t.Fatalf("round %d of %d: two passes over {a, b} and {b, a} still waited at the backstop: they deadlocked", i, rounds)
+		}
+	}
+}
+
+// RFC 8 §6.4: a pass over {hi, lo} whose hi guard another holds takes lo
+// first and then waits on hi, since it takes them in file-identity order; a
+// pass taking them in the order it was given would wait on hi with lo free.
+func TestAPassTakesItsGuardsInFileIdentityOrder(t *testing.T) {
+	u := newUnit(t)
+	a, b := u.create(t, "a"), u.create(t, "b")
+	lo, hi := a, b
+	if bytes.Compare(lo[:], hi[:]) > 0 {
+		lo, hi = hi, lo
+	}
+	u.write(t, lo, 0, []byte("aaaa"))
+	u.write(t, hi, 0, []byte("bbbb"))
+	unlockHi, err := u.e.OfferGuard(t.Context(), hi)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	d, p := passOver(t, u, hi, lo)
+	ran := make(chan struct{})
+	go func() {
+		defer close(ran)
+		offload.Run(t.Context(), d, p)
+	}()
+	// Polls the condition itself; the deadline is the backstop.
+	deadline := time.Now().Add(10 * time.Second)
+	for !u.e.GuardTaken(lo) && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	taken := u.e.GuardTaken(lo)
+	unlockHi()
+	<-ran
+	if !taken {
+		t.Errorf("while hi's guard was held, the pass over {hi, lo} did not take lo's: it takes guards in the order given, not by file identity")
+	}
+}
+
+// A guard released by a share's drop and taken again by a removal is left to
+// that removal when the pass that took it first lets its guards go.
+func TestAPassReleasesOnlyTheGuardItTook(t *testing.T) {
+	u := newUnit(t)
+	f := u.create(t, "a")
+	u.write(t, f, 0, []byte("aaaa"))
+	unlock, err := u.e.OfferGuard(t.Context(), f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.dropped(t)
+	u.e.HoldGuard(f)
+	unlock()
+
+	if !u.e.GuardHeld(f) {
+		t.Error("the pass's release let go of the removal's guard, want it held by the removal")
+	}
+}
+
+// A file named twice is captured and offered once, and still answered once
+// per name.
+func TestAFileNamedTwiceIsOfferedOnce(t *testing.T) {
+	u := newUnit(t)
+	f := u.create(t, "a")
+	u.write(t, f, 0, []byte("aaaa"))
+
+	d, p := passOver(t, u, f, f)
+	var offered int
+	p.Register = func(offers []journal.Offer) func() {
+		offered = len(offers)
+		return func() {}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second) // a backstop: a pass waiting on its own guard
+	defer cancel()
+	rs := offload.Run(ctx, d, p)
+
+	if offered != 1 || len(rs) != 2 {
+		t.Errorf("a pass over {f, f}: %d offers and %d results, want one offer and two results", offered, len(rs))
+	}
+	for i, r := range rs {
+		if errors.Is(r.Err, context.DeadlineExceeded) {
+			t.Errorf("result %d: %v, want the pass to end before its backstop", i, r.Err)
 		}
 	}
 }
@@ -182,14 +267,15 @@ func TestAFailedCaptureOffersNothingAndRetries(t *testing.T) {
 		t.Error("Register ran for a pass whose capture failed, want nothing offered")
 		return func() {}
 	}
-	// The capture's commit is retried until its deadline: the bound ends it.
+	// The capture's commit is retried until its deadline, which ends the
+	// capture: it is the failure the pass reports, not a backstop.
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()
 	rs := offload.Run(ctx, d, p)
 
 	for i, r := range rs {
-		if r.Outcome != workqueue.Retry || r.Err == nil {
-			t.Errorf("file %d: %v, %v; want Retry with the capture's failure", i, r.Outcome, r.Err)
+		if r.Outcome != workqueue.Retry || !errors.Is(r.Err, context.DeadlineExceeded) {
+			t.Errorf("file %d: %v, %v; want Retry with the capture's deadline", i, r.Outcome, r.Err)
 		}
 	}
 	if len(rs) != 2 {

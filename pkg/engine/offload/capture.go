@@ -6,53 +6,41 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal"
 )
 
-// captured is what Capture leaves the rest of the pass: the files the offer
-// held dirty content of, and whether the share was being removed when the
-// offer was registered.
+// captured is a pass's Capture state (RFC 8 §6.3, §6.4) once its files'
+// existence committed under their guards: each file's Through, and the guards
+// and the registry entry the pass holds.
 type captured struct {
-	dirty   map[journal.FileID]bool
-	removed bool
+	throughs []journal.Capture
+	unlock   func() // releases the files' guards; nil once released
+	release  func() // the registry's release; nil until registered
 }
 
-// capture is the pass's Capture state (RFC 8 §6.3, §6.4): the files'
-// existence commits under their guards, then one offer of them, each file
-// offered only up to the version its commit covered. The offers are
-// registered while the guards are still held, so a removal waiting on a guard
-// finds the pass registered; the guards are released before anything else is
-// done, and the registry's release runs when the pass returns. A failed
-// capture or offer leaves the pass nothing.
-func capture(ctx context.Context, d Deps, p Pass) (captured, error) {
+// capture commits the files' pending existence under their guards. On an
+// error it holds nothing.
+func capture(ctx context.Context, p Pass) (*captured, error) {
 	throughs, unlock, err := p.Capture(ctx, p.Files)
 	if err != nil {
-		return captured{}, err
+		return nil, err
 	}
-	locked := true
-	release := func() {}
-	defer func() {
-		if locked {
-			unlock()
-		}
-		release()
-	}()
+	return &captured{throughs: throughs, unlock: unlock}, nil
+}
 
-	var c captured
-	err = d.Offers.OffloadMany(ctx, throughs, p.Limit, p.Widen, func(ctx context.Context, offers []journal.Offer, report func(journal.FileID, []journal.Extent) error) error {
-		release = p.Register(offers)
-		// The guards go before the pass reads anything more, so a removal
-		// waits only for the capture, never for a put.
-		unlock()
-		locked = false
-		c.dirty = make(map[journal.FileID]bool, len(offers))
-		for _, o := range offers {
-			c.dirty[o.ID] = len(o.Dirty) > 0
-		}
-		// Asked once, before the first block's intent: a share being removed
-		// puts nothing more.
-		c.removed = p.Removed()
-		return nil
-	})
-	if err != nil {
-		return captured{}, err
+// offered registers the offers while the guards are still held, so a removal
+// waiting on a guard finds the pass registered, then releases the guards, so
+// a removal waits only for the capture, never for a put.
+func (c *captured) offered(p Pass, offers []journal.Offer) {
+	c.release = p.Register(offers)
+	c.unlock()
+	c.unlock = nil
+}
+
+// end releases what the pass still holds when it returns: the guards, if no
+// offer released them, and the registry entry.
+func (c *captured) end() {
+	if c.unlock != nil {
+		c.unlock()
 	}
-	return c, nil
+	if c.release != nil {
+		c.release()
+	}
 }

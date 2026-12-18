@@ -59,7 +59,7 @@ var allowed = map[string][]string{
 	// wrapper, which the fixture composes for the offload rows and the rows
 	// inject faults into. "conformance" is the whole conformance package,
 	// every build tag's files together.
-	module + "pkg/remote":        {"enginetest", "conformance", "offload"},
+	module + "pkg/remote":        {"enginetest", "conformance"},
 	module + "pkg/remote/memory": {"enginetest", "conformance"},
 	// The key provider's contract and its in-memory provider, which the
 	// fixture's store configuration composes the chain over and WrapKeys
@@ -67,13 +67,12 @@ var allowed = map[string][]string{
 	module + "pkg/transform/keys":     {"enginetest"},
 	module + "pkg/transform/keystest": {"enginetest"},
 	module + "internal/archtest":      {internalTests},
-	// The offload pipeline's ports are typed over the components' contracts:
-	// the carver's root, whose settings it holds sealed, and the transform
-	// chain's, never the carver's cut or fold, the chain's stages or the
-	// remote store's codec (RFC 8 §2.8). The carver's internal parameters,
-	// which its root reaches, Go's internal rule keeps out of a direct import.
-	module + "pkg/carver":    {"offload"},
-	module + "pkg/transform": {"offload"},
+	// The offload pipeline takes the carver's root, whose settings it holds
+	// sealed, never its cut or fold (RFC 8 §2.8). The carver's internal
+	// parameters, which its root reaches, Go's internal rule keeps out of a
+	// direct import. Each other component's contract joins with the port
+	// that first types over it.
+	module + "pkg/carver": {"offload"},
 	// The operation sequence harness that the engine's fuzz target runs under.
 	module + "test/fuzz": {unitTests},
 	// The engine reads free space through the system packages' statfs and
@@ -228,8 +227,9 @@ func packageImports(t *testing.T, dir string) (imports, internal, xtest []string
 }
 
 // TestImportRuleKeepsOffloadOnContracts pins the offload pipeline's row: its
-// production files take the components' contracts and refuse their
-// implementations and os, which its tests may import.
+// production files take the carver's root and the journal's, the syncer's and
+// the scheduler's contracts, and refuse the components' implementations and
+// os, which its tests may import.
 func TestImportRuleKeepsOffloadOnContracts(t *testing.T) {
 	for _, c := range []struct {
 		path    string
@@ -238,9 +238,7 @@ func TestImportRuleKeepsOffloadOnContracts(t *testing.T) {
 		{module + "pkg/carver", true},
 		{module + "pkg/carver/carve", false},
 		{module + "pkg/carver/assembler", false},
-		{module + "pkg/transform", true},
 		{module + "pkg/transform/chain", false},
-		{module + "pkg/remote", true},
 		{module + "pkg/remote/codec", false},
 		{module + "pkg/syncer", true},
 		{module + "pkg/syncer/pool", false},

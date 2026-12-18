@@ -10,23 +10,25 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 )
 
-// offerGuard takes the guards of files for an offload pass, in file-identity
-// order, so two passes over the same files in any order never wait on each
-// other in a cycle (RFC 8 §6.4). Each is the file's one guard, so it waits
-// out a removal holding it and a removal waits it out; unlike a removal's, it
-// leaves the file to the group commit, which the pass's capture commits
-// through. It answers the release of every guard taken, or ctx's error with
-// none held.
+// offerGuard takes the guards of files, which are sorted and distinct, for an
+// offload pass, in that order, so two passes over the same files never wait
+// on each other in a cycle (RFC 8 §6.4). Each is the file's one guard, so it
+// waits out a removal holding it and a removal waits it out; unlike a
+// removal's, it leaves the file to the group commit, which the pass's capture
+// commits through. It answers the release of every guard taken, or ctx's
+// error with none held. The release lets go only of a guard still the one it
+// took, so a guard a share's drop released, and someone took again since, is
+// left to its new holder.
 func (e *Engine) offerGuard(ctx context.Context, files []entity.FileID) (unlock func(), err error) {
-	files = slices.Clone(files)
-	slices.SortFunc(files, func(a, b entity.FileID) int { return bytes.Compare(a[:], b[:]) })
-	files = slices.Compact(files)
-	taken := make([]entity.FileID, 0, len(files))
+	taken := make([]chan struct{}, 0, len(files))
 	unlock = func() {
-		for _, f := range taken {
-			fe := e.files.lockFor(f)
-			fe.unguard()
-			e.files.unlock(f, fe)
+		for i, ch := range taken {
+			if fe := e.files.lockOf(files[i]); fe != nil {
+				if fe.guardDone == ch {
+					fe.unguard()
+				}
+				e.files.unlock(files[i], fe)
+			}
 		}
 	}
 	for _, f := range files {
@@ -38,8 +40,8 @@ func (e *Engine) offerGuard(ctx context.Context, files []entity.FileID) (unlock 
 			}
 		}
 		fe.guardDone = make(chan struct{})
+		taken = append(taken, fe.guardDone)
 		e.files.unlock(f, fe)
-		taken = append(taken, f)
 	}
 	return unlock, nil
 }
@@ -47,10 +49,14 @@ func (e *Engine) offerGuard(ctx context.Context, files []entity.FileID) (unlock 
 // offerCapture is an offload pass's capture over share b's files: it takes
 // their guards, then commits each file's pending existence through the group
 // commit, which syncs it first, and answers each file's Through, the version
-// that commit covered, in files' order. A write staged after it answers is
-// above its file's Through, so the offer leaves it for a later pass. On an
-// error it releases the guards.
+// that commit covered, once per file, in file-identity order. A write staged
+// after it answers is above its file's Through, so the offer leaves it for a
+// later pass. On an error it releases the guards.
+//
+// decision: only tests reach it until the binding's offload source hands it
+// to offload.Run; nothing else holds its signature until then.
 func (e *Engine) offerCapture(ctx context.Context, b *binding, files []entity.FileID) (throughs []journal.Capture, unlock func(), err error) {
+	files = identityOrder(files)
 	unlock, err = e.offerGuard(ctx, files)
 	if err != nil {
 		return nil, nil, err
@@ -70,8 +76,15 @@ func (e *Engine) offerCapture(ctx context.Context, b *binding, files []entity.Fi
 	return throughs, unlock, nil
 }
 
-// stagedThrough is the newest version any write of f staged so far can hold: the
-// one below the journal's next, read once the writes admitted to f have
+// identityOrder is files sorted by identity, each once.
+func identityOrder(files []entity.FileID) []entity.FileID {
+	files = slices.Clone(files)
+	slices.SortFunc(files, func(a, b entity.FileID) int { return bytes.Compare(a[:], b[:]) })
+	return slices.Compact(files)
+}
+
+// stagedThrough is the newest version any write of f staged so far can hold:
+// the one below the journal's next, read once the writes admitted to f have
 // reached the journal and none is admitted, so every later write of f is
 // above it. The caller holds f's guard, which keeps every other operation of
 // f out.

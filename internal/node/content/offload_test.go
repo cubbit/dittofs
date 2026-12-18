@@ -244,7 +244,7 @@ func TestOffloadPutsUnderTheNamespacesConfiguration(t *testing.T) {
 					if ranges[i].Hash != want {
 						t.Errorf("%c: chunk %d ID = %x, want %x under its own provider's key", k, i, ranges[i].Hash[:], want[:])
 					}
-					if wrong := chunkIDUnder(t, other, c.ns, false, p); ranges[i].Hash == wrong {
+					if wrong := chunkIDUnder(t, other, c.ns, encrypts, p); ranges[i].Hash == wrong {
 						t.Errorf("%c: chunk %d ID equals the other provider's key's %x", k, i, wrong[:])
 					}
 				}
