@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Tests for g115.sh: whole-tree and base-diff modes, missing-base preflight,
-# baseline-change fallback, rename setting, exit codes, unused-rule check, and
-# the non-Linux behavior.
+# Tests for g115.sh against the real golangci-lint, in a temporary module and
+# git repository: whole-tree and diff runs, missing/empty base preflight,
+# baseline-change fallback, rename handling, unused-rule checks, and non-Linux.
 #
 # Usage: test/lint-extra/g115_test.sh
 
 set -uo pipefail
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+unset GIT_DIR GIT_WORK_TREE
 
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/g115.sh"
 FAILURES=0
@@ -14,200 +16,218 @@ ASSERTIONS=0
 ok()   { ASSERTIONS=$((ASSERTIONS + 1)); echo "ok: $1"; }
 fail() { FAILURES=$((FAILURES + 1));     echo "FAIL: $1"; }
 
+goos=$(go env GOOS)
+if [ "$goos" != linux ]; then
+	echo "skipping real G115 cases: the baseline is the Linux build's (GOOS=$goos)"
+	exit 0
+fi
+
+if ! command -v golangci-lint >/dev/null; then
+	echo "golangci-lint not found on PATH" >&2
+	exit 1
+fi
+
 WORK=$(mktemp -d) || exit 1
 trap 'rm -rf "$WORK"' EXIT
 
-# A git repo with g115.sh at test/lint-extra, a base commit and a second commit.
+# A module with one baselined G115 conversion in pkg/baseline.go, a clean file,
+# the baseline holding that one rule, and g115.sh at test/lint-extra.
 repo() {
 	local dir
 	dir=$(mktemp -d "$WORK/repo.XXXXXX")
-	mkdir -p "$dir/test/lint-extra"
+	mkdir -p "$dir/test/lint-extra" "$dir/pkg"
 	cp "$SRC" "$dir/test/lint-extra/g115.sh"
 	chmod +x "$dir/test/lint-extra/g115.sh"
-	printf 'baseline\n' >"$dir/.golangci-nightly.yml"
+	cat >"$dir/go.mod" <<'EOF'
+module example.com/g115test
+
+go 1.24
+EOF
+	cat >"$dir/.golangci-nightly.yml" <<'EOF'
+version: "2"
+run:
+  timeout: 5m
+  tests: false
+linters:
+  default: none
+  enable: [gosec]
+  settings:
+    gosec:
+      includes: [G115]
+  exclusions:
+    generated: lax
+    warn-unused: true
+    rules:
+      - path: "(^|/)\\Qpkg/baseline.go\\E$"
+        linters: [gosec]
+        source: "^\\s*\\Qfunc Baseline(n int) uint8 { return uint8(n) }\\E\\s*$"
+EOF
+	cat >"$dir/pkg/baseline.go" <<'EOF'
+package pkg
+
+func Baseline(n int) uint8 { return uint8(n) }
+EOF
+	cat >"$dir/pkg/clean.go" <<'EOF'
+package pkg
+
+func Clean(s []byte) int { return len(s) }
+EOF
 	git -C "$dir" init -q
 	git -C "$dir" config commit.gpgsign false
 	git -C "$dir" config user.email test@example.com
 	git -C "$dir" config user.name Test
 	git -C "$dir" add -A
 	git -C "$dir" commit -qm base
-	git -C "$dir" tag base
-	printf 'change\n' >"$dir/change.txt"
-	git -C "$dir" add change.txt
-	git -C "$dir" commit -qm change
 	echo "$dir"
 }
 
-# A fake golangci-lint records its argv, environment and can print/exit as asked.
-BIN=$(mktemp -d "$WORK/bin.XXXXXX")
-cat >"$BIN/golangci-lint" <<'SH'
-#!/usr/bin/env bash
-printf '%s\n' "$*" >"$FAKE_ARGS"
-env | grep '^GIT_CONFIG' >"$FAKE_ENV" || true
-[ -n "${FAKE_OUT:-}" ] && printf '%s\n' "$FAKE_OUT"
-exit "${FAKE_RC:-0}"
-SH
-chmod +x "$BIN/golangci-lint"
-
+# run DIR [ARGS...] sets STATUS and OUT.
 run() {
 	local dir=$1
 	shift
-	PATH="$BIN:$PATH" FAKE_ARGS="$WORK/args" FAKE_ENV="$WORK/env" \
-		GOOS="${TEST_GOOS:-linux}" "$dir/test/lint-extra/g115.sh" "$@" >"$WORK/out" 2>&1
+	OUT=$("$dir/test/lint-extra/g115.sh" "$@" 2>&1)
+	STATUS=$?
 }
 
-# Whole-tree mode passes no diff flag and accepts a healthy result.
+expect_ok() {
+	local name=$1 dir=$2
+	shift 2
+	run "$dir" "$@"
+	if [ "$STATUS" -eq 0 ]; then
+		ok "$name"
+	else
+		fail "$name: exit $STATUS: $OUT"
+	fi
+}
+
+expect_fail() {
+	local name=$1 want=$2 dir=$3
+	shift 3
+	run "$dir" "$@"
+	if [ "$STATUS" -eq "$want" ]; then
+		ok "$name"
+	else
+		fail "$name: exit $STATUS, want $want: $OUT"
+	fi
+}
+
+# Whole-tree mode passes on a healthy baseline.
 dir=$(repo)
-: >"$WORK/args"
-if run "$dir"; then
-	if grep -q -- '--new-from-merge-base' "$WORK/args"; then
-		fail "whole tree: unexpected diff flag in: $(cat "$WORK/args")"
-	elif ! grep -q -- '-c .golangci-nightly.yml' "$WORK/args"; then
-		fail "whole tree: missing config flag in: $(cat "$WORK/args")"
-	else
-		ok "whole tree: passes without a diff flag"
-	fi
+expect_ok "whole tree: passes on a healthy baseline" "$dir"
+
+# Missing and empty base fail before the linter runs.
+dir=$(repo)
+expect_fail "missing base: exits 2" 2 "$dir" nosuchref
+if grep -q 'cannot find a merge base with nosuchref' <<<"$OUT"; then
+	ok "missing base: names the base"
 else
-	fail "whole tree: exit failure: $(cat "$WORK/out")"
+	fail "missing base: message missing: $OUT"
+fi
+expect_fail "empty base: exits 2" 2 "$dir" ""
+if grep -q 'usage:' <<<"$OUT"; then
+	ok "empty base: names usage"
+else
+	fail "empty base: usage missing: $OUT"
 fi
 
-# Base mode passes the base and disables rename detection.
-: >"$WORK/args"
-: >"$WORK/env"
-if run "$dir" base; then
-	if ! grep -q -- '--new-from-merge-base=base' "$WORK/args"; then
-		fail "base: missing diff flag in: $(cat "$WORK/args")"
-	elif ! grep -q '^GIT_CONFIG_KEY_0=diff.renames$' "$WORK/env" ||
-		! grep -q '^GIT_CONFIG_VALUE_0=false$' "$WORK/env"; then
-		fail "base: rename detection not disabled: $(cat "$WORK/env")"
-	else
-		ok "base: passes the base and disables rename detection"
-	fi
+# Non-Linux whole-tree mode refuses before running the linter; base mode runs
+# the diff check but skips the unused-rule check.
+dir=$(repo)
+GOOS=darwin expect_fail "non-Linux whole tree: exits 2" 2 "$dir"
+if grep -q "the baseline is the Linux build's" <<<"$OUT"; then
+	ok "non-Linux whole tree: refuses the baseline"
 else
-	fail "base: exit failure: $(cat "$WORK/out")"
+	fail "non-Linux whole tree: message missing: $OUT"
+fi
+cat >"$dir/pkg/baseline.go" <<'EOF'
+package pkg
+
+func Baseline(n int) uint8 { return uint8(n) } //nolint:gosec // benign probe
+EOF
+git -C "$dir" add pkg/baseline.go && git -C "$dir" commit -qm nolint
+GOOS=darwin expect_ok "non-Linux base: skips the unused-rule check" "$dir" HEAD~1
+
+# Diff mode with no change passes and counts the rule as used tree-wide.
+dir=$(repo)
+expect_ok "diff mode: no change passes" "$dir" HEAD
+
+# A new conversion fails; the same line with nolint passes.
+dir=$(repo)
+cat >"$dir/pkg/new.go" <<'EOF'
+package pkg
+
+func New(n int) uint8 { return uint8(n) }
+EOF
+git -C "$dir" add pkg/new.go && git -C "$dir" commit -qm new
+expect_fail "diff mode: new conversion fails" 1 "$dir" HEAD~1
+if grep -q 'G115: integer overflow conversion int -> uint8' <<<"$OUT"; then
+	ok "diff mode: reports G115"
+else
+	fail "diff mode: G115 missing: $OUT"
 fi
 
-# A baseline change falls back to the whole tree.
-dir2=$(repo)
-printf 'edited\n' >"$dir2/.golangci-nightly.yml"
-git -C "$dir2" add .golangci-nightly.yml
-git -C "$dir2" commit -qm baseline
-: >"$WORK/args"
-if run "$dir2" base; then
-	if grep -q -- '--new-from-merge-base' "$WORK/args"; then
-		fail "baseline change: diff flag still present: $(cat "$WORK/args")"
-	else
-		ok "baseline change: runs the whole tree"
-	fi
+dir=$(repo)
+cat >"$dir/pkg/new.go" <<'EOF'
+package pkg
+
+func New(n int) uint8 { return uint8(n) } //nolint:gosec // benign probe
+EOF
+git -C "$dir" add pkg/new.go && git -C "$dir" commit -qm new
+expect_ok "diff mode: nolint conversion passes" "$dir" HEAD~1
+
+# A renamed baselined file reappears at its new path.
+dir=$(repo)
+git -C "$dir" mv pkg/baseline.go pkg/baseline_moved.go
+git -C "$dir" commit -qm rename
+expect_fail "diff mode: renamed baselined file fails" 1 "$dir" HEAD~1
+if grep -q 'baseline_moved.go.*G115:' <<<"$OUT"; then
+	ok "diff mode: reports G115 at the renamed path"
 else
-	fail "baseline change: exit failure: $(cat "$WORK/out")"
+	fail "diff mode: G115 at baseline_moved.go missing: $OUT"
 fi
 
-# An unknown base fails before calling golangci-lint.
-rm -f "$WORK/args"
-run "$dir" nosuchref
-status=$?
-if [ "$status" -eq 0 ]; then
-	fail "unknown base: exited 0"
-elif [ "$status" -ne 2 ]; then
-	fail "unknown base: want exit 2, got $status: $(cat "$WORK/out")"
-elif ! grep -q 'cannot find a merge base with nosuchref' "$WORK/out"; then
-	fail "unknown base: message missing: $(cat "$WORK/out")"
-elif [ -f "$WORK/args" ]; then
-	fail "unknown base: golangci-lint was called"
+# Editing a baselined line fails on the new finding.
+dir=$(repo)
+cat >"$dir/pkg/baseline.go" <<'EOF'
+package pkg
+
+func Baseline(n int) uint8 { return uint8(n + 0) }
+EOF
+git -C "$dir" add pkg/baseline.go && git -C "$dir" commit -qm edit
+expect_fail "diff mode: edited baselined line fails" 1 "$dir" HEAD~1
+if grep -q 'baseline.go.*G115:' <<<"$OUT"; then
+	ok "diff mode: reports G115 on the edited line"
 else
-	ok "unknown base: exits 2 without calling golangci-lint"
+	fail "diff mode: G115 on edited line missing: $OUT"
 fi
 
-# An empty base fails closed.
-run "$dir" ""
-status=$?
-if [ "$status" -eq 0 ]; then
-	fail "empty base: exited 0"
-elif [ "$status" -ne 2 ]; then
-	fail "empty base: want exit 2, got $status: $(cat "$WORK/out")"
-elif ! grep -q 'usage:' "$WORK/out"; then
-	fail "empty base: usage missing: $(cat "$WORK/out")"
+# Giving a baselined line nolint leaves its rule unused and fails.
+dir=$(repo)
+cat >"$dir/pkg/baseline.go" <<'EOF'
+package pkg
+
+func Baseline(n int) uint8 { return uint8(n) } //nolint:gosec // benign probe
+EOF
+git -C "$dir" add pkg/baseline.go && git -C "$dir" commit -qm nolint
+expect_fail "diff mode: unused baseline rule fails" 1 "$dir" HEAD~1
+if grep -q 'a baseline rule matches nothing' <<<"$OUT"; then
+	ok "diff mode: names the unused rule"
 else
-	ok "empty base: exits 2"
+	fail "diff mode: unused-rule message missing: $OUT"
 fi
 
-# The linter's nonzero exit passes through with its output.
-FAKE_RC=1 FAKE_OUT='a finding' run "$dir"
-status=$?
-if [ "$status" -eq 0 ]; then
-	fail "linter failure: exited 0"
-elif [ "$status" -ne 1 ]; then
-	fail "linter failure: want exit 1, got $status"
-elif ! grep -q 'a finding' "$WORK/out"; then
-	fail "linter failure: output did not pass through"
-else
-	ok "linter failure: exit and output pass through"
-fi
+# Editing the baseline falls back to the whole tree, catching an off-diff
+# finding the base commit introduced.
+dir=$(repo)
+cat >"$dir/pkg/new.go" <<'EOF'
+package pkg
 
-# An unused baseline rule fails on Linux, even after enough output to fill a pipe.
-many=''
-for _ in $(seq 1 5000); do
-	many="${many}level=info msg=line"$'\n'
-done
-FAKE_OUT="${many}Skipped 0 issues by rules: [x]" run "$dir"
-status=$?
-if [ "$status" -eq 0 ]; then
-	fail "unused rule: exited 0"
-elif [ "$status" -ne 1 ]; then
-	fail "unused rule: want exit 1, got $status"
-elif ! grep -q 'a baseline rule matches nothing' "$WORK/out"; then
-	fail "unused rule: message missing: $(cat "$WORK/out")"
-else
-	ok "unused rule: fails on Linux with large output"
-fi
-
-# An unused baseline rule also fails in base mode on Linux.
-FAKE_OUT='Skipped 0 issues by rules: [x]' run "$dir" base
-status=$?
-if [ "$status" -eq 0 ]; then
-	fail "base unused rule: exited 0"
-elif [ "$status" -ne 1 ]; then
-	fail "base unused rule: want exit 1, got $status"
-else
-	ok "base unused rule: fails on Linux"
-fi
-
-# A diff-processor warning fails.
-FAKE_OUT="Can't process results by diff processor" run "$dir" base
-status=$?
-if [ "$status" -eq 0 ]; then
-	fail "diff warning: exited 0"
-elif [ "$status" -ne 1 ]; then
-	fail "diff warning: want exit 1, got $status"
-elif ! grep -q 'could not diff against the base' "$WORK/out"; then
-	fail "diff warning: message missing: $(cat "$WORK/out")"
-else
-	ok "diff warning: fails"
-fi
-
-# Non-Linux whole-tree mode refuses the baseline.
-TEST_GOOS=darwin FAKE_RC=0 run "$dir"
-status=$?
-if [ "$status" -ne 2 ]; then
-	fail "darwin whole tree: want exit 2, got $status: $(cat "$WORK/out")"
-elif ! grep -q "the baseline is the Linux build's" "$WORK/out"; then
-	fail "darwin whole tree: message missing: $(cat "$WORK/out")"
-else
-	ok "darwin whole tree: exits 2"
-fi
-
-# Non-Linux base mode skips the unused-rule check.
-: >"$WORK/args"
-if TEST_GOOS=darwin FAKE_OUT='Skipped 0 issues by rules: [x]' run "$dir" base; then
-	if grep -q -- '--new-from-merge-base=base' "$WORK/args"; then
-		ok "darwin base: skips the unused-rule check"
-	else
-		fail "darwin base: missing diff flag: $(cat "$WORK/args")"
-	fi
-else
-	fail "darwin base: failed on an unused rule: $(cat "$WORK/out")"
-fi
+func New(n int) uint8 { return uint8(n) }
+EOF
+git -C "$dir" add pkg/new.go && git -C "$dir" commit -qm new
+printf '# touched\n' >>"$dir/.golangci-nightly.yml"
+git -C "$dir" add .golangci-nightly.yml && git -C "$dir" commit -qm config
+expect_fail "baseline change: whole-tree fallback catches off-diff finding" 1 "$dir" HEAD~1
 
 echo "$ASSERTIONS assertions, $FAILURES failures"
 [ "$FAILURES" -eq 0 ]

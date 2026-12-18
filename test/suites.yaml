@@ -65,6 +65,7 @@ suites:
       # decision: the unused-rule check runs only on Linux, whose build the baseline
       # is. Overturned if the baseline becomes platform-independent.
       - test/lint-extra/g115.sh {base}
+      - test/lint-extra/g115_test.sh            # g115.sh's behavior against the pinned golangci-lint
   lint-repo:
     job: Repo Checks
     parallel: true
@@ -106,7 +107,6 @@ suites:
       - test/no-comment-references.sh
       - test/skip-reasons_test.sh
       - test/skip-reasons.sh
-      - test/lint-extra/g115_test.sh            # g115.sh's base preflight, baseline fallback and unused-rule check
       # The tests that read the docs and the RFCs. A docs-only change plans no unit cell, on its
       # pull request or in the merge queue, so they run here, on every change. A test renamed in
       # its package drops out of this list without a word: rename it here too.
