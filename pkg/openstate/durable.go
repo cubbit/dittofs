@@ -453,6 +453,20 @@ func (t *Table) timeouts(ctx context.Context, e *entry, out *outbox) {
 		switch {
 		case o.parked == 0:
 		case now >= o.parked:
+			// decision: when the closing parked open's reference is in the
+			// client's revoked set (an administrator's revoke the store
+			// refused to close), closing it raises no Revocation. Table.status
+			// withholds AdminRevoked while that reference is held, so the
+			// flag shows only once this close succeeds. That close waits for
+			// a sweep where the store accepts it, or for the deadline of an
+			// earlier park, and the adapter's cached ClientStatus can add up
+			// to one renewal interval (RFC 14 §5.3). A
+			// revoke raises one Revoked (RFC 14 §5.3), and a second
+			// RevokedByAdmin would have the filesystem drop every watch of the
+			// client again, those it set after the revoke included, while its
+			// record and sessions are kept. Raise a signal that only drops
+			// the status an adapter keeps between renewals if a protocol with
+			// an owned client record asks for persistent opens.
 			if t.closeByTable(ctx, e, o, out) {
 				out.idle = append(out.idle, o.Client)
 			} else {
