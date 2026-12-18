@@ -50,9 +50,9 @@ func (e *Engine) offerGuard(ctx context.Context, files []entity.FileID) (unlock 
 // their guards, then commits each file's pending existence through the group
 // commit, which syncs it first, and answers each file's Through, the version
 // that commit covered, once per file, in file-identity order, leaving out a
-// file a start held out of service. A write staged
-// after it answers is above its file's Through, so the offer leaves it for a
-// later pass. On an error it releases the guards.
+// file a start held out of service. A write staged after it answers is above
+// its file's Through, so the offer leaves it for a later pass. On an error it
+// releases the guards. Every file is share b's: it does not check.
 //
 // decision: only tests reach it until the binding's offload source hands it
 // to offload.Run; nothing else holds its signature until then.

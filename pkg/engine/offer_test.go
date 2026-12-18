@@ -350,27 +350,28 @@ func TestACaptureOverAnUnboundShareOffersNothing(t *testing.T) {
 }
 
 // A self-fenced node commits nothing, so its capture refuses with the fence
-// before it takes a guard.
-func TestACaptureOnAFencedNodeTakesNoGuard(t *testing.T) {
+// before it takes a guard: with the file's guard held elsewhere, a capture
+// that waited for it would end at its backstop instead.
+func TestACaptureOnAFencedNodeRefusesBeforeItsGuards(t *testing.T) {
 	u := newFenceUnit(t)
 	f := u.create(t, "a")
 	u.write(t, f, 0, []byte("aaaa"))
 	u.fence(t)
+	unlock, err := u.e.OfferGuard(t.Context(), f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(unlock)
 
 	d, p := passOver(t, u.unit, f)
 	p.Register = func([]journal.Offer) func() {
 		t.Error("Register ran for a pass on a fenced node, want nothing offered")
 		return func() {}
 	}
-	held := false
-	p.Removed = func() bool { held = u.e.GuardTaken(f); return false }
 	rs := offload.Run(backstop(t), d, p)
 
 	if len(rs) != 1 || rs[0].Outcome != workqueue.Retry || !fenced(rs[0].Err) {
 		t.Errorf("results %v, want [Retry] with the fence's refusal", rs)
-	}
-	if held {
-		t.Error("the fenced capture held the file's guard, want none taken")
 	}
 }
 
