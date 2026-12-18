@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -278,7 +279,8 @@ func (a Adapter) validate(r *refusals) {
 		field := fmt.Sprintf("DisabledOperations[%d]", i)
 		if op == "" {
 			r.refuse(field, "empty operation name")
-		} else if slices.Contains(a.DisabledOperations[:i], op) {
+		} else if slices.ContainsFunc(a.DisabledOperations[:i], func(prev string) bool { return strings.EqualFold(prev, op) }) {
+			// The pipeline matches a name case aside, so two spellings name one operation.
 			r.refuse(field, "%q is listed twice", op)
 		}
 	}
