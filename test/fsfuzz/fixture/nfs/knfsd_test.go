@@ -86,15 +86,36 @@ func TestRPCVersion(t *testing.T) {
 }
 
 func TestNFSDWant(t *testing.T) {
-	for vers, want := range map[string][]string{
-		"3":   {"3"},
-		"4.0": {"3", "4.0"},
-		"4.1": {"3", "4.1"},
-	} {
-		got := nfsdWant(vers)
-		if strings.Join(got, " ") != strings.Join(want, " ") {
-			t.Errorf("nfsdWant(%q) = %v, want %v", vers, got, want)
+	got := nfsdWant()
+	want := []string{"3", "4.0", "4.1"}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Errorf("nfsdWant() = %v, want %v", got, want)
+	}
+}
+
+// A round's drawn vers decides the mount string's version and its v3-only
+// mountport/mountproto tokens, even when the fixture's base is v3.
+func TestMountOptionsUsesDrawnVers(t *testing.T) {
+	o := MountOptions("3", "12049", map[string]string{"vers": "4.1"})
+	if strings.Count(","+o+",", ",vers=4.1,") != 1 {
+		t.Errorf("drawn vers=4.1: want exactly one vers token in %s", o)
+	}
+	for _, bad := range []string{",vers=3,", ",mountport=", ",mountproto="} {
+		if strings.Contains(","+o+",", bad) {
+			t.Errorf("drawn vers=4.1: %s present in %s", bad, o)
 		}
+	}
+	o = MountOptions("3", "", map[string]string{"vers": "4.0"})
+	if !strings.Contains(","+o+",", ",vers=4.0,") || strings.Contains(","+o+",", ",mountproto=") {
+		t.Errorf("drawn vers=4.0: %s", o)
+	}
+	o = MountOptions("3", "12049", nil)
+	if !strings.Contains(","+o+",", ",vers=3,") || !strings.Contains(","+o+",", ",mountport=12049,") || !strings.Contains(","+o+",", ",mountproto=tcp,") {
+		t.Errorf("base v3 without a draw: %s", o)
+	}
+	o = MountOptions("4.1", "12049", map[string]string{"vers": "3"})
+	if !strings.Contains(","+o+",", ",vers=3,") || !strings.Contains(","+o+",", ",mountport=12049,") || !strings.Contains(","+o+",", ",mountproto=tcp,") {
+		t.Errorf("drawn vers=3 over a 4.1 base: %s", o)
 	}
 }
 
@@ -155,17 +176,9 @@ func TestWaitGraceFile(t *testing.T) {
 
 func TestNFSDVersions(t *testing.T) {
 	for _, list := range []string{"+3 +4 -4.0 +4.1\n", "-3 +4 +4.1 +4.2\n"} {
-		flags, missing := nfsdVersions(list, nfsdWant("4.1"))
-		if len(missing) != 0 || strings.Join(flags, " ") != "-V 3 -V 4.1" {
-			t.Errorf("%q: flags %v, missing %v, want -V 3 -V 4.1", list, flags, missing)
-		}
-		flags, missing = nfsdVersions(list, nfsdWant("4.0"))
-		if len(missing) != 0 || strings.Join(flags, " ") != "-V 3 -V 4.0" {
-			t.Errorf("%q: flags %v, missing %v, want -V 3 -V 4.0", list, flags, missing)
-		}
-		flags, missing = nfsdVersions(list, nfsdWant("3"))
-		if len(missing) != 0 || strings.Join(flags, " ") != "-V 3" {
-			t.Errorf("%q: flags %v, missing %v, want -V 3", list, flags, missing)
+		flags, missing := nfsdVersions(list, nfsdWant())
+		if len(missing) != 0 || strings.Join(flags, " ") != "-V 3 -V 4.0 -V 4.1" {
+			t.Errorf("%q: flags %v, missing %v, want -V 3 -V 4.0 -V 4.1", list, flags, missing)
 		}
 	}
 	list := "+3 +4 -4.0 +4.1\n"

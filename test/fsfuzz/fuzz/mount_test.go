@@ -598,3 +598,69 @@ func TestRenameDropsReplacedTargetMark(t *testing.T) {
 		t.Fatal("the replaced target's marks survived the rename")
 	}
 }
+
+// Generator 6 draws the NFS version per epoch: 4.0 and 4.1 both appear, the
+// default 3 is never written in a header, and every round in an epoch agrees.
+func TestGeneratorV6DrawsNFSVers(t *testing.T) {
+	seen := map[string]bool{}
+	for round := uint64(1); round <= 2000; round++ {
+		p, err := Generate("nfs", 6, round)
+		if err != nil {
+			t.Fatalf("round %d: %v", round, err)
+		}
+		q, err := Generate("nfs", 6, round)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Format() != q.Format() {
+			t.Fatalf("round %d: a rerun drew a different plan", round)
+		}
+		if v, ok := p.MountOptions["vers"]; ok {
+			if v == "3" {
+				t.Fatalf("round %d wrote the default vers=3 in its header", round)
+			}
+			seen[v] = true
+		}
+		if round > 1 && round/MountEpoch == (round-1)/MountEpoch {
+			prev, err := Generate("nfs", 6, round-1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := nfsProtocol.Effective(p.MountOptions)["vers"], nfsProtocol.Effective(prev.MountOptions)["vers"]; got != want {
+				t.Fatalf("round %d vers %s, round %d vers %s in the same epoch", round, got, round-1, want)
+			}
+		}
+	}
+	for _, want := range []string{"4.0", "4.1"} {
+		if !seen[want] {
+			t.Errorf("2000 rounds never drew vers=%s", want)
+		}
+	}
+}
+
+// A plan cannot carry vers before generator 6, and generator 6 accepts every
+// domain value.
+func TestParseNFSVersSince(t *testing.T) {
+	if _, err := ParsePlan(strings.NewReader("# fsfuzz plan proto=nfs gen=5 round=1 root=open mount-options=vers=4.1\n")); err == nil {
+		t.Error("gen 5 plan accepted vers=4.1")
+	}
+	for _, vers := range []string{"3", "4.0", "4.1"} {
+		head := "# fsfuzz plan proto=nfs gen=6 round=1 root=open mount-options=vers=" + vers + "\n"
+		if _, err := ParsePlan(strings.NewReader(head)); err != nil {
+			t.Errorf("gen 6 vers=%s refused: %v", vers, err)
+		}
+	}
+}
+
+// The minimiser can drop a drawn vers from a gen-6 plan: the resulting plan
+// still validates under the default v3 base.
+func TestMountOptionShrinksDropNFSVers(t *testing.T) {
+	p := &Plan{Proto: "nfs", Gen: 6, Round: 1, Root: "open", MountOptions: map[string]string{"vers": "4.1"}}
+	sh := mountOptionShrinks(p)
+	if len(sh) != 1 || len(sh[0].MountOptions) != 0 {
+		t.Fatalf("candidates %v; want one with vers dropped", sh)
+	}
+	if _, err := ParsePlan(strings.NewReader(sh[0].Format())); err != nil {
+		t.Errorf("candidate without vers is invalid: %v", err)
+	}
+}
