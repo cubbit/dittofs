@@ -40,7 +40,18 @@ func newSyncer(t *testing.T) syncer.Syncer {
 	if err != nil {
 		t.Fatalf("New(valid config) = %v, want nil", err)
 	}
+	closeAtCleanup(t, s)
 	return s
+}
+
+// closeAtCleanup closes s when t ends, which stops its probe loops; a row
+// that closed s itself is refused there as closed.
+func closeAtCleanup(t testing.TB, s syncer.Syncer) {
+	t.Cleanup(func() {
+		if err := s.Close(); err != nil && !errors.Is(err, remote.ErrInvalid) {
+			t.Errorf("Close = %v, want nil or remote.ErrInvalid", err)
+		}
+	})
 }
 
 func TestNewAcceptsAConfigAtEachBound(t *testing.T) {
