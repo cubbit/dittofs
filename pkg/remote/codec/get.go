@@ -24,7 +24,8 @@ import (
 // §3.4, §4.4). m receives the encoded bytes as they arrive (RFC 4 §4.3, §4.4).
 //
 // A chunk's Bytes is borrowed until the caller's next iteration; a caller that
-// keeps them copies them (RFC 3 §1.3).
+// keeps them copies them (RFC 3 §1.3), or calls Keep. Keep and m.Index behave
+// as remote.Chunk and remote.Meter say.
 //
 // remote.ErrNotFound means the block is absent or its block record is (Config.Census).
 // Either way it says nothing against the store's health: the caller re-resolves
@@ -42,6 +43,7 @@ import (
 func (s *Store) Get(ctx context.Context, name remote.Name, want []remote.ChunkRange, m remote.Meter) iter.Seq2[remote.Chunk, error] {
 	return func(yield func(remote.Chunk, error) bool) {
 		g := &get{s: s, ctx: ctx, name: name, m: m, yield: yield}
+		g.keep = func() { g.plain = nil }
 		defer func() {
 			if g.decoded {
 				s.rec.Took(remote.DirGet, g.took)
@@ -81,6 +83,7 @@ type get struct {
 	took    time.Duration
 	decoded bool   // a body reached Chain.Decode, so took measures one
 	plain   []byte // the decode buffer, reused once the caller's iteration moves on
+	keep    func() // every chunk's Keep: drops plain, so the next decode allocates
 }
 
 // whole reads the block in one request and decodes it.
@@ -141,6 +144,12 @@ func (g *get) block(r io.Reader, record []transform.Encoded) {
 		}
 		at += uint64(e.length)
 		longest = max(longest, e.length)
+	}
+	// decision: Index is called once the layout is checked, not right after
+	// the name, so the ranges it reports tile the block; the syncer resumes a
+	// whole-block fetch from them (RFC 3 §2.4).
+	if g.m.Index != nil {
+		g.m.Index(h.ranges())
 	}
 	listed := headerListed(record, h.census)
 	body := s.alloc(int(longest))
@@ -322,7 +331,7 @@ func (g *get) chunk(req remote.Chunk, hash [32]byte, body []byte, listed []trans
 	}
 	g.plain = plain
 	s.rec.Verified(1)
-	c.Bytes = plain
+	c.Bytes, c.Keep = plain, g.keep
 	return g.yield(c, nil)
 }
 

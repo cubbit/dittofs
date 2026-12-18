@@ -76,6 +76,15 @@ func (h *header) size() int {
 	return n
 }
 
+// ranges is each chunk's hash and range in the encoded block, in block order.
+func (h *header) ranges() []remote.ChunkRange {
+	out := make([]remote.ChunkRange, len(h.index))
+	for i, e := range h.index {
+		out[i] = remote.ChunkRange{Hash: e.id, Range: remote.Range{Off: int64(e.off), Len: int64(e.length)}}
+	}
+	return out
+}
+
 // encodeHeader appends h's bytes to dst. The caller has already held h to the
 // format's bounds and its canonical census (sorted, distinct, kinds of at
 // most maxKindLen and IDs of at most maxIDLen bytes): encodeHeader checks

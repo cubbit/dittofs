@@ -923,3 +923,146 @@ func TestNewBuildsAWorkingCodec(t *testing.T) {
 		t.Errorf("Health(DirGet) through New's codec = %v, want the in-memory store's nil", err)
 	}
 }
+
+// Every chunk of a whole and of a ranged read, kept during its yield, still
+// holds its own bytes once the read has yielded every later chunk, under the
+// empty chain and under encryption. Catches a kept buffer the get decodes
+// into again.
+func TestGetKeptChunksKeepTheirBytes(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	for _, chain := range [][]string{nil, {aesGCM}} {
+		g := newGetRig(t, chain, nil)
+		cs := chunks(4, 500)
+		name, ranges := g.put(t, cs)
+		for _, want := range [][]remote.ChunkRange{nil, ranges} {
+			var kept [][]byte
+			for c, err := range g.s.Get(t.Context(), name, want, remote.Meter{}) {
+				if err != nil {
+					t.Fatalf("chain %q, ranged %v: Get: %v", chain, want != nil, err)
+				}
+				if c.Keep == nil {
+					t.Fatalf("chain %q, ranged %v: chunk %d yielded with no Keep", chain, want != nil, len(kept))
+				}
+				c.Keep()
+				kept = append(kept, c.Bytes)
+			}
+			if len(kept) != len(cs) {
+				t.Fatalf("chain %q, ranged %v: Get yielded %d chunks, want %d", chain, want != nil, len(kept), len(cs))
+			}
+			for i := range kept {
+				if !bytes.Equal(kept[i], cs[i].Bytes) {
+					t.Errorf("chain %q, ranged %v: kept chunk %d's bytes changed after the read went on", chain, want != nil, i)
+				}
+			}
+		}
+	}
+}
+
+// A whole-block read calls Index once, before its first chunk, with the
+// ranges Put.Stored returned; a ranged read and a read of a block stored
+// under another name, or of one whose index does not tile it, never call it.
+// Catches an index in another order or off by the header, and one reported
+// before the name or the layout is checked.
+func TestGetIndexReportsTheStoredRanges(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	g := newGetRig(t, nil, nil)
+	cs := chunks(4, 100)
+	name, ranges := g.put(t, cs)
+
+	var events []string
+	var got [][]remote.ChunkRange
+	m := remote.Meter{Index: func(rs []remote.ChunkRange) {
+		events = append(events, "index")
+		got = append(got, slices.Clone(rs))
+	}}
+	for _, err := range g.s.Get(t.Context(), name, nil, m) {
+		if err != nil {
+			t.Fatalf("whole-block Get: %v", err)
+		}
+		events = append(events, "chunk")
+	}
+	if len(got) != 1 || !slices.Equal(got[0], ranges) {
+		t.Errorf("whole-block Get: Index called with %v, want once with Put.Stored's %v", got, ranges)
+	}
+	if len(events) == 0 || events[0] != "index" {
+		t.Errorf("whole-block Get: events %q, want the index before the first chunk", events)
+	}
+	// The ranges tile the stored block from the header's end to the object's.
+	if len(got) == 1 {
+		obj := g.object(t, name)
+		h, err := parseHeader(bytes.NewReader(obj), makeBuf)
+		if err != nil {
+			t.Fatalf("parseHeader of the stored block: %v", err)
+		}
+		at, end := int64(h.size()), int64(len(obj))
+		for i, rg := range got[0] {
+			if rg.Range.Off != at || rg.Hash != cs[i].Hash {
+				t.Errorf("whole-block Get: Index's chunk %d is %x at %d, want %x at %d", i, rg.Hash, rg.Range.Off, cs[i].Hash, at)
+			}
+			at = rg.Range.Off + rg.Range.Len
+		}
+		if at != end {
+			t.Errorf("whole-block Get: Index's ranges end at %d, the stored block at %d", at, end)
+		}
+	}
+
+	got = nil
+	if r := collect(g.s.Get(t.Context(), name, ranges, m)); len(r.errs) != 0 || len(r.chunks) != len(cs) {
+		t.Fatalf("ranged Get yielded %d chunks and errors %v, want %d and none", len(r.chunks), r.errs, len(cs))
+	}
+	if len(got) != 0 {
+		t.Errorf("ranged Get: Index called %d times, want never", len(got))
+	}
+
+	other := name
+	other[31] ^= 1
+	g.replace(t, other, g.object(t, name))
+	g.recs.m[other] = g.recs.m[name]
+	got, g.rec.failed = nil, nil
+	r := collect(g.s.Get(t.Context(), other, nil, m))
+	if len(r.errs) != 1 || !errors.Is(r.errs[0], remote.ErrCorrupt) {
+		t.Fatalf("Get under another name yielded errors %v, want one ErrCorrupt", r.errs)
+	}
+	if _, f := g.rec.snapshot(); !slices.Equal(f, []string{"name"}) {
+		t.Fatalf("Get under another name: failures %q, want one name: the read must reach the name check", f)
+	}
+	if len(got) != 0 {
+		t.Errorf("Get under another name: Index called %d times, want never", len(got))
+	}
+
+	// A block whose last body ends short has reported its index before the
+	// read fails, so a fetch cut short can resume from it.
+	obj := g.object(t, name)
+	g.replace(t, name, obj[:len(obj)-1])
+	got = nil
+	r = collect(g.s.Get(t.Context(), name, nil, m))
+	if len(r.errs) != 1 || !errors.Is(r.errs[0], remote.ErrCorrupt) || len(r.chunks) != len(cs)-1 {
+		t.Fatalf("Get of a block cut short yielded %d chunks and errors %v, want %d and one ErrCorrupt", len(r.chunks), r.errs, len(cs)-1)
+	}
+	if len(got) != 1 || !slices.Equal(got[0], ranges) {
+		t.Errorf("Get of a block cut short: Index called with %v, want once with Put.Stored's %v", got, ranges)
+	}
+
+	// A block whose header passes the name check but whose index leaves a
+	// gap fails the layout check, and its ranges, which do not tile it, are
+	// never reported.
+	h, err := parseHeader(bytes.NewReader(obj), makeBuf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.index[1].off++
+	g.replace(t, name, append(encodeHeader(nil, h), obj[h.size():]...))
+	got, g.rec.failed = nil, nil
+	r = collect(g.s.Get(t.Context(), name, nil, m))
+	if len(r.errs) != 1 || !errors.Is(r.errs[0], remote.ErrCorrupt) || !strings.Contains(r.errs[0].Error(), "starts at") {
+		t.Fatalf("Get of an index with a gap yielded errors %v, want one ErrCorrupt from the layout check", r.errs)
+	}
+	if _, f := g.rec.snapshot(); !slices.Equal(f, []string{"malformed"}) {
+		t.Fatalf("Get of an index with a gap: failures %q, want one malformed: the read must pass the name check", f)
+	}
+	if len(got) != 0 {
+		t.Errorf("Get of an index with a gap: Index called with %v, want never", got)
+	}
+}
