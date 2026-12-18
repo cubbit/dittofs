@@ -247,7 +247,7 @@ func (f *cfix) chunkRec(h entity.ChunkHash) (chunkRecord, bool) {
 func (f *cfix) block(name entity.BlockName) (entity.Block, bool) {
 	var blk entity.Block
 	var ok bool
-	_ = f.s.kv.View(context.Background(), func(r kv.Reader) error {
+	if err := f.s.kv.View(context.Background(), func(r kv.Reader) error {
 		b, found, err := get(r, blockKey(f.ns, name))
 		if err != nil || !found {
 			return err
@@ -255,7 +255,9 @@ func (f *cfix) block(name entity.BlockName) (entity.Block, bool) {
 		ok = true
 		blk, err = decodeBlock(name, b)
 		return err
-	})
+	}); err != nil {
+		f.t.Fatalf("block %s: %v", name, err)
+	}
 	return blk, ok
 }
 
