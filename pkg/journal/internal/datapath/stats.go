@@ -44,10 +44,10 @@ type Counters struct {
 	ReservationRefused                                          uint64
 	Syncs, SyncFailures, SyncReappendedBytes, HeadroomDraws     uint64
 	CorruptExtentsDataLoss, CorruptExtentsRepairable            uint64
+	AcknowledgedExtentsDataLoss, AcknowledgedExtentsRepairable  uint64
 	StaleExtents, SupersededExtents, TornTails, ScanResyncs     uint64
 	IndexRefusals, SegmentReopens, SpareRefusals, DoubleRetires uint64
 	UnlinkFailures                                              uint64
-	AcknowledgedExtentsDataLoss, AcknowledgedExtentsRepairable  uint64
 	DescriptorOverrunsRead, DescriptorOverrunsWrite             uint64
 	DescriptorOpenFailuresRead, DescriptorOpenFailuresWrite     uint64
 }

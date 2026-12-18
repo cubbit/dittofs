@@ -323,6 +323,8 @@ func (a *ackRun) dropHeld(ctx context.Context, id core.FileID, pieces []index.Pi
 			Offloaded: p.Offloaded,
 			Synced:    true,
 			AtOpen:    a.atOpen,
+
+			Acknowledged: true,
 		}
 		counted := false
 		if a.atOpen && !c.takeOpenReserve() {

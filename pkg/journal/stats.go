@@ -415,6 +415,13 @@ type Counters struct {
 	// it set.
 	CorruptExtentsDataLoss, CorruptExtentsRepairable uint64
 
+	// AcknowledgedExtentsDataLoss is the number of pieces of unread records
+	// an operator's acknowledgement dropped with their offloaded bit unset,
+	// and AcknowledgedExtentsRepairable the number with it set: each counted
+	// once its loss record is appended or deferred, and never the placement
+	// or superseded drops that carry the loss to other pieces.
+	AcknowledgedExtentsDataLoss, AcknowledgedExtentsRepairable uint64
+
 	// StaleExtents is the number of extents dropped as older than offloaded
 	// content.
 	StaleExtents uint64
@@ -447,15 +454,10 @@ type Counters struct {
 	// accounted footprint.
 	DoubleRetires uint64
 
-	// UnlinkFailures is the number of unlinks of a retiring segment that
-	// failed; each is retried, and the segment's bytes stay counted until
-	// one succeeds.
+	// UnlinkFailures is the number of unlink attempts of a retiring segment
+	// that failed, one per retry pass while the failure lasts; the segment's
+	// bytes stay counted until an attempt succeeds.
 	UnlinkFailures uint64
-
-	// AcknowledgedExtentsDataLoss is the number of extents dropped by an
-	// operator's acknowledgement of an unread range with their offloaded bit
-	// unset, and AcknowledgedExtentsRepairable the number with it set.
-	AcknowledgedExtentsDataLoss, AcknowledgedExtentsRepairable uint64
 
 	// The descriptor counters of RFC 1 §7.4, by the kind of open: opens made
 	// past the bound because no descriptor under it could be closed, and

@@ -97,3 +97,35 @@ func TestLoseDrawsItsRecordThroughTheHeadroomByTheClassOfCaller(t *testing.T) {
 		t.Fatalf("%d loss records, want the runtime one and the open one", len(lh))
 	}
 }
+
+// TestLoseCountsAnAcknowledgedDropOnlyOnceRecorded checks that a refused loss
+// record moves no acknowledged counter: the refusal hands the piece back, so
+// the acknowledgement drops it again, and only the retry that records it
+// counts, leaving the counter at one.
+func TestLoseCountsAnAcknowledgedDropOnlyOnceRecorded(t *testing.T) {
+	e := newEnv(t)
+	atLimitHeadroom(e)
+	ctx := context.Background()
+
+	// The drawing side goes to another loss, so the runtime drop is refused.
+	if _, err := e.d.Lose(ctx, loss(1)); err != nil {
+		t.Fatalf("the loss that takes the drawing side: %v", err)
+	}
+	l := loss(2)
+	l.Reason, l.Acknowledged = core.LossAcknowledged, true
+	if _, err := e.d.Lose(ctx, l); err == nil {
+		t.Fatal("the acknowledged drop at the open reserve was admitted, want the headroom's refusal")
+	}
+	if got := e.d.Stats().AcknowledgedDataLoss; got != 0 {
+		t.Fatalf("Stats().AcknowledgedDataLoss = %d after the refused record, want 0", got)
+	}
+
+	// The same drop as an open's own draws the reserve and is recorded.
+	l.AtOpen = true
+	if _, err := e.d.Lose(ctx, l); err != nil {
+		t.Fatalf("the acknowledged drop retried at open: %v", err)
+	}
+	if got := e.d.Stats().AcknowledgedDataLoss; got != 1 {
+		t.Fatalf("Stats().AcknowledgedDataLoss = %d after the refusal and the recorded retry, want 1", got)
+	}
+}
