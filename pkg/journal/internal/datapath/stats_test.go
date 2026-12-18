@@ -113,6 +113,29 @@ func driveStats(t *testing.T) []statsScenario {
 		out = append(out, statsScenario{"retire", c.Stats()})
 	}
 
+	// A retire whose unlink fails is counted and frees nothing.
+	{
+		c, seam := newTestCore(t)
+		s := mustShare(t, c, 1)
+		f := testFile(1)
+		mustWrite(t, c, s, f, 0, make([]byte, 4096))
+		seg := recordOf(t, c, f, 0).Record.Segment
+		if _, err := c.Streams().For(f).Seal(false); err != nil {
+			t.Fatalf("Seal: %v", err)
+		}
+		mustWrite(t, c, s, sameStreamFile(c, f), 0, make([]byte, 4096))
+		syncFiles(t, c, f)
+		// A pool at its target leaves the retirement an unlink, not a recycle.
+		awaitSettledSpares(t, c, 2*testStreams)
+		if err := seam.Schedule(kit.Failing(kit.OpRemove, format.SegmentName(seg), 1, syscall.EIO)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Retirer().Retire(seg, segment.NotHeld); !errors.Is(err, syscall.EIO) {
+			t.Fatalf("Retire with its unlink failing: %v, want the EIO", err)
+		}
+		out = append(out, statsScenario{"unlink failure", c.Stats()})
+	}
+
 	// A byte flipped in a synced record drops it as a corrupt loss.
 	{
 		c, seam := newTestCore(t, func(o *coreOptions) { o.segmentCap = 4 << 20 })
@@ -203,6 +226,7 @@ func TestStatsMetricsMoveOnTheirCondition(t *testing.T) {
 		"index bound":       {"WrittenBytes", "IndexRefusals"},
 		"share limit":       {"WrittenBytes", "ReservationRefused"},
 		"retire":            {"WrittenBytes", "FreedBytes", "DoubleRetires"},
+		"unlink failure":    {"WrittenBytes", "UnlinkFailures"},
 		"corrupt":           {"WrittenBytes", "Syncs", "CorruptExtentsDataLoss"},
 		"corrupt offloaded": {"FilledBytes", "Syncs", "CorruptExtentsRepairable"},
 		"sync failure":      {"WrittenBytes", "Syncs", "SyncFailures", "SyncReappendedBytes"},
