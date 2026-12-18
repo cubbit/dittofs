@@ -13,8 +13,8 @@ point set. Their figures are tracked, never flagged, and never enter the aggrega
 is the core SMB and NFS figures alone. A night run with an explicit BIG_LIST, which night.sh
 records in RUN_DIR/big_list, may leave out a competitor's 30 GiB points: that comparison's
 large-writes area is then not measured, a note rather than a failure, and its figure is the
-geometric mean of its other three areas, which the title says. The core comparisons, nfs-v41
-included, keep their full point sets, so the same list leaves them incomplete.
+geometric mean of its other three areas, which the title says. nfs-v41 keeps its full point
+set, so the same list leaves it incomplete.
 
 The night holds two core comparisons, each DittoFS against a baseline: over SMB against Samba
 (targets dittofs and samba) and over NFS against the kernel's NFS server (targets dittofs-nfs and
@@ -744,7 +744,8 @@ def main():
         # always was: the failure below names the side that skipped it.
         skipped_here = cmp_dropped[cmp_name] | {n for (c, n) in one_sided if c == cmp_name}
         not_run = set()
-        if big_list is not None and is_competitor(cmp_name):
+        # A blank record is an operator's slip, not a list: it leaves nothing out.
+        if big_list and is_competitor(cmp_name):
             not_run = {n for names in COMPARISONS[cmp_name].get("points", {}).values() for n in names
                        if n.startswith("bigwrite-") and n not in ran_big}
         fig, why = score_comparison(cmp_name, values, meta, steps, repeats, skipped_here, not_run)
@@ -1042,8 +1043,12 @@ def main():
         unit = f" in {cmp['unit']}" if "unit" in cmp else ""
         lines.append(f"{cmp['label']}, DittoFS vs {cmp['against']}{unit}{median}:")
         for a, v in figures[c]["areas"].items():
+            # An area the list left out has no figures to show, even for a point it did run.
+            if a in figures[c].get("unmeasured", ()):
+                lines.append(f"{a.capitalize()} not measured")
+                continue
             shown = re.sub(r"\{([\w-]+)\}", lambda m: figure(m.group(1), points, cmp["targets"]), FIGURES[c][a])
-            lines.append(f"{a.capitalize()} {pct(v) if v is not None else 'not measured' if a in figures[c].get('unmeasured', ()) else 'incomplete'}: {shown}")
+            lines.append(f"{a.capitalize()} {pct(v) if v is not None else 'incomplete'}: {shown}")
     if mode == "night" and not bands:
         lines.append("No noise band yet, so no flags: it comes from the calibration nights.")
     elif flags:

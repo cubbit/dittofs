@@ -956,7 +956,7 @@ class BigListSelection(unittest.TestCase):
                           "left out 30G x 1 thread, 30G x 4 threads", extra["notes"])
             lines = out.splitlines()
             self.assertRegex(lines[0], r"; vs s3fs over NFS vs s3fs \d+% on 3 of 4 areas")
-            self.assertTrue(any(line.startswith("Large sequential writes not measured: ") for line in lines), out)
+            self.assertIn("Large sequential writes not measured", lines)
             self.assertIsNotNone(extra["figures"]["nfs"]["score"])
             self.assertNotIn("unmeasured", extra["figures"]["nfs"])
             self.assertEqual(night_gate(night), 0)
@@ -966,6 +966,37 @@ class BigListSelection(unittest.TestCase):
             out, _ = score(night)
             self.assertRegex(out.splitlines()[0], r"^DittoFS at \d+% of s3fs over NFS vs s3fs on 3 of 4 areas;")
             self.assertEqual(night_gate(night), 0)
+        finally:
+            shutil.rmtree(work)
+
+    def test_a_blank_list_is_no_list(self):
+        """A record with nothing in it leaves nothing out: the lost 30 GiB points are a failure."""
+        work = tempfile.mkdtemp()
+        try:
+            night = self.trimmed_night(work, big_list=" ")
+            _, extra = score(night)
+            fig = extra["figures"]["s3fs"]
+            self.assertNotIn("unmeasured", fig)
+            self.assertIsNone(fig["score"])
+            self.assertEqual(night_gate(night), 1)
+        finally:
+            shutil.rmtree(work)
+
+    def test_an_unmeasured_area_shows_no_figures(self):
+        """A list naming 30g:1 alone: the area is not measured, and its measured 30g:1 is not shown."""
+        work = tempfile.mkdtemp()
+        try:
+            night = competitor_night(work, "2026-11-11", systems=("s3fs",), v41=False)
+            for t in os.listdir(os.path.join(night, "r1")):
+                p = os.path.join(night, "r1", t, "bigwrite", "bigwrite-30g-t4.json")
+                if os.path.exists(p):
+                    os.remove(p)
+            with open(os.path.join(night, "big_list"), "w") as f:
+                f.write("30g:1\n")
+            out, extra = score(night)
+            self.assertEqual(extra["figures"]["s3fs"]["unmeasured"], ["large sequential writes"])
+            self.assertIn("Large sequential writes not measured", out.splitlines())
+            self.assertNotIn("30G, 1 thread n/a", out)
         finally:
             shutil.rmtree(work)
 
