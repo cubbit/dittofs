@@ -275,13 +275,17 @@ func (a Adapter) validate(r *refusals) {
 			r.refuse(d.field, "%s is not positive", d.d)
 		}
 	}
+	// The pipeline lowercases a name to match it, so two names that lowercase
+	// alike name one operation; EqualFold differs from that on a few runes.
+	disabled := make(map[string]bool, len(a.DisabledOperations))
 	for i, op := range a.DisabledOperations {
 		field := fmt.Sprintf("DisabledOperations[%d]", i)
 		if op == "" {
 			r.refuse(field, "empty operation name")
-		} else if slices.ContainsFunc(a.DisabledOperations[:i], func(prev string) bool { return strings.EqualFold(prev, op) }) {
-			// The pipeline matches a name case aside, so two spellings name one operation.
+		} else if name := strings.ToLower(op); disabled[name] {
 			r.refuse(field, "%q is listed twice", op)
+		} else {
+			disabled[name] = true
 		}
 	}
 }
