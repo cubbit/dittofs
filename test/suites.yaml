@@ -144,6 +144,27 @@ suites:
           exit 1
         fi
     timeout: { test: 10m, cell: 15m }
+  # deadcode reports functions and methods no production entry point or test
+  # can reach, against the baseline in test/deadcode/baseline.txt: a new
+  # finding fails, as does a baseline entry the tool no longer reports. The
+  # strict -test run covers test-only helpers; the baseline suppresses
+  # planned-but-unwired findings, keyed by import path and function.
+  # decision: blocking, so a new finding reaches develop-status and gets triaged.
+  # decision: nightly, not pr: about a minute over the tree in memory-bounded
+  # chunks, and its findings need triage. Overturned if the run fits the pr budget.
+  # decision: not in groups.lint, so a local `dt run lint` stays the PR set.
+  # Overturned if it joins the PR lint set.
+  # decision: default production build only: the run job has no libfdb_c for
+  # foundationdb, and journal_plant_* changes production code; the other test tags
+  # still run so their test-only helpers are not reported (race omitted too).
+  # Keep deadcode.Tags in sync with lint-go's vet tag list minus these exclusions.
+  # Overturned when the run job has both and the tags join the constant.
+  # Regenerate the baseline with dt deadcode --update.
+  deadcode:
+    tier: nightly
+    needs: [linux]
+    cmd: test/harness/bin/dt deadcode
+    timeout: { test: 10m, cell: 15m }
   unit:
     job: Unit Tests (1.26.x)
     parallel: true
