@@ -2043,4 +2043,5 @@ func TestRFC1B_UnlinkFailsThenSucceeds(t *testing.T) {
 	if got, want := after.Counters.FreedBytes, before.Counters.FreedBytes+uint64(seg.Allocated); got < want {
 		t.Fatalf("Counters.FreedBytes = %d after the retry, want at least %d: the segment's %d bytes returned", got, want, seg.Allocated)
 	}
+	wantAccounted(t, f, "after the retry unlinked the segment")
 }
