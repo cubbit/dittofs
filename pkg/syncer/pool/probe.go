@@ -34,9 +34,10 @@ type group struct {
 
 	// Under mu: the members, oldest first; the store the shared probe calls;
 	// and the call in flight, its store, its cancel and done, closed once its
-	// Health returned, all nil while none is; done is first the ended of the
-	// key's previous loop, when it may still wait on a call. mu is taken
-	// after the registry's and before a member's health lock.
+	// Health returned, all nil while none is. Before the group's first call,
+	// done is instead the ended of the key's previous loop, when that loop
+	// may still wait on a call, so the first call and drain wait for it too.
+	// mu is taken after the registry's and before a member's health lock.
 	mu      sync.Mutex
 	members []*store
 	rep     *store
@@ -53,8 +54,7 @@ type group struct {
 // before prev, the ended of the key's previous loop when it is still ending,
 // closes, as if that loop's call were this one's.
 func newGroup(clock Clock, i int, st *store, prev <-chan struct{}) *group {
-	g := &group{clock: clock, i: i, members: []*store{st}, rep: st, stop: make(chan struct{}), ended: make(chan struct{})}
-	g.done = prev
+	g := &group{clock: clock, i: i, members: []*store{st}, rep: st, done: prev, stop: make(chan struct{}), ended: make(chan struct{})}
 	go g.run()
 	return g
 }
@@ -130,22 +130,23 @@ func (g *group) drain() {
 // interval otherwise.
 //
 // decision: a failed shared probe that would turn a member, or hold one a
-// shared turn left unhealthy, is held, and the slot probes the next member as
-// a check before the failure counts for the group: a pass is followed at once
-// by a second check probe, and two passes make the failure the called
-// store's alone. It alone takes the held failure as its own verdict, turning,
-// or marked, as if its window had tripped; the others take the two passes,
-// and the shared probe moves to the next member. A check that fails, or is
-// not sent behind a hung call, counts for the group: the held failure and
-// every check result go to every member as shared evidence, the held one
-// carrying the failed check's error to every member but the called store. A
-// throttled check is inconclusive and drops the round; so does a check whose
-// store leaves, or whose loop stops, and the next probe then goes at once. So one store's
-// prefix never turns, or holds, the whole key unhealthy, and one spurious
-// pass cannot single out the called store during a key-wide outage. The cost
-// is one or two probes per suspected outage, and one check probe per
-// interval in each direction while a key-wide outage lasts. Revisit if the
-// check probes show in a service's request bill during outages.
+// shared turn left unhealthy, is held, and the slot probes the next member as a
+// check before the failure counts for the group: a pass is followed at once by
+// a second check probe, and two passes make the failure the called store's
+// alone. It alone takes the held failure as its own verdict, turning, or
+// marked, as if its window had tripped; the others take the two passes, and the
+// shared probe moves to the member checked, the first after it whose own
+// namespace is not known to fail; with none, the failure stands. A check that fails, or is not sent
+// behind a hung call, counts for the group: the held failure and every check
+// result go to every member as shared evidence, the held one carrying the
+// failed check's error to every member but the called store. A throttled check
+// is inconclusive and drops the round; so does a check whose store leaves, or
+// whose loop stops, and the next probe then goes at once. So one store's prefix
+// never turns, or holds, the whole key unhealthy, and one spurious pass cannot
+// single out the called store during a key-wide outage. The cost is one or two
+// probes per suspected outage, and one check probe per interval in each
+// direction while a key-wide outage lasts. Revisit if the check probes show in
+// a service's request bill during outages.
 func (g *group) round() time.Duration {
 	g.mu.Lock()
 	rep := g.rep
@@ -202,6 +203,9 @@ func (g *group) round() time.Duration {
 			g.deliver(nil, c, rep)
 		}
 		g.mu.Lock()
+		// chk may have left after its check returned and before this lock; a
+		// role handed to a non-member would never be handed on, since leave
+		// only hands on the role of the store leaving.
 		if g.rep == rep && slices.Contains(g.members, chk) {
 			g.rep = chk
 		}
