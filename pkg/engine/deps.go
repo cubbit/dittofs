@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/cubbit/dittofs/pkg/engine/offload"
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 )
@@ -91,8 +92,10 @@ type Journal interface {
 	Close() error
 }
 
-// Handle is one share's handle on a journal, as the engine calls it.
+// Handle is one share's handle on a journal, as the engine calls it, and as
+// the offload pipeline calls it.
 type Handle interface {
+	offload.Offers
 	WriteAt(ctx context.Context, id journal.FileID, off int64, p []byte, mtime int64) (journal.Version, error)
 	ReadAt(ctx context.Context, id journal.FileID, off int64, p []byte) (n int, missing []journal.Extent, held []journal.Held, asOf journal.Version, err error)
 	// Sync returns, per append stream holding a named record outside a

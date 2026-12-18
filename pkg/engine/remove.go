@@ -143,14 +143,15 @@ func (e *Engine) begin(ctx context.Context, b *binding, f entity.FileID, kind en
 }
 
 // guardOf is the channel closed when f's guard is released, nil when no
-// removal holds it.
+// removal holds it. An offload pass's capture holding it answers nil: the
+// capture commits f through the group commit, which takes f meanwhile.
 func (e *Engine) guardOf(f entity.FileID) <-chan struct{} {
 	fe := e.files.lockOf(f)
 	if fe == nil {
 		return nil
 	}
 	defer e.files.unlock(f, fe)
-	if fe.guardDone == nil {
+	if fe.guardDone == nil || !fe.guarded.Load() {
 		return nil
 	}
 	return fe.guardDone
