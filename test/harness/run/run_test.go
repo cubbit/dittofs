@@ -137,10 +137,10 @@ func TestTestsRunUnderTheirLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// t/e.sh's child is this test binary, which makes a group of its own: sh
-	// makes one only with job control, which it turns off without a terminal
-	// and which, given one, stops the script, outside the terminal's
-	// foreground group as dt starts it.
+	// t/e.sh's child is this test binary, which makes a group of its own. A
+	// sh such as dash makes one only with job control: without a terminal it
+	// turns job control off, and with one, job control stops the script with
+	// SIGTTIN, since dt starts it outside the terminal's foreground group.
 	root, r := repo(t, `suites:
   s: { cmd: "sh {test}", tests: "t/*.sh", timeout: { test: 1s } }
 `, map[string]string{
@@ -176,8 +176,12 @@ func TestTestsRunUnderTheirLimits(t *testing.T) {
 	}
 	// In the script's group, t/e.sh's child would only repeat t/c.sh's case.
 	groups, err := os.ReadFile(filepath.Join(root, "t/e.sh.groups"))
-	if g := strings.Fields(string(groups)); err != nil || len(g) != 2 || g[0] == g[1] {
-		t.Errorf("t/e.sh's child and its script are in process groups %q (%v): the child has no group of its own", g, err)
+	var child, script int
+	if err == nil {
+		_, err = fmt.Sscanf(string(groups), "%d %d", &child, &script)
+	}
+	if err != nil || child == script {
+		t.Errorf("t/e.sh's child and its script are in process groups %q (%v): the child has no group of its own", groups, err)
 	}
 	for _, test := range []string{"t/c.sh", "t/e.sh"} {
 		if outlived(t, filepath.Join(root, test+".pid")) {
@@ -206,8 +210,12 @@ func TestLeftoversAreKilled(t *testing.T) {
 	}
 }
 
-// outlived reports whether the process whose pid is in file still runs ten
-// seconds on. A process is killed when it next runs, so one just sent SIGKILL
+// outlivedWatch is how long outlived watches a process before it says the
+// process outlived its test.
+const outlivedWatch = 10 * time.Second
+
+// outlived reports whether the process whose pid is in file still runs
+// outlivedWatch on. A process is killed when it next runs, so one just sent SIGKILL
 // can still show as running on a loaded machine: the bounded wait is the
 // assertion. It only looks: a pid can be reused, so a test never signals one.
 func outlived(t *testing.T, file string) bool {
@@ -220,7 +228,7 @@ func outlived(t *testing.T, file string) bool {
 	if _, err := strconv.Atoi(pid); err != nil {
 		t.Fatalf("pid %q in %s", pid, file)
 	}
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(outlivedWatch); ; time.Sleep(10 * time.Millisecond) {
 		out, err := exec.Command("ps", "-o", "stat=", "-p", pid).Output()
 		if err != nil || strings.HasPrefix(strings.TrimSpace(string(out)), "Z") {
 			return false

@@ -20,20 +20,24 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+// ownGroupStay is how long ownGroup stays unless killed. It must outlast
+// the test's limit and outlived's watch after it: a child that left by
+// itself would pass a kill that missed its group.
+const ownGroupStay = 3 * outlivedWatch
+
 // ownGroup moves to a process group of its own, as a daemon a test starts
-// does, and stays until killed. It writes its group and its script's to
+// does, and stays ownGroupStay. It writes its group and its script's to
 // script.groups and its pid to script.pid, then creates script.ready, so
-// both are whole once that exists. Without a group of its own it exits 1
-// having written none of them, which fails the test.
+// both are whole once that exists. Without a group of its own it writes the
+// error to script.groups instead and creates script.ready at once, so the
+// test fails naming it.
 func ownGroup(script string) int {
 	if err := syscall.Setpgid(0, 0); err != nil {
-		fmt.Fprintln(os.Stderr, "setpgid:", err)
-		return 1
+		return noGroup(script, fmt.Errorf("setpgid: %w", err))
 	}
 	parent, err := syscall.Getpgid(os.Getppid())
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "the script's process group:", err)
-		return 1
+		return noGroup(script, fmt.Errorf("the script's process group: %w", err))
 	}
 	for _, f := range []struct{ name, data string }{
 		{".groups", fmt.Sprintf("%d %d\n", syscall.Getpgrp(), parent)},
@@ -45,6 +49,15 @@ func ownGroup(script string) int {
 			return 1
 		}
 	}
-	time.Sleep(30 * time.Second)
+	time.Sleep(ownGroupStay)
 	return 0
+}
+
+// noGroup records err where the test reads the groups, then says it is
+// ready, and exits 1.
+func noGroup(script string, err error) int {
+	fmt.Fprintln(os.Stderr, err)
+	_ = os.WriteFile(script+".groups", []byte("error: "+err.Error()+"\n"), 0o644)
+	_ = os.WriteFile(script+".ready", nil, 0o644)
+	return 1
 }

@@ -246,10 +246,11 @@ func TestGoJSONCellLimitResults(t *testing.T) {
 	}
 }
 
-// fileWait is how long limitOnFile waits for its file. A command that never
-// writes it, a script its shell stopped on the way, say, would otherwise hold
-// the package until go test's own timeout.
-const fileWait = 2 * time.Minute
+// fileWait is how long limitOnFile waits for its file, which comes within
+// milliseconds even under -race. A command that never writes it, a script
+// its shell stopped on the way, say, would otherwise hold the package until
+// go test's own timeout, which this stays well inside.
+const fileWait = 30 * time.Second
 
 // limitOnFile gives a cell a limit reached once file exists, as if its time
 // ran out then, whatever the limit's length. A file that hasn't appeared
@@ -286,8 +287,11 @@ func limitOnFile(t *testing.T, file string) limitFunc {
 		}()
 		var once sync.Once
 		// The cancel waits for the poll to end, so the poll can't fail a test
-		// that has already returned.
-		return l, func() { once.Do(func() { close(stop); <-stopped }) }
+		// that has already returned. The test's end cancels it too, for a
+		// caller that never does.
+		cancel := func() { once.Do(func() { close(stop); <-stopped }) }
+		t.Cleanup(cancel)
+		return l, cancel
 	}
 }
 
