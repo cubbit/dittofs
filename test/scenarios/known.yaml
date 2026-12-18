@@ -155,9 +155,9 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 12, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1).'
+  reason: 'Stops at line 10, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1).'
   issue: '#3615'
-  message: ': line 12: smbclient //127.0.0.1/test'
+  message: ': line 10: smbclient //127.0.0.1/test'
 - test: test/scenarios/46-smb-truncate-gc-frees-tail-xs.sh
   status: fail
   fix: planned
@@ -176,9 +176,9 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 20, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1).'
+  reason: 'Stops at line 19, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1).'
   issue: '#3615'
-  message: ': line 20: smbclient //127.0.0.1/export'
+  message: ': line 19: smbclient //127.0.0.1/export'
 - test: test/scenarios/52-smb-2shares-small-large-gc-xs.sh
   status: fail
   fix: planned
