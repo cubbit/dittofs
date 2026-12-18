@@ -598,9 +598,9 @@ func checkBaseVersion(proto, envVers string, gen int) error {
 	}
 	fallback := fmt.Sprintf("--gen %d for generated rounds", o.Since-1)
 	if envVers == "" {
-		return fmt.Errorf("NFS fixture has no recorded --vers; generator %d needs a --vers %s fixture (use a --vers %s fixture, or %s)", gen, o.Default, o.Default, fallback)
+		return fmt.Errorf("NFS fixture has no recorded --vers; generator %d needs a --vers %s fixture (bring it up with --vers %s, or use %s)", gen, o.Default, o.Default, fallback)
 	}
-	return fmt.Errorf("NFS fixture is --vers %q; generator %d draws the version in the plan and needs a --vers %s base (use a --vers %s fixture, or %s)", envVers, gen, o.Default, o.Default, fallback)
+	return fmt.Errorf("NFS fixture is --vers %q; generator %d needs a --vers %s base fixture (bring it up with --vers %s, or use %s)", envVers, gen, o.Default, o.Default, fallback)
 }
 
 // failureMeta is the report header a divergence needs beyond the result itself.

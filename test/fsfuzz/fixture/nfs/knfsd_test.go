@@ -173,7 +173,7 @@ func TestNFSDVersions(t *testing.T) {
 			t.Errorf("%q: flags %v, missing %v, want -V 3 -V 4.0 -V 4.1", list, flags, missing)
 		}
 	}
-	list := "+3 +4 -4.0 +4.1\n"
+	list := "+3 +4 +4.1\n"
 	flags, missing := nfsdVersions(list, []string{"4.2"})
 	if len(flags) != 0 || len(missing) != 1 || missing[0] != "4.2" {
 		t.Errorf("flags %v, missing %v, want 4.2 missing", flags, missing)
