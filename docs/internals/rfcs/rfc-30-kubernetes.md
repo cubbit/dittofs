@@ -220,7 +220,10 @@ count, every pod the same node image running every component
 ### 4.2 A pod's identity is its volume
 
 A node's ID and its node credential ([RFC 15 §4.4](rfc-15-topology.md#4.4%20Node%20channels)) **MUST** be
-issued once, when its volume is first initialised, and kept on that volume. A
+issued once, when its volume is first initialised, and kept on that volume.
+A renewal (§8) replaces only the certificate, for the same node ID: the node
+keeps the new one on its volume in place of the old one, and its ID is never
+issued again. A
 pod that restarts on its volume is the same node with a new node epoch; a pod
 given a fresh volume is a new node.
 
@@ -310,7 +313,9 @@ the host may return within the re-placement delay, with its journal. It reports
 the node lost, and an operator's acknowledgement — or the host's return —
 decides. After acknowledgement the operator decommissions the node record,
 deletes the volume claim, and the StatefulSet creates a pod with a new volume,
-which is a new node (§4.2).
+which is a new node (§4.2). A host that returns after the decommission, with
+its old volume, is refused at registration, since its node record is marked
+decommissioned ([RFC 23 §2.2](rfc-23-control-plane.md#2.2%20Start%20and%20stop) step 3).
 
 > decision: releasing a lost pod's volume waits for an operator. Released
 > automatically, a partition longer than a timeout would discard a journal that
@@ -391,8 +396,13 @@ Either mode **MUST**:
 - **Bucket credentials** are mounted on every pod, since every pod is a node
   that holds journals and offloads them.
 - **Node credentials.** Each pod has a certificate bound to its node ID, issued
-  by the operator or a certificate manager, and renewed before expiry. A
-  decommissioned node's certificate is revoked
+  by the operator or a certificate manager and renewed before expiry. The
+  issuing key lives with that issuer, in a Kubernetes Secret only the issuer
+  reads, and **MUST NOT** be mounted on a node's pod. The issuer certificate is
+  mounted on every pod. A decommissioned node's
+  certificate is revoked by its node record's decommissioned mark, which every
+  peer checks, not by a revocation list; how long a certificate lives is the
+  issuer's renewal policy
   ([RFC 15 §4.4](rfc-15-topology.md#4.4%20Node%20channels)).
 - **The node channel** is gRPC over mutually authenticated TLS, carrying
   forwarded calls, replication and cross-shard prepares, with streaming for
@@ -409,7 +419,7 @@ Either mode **MUST**:
 | K4 | Pods are upgraded and evicted one at a time, each draining its clients and handing its shards over before it stops. |
 | K5 | The pool is never scaled by a HorizontalPodAutoscaler; the scaling controller waits at least the shard dwell between changes, and scales down only under an explicit policy. |
 | K6 | In either addressing mode, a lost pod's clients are served elsewhere only after its fence, and reconnect within a bound far below their transport timeout. |
-| K7 | Every pod's node certificate names its node ID. |
+| K7 | Every pod's node certificate names its node ID; a decommissioned node's channel and registration are refused. |
 | K8 | Pods spread by the configured failure-domain label, and each node's failure-domain setting equals that label. |
 
 ## 10. Tests
@@ -433,8 +443,10 @@ On a local cluster (kind or k3d), in the cluster tier of the
 - **Address takeover:** kill a pod in each addressing mode under NFSv3,
   NFSv4 and SMB load; assert reconnects within the bound, and that a write the
   dead pod forwarded late is refused (K6).
-- **Node certificates:** assert each pod's certificate names its node ID, and a
-  decommissioned node's is revoked (K7).
+- **Node certificates:** assert each pod's certificate names its node ID, and
+  that no pod mounts the issuing key.
+  Decommission a node: assert its peers refuse its channel and its pod's next
+  start is refused at registration (K7).
 
 **Suites.** §10's K1, a DittoServer of two replicas refused, is the resource's own validation
 and belongs in `operator`. No suite runs yet the rest of §10, which needs a local kind or k3d

@@ -1702,8 +1702,10 @@ plans, and the second node for RFC 15.
   - the alert rules for rule 3's conditions (RFC 25 §7): the repository has no alert rules yet, so
     they wait for RFC 25's plan;
   - `decommission`: until it exists, a node identity abandoned on a reinstalled host keeps its
-    `Node` record and its last status, so a prune that waits for "every node" never runs once the
-    cluster rows land. On one node a prune waits only for this node (§4.3), so nothing stalls yet.
+    `Node` record unmarked and its last status, so a prune that waits for "every node" never runs
+    once the cluster rows land. When it lands it marks the record decommissioned and keeps it
+    (RFC 13 §5.5), and it is the node channel's revocation too (RFC 15 §4.4). On one node a
+    prune waits only for this node (§4.3), so nothing stalls yet.
 - **O3. Components the node composes but whose lifecycle is unspecified.** RFC 23 §13 item 4
   lists identity's directory connections, the pools and the event sink. Epic 3 composes
   what exists and records each gap in its own document.
@@ -1785,7 +1787,7 @@ What this plan knowingly does not build. Each row indexes the section that defer
 | `acknowledge-unreadable` (header, O2) | RFC 28 §3.3 has no implementation | RFC 28's plan | that plan adds the verb |
 | The admin-only node action that writes the lost-journal acknowledgement `dfs init`'s rerun reads (RFC 13 §2.2), which RFC 8 §2.5 proposes shaped as `acknowledge-unreadable`, with its `expect JournalID` | RFC 23 §4 names no such action yet; the rerun reads the record and never writes it, so until the action lands an operator has no call that acknowledges a loss | RFC 28's plan | that plan adds `acknowledge-unreadable` |
 | `drain` (header, O2) | RFC 30 §5.2 has no implementation | RFC 30's plan | that plan adds the verb |
-| `decommission` (header, O2) | a single node has nothing to decommission | RFC 15 | a second node |
+| `decommission` (header, O2): the node record's decommissioned mark, `RegisterNode`'s refusal of it, and the settings generation raise that revokes the node's channels (RFC 13 §5.5, RFC 15 §4.4) | a single node has nothing to decommission | RFC 15 | a second node |
 | `raise-format` (header, O2) | each format has one version | unowned; the RFC 13 plan (#4059) defers it too | a format gains a second version |
 | The event streams and `AuditCursor` (RFC 23 §6) (header, O2, §7) | needs RFC 25 §4's spool | RFC 25's plan | the spool exists |
 | A remote store's credential rotation and changed endpoint (RFC 23 §3.3), refused (O2, §7); epic 4's T4.9 refuses `409` a credential set over an existing one until rotation exists as an operation that writes the new version and waits for every node to hold it | needs the capability check and the claim (the RFC 13 plan's D9) | RFC 4 and RFC 27 | both pieces exist |
