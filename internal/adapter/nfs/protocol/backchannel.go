@@ -639,10 +639,13 @@ func (b *BackChannel) replyLocked(c *core.Conn, r wire.Reply) (found bool, out [
 	if r.Denied || r.Stat != wire.AcceptSuccess {
 		// A refusal at the RPC level is a call the client never ran, so the
 		// slot's sequence ID stays, and two of them in a row with no answer
-		// between say the client answers nothing.
+		// between say the client answers nothing. The call is kept aside,
+		// for the session's end to carry to the client's next back channel;
+		// the slot is freed as before, for whatever waits for it.
 		e.w.forget(e.xid)
 
 		b.refusals++
+		b.keepRefusedLocked(carriedCall{op: e.op, first: e.first})
 
 		b.tab[idx].busy, b.tab[idx].call = false, nil
 		b.giveLocked(idx, &out)

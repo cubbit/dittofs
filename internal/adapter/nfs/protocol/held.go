@@ -156,17 +156,23 @@ type placedCall struct {
 	p   backPair
 }
 
-// heldLocked takes the calls of the ended channel that no connection sends,
-// held on their slot or held to be sent again, within their deadline, for
-// the client's next back channel: the session's end leaves no way to retry
-// them over it (RFC 8881 section 2.10.6.2). Each slot it takes is retired,
-// so a call is carried once. The caller holds the client's back-channel lock.
+// heldLocked takes the calls of the ended channel the client has not
+// answered, within their deadline, for the client's next back channel: those
+// held on their slot or held to be sent again, and those in flight on a
+// connection, whose XID it forgets. The session's end leaves no way to retry
+// them over it (RFC 8881 section 2.10.6.2), and the delegation a recall
+// names outlives the session (RFC 8881 section 18.37.3). Each slot it takes
+// is retired, so a call is carried once. The caller holds the client's
+// back-channel lock.
 //
-// decision: a call in flight on a connection still bound at the session's
-// end is not carried, since the client may have read it and answer it, and
-// a recall the client answered stays answered. A silent channel's calls are
-// carried by the sweep, once it has unbound its connections. Overturned if a
-// client is seen dropping a recall it read on a session it then destroyed.
+// decision: a call in flight at the session's end is carried though the
+// client may have read it, since a client that destroys the session leaves
+// the call unanswered there, and its answer could no longer be applied once
+// the XID is forgotten; as the sweep's carry of a silenced channel's calls,
+// the cost is up to two more CB_RECALLs on the next session, the carried one
+// and, when the client answers it NFS4ERR_BAD_STATEID, one send again.
+// Overturned if a client is seen mishandling a recall of a delegation it
+// returned meanwhile.
 func (b *BackChannel) heldLocked() []carriedCall {
 	b.mu.Lock()
 
@@ -177,13 +183,18 @@ func (b *BackChannel) heldLocked() []carriedCall {
 	var out []carriedCall
 
 	for i := range b.tab {
-		if e := b.tab[i].call; b.heldSlotLocked(i, now) {
+		s := &b.tab[i]
+		if e := s.call; s.busy && e != nil && now-e.first < backCallDeadline {
+			if e.w != nil {
+				e.w.forget(e.xid)
+			}
+
 			out = append(out, carriedCall{
 				op:    e.op,
 				first: e.first,
 			})
 
-			b.tab[i].busy, b.tab[i].retired, b.tab[i].call = false, true, nil
+			s.busy, s.retired, s.call = false, true, nil
 		}
 	}
 
@@ -199,6 +210,49 @@ func (b *BackChannel) heldLocked() []carriedCall {
 	b.overtaken = nil
 
 	return out
+}
+
+// refusedLocked takes the calls the client refused at the RPC level, within
+// their deadline, for the client's next back channel; none once the channel
+// is silent. The caller holds the client's back-channel lock.
+func (b *BackChannel) refusedLocked() []carriedCall {
+	b.mu.Lock()
+
+	defer b.mu.Unlock()
+
+	refused := b.refused
+	b.refused = nil
+
+	if b.silentLocked() {
+		return nil
+	}
+
+	now := b.clk.Elapsed()
+
+	var out []carriedCall
+
+	for _, c := range refused {
+		if now-c.first < backCallDeadline {
+			out = append(out, c)
+		}
+	}
+
+	return out
+}
+
+// keepRefusedLocked keeps c, a call the client refused at the RPC level,
+// among those the session's end carries, dropping those past their deadline
+// and, past one per slot, the oldest. The caller holds the channel's mutex.
+func (b *BackChannel) keepRefusedLocked(c carriedCall) {
+	now := b.clk.Elapsed()
+	b.refused = slices.DeleteFunc(b.refused, func(r carriedCall) bool {
+		return now-r.first >= backCallDeadline
+	})
+	b.refused = append(b.refused, c)
+
+	if over := len(b.refused) - len(b.tab); over > 0 {
+		b.refused = slices.Delete(b.refused, 0, over)
+	}
 }
 
 // silentHolds reports whether the channel is silent and holds a call
@@ -226,8 +280,8 @@ func (b *BackChannel) silentHolds() bool {
 }
 
 // heldSlotLocked reports whether slot i holds a call no connection sends,
-// within its deadline: one heldLocked takes. The caller holds the channel's
-// mutex.
+// within its deadline: on a channel the sweep silenced, whose calls it
+// unbound, every call heldLocked takes. The caller holds the channel's mutex.
 func (b *BackChannel) heldSlotLocked(i int, now time.Duration) bool {
 	e := b.tab[i].call
 

@@ -53,6 +53,10 @@ type BackChannel struct {
 	// overtaken holds the recalls the client answered NFS4ERR_DELAY or
 	// NFS4ERR_BAD_STATEID, each once, at most one per slot, oldest first.
 	overtaken []heldRecall
+	// refused holds the calls the client refused at the RPC level, which it
+	// never ran, within their deadline, at most as many as the channel has
+	// slots, oldest first, for the session's end to carry.
+	refused []carriedCall
 	// carry is the client's carried calls, which a freed slot sends first,
 	// nil for a channel built outside the sessions.
 	carry *carryList
