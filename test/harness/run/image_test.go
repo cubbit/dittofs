@@ -138,7 +138,7 @@ func TestKillRemovesContainer(t *testing.T) {
 			defer cancel()
 			o := Options{Root: root, Results: filepath.Join(root, "results"), Out: &bytes.Buffer{}}
 			if suite == "cell" {
-				o.limit = limitOnFile(log + ".run") // the cell's limit, once docker run has started
+				o.limit = limitOnFile(t, log+".run") // the cell's limit, once docker run has started
 			}
 			if suite == "stop" {
 				go func() { // the interrupt, once docker run has started

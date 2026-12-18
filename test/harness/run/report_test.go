@@ -236,7 +236,7 @@ func TestGoJSONCellLimitResults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rep, err := Run(context.Background(), cells, Options{Root: root, Results: filepath.Join(root, "results"), Out: io.Discard, limit: limitOnFile(printed)})
+	rep, err := Run(context.Background(), cells, Options{Root: root, Results: filepath.Join(root, "results"), Out: io.Discard, limit: limitOnFile(t, printed)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,15 +246,25 @@ func TestGoJSONCellLimitResults(t *testing.T) {
 	}
 }
 
+// fileWait is how long limitOnFile waits for its file, which comes within
+// milliseconds even under -race. A command that never writes it, a script
+// its shell stopped on the way, say, would otherwise hold the package until
+// go test's own timeout, which this stays well inside.
+const fileWait = 30 * time.Second
+
 // limitOnFile gives a cell a limit reached once file exists, as if its time
-// ran out then, whatever the limit's length.
-func limitOnFile(file string) limitFunc {
+// ran out then, whatever the limit's length. A file that hasn't appeared
+// fileWait on fails the test, which names it, and the limit is reached then.
+func limitOnFile(t *testing.T, file string) limitFunc {
 	return func(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
 		l := &eventLimit{Context: ctx, done: make(chan struct{})}
-		stop := make(chan struct{})
+		stop, stopped := make(chan struct{}), make(chan struct{})
 		go func() {
+			defer close(stopped)
 			poll := time.NewTicker(10 * time.Millisecond)
 			defer poll.Stop()
+			late := time.NewTimer(fileWait)
+			defer late.Stop()
 			for {
 				if _, err := os.Stat(file); err == nil {
 					l.end(context.DeadlineExceeded)
@@ -267,12 +277,21 @@ func limitOnFile(file string) limitFunc {
 				case <-stop:
 					l.end(context.Canceled)
 					return
+				case <-late.C:
+					t.Errorf("%s didn't appear within %s: the command never wrote it", file, fileWait)
+					l.end(context.DeadlineExceeded)
+					return
 				case <-poll.C:
 				}
 			}
 		}()
 		var once sync.Once
-		return l, func() { once.Do(func() { close(stop) }) }
+		// The cancel waits for the poll to end, so the poll can't fail a test
+		// that has already returned. The test's end cancels it too, for a
+		// caller that never does.
+		cancel := func() { once.Do(func() { close(stop); <-stopped }) }
+		t.Cleanup(cancel)
+		return l, cancel
 	}
 }
 
