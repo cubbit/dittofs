@@ -760,11 +760,28 @@ Every message between nodes — a forwarded call, a replication message
 - **Mutually authenticated.** Each node holds a credential the installation
   issues it, bound to its node ID. Its private half is issued to the node and kept on its own volume with
   its identity ([RFC 30 §4.2](rfc-30-kubernetes.md#4.2%20A%20pod's%20identity%20is%20its%20volume)),
-  never in the store, which any node can read; what a peer
-  verifies it with, and how a revocation reaches the peers, is open
-  ([RFC 13 §11](rfc-13-configuration.md#11.%20Open%20questions)). Both ends present theirs, and each **MUST** refuse a
-  peer whose credential the installation did not issue, or whose node record is
-  decommissioned.
+  never in the store, which any node can read; a peer verifies it against the
+  installation's issuer certificate, whose key no node holds
+  ([RFC 13 §7](rfc-13-configuration.md#7.%20Secrets)), and the node ID the
+  certificate names is the channel's authenticated peer. Both ends present
+  theirs, and each **MUST** refuse a peer whose credential the installation did
+  not issue, or whose node record is marked decommissioned, a mark the
+  decommission writes and nothing clears, on a record never deleted
+  ([RFC 13 §5.5](rfc-13-configuration.md#5.5%20A%20node%20joins%20only%20where%20its%20versions%20overlap)).
+  The decommission raises the settings generation in its transaction; a node
+  that reads it moved re-reads the node record of every peer it holds a channel
+  with, and **MUST** close the channel to a decommissioned one and refuse its
+  messages. The handshake reads the peer's node record and the settings
+  generation in one read, and a channel admitted below a generation the node
+  has read since is checked again before it carries a message, so a
+  decommission that lands during a handshake is not missed. A revocation so
+  reaches an open channel within one read period,
+  once a second ([RFC 13 §5](rfc-13-configuration.md#5.%20Binding%20classes)),
+  plus the close, an estimate not yet measured. No revocation list is kept and
+  no setting bounds a certificate's life: that is the issuer's renewal policy
+  ([RFC 30 §8](rfc-30-kubernetes.md#8.%20Secrets%20and%20the%20node%20channel)).
+  Every node holds the store credential and can write the mark, so it stops a
+  lost or retired node, not a malicious one.
 - **Encrypted**, with integrity, so nothing on the network reads or alters a
   forwarded write or an offload notice.
 - **Bound to the sender.** A receiver **MUST** refuse a message that names a
@@ -927,7 +944,7 @@ embedded single-node store gives none.
 | T6 | A pNFS layout names one data server, the primary of the file's shard, is bound to its (shard, epoch), and is recalled when the shard changes primary or the file moves; a layout commit on a stale layout is refused. |
 | T7 | A client-facing address is taken over by a surviving node when its node is lost, and only after that node's lease has lapsed by the margins of [§5.3](#5.3%20Client%20addressing), the marking node has held the claim hold, and every other node refuses its node epoch and has ended every call it admitted under it. |
 | T8 | A coordinator that is not the primary of a file it leaves without entries writes its pending release; only the file's primary releases it. |
-| T9 | Every message between nodes travels on a mutually authenticated, encrypted channel whose authenticated peer is the node the message names. |
+| T9 | Every message between nodes travels on a mutually authenticated, encrypted channel whose authenticated peer is the node the message names; a decommissioned node's channel is refused and closed. |
 | T10 | A request ID is the adapter's, derived from its protocol's retry identity, so every retry the protocol lets a client send — on a new connection, through another gateway node that holds the client — carries the same ID and is answered from a durable record of its first result, across a takeover of the primary too. A handover ships the open-state calls' entries with the open-state table. A replay the protocol names by open state is matched at the primary against the open's own replay state, durable for a persistent open. Adapter bytes travel opaque in the call and its result; a version the reading adapter cannot read is refused `ErrAdapterVersion`, never misread. |
 | T11 | A single node advertises no pNFS and answers every layout operation not supported. |
 | T12 | A client call crosses between nodes only as a whole `vfs.Service` call, forwarded by `vfs.Gateway` and received by `vfs.Serve`. The gateway holds no file state and decides nothing: it makes no admission, identity, permission, ordering, open-state, metadata or engine call; only its router reads shard records and files' recorded shards. Every such decision is made by a `vfs.Filesystem`: the primary's for a call naming a handle, the gateway node's own for one naming none. |
@@ -958,7 +975,13 @@ embedded single-node store gives none.
   squashes fails this.
 - **Node channels:** send a replication message and a forwarded call from a peer
   without an issued credential, and from an authenticated peer naming another
-  node. Assert both refused (T9).
+  node. Assert both refused (T9). Decommission a node that holds an open
+  channel: assert its peers close that channel once they read the moved
+  settings generation and refuse a new channel from it (T9), and that its next
+  start is refused at registration
+  ([RFC 23 §2.2](rfc-23-control-plane.md#2.2%20Start%20and%20stop) step 3).
+  Decommission a node while a peer's handshake with it is in flight: assert
+  the channel carries no message from it (T9).
 - **Retry across a primary takeover:** over NFSv3, NFSv4.1 and SMB 3.x, drop the
   reply of a non-idempotent call, fail the primary over, let the client retry
   through the same gateway node. Assert one application and the first result. Repeat

@@ -518,7 +518,7 @@ type Config struct {
 // Records is the node's view of the control-plane store; not RFC 16's
 // ControlPlane, which is the API's write view.
 type Records interface {
-	RegisterNode(ctx context.Context, n NodeRecord) error                      // §2.2 step 3: roles and version ranges, refused in the same transaction if an active version lies outside them (RFC 13 §5.5)
+	RegisterNode(ctx context.Context, n NodeRecord) error                      // §2.2 step 3: roles and version ranges, refused in the same transaction if an active version lies outside them or (cluster) the node record is marked decommissioned (RFC 13 §5.5)
 	List(ctx context.Context, kind Kind, after string) iter.Seq2[Record, error] // paged (RFC 16 §3.1)
 	AllSettings(ctx context.Context, after metadata.SettingKey) iter.Seq2[metadata.Setting, error] // every scope's settings in `CFG`'s key order, resumed from a cursor like every listing (RFC 16 §3.1), in metadata's pages of 256, one read transaction each, for the reconcile (§2.3): on every moved settings generation and on a full run
 	Counters(ctx context.Context) (Counters, error)                            // settings, share list, principals, claim generation
@@ -571,7 +571,10 @@ begins. Steps 5, 6, 7 and 9 start the components in build order (§2.1):
    `503` `starting`.
 3. **Register the node**: its version ranges and roles in its node record
    ([RFC 13 §5.5](rfc-13-configuration.md#5.5%20A%20node%20joins%20only%20where%20its%20versions%20overlap)), refused in the same transaction if an active version lies
-   outside them. A refusal stops the node here, before the engine's start
+   outside them, or **(cluster)** if the node record is marked decommissioned,
+   naming the node: a decommissioned node ID never registers again, and since an absent
+   record is written, a decommission marks the record and never deletes it
+   ([RFC 15 §4.4](rfc-15-topology.md#4.4%20Node%20channels)). A refusal stops the node here, before the engine's start
    transactions run or any adapter serves.
 4. **Read the records**: the settings, the share list and the principals
    generation, and apply the provisioning file if one is named
@@ -756,8 +759,8 @@ change missed during a store outage is then found at the next read that works.
 A full reconcile lists records by kind in pages
 ([RFC 16 §3.1](rfc-16-metadata-store.md#3.1%20Lookups%20by%20ID%2C%20listings%2C%20and%20who%20may%20use%20them)),
 and reads every scope's settings in pages of 256 through `AllSettings` (§2.1), as
-each moved settings generation does too (every `Setting` or `Secret` change and
-every write of `Installation.Join` raise it); what bounds its rate is open (§13). Each page is its own read transaction, so
+each moved settings generation does too (every `Setting` or `Secret` change,
+every write of `Installation.Join` and every decommission raise it); what bounds its rate is open (§13). Each page is its own read transaction, so
 a write can land between two, and a walk could then mix two states of the
 store. The reconcile therefore reads `CFGGEN` before the first page and again
 after the last page: if it moved, it discards the walk and walks again in the
@@ -802,7 +805,7 @@ on a node once that node has reconciled its kind through at least *S* and the
 record is in neither its refused set nor its restart-pending set. The API joins
 these reports into each resource's status (§4.1), so "applied on 2 of 3 nodes;
 N3 behind by 7 s" is a read, not an inference. The "of" counts the registered
-nodes, each node record's status read, so a node that stopped reporting still
+nodes ([RFC 13 §5.5](rfc-13-configuration.md#5.5%20A%20node%20joins%20only%20where%20its%20versions%20overlap)), each node record's status read, so a node that stopped reporting still
 counts and shows as not applied, rather than leaving the count as though it
 were never there.
 
@@ -856,7 +859,7 @@ that component's surface:
 | Resource | Records | Lifecycle | Written through |
 | --- | --- | --- | --- |
 | installation | `Installation`, the store format record | created by the initialisation step only; active versions raised by `:raise-format` | [RFC 13 §5.5](rfc-13-configuration.md#5.5%20A%20node%20joins%20only%20where%20its%20versions%20overlap) |
-| node | `Node`, node status | registered at each start; drained, decommissioned by the operator | [RFC 30 §5.2](rfc-30-kubernetes.md#5.2%20Scale-down%20is%20a%20drain), [RFC 11 §4](rfc-11-ownership.md#4.%20Moving%20files%20and%20primaries) |
+| node | `Node`, node status | registered at each start; drained, decommissioned by the operator, which marks the record decommissioned and keeps it | [RFC 30 §5.2](rfc-30-kubernetes.md#5.2%20Scale-down%20is%20a%20drain), [RFC 11 §4](rfc-11-ownership.md#4.%20Moving%20files%20and%20primaries) |
 | remote store | store configuration settings, its credential `Secret` | created; edited under RFC 13's classes; deleted only when no namespace names it | RFC 13 |
 | namespace | namespace settings and key records | created with its bound fields; deleted when no share names it and drained | [RFC 9 §7.6](rfc-9-gc.md#7.6%20A%20namespace%20no%20share%20names%20is%20drained) |
 | share | `Share` (info, state, namespaces), `ExportPolicy`, share settings | §3.2 | `ControlPlane` |
@@ -1249,7 +1252,7 @@ this table is all of them:
 | `reload-provisioning` | node | `admin` | yes | [RFC 13 §2.4](rfc-13-configuration.md#2.4%20Records%20can%20be%20declared%20in%20a%20provisioning%20file) |
 | `set-password` | user | `operator`; `admin` for an account with a role | no | §3.5, [RFC 18 §8](rfc-18-identity.md#8.%20Management-API%20users) |
 | `drain` | node | `operator` | yes | [RFC 30 §5.2](rfc-30-kubernetes.md#5.2%20Scale-down%20is%20a%20drain) |
-| `decommission` | node | `admin` | no | [RFC 13 §5.5](rfc-13-configuration.md#5.5%20A%20node%20joins%20only%20where%20its%20versions%20overlap) |
+| `decommission` | node | `admin` | no | [RFC 13 §5.5](rfc-13-configuration.md#5.5%20A%20node%20joins%20only%20where%20its%20versions%20overlap), [RFC 15 §4.4](rfc-15-topology.md#4.4%20Node%20channels) |
 | `acknowledge-unreadable` | node | `admin` | yes | [RFC 28 §3.3](rfc-28-journal-format.md#An%20operator%20acknowledges%20a%20range%20that%20never%20reads) |
 | `declare-lost` | backup location | `admin` | yes | [RFC 13 §2.5](rfc-13-configuration.md#2.5%20A%20backup%20location%20is%20its%20own%20record), [RFC 26 §4.1](rfc-26-catalog-backups.md#4.1%20Interfaces) |
 | `resolve-principal` | installation | `operator` | yes | §3.5, [RFC 18 §4.6](rfc-18-identity.md#4.6%20Names) |
@@ -1258,6 +1261,11 @@ this table is all of them:
 | `rotate-machine-password` | installation | `admin` | yes | §3.5, [RFC 18 §3.5](rfc-18-identity.md#3.5%20NTLMv2) |
 | `leave-domain` | installation | `admin` | yes | §3.5, [RFC 18 §3.5](rfc-18-identity.md#3.5%20NTLMv2) |
 | `cancel` | operation | the role that may start its kind | no | §4.6 |
+
+`decommission` marks the node record decommissioned, never deleting it, and
+raises the settings generation in the same transaction, which is how a
+revocation reaches the node's open channels
+([RFC 15 §4.4](rfc-15-topology.md#4.4%20Node%20channels)).
 
 An operation's `Kind` is an `OpKind`, a closed set read from this table and
 §4.6's list: one value per action above that is an operation, one per

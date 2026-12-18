@@ -250,6 +250,8 @@ only these, come from the host — a file or the environment:
 | the process memory limit — the soft limit the language runtime enforces (on Go, `GOMEMLIMIT`) or the container's, else the host's memory | it sizes every node memory pool, the hold pool among them (RFC 24 §2.3, [§4.3](rfc-24-resources.md#4.3%20Held%20requests%3A%20where%20their%20bytes%20go)), read once at start in RFC 24 §2.1's order, and what memory a process has only its host knows |
 | listen addresses: the adapters', the management API's and the metrics listener's | a port conflict is a host's problem. An adapter's port is not bootstrap: it is the adapter's `adapters.<protocol>.port` setting, at installation scope with a node override (Appendix B), bound on `adapters.listen` |
 | the management API's TLS certificate and key (RFC 23 §5.3) | the API is served over TLS before anything is read from the control plane, and a certificate names its host |
+| **(cluster)** the node's certificate and key for the node channel ([RFC 15 §4.4](rfc-15-topology.md#4.4%20Node%20channels)) | its private half never enters the store, which any node can read ([§7](#7.%20Secrets)); a single node opens no node channel and needs none |
+| **(cluster)** the installation's issuer certificate, which a peer verifies a node certificate against | a trust anchor kept in a store every node writes lets any node choose who is trusted; only the certificate is on the host, and the issuer's key is on no node ([§7](#7.%20Secrets)) |
 | the management API's local socket, `api.socket`, `dfs.sock` in the runtime directory by default (RFC 23 §5.3) | a caller on it is a process of that host, which the sign-in throttle exempts from a source count |
 | `events.path`, where the node spools its event streams (RFC 25 §4.6) | a path means something only on its host, and whether it shares space with a journal only the host can tell |
 | log destination, format, rotation and level                                                                           | needed before the control plane answers, to say why it did not                                                                            |
@@ -702,8 +704,14 @@ version again.
   version in its range**, and the control plane **MUST** refuse the raise
   otherwise, naming the nodes that lag. A node that is down still counts, since
   it may start again with its old binary; one that will not return is
-  **decommissioned** by the operator, which deletes its node record, and no
-  longer counts. The raise is one transaction, on the installation record or,
+  **decommissioned** by the operator, which marks its node record
+  decommissioned and keeps it, and no longer counts. A registered node is one
+  whose node record is not marked decommissioned, and every rule that counts or
+  lists the nodes skips a marked record. The record is never deleted, since a deleted one would be written again by the node's next
+  registration; the mark refuses that registration instead
+  ([RFC 23 §2.2](rfc-23-control-plane.md#2.2%20Start%20and%20stop) step 3), and
+  peers refuse the node's channel
+  ([RFC 15 §4.4](rfc-15-topology.md#4.4%20Node%20channels)). The raise is one transaction, on the installation record or,
   for the store format, on the store format record `\x00format`, its only record
   ([RFC 16 §4.6](rfc-16-metadata-store.md#4.6%20Store%20format)); a node learns it through the settings generation ([§5](#5.%20Binding%20classes)).
 - **A downgrade is possible only while every active version lies in the older
@@ -843,9 +851,21 @@ and never enters the KV, which any node can read
 Sealed under a key every node holds, it would let any node unseal every other
 node's credential and speak on the node channel in its name, which
 [RFC 15 §4.4](rfc-15-topology.md#4.4%20Node%20channels)'s bound-to-the-sender rule
-forbids. What a peer verifies a node credential with, and who may write it, is
-open ([§11](#11.%20Open%20questions), question 4): no record of the store holds
-it today, and none may be a row a node writes itself.
+forbids. A peer verifies a node credential against the installation's issuer
+certificate, a bootstrap fact of each host
+([§2.2](#2.2%20A%20host%20holds%20only%20its%20bootstrap)). The issuer's private
+key is held by whoever issues node certificates: the Kubernetes operator or a
+certificate manager ([RFC 30 §8](rfc-30-kubernetes.md#8.%20Secrets%20and%20the%20node%20channel)),
+or, outside Kubernetes, the installation's administrator, who places each
+node's certificate and key, and the issuer certificate, on its host. The
+issuer's private key **MUST NOT** be in the store, in a bootstrap fact, or on
+any node's volume: no node reads it, and the initialisation step issues no certificate.
+A node credential is revoked by its node record's decommissioned mark
+([§5.5](#5.5%20A%20node%20joins%20only%20where%20its%20versions%20overlap)), which
+every peer checks ([RFC 15 §4.4](rfc-15-topology.md#4.4%20Node%20channels)), and
+by no revocation list. Every node holds the store credential (§2.2) and can
+write that mark, so whoever holds it is trusted: the mark stops a lost or
+retired node, not a malicious one.
 
 > decision: the two keys stay separate although every node holds both, so a
 > later split of the roles ([RFC 15 §2.1](rfc-15-topology.md#2.1%20One%20node%20type))
@@ -1058,7 +1078,7 @@ Conventions and tiers are the index's ([Test tiers](rfc-index.md#Test%20tiers)).
 | [§2.5](#2.5%20A%20backup%20location%20is%20its%20own%20record) immutable location | Point an `immutable` location at a bucket with versioning but no object lock; assert the record is refused. Add compliance-mode lock, noncurrent- and current-version expiry over the whole root, and a bucket policy holding the retention cap and denying the five configuration actions; assert accepted, that the record holds the health object's version, and that the open issued one delete naming no version, saw it refused, and issued no put. Drop the current-version rule, or one configuration deny; assert refused. Add a bucket default retention; assert refused. Remove the cap policy, or raise it past the record's cap; assert refused at open and at `Recheck`. Give a policy a `retain` plus `max_copy_time` above the lifecycle age, or a `retain` plus one generation and `max_copy_time` above the cap; assert refused. Give a 40 TiB share a daily policy at 200 MiB/s whose increment fits a day: assert accepted, though its full copy does not; shrink the period below the increment: refused `ErrPolicyPeriod`. |
 | [§2.4](#2.4%20Records%20can%20be%20declared%20in%20a%20provisioning%20file) system fields | Provision a share and an immutable location from a file. Re-home the share: assert it runs, the share's namespace changes, and the next reload reports the file's stale namespace as a health condition without applying it. Create the location: assert its put-integrity outcome is recorded. Declare the outcome in the file: refused at validation. A design that refuses every write to a managed record fails both. |
 | [§5](#5.%20Binding%20classes) rolling restart class | **(cluster)** Raise the node lease from 10 s to 20 s and restart three nodes one at a time. Assert each restarted node waits out 20 s before taking over a lease and renews within the old interval until every node reports the new generation, and that no lease was served by two nodes at any instant. Apply the new value on each node as it restarts instead: a takeover by a restarted node falls inside a lease an old node still holds. |
-| [§5.5](#5.5%20A%20node%20joins%20only%20where%20its%20versions%20overlap) dead node | Stop one of three nodes for good and raise an active version: assert refused, naming it. Decommission it: assert the raise is accepted. On a single node, upgrade the binary without raising; assert the old binary still starts on the store. |
+| [§5.5](#5.5%20A%20node%20joins%20only%20where%20its%20versions%20overlap) dead node | Stop one of three nodes for good and raise an active version: assert refused, naming it. Decommission it: assert the raise is accepted, and its node record kept and marked decommissioned. Start it again: assert its registration refused, naming it, and no node record written. On a single node, upgrade the binary without raising; assert the old binary still starts on the store. |
 | [§7](#7.%20Secrets) key table | Create a non-encrypting namespace: assert its chunk-ID key is in the clear in its key record and its key object, and that no namespace key of any namespace is wrapped under the `storage` key. Delete the host's wrapping keys and restore its catalog backup on a fresh host holding the master key: assert every file reads back. Create an encrypting namespace on a key-file master key whose escrow is not verified: refused `ErrNotEscrowed`. Rotate a data key and an export key of a namespace holding content: assert accepted, old blocks and exports still read. Destroy a master key a retained export names: refused. |
 | [§5](#5.%20Binding%20classes) propagation | Change a live setting on a store backend that offers no watch. Assert every node runs the new generation within 5 s. Freeze one node's reads; assert the health condition names it after 5 s. |
 | [§5.5](#5.5%20A%20node%20joins%20only%20where%20its%20versions%20overlap) version gate | Run two nodes; register a third whose range excludes an active version; assert it refuses to start, naming the format. Upgrade one node's binary; raise an active version; assert refused, naming the other node. Upgrade it; assert the raise is accepted. Start the old binary; assert it refuses. A design without a recorded active version accepts the first raise. |
@@ -1108,7 +1128,13 @@ because the rule stands here alone, or marked not yet applied:
     *Applied* ([RFC 16 §2.3](rfc-16-metadata-store.md#2.3%20Server-wide%20and%20control-plane%20entities), [§4.6](rfc-16-metadata-store.md#4.6%20Store%20format)).
 11. **RFC 16:** the installation-wide settings generation of [§5](#5.%20Binding%20classes) is
     RFC 16's `CFGGEN` record, raised in the transaction of every `Setting` or
-    `Secret` change and every write of `Installation.Join`. *Applied.*
+    `Secret` change, every write of `Installation.Join` and every decommission
+    ([§5.5](#5.5%20A%20node%20joins%20only%20where%20its%20versions%20overlap)). *Applied.*
+12. **RFC 15 §4.4, RFC 16, RFC 23, RFC 25 §3.8 and RFC 30 §4.2, §5.3 and §8:** a peer
+    verifies a node credential against the installation's issuer certificate,
+    whose key no node holds ([§7](#7.%20Secrets)); a decommission marks the node
+    record decommissioned, keeps it and raises the settings generation, and a
+    decommissioned node's registration and channels are refused. *Applied.*
 
 ## 11. Open questions
 
@@ -1126,19 +1152,6 @@ because the rule stands here alone, or marked not yet applied:
 3. **The settings generation read.** One point read per node per second is
    nothing on one node; whether it stays cheap with many nodes on one replicated
    store, or needs the store's own change feed, is unmeasured **(cluster)**.
-4. **The node credential's verifier.** What a peer verifies a node credential
-   with (the issued certificate or its public key), where that is kept, who may
-   write it and how a revocation reaches the peers are not written down: RFC 16's
-   `Node` holds no such field, §4.2 has no key for one, and
-   [RFC 30 §8](rfc-30-kubernetes.md#8.%20Secrets%20and%20the%20node%20channel)
-   says the operator or a certificate manager issues a certificate bound to the
-   node ID, renews it, and revokes it when the node is decommissioned, but not
-   what a peer verifies it with or how that revocation reaches the peers.
-   Whatever holds it **MUST NOT** be a row any node writes through
-   `RegisterNode`, which would let a node choose the key its own messages verify
-   with, against [RFC 15 §4.4](rfc-15-topology.md#4.4%20Node%20channels)'s
-   bound-to-the-sender rule. It is settled with RFC 15's cluster work
-   **(cluster)**.
 
 ---
 
@@ -1450,7 +1463,10 @@ Left out, since they have no reader yet or no key: the scratch paths
 `backups.spill_path`, `salvage.path` and `events.path`, which join this table
 with their first reader (a node that has one reads it from the file, and the
 table then lists all three, so `dfs config schema` stays complete), the
-provisioning file's path ([§2.4](#2.4%20Records%20can%20be%20declared%20in%20a%20provisioning%20file)), which joins with that file's first reader, and the
+provisioning file's path ([§2.4](#2.4%20Records%20can%20be%20declared%20in%20a%20provisioning%20file)), which joins with that file's first reader,
+**(cluster)** the node channel's certificate, key and issuer certificate,
+proposed as `node.tls.cert_file`, `node.tls.key_file` and `node.tls.ca_file`,
+which join with the node channel ([RFC 15 §4.4](rfc-15-topology.md#4.4%20Node%20channels)), and the
 process memory limit, which is read from the runtime, the container and the host
 (RFC 24 §2.1).
 
