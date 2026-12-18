@@ -52,43 +52,34 @@ func (w *wiring) use(mem *keystest.Memory) {
 	w.keys.p.Store(&p)
 }
 
-// composeOffload builds the offload wiring for the process starting: each
-// namespace's encrypts backfilled as the node's start does, a chunk-ID key
-// given to each namespace the provider holds none for, and the wiring over
-// one store configuration, the empty chain over the fixture's provider.
+// composeOffload builds the offload wiring for the process starting, over
+// one store configuration: the empty chain over the fixture's provider. The
+// first start also backfills each namespace's encrypts, as the node's start
+// does, and gives each a chunk-ID key; later starts read and write nothing,
+// so a row's store faults and counts see no write of the wiring's.
 //
 // decision: the fixture's one store configuration has the empty chain, so
 // its namespaces, created without encrypts and backfilled false, encrypt
 // nothing and the provider holds chunk-ID keys alone. A row that needs an
 // encrypting namespace needs a second configuration, which no row asks yet.
 //
-// ponytail: keys and encrypts are given at each start, so a namespace a row
-// creates after the start has neither until the next one. Give them at the
-// namespace's create once a row creates one and offloads it before a restart.
+// ponytail: keys and encrypts are given at the first start and at
+// RestartWithFreshKeys only, so a namespace a row creates later has neither
+// and the wiring refuses it. Give them at the namespace's create once a row
+// offloads such a namespace.
 func (f *Fixture) composeOffload(ctx context.Context) {
 	f.t.Helper()
-	cp := f.FS.Store.ControlPlane()
 	if f.wiring.mem == nil {
+		cp := f.FS.Store.ControlPlane()
 		n, ok, err := cp.Namespace(ctx, f.Share.Namespace)
 		if err != nil || !ok {
 			f.t.Fatalf("fixture: read namespace %s: %v, found %v", f.Share.Namespace, err, ok)
 		}
 		f.wiring.scope = n.Store
-		f.wiring.use(keystest.NewMemory())
-	}
-	if err := content.BackfillEncrypts(ctx, cp, f.logger); err != nil {
-		f.t.Fatalf("fixture: backfill encrypts: %v", err)
-	}
-	for n, err := range cp.Namespaces(ctx, entity.NamespaceID{}) {
-		if err != nil {
-			f.t.Fatalf("fixture: list the namespaces: %v", err)
+		if err := content.BackfillEncrypts(ctx, cp, f.logger); err != nil {
+			f.t.Fatalf("fixture: backfill encrypts: %v", err)
 		}
-		if _, err := f.wiring.mem.Current(ctx, n.ID, keys.KindChunkIDKey); err == nil {
-			continue
-		}
-		key := make([]byte, chunkIDKeyLen)
-		_, _ = rand.Read(key) // crypto/rand.Read never fails
-		f.wiring.mem.Give(n.ID, keys.KindChunkIDKey, rand.Text(), key)
+		f.giveKeys(ctx, keystest.NewMemory())
 	}
 	o, err := content.NewOffload(ctx, content.Params{
 		Store:   f.FS.Store,
@@ -101,13 +92,28 @@ func (f *Fixture) composeOffload(ctx context.Context) {
 	f.Offload = o
 }
 
+// giveKeys gives mem a fresh chunk-ID key for every namespace of the store
+// and makes it the provider in force.
+func (f *Fixture) giveKeys(ctx context.Context, mem *keystest.Memory) {
+	f.t.Helper()
+	for n, err := range f.FS.Store.ControlPlane().Namespaces(ctx, entity.NamespaceID{}) {
+		if err != nil {
+			f.t.Fatalf("fixture: list the namespaces: %v", err)
+		}
+		key := make([]byte, chunkIDKeyLen)
+		_, _ = rand.Read(key) // crypto/rand.Read never fails
+		mem.Give(n.ID, keys.KindChunkIDKey, rand.Text(), key)
+	}
+	f.wiring.use(mem)
+}
+
 // RestartWithFreshKeys stops the process cleanly and starts a new one over
 // the same metadata store, journal directory and remote store, its store
 // configuration's provider a new in-memory one, holding fresh keys alone.
 func (f *Fixture) RestartWithFreshKeys() {
 	f.t.Helper()
 	f.stop(true)
-	f.wiring.use(keystest.NewMemory())
+	f.giveKeys(f.t.Context(), keystest.NewMemory())
 	f.start()
 }
 
