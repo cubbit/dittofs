@@ -259,6 +259,7 @@ func statsSnapshot() *journal.Stats {
 			IndexRefusals: 220, SegmentReopens: 221, SpareRefusals: 222, DoubleRetires: 223,
 			DescriptorOverrunsRead: 224, DescriptorOverrunsWrite: 225,
 			DescriptorOpenFailuresRead: 226, DescriptorOpenFailuresWrite: 227,
+			UnlinkFailures: 228,
 		},
 		RejectedSegments: 126, ReadOnly: journal.ReadOnlyState{ReadOnly: true},
 		Recovery:       journal.RecoveryStats{CatalogSegments: 127, ScannedSegments: 128, Duration: 129 * time.Second},

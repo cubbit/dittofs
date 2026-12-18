@@ -66,6 +66,10 @@ type RetireCounters struct {
 	// FreedBytes is the storage actually returned by retiring segments: to
 	// the filesystem by an unlink, or to the spare pool by a recycle.
 	FreedBytes uint64
+	// UnlinkFailures is the removes of a retiring segment's names that
+	// failed with anything but absence: each leaves the segment in the set,
+	// its bytes still counted, for a retry.
+	UnlinkFailures uint64
 }
 
 // RetirerConfig gathers the constructor's dependencies. Pool, ReadOnly and
@@ -132,6 +136,7 @@ type Retirer struct {
 	// decision gives why nothing is held across it.
 	mu      sync.Mutex
 	freedB  atomic.Uint64 // freed_bytes; an atomic, moved and read without mu
+	unlinkF atomic.Uint64 // unlink_failures; an atomic, moved and read without mu
 	queue   []core.SegmentID
 	reasons []Reason
 	queued  map[core.SegmentID]struct{}
@@ -477,6 +482,7 @@ func (r *Retirer) unlink(id core.SegmentID, st State) (Retirement, error) {
 		if err := r.cfg.FS.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			// The segment stays in the set, accounted, and the claim goes
 			// back so a retry can take it again: it was not retired.
+			r.unlinkF.Add(1)
 			r.cfg.Set.ReleaseAbandoned(id)
 			return ret, fmt.Errorf("segment: retiring %d: unlink %s: %w", uint64(id), name, err)
 		}
@@ -701,7 +707,7 @@ func (r *Retirer) Stop() {
 
 // Counters returns the executor's counters, read without a walk.
 func (r *Retirer) Counters() RetireCounters {
-	return RetireCounters{FreedBytes: r.freedB.Load()}
+	return RetireCounters{FreedBytes: r.freedB.Load(), UnlinkFailures: r.unlinkF.Load()}
 }
 
 // worker drains the queue: one goroutine, woken by a coalesced kick or by

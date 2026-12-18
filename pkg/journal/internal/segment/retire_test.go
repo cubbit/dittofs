@@ -2035,6 +2035,61 @@ func TestRetireWorkerRetriesAFailedUnlink(t *testing.T) {
 	})
 }
 
+// TestRetireUnlinkFailureIsCountedAndRetried: a remove of a retiring segment
+// that fails counts one unlink failure and frees nothing, leaving the segment
+// in the set; the worker's retry then unlinks it, freed_bytes rises by the
+// cap, and the failure count stays where the one failure left it.
+func TestRetireUnlinkFailureIsCountedAndRetried(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	const (
+		failures   = 1                // the removes the seam fails
+		retryEvery = time.Millisecond // the worker's retry pass, shortened
+		backstop   = 10 * time.Second // the one generous wait on the retry
+	)
+	e, durable := retirer(t, noPool, nil)
+	id := e.segment(true)
+	beforeSet := e.set.Counters()
+	beforeR := e.r.Counters()
+
+	if err := e.seam.Schedule(kit.Failing(kit.OpRemove, format.SegmentName(id), failures, syscall.EIO)); err != nil {
+		t.Fatalf("Schedule: %v", err)
+	}
+	if _, err := e.r.Retire(id, segment.NotHeld); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("the retire whose remove fails returned %v, want the EIO", err)
+	}
+	c := e.r.Counters()
+	if got, want := c.UnlinkFailures, beforeR.UnlinkFailures+failures; got != want {
+		t.Fatalf("UnlinkFailures after the failed unlink = %d, want %d", got, want)
+	}
+	if c.FreedBytes != beforeR.FreedBytes {
+		t.Fatalf("FreedBytes after the failed unlink = %d, want the unchanged %d", c.FreedBytes, beforeR.FreedBytes)
+	}
+	if got := e.set.Counters(); got != beforeSet {
+		t.Fatalf("after the failed unlink the ledger holds %+v, want the segment still in it: %+v", got, beforeSet)
+	}
+
+	segment.RetryEveryForTest(e.r, retryEvery)
+	e.r.Start()
+	defer e.r.Stop()
+	e.r.Enqueue(id, segment.NotHeld)
+	// The durable signal is the pass's last step, after freed_bytes rose.
+	deadline := time.Now().Add(backstop)
+	for durable.len() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("the worker never retried the failed unlink: the ledger holds %+v", e.set.Counters())
+		}
+		runtime.Gosched()
+	}
+	c = e.r.Counters()
+	if got, want := c.FreedBytes, beforeR.FreedBytes+uint64(segCap); got != want {
+		t.Fatalf("FreedBytes after the retry = %d, want %d: risen by the cap", got, want)
+	}
+	if got, want := c.UnlinkFailures, beforeR.UnlinkFailures+failures; got != want {
+		t.Fatalf("UnlinkFailures after the retry = %d, want %d: the retry succeeded", got, want)
+	}
+}
+
 // readOnlyErr is the error the R89 checks refuse with.
 var errReadOnly = errors.New("the journal is read-only")
 

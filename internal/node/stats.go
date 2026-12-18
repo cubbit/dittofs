@@ -393,6 +393,7 @@ var journalCounters = []counterSpec{
 	{"SpareRefusals", "spare_refusals_total", "Rolls refused at once because no spare was ready.", func(c journal.Counters) float64 { return float64(c.SpareRefusals) }},
 	{"SegmentReopens", "segment_reopens_total", "Reads that had to reopen a closed segment.", func(c journal.Counters) float64 { return float64(c.SegmentReopens) }},
 	{"DoubleRetires", "double_retires_total", "Retires that subtracted nothing from the accounted footprint.", func(c journal.Counters) float64 { return float64(c.DoubleRetires) }},
+	{"UnlinkFailures", "unlink_failures_total", "Unlinks of retiring segments that failed; each is retried and its bytes stay counted.", func(c journal.Counters) float64 { return float64(c.UnlinkFailures) }},
 }
 
 // gaugeSpec is one scalar figure of the journal's Stats (RFC 1 §3.7), or the

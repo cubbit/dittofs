@@ -447,6 +447,11 @@ type Counters struct {
 	// accounted footprint.
 	DoubleRetires uint64
 
+	// UnlinkFailures is the number of unlinks of a retiring segment that
+	// failed; each is retried, and the segment's bytes stay counted until
+	// one succeeds.
+	UnlinkFailures uint64
+
 	// The descriptor counters of RFC 1 §7.4, by the kind of open: opens made
 	// past the bound because no descriptor under it could be closed, and
 	// opens the system refused.
