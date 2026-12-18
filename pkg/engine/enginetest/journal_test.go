@@ -1,6 +1,7 @@
 package enginetest
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"sync/atomic"
@@ -202,6 +203,208 @@ func TestSinceYieldsOverAsTheJournalDoes(t *testing.T) {
 }
 
 func sameSeen(a, b seen) bool { return a.e == b.e && slices.Equal(a.over, b.over) }
+
+// An opened fake journal with a generous version limit, as the fake's own
+// tests use it.
+func openedFake(t *testing.T) engine.Journal {
+	t.Helper()
+	j := NewFakeJournal()
+	if err := j.SetVersionLimit(journal.Version{Counter: 1 << 40}); err != nil {
+		t.Fatal(err)
+	}
+	return j
+}
+
+// An opened fake journal with its segment model on.
+func openedFakeWithSegments(t *testing.T) engine.Journal {
+	t.Helper()
+	j := openedFake(t).(*FakeJournal)
+	j.SegmentCap(1<<20, 0)
+	return j
+}
+
+// An opened journal fixture with the engine's journal wrapper, so the Share
+// and Sync callbacks are wired as the engine sees them.
+func openedJournal(t *testing.T) engine.Journal {
+	t.Helper()
+	return wrapJournal(engine.JournalOf(journaltest.New(t).J), new(atomic.Bool), func(journal.ShareTag, engine.Handle) {}, nil)
+}
+
+// RFC 1 §3: the fake answers Forget as the journal does. Tag 0 is refused,
+// an open handle refuses the call with the tag whole, a done context changes
+// nothing, and a successful forget drops every file of the tag, clears it
+// from Stats().Shares and can be repeated; after Close the journal refuses
+// the call.
+func TestForgetAgreesWithTheJournal(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		open func(t *testing.T) engine.Journal
+	}{
+		{"fake", openedFake},
+		{"fake with segments", openedFakeWithSegments},
+		{"journal", openedJournal},
+	} {
+		t.Run(c.name, func(t *testing.T) { forgetRules(t, c.open(t)) })
+	}
+}
+
+func forgetRules(t *testing.T, j engine.Journal) {
+	t.Helper()
+	ctx := t.Context()
+
+	if err := j.Forget(ctx, 0); !errors.Is(err, journal.ErrInvalidSetting) {
+		t.Errorf("Forget of tag 0 = %v, want ErrInvalidSetting", err)
+	}
+	if err := j.Forget(ctx, 2); err != nil {
+		t.Errorf("Forget of a tag that holds nothing = %v, want nil", err)
+	}
+
+	h, err := j.Share(1, 0, journal.Version{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, h, fileA, 0, "hello")
+	if err := j.Forget(ctx, 1); !errors.Is(err, journal.ErrHandleOpen) {
+		t.Errorf("Forget with a handle of the tag open = %v, want ErrHandleOpen", err)
+	}
+	if got := j.Stats().Shares[1].HeldBytes; got != 5 {
+		t.Errorf("the refused Forget left held bytes %d, want 5", got)
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := j.Forget(canceled, 1); !errors.Is(err, context.Canceled) {
+		t.Errorf("Forget with a done context = %v, want context.Canceled", err)
+	}
+	if _, ok := j.Stats().Shares[1]; !ok {
+		t.Fatal("the Forget with a done context dropped the tag from Stats().Shares")
+	}
+
+	if err := j.Forget(ctx, 1); err != nil {
+		t.Fatalf("Forget: %v", err)
+	}
+	if _, ok := j.Stats().Shares[1]; ok {
+		t.Error("the forgotten tag is still listed in Stats().Shares")
+	}
+	if err := j.Forget(ctx, 1); err != nil {
+		t.Errorf("a second Forget = %v, want nil", err)
+	}
+
+	h, err = j.Share(1, 0, journal.Version{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id := range h.Files() {
+		t.Errorf("the forgotten tag still holds file %v", id)
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Forget(ctx, 1); !errors.Is(err, journal.ErrClosed) {
+		t.Errorf("Forget after Close = %v, want ErrClosed", err)
+	}
+}
+
+// RFC 1 §3.7: the fake reports Stats().Shares as the journal does. A tag is
+// listed while its handle is open or its records are on disk, with the
+// handle's limit while open and no limit once closed, and its held, dirty and
+// used bytes; a tag with only an empty closed handle is not listed, a forget
+// drops its tag, and a closed journal reports no shares.
+func TestStatsSharesAgreeWithTheJournal(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		open func(t *testing.T) engine.Journal
+	}{
+		{"fake", openedFake},
+		{"fake with segments", openedFakeWithSegments},
+		{"journal", openedJournal},
+	} {
+		t.Run(c.name, func(t *testing.T) { statsShares(t, c.open(t)) })
+	}
+}
+
+func statsShares(t *testing.T, j engine.Journal) {
+	t.Helper()
+	ctx := t.Context()
+
+	if got := j.Stats().Shares; len(got) != 0 {
+		t.Errorf("a fresh journal lists shares %v, want none", got)
+	}
+
+	const limit = 1 << 20
+	h, err := j.Share(1, limit, journal.Version{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty, ok := j.Stats().Shares[1]
+	if !ok {
+		t.Fatalf("Stats().Shares lacks the open handle's tag: %v", j.Stats().Shares)
+	}
+	if empty.Limit != limit || empty.HeldBytes != 0 || empty.DirtyBytes != 0 || empty.UsedBytes != 0 {
+		t.Errorf("an open empty share = %+v, want limit %d and zero bytes", empty, limit)
+	}
+
+	other, err := j.Share(2, 0, journal.Version{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := j.Stats().Shares[2]; !ok {
+		t.Fatalf("Stats().Shares lacks another open handle's tag: %v", j.Stats().Shares)
+	}
+
+	write(t, h, fileA, 0, "hello")
+	attached := j.Stats().Shares[1]
+	if attached.Limit != limit || attached.HeldBytes != 5 || attached.DirtyBytes != 5 || attached.UsedBytes == 0 {
+		t.Errorf("an attached share with five bytes = %+v, want limit %d, held and dirty 5 and used > 0", attached, limit)
+	}
+
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	closed := j.Stats().Shares[1]
+	if closed.Limit != 0 || closed.HeldBytes != 5 || closed.DirtyBytes != 5 || closed.UsedBytes != attached.UsedBytes {
+		t.Errorf("a closed handle's tag with records = %+v, want limit 0, held and dirty 5 and used %d", closed, attached.UsedBytes)
+	}
+
+	if err := other.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := j.Stats().Shares[2]; ok {
+		t.Error("a tag with only a closed empty handle is still listed in Stats().Shares")
+	}
+
+	third, err := j.Share(3, 0, journal.Version{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, third, fileB, 0, "two")
+	if err := third.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Forget(ctx, 1); err != nil {
+		t.Fatalf("Forget: %v", err)
+	}
+	if _, ok := j.Stats().Shares[1]; ok {
+		t.Error("the forgotten tag is still listed in Stats().Shares")
+	}
+	if got := j.Stats().Shares[3]; got.HeldBytes != 3 || got.DirtyBytes != 3 {
+		t.Errorf("the other tag after forgetting tag 1 = %+v, want held and dirty 3", got)
+	}
+
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := j.Stats().Shares; len(got) != 0 {
+		t.Errorf("Stats().Shares after Close = %v, want none", got)
+	}
+}
 
 // TestReconciledSettlesWhateverIsOwed holds the fake to the real journal's
 // own contract: Reconciled settles whatever is owed, because the caller is

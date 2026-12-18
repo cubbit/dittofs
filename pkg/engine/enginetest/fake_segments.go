@@ -311,6 +311,9 @@ func (j *FakeJournal) segStats(s *journal.Stats) {
 	}
 
 	for _, h := range j.handles {
+		if h.closed {
+			continue
+		}
 		st := shares[h.tag]
 		st.Limit = h.limit
 		st.ReservedBytes = j.reservedTag[h.tag]
