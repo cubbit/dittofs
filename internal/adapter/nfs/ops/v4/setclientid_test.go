@@ -345,6 +345,31 @@ func TestSetClientIDOtherPrincipalTakesANameHoldingNoState(t *testing.T) {
 	}
 }
 
+// A name whose client's lease has lapsed passes to another principal even
+// while the client still holds an open, the state an NFSv4.0 client takes:
+// SETCLIENTID answers a new client ID, not NFS4ERR_CLID_INUSE (RFC 21 section
+// 3.5). The sweep that the lease's end wakes is refused the record's delete,
+// so the call finds the old client known with its lease ended, not gone: the
+// last check fails the test if the sweep did end the record.
+func TestSetClientIDOtherPrincipalTakesALapsedName(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	e := newExchange(t, rn, 7)
+	old := seed0(t, rn, plain(rn), "client-a", verifier0, "tcp", otherAddr, false)
+	holdState(t, rn, plain(rn), old)
+	leaseRunOut(t, rn)
+
+	got := e.set(t, alice(t, rn), setArgs("client-a", verifier0, callbackNetID, callbackAddr, 99))
+	wantStatus(t, got, statusOK)
+
+	if id := clientID(got); id == old {
+		t.Errorf("the other principal was answered the lapsed client ID %d, want a new one", id)
+	}
+
+	if _, err := rn.Mem.Record(t.Context(), plain(rn), old); err != nil {
+		t.Errorf("the lapsed client's record: %v, want it still known", err)
+	}
+}
+
 // A protected owner whose client holds state is another principal to a caller
 // that does not prove the machine credential, an AUTH_SYS one. It is answered
 // NFS4ERR_CLID_INUSE for the owner's own verifier and for a new one, no
