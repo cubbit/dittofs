@@ -47,13 +47,10 @@ func TestRetryRowThrottlingLowersConcurrency(t *testing.T) {
 			// decision: loose, not admitted plus one. Two puts dispatched apart
 			// can finish at one instant, each raising the limit by one before a
 			// reply halves it, which RFC 3 §2.4 and §2.10 allow; such ties reached
-			// ten here. The pool also raises the limit while every flow is held
-			// in backoff, a rise it should not make, though no run here showed it
-			// raising the count. Four times admitted is far above the ties' peak
-			// and far below the cap, so a count past it means the limit no longer
-			// binds or that rise outgrew the margin. Tighten it once the pool
-			// stops that rise, in a row that asserts the limit does not rise in
-			// backoff.
+			// ten here. Four times admitted is far above the ties' peak and far
+			// below the cap, so a count past it means the limit no longer binds.
+			// TestRetryRowThrottleLimitHoldsInBackoff holds the tight half: the
+			// limit does not rise while every flow is held in backoff.
 			loose   = 4 * admitted
 			sample  = 100 * time.Millisecond
 			climbBy = time.Minute // a backstop: the limit climbs by one per success, a second each
@@ -122,7 +119,7 @@ func TestRetryRowThrottlingLowersConcurrency(t *testing.T) {
 			t.Fatalf("workers held and throttle limit both at %d or fewer only after %v of throttling, want within %v", admitted, fell, settle)
 		}
 		if highest > loose {
-			t.Fatalf("workers held once fallen = %d, want at most %d: the lowered limit binds, and its rise in backoff stays within the margin", highest, loose)
+			t.Fatalf("workers held once fallen = %d, want at most %d: the lowered limit binds", highest, loose)
 		}
 		throttling.Store(false)
 		cap96 := pool.WorkerCap(workers)
