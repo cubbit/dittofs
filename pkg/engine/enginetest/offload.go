@@ -139,6 +139,27 @@ func (f *Fixture) EvictOn(tag journal.ShareTag, id entity.FileID) error {
 	return h.Release(f.t.Context(), journal.NewFileID(id), extents)
 }
 
+// AcknowledgeUnread is the operator's acknowledgement, on the open journal,
+// of every range it reports unread (RFC 28 §3.3).
+func (f *Fixture) AcknowledgeUnread() (journal.AckResult, error) {
+	in, err := f.inspector()
+	if err != nil {
+		return journal.AckResult{}, err
+	}
+	var ranges []journal.SegmentRange
+	for _, s := range in.Segments() {
+		ranges = append(ranges, s.UnreadRanges...)
+	}
+	w := (*f.opened.Load()).(*wrappedJournal)
+	j, ok := w.Journal.(interface {
+		Acknowledge(context.Context, []journal.SegmentRange) (journal.AckResult, error)
+	})
+	if !ok {
+		return journal.AckResult{}, fmt.Errorf("fixture: the open journal %T cannot acknowledge", w.Journal)
+	}
+	return j.Acknowledge(f.t.Context(), ranges)
+}
+
 // inspector is the inspection of the real journal the running engine opened.
 func (f *Fixture) inspector() (journal.Inspector, error) {
 	j := f.opened.Load()

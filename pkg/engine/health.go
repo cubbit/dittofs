@@ -75,6 +75,130 @@ func readOnlyCondition(ro journal.ReadOnlyState, dir string, id journal.JournalI
 	}, true
 }
 
+// unreadRange is one journal_range_unreadable condition and the range it
+// names, by which its first raise is remembered.
+type unreadRange struct {
+	key unreadKey
+	dir string // the device whose conditions it joins
+	c   Condition
+}
+
+// unreadKey names one unread range: its journal, segment and offset. Its
+// length is left out, for the paths that mark a range can know more or less
+// of the record.
+type unreadKey struct {
+	journal journal.JournalID
+	segment journal.SegmentID
+	off     int64
+}
+
+// maxUnreadConditions is how many journal_range_unreadable conditions one
+// serving journal raises at most (RFC 8 §11.1's proposal): a failing device
+// can leave many ranges unread, and one condition each would flood the set.
+const maxUnreadConditions = 16
+
+// unreadRangeConditions is journal_range_unreadable for the unread ranges a
+// serving journal reports in segs, naming each one's segment and range, for
+// the journal id of device dir: at most maxUnreadConditions of them, for the
+// ranges lowest by segment and offset, the last giving how many it does not
+// list. A condition clears once the journal stops reporting its range: a
+// read, its 60 s re-read or an acknowledgement.
+func unreadRangeConditions(segs []journal.SegmentInfo, dir string, id journal.JournalID) []unreadRange {
+	var ranges []journal.SegmentRange
+	for _, s := range segs {
+		for _, r := range s.UnreadRanges {
+			r.Segment = s.ID
+			ranges = append(ranges, r)
+		}
+	}
+	slices.SortFunc(ranges, func(a, b journal.SegmentRange) int {
+		return cmp.Or(cmp.Compare(a.Segment, b.Segment), cmp.Compare(a.Off, b.Off))
+	})
+	unlisted := max(len(ranges)-maxUnreadConditions, 0)
+	ranges = ranges[:len(ranges)-unlisted]
+	out := make([]unreadRange, len(ranges))
+	for i, r := range ranges {
+		detail := fmt.Sprintf("segment %d at %d for %d bytes; reads of the files it holds fail until it reads or is acknowledged",
+			r.Segment, r.Off, r.Len)
+		if unlisted > 0 && i == len(ranges)-1 {
+			noun := "range"
+			if unlisted > 1 {
+				noun = "ranges"
+			}
+			detail += fmt.Sprintf("; %d more unread %s not listed", unlisted, noun)
+		}
+		out[i] = unreadRange{
+			key: unreadKey{journal: id, segment: r.Segment, off: r.Off},
+			dir: dir,
+			c: Condition{
+				Name:    conditionJournalRangeUnreadable,
+				Subject: Subject{Scope: ScopeJournal, ID: hex.EncodeToString(id[:]), Name: dir},
+				Cause:   journal.ErrUnreadable,
+				Detail:  detail,
+			},
+		}
+	}
+	return out
+}
+
+// reraiseWindow is how long a cleared unread range keeps its first raise
+// time: reported again within it, its condition is raised as of that time,
+// so a device that heals and fails between re-reads still pages.
+const reraiseWindow = 15 * time.Minute
+
+// raiseTimes remembers when each unread range was first raised and, once no
+// journal reports it, when it cleared.
+type raiseTimes struct {
+	mu sync.Mutex
+	m  map[unreadKey]raised
+}
+
+// raised is one range's first raise and its clearing, zero while reported.
+type raised struct{ at, cleared time.Time }
+
+// decision: a range's clear time is when stamp first sees it gone, so the
+// window is counted from the first Stats after the journal stopped reporting
+// it, not from the read that ended it; the node reads Stats every second, so
+// the error is about a second. Overturned by a journal that reports when each
+// range left its report.
+//
+// stamp sets each range's condition Since to its first raise: now for one
+// not raised before, or cleared more than reraiseWindow ago. rs is every
+// range every journal reports now, so a remembered range absent from it is
+// cleared at now, and forgotten once reraiseWindow has passed since.
+func (r *raiseTimes) stamp(rs []unreadRange, now time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(rs) == 0 && len(r.m) == 0 {
+		return
+	}
+	if r.m == nil {
+		r.m = map[unreadKey]raised{}
+	}
+	live := make(map[unreadKey]bool, len(rs))
+	for i := range rs {
+		k := rs[i].key
+		live[k] = true
+		e, ok := r.m[k]
+		if !ok || (!e.cleared.IsZero() && now.Sub(e.cleared) > reraiseWindow) {
+			e.at = now
+		}
+		e.cleared = time.Time{}
+		r.m[k] = e
+		rs[i].c.Since = e.at
+	}
+	for k, e := range r.m {
+		switch {
+		case live[k]:
+		case e.cleared.IsZero():
+			e.cleared = now
+			r.m[k] = e
+		case now.Sub(e.cleared) > reraiseWindow:
+			delete(r.m, k)
+		}
+	}
+}
+
 // sparesUnreadyCondition is journal_spares_unready for the journal id of
 // device dir when its pool has not reached its targets and its latest make
 // failed, and whether it is raised. It names the error, so an operator sees

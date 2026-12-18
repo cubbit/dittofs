@@ -1,6 +1,9 @@
 package health
 
-import "fmt"
+import (
+	"fmt"
+	"time"
+)
 
 // Scope is the kind of thing a condition is about.
 type Scope uint8
@@ -42,12 +45,17 @@ type Subject struct {
 }
 
 // Condition is one health condition a component raises. It is derived, never
-// latched: a condition its source no longer returns is cleared.
+// latched: a condition its source no longer returns is cleared. A source may
+// still remember when it first raised one, carried in Since, so a condition
+// that clears and comes back soon keeps its first raise.
 type Condition struct {
 	Name    string // as RFC 25's condition table spells it
 	Subject Subject
 	Cause   error  // the error or reason that raised it
 	Detail  string // a constant message and the figures that matter
+	// Since is when the condition was first raised, for a source that keeps
+	// it; zero for one that does not.
+	Since time.Time
 }
 
 // Source is what a component implements to publish its conditions: it

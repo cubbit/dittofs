@@ -291,6 +291,10 @@ type coreOptions struct {
 	// check is the test helper's Deps.Check, the platform check the
 	// read-only probe runs before it makes its spare.
 	check func() error
+	// unreadPassed runs after each pass of the unread re-read worker, once
+	// the worker has armed its next wait, so a test advances the clock only
+	// past a pass it knows ended. Nil in production.
+	unreadPassed func()
 }
 
 // unmarkShardCount is the number of mutexes that serialize Unmark calls.
@@ -1225,8 +1229,10 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	// The workers register their stops as they start, in the order their
 	// pieces were built: the retirer, then the reclaim worker, then the idle
 	// sealer, then the read-ahead worker, then the pool, then the durability
-	// layer. Close stops them in the reverse of this order — the durability
-	// layer, whose Stop wakes every durability waiter, first, then the pool,
+	// layer, then the unread re-read worker. Close stops them in the reverse
+	// of this order — the re-read worker first, so no re-read reads a segment
+	// once the parts under it stop, then the durability
+	// layer, whose Stop wakes every durability waiter, then the pool,
 	// then the read-ahead worker, then the idle sealer, then the reclaim
 	// worker, then the retirer — so the pool is stopped
 	// before the retirer, the order the segment package's group close
@@ -1295,6 +1301,9 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	c.addStop(c.pool.Stop)
 	d.Start(c.streams)
 	c.addStop(d.Stop)
+	// The re-read worker registers last, so its stop runs first: no pass
+	// reads a segment once the workers under it begin to stop.
+	c.addStop(c.startUnreadRetrier(o.unreadPassed))
 
 	// The group closes the segment set once every registered worker has
 	// stopped: the streams, the idle sealer, the pool, the retirer and the
