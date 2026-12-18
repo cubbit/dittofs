@@ -108,6 +108,7 @@ type Engine struct {
 		draining atomic.Pointer[func()]            // Close's wait for the lifecycle calls
 		refused  atomic.Pointer[func()]            // a refused call about to wait for the raise
 		passing  atomic.Pointer[func()]            // a share pass started, before its sync begins
+		arming   atomic.Pointer[func()]            // the removal loop between its read of the clock and its timer's arm
 	}
 	// refusals is engine_write_refusals_total, the writes answered as refused.
 	refusals atomic.Int64
