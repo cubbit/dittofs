@@ -623,8 +623,8 @@ func rpcVersion(vers string) string {
 
 // nfsdWant names the versions rpc.nfsd should enable for a run.
 //
-// decision: every start enables every supported version the kernel carries,
-// because a generator 6 epoch may draw any of them. The run's base version
+// decision: every start enables every version the fixture supports, because a
+// generator 6 epoch may draw any of them. The run's base version
 // must be among them; a missing v4 minor only makes v4 epochs not run.
 func nfsdWant() []string {
 	return []string{"3", "4.0", "4.1"}

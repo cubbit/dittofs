@@ -585,7 +585,7 @@ func runCmd(args []string) (int, error) {
 // suite matrix names; a generator 6 plan must not depend on it for the rounds
 // whose effective set leaves vers at the default.
 func checkBaseVersion(proto, envVers string, gen int) error {
-	if proto != "nfs" || gen < 6 {
+	if proto != "nfs" {
 		return nil
 	}
 	pr, err := fuzz.ProtocolFor(proto)
@@ -596,11 +596,11 @@ func checkBaseVersion(proto, envVers string, gen int) error {
 	if o == nil || gen < o.Since || envVers == o.Default {
 		return nil
 	}
-	prev := o.Since - 1
+	fallback := fmt.Sprintf("--gen %d for generated rounds", o.Since-1)
 	if envVers == "" {
-		return fmt.Errorf("NFS fixture has no recorded --vers; generator %d needs a --vers %s fixture (use --gen %d, or bring the fixture up with --vers %s)", gen, o.Default, prev, o.Default)
+		return fmt.Errorf("NFS fixture has no recorded --vers; generator %d needs a --vers %s fixture (use a --vers %s fixture, or %s)", gen, o.Default, o.Default, fallback)
 	}
-	return fmt.Errorf("NFS fixture is --vers %q; generator %d draws the version in the plan and needs a --vers %s base (use --gen %d, or a --vers %s fixture)", envVers, gen, o.Default, prev, o.Default)
+	return fmt.Errorf("NFS fixture is --vers %q; generator %d draws the version in the plan and needs a --vers %s base (use a --vers %s fixture, or %s)", envVers, gen, o.Default, o.Default, fallback)
 }
 
 // failureMeta is the report header a divergence needs beyond the result itself.
