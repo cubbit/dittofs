@@ -1051,6 +1051,61 @@ func TestSessionErrorWakesAWaitingSend(t *testing.T) {
 	}
 }
 
+// A recall the client refuses at the RPC level, every time it is sent while
+// the session lives, goes to the client's next back channel once the client
+// destroys the session: a refused call is one the client never ran, so the
+// delegation it recalls is still to be returned (RFC 8881 section 18.37.3).
+func TestDestroyCarriesARecallRefusedAtTheRPCLevelToTheNextBackChannel(t *testing.T) {
+	reg, _ := registry(t, 1<<20)
+	spec := Spec{
+		Fore:     ask(1, 4<<10, 0, 1),
+		Back:     ask(2, 4<<10, 0, 1),
+		Callback: sysCallback(),
+	}
+	old := mustCreate(t, reg, 7, spec)
+
+	one := &core.Conn{}
+	if old.Back.Bind(one, new(Bound)) != nil {
+		t.Fatal("Bind of the connection's state said no")
+	}
+
+	if err := old.Back.Send(context.Background(), []cb.Argop{recallOf(1)}); err != nil {
+		t.Fatalf("Send answered %v, want it sent", err)
+	}
+
+	// The client answers SYSTEM_ERR to every call on this session, the recall
+	// and each sending of it again, until the channel is silent.
+	refused := 0
+	for range backRefusalLimit {
+		old.Back.mu.Lock()
+		e := old.Back.tab[0].call
+		old.Back.mu.Unlock()
+		if e == nil {
+			break
+		}
+		if !old.Back.Reply(one, wire.Reply{XID: e.xid, Stat: wire.AcceptSystemErr}) {
+			t.Fatalf("Reply found no call under XID %d", e.xid)
+		}
+		refused++
+	}
+	if refused == 0 {
+		t.Fatal("no recall was sent to refuse")
+	}
+
+	reg.Destroy(context.Background(), old.ID)
+
+	next := mustCreate(t, reg, 7, spec)
+	if next.Back.Bind(&core.Conn{}, new(Bound)) != nil {
+		t.Fatal("Bind of the new session's connection said no")
+	}
+
+	reg.tick(context.Background())
+
+	if got := onSlot(next.Back, 0); got != 1 {
+		t.Errorf("the new session's slot 0 holds recall %d, want 1: the recall refused at the RPC level on the destroyed session is sent again", got)
+	}
+}
+
 // A recall in flight on a connection still bound when its session is
 // destroyed, unanswered, goes to the client's next back channel: the client
 // destroyed the only session that could answer it, and the delegation

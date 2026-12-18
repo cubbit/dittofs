@@ -116,6 +116,16 @@ func (s *Sessions) Destroy(ctx context.Context, id SessionID) (last bool) {
 	last = s.End(id)
 
 	if sess.Back != nil {
+		// decision: the calls the client refused at the RPC level are carried
+		// only here, at the end of a session whose channel is not silent,
+		// never by the sweep of a channel the refusals silenced, nor sent
+		// again on the session, whose freed slot goes to whatever waits for
+		// it: a client that refuses a call and then destroys the session, as
+		// pynfs DSESS9003 does, receives it on its next one. A silent
+		// channel so still drops its refused calls, and their delegations
+		// are revoked at the recall's deadline. Overturned if a client is
+		// seen refusing calls until silence and then making a new session.
+		sess.lim.carried.add(len(sess.Back.tab), sess.Back.refusedLocked()...)
 		s.carryLocked(sess.Client, sess.lim, sess.Back)
 	}
 

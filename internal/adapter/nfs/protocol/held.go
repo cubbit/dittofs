@@ -212,6 +212,49 @@ func (b *BackChannel) heldLocked() []carriedCall {
 	return out
 }
 
+// refusedLocked takes the calls the client refused at the RPC level, within
+// their deadline, for the client's next back channel; none once the channel
+// is silent. The caller holds the client's back-channel lock.
+func (b *BackChannel) refusedLocked() []carriedCall {
+	b.mu.Lock()
+
+	defer b.mu.Unlock()
+
+	refused := b.refused
+	b.refused = nil
+
+	if b.silentLocked() {
+		return nil
+	}
+
+	now := b.clk.Elapsed()
+
+	var out []carriedCall
+
+	for _, c := range refused {
+		if now-c.first < backCallDeadline {
+			out = append(out, c)
+		}
+	}
+
+	return out
+}
+
+// keepRefusedLocked keeps c, a call the client refused at the RPC level,
+// among those the session's end carries, dropping those past their deadline
+// and, past one per slot, the oldest. The caller holds the channel's mutex.
+func (b *BackChannel) keepRefusedLocked(c carriedCall) {
+	now := b.clk.Elapsed()
+	b.refused = slices.DeleteFunc(b.refused, func(r carriedCall) bool {
+		return now-r.first >= backCallDeadline
+	})
+	b.refused = append(b.refused, c)
+
+	if over := len(b.refused) - len(b.tab); over > 0 {
+		b.refused = slices.Delete(b.refused, 0, over)
+	}
+}
+
 // silentHolds reports whether the channel is silent and holds a call
 // heldLocked would take.
 func (b *BackChannel) silentHolds() bool {
