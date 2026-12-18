@@ -525,6 +525,10 @@ type exclusion struct {
 // it does not name a series for. The reflection test walks it against
 // journal.Stats.
 var journalExcluded = map[string]exclusion{
+	// decision: AllSpares is the ledger's whole-class spare count, kept for
+	// the storage invariant's file-count check; the content and class gauges
+	// carry the pool levels an operator acts on.
+	"AllSpares": {reason: "the ledger's whole-class spare count, used by the storage invariant's file-count check; the class gauges carry the pool levels"},
 	// decision: SparesReady is the startup gate's latch, not a level: it
 	// answers whether the pool has ever reached its targets, while Spares and
 	// the other class gauges carry the levels.

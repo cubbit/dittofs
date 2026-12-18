@@ -681,6 +681,44 @@ target joins with its line in `fuzz`, its line in the list, and, for a new owner
 `fuzz-weekly`'s `owner` axis. The weekly schedule's cron is written twice in `tests.yml`, in
 `on.schedule` and in `WEEKLY_CRON`, and a test in dt's plan package fails when the two differ.
 
+The journal target proves its reach in the nightly cell. Its line first runs the mutation canary
+(`pkg/journal/fuzz_plant_test.go`, tag `journal_plant_fuzz`, also run by `unit/journal-plant`),
+which wraps a real journal fixture with faults across the four oracle families — a skipped sync,
+a lost, re-read, re-ordered or duplicated loss report, a leaked file or spare, and a burned
+version spend on a refused or a successful call — and requires every mutant to fail on its own
+oracle's message while the clean target passes. A mutant that stays green fails the cell, since it names a blind spot in the
+harness rather than a pass. The line then fuzzes with `DITTOFS_FUZZ_STATS_DIR` set and checks the
+run's report (`pkg/journal/fuzz_report_test.go`): per-op counts for every operation, restart-cap
+hits, quiesce-bound hits, decode deaths (inputs whose decoded program carried no step), executed
+inputs, duration, executions, baseline and corpus sizes. The cell fails when the run is cut short
+before warmup or its duration floor, starts from an empty corpus, executes fewer inputs than the
+floor, or lets any operation fall under its floor; the report and fuzz log stay under
+`journal-fuzz/` in the cell's output. `unit` also replays every journal seed and committed
+crasher twice and requires identical traces, bit-for-bit.
+
+**Red nightly.** A target's owner is the `owner=` on its line in `tests.txt` (the journal's is
+`didimelli`). A finding turns the nightly red until the owner fixes it or the change that caused
+it is reverted; the owner opens a bug issue from the first failing run and follows **A finding**
+below. Red may stand for at most two consecutive nightly runs (48 hours): by the third night the
+fix is merged or the offending change is reverted. A run whose log contains an open refusal
+(`open refused at recovery`) is counted in the journal report as `open_refusal_signature` and
+fails the cell like any other failure: an open refusal is never accepted as expected, and the
+generator does not filter it out.
+
+**Oracle provenance.** Each journal-fuzz invariant is marked in `pkg/journal/fuzz_test.go` as
+RFC-derived or model-agreement. `boundedStorage` is RFC-derived: RFC 1 §3.7 counts every
+segment and spare at its cap, RFC 28 §2.2 fixes a segment at its cap, and checking the directory's
+file count against `Segments` + `AllSpares` is the same ledger conservation. `lossesOnce` is
+RFC-derived: RFC 1 §3.8 gives each loss event a sequence number so a poller sees every new event
+or knows how many it missed, and RFC 1 §3.7 says a `Stats` read serves none. The step oracle
+compares the journal with its model (model-agreement). The retry-spend rule in `journaltest` is
+model-agreement: RFC 1 §4.3 fixes one version per write or draw and refuses at or above the
+version limit, and §6 says a reserved write refused for want of a spare spends its version,
+while a plain write's refused version is the journal's own behaviour; the model charges that
+version from the target's reading of the counter, and any attempt — successful, refused or torn
+— that spends more than one is failed as a multi-version burn by the rule's single independent
+guard.
+
 To fuzz one target as the campaign does, for an hour:
 `test/harness/bin/dt run fuzz-weekly internal/adapter/nfs/ops/v3/FuzzCodec`.
 

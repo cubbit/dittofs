@@ -53,11 +53,11 @@ type Counters struct {
 // Stats is the core's statistics, in the journal package's Stats shape. Every
 // map and slice in it belongs to the caller.
 type Stats struct {
-	MaxBytes, UsedBytes, ReservedBytes, HeldBytes, DirtyBytes int64
-	OldestDirty                                               time.Time
-	Files                                                     int
-	ExtentCount                                               int64
-	DropRanges, Segments, Sealed, Spares, HeadroomSparesShort int
+	MaxBytes, UsedBytes, ReservedBytes, HeldBytes, DirtyBytes            int64
+	OldestDirty                                                          time.Time
+	Files                                                                int
+	ExtentCount                                                          int64
+	DropRanges, Segments, Sealed, Spares, AllSpares, HeadroomSparesShort int
 	// SparesTarget, HeadroomSparesTarget and ReconcileSparesTarget are the
 	// pool's configured targets for the content, headroom and reconcile
 	// classes; see the journal package's Stats.
@@ -172,7 +172,7 @@ func (c *Core) Stats() Stats {
 	s.PinnedSegments = c.PinnedSegments()
 
 	sc := c.set.Counters()
-	s.UsedBytes, s.Segments, s.Sealed = sc.UsedBytes, int(sc.Segments), int(sc.Sealed)
+	s.UsedBytes, s.Segments, s.Sealed, s.AllSpares = sc.UsedBytes, int(sc.Segments), int(sc.Sealed), int(sc.Spares)
 
 	ix := c.index
 	s.Files, s.ExtentCount, s.DropRanges = int(ix.FilesHeld()), ix.ExtentCount(), ix.DropRanges()

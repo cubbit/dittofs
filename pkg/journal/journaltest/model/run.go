@@ -178,7 +178,8 @@ type Run struct {
 
 	// maxRestarts is the most restarts the run makes; zero is no limit.
 	// restarts counts the crash and reopen steps that restarted the journal.
-	maxRestarts, restarts int
+	// capHits counts the steps skipped because restarts reached maxRestarts.
+	maxRestarts, restarts, capHits int
 
 	// remote is, per file, what offloads of it reported.
 	remote [numFiles][]remoteExtent
@@ -296,6 +297,10 @@ func RunDataPath(ctx context.Context, tgt Target, steps []Step) error {
 // default, is no limit.
 func (r *Run) LimitRestarts(n int) { r.maxRestarts = n }
 
+// RestartCapHits returns how many crash and reopen steps LimitRestarts
+// skipped because the run had reached its restart cap.
+func (r *Run) RestartCapHits() int { return r.capHits }
+
 // StartRun starts a run of tgt against m. Step applies one step and Compare
 // checks the model against the target's views; the caller validates steps.
 func StartRun(ctx context.Context, tgt Target, m *Model, dataPath bool) *Run {
@@ -402,7 +407,8 @@ func (r *Run) write(h Handle, tag journal.ShareTag, id journal.FileID, off int64
 		}
 	}
 	// Each version the call drew below its own, or below the counter a refused
-	// call left, belongs to an attempt the target retried.
+	// call left, belongs to an attempt the target retried; the target's
+	// at-most-one-spend check has rejected any single attempt that drew more.
 	spentTo := r.m.Issued().Counter + 1
 	if err == nil {
 		spentTo = v.Counter
@@ -1061,6 +1067,7 @@ func (r *Run) restart(s Step) error {
 
 	if r.maxRestarts > 0 && r.restarts >= r.maxRestarts {
 		r.idle.restarts++
+		r.capHits++
 		return nil
 	}
 	r.restarts++

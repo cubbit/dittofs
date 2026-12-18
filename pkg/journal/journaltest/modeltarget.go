@@ -517,6 +517,13 @@ func (x *fixtureTarget) Footprint() (used, largest, perSegment int64, err error)
 	return used, largest, (ModelSegmentCap + block - 1) / block * block, nil
 }
 
+// Dir returns the directory the fixture's journal keeps its files in.
+func (x *fixtureTarget) Dir() string { return x.f.Dir }
+
+// QuiesceBoundHits returns how many Quiesce calls on this fixture ran out
+// their bound.
+func (x *fixtureTarget) QuiesceBoundHits() int64 { return x.f.QuiesceBoundHits() }
+
 // Stats returns the journal's statistics.
 func (x *fixtureTarget) Stats() journal.Stats { return x.f.J.Stats() }
 
@@ -579,20 +586,35 @@ type spareRetry struct {
 // versions an attempt refused for want of a spare drew: those below the
 // counter after the attempt, when the attempt moved it.
 //
-// decision: the journal draws a call's version before the spare pool can
-// refuse the roll it needs, and the refused call spends that version rather
-// than giving it back. The retry hides the refusal from the model, so the
-// versions it spent are the target's to report. The counter is read around
-// one attempt, which attributes its moves to that attempt only while no other
-// call draws a version meanwhile, as in a model run, whose steps go one at a
-// time and whose journal draws no version in the background. Withdraw it if
-// a draw can happen in the background during a step.
+// Provenance: model-agreement, with RFC 1 §4.3 and §6 fixing one version per
+// write or draw. The journal draws a call's version before the spare hold it
+// needs is served, and the refused call spends that version rather than
+// giving it back; the spec states the spend for a reserved write's refused
+// roll (§6) but not for a plain write's spare refusal, so the model takes the
+// version from the target's reading of the counter. The retry hides the
+// refusal from the model, so the versions it spent are the target's to
+// report. The single independent guard is the at-most-one-spend check in
+// attempt, which holds every attempt, successful or refused, to one version.
+//
+// decision: the counter is read around one attempt, which attributes its
+// moves to that attempt only while no other call draws a version meanwhile, as
+// in a model run, whose steps go one at a time and whose journal draws no
+// version in the background. Withdraw it if a draw can happen in the
+// background during a step.
 func (h spareRetry) retry(op func() error) error { return h.attempt(op, false) }
 
 // attempt is retry, counting in h.resSpent too, when reserved, each attempt
 // refused for want of a spare that drew a version: a reservation's write draws
 // the version from the reservation's held ones, so the refused attempt spent
 // that as well.
+//
+// The check that every attempt, whether it succeeded, was refused for want of
+// a spare or was torn, moved NextVersion by at most one is the retry-spend
+// rule's independent guard: RFC 1 §4.3 and §6 give a write or draw one version
+// per call, and a reservation one version per write rather than per attempt,
+// so a second version is a burn the step reports instead of the model
+// absorbing, including a successful call whose extra draw would otherwise be
+// booked as refused attempts.
 func (h spareRetry) attempt(op func() error, reserved bool) error {
 	return h.f.RetrySpare(func() error {
 		before := h.f.J.NextVersion()
@@ -601,14 +623,17 @@ func (h spareRetry) attempt(op func() error, reserved bool) error {
 		if torn {
 			h.rec.reach.Tears++
 		}
-		if after := h.f.J.NextVersion(); (spareRefusal(err) || torn) && after.Counter > before.Counter {
-			if after.Counter-before.Counter > 1 {
+		if after := h.f.J.NextVersion(); after.Counter > before.Counter {
+			moved := after.Counter - before.Counter
+			if moved > 1 {
 				// A plain error ends the retry and reaches the model as the call's.
-				return fmt.Errorf("journaltest: multi-version burn: an attempt refused for want of a spare spent %d versions, want at most the one it draws", after.Counter-before.Counter)
+				return fmt.Errorf("journaltest: multi-version burn: an attempt spent %d versions, want at most the one it draws", moved)
 			}
-			*h.spent = journal.Version{Counter: after.Counter - 1}
-			if reserved {
-				*h.resSpent++
+			if spareRefusal(err) || torn {
+				*h.spent = journal.Version{Counter: after.Counter - 1}
+				if reserved {
+					*h.resSpent++
+				}
 			}
 		}
 		return err

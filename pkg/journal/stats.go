@@ -104,7 +104,7 @@ func statsFrom(c datapath.Stats) Stats {
 		MaxBytes: c.MaxBytes, UsedBytes: c.UsedBytes, ReservedBytes: c.ReservedBytes,
 		HeldBytes: c.HeldBytes, DirtyBytes: c.DirtyBytes, OldestDirty: c.OldestDirty,
 		Files: c.Files, ExtentCount: c.ExtentCount, DropRanges: c.DropRanges,
-		Segments: c.Segments, Sealed: c.Sealed, Spares: c.Spares, SparesReady: c.SparesReady, SparesError: c.SparesError, HeadroomSparesShort: c.HeadroomSparesShort, UnreclaimedBytes: c.UnreclaimedBytes,
+		Segments: c.Segments, Sealed: c.Sealed, Spares: c.Spares, AllSpares: c.AllSpares, SparesReady: c.SparesReady, SparesError: c.SparesError, HeadroomSparesShort: c.HeadroomSparesShort, UnreclaimedBytes: c.UnreclaimedBytes,
 		SparesTarget: c.SparesTarget, HeadroomSparesTarget: c.HeadroomSparesTarget, ReconcileSparesTarget: c.ReconcileSparesTarget,
 		HeadroomBytes: c.HeadroomBytes, RepackReserveBytes: c.RepackReserveBytes, ReconcileSpares: c.ReconcileSpares,
 		UnreclaimedEndedBytes: c.UnreclaimedEndedBytes,
@@ -195,6 +195,13 @@ type Stats struct {
 	// segment cap. The headroom, repack reserve and reconcile spares are not
 	// counted here. Kind: gauge.
 	Spares int
+
+	// AllSpares is the number of spare segments the ledger holds in every
+	// class — content, headroom, repack reserve and reconcile — ready or held
+	// for an open hold, each in UsedBytes at the segment cap. It counts every
+	// spare file the journal's directory holds, where Spares counts only the
+	// content class. Kind: gauge.
+	AllSpares int
 
 	// SparesTarget is the number of content spare segments the pool is
 	// configured to keep ready. Kind: gauge.
