@@ -169,24 +169,21 @@ func TestAClockPastTheBackoffWhileTheLoopArmsRunsTheRemoval(t *testing.T) {
 	// The first arm after f's phase 2 fails moves the clock past its backoff
 	// before the timer is armed, as a test's Advance racing the loop can.
 	before := u.e.LoopSteps(u.share.ID)
-	var once sync.Once
 	var moved atomic.Bool
 	u.e.OnRemovalArm(func() {
-		if u.e.LoopSteps(u.share.ID) > before {
-			once.Do(func() { u.clock.Advance(time.Second); moved.Store(true) })
+		if u.e.LoopSteps(u.share.ID) > before && moved.CompareAndSwap(false, true) {
+			u.clock.Advance(time.Second)
 		}
 	})
 
 	if err := u.e.Truncate(t.Context(), u.share.ID, f, 4); err != nil {
 		t.Fatal(err)
 	}
+	eventually(t, "the clock moved between the loop's read and its arm", moved.Load)
 	// The clock never moves again, so the bound is the assertion.
 	eventually(t, "f's phase 2 run again without another advance", func() bool {
 		return u.e.LoopSteps(u.share.ID) >= before+2
 	})
-	if !moved.Load() {
-		t.Error("the clock was never moved between the loop's read and its arm")
-	}
 }
 
 // A phase 2 whose store never answers is cut at the conflict bound, so the
