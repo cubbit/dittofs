@@ -290,6 +290,11 @@ func (p *pool) unregister(id syncer.StoreID) ([]<-chan struct{}, error) {
 		return nil, fmt.Errorf("syncer: %w: store %q has %d flows open", remote.ErrInvalid, s.name, len(s.flows))
 	}
 	delete(p.stores, id)
+	// decision: an emptied group leaves the map at once, so a store
+	// registering under its key meanwhile starts a new group whose probes may
+	// overlap the old loop's cancelled one, for as long as a backend ignoring
+	// ctx holds it. That needs such a backend and a re-registration within
+	// the old call; make join wait for the old loop's end if it is seen.
 	var waits []<-chan struct{}
 	for i, h := range p.halves {
 		h.removeStore(s)

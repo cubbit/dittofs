@@ -222,9 +222,8 @@ func (h *half) queue(ctx context.Context, f *flow, c sched.Class, size int64) (*
 	// its first try: the worker goes back uncharged, as at a ctx's end.
 	if err := f.store.healthErr(h.i); err != nil {
 		h.mu.Lock()
-		h.s.Done(&cl.e, 0)
-		h.hold(cl, -1)
-		cl.sh.unhealthy.Add(1)
+		h.giveBack(cl)
+		cl.sh.refusedUnhealthy.Add(1)
 		h.dispatch()
 		h.mu.Unlock()
 		return nil, err

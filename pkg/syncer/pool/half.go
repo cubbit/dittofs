@@ -217,11 +217,11 @@ type storeHalf struct {
 	// under hmu; the snapshot step publishes from it, which admit and
 	// Flow.Health load; the probes' durations; and the calls refused as
 	// unhealthy.
-	hmu       sync.Mutex
-	hs        dirState
-	health    atomic.Pointer[unhealthy]
-	probeDur  histogram
-	unhealthy atomic.Uint64
+	hmu              sync.Mutex
+	hs               dirState
+	health           atomic.Pointer[unhealthy]
+	probeDur         histogram
+	refusedUnhealthy atomic.Uint64
 }
 
 // flowHalf is one flow's queue depth in one half, by class.
@@ -304,7 +304,8 @@ func (h *half) closeFlow(f *flow) {
 }
 
 // admit queues the call, refusing it on a closed flow or syncer, in an
-// unhealthy direction with its Flow.Health error, or as the scheduler says, and refuses the entry the scheduler refused in its place,
+// unhealthy direction with its Flow.Health error, or as the scheduler says,
+// and refuses the entry the scheduler refused in its place,
 // if any. Every call passes it before it queues. The flow's closed flag is
 // read under the half's lock, which Flow.Close and Close take after setting
 // it, so a call racing either is refused here or queued first and refused by
@@ -320,7 +321,7 @@ func (h *half) admit(cl *call) error {
 		return sched.Closed
 	}
 	if err := cl.f.store.healthErr(h.i); err != nil {
-		cl.sh.unhealthy.Add(1)
+		cl.sh.refusedUnhealthy.Add(1)
 		return err
 	}
 	victims, err := h.s.Add(&cl.e)
@@ -356,8 +357,7 @@ func (h *half) wait(ctx context.Context, cl *call) error {
 		case cl.e.Refused == sched.None:
 			// Dispatched before the lock was taken: no attempt runs, so
 			// the worker goes back uncharged.
-			h.s.Done(&cl.e, 0)
-			h.hold(cl, -1)
+			h.giveBack(cl)
 		default:
 			return cl.e.Refused
 		}
@@ -415,6 +415,13 @@ func (h *half) dispatch() {
 		}
 		close(cl.wake)
 	}
+}
+
+// giveBack returns the worker of a dispatched call that runs no attempt,
+// uncharged. The caller holds the lock.
+func (h *half) giveBack(cl *call) {
+	h.s.Done(&cl.e, 0)
+	h.hold(cl, -1)
 }
 
 // hold moves the call's store's busy count by delta, a worker taken or given
