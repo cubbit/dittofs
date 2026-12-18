@@ -133,7 +133,8 @@ set by hand is recorded in the night's `big_list` file. When that list leaves ou
 a failure, and scores its other three areas; the post gives that figure as "on 3 of 4 areas", so
 it never reads as a full night's. `nfs-v41` is still scored on its full set: the same list leaves
 its large-writes area incomplete, so it has no figure and the run fails. A night that lost those
-points with no explicit list recorded is incomplete for every comparison.
+points with no explicit list recorded is incomplete for every comparison. A smoke run scores what
+it measured instead: under any list it leaves no area unmeasured, and scores `nfs-v41` too.
 
 Targets and servers:
 
@@ -252,20 +253,21 @@ A point's value on a target is the median of its repeats. Its ratio is DittoFS's
 its baseline's: a throughput as it is, a time or a latency inverted, so 100% means as fast as the
 baseline. Each area scores the geometric mean of its points' ratios, and each comparison's figure
 is the geometric mean of its four area scores (three when an explicit `BIG_LIST` leaves out a
-competitor's large writes, as above), so each area weighs the same whatever its number of points.
+competitor's large writes outside a smoke run, as above), so each area weighs the same whatever
+its number of points.
 The areas are sequential, random, small files and mailbox over SMB; sequential, random, small
 files and large sequential writes over NFS.
 
 A comparison counts only when it is complete: every step feeding it finished, and each of its
 points has a value above zero on both its targets in every repeat. A night with an incomplete
 comparison posts the complete figure and names the missing one; a night with no complete figure
-at all says so. Either way the night fails, except that a competitor area the guard emptied, or
-one an explicit `BIG_LIST` left out, is a note. What it stores for later nights is what it
-measured: a night with no complete figure stores no figure, while one with a single complete
-figure stores that figure too; either way it stores every point and area it did measure, and
-the later nights' medians use them — the 7-day comparisons run per entity, and a night that
-lacks an entity is skipped for it. The aggregate is the geometric mean of the two figures, so it
-exists only when both do. The mailbox scenarios score as follows:
+at all says so. Either way the night fails, except that a competitor area the guard emptied, or,
+outside a smoke run, one an explicit `BIG_LIST` left out, is a note. What it stores for later
+nights is what it measured: a night with no complete figure stores no figure, while one with a
+single complete figure stores that figure too; either way it stores every point and area it did
+measure, and the later nights' medians use them: the 7-day comparisons run per entity, and a
+night that lacks an entity is skipped for it. The aggregate is the geometric mean of the two
+figures, so it exists only when both do. The mailbox scenarios score as follows:
 
 | Scenario | Value |
 |---|---|
@@ -479,9 +481,9 @@ cron rather than `setup.sh cron`'s. There the checkout is `dt`'s, at develop's l
 `slack.txt` in the cell's results. A step that fails or times out, a night that can't be
 scored, or one whose summary carries any failure at all or is missing the figure of a core
 comparison it ran, makes `night.sh` exit 1, which fails the cell; a competitor area the guard
-emptied or an explicit `BIG_LIST` left out is a note, and a flag doesn't fail. A night whose
-only failure is DittoFS's SMB start refused at the mount's ENOTSUP, while RFC 22's negotiation
-is not landed, with both baselines measured in every area
+emptied, or, outside a smoke run, one an explicit `BIG_LIST` left out, is a note, and a flag
+doesn't fail. A night whose only failure is DittoFS's SMB start refused at the mount's ENOTSUP,
+while RFC 22's negotiation is not landed, with both baselines measured in every area
 and each point above zero in every repeat, exits 3, the state a `known.yaml` entry matching
 `exited 3` excuses; any other status that would match (3, or 30 to 39) leaves as 1.
 A run that never takes the lock exits 75.

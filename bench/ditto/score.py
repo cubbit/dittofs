@@ -14,7 +14,8 @@ is the core SMB and NFS figures alone. A night run with an explicit BIG_LIST, wh
 records in RUN_DIR/big_list, may leave out a competitor's 30 GiB points: that comparison's
 large-writes area is then not measured, a note rather than a failure, and its figure is the
 geometric mean of its other three areas, which the title says. nfs-v41 keeps its full point
-set, so the same list leaves it incomplete.
+set, so the same list leaves it incomplete. A smoke run scores what it measured instead, so
+under any list it leaves no area unmeasured and scores nfs-v41 too.
 
 The night holds two core comparisons, each DittoFS against a baseline: over SMB against Samba
 (targets dittofs and samba) and over NFS against the kernel's NFS server (targets dittofs-nfs and
