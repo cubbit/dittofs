@@ -1965,3 +1965,63 @@ func TestRFC1B_StorageReturned(t *testing.T) {
 	}
 	wantAccounted(t, f, "after the repack retired the segment")
 }
+
+// TestRFC1B_UnlinkFailsThenSucceeds checks that a retiring segment whose
+// unlink fails keeps its bytes counted, its file on disk and the journal
+// writable, with the failure counted, and that once the fault clears the
+// journal's own retry unlinks it and returns its storage.
+func TestRFC1B_UnlinkFailsThenSucceeds(t *testing.T) {
+	f := journaltest.New(t)
+
+	h, id := f.Share(0), journaltest.File(0)
+	seg, es := soleSegment(t, f, h, id)
+	name := segmentName(seg.ID)
+	// A pool at its target makes the retirement an unlink, not a recycle.
+	eventually(t, "the spare pool did not reach its target", func() bool {
+		s := f.J.Stats()
+		return s.Spares >= s.SparesTarget
+	})
+	if err := f.Seam.Schedule(kit.Failing(kit.OpRemove, name, 0, syscall.EIO)); err != nil {
+		t.Fatalf("Schedule: %v", err)
+	}
+	before := f.J.Stats()
+	for _, e := range es {
+		err := h.Release(t.Context(), id, []journal.Extent{e.Extent})
+		stub(t, "Release", err)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	syncNow(t, h, id)
+	eventually(t, "Counters.UnlinkFailures did not rise while the segment's unlink failed", func() bool {
+		return f.J.Stats().Counters.UnlinkFailures > before.Counters.UnlinkFailures
+	})
+
+	s := f.J.Stats()
+	if !slices.Contains(segmentNames(t, f), name) {
+		t.Fatalf("segment %d's file is gone while its unlink fails", seg.ID)
+	}
+	if _, ok := segmentInfo(f, seg.ID); !ok {
+		t.Fatalf("segment %d is no longer owned while its unlink fails", seg.ID)
+	}
+	if !sameBut(before.UsedBytes, s.UsedBytes, 0) {
+		t.Fatalf("UsedBytes moved from %d to %d while the segment's unlink failed, want its bytes still counted", before.UsedBytes, s.UsedBytes)
+	}
+	if s.Counters.FreedBytes != before.Counters.FreedBytes {
+		t.Fatalf("Counters.FreedBytes = %d while the unlink failed, want the unchanged %d", s.Counters.FreedBytes, before.Counters.FreedBytes)
+	}
+	if s.ReadOnly.ReadOnly {
+		t.Fatalf("a failed unlink turned the journal read-only: %+v", s.ReadOnly)
+	}
+
+	f.Seam.SetFault(nil)
+	eventually(t, "the segment was not retired once its unlink stopped failing", func() bool { return retired(f, seg.ID) })
+	if slices.Contains(segmentNames(t, f), name) {
+		t.Fatalf("segment %d's file is still on disk once the retry retired it", seg.ID)
+	}
+	after := f.J.Stats()
+	if got, want := after.Counters.FreedBytes, before.Counters.FreedBytes+uint64(seg.Allocated); got < want {
+		t.Fatalf("Counters.FreedBytes = %d after the retry, want at least %d: the segment's %d bytes returned", got, want, seg.Allocated)
+	}
+	wantAccounted(t, f, "after the retry unlinked the segment")
+}
