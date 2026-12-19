@@ -237,6 +237,12 @@ func (b *BackChannel) sweepLocked() (silenced bool) {
 
 	// A call held on its slot, one the client answered NFS4ERR_DELAY, goes
 	// out again whole on the connection bound last, as a bind sends it.
+	//
+	// decision: it has no wait of its own: the next sweep, bind or close
+	// sends it, at once or up to SweepPeriod after the DELAY, though RFC 8881
+	// section 15.1.1.3 has a delayed request sent again after a period of
+	// time. Overturned if a client is seen answering NFS4ERR_DELAY to an early
+	// re-send and NFS4_OK only to a later one.
 	var (
 		msgs [][]byte
 		p    backPair

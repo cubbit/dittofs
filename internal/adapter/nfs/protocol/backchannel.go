@@ -743,11 +743,23 @@ func (b *BackChannel) replyLocked(c *core.Conn, r wire.Reply) (found bool, out [
 		return true, out
 	case seq.Status == wire.NFS4ErrDelay:
 		// The client is busy, perhaps still on this very call: the call is
-		// sent again in full on the same slot and sequence ID, so the slot
-		// stays its own, held as a closed connection leaves a call, for the
-		// sweep to send again until its first sending's deadline; a freed
-		// slot would send another call the client reads as this one's retry
-		// (RFC 8881 sections 2.10.6.2 and 15.1.1.3).
+		// sent again in full on the same slot and sequence ID (RFC 8881
+		// section 15.1.1.3, its SEQUENCE case), so the slot stays its own, held as a closed
+		// connection leaves a call, for the sweep to send again until its
+		// first sending's deadline; a freed slot would give that sequence ID
+		// to another call.
+		//
+		// decision: a client that answers NFS4ERR_DELAY for a whole callback
+		// deadline loses the slot, as one that answers nothing does, so a
+		// channel with one slot turns silent and the client must make a new
+		// session though it kept answering. Overturned if a client is seen
+		// answering NFS4ERR_DELAY for that long.
+		//
+		// decision: a DELAY ends a run of refusals as any accepted answer
+		// does, the answer to a re-send included, so a client that alternates
+		// the two is not silenced by the refusals; a call it keeps delaying
+		// still retires its slot at its deadline. Overturned if a client is
+		// seen alternating them.
 		e.w.forget(e.xid)
 
 		b.refusals = 0

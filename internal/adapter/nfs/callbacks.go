@@ -69,9 +69,11 @@ func newCallbacks(
 // within ctx; not sent and no error when ctx ends first, or when the channel
 // turns out silent or without a connection before the call is placed on it,
 // since nothing was sent and the sink's next ask may find a live channel;
-// and an error when no session of the client has a connection bound or the
-// send failed once placed, which may have reached the client, the channel's
-// loss left to the registry, which makes no service call for it here.
+// and an error when no session of the client has a connection bound, since a
+// bind of one to a live back channel registers callbacks the sink then asks,
+// or when the call cannot be encoded or its write fails, neither of which the
+// client saw. A lost channel is left to the registry, which makes no service
+// call for it here.
 func (c *callbacks) RecallGrant(
 	ctx context.Context,
 	s vfs.SessionRef,

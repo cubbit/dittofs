@@ -49,9 +49,9 @@ func TestRecallAnsweredSequenceDelayIsSentAgain(t *testing.T) {
 
 // While a recall answered NFS4ERR_DELAY by CB_SEQUENCE waits to be sent
 // again, its slot stays its own: a second recall finds no slot, so no other
-// call goes out under the slot and sequence ID the client still works on,
-// and goes on that slot at the next sequence ID once the first is answered
-// (RFC 8881 section 2.10.6.2).
+// call takes the slot and sequence ID the first is sent again under, and it
+// goes on that slot at the next sequence ID once the first is answered
+// (RFC 8881 section 15.1.1.3, its SEQUENCE case).
 func TestSequenceDelayedRecallHoldsItsSlot(t *testing.T) {
 	n := newDownNode(t)
 	c, p, v := n.peer(t, 1)
@@ -93,47 +93,78 @@ func TestSequenceDelayedRecallHoldsItsSlot(t *testing.T) {
 // A recall the client answers NFS4ERR_DELAY by CB_SEQUENCE every time is sent
 // again by each sweep inside the deadline of its first sending, six times
 // for a 35 second deadline and a 5 second sweep, and not after it: the sweep
-// past it drops the call and retires its slot, so the next recall goes on the
-// other slot (RFC 8881 section 15.1.1.3; RFC 24 section 5.1).
+// past it drops the call and retires its slot. With a second slot the next
+// recall goes on it; with one slot the channel turns silent, and the same
+// sweep takes its connection, makes the ChannelDown and leaves SEQUENCE
+// asking for a new session (RFC 8881 sections 15.1.1.3 and 18.46.3; RFC 24
+// section 5.1).
 func TestSequenceDelayedRecallStopsAtItsDeadline(t *testing.T) {
 	const resends = int(callDeadline/protocol.SweepPeriod) - 1
 
-	n := newDownNode(t)
-	c, p, v := n.peer(t, 2)
-	g, h := n.grant(t, p.sess, "f")
+	for _, tc := range []struct {
+		name  string
+		slots uint32
+	}{
+		{"two slots", 2},
+		{"one slot", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := newDownNode(t)
+			c, p, v := n.peer(t, tc.slots)
+			g, h := n.grant(t, p.sess, "f")
 
-	mustRecall(t, v, g, h)
+			mustRecall(t, v, g, h)
 
-	rec := readCall(t, c)
+			rec := readCall(t, c)
 
-	for i := range resends {
-		answer(t, c, statusReply(t, rec, cbDelay))
-		p.sequence(t, c)
+			for i := range resends {
+				answer(t, c, statusReply(t, rec, cbDelay))
+				p.sequence(t, c)
 
-		n.tick(t, protocol.SweepPeriod)
+				n.tick(t, protocol.SweepPeriod)
 
-		rec = readCall(t, c)
-		recalled(t, rec, h)
-		wantSlotSeq(t, "a resend", rec, 0, 1)
+				rec = readCall(t, c)
+				recalled(t, rec, h)
+				wantSlotSeq(t, "a resend", rec, 0, 1)
 
-		if t.Failed() {
-			t.Fatalf("resend %d of %d", i+1, resends)
-		}
+				if t.Failed() {
+					t.Fatalf("resend %d of %d", i+1, resends)
+				}
+			}
+
+			answer(t, c, statusReply(t, rec, cbDelay))
+			p.sequence(t, c)
+
+			n.tick(t, protocol.SweepPeriod)
+
+			nothingRead(t, c)
+
+			if tc.slots == 1 {
+				if d := downs(n.rec); len(d) != 1 || d[0].Client != p.sess.Client {
+					t.Errorf("the sweep past the deadline made the ChannelDowns %+v, "+
+						"want one of client %v", d, p.sess.Client)
+				}
+
+				if conns := p.sess.Back.Conns(); conns != 0 {
+					t.Errorf("the silent back channel holds %d connections, want none", conns)
+				}
+
+				const both = backchannelFault | cbPathDownClient
+				if got := p.sequence(t, c); got&both != both {
+					t.Errorf("SEQUENCE past the deadline answered flags %#x, want %#x set", got, both)
+				}
+
+				return
+			}
+
+			other, oh := n.grant(t, p.sess, "other")
+			mustRecall(t, v, other, oh)
+
+			rec = readCall(t, c)
+			recalled(t, rec, oh)
+			wantSlotSeq(t, "the recall after the deadline", rec, 1, 1)
+		})
 	}
-
-	answer(t, c, statusReply(t, rec, cbDelay))
-	p.sequence(t, c)
-
-	n.tick(t, protocol.SweepPeriod)
-
-	nothingRead(t, c)
-
-	other, oh := n.grant(t, p.sess, "other")
-	mustRecall(t, v, other, oh)
-
-	rec = readCall(t, c)
-	recalled(t, rec, oh)
-	wantSlotSeq(t, "the recall after the deadline", rec, 1, 1)
 }
 
 // A recall whose CB_SEQUENCE the client answered NFS4ERR_DELAY, held on its

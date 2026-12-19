@@ -174,12 +174,12 @@ func waitOver(stop context.Context, cb vfs.Callbacks, w openstate.LockWaiter, gr
 // RecallGrant sends the recall through the client's Callbacks, to the
 // session its break goes to. One not sent looks again every grantRetry,
 // until the callback's deadline or the grant is gone: one the adapter sent
-// nowhere, finding no session signed in as an opener, is asked again by the
-// same route, and one whose send failed only once the client registers
-// other Callbacks or the break finds another session, as a failed send may
-// still have reached the client. So a client that reconnects, or signs in
-// again, is recalled there. A recall with no Callbacks at first, or sent
-// nowhere at first, is counted once.
+// nowhere, finding no session signed in as an opener or no channel that takes
+// it, is asked again by the same route, and one whose send failed only once
+// the client registers other Callbacks or the break finds another session, as
+// a failed send may still have reached the client. So a client that
+// reconnects, or signs in again, is recalled there. A recall with no Callbacks
+// at first, or sent nowhere at first, is counted once.
 //
 // decision: only the grant's end or the deadline stops it, not an answer to
 // the recall: nothing here tells whether one is still in flight. An answer

@@ -492,9 +492,9 @@ func TestFreedSlotGoesToACarriedCallFirst(t *testing.T) {
 
 // A call whose CB_SEQUENCE the client answers NFS4ERR_DELAY frees no slot:
 // it stays on its slot with its sequence ID, held for the sweep to send again
-// under a new XID, so neither a carried call nor a waiting Send goes out
-// under the slot and sequence ID the client still works on (RFC 8881
-// sections 2.10.6.2 and 15.1.1.3).
+// under a new XID, so neither a carried call nor a waiting Send takes the
+// slot and sequence ID it is sent again under (RFC 8881 section 15.1.1.3, its
+// SEQUENCE case).
 func TestSequenceDelayKeepsTheCallOnItsSlot(t *testing.T) {
 	b := NewBackChannel(SessionID{5}, 1, 0x40000000, 0, nil, 1, &fakeClock{})
 	b.carry = carrying(7, 8)
