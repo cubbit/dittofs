@@ -110,8 +110,9 @@ never mixes them.
 
 A write point on an S3-backed mount acknowledges once the write is staged and uploads in the
 background (`--writeback`, `--vfs-write-back 0s`), and `drop_caches`' sync does not wait for
-that queue. Until the figures are written up, read points on those systems are noted as
-contended by the layout's and the write points' background uploads.
+that queue. Read points on those systems can therefore be contended by the layout's and the
+write points' background uploads. The measured results are written up in
+[`docs/internals/perf-comparison.md`](../../docs/internals/perf-comparison.md).
 
 s3fs rewrites the whole object on every flush, so a direct, stable write point costs far more
 object traffic than its payload; the store's cap fills with garbage long before its live data
