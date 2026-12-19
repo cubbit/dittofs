@@ -562,12 +562,14 @@ jobs:
     needs: plan
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.docs-only != 'true') }}
     runs-on: ubuntu-latest
-    # A hang detector, not a budget: its checks have summed to about 380s.
+    # A hang detector, not a budget: its checks have summed to about 440s.
     timeout-minutes: 20
     steps:
-      - &checkout
-        name: Checkout
+      # Full history: g115.sh diffs against {base}'s merge base.
+      - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
 
       # Its Go problem matcher turns vet and golangci-lint findings in dt's
       # output into annotations on the pull request.
@@ -673,7 +675,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - *checkout
+      - &checkout
+        name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - *go-uncached
 
       # Pinned by version and checksum, so a new release can't turn the job
