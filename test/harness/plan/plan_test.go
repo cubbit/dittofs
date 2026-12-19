@@ -125,6 +125,11 @@ func TestDedicatedHost(t *testing.T) {
 		for _, c := range cells {
 			if c.Place == "dedicated" {
 				got = append(got, c.Name)
+				// The host posts a dedicated cell's failure only when the cell blocks, and
+				// carver-bench holds RFC 2 §10.5's speed targets.
+				if c.Name == "carver-bench" && !c.Blocking {
+					t.Errorf("%s: carver-bench does not block, so its failures never post", tier)
+				}
 			} else if c.Suite == "system" {
 				t.Errorf("%s: %s runs on %s", tier, c.Name, c.Place)
 			}

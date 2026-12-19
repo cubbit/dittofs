@@ -1295,9 +1295,9 @@ boundaries costs more in storage than it saves in CPU.
 
 | # | Measures | Setup | Reports |
 | --- | --- | --- | --- |
-| K1 | chunker speed | `NextBoundary` over 64 MiB of seeded random bytes, per profile | MiB/s; zero allocations |
-| K2 | carver speed | `Cut` over the same input, hashing included, against BLAKE3 alone over the same bytes | MiB/s for each; the difference is the carver's own cost, since hashing dominates |
-| K3 | the worst case | `Cut` over all-zero and short-period input, where chunks run to `Max` ([§3.8](#3.8%20What%20happens%20on%20repetitive%20data)) | MiB/s; it must stay within a small factor of K2 |
+| K1 | chunker speed | `NextBoundary` over 64 MiB of seeded random bytes, per profile | MB/s; zero allocations |
+| K2 | carver speed | `Cut` over the same input, hashing included, against BLAKE3 alone over the same bytes | MB/s for each; the difference is the carver's own cost |
+| K3 | the worst case | `Cut` over all-zero and short-period input, where chunks run to `Max` ([§3.8](#3.8%20What%20happens%20on%20repetitive%20data)) | MB/s; it must stay within a small factor of K2 |
 | K4 | edit stability | a corpus file, then the same file with one byte inserted near the start | the fraction of chunk hashes the two versions share; content-defined chunking exists to keep this near one |
 | K5 | size distribution | real files of several kinds — source trees, VM images, media | the chunk-size histogram against `Min`, `Target` and `Max` |
 
@@ -1429,29 +1429,63 @@ same answer on any runner:
   ([§1.3](#1.3%20It%20is%20testable%20on%20its%20own%2C%20by%20construction)), so it runs by hand with K5.
 
 A warm-up that crept back over the whole chunk ([§3.4](#3.4%20How%20far%20back%20a%20decision%20looks)) changes no output, so no
-count sees it. K1, run nightly, does: the boundary search falls from over 20×
-BLAKE3's rate to about 2×, far below its target.
+count sees it. K1, run nightly, is the check meant to: such a warm-up reads the
+whole chunk where the search reads about three quarters of it, so it lowers the
+boundary search's rate against BLAKE3's ([§10.5](#10.5%20Performance%20targets)). A planted warm-up on the
+reference box shows whether that falls under K1's target at every `Target`.
 
 ### 10.5 Performance targets
 
 Speed targets are stated against BLAKE3 alone over the same bytes on the same
-box, so they hold on any hardware. Each target leaves room below what was
-measured, so a real regression trips it and noise does not.
+box, so a box that drifts during a run moves both rates alike. The ratio itself
+depends on the box, since the search and BLAKE3 speed up by different factors
+from one CPU to another ([Appendix A.2](#A.2%20Warm-up%20runs%20over%20the%20whole%20chunk%20instead%20of%20the%20last%2064%20bytes) measured the gear hash about 1.9× faster on an
+AMD EPYC than on an Apple M1 Max, and BLAKE3 only about 1.3×), so the speed
+targets hold on the reference box, where they were measured, as
+[the index](rfc-index.md#Test%20tiers) allows. Each target leaves room below what
+was measured, so a real regression trips it and noise does not.
 
-The hash is the wall. With a 64-byte warm-up, BLAKE3 is about 97% of a carve pass
-([Appendix A.2](#A.2%20Warm-up%20runs%20over%20the%20whole%20chunk%20instead%20of%20the%20last%2064%20bytes)), so the carver's target is to cost almost nothing on top of it, and the quality targets decide a profile, not speed
+The hash is not the wall. The search tests every byte from `Min` to the
+boundary, about three quarters of a chunk on random input under
+[§3.2](#3.2%20One%20setting%2C%20and%20the%20bounds%20derived%20from%20it)'s bounds, at one gear step a byte: on the reference box, whose BLAKE3
+uses AVX-512, the search alone runs at about a third of BLAKE3's rate and a whole
+`Cut` at about a quarter. The quality targets decide a profile, not speed
 ([§9.1](#9.1%20Benchmarks%20and%20quality%20measures)).
 
 | # | Metric | Target |
 | --- | --- | --- |
-| K1 | boundary search alone, random input | proposed: ≥ 10× BLAKE3's rate, so the search stays under a tenth of a pass (measured over 20×, [Appendix A.2](#A.2%20Warm-up%20runs%20over%20the%20whole%20chunk%20instead%20of%20the%20last%2064%20bytes)) |
-| K2 | a whole `Cut`, hashing included | proposed: ≥ 90% of BLAKE3 alone (measured 97%) |
-| K3 | all-zero and short-period input | proposed: ≥ 50% of K2; the search does nothing useful here, but it must not cost more than the hash |
+| K1 | boundary search alone, random input | ≥ 0.30 × BLAKE3's rate on the reference box (measured 0.343 to 0.370); the nightly check on a warm-up from the chunk's start ([§10.4](#10.4%20What%20CI%20checks%20instead%20of%20timing)) |
+| K2 | a whole `Cut`, hashing included | ≥ 0.21 × BLAKE3 alone on the reference box (measured 0.241 to 0.274) |
+| K3 | all-zero and short-period input | ≥ 0.74 × K2 on the reference box (measured 0.829 to 0.910); the search does nothing useful here, but the input must not run much slower than random input |
 | K4 | edit stability: a byte inserted near the start of a 1 GiB corpus file | every chunk that starts more than 2 × `Max` bytes past the edit shared, but that, past that distance, a chunk that starts within 2 × `Max` of the end of a chain of cuts at `Max` the original shares where it has no boundary is excused ([§3.8](#3.8%20What%20happens%20on%20repetitive%20data)'s fourth consequence) |
 | K5 | average chunk size, random input | proposed: within 10% of `Target` |
 | K5 | chunks at `Max`, on a corpus with no repetitive regions | ≤ 1% |
 | — | allocations | none |
 | — | memory per call | the caller's buffer: at least `Max`, at most `2 × Max` |
+
+**K1 to K3 on the reference box.** K1 and K2 were first proposed at 10× and 90% of BLAKE3's
+rate, from [Appendix A.2](#A.2%20Warm-up%20runs%20over%20the%20whole%20chunk%20instead%20of%20the%20last%2064%20bytes)'s figures. Those were measured under A.1's masks, where every chunk
+ends about 30 KB past `Min`, so the search read about 3% of the data; under
+[§3.2](#3.2%20One%20setting%2C%20and%20the%20bounds%20derived%20from%20it)'s bounds it reads about three quarters. The first runs on the reference box missed
+both by far, so both were withdrawn for that reason, as [the index](rfc-index.md#Test%20tiers) requires, and
+replaced from those runs. Each target is 90% of the lowest nightly median, rounded down to two
+significant figures, the room the index's 10% regression line leaves; K3, which met its
+proposed 50%, is replaced the same way. The runs are ten nights of `carver-bench`, 8 to
+17 December 2026, at commits `fd016fda` to `34e0c723`, on an AMD Ryzen 7 PRO 8700GE with 64 GB
+of memory, under go1.26.10 on linux/amd64 at one CPU and `lukechampine.com/blake3` v1.5.3 with
+AVX-512F, AVX-512VL and AVX2. Each rate is the median of all hundred samples, ten passes on each
+of the ten nights, in `go test`'s MB/s; each ratio is the lowest to the highest of the ten
+nights' own medians.
+
+| `Target` | search (MB/s) | BLAKE3 beside it (MB/s) | `Cut` (MB/s) | BLAKE3 beside it (MB/s) | `Cut`, all-zero (MB/s) | `Cut`, short-period (MB/s) | K1 | K2 | K3 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 64 KiB | 1824 | 5292 | 1311 | 5275 | 1131 | 1131 | 0.343 to 0.346 | 0.248 to 0.261 | 0.862 to 0.866 |
+| 128 KiB | 1852 | 5158 | 1343 | 5142 | 1115 | 1115 | 0.357 to 0.361 | 0.260 to 0.274 | 0.829 to 0.833 |
+| 256 KiB | 1843 | 5107 | 1296 | 5091 | 1110 | 1109 | 0.358 to 0.362 | 0.253 to 0.268 | 0.853 to 0.858 |
+| 512 KiB | 1820 | 5084 | 1230 | 5060 | 1110 | 1112 | 0.356 to 0.360 | 0.241 to 0.255 | 0.901 to 0.910 |
+| 1024 KiB | 1820 | 5071 | 1253 | 5032 | 1110 | 1110 | 0.356 to 0.361 | 0.246 to 0.259 | 0.883 to 0.900 |
+| 2048 KiB | 1835 | 5063 | 1261 | 5025 | 1090 | 1090 | 0.359 to 0.364 | 0.250 to 0.264 | 0.862 to 0.871 |
+| 4096 KiB | 1859 | 5057 | 1272 | 5025 | 1059 | 1061 | 0.365 to 0.370 | 0.251 to 0.266 | 0.831 to 0.837 |
 
 **K4 and K5 over the pinned corpus.** The K4 and K5 corpus rows above are settled by this run of
 `test/carver/bench.sh corpus` at commit `b8ec78f85`, under go1.27.4 on darwin/arm64 (an Apple
@@ -1461,8 +1495,8 @@ are counts of the pinned bytes under the unkeyed table, so they repeat to the by
 the targets stand as written, with no headroom. Every entry passes at every profile; the debian
 image is marked repetitive, so K5's 1 % does not hold it. Each entry is read up to its first 1 GiB (the video is about 263 MiB), about 60 GiB through `Cut` in all.
 Of the chunks the original lacks, edit-near start within 2 × `Max` of the edit, run-near past it
-but within 2 × `Max` of the end of a chain of shared cuts at `Max`. K1 to
-K3 and K5's random-input average stay proposed until the reference box's settling run.
+but within 2 × `Max` of the end of a chain of shared cuts at `Max`. K5's
+random-input average stays proposed until the reference box's settling run.
 
 | Entry | `Target` | shared fraction | far-unshared | edit-near | run-near | chains | mean chunk (B) | at `Max` |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -1652,9 +1686,14 @@ chunks with the same hashes.
 
 The first row of each pair is what matters, because a real pass hashes what it
 cuts: the fix is worth about **1.4×** on the server CPU and more on arm64. After
-it, BLAKE3 is **97%** of the pass (96% on arm64), so there is no point optimising
-the chunker further. The machines differ because the EPYC's gear hash is about
+it, BLAKE3 is **97%** of the pass (96% on arm64), so under A.1's masks there was
+no point optimising the chunker further. The machines differ because the EPYC's gear hash is about
 1.9× the M1's while its BLAKE3 is only about 1.3×; both ratios were measured.
+
+These figures were taken under A.1's masks, where every chunk ends about 30 KB past `Min`, so the
+search alone reads about 3% of the data. Under [§3.2](#3.2%20One%20setting%2C%20and%20the%20bounds%20derived%20from%20it)'s bounds it reads about three quarters of
+each chunk and costs more than the hash on the reference box; [§10.5](#10.5%20Performance%20targets) sets K1 to K3 from
+that box's runs, not from this table.
 
 Unlike A.1 this is **not** a migration: the output does not change.
 

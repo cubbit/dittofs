@@ -20,20 +20,22 @@ import (
 	"github.com/cubbit/dittofs/pkg/carver/internal/carvetest"
 )
 
-// Targets of RFC 2 §10.5, as ratios of medians.
+// Targets of RFC 2 §10.5, as ratios of medians, settled on the reference box,
+// the only box they hold on.
 //
 // decision: each ratio is the median of one sub-benchmark's rate over the
 // median of its sibling's, both of one function at one Target, which each pass
 // runs seconds apart in one process; so a host that drifts across the run
 // moves both medians alike, and its drift cancels on average, not pass by
 // pass. A ratio cannot see a regression that slows BLAKE3 and Cut
-// together, a backing losing its assembly path or a toolchain regression: the
-// absolute medians dt history keeps for each night are where a row more than
-// 10 % worse than the last reference-box result is read, by hand.
+// together, a backing losing its assembly path or a toolchain regression: each
+// night's speed.txt in the cell's results on the host keeps the absolute rates,
+// where a row more than 10 % worse than the last reference-box result is read,
+// by hand.
 const (
-	k1OverBLAKE3 = 10.0 // Search's rate over BLAKE3's, in BenchmarkNextBoundary
-	k2OverBLAKE3 = 0.90 // Random's rate over BLAKE3's, in BenchmarkCut
-	k3OverK2     = 0.50 // Zeros' and Period64's rate over Random's, in BenchmarkCut
+	k1OverBLAKE3 = 0.30 // Search's rate over BLAKE3's, in BenchmarkNextBoundary
+	k2OverBLAKE3 = 0.21 // Random's rate over BLAKE3's, in BenchmarkCut
+	k3OverK2     = 0.74 // Zeros' and Period64's rate over Random's, in BenchmarkCut
 )
 
 func main() {
