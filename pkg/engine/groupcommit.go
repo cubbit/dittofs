@@ -53,6 +53,9 @@ type groupCommit struct {
 	// waits for a later group commit unless it is due by itself.
 	round time.Time
 	took  map[entity.FileID]bool
+	// narrow is that only files asked for now started the round: its sweep
+	// then commits each file only through its first record no sync covers.
+	narrow bool
 
 	wake   chan struct{} // a file became due sooner than the timer, or now
 	stop   chan struct{}
@@ -146,6 +149,9 @@ type captured struct {
 	b  *binding
 	f  entity.FileID
 	fe *fileEntry
+	// capped is that the batch claimed only operations a sync already made
+	// durable, so its sync does not name the file.
+	capped bool
 }
 
 // pending is c's claimed operations as the store commits them, read under the
@@ -611,11 +617,18 @@ func (e *Engine) groupSettings() (age time.Duration, maxFiles int) {
 // the last group commit is committed in it (RFC 8 §5.2). The round's cut-off is
 // its first clock reading: the sweep takes a file staged at or before it, and
 // leaves one staged after it to its own age. A swept file can commit earlier
-// than its own existence_age, which is a ceiling. Before the first Apply no
-// file is due by age: only a file asked for now starts a group commit, and the
-// sweep takes the others with it, one per batch. A removal needs no trigger:
-// its first phase commits the file's pending existence itself. Revisit if the
-// journal reports its timer syncs.
+// than its own existence_age, which is a ceiling. A round only files asked for
+// now started commits each swept file only through its first record no sync
+// covers yet, read from the journal when the batch captures it, and does not
+// name the file in its sync: its group commit never waits for a record of a
+// file it did not ask for, and every file synced since the last group commit
+// is committed through what the sync made durable. What the cap leaves still
+// commits by its own age. A round a file due by age
+// started sweeps synced and unsynced files alike, so a share with no fsync
+// keeps one transaction per round. Before the first Apply no file is due by
+// age, so a file the sweep leaves waits for the next ask; Apply comes before
+// Start. A removal needs no trigger: its first phase commits the file's
+// pending existence itself.
 func (g *groupCommit) take() (batch []taken, last bool, wait time.Duration) {
 	age, maxFiles := g.e.groupSettings()
 	now := g.e.d.Clock.Now()
@@ -665,13 +678,19 @@ func (g *groupCommit) take() (batch []taken, last bool, wait time.Duration) {
 	if len(ready) > 0 || !g.round.IsZero() {
 		if g.round.IsZero() {
 			g.round, g.took = now, map[entity.FileID]bool{}
+			g.narrow = !slices.ContainsFunc(ready, func(c cand) bool {
+				return !c.now
+			})
 		}
 
+		var swept []cand
 		for _, c := range rest {
 			if !c.oldest.After(g.round) && !g.took[c.f] {
-				ready = append(ready, c)
+				swept = append(swept, c)
 			}
 		}
+
+		ready = append(ready, swept...)
 	}
 	slices.SortFunc(ready, func(a, b cand) int {
 		if a.alone != b.alone { // a file to retry alone goes first, in a batch of its own
@@ -695,7 +714,11 @@ func (g *groupCommit) take() (batch []taken, last bool, wait time.Duration) {
 		maxFiles = 1
 	}
 	for _, c := range ready[:min(len(ready), maxFiles)] {
-		batch = append(batch, taken{c.f, g.due[c.f].b})
+		// decision: a file that turns due by age after a round began is capped
+		// like every other file the round takes, as RFC 8 §5.2 words it: the
+		// round was started by requests to commit now alone, and the file's
+		// unsynced tail waits for the next round.
+		batch = append(batch, taken{c.f, g.due[c.f].b, g.narrow && !c.now})
 		delete(g.due, c.f)
 		g.took[c.f] = true
 	}
@@ -720,6 +743,9 @@ func later(a, b time.Time) time.Time {
 type taken struct {
 	f entity.FileID
 	b *binding
+	// capped is a file a round only files asked for now swept in: its batch
+	// claims only the operations a sync already made durable.
+	capped bool
 }
 
 // commit runs one batch: it captures each file, syncs the files in the
@@ -731,7 +757,7 @@ type taken struct {
 func (g *groupCommit) commit(ctx context.Context, files []taken, last bool) {
 	var batch []captured
 	for _, t := range files {
-		c, ok, held := g.e.capture(t.b, t.f)
+		c, ok, held := g.e.capture(t.b, t.f, t.capped)
 		switch {
 		case ok:
 			batch = append(batch, c)
@@ -946,7 +972,13 @@ func (e *Engine) failAnswer(b *binding, f entity.FileID) error {
 // version at or below applied as already committed. The file is asked again
 // with a later group commit, until the retry applies it. Overturned by a retry
 // that applies the backlog and the writes together.
-func (e *Engine) capture(b *binding, f entity.FileID) (c captured, ok, held bool) {
+//
+// capped claims only the operations below the file's first record no sync
+// covers yet, read under the entry's lock: every operation the entry holds
+// was tracked by the journal before it was inserted, so none below that
+// record is unsynced. A file the journal owes a failure, or whose cap leaves
+// nothing, goes back on the due set with its oldest operation's age.
+func (e *Engine) capture(b *binding, f entity.FileID, capped bool) (c captured, ok, held bool) {
 	if e.unapplied.has(unappliedKey{share: b.share.ID, file: f}) {
 		return captured{}, false, true
 	}
@@ -967,27 +999,53 @@ func (e *Engine) capture(b *binding, f entity.FileID) (c captured, ok, held bool
 	if fe.guarded.Load() {
 		return captured{}, false, true
 	}
-	n := claimable(fe.ops)
+
+	n := claimable(fe.ops, journal.Version{})
 	if n == 0 {
 		// An entry kept alive only by done clones holds nothing to wait for:
 		// held, it would go back on the due set at every batch.
 		return captured{}, false, !fe.idle()
+	}
+
+	if capped {
+		// capped stays set for a file with nothing unsynced too: the batch's
+		// sync must not name it, or a write landing before the sync runs
+		// would make the sync wait for that newer write.
+		u := b.h.Unsynced(fileID(f))
+
+		if n = claimable(fe.ops, u.From); u.Owed {
+			n = 0
+		}
+
+		if n == 0 {
+			b.gc.mu.Lock()
+			if b.gc.due[f] == nil {
+				b.gc.due[f] = &dueFile{b: b, oldest: fe.ops[0].at}
+			}
+			b.gc.mu.Unlock()
+
+			return captured{}, false, true
+		}
 	}
 	for i := range n {
 		fe.ops[i].claimed = true
 	}
 	fe.inBatch = true
 	fe.batchDone = make(chan struct{})
-	return captured{b: b, f: f, fe: fe}, true, true
+
+	return captured{b: b, f: f, fe: fe, capped: capped}, true, true
 }
 
 // claimable is how many of a file's operations, in version order, a batch
-// claims: those before the first that is not a write or a grow. That one is a
+// claims: those before the first that is not a write or a grow, and, when
+// from is not zero, before the first at or above from. The first is a
 // removal, whose phase 1 commits it, so no batch raises applied or settles
-// the journal at or above a removal whose phase 1 has not committed.
-func claimable(ops []pendingOp) int {
+// the journal at or above a removal whose phase 1 has not committed; from is
+// the file's first record no sync covers yet.
+func claimable(ops []pendingOp, from journal.Version) int {
 	for n, op := range ops {
-		if op.kind != opWrite && !op.grow {
+		removal := op.kind != opWrite && !op.grow
+		if removal || from != (journal.Version{}) && op.version.Compare(from) >= 0 {
 			return n
 		}
 	}
@@ -1006,7 +1064,16 @@ func (e *Engine) syncAndCommit(ctx context.Context, g *groupCommit, batch []capt
 	}
 	byShare := map[*binding][]journal.FileID{}
 	for _, c := range batch {
-		byShare[c.b] = append(byShare[c.b], fileID(c.f))
+		// A capped file's claimed records are durable already: naming it
+		// would wait for its newer ones. A share of capped files only still
+		// syncs, naming none, which drains its losses and refuses a
+		// read-only journal.
+		ids := byShare[c.b]
+		if !c.capped {
+			ids = append(ids, fileID(c.f))
+		}
+
+		byShare[c.b] = ids
 	}
 	for b, ids := range byShare {
 		if err := e.sync(ctx, b, ids...); err != nil {

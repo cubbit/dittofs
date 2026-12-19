@@ -95,6 +95,9 @@ type Handle interface {
 	// Sync returns, per append stream holding a named record outside a
 	// sealed segment, the mark covering the newest of them.
 	Sync(ctx context.Context, ids ...journal.FileID) ([]entity.SyncMark, error)
+	// Unsynced returns, from memory, the lowest version of id's records no
+	// completed sync covers yet, and whether a Sync of id owes it a failure.
+	Unsynced(id journal.FileID) journal.Unsynced
 	Truncate(ctx context.Context, id journal.FileID, size int64) (journal.Version, error)
 	Deallocate(ctx context.Context, id journal.FileID, e journal.Extent) (journal.Version, error)
 	Delete(ctx context.Context, id journal.FileID) (journal.Version, error)

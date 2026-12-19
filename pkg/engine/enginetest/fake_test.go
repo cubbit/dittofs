@@ -207,6 +207,54 @@ func TestFakeFailNextWindowLosesTheWindow(t *testing.T) {
 	}
 }
 
+// Unsynced answers as the real journal does for a file a failed window left
+// owed: owed until the Sync that reports it, owed to no file the window did
+// not touch, and the zero answer once the handle is closed.
+func TestFakeUnsyncedOwesAFileAFailedWindowLeft(t *testing.T) {
+	j, h := fake(t, 0)
+	ctx := t.Context()
+	write(t, h, fileA, 0, "lost")
+	write(t, h, fileB, 0, "kept")
+	j.FailSync(fileA, ext(0, 4), fileB)
+
+	for name, id := range map[string]journal.FileID{"A": fileA, "B": fileB} {
+		if u := h.Unsynced(id); !u.Owed {
+			t.Errorf("Unsynced of %s after the failed window = %+v, want owed", name, u)
+		}
+	}
+	if u := h.Unsynced(journal.NewFileID([16]byte{'z'})); u.Owed {
+		t.Errorf("Unsynced of a file the journal never saw = %+v, want not owed", u)
+	}
+
+	other, err := j.Share(2, 0, journal.Version{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u := other.Unsynced(fileA); u.Owed {
+		t.Errorf("Unsynced of A through a handle of another share = %+v, want not owed", u)
+	}
+
+	var se *journal.SyncError
+	if _, err := h.Sync(ctx, fileA, fileB); !errors.As(err, &se) {
+		t.Fatalf("the Sync of A and B after the failed window = %v, want a SyncError", err)
+	}
+	if _, err := h.Sync(ctx, fileA, fileB); err != nil {
+		t.Fatalf("the Sync after each file answered its failure = %v, want nil", err)
+	}
+	if u := h.Unsynced(fileA); u.Owed {
+		t.Errorf("Unsynced of A after its Sync = %+v, want not owed", u)
+	}
+
+	j.FailSync(fileA, ext(0, 4))
+
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if u := h.Unsynced(fileA); u.Owed {
+		t.Errorf("Unsynced of A on a closed handle = %+v, want the zero answer", u)
+	}
+}
+
 // A restart closes the window and drops its unreported failures: what the
 // fake kept is durable, and a file whose failure went unreported syncs.
 func TestFakeFailNextWindowAcrossAReopen(t *testing.T) {

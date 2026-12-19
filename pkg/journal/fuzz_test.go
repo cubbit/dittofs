@@ -443,6 +443,11 @@ func journalTargetWithStats() (fuzz.Target[*world, *model.Model], *journalFuzzSt
 			{Name: "journal.Handle.OffloadMany", Why: "implemented, and Offload is built on it: the offload step drives it through Offload's one-file call, so a many-file offer adds no state the model decides"},
 			{Name: "journal.Handle.MarkOffloaded", Why: "implemented, but the model alphabet has no mark step: the offload step's report sets the same bits through the offer"},
 			{Name: "journal.Handle.Unmark", Why: "implemented, but the model alphabet has no mark step, so there is no bit set outside an offer for an unmark to clear"},
+			{Name: "journal.Handle.Unsynced", Why: "a read of the first record of a file " +
+				"a Sync would wait for, " +
+				"which a timer sync shrinks: the model's advance step claims no durability, " +
+				"so it cannot decide the answer after one; " +
+				"the journal package's own test holds it to Sync"},
 			{Name: "journal.Handle.DropSuperseded", Why: "the model holds no acknowledged drop: no rule for the kept part's copy, the loss of the dropped part or a file left pending, so its answers have no oracle here; the drop's rows run in the journal package's own tests"},
 
 			{Name: "journal.Journal.Strand", Why: "implemented — a stranded tag's offers, releases and offloaded marks are refused with ErrStranded — but the model alphabet has no strand step, and a strand turns its tag's offload and release steps into refusals until the next reopen"},
