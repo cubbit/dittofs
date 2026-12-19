@@ -28,12 +28,12 @@ import (
 // engine exporter lands, when this sweep keeps its Stats assertions and the
 // exporter's tests assert the names.
 //
-// decision: the superseded and acknowledged loss reasons have no subtest
-// here: Stats serves a counter for neither. The one figure an acknowledged
-// loss moves, the loss generation, is asserted beside the call that makes
-// it, in the journal package's acknowledgement rows, where an unread record
-// can be planted; a superseded loss raises no figure Stats serves at all.
-// Overturned by a counter Stats serves for either reason, when its subtest
+// decision: the superseded loss reason has no subtest here, though Stats
+// serves its counter, SupersededExtents: only an open's reconcile writes a
+// superseded loss, over content its metadata marks newer, and no public call
+// this sweep stages drives one. The durability layer's own tests count it,
+// so only the mapping through Stats goes unchecked here. Overturned by a
+// fixture that drives a reconcile to a superseded drop, when its subtest
 // goes in beside the others'.
 func TestMetrics_ConditionsMoveTheirMetric(t *testing.T) {
 	// A clean sync raises the sync counter and leaves the failure counter
@@ -202,6 +202,50 @@ func TestMetrics_ConditionsMoveTheirMetric(t *testing.T) {
 		}
 		if ev.Reason != journal.LossCorrupt || ev.File != journaltest.File(3) || ev.Extent != ext(0, 4096) {
 			t.Fatalf("the corrupt drop published %+v, want a LossCorrupt event of file %v at %+v", ev, journaltest.File(3), ext(0, 4096))
+		}
+	})
+
+	// An operator's acknowledgement of an unread dirty record raises the
+	// acknowledged data-loss counter and leaves the corrupt pair and the
+	// acknowledged repairable counter flat: the record was never read
+	// corrupt, and its bytes were never offloaded.
+	t.Run("acknowledged_data_loss", func(t *testing.T) {
+		const size = 8 << 10
+		// An idle-seal size below the write lets the record's segment seal.
+		f := journaltest.NewWith(t, func(s *journal.Settings) { s.IdleSealBytes = size / 2 })
+		h, id := f.Share(0), journaltest.File(0)
+		write(t, h, id, 0, pattern("ack", size))
+		syncFiles(t, h, id)
+		seg := segmentOf(t, f, id, 0)
+		sealNow(t, f, seg)
+		// A read the device fails leaves the record unread.
+		f.FailNext(kit.OpRead, segmentName(seg), 64)
+		_, _, _, _, err := h.ReadAt(t.Context(), id, 0, make([]byte, size))
+		f.Seam.SetFault(nil)
+		if !errors.Is(err, journal.ErrUnreadable) {
+			t.Fatalf("a read of the record whose reads fail = %v, want ErrUnreadable", err)
+		}
+		before := f.J.Stats().Counters
+		_, err = f.J.Acknowledge(t.Context(), []journal.SegmentRange{{Segment: seg, Off: 0, Len: journaltest.FixtureSegmentCap}})
+		stub(t, "Acknowledge", err)
+		if err != nil {
+			t.Fatalf("Acknowledge: %v", err)
+		}
+		after := f.J.Stats().Counters
+		if got, want := after.AcknowledgedExtentsDataLoss, before.AcknowledgedExtentsDataLoss+1; got != want {
+			t.Fatalf("an acknowledged dirty record moved Counters.AcknowledgedExtentsDataLoss from %d to %d, want %d: one piece dropped", before.AcknowledgedExtentsDataLoss, got, want)
+		}
+		for _, c := range []struct {
+			counter       string
+			before, after uint64
+		}{
+			{"AcknowledgedExtentsRepairable", before.AcknowledgedExtentsRepairable, after.AcknowledgedExtentsRepairable},
+			{"CorruptExtentsDataLoss", before.CorruptExtentsDataLoss, after.CorruptExtentsDataLoss},
+			{"CorruptExtentsRepairable", before.CorruptExtentsRepairable, after.CorruptExtentsRepairable},
+		} {
+			if c.after != c.before {
+				t.Fatalf("an acknowledged dirty record moved Counters.%s from %d to %d, want it flat", c.counter, c.before, c.after)
+			}
 		}
 	})
 

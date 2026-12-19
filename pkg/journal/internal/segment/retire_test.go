@@ -1902,6 +1902,9 @@ func TestRetireWorkerRetriesAFailedUnlink(t *testing.T) {
 		if _, err := e.r.Retire(id, segment.NotHeld); err == nil {
 			t.Fatal("the retire whose remove fails: no error")
 		}
+		if c := e.r.Counters(); c.UnlinkFailures != 1 || c.FreedBytes != 0 {
+			t.Fatalf("after the failed unlink UnlinkFailures = %d and FreedBytes = %d, want 1 and 0", c.UnlinkFailures, c.FreedBytes)
+		}
 		// The segment stays in the set, accounted at its size.
 		if c := e.set.Counters(); c != before {
 			t.Fatalf("after the failed unlink the ledger holds %+v, want the untouched %+v", c, before)
@@ -1931,6 +1934,9 @@ func TestRetireWorkerRetriesAFailedUnlink(t *testing.T) {
 		}
 		if c := e.r.Counters(); c.FreedBytes != uint64(segCap) {
 			t.Fatalf("freed_bytes is %d after the retry, want the cap once", c.FreedBytes)
+		}
+		if c := e.r.Counters(); c.UnlinkFailures != 1 {
+			t.Fatalf("UnlinkFailures = %d after the retry succeeded, want 1: the retry failed nothing", c.UnlinkFailures)
 		}
 		e.r.Stop()
 	})
