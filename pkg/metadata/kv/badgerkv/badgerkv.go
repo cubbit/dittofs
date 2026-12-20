@@ -36,6 +36,11 @@ type Options struct {
 	// between raises; 0 is backend.CeilingAhead. A test that moves the clock
 	// by hours sets it longer.
 	CeilingAhead time.Duration
+	// CeilingPeriod is how often the clock's ceiling is raised, each raise a
+	// commit and a sync round of its own; 0 is backend.CeilingPeriod. A test
+	// that reads the store's synced version across its own commits sets it,
+	// and CeilingAhead, longer than the test, so no raise lands between them.
+	CeilingPeriod time.Duration
 	// FreeSpace reads the free space, in bytes, of the filesystem holding a
 	// directory; nil reads it from the operating system. A store in memory
 	// reads none.
@@ -177,7 +182,7 @@ func Open(opts Options) (*Store, error) {
 	}
 	go func() {
 		defer close(s.done)
-		s.time.Run(s.stop, s.writeCeiling)
+		s.time.Run(s.stop, opts.CeilingPeriod, s.writeCeiling)
 	}()
 	return s, nil
 }

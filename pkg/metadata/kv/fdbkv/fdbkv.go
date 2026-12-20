@@ -183,7 +183,7 @@ func Open(ctx context.Context, opts Options) (*Store, error) {
 	}
 	go func() {
 		defer close(s.done)
-		s.time.Run(s.stop, s.writeCeiling)
+		s.time.Run(s.stop, 0, s.writeCeiling)
 	}()
 	go func() {
 		defer close(s.swept)

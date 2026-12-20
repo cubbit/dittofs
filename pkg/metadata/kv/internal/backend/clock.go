@@ -87,11 +87,14 @@ func (c *Clock) Raise(write func(value []byte) error) error {
 	return nil
 }
 
-// Run raises the ceiling every CeilingPeriod until stop closes. A failed
-// raise is retried next period; meanwhile Now holds at the old ceiling rather
-// than pass it.
-func (c *Clock) Run(stop <-chan struct{}, write func(value []byte) error) {
-	tick := time.NewTicker(CeilingPeriod)
+// Run raises the ceiling every period until stop closes; 0 is CeilingPeriod.
+// A failed raise is retried next period; meanwhile Now holds at the old
+// ceiling rather than pass it.
+func (c *Clock) Run(stop <-chan struct{}, period time.Duration, write func(value []byte) error) {
+	if period <= 0 {
+		period = CeilingPeriod
+	}
+	tick := time.NewTicker(period)
 	defer tick.Stop()
 	for {
 		select {
