@@ -16,6 +16,9 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 )
 
+// noRaise is a ceiling period, and reach, longer than any test runs.
+const noRaise = 24 * time.Hour
+
 // After a sync fails, no commit is acknowledged until the store is reopened,
 // though the syncs after it succeed: the failed one may have dropped pages a
 // later sync does not write, so a commit acknowledged then could be lost.
@@ -36,12 +39,15 @@ func TestFailedSyncStopsAcknowledging(t *testing.T) {
 		return s.Update(ctx, func(tx kv.Txn) error { return tx.Set([]byte(k), []byte("v")) })
 	}
 
-	s := open(t, Options{Dir: dir, SyncFile: faulty})
+	// The clock's ceiling raises commit in the background; one landing
+	// between reading synced and arming the fault would move synced past it.
+	// Raising never in the test's length keeps every commit the test's own.
+	s := open(t, Options{Dir: dir, SyncFile: faulty, CeilingPeriod: noRaise, CeilingAhead: noRaise})
 	if err := set(s, "before"); err != nil {
 		t.Fatalf("commit before the fault: %v", err)
 	}
-	// A failed open drops no page: it fails its round only. The clock's
-	// ceiling writer may take the fault, so commit until one round has.
+	// A failed open drops no page: it fails its round only. Commit until one
+	// round has taken it.
 	openFails.Store(true)
 	for openFails.Load() {
 		_ = set(s, "unopened")
