@@ -14,12 +14,14 @@ import (
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
-// adder and observer are the one method core calls on a resolved child: a
-// counter's or a gauge's Add, a histogram's Observe. core does not import the
-// client library, whose children satisfy them.
+// adder, observer and setter are the one method core calls on a resolved
+// child: a counter's or a gauge's Add, a histogram's Observe, a limit
+// gauge's Set. core does not import the client library, whose children
+// satisfy them.
 type (
 	adder    interface{ Add(float64) }
 	observer interface{ Observe(float64) }
+	setter   interface{ Set(float64) }
 )
 
 // nop is a child of a server with no registry: it records nothing.
@@ -27,11 +29,14 @@ type nop struct{}
 
 func (nop) Add(float64)     {}
 func (nop) Observe(float64) {}
+func (nop) Set(float64)     {}
 
-// family and histFamily resolve a vector's child for its label values.
+// family, histFamily and setFamily resolve a vector's child for its label
+// values.
 type (
 	family     func(values ...string) adder
 	histFamily func(values ...string) observer
+	setFamily  func(values ...string) setter
 )
 
 // vec names a counter or gauge vector of the request path (§10.1) by its
@@ -81,6 +86,22 @@ var specs = [vecs]struct {
 
 var wireSpec = metrics.Spec{Name: "adapter_wire_seconds", Help: "Time a request spends in each stage around the service call.", Labels: []string{"protocol", "stage"}, Buckets: metrics.Request}
 
+// pendingSpec is a connection's count of pending requests, held and parked
+// together, observed as each one goes pending, itself counted; and
+// pendingLimitSpec is the bound a hold or a park is refused at,
+// Stages.MaxPending (§10.1). Both are under the connection's label.
+//
+// ponytail: the count is observed as a request goes pending, not read as the
+// most any one connection holds now, so a connection that stays at
+// MaxPending shows only in the window it got there, and the count set's
+// power-of-two bounds read a level between two of them as the upper one.
+// Read the most pending on one connection over the server's connections at
+// each scrape when a panel must show the level a connection holds now.
+var (
+	pendingSpec      = metrics.Spec{Name: "adapter_pending_requests", Help: "Requests pending on a connection, held and parked together, read as each one goes pending, itself counted.", Labels: []string{"protocol"}, Buckets: metrics.Count}
+	pendingLimitSpec = metrics.Spec{Name: "adapter_pending_requests_limit", Help: "Requests a connection holds pending before a hold or a park is refused: its MaxPending.", Labels: []string{"protocol"}}
+)
+
 // newFamilies registers each vector once on r, or, with no registry,
 // resolves every child to nop.
 func newFamilies(r *metrics.Registry) (fs [vecs]family, wire histFamily) {
@@ -101,6 +122,16 @@ func newFamilies(r *metrics.Registry) (fs [vecs]family, wire histFamily) {
 	}
 	h := r.Histogram(wireSpec)
 	return fs, func(lv ...string) observer { return h.WithLabelValues(lv...) }
+}
+
+// newPendingFamilies registers pendingSpec and pendingLimitSpec once on r,
+// or, with no registry, resolves every child to nop.
+func newPendingFamilies(r *metrics.Registry) (histFamily, setFamily) {
+	if r == nil {
+		return func(...string) observer { return nop{} }, func(...string) setter { return nop{} }
+	}
+	h, g := r.Histogram(pendingSpec), r.Gauge(pendingLimitSpec)
+	return func(lv ...string) observer { return h.WithLabelValues(lv...) }, func(lv ...string) setter { return g.WithLabelValues(lv...) }
 }
 
 // stage is a value of the stage label, in §10.1's order: §4.1's stages from
@@ -261,11 +292,13 @@ type protocolSeries struct {
 // named.
 type labelSeries struct {
 	protocolSeries
-	protocol   string
-	replayHits adder
-	states     [connStates]adder
-	closes     [reasons]adder
-	in, out    adder
+	protocol     string
+	replayHits   adder
+	states       [connStates]adder
+	closes       [reasons]adder
+	in, out      adder
+	pending      observer // a connection's pending count, as a request goes pending
+	pendingLimit setter   // its Stages.MaxPending
 }
 
 // tableSeries is what a request records from Route on, and its rows'
@@ -401,6 +434,8 @@ func (sh *shared) label(p string) *labelSeries {
 		replayHits:     sh.fam[vReplayHits](p),
 		in:             sh.fam[vBytes](p, dirIn),
 		out:            sh.fam[vBytes](p, dirOut),
+		pending:        sh.pending(p),
+		pendingLimit:   sh.pendingLimit(p),
 	}
 	for st, name := range stateNames {
 		ls.states[st] = sh.fam[vConnections](p, name)

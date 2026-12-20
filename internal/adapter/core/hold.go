@@ -292,6 +292,7 @@ func (p *pipeline) count(pd *pending, refuse bool) (grant bool, err error) {
 		}
 		t.m[pd.key] = pd
 		t.n++
+		p.label.pending.Observe(float64(t.n))
 		pd.pend, pd.charge = true, pd.rec.Charge()
 		pd.ts.held(pd.charge)
 	}
@@ -656,6 +657,7 @@ func (p *pipeline) park(pd *pending, cancel func()) (done func(error), err error
 		}
 		t.m[pd.key] = pd
 		t.n++
+		p.label.pending.Observe(float64(t.n))
 		pd.pend = true
 	}
 	pk := &parked{cancel: cancel}

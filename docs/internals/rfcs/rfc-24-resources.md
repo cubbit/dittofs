@@ -453,6 +453,7 @@ func NewConnLimit(limit int) *ConnLimit
 func (l *ConnLimit) Take(addr netip.Addr) error
 func (l *ConnLimit) Release(addr netip.Addr) // at the connection's teardown
 func (l *ConnLimit) InUse() int              // the connections counted now, for the zero check (§2.7)
+func (l *ConnLimit) Limit() int              // the limit counted against now, which the node exports (RFC 20 §10.1)
 // SetLimit applies a changed connection_limit to connections accepted
 // afterwards; those open stay. An address's quarter is limit / 4, at least 1.
 func (l *ConnLimit) SetLimit(limit int)

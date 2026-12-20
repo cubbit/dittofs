@@ -3248,6 +3248,7 @@ Metric names are shown without the deployment's prefix.
 | How often does quota refuse, and how much is reserved? | `vfs_quota_refusals_total{scope}`, `vfs_quota_reserved_bytes` | counter, gauge |
 | How often is a call refused admission, and by which check (§4.9)? | `vfs_admission_refusals_total{check}`: `state`, `flavor`, `client_rules`, `resolution` | counter |
 | How many calls are admitted and not yet answered — what a drain or a share removal waits for (§2.5, §4.9)? | `vfs_inflight_calls` | gauge |
+| How full is the caller cache (§4.9) against its bound? Callers built under an older identity `State` count until evicted | `vfs_caller_cache_entries`, `vfs_caller_cache_entries_limit` | gauge, gauge |
 | Are callbacks failing? | `vfs_callback_errors_total{kind}` | counter |
 | How long do calls wait behind a running clone (§5.9)? | `vfs_clone_wait_seconds{outcome}` | histogram |
 | How often is a delete on close refused after its client closed (§5.3)? | `vfs_deferred_unlink_refusals_total` | counter |

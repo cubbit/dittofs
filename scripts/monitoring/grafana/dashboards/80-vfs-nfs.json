@@ -466,6 +466,228 @@
       ]
     },
     {
+      "id": 25,
+      "type": "timeseries",
+      "title": "Connections against the limit",
+      "description": "Connections the node's adapters hold now, every protocol and state summed (dittofs_adapter_connections), against connection_limit (dittofs_adapter_connections_limit, 4,096 by default). The limit spans every adapter, so this panel ignores the protocol picker. A connection past it is closed at accept, counted under reason limit in Connection closes by reason; a level near the line means new clients are about to be refused. Each address may also hold at most a quarter of the limit, which no series shows: its closes count under reason per_address.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 17
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum by (instance) (dittofs_adapter_connections{instance=~\"$instance\",pid=~\"$node\"})",
+          "legendFormat": "{{instance}} connections",
+          "interval": "5s",
+          "range": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "max by (instance) (dittofs_adapter_connections_limit{instance=~\"$instance\",pid=~\"$node\"})",
+          "legendFormat": "{{instance}} limit",
+          "interval": "5s",
+          "range": true,
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "id": 26,
+      "type": "timeseries",
+      "title": "Caller cache entries against the bound",
+      "description": "Callers the filesystem service's caller cache holds (dittofs_vfs_caller_cache_entries) against its bound (dittofs_vfs_caller_cache_entries_limit, 262,144). Callers resolved under an older identity State count until evicted, so the level can sit at the line after a principals change. At the line each newly resolved caller evicts the least recently used one: see Caller cache evictions. The cache also evicts past 2^24 group references, which no series shows, so evictions below the line come from that bound.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 17
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum by (instance) (dittofs_vfs_caller_cache_entries{instance=~\"$instance\",pid=~\"$node\"})",
+          "legendFormat": "{{instance}} entries",
+          "interval": "5s",
+          "range": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "max by (instance) (dittofs_vfs_caller_cache_entries_limit{instance=~\"$instance\",pid=~\"$node\"})",
+          "legendFormat": "{{instance}} limit",
+          "interval": "5s",
+          "range": true,
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "id": 27,
+      "type": "timeseries",
+      "title": "Pending requests per connection against MaxPending",
+      "description": "A connection's pending requests, held and parked together, read as each request goes pending (dittofs_adapter_pending_requests), p99 and the largest bucket reached, against the protocol's MaxPending (dittofs_adapter_pending_requests_limit). Past the limit a new hold or park is refused, counted under stage map_error in Refusals by stage; a call already in the service still goes pending, so the max can pass the line. NFS holds nothing pending: its limit is 0 and its histogram empty. The buckets are powers of two, so a level between two reads as the upper one (SMB's 511 reads 512), and a connection that stays at the limit shows only in the window it got there.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 17
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.99, sum by (le, protocol) (rate(dittofs_adapter_pending_requests_bucket{instance=~\"$instance\",pid=~\"$node\",protocol=~\"$protocol\"}[$__rate_interval])))",
+          "legendFormat": "{{protocol}} p99",
+          "interval": "5s",
+          "range": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(1, sum by (le, protocol) (rate(dittofs_adapter_pending_requests_bucket{instance=~\"$instance\",pid=~\"$node\",protocol=~\"$protocol\"}[$__rate_interval])))",
+          "legendFormat": "{{protocol}} max (bucket)",
+          "interval": "5s",
+          "range": true,
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "max by (protocol) (dittofs_adapter_pending_requests_limit{instance=~\"$instance\",pid=~\"$node\",protocol=~\"$protocol\"})",
+          "legendFormat": "{{protocol}} limit",
+          "interval": "5s",
+          "range": true,
+          "refId": "C"
+        }
+      ]
+    },
+    {
       "id": 7,
       "type": "row",
       "title": "Performance",
@@ -474,7 +696,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 17
+        "y": 25
       },
       "panels": []
     },
@@ -491,7 +713,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 18
+        "y": 26
       },
       "fieldConfig": {
         "defaults": {
@@ -549,7 +771,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 18
+        "y": 26
       },
       "fieldConfig": {
         "defaults": {
@@ -621,7 +843,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 26
+        "y": 34
       },
       "fieldConfig": {
         "defaults": {
@@ -679,7 +901,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 26
+        "y": 34
       },
       "fieldConfig": {
         "defaults": {
@@ -737,7 +959,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 34
+        "y": 42
       },
       "fieldConfig": {
         "defaults": {
@@ -795,7 +1017,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 34
+        "y": 42
       },
       "fieldConfig": {
         "defaults": {
@@ -853,7 +1075,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 42
+        "y": 50
       },
       "fieldConfig": {
         "defaults": {
@@ -907,7 +1129,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 50
+        "y": 58
       },
       "panels": []
     },
@@ -924,7 +1146,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 51
+        "y": 59
       },
       "fieldConfig": {
         "defaults": {
@@ -982,7 +1204,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 51
+        "y": 59
       },
       "fieldConfig": {
         "defaults": {
@@ -1043,7 +1265,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 59
+        "y": 67
       },
       "fieldConfig": {
         "defaults": {
@@ -1101,7 +1323,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 59
+        "y": 67
       },
       "fieldConfig": {
         "defaults": {
@@ -1183,7 +1405,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 67
+        "y": 75
       },
       "fieldConfig": {
         "defaults": {
@@ -1253,7 +1475,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 67
+        "y": 75
       },
       "fieldConfig": {
         "defaults": {
@@ -1311,7 +1533,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 75
+        "y": 83
       },
       "fieldConfig": {
         "defaults": {
@@ -1400,7 +1622,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 75
+        "y": 83
       },
       "fieldConfig": {
         "defaults": {
@@ -1489,7 +1711,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 83
+        "y": 91
       },
       "fieldConfig": {
         "defaults": {

@@ -82,6 +82,16 @@ func (s budgetSeries) Collect(ch chan<- prometheus.Metric) {
 	}
 }
 
+// connLimitSeries is RFC 20 §10.1's adapter_connections_limit: the node's
+// connection_limit, which every adapter's connections count against, read at
+// each scrape, so a live change shows at the next one.
+func connLimitSeries(c *resources.ConnLimit) prometheus.Collector {
+	return prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Name: "dittofs_adapter_connections_limit",
+		Help: "The most connections the node's adapters hold at once: connection_limit.",
+	}, func() float64 { return float64(c.Limit()) })
+}
+
 // checkBudgets is RFC 24 §2.7's zero check: it logs at error each pool still
 // holding bytes, naming the pool and the bytes, and the connection count
 // while it counts a connection, as pool conns with its connections. It

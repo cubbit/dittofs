@@ -66,6 +66,7 @@ type callers struct {
 	maxGroups  int
 
 	hits, misses, evictions prometheus.Counter
+	size, sizeLimit         prometheus.GaugeFunc // the entries held, read at each scrape, and maxEntries
 
 	mu      sync.Mutex
 	entries map[callerKey]*list.Element // each holding a *cachedCaller
@@ -110,7 +111,7 @@ func newCallers(r identity.Resolver, now func() time.Time, maxEntries, maxGroups
 	counter := func(name, help string) prometheus.Counter {
 		return prometheus.NewCounter(prometheus.CounterOpts{Namespace: "dittofs", Name: name, Help: help})
 	}
-	return &callers{
+	cs := &callers{
 		resolver: r, now: now, maxEntries: maxEntries, maxGroups: maxGroups,
 		hits:      counter("vfs_caller_cache_hits_total", "Admitted calls served a cached caller."),
 		misses:    counter("vfs_caller_cache_misses_total", "Admitted calls that found no cached caller, each then resolving or joining a resolution running."),
@@ -118,10 +119,23 @@ func newCallers(r identity.Resolver, now func() time.Time, maxEntries, maxGroups
 		entries:   map[callerKey]*list.Element{},
 		flights:   map[callerKey]*flight{},
 	}
+	cs.size = prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Namespace: "dittofs", Name: "vfs_caller_cache_entries",
+		Help: "Callers the cache holds, those built under an older State among them until evicted.",
+	}, func() float64 {
+		cs.mu.Lock()
+		defer cs.mu.Unlock()
+		return float64(len(cs.entries))
+	})
+	cs.sizeLimit = prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Namespace: "dittofs", Name: "vfs_caller_cache_entries_limit",
+		Help: "The most callers the cache holds before it evicts the least recently used.",
+	}, func() float64 { return float64(maxEntries) })
+	return cs
 }
 
 func (cs *callers) collectors() []prometheus.Collector {
-	return []prometheus.Collector{cs.hits, cs.misses, cs.evictions}
+	return []prometheus.Collector{cs.hits, cs.misses, cs.evictions, cs.size, cs.sizeLimit}
 }
 
 // resolve answers the caller k stands for: the cached one built under the
