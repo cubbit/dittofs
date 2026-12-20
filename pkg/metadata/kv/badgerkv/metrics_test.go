@@ -1,7 +1,10 @@
 package badgerkv
 
 import (
+	"errors"
 	"fmt"
+	"sync/atomic"
+	"syscall"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -111,5 +114,71 @@ func TestCollectAfterClose(t *testing.T) {
 	}
 	if got := samples(t, reg, "dittofs_metadata_badger_lsm_bytes"); len(got) != 0 {
 		t.Errorf("lsm bytes after close = %v, want no series", got)
+	}
+}
+
+// A store on disk exports the free space it last read against its two
+// floors, and counts each commit a floor refused under its kind, both kinds
+// exported from the start at zero.
+func TestCollectReportsTheFloorsAndTheirRefusals(t *testing.T) {
+	var free atomic.Int64
+	free.Store(1 << 50)
+	s := open(t, Options{Dir: t.TempDir(), MemTableSize: suiteMemTable,
+		FreeSpace: func(string) (int64, error) { return free.Load(), nil }})
+	t.Cleanup(func() { _ = s.Close() })
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(s)
+	floor, freeing := s.Floors()
+	refusals := func() map[string]float64 { return samples(t, reg, "dittofs_metadata_badger_commit_refusals_total") }
+
+	if got := samples(t, reg, "dittofs_metadata_badger_free_bytes")[""]; got != 1<<50 {
+		t.Errorf("free bytes = %v, want the %d read", got, int64(1<<50))
+	}
+	limits := samples(t, reg, "dittofs_metadata_badger_free_bytes_limit")
+	if limits[kindWrite] != float64(floor) || limits[kindFreeing] != float64(freeing) {
+		t.Errorf("free bytes limit = %v, want %s %d and %s %d", limits, kindWrite, floor, kindFreeing, freeing)
+	}
+	if got := refusals(); len(got) != 2 || got[kindWrite] != 0 || got[kindFreeing] != 0 {
+		t.Errorf("commit refusals before any = %v, want both kinds at 0", got)
+	}
+
+	write := func(marked bool) error {
+		return s.Update(t.Context(), func(tx kv.Txn) error {
+			if marked {
+				tx.Freeing()
+			}
+			return tx.Set([]byte("k"), []byte("v"))
+		})
+	}
+	free.Store(freeing - 1)
+	s.room.next.Store(0) // the next reading reads the free space again
+	if err := write(false); !errors.Is(err, syscall.ENOSPC) {
+		t.Fatalf("a write below the floor: %v, want ENOSPC", err)
+	}
+	if err := write(true); !errors.Is(err, syscall.ENOSPC) {
+		t.Fatalf("a freeing write below its own floor: %v, want ENOSPC", err)
+	}
+	if err := write(false); !errors.Is(err, syscall.ENOSPC) {
+		t.Fatalf("a second write below the floor: %v, want ENOSPC", err)
+	}
+	if got := refusals(); got[kindWrite] != 2 || got[kindFreeing] != 1 {
+		t.Errorf("commit refusals = %v, want %s 2 and %s 1", got, kindWrite, kindFreeing)
+	}
+	if got := samples(t, reg, "dittofs_metadata_badger_free_bytes")[""]; got != float64(freeing-1) {
+		t.Errorf("free bytes after the space fell = %v, want the %d read", got, freeing-1)
+	}
+}
+
+// A store in memory has no floor, so it exports no free space, floors or
+// refusals.
+func TestCollectInMemoryHasNoFloor(t *testing.T) {
+	s := open(t, Options{})
+	t.Cleanup(func() { _ = s.Close() })
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(s)
+	for _, name := range []string{"dittofs_metadata_badger_free_bytes", "dittofs_metadata_badger_free_bytes_limit", "dittofs_metadata_badger_commit_refusals_total"} {
+		if got := samples(t, reg, name); len(got) != 0 {
+			t.Errorf("%s in memory = %v, want no series", name, got)
+		}
 	}
 }

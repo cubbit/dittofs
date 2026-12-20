@@ -2,11 +2,15 @@ package kv_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
+	"github.com/cubbit/dittofs/pkg/sim"
 )
 
 func TestCountingFlagsGuardOnlyUpdates(t *testing.T) {
@@ -171,5 +175,60 @@ func TestRetriedViewCountsItsLastAttempt(t *testing.T) {
 	}
 	if d := obs.done; d.Counts.Gets != 1 || d.Attempts != 2 || d.Conflicts != 1 {
 		t.Errorf("Observed reported %d Gets, %d attempts and %d conflicts, want 1, 2 and 1", d.Counts.Gets, d.Attempts, d.Conflicts)
+	}
+}
+
+// Observed reports a call's error as the backend's only when fn did not
+// return it, or fn returned it after one of its reads answered the backend's
+// error: fn's own error, and a read's ErrNotFound it passes on, are fn's.
+func TestObservedTellsTheBackendsFailureFromFns(t *testing.T) {
+	s, err := badgerkv.Open(badgerkv.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := s.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	faults := kvtest.NewFaultKV(s)
+	obs := &lastDone{}
+	o := &kv.Observed{KV: faults, Observer: obs}
+	ctx := context.Background()
+	own, injected := errors.New("fn's own error"), errors.New("injected store failure")
+	read := func(r kv.Reader) error {
+		_, err := r.Get([]byte("missing"))
+		return err
+	}
+	for _, c := range []struct {
+		name string
+		op   string // the op the injected failure is on; "" injects none
+		call func() error
+		want bool
+	}{
+		{"an update returning fn's own error", "", func() error { return o.Update(ctx, func(kv.Txn) error { return own }) }, false},
+		{"a view passing on a read's ErrNotFound", "", func() error { return o.View(ctx, read) }, false},
+		{"an update the backend fails", kvtest.OpUpdate, func() error { return o.Update(ctx, func(kv.Txn) error { return nil }) }, true},
+		{"a view the backend fails", kvtest.OpView, func() error { return o.View(ctx, read) }, true},
+		{"a failed read fn wraps", kvtest.OpGet, func() error {
+			return o.View(ctx, func(r kv.Reader) error { return fmt.Errorf("lookup: %w", read(r)) })
+		}, true},
+		{"a failed read fn handles", kvtest.OpGet, func() error {
+			return o.View(ctx, func(r kv.Reader) error { _ = read(r); return nil })
+		}, false},
+	} {
+		var fault sim.Fault
+		if c.op != "" {
+			sched, err := sim.NewSchedule(1, nil, sim.Rule{Op: c.op, Key: "*", Action: sim.FaultAction{Err: injected}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			fault = sched
+		}
+		faults.SetFault(fault)
+		err := c.call()
+		if d := obs.done; d.Failed != c.want || !errors.Is(d.Err, err) {
+			t.Errorf("%s: Done reported Failed %v with %v, want Failed %v with the call's %v", c.name, d.Failed, d.Err, c.want, err)
+		}
 	}
 }

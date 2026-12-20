@@ -53,6 +53,10 @@ type Done struct {
 	Attempts, Conflicts int
 	// Err is what the call returned.
 	Err error
+	// Failed is whether Err is the backend's rather than fn's: the call
+	// returned an error fn did not, or fn returned one after a read call of
+	// its last attempt answered the backend's.
+	Failed bool
 }
 
 // Observed wraps a KV and reports each transaction to Observer: the time of
@@ -77,6 +81,7 @@ type observedTxn struct {
 	txn      countingTxn
 	reader   countingReader
 	fn       func(Txn) error
+	fnErr    error // what fn last returned
 	attempts int
 	ended    time.Time // when the last attempt's fn returned nil, so its commit began
 }
@@ -86,10 +91,18 @@ func (x *observedTxn) attempt(t Txn) error {
 	x.last, x.ended = tally{obs: x.last.obs}, time.Time{}
 	x.txn = countingTxn{Txn: t, c: &x.last}
 	err := x.fn(&x.txn)
+	x.fnErr = err
 	if err == nil {
 		x.ended = time.Now()
 	}
 	return err
+}
+
+// failed is whether err, what the call returned, is the backend's. A backend
+// may wrap fn's error, so an error that wraps it is fn's unless one of the
+// last attempt's reads failed.
+func (x *observedTxn) failed(err error) bool {
+	return err != nil && (x.last.failed || !errors.Is(err, x.fnErr))
 }
 
 // conflicts is how many attempts ended in a conflict, for a call that
@@ -113,7 +126,7 @@ func (o *Observed) Update(ctx context.Context, fn func(Txn) error) error {
 		kind = x.last.readKind
 	}
 	o.Observer.Done(Done{Update: true, Counts: x.last.Counts, Bytes: x.last.bytes, Kind: kind,
-		Attempts: x.attempts, Conflicts: x.conflicts(err), Err: err})
+		Attempts: x.attempts, Conflicts: x.conflicts(err), Err: err, Failed: x.failed(err)})
 	return err
 }
 
@@ -123,9 +136,10 @@ func (o *Observed) View(ctx context.Context, fn func(Reader) error) error {
 		x.attempts++
 		x.last = tally{obs: o.Observer}
 		x.reader = countingReader{Reader: r, c: &x.last}
-		return fn(&x.reader)
+		x.fnErr = fn(&x.reader)
+		return x.fnErr
 	})
 	o.Observer.Done(Done{Counts: x.last.Counts, Kind: x.last.readKind,
-		Attempts: x.attempts, Conflicts: x.conflicts(err), Err: err})
+		Attempts: x.attempts, Conflicts: x.conflicts(err), Err: err, Failed: x.failed(err)})
 	return err
 }

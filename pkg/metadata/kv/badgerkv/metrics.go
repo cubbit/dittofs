@@ -22,18 +22,35 @@ var (
 	cacheMissesDesc = prometheus.NewDesc("dittofs_metadata_badger_cache_misses_total",
 		"Lookups the metadata store's Badger cache did not answer, by cache: block, or index when Badger keeps an index cache.",
 		[]string{"cache"}, nil)
+	freeBytesDesc = prometheus.NewDesc("dittofs_metadata_badger_free_bytes",
+		"Free space an unprivileged writer has on the filesystem holding the metadata store, as the store last read it for its floor.", nil, nil)
+	freeLimitDesc = prometheus.NewDesc("dittofs_metadata_badger_free_bytes_limit",
+		"The free space below which the metadata store refuses a commit that writes a key, by kind: write, or freeing for a commit marked as freeing space.",
+		[]string{"kind"}, nil)
+	commitRefusalsDesc = prometheus.NewDesc("dittofs_metadata_badger_commit_refusals_total",
+		"Commits the metadata store refused, before Badger saw them, with free space below their floor, by kind: write, or freeing for a commit marked as freeing space.",
+		[]string{"kind"}, nil)
+)
+
+// The kind label's values: a commit that writes a key, and one marked as
+// freeing space.
+const (
+	kindWrite   = "write"
+	kindFreeing = "freeing"
 )
 
 // Describe and Collect make the store a prometheus.Collector, which the node
 // registers when its KV is a Store.
 func (s *Store) Describe(ch chan<- *prometheus.Desc) {
-	for _, d := range []*prometheus.Desc{lsmBytesDesc, levelTablesDesc, levelBytesDesc, levelLimitDesc, cacheHitsDesc, cacheMissesDesc} {
+	for _, d := range []*prometheus.Desc{lsmBytesDesc, levelTablesDesc, levelBytesDesc, levelLimitDesc, cacheHitsDesc, cacheMissesDesc,
+		freeBytesDesc, freeLimitDesc, commitRefusalsDesc} {
 		ch <- d
 	}
 }
 
-// Collect reads Badger's per-database figures, its levels and its caches. A
-// closed store yields none.
+// Collect reads Badger's per-database figures, its levels and its caches,
+// and, for a store on disk, its free space against its floors and the
+// commits they refused. A closed store yields none.
 //
 // decision: Badger's expvar figures are not read. Its reads, writes,
 // compactions and memtable gets are process-wide counters, summed over every
@@ -66,6 +83,13 @@ func (s *Store) Collect(ch chan<- prometheus.Metric) {
 	// Badger keeps an index cache only when IndexCacheSize is set.
 	if m := s.db.IndexCacheMetrics(); m != nil {
 		cacheSeries(ch, "index", m.Hits(), m.Misses())
+	}
+	if r := s.room; r != nil {
+		ch <- prometheus.MustNewConstMetric(freeBytesDesc, prometheus.GaugeValue, float64(r.current()))
+		ch <- prometheus.MustNewConstMetric(freeLimitDesc, prometheus.GaugeValue, float64(r.floor), kindWrite)
+		ch <- prometheus.MustNewConstMetric(freeLimitDesc, prometheus.GaugeValue, float64(r.freeing), kindFreeing)
+		ch <- prometheus.MustNewConstMetric(commitRefusalsDesc, prometheus.CounterValue, float64(r.refusedWrite.Load()), kindWrite)
+		ch <- prometheus.MustNewConstMetric(commitRefusalsDesc, prometheus.CounterValue, float64(r.refusedFreeing.Load()), kindFreeing)
 	}
 }
 

@@ -91,6 +91,10 @@ func (n *Node) Addrs() (api, metrics string) {
 // StartFailed is the node's start_failed condition, nil unless a Start failed.
 func (n *Node) StartFailed() []health.Condition { return n.startFailed() }
 
+// Conditions is every condition the node's health evaluator reads now, as
+// GET /api/v1/health and the status writer read them.
+func (n *Node) Conditions() []health.Condition { return n.health.Conditions(nil) }
+
 // AdapterDeps is the Deps the node built for its adapters.
 func (n *Node) AdapterDeps() adapter.Deps {
 	return n.nfs.deps

@@ -66,6 +66,10 @@ type room struct {
 	start   time.Time
 	next    atomic.Int64 // when, as time since start, the free space is read again
 	free    atomic.Int64
+
+	// The commits check refused: those not marked as freeing space, and those
+	// marked.
+	refusedWrite, refusedFreeing atomic.Uint64
 }
 
 // newRoom reads the free space under dir once, failing when it cannot.
@@ -89,15 +93,26 @@ func newRoom(dir string, read func(dir string) (int64, error), floor, freeing in
 // says nothing of the space. Refuse on it if a filesystem is seen to fail
 // statfs while full.
 func (r *room) check(writes, marked bool) error {
+	if free := r.current(); refused(free, r.floor, r.freeing, writes, marked) {
+		if marked {
+			r.refusedFreeing.Add(1)
+		} else {
+			r.refusedWrite.Add(1)
+		}
+		return fmt.Errorf("badgerkv: %d bytes free under %s, below the store's floor of %d (%d for a commit freeing space): %w",
+			free, r.dir, r.floor, r.freeing, syscall.ENOSPC)
+	}
+	return nil
+}
+
+// current is the free space under the store, read again once the last
+// reading is roomEvery old.
+func (r *room) current() int64 {
 	now := int64(time.Since(r.start))
 	if next := r.next.Load(); now >= next && r.next.CompareAndSwap(next, now+int64(roomEvery)) {
 		if n, err := r.read(r.dir); err == nil {
 			r.free.Store(n)
 		}
 	}
-	if free := r.free.Load(); refused(free, r.floor, r.freeing, writes, marked) {
-		return fmt.Errorf("badgerkv: %d bytes free under %s, below the store's floor of %d (%d for a commit freeing space): %w",
-			free, r.dir, r.floor, r.freeing, syscall.ENOSPC)
-	}
-	return nil
+	return r.free.Load()
 }

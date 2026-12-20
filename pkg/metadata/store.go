@@ -8,6 +8,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
@@ -115,7 +116,9 @@ type Store struct {
 
 	settingSchema uint32 // the newest settings schema PutSetting writes
 
-	reg *metrics.Registry // where the store's series register; nil exports none
+	reg     *metrics.Registry    // where the store's series register; nil exports none
+	elapsed func() time.Duration // the clock health reads; nil until Open
+	health  *storeHealth         // nil when the store measures nothing
 }
 
 // Option sets one of a Store's values at Open.
@@ -261,7 +264,11 @@ func Open(ctx context.Context, db kv.KV, opts ...Option) (*Store, error) {
 		o(s)
 	}
 	if s.reg != nil {
-		s.kv = &kv.Observed{KV: db, Observer: newStoreMetrics(s.reg, db.Limits(), f.Version)}
+		if s.elapsed == nil {
+			s.elapsed = monotonic()
+		}
+		s.health = newStoreHealth(s.elapsed)
+		s.kv = &kv.Observed{KV: db, Observer: newStoreMetrics(s.reg, db.Limits(), f.Version, s.health)}
 	}
 	return s, nil
 }

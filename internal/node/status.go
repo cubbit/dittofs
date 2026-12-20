@@ -279,6 +279,20 @@ func (c *nodeConditions) Conditions(dst []health.Condition) []health.Condition {
 	return dst
 }
 
+// metadataConditions is the metadata store's conditions as the health
+// evaluator reads them, each of the node's scope naming this node, since the
+// store names no node.
+type metadataConditions struct{ n *Node }
+
+func (c metadataConditions) Conditions(dst []health.Condition) []health.Condition {
+	from := len(dst)
+	dst = c.n.meta.Conditions(dst)
+	for i := from; i < len(dst); i++ {
+		dst[i].Subject.ID = c.n.subject().ID
+	}
+	return dst
+}
+
 // subject is the node as a condition's subject.
 func (n *Node) subject() health.Subject {
 	return health.Subject{

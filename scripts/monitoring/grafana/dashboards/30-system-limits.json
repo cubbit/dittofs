@@ -1636,6 +1636,271 @@
       "id": 20
     },
     {
+      "type": "timeseries",
+      "title": "Free space against the store's floors",
+      "description": "Free space on the store's filesystem as the store last read it for its floor (dittofs_metadata_badger_free_bytes), against its two floors (dittofs_metadata_badger_free_bytes_limit). Below the write floor the store refuses, with no space, every commit that writes a key, before Badger sees it; below the freeing floor it refuses even a commit marked as freeing space (an unlink, an rmdir, a rename over a target), so clients can no longer delete their way out. A commit that only removes keys still passes. Each floor holds Badger's whole memtable log mapping and a 64 MiB margin, the write floor the largest value too. A store in memory has no floor and draws nothing here.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 87
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "custom": {
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_metadata_badger_free_bytes{instance=~\"$instance\",pid=~\"$node\"}",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} free",
+          "interval": "5s",
+          "refId": "A",
+          "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_metadata_badger_free_bytes_limit{instance=~\"$instance\",pid=~\"$node\"}",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} {{kind}} floor",
+          "interval": "5s",
+          "refId": "B",
+          "range": true
+        }
+      ],
+      "id": 31
+    },
+    {
+      "type": "timeseries",
+      "title": "Commits refused below the floors",
+      "description": "Commits per second the store refused because its free space was below their floor, by kind: write, or freeing for a commit marked as freeing space (dittofs_metadata_badger_commit_refusals_total). Each is a write a client was answered no space for. Any rate here means the store filesystem has reached the line on the panel beside it; refusals that go on for 30 s also raise metadata_store_unhealthy.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 87
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum by (instance, cell, pid, kind) (rate(dittofs_metadata_badger_commit_refusals_total{instance=~\"$instance\",pid=~\"$node\"}[$__rate_interval]))",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} {{kind}}",
+          "interval": "5s",
+          "refId": "A",
+          "range": true
+        }
+      ],
+      "id": 32
+    },
+    {
+      "type": "timeseries",
+      "title": "KV failures",
+      "description": "Transactions per second the KV failed (dittofs_metadata_kv_failures_total): ended on an error of the backend's, a refused commit below the floor included, and not on the transaction's own error, a conflict, a cancelled context or a transaction past the limits. The store raises metadata_store_unhealthy once failures have gone on for 30 s, each within 30 s of the one before, and clears it 30 s after the last (RFC 16 \u00a78.3); GET /api/v1/health names it.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 95
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum by (instance, cell, pid) (rate(dittofs_metadata_kv_failures_total{instance=~\"$instance\",pid=~\"$node\"}[$__rate_interval]))",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} failures",
+          "interval": "5s",
+          "refId": "A",
+          "range": true
+        }
+      ],
+      "id": 33
+    },
+    {
+      "type": "timeseries",
+      "title": "Conflict share against the degraded threshold",
+      "description": "Transaction attempts that ended in a conflict (dittofs_metadata_txn_conflicts_total), as a share of all attempts: every transaction (dittofs_metadata_txn_keys_count, kind read) and every retry (dittofs_metadata_txn_retries_total). The store raises metadata_store_degraded while at least a quarter of a whole minute's attempts conflicted, over at least 100 attempts (RFC 16 \u00a78.3): the line. This rate window is the panel's, not the store's minute, so a short burst can cross the line without raising it.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 95
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000,
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 0.25
+              }
+            ]
+          },
+          "min": 0,
+          "softMax": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum by (instance, cell, pid) (rate(dittofs_metadata_txn_conflicts_total{instance=~\"$instance\",pid=~\"$node\"}[$__rate_interval])) / (sum by (instance, cell, pid) (rate(dittofs_metadata_txn_keys_count{instance=~\"$instance\",pid=~\"$node\",kind=\"read\"}[$__rate_interval])) + sum by (instance, cell, pid) (rate(dittofs_metadata_txn_retries_total{instance=~\"$instance\",pid=~\"$node\"}[$__rate_interval])) > 0)",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} conflict share",
+          "interval": "5s",
+          "refId": "A",
+          "range": true
+        }
+      ],
+      "id": 34
+    },
+    {
       "id": 21,
       "type": "row",
       "title": "VFS, NFS and SMB",
@@ -1644,7 +1909,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 87
+        "y": 103
       },
       "panels": []
     },
@@ -1661,7 +1926,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 88
+        "y": 104
       },
       "fieldConfig": {
         "defaults": {
@@ -1737,7 +2002,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 88
+        "y": 104
       },
       "fieldConfig": {
         "defaults": {
@@ -1820,7 +2085,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 88
+        "y": 104
       },
       "fieldConfig": {
         "defaults": {
@@ -1899,7 +2164,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 96
+        "y": 112
       },
       "panels": []
     },
@@ -1912,7 +2177,7 @@
         "h": 3,
         "w": 24,
         "x": 0,
-        "y": 97
+        "y": 113
       },
       "options": {
         "mode": "markdown",
@@ -1932,7 +2197,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 100
+        "y": 116
       },
       "fieldConfig": {
         "defaults": {
