@@ -1,11 +1,14 @@
 package content
 
 import (
+	"iter"
 	"time"
 	"unicode/utf8"
 
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/cubbit/dittofs/pkg/health"
+	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/syncer"
 )
 
@@ -193,4 +196,48 @@ func syncerHistogram(d *prometheus.Desc, h *syncer.Histogram, labels []string) p
 	}
 	count += h.Counts[len(bounds)]
 	return prometheus.MustNewConstHistogram(d, count, h.Sum.Seconds(), buckets, labels...)
+}
+
+// The conditions RFC 25 §3.9 raises on a store while a direction of it is
+// unhealthy, and their constant details.
+const (
+	condStorePutUnhealthy = "store_put_unhealthy"
+	condStoreGetUnhealthy = "store_get_unhealthy"
+)
+
+// storeConditions is each direction's condition, in the order StoreHealth
+// appends them.
+var storeConditions = [...]struct {
+	dir          remote.Direction
+	name, detail string
+}{
+	{remote.DirPut, condStorePutUnhealthy, "the syncer refuses uploads to the store until its put probes pass"},
+	{remote.DirGet, condStoreGetUnhealthy, "the syncer refuses fetches from the store until its get probes pass"},
+}
+
+// StoreHealth publishes RFC 25 §3.9's store_put_unhealthy and store_get_unhealthy for each
+// store stores yields, from its flow's Health in each direction.
+//
+// Any open flow on a store reports that store's health, so the caller picks
+// one per store and names the store's subject; the conditions carry the flow's
+// Health error as their cause. stores is ranged again at every evaluation.
+func StoreHealth(stores iter.Seq2[health.Subject, syncer.Flow]) health.Source {
+	return &storeHealth{stores}
+}
+
+// storeHealth is a pointer source: the evaluator removes a source by ==, and
+// a struct holding a func is not comparable.
+type storeHealth struct {
+	stores iter.Seq2[health.Subject, syncer.Flow]
+}
+
+func (s *storeHealth) Conditions(dst []health.Condition) []health.Condition {
+	for sub, f := range s.stores {
+		for _, c := range storeConditions {
+			if err := f.Health(c.dir); err != nil {
+				dst = append(dst, health.Condition{Name: c.name, Subject: sub, Cause: err, Detail: c.detail})
+			}
+		}
+	}
+	return dst
 }
