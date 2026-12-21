@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -66,14 +65,9 @@ func benchB5Mixed(b *testing.B) {
 // waits on it for an event. The fsync rate the writers reached is reported.
 func benchB5MixedWith(b *testing.B, k int) {
 	n := benchWriters + k
-	c := composeBenchOn(
-		b,
-		n,
-		benchExistenceAge,
-		0,
-		journal.Settings{SpareTarget: benchSpares + k},
-		nil,
-	)
+	settings := benchSettledSettings
+	settings.SpareTarget += k
+	c := composeBenchOn(b, n, benchExistenceAge, 0, settings, nil)
 	ctx := b.Context()
 
 	// Only the appenders' file records are counted as their commits: the
@@ -95,6 +89,11 @@ func benchB5MixedWith(b *testing.B, k int) {
 	}); err != nil {
 		b.Fatalf("bench: the content to overwrite: %v", err)
 	}
+
+	// Best effort: a timed append that takes a spare, at a stream's first write
+	// or at a roll, can set the pool to work again, and that work is part of
+	// what the run measures.
+	c.settlePool(b)
 
 	var (
 		writes, fsyncs []time.Duration
