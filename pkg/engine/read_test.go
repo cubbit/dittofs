@@ -121,9 +121,9 @@ func TestAReadOutOfRangeIsInvalid(t *testing.T) {
 // Every row of the resolution table, over a stub covering lookup of a file
 // the journal holds nothing of, read as of the attach floor: only a hole or a
 // zero ref reads as zeros, an uncarved run the journal answered for is lost,
-// so is a carved one naming no chunk location, past the end a short read, and an uncarved run
-// whose applied or overwrite version is above asOf is asked again. Each read
-// is counted once, by its outcome.
+// so is a carved one naming no chunk location, past the end a short read,
+// and an uncarved run whose applied or overwrite version is above asOf is
+// asked again. Each read is counted once, by its outcome.
 func TestReadResolutionTable(t *testing.T) {
 	above := entity.VersionOf(unitLimit - 1)
 	span := func(off, n int64, c entity.Class) entity.Span {

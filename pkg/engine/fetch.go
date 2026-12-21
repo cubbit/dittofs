@@ -151,24 +151,17 @@ func (r *reader) fetch(ctx context.Context, carved []part, off int64, dst []byte
 // nothing fills the journal from a fetch yet. Ask the journal first for what
 // a fill left once fetched chunks fill it.
 func (r *reader) fetchBlock(ctx context.Context, g *blockFetch, carved []part, errs []error, off int64, dst []byte) {
-	want := g.want
-	for first := true; ; first = false {
-		left, retry := r.fetchOnce(ctx, g, want, carved, errs, off, dst)
-		if len(left) == 0 {
-			return
-		}
-		if !retry || !first {
-			return
-		}
-		want = left
+	if left := r.fetchOnce(ctx, g, g.want, true, carved, errs, off, dst); left != nil {
+		r.fetchOnce(ctx, g, left, false, carved, errs, off, dst)
 	}
 }
 
 // fetchOnce runs one fetch of want from block g under its own engine.fetch
 // span, copying each chunk into the parts of dst it fills before the next
-// iteration, since its bytes are borrowed until then. It answers the chunks
-// still wanted and whether to fetch them again; when it answers none to fetch
-// again, every part of g left unfilled has its error. Each part's ref covers
+// iteration, since its bytes are borrowed until then. When again allows and
+// the fetch ended in a way worth fetching again, it answers the chunks still
+// wanted and leaves their parts unfilled; otherwise it answers nil, every
+// part of g left unfilled having its error. Each part's ref covers
 // the part exactly and skips no negative count (partErr), so a chunk shorter
 // than the ref's skip and length is the one bound left: it fails that part
 // corrupt, with nothing copied.
@@ -176,7 +169,7 @@ func (r *reader) fetchBlock(ctx context.Context, g *blockFetch, carved []part, e
 // decision: each fetch opens its own engine.fetch span, never a link to the
 // span of a fetch it joined, since the syncer joins fetches inside and
 // reports no join. Link them once it does.
-func (r *reader) fetchOnce(ctx context.Context, g *blockFetch, want []remote.ChunkRange, carved []part, errs []error, off int64, dst []byte) (left []remote.ChunkRange, retry bool) {
+func (r *reader) fetchOnce(ctx context.Context, g *blockFetch, want []remote.ChunkRange, again bool, carved []part, errs []error, off int64, dst []byte) []remote.ChunkRange {
 	var bytes int64
 	length := make(map[entity.ChunkHash]int64, len(want))
 	for _, w := range want {
@@ -211,12 +204,14 @@ func (r *reader) fetchOnce(ctx context.Context, g *blockFetch, want []remote.Chu
 			errs[i] = nil
 		}
 	}
+	var left []remote.ChunkRange
 	for _, w := range want {
 		if slices.ContainsFunc(g.byHash[w.Hash], func(i int) bool { return errs[i] == errNotYielded }) {
 			left = append(left, w)
 		}
 	}
 	var out error // the fetch's outcome, which its span ends with
+	retry := false
 	if len(left) > 0 {
 		out = fmt.Errorf("block %v's fetch ended without a chunk it was asked for: %w", g.name, vfserr.ErrCorrupt)
 		if ended != nil {
@@ -230,15 +225,15 @@ func (r *reader) fetchOnce(ctx context.Context, g *blockFetch, want []remote.Chu
 		}
 	}
 	end(out)
-	if len(left) > 0 && retry {
-		return left, true // its parts stay unfilled until the next fetch
+	if retry && again {
+		return left
 	}
 	for _, i := range g.parts {
 		if errs[i] == errNotYielded {
 			errs[i] = out
 		}
 	}
-	return left, false
+	return nil
 }
 
 // fetchErr is a read's answer for err, the error that ended a fetch, ctxErr

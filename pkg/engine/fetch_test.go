@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"iter"
 	"log/slog"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -47,6 +48,10 @@ const (
 	nonceLen        = 16       // a block's nonce
 	nonceCounterAt  = 8        // where the rig's put counter sits in it
 	dataKeyLen      = 32       // the aes-gcm data key
+	hashLen         = 32       // a chunk ID and a block name
+
+	// rigTick is how far advancing moves the syncer's clock per poll.
+	rigTick = 100 * time.Millisecond
 )
 
 // rigVersion is the version the rig commits existence and refs at: below
@@ -80,7 +85,6 @@ type remoteRig struct {
 // rigOpts is what a test asks of newRemote.
 type rigOpts struct {
 	encrypt bool                                // the chain encrypts under RFC 5's in-memory provider
-	deps    func(*engine.Deps)                  // changes the engine's Deps before New
 	content func(engine.Content) engine.Content // wraps the engine's content view
 }
 
@@ -94,9 +98,6 @@ func newRemote(t *testing.T, o rigOpts) *remoteRig {
 			d.Content = o.content(d.Content)
 		}
 	}}
-	if o.deps != nil {
-		deps = append(deps, o.deps)
-	}
 	r.unit = newUnitWith(t, unitConfig{deps: deps, kv: func(db kv.KV) kv.KV { r.db = db; return db }})
 	r.ns = r.nsOf(t, r.share.ID)
 	ctx := t.Context()
@@ -175,7 +176,7 @@ func (r *remoteRig) censusOf(_ context.Context, name remote.Name) ([]transform.E
 func (r *remoteRig) put(t *testing.T, chunks [][]byte) (entity.BlockName, []metadata.ChunkAt, int64) {
 	t.Helper()
 	cs := make([]remote.Chunk, len(chunks))
-	ids := make([][32]byte, len(chunks))
+	ids := make([][hashLen]byte, len(chunks))
 	for i, b := range chunks {
 		ids[i] = chunkID(b)
 		cs[i] = remote.Chunk{Hash: ids[i], Bytes: b}
@@ -236,6 +237,13 @@ type cref struct {
 // never held the bytes. It answers the block's chunk records.
 func (r *remoteRig) carve(t *testing.T, s entity.ShareID, f entity.FileID, chunks [][]byte, refs ...cref) (entity.BlockName, []metadata.ChunkAt) {
 	t.Helper()
+	return r.carveAs(t, s, f, chunks, nil, refs...)
+}
+
+// carveAs is carve with the block's commit changed by edit before it is
+// committed, as a store holding wrong records would answer.
+func (r *remoteRig) carveAs(t *testing.T, s entity.ShareID, f entity.FileID, chunks [][]byte, edit func(*metadata.BlockCommit), refs ...cref) (entity.BlockName, []metadata.ChunkAt) {
+	t.Helper()
 	name, at, size := r.put(t, chunks)
 	ctx := t.Context()
 	ns := r.nsOf(t, s)
@@ -252,10 +260,14 @@ func (r *remoteRig) carve(t *testing.T, s entity.ShareID, f entity.FileID, chunk
 			uniq = append(uniq, a)
 		}
 	}
-	res, err := r.fs.Store.Content().Commit(ctx, metadata.BlockCommit{
+	bc := metadata.BlockCommit{
 		Namespace: ns, Name: name, Size: size, Chunks: uniq,
 		Files: []metadata.FileCommit{{Share: s, File: f, Refs: crs}},
-	})
+	}
+	if edit != nil {
+		edit(&bc)
+	}
+	res, err := r.fs.Store.Content().Commit(ctx, bc)
 	if err != nil || len(res[f]) == 0 {
 		t.Fatalf("Commit the refs of %v: %v, %v", f, res, err)
 	}
@@ -311,6 +323,16 @@ func (r *remoteRig) dropChunk(t *testing.T, h entity.ChunkHash, block entity.Blo
 // fetches is engine_fetches_total{shape="chunks"}.
 func (r *remoteRig) fetches() int64 { return r.e.Stats().Fetches["chunks"] }
 
+// holdGet holds every get of block name, every block's when name is zero,
+// until release closes; held closes once the first such get arrives. The
+// hold ends at the test's end too, as its context does.
+func (r *remoteRig) holdGet(name remote.Name) (held <-chan struct{}, release chan struct{}) {
+	h, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	r.w.Inject(memory.Rule{Op: "get", Name: name, When: func(memory.Match) bool { once.Do(func() { close(h) }); return true }}, memory.Hold(0, release))
+	return h, release
+}
+
 // advancing runs read while it advances the syncer's clock, so the syncer's
 // backoffs between retries elapse, and answers read's result once it returns.
 func (r *remoteRig) advancing(t *testing.T, read func() (int, error)) (int, error) {
@@ -324,16 +346,16 @@ func (r *remoteRig) advancing(t *testing.T, read func() (int, error)) (int, erro
 		n, err := read()
 		done <- result{n, err}
 	}()
-	backstop := time.After(time.Minute)
+	stop := time.After(bound)
 	for {
 		select {
 		case res := <-done:
 			return res.n, res.err
-		case <-backstop:
-			t.Fatal("the read did not return within a minute of the syncer's clock moving")
+		case <-stop:
+			t.Fatalf("the read did not return within %v of the syncer's clock moving", bound)
 		default:
 		}
-		r.clock.Advance(100 * time.Millisecond)
+		r.clock.Advance(rigTick)
 		time.Sleep(time.Millisecond) // a polling loop's pause: the read's return is the condition
 	}
 }
@@ -348,9 +370,9 @@ func payload(n int, seed byte) []byte {
 	return p
 }
 
-func chunkID(plain []byte) [32]byte { return sha256.Sum256(plain) }
+func chunkID(plain []byte) [hashLen]byte { return sha256.Sum256(plain) }
 
-func blockName(nonce [16]byte, chainID [32]byte, ids [][32]byte) remote.Name {
+func blockName(nonce [nonceLen]byte, chainID [hashLen]byte, ids [][hashLen]byte) remote.Name {
 	h := sha256.New()
 	h.Write(nonce[:])
 	h.Write(chainID[:])
@@ -586,8 +608,8 @@ func TestAChunkSeveralRefsNameIsAskedOnce(t *testing.T) {
 	if !bytes.Equal(dst, bytes.Repeat(c, 4)) {
 		t.Error("a ref's bytes differ from the chunk: it was copied to fewer spans than name it")
 	}
-	if got := r.flow.asked(); len(got) != 1 || len(got[0]) != 1 {
-		t.Errorf("fetched %v, want one fetch asking for the chunk once", got)
+	if got := r.flow.asked(); r.fetches() != 1 || len(got) != 1 || len(got[0]) != 1 {
+		t.Errorf("%d fetches asking %v, want one fetch asking for the chunk once", r.fetches(), got)
 	}
 }
 
@@ -638,13 +660,9 @@ func TestTheFetchesOfOneReadRunAtOnce(t *testing.T) {
 		_, err := r.e.Read(t.Context(), r.share.ID, f, 0, dst)
 		done <- err
 	}()
-	select {
-	case <-both:
-	case <-time.After(time.Minute): // backstop: both gets arrive at once unless fetched in turn
-		t.Fatal("the second block's get never arrived while the first was held: the fetches ran one after another")
-	}
+	within(t, "the second block's get did not arrive while the first was held: the fetches ran one after another", both)
 	close(release)
-	if err := <-done; err != nil || !bytes.Equal(dst, slices.Concat(c0, c1)) {
+	if err := within(t, "the read did not return once released", done); err != nil || !bytes.Equal(dst, slices.Concat(c0, c1)) {
 		t.Errorf("Read = %v; want both blocks' bytes", err)
 	}
 }
@@ -654,10 +672,8 @@ func TestTheFetchesOfOneReadRunAtOnce(t *testing.T) {
 func TestAReadCancelledDuringItsFetchAnswersCanceled(t *testing.T) {
 	r := newRemote(t, rigOpts{})
 	f, _, _, _ := r.carvedFile(t, "cancel", payload(4*kib, 9))
-	held, release := make(chan struct{}), make(chan struct{})
+	held, release := r.holdGet(remote.Name{})
 	defer close(release)
-	var once sync.Once
-	r.w.Inject(memory.Rule{Op: "get", When: func(memory.Match) bool { once.Do(func() { close(held) }); return true }}, memory.Hold(0, release))
 
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
@@ -665,9 +681,9 @@ func TestAReadCancelledDuringItsFetchAnswersCanceled(t *testing.T) {
 		_, err := r.e.Read(ctx, r.share.ID, f, 0, make([]byte, 4*kib))
 		done <- err
 	}()
-	<-held
+	within(t, "the read's get did not arrive", held)
 	cancel()
-	if err := <-done; !errors.Is(err, context.Canceled) || errors.Is(err, vfserr.ErrUnavailable) {
+	if err := within(t, "the cancelled read did not return", done); !errors.Is(err, context.Canceled) || errors.Is(err, vfserr.ErrUnavailable) {
 		t.Errorf("Read = %v, want context.Canceled and never ErrUnavailable", err)
 	}
 }
@@ -679,25 +695,23 @@ func TestAReadPastItsDeadlineFailsUnavailable(t *testing.T) {
 	r := newRemote(t, rigOpts{})
 	f, _, _, _ := r.carvedFile(t, "deadline", payload(4*kib, 10))
 
-	ctx := enginetest.ClockDeadline{Context: t.Context(), At: r.clock.Now()}
+	ctx := enginetest.ClockDeadline{Context: t.Context(), At: r.unit.clock.Now()}
 	_, err := r.e.Read(ctx, r.share.ID, f, 0, make([]byte, 4*kib))
 	if !errors.Is(err, vfserr.ErrUnavailable) || errors.Is(err, vfserr.ErrLost) || r.fetches() != 0 {
 		t.Errorf("Read past its deadline = %v after %d fetches, want ErrUnavailable with none", err, r.fetches())
 	}
 
-	held, release := make(chan struct{}), make(chan struct{})
+	held, release := r.holdGet(remote.Name{})
 	defer close(release)
-	var once sync.Once
-	r.w.Inject(memory.Rule{Op: "get", When: func(memory.Match) bool { once.Do(func() { close(held) }); return true }}, memory.Hold(0, release))
 	ec := &endingCtx{Context: t.Context(), done: make(chan struct{})}
 	done := make(chan error, 1)
 	go func() {
 		_, err := r.e.Read(ec, r.share.ID, f, 0, make([]byte, 4*kib))
 		done <- err
 	}()
-	<-held
+	within(t, "the read's get did not arrive", held)
 	ec.end(context.DeadlineExceeded)
-	if err := <-done; !errors.Is(err, vfserr.ErrUnavailable) || errors.Is(err, vfserr.ErrLost) {
+	if err := within(t, "the read whose deadline ended did not return", done); !errors.Is(err, vfserr.ErrUnavailable) || errors.Is(err, vfserr.ErrLost) {
 		t.Errorf("Read whose deadline ended during its get = %v, want ErrUnavailable, not ErrLost", err)
 	}
 }
@@ -838,15 +852,13 @@ func TestAHeldColdReadDoesNotHoldAnotherShares(t *testing.T) {
 	r.exist(t, b, fb, 0, 4*kib)
 	r.carve(t, b, fb, [][]byte{cb}, cref{n: 4 * kib})
 
-	held, release := make(chan struct{}), make(chan struct{})
-	var once sync.Once
-	r.w.Inject(memory.Rule{Op: "get", Name: remote.Name(blockA), When: func(memory.Match) bool { once.Do(func() { close(held) }); return true }}, memory.Hold(0, release))
+	held, release := r.holdGet(remote.Name(blockA))
 	doneA := make(chan error, 1)
 	go func() {
 		_, err := r.e.Read(t.Context(), r.share.ID, fa, 0, make([]byte, 4*kib))
 		doneA <- err
 	}()
-	<-held
+	within(t, "share A's get did not arrive", held)
 
 	doneB := make(chan error, 1)
 	dst := make([]byte, 4*kib)
@@ -854,16 +866,42 @@ func TestAHeldColdReadDoesNotHoldAnotherShares(t *testing.T) {
 		_, err := r.e.Read(t.Context(), b, fb, 0, dst)
 		doneB <- err
 	}()
-	select {
-	case err := <-doneB:
-		if err != nil || !bytes.Equal(dst, cb) {
-			t.Errorf("share B's read = %v; want its bytes", err)
-		}
-	case <-time.After(time.Minute): // backstop: B's read shares nothing A's holds
-		t.Error("share B's read did not return while share A's get was held")
+	if err := within(t, "share B's read did not return while share A's get was held", doneB); err != nil || !bytes.Equal(dst, cb) {
+		t.Errorf("share B's read = %v; want its bytes", err)
 	}
 	close(release)
-	if err := <-doneA; err != nil {
+	if err := within(t, "share A's read did not return once released", doneA); err != nil {
 		t.Errorf("share A's read = %v once released", err)
+	}
+}
+
+// A carved span whose chunk location cannot lie inside its block fails the
+// read corrupt with no fetch: a negative position or length, a position and
+// length that overflow, and a body past its block's encoded size, each as
+// block metadata recorded it.
+func TestABadChunkLocationIsCorruptWithNoFetch(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		edit func(*metadata.BlockCommit)
+	}{
+		{"negative position", func(bc *metadata.BlockCommit) { bc.Chunks[0].Position = -1 }},
+		{"negative length", func(bc *metadata.BlockCommit) { bc.Chunks[0].Length = -1 }},
+		{"overflow", func(bc *metadata.BlockCommit) { bc.Chunks[0].Position, bc.Chunks[0].Length = math.MaxInt64-1, 2 }},
+		{"past the block", func(bc *metadata.BlockCommit) { bc.Size = bc.Chunks[0].Position + bc.Chunks[0].Length - 1 }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRemote(t, rigOpts{})
+			f := r.x.Create(t, "bad")
+			r.exist(t, r.share.ID, f, 0, 4*kib)
+			r.carveAs(t, r.share.ID, f, [][]byte{payload(4*kib, 20)}, c.edit, cref{n: 4 * kib})
+
+			dst := fill(4*kib, 0xFF)
+			if n, err := r.e.Read(t.Context(), r.share.ID, f, 0, dst); n != 0 || !errors.Is(err, vfserr.ErrCorrupt) {
+				t.Errorf("Read = %d, %v; want 0 and ErrCorrupt", n, err)
+			}
+			if got := r.fetches(); got != 0 {
+				t.Errorf("fetches = %d, want 0", got)
+			}
+		})
 	}
 }

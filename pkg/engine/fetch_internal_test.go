@@ -14,8 +14,9 @@ import (
 )
 
 // A carved part is refused before any fetch when its span cannot be read
-// from its chunk: lost with no location; corrupt when its location has a
-// negative field, overflows or passes its block, or when its ref does not
+// from its chunk: lost with no location; corrupt when its location names no
+// block or no bytes, has a negative field, overflows or passes its block, or
+// when its ref does not
 // cover the part exactly or skips a negative count. A part a store answered
 // right passes.
 func TestPartErr(t *testing.T) {
@@ -34,6 +35,8 @@ func TestPartErr(t *testing.T) {
 		{"negative position", func(p *part) { p.sp.Loc.Position = -1 }, vfserr.ErrCorrupt},
 		{"negative length", func(p *part) { p.sp.Loc.Length = -1 }, vfserr.ErrCorrupt},
 		{"negative block size", func(p *part) { p.sp.Loc.BlockSize = -1 }, vfserr.ErrCorrupt},
+		{"no block", func(p *part) { p.sp.Loc.Block = entity.BlockName{} }, vfserr.ErrCorrupt},
+		{"no bytes", func(p *part) { p.sp.Loc.Length = 0 }, vfserr.ErrCorrupt},
 		{"position and length overflow", func(p *part) { p.sp.Loc.Position, p.sp.Loc.Length = math.MaxInt64-1, 2 }, vfserr.ErrCorrupt},
 		{"past the block", func(p *part) { p.sp.Loc.Position = blockSize - 1 }, vfserr.ErrCorrupt},
 		{"a ref starting after the part", func(p *part) { p.sp.Ref.Offset++; p.sp.Ref.Length-- }, vfserr.ErrCorrupt},
@@ -52,12 +55,12 @@ func TestPartErr(t *testing.T) {
 }
 
 // A fetch's end maps in a fixed order, since several of these errors wrap
-// others: the read's own cancel as itself; an absent block and a destroyed
-// material lost; corruption, a malformed range included, corrupt, before any
-// transient it also wraps; throttling unavailable and never fetched again,
-// before the transient it wraps; any other transient end fetched again; and
-// everything else, a material unavailable or unknown and the deadline among
-// them, unavailable.
+// others: the read's own cancel as itself; an absent block lost, before
+// corruption; corruption, a malformed range included, corrupt, before a
+// destroyed material and any transient it also wraps; a destroyed material
+// lost; a material unavailable or unknown, and throttling, unavailable and
+// never fetched again, before the transient they wrap; any other transient
+// end fetched again; and everything else, the deadline among it, unavailable.
 func TestFetchErr(t *testing.T) {
 	both := func(a, b error) error { return fmt.Errorf("%w and %w", a, b) }
 	for _, c := range []struct {
@@ -74,6 +77,9 @@ func TestFetchErr(t *testing.T) {
 		{"corrupt and transient", both(remote.ErrTransient, remote.ErrCorrupt), nil, vfserr.ErrCorrupt, false},
 		{"material destroyed", keys.ErrMaterialDestroyed, nil, vfserr.ErrLost, false},
 		{"destroyed and transient", both(remote.ErrTransient, keys.ErrMaterialDestroyed), nil, vfserr.ErrLost, false},
+		{"not found and corrupt", both(remote.ErrCorrupt, remote.ErrNotFound), nil, vfserr.ErrLost, false},
+		{"destroyed and corrupt", both(keys.ErrMaterialDestroyed, remote.ErrCorrupt), nil, vfserr.ErrCorrupt, false},
+		{"unavailable and transient", both(remote.ErrTransient, keys.ErrMaterialUnavailable), nil, vfserr.ErrUnavailable, false},
 		{"material unavailable", keys.ErrMaterialUnavailable, nil, vfserr.ErrUnavailable, false},
 		{"material unknown", keys.ErrUnknownMaterial, nil, vfserr.ErrUnavailable, false},
 		{"throttled", remote.ErrThrottled, nil, vfserr.ErrUnavailable, false},

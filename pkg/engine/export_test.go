@@ -18,7 +18,8 @@ import (
 )
 
 // SetFlowForTest opens carved reads of share s on flow f, as offload's attach
-// will once it opens the share's flow. Call it before the share's reads.
+// will once it opens the share's flow. It sets the binding in place, so call
+// it after the share's last Bind and before its reads: a rebind drops it.
 func (e *Engine) SetFlowForTest(s entity.ShareID, f syncer.Flow) {
 	e.table()[s].flow = f
 }
