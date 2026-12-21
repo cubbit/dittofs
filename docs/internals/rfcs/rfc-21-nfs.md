@@ -3408,7 +3408,7 @@ service, before any wire suite runs:
 | §11.4 decoders fuzzed *(1 node)* | The fuzz targets above, each with its seed corpus. | a decoder that panics, or reads another version's bytes as its own |
 | §6.1 NLM against SMB *(1 node)* | An NLM lock and an SMB byte-range lock over one range of one file, in each order: assert the second refused, and an SMB write into the NLM range admitted (NFS locks are advisory) while an NFSv3 write into the SMB range is refused. | |
 | §11.4 SMB deny-write against an NFS write open *(1 node)* | An SMB client opens a file with `FILE_SHARE_READ` only and no lease; an NFSv4 client `OPEN`s it with `OPEN4_SHARE_ACCESS_WRITE`, and an NFSv3 client `WRITE`s it: assert `NFS4ERR_SHARE_DENIED` and `NFS3ERR_ACCES`. Close the SMB open: assert both then succeed. Reverse it: an NFSv4 `OPEN` with `OPEN4_SHARE_DENY_WRITE`, then an SMB `CREATE` for write: assert `STATUS_SHARING_VIOLATION`. | a deny mode enforced within one protocol only |
-| e2e | pjdfstest, pynfs, cthon04 and nfstest through dt ([RFC 29](rfc-29-test-harness.md)) are the end-to-end layer over these rows and §13's. | |
+| e2e | pjdfstest, pynfs, cthon04, nfstest and xfstests through dt ([RFC 29](rfc-29-test-harness.md)) are the end-to-end layer over these rows and §13's. | |
 
 ### 11.7 Monitoring
 
