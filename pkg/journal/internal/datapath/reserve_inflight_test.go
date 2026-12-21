@@ -17,30 +17,46 @@ import (
 // the admission's held-entry check alone leaves: plain writes admitted before a
 // Reserve, publishing after it, must not eat the entries it takes. Three plain
 // writes are parked between their grant and their publish, with an index bound
-// of exactly the three entries a reservation of one write takes; the Reserve
-// then either succeeds — and every entry of its write must still publish — or
-// is refused naming the index at Reserve. It is never admitted to fail later:
-// a reserved write refused LimitIndex part-way is the defect.
+// of the three entries a reservation of one write takes plus the two entries
+// the warm-up writes leave; the Reserve then either succeeds — and every entry
+// of its write must still publish — or is refused naming the index at Reserve.
+// It is never admitted to fail later: a reserved write refused LimitIndex
+// part-way is the defect.
 func TestReserveAhead_InFlightPlainCannotEatTheReservationsEntries(t *testing.T) {
 	cost := capacity.WriteCharge(1, testSegmentCap)
 	pieces, spares := capacity.PiecesFor(cost, 1, testSegmentCap)
 	var parkN atomic.Int32
+	var armed atomic.Bool
 	parked := make(chan struct{}, 8)
 	release := make(chan struct{})
 	c, _ := newTestCore(t, func(o *coreOptions) {
-		// The bound is exactly what the reservation of one write takes: three
-		// entries, so three plain writes in flight fill it and would starve the
-		// reservation's publish if their entries went unheld.
-		o.extentLimit = int64(pieces)
+		// The bound is the two warm-up entries plus what the reservation of
+		// one write takes: three entries, so three plain writes in flight fill
+		// it and would starve the reservation's publish if their entries went
+		// unheld.
+		o.extentLimit = int64(pieces) + 2
 		o.contentSpares = spares + 4
 		o.beforeAppend = func() {
-			if parkN.Add(1) <= int32(pieces) {
+			if armed.Load() && parkN.Add(1) <= int32(pieces) {
 				parked <- struct{}{}
 				<-release
 			}
 		}
 	})
 	s := mustShare(t, c, 1)
+	// Warm both of the core's streams: a writer on a stream's opening turn
+	// holds that turn until its write returns, so the parked writes below must
+	// not be a stream's first.
+	warmA, warmB := testFile(1), testFile(2)
+	if streamOf(c, warmA) == streamOf(c, warmB) {
+		t.Fatalf("the warm-up files share stream %d, want both of the core's streams", streamOf(c, warmA))
+	}
+	for _, f := range []core.FileID{warmA, warmB} {
+		if _, err := c.WriteAt(context.Background(), s, f, 0, []byte("w"), 1); err != nil {
+			t.Fatalf("the warm-up write of file %v: %v", f, err)
+		}
+	}
+	armed.Store(true)
 
 	var wg sync.WaitGroup
 	for i := range pieces {

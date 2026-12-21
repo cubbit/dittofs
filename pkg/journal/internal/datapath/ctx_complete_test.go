@@ -160,6 +160,7 @@ func TestAppendDomainWaitNotAbandoned(t *testing.T) {
 	t.Run("one file, two writes", func(t *testing.T) {
 		parked := make(chan struct{})
 		release := make(chan struct{})
+		var armed atomic.Bool
 		var parkN atomic.Int32
 		c, seam := newTestCore(t, func(o *coreOptions) {
 			// The parked write is the only one inside the domain — the
@@ -167,7 +168,7 @@ func TestAppendDomainWaitNotAbandoned(t *testing.T) {
 			// is arming for the first arrival alone; the second write's
 			// own arrival passes through.
 			o.beforeAppend = func() {
-				if parkN.Add(1) == 1 {
+				if armed.Load() && parkN.Add(1) == 1 {
 					close(parked)
 					<-release
 				}
@@ -179,6 +180,10 @@ func TestAppendDomainWaitNotAbandoned(t *testing.T) {
 		if !ok {
 			t.Fatal("the test core's domain table is not the file append table")
 		}
+		// Warm the stream first: a write on a fresh stream waits on the
+		// opening turn before it reaches its file's append domain.
+		warm(t, c, s, f)
+		armed.Store(true)
 		stop := releaser(t, release)
 
 		first, second := []byte("first"), []byte("second")
@@ -248,6 +253,7 @@ func TestAppendDomainWaitNotAbandoned(t *testing.T) {
 		// release.
 		parked := make(chan struct{}, 2)
 		release := make(chan struct{})
+		var armed atomic.Bool
 		var parkN atomic.Int32
 		c, seam := newTestCore(t, func(o *coreOptions) {
 			o.beforeAppend = func() {
@@ -255,7 +261,7 @@ func TestAppendDomainWaitNotAbandoned(t *testing.T) {
 				// release: each waiter is blocked below the domain, and
 				// every arrival after the release is one of the waiters,
 				// which pass through.
-				if parkN.Add(1) <= 2 {
+				if armed.Load() && parkN.Add(1) <= 2 {
 					parked <- struct{}{}
 					<-release
 				}
@@ -268,6 +274,11 @@ func TestAppendDomainWaitNotAbandoned(t *testing.T) {
 		if !ok {
 			t.Fatal("the test core's domain table is not the file append table")
 		}
+		// Warm both streams first: a write on a fresh stream waits on the
+		// opening turn before it reaches its file's append domain.
+		warm(t, c, s0, a)
+		warm(t, c, s1, b)
+		armed.Store(true)
 		stop := releaser(t, release)
 
 		type pair struct {

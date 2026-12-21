@@ -9,6 +9,10 @@ import (
 // SetSyncAtGapHook sets the hook in SyncAt between its checks and its sync.
 func SetSyncAtGapHook(f func()) { syncAtGapHook = f }
 
+// SetOpenWaitHook sets the instance's hook where BeginOpen parks a writer on
+// the opening turn, holding openMu. The hook must not block or call back.
+func (s *Stream) SetOpenWaitHook(f func()) { s.openWaitHook = f }
+
 // SetRollTakeHook sets the instance's hook between the roll's spare take and
 // its read of the old segment: the staging a racing seal needs.
 func (s *Stream) SetRollTakeHook(f func()) { s.rollTakeHook = f }

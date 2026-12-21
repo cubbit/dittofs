@@ -217,10 +217,13 @@ func (h *Handle) Reserve(n int64, writes int) (*Reservation, error) {
 // no byte written. It does not draw on the headroom, but once less than half
 // the headroom remains it is refused with a NoSpaceError naming
 // LimitHeadroom, so what remains serves the records that return space. A
-// write through a Reservation is exempt.
+// write through a Reservation is exempt. A write whose stream another write is
+// opening waits for that opening write to finish before it takes its file's
+// append domain; once a refusal is reached, it is still returned at once.
 //
-// It takes the file append domain, in which its version is assigned, then
-// capacity, the file index and the segment's append domain.
+// It waits for the opening write of a fresh stream first, then takes the file
+// append domain, in which its version is assigned, then capacity, the file
+// index and the segment's append domain.
 func (h *Handle) WriteAt(ctx context.Context, id FileID, off int64, p []byte, mtime int64) (Version, error) {
 	return h.j.core.WriteAt(ctx, h.s, id, off, p, mtime)
 }
@@ -293,8 +296,10 @@ func (h *Handle) ReadAt(ctx context.Context, id FileID, off int64, p []byte) (n 
 // after asOf, the change version ReadAt returned. It reserves its record bytes
 // as WriteAt does, refused by a NoSpaceError naming LimitShare, LimitJournal,
 // LimitIndex or LimitSpare, and, like WriteAt, by one naming LimitHeadroom
-// once less than half the headroom remains. Its absence check and its write are one step in
-// the file append domain, atomic with respect to WriteAt on the same file.
+// once less than half the headroom remains. A fill whose stream another write
+// is opening waits for that opening write to finish before it checks for gaps
+// and reserves, as WriteAt does. Its absence check and its write are one step
+// in the file append domain, atomic with respect to WriteAt on the same file.
 func (h *Handle) Fill(ctx context.Context, id FileID, off int64, p []byte, asOf Version, v Version) error {
 	return h.j.core.Fill(ctx, h.s, id, off, p, asOf, v)
 }
