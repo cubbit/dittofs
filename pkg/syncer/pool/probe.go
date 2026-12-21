@@ -161,9 +161,9 @@ func (g *group) drain() {
 //
 // decision: two refused prefixes under one key are not told apart from a
 // key-wide outage: the called store's failure is checked on one member only,
-// whose refusal then counts for the group, so a third member a shared turn
-// left unhealthy stays held, with the checked store's cause, while both
-// prefixes refuse. Check the next sound member too before a failed check
+// whose refusal then counts for the group, so a third member is turned, or
+// held if a shared turn left it unhealthy, with the checked store's cause,
+// while both prefixes refuse. Check the next sound member too before a failed check
 // counts if keys sharing a probe are seen with more than one prefix refused.
 //
 // decision: a store singled out here stays unhealthy until an own probe of
