@@ -135,7 +135,7 @@ cited by number and title and not copied, as #5795 amends rules 3 and 7.
 | rule 6, known failures shrink | none | `unit` and `integration` keep no `known.yaml`; each test lands green with the subtask that makes it pass |
 | rule 7, v2 ignores v1, and imports only what RFC 0 §1.2 allows | all | nothing from `develop`'s `pkg/block/remote/s3`; `pkg/remote/s3` imports `pkg/remote` and `aws-sdk-go-v2` only, its clock and random source unexported (D9) and its recorder its own (D10); its tests import `s3fault`, `remotetest`, `pkg/sim` and `internal/prof`. E1's import walk covers the files without change |
 | rule 8, real dependencies for properties of those dependencies ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T5.2 to T5.5 | LocalStack 4.13.1 for what the service enforces, stores and reports; every bucket setting applied for real on a `FreshBucket`; a measured service's behaviour by E3's compositions; a setting LocalStack cannot hold goes to E9, never pretended. `Health`'s read-only row tests what the store does with a refused put, not a property of the service, so a scripted refusal serves (D12) |
-| rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T5.1 to T5.4 | RFC 4's `decision:` notes at their code sites: versioning refused on every namespace store (§8 item 4) at the versioning judgement (T5.1); conditional put measured and never sent (§4.3) and the fixed re-list bound (C.4) at step 4 (T5.3); the open calling the service outside the syncer (§4.15) at the check's entry (T5.4). The plan's own: `immutable` refused naming its caller, at `Open` (T5.4). This epic's: D5's `decision:` on a disabled rule (T5.1) and D6's `ponytail:` on the largest-block proof (T5.2) |
+| rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T5.1 to T5.4 | RFC 4's `decision:` notes at their code sites: versioning refused on every namespace store (§8 item 4) at the versioning judgement (T5.1); conditional put measured and never sent (§4.3) and the fixed re-list bound (C.4) at step 4 (T5.3); the open calling the service outside the syncer (§4.15) at the check's entry (T5.4). The plan's own: `immutable` refused naming its caller, at `Open` (T5.4). This epic's: D5's `decision:` on a disabled rule (T5.1) and D6's `decision:` on the once-per-client largest-block proof (T5.2) |
 | rule 10, a test must be able to fail ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | all | each test names the break it catches; no test asserts a fault's own answer, only the check's verdict on it |
 | rule 11, a symbol is exported only if the RFC's interface uses it | T5.4 | the exported additions are D2's: `Claim` and `Open`'s second result, `ClientConfig.MaxBlockSize`, and the recorder's `Capability` method, which E7's content wiring implements. Features, judgements, steps, the clock, the random source and the refusal stay unexported |
 | rule 12, each subtask creates only what it declares | all | each file lands with its first caller, named in its subtask; the recorder gains `Capability` with the open that calls it |
@@ -320,9 +320,10 @@ row's work is shared, the other part's owner is named.
   The object of `MaxBlockSize` bytes comes from a seeded generator: one pass computes its CRC32C
   or MD5, a second streams it to the put, so the check never holds the block (RFC 3 §2.2). Since a
   digest is trusted only at the size proved, the store's `Put` refuses a `size` above `MaxBlockSize`
-  with `ErrInvalid` and no request. A `ponytail:` marker names the ceiling: two puts of the largest
-  block per open, a few MiB at the defaults; prove once per client if opens of many namespaces on
-  one configuration show it. Prior art: none needed.
+  with `ErrInvalid` and no request. The proof runs once per client, not per open: put integrity is
+  a property of the endpoint, bucket and credential a client is built from, so the first open on a
+  client to prove it keeps the choice, every later open takes it, and a proof that fails or finds
+  integrity missing is not kept. Prior art: none needed.
 - **D7. The class read back.** A get that reports no class reads as `STANDARD`, since AWS sends no
   `x-amz-storage-class` header for it. The reported class must equal the pinned one and be on
   E7's D4 allowlist of classes needing no restore (RFC 4 C.1), so `GLACIER`, `DEEP_ARCHIVE` and a
@@ -432,7 +433,7 @@ pkg/remote/s3/
   CRC32C, then `Content-MD5`, each wrong one followed by a get of its key expecting `404`; the
   rejection's status and code recorded into `choice`; the ETag proof with a known body and a wrong
   `Content-MD5`; the largest-block proof of the chosen mechanism from D6's generator, with its
-  `ponytail:`. Consumed by T5.4.
+  `decision:`. Consumed by T5.4.
 - **Acceptance criteria:**
   - On LocalStack 4.13.1, CRC32C is chosen with `400 BadDigest` recorded.
   - Under E3's Scaleway composition, CRC32C is chosen with `400 InvalidRequest` recorded; under its
@@ -449,7 +450,7 @@ pkg/remote/s3/
   put read back absent or stored through `FreshBucket`'s `Admin` client (catches "rejected"
   inferred from the status alone, R8). In `s3-allocs`: bytes allocated at `MaxBlockSize` 1 MiB and
   8 MiB equal within E4's slack (catches the block buffered, D6). Doubles: E3's transport (kind 3).
-- **Rules:** rule 4: the allocation bound in `s3-allocs`; rule 9: D6's `ponytail:`.
+- **Rules:** rule 4: the allocation bound in `s3-allocs`; rule 9: D6's `decision:`.
 
 ### T5.3 Reads, deletes and listings
 
