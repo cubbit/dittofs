@@ -53,17 +53,18 @@ func newScore() *cobra.Command {
 				}
 				args = []string{run}
 			}
-			current, currentDirs, err := readRuns(dir, args, cmd.ErrOrStderr())
+			current, err := readRuns(dir, args, cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
 			var prev []report.Run
 			switch {
 			case len(previous) > 0:
-				prev, _, err = readRuns(dir, previous, cmd.ErrOrStderr())
+				prevOnDisk, err := readRuns(dir, previous, cmd.ErrOrStderr())
 				if err != nil {
 					return err
 				}
+				prev = runValues(prevOnDisk)
 				if !history.HasConformance(prev) {
 					_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "no previous conformance result: the runs given have none")
 					prev = nil
@@ -78,8 +79,8 @@ func newScore() *cobra.Command {
 					prev = nil
 				}
 			}
-			rep := history.ScorePlanned(current, prev, planned)
-			applyCheckDetails(current, currentDirs, &rep)
+			rep := history.ScorePlanned(runValues(current), prev, planned)
+			applyCheckDetails(current, &rep)
 			rep.Link = link
 			if mdFile != "" {
 				f, err := os.Create(mdFile)
@@ -129,17 +130,29 @@ func validLink(s string) bool {
 // readRuns reads each run named, by its directory name in results or its path.
 // A run that can't be read is skipped with a warning, as the baseline is: one
 // lost artifact must not stop the score.
-func readRuns(results string, names []string, warn io.Writer) ([]report.Run, map[string]string, error) {
-	runs := make([]report.Run, 0, len(names))
-	dirs := make(map[string]string, len(names))
+// runOnDisk is a run read from a results directory.
+type runOnDisk struct {
+	Run report.Run
+	Dir string
+}
+
+func runValues(runs []runOnDisk) []report.Run {
+	out := make([]report.Run, len(runs))
+	for i := range runs {
+		out[i] = runs[i].Run
+	}
+	return out
+}
+
+func readRuns(results string, names []string, warn io.Writer) ([]runOnDisk, error) {
+	runs := make([]runOnDisk, 0, len(names))
 	for _, name := range names {
 		dir, err := runDir(results, name)
 		if err == nil {
 			var r report.Run
 			r, err = report.Read(dir)
 			if err == nil {
-				runs = append(runs, r)
-				dirs[r.Name] = dir
+				runs = append(runs, runOnDisk{Run: r, Dir: dir})
 				continue
 			}
 		}
@@ -148,16 +161,16 @@ func readRuns(results string, names []string, warn io.Writer) ([]report.Run, map
 	// A run's name begins with the time it started, so this is oldest first;
 	// Score merges a cell from the last run that has it.
 	if len(runs) == 0 && len(names) > 0 {
-		return nil, nil, fmt.Errorf("no run could be read from %s", strings.Join(names, ", "))
+		return nil, fmt.Errorf("no run could be read from %s", strings.Join(names, ", "))
 	}
-	slices.SortFunc(runs, func(a, b report.Run) int { return strings.Compare(a.Name, b.Name) })
-	return runs, dirs, nil
+	slices.SortFunc(runs, func(a, b runOnDisk) int { return strings.Compare(a.Run.Name, b.Run.Name) })
+	return runs, nil
 }
 
 // applyCheckDetails names why a failed nightly check failed, from the latest
 // run's cell log, falling back to the cell's note. A missing or unreadable log
 // never stops the score.
-func applyCheckDetails(runs []report.Run, dirs map[string]string, rep *history.Report) {
+func applyCheckDetails(runs []runOnDisk, rep *history.Report) {
 	for _, check := range rep.Checks {
 		if check.Result != report.Failed {
 			continue
@@ -166,10 +179,10 @@ func applyCheckDetails(runs []report.Run, dirs map[string]string, rep *history.R
 		var dir string
 		found := false
 		for _, r := range runs {
-			for _, c := range r.Cells {
+			for _, c := range r.Run.Cells {
 				if c.Name == check.Name {
 					cell = c
-					dir = dirs[r.Name]
+					dir = r.Dir
 					found = true
 				}
 			}

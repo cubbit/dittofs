@@ -137,8 +137,6 @@ func TestClassifyReport(t *testing.T) {
 		{"new", render([]string{"p\tA", "p\tB", "p\tC"}, []string{"p\tA"}), 2, 0},
 		{"stale", render([]string{"p\tA"}, []string{"p\tA", "p\tB"}), 0, 1},
 		{"both", render([]string{"p\tA", "p\tB"}, []string{"p\tA", "p\tC", "p\tD"}), 1, 2},
-		{"retry keeps the later report", append(render([]string{"p\tA", "p\tB"}, []string{"p\tA"}), render([]string{"p\tA"}, []string{"p\tA", "p\tB", "p\tC"})...), 0, 2},
-		{"retry passing clears findings", append(render([]string{"p\tA", "p\tB"}, []string{"p\tA"}), render([]string{"p\tA"}, []string{"p\tA"})...), 0, 0},
 	}
 	for _, tc := range cases {
 		add, stale := Classify(tc.log)

@@ -189,35 +189,16 @@ func reportComparison(keys, existing []string, out, errOut io.Writer) int {
 }
 
 // Classify counts the new findings and stale baseline entries in a deadcode
-// report log. A retried attempt's later report replaces the earlier attempt's
-// counts.
+// report log.
 func Classify(log []byte) (added, stale int) {
 	const none, newSection, staleSection = 0, 1, 2
-	section, last := none, none
-	fresh := true
+	section := none
 	for _, raw := range strings.Split(string(log), "\n") {
 		line := strings.TrimSpace(raw)
 		switch {
-		case strings.Contains(line, "deadcode: wire or delete new findings"):
-			section, fresh = none, true
-		case strings.HasPrefix(line, "deadcode: ok "):
-			added, stale = 0, 0
-			section, last, fresh = none, none, true
 		case strings.Contains(line, MarkerNewFindings):
-			if fresh || newSection <= last {
-				added, stale = 0, 0
-			}
-			fresh = false
-			last = newSection
-			added = 0
 			section = newSection
 		case strings.Contains(line, MarkerStaleBaseline):
-			if fresh || staleSection <= last {
-				added, stale = 0, 0
-			}
-			fresh = false
-			last = staleSection
-			stale = 0
 			section = staleSection
 		case strings.HasPrefix(line, "deadcode: "):
 			section = none
