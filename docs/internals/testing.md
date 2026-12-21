@@ -977,8 +977,8 @@ Localstack. The table comes from the registry:
 | `wpts` | SMB | `badger-s3` | none | `pr` | [`test/smb-conformance/known.yaml`](../../test/smb-conformance/known.yaml) |
 | `smbtorture` | SMB | `badger-s3` | none | `pr` | [`test/smb-conformance/smbtorture/known.yaml`](../../test/smb-conformance/smbtorture/known.yaml) |
 | `smbtorture/kerberos` | SMB | `badger-s3` | none | `merge` | [`test/smb-conformance/smbtorture/known-kerberos.yaml`](../../test/smb-conformance/smbtorture/known-kerberos.yaml) |
-| `cthon04` | NFS | `badger`, `badger-s3` | mount-options: `default`, `v3`, `v4.0`, `v4.1`, `v4.1-noac`, `v4.1-smallio` | `pr` | [`test/nfs-mount/cthon04/known.yaml`](../../test/nfs-mount/cthon04/known.yaml) |
-| `nfstest` | NFS | `badger`, `badger-s3` | mount-options: `default`, `v3`, `v4.0`, `v4.1`, `v4.1-noac`, `v4.1-smallio` | `nightly` | [`test/nfs-mount/nfstest/known.yaml`](../../test/nfs-mount/nfstest/known.yaml) |
+| `cthon04` | NFS | `badger`, `badger-s3` | mount-options: `default`, `v3`, `v3-rdirplus`, `v3-nordirplus`, `v4.0`, `v4.1`, `v4.1-noac`, `v4.1-smallio` (the two READDIR sets from `merge`) | `pr` | [`test/nfs-mount/cthon04/known.yaml`](../../test/nfs-mount/cthon04/known.yaml) |
+| `nfstest` | NFS | `badger`, `badger-s3` | mount-options: `default`, `v3`, `v3-rdirplus`, `v3-nordirplus`, `v4.0`, `v4.1`, `v4.1-noac`, `v4.1-smallio` | `nightly` | [`test/nfs-mount/nfstest/known.yaml`](../../test/nfs-mount/nfstest/known.yaml) |
 | `fs-fuzz` | none | none | none | `nightly` | [`test/fsfuzz/known-skip.yaml`](../../test/fsfuzz/known-skip.yaml) |
 | `fs-fuzz/samba` | none | none | none | `nightly` | [`test/fsfuzz/known-skip.yaml`](../../test/fsfuzz/known-skip.yaml) |
 | `fs-fuzz/knfsd` | none | none | nfs: `3` | `nightly` | [`test/fsfuzz/known-skip.yaml`](../../test/fsfuzz/known-skip.yaml) |
@@ -1060,11 +1060,12 @@ current.
 
 The other NFS suites mount with client caching and locking off, or don't mount at all. These two
 mount the way a user would, through the kernel client, once per named option set: `default` (no
-options, so NFSv4.2), `v3`, `v4.0`, `v4.1`, `v4.1-noac` and `v4.1-smallio`. A failure points at
+options, so NFSv4.2), `v3`, `v3-rdirplus` (every listing over READDIRPLUS), `v3-nordirplus` (every
+listing over plain READDIR), `v4.0`, `v4.1`, `v4.1-noac` and `v4.1-smallio`. A failure points at
 the options that caused it.
 
 - **cthon04** (Connectathon): `basic`, `general`, `special` and `lock`, on every set, one minute
-  per test. Every pull request.
+  per test. Every pull request; the two READDIR sets after a merge and nightly only.
 - **nfstest:** `posix` and `dio` on every set, `cache` on `v3`, `lock` on `v3`, `v4.0` and `v4.1`,
   and `delegation` on the v4 sets, with a second client; 20 minutes per test. Nightly.
 

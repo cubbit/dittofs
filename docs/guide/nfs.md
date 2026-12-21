@@ -529,6 +529,8 @@ and NetApp `nfstest` suites:
 |---|---|
 | `default` | none: what a plain mount picks, NFSv4.2 against DittoFS |
 | `v3` | `vers=3,tcp,mountproto=tcp,nolock` (attribute caching on) |
+| `v3-rdirplus` | `v3` + `rdirplus=force`: every listing over READDIRPLUS (Linux 6.15 and later) |
+| `v3-nordirplus` | `v3` + `nordirplus`: every listing over plain READDIR |
 | `v4.0` | `vers=4.0` |
 | `v4.1` | `vers=4.1` |
 | `v4.1-noac` | `vers=4.1,noac` |

@@ -1,7 +1,7 @@
 # nfstest knfsd baseline
 #
 # Runs nfstest against the Linux kernel's NFS server as the nightly's nfstest cells run it
-# against DittoFS: the same six mount-option sets, one job each, the same modules and flags
+# against DittoFS: the same mount-option sets, one job each, the same modules and flags
 # (test/nfs-mount/nfstest/tests.txt), the flake's nfstest package, and the same runner label,
 # so the same kernel client. It uploads each set's results and
 # test/nfs-mount/nfstest/baseline-knfsd.md. That file is committed by hand from the artifact:
@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       variants:
-        description: 'Option sets to run, comma-separated (blank runs all six)'
+        description: 'Option sets to run, comma-separated (blank runs all of them)'
         type: string
         default: ''
 
@@ -42,7 +42,7 @@ jobs:
           VARIANTS: ${{ inputs.variants }}
         run: |
           sets=$(jq -cn --arg v "$VARIANTS" '$v | split(",") | map(select(. != ""))
-            | if . == [] then ["default", "v3", "v4.0", "v4.1", "v4.1-noac", "v4.1-smallio"] else . end')
+            | if . == [] then ["default", "v3", "v3-rdirplus", "v3-nordirplus", "v4.0", "v4.1", "v4.1-noac", "v4.1-smallio"] else . end')
           echo "sets=$sets" >> "$GITHUB_OUTPUT"
 
   baseline:
