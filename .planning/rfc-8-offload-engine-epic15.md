@@ -428,7 +428,10 @@ other row has a test here.
   file's group commit, far sooner than `max_age`. So a file staging less than a block target between
   commits is never due by size, only by `max_age` or pressure; and a file due by age has almost
   always lost its count, so `offloadDue` packs it as a whole block target and small files due by age
-  gather at most `upload_workers` to a pass. A `ponytail:` at the count names both ceilings and the
+  gather at most `upload_workers` to a pass. Unlike a restart, a dropped entry has no zero
+  oldest-write time to cover it: its file waits for `max_age` from the journal's real oldest write,
+  and epics 14 and 16 take `Dirty`'s bytes from the count as it is, dropped with the entry, until
+  the per-file figure replaces it. A `ponytail:` at the count names both ceilings and the
   upgrade, a per-file dirty-bytes figure from the journal, which must land before offload is on by
   default (#8555 tracks it). Deferred to that upgrade rather than built here: a per-file figure the
   journal does not have yet is an RFC 1 change for a policy input. Prior art: none found.
