@@ -704,7 +704,8 @@ unhealthy on one node as in a cluster. With more than one:
   ([RFC 23 §2.4](rfc-23-control-plane.md#2.4%20What%20a%20node%20reports)), only
   when they change and at most once a second, so health costs the store a
   bounded write rate;
-- any node answers the installation's health by reading every node record; a
+- any node answers the installation's health by reading every node record not
+  marked decommissioned ([RFC 13 §5.5](rfc-13-configuration.md#5.5%20A%20node%20joins%20only%20where%20its%20versions%20overlap)); a
   node whose lease has lapsed is the installation condition `node_lost` naming it,
   and its last written conditions are shown as stale;
 - a share's conditions come from its primary's record; a gateway that

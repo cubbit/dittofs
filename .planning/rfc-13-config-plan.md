@@ -1516,8 +1516,8 @@ and its §6.1 row naming this epic). No `dt` suite builds the image, so it is ch
     key table" wait for RFC 5's plan.
   - "§5.3 recorded" is the engine's validator row (RFC 8), and "§6 block target range" the remote
     tier's (RFC 4): their plans run them, through this plan's table.
-  - The cluster rules (RFC 13 §5's two-step value, §5.4 and §5.5 across nodes, the two-node rows of
-    §9) wait for RFC 15.
+  - The cluster rules (RFC 13 §5's two-step value, §5.4 and §5.5 across nodes, §2.2's and §7's node
+    channel certificates and revocation, the two-node rows of §9) wait for RFC 15.
   - "§5 adapter port" waits for a serving adapter: RFC 20's plan's epic 7 builds the rebuild it
     asserts, and runs it. So does RFC 13 §6's port rule at start, a port equal to the API's or
     metrics port taking that adapter or the port mapper out.
@@ -1572,7 +1572,7 @@ What this plan knowingly does not build. Each row indexes the section that defer
 | "§7 rotation"'s wrapping-key half and its reseal pass (§4.3's `ponytail:`, O1, §1.4) | a retired role key keeps every secret open | unowned | an operator must remove a role key, or a role key is compromised |
 | The namespace key table; "§5.1 encryption bound", "§7 namespace keys", "§7 chunk-ID key", "§7 key table" (header, O1, §1.4) | RFC 13 §7's material bullets are RFC 5's | RFC 5 plan | RFC 5's plan |
 | "§5.3 recorded" and "§6 block target range" (O1, §1.4) | the engine's and the remote tier's validator rows, through this plan's table | RFC 8 plan; RFC 4 plan | their epics declare the keys |
-| The cluster rules: §5's two-step restart value, §5.4 and §5.5 across nodes, the two-node §9 rows; a lagging node refusing the raise (header, §4.3's `ponytail:`, O1, §1.4) | single node only | RFC 15 | a second node |
+| The cluster rules: §5's two-step restart value, §5.4 and §5.5 across nodes, the two-node §9 rows, §2.2's and §7's node channel certificates and revocation; a lagging node refusing the raise (header, §4.3's `ponytail:`, O1, §1.4) | single node only | RFC 15 | a second node |
 | Pruning an old secret version once every node's status reports the new one (§4.3's `ponytail:`) | a node that is down keeps its last report and holds the prune back | RFC 15 | a second node |
 | An index by (kind, position) for reconcile's settings read, with a removal entry per delete and its pruning (§4.3's `ponytail:`) | epic 3's T3.10 decodes only the changed scopes and keeps the one walk of every row, with no new key | RFC 16 | the `walk` or `scan_above` case passes 100 ms in epic 3's benchmark (RFC 23 §13 item 5) |
 | The cross-component rule, RFC 13 §6's example (§4.3's `ponytail:`) | its second setting, `migration.freeze_timeout`, does not exist | unowned | that setting is declared |
@@ -1599,7 +1599,7 @@ What this plan knowingly does not build. Each row indexes the section that defer
 | RFC 13 Start here, In short | — (explanatory) |
 | RFC 13 §1, §1.1 | — (scope) |
 | RFC 13 §2.1 | E3 |
-| RFC 13 §2.2 | E1 (surface), E2; wrapping keys E4; initialise-if-empty E6; scratch paths O1 |
+| RFC 13 §2.2 | E1 (surface), E2; wrapping keys E4; initialise-if-empty E6; scratch paths O1; the node channel's certificate and issuer certificate rows (cluster) O1 |
 | RFC 13 §2.3 | E3 |
 | RFC 13 §2.4 | RFC 23's plan, epic 9 (O1) |
 | RFC 13 §2.5 | out, O1 |
@@ -1613,7 +1613,7 @@ What this plan knowingly does not build. Each row indexes the section that defer
 | RFC 13 §5.4 | E3 (refusal to advance); the join refusal waits with the namespace key (§6.1); cluster O1 |
 | RFC 13 §5.5 | E2 (single node); the raise call and cluster O1 |
 | RFC 13 §6 | E3; E5 (the port rule, at write); E6 (rows); the port rule at start O1; cross-component rule §4.3 above |
-| RFC 13 §7 | E4; E5 (the credential rotation, the reconcile's prune and revocation report); material bullets RFC 5's, O1; reseal and wrapping-key rotation §4.3 above, O1 |
+| RFC 13 §7 | E4; E5 (the credential rotation, the reconcile's prune and revocation report); material bullets RFC 5's, O1; reseal and wrapping-key rotation §4.3 above, O1; the node credential's issuer certificate and revocation (cluster) O1 |
 | RFC 13 §8 | E2, E3 (series); E5 (as a whole, `config_secrets_behind` among them); provisioning series RFC 23's plan's epic 9 (O1) |
 | RFC 13 §9 | E2, E3, E4, E5, E6 (rows); out rows §1.4, O1 |
 | RFC 13 §10 | — (edits already applied) |

@@ -707,18 +707,20 @@ type Snapshot struct {
 
 // Node is one server process in a cluster; Shard is one shard and
 // its current primary (RFC 11). Every fenced commit guards its primary's Node
-// record (RFC 11 §8), so the record changes only when the node acquires a lease
-// or a takeover marks it lapsed; renewals write NodeLease and the node's journal
-// generations instead.
+// record (RFC 11 §8), so the record changes only when the node registers at
+// start, acquires a lease, a takeover marks it lapsed or a decommission marks it
+// decommissioned; renewals write NodeLease and the node's journal generations
+// instead.
 type Node struct {
-	ID      NodeID
-	Address string
-	Roles   Roles  // protocol, storage; both, the only accepted value (RFC 15 §2.1)
-	Binary  string // the binary version it runs; the replication gate opens only when every node's knows the extension (RFC 10 §2.3)
-	Domain  string // (cluster) its failure domain, for slot placement (RFC 11 §2.2)
-	Epoch   uint64 // raised at every start on a single node; in a cluster each time the node acquires its lease anew
-	Formats map[Format]VersionRange // the versions it reads and writes, per shared format, registered at every start (RFC 13 §5.5)
-	Lapsed  bool   // (cluster) marked by a takeover or an address takeover: the lease at Epoch no longer fences anything (RFC 10 §9.2, RFC 15 §5.3)
+	ID             NodeID
+	Address        string
+	Roles          Roles                   // protocol, storage; both, the only accepted value (RFC 15 §2.1)
+	Binary         string                  // the binary version it runs; the replication gate opens only when every node's knows the extension (RFC 10 §2.3)
+	Domain         string                  // (cluster) its failure domain, for slot placement (RFC 11 §2.2)
+	Epoch          uint64                  // raised at every start on a single node; in a cluster each time the node acquires its lease anew
+	Formats        map[Format]VersionRange // the versions it reads and writes, per shared format, registered at every start (RFC 13 §5.5)
+	Lapsed         bool                    // (cluster) marked by a takeover or an address takeover: the lease at Epoch no longer fences anything (RFC 10 §9.2, RFC 15 §5.3)
+	Decommissioned bool                    // (cluster) set by the decommission and never cleared; the record is kept, never deleted, so the node's registration is refused (RFC 23 §2.2 step 3), its peers refuse its channel (RFC 15 §4.4) and it counts in no "every node" rule (RFC 13 §5.5). Adding it is a store format bump (§4.6), made with the cluster work
 }
 
 // NodeLease is the node lease's expiry, one per node, not per shard
@@ -853,7 +855,8 @@ type Retired struct {
 // store alone reveals nothing. Referenced by SecretRef from User and Setting.
 // Each secret kind is sealed under the wrapping key of the role that needs it
 // (RFC 13 §7); every node holds both keys. A node credential (RFC 15 §4.4) is
-// not a Secret: its private half stays on the node's volume (RFC 30 §4.2).
+// not a Secret: its private half stays on the node's volume (RFC 30 §4.2), and
+// a peer verifies it against the issuer certificate on its own host (RFC 13 §7).
 type Secret struct {
 	ID    SecretRef
 	Kind  SecretKind // password (slow hash), nt-hash (only with NTLM enabled), keytab, machine password (RFC 18 §3.5), remote credential, key, directory credential (the directory's bind credential), client secret (an OpenID Connect client's secret)
@@ -1643,7 +1646,7 @@ type ControlPlaneTx interface {
 	Member(m Membership) (bool, error)                              // tracked read: whether the membership is stored; it has no version, so it exists or does not
 	Netgroup(name string) (Netgroup, bool, error)                   // tracked read, by name
 	Quota(share ShareID, p Principal) (Quota, bool, error)          // tracked read: the zero p names the share's own; false when none is set
-	Node(id NodeID) (Node, bool, error)                             // tracked read: a node-scope setting is written only for a registered node
+	Node(id NodeID) (Node, bool, error)                             // tracked read: a node-scope setting is written only for a registered node, one whose record is not marked decommissioned (RFC 13 §5.5)
 	Share(id ShareID) (Share, bool, error)                          // tracked read
 	ExportPolicy(share ShareID) (ExportPolicy, error)               // tracked read: the default policy, at version 0, when none is stored
 	IDHighWater() (uid, gid uint32, err error)                      // tracked read: the uid and gid counters' high-water marks, which a settings write of identity.id_range checks a new range against (RFC 18 §2.6)
@@ -2196,7 +2199,7 @@ the bytes §4.2.1 assigns. The layout encodes the boundary
 | | `NSM` | the restart-notice number, one per installation; raised durably before the grace of any failover that lost locks of clients that recover by notice, and at a moved address's arrival above the larger of the move delta's number and its own ([RFC 14 §4.5](rfc-14-open-state.md#4.5%20NLM%20locks%20and%20restart%20notification), [RFC 27 §2.2](rfc-27-namespace-migration.md#2.2%20The%20move%2C%20step%20by%20step)) |
 | | `PGEN` | principals generation: one installation-wide counter, raised in the transaction of every `User`, `Group` or `Membership` write and every `PX‖` row written or deleted; every node reads it at least once a second and stops serving identity it cached under an older one (RFC 18 §7.2) |
 | | `PX‖scheme‖id` | protocol-ID index → `PrincipalID`, and for a `krb` row also the directory user SID the link was made for, if any ([RFC 18 §4.2](rfc-18-identity.md#4.2%20Kerberos%20names)), unique per scheme; `scheme` is one of `uid`, `gid`, `sid` (binary form) `krb`, a Kerberos principal as `name@REALM`, compared byte for byte as the KDC spells it, `dir`, a directory entry's immutable ID ([RFC 18 §5.1](rfc-18-identity.md#5.1%20What%20a%20directory%20provides)), and `oidc`, an OpenID Connect (issuer, subject) as the issuer spells them, held only by accounts linked to an issuer ([RFC 18 §8.2](rfc-18-identity.md#8.2%20OpenID%20Connect%20sign-in)); with the User or Group record, the only place a protocol spelling is stored ([RFC 18 §2.2](rfc-18-identity.md#2.2%20Spellings)) |
-| | `N‖node`, `N‖node‖exp`, `N‖node‖clk` | Node: its roles, binary version, the version range it reads and writes for every shared format, failure domain, node epoch and whether a takeover marked it lapsed, guarded by every fenced commit; NodeLease (cluster): the lease's expiry, which a renewal writes with its journals' generations and nothing else, and a resume rewrites with the node record ([RFC 11 §3.1](rfc-11-ownership.md#3.1%20The%20primary%20is%20fenced%20by%20an%20epoch)). On a single node the node record's epoch rises at every start and no lease is written ([RFC 0 §1.4](rfc-0-data-lifecycle.md#1.4%20The%20single-node%20profile)). Clock ceiling, only on a backend without a timestamp oracle: the bound `Now` stays under, raised once a second (§4.1); its own key, so raising it conflicts with no fenced commit |
+| | `N‖node`, `N‖node‖exp`, `N‖node‖clk` | Node: its roles, binary version, the version range it reads and writes for every shared format, failure domain, node epoch, whether a takeover marked it lapsed and (cluster) whether it is decommissioned, guarded by every fenced commit. A decommission marks the record and never deletes it, since the node's next registration would write a deleted one again ([RFC 13 §5.5](rfc-13-configuration.md#5.5%20A%20node%20joins%20only%20where%20its%20versions%20overlap)); the mark is a new field of this record, so a store format bump (§4.6); NodeLease (cluster): the lease's expiry, which a renewal writes with its journals' generations and nothing else, and a resume rewrites with the node record ([RFC 11 §3.1](rfc-11-ownership.md#3.1%20The%20primary%20is%20fenced%20by%20an%20epoch)). On a single node the node record's epoch rises at every start and no lease is written ([RFC 0 §1.4](rfc-0-data-lifecycle.md#1.4%20The%20single-node%20profile)). Clock ceiling, only on a backend without a timestamp oracle: the bound `Now` stays under, raised once a second (§4.1); its own key, so raising it conflicts with no fenced commit |
 | | `SH‖shard` | Shard, with its primary as (node, node epoch, journal identity, join incarnation), its epoch, its shard incarnation, its grace instance and its replicas ([RFC 11 §3.1](rfc-11-ownership.md#3.1%20The%20primary%20is%20fenced%20by%20an%20epoch)) |
 | | `SH‖shard‖rq‖requestID` | (cluster) request record: a namespace mutation's request ID and result, written in its transaction and expiring after the retry window ([RFC 15 §4.3](rfc-15-topology.md#4.3%20The%20route%20envelope)), so a retry after a takeover is answered, not applied again ([RFC 11 §5.1](rfc-11-ownership.md#5.1%20Gateways%20forward%20to%20the%20primary)); a batch move's commit re-keys the shipped ones under the receiving shard ([RFC 11 §4](rfc-11-ownership.md#4.%20Moving%20files%20and%20primaries) step 3) |
 | | `SH‖shard‖rqx‖expiry‖requestID` | (cluster) request-record expiry index: one empty key per request record, written and deleted with it, so the shard's primary sweeps its own expired records on the retry window by one ordered scan of its own range ([RFC 15 §4.3](rfc-15-topology.md#4.3%20The%20route%20envelope)). Keyed per shard, so each primary inserts at the tail of its own range only, at its own shard's mutation rate; one installation-wide time-ordered range would put every namespace mutation of the installation on one region; a batch move's commit re-keys an entry with its request record ([RFC 11 §4](rfc-11-ownership.md#4.%20Moving%20files%20and%20primaries) step 3) |
@@ -2215,7 +2218,7 @@ the bytes §4.2.1 assigns. The layout encodes the boundary
 | | `MKW‖masterKeyFP` | wrap count, keyed by the master key's fingerprint ([RFC 5 §2.5](rfc-5-transforms.md#2.5%20Reading%20needs%20no%20configuration%2C%20only%20material)), so the count belongs to the key's bytes: the number of wraps made under that key, every namespace's together, raised by a conditional write inside the wrap call before the wrap's bytes are used, so a crash can only overcount; the key-file provider refuses a wrap at 2³² ([RFC 5 Appendix B.1](rfc-5-transforms.md#B.1%20How%20a%20chunk%20is%20encrypted)). The count is advisory under the store's trust boundary: a writer of the metadata store can lower it, so it bounds the provider's own wraps and defends nothing against that writer. The row was keyed by the master key's ID before it was keyed by its fingerprint, and the old row is not carried over, so a store that crosses that change restarts its counts at zero; the old `MKW‖masterKeyID` rows stay in the store, unread and never deleted |
 | | `SLOT` | (cluster) slot table: the fixed slot count and each slot's ordered nodes, primary first, in distinct failure domains, weighted by node capacity; one per installation, changed only by compare-and-swap ([RFC 11 §2.2](rfc-11-ownership.md#2.2%20Automatic%20per-child%20shards)) |
 | | `CFG‖scope‖key` | Setting. A backup location's record ([RFC 13 §2.5](rfc-13-configuration.md#2.5%20A%20backup%20location%20is%20its%20own%20record)) is one, and carries two system fields the control plane writes when it creates the record: the put-integrity outcome, and the **location health object's identity** — the version of `<location>control/health` at an immutable location, the nonce written in it at a mutable one ([RFC 4 §4.7](rfc-4-remote-tier.md#4.7%20Health%20is%20one%20probe%20call)) |
-| | `CFGGEN` | settings generation: one installation-wide counter, raised in the transaction of every `Setting` or `Secret` change and every write of `Installation.Join`; every node point-reads it each second and re-reads the records when it moved ([RFC 13 §5](rfc-13-configuration.md#5.%20Binding%20classes)) |
+| | `CFGGEN` | settings generation: one installation-wide counter, raised in the transaction of every `Setting` or `Secret` change, every write of `Installation.Join` and (cluster) every decommission; a node channel reads it ([RFC 15 §4.4](rfc-15-topology.md#4.4%20Node%20channels)); every node point-reads it each second and re-reads the records when it moved ([RFC 13 §5](rfc-13-configuration.md#5.%20Binding%20classes)) |
 | | `PV‖source` | ProvisionSource (§2.3): one per provisioning source name, written in each apply's transaction and never deleted; read by the next apply to refuse a stale revision or a second content at one revision (RFC 13 §2.4) |
 | | `PV‖source‖kind‖name` | managed index: one key per record the source manages, by its `ResourceKind` byte and its declaring name, its value the record's `ResourceRef` ID and its key, written and deleted with the record's `Managed` mark, so an apply reads its source's records in one range and finds each, a namespace among them, whose declaring name no other row holds; `ManagedBy` drops a row whose record a batched deletion removed |
 | | `RT‖kind‖name` | Retired (§2.3): one per managed record the control plane deleted by an allowed operation, keyed by its `ResourceKind` byte and its declaring name, written in the deleting transaction, never for a removal its source's own prune started, and deleted by the apply that no longer declares it (RFC 13 §2.4) |
