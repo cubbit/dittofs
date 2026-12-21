@@ -1932,10 +1932,20 @@ older content served as newer.
 > ponytail: every stable overwrite of committed content waits for a group
 > commit, so on a continuously available share — every write stable, almost
 > every one an overwrite — each write pays one metadata transaction, shared
-> with the other writes of its batch ([§15.4](#15.4%20Benchmarks), B9). If B9 shows that cost, commit a coarse
-> write-intent record per region and dirty period instead: a write inside a
-> region already marked needs no transaction, and the region's overwrite
-> records are written when it is cleaned.
+> with the other writes of its batch ([§15.4](#15.4%20Benchmarks), B9). The upgrade is a coarse
+> write-intent record per region and dirty period: a write inside a region
+> already marked needs no transaction, and the region's overwrite records are
+> written when it is cleaned. It removes the wait for the group commit and its
+> transaction, not the journal sync or the read of the overwritten ranges. It
+> is not an engine change alone: the overwrite set
+> ([RFC 6 §3.2](rfc-6-block-metadata.md#3.2%20Every%20offset%20is%20in%20exactly%20one%20class), [§3.3](rfc-6-block-metadata.md#3.3%20Holes%2C%20not%20written%20extents)), recovery's drop of an extent above
+> the file's `applied` ([RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records)) and `Over` ([RFC 1 §3.10](rfc-1-journal.md#3.10%20Settle%20and%20Since)) each
+> assume one overwrite record per write, committed before the stable reply.
+> Upgrade when a B9 run shows the existence commit and the wait for it as more
+> than half of a stable overwrite's `Commit` at p50 (proposal). The B9 runs of
+> §15.4's B9 decision do not show that: their spare pool had not settled before
+> the timed bursts, and the read of the overwritten ranges cost about as much as
+> the transaction.
 
 ### 5.2 Group commit is bounded, and retries only the files that conflict
 
@@ -4522,7 +4532,22 @@ change and each real service daily.
 | B6 | one large file | one file sequentially written to 20× the journal's capacity | offloaded MiB/s over the last tenth within 10% of the first tenth; extents made offloaded while the file is still being written, block by block ([§6.8](#6.8%20The%20callback%20returns%20only%20what%20committed)), never only at the end of a pass |
 | B7 | group commit under a `chmod` storm | B5, with 10³ `chmod`/s on random files of the same journal | `fsync` p99 within 2× of B5's; transactions ≤ 1 + conflicting files × log₂ `G` per batch |
 | B8 | cold sequential reads | cold sequential 8 MiB reads, their chunks fetched at once ([§7.2](#7.2%20The%20reply%20holds%20only%20verified%20chunks%2C%20in%20file%20order)) | p99 ≤ the slowest chunk's fetch and verification plus 10% |
-| B9 | stable overwrites on a continuously available share | 64 writers of the profile workload over SMB with every write stable, rewriting committed content in place, against the same run with unstable writes and one flush per second | p99 and mean write latency, and metadata transactions per write; target: p99 within 2× of the unstable run, transactions ≤ 1 per batch or marks write, never one per write. A miss is the evidence for the write-intent upgrade of [§5.1](#5.1%20Commit%20is%20answered%20by%20the%20journal). Run once more with a snapshot cut every 10 s: report the p99 of the writes acknowledged across a cut, each of which waits for the gate to reopen; target within `snapshots.gate_max` of the run without cuts. Run once more with one unrelated append on the same stream held in flight for 100 ms at a time: report the stable writes' p99, which waits on the journal's proof of sync ([RFC 1 §3.1](rfc-1-journal.md#3.1%20Write)); target within twice the run without it (proposal) |
+| B9 | stable overwrites on a continuously available share | 64 writers of the profile workload over SMB with every write stable, rewriting committed content in place, against the same run with unstable writes and one flush per second; the journal's spare pool settled, every spare made and conditioned, before the timed bursts | p99 and mean write latency, and metadata transactions per write; target: p99 within 2× of the same run's `engine.sync` span p99 (proposal), transactions ≤ 1 per batch or marks write, never one per write; the unstable run's p99 is reported beside it and is no target. Run once more with a snapshot cut every 10 s: report the p99 of the writes acknowledged across a cut, each of which waits for the gate to reopen; target within `snapshots.gate_max` of the run without cuts. Run once more with one unrelated append on the same stream held in flight for 100 ms at a time: report the stable writes' p99, which waits on the journal's proof of sync ([RFC 1 §3.1](rfc-1-journal.md#3.1%20Write)); target within twice the run without it (proposal) |
+
+> decision: B9's first target, p99 within 2× of the unstable run, is withdrawn.
+> A stable write always waits for the journal sync, since [§5.1](#5.1%20Commit%20is%20answered%20by%20the%20journal)'s is the only
+> acknowledgement policy ([RFC 1 §5.2](rfc-1-journal.md#5.2%20Syncing)), and an unstable write does not, so no
+> engine design meets it on a device whose sync costs more than an unstable
+> write. On the bench host, at `develop` `b7e60b1742`, the stable
+> write p99 was 356 ms at the median of four runs against 2.1 ms unstable, and a
+> stable write's sync alone took 36 to 41 ms at p50. The new target compares the
+> stable write with the floor it cannot go below, the same run's `engine.sync`
+> span, and is a proposal. B9's Setup has the journal's spare pool settled
+> before the timed bursts: in the first baseline the syncs that make and
+> condition its spares shared the disk with the timed writes. The withdrawal follows [the index's
+> rule for proposed targets](rfc-index.md#Test%20tiers); `baseline.txt` keeps the old target's miss as a
+> finding. A miss of B9 is not by itself the evidence for the
+> write-intent upgrade: that upgrade has its own trigger in [§5.1](#5.1%20Commit%20is%20answered%20by%20the%20journal).
 
 > ponytail: no benchmark measures the engine's own cost per call. Proposal,
 > unmeasured: a 4 KiB `Write` and `Read` of held content through `*Engine`

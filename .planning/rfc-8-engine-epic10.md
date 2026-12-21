@@ -239,7 +239,7 @@ the next free number in its group's table, and a withdrawn one keeps its row.
 | R18 | B5, overwriting: 64 writers overwriting committed content cause at most 1 transaction per batch or marks write, never one per file | bound | RFC 8 §15.4 (B5) | T10.2 |
 | R19 | B7: B5 with 10³ `chmod`/s on random files of the same journal keeps `fsync` p99 within 2× of B5's | bound (reported) | RFC 8 §15.4 (B7) | T10.2 |
 | R20 | B7: transactions are at most 1 + conflicting files × log₂ G per batch | bound | RFC 8 §15.4 (B7) | T10.2 |
-| R21 | B9, adapted: 64 writers rewriting committed content in place with every write stable keep p99 write latency within 2× of the same run with unstable writes and one flush per second, and transactions at most 1 per batch or marks write, never one per write; a miss is reported as the evidence for the write-intent upgrade of RFC 8 §5.1 | bound (reported) | RFC 8 §15.4 (B9) | T10.2 |
+| R21 | B9, adapted: with the journal's spare pool settled, every spare made and conditioned, before the timed bursts (the bench does not wait for the pool yet, #8562), 64 writers rewriting committed content in place with every write stable keep p99 write latency within 2× of the same run's `engine.sync` span p99 (a proposal), and transactions at most 1 per batch or marks write, never one per write; the same run with unstable writes and one flush per second is reported beside it, as no target. The first target, within 2× of that unstable run, is withdrawn (RFC 8 §15.4's B9 decision), and a miss is not by itself the evidence for the write-intent upgrade of RFC 8 §5.1 | bound (reported) | RFC 8 §15.4 (B9) | T10.2 |
 | R22 | B9, with one unrelated append on the same stream held in flight for 100 ms at a time: the stable writes' p99 is reported, and is within twice the run without it (a proposal) | bound (reported) | RFC 8 §15.4 (B9) | T10.2 |
 | R23 | B5's and B7's count targets follow from RFC 8 §5.1 and §5.2 and are asserted (B9's are reported, D6); the figures (2×, and the others the table lists) are release bars proposed, and the first baseline run replaces each with its measured value plus headroom. A target the design cannot meet on that run is a design finding, not a number to relax | decision | RFC 8 §15.4 | T10.2, T10.5 |
 | R24 | Performance is tracked, not gated: the benchmarks run in the `manual` tier and write their results as standard Go benchmark output, so runs compare over time with `benchstat` | invariant | RFC 29 §4.3, §4.10; RFC 17 §8 (Tiers) | T10.2, T10.5 |
@@ -337,10 +337,13 @@ of §15.4's decision block is R23.
   on each side, about 26 minutes each, and says so. Each benchmark reports
   its p99 and its transactions per burst as metrics (as `kvstoretest/bench.go` does with
   `p99-µs` and `writes/op`). B5 and B7 fail with `b.Fatalf` when a count target is broken,
-  since those counts follow from RFC 8 §5.1 and §5.2 (R23). B9 never fails: RFC 8 says a miss of its
-  targets, counts included, is the evidence for the write-intent upgrade, so B9 reports. The
-  latency ratios (R19, R21, R22) are reported against the baseline and fail nothing (R24),
-  so no test breaks them; they are the release bars of R23. The harness's `metrics:` field
+  since those counts follow from RFC 8 §5.1 and §5.2 (R23). B9 never fails: a burst that misses its
+  count bound is logged and the run goes on, so one run reports the counts and the p99 of
+  every leg (R21). Its latency target is a proposal (R23), measured with the journal's spare
+  pool settled before the timed bursts, as RFC 8 §15.4's B9 Setup has it; the bench does
+  not wait for the pool yet (#8562). The latency ratios (R19, R21, R22) are reported
+  against the baseline and fail nothing (R24), so no test breaks them; they are the release
+  bars of R23. The harness's `metrics:` field
   takes only `fio-json` and `dfsbench-json`, so the suite sets none: `dt` grades pass or fail,
   and the benchmark lines are the numbers. The fixture's constructors take `*testing.T`
   today, so T10.2 widens them to `testing.TB`.
@@ -563,8 +566,7 @@ internal/vfs/integration/
     log₂ G per batch (R20), which the bench checks per batch through the splits, failing with `b.Fatalf`; its p99 and B9's are reported
     as metrics and compared with the baseline with `benchstat` once T10.5 has one (R19, R21,
     R22, R24);
-  - B9 never fails; a miss of its targets, counts included, is reported as the write-intent
-    evidence (R21).
+  - B9 never fails; a miss of its targets, counts included, is reported (R21).
 - **Tests:** mutants, run by hand once the benchmarks are green: an engine that commits
   existence per file inside `Commit` (catches the per-file design RFC 8 §5.1 rules out),
   which B5's count must fail; a group commit that retries every file when one conflicts, not

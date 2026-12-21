@@ -41,9 +41,9 @@ const (
 // reports the write latency and the store transactions per burst and per
 // write, and the group commit splits, and never fails: RFC 8 §15.4 bounds a
 // stable write at one transaction per batch or marks write, never one per
-// write, and makes a miss of its targets, counts included, the evidence for
-// the write-intent upgrade of §5.1. A burst that misses the bound
-// (burstTxnError) is logged.
+// write, and its latency target, against the same run's engine.sync span, is
+// a proposal. A miss is not by itself the evidence for the write-intent
+// upgrade of §5.1. A burst that misses the bound (burstTxnError) is logged.
 //
 // The held run makes the stable run's writes while one unrelated append to a
 // file of the writers' stream is held in flight for b9Hold at a time, over the
