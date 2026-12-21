@@ -1059,12 +1059,16 @@ builds the list: it persists each answer of the journal before it retries,
 one returned with an error included, for the losses it lists stay; it merges
 the answers by file with each extent listed once, step 2's drops included;
 and it records the list with each range's done mark (RFC 28 §3.3). The list
-is the operation's `Result` (§4.6), kept in the operation record for the
-operation's 7 days. It is bounded: at most 10,000 files (proposed), each with
-at most 64 extents; past either bound a file keeps its count of extents in
-place of them, and the result counts the files left out. The audit record of
-the operation's ended transition (§6) carries the same list, cut past 64 KiB
-by §6's convention. A crash between a drop and the persist of its answer
+is bounded at 10,000 files, each with at most 64 extents; past either bound a
+file keeps its count of extents in place of them. The operation's `Result`
+(§4.6), kept in the operation record for the operation's 7 days, holds the
+exact totals, files and extents, and lists the files with their extents only
+up to §6's 64 KiB cut, marking itself cut when it stops short. The audit
+record of the operation's ended transition (§6) carries the same list in the
+`result` field of its `change`, cut by §6's per-field convention. The node
+log records the full list at Info, one line per file, as each drop happens:
+beside the loss records on disk, it is the only full list. A crash between
+a drop and the persist of its answer
 loses those files from the list: the result then marks it incomplete for
 each range not done when the run stopped, and the loss records of reason
 *acknowledged*, which the journal reports per file ([RFC 1 §3.8](rfc-1-journal.md#3.8%20Loss%20events)), are the
@@ -1688,7 +1692,7 @@ type Operation struct {
 	Started  time.Time  // store time
 	Updated  time.Time
 	Error    *Problem   // set when failed: the owner's error, as §4.7 carries it
-	Result   json.RawMessage // set when succeeded: the new share's ID, the mismatches found, ...
+	Result   json.RawMessage // set when it ends, succeeded, failed or cancelled: the new share's ID, the mismatches found, the files an acknowledgement dropped, ...
 }
 
 type Progress struct {
