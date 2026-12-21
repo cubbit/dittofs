@@ -29,16 +29,20 @@ for d in sorted(glob.glob(f"{out}/r*-go*")):
 
 base = sys.argv[2]
 tcs = [base] + [t for t in order if t != base]
-print("point".ljust(22) + "unit".ljust(8) + "".join(f"{t:>26}" for t in tcs))
-for name in sorted(units):
-    row = name.ljust(22) + units[name].ljust(8)
+# Each cell: the median, its change against the base, and every round's value, to 3 figures.
+cells = {}
+for name in units:
     b = statistics.median(runs[base][name]) if name in runs.get(base, {}) else None
     for t in tcs:
         vals = runs.get(t, {}).get(name)
         if not vals:
-            row += f"{'-':>26}"
+            cells[name, t] = "-"
             continue
         med = statistics.median(vals)
-        rel = f" ({(med / b - 1) * 100:+.0f}%)" if b and t != base else ""
-        row += f"{med:>12.1f}{rel:<8}" + f"[{','.join(f'{v:.0f}' for v in vals)}]".rjust(6)
-    print(row)
+        rel = f" ({(med / b - 1) * 100:+.1f}%)" if b and t != base else ""
+        cells[name, t] = f"{med:.3g}{rel} [{','.join(f'{v:.3g}' for v in vals)}]"
+w = max([len(c) for c in cells.values()] + [len(t) for t in tcs]) + 3
+print("rounds: " + ", ".join(f"{t} {max(len(v) for v in runs[t].values())}" for t in tcs if runs.get(t)))
+print("point".ljust(22) + "unit".ljust(10) + "".join(t.ljust(w) for t in tcs))
+for name in sorted(units):
+    print(name.ljust(22) + units[name].ljust(10) + "".join(cells[name, t].ljust(w) for t in tcs))

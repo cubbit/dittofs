@@ -5,6 +5,10 @@
 # files step, stop it and empty its data. The code is the same for every toolchain; only Go moves.
 #
 #   toolchain-ab.sh ROUNDS TOOLCHAIN...      e.g. toolchain-ab.sh 3 go1.26.10 go1.27.3 go1.26.12
+#   toolchain-ab.sh report BASE              every earlier run's summary, against toolchain BASE
+#
+# AB_RW, AB_BS and AB_THREADS narrow the matrix (default "read write", "4k 64k", "1 8"); AB_FILES
+# names the files step's sets (default "4k 64k 1792k"), and an empty AB_FILES skips that step.
 #
 # Needs a host set up for night.sh (setup.sh) and passwordless sudo. Its state lives apart from the
 # night's, under /var/tmp/dittofs-perf-ab, so it touches no night's history or trend.
@@ -20,6 +24,13 @@ if test "$(id -u)" -ne 0; then
         GIT_CONFIG_VALUE_0='*' AB_REALGO="$(command -v go)" "$0" "$@"
 fi
 
+if test "$1" = report; then
+    for d in /var/tmp/dittofs-perf-ab/ab-*/; do
+        echo "== $d"
+        python3 -B "$HERE/toolchain-ab.py" "${d%/}" "$2"
+    done
+    exit 0
+fi
 ROUNDS="$1"
 shift
 TCS=("$@")
@@ -106,12 +117,19 @@ for r in $(seq "$ROUNDS"); do
         log "round $r: $tc: start"
         timeout 420 bash -x "$HERE/night.sh" start dittofs-nfs >"$RES/start.log" 2>&1 || { log "start failed"; dump; exit 1; }
         log "round $r: $tc: matrix"
-        MATRIX_DIRECT=yes RW_LIST="read write" BS_LIST="4k 64k" THREADS_LIST="1 8" \
+        MATRIX_DIRECT=yes RW_LIST="${AB_RW:-read write}" BS_LIST="${AB_BS:-4k 64k}" THREADS_LIST="${AB_THREADS:-1 8}" \
             timeout 2400 "$HERE/night.sh" matrix >"$RES/matrix.log" 2>&1 || log "matrix failed"
-        log "round $r: $tc: files"
-        FILE_SETS="4k 64k 1792k" timeout 1800 "$HERE/night.sh" files >"$RES/files.log" 2>&1 || log "files failed"
+        if test -n "${AB_FILES-4k 64k 1792k}"; then
+            log "round $r: $tc: files"
+            FILE_SETS="${AB_FILES-4k 64k 1792k}" timeout 1800 "$HERE/night.sh" files >"$RES/files.log" 2>&1 || log "files failed"
+        fi
         "$HERE/night.sh" stop dittofs-nfs >"$RES/stop.log" 2>&1 || log "stop failed"
     done
 done
 
 python3 -B "$HERE/toolchain-ab.py" "$OUT" "${TCS[0]}" | tee "$OUT/summary.txt"
+for d in "$WORK"/ab-*/; do
+    test "${d%/}" != "$OUT" || continue
+    echo "== earlier: ${d%/}"
+    python3 -B "$HERE/toolchain-ab.py" "${d%/}" "${TCS[0]}" || true
+done
