@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"fmt"
 	"slices"
 	"testing"
@@ -131,16 +132,18 @@ func TestOffloadDueGathersSmallFilesWithinTheBound(t *testing.T) {
 	}
 }
 
-// A file failing failingPasses times in a row is alone in its pass, beside
-// healthy files gathered into one; one failing a pass fewer is gathered.
+// A file whose last pass failed is alone in its pass from its first failure,
+// beside healthy files gathered into one, so its failing block never carries
+// their bytes; two failing files have a pass each.
 func TestOffloadDuePutsAFailingFileAlone(t *testing.T) {
 	stale := testNow.Add(-2 * testMaxAge)
 
-	failing := dirtyFile{ID: entity.NewFileID(), Dirty: 1, Oldest: stale.Add(time.Second), Failures: failingPasses}
-	nearly := dirtyFile{ID: entity.NewFileID(), Dirty: 1, Oldest: stale, Failures: failingPasses - 1}
+	failing := dirtyFile{ID: entity.NewFileID(), Dirty: 1, Oldest: stale.Add(time.Second), Failures: 1}
+	older := dirtyFile{ID: entity.NewFileID(), Dirty: 1, Oldest: stale}
 	healthy := dirtyFile{ID: entity.NewFileID(), Dirty: 1, Oldest: stale.Add(2 * time.Second)}
+	alsoFailing := dirtyFile{ID: entity.NewFileID(), Dirty: 1, Oldest: stale.Add(3 * time.Second), Failures: 1}
 
-	sv := view(healthy, failing, nearly)
+	sv := view(alsoFailing, healthy, failing, older)
 	passes := offloadDue(testNow, journalStats{Workers: testWorkers}, []shareView{sv})
 
 	var got []string
@@ -152,16 +155,17 @@ func TestOffloadDuePutsAFailingFileAlone(t *testing.T) {
 			t.Errorf("pass %d: share %v, limit %d, widen %d; want %v, %d, %d", i, p.Share, p.Limit, p.Widen, sv.Share, testWorkers*testTarget, testTarget)
 		}
 	}
+	gathered := fmt.Sprint([]passFile{{ID: older.ID, Oldest: older.Oldest}, {ID: healthy.ID, Oldest: healthy.Oldest}})
 	alone := fmt.Sprint([]passFile{{ID: failing.ID, Oldest: failing.Oldest}})
-	gathered := fmt.Sprint([]passFile{{ID: nearly.ID, Oldest: nearly.Oldest}, {ID: healthy.ID, Oldest: healthy.Oldest}})
-	if want := []string{gathered, alone}; !slices.Equal(got, want) {
-		t.Errorf("offloadDue: passes %v, want the failing file alone %v and the others together %v", got, alone, gathered)
+	alsoAlone := fmt.Sprint([]passFile{{ID: alsoFailing.ID, Oldest: alsoFailing.Oldest}})
+	if want := []string{gathered, alone, alsoAlone}; !slices.Equal(got, want) {
+		t.Errorf("offloadDue: passes %v, want the healthy files together %v and each file failing once alone, %v and %v", got, gathered, alone, alsoAlone)
 	}
 }
 
-// A large file due is offered in a pass bounded by the limit, so the journal
-// offers it as a sequence of passes; it is not gathered into the pass of an
-// older small file, which it would take past the bound.
+// A large file due is offered in a pass bounded by the limit; it is not
+// gathered into the pass of an older small file, which it would take past
+// the bound.
 func TestOffloadDueBoundsALargeFile(t *testing.T) {
 	bound := int64(testWorkers) * testTarget
 	large := dirtyFile{ID: entity.NewFileID(), Dirty: 3 * bound, Oldest: testNow}
@@ -231,5 +235,26 @@ func TestOffloadDueFloorsWorkersAtOne(t *testing.T) {
 	passes := offloadDue(testNow, journalStats{}, []shareView{sv})
 	if len(passes) != 1 || len(passes[0].Files) != 2 || passes[0].Limit != testTarget {
 		t.Errorf("offloadDue with zero workers: %+v, want one pass of both files, limit %d", passes, testTarget)
+	}
+}
+
+// Files of the same oldest write are ordered by ID, whatever order the view
+// hands them in, so a pass's files do not depend on the view's order.
+func TestOffloadDueBreaksAgeTiesOnID(t *testing.T) {
+	stale := testNow.Add(-2 * testMaxAge)
+	var in []dirtyFile
+	for range 16 {
+		in = append(in, dirtyFile{ID: entity.NewFileID(), Dirty: 1, Oldest: stale})
+	}
+	want := slices.SortedFunc(func(yield func(entity.FileID) bool) {
+		for _, f := range in {
+			if !yield(f.ID) {
+				return
+			}
+		}
+	}, func(a, b entity.FileID) int { return bytes.Compare(a[:], b[:]) })
+
+	if got := dueIDs(offloadDue(testNow, journalStats{Workers: testWorkers}, []shareView{view(in...)})); !slices.Equal(got, want) {
+		t.Errorf("offloadDue: files of one age in order %v, want by ID %v", got, want)
 	}
 }
