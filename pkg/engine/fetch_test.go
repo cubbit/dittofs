@@ -98,7 +98,7 @@ func newRemote(t *testing.T, o rigOpts) *remoteRig {
 		deps = append(deps, o.deps)
 	}
 	r.unit = newUnitWith(t, unitConfig{deps: deps, kv: func(db kv.KV) kv.KV { r.db = db; return db }})
-	r.ns = r.share.Namespace
+	r.ns = r.nsOf(t, r.share.ID)
 	ctx := t.Context()
 
 	r.keys = keystest.NewMemory()
@@ -238,7 +238,8 @@ func (r *remoteRig) carve(t *testing.T, s entity.ShareID, f entity.FileID, chunk
 	t.Helper()
 	name, at, size := r.put(t, chunks)
 	ctx := t.Context()
-	if err := r.fs.Store.Content().Intend(ctx, r.ns, name, metadata.Intent{Domain: metadata.DomainShard}); err != nil {
+	ns := r.nsOf(t, s)
+	if err := r.fs.Store.Content().Intend(ctx, ns, name, metadata.Intent{Domain: metadata.DomainShard}); err != nil {
 		t.Fatalf("Intend: %v", err)
 	}
 	var crs []entity.ChunkRef
@@ -252,13 +253,29 @@ func (r *remoteRig) carve(t *testing.T, s entity.ShareID, f entity.FileID, chunk
 		}
 	}
 	res, err := r.fs.Store.Content().Commit(ctx, metadata.BlockCommit{
-		Namespace: r.ns, Name: name, Size: size, Chunks: uniq,
+		Namespace: ns, Name: name, Size: size, Chunks: uniq,
 		Files: []metadata.FileCommit{{Share: s, File: f, Refs: crs}},
 	})
 	if err != nil || len(res[f]) == 0 {
 		t.Fatalf("Commit the refs of %v: %v, %v", f, res, err)
 	}
 	return name, at
+}
+
+// nsOf is share s's write namespace in the control plane, which its blocks
+// are committed in.
+func (r *remoteRig) nsOf(t *testing.T, s entity.ShareID) entity.NamespaceID {
+	t.Helper()
+	for sh, err := range r.fs.Store.ControlPlane().Shares(t.Context()) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sh.ID == s && len(sh.Namespaces) > 0 {
+			return sh.Namespaces[0].Namespace
+		}
+	}
+	t.Fatalf("share %v has no namespace in the control plane", s)
+	return entity.NamespaceID{}
 }
 
 // carvedFile creates a file whose [0, sum of chunks) is carved, chunk by
@@ -277,12 +294,17 @@ func (r *remoteRig) carvedFile(t *testing.T, name string, chunks ...[]byte) (ent
 	return f, want, block, at
 }
 
-// dropChunk deletes chunk h's record, as a prune of its block leaves it.
-func (r *remoteRig) dropChunk(t *testing.T, h entity.ChunkHash) {
+// dropChunk deletes chunk h's record and its block's, as a block retired
+// under a wrong count and then pruned leaves them, the file's refs still
+// naming the chunk.
+func (r *remoteRig) dropChunk(t *testing.T, h entity.ChunkHash, block entity.BlockName) {
 	t.Helper()
-	key := keys.ID(keys.ID([]byte{keys.KindC}, r.ns[:]), h[:])
-	if err := r.db.Update(t.Context(), func(tx kv.Txn) error { return tx.Delete(key) }); err != nil {
-		t.Fatalf("drop chunk %v's record: %v", h, err)
+	chunk := keys.ID(keys.ID([]byte{keys.KindC}, r.ns[:]), h[:])
+	blk := keys.ID(keys.ID([]byte{keys.KindB}, r.ns[:]), block[:])
+	if err := r.db.Update(t.Context(), func(tx kv.Txn) error {
+		return errors.Join(tx.Delete(chunk), tx.Delete(blk))
+	}); err != nil {
+		t.Fatalf("drop chunk %v's record and its block's: %v", h, err)
 	}
 }
 
@@ -316,12 +338,12 @@ func (r *remoteRig) advancing(t *testing.T, read func() (int, error)) (int, erro
 	}
 }
 
-// payload is n bytes that differ from seed's other payloads and are never
-// all zeros.
+// payload is n bytes that differ from every other seed's below 128 and are
+// never zero.
 func payload(n int, seed byte) []byte {
 	p := make([]byte, n)
 	for i := range p {
-		p[i] = byte(i*7) ^ seed | 1
+		p[i] = byte(i*7) ^ seed<<1 | 1
 	}
 	return p
 }
@@ -508,8 +530,8 @@ func TestACarvedSpanWithNoChunkRecordReadsLostWithNoFetch(t *testing.T) {
 	r := newRemote(t, rigOpts{})
 	f := r.x.Create(t, "pruned")
 	r.exist(t, r.share.ID, f, 4*kib, 4*kib)
-	_, at := r.carve(t, r.share.ID, f, [][]byte{payload(4*kib, 1)}, cref{off: 4 * kib, n: 4 * kib})
-	r.dropChunk(t, at[0].Hash)
+	block, at := r.carve(t, r.share.ID, f, [][]byte{payload(4*kib, 1)}, cref{off: 4 * kib, n: 4 * kib})
+	r.dropChunk(t, at[0].Hash, block)
 
 	for range 2 {
 		dst := fill(8*kib, 0xFF)
@@ -802,7 +824,16 @@ func TestAHeldColdReadDoesNotHoldAnotherShares(t *testing.T) {
 	fa, _, blockA, _ := r.carvedFile(t, "a", payload(4*kib, 18))
 	b := r.x.BindShare(t, "b", r.ns)
 	r.openFlow(t, b)
-	fb := entity.NewFileID()
+	grant := entity.ShareGrant{Share: b, Principal: r.fs.Admin.Principal, Access: entity.AccessAdmin}
+	if _, err := r.fs.Store.ControlPlane().SetGrant(t.Context(), grant, 0); err != nil {
+		t.Fatal(err)
+	}
+	root, _, err := r.fs.Store.Files().Root(t.Context(), r.fs.Admin, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, made := r.fs.Create(t, r.fs.Admin, root, "b", metadata.Regular(0o644))
+	fb := made.ID
 	cb := payload(4*kib, 19)
 	r.exist(t, b, fb, 0, 4*kib)
 	r.carve(t, b, fb, [][]byte{cb}, cref{n: 4 * kib})
