@@ -1380,8 +1380,8 @@ workflow's merge run isn't: both come after the merge. Its token can write issue
 statuses, and nothing else.
 
 **Versions come from one place.** Go is one pin, the `toolchain` line of `go.mod`: the workflows
-read it (`go-version-file`), and `lint-repo` fails an image whose `golang` tag (the root, operator
-and dtc Dockerfiles), or the operator's module whose `toolchain` line, names another release. The
+read it (`go-version-file`), and `lint-repo` fails an image whose `golang` tag (the root, FoundationDB,
+operator and dtc Dockerfiles), or the operator's module whose `toolchain` line, names another release. The
 `go` line stays the oldest release the module builds with. golangci-lint is one version too:
 `lint-repo` fails a pin in `tests.yml` or the operator's Makefile other than the dtc image's.
 The test tools stay pinned in `flake.lock`: CI and laptops with Nix build them
