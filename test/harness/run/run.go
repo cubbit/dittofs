@@ -572,7 +572,9 @@ func runCell(ctx context.Context, c Cell, o Options, dir, commit string) (res re
 		maps.Copy(vals, server.Placeholders())
 	}
 	var hook *restartHook
-	if r, ok := server.(restarter); ok && slices.ContainsFunc(c.Unit.Cmd, holdsRestart) {
+	if r, ok := server.(restarter); ok && slices.ContainsFunc(c.Unit.Cmd, func(cmd registry.Command) bool {
+		return holdsRestart(cmd) || holdsSquash(cmd)
+	}) {
 		self := o.self
 		if self == "" {
 			if self, err = os.Executable(); err != nil {
@@ -584,7 +586,7 @@ func runCell(ctx context.Context, c Cell, o Options, dir, commit string) (res re
 			return didntRun(err.Error())
 		}
 		defer func() { _ = os.RemoveAll(filepath.Dir(h.sock)) }()
-		vals["restart"], hook = h.program, &h
+		vals["restart"], vals["squash"], hook = h.program, h.squash, &h
 	}
 	own, err := suiteEnv(c.Unit, c.Tier, vals, lists)
 	if err != nil {
@@ -1111,10 +1113,10 @@ func (t tester) run(test string, limit time.Duration) testRun {
 		if t.capture != nil {
 			w = io.MultiWriter(w, t.capture)
 		}
-		// dt answers {restart} only while the command runs, so a restart
-		// never overlaps the cell's own use of the server.
+		// dt answers {restart} and {squash} only while the command runs, so
+		// neither overlaps the cell's own use of the server.
 		stopRestarts := func() {}
-		if t.restart != nil && holdsRestart(cmd) {
+		if t.restart != nil && (holdsRestart(cmd) || holdsSquash(cmd)) {
 			if stopRestarts, err = t.restart.serve(ctx); err != nil {
 				return testRun{result: report.NotRun, notRun: []string{err.Error()}}
 			}

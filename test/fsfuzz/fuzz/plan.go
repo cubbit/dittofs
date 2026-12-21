@@ -374,6 +374,9 @@ func ParsePlan(r io.Reader) (*Plan, error) {
 	if !pr.ValidMountOptions(p.MountOptions) {
 		return nil, fmt.Errorf("mount-options %s do not satisfy the %s rules", FormatMountOptions(p.MountOptions), p.Proto)
 	}
+	if !pr.RootAllowed(p.Root, p.Gen, p.MountOptions) {
+		return nil, fmt.Errorf("root %q is not drawable under this plan's generator and mount options", p.Root)
+	}
 	return p, nil
 }
 

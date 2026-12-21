@@ -192,6 +192,9 @@ func mountOptionShrinks(p *Plan) []*Plan {
 // stepsAllowed reports whether every step of p is drawable under p's
 // generator and option set.
 func stepsAllowed(pr *Protocol, p *Plan) bool {
+	if p.Root != "" && !pr.RootAllowed(p.Root, p.Gen, p.MountOptions) {
+		return false
+	}
 	for _, s := range p.Steps {
 		if !pr.StepAllowed(s.Op, p.Gen, p.MountOptions) {
 			return false

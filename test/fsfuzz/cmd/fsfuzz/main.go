@@ -101,9 +101,9 @@ func repoRoot() string {
 
 // fixtureFlags are the flags every fixture command shares.
 type fixtureFlags struct {
-	state, auth, profile string
-	proto, dut, vers     string
-	server, port, export string
+	state, auth, profile            string
+	proto, dut, vers                string
+	server, port, export, squashCmd string
 }
 
 func fixtureConfig(fs *flag.FlagSet, args []string) (smbfixture.Config, fixtureFlags) {
@@ -117,6 +117,7 @@ func fixtureConfig(fs *flag.FlagSet, args []string) (smbfixture.Config, fixtureF
 	fs.StringVar(&f.server, "dut-server", "", "NFS: the DittoFS server dt started")
 	fs.StringVar(&f.port, "dut-port", "", "NFS: its port")
 	fs.StringVar(&f.export, "dut-export", "", "NFS: its export path")
+	fs.StringVar(&f.squashCmd, "dut-squash-cmd", "", "NFS: helper that sets the DittoFS share's squash mode")
 	_ = fs.Parse(args)
 	if f.state == "" {
 		f.state = "/var/tmp/fsfuzz"
@@ -131,7 +132,7 @@ func fixtureConfig(fs *flag.FlagSet, args []string) (smbfixture.Config, fixtureF
 
 func nfsConfig(f fixtureFlags) nfsfixture.Config {
 	return nfsfixture.Config{State: f.state, Dut: f.dut, Vers: f.vers,
-		Server: f.server, Port: f.port, Export: f.export, Log: os.Stderr}
+		Server: f.server, Port: f.port, Export: f.export, SquashCmd: f.squashCmd, Log: os.Stderr}
 }
 
 // openBackend returns the fixture for proto.
@@ -444,6 +445,9 @@ func runCmd(args []string) (int, error) {
 	}
 	if env.Export != "" {
 		n.Export = env.Export
+	}
+	if env.SquashCmd != "" && n.SquashCmd == "" {
+		n.SquashCmd = env.SquashCmd
 	}
 	if env.NotRun != "" {
 		fmt.Printf("NOT RUN: %s\n", env.NotRun)

@@ -14,7 +14,7 @@ import (
 const StepsPerPlan = 12
 
 // LatestGen is the newest generator version, the default.
-const LatestGen = 6
+const LatestGen = 8
 
 // Generate returns round's plan for a protocol and generator version.
 //
@@ -28,7 +28,10 @@ const LatestGen = 6
 // mfsymlinks and sfu options that make them reach the server. Version 5 draws
 // the same operations for NFS without a mount gate, and adds sock, chr and
 // blk to the NFS node-type domain (chr and blk admin-only). Version 6 draws
-// the NFS version per epoch; SMB plans are unchanged from version 5.
+// the NFS version per epoch; SMB plans are unchanged from version 5. Version 7
+// adds the remaining NFSv3 client options (retrans, actimeo, acreg, acdir).
+// Version 8 adds the server-side squash mode and limits squash=all NFS rounds
+// to the root-owned roots.
 func Generate(proto string, gen int, round uint64) (*Plan, error) {
 	pr, err := ProtocolFor(proto)
 	if err != nil {
@@ -47,6 +50,10 @@ func Generate(proto string, gen int, round uint64) (*Plan, error) {
 		return genV5(pr, round), nil
 	case 6:
 		return genV6(pr, round), nil
+	case 7:
+		return genV7(pr, round), nil
+	case 8:
+		return genV8(pr, round), nil
 	}
 	return nil, fmt.Errorf("unknown generator version %d", gen)
 }
@@ -86,7 +93,7 @@ func genV3(pr *Protocol, round uint64) *Plan {
 // steps are genV1's, so a difference is attributable to the mount.
 func genV4(pr *Protocol, round uint64) *Plan {
 	opts := drawMountOptions(pr, 4, round)
-	p := genSteps(pr, 4, round, pr.OpsFor(4, opts))
+	p := genSteps(pr, 4, round, pr.OpsFor(4, opts), opts)
 	p.MountOptions = opts
 	return p
 }
@@ -95,7 +102,23 @@ func genV4(pr *Protocol, round uint64) *Plan {
 // the same steps and options as genV4.
 func genV5(pr *Protocol, round uint64) *Plan {
 	opts := drawMountOptions(pr, 5, round)
-	p := genSteps(pr, 5, round, pr.OpsFor(5, opts))
+	p := genSteps(pr, 5, round, pr.OpsFor(5, opts), opts)
+	p.MountOptions = opts
+	return p
+}
+
+// genV7 is genV6 with the remaining NFSv3 client options.
+func genV7(pr *Protocol, round uint64) *Plan {
+	opts := drawMountOptions(pr, 7, round)
+	p := genSteps(pr, 7, round, pr.OpsFor(7, opts), opts)
+	p.MountOptions = opts
+	return p
+}
+
+// genV8 adds the server-side squash mode and restricts roots under squash=all.
+func genV8(pr *Protocol, round uint64) *Plan {
+	opts := drawMountOptions(pr, 8, round)
+	p := genSteps(pr, 8, round, pr.OpsFor(8, opts), opts)
 	p.MountOptions = opts
 	return p
 }
@@ -103,7 +126,7 @@ func genV5(pr *Protocol, round uint64) *Plan {
 // genV6 draws gen 5's steps and adds the NFS version to the option table.
 func genV6(pr *Protocol, round uint64) *Plan {
 	opts := drawMountOptions(pr, 6, round)
-	p := genSteps(pr, 6, round, pr.OpsFor(6, opts))
+	p := genSteps(pr, 6, round, pr.OpsFor(6, opts), opts)
 	p.MountOptions = opts
 	return p
 }
@@ -241,16 +264,16 @@ type genState struct {
 }
 
 func genV1(pr *Protocol, round uint64) *Plan {
-	return genSteps(pr, 1, round, pr.Ops)
+	return genSteps(pr, 1, round, pr.Ops, nil)
 }
 
 // genSteps draws a plan of gen from ops on the round's step stream. Every
 // generator shares this stream, so a version that draws the same operations
 // draws the same plan.
-func genSteps(pr *Protocol, gen int, round uint64, ops []WeightedChoice[string]) *Plan {
+func genSteps(pr *Protocol, gen int, round uint64, ops []WeightedChoice[string], opts map[string]string) *Plan {
 	r := NewRNG(round)
 	p := &Plan{Proto: pr.Name, Gen: gen, Round: round}
-	p.Root = PickW(r, pr.Roots)
+	p.Root = PickW(r, pr.RootsFor(gen, opts))
 	g := &genState{r: r, proto: pr, gen: gen, slotOf: map[string]string{}}
 	p.Tree = g.drawTree()
 	g.tree = p.Tree

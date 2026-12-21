@@ -181,10 +181,26 @@ func TestNFSDVersions(t *testing.T) {
 }
 
 func TestExportOptions(t *testing.T) {
-	o := exportOpts("8701") + " " + exportSpec("/srv/ref")
-	for _, want := range []string{"rw", "sync", "no_root_squash", "sec=sys", "fsid=8701", "127.0.0.1:/srv/ref"} {
-		if !strings.Contains(o, want) {
-			t.Errorf("missing %s in %s", want, o)
+	cases := []struct {
+		squash string
+		want   []string
+		not    []string
+	}{
+		{"none", []string{"rw", "sync", "no_root_squash", "sec=sys", "fsid=8701", "127.0.0.1:/srv/ref"}, []string{"all_squash"}},
+		{"root", []string{"root_squash", "anonuid=65534", "anongid=65534", "fsid=8701"}, []string{"no_root_squash", "all_squash"}},
+		{"all", []string{"all_squash", "anonuid=65534", "anongid=65534", "fsid=8701"}, []string{"no_root_squash", "root_squash"}},
+	}
+	for _, c := range cases {
+		o := exportOpts("8701", c.squash) + " " + exportSpec("/srv/ref")
+		for _, want := range c.want {
+			if !strings.Contains(o, want) {
+				t.Errorf("%s: missing %s in %s", c.squash, want, o)
+			}
+		}
+		for _, not := range c.not {
+			if strings.Contains(o, not) {
+				t.Errorf("%s: unexpected %s in %s", c.squash, not, o)
+			}
 		}
 	}
 }

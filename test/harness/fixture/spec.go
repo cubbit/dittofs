@@ -92,7 +92,8 @@ func NotSetUp(f *registry.Fixture, goos string) string {
 
 // Placeholders names what fixture f gives a cell's commands, besides {bin}:
 // {server}, {share}, {user}, {user2} and {password}, their password,
-// {restart}, the program that has dt restart the server, {nfs-port} when it
+// {restart}, the program that has dt restart the server, {squash}, the
+// program that has dt change the share's squash mode, {nfs-port} when it
 // serves NFS, {smb-port} when it serves SMB, {mount} when it mounts the
 // share, {bucket} on an S3 profile, {client2} with a second client, and
 // {realm}, {krb5-conf} and {krb5-ccache} with Kerberos.
@@ -100,7 +101,7 @@ func Placeholders(f registry.Fixture) []string {
 	if f.Server == "knfsd" {
 		return []string{"server", "nfs-port"} // the kernel's server has no users, runs no {bin}, and isn't restarted
 	}
-	names := []string{"server", "share", "user", "user2", "password", "restart"}
+	names := []string{"server", "share", "user", "user2", "password", "restart", "squash"}
 	if f.NFS.Serves() {
 		names = append(names, "nfs-port")
 	}

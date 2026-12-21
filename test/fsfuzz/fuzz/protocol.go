@@ -116,6 +116,33 @@ func (p *Protocol) OpsFor(gen int, opts map[string]string) []WeightedChoice[stri
 	return out
 }
 
+// RootsFor returns the round roots a plan of generator gen may draw under
+// opts. Under squash=root non-root actors keep their identity and all roots
+// stay drawable.
+//
+// decision: under squash=all every actor becomes anonymous and an alice-owned
+// root (shared/private) cannot be exercised meaningfully, so those rounds
+// stay on the root-owned roots. Overturn if the fixture gains an anonymous
+// root owned by a recorded principal or the comparer models a useful
+// all-squashed private-root case.
+func (p *Protocol) RootsFor(gen int, opts map[string]string) []WeightedChoice[string] {
+	if p.Name == "nfs" && gen >= 8 && p.Effective(opts)["squash"] == "all" {
+		var out []WeightedChoice[string]
+		for _, r := range p.Roots {
+			if r.V == "open" || r.V == "sticky" {
+				out = append(out, r)
+			}
+		}
+		return out
+	}
+	return p.Roots
+}
+
+// RootAllowed reports whether root is drawable under gen and opts.
+func (p *Protocol) RootAllowed(root string, gen int, opts map[string]string) bool {
+	return slices.ContainsFunc(p.RootsFor(gen, opts), func(r WeightedChoice[string]) bool { return r.V == root })
+}
+
 // Gated reports the gate on op, or nil when op is a fixed operation.
 func (p *Protocol) Gated(op string) *GatedOp {
 	for i := range p.GatedOps {
@@ -288,6 +315,29 @@ var nfsProtocol = Protocol{
 // three versions, minorversion repeats vers, clientaddr is host plumbing, and
 // trunking/migration need several server addresses or fs_locations. Revisit
 // if a v4-only client behaviour becomes meaningful on one loopback server.
+// decision: proto=udp is not drawable: DittoFS serves NFS and MOUNT over TCP
+// only (RFC 21 §2.2), the reference runs with --no-udp, and many kernel
+// clients disable NFS-over-UDP, so every such epoch would be not run. Revisit
+// if DittoFS adds UDP and the fixture serves it.
+// decision: hard is not drawable and soft stays fixed: a hard mount to a dead
+// server hangs unmount and teardown, and the hung-server rule depends on
+// soft; timeo is drawn regardless. Revisit if teardown gains a bounded kill
+// for hard mounts.
+// decision: noresvport is not drawable because the exports are secure and
+// would refuse it. Revisit if the exports drop secure or the fixture uses an
+// insecure export.
+// decision: noacl is not drawable because it only affects NFSACL, which
+// DittoFS does not serve. Revisit if DittoFS serves NFSACL.
+// decision: actimeo and acreg/acdir are drawn only with ac=yes and not with
+// each other: noac overrides the attribute timeouts, and actimeo overrides
+// the per-file/per-directory ones. Revisit if the client offers a way to
+// exercise both together or a v4-only attribute-cache knob.
+// decision: squash is a server-side setting carried in this table, with no
+// client mount tokens; the fixture applies it on both servers. Its anonymous
+// uid and gid are the default anonymous principal (65534, RFC 18 §2.1); a
+// non-default anonuid/anongid cannot be set because the export-policy wire
+// carries no anonymous principal. Revisit if that wire gains an anonymous
+// principal.
 var nfsMountOptions = []MountOption{
 	{Name: "ac", Default: "no", Values: []MountValue{
 		{V: "no", Drop: []string{"ac", "noac"}, Add: []string{"noac"}, W: 1},
@@ -334,6 +384,36 @@ var nfsMountOptions = []MountOption{
 		{V: "3", Drop: []string{"vers"}, Add: []string{"vers=3"}, W: 1},
 		{V: "4.0", Drop: []string{"vers"}, Add: []string{"vers=4.0"}, W: 1},
 		{V: "4.1", Drop: []string{"vers"}, Add: []string{"vers=4.1"}, W: 1},
+	}},
+	{Name: "retrans", Default: "2", Since: 7, Values: []MountValue{
+		{V: "2", Drop: []string{"retrans"}, Add: []string{"retrans=2"}, W: 1},
+		{V: "5", Drop: []string{"retrans"}, Add: []string{"retrans=5"}, W: 1},
+	}},
+	{Name: "actimeo", Default: "default", Since: 7, Needs: func(drawn map[string]string) bool {
+		return drawn["ac"] == "yes" && drawn["acreg"] == "default" && drawn["acdir"] == "default"
+	}, Values: []MountValue{
+		{V: "default", Drop: []string{"actimeo"}, W: 1},
+		{V: "0", Drop: []string{"actimeo", "acregmin", "acregmax", "acdirmin", "acdirmax"}, Add: []string{"actimeo=0"}, W: 1},
+		{V: "600", Drop: []string{"actimeo", "acregmin", "acregmax", "acdirmin", "acdirmax"}, Add: []string{"actimeo=600"}, W: 1},
+	}},
+	{Name: "acreg", Default: "default", Since: 7, Needs: func(drawn map[string]string) bool {
+		return drawn["ac"] == "yes" && drawn["actimeo"] == "default"
+	}, Values: []MountValue{
+		{V: "default", Drop: []string{"acregmin", "acregmax"}, W: 1},
+		{V: "0-3", Drop: []string{"acregmin", "acregmax"}, Add: []string{"acregmin=0", "acregmax=3"}, W: 1},
+		{V: "60-600", Drop: []string{"acregmin", "acregmax"}, Add: []string{"acregmin=60", "acregmax=600"}, W: 1},
+	}},
+	{Name: "acdir", Default: "default", Since: 7, Needs: func(drawn map[string]string) bool {
+		return drawn["ac"] == "yes" && drawn["actimeo"] == "default"
+	}, Values: []MountValue{
+		{V: "default", Drop: []string{"acdirmin", "acdirmax"}, W: 1},
+		{V: "0-3", Drop: []string{"acdirmin", "acdirmax"}, Add: []string{"acdirmin=0", "acdirmax=3"}, W: 1},
+		{V: "60-600", Drop: []string{"acdirmin", "acdirmax"}, Add: []string{"acdirmin=60", "acdirmax=600"}, W: 1},
+	}},
+	{Name: "squash", Default: "none", Since: 8, Values: []MountValue{
+		{V: "none", W: 1},
+		{V: "root", W: 1},
+		{V: "all", W: 1},
 	}},
 }
 
@@ -502,6 +582,16 @@ func MergeMountOptions(base []string, edits []MountEdit) []string {
 	return out
 }
 
+// ProtocolEffective fills proto's defaults and applies opts, for a fixture
+// that reads a server-side setting carried in the option table.
+func ProtocolEffective(proto string, opts map[string]string) map[string]string {
+	pr, err := ProtocolFor(proto)
+	if err != nil {
+		return map[string]string{}
+	}
+	return pr.Effective(opts)
+}
+
 // MountOptionsFor renders proto's drawn options over base, for a fixture.
 func MountOptionsFor(proto string, base []string, opts map[string]string) []string {
 	pr, err := ProtocolFor(proto)
@@ -516,7 +606,9 @@ func MountOptionsFor(proto string, base []string, opts map[string]string) []stri
 func (p *Protocol) CachesAttributes(opts map[string]string) bool {
 	e := p.Effective(opts)
 	if p.Name == "nfs" {
-		return e["ac"] == "yes"
+		// ac with actimeo=0 disables the whole attribute cache; acreg/acdir
+		// only narrow the per-type timeouts and still cache.
+		return e["ac"] == "yes" && e["actimeo"] != "0"
 	}
 	// actimeo is the attribute timeout, but a lease or cached directory
 	// handle lets the client trust attributes before that timeout (cifs

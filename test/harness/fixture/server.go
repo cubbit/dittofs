@@ -653,9 +653,11 @@ func (s *Server) addShare(ctx context.Context, name string) error {
 	s.shareIDs[name] = sh.ID
 	for user, access := range grants(s.f) {
 		id := s.users[user]
-		// decision: everyone holds read-write on a share that squashes
-		// nobody, and read on one with any other squash: root, all, or
-		// unset, which squashes root. A suite on a share that squashes
+		// decision: everyone holds read-write on a share created with
+		// squash none, and read on one created with any other squash: root,
+		// all, or unset, which squashes root. SetSquash keeps the grant when
+		// a fuzz cell switches the mode of a share created with squash none,
+		// so squashed rounds can write. A suite on a share that squashes
 		// nobody runs as root, and may act as anonymous; on any other,
 		// root is mapped to anonymous, and the kernel mounts the share as
 		// root. No record a grant could name
@@ -771,6 +773,36 @@ func (s *Server) WaitApplied(ctx context.Context, id string) error {
 // reporting it, at least one, and refused by none.
 func applied(st apiv1.ShareStatus) bool {
 	return st.Applied != nil && st.Applied.Of > 0 && st.Applied.Nodes == st.Applied.Of && st.Refused == 0
+}
+
+// SetSquash changes the export policy's squash mode on the fixture's first
+// share. The share's grants stay as they were created, so a fixture started
+// with squash none keeps everyone's read-write grant when switched to root or
+// all for a round; the node reads the policy on every call, so the next call
+// sees the new mode.
+func (s *Server) SetSquash(ctx context.Context, mode string) error {
+	switch mode {
+	case "none", "root", "all":
+	default:
+		return fmt.Errorf("squash %q: want none, root or all", mode)
+	}
+	if len(s.shares) == 0 {
+		return errors.New("the fixture has no share")
+	}
+	id := s.shareIDs[s.shares[0]]
+	if id == "" {
+		return fmt.Errorf("the fixture has no share %s", s.shares[0])
+	}
+	cur, err := s.client.ExportPolicies().Get(ctx, id)
+	if err != nil {
+		return fmt.Errorf("reading the export policy of %s: %w", s.shares[0], err)
+	}
+	spec := cur.Spec
+	spec.Squash = mode
+	if _, err := s.client.ExportPolicies().Put(ctx, id, spec, cur.ETag); err != nil {
+		return fmt.Errorf("setting squash %s on %s: %w", mode, s.shares[0], err)
+	}
+	return s.WaitApplied(ctx, id)
 }
 
 // Reset deletes the share a test runs on, its {share}, and creates it again

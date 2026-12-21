@@ -91,17 +91,23 @@ the fixture's state (`/var/tmp/fsfuzz`, or `/var/tmp/fsfuzz-nfs` for `--proto nf
 unless `--state`; its parent must already exist, and be owned by root or by you). `run --junit FILE` also writes one
 JUnit test case per round, which is how `dt` reports each round (DESIGN.md §12.3).
 
-Generator 6, the default, adds the NFS version (`vers=4.0` or `4.1` drawn per epoch, `3`
-stays the default and the required `--vers 3` fixture base; use `--gen 5` for the old
-v3 plans (which draw no `vers`)). Generator 5 added `symlink`, `readlink` and `mknod` to
-the NFS plans
+Generator 8, the default, adds the server-side `squash` modes (`none`, `root`, `all`) and
+limits `squash=all` rounds to `open`/`sticky` roots; generator 7 added the NFS client
+options (`retrans`, `actimeo`, `acreg`, `acdir`), generator 6 the NFS version (`vers=4.0`
+or `4.1` drawn per epoch, `3` stays the default and the required `--vers 3` fixture base),
+and generator 5 `symlink`, `readlink` and `mknod` to the NFS plans
 (generator 4 did the same for SMB, gated on its mount options). Generator 2 and later also
 draw the client's mount options from the round's seed — generator 3 adds an older SMB dialect
 (`vers=2.1`, `3.0` or `3.02`; `3.1.1` stays the default), and generator 4 the
 `mfsymlinks`/`sfu` encodings under which SMB plans draw `symlink`, `readlink` and `mknod` —
 and prints them in the plan header (`mount-options=...`); both shares mount with the same set,
-and the set changes once per `MountEpoch` rounds so a run does not remount every round. At
-the end of an uninterrupted run the coverage of every option value the run's generator can
+and the set changes once per `MountEpoch` rounds so a run does not remount every round. A
+squashed NFS round (`squash=root|all`) on a DittoFS DUT needs the cell's `{squash}` helper
+through `--dut-squash-cmd`; `--dut ref` switches both exports itself. Replay a squashed report
+inside a `dt` cell that supplies `{squash}`, or inspect the plan without a live run; changing
+`--gen` produces a different plan, not a replay of the same round. A fixture's saved
+`env.json` keeps the cell's `{squash}` path, which stops working after the cell ends; pass the
+flag again for a new cell. At the end of an uninterrupted run the coverage of every option value the run's generator can
 draw is written to `fsfuzz-reports/mount-options.txt`, and its path is printed. The same file records the
 median and p90 timings of same-set rounds, option-set changes and the remount hook.
 A round's JUnit `time` is its original run only, not any stability replay or minimisation.

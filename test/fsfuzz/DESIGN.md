@@ -341,25 +341,28 @@ uses (§7.2) — is admin's.
 
 **Generator version 2 draws deviations from this set; version 3 adds the SMB dialect,
 version 4 the client-side symlink and special-file encodings, and version 6 the NFS
-version.** A round may change up to
-three of the options above whose effect is on the client's transport, caching, negotiated
+version.** A round may change up to three
+of the options above whose effect is on the client's transport, caching, negotiated
 dialect or version, or the encoding in which it stores a symlink or special file — `cache`,
 `actimeo`, `nolease`, `nohandlecache`, `rsize`, `wsize`, `seal` for SMB, with `vers` from
 version 3 and `mfsymlinks`/`sfu` from version 4; `ac`, `lookupcache`, `sync`, `rsize`,
-`wsize`, `timeo`, `nconnect`, `cto` for NFS, with NFS `vers` from version 6 — and the plan's
+`wsize`, `timeo`, `nconnect`, `cto` for NFS, with NFS `vers` from version 6 and `retrans`,
+`actimeo`, `acreg`, `acdir` from version 7 — and the plan's
 header prints
-them (`mount-options=...`). Both shares **MUST** still mount with the same set, so a
+them (`mount-options=...`). From version 8 the server-side `squash` setting (`none`, `root`,
+`all`) is carried in the same table and counts toward that three. Both shares **MUST** still mount with the same set, so a
 divergence is the server's and not the client's; a combination the reference refuses is not
 run, and the DUT refusing what the reference accepted is a divergence signed `mount:refused`
 (SMB only: its fixture can tell a live DUT from a dead one; the NFS fixture cannot, so an
 NFS DUT mount failure stays not run). A `mount:refused` known entry must name the option set
 with `where` (§12.2). A run remounts only
 when the set changes, and consecutive rounds share a set for `MountEpoch` rounds (§5.1), so
-the nightly pays a remount per epoch rather than per round.
+the nightly pays a remount per epoch rather than per round; an NFS round with squash other
+than `none` also remounts around its plan steps (twice per squashed round).
 
 Options that would make the **client decide a step's result** — locks, permission checks —
 are not drawable, with a `decision:` each in `fuzz/protocol.go`. A drawn **caching** option
-(`cache`, `actimeo`, `ac`, `nolease`, `nohandlecache`, `lookupcache`, `cto`) does not decide a
+(`cache`, `actimeo`, `ac`, `acreg`, `acdir`, `nolease`, `nohandlecache`, `lookupcache`, `cto`) does not decide a
 result; it changes *when* the client asks the server. Both shares use the same client, so a
 caching epoch still compares the servers, but a step whose answer can be served from the
 cache exercises less of the server than the same step under `cache=none`/`noac`. The plan's
@@ -382,6 +385,19 @@ reference and RFC 22 both refuse it. Not drawable:
   `vers` is drawn from generator 6 with 3 as the default and 4.0/4.1 as deviations; the
   matrix value is the base version, and a generator 6 run requires `--vers 3` (an older
   generator still runs on `--vers 4.x`).
+- NFS `proto=udp`: DittoFS serves NFS and MOUNT over TCP only (RFC 21 §2.2), the reference
+  runs with `--no-udp`, and many kernel clients disable NFS-over-UDP, so every UDP epoch
+  would be not run. NFS `hard`: a hard mount to a dead server hangs unmount and teardown,
+  and the hung-server rule depends on `soft`; `timeo` is drawn regardless. NFS
+  `noresvport` is refused by the `secure` exports and `noacl` only affects NFSACL, which
+  DittoFS does not serve.
+- NFS `actimeo`/`acreg`/`acdir` are drawn only with `ac=yes`; `actimeo` is never drawn with
+  `acreg` or `acdir` (which may appear together). The squash mode's anonymous id is the
+  default anonymous principal 65534 on both servers (RFC 18 §2.1); a non-default
+  anonuid/anongid is not drawable because the export-policy wire carries no anonymous
+  principal. knfsd's root_squash keeps root's supplementary groups while DittoFS replaces
+  the principal and drops them (RFC 18 §6.2); no round root or chown target uses the
+  fixture's extra group 21000 today, so that difference stays out of reach.
 
 **Two profiles**, chosen per run:
 
@@ -482,7 +498,9 @@ bob 20002, carol 20003 — because the kernel client uses the uid only to pick t
 the `posix` profile they are the uids winbind maps the domain users to, so the client's
 translation of ownership agrees with the worker's identity. Every worker uid and gid is in
 `1..0xFFFFFFFE`: 0 is root, and both ends of the range are refused before a worker starts.
-The NFS fixture is the exception: its admin runs as uid 0 on purpose (`no_root_squash`).
+The NFS fixture's admin runs as uid 0 on purpose under `no_root_squash`; in a squashed
+round admin's plan steps act as the anonymous principal (under `root`) or every actor does
+(under `all`), while setup and cleanup stay unsquashed.
 
 At start, each worker joins an anonymous session keyring and adds its own NTLM credential
 there (`add_key` of type `logon`, description `cifs:d:<domain>`, payload `<account>:<password>`),
@@ -595,6 +613,18 @@ draws are unchanged from version 5; only the header's gen changes. A DittoFS v4 
 failure is graded not run (the NFS fixture cannot tell a refusal from liveness), so the
 coverage table's not-run count must be watched when the nightly flips. The nightly NFS
 cells stay on `--gen 5` until the timing run fits the budget; see §12.3.
+
+**Version 7** adds the remaining NFS client options (`retrans`, `actimeo`, `acreg`,
+`acdir`), `Since: 7` in the shared table; SMB plans are unchanged. **Version 8** adds the
+server-side `squash` option (`none`, `root`, `all`) and, when squash is `all`, limits NFS
+rounds to the `open`/`sticky` roots because every actor acts as anonymous and an alice-owned
+`shared`/`private` root cannot be exercised meaningfully; under `root` only admin is squashed
+and all roots stay drawable. A squashed round mounts and builds its tree unsquashed,
+remounts with the squash mode for the plan steps, then restores the fixed mode for the
+sweep and cleanup; a cell running a generator that draws squash pays two extra remounts in
+those rounds (the current nightly stays on `--gen 5`). The knfsd export and
+the DittoFS share are switched together; the DittoFS side uses the fixture's `{squash}`
+helper.
 
 ### 5.2 Shape
 
@@ -1292,7 +1322,7 @@ server's local accounts compare by role, not by machine.
 | nlink | exact |
 | inode | never as a number, which is each server's own; as a relation only: two paths of the round that have equal inode numbers on one side must have equal ones on the other. A removed name is forgotten with every name below it and every name that differs from it only in case (a file's case alias, §6.3, names the same object on both servers, which compare names without case), so a number one server reuses is never related to a name gone; a rename forgets the source's case aliases likewise. A rename carries the source's number to the target, and the next look there relates it before replacing it, so a rename that changes an object's id on one side diverges. A `stat` follows a symlink, so the link and the target it named are one inode; an `lstat` reports the link's own, and removing either name forgets the relation. After each round the runner checks that both mounts still have `serverino` in `/proc/mounts`; when either lost it (a step made a directory under a file's case alias), an inode divergence of that round is reported as not run, and both shares are mounted again |
 | uid, gid, permission bits | `posix` profile only, exact |
-| mtime, btime | the first look at a time compares the two values, which may be up to 1 s apart (each step runs on one server and then the other); every later look is **relative**: per path (and, at a symlink, separately for `stat` and `lstat`, which see the target and the link), each side remembers the last value it observed, and the comparison is "unchanged", "advanced" or "went back". A time the plan sets — `utimensat`, `setbtime`, the tree's setup — becomes the remembered value on both sides, so "unchanged" after it means both kept exactly what was set, truncated to 100 ns. A rename carries what is remembered of the source, and of every name below it, to the target: a later look at a moved object compares against what it was before the move. When the round mounts with attribute caching (SMB `actimeo` above 0, or `nolease=no`/`nohandlecache=no`; NFS `ac`), a later look at a path **the round wrote** and did not write since the previous look may see "advanced" on one side and "unchanged" on the other, depending on when the client flushed: that relation is a note, not a divergence. A path never written, a write since the previous look, and a "went back" all stay strict. A FILETIME whose top bit is set is not a valid time (MS-DTYP 2.3.3, MS-FSCC 2.4.7): it is compared exactly as a raw value, never with either the first-look slack or the relative rule, and a difference is signed `<op>:ftbtime:invalid:<side>`, where the side is `ref`, `dut` or `both` when the two invalid values differ |
+| mtime, btime | the first look at a time compares the two values, which may be up to 1 s apart (each step runs on one server and then the other); every later look is **relative**: per path (and, at a symlink, separately for `stat` and `lstat`, which see the target and the link), each side remembers the last value it observed, and the comparison is "unchanged", "advanced" or "went back". A time the plan sets — `utimensat`, `setbtime`, the tree's setup — becomes the remembered value on both sides, so "unchanged" after it means both kept exactly what was set, truncated to 100 ns. A rename carries what is remembered of the source, and of every name below it, to the target: a later look at a moved object compares against what it was before the move. When the round mounts with attribute caching (SMB `actimeo` above 0, or `nolease=no`/`nohandlecache=no`; NFS `ac=yes` and `actimeo` not 0, including its default), a later look at a path **the round wrote** and did not write since the previous look may see "advanced" on one side and "unchanged" on the other, depending on when the client flushed: that relation is a note, not a divergence. A path never written, a write since the previous look, and a "went back" all stay strict. A FILETIME whose top bit is set is not a valid time (MS-DTYP 2.3.3, MS-FSCC 2.4.7): it is compared exactly as a raw value, never with either the first-look slack or the relative rule, and a difference is signed `<op>:ftbtime:invalid:<side>`, where the side is `ref`, `dut` or `both` when the two invalid values differ |
 | atime | not compared (the reference's mount options decide when it moves) |
 | ctime | not compared: Samba reports a file's ChangeTime as its modification time, DittoFS as the time of its last change, metadata included, as Windows does, so every ACL, attribute or rename step would diverge on semantics alone |
 | blocks, `SEEK_DATA`, `SEEK_HOLE` | **allocation-dependent**: compared exactly; when they differ, the comparator checks each side's answer against the logical content both sides agree on (a reported hole must read as zeros, a reported data offset must not be past the size). If both are admissible, the difference is recorded as a note, not a divergence. `SEEK_DATA` answered `ENXIO` on one side and an offset on the other is the same difference: the client turns a sparse file's empty allocated range into `ENXIO`, so a server that reports written zeros as a hole answers `ENXIO` where the other answers an offset. `SEEK_HOLE`'s `ENXIO` is not: it means an offset at or past the size, which both sides agree on |
