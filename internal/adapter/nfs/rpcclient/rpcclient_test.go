@@ -420,17 +420,11 @@ func TestAFailedHostIsBackedOffFor30sAndOnlyByItsFailure(t *testing.T) {
 func TestRecordsExpireAndBackOffsAreBounded(t *testing.T) {
 	l := conns(t)
 	h := startHost(t, "127.0.0.2", nil)
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	closed := uint16(ln.Addr().(*net.TCPAddr).Port)
-	_ = ln.Close()
 	toHost := nfsclient.DialHosts(h)
-	// Every host but h is a closed port: its port mapper's dial is refused.
+	// Every host but h has its dial refused, as an unreachable port mapper.
 	dial := func(ctx context.Context, network string, from netip.Addr, to netip.AddrPort) (net.Conn, error) {
 		if to.Addr() != h.Addr {
-			to = netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), closed)
+			return nil, fmt.Errorf("dial %s %s from %s: connection refused", network, to, from)
 		}
 		return toHost(ctx, network, from, to)
 	}
