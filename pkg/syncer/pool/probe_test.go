@@ -1093,7 +1093,7 @@ func TestHeldFailureFoundOwnTurnsOnlyAPair(t *testing.T) {
 		prof.Watch(t, prof.Options{})
 		synctest.Test(t, func(t *testing.T) {
 			r := newProbeRig(t, 1)
-			a, _, c := heldBehindC(t, r)
+			a, b, c := heldBehindC(t, r)
 			a.w.Inject(memory.Rule{Op: "health", Dir: remote.DirPut, Count: 1}, memory.Fail(remote.ErrTransient))
 
 			r.sleepTo(3*interval + time.Second)
@@ -1101,13 +1101,12 @@ func TestHeldFailureFoundOwnTurnsOnlyAPair(t *testing.T) {
 				t.Fatalf("a's put probes %+v, want the failed one and the next at once at %v", es, 3*interval)
 			}
 			for r.clock.Elapsed() < 6*interval {
-				if err := a.f.Health(remote.DirPut); err != nil {
-					t.Fatalf("a's Health(put) at %v = %v, want nil: one failed probe does not turn it", r.clock.Elapsed(), err)
+				for _, m := range []member{a, b, c} {
+					if err := m.f.Health(remote.DirPut); err != nil {
+						t.Fatalf("store %q Health(put) at %v = %v, want nil: one failed probe of a turns nobody", m.name, r.clock.Elapsed(), err)
+					}
 				}
 				r.sleepTo(r.clock.Elapsed() + time.Second)
-			}
-			if !c.f.Healthy(remote.DirPut) {
-				t.Errorf("c's put unhealthy at %v: %v", r.clock.Elapsed(), c.f.Health(remote.DirPut))
 			}
 			r.log.noOverlap(t)
 		})

@@ -110,18 +110,13 @@ func (s dirState) ownDue(at time.Duration) effect {
 // store's alone. The caller picks the kind when the result arrives. Every
 // other shared or check result is probeShared, so an outage the whole key
 // sees turns and re-admits every member by shared evidence and queues no own
-// probe. The caller holds a failed shared probe until its check probe ends:
-// if the check fails, the held failure and the check go to every member as
-// probeShared; if it passes, the check goes to every member but the called
-// store, which gets the verdict instead. The verdict is probeOwn only when
-// the called store is unhealthy or the held failure completes its failed
-// run, and probeShared otherwise, so a failed probeOwn turns a healthy
-// direction at once, and marks an unhealthy one, as its own evidence, while
-// one failed probe never turns a healthy direction. A called store that is
-// own-evidence takes each result as probeOwn at once and is left out of the
-// hold and the verdict. Nothing reads ownProbeAt yet, since no own probe is
-// sent, so a direction only its own probes re-admit stays unhealthy. Revisit
-// if a check probe's failure is ever to count against the store it called.
+// probe. The caller's check probe (round) decides when a failure is the
+// store's own: the verdict is probeOwn only while a failure counts for the
+// store (failureCounts), so a failed probeOwn turns a healthy direction at
+// once, and marks an unhealthy one, as its own evidence, while one failed
+// probe never turns a healthy direction. Nothing reads ownProbeAt yet.
+// Revisit if a check probe's failure is ever to count against the store it
+// called.
 //
 // decision: a direction turned by shared evidence that a failed probeOwn
 // marks as its own takes that probe's error as its cause, keeping n and the
@@ -288,8 +283,7 @@ func (st *store) step(i int, e event, now time.Duration) (before, after dirState
 // healthClass is cause as an unhealthy direction reports it: ErrDenied,
 // ErrTransient or ErrCorrupt as it is, and any other class, a get probe's
 // ErrNotFound or an ErrInvalid, as transient with its text kept, so a refused
-// call never reads as a missing block or a bad call. A class R19's list
-// gains, drift's, joins the three.
+// call never reads as a missing block or a bad call.
 func healthClass(cause error) error {
 	if errors.Is(cause, remote.ErrDenied) || errors.Is(cause, remote.ErrTransient) || errors.Is(cause, remote.ErrCorrupt) {
 		return cause

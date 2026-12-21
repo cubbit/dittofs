@@ -149,13 +149,13 @@ func (g *group) drain() {
 // failure and every check result go to every member as shared evidence, the
 // called store keeping its own error as their cause and the others taking
 // the failed check's, so no member's cause is another prefix's. A throttled
-// check is inconclusive and drops the round, the
-// next probe an interval later; a check whose store leaves, or whose loop
-// stops, drops it too, the next probe then at once. So one store's prefix
-// never turns, or holds, the whole key unhealthy,
-// and one spurious pass cannot single out the called store during a key-wide
-// outage. The cost is one or two probes per suspected outage, and one check
-// probe per interval in each direction while a key-wide outage lasts. Revisit
+// check is inconclusive and drops the round, the next probe an interval
+// later; a check whose store leaves, or whose loop stops, drops it too, the
+// next probe then at once. So one store's prefix never turns, or holds, the
+// whole key unhealthy, and one spurious pass cannot single out the called
+// store during a key-wide outage. The cost is one to four check probes per
+// suspected outage, four when a healthy store's own prefix fails, and one
+// check probe per interval in each direction while a key-wide outage lasts. Revisit
 // if the check probes show in a service's request bill during outages.
 //
 // decision: two refused prefixes under one key are not told apart from a
@@ -188,9 +188,7 @@ func (g *group) round() time.Duration {
 	// and is left out of the hold and the verdict.
 	var skip *store
 	if rep.state(g.i).byWindow {
-		if kept, _ := g.verdict(rep, err); !kept {
-			return 0 // rep left since the call: probe the next at once
-		}
+		g.verdict(rep, err) // hands nothing once rep has left, which in below sees
 		skip = rep
 	}
 	g.mu.Lock()
@@ -243,16 +241,15 @@ func (g *group) round() time.Duration {
 	if !g.has(rep) {
 		return 0
 	}
-	g.deliver(rep, err, checks[len(checks)-1], skip)
-	var wait time.Duration
-	for _, c := range checks {
-		if c == nil {
-			wait = g.deliver(rep, nil, nil, skip)
-		} else {
-			wait = g.deliver(rep, err, c, skip)
-		}
+	// The checks are passes and then the failed one, last: the held failure
+	// and the failed check each give rep its own error and the others the
+	// check's.
+	last := checks[len(checks)-1]
+	g.deliver(rep, err, last, skip)
+	for range checks[:len(checks)-1] {
+		g.deliver(rep, nil, nil, skip)
 	}
-	return wait
+	return g.deliver(rep, err, last, skip)
 }
 
 // verdict hands st err, a failure of the shared probe known to be about st's
@@ -294,10 +291,10 @@ func (g *group) verdict(st *store, err error) (kept, own bool) {
 // prompt answer is never cut by the wait before it; a backend that ignores
 // ctx and answers just inside a bound after it can so take up to two bounds
 // from a probe falling due to its failure. Unregister and Close wait for a
-// cancelled probe to return, relying
-// on Health returning once its ctx ends, as Close does for transfers: a
-// backend that ignores ctx holds them as long as it holds the call. Revisit
-// if a backend is seen to hold a cancelled probe.
+// cancelled probe to return, relying on Health returning once its ctx ends,
+// as Close does for transfers: a backend that ignores ctx holds them as long
+// as it holds the call. Revisit if a backend is seen to hold a cancelled
+// probe.
 func (g *group) call(st *store) (kept bool, err error) {
 	select {
 	case <-g.stop:
@@ -404,18 +401,17 @@ func (st *store) state(i int) dirState {
 
 // deliver hands a probe's result to every member but skip: calledErr to
 // called, as its own evidence while it is own-evidence, and err to the
-// others as shared evidence; called is nil for a check's result. It returns
-// the wait
-// before the next probe: none while a member that took it is part way
-// through a run that would turn it, healthy after a failure or unhealthy
-// after a pass, an interval otherwise.
+// others as shared evidence. called is nil for a passed check's result, which
+// skips the called store. It returns the wait before the next probe: none
+// while a member that took it is part way through a run that would turn it,
+// healthy after a failure or unhealthy after a pass, an interval otherwise.
 //
 // decision: a failed probe while already unhealthy is followed an interval
 // later, as is a pass that is not the first since a failure, so a dead store
 // is not probed back to back, and a result alternating pass and fail is sent
-// at most twice per interval. Each member's own state decides, not the
-// group's, so a store joining an unhealthy group gets its second failure at
-// once.
+// at most twice per interval, with two check probes when its failure is held.
+// Each member's own state decides, not the group's, so a store joining an
+// unhealthy group gets its second failure at once.
 func (g *group) deliver(called *store, calledErr, err error, skip *store) time.Duration {
 	g.mu.Lock()
 	defer g.mu.Unlock()
