@@ -237,8 +237,8 @@ func benchB9(b *testing.B, s vfs.Stability, appender b9Appender) {
 	updates += c.counts.TakeUpdates().Updates
 
 	if missed > 0 {
-		b.Logf("%d of %d bursts missed the bound of RFC 8 section 15.4, the evidence for the "+
-			"write-intent upgrade; the last: %v", missed, bursts, miss)
+		b.Logf("%d of %d bursts missed the bound of RFC 8 section 15.4; the last: %v",
+			missed, bursts, miss)
 	}
 
 	b.ReportMetric(0, "ns/op") // the fixed 3 s loop is not a latency: keep benchstat off it
