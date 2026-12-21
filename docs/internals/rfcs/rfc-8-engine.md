@@ -1980,8 +1980,8 @@ older content served as newer.
   commits each other file it takes only up to its first record no completed sync covers yet, that record excluded (`Unsynced`,
   [RFC 1 §3.7](rfc-1-journal.md#3.7%20State%20introspection)), and leaves out a file whose `Owed` is set (RFC 1 §3.7).
   A stability point that starts a group commit waits only for the syncs of the files asked for now.
-  A group commit a file due by `existence_age` starts takes every file staged at or before its start and not backed off, synced or not.
-  Such group commits number at most one per journal per existence interval, apart from retries ({L51}).
+  A group commit that a file due by `existence_age` starts takes every file staged at or before its start and not backed off, synced or not.
+  Such group commits number at most one per journal per existence interval, apart from retries ([§5.1](#5.1%20Commit%20is%20answered%20by%20the%20journal)).
 - One transaction of each group commit also records the journal's sync marks
   (`Stats.SyncMarks`, [RFC 1 §3.7](rfc-1-journal.md#3.7%20State%20introspection)), read after the batches' sync: one key per append
   stream, each mark written under its own `Stream`, and nothing deleted: a kept
