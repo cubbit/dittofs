@@ -130,8 +130,8 @@ func Open(opts Options) (*Store, error) {
 	// audit record and idempotent answer, whose size follows the request
 	// body's, and those are refused with ErrTooLarge, as the replicated
 	// backend refuses any value past about 100 kB. Overturned by a record that
-	// must outgrow the threshold: then raise the cap and run RunValueLogGC on
-	// a schedule.
+	// must outgrow the threshold: then raise the cap, run RunValueLogGC on a
+	// schedule, and have the syncer sync the value log every round again.
 	lim.Value = min(int(bo.ValueThreshold)-1, lim.TxnBytes-1)
 	lim.Age = maxAge
 	var y *syncer

@@ -28,7 +28,8 @@ import (
 // and leaves the old one's tail unsynced, and db.Sync covers only the active
 // ones. So a sync fsyncs every memtable WAL and value-log file at or after the
 // newest each previous sync covered, and the directory whenever a file was
-// created since, which is what makes a new file's entry durable.
+// created since, which is what makes a new file's entry durable. A value-log
+// file, which no commit writes, is synced only in the first sync that sees it.
 //
 // A failed sync stops the store from acknowledging anything more: the
 // operating system may already have dropped the dirty pages it could not
@@ -70,8 +71,12 @@ type syncer struct {
 	failed error
 
 	// from is, per file kind, the newest file the last sync covered; a sync
-	// covers it and every newer one.
+	// covers it and every newer one, except a value-log file an earlier sync
+	// already covered.
 	from map[string]int
+	// vlogSynced is set once a sync has covered the value-log files open
+	// then. Only the loop reads or sets it.
+	vlogSynced bool
 }
 
 // waiter is one call waiting for a sync that covers version ts.
@@ -227,6 +232,15 @@ func (y *syncer) syncFiles() error {
 		// the size Badger gave it; an older one only needs its data.
 		isNew := fid > y.from[kind]
 		created = created || isNew
+		// decision: a value-log file is synced once, in the first sync that
+		// sees it, which covers the header Badger writes when it creates the
+		// file. No commit writes it after that, since Open caps every value
+		// below ValueThreshold, so a later fsync of it would only cost one
+		// device flush per round. Overturned by any value reaching the value
+		// log: then sync every value-log file at or after from again.
+		if kind == ".vlog" && !isNew && y.vlogSynced {
+			continue
+		}
 		if err := y.syncFile(filepath.Join(y.dir, e.Name()), !isNew); err != nil {
 			return err
 		}
@@ -239,6 +253,8 @@ func (y *syncer) syncFiles() error {
 	for _, kind := range fileKinds {
 		y.from[kind] = max(y.from[kind], newest[kind])
 	}
+
+	y.vlogSynced = true
 	return nil
 }
 
