@@ -418,8 +418,9 @@ DNS names of §3.1, never an address.
 `cifs.upcall`, which gets the service tickets, reads only the host's own `/etc/krb5.conf` and
 looks the calling uid up in the password database before it reads that uid's credential
 cache. Under `krb5` the fixture therefore changes the client host, and `fixture down` undoes
-each change: it backs up and replaces `/etc/krb5.conf` for the fixture, adds the servers'
-names in a marked block of `/etc/hosts`, and creates a system user per worker uid. Each worker's
+each change: it backs up and replaces `/etc/krb5.conf` for the fixture (the original is
+`krb5.conf.orig` in the fixture state directory until `fixture down` restores it), adds the
+servers' names in a marked block of `/etc/hosts`, and creates a system user per worker uid. Each worker's
 ticket comes from its keytab through the domain controller's own `kinit`, so the client needs
 no Kerberos tools of its own; a credential cache is portable and is copied to the worker's.
 
@@ -554,9 +555,9 @@ client mount options (§3.4). The options come from their own PCG stream, seeded
 epoch mounts with the same set. `MountEpoch` is part of version 2 and is frozen with it:
 changing it moves every pinned hash from version 2 onward, so a different value needs a new
 generator version whose draw path uses its own epoch. Generators 2 through 6 keep 10: a
-clean 300-round `--dut ref` measurement on ditto (job 1298, 2026-12-21) found a remount hook
-of 31 ms (SMB ntlm), 120 ms (SMB krb5) and 56 ms (NFSv3), so an epoch of 10 adds only a
-small fraction of the round cost (§12.3).
+clean 300-round generator-5 `--dut ref` measurement on ditto (job 1298, 2026-12-21) found
+a remount hook of 31 ms (SMB ntlm), 120 ms (SMB krb5) and 56 ms (NFSv3), so an epoch of 10
+adds only a small fraction of the round cost (§12.3).
 
 **Version 3** draws the steps and tree through version 1's code unchanged and adds the SMB
 dialect to the shared mount-option table (§3.4). The new option carries `Since: 3` in the shared
@@ -1534,10 +1535,10 @@ groups, so a run aligned to an epoch boundary puts every round of a set under on
 run that starts mid-epoch counts only the rounds it ran.
 
 The same file ends with a round timing section: the median and p90 seconds of a same-set
-round, the first round after an option-set change (which includes the worker close before
-the remount hook, the hook itself and the first sign-in on the fresh mount), and the
-remount hook itself, including the SMB Kerberos fixture work. Workers are closed and
-respawned every round, not only after a change. The section is written for every
+round, the first round after an option-set change (which includes the remount hook and the
+first sign-in on the fresh mount), and the remount hook itself, including the SMB Kerberos
+fixture work. Workers are closed and respawned every round, not only after a change, so
+that close is part of every round's duration. The section is written for every
 uninterrupted run with at least one round, even when no round qualified for a timing class.
 It counts completed rounds that neither failed, diverged nor met a known divergence, and
 filters the remount hook row the same way; because a value that tends to meet a known
@@ -1551,15 +1552,16 @@ a recovery remount (`serverino` loss or a `ResetDut` in cleanup), which is not s
 from the round time.
 
 To measure the remount cost, run epoch-aligned rounds on `--dut ref` under SMB
-`--auth ntlm`, SMB `--auth krb5` and NFSv3; one generator that changes options (the
-default, generator 5) already yields both classes of round. Aim for at least ten option-set
-changes (about 270 rounds: a quarter of epochs keep the fixed set and adjacent equal sets
-do not remount); 300 rounds is a good target for a steadier p90. The difference between a
-first-after-change round and a same-set round estimates the cost the nightly pays per
-epoch, but plan cost varies, so use the remount hook median as a floor (the hook excludes
-the worker close, which the difference includes). Size the block so
-`rounds * same-set cost + remounts * extra` fits the cell's test timeout with headroom,
-remembering that the remount count includes retries triggered without a drawn-set change.
+`--auth ntlm`, SMB `--auth krb5` and NFSv3; one generator that changes options (the newest
+generator, 6 at the time of writing; the measurement below used generator 5) already yields
+both classes of round. Aim for at least ten option-set changes (a quarter of epochs keep
+the fixed set, so that is roughly 120-150 rounds; 300 rounds is a cautious target for a
+steadier p90). The difference between a first-after-change round and a same-set round
+estimates the cost the nightly pays per epoch, but plan cost varies, so use the remount
+hook median as a floor (the hook excludes the worker close, which every round includes).
+Size the block so `rounds * same-set cost + remounts * extra` fits the cell's test timeout
+with headroom, remembering that the remount count includes retries triggered without a
+drawn-set change.
 
 Measured on ditto on 2026-12-21 (ditto-run job 1298, commit `4b1728419`, 300 rounds from
 1000, `--gen 5`, `--dut ref`, all cells 0 diverged and 0 not run):
@@ -1571,7 +1573,9 @@ Measured on ditto on 2026-12-21 (ditto-run job 1298, commit `4b1728419`, 300 rou
 | NFSv3 | 1.033s (12.124s) | 1.217s (12.138s) | 0.056s (0.066s) |
 
 The remount term is small enough that `MountEpoch = 10` remains the choice for generators
-2 through 6; no new generator is needed.
+2 through 5 (and generator 6 uses the same epoch); no new generator is needed. The NFSv3
+p90 is large because slow option sets dominate, not because of remounts; a generator 6
+NFS timing run is still pending before its v4 epochs join the nightly.
 
 
 ### 12.4 Opening an issue for a divergence

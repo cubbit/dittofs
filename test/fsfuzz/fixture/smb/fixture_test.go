@@ -94,6 +94,13 @@ func TestKrb5ConfBackupRestore(t *testing.T) {
 	if string(got) != string(orig) {
 		t.Fatalf("restored krb5.conf = %q, want %q", got, orig)
 	}
+	info, err := os.Stat(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("restored mode = %04o, want 0600", info.Mode().Perm())
+	}
 	if _, err := os.Stat(filepath.Join(state, "krb5.conf.orig")); !os.IsNotExist(err) {
 		t.Fatalf("backup remains after restore: %v", err)
 	}

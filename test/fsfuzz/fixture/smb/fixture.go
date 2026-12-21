@@ -413,6 +413,8 @@ func krb5FixtureConf() []byte {
 `, realm, dcIP))
 }
 
+// writeFileAtomic writes data to a temporary file beside path and renames it
+// into place, so an interrupted write never leaves a truncated file.
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
 	if err != nil {
@@ -462,10 +464,14 @@ func backupKrb5Conf(path, state string) error {
 	if err != nil {
 		return err
 	}
-	if string(b) == string(krb5FixtureConf()) {
-		return os.WriteFile(created, nil, 0o644)
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
 	}
-	return writeFileAtomic(orig, b, 0o600)
+	if err := writeFileAtomic(orig, b, 0o600); err != nil {
+		return err
+	}
+	return os.WriteFile(orig+".mode", []byte(strconv.FormatUint(uint64(info.Mode().Perm()), 8)), 0o600)
 }
 
 // restoreKrb5Conf puts the host's krb5.conf back, or removes the fixture's
@@ -474,9 +480,16 @@ func restoreKrb5Conf(path, state string) error {
 	orig := filepath.Join(state, "krb5.conf.orig")
 	created := filepath.Join(state, "created-krb5.conf")
 	if b, err := os.ReadFile(orig); err == nil {
-		if err := writeFileAtomic(path, b, 0o644); err != nil {
+		mode := os.FileMode(0o644)
+		if m, merr := os.ReadFile(orig + ".mode"); merr == nil {
+			if v, perr := strconv.ParseUint(strings.TrimSpace(string(m)), 8, 32); perr == nil {
+				mode = os.FileMode(v)
+			}
+		}
+		if err := writeFileAtomic(path, b, mode); err != nil {
 			return fmt.Errorf("restore %s: %w", path, err)
 		}
+		_ = os.Remove(orig + ".mode")
 		return os.Remove(orig)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
