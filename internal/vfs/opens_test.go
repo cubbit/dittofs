@@ -2195,6 +2195,36 @@ func TestAnAddedShareIsServedByTheFirstCallThatSeesIt(t *testing.T) {
 	}
 }
 
+// A call into a share never created is stale, and still serves a share it
+// sees the share list add: it reads the list's version with the share.
+func TestACallIntoAMissingShareServesAnAddedShare(t *testing.T) {
+	n := newNames(t)
+	ctx := t.Context()
+	alice := n.user(t, "alice", "", n.share, entity.AccessReadWrite)
+	pc := n.smbClient(t, "alice-pc", alice.Principal)
+	rec := &failRecovery{Recovery: n.recovery, served: map[entity.ShareID]int{}}
+	n.recovery = rec
+
+	if _, _, err := n.Root(ctx, n.admin, vfs.ShareRef{}); err != nil { // the tree is built
+		t.Fatal(err)
+	}
+
+	b, _, _ := n.second(t, alice)
+	missing := entity.NewHandle(entity.NewShareID(), entity.NewFileID())
+
+	if _, err := n.GetAttr(ctx, pc, missing); !errors.Is(err, vfs.ErrStale) {
+		t.Errorf("GetAttr of a share never created: %v, want ErrStale", err)
+	}
+
+	rec.mu.Lock()
+	got := rec.served[b]
+	rec.mu.Unlock()
+
+	if got != 1 {
+		t.Errorf("share b served %d times after a call into a missing share saw it, want 1", got)
+	}
+}
+
 // A retry under way when the filesystem stops is counted refused once its
 // next try cannot be scheduled.
 func TestARetryUnderWayAtStopIsRefused(t *testing.T) {

@@ -3,12 +3,14 @@ package metadata
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
+	"github.com/cubbit/dittofs/pkg/metadata/kv"
 )
 
 // The index finds a share by its current name, folded, and path only; a
@@ -179,5 +181,77 @@ func TestNetgroupFindsTheStoredOne(t *testing.T) {
 	}
 	if _, found, err := s.ShareIndex().Netgroup(ctx, "none"); err != nil || found {
 		t.Errorf("Netgroup of a name none is stored under: %v, %v", found, err)
+	}
+}
+
+// viewsKV counts the Views run through it.
+type viewsKV struct {
+	kv.KV
+	views atomic.Int64
+}
+
+func (v *viewsKV) View(ctx context.Context, fn func(kv.Reader) error) error {
+	v.views.Add(1)
+	return v.KV.View(ctx, fn)
+}
+
+// shareAtFix is a store counting its Views, holding one share at /data with
+// a stored policy, and the share list's version Version reads.
+func shareAtFix(t *testing.T) (*viewsKV, *Store, entity.Share, entity.ShareList) {
+	t.Helper()
+
+	db := &viewsKV{}
+	s := openStoreOver(t, func(k kv.KV) kv.KV {
+		db.KV = k
+
+		return db
+	})
+	sh := entity.Share{
+		ID: entity.NewShareID(), Name: "data", Path: "/data", Root: entity.NewFileID(),
+	}
+
+	if _, err := createShare(s.ControlPlane(), sh); err != nil {
+		t.Fatal(err)
+	}
+
+	p := entity.ExportPolicy{Share: sh.ID, Squash: entity.SquashAll}
+	if _, err := s.ControlPlane().PutExportPolicy(context.Background(), p, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	v, err := s.ShareIndex().Version(context.Background())
+	if err != nil || v.Version == 0 {
+		t.Fatalf("the share list's version after a share's creation: %d, %v", v.Version, err)
+	}
+
+	db.views.Store(0)
+
+	return db, s, sh, v
+}
+
+// ShareAt reads a share, its export policy and the share list's version in
+// one View.
+func TestShareAtReadsTheShareItsPolicyAndTheListVersion(t *testing.T) {
+	db, s, sh, want := shareAtFix(t)
+	got, p, v, err := s.ShareIndex().ShareAt(context.Background(), sh.ID)
+	n := db.views.Load()
+
+	if err != nil || got.ID != sh.ID || got.Path != "/data" || p.Squash != entity.SquashAll ||
+		v != want || n != 1 {
+		t.Errorf("ShareAt: share %v at %q, squash %v, version %d, %v, in %d Views; "+
+			"want %v at /data, %v, %d, in 1",
+			got.ID, got.Path, p.Squash, v.Version, err, n, sh.ID, entity.SquashAll, want.Version)
+	}
+}
+
+// ShareAt of a share never created is not found, and still answers the
+// share list's version, which admission rebuilds the pseudo-filesystem at.
+func TestShareAtOnAMissingShareStillAnswersTheVersion(t *testing.T) {
+	db, s, _, want := shareAtFix(t)
+	_, _, v, err := s.ShareIndex().ShareAt(context.Background(), entity.NewShareID())
+
+	if n := db.views.Load(); !merrs.IsNotFoundError(err) || v != want || n != 1 {
+		t.Errorf("ShareAt of a share never created: version %d, %v, in %d Views; "+
+			"want %d, not found, in 1", v.Version, err, n, want.Version)
 	}
 }

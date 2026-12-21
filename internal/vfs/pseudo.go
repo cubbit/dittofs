@@ -33,12 +33,18 @@ import (
 // Overturned if Start must refuse a share list it cannot read, or the first
 // call's latency matters.
 func (fs *Filesystem) tree(ctx context.Context) (*pseudofs.Tree, error) {
-	ix := fs.meta.ShareIndex()
-	v, err := ix.Version(ctx)
+	v, err := fs.meta.ShareIndex().Version(ctx)
 	if err != nil {
 		return nil, storeErr(err)
 	}
-	if t := fs.pseudo.Load(); t != nil && t.Version() == v.Version {
+
+	return fs.treeAt(ctx, v.Version)
+}
+
+// treeAt is tree for a caller that read the share list's version v itself,
+// as admission reads it with the share.
+func (fs *Filesystem) treeAt(ctx context.Context, v uint64) (*pseudofs.Tree, error) {
+	if t := fs.pseudo.Load(); t != nil && t.Version() == v {
 		return t, nil
 	}
 	select {
@@ -48,7 +54,7 @@ func (fs *Filesystem) tree(ctx context.Context) (*pseudofs.Tree, error) {
 	}
 	defer func() { <-fs.build }()
 	old := fs.pseudo.Load()
-	if old != nil && old.Version() >= v.Version {
+	if old != nil && old.Version() >= v {
 		return old, nil
 	}
 	if fs.beforeBuild != nil {
@@ -58,7 +64,8 @@ func (fs *Filesystem) tree(ctx context.Context) (*pseudofs.Tree, error) {
 	if err != nil {
 		return nil, storeErr(err)
 	}
-	list, shares, err := ix.List(ctx)
+
+	list, shares, err := fs.meta.ShareIndex().List(ctx)
 	if err != nil {
 		return nil, storeErr(err)
 	}

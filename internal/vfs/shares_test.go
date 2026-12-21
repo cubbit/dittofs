@@ -374,6 +374,31 @@ func TestOneCallRebuildsThePseudoFilesystem(t *testing.T) {
 	}
 }
 
+// A call that finds the pseudo-filesystem built at the share list's version
+// answers it at once, not behind another call's rebuild.
+func TestTheBuiltPseudoFilesystemIsAnsweredWithoutARebuildsToken(t *testing.T) {
+	s := newShares(t, nil, nil)
+	admin := proven(s.fs.Admin.Principal, inLab)
+	_, _, err := s.Root(t.Context(), admin, vfs.ShareRef{})
+	s.must(t, err)
+
+	built := s.pseudo.Load()
+
+	s.build <- struct{}{} // a rebuild holds the token
+
+	defer func() {
+		<-s.build
+	}()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel() // a call that waited for the token would answer this
+
+	if got, err := s.treeAt(ctx, built.Version()); err != nil || got != built {
+		t.Errorf("the tree at its own version, a rebuild holding the token: %p, %v; want %p",
+			got, err, built)
+	}
+}
+
 // A call waiting on another's rebuild of the pseudo-filesystem leaves when
 // its context ends, though the rebuild is stuck.
 func TestAWaitOnAStuckRebuildEndsWithTheContext(t *testing.T) {
