@@ -1070,8 +1070,9 @@ them and decides nothing about identity:
   idempotency key (§4.5); **edit** one with `PUT`/`PATCH` and `If-Match`. A
   protocol spelling — uid, gid, SID, Kerberos name — is checked unique in its
   scheme and never defaulted ([RFC 18 §2.3](rfc-18-identity.md#2.3%20IDs%20are%20never%20defaulted%20and%20never%20reused)). Under the
-  `sssd` ID source, a local principal's uid or gid inside the formula's span
-  is refused `ErrInvalid` ([RFC 18 §4.7](rfc-18-identity.md#4.7%20ID%20sources%20and%20algorithmic%20ID%20mapping)). Writing a user's Kerberos
+  `sssd` ID source, a write moving a local principal's uid or gid into the
+  formula's span is refused `ErrInvalid`, and one keeping a number inside it
+  the principal already holds is accepted ([RFC 18 §4.7](rfc-18-identity.md#4.7%20ID%20sources%20and%20algorithmic%20ID%20mapping)). Writing a user's Kerberos
   name stores beside it the directory user SID the link is made for, asked of
   the directory in the write: one that cannot answer refuses the write
   `ErrUnavailable`, one that holds no such entry refuses it naming the name,
@@ -1091,10 +1092,17 @@ them and decides nothing about identity:
   from the number that source gives it
   ([RFC 18 §4.7](rfc-18-identity.md#4.7%20ID%20sources%20and%20algorithmic%20ID%20mapping)),
   where it gives one, allocating none, one principal per transaction,
-  re-reading the record and the number's holder in it. A number another
+  re-reading the record and the number's holder in it. Under `attributes` it
+  reads each principal's entry fresh from the directory: an unreachable
+  directory fails the operation, which resumes from its last step when run
+  again, and an entry no longer there is reported skipped and keeps its
+  number. A number another
   principal holds is left and reported held, and two principals each needing
   the other's are reported as a swap to make by hand. Its result lists each
-  principal rewritten, with its old and new number, and each left. While it
+  principal rewritten, with its old and new number, and each left: the
+  counts of each, then the principals in order, cut where the result passes
+  the 64 KiB a change holds (§6), each rewrite's own audit record keeping the
+  whole list. While it
   runs, a write of `identity.id_source` is refused `409` `operation_running`,
   naming it, as a write of `identity.ntlm` is during a deletion (§4.1), so the
   source it applies cannot change under it. `check=true` is not an operation:

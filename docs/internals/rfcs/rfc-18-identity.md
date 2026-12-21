@@ -580,7 +580,7 @@ so an operator's own next call sees it.
 | `identity.ntlm` turned off | as §3.5 says |
 | the `Installation` record's `Join` written not joined (a leave, §3.5) | the secure channel closed, pass-through refused and every pass-through session's next call refused, the machine password's derived keys dropped with no retention, rotations no longer scheduled; a Kerberos context under a derived key served until its `Expires` |
 | `identity.id_range` | applies to the next allocation, the higher of the range's low end and one past the counter, and `ErrNoSpace` past its high end; no existing ID moves. Since the counters never rewind (§2.3), a write whose `Hi` is at or below the uid or gid counter's high-water mark could never allocate again, so it is refused `ErrInvalid` before it commits, the counters read tracked in its transaction ([RFC 13 §6](rfc-13-configuration.md#6.%20Validation)); only a write of `identity.id_range` is checked against the marks, so a range used up refuses no other `identity.*` write |
-| `identity.id_source` | a new `State`, so no caller built under the old source is served (§7.1, §7.2); applies to the next directory mint and the next claimed uid or gid mapped (§4.7); no existing ID moves, and the `remap-ids` operation rewrites them on an operator's command. A collision the new value causes, or clears, raises or clears `id_source_collision` (§9.2) at the apply |
+| `identity.id_source` | a new `State`, so no caller built under the old source is served (§7.1, §7.2); under `sssd`, the apply reads the directory's domain SID at once and judges the pins and collisions that involve it (§4.7); applies to the next directory mint and the next claimed uid or gid mapped (§4.7); no existing ID moves, and the `remap-ids` operation rewrites them on an operator's command. A collision the new value causes, or clears, raises or clears `id_source_collision` (§9.2) at the apply |
 
 **Restart.** Every table is in memory and is lost: evidence (clients sign in
 again), the replay cache (§3.3), the logon throttle (§3.1) and the caches, which
@@ -1818,16 +1818,24 @@ A write is refused `ErrInvalid`, naming the field, when:
   two pins name one slice; or its slice lies inside a cluster (below) of the
   other known keys, a slice one of them holds included. A pin outside every
   cluster is a slice no other known key hashes to and no client's probe over
-  the known keys reaches; a domain the operator did not list is not covered;
+  the known keys reaches; a domain the operator did not list is not covered.
+  A write judges only the conflicts it can from the keys it knows: with
+  `domains` empty and the directory's domain SID unread, it knows no key of
+  that domain, and a conflict with one is judged at the apply (below);
 - with `source` `sssd`, `identity.id_range` meets `[range_min, range_max)`, so
   an allocated ID never lands in a slice, or the directory record's schema is
   `rfc2307`, whose directory has no domain SID to map. Each is checked on a
   write of either key, the other read tracked in the write's transaction
   ([RFC 13 §6](rfc-13-configuration.md#6.%20Validation)), so a write of
   `sssd` over an `identity.id_range` already overlapping is refused too;
-- with `source` `sssd`, an operator's create or edit gives a local principal a
-  uid or gid inside `[range_min, range_max)`: refused at that write, since a
-  client may map the number to a directory user.
+- with `source` `sssd`, an operator's create or edit moves a local
+  principal's uid or gid into `[range_min, range_max)`: refused at that write,
+  since a client may map the number to a directory user. An edit that keeps a
+  number inside the span the principal already holds is accepted, and the
+  `remap-ids` dry run lists that principal (below).
+
+`identity.id_source` and `identity.id_range` are each written whole, never a
+field at a time, and every write of either runs every check above.
 
 A change, of the source included, applies to the next mint and the next
 claimed number mapped, moves no ID already written, and makes a new identity
@@ -1836,8 +1844,13 @@ claimed number mapped, moves no ID already written, and makes a new identity
 **The formula.** N = ⌊(`range_max` − `range_min`) / `range_size`⌋ is the slice
 count; IDs past the last whole slice are never given. A SID's domain part D is
 its string form without its last sub-authority, and R, that last
-sub-authority, is its RID. Both are in SSSD's canonical form: `S-`, then each
-number in decimal with no leading zero, joined by `-`. For the SID D-R:
+sub-authority, is its RID. Both are in SSSD's canonical form: `S-`, the
+revision, the identifier authority and each sub-authority, each in decimal
+with no leading zero, joined by `-`. The authority is written as the
+unsigned value of its low four bytes alone, the two high bytes dropped, so an
+authority of 2^32 or more is written in decimal modulo 2^32, never in the
+`0x` hexadecimal form a SID string uses for one elsewhere: that is the string
+SSSD builds from the binary `objectSid` and hashes. For the SID D-R:
 
 1. k = ⌊R / `range_size`⌋, and first = k · `range_size`.
 2. The slice key K is D when k is 0, the domain's primary slice, and D, `-`
@@ -1893,8 +1906,11 @@ included.
 When `domains` is not empty and does not list the directory's domain, every
 key of it is in collision. A key in collision gives no ID: its principals get
 allocated IDs, counted remapped, and each node raises `id_source_collision`
-(§9.2), naming the key, its slice and the domain that holds it, until a pin or
-a change of the settings clears it.
+(§9.2), naming the key, its formula slice, the shared slice of its cluster
+and the domains whose keys hash to that shared slice, until a pin or a change
+of the settings clears it. A pin of a key whose domain is not a known
+domain's, as `domains` empty allows, still reserves its slice: it is held
+when the clusters are computed.
 
 The formula **MUST** give, for every SID of the directory's domain whose key
 is in no collision, the ID SSSD gives on a client with the same range settings
@@ -1951,9 +1967,12 @@ by `uidNumber` or `gidNumber`:
   SID does not map to it, and one whose SID maps to it but which holds
   another number until `remap-ids` rewrites it.
 
-Until a node's directory client has read the directory's domain SID (§5.1), it
-knows no key of the directory's domain: a claimed number inside the span is
-then answered anonymous, never guessed, and one outside it maps as above.
+**Under `sssd`, the apply reads the directory's domain SID at once** (§5.1),
+not at the first lookup, and judges then each pin conflict and each collision
+that involves the directory's domain, raising `id_source_collision` for it.
+Until a node has read the SID, it knows no key of the directory's domain:
+every claimed uid or gid is answered anonymous, never guessed, and the
+condition is raised, saying the domain SID is not known yet.
 
 **Changing the source, or its settings,** moves no ID already written. The
 `remap-ids` operation
@@ -2943,7 +2962,7 @@ alice's still signs in as alice.
 | --- | --- | --- |
 | `directory_unreachable` | node | raised by this node's own failed queries; degraded while lookups are served stale within the grace; unhealthy once one is refused past it; cleared by the first query the directory answers this node |
 | `machine_account_unhealthy` | node | unhealthy while this node's secure channel to every domain controller fails; cleared by the next channel set up |
-| `id_source_collision` | node | degraded while one of the directory domain's slice keys is in collision under the `sssd` ID source (§4.7), computed at each apply of the settings or of a new directory domain SID, naming each key and its slice; cleared at the apply that leaves none |
+| `id_source_collision` | node | degraded while one of the directory domain's slice keys is in collision under the `sssd` ID source (§4.7), computed at each apply of the settings or of a new directory domain SID, naming each key, its formula slice, the shared slice of its cluster and the domains whose keys hash to that shared slice; also raised, saying so, while the directory's domain SID is not yet read; cleared at the apply that leaves none |
 | `machine_password_rotation_failed` | installation | unhealthy while the `Installation` record's last rotation is recorded failed (§3.5); cleared only by a rotation completed, never by a channel set up with the previous password or by a restart |
 
 No metric label or span attribute carries an issuer's subject, an address or a
@@ -3053,7 +3072,7 @@ RFC 16's conformance suite's, not repeated here.
 | `sssd` formula | 1 | Under the `sssd` ID source, for each row of §4.7's vectors, compute the formula for the row's SID and settings: assert the row's hash, slice and formula ID. Then mint an entry of the directory's domain with that SID (a group for RID 513) under the row's settings, `domains` and pins: assert the minted uid, or gid, is the row's installation column, an allocated one where it says allocated. | a wrong seed, byte order, slice key or modulus; a range bound read inclusive for exclusive; a partial top slice used; a formula ID given past k = 10 |
 | secondary slices | 1 | Under `sssd` and its defaults, mint RIDs 199999, 200000 and 450123 of `S-1-5-21-2153326666-2176343378-3404031434`: uids 770999999, 504400000 and 324250123. In `S-1-5-21-123-456-789`, RID 2000005 (k = 10): 1484000005; RID 2200000 (k = 11): a uid from `identity.id_range`, counted remapped. | a secondary slice hashed under the domain key; a key past ten secondary slices computed on demand |
 | exclusive ID sources | 1 | In domain `S-1-5-21-123-456-789`, under `attributes`: mint RID 1107 holding `uidNumber` 10001: uid 10001; RID 1108 with none: a uid from `identity.id_range`; group Domain Users, RID 513, holding `gidNumber` 10000: gid 10000. Under `sssd`: RID 1111 holding `uidNumber` 10011: uid 1842601111, the number ignored; RID 1108: 1842601108; Domain Users as a user's primary group: gid 1842600513; with a local user holding 1842601109, created under `attributes`, mint RID 1109: a uid from `identity.id_range`, counted in `identity_mints_remapped_total`. | the two sources mixed, an entry's number read under `sssd` or the formula under `attributes`; a held formula ID given twice; a group's gid from another formula |
-| ID source settings | 1 | Each refused `ErrInvalid` naming its field: a `source` of `none`; `range_size` 0; `range_max` equal to `range_min`; `range_max - range_min` one below `range_size`; `range_max` 4294967296; a domain `S-1-5-21-0123-456-789` and one listed twice; a pin key `S-1-5-21-1-2-3-150000`, a pin key `s-1-5-21-123-456-789` and one `S-1-5-21-123-456-789-2200000` (k = 11); a pin to slice 10000 under the defaults; two pins on one slice; a pin of a domain `domains` does not list; with `domains` {`S-1-5-21-1000-2000-74`, `S-1-5-21-1000-2000-81`}, a pin of `S-1-5-21-1000-2000-81` to 2245, which `S-1-5-21-1000-2000-74`'s unpinned primary hashes to; with `domains` empty, a pin of `S-1-5-21-123-456-789` to 7717, which its own key `S-1-5-21-123-456-789-200000` holds; with `domains` {`S-1-5-21-1000-2000-74`, `S-1-5-21-1000-2000-81`, `S-1-5-21-3000-4000-3912`}, a pin of `S-1-5-21-3000-4000-3912` to 2246, which no key hashes to but which lies in the cluster 2245 to 2246; with `source` `sssd`, a write of `identity.id_range` `[1000000, 1999999999]`; with that range stored, a write of `source` `sssd`; with `sssd` and the default range, `range_max` 2100000000; `sssd` with a directory record of schema `rfc2307`, from either write; under `sssd`, a local user created or edited with uid 1842609999. Accepted: the defaults; `range_max - range_min` equal to `range_size`; `range_max` 4294967295 with `identity.id_range` `[100000, 199999]`, a high end of `range_min` − 1, on an installation whose counters have not passed 199999; a pin of `S-1-5-21-1000-2000-81` to 2246 with the `domains` above; `[1000000, 1999999999]` under `attributes`; a local user with uid 2000300000 under `sssd`. | an allocated or operator-set ID inside a slice; a slice reaching `(uid_t)-1`; a cross-setting rule checked on one key's write only; a pin that no client could hold |
+| ID source settings | 1 | Each refused `ErrInvalid` naming its field: a `source` of `none`; `range_size` 0; `range_max` equal to `range_min`; `range_max - range_min` one below `range_size`; `range_max` 4294967296; a domain `S-1-5-21-0123-456-789` and one listed twice; a pin key `S-1-5-21-1-2-3-150000`, a pin key `s-1-5-21-123-456-789` and one `S-1-5-21-123-456-789-2200000` (k = 11); a pin to slice 10000 under the defaults; two pins on one slice; a pin of a domain `domains` does not list; with `domains` {`S-1-5-21-1000-2000-74`, `S-1-5-21-1000-2000-81`}, a pin of `S-1-5-21-1000-2000-81` to 2245, which `S-1-5-21-1000-2000-74`'s unpinned primary hashes to; with `domains` empty, a pin of `S-1-5-21-123-456-789` to 7717, which its own key `S-1-5-21-123-456-789-200000` holds; with `domains` {`S-1-5-21-1000-2000-74`, `S-1-5-21-1000-2000-81`, `S-1-5-21-3000-4000-3912`}, a pin of `S-1-5-21-3000-4000-3912` to 2246, which no key hashes to but which lies in the cluster 2245 to 2246; with `source` `sssd`, a write of `identity.id_range` `[1000000, 1999999999]`; with that range stored, a write of `source` `sssd`; with `sssd` and the default range, `range_max` 2100000000; `sssd` with a directory record of schema `rfc2307`, from either write; under `sssd`, a local user created or edited with uid 1842609999. Accepted: the defaults; `range_max - range_min` equal to `range_size`; `range_max` 4294967295 with `identity.id_range` `[100000, 199999]`, a high end of `range_min` − 1, on an installation whose counters have not passed 199999; a pin of `S-1-5-21-1000-2000-81` to 2246 with the `domains` above; `[1000000, 1999999999]` under `attributes`; a local user with uid 2000300000 under `sssd`; under `sssd`, an edit of the name of a local user that already holds 1842609999, keeping that uid. A domain SID with authority 2^32 + 5 is hashed as `S-1-5-…`, its authority's low four bytes in decimal. | an allocated or operator-set ID inside a slice; a slice reaching `(uid_t)-1`; a cross-setting rule checked on one key's write only; a pin that no client could hold |
 | default range | 1 | On an empty installation, create a local user with no uid: uid 2000200000; mint a directory user whose entry holds no `uidNumber`, under `attributes`: the next, 2000200001. With the uid counter at 1000050, as under the earlier default, and no range setting: the next user gets 2000200000, and the user holding 1000050 keeps it. | an allocation inside SSSD's default span; an existing ID moved by the new default |
 | slice collisions and pins | 1 | Under `sssd`, with `domains` {`S-1-5-21-1000-2000-74`, `S-1-5-21-1000-2000-81`} and the directory's domain `S-1-5-21-1000-2000-81`: `id_source_collision` raised naming that key, 2245 and `S-1-5-21-1000-2000-74`, and RID 1107 minted with an allocated uid, counted remapped; the same with the two listed the other way round. Pin it to 2246: cleared, and RID 1108 minted 449401108. With `domains` {`S-1-5-21-1000-2000-74`} alone: every key of the directory's domain in collision, the condition naming it unlisted. With domain `S-1-5-21-1000-2000-540` and `domains` empty, RID 801000: an allocated uid, and the condition names `S-1-5-21-1000-2000-540-800000` and 9743; RID 1107: 1948801107. With `S-1-5-21-123-456-789` pinned to 0, RID 1107: 201107. With `domains` {`S-1-5-21-1000-2000-74`, `S-1-5-21-1000-2000-81`, `S-1-5-21-3000-4000-3912`} and the directory's domain `S-1-5-21-3000-4000-3912`, RID 1107: an allocated uid, and the condition names its key and slice 2246, in the cluster 2245 to 2246; with `S-1-5-21-1000-2000-81` left out of `domains`: 449401107. With `range_min` 0, `range_max` 1000000, `range_size` 300000 and `S-1-5-21-123-456-789`: every key in collision. With `range_min` 0, `range_max` 10000000, `range_size` 200000 (N = 50), `domains` {`S-1-5-21-7-8-72`, `S-1-5-21-9-9-25`, `S-1-5-21-9-9-129`} and the directory's domain `S-1-5-21-7-8-72`, whose primary (`0x0deff1c0`) and key `S-1-5-21-7-8-72-600000` (`0x0f1e7486`) hash to slice 0, while `S-1-5-21-9-9-25` (`0xfabb860d`) and `S-1-5-21-9-9-129` (`0x72e4cf19`) hash to 49: the cluster runs 49, 0, 1, 2, so RID 1107 gets an allocated uid and the condition names the primary key and slice 0. For each `S-1-5-21-5000-6000-7784` and `S-1-5-21-5000-6000-11710` row of §4.7's vectors, mint RID 1107 under the row's `domains`: the row's installation column, and the condition naming the key wherever it says allocated. | a guessed next-free slice; a primary exempted on slice 0 though a cluster wrapped onto it from 49; a cluster cut at its first free slice, missing s + 2 behind three keys or s + 3 behind two pairs; a key a client's probe can move given its formula ID; a listed domain's slice handed to the directory's; a collision with nothing to show it; a pin ignored |
 | `remap-ids` | 1 | Under `attributes`, mint RIDs of `S-1-5-21-123-456-789`: 1107 and 1108 with no `uidNumber`, 1112 holding 10012, 1113 holding 1842601114 and 1114 holding 1842601113; create a local user L1 with uid 1842601108. Change the source to `sssd`: all keep their numbers. A `viewer` and an `operator` starting it: refused `403`. Its dry run answers `200`, writes nothing and starts no operation, and reports 1107 from its old uid to 1842601107, 1112 from 10012 to 1842601112, 1108 held by L1, 1113 and 1114 as a swap to make by hand, and L1 inside the span with no formula ID. Run it: `202`; while it runs, a write of `identity.id_source` is refused `409` `operation_running`, naming it; create a local user holding 1842601112 between its read and its write of RID 1112: 1112 reported held, unchanged. Its result lists each rewrite with old and new uid; RID 1107's principal holds 1842601107 under the same `PrincipalID` and owns the same files; the audit holds one record for the operation and one per rewrite, naming the principal and both numbers. Change back to `attributes` and run it: RID 1112's holds 10012 again, and 1107's keeps 1842601107, since its entry holds none and nothing is allocated. | a non-admin rewriting uids; a rewrite giving a held uid twice; a swap half done; a dry run that writes; a rewrite that allocates; a source changed under a running remap; a rewrite left out of the audit |
