@@ -16,13 +16,14 @@ import (
 
 // The "§1.3 lifecycle" rows (RFC 3 §7.2): a call on a closed flow or syncer
 // fails, Flow.Close refuses the queued and lets the running finish, Close
-// returns only once transfers have ended, and src is never called after
+// returns only once transfers have ended, an upload alone among them, and src is never called after
 // Upload returns. Each needs at most Hold.
 func init() {
 	rows = append(rows,
 		row{name: "§1.3 lifecycle: a call on a closed flow or syncer fails", body: closedCallsFail},
 		row{name: "§1.3 lifecycle: Flow.Close refuses the queued and lets the running finish", needs: []string{"Hold"}, body: flowCloseRefusesQueued},
 		row{name: "§1.3 lifecycle: Close returns only once transfers have ended", needs: []string{"Hold"}, body: closeWaitsForTransfers},
+		row{name: "§1.3 lifecycle: Close waits for a running upload alone", needs: []string{"Hold"}, body: closeWaitsForUpload},
 		row{name: "§1.3 lifecycle: src is never called after Upload returns", needs: []string{"Hold"}, body: noSrcCallAfterUpload},
 	)
 }
@@ -442,26 +443,7 @@ func closeWaitsForTransfers(t *testing.T, e Env) {
 
 	e.Wait(first)
 
-	closed := make(chan struct{})
-
-	var closeErr error
-
-	go func() {
-		defer close(closed)
-
-		closeErr = e.Syncer.Close()
-	}()
-
-	// Close has begun once it refuses a new flow; a flow it opened instead is
-	// closed again.
-	until(t, e, "Close refusing a new flow", func() bool {
-		g, err := e.Syncer.OpenFlow(id, false)
-		if err == nil {
-			_ = g.Close()
-		}
-
-		return err != nil
-	})
+	closed, closeErr := startClose(t, e, id)
 	notReturned(t, e, "Close", closed, "with an upload and a fetch held mid-stream")
 
 	relPut()
@@ -490,8 +472,65 @@ func closeWaitsForTransfers(t *testing.T, e Env) {
 		}
 	}
 
-	if closeErr != nil {
-		t.Errorf("Close = %v, want nil", closeErr)
+	if *closeErr != nil {
+		t.Errorf("Close = %v, want nil", *closeErr)
+	}
+}
+
+// startClose starts the syncer's Close and returns once it has begun: a
+// channel closed when it returns, and its error once that channel closes.
+func startClose(t *testing.T, e Env, id syncer.StoreID) (<-chan struct{}, *error) {
+	t.Helper()
+
+	closed := make(chan struct{})
+
+	var closeErr error
+
+	go func() {
+		defer close(closed)
+
+		closeErr = e.Syncer.Close()
+	}()
+
+	// Close has begun once it refuses a new flow; a flow it opened instead is
+	// closed again.
+	until(t, e, "Close refusing a new flow", func() bool {
+		g, err := e.Syncer.OpenFlow(id, false)
+		if err == nil {
+			_ = g.Close()
+		}
+
+		return err != nil
+	})
+
+	return closed, &closeErr
+}
+
+// With only an upload's put held at its end, Close has not returned; it
+// returns once the put is released and the upload has returned (RFC 3 §1.3).
+// No fetch is held, so the wait is the upload's alone.
+func closeWaitsForUpload(t *testing.T, e Env) {
+	id, f := openFlow(t, e)
+
+	release, ok := e.Faults.Hold(remote.DirPut, End, 1)
+	given(t, ok, "a hold of a put at its end")
+
+	u := startUpload(t.Context(), e, f, "uploaded alone")
+	until(t, e, "the upload's attempt running", u.ran.Load)
+
+	closed, closeErr := startClose(t, e, id)
+	notReturned(t, e, "Close", closed, "with only an upload held at its put's end")
+
+	release()
+	e.Wait(u.done)
+	e.Wait(closed)
+
+	if u.err != nil {
+		t.Errorf("the held Upload returned %v, want nil once released", u.err)
+	}
+
+	if *closeErr != nil {
+		t.Errorf("Close = %v, want nil", *closeErr)
 	}
 }
 
