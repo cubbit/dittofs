@@ -246,8 +246,9 @@ func jbOpenVersion(b *testing.B, streams int, version uint16) (string, *journal.
 }
 
 // jbOpenWith is jbOpen under a segment cap override and a journal format
-// version; a zero version keeps the journal's default first version.
-func jbOpenWith(b *testing.B, streams int, segCap int64, version uint16) (string, *journal.Journal, *journal.Handle, journaltest.SparesWait) {
+// version; a zero version keeps the journal's default first version. Extra
+// options, such as a tracer, follow the ones every row takes.
+func jbOpenWith(b *testing.B, streams int, segCap int64, version uint16, extra ...journal.Option) (string, *journal.Journal, *journal.Handle, journaltest.SparesWait) {
 	b.Helper()
 
 	dir := filepath.Join(jbBase(b), "journal")
@@ -265,6 +266,7 @@ func jbOpenWith(b *testing.B, streams int, segCap int64, version uint16) (string
 	if version != 0 {
 		opts = append(opts, journal.WithFormatVersion(version))
 	}
+	opts = append(opts, extra...)
 	ctx := b.Context()
 	id, err := journal.Init(ctx, dir, jbInstall, opts...)
 	if err != nil {
@@ -310,6 +312,81 @@ func jbOpenWith(b *testing.B, streams int, segCap int64, version uint16) (string
 	}
 	b.Cleanup(func() { _ = h.Close() })
 	return dir, j, h, pool
+}
+
+// jbOpenCapped is jbOpen with the journal itself and its directory answered,
+// under a segment cap override and an optional capacity maximum: maxBytes
+// zero keeps the settings' own. It waits for the pool's first spares to
+// settle, capped journals by their own wait as their refusals are part of the
+// shape, and returns the journal, the share's handle and the benchmark sink.
+func jbOpenCapped(b *testing.B, streams int, segCap, maxBytes int64) (dir string, j *journal.Journal, sink jbJournal) {
+	b.Helper()
+
+	root := jbBase(b)
+	dir = filepath.Join(root, fmt.Sprintf("journal-%d", time.Now().UnixNano()))
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		b.Fatalf("bench: journal directory: %v", err)
+	}
+	settings := journal.Settings{Streams: streams}
+	journaltest.SetSegmentCap(&settings, segCap)
+	if maxBytes > 0 {
+		settings.MaxBytes = maxBytes
+	}
+	var pool journaltest.SparesWait
+	opts := []journal.Option{
+		journal.WithClock(jbClock{origin: time.Now()}),
+		journal.WithSettings(settings),
+		journaltest.WithSparesReady(&pool),
+	}
+	ctx := b.Context()
+	id, err := journal.Init(ctx, dir, jbInstall, opts...)
+	if err != nil {
+		b.Fatalf("bench: journal init: %v", err)
+	}
+	j, err = journal.Open(ctx, dir, journal.Version{}, id, nil, opts...)
+	if err != nil {
+		b.Fatalf("bench: journal open: %v", err)
+	}
+	b.Cleanup(func() { _ = j.Close() })
+	if err := j.SetVersionLimit(journal.Version{Counter: 1 << 62}); err != nil {
+		b.Fatalf("bench: version limit: %v", err)
+	}
+	// The pool gate jbOpen waits by: a write that rolls before the pool
+	// refilled is refused for a spare, and these rows build their files
+	// before the timer, untimed, but must not refuse for one the pool has
+	// yet to make. A capped journal may never hold the gate's footprint, so
+	// there one wait of the pool to its own target is all the readiness the
+	// cage rows can ask: their own refusals are part of the shape.
+	if maxBytes <= 0 {
+		deadline := time.Now().Add(30 * time.Minute)
+		want := int64(2*streams+2) * segCap
+		for {
+			st := j.Stats()
+			if st.Spares >= streams+1 && st.RepackReserveBytes >= segCap && st.UsedBytes >= want {
+				break
+			}
+			if time.Now().After(deadline) {
+				b.Fatalf("bench: the pool made %d of %d spares and reserve %d of %d bytes, footprint %d of %d",
+					st.Spares, streams+1, st.RepackReserveBytes, segCap, st.UsedBytes, want)
+			}
+			<-time.After(time.Millisecond)
+		}
+	} else if wait := pool.WaitSpares(b.Context()); wait != nil {
+		b.Logf("bench: the capped pool's wait ended: %v", wait)
+	}
+	// The cage rows read their own starting footprint, for a refusal against
+	// the journal maximum is judged against where the pool held the journal
+	// at before the row's own load began.
+	if maxBytes > 0 {
+		st := j.Stats()
+		b.Logf("bench: the cage holds %d of %d bytes, %d spares, reserve %d", st.UsedBytes, st.MaxBytes, st.Spares, st.RepackReserveBytes)
+	}
+	h, err := j.Share(journaltest.Tag(0), 0, journal.Version{})
+	if err != nil {
+		b.Fatalf("bench: share: %v", err)
+	}
+	b.Cleanup(func() { _ = h.Close() })
+	return dir, j, jbJournal{b: b, h: h, pool: pool, refused: new(atomic.Int64)}
 }
 
 // jbSink is where a burst's writes go: the journal, or a file of the raw twin.
@@ -663,8 +740,11 @@ func jbParallel(b *testing.B, n int, fn func(w int) error) {
 // jbBurst runs b.N bursts of spec through sink and reports the bytes written,
 // and the p99 of one write call, sync and the timer's own work excluded: the
 // durations are collected into slices made before the timer starts and
-// sorted after it stops. Over the journal it also reports the writes refused
-// for want of a spare inside the timed bursts, per iteration.
+// sorted after it stops. A sync-per-write pattern also reports the p99 of the
+// completion latency — the write call through the return of the Sync that
+// follows it — beside the write p99, which is the submission latency; the raw
+// twins report both the same way. Over the journal it also reports the writes
+// refused for want of a spare inside the timed bursts, per iteration.
 func jbBurst(b *testing.B, sink jbSink, spec jbSpec) {
 	b.Helper()
 	b.ReportAllocs()
@@ -676,6 +756,13 @@ func jbBurst(b *testing.B, sink jbSink, spec jbSpec) {
 	took := make([][]time.Duration, spec.writers)
 	for w := range took {
 		took[w] = make([]time.Duration, 0, ops*b.N)
+	}
+	var complete [][]time.Duration
+	if spec.syncEach {
+		complete = make([][]time.Duration, spec.writers)
+		for w := range complete {
+			complete[w] = make([]time.Duration, 0, ops*b.N)
+		}
 	}
 	b.SetBytes(spec.span * int64(spec.writers))
 
@@ -767,6 +854,7 @@ func jbBurst(b *testing.B, sink jbSink, spec jbSpec) {
 						off = base + int64(perm[i]*spec.block)
 					}
 				}
+				start := time.Now()
 				d, err := sink.write(w, off, p)
 				if err != nil {
 					return err
@@ -776,6 +864,7 @@ func jbBurst(b *testing.B, sink jbSink, spec jbSpec) {
 					if err := sink.sync(w); err != nil {
 						return err
 					}
+					complete[w] = append(complete[w], time.Since(start))
 				}
 			}
 			if spec.syncEnd {
@@ -787,6 +876,9 @@ func jbBurst(b *testing.B, sink jbSink, spec jbSpec) {
 	b.StopTimer()
 
 	jbReportP99(b, took, "p99-write-µs")
+	if spec.syncEach {
+		jbReportP99(b, complete, "p99-complete-µs")
+	}
 	if overJournal {
 		b.ReportMetric(float64(counted.spareRefusals()-refusedBefore)/float64(b.N), "spare-refusals/iter")
 	}
@@ -1054,8 +1146,9 @@ func BenchmarkJ1_MixedDurability(b *testing.B) {
 // number of those waits, each per iteration: the refusals' cost measured where
 // it is spent, which no percentile of the calls can show when a few hundred
 // waits sit among tens of thousands of writes. The MB/s is the average over the whole
-// stream, cache-absorbed start included; the rate past the device's write
-// cache is a separate figure no row reports yet. The waited figure parks on
+// stream, cache-absorbed start included; MB/s-after-cache is the payload over
+// the stream's second half, from its first write through the final sync, once
+// the device's write cache is full. The waited figure parks on
 // WaitSpares, which returns once every class of spare holds its goal, not
 // only the one segment the roll needed, so it over-counts the roll's own
 // wait — the ceiling the seam itself sets.
@@ -1064,18 +1157,21 @@ func BenchmarkJ1_LargeSequential(b *testing.B) {
 }
 
 // jbLarge streams span bytes in block through one writer over sink, synced once
-// at the file's end, reporting MB/s and the p99 of one write call. Over the
-// journal it also reports the whole call's p99 and the spare refusals, through
-// jbJournal's writeAll; the raw twin reports only MB/s and p99-write-µs.
+// at the file's end, reporting MB/s, MB/s-after-cache and the p99 of one write
+// call. Over the journal it also reports the whole call's p99 and the spare
+// refusals, through jbJournal's writeAll; the raw twin reports only MB/s,
+// MB/s-after-cache and p99-write-µs.
 func jbLarge(b *testing.B, sink jbSink, block int, span int64) {
 	b.Helper()
 	b.ReportAllocs()
 
 	ops := int(span) / block
+	cut := ops / 2
 	took := make([]time.Duration, 0, ops*b.N)
 	waited := make([]time.Duration, 0, ops*b.N)
 	var refusedBefore, waits int64
-	var parked time.Duration
+	var parked, tailDuration time.Duration
+	var tailBytes int64
 	all, overJournal := sink.(interface {
 		writeAll(w int, off int64, p []byte) (time.Duration, time.Duration, time.Duration, int64, error)
 		spareRefusals() int64
@@ -1095,7 +1191,11 @@ func jbLarge(b *testing.B, sink jbSink, block int, span int64) {
 	b.ResetTimer()
 	for iter := range b.N {
 		base := int64(iter) * span
+		var tailStart time.Time
 		for i := range ops {
+			if i == cut {
+				tailStart = time.Now()
+			}
 			off := base + int64(i*block)
 			if overJournal {
 				last, whole, park, n, err := all.writeAll(0, off, p)
@@ -1117,9 +1217,15 @@ func jbLarge(b *testing.B, sink jbSink, block int, span int64) {
 		if err := sink.sync(0); err != nil {
 			b.Fatalf("bench: sync the file's end: %v", err)
 		}
+		tailDuration += time.Since(tailStart)
+		tailBytes += int64(ops-cut) * int64(block)
 	}
 	b.StopTimer()
 
+	if tailBytes == 0 || tailDuration <= 0 {
+		b.Fatalf("bench: the after-cache tail measured %d bytes over %v", tailBytes, tailDuration)
+	}
+	b.ReportMetric(float64(tailBytes)/tailDuration.Seconds()/1e6, "MB/s-after-cache")
 	jbReportP99(b, [][]time.Duration{took}, "p99-write-µs")
 	if overJournal {
 		jbReportP99(b, [][]time.Duration{waited}, "p99-write-waited-µs")
