@@ -85,7 +85,7 @@ func (fl *flight) get(ctx context.Context, m remote.Meter) error {
 	defer func() { l.inStore += h.clock.Elapsed() - pulled }()
 	want := fl.rest()
 	if want == nil {
-		m.Index = fl.onIndex
+		m.Index = fl.keepIndex
 	}
 	for ch, err := range l.cl.f.store.store.Get(ctx, l.name, want, fl.census, m) {
 		now := h.clock.Elapsed()

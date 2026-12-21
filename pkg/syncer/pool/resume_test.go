@@ -3,6 +3,9 @@ package pool_test
 import (
 	"bytes"
 	"errors"
+	"github.com/cubbit/dittofs/pkg/transform/keys"
+	"github.com/cubbit/dittofs/pkg/transform/keystest"
+	"io"
 	"log/slog"
 	"slices"
 	"strings"
@@ -17,8 +20,6 @@ import (
 	"github.com/cubbit/dittofs/pkg/syncer/pool"
 	"github.com/cubbit/dittofs/pkg/transform"
 	_ "github.com/cubbit/dittofs/pkg/transform/encrypt/aesgcm" // registers aes-gcm
-	"github.com/cubbit/dittofs/pkg/transform/keys"
-	"github.com/cubbit/dittofs/pkg/transform/keystest"
 )
 
 // resumeChunk is the bytes of each chunk of the resume rows' blocks, under the
@@ -46,11 +47,9 @@ func (e *env) recorded(t *testing.T) (*wantsRecorder, syncer.Flow, syncer.StoreI
 }
 
 // askedAre reports whether the wants the store was asked for are want, in
-// order, a nil want, the whole block, matching only a nil one.
+// order; an empty want is the whole block.
 func askedAre(got, want [][]remote.ChunkRange) bool {
-	return slices.EqualFunc(got, want, func(a, b []remote.ChunkRange) bool {
-		return (a == nil) == (b == nil) && slices.Equal(a, b)
-	})
+	return slices.EqualFunc(got, want, slices.Equal[[]remote.ChunkRange])
 }
 
 // RFC 3 §7.2, "§2.4 fetch resume": a get of six chunks cut after its third
@@ -68,7 +67,7 @@ func TestFetchRetryResumesPastWhatItHanded(t *testing.T) {
 		}
 		t.Run(what, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				e := newEnv(t, 1, 1, 64<<10)
+				e := newEnv(t, 1, 1, smallMax)
 				cs := chunksOfSize(1, chunks, resumeChunk)
 				name, ranges, census := e.putStored(t, cs)
 				rec, f, id := e.recorded(t)
@@ -99,23 +98,76 @@ func TestFetchRetryResumesPastWhatItHanded(t *testing.T) {
 }
 
 // A whole-block get cut inside its header, before its index was read, gets
-// the whole block again and yields every chunk once.
-func TestFetchCutInsideItsHeaderGetsTheWholeBlockAgain(t *testing.T) {
+// the whole block again; one cut once its header was read, before chunk 0,
+// asks for every chunk by its range, skipping the header. Each yields every
+// chunk once.
+func TestFetchCutAroundItsHeader(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	for _, tc := range []struct {
+		what  string
+		cut   func(header int64) int64
+		retry func(ranges []remote.ChunkRange) []remote.ChunkRange
+	}{
+		{"inside its header", func(h int64) int64 { return h / 2 }, func([]remote.ChunkRange) []remote.ChunkRange { return nil }},
+		{"at its header's end", func(h int64) int64 { return h }, func(r []remote.ChunkRange) []remote.ChunkRange { return r }},
+	} {
+		t.Run(tc.what, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e := newEnv(t, 1, 1, smallMax)
+				cs := chunksOfSize(1, chunksPerBlock, resumeChunk)
+				name, ranges, census := e.putStored(t, cs)
+				rec, f, _ := e.recorded(t)
+				// The header ends where chunk 0's body starts.
+				undo, _ := e.faults(t).Cut(remote.DirGet, tc.cut(ranges[0].Range.Off), 1)
+				defer undo()
+				got, errs := drain(f.Fetch(t.Context(), name, nil, census))
+				if len(errs) != 0 || !sameChunks(got, cs) {
+					t.Errorf("a get cut %s yielded chunks %x and errors %v, want each of %x once and no error", tc.what, hashes(got), errs, hashes(cs))
+				}
+				if asked, want := rec.asked(), [][]remote.ChunkRange{nil, tc.retry(ranges)}; !askedAre(asked, want) {
+					t.Errorf("a get cut %s asked the store for %v, want %v", tc.what, asked, want)
+				}
+			})
+		})
+	}
+}
+
+// A whole-block get that handed every chunk and then fails, here on a byte
+// stored past the block's last body, reports the error once and asks for
+// nothing more: a retry would have nothing left to ask for, and asking for
+// the whole block would yield every chunk twice.
+func TestFetchFailingAfterItsLastChunkIsNotRetried(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
-		e := newEnv(t, 1, 1, 64<<10)
+		e := newEnv(t, 1, 1, smallMax)
 		cs := chunksOfSize(1, chunksPerBlock, resumeChunk)
-		name, ranges, census := e.putStored(t, cs)
-		rec, f, _ := e.recorded(t)
-		// The header ends where chunk 0's body starts.
-		undo, _ := e.faults(t).Cut(remote.DirGet, ranges[0].Range.Off/2, 1)
-		defer undo()
-		got, errs := drain(f.Fetch(t.Context(), name, nil, census))
-		if len(errs) != 0 || !sameChunks(got, cs) {
-			t.Errorf("a get cut inside its header yielded chunks %x and errors %v, want each of %x once and no error", hashes(got), errs, hashes(cs))
+		name, _, census := e.putStored(t, cs)
+		rc, _, err := e.mem.Get(t.Context(), name, remote.Range{})
+		if err != nil {
+			t.Fatalf("Get of the stored block = %v, want nil", err)
 		}
-		if asked, want := rec.asked(), [][]remote.ChunkRange{nil, nil}; !askedAre(asked, want) {
-			t.Errorf("a get cut inside its header asked the store for %v, want the whole block twice", asked)
+		block, err := io.ReadAll(rc)
+		_ = rc.Close()
+		if err != nil {
+			t.Fatalf("reading the stored block = %v, want nil", err)
+		}
+		long := append(block, 0)
+		if err := e.mem.Put(t.Context(), name, bytes.NewReader(long), int64(len(long)), nil); err != nil {
+			t.Fatalf("Put of the block with a byte past its last body = %v, want nil", err)
+		}
+		rec, f, id := e.recorded(t)
+		got, errs := drain(f.Fetch(t.Context(), name, nil, census))
+		if !sameChunks(got, cs) {
+			t.Errorf("Fetch yielded chunks %x, want each of %x once", hashes(got), hashes(cs))
+		}
+		if len(errs) != 1 || !errors.Is(errs[0], remote.ErrCorrupt) {
+			t.Errorf("Fetch yielded errors %v, want one wrapping remote.ErrCorrupt", errs)
+		}
+		if asked := rec.asked(); len(asked) != 1 {
+			t.Errorf("Fetch asked the store for %v, want the whole block once", asked)
+		}
+		if st := storeStats(t, e.s, id, pool.FetchHalf); st.Retries != (syncer.Retries{}) {
+			t.Errorf("retries = %+v, want none", st.Retries)
 		}
 	})
 }
@@ -146,7 +198,7 @@ func TestFetchReGetsAChunkThatFailedVerificationOnce(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					k := keystest.NewMemory()
 					k.Give(codecNS, keys.KindDataKey, "data-key-1", bytes.Repeat([]byte{9}, dataKeyLen))
-					e := newCodecChain(t, 64<<10, remote.ChecksumNone, chain.cfg, k)
+					e := newCodecChain(t, smallMax, remote.ChecksumNone, chain.cfg, k)
 					startEnv(t, e, 1, 1, slog.New(slog.DiscardHandler))
 					o := &outcomes{}
 					pool.SetOutcomeHook(e.s, pool.FetchHalf, o.hook)
@@ -173,6 +225,11 @@ func TestFetchReGetsAChunkThatFailedVerificationOnce(t *testing.T) {
 							t.Errorf("Fetch yielded chunks %x, want those before chunk %d, %x", hashes(got), bad, hashes(cs[:bad]))
 						}
 						wantOutcomes = []pool.Outcome{reget, reget}
+						// A get stores nothing, so one that moved bytes before it
+						// failed is failed, never unknown.
+						if st := storeStats(t, e.s, id, pool.FetchHalf); st.Transfers != (syncer.Outcomes{Failed: 1}) {
+							t.Errorf("transfers = %+v, want 1 failed and none unknown", st.Transfers)
+						}
 					} else {
 						if len(errs) != 0 || !sameChunks(got, cs) {
 							t.Errorf("Fetch yielded chunks %x and errors %v, want each of %x once and no error", hashes(got), errs, hashes(cs))
@@ -202,7 +259,7 @@ func TestFetchReGetsAChunkThatFailedVerificationOnce(t *testing.T) {
 func TestFetchPastTheEndIsReportedAtOnce(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
-		e := newEnv(t, 1, 1, 64<<10)
+		e := newEnv(t, 1, 1, smallMax)
 		name, ranges, census := e.putStored(t, chunksOfSize(1, chunksPerBlock, resumeChunk))
 		rec, f, id := e.recorded(t)
 		last := ranges[len(ranges)-1]
