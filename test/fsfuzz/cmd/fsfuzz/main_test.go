@@ -342,10 +342,18 @@ func TestWriteTimingStatistics(t *testing.T) {
 	ds := []time.Duration{4 * time.Second, 1 * time.Second, 3 * time.Second, 2 * time.Second}
 	var even strings.Builder
 	writeTiming(&even, "even", ds)
+	// Ten values: the nearest-rank p90 is the ninth, not the largest.
+	var tenDs []time.Duration
+	for i := 10; i >= 1; i-- {
+		tenDs = append(tenDs, time.Duration(i)*time.Second)
+	}
+	var ten strings.Builder
+	writeTiming(&ten, "ten", tenDs)
 	if !strings.Contains(b.String(), "empty                    n=0") ||
 		!strings.Contains(one.String(), "n=1 median=1.000s p90=1.000s") ||
-		!strings.Contains(even.String(), "n=4 median=2.500s p90=4.000s") {
-		t.Errorf("timings:\n%s\n%s\n%s", b.String(), one.String(), even.String())
+		!strings.Contains(even.String(), "n=4 median=2.500s p90=4.000s") ||
+		!strings.Contains(ten.String(), "n=10 median=5.500s p90=9.000s") {
+		t.Errorf("timings:\n%s\n%s\n%s\n%s", b.String(), one.String(), even.String(), ten.String())
 	}
 }
 

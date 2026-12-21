@@ -142,6 +142,74 @@ func TestKrb5ConfAbsentAndRestoreFailure(t *testing.T) {
 	}
 }
 
+// A state directory that lost its backup finds the fixture's own file in
+// place: backing it up as the host's would put the fixture's realm back on
+// down, so it is recorded as a file the fixture created.
+func TestKrb5ConfBackupSkipsTheFixtureFile(t *testing.T) {
+	state := t.TempDir()
+	conf := filepath.Join(t.TempDir(), "krb5.conf")
+	if err := writeFileAtomic(conf, krb5FixtureConf(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := backupKrb5Conf(conf, state); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(state, "krb5.conf.orig")); !os.IsNotExist(err) {
+		t.Fatalf("the fixture's own krb5.conf was backed up as the host's: %v", err)
+	}
+	if err := restoreKrb5Conf(conf, state); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(conf); !os.IsNotExist(err) {
+		t.Fatalf("the fixture's krb5.conf remains after restore: %v", err)
+	}
+}
+
+// A host that had no krb5.conf when an earlier run was left up, and has its
+// own now, gets that file backed up and put back on down, not removed.
+func TestKrb5ConfBackupAfterTheHostAddsItsOwn(t *testing.T) {
+	state := t.TempDir()
+	conf := filepath.Join(t.TempDir(), "krb5.conf")
+	if err := backupKrb5Conf(conf, state); err != nil {
+		t.Fatal(err)
+	}
+	host := []byte("host-config\n")
+	if err := os.WriteFile(conf, host, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := backupKrb5Conf(conf, state); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFileAtomic(conf, krb5FixtureConf(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := restoreKrb5Conf(conf, state); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(conf); err != nil || string(got) != string(host) {
+		t.Fatalf("restored krb5.conf = %q, %v; want the host's %q", got, err, host)
+	}
+}
+
+// A backup an earlier run left that no longer matches the host's file is not
+// trusted: the host changed its krb5.conf since.
+func TestKrb5ConfBackupRefusesAStaleBackup(t *testing.T) {
+	state := t.TempDir()
+	conf := filepath.Join(t.TempDir(), "krb5.conf")
+	if err := os.WriteFile(conf, []byte("host-original\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := backupKrb5Conf(conf, state); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(conf, []byte("host-changed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := backupKrb5Conf(conf, state); err == nil {
+		t.Fatal("backup trusted a backup of a different krb5.conf")
+	}
+}
+
 func TestKrb5ConfRestoreRefusesOverForeignFile(t *testing.T) {
 	state := t.TempDir()
 	conf := filepath.Join(t.TempDir(), "krb5.conf")
