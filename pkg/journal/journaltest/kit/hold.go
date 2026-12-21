@@ -26,6 +26,9 @@ type Hold struct {
 	first bool
 	taken bool
 
+	// firstKey is the name of the first call matched, guarded by the seam's mu.
+	firstKey string
+
 	mu sync.Mutex
 }
 
@@ -89,6 +92,15 @@ func (h *Hold) Reached() <-chan struct{} {
 	return h.reached
 }
 
+// Key returns the file name of the first call the hold matched, once one
+// has reached it.
+func (h *Hold) Key() string {
+	s := h.seam
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return h.firstKey
+}
+
 // Waiting returns how many calls are blocked at the hold now.
 func (h *Hold) Waiting() int {
 	h.mu.Lock()
@@ -124,6 +136,11 @@ func (s *Seam) hold(op, key string) {
 	s.mu.Unlock()
 
 	for _, h := range matched {
+		s.mu.Lock()
+		if h.firstKey == "" {
+			h.firstKey = key
+		}
+		s.mu.Unlock()
 		h.wait()
 	}
 }

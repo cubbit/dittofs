@@ -511,17 +511,13 @@ rfc28 / 4.2 / A / "a dead unread record":
   owner: epic 7
   reason: 'Asserted only by the datapath package tests TestARuntimeMarkedRecordTurnsDeadAndPrunes and TestTheContentGateNamesOnlyLiveRefsAndGatesSyncSince; the conformance check waits for AcknowledgeUnreadable'
 rfc1 / 9.4 / A / "`DropOlder`":
-  owner: epic 7
-  reason: 'the metadata reconcile, DropOlder and Reconciled are not built yet'
+  tests: [TestRFC1A_DropOlder]
 rfc1 / 9.4 / A / "two drop calls, two reasons":
-  owner: epic 7
-  reason: 'the metadata reconcile, DropOlder and Reconciled are not built yet'
+  tests: [TestRFC1A_TwoDropCallsTwoReasons]
 rfc1 / 9.4 / A / "an unread `reconcile` or `reconciled` record":
-  owner: epic 7
-  reason: 'the metadata reconcile, DropOlder and Reconciled are not built yet'
+  tests: [TestRFC1A_UnreadReconcileState]
 rfc1 / 9.4 / A / "a reconcile-retained piece is never held again":
-  owner: epic 7
-  reason: 'the metadata reconcile, DropOlder and Reconciled are not built yet'
+  tests: [TestRFC1A_ReconcileRetainedNeverHeldAgain]
 rfc1 / 9.4 / A / "an ended segment outlives its copies' proof":
   owner: epic 6
   reason: 'an ended segment held until a recorded mark or a seal past its copies is not built yet'
