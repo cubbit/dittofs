@@ -72,7 +72,11 @@ func TestOpenComputesKeyBudget(t *testing.T) {
 
 // The floor and the per-item counts over Badger in memory and on disk.
 // TestKeyFloorFDB runs them on FoundationDB.
-func TestKeyFloor(t *testing.T) {
+func TestKeyFloor(t *testing.T) { localBackends(t, runKeyFloor) }
+
+// localBackends runs run over the memory KV and Badger under t.TempDir(),
+// each store open closes at the end of its test.
+func localBackends(t *testing.T, run func(*testing.T, func(testing.TB) kv.KV)) {
 	for _, c := range []struct {
 		name string
 		opts func(t testing.TB) badgerkv.Options
@@ -81,7 +85,7 @@ func TestKeyFloor(t *testing.T) {
 		{"badger", func(t testing.TB) badgerkv.Options { return badgerkv.Options{Dir: t.TempDir()} }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			runKeyFloor(t, func(tb testing.TB) kv.KV {
+			run(t, func(tb testing.TB) kv.KV {
 				db, err := badgerkv.Open(c.opts(tb))
 				if err != nil {
 					tb.Fatal(err)
@@ -255,11 +259,13 @@ func runKeyFloor(t *testing.T, open func(testing.TB) kv.KV) {
 	}
 
 	// Two chunks inside A's left piece: the second cuts a piece the first
-	// cut wrote, so Replaced is charged per cut. Over the split's tally, a
-	// record repointed, a cut and a ref more, each chunk counted.
+	// cut wrote, so Replaced is charged per cut, and the file's 21 keys with
+	// the block's 5 pass K at the floor. The file is left out: the intent's
+	// delete, the two carried chunks' records, the block born retired, its
+	// record and GC index key.
 	g, h := chunk(6), chunk(7)
 	commit("two refs cutting one ref twice", carry(g, h), []FileCommit{one(file, ref(mib/4, 1, g, 3, 3), ref(mib/2, 1, h, 3, 3))},
-		24, budget.Block+budget.File+2*budget.NewRef+2*budget.Replaced, false)
+		5, budget.Block+budget.File+2*budget.NewRef+2*budget.Replaced, false)
 
 	// The floor's commit: one ref adopting a chunk splits a ref. The
 	// intent's delete, the fence, the ref and its reverse key, the adopted

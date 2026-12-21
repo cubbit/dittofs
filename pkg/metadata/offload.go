@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -98,11 +99,15 @@ func (c Content) Intend(ctx context.Context, ns entity.NamespaceID, name entity.
 //
 // A commit with no Name is a zero-ref commit, of zero refs no block carries:
 // it consumes no intent and writes no block or chunk record, and runs every
-// per-file check and count change above. It carries no chunks.
+// per-file check and count change above. It carries no chunks and no data
+// ref.
 //
 // The commit writes at most K keys. It applies only the leading files whose
 // keys fit K, with the block's own, counted from the refs each replaces now;
-// the result names only those, and the journal offers the rest again.
+// the result names only those, and the journal offers the rest again. The
+// block still records every chunk it carries, so a chunk only a file left out
+// names keeps a record here, with no count, until a later carrier finds the
+// block retired and takes it over.
 func (c Content) Commit(ctx context.Context, bc BlockCommit) (CommitResult, error) {
 	var out CommitResult
 	err := c.s.kv.Update(ctx, func(tx kv.Txn) (err error) {
@@ -132,24 +137,18 @@ func commitBlock(tx kv.Txn, bc BlockCommit, b Budget) (CommitResult, error) {
 	if materials > maxBlockMaterials {
 		return nil, fmt.Errorf("%w: block %s names %d materials, more than %d", ErrInconsistent, bc.Name, materials, maxBlockMaterials)
 	}
-	if bc.Name == (entity.BlockName{}) {
+	named := bc.Name != (entity.BlockName{})
+	if !named {
 		if len(bc.Chunks) > 0 {
 			return nil, fmt.Errorf("%w: a zero-ref commit carries chunks", ErrInconsistent)
 		}
-		n, err := fitting(tx, bc, b)
-		if err != nil {
-			return nil, err
+		for _, fc := range bc.Files {
+			for _, r := range fc.Refs {
+				if !r.IsZeroRef() {
+					return nil, fmt.Errorf("%w: a zero-ref commit carries a ref of chunk %s", ErrInconsistent, r.Chunk)
+				}
+			}
 		}
-		delta := counts{}
-		out, err := commitFiles(tx, ns, bc.Files[:n], delta)
-		if err != nil {
-			return nil, err
-		}
-		blocks := map[entity.BlockName]*entity.Block{}
-		if err := applyCounts(tx, ns, delta, blocks); err != nil {
-			return nil, err
-		}
-		return out, writeBlocks(tx, ns, blocks)
 	}
 	// A block carries each chunk once: the engine never packs one twice, and
 	// a repeat would count the chunk twice against the block's live count.
@@ -161,74 +160,89 @@ func commitBlock(tx kv.Txn, bc BlockCommit, b Budget) (CommitResult, error) {
 		seen[ch.Hash] = true
 	}
 	ikey := intentKey(ns, bc.Name)
-	if _, ok, err := get(tx, ikey); err != nil {
-		return nil, err
-	} else if !ok {
-		return nil, ErrNoIntent
+	if named {
+		if _, ok, err := get(tx, ikey); err != nil {
+			return nil, err
+		} else if !ok {
+			return nil, ErrNoIntent
+		}
+		if _, ok, err := get(tx, blockKey(ns, bc.Name)); err != nil {
+			return nil, err
+		} else if ok {
+			return nil, fmt.Errorf("%w: block %s already recorded", ErrInconsistent, bc.Name)
+		}
 	}
-	if _, ok, err := get(tx, blockKey(ns, bc.Name)); err != nil {
-		return nil, err
-	} else if ok {
-		return nil, fmt.Errorf("%w: block %s already recorded", ErrInconsistent, bc.Name)
-	}
-	n, err := fitting(tx, bc, b)
+	n, err := fitting(tx, bc, b, seen)
 	if err != nil {
 		return nil, err
 	}
-	if err := tx.Delete(ikey); err != nil {
-		return nil, err
+	if named {
+		if err := tx.Delete(ikey); err != nil {
+			return nil, err
+		}
 	}
 
 	// Chunk records: create the missing, repoint those naming a block that
 	// is gone or going.
-	recs, state, err := chunksOf(tx, ns, bc.Chunks)
-	if err != nil {
-		return nil, err
-	}
 	owned := map[entity.ChunkHash]bool{}
 	var preLive int64
-	for i, ch := range bc.Chunks {
-		rec, ok := recs[i].rec, recs[i].ok
-		repoint := !ok
-		if ok {
-			st, err := state(rec.Block)
-			if err != nil {
-				return nil, err
-			}
-			repoint = st != entity.BlockLive
+	if named {
+		recs, state, err := chunksOf(tx, ns, bc.Chunks)
+		if err != nil {
+			return nil, err
 		}
-		if repoint {
-			// A repointed record keeps its count: refs naming the chunk read
-			// this block's copy from now on, so they count toward its live.
-			rec.Hash, rec.Block, rec.Position, rec.Length = ch.Hash, bc.Name, ch.Position, ch.Length
-			rec.Stamp = newStamp()
-			if err := tx.Set(chunkKey(ns, ch.Hash), encodeChunk(rec)); err != nil {
-				return nil, err
+		for i, ch := range bc.Chunks {
+			rec, ok := recs[i].rec, recs[i].ok
+			repoint := !ok
+			if ok {
+				st, err := state(rec.Block)
+				if err != nil {
+					return nil, err
+				}
+				repoint = st != entity.BlockLive
 			}
-			owned[ch.Hash] = true
-			if rec.Refcount > 0 {
-				preLive++
+			if repoint {
+				// A repointed record keeps its count: refs naming the chunk read
+				// this block's copy from now on, so they count toward its live.
+				rec.Hash, rec.Block, rec.Position, rec.Length = ch.Hash, bc.Name, ch.Position, ch.Length
+				rec.Stamp = newStamp()
+				if err := tx.Set(chunkKey(ns, ch.Hash), encodeChunk(rec)); err != nil {
+					return nil, err
+				}
+				owned[ch.Hash] = true
+				if rec.Refcount > 0 {
+					preLive++
+				}
 			}
 		}
 	}
 
 	delta := counts{}
-	out, err := commitFiles(tx, ns, bc.Files[:n], delta)
-	if err != nil {
-		return nil, err
+	out := CommitResult{}
+	for _, fc := range bc.Files[:n] {
+		done, err := commitFile(tx, ns, fc, delta)
+		if err != nil {
+			return nil, err
+		}
+		if len(done) > 0 {
+			out[fc.File] = done
+		}
 	}
 
 	// The block record, with live counting the chunk records it owns that
 	// any ref names.
+	blocks := map[entity.BlockName]*entity.Block{}
 	block := entity.Block{Name: bc.Name, Size: bc.Size, Live: preLive, Carried: make([]entity.Carried, len(bc.Chunks)), Encodings: bc.Encodings}
 	for i, ch := range bc.Chunks {
 		block.Carried[i] = entity.Carried{Hash: ch.Hash, Length: ch.Length}
 	}
-	blocks := map[entity.BlockName]*entity.Block{bc.Name: &block}
+	if named {
+		blocks[bc.Name] = &block
+	}
 	if err := applyCounts(tx, ns, delta, blocks); err != nil {
 		return nil, err
 	}
-	if block.Live == 0 {
+	if named && block.Live == 0 {
 		// Born dead: every chunk adopted or every ref dropped. No later
 		// count can reach it, so it is retired now; at once when no chunk
 		// record names it, after the trash otherwise.
@@ -240,40 +254,42 @@ func commitBlock(tx kv.Txn, bc BlockCommit, b Budget) (CommitResult, error) {
 	return out, writeBlocks(tx, ns, blocks)
 }
 
-// commitFiles applies each file's refs and returns the extents now
-// offloaded, per file.
-func commitFiles(tx kv.Txn, ns entity.NamespaceID, files []FileCommit, delta counts) (CommitResult, error) {
-	out := CommitResult{}
-	for _, fc := range files {
-		done, err := commitFile(tx, ns, fc, delta)
-		if err != nil {
-			return nil, err
-		}
-		if len(done) > 0 {
-			out[fc.File] = done
-		}
-	}
-	return out, nil
-}
+// The keys one cut of an existing ref writes: the ref and its reverse key
+// deleted and its chunk record, and per kept piece a ref and its reverse
+// key. Budget.Replaced is a cut keeping two pieces.
+const (
+	cutKeys   = 3
+	pieceKeys = 2
+)
 
 // fitting is how many leading files of bc its commit applies: the most whose
 // keys, with the block's own, fit K. It charges each file by the Budget's
 // counts, as the engine plans a commit, over the refs the file's refs
 // replace now, so a commit landed since the plan that split them leaves the
 // files past K to a later pass. It only reads, since a kv.Txn cannot take
-// back a write: the commit runs it before writing anything.
+// back a write: the commit runs it before writing anything. A block whose
+// own keys pass K is ErrLimits, and a file named twice ErrInconsistent.
 //
 // Every carried chunk's record may be written whichever files apply. A
 // live file's ref charges its chunk's record in NewRef; one no applied ref
-// names is charged a key of its own.
-func fitting(tx kv.Txn, bc BlockCommit, b Budget) (int, error) {
-	unnamed := make(map[entity.ChunkHash]bool, len(bc.Chunks))
-	for _, ch := range bc.Chunks {
-		unnamed[ch.Hash] = true
-	}
+// names is charged a key of its own. A ref of a chunk the block does not
+// carry is charged a key more: the block its record names may be
+// resurrected, its GC index key deleted.
+func fitting(tx kv.Txn, bc BlockCommit, b Budget, carried map[entity.ChunkHash]bool) (int, error) {
+	unnamed := maps.Clone(carried)
 	keys := len(unnamed)
 	if bc.Name != (entity.BlockName{}) {
 		keys += b.Block
+	}
+	if keys > b.K {
+		return 0, fmt.Errorf("%w: block %s's own %d keys pass K, %d", ErrLimits, bc.Name, keys, b.K)
+	}
+	files := make(map[entity.FileID]bool, len(bc.Files))
+	for _, fc := range bc.Files {
+		if files[fc.File] {
+			return 0, fmt.Errorf("%w: a commit names file %s twice", ErrInconsistent, fc.File)
+		}
+		files[fc.File] = true
 	}
 	for i, fc := range bc.Files {
 		n, err := fileCost(tx, fc, b)
@@ -282,9 +298,12 @@ func fitting(tx kv.Txn, bc BlockCommit, b Budget) (int, error) {
 		}
 		if n > 0 {
 			for _, r := range fc.Refs {
-				if unnamed[r.Chunk] {
+				switch {
+				case unnamed[r.Chunk]:
 					delete(unnamed, r.Chunk)
 					n-- // already charged by its ref's NewRef
+				case !r.IsZeroRef() && !carried[r.Chunk]:
+					n++
 				}
 			}
 		}
@@ -297,8 +316,13 @@ func fitting(tx kv.Txn, bc BlockCommit, b Budget) (int, error) {
 }
 
 // fileCost bounds the keys commitFile writes for fc: the fence, and per ref
-// NewRef for each part a removal leaves visible, at least one, and Replaced
-// for each existing ref a part overlaps. A released file writes none.
+// NewRef for each part a removal leaves visible, at least one, and for each
+// existing ref a part overlaps a cut with the pieces of it a removal leaves
+// visible, at least Replaced. A released file writes none.
+//
+// It reads each existing ref as the commit starts, while a second part
+// cutting one may meet a piece the first left; that piece lies inside the
+// ref, so it leaves no more pieces than the ref would.
 func fileCost(tx kv.Txn, fc FileCommit, b Budget) (int, error) {
 	if _, live, err := get(tx, fileKey(fc.Share, fc.File)); err != nil || !live {
 		return 0, err
@@ -317,7 +341,13 @@ func fileCost(tx kv.Txn, fc FileCommit, b Budget) (int, error) {
 			if err != nil {
 				return 0, err
 			}
-			n += b.Replaced * len(existing)
+			for _, e := range existing {
+				pieces := 0
+				for _, side := range subtract(e.Extent(), []entity.Extent{e.Extent().Intersect(part)}) {
+					pieces += len(all.visible(e.Newest, side))
+				}
+				n += max(b.Replaced, cutKeys+pieceKeys*pieces)
+			}
 		}
 	}
 	return n, nil

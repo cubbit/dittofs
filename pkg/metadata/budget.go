@@ -69,8 +69,8 @@ const (
 	//
 	// ponytail: no history move is counted, since no snapshot cut is
 	// recorded yet and a replaced ref moves nowhere. When cuts land, count
-	// the moves a replaced ref under a live cut makes in Replaced and the
-	// floor.
+	// the moves a replaced ref under a live cut makes in Replaced, the
+	// floor and the commit's own charge, fileCost.
 	floorKeys = budgetNewRef + budgetReplaced + budgetBlock + budgetFile
 )
 
