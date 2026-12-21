@@ -259,8 +259,10 @@ the counters T5.5 keeps as E3's D11 does.
   next member, as a pair: a pass is followed by a second check probe at once. If both pass, the
   failed pair was the representative's own evidence: the representative alone turns unhealthy,
   as if tripped by its window, and the shared role moves to the next member. A single failure,
-  held only because another member is unhealthy, is one failure of the representative's run
-  rather than a verdict, so one failed probe never turns a healthy store. If either fails,
+  held because another member is unhealthy or part way through its failed run, is one failure of
+  the representative's run rather than a verdict, so one failed probe never turns a healthy store;
+  the representative is probed again at once, and a second failure, checked the same way, is its
+  verdict. If either fails,
   the failure counts for the group. One spurious pass therefore cannot blame the representative
   during a key-wide outage, as two results are needed for any transition (R7). A check probe the
   slot cannot send, because it still waits on a hung call, fails as D4 says, so a backend that
@@ -722,7 +724,7 @@ wait for probes to end at shutdown and at `Unregister`.
   `ponytail:`. The customer scale target has 10⁴ namespaces, which could sit on one configuration;
   for all of them to be tripped by the failure window at once, a fault must deny every block
   prefix while the shared probe passes.
-- **Four RFC 3 wordings, accepted by the user on 2026-11-26.** Each lands with its subtask's
+- **Five RFC 3 wordings, the first four accepted by the user on 2026-11-26.** Each lands with its subtask's
   pull request (the subtask's **Rules:** line):
   - §7.2's "§2.8 failure window" row says puts are retried "once per probe interval"; under R16 a
     denial raises *n*, so after the `ErrDenied` run the retry comes once per backoff, two
