@@ -375,8 +375,8 @@ func (f *bfs) commitBlock(b *testing.B, nsID entity.NamespaceID, file entity.Fil
 	}
 }
 
-// benchOffload commits blocks of 64 one-MiB chunks into a file that already
-// holds n refs, each block replacing 64 of them: the records a commit writes
+// benchOffload commits blocks of benchPer chunks into a file that already
+// holds n refs, each block replacing benchPer of them: the records a commit writes
 // must stay constant as the file grows (RFC 6 §11.3).
 func benchOffload(b *testing.B, open Opener, n int) {
 	f := newBenchFS(b, open)

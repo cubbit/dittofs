@@ -166,6 +166,14 @@ func testExistenceVersions(t *testing.T, kvo Opener) {
 			want: []metadata.VersionRun{{Length: mib, Version: v(6)}},
 		},
 		{
+			name: "removal not done, read wholly below 0",
+			lay: func(f *fs, file entity.File) {
+				exist(f, file.ID, write(1, 0, 2*mib))
+				release(f, file.ID, 6)
+			},
+			off: -2 * mib, n: mib,
+		},
+		{
 			name: "removal not done, negative length",
 			lay: func(f *fs, file entity.File) {
 				exist(f, file.ID, write(1, 0, 2*mib))
