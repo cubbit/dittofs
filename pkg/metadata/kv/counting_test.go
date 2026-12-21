@@ -178,6 +178,47 @@ func TestRetriedViewCountsItsLastAttempt(t *testing.T) {
 	}
 }
 
+// A call its caller cancelled has not failed, whatever the backend answered,
+// while one its caller's deadline cut has: FoundationDB answers both as a
+// deadline, a transaction it cancelled once the caller's context was done.
+func TestObservedLeavesACancelledCallUnfailed(t *testing.T) {
+	s, err := badgerkv.Open(badgerkv.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := s.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	faults := kvtest.NewFaultKV(s)
+	obs := &lastDone{}
+	o := &kv.Observed{KV: faults, Observer: obs}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	late, stop := context.WithDeadline(context.Background(), time.Unix(0, 0))
+	defer stop()
+	asDeadline := fmt.Errorf("%w: %w", context.DeadlineExceeded, errors.New("transaction_cancelled"))
+	sched, err := sim.NewSchedule(1, nil, sim.Rule{Op: kvtest.OpUpdate, Key: "*", Action: sim.FaultAction{Err: asDeadline}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	faults.SetFault(sched)
+	for _, c := range []struct {
+		name string
+		ctx  context.Context
+		want bool
+	}{
+		{"an update its caller cancelled", cancelled, false},
+		{"an update its caller's deadline cut", late, true},
+	} {
+		err := o.Update(c.ctx, func(kv.Txn) error { return nil })
+		if d := obs.done; d.Failed != c.want || !errors.Is(d.Err, err) {
+			t.Errorf("%s: Done reported Failed %v with %v, want Failed %v with the call's %v", c.name, d.Failed, d.Err, c.want, err)
+		}
+	}
+}
+
 // Observed reports a call's error as the backend's only when fn did not
 // return it, or fn returned it after one of its reads answered the backend's
 // error: fn's own error, and a read's ErrNotFound it passes on, are fn's.
@@ -216,6 +257,19 @@ func TestObservedTellsTheBackendsFailureFromFns(t *testing.T) {
 		{"a failed read fn handles", kvtest.OpGet, func() error {
 			return o.View(ctx, func(r kv.Reader) error { _ = read(r); return nil })
 		}, false},
+		{"a failed read an update's fn wraps", kvtest.OpGet, func() error {
+			return o.Update(ctx, func(tx kv.Txn) error { return fmt.Errorf("lookup: %w", read(tx)) })
+		}, true},
+		{"a failed scan fn wraps", kvtest.OpScan, func() error {
+			return o.View(ctx, func(r kv.Reader) error {
+				for _, err := range r.Scan([]byte("p"), nil) {
+					if err != nil {
+						return fmt.Errorf("listing: %w", err)
+					}
+				}
+				return nil
+			})
+		}, true},
 	} {
 		var fault sim.Fault
 		if c.op != "" {

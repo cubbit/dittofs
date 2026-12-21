@@ -1,7 +1,6 @@
 package metadata
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -45,17 +44,21 @@ const (
 	conflictMinAttempts = 100
 )
 
-// decision: a failure is a call the backend failed (kv.Done's Failed), less
-// three answers that say nothing of the store's health: a conflict, which is
-// contention and counts toward degraded; a cancelled context, the caller's
-// leaving; and a transaction past the backend's limits, the caller's size. A
+// decision: a failure is a call the backend failed (kv.Done's Failed, which a
+// call its caller cancelled never is), less two answers that say nothing of
+// the store's health: a conflict, which is contention and counts toward
+// degraded, and a transaction past the backend's limits, the caller's size. A
 // call cut by its caller's deadline counts, since the store keeps no bound of
-// its own, so a backend that answers nothing shows only as calls its
-// callers' deadlines end. Overturned by a caller whose deadline is shorter
-// than a healthy store's call.
+// its own. Overturned by a caller whose deadline is shorter than a healthy
+// store's call.
+//
+// ponytail: only a call that ends is seen. FoundationDB ends a call at its
+// caller's deadline, so a store that answers nothing shows as failures; a
+// Badger call reads no context, so a stalled commit or sync ends no call and
+// raises nothing. Count a call still running past failingFor as failing when
+// a stall on Badger must raise the condition too.
 func kvFailure(d kv.Done) bool {
-	return d.Failed && !errors.Is(d.Err, kv.ErrConflict) && !errors.Is(d.Err, context.Canceled) &&
-		!errors.Is(d.Err, kv.ErrTooLarge)
+	return d.Failed && !errors.Is(d.Err, kv.ErrConflict) && !errors.Is(d.Err, kv.ErrTooLarge)
 }
 
 // Clock is the clock the store's health windows read: the node's, so a test

@@ -55,7 +55,8 @@ type Done struct {
 	Err error
 	// Failed is whether Err is the backend's rather than fn's: the call
 	// returned an error fn did not, or fn returned one after a read call of
-	// its last attempt answered the backend's.
+	// its last attempt answered the backend's, and its caller did not cancel
+	// it.
 	Failed bool
 }
 
@@ -100,9 +101,11 @@ func (x *observedTxn) attempt(t Txn) error {
 
 // failed is whether err, what the call returned, is the backend's. A backend
 // may wrap fn's error, so an error that wraps it is fn's unless one of the
-// last attempt's reads failed.
-func (x *observedTxn) failed(err error) bool {
-	return err != nil && (x.last.failed || !errors.Is(err, x.fnErr))
+// last attempt's reads failed. A call its caller cancelled has not failed,
+// whatever the backend answered: FoundationDB answers a cancelled transaction
+// as a deadline.
+func (x *observedTxn) failed(ctx context.Context, err error) bool {
+	return err != nil && !errors.Is(ctx.Err(), context.Canceled) && (x.last.failed || !errors.Is(err, x.fnErr))
 }
 
 // conflicts is how many attempts ended in a conflict, for a call that
@@ -126,7 +129,7 @@ func (o *Observed) Update(ctx context.Context, fn func(Txn) error) error {
 		kind = x.last.readKind
 	}
 	o.Observer.Done(Done{Update: true, Counts: x.last.Counts, Bytes: x.last.bytes, Kind: kind,
-		Attempts: x.attempts, Conflicts: x.conflicts(err), Err: err, Failed: x.failed(err)})
+		Attempts: x.attempts, Conflicts: x.conflicts(err), Err: err, Failed: x.failed(ctx, err)})
 	return err
 }
 
@@ -140,6 +143,6 @@ func (o *Observed) View(ctx context.Context, fn func(Reader) error) error {
 		return x.fnErr
 	})
 	o.Observer.Done(Done{Counts: x.last.Counts, Kind: x.last.readKind,
-		Attempts: x.attempts, Conflicts: x.conflicts(err), Err: err, Failed: x.failed(err)})
+		Attempts: x.attempts, Conflicts: x.conflicts(err), Err: err, Failed: x.failed(ctx, err)})
 	return err
 }

@@ -193,9 +193,9 @@ func TestHealthDegradedWhileAWholeWindowConflicts(t *testing.T) {
 	}
 }
 
-// A failure is an error of the backend's, less a conflict, a cancelled
-// context and a transaction past the limits, however they are wrapped; a
-// call its caller's deadline cut counts.
+// A failure is an error of the backend's, less a conflict and a transaction
+// past the limits, however they are wrapped; a call its caller's deadline cut
+// counts. A cancelled call is never Failed: kv.Observed decides that.
 func TestKVFailureLeavesOutWhatSaysNothingOfTheStore(t *testing.T) {
 	injected := errors.New("injected store failure")
 	for _, c := range []struct {
@@ -207,7 +207,6 @@ func TestKVFailureLeavesOutWhatSaysNothingOfTheStore(t *testing.T) {
 		{"a call its caller's deadline cut", kv.Done{Err: context.DeadlineExceeded, Failed: true}, true},
 		{"the transaction's own error", kv.Done{Err: injected}, false},
 		{"a conflict its caller's deadline ended", kv.Done{Err: errors.Join(kv.ErrConflict, context.DeadlineExceeded), Failed: true}, false},
-		{"a cancelled call", kv.Done{Err: context.Canceled, Failed: true}, false},
 		{"a transaction past the limits", kv.Done{Err: fmt.Errorf("commit: %w", kv.ErrTooLarge), Failed: true}, false},
 	} {
 		if got := kvFailure(c.d); got != c.want {
