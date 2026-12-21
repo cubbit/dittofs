@@ -216,7 +216,7 @@ func (c *Core) Stats() Stats {
 		OfferedBytes: c.OfferedBytes(), MarkedBytes: c.MarkedBytes(), ReleasedBytes: c.ReleasedBytes(),
 		FreedBytes:                  rc.FreedBytes,
 		UnlinkFailures:              rc.UnlinkFailures,
-		AcknowledgedExtentsDataLoss: d.AcknowledgedDataLoss, AcknowledgedExtentsRepairable: d.AcknowledgedRepairable,
+		AcknowledgedExtentsDataLoss: c.ackDataLoss.Load(), AcknowledgedExtentsRepairable: c.ackRepairable.Load(),
 		RepackedBytes:      c.repackedBytes.Load(),
 		ReservationRefused: c.cap.RefusedCount(),
 		Syncs:              d.Syncs, SyncFailures: d.SyncFailures, SyncReappendedBytes: d.ReappendedBytes,

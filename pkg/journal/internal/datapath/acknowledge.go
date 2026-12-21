@@ -323,8 +323,6 @@ func (a *ackRun) dropHeld(ctx context.Context, id core.FileID, pieces []index.Pi
 			Offloaded: p.Offloaded,
 			Synced:    true,
 			AtOpen:    a.atOpen,
-
-			Acknowledged: true,
 		}
 		counted := false
 		if a.atOpen && !c.takeOpenReserve() {
@@ -369,6 +367,16 @@ func (a *ackRun) dropHeld(ctx context.Context, id core.FileID, pieces []index.Pi
 		unlock()
 		if err != nil {
 			return err
+		}
+		// Counted once the cut lands, whatever record named the piece: this
+		// call's own, a deferral, a placement record the cut wrote before
+		// waiting out a repack unit that then abandoned, or a record an
+		// earlier call placed and failed to sync. A failed call before the
+		// cut counts nothing, and its retry drops the piece again.
+		if p.Offloaded {
+			c.ackRepairable.Add(1)
+		} else {
+			c.ackDataLoss.Add(1)
 		}
 	}
 	return nil

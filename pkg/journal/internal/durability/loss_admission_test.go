@@ -3,12 +3,10 @@ package durability_test
 import (
 	"context"
 	"errors"
-	"syscall"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/capacity"
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
-	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 )
 
 // atLimitHeadroom wires the env's loss records through a real headroom of two
@@ -97,60 +95,5 @@ func TestLoseDrawsItsRecordThroughTheHeadroomByTheClassOfCaller(t *testing.T) {
 	}
 	if lh, _ := e.lossRecords(); len(lh) != 2 {
 		t.Fatalf("%d loss records, want the runtime one and the open one", len(lh))
-	}
-}
-
-// TestLoseCountsAnAcknowledgedDropOnlyOnceRecorded checks that a refused loss
-// record moves no acknowledged counter: the refusal hands the piece back, so
-// the acknowledgement drops it again, and only the retry that records it
-// counts, leaving the counter at one.
-func TestLoseCountsAnAcknowledgedDropOnlyOnceRecorded(t *testing.T) {
-	e := newEnv(t)
-	atLimitHeadroom(e)
-	ctx := context.Background()
-
-	// The drawing side goes to another loss, so the runtime drop is refused.
-	if _, err := e.d.Lose(ctx, loss(1)); err != nil {
-		t.Fatalf("the loss that takes the drawing side: %v", err)
-	}
-	l := loss(2)
-	l.Reason, l.Acknowledged = core.LossAcknowledged, true
-	if _, err := e.d.Lose(ctx, l); err == nil {
-		t.Fatal("the acknowledged drop at the open reserve was admitted, want the headroom's refusal")
-	}
-	if got := e.d.Stats().AcknowledgedDataLoss; got != 0 {
-		t.Fatalf("Stats().AcknowledgedDataLoss = %d after the refused record, want 0", got)
-	}
-
-	// The same drop as an open's own draws the reserve and is recorded.
-	l.AtOpen = true
-	if _, err := e.d.Lose(ctx, l); err != nil {
-		t.Fatalf("the acknowledged drop retried at open: %v", err)
-	}
-	if got := e.d.Stats().AcknowledgedDataLoss; got != 1 {
-		t.Fatalf("Stats().AcknowledgedDataLoss = %d after the refusal and the recorded retry, want 1", got)
-	}
-}
-
-// TestLoseCountsAnAcknowledgedDropWhoseRecordPlacedUnsynced checks that a
-// drop whose loss record placed but failed its sync is counted once: the
-// record keeps the piece taken, so the acknowledgement's retry finds it named
-// and counts nothing, and the counter ends at one, never zero or two.
-func TestLoseCountsAnAcknowledgedDropWhoseRecordPlacedUnsynced(t *testing.T) {
-	e := newEnv(t)
-	ctx := context.Background()
-	if err := e.seam.Schedule(kit.Failing(kit.OpSync, "*.seg", 1, syscall.EIO)); err != nil {
-		t.Fatalf("Schedule: %v", err)
-	}
-	l := loss(3)
-	l.Reason, l.Acknowledged = core.LossAcknowledged, true
-	if _, err := e.d.Lose(ctx, l); !errors.Is(err, syscall.EIO) {
-		t.Fatalf("Lose = %v, want the sync's EIO", err)
-	}
-	if _, err := e.d.Lose(ctx, l); err != nil {
-		t.Fatalf("the acknowledgement's retry of the drop: %v", err)
-	}
-	if got := e.d.Stats().AcknowledgedDataLoss; got != 1 {
-		t.Fatalf("Stats().AcknowledgedDataLoss = %d after a placed but unsynced record and its retry, want 1", got)
 	}
 }

@@ -399,6 +399,10 @@ type Core struct {
 	filledBytes           atomic.Uint64
 	fillRefused           atomic.Uint64
 	repackedBytes         atomic.Uint64
+	// ackDataLoss and ackRepairable count the pieces an acknowledgement's
+	// cut dropped, by the piece's offloaded bit: once per piece, when its
+	// cut lands, whichever loss record named it.
+	ackDataLoss, ackRepairable atomic.Uint64
 	// offeredBytes and markedBytes are the offload counters: the bytes the
 	// offers handed the callers and the bytes the reports marked, the
 	// figures Stats carries and the pass's span names. releasedBytes is the

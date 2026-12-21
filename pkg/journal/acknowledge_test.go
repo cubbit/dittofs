@@ -18,6 +18,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
 	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 	"github.com/cubbit/dittofs/pkg/journal/internal/storage"
+	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/raw"
 )
 
@@ -1295,4 +1296,90 @@ func TestAcknowledgeAfterACrashCountsAnInheritedDeferralOnce(t *testing.T) {
 	if got, missing := readBytes(t, h, fileOf(1), 0, 8); len(missing) != 1 || bytes.Contains(got, []byte{0x11}) {
 		t.Fatalf("the older write below the truncate read %x missing %v, want it dropped", got, missing)
 	}
+}
+
+// An acknowledgement counts each piece it drops once, when the piece's cut
+// lands, on every path to that cut: a loss record refused and the call
+// retried, a loss record placed but unsynced and the call retried (the retry
+// finds the piece named and appends nothing), and a loss deferred past the
+// open reserve to the holder's copy (no record appends in the call).
+func TestAcknowledgeCountsEachDroppedPieceOnce(t *testing.T) {
+	// unreadWrite is a journal whose unread W2 in segment 2 is the one piece
+	// the acknowledgement drops.
+	unreadWrite := func(t *testing.T) *ackPlant {
+		return plantAck(t, []raw.Record{rawRecordWrite(300, 1, 16, 0x11)}, []raw.Record{rawRecordWrite(301, 2, 16, 0x22)}, 0,
+			[]raw.Record{rawRecordWriteOf(400, 3, 8, 0xcd, fileOf(2))})
+	}
+	// counted fails unless the acknowledged data-loss counter moved by one
+	// from before and the repairable one stayed.
+	counted := func(t *testing.T, j *Journal, before Counters) {
+		t.Helper()
+		after := j.Stats().Counters
+		if got, want := after.AcknowledgedExtentsDataLoss, before.AcknowledgedExtentsDataLoss+1; got != want {
+			t.Errorf("Counters.AcknowledgedExtentsDataLoss = %d after the acknowledgement dropped one dirty piece, want %d", got, want)
+		}
+		if got, want := after.AcknowledgedExtentsRepairable, before.AcknowledgedExtentsRepairable; got != want {
+			t.Errorf("Counters.AcknowledgedExtentsRepairable = %d after the acknowledgement dropped one dirty piece, want %d", got, want)
+		}
+	}
+
+	t.Run("refused, then retried", func(t *testing.T) {
+		p := unreadWrite(t)
+		j, _ := p.open(t)
+		before := j.Stats().Counters
+		p.writes.Store(true)
+		if _, err := j.Acknowledge(t.Context(), segmentTwo); err == nil {
+			t.Fatal("Acknowledge whose loss record the device refused answered nil, want the refusal")
+		}
+		p.writes.Store(false)
+		if _, err := j.Acknowledge(t.Context(), segmentTwo); err != nil {
+			t.Fatalf("the retried Acknowledge: %v", err)
+		}
+		counted(t, j, before)
+	})
+
+	t.Run("placed but unsynced, then retried", func(t *testing.T) {
+		p := unreadWrite(t)
+		j, settle := p.openSettled(t)
+		settle()
+		before := j.Stats().Counters
+		if err := p.fixture.seam.Schedule(kit.Failing(kit.OpSync, "*.seg", 1, syscall.EIO)); err != nil {
+			t.Fatalf("Schedule: %v", err)
+		}
+		if _, err := j.Acknowledge(t.Context(), segmentTwo); !errors.Is(err, syscall.EIO) {
+			t.Fatalf("Acknowledge whose loss record's sync failed answered %v, want the sync's EIO", err)
+		}
+		if _, err := j.Acknowledge(t.Context(), segmentTwo); err != nil {
+			t.Fatalf("the retried Acknowledge: %v", err)
+		}
+		counted(t, j, before)
+	})
+
+	t.Run("deferred", func(t *testing.T) {
+		old := rawRecordWrite(200, 3, 16, 0x11)
+		keep := rawRecordWriteOf(201, 4, 8, 0x44, fileOf(2))
+		truncate := rawRemoval(uint8(format.KindTruncate), 301, 5, 8)
+		p := plantAck(t, []raw.Record{old, keep}, []raw.Record{truncate}, 0,
+			[]raw.Record{rawRecordWriteOf(400, 7, 8, 0xcd, fileOf(2))})
+		// A headroom of one record keeps an open reserve of none, and no
+		// share attaches: the drop of the older write defers to segment 1's
+		// copy.
+		narrow := func(s *Settings) { s.HeadroomRecords = 1 }
+		j, err := Open(context.Background(), p.fixture.dir, Version{}, p.fixture.id, nil, p.opts(narrow)...)
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		t.Cleanup(func() { _ = j.Close() })
+		withLimit(t, j)
+		before := j.Stats().Counters
+		if _, err := j.Acknowledge(t.Context(), segmentTwo); err != nil {
+			t.Fatalf("Acknowledge: %v", err)
+		}
+		if !slices.ContainsFunc(j.Losses(), func(l LossEvent) bool {
+			return l.File == fileOf(1) && l.Reason == LossAcknowledged && l.Deferred
+		}) {
+			t.Fatalf("the losses %+v hold no deferred acknowledged drop of file 1, want the drop deferred past the open reserve", j.Losses())
+		}
+		counted(t, j, before)
+	})
 }
