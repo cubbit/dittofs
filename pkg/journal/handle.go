@@ -415,6 +415,18 @@ func (h *Handle) Files() iter.Seq[FileID] {
 	return slices.Values(h.j.core.Files(h.s))
 }
 
+// Unsynced returns what of id no completed sync covers yet: From, the lowest
+// version of its records a Sync of id would still wait for, every record
+// below it being durable, and Owed, that such a Sync would answer something
+// else too (a corrupt job, a failure not told yet, an undone or unread
+// record). A record a sync covered counts until the journal has lifted the
+// bytes it superseded, as Sync waits for that too. It reads memory only and
+// never waits on a sync, so it takes no context. A closed handle answers the
+// zero Unsynced, which says nothing of the file.
+func (h *Handle) Unsynced(id FileID) Unsynced {
+	return h.j.core.Unsynced(h.s, id)
+}
+
 // DirtyFiles yields the share's files holding a held or retained extent whose
 // offloaded bit is unset — retained too: bytes a later write superseded stay
 // listed until the durability worker lifts them, which can land after the

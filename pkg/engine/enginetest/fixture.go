@@ -191,9 +191,10 @@ type Fixture struct {
 	// every sync mark the store holds from this fixture's processes: those an
 	// Open was handed and those an existence commit it acknowledged carried.
 	// Both outlive a crash, as the journal and the store do.
-	marksMu sync.Mutex
-	syncs   []SyncCall
-	stored  []entity.SyncMark
+	marksMu   sync.Mutex
+	syncs     []SyncCall
+	stored    []entity.SyncMark
+	afterSync func([]journal.FileID) bool // see AfterSync; nil once it answered true
 
 	compose  func(*Fixture, *engine.Engine) Service // builds the service each process start composes; nil for none
 	settings journal.Settings                       // the settings every open of the journal in Dir takes
@@ -1254,7 +1255,25 @@ func (f *Fixture) RecordedMarks() []entity.SyncMark {
 func (f *Fixture) synced(ids []journal.FileID, marks []entity.SyncMark) {
 	f.marksMu.Lock()
 	f.syncs = append(f.syncs, SyncCall{IDs: slices.Clone(ids), Marks: slices.Clone(marks)})
+	after := f.afterSync
 	f.marksMu.Unlock()
+
+	if after != nil && after(ids) {
+		f.marksMu.Lock()
+		f.afterSync = nil
+		f.marksMu.Unlock()
+	}
+}
+
+// AfterSync runs fn after each sync of the real journal that succeeded, on
+// the goroutine that asked for it, with the files it named, until fn answers
+// true. A group commit's sync returns before the batch commits, so fn sees
+// the batch captured and not yet committed.
+func (f *Fixture) AfterSync(fn func(ids []journal.FileID) bool) {
+	f.marksMu.Lock()
+	defer f.marksMu.Unlock()
+
+	f.afterSync = fn
 }
 
 func (f *Fixture) store(marks []entity.SyncMark) {

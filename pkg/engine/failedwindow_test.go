@@ -186,3 +186,48 @@ func TestAFailedWindowBeforeTheWritesInsertDropsIt(t *testing.T) {
 		t.Errorf("Done ran %d times, want once", n)
 	}
 }
+
+// A commit asked for now leaves out a file a failed window left undurable,
+// though none of its writes was lost: what of it is durable is not known until
+// a sync of it, so the round commits none of it, and the file's own next
+// Commit reports no loss.
+func TestANowCommitLeavesOutAFileOwedAFailedWindow(t *testing.T) {
+	u := newUnit(t)
+	ha, a := u.fs.Create(t, u.fs.Admin, u.fs.Root, "a", metadata.Regular(0o644))
+	hb, b := u.fs.Create(t, u.fs.Admin, u.fs.Root, "b", metadata.Regular(0o644))
+	write := func(f entity.FileID) {
+		opts := engine.WriteOpts{Done: func() {}}
+		if _, err := u.e.Write(t.Context(), u.share.ID, f, 0, []byte("data"), opts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(a.ID)
+
+	if err := u.e.CommitExistence(t.Context(), u.share.ID, a.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	_, c := u.fs.Create(t, u.fs.Admin, u.fs.Root, "c", metadata.Regular(0o644))
+
+	write(b.ID)
+	write(c.ID)
+	u.j.FailSync(journal.NewFileID(c.ID), journal.Extent{Off: 0, Len: 4}, journal.NewFileID(b.ID))
+	write(a.ID)
+
+	if _, _, err := u.e.Commit(t.Context(), u.share.ID, a.ID, 0, 0); err != nil {
+		t.Fatalf("commit a: %v", err)
+	}
+
+	files := u.fs.Store.Files()
+	if got, err := files.Get(t.Context(), u.fs.Admin, ha); err != nil || got.Size != 4 {
+		t.Fatalf("a's committed size %d, %v; want 4", got.Size, err)
+	}
+
+	if got, err := files.Get(t.Context(), u.fs.Admin, hb); err != nil || got.Size != 0 {
+		t.Errorf("b's committed size after a's commit %d, %v; want 0: b owes a sync", got.Size, err)
+	}
+
+	if _, seq, err := u.e.Commit(t.Context(), u.share.ID, b.ID, 0, 0); err != nil || seq != 0 {
+		t.Errorf("b's next Commit answered loss %d, %v; want 0: none of b was lost", seq, err)
+	}
+}
