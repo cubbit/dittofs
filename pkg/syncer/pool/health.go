@@ -104,18 +104,18 @@ func (s dirState) ownDue(at time.Duration) effect {
 // store's alone. The caller picks the kind when the result arrives. Every
 // other shared or check result is probeShared, so an outage the whole key
 // sees turns and re-admits every member by shared evidence and queues no own
-// probe. The caller holds a failed shared pair until its check probe ends: if
-// the check fails, the pair and the check go to every member as probeShared;
-// if it passes, the check goes to every member but the called store, which
-// gets the verdict instead, carrying the pair's second error. A called store
-// that is own-evidence takes each result as probeOwn at once and is left out
-// of the hold and the verdict. The caller always keeps the schedule
-// ownProbeAt sets, and skips a due own probe only while the store is the one
-// the shared probe calls, so a store the shared role leaves is probed on its
-// schedule. The verdict stands for a pair the check confirmed, so a failed
-// probeOwn turns a healthy direction at once, and marks an unhealthy one, as
-// its own evidence. Revisit if a check probe's failure is ever to count
-// against the store it called.
+// probe. The caller holds a failed shared probe until its check probe ends:
+// if the check fails, the held failure and the check go to every member as
+// probeShared; if it passes, the check goes to every member but the called
+// store, which gets the verdict instead. The verdict is probeOwn only when
+// the called store is unhealthy or the held failure completes its failed
+// run, and probeShared otherwise, so a failed probeOwn turns a healthy
+// direction at once, and marks an unhealthy one, as its own evidence, while
+// one failed probe never turns a healthy direction. A called store that is
+// own-evidence takes each result as probeOwn at once and is left out of the
+// hold and the verdict. Nothing reads ownProbeAt yet, since no own probe is
+// sent, so a direction only its own probes re-admit stays unhealthy. Revisit
+// if a check probe's failure is ever to count against the store it called.
 //
 // decision: a direction turned by shared evidence that a failed probeOwn
 // marks as its own takes that probe's error as its cause, keeping n and the
@@ -273,10 +273,22 @@ func (st *store) step(i int, e event, now time.Duration) (before, after dirState
 	case ef.turnedHealthy:
 		sh.health.Store(nil)
 	case after.unhealthy && (ef.turnedUnhealthy || after.byWindow != before.byWindow):
-		sh.health.Store(&unhealthy{err: fmt.Errorf("syncer: store %q is %s-unhealthy: %w", st.name, halfName(i), after.cause)})
+		sh.health.Store(&unhealthy{err: fmt.Errorf("syncer: store %q is %s-unhealthy: %w", st.name, halfName(i), healthClass(after.cause))})
 	}
 
 	return before, after
+}
+
+// healthClass is cause as an unhealthy direction reports it: ErrDenied,
+// ErrTransient or ErrCorrupt as it is, and any other class, a get probe's
+// ErrNotFound or an ErrInvalid, as transient with its text kept, so a refused
+// call never reads as a missing block or a bad call.
+func healthClass(cause error) error {
+	if errors.Is(cause, remote.ErrDenied) || errors.Is(cause, remote.ErrTransient) || errors.Is(cause, remote.ErrCorrupt) {
+		return cause
+	}
+
+	return fmt.Errorf("%w: %v", remote.ErrTransient, cause)
 }
 
 // healthErr is direction i of st's Flow.Health: nil while healthy, one atomic

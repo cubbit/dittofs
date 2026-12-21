@@ -79,6 +79,18 @@ func LockHalf(s syncer.Syncer, i int) (unlock func()) {
 	return h.mu.Unlock
 }
 
+// LockHealth takes store id's health lock in half i and returns the func
+// that releases it. The store must still be registered.
+func LockHealth(s syncer.Syncer, id syncer.StoreID, i int) (unlock func()) {
+	p := s.(*pool)
+	p.mu.Lock()
+	st := p.stores[id]
+	p.mu.Unlock()
+	sh := &st.halves[i]
+	sh.hmu.Lock()
+	return sh.hmu.Unlock
+}
+
 // LockRegistry takes the registry's lock and returns the func that releases
 // it.
 func LockRegistry(s syncer.Syncer) (unlock func()) {

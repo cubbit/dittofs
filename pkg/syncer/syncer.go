@@ -46,7 +46,8 @@ type Syncer interface {
 	Register(name string, store Store, probe ProbeKey, probes Probes) (StoreID, error)
 
 	// Unregister drops a store once no flow on it is open, its health state,
-	// probes and counters with it, and fails while a flow is open (RFC 3 §1.3).
+	// probes and counters with it, and fails while a flow is open. It returns
+	// once the store's probe in flight, cancelled, has returned (RFC 3 §1.3).
 	Unregister(store StoreID) error
 
 	// OpenFlow opens a flow on a registered store, with its own queue in the
@@ -55,7 +56,8 @@ type Syncer interface {
 	OpenFlow(store StoreID, background bool) (Flow, error)
 
 	// Close stops accepting work and returns once every transfer in flight has
-	// ended; a call after it fails (RFC 3 §1.3, §2.4).
+	// ended, every probe loop has stopped and every Unregister under way has
+	// returned; a call after it fails (RFC 3 §1.3, §2.4).
 	Close() error
 
 	// Stats returns the counters (RFC 3 §2.12). Each counter is read

@@ -10,8 +10,8 @@ import (
 	"github.com/cubbit/dittofs/pkg/syncer/pool/internal/sched"
 )
 
-// histogram is a syncer.Histogram kept in atomics, observed under a half's
-// lock and read by Stats without it.
+// histogram is a syncer.Histogram kept in atomics, so observed and read by
+// Stats with no lock.
 type histogram struct {
 	counts [len(syncer.Histogram{}.Counts)]atomic.Uint64
 	sum    atomic.Int64
