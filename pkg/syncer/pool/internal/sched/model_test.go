@@ -1960,7 +1960,7 @@ type run struct {
 	sent    map[*sched.Entry]int
 	nsent   int
 	lowered map[sched.StoreKey]int
-	// capRun reports a run newCapRun drew, which takes only capSteps.
+	// capRun reports a run newCapRun drew, which takes only capStep's steps.
 	capRun bool
 }
 
@@ -3296,7 +3296,7 @@ func TestSchedMatchesModel(t *testing.T) {
 		}
 
 		ran, compares, owes, skips = ran+1, compares+r.compares, owes+r.m.owes, skips+r.m.paidSkips
-		if r.capRun {
+		if seed%capEvery == capEvery-1 {
 			capRuns++
 			if r.m.capReleases > 0 {
 				capReached++
@@ -3318,9 +3318,9 @@ func TestSchedMatchesModel(t *testing.T) {
 }
 
 // Two cap runs that releases at a flow's cap judged over the whole stay
-// failed, the scheduler and the model agreeing: seed 4733 releases flow 1 at
-// its cap twice in one stay, each within its head's charge then, the two past
-// it; seed 12062 releases flow 2 at its cap after a refund while it was parked
+// failed, the scheduler and the model agreeing: seed 12936 releases flow 1
+// at its cap twice in one stay with no refund while parked, each within its
+// head's charge then, the two past the second's; seed 12062 releases flow 2 at its cap after a refund while it was parked
 // let its rounds overpay, dropping past its one-byte head's charge. Each still
 // reaches its case.
 func TestCapReleasesJudgedEach(t *testing.T) {
@@ -3331,7 +3331,7 @@ func TestCapReleasesJudgedEach(t *testing.T) {
 		// n counts the judged releases at a cap of its flow before it.
 		reached func(fc *mFC, loss, ch int64, n int) bool
 	}{
-		{4733, "a second judged release at a cap in one stay", func(_ *mFC, _, _ int64, n int) bool { return n >= 1 }},
+		{12936, "a second judged release at a cap in one stay, with no refund while parked", func(fc *mFC, _, _ int64, n int) bool { return n >= 1 && !fc.slack }},
 		{12062, "a release at a cap after a refund, dropping past its head's charge", func(fc *mFC, loss, ch int64, _ int) bool { return fc.slack && loss > ch }},
 	} {
 		t.Run(fmt.Sprint(tc.seed), func(t *testing.T) {
