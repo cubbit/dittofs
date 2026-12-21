@@ -3,6 +3,7 @@ package idmap
 import (
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"testing"
 )
 
@@ -59,16 +60,17 @@ type simCase struct {
 var simSliceCounts = []uint64{12, 30, 50, 120, 400, 10_000}
 
 const (
-	simSliceSize   = 1000
-	simCases       = 300
-	simOrders      = 20
-	simSidPart     = 1 << 20 // sub-authorities drawn below this
-	pinOdds        = 25
-	keysPerSliceIn = 2   // at most one random domain per this many keys' worth of slices
-	maxSimDomains  = 60  // random domains in one case, at most
-	maxCrowding    = 3   // crowding domains in one case, at most
-	maxCrowdReach  = 3   // a crowding primary lands fewer than this many slices before a directory key
-	maxTargetedN   = 400 // the largest ring searched for SIDs hashing to a chosen slice
+	simSliceSize    = 1000
+	simCases        = 300
+	simOrders       = 20
+	simSidPart      = 1 << 20 // sub-authorities drawn below this
+	pinOdds         = 25
+	unlistedPinOdds = 5   // a case pins a key of a domain no one lists about once in this many
+	keysPerSliceIn  = 2   // at most one random domain per this many keys' worth of slices
+	maxSimDomains   = 60  // random domains in one case, at most
+	maxCrowding     = 3   // crowding domains in one case, at most
+	maxCrowdReach   = 3   // a crowding primary lands fewer than this many slices before a directory key
+	maxTargetedN    = 400 // the largest ring searched for SIDs hashing to a chosen slice
 )
 
 func randomSID(rng *rand.Rand) string {
@@ -89,7 +91,7 @@ func sidAt(rng *rand.Rand, n, s uint64) string {
 func sharingSID(rng *rand.Rand, n uint64) string {
 	for {
 		d := randomSID(rng)
-		ks := Keys(d, simSliceSize)
+		ks := domainKeys(d, simSliceSize)
 		p := HashSlice(ks[0].String(), n)
 		for _, k := range ks[1:] {
 			if HashSlice(k.String(), n) == p {
@@ -115,7 +117,7 @@ func genCase(rng *rand.Rand) simCase {
 		c.domains = append(c.domains, randomSID(rng))
 	}
 	if targeted {
-		dir := Keys(c.domains[0], simSliceSize)
+		dir := domainKeys(c.domains[0], simSliceSize)
 		for range 1 + rng.IntN(maxCrowding) {
 			s := HashSlice(dir[rng.IntN(keysPerDomain)].String(), n)
 			c.domains = append(c.domains, sidAt(rng, n, (s+n-rng.Uint64N(maxCrowdReach))%n))
@@ -127,26 +129,33 @@ func genCase(rng *rand.Rand) simCase {
 	}
 	// Pins of the client's keys, and now and then of a domain nobody lists.
 	for _, d := range c.domains {
-		for _, k := range Keys(d, simSliceSize) {
+		for _, k := range domainKeys(d, simSliceSize) {
 			if rng.IntN(pinOdds) == 0 {
 				c.pins[k.String()] = rng.Uint64N(n)
 			}
 		}
 	}
-	if rng.IntN(pinOdds/5) == 0 {
-		c.pins[fmt.Sprintf("S-1-5-21-%d-1-1", rng.IntN(simSidPart))] = rng.Uint64N(n)
+	if rng.IntN(unlistedPinOdds) == 0 {
+		k := domainKeys(randomSID(rng), simSliceSize)[rng.IntN(keysPerDomain)]
+		c.pins[k.String()] = rng.Uint64N(n)
 	}
 	return c
 }
 
-// keys is every key the case's client registers: its domains' 11 each, and the
-// pins of keys outside them.
+// keys is every key the case's client registers: its domains' 11 each and
+// every pinned domain's 11, a client mapping a pin mapping its whole domain.
 func (c simCase) keys() []simKey {
 	n := c.r.Slices()
 	var ks []simKey
+	domains := slices.Clone(c.domains)
+	for s := range c.pins {
+		if k, ok := ParseKey(s, c.r.Size); ok && !slices.Contains(domains, k.Domain) {
+			domains = append(domains, k.Domain)
+		}
+	}
 	seen := map[string]bool{}
-	for _, d := range c.domains {
-		for _, k := range Keys(d, c.r.Size) {
+	for _, d := range domains {
+		for _, k := range domainKeys(d, c.r.Size) {
 			s := k.String()
 			seen[s] = true
 			pin, pinned := c.pins[s]
@@ -238,7 +247,7 @@ func TestPlanSoundAgainstProbe(t *testing.T) {
 
 // ridOf is the first RID of the directory's key k.
 func ridOf(k simKey, dir string, size uint64) uint32 {
-	for _, dk := range Keys(dir, size) {
+	for _, dk := range domainKeys(dir, size) {
 		if dk.String() == k.key {
 			return uint32(dk.First) //nolint:gosec // at most 10 * simSliceSize
 		}

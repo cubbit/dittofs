@@ -1,6 +1,7 @@
 package idmap
 
 import (
+	"fmt"
 	"runtime"
 	"slices"
 	"strings"
@@ -28,6 +29,10 @@ const (
 	// the slice just before d540's 9743.
 	d21549 = "S-1-5-21-1000-2000-21549"
 	d37164 = "S-1-5-21-1000-2000-37164"
+
+	// Found by search: a domain whose k = 2 key alone hashes to slice 0 of the
+	// fifty slices, where only the cluster wrapping from d25 and d129's 49 reaches.
+	d989 = "S-1-5-21-9-8-9"
 )
 
 // Slices the vectors name.
@@ -38,6 +43,7 @@ const (
 	slice2248 = 2248
 	slice9743 = 9743
 	slice49   = 49
+	slice5000 = 5000 // a slice no vector key holds or reaches
 )
 
 // The other ranges the vectors name: three slices of 300000 from 0, and fifty
@@ -52,6 +58,7 @@ const (
 	rid1107   = 1107
 	rid1108   = 1108
 	rid801000 = 801000
+	rid400000 = 400000
 )
 
 // collisionVectors is every collision row of RFC 18 §4.7's vectors and of its
@@ -136,6 +143,21 @@ var collisionVectors = []struct {
 		coll: []Collision{{Key: d11710, Slice: slice2248, Shared: slice2245, Holders: []string{d74, d81}}},
 	},
 	{
+		name: "a wrapped cluster reaches a lone key on 0", dir: d989, rid: rid400000,
+		p:    Params{Range: fiftySlices, Domains: []string{d25, d129, d989}},
+		coll: []Collision{{Key: d989 + "-400000", Slice: 0, Shared: slice49, Holders: []string{d129, d25}}},
+	},
+	{
+		name: "a pin of a secondary makes its whole domain known", dir: d81, rid: rid1107,
+		p:    Params{Range: defaultRange, Pins: map[string]uint64{d74 + "-200000": slice5000}},
+		coll: []Collision{{Key: d81, Slice: slice2245, Shared: slice2245, Holders: []string{d74}}},
+	},
+	{
+		name: "a pinned secondary on its primary's slice voids the exception", dir: d540, rid: rid1107,
+		p:    Params{Range: defaultRange, Pins: map[string]uint64{d540 + "-800000": slice9743}},
+		coll: []Collision{{Key: d540, Slice: slice9743, Shared: slice9743}},
+	},
+	{
 		name: "a pin of an unlisted domain reserves its slice", dir: d81, rid: rid1107,
 		p:    Params{Range: defaultRange, Pins: map[string]uint64{d74: slice2245}},
 		coll: []Collision{{Key: d81, Slice: slice2245, Shared: slice2245, Holders: []string{d74}}},
@@ -146,6 +168,9 @@ func TestCollisionsVectors(t *testing.T) {
 	for _, v := range collisionVectors {
 		t.Run(v.name, func(t *testing.T) {
 			pl := NewPlan(v.p, v.dir)
+			if pl.Unlisted() != v.unlisted {
+				t.Errorf("Unlisted() = %v, want %v", pl.Unlisted(), v.unlisted)
+			}
 			id, miss := pl.ID(v.dir, v.rid)
 			got := pl.Collisions()
 			if v.want != 0 {
@@ -165,11 +190,6 @@ func TestCollisionsVectors(t *testing.T) {
 			}
 			if v.all && len(got) != keysPerDomain {
 				t.Errorf("Collisions() = %d keys, want all %d", len(got), keysPerDomain)
-			}
-			for _, c := range got {
-				if c.Unlisted != v.unlisted {
-					t.Errorf("Collisions() key %s Unlisted = %v, want %v", c.Key, c.Unlisted, v.unlisted)
-				}
 			}
 			for _, w := range v.coll {
 				i := slices.IndexFunc(got, func(c Collision) bool { return c.Key == w.Key })
@@ -214,6 +234,18 @@ func TestPrimaryExemption(t *testing.T) {
 				t.Errorf("secondary ID(%s, %d) miss = %v, want MissCollision", d540, rid801000, miss)
 			}
 		})
+	}
+}
+
+func TestCollisionsCopiesHolders(t *testing.T) {
+	pl := NewPlan(Params{Range: defaultRange, Domains: []string{d74, d81}}, d81)
+	first := pl.Collisions()
+	if len(first) == 0 || len(first[0].Holders) == 0 {
+		t.Fatalf("Collisions() = %+v, want %s with holder %s", first, d81, d74)
+	}
+	first[0].Holders[0] = "changed"
+	if got := pl.Collisions()[0].Holders[0]; got != d74 {
+		t.Errorf("Collisions() holder after a caller's write = %q, want %q", got, d74)
 	}
 }
 
@@ -303,6 +335,30 @@ func TestClaimInvertsID(t *testing.T) {
 	}
 }
 
+func TestParseKey(t *testing.T) {
+	cases := []struct {
+		s    string
+		want Key
+		ok   bool
+	}{
+		{d789, Key{Domain: d789}, true},
+		{d789 + "-200000", Key{Domain: d789, First: 200000}, true},
+		{d789 + "-2000000", Key{Domain: d789, First: 2000000}, true},
+		{d789 + "-2200000", Key{}, false},         // k = 11
+		{"S-1-5-21-1-2-3-150000", Key{}, false},   // not a multiple of range_size
+		{d789 + "-0", Key{}, false},               // k = 0 is the bare domain
+		{d789 + "-0200000", Key{}, false},         // leading zero
+		{"s-1-5-21-123-456-789", Key{}, false},    // lower case
+		{"S-1-5-32-544", Key{}, false},            // builtin
+		{"S-1-5-21-1-2-4294967296", Key{}, false}, // sub-authority past 2^32 - 1
+	}
+	for _, c := range cases {
+		if got, ok := ParseKey(c.s, sssdRangeSize); ok != c.ok || got != c.want {
+			t.Errorf("ParseKey(%q) = %+v, %v; want %+v, %v", c.s, got, ok, c.want, c.ok)
+		}
+	}
+}
+
 func TestPinConflict(t *testing.T) {
 	cases := []struct {
 		name string
@@ -313,6 +369,10 @@ func TestPinConflict(t *testing.T) {
 		{"789 onto its own secondary's 7717", Params{Range: defaultRange, Pins: map[string]uint64{d789: 7717}}, d789},
 		{"3912 into the cluster 2245 to 2246", Params{Range: defaultRange, Domains: []string{d74, d81, d3912}, Pins: map[string]uint64{d3912: slice2246}}, d3912},
 		{"81 onto 2246", Params{Range: defaultRange, Domains: []string{d74, d81}, Pins: map[string]uint64{d81: slice2246}}, ""},
+		{"a pin past the last slice", Params{Range: defaultRange, Pins: map[string]uint64{d789: defaultRange.Slices()}}, d789},
+		{"onto 0, which the cluster from 49 wraps onto", Params{Range: fiftySlices, Domains: []string{d25, d129}, Pins: map[string]uint64{d989 + "-400000": 0}}, d989 + "-400000"},
+		{"onto 0 with nothing on 49", Params{Range: fiftySlices, Pins: map[string]uint64{d989 + "-400000": 0}}, ""},
+		{"81 onto 2245, held by the unlisted pinned domain 74's primary", Params{Range: defaultRange, Domains: []string{d81}, Pins: map[string]uint64{d74 + "-200000": slice5000, d81: slice2245}}, d81},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -324,6 +384,36 @@ func TestPinConflict(t *testing.T) {
 				t.Errorf("PinConflict = %v, want an error naming %s", err, c.key)
 			}
 		})
+	}
+}
+
+// PinConflict's work over many pins: domains with every key pinned, apart, on a
+// ring large enough that no pin conflicts. maxBytesPerKey is far below one
+// key's occupancy rebuilt per pin.
+const (
+	manyPinDomains = 400
+	pinSpacing     = 1000
+	maxBytesPerKey = 4 * 1024
+)
+
+func TestPinConflictLinearInPins(t *testing.T) {
+	p := Params{Range: Range{Min: 0, Max: maxRangeMax, Size: 1}, Pins: map[string]uint64{}}
+	for d := range manyPinDomains {
+		dom := fmt.Sprintf("S-1-5-21-1-1-%d", d)
+		p.Domains = append(p.Domains, dom)
+		for k := range keysPerDomain {
+			p.Pins[Key{Domain: dom, First: uint64(k)}.String()] = uint64(len(p.Pins)) * pinSpacing
+		}
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	err := PinConflict(p)
+	runtime.ReadMemStats(&after)
+	if err != nil {
+		t.Fatalf("PinConflict over %d apart pins = %v, want nil", len(p.Pins), err)
+	}
+	if got, limit := after.TotalAlloc-before.TotalAlloc, uint64(len(p.Pins))*maxBytesPerKey; got > limit {
+		t.Errorf("PinConflict over %d pins allocated %d bytes, want at most %d (%d per pin)", len(p.Pins), got, limit, maxBytesPerKey)
 	}
 }
 
