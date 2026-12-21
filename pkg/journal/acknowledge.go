@@ -25,7 +25,9 @@ import (
 // lies at or below a live hold mark is named in AckResult.HoldFiles.
 // AckResult.Dropped lists every file the call dropped an extent of, with the
 // extents, so the caller can report what the acknowledgement took; on an
-// error it lists what dropped before the error, for those losses stay.
+// error it lists what dropped before the error, for those losses stay. An
+// extent an earlier call already took — a corrupt read, or a failed try of
+// this acknowledgement — is that call's to report and is not listed again.
 //
 // Before any share attaches — the call a resume runs before the shares
 // attach — the loss records draw on the open reserve and are deferred past
@@ -53,9 +55,6 @@ func (j *Journal) Acknowledge(ctx context.Context, ranges []SegmentRange) (AckRe
 		return AckResult{}, ErrClosed
 	}
 	res, err := j.core.Acknowledge(ctx, ranges, !j.attached.Load())
-	if err != nil {
-		return res, err
-	}
 	var segs []core.SegmentID
 	for _, u := range j.opened.unnamed {
 		if !slices.Contains(segs, u.Segment) && slices.ContainsFunc(ranges, func(r SegmentRange) bool {
@@ -65,8 +64,12 @@ func (j *Journal) Acknowledge(ctx context.Context, ranges []SegmentRange) (AckRe
 		}
 	}
 	slices.Sort(segs)
+	// Set before any error returns, so a failed step still reports it.
+	res.Unnamed = len(segs) > 0
+	if err != nil {
+		return res, err
+	}
 	for _, seg := range segs {
-		res.Unnamed = true
 		if err := j.core.RetireAcknowledged(ctx, seg); err != nil {
 			return res, err
 		}

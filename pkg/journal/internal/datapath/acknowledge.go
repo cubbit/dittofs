@@ -364,15 +364,27 @@ func (a *ackRun) dropHeld(ctx context.Context, id core.FileID, pieces []index.Pi
 		// content the record replaced. The record's marker cuts what lies
 		// below the dropped record's version; the piece itself leaves the
 		// index here.
-		if _, err := c.dur.Lose(ctx, l); err != nil {
+		ev, err := c.dur.Lose(ctx, l)
+		if err != nil {
 			if counted {
 				c.liveness.SetDeferred(l.Seg, false)
 			}
 			return err
 		}
-		// The loss record is synced: the extent is dropped whether or not
-		// the index cut below succeeds, so it is reported either way.
-		a.dropped[id] = append(a.dropped[id], p.Extent)
+		// A published event says this call took the piece: its loss record
+		// is synced, or deferred to the retiring copy, so the extent is
+		// gone whether or not the cut below succeeds. The zero event is a
+		// piece an earlier call took — a corrupt read, or this
+		// acknowledgement's own first try before a failed cut — which that
+		// call reported, so it is not listed twice.
+		if ev.SeqNum != 0 {
+			a.dropped[id] = append(a.dropped[id], p.Extent)
+		}
+		if c.ackAfterLose != nil {
+			if err := c.ackAfterLose(id, p.Extent); err != nil {
+				return err
+			}
+		}
 		unlock := c.domains.Lock(id)
 		hd, _, err := c.index.LoseSuperseded(id, p.Extent, p.Version, p.Seq)
 		c.Account(hd)
@@ -840,3 +852,13 @@ func (c *Core) SetAckParked(f func(core.SegmentID)) { c.ackParked = f }
 // reason SetAckParked is one. Overturned when those rows move into this
 // package.
 func (c *Core) SetAckBeforeHolders(f func([]core.SegmentID)) { c.ackBeforeHolders = f }
+
+// SetAckAfterLose installs f, run once an acknowledgement's loss record has
+// taken a piece and before the piece's index cut; an error f answers fails
+// the drop there, as a failed cut does, so a test can fail or cancel an
+// acknowledgement partway. It must be installed before any Acknowledge runs.
+//
+// decision: an exported setter with no production caller, for the same
+// reason SetAckParked is one. Overturned when those rows move into this
+// package.
+func (c *Core) SetAckAfterLose(f func(core.FileID, core.Extent) error) { c.ackAfterLose = f }

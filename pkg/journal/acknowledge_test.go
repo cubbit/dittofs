@@ -507,9 +507,13 @@ func TestAcknowledgeUnreadableDefersPastTheOpenReserve(t *testing.T) {
 	// A headroom of one record keeps an open reserve of none: every loss of
 	// the acknowledgement defers.
 	narrow := func(s *Settings) { s.HeadroomRecords = 1 }
-	if _, err := AcknowledgeUnreadable(t.Context(), p.fixture.dir, p.fixture.id, nil, segmentTwo, p.opts(narrow)...); err != nil {
+	res, err := AcknowledgeUnreadable(t.Context(), p.fixture.dir, p.fixture.id, nil, segmentTwo, p.opts(narrow)...)
+	if err != nil {
 		t.Fatalf("AcknowledgeUnreadable: %v", err)
 	}
+	// A deferred loss is taken now and its record written by the retiring
+	// copy: the extent is listed as dropped all the same.
+	wantAckDropped(t, res, AckDrop{File: fileOf(1), Extents: []Extent{{Off: 0, Len: 8}}})
 	for _, id := range []core.SegmentID{1, 2} {
 		wantRetired(t, p.fixture, id)
 	}

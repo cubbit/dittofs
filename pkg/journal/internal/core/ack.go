@@ -11,7 +11,12 @@ package core
 type AckResult struct {
 	HoldFiles []FileID
 	Unnamed   bool
-	Dropped   []AckDrop
+	// decision: no caller reads Dropped until the engine reports an
+	// acknowledgement's operation; it is kept so the journal's API and its
+	// statement in the RFC are fixed now, and the engine's report reads what
+	// the drop itself saw rather than a second walk of the loss ring.
+	// Overturned if the engine's report is built from another source.
+	Dropped []AckDrop
 }
 
 // AckDrop is one file an acknowledgement dropped held extents of, each

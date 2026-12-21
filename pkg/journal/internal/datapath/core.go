@@ -371,6 +371,11 @@ type Core struct {
 	// ackBeforeHolders, when set, runs between an acknowledgement's drops
 	// and its holders' retirements: a test seam, nil in production.
 	ackBeforeHolders func([]core.SegmentID)
+	// ackAfterLose, when set, runs once an acknowledgement's loss record
+	// has taken a piece and before the piece's index cut, and an error it
+	// answers fails the drop as a failed cut would: a test seam, nil in
+	// production.
+	ackAfterLose func(core.FileID, core.Extent) error
 
 	// forgetEpoch counts the forgets the core has begun. Verify reads it
 	// around its Unindexed comparison, for a forget drops the live index's
