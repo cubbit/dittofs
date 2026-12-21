@@ -39,7 +39,8 @@ type dirtyFile struct {
 	ID entity.FileID
 	// Dirty is the file's staged bytes, the engine's estimate of its dirty
 	// bytes (see fileEntry.stagedBytes); zero when unknown, as after a
-	// restart or once the file's entry was dropped.
+	// restart or once the file's entry was dropped, and below the true
+	// figure where the estimate undercounts.
 	Dirty int64
 	// Oldest is the file's oldest dirty write; the zero time, as the
 	// journal's DirtyFiles answers after a rebuild, is older than any
@@ -81,10 +82,10 @@ type offloadPass struct {
 // targets of dirty bytes, a file of unknown size counted as one target; a
 // file with a failed pass, one backing off, has a pass of its own, so no
 // block it fails shares another file's bytes. Passes come share after
-// share, and within a share a failing file's pass sits where the file was
-// met, so pass order is not age order: a caller wanting the oldest first
-// orders the passes by their first file's Oldest. It does no I/O and keeps
-// no state.
+// share; within a share they come in order of their first file's Oldest, a
+// failing file's pass appended when the file is met, so only across shares
+// is pass order not age order: a caller wanting the oldest first orders the
+// passes by their first file's Oldest. It does no I/O and keeps no state.
 func offloadDue(now time.Time, s journalStats, shares []shareView) []offloadPass {
 	var passes []offloadPass
 

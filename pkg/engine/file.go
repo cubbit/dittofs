@@ -89,7 +89,11 @@ type fileEntry struct {
 	// new writes, until its oldest dirty write reaches max_age. The count is an
 	// estimate too: an overwrite counts twice, a truncate or deallocation does
 	// not lower it, and a clone's copies or a write replayed after a restart are
-	// not counted. Replace it with a per-file dirty-bytes figure from the
+	// not counted. It undercounts twice more: the Done of a pass zeroes the
+	// writes staged while the pass ran, not only after a cut, and once the
+	// entry drops, one small write starts a new entry at a small count, so a
+	// file with many dirty bytes packs at that count rather than as a whole
+	// block target. Replace it with a per-file dirty-bytes figure from the
 	// journal before offload is on by default.
 	stagedBytes int64
 }

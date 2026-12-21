@@ -130,9 +130,9 @@ type Engine struct {
 	// uploadWorkers is the pass bound, in block targets, offloadDue reads
 	// through journalStats.Workers.
 	//
-	// ponytail: a per-engine default, set at New and by a test; replace it
-	// with the upload_workers setting once the node loads it into Settings,
-	// at no migration, since nothing persists it.
+	// ponytail: a per-engine default, set at New; replace it with the
+	// upload_workers setting once the node loads it into Settings, at no
+	// migration, since nothing persists it.
 	uploadWorkers int
 
 	// passing is the share passes in flight, which Close cancels and joins.
