@@ -443,15 +443,16 @@ func TestXattrBounds(t *testing.T) {
 			}
 		}
 	}
-	for i := 2; i < 127; i++ {
-		s.must(t, set(fmt.Sprintf("k%03d", i), 0, vfs.XattrEither))
+	// The two set above, then the rest up to the bound.
+	for i := 2; i < xattrsPerFile-1; i++ {
+		s.must(t, set(fmt.Sprintf("k%04d", i), 0, vfs.XattrEither))
 	}
-	if err := set("128th", 0, vfs.XattrCreate); err != nil {
-		t.Errorf("the 128th xattr: %v", err)
+	if err := set("last", 0, vfs.XattrCreate); err != nil {
+		t.Errorf("xattr %d, the last the bound allows: %v", xattrsPerFile, err)
 	}
 	for _, m := range modes[:2] {
-		if err := set("129th", 0, m.m); !errors.Is(err, vfs.ErrNoSpace) {
-			t.Errorf("%s, the 129th xattr: %v, want ErrNoSpace", m.what, err)
+		if err := set("past", 0, m.m); !errors.Is(err, vfs.ErrNoSpace) {
+			t.Errorf("%s, xattr %d, past the bound: %v, want ErrNoSpace", m.what, xattrsPerFile+1, err)
 		}
 	}
 	if err := set(long, 1, vfs.XattrReplace); err != nil {
@@ -463,10 +464,13 @@ func TestXattrBounds(t *testing.T) {
 	for _, x := range xs {
 		held[string(x.Name)] = len(x.Value)
 	}
-	if len(held) != 128 || held[long] != 1 || held["64k"] != 64<<10 {
-		t.Errorf("the file holds %d xattrs, the 255-byte name's value of %d bytes and 64k's of %d; want 128, 1 and 65536", len(held), held[long], held["64k"])
+	if len(held) != xattrsPerFile || held[long] != 1 || held["64k"] != 64<<10 {
+		t.Errorf("the file holds %d xattrs, the 255-byte name's value of %d bytes and 64k's of %d; want %d, 1 and 65536", len(held), held[long], held["64k"], xattrsPerFile)
 	}
 }
+
+// xattrsPerFile is RFC 13's bound on a file's xattrs.
+const xattrsPerFile = 1024
 
 // RFC 17 §4.3: SetXattr and RemoveXattr on a handle whose file the store
 // does not hold are ErrStale, never ErrNotFound, which an adapter answers as

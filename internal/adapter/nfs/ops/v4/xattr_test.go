@@ -38,11 +38,11 @@ const (
 )
 
 // The store's bounds on an extended attribute, RFC 13's: a name of at most
-// 255 bytes, a value of at most 64 KiB and 128 of them a file.
+// 255 bytes, a value of at most 64 KiB and 1024 of them a file.
 const (
 	storeNameMax  = 255
 	storeValueMax = 64 << 10
-	storeCount    = 128
+	storeCount    = 1024
 )
 
 // capturedResultAt is where the result of the operation after PUTFH starts in
@@ -306,7 +306,7 @@ func TestSetxattrRefusalsHaveTheirOwnStatus(t *testing.T) {
 	h := newFile(t, rn, "f", vfs.CreateArgs{Kind: vfs.CreateRegular})
 	full := newFile(t, rn, "full", vfs.CreateArgs{Kind: vfs.CreateRegular})
 	for i := range storeCount {
-		setStored(t, rn, admin, full, fmt.Sprintf("n%03d", i), "v")
+		setStored(t, rn, admin, full, fmt.Sprintf("n%04d", i), "v")
 	}
 	for _, c := range []struct {
 		name   string

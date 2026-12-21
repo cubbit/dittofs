@@ -62,8 +62,8 @@ func getxattrBound(r *core.Request, a *getxattrCall, room int) (int, bool) {
 // sections 8.4.1 and 8.4.5, RFC 21 Appendix D and section 11.5).
 //
 // ponytail: Xattrs answers every name with its value, so one GETXATTR of a
-// 4-byte value reads every value the file holds, up to 8 MiB at the store's
-// bounds of 128 values of 64 KiB, and LISTXATTRS and SETXATTR of Create or
+// 4-byte value reads every value the file holds, up to 64 MiB at the store's
+// bounds of 1024 values of 64 KiB, and LISTXATTRS and SETXATTR of Create or
 // Replace pay the same. Read one value by name, and list names without
 // values, once a profile of an xattr-heavy workload shows Xattrs' bytes, or
 // the bounds become share settings a share raises.

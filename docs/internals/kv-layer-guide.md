@@ -619,7 +619,7 @@ A throwaway benchmark, not committed, ran the same operations through both on 13
 | Oplocks, leases, delegations, share reservations | Yes | No: the open-state service (RFC 14) |
 | Migration of existing stores | — | None by design: new installations only, and a start on v1 state is refused |
 | Credentials: password and NT hashes, roles | Yes, in the GORM database | No: `User.Secret` references a sealed credential that nothing stores or verifies yet, and there is no global admin role |
-| SMB named streams | Yes, with xattrs spilling into streams | No: `Create` refuses a stream; xattrs are capped at 64 KiB a value and 128 a file |
+| SMB named streams | Yes, with xattrs spilling into streams | No: `Create` refuses a stream; xattrs are capped at 64 KiB a value and 1024 a file |
 | Case folding | Per call: NFS case-sensitive, SMB folding, on one share | Per share |
 | WCC pre-operation attributes, FSSTAT, change notify, health and metrics | Yes | No |
 | Share options: access-based enumeration, streams disabled, blocked operations, retention | Yes | No typed home yet |

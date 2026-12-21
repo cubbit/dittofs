@@ -64,8 +64,8 @@ type listedName struct {
 // there and RFC 8276 asks the server not to fail a listing for it.
 //
 // ponytail: the cookie is an index, so a set or removal between two pages can
-// repeat or skip one name, or end the listing early; the store holds at most
-// 128 xattrs a file, so a listing rarely takes a second page. Make the cookie
+// repeat or skip one name, or end the listing early; only a file holding many
+// xattrs, of the store's 1024, has a listing past one page. Make the cookie
 // the last name's digest once a client is seen paging a list that changes.
 func (h *Handlers) listxattrs(ctx context.Context, r *core.Request, a listxattrsCall) (listxattrsRes, error) {
 	// tooSmall is the refusal of a reply of need bytes the room cannot hold.
