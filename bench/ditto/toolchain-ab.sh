@@ -41,6 +41,11 @@ log() { echo "$(date '+%F %T') $*" | tee -a "$OUT/ab.log"; }
 if ! command -v fio >/dev/null; then
     if ! test -x "$WORK/fio-bin/fio"; then
         log "no fio: building fio-3.41"
+        # make, too, from its package extracted here when the host has none: it needs only libc.
+        if ! command -v make >/dev/null; then
+            mkdir -p "$WORK/make-deb" && (cd "$WORK/make-deb" && apt-get download -q make >>"$OUT/fio-build.log" 2>&1 &&
+                dpkg -x make_*.deb root) && export PATH="$WORK/make-deb/root/usr/bin:$PATH"
+        fi
         rm -rf "$WORK/fio-src"
         git clone -q --depth 1 -b fio-3.41 https://github.com/axboe/fio.git "$WORK/fio-src" &&
             (cd "$WORK/fio-src" && ./configure --prefix="$WORK/fio-inst" >"$OUT/fio-build.log" 2>&1 &&
