@@ -142,7 +142,7 @@ type loop struct {
 	dir     remote.Direction
 	demand  bool // an error retry may spend the budget's reserve
 	attempt func(context.Context, remote.Meter) error
-	fl      *flight // a fetch's, whose next try resumes; nil for a put
+	more    func() bool // a fetch's: whether its next try has anything to ask for; nil for a put
 
 	t        tries
 	charged  bool // an error retry took a budget token
@@ -350,7 +350,7 @@ func (l *loop) run(ctx context.Context) error {
 			err = fmt.Errorf("syncer: %w: store %q: %s of block %x: %s", remote.ErrTransient, l.cl.f.store.name, l.op(), l.name, rule)
 		}
 		l.last = err
-		if l.fl != nil && !l.fl.more() {
+		if l.more != nil && !l.more() {
 			// Every chunk the get asked for was handed before the error,
 			// a whole block's bytes past its last body: a retry would ask
 			// for nothing.
@@ -368,7 +368,7 @@ func (l *loop) run(ctx context.Context) error {
 		case verifyRetry:
 			// The re-get waits no backoff: a byte flipped in transit says
 			// nothing about the store, so there is no load to back off from.
-			if ctx.Err() != nil || !l.t.next(verifyRetry) {
+			if !l.t.next(verifyRetry) {
 				return l.ended(ctx, err)
 			}
 			l.cl.sh.retries[retryVerify].Add(1)

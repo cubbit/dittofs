@@ -33,7 +33,9 @@ type verdict struct {
 // set. ErrThrottled is matched before ErrTransient, which it wraps, and
 // ErrMalformed before ErrCorrupt. A get's ErrCorrupt is a verification
 // re-get, uncounted toward health: a byte flipped in transit says nothing
-// about the store (RFC 3 §2.4). Any other error, a local failure or a
+// about the store (RFC 3 §2.4). A whole-block get's header or name refusal
+// is ErrCorrupt too, and is re-got like a chunk: a flipped header byte fails
+// it the same way. Any other error, a local failure or a
 // transform's material error, is neither retried nor counted, and the caller
 // returns it as it is. So is a context's ending, which is right only for the
 // caller's ctx: a try the syncer ends itself, at the first-byte bound, the
