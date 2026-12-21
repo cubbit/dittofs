@@ -75,20 +75,22 @@ type fileEntry struct {
 	// pass, which offloadDue reads as the file's dirty bytes.
 	//
 	// ponytail: the count goes with the entry, dropped once the file holds
-	// nothing: when its writes' existence commits, about existence_age
-	// after its oldest uncommitted write, or at once on an fsync or another
-	// file's group commit; a retried commit or a done clone keeps it longer.
-	// existence_age is far shorter than max_age, so a file due by age has
-	// almost always lost its count, and offloadDue packs it as a whole block
-	// target: small files due by age go at most Workers to a pass, so 100k
-	// files of 4 KiB take 782 passes where, by bytes, one pass of 128
-	// targets of 4 MiB holds them all. A pass cut at its limit, if it ends
-	// in the file's Done, zeroes the count, so the rest of a large file due
-	// by size waits until its oldest dirty write reaches max_age. The count
-	// is an estimate too: an overwrite counts twice, a truncate or
-	// deallocation does not lower it, and a clone's copies or a write
-	// replayed after a restart are not counted. Replace it with a per-file
-	// dirty-bytes figure from the journal before offload is on by default.
+	// nothing: when its writes' existence commits, about existence_age after its
+	// oldest uncommitted write, or at once on an fsync or another file's group
+	// commit; a retried commit or a done clone keeps it longer. So a file
+	// staging less than a block target between commits is never due by size,
+	// only by max_age or pressure. And since existence_age is far shorter than
+	// max_age, a file due by age has almost always lost its count, and
+	// offloadDue packs it as a whole block target: small files due by age go at
+	// most Workers to a pass, so 100k files of 4 KiB take 782 passes where, by
+	// bytes, one pass of 128 targets of 4 MiB holds them all. A pass cut at its
+	// limit, if it ends in the file's Done, zeroes the count, so the rest of a
+	// large file due by size waits, short of pressure or new writes, until its
+	// oldest dirty write reaches max_age. The count is an estimate too: an
+	// overwrite counts twice, a truncate or deallocation does not lower it, and
+	// a clone's copies or a write replayed after a restart are not counted.
+	// Replace it with a per-file dirty-bytes figure from the journal before
+	// offload is on by default.
 	stagedBytes int64
 }
 

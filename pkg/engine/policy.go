@@ -11,7 +11,8 @@ import (
 
 // defaultUploadWorkers is the pass bound, in block targets, an engine takes
 // at New: RFC 3's proposed upload_workers, as internal/node/content's
-// defaultWorkers is, which replaces this once the node hands the setting in.
+// defaultWorkers is; the node's upload_workers setting replaces this once
+// the node hands it in.
 const defaultUploadWorkers = 128
 
 // journalStats is what offloadDue reads of one journal.
