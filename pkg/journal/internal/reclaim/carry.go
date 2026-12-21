@@ -13,6 +13,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
 	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
+	"github.com/cubbit/dittofs/pkg/journal/internal/unread"
 )
 
 // CarriedRec is one header-only record a carry placed: its registration,
@@ -366,16 +367,23 @@ func (c *Copier) carryForgetRecs(ctx context.Context, recs []Rec, out *CarryResu
 }
 
 // carryRecord places one fresh copy of rec, wherever the caller's walk
-// stands: it reads the record whole at rec's place through the same
-// unread-set read a content source takes — so the verify, the unread
-// marking and the I/O shape are the content half's own — decodes and
-// verifies it with the journal's codec, appends the same header and body
-// under a repack roll, registers the copy at its placement, and notes the
-// copy through the index so it is never on disk unnoted.
+// stands: it reads the record whole at rec's place through the unread-set
+// read with rec's header-only kind and metadata — so a failed read is held
+// unread as the record it is — decodes and verifies it with the journal's
+// codec, appends the same header and body under a repack roll, registers the
+// copy at its placement, and notes the copy through the index so it is never
+// on disk unnoted.
 func (c *Copier) carryRecord(ctx context.Context, rec Rec) (CarriedRec, error) {
-	at := index.RecordAt{Segment: rec.Loc.Segment, Offset: uint32(rec.Loc.Off)}
 	identity := c.streams.For(rec.File).Identity()
-	b, err := c.readSource(ctx, rec.Loc.Segment, rec.File, at)
+	b, err := c.readSource(ctx, unread.Ref{
+		SegmentRange: core.SegmentRange{Segment: rec.Loc.Segment, Off: rec.Loc.Off, Len: rec.Loc.Len},
+		Kind:         unread.HeaderOnly,
+		File:         rec.File,
+		Tag:          rec.Tag,
+		Record:       rec.Kind,
+		Seq:          rec.Seq,
+		Version:      rec.Pair.Version,
+	})
 	if err != nil {
 		// An I/O failure abandons the unit as a content source's does: Try
 		// marked the place unread, and nothing was appended or dropped.

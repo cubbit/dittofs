@@ -1354,6 +1354,14 @@ func (t *Tracker) releaseCount(rec Rec, delta int64) {
 	t.lowerCount(rec.Seg, st, &st.live)
 }
 
+// HasRegistration reports whether the registry holds a live registration of
+// rec's identity, in any segment.
+func (t *Tracker) HasRegistration(rec Rec) bool {
+	t.rm.Lock()
+	defer t.rm.Unlock()
+	return len(t.identities[identityOf(rec)]) > 0
+}
+
 // LiveRecords reports the number of registrations the registry holds live —
 // every header-only record currently kept for its own liveness, summed over
 // the registry under its lock. It is a read-out for callers that must see a

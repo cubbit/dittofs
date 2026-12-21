@@ -253,25 +253,26 @@ func (c *Core) reapplyUnread(ref unread.Ref) (cleared bool, err error) {
 	}
 
 	loc := segment.Location{Segment: ref.Segment, Off: ref.Off, Len: ref.Len}
+	rec := reclaim.Rec{
+		Kind: h.Kind,
+		File: h.File,
+		Seg:  ref.Segment,
+		Ext:  ap.Extent,
+		Pair: index.Numbers{Version: h.Version, Seq: h.Seq},
+		Seq:  h.Seq,
+		Tag:  h.Tag,
+		Loc:  loc,
+	}
 	// The liveness registration precedes the marker, as the append path's own
 	// ordering does: a marker cutting the last content of the record's
 	// segment must not let the worker retire it before this record's
-	// registration holds it. A record the open itself fed — OpenFed — is
-	// already registered once by the open's seed: the tracker counts every
-	// registration, so a second unit would leave a stale one behind the
-	// first release and the segment would never retire. The open's
-	// registration is the one that stands.
-	if !ref.OpenFed {
-		c.liveness.Register(reclaim.Rec{
-			Kind: h.Kind,
-			File: h.File,
-			Seg:  ref.Segment,
-			Ext:  ap.Extent,
-			Pair: index.Numbers{Version: h.Version, Seq: h.Seq},
-			Seq:  h.Seq,
-			Tag:  h.Tag,
-			Loc:  loc,
-		})
+	// registration holds it. A record the open itself fed — OpenFed — or one
+	// whose registration the tracker already holds — the record a repack read
+	// — must not register another unit: the tracker counts every
+	// registration, so a double would leave a stale one behind the first
+	// release and the segment would never retire.
+	if !ref.OpenFed && !c.liveness.HasRegistration(rec) {
+		c.liveness.Register(rec)
 	}
 	hd, moved, aerr := c.index.ApplyRemoval(h.Tag, h.File, ap.Change, ap.Marker, h.Version, h.Seq,
 		index.RecordAt{Segment: ref.Segment, Offset: uint32(ref.Off)}, ap.Clone, ap.Suspend)
