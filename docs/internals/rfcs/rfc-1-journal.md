@@ -848,16 +848,23 @@ it completes or fails, though the writes share nothing but the stream: stable
 writes, the sync before a removal's metadata transaction, and a replica's `Sync`
 alike. RFC 8's B9 held run shows the wait, one or two holds long: on its
 one stream, with each unrelated append held 100 ms back to back, a hold 5,000 times
-the 20 µs p99 J1 proposes for `WriteAt` without its sync and copy, its stable
-writes' p99 is 216 ms against 27 ms with the same appends unheld (the median of
-four runs each), and all of the difference is in this `Sync`. That run measures the
-hold, not an append, so its proposed target is withdrawn under
-[the RFC index's rule](rfc-index.md#Test%20tiers). When a stable write's `Sync` is seen
-in the field waiting on another file's append for longer than its own sync takes,
-upgrade first to placing frequently-flushing files on streams of their own
-([§5.2](#5.2%20Syncing)), which changes no format, and to a per-record proof of
-sync, a format change to what a sync mark proves
-([RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records)), only if that wait remains.
+the 20 µs p99 J1 proposes for `WriteAt` without its sync and copy at one writer per
+stream, its stable writes' p99 is 216 ms against 27 ms with the same appends
+unheld (the median of four runs each, on develop b7e60b1742 on the reference box (bench1226);
+`internal/vfs/integration/baseline.txt`, which records its box, has 214 ms against
+29 ms at develop c44d4e29d1), and all of the difference is in this `Sync`. That run
+measures the hold, not an append, so its proposed target is withdrawn under
+[the RFC index's rule](rfc-index.md#Test%20tiers). When the p99 of the engine's
+sampled `engine.sync` spans ([RFC 8 §14](rfc-8-engine.md#14.%20Observability)) is more
+than twice the p99 of the journal's `SyncDuration` ([§3.7](#3.7%20State%20introspection)),
+both read in the field, a stable write waits on more than its own sync, as the
+held run does. Then upgrade first to placing frequently-flushing files on streams
+of their own ([§5.2](#5.2%20Syncing)), which changes no format and which this
+case triggers as well as the mixed-durability case [§5.2](#5.2%20Syncing)'s
+ponytail names, and to a per-record proof of sync, a format change to what a sync
+mark proves
+([RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records)),
+only if that wait remains.
 
 `WriteAt` **MUST** reserve capacity before accepting bytes ([§6](#6.%20Capacity)) and **MUST**
 fail rather than exceed the configured limit.
