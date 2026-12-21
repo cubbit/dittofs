@@ -2129,7 +2129,7 @@ bulk — and to verify it against the segments, without mutating the store and
 without stopping it.
 
 It **MUST** also expose per-segment accounting: for each segment, its id, seal
-state, allocated storage, held bytes, whether it is damaged (as `DamagedSegments` counts), and whether it is suspect, and for a suspect one each unread range as an offset and a length ([RFC 28 §3.3](rfc-28-journal-format.md#A%20read%20that%20fails%20is%20not%20a%20record%20that%20does%20not%20verify)), which the acknowledgement names. A range leaves the report once a read, the periodic re-read included, returns its bytes; [RFC 28 §3.3](rfc-28-journal-format.md#A%20read%20that%20fails%20is%20not%20a%20record%20that%20does%20not%20verify) owns the period. A damaged
+state, allocated storage, held bytes, whether it is damaged (as `DamagedSegments` counts), and whether it is suspect, and for a suspect one each unread range as an offset and a length, and the file of its record where the journal knows one ([RFC 28 §3.3](rfc-28-journal-format.md#A%20read%20that%20fails%20is%20not%20a%20record%20that%20does%20not%20verify)), which the acknowledgement names. A range leaves the report once a read, the periodic re-read included, returns its bytes; [RFC 28 §3.3](rfc-28-journal-format.md#A%20read%20that%20fails%20is%20not%20a%20record%20that%20does%20not%20verify) owns the period. A damaged
 segment an open emptied and unlinked, or retired before emptying, keeps its row under its old id until the journal closes, marked retired, with no
 storage and no held bytes. `Stats` ([§3.7](#3.7%20State%20introspection)) is the total; this is the breakdown behind it.
 

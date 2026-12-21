@@ -1766,7 +1766,7 @@ one of [RFC 0 §10.2](rfc-0-data-lifecycle.md#10.2%20No%20state%20requires%20int
 and device, and every range to acknowledge on it, each a segment and a byte
 range, in one acknowledgement ([RFC 23 §3.3](rfc-23-control-plane.md#3.3%20Stores%20and%20namespaces)); until then the range is reported by the
 `journal_range_unreadable` health condition ([RFC 25](rfc-25-observability.md)), naming the segment
-and the range. The acknowledgement is `Acknowledge` on an open journal and
+and the range, and while the journal serves the record's file where the journal knows it. The acknowledgement is `Acknowledge` on an open journal and
 `AcknowledgeUnreadable` on one whose open the range fails ([RFC 1 §3](rfc-1-journal.md#3.%20Interface)), and
 the two do the same:
 
