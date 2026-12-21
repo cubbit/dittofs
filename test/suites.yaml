@@ -913,6 +913,27 @@ suites:
     needs: [linux, root, nfs-client]
     parallel: true   # each cell has its own ports, S3 prefix and mount point: three at once checked
     timeout: { test: 15m, cell: 20m }   # a cell takes about 5 minutes: a hung one stops at 20, not the default hour
+  xfstests:
+    format: junit
+    # decision: manual, so a new selection or a slow upstream test gates no pull request.
+    cmd: test/xfstests/run.sh {tools}/xfstests {test}
+    tests: test/xfstests/tests.txt
+    env:
+      FSTYP: nfs
+      TEST_DIR: "{mount}/test"
+      TEST_DEV: "{server}:/{share}/test"
+      SCRATCH_DEV: "{server}:/{share}/scratch"
+      MOUNT_DIR: "{mount}"
+      NFS_MOUNT_OPTIONS: "-o vers=4.2,port={nfs-port}"
+      RESULT_BASE: "{out}"
+    tier: manual
+    needs: [linux, root, nfs-client]
+    fixture:
+      profile: badger
+      nfs: { options: "vers=4.2" }
+      squash: none
+    known: test/xfstests/known.yaml
+    timeout: { test: 1m, cell: 60m }
   pynfs:
     format: junit
     # A run that names no tests selects all and the flags of the groups all leaves out: those whose
