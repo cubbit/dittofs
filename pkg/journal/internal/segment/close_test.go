@@ -29,8 +29,8 @@ func quietPool(p *segment.Pool) {
 	}
 }
 
-// awaitSpares fails t unless the pool's ready spares reach want within a
-// bounded count of yields.
+// awaitSpares fails t unless the pool's ready spares reach want within
+// poolWait.
 func awaitSpares(t *testing.T, p *segment.Pool, want int64) {
 	t.Helper()
 
