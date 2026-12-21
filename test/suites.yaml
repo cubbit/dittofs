@@ -1221,8 +1221,9 @@ suites:
         # (3.12-3.29 s a round, ~5% spread), inside the 10-15 minute budget;
         # re-size from dt history if the plan mix shifts.
         # --stop ends the block at the first untriaged divergence; until #8090
-        # records the size:dir divergences it stops within its first few
-        # rounds. The namespaced client gives the reference its own rpcbind
+        # records the size:dir and other observed divergences it stops within
+        # its first few rounds. The namespaced client gives the reference its
+        # own rpcbind
         # and statd beside the DittoFS share, which registers on the host's
         # rpcbind.
         # decision: stays on --gen 5 (NFSv3) until the generator 6 timing run
