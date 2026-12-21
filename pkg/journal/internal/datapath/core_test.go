@@ -63,6 +63,40 @@ func TestShare_ReturnsItsTag(t *testing.T) {
 	}
 }
 
+// TestLose_NotesTheLossRecordsPlacementInTheRunningIndex: a loss record the
+// running journal appends keeps its file's tag and drop range while its
+// segment holds it, matching the rebuilt index.
+func TestLose_NotesTheLossRecordsPlacementInTheRunningIndex(t *testing.T) {
+	const tag = core.ShareTag(1)
+	c, _ := newTestCore(t)
+	f := testFile(8)
+	if err := c.Index().AddHoldMark(f, index.HoldMark{Tag: tag, Cut: 1, Version: core.Version{Counter: 1}}); err != nil {
+		t.Fatalf("AddHoldMark: %v", err)
+	}
+	c.Index().ClaimTag(tag, f)
+	if owner, ok := c.Index().Owner(f); !ok || owner != tag {
+		t.Fatalf("Owner before the loss = %d, %v, want %d, true", owner, ok, tag)
+	}
+	if got := c.Index().DropRanges(); got != 0 {
+		t.Fatalf("DropRanges before the loss = %d, want 0", got)
+	}
+	if _, err := c.Durability().Lose(context.Background(), durability.Loss{
+		Share: tag, File: f, Extent: core.Extent{Off: 0, Len: 4},
+		Version: core.Version{Counter: 1}, Seq: 1, Synced: true, Reason: core.LossSuperseded,
+	}); err != nil {
+		t.Fatalf("Lose: %v", err)
+	}
+	if _, _, err := c.Index().ReleaseCut(f, tag, 1); err != nil {
+		t.Fatalf("ReleaseCut: %v", err)
+	}
+	if owner, ok := c.Index().Owner(f); !ok || owner != tag {
+		t.Fatalf("Owner after the loss record = %d, %v, want %d, true: the record keeps the tag while its segment holds it", owner, ok, tag)
+	}
+	if got := c.Index().DropRanges(); got == 0 {
+		t.Fatal("DropRanges after the loss record = 0, want the loss record's range noted")
+	}
+}
+
 // A synced loss through the durability layer drops the held bytes from the
 // core's counters once: the layer accounts the delta its marker returns, and
 // the core adds nothing of its own. A marker the index refuses surfaces to the

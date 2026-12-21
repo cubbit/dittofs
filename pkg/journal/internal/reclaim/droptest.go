@@ -309,12 +309,7 @@ func (t *Tracker) forgetCoversLocked(rec Rec) bool {
 	if rec.Kind == format.KindForget || rec.Tag == 0 {
 		return false
 	}
-	for f := range t.forgets {
-		if f.Tag == rec.Tag && f.Seq > rec.Seq && !t.forgetPending[f] {
-			return true
-		}
-	}
-	return false
+	return len(t.durableNewerSegsLocked(rec.Tag, rec.Seq)) > 0
 }
 
 // markTaken drops an unsynced loss record's presence marks once the

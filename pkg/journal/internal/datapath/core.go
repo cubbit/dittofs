@@ -770,7 +770,8 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 			// segment holds it, when the file still belongs to that tag: a
 			// forgotten generation's loss claims nothing from its successor.
 			if state.Index != nil {
-				_ = state.Index.NoteOwned(l.Share, l.File, at.Segment, l.Extent, index.Numbers{Version: l.Version, Seq: seq})
+				e := reclaim.Covered(reclaim.Rec{Kind: format.KindLoss, Ext: l.Extent})
+				_ = state.Index.NoteOwned(l.Share, l.File, at.Segment, e, index.Numbers{Version: l.Version, Seq: seq})
 			}
 		},
 		// A move the durability layer made emptied a segment: the segment is

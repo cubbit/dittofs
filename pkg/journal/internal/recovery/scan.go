@@ -16,6 +16,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
 	"github.com/cubbit/dittofs/pkg/journal/internal/readretry"
+	"github.com/cubbit/dittofs/pkg/journal/internal/reclaim"
 	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 	"github.com/cubbit/dittofs/pkg/journal/internal/unread"
 )
@@ -954,41 +955,11 @@ func rebuildIndex(ctx context.Context, rd *reader, identity core.JournalID, own 
 		if cut, ok := ks.forget[rec.Tag]; ok && rec.Named < cut {
 			continue
 		}
-		if rec.Loc.Off < 0 || rec.Loc.Off > math.MaxUint32 {
+		if !kept(rec.Seg, rec.Loc.Off) || rec.Loc.Off < 0 || rec.Loc.Off > math.MaxUint32 {
 			continue
 		}
-		if nerr := b.Note(rec.Tag, rec.File, rec.Seg, uint32(rec.Loc.Off),
-			core.Extent{Off: rec.Ext.Off, Len: rec.Ext.Len}, rec.Pair); nerr != nil {
+		if nerr := b.Note(rec.Tag, rec.File, rec.Seg, uint32(rec.Loc.Off), reclaim.Covered(rec), rec.Pair); nerr != nil {
 			return rebuilt{}, kindResults{}, tails{}, nerr
-		}
-	}
-	for _, rec := range ks.HoldRecs {
-		if rec.Kind != format.KindHold || rec.File == (core.FileID{}) || rec.Tag == 0 {
-			continue
-		}
-		if rec.Loc.Off < 0 || rec.Loc.Off > math.MaxUint32 {
-			continue
-		}
-		if nerr := b.Note(rec.Tag, rec.File, rec.Seg, uint32(rec.Loc.Off), core.Extent{}, rec.Pair); nerr != nil {
-			return rebuilt{}, kindResults{}, tails{}, nerr
-		}
-	}
-	for _, sc := range scans {
-		for _, d := range sc.Dropped {
-			h := d.Header
-			if h.File == (core.FileID{}) || h.Tag == 0 || !kept(h.Segment, h.Offset) {
-				continue
-			}
-			if cut, ok := ks.forget[h.Tag]; ok && h.Seq < cut {
-				continue
-			}
-			if h.Offset < 0 || h.Offset > math.MaxUint32 {
-				continue
-			}
-			if nerr := b.Note(h.Tag, h.File, h.Segment, uint32(h.Offset), h.Extent,
-				index.Numbers{Version: h.Version, Seq: h.Seq}); nerr != nil {
-				return rebuilt{}, kindResults{}, tails{}, nerr
-			}
 		}
 	}
 	// Finish runs with every scan's records fed. The floor's epoch half is
