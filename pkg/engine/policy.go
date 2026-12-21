@@ -10,8 +10,8 @@ import (
 )
 
 // defaultUploadWorkers is the pass bound, in block targets, an engine takes
-// at New: RFC 3's proposed upload_workers, the node's default for that
-// setting, which replaces this once the node hands the setting in.
+// at New: RFC 3's proposed upload_workers, as internal/node/content's
+// defaultWorkers is, which replaces this once the node hands the setting in.
 const defaultUploadWorkers = 128
 
 // journalStats is what offloadDue reads of one journal.
@@ -78,8 +78,8 @@ type offloadPass struct {
 // client's request for durability included, makes it due. Each share's due
 // files, oldest first, are gathered into passes of at most Workers block
 // targets of dirty bytes, a file of unknown size counted as one target; a
-// file counting a failed pass, as one backing off does, has a pass of its
-// own, so no block it fails shares another file's bytes. Passes come share after
+// file with a failed pass, one backing off, has a pass of its own, so no
+// block it fails shares another file's bytes. Passes come share after
 // share, and within a share a failing file's pass sits where the file was
 // met, so pass order is not age order: a caller wanting the oldest first
 // orders the passes by their first file's Oldest. It does no I/O and keeps

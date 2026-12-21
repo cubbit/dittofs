@@ -243,16 +243,13 @@ func TestOffloadDueFloorsWorkersAtOne(t *testing.T) {
 func TestOffloadDueBreaksAgeTiesOnID(t *testing.T) {
 	stale := testNow.Add(-2 * testMaxAge)
 	var in []dirtyFile
+	var want []entity.FileID
 	for range 16 {
-		in = append(in, dirtyFile{ID: entity.NewFileID(), Dirty: 1, Oldest: stale})
+		f := dirtyFile{ID: entity.NewFileID(), Dirty: 1, Oldest: stale}
+		in = append(in, f)
+		want = append(want, f.ID)
 	}
-	want := slices.SortedFunc(func(yield func(entity.FileID) bool) {
-		for _, f := range in {
-			if !yield(f.ID) {
-				return
-			}
-		}
-	}, func(a, b entity.FileID) int { return bytes.Compare(a[:], b[:]) })
+	slices.SortFunc(want, func(a, b entity.FileID) int { return bytes.Compare(a[:], b[:]) })
 
 	if got := dueIDs(offloadDue(testNow, journalStats{Workers: testWorkers}, []shareView{view(in...)})); !slices.Equal(got, want) {
 		t.Errorf("offloadDue: files of one age in order %v, want by ID %v", got, want)
