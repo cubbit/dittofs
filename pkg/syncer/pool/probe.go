@@ -155,8 +155,9 @@ func (g *group) drain() {
 // whole key unhealthy, and one spurious pass cannot single out the called
 // store during a key-wide outage. The cost is one to four check probes per
 // suspected outage, four when a healthy store's own prefix fails, and one
-// check probe per interval in each direction while a key-wide outage lasts. Revisit
-// if the check probes show in a service's request bill during outages.
+// check probe per interval in each direction while a key-wide outage lasts.
+// Revisit if the check probes show in a service's request bill during
+// outages.
 //
 // decision: two refused prefixes under one key are not told apart from a
 // key-wide outage: the called store's failure is checked on one member only,
@@ -188,7 +189,7 @@ func (g *group) round() time.Duration {
 	// and is left out of the hold and the verdict.
 	var skip *store
 	if rep.state(g.i).byWindow {
-		g.verdict(rep, err) // hands nothing once rep has left, which in below sees
+		g.verdict(rep, err) // hands nothing once rep has left; the membership check below then returns
 		skip = rep
 	}
 	g.mu.Lock()
@@ -401,10 +402,11 @@ func (st *store) state(i int) dirState {
 
 // deliver hands a probe's result to every member but skip: calledErr to
 // called, as its own evidence while it is own-evidence, and err to the
-// others as shared evidence. called is nil for a passed check's result, which
-// skips the called store. It returns the wait before the next probe: none
-// while a member that took it is part way through a run that would turn it,
-// healthy after a failure or unhealthy after a pass, an interval otherwise.
+// others as shared evidence; called is nil, with skip the called store, for
+// the passes that make a failure the called store's alone. It returns the
+// wait before the next probe: none while a member that took it is part way
+// through a run that would turn it, healthy after a failure or unhealthy
+// after a pass, an interval otherwise.
 //
 // decision: a failed probe while already unhealthy is followed an interval
 // later, as is a pass that is not the first since a failure, so a dead store

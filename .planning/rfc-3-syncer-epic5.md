@@ -268,8 +268,8 @@ the counters T5.5 keeps as E3's D11 does.
   slot cannot send, because it still waits on a hung call, fails as D4 says, so a backend that
   ignores `ctx` turns the group unhealthy rather than freezing it healthy. A whole key is
   therefore never turned, or held, unhealthy by one store's prefix, at the cost of one to four
-  check probes per suspected outage, four when a healthy store's own prefix fails. A failure that would only hold members a shared turn left
-  unhealthy is checked the same way, so a key is never held unhealthy by its oldest store's prefix
+  check probes per suspected outage, four when a healthy store's own prefix fails. A failure that
+  would only hold members a shared turn left unhealthy is checked the same way, so a key is never held unhealthy by its oldest store's prefix
   once the rest of it answers; while a key-wide outage lasts that costs one check probe per
   interval in each direction. A check answered `ErrThrottled` is inconclusive (R11) and drops the
   round, as does a check whose store leaves, or whose loop stops; the next probe is then sent at

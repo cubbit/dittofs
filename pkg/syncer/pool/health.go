@@ -106,8 +106,8 @@ func (s dirState) ownDue(at time.Duration) effect {
 // decision: probeOwn is a result about the store's own namespace taken as
 // its own evidence: an own re-admission probe; the shared probe's result for
 // the store it called, while that store is own-evidence, a zero key's group
-// of one included; and the verdict that a failed shared pair was the called
-// store's alone. The caller picks the kind when the result arrives. Every
+// of one included; and the verdict that a failed shared probe was the
+// called store's alone. The caller picks the kind when the result arrives. Every
 // other shared or check result is probeShared, so an outage the whole key
 // sees turns and re-admits every member by shared evidence and queues no own
 // probe. The caller's check probe (round) decides when a failure is the
