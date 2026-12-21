@@ -1098,23 +1098,30 @@ them and decides nothing about identity:
   where it gives one, allocating none, one principal per transaction,
   re-reading the record and the number's holder in it. Under `attributes` it
   reads each principal's entry fresh from the directory: an unreachable
-  directory fails the operation, which resumes from its last step when run
-  again, and an entry no longer there is reported skipped and keeps its
-  number. A number another
+  directory fails the operation, and a rerun skips the principals already at
+  their number, since it keeps no cursor across runs; an entry no longer there
+  is reported skipped and keeps its number. A number another
   principal holds is left and reported held, and two principals each needing
   the other's are reported as a swap to make by hand. Its result lists each
   principal rewritten, with its old and new number, and each left: the
   counts of each, then the principals in order, cut where the result passes
   the 64 KiB a change holds (§6), each rewrite's own audit record keeping the
   whole list. While it
-  runs, a write of `identity.id_source` or of the directory record is refused
+  runs, a put or a delete of `identity.id_source` or of the directory record is refused
   `409` `operation_running`, naming it, as a write of `identity.ntlm` is during
   a deletion (§4.1), so neither the source it applies nor the domain whose
   SIDs it maps can change under it. With `check=true` it is an operation of
   the same kind that writes nothing and refuses no write, since under
   `attributes` it reads every entry from the directory; its result is the
   same report, plus, under `sssd`, every principal whose stored number names
-  no one ([RFC 18 §4.7](rfc-18-identity.md#4.7%20ID%20sources%20and%20algorithmic%20ID%20mapping)). The audit holds one record for
+  no one ([RFC 18 §4.7](rfc-18-identity.md#4.7%20ID%20sources%20and%20algorithmic%20ID%20mapping)),
+  and the ETag of the `identity.id_source` it read. Its report is cut at the
+  same 64 KiB and writes no audit record, so it takes `after`, a
+  `PrincipalID`, and lists from the principal after it: a cut report names
+  its last principal, and a dry run from there reads on, which is how the
+  whole list is read. The run takes that ETag in `If-Match` and is refused
+  `412` when `identity.id_source` has changed since, so it applies the
+  settings its dry run showed. The audit holds one record for
   the operation and one per rewrite, in the rewrite's own transaction, naming
   the principal and both numbers (§6);
 
@@ -1453,11 +1460,16 @@ for one that cannot answer).
 settings package, one function per record kind it reads. The function takes the
 value and the current values of the settings a cross-setting rule relates it
 to, read tracked in the write's transaction
-([RFC 13 §6](rfc-13-configuration.md#6.%20Validation)). The one store state
-beyond settings a validator reads is the uid and gid counters, through the
-`ControlPlaneTx` as tracked reads, for identity's refusal of an
-`identity.id_range` no further ID could be drawn from
-([RFC 18 §2.6](rfc-18-identity.md#2.6%20Components%2C%20wiring%20and%20lifecycle)).
+([RFC 13 §6](rfc-13-configuration.md#6.%20Validation)). The store state
+beyond settings a validator reads, through the `ControlPlaneTx` as tracked
+reads, is the uid and gid counters and the `uid` and `gid` index rows over
+the part of the range a write gives up, for identity's refusal of an
+`identity.id_range` no further ID could be drawn from or that would leave a
+directory principal's number outside it
+([RFC 18 §2.6](rfc-18-identity.md#2.6%20Components%2C%20wiring%20and%20lifecycle)),
+and whether an `installation.remap-ids` that is not a check runs, for the
+`409` on a put or a delete of `identity.id_source` or of the directory record
+([RFC 13 §6](rfc-13-configuration.md#6.%20Validation)).
 It imports nothing that runs. The root hands the API a table of them, keyed by setting prefix, so the
 API imports no component. A prefix with no validator is refused `400`.
 
@@ -1673,7 +1685,7 @@ type Progress struct {
 - **One per target and kind.** A second request for the same work on the same
   target while one runs is refused `409` `operation_running`, naming it, as
   is a write §4.1 refuses because of an operation of a named kind (`identity.ntlm`
-  turned on before an `identity.nt-hash-delete` has completed since the last turn-off, as `Installation.NTLMOff` records it, names the deletion only while one runs; a write of `identity.id_source` or of the directory record names a running `installation.remap-ids` that is not a check), except an acknowledgement of unreadable ranges, which joins the running one
+  turned on before an `identity.nt-hash-delete` has completed since the last turn-off, as `Installation.NTLMOff` records it, names the deletion only while one runs; a put or a delete of `identity.id_source` or of the directory record names a running `installation.remap-ids` that is not a check), except an acknowledgement of unreadable ranges, which joins the running one
   ([§3.3](#3.3%20Stores%20and%20namespaces)).
 - **Ends.** A finished operation is kept 7 days, then deleted; its audit records
   stay for the audit's own retention (§6).

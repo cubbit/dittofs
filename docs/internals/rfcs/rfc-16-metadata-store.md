@@ -637,6 +637,17 @@ type Installation struct {
 	// rotation's and the leave's steps (RFC 18 §3.5); zero while no join has
 	// run.
 	Join MachineJoin
+	// IDMap is what the sssd ID source keeps beyond its setting (RFC 18
+	// §4.7). DomainSID is the directory's domain SID last read, written by
+	// the first read that returns it and replaced only by a read returning
+	// another, which clears PastTable; a failed read leaves it. PastTable
+	// maps each k above helpers that a minted RID of that domain fell in to
+	// the highest such RID, written in the mint's transaction; a delete
+	// lowers nothing.
+	IDMap struct {
+		DomainSID string
+		PastTable map[uint32]uint32
+	}
 }
 
 // MachineJoin outlives the operations that write it, and a restart: the
