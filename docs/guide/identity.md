@@ -192,11 +192,11 @@ defaults:
 | --- | --- | --- |
 | `ldap_id_mapping = True` | `"source": "sssd"` | `"attributes"` |
 | `ldap_idmap_range_min` | `range_min` | `200000` |
-| `ldap_idmap_range_max` | `range_max` | `2000200000` |
+| `ldap_idmap_range_max` | `range_max`, at most `2147483647`, the most SSSD can read | `2000200000` |
 | `ldap_idmap_range_size` | `range_size` | `200000` |
 | `ldap_idmap_default_domain_sid = S-1-5-21-…` | `"slices": {"S-1-5-21-…": 0}` | none |
 
-List in `domains` every domain your clients map, by its SID, in any order: the domain
+List in `domains` every domain your clients map, by its domain SID (`S-1-5-21-` and three numbers), in any order: the domain
 they join and its trusted domains. Leave it empty when they map
 your directory's domain alone. DittoFS maps 10 secondary slices, SSSD's default
 `ldap_idmap_helper_table_size`; keep that default on the clients.
