@@ -334,17 +334,16 @@ NFSv3 mounting, reading and writing need no extra setup; only locking does. See
 | Status | Reason |
 |--------|--------|
 | NFSv3, v4.0, v4.1: not supported | those versions have no xattr operations |
-| NFSv4.2: supported | `user.*` names, values up to 64 KiB, 256 KiB per file in total |
+| NFSv4.2: supported | `user.*` names, values up to 64 KiB, up to 1024 attributes per file |
 
 Mount with `-o vers=4.2` and use `setfattr` and `getfattr`. Only the `user.*`
 namespace is exposed.
 
 - A value larger than 64 KiB is refused with `NFS4ERR_XATTR2BIG`.
-- A file's attributes together, names and values, may take up to 256 KiB. Values are
-  stored base64-encoded, which adds a third, so in practice about 192 KiB of values
-  fit: two attributes at the 64 KiB maximum, or thousands of ordinary ones. A write
-  past the limit is refused with `NFS4ERR_XATTR2BIG` and changes nothing; remove an
-  attribute to make room.
+- A file may hold up to 1024 attributes. Setting one past that is refused with
+  `NFS4ERR_NOSPC` and changes nothing; remove an attribute to make room.
+- Listing a file whose 1024 names are long can exceed Linux's 64 KiB `listxattr(2)`
+  buffer and return `E2BIG`.
 - That is still much more than ext4 (one 4 KiB block per file) or NTFS (64 KiB - 5).
 - NFS extended attributes and SMB named streams share one namespace, so a value set
   over one protocol can be read over the other.

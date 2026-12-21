@@ -15,8 +15,12 @@ import (
 )
 
 // Bounds on a file's xattrs, so the release that deletes them stays one
-// bounded transaction: RFC 13's defaults, a value of 64 KiB and 1024 xattrs
-// a file.
+// bounded transaction: RFC 13's limits table defaults, a value of 64 KiB and
+// 1024 xattrs a file.
+//
+// decision: 1024 names of up to 255 bytes can exceed Linux's 64 KiB
+// XATTR_LIST_MAX, so listxattr(2) on such a file answers E2BIG; the count is
+// RFC 13's, and shares do not tune the bounds yet.
 //
 // ponytail: fixed here; they are share settings once settings reach the
 // namespace.
