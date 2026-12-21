@@ -347,7 +347,7 @@ func benchOffload(b *testing.B, open Opener, n int) {
 	h := f.fill(b, f.root, 1)[0]
 	_, file, _ := h.Parse()
 	ctx := context.Background()
-	nsID := shareNamespace(b, f)
+	nsID := shareNamespace(b, f.s, f.share.ID)
 	const per = 64
 	const mib = 1 << 20
 	seq := uint64(0)
@@ -385,18 +385,4 @@ func benchOffload(b *testing.B, open Opener, n int) {
 	b.StopTimer()
 	l.report(b)
 	perOp(b, f.c.Take(), b.N)
-}
-
-// shareNamespace is the namespace the bench share counts its content in.
-func shareNamespace(b *testing.B, f *bfs) entity.NamespaceID {
-	for sh, err := range f.s.ControlPlane().Shares(context.Background()) {
-		if err != nil {
-			b.Fatal(err)
-		}
-		if sh.ID == f.share.ID && len(sh.Namespaces) > 0 {
-			return sh.Namespaces[0].Namespace
-		}
-	}
-	b.Fatal("the bench share has no namespace")
-	return entity.NamespaceID{}
 }

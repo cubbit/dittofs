@@ -15,13 +15,7 @@ func testCommitRefusesRepeatedChunk(t *testing.T, kvo Opener) {
 	const mib = 1 << 20
 	f := newFS(t, kvo, entity.FoldIdentity)
 	_, file := f.create(f.admin, f.root, "data", regular(0o644))
-	var ns entity.NamespaceID
-	for sh, err := range f.s.ControlPlane().Shares(ctx) {
-		must(t, err)
-		if sh.ID == f.share.ID {
-			ns = sh.Namespaces[0].Namespace
-		}
-	}
+	ns := shareNamespace(t, f.s, f.share.ID)
 	var name entity.BlockName
 	name[31] = 1
 	var a, b entity.ChunkHash

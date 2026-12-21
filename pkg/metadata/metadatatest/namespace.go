@@ -14,6 +14,21 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 )
 
+// shareNamespace is the namespace at the share's write generation, the one
+// its new blocks are put in.
+func shareNamespace(t testing.TB, s *metadata.Store, share entity.ShareID) entity.NamespaceID {
+	t.Helper()
+	sh, _, err := s.ControlPlane().Share(ctx, share)
+	must(t, err)
+	for _, g := range sh.Namespaces {
+		if g.Generation == sh.Write {
+			return g.Namespace
+		}
+	}
+	t.Fatalf("share %v has no namespace at its write generation", share)
+	return entity.NamespaceID{}
+}
+
 // fs is one share in a fresh store, with an administrator who may do
 // anything and a handle on the share's root.
 type fs struct {

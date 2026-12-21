@@ -149,7 +149,7 @@ rows' own assertions are RFC 8 §15's text; a row's requirement here names the l
 | R1 | The `Census` view of a namespace counts every block record until it is pruned, `retired` and `deleted` ones included, per transform, version and material, as the block record's `encodings` list them, whichever path wrote the record: the block commit, a relocation's target (RFC 6 §7.3) or an import's rebuilt record | MUST | RFC 5 §5.3; RFC 6 §2.3, §10.1 | T19.1 |
 | R2 | The census never depends on timing, and a block's entry in it never changes, since a block is never re-encoded in place (D1 counts its `encodings` once in the transaction that creates the record, whatever path creates it, and uncounts them once at prune) | invariant | RFC 5 §5.3; RFC 6 §2.3 | T19.1 |
 | R3 | No counter is read and rewritten by the transaction that changes it: a commit or a prune changing the census writes a record unique to it, which reads nothing | MUST | RFC 16 §4.4 | T19.1 |
-| R4 | `Versions` reports over `[off, off+n)` each run with the highest version metadata records over it (its overwrite record, the covering live ref's `newest`, a committed hole, a removal not done) and the file's committed size and `applied`, in one read; a file with no `File` record and no removal not done is `ErrNotFound` | MUST | RFC 6 §10.1; RFC 8 §2.5 | T19.9 |
+| R4 | `Versions` reports over `[off, off+n)` each run with the highest version metadata records over it (its overwrite record, the covering live ref's `newest`, a committed hole, a removal not done, the removal floor `RemovedThrough` at and past `RemovedFrom`) and the file's committed size and `applied`, in one read; a file with no `File` record and no removal not done is `ErrStale`, as RFC 6 §10.1 has it | MUST | RFC 6 §10.1; RFC 8 §2.5 | T19.9 |
 | R5 | `Refs` yields a file's live and history refs alike from an offset, each saying which | MUST | RFC 16 §3.1; RFC 8 §2.1, §2.5 | T19.2 |
 | R6 | The reseed reads whether a block's material is destroyed from the durable key records, a master-key destroy's marks included, never from the notice's cursor | MUST | RFC 8 §10.4 | T19.3 |
 
@@ -746,9 +746,15 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
   instead of masking, and its `kvstoretest` rows. Consumed by T19.10.
 - **Acceptance criteria:**
   - Each run reports the highest of its overwrite record, the covering live ref's `newest`, a committed
-    hole and a removal not done; a file with no `File` record and no removal not done is `ErrNotFound`.
-- **Tests:** in `kvstoretest`, one table row per source of a version and one where two overlap (catches
-  a source left out, R4); a deleted, pruned file answering `ErrNotFound`. No double.
+    hole, a removal not done and the removal floor; a file with no `File` record and no removal not done is `ErrStale` (RFC 6 §10.1).
+  - Of a file with a `File` record, a read at or past its size, or of no bytes, answers no runs, with the size
+    and `applied` (RFC 6 §10.1).
+- **Tests:** in `metadatatest`, one table row per source of a version (catches a source left out, R4),
+  two of them where two sources overlap and the higher wins (catches a source that shadows a higher
+  one, R4); a read at the size, answering no runs but the size and `applied` (catches a run past the
+  size, R4), and one of no bytes (catches the size or `applied` dropped when nothing is read, R4); a
+  released file answering `ErrStale` once its release is done and again once pruned (catches a done
+  removal still read, R4). No double.
 
 ### T19.10 The reconcile's visit and its gate
 
