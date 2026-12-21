@@ -6,6 +6,8 @@ import (
 	"math"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
@@ -30,9 +32,9 @@ const maxBlockMaterials = 4
 //
 // decision: the key-record view stores an ID of any length, so a longer one
 // read by a commit would pass the bytes the floor counts. The key provider
-// mints a keys.IDLen-byte UUID, which an export key's ID prefixes with its
-// generation; raise this when an ID is longer.
-const maxKeyRecordID = generationLen + keys.IDLen
+// mints a UUID, which an export key's ID prefixes with its generation; raise
+// this when an ID is longer.
+const maxKeyRecordID = generationLen + len(uuid.UUID{})
 
 const generationLen = 8 // an export key's uint64 generation
 

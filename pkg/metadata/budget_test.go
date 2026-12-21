@@ -12,6 +12,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
 )
 
 // costs is b, the worst cost of one key, and the bytes of a batch's fixed
@@ -124,20 +125,22 @@ func keyRecordKeyOf(ns entity.NamespaceID, id []byte) []byte {
 }
 
 // runKeyFloor is RFC 6 §11.2's "K floor" row over the backend open builds,
-// with the limits lowered by limitsKV: limits one byte below those that give
-// K the floor are refused, naming K and the floor; at them the store opens
-// with K at the floor. One byte is a stronger gap than the row's one key's
-// cost, since K only grows with the limit, and it pins F, reads included,
-// from both sides. Then each commit kv.Counting watches writes exactly the
-// keys tallied beside it, within what Budget charges its items, and exactly
-// that where every item is at its worst: one such commit, an adopted chunk
-// splitting a ref, writes the floor.
+// with the limits lowered by kvtest.Limited: limits one byte below those
+// that give K the floor are refused, naming K and the floor; at them the
+// store opens with K at the floor. One byte is a stronger gap than the row's
+// one key's cost, since K only grows with the limit, and it pins F, reads
+// included, from both sides. Then each commit kv.Counting watches writes
+// exactly the keys tallied beside it, within what Budget charges its items,
+// and exactly that where every item is at its worst: one such commit, an
+// adopted chunk splitting a ref, writes the floor.
 //
-// limitsKV enforces the limits, so each commit is also shown within T.
+// kvtest.Limited enforces the limits, so each commit is also shown within
+// T. T charges each key the worst record's bytes, so that catches only a
+// gross overrun; the key counts are the precise check.
 //
 // ponytail: the commit does not yet read the primary's node record or its
-// materials' key records, so the floor's commit is not shown within T with
-// every tracked read made. It is, unchanged, once the commit makes them.
+// materials' key records, so the floor's commit is shown within T without
+// those reads. Once the commit makes them, this test holds them to T too.
 func runKeyFloor(t *testing.T, open func(testing.TB) kv.KV) {
 	ctx := context.Background()
 	b, fixed, _ := costs()
@@ -150,7 +153,7 @@ func runKeyFloor(t *testing.T, open func(testing.TB) kv.KV) {
 	if err := Init(ctx, db, [16]byte{1}); err != nil {
 		t.Fatal(err)
 	}
-	_, err := Open(ctx, limitsKV{KV: db, lim: below})
+	_, err := Open(ctx, kvtest.NewLimited(db, below))
 	if !errors.Is(err, ErrLimits) {
 		t.Fatalf("Open one byte below the floor's limits: %v, want ErrLimits", err)
 	}
@@ -160,7 +163,7 @@ func runKeyFloor(t *testing.T, open func(testing.TB) kv.KV) {
 		}
 	}
 
-	counts := &kv.Counting{KV: limitsKV{KV: open(t), lim: at}}
+	counts := &kv.Counting{KV: kvtest.NewLimited(open(t), at)}
 	f := newContentFixOn(t, counts, nil)
 	budget := f.s.Content().Budget()
 	if budget.K != floorKeys {
@@ -278,86 +281,4 @@ func runKeyFloor(t *testing.T, open func(testing.TB) kv.KV) {
 	if blk, _ := f.block(y); blk.State != entity.BlockRetired {
 		t.Errorf("the replaced chunk's block after its last ref = %+v, want retired", blk)
 	}
-}
-
-// limitsKV reports lim as its limits, so a store opened over it derives K
-// from them, and holds every Update to them as kv.Txn's contract says: the
-// call that takes a transaction past them gets kv.ErrTooLarge. The backend's
-// own limits are larger, so without it nothing would hold a commit to T.
-type limitsKV struct {
-	kv.KV
-	lim kv.TxnLimits
-}
-
-func (l limitsKV) Limits() kv.TxnLimits { return l.lim }
-
-func (l limitsKV) Update(ctx context.Context, fn func(kv.Txn) error) error {
-	return l.KV.Update(ctx, func(t kv.Txn) error {
-		return fn(&limitedTxn{Txn: t, lim: l.lim})
-	})
-}
-
-// limitedTxn charges each call what kv.TxnLimits counts: a Set its key and
-// value bytes and an entry, a Delete its key bytes and an entry, and a Get,
-// Guard or GuardRange its key's or prefix's bytes, its conflict range.
-type limitedTxn struct {
-	kv.Txn
-	lim            kv.TxnLimits
-	bytes, entries int
-}
-
-func (t *limitedTxn) charge(bytes, entries int) error {
-	t.bytes += bytes
-	t.entries += entries
-	if t.bytes > t.lim.TxnBytes || (t.lim.TxnEntries > 0 && t.entries > t.lim.TxnEntries) {
-		return kv.ErrTooLarge
-	}
-	return nil
-}
-
-func (t *limitedTxn) Get(key []byte) ([]byte, error) {
-	if err := t.charge(len(key), 0); err != nil {
-		return nil, err
-	}
-	return t.Txn.Get(key)
-}
-
-func (t *limitedTxn) GetMany(keys [][]byte) ([][]byte, error) {
-	for _, k := range keys {
-		if err := t.charge(len(k), 0); err != nil {
-			return nil, err
-		}
-	}
-	return t.Txn.GetMany(keys)
-}
-
-func (t *limitedTxn) Guard(key []byte) error {
-	if err := t.charge(len(key), 0); err != nil {
-		return err
-	}
-	return t.Txn.Guard(key)
-}
-
-func (t *limitedTxn) GuardRange(prefix []byte) error {
-	if err := t.charge(len(prefix), 0); err != nil {
-		return err
-	}
-	return t.Txn.GuardRange(prefix)
-}
-
-func (t *limitedTxn) Set(key, value []byte) error {
-	if len(key) > t.lim.Key || len(value) > t.lim.Value {
-		return kv.ErrTooLarge
-	}
-	if err := t.charge(len(key)+len(value), 1); err != nil {
-		return err
-	}
-	return t.Txn.Set(key, value)
-}
-
-func (t *limitedTxn) Delete(key []byte) error {
-	if err := t.charge(len(key), 1); err != nil {
-		return err
-	}
-	return t.Txn.Delete(key)
 }
