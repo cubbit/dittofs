@@ -626,7 +626,7 @@ exist, and **epic issues for a merged plan**, one per epic that has none, before
 document exists (Step 6.3), each with the plan's figure as its `Estimate` and the plan's
 dependencies as blocked-by links, so the epics can be placed under a roadmap epic, the
 burn-up can show the plan's scope epic by epic, and E2's `known.yaml` entries can name them.
-Once the last of them is created, the roadmap epic's `Estimate` is cleared: the epics size
+Once all of them exist with their `Estimate`, the roadmap epic's `Estimate` is cleared: the epics size
 it now. The order of the roadmap epic and the plan's pull request is a suggestion; what is
 required is that the roadmap epic exists before any epic issue, since they are created
 under it: without one, stop and ask for it.

@@ -33,9 +33,9 @@ flowchart TD
 - **A loose issue** (a follow-up, a deferral-ledger row's issue, a bug worth sizing, an audit
   epic) carries its own `Estimate`.
 
-**An issue carries its own `Estimate` only until its children exist.** Once the last epic
-issue of a roadmap epic is created, the roadmap epic's `Estimate` is cleared; once the last
-subtask issue of an epic is created, the epic issue's `Estimate` is cleared. From then on the
+**An issue carries its own `Estimate` only until its children carry theirs.** Once all the
+epic issues of a roadmap epic exist with their `Estimate`, the roadmap epic's is cleared;
+once all the subtask issues of an epic do, the epic issue's is cleared. From then on the
 parent's size is the sum of its children, and an `Estimate` left beside them drifts from it
 (the burn-up's Process tab lists one). A roadmap epic's loose sub-issues (a deferral row, a
 follow-up) are not its epics: they never clear its `Estimate`, and each keeps its own once
@@ -106,7 +106,7 @@ issue's `Estimate`.
 ### An RFC with no plan (a roadmap epic's `Estimate`)
 
 A rough figure, so the release can be sized before anyone plans the RFC. The plan replaces
-it: once the plan's epic issues exist, the roadmap epic's `Estimate` is cleared.
+it: once the plan's epic issues exist with their `Estimate`, the roadmap epic's `Estimate` is cleared.
 
 1. **Find the units.** Cut the RFC along its own seams (its numbered sections, or the
    components it names), and call them **steps**: they are not the plan's epics, which only
@@ -125,14 +125,13 @@ it: once the plan's epic issues exist, the roadmap epic's `Estimate` is cleared.
    again:
    ```bash
    awk -F'|' '/^\| *[0-9]+\.[0-9]+ *\|/{
-       if ($4 !~ /^ *[0-9]+(\.(0|25|5|75))? *$/) { printf "bad figure, line %d:%s\n", NR, $4; bad=1 }
+       if ($4 !~ /^ *[0-9]+(\.(0|25|5|75))? *$/) { printf "bad figure, line %d:%s(want a multiple of 0.25, written plain: 2.5, not 2.50)\n", NR, $4; bad=1 }
        split($2,a,"."); s=a[1]+0; d[s]+=$4; t+=$4; if ($3 ~ /provisional/) p+=$4 }
      END{ for (k in d) printf "step %s\t%g\n", k, d[k] | "sort -k2n"; close("sort -k2n")
           printf "TOTAL\t%g\nWITHOUT PROVISIONAL\t%g\n", t, t-p; exit bad }' <table.md>
    ```
 
-No file is written to the repository: `docs/internals/estimates/` is gone, and nothing reads
-it. The figure goes on the roadmap epic's `Estimate` (`issues.md` 6.5's `item-edit`), set
+No file is written to the repository. The figure goes on the roadmap epic's `Estimate` (`issues.md` 6.5's `item-edit`), set
 only when the user asks; the table goes in the report.
 
 ### A loose issue
