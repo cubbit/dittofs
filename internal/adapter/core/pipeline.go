@@ -38,8 +38,6 @@ import (
 type shared struct {
 	fam          [vecs]family
 	wire         histFamily
-	pending      histFamily
-	pendingLimit setFamily
 	holdPool     adder                     // no protocol label
 	tables       map[*OpTable]*tableSeries // filled at NewServer, then only read
 	panics       map[[2]string]*frameLines // by protocol and operation, filled with tables
@@ -100,7 +98,6 @@ func newShared(d adapter.Deps, reply *resources.BufPool) *shared {
 		sh.traceIDs = newTraceID
 	}
 	sh.fam, sh.wire = newFamilies(d.Metrics)
-	sh.pending, sh.pendingLimit = newPendingFamilies(d.Metrics)
 	sh.holdPool = sh.fam[vHoldPoolBytes]()
 	sh.labels.Store(&map[string]*labelSeries{})
 	return sh
@@ -453,11 +450,6 @@ func newPipeline(sh *shared, st Stages, l link) *pipeline {
 	_, defaultReplay := st.Replay.(noReplay)
 	p.times[stageUnwrap], p.times[stageAdmit], p.times[stageReplayCheck] = !defaultUnwrap, !defaultAdmit, !defaultReplay
 	p.label, p.name = sh.label(st.Protocol), "adapter."+st.Protocol
-	// decision: the label's pending limit is set from each connection's
-	// stages as its pipeline is built, the last one standing, since every
-	// connection of one protocol carries that protocol's one MaxPending.
-	// Overturned if a protocol sets MaxPending per connection.
-	p.label.pendingLimit.Set(float64(st.MaxPending))
 	// decision: a switched-off operation is matched by Op.Name, case aside,
 	// so the spelling the op label shows works too, read once per connection
 	// from the snapshot it loaded at accept, so a change reaches connections

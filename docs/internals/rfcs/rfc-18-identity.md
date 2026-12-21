@@ -2670,7 +2670,10 @@ user name. The caller cache's metrics are admission's
 ([RFC 17 §4.9](rfc-17-vfs.md#4.9%20Shares%2C%20mounts%20and%20trees)):
 `vfs_caller_cache_lookups_total{result}`, `result` = `hit`, `miss`, a counter,
 a call whose caller is not stored (§7.1) counted a miss; and
-`vfs_caller_cache_evictions_total`, the counter §7.3's row names.
+`vfs_caller_cache_evictions_total`, the counter §7.3's row names. How full the
+cache is against its bound is RFC 17's
+([§7](rfc-17-vfs.md#7.%20Observability)): `vfs_caller_cache_entries` and
+`vfs_caller_cache_entries_limit`.
 
 **Spans.** Under a sampled parent
 ([RFC 25 §6.1](rfc-25-observability.md#6.1%20Spans)), `identity.authenticate`
