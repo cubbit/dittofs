@@ -2,6 +2,7 @@ package kv
 
 import (
 	"context"
+	"errors"
 	"iter"
 	"sync"
 	"time"
@@ -52,6 +53,17 @@ type tally struct {
 	// inCaller is the time the running scan's caller has spent in its loop
 	// body.
 	inCaller time.Duration
+	// failed is whether a read call answered an error of the backend's,
+	// which fn may then return as its own.
+	failed bool
+}
+
+// answered notes a read call's error: any but ErrNotFound and
+// ErrUncommittedVersion, which answer what fn asked, is the backend's.
+func (t *tally) answered(err error) {
+	if err != nil && !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrUncommittedVersion) {
+		t.failed = true
+	}
 }
 
 // read counts one read call whose first key, or prefix, is key.
@@ -175,7 +187,9 @@ func (r *countingReader) Get(key []byte) ([]byte, error) {
 	r.c.Gets++
 	r.c.read(key)
 	defer r.c.timed(CallGet, r.c.start())
-	return r.Reader.Get(key)
+	v, err := r.Reader.Get(key)
+	r.c.answered(err)
+	return v, err
 }
 
 // GetMany counts a read per key, as that many Gets would: a key count stays
@@ -184,14 +198,18 @@ func (r *countingReader) GetMany(keys [][]byte) ([][]byte, error) {
 	r.c.Gets += len(keys)
 	r.c.read(first(keys))
 	defer r.c.timed(CallGetMany, r.c.start())
-	return r.Reader.GetMany(keys)
+	v, err := r.Reader.GetMany(keys)
+	r.c.answered(err)
+	return v, err
 }
 
 func (r *countingReader) Versions(keys [][]byte) ([]uint64, error) {
 	r.c.Versions += len(keys)
 	r.c.read(first(keys))
 	defer r.c.timed(CallVersions, r.c.start())
-	return r.Reader.Versions(keys)
+	v, err := r.Reader.Versions(keys)
+	r.c.answered(err)
+	return v, err
 }
 
 func (r *countingReader) Scan(prefix, after []byte) iter.Seq2[KeyValue, error] {
@@ -203,7 +221,9 @@ func (r *countingReader) Before(prefix, key []byte) (KeyValue, bool, error) {
 	r.c.Befores++
 	r.c.read(prefix)
 	defer r.c.timed(CallBefore, r.c.start())
-	return r.Reader.Before(prefix, key)
+	kv, ok, err := r.Reader.Before(prefix, key)
+	r.c.answered(err)
+	return kv, ok, err
 }
 
 type countingTxn struct {
@@ -216,7 +236,9 @@ func (t *countingTxn) Get(key []byte) ([]byte, error) {
 	t.c.read(key)
 	t.c.track(key)
 	defer t.c.timed(CallGet, t.c.start())
-	return t.Txn.Get(key)
+	v, err := t.Txn.Get(key)
+	t.c.answered(err)
+	return v, err
 }
 
 func (t *countingTxn) GetMany(keys [][]byte) ([][]byte, error) {
@@ -226,7 +248,9 @@ func (t *countingTxn) GetMany(keys [][]byte) ([][]byte, error) {
 		t.c.track(k)
 	}
 	defer t.c.timed(CallGetMany, t.c.start())
-	return t.Txn.GetMany(keys)
+	v, err := t.Txn.GetMany(keys)
+	t.c.answered(err)
+	return v, err
 }
 
 func (t *countingTxn) Scan(prefix, after []byte) iter.Seq2[KeyValue, error] {
@@ -238,14 +262,18 @@ func (t *countingTxn) Before(prefix, key []byte) (KeyValue, bool, error) {
 	t.c.Befores++
 	t.c.read(prefix)
 	defer t.c.timed(CallBefore, t.c.start())
-	return t.Txn.Before(prefix, key)
+	kv, ok, err := t.Txn.Before(prefix, key)
+	t.c.answered(err)
+	return kv, ok, err
 }
 
 func (t *countingTxn) Versions(keys [][]byte) ([]uint64, error) {
 	t.c.Versions += len(keys)
 	t.c.read(first(keys))
 	defer t.c.timed(CallVersions, t.c.start())
-	return t.Txn.Versions(keys)
+	v, err := t.Txn.Versions(keys)
+	t.c.answered(err)
+	return v, err
 }
 
 func (t *countingTxn) Guard(key []byte) error {
@@ -290,6 +318,7 @@ func countScan(s iter.Seq2[KeyValue, error], c *tally) iter.Seq2[KeyValue, error
 				if err == nil {
 					c.Scanned++
 				}
+				c.answered(err)
 				if !yield(kv, err) {
 					return
 				}
@@ -307,6 +336,7 @@ func countScan(s iter.Seq2[KeyValue, error], c *tally) iter.Seq2[KeyValue, error
 			if err == nil {
 				c.Scanned++
 			}
+			c.answered(err)
 			t := time.Now()
 			more := yield(kv, err)
 			c.inCaller += time.Since(t)

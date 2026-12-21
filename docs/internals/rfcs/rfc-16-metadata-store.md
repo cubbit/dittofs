@@ -2933,10 +2933,12 @@ adds. Metric names follow RFC 25's conventions, under the prefix `metadata_`.
 | How much does each transaction touch? | `metadata_txn_keys{op, kind=read\|written}` | histogram |
 | Is contention costing us? | `metadata_txn_retries_total{op}`, `metadata_txn_conflicts_total{area}` | counters |
 | Is the KV the bottleneck? | `metadata_kv_seconds{call}` | histogram |
+| Is the KV failing? | `metadata_kv_failures_total`: transactions that ended on an error of the backend's, counted as §8.3 counts a failure | counter |
 | Are transactions near the backend's limits? | `metadata_txn_entries`, `metadata_txn_bytes` against `metadata_txn_entries_limit`, `metadata_txn_bytes_limit` | histograms, gauges |
 | Is the fold keeping up? | `metadata_unfolded_deltas{kind=usage\|dirtime}`, `metadata_fold_seconds` | gauge, histogram |
 | Store | `metadata_format_version`, `metadata_codec_errors_total{kind}` | gauge, counter |
 | Is the embedded backend's LSM tree keeping up? | `metadata_badger_lsm_bytes`, `metadata_badger_level_tables{level}`, `metadata_badger_level_bytes{level}` against `metadata_badger_level_bytes_limit{level}` (levels 1 to 6; level 0 is compacted on its table count), `metadata_badger_cache_hits_total{cache=block\|index}`, `metadata_badger_cache_misses_total{cache}`; `level` is Badger's levels, `0` to `6` | gauges, counters |
+| Is the embedded backend near the floor where it refuses writes? | `metadata_badger_free_bytes` against `metadata_badger_free_bytes_limit{kind=write\|freeing}`, the free space below which it refuses a commit that writes a key, or one marked as freeing space; `metadata_badger_commit_refusals_total{kind}`, the commits refused there | gauges, counter |
 
 Every metric here is internal to the store. Per-operation latency is the
 filesystem service's `vfs_op_seconds` ([RFC 17](rfc-17-vfs.md)); forwarding and epoch
@@ -2959,7 +2961,36 @@ violation found by audit are `Error` with the entity ID. Each such event carries
 
 - Health is derived, not declared: the store is unhealthy when `KV` calls fail
   past a window or the format record cannot be read; degraded when the conflict
-  or retry rate crosses a stated threshold.
+  or retry rate crosses a stated threshold. The store raises them on the node's
+  scope as [RFC 25 §3.9](rfc-25-observability.md#3.9%20The%20condition%20registry)
+  names them:
+  - `metadata_store_unhealthy` once its `KV` calls have failed for 30 s, each
+    failure within 30 s of the one before, until 30 s pass with none. 30 s is the
+    default request deadline ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)),
+    which the engine's self-fence waits too
+    ([RFC 8 §11.2](rfc-8-engine.md#11.2%20Every%20condition%20in%20RFC%200%20%C2%A710%20has%20its%20engine%20behaviour%20here)):
+    past it a request retried for its whole deadline could have met only
+    failures. A success does not end the run, so a store refusing every write
+    while its reads and removals pass is unhealthy. A failure is a transaction
+    that ended on an error of the backend's, not the one its function returned
+    unless a read of its last attempt failed first, and not a conflict, a
+    cancelled context or a transaction past the backend's limits; a call cut by
+    its caller's deadline counts, since the store keeps no bound of its own,
+    and so does a commit the embedded store refuses below its free-space floor:
+    a store refusing every write is not serving.
+    Only FoundationDB ends a call at its caller's deadline, so there a store
+    that answers nothing shows as failures; an embedded store's call reads no
+    context, so a stalled commit or sync there ends no call and raises nothing.
+    The format record is read only by `Open`, which refuses a store whose record
+    cannot be read, so the node's `New` fails and no node serves over it
+    ([RFC 23 §2.2](rfc-23-control-plane.md#2.2%20Start%20and%20stop), step 1):
+    no open store raises this condition for its format record.
+  - `metadata_store_degraded` while at least a quarter of the transaction
+    attempts of the last whole minute ended in a conflict, over at least 100
+    attempts. At a quarter a transaction runs a third more often than it
+    commits, on average, each retry adding its backoff to the latency; under 100
+    attempts a minute the retries cost too little to matter. The KV benchmark's
+    conflict rate under contention (§7.1) settles both numbers.
 - The `dump` tool (§4.5) and the `Inspect` view (§3.1) answer "what does the
   store hold for this file, chunk, user or share" without reading raw keys. An
   audit run (RFC 6 §7.5) reports its findings as entities, not keys.

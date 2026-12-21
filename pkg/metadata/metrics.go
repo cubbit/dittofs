@@ -12,8 +12,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-// Metrics has the store export its series (RFC 16 §8.1) in reg. A store
-// opened without it exports nothing and measures nothing.
+// Metrics has the store export its series (RFC 16 §8.1) in reg and derive
+// its health conditions (§8.3). A store opened without it exports nothing and
+// measures nothing.
 func Metrics(reg *metrics.Registry) Option {
 	return func(s *Store) { s.reg = reg }
 }
@@ -31,6 +32,9 @@ var (
 		Help: "Attempts that ended in a conflict, by the key layout group of the transaction's first key: file, share, namespace or server, or none when it touched no key."}
 	kvSecondsSpec = metrics.Spec{Name: "metadata_kv_seconds", Labels: []string{"call"}, Buckets: metrics.Request,
 		Help: "Time the store waited on one KV call, by call: a read, or the commit of an update's last attempt."}
+	kvFailuresSpec = metrics.Spec{Name: "metadata_kv_failures_total",
+		Help: "Transactions the KV failed, the count the store's health reads: ended on an error of the backend's rather than " +
+			"the transaction's own, and not on a conflict, a cancelled context or a transaction past the backend's limits."}
 	txnEntriesSpec = metrics.Spec{Name: "metadata_txn_entries", Buckets: metrics.Count,
 		Help: "Keys one update's last attempt set or deleted, the count the backend's entries limit bounds."}
 	txnBytesSpec = metrics.Spec{Name: "metadata_txn_bytes", Buckets: metrics.Size,
@@ -125,17 +129,21 @@ type kindSeries struct {
 // series a transaction records into is resolved at construction, so
 // recording is an observe or an add, with no label lookup.
 type storeMetrics struct {
-	byKind  [1 + kinds]kindSeries // indexed by kv.Done's Kind
-	calls   [kv.NumCalls]prometheus.Observer
-	entries prometheus.Observer
-	bytes   prometheus.Observer
-	codec   []prometheus.Counter // codecKinds' series, in its order
+	byKind   [1 + kinds]kindSeries // indexed by kv.Done's Kind
+	calls    [kv.NumCalls]prometheus.Observer
+	entries  prometheus.Observer
+	bytes    prometheus.Observer
+	codec    []prometheus.Counter // codecKinds' series, in its order
+	failures prometheus.Counter
+	health   *storeHealth
 }
 
-func newStoreMetrics(reg *metrics.Registry, lim kv.TxnLimits, format uint64) *storeMetrics {
+func newStoreMetrics(reg *metrics.Registry, lim kv.TxnLimits, format uint64, h *storeHealth) *storeMetrics {
 	m := &storeMetrics{
-		entries: reg.Histogram(txnEntriesSpec).WithLabelValues(),
-		bytes:   reg.Histogram(txnBytesSpec).WithLabelValues(),
+		entries:  reg.Histogram(txnEntriesSpec).WithLabelValues(),
+		bytes:    reg.Histogram(txnBytesSpec).WithLabelValues(),
+		failures: reg.Counter(kvFailuresSpec).WithLabelValues(),
+		health:   h,
 	}
 	keys, retries, conflicts := reg.Histogram(txnKeysSpec), reg.Counter(txnRetriesSpec), reg.Counter(txnConflictsSpec)
 	// decision: every op's series is exported from the start, at zero: about
@@ -167,6 +175,9 @@ func newStoreMetrics(reg *metrics.Registry, lim kv.TxnLimits, format uint64) *st
 func (m *storeMetrics) Call(c kv.Call, d time.Duration) { m.calls[c].Observe(d.Seconds()) }
 
 func (m *storeMetrics) Done(d kv.Done) {
+	if m.health.done(d) {
+		m.failures.Inc()
+	}
 	k := &m.byKind[d.Kind]
 	c := d.Counts
 	k.read.Observe(float64(c.Gets + c.Versions + c.Befores + c.Scanned))

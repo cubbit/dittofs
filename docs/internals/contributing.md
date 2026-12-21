@@ -471,9 +471,11 @@ dashboard.
 `30. System Limits` is the one place a value is charted against its bound:
 the host's RAM, filesystem, inodes and device utilisation; the journal's
 capacity, index entries, descriptors, share usage and spare levels; the
-store's file descriptors, transaction entries and bytes, and LSM size against
-the store filesystem; the engine's work queue entries against each source's
-reservation; and the request-path memory pools. Every DittoFS dashboard has
+store's file descriptors, transaction entries and bytes, LSM size against
+the store filesystem, its free space against the floors below which it refuses
+writes and the commits they refused, and the KV failures and conflict share
+its health conditions are derived from; the engine's work queue entries
+against each source's reservation; and the request-path memory pools. Every DittoFS dashboard has
 an `Instance` selector over the scraped DittoFS nodes (`dittofs_build_info`),
 multi-select with All, and a `Node` selector for a host that runs many nodes:
 where the host's metrics agent labels each node with its run, cell and pid,

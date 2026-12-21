@@ -274,7 +274,7 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 		sweep: newSweeper(),
 		fold:  newFolder(),
 	}
-	if n.meta, err = metadata.Open(context.Background(), cfg.KV, settingSchema(), metadata.Metrics(cfg.Metrics)); err != nil {
+	if n.meta, err = metadata.Open(context.Background(), cfg.KV, settingSchema(), metadata.Metrics(cfg.Metrics), metadata.Clock(cfg.Clock)); err != nil {
 		// decision: over Badger a store whose first key has one of v1's
 		// prefixes is v1's, the only program that wrote one at
 		// metadata.badger.path, so it is refused as v1. This format's records
@@ -386,6 +386,7 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 	n.health = &monitor.Evaluator{}
 	n.health.Add(&engineConditions{snap: snap, subject: n.subject()})
 	n.health.Add(&nodeConditions{n})
+	n.health.Add(&metadataConditions{n})
 	p, err := n.openSecrets(context.Background())
 	if err != nil {
 		return nil, err
