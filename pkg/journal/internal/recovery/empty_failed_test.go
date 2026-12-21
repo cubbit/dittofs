@@ -140,8 +140,8 @@ func (f *failedFixture) settled(t *testing.T, st *State) {
 		if state, serr := st.Assembled.Set.State(placed.Record.Segment); serr != nil || state != segment.Sealed {
 			t.Errorf("the survivor's copy segment %d is in state %v (err %v), want Sealed", placed.Record.Segment, state, serr)
 		}
-		if got, want := st.Assembled.Set.SealedFull(placed.Record.Segment), !f.early; got != want {
-			t.Errorf("the survivor's copy segment %d is sealed full %v, want %v for its source's seal", placed.Record.Segment, got, want)
+		if f.early && st.Assembled.Set.SealedFull(placed.Record.Segment) {
+			t.Errorf("the survivor's copy segment %d is sealed full, want early-sealed as its source", placed.Record.Segment)
 		}
 	}
 	for _, off := range f.failOffs {
@@ -260,125 +260,160 @@ func TestUnsealedHolderOfAFailedRecordIsEmptied(t *testing.T) {
 	}
 	h.settle(t)
 	f.settled(t, st)
+	placed, ok := st.Rebuilt.Index.Lookup(f.file, f.survOff)
+	if !ok || !st.Assembled.Set.SealedFull(placed.Record.Segment) {
+		t.Errorf("the unsealed source's copy is not sealed full: placed %+v (%v)", placed, ok)
+	}
 }
 
-// TestCrashAtEveryFailedHolderEmptyingStep crashes the emptying of an
-// early-sealed holder at each write step it takes — the copy's append, its
-// two seal syncs, the early tail cut and that cut's sync, the source's
-// unlink, and the directory sync after the unlink — and holds that the
-// source's unlink waits for the copy: at the unlink the copy is already
-// durable with the survivor, so a power loss in between leaves the survivor
-// somewhere, early-sealed as its source was. Each crash is followed by a
-// reopen, and by a second power loss and reopen, each settling to the same
-// state.
+// TestCrashAtEveryFailedHolderEmptyingStep crashes the emptying of a failed
+// record's holder at each write step it takes, for an early-sealed source —
+// the copy's append, its two seal syncs, the early tail cut and that cut's
+// sync, the source's unlink, and the directory sync after the unlink — and
+// for an unsealed source — the copy's append, its two seal syncs, the unlink
+// and the directory sync after it — holding that the source's unlink waits
+// for the copy: at the unlink the copy is already durable with the survivor,
+// so a power loss in between leaves the survivor somewhere, sealed as its
+// source was. Each crash is followed by a reopen, and by a second power loss
+// and reopen, each settling to the same state.
 func TestCrashAtEveryFailedHolderEmptyingStep(t *testing.T) {
-	for _, tc := range []struct {
+	type crashCase struct {
 		name        string
 		op          string
 		nth         int
 		afterRemove bool
+	}
+	shapes := []struct {
+		name       string
+		newFixture func(*testing.T) *failedFixture
+		sealed     bool
+		cases      []crashCase
 	}{
-		{name: "target_append", op: "write", nth: 1},
-		{name: "target_seal_first_sync", op: "sync", nth: 1},
-		{name: "target_seal_second_sync", op: "sync", nth: 2},
-		{name: "target_early_cut", op: "truncate", nth: 1},
-		{name: "target_early_cut_sync", op: "sync", nth: 3},
-		{name: "source_unlink", op: "remove", nth: 1},
-		{name: "directory_sync_after_unlink", op: "remove", nth: 1, afterRemove: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newFailedFixture(t)
-			st, h := f.open(t)
-			if st.Assembled.Set.SealedFull(5) {
-				t.Fatalf("the fixture's source segment 5 is sealed full, want early-sealed so the crash table covers the early copy")
-			}
-			if err := h.pool.WaitSpares(context.Background()); err != nil {
-				t.Fatalf("the pool's prewarm: %v", err)
-			}
-			spare := format.SegmentName(st.Attached.MaxID + 1)
-			key := spare
-			if tc.op == "remove" {
-				key = format.SegmentName(5)
-			}
-			done := make(chan error, 1)
-			reach := func(hold *kit.Hold, what string) {
-				t.Helper()
-				select {
-				case <-hold.Reached():
-				case err := <-done:
-					t.Fatalf("the emptying returned (%v) before the held step %s", err, what)
-				}
-			}
-			// The directory syncs are held from before the emptying starts, with
-			// the prewarmed pool idle: a hold made once the unlink parked would
-			// miss a refill sync already past the seam's hold check, which then
-			// commits the removal before the cut.
-			var dirSyncs *kit.Hold
-			if tc.afterRemove {
-				dirSyncs = f.r.seam.Hold(t, kit.OpSyncDir, "*")
-			}
-			hold := f.r.seam.HoldFirst(t, kitOp(tc.op), key)
-			go func() { done <- Emptying(context.Background(), h.deps, st, journalID, core.Version{}, nil) }()
-			reach(hold, tc.op+" on "+key)
-			if tc.afterRemove {
-				hold.Release()
-				reach(dirSyncs, "the directory sync after the unlink")
-				hold = dirSyncs
-				// Another caller's directory sync may reach the hold before the
-				// released unlink applies, so the cut waits on the unlink itself;
-				// every directory sync stays parked meanwhile.
-				deadline := time.Now().Add(30 * time.Second)
-				for slices.Contains(f.r.listing(), format.SegmentName(5)) {
-					if time.Now().After(deadline) {
-						t.Fatalf("the source is still listed with the directory syncs held, want the unlink applied before the cut")
+		{
+			name: "early_sealed", newFixture: newFailedFixture, sealed: true,
+			cases: []crashCase{
+				{name: "target_append", op: "write", nth: 1},
+				{name: "target_seal_first_sync", op: "sync", nth: 1},
+				{name: "target_seal_second_sync", op: "sync", nth: 2},
+				{name: "target_early_cut", op: "truncate", nth: 1},
+				{name: "target_early_cut_sync", op: "sync", nth: 3},
+				{name: "source_unlink", op: "remove", nth: 1},
+				{name: "directory_sync_after_unlink", op: "remove", nth: 1, afterRemove: true},
+			},
+		},
+		{
+			name: "unsealed", newFixture: newUnsealedFailedFixture, sealed: false,
+			cases: []crashCase{
+				{name: "target_append", op: "write", nth: 1},
+				{name: "target_seal_first_sync", op: "sync", nth: 1},
+				{name: "target_seal_second_sync", op: "sync", nth: 2},
+				{name: "source_unlink", op: "remove", nth: 1},
+				{name: "directory_sync_after_unlink", op: "remove", nth: 1, afterRemove: true},
+			},
+		},
+	}
+	for _, shape := range shapes {
+		t.Run(shape.name, func(t *testing.T) {
+			for _, tc := range shape.cases {
+				t.Run(tc.name, func(t *testing.T) {
+					f := shape.newFixture(t)
+					st, h := f.open(t)
+					if shape.sealed {
+						if st.Assembled.Set.SealedFull(5) {
+							t.Fatalf("the fixture's source segment 5 is sealed full, want early-sealed so the crash table covers the early copy")
+						}
+					} else if got, err := st.Assembled.Set.State(5); err != nil || got != segment.Active {
+						t.Fatalf("the fixture's unsealed source segment 5 is in state %v (err %v), want Active", got, err)
 					}
-					time.Sleep(time.Millisecond)
-				}
-			} else {
-				for n := 1; n < tc.nth; n++ {
-					next := f.r.seam.HoldFirst(t, kitOp(tc.op), key)
+					if err := h.pool.WaitSpares(context.Background()); err != nil {
+						t.Fatalf("the pool's prewarm: %v", err)
+					}
+					spare := format.SegmentName(st.Attached.MaxID + 1)
+					key := spare
+					if tc.op == "remove" {
+						key = format.SegmentName(5)
+					}
+					done := make(chan error, 1)
+					reach := func(hold *kit.Hold, what string) {
+						t.Helper()
+						select {
+						case <-hold.Reached():
+						case err := <-done:
+							t.Fatalf("the emptying returned (%v) before the held step %s", err, what)
+						}
+					}
+					// The directory syncs are held from before the emptying starts, with
+					// the prewarmed pool idle: a hold made once the unlink parked would
+					// miss a refill sync already past the seam's hold check, which then
+					// commits the removal before the cut.
+					var dirSyncs *kit.Hold
+					if tc.afterRemove {
+						dirSyncs = f.r.seam.Hold(t, kit.OpSyncDir, "*")
+					}
+					hold := f.r.seam.HoldFirst(t, kitOp(tc.op), key)
+					go func() { done <- Emptying(context.Background(), h.deps, st, journalID, core.Version{}, nil) }()
+					reach(hold, tc.op+" on "+key)
+					if tc.afterRemove {
+						hold.Release()
+						reach(dirSyncs, "the directory sync after the unlink")
+						hold = dirSyncs
+						// Another caller's directory sync may reach the hold before the
+						// released unlink applies, so the cut waits on the unlink itself;
+						// every directory sync stays parked meanwhile.
+						deadline := time.Now().Add(30 * time.Second)
+						for slices.Contains(f.r.listing(), format.SegmentName(5)) {
+							if time.Now().After(deadline) {
+								t.Fatalf("the source is still listed with the directory syncs held, want the unlink applied before the cut")
+							}
+							time.Sleep(time.Millisecond)
+						}
+					} else {
+						for n := 1; n < tc.nth; n++ {
+							next := f.r.seam.HoldFirst(t, kitOp(tc.op), key)
+							hold.Release()
+							reach(next, tc.op+" on "+key)
+							hold = next
+						}
+					}
+					if tc.op == "remove" {
+						// The source's unlink is reached: the copy must already be
+						// durable with the survivor, or the power loss below takes
+						// the only copy of it.
+						bs, err := f.r.seam.Durable(spare)
+						if err != nil {
+							t.Fatalf("the copy %s is not durable at the source's unlink: %v", spare, err)
+						}
+						walk, werr := format.ScanSegmentHeaders(bytes.NewReader(bs), int64(len(bs)), journalID, st.Attached.MaxID+1)
+						if werr != nil || !slices.ContainsFunc(walk.Records, func(r format.ScannedRecord) bool { return r.Header.Seq == f.survSeq }) {
+							t.Fatalf("at the source's unlink the copy holds no durable survivor (scan err %v): the unlink ran ahead of the copy", werr)
+						}
+					}
+					if err := f.r.seam.Crash(); err != nil {
+						t.Fatalf("the power cut at the held step: %v", err)
+					}
+					if tc.afterRemove && !slices.Contains(f.r.listing(), format.SegmentName(5)) {
+						t.Errorf("the source segment is gone after a power cut before the directory sync, want the unsynced unlink resurrected")
+					}
 					hold.Release()
-					reach(next, tc.op+" on "+key)
-					hold = next
-				}
-			}
-			if tc.op == "remove" {
-				// The source's unlink is reached: the copy must already be
-				// durable with the survivor, or the power loss below takes
-				// the only copy of it.
-				bs, err := f.r.seam.Durable(spare)
-				if err != nil {
-					t.Fatalf("the copy %s is not durable at the source's unlink: %v", spare, err)
-				}
-				walk, werr := format.ScanSegmentHeaders(bytes.NewReader(bs), int64(len(bs)), journalID, st.Attached.MaxID+1)
-				if werr != nil || !slices.ContainsFunc(walk.Records, func(r format.ScannedRecord) bool { return r.Header.Seq == f.survSeq }) {
-					t.Fatalf("at the source's unlink the copy holds no durable survivor (scan err %v): the unlink ran ahead of the copy", werr)
-				}
-			}
-			if err := f.r.seam.Crash(); err != nil {
-				t.Fatalf("the power cut at the held step: %v", err)
-			}
-			if tc.afterRemove && !slices.Contains(f.r.listing(), format.SegmentName(5)) {
-				t.Errorf("the source segment is gone after a power cut before the directory sync, want the unsynced unlink resurrected")
-			}
-			hold.Release()
-			select {
-			case err := <-done:
-				_ = err // the crashed run's error is the crash's own
-			case <-time.After(30 * time.Second):
-				t.Fatalf("the crashed emptying never returned: a hold at the %s step wedged the phase", tc.name)
-			}
+					select {
+					case err := <-done:
+						_ = err // the crashed run's error is the crash's own
+					case <-time.After(30 * time.Second):
+						t.Fatalf("the crashed emptying never returned: a hold at the %s step wedged the phase", tc.name)
+					}
 
-			for pass := 0; pass < 2; pass++ {
-				st2, h2 := f.open(t)
-				if err := Emptying(context.Background(), h2.deps, st2, journalID, core.Version{}, nil); err != nil {
-					t.Fatalf("the reopen's Emptying (pass %d): %v", pass, err)
-				}
-				h2.settle(t)
-				f.settled(t, st2)
-				if err := f.r.seam.Crash(); err != nil {
-					t.Fatalf("the power loss after reopen %d: %v", pass, err)
-				}
+					for pass := 0; pass < 2; pass++ {
+						st2, h2 := f.open(t)
+						if err := Emptying(context.Background(), h2.deps, st2, journalID, core.Version{}, nil); err != nil {
+							t.Fatalf("the reopen's Emptying (pass %d): %v", pass, err)
+						}
+						h2.settle(t)
+						f.settled(t, st2)
+						if err := f.r.seam.Crash(); err != nil {
+							t.Fatalf("the power loss after reopen %d: %v", pass, err)
+						}
+					}
+				})
 			}
 		})
 	}

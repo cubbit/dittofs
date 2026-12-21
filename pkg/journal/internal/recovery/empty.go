@@ -271,10 +271,8 @@ func (e *emptying) runEmptying(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if state, serr := e.st.Assembled.Set.State(id); serr == nil && state == segment.Active {
-			if err := e.st.Assembled.Set.End(id); err != nil {
-				return fmt.Errorf("%w: ending segment %d for its emptying: %w", core.ErrOpenRefused, id, err)
-			}
+		if err := e.st.Assembled.Set.End(id); err != nil && !errors.Is(err, segment.ErrWrongState) {
+			return fmt.Errorf("%w: ending segment %d for its emptying: %w", core.ErrOpenRefused, id, err)
 		}
 		if err := e.oneSegment(ctx, id, deferred[id]); err != nil {
 			return err
