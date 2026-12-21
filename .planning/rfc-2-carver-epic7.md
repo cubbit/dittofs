@@ -127,9 +127,9 @@ another epic's, the row says so.
 | R1 | K1: `NextBoundary` over 64 MiB of seeded random bytes, at every profile, reporting MB/s (`go test`'s 10^6 bytes a second) and its allocations, run nightly on the reference box | test row | RFC 2 §9.1 K1, §10.1 (Benchmark), §9 ("One fixed profile **MUST NOT** be the only settings under test"); E3's T3.2 | T7.1 |
 | R2 | K2: `Cut` over the same input, hashing included, beside BLAKE3 alone over the same bytes, each reporting MB/s, so the difference is the carver's own cost | test row | RFC 2 §9.1 K2; E4's T4.4 | T7.1 |
 | R3 | K3: `Cut` over all-zero and short-period input, where chunks run to `Max`, reporting MB/s | test row | RFC 2 §9.1 K3, §3.8 | T7.1 |
-| R4 | Each speed target is stated against BLAKE3 alone over the same bytes on the same box: K1 at least 10 × BLAKE3's rate, K2 at least 90 % of it, K3 at least 50 % of K2, at every profile; a nightly run below one fails | bound | RFC 2 §10.5; RFC index, Recording results ("A target is stated against something measured on the same box") | T7.1 |
+| R4 | Each speed target is stated against BLAKE3 alone over the same bytes on the same box and holds on the reference box: K1 at least 0.30 × BLAKE3's rate, K2 at least 0.21 × it, K3 at least 0.74 × K2, at every profile, as settled in December 2026 from the proposed 10 ×, 90 % and 50 % (D7); a nightly run below one fails | bound | RFC 2 §10.5; RFC index, Recording results ("A target is stated against something measured on the same box") | T7.1 |
 | R5 | K1 to K3 make no allocation | bound | RFC 2 §9.1 K1 ("zero allocations"), §10.5 (allocations: none) | T7.1 |
-| R6 | K1, run nightly, is what sees a warm-up that crept back over the whole chunk, which changes no output and so no count: the boundary search falls from over 20 × BLAKE3's rate to about 2 × | invariant | RFC 2 §10.4 (last paragraph), §3.4, Appendix A.2 | T7.1 |
+| R6 | K1, run nightly, is the check meant to see a warm-up that crept back over the whole chunk, which changes no output and so no count: the warm-up reads the whole chunk where the search reads about three quarters of it, and a planted warm-up on the reference box shows whether K1 falls under its target | invariant | RFC 2 §10.4 (last paragraph), §3.4, Appendix A.2 | T7.1 |
 | R7 | K1 to K3 run on at least two CPU architectures, because the ratios differ between them | invariant | RFC 2 §9.1, Appendix A.2 | T7.1, T7.3 |
 | R8 | Speed and quality are measured separately, and speed alone never decides a profile: no speed figure stands in for K4 or K5 | invariant | RFC 2 §9.1 | T7.1, T7.2 |
 | R9 | No timed check runs per change: K1 to K3 run nightly, K4 and K5 by hand | invariant | RFC index, Test tiers ("No timed check runs per change"); RFC 2 §10.1 (Benchmark), §10.4 | T7.1, T7.2 |
@@ -277,15 +277,15 @@ E5). §10.1's "no crash test, no soak and no concurrency test" describes the des
   vectors through `internal/blake3`, the allocation counts and every fuzz target's seeds pass on
   arm64 or turn the cell red; then `bench.sh speed`, then `ratios -record`, which keeps every
   presence and allocation check, skips the ratios, and fails unless the run's header says
-  `goarch: arm64`, so it never passes an amd64 run unchecked. K2's 90 % target sits about 6 % under the
-  96 % measured on arm64 (Appendix A.2), a margin a noisy neighbour on a shared hosted runner
-  crosses with no code change, and R11 forbids gating another box against the reference box's
-  targets. The cell is the harness's macOS host, arm64 (`needs: [macos]`), the one non-x86 runner
-  it has. Fuzzing past the seeds stays on amd64: what differs on arm64 is BLAKE3's code path, which
-  the vectors hold, and the fold hashes nothing, so this hands E5's "`FuzzFold` at full size on the
-  second architecture" back as its seeds on arm64. A `decision:` in the option's comment says the
-  speeds are recorded, not checked, until an arm64 machine is set aside as a reference box. Prior
-  art: `journal-bench-data`'s "collected, never checked" (checked). Applied by T7.3.
+  `goarch: arm64`, so it never passes an amd64 run unchecked. §10.5's speed targets hold on the
+  reference box only, a noisy neighbour on a shared hosted runner moves its ratios with no code
+  change, and R11 forbids gating another box against the reference box's targets. The cell is the
+  harness's macOS host, arm64 (`needs: [macos]`), the one non-x86 runner it has. Fuzzing past the
+  seeds stays on amd64: what differs on arm64 is BLAKE3's code path, which the vectors hold, and the
+  fold hashes nothing, so this hands E5's "`FuzzFold` at full size on the second architecture" back
+  as its seeds on arm64. A `decision:` in the option's comment says the speeds are recorded, not
+  checked, until an arm64 machine is set aside as a reference box. Prior art: `journal-bench-data`'s
+  "collected, never checked" (checked). Applied by T7.3.
 
 - **D6, the full sweep runs only when asked for by a flag.** `unit` passes `-short` only on pull
   requests (`args: { pr: "-short" }` in `test/suites.yaml` on `feat/storage-v2`, checked), so after
@@ -315,7 +315,11 @@ E5). §10.1's "no crash test, no soak and no concurrency test" describes the des
   proposed value, "proposed" dropped, its figures beside it and the headroom stated as none: a
   figure that repeats to the byte needs no margin, and a missed one is R13's design finding. §10.5 states each result with the commit, the box, the toolchain and the
   SIMD extensions, and `ratios`' constants change in the same pull request. Prior art: the index's
-  rule, which this applies. Applied by T7.1 and T7.2.
+  rule, which this applies. Applied by T7.1 and T7.2. Outcome, December 2026: K1 and K2 measured
+  below their proposed floors on every night, since under §3.2's bounds the search reads about
+  three quarters of each chunk, not A.2's 3 %, so the settling stopped there. RFC 2's author
+  withdrew both for that reason and set K1 to K3 at 90 % of the lowest nightly median, rounded
+  down to two significant figures: K1 ≥ 0.30, K2 ≥ 0.21 and K3 ≥ 0.74 (RFC 2 §10.5).
 
 - **D8, the full sweep is a suite of its own in the `carver` group, which amends §10.6's one
   suite.** An option of `carver-bench` inherits the suite's `tests: [speed]` and
@@ -383,11 +387,11 @@ docs/internals/testing.md         T7.1, T7.2, T7.3, T7.4  regenerated by dt docs
     // naming each target missed, benchmark absent or allocation counted.
     package main
 
-    // Targets of RFC 2 §10.5, as ratios of medians (D1, D7).
+    // Targets of RFC 2 §10.5, as ratios of medians, settled on the reference box (D1, D7).
     const (
-        k1OverBLAKE3 = 10.0 // Search's rate over BLAKE3's, in BenchmarkNextBoundary
-        k2OverBLAKE3 = 0.90 // Random's rate over BLAKE3's, in BenchmarkCut
-        k3OverK2     = 0.50 // Zeros' and Period64's rate over Random's, in BenchmarkCut
+        k1OverBLAKE3 = 0.30 // Search's rate over BLAKE3's, in BenchmarkNextBoundary
+        k2OverBLAKE3 = 0.21 // Random's rate over BLAKE3's, in BenchmarkCut
+        k3OverK2     = 0.74 // Zeros' and Period64's rate over Random's, in BenchmarkCut
     )
 
     // medians reads go test -bench output: each benchmark's median per unit, keyed "NAME UNIT"
@@ -426,23 +430,20 @@ docs/internals/testing.md         T7.1, T7.2, T7.3, T7.4  regenerated by dt docs
 - **Acceptance criteria:**
   - On a Linux amd64 machine, `bench.sh speed OUT` writes ten samples of every sub-benchmark of D2
     at every `Target` and `meta.txt` with every field of D3, and `ratios` passes over it.
-  - With E3's warm-up replaced by one from the chunk's start, `ratios` fails over the new run,
-    naming K1 at every `Target`. Until the K1 and K2 targets are settled this check is vacuous,
-    since K1 already fails over the unbroken code (about 0.62 × BLAKE3 measured against 10 ×,
-    and the planted warm-up lowers it about 25 %, not tenfold); it is redone against the settled
-    constants.
-  - The cell lands `blocking: false`: it reports the ratios, and fails on a missed one, without
-    blocking the host's night until the K1 and K2 targets are settled from the reference box,
-    when it turns blocking.
-  - Each settled target equals max(proposed, 90 % of the lowest measured median), rounded down to
-    two significant figures, with the spread of the runs beside it, and `ratios` passes the
-    reference box's runs against the settled constants. Where 90 % of a measurement fell
-    below the proposed value, the measurement itself below it included, the target stays as written and the finding is
-    recorded for RFC 2's author (D7); `ratios` is not required to pass that run.
+  - With E3's warm-up replaced by one from the chunk's start, `ratios` fails over the new run on
+    the reference box, naming K1 at every `Target`, against the settled constants.
+  - The cell is blocking: it reports the ratios and fails the host's night on a missed one. It
+    landed `blocking: false` and turned blocking once K1 to K3 were settled from the reference box.
+  - Each settled target is 90 % of the lowest nightly median on the reference box, rounded down to
+    two significant figures, with the spread of the runs beside it: K1 ≥ 0.30, K2 ≥ 0.21 and
+    K3 ≥ 0.74 (RFC 2 §10.5). `ratios` passes the reference box's runs against them. The rule first
+    written here, max(proposed, 90 %), stopped the settling when K1 and K2 missed their proposed
+    floors on every night, and RFC 2's author withdrew both, as D7 records.
   - `dt docs --check` passes.
 - **Tests:** `main_test.go`, at `check` and `medians` as the cell calls them, over benchmark text
-  written in the test: every target met passes; K1 at 9.9 × BLAKE3 at one `Target` fails naming
-  it; K2 at 0.89 fails; `Period64` at 0.49 of `Random` fails; one sample of ten far below the rest
+  written in the test: every target met passes, and K1 exactly at its target; K1 at 0.29 × BLAKE3
+  at one `Target` fails naming it; K2 at 0.2 fails; `Period64` and `Zeros` at 0.73 of `Random`
+  fail; one sample of ten far below the rest
   does not move the median past a target; a `Target` with no `BLAKE3` line, or a profile missing,
   fails naming it; an `allocs/op` above 0, in one sample of ten as in all, and a K line with no
   `allocs/op`, each fail; `record` passes ratios below target, still fails a missing line, and
@@ -614,5 +615,5 @@ A suggestion only: one pull request per subtask works as well.
    earlier run on linux/amd64 gave identical figures.
 8. **K2's baseline hashes in `Target`-sized pieces** (E4's T4.4), while `Cut` hashes chunks of `Min`
    to `Max`. BLAKE3's rate per byte barely moves across those sizes, all past its 16 KiB group, so
-   the 90 % floor should hold; the settling run is where a gap would show, and the baseline then
-   moves to the chunk lengths `Cut` emitted.
+   K2's settled 0.21 floor compares like with like; a gap would show in the nightly runs, and the
+   baseline then moves to the chunk lengths `Cut` emitted.
