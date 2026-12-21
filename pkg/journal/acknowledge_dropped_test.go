@@ -95,13 +95,15 @@ func TestAcknowledgeAfterAFailedCutListsTheExtentOnce(t *testing.T) {
 func TestAcknowledgeAnUnreadForgetListsEveryFileItDropped(t *testing.T) {
 	forget := raw.Record{Kind: uint8(format.KindForget), Seq: 400, Tag: 1}
 	two := rawRecordWriteOf(401, 3, ackWriteLen, 0x22, fileOf(ackSecondFile))
-	first := rawRecordWriteOf(402, 4, ackWriteLen, 0x11, fileOf(ackFirstFile))
-	second := rawRecordWriteOf(403, 5, ackSecondLen, 0x12, fileOf(ackFirstFile))
+	// File 1's higher extent is written first: the forget drops a file's
+	// pieces in offset order, so the list follows the drop, not the writes.
+	second := rawRecordWriteOf(402, 4, ackSecondLen, 0x12, fileOf(ackFirstFile))
 	second.Offset = ackSecondOff
+	first := rawRecordWriteOf(403, 5, ackWriteLen, 0x11, fileOf(ackFirstFile))
 	// Another tag's write fills segment 2, as the plant needs one there.
 	other := rawRecordWriteOf(301, 2, ackSecondLen, 0x33, fileOf(ackOtherFile))
 	other.Tag = 2
-	p := tailPlant(t, []raw.Record{other}, []raw.Record{forget, two, first, second}, 0)
+	p := tailPlant(t, []raw.Record{other}, []raw.Record{forget, two, second, first}, 0)
 	j, _ := p.open(t)
 	res, err := j.Acknowledge(t.Context(), []SegmentRange{{Segment: 3, Off: 0, Len: format.SegmentHeaderSize + format.RecordHeaderSize}})
 	if err != nil {
@@ -110,4 +112,30 @@ func TestAcknowledgeAnUnreadForgetListsEveryFileItDropped(t *testing.T) {
 	wantAckDropped(t, res,
 		AckDrop{File: fileOf(ackFirstFile), Extents: []Extent{{Off: 0, Len: ackWriteLen}, {Off: ackSecondOff, Len: ackSecondLen}}},
 		AckDrop{File: fileOf(ackSecondFile), Extents: []Extent{{Off: 0, Len: ackWriteLen}}})
+}
+
+// A retry of AcknowledgeUnreadable after a try that deferred its drop and
+// then failed lists the extent again: the failed try closed its journal, and
+// the retry's open takes the closed instance's claim over and publishes the
+// loss anew. Each answer lists the extent, so the failed try's answer alone
+// reports the loss, and the engine's merge by file lists it once.
+func TestAcknowledgeUnreadableRetryAfterADeferredDropListsItAgain(t *testing.T) {
+	p := truncatePlant(t)
+	// A headroom of one record keeps an open reserve of none: the drop defers.
+	narrow := func(s *Settings) { s.HeadroomRecords = 1 }
+	want := AckDrop{File: fileOf(ackFirstFile), Extents: []Extent{{Off: 0, Len: 8}}}
+
+	p.syncDir.Store(true)
+	res, err := AcknowledgeUnreadable(t.Context(), p.fixture.dir, p.fixture.id, nil, segmentTwo, p.opts(narrow)...)
+	p.syncDir.Store(false)
+	if err == nil {
+		t.Fatal("AcknowledgeUnreadable over a failing directory sync answered nil, want the failure")
+	}
+	wantAckDropped(t, res, want)
+
+	res, err = AcknowledgeUnreadable(t.Context(), p.fixture.dir, p.fixture.id, nil, segmentTwo, p.opts(narrow)...)
+	if err != nil {
+		t.Fatalf("the retry after the failed try: %v", err)
+	}
+	wantAckDropped(t, res, want)
 }
