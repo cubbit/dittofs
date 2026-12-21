@@ -41,9 +41,11 @@ const (
 // reports the write latency and the store transactions per burst and per
 // write, and the group commit splits, and never fails: RFC 8 §15.4 bounds a
 // stable write at one transaction per batch or marks write, never one per
-// write, and makes a miss of its targets, counts included, the evidence for
-// the write-intent upgrade of §5.1. A burst that misses the bound
-// (burstTxnError) is logged.
+// write, and its latency target, against the same run's engine.sync span, is
+// a proposal. A miss is not by itself the evidence for the write-intent
+// upgrade of §5.1. A burst that misses the bound (burstTxnError) is logged.
+// §15.4's Setup asks for the journal's spare pool settled before the timed
+// bursts, which this bench does not wait for yet.
 //
 // The held run makes the stable run's writes while one unrelated append to a
 // file of the writers' stream is held in flight for b9Hold at a time, over the
@@ -237,8 +239,8 @@ func benchB9(b *testing.B, s vfs.Stability, appender b9Appender) {
 	updates += c.counts.TakeUpdates().Updates
 
 	if missed > 0 {
-		b.Logf("%d of %d bursts missed the bound of RFC 8 section 15.4, the evidence for the "+
-			"write-intent upgrade; the last: %v", missed, bursts, miss)
+		b.Logf("%d of %d bursts missed the bound of RFC 8 section 15.4; the last: %v",
+			missed, bursts, miss)
 	}
 
 	b.ReportMetric(0, "ns/op") // the fixed 3 s loop is not a latency: keep benchstat off it
