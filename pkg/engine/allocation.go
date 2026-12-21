@@ -215,11 +215,8 @@ func opEnd(x journal.Extent) int64 {
 	return entity.Extent{Offset: x.Off, Length: x.Len}.End()
 }
 
-// paint makes [o, e) all of one class, within the window.
-//
-// ponytail: a run paint splits keeps its store span whole, Extent and Ref
-// unclipped, which nothing reads while a carved run answers unavailable. Clip
-// the span and its Ref to the piece once the fetch reads a carved run's Ref.
+// paint makes [o, e) all of one class, within the window. A run it splits
+// keeps its store span whole; Read clips a carved piece's Ref to the piece.
 func (a *allocation) paint(o, e int64, hole bool) {
 	o, e = max(o, a.lo), min(e, a.hi)
 	if o >= e {

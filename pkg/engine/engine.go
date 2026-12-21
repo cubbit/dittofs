@@ -42,6 +42,9 @@ type Engine struct {
 	reads    readSeries
 	fence    *fence // the self-fence, which the store views record into
 	lost     lostLog
+	// fetches is engine_fetches_total{shape="chunks"} and fetchBytes
+	// engine_fetch_bytes_total: the encoded bytes of the chunks fetched.
+	fetches, fetchBytes atomic.Int64
 
 	// mu is the lifecycle mutex: Bind takes it only to read and swap the
 	// share table and the fields below, never across I/O, and no content call
@@ -570,6 +573,8 @@ func (e *Engine) counters(s *Stats, table bindings) {
 		}
 	}
 	s.ReadSeconds = Series{Count: e.reads.count.Load(), Total: time.Duration(e.reads.total.Load())}
+	s.Fetches = map[string]int64{fetchShapeChunks: e.fetches.Load()}
+	s.FetchBytes = e.fetchBytes.Load()
 	s.FileStateLockWaits = Series{Count: e.files.waits.count.Load(), Total: time.Duration(e.files.waits.total.Load())}
 	s.RemovalRuns = map[string]int64{}
 	seen := map[*groupCommit]bool{}

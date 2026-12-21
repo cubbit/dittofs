@@ -9,8 +9,8 @@ import (
 
 // archTable is what the engine's production code may reach in this module,
 // transitively (RFC 0 §1.2): the contracts of the metadata store, health, the
-// syncer, the remote tier and the filesystem's errors, and the work scheduler,
-// a library. The journal still holds contract and implementation together, so
+// syncer, the remote tier, the key provider and the filesystem's errors, and
+// the work scheduler, a library. The journal still holds contract and implementation together, so
 // the engine reaches its implementation until its contract is split out;
 // nothing else.
 var archTable = []archtest.Row{
@@ -24,6 +24,7 @@ var archTable = []archtest.Row{
 			"pkg/metadata/errors",
 			"pkg/syncer",
 			"pkg/remote",
+			"pkg/transform/keys",
 			"pkg/vfs/vfserr",
 			"pkg/workqueue",
 			"internal/statfs",

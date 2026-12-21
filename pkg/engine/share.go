@@ -9,6 +9,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/syncer"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -42,6 +43,9 @@ type binding struct {
 	files       []entity.FileID // the files Drop took off the loops and has not settled
 	seq         uint64          // the order bindings were made in, which Close undoes in reverse
 	refusals    refusalLimiter  // when a refused write of this share is logged
+	// flow is the share's syncer flow, which carved reads fetch through; nil
+	// while offload opens none, and then a carved run reads unavailable.
+	flow syncer.Flow
 }
 
 // holdsNoJournal reports whether b, which may be nil, is no share the engine
