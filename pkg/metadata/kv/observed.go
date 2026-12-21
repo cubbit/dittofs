@@ -124,7 +124,16 @@ func (x *observedTxn) conflicts(err error) int {
 func (o *Observed) Update(ctx context.Context, fn func(Txn) error) error {
 	x := &observedTxn{last: tally{obs: o.Observer}, fn: fn}
 	o.Observer.Begin()
+	ended := false
+	defer func() {
+		// A panic out of fn, which a caller may recover, still ends the
+		// update, or the observer counts it outstanding for good.
+		if !ended {
+			o.Observer.Done(Done{Update: true, Attempts: x.attempts})
+		}
+	}()
 	err := o.KV.Update(ctx, x.attempt)
+	ended = true
 	if !x.ended.IsZero() {
 		o.Observer.Call(CallCommit, time.Since(x.ended))
 	}

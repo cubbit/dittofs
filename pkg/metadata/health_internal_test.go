@@ -121,6 +121,21 @@ func TestHealthUnhealthyOnceCallsFailForTheWindow(t *testing.T) {
 	}
 }
 
+// An update whose function panics, a panic its caller recovers, has
+// returned: the store stays healthy past failingFor with nothing outstanding.
+func TestHealthAnUpdateThatPanicsHasReturned(t *testing.T) {
+	s, _, clk, _ := openWatched(t)
+	func() {
+		defer func() { _ = recover() }()
+		_ = s.kv.Update(context.Background(), func(kv.Txn) error { panic("a bug in the update") })
+	}()
+	const idle = 2 * failingFor
+	clk.Advance(idle)
+	if c, ok := condition(s, conditionUnhealthy); ok {
+		t.Errorf("%v after an update that panicked: %+v, want no %s", idle, c, conditionUnhealthy)
+	}
+}
+
 // An update the KV has not answered raises metadata_store_unhealthy once it
 // has been outstanding for failingFor with no update returning, with no
 // failure counted, and clears it once the update returns. The stall holds
