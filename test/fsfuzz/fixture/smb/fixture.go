@@ -397,29 +397,8 @@ const (
 // resolves the servers' names, which must match their principals. It backs up
 // and replaces /etc/krb5.conf for the fixture, and puts the names in a marked
 // block of /etc/hosts; Down restores both.
-func (c Config) hostKerberos() error {
-	orig := filepath.Join(c.State, "krb5.conf.orig")
-	created := filepath.Join(c.State, "created-krb5.conf")
-	if _, err := os.Stat(orig); errors.Is(err, os.ErrNotExist) {
-		if _, err := os.Stat(created); errors.Is(err, os.ErrNotExist) {
-			if b, err := os.ReadFile(krb5Conf); err == nil {
-				if err := os.WriteFile(orig, b, 0o600); err != nil {
-					return err
-				}
-			} else if errors.Is(err, os.ErrNotExist) {
-				if err := os.WriteFile(created, nil, 0o644); err != nil {
-					return err
-				}
-			} else {
-				return err
-			}
-		} else if err != nil {
-			return err
-		}
-	} else if err != nil {
-		return err
-	}
-	conf := fmt.Sprintf(`[libdefaults]
+func krb5FixtureConf() []byte {
+	return []byte(fmt.Sprintf(`[libdefaults]
     default_realm = %[1]s
     dns_lookup_realm = false
     dns_lookup_kdc = false
@@ -431,8 +410,93 @@ func (c Config) hostKerberos() error {
 [domain_realm]
     .dittofs.ad = %[1]s
     dittofs.ad = %[1]s
-`, realm, dcIP)
-	if err := os.WriteFile(krb5Conf, []byte(conf), 0o644); err != nil {
+`, realm, dcIP))
+}
+
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(name)
+		return err
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(name)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(name)
+		return err
+	}
+	if err := os.Rename(name, path); err != nil {
+		_ = os.Remove(name)
+		return err
+	}
+	return nil
+}
+
+// backupKrb5Conf records the host's krb5.conf (or its absence) once per
+// state directory before the fixture replaces it.
+func backupKrb5Conf(path, state string) error {
+	orig := filepath.Join(state, "krb5.conf.orig")
+	created := filepath.Join(state, "created-krb5.conf")
+	if _, err := os.Stat(orig); err == nil {
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if _, err := os.Stat(created); err == nil {
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return os.WriteFile(created, nil, 0o644)
+	}
+	if err != nil {
+		return err
+	}
+	if string(b) == string(krb5FixtureConf()) {
+		return os.WriteFile(created, nil, 0o644)
+	}
+	return writeFileAtomic(orig, b, 0o600)
+}
+
+// restoreKrb5Conf puts the host's krb5.conf back, or removes the fixture's
+// file when the host had none. It keeps the backup until the restore succeeds.
+func restoreKrb5Conf(path, state string) error {
+	orig := filepath.Join(state, "krb5.conf.orig")
+	created := filepath.Join(state, "created-krb5.conf")
+	if b, err := os.ReadFile(orig); err == nil {
+		if err := writeFileAtomic(path, b, 0o644); err != nil {
+			return fmt.Errorf("restore %s: %w", path, err)
+		}
+		return os.Remove(orig)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if _, err := os.Stat(created); err == nil {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove %s: %w", path, err)
+		}
+		return os.Remove(created)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func (c Config) hostKerberos() error {
+	if err := backupKrb5Conf(krb5Conf, c.State); err != nil {
+		return err
+	}
+	if err := writeFileAtomic(krb5Conf, krb5FixtureConf(), 0o644); err != nil {
 		return err
 	}
 	removeHostsBlock()
@@ -536,13 +600,7 @@ func Down(ctx context.Context, c Config) error {
 	} else if err != nil {
 		return err
 	}
-	if b, err := os.ReadFile(filepath.Join(c.State, "krb5.conf.orig")); err == nil {
-		_ = os.WriteFile(krb5Conf, b, 0o644)
-		_ = os.Remove(filepath.Join(c.State, "krb5.conf.orig"))
-	} else if _, err := os.Stat(filepath.Join(c.State, "created-krb5.conf")); err == nil {
-		_ = os.Remove(krb5Conf)
-		_ = os.Remove(filepath.Join(c.State, "created-krb5.conf"))
-	}
+	restoreErr := restoreKrb5Conf(krb5Conf, c.State)
 	for _, u := range users {
 		_ = os.Remove(fmt.Sprintf("/tmp/krb5cc_%d", u.uid))
 	}
@@ -550,7 +608,7 @@ func Down(ctx context.Context, c Config) error {
 		_, _ = run(ctx, "umount", "-l", d)
 	}
 	_ = os.Remove(c.envFile())
-	return nil
+	return restoreErr
 }
 
 // WriteNotRun writes the env.json a run reads when dt cannot serve the cell's

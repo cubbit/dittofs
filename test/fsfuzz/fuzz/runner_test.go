@@ -48,6 +48,22 @@ func TestApplyRemountTiming(t *testing.T) {
 	}
 }
 
+func TestSweepEntrySkipped(t *testing.T) {
+	for _, tc := range []struct {
+		path string
+		want bool
+	}{
+		{"d1/d0/d0/.__smb005B", true},
+		{"d1/d0/d0/.nfs0000000001", true},
+		{"w/x0001", true},
+		{"d1/d0/d0/f1", false},
+	} {
+		if got := sweepEntrySkipped(tc.path); got != tc.want {
+			t.Errorf("sweepEntrySkipped(%q) = %v, want %v", tc.path, got, tc.want)
+		}
+	}
+}
+
 func TestNewRunnerRefusesOutOfRangeIDs(t *testing.T) {
 	if strconv.IntSize < 64 {
 		t.Skip("the fixture ids need a 64-bit int")

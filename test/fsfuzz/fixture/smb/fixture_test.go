@@ -67,6 +67,74 @@ func TestMountOptionsDrawSymlinkAndSFU(t *testing.T) {
 	}
 }
 
+func TestKrb5ConfBackupRestore(t *testing.T) {
+	state := t.TempDir()
+	conf := filepath.Join(t.TempDir(), "krb5.conf")
+	orig := []byte("[libdefaults]\n    default_realm = HOST.EXAMPLE\n")
+	if err := os.WriteFile(conf, orig, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := backupKrb5Conf(conf, state); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFileAtomic(conf, krb5FixtureConf(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A second Up must not overwrite the host's original backup.
+	if err := backupKrb5Conf(conf, state); err != nil {
+		t.Fatal(err)
+	}
+	if err := restoreKrb5Conf(conf, state); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(orig) {
+		t.Fatalf("restored krb5.conf = %q, want %q", got, orig)
+	}
+	if _, err := os.Stat(filepath.Join(state, "krb5.conf.orig")); !os.IsNotExist(err) {
+		t.Fatalf("backup remains after restore: %v", err)
+	}
+}
+
+func TestKrb5ConfAbsentAndRestoreFailure(t *testing.T) {
+	state := t.TempDir()
+	conf := filepath.Join(t.TempDir(), "krb5.conf")
+	if err := backupKrb5Conf(conf, state); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFileAtomic(conf, krb5FixtureConf(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := restoreKrb5Conf(conf, state); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(conf); !os.IsNotExist(err) {
+		t.Fatalf("fixture krb5.conf remains when host had none: %v", err)
+	}
+
+	state2 := t.TempDir()
+	dir2 := t.TempDir()
+	conf2 := filepath.Join(dir2, "krb5.conf")
+	if err := os.WriteFile(conf2, []byte("host-config\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := backupKrb5Conf(conf2, state2); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(dir2); err != nil {
+		t.Fatal(err)
+	}
+	if err := restoreKrb5Conf(conf2, state2); err == nil {
+		t.Fatal("restore into a missing directory succeeded")
+	}
+	if _, err := os.Stat(filepath.Join(state2, "krb5.conf.orig")); err != nil {
+		t.Fatalf("backup was removed after failed restore: %v", err)
+	}
+}
+
 // The reference serves the lowest dialect RFC 22 has the node serve, so the
 // three older dialects the generator draws are not refused by the fixture.
 func TestRefMinProtocolIsSMB2_10(t *testing.T) {

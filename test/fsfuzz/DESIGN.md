@@ -553,7 +553,7 @@ client mount options (§3.4). The options come from their own PCG stream, seeded
 `(N / MountEpoch, mountSalt)`, so drawing them never moves a step and every round in one
 epoch mounts with the same set. `MountEpoch` is part of version 2 and is frozen with it:
 changing it moves every pinned hash from version 2 onward, so a different value needs a new
-generator version whose draw path uses its own epoch. Generators 2 through 5 keep 10: a
+generator version whose draw path uses its own epoch. Generators 2 through 6 keep 10: a
 clean 300-round `--dut ref` measurement on ditto (job 1298, 2026-12-21) found a remount hook
 of 31 ms (SMB ntlm), 120 ms (SMB krb5) and 56 ms (NFSv3), so an epoch of 10 adds only a
 small fraction of the round cost (§12.3).
@@ -1248,8 +1248,10 @@ A round with no divergence ends with a **sweep**: the admin worker walks the rou
 on both sides — `readdir`, `stat`, DOS attributes, the content of every file (§9.3) and its
 `ntsd` — and compares them as if they were steps. The sweep catches state no step happened to
 observe, including whatever a rename moved out of the pool. It looks at the wide directory's
-fillers only through the directory's listing. It is not one of the 12 steps, and a divergence in it is reported as a step numbered
-`S`.
+fillers only through the directory's listing, and skips the client's silly names
+(`.__smb*` for CIFS and `.nfs*` for NFS) because the listing already compares them and
+their counters differ between the two mounts. It is not one of the 12 steps, and a divergence
+in it is reported as a step numbered `S`.
 
 ### 9.2 Errors
 
@@ -1559,7 +1561,7 @@ the worker close, which the difference includes). Size the block so
 `rounds * same-set cost + remounts * extra` fits the cell's test timeout with headroom,
 remembering that the remount count includes retries triggered without a drawn-set change.
 
-Measured on ditto on 2026-12-21 (ditto-run job 1298, commit `9eefe559f`, 300 rounds from
+Measured on ditto on 2026-12-21 (ditto-run job 1298, commit `4b1728419`, 300 rounds from
 1000, `--gen 5`, `--dut ref`, all cells 0 diverged and 0 not run):
 
 | Cell | same-set median (p90) | first-after-change median (p90) | remount hook median (p90) |
@@ -1569,7 +1571,7 @@ Measured on ditto on 2026-12-21 (ditto-run job 1298, commit `9eefe559f`, 300 rou
 | NFSv3 | 1.033s (12.124s) | 1.217s (12.138s) | 0.056s (0.066s) |
 
 The remount term is small enough that `MountEpoch = 10` remains the choice for generators
-2 through 5; no new generator is needed.
+2 through 6; no new generator is needed.
 
 
 ### 12.4 Opening an issue for a divergence

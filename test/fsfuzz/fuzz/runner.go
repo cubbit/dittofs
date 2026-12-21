@@ -1207,6 +1207,13 @@ func (r *Runner) removeTree(side, path string) bool {
 	return r.call("admin", &Request{Side: side, Op: "unlink", Path: path}).Errno != 0
 }
 
+// sweepEntrySkipped reports a directory entry the sweep does not visit: the
+// wide directory's fillers, already compared by the listing, and client silly
+// names whose counters differ between the two mounts.
+func sweepEntrySkipped(p string) bool {
+	return IsFiller(p) || isSillyName(path.Base(p))
+}
+
 // sweep walks the round directory as admin on both sides and compares what
 // it finds (DESIGN.md §9.1). It stops at the first divergence.
 func (r *Runner) sweep(round uint64, dir string, cmp *comparer, res *Result) {
@@ -1236,7 +1243,7 @@ func (r *Runner) sweep(round uint64, dir string, cmp *comparer, res *Result) {
 			// The wide directory's fillers are empty files the listing
 			// above already compared; looking at each would cost thousands
 			// of requests per round.
-			if IsFiller(p) || isSillyName(e.Name) {
+			if sweepEntrySkipped(p) {
 				continue
 			}
 			steps := []Step{
