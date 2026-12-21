@@ -41,6 +41,10 @@ var murmur3Vectors = []struct {
 	{"S-1-5-21-5000-6000-11710", 0x29bf9868},
 	{"S-1-5-21-5000-6000-7251", 0x19d53186},
 	{"S-1-5-21-5000-6000-13659", 0xd1bb49b6},
+	{"S-1-5-21-7-8-72", 0x0deff1c0},
+	{"S-1-5-21-7-8-72-600000", 0x0f1e7486},
+	{"S-1-5-21-9-9-25", 0xfabb860d},
+	{"S-1-5-21-9-9-129", 0x72e4cf19},
 }
 
 func TestMurmur3Vectors(t *testing.T) {
@@ -76,11 +80,11 @@ func TestMurmur3Verification(t *testing.T) {
 // nothing with Murmur3 but the algorithm.
 func murmur3Ref(data []byte, seed uint32) uint32 {
 	rotl := func(x uint32, r uint) uint32 { return x<<r | x>>(32-r) }
-	nblocks := len(data) / 4
+	nblocks := len(data) / murmur3Width
 	h1 := seed
 	const c1, c2 = 0xcc9e2d51, 0x1b873593
 	for i := range nblocks {
-		b := data[i*4:]
+		b := data[i*murmur3Width:]
 		k1 := uint32(b[0]) | uint32(b[1])<<8 | uint32(b[2])<<16 | uint32(b[3])<<24
 		k1 *= c1
 		k1 = rotl(k1, 15)
@@ -89,9 +93,9 @@ func murmur3Ref(data []byte, seed uint32) uint32 {
 		h1 = rotl(h1, 13)
 		h1 = h1*5 + 0xe6546b64
 	}
-	tail := data[nblocks*4:]
+	tail := data[nblocks*murmur3Width:]
 	var k1 uint32
-	switch len(data) & 3 {
+	switch len(data) & (murmur3Width - 1) {
 	case 3:
 		k1 ^= uint32(tail[2]) << 16
 		fallthrough

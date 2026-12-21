@@ -24,6 +24,7 @@ const (
 	murmurShift1 = 16
 	murmurShift2 = 13
 	murmurBlock  = 4 // bytes in one block
+	bitsPerByte  = 8
 )
 
 // Murmur3 is MurmurHash3 x86 32-bit of data under seed.
@@ -37,7 +38,7 @@ func Murmur3(data []byte, seed uint32) uint32 {
 	if tail := data[body:]; len(tail) > 0 {
 		var k uint32
 		for i, b := range tail {
-			k |= uint32(b) << (8 * i)
+			k |= uint32(b) << (bitsPerByte * i)
 		}
 		h ^= murmurBlockMix(k)
 	}

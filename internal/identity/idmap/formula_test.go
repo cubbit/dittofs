@@ -1,6 +1,17 @@
 package idmap
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
+
+// SSSD's default span: ldap_idmap_range_min, ldap_idmap_range_max and
+// ldap_idmap_range_size.
+const (
+	sssdRangeMin  = 200_000
+	sssdRangeMax  = 2_000_200_000
+	sssdRangeSize = 200_000
+)
 
 var defaultRange = Range{Min: sssdRangeMin, Max: sssdRangeMax, Size: sssdRangeSize}
 
@@ -33,7 +44,7 @@ var formulaVectors = []struct {
 	{"named range primary", "S-1-5-21-123-456-789-1107", Range{100000, 1000100000, 500000}, Key{"S-1-5-21-123-456-789", 0}, true, false, 0x56d96abc, 1212, 606101107},
 	{"named range secondary", "S-1-5-21-2153326666-2176343378-3404031434-700000", Range{100000, 1000100000, 500000}, Key{"S-1-5-21-2153326666-2176343378-3404031434", 500000}, true, false, 0x1bbb33b8, 1304, 652300000},
 	{"three slices", "S-1-5-21-123-456-789-1107", Range{0, 1000000, 300000}, Key{"S-1-5-21-123-456-789", 0}, true, false, 0x56d96abc, 0, 1107},
-	{"last slice below 2^32", "S-1-5-21-1000-2000-34996-1107", Range{sssdRangeMin, 4294967295, sssdRangeSize}, Key{"S-1-5-21-1000-2000-34996", 0}, true, false, 0xdf6fd80e, 21472, 4294601107},
+	{"range_max at 2^31 - 1", "S-1-5-21-1000-2000-34996-1107", Range{sssdRangeMin, maxRangeMax, sssdRangeSize}, Key{"S-1-5-21-1000-2000-34996", 0}, true, false, 0xdf6fd80e, 2798, 559801107},
 	{"pinned to 0", "S-1-5-21-123-456-789-1107", defaultRange, Key{"S-1-5-21-123-456-789", 0}, true, true, 0, 0, 201107},
 	{"domain 74", "S-1-5-21-1000-2000-74-1107", defaultRange, Key{"S-1-5-21-1000-2000-74", 0}, true, false, 0xc1512b85, 2245, 449201107},
 	{"domain 81 hashed", "S-1-5-21-1000-2000-81-1107", defaultRange, Key{"S-1-5-21-1000-2000-81", 0}, true, false, 0x05cb0935, 2245, 449201107},
@@ -95,7 +106,7 @@ func TestSlicesDropPartialTop(t *testing.T) {
 		want uint64
 	}{
 		{Range{0, 1_000_000, 300_000}, 3},
-		{Range{sssdRangeMin, 4294967295, sssdRangeSize}, 21473},
+		{Range{sssdRangeMin, maxRangeMax, sssdRangeSize}, 10736},
 		{defaultRange, 10000},
 	} {
 		if got := tc.r.Slices(); got != tc.want {
@@ -133,9 +144,13 @@ func TestCanonicalSID(t *testing.T) {
 		{"", false},
 		{"S-1-5-21-+123-456-789", false},
 		{"S-1-5-21-1-2-3", true},
-		// An authority of 2^32 + 5: SSSD writes its low four bytes, 5, so only that
-		// form is canonical.
+		{"S-1-5-21-1-2-4294967295", true},
+		{"S-1-5-21-1-2-4294967296", false},
 		{"S-1-4294967301-21-1-2-3", false},
+		{"S-1-5-32", false},
+		{"S-1-5-21-1-2", false},
+		{"S-1-5-21-1-2-3-4", false},
+		{"S-1-5-22-1-2-3", false},
 	} {
 		if got := CanonicalSID(tc.s); got != tc.want {
 			t.Errorf("CanonicalSID(%q) = %v, want %v", tc.s, got, tc.want)
@@ -143,21 +158,71 @@ func TestCanonicalSID(t *testing.T) {
 	}
 }
 
-// TestDomainRIDHighAuthority checks that a SID whose authority is 2^32 or more
-// yields its domain as SSSD writes it, with the authority's low four bytes
-// alone, so its keys hash as SSSD hashes them.
-func TestDomainRIDHighAuthority(t *testing.T) {
-	const s = "S-1-4294967301-21-1-2-3-1107" // authority 2^32 + 5
-	domain, rid, ok := DomainRID(s)
-	if !ok || domain != "S-1-5-21-1-2-3" || rid != 1107 {
-		t.Errorf("DomainRID(%q) = %q, %d, %v, want %q, 1107, true", s, domain, rid, ok, "S-1-5-21-1-2-3")
+func TestDomainRIDRefuses(t *testing.T) {
+	for _, s := range []string{
+		"", "S-1-5", "S-1-5-21-0123-456-789-1107", "S-1-5-21-1-2-3-01107",
+		"S-1-4294967301-21-1-2-3-1107", // authority 2^32 + 5
+		"S-1-5-32-544",                 // builtin Administrators
+		"S-1-5-18",                     // LocalSystem
+		"S-1-5-21-1-2-1107",            // two domain sub-authorities
+		"S-1-5-21-1-2-3-4-1107",        // four domain sub-authorities
+		"S-1-5-21-1-2-3-4294967296",    // RID past 32 bits
+	} {
+		if d, rid, ok := DomainRID(s); ok {
+			t.Errorf("DomainRID(%q) = %q, %d, true, want ok false", s, d, rid)
+		}
 	}
 }
 
-func TestDomainRIDRefuses(t *testing.T) {
-	for _, s := range []string{"", "S-1-5", "S-1-5-21-0123-456-789"} {
-		if d, rid, ok := DomainRID(s); ok {
-			t.Errorf("DomainRID(%q) = %q, %d, true, want ok false", s, d, rid)
+func TestDomainRIDTopSubAuthority(t *testing.T) {
+	const s = "S-1-5-21-4294967295-1-2-4294967295"
+	domain, rid, ok := DomainRID(s)
+	if !ok || domain != "S-1-5-21-4294967295-1-2" || rid != 4294967295 {
+		t.Errorf("DomainRID(%q) = %q, %d, %v, want %q, 4294967295, true", s, domain, rid, ok, "S-1-5-21-4294967295-1-2")
+	}
+}
+
+// TestHashSliceCollisions checks the slices RFC 18 §4.7's collision and pin
+// keys hash to over N = 50.
+func TestHashSliceCollisions(t *testing.T) {
+	const n = 50
+	for _, tc := range []struct {
+		key  string
+		want uint64
+	}{
+		{"S-1-5-21-7-8-72", 0},
+		{"S-1-5-21-7-8-72-600000", 0},
+		{"S-1-5-21-9-9-25", 49},
+		{"S-1-5-21-9-9-129", 49},
+	} {
+		if got := HashSlice(tc.key, n); got != tc.want {
+			t.Errorf("HashSlice(%q, %d) = %d, want %d", tc.key, n, got, tc.want)
+		}
+	}
+}
+
+func TestRangeValid(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		r     Range
+		field string // the field the refusal names; empty when valid
+	}{
+		{"defaults", defaultRange, ""},
+		{"span of one slice", Range{0, sssdRangeSize, sssdRangeSize}, ""},
+		{"range_max at 2^31 - 1", Range{sssdRangeMin, maxRangeMax, sssdRangeSize}, ""},
+		{"size 0", Range{sssdRangeMin, sssdRangeMax, 0}, "range_size"},
+		{"max equal to min", Range{sssdRangeMin, sssdRangeMin, sssdRangeSize}, "range_max"},
+		{"max below min", Range{sssdRangeMax, sssdRangeMin, sssdRangeSize}, "range_max"},
+		{"span one below size", Range{0, sssdRangeSize - 1, sssdRangeSize}, "range_size"},
+		{"range_max at 2^31", Range{sssdRangeMin, maxRangeMax + 1, sssdRangeSize}, "range_max"},
+		{"range_max at 2^32 - 1", Range{sssdRangeMin, 4294967295, sssdRangeSize}, "range_max"},
+	} {
+		err := tc.r.Valid()
+		switch {
+		case tc.field == "" && err != nil:
+			t.Errorf("%s: %+v.Valid() = %v, want nil", tc.name, tc.r, err)
+		case tc.field != "" && (err == nil || !strings.Contains(err.Error(), tc.field)):
+			t.Errorf("%s: %+v.Valid() = %v, want an error naming %s", tc.name, tc.r, err, tc.field)
 		}
 	}
 }
