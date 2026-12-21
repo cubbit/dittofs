@@ -812,3 +812,96 @@ func TestCommitAnswersItsSyncsFailureOverItsReads(t *testing.T) {
 		t.Errorf("a Commit whose sync and read both failed: %v, want the sync's ErrDelay(DelayJournal)", r.err)
 	}
 }
+
+// heldAroundCommit holds the store's next existence commit at the gate
+// before holds, once one is set, then lets it commit and holds its return at
+// the gate after holds: the store holds the batch, its settle not yet run.
+func heldAroundCommit(before, after *atomic.Pointer[gate]) commitFn {
+	return func(ctx context.Context, next engine.Existence, pe []metadata.PendingExistence, marks *metadata.MarksWrite) (map[entity.FileID]error, error) {
+		if g := before.Swap(nil); g != nil {
+			close(g.entered)
+			select {
+			case <-g.release:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		failed, err := next.Commit(ctx, pe, marks)
+		if g := after.Swap(nil); g != nil {
+			close(g.entered)
+			<-g.release
+		}
+		return failed, err
+	}
+}
+
+// As above, but A's batch has landed in the store and not yet settled when
+// the sync returns: the entry still holds A and no counter moved, so only the
+// batch in flight on the file shows the read may be stale.
+func TestCommitWaitsForAnOverwriteWhoseContentCommittedButNotSettledDuringItsSync(t *testing.T) {
+	seen := make(chan bool, 1)
+	before, after := &atomic.Pointer[gate]{}, &atomic.Pointer[gate]{}
+	u, p := heldSyncUnit(t, onOverwrites(readsSeen(seen)), onCommit(heldAroundCommit(before, after)))
+	f := u.create(t, "a")
+	u.write(t, f, 0, []byte("aaaa"))
+
+	held, landed := newGate(t), newGate(t)
+	before.Store(held)
+	after.Store(landed)
+	committedA := make(chan error, 1)
+	go func() { committedA <- u.e.CommitExistence(t.Context(), u.share.ID, f) }()
+	select {
+	case <-held.entered:
+	case <-time.After(commitBackstop):
+		t.Fatal("A's existence commit never reached the store")
+	}
+	u.write(t, f, 0, []byte("bbbb"))
+
+	sg := armSync(t, p, nil)
+	done := commitAsync(t.Context(), u, f, 0, 4)
+	select {
+	case <-sg.entered:
+	case <-time.After(commitBackstop):
+		t.Fatal("the Commit's sync never began")
+	}
+	select {
+	case over := <-seen:
+		if over {
+			t.Fatalf("setup: the read before A committed answered %v, want false", over)
+		}
+	case <-time.After(commitBackstop):
+		t.Fatal("setup: the Commit's read did not run while its sync was held")
+	}
+	held.open()
+	select {
+	case <-landed.entered:
+	case <-time.After(commitBackstop):
+		t.Fatal("setup: A's existence commit never landed")
+	}
+	sg.open()
+	var r *commitResult
+	select {
+	case over := <-seen: // read again: it sees A, so the Commit waits for B's batch
+		if !over {
+			t.Errorf("the read after the sync answered %v with A committed, want true", over)
+		}
+	case got := <-done:
+		r = &got
+	case <-time.After(commitBackstop):
+		t.Fatal("the Commit neither read again nor returned")
+	}
+	landed.open()
+	if err := <-committedA; err != nil {
+		t.Fatalf("setup: A's existence commit: %v", err)
+	}
+	if r == nil {
+		got := <-done
+		r = &got
+	}
+	if r.err != nil {
+		t.Fatalf("Commit: %v", r.err)
+	}
+	if pending := u.e.Pending(f); len(pending) != 0 {
+		t.Errorf("after the Commit B is still pending %+v: its overwrite of A, committed but not settled when the sync returned, was not waited for", pending)
+	}
+}

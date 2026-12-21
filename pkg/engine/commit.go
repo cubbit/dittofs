@@ -55,12 +55,15 @@ func (e *Engine) Commit(ctx context.Context, s entity.ShareID, f entity.FileID, 
 	// appends, write B overwrites it, both pending and in runs; the read sees
 	// nothing committed and answers false, then a batch commits A, and B
 	// overwrites committed content with no commit waited for. So a false
-	// answer holds only when no committed operation left any entry between
-	// the read's start and the sync's end; otherwise the read runs again
-	// after the sync, as it did before the overlap. A true answer is kept:
-	// overstated, it costs a wait, never durability. The counter is every
-	// file's, so steady commits elsewhere make a stable append read twice,
-	// the sequential cost.
+	// answer holds only when, after the sync, nothing commits f's operations
+	// (no batch or removal in flight on f) and no committed operation left
+	// any entry since the read began; otherwise the read runs again, as it
+	// did before the overlap. A commit that began then has either settled,
+	// moving the counter, or is still in flight; one that begins later is
+	// the next stability point's window, as it was before. A true answer is
+	// kept: overstated, it costs a wait, never durability. The counter is
+	// every file's, so steady commits elsewhere make a stable append read
+	// twice, the sequential cost.
 	gen := e.files.removals.Load()
 	rctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -98,7 +101,10 @@ func (e *Engine) Commit(ctx context.Context, s entity.ShareID, f entity.FileID, 
 		if readErr != nil {
 			return vfserr.Verifier{}, 0, readErr
 		}
-		if !over && e.files.removals.Load() != gen {
+		// committing is asked first: a settle moves the counter before it
+		// clears the in-flight mark, so a commit settling between the two
+		// checks is seen by one of them.
+		if !over && (e.committing(f) || e.files.removals.Load() != gen) {
 			if over, err = e.overwrites(ctx, b, s, f, runs); err != nil {
 				return vfserr.Verifier{}, 0, err
 			}
@@ -113,6 +119,18 @@ func (e *Engine) Commit(ctx context.Context, s entity.ShareID, f entity.FileID, 
 		return vfserr.Verifier{}, 0, err
 	}
 	return e.verifier(b), e.LossSeq(s, f), nil
+}
+
+// committing reports whether a group commit batch or a removal is
+// committing f's operations now: from before its store call until its
+// settle has taken them out of f's entry.
+func (e *Engine) committing(f entity.FileID) bool {
+	fe := e.files.lockOf(f)
+	if fe == nil {
+		return false
+	}
+	defer e.files.unlock(f, fe)
+	return fe.inBatch || fe.guardDone != nil
 }
 
 // CommitExistence commits file f's pending existence now, its size, times and
