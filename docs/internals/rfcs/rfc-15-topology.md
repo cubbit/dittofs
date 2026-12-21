@@ -757,15 +757,15 @@ Every message between nodes — a forwarded call, a replication message
 ([RFC 10 §6](rfc-10-journal-replication.md#6.%20Fencing)), a `vfs.Peers` call — travels on a
 **node channel**:
 
-- **Mutually authenticated.** Each node holds a credential the installation
-  issues it, bound to its node ID. Its private half is issued to the node and kept on its own volume with
+- **Mutually authenticated.** Each node holds a credential the installation's
+  issuer issues it, bound to its node ID. Its private half is issued to the node and kept on its own volume with
   its identity ([RFC 30 §4.2](rfc-30-kubernetes.md#4.2%20A%20pod's%20identity%20is%20its%20volume)),
   never in the store, which any node can read; a peer verifies it against the
   installation's issuer certificate, whose key no node holds
   ([RFC 13 §7](rfc-13-configuration.md#7.%20Secrets)), and the node ID the
   certificate names is the channel's authenticated peer. Both ends present
   theirs, and each **MUST** refuse a peer whose credential the installation did
-  not issue, or whose node record is marked decommissioned, a mark the
+  not issue, or whose node record is absent or marked decommissioned, a mark the
   decommission writes and nothing clears, on a record never deleted
   ([RFC 13 §5.5](rfc-13-configuration.md#5.5%20A%20node%20joins%20only%20where%20its%20versions%20overlap)).
   The decommission raises the settings generation in its transaction; a node
@@ -775,9 +775,11 @@ Every message between nodes — a forwarded call, a replication message
   generation in one read, and a channel admitted below a generation the node
   has read since is checked again before it carries a message, so a
   decommission that lands during a handshake is not missed. A revocation so
-  reaches an open channel within one read period,
-  once a second ([RFC 13 §5](rfc-13-configuration.md#5.%20Binding%20classes)),
-  plus the close, an estimate not yet measured. No revocation list is kept and
+  reaches an open channel within the 5 s a live change takes
+  ([RFC 13 §5](rfc-13-configuration.md#5.%20Binding%20classes)). A node whose
+  read of the generation is older than that is only a health condition
+  ([RFC 13 §8](rfc-13-configuration.md#8.%20Observability)), and what its open
+  channels do then is open (§11). No revocation list is kept and
   no setting bounds a certificate's life: that is the issuer's renewal policy
   ([RFC 30 §8](rfc-30-kubernetes.md#8.%20Secrets%20and%20the%20node%20channel)).
   Every node holds the store credential and can write the mark, so it stops a
@@ -944,7 +946,7 @@ embedded single-node store gives none.
 | T6 | A pNFS layout names one data server, the primary of the file's shard, is bound to its (shard, epoch), and is recalled when the shard changes primary or the file moves; a layout commit on a stale layout is refused. |
 | T7 | A client-facing address is taken over by a surviving node when its node is lost, and only after that node's lease has lapsed by the margins of [§5.3](#5.3%20Client%20addressing), the marking node has held the claim hold, and every other node refuses its node epoch and has ended every call it admitted under it. |
 | T8 | A coordinator that is not the primary of a file it leaves without entries writes its pending release; only the file's primary releases it. |
-| T9 | Every message between nodes travels on a mutually authenticated, encrypted channel whose authenticated peer is the node the message names; a decommissioned node's channel is refused and closed. |
+| T9 | Every message between nodes travels on a mutually authenticated, encrypted channel whose authenticated peer is the node the message names; a decommissioned node's channel, or that of a node with no node record, is refused, and an open channel to a decommissioned node is closed. |
 | T10 | A request ID is the adapter's, derived from its protocol's retry identity, so every retry the protocol lets a client send — on a new connection, through another gateway node that holds the client — carries the same ID and is answered from a durable record of its first result, across a takeover of the primary too. A handover ships the open-state calls' entries with the open-state table. A replay the protocol names by open state is matched at the primary against the open's own replay state, durable for a persistent open. Adapter bytes travel opaque in the call and its result; a version the reading adapter cannot read is refused `ErrAdapterVersion`, never misread. |
 | T11 | A single node advertises no pNFS and answers every layout operation not supported. |
 | T12 | A client call crosses between nodes only as a whole `vfs.Service` call, forwarded by `vfs.Gateway` and received by `vfs.Serve`. The gateway holds no file state and decides nothing: it makes no admission, identity, permission, ordering, open-state, metadata or engine call; only its router reads shard records and files' recorded shards. Every such decision is made by a `vfs.Filesystem`: the primary's for a call naming a handle, the gateway node's own for one naming none. |
@@ -974,8 +976,9 @@ embedded single-node store gives none.
   call there gives, and no other node's state changed (T12). A gateway that admits or
   squashes fails this.
 - **Node channels:** send a replication message and a forwarded call from a peer
-  without an issued credential, and from an authenticated peer naming another
-  node. Assert both refused (T9). Decommission a node that holds an open
+  without an issued credential, from an authenticated peer naming another
+  node, and from a node holding an issued certificate whose node ID has no node
+  record. Assert all three refused (T9). Decommission a node that holds an open
   channel: assert its peers close that channel once they read the moved
   settings generation and refuse a new channel from it (T9), and that its next
   start is refused at registration
@@ -1115,6 +1118,11 @@ file or principal identifier is one.
    streams carrying forwarded data and replication batches ([RFC 10](rfc-10-journal-replication.md)) so no
    hop buffers a whole payload. Open: the schemas themselves, and the rule for
    which versions a node accepts during an upgrade.
+4. **A node that cannot read the settings generation.** A revocation reaches an
+   open channel only through that read ([§4.4](#4.4%20Node%20channels)), and
+   RFC 13 §8 makes a read older than 5 s a health condition, not a refusal.
+   Open: whether the node then keeps carrying messages on its open channels
+   and replication, or closes them.
 
 ## Appendix A — prior art
 

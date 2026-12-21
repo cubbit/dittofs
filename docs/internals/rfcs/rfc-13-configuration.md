@@ -705,13 +705,16 @@ version again.
   otherwise, naming the nodes that lag. A node that is down still counts, since
   it may start again with its old binary; one that will not return is
   **decommissioned** by the operator, which marks its node record
-  decommissioned and keeps it, and no longer counts. A registered node is one
-  whose node record is not marked decommissioned, and every rule that counts or
-  lists the nodes skips a marked record. The record is never deleted, since a deleted one would be written again by the node's next
-  registration; the mark refuses that registration instead
+  decommissioned and keeps it, and no longer counts. The same transaction
+  raises the settings generation ([§5](#5.%20Binding%20classes)). A registered
+  node is one whose node record is not marked decommissioned, and every rule
+  that counts the nodes or waits for every one of them skips a marked record;
+  the node list of the management API still shows it, with its mark. The record
+  is never deleted, since a deleted one would be written again by the node's
+  next registration; the mark refuses that registration instead
   ([RFC 23 §2.2](rfc-23-control-plane.md#2.2%20Start%20and%20stop) step 3), and
   peers refuse the node's channel
-  ([RFC 15 §4.4](rfc-15-topology.md#4.4%20Node%20channels)). The raise is one transaction, on the installation record or,
+  ([RFC 15 §4.4](rfc-15-topology.md#4.4%20Node%20channels)). The raise of an active version is one transaction, on the installation record or,
   for the store format, on the store format record `\x00format`, its only record
   ([RFC 16 §4.6](rfc-16-metadata-store.md#4.6%20Store%20format)); a node learns it through the settings generation ([§5](#5.%20Binding%20classes)).
 - **A downgrade is possible only while every active version lies in the older
@@ -1020,9 +1023,13 @@ differently and a value moved onto the other's reference fails to open.
   key ([RFC 5 Appendix B.3](rfc-5-transforms.md#B.3%20Rotation)), so a forgery under a
   retired key is refused, and is encrypted and authenticated under the export key ([RFC 26 §3.1](rfc-26-catalog-backups.md#3.1%20Layout)).
 
-- The only secrets on a host are the bootstrap credential for the configuration
-  store, its wrapping keys and the passphrase of a key file, or references to
-  them in an external key service ([§2.2](#2.2%20A%20host%20holds%20only%20its%20bootstrap)).
+- The only secrets of the configuration store on a host are the bootstrap
+  credential for it, its wrapping keys and the passphrase of a key file, or
+  references to them in an external key service
+  ([§2.2](#2.2%20A%20host%20holds%20only%20its%20bootstrap)). **(cluster)** The
+  host also holds its node channel's private key, on the node's own volume,
+  which is no secret of the store, and the issuer certificate, which is public
+  (the paragraph "A node credential is not a secret of the store" above).
 
 ## 8. Observability
 
