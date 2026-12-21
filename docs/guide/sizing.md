@@ -41,15 +41,16 @@ Anchor points, not guarantees — validate against your workload.
 
 | Tier | vCPU | RAM | Journal disk (≥ total data) | Notes |
 |------|------|-----|--------------|-------|
-| **Pilot / eval** | 2–4 | 8 GiB | 20–50 GiB SSD | 8 GiB is the minimum (below) |
+| **Pilot / eval** | 2–4 | 8 GiB + the OS | 20–50 GiB SSD | 8 GiB for the node is the minimum (below) |
 | **Single-node "serious"** | 8 | 16–32 GiB | 100–500 GiB NVMe | NVMe matters — every write lands on the journal |
 | **Heavy** | 16+ | 64 GiB+ | 1 TiB+ NVMe | Past the tested envelope — validate, don't assume |
 
 ## Rules of thumb
 
 - **The journal holds everything.** Size the journal devices for total data, not a hot set.
-- **8 GiB of RAM at least.** The node sizes its memory pools for 8 GiB, whatever the host
-  has, so on less it can run out of memory under load before any pool refuses a request.
+- **8 GiB of RAM at least.** The node sizes its memory pools for a process limit of 8 GiB,
+  whatever the host has, so on less it can run out of memory under load before any pool
+  refuses a request. Leave the operating system room on top of that.
 - **RAM buys metadata speed.** The metadata store is the hot path for every filesystem
   operation; leave the page cache room to hold its hot files.
 - **NVMe for the journal.** Every write lands there.
