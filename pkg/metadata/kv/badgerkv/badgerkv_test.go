@@ -336,6 +336,7 @@ func TestCommitsLeaveTheValueLogUnwritten(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			s := open(t, Options{Dir: dir, MemTableSize: mem})
+			t.Cleanup(func() { _ = s.Close() })
 
 			value := make([]byte, s.Limits().Value)
 			for i := range 3 {
@@ -370,9 +371,10 @@ func TestCommitsLeaveTheValueLogUnwritten(t *testing.T) {
 					t.Fatal(err)
 				}
 
-				if info.Size() != 20 {
-					t.Errorf("%s holds %d bytes after %d-byte commits, want 20, its header alone",
-						e.Name(), info.Size(), len(value))
+				const vlogHeaderSize = 8 + 12 // Badger's key ID and base IV
+				if info.Size() != vlogHeaderSize {
+					t.Errorf("%s holds %d bytes after %d-byte commits, want %d, its header alone",
+						e.Name(), info.Size(), len(value), vlogHeaderSize)
 				}
 			}
 
