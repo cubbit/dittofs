@@ -927,7 +927,7 @@ suites:
       NFS_MOUNT_OPTIONS: "-o vers=4.2,port={nfs-port}"
       RESULT_BASE: "{out}"
     tier: merge
-    needs: [linux, root, nfs-client]
+    needs: [linux, root, nfs-client, nfs4-acl-tools]
     fixture:
       profile: badger
       nfs: { options: "vers=4.2" }

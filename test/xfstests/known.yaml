@@ -3,9 +3,11 @@
   status: fail
   fix: wontfix
   category: proto
-  reason: 'The test reflinks a 2 GiB file with cp --reflink=always; a CLONE past clone_max_len (1 GiB) is NFS4ERR_INVAL (RFC 21 §9.3, N22).'
+  reason: 'The test reflinks a 2 GiB file with cp --reflink=always; a CLONE past clone_max_len (1 GiB) is NFS4ERR_INVAL (RFC 21 §9.3, N22). xfstests reports only an output mismatch; the EINVAL is in the diff.'
+  message: '- output mismatch'
 - test: nfs/001
   status: fail
   fix: wontfix
   category: proto
-  reason: 'The test sets an ACL of 203 entries; RFC 19 §2.8 bounds a list at 128 entries, so the set is NFS4ERR_INVAL.'
+  reason: 'The test sets an ACL of 203 entries; RFC 19 §2.8 bounds a list at 128 entries, so the set is NFS4ERR_INVAL. xfstests reports only an output mismatch; the EINVAL is in the diff.'
+  message: '- output mismatch'

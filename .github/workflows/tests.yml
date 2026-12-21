@@ -291,12 +291,12 @@ jobs:
           echo "$RUNNER_TEMP/golangci-lint" >> "$GITHUB_PATH"
 
       # The programs the e2e tests run that no need installs: the Kerberos
-      # client, rpcbind for the NLM interop tests, the NFSv4 ACL tools, and
-      # setfattr and getfattr for the NFSv4.2 xattr tests.
+      # client, rpcbind for the NLM interop tests, and setfattr and getfattr
+      # for the NFSv4.2 xattr tests.
       - name: Install the e2e tests' system packages
         timeout-minutes: 5
         if: matrix.suite == 'e2e' && matrix.name != 'e2e/second-user'
-        run: .github/scripts/apt-install.sh krb5-user rpcbind nfs4-acl-tools attr
+        run: .github/scripts/apt-install.sh krb5-user rpcbind attr
 
       # The runner's root mount has nobarrier, which the journal's platform
       # check refuses, so the server the e2e tests start would not install.
@@ -363,6 +363,12 @@ jobs:
         timeout-minutes: 5
         if: contains(matrix.needs, 'nfs-client')
         run: .github/scripts/apt-install.sh nfs-common
+
+      # nfs4_getfacl and nfs4_setfacl, for the nfs4-acl-tools need.
+      - name: Install the NFSv4 ACL tools
+        timeout-minutes: 5
+        if: runner.os == 'Linux' && contains(matrix.needs, 'nfs4-acl-tools')
+        run: .github/scripts/apt-install.sh nfs4-acl-tools
 
       # The package starts the system's own server on 2049, which the knfsd
       # fixture starts itself, with its own export and settings.

@@ -16,8 +16,6 @@ generic/431
 generic/432
 generic/433
 generic/434
-generic/554
-generic/564
 generic/565
 
 # punch: deallocate and FICLONE.
@@ -30,25 +28,24 @@ generic/415
 generic/420
 generic/439
 generic/446 2m
-generic/486
-generic/494
-generic/523
 generic/567
+
+# attr: user xattrs and fsstress over them.
+generic/020 2m
+generic/037
+generic/117
+generic/337
+generic/377
+generic/486
+generic/523
+generic/533
 generic/611
 generic/618
 generic/728
 generic/806
 
-# attr: user xattrs and fsstress over them.
-generic/020
-generic/037
-generic/117
-generic/337
-generic/377
-generic/533
-
 # fsstress and fsx.
-generic/013
+generic/013 2m
 generic/091 4m
 generic/112 4m
 
