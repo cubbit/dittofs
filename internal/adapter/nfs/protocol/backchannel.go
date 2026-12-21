@@ -192,7 +192,7 @@ func (b *BackChannel) retireHeldLocked() []heldCall {
 			continue
 		}
 
-		s.busy, s.retired, s.call = false, true, nil
+		b.retireLocked(i)
 	}
 
 	return live
@@ -769,7 +769,8 @@ func (b *BackChannel) replyLocked(c *core.Conn, r wire.Reply) (found bool, out [
 	default:
 		// Any other status carries no result: the call is freed with its
 		// sequence ID unchanged, for the slot's next call
-		// (RFC 8881 section 2.10.6.1.2).
+		// (RFC 8881 section 2.10.6.1.2). No caller sees it: it is reported.
+		b.unhandledLocked(idx, e.xid, seq.Status)
 		e.w.forget(e.xid)
 
 		b.refusals = 0

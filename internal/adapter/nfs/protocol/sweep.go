@@ -199,11 +199,7 @@ func (b *BackChannel) sweepLocked() (silenced bool) {
 			continue
 		}
 
-		if sl.call.w != nil {
-			sl.call.w.forget(sl.call.xid)
-		}
-
-		sl.busy, sl.retired, sl.call = false, true, nil
+		b.retireLocked(i)
 	}
 
 	b.overtaken = slices.DeleteFunc(b.overtaken, func(r heldRecall) bool {
