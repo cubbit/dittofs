@@ -451,7 +451,7 @@ type SegmentRange struct{ Segment SegmentID; Off, Len int64 } // a byte range of
 type AckResult struct {
     HoldFiles []FileID  // files whose unread hold record it met, or whose dropped extent lay at or below a live hold mark
     Unnamed   bool      // a range nothing named: it may have held any file's hold
-    Dropped   []AckDrop // every file it dropped an extent of, for the operation's report
+    Dropped   []AckDrop // every file it dropped an extent of, for the operation's report; on an error, what dropped before it
 } // the engine marks the snapshots RFC 28 §3.3 names failed from it
 type AckDrop struct{ File FileID; Extents []Extent } // the extents one file lost to the acknowledgement
 type Unsynced struct {

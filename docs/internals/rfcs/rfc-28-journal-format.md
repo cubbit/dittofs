@@ -1811,8 +1811,11 @@ the two do the same:
    for an unread `hold`. Every file the step drops an extent of is listed in
    `AckResult.Dropped` with the extents it dropped, so the operation's result
    and audit record name each file that lost data
-   ([RFC 23 §3.3](rfc-23-control-plane.md#3.3%20Stores%20and%20namespaces)); the
-   engine adds the extents step 2 drops, which it drops itself. In `AcknowledgeUnreadable`, and in an `Acknowledge` a resume runs
+   ([RFC 23 §3.3](rfc-23-control-plane.md#3.3%20Stores%20and%20namespaces)). An
+   answer returned with an error lists what dropped before the error, and an
+   extent an earlier call took is not listed again. The engine persists each
+   answer before it retries and merges them by file, each extent once, with
+   the extents step 2 drops, which it drops itself. In `AcknowledgeUnreadable`, and in an `Acknowledge` a resume runs
    before the shares attach (below), these loss records are
    appended before the journal serves, so they draw on the open reserve after
    the records of [RFC 1 §5.4](rfc-1-journal.md#5.4%20A%20journal%20that%20cannot%20write), alongside the open's corrupt drops, and past it
@@ -1938,7 +1941,9 @@ nothing names. Each range has its own mark: once steps 1 and 2 have run for it
 and the engine has marked `failed` the snapshots the `AckResult` names, the
 range is recorded **done**, with the extents step 2 left pending and their
 bound, by file, and the files steps 1 and 2 dropped from with their extents,
-for the operation's result. A
+for the operation's result. A stop between a drop and that record loses its
+files from the result, which then says it is incomplete for the range: the
+loss records of reason *acknowledged* stay the complete trace. A
 range added to a running operation ([RFC 23 §3.3](rfc-23-control-plane.md#3.3%20Stores%20and%20namespaces)) takes its own mark, set once its own
 steps are done, and never clears another range's. **It stays running until** the journal's shares are attached
 with their loss sequences raised, no extent is left pending, and every segment

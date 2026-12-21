@@ -1035,18 +1035,40 @@ names with its segment and range — then asks the operator to type a
 confirmation before it sends the request that drops. `--yes` skips the
 prompt, for scripts. Without `--yes` and with no terminal on its input it
 refuses, prints why, and sends nothing that drops, so a script never drops on
-an answer nobody gave. The preview is the CLI's: the route's request is the
-same with or without it, and a caller of the API runs `check=true` itself.
-The drop can still take more than the preview showed — a range added to the
-running operation, or a write between the two calls — so the report, not the
-preview, is the record.
+an answer nobody gave.
+
+> decision: the preview and the confirmation guard only the CLI. The
+> route's request is the same with or without them, and a direct caller of
+> the API is not guarded: it runs `check=true` itself or drops unseen, as
+> an `admin` may. Overturned if a caller other than the CLI is found
+> dropping data it never previewed.
+
+The preview is a forecast, not the drop. For a part nothing names it can name
+the segment and range but not every file step 2 of RFC 28 §3.3 drops there:
+step 2 judges each held extent against metadata only when the drop runs. A
+range added to the running operation, or a write between the two calls, also
+changes what drops. So the drop can take more than the preview showed, and
+the operation's result, not the preview, is the record.
 
 **The operation's result and its audit record list every file that lost
 data**: each file the acknowledgement dropped an extent of, by either step of
-RFC 28 §3.3, with its extents, or with their count where the list would pass
-the audit's 64 KiB bound (§6), and each part nothing names with its segment
-and range. The result is written as each range is marked done, so a resumed
-operation keeps the files its first run dropped from.
+RFC 28 §3.3, with its extents, and each part nothing names with its segment
+and range. The journal answers only that a part was unnamed; the engine
+supplies its segment and range, from the ranges it acknowledged. The engine
+builds the list: it persists each answer of the journal before it retries,
+one returned with an error included, for the losses it lists stay; it merges
+the answers by file with each extent listed once, step 2's drops included;
+and it records the list with each range's done mark (RFC 28 §3.3). The list
+is the operation's `Result` (§4.6), kept in the operation record for the
+operation's 7 days. It is bounded: at most 10,000 files (proposed), each with
+at most 64 extents; past either bound a file keeps its count of extents in
+place of them, and the result counts the files left out. The audit record of
+the operation's ended transition (§6) carries the same list, cut past 64 KiB
+by §6's convention. A crash between a drop and the persist of its answer
+loses those files from the list: the result then marks it incomplete for
+each range not done when the run stopped, and the loss records of reason
+*acknowledged*, which the journal reports per file ([RFC 1 §3.8](rfc-1-journal.md#3.8%20Loss%20events)), are the
+complete trace.
 
 ### 3.4 Adapters
 
