@@ -3,6 +3,7 @@ package content
 import (
 	"errors"
 	"log/slog"
+	"maps"
 	"slices"
 	"testing"
 	"testing/synctest"
@@ -127,29 +128,19 @@ func names(cs []health.Condition) []string {
 // A store turned put-unhealthy by a quota refusal on its put probe raises
 // store_put_unhealthy alone, on its subject, with the flow's Health error,
 // and the quota cause, as the condition's cause, once the stores the source
-// ranges include it, beside a healthy store that raises nothing; turned
-// get-unhealthy by a transient get probe, once the put is re-admitted, it
-// raises store_get_unhealthy alone; re-admitted in both, it raises nothing.
-// The source is read through the node's evaluator, which adds and removes it
-// (RFC 25 §3.9, RFC 3 §2.8).
+// ranges include it, beside a healthy store that raises nothing; appended
+// after what the list already holds. Turned get-unhealthy too by a transient
+// get probe, it raises both, put first; its put re-admitted, the get's
+// alone; re-admitted in both, nothing. The source is read through the node's
+// evaluator, which adds and removes it (RFC 25 §3.9, RFC 3 §2.8).
 func TestStoreHealthRaisesEachDirectionWhileUnhealthy(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
 		s := newHealthSyncer(t)
 		r, healthy := addStore(t, s, "a"), addStore(t, s, "b")
-		sub := health.Subject{Scope: health.ScopeStore, ID: "store-a", Name: "a"}
-		type entry struct {
-			sub health.Subject
-			f   syncer.Flow
-		}
-		stores := []entry{{health.Subject{Scope: health.ScopeStore, ID: "store-b", Name: "b"}, healthy.f}}
-		src := StoreHealth(func(yield func(health.Subject, syncer.Flow) bool) {
-			for _, e := range stores {
-				if !yield(e.sub, e.f) {
-					return
-				}
-			}
-		})
+		sub := health.Subject{Scope: health.ScopeStore, ID: "a"}
+		stores := map[health.Subject]syncer.Flow{{Scope: health.ScopeStore, ID: "b"}: healthy.f}
+		src := StoreHealth(maps.All(stores))
 		var ev monitor.Evaluator
 		ev.Add(src)
 		read := func() []health.Condition { return ev.Conditions(nil) }
@@ -160,7 +151,7 @@ func TestStoreHealthRaisesEachDirectionWhileUnhealthy(t *testing.T) {
 		if got := read(); len(got) != 0 {
 			t.Fatalf("before the unhealthy store is ranged: conditions %q, want none", names(got))
 		}
-		stores = append(stores, entry{sub, r.f}) // the stores are ranged again at each evaluation
+		stores[sub] = r.f // the stores are ranged again at each evaluation
 		got := read()
 		if !slices.Equal(names(got), []string{"store_put_unhealthy"}) {
 			t.Fatalf("put-unhealthy store: conditions %q, want [store_put_unhealthy]", names(got))
@@ -179,12 +170,19 @@ func TestStoreHealthRaisesEachDirectionWhileUnhealthy(t *testing.T) {
 		if c.Detail == "" {
 			t.Errorf("%s detail is empty, want its constant message", c.Name)
 		}
+		held := health.Condition{Name: "held"}
+		if got := src.Conditions([]health.Condition{held}); !slices.Equal(names(got), []string{"held", "store_put_unhealthy"}) {
+			t.Errorf("Conditions over a list holding one: %q, want it kept and the store's appended", names(got))
+		}
+
+		undoGet := r.failProbes(remote.DirGet, remote.ErrTransient)
+		untilClock(t, "get turns too", turn, func() bool { return !r.f.Healthy(remote.DirGet) })
+		if got := read(); !slices.Equal(names(got), []string{"store_put_unhealthy", "store_get_unhealthy"}) {
+			t.Fatalf("both directions unhealthy: conditions %q, want [store_put_unhealthy store_get_unhealthy]", names(got))
+		}
 
 		undoPut()
-		undoGet := r.failProbes(remote.DirGet, remote.ErrTransient)
-		untilClock(t, "put re-admitted and get turned", 4*probeInterval, func() bool {
-			return r.f.Healthy(remote.DirPut) && !r.f.Healthy(remote.DirGet)
-		})
+		untilClock(t, "put re-admitted", 4*probeInterval, func() bool { return r.f.Healthy(remote.DirPut) })
 		got = read()
 		if !slices.Equal(names(got), []string{"store_get_unhealthy"}) {
 			t.Fatalf("get-unhealthy store: conditions %q, want [store_get_unhealthy]", names(got))
@@ -199,8 +197,8 @@ func TestStoreHealthRaisesEachDirectionWhileUnhealthy(t *testing.T) {
 		if got := read(); len(got) != 0 {
 			t.Fatalf("after Remove: conditions %q, want none", names(got))
 		}
-		if got := src.Conditions(nil); len(got) != 1 {
-			t.Fatalf("the source itself after Remove: conditions %q, want the get condition", names(got))
+		if got := src.Conditions(nil); !slices.Equal(names(got), []string{"store_get_unhealthy"}) {
+			t.Fatalf("the source itself after Remove: conditions %q, want [store_get_unhealthy]", names(got))
 		}
 
 		undoGet()

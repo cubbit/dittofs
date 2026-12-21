@@ -214,12 +214,15 @@ var storeConditions = [...]struct {
 //
 // Any open flow on a store reports that store's health, so the caller picks
 // one per store and names the store's subject, of scope health.ScopeStore, so
-// the store's shares inherit the condition (RFC 25 §3.9). The conditions carry
+// the store's shares inherit the condition (RFC 25 §3.9), and with the store's
+// name as its ID, as Materials names it, so a store's conditions share one
+// subject. The conditions carry
 // the flow's Health error as their cause. stores is ranged again at every
 // evaluation, on the evaluator's goroutine, so it must be safe to range while
 // the node changes its stores. Each flow it yields must be open on a syncer
 // not closed: a closed syncer's health stays as it was when its probes
-// stopped, so remove the source before closing the syncer.
+// stopped, so remove the source before closing the syncer; an evaluation
+// already under way at Remove may still report its conditions once.
 func StoreHealth(stores iter.Seq2[health.Subject, syncer.Flow]) health.Source {
 	return &storeHealth{stores}
 }
