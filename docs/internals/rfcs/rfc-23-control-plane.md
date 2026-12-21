@@ -1084,10 +1084,10 @@ them and decides nothing about identity:
   signs in over no file protocol ([RFC 18 §8](rfc-18-identity.md#8.%20Management-API%20users));
 - **remap** the directory principals' uids and gids with the `remap-ids`
   operation, taking the installation right, an `admin`'s, and `dry_run`. Its
-  runner rewrites each directory principal whose entry holds no `uidNumber` or
-  `gidNumber` and whose stored uid or gid differs from the ID
-  [RFC 18 §4.7](rfc-18-identity.md#4.7%20Algorithmic%20ID%20mapping)'s
-  scheme gives under the current `identity.id_mapping`, one principal per
+  runner rewrites each directory principal whose stored uid or gid differs
+  from the number the current scheme of `identity.id_mapping` gives it
+  ([RFC 18 §4.7](rfc-18-identity.md#4.7%20ID%20schemes%20and%20algorithmic%20ID%20mapping)),
+  where it gives one, allocating none, one principal per
   transaction, re-reading the record and the number's holder in it; a number
   another principal holds is left as it is. Its result lists each principal
   rewritten, with its old and new number, and each left because the number is
@@ -1271,7 +1271,7 @@ this table is all of them:
 | `join-domain` | installation | `admin` | yes | §3.5, [RFC 18 §3.5](rfc-18-identity.md#3.5%20NTLMv2) |
 | `rotate-machine-password` | installation | `admin` | yes | §3.5, [RFC 18 §3.5](rfc-18-identity.md#3.5%20NTLMv2) |
 | `leave-domain` | installation | `admin` | yes | §3.5, [RFC 18 §3.5](rfc-18-identity.md#3.5%20NTLMv2) |
-| `remap-ids` | installation | `admin` | yes | §3.5, [RFC 18 §4.7](rfc-18-identity.md#4.7%20Algorithmic%20ID%20mapping) |
+| `remap-ids` | installation | `admin` | yes | §3.5, [RFC 18 §4.7](rfc-18-identity.md#4.7%20ID%20schemes%20and%20algorithmic%20ID%20mapping) |
 | `cancel` | operation | the role that may start its kind | no | §4.6 |
 
 `decommission` marks the node record decommissioned, never deleting it, and
