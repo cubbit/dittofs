@@ -28,9 +28,9 @@ func TestRun(t *testing.T) {
 	})
 }
 
-// The suite over Limited, its limits but Age half the backend's, so every
-// size limit case that refuses is refused by Limited, not by the backend
-// beneath it.
+// The suite over Limited, its size limits at most half the backend's, so
+// every size limit case that refuses is refused by Limited, not by the
+// backend beneath it. Age stays the backend's.
 func TestLimited(t *testing.T) {
 	kvtest.Run(t, func(t *testing.T) kv.KV {
 		s, err := badgerkv.Open(badgerkv.Options{MemTableSize: 8 << 20})
