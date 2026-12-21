@@ -54,12 +54,6 @@ const (
 // it pages, and the floor series say why. Overturned by a caller whose
 // deadline is shorter than a healthy store's call, or by a floor refusal
 // that pages while the store still serves.
-//
-// ponytail: only a call that ends is seen. FoundationDB ends a call at its
-// caller's deadline, so a store that answers nothing shows as failures; a
-// Badger call reads no context, so a stalled commit or sync ends no call and
-// raises nothing. Count a call still running past failingFor as failing when
-// a stall on Badger must raise the condition too.
 func kvFailure(d kv.Done) bool {
 	return d.Failed && !errors.Is(d.Err, kv.ErrConflict) && !errors.Is(d.Err, kv.ErrTooLarge)
 }
@@ -95,6 +89,10 @@ type storeHealth struct {
 	elapsed             func() time.Duration
 	attempts, conflicts atomic.Int64
 
+	// The updates outstanding, when the count last left zero, and when the
+	// latest returned, each time on elapsed.
+	updates, busySince, returned atomic.Int64
+
 	mu          sync.Mutex
 	since, last time.Duration // the current run of failures: its first and its latest
 	failures    uint64        // the run's failures; zero before the first
@@ -106,10 +104,26 @@ func newStoreHealth(elapsed func() time.Duration) *storeHealth {
 	return &storeHealth{elapsed: elapsed, open: window{at: elapsed()}}
 }
 
+// errStalled is the cause of metadata_store_unhealthy raised for updates
+// that have not returned.
+var errStalled = errors.New("the store's KV updates have not returned")
+
+// begin counts one update outstanding.
+func (h *storeHealth) begin() {
+	if h.updates.Load() == 0 {
+		h.busySince.Store(int64(h.elapsed()))
+	}
+	h.updates.Add(1)
+}
+
 // done counts one transaction, reporting whether it failed.
 func (h *storeHealth) done(d kv.Done) bool {
 	h.attempts.Add(int64(d.Attempts))
 	h.conflicts.Add(int64(d.Conflicts))
+	if d.Update {
+		h.returned.Store(int64(h.elapsed()))
+		h.updates.Add(-1)
+	}
 	if !kvFailure(d) {
 		return false
 	}
@@ -126,7 +140,8 @@ func (h *storeHealth) done(d kv.Done) bool {
 
 // Conditions appends the store's conditions, each on the node's scope with
 // no ID, which the node fills in: metadata_store_unhealthy while its KV calls
-// have failed for failingFor, and metadata_store_degraded while its last
+// have failed for failingFor, or while an update has been outstanding for
+// failingFor with none returning, and metadata_store_degraded while its last
 // whole conflict window crossed the conflict ratio. A store opened without
 // Metrics measures nothing and appends none.
 //
@@ -145,9 +160,22 @@ func (h *storeHealth) conditions(dst []health.Condition) []health.Condition {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	node := health.Subject{Scope: health.ScopeNode}
-	if h.failures > 0 && now-h.last <= failingFor && h.last-h.since >= failingFor {
+	// decision: a call that has not returned is seen as RFC 8 §11.2's
+	// self-fence sees a write outstanding: an update is outstanding and
+	// failingFor has passed since the later of the last update's return and
+	// the count leaving zero. A Badger call reads no context, so a commit or
+	// sync that stalls ends no call and would otherwise raise nothing. Reads
+	// are left out: a View's time includes its caller's between records, and
+	// a long scan is no stall. Overturned by a stall that holds one update
+	// while others return, which this does not see.
+	stalled := time.Duration(max(h.returned.Load(), h.busySince.Load()))
+	switch {
+	case h.failures > 0 && now-h.last <= failingFor && h.last-h.since >= failingFor:
 		dst = append(dst, health.Condition{Name: conditionUnhealthy, Subject: node, Cause: h.cause,
 			Detail: fmt.Sprintf("the store's KV calls have failed for %v: %d failures", h.last-h.since, h.failures)})
+	case h.updates.Load() > 0 && now-stalled >= failingFor:
+		dst = append(dst, health.Condition{Name: conditionUnhealthy, Subject: node, Cause: errStalled,
+			Detail: fmt.Sprintf("no KV update has returned for %v with %d outstanding", now-stalled, h.updates.Load())})
 	}
 	if now-h.open.at >= conflictWindow {
 		attempts, conflicts := h.attempts.Load(), h.conflicts.Load()

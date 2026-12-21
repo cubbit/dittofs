@@ -2981,9 +2981,17 @@ violation found by audit are `Error` with the entity ID. Each such event carries
     its caller's deadline counts, since the store keeps no bound of its own,
     and so does a commit the embedded store refuses below its free-space floor:
     a store refusing every write is not serving.
-    Only FoundationDB ends a call at its caller's deadline, so there a store
-    that answers nothing shows as failures; an embedded store's call reads no
-    context, so a stalled commit or sync there ends no call and raises nothing.
+    It is raised too while a write transaction is outstanding and 30 s have
+    passed since the later of the last one's return and the moment one became
+    outstanding with none before, as the engine's self-fence counts a write
+    outstanding ([RFC 8 §11.2](rfc-8-engine.md#11.2%20Every%20condition%20in%20RFC%200%20%C2%A710%20has%20its%20engine%20behaviour%20here)),
+    and cleared once one returns: an embedded store's call reads no context,
+    so a stalled commit or sync there ends no call and shows only as
+    outstanding. A read is not counted outstanding, since its time includes
+    its caller's between records. Unlike the self-fence, a call its caller's
+    deadline cut still counts as a failure: FoundationDB ends a call at that
+    deadline, so a store there that answers nothing ends each call before it
+    has been outstanding for 30 s and shows only as failures.
     The format record is read only by `Open`, which refuses a store whose record
     cannot be read, so the node's `New` fails and no node serves over it
     ([RFC 23 §2.2](rfc-23-control-plane.md#2.2%20Start%20and%20stop), step 1):

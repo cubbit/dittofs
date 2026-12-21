@@ -141,6 +141,7 @@ func TestCountingCountsReadCalls(t *testing.T) {
 // lastDone is an Observer keeping the last transaction's report.
 type lastDone struct{ done kv.Done }
 
+func (*lastDone) Begin()                      {}
 func (*lastDone) Call(kv.Call, time.Duration) {}
 func (l *lastDone) Done(d kv.Done)            { l.done = d }
 

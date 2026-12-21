@@ -1766,7 +1766,7 @@
     {
       "type": "timeseries",
       "title": "KV failures",
-      "description": "Transactions per second the KV failed (dittofs_metadata_kv_failures_total): ended on an error of the backend's, a refused commit below the floor included, and not on the transaction's own error, a conflict, a cancelled context or a transaction past the limits. The store raises metadata_store_unhealthy once failures have gone on for 30 s, each within 30 s of the one before, and clears it 30 s after the last (RFC 16 \u00a78.3); GET /api/v1/health names it.",
+      "description": "Transactions per second the KV failed (dittofs_metadata_kv_failures_total): ended on an error of the backend's, a refused commit below the floor included, and not on the transaction's own error, a conflict, a cancelled context or a transaction past the limits. The store raises metadata_store_unhealthy once failures have gone on for 30 s, each within 30 s of the one before, and clears it 30 s after the last, and also while an update has been outstanding for 30 s with none returning, which this panel does not show (RFC 16 \u00a78.3); GET /api/v1/health names it.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"

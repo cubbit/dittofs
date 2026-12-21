@@ -172,6 +172,8 @@ func newStoreMetrics(reg *metrics.Registry, lim kv.TxnLimits, format uint64, h *
 	return m
 }
 
+func (m *storeMetrics) Begin() { m.health.begin() }
+
 func (m *storeMetrics) Call(c kv.Call, d time.Duration) { m.calls[c].Observe(d.Seconds()) }
 
 func (m *storeMetrics) Done(d kv.Done) {

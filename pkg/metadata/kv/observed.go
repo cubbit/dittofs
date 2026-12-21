@@ -26,9 +26,12 @@ var callNames = [NumCalls]string{"get", "get_many", "scan", "before", "versions"
 // String is the call's metric label.
 func (c Call) String() string { return callNames[c] }
 
-// Observer is told what an Observed KV's transactions did. Both methods are
+// Observer is told what an Observed KV's transactions did. Every method is
 // called from the transaction's goroutine, so they must not block.
 type Observer interface {
+	// Begin is one Update starting, before the backend is called; its Done
+	// follows once it returns.
+	Begin()
 	// Call is one backend call's duration. A Scan's excludes the time the
 	// caller spent between records.
 	Call(c Call, d time.Duration)
@@ -120,6 +123,7 @@ func (x *observedTxn) conflicts(err error) int {
 
 func (o *Observed) Update(ctx context.Context, fn func(Txn) error) error {
 	x := &observedTxn{last: tally{obs: o.Observer}, fn: fn}
+	o.Observer.Begin()
 	err := o.KV.Update(ctx, x.attempt)
 	if !x.ended.IsZero() {
 		o.Observer.Call(CallCommit, time.Since(x.ended))
