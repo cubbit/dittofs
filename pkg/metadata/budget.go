@@ -43,10 +43,11 @@ type Budget = entity.Budget
 
 // The per-item keys of Budget, as commitBlock writes them at their worst.
 const (
-	budgetNewRef   = 4 // the ref, its reverse key, its chunk record written twice
-	budgetReplaced = 7 // the ref and reverse key deleted, two pieces and theirs, the chunk record
-	budgetBlock    = 3 // the intent's delete, the block record, its GC index key
-	budgetFile     = 1 // the offload fence
+	refKeys        = 2                       // a ref and its reverse key, written or deleted
+	budgetNewRef   = 4                       // the ref, its reverse key, its chunk record written twice
+	budgetReplaced = refKeys + 1 + 2*refKeys // the ref and reverse key deleted, the chunk record, two pieces and theirs
+	budgetBlock    = 3                       // the intent's delete, the block record, its GC index key
+	budgetFile     = 1                       // the offload fence
 	// floorKeys bounds the keys the commit of one 1-byte chunk in a block of
 	// its own writes, RFC 6's floor: one new ref, which lands inside one
 	// existing ref and splits it, one block and one file. A larger chunk, or

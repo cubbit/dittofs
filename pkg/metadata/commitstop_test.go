@@ -9,6 +9,11 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 )
 
+// fc is a file's share of a commit: its refs, in this fixture's share.
+func (f *cfix) fc(file entity.FileID, refs ...entity.ChunkRef) FileCommit {
+	return FileCommit{Share: f.share, File: file, Refs: refs}
+}
+
 // zeroRef is a zero ref over [off, off+length) at version v.
 func zeroRef(off, length int64, v uint64) entity.ChunkRef {
 	return entity.ChunkRef{Offset: off, Length: length, Oldest: entity.VersionOf(v), Newest: entity.VersionOf(v)}
@@ -29,12 +34,9 @@ func runZeroRefCommit(t *testing.T, open func(testing.TB) kv.KV) {
 	zero := func(files ...FileCommit) (CommitResult, error) {
 		return f.s.Content().Commit(ctx, BlockCommit{Namespace: f.ns, Files: files})
 	}
-	one := func(file entity.FileID, refs ...entity.ChunkRef) FileCommit {
-		return FileCommit{Share: f.share, File: file, Refs: refs}
-	}
 
 	counts.TakeUpdates()
-	res, err := zero(one(file, zeroRef(0, mib, 2)))
+	res, err := zero(f.fc(file, zeroRef(0, mib, 2)))
 	if err != nil {
 		t.Fatalf("zero-ref commit: %v", err)
 	}
@@ -65,9 +67,9 @@ func runZeroRefCommit(t *testing.T, open func(testing.TB) kv.KV) {
 		what string
 		bc   BlockCommit
 	}{
-		{"carrying a chunk", BlockCommit{Namespace: f.ns, Chunks: carry(chunk(2)), Files: []FileCommit{one(file, zeroRef(0, mib, 3))}}},
-		{"carrying a data ref", BlockCommit{Namespace: f.ns, Files: []FileCommit{one(file, ref(0, mib, a, 3, 3))}}},
-		{"naming a file twice", BlockCommit{Namespace: f.ns, Files: []FileCommit{one(file, zeroRef(0, 1, 3)), one(file, zeroRef(1, 1, 3))}}},
+		{"carrying a chunk", BlockCommit{Namespace: f.ns, Chunks: carry(chunk(2)), Files: []FileCommit{f.fc(file, zeroRef(0, mib, 3))}}},
+		{"carrying a data ref", BlockCommit{Namespace: f.ns, Files: []FileCommit{f.fc(file, ref(0, mib, a, 3, 3))}}},
+		{"naming a file twice", BlockCommit{Namespace: f.ns, Files: []FileCommit{f.fc(file, zeroRef(0, 1, 3)), f.fc(file, zeroRef(1, 1, 3))}}},
 	} {
 		if _, err := f.s.Content().Commit(ctx, c.bc); !errors.Is(err, ErrInconsistent) {
 			t.Errorf("zero-ref commit %s: %v, want ErrInconsistent", c.what, err)
@@ -84,7 +86,7 @@ func runZeroRefCommit(t *testing.T, open func(testing.TB) kv.KV) {
 		t.Fatalf("Abandon: %v", err)
 	}
 	if _, err := f.s.Content().Commit(ctx, BlockCommit{Namespace: f.ns, Name: name, Chunks: carry(chunk(3)),
-		Files: []FileCommit{one(file, ref(0, mib, chunk(3), 4, 4))}}); !errors.Is(err, ErrNoIntent) {
+		Files: []FileCommit{f.fc(file, ref(0, mib, chunk(3), 4, 4))}}); !errors.Is(err, ErrNoIntent) {
 		t.Errorf("commit after Abandon: %v, want ErrNoIntent", err)
 	}
 }
@@ -95,27 +97,25 @@ func TestCommitStopsAtK(t *testing.T) { localBackends(t, runCommitStopsAtK) }
 // the leading files that still fit, names only those, and writes at most K
 // keys; a zero-ref commit stops the same way.
 func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
-	const k = 18 // a block and three files of one new ref each: 3 + 3 × (1 + 4)
 	_, fixed, _ := worstCosts()
-	db := open(t)
-	lim := db.Limits()
-	lim.TxnEntries = len(fixed) + k
-	counts := &kv.Counting{KV: limitsKV{KV: db, lim: lim}}
-	f := newContentFixOn(t, counts, nil)
 	ctx := context.Background()
-	b := f.s.Content().Budget()
-	if b.K != k {
-		t.Fatalf("Budget().K = %d, want %d", b.K, k)
-	}
-	if plan := b.Block + 3*(b.File+b.NewRef); plan != k {
-		t.Fatalf("the three files' plan charges %d keys, want K %d", plan, k)
-	}
-	one := func(file entity.FileID, refs ...entity.ChunkRef) FileCommit {
-		return FileCommit{Share: f.share, File: file, Refs: refs}
+	// at opens a store whose K is k, through a backend reporting a smaller
+	// entry limit, and counts its transactions.
+	at := func(k int) (*cfix, *kv.Counting) {
+		t.Helper()
+		db := open(t)
+		lim := db.Limits()
+		lim.TxnEntries = len(fixed) + k
+		counts := &kv.Counting{KV: limitsKV{KV: db, lim: lim}}
+		f := newContentFixOn(t, counts, nil)
+		if got := f.s.Content().Budget().K; got != k {
+			t.Fatalf("Budget().K = %d, want %d", got, k)
+		}
+		return f, counts
 	}
 	// commit intends a block carrying chunks and commits it with files,
 	// returning its result and the most keys its transaction wrote.
-	commit := func(what string, chunks []ChunkAt, files ...FileCommit) (CommitResult, int, error) {
+	commit := func(f *cfix, counts *kv.Counting, what string, chunks []ChunkAt, files ...FileCommit) (CommitResult, int, error) {
 		t.Helper()
 		name := f.name()
 		if err := f.s.Content().Intend(ctx, f.ns, name, Intent{Domain: DomainShard}); err != nil {
@@ -124,10 +124,42 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 		counts.TakeUpdates()
 		res, err := f.s.Content().Commit(ctx, BlockCommit{Namespace: f.ns, Name: name, Size: mib, Chunks: chunks, Files: files})
 		w := counts.TakeUpdates().MostWrites
-		if err == nil && w > k {
+		if k := f.s.Content().Budget().K; err == nil && w > k {
 			t.Errorf("%s wrote %d keys, want at most K %d", what, w, k)
 		}
 		return res, w, err
+	}
+	// pads are files the commit writes only the fence of: each costs one key,
+	// charged and written.
+	pads := func(f *cfix, n int) []FileCommit {
+		var out []FileCommit
+		for range n {
+			out = append(out, f.fc(f.file(mib)))
+		}
+		return out
+	}
+	// holes records pending removals of each extent, newer than every ref
+	// written yet, each at a version of its own.
+	holes := func(f *cfix, file entity.FileID, from uint64, es ...entity.Extent) {
+		t.Helper()
+		if err := f.s.kv.Update(ctx, func(tx kv.Txn) error {
+			for i, e := range es {
+				m := entity.Removal{Version: entity.VersionOf(from + uint64(i)), Extent: e, Kind: entity.RemoveDeallocate}
+				if err := putRemoval(tx, f.share, file, m); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	const k = 18 // a block and three files of one new ref each: 3 + 3 × (1 + 4)
+	f, counts := at(k)
+	b := f.s.Content().Budget()
+	if plan := b.Block + 3*(b.File+b.NewRef); plan != k {
+		t.Fatalf("the three files' plan charges %d keys, want K %d", plan, k)
 	}
 
 	f1, f2, f3 := f.file(mib), f.file(mib), f.file(mib)
@@ -137,8 +169,8 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 	f.commit(f2, carry(x), ref(0, mib, x, 1, 1))
 
 	c1, c2, c3 := chunk(1), chunk(2), chunk(3)
-	res, _, err := commit("a commit over K", carry(c1, c2, c3),
-		one(f1, ref(0, mib, c1, 2, 2)), one(f2, ref(0, mib, c2, 2, 2)), one(f3, ref(0, mib, c3, 2, 2)))
+	res, _, err := commit(f, counts, "a commit over K", carry(c1, c2, c3),
+		f.fc(f1, ref(0, mib, c1, 2, 2)), f.fc(f2, ref(0, mib, c2, 2, 2)), f.fc(f3, ref(0, mib, c3, 2, 2)))
 	if err != nil {
 		t.Fatalf("commit over K: %v", err)
 	}
@@ -161,19 +193,9 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 	// keys for the cut, and the file passes K.
 	fm, m := f.file(mib), chunk(30)
 	f.commit(fm, carry(m), ref(0, mib, m, 1, 1))
-	if err := f.s.kv.Update(ctx, func(tx kv.Txn) error {
-		for i, off := range []int64{100, 300, 500} {
-			hole := entity.Removal{Version: entity.VersionOf(uint64(5 + i)), Extent: entity.ExtentOf(off, off+100), Kind: entity.RemoveDeallocate}
-			if err := putRemoval(tx, f.share, fm, hole); err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	holes(f, fm, 5, entity.ExtentOf(100, 200), entity.ExtentOf(300, 400), entity.ExtentOf(500, 600))
 	nc := chunk(31)
-	res, _, err = commit("a cut of many pieces", carry(nc), one(fm, ref(mib/2, 1, nc, 8, 8)))
+	res, _, err = commit(f, counts, "a cut of many pieces", carry(nc), f.fc(fm, ref(mib/2, 1, nc, 8, 8)))
 	if err != nil {
 		t.Fatalf("commit of a cut of many pieces: %v", err)
 	}
@@ -184,26 +206,66 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 		t.Errorf("refs of the file with removals = %+v, want M's, untouched", r)
 	}
 
+	// A new ref older than two removals inside it is written as three refs,
+	// each charged: 12 keys, which after eight fences pass K.
+	fs := f.file(mib)
+	holes(f, fs, 5, entity.ExtentOf(100, 200), entity.ExtentOf(300, 400))
+	ns := chunk(32)
+	res, _, err = commit(f, counts, "a ref split by removals", carry(ns), append(pads(f, 8), f.fc(fs, ref(0, 1000, ns, 4, 4)))...)
+	if err != nil {
+		t.Fatalf("commit of a ref split by removals: %v", err)
+	}
+	if len(res) != 0 || len(f.refs(fs)) != 0 {
+		t.Errorf("commit of a ref split by removals reported %v, refs %+v, want neither: the file passes K", res, f.refs(fs))
+	}
+
+	// A ref of a chunk the block does not carry, whose record names a
+	// retired block, resurrects it: a key more than NewRef, which passes K
+	// after the adopting file and five fences.
+	w, c := chunk(60), chunk(61)
+	f.commit(f.file(mib), carry(w, c), ref(0, mib, w, 1, 1)) // C's record names a live block, with no count
+	fu, u := f.file(mib), chunk(62)
+	ub, _ := f.commit(fu, carry(u), ref(0, mib, u, 1, 1))
+	if _, err := f.s.Content().Commit(ctx, BlockCommit{Namespace: f.ns, Files: []FileCommit{f.fc(fu, zeroRef(0, mib, 2))}}); err != nil {
+		t.Fatal(err)
+	}
+	if blk, _ := f.block(ub); blk.State != entity.BlockRetired {
+		t.Fatalf("U after its last ref went = %+v, want retired", blk)
+	}
+	fa, fv := f.file(mib), f.file(mib)
+	files := append(append([]FileCommit{f.fc(fa, ref(0, mib, c, 1, 1))}, pads(f, 5)...), f.fc(fv, ref(0, mib, u, 1, 1)))
+	res, _, err = commit(f, counts, "a ref resurrecting a block", carry(c), files...)
+	if err != nil {
+		t.Fatalf("commit of a ref resurrecting a block: %v", err)
+	}
+	if len(res) != 1 || len(res[fa]) != 1 {
+		t.Errorf("commit of a ref resurrecting a block reported %v, want the adopting file only", res)
+	}
+	if blk, _ := f.block(ub); blk.State != entity.BlockRetired {
+		t.Errorf("U after a commit that left its ref out = %+v, want retired", blk)
+	}
+	f.checkCounts()
+
 	// A block whose own keys pass K is refused before it writes anything.
 	var many []entity.ChunkHash
 	for i := range k - b.Block + 1 {
 		many = append(many, chunk(byte(40+i)))
 	}
-	if _, w, err := commit("a block over K", carry(many...)); !errors.Is(err, ErrLimits) || w != 0 {
+	if _, w, err := commit(f, counts, "a block over K", carry(many...)); !errors.Is(err, ErrLimits) || w != 0 {
 		t.Errorf("commit of a block of %d chunks: %v, %d keys written, want ErrLimits and none", len(many), err, w)
 	}
 
 	// Zero refs over three files with a data ref each: one file costs
 	// File + NewRef + Replaced, 12 keys, so only the first fits K.
 	z := []entity.FileID{f.file(mib), f.file(mib), f.file(mib)}
-	var files []FileCommit
+	var zs []FileCommit
 	for i, id := range z {
 		h := chunk(byte(20 + i))
 		f.commit(id, carry(h), ref(0, mib, h, 1, 1))
-		files = append(files, one(id, zeroRef(0, mib, 2)))
+		zs = append(zs, f.fc(id, zeroRef(0, mib, 2)))
 	}
 	counts.TakeUpdates()
-	res, err = f.s.Content().Commit(ctx, BlockCommit{Namespace: f.ns, Files: files})
+	res, err = f.s.Content().Commit(ctx, BlockCommit{Namespace: f.ns, Files: zs})
 	if err != nil {
 		t.Fatalf("zero-ref commit over K: %v", err)
 	}
@@ -219,4 +281,26 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 		}
 	}
 	f.checkCounts()
+
+	// Two refs of one file cut one existing ref E, whose rest two removals
+	// split: the second ref meets three pieces the first cut left, each a
+	// ref to delete. The commit writes 32 keys and is charged 34, so it
+	// stops at K 31 and applies at K 34.
+	for _, c := range []struct {
+		k       int
+		applied bool
+	}{{31, false}, {34, true}} {
+		f, counts := at(c.k)
+		fe, e, a, b := f.file(mib), chunk(70), chunk(71), chunk(72)
+		f.commit(fe, carry(e), ref(0, 100, e, 1, 1))
+		holes(f, fe, 2, entity.ExtentOf(40, 45), entity.ExtentOf(60, 65))
+		res, _, err := commit(f, counts, "two cuts of one ref", carry(a, b), f.fc(fe, ref(10, 10, a, 5, 5), ref(30, 60, b, 5, 5)))
+		if err != nil {
+			t.Fatalf("K %d: commit of two cuts of one ref: %v", c.k, err)
+		}
+		if got := len(res[fe]) > 0; got != c.applied {
+			t.Errorf("K %d: commit of two cuts of one ref reported %v, want applied %v", c.k, res, c.applied)
+		}
+		f.checkCounts()
+	}
 }
