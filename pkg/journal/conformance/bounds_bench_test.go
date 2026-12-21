@@ -35,6 +35,16 @@ func newSyncBoundTrace() *syncBoundTrace {
 	return &syncBoundTrace{done: make(chan time.Duration, 1)}
 }
 
+func (t *syncBoundTrace) reset() {
+	for {
+		select {
+		case <-t.done:
+		default:
+			return
+		}
+	}
+}
+
 func (t *syncBoundTrace) tracer(ctx context.Context, op journal.SpanOp, _ ...slog.Attr) (context.Context, func(error)) {
 	if op != journal.SpanSync {
 		return ctx, nil
@@ -71,6 +81,7 @@ func BenchmarkJ1_SyncBound(b *testing.B) {
 	for iter := range b.N {
 		off := int64(iter) * int64(len(p))
 		before := j.Stats().Counters.Syncs
+		tr.reset()
 		if _, err := h.WriteAt(b.Context(), id, off, p, 0); err != nil {
 			b.Fatalf("bench: write at %d: %v", off, err)
 		}

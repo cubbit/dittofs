@@ -251,20 +251,33 @@ func jbOpenVersion(b *testing.B, streams int, version uint16) (string, *journal.
 func jbOpenWith(b *testing.B, streams int, segCap int64, version uint16, extra ...journal.Option) (string, *journal.Journal, *journal.Handle, journaltest.SparesWait) {
 	b.Helper()
 
+	settings := journal.Settings{Streams: streams}
+	journaltest.SetSegmentCap(&settings, segCap)
+	if version != 0 {
+		extra = append([]journal.Option{journal.WithFormatVersion(version)}, extra...)
+	}
+	return jbOpenSettings(b, settings, extra...)
+}
+
+// jbOpenSettings opens a journal from settings in a fresh directory under
+// the bench root, applies extra options after the ones every row takes, sets
+// the version limit, waits for its spare pool to settle and returns the
+// directory, journal, share handle and pool wait. A journal with a capacity
+// maximum settles by its own wait, since its refusals are part of the shape.
+func jbOpenSettings(b *testing.B, settings journal.Settings, extra ...journal.Option) (string, *journal.Journal, *journal.Handle, journaltest.SparesWait) {
+	b.Helper()
+
 	dir := filepath.Join(jbBase(b), "journal")
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		b.Fatalf("bench: journal directory: %v", err)
 	}
-	settings := journal.Settings{Streams: streams}
-	journaltest.SetSegmentCap(&settings, segCap)
+	streams := settings.Streams
+	segCap := journal.SegmentCapOf(settings)
 	var pool journaltest.SparesWait
 	opts := []journal.Option{
 		journal.WithClock(jbClock{origin: time.Now()}),
 		journal.WithSettings(settings),
 		journaltest.WithSparesReady(&pool),
-	}
-	if version != 0 {
-		opts = append(opts, journal.WithFormatVersion(version))
 	}
 	opts = append(opts, extra...)
 	ctx := b.Context()
@@ -291,19 +304,32 @@ func jbOpenWith(b *testing.B, streams int, segCap int64, version uint16, extra .
 	// footprint is its spares alone: the content target's one per stream and
 	// the pool's one opening spare, which the first stream's first segment
 	// takes, the headroom's one per stream and the reserve's one at the
-	// default settings.
-	deadline := time.Now().Add(30 * time.Minute)
-	want := int64(2*streams+2) * segCap
-	for {
+	// default settings. A capped journal may never hold that footprint, so
+	// there one wait of the pool to its own target is all the readiness the
+	// cage rows can ask: their own refusals are part of the shape.
+	if settings.MaxBytes <= 0 {
+		deadline := time.Now().Add(30 * time.Minute)
+		want := int64(2*streams+2) * segCap
+		for {
+			st := j.Stats()
+			if st.Spares >= streams+1 && st.RepackReserveBytes >= segCap && st.UsedBytes >= want {
+				break
+			}
+			if time.Now().After(deadline) {
+				b.Fatalf("bench: the pool made %d of %d spares and reserve %d of %d bytes, footprint %d of %d",
+					st.Spares, streams+1, st.RepackReserveBytes, segCap, st.UsedBytes, want)
+			}
+			time.Sleep(time.Millisecond)
+		}
+	} else {
+		if wait := pool.WaitSpares(b.Context()); wait != nil {
+			b.Logf("bench: the capped pool's wait ended: %v", wait)
+		}
+		// The cage rows read their own starting footprint, for a refusal
+		// against the journal maximum is judged against where the pool held
+		// the journal at before the row's own load began.
 		st := j.Stats()
-		if st.Spares >= streams+1 && st.RepackReserveBytes >= segCap && st.UsedBytes >= want {
-			break
-		}
-		if time.Now().After(deadline) {
-			b.Fatalf("bench: the pool made %d of %d spares and reserve %d of %d bytes, footprint %d of %d",
-				st.Spares, streams+1, st.RepackReserveBytes, segCap, st.UsedBytes, want)
-		}
-		time.Sleep(time.Millisecond)
+		b.Logf("bench: the cage holds %d of %d bytes, %d spares, reserve %d", st.UsedBytes, st.MaxBytes, st.Spares, st.RepackReserveBytes)
 	}
 
 	h, err := j.Share(journaltest.Tag(0), 0, journal.Version{})
@@ -316,76 +342,17 @@ func jbOpenWith(b *testing.B, streams int, segCap int64, version uint16, extra .
 
 // jbOpenCapped is jbOpen with the journal itself and its directory answered,
 // under a segment cap override and an optional capacity maximum: maxBytes
-// zero keeps the settings' own. It waits for the pool's first spares to
-// settle, capped journals by their own wait as their refusals are part of the
-// shape, and returns the journal, the share's handle and the benchmark sink.
+// zero keeps the settings' own. It returns the journal, the directory and the
+// benchmark sink.
 func jbOpenCapped(b *testing.B, streams int, segCap, maxBytes int64) (dir string, j *journal.Journal, sink jbJournal) {
 	b.Helper()
 
-	root := jbBase(b)
-	dir = filepath.Join(root, fmt.Sprintf("journal-%d", time.Now().UnixNano()))
-	if err := os.Mkdir(dir, 0o700); err != nil {
-		b.Fatalf("bench: journal directory: %v", err)
-	}
 	settings := journal.Settings{Streams: streams}
 	journaltest.SetSegmentCap(&settings, segCap)
 	if maxBytes > 0 {
 		settings.MaxBytes = maxBytes
 	}
-	var pool journaltest.SparesWait
-	opts := []journal.Option{
-		journal.WithClock(jbClock{origin: time.Now()}),
-		journal.WithSettings(settings),
-		journaltest.WithSparesReady(&pool),
-	}
-	ctx := b.Context()
-	id, err := journal.Init(ctx, dir, jbInstall, opts...)
-	if err != nil {
-		b.Fatalf("bench: journal init: %v", err)
-	}
-	j, err = journal.Open(ctx, dir, journal.Version{}, id, nil, opts...)
-	if err != nil {
-		b.Fatalf("bench: journal open: %v", err)
-	}
-	b.Cleanup(func() { _ = j.Close() })
-	if err := j.SetVersionLimit(journal.Version{Counter: 1 << 62}); err != nil {
-		b.Fatalf("bench: version limit: %v", err)
-	}
-	// The pool gate jbOpen waits by: a write that rolls before the pool
-	// refilled is refused for a spare, and these rows build their files
-	// before the timer, untimed, but must not refuse for one the pool has
-	// yet to make. A capped journal may never hold the gate's footprint, so
-	// there one wait of the pool to its own target is all the readiness the
-	// cage rows can ask: their own refusals are part of the shape.
-	if maxBytes <= 0 {
-		deadline := time.Now().Add(30 * time.Minute)
-		want := int64(2*streams+2) * segCap
-		for {
-			st := j.Stats()
-			if st.Spares >= streams+1 && st.RepackReserveBytes >= segCap && st.UsedBytes >= want {
-				break
-			}
-			if time.Now().After(deadline) {
-				b.Fatalf("bench: the pool made %d of %d spares and reserve %d of %d bytes, footprint %d of %d",
-					st.Spares, streams+1, st.RepackReserveBytes, segCap, st.UsedBytes, want)
-			}
-			<-time.After(time.Millisecond)
-		}
-	} else if wait := pool.WaitSpares(b.Context()); wait != nil {
-		b.Logf("bench: the capped pool's wait ended: %v", wait)
-	}
-	// The cage rows read their own starting footprint, for a refusal against
-	// the journal maximum is judged against where the pool held the journal
-	// at before the row's own load began.
-	if maxBytes > 0 {
-		st := j.Stats()
-		b.Logf("bench: the cage holds %d of %d bytes, %d spares, reserve %d", st.UsedBytes, st.MaxBytes, st.Spares, st.RepackReserveBytes)
-	}
-	h, err := j.Share(journaltest.Tag(0), 0, journal.Version{})
-	if err != nil {
-		b.Fatalf("bench: share: %v", err)
-	}
-	b.Cleanup(func() { _ = h.Close() })
+	dir, j, h, pool := jbOpenSettings(b, settings)
 	return dir, j, jbJournal{b: b, h: h, pool: pool, refused: new(atomic.Int64)}
 }
 

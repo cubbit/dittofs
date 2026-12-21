@@ -127,9 +127,8 @@ func BenchmarkJ1_OverCapacity(b *testing.B) {
 
 // jbReclaimCapacity simulates the engine's answer to a full journal: it
 // offers the file's dirty content, reads every offered extent, reports it
-// offloaded, releases it, and repacks passes until nothing more frees. The
-// headroom's own refusals of the offload append are tolerated, as the engine
-// drops them; a release or repack error fails the row.
+// offloaded, releases it, and repacks passes until nothing more frees. A
+// failed offer, report, release or repack fails the row.
 func jbReclaimCapacity(b *testing.B, j *journal.Journal, h *journal.Handle, id journal.FileID, through journal.Version, limit, budget int64, scratch []byte) {
 	b.Helper()
 
@@ -150,7 +149,7 @@ func jbReclaimCapacity(b *testing.B, j *journal.Journal, h *journal.Handle, id j
 		}
 		return report(offered)
 	})
-	if err != nil && !errors.Is(err, journal.ErrNoSpace) {
+	if err != nil {
 		b.Fatalf("bench: offload for reclaim: %v", err)
 	}
 	if len(offered) == 0 {
