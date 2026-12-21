@@ -14,16 +14,18 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 )
 
-// shareNamespace is the share's first namespace, the one its blocks live in.
+// shareNamespace is the namespace at the share's write generation, the one
+// its new blocks are put in.
 func shareNamespace(t testing.TB, s *metadata.Store, share entity.ShareID) entity.NamespaceID {
 	t.Helper()
-	for sh, err := range s.ControlPlane().Shares(ctx) {
-		must(t, err)
-		if sh.ID == share && len(sh.Namespaces) > 0 {
-			return sh.Namespaces[0].Namespace
+	sh, _, err := s.ControlPlane().Share(ctx, share)
+	must(t, err)
+	for _, g := range sh.Namespaces {
+		if g.Generation == sh.Write {
+			return g.Namespace
 		}
 	}
-	t.Fatalf("share %v has no namespace", share)
+	t.Fatalf("share %v has no namespace at its write generation", share)
 	return entity.NamespaceID{}
 }
 

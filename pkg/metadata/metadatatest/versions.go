@@ -12,9 +12,9 @@ import (
 // RFC 6 §10.1's Existence.Versions, one row per record that carries a
 // version — a live ref's newest, an overwrite record, a committed hole, a
 // removal not done, the removal floor — each laid down through the store's
-// own calls. Two rows overlap two sources on one piece, one with the higher
-// version checked first and one with it checked last, so the higher wins
-// whatever the order. A file released and pruned answers ErrStale.
+// own calls. Two rows overlap two sources on one piece, and the higher
+// version wins over either source: an overwrite record over an older live
+// ref, and a newer live ref over the removal floor.
 func testExistenceVersions(t *testing.T, kvo Opener) {
 	const mib = 1 << 20
 	v := entity.VersionOf
@@ -50,9 +50,24 @@ func testExistenceVersions(t *testing.T, kvo Opener) {
 		must(f.t, errOf(f.s.Namespace().Unlink(ctx, f.admin, f.root, []byte("data"))))
 		must(f.t, f.release(file, ver))
 	}
+	// resume checks every listed removal of the file is done, and one is
+	// still listed.
 	resume := func(f *fs, file entity.FileID) {
 		f.t.Helper()
 		must(f.t, errOf(f.s.Content().Resume(ctx, f.share.ID, file)))
+		listed := 0
+		for _, u := range all(f.t, f.s.Content().UnfinishedRemovals(ctx, f.share.ID, uint64(f.share.Shard))) {
+			if u.File != file {
+				continue
+			}
+			listed++
+			if !u.Removal.Done {
+				f.t.Fatalf("removal at %d not done after Resume", u.Version.Counter())
+			}
+		}
+		if listed == 0 {
+			f.t.Fatalf("no removal of the file listed after Resume, want its done ones")
+		}
 	}
 
 	for _, c := range []struct {
@@ -100,8 +115,9 @@ func testExistenceVersions(t *testing.T, kvo Opener) {
 				exist(f, file, write(1, 0, 2*mib))
 				release(f, file, 6)
 			},
-			n:    4 * mib,
-			want: []metadata.VersionRun{{Length: 4 * mib, Version: v(6)}},
+			// The whole request, not clipped to a size, and from off, not 0.
+			off: mib, n: 3 * mib,
+			want: []metadata.VersionRun{{Offset: mib, Length: 3 * mib, Version: v(6)}},
 		},
 		{
 			name: "removal floor under a newer live ref",
@@ -115,6 +131,20 @@ func testExistenceVersions(t *testing.T, kvo Opener) {
 			},
 			n: 3 * mib, size: 3 * mib, applied: 3,
 			want: []metadata.VersionRun{{Length: mib}, {Offset: mib, Length: mib, Version: v(2)}, {Offset: 2 * mib, Length: mib, Version: v(3)}},
+		},
+		{
+			name: "read at the size",
+			lay: func(f *fs, file entity.FileID) {
+				exist(f, file, write(1, 0, 2*mib))
+			},
+			off: 2 * mib, n: mib, size: 2 * mib, applied: 1,
+		},
+		{
+			name: "read of no bytes",
+			lay: func(f *fs, file entity.FileID) {
+				exist(f, file, write(1, 0, 2*mib))
+			},
+			off: mib, size: 2 * mib, applied: 1,
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -132,15 +162,18 @@ func testExistenceVersions(t *testing.T, kvo Opener) {
 		})
 	}
 
-	t.Run("released and pruned", func(t *testing.T) {
+	t.Run("release done, then pruned", func(t *testing.T) {
 		f := newFS(t, kvo, entity.FoldIdentity)
 		_, file := f.create(f.admin, f.root, "data", regular(0o644))
 		exist(f, file.ID, write(1, 0, mib))
 		release(f, file.ID, 2)
 		resume(f, file.ID)
+		if _, _, _, err := f.s.Existence().Versions(ctx, f.share.ID, file.ID, 0, mib); !errors.Is(err, entity.ErrStale) {
+			t.Errorf("Versions once the release is done: %v, want ErrStale", err)
+		}
 		must(t, f.s.Content().PruneRemovals(ctx, f.share.ID, file.ID, v(2)))
 		if _, _, _, err := f.s.Existence().Versions(ctx, f.share.ID, file.ID, 0, mib); !errors.Is(err, entity.ErrStale) {
-			t.Errorf("Versions of a released file: %v, want ErrStale", err)
+			t.Errorf("Versions once the release is pruned: %v, want ErrStale", err)
 		}
 	})
 }
