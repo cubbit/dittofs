@@ -369,8 +369,8 @@ type counterSpec struct {
 }
 
 // journalCounters is every counter journal.Counters maintains that is one
-// series per field. The corrupt pair and the descriptor counters are
-// exported separately below, labelled by outcome and by kind.
+// series per field. The corrupt and acknowledged pairs and the descriptor
+// counters are exported separately below, labelled by outcome and by kind.
 var journalCounters = []counterSpec{
 	{"WrittenBytes", "written_bytes_total", "Client bytes accepted by WriteAt.", func(c journal.Counters) float64 { return float64(c.WrittenBytes) }},
 	{"FilledBytes", "filled_bytes_total", "Remote bytes placed by Fill.", func(c journal.Counters) float64 { return float64(c.FilledBytes) }},
@@ -393,6 +393,7 @@ var journalCounters = []counterSpec{
 	{"SpareRefusals", "spare_refusals_total", "Rolls refused at once because no spare was ready.", func(c journal.Counters) float64 { return float64(c.SpareRefusals) }},
 	{"SegmentReopens", "segment_reopens_total", "Reads that had to reopen a closed segment.", func(c journal.Counters) float64 { return float64(c.SegmentReopens) }},
 	{"DoubleRetires", "double_retires_total", "Retires that subtracted nothing from the accounted footprint.", func(c journal.Counters) float64 { return float64(c.DoubleRetires) }},
+	{"UnlinkFailures", "unlink_failures_total", "Unlink attempts of retiring segments that failed, one per retry; the bytes stay counted until one succeeds.", func(c journal.Counters) float64 { return float64(c.UnlinkFailures) }},
 }
 
 // gaugeSpec is one scalar figure of the journal's Stats (RFC 1 §3.7), or the
@@ -622,11 +623,19 @@ var journalExcluded = map[string]exclusion{
 	"Recovery.UnnamedDebt": {reason: "qualifies the owed flag, which carries no series: whether the debt's ranges name no record the journal can account for is read with the flag, never charted apart from it"},
 }
 
-// corruptExtentsName is the one labelled counter's series: extents dropped
+// corruptExtentsName is the labelled series of the extents dropped
 // as corrupt, by the outcome their offloaded bit names.
 const corruptExtentsName = "dittofs_journal_corrupt_extents_total"
 
 var corruptExtents = journalDesc("corrupt_extents_total", "Extents dropped as corrupt; any data_loss is an alert.", "journal", "outcome")
+
+// acknowledgedExtentsName is the series of the pieces of unread records an
+// operator's acknowledgement dropped, by the outcome their offloaded bit
+// names: the acknowledgement's own drops alone, never the placement or
+// superseded drops that carry its loss to other pieces.
+const acknowledgedExtentsName = "dittofs_journal_acknowledged_extents_total"
+
+var acknowledgedExtents = journalDesc("acknowledged_extents_total", "Pieces of unread records an operator's acknowledgement dropped, counted once their loss record is placed or deferred.", "journal", "outcome")
 
 // The descriptor counters, labelled by the kind of open (RFC 1 §3.9).
 const (
@@ -651,6 +660,7 @@ func journalDeps() map[string]*prometheus.Desc {
 		out["dittofs_journal_"+c.name] = journalDesc(c.name, c.help, "journal")
 	}
 	out[corruptExtentsName] = corruptExtents
+	out[acknowledgedExtentsName] = acknowledgedExtents
 	out[descriptorOverrunsName] = descriptorOverruns
 	out[descriptorOpenFailuresName] = descriptorOpenFailures
 	for _, g := range journalGauges {
@@ -758,6 +768,8 @@ func (c *journalSeries) Collect(ch chan<- prometheus.Metric) {
 		}
 		ch <- prometheus.MustNewConstMetric(corruptExtents, prometheus.CounterValue, float64(s.Counters.CorruptExtentsDataLoss), id, "data_loss")
 		ch <- prometheus.MustNewConstMetric(corruptExtents, prometheus.CounterValue, float64(s.Counters.CorruptExtentsRepairable), id, "repairable")
+		ch <- prometheus.MustNewConstMetric(acknowledgedExtents, prometheus.CounterValue, float64(s.Counters.AcknowledgedExtentsDataLoss), id, "data_loss")
+		ch <- prometheus.MustNewConstMetric(acknowledgedExtents, prometheus.CounterValue, float64(s.Counters.AcknowledgedExtentsRepairable), id, "repairable")
 		ch <- prometheus.MustNewConstMetric(descriptorOverruns, prometheus.CounterValue, float64(s.Counters.DescriptorOverrunsRead), id, "read")
 		ch <- prometheus.MustNewConstMetric(descriptorOverruns, prometheus.CounterValue, float64(s.Counters.DescriptorOverrunsWrite), id, "write")
 		ch <- prometheus.MustNewConstMetric(descriptorOpenFailures, prometheus.CounterValue, float64(s.Counters.DescriptorOpenFailuresRead), id, "read")

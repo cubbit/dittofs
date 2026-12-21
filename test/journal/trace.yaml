@@ -138,8 +138,7 @@ rfc1 / 9.4 / B / "freed means freed":
 rfc1 / 9.4 / B / "storage returned":
   tests: [TestRFC1B_StorageReturned]
 rfc1 / 9.4 / B / "unlink fails, then succeeds":
-  owner: epic 9
-  reason: 'the retire path keeps no unlink_failures counter yet; the change that adds it brings a conformance test for the row'
+  tests: [TestRFC1B_UnlinkFailsThenSucceeds]
 rfc1 / 9.4 / B / "reclaim not starved":
   tests: [TestRFC1B_ReclaimNotStarved]
 rfc1 / 9.4 / B / "removals do not wait on offload":

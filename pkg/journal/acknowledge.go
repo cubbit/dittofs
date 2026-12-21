@@ -95,6 +95,13 @@ func AcknowledgeUnreadable(ctx context.Context, dir string, expect JournalID, ma
 	if err != nil {
 		return AckResult{}, err
 	}
+	// decision: the drops made here move no series. The journal's counters
+	// belong to one open instance, and this one is opened and closed inside
+	// the call, so an acknowledgement made while no node serves the journal
+	// is not in acknowledged_extents; what stands of it is its loss records
+	// on disk and the AckResult, which counts nothing. Overturned if
+	// operators need the offline drops in the series, by a tally in the
+	// AckResult the caller adds to it.
 	res, err := j.Acknowledge(ctx, ranges)
 	if cerr := j.Close(); err == nil && !errors.Is(cerr, ErrClosed) {
 		err = cerr

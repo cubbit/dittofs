@@ -3,6 +3,7 @@ package journal
 import (
 	"bytes"
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -474,4 +475,83 @@ func TestAcknowledgeNamesAWaitingSourceBeforeItsWaitIsCancelled(t *testing.T) {
 		t.Fatalf("the acknowledgement's retry: %v", err)
 	}
 	assertNeitherServesW0(t, p, j)
+}
+
+// An acknowledgement whose cut waits out a repack unit over the dropped
+// piece's segment counts the piece once, whether the unit repoints its copy
+// or abandons it: the cut names the source before it waits, and an abandoned
+// unit leaves the piece there for the cut's own drop.
+func TestAcknowledgeCountsADropWhoseRepackUnitAbandons(t *testing.T) {
+	for _, abandon := range []bool{false, true} {
+		t.Run(map[bool]string{false: "unit repoints", true: "unit abandons"}[abandon], func(t *testing.T) {
+			w0 := rawRecordWrite(200, 3, 16, 0x11)
+			d := rawRemoval(uint8(format.KindTruncate), 301, 5, 8)
+			p := plantAck(t, []raw.Record{w0, rawRecordWriteOf(201, 4, 8, 0x44, fileOf(2))}, []raw.Record{d}, 0,
+				[]raw.Record{rawRecordWriteOf(400, 7, 8, 0x77, fileOf(3))})
+			j, h := p.open(t)
+
+			held := make(chan struct{})   // the repack holds its copies, nothing carried yet
+			resume := make(chan struct{}) // the repack may go on
+			waiting := make(chan struct{}, 1)
+			j.core.SetCutHooks(func() {
+				select {
+				case waiting <- struct{}{}:
+				default:
+				}
+			}, nil, nil)
+			j.core.SetAfterCopies(func(seg core.SegmentID) {
+				if seg == 1 {
+					close(held)
+					<-resume
+				}
+			})
+			if err := j.core.WaitSpares(t.Context()); err != nil {
+				t.Fatalf("WaitSpares: %v", err)
+			}
+			rctx, rcancel := context.WithCancel(t.Context())
+			defer rcancel()
+			repacked := make(chan error, 1)
+			go func() {
+				_, err := j.Repack(rctx, 1<<30, RepackScope{Segments: []SegmentID{1}})
+				repacked <- err
+			}()
+			select {
+			case <-held:
+			case err := <-repacked:
+				t.Fatalf("the repack of segment 1 ended (%v) before it held its copies", err)
+			case <-time.After(time.Minute): // backstop only
+				t.Fatal("the repack of segment 1 never held its copies")
+			}
+			before := j.Stats().Counters
+			acked := make(chan error, 1)
+			go func() {
+				_, err := j.Acknowledge(t.Context(), segmentTwo)
+				acked <- err
+			}()
+			select {
+			case <-waiting:
+			case err := <-acked:
+				t.Fatalf("the acknowledgement returned (%v) without waiting on the repack's copy", err)
+			case <-time.After(time.Minute): // backstop only
+				t.Fatal("the acknowledgement never waited on the repack's copy")
+			}
+			if abandon {
+				rcancel() // the unit's carry meets the cancelled context and abandons
+			}
+			close(resume)
+			if err := <-repacked; (err != nil) != abandon || (abandon && !errors.Is(err, context.Canceled)) {
+				t.Fatalf("Repack = %v, want nil when the unit repoints and the cancelled context when it abandons", err)
+			}
+			if err := <-acked; err != nil {
+				t.Fatalf("Acknowledge: %v", err)
+			}
+			if got, missing := readBytes(t, h, fileOf(1), 0, 8); bytes.Contains(got, []byte{0x11}) || len(missing) != 1 {
+				t.Fatalf("the truncated range read %x missing %v, want it missing: W0's [0,8) dropped", got, missing)
+			}
+			after := j.Stats().Counters
+			if got, want := after.AcknowledgedExtentsDataLoss, before.AcknowledgedExtentsDataLoss+1; got != want {
+				t.Fatalf("Counters.AcknowledgedExtentsDataLoss = %d after the acknowledgement dropped W0's [0,8), want %d", got, want)
+			}
+		})
+	}
 }
