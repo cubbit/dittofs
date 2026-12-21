@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -66,12 +67,16 @@ type callers struct {
 	maxGroups  int
 
 	hits, misses, evictions prometheus.Counter
+	size, sizeLimit         prometheus.GaugeFunc // the entries held, read at each scrape, and maxEntries
 
 	mu      sync.Mutex
 	entries map[callerKey]*list.Element // each holding a *cachedCaller
-	lru     list.List                   // most recently used first
-	groups  int                         // the group references the entries hold
-	flights map[callerKey]*flight       // the resolutions running, by key
+	// held is len(entries), stored under mu and read at each scrape without
+	// it, so an export takes no lock an admitted call needs.
+	held    atomic.Int64
+	lru     list.List             // most recently used first
+	groups  int                   // the group references the entries hold
+	flights map[callerKey]*flight // the resolutions running, by key
 
 	beforeStore func(context.Context) // run with the resolution's context once it answered, before its caller is stored; nil but in tests
 	waiting     func()                // run as a missing call starts waiting on another's flight; nil but in tests
@@ -110,7 +115,7 @@ func newCallers(r identity.Resolver, now func() time.Time, maxEntries, maxGroups
 	counter := func(name, help string) prometheus.Counter {
 		return prometheus.NewCounter(prometheus.CounterOpts{Namespace: "dittofs", Name: name, Help: help})
 	}
-	return &callers{
+	cs := &callers{
 		resolver: r, now: now, maxEntries: maxEntries, maxGroups: maxGroups,
 		hits:      counter("vfs_caller_cache_hits_total", "Admitted calls served a cached caller."),
 		misses:    counter("vfs_caller_cache_misses_total", "Admitted calls that found no cached caller, each then resolving or joining a resolution running."),
@@ -118,10 +123,21 @@ func newCallers(r identity.Resolver, now func() time.Time, maxEntries, maxGroups
 		entries:   map[callerKey]*list.Element{},
 		flights:   map[callerKey]*flight{},
 	}
+	cs.size = prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Namespace: "dittofs", Name: "vfs_caller_cache_entries",
+		Help: "Callers the cache holds, those built under an older State among them until evicted.",
+	}, func() float64 {
+		return float64(cs.held.Load())
+	})
+	cs.sizeLimit = prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Namespace: "dittofs", Name: "vfs_caller_cache_entries_limit",
+		Help: "The most callers the cache holds before it evicts the least recently used.",
+	}, func() float64 { return float64(maxEntries) })
+	return cs
 }
 
 func (cs *callers) collectors() []prometheus.Collector {
-	return []prometheus.Collector{cs.hits, cs.misses, cs.evictions}
+	return []prometheus.Collector{cs.hits, cs.misses, cs.evictions, cs.size, cs.sizeLimit}
 }
 
 // resolve answers the caller k stands for: the cached one built under the
@@ -233,6 +249,7 @@ func (cs *callers) store(k callerKey, c *identity.Caller) {
 		cs.remove(e)
 	}
 	cs.entries[k] = cs.lru.PushFront(&cachedCaller{key: k, caller: c})
+	cs.held.Store(int64(len(cs.entries)))
 	cs.groups += n
 	for cs.lru.Len() > cs.maxEntries || cs.groups > cs.maxGroups {
 		cs.remove(cs.lru.Back())
@@ -244,5 +261,6 @@ func (cs *callers) store(k callerKey, c *identity.Caller) {
 func (cs *callers) remove(e *list.Element) {
 	cc := cs.lru.Remove(e).(*cachedCaller)
 	delete(cs.entries, cc.key)
+	cs.held.Store(int64(len(cs.entries)))
 	cs.groups -= len(cc.caller.Groups) + len(cc.caller.DenyOnly)
 }

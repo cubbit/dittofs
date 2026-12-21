@@ -289,6 +289,8 @@ func TestSeriesCarryOnlyTheirLabels(t *testing.T) {
 		"adapter_connections":             {"protocol", "state"},
 		"adapter_connection_closes_total": {"protocol", "reason"},
 		"adapter_bytes_total":             {"direction", "protocol"},
+		"adapter_pending_requests":        {"protocol"},
+		"adapter_pending_requests_limit":  {"protocol"},
 	}
 	for name, labels := range want {
 		if l, ok := got[name]; !ok || !slices.Equal(l, labels) {

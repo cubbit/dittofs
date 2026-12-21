@@ -59,6 +59,31 @@ dittofs_memory_pool_reserved_bytes{pool="reply"} 0
 	}
 }
 
+// The registry reports the node's connection_limit as
+// adapter_connections_limit: the derived 4,096 once started, and a row
+// written while the node serves at the scrape after the node applied it.
+func TestConnectionLimitSeries(t *testing.T) {
+	t.Parallel()
+	h := nodetest.New(t)
+	started(t, h)
+	scrape := func(limit int) {
+		t.Helper()
+		want := fmt.Sprintf(`# HELP dittofs_adapter_connections_limit The most connections the node's adapters hold at once: connection_limit.
+# TYPE dittofs_adapter_connections_limit gauge
+dittofs_adapter_connections_limit %d
+`, limit)
+		if err := testutil.GatherAndCompare(h.Metrics().Registry(), strings.NewReader(want), "dittofs_adapter_connections_limit"); err != nil {
+			t.Errorf("scrape with connection_limit %d applied: %v", limit, err)
+		}
+	}
+	scrape(4096)
+	writeNodeRows(t, h, map[string]string{"connection_limit": "64"})
+	scrape(64)
+	if err := h.Node().Stop(t.Context()); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+}
+
 // fourReserved is 1, 2, 3 and 4 KiB on each pool in turn, so each pool's
 // record carries bytes no other pool's does.
 var fourReserved = map[string]int64{"receive": 1 << 10, "reply": 2 << 10, "connection": 3 << 10, "hold": 4 << 10}

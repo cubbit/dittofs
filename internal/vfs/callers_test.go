@@ -3,12 +3,15 @@ package vfs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -625,6 +628,40 @@ func TestTheCacheEvictsTheLeastRecentlyUsed(t *testing.T) {
 		t.Errorf("evictions past a bound of %d group references = %v, want 1", groups, got)
 	}
 	c.twice(t, "a, evicted for b's groups", a, true)
+}
+
+// The cache's entries and their bound are read at each scrape: under a bound
+// of two, none, then one and two callers stored, and still two once a third
+// evicts the least recently used.
+func TestTheCacheExportsItsEntriesAgainstItsBound(t *testing.T) {
+	c := newCaching(t)
+	bob := c.user(t, "bob", "", c.share, entity.AccessReadWrite)
+	c.raise(t)
+	a, b, d := c.ticket(bob.Principal, inLab, 1), c.ticket(bob.Principal, inLab, 2), c.ticket(bob.Principal, inLab, 3)
+
+	c.callers = newCallers(c.srv, c.clock.Now, 2, maxCallerGroups)
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(c.callers.collectors()...)
+	scrape := func(what string, entries int) {
+		t.Helper()
+		want := fmt.Sprintf(`# HELP dittofs_vfs_caller_cache_entries Callers the cache holds, those built under an older State among them until evicted.
+# TYPE dittofs_vfs_caller_cache_entries gauge
+dittofs_vfs_caller_cache_entries %d
+# HELP dittofs_vfs_caller_cache_entries_limit The most callers the cache holds before it evicts the least recently used.
+# TYPE dittofs_vfs_caller_cache_entries_limit gauge
+dittofs_vfs_caller_cache_entries_limit 2
+`, entries)
+		if err := testutil.GatherAndCompare(reg, strings.NewReader(want), "dittofs_vfs_caller_cache_entries", "dittofs_vfs_caller_cache_entries_limit"); err != nil {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	scrape("no call yet", 0)
+	c.twice(t, "a", a, true)
+	scrape("a stored", 1)
+	c.twice(t, "b", b, true)
+	scrape("a and b stored", 2)
+	c.twice(t, "d, past the bound", d, true)
+	scrape("d stored, a evicted", 2)
 }
 
 // An NTLM caller, whose Fresh is zero, is never stored: each call resolves,

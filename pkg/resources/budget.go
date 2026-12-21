@@ -450,6 +450,14 @@ func (l *ConnLimit) InUse() int {
 	return l.open
 }
 
+// Limit is the connection_limit l counts against now: NewConnLimit's, or the
+// last SetLimit's.
+func (l *ConnLimit) Limit() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.limit
+}
+
 // SetLimit applies a changed connection_limit to connections accepted
 // afterwards; those open stay. An address's quarter is limit / 4, at least 1.
 // It changes nothing else: the connections open stay counted, per address

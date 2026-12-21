@@ -362,6 +362,9 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 	if err := reg.Register(budgetSeries(n.pools)); err != nil {
 		return nil, fmt.Errorf("node: budget series: %w", err)
 	}
+	if err := reg.Register(connLimitSeries(n.budgets.Conns)); err != nil {
+		return nil, fmt.Errorf("node: connection limit series: %w", err)
+	}
 	if err := reg.Register(nodeSeries{n}); err != nil {
 		return nil, fmt.Errorf("node: node series: %w", err)
 	}

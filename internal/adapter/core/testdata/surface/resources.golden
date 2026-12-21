@@ -26,6 +26,8 @@ func (b *WaitBudget) Reserved() int64
 
 func (l *ConnLimit) InUse() int
 
+func (l *ConnLimit) Limit() int
+
 func (l *ConnLimit) Release(addr netip.Addr)
 
 func (l *ConnLimit) SetLimit(limit int)

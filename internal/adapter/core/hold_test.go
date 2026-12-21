@@ -1455,6 +1455,46 @@ func TestEightParksAreNotCountedAsHeld(t *testing.T) {
 	})
 }
 
+// Each request going pending reads its connection's pending count, itself
+// counted, under the connection's label, beside the label's MaxPending: two
+// held requests read 1 and 2, and eight parked ones 1 to 8 (§4.6, §10.1).
+func TestAPendingRequestReadsItsConnectionsCount(t *testing.T) {
+	const p = "{protocol=" + testproto.Name + "}"
+	hold := func(s *served) {
+		for i := range 2 {
+			s.faults.Fail(vfs.OpCreate, vfs.ErrDelay)
+			s.serve(s.heldChain(uint64(10*i+1), "f"+strconv.Itoa(i))...)
+			s.interimOf(uint64(10*i + 2))
+		}
+	}
+	for _, c := range []struct {
+		name       string
+		pend       func(s *served)
+		count, sum float64
+	}{
+		{"two held", hold, 2, 1 + 2},
+		{"eight parked", (*served).parkEight, 8, 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				m := metrics.New("v", "c")
+				s := newHeld(t, 1<<20, adapter.Deps{Metrics: m}, newManualClock())
+				c.pend(s)
+				got, _ := scrape(t, m)
+				for k, want := range map[string]float64{
+					"adapter_pending_requests" + p:       c.count,
+					"adapter_pending_requests_sum" + p:   c.sum,
+					"adapter_pending_requests_limit" + p: 8,
+				} {
+					if got[k] != want {
+						t.Errorf("%s = %v, want %v", k, got[k], want)
+					}
+				}
+			})
+		})
+	}
+}
+
 // A park its client cancels during its wait is answered the cancel status,
 // the error done reports replaced, and makes no file; the cancel gets no
 // reply of its own, and counts as no refusal (§4.7, §6.5, §10.1).
@@ -2039,6 +2079,29 @@ func TestAParkWhoseStatusCarriesNoResultIsAnsweredItsHeaderAlone(t *testing.T) {
 		hold.Release()
 		if r := s.finalOf(2); r.Status != testproto.StatusOK || len(r.Body) != 0 {
 			t.Errorf("the park is answered %+v, body %q; want success with no body", r, r.Body)
+		}
+	})
+}
+
+// A request held on its read, then parked on its re-drive, went pending
+// once: its slot moves from held to parked, so the count reads one request
+// at 1 (§4.6, §10.1).
+func TestARequestHeldThenParkedReadsItsCountOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const p = "{protocol=" + testproto.Name + "}"
+		m := metrics.New("v", "c")
+		clk := newManualClock()
+		s := newHeld(t, 1<<20, adapter.Deps{Metrics: m}, clk)
+		s.faults.Fail(vfs.OpGetAttr, vfs.ErrDelay)
+		hold := s.faults.Hold(vfs.OpCreate)
+		defer hold.Release()
+		s.serve(s.parkChain(1, "f")...)
+		s.interimOf(2)
+		clk.Advance(10 * time.Millisecond)
+		<-hold.Reached()
+		got, _ := scrape(t, m)
+		if n, sum := got["adapter_pending_requests"+p], got["adapter_pending_requests_sum"+p]; n != 1 || sum != 1 {
+			t.Errorf("held then parked: adapter_pending_requests count %v sum %v, want 1 and 1", n, sum)
 		}
 	})
 }

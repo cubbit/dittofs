@@ -4961,6 +4961,7 @@ measures only what happens before and after the service call.
 | Answers | Metric | Type |
 | --- | --- | --- |
 | How many connections, per protocol and state? | `adapter_connections{protocol, state}` | gauge |
+| How close are the node's connections to `connection_limit` ([RFC 24 §4.4](rfc-24-resources.md#4.4%20Connections))? One limit spans every adapter, so it carries no `protocol` and is read against `adapter_connections` summed over every label; the node exports it, its current value read at each scrape | `adapter_connections_limit` | gauge |
 | How often are connections refused or closed, and why? | `adapter_connection_closes_total{protocol, reason}` | counter |
 | How much is in flight per protocol? | `adapter_requests_in_flight{protocol}` | gauge |
 | How often does `core` refuse a request, and where? | `adapter_refusals_total{protocol, stage}`, `stage` where it was refused (below) | counter |
@@ -4971,6 +4972,7 @@ measures only what happens before and after the service call.
 | How often does a handler fault? | `adapter_handler_panics_total{protocol, op}` | counter |
 | How often does an error have no row? | `adapter_unmapped_errors_total{protocol}` | counter |
 | What is held pending, and how often is a request refused past its floor with the hold pool full (§4.6)? | `adapter_held_requests{protocol}`, `adapter_held_bytes{protocol}`, `adapter_hold_pool_bytes`, `adapter_hold_refusals_total{protocol}` | gauge, gauge, gauge, counter |
+| How close does a connection come to `Stages.MaxPending` (§4.6)? Each request going pending, held or parked, observes its connection's pending count, itself counted; both are under the connection's `Stages.Protocol`, the limit that label's `MaxPending`, 0 where none pend, as on NFS | `adapter_pending_requests{protocol}`, `adapter_pending_requests_limit{protocol}` | histogram, gauge |
 | Bytes in and out, `direction` `in` for bytes read from the client and `out` for bytes written to it | `adapter_bytes_total{protocol, direction}` | counter |
 | How often is a protocol input refused as unmappable? | `adapter_translation_refused_total{protocol, reason}` | counter |
 | Which neutral errors reach the wire? | `adapter_status_mapped_total{protocol, error}`, `error` from the service's closed error set | counter |
@@ -4989,7 +4991,8 @@ measures only what happens before and after the service call.
 | `op` | the operation's name in its table, lower-cased, such as `read` or `create_session`. Lower-cased, it is lower-case letters, digits and underscores only, and unique within its table; `NewOpTable` refuses a row that breaks either, naming it. One `protocol` and `op` pair is one series, so rows that share it count as one operation. `NewServer` refuses two tables its protocols list, of one `OpTable.Protocol`, that both hold a row name, so `New` fails at configured, not on a request (§4.7's `Protocol.Tables`), but for two cases of one operation reached two ways: two tables that both set `OpTable.Versions`, to ranges that do not overlap, as `testproto`'s two version tables do, and a compound row's `Members`, which take the compound's table's `OpTable.Protocol` and `OpTable.Versions` and whose rows may share a name with that table alone, as `testproto`'s do (the decision on comparing tables, below). NFS sets no `Versions`, so all its tables of one label compare, and its auxiliary programs name their rows apart with their program's name first, as `mount_null` and `nlm_lock`. A table two listeners list is one table, known by its pointer, so NFS's NLM and NSM tables, listed over TCP and UDP (§4.8), are checked once |
 | `direction` | `in`, bytes read from the client, and `out`, bytes written to it (`adapter_bytes_total`) |
 
-`adapter_wire_seconds` takes the `request` bucket set
+`adapter_wire_seconds` takes the `request` bucket set, and
+`adapter_pending_requests` the `count` set
 ([RFC 25 §2.6](rfc-25-observability.md#2.6%20Histogram%20buckets)).
 
 > decision: a stage a request runs more than once is observed once, its runs
@@ -5014,6 +5017,19 @@ measures only what happens before and after the service call.
 > with that table alone: a member and the row of its name there are one
 > operation, run inside a compound or alone. Revisit if a second protocol sets
 > `Versions`.
+
+> decision: a connection's pending count is a histogram observed as each
+> request goes pending, not the most any connection holds now. A label per
+> connection is forbidden
+> ([RFC 25 §2.4](rfc-25-observability.md#2.4%20Labels)), and the most over
+> every connection needs either a walk of them at each scrape or a running
+> maximum that every pend and every end updates under one lock per protocol;
+> one observe on the pending path needs neither, and aggregates across nodes.
+> It shows a connection that stays at `MaxPending` only in the window it got
+> there, and reads a level between two of the `count` set's bounds as the
+> upper one, SMB's 511 as 512. Export the most pending on one connection,
+> read at each scrape, when a dashboard must show the level a connection
+> holds now.
 
 The `reason` of `adapter_connection_closes_total` is a closed set, one value per
 close:

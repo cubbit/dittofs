@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"reflect"
 	"regexp"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -421,13 +423,20 @@ func TestStopRefusesWhileDrainWaits(t *testing.T) {
 	}
 }
 
-// The filesystem registers its in-flight gauge and its callback error
-// counter with the registerer it is handed.
+// The filesystem registers its in-flight gauge, its callback error counter
+// and its caller cache's entries against their bound with the registerer it
+// is handed.
 func TestNewRegistersItsMetrics(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	f := newFixtureOf(t, Deps{Metrics: reg})
-	if n, err := testutil.GatherAndCount(reg, "dittofs_vfs_inflight_calls"); n != 1 {
-		t.Errorf("dittofs_vfs_inflight_calls registered %d times (%v), want once", n, err)
+	for _, name := range []string{"dittofs_vfs_inflight_calls", "dittofs_vfs_caller_cache_entries", "dittofs_vfs_caller_cache_entries_limit"} {
+		if n, err := testutil.GatherAndCount(reg, name); n != 1 {
+			t.Errorf("%s registered %d times (%v), want once", name, n, err)
+		}
+	}
+	want := fmt.Sprintf("# HELP dittofs_vfs_caller_cache_entries_limit The most callers the cache holds before it evicts the least recently used.\n# TYPE dittofs_vfs_caller_cache_entries_limit gauge\ndittofs_vfs_caller_cache_entries_limit %d\n", maxCallers)
+	if err := testutil.GatherAndCompare(reg, strings.NewReader(want), "dittofs_vfs_caller_cache_entries_limit"); err != nil {
+		t.Errorf("the caller cache's bound, as registered: %v", err)
 	}
 	f.callbackErrors.WithLabelValues("RecallAny").Inc()
 	if n, err := testutil.GatherAndCount(reg, "dittofs_vfs_callback_errors_total"); n != 1 {
