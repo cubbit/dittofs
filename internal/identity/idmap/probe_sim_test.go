@@ -14,6 +14,7 @@ type simKey struct {
 	primary bool
 	slice   uint64 // its pin, or its hashed slice
 	pinned  bool
+	moved   bool // its pin is set aside: the client probes it from its hashed slice
 }
 
 // unplaced is a key the client failed to register.
@@ -91,7 +92,7 @@ func sidAt(rng *rand.Rand, n, s uint64) string {
 func sharingSID(rng *rand.Rand, n uint64) string {
 	for {
 		d := randomSID(rng)
-		ks := domainKeys(d, simSliceSize)
+		ks := domainKeys(d, simSliceSize, DefaultHelpers)
 		p := HashSlice(ks[0].String(), n)
 		for _, k := range ks[1:] {
 			if HashSlice(k.String(), n) == p {
@@ -117,7 +118,7 @@ func genCase(rng *rand.Rand) simCase {
 		c.domains = append(c.domains, randomSID(rng))
 	}
 	if targeted {
-		dir := domainKeys(c.domains[0], simSliceSize)
+		dir := domainKeys(c.domains[0], simSliceSize, DefaultHelpers)
 		for range 1 + rng.IntN(maxCrowding) {
 			s := HashSlice(dir[rng.IntN(keysPerDomain)].String(), n)
 			c.domains = append(c.domains, sidAt(rng, n, (s+n-rng.Uint64N(maxCrowdReach))%n))
@@ -129,14 +130,14 @@ func genCase(rng *rand.Rand) simCase {
 	}
 	// Pins of the client's keys, and now and then of a domain nobody lists.
 	for _, d := range c.domains {
-		for _, k := range domainKeys(d, simSliceSize) {
+		for _, k := range domainKeys(d, simSliceSize, DefaultHelpers) {
 			if rng.IntN(pinOdds) == 0 {
 				c.pins[k.String()] = rng.Uint64N(n)
 			}
 		}
 	}
 	if rng.IntN(unlistedPinOdds) == 0 {
-		k := domainKeys(randomSID(rng), simSliceSize)[rng.IntN(keysPerDomain)]
+		k := domainKeys(randomSID(rng), simSliceSize, DefaultHelpers)[rng.IntN(keysPerDomain)]
 		c.pins[k.String()] = rng.Uint64N(n)
 	}
 	return c
@@ -144,28 +145,36 @@ func genCase(rng *rand.Rand) simCase {
 
 // keys is every key the case's client registers: its domains' 11 each and
 // every pinned domain's 11, a client mapping a pin mapping its whole domain.
-func (c simCase) keys() []simKey {
+// With applyMoved false the client applies only the pins SSSD can be given, a
+// primary to slice 0, and probes every other key from its hashed slice: moved
+// marks such a key, whose pin records only where some other client put it.
+func (c simCase) keys(applyMoved bool) []simKey {
 	n := c.r.Slices()
+	pins := c.pins
+	if !applyMoved {
+		pins = unmovedPins(c.pins)
+	}
 	var ks []simKey
 	domains := slices.Clone(c.domains)
 	for s := range c.pins {
-		if k, ok := ParseKey(s, c.r.Size); ok && !slices.Contains(domains, k.Domain) {
+		if k, ok := ParseKey(s, c.r.Size, DefaultHelpers); ok && !slices.Contains(domains, k.Domain) {
 			domains = append(domains, k.Domain)
 		}
 	}
 	seen := map[string]bool{}
 	for _, d := range domains {
-		for _, k := range domainKeys(d, c.r.Size) {
+		for _, k := range domainKeys(d, c.r.Size, DefaultHelpers) {
 			s := k.String()
 			seen[s] = true
-			pin, pinned := c.pins[s]
+			_, wasPinned := c.pins[s]
+			pin, pinned := pins[s]
 			if !pinned {
 				pin = HashSlice(s, n)
 			}
-			ks = append(ks, simKey{key: s, domain: d, primary: k.First == 0, slice: pin, pinned: pinned})
+			ks = append(ks, simKey{key: s, domain: d, primary: k.First == 0, slice: pin, pinned: pinned, moved: wasPinned && !pinned})
 		}
 	}
-	for s, pin := range c.pins {
+	for s, pin := range pins {
 		if !seen[s] {
 			ks = append(ks, simKey{key: s, domain: s, primary: true, slice: pin, pinned: true})
 		}
@@ -208,7 +217,10 @@ func order(rng *rand.Rand, ks []simKey) []simKey {
 // SSSD's client over seeded random installations and registration orders:
 // every directory key a client leaves off its formula slice, or fails to
 // register, is in collision, so a key NewPlan leaves free lands on its formula
-// slice in every order, and no other key can hold that slice.
+// slice in every order, and no other key can hold that slice. It runs clients
+// that apply every pin, as those that met the keys in the pinned order, and
+// clients that apply only a primary pinned to slice 0; a key whose own pin the
+// second set aside is not judged there, its pin holding only for the first.
 func TestPlanSoundAgainstProbe(t *testing.T) {
 	const seed = 2985
 	rng := rand.New(rand.NewPCG(seed, seed))
@@ -216,13 +228,18 @@ func TestPlanSoundAgainstProbe(t *testing.T) {
 	for ci := range simCases {
 		c := genCase(rng)
 		dir := c.domains[0]
-		pl := NewPlan(Params{Range: c.r, Domains: c.listed, Pins: c.pins}, dir)
-		ks := c.keys()
+		pl := NewPlan(Params{Helpers: DefaultHelpers, Range: c.r, Domains: c.listed, Pins: c.pins}, dir)
+		keySets := [2][]simKey{c.keys(true), c.keys(false)}
 		for oi := range simOrders {
+			applyMoved := oi%2 == 0
+			ks := keySets[oi%2]
 			o := order(rng, ks)
 			for _, probe := range []bool{true, false} {
 				got := simulate(c.r.Slices(), o, probe)
 				for _, k := range ks[:keysPerDomain] {
+					if k.moved {
+						continue
+					}
 					_, miss := pl.ID(dir, ridOf(k, dir, c.r.Size))
 					if got[k.key] == k.slice {
 						if miss == MissNone {
@@ -232,8 +249,8 @@ func TestPlanSoundAgainstProbe(t *testing.T) {
 					}
 					moved++
 					if miss != MissCollision {
-						t.Errorf("case %d (N %d, listed %d, pins %v), order %d, secondaries probe %v: key %s left slice %d for %d, but ID miss = %v, want MissCollision",
-							ci, c.r.Slices(), len(c.listed), c.pins, oi, probe, k.key, k.slice, got[k.key], miss)
+						t.Errorf("case %d (N %d, listed %d, pins %v), order %d, moved pins applied %v, secondaries probe %v: key %s left slice %d for %d, but ID miss = %v, want MissCollision",
+							ci, c.r.Slices(), len(c.listed), c.pins, oi, applyMoved, probe, k.key, k.slice, got[k.key], miss)
 					}
 				}
 			}
@@ -247,7 +264,7 @@ func TestPlanSoundAgainstProbe(t *testing.T) {
 
 // ridOf is the first RID of the directory's key k.
 func ridOf(k simKey, dir string, size uint64) uint32 {
-	for _, dk := range domainKeys(dir, size) {
+	for _, dk := range domainKeys(dir, size, DefaultHelpers) {
 		if dk.String() == k.key {
 			return uint32(dk.First) //nolint:gosec // at most 10 * simSliceSize
 		}

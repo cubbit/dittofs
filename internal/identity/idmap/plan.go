@@ -1,6 +1,7 @@
 package idmap
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -9,14 +10,29 @@ import (
 	"strings"
 )
 
-// keysPerDomain is a domain's slice keys: its primary and one per secondary slice.
-const keysPerDomain = maxSecondarySlices + 1
-
-// Params is the decoded sssd source: range, the listed domains and the pins.
+// Params is the decoded sssd source: range, the secondary slices per domain,
+// the listed domains and the pins.
 type Params struct {
 	Range   Range
+	Helpers uint64            // ldap_idmap_helper_table_size: secondary slices k = 1 to Helpers; DefaultHelpers unless set
 	Domains []string          // canonical domain SIDs; empty: the directory's domain alone
 	Pins    map[string]uint64 // slice key -> slice
+}
+
+// Valid refuses what SSSD or the formula cannot take, naming the setting: a
+// range Range.Valid refuses, helpers above 21474, or helpers * range_size above
+// 2^32 - 1, which would make a key's first RID no RID.
+func (p Params) Valid() error {
+	if err := p.Range.Valid(); err != nil {
+		return err
+	}
+	switch {
+	case p.Helpers > maxHelpers:
+		return fmt.Errorf("helpers is above %d", maxHelpers)
+	case p.Helpers*p.Range.Size > math.MaxUint32:
+		return errors.New("helpers * range_size is above 4294967295")
+	}
+	return nil
 }
 
 // Miss is why ID gives no formula ID.
@@ -24,9 +40,9 @@ type Miss int
 
 const (
 	MissNone          Miss = iota // a formula ID
-	MissNoDomain                  // the directory's domain SID is not known or not one SSSD maps, or Valid refuses the range
+	MissNoDomain                  // the directory's domain SID is not known or not one SSSD maps, or Valid refuses the settings
 	MissOtherDomain               // the SID is not of the directory's domain
-	MissPastSecondary             // the RID lies past the last secondary slice
+	MissPastSecondary             // the RID lies past the helpers secondary slices
 	MissCollision                 // the RID's key is in collision
 )
 
@@ -47,18 +63,20 @@ type dirKey struct {
 	collision *Collision
 }
 
-// Plan is the directory domain's 11 keys, each at its pin or its hashed slice and
-// judged against every known key: in collision or free.
+// Plan is the directory domain's Helpers + 1 keys, each at its pin or its hashed
+// slice and judged against every known key: in collision or free.
 type Plan struct {
 	r        Range
+	helpers  uint64
 	dir      string
 	unlisted bool
-	keys     [keysPerDomain]dirKey
+	keys     []dirKey
 }
 
-// domainKeys is domain's slice keys under range_size size, by k: the primary, then k = 1 to 10.
-func domainKeys(domain string, size uint64) [keysPerDomain]Key {
-	var ks [keysPerDomain]Key
+// domainKeys is domain's helpers + 1 slice keys under range_size size, by k:
+// the primary, then k = 1 to helpers.
+func domainKeys(domain string, size, helpers uint64) []Key {
+	ks := make([]Key, helpers+1)
 	for k := range ks {
 		ks[k] = Key{Domain: domain, First: uint64(k) * size}
 	}
@@ -67,8 +85,8 @@ func domainKeys(domain string, size uint64) [keysPerDomain]Key {
 
 // ParseKey parses a slice key as KeyOf writes it under range_size size: a
 // domain SID SSSD maps alone, the primary, or followed by "-" and k * size in
-// canonical decimal for k from 1 to 10. size is not 0.
-func ParseKey(s string, size uint64) (Key, bool) {
+// canonical decimal for k from 1 to helpers. size is not 0.
+func ParseKey(s string, size, helpers uint64) (Key, bool) {
 	if CanonicalSID(s) {
 		return Key{Domain: s}, true
 	}
@@ -80,7 +98,7 @@ func ParseKey(s string, size uint64) (Key, bool) {
 	if err != nil || strconv.FormatUint(first, 10) != s[i+1:] || first%size != 0 {
 		return Key{}, false
 	}
-	if k := first / size; k < 1 || k > maxSecondarySlices {
+	if k := first / size; k < 1 || k > helpers {
 		return Key{}, false
 	}
 	return Key{Domain: s[:i], First: first}, true
@@ -100,30 +118,33 @@ func (r Range) locate(n uint32) (slice, off uint64, ok bool) {
 }
 
 // NewPlan places the known keys for the directory's domain dir ("" when not yet known).
+// Each unpinned key of dir is judged twice, once with every pin at its slice and once
+// with the moved pins set aside, and is in collision when either puts it there.
 //
-// decision: a directory domain SID SSSD does not map, or a range Valid refuses,
+// decision: a directory domain SID SSSD does not map, or settings Valid refuses,
 // plans no key, so every ID misses MissNoDomain: SSSD maps no principal of such a
-// domain, and a refused range is never applied. Overturned if SSSD maps SIDs
-// outside S-1-5-21 with three sub-authorities, or a refused range is ever applied.
+// domain, and refused settings are never applied. Overturned if SSSD maps SIDs
+// outside S-1-5-21 with three sub-authorities, or refused settings are ever applied.
 func NewPlan(p Params, dir string) Plan {
-	pl := Plan{r: p.Range}
-	if !CanonicalSID(dir) || p.Range.Valid() != nil {
+	pl := Plan{r: p.Range, helpers: p.Helpers}
+	if !CanonicalSID(dir) || p.Valid() != nil {
 		return pl
 	}
 	pl.dir = dir
 	pl.unlisted = len(p.Domains) > 0 && !slices.Contains(p.Domains, dir)
-	n := p.Range.Slices()
-	ps := place(p.Range, knownDomains(append([]string{dir}, p.Domains...), p.Pins), p.Pins)
-	cs, at := clusters(n, occupancy(ps))
-	inOthers := pinsInOthers(n, ps)
+	known := knownDomains(append([]string{dir}, p.Domains...), p.Pins)
+	pinned := newLayout(p, known, p.Pins)
+	unmoved := newLayout(p, known, unmovedPins(p.Pins))
+	pl.keys = make([]dirKey, p.Helpers+1)
 	for i := range pl.keys {
-		k := ps[i]
+		k := pinned.ps[i]
 		pl.keys[i] = dirKey{key: Key{Domain: dir, First: uint64(i) * p.Range.Size}, slice: k.slice}
-		var c cluster
-		collides := true
-		if k.ok {
-			c = cs[at[k.slice]]
-			collides = collision(n, ps, i, c, inOthers)
+		l := pinned
+		c, collides := l.judge(i)
+		if !collides && !k.pinned {
+			if c2, ok := unmoved.judge(i); ok {
+				l, c, collides = unmoved, c2, true
+			}
 		}
 		if !collides && !pl.unlisted {
 			continue
@@ -132,34 +153,81 @@ func NewPlan(p Params, dir string) Plan {
 		if c.hasShared {
 			col.Shared = c.shared
 		}
-		col.Holders = holders(ps, col.Shared, dir)
+		col.Holders = l.holders(col.Shared, dir)
 		pl.keys[i].collision = col
 	}
 	return pl
 }
 
-// collision reports whether the directory's key ps[i], placed in cluster c, is in
-// collision.
+// unmovedPins is the pins every client applies: a primary key pinned to slice 0,
+// SSSD's ldap_idmap_default_domain_sid. Any other pin records where some client's
+// probe moved its key, which holds only for clients that met the keys in that order.
+func unmovedPins(pins map[string]uint64) map[string]uint64 {
+	kept := map[string]uint64{}
+	for key, s := range pins {
+		if s == 0 && CanonicalSID(key) {
+			kept[key] = s
+		}
+	}
+	return kept
+}
+
+// layout is the known keys placed under one set of pins, with their clusters.
+type layout struct {
+	n        uint64
+	ps       []placed
+	cs       []cluster
+	at       map[uint64]int      // occupied slice -> its cluster in cs
+	bySlice  map[uint64][]string // occupied slice -> the domains with a key on it
+	inOthers func(int) bool
+}
+
+func newLayout(p Params, known []string, pins map[string]uint64) layout {
+	n := p.Range.Slices()
+	ps := place(p.Range, p.Helpers, known, pins)
+	l := layout{n: n, ps: ps, bySlice: map[uint64][]string{}, inOthers: pinsInOthers(n, ps)}
+	l.cs, l.at = clusters(n, occupancy(ps))
+	for _, k := range ps {
+		if k.ok && !slices.Contains(l.bySlice[k.slice], k.domain) {
+			l.bySlice[k.slice] = append(l.bySlice[k.slice], k.domain)
+		}
+	}
+	return l
+}
+
+// judge reports whether the key ps[i] is in collision in this layout, with the
+// cluster that holds it.
 //
 // decision: a pinned key is in collision when its pin conflicts (PinConflict's
 // rule), or lies past the last slice, though a write refuses both: the apply
 // judges the directory's keys a write could not know, and a client fails to
 // register such a pin. Overturned if SSSD moves a pinned key off a taken slice.
-func collision(n uint64, ps []placed, i int, c cluster, inOthers func(int) bool) bool {
-	k := ps[i]
+func (l layout) judge(i int) (cluster, bool) {
+	k := l.ps[i]
+	if !k.ok {
+		return cluster{}, true
+	}
+	c := l.cs[l.at[k.slice]]
 	if k.pinned {
-		return inOthers(i)
+		return c, l.inOthers(i)
 	}
 	if !c.hasShared {
-		return false
+		return c, false
 	}
 	// Every client registers a domain's primary first, and no key reaches a
 	// cluster's first slice from before it. A pinned key on that slice holds it
 	// whatever the order, so it voids the exception.
-	exempt := i == 0 && c.size < n && c.first == k.slice && !slices.ContainsFunc(ps, func(o placed) bool {
+	exempt := k.primary && c.size < l.n && c.first == k.slice && !slices.ContainsFunc(l.ps, func(o placed) bool {
 		return o.ok && o.slice == k.slice && (o.domain != k.domain || o.pinned)
 	})
-	return !exempt
+	return c, !exempt
+}
+
+// holders is the domains other than dir with a key on slice s, sorted.
+func (l layout) holders(s uint64, dir string) []string {
+	hs := slices.DeleteFunc(slices.Clone(l.bySlice[s]), func(d string) bool { return d == dir })
+	slices.Sort(hs)
+	return hs
 }
 
 // Unlisted reports whether Domains is not empty and does not list the directory's
@@ -174,7 +242,7 @@ func (pl Plan) ID(domain string, rid uint32) (uint32, Miss) {
 	case domain != pl.dir:
 		return 0, MissOtherDomain
 	}
-	k, ok := KeyOf(domain, rid, pl.r.Size)
+	k, ok := KeyOf(domain, rid, pl.r.Size, pl.helpers)
 	if !ok {
 		return 0, MissPastSecondary
 	}
@@ -223,13 +291,14 @@ func (pl Plan) Collisions() []Collision {
 
 // PinConflict refuses a pin past the last slice, or whose slice lies in a cluster of the
 // other known keys, a slice one of them holds included, naming the pin's key; the known
-// keys are the listed domains' and every pinned domain's, all 11 of each.
+// keys are the listed domains' and every pinned domain's, Helpers + 1 of each. It
+// refuses settings Valid refuses first.
 func PinConflict(p Params) error {
-	if err := p.Range.Valid(); err != nil {
+	if err := p.Valid(); err != nil {
 		return err
 	}
 	n := p.Range.Slices()
-	ps := place(p.Range, knownDomains(p.Domains, p.Pins), p.Pins)
+	ps := place(p.Range, p.Helpers, knownDomains(p.Domains, p.Pins), p.Pins)
 	inOthers := pinsInOthers(n, ps)
 	for i, k := range ps {
 		switch {
@@ -246,7 +315,7 @@ func PinConflict(p Params) error {
 // knownDomains is the domains SSSD maps among listed and the domains of the
 // pinned keys, each once, in that order.
 //
-// decision: a pinned domain is known with all 11 of its keys, listed or not,
+// decision: a pinned domain is known with all helpers + 1 of its keys, listed or not,
 // since a client mapping a pin maps every key of its domain. It fails closed:
 // it can refuse a pin, or put a key in collision, that a client never meeting
 // the rest of that domain would accept. Overturned if clients are shown to
@@ -291,26 +360,26 @@ func pinsInOthers(n uint64, ps []placed) func(int) bool {
 // placed is one known key at its pin or its hashed slice; ok is false for a pin
 // past the last slice, which places it nowhere.
 type placed struct {
-	key, domain string
-	slice       uint64
-	ok, pinned  bool
+	key, domain         string
+	slice               uint64
+	ok, pinned, primary bool
 }
 
 // place is every key of domains, by domain and then by k, then each pin of a
 // key outside them, sorted: a pin reserves its slice whoever's it is.
-func place(r Range, domains []string, pins map[string]uint64) []placed {
+func place(r Range, helpers uint64, domains []string, pins map[string]uint64) []placed {
 	n := r.Slices()
 	var ps []placed
 	seen := map[string]bool{}
 	for _, d := range domains {
-		for _, k := range domainKeys(d, r.Size) {
+		for _, k := range domainKeys(d, r.Size, helpers) {
 			key := k.String()
 			seen[key] = true
 			s, pinned := pins[key]
 			if !pinned {
 				s = HashSlice(key, n)
 			}
-			ps = append(ps, placed{key: key, domain: d, slice: s, ok: s < n, pinned: pinned})
+			ps = append(ps, placed{key: key, domain: d, slice: s, ok: s < n, pinned: pinned, primary: k.First == 0})
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(pins)) {
@@ -341,18 +410,6 @@ func occupancy(ps []placed) map[uint64]uint64 {
 		}
 	}
 	return occ
-}
-
-// holders is the domains other than dir with a key on slice s, sorted.
-func holders(ps []placed, s uint64, dir string) []string {
-	var hs []string
-	for _, k := range ps {
-		if k.ok && k.slice == s && k.domain != dir && !slices.Contains(hs, k.domain) {
-			hs = append(hs, k.domain)
-		}
-	}
-	slices.Sort(hs)
-	return hs
 }
 
 // cluster is a run of slices linear probing fills: size slices from first, or

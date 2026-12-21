@@ -8,6 +8,9 @@ import (
 	"testing"
 )
 
+// keysPerDomain is a domain's slice keys under the default helpers.
+const keysPerDomain = DefaultHelpers + 1
+
 // The domain SIDs of RFC 18 §4.7's vectors, named by their last sub-authority.
 const (
 	d74    = "S-1-5-21-1000-2000-74"
@@ -71,7 +74,7 @@ const slice13 = 13
 // pinnedInOrder pins each of d789's keys to the slice of its own k.
 func pinnedInOrder() map[string]uint64 {
 	pins := map[string]uint64{}
-	for k, key := range domainKeys(d789, sssdRangeSize) {
+	for k, key := range domainKeys(d789, sssdRangeSize, DefaultHelpers) {
 		pins[key.String()] = uint64(k)
 	}
 	return pins
@@ -94,111 +97,122 @@ var collisionVectors = []struct {
 }{
 	{
 		name: "two primaries on 2245", dir: d81, rid: rid1107,
-		p:    Params{Range: defaultRange, Domains: []string{d74, d81}},
+		p:    Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d74, d81}},
 		coll: []Collision{{Key: d81, Slice: slice2245, Shared: slice2245, Holders: []string{d74}}},
 	},
 	{
 		name: "two primaries on 2245, listed the other way round", dir: d81, rid: rid1107,
-		p:    Params{Range: defaultRange, Domains: []string{d81, d74}},
+		p:    Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d81, d74}},
 		coll: []Collision{{Key: d81, Slice: slice2245, Shared: slice2245, Holders: []string{d74}}},
 	},
 	{
+		name: "74 judged with 81's pin to 2246 set aside", dir: d74, rid: rid1107,
+		p:    Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d74, d81}, Pins: map[string]uint64{d81: slice2246}},
+		coll: []Collision{{Key: d74, Slice: slice2245, Shared: slice2245, Holders: []string{d81}}},
+	},
+	{
+		name: "74 beside 81 pinned to slice 0, never set aside", dir: d74, rid: rid1107, want: 449201107,
+		p: Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d74, d81}, Pins: map[string]uint64{d81: 0}},
+	},
+	{
 		name: "pinned to 2246", dir: d81, rid: rid1108, want: 449401108,
-		p: Params{Range: defaultRange, Domains: []string{d74, d81}, Pins: map[string]uint64{d81: slice2246}},
+		p: Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d74, d81}, Pins: map[string]uint64{d81: slice2246}},
 	},
 	{
 		name: "directory's domain unlisted", dir: d81, rid: rid1107, all: true, unlisted: true,
-		p: Params{Range: defaultRange, Domains: []string{d74}},
+		p: Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d74}},
 	},
 	{
 		name: "secondary on its own primary's slice", dir: d540, rid: rid801000,
-		p:    Params{Range: defaultRange},
+		p:    Params{Helpers: DefaultHelpers, Range: defaultRange},
 		coll: []Collision{{Key: d540 + "-800000", Slice: slice9743, Shared: slice9743}},
 	},
 	{
 		name: "primary sharing only with its own secondary", dir: d540, rid: rid1107, want: 1948801107,
-		p: Params{Range: defaultRange},
+		p: Params{Helpers: DefaultHelpers, Range: defaultRange},
 	},
 	{
 		name: "pinned to 0", dir: d789, rid: rid1107, want: 201107,
-		p: Params{Range: defaultRange, Pins: map[string]uint64{d789: 0}},
+		p: Params{Helpers: DefaultHelpers, Range: defaultRange, Pins: map[string]uint64{d789: 0}},
 	},
 	{
 		name: "3912 in the cluster 2245 to 2246", dir: d3912, rid: rid1107,
-		p:    Params{Range: defaultRange, Domains: []string{d74, d81, d3912}},
+		p:    Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d74, d81, d3912}},
 		coll: []Collision{{Key: d3912, Slice: slice2246, Shared: slice2245, Holders: []string{d74, d81}}},
 	},
 	{
 		name: "3912 without 81", dir: d3912, rid: rid1107, want: 449401107,
-		p: Params{Range: defaultRange, Domains: []string{d74, d3912}},
+		p: Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d74, d3912}},
 	},
 	{
 		name: "three slices", dir: d789, rid: rid1107, all: true,
-		p: Params{Range: threeSlices},
+		p: Params{Helpers: DefaultHelpers, Range: threeSlices},
 	},
 	{
 		name: "cluster wrapping from 49 onto 0", dir: d72, rid: rid1107,
-		p:    Params{Range: fiftySlices, Domains: []string{d72, d25, d129}},
+		p:    Params{Helpers: DefaultHelpers, Range: fiftySlices, Domains: []string{d72, d25, d129}},
 		coll: []Collision{{Key: d72, Slice: 0, Shared: slice49, Holders: []string{d129, d25}}},
 	},
 	{
 		name: "7784 outside the cluster 2245 to 2246", dir: d7784, rid: rid1107, want: 449601107,
-		p: Params{Range: defaultRange, Domains: []string{d74, d81, d7784}},
+		p: Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d74, d81, d7784}},
 	},
 	{
 		name: "7784 at s + 2 behind three keys", dir: d7784, rid: rid1107,
-		p:    Params{Range: defaultRange, Domains: []string{d74, d81, d7784, d6325}},
+		p:    Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d74, d81, d7784, d6325}},
 		coll: []Collision{{Key: d7784, Slice: slice2247, Shared: slice2245, Holders: []string{d74, d81, d6325}}},
 	},
 	{
 		name: "11710 outside the cluster 2245 to 2246", dir: d11710, rid: rid1107, want: 449801107,
-		p: Params{Range: defaultRange, Domains: []string{d74, d81, d11710}},
+		p: Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d74, d81, d11710}},
 	},
 	{
 		name: "11710 at s + 3 behind two pairs", dir: d11710, rid: rid1107,
-		p:    Params{Range: defaultRange, Domains: []string{d74, d81, d11710, d7251, d13659}},
+		p:    Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d74, d81, d11710, d7251, d13659}},
 		coll: []Collision{{Key: d11710, Slice: slice2248, Shared: slice2245, Holders: []string{d74, d81}}},
 	},
 	{
 		name: "a ring exactly full", dir: d789, rid: rid1107, all: true,
-		p: Params{Range: elevenSlices},
+		p: Params{Helpers: DefaultHelpers, Range: elevenSlices},
 	},
 	{
 		name: "a ring exactly full, each key pinned to its own k", dir: d789, rid: rid1400123, want: rid1400123, none: true,
-		p: Params{Range: elevenSlices, Pins: pinnedInOrder()},
+		p: Params{Helpers: DefaultHelpers, Range: elevenSlices, Pins: pinnedInOrder()},
 	},
 	{
 		name: "a lone key just past a wrapped cluster", dir: d989, rid: rid800000, want: 1_000_000,
-		p: Params{Range: fiftySlices, Domains: []string{d25, d129, d989}},
+		p: Params{Helpers: DefaultHelpers, Range: fiftySlices, Domains: []string{d25, d129, d989}},
 	},
 	{
 		name: "the directory's primary pinned past the last slice", dir: d789, rid: rid1107,
-		p:    Params{Range: defaultRange, Pins: map[string]uint64{d789: defaultRange.Slices()}},
+		p:    Params{Helpers: DefaultHelpers, Range: defaultRange, Pins: map[string]uint64{d789: defaultRange.Slices()}},
 		coll: []Collision{{Key: d789, Slice: defaultRange.Slices(), Shared: defaultRange.Slices()}},
 	},
 	{
+		// A settings write refuses this k = 11 pin key under the default helpers;
+		// the plan still holds its slice.
 		name: "a pin of a key no known domain has holds its slice", dir: d989, rid: rid1107,
-		p:    Params{Range: fiftySlices, Pins: map[string]uint64{d989 + "-2200000": slice13, d989: slice13}},
+		p:    Params{Helpers: DefaultHelpers, Range: fiftySlices, Pins: map[string]uint64{d989 + "-2200000": slice13, d989: slice13}},
 		coll: []Collision{{Key: d989, Slice: slice13, Shared: slice13}},
 	},
 	{
 		name: "a wrapped cluster reaches a lone key on 0", dir: d989, rid: rid400000,
-		p:    Params{Range: fiftySlices, Domains: []string{d25, d129, d989}},
+		p:    Params{Helpers: DefaultHelpers, Range: fiftySlices, Domains: []string{d25, d129, d989}},
 		coll: []Collision{{Key: d989 + "-400000", Slice: 0, Shared: slice49, Holders: []string{d129, d25}}},
 	},
 	{
 		name: "a pin of a secondary makes its whole domain known", dir: d81, rid: rid1107,
-		p:    Params{Range: defaultRange, Pins: map[string]uint64{d74 + "-200000": slice5000}},
+		p:    Params{Helpers: DefaultHelpers, Range: defaultRange, Pins: map[string]uint64{d74 + "-200000": slice5000}},
 		coll: []Collision{{Key: d81, Slice: slice2245, Shared: slice2245, Holders: []string{d74}}},
 	},
 	{
 		name: "a pinned secondary on its primary's slice voids the exception", dir: d540, rid: rid1107,
-		p:    Params{Range: defaultRange, Pins: map[string]uint64{d540 + "-800000": slice9743}},
+		p:    Params{Helpers: DefaultHelpers, Range: defaultRange, Pins: map[string]uint64{d540 + "-800000": slice9743}},
 		coll: []Collision{{Key: d540, Slice: slice9743, Shared: slice9743}},
 	},
 	{
 		name: "a pin of an unlisted domain reserves its slice", dir: d81, rid: rid1107,
-		p:    Params{Range: defaultRange, Pins: map[string]uint64{d74: slice2245}},
+		p:    Params{Helpers: DefaultHelpers, Range: defaultRange, Pins: map[string]uint64{d74: slice2245}},
 		coll: []Collision{{Key: d81, Slice: slice2245, Shared: slice2245, Holders: []string{d74}}},
 	},
 }
@@ -216,7 +230,7 @@ func TestCollisionsVectors(t *testing.T) {
 				if miss != MissNone || id != v.want {
 					t.Errorf("ID(%s, %d) = %d, %v; want %d, MissNone", v.dir, v.rid, id, miss, v.want)
 				}
-				key, _ := KeyOf(v.dir, v.rid, v.p.Range.Size)
+				key, _ := KeyOf(v.dir, v.rid, v.p.Range.Size, DefaultHelpers)
 				for _, c := range got {
 					if c.Key == key.String() || v.none {
 						t.Errorf("Collisions() names %s, want it free", c.Key)
@@ -261,7 +275,7 @@ func TestPrimaryExemption(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			pl := NewPlan(Params{Range: defaultRange, Domains: c.domains}, d540)
+			pl := NewPlan(Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: c.domains}, d540)
 			id, miss := pl.ID(d540, rid1107)
 			if c.primaryOK && (miss != MissNone || id != 1948801107) {
 				t.Errorf("primary ID(%s, %d) = %d, %v; want 1948801107, MissNone", d540, rid1107, id, miss)
@@ -277,7 +291,7 @@ func TestPrimaryExemption(t *testing.T) {
 }
 
 func TestCollisionsCopiesHolders(t *testing.T) {
-	pl := NewPlan(Params{Range: defaultRange, Domains: []string{d74, d81}}, d81)
+	pl := NewPlan(Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d74, d81}}, d81)
 	first := pl.Collisions()
 	if len(first) == 0 || len(first[0].Holders) == 0 {
 		t.Fatalf("Collisions() = %+v, want %s with holder %s", first, d81, d74)
@@ -288,9 +302,66 @@ func TestCollisionsCopiesHolders(t *testing.T) {
 	}
 }
 
+// The helpers rows: SSSD's own k = 20 vector, which the default 10 helpers do
+// not reach, and the two helpers refusals.
+const (
+	d123          = "S-1-5-21-1-2-3"
+	rid4000000    = 4_000_000 // k = 20
+	helpers20     = 20
+	helpersTooBig = maxHelpers + 1
+	bigRangeSize  = 300_000 // with helpersOver, a first RID past 2^32 - 1
+	helpersOver   = 15_000
+)
+
+func TestHelpers(t *testing.T) {
+	zero := NewPlan(Params{Range: defaultRange}, d789)
+	if id, miss := zero.ID(d789, rid1107); miss != MissNone || id != 1842601107 {
+		t.Errorf("helpers 0: ID(%s, %d) = %d, %v; want 1842601107, MissNone", d789, rid1107, id, miss)
+	}
+	if _, miss := zero.ID(d789, sssdRangeSize); miss != MissPastSecondary {
+		t.Errorf("helpers 0: ID(%s, %d) miss = %v, want MissPastSecondary", d789, sssdRangeSize, miss)
+	}
+	if _, ok := ParseKey(d789+"-200000", sssdRangeSize, 0); ok {
+		t.Errorf("helpers 0: ParseKey(%s-200000) ok, want refused", d789)
+	}
+	twenty := NewPlan(Params{Range: defaultRange, Helpers: helpers20}, d123)
+	if id, miss := twenty.ID(d123, rid4000000); miss != MissNone || id != 351800000 {
+		t.Errorf("helpers 20: ID(%s, %d) = %d, %v; want 351800000, MissNone", d123, rid4000000, id, miss)
+	}
+	if rid, ok := twenty.Claim(351800000); !ok || rid != rid4000000 {
+		t.Errorf("helpers 20: Claim(351800000) = %d, %v; want %d, true", rid, ok, rid4000000)
+	}
+	if _, miss := NewPlan(Params{Range: defaultRange, Helpers: DefaultHelpers}, d123).ID(d123, rid4000000); miss != MissPastSecondary {
+		t.Errorf("helpers 10: ID(%s, %d) miss = %v, want MissPastSecondary", d123, rid4000000, miss)
+	}
+
+	refusals := []struct {
+		name string
+		p    Params
+		want string // the text the refusal names; "" when accepted
+	}{
+		{"helpers above the cap", Params{Range: defaultRange, Helpers: helpersTooBig}, "helpers is above"},
+		{"helpers at the cap", Params{Range: defaultRange, Helpers: maxHelpers}, ""},
+		{"helpers * range_size past 2^32 - 1", Params{Range: Range{Min: 0, Max: maxRangeMax, Size: bigRangeSize}, Helpers: helpersOver}, "helpers * range_size"},
+	}
+	for _, c := range refusals {
+		for _, check := range []struct {
+			what string
+			err  error
+		}{{"Valid", c.p.Valid()}, {"PinConflict", PinConflict(c.p)}} {
+			if c.want == "" && check.err != nil || c.want != "" && (check.err == nil || !strings.Contains(check.err.Error(), c.want)) {
+				t.Errorf("%s: %s = %v, want %q", c.name, check.what, check.err, c.want)
+			}
+		}
+		if _, miss := NewPlan(c.p, d789).ID(d789, rid1107); (c.want != "") != (miss == MissNoDomain) {
+			t.Errorf("%s: ID miss = %v, want MissNoDomain only when refused", c.name, miss)
+		}
+	}
+}
+
 func TestIDMisses(t *testing.T) {
-	pl := NewPlan(Params{Range: defaultRange}, d789)
-	if _, miss := NewPlan(Params{Range: defaultRange}, "").ID(d789, rid1107); miss != MissNoDomain {
+	pl := NewPlan(Params{Helpers: DefaultHelpers, Range: defaultRange}, d789)
+	if _, miss := NewPlan(Params{Helpers: DefaultHelpers, Range: defaultRange}, "").ID(d789, rid1107); miss != MissNoDomain {
 		t.Errorf("ID with no directory domain: miss = %v, want MissNoDomain", miss)
 	}
 	if _, miss := pl.ID(d81, rid1107); miss != MissOtherDomain {
@@ -299,7 +370,7 @@ func TestIDMisses(t *testing.T) {
 	if _, miss := pl.ID(d789, 2_200_000); miss != MissPastSecondary {
 		t.Errorf("ID(%s, 2200000): miss = %v, want MissPastSecondary", d789, miss)
 	}
-	if _, miss := NewPlan(Params{Range: defaultRange}, "S-1-5-32").ID("S-1-5-32", 544); miss != MissNoDomain {
+	if _, miss := NewPlan(Params{Helpers: DefaultHelpers, Range: defaultRange}, "S-1-5-32").ID("S-1-5-32", 544); miss != MissNoDomain {
 		t.Errorf("ID under a directory domain SSSD does not map: miss = %v, want MissNoDomain", miss)
 	}
 }
@@ -326,7 +397,7 @@ func TestClaimInvertsID(t *testing.T) {
 			pins = map[string]uint64{v.key.String(): v.slice}
 		}
 		_, rid, _ := DomainRID(v.sid)
-		pl := NewPlan(Params{Range: v.r, Pins: pins}, v.key.Domain)
+		pl := NewPlan(Params{Helpers: DefaultHelpers, Range: v.r, Pins: pins}, v.key.Domain)
 		id, miss := pl.ID(v.key.Domain, rid)
 		if allocated[v.name] {
 			if miss != MissCollision {
@@ -347,9 +418,9 @@ func TestClaimInvertsID(t *testing.T) {
 		t.Fatal("no vector row checked")
 	}
 
-	plain := NewPlan(Params{Range: defaultRange}, d789)
-	collided := NewPlan(Params{Range: defaultRange, Domains: []string{d74, d81}}, d81)
-	top := NewPlan(Params{Range: topRange}, d19434)
+	plain := NewPlan(Params{Helpers: DefaultHelpers, Range: defaultRange}, d789)
+	collided := NewPlan(Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d74, d81}}, d81)
+	top := NewPlan(Params{Helpers: DefaultHelpers, Range: topRange}, d19434)
 	claims := []struct {
 		name string
 		pl   Plan
@@ -363,7 +434,7 @@ func TestClaimInvertsID(t *testing.T) {
 		{"below range_min", plain, 199999, 0, false},
 		{"range_max, excluded", plain, 2000200000, 0, false},
 		{"a slice whose key is in collision", collided, 449201107, 0, false},
-		{"the directory's domain not known", NewPlan(Params{Range: defaultRange}, ""), 1842601107, 0, false},
+		{"the directory's domain not known", NewPlan(Params{Helpers: DefaultHelpers, Range: defaultRange}, ""), 1842601107, 0, false},
 		{"the last whole slice", top, 2147201107, 1107, true},
 		{"past the last whole slice", top, 2147400000, 0, false},
 	}
@@ -393,7 +464,7 @@ func TestParseKey(t *testing.T) {
 		{"S-1-5-21-1-2-4294967296", Key{}, false}, // sub-authority past 2^32 - 1
 	}
 	for _, c := range cases {
-		if got, ok := ParseKey(c.s, sssdRangeSize); ok != c.ok || got != c.want {
+		if got, ok := ParseKey(c.s, sssdRangeSize, DefaultHelpers); ok != c.ok || got != c.want {
 			t.Errorf("ParseKey(%q) = %+v, %v; want %+v, %v", c.s, got, ok, c.want, c.ok)
 		}
 	}
@@ -406,16 +477,16 @@ func TestPinConflict(t *testing.T) {
 		key  string // the pin's key the refusal names; "" when accepted
 		why  string // the reason the refusal gives, when the row names one
 	}{
-		{"81 onto 74's 2245", Params{Range: defaultRange, Domains: []string{d74, d81}, Pins: map[string]uint64{d81: slice2245}}, d81, ""},
-		{"789 onto its own secondary's 7717", Params{Range: defaultRange, Pins: map[string]uint64{d789: 7717}}, d789, ""},
-		{"3912 into the cluster 2245 to 2246", Params{Range: defaultRange, Domains: []string{d74, d81, d3912}, Pins: map[string]uint64{d3912: slice2246}}, d3912, ""},
-		{"81 onto 2246", Params{Range: defaultRange, Domains: []string{d74, d81}, Pins: map[string]uint64{d81: slice2246}}, "", ""},
-		{"a pin past the last slice", Params{Range: defaultRange, Pins: map[string]uint64{d789: defaultRange.Slices()}}, d789, "past the last slice"},
-		{"a ring exactly full, each key pinned to its own k", Params{Range: elevenSlices, Pins: pinnedInOrder()}, "", ""},
-		{"the primary onto a pin of a key no known domain has", Params{Range: fiftySlices, Pins: map[string]uint64{d989 + "-2200000": slice13, d989: slice13}}, d989, ""},
-		{"onto 0, which the cluster from 49 wraps onto", Params{Range: fiftySlices, Domains: []string{d25, d129}, Pins: map[string]uint64{d989 + "-400000": 0}}, d989 + "-400000", ""},
-		{"onto 0 with nothing on 49", Params{Range: fiftySlices, Pins: map[string]uint64{d989 + "-400000": 0}}, "", ""},
-		{"81 onto 2245, held by the unlisted pinned domain 74's primary", Params{Range: defaultRange, Domains: []string{d81}, Pins: map[string]uint64{d74 + "-200000": slice5000, d81: slice2245}}, d81, ""},
+		{"81 onto 74's 2245", Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d74, d81}, Pins: map[string]uint64{d81: slice2245}}, d81, ""},
+		{"789 onto its own secondary's 7717", Params{Helpers: DefaultHelpers, Range: defaultRange, Pins: map[string]uint64{d789: 7717}}, d789, ""},
+		{"3912 into the cluster 2245 to 2246", Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d74, d81, d3912}, Pins: map[string]uint64{d3912: slice2246}}, d3912, ""},
+		{"81 onto 2246", Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d74, d81}, Pins: map[string]uint64{d81: slice2246}}, "", ""},
+		{"a pin past the last slice", Params{Helpers: DefaultHelpers, Range: defaultRange, Pins: map[string]uint64{d789: defaultRange.Slices()}}, d789, "past the last slice"},
+		{"a ring exactly full, each key pinned to its own k", Params{Helpers: DefaultHelpers, Range: elevenSlices, Pins: pinnedInOrder()}, "", ""},
+		{"the primary onto a pin of a key no known domain has", Params{Helpers: DefaultHelpers, Range: fiftySlices, Pins: map[string]uint64{d989 + "-2200000": slice13, d989: slice13}}, d989, ""},
+		{"onto 0, which the cluster from 49 wraps onto", Params{Helpers: DefaultHelpers, Range: fiftySlices, Domains: []string{d25, d129}, Pins: map[string]uint64{d989 + "-400000": 0}}, d989 + "-400000", ""},
+		{"onto 0 with nothing on 49", Params{Helpers: DefaultHelpers, Range: fiftySlices, Pins: map[string]uint64{d989 + "-400000": 0}}, "", ""},
+		{"81 onto 2245, held by the unlisted pinned domain 74's primary", Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d81}, Pins: map[string]uint64{d74 + "-200000": slice5000, d81: slice2245}}, d81, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -440,7 +511,7 @@ const (
 )
 
 func TestPinConflictLinearInPins(t *testing.T) {
-	p := Params{Range: Range{Min: 0, Max: maxRangeMax, Size: 1}, Pins: map[string]uint64{}}
+	p := Params{Helpers: DefaultHelpers, Range: Range{Min: 0, Max: maxRangeMax, Size: 1}, Pins: map[string]uint64{}}
 	for d := range manyPinDomains {
 		dom := fmt.Sprintf("S-1-5-21-1-1-%d", d)
 		p.Domains = append(p.Domains, dom)
@@ -465,7 +536,7 @@ func TestPinConflictLinearInPins(t *testing.T) {
 const maxPlanBytes = 1 << 20
 
 func TestPlanSparseHugeN(t *testing.T) {
-	p := Params{Range: Range{Min: 0, Max: maxRangeMax, Size: 1}, Domains: []string{d74, d81, d3912}}
+	p := Params{Helpers: DefaultHelpers, Range: Range{Min: 0, Max: maxRangeMax, Size: 1}, Domains: []string{d74, d81, d3912}}
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	pl := NewPlan(p, d81)

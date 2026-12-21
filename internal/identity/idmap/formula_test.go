@@ -17,8 +17,8 @@ var defaultRange = Range{Min: sssdRangeMin, Max: sssdRangeMax, Size: sssdRangeSi
 
 // formulaVectors is every row of RFC 18 §4.7's vector table. key is the slice
 // key the formula hashes; keyOK is false for a RID past k = 10, which KeyOf
-// refuses but SSSD still maps under key, as the table shows. pinned rows take
-// slice from the pin and hash nothing. id is the Formula column.
+// refuses under the default helpers but SSSD still maps under key, as the
+// table shows. pinned rows take slice from the pin and hash nothing. id is the Formula column.
 var formulaVectors = []struct {
 	name   string
 	sid    string
@@ -62,7 +62,7 @@ func TestFormulaVectors(t *testing.T) {
 			if !ok || domain != v.key.Domain {
 				t.Fatalf("DomainRID(%q) = %q, %d, %v, want %q, true", v.sid, domain, rid, ok, v.key.Domain)
 			}
-			key, ok := KeyOf(domain, rid, v.r.Size)
+			key, ok := KeyOf(domain, rid, v.r.Size, DefaultHelpers)
 			if ok != v.keyOK {
 				t.Fatalf("KeyOf(%q, %d, %d) ok = %v, want %v", domain, rid, v.r.Size, ok, v.keyOK)
 			}
