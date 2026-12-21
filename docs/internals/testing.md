@@ -38,7 +38,7 @@ repository root:
 ```bash
 test/harness/bin/dt doctor               # which needs this machine meets, and how to meet the rest
 test/harness/bin/dt list --tier pr       # the suites a pull request runs; HERE says if this machine can run each
-test/harness/bin/dt run lint-go          # gofmt, go vet, golangci-lint and the other Go checks
+test/harness/bin/dt run lint-go          # gofmt, go vet, golangci-lint, gosec G115 on changed lines and the other Go checks
 test/harness/bin/dt run unit --changed   # the unit tests of the packages your branch changed
 test/harness/bin/dt report               # the last run again, with its new failures
 ```
@@ -89,10 +89,10 @@ To see what CI will run for your branch, `test/harness/bin/dt plan --tier pr --b
 
 | Suite | What it tests | Tier | Runs on |
 |---|---|---|---|
-| `lint-go` | `go mod verify`, `gofmt -s`, `go vet` with every build tag, spec citations, the pinned tests, golangci-lint (the "Go Checks" job) | pr | any machine |
+| `lint-go` | `go mod verify`, `gofmt -s`, `go vet` with every build tag, spec citations, the pinned tests, golangci-lint, and gosec G115 on the lines changed since `{base}` against `.golangci-nightly.yml`'s baseline (the "Go Checks" job) | pr | any machine |
 | `lint-repo` | `dt docs --check`, `dt doctor`, the harness's own tests, the journal's fixed-wait check (`test/journal-test-sleeps`), the commit checks (the "Repo Checks" job) | pr | any machine |
 | `shellcheck` | every tracked shell script, at `--severity=warning` (the "ShellCheck" job) | pr | any machine |
-| `lint-extra` | gosec G115 (integer-overflow conversion) on the default build, the rule `lint-go` leaves off, against the baselined non-test findings in `.golangci-nightly.yml` | nightly | Linux, or dtc |
+| `lint-extra` | gosec G115 (integer-overflow conversion) on the whole default build, the nightly backstop for findings no line diff sees, against the baselined non-test findings in `.golangci-nightly.yml` | nightly | Linux, or dtc |
 | `deadcode` | `dt deadcode`: `golang.org/x/tools/cmd/deadcode` over every package and test on the default production build plus test tags (excluding `foundationdb`, `journal_plant_*` and `race`), for functions and methods no entry point can reach, against the baseline in `test/deadcode/baseline.txt`; regenerate with `dt deadcode --update`, and set `ALLOW_SHRINK=1` when a cleanup intentionally drops more than 20% of the baseline | nightly | Linux, or dtc |
 | `unit` | `go test -race` over every package; `-short` on pull requests | pr | any machine; `unit/windows` on Windows |
 | `journal-conformance` | the journal's conformance checks, behind their own tag: they fail until the journal they check is written, each a known failure | pr | any machine |
@@ -360,8 +360,17 @@ check it.
 It tests every package when `go.mod`, `go.sum` or `go.work` changed, or when a changed file outside
 `.planning/` is in no package. It doesn't test the packages that import a changed one. It sees only
 committed changes, and it needs the base fetched (`git fetch origin develop`). On a branch based on
-another branch, pass `--base origin/<that branch>`; the commit checks in `lint-repo` use the same
-base.
+another branch, pass `--base origin/<that branch>`; the commit checks in `lint-repo` and the G115
+check in `lint-go` use the same base. The G115 check is skipped when there is no `{base}` (the
+nightly schedule and `workflow_dispatch`), with the whole-tree `lint-extra` run as the backstop.
+
+The G115 baseline in `.golangci-nightly.yml` is shared by `lint-go` and `lint-extra`. A change
+that edits or removes a baselined line updates or removes its rule in the same change, or the
+unused-rule check fails it (the check runs only on Linux, whose build the baseline is). A new
+benign conversion uses `//nolint:gosec // reason`; add a baseline rule only for a moved or renamed
+line, and regenerate the baseline with `test/lint-extra/generate-baseline.sh` only for drift no
+change could have caught. When a change touches `.golangci-nightly.yml`, the G115 check runs on
+the whole tree so a rule edit cannot hide an unchanged line's finding.
 
 ### Exit codes
 
