@@ -157,7 +157,7 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
 | R6 | `offloadDue` is an unexported function of the journal's statistics, the clock and the shares' views; it does no I/O, holds no component, is not folded with another policy function, and is table-tested alone | MUST NOT | RFC 8 §3.1 | T15.1 |
 | R7 | A file is eligible when its dirty bytes reach the block target, its oldest dirty byte reaches the share's `offload.max_age`, or the journal is under capacity pressure, which makes every file with dirty bytes eligible; a client's request for durability is not a trigger | MUST | RFC 8 §6.2 | T15.1 |
 | R8 | A pass offers at most `upload_workers` block targets of dirty bytes across its files, through `limit`; small files are gathered into one pass up to that bound | MUST | RFC 8 §6.2 | T15.1 |
-| R9 | A file that fails repeatedly is offered in passes of its own from its first failed pass, as it backs off from it (RFC 8 §6.3), so no block shared with other files carries it; its consecutive failed passes are counted by file in the binding's policy state, and a skipped pass or a `Throttled` refusal never counts | MUST | RFC 8 §6.3 O6 | T15.1, T15.10 |
+| R9 | A file with a failed pass is offered in passes of its own while it backs off, so no block shared with other files carries it; its consecutive failed passes are counted by file in the binding's policy state, and a skipped pass or a `Throttled` refusal never counts | MUST | RFC 8 §6.3 O6 | T15.1, T15.10 |
 
 **Capture**
 
@@ -423,10 +423,14 @@ other row has a test here.
   binding's passes concurrently with writes and with `Dirty`; and a restart
   starts it at zero, when `DirtyFiles`' zero oldest-write time makes every rebuilt file due at once.
   Overwrites count twice, so a file can be offered before its dirty bytes truly reach the target:
-  an early offer, never a lost one (RFC 8 §3.2). A `ponytail:` at the count names that ceiling and
-  the upgrade, a per-file dirty-bytes figure from the journal, once a measurement shows short
-  blocks from early offers. Rejected: a per-file figure the journal does not have, which would be an
-  RFC 1 change for a policy input. Prior art: none found.
+  an early offer, never a lost one (RFC 8 §3.2). The count goes with the file state's entry, which
+  is dropped about `existence_age` after the file's oldest uncommitted write, far sooner than
+  `max_age`: a file due by age has almost always lost its count, and `offloadDue` packs it as a
+  whole block target, so small files due by age gather at most `upload_workers` to a pass. A
+  `ponytail:` at the count names both ceilings and the upgrade, a per-file dirty-bytes figure from
+  the journal, which must land before offload is on by default (a follow-up issue under this epic
+  tracks it). Deferred to that upgrade rather than built here: a per-file figure the journal does
+  not have yet is an RFC 1 change for a policy input. Prior art: none found.
 - **D14, `offload` keeps its own `Stats`; the engine copies them with epic 16.** `offload/` cannot
   import the engine, so its counters, the pipeline's series of RFC 8 §14 and the `carver_` series per
   namespace (RFC 2 §2.3), live in an `offload.Stats` value that `Run` adds to, under one mutex per
