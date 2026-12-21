@@ -735,24 +735,31 @@ func TestLeaseExpiresASilentClient(t *testing.T) {
 		t.Errorf("renewing a lease that has ended: %v, want ErrStaleClient", err)
 	}
 	f.sweep(ctx)
+	// The lease timer, woken by the same advance, may be the sweep that ends
+	// the client. It drops the lease before it releases the client's state,
+	// so this test's sweep can find nothing lapsed and return while the
+	// timer is still releasing. Whichever sweep ends the client raises
+	// ClientEnded only after deleting the record and releasing the state, so
+	// wait for the event before judging either.
+	e := f.sink.endedOf(quiet)
+	for deadline := time.Now().Add(5 * time.Second); len(e) == 0 && time.Now().Before(deadline); e = f.sink.endedOf(quiet) {
+		time.Sleep(time.Millisecond)
+	}
 	if _, err := f.Record(ctx, quiet); !errors.Is(err, ErrStaleClient) {
 		t.Errorf("the expired client's record: %v, want gone", err)
 	}
 	if _, err := f.resolve(Caller{Client: quiet}, file, ref); !errors.Is(err, ErrBadState) {
 		t.Errorf("the expired client's state: %v, want released", err)
 	}
-	// The lease timer, woken by the same advance, may be the sweep that ends
-	// the client: it raises ClientEnded once it releases the client step, so
-	// the event can trail this test's own sweep. Wait for it to arrive.
-	e := f.sink.endedOf(quiet)
-	for deadline := time.Now().Add(5 * time.Second); len(e) == 0 && time.Now().Before(deadline); e = f.sink.endedOf(quiet) {
-		time.Sleep(time.Millisecond)
-	}
 	if len(e) != 1 || len(e[0].shards) != 1 || e[0].shards[0] != 5 {
 		t.Errorf("ClientEnded for the expired client: %+v, want once with shard 5", e)
 	}
 	if _, err := f.Renew(ctx, busy); err != nil {
 		t.Errorf("a client that renewed within the lease: %v", err)
+	}
+	// The other sweep, if it lost, ends nothing: read the events again.
+	if again := f.sink.endedOf(quiet); len(e) == 1 && len(again) != 1 {
+		t.Errorf("ClientEnded for the expired client, read again: %d events, want still one", len(again))
 	}
 
 	g := reopen(t, f.fs, f.clock)
