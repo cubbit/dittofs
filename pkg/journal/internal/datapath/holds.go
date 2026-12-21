@@ -378,7 +378,7 @@ func (c *Core) appendHoldKind(s *Share, k format.Kind, id core.FileID, v core.Ve
 		Kind: k,
 		File: id,
 		Seg:  pl.Loc.Segment,
-		Pair: index.Numbers{Seq: seq},
+		Pair: index.Numbers{Version: v, Seq: seq},
 		Seq:  seq,
 		Tag:  s.Tag,
 		Cut:  cut,

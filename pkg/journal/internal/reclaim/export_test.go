@@ -4,15 +4,21 @@ import (
 	"context"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
+	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
 	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
+	"github.com/cubbit/dittofs/pkg/journal/internal/unread"
 )
 
 // ReadSource reads one record of seg whole through the unread set, the same
 // read the pass's own first phase makes of every source, so a test can drive
 // one record's read exactly as the copier does.
 func (c *Copier) ReadSource(ctx context.Context, seg core.SegmentID, file core.FileID, rec index.RecordAt) ([]byte, error) {
-	return c.readSource(ctx, seg, file, rec)
+	return c.readSource(ctx, unread.Ref{
+		SegmentRange: core.SegmentRange{Segment: seg, Off: int64(rec.Offset), Len: format.RecordHeaderSize},
+		Kind:         unread.Content,
+		File:         file,
+	})
 }
 
 // SetAfterSnapshot sets a hook that runs between Select's ledger snapshot and

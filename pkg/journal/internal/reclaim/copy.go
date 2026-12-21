@@ -219,7 +219,11 @@ func (c *Copier) read(ctx context.Context, set *segment.Set, seg core.SegmentID)
 	for _, rec := range recs {
 		file := fileOf[rec]
 		identity := c.streams.For(file).Identity()
-		b, err := c.readSource(ctx, seg, file, rec)
+		b, err := c.readSource(ctx, unread.Ref{
+			SegmentRange: core.SegmentRange{Segment: seg, Off: int64(rec.Offset), Len: format.RecordHeaderSize},
+			Kind:         unread.Content,
+			File:         file,
+		})
 		if err != nil {
 			return nil, fmt.Errorf("reclaim: the source of segment %d: %w", seg, err)
 		}
@@ -250,29 +254,25 @@ func (c *Copier) read(ctx context.Context, set *segment.Set, seg core.SegmentID)
 	return out, nil
 }
 
-// readSource reads one record of seg whole through the unread set, the same
+// readSource reads one record of ref whole through the unread set, the same
 // read the pass's first phase makes of every source: the closure Try runs
 // per attempt acquires one segment ref, reads one whole record through it,
-// and releases it before answering. The mark's length is the header's, the
-// whole of the record the pass can name before it reads; the set holds the
-// entry by its (segment, offset) identity.
-func (c *Copier) readSource(ctx context.Context, seg core.SegmentID, file core.FileID, rec index.RecordAt) ([]byte, error) {
-	identity := c.streams.For(file).Identity()
-	return c.un.Try(ctx, unread.Ref{
-		SegmentRange: core.SegmentRange{Segment: seg, Off: int64(rec.Offset), Len: format.RecordHeaderSize},
-		Kind:         unread.Content,
-		File:         file,
-	}, func() ([]byte, error) {
-		ref, err := c.streams.For(file).AcquireRead(seg)
+// and releases it before answering. ref carries the range, kind and metadata
+// the caller knows before the read; the set holds the entry by its
+// (segment, offset) identity.
+func (c *Copier) readSource(ctx context.Context, ref unread.Ref) ([]byte, error) {
+	identity := c.streams.For(ref.File).Identity()
+	return c.un.Try(ctx, ref, func() ([]byte, error) {
+		r, err := c.streams.For(ref.File).AcquireRead(ref.Segment)
 		if err != nil {
 			return nil, err
 		}
-		defer ref.Release()
+		defer r.Release()
 		head := make([]byte, format.RecordHeaderSize)
-		if _, err := ref.ReadAt(head, int64(rec.Offset)); err != nil {
+		if _, err := r.ReadAt(head, ref.Off); err != nil {
 			return nil, err
 		}
-		h, err := format.DecodeRecordHeader(head, identity, seg, int64(rec.Offset))
+		h, err := format.DecodeRecordHeader(head, identity, ref.Segment, ref.Off)
 		if err != nil {
 			// The header's bytes were read and do not decode: the read
 			// itself failed nowhere, so Try marks nothing; the truncated
@@ -280,7 +280,7 @@ func (c *Copier) readSource(ctx context.Context, seg core.SegmentID, file core.F
 			return head, nil
 		}
 		body := make([]byte, h.DataSize())
-		if _, err := ref.ReadAt(body, int64(rec.Offset)+format.RecordHeaderSize); err != nil {
+		if _, err := r.ReadAt(body, ref.Off+format.RecordHeaderSize); err != nil {
 			return nil, err
 		}
 		return append(head, body...), nil

@@ -560,6 +560,92 @@ func TestAVerifiedUnappliedHoldKeepsTheFileGate(t *testing.T) {
 	_ = seam // the seam drives nothing here: the gate answers without a fault
 }
 
+// TestReapplyOfARegisteredRemovalKeepsOneLivenessUnit holds that a header-only
+// removal whose liveness registration already stands is re-applied without
+// registering a second unit for it.
+func TestReapplyOfARegisteredRemovalKeepsOneLivenessUnit(t *testing.T) {
+	c, seam := newTestCore(t)
+	s := mustShare(t, c, 1)
+	f := testFile(1)
+	ctx := context.Background()
+	if _, err := c.WriteAt(ctx, s, f, 0, pattern(16, 2), 2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Truncate(ctx, s, f, 8); err != nil {
+		t.Fatal(err)
+	}
+	syncFiles(t, c, f)
+	rec := removalOf(t, seam, format.KindTruncate)
+	ref := unread.Ref{
+		SegmentRange: core.SegmentRange{Segment: rec.Header.Segment, Off: rec.Header.Offset, Len: rec.Header.Size()},
+		Kind:         unread.HeaderOnly,
+		File:         f,
+		Tag:          s.Tag,
+		Record:       format.KindTruncate,
+		Seq:          rec.Header.Seq,
+		Version:      rec.Header.Version,
+	}
+	before := c.LiveRecords()
+	c.Unread().Mark(ref)
+	if !c.Unread().FilesUnread(f) {
+		t.Fatal("fixture: the removal ref does not gate its file")
+	}
+	if _, _, _, _, err := c.ReadAt(ctx, s, f, 0, sentinels(8)); err != nil {
+		t.Fatalf("ReadAt over the unread removal got err %v, want nil once the record verified and re-applied", err)
+	}
+	if c.Unread().Gated(ref) {
+		t.Error("the removal ref is still gated after the verified re-apply, want it cleared")
+	}
+	if got := c.LiveRecords(); got != before {
+		t.Errorf("LiveRecords after the re-apply = %d, want %d: the existing liveness registration must stand alone", got, before)
+	}
+}
+
+// TestAnUnreadUnholdEndsItsSuspectStateOnRead holds that a runtime unread
+// unhold ref — a record with no file gating its tag — is retried by its own
+// header and verifies, ending the suspect state though the no-apply gate
+// stands until the next open.
+func TestAnUnreadUnholdEndsItsSuspectStateOnRead(t *testing.T) {
+	c, seam := newTestCore(t)
+	s := mustShare(t, c, 1)
+	f := testFile(1)
+	ctx := context.Background()
+	v1 := publish(t, c, f, 0, "0123456789abcdef")
+	syncFiles(t, c, f)
+	if err := c.Hold(ctx, s, 7, map[core.FileID]core.Version{f: v1}); err != nil {
+		t.Fatalf("Hold: %v", err)
+	}
+	if err := c.Unhold(ctx, s, 7); err != nil {
+		t.Fatalf("Unhold: %v", err)
+	}
+	var record onDisk
+	for _, r := range readRecords(t, seam) {
+		if r.Header.Kind == format.KindUnhold {
+			record = r
+		}
+	}
+	if record.Header.Kind != format.KindUnhold {
+		t.Fatal("fixture: no unhold record on disk")
+	}
+	ref := unread.Ref{
+		SegmentRange: core.SegmentRange{Segment: record.Segment, Off: record.Header.Offset, Len: record.Header.Size()},
+		Kind:         unread.HeaderOnly,
+		Tag:          s.Tag,
+		Record:       format.KindUnhold,
+		Seq:          record.Header.Seq,
+	}
+	c.Unread().Mark(ref)
+	if !c.Unread().TagsUnread(s.Tag) {
+		t.Fatal("fixture: the unhold does not gate its tag")
+	}
+	if _, _, _, _, err := c.ReadAt(ctx, s, f, 0, sentinels(16)); !errors.Is(err, core.ErrUnreadable) {
+		t.Fatalf("ReadAt over an unread unhold got err %v, want ErrUnreadable: the no-apply gate stands until the next open", err)
+	}
+	if got := c.Stats().SuspectSegments; got != 0 {
+		t.Errorf("SuspectSegments after the retry = %d, want 0: the unhold's bytes verified", got)
+	}
+}
+
 // TestTheContentGateNamesOnlyLiveRefsAndGatesSyncSince tests the two halves
 // of the Sync/Since content gate: a dead Content ref — one the index no
 // longer names, superseded in place — gates neither call; a live one gates

@@ -7,6 +7,7 @@ import (
 	"math"
 	"slices"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
 	"github.com/cubbit/dittofs/pkg/journal/internal/reclaim"
 	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
+	"github.com/cubbit/dittofs/pkg/journal/internal/unread"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 )
 
@@ -947,6 +949,75 @@ func TestCarryBadRecordAbandonsUnit(t *testing.T) {
 	h, body := f.readBack(t, res.Copies[0].To)
 	if h.Kind != format.KindWrite || !bytes.Equal(body.Payload, payload) {
 		t.Fatalf("the content copy at %v holds kind %s and %d payload bytes, want the write's bytes whole", res.Copies[0].To, h.Kind, len(body.Payload))
+	}
+}
+
+// TestCarryUnreadHeaderOnlyRecordPinsItsSegment holds that a header-only
+// record whose carry read fails is kept unread with the record's own kind and
+// metadata: the selector pins its segment instead of pruning the range as
+// dead content, and the record stays unread until its bytes read.
+func TestCarryUnreadHeaderOnlyRecordPinsItsSegment(t *testing.T) {
+	f := newCopyFixture(t)
+	file := copyFile(12)
+	payload := []byte("the write the loss sits beside")
+	recW, seqW, _ := f.plant(t, copyTag, file, payload, 7)
+	lrec, atL, seqL, vL := f.plantLoss(t, copyTag, file, seqW, format.LossStale,
+		core.Extent{Off: 8 << 10, Len: 4 << 10}, false)
+	if lrec.Seg != recW.Segment {
+		t.Fatalf("the loss landed in segment %d, want the source segment %d holding the write", lrec.Seg, recW.Segment)
+	}
+	if f.tracker.Droppable(lrec) {
+		t.Fatal("Droppable of the loss = true, want false: its marker is unsettled")
+	}
+	f.sealSource(t, file)
+	f.waitSpares(t)
+
+	seg := lrec.Seg
+	if err := f.seam.Schedule(kit.FailingFrom(kit.OpRead, format.SegmentName(seg), 1, 3, syscall.EIO)); err != nil {
+		t.Fatalf("Schedule: %v", err)
+	}
+	carry, err := f.copier().Carry(context.Background(), seg, reclaim.Result{})
+	if !errors.Is(err, core.ErrUnreadable) {
+		t.Fatalf("Carry over a header-only record whose reads fail = %v, want one wrapping %v", err, core.ErrUnreadable)
+	}
+	if len(carry.Carried) != 0 {
+		t.Fatalf("the suspended carry placed %d records (%+v), want none", len(carry.Carried), carry.Carried)
+	}
+	want := unread.Ref{
+		SegmentRange: core.SegmentRange{Segment: seg, Off: int64(atL.Offset), Len: lrec.Loc.Len},
+		Kind:         unread.HeaderOnly,
+		File:         file,
+		Tag:          copyTag,
+		Record:       format.KindLoss,
+		Seq:          seqL,
+		Version:      vL,
+	}
+	checkRef := func() {
+		t.Helper()
+		refs := f.un.Refs(seg)
+		if len(refs) != 1 ||
+			refs[0].SegmentRange != want.SegmentRange ||
+			refs[0].Kind != want.Kind ||
+			refs[0].File != want.File ||
+			refs[0].Tag != want.Tag ||
+			refs[0].OpenFed ||
+			refs[0].Record != want.Record ||
+			refs[0].Seq != want.Seq ||
+			refs[0].Version != want.Version {
+			t.Fatalf("unread refs of segment %d = %+v, want the fields of %+v: a failed header-only read keeps the record's kind and metadata", seg, refs, want)
+		}
+	}
+	checkRef()
+	if !f.un.FilesUnread(file) {
+		t.Fatal("FilesUnread(file) = false after the failed header-only read, want true: the record gates its file until it reads")
+	}
+	sel := f.selector()
+	if !sel.UnreadLive(seg) {
+		t.Fatalf("UnreadLive(%d) = false, want true: a header-only record never prunes as dead content", seg)
+	}
+	checkRef()
+	if got := sel.Select(reclaim.Scope{Segments: []core.SegmentID{seg}}, 1); len(got) != 0 {
+		t.Fatalf("Select returned %d candidates, want none: segment %d holds a live unread header-only record", len(got), seg)
 	}
 }
 

@@ -655,7 +655,7 @@ func decodeAsides(rd *reader, identity core.JournalID, failed []durability.Faile
 				Kind: d.h.Kind,
 				File: d.h.File,
 				Seg:  d.h.Segment,
-				Pair: index.Numbers{Seq: d.h.Seq},
+				Pair: index.Numbers{Version: d.h.Version, Seq: d.h.Seq},
 				Seq:  d.h.Seq,
 				Tag:  d.h.Tag,
 				Cut:  d.b.Cut,
