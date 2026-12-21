@@ -190,7 +190,7 @@ can cite them.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R23 | `Upload` to a put-unhealthy store, and `Fetch` or `Prefetch` from a get-unhealthy one, fail at once, before taking a worker or a waiter slot and without calling the backend; a transfer queued before its direction turned fails the same way when it is dispatched. A put-unhealthy store still serves fetches | MUST | RFC 3 §2.8; §2.9; §6, RFC 3 S14 | T5.2 |
-| R24 | A refused call returns an error that names the store and wraps the cause: the direction's `Flow.Health` error. RFC 3 §2.8 says it wraps "the probe's error"; for a direction the failure window turned, the cause is a transfer's error, and E1's D1 settles on `Flow.Health`'s (§9) | invariant | RFC 3 §2.8; E1's D1 | T5.2 |
+| R24 | A refused call returns an error that names the store and wraps the cause: the direction's `Flow.Health` error. RFC 3 §2.8 reads "wraps the direction's cause", amended from "the probe's error" since for a direction the failure window turned the cause is a transfer's error, as E1's D1 settles (§9) | invariant | RFC 3 §2.8; E1's D1 | T5.2 |
 | R25 | A transfer already running when its store turns unhealthy is not cancelled for that reason | invariant | RFC 3 §2.8; §8.2, "Timing of a call" | T5.2 |
 | R26 | Only the flows on that store are affected; every other flow carries on | invariant | RFC 3 §2.8; §7.2, "§2.8 refusal contained" | T5.2 |
 
@@ -258,7 +258,9 @@ the counters T5.5 keeps as E3's D11 does.
   representative's prefix alone. So before a failed pair counts as shared, the slot probes the
   next member, as a pair: a pass is followed by a second check probe at once. If both pass, the
   failed pair was the representative's own evidence: the representative alone turns unhealthy,
-  as if tripped by its window, and the shared role moves to the next member. If either fails,
+  as if tripped by its window, and the shared role moves to the next member. A single failure,
+  held only because another member is unhealthy, is one failure of the representative's run
+  rather than a verdict, so one failed probe never turns a healthy store. If either fails,
   the failure counts for the group. One spurious pass therefore cannot blame the representative
   during a key-wide outage, as two results are needed for any transition (R7). A check probe the
   slot cannot send, because it still waits on a hung call, fails as D4 says, so a backend that
@@ -271,8 +273,8 @@ the counters T5.5 keeps as E3's D11 does.
   round, as does a check whose store leaves, or whose loop stops; the next probe is then sent at
   once, or an interval later after a throttled check. The check, and the shared role it hands on,
   go only to a member not own-evidence, whose namespace is not known to fail; with none, the
-  failed pair stands. When the check fails, the called store takes its own failure, and every
-  other member the failed check's error, as the cause. A `decision:` marker says so. Prior art:
+  failed pair stands. When the check fails, the called store takes its own error as the cause, for
+  its failure and for each failed check, and every other member the failed check's error. A `decision:` marker says so. Prior art:
   none found.
 - **D3, one slot per group, ordered: the shared probe first, own probes only after a pass. This
   answers RFC 4 plan epic 8's §9 point 3.** The group's loop is its slot: it is the only
@@ -557,7 +559,7 @@ internal/node/content/
   plus the probe's bound when probes fail at once, and plus four bounds when they hang" (D4), with
   §2.8's "a dead or recovered store is still seen within about one interval" reading "within
   §8.5's bounds", the user's decision of 2026-11-26. The user accepted "three bounds" on
-  2026-11-26; four is pending their decision (§9).
+  2026-11-26, and then four, which counts the check probe (§9).
 
 ### T5.3 The conditions' `health.Source`
 
@@ -736,7 +738,7 @@ wait for probes to end at shutdown and at `Unregister`.
     for an own probe in flight (D3), two for the pair, and one for D2's check probe, which hangs
     too. §8.5 reads "within one probe interval plus the probe's bound when probes fail at once,
     and plus four bounds when they hang" (T5.2). The user accepted "three bounds" on 2026-11-26,
-    which missed the check probe; four needs their decision. §2.8's "a dead or recovered store is
+    which missed the check probe, and then four. §2.8's "a dead or recovered store is
     still seen within about one interval" reads "within §8.5's bounds" in the same amendment, so
     the two sections agree (T5.2, the user's decision of 2026-11-26).
   - The cause of a shared turn found to be the store's own, decided by the user on 2026-12-16.

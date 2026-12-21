@@ -788,8 +788,8 @@ unhealthy direction refuses work at admission.
 - RFC 3 §8.2's "Probes" cases are reached, along with "a store that turns unhealthy while transfers
   to it are running";
 - RFC 3 §8.5's two health latencies hold on the test clock: a failed store refused within one probe
-  interval plus the probe's bound, a recovered one accepting work within one probe interval once
-  its backoff has run;
+  interval plus the probe's bound when probes fail at once, and plus four bounds when they hang, a
+  recovered one accepting work within one probe interval once its backoff has run;
 - the two conditions carry RFC 25 §3.9's cause for each direction, read from `Flow.Health`.
   `health.Condition` has no severity field (the `ponytail:` on `Evaluator`,
   `pkg/health/evaluator.go`), so §3.9's severity per cause waits on §6.1's row.

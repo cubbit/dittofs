@@ -224,8 +224,9 @@ Outcome: one get and one worker serve twenty readers.
 5. Probes never stop. Two passing in a row make the direction healthy again
    ([§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work)).
 
-Outcome: the outage is seen within about one probe interval, its end likewise,
-and writers lose nothing while the journal has room.
+Outcome: the outage is seen within [§8.5](#8.5%20Performance%20targets)'s
+bounds, about one probe interval, its end likewise, and writers lose nothing
+while the journal has room.
 
 ### How the rest is organised
 
