@@ -547,6 +547,14 @@ func (t *Tracker) Held(seg core.SegmentID) bool {
 // its segment retires.
 func (t *Tracker) Register(rec Rec) {
 	t.rm.Lock()
+	// An explicit registration supersedes what a re-test released at the
+	// same placement, so a carry cannot relearn one record twice.
+	if rel := t.released[rec.Seg]; rel != nil {
+		delete(rel, rec)
+		if len(rel) == 0 {
+			delete(t.released, rec.Seg)
+		}
+	}
 	first, reappend := t.takePendingReappendLocked(rec.Loc)
 	var crossed []core.SegmentID
 	var rel []spentRec
