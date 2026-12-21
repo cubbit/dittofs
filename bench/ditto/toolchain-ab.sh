@@ -20,8 +20,11 @@ test "$#" -ge 2 || { echo "usage: toolchain-ab.sh ROUNDS TOOLCHAIN..." >&2; exit
 
 if test "$(id -u)" -ne 0; then
     # git refuses a checkout another user owns; the job's checkout is the submitter's.
+    # sudo resets the environment, so the knobs are carried across by name when set.
+    keep=()
+    for v in AB_RW AB_BS AB_THREADS AB_FILES; do test -z "${!v+x}" || keep+=("$v=${!v}"); done
     exec sudo -n env PATH="$PATH" HOME=/root GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory \
-        GIT_CONFIG_VALUE_0='*' AB_REALGO="$(command -v go)" "$0" "$@"
+        GIT_CONFIG_VALUE_0='*' AB_REALGO="$(command -v go)" "${keep[@]}" "$0" "$@"
 fi
 
 if test "$1" = report; then
@@ -77,6 +80,7 @@ for c in fio mount.nfs python3 unshare setsid fstrim; do command -v "$c" >/dev/n
 case "$(stat -f -c %T "$PERF_DATA")" in tmpfs | ramfs) log "preflight: $PERF_DATA is a tmpfs"; bad=1 ;; esac
 test -n "${AB_REALGO:-}" || { log "preflight: no go"; bad=1; }
 test "$bad" -eq 0 || exit 2
+log "points: rw ${AB_RW:-read write}, bs ${AB_BS:-4k 64k}, threads ${AB_THREADS:-1 8}, files ${AB_FILES-4k 64k 1792k}"
 log "host $(hostname), kernel $(uname -r), cpus $(nproc), data $PERF_DATA on $(df -h --output=source,fstype,size,avail "$PERF_DATA" | tail -1), $(fio --version), perf user $PERF_USER, local $("$AB_REALGO" version)"
 
 # The scenario runs and the night take this lock; hold it so neither starts under the A/B.
