@@ -49,8 +49,11 @@ const (
 // the store's health: a conflict, which is contention and counts toward
 // degraded, and a transaction past the backend's limits, the caller's size. A
 // call cut by its caller's deadline counts, since the store keeps no bound of
-// its own. Overturned by a caller whose deadline is shorter than a healthy
-// store's call.
+// its own, and so does a commit the embedded store refuses below its
+// free-space floor (ENOSPC): a store refusing every write is not serving, so
+// it pages, and the floor series say why. Overturned by a caller whose
+// deadline is shorter than a healthy store's call, or by a floor refusal
+// that pages while the store still serves.
 //
 // ponytail: only a call that ends is seen. FoundationDB ends a call at its
 // caller's deadline, so a store that answers nothing shows as failures; a

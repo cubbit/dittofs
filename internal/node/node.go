@@ -383,7 +383,7 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 	n.health = &monitor.Evaluator{}
 	n.health.Add(&engineConditions{snap: snap, subject: n.subject()})
 	n.health.Add(&nodeConditions{n})
-	n.health.Add(metadataConditions{n})
+	n.health.Add(&metadataConditions{n})
 	p, err := n.openSecrets(context.Background())
 	if err != nil {
 		return nil, err

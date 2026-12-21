@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"syscall"
 	"testing"
 	"time"
 
@@ -195,7 +196,8 @@ func TestHealthDegradedWhileAWholeWindowConflicts(t *testing.T) {
 
 // A failure is an error of the backend's, less a conflict and a transaction
 // past the limits, however they are wrapped; a call its caller's deadline cut
-// counts. A cancelled call is never Failed: kv.Observed decides that.
+// counts, as does a commit refused below the free-space floor. A cancelled
+// call is never Failed: kv.Observed decides that.
 func TestKVFailureLeavesOutWhatSaysNothingOfTheStore(t *testing.T) {
 	injected := errors.New("injected store failure")
 	for _, c := range []struct {
@@ -205,6 +207,7 @@ func TestKVFailureLeavesOutWhatSaysNothingOfTheStore(t *testing.T) {
 	}{
 		{"the backend's error", kv.Done{Err: injected, Failed: true}, true},
 		{"a call its caller's deadline cut", kv.Done{Err: context.DeadlineExceeded, Failed: true}, true},
+		{"a commit refused below the store's free-space floor", kv.Done{Err: fmt.Errorf("badgerkv: 0 bytes free, below the store's floor: %w", syscall.ENOSPC), Failed: true}, true},
 		{"the transaction's own error", kv.Done{Err: injected}, false},
 		{"a conflict its caller's deadline ended", kv.Done{Err: errors.Join(kv.ErrConflict, context.DeadlineExceeded), Failed: true}, false},
 		{"a transaction past the limits", kv.Done{Err: fmt.Errorf("commit: %w", kv.ErrTooLarge), Failed: true}, false},
