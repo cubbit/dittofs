@@ -40,11 +40,18 @@ type unreadCrop struct {
 
 func plantUnreadCrop(t *testing.T) *unreadCrop {
 	t.Helper()
+	return plantUnreadCropOf(t, fileOf(1))
+}
+
+// plantUnreadCropOf is plantUnreadCrop with v2 written to v2File, so the
+// crop's two unread records may belong to two files.
+func plantUnreadCropOf(t *testing.T, v2File FileID) *unreadCrop {
+	t.Helper()
 	f := seededJournal(t)
 	file := fileOf(1)
 	b := raw.SegmentHeader{Identity: inspectIdentity, ID: 2}.Bytes()
 
-	write := func(seq, counter uint64, off, n int64, pattern byte) int64 {
+	write := func(file FileID, seq, counter uint64, off, n int64, pattern byte) int64 {
 		at := int64(len(b))
 		p := make([]byte, n)
 		for i := range p {
@@ -57,7 +64,7 @@ func plantUnreadCrop(t *testing.T) *unreadCrop {
 		b = append(b, r.Bytes()...)
 		return at
 	}
-	v1At := write(100, 1, 0, 16, 0x11)
+	v1At := write(file, 100, 1, 0, 16, 0x11)
 
 	truncAt := len(b)
 	trunc := raw.Record{Kind: 4, FileID: file.Bytes(), Offset: 6, Length: 0, // truncate to 6
@@ -65,14 +72,14 @@ func plantUnreadCrop(t *testing.T) *unreadCrop {
 	trunc.Identity, trunc.Segment, trunc.RecordOffset = inspectIdentity, 2, uint32(truncAt)
 	b = append(b, trunc.Bytes()...)
 
-	v2At := write(102, 3, 4, 16, 0x22) // v2 over [4,20), past the truncate's size
+	v2At := write(v2File, 102, 3, 4, 16, 0x22) // v2 over [4,20), past the truncate's size
 
 	ents := [][raw.CatalogEntrySize]byte{
 		raw.Entry{FileID: file.Bytes(), Offset: 0, RecordOffset: uint32(v1At), Length: 16,
 			Seq: 100, Version: raw.Version{Counter: 1}, Kind: 1, Tag: 1}.Bytes(),
 		raw.Entry{FileID: file.Bytes(), Offset: 6, RecordOffset: uint32(truncAt), Length: 0,
 			Seq: 101, Version: raw.Version{Counter: 2}, Kind: 4, Tag: 1}.Bytes(),
-		raw.Entry{FileID: file.Bytes(), Offset: 4, RecordOffset: uint32(v2At), Length: 16,
+		raw.Entry{FileID: v2File.Bytes(), Offset: 4, RecordOffset: uint32(v2At), Length: 16,
 			Seq: 102, Version: raw.Version{Counter: 3}, Kind: 1, Tag: 1}.Bytes(),
 	}
 	markerOff := len(b)
@@ -577,5 +584,39 @@ func TestVerifyBesideAnUnreadRecord(t *testing.T) {
 		if seg.Suspect && len(seg.UnreadRanges) == 0 {
 			t.Fatalf("the suspect segment's unread ranges were cleared under the pass: %+v", seg)
 		}
+	}
+}
+
+// TestSegmentsNameTheFileOfAnUnreadRange holds the per-segment report's file
+// half: for the suspect segment an open met two unread records of two files
+// in — the truncate, whose header read failed but whose catalog entry names
+// its file, and a write of another file after it — the report gives one file
+// per unread range, each range carrying its own record's file in range order.
+func TestSegmentsNameTheFileOfAnUnreadRange(t *testing.T) {
+	second := fileOf(3)
+	c := plantUnreadCropOf(t, second)
+	j, _ := c.open(t, nil)
+
+	var found bool
+	for _, seg := range j.Inspect().Segments() {
+		if !seg.Suspect {
+			continue
+		}
+		if len(seg.UnreadFiles) != len(seg.UnreadRanges) {
+			t.Fatalf("segment %d reports %d unread files for %d unread ranges, want one per range", seg.ID, len(seg.UnreadFiles), len(seg.UnreadRanges))
+		}
+		found = true
+		want := []FileID{c.file, second}
+		if len(seg.UnreadRanges) != len(want) || seg.UnreadRanges[0].Off != c.truncOff {
+			t.Fatalf("segment %d reports unread %+v, want the truncate's range at %d and the write after it", seg.ID, seg.UnreadRanges, c.truncOff)
+		}
+		for i, r := range seg.UnreadRanges {
+			if got := seg.UnreadFiles[i]; got != want[i] {
+				t.Errorf("unread range %+v of segment %d names file %x, want its record's file %x", r, seg.ID, got.Bytes(), want[i].Bytes())
+			}
+		}
+	}
+	if !found {
+		t.Fatal("no segment reports unread ranges, want the crop's")
 	}
 }

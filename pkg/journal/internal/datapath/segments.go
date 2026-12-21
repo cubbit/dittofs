@@ -26,6 +26,10 @@ type SegmentRow struct {
 	Retired bool
 	Suspect bool
 	Unread  []core.SegmentRange
+	// UnreadFiles is the file each of Unread's ranges belongs to, index for
+	// index, zero for a record that names no file of its own: a forget, an
+	// unhold, a reconcile or a reconciled.
+	UnreadFiles []core.FileID
 
 	// Unreclaimed is the part of the segment backing nothing, as selection
 	// reads it. It stays here, off the journal's exported rows.
@@ -82,6 +86,7 @@ func (c *Core) Segments() []SegmentRow {
 			for _, ref := range c.unread.Refs(r.ID) {
 				if !ref.Verified {
 					row.Unread = append(row.Unread, ref.SegmentRange)
+					row.UnreadFiles = append(row.UnreadFiles, ref.File)
 				}
 			}
 			row.Suspect = len(row.Unread) > 0

@@ -144,6 +144,7 @@ func (in Inspector) Segments() []SegmentInfo {
 			ID: r.ID, Stream: r.Stream, Sealed: r.Sealed, Failed: r.Failed,
 			Allocated: r.Allocated, HeldBytes: r.Held, RetainedBytes: r.Retained,
 			Damaged: r.Damaged, Retired: r.Retired, Suspect: r.Suspect, UnreadRanges: r.Unread,
+			UnreadFiles:   r.UnreadFiles,
 			SyncedThrough: in.c.Durability().SyncedThrough(r.Stream, r.ID),
 		}
 	}
@@ -282,6 +283,12 @@ type SegmentInfo struct {
 	// when a read of the range returns bytes that verify.
 	Suspect      bool
 	UnreadRanges []SegmentRange
+
+	// UnreadFiles is the file each of UnreadRanges belongs to, index for
+	// index: the zero FileID for a record that names no file of its own — a
+	// forget, an unhold, a reconcile or a reconciled — as the unread set
+	// holds it.
+	UnreadFiles []FileID
 
 	// SyncedThrough is the offset the segment's stream has synced it through
 	// while the stream still owes a sync to one of its records: a record that
