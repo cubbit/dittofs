@@ -80,8 +80,8 @@ func (h *half) startFlight(ctx context.Context, c *caller, name remote.Name, wan
 	}
 	fl := &flight{h: h, want: want, census: census, callers: []*caller{c}, over: make(chan struct{})}
 	fl.ctx, fl.cancel = context.WithCancelCause(context.WithoutCancel(ctx))
-	fl.l = &loop{name: name, dir: remote.DirGet, fl: fl}
-	fl.l.attempt = fl.get
+	fl.l = &loop{name: name, dir: remote.DirGet}
+	fl.l.attempt, fl.l.more = fl.get, fl.more
 	fl.cl = h.newCall(c.flow, c.class, c.flow.p.fetchSize(want))
 	fl.cl.fl = fl
 	if err := h.admit(fl.cl); err != nil {
@@ -206,6 +206,15 @@ func (fl *flight) rest() []remote.ChunkRange {
 
 // keepIndex is a whole-block try's Meter.Index: it copies the block's chunks,
 // which the get lends only for the call.
+//
+// decision: a whole-block fetch resumed from its index is a ranged get, so
+// the chunks after the resume decode under the block record's census alone,
+// as every ranged read does, not narrowed by the header's census as a
+// whole-block read is; a body naming material only the record lists decodes
+// there where the whole read refused it. The chunk hashes still come from the
+// header whose name was checked, so no unverified byte is yielded. Carry the
+// header's census into the resumed read if the census rule must hold on
+// every read of a block.
 func (fl *flight) keepIndex(rs []remote.ChunkRange) { fl.index = slices.Clone(rs) }
 
 // more reports whether the flight has anything left to ask for: a position

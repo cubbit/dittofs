@@ -22,7 +22,7 @@ import (
 	_ "github.com/cubbit/dittofs/pkg/transform/encrypt/aesgcm" // registers aes-gcm
 )
 
-// resumeChunk is the bytes of each chunk of the resume rows' blocks, under the
+// resumeChunk is the bytes of each chunk of the six-chunk block, under the
 // env's chunk cap.
 const resumeChunk = 1000
 
@@ -114,7 +114,7 @@ func TestFetchCutAroundItsHeader(t *testing.T) {
 		t.Run(tc.what, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				e := newEnv(t, 1, 1, smallMax)
-				cs := chunksOfSize(1, chunksPerBlock, resumeChunk)
+				cs := blockChunks(1)
 				name, ranges, census := e.putStored(t, cs)
 				rec, f, _ := e.recorded(t)
 				// The header ends where chunk 0's body starts.
@@ -140,7 +140,7 @@ func TestFetchFailingAfterItsLastChunkIsNotRetried(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
 		e := newEnv(t, 1, 1, smallMax)
-		cs := chunksOfSize(1, chunksPerBlock, resumeChunk)
+		cs := blockChunks(1)
 		name, _, census := e.putStored(t, cs)
 		rc, _, err := e.mem.Get(t.Context(), name, remote.Range{})
 		if err != nil {
@@ -202,7 +202,7 @@ func TestFetchReGetsAChunkThatFailedVerificationOnce(t *testing.T) {
 					startEnv(t, e, 1, 1, slog.New(slog.DiscardHandler))
 					o := &outcomes{}
 					pool.SetOutcomeHook(e.s, pool.FetchHalf, o.hook)
-					cs := chunksOfSize(1, chunksPerBlock, resumeChunk)
+					cs := blockChunks(1)
 					name, ranges, census := e.putStored(t, cs)
 					rec, f, id := e.recorded(t)
 					times := 1
@@ -260,7 +260,7 @@ func TestFetchPastTheEndIsReportedAtOnce(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
 		e := newEnv(t, 1, 1, smallMax)
-		name, ranges, census := e.putStored(t, chunksOfSize(1, chunksPerBlock, resumeChunk))
+		name, ranges, census := e.putStored(t, blockChunks(1))
 		rec, f, id := e.recorded(t)
 		last := ranges[len(ranges)-1]
 		past := []remote.ChunkRange{{Hash: last.Hash, Range: remote.Range{Off: last.Range.Off + last.Range.Len, Len: last.Range.Len}}}

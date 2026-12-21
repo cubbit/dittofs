@@ -46,21 +46,23 @@ func (e *env) storeStats(t *testing.T) syncer.StoreStats {
 	return storeStats(t, e.s, e.id, pool.FetchHalf)
 }
 
-// putBlock puts block i, chunksPerBlock chunks of distinct bytes, through
-// the suite's put, and returns its name, its chunks and their ranges in the
-// block.
+// putBlock puts block i, blockChunks(i), through the suite's put, and returns
+// its name, its chunks and their ranges in the block.
 func (e *env) putBlock(t *testing.T, i int) (remote.Name, []remote.Chunk, []remote.ChunkRange) {
 	t.Helper()
+	cs := blockChunks(i)
+	name, ranges, _ := e.putStored(t, cs)
+	return name, cs, ranges
+}
+
+// blockChunks is block i's chunksPerBlock chunks, of distinct bytes.
+func blockChunks(i int) []remote.Chunk {
 	cs := make([]remote.Chunk, chunksPerBlock)
 	for j := range cs {
 		b := bytes.Repeat([]byte{byte(i), byte(j + 1)}, 500)
 		cs[j] = remote.Chunk{Hash: sha256.Sum256(b), Bytes: b}
 	}
-	p := e.suitePut(chunksOf(cs))
-	if err := p.Attempt(t.Context(), remote.Meter{}); err != nil {
-		t.Fatalf("put of block %d through the codec = %v, want nil", i, err)
-	}
-	return p.Name, cs, p.Stored()
+	return cs
 }
 
 // drain ranges over seq to its end, returning the chunks it yielded, their
