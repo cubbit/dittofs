@@ -56,8 +56,8 @@ if ! command -v fio >/dev/null; then
     export PATH="$WORK/fio-bin:$PATH"
 fi
 # The night's perf user only lends dfsctl a uid: the NFS mount is admitted through the Everyone
-# grant. A host without that user lends nobody's.
-id dittofs-perf >/dev/null 2>&1 || export PERF_USER=nobody
+# grant. A host without that user lends the submitter's.
+id dittofs-perf >/dev/null 2>&1 || export PERF_USER="${SUDO_USER:?}"
 : "${PERF_USER:=dittofs-perf}"
 
 # Preflight: everything a start needs, said at once rather than one failure at a time.
