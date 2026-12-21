@@ -9,7 +9,7 @@
 ARG FDB_VERSION=7.3.77
 
 # Build stage
-FROM golang:1.26.10-bookworm AS builder
+FROM golang:1.26.12-bookworm AS builder
 
 ARG TARGETARCH
 ARG FDB_VERSION

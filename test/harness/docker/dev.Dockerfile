@@ -34,7 +34,7 @@ RUN git clone https://git.linux-nfs.org/cgit/steved/cthon04.git /opt/cthon04/sha
 
 FROM docker:29-cli AS dockercli
 
-FROM golang:1.26.10-bookworm
+FROM golang:1.26.12-bookworm
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
         # protocol clients and services the suites use
