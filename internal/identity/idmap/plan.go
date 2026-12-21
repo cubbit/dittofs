@@ -212,9 +212,14 @@ func (l layout) judge(i int) (cluster, bool) {
 		return cluster{}, true
 	}
 	c := l.cs[l.at[k.slice]]
+	// decision: the default domain's primary is never in collision, though
+	// SSSD's sdap_idmap_init applies ldap_idmap_default_domain_sid only while the
+	// client's idmap cache is empty: a client that cached its mappings before
+	// default_domain was set keeps that domain on its hashed slice, and for it
+	// the plan fails open. The rule holds because the RFC requires the operator
+	// to clear every client's SSSD cache when setting default_domain. Withdraw
+	// it if an installation cannot guarantee that.
 	if k.fixed {
-		// Every client applies the default domain before any other, so its
-		// primary holds slice 0 and a key hashing there moves on.
 		return c, false
 	}
 	if k.pinned {

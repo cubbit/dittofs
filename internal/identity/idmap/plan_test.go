@@ -47,6 +47,8 @@ const (
 	d23651 = "S-1-5-21-1000-2000-23651"
 	// Found by search: a third primary on 9999, so 23651 and it run a cluster onto 0.
 	d29307 = "S-1-5-21-1000-2000-29307"
+	// Found by search: a domain whose primary hashes to slice 0 under the defaults.
+	d353 = "S-1-5-21-1000-2000-353"
 )
 
 // Slices the vectors name.
@@ -149,6 +151,11 @@ var collisionVectors = []struct {
 	{
 		name: "the default domain's primary is never in collision, a cluster running onto 0", dir: d9501, rid: rid1107, want: 201107,
 		p: Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d9501, d23651, d29307}, DefaultDomain: d9501},
+	},
+	{
+		name: "a directory primary hashing to 0 beside the default domain", dir: d353, rid: rid1107,
+		p:    Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d353, d81}, DefaultDomain: d81},
+		coll: []Collision{{Key: d353, Slice: 0, Shared: 0, Holders: []string{d81}}},
 	},
 	{
 		name: "the default domain is known with all its keys, domains empty", dir: d15673, rid: rid1107,

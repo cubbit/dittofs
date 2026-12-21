@@ -75,6 +75,8 @@ const (
 	pinOdds         = 25
 	zeroPinOdds     = 3   // a pin goes to slice 0, SSSD's default domain slice, about once in this many
 	defaultOdds     = 3   // a case names a default domain about once in this many
+	maxEdgeCrowding = 3   // listed domains crowded onto slices n - 1 and 0, below this many
+	edgeSlices      = 2   // the slices they crowd: n - 1 and 0
 	unlistedPinOdds = 5   // a case pins a key of a domain no one lists about once in this many
 	keysPerSliceIn  = 2   // at most one random domain per this many keys' worth of slices
 	maxSimDomains   = 60  // random domains in one case, at most
@@ -151,9 +153,23 @@ func genCase(rng *rand.Rand) simCase {
 		k := domainKeys(randomSID(rng), simSliceSize, c.helpers)[rng.IntN(keys)]
 		c.pins[k.String()] = pinSlice(rng, n)
 	}
-	// A default domain, the directory's or another; the pins a write then
-	// refuses, of its primary or to slice 0, are dropped.
-	if rng.IntN(defaultOdds) == 0 {
+	// On a small ring, listed domains crowd the slices either side of the wrap.
+	if n <= maxTargetedN && len(c.listed) > 0 {
+		for range rng.IntN(maxEdgeCrowding) {
+			d := sidAt(rng, n, (n-rng.Uint64N(edgeSlices))%n)
+			c.domains = append(c.domains, d)
+			c.listed = append(c.listed, d)
+		}
+	}
+	// A default domain, the directory's or another, or with domains empty one
+	// no list names; the pins a write then refuses, of its primary or to slice
+	// 0, are dropped.
+	switch {
+	case len(c.listed) == 0 && rng.IntN(2) == 0:
+		c.dflt = randomSID(rng)
+		c.domains = append(c.domains, c.dflt)
+		maps.DeleteFunc(c.pins, func(key string, s uint64) bool { return key == c.dflt || s == 0 })
+	case rng.IntN(defaultOdds) == 0:
 		c.dflt = c.domains[rng.IntN(len(c.domains))]
 		maps.DeleteFunc(c.pins, func(key string, s uint64) bool { return key == c.dflt || s == 0 })
 	}
