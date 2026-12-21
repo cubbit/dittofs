@@ -38,7 +38,9 @@ and `Prefetch`, and epic 16 opens and closes flows; RFC 8 offload plan epic 21's
 §4.4's eviction as written for v1.1; and D13's RFC 3 edits (S17, S18, S22, the cap and fair-share
 text of §2.9 and §2.10, §7.2's cap rows, §7.4's B3 and §8.1's model row), raised in review and
 landing with T3.8's pull request. **Decided by the user, 2026-12-15:** RFC 3's edits for the
-round's held quantum (#8202): §2.9, §2.10's quantum row, S18, the B2 rows and §8.4. The plan's D2 and D3 and epic 2's D5 and T2.3 already match D12.
+round's held quantum (#8202): §2.9, §2.10's quantum row, S18, the B2 rows and §8.4. **Decided by
+the user, 2026-12-21:** RFC 3's cap exception to the one-quantum bound (#8275): §2.9, S22 and
+§7.2's fair-by-worker-time row. The plan's D2 and D3 and epic 2's D5 and T2.3 already match D12.
 
 ---
 
@@ -174,7 +176,7 @@ them.
 | R20 | Each dispatch costs O(1): the queue operations of one dispatch are the same at 1, 10, 100 and 1,000 waiting flows, but for D3's three exceptions: stores a round or a jump splices back, each in debt past the wheel's 63-round cap, where one `Next` re-parks each it reaches before a store on the ring dispatches or, the ring empty after a second jump, the first flow that jump released short is forgiven (so a `Next` jumps at most twice, walking each jump's slot plus at most one round after it before the first dispatch or forgive, one round more for each drop of the quantum in the walk, at most one per bucket of the 64); and, pending the user's decision on crediting a sitting-out store its own quantum, stores sitting out beside only faster stores, where one `Next` re-parks each such store due at one slot; and a `SetRate` raising a store's estimate past the quantum its round holds, where one `Next` can give each of its flows still to take a turn in that round a turn that dispatches nothing (R22) | bound | §2.9; §8.4, "scheduler work per dispatch" | T3.1 |
 | R21 | Two levels: the scheduler picks a store by round robin over stores with work waiting, then a flow on that store | invariant | §2.9 | T3.1, T3.9 |
 | R22 | A transfer at the head of its flow's queue is dispatched within one round of its class, once no higher class has work waiting, unless its flow or store is at its cap or bound, or its flow is in debt from a correction (R17), or a `SetRate` since its store's round held its quantum raised its head's charge past that quantum, when it is dispatched in the first round whose held quantum covers it, one more round for each round in which the estimate outgrows the held quantum (D3). A round is counted per level (D3): one turn per store with work waiting in the class, and on its store one turn per flow with work waiting there. So between its turns a flow waits one turn of each other flow on its own store, and before each of those turns and its own, one turn of each other store: 15 turns for a flow among eight on store A beside one flow on B (D13) | invariant | §2.9; §6, RFC 3 S18 | T3.1, T3.8, T3.9 |
-| R23 | Over a round, counted per level as R22 does, stores of one class with work waiting hold workers for times within one quantum of each other, and so do the flows on one store; bytes dispatched per flow of one store stay within one quantum; a flow in debt is held to it once its debt is paid, its bank (D3) paying part of it, but for D3's forgiveness after a `Next`'s second jump, where the first flow that jump releases short loses its debt when nothing else dispatches. The quantum is the one used, at most twice §2.10's figure (D4, D13, §9) | invariant | §6, RFC 3 S22; §8.4, "fairness" | T3.1, T3.8, T3.9 |
+| R23 | Over a round, counted per level as R22 does, stores of one class with work waiting hold workers for times within one quantum of each other, and so do the flows on one store, but for flows whose turns end at a cap before they spend their quantum, which only the caps and debt bound (RFC 3 S22's exception, added 2026-12-21); bytes dispatched per flow of one store stay within one quantum; a flow in debt is held to it once its debt is paid, its bank (D3) paying part of it, but for D3's forgiveness after a `Next`'s second jump, where the first flow that jump releases short loses its debt when nothing else dispatches. The quantum is the one used, at most twice §2.10's figure (D4, D13, §9) | invariant | §6, RFC 3 S22; §8.4, "fairness" | T3.1, T3.8, T3.9 |
 | R24 | All flows have equal weight: `sched` takes no weight, and two flows with equal charges get equal turns | invariant | §2.9 | T3.1 |
 
 **Caps and shares**
@@ -1191,7 +1193,8 @@ test/suites.yaml           T3.8  FuzzSched in the fuzz suite's commands
     force: A saturating the upload half alone holds the whole pool (R26); B's one upload then
     starts within one round, and while B has work waiting no dispatch takes A past its cap (D13).
   - Worker-time per flow within one quantum when one flow's transfers take four times as long per
-    byte, and bytes per flow within one quantum when they do not.
+    byte, and bytes per flow within one quantum when they do not. The worker-time half holds only
+    while a turn spends its quantum before a cap binds (S22's exception).
     The measure: worker-time credited per flow (held time plus deficit minus the running
     transfers' overrun) stays within one quantum; held time is logged.
   - "Store level": the healthy store's flow within one round, and while the healthy store has work
@@ -1211,12 +1214,14 @@ test/suites.yaml           T3.8  FuzzSched in the fuzz suite's commands
   global queue within the upload half, which delays B's upload past one round (rule 10). `Link`, never an instant store (R35).
 
 - **Worker-time over the pool:** `TestFairBytesPerFlow` (`fair_test.go`) holds the bytes half,
-  reading the credited figure through `export_test.go` (`pool.Credit`, `Held.Charge`/`Took`).
-  The worker-time half, `TestFairWorkerTimePerFlow` (`fair_red_test.go`, tag
-  `syncer_fairness`), is red as a known failure of the `syncer-fairness` suite under #8275:
-  with transfers an eighth of the largest block the slow flow is credited about forty quanta
-  more. The scheduler rows `TestWorkerTimeEvenWhenOneFlowOverruns` (#8141) and
-  `TestWorkerTimeEvenWhileTheRateMoves` (#8202) hold the rule with transfers near the quantum.
+  reading the credited figure through `export_test.go` (`pool.Credit`, `Held.Charge`/`Took`). The
+  worker-time half, `TestFairWorkerTimePerFlow` (`fair_red_test.go`, tag `syncer_fairness`), is
+  red as a known failure of the `syncer-fairness` suite under #8275: with transfers an eighth of
+  the largest block the slow flow is credited about forty quanta more. Its turns end at the cap
+  before they spend their quantum, which S22's exception (added 2026-12-21) covers, at least for
+  part of the gap; it stays red as the target of a fix. The scheduler rows
+  `TestWorkerTimeEvenWhenOneFlowOverruns` (#8141) and `TestWorkerTimeEvenWhileTheRateMoves`
+  (#8202) hold the rule with transfers near the quantum.
 
 ### T3.10 The bound rows and the scheduler counts
 

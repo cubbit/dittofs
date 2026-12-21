@@ -1500,7 +1500,8 @@ Each half runs its own scheduler over its own pool:
   credit kept while a transfer ran would let a flow that refills before each one
   ends gain a quantum a turn, and spend it as several transfers in one turn. A flow sending large blocks
   therefore gets no more worker-time than one sending small ones, and a flow
-  whose transfers run slow pays for the workers they hold.
+  whose transfers run slow pays for the workers they hold, except where a cap
+  binds first (below).
 - **The quantum is at least the estimate of the largest encoded block** on the
   slowest store with work waiting, so every flow with work waiting dispatches at
   least once per round, but for a head whose charge an estimate rising during the
@@ -1535,6 +1536,13 @@ Each half runs its own scheduler over its own pool:
   [§2.10](#2.10%20Two%20settings%2C%20and%20everything%20else%20fixed) needs to fill the link; a flow or store that arrives while another
   holds every worker gets the next free one by the round robin, and the cap
   binds from then on. No worker sits idle waiting for a flow that has no work.
+- **Where a cap binds first, the one-quantum bound does not hold.** When a
+  quantum covers more transfers than the flow's cap, or its store's, lets run
+  at once, the flow's turns end at the cap with credit left, and each round
+  still gives a full quantum. Unless the flow runs into debt, the deficit then
+  does not decide which flow takes the next free worker, so the worker-time of
+  flows on one store can drift apart by more than one quantum. Only the caps
+  and debt then bound a flow. *(Added 2026-12-21, after the user's acceptance.)*
 - **A throttled store holds no more than its throttle limit** ([§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports)), which
   is never above its cap.
 - **No store holding a worker gets another beyond its fair share while another store with work
@@ -2043,7 +2051,7 @@ keeps it from holding its share's flow at its cap while that share's reads wait.
 | S19 | Every store error the syncer classifies is one of RFC 4's closed set, and any other error is returned as it is, unretried and uncounted; only `ErrTransient`, `ErrDenied` and a put's `ErrCorrupt` count toward health, `ErrThrottled` never does, and a floor trip only when the store's aggregate is below the floor. |
 | S20 | Waiters per half — queued transfers and joined callers — never exceed the waiter bound, beside at most one requeued throttled transfer per worker, whatever the number of flows, and a flow below its share of the bound is never refused for the bound being full, unless no waiter can be displaced. |
 | S21 | Error retries on a store and direction never exceed what that bucket holds, and never spend its reserve unless they are demand retries: in the get direction a `Fetch` on a flow that is not background, in the put direction an upload on a flow that is not background (offload's); throttled retries, slow-tail retries and verification re-gets take no token; slow-tail retries are at most one per transfer and the larger of one and 5% of the store's transfers in that direction over 60 s, verification re-gets at most one per transfer; no transfer makes more than four error attempts or eight throttled ones. |
-| S22 | Turns are charged in worker-time: over a round, stores of one class with work waiting, and the flows on one store, hold workers for times within one quantum of each other. |
+| S22 | Turns are charged in worker-time: over a round, stores of one class with work waiting, and the flows on one store, hold workers for times within one quantum of each other, but for flows whose turns end at a cap before they spend their quantum, which only the caps and debt bound *(exception added 2026-12-21, after the user's acceptance)*. |
 | S23 | No transfer holds a worker while moving under a quarter of its store's mean per-transfer rate for the floor's interval. |
 | S24 | A raw transfer moves exactly the recorded size of opaque bytes, never decodes them, and an upload returns the version the store recorded. |
 | S25 | A direction registered without a probe is never probed; while unhealthy it turns healthy once its re-admission backoff has run, so it never latches. |
@@ -2084,7 +2092,7 @@ half-complete. A backend that always succeeds asserts nothing about any of them.
 | [§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work) shared probe | Register 100 stores under one `ProbeKey`; assert one probe per interval, and that denying one store's prefix turns only that store unhealthy, through the failure window. Register two stores with the zero key; assert each is probed on its own. |
 | [§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work) logging | Keep a store unhealthy under heavy load for several intervals; assert exactly one unhealthy line and one healthy line at info or above, and that a refused call's error names the store. |
 | [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows) no starvation | Saturate flow A with uploads to a store whose puts take seconds; issue one upload on flow B; assert it starts within one round and that, while flow B has work waiting, no dispatch takes flow A past its cap. |
-| [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows) fair by worker-time | Run two flows on one store, one uploading maximum-size blocks and one small blocks; assert bytes per flow stay within one quantum of each other. Then make one flow's transfers take four times as long per byte; assert worker-time per flow, not bytes, stays within one quantum. A scheduler charging bytes gives the slow flow four times the workers. |
+| [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows) fair by worker-time | Run two flows on one store, one uploading maximum-size blocks and one small blocks; assert bytes per flow stay within one quantum of each other. Then make one flow's transfers take four times as long per byte; assert worker-time per flow, not bytes, stays within one quantum, with transfers large enough that a turn spends its quantum before a cap binds (S22's exception). A scheduler charging bytes gives the slow flow four times the workers. |
 | [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows) waiter share | Fill the half's waiter bound from two flows; issue one call on a third flow with an empty queue; assert it is accepted and the youngest waiter of the flow holding the most is refused as `displaced`. A shared bound with no share refuses the third flow. |
 | [§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports) throttling lowers concurrency | Answer puts with `ErrThrottled` whenever more than 8 are in flight on a store with a cap of 96; assert the store's in-flight count falls to 8 or below within a few responses, stays near it, and climbs back toward the cap once throttling stops; that no transfer is reported failed and the store's put budget is still full. A design that only holds the flow returns to 96 after each backoff; one that charges throttled retries spends 96 of 128 tokens on the first burst. |
 | [§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports) budget per store and direction | Fail every call on store A until its budget is empty; assert a transient failure on store B is still retried. Fail every put on store C until its put bucket is empty; assert a transient fetch failure on C is still retried. Fail one first fetch in ten on C from a background flow until its get bucket reaches the reserve; assert background fetches are then reported, not retried, while a demand fetch meeting one reset is retried and succeeds. Fail one first put in ten on C from a copy's background flow until its put bucket reaches the reserve; assert the copy's uploads are then reported, not retried, while an offload put meeting one reset is retried and succeeds. |

@@ -196,10 +196,19 @@ func (s *Sched) capFlow(fc *flowClass) {
 // debt parks in, not the class quantum: a turn's head never charges more
 // than its own store's largest block, so one own quantum always covers the
 // next head, and a slower store on the ring cannot raise what a cut flow
-// keeps. A cut flow loses the rest of what its turn gave, so a flow cut at
-// its cap again and again is held to its quantum like any other. Revisit if
-// a benchmark run shows flows cut at their cap taking less than their share
-// of worker-time once the cap stops binding.
+// keeps. A cut flow loses the rest of what its turn gave.
+//
+// ponytail: while a cap binds first, flows on one store are not held within
+// one quantum of each other, only to their caps and debt. A cut flow's turns
+// end at the cap with credit left and each round still gives a full quantum,
+// so, short of debt, the deficit does not decide who takes the next free
+// worker, and turn order and hold times split the workers. Four backlogged
+// flows on one store, 1 MiB transfers against a 1.07 s quantum: over one
+// minute one flow held workers for 1m40s in all, the others about 2m06s.
+// Capping the credit here only hides what the flow could not use: held time
+// is the same without it. Revisit if a cut turn that resumes on what it has
+// left, instead of taking a new quantum, keeps such flows within one quantum
+// without starving the slow ones.
 func (s *Sched) cutTurn(fc *flowClass) {
 	fc.deficit = min(fc.deficit, ownQuantum(fc.sc.st))
 }
