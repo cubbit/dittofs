@@ -355,6 +355,53 @@ func TestOpenProvesIntegrityOncePerClient(t *testing.T) {
 	}
 }
 
+// An open that takes a kept proof wrote nothing under its check namespace's
+// integrity/ keys, so its cleanup sends no delete for them; the open that
+// proved does. Batch delete is refused so each delete is a request naming its
+// key.
+func TestOpenOnAKeptProofDeletesNoProofKeys(t *testing.T) {
+	r := newOpenRig(t, s3fault.Emulator, nil)
+	r.tr.Inject(s3fault.Rule{Op: "DeleteObjects"}, s3fault.Answer(http.StatusNotImplemented, "NotImplemented", nil))
+
+	proofDeletes := func(ns string) int {
+		n := 0
+		for _, q := range requestsOf(r.tr, "DeleteObject") {
+			if strings.HasPrefix(q.Key, ns) && strings.Contains(q.Key, "/integrity/") {
+				n++
+			}
+		}
+
+		return n
+	}
+
+	if _, _, err := r.open(t); err != nil {
+		t.Fatalf("Open that proves: %v", err)
+	}
+
+	r.leftUnderCheck(t)
+
+	if got, want := proofDeletes(r.ns), len(checkKeys(r.checkNS, true))-len(checkKeys(r.checkNS, false)); got != want {
+		t.Errorf("the open that proved sent %d deletes under integrity/, want %d, one per proof key", got, want)
+	}
+
+	r.c.setCheckSources(nil, rand.Reader) // the seeded source is spent
+
+	ns := r.tg.Namespace(t)
+	s, _, err := Open(t.Context(), r.c, ns, remote.Mutable)
+	if err != nil {
+		t.Fatalf("Open on the kept proof: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	if got := proofDeletes(ns); got != 0 {
+		t.Errorf("the open on the kept proof sent %d deletes under integrity/, want 0: it wrote none there", got)
+	}
+
+	if keys := r.rawKeys(t, ns+"check/"); len(keys) != 0 {
+		t.Errorf("the open on the kept proof left %v under its check namespace, want nothing", keys)
+	}
+}
+
 // A one-zone class is reported with its failure domain.
 func TestOpenReportsAOneZoneClass(t *testing.T) {
 	r := newOpenRig(t, s3fault.Emulator, func(c *ClientConfig) { c.StorageClass = "ONEZONE_IA" })
@@ -617,8 +664,8 @@ func TestOpenSurvivesAFailedCleanup(t *testing.T) {
 		t.Fatalf("Open: %v, want a failed cleanup not to fail it", err)
 	}
 
-	if w := r.lines(t, "WARN"); len(w) != 1 || w[0]["left"] != float64(len(checkKeys(r.checkNS))) {
-		t.Errorf("Warn lines %v, want one with left %d", w, len(checkKeys(r.checkNS)))
+	if w := r.lines(t, "WARN"); len(w) != 1 || w[0]["left"] != float64(len(checkKeys(r.checkNS, true))) {
+		t.Errorf("Warn lines %v, want one with left %d", w, len(checkKeys(r.checkNS, true)))
 	}
 
 	if n := len(requestsOf(r.tr, "DeleteObject")); n != 1 {
@@ -640,10 +687,10 @@ func TestCleanupOfAFailedBatch(t *testing.T) {
 	r := newOpenRig(t, s3fault.Service, nil)
 	r.tr.Inject(s3fault.Rule{Op: "DeleteObjects"}, s3fault.Answer(500, "InternalError", nil))
 
-	cleanup(t.Context(), r.c, r.ns, r.checkNS, true)
+	cleanup(t.Context(), r.c, r.ns, r.checkNS, true, true)
 
-	if w := r.lines(t, "WARN"); len(w) != 1 || w[0]["left"] != float64(len(checkKeys(r.checkNS))) {
-		t.Errorf("Warn lines %v, want one with left %d", w, len(checkKeys(r.checkNS)))
+	if w := r.lines(t, "WARN"); len(w) != 1 || w[0]["left"] != float64(len(checkKeys(r.checkNS, true))) {
+		t.Errorf("Warn lines %v, want one with left %d", w, len(checkKeys(r.checkNS, true)))
 	}
 }
 

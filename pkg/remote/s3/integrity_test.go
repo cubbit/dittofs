@@ -99,7 +99,7 @@ func TestProvedIntegrityWaitEndsWithTheContext(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		_, _, err := provedIntegrity(ctx, c, "ns/check/00/")
+		_, _, _, err := provedIntegrity(ctx, c, "ns/check/00/")
 		done <- err
 	}()
 

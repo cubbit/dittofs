@@ -70,7 +70,8 @@ func proveIntegrity(ctx context.Context, c *Client, ns string, largest int64) (c
 // another proves, so opens of many namespaces at once run the large proof
 // once; one whose context ends while it waits returns the context's error. A
 // proof that fails, or finds put integrity missing, is not kept, and the next
-// open proves again.
+// open proves again. ran says whether this open ran the proof, and so may
+// have written step 1's keys under ns.
 //
 // decision: the proof is kept on the client, so it is shared only by opens
 // on one endpoint, bucket and credential, which a client is built from and
@@ -83,30 +84,29 @@ func proveIntegrity(ctx context.Context, c *Client, ns string, largest int64) (c
 // its own context. Expire the proof if a service is seen changing its
 // enforcement in place; share a failure across waiters if opens are seen
 // queuing behind a stalled service.
-func provedIntegrity(ctx context.Context, c *Client, ns string) (choice, verdict, error) {
+func provedIntegrity(ctx context.Context, c *Client, ns string) (ch choice, v verdict, ran bool, err error) {
 	var held *choice
 
 	select {
 	case held = <-c.proof:
 	case <-ctx.Done():
-		return choice{}, verdict{}, ctx.Err()
+		return choice{}, verdict{}, false, ctx.Err()
 	}
 
 	defer func() { c.proof <- held }()
 
 	if held != nil {
-		var v verdict
 		v.judge(featPutIntegrity, true)
 
-		return *held, v, nil
+		return *held, v, false, nil
 	}
 
-	ch, v, err := proveIntegrity(ctx, c, ns, c.largest())
+	ch, v, err = proveIntegrity(ctx, c, ns, c.largest())
 	if err == nil && ch.proved {
 		held = &ch
 	}
 
-	return ch, v, err
+	return ch, v, true, err
 }
 
 // largest is the largest object the store on c puts: a block, or a control

@@ -65,16 +65,18 @@ func check(ctx context.Context, s *store) (Claim, verdict, error) {
 
 	ns := s.prefix + "check/" + hex.EncodeToString(id[:]) + "/"
 
+	var proof bool // step 1 ran here, so its keys may be under ns
+
 	defer func() {
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 		defer cancel()
 
-		cleanup(cctx, c, s.prefix, ns, s.choice.batch)
+		cleanup(cctx, c, s.prefix, ns, s.choice.batch, proof)
 	}()
 
 	largest := c.largest()
 
-	ch, v, err := provedIntegrity(ctx, c, ns)
+	ch, v, proof, err := provedIntegrity(ctx, c, ns)
 	if err != nil {
 		return Claim{}, verdict{}, err
 	}
@@ -248,19 +250,21 @@ func (e *failedRead) Error() string { return e.err.Error() }
 
 func (e *failedRead) Unwrap() error { return e.err }
 
-// checkKeys are the keys steps 1 to 4 may write under ns, as integrity.go
-// and probe.go name them, block keys and others, which the store's Delete of
-// names cannot reach. The open's tests list the check namespace after it, so
-// a key a step adds and this list misses shows there.
-func checkKeys(ns string) []string {
+// checkKeys are the keys steps 2 to 4 may write under ns, and step 1's too
+// when proof says it ran there, as integrity.go and probe.go name them, block
+// keys and others, which the store's Delete of names cannot reach. The open's
+// tests list the check namespace after it, so a key a step adds and this list
+// misses shows there.
+func checkKeys(ns string, proof bool) []string {
 	s := &store{prefix: ns}
-	keys := []string{
-		ns + "integrity/crc32c", ns + "integrity/crc32c-wrong",
-		ns + "integrity/md5", ns + "integrity/md5-wrong",
-		ns + "integrity/etag",
-		ns + "integrity/large", ns + "integrity/large-wrong",
-		ns + "read/object",
-		ns + "delete/a", ns + "delete/b",
+	keys := []string{ns + "read/object", ns + "delete/a", ns + "delete/b"}
+
+	if proof {
+		keys = append(keys,
+			ns+"integrity/crc32c", ns+"integrity/crc32c-wrong",
+			ns+"integrity/md5", ns+"integrity/md5-wrong",
+			ns+"integrity/etag",
+			ns+"integrity/large", ns+"integrity/large-wrong")
 	}
 
 	for _, n := range []remote.Name{{1}, {2}, {3}} {
@@ -270,13 +274,13 @@ func checkKeys(ns string) []string {
 	return keys
 }
 
-// cleanup deletes every key of checkKeys(ns), in one batch where step 3
+// cleanup deletes every key of checkKeys(ns, proof), in one batch where step 3
 // proved one, else one key per request, stopping at the first failure so a
 // service that is down costs one more request, not one per key. How many keys
 // it could not delete is logged at Warn, with the check namespace, and not
 // returned: nothing else deletes under it.
-func cleanup(ctx context.Context, c *Client, prefix, ns string, batch bool) {
-	keys := checkKeys(ns)
+func cleanup(ctx context.Context, c *Client, prefix, ns string, batch, proof bool) {
+	keys := checkKeys(ns, proof)
 	left := len(keys)
 
 	if batch {
