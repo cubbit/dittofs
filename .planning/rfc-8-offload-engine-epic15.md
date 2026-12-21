@@ -157,7 +157,7 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
 | R6 | `offloadDue` is an unexported function of the journal's statistics, the clock and the shares' views; it does no I/O, holds no component, is not folded with another policy function, and is table-tested alone | MUST NOT | RFC 8 §3.1 | T15.1 |
 | R7 | A file is eligible when its dirty bytes reach the block target, its oldest dirty byte reaches the share's `offload.max_age`, or the journal is under capacity pressure, which makes every file with dirty bytes eligible; a client's request for durability is not a trigger | MUST | RFC 8 §6.2 | T15.1 |
 | R8 | A pass offers at most `upload_workers` block targets of dirty bytes across its files, through `limit`; small files are gathered into one pass up to that bound | MUST | RFC 8 §6.2 | T15.1 |
-| R9 | A file that fails repeatedly is offered in passes of its own, so no block shared with other files carries it; its consecutive failed passes are counted by file in the binding's policy state, and a skipped pass or a `Throttled` refusal never counts | MUST | RFC 8 §6.3 O6 | T15.1, T15.10 |
+| R9 | A file that fails repeatedly is offered in passes of its own from its first failed pass, as it backs off from it (RFC 8 §6.3), so no block shared with other files carries it; its consecutive failed passes are counted by file in the binding's policy state, and a skipped pass or a `Throttled` refusal never counts | MUST | RFC 8 §6.3 O6 | T15.1, T15.10 |
 
 **Capture**
 
@@ -399,8 +399,9 @@ other row has a test here.
   the held last plan returns `Done`, its extents left **Dirty**, so it is not backed off or counted,
   and `offloadDue` offers it again when its bytes reach the target or its age the maximum age (the
   RFC 2 plan's ledger row "A held plan's outcome"). `WaitOffloaded` and the upload drain judge by
-  dirty bytes, never by `Done` (RFC 8 §11.4). RFC 8 §6.3's five-failures `decision:` sits
-  at the threshold `offloadDue` reads. Prior art: none found.
+  dirty bytes, never by `Done` (RFC 8 §11.4). A file is offered in passes of its own
+  from its first failed pass, while it backs off (RFC 8 §6.3 O6); RFC 8 §6.3's five-failures
+  `decision:` sits at the health condition (T15.10). Prior art: none found.
 - **D12, RFC 8 §2.1 and §6.7, and RFC 6 §10.1, are amended in this pull request.** The carver row names "the carver's
   `Cut`, `ChunkID` and `BlockName`, a namespace's settings, which the content wiring builds and the engine holds sealed, reading only their `Max`; the
   assembler's fold and its constructor"; the handle row drops `Offload`, since Capture always calls
@@ -518,8 +519,8 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   names its share, its files with their oldest dirty write, `limit` and `widen`. `journalStats`
   carries the pass bound, `Workers`, in block targets: the engine fills it from its per-instance
   `uploadWorkers`, set to 128 (RFC 3's proposed `upload_workers`) in `New` and per instance from
-  `export_test.go`, until epic 16 loads the key (its D8). RFC 8 §6.3's
-  five-failures `decision:` at the threshold. The file state's staged-bytes count (D15): `Write`
+  `export_test.go`, until epic 16 loads the key (its D8). A file with a failed pass is alone in
+  its passes from its first failure (O6). The file state's staged-bytes count (D15): `Write`
   adds its length after staging, a pass's `Done` zeroes it. A file whose oldest dirty write is the
   zero time, as `DirtyFiles` answers after a rebuild, is due at once. Consumed by epic 14's `Dirty`
   event, age tick and pressure (its T14.3, T14.4), which is why it comes first, and by epic 16's
@@ -527,18 +528,18 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
 - **Acceptance criteria:**
   - Each of the three triggers alone makes a file eligible, and nothing else does.
   - No pass offers more than `upload_workers` block targets; small files share passes up to it.
-  - A file with five or more consecutive failures is alone in its pass.
+  - A file with a failed pass is alone in its pass.
   - A file reported with a zero oldest dirty write is due.
 - **Tests:** a table at `offloadDue`, the function epic 14's T14.3 calls: a row per trigger, a row per
   non-trigger (a durability request, a file one byte short of the target, one a second short of
   the age), the pressure row with every dirty file eligible (each catches a missing or extra
   trigger, R7); a thousand small files gathered into passes each within the bound (catches an
-  unbounded pass or one pass per file, R8); a failing file beside healthy ones, alone in its pass
+  unbounded pass or one pass per file, R8); a file failing once beside healthy ones, alone in its pass
   (catches O6's shared block, R9); a zero oldest dirty write, due (catches a rebuilt file waiting
   for the age tick); at the engine, two writes of half a block target to one file, then its staged
   count read through an `export_test.go` accessor equal to the target, and zero after a pass's
   `Done` (catches a count `Write` never feeds). No test double: the inputs are values.
-- **Rules:** rule 9, the five-failures `decision:`; rule 11, unexported.
+- **Rules:** rule 11, unexported.
 
 ### T15.2 The key budget at open: the floor and the counts
 
