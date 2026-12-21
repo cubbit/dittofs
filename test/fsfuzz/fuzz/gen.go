@@ -59,7 +59,7 @@ const mountSalt = 0x4D4F554E54535A32 // "MOUNTSZ2"
 // night remounts once per epoch instead of once per round. It is part of
 // generator 2 and so is frozen with it: changing it needs a new generator
 // version whose draw path uses its own epoch. DESIGN.md §5.1 records why it is
-// frozen; the round timing table (§12.3) can measure the remount cost the
+// frozen; the round timing table (§12.3) measures the remount cost the
 // nightly is sized from.
 const MountEpoch = 10
 

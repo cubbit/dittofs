@@ -7,6 +7,7 @@
 package fixture
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -392,25 +393,25 @@ const (
 	krb5Conf   = "/etc/krb5.conf"
 )
 
-// hostKerberos makes the host's own Kerberos client able to reach the
-// fixture's realm, which cifs.upcall needs: it reads only /etc/krb5.conf and
-// resolves the servers' names, which must match their principals. It backs up
-// and replaces /etc/krb5.conf for the fixture, and puts the names in a marked
-// block of /etc/hosts; Down restores both.
+// krb5FixtureMarker identifies the file the fixture writes over the host's
+// krb5.conf so a lost state directory cannot back it up as the original.
+const krb5FixtureMarker = "# fsfuzz fixture krb5.conf"
+
 func krb5FixtureConf() []byte {
-	return []byte(fmt.Sprintf(`[libdefaults]
-    default_realm = %[1]s
+	return []byte(fmt.Sprintf(`%s
+[libdefaults]
+    default_realm = %[2]s
     dns_lookup_realm = false
     dns_lookup_kdc = false
     rdns = false
 [realms]
-    %[1]s = {
-        kdc = %[2]s
+    %[2]s = {
+        kdc = %[3]s
     }
 [domain_realm]
-    .dittofs.ad = %[1]s
-    dittofs.ad = %[1]s
-`, realm, dcIP))
+    .dittofs.ad = %[2]s
+    dittofs.ad = %[2]s
+`, krb5FixtureMarker, realm, dcIP))
 }
 
 // writeFileAtomic writes data to a temporary file beside path and renames it
@@ -464,14 +465,17 @@ func backupKrb5Conf(path, state string) error {
 	if err != nil {
 		return err
 	}
+	if bytes.HasPrefix(b, []byte(krb5FixtureMarker)) {
+		return os.WriteFile(created, nil, 0o644)
+	}
 	info, err := os.Stat(path)
 	if err != nil {
 		return err
 	}
-	if err := writeFileAtomic(orig, b, 0o600); err != nil {
+	if err := writeFileAtomic(orig+".mode", []byte(strconv.FormatUint(uint64(info.Mode().Perm()), 8)), 0o600); err != nil {
 		return err
 	}
-	return os.WriteFile(orig+".mode", []byte(strconv.FormatUint(uint64(info.Mode().Perm()), 8)), 0o600)
+	return writeFileAtomic(orig, b, 0o600)
 }
 
 // restoreKrb5Conf puts the host's krb5.conf back, or removes the fixture's
@@ -505,6 +509,11 @@ func restoreKrb5Conf(path, state string) error {
 	return nil
 }
 
+// hostKerberos makes the host's own Kerberos client able to reach the
+// fixture's realm, which cifs.upcall needs: it reads only /etc/krb5.conf and
+// resolves the servers' names, which must match their principals. It backs up
+// and replaces /etc/krb5.conf for the fixture, and puts the names in a marked
+// block of /etc/hosts; Down restores both.
 func (c Config) hostKerberos() error {
 	if err := backupKrb5Conf(krb5Conf, c.State); err != nil {
 		return err
