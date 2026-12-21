@@ -821,7 +821,7 @@ func TestACarvedPartBeforeALostOneIsFetched(t *testing.T) {
 
 	dst := fill(8*kib, 0xFF)
 	if n, err := r.e.Read(t.Context(), r.share.ID, f, 0, dst); n != 4*kib || !errors.Is(err, vfserr.ErrLost) || !bytes.Equal(dst[:n], c0) {
-		t.Fatalf("Read = %d, %v; want the first chunk's 4 KiB and ErrLost", n, err)
+		t.Fatalf("Read = %d, %v; want the first chunk's 4 KiB, those bytes in dst, and ErrLost", n, err)
 	}
 }
 
