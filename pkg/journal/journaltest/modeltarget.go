@@ -28,7 +28,8 @@ const ModelSegmentCap = 2 << 10
 // only observe.
 type Reach struct {
 	// journals is what each sequence's journal carried, one entry per journal
-	// opened, which CheckTwoOfEach holds to the two-of-each floor.
+	// opened, which CheckTwoOfEach and CheckTwoOfEachSweep hold to the
+	// two-of-each floor.
 	journals []journalCarry
 	// Sealed is the most sealed segments one journal had, before a repack or
 	// when its sequence ended.
@@ -71,6 +72,27 @@ func (r Reach) CheckTwoOfEach(tb testing.TB) {
 	}
 	for i, j := range r.journals {
 		checkTwoOfEach(tb, fmt.Sprintf("journal %d", i+1), j.files, j.streams, j.shares)
+	}
+}
+
+// CheckTwoOfEachSweep is CheckTwoOfEach for a sweep of generated sequences:
+// every journal must carry two files and two shares, and at least one journal
+// must carry records on two append streams. A single draw's files can all
+// land on one stream through the journal's room-based placement, so the
+// stream floor belongs to the sweep rather than to each draw's journal.
+func (r Reach) CheckTwoOfEachSweep(tb testing.TB) {
+	tb.Helper()
+	if len(r.journals) == 0 {
+		tb.Errorf("reached: no journal to check")
+		return
+	}
+	mostStreams := 0
+	for i, j := range r.journals {
+		checkFilesAndShares(tb, fmt.Sprintf("journal %d", i+1), j.files, j.shares)
+		mostStreams = max(mostStreams, j.streams)
+	}
+	if mostStreams < twoOfEach {
+		tb.Errorf("reached: no journal's records sit on %d append stream(s), want at least %d", mostStreams, twoOfEach)
 	}
 }
 
