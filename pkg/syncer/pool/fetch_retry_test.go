@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -102,39 +103,10 @@ func TestFetchRetriesAGetFailedBeforeItsFirstChunk(t *testing.T) {
 	})
 }
 
-// A get cut after its first chunk reports the cut once, after that chunk,
-// and is not retried: a retry would yield chunk 0 again. It counts as
-// failed, never unknown, though bytes moved: a get stores nothing.
-func TestFetchCutAfterAChunkReportsItsErrorOnce(t *testing.T) {
-	prof.Watch(t, prof.Options{})
-	synctest.Test(t, func(t *testing.T) {
-		e, o := getEnv(t, 1)
-		name, cs, ranges := e.putBlock(t, 1)
-		undo, _ := e.faults(t).Cut(remote.DirGet, ranges[1].Range.Off, 1)
-		defer undo()
-		got, errs := drain(e.f.Fetch(t.Context(), name, nil, nil))
-		if !sameChunks(got, cs[:1]) {
-			t.Errorf("Fetch cut after chunk 0 yielded chunks %x, want chunk 0 alone, %x", hashes(got), cs[0].Hash)
-		}
-		if len(errs) != 1 || !errors.Is(errs[0], remote.ErrTransient) {
-			t.Errorf("Fetch cut after chunk 0 yielded errors %v, want one wrapping remote.ErrTransient", errs)
-		}
-		if n := len(gets(e.mem)); n != 1 {
-			t.Errorf("gets reaching the store = %d, want 1: no retry", n)
-		}
-		want := []pool.Outcome{{Dir: remote.DirGet, Counts: true, Cause: remote.ErrTransient}}
-		if got := o.list(); !slices.Equal(got, want) {
-			t.Errorf("outcomes = %+v, want %+v", got, want)
-		}
-		if st := e.storeStats(t); st.Transfers.Failed != 1 || st.Transfers.Unknown != 0 || st.Retries.Transient != 0 {
-			t.Errorf("transfers %+v, retries %+v, want 1 failed, none unknown, and no retry", st.Transfers, st.Retries)
-		}
-	})
-}
-
-// A get whose chunk 1 fails verification yields chunk 0 verified, its bytes
-// the stored chunk's for its whole iteration, then remote.ErrCorrupt once, with
-// chunk 1's hash, and nothing after. The borrow rule owes chunk 0's bytes only until the next
+// A get whose chunk 1 fails verification on every get yields chunk 0
+// verified, its bytes the stored chunk's for its whole iteration, then, once
+// chunk 1's re-get fails too, remote.ErrCorrupt once, with chunk 1's hash, and
+// nothing after. The borrow rule owes chunk 0's bytes only until the next
 // iteration, which is the error: the codec decodes chunk 1 into the buffer
 // chunk 0 was lent in before it finds the corruption, so a caller that needs
 // a chunk past its iteration copies it: the syncer clears Keep.
@@ -144,7 +116,7 @@ func TestFetchCorruptAfterAChunkYieldsItVerifiedThenTheErrorOnce(t *testing.T) {
 		e, _ := getEnv(t, 1)
 		name, cs, ranges := e.putBlock(t, 1)
 		last := ranges[1].Range.Off + ranges[1].Range.Len - 1 // chunk 1's last byte
-		undo, _ := e.faults(t).Flip(last, 1)
+		undo, _ := e.faults(t).Flip(last, 0)                  // every get
 		defer undo()
 		var got [][32]byte
 		var errs []error
@@ -442,8 +414,8 @@ func TestFetchBudgetIsPerStoreAndDirection(t *testing.T) {
 // A get whose caller holds its first chunk past the floor's window, beside a
 // busy store, is never judged while paused and not counted in flight; pulled
 // on at a trickle, it is judged a trickle only once its window, re-based at
-// the pause, spans the floor's window of unpaused seconds. Having yielded a
-// chunk, it reports the trickle once and is not retried.
+// the pause, spans the floor's window of unpaused seconds. Its retry resumes
+// past the chunks it yielded, and ends before its own window fills.
 func TestFetchPausedGetIsJudgedOnlyOnItsUnpausedSeconds(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
@@ -452,12 +424,22 @@ func TestFetchPausedGetIsJudgedOnlyOnItsUnpausedSeconds(t *testing.T) {
 			busyChunks    = 4
 			busyRate      = 256 << 10 // bytes a second: the aggregate stays far above the floor
 			trickleChunk  = 1000
-			trickleChunks = 60   // more than it moves over the floor's window
+			trickleChunks = 50   // more than it moves over the floor's window, and less than twice it
 			trickleRate   = 1000 // bytes a second: one chunk a second
 			hold          = 40 * time.Second
 		)
 		perByte := func(rate int) time.Duration { return time.Second / time.Duration(rate) }
 		e, o := getEnv(t, 4)
+		var tripMu sync.Mutex
+		var tripAt time.Time // when the trickle's try was handed its failure
+		pool.SetOutcomeHook(e.s, pool.FetchHalf, func(x pool.Outcome) {
+			o.hook(x)
+			if !x.OK {
+				tripMu.Lock()
+				tripAt = time.Now()
+				tripMu.Unlock()
+			}
+		})
 		busy := e.putChunks(t, chunksOfSize(1, busyChunks, busyChunk))
 		trickle := e.putChunks(t, chunksOfSize(2, trickleChunks, trickleChunk))
 		defer e.w.Inject(memory.Rule{Op: "get", Name: busy}, memory.Link(e.clock, 0, perByte(busyRate)))()
@@ -482,14 +464,13 @@ func TestFetchPausedGetIsJudgedOnlyOnItsUnpausedSeconds(t *testing.T) {
 		type got struct {
 			chunks int
 			errs   []error
-			at     time.Time
 		}
 		first, goOn, out := make(chan struct{}), make(chan struct{}), make(chan got, 1)
 		go func() {
 			var g got
 			for _, err := range e.f.Fetch(t.Context(), trickle, nil, nil) {
 				if err != nil {
-					g.errs, g.at = append(g.errs, err), time.Now()
+					g.errs = append(g.errs, err)
 					continue
 				}
 				if g.chunks++; g.chunks == 1 {
@@ -510,19 +491,19 @@ func TestFetchPausedGetIsJudgedOnlyOnItsUnpausedSeconds(t *testing.T) {
 		close(stop)
 		<-busyDone
 
-		if len(g.errs) != 1 || !errors.Is(g.errs[0], remote.ErrTransient) || !strings.Contains(g.errs[0].Error(), "trickling") {
-			t.Fatalf("the trickling Fetch yielded %d chunks and %v, want one trickle wrapping remote.ErrTransient", g.chunks, g.errs)
+		if len(g.errs) != 0 || g.chunks != trickleChunks {
+			t.Fatalf("the trickling Fetch yielded %d chunks and %v, want its %d chunks once each and no error: its retry resumes", g.chunks, g.errs, trickleChunks)
 		}
+		tripMu.Lock()
+		at := tripAt
+		tripMu.Unlock()
 		// Its first unpaused second may be partial, so it may be judged up
 		// to a second early.
-		if after := g.at.Sub(resumed); after <= pool.FloorWindow-time.Second || after > pool.FloorWindow+2*time.Second {
+		if after := at.Sub(resumed); after <= pool.FloorWindow-time.Second || after > pool.FloorWindow+2*time.Second {
 			t.Errorf("the trickle tripped %v after the caller resumed, want about the floor's window, %v", after, pool.FloorWindow)
 		}
-		if g.chunks >= trickleChunks {
-			t.Errorf("the trickling Fetch yielded %d chunks, want fewer than its %d", g.chunks, trickleChunks)
-		}
-		if st := e.storeStats(t); st.Retries.Trickle != 0 {
-			t.Errorf("trickle retries = %d, want 0: a get that yielded is not retried", st.Retries.Trickle)
+		if st := e.storeStats(t); st.Retries.Trickle != 1 {
+			t.Errorf("trickle retries = %d, want 1: the resumed try ends before its window fills", st.Retries.Trickle)
 		}
 		var failed []pool.Outcome
 		for _, x := range o.list() {

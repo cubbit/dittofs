@@ -1,0 +1,301 @@
+package pool_test
+
+import (
+	"bytes"
+	"errors"
+	"log/slog"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/cubbit/dittofs/internal/prof"
+	"github.com/cubbit/dittofs/pkg/remote"
+	"github.com/cubbit/dittofs/pkg/remote/memory"
+	"github.com/cubbit/dittofs/pkg/syncer"
+	"github.com/cubbit/dittofs/pkg/syncer/pool"
+	"github.com/cubbit/dittofs/pkg/transform"
+	_ "github.com/cubbit/dittofs/pkg/transform/encrypt/aesgcm" // registers aes-gcm
+	"github.com/cubbit/dittofs/pkg/transform/keys"
+	"github.com/cubbit/dittofs/pkg/transform/keystest"
+)
+
+// resumeChunk is the bytes of each chunk of the resume rows' blocks, under the
+// env's chunk cap.
+const resumeChunk = 1000
+
+// putStored puts a block of cs through the suite's put and returns its name,
+// its chunks' ranges in the block and its census.
+func (e *env) putStored(t *testing.T, cs []remote.Chunk) (remote.Name, []remote.ChunkRange, remote.Census) {
+	t.Helper()
+	p := e.suitePut(chunksOf(cs))
+	if err := p.Attempt(t.Context(), remote.Meter{}); err != nil {
+		t.Fatalf("put through the codec = %v, want nil", err)
+	}
+	return p.Name, p.Stored(), p.Census()
+}
+
+// recorded registers e's codec under a wantsRecorder as a store of its own,
+// and returns the recorder, a flow open on it and its id.
+func (e *env) recorded(t *testing.T) (*wantsRecorder, syncer.Flow, syncer.StoreID) {
+	t.Helper()
+	rec := &wantsRecorder{Store: e.codec}
+	id := registerStore(t, e.s, "recorded", rec)
+	return rec, openFlow(t, e.s, id), id
+}
+
+// askedAre reports whether the wants the store was asked for are want, in
+// order, a nil want, the whole block, matching only a nil one.
+func askedAre(got, want [][]remote.ChunkRange) bool {
+	return slices.EqualFunc(got, want, func(a, b []remote.ChunkRange) bool {
+		return (a == nil) == (b == nil) && slices.Equal(a, b)
+	})
+}
+
+// RFC 3 §7.2, "§2.4 fetch resume": a get of six chunks cut after its third
+// retries asking for the last three only, and yields every chunk once; a
+// whole-block get does the same from the index it reported, skipping the
+// header. A retry from the first chunk would ask for all six again and yield
+// the first three twice.
+func TestFetchRetryResumesPastWhatItHanded(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	const chunks, cutAfter = 6, 3
+	for _, whole := range []bool{false, true} {
+		what := "a ranged get"
+		if whole {
+			what = "a whole-block get"
+		}
+		t.Run(what, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e := newEnv(t, 1, 1, 64<<10)
+				cs := chunksOfSize(1, chunks, resumeChunk)
+				name, ranges, census := e.putStored(t, cs)
+				rec, f, id := e.recorded(t)
+				// The cut counts the body's bytes: a ranged get's body
+				// starts at chunk 0, a whole block's at its header.
+				want, from := ranges, ranges[0].Range.Off
+				if whole {
+					want, from = nil, 0
+				}
+				undo, _ := e.faults(t).Cut(remote.DirGet, ranges[cutAfter].Range.Off-from, 1)
+				defer undo()
+				got, errs := drain(f.Fetch(t.Context(), name, want, census))
+				if len(errs) != 0 {
+					t.Errorf("%s cut after chunk %d yielded errors %v, want none", what, cutAfter-1, errs)
+				}
+				if !sameChunks(got, cs) {
+					t.Errorf("%s cut after chunk %d yielded chunks %x, want each of %x once", what, cutAfter-1, hashes(got), hashes(cs))
+				}
+				if asked, wantAsked := rec.asked(), [][]remote.ChunkRange{want, ranges[cutAfter:]}; !askedAre(asked, wantAsked) {
+					t.Errorf("%s cut after chunk %d asked the store for %v, want %v: the retry asks for the chunks not yet yielded", what, cutAfter-1, asked, wantAsked)
+				}
+				if st := storeStats(t, e.s, id, pool.FetchHalf); st.Retries.Transient != 1 || st.Transfers.OK != 1 {
+					t.Errorf("retries %+v, transfers %+v, want 1 transient retry and 1 ok", st.Retries, st.Transfers)
+				}
+			})
+		})
+	}
+}
+
+// A whole-block get cut inside its header, before its index was read, gets
+// the whole block again and yields every chunk once.
+func TestFetchCutInsideItsHeaderGetsTheWholeBlockAgain(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t, 1, 1, 64<<10)
+		cs := chunksOfSize(1, chunksPerBlock, resumeChunk)
+		name, ranges, census := e.putStored(t, cs)
+		rec, f, _ := e.recorded(t)
+		// The header ends where chunk 0's body starts.
+		undo, _ := e.faults(t).Cut(remote.DirGet, ranges[0].Range.Off/2, 1)
+		defer undo()
+		got, errs := drain(f.Fetch(t.Context(), name, nil, census))
+		if len(errs) != 0 || !sameChunks(got, cs) {
+			t.Errorf("a get cut inside its header yielded chunks %x and errors %v, want each of %x once and no error", hashes(got), errs, hashes(cs))
+		}
+		if asked, want := rec.asked(), [][]remote.ChunkRange{nil, nil}; !askedAre(asked, want) {
+			t.Errorf("a get cut inside its header asked the store for %v, want the whole block twice", asked)
+		}
+	})
+}
+
+// RFC 3 §7.2, "§2.4 verification re-get", the fetch's half: a byte of chunk 2
+// flipped on one get has chunk 2 got once more, from its range on, yielded
+// verified, counted as a verify retry, uncounted toward health and taking no
+// budget token; flipped on every get, chunk 2's range is got twice and the
+// fetch reports remote.ErrCorrupt once, after chunks 0 and 1. The same holds
+// when the chain encrypts, where the flip fails the body's authentication. A
+// re-get that took a token, or retried a second time, fails it.
+func TestFetchReGetsAChunkThatFailedVerificationOnce(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	const bad = 2 // the chunk flipped
+	for _, chain := range []struct {
+		name string
+		cfg  []transform.Config
+	}{
+		{"plain", nil},
+		{"encrypted", []transform.Config{{Name: "aes-gcm"}}},
+	} {
+		for _, every := range []bool{false, true} {
+			what := chain.name + ", flipped once"
+			if every {
+				what = chain.name + ", flipped on every get"
+			}
+			t.Run(what, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					k := keystest.NewMemory()
+					k.Give(codecNS, keys.KindDataKey, "data-key-1", bytes.Repeat([]byte{9}, dataKeyLen))
+					e := newCodecChain(t, 64<<10, remote.ChecksumNone, chain.cfg, k)
+					startEnv(t, e, 1, 1, slog.New(slog.DiscardHandler))
+					o := &outcomes{}
+					pool.SetOutcomeHook(e.s, pool.FetchHalf, o.hook)
+					cs := chunksOfSize(1, chunksPerBlock, resumeChunk)
+					name, ranges, census := e.putStored(t, cs)
+					rec, f, id := e.recorded(t)
+					times := 1
+					if every {
+						times = 0
+					}
+					undo, _ := e.faults(t).Flip(ranges[bad].Range.Off+ranges[bad].Range.Len-1, times)
+					defer undo()
+					budget := pool.BudgetTenths(e.s, pool.FetchHalf, id)
+
+					got, errs := drain(f.Fetch(t.Context(), name, nil, census))
+
+					reget := pool.Outcome{Dir: remote.DirGet} // failed, uncounted
+					wantOutcomes := []pool.Outcome{reget, {Dir: remote.DirGet, OK: true}}
+					if every {
+						if len(errs) != 1 || !errors.Is(errs[0], remote.ErrCorrupt) {
+							t.Errorf("Fetch yielded errors %v, want one wrapping remote.ErrCorrupt", errs)
+						}
+						if !sameChunks(got, cs[:bad]) {
+							t.Errorf("Fetch yielded chunks %x, want those before chunk %d, %x", hashes(got), bad, hashes(cs[:bad]))
+						}
+						wantOutcomes = []pool.Outcome{reget, reget}
+					} else {
+						if len(errs) != 0 || !sameChunks(got, cs) {
+							t.Errorf("Fetch yielded chunks %x and errors %v, want each of %x once and no error", hashes(got), errs, hashes(cs))
+						}
+					}
+					if asked, want := rec.asked(), [][]remote.ChunkRange{nil, ranges[bad:]}; !askedAre(asked, want) {
+						t.Errorf("Fetch asked the store for %v, want %v: the whole block, then chunk %d's range and the rest once", asked, want, bad)
+					}
+					if st := storeStats(t, e.s, id, pool.FetchHalf); st.Retries != (syncer.Retries{Verify: 1}) {
+						t.Errorf("retries = %+v, want one verify retry alone", st.Retries)
+					}
+					if got := pool.BudgetTenths(e.s, pool.FetchHalf, id); got != budget {
+						t.Errorf("budget = %d tenths, want %d: a re-get takes no token", got, budget)
+					}
+					if got := o.list(); !slices.Equal(got, wantOutcomes) {
+						t.Errorf("outcomes = %+v, want %+v: a failed verification counts nothing toward health", got, wantOutcomes)
+					}
+				})
+			})
+		}
+	}
+}
+
+// A recorded range the store refuses as past the block's end, which the
+// codec reports as remote.ErrMalformed, is reported at once: one get, no
+// re-get and no retry.
+func TestFetchPastTheEndIsReportedAtOnce(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t, 1, 1, 64<<10)
+		name, ranges, census := e.putStored(t, chunksOfSize(1, chunksPerBlock, resumeChunk))
+		rec, f, id := e.recorded(t)
+		last := ranges[len(ranges)-1]
+		past := []remote.ChunkRange{{Hash: last.Hash, Range: remote.Range{Off: last.Range.Off + last.Range.Len, Len: last.Range.Len}}}
+		_, errs := drain(f.Fetch(t.Context(), name, past, census))
+		if len(errs) != 1 || !errors.Is(errs[0], remote.ErrMalformed) {
+			t.Errorf("Fetch past the block's end yielded errors %v, want one wrapping remote.ErrMalformed", errs)
+		}
+		if n := len(rec.asked()); n != 1 {
+			t.Errorf("gets of the range past the end = %d, want 1: no re-get", n)
+		}
+		if st := storeStats(t, e.s, id, pool.FetchHalf); st.Retries != (syncer.Retries{}) {
+			t.Errorf("retries = %+v, want none", st.Retries)
+		}
+	})
+}
+
+// RFC 3 §7.2, "§2.4 wire bytes", the fetch's half: syncer_bytes_total counts
+// the encoded bytes the store sent for a compressible block, never its
+// decoded ones, and a get whose encoded bytes trickle below the floor trips
+// it, though its chunks decode to far more than the floor over the interval;
+// its retry resumes past the chunks yielded and trips too, and with the
+// pool's one token spent the floor is reported. Counting decoded bytes, it
+// would never trip.
+func TestFetchWireBytes(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	const chunk = envMax // 1 MiB decoded
+	lz4 := transform.Config{Name: "lz4"}
+	t.Run("bytes are the encoded ones", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			const chunks = 4
+			e := newEnvOver(t, 1, 1, envMax, remote.ChecksumNone, lz4)
+			e.register(t)
+			p := blockOf(e.suite(t), 1, chunks, chunk)
+			if err := p.Attempt(t.Context(), remote.Meter{}); err != nil {
+				t.Fatalf("put through the codec = %v, want nil", err)
+			}
+			sent := uint64(e.mem.Load().Bytes) // a whole-block get sends the block
+			if _, errs := drain(e.f.Fetch(t.Context(), p.Name, nil, p.Census())); len(errs) != 0 {
+				t.Fatalf("Fetch yielded errors %v, want none", errs)
+			}
+			if got := e.storeStats(t).Bytes; got != sent {
+				t.Errorf("bytes = %d, want the %d encoded bytes the store sent", got, sent)
+			}
+			if sent >= chunks*chunk {
+				t.Fatalf("the stored block is %d bytes, want it compressed below its %d decoded", sent, chunks*chunk)
+			}
+		})
+	})
+	t.Run("wire bytes below the floor fail on it", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			// The block's wire bytes are spread over spread, a chunk every
+			// 5.5 s, inside the first-byte bound, so its decoded bytes move
+			// well above the floor while its wire bytes trickle, and each try
+			// runs past the floor's window.
+			const (
+				chunks = 16
+				spread = 88 * time.Second
+			)
+			e := newEnvOver(t, 1, 1, envMax, remote.ChecksumNone, lz4)
+			rec, f, id := e.recorded(t)
+			cs := chunksOfSize(1, chunks, chunk)
+			name, ranges, census := e.putStored(t, cs)
+			wire := e.mem.Load().Bytes
+			if rate := int64(chunks*chunk) * int64(time.Second) / int64(spread); rate <= pool.FloorRate {
+				t.Fatalf("decoded rate %d B/s, want it above the floor's %d", rate, pool.FloorRate)
+			}
+			if wire >= pool.FloorRate*int64(pool.FloorSlots) {
+				t.Fatalf("wire bytes %d, want them below what the floor moves over its window", wire)
+			}
+			defer e.w.Inject(memory.Rule{Op: "get", Name: name}, memory.Link(e.clock, 0, spread/time.Duration(wire)))()
+
+			got, errs := drain(f.Fetch(t.Context(), name, nil, census))
+
+			if len(errs) != 1 || !errors.Is(errs[0], remote.ErrTransient) || !strings.Contains(errs[0].Error(), "below the throughput floor") {
+				t.Fatalf("Fetch of wire bytes below the floor yielded %d chunks and %v, want a floor trip wrapping remote.ErrTransient", len(got), errs)
+			}
+			if len(got) == 0 || len(got) >= chunks || !sameChunks(got, cs[:len(got)]) {
+				t.Errorf("Fetch yielded chunks %x, want a strict prefix of the block's, each once", hashes(got))
+			}
+			// The resumed try's first byte is a chunk's body, later than the
+			// first try's header byte, so the slow-tail rule cuts it once,
+			// before its first byte, and its retry asks for the same chunks.
+			asked := rec.asked()
+			if len(asked) != 3 || asked[0] != nil || !slices.Equal(asked[1], asked[2]) || !slices.Equal(asked[1], ranges[len(ranges)-len(asked[1]):]) {
+				t.Fatalf("Fetch asked the store for %v, want the whole block, then twice the chunks after those its first try yielded", asked)
+			}
+			if resumed := chunks - len(asked[1]); resumed < 1 || resumed >= len(got) {
+				t.Errorf("the retry resumed at chunk %d, want past the first try's chunks and before the %d yielded", resumed, len(got))
+			}
+			if st := storeStats(t, e.s, id, pool.FetchHalf); st.Retries != (syncer.Retries{Floor: 1, SlowTail: 1}) {
+				t.Errorf("retries = %+v, want one floor retry before the pool's one token ran out, and the resumed try's slow tail", st.Retries)
+			}
+		})
+	})
+}
