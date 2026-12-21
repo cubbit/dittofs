@@ -192,6 +192,17 @@ func TestHealthDegradedWhileAWholeWindowConflicts(t *testing.T) {
 	if degraded() {
 		t.Error("still degraded over a whole window of 201 attempts, 50 conflicting, want it cleared under the ratio")
 	}
+
+	// 25 conflicted and 25 plain: exactly the minimum attempts, exactly a
+	// quarter conflicting, so both bounds are met.
+	for range conflictMinAttempts / 4 {
+		conflicted()
+		plain()
+	}
+	clk.Advance(conflictWindow)
+	if !degraded() {
+		t.Errorf("over a whole window of exactly %d attempts, a quarter conflicting: not degraded, want degraded at the minimum", conflictMinAttempts)
+	}
 }
 
 // A failure is an error of the backend's, less a conflict and a transaction

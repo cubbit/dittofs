@@ -178,9 +178,10 @@ func TestRetriedViewCountsItsLastAttempt(t *testing.T) {
 	}
 }
 
-// A call its caller cancelled has not failed, whatever the backend answered,
-// while one its caller's deadline cut has: FoundationDB answers both as a
-// deadline, a transaction it cancelled once the caller's context was done.
+// A call, an update or a view, its caller cancelled has not failed, whatever
+// the backend answered, while one its caller's deadline cut has: FoundationDB
+// answers both as a deadline, a transaction it cancelled once the caller's
+// context was done.
 func TestObservedLeavesACancelledCallUnfailed(t *testing.T) {
 	s, err := badgerkv.Open(badgerkv.Options{})
 	if err != nil {
@@ -199,7 +200,8 @@ func TestObservedLeavesACancelledCallUnfailed(t *testing.T) {
 	late, stop := context.WithDeadline(context.Background(), time.Unix(0, 0))
 	defer stop()
 	asDeadline := fmt.Errorf("%w: %w", context.DeadlineExceeded, errors.New("transaction_cancelled"))
-	sched, err := sim.NewSchedule(1, nil, sim.Rule{Op: kvtest.OpUpdate, Key: "*", Action: sim.FaultAction{Err: asDeadline}})
+	sched, err := sim.NewSchedule(1, nil, sim.Rule{Op: kvtest.OpUpdate, Key: "*", Action: sim.FaultAction{Err: asDeadline}},
+		sim.Rule{Op: kvtest.OpView, Key: "*", Action: sim.FaultAction{Err: asDeadline}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,12 +209,20 @@ func TestObservedLeavesACancelledCallUnfailed(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		ctx  context.Context
+		view bool
 		want bool
 	}{
-		{"an update its caller cancelled", cancelled, false},
-		{"an update its caller's deadline cut", late, true},
+		{"an update its caller cancelled", cancelled, false, false},
+		{"an update its caller's deadline cut", late, false, true},
+		{"a view its caller cancelled", cancelled, true, false},
+		{"a view its caller's deadline cut", late, true, true},
 	} {
-		err := o.Update(c.ctx, func(kv.Txn) error { return nil })
+		var err error
+		if c.view {
+			err = o.View(c.ctx, func(kv.Reader) error { return nil })
+		} else {
+			err = o.Update(c.ctx, func(kv.Txn) error { return nil })
+		}
 		if d := obs.done; d.Failed != c.want || !errors.Is(d.Err, err) {
 			t.Errorf("%s: Done reported Failed %v with %v, want Failed %v with the call's %v", c.name, d.Failed, d.Err, c.want, err)
 		}
