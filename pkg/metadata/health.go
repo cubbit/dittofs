@@ -80,7 +80,7 @@ func monotonic() func() time.Duration {
 // opened, or, for a whole one, over it.
 type window struct {
 	at                  time.Duration // when it opened, or for a whole one how long it ran
-	attempts, conflicts uint64
+	attempts, conflicts int64
 }
 
 // storeHealth is the evidence the store's conditions are derived from. A
@@ -93,7 +93,7 @@ type window struct {
 // enough to stretch it ever needs the verdict.
 type storeHealth struct {
 	elapsed             func() time.Duration
-	attempts, conflicts atomic.Uint64
+	attempts, conflicts atomic.Int64
 
 	mu          sync.Mutex
 	since, last time.Duration // the current run of failures: its first and its latest
@@ -108,8 +108,8 @@ func newStoreHealth(elapsed func() time.Duration) *storeHealth {
 
 // done counts one transaction, reporting whether it failed.
 func (h *storeHealth) done(d kv.Done) bool {
-	h.attempts.Add(uint64(d.Attempts))
-	h.conflicts.Add(uint64(d.Conflicts))
+	h.attempts.Add(int64(d.Attempts))
+	h.conflicts.Add(int64(d.Conflicts))
 	if !kvFailure(d) {
 		return false
 	}
