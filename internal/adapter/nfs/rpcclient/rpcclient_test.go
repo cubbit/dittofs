@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -420,17 +421,14 @@ func TestAFailedHostIsBackedOffFor30sAndOnlyByItsFailure(t *testing.T) {
 func TestRecordsExpireAndBackOffsAreBounded(t *testing.T) {
 	l := conns(t)
 	h := startHost(t, "127.0.0.2", nil)
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	closed := uint16(ln.Addr().(*net.TCPAddr).Port)
-	_ = ln.Close()
 	toHost := nfsclient.DialHosts(h)
-	// Every host but h is a closed port: its port mapper's dial is refused.
+	// Every host but h has its port mapper's dial refused (kind 3): the
+	// wrapper fails it with the error a refused connection returns, dialling
+	// nothing. A real port closed for the purpose would not stay closed: any
+	// listener on the machine may bind it once freed and answer in its place.
 	dial := func(ctx context.Context, network string, from netip.Addr, to netip.AddrPort) (net.Conn, error) {
 		if to.Addr() != h.Addr {
-			to = netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), closed)
+			return nil, &net.OpError{Op: "dial", Net: network, Err: syscall.ECONNREFUSED}
 		}
 		return toHost(ctx, network, from, to)
 	}
@@ -444,7 +442,7 @@ func TestRecordsExpireAndBackOffsAreBounded(t *testing.T) {
 		var a [4]byte
 		binary.BigEndian.PutUint32(a[:], 0x7f010000+uint32(i)) // 127.1.0.0 upward
 		if err := granted(t.Context(), c, from, netip.AddrFrom4(a)); !errors.Is(err, rpcclient.ErrUnreachable) {
-			t.Fatalf("Call to a closed port: %v, want ErrUnreachable", err)
+			t.Fatalf("Call to %v, its dial refused: %v, want ErrUnreachable", netip.AddrFrom4(a), err)
 		}
 	}
 
