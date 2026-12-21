@@ -23,21 +23,45 @@ fi
 ROUNDS="$1"
 shift
 TCS=("$@")
-export PERF_WORK=/var/tmp/dittofs-perf-ab PERF_DATA="${PERF_DATA:-/srv/perf/data}" PERF_MNT="${PERF_MNT:-/srv/perf/mnt}"
+export PERF_WORK=/var/tmp/dittofs-perf-ab
 WORK="$PERF_WORK"
+# A host set up for the night keeps its data on /srv/perf; any other host (bench) gets a directory
+# on its root disk, which must be a disk and not a tmpfs, and a free-space floor sized for these
+# points rather than the night's bigwrite.
+if test -d /srv/perf/data; then
+    export PERF_DATA="${PERF_DATA:-/srv/perf/data}" PERF_MNT="${PERF_MNT:-/srv/perf/mnt}"
+else
+    export PERF_DATA="${PERF_DATA:-$WORK/data}" PERF_MNT="${PERF_MNT:-$WORK/mnt}" MIN_FREE_GB="${MIN_FREE_GB:-20}"
+fi
 OUT="$WORK/ab-$(date +%F-%H%M%S)"
-mkdir -p "$OUT" "$WORK"
+mkdir -p "$OUT" "$WORK" "$PERF_DATA" "$PERF_MNT"
 log() { echo "$(date '+%F %T') $*" | tee -a "$OUT/ab.log"; }
+
+# fio: the host's, or else the night host's release built from source here, installing nothing.
+if ! command -v fio >/dev/null; then
+    if ! test -x "$WORK/fio-bin/fio"; then
+        log "no fio: building fio-3.41"
+        rm -rf "$WORK/fio-src"
+        git clone -q --depth 1 -b fio-3.41 https://github.com/axboe/fio.git "$WORK/fio-src" &&
+            (cd "$WORK/fio-src" && ./configure --prefix="$WORK/fio-inst" >"$OUT/fio-build.log" 2>&1 &&
+                make -j"$(nproc)" >>"$OUT/fio-build.log" 2>&1) &&
+            mkdir -p "$WORK/fio-bin" && cp "$WORK/fio-src/fio" "$WORK/fio-bin/fio" ||
+            { log "fio build failed"; tail -20 "$OUT/fio-build.log" 2>/dev/null; }
+    fi
+    export PATH="$WORK/fio-bin:$PATH"
+fi
+# The night's perf user only lends dfsctl a uid: the NFS mount is admitted through the Everyone
+# grant. A host without that user lends nobody's.
+id dittofs-perf >/dev/null 2>&1 || export PERF_USER=nobody
+: "${PERF_USER:=dittofs-perf}"
 
 # Preflight: everything a start needs, said at once rather than one failure at a time.
 bad=0
 for c in fio mount.nfs python3 unshare setsid fstrim; do command -v "$c" >/dev/null || { log "preflight: no $c"; bad=1; }; done
-id dittofs-perf >/dev/null 2>&1 || { log "preflight: no dittofs-perf user"; bad=1; }
-test -d "$PERF_DATA" || { log "preflight: no $PERF_DATA"; bad=1; }
-test -d "$PERF_MNT" || mkdir -p "$PERF_MNT"
+case "$(stat -f -c %T "$PERF_DATA")" in tmpfs | ramfs) log "preflight: $PERF_DATA is a tmpfs"; bad=1 ;; esac
 test -n "${AB_REALGO:-}" || { log "preflight: no go"; bad=1; }
 test "$bad" -eq 0 || exit 2
-log "host $(hostname), kernel $(uname -r), data $(df -h --output=source,fstype,size,avail "$PERF_DATA" | tail -1), local $("$AB_REALGO" version)"
+log "host $(hostname), kernel $(uname -r), cpus $(nproc), data $PERF_DATA on $(df -h --output=source,fstype,size,avail "$PERF_DATA" | tail -1), $(fio --version), perf user $PERF_USER, local $("$AB_REALGO" version)"
 
 # The scenario runs and the night take this lock; hold it so neither starts under the A/B.
 LOCK=/var/tmp/dittofs-scenarios
@@ -53,7 +77,7 @@ printf '#!/bin/sh\nexec env GOTOOLCHAIN="$AB_TC" "%s" "$@"\n' "$AB_REALGO" >"$WR
 chmod +x "$WRAP/go"
 
 secret() { od -An -N16 -tx1 /dev/urandom | tr -d ' \n'; }
-export DEVELOP=HEAD RUN="$WORK/run" DIR="$PERF_MNT/dittofs-nfs" PERF_USER=dittofs-perf
+export DEVELOP=HEAD RUN="$WORK/run" DIR="$PERF_MNT/dittofs-nfs" PERF_USER
 cleanup() { "$HERE/night.sh" stop dittofs-nfs >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 
