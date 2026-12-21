@@ -31,12 +31,8 @@ func runZeroRefCommit(t *testing.T, open func(testing.TB) kv.KV) {
 	file := f.file(mib)
 	a := chunk(1)
 	k1, _ := f.commit(file, carry(a), ref(0, mib, a, 1, 1))
-	zero := func(files ...FileCommit) (CommitResult, error) {
-		return f.s.Content().Commit(ctx, BlockCommit{Namespace: f.ns, Files: files})
-	}
-
 	counts.TakeUpdates()
-	res, err := zero(f.fc(file, zeroRef(0, mib, 2)))
+	res, err := f.s.Content().Commit(ctx, BlockCommit{Namespace: f.ns, Files: []FileCommit{f.fc(file, zeroRef(0, mib, 2))}})
 	if err != nil {
 		t.Fatalf("zero-ref commit: %v", err)
 	}
@@ -286,21 +282,51 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 	// split: the second ref meets three pieces the first cut left, each a
 	// ref to delete. The commit writes 32 keys and is charged 34, so it
 	// stops at K 31 and applies at K 34.
-	for _, c := range []struct {
+	for _, tc := range []struct {
 		k       int
 		applied bool
 	}{{31, false}, {34, true}} {
-		f, counts := at(c.k)
-		fe, e, a, b := f.file(mib), chunk(70), chunk(71), chunk(72)
-		f.commit(fe, carry(e), ref(0, 100, e, 1, 1))
-		holes(f, fe, 2, entity.ExtentOf(40, 45), entity.ExtentOf(60, 65))
-		res, _, err := commit(f, counts, "two cuts of one ref", carry(a, b), f.fc(fe, ref(10, 10, a, 5, 5), ref(30, 60, b, 5, 5)))
+		g, gc := at(tc.k)
+		fe, ce, ca, cb := g.file(mib), chunk(70), chunk(71), chunk(72)
+		g.commit(fe, carry(ce), ref(0, 100, ce, 1, 1))
+		holes(g, fe, 2, entity.ExtentOf(40, 45), entity.ExtentOf(60, 65))
+		got, _, err := commit(g, gc, "two cuts of one ref", carry(ca, cb), g.fc(fe, ref(10, 10, ca, 5, 5), ref(30, 60, cb, 5, 5)))
 		if err != nil {
-			t.Fatalf("K %d: commit of two cuts of one ref: %v", c.k, err)
+			t.Fatalf("K %d: commit of two cuts of one ref: %v", tc.k, err)
 		}
-		if got := len(res[fe]) > 0; got != c.applied {
-			t.Errorf("K %d: commit of two cuts of one ref reported %v, want applied %v", c.k, res, c.applied)
+		if applied := len(got[fe]) > 0; applied != tc.applied {
+			t.Errorf("K %d: commit of two cuts of one ref reported %v, want applied %v", tc.k, got, tc.applied)
 		}
-		f.checkCounts()
+		g.checkCounts()
+	}
+
+	// The second ref's cut keeps nothing, since a removal hides E's rest
+	// outside it, and drops E's chunk to zero: E's block retires, its
+	// record and GC index key, which the first cut's charge left no room
+	// for. Both carried chunks are adopted, so every other charge is
+	// spent. The commit writes 29 keys and is charged 30, so it stops at
+	// K 28 and applies at K 30.
+	for _, tc := range []struct {
+		k       int
+		applied bool
+	}{{28, false}, {30, true}} {
+		g, gc := at(tc.k)
+		ca, cb := chunk(81), chunk(83)
+		g.commit(g.file(mib), carry(chunk(80), ca), ref(0, mib, chunk(80), 1, 1)) // A's record names a live block, with no count
+		g.commit(g.file(mib), carry(chunk(82), cb), ref(0, mib, chunk(82), 1, 1)) // and B's another
+		fe, ce := g.file(mib), chunk(84)
+		ke, _ := g.commit(fe, carry(ce), ref(0, 100, ce, 1, 1))
+		holes(g, fe, 2, entity.ExtentOf(40, 45), entity.ExtentOf(0, 10), entity.ExtentOf(60, 65))
+		got, _, err := commit(g, gc, "a cut retiring a block", carry(ca, cb), g.fc(fe, ref(0, 10, ca, 5, 5), ref(10, 90, cb, 5, 5)))
+		if err != nil {
+			t.Fatalf("K %d: commit of a cut retiring a block: %v", tc.k, err)
+		}
+		if applied := len(got[fe]) > 0; applied != tc.applied {
+			t.Errorf("K %d: commit of a cut retiring a block reported %v, want applied %v", tc.k, got, tc.applied)
+		}
+		if blk, _ := g.block(ke); (blk.State == entity.BlockRetired) != tc.applied {
+			t.Errorf("K %d: E's block after the commit = %+v, want retired %v", tc.k, blk, tc.applied)
+		}
+		g.checkCounts()
 	}
 }

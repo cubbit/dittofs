@@ -261,7 +261,7 @@ func runKeyFloor(t *testing.T, open func(testing.TB) kv.KV) {
 	// index key.
 	g, h := chunk(6), chunk(7)
 	commit("two refs cutting one ref twice", carry(g, h), []FileCommit{f.fc(file, ref(mib/4, 1, g, 3, 3), ref(mib/2, 1, h, 3, 3))},
-		5, budget.Block+budget.File+2*budget.NewRef+2*budget.Replaced, false)
+		5, budget.Block+2, true)
 
 	// The floor's commit: one ref adopting a chunk splits a ref. The
 	// intent's delete, the fence, the ref and its reverse key, the adopted

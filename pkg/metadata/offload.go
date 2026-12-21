@@ -310,7 +310,8 @@ func fitting(tx kv.Txn, bc BlockCommit, b Budget, named bool, carried map[entity
 // visible run of the existing ref inside the part, since an earlier cut may
 // have left each run a ref of its own, writes the chunk record, and keeps
 // each visible piece outside the part. A cut keeping no piece may retire
-// the block its chunk names, its record and GC index key, within Replaced.
+// the block its chunk names, its record and GC index key: it is charged
+// those too, since an earlier cut may have spent the chunk record's key.
 // It follows commitFile's cuts: a change to what a cut writes changes it.
 //
 // Each existing ref is read as the commit starts. A piece an earlier part's
@@ -337,11 +338,15 @@ func fileCost(tx kv.Txn, fc FileCommit, b Budget) (int, error) {
 			}
 			for _, e := range existing {
 				over := e.Extent().Intersect(part)
-				runs := max(1, len(all.visible(e.Newest, over)))
+				kept := 0
 				for _, side := range subtract(e.Extent(), []entity.Extent{over}) {
-					runs += len(all.visible(e.Newest, side))
+					kept += len(all.visible(e.Newest, side))
 				}
-				n += max(b.Replaced, 1+refKeys*runs) // the chunk record, each run deleted or kept
+				cut := 1 + refKeys*(max(1, len(all.visible(e.Newest, over)))+kept) // the chunk record, each run deleted or kept
+				if kept == 0 {
+					cut += retireKeys
+				}
+				n += max(b.Replaced, cut)
 			}
 		}
 	}
