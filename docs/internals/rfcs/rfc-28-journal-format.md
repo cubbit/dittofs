@@ -2001,7 +2001,7 @@ rejoins from its replicas ([RFC 10](rfc-10-journal-replication.md)), as for a lo
 > range's segment as in any other, at the over-drop stated at step 2. What
 > metadata cannot judge — writes not yet committed, and offloaded extents,
 > whose refs version a block rather than an offset — is dropped too: the first
-> is at most an existence age's worth ([RFC 8 §5.1](rfc-8-engine.md#5.1%20Commit%20is%20answered%20by%20the%20journal)), the second costs a refetch.
+> is at most an [existence age](rfc-8-engine.md#5.1%20Commit%20is%20answered%20by%20the%20journal)'s worth while the store commits, the second costs a refetch.
 > Overturned by a segment header that records the stream's next fresh sequence
 > number when the segment is taken, a format change that would bound which
 > uncommitted writes the range could have superseded.

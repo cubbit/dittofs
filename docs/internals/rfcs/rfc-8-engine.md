@@ -1686,25 +1686,25 @@ after a loss, each client resends its recent unstable writes once.
   stability point waits for that phase 1 too, bounded only as for a store that
   commits nothing ([§11.2](#11.2%20Every%20condition%20in%20RFC%200%20%C2%A710%20has%20its%20engine%20behaviour%20here)).
 - **Existence is otherwise committed lazily.** A file's pending existence is
-  committed by the group commit within a bounded age of the sync that made it
-  recoverable (**proposal**: 1 s, the `existence_age` setting), and always before
+  committed by the group commit within a bounded age, the **existence age**
+  (**proposal**: 1 s, the `existence_age` setting), of the sync that made it
+  recoverable, while the store commits, and always before
   an offer captures the file, before a removal's first transaction, before a time set
   ([RFC 7 §9.5](rfc-7-namespace-metadata.md#9.5%20An%20explicit%20time%20outlives%20the%20writes%20staged%20before%20it)), before an owner or group change ([RFC 17 §5.5](rfc-17-vfs.md#5.5%20Size%20changes)), and behind a snapshot cut's closed gate.
   A truncate up commits nothing first: it is staged after the file's pending
   writes and commits with them ([§8](#8.%20Truncate%2C%20deallocate%20and%20release)).
-  The **existence age** is that bound, the `existence_age` setting. A file's age is
-  measured by the clock from the staging of its oldest uncommitted write, which is
-  no later than the sync that made it recoverable, so the bound from that sync holds.
-  A group commit is due by age once some file's age reaches the existence age. Its
-  **cut-off** is the moment it starts: it takes every file staged at or before the
-  cut-off, and leaves a file staged after it to that file's own age ([§5.2](#5.2%20Group%20commit%20is%20bounded%2C%20and%20retries%20only%20the%20files%20that%20conflict)).
-  The **existence interval** is the window that opens at the cut-off of a group
-  commit due by age and lasts one existence age. It slides rather than being fixed
-  to a clock origin: each such group commit opens the next window. No group commit
-  due by age starts inside it, since every write staged before its cut-off was
-  taken, so the next file to come due by age was staged after the cut-off and comes
-  due more than one existence age after it. A group commit started only by requests
-  to commit now, or a failed file's retry, is not bounded by it ([§5.2](#5.2%20Group%20commit%20is%20bounded%2C%20and%20retries%20only%20the%20files%20that%20conflict)).
+  A file's age runs from the staging of its oldest uncommitted write, which is no
+  later than that sync. A file a group commit cannot take, held behind a removal's
+  phase 1 or behind step 3's re-apply ([§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)), starts its age again when it goes
+  back on the due set. A group commit is due by age when it takes any file whose
+  age has reached the existence age, however it started. It takes every file staged
+  at or before the moment it starts, except those backed off or held ([§5.2](#5.2%20Group%20commit%20is%20bounded%2C%20and%20retries%20only%20the%20files%20that%20conflict)).
+  The **existence interval** bounds group commits due by age, per journal. The start
+  of a group commit due by age opens one. It lasts one existence age. It slides: the
+  next group commit due by age opens the next. At most one group commit due by age
+  starts per journal per existence interval, apart from retries. A backed-off file's
+  group commit is a retry, and a retry opens no interval. A group commit that takes
+  only files asked for now is not due by age and opens no interval ([§5.2](#5.2%20Group%20commit%20is%20bounded%2C%20and%20retries%20only%20the%20files%20that%20conflict)).
 - **A commit carries supersession within itself.** Every existence commit —
   the group commit, a removal's or clone's first transaction ([§8.1](#8.1%20A%20removal%20is%20one%20transaction%2C%20then%20batches),
   [§9.1](#9.1%20Clone%20adopts%20carved%20refs%20and%20copies%20the%20rest%20locally)), and step 3's re-apply ([§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)) — passes each write it commits
@@ -1935,7 +1935,7 @@ older content served as newer.
 > metadata transaction where its extent holds committed content that no recorded
 > mark covers yet (the marks wait, above), one group commit transaction shared
 > by the stability points it covers. The price: a
-> whole journal device lost within the existence age after a sync, which
+> whole journal device lost within the existence age after a sync, while the store commits, which
 > leaves no loss record to commit from, takes the size and times of those writes
 > with it: inside the old size they read as the holes they were, past it as end
 > of file, and they are reported as the journal's loss, not per file. Commit existence before every stability reply, joining the group
@@ -1980,9 +1980,8 @@ older content served as newer.
   commits each other file it takes only up to its first record no completed sync covers yet, that record excluded (`Unsynced`,
   [RFC 1 §3.7](rfc-1-journal.md#3.7%20State%20introspection)), and leaves out a file whose `Owed` is set (RFC 1 §3.7).
   A stability point that starts a group commit waits only for the syncs of the files asked for now.
-  A group commit a file due by `existence_age` starts takes every file staged before it and not backed off, synced or not.
-  So such group commits number at most one per journal per existence interval ([§5.1](#5.1%20Commit%20is%20answered%20by%20the%20journal)),
-  each one transaction per bounded batch.
+  A group commit a file due by `existence_age` starts takes every file staged at or before its start and not backed off, synced or not.
+  Such group commits number at most one per journal per existence interval, apart from retries ({L51}).
 - One transaction of each group commit also records the journal's sync marks
   (`Stats.SyncMarks`, [RFC 1 §3.7](rfc-1-journal.md#3.7%20State%20introspection)), read after the batches' sync: one key per append
   stream, each mark written under its own `Stream`, and nothing deleted: a kept
@@ -4537,7 +4536,7 @@ change and each real service daily.
 > headroom; a target the design cannot meet on that run is a design finding,
 > not a number to relax ([the index's rule for proposed targets](rfc-index.md#Test%20tiers)). Counts that follow from a rule are derived from
 > [§5.1](#5.1%20Commit%20is%20answered%20by%20the%20journal) and [§5.2](#5.2%20Group%20commit%20is%20bounded%2C%20and%20retries%20only%20the%20files%20that%20conflict), not proposals: no transaction on an `fsync`'s path, ≤ 1 per
-> journal per [existence interval](#5.1%20Commit%20is%20answered%20by%20the%20journal), ≤ 1 per batch or marks write and never one
+> journal per [existence interval](#5.1%20Commit%20is%20answered%20by%20the%20journal) for group commits due by age, apart from retries, ≤ 1 per batch or marks write and never one
 > per file, ≤ 1 + conflicting files × log₂ `G` per batch. A bench counts the
 > store transactions committed while a burst's `fsync`s or stable writes run.
 > How many batches and marks writes a burst forms depends on when each `Sync` returns ([§5.1](#5.1%20Commit%20is%20answered%20by%20the%20journal)), so the
@@ -4550,7 +4549,7 @@ change and each real service daily.
 | B2 | small files | create, write and close 10^4 and 10^5 files of 64 KiB | files/s within 20% across directory sizes; puts per file ≤ 64 KiB / block target, rounded up |
 | B3 | pacing | B1 below and above the soft threshold ([§10.2.1](#10.2.1%20Writes%20are%20paced%20before%20the%20limit%2C%20not%20stopped%20at%20it)) | p99 submission latency ≤ 50 ms, max ≤ 500 ms, offloaded throughput within 10% of B1 |
 | B4 | cold reads | random 4 KiB and sequential reads of evicted content | random: one request per read, p99 ≤ 2 store round trips; sequential: bytes fetched per byte read ≤ 1.1 |
-| B5 | group commit | 64 appending writers, `fsync` every 1 MiB; again with 64 writers overwriting committed content | appending: no existence commit on any `fsync`'s path, only the marks wait's transactions, ≤ 1 per batch or marks write and never one per file, and existence commits ≤ 1 per journal per [existence interval](#5.1%20Commit%20is%20answered%20by%20the%20journal), one group commit whose 64 files fit one batch; overwriting: transactions ≤ 1 per batch or marks write, never one per file |
+| B5 | group commit | 64 appending writers, `fsync` every 1 MiB; again with 64 writers overwriting committed content | appending: no existence commit on any `fsync`'s path, only the marks wait's transactions, ≤ 1 per batch or marks write and never one per file, and group commits due by age ≤ 1 per journal per [existence interval](#5.1%20Commit%20is%20answered%20by%20the%20journal), apart from retries (the 64 files fit one batch, so each group commit is one existence commit); overwriting: transactions ≤ 1 per batch or marks write, never one per file |
 | B6 | one large file | one file sequentially written to 20× the journal's capacity | offloaded MiB/s over the last tenth within 10% of the first tenth; extents made offloaded while the file is still being written, block by block ([§6.8](#6.8%20The%20callback%20returns%20only%20what%20committed)), never only at the end of a pass |
 | B7 | group commit under a `chmod` storm | B5, with 10³ `chmod`/s on random files of the same journal | `fsync` p99 within 2× of B5's; transactions ≤ 1 + conflicting files × log₂ `G` per batch |
 | B8 | cold sequential reads | cold sequential 8 MiB reads, their chunks fetched at once ([§7.2](#7.2%20The%20reply%20holds%20only%20verified%20chunks%2C%20in%20file%20order)) | p99 ≤ the slowest chunk's fetch and verification plus 10% |
