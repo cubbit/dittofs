@@ -165,7 +165,7 @@ can cite them.
 | --- | --- | --- | --- | --- |
 | R12 | A direction also turns unhealthy when every transfer in it over the 30 s failure window failed with an error that counts toward health, although its probe passed | invariant | RFC 3 §2.8; §2.10, "failure window" | T5.1, T5.4 |
 | R13 | Only what counts toward health moves health: `ErrTransient`, `ErrDenied`, a put's `ErrCorrupt`, a floor trip with the store's aggregate below the floor. `ErrNotFound`, `ErrThrottled`, a fetch's `ErrCorrupt`, a material error, a local error, a stall, a trickle and a floor trip with the aggregate above the floor do not. E4 classifies; E5 reads only E4's `counts` flag, never the error, since a stall wraps `ErrTransient` and does not count (E4's D11) | invariant | RFC 3 §1.3; §2.8; §6, RFC 3 S19, S27 | T5.4 |
-| R14 | A direction made unhealthy by the failure window recovers only on evidence about that store in that direction, a successful transfer or a probe of its own namespace. The shared probe passing does not clear it. It is retried by its own probe once per re-admission backoff, and never latched | invariant | RFC 3 §2.8; §6, RFC 3 S15 | T5.1, T5.4 |
+| R14 | A direction made unhealthy by the failure window recovers only on evidence about that store in that direction, a probe of its own namespace (D1). The shared probe passing does not clear it. It is retried by its own probe once per re-admission backoff, and never latched | invariant | RFC 3 §2.8; §6, RFC 3 S15 | T5.1, T5.4 |
 
 **The re-admission backoff**
 
@@ -180,7 +180,7 @@ can cite them.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R19 | An unhealthy direction keeps the error class that turned it: `ErrDenied` with its cause, quota, size or access, `ErrTransient` or `ErrCorrupt`. Where the outcomes that turned it differ, the latest one counted decides, so a quota refusal is told apart from an access refusal and from an outage | invariant | RFC 3 §2.8; §6, RFC 3 S26 | T5.1, T5.2, T5.4 |
+| R19 | An unhealthy direction keeps the error class that turned it: `ErrDenied` with its cause, quota, size or access, `ErrTransient` or `ErrCorrupt`. Where the outcomes that turned it differ, the latest one counted decides, so a quota refusal is told apart from an access refusal and from an outage. A direction turned by shared evidence that a failed own probe marks as its own takes that probe's error, keeping *n* and the backoff (the user's decision of 2026-12-16) | invariant | RFC 3 §2.8; §6, RFC 3 S26 | T5.1, T5.2, T5.4 |
 | R20 | `Flow.Health(d)` is nil while `d` is healthy, and otherwise an error naming the store and wrapping that cause; `Flow.Healthy(d)` is `Flow.Health(d) == nil`. Both read memory and never call the backend | invariant | RFC 3 §1.3; §2.8 | T5.2 |
 | R21 | Health is not persisted, and a lifetime count is never its source: it is the latest probes, or the window of failures since the last success | MUST NOT | RFC 3 §2.7; §2.8; §7.3 | T5.1 |
 | R22 | `Unregister` ends the store's probes and its health state | invariant | RFC 3 §1.3; §7.2, "§1.3 unregister" | T5.2 |
@@ -238,8 +238,8 @@ the counters T5.5 keeps as E3's D11 does.
   A success that ends while its direction is unhealthy can only be a transfer dispatched before
   the turn, since every later one is refused. It changes nothing: it neither re-admits nor resets
   *n*, so a transfer in flight at a trip cannot cut a flapping store's backoff short. Re-admission
-  is by probes, as RFC 3 §2.8's backoff rule says; its "recovers on a successful transfer" is
-  therefore met only through own probes (§9). A `decision:` marker at `next` names the streak,
+  is by probes, as RFC 3 §2.8's backoff rule says; its "recovers on a successful transfer" was
+  therefore dropped from §2.8 by T5.1 (§9). A `decision:` marker at `next` names the streak,
   its lack of expiry, and the ignored success. Prior art: Envoy's outlier detection, consecutive failures per
   host; Finagle's failure accrual (both from memory). Not chosen: a 30 s ring of outcomes, which
   costs memory per transfer and decides the same cases.
@@ -248,7 +248,11 @@ the counters T5.5 keeps as E3's D11 does.
   first is the oldest still registered. The shared probe calls that store's `Health`. Its result
   is evidence of that store's own namespace for the store itself, and shared evidence for the
   others. A window-tripped store ignores shared evidence (R14), and is re-admitted by its own
-  probes (D3). A zero key makes a group of one, whose shared probe is therefore its own. When
+  probes (D3). A zero key makes a group of one, whose shared probe is therefore its own. `next`'s
+  `decision:` states which results reach it as `probeOwn`: an own probe, the shared probe's result
+  for the store it called while that store is own-evidence, and the verdict below. Such a called
+  store is left out of the hold and the verdict, and its own probes, kept on `ownProbeAt`'s
+  schedule, are skipped only while it is the store the shared probe calls. When
   the oldest store is unregistered the next one takes over.
   Since every probe reads a store's own namespace (RFC 4 §4.7), a failed shared pair may be the
   representative's prefix alone. So before a failed pair counts as shared, the slot probes the
@@ -268,8 +272,9 @@ the counters T5.5 keeps as E3's D11 does.
   1. the shared probe, when it is due: the interval has run, D5 sends a pair's second probe at
      once (R8), or a transfer failure asked for one (D6);
   2. the second own probe of a store whose first own probe just passed;
-  3. own probes due, earliest due first: a window-tripped store's falls due when its backoff
-     runs out, and again one backoff after each own probe that fails. They run only while the
+  3. own probes due, earliest due first, except the store the shared probe calls: a
+     window-tripped store's falls due when its backoff runs out, and again one backoff after
+     each own probe that fails. They run only while the
      group's last shared result passed.
 
   What queues and what it costs:
@@ -401,15 +406,14 @@ internal/node/content/
   ```go
   type dirState struct {
       unhealthy, byWindow bool
-      cause               error         // the latest counted outcome that turned it (R19)
+      cause               error         // the latest counted outcome that turned it, or the own probe's that marked a shared turn its own (R19)
       n                   int           // starts at 1
       turned, readmitted  time.Duration // Clock.Elapsed at each; readmitted -1 before the first
       run                 int           // consecutive probe results: >0 passes, <0 failures
       streak              time.Duration // first counting failure since the last success; -1 none
       lastProbe, lastXfer error         // for the log line
-      refusedAtTurn       uint64        // Refused.Unhealthy when it turned, for the healthy line
   }
-  type eventKind uint8 // probeOwn, probeShared, probeThrottled, transferOK, transferFailed
+  type eventKind uint8 // probeOwn, probeShared, transferOK, transferFailed; a probe whose error wraps ErrThrottled is throttled, of either kind
   type event struct {
       kind   eventKind
       err    error // a probe's error, or E4's outcome.cause for a try
@@ -417,7 +421,7 @@ internal/node/content/
   }
   type effect struct {
       turnedUnhealthy, turnedHealthy bool
-      ownProbeAt                     time.Duration // for a window-tripped store, when its own probe falls due; 0 none
+      ownProbeAt                     time.Duration // for an own-evidence store, when its next own probe falls due, skipped while it is the store the shared probe calls; 0 keeps the schedule, turnedHealthy drops it
   }
   func next(s dirState, e event, now time.Duration) (dirState, effect)
   ```
@@ -427,7 +431,8 @@ internal/node/content/
   `decision:` on the cap sits at `next`. Consumed by T5.2 and T5.4, which call `next`, and T5.5,
   which logs its effects.
 - **Acceptance criteria:**
-  - Two consecutive failed probes turn the state unhealthy with the second's error as the cause;
+  - Two consecutive failed probes, or one failed own verdict (D2), turn the state unhealthy with
+    the second's error as the cause;
     two consecutive passes turn it healthy only once `now` is at least the backoff past `turned`.
   - Shared evidence never changes a `byWindow` state; own evidence does.
   - The backoff is 5 s × 2^(*n*−1), at most 15 min; *n* rises on a turn within 60 s of
@@ -436,7 +441,10 @@ internal/node/content/
   - A `transferOK` sets *n* to one and clears the streak; a counting failure 30 s after the
     streak began trips the window; a non-counting failure changes nothing; while *n* is above
     one, a healthy state's `ErrDenied` transfer trips at once.
-  - The cause is the latest counted error before the turn, and stays until re-admission.
+  - The cause is the latest counted error before the turn, and stays until re-admission, except
+    that a direction turned by shared evidence that a failed own probe marks as its own takes
+    that probe's error as its cause, keeping *n* and the backoff (decided by the user on
+    2026-12-16).
   - A success while unhealthy changes nothing (D1); a throttled probe leaves the run as it was;
     a get probe's `ErrNotFound` is a failure (R11).
 - **Tests:** at `next`, as tables, no clock and no store (kind 1 only: `now` is an argument). One
@@ -705,7 +713,7 @@ wait for probes to end at shutdown and at `Unregister`.
   - §7.2's "§2.8 failure window" row says puts are retried "once per probe interval"; under R16 a
     denial raises *n*, so after the `ErrDenied` run the retry comes once per backoff, two
     intervals. The row reads "once per re-admission backoff, not continuously" (T5.4).
-  - A successful transfer never re-admits (D1). RFC 3 §2.8 lists one as recovery evidence for a
+  - A successful transfer never re-admits (D1). RFC 3 §2.8 listed one as recovery evidence for a
     window-tripped direction, but refusal leaves only transfers dispatched before the turn, whose
     success predates it. §2.8 reads "a probe of that direction against the store's own
     namespace", dropping "a successful transfer, or" (T5.1).
@@ -719,6 +727,9 @@ wait for probes to end at shutdown and at `Unregister`.
     which missed the check probe; four needs their decision. §2.8's "a dead or recovered store is
     still seen within about one interval" reads "within §8.5's bounds" in the same amendment, so
     the two sections agree (T5.2, the user's decision of 2026-11-26).
+  - The cause of a shared turn found to be the store's own, decided by the user on 2026-12-16.
+    §2.8 and RFC 3 S26 read that such a direction takes the own probe's error as its cause,
+    keeping *n* and its backoff (T5.1).
 - **RFC 25 §5.2 and RFC 3 §2.8 disagree on a summary line** (D10). This epic follows RFC 3, the
   owner; RFC 25 §5.2's sentence would name RFC 3 §2.8's two lines as the exception.
 - **The plan's epic 5 outline names an unprobed direction re-admitted by its backoff.** That is row

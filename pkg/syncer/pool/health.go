@@ -1,0 +1,236 @@
+package pool
+
+import (
+	"errors"
+	"time"
+
+	"github.com/cubbit/dittofs/pkg/remote"
+)
+
+// dirState is one store's health in one direction (RFC 3 §2.8). Times are
+// the clock's Elapsed; only next changes it, and newDirState makes it: the
+// zero value is not a state, since backoff needs n of at least one.
+type dirState struct {
+	unhealthy bool
+	// byWindow marks a direction turned by its own evidence: the failure
+	// window, an ErrDenied re-trip, or a failed own probe. Only its own probes
+	// re-admit it.
+	byWindow            bool
+	cause               error         // the error that turned it, or the own probe's that marked a shared turn its own; nil while healthy
+	n                   int           // the backoff's count, from one
+	turned, readmitted  time.Duration // readmitted is -1 before the first re-admission
+	run                 int           // consecutive probe results since the last turn: >0 passes, <0 failures
+	streak              time.Duration // when the first counting failure since the last success ended; -1 none
+	lastProbe, lastXfer error         // the latest probe result and counted transfer error, for the log line
+}
+
+// newDirState is a direction as registration leaves it: healthy, with n at
+// one. Registration follows the store's open, which checked the service.
+func newDirState() dirState {
+	return dirState{n: 1, readmitted: -1, streak: -1}
+}
+
+// backoff is the direction's re-admission backoff: probeInterval ×
+// 2^(n−1), at most readmitCap. next stops n rising at the cap, so the shift
+// stays small.
+func (s dirState) backoff() time.Duration {
+	return min(readmitCap, probeInterval<<(s.n-1))
+}
+
+type eventKind uint8
+
+const (
+	probeOwn       eventKind = iota + 1 // a result taken as the store's own evidence; next's decision: lists them
+	probeShared                         // a result of its group's shared probe, or of a check probe
+	transferOK                          // a try that succeeded
+	transferFailed                      // a try that failed
+)
+
+// event is one input to next: a probe's result, nil for a pass, or a try's
+// end as the classifier gave it.
+type event struct {
+	kind   eventKind
+	err    error // the probe's error, or the try's counted cause
+	counts bool  // for transferFailed: whether it counts toward health
+}
+
+// effect is what a step changed that its caller acts on.
+type effect struct {
+	turnedUnhealthy, turnedHealthy bool
+	// ownProbeAt is, after a turn by own evidence or an own probe's result
+	// while only own probes re-admit, when the next own probe falls due; 0
+	// keeps the schedule the caller has, and turnedHealthy drops it. Elapsed
+	// is above zero by the time a probe ends, since the first runs an
+	// interval after registration.
+	ownProbeAt time.Duration
+}
+
+// probesToTurn is the run of consecutive probe results, all failed or all
+// passed, that turns a direction.
+const probesToTurn = 2
+
+// ownDue is the effect that schedules a direction's next own probe at at,
+// while only its own probes can re-admit it; otherwise none.
+func (s dirState) ownDue(at time.Duration) effect {
+	if s.unhealthy && s.byWindow {
+		return effect{ownProbeAt: at}
+	}
+
+	return effect{}
+}
+
+// next is every health transition of one direction (RFC 3 §2.8): it returns
+// the state e leaves s in at now, and what changed.
+//
+// A probe answered ErrThrottled is neither a pass nor a failure, so it leaves
+// s as it was, and the next probe falls due an interval later; it is matched
+// before any other error, since it wraps ErrTransient. Every other probe
+// error fails, a get probe's ErrNotFound included. Two consecutive failures
+// turn a healthy direction, the second's error its cause, as does one failed
+// own verdict; two consecutive passes re-admit an unhealthy one once its
+// backoff has run.
+//
+// A direction turned by its own evidence ignores shared evidence: the shared
+// probe passing says nothing of this store's namespace. Its turn and every
+// own probe result name when its next own probe falls due: at once after a
+// first pass, an interval after a throttled answer, a backoff after a
+// failure, and at the backoff's end after a pair that passed too early.
+//
+// decision: probeOwn is a result about the store's own namespace taken as
+// its own evidence: an own re-admission probe; the shared probe's result for
+// the store it called, while that store is own-evidence, a zero key's group
+// of one included; and the verdict that a failed shared pair was the called
+// store's alone. The caller picks the kind when the result arrives. Every
+// other shared or check result is probeShared, so an outage the whole key
+// sees turns and re-admits every member by shared evidence and queues no own
+// probe. The caller holds a failed shared pair until its check probe ends: if
+// the check fails, the pair and the check go to every member as probeShared;
+// if it passes, the check goes to every member but the called store, which
+// gets the verdict instead, carrying the pair's second error. A called store
+// that is own-evidence takes each result as probeOwn at once and is left out
+// of the hold and the verdict. The caller always keeps the schedule
+// ownProbeAt sets, and skips a due own probe only while the store is the one
+// the shared probe calls, so a store the shared role leaves is probed on its
+// schedule. The verdict stands for a pair the check confirmed, so a failed
+// probeOwn turns a healthy direction at once, and marks an unhealthy one, as
+// its own evidence. Revisit if a check probe's failure is ever to count
+// against the store it called.
+//
+// decision: a direction turned by shared evidence that a failed probeOwn
+// marks as its own takes that probe's error as its cause, keeping n and the
+// backoff: a store an outage turned that its own prefix then refuses for
+// quota reports the quota refusal, not the outage, while n is not raised. A
+// direction already its own keeps the cause that turned it. Raise n too if a
+// store's re-admissions after such a refusal are seen to fail again at once.
+//
+// decision: a run of own passes is not broken by the shared results that
+// arrive between them, which an own-evidence direction ignores, so its pair
+// can straddle a key-wide outage that paused own probes. Each pass still
+// came after the backoff began, and the shared probe never re-admits it.
+// Reset the run on a shared failure if a store re-admitted across an outage
+// is seen failing at once.
+//
+// decision: the failure window is a streak since the last success, not a ring
+// of outcomes: the first counting failure starts it, a counting failure ending
+// failureWindow or more after that start turns the direction, a success clears
+// it and sets n to one, and a failure that does not count neither extends nor
+// clears it. It never expires, so two counting failures an hour apart with
+// nothing between them turn the direction: a store that carried nothing in
+// between has shown nothing else. A try ending while its direction is
+// unhealthy was dispatched before the turn, since every later one is refused,
+// so it changes nothing: a success then neither re-admits nor resets n, and a
+// transfer in flight at a trip cannot cut a flapping store's backoff short.
+// Only probes re-admit. Withdraw this if a transfer can be dispatched to an
+// unhealthy direction.
+//
+// decision: a direction that keeps failing is re-tried at most every 15
+// minutes, never given up on. Giving up would latch, which RFC 3 §2.8
+// forbids, and a quota freed or a policy fixed would go unseen. The cost at
+// the cap is one round of refused transfers per store and direction every 15
+// minutes. Lower the cap if operators report waiting on it after a fix; raise
+// it if a failing store's re-admissions show up in a service's request bill or
+// audit log.
+func next(s dirState, e event, now time.Duration) (dirState, effect) {
+	switch e.kind {
+	case probeOwn, probeShared:
+		if e.kind == probeShared && s.byWindow {
+			return s, effect{}
+		}
+		if errors.Is(e.err, remote.ErrThrottled) {
+			return s, s.ownDue(now + probeInterval)
+		}
+		s.lastProbe = e.err
+		if e.err != nil {
+			s.run = min(s.run, 0) - 1
+			if e.kind == probeOwn && s.unhealthy && !s.byWindow {
+				s.byWindow, s.cause = true, e.err
+			}
+		} else {
+			s.run = max(s.run, 0) + 1
+		}
+
+		switch {
+		case !s.unhealthy && e.err != nil && (e.kind == probeOwn || s.run <= -probesToTurn):
+			return turn(s, e.err, e.kind == probeOwn, now)
+		case s.unhealthy && s.run >= probesToTurn && now >= s.turned+s.backoff():
+			return readmit(s, now)
+		case e.err != nil:
+			return s, s.ownDue(now + s.backoff())
+		case s.run < probesToTurn:
+			return s, s.ownDue(now)
+		}
+
+		return s, s.ownDue(s.turned + s.backoff())
+
+	case transferOK:
+		if !s.unhealthy {
+			s.n, s.streak = 1, -1
+		}
+
+		return s, effect{}
+
+	case transferFailed:
+		if s.unhealthy || !e.counts {
+			return s, effect{}
+		}
+		s.lastXfer = e.err
+		if s.streak < 0 {
+			s.streak = now
+		}
+		if (s.n > 1 && errors.Is(e.err, remote.ErrDenied)) || now-s.streak >= failureWindow {
+			return turn(s, e.err, true, now)
+		}
+
+		return s, effect{}
+	}
+
+	return s, effect{}
+}
+
+// turn makes s unhealthy at now with cause, raising n by one for a turn within
+// retripWindow of the last re-admission or with ErrDenied, while the backoff
+// is below its cap.
+func turn(s dirState, cause error, own bool, now time.Duration) (dirState, effect) {
+	retrip := s.readmitted >= 0 && now-s.readmitted <= retripWindow
+	if (retrip || errors.Is(cause, remote.ErrDenied)) && s.backoff() < readmitCap {
+		s.n++
+	}
+	s.unhealthy, s.byWindow, s.cause = true, own, cause
+	s.turned, s.run, s.streak = now, 0, -1
+
+	ef := effect{turnedUnhealthy: true}
+	if own {
+		ef.ownProbeAt = now + s.backoff()
+	}
+
+	return s, ef
+}
+
+// readmit makes s healthy at now; n stays, since a probe may pass throughout
+// an outage only transfers see.
+func readmit(s dirState, now time.Duration) (dirState, effect) {
+	s.unhealthy, s.byWindow, s.cause = false, false, nil
+	s.readmitted = now
+
+	return s, effect{turnedHealthy: true}
+}

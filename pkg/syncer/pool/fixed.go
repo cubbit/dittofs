@@ -123,3 +123,16 @@ const (
 // try's start to the first body byte accepted, and again from the last body
 // byte sent to the acknowledgement (RFC 3 §2.4, §2.10).
 const firstByteBound = 10 * time.Second
+
+// Store health: each store and direction is probed every probeInterval; one
+// that turns unhealthy is re-admitted no sooner than probeInterval ×
+// 2^(n−1), at most readmitCap, after it turned, n rising on a turn within
+// retripWindow of its last re-admission or with ErrDenied; and it also turns
+// unhealthy once every counting transfer over failureWindow failed (RFC 3
+// §2.8, §2.10).
+const (
+	probeInterval = 5 * time.Second
+	readmitCap    = 15 * time.Minute
+	retripWindow  = 60 * time.Second
+	failureWindow = 30 * time.Second
+)
