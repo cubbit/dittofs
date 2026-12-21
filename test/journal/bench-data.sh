@@ -21,7 +21,7 @@ j1) pattern='^Benchmark(J1_|RawSequential$|RawSequentialOneFile$|RawRandom$|RawR
 # their setup time, which the multi-stream rows' journal spares dominate. j1
 # remains the hand run's group.
 j1a) pattern='^Benchmark(J1_WriteSequential|J1_WriteAtP99|RawSequential$|RawSequentialOneFile$|RawWriteAtP99$)' ;;
-j1b) pattern='^Benchmark(J1_WriteRandom|J1_LargeSequential$|J1_MixedDurability$|J1_WriteColdPages$|RawRandom$|RawRandomOneFile$|RawLargeSequential$|RawColdPages$)' ;;
+j1b) pattern='^Benchmark(J1_WriteRandom|J1_LargeSequential$|J1_MixedDurability$|J1_WriteColdPages$|J1_OverCapacity$|J1_SyncBound$|J1_IdleSeal$|RawRandom$|RawRandomOneFile$|RawLargeSequential$|RawColdPages$)' ;;
 j1c) pattern='^Benchmark(J1_OverwriteSequential|J1_OverwriteRandom|RawOverwriteSequential$|RawOverwriteRandom$)' ;;
 j2) pattern='^Benchmark(J2_|RawScaling$)' ;;
 j3) pattern='^Benchmark(J3_|Stats$)' ;;
@@ -35,7 +35,7 @@ mkdir -p "$out" || exit 2
 rm -rf "$dir"/journal-bench-*
 
 # The binary go test keeps beside a profile goes to a scratch name in OUTDIR and is removed.
-DITTOFS_BENCH_DIR=$dir DITTOFS_BENCH_SCALE=small go test -count=10 -benchtime=1x \
+DITTOFS_BENCH_DIR=$dir DITTOFS_BENCH_SCALE=small go test -count=10 -benchtime=1x -timeout=20m \
 	-tags=journal_conformance,journal_bench -run '^$' -bench "$pattern" \
 	-o "$out/$group.test" -outputdir "$out" \
 	-cpuprofile "$group.cpu" -mutexprofile "$group.mutex" -mutexprofilefraction "$mutex_fraction" \

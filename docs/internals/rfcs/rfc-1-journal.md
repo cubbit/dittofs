@@ -3767,10 +3767,19 @@ figure at 16 writers is the wait for a core and for the stream's lock rather tha
 any one write's work, so it is reported and not bounded: a bound on it would bound
 the scheduler.
 
-Method: run J1 and J5 long enough to exhaust the device's write cache and report
-the rate after it; state each row's queue depth; repeat J1 with more data than
-the journal holds, reporting submission and completion latency apart; report
-create and overwrite separately; time J1's rows with a `Sync` after each write on a warmed
+Method: run J1's large-file row long enough to exhaust the device's write cache
+— J5's short reclaim-under-load burst is not the row for this — and report the
+rate after it, as the rate over the stream's second half beside
+the whole-stream average; state each row's queue depth; repeat J1 with more data
+than the journal holds — a journal whose `MaxBytes` is below the data written,
+its offloaded content released and repacked as the engine does at capacity —
+reporting submission and completion latency apart: submission latency is the
+`WriteAt` call's duration through its return, and completion latency is the
+time from that call's start through the return of the `Sync` that proves the
+write durable; on a stream shared by writers that return includes the
+segment's group commit, while a row with one writer per stream times its own
+record; report create and overwrite separately; time
+J1's rows with a `Sync` after each write on a warmed
 stream, its first segment taken and the spare pool refilled before the timer, as the raw run's
 own preparation is untimed. Each result also records the device's raw
 figures, the filesystem and mount options, and the sync bound, besides what

@@ -7,9 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -55,71 +53,7 @@ func jbOfferSizes(b *testing.B) (many, few jbOfferShape) {
 // the journal's configured capacity: zero keeps the settings' own.
 func jbOpenFull(b *testing.B, streams int, maxBytes int64) (dir string, j *journal.Journal, sink jbJournal) {
 	b.Helper()
-
-	root := jbBase(b)
-	dir = filepath.Join(root, fmt.Sprintf("journal-%d", time.Now().UnixNano()))
-	if err := os.Mkdir(dir, 0o700); err != nil {
-		b.Fatalf("bench: journal directory: %v", err)
-	}
-	settings := journal.Settings{Streams: streams}
-	if maxBytes > 0 {
-		settings.MaxBytes = maxBytes
-	}
-	var pool journaltest.SparesWait
-	opts := []journal.Option{
-		journal.WithClock(jbClock{origin: time.Now()}),
-		journal.WithSettings(settings),
-		journaltest.WithSparesReady(&pool),
-	}
-	ctx := b.Context()
-	id, err := journal.Init(ctx, dir, jbInstall, opts...)
-	if err != nil {
-		b.Fatalf("bench: journal init: %v", err)
-	}
-	j, err = journal.Open(ctx, dir, journal.Version{}, id, nil, opts...)
-	if err != nil {
-		b.Fatalf("bench: journal open: %v", err)
-	}
-	b.Cleanup(func() { _ = j.Close() })
-	if err := j.SetVersionLimit(journal.Version{Counter: 1 << 62}); err != nil {
-		b.Fatalf("bench: version limit: %v", err)
-	}
-	// The pool gate jbOpen waits by: a write that rolls before the pool
-	// refilled is refused for a spare, and these rows build their files
-	// before the timer, untimed, but must not refuse for one the pool has
-	// yet to make. A capped journal may never hold the gate's footprint, so
-	// there one wait of the pool to its own target is all the readiness the
-	// cage rows can ask: their own refusals are part of the shape.
-	if maxBytes <= 0 {
-		deadline := time.Now().Add(30 * time.Minute)
-		want := int64(2*streams+2) * journaltest.SegmentCap
-		for {
-			st := j.Stats()
-			if st.Spares >= streams+1 && st.RepackReserveBytes >= journaltest.SegmentCap && st.UsedBytes >= want {
-				break
-			}
-			if time.Now().After(deadline) {
-				b.Fatalf("bench: the pool made %d of %d spares and reserve %d of %d bytes, footprint %d of %d",
-					st.Spares, streams+1, st.RepackReserveBytes, int64(journaltest.SegmentCap), st.UsedBytes, want)
-			}
-			<-time.After(time.Millisecond)
-		}
-	} else if wait := pool.WaitSpares(b.Context()); wait != nil {
-		b.Logf("bench: the capped pool's wait ended: %v", wait)
-	}
-	// The cage rows read their own starting footprint, for a refusal against
-	// the journal maximum is judged against where the pool held the journal
-	// at before the row's own load began.
-	if maxBytes > 0 {
-		st := j.Stats()
-		b.Logf("bench: the cage holds %d of %d bytes, %d spares, reserve %d", st.UsedBytes, st.MaxBytes, st.Spares, st.RepackReserveBytes)
-	}
-	h, err := j.Share(journaltest.Tag(0), 0, journal.Version{})
-	if err != nil {
-		b.Fatalf("bench: share: %v", err)
-	}
-	b.Cleanup(func() { _ = h.Close() })
-	return dir, j, jbJournal{b: b, h: h, pool: pool, refused: new(atomic.Int64)}
+	return jbOpenSink(b, streams, journaltest.SegmentCap, maxBytes)
 }
 
 // jbOfferFile writes shape's extents to id and syncs them, leaving a held
