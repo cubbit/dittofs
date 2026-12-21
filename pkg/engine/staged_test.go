@@ -19,10 +19,6 @@ func TestWriteCountsStagedBytes(t *testing.T) {
 	if got := u.e.UploadWorkers(); got != engine.DefaultUploadWorkers {
 		t.Errorf("UploadWorkers after New = %d, want %d", got, engine.DefaultUploadWorkers)
 	}
-	u.e.SetUploadWorkers(engine.DefaultUploadWorkers / 2)
-	if got := u.e.UploadWorkers(); got != engine.DefaultUploadWorkers/2 {
-		t.Errorf("UploadWorkers after SetUploadWorkers(%d) = %d", engine.DefaultUploadWorkers/2, got)
-	}
 
 	f := entity.NewFileID()
 	half := bytes.Repeat([]byte{1}, blockTarget/2)

@@ -87,8 +87,10 @@ type offloadPass struct {
 // targets of dirty bytes, a file of unknown size counted as one target; a
 // file failing failingPasses times or more in a row has a pass of its own,
 // so no block it fails shares another file's bytes. Passes come share after
-// share: a caller wanting the oldest first across shares merges them by
-// their files' Oldest. It does no I/O and keeps no state.
+// share, and within a share a failing file's pass sits where the file was
+// met, so pass order is not age order: a caller wanting the oldest first
+// orders the passes by their first file's Oldest. It does no I/O and keeps
+// no state.
 func offloadDue(now time.Time, s journalStats, shares []shareView) []offloadPass {
 	var passes []offloadPass
 

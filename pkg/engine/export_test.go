@@ -1108,10 +1108,6 @@ const DefaultUploadWorkers = defaultUploadWorkers
 // offloadDue.
 func (e *Engine) UploadWorkers() int { return e.uploadWorkers }
 
-// SetUploadWorkers sets the engine's pass bound, in block targets. Call it
-// before the engine runs a pass.
-func (e *Engine) SetUploadWorkers(n int) { e.uploadWorkers = n }
-
 // StagedBytes is f's staged-bytes count: what Write staged since its last
 // offloaded pass, zero when f has nothing pending.
 func (e *Engine) StagedBytes(f entity.FileID) int64 { return e.files.staged(f) }
