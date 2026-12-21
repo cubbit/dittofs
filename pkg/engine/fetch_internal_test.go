@@ -71,6 +71,7 @@ func TestFetchErr(t *testing.T) {
 		again  bool
 	}{
 		{"cancelled", context.Canceled, context.Canceled, context.Canceled, false},
+		{"cancelled mid-transient", remote.ErrTransient, context.Canceled, context.Canceled, false},
 		{"not found", remote.ErrNotFound, nil, vfserr.ErrLost, false},
 		{"corrupt", remote.ErrCorrupt, nil, vfserr.ErrCorrupt, false},
 		{"malformed", remote.ErrMalformed, nil, vfserr.ErrCorrupt, false},

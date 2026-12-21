@@ -161,10 +161,9 @@ func (r *reader) fetchBlock(ctx context.Context, g *blockFetch, carved []part, e
 // iteration, since its bytes are borrowed until then. When again allows and
 // the fetch ended in a way worth fetching again, it answers the chunks still
 // wanted and leaves their parts unfilled; otherwise it answers nil, every
-// part of g left unfilled having its error. Each part's ref covers
-// the part exactly and skips no negative count (partErr), so a chunk shorter
-// than the ref's skip and length is the one bound left: it fails that part
-// corrupt, with nothing copied.
+// part of g left unfilled having its error. An error the stream yields with
+// the hash of a chunk it asked for is that chunk's, and the stream goes on;
+// the last error it yields is the outcome of the chunks it never yields.
 //
 // decision: each fetch opens its own engine.fetch span, never a link to the
 // span of a fetch it joined, since the syncer joins fetches inside and
@@ -181,21 +180,37 @@ func (r *reader) fetchOnce(ctx context.Context, g *blockFetch, want []remote.Chu
 	r.e.fetches.Add(1)
 	var ended error
 	for c, ferr := range r.b.flow.Fetch(sctx, remote.Name(g.name), want) {
-		if ferr != nil {
-			ended = ferr
-			break
-		}
 		h := entity.ChunkHash(c.Hash)
 		n, asked := length[h]
+		if ferr != nil {
+			ended = ferr
+		}
 		if !asked {
+			if ferr != nil {
+				break
+			}
 			continue
 		}
-		r.e.fetchBytes.Add(n)
+		var chunkErr error
+		if ferr != nil {
+			var transient bool
+			if chunkErr, transient = fetchErr(ferr, ctx.Err()); transient {
+				continue // its parts stay unfilled, to be fetched again
+			}
+		} else {
+			r.e.fetchBytes.Add(n)
+		}
 		for _, i := range g.byHash[h] {
 			if errs[i] != errNotYielded {
 				continue
 			}
+			if chunkErr != nil {
+				errs[i] = fmt.Errorf("block %v, chunk %v: %w", g.name, h, chunkErr)
+				continue
+			}
 			ref := carved[i].sp.Ref
+			// The ref covers its part exactly and skips no negative count
+			// (partErr), so the chunk's length is the one bound left.
 			if ref.Skip > int64(len(c.Bytes))-ref.Length {
 				errs[i] = fmt.Errorf("chunk %v of %d bytes is shorter than its ref's skip %d and length %d: %w", h, len(c.Bytes), ref.Skip, ref.Length, vfserr.ErrCorrupt)
 				continue
@@ -210,6 +225,9 @@ func (r *reader) fetchOnce(ctx context.Context, g *blockFetch, want []remote.Chu
 			left = append(left, w)
 		}
 	}
+	if ended == nil {
+		ended = ctx.Err() // a stream that stopped short at its context's end
+	}
 	var out error // the fetch's outcome, which its span ends with
 	retry := false
 	if len(left) > 0 {
@@ -220,12 +238,12 @@ func (r *reader) fetchOnce(ctx context.Context, g *blockFetch, want []remote.Chu
 		}
 	}
 	for _, i := range g.parts {
-		if errs[i] != nil && errs[i] != errNotYielded && out == nil {
+		if _, mine := length[carved[i].sp.Ref.Chunk]; mine && out == nil && errs[i] != nil && errs[i] != errNotYielded {
 			out = errs[i]
 		}
 	}
 	end(out)
-	if retry && again {
+	if retry && again && ctx.Err() == nil {
 		return left
 	}
 	for _, i := range g.parts {
@@ -236,13 +254,11 @@ func (r *reader) fetchOnce(ctx context.Context, g *blockFetch, want []remote.Chu
 	return nil
 }
 
-// fetchErr is a read's answer for err, the error that ended a fetch, ctxErr
-// the read's context's, checked in this order since several of these errors
-// wrap others: its own cancel as itself; an absent block lost; a chunk that
-// fails verification or a range past its block corrupt; a destroyed material
-// lost; a material unavailable or unknown unavailable; a throttled fetch
-// unavailable; any other transient end to be fetched again (again true);
-// anything else, the deadline among them, unavailable.
+// fetchErr is a read's answer for err, a fetch's error, with ctxErr the
+// read's context's; again asks for one more fetch. The cases run in this
+// order because these errors wrap each other: a corruption or a material
+// error wrapped as transient is still final, and a throttle is never
+// fetched again.
 //
 // ponytail: an absent block reads lost at its first miss. Run the covering
 // lookup again while each answer names a new location (RFC 8 §7.7) before

@@ -490,7 +490,7 @@ func TestAMixedReadReturnsEachPartInFileOrder(t *testing.T) {
 	if st.Reads["remote"] != 1 || st.Reads["hole"] != 0 || st.Reads["journal"] != 0 {
 		t.Errorf("reads by class %v, want the one read counted remote", st.Reads)
 	}
-	if got, wantBytes := st.FetchBytes, at[0].Length+at[1].Length; st.Fetches["chunks"] != 1 || got != wantBytes {
+	if got, wantBytes := st.FetchBytes, at[0].Length+at[1].Length; r.fetches() != 1 || got != wantBytes {
 		t.Errorf("fetches %v, fetch bytes %d; want one chunks fetch of %d encoded bytes", st.Fetches, got, wantBytes)
 	}
 	spans := r.spans.named("engine.fetch")
@@ -501,8 +501,8 @@ func TestAMixedReadReturnsEachPartInFileOrder(t *testing.T) {
 }
 
 // With the fifth of eight chunks corrupt in transit, the read answers the
-// first four chunks exactly, leaves dst past them as it was, and fails
-// corrupt: no byte of the fifth, or of any chunk after it, reaches dst.
+// first four chunks exactly and fails corrupt. No byte of the fifth reaches
+// dst, and its error ends no stream: the chunks after it reach dst past n.
 func TestACorruptChunkStopsTheReadAtItsStart(t *testing.T) {
 	r := newRemote(t, rigOpts{})
 	const chunkLen, chunks, corrupt = 4 * kib, 8, 4
@@ -521,8 +521,11 @@ func TestACorruptChunkStopsTheReadAtItsStart(t *testing.T) {
 	if !bytes.Equal(dst[:n], want[:n]) {
 		t.Errorf("the %d bytes answered differ from the first four chunks", n)
 	}
-	if !bytes.Equal(dst[n:], fill(len(want)-n, 0xFF)) {
-		t.Errorf("dst past the answered bytes changed: a chunk at or after the corrupt one reached it")
+	if !bytes.Equal(dst[n:n+chunkLen], fill(chunkLen, 0xFF)) {
+		t.Errorf("the corrupt chunk's bytes reached dst")
+	}
+	if !bytes.Equal(dst[n+chunkLen:], want[n+chunkLen:]) {
+		t.Errorf("the chunks after the corrupt one were not copied: its error ended the stream")
 	}
 	if got := r.e.Stats().Reads["corrupt"]; got != 1 {
 		t.Errorf("reads counted corrupt: %d, want 1", got)
@@ -671,8 +674,8 @@ func TestTheFetchesOfOneReadRunAtOnce(t *testing.T) {
 // unavailable.
 func TestAReadCancelledDuringItsFetchAnswersCanceled(t *testing.T) {
 	r := newRemote(t, rigOpts{})
-	f, _, _, _ := r.carvedFile(t, "cancel", payload(4*kib, 9))
-	held, release := r.holdGet(remote.Name{})
+	f, _, block, _ := r.carvedFile(t, "cancel", payload(4*kib, 9))
+	held, release := r.holdGet(remote.Name(block))
 	defer close(release)
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -693,7 +696,7 @@ func TestAReadCancelledDuringItsFetchAnswersCanceled(t *testing.T) {
 // unavailable too; neither is lost.
 func TestAReadPastItsDeadlineFailsUnavailable(t *testing.T) {
 	r := newRemote(t, rigOpts{})
-	f, _, _, _ := r.carvedFile(t, "deadline", payload(4*kib, 10))
+	f, _, block, _ := r.carvedFile(t, "deadline", payload(4*kib, 10))
 
 	ctx := enginetest.ClockDeadline{Context: t.Context(), At: r.unit.clock.Now()}
 	_, err := r.e.Read(ctx, r.share.ID, f, 0, make([]byte, 4*kib))
@@ -701,7 +704,7 @@ func TestAReadPastItsDeadlineFailsUnavailable(t *testing.T) {
 		t.Errorf("Read past its deadline = %v after %d fetches, want ErrUnavailable with none", err, r.fetches())
 	}
 
-	held, release := r.holdGet(remote.Name{})
+	held, release := r.holdGet(remote.Name(block))
 	defer close(release)
 	ec := &endingCtx{Context: t.Context(), done: make(chan struct{})}
 	done := make(chan error, 1)
