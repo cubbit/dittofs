@@ -25,9 +25,11 @@ const (
 	jbCapacitySpanFactor   = 2
 	jbCapacitySmallSegCap  = 16 << 20
 	jbCapacityBlock        = 1 << 20
-	// jbCapacityReclaimTries bounds the reclaim attempts a refused write may
-	// take before the row fails rather than spin.
-	jbCapacityReclaimTries = 8
+	// jbCapacityRetries bounds the retries a refused write may take before the
+	// row fails rather than spin.
+	jbCapacityRetries = 8
+	// jbCapacityRepackPasses bounds one reclaim's repack loop.
+	jbCapacityRepackPasses = 64
 )
 
 // BenchmarkJ1_OverCapacity writes more bytes than the journal holds: a one
@@ -87,6 +89,12 @@ func BenchmarkJ1_OverCapacity(b *testing.B) {
 				if !errors.As(err, &ns) {
 					b.Fatalf("bench: write at %d: %v", off, err)
 				}
+				tries++
+				if tries > jbCapacityRetries {
+					st := j.Stats()
+					b.Fatalf("bench: write at %d still refused after %d attempts (used %d of %d bytes, %d spares, %d extents; last refusal: %v)",
+						off, jbCapacityRetries, st.UsedBytes, st.MaxBytes, st.Spares, st.ExtentCount, err)
+				}
 				switch ns.Limit {
 				case journal.LimitSpare:
 					spareRefusals++
@@ -95,12 +103,6 @@ func BenchmarkJ1_OverCapacity(b *testing.B) {
 					}
 				case journal.LimitJournal:
 					journalRefusals++
-					tries++
-					if tries > jbCapacityReclaimTries {
-						st := j.Stats()
-						b.Fatalf("bench: write at %d still refused by the journal limit after %d reclaim attempts (used %d of %d bytes, %d spares, %d extents)",
-							off, jbCapacityReclaimTries, st.UsedBytes, st.MaxBytes, st.Spares, st.ExtentCount)
-					}
 					rs := time.Now()
 					jbReclaimCapacity(b, j, sink.h, id, through, span, segCap, scratch)
 					reclaim += time.Since(rs)
@@ -159,13 +161,16 @@ func jbReclaimCapacity(b *testing.B, j *journal.Journal, h *journal.Handle, id j
 	if rerr := h.Release(b.Context(), id, offered); rerr != nil {
 		b.Fatalf("bench: release %d offered extents: %v", len(offered), rerr)
 	}
-	for {
+	for pass := 1; ; pass++ {
 		freed, rerr := j.Repack(b.Context(), budget, journal.RepackScope{})
 		if rerr != nil {
 			b.Fatalf("bench: repack for reclaim: %v", rerr)
 		}
 		if freed == 0 {
 			return
+		}
+		if pass >= jbCapacityRepackPasses {
+			b.Fatalf("bench: repack still freeing after %d passes", pass)
 		}
 	}
 }
