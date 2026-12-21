@@ -64,7 +64,7 @@ If you prefer not to use Nix, install dependencies manually:
 
 #### Prerequisites
 
-- Go 1.26.10; format with its gofmt, since another release indents some code differently and the lint checks fail
+- Go 1.26.12; format with its gofmt, since another release indents some code differently and the lint checks fail
 - NFS client tools (for E2E testing)
   - Linux: `nfs-common` package
   - macOS: Built-in NFS client
@@ -202,7 +202,7 @@ access to download the scanner and query the Go vulnerability database, and
 can use several GiB of memory. Results depend on the active Go toolchain,
 platform, build settings, and current database; tests are not included in the
 scan. Check `go version` when a report identifies standard-library issues.
-Both modules' `toolchain` line selects Go 1.26.10, so a report of
+Both modules' `toolchain` line selects Go 1.26.12, so a report of
 standard-library issues usually means an older toolchain is active.
 
 ## Testing
