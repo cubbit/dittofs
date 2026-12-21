@@ -53,8 +53,10 @@ func (c *Core) retryUnreadPass(ctx context.Context) time.Duration {
 // decision: the worker keeps a non-verifying record unread rather than taking
 // it to Corrupt itself, so the damage stays reported until an access reads the
 // record and the read path judges it, as RFC 28 section 3.3 checks the
-// re-read's bytes as any read's. Overturned by a scrub that judges a segment's
-// records with no access asking.
+// re-read's bytes as any read's. An access's own retry (contentUnread) keeps
+// it the same way, so an access that serves another extent of the file never
+// ends it. Overturned by a scrub that judges a segment's records with no
+// access asking.
 func (c *Core) retryContentUnread(ctx context.Context, ref unread.Ref) {
 	at := index.RecordAt{Segment: ref.Segment, Offset: uint32(ref.Off)}
 	_, live, verdict := c.retryContent(ctx, c.streams.For(ref.File), ref.File, at)

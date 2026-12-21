@@ -269,6 +269,69 @@ func TestAReReadOfBytesThatDoNotVerifyKeepsTheRangeUnread(t *testing.T) {
 	}
 }
 
+// TestAReadOfAnotherExtentKeepsANonVerifyingRangeUnread holds RFC 28 section
+// 3.3's check on the access's retry of an unread range: a ReadAt of another
+// extent of the same file re-reads the bad record, and bytes that do not
+// verify keep it reported, never cleared unjudged. The access that reads the
+// record itself judges it and ends the unread state.
+func TestAReadOfAnotherExtentKeepsANonVerifyingRangeUnread(t *testing.T) {
+	const (
+		size  = 4 << 10 // each write's bytes
+		other = 1 << 20 // the second write's offset, past the first record's extent
+	)
+	clk := kit.NewStopwatchClock()
+	c, seam, passed := clockedCore(t, clk)
+	s := mustShare(t, c, 1)
+	f := testFile(1)
+	if _, err := c.WriteAt(context.Background(), s, f, 0, pattern(size, 1), 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.WriteAt(context.Background(), s, f, other, pattern(size, 2), 2); err != nil {
+		t.Fatal(err)
+	}
+	syncFiles(t, c, f)
+	rec := recordOf(t, c, f, 0).Record
+	if recordOf(t, c, f, other).Record == rec {
+		t.Fatalf("fixture: the writes at 0 and %d share the record at %+v", other, rec)
+	}
+	corruptPayload(t, c, seam, f, 0)
+	armed := clk.Armed(unreadRetryEvery)
+	if err := seam.Schedule(kit.Failing(kit.OpRead, format.SegmentName(rec.Segment), 0, syscall.EIO)); err != nil {
+		t.Fatalf("fixture: schedule: %v", err)
+	}
+	if _, _, _, _, err := c.ReadAt(context.Background(), s, f, 0, sentinels(size)); !errors.Is(err, core.ErrUnreadable) {
+		t.Fatalf("ReadAt of a record whose reads fail got err %v, want ErrUnreadable", err)
+	}
+	seam.SetFault(nil)
+	rereadOnce(t, clk, armed, passed)
+	if !reportedUnread(c, rec.Segment, int64(rec.Offset)) {
+		t.Fatalf("fixture: the range left the report after the worker's re-read of bytes that fail their checksum")
+	}
+
+	p := sentinels(size)
+	if _, _, _, _, err := c.ReadAt(context.Background(), s, f, other, p); err != nil || !slices.Equal(p, pattern(size, 2)) {
+		t.Fatalf("ReadAt at %d got err %v and the bytes match %v, want nil and the second write's bytes", other, err, slices.Equal(p, pattern(size, 2)))
+	}
+	if !reportedUnread(c, rec.Segment, int64(rec.Offset)) {
+		t.Errorf("the range at segment %d offset %d left the report after a ReadAt at %d re-read bytes that fail their checksum, want it still reported", rec.Segment, rec.Offset, other)
+	}
+	if got := c.Unread().SuspectSegments(); got == 0 {
+		t.Errorf("SuspectSegments after a ReadAt at %d re-read bytes that do not verify = %d, want > 0", other, got)
+	}
+
+	// The access that reads the record judges it: the corrupt path ends the
+	// unread state.
+	if _, _, _, _, err := c.ReadAt(context.Background(), s, f, 0, sentinels(size)); errors.Is(err, core.ErrUnreadable) {
+		t.Fatalf("ReadAt at 0 got err %v, want the corrupt path's answer, not ErrUnreadable", err)
+	}
+	if reportedUnread(c, rec.Segment, int64(rec.Offset)) {
+		t.Errorf("the range is still reported after the ReadAt at 0 judged its bytes, want it gone")
+	}
+	if got := c.Unread().SuspectSegments(); got != 0 {
+		t.Errorf("SuspectSegments after the ReadAt at 0 judged the record = %d, want 0", got)
+	}
+}
+
 // TestAReReadPrunesADeadRange holds RFC 28 section 3.3's liveness rule on the
 // periodic re-read: an unread content record the index no longer names backs
 // nothing, so it neither stays reported nor keeps its segment suspect.

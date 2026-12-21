@@ -351,8 +351,10 @@ func kindApplyOf(h format.RecordHeader, vb format.RecordBody) (removalApply, boo
 }
 
 // contentUnread tries each live unread content record of file id once more —
-// a buffered read that returns bytes clears the record (readRecordHeld), a
-// tail hold's stays refused — and reports whether any still gates the file.
+// a buffered read whose bytes verify clears the record, one whose bytes do
+// not keeps it unread without gating so the access that reads the record
+// judges it, a tail hold's stays refused — and reports whether any still
+// gates the file.
 // A ref is live when the index names a held or retained piece at it (RFC 28
 // section 3.3's own definition: a record that backs neither is dead, never
 // serves and gates nothing until reclaim prunes it), and an offloaded one
@@ -383,9 +385,15 @@ func (c *Core) contentUnread(ctx context.Context, id core.FileID, applied *core.
 			return false, err
 		}
 		at := index.RecordAt{Segment: ref.Segment, Offset: uint32(ref.Off)}
-		held, live, _ := c.retryContent(ctx, st, id, at)
+		held, live, verdict := c.retryContent(ctx, st, id, at)
 		if !live {
 			continue // dead: nothing serves from it
+		}
+		if verdict != 0 && verdict != recordVerifies {
+			// Bytes came back and do not verify: the range stays unread, but
+			// it does not gate, so an access that reads the record judges it.
+			c.unread.Mark(ref)
+			continue
 		}
 		if err := ctx.Err(); err != nil {
 			return false, err
