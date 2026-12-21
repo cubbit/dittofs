@@ -45,11 +45,11 @@ var (
 // bind nothing here — nothing but the drain's wait runs while storage is
 // freed.
 //
-// ponytail: one mutex around one LRU per cache, with cross-cache reclaim
-// round-robin through the budget rather than one process-wide LRU. Two
-// journals' hits contend on one mutex only when both reclaim at once. Shard
-// the mutex per segment range, or make the LRU process-wide, when the mixed
-// read soak's profile shows contention on this mutex or reopens concentrated
+// ponytail: one RWMutex around one cache-wide hit path and idle list per
+// cache, with cross-cache reclaim round-robin through the budget rather than
+// one process-wide idle list. Every hit still touches the lock's shared count.
+// Shard the lock per segment range, or make the idle list process-wide, when
+// the mixed read soak's profile shows contention on it or reopens concentrated
 // in one journal.
 type Descriptors struct {
 	fs         storage.FS
@@ -65,14 +65,17 @@ type Descriptors struct {
 
 	// decision: mu is a leaf — never held across a storage call or a wait,
 	// never while another lock is; the reference drain above stands for the
-	// storage guard domain.
-	mu      sync.Mutex
+	// storage guard domain. A hit holds it shared only long enough to find
+	// the entry and add its reference, so readers of different segments do
+	// not serialise on it; an exclusive hold is taken for opens, eviction,
+	// drains, and the release that brings a descriptor's references to zero.
+	mu      sync.RWMutex
 	entries map[core.SegmentID]*descEntry
-	idle    list.List // LRU of idle descriptors: front is the most recently used
+	idle    list.List // descriptors with an open file, in the order they became idle: newest at the front, oldest at the back
 
 	open      atomic.Int64  // descriptors this cache holds open; moved under mu, read without it
 	reopens   atomic.Uint64 // reads that reopened a closed segment; same
-	totalRefs int           // references outstanding across the cache, for Shutdown's wait
+	totalRefs atomic.Int64  // references outstanding across the cache, for Shutdown's wait
 	shut      bool
 	shutDone  chan struct{} // closed by the Release that brings totalRefs to zero after Shutdown
 	// shutFinished is made by the first Shutdown and closed when it returns,
@@ -97,20 +100,24 @@ type Descriptors struct {
 // descriptor is closed; the references outstanding on it; and the drain that
 // makes Close(id) wait for them.
 //
-// decision: every field but written and synced is guarded by the owning
-// cache's leaf mutex, the one the Descriptors marker names — including the
-// ones a reader of the entry reaches through its Ref, which are first
-// survivor-checked under the same mutex (refAfterOpen). written and synced
-// are lock-free atomics by design: a write and a sync through the same
-// descriptor run on different references with no lock held, and their
-// ordering carries the covered-write pin, so they are never written under
-// the mutex; dirty, their one read, runs in the reclaimer's scan alone,
+// decision: every field but refs, referenced, written and synced is guarded by
+// the owning cache's leaf lock, the one the Descriptors marker names —
+// including the ones a reader of the entry reaches through its Ref, which are
+// first survivor-checked under that lock (refAfterOpen). refs is atomic so a
+// hit pins the entry under the shared lock without serialising against other
+// readers; a release takes the exclusive lock only when a descriptor's count
+// reaches zero, to re-check it and run the last-reference tail. referenced is
+// the reclaimer's second-chance mark, set on a hit and cleared on a scan.
+// written and synced are lock-free atomics by design: a write and a sync
+// through the same descriptor run on different references with no lock held,
+// and their ordering carries the covered-write pin, so they are never written
+// under the lock; dirty, their one read, runs in the reclaimer's scan alone,
 // under it, behind the refs == 0 check — where no write through the entry can
 // still be in flight to reorder against.
 type descEntry struct {
 	id       core.SegmentID
 	file     storage.File // nil when the descriptor is closed
-	refs     int          // references held; an in-progress open counts as one
+	refs     atomic.Int64 // references held; an in-progress open counts as one
 	opening  *openCall    // non-nil while an open is in flight
 	everOpen bool         // opened by this cache before, so the next miss is a reopen
 	gone     bool         // Close(id) started: no new reference, never reopened
@@ -127,10 +134,18 @@ type descEntry struct {
 	absent  bool
 	drained chan struct{} // set by Close(id) while references remain; closed by the last Release
 
-	// idle is the entry's element in the cache's idle list when the
-	// descriptor is open: a referenced or dirty entry stays linked, and the
-	// reclaimer skips both of those — the first by its refs, the second by
-	// the dirty check that is the pin's one rule.
+	// referenced is the second-chance mark of the reclaimer's scan: a hit
+	// sets it, and a scan that finds it set clears it and passes the entry
+	// over once. The entry stays in the idle list while its descriptor is
+	// open: an entry another reference holds or a dirty one stays linked, and
+	// the reclaimer skips both — the first by its refs, the second by the
+	// dirty check that is the pin's one rule.
+	referenced atomic.Bool
+	// tail is the token one release to zero takes to run the last-reference
+	// tail. A drop that finds it held leaves the tail to that owner, which
+	// re-checks refs under the exclusive lock and runs the tail once for the
+	// zero state it finds.
+	tail atomic.Bool
 	idle *list.Element
 
 	written atomic.Uint64 // writes issued through the descriptor, counted once each has landed
@@ -262,36 +277,76 @@ const (
 
 func (c *Descriptors) acquire(id core.SegmentID, kind descKind) (Ref, error) {
 	c.rec.Load().AcquireRef(id)
+
+	// The hit path holds the shared lock: it keeps an eviction, Close or
+	// Shutdown from detaching the file between the lookup and the reference,
+	// while the reference counts are atomics so readers of different
+	// segments do not serialise on the exclusive lock.
+	c.mu.RLock()
+	if c.shut {
+		c.mu.RUnlock()
+		return Ref{}, ErrCacheClosed
+	}
+	e := c.entries[id]
+	if e != nil && e.gone {
+		c.mu.RUnlock()
+		return Ref{}, ErrSegmentGone
+	}
+	// A hit: the descriptor is open. The entry stays linked in the idle
+	// list — the reclaimer skips an entry with references, and a hit marks
+	// it for another pass.
+	if e != nil && e.file != nil {
+		e.refs.Add(1)
+		e.referenced.Store(true)
+		c.totalRefs.Add(1)
+		c.mu.RUnlock()
+		return Ref{c: c, e: e}, nil
+	}
+	// An open is in flight: hold the reference from before the wait, then
+	// wait on it outside the lock and take its result under it.
+	if e != nil && e.opening != nil {
+		e.refs.Add(1)
+		c.totalRefs.Add(1)
+		op := e.opening
+		c.mu.RUnlock()
+		<-op.done
+		return c.refAfterOpen(e, op)
+	}
+	c.mu.RUnlock()
+	return c.acquireSlow(id, kind)
+}
+
+// acquireSlow admits an acquire that found no open descriptor and no open in
+// flight under the shared lock. It re-checks the entry under the exclusive
+// lock, since another acquire may have opened the segment or started an open
+// in the meantime.
+func (c *Descriptors) acquireSlow(id core.SegmentID, kind descKind) (Ref, error) {
 	c.mu.Lock()
 	if c.shut {
 		c.mu.Unlock()
 		return Ref{}, ErrCacheClosed
 	}
 	e := c.entries[id]
-	if e != nil && e.gone {
-		c.mu.Unlock()
-		return Ref{}, ErrSegmentGone
-	}
-
-	// A hit: the descriptor is open. The entry stays linked in the idle
-	// list — the reclaimer skips a referenced entry, and unlinking it here
-	// would only cost the allocation of linking it back on Release.
-	if e != nil && e.file != nil {
-		e.refs++
-		c.totalRefs++
-		c.mu.Unlock()
-		return Ref{c: c, e: e}, nil
-	}
-
-	// An open is in flight: hold the reference from before the wait, then
-	// wait on it outside the mutex and take its result under it.
-	if e != nil && e.opening != nil {
-		e.refs++
-		c.totalRefs++
-		op := e.opening
-		c.mu.Unlock()
-		<-op.done
-		return c.refAfterOpen(e, op)
+	if e != nil {
+		if e.gone {
+			c.mu.Unlock()
+			return Ref{}, ErrSegmentGone
+		}
+		if e.file != nil {
+			e.refs.Add(1)
+			e.referenced.Store(true)
+			c.totalRefs.Add(1)
+			c.mu.Unlock()
+			return Ref{c: c, e: e}, nil
+		}
+		if e.opening != nil {
+			e.refs.Add(1)
+			c.totalRefs.Add(1)
+			op := e.opening
+			c.mu.Unlock()
+			<-op.done
+			return c.refAfterOpen(e, op)
+		}
 	}
 
 	// A miss: make the entry, if it is absent, and hold the reference the
@@ -300,15 +355,15 @@ func (c *Descriptors) acquire(id core.SegmentID, kind descKind) (Ref, error) {
 		e = &descEntry{id: id}
 		c.entries[id] = e
 	}
-	e.refs++
-	c.totalRefs++
+	e.refs.Add(1)
+	c.totalRefs.Add(1)
 	op := &openCall{done: make(chan struct{})}
 	e.opening = op
 	c.mu.Unlock()
 
 	// The budget slot and the open run with no lock held: a reclaimer, the
 	// budget's own count or another cache's reclaim must not wait on this
-	// mutex, and a fault installed for the leaf-lock check must never see it.
+	// lock, and a fault installed for the leaf-lock check must never see it.
 	//
 	// RFC 1 §7.4: no descriptor under the bound to close means the open
 	// goes one past it, counted by kind. An idle overrun descriptor is
@@ -426,40 +481,74 @@ func (c *Descriptors) refAfterOpen(e *descEntry, op *openCall) (Ref, error) {
 	return Ref{c: c, e: e}, nil
 }
 
-// dropRef drops the reference an Acquire took before a wait it failed, with
-// the cache's mutex held, and signals the drain or Shutdown when it was the
-// last reference. The cache's mutex is not held on entry.
+// dropRef drops one reference from e. The reference counts are atomics, so a
+// release whose descriptor still has another reference returns without the
+// cache's lock; one that reaches zero takes the exclusive lock, re-checks the
+// count against a reference another acquire may have taken meanwhile, and runs
+// the last-reference tail.
 func (c *Descriptors) dropRef(e *descEntry) {
+	remaining := e.refs.Add(-1)
+	c.totalRefs.Add(-1)
+	if remaining > 0 {
+		return
+	}
+	if !e.tail.CompareAndSwap(false, true) {
+		return
+	}
 	c.mu.Lock()
-	c.dropRefLocked(e)
-	c.mu.Unlock()
-}
-
-// dropRefLocked is dropRef with the cache's mutex held. It ends with the
-// shared tail the last reference runs: what lastRefLocked does, so a
-// reference dropped by a failed open's unwind leaves the entry exactly as
-// released one does.
-func (c *Descriptors) dropRefLocked(e *descEntry) {
-	e.refs--
-	c.totalRefs--
-	if e.refs == 0 {
-		c.lastRefLocked(e)
+	for {
+		if e.refs.Load() == 0 {
+			c.lastRefLocked(e)
+			e.tail.Store(false)
+			c.mu.Unlock()
+			return
+		}
+		// Release the token before unlocking, then re-check the count: a
+		// release that reached zero while the token was held skipped its
+		// tail, and must either be taken again here or owned by a claimant
+		// that took the token after it was cleared.
+		e.tail.Store(false)
+		if e.refs.Load() != 0 {
+			c.mu.Unlock()
+			return
+		}
+		if !e.tail.CompareAndSwap(false, true) {
+			c.mu.Unlock()
+			return
+		}
 	}
 }
 
-// lastRefLocked runs the tail every path that takes a entry's reference
+// dropRefLocked is dropRef with the cache's exclusive lock held. It ends with
+// the shared tail the last reference runs: what lastRefLocked does, so a
+// reference dropped by a failed open's unwind leaves the entry exactly as a
+// released one does.
+func (c *Descriptors) dropRefLocked(e *descEntry) {
+	n := e.refs.Add(-1)
+	c.totalRefs.Add(-1)
+	if n != 0 {
+		return
+	}
+	if !e.tail.CompareAndSwap(false, true) {
+		return
+	}
+	c.lastRefLocked(e)
+	e.tail.Store(false)
+}
+
+// lastRefLocked runs the tail every path that takes an entry's reference
 // count to zero must share: signal a drain Close is waiting on and a
 // Shutdown that is waiting on the cache's count, drop an entry whose file
-// was proven gone, and make the descriptor evictable when it is still
-// cached, clean and free of a drain that owns its close. The caller holds
-// c.mu.
+// was proven gone, and link the descriptor into the idle list when it is
+// still cached and free of a drain that owns its close. The caller holds
+// c.mu exclusively.
 func (c *Descriptors) lastRefLocked(e *descEntry) {
 	draining := e.drained != nil
 	if draining {
 		close(e.drained)
 		e.drained = nil
 	}
-	if c.shut && c.totalRefs == 0 && c.shutDone != nil {
+	if c.shut && c.totalRefs.Load() == 0 && c.shutDone != nil {
 		close(c.shutDone)
 		// Nilled at once: a reclaim can take and drop a reference across
 		// this signal — the wait's channel was made for one signal — and a
@@ -473,9 +562,9 @@ func (c *Descriptors) lastRefLocked(e *descEntry) {
 		delete(c.entries, e.id)
 		return
 	}
-	if e.file != nil && !draining {
-		// A dirty entry stays linked, as a referenced one does: the
-		// reclaimer's own scan is what skips it — a write through it may
+	if e.file != nil && !draining && !e.gone {
+		// A dirty entry stays linked, as one another reference holds does:
+		// the reclaimer's own scan is what skips it — a write through it may
 		// have reached no sync, and closing it to make room would drop the
 		// writeback error the platform reports only through the open
 		// handle. Staying linked keeps the entry reachable by the scan, so
@@ -485,7 +574,7 @@ func (c *Descriptors) lastRefLocked(e *descEntry) {
 		// A cache whose Shutdown has begun relinks too: its wait is not a
 		// reason to hold the descriptor out of the reclaimer's reach, and
 		// Shutdown takes only the files still attached once the wait ends.
-		c.idlePushFront(e)
+		c.idleLink(e)
 	}
 }
 
@@ -633,9 +722,9 @@ func (r Ref) Sync() error {
 }
 
 // Release returns the reference. When it is the last one on the segment's
-// descriptor, the descriptor enters the idle list — a referenced or dirty
-// entry rides it like a clean one — and the drain Close(id) started, or the
-// Shutdown of the cache, is signalled. It performs no I/O.
+// descriptor, the descriptor enters the idle list — a held or dirty entry
+// rides it like a clean one — and the drain Close(id) started, or the Shutdown
+// of the cache, is signalled. It performs no I/O.
 //
 // decision: a descriptor with an unsynced write is not closed to make room
 // under the bound until a sync through it has covered every such write or has
@@ -645,26 +734,14 @@ func (r Ref) Sync() error {
 // exemption only if a close ever reaches a segment whose writes are not yet
 // covered (Close(id) and Shutdown are it: below).
 func (r Ref) Release() {
-	c, e := r.c, r.e
-
-	c.mu.Lock()
-	e.refs--
-	c.totalRefs--
-	if e.refs == 0 {
-		// The last reference runs the same tail every drop of a last
-		// reference runs: a failed open's unwind must leave the entry as
-		// settled as a released one, an evictable descriptor included.
-		c.lastRefLocked(e)
-	}
-	c.mu.Unlock()
+	r.c.dropRef(r.e)
 }
 
-// idlePushFront moves the entry to the front of the idle list, the most
-// recently used end; the caller holds c.mu and the entry's descriptor is
-// open, unreferenced and clean.
-func (c *Descriptors) idlePushFront(e *descEntry) {
+// idleLink links the entry into the idle list when it is not linked, at the
+// newest end; the caller holds c.mu exclusively and the entry's descriptor is
+// open.
+func (c *Descriptors) idleLink(e *descEntry) {
 	if e.idle != nil {
-		c.idle.MoveToFront(e.idle)
 		return
 	}
 	e.idle = c.idle.PushFront(e)
@@ -679,7 +756,8 @@ func (c *Descriptors) idleRemove(e *descEntry) {
 	e.idle = nil
 }
 
-// reclaimOne closes the least recently used idle descriptor this cache holds,
+// reclaimOne closes an idle descriptor this cache holds, scanning the oldest
+// linked first and giving an entry a hit marked referenced one pass over,
 // giving its budget slot back. It reports whether it closed one.
 //
 // It is the reclaimer the cache registered with the budget, so the budget
@@ -703,23 +781,35 @@ func (c *Descriptors) reclaimOne() bool {
 	// skipped and never closed or given twice — this scan need not, and must
 	// not, refuse for it.
 
-	// The least recently used idle entry: the list's back. Referenced and
-	// dirty entries stay linked, so the scan passes over them, and the
-	// reclaimer never takes one of those: a dirty descriptor is the rule
-	// here, not defence in depth — the pin is this one check.
+	// Scan from the oldest open entry forward, giving an entry whose
+	// referenced bit was set by a hit one pass over: the scan clears the bit
+	// and passes it by, and only an unreferenced clean descriptor is taken.
+	// A dirty descriptor is the rule here, not defence in depth — the pin is
+	// this one check.
 	//
 	// ponytail: a reclaim walks past every dirty entry before it reaches a
-	// clean one, O(dirty) per scan, for dirty entries are pinned at the
-	// list's two ends by use rather than gathered in a class of their own.
-	// The ceiling is the bound itself, so the walk cannot outrun the
-	// process's whole descriptor budget; upgrade to a clean list and a
-	// dirty list, moved between on the covering or failed Sync, when a
-	// reclaim-heavy profile shows scans dominated by pinned entries.
+	// clean one, O(dirty) per scan, for dirty entries stay in the idle list
+	// beside clean ones rather than gathered in a class of their own. The
+	// ceiling is the bound itself, so the walk cannot outrun the process's
+	// whole descriptor budget; upgrade to a clean list and a dirty list,
+	// moved between on the covering or failed Sync, when a reclaim-heavy
+	// profile shows scans dominated by pinned entries.
 	var victim *descEntry
-	for el := c.idle.Back(); el != nil; el = el.Prev() {
-		e := el.Value.(*descEntry)
-		if e.refs == 0 && e.file != nil && !e.dirty() {
+	cleared := false
+	for pass := 0; pass < 2 && victim == nil; pass++ {
+		for el := c.idle.Back(); el != nil; el = el.Prev() {
+			e := el.Value.(*descEntry)
+			if e.refs.Load() != 0 || e.file == nil || e.dirty() {
+				continue
+			}
+			if e.referenced.Swap(false) {
+				cleared = true
+				continue
+			}
 			victim = e
+			break
+		}
+		if victim == nil && !cleared {
 			break
 		}
 	}
@@ -743,8 +833,8 @@ func (c *Descriptors) reclaimOne() bool {
 	// and the slot's return are done, and only then may the caller free the
 	// segment's storage. Shutdown's walk sees the same thing and skips the
 	// file this reference still owes a close to.
-	victim.refs++
-	c.totalRefs++
+	victim.refs.Add(1)
+	c.totalRefs.Add(1)
 	c.mu.Unlock()
 
 	_ = file.Close()
@@ -765,15 +855,16 @@ func (c *Descriptors) reclaimSlotless() {
 	for el := c.idle.Back(); el != nil; {
 		prev := el.Prev()
 		e := el.Value.(*descEntry)
-		if e.refs == 0 && e.file != nil && !e.slot && !e.dirty() {
+		if e.refs.Load() == 0 && e.file != nil && !e.slot && !e.dirty() {
 			files = append(files, e.file)
 			entries = append(entries, e)
 			e.file = nil
+			e.referenced.Store(false)
 			c.slotless.Add(-1)
 			c.idleRemove(e)
 			c.open.Add(-1)
-			e.refs++
-			c.totalRefs++
+			e.refs.Add(1)
+			c.totalRefs.Add(1)
 		}
 		el = prev
 	}
@@ -856,7 +947,7 @@ func (c *Descriptors) Close(id core.SegmentID) error {
 	// file. The loop is bounded: the entry is gone, so no reader can take a
 	// new reference, and the references it can still wait on are closes.
 	c.drainAcquire(e)
-	for e.refs > 0 {
+	for e.refs.Load() > 0 {
 		if e.drained == nil {
 			e.drained = make(chan struct{})
 		}
@@ -876,6 +967,7 @@ func (c *Descriptors) Close(id core.SegmentID) error {
 	slot := false
 	if file != nil {
 		e.file = nil
+		e.referenced.Store(false)
 		slot = e.slot
 		e.slot = false
 		if !slot {
@@ -890,8 +982,8 @@ func (c *Descriptors) Close(id core.SegmentID) error {
 		// settles any drain that took the wait in the meantime, and the
 		// error is the close's own: the caller of the first Close is the
 		// one to report it.
-		e.refs++
-		c.totalRefs++
+		e.refs.Add(1)
+		c.totalRefs.Add(1)
 	}
 	c.mu.Unlock()
 
@@ -922,7 +1014,7 @@ func (c *Descriptors) Forget(id core.SegmentID) {
 	defer c.mu.Unlock()
 
 	e, ok := c.entries[id]
-	if ok && e.gone && e.refs == 0 && e.file == nil {
+	if ok && e.gone && e.refs.Load() == 0 && e.file == nil {
 		delete(c.entries, id)
 	}
 }
@@ -979,7 +1071,7 @@ func (c *Descriptors) Shutdown() error {
 	// total across the signal. Looping re-arms the wait until zero holds
 	// under the mutex, so Shutdown cannot return while a late reclaim is
 	// mid-close.
-	for c.totalRefs > 0 {
+	for c.totalRefs.Load() > 0 {
 		done := make(chan struct{})
 		c.shutDone = done
 		c.mu.Unlock()
@@ -1018,10 +1110,12 @@ func (c *Descriptors) Shutdown() error {
 			c.slotless.Add(-1)
 		}
 		e.file = nil
+		e.referenced.Store(false)
 		e.slot = false
+		c.idleRemove(e)
 		c.open.Add(-1)
-		e.refs++
-		c.totalRefs++
+		e.refs.Add(1)
+		c.totalRefs.Add(1)
 	}
 	c.mu.Unlock()
 

@@ -66,7 +66,7 @@ func TestReadOfNoBytesIsEmpty(t *testing.T) {
 	}
 }
 
-func TestReadResolvesAfterAsOfWithDomainReleased(t *testing.T) {
+func TestReadTakesAsOfAndSpanTogether(t *testing.T) {
 	var c *Core
 	called := false
 	f := core.NewFileID([16]byte{3})
@@ -74,8 +74,8 @@ func TestReadResolvesAfterAsOfWithDomainReleased(t *testing.T) {
 	c, _ = newTestCore(t, func(o *coreOptions) {
 		o.beforeResolve = func() {
 			called = true
-			// A write needs the file's append domain: this would deadlock if
-			// the read still held it.
+			// A write takes the file's append domain; this also proves the
+			// read holds none.
 			s := mustShare(t, c, 2)
 			var err error
 			if v, err = c.WriteAt(context.Background(), s, f, 0, []byte("x"), 1); err != nil {
@@ -92,10 +92,10 @@ func TestReadResolvesAfterAsOfWithDomainReleased(t *testing.T) {
 	if !called {
 		t.Fatal("beforeResolve not called")
 	}
-	// The as-of was read before the write published, so it is below the
-	// write's version, while the span resolved after it and serves it.
-	if asOf.Compare(v) >= 0 {
-		t.Fatalf("asOf = %v, want below the write's %v", asOf, v)
+	// The as-of and the span are resolved after the write completes, from
+	// one view of the file, so the version names the write the span serves.
+	if asOf != v {
+		t.Fatalf("asOf = %v, want the write's %v", asOf, v)
 	}
 	if n != 1 || p[0] != 'x' || len(missing) != 0 {
 		t.Fatalf("read = %d %q missing %v, want the write's byte served", n, p, missing)

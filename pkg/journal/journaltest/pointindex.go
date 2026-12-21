@@ -50,11 +50,11 @@ func NewPointIndex(files, perFile int, extent, stride int64) *PointIndex {
 }
 
 // Lookup runs the index half of a point read of file at off for length bytes:
-// the file's AsOf followed by the placement Span of (off, length), returning
-// the file's change version and the pieces and gaps the span names.
+// the placement Span of (off, length) together with the file's change version
+// from the same view, returning the file's change version and the pieces and
+// gaps the span names.
 func (p *PointIndex) Lookup(file int, off, length int64) (asOf journal.Version, placed, missing int) {
 	id := p.ids[file]
-	asOf = p.ix.AsOf(id)
-	ps, ms := p.ix.Span(id, core.Extent{Off: off, Len: length})
+	ps, ms, asOf := p.ix.SpanAsOf(id, core.Extent{Off: off, Len: length})
 	return asOf, len(ps), len(ms)
 }

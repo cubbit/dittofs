@@ -269,9 +269,9 @@ func (h *Handle) Sync(ctx context.Context, ids ...FileID) ([]SyncMark, error) {
 // each extent served, and asOf is the file's change version at the read,
 // which a Fill of a missing extent passes back.
 //
-// ReadAt draws no version and appends nothing. It reads asOf under the file
-// append domain, then resolves the extents under the file index domain held
-// shared, and reads from storage with neither held. A record that does not
+// ReadAt draws no version and appends nothing. It resolves asOf and the
+// extents together under the file index domain held shared, taking no append
+// domain for the resolve, and reads from storage with neither held. A record that does not
 // verify goes to the corruption rule: it is served from a copy that verifies,
 // or dropped and its extents reported missing, whether its payload, its
 // header, or the record its header names is what fails. An I/O error is

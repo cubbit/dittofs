@@ -134,9 +134,7 @@ func (f *file) loseSuperseded(e core.Extent, v core.Version, dropped core.Seq) e
 		return core.ErrZeroLength
 	}
 	f.held.cutSuperseded(e, v, dropped)
-	if v.Compare(f.change) > 0 {
-		f.change = v
-	}
+	f.raiseChange(v)
 	return nil
 }
 
@@ -167,7 +165,8 @@ func (f *file) cloneTarget(spec core.CloneSpec, v core.Version, suspend core.Tim
 
 // remove applies m: content below its version inside its extent stops being
 // held, whatever its offloaded bit, the marker is kept, and the change
-// version is raised to m's, since a removal is versioned like a write.
+// version is raised to m's (held until EndChange while a change is pending),
+// since a removal is versioned like a write.
 //
 // Markers are kept in version order, ties in arrival order. At run time a
 // removal draws the newest version, so it is appended; a rebuild applies
@@ -219,9 +218,7 @@ func (f *file) remove(m marker) {
 	} else {
 		f.markers = slices.Insert(f.markers, f.firstAbove(m.version), m)
 	}
-	if m.version.Compare(f.change) > 0 {
-		f.change = m.version
-	}
+	f.raiseChange(m.version)
 }
 
 // sameMarker reports whether x and m name the same removal: the same version,

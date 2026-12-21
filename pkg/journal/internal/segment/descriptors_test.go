@@ -1358,11 +1358,11 @@ func TestDescriptorsAStaleAcquireOfAMissingFileLeavesNoTrace(t *testing.T) {
 	}
 }
 
-// TestDescriptorsEvictionFollowsRecency checks the idle list's order: a hit
-// moves its descriptor to the most recently used end, so with 1 and 2 open
-// under a bound of two, one more read of 1 and then a read of 3 closes 2's
-// descriptor, not 1's. An eviction by first release would close the hot
-// segment ahead of the cold one every time.
+// TestDescriptorsEvictionFollowsRecency checks the reclaimer's second chance:
+// with 1 and 2 open under a bound of two, a hit on 1 marks it referenced, so
+// the scan for a third descriptor clears the mark and passes 1 over once,
+// closing 2's descriptor instead. A scan that ignored hits would close the
+// hot segment ahead of the cold one every time.
 func TestDescriptorsEvictionFollowsRecency(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -1372,13 +1372,46 @@ func TestDescriptorsEvictionFollowsRecency(t *testing.T) {
 
 	e.read(t, 1)
 	e.read(t, 2)
-	e.read(t, 1) // the hit makes 1 the most recently used
+	e.read(t, 1) // the hit marks 1 referenced for one scan
 	e.read(t, 3)
 	if got := e.openCount(1); got != 1 {
-		t.Fatalf("segment 1's descriptor count is %d after the read of segment 3, want 1: the hit made it the most recently used, so eviction must close segment 2's descriptor", got)
+		t.Fatalf("segment 1's descriptor count is %d after the read of segment 3, want 1: the hit marked it referenced, so the scan passes it over once and closes segment 2's descriptor", got)
 	}
 	if got := e.openCount(2); got != 0 {
-		t.Fatalf("segment 2's descriptor count is %d after the read of segment 3, want 0: it is the least recently used", got)
+		t.Fatalf("segment 2's descriptor count is %d after the read of segment 3, want 0: it is the oldest unreferenced idle descriptor", got)
+	}
+}
+
+// TestDescriptorsAllReferencedStillEvicts checks the second-chance scan's
+// wrap-around: with both idle descriptors marked referenced by hits, one
+// reclaim call clears the marks and still finds a victim, so the bound holds
+// instead of degrading every reclaim to an overrun.
+func TestDescriptorsAllReferencedStillEvicts(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	e := newCache(t, 2)
+	e.stock(t, 3)
+	shutRegister(t, e.c)
+
+	e.read(t, 1)
+	e.read(t, 2)
+	e.read(t, 1) // marks 1 referenced
+	e.read(t, 2) // marks 2 referenced
+
+	if !e.budget.Reclaim() {
+		t.Fatal("a reclaim with every idle descriptor referenced found no victim, want the second-chance pass to clear the marks and evict one")
+	}
+	if got := e.openCount(1) + e.openCount(2); got != 1 {
+		t.Fatalf("segments 1 and 2 hold %d open descriptors after one reclaim, want 1 closed and 1 kept", got)
+	}
+	if got := e.openCount(1); got != 0 {
+		t.Fatalf("segment 1's descriptor count is %d after the reclaim, want 0: the scan clears both marks and evicts the oldest", got)
+	}
+	if got := e.c.Stats().Open; got != 1 {
+		t.Fatalf("Stats().Open = %d after the reclaim, want 1", got)
+	}
+	if got := e.budget.Open(); got != 1 {
+		t.Fatalf("the budget holds %d descriptors after the reclaim, want 1", got)
 	}
 }
 
@@ -1464,8 +1497,8 @@ func TestDescriptorsAIdleJournalYieldsToAnother(t *testing.T) {
 		t.Fatalf("journal A holds %d descriptors after yielding one, want %d: an idle journal must give a descriptor to another journal's read", after, aOpen-1)
 	}
 
-	// The yielded descriptor is A's least recently used idle one, segment 1,
-	// and re-reading it costs a reopen rather than failing.
+	// The yielded descriptor is A's oldest idle one, segment 1, and re-reading
+	// it costs a reopen rather than failing.
 	if got := a.openCount(1); got != 0 {
 		t.Fatalf("segment 1 of journal A shows %d open descriptors, want 0: it is the descriptor the reclaim took", got)
 	}
@@ -2214,7 +2247,7 @@ func TestDescriptorsAFailedOpensDropLeavesTheEvictable(t *testing.T) {
 		t.Fatalf("segment 1's descriptor was closed %d times by the reclaim, want 1: the failed waiter's late drop left it out of the idle list", got)
 	}
 	if got := e.seam.CallsFor(kit.OpClose, name(2)) - e.stocked[2]; got != 0 {
-		t.Fatalf("segment 2's descriptor was closed %d times, want 0: segment 1 was the least recently used idle one", got)
+		t.Fatalf("segment 2's descriptor was closed %d times, want 0: segment 1 was the oldest idle one", got)
 	}
 }
 

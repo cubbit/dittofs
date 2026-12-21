@@ -1283,15 +1283,153 @@ func BenchmarkJ3_PointLookup(b *testing.B) {
 	}
 }
 
+// jbParallelExtents is the placement index's size in the parallel
+// point-lookup row: the row measures contention between readers, not the
+// index's depth, so both layouts keep a small index and a quick setup.
+const jbParallelExtents = 10_000
+
+// jbPointLookupParallel is J3's point lookup from readers at once over the
+// files whose ids are given, each holding perFile extents. Each iteration runs
+// the layout's lookups in total, split across the readers, and reports the
+// wall time one lookup took across them: a row that scales with readers falls
+// as readers rise.
+func jbPointLookupParallel(b *testing.B, h *journal.Handle, ids []journal.FileID, perFile, readers, lookups int) {
+	b.ReportAllocs()
+
+	if lookups%readers != 0 {
+		b.Fatalf("bench: %d lookups do not divide over %d readers", lookups, readers)
+	}
+	files := len(ids)
+	perReader := lookups / readers
+	// Open each file's descriptor and touch its page before timing, so the
+	// row measures steady-state lookups rather than cold opens.
+	warm := make([]byte, jbPointExtent)
+	for _, id := range ids {
+		if _, missing, _, _, err := h.ReadAt(b.Context(), id, 0, warm); err != nil || len(missing) != 0 {
+			b.Fatalf("bench: warm lookup of file %v: missing %v, err %v", id, missing, err)
+		}
+	}
+	type round struct {
+		start chan struct{}
+		done  chan struct{}
+	}
+	jobs := make(chan round)
+	var workers sync.WaitGroup
+	errs := make([]error, readers)
+	for r := range readers {
+		workers.Add(1)
+		go func(r int) {
+			defer workers.Done()
+			rng := rand.New(rand.NewPCG(uint64(r+1), 2))
+			buf := make([]byte, jbPointExtent)
+			for rd := range jobs {
+				<-rd.start
+				if errs[r] == nil {
+					for range perReader {
+						f := 0
+						if files > 1 {
+							f = rng.IntN(files)
+						}
+						off := int64(rng.IntN(perFile)) * jbPointStride
+						if _, missing, _, _, err := h.ReadAt(b.Context(), ids[f], off, buf); err != nil || len(missing) != 0 {
+							errs[r] = fmt.Errorf("lookup of file %d at %d: missing %v, err %v", ids[f], off, missing, err)
+							break
+						}
+					}
+				}
+				rd.done <- struct{}{}
+			}
+		}(r)
+	}
+	defer func() {
+		close(jobs)
+		workers.Wait()
+	}()
+
+	b.ResetTimer()
+	var spent time.Duration
+	for range b.N {
+		rd := round{start: make(chan struct{}), done: make(chan struct{}, readers)}
+		for range readers {
+			jobs <- rd
+		}
+		began := time.Now()
+		close(rd.start)
+		for range readers {
+			<-rd.done
+		}
+		spent += time.Since(began)
+	}
+	b.StopTimer()
+
+	for _, err := range errs {
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.ReportMetric(float64(spent)/float64(b.N*lookups), "ns/lookup")
+}
+
+func BenchmarkJ3_PointLookupParallel(b *testing.B) {
+	const spreadFiles = 16
+	perSpread := jbParallelExtents / spreadFiles
+
+	// One journal holds both layouts: the first 16 files spread over its 16
+	// streams, one segment each, and a seventeenth file carrying all the
+	// extents of the single-file layout. Writes arrive a file at a time, so
+	// the room choice places each new file on a fresh stream.
+	_, j, h, pool := jbOpen(b, spreadFiles)
+	sink := jbJournal{b: b, h: h, pool: pool, refused: new(atomic.Int64)}
+	sink.files = make([]journal.FileID, spreadFiles+1)
+	for f := range sink.files {
+		sink.files[f] = journaltest.File(f)
+	}
+	p := make([]byte, jbPointExtent)
+	for f := range spreadFiles {
+		for i := range perSpread {
+			if _, err := sink.write(f, int64(i)*jbPointStride, p); err != nil {
+				b.Fatalf("bench: build the 16-file layout, file %d extent %d: %v", f, i, err)
+			}
+		}
+	}
+	single := spreadFiles
+	for i := range jbParallelExtents {
+		if _, err := sink.write(single, int64(i)*jbPointStride, p); err != nil {
+			b.Fatalf("bench: build the one-file layout, extent %d: %v", i, err)
+		}
+	}
+	jbWaitPoolIdle(b, sink.pool)
+	if got := j.Stats().Segments; got != spreadFiles {
+		b.Fatalf("bench: the 16-file layout spread over %d segments, want %d: one per stream", got, spreadFiles)
+	}
+
+	lookups := jbSizes(b).lookups
+	for _, layout := range []struct {
+		name    string
+		ids     []journal.FileID
+		perFile int
+	}{
+		{"1", sink.files[single : single+1], jbParallelExtents},
+		{"16", sink.files[:spreadFiles], perSpread},
+	} {
+		for _, readers := range []int{1, 2, 4, 10, 16} {
+			b.Run(fmt.Sprintf("files=%s/readers=%d", layout.name, readers), func(b *testing.B) {
+				jbPointLookupParallel(b, sink.h, layout.ids, layout.perFile, readers, lookups)
+			})
+		}
+	}
+}
+
 // jbIndexPointLookupFiles is the file count of the index benchmark's spread
 // layout.
 const jbIndexPointLookupFiles = 1_000
 
-// J3's point lookup on the placement index alone: AsOf then Span of one
-// 64-byte extent over an index of n extents, with no pread or copy in the
-// timed region. BenchmarkJ3_PointLookup keeps the end-to-end ReadAt upper
-// bound; RFC 1's point-lookup target is judged on this row. The index holds
-// one file, or n extents spread evenly over the layout's files.
+// J3's point lookup on the placement index alone: the placement Span and
+// change version of one 64-byte extent, from one view, over an index of n
+// extents with no pread or copy in the timed region.
+// BenchmarkJ3_PointLookup keeps the end-to-end ReadAt upper bound; RFC 1's
+// point-lookup target is judged on this row. The index holds one file, or n
+// extents spread evenly over the layout's files.
 func jbIndexPointLookup(b *testing.B, n, files int) {
 	b.ReportAllocs()
 	// The suite's guard: skips without the bench directory, refuses a

@@ -204,8 +204,9 @@ type fileShard struct {
 // file is one FileID's entry in the placement index.
 //
 // It has two lifetimes. The change-version entry, the file's change version
-// and with it the held set, lasts while the file holds anything; when it
-// holds nothing, the change version is dropped. The tag lasts longer, while
+// and with it the held set, lasts while the file holds anything or a change
+// is pending; when it holds nothing and no change is pending, the change
+// version is dropped. The tag lasts longer, while
 // any segment holds a record of the file, so a file whose every extent was
 // released keeps its owner, as recovery would rebuild it from the records on
 // disk. The entry leaves the map only when both have ended. Forgetting a
@@ -276,8 +277,17 @@ type file struct {
 	// change is the file's change version. The zero Version means the file
 	// has no change version of its own, which is also the case for a file
 	// holding only filled content, since a fill changes no version: either
-	// way a check against it uses the file's floor bucket.
+	// way a check against it uses the file's floor bucket, unless a change
+	// is pending, when asOfLocked reports change alone.
 	change core.Version
+	// pending is true while a change of the file is in flight under the
+	// file's append domain, from before its version is drawn until its whole
+	// effect is applied. pendingChange holds the highest version applied
+	// while pending; EndChange raises change to it. While pending, a read's
+	// asOf is change, never the floor bucket, and the entry stays in the map
+	// so the read finds the pending state.
+	pending       bool
+	pendingChange core.Version
 	// segs are the segments holding a record of the file, in no order, each
 	// with its drop ranges.
 	//
@@ -442,31 +452,116 @@ func (fs *files) checkedAgainst(f *file, id core.FileID) core.Version {
 	return core.Version{Counter: fs.buckets[bucketOf(id)].Load()}
 }
 
-// asOf returns the change version a read of id reports: its entry's, or its
+// asOf returns the change version a read of id reports: its entry's existing
+// change version while a change is pending, otherwise its entry's or its
 // bucket's when it has none or has not changed since open. It claims nothing
 // and creates no entry, and it allocates nothing, so it may run on a read's
 // hot path.
 //
-// decision: a bucket-based asOf can name a version drawn but not yet applied
-// to the index. Two files share a bucket; the first's write draws its
-// version and while the append is in flight the second draws a higher one,
-// is deleted and settled, raising the bucket to it. A journal-wide bucket
-// raise at a share's attach is a second cause: a write that drew a version
-// below the new floor and has not published, while a read of its file reports
-// the raised bucket. A read of the first
-// file, missing now, reports the raised bucket, and a change landed after
-// that read at the lower version no longer refuses a fill of it, since the
-// lower version is not above the asOf the read reported. The index cannot
-// close this on its own: the caller must keep drawing a version and applying
-// it to the index atomic with respect to a read taking its asOf, for
-// example by taking the asOf under the append lock. Overturned if the index
-// gains a view of drawn-but-unapplied versions.
+// decision: while a change of the file is pending, asOf reports the file's
+// own change version rather than its floor bucket. Another file's drop can
+// raise the shared bucket above the version the pending change drew while
+// that change has not applied, and a journal-wide raise at a share's attach
+// can do the same, so the bucket would name a change the read did not see.
+// The pending entry is made before the version is drawn and stays until the
+// change ends, so a read finds it and reports a version no higher than the
+// change. Overturned if a floor bucket can answer asOf for a file with a
+// change in flight.
 func (fs *files) asOf(id core.FileID) core.Version {
 	var v core.Version
-	if !fs.view(id, func(f *file) { v = fs.checkedAgainst(f, id) }) {
-		v = core.Version{Counter: fs.buckets[bucketOf(id)].Load()}
+	if bucket, ok := fs.viewOrBucket(id, func(f *file) { v = fs.asOfLocked(f, id) }); !ok {
+		v = bucket
 	}
 	return v
+}
+
+// viewOrBucket is view for an asOf answer: when id has no entry it reports
+// false and returns the file's floor bucket, loaded while the shard lock that
+// found no entry is still held. A BeginChange that creates the entry is
+// ordered after that load, so the bucket returned cannot name a change the
+// new pending change draws.
+func (fs *files) viewOrBucket(id core.FileID, fn func(*file)) (bucket core.Version, found bool) {
+	s := fs.shard(id)
+	for {
+		s.mu.Lock()
+		f := s.m[id]
+		if f == nil {
+			bucket = core.Version{Counter: fs.buckets[bucketOf(id)].Load()}
+			s.mu.Unlock()
+			return bucket, false
+		}
+		s.mu.Unlock()
+		f.mu.RLock()
+		// A gone entry is no longer the file's: look again.
+		if f.gone {
+			f.mu.RUnlock()
+			continue
+		}
+		f.read(fn)
+		return core.Version{}, true
+	}
+}
+
+// asOfLocked returns the change version a read of f reports: change while a
+// change of the file is pending, checkedAgainst otherwise. The caller holds
+// f's lock.
+//
+// decision: while a change is pending, asOf reports f.change even when it is
+// zero, as on a file's first write; zero is a safe lower bound because the
+// pending change is not yet applied and a fill carrying it is refused once the
+// change applies or by a raised bucket. Reporting the bucket instead could
+// name another file's version above this pending change. Overturned if a
+// change can apply at version zero.
+func (fs *files) asOfLocked(f *file, id core.FileID) core.Version {
+	if f.pending {
+		return f.change
+	}
+	return fs.checkedAgainst(f, id)
+}
+
+// beginChange marks id's entry as having a change in flight: the caller holds
+// the file's append domain from before its version is drawn until endChange.
+// The entry is created when the file has none, so a read of it finds the
+// pending state instead of falling back to a bucket another file raised.
+func (fs *files) beginChange(id core.FileID) {
+	_, _ = fs.update(id, func(f *file) error {
+		f.pending = true
+		f.pendingChange = core.Version{}
+		return nil
+	})
+}
+
+// endChange clears id's pending change and raises the file's change version
+// to the highest version the change applied, then settles the entry. It is a
+// no-op when the file has no entry or no pending change.
+func (fs *files) endChange(id core.FileID) {
+	_ = fs.note(id, func(f *file) error {
+		if !f.pending {
+			return nil
+		}
+		f.pending = false
+		if f.pendingChange.Compare(f.change) > 0 {
+			f.change = f.pendingChange
+		}
+		f.pendingChange = core.Version{}
+		return nil
+	})
+}
+
+// raiseChange raises the file's change version to v, or holds v in
+// pendingChange while a change is pending: a pending change's version is not
+// visible to a read until endChange, after every piece of the change is
+// applied.
+func (f *file) raiseChange(v core.Version) {
+	if f.pending {
+		if v.Compare(f.pendingChange) > 0 {
+			f.pendingChange = v
+		}
+		return
+	}
+	if v.Compare(f.change) > 0 {
+		f.change = v
+	}
 }
 
 // view runs fn on id's entry holding the file's lock for reading, so it runs
@@ -648,7 +743,8 @@ func (f *file) counted(fs *files, before, admitted int64) {
 //
 // A held extent or an unsettled removal marker keeps the change-version
 // entry: a file whose content was all removed still has a removal Since must
-// yield until the caller settles it.
+// yield until the caller settles it. A pending change keeps the entry too: a
+// read must find the pending state, and EndChange settles it.
 //
 // decision: retained extents do not keep the change-version entry; see the
 // decision at the bucket table. Retained extents keep the entry itself in
@@ -668,7 +764,7 @@ func (f *file) counted(fs *files, before, admitted int64) {
 // after the raise, and a reader that finds the entry gone — or was never
 // given one — reads the raised bucket.
 func (f *file) settle(fs *files, s *fileShard, id core.FileID) {
-	if f.held.len() > 0 || len(f.markers) > 0 {
+	if f.pending || f.held.len() > 0 || len(f.markers) > 0 {
 		return
 	}
 	raise(&fs.buckets[bucketOf(id)], f.change.Counter)
@@ -736,8 +832,9 @@ func (f *file) claim(tag core.ShareTag, id core.FileID) error {
 func (f *file) owner() (core.ShareTag, bool) { return f.tag, f.tagged }
 
 // write holds p as a client write and raises the change version to its
-// version. A file's writes take their versions in order, so the raise is a
-// plain maximum and never lowers the change version.
+// version, or holds the version in pendingChange until EndChange while a
+// change is pending. A file's writes take their versions in order, so the
+// raise is a plain maximum and never lowers the change version.
 //
 // decision: a write consults no removal marker. A write draws its version
 // inside the file's serialised append, so it is above every marker the file
@@ -745,9 +842,7 @@ func (f *file) owner() (core.ShareTag, bool) { return f.tag, f.tagged }
 // order, must decide precedence before applying a write below a marker.
 func (f *file) write(p Placed) {
 	f.held.insert(p)
-	if p.Version.Compare(f.change) > 0 {
-		f.change = p.Version
-	}
+	f.raiseChange(p.Version)
 }
 
 // changeVersion returns the file's change version, and false when the file

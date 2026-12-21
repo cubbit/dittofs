@@ -264,7 +264,10 @@ func (c *Core) appendRemoval(ctx context.Context, s *Share, id core.FileID, spec
 		return core.Version{}, segment.Location{}, err
 	}
 	// Drawn through the capacity so a version a reservation holds is not
-	// spent here; the file's append domain is already held.
+	// spent here; the file's append domain is already held. The pending
+	// change keeps asOf below the version until the removal is applied.
+	c.index.BeginChange(id)
+	defer c.index.EndChange(id)
 	v, err := c.cap.DrawVersion(ctx)
 	if err != nil {
 		c.headroom.Refund(draw)

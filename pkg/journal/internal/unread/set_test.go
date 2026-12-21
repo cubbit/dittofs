@@ -41,6 +41,86 @@ func TestTwoRecordsKeepSegmentSuspect(t *testing.T) {
 	}
 }
 
+func TestFastPathsAndCountersStayBalanced(t *testing.T) {
+	s := New(kit.NewStopwatchClock())
+	id := core.NewFileID([16]byte{9})
+	const tag = core.ShareTag(3)
+	content := Ref{SegmentRange: core.SegmentRange{Segment: 1, Off: 0, Len: 8}, Kind: Content, File: id, Direct: true}
+	header := Ref{SegmentRange: core.SegmentRange{Segment: 1, Off: 64, Len: 8}, Kind: HeaderOnly, File: id}
+	forget := Ref{SegmentRange: core.SegmentRange{Segment: 2, Off: 0, Len: 8}, Kind: HeaderOnly, Tag: tag}
+
+	if s.FilesUnread(id) || s.TagsUnread(tag) || s.Direct(content) || s.Unread(content) || s.Gated(content) || len(s.ContentRefs(id)) != 0 {
+		t.Fatal("an empty set reported a gate")
+	}
+
+	s.Mark(content)
+	if !s.Direct(content) || !s.Unread(content) || !s.Gated(content) {
+		t.Fatalf("a marked content ref: direct %v unread %v gated %v, want all true", s.Direct(content), s.Unread(content), s.Gated(content))
+	}
+	if got := s.ContentRefs(id); len(got) != 1 || got[0].Segment != content.Segment || got[0].Off != content.Off || got[0].Kind != content.Kind {
+		t.Fatalf("ContentRefs = %v, want the marked ref at (%d, %d)", got, content.Segment, content.Off)
+	}
+	s.Verify(content)
+	if s.Unread(content) || !s.Gated(content) {
+		t.Fatalf("a verified ref: unread %v gated %v, want false and true", s.Unread(content), s.Gated(content))
+	}
+	s.Clear(content)
+	if s.Gated(content) || s.Unread(content) || len(s.ContentRefs(id)) != 0 {
+		t.Fatal("a cleared content ref still answers gated, unread or present")
+	}
+
+	s.Mark(header)
+	if !s.FilesUnread(id) || s.TagsUnread(tag) {
+		t.Fatalf("a marked header-only file ref: file %v tag %v, want true and false", s.FilesUnread(id), s.TagsUnread(tag))
+	}
+	s.SetPending(id, true)
+	s.SetPending(id, true)
+	if !s.FilesUnread(id) {
+		t.Fatal("the pending gate left the file unread")
+	}
+	s.SetPending(id, false)
+	if !s.FilesUnread(id) {
+		t.Fatal("clearing pending dropped the file's own gate")
+	}
+	s.Clear(header)
+	if s.FilesUnread(id) {
+		t.Fatal("a cleared header-only ref still gates its file")
+	}
+	s.SetPending(id, true)
+	if !s.FilesUnread(id) {
+		t.Fatal("SetPending alone did not gate the file")
+	}
+	s.SetPending(id, false)
+	if s.FilesUnread(id) {
+		t.Fatal("cleared pending still gates the file")
+	}
+
+	s.Mark(forget)
+	if !s.TagsUnread(tag) {
+		t.Fatal("a marked forget ref did not gate its tag")
+	}
+	s.Clear(forget)
+	if s.TagsUnread(tag) {
+		t.Fatal("a cleared forget ref still gates its tag")
+	}
+
+	// A later mark filling the File of a tag-gated header-only ref moves the
+	// gate from the tag to the file and drops the tag gate with the ref.
+	s.Mark(Ref{SegmentRange: core.SegmentRange{Segment: 3, Off: 0, Len: 8}, Kind: HeaderOnly, Tag: tag})
+	if !s.TagsUnread(tag) || s.FilesUnread(id) {
+		t.Fatalf("the tag-gated ref: tag %v file %v, want true and false", s.TagsUnread(tag), s.FilesUnread(id))
+	}
+	filled := Ref{SegmentRange: core.SegmentRange{Segment: 3, Off: 0, Len: 8}, Kind: HeaderOnly, File: id, Tag: tag}
+	s.Mark(filled)
+	if !s.FilesUnread(id) || s.TagsUnread(tag) {
+		t.Fatalf("the filled ref: file %v tag %v, want true and false", s.FilesUnread(id), s.TagsUnread(tag))
+	}
+	s.Clear(filled)
+	if s.FilesUnread(id) || s.TagsUnread(tag) {
+		t.Fatalf("the cleared filled ref: file %v tag %v, want both false", s.FilesUnread(id), s.TagsUnread(tag))
+	}
+}
+
 func TestMarkTwiceCountsOnce(t *testing.T) {
 	s := New(kit.NewStopwatchClock())
 	ref := Ref{SegmentRange: core.SegmentRange{Segment: 7, Off: 32, Len: 8}, Kind: Content}

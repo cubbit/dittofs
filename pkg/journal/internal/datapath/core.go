@@ -209,8 +209,8 @@ type coreOptions struct {
 	// beforeWrote runs in WriteAt after a record is appended and before the
 	// share counts it, while the record is still reserved.
 	beforeWrote func()
-	// beforeResolve runs in ReadAt after the as-of is read and the file's
-	// append domain released, before the span is resolved.
+	// beforeResolve runs in ReadAt before it resolves its span and as-of
+	// together.
 	beforeResolve func()
 	// beforeRead runs in ReadAt after the span is resolved and the index
 	// released, before the first record is read from storage.
@@ -466,9 +466,9 @@ type Core struct {
 	// afterAppend is.
 	beforeWrote func()
 
-	// beforeResolve is a test seam that holds a read between reading its
-	// as-of and resolving its span. It is nil outside tests, for the same
-	// reason afterAppend is.
+	// beforeResolve is a test seam that holds a read before it resolves its
+	// span and as-of together. It is nil outside tests, for the same reason
+	// afterAppend is.
 	beforeResolve func()
 
 	// beforeRead is a test seam that holds a read between resolving its span

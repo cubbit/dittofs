@@ -411,20 +411,95 @@ func bucketMate(t *testing.T, c *Core, x core.FileID) core.FileID {
 	return core.FileID{}
 }
 
+func TestReadDoesNotTakeTheAppendDomain(t *testing.T) {
+	x := testFile(1)
+	data := pattern(4<<10, 43)
+
+	var armed atomic.Bool
+	asked := make(chan struct{})
+	c, _ := newTestCore(t, func(o *coreOptions) {
+		o.wrapDomains = func(d durability.Domains) durability.Domains {
+			return signalDomains{Domains: d, id: x, armed: &armed, asked: asked}
+		}
+	})
+	s := mustShare(t, c, 1)
+	v := mustWrite(t, c, s, x, 0, data)
+
+	p := sentinels(len(data))
+	armed.Store(true)
+	r := within(t, readAsync(c, s, x, 0, p), "the read")
+	select {
+	case <-asked:
+		t.Fatal("the read took the file's append domain")
+	default:
+	}
+	served(t, r, p, data, v)
+}
+
+// TestReadDoesNotNameAWriteBeforeEveryPieceIsPublished holds a reserved write
+// after it published its first piece and appended its second, before the
+// second is published, and reads the file then: a read that did not serve the
+// write's whole payload must report an asOf below the write's version.
+func TestReadDoesNotNameAWriteBeforeEveryPieceIsPublished(t *testing.T) {
+	var appends atomic.Int32
+	parked, resume := make(chan struct{}), make(chan struct{})
+	c, _ := newTestCore(t, func(o *coreOptions) {
+		o.afterAppend = func() {
+			if appends.Add(1) == 2 {
+				close(parked)
+				<-resume
+			}
+		}
+	})
+	releasePark := releaser(t, resume)
+	s := mustShare(t, c, 1)
+	f := testFile(1)
+	p := pattern(int(testSegmentCap), 44)
+	r := reserve(t, c, s, c.WriteCharge(int64(len(p))), 1)
+	defer r.Release()
+
+	type wrote struct {
+		v   core.Version
+		err error
+	}
+	done := make(chan wrote, 1)
+	go func() {
+		v, err := c.WriteReserved(context.Background(), s, r, f, 0, p, 1)
+		done <- wrote{v: v, err: err}
+	}()
+	within(t, parked, "the write's second append")
+
+	buf := sentinels(len(p))
+	read := within(t, readAsync(c, s, f, 0, buf), "the read")
+	if read.err != nil {
+		t.Fatalf("ReadAt: %v", read.err)
+	}
+	releasePark()
+	w := within(t, done, "the write")
+	if w.err != nil {
+		t.Fatalf("WriteReserved: %v", w.err)
+	}
+	if read.n == len(p) && len(read.missing) == 0 && bytes.Equal(buf, p) {
+		return
+	}
+	if read.asOf.Compare(w.v) >= 0 {
+		t.Fatalf("asOf = %v names the write's version %v, which the read did not serve: n = %d, missing %v", read.asOf, w.v, read.n, read.missing)
+	}
+}
+
 func TestReadAsOfWithWriteHeldAtTheSeam(t *testing.T) {
 	// A write of X draws its version and appends its record, and is held
 	// before it publishes. Z, sharing X's floor bucket, is then written and
 	// settled, raising the bucket above the held write's version. A read of X
 	// must not report that bucket while the write it did not serve is in
-	// flight: it either waits for the write and serves it, or reports an asOf
-	// below it.
+	// flight: it resolves without the append domain and reports an asOf below
+	// the write's version.
 	t.Run("write", func(t *testing.T) {
 		x := testFile(1)
 		data := pattern(4<<10, 41)
 
-		var holdWrite, watchLock atomic.Bool
+		var holdWrite atomic.Bool
 		appended, release := make(chan struct{}), make(chan struct{})
-		asked := make(chan struct{})
 		resolving, resolveGo := make(chan struct{}, 1), make(chan struct{})
 		c, _ := newTestCore(t, func(o *coreOptions) {
 			o.afterAppend = func() {
@@ -432,9 +507,6 @@ func TestReadAsOfWithWriteHeldAtTheSeam(t *testing.T) {
 					close(appended)
 					<-release
 				}
-			}
-			o.wrapDomains = func(d durability.Domains) durability.Domains {
-				return signalDomains{Domains: d, id: x, armed: &watchLock, asked: asked}
 			}
 			o.beforeResolve = func() {
 				resolving <- struct{}{}
@@ -466,29 +538,14 @@ func TestReadAsOfWithWriteHeldAtTheSeam(t *testing.T) {
 		if err != nil {
 			t.Fatalf("FailWindow: %v", err)
 		}
-		if got := c.Index().AsOf(x); got != vz {
-			t.Fatalf("X's bucket reads %v, want Z's settled %v: Z does not share it", got, vz)
-		}
-
-		watchLock.Store(true)
+		// bucketMate proved Z shares X's floor bucket; Z's settled version is
+		// above the version X's write drew, and the read must not name it.
 		p := sentinels(len(data))
 		read := readAsync(c, s, x, 0, p)
-		var r readResult
-		select {
-		case <-asked:
-			// The read waits on X's append domain: the write publishes first.
-			releaseWrite()
-			releaseResolve()
-			r = within(t, read, "the read of X")
-		case <-resolving:
-			// The read took its asOf without waiting on the write: it resolves
-			// before the write publishes.
-			releaseResolve()
-			r = within(t, read, "the read of X")
-			releaseWrite()
-		case <-time.After(watchdog):
-			t.Fatal("the read of X neither asked for X's append domain nor resolved its span")
-		}
+		within(t, resolving, "the read of X resolving its span")
+		releaseResolve()
+		r := within(t, read, "the read of X")
+		releaseWrite()
 		w := within(t, wrote, "the held write of X")
 		if w.err != nil {
 			t.Fatalf("WriteAt: %v", w.err)
