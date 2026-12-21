@@ -102,8 +102,17 @@ server's remote stores were removed. See
 
 ### How does performance compare to kernel NFS?
 
-There are no published numbers for this version. The benchmark tools and how to run
-them are in [`bench/`](../../bench/README.md); measure with your own workload.
+In the dedicated-host NFS benchmark of December 2026, DittoFS scored **44% of the Linux
+kernel NFS server over NFSv3 and 45% over NFSv4.1** (geometric mean of the per-area scores, same host,
+same client options). Against the other systems tested, it scored 61% /
+64% of JuiceFS, 26% / 21% of rclone, 49% / 48% of NFS-Ganesha, and 546% / 506% of s3fs
+on three of four areas (s3fs large writes not measured).
+
+These measure NFS speed only: DittoFS keeps writes in its local journal, while the
+S3-backed systems write to a loopback S3. See
+[Performance comparison](../internals/perf-comparison.md) for the per-area figures,
+caveats and run directories, and [`bench/ditto/`](../../bench/ditto/README.md) for how to
+reproduce them.
 
 ### Does metadata persist across server restarts?
 
@@ -228,6 +237,7 @@ See [Troubleshooting](troubleshooting.md#permission-issues).
 | Metadata | the local filesystem | Badger on disk, or FoundationDB |
 | Language | C | Go |
 | Maturity | decades of production use | experimental |
+| Measured NFS speed | the baseline | about 44–45% of the kernel server in the December 2026 benchmark ([details](../internals/perf-comparison.md)) |
 
 ### How does DittoFS compare to go-nfs?
 
