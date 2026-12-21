@@ -30,7 +30,8 @@ import (
 // pass. A ratio cannot see a regression that slows BLAKE3 and Cut
 // together, a backing losing its assembly path or a toolchain regression: each
 // night's speed.txt in the cell's results on the host keeps the absolute rates
-// for 30 days, and RFC 2 §10.5's table keeps the reference box's baseline; a
+// for the 30 days the host's night script, dittofs-dt-night, keeps a night, and
+// RFC 2 §10.5's table keeps the reference box's baseline; a
 // row more than 10 % worse than that baseline is read, by hand.
 const (
 	k1OverBLAKE3 = 0.30 // Search's rate over BLAKE3's, in BenchmarkNextBoundary
@@ -183,7 +184,7 @@ func check(m map[string]float64, goarch string, targets []int, record bool) []st
 				continue // named absent above
 			}
 			if !(den > 0) {
-				failed = append(failed, fmt.Sprintf("%s at Target %d: %s's rate is %g MB/s, so there is no ratio", r.k, t, r.den, den))
+				failed = append(failed, fmt.Sprintf("%s at Target %d: %s has no ratio to %s, whose rate is %g MB/s", r.k, t, r.num, r.den, den))
 				continue
 			}
 			if got := num / den; !(got >= r.min) {
@@ -194,13 +195,17 @@ func check(m map[string]float64, goarch string, targets []int, record bool) []st
 	return failed
 }
 
+// roundTrip is the most significant figures a float64 needs to print and parse
+// back to itself, so under's loop ends there at the latest.
+const roundTrip = 17
+
 // under prints a ratio that missed target to three significant figures, or to
 // as many more as it takes to read below target, so a miss never prints as the
 // target itself.
 func under(got, target float64) string {
 	for p := 3; ; p++ {
 		s := strconv.FormatFloat(got, 'g', p, 64)
-		if v, _ := strconv.ParseFloat(s, 64); v < target || p >= 17 {
+		if v, _ := strconv.ParseFloat(s, 64); v < target || p >= roundTrip {
 			return s
 		}
 	}
