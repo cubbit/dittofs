@@ -235,7 +235,7 @@ the next free number in its group's table, and a withdrawn one keeps its row.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R17 | B5, appending: 64 writers with `fsync` every 1 MiB cause no existence commit on any `fsync`'s path, only the marks wait's transactions, at most 1 per batch or marks write and never one per file; existence commits are at most 1 per journal per existence interval | bound | RFC 8 §15.4 (B5) | T10.2 |
+| R17 | B5, appending: 64 writers with `fsync` every 1 MiB cause no existence commit on any `fsync`'s path, only the marks wait's transactions, at most 1 per batch or marks write and never one per file; group commits due by age are at most 1 per journal per existence interval (RFC 8 §5.1), apart from retries; the bench sets `group_commit.max_files` to 64 (`benchMaxFiles`), so the 64 files fit one batch and each group commit is one existence commit | bound | RFC 8 §15.4 (B5) | T10.2 |
 | R18 | B5, overwriting: 64 writers overwriting committed content cause at most 1 transaction per batch or marks write, never one per file | bound | RFC 8 §15.4 (B5) | T10.2 |
 | R19 | B7: B5 with 10³ `chmod`/s on random files of the same journal keeps `fsync` p99 within 2× of B5's | bound (reported) | RFC 8 §15.4 (B7) | T10.2 |
 | R20 | B7: transactions are at most 1 + conflicting files × log₂ G per batch | bound | RFC 8 §15.4 (B7) | T10.2 |
@@ -558,8 +558,9 @@ internal/vfs/integration/
   - the benchmark composition has no seam, no in-memory store and no test clock, and B5's
     first burst of 64 writers at 1 MiB each is not refused (R29);
   - B5's appending run commits no existence on an `fsync`'s path, its transactions per
-    burst are never one per file, and its existence commits are at most one per journal per
-    existence interval, with existence commits happening during the run (R17); the
+    burst are never one per file, and its group commits due by age are at most one per
+    journal per existence interval, apart from retries (with `group_commit.max_files` at 64,
+    each is one existence commit), with existence commits happening during the run (R17); the
     overwriting run's transactions per burst are never one per file (R18); all
     four fail with `b.Fatalf`;
   - B7's transactions, without the storm's own, are at most 1 + conflicting files ×
