@@ -125,7 +125,7 @@ To see what CI will run for your branch, `test/harness/bin/dt plan --tier pr --b
 | `e2e` | `-tags=e2e` tests through real kernel NFS and SMB mounts, as root | merge | Linux, or dtc |
 | `pjdfstest` | POSIX semantics over an NFS mount, on NFSv3, v4 and v4.1 | pr | Linux, or dtc |
 | `pynfs` | NFSv4.0, v4.1 and v4.2 protocol conformance, and RPCSEC_GSS over krb5 | pr | Linux, or dtc |
-| `xfstests` | filesystem operations over NFSv4.2: `SEEK_HOLE`/`SEEK_DATA`, `copy_file_range`, `FICLONE`, hole punching, xattrs, ACLs, `fsstress` and `fsx` | manual | Linux, or dtc |
+| `xfstests` | filesystem operations over NFSv4.2: `SEEK_HOLE`/`SEEK_DATA`, `copy_file_range`, `FICLONE`, hole punching, xattrs, ACLs, `fsstress` and `fsx` | merge | Linux, or dtc |
 | `wpts` | the SMB2 build verification tests of Microsoft's Windows Protocol Test Suites | pr | Linux with Docker, or dtc |
 | `smbtorture` | SMB2 protocol torture tests, in two shards | pr | Linux with Docker, or dtc |
 | `cthon04` | Connectathon over the kernel NFS client, once per mount-option set | pr | a Linux host only |
@@ -970,7 +970,7 @@ Localstack. The table comes from the registry:
 | `vfs-stress` | none | none | none | `pr` | [`test/vfs/stress-known.yaml`](../../test/vfs/stress-known.yaml) |
 | `adapter-conformance` | none | none | none | `pr` | [`test/adapter/known.yaml`](../../test/adapter/known.yaml) |
 | `pjdfstest` | NFS | `badger`, `badger-s3` | nfs: `3`, `4`, `4.1` | `pr` | [`test/posix/known.yaml`](../../test/posix/known.yaml) |
-| `xfstests` | NFS | `badger` | none | `manual` | [`test/xfstests/known.yaml`](../../test/xfstests/known.yaml) |
+| `xfstests` | NFS | `badger` | none | `merge` | [`test/xfstests/known.yaml`](../../test/xfstests/known.yaml) |
 | `pynfs` | NFS | `badger`, `badger-s3` | minor: `0`, `1` | `pr` | [`test/nfs-conformance/pynfs/known.yaml`](../../test/nfs-conformance/pynfs/known.yaml) |
 | `pynfs/knfsd` | NFS | none | minor: `0`, `1` | `manual` | [`test/nfs-conformance/pynfs/known.yaml`](../../test/nfs-conformance/pynfs/known.yaml) |
 | `pynfs/minor-2` | NFS | `badger` | minor: `2` | `pr` | [`test/nfs-conformance/pynfs/known.yaml`](../../test/nfs-conformance/pynfs/known.yaml) |
@@ -1031,8 +1031,8 @@ test codes and grading: [`test/nfs-conformance/pynfs/README.md`](../../test/nfs-
 
 xfstests's filesystem checks for operations the protocol suites do not reach: `SEEK_HOLE` and
 `SEEK_DATA`, `copy_file_range`, `FICLONE`, hole punching, extended attributes and an NFSv4 ACL,
-plus `fsstress` and `fsx`. It runs on demand (`manual`) initially over NFSv4.2, mounting its test
-and scratch exports as two subdirectories of the fixture's share.
+plus `fsstress` and `fsx`. It runs at the `merge` tier over NFSv4.2, mounting its test and scratch
+exports as two subdirectories of the fixture's share.
 
 ```bash
 test/harness/bin/dt run xfstests              # every selected test

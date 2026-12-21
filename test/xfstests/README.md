@@ -7,9 +7,8 @@ complements `pjdfstest` (POSIX syscall semantics) and `pynfs` (NFSv4 protocol
 state) without overlapping either.
 
 It is registered in [`test/suites.yaml`](../../test/suites.yaml) as the
-`xfstests` suite and runs on demand (`tier: manual`) initially, so a new
-selection or a slow upstream test cannot block pull requests while the set
-settles. Run it through `dt`:
+`xfstests` suite with `tier: merge`, so it runs after each merge to `develop`
+and nightly, without gating pull requests. Run it through `dt`:
 
 ```bash
 test/harness/bin/dt run xfstests                    # every selected test

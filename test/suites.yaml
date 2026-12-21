@@ -915,7 +915,7 @@ suites:
     timeout: { test: 15m, cell: 20m }   # a cell takes about 5 minutes: a hung one stops at 20, not the default hour
   xfstests:
     format: junit
-    # decision: manual, so a new selection or a slow upstream test gates no pull request.
+    # decision: merge, so regressions show on develop and nightly without gating pull requests.
     cmd: test/xfstests/run.sh {tools}/xfstests {test}
     tests: test/xfstests/tests.txt
     env:
@@ -926,7 +926,7 @@ suites:
       MOUNT_DIR: "{mount}"
       NFS_MOUNT_OPTIONS: "-o vers=4.2,port={nfs-port}"
       RESULT_BASE: "{out}"
-    tier: manual
+    tier: merge
     needs: [linux, root, nfs-client]
     fixture:
       profile: badger
