@@ -428,7 +428,8 @@ pkg/metadata/kvstore/
   shards.go, shares.go    T19.6  the shard's journal identity, written at creation
   lifecycle.go            T19.6  Tags' journals, ShareJournals, RecordJournal's rewrite; T19.8 AcknowledgeLoss, LossAcknowledged, ConsumeLossAck, Reinitialised, ClearReinitialised, the marker write
   versions.go             T19.9  Existence.Versions
-  kvstoretest/            T19.1, T19.2, T19.6, T19.8, T19.9  each view's rows over every backend
+  kvstoretest/            T19.1, T19.2, T19.6, T19.8  each view's rows over every backend
+  metadatatest/versions.go T19.9  Existence.Versions' rows over every backend
 pkg/engine/
   deps.go                 T19.3  Refs, Handle.MarkOffloaded; T19.6 Lifecycle.ShareJournals; T19.8 Lifecycle's four acknowledgement calls, `LossAcknowledged`, `ConsumeLossAck`, `Reinitialised` and `ClearReinitialised`; T19.10 Handle.DropOlder, Journal.Reconciled
   reseed.go               T19.3  the reseed walk; T19.4 the asked-first queue and the gates
@@ -743,7 +744,7 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
   entity.FileID, off, n int64) (runs []entity.VersionRun, size int64, applied entity.JournalVersion, err error)` in `kvstore`, with
   `entity.VersionRun` as RFC 6 §10.1 writes it, a second fold over the scan `Covering` already makes
   of refs, overwrite records, holes and unfinished removals, reporting the highest version per run
-  instead of masking, and its `kvstoretest` rows. Consumed by T19.10.
+  instead of masking, and its `metadatatest` rows. Consumed by T19.10.
 - **Acceptance criteria:**
   - Each run reports the highest of its overwrite record, the covering live ref's `newest`, a committed
     hole, a removal not done and the removal floor; a file with no `File` record and no removal not done is `ErrStale` (RFC 6 §10.1).
