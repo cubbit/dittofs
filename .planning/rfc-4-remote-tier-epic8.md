@@ -197,14 +197,20 @@ limit and the idle connections sized the same, E4's T4.2 test (its R44).
   connections; it was not taken, since E4's T4.2 test already shows the client never opens more
   than its caps allow. Prior art: none found.
 - **D5. R6's 1,000 opens run through the checked `Open`, at the smallest block target.** Each open
-  runs E5's capability check, whose put integrity proof puts the largest encoded block at most twice (E5's
-  D6) but runs once per client: every later open on the client takes the kept proof. So on the one
-  client R6 expects, a run sends the large proof once, about 2 MiB at RFC 13's floor of 1 MiB, and
-  each open runs only the check's later steps, a few small objects. The row still sets the block
-  target to that floor and runs the opens `clientLimit` at a time, so that a regression to a client
-  per store, which proves on every client, costs about 2 GiB of check puts rather than about
-  130 GiB at the defaults, and fails on R6's count rather than on the run's timeout. Never fewer
-  stores: the row's 1,000 is the RFC's. Prior art: none needed.
+  runs E5's capability check, whose put integrity proof puts the largest encoded block at most twice
+  (E5's D6) but runs once per client: every later open on the client takes the kept proof. So on the
+  one client R6 expects, a run sends the large proof once: two puts of the put limit, the largest
+  encoded block at the format's largest block target whatever the configured one (RFC 4 §4.1), about
+  65 MiB each at the defaults, so about 130 MiB under a checksum; and each open runs only the
+  check's later steps, a few small objects. This holds once the holding builds the client with
+  `pool.PutLimit` as its `MaxBlockSize`, as §4.1 requires. The row sets the block target to RFC 13's
+  floor, 1 MiB, so the blocks D4's load puts beforehand stay small; it does not shrink the proof. It
+  runs the opens `clientLimit` at a time, so no open waits inside the client behind another's
+  connection. A regression to a client per store proves on every client, about 128 GiB of check puts
+  over the run, so the row opens two stores one after the other first and reads the holding's client
+  count, stopping the run if it is not one, before the rest open: the regression fails on R6's count
+  after two proofs, long before the package's timeout. Never fewer stores: the row's 1,000 is the RFC's.
+  Prior art: none needed.
 
 - **D6. Two probe slots, one per direction.** RFC 4 §4.10 counted one for the probe. RFC 3 §2.8
   probes each `ProbeKey` in both directions, the RFC 3 plan's epic 5 runs one probe loop per
@@ -280,12 +286,14 @@ docs/guide/configuration.md       T8.1  one line in the remote store section
     configuration by at most the limit plus 2, and 1,000 requests spread one per store over all
     1,000 stores grow it by at most the limit plus 2 again (R2, R6).
 - **Tests:** in `integration`, at the holding and the scraped metric (D4): a holding that builds a
-  client per store fails the client count, and its connections grow by about one per store, past
-  the bound (R2, R6); a limit other than `clientLimit`'s fails the equality. If LocalStack does not
+  client per store fails the client count, read after the first two opens (D5), and its
+  connections grow by about one per store, past the bound (R2, R6); a limit other than
+  `clientLimit`'s fails the equality. If LocalStack does not
   keep connections, the first run's precondition fails and says so, rather than letting the second
   pass. No double: LocalStack 4.13.1, the checked `Open`, and E7's recorder over a test registry.
 - **Rules:** rule 8: no fault transport, since neither half of the row needs a fault. If the run's
-  wall time shows in `integration`, the remedy is D5's, never a smaller row.
+  wall time shows in `integration`, it is D5's one proof and 1,000 opens' small steps; never a
+  smaller row.
 
 ## 7. Order of work
 
