@@ -10,12 +10,13 @@ import (
 	"github.com/cubbit/dittofs/internal/prof"
 )
 
-// "§2.9 fair by worker-time", its worker-time half: two flows on one store,
-// kept backlogged, both uploading blocks an eighth of the largest, one flow's
-// link four times as long per byte as the other's. The worker-time each was
-// credited stays within one quantum, and the slow flow moves about a quarter
-// of the other's bytes. A scheduler charging bytes gives the slow flow four
-// times the workers.
+// Two flows on one store, kept backlogged, both uploading blocks an eighth of
+// the largest, one flow's link four times as long per byte as the other's. It
+// asserts the worker-time each was credited stays within one quantum, and logs
+// that the slow flow moves about a quarter of the other's bytes. A scheduler
+// charging bytes gives the slow flow four times the workers. With blocks this
+// small a turn ends at the cap before it spends its quantum, which accounts for
+// at least part of the gap, and the row fails.
 func TestFairWorkerTimePerFlow(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	const slowBy = 4
