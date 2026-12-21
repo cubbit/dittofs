@@ -1380,8 +1380,9 @@ func TestDestroyCarriesARefusedRecallBesideACarriedOne(t *testing.T) {
 }
 
 // raceRounds is how many times TestRefusalRacingDestroyIsCarriedOnce races a
-// refusal against a session's end: the take this guards lost the call within
-// ten rounds when it was two steps.
+// refusal against a session's end: enough that, on more than one CPU, the
+// refusal lands inside the session's end's take of the channel's calls many
+// times over.
 const raceRounds = 3000
 
 // A recall the client refuses at the RPC level while DESTROY_SESSION ends its
@@ -1389,7 +1390,14 @@ const raceRounds = 3000
 // carried to the client's next back channel exactly once: refused before the
 // session's end takes its calls, or in flight when it does, never lost between
 // the two (RFC 8881 sections 2.10.6.2 and 18.37.3).
+//
+// The two goroutines race only when they run at once, so on one CPU the test
+// cannot reach the take's middle and is skipped rather than passed.
 func TestRefusalRacingDestroyIsCarriedOnce(t *testing.T) {
+	if runtime.GOMAXPROCS(0) < 2 {
+		t.Skip("the refusal and the session's end race only on more than one CPU; GOMAXPROCS is 1")
+	}
+
 	for round := range raceRounds {
 		reg, _ := registry(t, 1<<20)
 		sess := mustCreate(t, reg, 7, Spec{
