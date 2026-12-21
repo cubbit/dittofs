@@ -26,8 +26,13 @@ import (
 // AckResult.Dropped lists every file the call dropped an extent of, with the
 // extents, so the caller can report what the acknowledgement took; on an
 // error it lists what dropped before the error, for those losses stay. An
-// extent an earlier call already took — a corrupt read, or a failed try of
-// this acknowledgement — is that call's to report and is not listed again.
+// extent whose own loss record answered the error is listed by no call: its
+// loss record and loss event are its trace. An extent an earlier call on
+// this journal already took — a corrupt read, or a failed try of this
+// acknowledgement — is that call's to report and is not listed again; a
+// retry through AcknowledgeUnreadable, whose failed try closed its journal,
+// may list again what that try listed, so the caller merges its answers by
+// file, each extent once (RFC 23 section 3.3).
 //
 // Before any share attaches — the call a resume runs before the shares
 // attach — the loss records draw on the open reserve and are deferred past
@@ -46,7 +51,9 @@ import (
 // segment is retired too, its readable records carried forward, and
 // AckResult.Unnamed is set, for any held record may be content the part
 // superseded and it may have held a hold. On a journal Open opened every
-// unread range is named, and Unnamed stays unset.
+// unread range is named, and Unnamed stays unset. Unnamed is set on an error
+// answer too, a refusal before anything dropped included, so the caller
+// judges the held extents whatever the call answered.
 func (j *Journal) Acknowledge(ctx context.Context, ranges []SegmentRange) (AckResult, error) {
 	if j.core == nil {
 		return AckResult{}, ErrNotImplemented
