@@ -23,6 +23,9 @@ import (
 // target drops every extent its file holds from a record of a lower content
 // version, and a forget every extent of its tag. A file whose dropped extent
 // lies at or below a live hold mark is named in AckResult.HoldFiles.
+// AckResult.Dropped lists every file the call dropped an extent of, with the
+// extents, so the caller can report what the acknowledgement took; on an
+// error it lists what dropped before the error, for those losses stay.
 //
 // Before any share attaches — the call a resume runs before the shares
 // attach — the loss records draw on the open reserve and are deferred past

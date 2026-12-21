@@ -61,7 +61,7 @@ func (c *Core) Acknowledge(ctx context.Context, ranges []core.SegmentRange, atOp
 		return core.AckResult{}, ro
 	}
 	a := ackRun{c: c, atOpen: atOpen, holdFiles: map[core.FileID]bool{}, holders: map[core.SegmentID]bool{},
-		streams: map[int]bool{}}
+		streams: map[int]bool{}, dropped: map[core.FileID][]core.Extent{}}
 	var segs []core.SegmentID
 	// Each acknowledged record's segment is pinned before the record stops
 	// holding it, and stays pinned until every segment holding a deferred
@@ -85,7 +85,7 @@ func (c *Core) Acknowledge(ctx context.Context, ranges []core.SegmentRange, atOp
 	defer unpin()
 	for _, ref := range c.ackRefs(ranges) {
 		if err := ctx.Err(); err != nil {
-			return core.AckResult{}, err
+			return a.result(), err
 		}
 		if err := a.record(ctx, ref); err != nil {
 			return a.result(), err
@@ -160,11 +160,13 @@ func overlaps(a, b core.SegmentRange) bool {
 }
 
 // ackRun is one acknowledgement's running state: the files it names in
-// HoldFiles and the segments holding a piece whose loss it deferred.
+// HoldFiles, the extents it dropped per file, and the segments holding a
+// piece whose loss it deferred.
 type ackRun struct {
 	c         *Core
 	atOpen    bool
 	holdFiles map[core.FileID]bool
+	dropped   map[core.FileID][]core.Extent
 	holders   map[core.SegmentID]bool
 	// streams are the streams this run has appended a record on: each
 	// stream's first record may roll onto a spare, so the run waits for the
@@ -188,11 +190,18 @@ func (a *ackRun) result() core.AckResult {
 	for f := range a.holdFiles {
 		r.HoldFiles = append(r.HoldFiles, f)
 	}
-	slices.SortFunc(r.HoldFiles, func(x, y core.FileID) int {
-		xb, yb := x.Bytes(), y.Bytes()
-		return slices.Compare(xb[:], yb[:])
-	})
+	slices.SortFunc(r.HoldFiles, compareFiles)
+	for f, ext := range a.dropped {
+		r.Dropped = append(r.Dropped, core.AckDrop{File: f, Extents: ext})
+	}
+	slices.SortFunc(r.Dropped, func(x, y core.AckDrop) int { return compareFiles(x.File, y.File) })
 	return r
+}
+
+// compareFiles orders files by their identifier's bytes.
+func compareFiles(x, y core.FileID) int {
+	xb, yb := x.Bytes(), y.Bytes()
+	return slices.Compare(xb[:], yb[:])
 }
 
 // record runs step 1 for one unread record by its kind.
@@ -361,6 +370,9 @@ func (a *ackRun) dropHeld(ctx context.Context, id core.FileID, pieces []index.Pi
 			}
 			return err
 		}
+		// The loss record is synced: the extent is dropped whether or not
+		// the index cut below succeeds, so it is reported either way.
+		a.dropped[id] = append(a.dropped[id], p.Extent)
 		unlock := c.domains.Lock(id)
 		hd, _, err := c.index.LoseSuperseded(id, p.Extent, p.Version, p.Seq)
 		c.Account(hd)

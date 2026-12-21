@@ -62,6 +62,17 @@ func wantAcknowledgedLoss(t *testing.T, fixture *assembledJournal, j *Journal, h
 	wantRetired(t, fixture, 2)
 }
 
+// wantAckDropped checks that an acknowledgement's result lists exactly want as
+// the files it dropped extents of, with those extents.
+func wantAckDropped(t *testing.T, res AckResult, want ...AckDrop) {
+	t.Helper()
+	if !slices.EqualFunc(res.Dropped, want, func(a, b AckDrop) bool {
+		return a.File == b.File && slices.Equal(a.Extents, b.Extents)
+	}) {
+		t.Fatalf("AckResult.Dropped = %+v, want %+v", res.Dropped, want)
+	}
+}
+
 // An unread synced write the operator acknowledges on a serving journal reads
 // as lost, never as the write it replaced, through a loss record of reason
 // acknowledged that carries the synced flag, and its segment is retired
@@ -85,6 +96,7 @@ func TestAcknowledgeTurnsAnUnreadWriteIntoALoss(t *testing.T) {
 	if len(res.HoldFiles) != 0 || res.Unnamed {
 		t.Fatalf("Acknowledge answered %+v, want no hold file and nothing unnamed", res)
 	}
+	wantAckDropped(t, res, AckDrop{File: fileOf(1), Extents: []Extent{{Off: 0, Len: 16}}})
 	var ev *LossEvent
 	for _, l := range j.Losses() {
 		if l.File == fileOf(1) {
@@ -124,6 +136,7 @@ func TestAcknowledgeUnreadableRetiresBeforeItReturns(t *testing.T) {
 	if len(res.HoldFiles) != 0 || res.Unnamed {
 		t.Fatalf("AcknowledgeUnreadable answered %+v, want no hold file and nothing unnamed", res)
 	}
+	wantAckDropped(t, res, AckDrop{File: fileOf(1), Extents: []Extent{{Off: 0, Len: 16}}})
 	j, err := Open(context.Background(), fixture.dir, Version{}, fixture.id, nil, fixture.opts(nil)...)
 	if err != nil {
 		t.Fatalf("the plain open after the acknowledgement: %v", err)
@@ -145,7 +158,7 @@ func TestAcknowledgeOfAReadableRangeDropsNothing(t *testing.T) {
 	withLimit(t, j)
 	h := shareOf(t, j, 1)
 	res, err := j.Acknowledge(t.Context(), segmentTwo)
-	if err != nil || len(res.HoldFiles) != 0 {
+	if err != nil || len(res.HoldFiles) != 0 || len(res.Dropped) != 0 {
 		t.Fatalf("Acknowledge of a readable range = %+v, %v, want nothing", res, err)
 	}
 	p := make([]byte, 16)
@@ -417,6 +430,7 @@ func TestAcknowledgeAnUnreadTruncateDropsOlderContent(t *testing.T) {
 	if len(res.HoldFiles) != 0 {
 		t.Fatalf("Acknowledge named hold files %v, want none: no hold mark covers the file", res.HoldFiles)
 	}
+	wantAckDropped(t, res, AckDrop{File: fileOf(1), Extents: []Extent{{Off: 0, Len: 8}}})
 	check := func(j *Journal, h *Handle) {
 		t.Helper()
 		if got, missing := readBytes(t, h, fileOf(1), 0, 8); len(missing) != 1 || !bytes.Equal(got, bytes.Repeat([]byte{0xED}, 8)) {
