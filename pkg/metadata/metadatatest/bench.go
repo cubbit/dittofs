@@ -384,9 +384,9 @@ func benchOffload(b *testing.B, open Opener, n int) {
 	_, file, _ := h.Parse()
 	nsID := shareNamespace(b, f.s, f.share.ID)
 	seq := uint64(0)
-	commit := func(round int, base int64) {
+	commit := func(round uint64, base int64) {
 		seq++
-		f.commitBlock(b, nsID, file, seq, base, entity.VersionOf(uint64(round)+1))
+		f.commitBlock(b, nsID, file, seq, base, entity.VersionOf(round+1))
 	}
 	for i := 0; i < n; i += benchPer {
 		commit(0, int64(i)*benchMiB)
@@ -394,9 +394,11 @@ func benchOffload(b *testing.B, open Opener, n int) {
 	var l latencies
 	f.c.Take()
 	b.ResetTimer()
+	round := uint64(0)
 	for i := range b.N {
 		base := int64((i*benchPer)%max(n, benchPer)) * benchMiB
-		timed(&l, func() { commit(i+1, base) })
+		round++
+		timed(&l, func() { commit(round, base) })
 	}
 	b.StopTimer()
 	l.report(b)
