@@ -1378,3 +1378,66 @@ func TestDestroyCarriesARefusedRecallBesideACarriedOne(t *testing.T) {
 		})
 	}
 }
+
+// raceRounds is how many times TestRefusalRacingDestroyIsCarriedOnce races a
+// refusal against a session's end: the take this guards lost the call within
+// ten rounds when it was two steps.
+const raceRounds = 3000
+
+// A recall the client refuses at the RPC level while DESTROY_SESSION ends its
+// session, the two applied concurrently as a connection's records are, is
+// carried to the client's next back channel exactly once: refused before the
+// session's end takes its calls, or in flight when it does, never lost between
+// the two (RFC 8881 sections 2.10.6.2 and 18.37.3).
+func TestRefusalRacingDestroyIsCarriedOnce(t *testing.T) {
+	for round := range raceRounds {
+		reg, _ := registry(t, 1<<20)
+		sess := mustCreate(t, reg, 7, Spec{
+			Fore:     ask(1, 4<<10, 0, 1),
+			Back:     ask(2, 4<<10, 0, 1),
+			Callback: sysCallback(),
+		})
+
+		one := &core.Conn{}
+		if err := sess.Back.Bind(one, new(Bound)); err != nil {
+			t.Fatalf("round %d: Bind answered %v, want nil", round, err)
+		}
+
+		if err := sess.Back.Send(context.Background(), []cb.Argop{recallOf(1)}); err != nil {
+			t.Fatalf("round %d: Send answered %v, want it sent", round, err)
+		}
+
+		sess.Back.mu.Lock()
+		xid := sess.Back.tab[0].call.xid
+		sess.Back.mu.Unlock()
+
+		var wg sync.WaitGroup
+
+		start := make(chan struct{})
+
+		wg.Go(func() {
+			<-start
+			sess.Back.Reply(one, wire.Reply{XID: xid, Stat: wire.AcceptSystemErr})
+		})
+		wg.Go(func() {
+			<-start
+			reg.Destroy(context.Background(), sess.ID)
+		})
+
+		close(start)
+		wg.Wait()
+
+		sess.lim.carried.mu.Lock()
+
+		var got []byte
+		for _, c := range sess.lim.carried.calls {
+			got = append(got, c.op.Recall.Stateid.Other[0])
+		}
+
+		sess.lim.carried.mu.Unlock()
+
+		if want := []byte{1}; !bytes.Equal(got, want) {
+			t.Fatalf("round %d: the client carries recalls %v, want %v", round, got, want)
+		}
+	}
+}

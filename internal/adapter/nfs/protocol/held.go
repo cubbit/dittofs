@@ -229,8 +229,10 @@ func (b *BackChannel) takeHeldLocked() []carriedCall {
 // then those heldLocked takes, under one hold of the channel's mutex. An
 // answer applied concurrently, which moves a call in flight to the refused
 // calls, lands wholly before or after the take, so the call is taken once,
-// as one or the other, and never falls between the two. The caller holds the
-// client's back-channel lock.
+// as one or the other, and never falls between the two. The refused calls are
+// taken first: the held take retires every slot it empties, which can leave
+// the channel silent, and a silent channel's refused calls are dropped. The
+// caller holds the client's back-channel lock.
 func (b *BackChannel) endedLocked() []carriedCall {
 	b.mu.Lock()
 
