@@ -81,6 +81,8 @@ mkdir -p "$WRAP"
 printf '#!/bin/sh\nexec env GOTOOLCHAIN="$AB_TC" "%s" "$@"\n' "$AB_REALGO" >"$WRAP/go"
 chmod +x "$WRAP/go"
 
+# dump: the tail of every log of the run that failed, since the job's log is all the submitter sees.
+dump() { local f; for f in "$RES"/*.log "$RES"/*/*.log; do test -s "$f" || continue; echo "== $f"; tail -40 "$f"; done; }
 secret() { od -An -N16 -tx1 /dev/urandom | tr -d ' \n'; }
 export DEVELOP=HEAD RUN="$WORK/run" DIR="$PERF_MNT/dittofs-nfs" PERF_USER
 cleanup() { "$HERE/night.sh" stop dittofs-nfs >/dev/null 2>&1 || true; }
@@ -102,7 +104,7 @@ for r in $(seq "$ROUNDS"); do
         rm -rf "${PERF_DATA:?}/dittofs-nfs" "$RUN"
         timeout 300 fstrim -v "$PERF_DATA" >>"$OUT/ab.log" 2>&1 || true
         log "round $r: $tc: start"
-        timeout 420 "$HERE/night.sh" start dittofs-nfs >"$RES/start.log" 2>&1 || { log "start failed"; tail -20 "$RES/start.log"; exit 1; }
+        timeout 420 bash -x "$HERE/night.sh" start dittofs-nfs >"$RES/start.log" 2>&1 || { log "start failed"; dump; exit 1; }
         log "round $r: $tc: matrix"
         MATRIX_DIRECT=yes RW_LIST="read write" BS_LIST="4k 64k" THREADS_LIST="1 8" \
             timeout 2400 "$HERE/night.sh" matrix >"$RES/matrix.log" 2>&1 || log "matrix failed"
