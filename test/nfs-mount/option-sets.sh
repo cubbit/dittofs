@@ -23,7 +23,7 @@
 
 # option_set_names — every set, in the order the manifest lists them.
 option_set_names() {
-    printf '%s\n' default v3 v4.0 v4.1 v4.1-noac v4.1-smallio
+    printf '%s\n' default v3 v3-rdirplus v3-nordirplus v4.0 v4.1 v4.1-noac v4.1-smallio
 }
 
 # option_set_opts NAME — the mount options for NAME, without the port. Fails
@@ -32,6 +32,12 @@ option_set_opts() {
     case "$1" in
     default) echo "" ;;
     v3) echo "vers=3,tcp,mountproto=tcp" ;;
+    # v3's default rdirplus lets the client choose READDIRPLUS or plain READDIR
+    # per listing, so neither is tested on purpose there. rdirplus=force (Linux
+    # 6.15 and later) sends every listing over READDIRPLUS; nordirplus sends
+    # every one over plain READDIR.
+    v3-rdirplus) echo "vers=3,tcp,mountproto=tcp,rdirplus=force" ;;
+    v3-nordirplus) echo "vers=3,tcp,mountproto=tcp,nordirplus" ;;
     v4.0) echo "vers=4.0" ;;
     v4.1) echo "vers=4.1" ;;
     v4.1-noac) echo "vers=4.1,noac" ;;

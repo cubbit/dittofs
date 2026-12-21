@@ -1097,10 +1097,18 @@ suites:
       mount-options:
         - default: ""                   # none: the kernel negotiates NFSv4.2 against DittoFS
         - v3: vers=3,tcp,mountproto=tcp
+        - v3-rdirplus: vers=3,tcp,mountproto=tcp,rdirplus=force   # every listing over READDIRPLUS
+        - v3-nordirplus: vers=3,tcp,mountproto=tcp,nordirplus     # every listing over plain READDIR
         - v4.0: vers=4.0
         - v4.1: vers=4.1
         - v4.1-noac: vers=4.1,noac
         - v4.1-smallio: vers=4.1,rsize=32768,wsize=32768
+    # decision: the two READDIR sets run after a merge and nightly, not on a pull request: plain
+    # v3 already lists over both operations on every pull request, at the client's choice, so
+    # they add the forced path of each at four more cells. Move them to pr once a READDIR
+    # change has to be caught before it merges.
+    select:
+      pr: { mount-options: [default, v3, v4.0, v4.1, v4.1-noac, v4.1-smallio] }
     fixture:
       profile: "{profile}"
       nfs: { options: "{mount-options}" }    # mounted at {mount}, at the version vers= gives
@@ -1125,6 +1133,8 @@ suites:
       mount-options:
         - default: { nfs: "4.2", mtopts: hard }
         - v3: { nfs: "3", mtopts: "hard,tcp,mountproto=tcp" }
+        - v3-rdirplus: { nfs: "3", mtopts: "hard,tcp,mountproto=tcp,rdirplus=force" }
+        - v3-nordirplus: { nfs: "3", mtopts: "hard,tcp,mountproto=tcp,nordirplus" }
         - v4.0: { nfs: "4.0", mtopts: hard }
         - v4.1: { nfs: "4.1", mtopts: hard }
         - v4.1-noac: { nfs: "4.1", mtopts: "hard,noac" }

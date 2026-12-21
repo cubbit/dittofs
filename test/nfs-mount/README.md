@@ -25,6 +25,8 @@ keeps the same sets in [`option-sets.sh`](option-sets.sh).
 |---|---|---|
 | `default` | none | what a plain `mount -t nfs` negotiates: NFSv4.2 against DittoFS (nfstest names it explicitly) |
 | `v3` | `vers=3,tcp,mountproto=tcp` | — |
+| `v3-rdirplus` | `v3` + `rdirplus=force` | every listing over READDIRPLUS (Linux 6.15 and later); not on pull requests |
+| `v3-nordirplus` | `v3` + `nordirplus` | every listing over plain READDIR; not on pull requests |
 | `v4.0` | `vers=4.0` | — |
 | `v4.1` | `vers=4.1` | — |
 | `v4.1-noac` | `v4.1` + `noac` | no attribute caching |
@@ -94,7 +96,8 @@ exception, not a whole subtest.
 ## Running
 
 In CI both run through `dt` in `.github/workflows/tests.yml`, on `badger`: cthon04 on every pull
-request, after a merge and nightly, six short cells, and nfstest nightly, because a v4 cell takes
+request, after a merge and nightly, six short cells, two more after a merge and nightly for the
+READDIR sets, and nfstest nightly, because a v4 cell takes
 tens of minutes. Their `badger-s3` cells, the production profile, stay off until the node composes
 a remote store a share's blocks can reach.
 

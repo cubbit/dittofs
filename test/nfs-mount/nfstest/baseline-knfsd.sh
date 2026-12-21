@@ -95,7 +95,7 @@ done
 tables() {
     local d="$SCRIPT_DIR" overlays
     case "$1" in
-        v3) overlays="$d/KNOWN_FAILURES_V3.md" ;;
+        v3 | v3-rdirplus | v3-nordirplus) overlays="$d/KNOWN_FAILURES_V3.md" ;;
         v4.0) overlays="$d/KNOWN_FAILURES_V4.md:$d/KNOWN_FAILURES_V40.md" ;;
         default | v4.1 | v4.1-noac | v4.1-smallio) overlays="$d/KNOWN_FAILURES_V4.md" ;;
         *) return 1 ;;
