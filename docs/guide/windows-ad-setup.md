@@ -314,9 +314,11 @@ grant decides, and `none` refuses the user; with no grant of its own, its
 groups' grants decide. To remove one:
 `dfsctl grant remove archive --directory 'CORP\Engineering'`.
 
-A user with no `uidNumber` in AD gets a UID from `identity.id_range`
-(`1000000` to `1999999999` by default), which DittoFS keeps. You do not need to
-add POSIX attributes to your AD users.
+A user with no `uidNumber` in AD gets the UID SSSD's ID mapping
+(`ldap_id_mapping = True`) gives its SID, so Linux clients running SSSD with its
+defaults show the same owners; DittoFS keeps it. You do not need to add POSIX
+attributes to your AD users. If your clients changed SSSD's ID-mapping ranges, see
+[How the IDs meet your clients' uids](identity.md#how-the-ids-meet-your-clients-uids).
 
 ---
 
