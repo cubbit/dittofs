@@ -372,13 +372,12 @@ of §15.4's decision block is R23.
   precedent that runs there.
 - **D8, B9 is adapted twice.** It runs through `vfs.Service` over the composition, not
   through SMB: the write path from the service down is the same, and no adapter exists in
-  this part. And its snapshot-cut run is left to RFC 12 (§1.2). The held-append run stays: the
-  journal's seam has `Seam.HoldFirst(t, kit.OpWrite, name)`, which stops the first matching
-  call at storage while every later one passes, until `Release`. A hold waits on no clock, so
-  the run releases it from a real timer after 100 ms, which suits a benchmark that measures
-  real time, and arms a new `HoldFirst` for each cycle. The benchmark composition (D12) has no seam, so
-  this run wraps the journal's storage in a pass-through that holds only that write (§9
-  point 6).
+  this part. And its snapshot-cut run is left to RFC 12 (§1.2). The held-append run stays: the benchmark
+  composition (D12) has no seam, so the run wraps the journal's storage in the kit's `HoldFS`, which
+  holds the appender's write while every other passes (§9 point 6). A hold waits on no clock, so the run releases
+  each one from a real timer after 100 ms, which suits a benchmark that measures real time. Its
+  baseline is a run beside the same append, never held, over the same storage, since the journal does
+  not condition its spares over a storage not its own. Its target is withdrawn (R22).
 - **D9, the baselines.** T10.5 records, after a warm-up, the soak's goroutines, descriptors
   and live heap (`prof.Descriptors`, `prof.LiveHeap`) at the end of the first and the last
   iteration of a seed, and takes the growth tolerated from the measured value plus headroom,
@@ -452,7 +451,7 @@ internal/vfs/integration/
   benchcompose_test.go                     T10.2           the benchmark composition (D12), behind engine_bench
   bench_b5_test.go                         T10.2           B5, behind engine_bench
   bench_b7_test.go                         T10.2           B7
-  bench_b9_test.go                         T10.2           B9, three runs
+  bench_b9_test.go                         T10.2           B9, four runs
   baseline.txt                             T10.5           the baseline run's benchmark lines, the input of benchstat
 ```
 
@@ -545,12 +544,11 @@ internal/vfs/integration/
   a `testing.B` (D6) over that composition; each aligns its writers with a barrier so that a
   burst of concurrent `fsync`s is the calls made between two barriers, and counts `Update`s
   and, through `txnRecord`, the committed transactions across the burst, and reads `Stats().GroupCommitSplits` across it. B7 also counts the
-  `Update`s of its own `chmod` storm in a window with no `fsync` and subtracts them, so the count it bounds is the engine's (D12). B9 has three
-  runs: stable writes, the same with unstable writes and one flush per second, and stable
-  writes with one unrelated append held in flight for 100 ms by `Seam.HoldFirst` on the
-  stream's write, released from a timer (D8); the benchmark composition has no seam, so the
-  held run wraps the journal's storage in a pass-through that holds only that write (§9
-  point 6). The `engine-bench` entry in
+  `Update`s of its own `chmod` storm in a window with no `fsync` and subtracts them, so the count it bounds is the engine's (D12). B9 has four
+  runs: stable writes, the same with unstable writes and one flush per second, the same stable
+  writes beside an unrelated append every 100 ms that is never held, and those writes with each
+  such append held in flight for 100 ms by the kit's `HoldFS` over the journal's storage (D8),
+  released from a timer. The held run is reported with no target (R22). The `engine-bench` entry in
   `test/suites.yaml` (`tier: manual`, no `metrics:`, both tags, no `-race`, D10, the tag in
   the `go vet -tags=` line); `dt docs`. Each result line carries the commit, box, system and
   concurrency of R26.
@@ -752,13 +750,11 @@ of one another and can be open at once.
    which carries the lines as `output` events. T10.2 settles the step that extracts them to
    a file in the run's output directory, and checks that `dt` grades a failed `b.Fatalf` in a
    benchmark as a failure.
-6. **B9's held-append run: what the hold shows.** `HoldFirst` stops the first write on the
-   stream's segment and lets the rest pass; that the other writers' stable writes then wait
-   on the journal's proof of sync (RFC 1 §3.1) is the behaviour the run measures. If the
-   hold does not reach the stream's write the way the run needs, T10.2 moves the run to the
-   second part with a note on the benchmark. The benchmark composition has no seam (D12), so
-   the hold is a pass-through over the journal's storage that stops only the matching write;
-   whether the journal's storage option takes such a wrapper is T10.2's first check.
+6. **B9's held-append run: what the hold shows.** The kit's `HoldFS` stops the appender's write on
+   the stream and lets the rest pass; that the other writers' stable writes then wait
+   on the journal's proof of sync (RFC 1 §3.1) is the behaviour the run measures, and the run
+   is reported with no target (R22). The benchmark composition has no seam (D12), so the
+   hold is the kit's `HoldFS`, a pass-through over the journal's storage, taken through the journal's storage option.
 7. **Where RFC 29 §4.10's `benchstat` step stores its baseline.** It decides where
    `baseline.txt` lives and how a run reaches it, so T10.5's `baseline.txt` waits on it. T10.5
    writes the file and its header (R26) and places it where the step says; until the step
