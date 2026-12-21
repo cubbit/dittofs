@@ -1442,9 +1442,9 @@ under the target, and K1's nights spread by at most 1.4% at one `Target`. The pl
 repeated whenever the search's speed can move against BLAKE3's: a change to `NextBoundary`'s
 loop, a new toolchain or `blake3` version (the weekly dependency update can bring one unasked),
 or a new reference box. Should a planted run pass K1, a check that needs no timing replaces it:
-the chunk starts 64 bytes into a page, so the 64 bytes before `Min` begin a readable page and
-every byte before them lies in pages that cannot be read, and `NextBoundary` is called with a
-fault turned into a panic, so any read there fails on any box.
+the chunk is placed so that the 64 bytes before `Min` begin a readable page, whatever the
+box's page size, and every byte before them lies in pages that cannot be read, and
+`NextBoundary` is called with a fault turned into a panic, so any read there fails on any box.
 
 ### 10.5 Performance targets
 

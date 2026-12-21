@@ -365,8 +365,8 @@ until it does.
    finds it once; a rerun draws another seed and passes, so a retry or a
    quarantine files the bug as flakiness and loses the only input that shows it.
 2. **Performance is tracked, and a regression past 10% needs a recorded
-   decision.** The harness's "tracked, not gated" stands, but for a ratio target
-   settled on the reference box; the decision —
+   decision.** The harness's "tracked, not gated" stands, except for a ratio target
+   settled on the reference box, which gates the night; the decision —
    fixed, or accepted with its reason beside the result — is what keeps a slow
    drift from becoming the baseline unnoticed ([Test tiers](#Test%20tiers)).
 3. **An xfstests suite.** [RFC 21](rfc-21-nfs.md) relies on it for the
