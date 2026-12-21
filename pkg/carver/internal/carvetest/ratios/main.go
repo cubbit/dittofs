@@ -29,9 +29,9 @@ import (
 // moves both medians alike, and its drift cancels on average, not pass by
 // pass. A ratio cannot see a regression that slows BLAKE3 and Cut
 // together, a backing losing its assembly path or a toolchain regression: each
-// night's speed.txt in the cell's results on the host keeps the absolute rates,
-// where a row more than 10 % worse than the last reference-box result is read,
-// by hand.
+// night's speed.txt in the cell's results on the host keeps the absolute rates
+// for 30 days, and RFC 2 §10.5's table keeps the reference box's baseline; a
+// row more than 10 % worse than that baseline is read, by hand.
 const (
 	k1OverBLAKE3 = 0.30 // Search's rate over BLAKE3's, in BenchmarkNextBoundary
 	k2OverBLAKE3 = 0.21 // Random's rate over BLAKE3's, in BenchmarkCut
@@ -182,10 +182,26 @@ func check(m map[string]float64, goarch string, targets []int, record bool) []st
 			if !ok1 || !ok2 {
 				continue // named absent above
 			}
+			if !(den > 0) {
+				failed = append(failed, fmt.Sprintf("%s at Target %d: %s's rate is %g MB/s, so there is no ratio", r.k, t, r.den, den))
+				continue
+			}
 			if got := num / den; !(got >= r.min) {
-				failed = append(failed, fmt.Sprintf("%s at Target %d: %s is %.3g of %s's rate, want at least %g", r.k, t, r.num, got, r.den, r.min))
+				failed = append(failed, fmt.Sprintf("%s at Target %d: %s is %s of %s's rate, want at least %g", r.k, t, r.num, under(got, r.min), r.den, r.min))
 			}
 		}
 	}
 	return failed
+}
+
+// under prints a ratio that missed target to three significant figures, or to
+// as many more as it takes to read below target, so a miss never prints as the
+// target itself.
+func under(got, target float64) string {
+	for p := 3; ; p++ {
+		s := strconv.FormatFloat(got, 'g', p, 64)
+		if v, _ := strconv.ParseFloat(s, 64); v < target || p >= 17 {
+			return s
+		}
+	}
 }

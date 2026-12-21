@@ -101,6 +101,17 @@ func TestCheck(t *testing.T) {
 			want: []string{"K3 at Target 262144: BenchmarkCut/262144/Zeros is 0.73 of BenchmarkCut/262144/Random's rate, want at least 0.74"},
 		},
 		{
+			// 0.2996 at three significant figures is 0.3, the target.
+			name: "K1 a little under its target", goarch: "amd64",
+			edit: set("BenchmarkNextBoundary/65536/Search", 599.2),
+			want: []string{"K1 at Target 65536: BenchmarkNextBoundary/65536/Search is 0.2996 of BenchmarkNextBoundary/65536/BLAKE3's rate, want at least 0.3"},
+		},
+		{
+			name: "a BLAKE3 rate of 0", goarch: "amd64",
+			edit: set("BenchmarkNextBoundary/65536/BLAKE3", 0),
+			want: []string{"K1 at Target 65536: BenchmarkNextBoundary/65536/BLAKE3's rate is 0 MB/s, so there is no ratio"},
+		},
+		{
 			name: "K1 exactly at its target", goarch: "amd64",
 			edit: set("BenchmarkNextBoundary/65536/Search", 600),
 		},
