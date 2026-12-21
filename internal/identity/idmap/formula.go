@@ -1,0 +1,133 @@
+package idmap
+
+import (
+	"errors"
+	"strconv"
+	"strings"
+)
+
+// SSSD's values: the hash seed, the secondary slices mapped per domain
+// (ldap_idmap_helper_table_size), and the highest range_max, since SSSD reads
+// ldap_idmap_range_min and ldap_idmap_range_max as signed ints.
+const (
+	sssdSeed           = 0xdeadbeef
+	maxSecondarySlices = 10
+	maxRangeMax        = 1<<31 - 1
+)
+
+// A domain SID SSSD maps: "S-1-5-21-" and exactly three sub-authorities.
+const (
+	domainPrefix         = "S-1-5-21-"
+	domainSubAuthorities = 3
+)
+
+// Range is the sssd source's span: [Min, Max) cut into slices of Size.
+type Range struct{ Min, Max, Size uint64 }
+
+// Valid refuses a span SSSD refuses, naming the setting: range_size 0,
+// range_max at or below range_min, a span smaller than one slice, or a
+// range_max above 2^31 - 1.
+func (r Range) Valid() error {
+	switch {
+	case r.Size == 0:
+		return errors.New("range_size is 0")
+	case r.Max <= r.Min:
+		return errors.New("range_max is not above range_min")
+	case r.Max-r.Min < r.Size:
+		return errors.New("range_max - range_min is below range_size")
+	case r.Max > maxRangeMax:
+		return errors.New("range_max is above 2147483647")
+	}
+	return nil
+}
+
+// Slices is N = (Max-Min)/Size; IDs past the last whole slice are never given.
+// r is Valid.
+func (r Range) Slices() uint64 { return (r.Max - r.Min) / r.Size }
+
+// Contains reports whether Min <= n < Max.
+func (r Range) Contains(n uint32) bool { return r.Min <= uint64(n) && uint64(n) < r.Max }
+
+// Key is a slice key: Domain alone (First 0, the primary) or Domain-First (k = 1..10).
+type Key struct {
+	Domain string
+	First  uint64
+}
+
+// String is the key as SSSD hashes it: the domain, then "-" and First for a
+// secondary slice.
+func (k Key) String() string {
+	if k.First == 0 {
+		return k.Domain
+	}
+	return k.Domain + "-" + strconv.FormatUint(k.First, 10)
+}
+
+// KeyOf is the key of RID rid in domain; false when k = rid/Size is above 10.
+//
+// decision: a RID past 10 secondary slices gets no key, although SSSD's
+// get_range makes a slice for it on demand. Which slice that is depends on the
+// order the client met such RIDs, which no server can reproduce, so callers
+// allocate an ID and never fall back to another key. Overturned if SSSD makes
+// those slices independent of request order.
+func KeyOf(domain string, rid uint32, size uint64) (Key, bool) {
+	k := uint64(rid) / size
+	if k > maxSecondarySlices {
+		return Key{}, false
+	}
+	return Key{Domain: domain, First: k * size}, true
+}
+
+// HashSlice is Murmur3(key, sssdSeed) % n. n is a Valid range's Slices, never 0.
+func HashSlice(key string, n uint64) uint64 { return uint64(Murmur3([]byte(key), sssdSeed)) % n }
+
+// FormulaID is Min + slice*Size + (rid - First). r is Valid, slice is below
+// r.Slices(), and rid is a RID of key k (First <= rid < First+Size), so the ID
+// is below r.Max, at most 2^31 - 1.
+func FormulaID(r Range, slice uint64, k Key, rid uint32) uint32 {
+	return uint32(r.Min + slice*r.Size + (uint64(rid) - k.First)) //nolint:gosec // below r.Max, at most 2^31 - 1, as above
+}
+
+// CanonicalSID reports whether s is a domain SID SSSD maps, "S-1-5-21-" and
+// three sub-authorities, in its canonical text: decimal, no leading zero, each
+// below 2^32. That text is the one keys are hashed in. It is stricter than
+// SSSD's own parse, which also takes a sign, a leading zero or an empty last
+// part: a directory never writes those, so refusing them costs nothing.
+func CanonicalSID(s string) bool {
+	rest, ok := strings.CutPrefix(s, domainPrefix)
+	if !ok {
+		return false
+	}
+	parts := strings.Split(rest, "-")
+	if len(parts) != domainSubAuthorities {
+		return false
+	}
+	for _, p := range parts {
+		if _, ok := canonicalUint32(p); !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// DomainRID splits a SID of a domain SSSD maps, "S-1-5-21-a-b-c-RID" in
+// canonical text, into its domain part and its RID.
+func DomainRID(s string) (domain string, rid uint32, ok bool) {
+	i := strings.LastIndexByte(s, '-')
+	if i < 0 || !CanonicalSID(s[:i]) {
+		return "", 0, false
+	}
+	if rid, ok = canonicalUint32(s[i+1:]); !ok {
+		return "", 0, false
+	}
+	return s[:i], rid, true
+}
+
+// canonicalUint32 parses p as a 32-bit decimal with no sign and no leading zero.
+func canonicalUint32(p string) (uint32, bool) {
+	v, err := strconv.ParseUint(p, 10, 32)
+	if err != nil || strconv.FormatUint(v, 10) != p {
+		return 0, false
+	}
+	return uint32(v), true
+}
