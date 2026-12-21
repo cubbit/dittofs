@@ -14,7 +14,7 @@ import (
 const StepsPerPlan = 12
 
 // LatestGen is the newest generator version, the default.
-const LatestGen = 8
+const LatestGen = 9
 
 // Generate returns round's plan for a protocol and generator version.
 //
@@ -31,7 +31,10 @@ const LatestGen = 8
 // the NFS version per epoch; SMB plans are unchanged from version 5. Version 7
 // adds the remaining NFSv3 client options (retrans, actimeo, acreg, acdir).
 // Version 8 adds the server-side squash mode and limits squash=all NFS rounds
-// to the root-owned roots.
+// to the root-owned roots. Version 9 adds NFSv4.2 to the NFS version domain
+// and draws the v4.2-only operations (xattrs, fallocate, clone) when an epoch
+// mounts with vers=4.2 (adding a vers value can move an epoch among 4.0, 4.1
+// and 4.2, but never adds a v4.2 op to a non-4.2 round).
 func Generate(proto string, gen int, round uint64) (*Plan, error) {
 	pr, err := ProtocolFor(proto)
 	if err != nil {
@@ -54,6 +57,8 @@ func Generate(proto string, gen int, round uint64) (*Plan, error) {
 		return genV7(pr, round), nil
 	case 8:
 		return genV8(pr, round), nil
+	case 9:
+		return genV9(pr, round), nil
 	}
 	return nil, fmt.Errorf("unknown generator version %d", gen)
 }
@@ -131,6 +136,15 @@ func genV6(pr *Protocol, round uint64) *Plan {
 	return p
 }
 
+// genV9 draws gen 8's steps and options with the v4.2 version value and the
+// gated v4.2 operations.
+func genV9(pr *Protocol, round uint64) *Plan {
+	opts := drawMountOptions(pr, 9, round)
+	p := genSteps(pr, 9, round, pr.OpsFor(9, opts), opts)
+	p.MountOptions = opts
+	return p
+}
+
 // drawMountOptions draws 0 to 3 deviations from the fixed set, from a stream
 // separate from the plan's, so drawing them never moves a step. A quarter of
 // the epochs keep the fixed set, which keeps the baseline exercised. An
@@ -170,7 +184,7 @@ func drawMountOptions(pr *Protocol, gen int, round uint64) map[string]string {
 		var vals []MountValue
 		var ws []float64
 		for _, mv := range o.Values {
-			if mv.V == o.Default {
+			if mv.V == o.Default || mv.Since > gen {
 				continue
 			}
 			vals = append(vals, mv)

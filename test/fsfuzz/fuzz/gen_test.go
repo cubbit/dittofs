@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -201,6 +202,100 @@ func TestGeneratorV6IsFrozen(t *testing.T) {
 		}
 		if got := hex.EncodeToString(h.Sum(nil)); got != pin {
 			t.Errorf("%s generator 6 changed: hash %s, pinned %s", proto, got, pin)
+		}
+	}
+}
+
+// Version 9 is fixed too: NFS adds the v4.2 version value and the
+// v4.2-only operations.
+func TestGeneratorV9IsFrozen(t *testing.T) {
+	want := map[string]string{
+		"smb": "PENDING",
+		"nfs": "PENDING",
+	}
+	for proto, pin := range want {
+		h := sha256.New()
+		for round := uint64(1); round <= 2000; round++ {
+			p, err := Generate(proto, 9, round)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.Write([]byte(p.Format()))
+		}
+		if got := hex.EncodeToString(h.Sum(nil)); got != pin {
+			t.Errorf("%s generator 9 changed: hash %s, pinned %s", proto, got, pin)
+		}
+	}
+}
+
+// Generator 9 draws the v4.2-only operations only under vers=4.2, and draws
+// each of them at least once.
+func TestGeneratorV9DrawsV42Ops(t *testing.T) {
+	v42Only := map[string]bool{
+		"fallocate": true, "setxattr": true, "getxattr": true,
+		"listxattr": true, "removexattr": true, "ficlone_range": true,
+	}
+	seen := map[string]bool{}
+	for round := uint64(1); round <= 20000; round++ {
+		p, err := Generate("nfs", 9, round)
+		if err != nil {
+			t.Fatal(err)
+		}
+		eff := nfsProtocol.Effective(p.MountOptions)
+		vers := eff["vers"]
+		if vers == "4.2" {
+			seen["vers=4.2"] = true
+		}
+		for _, s := range p.Steps {
+			if v42Only[s.Op] {
+				if vers != "4.2" {
+					t.Fatalf("round %d: %s drawn under vers=%s", round, s.Op, vers)
+				}
+				seen[s.Op] = true
+			}
+		}
+	}
+	for _, want := range []string{"vers=4.2", "fallocate", "setxattr", "getxattr", "listxattr", "removexattr", "ficlone_range"} {
+		if !seen[want] {
+			t.Errorf("20000 rounds never drew %s", want)
+		}
+	}
+}
+
+// Where the effective version is not 4.2, generator 9's steps, tree and root
+// are generator 8's: a v4.2-only difference can never change a v3 plan.
+func TestGeneratorV9KeepsV8StepsWithoutV42(t *testing.T) {
+	for round := uint64(1); round <= 5000; round++ {
+		p9, err := Generate("nfs", 9, round)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if nfsProtocol.Effective(p9.MountOptions)["vers"] == "4.2" {
+			continue
+		}
+		p8, err := Generate("nfs", 8, round)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p9.Root != p8.Root || !reflect.DeepEqual(p8.Tree, p9.Tree) || stepsText(p9) != stepsText(p8) {
+			t.Fatalf("round %d: gen 9 differs from gen 8 without vers=4.2:\n%s\n---\n%s", round, stepsText(p8), stepsText(p9))
+		}
+	}
+}
+
+// Generator 9 changes no SMB step or option: its new behaviour is NFS-only.
+func TestGeneratorV9KeepsSMBV8(t *testing.T) {
+	for round := uint64(1); round <= 5000; round++ {
+		p8, err := Generate("smb", 8, round)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p9, err := Generate("smb", 9, round)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stepsText(p8) != stepsText(p9) || !maps.Equal(p8.MountOptions, p9.MountOptions) {
+			t.Fatalf("round %d: SMB gen 9 differs from gen 8", round)
 		}
 	}
 }

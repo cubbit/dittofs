@@ -30,7 +30,7 @@ import (
 type Config struct {
 	State  string // state directory
 	Dut    string // ref: a second export; dfs: the share dt started
-	Vers   string // 3, 4.0 or 4.1
+	Vers   string // 3, 4.0, 4.1 or 4.2
 	Server string // dfs: the NFS server dt started
 	Port   string // dfs: its NFS port
 	Export string // dfs: its export path
@@ -626,13 +626,13 @@ func exportSpec(path string) string { return refIP + ":" + path }
 
 func validVers(vers string) error {
 	switch vers {
-	case "3", "4.0", "4.1":
+	case "3", "4.0", "4.1", "4.2":
 		return nil
 	}
-	return fmt.Errorf("--vers %q: want 3, 4.0 or 4.1", vers)
+	return fmt.Errorf("--vers %q: want 3, 4.0, 4.1 or 4.2", vers)
 }
 
-func isV4(vers string) bool { return vers == "4.0" || vers == "4.1" }
+func isV4(vers string) bool { return vers == "4.0" || vers == "4.1" || vers == "4.2" }
 
 func rpcVersion(vers string) string {
 	if isV4(vers) {
@@ -644,10 +644,10 @@ func rpcVersion(vers string) string {
 // nfsdWant names the versions rpc.nfsd should enable for a run.
 //
 // decision: every start enables every version the fixture supports, because a
-// generator 6 epoch may draw any of them. The run's base version
+// generator 6+ epoch may draw any of them. The run's base version
 // must be among them; a missing v4 minor only makes v4 epochs not run.
 func nfsdWant() []string {
-	return []string{"3", "4.0", "4.1"}
+	return []string{"3", "4.0", "4.1", "4.2"}
 }
 
 // nfsdEnabled reports whether /proc/fs/nfsd/versions lists vers enabled.
@@ -1028,7 +1028,7 @@ func (c Config) exportAndStart(ctx context.Context) error {
 			return err
 		}
 	}
-	if nfsdEnabled(afterList, "4.0") || nfsdEnabled(afterList, "4.1") {
+	if nfsdEnabled(afterList, "4.0") || nfsdEnabled(afterList, "4.1") || nfsdEnabled(afterList, "4.2") {
 		if err := waitGrace(ctx); err != nil {
 			if !isV4(c.Vers) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 				if c.Log != nil {

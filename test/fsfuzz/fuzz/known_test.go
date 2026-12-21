@@ -97,8 +97,11 @@ func TestKnownWhereNFSScopesVers(t *testing.T) {
 	if err := load("vers: \"4.1\""); err != nil {
 		t.Errorf("vers=4.1 where refused: %v", err)
 	}
-	if err := load("vers: \"4.2\""); err == nil {
-		t.Error("vers=4.2 where accepted")
+	if err := load("vers: \"4.2\""); err != nil {
+		t.Errorf("vers=4.2 where refused: %v", err)
+	}
+	if err := load("vers: \"4.3\""); err == nil {
+		t.Error("vers=4.3 where accepted")
 	}
 	pr, _ := ProtocolFor("nfs")
 	eff := pr.EffectiveOn(map[string]string{"vers": "4.1"}, nil)

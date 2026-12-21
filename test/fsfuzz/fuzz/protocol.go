@@ -52,6 +52,9 @@ type MountValue struct {
 	Drop []string
 	Add  []string
 	W    float64
+	// Since is the first generator version that may draw this value. Zero
+	// means it predates the versioned tables.
+	Since int
 }
 
 // MountOption is one drawable client mount option.
@@ -265,10 +268,10 @@ var smbProtocol = Protocol{
 	MountOptions: smbMountOptions,
 }
 
-// nfsProtocol is what the Linux NFS client over NFSv3, v4.0 and v4.1 can
-// express. Operations that need NFSv4.2 (xattrs, ALLOCATE, clone) and the SMB
-// security-descriptor and DOS-attribute calls are left out, so a plan for NFS
-// never draws them.
+// nfsProtocol is what the Linux NFS client over NFSv3, v4.0, v4.1 and v4.2
+// can express. Operations that need NFSv4.2 (xattrs, ALLOCATE, clone) are
+// gated to a v4.2 mount from generator 9; the SMB security-descriptor and
+// DOS-attribute calls are left out, so a plan for NFS never draws them.
 var nfsProtocol = Protocol{
 	Name: "nfs",
 	Ops: []WeightedChoice[string]{
@@ -296,6 +299,19 @@ var nfsProtocol = Protocol{
 		{Op: WeightedChoice[string]{"symlink", 5}, Since: 5},
 		{Op: WeightedChoice[string]{"readlink", 3}, Since: 5},
 		{Op: WeightedChoice[string]{"mknod", 4}, Since: 5},
+		// NFSv4.2-only operations: the Linux client rejects them before
+		// reaching the server on older versions, so they are drawn only when
+		// the effective mount options name vers=4.2.
+		// decision: READ_PLUS is not plan-controllable. The kernel uses it for
+		// pread only when built with CONFIG_NFS_V4_2_READ_PLUS; there is no
+		// system call or mount option that selects it. Overturn if the client
+		// gains a way to force it.
+		{Op: WeightedChoice[string]{"fallocate", 6}, Since: 9, Needs: nfsV42},
+		{Op: WeightedChoice[string]{"setxattr", 3}, Since: 9, Needs: nfsV42},
+		{Op: WeightedChoice[string]{"getxattr", 2}, Since: 9, Needs: nfsV42},
+		{Op: WeightedChoice[string]{"listxattr", 2}, Since: 9, Needs: nfsV42},
+		{Op: WeightedChoice[string]{"removexattr", 2}, Since: 9, Needs: nfsV42},
+		{Op: WeightedChoice[string]{"ficlone_range", 2}, Since: 9, Needs: nfsV42},
 	},
 	NodeTypes:    append(append([]string(nil), NodeTypes...), "sock", "chr", "blk"),
 	MountOptions: nfsMountOptions,
@@ -304,15 +320,16 @@ var nfsProtocol = Protocol{
 // nfsMountOptions are the client options a round may draw.
 //
 // decision: vers is drawn from generator 6 among the versions the fixture
-// serves: 3, 4.0 and 4.1. 3 stays the default (and the fixture base at gen 6),
-// so the existing matrix and tests stay on v3 unless an epoch draws v4.0 or
-// v4.1. The suite's matrix is therefore the base version, not the drawn one.
+// serves: 3, 4.0 and 4.1, and from generator 9 also 4.2. 3 stays the default
+// (and the fixture base at gen 6+), so the existing matrix and tests stay on
+// v3 unless an epoch draws v4.0, v4.1 or v4.2. The suite's matrix is therefore
+// the base version, not the drawn one.
 // decision: sec stays sys: the fixture has no Kerberos.
 // decision: nolock and local_lock are not drawable: both answer locks in the
 // client, which would compare two local lock managers rather than the servers
 // (RFC 29, the `nfs` mount mapping).
 // decision: no v4-only option is drawn: the options above are valid on all
-// three versions, minorversion repeats vers, clientaddr is host plumbing, and
+// four versions, minorversion repeats vers, clientaddr is host plumbing, and
 // trunking/migration need several server addresses or fs_locations. Revisit
 // if a v4-only client behaviour becomes meaningful on one loopback server.
 // decision: proto=udp is not drawable: DittoFS serves NFS and MOUNT over TCP
@@ -384,6 +401,7 @@ var nfsMountOptions = []MountOption{
 		{V: "3", Drop: []string{"vers"}, Add: []string{"vers=3"}, W: 1},
 		{V: "4.0", Drop: []string{"vers"}, Add: []string{"vers=4.0"}, W: 1},
 		{V: "4.1", Drop: []string{"vers"}, Add: []string{"vers=4.1"}, W: 1},
+		{V: "4.2", Drop: []string{"vers"}, Add: []string{"vers=4.2"}, W: 1, Since: 9},
 	}},
 	{Name: "retrans", Default: "2", Since: 7, Values: []MountValue{
 		{V: "2", Drop: []string{"retrans"}, Add: []string{"retrans=2"}, W: 1},
@@ -416,6 +434,9 @@ var nfsMountOptions = []MountOption{
 		{V: "all", W: 1},
 	}},
 }
+
+// nfsV42 reports whether the effective mount options name NFSv4.2.
+func nfsV42(eff map[string]string) bool { return eff["vers"] == "4.2" }
 
 // RootSpec is an NFS round root: a mode and the owner and group that hold
 // it. The numbers are the fixture's AUTH_SYS uids and gids.

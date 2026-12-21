@@ -8,6 +8,8 @@ import (
 	"math"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 // Creating a link or a node changes its parent's attributes and makes the
@@ -339,5 +341,44 @@ func TestDirectorySizeNoteOnNFS(t *testing.T) {
 		if d, _ := c.compare(s, stat(tc.refSize, tc.typ), stat(tc.dutSize, tc.typ)); d == nil || d.Sig != tc.want {
 			t.Errorf("%s: got %+v, want %s", tc.name, d, tc.want)
 		}
+	}
+}
+
+// On NFSv4.2 the comparer narrows a v4.2-only divergence to its class: an
+// ALLOCATE DittoFS refuses and a CLONE the reference cannot do; a COPY count
+// difference stays an ordinary divergence.
+func TestComparerV42Classes(t *testing.T) {
+	c := newComparer("nfs", "sd", testResolver(), map[string]string{"vers": "4.2"})
+	fallocate := Step{Op: "fallocate", Args: map[string]string{"mode": "0", "off": "0", "len": "1"}}
+	dv, _ := c.compare(fallocate, Reply{Errno: 0}, Reply{Errno: int(unix.EOPNOTSUPP)})
+	if dv == nil || dv.Sig != "fallocate:errno:allocate" {
+		t.Fatalf("allocate: %+v, want fallocate:errno:allocate", dv)
+	}
+	fallocate.Args["mode"] = "UNKNOWN_MODE"
+	dv, _ = c.compare(fallocate, Reply{Errno: 0}, Reply{Errno: int(unix.EOPNOTSUPP)})
+	if dv == nil || dv.Sig == "fallocate:errno:allocate" {
+		t.Fatalf("unknown mode: %+v, want a plain errno divergence", dv)
+	}
+	fallocate.Args["mode"] = "PUNCH_HOLE|KEEP_SIZE"
+	dv, _ = c.compare(fallocate, Reply{Errno: 0}, Reply{Errno: int(unix.EOPNOTSUPP)})
+	if dv == nil || dv.Sig == "fallocate:errno:allocate" {
+		t.Fatalf("punch hole: %+v, want a plain errno divergence", dv)
+	}
+	for _, mode := range []string{"KEEP_SIZE", "ZERO_RANGE", "ZERO_RANGE|KEEP_SIZE"} {
+		fallocate.Args["mode"] = mode
+		dv, _ = c.compare(fallocate, Reply{Errno: 0}, Reply{Errno: int(unix.EOPNOTSUPP)})
+		if dv == nil || dv.Sig != "fallocate:errno:allocate" {
+			t.Fatalf("%s: %+v, want fallocate:errno:allocate", mode, dv)
+		}
+	}
+	clone := Step{Op: "ficlone_range", Args: map[string]string{"slot": "h0", "slot2": "h1", "off": "0", "off2": "0", "len": "1"}}
+	dv, _ = c.compare(clone, Reply{Errno: int(unix.EOPNOTSUPP)}, Reply{Errno: 0})
+	if dv == nil || dv.Sig != "ficlone_range:errno:noreflink" {
+		t.Fatalf("clone: %+v, want ficlone_range:errno:noreflink", dv)
+	}
+	copyStep := Step{Op: "copy_file_range", Args: map[string]string{"slot": "h0", "slot2": "h1", "off": "0", "off2": "0", "len": "100"}}
+	dv, _ = c.compare(copyStep, Reply{Out: &Output{N: 40}}, Reply{Out: &Output{N: 100}})
+	if dv == nil || dv.Sig != "copy_file_range:count" {
+		t.Fatalf("short copy: %+v, want a count divergence", dv)
 	}
 }

@@ -16,7 +16,7 @@ import (
 )
 
 func TestMountOptions(t *testing.T) {
-	for _, vers := range []string{"3", "4.0", "4.1"} {
+	for _, vers := range []string{"3", "4.0", "4.1", "4.2"} {
 		o := MountOptions(vers, "", nil)
 		for _, want := range []string{"vers=" + vers, "sec=sys", "noac", "lookupcache=none", "sync", "nosuid", "nodev", "nosymfollow", "local_lock=none", "port=2049"} {
 			if !strings.Contains(o, want) {
@@ -48,7 +48,7 @@ func TestMountOptions(t *testing.T) {
 	if !strings.Contains(MountOptions("3", "", nil), "mountproto=tcp") {
 		t.Error("v3 should name the mount protocol")
 	}
-	for _, vers := range []string{"4.0", "4.1"} {
+	for _, vers := range []string{"4.0", "4.1", "4.2"} {
 		if strings.Contains(MountOptions(vers, "", nil), "mountproto=tcp") {
 			t.Errorf("%s: mountproto=tcp is v3-only, present in %s", vers, MountOptions(vers, "", nil))
 		}
@@ -65,12 +65,12 @@ func TestMountOptions(t *testing.T) {
 }
 
 func TestValidVers(t *testing.T) {
-	for _, vers := range []string{"3", "4.0", "4.1"} {
+	for _, vers := range []string{"3", "4.0", "4.1", "4.2"} {
 		if err := validVers(vers); err != nil {
 			t.Errorf("validVers(%q) = %v, want nil", vers, err)
 		}
 	}
-	for _, vers := range []string{"", "2", "4", "4.2", "5"} {
+	for _, vers := range []string{"", "2", "4", "4.3", "5"} {
 		if err := validVers(vers); err == nil {
 			t.Errorf("validVers(%q) = nil, want an error", vers)
 		}
@@ -78,7 +78,7 @@ func TestValidVers(t *testing.T) {
 }
 
 func TestRPCVersion(t *testing.T) {
-	for vers, want := range map[string]string{"3": "3", "4.0": "4", "4.1": "4"} {
+	for vers, want := range map[string]string{"3": "3", "4.0": "4", "4.1": "4", "4.2": "4"} {
 		if got := rpcVersion(vers); got != want {
 			t.Errorf("rpcVersion(%q) = %q, want %q", vers, got, want)
 		}
@@ -167,10 +167,10 @@ func TestWaitGraceFile(t *testing.T) {
 }
 
 func TestNFSDVersions(t *testing.T) {
-	for _, list := range []string{"+3 +4 +4.1\n", "-3 +4 +4.1 +4.2\n"} {
+	for _, list := range []string{"+3 +4 +4.1 +4.2\n", "-3 +4 +4.1 +4.2\n"} {
 		flags, missing := nfsdVersions(list, nfsdWant())
-		if len(missing) != 0 || strings.Join(flags, " ") != "-V 3 -V 4.0 -V 4.1" {
-			t.Errorf("%q: flags %v, missing %v, want -V 3 -V 4.0 -V 4.1", list, flags, missing)
+		if len(missing) != 0 || strings.Join(flags, " ") != "-V 3 -V 4.0 -V 4.1 -V 4.2" {
+			t.Errorf("%q: flags %v, missing %v, want -V 3 -V 4.0 -V 4.1 -V 4.2", list, flags, missing)
 		}
 	}
 	list := "+3 +4 +4.1\n"
@@ -550,8 +550,8 @@ func TestNFSDStartFlags(t *testing.T) {
 	if err != nil {
 		t.Fatalf("v3 base with no 4.1: %v", err)
 	}
-	if strings.Join(flags, " ") != "-V 3 -V 4.0" || strings.Join(missing, " ") != "4.1" {
-		t.Errorf("flags %v, missing %v; want -V 3 -V 4.0 and missing 4.1", flags, missing)
+	if strings.Join(flags, " ") != "-V 3 -V 4.0" || strings.Join(missing, " ") != "4.1 4.2" {
+		t.Errorf("flags %v, missing %v; want -V 3 -V 4.0 and missing 4.1 4.2", flags, missing)
 	}
 	if _, _, err := nfsdStartFlags(list, nfsdWant(), "4.1"); err == nil {
 		t.Error("missing base 4.1 did not refuse the start")
@@ -573,7 +573,7 @@ func TestNFSDWaitMajors(t *testing.T) {
 		}
 	}
 	flags, missing := nfsdVersions("+3 +4\n", nfsdWant())
-	if strings.Join(flags, " ") != "-V 3 -V 4.0" || strings.Join(missing, " ") != "4.1" {
-		t.Errorf("bare +4 listed 4.1: flags %v, missing %v", flags, missing)
+	if strings.Join(flags, " ") != "-V 3 -V 4.0" || strings.Join(missing, " ") != "4.1 4.2" {
+		t.Errorf("bare +4 listed 4.1 or 4.2: flags %v, missing %v", flags, missing)
 	}
 }
