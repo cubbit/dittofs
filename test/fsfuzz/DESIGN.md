@@ -418,8 +418,8 @@ DNS names of §3.1, never an address.
 `cifs.upcall`, which gets the service tickets, reads only the host's own `/etc/krb5.conf` and
 looks the calling uid up in the password database before it reads that uid's credential
 cache. Under `krb5` the fixture therefore changes the client host, and `fixture down` undoes
-each change: it writes `/etc/krb5.conf` only when the host has none, adds the servers' names
-in a marked block of `/etc/hosts`, and creates a system user per worker uid. Each worker's
+each change: it backs up and replaces `/etc/krb5.conf` for the fixture, adds the servers'
+names in a marked block of `/etc/hosts`, and creates a system user per worker uid. Each worker's
 ticket comes from its keytab through the domain controller's own `kinit`, so the client needs
 no Kerberos tools of its own; a credential cache is portable and is copied to the worker's.
 
@@ -482,10 +482,10 @@ translation of ownership agrees with the worker's identity. Every worker uid and
 `1..0xFFFFFFFE`: 0 is root, and both ends of the range are refused before a worker starts.
 The NFS fixture is the exception: its admin runs as uid 0 on purpose (`no_root_squash`).
 
-At start, each worker adds its own NTLM credential to its user keyring (`add_key` of type
-`logon`, description `cifs:a:<server address>`, payload `<DOMAIN\user>:<password>`, once per
-server), which is what `cifscreds add` does. Its first call on each mount then opens its
-session. Kerberos (`sec=krb5`) instead gives each worker a credential cache from the user's
+At start, each worker joins an anonymous session keyring and adds its own NTLM credential
+there (`add_key` of type `logon`, description `cifs:d:<domain>`, payload `<account>:<password>`),
+and pins itself to that OS thread so every request sees the keyring. Its first call on each
+mount then opens its session. Kerberos (`sec=krb5`) instead gives each worker a credential cache from the user's
 keytab, exported by the DC fixture (§3.1): the worker runs `kinit -k` into its own cache,
 `FILE:/tmp/krb5cc_<uid>`, which is where `cifs.upcall` looks for the calling uid's tickets.
 Root does the same as Administrator before mounting. A worker renews its ticket when it starts

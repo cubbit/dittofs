@@ -394,12 +394,32 @@ const (
 
 // hostKerberos makes the host's own Kerberos client able to reach the
 // fixture's realm, which cifs.upcall needs: it reads only /etc/krb5.conf and
-// resolves the servers' names, which must match their principals. It writes
-// /etc/krb5.conf only when the host has none, and the names in a marked
-// block of /etc/hosts; Down undoes both.
+// resolves the servers' names, which must match their principals. It backs up
+// and replaces /etc/krb5.conf for the fixture, and puts the names in a marked
+// block of /etc/hosts; Down restores both.
 func (c Config) hostKerberos() error {
-	if _, err := os.Stat(krb5Conf); errors.Is(err, os.ErrNotExist) {
-		conf := fmt.Sprintf(`[libdefaults]
+	orig := filepath.Join(c.State, "krb5.conf.orig")
+	created := filepath.Join(c.State, "created-krb5.conf")
+	if _, err := os.Stat(orig); errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Stat(created); errors.Is(err, os.ErrNotExist) {
+			if b, err := os.ReadFile(krb5Conf); err == nil {
+				if err := os.WriteFile(orig, b, 0o600); err != nil {
+					return err
+				}
+			} else if errors.Is(err, os.ErrNotExist) {
+				if err := os.WriteFile(created, nil, 0o644); err != nil {
+					return err
+				}
+			} else {
+				return err
+			}
+		} else if err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+	conf := fmt.Sprintf(`[libdefaults]
     default_realm = %[1]s
     dns_lookup_realm = false
     dns_lookup_kdc = false
@@ -412,12 +432,8 @@ func (c Config) hostKerberos() error {
     .dittofs.ad = %[1]s
     dittofs.ad = %[1]s
 `, realm, dcIP)
-		if err := os.WriteFile(krb5Conf, []byte(conf), 0o644); err != nil {
-			return err
-		}
-		if err := os.WriteFile(filepath.Join(c.State, "created-krb5.conf"), nil, 0o644); err != nil {
-			return err
-		}
+	if err := os.WriteFile(krb5Conf, []byte(conf), 0o644); err != nil {
+		return err
 	}
 	removeHostsBlock()
 	f, err := os.OpenFile("/etc/hosts", os.O_APPEND|os.O_WRONLY, 0)
@@ -477,7 +493,11 @@ func removeHostsBlock() {
 			out = append(out, line)
 		}
 	}
-	_ = os.WriteFile("/etc/hosts", []byte(strings.Join(out, "\n")), 0o644)
+	s := strings.Join(out, "\n")
+	if s != "" && !strings.HasSuffix(s, "\n") {
+		s += "\n"
+	}
+	_ = os.WriteFile("/etc/hosts", []byte(s), 0o644)
 }
 
 // Ticket gets a ticket for account with its keytab, using the domain
@@ -516,7 +536,10 @@ func Down(ctx context.Context, c Config) error {
 	} else if err != nil {
 		return err
 	}
-	if _, err := os.Stat(filepath.Join(c.State, "created-krb5.conf")); err == nil {
+	if b, err := os.ReadFile(filepath.Join(c.State, "krb5.conf.orig")); err == nil {
+		_ = os.WriteFile(krb5Conf, b, 0o644)
+		_ = os.Remove(filepath.Join(c.State, "krb5.conf.orig"))
+	} else if _, err := os.Stat(filepath.Join(c.State, "created-krb5.conf")); err == nil {
 		_ = os.Remove(krb5Conf)
 		_ = os.Remove(filepath.Join(c.State, "created-krb5.conf"))
 	}
