@@ -20,7 +20,8 @@ import (
 )
 
 // Bench runs the store's benchmarks against KVs from open: the namespace
-// targets of RFC 7 §12.4 and the offload commit of RFC 6 §11.3. Each reports
+// targets of RFC 7 §12.4, the offload commit of RFC 6 §11.3, and
+// Existence.Versions over a whole file as its refs grow. Each reports
 // p50 and p99 latency, since the targets are percentiles, and the records an
 // operation writes or reads, since the shape that matters is a cost that does
 // not grow with the directory or the file.
@@ -51,6 +52,9 @@ func Bench(b *testing.B, open Opener) {
 	}
 	for _, n := range sizes {
 		b.Run(fmt.Sprintf("OffloadCommit/refs=%d", n), func(b *testing.B) { benchOffload(b, open, n) })
+	}
+	for _, n := range sizes {
+		b.Run(fmt.Sprintf("Versions/refs=%d", n), func(b *testing.B) { benchVersions(b, open, n) })
 	}
 }
 
@@ -381,6 +385,62 @@ func benchOffload(b *testing.B, open Opener, n int) {
 	for i := range b.N {
 		base := int64((i*per)%max(n, per)) * mib
 		timed(&l, func() { commit(i+1, base) })
+	}
+	b.StopTimer()
+	l.report(b)
+	perOp(b, f.c.Take(), b.N)
+}
+
+// benchVersions times Existence.Versions over the whole of a file of n 1 MiB
+// refs, so its reads and time show how the call grows with the file.
+func benchVersions(b *testing.B, open Opener, n int) {
+	f := newBenchFS(b, open)
+	h := f.fill(b, f.root, 1)[0]
+	_, file, _ := h.Parse()
+	ctx := context.Background()
+	nsID := shareNamespace(b, f.s, f.share.ID)
+	const per = 64
+	const mib = 1 << 20
+	size := int64(n) * mib
+	v := entity.VersionOf(1)
+	failed, err := f.s.Existence().Commit(ctx, []metadata.PendingExistence{{Share: f.share.ID, File: file,
+		Ops: []metadata.PendingOp{{Kind: metadata.OpWrite, Version: v, Extent: entity.ExtentOf(0, size)}}}}, nil)
+	if err == nil {
+		err = failed[file]
+	}
+	if err != nil {
+		b.Fatal(err)
+	}
+	for blk := uint64(0); int(blk)*per < n; blk++ {
+		var name entity.BlockName
+		binary.BigEndian.PutUint64(name[24:], blk+1)
+		count := min(per, n-int(blk)*per)
+		chunks := make([]metadata.ChunkAt, count)
+		refs := make([]entity.ChunkRef, count)
+		for i := range count {
+			var hash entity.ChunkHash
+			binary.BigEndian.PutUint64(hash[24:], blk*per+uint64(i))
+			chunks[i] = metadata.ChunkAt{Hash: hash, Position: int64(i) * mib, Length: mib}
+			refs[i] = entity.ChunkRef{Offset: (int64(blk)*per + int64(i)) * mib, Length: mib, Chunk: hash, Oldest: v, Newest: v}
+		}
+		if err := f.s.Content().Intend(ctx, nsID, name, metadata.Intent{Domain: metadata.DomainShard}); err != nil {
+			b.Fatal(err)
+		}
+		if _, err := f.s.Content().Commit(ctx, metadata.BlockCommit{Namespace: nsID, Name: name, Size: int64(count) * mib, Chunks: chunks,
+			Files: []metadata.FileCommit{{Share: f.share.ID, File: file, Refs: refs}}}); err != nil {
+			b.Fatal(err)
+		}
+	}
+	var l latencies
+	f.c.Take()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		timed(&l, func() {
+			if _, _, _, err := f.s.Existence().Versions(ctx, f.share.ID, file, 0, size); err != nil {
+				b.Fatal(err)
+			}
+		})
 	}
 	b.StopTimer()
 	l.report(b)
