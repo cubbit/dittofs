@@ -223,7 +223,7 @@ func (r *reader) fetchOnce(ctx context.Context, g *blockFetch, want []remote.Chu
 		}
 	}
 	if ended == nil {
-		// The pool yields no context end after an error it already yielded.
+		// A flow may end short without an error once the context has ended.
 		ended = ctx.Err()
 	}
 	var out error // the fetch's outcome, which its span ends with

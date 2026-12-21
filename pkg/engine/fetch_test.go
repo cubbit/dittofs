@@ -803,6 +803,26 @@ func TestACorruptChunkIsNotFetchedAgain(t *testing.T) {
 	if len(asked) != 2 || len(asked[1]) != 1 || asked[1][0].Hash != [32]byte(at[1].Hash) {
 		t.Errorf("fetched %v, want a second fetch of the second chunk alone", asked)
 	}
+	if spans := r.spans.named("engine.fetch"); len(spans) != 2 || spans[1].err != nil {
+		t.Errorf("engine.fetch spans %+v, want two, the second ended clean", spans)
+	}
+}
+
+// A carved chunk before a lost one is fetched: the read answers its bytes
+// and lost at the second chunk's start.
+func TestACarvedPartBeforeALostOneIsFetched(t *testing.T) {
+	r := newRemote(t, rigOpts{})
+	f := r.x.Create(t, "then-lost")
+	r.exist(t, r.share.ID, f, 0, 8*kib)
+	c0 := payload(4*kib, 19)
+	r.carve(t, r.share.ID, f, [][]byte{c0}, cref{off: 0, n: 4 * kib})
+	block, at := r.carve(t, r.share.ID, f, [][]byte{payload(4*kib, 20)}, cref{off: 4 * kib, n: 4 * kib})
+	r.dropChunk(t, at[0].Hash, block)
+
+	dst := fill(8*kib, 0xFF)
+	if n, err := r.e.Read(t.Context(), r.share.ID, f, 0, dst); n != 4*kib || !errors.Is(err, vfserr.ErrLost) || !bytes.Equal(dst[:n], c0) {
+		t.Fatalf("Read = %d, %v; want the first chunk's 4 KiB and ErrLost", n, err)
+	}
 }
 
 // A destroyed material reads lost, never corrupt; an unavailable one reads

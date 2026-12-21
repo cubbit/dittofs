@@ -16,7 +16,8 @@ import (
 // A carved part is refused before any fetch when its span cannot be read
 // from its chunk: lost with no location; corrupt when its location names no
 // block or no bytes, has a negative field, overflows or passes its block, or
-// when its ref does not cover the part exactly or skips a negative count. A part a store answered right passes.
+// when its ref does not cover the part exactly or skips a negative count. A
+// part a store answered right passes.
 func TestPartErr(t *testing.T) {
 	const blockSize, n = 1 << 20, 4096
 	good := part{off: n, end: 2 * n, res: resCarved, sp: entity.Span{
