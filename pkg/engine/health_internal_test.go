@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/journal"
@@ -43,5 +44,28 @@ func TestStatsCloneCopiesJournalMaps(t *testing.T) {
 	}
 	if got := j.QueueEvents["dirty"]; got != 1 {
 		t.Errorf("record QueueEvents[dirty] = %d after editing the clone, want 1", got)
+	}
+}
+
+// TestUnreadRangeDetailNamesALengthOnlyWhenKnown holds that a condition's
+// detail gives a range's length only when the journal knows one: a range a
+// failed read marked carries none, and "for 0 bytes" would misreport it.
+func TestUnreadRangeDetailNamesALengthOnlyWhenKnown(t *testing.T) {
+	const (
+		seg = 3
+		off = 48
+	)
+	for _, tc := range []struct {
+		len  int64
+		want string
+	}{
+		{0, "segment 3 at 48; "},
+		{16, "segment 3 at 48 for 16 bytes; "},
+	} {
+		segs := []journal.SegmentInfo{{ID: seg, UnreadRanges: []journal.SegmentRange{{Off: off, Len: tc.len}}}}
+		got := unreadRangeConditions(segs, "dev", journal.JournalID{})
+		if len(got) != 1 || !strings.HasPrefix(got[0].c.Detail, tc.want) {
+			t.Errorf("unreadRangeConditions for a range of length %d = %+v, want one condition whose detail starts %q", tc.len, got, tc.want)
+		}
 	}
 }

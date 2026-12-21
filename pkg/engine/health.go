@@ -118,8 +118,12 @@ func unreadRangeConditions(segs []journal.SegmentInfo, dir string, id journal.Jo
 	ranges = ranges[:len(ranges)-unlisted]
 	out := make([]unreadRange, len(ranges))
 	for i, r := range ranges {
-		detail := fmt.Sprintf("segment %d at %d for %d bytes; reads of the files it holds fail until it reads or is acknowledged",
-			r.Segment, r.Off, r.Len)
+		// A range a failed read marked carries no length: the read learned none.
+		at := fmt.Sprintf("segment %d at %d", r.Segment, r.Off)
+		if r.Len > 0 {
+			at += fmt.Sprintf(" for %d bytes", r.Len)
+		}
+		detail := at + "; reads of the files it holds fail until it reads or is acknowledged"
 		if unlisted > 0 && i == len(ranges)-1 {
 			noun := "range"
 			if unlisted > 1 {

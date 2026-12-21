@@ -277,8 +277,9 @@ type SegmentInfo struct {
 
 	// Suspect reports that a read of the segment failed and has not read
 	// since, and UnreadRanges are the ranges that failed, each an offset and
-	// a length, in offset order. Both clear when a read of the range
-	// returns.
+	// a length, in offset order; the length is 0 when the failed read learned
+	// none, and the range then names the record at its offset. Both clear
+	// when a read of the range returns bytes that verify.
 	Suspect      bool
 	UnreadRanges []SegmentRange
 

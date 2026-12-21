@@ -26,6 +26,7 @@ func (c *Core) retryUnreadPass(ctx context.Context) time.Duration {
 	}
 	for _, ref := range due {
 		if ctx.Err() != nil {
+			// Due stamped the rest as tried; harmless, as only Close cancels.
 			break
 		}
 		switch {

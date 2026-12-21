@@ -99,10 +99,13 @@ type Ref struct {
 // again, leave the range unread and its segment suspect after a read
 // returned bytes, until the next access clears it. The set relies on its
 // caller never retiring a segment while a read of it is in flight and on
-// the next access following a concurrent failure. Upgrade to a mark
-// conditional on the segment still being live and on nothing having
-// cleared the range since the read started, once a caller exists that
-// retires or races on one.
+// the next access following a concurrent failure. The re-read worker has
+// the same window: its read clears a range on bytes alone and it marks the
+// range again when they do not verify, so an Acknowledge or a retire landing
+// between the two brings the range back until the next pass prunes it.
+// Upgrade to a mark conditional on the segment still being live and on
+// nothing having cleared the range since the read started, once a caller
+// exists that retires or races on one.
 type Set struct {
 	// decision: mu is a leaf: every critical section is map and counter
 	// work, and the read a Try makes runs with it released.
@@ -442,6 +445,11 @@ func (s *Set) PruneDead(seg core.SegmentID, offs []int64) {
 // now, stamping each as tried at now, so a periodic re-read reads a range
 // once per period whatever else reads it. next is Next's answer once the
 // ranges handed out are stamped.
+//
+// ponytail: Due and Next each walk the whole set under the mutex, about
+// three walks a re-read pass, which a set of a few unread ranges never
+// notices. Upgrade to a heap of ranges by due time once a profile shows a
+// pass holding the mutex against reads.
 func (s *Set) Due(now, every time.Duration) (due []Ref, next time.Duration) {
 	if s.suspect.Load() == 0 {
 		return nil, now + every
