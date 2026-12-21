@@ -1974,7 +1974,11 @@ their keys at their hashed slices, and is in collision when either judgement
 puts it there. `default_domain`'s primary is SSSD's
 `ldap_idmap_default_domain_sid`, which every client applies before it
 registers any other domain: it sits at slice 0 in both judgements, is never
-set aside and is never in collision.
+set aside and is never in collision. SSSD applies it only to a client whose
+idmap cache is empty, so a client that cached its mappings before
+`default_domain` was set keeps that domain on its hashed slice, and the rule
+fails open for it: an operator who sets or changes `default_domain` clears
+every client's SSSD cache.
 
 When `domains` is not empty and does not list the directory's domain, every
 key of it is in collision. A key in collision gives no ID: its principals get

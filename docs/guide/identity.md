@@ -267,7 +267,9 @@ reported until it is pinned too. A pin holds only while the clients keep the key
 they moved it: a client enrolled later, or whose SSSD cache was cleared, may place it
 elsewhere, so check one user again on such a client. Pin your clients'
 `ldap_idmap_default_domain_sid` with `default_domain`, never with a pin to slice 0: only
-`default_domain` tells DittoFS that every client puts that domain there first.
+`default_domain` tells DittoFS that every client puts that domain there first. SSSD
+applies that setting only to an empty cache, so when you set or change `default_domain`,
+clear the SSSD cache on every client (`sss_cache -E`, then restart `sssd`).
 
 Users DittoFS knew before their slice was reported keep the uid it gave them, which no
 client's uid now reaches, until you pin the slice and run `remap-ids`. Only users it
