@@ -275,8 +275,8 @@ subtasks come long after the epic issue.
   item=$(gh project item-add "$num" --owner "$owner" --url <issue-url> --format json --jq .id)
   gh project item-edit --project-id "$project" --id "$item" --field-id "$field" --number <man-days>
   ```
-  An epic issue's `Estimate` is cleared, once its subtask issues exist, with the same call and
-  `--clear` in place of `--number <man-days>`.
+  An epic issue's or a roadmap epic's `Estimate` is cleared when its last child issue is
+  created, with the same call and `--clear` in place of `--number <man-days>`.
 - **Blocked-by links**, created from the documents' dependencies (6.3, 6.4) and never
   written as a **Depends on:** line in the issue's body: an epic issue is blocked by other
   epic issues, a subtask issue by subtask issues, or by an epic issue when it waits on a
@@ -299,16 +299,20 @@ issues**, so they fill in epic by epic:
    `gh api "repos/$R/issues/<n>/dependencies/blocked_by" --jq '.[].number'` for each issue
    the pass touches.
 2. **This epic's subtasks.** For each subtask's **Depends on:** line in §6, link every
-   blocker whose issue exists: a subtask's issue, a whole epic's epic issue, a sync point as
+   blocker whose issue exists, except the epic's own blockers on its first subtask, which
+   stay implied (6.4): a subtask's issue, a whole epic's epic issue, a sync point as
    "Sync points" says. A blocker that is a subtask of an epic with no subtask issues yet is
    left unlinked and reported as pending: that epic's own pass links it, from the other
    side. Never stand its epic issue in for it, which would make the subtask wait on the
    whole epic.
-3. **The other epics' subtasks that wait on this one.** Search every merged epic document
-   for the ids of this epic's subtasks on its **Depends on:** lines
-   (`rg -n '\*\*Depends on:\*\*' .planning/rfc-<n>-*-epic*.md` finds the header line and each
-   subtask's; ids are written `T<e>.<n>`), and link each waiting subtask's issue, where it
-   exists, to this epic's new issue.
+3. **The other epics' subtasks that wait on this one.** In every merged epic document of
+   the plan, find what names this epic's subtasks: their ids (`rg -n 'T<e>\.<n>\b'
+   .planning/rfc-<n>-*-epic*.md`, which also finds an id on a **Depends on:** field's
+   wrapped lines) and every sync point whose §3 definition lists one of them, ranges
+   included (`S3`: T6.1–T6.4). Attribute each hit to the `### T<f>.<m>` heading above it,
+   keep those inside its **Depends on:** field (it runs to the next `**Field:**`, as
+   `epic-check.awk` reads it), and link that waiting subtask's issue, where it exists, to
+   the issue of the matching subtask of this epic.
 4. **The epic issue** keeps the epic-level links of 6.3; the pass does not remove them.
 5. **Report** the links added and those still pending, each with the epic whose issues it
    waits for.

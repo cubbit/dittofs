@@ -38,8 +38,8 @@ issue of a roadmap epic is created, the roadmap epic's `Estimate` is cleared; on
 subtask issue of an epic is created, the epic issue's `Estimate` is cleared. From then on the
 parent's size is the sum of its children, and an `Estimate` left beside them drifts from it
 (the burn-up's Process tab lists one). A roadmap epic's loose sub-issues (a deferral row, a
-follow-up) are not its epics: they carry their own `Estimate` beside the roadmap epic's
-until its epics exist. The commands are `epic-breakdown`'s `issues.md` 6.5.
+follow-up) are not its epics: they never clear its `Estimate`, and each keeps its own once
+sized (a deferral issue starts with none, `issues.md` 6.6). The commands are `epic-breakdown`'s `issues.md` 6.5.
 
 **Once an issue exists, it holds the figure.** A re-estimate changes the issue's `Estimate`,
 never a merged document: documents keep their first figures and are not revised to follow
@@ -117,12 +117,18 @@ it: once the plan's epic issues exist, the roadmap epic's `Estimate` is cleared.
    step owns (tests, CI wiring, fuzz targets, metrics, docs, per-platform variants), and the
    fixed epics every plan has (`rfc-to-epic-plan`, Step 2: the interfaces, the red e2e
    suite, the integration and the e2e-green epics). A part the RFC defers ("planned after",
-   `status: deferred`) is still sized, marked **provisional**, with the reason.
+   `status: deferred`) is still sized, marked **provisional**, with the reason; a
+   provisional piece says `provisional` in its name.
 3. **Add up with a script**, never by hand. Keep the table in a scratch file, one row per
-   piece (`| <step>.<n> | <piece> | <man-days> |`), and sum it:
+   piece (`| <step>.<n> | <piece> | <man-days> |`), and sum it. The script names every
+   figure that is not a plain multiple of 0.25 and exits 1, so fix those rows and run it
+   again:
    ```bash
-   awk -F'|' '/^\| *[0-9]+\.[0-9]+ *\|/{split($2,a,"."); s=a[1]+0; d[s]+=$4; t+=$4}
-     END{for(k in d) printf "step %s\t%g\n", k, d[k]; printf "TOTAL\t%g\n", t}' <table.md>
+   awk -F'|' '/^\| *[0-9]+\.[0-9]+ *\|/{
+       if ($4 !~ /^ *[0-9]+(\.(0|25|5|75))? *$/) { printf "bad figure, line %d:%s\n", NR, $4; bad=1 }
+       split($2,a,"."); s=a[1]+0; d[s]+=$4; t+=$4; if ($3 ~ /provisional/) p+=$4 }
+     END{ for (k in d) printf "step %s\t%g\n", k, d[k] | "sort -k2n"; close("sort -k2n")
+          printf "TOTAL\t%g\nWITHOUT PROVISIONAL\t%g\n", t, t-p; exit bad }' <table.md>
    ```
 
 No file is written to the repository: `docs/internals/estimates/` is gone, and nothing reads
