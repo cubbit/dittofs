@@ -747,6 +747,13 @@ pkg/syncer/
   the rest at `Stats`. RFC 3 §7.2's "§2.4 fetch resume" row. Each criterion, with the wrong design it
   catches: a retry from the first chunk (R9), a re-get that takes a token or retries a second time
   (R11), a past-the-end refusal re-got (R12), bytes counted after decoding (R33).
+- **As built (2026-12-21):** the resume lives on the flight (`rest`, `more`, `keepIndex` in
+  `flight.go`), and the shared loop asks it through a `more` hook beside `attempt`. A whole-block
+  fetch resumed from its index is a ranged get, so its later chunks decode under the block record's
+  census alone, not narrowed by the header's census as a whole read is (a `decision:` at
+  `keepIndex`); keeping the narrowing would need the header's census carried past the frozen
+  `remote.Meter`. Open for the user. A whole-block header or name refusal is `ErrCorrupt`, so it is
+  re-got once like a chunk (D9).
 
 ### T6.8 The Group A rows
 
