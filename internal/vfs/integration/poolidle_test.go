@@ -20,7 +20,7 @@ func awaitPoolIdle(
 	defer cancel()
 
 	if err := wait(ctx); err != nil {
-		return fmt.Errorf("journal spare pool not idle within %v: %w", bound, err)
+		return fmt.Errorf("wait for an idle journal spare pool, bounded at %v: %w", bound, err)
 	}
 
 	return nil

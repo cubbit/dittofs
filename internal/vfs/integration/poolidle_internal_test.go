@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,13 +19,13 @@ import (
 const poolIdleBackstop = time.Minute
 
 // busyPool opens a journal whose spare pool cannot go idle until the returned
-// hold is released: the pool's first create is parked at the seam before the
-// open, so its first make is in flight.
+// hold is released: the pool's first spare create is parked at the seam before
+// the open, so its first make is in flight.
 func busyPool(t *testing.T) (*journaltest.Fixture, *kit.Hold) {
 	t.Helper()
 
 	f := journaltest.NewBare(t)
-	held := f.Seam.HoldFirst(t, kit.OpCreate, "*")
+	held := f.Seam.HoldFirst(t, kit.OpCreate, "*.spare.tmp")
 	f.Reopen()
 
 	select {
@@ -37,32 +38,37 @@ func busyPool(t *testing.T) (*journaltest.Fixture, *kit.Hold) {
 }
 
 // TestAwaitPoolIdleWaitsForTheHeldMake fails a helper that returns before the
-// pool is idle: it may return only after the held make is released, and the
-// pool it answered for is then idle.
+// pool is idle: it may return only after the pool's wait has, which the held
+// make keeps waiting until it is released, and the pool it answered for is
+// then idle.
 func TestAwaitPoolIdleWaitsForTheHeldMake(t *testing.T) {
 	f, held := busyPool(t)
 
-	var released atomic.Bool
+	var returned atomic.Bool
 
 	type answer struct {
-		err          error
-		afterRelease bool
+		err       error
+		afterWait bool
 	}
 
 	answered := make(chan answer, 1)
 	entered := make(chan struct{})
+	enter := sync.OnceFunc(func() { close(entered) })
 
 	// The wait is the fixture's, passed through; entered tells the test the
 	// helper reached it, so the release comes after the helper is waiting.
 	wait := func(ctx context.Context) error {
-		close(entered)
+		enter()
 
-		return f.WaitPoolIdle(ctx)
+		err := f.WaitPoolIdle(ctx)
+		returned.Store(true)
+
+		return err
 	}
 
 	go func() {
 		err := awaitPoolIdle(t.Context(), wait, poolIdleBackstop)
-		answered <- answer{err: err, afterRelease: released.Load()}
+		answered <- answer{err: err, afterWait: returned.Load()}
 	}()
 
 	select {
@@ -73,7 +79,6 @@ func TestAwaitPoolIdleWaitsForTheHeldMake(t *testing.T) {
 		t.Fatalf("awaitPoolIdle did not call the pool's wait in %v", poolIdleBackstop)
 	}
 
-	released.Store(true)
 	held.Release()
 
 	var got answer
@@ -88,8 +93,8 @@ func TestAwaitPoolIdleWaitsForTheHeldMake(t *testing.T) {
 		t.Fatalf("awaitPoolIdle = %v, want nil once the held make ends", got.err)
 	}
 
-	if !got.afterRelease {
-		t.Fatal("awaitPoolIdle returned while the pool's first make was held, want it to wait")
+	if !got.afterWait {
+		t.Fatal("awaitPoolIdle returned before the pool's wait did, want it to wait for it")
 	}
 
 	// Idleness is read before the context, so an idle pool answers nil to a
@@ -128,7 +133,7 @@ func TestAwaitPoolIdleIsBounded(t *testing.T) {
 		t.Fatalf("awaitPoolIdle on a held pool = %v, want context.DeadlineExceeded", err)
 	}
 
-	if want := "not idle within " + bound.String(); !strings.Contains(err.Error(), want) {
+	if want := "bounded at " + bound.String(); !strings.Contains(err.Error(), want) {
 		t.Fatalf("awaitPoolIdle error = %q, want it to contain %q", err, want)
 	}
 }

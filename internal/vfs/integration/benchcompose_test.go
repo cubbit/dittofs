@@ -15,6 +15,7 @@ import (
 	filesystem "github.com/cubbit/dittofs/internal/vfs"
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/journal/journaltest"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/benchdir"
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -295,6 +296,16 @@ const benchSpares = benchWriters + 16
 // benchJournalSettings are the journal's defaults but for the spare target.
 var benchJournalSettings = journal.Settings{SpareTarget: benchSpares}
 
+// benchSettledSettings are benchJournalSettings with idle sealing off, for a
+// run that settles the pool before its timer: a segment idle-seals only past
+// IdleSealBytes, which none passes at the segment cap. A settle longer than the
+// idle seal age could otherwise seal the prefilled segments, and the first
+// timed writes would roll them.
+var benchSettledSettings = journal.Settings{
+	SpareTarget:   benchSpares,
+	IdleSealBytes: journaltest.SegmentCap,
+}
+
 // benchAppenderSettings are benchJournalSettings for a run that makes one
 // more write in flight beside the benchWriters of a burst, over one stream, so
 // that the appender's file shares the writers' stream wherever the journal
@@ -440,10 +451,11 @@ func togetherWithin(
 }
 
 // settlePool waits, before a benchmark's timer starts, until the journal's
-// spare pool writes nothing in the background, so the timed calls do not
-// share the device with the pool making and conditioning the spares the
-// composition asked for. It logs how long the wait took, and fails the
-// benchmark when the pool did not settle in time.
+// spare pool writes nothing in the background, so the timer does not start
+// while the pool is still making and conditioning the spares the composition
+// asked for. It does not keep the pool idle after that: a timed write that
+// takes a spare can set it to work again. It logs how long the wait took, and
+// fails the benchmark when the pool did not settle in time.
 //
 // decision: composeBench does not settle the pool itself: a benchmark calls
 // settlePool after its last untimed write, which can take spares and set the
