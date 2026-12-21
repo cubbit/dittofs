@@ -79,13 +79,15 @@ that much free on the device besides the bytes it writes. The Stats layout rows 
 test segment cap, about 34 MiB of spares at 16 streams. The large-file
 row needs its span besides its own journal's three spares (one content spare, one headroom
 segment, one reserve, about 768 MiB at one stream), and its twin prepares the span again
-zero-filled. Every bench journal but the over-capacity row names no capacity maximum: it
-names only the streams, and the settings' `MaxBytes` default, 80% of the device, is derived
-at open, so the real ceiling on every other row is the smaller of free disk and 80% of the
-device (or the first spare stock when that is larger). `BenchmarkJ1_OverCapacity` opens a
-six-segment cage (1.5 GiB at the format's cap, 96 MiB at the small scale's 16 MiB cap) and
-needs no more than that cage on the device whatever its span, since it releases and repacks
-the content it writes.
+zero-filled. Most bench journals name no capacity maximum: they name only the streams, and
+the settings' `MaxBytes` default, 80% of the device, is derived at open, so the real ceiling
+on them is the smaller of free disk and 80% of the device (or the first spare stock when
+that is larger). The capped journals name their maximum: `BenchmarkJ1_OverCapacity` and
+`BenchmarkJ4_PinsBesideRepack` cage it in six segments, `BenchmarkJ8_RepackAmplification` in
+twenty, and `BenchmarkWriteCostNull` names a large maximum over its null storage.
+`BenchmarkJ1_OverCapacity` opens a six-segment cage (1.5 GiB at the format's cap, 96 MiB at
+the small scale's 16 MiB cap) and needs no more than that cage on the device whatever its
+span, since it releases and repacks the content it writes.
 
 The large-file row streams 30 GiB at the full sizes, 512 MiB at the small ones. `JOURNAL_BENCH_LARGE_BYTES`
 sizes it for a bigger customer-shaped file instead — `100g` for a 100 GiB one; the value is a
@@ -158,8 +160,8 @@ Notes on what a row measures:
   long — and streams twice that capacity sequentially in 1 MiB blocks with a `Sync` after each
   accepted write. A write refused at the journal limit is answered as the engine answers it:
   the row offers the file's dirty extents, reads and reports them offloaded, releases them, and
-  repacks until nothing more frees, then retries. It fails if it accepted no more than the
-  capacity or saw no journal-limit refusal. It reports `p99-write-µs` (submission),
+  repacks until nothing more frees, then retries. It fails if it saw no journal-limit
+  refusal. It reports `p99-write-µs` (submission),
   `p99-complete-µs` (completion), `journal-refusals/iter`, `spare-refusals/iter`,
   `reclaim-ms/iter` and Go's MB/s; it has no raw twin and is judged on its own.
 - `BenchmarkJ1_SyncBound` writes one block without calling `Sync` and waits for the durability
@@ -271,16 +273,16 @@ All of RFC 1 §9.6's method rows are carried by built rows: create and overwrite
 apart by the overwrite rows, with the create rows drawing each block once (the Notes above);
 the index sizes between 10^3 and 10^6 by J3's point per decade at the full sizes; the 256 MiB
 mixed stream of RFC 1 §9.6's J1 by the mixed case, which streams it as the RFC sets it, rolls
-beside the small writer included; submission and completion latency apart by `p99-complete-µs` on the sync rows and on
-`BenchmarkJ1_OverCapacity`: the one-writer-per-stream rows time each writer's own record,
-while the shared-stream rows include the segment's group commit (the Notes above); the
-rate after the device's write cache by `MB/s-after-cache` on the large-file row and its raw
-twin — J5's short reclaim-under-load burst is not a sustained stream and reports none; and
-more data than the journal holds by `BenchmarkJ1_OverCapacity`. The cold-page write rows,
-the clean-Sync row, the multi-stream
-random and overwrite rows, the copy-excluded `WriteAt` p99 rows, the `Stats` rows, the
-sync-bound row and the idle-seal row are built in the same bench set and selected by the
-scheduled runs.
+beside the small writer included; submission and completion latency apart by
+`p99-complete-µs` on the sync rows and on `BenchmarkJ1_OverCapacity`: the
+one-writer-per-stream rows time each writer's own record, while the shared-stream rows
+include the segment's group commit (the Notes above); the rate after the device's write
+cache by `MB/s-after-cache` on the large-file row and its raw twin — J5's short
+reclaim-under-load burst is not a sustained stream and reports none; and more data than
+the journal holds by `BenchmarkJ1_OverCapacity`. The cold-page write rows, the clean-Sync
+row, the multi-stream random and overwrite rows, the copy-excluded `WriteAt` p99 rows, the
+`Stats` rows, the sync-bound row and the idle-seal row are built in the same bench set and
+selected by the scheduled runs.
 
 Of the keep-or-change decisions, all three constants now have rows that exercise them: the
 segment cap by the large-file row's sustained rolls, the sync bound by
