@@ -324,7 +324,7 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 		if applied := len(got[fe]) > 0; applied != tc.applied {
 			t.Errorf("K %d: commit of a cut retiring a block reported %v, want applied %v", tc.k, got, tc.applied)
 		}
-		if blk, _ := g.block(ke); (blk.State == entity.BlockRetired) != tc.applied {
+		if blk, ok := g.block(ke); !ok || (blk.State == entity.BlockRetired) != tc.applied {
 			t.Errorf("K %d: E's block after the commit = %+v, want retired %v", tc.k, blk, tc.applied)
 		}
 		g.checkCounts()
