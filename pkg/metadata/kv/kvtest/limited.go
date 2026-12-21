@@ -7,12 +7,12 @@ import (
 )
 
 // Limited is a kv.KV over another that reports lim as its limits and holds
-// every Update to them as kv.Txn's contract says: the call that would take a
-// transaction past them gets kv.ErrTooLarge, and a refused call counts
-// nothing. A test lowers a backend's limits with it to limits the backend
-// itself cannot be configured to; TestLimited runs the suite's limit cases
-// over it. lim's Key and Value should not exceed the inner store's, which
-// enforces its own.
+// every Update to its Key, Value, TxnBytes and TxnEntries as kv.Txn's
+// contract says: the call that would take a transaction past them gets
+// kv.ErrTooLarge. A test lowers a backend's limits with it to limits the
+// backend itself cannot be configured to; TestLimited runs the suite over it.
+// Age is the inner store's to enforce, so lim's Age should be the inner
+// store's, and its other limits no larger.
 type Limited struct {
 	kv.KV
 	lim kv.TxnLimits
