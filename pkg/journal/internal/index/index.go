@@ -242,6 +242,54 @@ func (ix *Index) SpanInto(id core.FileID, e core.Extent, placed []Placed, missin
 	return placed, missing
 }
 
+// SpanAsOf returns Span together with the change version a read of the same
+// span reports, both from one hold of the file's lock, so the version and the
+// span come from the same state of the file. A change in flight contributes
+// its version to asOf only once EndChange applies it, after the change's whole
+// effect is in the index. A file with no entry answers its floor bucket as
+// asOf and the whole of a non-empty e missing. It takes the file's lock
+// shared, does no I/O and creates no entry.
+//
+// decision: exported for the point-lookup benchmark's index, which measures
+// the version and span together with no journal behind them; withdrawn with
+// that caller.
+func (ix *Index) SpanAsOf(id core.FileID, e core.Extent) (placed []Placed, missing []core.Extent, asOf core.Version) {
+	return ix.SpanAsOfInto(id, e, nil, nil)
+}
+
+// SpanAsOfInto is SpanAsOf appending into the caller's placed and missing
+// slices, so a caller that reuses scratch slices allocates nothing for them.
+func (ix *Index) SpanAsOfInto(id core.FileID, e core.Extent, placed []Placed, missing []core.Extent) ([]Placed, []core.Extent, core.Version) {
+	var asOf core.Version
+	if bucket, ok := ix.fs.viewOrBucket(id, func(f *file) {
+		asOf = ix.fs.asOfLocked(f, id)
+		placed, missing = f.held.span(e, placed, missing)
+	}); !ok {
+		asOf = bucket
+		if e.Len > 0 {
+			missing = append(missing, e)
+		}
+	}
+	return placed, missing, asOf
+}
+
+// BeginChange records that a change of id is in flight, before its version is
+// drawn. The caller holds the file's append domain from this call through
+// EndChange, so one change of a file is pending at a time. Until EndChange,
+// asOf reports the file's existing change version rather than its floor
+// bucket, and versions applied to the index are held back from the change
+// version, so a read taking asOf with its span never sees a version whose
+// change is half-published or not yet applied.
+func (ix *Index) BeginChange(id core.FileID) { ix.fs.beginChange(id) }
+
+// EndChange ends id's pending change: the highest version the change applied
+// becomes the file's change version, and the entry settles. It is a no-op when
+// the file has no entry or no pending change.
+//
+// BeginChange must be called with the file's append domain held, before the
+// change draws its version, and EndChange before that domain is released.
+func (ix *Index) EndChange(id core.FileID) { ix.fs.endChange(id) }
+
 // Retained returns a copy of id's retained pieces, in offset, version and
 // superseder order. It takes the file's lock shared and creates no entry.
 func (ix *Index) Retained(id core.FileID) []Retained {
@@ -265,11 +313,12 @@ func (ix *Index) SegmentBytes(seg core.SegmentID) SegmentBytes { return ix.fs.se
 // segment→records registry the copier would read instead.
 func (ix *Index) FileEntries(id core.FileID) []Entry { return ix.fs.inspect(id) }
 
-// AsOf returns the change version a read of id reports.
+// AsOf returns the change version a read of id reports, reporting the file's
+// own change version (possibly zero) while a change is in flight.
 //
-// It takes the file's lock shared and creates no entry. A caller that needs
-// the version to never name a change its span did not see reads it with the
-// file's append domain held.
+// It takes the file's lock shared and creates no entry. A read resolving a
+// span takes its version and span together through SpanAsOfInto so both come
+// from one view of the file.
 func (ix *Index) AsOf(id core.FileID) core.Version { return ix.fs.asOf(id) }
 
 // RaiseFloor raises every floor bucket to floor's counter, clamped to the

@@ -216,8 +216,8 @@ Notes on what a row measures:
   decade between them (10^3, 10^4, 10^5, 10^6) at the full sizes. It is the end-to-end upper
   bound: it includes the pread syscall and the copy into the caller's buffer, and the ReadAt
   row stays beside the index row as that upper bound.
-- `BenchmarkJ3_IndexPointLookup` times the index half alone — the file's `AsOf` and the
-  placement `Span` of one 64-byte extent — over the same extent counts, at `files=1` and
+- `BenchmarkJ3_IndexPointLookup` times the index half alone — the placement `Span` and
+  change version of one 64-byte extent, from one view — over the same extent counts, at `files=1` and
   `files=1000` (the extents spread evenly over 1,000 files), and reports `ns/lookup`. It builds
   the real placement index directly — one record per extent, no journal or storage — so no
   pread or copy is timed. RFC 1's "point lookup <= 1 µs at 10^6" is judged from this row.

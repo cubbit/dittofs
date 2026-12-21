@@ -29,7 +29,7 @@ func EntryCount(c *Descriptors) int {
 func Refs(c *Descriptors, id core.SegmentID) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.entries[id].refs
+	return int(c.entries[id].refs.Load())
 }
 
 // EntryGone reports whether Close(id) has started, for sequencing a drain

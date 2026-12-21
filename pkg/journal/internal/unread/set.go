@@ -90,8 +90,9 @@ type Ref struct {
 // ponytail: in-memory only, so a restart forgets what was unread and the
 // open meets it again by reading — the seed an open hands the journal the
 // core serves (State.Unread) is the one hand-off there is; one map under one
-// mutex, O(1) per access. Upgrade to a sharded map if a profile shows the
-// mutex once ReadAt calls it.
+// mutex, O(1) per access, with atomic empty-state counters keeping the common
+// read-path queries — nothing unread — lock-free. Upgrade to a sharded map if
+// a profile shows the mutex contended while unread ranges are held.
 //
 // ponytail: Try marks a range after its read returns, so a mark landing
 // after Retired(seg) of the same segment re-creates the entry and leaves
@@ -135,7 +136,16 @@ type Set struct {
 	// stands.
 	holds   map[core.SegmentID]int
 	suspect atomic.Int64
-	clk     core.Clock
+	// total counts the held refs, fileGates the distinct files gated by
+	// files or pending, tagGates the tags gated, and contentRefs the held
+	// Content refs. The read path checks these before taking mu, so queries
+	// with nothing unread return without taking mu; each is maintained under
+	// mu.
+	total       atomic.Int64
+	fileGates   atomic.Int64
+	tagGates    atomic.Int64
+	contentRefs atomic.Int64
+	clk         core.Clock
 	// suspected receives, without blocking, each time a segment becomes
 	// suspect, so a worker idle while nothing is unread wakes.
 	suspected chan struct{}
@@ -176,6 +186,9 @@ func (s *Set) Mark(ref Ref) {
 // Clear drops the range starting at ref.Off of ref.Segment, if it is unread:
 // the answer a read that returned the range's bytes gives.
 func (s *Set) Clear(ref Ref) {
+	if s.total.Load() == 0 {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if ref, ok := s.entries[ref.Segment][ref.Off]; ok {
@@ -206,6 +219,9 @@ func (s *Set) Verify(ref Ref) {
 // returned, or a drop left it pending (SetPending): every read of the file
 // fails until that record reads, or that drop is done.
 func (s *Set) FilesUnread(id core.FileID) bool {
+	if s.fileGates.Load() == 0 {
+		return false
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.files[id] > 0 || s.pending[id]
@@ -221,9 +237,17 @@ func (s *Set) SetPending(id core.FileID, on bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if on {
-		s.pending[id] = true
-	} else {
+		if !s.pending[id] {
+			if s.files[id] == 0 {
+				s.fileGates.Add(1)
+			}
+			s.pending[id] = true
+		}
+	} else if s.pending[id] {
 		delete(s.pending, id)
+		if s.files[id] == 0 {
+			s.fileGates.Add(-1)
+		}
 	}
 }
 
@@ -231,6 +255,9 @@ func (s *Set) SetPending(id core.FileID, on bool) {
 // a forget record names no file of its own, so an unread one gates every
 // file of its tag.
 func (s *Set) TagsUnread(tag core.ShareTag) bool {
+	if s.tagGates.Load() == 0 {
+		return false
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.tags[tag] > 0
@@ -262,6 +289,9 @@ func (s *Set) FileRefs(id core.FileID, tag core.ShareTag) []Ref {
 // extent another record superseded is dead (RFC 28 section 3.3's own rule),
 // its bytes never serve and it must not gate the file — and retries them.
 func (s *Set) ContentRefs(id core.FileID) []Ref {
+	if s.contentRefs.Load() == 0 {
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []Ref
@@ -329,6 +359,9 @@ func (s *Set) Try(ctx context.Context, ref Ref, read func() ([]byte, error)) ([]
 // one — only the record's actual apply (or the next open's kinds pass)
 // ends it, never a read alone.
 func (s *Set) Gated(ref Ref) bool {
+	if s.total.Load() == 0 {
+		return false
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, ok := s.entries[ref.Segment][ref.Off]
@@ -338,6 +371,9 @@ func (s *Set) Gated(ref Ref) bool {
 // Unread reports whether the range starting at ref.Off of ref.Segment is one
 // the open met unread and no read has answered since.
 func (s *Set) Unread(ref Ref) bool {
+	if s.total.Load() == 0 {
+		return false
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	held, ok := s.entries[ref.Segment][ref.Off]
@@ -349,6 +385,9 @@ func (s *Set) Unread(ref Ref) bool {
 // bytes — a direct read — may clear it (RFC 28 section 3.3's tail rule). A
 // ref the set does not hold answers false.
 func (s *Set) Direct(ref Ref) bool {
+	if s.total.Load() == 0 {
+		return false
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	held, ok := s.entries[ref.Segment][ref.Off]
@@ -541,10 +580,22 @@ func (s *Set) mark(ref Ref) {
 func (s *Set) markLocked(ref Ref) {
 	offs := s.entries[ref.Segment]
 	if held, ok := offs[ref.Off]; ok {
-		if held.File == (core.FileID{}) && ref.File != (core.FileID{}) {
+		switch {
+		case held.File == (core.FileID{}) && ref.File != (core.FileID{}):
+			old := held
 			held.File = ref.File
+			if held.Tag == 0 {
+				held.Tag = ref.Tag
+			}
 			offs[ref.Off] = held
+			s.dropFile(old)
 			s.noteFile(held)
+		case held.Tag == 0 && ref.Tag != 0:
+			held.Tag = ref.Tag
+			offs[ref.Off] = held
+			if held.File == (core.FileID{}) {
+				s.noteFile(held)
+			}
 		}
 		if held.Record == 0 && ref.Record != 0 {
 			held.Record, held.Seq, held.Version = ref.Record, ref.Seq, ref.Version
@@ -575,6 +626,10 @@ func (s *Set) markLocked(ref Ref) {
 	}
 	s.holds[ref.Segment]++
 	offs[ref.Off] = ref
+	s.total.Add(1)
+	if ref.Kind == Content {
+		s.contentRefs.Add(1)
+	}
 	s.noteFile(ref)
 }
 
@@ -588,11 +643,17 @@ func (s *Set) noteFile(ref Ref) {
 		return
 	}
 	if ref.File != (core.FileID{}) {
+		if s.files[ref.File] == 0 && !s.pending[ref.File] {
+			s.fileGates.Add(1)
+		}
 		s.files[ref.File]++
 	}
 	// A header-only ref that names no file of its own — a forget — gates
 	// its tag: every file of the share serves no read until it reads.
 	if ref.File == (core.FileID{}) && ref.Tag != 0 {
+		if s.tags[ref.Tag] == 0 {
+			s.tagGates.Add(1)
+		}
 		s.tags[ref.Tag]++
 	}
 }
@@ -604,6 +665,9 @@ func (s *Set) dropFile(ref Ref) {
 	}
 	if ref.File != (core.FileID{}) {
 		if n := s.files[ref.File]; n <= 1 {
+			if n == 1 && !s.pending[ref.File] {
+				s.fileGates.Add(-1)
+			}
 			delete(s.files, ref.File)
 		} else {
 			s.files[ref.File] = n - 1
@@ -611,6 +675,9 @@ func (s *Set) dropFile(ref Ref) {
 	}
 	if ref.File == (core.FileID{}) && ref.Tag != 0 {
 		if n := s.tags[ref.Tag]; n <= 1 {
+			if n == 1 {
+				s.tagGates.Add(-1)
+			}
 			delete(s.tags, ref.Tag)
 		} else {
 			s.tags[ref.Tag] = n - 1
@@ -632,16 +699,21 @@ func (s *Set) clear(ref Ref) {
 // the ref was unverified — its suspect count go too.
 func (s *Set) dropLocked(ref Ref) {
 	offs := s.entries[ref.Segment]
-	if _, ok := offs[ref.Off]; !ok {
+	held, ok := offs[ref.Off]
+	if !ok {
 		return
 	}
 	delete(offs, ref.Off)
-	s.dropFile(ref)
+	s.total.Add(-1)
+	if held.Kind == Content {
+		s.contentRefs.Add(-1)
+	}
+	s.dropFile(held)
 	s.holds[ref.Segment]--
 	if s.holds[ref.Segment] <= 0 {
 		delete(s.holds, ref.Segment)
 	}
-	if !ref.Verified && !anyUnverified(offs) {
+	if !held.Verified && !anyUnverified(offs) {
 		s.suspect.Add(-1)
 	}
 	if len(offs) == 0 {

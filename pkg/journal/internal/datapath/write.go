@@ -131,6 +131,12 @@ func (c *Core) appendAndPublish(ctx context.Context, s *Share, id core.FileID, o
 	if err := c.checkTag(s, id); err != nil {
 		return core.Version{}, 0, err
 	}
+	// The pending change is recorded before the version is drawn and ends
+	// before the domain is released, so a read of the file reports no higher
+	// than its existing change version until the write's whole effect is
+	// applied.
+	c.index.BeginChange(id)
+	defer c.index.EndChange(id)
 	// The write's grant: for a reserved write, one drawn from its reservation,
 	// the draw taken here under the domain exactly as the plain path's Take is,
 	// so the version it carries is drawn in the file's append order; for a

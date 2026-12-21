@@ -36,8 +36,11 @@ const spanScratchPieces = 4
 // core.ErrInvalidExtent. A zero-length p serves nothing, reports nothing
 // missing and does no resolve.
 //
-// asOf is read with the file's append domain held, and the span resolved after
-// it is released (see readAsOf). Each distinct record the span names is read
+// asOf and the span are resolved together under one hold of the file's index
+// lock, taking no append domain for the resolve: a change in flight is recorded in the index
+// before its version is drawn and its version is not reported until the
+// change's whole effect is applied, so asOf never names a change still in
+// flight or not yet applied to the index. Each distinct record the span names is read
 // once, with no lock held, and no byte of it is copied into p until its header
 // decoded at its own place, matched every index entry that named it, and the
 // bytes it serves were verified: the checksum table and served pieces for a
@@ -72,9 +75,8 @@ func (c *Core) ReadAt(ctx context.Context, s *Share, id core.FileID, off int64, 
 		return 0, nil, nil, core.Version{}, core.ErrInvalidExtent
 	}
 
-	asOf = c.readAsOf(id)
 	if len(p) == 0 {
-		return 0, nil, nil, asOf, nil
+		return 0, nil, nil, c.index.AsOf(id), nil
 	}
 	// A file with an unread header-only record serves no read whole: the
 	// record's effect cannot be told without its bytes, so applying the file
@@ -86,25 +88,29 @@ func (c *Core) ReadAt(ctx context.Context, s *Share, id core.FileID, off int64, 
 	// own extent is refused by serveRecord, so an offloaded one resolves as
 	// Remote; the file's other extents are gated below.
 	if err := c.retryGatedUnread(ctx, id, s.Tag); err != nil {
-		return 0, nil, nil, asOf, err
+		return 0, nil, nil, c.index.AsOf(id), err
 	}
 	if c.unread.FilesUnread(id) || c.unread.TagsUnread(s.Tag) {
-		return 0, nil, nil, asOf, fmt.Errorf("%w: file %x holds an unread record", core.ErrUnreadable, id.Bytes())
+		return 0, nil, nil, c.index.AsOf(id), fmt.Errorf("%w: file %x holds an unread record", core.ErrUnreadable, id.Bytes())
 	}
 	// A live unread content record makes its file unread the same way (RFC 28
 	// section 3.3): every read of the file tries the record again, and fails
 	// while it stays unread — except an offloaded one, which is below the
 	// file's applied and resolves as Remote on its own extent.
 	if gated, err := c.contentUnread(ctx, id, nil); err != nil {
-		return 0, nil, nil, asOf, err
+		return 0, nil, nil, c.index.AsOf(id), err
 	} else if gated {
-		return 0, nil, nil, asOf, fmt.Errorf("%w: file %x holds an unread record", core.ErrUnreadable, id.Bytes())
+		return 0, nil, nil, c.index.AsOf(id), fmt.Errorf("%w: file %x holds an unread record", core.ErrUnreadable, id.Bytes())
 	}
 	if c.beforeResolve != nil {
 		c.beforeResolve()
 	}
 	var placedBuf [spanScratchPieces]index.Placed
-	placed, gaps := c.index.SpanInto(id, core.Extent{Off: off, Len: int64(len(p))}, placedBuf[:0], nil)
+	var (
+		placed []index.Placed
+		gaps   []core.Extent
+	)
+	placed, gaps, asOf = c.index.SpanAsOfInto(id, core.Extent{Off: off, Len: int64(len(p))}, placedBuf[:0], nil)
 	if c.beforeRead != nil {
 		c.beforeRead()
 	}
@@ -116,24 +122,6 @@ func (c *Core) ReadAt(ctx context.Context, s *Share, id core.FileID, off int64, 
 		return r.n, nil, r.held, asOf, err
 	}
 	return r.n, coalesce(r.missing), r.held, asOf, nil
-}
-
-// readAsOf reads the version a read of id reports with the file's append
-// domain held, and releases the domain before it returns.
-//
-// decision: asOf is read under the append domain so that it never names a
-// change the read did not see: a write publishes under that domain, so the
-// version read here is either wholly before a write's publish or wholly after
-// it, and the Span that follows resolves at least everything asOf names. A
-// write that lands between the release and the Span is resolved but reported
-// under the older asOf, which is safe because asOf only has to be a lower
-// bound. The domain is held only for this read, so a read never waits on a
-// record write. Overturned by an index that returns the version together
-// with the span under one file lock.
-func (c *Core) readAsOf(id core.FileID) core.Version {
-	unlock := c.domains.Lock(id)
-	defer unlock()
-	return c.index.AsOf(id)
 }
 
 // reading is one ReadAt's progress: what it copied into p and what it found

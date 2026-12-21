@@ -905,7 +905,11 @@ transfer per entry.
 current anywhere else is the caller's question.
 
 `asOf` is the file's **change version** at the moment of the read: the highest
-content version of any operation that has changed the file's extents ([§3.4](#3.4%20Fill), [§4.3](#4.3%20Versions)). A caller that fetches
+content version of any operation that has changed the file's extents ([§3.4](#3.4%20Fill), [§4.3](#4.3%20Versions)). It is a lower bound: an implementation **MAY**
+report a version below a change the index view includes, and **MUST NOT**
+report one at or above a version drawn for a write or removal whose change is
+not yet applied in the index view it resolves its extents from
+([§8.4](#8.4%20What%20must%20be%20atomic)). A caller that fetches
 a `missing` extent passes it back to `Fill`.
 
 ### 3.3 Offload
@@ -3470,7 +3474,7 @@ holding it converts disk latency into index contention.
 | `Forget`'s record, then its drop | repack copies and fills of that tag, and failed-window and held-copy re-appends | a copy of the tag appended after the forget record carries a higher sequence number, so a crash would bring it back as held; a copy whose held check ran before the forget is abandoned, never appended after it. A re-append that runs outside the file append domains is named by the barrier's snapshot or by the per-tag re-append ledger, and `CompleteForget` adds the ledger's segments to every placement before the drop. A failed forget's record is suppressed before the caller retries, so the window cannot bind it behind the caller's back ([§3](#3.%20Interface)) |
 | a repack copy's held check, then its append | `WriteAt`, removals and `Release` on that file | a copy appended over newer state would reinstate superseded content ([§7.2](#7.2%20Repack)) |
 | an acknowledgement's drop of a file's extents, then its loss records ([§3.3](#3.3%20Offload)) | repack copies of that file | a copy appended after the loss record keeps the version under a higher sequence number, so the loss record does not outrank it and a restart holds the dropped content again; a copy whose held check ran before the drop is abandoned, never appended after it |
-| drawing a write's or a removal's version, then applying it to the index | a read of that file taking its `asOf` | a file with no entry reports its floor bucket as `asOf`, and so may one with an entry not changed since open, and so does one whose entry a `Fill` created; another file in the same bucket can draw a higher version and raise the bucket while this change is still in flight, as can a share's attach, which raises every bucket ([§3.4](#3.4%20Fill)); the read's `asOf` is then above a change it did not see, so a fill from that read is accepted over the change, and the engine can report a loss for bytes the journal still holds ([§3.4](#3.4%20Fill), [RFC 8 §7.1](rfc-8-engine.md#7.1%20Resolution%20asks%20the%20journal%20first%2C%20then%20metadata)) |
+| drawing a write's or a removal's version, then applying it to the index | a read of that file reporting an `asOf` at or above the change before it is applied | a file with no entry reports its floor bucket as `asOf`, and so may one with an entry not changed since open, and so does one whose entry a `Fill` created; another file in the same bucket can draw a higher version and raise the bucket while this change is still in flight, as can a share's attach, which raises every bucket ([§3.4](#3.4%20Fill)); the read's `asOf` is then above a change it did not see, so a fill from that read is accepted over the change, and the engine can report a loss for bytes the journal still holds ([§3.4](#3.4%20Fill), [RFC 8 §7.1](rfc-8-engine.md#7.1%20Resolution%20asks%20the%20journal%20first%2C%20then%20metadata)) |
 
 Publishing an extent **MUST** be the last step of a write, after its record is
 written, so a read never finds an index entry pointing at bytes not yet in the
@@ -3484,15 +3488,25 @@ existence ([RFC 8 §5.1](rfc-8-engine.md#5.1%20Commit%20is%20answered%20by%20the
 
 The version draw's row spans the record write, which comes between drawing the
 version and publishing it, and the file append domain is the only one held across
-that I/O ([§8.2](#8.2%20Lock%20domains)). So a write holds its file's append domain from drawing its
-version until the index has it, and a read takes its `asOf` under that domain,
-waiting out at most one record write of that file; [§8.1](#8.1%20What%20must%20not%20block%20what) does not rule this out,
-since it only keeps a read from waiting on another file's write. An
-implementation whose index learns a version when it is drawn, before the record
-is written, may take it under the file index instead. Either way, a read **MUST**
-take its `asOf` no later than it resolves its extents: a write the read did not
-find, published between the two, would be reported missing at its own version,
-and once its existence commits [RFC 8 §7.1](rfc-8-engine.md#7.1%20Resolution%20asks%20the%20journal%20first%2C%20then%20metadata) resolves that as **Lost**.
+that I/O ([§8.2](#8.2%20Lock%20domains)). A read's `asOf` **MUST** stay below every version drawn for a
+write or removal whose change is not yet applied to the index when the read
+resolves its extents ([§3.2](#3.2%20Read)), including while a change is drawn and not yet applied and while a
+multi-piece write publishes its pieces. Two implementations meet this. A change may hold its file's append
+domain from drawing its version until the index has its whole effect, with a
+read taking its `asOf` under that domain, waiting out at most one change of that
+file; [§8.1](#8.1%20What%20must%20not%20block%20what) does not rule that out, since it only keeps a read
+from waiting on another file's write. Or the index
+may record a change in flight before its version is drawn and reveal the version
+only once the change's whole effect is applied — a write's every piece
+published, a removal's marker and cuts applied — so a read taking its `asOf`
+with its span under one file-index lock never sees a version whose change is
+half-published or unapplied; a read of a file with a change in flight reports
+the file's own change version (possibly zero) rather than a floor bucket another
+file raised.
+Either way, a read **MUST** take its `asOf` no later than it resolves its
+extents: a write the read did not find, published between the two, would be
+reported missing at its own version, and once its existence commits
+[RFC 8 §7.1](rfc-8-engine.md#7.1%20Resolution%20asks%20the%20journal%20first%2C%20then%20metadata) resolves that as **Lost**.
 
 ### 8.5 Protecting readers from reclamation
 
@@ -3782,7 +3796,7 @@ sync pattern. The targets are proposed, and the first run replaces them under
 | --- | --- | --- | --- |
 | J1 | write path | `WriteAt` sequential and random, 4 KiB to 1 MiB, with and without a `Sync` after each write ([§5.2](#5.2%20Syncing)), 16 writers; and a mixed case of one writer syncing every 4 KiB write beside one streaming 256 MiB files synced at their end, on one stream | sequential ≥ 256 KiB: ≥ 95% of the filesystem; random 4 KiB: ≥ 90% of its IOPS with an `fsync` per write; `WriteAt` excluding sync and copy: p99 ≤ 20 µs at one writer per stream; at 16 writers, p99 reported beside the raw twin's at the same writer count, with no target |
 | J2 | write scaling | 1, 4, 16 and 64 files written concurrently | rises to within 5% of the filesystem, then stays there to 64 |
-| J3 | read path | `ReadAt` over held extents, index at 10^3 to 10^6 extents ([§4.1](#4.1%20What%20it%20must%20answer)); warm random 4 KiB `ReadAt` from 4 KiB, 64 KiB and 1 MiB records under active format version 3 (`BenchmarkJ3_SmallRead`) | point lookup ≤ 1 µs at 10^6; warm 1 MiB `ReadAt` ≥ 2 GB/s single stream; warm 4 KiB random `ReadAt` from 1 MiB records within 2× of 4 KiB from 64 KiB records |
+| J3 | read path | `ReadAt` over held extents, index at 10^3 to 10^6 extents ([§4.1](#4.1%20What%20it%20must%20answer)); warm random 4 KiB `ReadAt` from 4 KiB, 64 KiB and 1 MiB records under active format version 3 (`BenchmarkJ3_SmallRead`); parallel point lookups from 1, 2, 4, 10 and 16 readers over one file and over 16 files (`BenchmarkJ3_PointLookupParallel`) | point lookup ≤ 1 µs at 10^6; parallel point lookups across 16 files: 10 readers ≥ 4× one reader's throughput; warm 1 MiB `ReadAt` ≥ 2 GB/s single stream; warm 4 KiB random `ReadAt` from 1 MiB records within 2× of 4 KiB from 64 KiB records |
 | J4 | offload offer | `Offload` over files of many small extents and of few large ones, `fn` returning at once | ≤ 1 µs per offered extent; index insertion at 10^6 ≤ 2 µs |
 | J5 | reclamation under load | release and repack ([§7](#7.%20Reclamation%20mechanisms)) while J1 runs | J1's p99 ≤ 1.5× J1 alone |
 | J8 | repack write amplification | eviction-heavy load: J1 against a capacity well below the data written, the engine releasing offloaded content continuously; report `repacked_bytes` per `released_bytes` and J1's throughput against J1 alone | none yet; the gate of [§7.1](#7.1%20Releasing%20storage)'s marker |
