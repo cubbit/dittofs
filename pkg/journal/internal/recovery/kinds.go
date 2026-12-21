@@ -2080,6 +2080,10 @@ type feedFilter struct {
 	forgets map[core.ShareTag][]int
 	drops   map[core.Seq]int
 	marked  map[core.Seq]int
+	// notes are the withheld records whose segment, tag and range are still
+	// noted in the rebuilt index, so a file's tag outlives the content drop
+	// while the segment holds the record.
+	notes []index.Record
 }
 
 // newFeedFilter makes the filter's lookups over the collected losses,
@@ -2120,7 +2124,9 @@ func appendSeg(segs []core.SegmentID, id core.SegmentID) []core.SegmentID {
 // through. The rules decide, in feed order:
 //
 //   - a seq on the failed list, a forget of the record's tag above its seq,
-//     or a loss record naming the seq whole withholds the record whole;
+//     or a loss record naming the seq whole withholds the record whole, and
+//     a withheld record keeps its tag and drop range over the segment holding
+//     it unless a forget of its tag withheld it;
 //   - a location the payload fold confined withholds that exact copy — by
 //     where it sits, never by its seq, or a healthy equal-seq twin elsewhere
 //     would withhold with it;
@@ -2189,6 +2195,15 @@ func (f *feedFilter) feed(rec index.Record, do func(index.Record) error) error {
 	withheld := ks.withheldWhole(rec) ||
 		ks.confined[index.RecordAt{Segment: rec.Segment, Offset: rec.At}]
 	if withheld {
+		if rec.File != (core.FileID{}) && rec.Tag != 0 {
+			// A record withheld for a reason other than a forget of its tag
+			// still notes its segment, tag and range, so the file's tag lasts
+			// while the segment holds the record, as the running journal's
+			// entry did before the record was withheld.
+			if cut, ok := ks.forget[rec.Tag]; !ok || rec.Numbers.Seq >= cut {
+				f.notes = append(f.notes, rec)
+			}
+		}
 		if ks.withheldWhole(rec) {
 			// The location joins the withheld set the later phases read: a
 			// record the rules drop whole is judged nowhere past this feed.

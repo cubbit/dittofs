@@ -943,6 +943,9 @@ func rebuildIndex(ctx context.Context, rd *reader, identity core.JournalID, own 
 	if err := b.Finish(floor); err != nil {
 		return rebuilt{}, kindResults{}, tails{}, err
 	}
+	for _, rec := range filter.notes {
+		ix.NoteWithheld(rec.Tag, rec.File, rec.Segment, rec.Reach(), rec.Numbers)
+	}
 	// The cuts the synced loss records carry apply over the finished index,
 	// where their extent-marker discipline and the version raise below it
 	// hold; the withheld records never reached it, so the cut is what drops
