@@ -454,9 +454,9 @@ func TestParseKey(t *testing.T) {
 		{d789, Key{Domain: d789}, true},
 		{d789 + "-200000", Key{Domain: d789, First: 200000}, true},
 		{d789 + "-2000000", Key{Domain: d789, First: 2000000}, true},
-		{d789 + "-2200000", Key{}, false}, // k = 11
-		{"S-1-5-21-1-2-3-150000", Key{}, false},
-		{d789 + "-250000", Key{}, false},          // k = 1, not a multiple of range_size   // not a multiple of range_size
+		{d789 + "-2200000", Key{}, false},         // k = 11
+		{"S-1-5-21-1-2-3-150000", Key{}, false},   // not a multiple of range_size
+		{d789 + "-250000", Key{}, false},          // k = 1, not a multiple of range_size
 		{d789 + "-0", Key{}, false},               // k = 0 is the bare domain
 		{d789 + "-0200000", Key{}, false},         // leading zero
 		{"s-1-5-21-123-456-789", Key{}, false},    // lower case
