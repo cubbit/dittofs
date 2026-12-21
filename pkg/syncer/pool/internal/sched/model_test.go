@@ -301,7 +301,6 @@ type mFC struct {
 	cumBase         uint64
 	cumQ            int64
 	cumGot, cumLost int64
-	cumCapLost      int64 // what releases at its cap took this stay
 	// cumSkip is the quanta of the rounds this stay owes it nothing: those
 	// it sat at its cap, and one it joined past the last turn of; skipCur
 	// reports that the round now is such a one.
@@ -312,8 +311,7 @@ type mFC struct {
 	// its head was not removed, its store did not sit out or change rate, and
 	// no round gave more than its own quantum: its release at its turn then
 	// drops nothing.
-	exact       bool
-	cumTurnLost int64 // what releases at its turn took this stay
+	exact bool
 	// slack reports that, parked or spliced and not yet released, a Done
 	// returned it credit, its head was removed or its store sat out: a
 	// release at its turn may then drop what its rounds gave past its debt.
@@ -1172,7 +1170,7 @@ func (m *model) runnable(fc *mFC) {
 		m.catchUp(sc)
 	}
 
-	fc.cumQ, fc.cumGot, fc.cumLost, fc.cumCapLost, fc.cumTurnLost, fc.cumSkip, fc.cumOn, fc.lossOn = m.quantum(m.cls[sc.c]), 0, 0, 0, 0, 0, true, true
+	fc.cumQ, fc.cumGot, fc.cumLost, fc.cumSkip, fc.cumOn, fc.lossOn = m.quantum(m.cls[sc.c]), 0, 0, 0, true, true
 
 	// Joined behind the cursor, past this round's last turn: its first turn
 	// is the next round's, so this round is not owed it, on its ring or
@@ -1962,6 +1960,8 @@ type run struct {
 	sent    map[*sched.Entry]int
 	nsent   int
 	lowered map[sched.StoreKey]int
+	// capRun reports a run newCapRun drew, which takes only capSteps.
+	capRun bool
 }
 
 // The bounds of a run's draws.
@@ -2002,6 +2002,27 @@ func newRun(src source) *run {
 	for range 1 + src.intn(4) {
 		r.addStore()
 	}
+
+	return r
+}
+
+// The shape of a cap run: a pool of two, so one transfer holds a flow at its
+// cap of one, on one store with at most two flows, so the other flow's turns
+// pass the capped one's release round. In the property test's runs, drawn
+// over up to six stores and twelve flows, a parked flow almost never sits
+// out its release round at its cap.
+const (
+	capPool  = 2
+	capFlows = 2
+	capOps   = 84 // capStep's draw: 30 arrivals, 30 Nexts, 18 ends, 6 opens
+)
+
+// newCapRun draws a run shaped to reach releases at a flow's cap (capFlow's
+// release): its configuration but the largest block is fixed.
+func newCapRun(src source) *run {
+	r := &run{src: src, capRun: true}
+	r.attach(sched.Config{Pool: capPool, Cap: capPool - 1, QueueLen: 4 * capPool, Waiters: 8 * capPool, MaxBlock: 1 + int64(src.intn(1<<maxBlockB))})
+	r.addStore()
 
 	return r
 }
@@ -2096,6 +2117,12 @@ func (r *run) steps(n int, stop func() bool) error {
 }
 
 func (r *run) step() {
+	if r.capRun {
+		r.capStep()
+
+		return
+	}
+
 	switch op := r.src.intn(114); {
 	case op < 30:
 		r.add()
@@ -2123,6 +2150,22 @@ func (r *run) step() {
 		r.requeue()
 	default:
 		r.release()
+	}
+}
+
+// capStep draws a cap run's step: an arrival, a Next, an end or a flow
+// opened. Nothing else is drawn, since a removal, a close, a rate change or a
+// requeue each exempts the flow it touches from the cap release's check.
+func (r *run) capStep() {
+	switch op := r.src.intn(capOps); {
+	case op < 30:
+		r.add()
+	case op < 60:
+		r.next()
+	case op < 78:
+		r.done()
+	default:
+		r.openFlow()
 	}
 }
 
@@ -2243,7 +2286,7 @@ func (r *run) doRelease(e *sched.Entry) {
 }
 
 func (r *run) openFlow() {
-	if len(r.open) >= maxFlows || len(r.live) == 0 {
+	if len(r.open) >= maxFlows || r.capRun && len(r.open) >= capFlows || len(r.live) == 0 {
 		return
 	}
 
@@ -2431,7 +2474,7 @@ func (r *run) doDone(me *mEntry, t int64) {
 	fc := me.fc
 	ran := me.state == granted && !fc.f.closed && !fc.sc.st.removed
 	want := max(satAdd(fc.deficit, me.charge-max(t, 0)), minDeficit)
-	dropped := fc.lostSince
+	dropped, bank := fc.lostSince, fc.bank
 
 	r.s.Done(me.e, time.Duration(t))
 	r.m.done(me.e, time.Duration(t))
@@ -2445,7 +2488,9 @@ func (r *run) doDone(me *mEntry, t int64) {
 	}
 
 	fc.lostSince = false
-	if dropped && len(fc.queue) > 0 && fc.deficit <= want {
+	// The bank, not the deficit, shows the payment: freeing the worker can
+	// end a turn the store's cap then cuts, lowering the deficit first.
+	if dropped && len(fc.queue) > 0 && fc.bank >= bank {
 		r.failf("S22: flow %d's end left it %d ns in debt, and a release's cap had dropped credit since its last end: its bank paid nothing back", fc.f.key, -fc.deficit)
 	}
 }
@@ -2936,9 +2981,13 @@ func (r *run) cumulative(fc *mFC) {
 // debt its rounds were counted against; when its head was removed while it
 // was parked, which leaves it parked for the removed head's charge; or when
 // its store sat out while it was parked, which parking in its own quanta
-// leaves it (the decision: at release). Those takes add up, over one stay,
-// to less than a quantum. Releases at its cap take, over one stay, at most
-// one head's charge. A flow cumulative exempts is held to neither.
+// leaves it (the decision: at release). Each such take is less than a
+// quantum; it is judged per release, since each follows its own park and two
+// in one stay may come to a quantum between them. A release at its cap keeps
+// no head's charge, so it takes at most its head's charge then, plus, with
+// those excuses, what a release at its turn could take: a head removed while
+// parked is one, so the head it parked for, larger than its head now, still
+// fits. A flow cumulative exempts is held to neither.
 func (r *run) lostAt(fc *mFC, loss, relQ int64, turn bool) {
 	fc.lostSince = true
 
@@ -2968,16 +3017,20 @@ func (r *run) lostAt(fc *mFC, loss, relQ int64, turn bool) {
 			r.failf("S22: a release at flow %d's turn dropped %d ns its store's rounds gave, with no repark, head removed or sitting out to excuse it", fc.f.key, loss)
 		}
 
-		if fc.cumTurnLost += loss; fc.cumTurnLost >= q {
-			r.failf("S22: releases at flow %d's turn dropped %d ns this stay, a quantum %d or more", fc.f.key, fc.cumTurnLost, q)
+		if loss >= q {
+			r.failf("S22: a release at flow %d's turn dropped %d ns, a quantum %d or more", fc.f.key, loss, q)
 		}
 
 		return
 	}
 
-	fc.cumCapLost += loss
-	if ch := r.m.charge(fc.sc.st, fc.queue[0].e.Size); fc.cumCapLost > ch {
-		r.failf("S22: releases at flow %d's cap dropped %d ns this stay, past one head's charge %d", fc.f.key, fc.cumCapLost, ch)
+	may := r.m.charge(fc.sc.st, fc.queue[0].e.Size)
+	if fc.slack {
+		may += q - 1
+	}
+
+	if loss > may {
+		r.failf("S22: a release at flow %d's cap dropped %d ns, past the %d its head's charge allows (slack %v)", fc.f.key, loss, may, fc.slack)
 	}
 }
 
@@ -3223,6 +3276,7 @@ const (
 	seeds      = 10000
 	shortSeeds = 500
 	seqSteps   = 1000
+	capEvery   = 8 // one seed in capEvery draws a cap run
 )
 
 // TestSchedMatchesModel runs seeded sequences against sched and the model,
@@ -3234,10 +3288,19 @@ func TestSchedMatchesModel(t *testing.T) {
 		n = shortSeeds
 	}
 
-	ran, compares, owes, skips := 0, 0, 0, 0
+	ran, compares, owes, skips, capRuns, capReached := 0, 0, 0, 0, 0, 0
 	for seed := range uint64(n) {
-		if r := runSeed(t, seed); r != nil { // nil: filtered out by -run
-			ran, compares, owes, skips = ran+1, compares+r.compares, owes+r.m.owes, skips+r.m.paidSkips
+		r := runSeed(t, seed)
+		if r == nil { // filtered out by -run
+			continue
+		}
+
+		ran, compares, owes, skips = ran+1, compares+r.compares, owes+r.m.owes, skips+r.m.paidSkips
+		if r.capRun {
+			capRuns++
+			if r.m.capReleases > 0 {
+				capReached++
+			}
 		}
 	}
 
@@ -3247,7 +3310,55 @@ func TestSchedMatchesModel(t *testing.T) {
 		t.Errorf("over %d seeds: cumulative compared %d times, %d parks owed a round, %d turns took no second quantum; want at least %d, %d and %d per %d seeds",
 			ran, compares, owes, skips, comparesPerK, owesPerK, skipsPerK, perK)
 	}
-	t.Logf("over %d seeds: %d compares, %d owed parks, %d paid re-rings", ran, compares, owes, skips)
+	// And a release at a flow's cap, which no other run reaches.
+	if capReached*perK < capRuns*capReachedPerK {
+		t.Errorf("over %d cap runs: %d made a release at a flow's cap; want at least %d per %d", capRuns, capReached, capReachedPerK, perK)
+	}
+	t.Logf("over %d seeds: %d compares, %d owed parks, %d paid re-rings; %d of %d cap runs released at a cap", ran, compares, owes, skips, capReached, capRuns)
+}
+
+// Two cap runs that releases at a flow's cap judged over the whole stay
+// failed, the scheduler and the model agreeing: seed 4733 releases flow 1 at
+// its cap twice in one stay, each within its head's charge then, the two past
+// it; seed 12062 releases flow 2 at its cap after a refund while it was parked
+// let its rounds overpay, dropping past its one-byte head's charge. Each still
+// reaches its case.
+func TestCapReleasesJudgedEach(t *testing.T) {
+	for _, tc := range []struct {
+		seed uint64
+		want string
+		// reached reports whether a judged release at a cap reaches the case;
+		// n counts the judged releases at a cap of its flow before it.
+		reached func(fc *mFC, loss, ch int64, n int) bool
+	}{
+		{4733, "a second judged release at a cap in one stay", func(_ *mFC, _, _ int64, n int) bool { return n >= 1 }},
+		{12062, "a release at a cap after a refund, dropping past its head's charge", func(fc *mFC, loss, ch int64, _ int) bool { return fc.slack && loss > ch }},
+	} {
+		t.Run(fmt.Sprint(tc.seed), func(t *testing.T) {
+			src := seedSource(tc.seed)
+			steps := 1 + src.intn(seqSteps)
+			r := newCapRun(src)
+
+			judged, reached := map[*mFC]int{}, false
+			r.m.lost = func(fc *mFC, loss, q int64, turn bool) {
+				exempt := r.m.capExempt
+				r.lostAt(fc, loss, q, turn)
+
+				if !turn && r.m.capExempt == exempt {
+					reached = reached || tc.reached(fc, loss, r.m.charge(fc.sc.st, fc.queue[0].e.Size), judged[fc])
+					judged[fc]++
+				}
+			}
+
+			if err := r.steps(steps, func() bool { return false }); err != nil {
+				t.Fatal(err)
+			}
+
+			if !reached {
+				t.Errorf("seed %d no longer reaches %s", tc.seed, tc.want)
+			}
+		})
+	}
 }
 
 // The reach the property test requires of the cumulative check and the
@@ -3259,6 +3370,9 @@ const (
 	comparesPerK = 1800
 	owesPerK     = 900
 	skipsPerK    = 60
+	// capReachedPerK is per perK cap runs: half the 187 measured, 234 of
+	// the 1,250 cap runs among 10,000 seeds (14 of 62 under -short).
+	capReachedPerK = 90
 )
 
 // A flow's turn holds nearly two quanta when the pool fills, its store's rate
@@ -3562,7 +3676,12 @@ func runSeed(t *testing.T, seed uint64) *run {
 		src := seedSource(seed)
 		steps := 1 + src.intn(seqSteps)
 
-		r = newRun(src)
+		if seed%capEvery == capEvery-1 {
+			r = newCapRun(src)
+		} else {
+			r = newRun(src)
+		}
+
 		if err := r.steps(steps, func() bool { return false }); err != nil {
 			t.Fatalf("seed %d: %v", seed, err)
 		}
