@@ -185,6 +185,11 @@ func (b *BackChannel) heldLocked() []carriedCall {
 
 	defer b.mu.Unlock()
 
+	return b.takeHeldLocked()
+}
+
+// takeHeldLocked is heldLocked with the channel's mutex held by the caller.
+func (b *BackChannel) takeHeldLocked() []carriedCall {
 	now := b.clk.Elapsed()
 
 	var out []carriedCall
@@ -219,14 +224,25 @@ func (b *BackChannel) heldLocked() []carriedCall {
 	return out
 }
 
-// refusedLocked takes the calls the client refused at the RPC level, within
-// their deadline, for the client's next back channel; none once the channel
-// is silent. The caller holds the client's back-channel lock.
-func (b *BackChannel) refusedLocked() []carriedCall {
+// endedLocked takes the calls a session's end carries from the channel for
+// the client's next back channel: those the client refused at the RPC level,
+// then those heldLocked takes, under one hold of the channel's mutex. An
+// answer applied concurrently, which moves a call in flight to the refused
+// calls, lands wholly before or after the take, so the call is taken once,
+// as one or the other, and never falls between the two. The caller holds the
+// client's back-channel lock.
+func (b *BackChannel) endedLocked() []carriedCall {
 	b.mu.Lock()
 
 	defer b.mu.Unlock()
 
+	return append(b.takeRefusedLocked(), b.takeHeldLocked()...)
+}
+
+// takeRefusedLocked takes the calls the client refused at the RPC level,
+// within their deadline; none once the channel is silent. The caller holds
+// the channel's mutex.
+func (b *BackChannel) takeRefusedLocked() []carriedCall {
 	refused := b.refused
 	b.refused = nil
 
