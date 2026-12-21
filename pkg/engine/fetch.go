@@ -57,10 +57,10 @@ func partErr(p part) error {
 	switch {
 	case loc == (entity.Location{}):
 		return fmt.Errorf("its chunk has no location: %w", vfserr.ErrLost)
-	case loc.Block == (entity.BlockName{}) || loc.Position < 0 || loc.Length <= 0 || loc.BlockSize < 0 ||
+	case loc.Block == (entity.BlockName{}) || loc.Position < 0 || loc.Length <= 0 ||
 		loc.Position > math.MaxInt64-loc.Length || loc.Position+loc.Length > loc.BlockSize:
 		return fmt.Errorf("chunk location %+v is outside its block: %w", loc, vfserr.ErrCorrupt)
-	case ref.Chunk == (entity.ChunkHash{}) || ref.Offset != p.off || ref.Length != p.end-p.off || ref.Skip < 0:
+	case ref.Offset != p.off || ref.Length != p.end-p.off || ref.Skip < 0:
 		return fmt.Errorf("ref %+v does not cover the part: %w", ref, vfserr.ErrCorrupt)
 	}
 	return nil
@@ -163,8 +163,7 @@ func (r *reader) fetchBlock(ctx context.Context, g *blockFetch, carved []part, e
 // wanted and leaves their parts unfilled; otherwise it answers nil, every
 // part of g left unfilled having its error. An error yielded with the hash of
 // a chunk it asked for is that chunk's, whether or not the stream goes on
-// after it; any other error, and one that is no chunk's own corruption,
-// answers for the chunks the stream never yields.
+// after it; the last error yielded answers for the chunks never yielded.
 //
 // decision: each fetch opens its own engine.fetch span, never a link to the
 // span of a fetch it joined, since the syncer joins fetches inside and
@@ -183,7 +182,7 @@ func (r *reader) fetchOnce(ctx context.Context, g *blockFetch, want []remote.Chu
 	for c, ferr := range r.b.flow.Fetch(sctx, remote.Name(g.name), want) {
 		h := entity.ChunkHash(c.Hash)
 		n, asked := length[h]
-		if ferr != nil && (!asked || !errors.Is(ferr, remote.ErrCorrupt)) {
+		if ferr != nil {
 			ended = ferr
 		}
 		if !asked {
@@ -223,6 +222,10 @@ func (r *reader) fetchOnce(ctx context.Context, g *blockFetch, want []remote.Chu
 			left = append(left, w)
 		}
 	}
+	if ended == nil {
+		// The pool yields no context end after an error it already yielded.
+		ended = ctx.Err()
+	}
 	var out error // the fetch's outcome, which its span ends with
 	retry := false
 	if len(left) > 0 {
@@ -238,7 +241,7 @@ func (r *reader) fetchOnce(ctx context.Context, g *blockFetch, want []remote.Chu
 		}
 	}
 	end(out)
-	if retry && again {
+	if retry && again && ctx.Err() == nil { // a retry past the deadline only fails
 		return left
 	}
 	for _, i := range g.parts {

@@ -527,6 +527,9 @@ func TestACorruptChunkStopsTheReadAtItsStart(t *testing.T) {
 	if got := r.e.Stats().Reads["corrupt"]; got != 1 {
 		t.Errorf("reads counted corrupt: %d, want 1", got)
 	}
+	if spans := r.spans.named("engine.fetch"); len(spans) != 1 || !errors.Is(spans[0].err, vfserr.ErrCorrupt) {
+		t.Errorf("engine.fetch spans %+v, want one ended corrupt", spans)
+	}
 }
 
 // A stale ref under a committed overwrite reads lost and fetches nothing: the
@@ -777,6 +780,24 @@ func TestAFetchEndedTransientIsFetchedOnceMoreForWhatItDidNotYield(t *testing.T)
 	dst := make([]byte, len(want))
 	if n, err := r.e.Read(t.Context(), r.share.ID, f, 0, dst); n != len(want) || err != nil || !bytes.Equal(dst, want) {
 		t.Fatalf("Read = %d, %v; want every byte", n, err)
+	}
+	asked := r.flow.asked()
+	if len(asked) != 2 || len(asked[1]) != 1 || asked[1][0].Hash != [32]byte(at[1].Hash) {
+		t.Errorf("fetched %v, want a second fetch of the second chunk alone", asked)
+	}
+}
+
+// A chunk that fails verification is final: when the fetch then ends
+// transient, the second fetch asks for the chunk it did not yield alone, and
+// the read fails corrupt at the first chunk.
+func TestACorruptChunkIsNotFetchedAgain(t *testing.T) {
+	r := newRemote(t, rigOpts{})
+	f, want, block, at := r.carvedFile(t, "corrupt-cut", payload(4*kib, 17), payload(4*kib, 18))
+	r.w.Inject(memory.Rule{Op: "get", Name: remote.Name(block)}, memory.Flip(at[0].Position+at[0].Length/2))
+	r.w.Inject(memory.Rule{Op: "get", Name: remote.Name(block), Count: 1}, memory.Cut(at[0].Length+at[1].Length/2))
+
+	if n, err := r.e.Read(t.Context(), r.share.ID, f, 0, make([]byte, len(want))); n != 0 || !errors.Is(err, vfserr.ErrCorrupt) {
+		t.Fatalf("Read = %d, %v; want 0 and ErrCorrupt", n, err)
 	}
 	asked := r.flow.asked()
 	if len(asked) != 2 || len(asked[1]) != 1 || asked[1][0].Hash != [32]byte(at[1].Hash) {
