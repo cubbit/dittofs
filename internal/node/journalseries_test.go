@@ -358,12 +358,21 @@ func TestJournalSeriesReadTheirFields(t *testing.T) {
 		}
 	}
 
-	// The whole table, checked: every scalar figure's sample equals what its
-	// own spec reads off the same snapshot, so a series wired to the wrong
-	// getter or the wrong descriptor fails on its neighbour's sentinel —
-	// the sentinels in statsSnapshot are distinct per field.
+	// The whole table, checked: every counter's sample equals the field its
+	// spec names, read off the snapshot by reflection rather than through
+	// the spec's own getter, so a getter that reads the wrong field fails on
+	// its neighbour's sentinel — the sentinels in statsSnapshot are distinct
+	// per field. A gauge's sample equals what its spec reads off the same
+	// snapshot, which catches a series wired to the wrong descriptor; the
+	// named values below pin a sample of each gauge shape.
+	counters := reflect.ValueOf(s.Counters)
 	for _, spec := range journalCounters {
-		expect(t, scr, "dittofs_journal_"+spec.name, spec.get(s.Counters))
+		f := counters.FieldByName(spec.field)
+		if !f.IsValid() {
+			t.Errorf("series %s names Counters.%s, a field journal.Counters lacks", spec.name, spec.field)
+			continue
+		}
+		expect(t, scr, "dittofs_journal_"+spec.name, float64(f.Uint()))
 	}
 	for _, spec := range journalGauges {
 		expect(t, scr, "dittofs_journal_"+spec.name, spec.get(s, startish))
