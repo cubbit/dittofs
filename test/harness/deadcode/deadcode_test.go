@@ -122,6 +122,32 @@ func TestCompare(t *testing.T) {
 	}
 }
 
+func TestClassifyReport(t *testing.T) {
+	render := func(keys, base []string) []byte {
+		var out, errOut bytes.Buffer
+		reportComparison(keys, base, &out, &errOut)
+		return append(out.Bytes(), errOut.Bytes()...)
+	}
+	cases := []struct {
+		name       string
+		log        []byte
+		add, stale int
+	}{
+		{"ok", render([]string{"p\tA"}, []string{"p\tA"}), 0, 0},
+		{"new", render([]string{"p\tA", "p\tB", "p\tC"}, []string{"p\tA"}), 2, 0},
+		{"stale", render([]string{"p\tA"}, []string{"p\tA", "p\tB"}), 0, 1},
+		{"both", render([]string{"p\tA", "p\tB"}, []string{"p\tA", "p\tC", "p\tD"}), 1, 2},
+		{"retry keeps the later report", append(render([]string{"p\tA", "p\tB"}, []string{"p\tA"}), render([]string{"p\tA"}, []string{"p\tA", "p\tB", "p\tC"})...), 0, 2},
+		{"retry passing clears findings", append(render([]string{"p\tA", "p\tB"}, []string{"p\tA"}), render([]string{"p\tA"}, []string{"p\tA"})...), 0, 0},
+	}
+	for _, tc := range cases {
+		add, stale := Classify(tc.log)
+		if add != tc.add || stale != tc.stale {
+			t.Errorf("%s: Classify = (%d, %d), want (%d, %d)\n%s", tc.name, add, stale, tc.add, tc.stale, tc.log)
+		}
+	}
+}
+
 func TestReportComparisonStaleOnlyFails(t *testing.T) {
 	var out, errOut bytes.Buffer
 	code := reportComparison([]string{"p\tA"}, []string{"p\tA", "p\tB"}, &out, &errOut)

@@ -6,9 +6,10 @@
 # others in non-blocking, which nothing waits for. gate waits for plan and run,
 # always runs, and is the check that decides. post, after a push to develop,
 # posts the blocking cells' failures to the develop-status issue; score, on the
-# nightly schedule, posts the nightly conformance score to #dittofs-ci. The
-# weekly schedule plans the long fuzz campaign, fuzz-weekly, alone, and runs
-# and posts it as the nightly's cells are run and posted.
+# nightly schedule, posts the nightly conformance score and non-conformance
+# checks to #dittofs-ci. The weekly schedule plans the long fuzz campaign,
+# fuzz-weekly, alone, and runs and posts it as the nightly's cells are run and
+# posted.
 #
 # The suites move in from their own workflows one at a time. A conformance
 # suite runs here beside its old job until their results match on 5
@@ -996,10 +997,11 @@ jobs:
   # the share of conformance tests that passed, by protocol and cell, and the
   # change since a recent scheduled run. It reads the runs every job gate waits
   # for uploaded, and posts a thread to #dittofs-ci through a bot token: the
-  # recap title in the channel and the report as its reply. A missing token or
-  # channel, or no run, posts nothing; the job is continue-on-error, so the
-  # score never turns the run red. The weekly schedule runs no conformance
-  # cell, so it scores nothing.
+  # recap title in the channel and the report as its reply, including the
+  # nightly deadcode and lint-extra check results. A missing token or channel,
+  # or no run, posts nothing; the job is continue-on-error, so the score never
+  # turns the run red. The weekly schedule runs no conformance cell, so it
+  # scores nothing.
   score:
     name: score
     needs: [plan, gate]

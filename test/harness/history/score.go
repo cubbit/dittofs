@@ -107,6 +107,7 @@ type Report struct {
 	Gone         []string `json:"gone,omitempty"`    // counted cells that disappeared
 	Lost         []string `json:"lost,omitempty"`    // cells present but no longer counted
 	NotRun       []string `json:"not_run,omitempty"` // planned cells no run wrote
+	Checks       []Check  `json:"checks,omitempty"`  // nightly non-conformance checks
 	Lines        []Line   `json:"lines"`
 	// Link is the URL of the full report the Slack formats end with. It is not
 	// part of the JSON score.
@@ -134,7 +135,7 @@ func HasConformance(runs []report.Run) bool {
 func ScorePlanned(current, previous []report.Run, planned []string) Report {
 	cells, synthetic := merge(current, planned)
 	lines, counted, all := buildLines(cells, synthetic)
-	r := Report{Compared: previous != nil, Lines: lines}
+	r := Report{Compared: previous != nil, Lines: lines, Checks: checksFromCells(cells)}
 	if previous == nil {
 		return r
 	}
@@ -439,7 +440,16 @@ func (r Report) Write(w io.Writer, format string) error {
 func (r Report) text() string {
 	changed := r.cellSetChanged()
 	if len(r.Lines) == 0 && !changed {
-		return "no conformance cell ran\n"
+		if len(r.Checks) == 0 {
+			return "no conformance cell ran\n"
+		}
+		var b strings.Builder
+		b.WriteString("no conformance cell ran\n")
+		b.WriteString(r.checksSection() + "\n")
+		if !r.Compared {
+			b.WriteString("no previous run\n")
+		}
+		return b.String()
 	}
 	var b strings.Builder
 	headline := false
@@ -453,6 +463,9 @@ func (r Report) text() string {
 	}
 	if !headline {
 		b.WriteString("no conformance test counted\n")
+	}
+	if s := r.checksSection(); s != "" {
+		b.WriteString(s + "\n")
 	}
 	if r.Compared && r.Previous != "" {
 		b.WriteString("compared with " + r.Previous + "\n")
@@ -656,11 +669,11 @@ func slackHeadline(l Line) string {
 // slackTitle is the parent message's one-line recap.
 func (r Report) slackTitle() string {
 	if len(r.Lines) == 0 && !r.cellSetChanged() {
-		return "Conformance score: no conformance cell ran"
+		return escapeSlack("Conformance score: no conformance cell ran" + r.checkTitleSuffix())
 	}
 	hs := r.headlineLines()
 	if len(hs) == 0 {
-		return "Conformance score: no conformance test counted"
+		return escapeSlack("Conformance score: no conformance test counted" + r.checkTitleSuffix())
 	}
 	var parts []string
 	regressed := false
@@ -678,6 +691,7 @@ func (r Report) slackTitle() string {
 	if regressed {
 		title = ":x: " + title
 	}
+	title += r.checkTitleSuffix()
 	return escapeSlack(title)
 }
 
@@ -820,7 +834,16 @@ func (r Report) breakdownSummary() string {
 func (r Report) slackText() string {
 	changed := r.cellSetChanged()
 	if len(r.Lines) == 0 && !changed {
-		return "no conformance cell ran"
+		if len(r.Checks) == 0 {
+			return "no conformance cell ran"
+		}
+		var b strings.Builder
+		b.WriteString("no conformance cell ran\n")
+		b.WriteString(r.checksSection() + "\n")
+		if !r.Compared {
+			b.WriteString("no previous run\n")
+		}
+		return b.String()
 	}
 	var b strings.Builder
 	hs := r.summaryLines()
@@ -833,6 +856,9 @@ func (r Report) slackText() string {
 		}
 		b.WriteString(r.lineWith(l))
 		b.WriteByte('\n')
+	}
+	if s := r.checksSection(); s != "" {
+		b.WriteString(s + "\n")
 	}
 	if r.Compared && r.Previous != "" {
 		b.WriteString("compared with " + r.Previous + "\n")
@@ -1030,6 +1056,9 @@ func (r Report) thread() slackThread {
 		}
 		th.Blocks = append(th.Blocks, tableBlock(capSlackRows(rows), 1, 2, 3))
 	}
+	if s := r.checksSection(); s != "" {
+		th.Blocks = append(th.Blocks, sectionBlock(capSection(escapeSlack(s))))
+	}
 	if r.Compared && r.Previous != "" {
 		th.Blocks = append(th.Blocks, contextBlock("compared with "+escapeSlack(r.Previous)))
 	}
@@ -1093,7 +1122,16 @@ func capSection(s string) string {
 
 func (r Report) markdown() string {
 	if len(r.Lines) == 0 && !r.cellSetChanged() {
-		return "No conformance cell ran.\n"
+		if len(r.Checks) == 0 {
+			return "No conformance cell ran.\n"
+		}
+		var b strings.Builder
+		b.WriteString("No conformance cell ran.\n\n")
+		b.WriteString(r.checksMarkdown())
+		if !r.Compared {
+			b.WriteString("\nNo previous run.\n")
+		}
+		return b.String()
 	}
 	var b strings.Builder
 	b.WriteString("| Line | Kind | Score | Passed | Total | Skipped | Trend |\n|---|---|---|---|---|---|---|\n")
@@ -1144,6 +1182,9 @@ func (r Report) markdown() string {
 	}
 	if len(r.NotRun) > 0 {
 		b.WriteString("\nNot run: " + strings.Join(r.NotRun, ", ") + ".\n")
+	}
+	if s := r.checksMarkdown(); s != "" {
+		b.WriteString("\n" + s)
 	}
 	if r.Compared && r.Previous != "" {
 		b.WriteString("\nCompared with " + r.Previous + ".\n")

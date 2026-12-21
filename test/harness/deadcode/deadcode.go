@@ -157,19 +157,26 @@ func Run(ctx context.Context, root string, out, errOut io.Writer, opts Options) 
 	return reportComparison(keys, existing, out, errOut), nil
 }
 
+// Markers that begin reportComparison's two finding sections. The score
+// classifier parses them, so the writer and reader share these strings.
+const (
+	MarkerNewFindings   = "deadcode: new finding(s) not in "
+	MarkerStaleBaseline = "deadcode: stale baseline entry/entries in "
+)
+
 // reportComparison writes the baseline diff report and returns the check's exit
 // code: 1 when any finding is new or stale, 0 when they match.
 func reportComparison(keys, existing []string, out, errOut io.Writer) int {
 	added, stale := compare(keys, existing)
 	if len(added) > 0 || len(stale) > 0 {
 		if len(added) > 0 {
-			_, _ = fmt.Fprintf(out, "deadcode: new finding(s) not in %s:\n", BaselinePath)
+			_, _ = fmt.Fprintf(out, "%s%s:\n", MarkerNewFindings, BaselinePath)
 			for _, k := range added {
 				_, _ = fmt.Fprintln(out, strings.ReplaceAll(k, "\t", " "))
 			}
 		}
 		if len(stale) > 0 {
-			_, _ = fmt.Fprintf(out, "deadcode: stale baseline entry/entries in %s:\n", BaselinePath)
+			_, _ = fmt.Fprintf(out, "%s%s:\n", MarkerStaleBaseline, BaselinePath)
 			for _, k := range stale {
 				_, _ = fmt.Fprintln(out, strings.ReplaceAll(k, "\t", " "))
 			}
@@ -179,6 +186,48 @@ func reportComparison(keys, existing []string, out, errOut io.Writer) int {
 	}
 	_, _ = fmt.Fprintf(out, "deadcode: ok (%d findings match baseline)\n", len(keys))
 	return 0
+}
+
+// Classify counts the new findings and stale baseline entries in a deadcode
+// report log. A retried attempt's later report replaces the earlier attempt's
+// counts.
+func Classify(log []byte) (added, stale int) {
+	const none, newSection, staleSection = 0, 1, 2
+	section, last := none, none
+	fresh := true
+	for _, raw := range strings.Split(string(log), "\n") {
+		line := strings.TrimSpace(raw)
+		switch {
+		case strings.Contains(line, "deadcode: wire or delete new findings"):
+			section, fresh = none, true
+		case strings.HasPrefix(line, "deadcode: ok "):
+			added, stale = 0, 0
+			section, last, fresh = none, none, true
+		case strings.Contains(line, MarkerNewFindings):
+			if fresh || newSection <= last {
+				added, stale = 0, 0
+			}
+			fresh = false
+			last = newSection
+			added = 0
+			section = newSection
+		case strings.Contains(line, MarkerStaleBaseline):
+			if fresh || staleSection <= last {
+				added, stale = 0, 0
+			}
+			fresh = false
+			last = staleSection
+			stale = 0
+			section = staleSection
+		case strings.HasPrefix(line, "deadcode: "):
+			section = none
+		case section == newSection && line != "":
+			added++
+		case section == staleSection && line != "":
+			stale++
+		}
+	}
+	return added, stale
 }
 
 // parseFindings turns one deadcode output into findings keyed by package,

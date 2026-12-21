@@ -1648,9 +1648,11 @@ in `tests.yml` posts a thread to the CI channel through a bot token (`chat:write
 `SLACK_BOT_TOKEN`, to the channel in `SLACK_CHANNEL_ID`: the recap title alone in the channel,
 `:x:`-marked when a headline dropped without a change in its cells, and the report as its one
 reply: the headline, the cells that changed and a count of the rest, every cell not run, and a
-link to the run's full Markdown report, which is never cut. A missing token or channel
-posts nothing and fails nothing; a reply Slack refuses turns the title into a note that the report
-did not post.
+link to the run's full Markdown report, which is never cut. The reply also reports the nightly
+non-conformance checks `deadcode` and `lint-extra`, each as passed, failed with its reason (new
+findings, stale baseline or the cell's exit note) or not run; a failed or not-run check is named
+in the title after the score. A missing token or channel posts nothing and fails nothing; a reply
+Slack refuses turns the title into a note that the report did not post.
 
 **In CI**, a step after `dt run` that runs even when it failed or was stopped (`if: always()`)
 appends `dt report --format md` to the job summary. It is the summary's only writer: `dt run --ci`
@@ -1907,7 +1909,10 @@ One workflow, `tests.yml`, runs every registered suite:
     `gate` waits for uploaded and the cells `plan` gave, and
     `.github/scripts/slack-thread.sh` posts its recap title and report as a thread to `#dittofs-ci`
     through the bot token in `SLACK_BOT_TOKEN` and the channel in `SLACK_CHANNEL_ID` (§4.6). The
-    compute step holds the API token; the post step holds only the bot token and the channel ID. A
+    thread reply also lists the nightly non-conformance checks `deadcode` and `lint-extra`, with a
+    failed check's reason read from its cell log, and names any failed or not-run check in the
+    title. The compute step holds the API token; the post step holds only the bot token and the
+    channel ID. A
     planned cell with no run is listed as not run. It has `continue-on-error`, so a missing token or
     channel, or an unreadable run, posts nothing and doesn't turn the run red.
 - **Moving in:** while the suites move into `tests.yml` (§8 step 3), `plan` keeps only the cells

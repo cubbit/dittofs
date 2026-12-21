@@ -143,6 +143,7 @@ suites:
   # lint-go fetches, installed by tests.yml. The baseline is the Linux build's,
   # so a Mac goes to dtc like e2e does.
   # decision: blocking, so a new finding reaches develop-status and gets triaged.
+  # Its result also appears in the nightly score Slack thread.
   # decision: nightly, not pr: about a minute over the tree, and its findings need
   # triage. Overturned if the baseline nears empty and the run fits the pr budget.
   # decision: not in groups.lint, so a local `dt run lint` stays the PR set.
@@ -163,6 +164,7 @@ suites:
   # strict -test run covers test-only helpers; the baseline suppresses
   # planned-but-unwired findings, keyed by import path and function.
   # decision: blocking, so a new finding reaches develop-status and gets triaged.
+  # Its result also appears in the nightly score Slack thread.
   # decision: nightly, not pr: about a minute over the tree in memory-bounded
   # chunks, and its findings need triage. Overturned if the run fits the pr budget.
   # decision: not in groups.lint, so a local `dt run lint` stays the PR set.

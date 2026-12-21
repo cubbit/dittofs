@@ -92,8 +92,8 @@ To see what CI will run for your branch, `test/harness/bin/dt plan --tier pr --b
 | `lint-go` | `go mod verify`, `gofmt -s`, `go vet` with every build tag, spec citations, the pinned tests, golangci-lint, and gosec G115 on the lines changed since `{base}` against `.golangci-nightly.yml`'s baseline (the "Go Checks" job) | pr | any machine |
 | `lint-repo` | `dt docs --check`, `dt doctor`, the harness's own tests, the journal's fixed-wait check (`test/journal-test-sleeps`), the commit checks (the "Repo Checks" job) | pr | any machine |
 | `shellcheck` | every tracked shell script, at `--severity=warning` (the "ShellCheck" job) | pr | any machine |
-| `lint-extra` | gosec G115 (integer-overflow conversion) on the whole default build, the nightly backstop for findings no line diff sees, against the baselined non-test findings in `.golangci-nightly.yml` | nightly | Linux, or dtc |
-| `deadcode` | `dt deadcode`: `golang.org/x/tools/cmd/deadcode` over every package and test on the default production build plus test tags (excluding `foundationdb`, `journal_plant_*` and `race`), for functions and methods no entry point can reach, against the baseline in `test/deadcode/baseline.txt`; regenerate with `dt deadcode --update`, and set `ALLOW_SHRINK=1` when a cleanup intentionally drops more than 20% of the baseline | nightly | Linux, or dtc |
+| `lint-extra` | gosec G115 (integer-overflow conversion) on the whole default build, the nightly backstop for findings no line diff sees, against the baselined non-test findings in `.golangci-nightly.yml`; reported in the nightly score Slack thread | nightly | Linux, or dtc |
+| `deadcode` | `dt deadcode`: `golang.org/x/tools/cmd/deadcode` over every package and test on the default production build plus test tags (excluding `foundationdb`, `journal_plant_*` and `race`), for functions and methods no entry point can reach, against the baseline in `test/deadcode/baseline.txt`; regenerate with `dt deadcode --update`, and set `ALLOW_SHRINK=1` when a cleanup intentionally drops more than 20% of the baseline; reported in the nightly score Slack thread | nightly | Linux, or dtc |
 | `unit` | `go test -race` over every package; `-short` on pull requests | pr | any machine; `unit/windows` on Windows |
 | `journal-conformance` | the journal's conformance checks, behind their own tag: they fail until the journal they check is written, each a known failure | pr | any machine |
 | `engine-conformance` | the engine's conformance checks against the real journal, behind their own tag, red until the engine and journal calls they need land | pr | any machine |
@@ -1741,7 +1741,7 @@ Flags:
       --format string      one of text, md, slack, slack-thread, json (default "text")
       --link string        a URL the slack formats end with, to the full report (CI passes the run summary's URL)
       --md string          also write the report as Markdown to this file, as the job summary needs it
-      --planned strings    the conformance cells the run planned; one no run wrote is listed as not run
+      --planned strings    the conformance and nightly-check cells the run planned; one no run wrote is listed as not run
       --previous strings   compare with these runs, as RUN names or paths
       --results string     where the runs are, relative to the checkout's root (default test/harness/results)
 ```

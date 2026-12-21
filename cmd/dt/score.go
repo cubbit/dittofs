@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -23,7 +24,7 @@ func newScore() *cobra.Command {
 		Use:   "score [RUN...]",
 		Short: "Score a run's conformance cells: the share of tests that passed, by protocol and cell, and the change since a previous run",
 		Long: "Score a run's conformance cells: the share of tests that passed, by protocol and cell, and the change since a previous run.\n\n" +
-			"Known failures count as failures; expected skips are left out of the total and shown beside it. RUN is a run's directory, as dt report takes one. Several runs, as each CI job uploads one, merge by cell, the last run's cell winning.",
+			"Known failures count as failures; expected skips are left out of the total and shown beside it. RUN is a run's directory, as dt report takes one. Several runs, as each CI job uploads one, merge by cell, the last run's cell winning. Nightly checks such as deadcode and lint-extra are reported alongside the conformance score.",
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			switch {
@@ -52,14 +53,14 @@ func newScore() *cobra.Command {
 				}
 				args = []string{run}
 			}
-			current, err := readRuns(dir, args, cmd.ErrOrStderr())
+			current, currentDirs, err := readRuns(dir, args, cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
 			var prev []report.Run
 			switch {
 			case len(previous) > 0:
-				prev, err = readRuns(dir, previous, cmd.ErrOrStderr())
+				prev, _, err = readRuns(dir, previous, cmd.ErrOrStderr())
 				if err != nil {
 					return err
 				}
@@ -78,6 +79,7 @@ func newScore() *cobra.Command {
 				}
 			}
 			rep := history.ScorePlanned(current, prev, planned)
+			applyCheckDetails(current, currentDirs, &rep)
 			rep.Link = link
 			if mdFile != "" {
 				f, err := os.Create(mdFile)
@@ -101,7 +103,7 @@ func newScore() *cobra.Command {
 	cmd.Flags().StringVar(&link, "link", "", "a URL the slack formats end with, to the full report (CI passes the run summary's URL)")
 	cmd.Flags().BoolVar(&ci, "ci", false, "compare with the newest recent scheduled run of tests.yml on develop that has a readable conformance result, through the GitHub API with the token in GITHUB_TOKEN")
 	cmd.Flags().StringSliceVar(&previous, "previous", nil, "compare with these runs, as RUN names or paths")
-	cmd.Flags().StringSliceVar(&planned, "planned", nil, "the conformance cells the run planned; one no run wrote is listed as not run")
+	cmd.Flags().StringSliceVar(&planned, "planned", nil, "the conformance and nightly-check cells the run planned; one no run wrote is listed as not run")
 	cmd.ValidArgsFunction = completeRuns
 	_ = cmd.RegisterFlagCompletionFunc("format", fixed(history.ScoreFormats...))
 	return cmd
@@ -127,8 +129,9 @@ func validLink(s string) bool {
 // readRuns reads each run named, by its directory name in results or its path.
 // A run that can't be read is skipped with a warning, as the baseline is: one
 // lost artifact must not stop the score.
-func readRuns(results string, names []string, warn io.Writer) ([]report.Run, error) {
+func readRuns(results string, names []string, warn io.Writer) ([]report.Run, map[string]string, error) {
 	runs := make([]report.Run, 0, len(names))
+	dirs := make(map[string]string, len(names))
 	for _, name := range names {
 		dir, err := runDir(results, name)
 		if err == nil {
@@ -136,6 +139,7 @@ func readRuns(results string, names []string, warn io.Writer) ([]report.Run, err
 			r, err = report.Read(dir)
 			if err == nil {
 				runs = append(runs, r)
+				dirs[r.Name] = dir
 				continue
 			}
 		}
@@ -144,8 +148,65 @@ func readRuns(results string, names []string, warn io.Writer) ([]report.Run, err
 	// A run's name begins with the time it started, so this is oldest first;
 	// Score merges a cell from the last run that has it.
 	if len(runs) == 0 && len(names) > 0 {
-		return nil, fmt.Errorf("no run could be read from %s", strings.Join(names, ", "))
+		return nil, nil, fmt.Errorf("no run could be read from %s", strings.Join(names, ", "))
 	}
 	slices.SortFunc(runs, func(a, b report.Run) int { return strings.Compare(a.Name, b.Name) })
-	return runs, nil
+	return runs, dirs, nil
+}
+
+// applyCheckDetails names why a failed nightly check failed, from the latest
+// run's cell log, falling back to the cell's note. A missing or unreadable log
+// never stops the score.
+func applyCheckDetails(runs []report.Run, dirs map[string]string, rep *history.Report) {
+	for _, check := range rep.Checks {
+		if check.Result != report.Failed {
+			continue
+		}
+		var cell report.Cell
+		var dir string
+		found := false
+		for _, r := range runs {
+			for _, c := range r.Cells {
+				if c.Name == check.Name {
+					cell = c
+					dir = dirs[r.Name]
+					found = true
+				}
+			}
+		}
+		if !found {
+			continue
+		}
+		detail := ""
+		if cell.Log != "" && dir != "" {
+			detail = history.ClassifyCheck(check.Name, readLogTail(filepath.Join(dir, cell.Log)))
+		}
+		if detail == "" {
+			detail = cell.Note
+		}
+		rep.SetCheckDetail(check.Name, detail)
+	}
+}
+
+// maxCheckLogBytes bounds how much of a failed check's log is read for its
+// failure detail; the marker and counts are at the end. The last portion is
+// kept when the log is larger.
+const maxCheckLogBytes = 4 << 20
+
+func readLogTail(path string) []byte {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = f.Close() }()
+	if info, err := f.Stat(); err == nil && info.Size() > maxCheckLogBytes {
+		if _, err := f.Seek(-maxCheckLogBytes, io.SeekEnd); err != nil {
+			return nil
+		}
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return nil
+	}
+	return data
 }
