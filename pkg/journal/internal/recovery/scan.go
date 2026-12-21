@@ -954,6 +954,9 @@ func rebuildIndex(ctx context.Context, rd *reader, identity core.JournalID, own 
 		if cut, ok := ks.forget[rec.Tag]; ok && rec.Named < cut {
 			continue
 		}
+		if rec.Loc.Off < 0 || rec.Loc.Off > math.MaxUint32 {
+			continue
+		}
 		if nerr := b.Note(rec.Tag, rec.File, rec.Seg, uint32(rec.Loc.Off),
 			core.Extent{Off: rec.Ext.Off, Len: rec.Ext.Len}, rec.Pair); nerr != nil {
 			return rebuilt{}, kindResults{}, tails{}, nerr
@@ -961,6 +964,9 @@ func rebuildIndex(ctx context.Context, rd *reader, identity core.JournalID, own 
 	}
 	for _, rec := range ks.HoldRecs {
 		if rec.Kind != format.KindHold || rec.File == (core.FileID{}) || rec.Tag == 0 {
+			continue
+		}
+		if rec.Loc.Off < 0 || rec.Loc.Off > math.MaxUint32 {
 			continue
 		}
 		if nerr := b.Note(rec.Tag, rec.File, rec.Seg, uint32(rec.Loc.Off), core.Extent{}, rec.Pair); nerr != nil {
@@ -974,6 +980,9 @@ func rebuildIndex(ctx context.Context, rd *reader, identity core.JournalID, own 
 				continue
 			}
 			if cut, ok := ks.forget[h.Tag]; ok && h.Seq < cut {
+				continue
+			}
+			if h.Offset < 0 || h.Offset > math.MaxUint32 {
 				continue
 			}
 			if nerr := b.Note(h.Tag, h.File, h.Segment, uint32(h.Offset), h.Extent,
