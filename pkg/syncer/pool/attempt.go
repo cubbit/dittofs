@@ -32,6 +32,7 @@ const (
 	retryFloor
 	retryStalled
 	retryTrickle
+	retryVerify
 	retryReasons
 )
 
@@ -95,8 +96,7 @@ type try struct {
 	// half's lock on the flight's goroutine, which reads it without; the
 	// try's supervisor, watch, reads it under the lock. No rule cuts a try
 	// that yielded at the first-byte bound or as a slow tail: the callers'
-	// time with what they were given is not the store's, and a get that
-	// yielded is never retried.
+	// time with what they were given is not the store's.
 	yielded bool
 }
 
@@ -142,6 +142,7 @@ type loop struct {
 	dir     remote.Direction
 	demand  bool // an error retry may spend the budget's reserve
 	attempt func(context.Context, remote.Meter) error
+	fl      *flight // a fetch's, whose next try resumes; nil for a put
 
 	t        tries
 	charged  bool // an error retry took a budget token
@@ -349,17 +350,28 @@ func (l *loop) run(ctx context.Context) error {
 			err = fmt.Errorf("syncer: %w: store %q: %s of block %x: %s", remote.ErrTransient, l.cl.f.store.name, l.op(), l.name, rule)
 		}
 		l.last = err
-		if tr.yielded {
-			// A get that yielded anything is not retried: a retry would
-			// yield its chunks again. Its error is reported once.
+		if l.fl != nil && !l.fl.more() {
+			// Every chunk the get asked for was handed before the error,
+			// a whole block's bytes past its last body: a retry would ask
+			// for nothing.
 			return l.ended(ctx, err)
 		}
 
+		// A get's retry, of whichever kind, asks only for what its flight
+		// has not handed yet (see flight.rest), so no caller sees a chunk
+		// twice (RFC 3 §2.4).
 		switch v.retry {
 		case errorRetry:
 			if !l.retry(ctx, rule) {
 				return l.ended(ctx, err)
 			}
+		case verifyRetry:
+			// The re-get waits no backoff: a byte flipped in transit says
+			// nothing about the store, so there is no load to back off from.
+			if !l.t.next(verifyRetry) {
+				return l.ended(ctx, err)
+			}
+			l.cl.sh.retries[retryVerify].Add(1)
 		case throttledRetry:
 			if ok, rerr := l.requeue(ctx); !ok {
 				if rerr != nil {
