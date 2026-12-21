@@ -100,6 +100,9 @@ func TestRangeUnreadableWhileServing(t *testing.T) {
 		if !ok {
 			t.Fatalf("journal_range_unreadable naming segment %s is not raised after its read failed", a.seg)
 		}
+		if want := "; file " + a.id.String() + ";"; !strings.Contains(first.Detail, want) {
+			t.Errorf("journal_range_unreadable detail = %q, want it to name the file with %q", first.Detail, want)
+		}
 		if err := other.read(t, f); err != nil {
 			t.Errorf("a read of a file in another segment = %v, want nil: the journal's other files serve", err)
 		}

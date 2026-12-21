@@ -98,20 +98,29 @@ type unreadKey struct {
 const maxUnreadConditions = 16
 
 // unreadRangeConditions is journal_range_unreadable for the unread ranges a
-// serving journal reports in segs, naming each one's segment and range, for
-// the journal id of device dir: at most maxUnreadConditions of them, for the
-// ranges lowest by segment and offset, the last giving how many it does not
-// list. A condition clears once the journal stops reporting its range: a
-// read, its 60 s re-read or an acknowledgement.
+// serving journal reports in segs, naming each one's segment and range, and
+// its file where the journal knows it, for the journal id of device dir: at
+// most maxUnreadConditions of them, for the ranges lowest by segment and
+// offset, the last giving how many it does not list. A condition clears once
+// the journal stops reporting its range: a read, its 60 s re-read or an
+// acknowledgement.
 func unreadRangeConditions(segs []journal.SegmentInfo, dir string, id journal.JournalID) []unreadRange {
-	var ranges []journal.SegmentRange
+	type ranged struct {
+		journal.SegmentRange
+		file journal.FileID // zero when the journal knows none
+	}
+	var ranges []ranged
 	for _, s := range segs {
-		for _, r := range s.UnreadRanges {
+		for i, r := range s.UnreadRanges {
 			r.Segment = s.ID
-			ranges = append(ranges, r)
+			u := ranged{SegmentRange: r}
+			if i < len(s.UnreadFiles) {
+				u.file = s.UnreadFiles[i]
+			}
+			ranges = append(ranges, u)
 		}
 	}
-	slices.SortFunc(ranges, func(a, b journal.SegmentRange) int {
+	slices.SortFunc(ranges, func(a, b ranged) int {
 		return cmp.Or(cmp.Compare(a.Segment, b.Segment), cmp.Compare(a.Off, b.Off))
 	})
 	unlisted := max(len(ranges)-maxUnreadConditions, 0)
@@ -122,6 +131,9 @@ func unreadRangeConditions(segs []journal.SegmentInfo, dir string, id journal.Jo
 		at := fmt.Sprintf("segment %d at %d", r.Segment, r.Off)
 		if r.Len > 0 {
 			at += fmt.Sprintf(" for %d bytes", r.Len)
+		}
+		if r.file != (journal.FileID{}) {
+			at += fmt.Sprintf("; file %v", entity.FileID(r.file.Bytes()))
 		}
 		detail := at + "; reads of the files it holds fail until it reads or is acknowledged"
 		if unlisted > 0 && i == len(ranges)-1 {

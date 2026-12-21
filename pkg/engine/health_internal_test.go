@@ -69,3 +69,33 @@ func TestUnreadRangeDetailNamesALengthOnlyWhenKnown(t *testing.T) {
 		}
 	}
 }
+
+// TestUnreadRangeDetailNamesItsFileWhenKnown holds that a condition's detail
+// names the file of a range the journal knows one for, and keeps the range
+// alone for one it does not, as for a forget record, which names a share.
+func TestUnreadRangeDetailNamesItsFileWhenKnown(t *testing.T) {
+	const (
+		seg      = 3
+		knownOff = 48
+		blankOff = 96
+	)
+	id := entity.FileID{1, 2, 3}
+	segs := []journal.SegmentInfo{{
+		ID:           seg,
+		UnreadRanges: []journal.SegmentRange{{Off: blankOff}, {Off: knownOff}},
+		UnreadFiles:  []journal.FileID{{}, journal.NewFileID(id)},
+	}}
+	got := unreadRangeConditions(segs, "dev", journal.JournalID{})
+	want := []string{
+		"segment 3 at 48; file " + id.String() + "; reads",
+		"segment 3 at 96; reads",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("unreadRangeConditions = %+v, want %d conditions", got, len(want))
+	}
+	for i, w := range want {
+		if !strings.HasPrefix(got[i].c.Detail, w) {
+			t.Errorf("condition %d detail = %q, want it to start %q", i, got[i].c.Detail, w)
+		}
+	}
+}
