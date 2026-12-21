@@ -1343,8 +1343,9 @@ engine's tracer to the journal's, and `Stats` served without a walk or a write l
 - **Background scrub**: declined on a single node, so content is verified only when it
   is read (RFC 28 §5); whether a replica scrubs is RFC 10 §16's.
 - **Segments vs staging files** (RFC 28 §2.6) is gated by benchmark J9. This plan assumes
-  segments. A J9 result that overturns that reopens epics 3, 5 and 7 — reachable only once a
-  staging-file design is measured, the deferral §6.1's row tracks.
+  segments. A J9 result that overturns that reopens epics 3, 5 and 7; the staging-file
+  candidate lives in `pkg/journal/journaltest/staging`, proposed in
+  `.planning/2026-12-21-staging-file-shape-design.md`, with J9 rows for both shapes.
 - **Cluster-only items** (RFC 10 replication, a non-zero epoch, the `generation` field,
   extension kinds 128+) are out of scope. The format reserves them, and the tests assert
   that they are refused.
@@ -1367,7 +1368,6 @@ What this plan knowingly does not build. Each row indexes the section that defer
 | System scenarios that need a special host: `errors=remount-ro` on ext4, XFS speculative preallocation, disk hot-removal mid-write (§6) | nothing in this plan provisions such hosts | unowned | a host that provides them exists |
 | Background scrub (§6) | declined on a single node: content is verified only when read (RFC 28 §5) | RFC 10 §16, for a replica | replication |
 | Cluster-only items: RFC 10 replication, a non-zero epoch, the `generation` field, extension kinds 128+ (§6) | out of scope; the format reserves them and the tests assert they are refused | RFC 10 | the cluster stage |
-| The open's emptying of a segment the open leaves unsealed or failed that holds failed-list records past the open reserve (RFC 1 §6, the open reserve) | the emptying takes sealed segments only; an unsealed one stays whole with its failed records, which needs the open to seal it before it copies | unowned | a read-only reopen past the reserve whose failed records sit in a segment the open does not seal |
 | Salvage: the export, its sealing and the recovery import (§6) | RFC 5's master key and RFC 26's recovery import may not exist; RFC 8's second part builds the export path and its failure condition and records what is stubbed | RFC 8's second part, RFC 5, RFC 26 | when each lands |
 | The old E11's offload half: the engine wiring of `Offload`/`report`, `Fill` and `Release`+`Repack`, and the system e2e rows (§5, epic 11) | stage 3's first part took only the journal-only engine, and RFC 8 part 1 leaves these out by design; its T9.2 owns the engine's `Content` run in part 1 | RFC 8, its second part (no plan yet) | that plan is written, once 9b has landed |
 | The journal's alert rules (RFC 1 §3.9: any `data_loss`, a growing `OldestDirty`, `RemovalMarkers` growing) (§5, epic 13) | the repository has no alert rules; the series they read ship in epic 13; RFC 25 has no plan | unowned (no plan lists them) | an alert-rule plan exists |
@@ -1375,5 +1375,4 @@ What this plan knowingly does not build. Each row indexes the section that defer
 | Journal configuration keys: share-to-device placement, per-share limit, `ExtentLimit`, `DescriptorLimit`, `headroom_records` (§5, epic 11) | the node passes no journal settings: `content` opens journals on the defaults until `Apply` forwards them; the RFC 13 plan names only `salvage.path` | unowned (RFC 13's plan and RFC 8's `Apply` do not list them) | the node first applies configured journal settings |
 | Fuzzing beyond the seed corpus (RFC 1 §9.1) (§5, epic 3) | RFC 29 defines no fuzz tier; the seed corpora run in every `go test` | unowned (RFC 29 lists no fuzz suite) | RFC 29 adds a fuzz tier |
 | The daily run of J1 to J3 (RFC 1 §9.1): the benchmarks are registered `manual` (§5, epic 12) | no machine is provisioned as a reference runner; the engine's benchmarks are `manual` for the same reason | unowned (RFC 29 §4.10's manual suites do not include them) | a reference runner exists |
-| The staging-file shape of J9 (RFC 28 §2.6, §4.3; §5, epic 7b, whose T7.21 runs the segments shape only) | nothing builds a staging-file design that provides everything RFC 28 §2.6 lists | unowned (no plan lists one) | a staging-file design is proposed for measurement |
 | Hold and unhold records' narrow liveness rule (RFC 1 §7.2: live while the hold they record is, not the journal's life; tracked by #7314) | T9.17 landed the records, always pinned for now; the narrowing needs the index to say which cut a record still decides | epic 9b, whose closer lands it first | before any snapshot workload or soak grades the branch's retention |

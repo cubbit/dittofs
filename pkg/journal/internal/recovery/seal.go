@@ -579,12 +579,11 @@ func OpenLosses(ctx context.Context, st *State, d *durability.Durability, headro
 // remains for a later process, whose failed list is gone, to serve — the
 // window that failed the record already answered the writer it never landed.
 //
-// decision: only a sealed segment holding a past-reserve failed record is
-// emptied. A segment the open leaves unsealed (an intact tail still taking a
-// stream's records) stands whole, its failed records still on disk: a later
-// open in this process withholds them again, while a new process has no
-// failed list. The one-open answer for those needs the open to seal first.
-// Withdrawn when the emptying seals such a segment before it copies.
+// The emptying empties every sealed or unsealed segment holding a
+// past-reserve failed record, leaving the record out of its copy. An
+// unsealed row is ended before it is copied, never sealed: a seal would
+// prove the failed record synced before the source is unlinked. One still
+// holding an unread record stands, for no pass of this open may empty it.
 //
 // decision: the past-the-reserve answer is the deferral itself — the corrupt
 // drops the open reserve cannot hold defer, through the same Lose a running

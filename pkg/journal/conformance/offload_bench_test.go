@@ -444,6 +444,9 @@ func BenchmarkJ8_RepackAmplification(b *testing.B) {
 	jbBurst(b, sink, jbSpec{writers: jbWriters, block: 4 << 10, span: sc.burstStreamed / jbWriters})
 	stop()
 	after := j.Stats()
+	if after.HeldBytes > 0 {
+		b.ReportMetric(float64(after.UsedBytes)/float64(after.HeldBytes), "allocated-per-held")
+	}
 	if released := after.Counters.ReleasedBytes - before.Counters.ReleasedBytes; released > 0 {
 		b.ReportMetric(float64(after.Counters.RepackedBytes-before.Counters.RepackedBytes)/float64(released), "repacked-per-released")
 		b.ReportMetric(float64(released)/float64(b.N), "released-bytes/iter")
