@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/internal/adapter/nfs/ops/cb"
+	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -182,10 +183,11 @@ func (s *Sessions) tick(ctx context.Context) {
 // connections without closing them, since a client may carry its fore
 // channel on the same one, each pair's hold released and its calls held,
 // and it reports whether it did: a silent channel is never sent on again, so
-// the client's path is down. Otherwise each held recall not yet sent again
-// goes out once as a new call, on a slot free now, never waiting for one. A
-// resend does not look the grant up first: a recall of a grant returned
-// meanwhile costs one more round trip.
+// the client's path is down. Otherwise each call held on its slot goes out
+// again on its slot and sequence ID, as a bind sends it, and each held recall
+// not yet sent again goes out once as a new call, on a slot free now, never
+// waiting for one. A resend does not look the grant up first: a recall of a
+// grant returned meanwhile costs one more round trip.
 func (b *BackChannel) sweepLocked() (silenced bool) {
 	b.mu.Lock()
 
@@ -233,6 +235,24 @@ func (b *BackChannel) sweepLocked() (silenced bool) {
 		return len(gone) > 0
 	}
 
+	// A call held on its slot, one the client answered NFS4ERR_DELAY, goes
+	// out again whole on the connection bound last, as a bind sends it.
+	//
+	// decision: it has no wait of its own: the next sweep, bind or close
+	// sends it, at once or up to SweepPeriod after the DELAY, though RFC 8881
+	// section 15.1.1.3 has a delayed request sent again after a period of
+	// time. Overturned if a client is seen answering NFS4ERR_DELAY to an early
+	// re-send and NFS4_OK only to a later one.
+	var (
+		msgs [][]byte
+		p    backPair
+	)
+
+	if len(b.conns) > 0 {
+		p = b.conns[len(b.conns)-1]
+		msgs = b.resendLocked(b.retireHeldLocked(), p)
+	}
+
 	var out []placedCall
 
 	for i := range b.overtaken {
@@ -260,6 +280,11 @@ func (b *BackChannel) sweepLocked() (silenced bool) {
 
 	b.wakeLocked()
 	b.mu.Unlock()
+
+	for _, m := range msgs {
+		// As a bind's re-send: the outcome is the connection's own.
+		_ = p.c.Send(cbHead{}, &resources.Buf{B: m}, 0)
+	}
 
 	for _, x := range out {
 		// As a bind's re-send: the outcome is the connection's own.

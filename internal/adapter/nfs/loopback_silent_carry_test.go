@@ -318,3 +318,59 @@ func TestEverySilentChannelStillDownsThePath(t *testing.T) {
 		t.Errorf("a second sweep left the ChannelDowns %+v, want one", d)
 	}
 }
+
+// A recall waiting for a slot of the client's newest back channel, which then
+// loses its last connection, is reported sent nowhere and with no error,
+// since nothing was sent, so the caller asks again; asked again, it goes to
+// the older session's working channel, on its first slot at sequence ID 1,
+// with no new registration of the client (RFC 21 section 3.4).
+func TestRecallSentNowhereReachesTheOtherSession(t *testing.T) {
+	n := newDownNode(t)
+	w := n.silentPair(t)
+	v := n.last(t)
+
+	for _, name := range []string{"f", "g"} {
+		g, h := n.grant(t, w.newer, name)
+		mustRecall(t, v, g, h)
+		readCall(t, w.b)
+	}
+
+	g, h := n.grant(t, w.newer, "late")
+
+	type result struct {
+		sent bool
+		err  error
+	}
+
+	done := make(chan result, 1)
+
+	go func() {
+		sent, err := v.RecallGrant(within(t), vfs.SessionRef{}, nil, g, h, vfs.GrantNone)
+		done <- result{sent: sent, err: err}
+	}()
+
+	sendWaits(t)
+
+	_ = w.b.Close()
+
+	select {
+	case r := <-done:
+		if r.sent || r.err != nil {
+			t.Errorf(
+				"the recall whose channel lost its connection answered %t, %v, "+
+					"want not sent and no error",
+				r.sent,
+				r.err,
+			)
+		}
+	case <-within(t).Done():
+		t.Fatal("the recall waiting for a slot never returned")
+	}
+
+	mustRecall(t, v, g, h)
+
+	rec := callOn(t, w.a, "A, the older session's back connection")
+	recalled(t, rec, h)
+	wantSlotSeq(t, "the recall asked again", rec, 0, 1)
+	n.answered(t, w.a, rec, w.older)
+}

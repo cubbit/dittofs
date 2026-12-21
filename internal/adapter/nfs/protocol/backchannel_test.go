@@ -410,10 +410,9 @@ func wantStillWaiting(t *testing.T, done <-chan error, cancel context.CancelFunc
 }
 
 // A slot an answer frees goes to the client's oldest carried call ahead of a
-// Send already waiting for one, whatever the answer: a refusal, an answer, a
-// status that carries no result, or a re-sent call's NFS4ERR_RETRY_UNCACHED_REP;
-// the younger carried call waits for the next free slot (RFC 8881 section
-// 2.10.6.2).
+// Send already waiting for one, whatever the answer: a refusal, an answer, or
+// a re-sent call's NFS4ERR_RETRY_UNCACHED_REP; the younger carried call waits
+// for the next free slot (RFC 8881 section 2.10.6.2).
 func TestFreedSlotGoesToACarriedCallFirst(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -433,12 +432,6 @@ func TestFreedSlotGoesToACarriedCallFirst(t *testing.T) {
 			name: "answered",
 			reply: func(t *testing.T, b *BackChannel, xid uint32) wire.Reply {
 				return answered(t, b, xid, 0, 0, 0)
-			},
-		},
-		{
-			name: "answered NFS4ERR_DELAY",
-			reply: func(t *testing.T, b *BackChannel, xid uint32) wire.Reply {
-				return answered(t, b, xid, 0, wire.NFS4ErrDelay, 0)
 			},
 		},
 		{
@@ -494,6 +487,99 @@ func TestFreedSlotGoesToACarriedCallFirst(t *testing.T) {
 
 			wantStillWaiting(t, done, cancel)
 		})
+	}
+}
+
+// A call whose CB_SEQUENCE the client answers NFS4ERR_DELAY frees no slot:
+// it stays on its slot with its sequence ID, held for the sweep to send again
+// under a new XID, so neither a carried call nor a waiting Send takes the
+// slot and sequence ID it is sent again under (RFC 8881 section 15.1.1.3, its
+// SEQUENCE case).
+func TestSequenceDelayKeepsTheCallOnItsSlot(t *testing.T) {
+	b := NewBackChannel(SessionID{5}, 1, 0x40000000, 0, nil, 1, &fakeClock{})
+	b.carry = carrying(7, 8)
+	on, w := &core.Conn{}, new(Bound)
+
+	if b.Bind(on, w) != nil {
+		t.Fatal("Bind of the connection's state said no")
+	}
+
+	if err := b.Send(context.Background(), []cb.Argop{recallOf(1)}); err != nil {
+		t.Fatalf("the Send answered %v, want it sent", err)
+	}
+
+	b.mu.Lock()
+	xid := b.tab[0].call.xid
+	b.mu.Unlock()
+
+	done, cancel := waitingSend(t, b)
+
+	if !b.Reply(on, answered(t, b, xid, 0, wire.NFS4ErrDelay, 0)) {
+		t.Fatalf("Reply found no call under XID %d", xid)
+	}
+
+	if w.issued(xid) != nil {
+		t.Errorf("XID %d still routes to the channel, want it withdrawn with its answer", xid)
+	}
+
+	if got := onSlot(b, 0); got != 1 {
+		t.Errorf("the slot holds recall %d, want the delayed recall 1", got)
+	}
+
+	if n := carriedLeft(b); n != 2 {
+		t.Errorf("the carried list holds %d calls, want both, 7 and 8", n)
+	}
+
+	b.mu.Lock()
+	s := b.tab[0]
+	held := s.busy && s.call != nil && s.call.c == nil && s.call.xid == 0
+	seq := s.seq
+	b.mu.Unlock()
+
+	if !held || seq != 1 {
+		t.Errorf("the slot is held %t at seq %d, want held for a resend at seq 1", held, seq)
+	}
+
+	wantStillWaiting(t, done, cancel)
+}
+
+// The sweep sends a call held by NFS4ERR_DELAY again on the connection bound
+// last, as a bind does, on its slot and sequence ID under a new XID that
+// connection routes back to the channel (RFC 8881 section 2.10.6.2).
+func TestSweepSendsADelayedCallOnTheLatestConnection(t *testing.T) {
+	b := NewBackChannel(SessionID{5}, 1, 0x40000000, 0, nil, 1, &fakeClock{})
+	older, newer := &core.Conn{}, &core.Conn{}
+	wOlder, wNewer := new(Bound), new(Bound)
+
+	if b.Bind(older, wOlder) != nil || b.Bind(newer, wNewer) != nil {
+		t.Fatal("Bind of a connection's state said no")
+	}
+
+	if err := b.Send(context.Background(), []cb.Argop{recallOf(1)}); err != nil {
+		t.Fatalf("the Send answered %v, want it sent", err)
+	}
+
+	b.mu.Lock()
+	first, on := b.tab[0].call.xid, b.tab[0].call.c
+	b.mu.Unlock()
+
+	if !b.Reply(on, answered(t, b, first, 0, wire.NFS4ErrDelay, 0)) {
+		t.Fatalf("Reply found no call under XID %d", first)
+	}
+
+	b.sweepLocked()
+
+	b.mu.Lock()
+	e, seq := b.tab[0].call, b.tab[0].seq
+	b.mu.Unlock()
+
+	if e == nil || e.c != newer || !e.resent || seq != 1 {
+		t.Fatalf("after the sweep the slot holds %+v at seq %d, "+
+			"want the call sent again on the newer connection at seq 1", e, seq)
+	}
+
+	if wNewer.issued(e.xid) != b {
+		t.Errorf("the newer connection does not route XID %d to the channel", e.xid)
 	}
 }
 

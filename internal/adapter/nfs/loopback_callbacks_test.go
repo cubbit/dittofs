@@ -506,10 +506,11 @@ func TestRecallAnyWithNoBackChannelFails(t *testing.T) {
 	}
 }
 
-// A back channel the client refused twice in a row is silent: a recall fails
-// with it, and the value makes no service call, ChannelDown included (RFC 21
-// section 3.4).
-func TestRecallGrantOnASilentChannelFails(t *testing.T) {
+// A back channel the client refused twice in a row is silent: a recall on it
+// is reported sent nowhere and with no error, since nothing was sent, so the
+// caller asks again, and the value makes no service call, ChannelDown
+// included (RFC 21 section 3.4).
+func TestRecallGrantOnASilentChannelSendsNothing(t *testing.T) {
 	n := newCallbackNode(t)
 	c, p, v := n.peer(t, 1)
 	g, h := n.grant(t, p.sess, "f")
@@ -523,9 +524,9 @@ func TestRecallGrantOnASilentChannelFails(t *testing.T) {
 	n.mem.Reset()
 
 	sent, err := v.RecallGrant(within(t), vfs.SessionRef{}, nil, g, h, vfs.GrantNone)
-	if sent || !errors.Is(err, protocol.ErrChannelSilent) {
+	if sent || err != nil {
 		t.Errorf(
-			"RecallGrant on a silent channel answered %t, %v, want ErrChannelSilent",
+			"RecallGrant on a silent channel answered %t, %v, want not sent and no error",
 			sent,
 			err,
 		)
@@ -534,6 +535,39 @@ func TestRecallGrantOnASilentChannelFails(t *testing.T) {
 	if calls := n.mem.Calls(); len(calls) != 0 {
 		t.Errorf("RecallGrant made the service calls %v, want none", calls)
 	}
+
+	nothingRead(t, c)
+}
+
+// A recall the channel cannot encode, its handle past NFS4_FHSIZE, fails with
+// the encoding's error and sends nothing: only a channel that refused the
+// call before taking it reports it sent nowhere with no error (RFC 8881
+// section 20.2).
+func TestRecallGrantThatCannotBeEncodedFails(t *testing.T) {
+	const fhSize = 128 // NFS4_FHSIZE
+
+	n := newCallbackNode(t)
+	c, p, v := n.peer(t, 1)
+	g, _ := n.grant(t, p.sess, "f")
+
+	sent, err := v.RecallGrant(
+		within(t),
+		vfs.SessionRef{},
+		nil,
+		g,
+		make(vfs.Handle, fhSize+1),
+		vfs.GrantNone,
+	)
+	if sent || err == nil {
+		t.Errorf(
+			"RecallGrant of a %d-byte handle answered %t, %v, want an error",
+			fhSize+1,
+			sent,
+			err,
+		)
+	}
+
+	nothingRead(t, c)
 }
 
 // Eight delegations recalled at once by the service through one back slot:

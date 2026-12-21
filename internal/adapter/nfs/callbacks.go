@@ -66,10 +66,14 @@ func newCallbacks(
 // session s names, a silent channel being chosen only when no other has a
 // connection, since the client's latest bind wins otherwise (RFC 21 section
 // 3.4). It reports the recall sent once queued, after waiting for a slot
-// within ctx; not sent and no error when ctx ends first, the sink retrying;
-// and the back channel's error when none is live or it is silent, the
-// channel's loss left to the registry, which makes no service call for it
-// here.
+// within ctx; not sent and no error when ctx ends first, or when the channel
+// turns out silent or without a connection before the call is placed on it,
+// since nothing was sent and the sink's next ask may find a live channel;
+// and an error when no session of the client has a connection bound, since a
+// bind of one to a live back channel registers callbacks the sink then asks,
+// or when the call cannot be encoded or its write fails, neither of which the
+// client saw. A lost channel is left to the registry, which makes no service
+// call for it here.
 func (c *callbacks) RecallGrant(
 	ctx context.Context,
 	s vfs.SessionRef,
@@ -108,7 +112,9 @@ func (c *callbacks) RecallGrant(
 	switch {
 	case err == nil:
 		return true, nil
-	case errors.Is(err, protocol.ErrNoSlot):
+	case errors.Is(err, protocol.ErrNoSlot),
+		errors.Is(err, protocol.ErrChannelSilent),
+		errors.Is(err, protocol.ErrNoBackChannel):
 		return false, nil
 	default:
 		return false, err
