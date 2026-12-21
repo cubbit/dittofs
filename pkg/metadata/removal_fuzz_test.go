@@ -1,0 +1,199 @@
+package metadata
+
+import (
+	"bytes"
+	"errors"
+	"testing"
+
+	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
+)
+
+// The records the removal source's rebuild reads, a removal and a ref, as
+// the seeds' valid entries.
+var (
+	fuzzVersion = entity.JournalVersion{15: 7}
+	fuzzFile    = entity.FileID{1, 2, 3}
+	fuzzRef     = entity.ChunkRef{
+		Chunk: entity.ChunkHash{0xc0, 31: 0xde}, NSGen: 3, Skip: 4096, Length: 1 << 20,
+		Oldest: entity.JournalVersion{15: 2}, Newest: entity.JournalVersion{15: 9}, Born: 11,
+	}
+)
+
+// fuzzRemovals is one valid removal of each kind.
+func fuzzRemovals() []entity.Removal {
+	base := entity.Removal{
+		Version: fuzzVersion, Extent: entity.ExtentOf(4096, entity.EndOfFile), Cut: 5, Cursor: 8192,
+		OvSpan: 1 << 20, HoleCredit: true, Charge: -4096, Shard: 3,
+	}
+	truncate, deallocate, release, clone := base, base, base, base
+	truncate.Kind = entity.RemoveTruncate
+	deallocate.Kind, deallocate.Extent, deallocate.Done = entity.RemoveDeallocate, entity.ExtentOf(0, 512), true
+	release.Kind, release.FileVersion = entity.RemoveRelease, entity.JournalVersion{15: 4}
+	clone.Kind, clone.Extent = entity.RemoveClone, entity.ExtentOf(0, 1<<20)
+	clone.Clone = &entity.CloneSpec{
+		SrcShare: entity.ShareID{9}, Src: entity.FileID{8}, SrcOff: 512, DstOff: 0, Len: 1 << 20,
+		AsOf: entity.JournalVersion{15: 6},
+	}
+	return []entity.Removal{truncate, deallocate, release, clone}
+}
+
+// undecodableRecord is a record refused as the decoders' callers expect: one
+// of a file's own records that does not decode, so the removal that reads it
+// wedges that file alone.
+func undecodableRecord(err error) bool {
+	return Undecodable(err) && merrs.FileRecordUndecodable(err)
+}
+
+// FuzzRemovalIndexKey reads any bytes as what follows a shard's prefix in
+// the unfinished-removal index. Nothing panics; a refusal is a key error;
+// what it accepts is the file and version the key's own bytes hold, read
+// apart from the decoder, and the key written back from them is the bytes it
+// read. Bytes past the version are not compared (readRemovalIndexEntry).
+func FuzzRemovalIndexKey(f *testing.F) {
+	share, shard := entity.ShareID{4}, uint64(3)
+	prefix := keys.Uint64(shareKey(share, keys.SRr), shard)
+	valid := removalIndexKey(share, shard, fuzzFile, fuzzVersion)[len(prefix):]
+	f.Add(valid)
+	f.Add(valid[:len(valid)-1])
+	f.Add([]byte{})
+	epoch := entity.JournalVersion{0: 1}
+	f.Add(removalIndexKey(share, shard, fuzzFile, epoch)[len(prefix):])
+
+	f.Fuzz(func(t *testing.T, suffix []byte) {
+		file, v, err := readRemovalIndexEntry(suffix)
+		if err != nil {
+			if !errors.Is(err, keys.ErrMalformed) && !errors.Is(err, keys.ErrEpoch) {
+				t.Fatalf("key %x: unnamed error %v", suffix, err)
+			}
+			return
+		}
+		read := keys.IDLen + len(entity.JournalVersion{}) // the file, then the version
+		if len(suffix) < read {
+			t.Fatalf("key %x of %d bytes accepted as file %x version %x, want %d bytes at least", suffix, len(suffix), file, v, read)
+		}
+		if !bytes.Equal(file[:], suffix[:keys.IDLen]) || !bytes.Equal(v[:], suffix[keys.IDLen:read]) {
+			t.Fatalf("key %x: file %x version %x, want the key's bytes %x and %x", suffix, file, v, suffix[:keys.IDLen], suffix[keys.IDLen:read])
+		}
+		if v.Epoch() != 0 {
+			t.Fatalf("key %x: accepted version %x with an epoch, want it refused", suffix, v)
+		}
+		again := removalIndexKey(share, shard, file, v)
+		if want := append(bytes.Clone(prefix), suffix[:read]...); !bytes.Equal(again, want) {
+			t.Fatalf("file %x version %x written back as %x, want %x", file, v, again, want)
+		}
+	})
+}
+
+// FuzzRemovalRecord decodes any bytes as a removal record's value. Nothing
+// panics; a refusal is an undecodable file record; what it accepts holds an
+// extent no lower than zero that ends no earlier than it starts, a named
+// kind, a clone's spec exactly when it is a clone, and versions with no
+// epoch, and is written back as the very bytes it read, so no field was read
+// past the value or left unread. The decoder reads nothing else, so those
+// bytes decode to the same removal.
+func FuzzRemovalRecord(f *testing.F) {
+	for _, m := range fuzzRemovals() {
+		f.Add(fuzzVersion[:], encodeRemoval(m))
+	}
+	valid := encodeRemoval(fuzzRemovals()[0])
+	f.Add(fuzzVersion[:], valid[:len(valid)-1])
+	f.Add(fuzzVersion[:], append(bytes.Clone(valid), 0))
+	f.Add(fuzzVersion[:], []byte{0xff})
+	epoch := entity.JournalVersion{0: 1}
+	f.Add(epoch[:], valid)
+	backwards := fuzzRemovals()[1]
+	backwards.Extent = entity.Extent{Offset: 8, Length: -4}
+	f.Add(fuzzVersion[:], encodeRemoval(backwards))
+	epochRelease := fuzzRemovals()[2]
+	epochRelease.FileVersion = epoch
+	f.Add(fuzzVersion[:], encodeRemoval(epochRelease))
+	epochClone := fuzzRemovals()[3]
+	epochClone.Clone.AsOf = epoch
+	f.Add(fuzzVersion[:], encodeRemoval(epochClone))
+	negative := fuzzRemovals()[0]
+	negative.Extent = entity.ExtentOf(-1, 0)
+	f.Add(fuzzVersion[:], encodeRemoval(negative))
+	unknown := fuzzRemovals()[0]
+	unknown.Kind = entity.RemoveClone + 1
+	f.Add(fuzzVersion[:], encodeRemoval(unknown))
+	specOnTruncate := fuzzRemovals()[0]
+	specOnTruncate.Clone = fuzzRemovals()[3].Clone
+	f.Add(fuzzVersion[:], encodeRemoval(specOnTruncate))
+	cloneWithoutSpec := fuzzRemovals()[3]
+	cloneWithoutSpec.Clone = nil
+	f.Add(fuzzVersion[:], encodeRemoval(cloneWithoutSpec))
+
+	f.Fuzz(func(t *testing.T, version, value []byte) {
+		var v entity.JournalVersion
+		copy(v[:], version) // a key holds sixteen bytes; any other count is padded or cut
+		m, err := decodeRemoval(v, value)
+		if err != nil {
+			if !undecodableRecord(err) {
+				t.Fatalf("value %x: error %v, want an undecodable file record", value, err)
+			}
+			return
+		}
+		if m.Extent.Offset < 0 || m.Extent.Length < 0 {
+			t.Fatalf("value %x: accepted extent %+v, want offset and length no lower than zero", value, m.Extent)
+		}
+		if m.Kind < entity.RemoveTruncate || m.Kind > entity.RemoveClone {
+			t.Fatalf("value %x: accepted kind %d, want one of truncate to clone", value, m.Kind)
+		}
+		if (m.Kind == entity.RemoveClone) != (m.Clone != nil) {
+			t.Fatalf("value %x: accepted kind %v with clone spec %t, want a spec exactly on a clone", value, m.Kind, m.Clone != nil)
+		}
+		vs := []entity.JournalVersion{v, m.FileVersion}
+		if m.Clone != nil {
+			vs = append(vs, m.Clone.AsOf)
+		}
+		for _, x := range vs {
+			if x.Epoch() != 0 {
+				t.Fatalf("value %x decoded as %+v: accepted version %x with an epoch, want it refused", value, m, x)
+			}
+		}
+		if again := encodeRemoval(m); !bytes.Equal(again, value) {
+			t.Fatalf("value %x decoded as %+v, written back as %x, want %x", value, m, again, value)
+		}
+	})
+}
+
+// FuzzRef decodes any bytes as a ref record's value. Nothing panics; a
+// refusal is an undecodable file record; what it accepts is a live ref with
+// the file and offset its key named and versions with no epoch, written back
+// as the very bytes it read, so those bytes decode to the same ref.
+func FuzzRef(f *testing.F) {
+	valid := encodeRef(fuzzRef)
+	f.Add(int64(0), valid)
+	f.Add(int64(1<<20), valid[:len(valid)-1])
+	f.Add(int64(0), append(bytes.Clone(valid), 0))
+	// The byte the engine's removal wedge test plants as a ref record, refused
+	// at its version; then a ref's fields under that byte.
+	f.Add(int64(0), []byte{0xff})
+	f.Add(int64(0), append([]byte{0xff}, valid[1:]...))
+	epochRef := fuzzRef
+	epochRef.Oldest = entity.JournalVersion{0: 1}
+	f.Add(int64(0), encodeRef(epochRef))
+	epochRef.Oldest, epochRef.Newest = fuzzRef.Oldest, entity.JournalVersion{0: 1}
+	f.Add(int64(0), encodeRef(epochRef))
+
+	f.Fuzz(func(t *testing.T, offset int64, value []byte) {
+		c, err := decodeRef(fuzzFile, offset, value)
+		if err != nil {
+			if !undecodableRecord(err) {
+				t.Fatalf("value %x: error %v, want an undecodable file record", value, err)
+			}
+			return
+		}
+		if c.File != fuzzFile || c.Offset != offset || !c.IsLive() {
+			t.Fatalf("value %x: file %x offset %d died %d, want file %x offset %d and live", value, c.File, c.Offset, c.Died, fuzzFile, offset)
+		}
+		if c.Oldest.Epoch() != 0 || c.Newest.Epoch() != 0 {
+			t.Fatalf("value %x: accepted versions %x and %x, want any with an epoch refused", value, c.Oldest, c.Newest)
+		}
+		if again := encodeRef(c); !bytes.Equal(again, value) {
+			t.Fatalf("value %x decoded as %+v, written back as %x, want %x", value, c, again, value)
+		}
+	})
+}

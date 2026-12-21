@@ -150,14 +150,28 @@ func decodeRemoval(version entity.JournalVersion, b []byte) (entity.Removal, err
 		m.FileVersion = readVersion(r)
 	}
 	m.Shard = r.Uint64()
+	vs := []entity.JournalVersion{version, m.FileVersion}
 	if r.Bool() {
 		c := &entity.CloneSpec{SrcShare: entity.ShareID(readFileID(r)), Src: readFileID(r)}
 		c.SrcOff, c.DstOff, c.Len = int64(r.Uint64()), int64(r.Uint64()), int64(r.Uint64())
 		c.AsOf = readVersion(r)
 		m.Clone = c
-		return m, fileRecord(checkEpochs(r, version, c.AsOf))
+		vs = append(vs, c.AsOf)
 	}
-	return m, fileRecord(checkEpochs(r, version, m.FileVersion))
+	if err := checkEpochs(r, vs...); err != nil {
+		return m, fileRecord(err)
+	}
+	// No writer records an extent below zero or one ending before it starts,
+	// a kind it does not name, or a clone's spec on any kind but a clone's.
+	switch {
+	case start < 0 || end < start:
+		return entity.Removal{}, fileRecord(fmt.Errorf("%w: removal extent [%d, %d)", errMalformed, start, end))
+	case m.Kind.String() == "":
+		return entity.Removal{}, fileRecord(fmt.Errorf("%w: removal kind %d", errMalformed, m.Kind))
+	case (m.Kind == entity.RemoveClone) != (m.Clone != nil):
+		return entity.Removal{}, fileRecord(fmt.Errorf("%w: removal kind %v with clone spec %t", errMalformed, m.Kind, m.Clone != nil))
+	}
+	return m, nil
 }
 
 // fence is the (shard, epoch) a file's commits on one path must carry.
