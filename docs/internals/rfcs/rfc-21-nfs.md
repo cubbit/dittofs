@@ -3408,7 +3408,7 @@ service, before any wire suite runs:
 | §11.4 decoders fuzzed *(1 node)* | The fuzz targets above, each with its seed corpus. | a decoder that panics, or reads another version's bytes as its own |
 | §6.1 NLM against SMB *(1 node)* | An NLM lock and an SMB byte-range lock over one range of one file, in each order: assert the second refused, and an SMB write into the NLM range admitted (NFS locks are advisory) while an NFSv3 write into the SMB range is refused. | |
 | §11.4 SMB deny-write against an NFS write open *(1 node)* | An SMB client opens a file with `FILE_SHARE_READ` only and no lease; an NFSv4 client `OPEN`s it with `OPEN4_SHARE_ACCESS_WRITE`, and an NFSv3 client `WRITE`s it: assert `NFS4ERR_SHARE_DENIED` and `NFS3ERR_ACCES`. Close the SMB open: assert both then succeed. Reverse it: an NFSv4 `OPEN` with `OPEN4_SHARE_DENY_WRITE`, then an SMB `CREATE` for write: assert `STATUS_SHARING_VIOLATION`. | a deny mode enforced within one protocol only |
-| e2e | pjdfstest, pynfs, cthon04 and nfstest through dt ([RFC 29](rfc-29-test-harness.md)) are the end-to-end layer over these rows and §13's. | |
+| e2e | pjdfstest, pynfs, cthon04, nfstest and xfstests through dt ([RFC 29](rfc-29-test-harness.md)) are the end-to-end layer over these rows and §13's. | |
 
 ### 11.7 Monitoring
 
@@ -3577,13 +3577,15 @@ Linux server answers past the `count` RFC 1813 §3.3.16 bounds the reply by
 | §3.3 one name, two principals *(1 node)* | A principal sends `EXCHANGE_ID` with a `co_ownerid` and confirms it with `CREATE_SESSION`; a second principal then sends `EXCHANGE_ID` with the same `co_ownerid`: while the first holds its session, or an open, assert `NFS4ERR_CLID_INUSE` and no `Pending` left; once the first has ended its session and holds nothing else, assert a new client ID, the second's `CREATE_SESSION` confirmed and the first's client ID then `NFS4ERR_STALE_CLIENTID`. With a new `co_ownerid`, a principal sends `EXCHANGE_ID`, and before its confirm a second principal sends `EXCHANGE_ID` for the same, still unconfirmed `co_ownerid`, which replaces the first's proposal ([RFC 14 §2.9](rfc-14-open-state.md#2.9%20Clients%20pending%20confirmation), rule 2): assert the second is answered with a client ID, not `NFS4ERR_CLID_INUSE`, and the first principal's `CREATE_SESSION` then `NFS4ERR_STALE_CLIENTID`. Over NFSv4.0 the same with `SETCLIENTID` and `SETCLIENTID_CONFIRM`. | |
 | §3.3 reboot racing renew *(1 node)* | An NFSv4.0 client holds a lock; send `SETCLIENTID` with a new verifier and, before its confirm, `RENEW` under the old client ID: assert the renewal succeeds and the lock is held; confirm: the old ID's state released and its `RENEW` `NFS4ERR_STALE_CLIENTID`. | |
 
-**Release goal.** Four suites are the end-to-end layer over §11.6's rows and
+**Release goal.** Five suites are the end-to-end layer over §11.6's rows and
 this section's: pjdfstest, POSIX semantics through a kernel mount at NFSv3,
 v4.0 and v4.1; pynfs, its `nfs4.0` tree and its `nfs4.1` tree at minor
 versions 1 and 2, the second running the NFSv4.2 tests (`XATT*`, `ALLOC*`),
 and its `nfs4.0` tree again over `krb5`, which runs the RPCSEC_GSS tests
 (`GSS*`, §10) that `--security sys` skips and `SEC7`, which `all` never names;
-cthon04; and nfstest.
+cthon04; nfstest; and xfstests, the generic filesystem operations over NFSv4.2
+(`SEEK_HOLE`/`SEEK_DATA`, `copy_file_range`, `FICLONE`, hole punching, xattrs,
+ACLs, `fsstress` and `fsx`).
 Each, and any other NFS or POSIX conformance suite the harness registers, is
 green when this RFC's implementation is done: every test passes except those
 listed in "Tests expected to fail". A failure outside that list is a defect, or
@@ -3612,6 +3614,8 @@ expects these and the one cluster entry below the table.
 | pynfs `nfs4.1` reboot tests (`REBT*`), which expect `CREATE_SESSION` under the client ID from before the restart to be `NFS4ERR_STALE_CLIENTID` | the client record is durable, so `CREATE_SESSION` under it is accepted after a restart (§3.2), and the client learns to reclaim from `SEQ4_STATUS_RESTART_RECLAIM_NEEDED` (§5.4) |
 | pynfs `SP4_SSV` state-protection tests | `SP4_SSV` refused (§3.3) |
 | pynfs and xfstests `ALLOCATE` / `fallocate` reservation tests | `ALLOCATE` not served (§9.3) |
+| xfstests `generic/152`: it reflinks a 2 GiB file with `cp --reflink=always` | a `CLONE` past `clone_max_len` (1 GiB) is `NFS4ERR_INVAL` (§9.3) |
+| xfstests `nfs/001`: it sets an ACL of 203 entries | RFC 19 §2.8 bounds a list at 128 entries, answered `NFS4ERR_INVAL` (§11.3) |
 | pynfs labeled-NFS tests (`sec_label`) | no labeled NFS (§8.2) |
 | nfstest's tests that fail the same way against the Linux kernel's own server, on the same kernel and mount options, each listed by name in nfstest's known-failure list with that server's run: `cache`'s directory listings at NFSv3, and `dio`'s cached buffered writes under `noac` | the Linux client's behaviour, not a server's answer: the kernel's own server fails them the same way |
 
@@ -3642,12 +3646,12 @@ that name pynfs, cthon04 or nfstest run in `pynfs`, `cthon04` and `nfstest`,
 the release goal's pynfs at minor 2 in `pynfs/minor-2` and over krb5 in
 `pynfs/kerberos`, the reboot row's pynfs reboot tests, against a restart of
 the single node, in `pynfs/reboot`, and POSIX semantics through a mount in
-`pjdfstest`; the steps of its other single-node rows that check what a kernel
+`pjdfstest`, the generic filesystem operations over NFSv4.2 in `xfstests`;
+the steps of its other single-node rows that check what a kernel
 client does run against a real server in `e2e`, those reaching one file over
 NFS and SMB in `e2e/cross-protocol` and those under Kerberos in
 `e2e/kerberos`. A row with both kinds of step is split that way. No suite runs
-yet xfstests (§9.3), the wire tests against a reference NFS server, or any
-row's cluster steps.
+the wire tests against a reference NFS server, or any row's cluster steps.
 
 ## 14. Observability
 

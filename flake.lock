@@ -107,7 +107,8 @@
         "nfstest-src": "nfstest-src",
         "nixpkgs": "nixpkgs",
         "pjdfstest-src": "pjdfstest-src",
-        "pynfs-src": "pynfs-src"
+        "pynfs-src": "pynfs-src",
+        "xfstests-src": "xfstests-src"
       }
     },
     "systems": {
@@ -122,6 +123,22 @@
       "original": {
         "owner": "nix-systems",
         "repo": "default",
+        "type": "github"
+      }
+    },
+    "xfstests-src": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1794317161,
+        "narHash": "sha256-gp2GUoLOqjOp4xwwiuAO7HJxuTrTGgLQZSEluinbNzE=",
+        "owner": "kdave",
+        "repo": "xfstests",
+        "rev": "71641219a506ac62bfa231592394265ca812670e",
+        "type": "github"
+      },
+      "original": {
+        "owner": "kdave",
+        "repo": "xfstests",
         "type": "github"
       }
     }

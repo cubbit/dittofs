@@ -370,7 +370,8 @@ until it does.
    fixed, or accepted with its reason beside the result — is what keeps a slow
    drift from becoming the baseline unnoticed ([Test tiers](#Test%20tiers)).
 3. **An xfstests suite.** [RFC 21](rfc-21-nfs.md) relies on it for the
-   filesystem semantics no protocol suite covers.
+   filesystem semantics no protocol suite covers; the harness's `xfstests`
+   suite runs its generic NFSv4.2 tests.
 4. **NFSv3 mounted with locks for the lock rows.** A `nolock` mount answers
    every lock locally, so a lock row run on it tests the client, not the server.
 5. **Fixtures use only settings the RFCs define.** No lease setting —
