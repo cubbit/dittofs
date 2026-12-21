@@ -1431,8 +1431,15 @@ same answer on any runner:
 A warm-up that crept back over the whole chunk ([§3.4](#3.4%20How%20far%20back%20a%20decision%20looks)) changes no output, so no
 count sees it. K1, run nightly, is the check meant to: such a warm-up reads the
 whole chunk where the search reads about three quarters of it, so it lowers the
-boundary search's rate against BLAKE3's ([§10.5](#10.5%20Performance%20targets)). A planted warm-up on the
-reference box shows whether that falls under K1's target at every `Target`.
+boundary search's rate against BLAKE3's ([§10.5](#10.5%20Performance%20targets)). A warm-up planted from the
+chunk's start, the warm-up's own shift-add loop over every byte before the first tested one,
+took K1 on the reference box to 0.277 at 64 KiB and 0.286 to 0.291 at the larger `Target`s,
+about 20% under each `Target`'s lowest night and under 0.30 at all seven, in a run on 18
+December 2026 at the settings and toolchain of §10.5; the eleven nights from 8 to 18 December,
+unplanted, pass the same check. The closest miss, at 4 MiB, is 3% under the target, and the nights
+spread by at most 1.4% at one `Target`. Should a later planted run pass K1, a check that needs
+no timing replaces it: the bytes more than 64 before `Min` in a page that cannot be read, and
+`NextBoundary` called with a fault turned into a panic, so any read there fails on any box.
 
 ### 10.5 Performance targets
 
@@ -1454,7 +1461,7 @@ uses AVX-512, the search alone runs at about a third of BLAKE3's rate and a whol
 
 | # | Metric | Target |
 | --- | --- | --- |
-| K1 | boundary search alone, random input | ≥ 0.30 × BLAKE3's rate on the reference box (measured 0.343 to 0.370); the nightly check on a warm-up from the chunk's start ([§10.4](#10.4%20What%20CI%20checks%20instead%20of%20timing)) |
+| K1 | boundary search alone, random input | ≥ 0.30 × BLAKE3's rate on the reference box (measured 0.343 to 0.370); the check a planted warm-up from the chunk's start must trip ([§10.4](#10.4%20What%20CI%20checks%20instead%20of%20timing)) |
 | K2 | a whole `Cut`, hashing included | ≥ 0.21 × BLAKE3 alone on the reference box (measured 0.241 to 0.274) |
 | K3 | all-zero and short-period input | ≥ 0.74 × K2 on the reference box (measured 0.829 to 0.910); the search does nothing useful here, but the input must not run much slower than random input |
 | K4 | edit stability: a byte inserted near the start of a 1 GiB corpus file | every chunk that starts more than 2 × `Max` bytes past the edit shared, but that, past that distance, a chunk that starts within 2 × `Max` of the end of a chain of cuts at `Max` the original shares where it has no boundary is excused ([§3.8](#3.8%20What%20happens%20on%20repetitive%20data)'s fourth consequence) |
@@ -1468,9 +1475,12 @@ rate, from [Appendix A.2](#A.2%20Warm-up%20runs%20over%20the%20whole%20chunk%20i
 ends about 30 KB past `Min`, so the search read about 3% of the data; under
 [§3.2](#3.2%20One%20setting%2C%20and%20the%20bounds%20derived%20from%20it)'s bounds it reads about three quarters. The first runs on the reference box missed
 both by far, so both were withdrawn for that reason, as [the index](rfc-index.md#Test%20tiers) requires, and
-replaced from those runs. Each target is 90% of the lowest nightly median, rounded down to two
-significant figures, the room the index's 10% regression line leaves; K3, which met its
-proposed 50%, is replaced the same way. The runs are ten nights of `carver-bench`, 8 to
+replaced from those runs. Each target is 90% of the lowest nightly median across the seven
+`Target`s, rounded down to two significant figures. That puts it 11% to 13% under the night
+that set it, the index's 10% regression line once rounded down, and up to 19% under the other
+`Target`s' lowest nights; one floor per K still serves, since the planted warm-up of
+[§10.4](#10.4%20What%20CI%20checks%20instead%20of%20timing) falls under K1's at every `Target`. K3, which met its proposed 50%, is
+replaced the same way. The runs are ten nights of `carver-bench`, 8 to
 17 December 2026, at commits `fd016fda` to `34e0c723`, on an AMD Ryzen 7 PRO 8700GE with 64 GB
 of memory, under go1.26.10 on linux/amd64 at one CPU and `lukechampine.com/blake3` v1.5.3 with
 AVX-512F, AVX-512VL and AVX2. Each rate is the median of all hundred samples, ten passes on each

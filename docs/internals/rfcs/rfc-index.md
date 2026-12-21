@@ -294,7 +294,10 @@ measurements **MUST** be recorded there:
    A ([RFC 28 §2.6](rfc-28-journal-format.md#2.6%20Segments%20or%20staging%20files%2C%20chosen%20by%20benchmark)).
 
 **A regression is tracked, and explained.** Performance is tracked, not gated,
-as the harness has it. A row more than 10% worse on a measured path, against
+as the harness has it. The exception is a ratio target an RFC settles on the
+reference box, such as [RFC 2's K1 to K3](rfc-2-carver.md#10.5%20Performance%20targets),
+which a nightly cell checks and fails the night on; the 10% line below is for
+the absolute rates beside it. A row more than 10% worse on a measured path, against
 the last recorded result on the reference box, needs a recorded decision —
 fixed, or accepted with its reason beside the result — before the next result
 on that path becomes its baseline.
