@@ -977,7 +977,7 @@ Localstack. The table comes from the registry:
 | `wpts` | SMB | `badger-s3` | none | `pr` | [`test/smb-conformance/known.yaml`](../../test/smb-conformance/known.yaml) |
 | `smbtorture` | SMB | `badger-s3` | none | `pr` | [`test/smb-conformance/smbtorture/known.yaml`](../../test/smb-conformance/smbtorture/known.yaml) |
 | `smbtorture/kerberos` | SMB | `badger-s3` | none | `merge` | [`test/smb-conformance/smbtorture/known-kerberos.yaml`](../../test/smb-conformance/smbtorture/known-kerberos.yaml) |
-| `cthon04` | NFS | `badger`, `badger-s3` | mount-options: `default`, `v3`, `v3-rdirplus`, `v3-nordirplus`, `v4.0`, `v4.1`, `v4.1-noac`, `v4.1-smallio` (the two READDIR sets from `merge`) | `pr` | [`test/nfs-mount/cthon04/known.yaml`](../../test/nfs-mount/cthon04/known.yaml) |
+| `cthon04` | NFS | `badger`, `badger-s3` | mount-options: `default`, `v3`, `v3-rdirplus`, `v3-nordirplus`, `v4.0`, `v4.1`, `v4.1-noac`, `v4.1-smallio` | `pr` | [`test/nfs-mount/cthon04/known.yaml`](../../test/nfs-mount/cthon04/known.yaml) |
 | `nfstest` | NFS | `badger`, `badger-s3` | mount-options: `default`, `v3`, `v3-rdirplus`, `v3-nordirplus`, `v4.0`, `v4.1`, `v4.1-noac`, `v4.1-smallio` | `nightly` | [`test/nfs-mount/nfstest/known.yaml`](../../test/nfs-mount/nfstest/known.yaml) |
 | `fs-fuzz` | none | none | none | `nightly` | [`test/fsfuzz/known-skip.yaml`](../../test/fsfuzz/known-skip.yaml) |
 | `fs-fuzz/samba` | none | none | none | `nightly` | [`test/fsfuzz/known-skip.yaml`](../../test/fsfuzz/known-skip.yaml) |
