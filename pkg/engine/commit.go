@@ -44,14 +44,45 @@ func (e *Engine) Commit(ctx context.Context, s entity.ShareID, f entity.FileID, 
 	// during the sync is the next stability point's. Withdraw this once the
 	// journal's Sync returns the version it reached.
 	through, runs := e.pendingIn(f, off, n)
-	var over bool // a pending write in the extent overwrites committed content
+	var (
+		over    bool // a pending write in the extent overwrites committed content
+		readErr error
+		read    chan struct{} // closed once the read of what runs overwrite returns
+	)
+	// decision: the read of what runs overwrite starts beside the sync, so a
+	// stable write waits for the longer of the two, not their sum. Begun
+	// before the sync, it can miss a commit landing during it: write A
+	// appends, write B overwrites it, both pending and in runs; the read sees
+	// nothing committed and answers false, then a batch commits A, and B
+	// overwrites committed content with no commit waited for. So a false
+	// answer holds only when no committed operation left any entry between
+	// the read's start and the sync's end; otherwise the read runs again
+	// after the sync, as it did before the overlap. A true answer is kept:
+	// overstated, it costs a wait, never durability. The counter is every
+	// file's, so steady commits elsewhere make a stable append read twice,
+	// the sequential cost.
+	gen := e.files.removals.Load()
+	rctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if len(runs) > 0 {
+		read = make(chan struct{})
+		go func() {
+			defer close(read)
+			over, readErr = e.overwrites(rctx, b, s, f, runs)
+		}()
+	}
 	sctx, end := e.d.Tracer(ctx, "engine.sync")
 	marks, err := e.syncMarks(sctx, b, fileID(f))
 	end(err)
 	if err != nil {
+		cancel()
+		if read != nil {
+			<-read
+		}
 		return vfserr.Verifier{}, 0, e.journalErr(err)
 	}
-	if len(runs) > 0 {
+	if read != nil {
+		<-read
 		// decision: appends and hole fills are never waited for: a crash
 		// before their existence commits leaves them to recovery, which
 		// commits them from the journal before the file is served. Only an
@@ -59,13 +90,18 @@ func (e *Engine) Commit(ctx context.Context, s entity.ShareID, f entity.FileID, 
 		// the content under it, waits for its commit.
 		//
 		// ponytail: a stable write's Commit reads the store to learn
-		// whether it overwrites committed content: one read, and a second
-		// for the marks wait when its pending writes overwrite nothing but
-		// the extent may still cover committed content. Keep the committed
+		// whether it overwrites committed content: one read, a second when
+		// a commit landed during the sync, and one for the marks wait when
+		// its pending writes overwrite nothing but the extent may still
+		// cover committed content. Keep the committed
 		// size and holes in the entry if those reads show in a profile.
-		over, err = e.overwrites(ctx, b, s, f, runs)
-		if err != nil {
-			return vfserr.Verifier{}, 0, err
+		if readErr != nil {
+			return vfserr.Verifier{}, 0, readErr
+		}
+		if !over && e.files.removals.Load() != gen {
+			if over, err = e.overwrites(ctx, b, s, f, runs); err != nil {
+				return vfserr.Verifier{}, 0, err
+			}
 		}
 		if over {
 			if err := e.commitThrough(ctx, b, f, through); err != nil {

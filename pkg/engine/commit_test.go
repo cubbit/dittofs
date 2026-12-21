@@ -618,3 +618,197 @@ func TestCommitExistenceAtItsDeadlineAnswersTheFilesCause(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// syncGate holds one Sync of a handle, once armed: entered is closed as it
+// arrives, and it waits for release, then answers err, nil passing it on.
+type syncGate struct {
+	*gate
+	err error
+}
+
+// heldSync is a handle whose next Sync once armed waits at its gate.
+type heldSync struct {
+	engine.Handle
+	g *atomic.Pointer[syncGate]
+}
+
+func (h heldSync) Sync(ctx context.Context, ids ...journal.FileID) ([]entity.SyncMark, error) {
+	if g := h.g.Swap(nil); g != nil {
+		close(g.entered)
+		<-g.release
+		if g.err != nil {
+			return nil, g.err
+		}
+	}
+	return h.Handle.Sync(ctx, ids...)
+}
+
+// armSync arms the next Sync of the unit's handle to wait at a gate
+// answering err, released by the test's cleanup at the latest.
+func armSync(t *testing.T, p *atomic.Pointer[syncGate], err error) *syncGate {
+	g := &syncGate{newGate(t), err}
+	p.Store(g)
+	return g
+}
+
+// heldSyncUnit is a unit whose handle's syncs wait at the gate p arms.
+func heldSyncUnit(t *testing.T, deps ...func(*engine.Deps)) (*unit, *atomic.Pointer[syncGate]) {
+	p := new(atomic.Pointer[syncGate])
+	u := newUnitWith(t, unitConfig{deps: deps, wrap: func(h engine.Handle) engine.Handle { return heldSync{h, p} }})
+	return u, p
+}
+
+// readsSeen answers each Overwrites read from the store, then sends the
+// answer on seen when a test waits for one.
+func readsSeen(seen chan bool) overwritesFn {
+	return func(ctx context.Context, next engine.Existence, s entity.ShareID, f entity.FileID, xs []entity.Extent) (bool, error) {
+		over, err := next.Overwrites(ctx, s, f, xs)
+		select {
+		case seen <- over:
+		default:
+		}
+		return over, err
+	}
+}
+
+// commitResult is what one Commit answered.
+type commitResult struct{ err error }
+
+// commitAsync runs a Commit of [off, off+n) of f and answers on the channel.
+func commitAsync(ctx context.Context, u *unit, f entity.FileID, off, n int64) <-chan commitResult {
+	done := make(chan commitResult, 1)
+	go func() {
+		_, _, err := u.e.Commit(ctx, u.share.ID, f, off, n)
+		done <- commitResult{err}
+	}()
+	return done
+}
+
+// commitBackstop bounds each wait of these tests on an event that the code
+// under test either brings about or, broken, never does.
+const commitBackstop = 10 * time.Second
+
+// A stable write's read of what it overwrites runs while its journal sync
+// does, so its Commit waits for the longer of the two, not their sum.
+func TestCommitReadsWhatItOverwritesDuringItsSync(t *testing.T) {
+	seen := make(chan bool)
+	u, p := heldSyncUnit(t, onOverwrites(readsSeen(seen)))
+	f := committedFile(t, u, "a", 4)
+	u.write(t, f, 0, []byte("over"))
+	g := armSync(t, p, nil)
+	done := commitAsync(t.Context(), u, f, 0, 4)
+	select {
+	case <-g.entered:
+	case <-time.After(commitBackstop):
+		t.Fatal("the Commit's sync never began")
+	}
+	select {
+	case over := <-seen:
+		if !over {
+			t.Errorf("the read during the sync answered %v for an overwrite of committed content, want true", over)
+		}
+	case <-time.After(commitBackstop):
+		t.Error("the Commit's read of what it overwrites did not run while its sync was held")
+	}
+	g.open()
+	if r := <-done; r.err != nil {
+		t.Errorf("Commit: %v", r.err)
+	}
+}
+
+// A read begun with the sync can miss a commit landing during it: write A
+// appends, write B overwrites A, both pending, and the read sees nothing
+// committed. Once a batch commits A during the sync, B overwrites committed
+// content, so the Commit reads again and waits for B's existence commit.
+func TestCommitWaitsForAnOverwriteWhoseContentCommittedDuringItsSync(t *testing.T) {
+	seen := make(chan bool)
+	held := &atomic.Pointer[gate]{}
+	u, p := heldSyncUnit(t, onOverwrites(readsSeen(seen)), onCommit(heldCommit(held)))
+	f := u.create(t, "a")
+	u.write(t, f, 0, []byte("aaaa"))
+
+	// A's batch is held at the store, so A stays in f's entry, claimed.
+	cg := newGate(t)
+	held.Store(cg)
+	committedA := make(chan error, 1)
+	go func() { committedA <- u.e.CommitExistence(t.Context(), u.share.ID, f) }()
+	select {
+	case <-cg.entered:
+	case <-time.After(commitBackstop):
+		t.Fatal("A's existence commit never reached the store")
+	}
+	u.write(t, f, 0, []byte("bbbb"))
+
+	sg := armSync(t, p, nil)
+	done := commitAsync(t.Context(), u, f, 0, 4)
+	select {
+	case <-sg.entered:
+	case <-time.After(commitBackstop):
+		t.Fatal("the Commit's sync never began")
+	}
+	select {
+	case over := <-seen:
+		if over {
+			t.Fatalf("setup: the read before A committed answered %v, want false", over)
+		}
+	case <-time.After(commitBackstop):
+		t.Fatal("setup: the Commit's read did not run while its sync was held")
+	}
+	cg.open()
+	if err := <-committedA; err != nil {
+		t.Fatalf("setup: A's existence commit: %v", err)
+	}
+	if n := len(u.e.Pending(f)); n != 1 {
+		t.Fatalf("setup: %d operations pending after A committed, want B alone", n)
+	}
+	sg.open()
+	if r := <-done; r.err != nil {
+		t.Fatalf("Commit: %v", r.err)
+	}
+	if pending := u.e.Pending(f); len(pending) != 0 {
+		t.Errorf("after the Commit B is still pending %+v: its overwrite of A, committed during the sync, was not waited for", pending)
+	}
+}
+
+// heldCommit holds the store's next existence commit at the gate p holds,
+// once one is set; the rest pass.
+func heldCommit(p *atomic.Pointer[gate]) commitFn {
+	return func(ctx context.Context, next engine.Existence, pe []metadata.PendingExistence, marks *metadata.MarksWrite) (map[entity.FileID]error, error) {
+		if g := p.Swap(nil); g != nil {
+			close(g.entered)
+			select {
+			case <-g.release:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return next.Commit(ctx, pe, marks)
+	}
+}
+
+// A sync's failure is the Commit's answer, never the failure of the read
+// beside it.
+func TestCommitAnswersItsSyncsFailureOverItsReads(t *testing.T) {
+	read := make(chan struct{})
+	var once sync.Once
+	failing := func(ctx context.Context, next engine.Existence, s entity.ShareID, f entity.FileID, xs []entity.Extent) (bool, error) {
+		once.Do(func() { close(read) })
+		return false, errors.New("the store failed")
+	}
+	u, p := heldSyncUnit(t, onOverwrites(failing))
+	f := committedFile(t, u, "a", 4)
+	u.write(t, f, 0, []byte("over"))
+	g := armSync(t, p, journal.ErrJournalReadOnly)
+	done := commitAsync(t.Context(), u, f, 0, 4)
+	select {
+	case <-read:
+	case <-time.After(commitBackstop):
+		t.Fatal("setup: the Commit's read did not run while its sync was held")
+	}
+	g.open()
+	r := <-done
+	var d *vfserr.Delay
+	if !errors.As(r.err, &d) || d.Cause != vfserr.DelayJournal || errors.Is(r.err, vfserr.ErrUnavailable) {
+		t.Errorf("a Commit whose sync and read both failed: %v, want the sync's ErrDelay(DelayJournal)", r.err)
+	}
+}
