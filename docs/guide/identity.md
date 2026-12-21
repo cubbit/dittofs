@@ -241,7 +241,8 @@ dfsctl setting set installation identity.id_source \
   '{"source":"sssd","range_min":200000,"range_max":2000200000,"range_size":200000,"domains":["S-1-5-21-1000-2000-74","S-1-5-21-1000-2000-81"],"slices":{"S-1-5-21-1000-2000-81":2246}}'
 ```
 
-A pin onto a slice a listed domain already holds is refused.
+A pin onto a slice another known domain's key holds, or that such a move could reach, is
+refused.
 
 A user whose RID lies past 10 secondary slices (above 2 199 999 with the default
 `range_size`) always gets a uid from `identity.id_range`.
