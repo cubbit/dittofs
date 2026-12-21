@@ -66,10 +66,29 @@ func benchPattern(t *testing.T, s *registry.Suite) string {
 	return m[1]
 }
 
+// j1Twins pairs each raw twin with the J1 rows it twins: a twin runs in the
+// same j1 split group as the rows it is read against.
+var j1Twins = []struct {
+	raw  string
+	rows []string
+}{
+	{"BenchmarkRawSequential", []string{"BenchmarkJ1_WriteSequential", "BenchmarkJ1_WriteSequentialStreams4", "BenchmarkJ1_WriteSequentialStreams16"}},
+	{"BenchmarkRawSequentialOneFile", []string{"BenchmarkJ1_WriteSequential", "BenchmarkJ1_WriteSequentialStreams1"}},
+	{"BenchmarkRawRandom", []string{"BenchmarkJ1_WriteRandomStreams4", "BenchmarkJ1_WriteRandomStreams16"}},
+	{"BenchmarkRawRandomOneFile", []string{"BenchmarkJ1_WriteRandom", "BenchmarkJ1_WriteRandomStreams1"}},
+	{"BenchmarkRawWriteAtP99", []string{"BenchmarkJ1_WriteAtP99"}},
+	{"BenchmarkRawLargeSequential", []string{"BenchmarkJ1_LargeSequential"}},
+	{"BenchmarkRawColdPages", []string{"BenchmarkJ1_WriteColdPages"}},
+	{"BenchmarkRawOverwriteSequential", []string{"BenchmarkJ1_OverwriteSequential", "BenchmarkJ1_OverwriteSequentialStreams16"}},
+	{"BenchmarkRawOverwriteRandom", []string{"BenchmarkJ1_OverwriteRandom", "BenchmarkJ1_OverwriteRandomStreams16"}},
+}
+
 // TestJournalBenchRowsAreSelected holds every conformance benchmark to the
 // full journal-bench pattern, the manual probes aside, and every J1 to J3,
-// Stats and raw-twin row to at least one of the nightly small groups: a row
-// missing from them never runs in a scheduled cell.
+// Stats and raw-twin row to exactly one of the nightly small groups: a row
+// missing from them never runs in a scheduled cell, and one in two runs twice
+// with its metrics under two entries. A J1 row and its raw twins share one j1
+// split group.
 func TestJournalBenchRowsAreSelected(t *testing.T) {
 	reg, err := registry.Load(suitesRoot)
 	if err != nil {
@@ -90,13 +109,17 @@ func TestJournalBenchRowsAreSelected(t *testing.T) {
 	if nightlySuite == nil {
 		t.Fatalf("test/suites.yaml: no journal-bench-data suite")
 	}
-	var nightly []string
-	for _, group := range nightlySuite.Tests.Names {
-		pattern, ok := patterns[group]
+	type group struct {
+		name string
+		re   *regexp.Regexp
+	}
+	var nightly []group
+	for _, name := range nightlySuite.Tests.Names {
+		pattern, ok := patterns[name]
 		if !ok {
-			t.Fatalf("journal-bench-data names group %q, which bench-data.sh has no pattern for", group)
+			t.Fatalf("journal-bench-data names group %q, which bench-data.sh has no pattern for", name)
 		}
-		nightly = append(nightly, pattern)
+		nightly = append(nightly, group{name, regexp.MustCompile(pattern)})
 	}
 	if len(nightly) == 0 {
 		t.Fatal("journal-bench-data names no nightly group")
@@ -106,14 +129,25 @@ func TestJournalBenchRowsAreSelected(t *testing.T) {
 		t.Fatal("bench-data.sh has no j1 hand-run group")
 	}
 	hand := regexp.MustCompile(handPattern)
-	var split []*regexp.Regexp
-	for group, pattern := range patterns {
-		if strings.HasPrefix(group, "j1") && group != "j1" {
-			split = append(split, regexp.MustCompile(pattern))
+	var split []group
+	for name, pattern := range patterns {
+		if strings.HasPrefix(name, "j1") && name != "j1" {
+			split = append(split, group{name, regexp.MustCompile(pattern)})
 		}
 	}
 	if len(split) == 0 {
 		t.Fatal("bench-data.sh has no j1 split groups")
+	}
+	slices.SortFunc(split, func(a, b group) int { return strings.Compare(a.name, b.name) })
+
+	matching := func(groups []group, name string) []string {
+		var names []string
+		for _, g := range groups {
+			if g.re.MatchString(name) {
+				names = append(names, g.name)
+			}
+		}
+		return names
 	}
 
 	for _, name := range benchFuncs(t) {
@@ -129,25 +163,27 @@ func TestJournalBenchRowsAreSelected(t *testing.T) {
 			!strings.HasPrefix(name, "BenchmarkRaw") {
 			continue
 		}
-		matched := false
-		for _, pattern := range nightly {
-			if regexp.MustCompile(pattern).MatchString(name) {
-				matched = true
-				break
-			}
+		if got := matching(nightly, name); len(got) != 1 {
+			t.Errorf("journal-bench-data: benchmark %s is in nightly groups %v, want exactly one", name, got)
 		}
-		if !matched {
-			t.Errorf("journal-bench-data: benchmark %s is missed by every nightly group pattern %v", name, nightly)
-		}
-		inSplit := false
-		for _, re := range split {
-			if re.MatchString(name) {
-				inSplit = true
-				break
-			}
-		}
-		if inSplit && !hand.MatchString(name) {
+		inSplit := matching(split, name)
+		if len(inSplit) > 0 && !hand.MatchString(name) {
 			t.Errorf("bench-data.sh: benchmark %s is in a j1 split group but missed by the j1 hand-run pattern %q", name, handPattern)
+		}
+		if strings.HasPrefix(name, "BenchmarkJ1_") && len(inSplit) != 1 {
+			t.Errorf("bench-data.sh: benchmark %s is in j1 split groups %v, want exactly one", name, inSplit)
+		}
+	}
+	for _, twin := range j1Twins {
+		got := matching(split, twin.raw)
+		if len(got) != 1 {
+			t.Errorf("bench-data.sh: raw twin %s is in j1 split groups %v, want exactly one", twin.raw, got)
+			continue
+		}
+		for _, row := range twin.rows {
+			if rowGroups := matching(split, row); !slices.Equal(rowGroups, got) {
+				t.Errorf("bench-data.sh: raw twin %s is in j1 split group %v, want its row %s in the same, got %v", twin.raw, got, row, rowGroups)
+			}
 		}
 	}
 }
