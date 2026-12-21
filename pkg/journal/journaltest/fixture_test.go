@@ -184,6 +184,46 @@ func TestReachCheckTwoOfEach(t *testing.T) {
 	}
 }
 
+// Reach.CheckTwoOfEachSweep checks files and shares per journal and the
+// stream floor over the sweep, so one seed's one-stream journal passes beside
+// another's two-stream journal while a sweep with no two-stream journal fails.
+func TestReachCheckTwoOfEachSweep(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		r    Reach
+		want []string
+	}{
+		{"two of each", Reach{journals: []journalCarry{{files: 2, streams: 2, shares: 2}}}, nil},
+		{"one stream among one", Reach{journals: []journalCarry{{files: 2, streams: 1, shares: 2}}}, []string{"no journal's records sit on 1 append stream(s)"}},
+		{"one stream beside two", Reach{journals: []journalCarry{
+			{files: 2, streams: 1, shares: 2},
+			{files: 2, streams: 2, shares: 2},
+		}}, nil},
+		{"one file per journal", Reach{journals: []journalCarry{
+			{files: 2, streams: 2, shares: 2},
+			{files: 1, streams: 2, shares: 2},
+		}}, []string{"journal 2: 1 file(s)"}},
+		{"one share per journal", Reach{journals: []journalCarry{
+			{files: 2, streams: 2, shares: 2},
+			{files: 2, streams: 2, shares: 1},
+		}}, []string{"journal 2: 1 share(s)"}},
+		{"no journal", Reach{}, []string{"no journal"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rec := &errorRecorder{TB: t}
+			c.r.CheckTwoOfEachSweep(rec)
+			if len(rec.errors) != len(c.want) {
+				t.Fatalf("the check reported %q, want %d failure(s)", rec.errors, len(c.want))
+			}
+			for i, want := range c.want {
+				if !strings.Contains(rec.errors[i], want) {
+					t.Errorf("failure %d = %q, want it to name %q", i, rec.errors[i], want)
+				}
+			}
+		})
+	}
+}
+
 // The calls that may be made on a fixture with no journal in its directory,
 // each checked for what it leaves behind on both of its outcomes, so the
 // checks hold with the journal stubbed and once it exists.

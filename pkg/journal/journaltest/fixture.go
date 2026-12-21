@@ -677,6 +677,18 @@ func checkTwoOfEach(tb testing.TB, what string, files, streams, shares int) {
 	}
 }
 
+// checkFilesAndShares reports each count below twoOfEach as a failure of what
+// is named, for a sweep that checks the stream floor beside the journals.
+func checkFilesAndShares(tb testing.TB, what string, files, shares int) {
+	tb.Helper()
+	if files < twoOfEach {
+		tb.Errorf("%s: %d file(s), want at least %d", what, files, twoOfEach)
+	}
+	if shares < twoOfEach {
+		tb.Errorf("%s: %d share(s), want at least %d", what, shares, twoOfEach)
+	}
+}
+
 // Crash simulates a power loss under the journal and opens it again on what
 // the loss left. The journal from before the crash is closed, but through a
 // view of the seam the crash ended, so nothing it does while closing reaches

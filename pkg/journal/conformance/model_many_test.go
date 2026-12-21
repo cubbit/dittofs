@@ -123,7 +123,7 @@ func TestModelManySeeds(t *testing.T) {
 	// repack, but a seed's draw may hold none, or none that frees a byte, so
 	// no lower bound on the freed bytes holds for every seed.
 	if r := reached(); !t.Failed() {
-		r.CheckTwoOfEach(t)
+		r.CheckTwoOfEachSweep(t)
 		if r.Sealed == 0 {
 			t.Errorf("reached: Sealed = %d, want segment rolls: the draws write enough to fill the rig's small segments", r.Sealed)
 		}

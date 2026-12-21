@@ -118,7 +118,10 @@ type rebuildShard struct {
 	// the record with a nil.
 	drained bool
 	bufs    map[core.FileID][]bufRec
-	keeps   []keepBuf
+	// notes are the withheld placements, per file, noted in sequence order
+	// beside the fed records and never folded.
+	notes map[core.FileID][]bufRec
+	keeps []keepBuf
 	// marks are the live snapshot hold marks buffered for this shard's
 	// files, raised by HoldMark before Finish: the retained-extent fold
 	// reads them at each file's replay, so a write's supersede keeps the
@@ -240,6 +243,15 @@ func (r *Rebuilder) Stamp(id core.FileID, st Stamp) error {
 	return nil
 }
 
+// Note buffers a withheld record's placement for the note pass: its segment,
+// tag and extent are noted in sequence order beside the fed records, creating
+// the entry when the record is the file's only one on disk, while the content
+// fold skips it. Once Finish has begun it is refused with errRebuilt, as Feed
+// is.
+func (r *Rebuilder) Note(tag core.ShareTag, file core.FileID, seg core.SegmentID, at uint32, e core.Extent, n Numbers) error {
+	return r.b.Note(tag, file, seg, at, e, n)
+}
+
 // Finish applies everything fed, in the precedence of the records, and ends
 // the builder, as the unexported builder does.
 func (r *Rebuilder) Finish(floor core.Version) error { return r.b.Finish(floor) }
@@ -331,6 +343,28 @@ func (b *rebuilder) Feed(r Record) error {
 		numbers: r.Numbers, suspend: r.Suspend, clone: r.Clone,
 	})
 	s.mu.Unlock()
+	return nil
+}
+
+// Note buffers a withheld record's placement for the note pass only, without
+// observing its numbers, which the caller folds with the other withheld ones.
+func (b *rebuilder) Note(tag core.ShareTag, file core.FileID, seg core.SegmentID, at uint32, e core.Extent, n Numbers) error {
+	if b.finishing.Load() {
+		return errRebuilt
+	}
+	s := b.shards[hashID(file)>>(64-fileShardBits)]
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.drained {
+		return errRebuilt
+	}
+	if s.notes == nil {
+		s.notes = make(map[core.FileID][]bufRec)
+	}
+	s.notes[file] = append(s.notes[file], bufRec{
+		tag: tag, seg: seg, at: at, off: e.Off, n: e.Len,
+		numbers: n,
+	})
 	return nil
 }
 
@@ -450,10 +484,11 @@ func (b *rebuilder) Finish(floor core.Version) error {
 func (b *rebuilder) replayShard(s *rebuildShard) error {
 	s.mu.Lock()
 	bufs := s.bufs
+	notes := s.notes
 	keeps := s.keeps
 	marks := s.marks
 	stamps := s.stamps
-	s.bufs, s.keeps, s.marks, s.stamps = nil, nil, nil, nil
+	s.bufs, s.notes, s.keeps, s.marks, s.stamps = nil, nil, nil, nil, nil
 	s.mu.Unlock()
 
 	stampsBy := make(map[core.FileID][]Stamp)
@@ -473,9 +508,22 @@ func (b *rebuilder) replayShard(s *rebuildShard) error {
 		// The buffer is freed as soon as the file is applied, so memory
 		// falls while Finish runs.
 		delete(bufs, id)
+		nrecs := notes[id]
+		delete(notes, id)
 		if _, err := b.fs.update(id, func(f *file) error {
 			f.stamps = stampsBy[id]
-			return b.replayFile(f, id, recs, byFile[id], marksBy[id])
+			return b.replayFile(f, id, recs, nrecs, byFile[id], marksBy[id])
+		}); err != nil {
+			return err
+		}
+		delete(byFile, id)
+		delete(marksBy, id)
+	}
+	for id, nrecs := range notes {
+		delete(notes, id)
+		if _, err := b.fs.update(id, func(f *file) error {
+			f.stamps = stampsBy[id]
+			return b.replayFile(f, id, nil, nrecs, byFile[id], marksBy[id])
 		}); err != nil {
 			return err
 		}
@@ -488,7 +536,7 @@ func (b *rebuilder) replayShard(s *rebuildShard) error {
 	for id, pieces := range byFile {
 		if _, err := b.fs.update(id, func(f *file) error {
 			f.stamps = stampsBy[id]
-			return b.replayFile(f, id, nil, pieces, marksBy[id])
+			return b.replayFile(f, id, nil, nil, pieces, marksBy[id])
 		}); err != nil {
 			return err
 		}
@@ -516,7 +564,9 @@ func reachOf(kind RecordKind, off, n int64) core.Extent {
 func (r Record) Reach() core.Extent { return reachOf(r.Kind, r.Off, r.Len) }
 
 // replayFile rebuilds one file from its buffered records, under its lock.
-func (b *rebuilder) replayFile(f *file, id core.FileID, recs []bufRec, retained []Retained, marks []HoldMark) error {
+// noteRecs are withheld placements noted beside the records in sequence order
+// and never folded.
+func (b *rebuilder) replayFile(f *file, id core.FileID, recs, noteRecs []bufRec, retained []Retained, marks []HoldMark) error {
 	// A. Note every record's segment, tag and extent in the drop ranges,
 	// in sequence order — the order the running journal notes records in
 	// at append.
@@ -550,6 +600,9 @@ func (b *rebuilder) replayFile(f *file, id core.FileID, recs []bufRec, retained 
 	// segment holds, which would let the rebuild keep the owner serving and
 	// park the rival's records.
 	notes := slices.Clone(recs)
+	if len(noteRecs) > 0 {
+		notes = append(notes, noteRecs...)
+	}
 	slices.SortStableFunc(notes, func(a, c bufRec) int {
 		// The sequence number orders the notes; where two records carry
 		// the same one — damage or another writer, the journal issues a
@@ -563,7 +616,11 @@ func (b *rebuilder) replayFile(f *file, id core.FileID, recs []bufRec, retained 
 		)
 	})
 	for _, r := range notes {
-		_ = f.recorded(r.seg, reachOf(r.kind, r.off, r.n), r.numbers, r.tag, id)
+		e := core.Extent{Off: r.off, Len: r.n}
+		if r.kind != 0 {
+			e = reachOf(r.kind, r.off, r.n)
+		}
+		_ = f.recorded(r.seg, e, r.numbers, r.tag, id)
 	}
 
 	// The live hold marks go on before the fold, so the write replay below

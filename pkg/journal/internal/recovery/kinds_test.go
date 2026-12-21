@@ -241,6 +241,104 @@ func TestRunWithholdsEveryCopyOfALossNamedRecord(t *testing.T) {
 	}
 }
 
+// TestRunKeepsTheTagOfAWithheldRecord: a file whose only content record is
+// withheld by an unsynced loss keeps its tag and drop range while its segment
+// still holds the record, so another share's call is refused as the running
+// journal refused it.
+func TestRunKeepsTheTagOfAWithheldRecord(t *testing.T) {
+	r := newRig(t)
+	r.writeFormat()
+	file := kindsFile(1)
+	r.plantSeg(2, buildSeg(2, writeRec(11, 5, 0, 64), plantLossRec(file, 11, 12, 201, 0, 64, 1<<8)))
+
+	st := kindsRun(t, r)
+
+	if got := st.Rebuilt.Index.FileEntries(file); len(got) != 0 {
+		t.Fatalf("FileEntries of the withheld file = %+v, want none", got)
+	}
+	if tag, ok := st.Rebuilt.Index.Owner(file); !ok || tag != 7 {
+		t.Fatalf("Owner of the withheld file = %d, %v, want 7, true", tag, ok)
+	}
+	if err := st.Rebuilt.Index.CheckTag(8, file); !errors.Is(err, core.ErrOtherShare) {
+		t.Fatalf("CheckTag through another share = %v, want ErrOtherShare", err)
+	}
+}
+
+// TestRunKeepsTheTagOfALossRecord: a loss record on disk keeps its file's tag
+// and drop range even when the record it names is gone, so another share's
+// call is refused until the loss record's segment retires.
+func TestRunKeepsTheTagOfALossRecord(t *testing.T) {
+	r := newRig(t)
+	r.writeFormat()
+	file := kindsFile(1)
+	r.plantSeg(2, buildSeg(2, plantLossRec(file, 11, 12, 201, 0, 64, 1<<8)))
+
+	st := kindsRun(t, r)
+
+	if tag, ok := st.Rebuilt.Index.Owner(file); !ok || tag != 7 {
+		t.Fatalf("Owner of the loss-named file = %d, %v, want 7, true", tag, ok)
+	}
+	if err := st.Rebuilt.Index.CheckTag(8, file); !errors.Is(err, core.ErrOtherShare) {
+		t.Fatalf("CheckTag through another share = %v, want ErrOtherShare", err)
+	}
+}
+
+// TestRunNotesALossRecordOnlyForTheCurrentTagGeneration: a loss record of a
+// record below a forget claims no tag or range for the forgotten generation,
+// while a loss record naming a record above the forget keeps them.
+func TestRunNotesALossRecordOnlyForTheCurrentTagGeneration(t *testing.T) {
+	for _, c := range []struct {
+		name        string
+		write, loss uint64
+		wantOwner   bool
+	}{
+		{"below the forget", 11, 13, false},
+		{"above the forget", 13, 14, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRig(t)
+			r.writeFormat()
+			file := kindsFile(1)
+			r.plantSeg(1, buildSeg(1, writeRec(c.write, 5, 0, 64)))
+			r.plantSeg(2, buildSeg(2, forgetRec(7, 12), plantLossRec(file, c.write, c.loss, 201, 0, 64, 1<<8)))
+
+			st := kindsRun(t, r)
+
+			tag, ok := st.Rebuilt.Index.Owner(file)
+			if ok != c.wantOwner {
+				t.Fatalf("Owner of the loss-named file = %d, %v, want owner present %v", tag, ok, c.wantOwner)
+			}
+			if c.wantOwner && tag != 7 {
+				t.Fatalf("Owner of the loss-named file = %d, want 7", tag)
+			}
+			if !c.wantOwner {
+				if got := st.Rebuilt.Index.DropRanges(); got != 0 {
+					t.Fatalf("DropRanges after the forgotten loss record = %d, want 0", got)
+				}
+			}
+		})
+	}
+}
+
+// TestRunForgetsTheTagOfAWithheldForgottenRecord: a record withheld by a
+// forget of its tag claims no tag or range for it.
+func TestRunForgetsTheTagOfAWithheldForgottenRecord(t *testing.T) {
+	r := newRig(t)
+	r.writeFormat()
+	file := kindsFile(1)
+	r.plantSeg(1, buildSeg(1, writeRec(10, 10, 0, 16)))
+	r.plantSeg(2, buildSeg(2, forgetRec(7, 30)))
+
+	st := kindsRun(t, r)
+
+	if tag, ok := st.Rebuilt.Index.Owner(file); ok {
+		t.Fatalf("Owner of the forgotten withheld file = %d, want no owner", tag)
+	}
+	if got := st.Rebuilt.Index.DropRanges(); got != 0 {
+		t.Fatalf("DropRanges after the forgotten withheld record = %d, want 0", got)
+	}
+}
+
 // TestRunWithholdsAForgottenTagBelowTheForgetsSeq holds the forget rule over
 // the feed: no record of the forgotten tag below the forget's seq feeds,
 // whatever its kind — writes, a truncate, an offloaded mark — so the withheld

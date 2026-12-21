@@ -1,0 +1,11 @@
+# drawn from seed 2080707 over the alphabet with offload and release, 200 steps
+# diverged: step 8, crash f=2 off=1102560670409648370 b=110 pick=2: model: compare: share 1: Files lists file 6d6f64656c2d66696c652d3030303030 the model does not: the journal did what the RFC does not allow
+write off=143 len=1 b=123 pick=133
+write s=1 f=3 off=253 len=1 b=60 pick=151
+write s=1 f=3 off=207 len=1 b=17 pick=104
+write s=1 f=1 off=2784 len=11 b=229 pick=106
+fail_window s=1 f=1 off=127 len=1 b=84 pick=13
+forget f=2 off=29 len=1 b=173 pick=91
+sync s=1 f=1 off=69 len=1 b=197 pick=100
+offload s=1 off=218 len=1 b=191 pick=1
+crash f=2 off=1102560670409648370 b=110 pick=2

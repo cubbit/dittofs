@@ -16,6 +16,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
 	"github.com/cubbit/dittofs/pkg/journal/internal/readretry"
+	"github.com/cubbit/dittofs/pkg/journal/internal/reclaim"
 	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 	"github.com/cubbit/dittofs/pkg/journal/internal/unread"
 )
@@ -936,6 +937,31 @@ func rebuildIndex(ctx context.Context, rd *reader, identity core.JournalID, own 
 		sc.Records = nil
 	}
 
+	kept := keptHome(tl)
+	for _, rec := range filter.notes {
+		if !kept(rec.Segment, int64(rec.At)) {
+			continue
+		}
+		if nerr := b.Note(rec.Tag, rec.File, rec.Segment, rec.At, rec.Reach(), rec.Numbers); nerr != nil {
+			return rebuilt{}, kindResults{}, tails{}, nerr
+		}
+	}
+	for _, rec := range ks.LossRecs {
+		if rec.File == (core.FileID{}) || rec.Tag == 0 {
+			continue
+		}
+		// A loss record of a forgotten record keeps the file's failure owed
+		// but claims no tag or range for the forgotten generation.
+		if cut, ok := ks.forget[rec.Tag]; ok && rec.Named < cut {
+			continue
+		}
+		if !kept(rec.Seg, rec.Loc.Off) || rec.Loc.Off < 0 || rec.Loc.Off > math.MaxUint32 {
+			continue
+		}
+		if nerr := b.Note(rec.Tag, rec.File, rec.Seg, uint32(rec.Loc.Off), reclaim.Covered(rec), rec.Pair); nerr != nil {
+			return rebuilt{}, kindResults{}, tails{}, nerr
+		}
+	}
 	// Finish runs with every scan's records fed. The floor's epoch half is
 	// refused before the claim takes it, so a refused floor builds nothing
 	// and changes nothing, and the counters' error answers as the record's

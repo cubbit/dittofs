@@ -782,7 +782,11 @@ func (e *emptying) oneSegment(ctx context.Context, id core.SegmentID, deferred [
 		}
 		e.carried[asideKey{rec.Kind, rec.Seq, rec.File, rec.Ext}] = true
 		if rec.File != (core.FileID{}) {
-			if nerr := st.Rebuilt.Index.NotePlaced(rec.Tag, rec.File, target, reclaim.Covered(rec), rec.Pair); nerr != nil {
+			note := st.Rebuilt.Index.NotePlaced
+			if rec.Kind == format.KindLoss {
+				note = st.Rebuilt.Index.NoteOwned
+			}
+			if nerr := note(rec.Tag, rec.File, target, reclaim.Covered(rec), rec.Pair); nerr != nil {
 				return nerr
 			}
 		}

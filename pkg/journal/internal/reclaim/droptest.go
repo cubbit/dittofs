@@ -125,6 +125,9 @@ func (t *Tracker) hasLiveHeader(seg core.SegmentID) bool {
 // keeps a record whose bytes an emptying copies whole: a kind added here
 // needs its guard there too.
 func (t *Tracker) droppableLocked(rec Rec) bool {
+	if t.forgetCoversLocked(rec) {
+		return true
+	}
 	e := Covered(rec)
 	switch rec.Kind {
 	case format.KindTruncate, format.KindDeallocate, format.KindDelete, format.KindCloneTarget:
@@ -296,6 +299,17 @@ func (t *Tracker) droppableLocked(rec Rec) bool {
 		// it keeps, the safe direction.
 		return false
 	}
+}
+
+// forgetCoversLocked reports whether a durable forget of rec's tag sits above
+// rec's sequence number. After a crash the forget withholds rec whole, so
+// nothing keeps rec live; a pending forget covers nothing yet. The caller
+// holds rm, and a forget record answers false: its own snapshot decides it.
+func (t *Tracker) forgetCoversLocked(rec Rec) bool {
+	if rec.Kind == format.KindForget || rec.Tag == 0 {
+		return false
+	}
+	return len(t.durableNewerSegsLocked(rec.Tag, rec.Seq)) > 0
 }
 
 // markTaken drops an unsynced loss record's presence marks once the

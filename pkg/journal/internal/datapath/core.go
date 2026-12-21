@@ -774,6 +774,13 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 				Synced:     l.Synced,
 				Superseded: l.Reason == core.LossSuperseded,
 			}}})
+			// A loss record keeps its file's tag and drop range while its
+			// segment holds it, when the file still belongs to that tag: a
+			// forgotten generation's loss claims nothing from its successor.
+			if state.Index != nil {
+				e := reclaim.Covered(reclaim.Rec{Kind: format.KindLoss, Ext: l.Extent})
+				_ = state.Index.NoteOwned(l.Share, l.File, at.Segment, e, index.Numbers{Version: l.Version, Seq: seq})
+			}
 		},
 		// A move the durability layer made emptied a segment: the segment is
 		// offered to the retirement worker with the causality record whose

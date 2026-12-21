@@ -355,6 +355,39 @@ func TestNotePlacedDoesNotRecreateADroppedFile(t *testing.T) {
 	}
 }
 
+// TestNoteOwnedSkipsAnotherOwnerWithoutRival checks that a note for a tag
+// that no longer owns the file adds no range and marks no rivalry, while the
+// owner's note still ranges as NotePlaced does.
+func TestNoteOwnedSkipsAnotherOwnerWithoutRival(t *testing.T) {
+	const owner, other = core.ShareTag(7), core.ShareTag(8)
+	ix := New(1 << 20)
+	f := fid(1)
+	if _, err := ix.WriteRetain(owner, f, write(0, 10, rec(1, 0), 1), 1); err != nil {
+		t.Fatal(err)
+	}
+	before := ix.DropRanges()
+
+	if err := ix.NoteOwned(other, f, 2, core.Extent{Off: 0, Len: 10}, Numbers{Seq: 999}); err != nil {
+		t.Fatal(err)
+	}
+	if got := ix.TagConflicts(); len(got) != 0 {
+		t.Fatalf("TagConflicts after another tag's note = %+v, want none", got)
+	}
+	if got := ix.DropRanges(); got != before {
+		t.Fatalf("DropRanges after another tag's note = %d, want %d", got, before)
+	}
+
+	if err := ix.NoteOwned(owner, f, 2, core.Extent{Off: 0, Len: 10}, Numbers{Seq: 998}); err != nil {
+		t.Fatal(err)
+	}
+	if got := ix.DropRanges(); got <= before {
+		t.Fatalf("DropRanges after the owner's note = %d, want more than %d", got, before)
+	}
+	if tag, ok := ix.Owner(f); !ok || tag != owner {
+		t.Fatalf("Owner after the owner's note = %d, %v, want %d, true", tag, ok, owner)
+	}
+}
+
 // TestForgetFileDropsTheForgottenSideAlone checks the tagged drop over a
 // rivalled file: the forgotten tag's pieces leave, the surviving tag's stay
 // held with their bytes, and the entry keeps the survivor's records where
