@@ -195,7 +195,8 @@ differently from Samba — and reduce each one to a plan short enough to read.
   reason, and does not fail the suite.
 - **Not NFSv4.2 or Kerberos.** NFS runs against knfsd over v3, v4.0 or v4.1 with `sec=sys`;
   NFS `sec` waits for Kerberos, and §7 stays protocol-neutral where it can be.
-- **Not performance.** No timing is compared.
+- **Not performance.** No timing is compared; the diagnostic round timings (§12.3) only
+  size the nightly.
 
 ## 2. Requirements
 
@@ -417,8 +418,10 @@ DNS names of §3.1, never an address.
 `cifs.upcall`, which gets the service tickets, reads only the host's own `/etc/krb5.conf` and
 looks the calling uid up in the password database before it reads that uid's credential
 cache. Under `krb5` the fixture therefore changes the client host, and `fixture down` undoes
-each change: it writes `/etc/krb5.conf` only when the host has none, adds the servers' names
-in a marked block of `/etc/hosts`, and creates a system user per worker uid. Each worker's
+each change: it backs up and replaces `/etc/krb5.conf` for the fixture (the original is
+`krb5.conf.orig` with its mode in `krb5.conf.orig.mode` in the fixture state directory until
+`fixture down` restores it; a host with none gets `created-krb5.conf`), adds the
+servers' names in a marked block of `/etc/hosts`, and creates a system user per worker uid. Each worker's
 ticket comes from its keytab through the domain controller's own `kinit`, so the client needs
 no Kerberos tools of its own; a credential cache is portable and is copied to the worker's.
 
@@ -481,10 +484,10 @@ translation of ownership agrees with the worker's identity. Every worker uid and
 `1..0xFFFFFFFE`: 0 is root, and both ends of the range are refused before a worker starts.
 The NFS fixture is the exception: its admin runs as uid 0 on purpose (`no_root_squash`).
 
-At start, each worker adds its own NTLM credential to its user keyring (`add_key` of type
-`logon`, description `cifs:a:<server address>`, payload `<DOMAIN\user>:<password>`, once per
-server), which is what `cifscreds add` does. Its first call on each mount then opens its
-session. Kerberos (`sec=krb5`) instead gives each worker a credential cache from the user's
+At start, each worker joins an anonymous session keyring and adds its own NTLM credential
+there (`add_key` of type `logon`, description `cifs:d:<domain>`, payload `<account>:<password>`),
+and pins itself to that OS thread so every request sees the keyring. Its first call on each
+mount then opens its session. Kerberos (`sec=krb5`) instead gives each worker a credential cache from the user's
 keytab, exported by the DC fixture (§3.1): the worker runs `kinit -k` into its own cache,
 `FILE:/tmp/krb5cc_<uid>`, which is where `cifs.upcall` looks for the calling uid's tickets.
 Root does the same as Administrator before mounting. A worker renews its ticket when it starts
@@ -550,9 +553,12 @@ one plan forever, and a report always states both numbers.
 **Version 2** draws the steps and tree through version 1's code unchanged and adds the
 client mount options (§3.4). The options come from their own PCG stream, seeded with
 `(N / MountEpoch, mountSalt)`, so drawing them never moves a step and every round in one
-epoch mounts with the same set. `MountEpoch` is part of version 2 and is frozen with it: a
-remount costs about as much as a round, and an epoch of 10 keeps the nightly budget while
-still changing options from night to night.
+epoch mounts with the same set. `MountEpoch` is part of version 2 and is frozen with it:
+changing it moves every pinned hash from version 2 onward, so a different value needs a new
+generator version whose draw path uses its own epoch. Generators 2 through 6 keep 10: a
+clean 300-round generator-5 `--dut ref` measurement on ditto (job 1298, 2026-12-21) found
+a remount hook of 31 ms (SMB ntlm), 120 ms (SMB krb5) and 56 ms (NFSv3), so an epoch of 10
+adds only a small fraction of the round cost (§12.3).
 
 **Version 3** draws the steps and tree through version 1's code unchanged and adds the SMB
 dialect to the shared mount-option table (§3.4). The new option carries `Since: 3` in the shared
@@ -1244,8 +1250,10 @@ A round with no divergence ends with a **sweep**: the admin worker walks the rou
 on both sides — `readdir`, `stat`, DOS attributes, the content of every file (§9.3) and its
 `ntsd` — and compares them as if they were steps. The sweep catches state no step happened to
 observe, including whatever a rename moved out of the pool. It looks at the wide directory's
-fillers only through the directory's listing. It is not one of the 12 steps, and a divergence in it is reported as a step numbered
-`S`.
+fillers only through the directory's listing, and skips the client's silly names
+(`.__smb*` for CIFS and `.nfs*` for NFS) because the listing already compares them and
+their counters differ between the two mounts. It is not one of the 12 steps, and a divergence
+in it is reported as a step numbered `S`.
 
 ### 9.2 Errors
 
@@ -1494,7 +1502,8 @@ nfs-client, rpcbind]` (the `knfsd` control also needs `port:2049`) and export th
 beside the DittoFS share. It reports one JUnit
 test case per round (`fs-fuzz/round-<N>`), graded by `dt`
 like every other suite: `run --junit FILE` writes each round as a JUnit test case, which the
-suite's `junit` format reads. A round that passed, or met only known divergences, passes; one
+suite's `junit` format reads, with `time` the original round's wall seconds (excluding any
+stability replay or minimisation). A round that passed, or met only known divergences, passes; one
 with a new divergence fails, its message the signature, the step and §11.4's report directory;
 one not run is skipped, with why. The file is rewritten after every round, so a run stopped
 part way still reports the rounds it finished. One test per corpus plan
@@ -1525,6 +1534,52 @@ generator can draw, the rounds whose effective set had it and how they ended, so
 says what it explored and marks a value it never drew. Rounds are drawn in `MountEpoch`
 groups, so a run aligned to an epoch boundary puts every round of a set under one value; a
 run that starts mid-epoch counts only the rounds it ran.
+
+The same file ends with a round timing section: the median and p90 seconds of a same-set
+round, the first round after an option-set change (which includes the remount hook and the
+first sign-in on the fresh mount), and the remount hook itself, including the SMB Kerberos
+fixture work. Workers are closed and respawned every round, not only after a change, so
+that close is part of every round's duration. The section is written for every
+uninterrupted run with at least one round, even when no round qualified for a timing class.
+It counts completed rounds that neither failed, diverged nor met a known divergence, and
+filters the remount hook row the same way; because a value that tends to meet a known
+divergence drops out, some option sets can be under-sampled in a DittoFS run. The command
+mounts the fixed set before round 1, so the first round remounts only when its drawn set
+differs from the fixed set, and the startup mount itself is not timed. Besides a failed
+remount retry, a failed `ResetDut` or recovery remount leaves the mount unknown, and
+minimisation can change the mounted option set; the next round then counts as
+first-after-change though its drawn set did not change. A same-set round's p90 may include
+a recovery remount (`serverino` loss or a `ResetDut` in cleanup), which is not separated
+from the round time.
+
+To measure the remount cost, run epoch-aligned rounds on `--dut ref` under SMB
+`--auth ntlm`, SMB `--auth krb5` and NFSv3; one generator that changes options (the newest
+generator, 6 at the time of writing; the measurement below used generator 5) already yields
+both classes of round. Aim for at least ten option-set changes (a quarter of epochs keep
+the fixed set, so that is roughly 120-150 rounds; 300 rounds is a cautious target for a
+steadier p90). The difference between a first-after-change round and a same-set round
+estimates the cost the nightly pays per epoch, but plan cost varies, so use the remount
+hook median as a floor (the hook excludes the worker close, which every round includes).
+Size the block from the p90 (not the median) so `rounds * same-set cost + remounts * extra`
+fits the cell's test timeout with headroom, remembering that the remount count includes
+retries triggered without a drawn-set change.
+
+Measured on ditto on 2026-12-21 (ditto-run job 1298, commit `4b1728419`, 300 rounds from
+1000, `--gen 5`, `--dut ref`, all cells 0 diverged and 0 not run; later commits only harden
+the krb5 backup/restore, which adds negligible work to its remount hook):
+
+| Cell | same-set median (p90) | first-after-change median (p90) | remount hook median (p90) |
+| --- | --- | --- | --- |
+| SMB ntlm | 0.517s (2.083s) | 0.651s (2.358s) | 0.031s (0.036s) |
+| SMB krb5 | 0.856s (2.464s) | 1.152s (2.884s) | 0.120s (0.125s) |
+| NFSv3 | 1.033s (12.124s) | 1.217s (12.138s) | 0.056s (0.066s) |
+
+Each row has n=272-273 same-set rounds and n=27 first-after-change/remount samples.
+
+The remount term is small enough that `MountEpoch = 10` remains the choice for generators
+2 through 6; no new generator is needed. The NFSv3 same-set p90 of 12.1 s is much larger
+than its median, so the nightly NFS block sizing is worth re-checking separately; a
+generator 6 NFS timing run is still pending before its v4 epochs join the nightly.
 
 
 ### 12.4 Opening an issue for a divergence
@@ -1627,10 +1682,13 @@ until then the generator is unreleased and may change freely.
 
 1. ~~**The cost of a round**~~ Settled: two hosted SMB samples measured 1.13 s and 0.73 s a
    round, and the nightly SMB block is 900 rounds, sized from the slower one within the
-   30-minute test limit (§12.3). The NFS reference control runs 800 rounds from hosted
-   samples of 0.52, 0.70, 0.76 and 1.05 s a round (~14 min at the slowest with probes);
-   the NFS DittoFS cell runs 200 rounds from three hosted-runner samples of 3.12-3.29 s
-   a round (~11.5-12 min cells), inside the 10-15 minute budget.
+   30-minute test limit (§12.3). The 2026-12-21 clean measurement (§12.3) puts the remount
+   hook at 31-120 ms and the first-after-change extra at 134-296 ms per epoch, so the
+   remount term does not require changing `MountEpoch = 10` or resizing the SMB block.
+   The NFS reference control runs 800 rounds from hosted samples of 0.52, 0.70, 0.76 and
+   1.05 s a round (~14 min at the slowest with probes); the NFS DittoFS cell runs 200
+   rounds from three hosted-runner samples of 3.12-3.29 s a round (~11.5-12 min cells),
+   inside the 10-15 minute budget.
 2. **Which combinations of profile and authentication** a scheduled run covers. The nightly
    control runs the defaults, `--auth ntlm --profile sd`; every one of the four is runnable by
    hand, and a scheduled krb5 or posix combination is still open (§12.3).

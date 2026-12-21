@@ -3,13 +3,66 @@
 package fuzz
 
 import (
+	"errors"
 	"io"
 	"math"
 	"strconv"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
+
+func TestTimedRemount(t *testing.T) {
+	now := time.Unix(100, 0)
+	clock := func() time.Time { return now }
+	d, err := timedRemount(func(map[string]string) error {
+		now = now.Add(2 * time.Second)
+		return nil
+	}, nil, clock)
+	if err != nil || d != 2*time.Second {
+		t.Fatalf("successful remount: duration=%v err=%v, want 2s and nil", d, err)
+	}
+	now = time.Unix(100, 0)
+	d, err = timedRemount(func(map[string]string) error {
+		now = now.Add(3 * time.Second)
+		return errors.New("refused")
+	}, nil, clock)
+	if err == nil || d != 3*time.Second {
+		t.Fatalf("failed remount: duration=%v err=%v, want 3s and error", d, err)
+	}
+}
+
+func TestApplyRemountTiming(t *testing.T) {
+	r := &Runner{remounted: true, remountTime: 3 * time.Second}
+	res := &Result{}
+	r.applyRemountTiming(res)
+	if !res.Remounted || res.Remount != 3*time.Second {
+		t.Fatalf("remounted result: Remounted=%v Remount=%v", res.Remounted, res.Remount)
+	}
+	r.remounted, r.remountTime = false, 0
+	same := &Result{}
+	r.applyRemountTiming(same)
+	if same.Remounted || same.Remount != 0 {
+		t.Fatalf("same-set result: Remounted=%v Remount=%v", same.Remounted, same.Remount)
+	}
+}
+
+func TestSweepEntrySkipped(t *testing.T) {
+	for _, tc := range []struct {
+		path string
+		want bool
+	}{
+		{"d1/d0/d0/.__smb005B", true},
+		{"d1/d0/d0/.nfs0000000001", true},
+		{"w/x0001", true},
+		{"d1/d0/d0/f1", false},
+	} {
+		if got := sweepEntrySkipped(tc.path); got != tc.want {
+			t.Errorf("sweepEntrySkipped(%q) = %v, want %v", tc.path, got, tc.want)
+		}
+	}
+}
 
 func TestNewRunnerRefusesOutOfRangeIDs(t *testing.T) {
 	if strconv.IntSize < 64 {

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	nfsfixture "github.com/cubbit/dittofs/test/fsfuzz/fixture/nfs"
 	smbfixture "github.com/cubbit/dittofs/test/fsfuzz/fixture/smb"
@@ -101,7 +102,7 @@ func TestExitCode(t *testing.T) {
 func TestJUnitRounds(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "fs-fuzz.xml")
 	cases := []junitCase{
-		{Code: "round-1", Name: "round-1", Classname: "fs-fuzz"},
+		{Code: "round-1", Name: "round-1", Classname: "fs-fuzz", Time: "1.250"},
 		{Code: "round-2", Name: "round-2", Classname: "fs-fuzz", Failure: &junitMessage{Message: "stat:size:dir at step 03"}},
 		{Code: "round-3", Name: "round-3", Classname: "fs-fuzz", Skipped: &junitMessage{Message: "not run: tree setup"}},
 	}
@@ -118,6 +119,7 @@ func TestJUnitRounds(t *testing.T) {
 	var suite struct {
 		Cases []struct {
 			Code    string  `xml:"code,attr"`
+			Time    string  `xml:"time,attr"`
 			Failure *result `xml:"failure"`
 			Skipped *result `xml:"skipped"`
 		} `xml:"testcase"`
@@ -129,7 +131,7 @@ func TestJUnitRounds(t *testing.T) {
 		t.Fatalf("%d test cases:\n%s", len(suite.Cases), b)
 	}
 	c := suite.Cases
-	if c[0].Code != "round-1" || c[0].Failure != nil || c[0].Skipped != nil ||
+	if c[0].Code != "round-1" || c[0].Time != "1.250" || c[0].Failure != nil || c[0].Skipped != nil ||
 		c[1].Code != "round-2" || c[1].Failure == nil || c[1].Failure.Message != "stat:size:dir at step 03" ||
 		c[2].Code != "round-3" || c[2].Skipped == nil || c[2].Skipped.Message != "not run: tree setup" {
 		t.Fatalf("read back as %+v from:\n%s", c, b)
@@ -272,6 +274,86 @@ func TestCoverageNamesDrawnAndUndrawn(t *testing.T) {
 	// Generator 2 cannot draw the dialect, so its row is not reported as a gap.
 	if bytes.Contains(b, []byte("vers")) {
 		t.Fatalf("a gen 2 run listed the dialect it cannot draw:\n%s", s)
+	}
+}
+
+// A run records round and remount timings, splitting same-set rounds from
+// the first round after an option-set change.
+func TestCoverageWritesRoundTiming(t *testing.T) {
+	c := newCoverage("smb", 4)
+	c.record(nil, &fuzz.Result{Duration: 4 * time.Second})
+	c.record(nil, &fuzz.Result{Duration: 6 * time.Second})
+	c.record(map[string]string{"cache": "none"}, &fuzz.Result{Duration: 7 * time.Second, Remount: 2 * time.Second, Remounted: true})
+	dir := t.TempDir()
+	if err := c.write(dir); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "mount-options.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(b)
+	for _, want := range []string{
+		"# round timing, smb: 3 timed rounds, 1 remount",
+		"same-set round           n=2 median=5.000s p90=6.000s",
+		"first-after-change round n=1 median=7.000s p90=7.000s",
+		"remount hook             n=1 median=2.000s p90=2.000s",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("timing report missing %q:\n%s", want, s)
+		}
+	}
+}
+
+// A generator with no drawable options still reports round timings, and a
+// round that failed or diverged is left out of the timing classes.
+func TestCoverageWritesTimingWithoutOptions(t *testing.T) {
+	c := newCoverage("smb", 1)
+	c.opts = nil
+	c.record(nil, &fuzz.Result{Duration: 3 * time.Second})
+	c.record(nil, &fuzz.Result{Duration: time.Second, Err: fmt.Errorf("not run")})
+	c.record(nil, &fuzz.Result{Duration: time.Second, Diverge: &fuzz.Divergence{Sig: "x"}})
+	c.record(nil, &fuzz.Result{Duration: time.Second, Known: []string{"known"}})
+	dir := t.TempDir()
+	if err := c.write(dir); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "mount-options.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(b)
+	if !strings.Contains(s, "# round timing, smb: 1 timed round, 0 remounts") ||
+		!strings.Contains(s, "same-set round           n=1 median=3.000s p90=3.000s") {
+		t.Fatalf("timing report without options:\n%s", s)
+	}
+	if strings.Contains(s, "# mount-option coverage") {
+		t.Fatalf("gen 1 reported a mount-option table:\n%s", s)
+	}
+}
+
+// writeTiming reports n=0 and uses nearest-rank p90 and the mean of the two
+// middle values for an even median.
+func TestWriteTimingStatistics(t *testing.T) {
+	var b strings.Builder
+	writeTiming(&b, "empty", nil)
+	var one strings.Builder
+	writeTiming(&one, "one", []time.Duration{time.Second})
+	ds := []time.Duration{4 * time.Second, 1 * time.Second, 3 * time.Second, 2 * time.Second}
+	var even strings.Builder
+	writeTiming(&even, "even", ds)
+	// Ten values: the nearest-rank p90 is the ninth, not the largest.
+	var tenDs []time.Duration
+	for i := 10; i >= 1; i-- {
+		tenDs = append(tenDs, time.Duration(i)*time.Second)
+	}
+	var ten strings.Builder
+	writeTiming(&ten, "ten", tenDs)
+	if !strings.Contains(b.String(), "empty                    n=0") ||
+		!strings.Contains(one.String(), "n=1 median=1.000s p90=1.000s") ||
+		!strings.Contains(even.String(), "n=4 median=2.500s p90=4.000s") ||
+		!strings.Contains(ten.String(), "n=10 median=5.500s p90=9.000s") {
+		t.Errorf("timings:\n%s\n%s\n%s\n%s", b.String(), one.String(), even.String(), ten.String())
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"sort"
 	"strings"
 	"unsafe"
@@ -35,6 +36,9 @@ type WorkerConfig struct {
 // RunWorker serves requests on in/out until in closes. It runs as the user's
 // uid, which the orchestrator set when it started this process.
 func RunWorker(cfg WorkerConfig, in io.Reader, out io.Writer) error {
+	// The session keyring signIn installs belongs to the calling OS thread.
+	// Keep this worker's goroutine on that thread so every request sees it.
+	runtime.LockOSThread()
 	if err := signIn(cfg); err != nil {
 		return fmt.Errorf("worker %s: sign in: %w", cfg.User, err)
 	}
@@ -57,7 +61,7 @@ func RunWorker(cfg WorkerConfig, in io.Reader, out io.Writer) error {
 	return sc.Err()
 }
 
-// signIn gives this process its own session keyring holding the user's
+// signIn gives this worker thread its own session keyring holding the user's
 // credential, which is where the kernel client looks when this uid first
 // touches a multiuser mount.
 func signIn(cfg WorkerConfig) error {

@@ -67,6 +67,202 @@ func TestMountOptionsDrawSymlinkAndSFU(t *testing.T) {
 	}
 }
 
+func TestKrb5ConfBackupRestore(t *testing.T) {
+	state := t.TempDir()
+	conf := filepath.Join(t.TempDir(), "krb5.conf")
+	orig := []byte("[libdefaults]\n    default_realm = HOST.EXAMPLE\n")
+	if err := os.WriteFile(conf, orig, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := backupKrb5Conf(conf, state); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFileAtomic(conf, krb5FixtureConf(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A second Up must not overwrite the host's original backup.
+	if err := backupKrb5Conf(conf, state); err != nil {
+		t.Fatal(err)
+	}
+	if err := restoreKrb5Conf(conf, state); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(orig) {
+		t.Fatalf("restored krb5.conf = %q, want %q", got, orig)
+	}
+	info, err := os.Stat(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("restored mode = %04o, want 0600", info.Mode().Perm())
+	}
+	if _, err := os.Stat(filepath.Join(state, "krb5.conf.orig")); !os.IsNotExist(err) {
+		t.Fatalf("backup remains after restore: %v", err)
+	}
+}
+
+func TestKrb5ConfAbsentAndRestoreFailure(t *testing.T) {
+	state := t.TempDir()
+	conf := filepath.Join(t.TempDir(), "krb5.conf")
+	if err := backupKrb5Conf(conf, state); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFileAtomic(conf, krb5FixtureConf(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := restoreKrb5Conf(conf, state); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(conf); !os.IsNotExist(err) {
+		t.Fatalf("fixture krb5.conf remains when host had none: %v", err)
+	}
+
+	state2 := t.TempDir()
+	dir2 := t.TempDir()
+	conf2 := filepath.Join(dir2, "krb5.conf")
+	if err := os.WriteFile(conf2, []byte("host-config\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := backupKrb5Conf(conf2, state2); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(dir2); err != nil {
+		t.Fatal(err)
+	}
+	if err := restoreKrb5Conf(conf2, state2); err == nil {
+		t.Fatal("restore into a missing directory succeeded")
+	}
+	if _, err := os.Stat(filepath.Join(state2, "krb5.conf.orig")); err != nil {
+		t.Fatalf("backup was removed after failed restore: %v", err)
+	}
+}
+
+// A state directory that lost its backup finds the fixture's own file in
+// place: backing it up as the host's would put the fixture's realm back on
+// down, so it is recorded as a file the fixture created.
+func TestKrb5ConfBackupSkipsTheFixtureFile(t *testing.T) {
+	state := t.TempDir()
+	conf := filepath.Join(t.TempDir(), "krb5.conf")
+	if err := writeFileAtomic(conf, krb5FixtureConf(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := backupKrb5Conf(conf, state); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(state, "krb5.conf.orig")); !os.IsNotExist(err) {
+		t.Fatalf("the fixture's own krb5.conf was backed up as the host's: %v", err)
+	}
+	if err := restoreKrb5Conf(conf, state); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(conf); !os.IsNotExist(err) {
+		t.Fatalf("the fixture's krb5.conf remains after restore: %v", err)
+	}
+}
+
+// A host that had no krb5.conf when an earlier run was left up, and has its
+// own now, gets that file backed up and put back on down, not removed.
+func TestKrb5ConfBackupAfterTheHostAddsItsOwn(t *testing.T) {
+	state := t.TempDir()
+	conf := filepath.Join(t.TempDir(), "krb5.conf")
+	if err := backupKrb5Conf(conf, state); err != nil {
+		t.Fatal(err)
+	}
+	host := []byte("host-config\n")
+	if err := os.WriteFile(conf, host, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := backupKrb5Conf(conf, state); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFileAtomic(conf, krb5FixtureConf(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := restoreKrb5Conf(conf, state); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(conf); err != nil || string(got) != string(host) {
+		t.Fatalf("restored krb5.conf = %q, %v; want the host's %q", got, err, host)
+	}
+}
+
+// A backup an earlier run left that no longer matches the host's file is not
+// trusted: the host changed its krb5.conf since.
+func TestKrb5ConfBackupRefusesAStaleBackup(t *testing.T) {
+	state := t.TempDir()
+	conf := filepath.Join(t.TempDir(), "krb5.conf")
+	if err := os.WriteFile(conf, []byte("host-original\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := backupKrb5Conf(conf, state); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(conf, []byte("host-changed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := backupKrb5Conf(conf, state); err == nil {
+		t.Fatal("backup trusted a backup of a different krb5.conf")
+	}
+}
+
+func TestKrb5ConfRestoreRefusesOverForeignFile(t *testing.T) {
+	state := t.TempDir()
+	conf := filepath.Join(t.TempDir(), "krb5.conf")
+	if err := os.WriteFile(conf, []byte("host-original\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := backupKrb5Conf(conf, state); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(conf, []byte("host-changed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := restoreKrb5Conf(conf, state); err == nil {
+		t.Fatal("restore overwrote a file the fixture did not write")
+	}
+	if _, err := os.Stat(filepath.Join(state, "krb5.conf.orig")); err != nil {
+		t.Fatalf("backup was removed after refusal: %v", err)
+	}
+}
+
+func TestKrb5ConfBackupRefusesSymlink(t *testing.T) {
+	state := t.TempDir()
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target.conf")
+	if err := os.WriteFile(target, []byte("host-config\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "krb5.conf")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := backupKrb5Conf(link, state); err == nil {
+		t.Fatal("backup accepted a symlinked krb5.conf")
+	}
+}
+
+func TestKrb5ConfRestoreKeepsForeignFile(t *testing.T) {
+	state := t.TempDir()
+	conf := filepath.Join(t.TempDir(), "krb5.conf")
+	if err := backupKrb5Conf(conf, state); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFileAtomic(conf, []byte("host-config\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := restoreKrb5Conf(conf, state); err == nil {
+		t.Fatal("restore removed a non-fixture krb5.conf")
+	}
+	if _, err := os.Stat(conf); err != nil {
+		t.Fatalf("foreign krb5.conf was removed: %v", err)
+	}
+}
+
 // The reference serves the lowest dialect RFC 22 has the node serve, so the
 // three older dialects the generator draws are not refused by the fixture.
 func TestRefMinProtocolIsSMB2_10(t *testing.T) {
