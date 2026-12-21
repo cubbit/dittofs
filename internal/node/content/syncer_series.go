@@ -198,29 +198,28 @@ func syncerHistogram(d *prometheus.Desc, h *syncer.Histogram, labels []string) p
 	return prometheus.MustNewConstHistogram(d, count, h.Sum.Seconds(), buckets, labels...)
 }
 
-// The conditions RFC 25 §3.9 raises on a store while a direction of it is
-// unhealthy, and their constant details.
-const (
-	condStorePutUnhealthy = "store_put_unhealthy"
-	condStoreGetUnhealthy = "store_get_unhealthy"
-)
-
-// storeConditions is each direction's condition, in the order StoreHealth
+// storeConditions is RFC 25 §3.9's condition for each direction of a store
+// while it is unhealthy, with its constant detail, in the order StoreHealth
 // appends them.
 var storeConditions = [...]struct {
 	dir          remote.Direction
 	name, detail string
 }{
-	{remote.DirPut, condStorePutUnhealthy, "the syncer refuses uploads to the store until its put probes pass"},
-	{remote.DirGet, condStoreGetUnhealthy, "the syncer refuses fetches from the store until its get probes pass"},
+	{remote.DirPut, "store_put_unhealthy", "the syncer refuses uploads to the store until its put probes pass"},
+	{remote.DirGet, "store_get_unhealthy", "the syncer refuses fetches from the store until its get probes pass"},
 }
 
 // StoreHealth publishes RFC 25 §3.9's store_put_unhealthy and store_get_unhealthy for each
 // store stores yields, from its flow's Health in each direction.
 //
 // Any open flow on a store reports that store's health, so the caller picks
-// one per store and names the store's subject; the conditions carry the flow's
-// Health error as their cause. stores is ranged again at every evaluation.
+// one per store and names the store's subject, of scope health.ScopeStore, so
+// the store's shares inherit the condition (RFC 25 §3.9). The conditions carry
+// the flow's Health error as their cause. stores is ranged again at every
+// evaluation, on the evaluator's goroutine, so it must be safe to range while
+// the node changes its stores. Each flow it yields must be open on a syncer
+// not closed: a closed syncer's health stays as it was when its probes
+// stopped, so remove the source before closing the syncer.
 func StoreHealth(stores iter.Seq2[health.Subject, syncer.Flow]) health.Source {
 	return &storeHealth{stores}
 }

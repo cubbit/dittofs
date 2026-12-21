@@ -46,20 +46,11 @@ func (c bubbleClock) After(d time.Duration) <-chan struct{} {
 	return ch
 }
 
-// healthRig is one store on a real syncer: a codec over the in-memory store
-// under the fault wrapper, registered under the zero probe key with both
-// directions probed, and one flow on it.
-type healthRig struct {
-	w *memory.Wrapper
-	f syncer.Flow
-}
-
-// newHealthRig builds the rig inside the bubble; its cleanup closes the
-// syncer, which stops the probe loops before the bubble ends.
-func newHealthRig(t *testing.T) healthRig {
+// newHealthSyncer builds a real syncer on the bubble's clock, inside the
+// bubble; its cleanup closes it, which stops the probe loops before the
+// bubble ends.
+func newHealthSyncer(t *testing.T) syncer.Syncer {
 	t.Helper()
-	w := memory.Wrap(memory.New(time.Now, remote.ChecksumNone))
-	cs, _, _ := codecOver(t, w, codecHolder(t, metrics.New("test", "test"), "a"))
 	hdr, ok := codec.WriteHeaderLen(syncerVersion)
 	if !ok {
 		t.Fatalf("WriteHeaderLen(%d): unknown version", syncerVersion)
@@ -78,13 +69,29 @@ func newHealthRig(t *testing.T) healthRig {
 			t.Errorf("syncer Close = %v, want nil", err)
 		}
 	})
-	id, err := s.Register("a", cs, syncer.ProbeKey{}, syncer.Probes{PutProbe: true, GetProbe: true})
+	return s
+}
+
+// healthRig is one store on a real syncer: a codec over the in-memory store
+// under the fault wrapper, registered under the zero probe key with both
+// directions probed, and one flow on it.
+type healthRig struct {
+	w *memory.Wrapper
+	f syncer.Flow
+}
+
+// addStore registers a fresh store as name on s and opens a flow on it.
+func addStore(t *testing.T, s syncer.Syncer, name string) healthRig {
+	t.Helper()
+	w := memory.Wrap(memory.New(time.Now, remote.ChecksumNone))
+	cs, _, _ := codecOver(t, w, codecHolder(t, metrics.New("test", "test"), name))
+	id, err := s.Register(name, cs, syncer.ProbeKey{}, syncer.Probes{PutProbe: true, GetProbe: true})
 	if err != nil {
-		t.Fatalf("Register = %v, want nil", err)
+		t.Fatalf("Register(%q) = %v, want nil", name, err)
 	}
 	f, err := s.OpenFlow(id, false)
 	if err != nil {
-		t.Fatalf("OpenFlow = %v, want nil", err)
+		t.Fatalf("OpenFlow(%q) = %v, want nil", name, err)
 	}
 	return healthRig{w: w, f: f}
 }
@@ -119,37 +126,50 @@ func names(cs []health.Condition) []string {
 
 // A store turned put-unhealthy by a quota refusal on its put probe raises
 // store_put_unhealthy alone, on its subject, with the flow's Health error,
-// and the quota cause, as the condition's cause; turned get-unhealthy by a
-// transient get probe, once the put is re-admitted, it raises
-// store_get_unhealthy alone; re-admitted in both, it raises nothing. The
-// source is read through the node's evaluator, which adds and removes it
+// and the quota cause, as the condition's cause, once the stores the source
+// ranges include it, beside a healthy store that raises nothing; turned
+// get-unhealthy by a transient get probe, once the put is re-admitted, it
+// raises store_get_unhealthy alone; re-admitted in both, it raises nothing.
+// The source is read through the node's evaluator, which adds and removes it
 // (RFC 25 §3.9, RFC 3 §2.8).
 func TestStoreHealthRaisesEachDirectionWhileUnhealthy(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
-		r := newHealthRig(t)
+		s := newHealthSyncer(t)
+		r, healthy := addStore(t, s, "a"), addStore(t, s, "b")
 		sub := health.Subject{Scope: health.ScopeStore, ID: "store-a", Name: "a"}
-		src := StoreHealth(func(yield func(health.Subject, syncer.Flow) bool) { yield(sub, r.f) })
+		type entry struct {
+			sub health.Subject
+			f   syncer.Flow
+		}
+		stores := []entry{{health.Subject{Scope: health.ScopeStore, ID: "store-b", Name: "b"}, healthy.f}}
+		src := StoreHealth(func(yield func(health.Subject, syncer.Flow) bool) {
+			for _, e := range stores {
+				if !yield(e.sub, e.f) {
+					return
+				}
+			}
+		})
 		var ev monitor.Evaluator
 		ev.Add(src)
 		read := func() []health.Condition { return ev.Conditions(nil) }
 		turn := 3 * probeInterval // the first probe, an interval in, and its pair's second
 
-		if got := read(); len(got) != 0 {
-			t.Fatalf("healthy store: conditions %q, want none", names(got))
-		}
-
 		undoPut := r.failProbes(remote.DirPut, &remote.DeniedError{Cause: remote.CauseQuota, Code: "QuotaExceeded"})
 		untilClock(t, "put turns unhealthy", turn, func() bool { return !r.f.Healthy(remote.DirPut) })
+		if got := read(); len(got) != 0 {
+			t.Fatalf("before the unhealthy store is ranged: conditions %q, want none", names(got))
+		}
+		stores = append(stores, entry{sub, r.f}) // the stores are ranged again at each evaluation
 		got := read()
-		if !slices.Equal(names(got), []string{condStorePutUnhealthy}) {
-			t.Fatalf("put-unhealthy store: conditions %q, want [%s]", names(got), condStorePutUnhealthy)
+		if !slices.Equal(names(got), []string{"store_put_unhealthy"}) {
+			t.Fatalf("put-unhealthy store: conditions %q, want [store_put_unhealthy]", names(got))
 		}
 		c := got[0]
 		if c.Subject != sub {
 			t.Errorf("%s subject = %+v, want %+v", c.Name, c.Subject, sub)
 		}
-		if want := r.f.Health(remote.DirPut); c.Cause == nil || c.Cause.Error() != want.Error() {
+		if want := r.f.Health(remote.DirPut); c.Cause != want {
 			t.Errorf("%s cause = %v, want the flow's Health(DirPut) %v", c.Name, c.Cause, want)
 		}
 		var denied *remote.DeniedError
@@ -166,11 +186,11 @@ func TestStoreHealthRaisesEachDirectionWhileUnhealthy(t *testing.T) {
 			return r.f.Healthy(remote.DirPut) && !r.f.Healthy(remote.DirGet)
 		})
 		got = read()
-		if !slices.Equal(names(got), []string{condStoreGetUnhealthy}) {
-			t.Fatalf("get-unhealthy store: conditions %q, want [%s]", names(got), condStoreGetUnhealthy)
+		if !slices.Equal(names(got), []string{"store_get_unhealthy"}) {
+			t.Fatalf("get-unhealthy store: conditions %q, want [store_get_unhealthy]", names(got))
 		}
-		if c := got[0]; c.Subject != sub || !errors.Is(c.Cause, remote.ErrTransient) {
-			t.Errorf("%s = subject %+v cause %v, want subject %+v and a cause wrapping remote.ErrTransient", c.Name, c.Subject, c.Cause, sub)
+		if c, want := got[0], r.f.Health(remote.DirGet); c.Subject != sub || c.Cause != want || !errors.Is(c.Cause, remote.ErrTransient) {
+			t.Errorf("%s = subject %+v cause %v, want subject %+v and the flow's Health(DirGet) %v, wrapping remote.ErrTransient", c.Name, c.Subject, c.Cause, sub, want)
 		}
 
 		// Removed while it raises a condition: the evaluator reads nothing of
@@ -182,11 +202,10 @@ func TestStoreHealthRaisesEachDirectionWhileUnhealthy(t *testing.T) {
 		if got := src.Conditions(nil); len(got) != 1 {
 			t.Fatalf("the source itself after Remove: conditions %q, want the get condition", names(got))
 		}
-		ev.Add(src)
 
 		undoGet()
 		untilClock(t, "get re-admitted", 4*probeInterval, func() bool { return r.f.Healthy(remote.DirGet) })
-		if got := read(); len(got) != 0 {
+		if got := src.Conditions(nil); len(got) != 0 {
 			t.Fatalf("re-admitted store: conditions %q, want none", names(got))
 		}
 	})
