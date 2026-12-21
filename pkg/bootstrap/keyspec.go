@@ -748,6 +748,7 @@ var settingKeys = []string{
 	"identity.directory",
 	"identity.directory_stale_grace",
 	"identity.id_range",
+	"identity.id_source",
 	"identity.keytab",
 	"identity.netbios_name",
 	"identity.ntlm",
