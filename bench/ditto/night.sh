@@ -1114,7 +1114,7 @@ $text"
 }
 
 case "${1:-}" in
-build | start | setup_boot | matrix | mailbox | files | bigwrite | post) "$@"; exit ;;
+build | start | stop | setup_boot | matrix | mailbox | files | bigwrite | post) "$@"; exit ;;
 "") ;;
 *) echo "usage: night.sh" >&2; exit 2 ;;
 esac
