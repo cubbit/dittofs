@@ -180,6 +180,10 @@ func (f *Flow) Admit(ctx context.Context, h core.Header) (release func(), err er
 	return a.fn, nil
 }
 
+// InFlight is the places taken, and flowCap. A slot is no place: a request
+// waits on the cap alone.
+func (f *Flow) InFlight() (n, limit int) { return len(f.places), cap(f.places) }
+
 // sequenceOf is the session and the SEQUENCE a call of minor version 1 or more
 // opens with, when reg holds the session.
 func sequenceOf(reg *Sessions, h core.Header) (*Session, wire.Sequence, bool) {

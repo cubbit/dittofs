@@ -1021,6 +1021,7 @@ func TestACancelIsAnsweredNothing(t *testing.T) {
 type refusingFlow struct{ err error }
 
 func (f refusingFlow) Admit(context.Context, core.Header) (func(), error) { return nil, f.err }
+func (refusingFlow) InFlight() (n, limit int)                             { return 0, 0 }
 
 var errUnmappable = errors.New("a refusal no row maps")
 

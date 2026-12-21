@@ -1,6 +1,7 @@
 package core_test
 
 import (
+	"context"
 	"errors"
 	"go/ast"
 	"go/parser"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode"
 
@@ -289,6 +291,9 @@ func TestSeriesCarryOnlyTheirLabels(t *testing.T) {
 		"adapter_connections":             {"protocol", "state"},
 		"adapter_connection_closes_total": {"protocol", "reason"},
 		"adapter_bytes_total":             {"direction", "protocol"},
+
+		"adapter_connection_requests_in_flight":       {"protocol"},
+		"adapter_connection_requests_in_flight_limit": {"protocol"},
 	}
 	for name, labels := range want {
 		if l, ok := got[name]; !ok || !slices.Equal(l, labels) {
@@ -706,4 +711,53 @@ func TestSeriesRecordLooksNothingUp(t *testing.T) {
 	if n.Load() != resolved {
 		t.Errorf("recording looked up %d children, want none", n.Load()-resolved)
 	}
+}
+
+// Each request admitted reads its connection's count from the connection's
+// flow control, itself counted, beside the flow's cap (§6.3, §10.1). Under a
+// cap of 2, three Echoes held in their calls: the first two read 1 and 2,
+// the third waits at admit and, admitted once the calls go on, reads 1 or 2,
+// as the second has or has not yet given its place back, never past the cap.
+func TestAnAdmittedRequestReadsItsConnectionsInFlightAgainstItsCap(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const (
+			p      = "{protocol=" + testproto.Name + "}"
+			places = 2
+			count  = "adapter_connection_requests_in_flight" + p
+			sum    = "adapter_connection_requests_in_flight_sum" + p
+			limit  = "adapter_connection_requests_in_flight_limit" + p
+		)
+		open, m := make(chan struct{}), metrics.New("v", "c")
+		held := wrapRows(testproto.New(adapter.Deps{}), func(inv core.Invocation) core.Invocation {
+			call := inv.Call
+			inv.Call = func(ctx context.Context, r *core.Request) error {
+				<-open
+				return call(ctx, r)
+			}
+			return inv
+		})
+		s := newSeamWith(t, edited{held, func(st *core.Stages) { st.Flow = core.NewCappedN(places) }}, 1<<20, adapter.Deps{Metrics: m})
+		served := start(func() {
+			for id := range uint64(3) {
+				s.serve(testproto.Msg{Op: testproto.OpEcho, Version: 1, ID: id + 1})
+			}
+		})
+		synctest.Wait() // two held in their calls, the third at admit
+		got, _ := scrape(t, m)
+		if c, s := got[count], got[sum]; c != 2 || s != 1+2 {
+			t.Errorf("two held in their calls: %s read %v admissions summing %v, want 2 summing 3", count, c, s)
+		}
+		if got[limit] != places {
+			t.Errorf("%s = %v, want the flow's cap %d", limit, got[limit], places)
+		}
+		close(open)
+		for range 3 {
+			s.read()
+		}
+		<-served.done
+		got, _ = scrape(t, m)
+		if c, third := got[count], got[sum]-(1+2); c != 3 || third < 1 || third > places {
+			t.Errorf("all three answered: %s read %v admissions, the third reading %v, want 3 and the third within 1 to %d", count, c, third, places)
+		}
+	})
 }

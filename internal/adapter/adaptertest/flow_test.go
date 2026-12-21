@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
@@ -59,6 +60,31 @@ func (s *semaphore) Admit(ctx context.Context, _ core.Header) (func(), error) {
 	return func() { once.Do(func() { <-s.places }) }, nil
 }
 
+func (s *semaphore) InFlight() (n, limit int) { return len(s.places), cap(s.places) }
+
+// blind is a flow of n places whose InFlight counts none.
+type blind struct{ *semaphore }
+
+func (b blind) InFlight() (n, limit int) { return 0, cap(b.places) }
+
+// unbound is a flow of n places whose InFlight reports no limit.
+type unbound struct{ *semaphore }
+
+func (u unbound) InFlight() (n, limit int) { return len(u.places), 0 }
+
+// sticky is a flow of n places whose InFlight counts a request once admitted
+// and never again lower.
+type sticky struct {
+	*semaphore
+	most int
+}
+
+func (s *sticky) InFlight() (n, limit int) {
+	s.most = max(s.most, len(s.places))
+
+	return s.most, cap(s.places)
+}
+
 // stingy is a flow of room places that refuses its refusedth Admit, with a
 // place free.
 type stingy struct {
@@ -94,16 +120,25 @@ func (c *counted) Admit(ctx context.Context, h core.Header) (func(), error) {
 	return func() { c.open--; release() }, nil
 }
 
-// unlimited is a flow with no cap that refuses nothing.
-type unlimited struct{}
+// unlimited is a flow with no cap that refuses nothing, counting what it
+// admitted and has not released.
+type unlimited struct{ n atomic.Int64 }
 
-func (unlimited) Admit(context.Context, core.Header) (func(), error) { return func() {}, nil }
+func (u *unlimited) Admit(context.Context, core.Header) (func(), error) {
+	u.n.Add(1)
+
+	var once sync.Once
+
+	return func() { once.Do(func() { u.n.Add(-1) }) }, nil
+}
+
+func (u *unlimited) InFlight() (n, limit int) { return int(u.n.Load()), 0 }
 
 // A flow of the right cap that answers an ended context at once conforms,
 // and so does one with no cap.
 func TestFlowConformanceAcceptsAFlowThatKeepsItsContract(t *testing.T) {
 	FlowConformance(t, func() core.FlowControl { return newSemaphore(64, false) }, nothing{}, 64)
-	FlowConformance(t, func() core.FlowControl { return unlimited{} }, nothing{}, 0)
+	FlowConformance(t, func() core.FlowControl { return &unlimited{} }, nothing{}, 0)
 	// a flow of 200 places is taken for one with no cap: the check admits
 	// that many under an ended context and no more
 	FlowConformance(t, func() core.FlowControl { return newSemaphore(200, false) }, nothing{}, 0)
@@ -130,7 +165,7 @@ func TestFlowConformanceNamesWhatAFlowBreaks(t *testing.T) {
 			return &semaphore{places: make(chan struct{}, 64), wrong: true}
 		}, 64, "ended context"},
 		{"no cap where 64 are declared", func() core.FlowControl {
-			return unlimited{}
+			return &unlimited{}
 		}, 64, "65th"},
 		{"a cap where none is declared", func() core.FlowControl {
 			return newSemaphore(1, false)
@@ -141,6 +176,18 @@ func TestFlowConformanceNamesWhatAFlowBreaks(t *testing.T) {
 		{"an Admit refused with a place free", func() core.FlowControl {
 			return &stingy{semaphore: newSemaphore(3, false), refused: 2}
 		}, 3, "Admit number 2 of 3"},
+		{"a count that stays at none", func() core.FlowControl {
+			return blind{newSemaphore(3, false)}
+		}, 3, "InFlight at the cap = 0 of 3, want 3 of 3"},
+		{"no limit where 3 are declared", func() core.FlowControl {
+			return unbound{newSemaphore(3, false)}
+		}, 3, "InFlight at the cap = 3 of 0, want 3 of 3"},
+		{"a count a release does not lower", func() core.FlowControl {
+			return &sticky{semaphore: newSemaphore(3, false)}
+		}, 3, "InFlight after a release = 3 of 3, want 2 of 3"},
+		{"a count that stays at none, with no cap", func() core.FlowControl {
+			return blind{newSemaphore(200, false)}
+		}, 0, "InFlight with 200 admitted counts 0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := flowProblems(t, tc.flow, nothing{}, tc.capacity)

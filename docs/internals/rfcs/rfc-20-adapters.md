@@ -2485,6 +2485,11 @@ type FlowControl interface {
 	// learns it would wait before it waits (below). Any other error is a
 	// refusal, which Stages.Errors maps.
 	Admit(ctx context.Context, h Header) (release func(), err error) // slot, credit or cap; the reader waits here
+	// InFlight is the requests admitted and not yet released, and the most
+	// it admits at once: its cap, its slots or the credits it has granted, 0
+	// for a flow with no cap. core reads it as each request is admitted, for
+	// §10.1's per-connection series.
+	InFlight() (n, limit int)
 }
 type ReplayCache interface {
 	// Lookup returns a fresh copy of a cached reply, charged to a reply
@@ -4964,6 +4969,7 @@ measures only what happens before and after the service call.
 | How close are the node's connections to `connection_limit` ([RFC 24 §4.4](rfc-24-resources.md#4.4%20Connections))? One limit spans every adapter, so it carries no `protocol` and is read against `adapter_connections` summed over every label; the node exports it, its current value read at each scrape | `adapter_connections_limit` | gauge |
 | How often are connections refused or closed, and why? | `adapter_connection_closes_total{protocol, reason}` | counter |
 | How much is in flight per protocol? | `adapter_requests_in_flight{protocol}` | gauge |
+| How close does a connection come to its flow control's bound (§6.3)? Each request admitted observes its connection's count from `FlowControl.InFlight`, itself counted, and sets the limit to that flow's bound, the cap of 64 where the protocol has no flow control of its own, 0 for a flow with no bound; both are under the connection's `Stages.Protocol`. No series carries a connection label, which would be no closed set ([RFC 25 §2.4](rfc-25-observability.md#2.4%20Labels)): the limit is the last admitted connection's, one number while every connection of a label shares one cap | `adapter_connection_requests_in_flight{protocol}`, `adapter_connection_requests_in_flight_limit{protocol}` | histogram, gauge |
 | How often does `core` refuse a request, and where? | `adapter_refusals_total{protocol, stage}`, `stage` where it was refused (below) | counter |
 | How often is a compound's `READ` or `READ_PLUS` shortened to its cap or to the session's reply size (§4.3)? | `adapter_reads_shortened_total{protocol}` | counter |
 | How often are replays answered from the cache? | `adapter_replay_hits_total{protocol}` | counter |

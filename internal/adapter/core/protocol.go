@@ -115,6 +115,11 @@ type FlowControl interface {
 	// wait answers an error wrapping that context's error, which a chain's
 	// split reads (§4.7).
 	Admit(ctx context.Context, h Header) (release func(), err error)
+	// InFlight is the requests it holds admitted and not yet released, and
+	// the most it admits at once: its cap, its slots or the credits it has
+	// granted; 0 for a flow with no cap. core reads it as each request is
+	// admitted (§10.1).
+	InFlight() (n, limit int)
 }
 
 // ReplayCache answers a retransmission from the reply it cached.

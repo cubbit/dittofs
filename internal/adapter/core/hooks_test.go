@@ -115,7 +115,7 @@ func (s *protocolSeries) Answered()                       { s.answered() }
 func (s *protocolSeries) Refused(st int)                  { s.refused(stage(st)) }
 func (s *protocolSeries) Observe(st int, d time.Duration) { s.observe(stage(st), d) }
 
-func (s *labelSeries) Admitted()  { s.admitted() }
+func (s *labelSeries) Admitted()  { s.admitted(capped(nil)) }
 func (s *labelSeries) ReplayHit() { s.replayHit() }
 
 func (t *tableSeries) Routed(from *LabelSeries)  { t.routed(from) }

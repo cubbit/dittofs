@@ -38,6 +38,8 @@ import (
 type shared struct {
 	fam          [vecs]family
 	wire         histFamily
+	connFlight   histFamily
+	flightLimit  setFamily
 	holdPool     adder                     // no protocol label
 	tables       map[*OpTable]*tableSeries // filled at NewServer, then only read
 	panics       map[[2]string]*frameLines // by protocol and operation, filled with tables
@@ -98,6 +100,7 @@ func newShared(d adapter.Deps, reply *resources.BufPool) *shared {
 		sh.traceIDs = newTraceID
 	}
 	sh.fam, sh.wire = newFamilies(d.Metrics)
+	sh.connFlight, sh.flightLimit = newFlightFamilies(d.Metrics)
 	sh.holdPool = sh.fam[vHoldPoolBytes]()
 	sh.labels.Store(&map[string]*labelSeries{})
 	return sh
@@ -159,6 +162,9 @@ func (c capped) Admit(ctx context.Context, _ Header) (release func(), err error)
 		}
 	}, nil
 }
+
+// InFlight is the places taken, and flowCap.
+func (c capped) InFlight() (n, limit int) { return len(c), cap(c) }
 
 // reserveReply takes a reply buffer of bound bytes from the reply pool for
 // key: at once when the pool has room with no waiter ahead, otherwise
@@ -589,7 +595,7 @@ func (p *pipeline) serve(rec *resources.Buf) *upgrade {
 		return up
 	}
 
-	tr.label.admitted()
+	tr.label.admitted(p.st.Flow)
 	tr.flight = true
 	go p.run(tr, rec, u, release)
 
