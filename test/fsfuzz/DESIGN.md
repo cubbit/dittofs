@@ -553,10 +553,10 @@ client mount options (§3.4). The options come from their own PCG stream, seeded
 `(N / MountEpoch, mountSalt)`, so drawing them never moves a step and every round in one
 epoch mounts with the same set. `MountEpoch` is part of version 2 and is frozen with it:
 changing it moves every pinned hash from version 2 onward, so a different value needs a new
-generator version whose draw path uses its own epoch. Generators 2 through 5 keep 10; the
-round timing table in §12.3 can measure the remount cost and same-set round cost on
-`--dut ref`, so the nightly block can be sized from measured time rather than an assumed
-remount price.
+generator version whose draw path uses its own epoch. Generators 2 through 5 keep 10: a
+clean 300-round `--dut ref` measurement on ditto (job 1298, 2026-12-21) found a remount hook
+of 31 ms (SMB ntlm), 120 ms (SMB krb5) and 56 ms (NFSv3), so an epoch of 10 adds only a
+small fraction of the round cost (§12.3).
 
 **Version 3** draws the steps and tree through version 1's code unchanged and adds the SMB
 dialect to the shared mount-option table (§3.4). The new option carries `Since: 3` in the shared
@@ -1558,6 +1558,18 @@ epoch, but plan cost varies, so use the remount hook median as a floor (the hook
 the worker close, which the difference includes). Size the block so
 `rounds * same-set cost + remounts * extra` fits the cell's test timeout with headroom,
 remembering that the remount count includes retries triggered without a drawn-set change.
+
+Measured on ditto on 2026-12-21 (ditto-run job 1298, commit `9eefe559f`, 300 rounds from
+1000, `--gen 5`, `--dut ref`, all cells 0 diverged and 0 not run):
+
+| Cell | same-set median (p90) | first-after-change median (p90) | remount hook median (p90) |
+| --- | --- | --- | --- |
+| SMB ntlm | 0.517s (2.083s) | 0.651s (2.358s) | 0.031s (0.036s) |
+| SMB krb5 | 0.856s (2.464s) | 1.152s (2.884s) | 0.120s (0.125s) |
+| NFSv3 | 1.033s (12.124s) | 1.217s (12.138s) | 0.056s (0.066s) |
+
+The remount term is small enough that `MountEpoch = 10` remains the choice for generators
+2 through 5; no new generator is needed.
 
 
 ### 12.4 Opening an issue for a divergence
