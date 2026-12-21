@@ -574,32 +574,32 @@ func TestRFC28C_AFailedWindowAtTheMaximumIsFailedWhole(t *testing.T) {
 // newest segment is cut off and the segment sealed, so the next write lands
 // in a new segment and a second crash cannot lose it behind the torn bytes.
 func TestRFC28C_TornTailCutOff(t *testing.T) {
+	const size = 64 << 10
 	f := journaltest.New(t)
 	id := journaltest.File(0)
-	other := writeSynced(t, f, 1, 1, 0, 64<<10)
-	x := writeRec(t, f, 0, 0, 0, 64<<10)
-	xSeg := entryAt(t, f, id, 0).Location.Segment
+	other := writeSynced(t, f, 1, 1, 0, size)
+	older := writeSynced(t, f, 0, 0, 0, size)
+	seg := entryAt(t, f, id, older.extent.Off).Location.Segment
+	writeRec(t, f, 0, 0, 0, size) // its last unsynced write the crash tears
 
-	// Only X's segment is torn: its last unsynced write is cut in half,
-	// whatever the journal wrote elsewhere since.
-	f.Crash(kit.TornIn(segmentName(xSeg), 32<<10))
+	f.Crash(kit.TornIn(segmentName(seg), 32<<10))
 
 	if got := f.J.Stats().Counters.TornTails; got != 1 {
 		t.Fatalf("TornTails = %d after a torn record, want 1", got)
 	}
-	// The cut leaves the segment sealed with nothing held — the write it
-	// ended on was the only record it carried — so the open's retire step
-	// unlinks it right there: the journal's segments answer no row for it.
-	segmentGone(t, f, xSeg, "the sealed empty cut retired at the open")
-	wantExtentMissing(t, f.Share(0), id, x.extent)
+	if !ownedSegment(t, f, seg).Sealed {
+		t.Fatalf("the torn segment %d is not sealed after its torn tail was cut off", seg)
+	}
+	wantBytes(t, f.Share(0), id, older.extent.Off, older.p)
 
-	a := writeSynced(t, f, 0, 0, 64<<10, 64<<10)
-	if seg := entryAt(t, f, id, a.extent.Off).Location.Segment; seg == xSeg {
-		t.Fatalf("A was appended into the torn segment %d", seg)
+	a := writeSynced(t, f, 0, 0, size, size)
+	if got := entryAt(t, f, id, a.extent.Off).Location.Segment; got == seg {
+		t.Fatalf("A was appended into the torn segment %d", got)
 	}
 
 	f.Crash()
 	wantBytes(t, f.Share(0), id, a.extent.Off, a.p)
+	wantBytes(t, f.Share(0), id, older.extent.Off, older.p)
 	wantBytes(t, f.Share(1), other.id, 0, other.p)
 }
 
@@ -2732,19 +2732,14 @@ func TestRFC28C_RecycledSegmentsOldCatalogIsNeverRead(t *testing.T) {
 		recs = append(recs, writeSynced(t, g, 0, 2, rc.first.extent.Off+int64(n+1)*size, size))
 	}
 	unreclaimed, info = g.J.Stats().UnreclaimedBytes, ownedSegment(t, g, rc.id)
-	// Every unsealed segment holding records ends in a torn tail the open
-	// cuts: the recycled one past its new records, and each other stream's
-	// active segment past its own. One that a stream took and wrote nothing
-	// into holds no record the open could cut below, and the open leaves it
-	// to the spares. The recycled segment must be among the cut ones, and
-	// its old life must add no tail of its own.
-	var unsealed uint64
+	// The recycled segment's old life is a torn tail past the new records,
+	// while the other stream's unsealed segment ends in a zero tail: the
+	// open cuts and seals both, counting only the recycled one as torn.
 	recycledUnsealed := false
 	for _, si := range g.J.Inspect().Segments() {
 		if si.Sealed || !slices.ContainsFunc(durable(t, g, segmentName(si.ID))[raw.SegmentHeaderSize:], func(b byte) bool { return b != 0 }) {
 			continue
 		}
-		unsealed++
 		recycledUnsealed = recycledUnsealed || si.ID == rc.id
 	}
 	if !recycledUnsealed {
@@ -2752,8 +2747,8 @@ func TestRFC28C_RecycledSegmentsOldCatalogIsNeverRead(t *testing.T) {
 	}
 	g.Crash()
 	wantNewLifeOnly(t, g, rc, recs, unreclaimed, info)
-	if got := g.J.Stats().Counters.TornTails; got != unsealed {
-		t.Fatalf("TornTails = %d after a crash left the old life's bytes past the new records, want %d, one per unsealed segment holding records", got, unsealed)
+	if got := g.J.Stats().Counters.TornTails; got != 1 {
+		t.Fatalf("TornTails = %d after a crash left the old life's bytes past the recycled segment's new records, want 1", got)
 	}
 	if got := int64(len(durable(t, g, rc.name))); got >= rc.marker {
 		t.Fatalf("the recycled segment is %d bytes after recovery, want it cut below the old seal marker at %d", got, rc.marker)

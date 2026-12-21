@@ -108,8 +108,8 @@ func slotRig(t *testing.T, rSync func(slot int64) int64) State {
 // runUnchanged runs the open and checks what its cut-and-seal phase left of
 // the segment's bytes against the fate it answers with: a segment no cut
 // names stays exactly as planted, and a cut one keeps every byte below its
-// cut and takes after the cut what the fate says — a torn tail's early seal,
-// an ended segment's bare truncation.
+// cut and takes after the cut what the fate says — a torn or zero tail's
+// early seal, an ended segment's bare truncation.
 func runUnchanged(t *testing.T, r *rig, id core.SegmentID) State {
 	t.Helper()
 	before := bytes.Clone(r.fileBytes(format.SegmentName(id)))
@@ -144,6 +144,53 @@ func TestAZeroSlotTheSegmentLacksProofForIsNeverWritten(t *testing.T) {
 	wantFate(t, st, 2, fateEnded, 0)
 	if len(st.Tails.Damaged) != 0 {
 		t.Errorf("Damaged got %v, want none: the slot was never proven", st.Tails.Damaged)
+	}
+}
+
+// TestAZeroTailIsTheEndOfWhatWasWritten plants a segment whose last
+// verifying record is followed only by unwritten zeros: the zeros are the
+// end of what was written, so the segment is cut and early-sealed there
+// without counting a torn tail.
+func TestAZeroTailIsTheEndOfWhatWasWritten(t *testing.T) {
+	const id = core.SegmentID(2)
+	endA := endAfter(tailRec(200, 0x4100))
+	seg := buildSeg(id, tailRec(200, 0x4100))
+	seg = append(seg, make([]byte, testCap-int64(len(seg)))...)
+	r := newRig(t)
+	r.writeFormat()
+	r.plantSeg(id, seg)
+
+	st := runTails(t, r)
+
+	wantFate(t, st, id, fateZeroTail, endA)
+	wantSealed(t, r, id, seg, endA, 1)
+	wantDamaged(t, st)
+	if st.Tails.TornTails != 0 {
+		t.Errorf("TornTails = %d for a zero tail, want 0", st.Tails.TornTails)
+	}
+	if got := planted(st); got != 1 {
+		t.Errorf("the index holds %d entries, want 1", got)
+	}
+}
+
+// TestARecordHeaderOverAZeroBodyIsATornTail plants a record whose header
+// verifies while its body is still zeros: the body does not verify, so the
+// record is a torn tail, never the clean zero tail past the last record.
+func TestARecordHeaderOverAZeroBodyIsATornTail(t *testing.T) {
+	const id = core.SegmentID(2)
+	seg := buildSeg(id, tailRec(200, 0x4100))
+	clear(seg[format.SegmentHeaderSize+format.RecordHeaderSize:])
+	seg = append(seg, make([]byte, testCap-int64(len(seg)))...)
+	r := newRig(t)
+	r.writeFormat()
+	r.plantSeg(id, seg)
+
+	st := runTails(t, r)
+
+	wantFate(t, st, id, fateTornTail, format.SegmentHeaderSize)
+	wantDamaged(t, st)
+	if st.Tails.TornTails != 1 {
+		t.Errorf("TornTails = %d for a record with a zero body, want 1", st.Tails.TornTails)
 	}
 }
 

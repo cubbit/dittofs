@@ -454,9 +454,9 @@ func TestEndedSegmentTakesNoMarker(t *testing.T) {
 // wantCutLeft holds what the cut-and-seal phase left of a planted segment:
 // every byte below the fate's cut exactly as planted — the cut crossed no
 // record that verifies — and past the cut what the fate names: the early
-// seal of a torn tail, with a verifying footer whose entries end at the
-// marker, or the bare truncation of an ended one, with nothing on the file
-// past the cut at all.
+// seal of a torn or zero tail, with a verifying footer whose entries end at
+// the marker, or the bare truncation of an ended one, with nothing on the
+// file past the cut at all.
 func wantCutLeft(t *testing.T, r *rig, st State, id core.SegmentID, planted []byte) {
 	t.Helper()
 	f := fateOf(t, st, id)
@@ -475,7 +475,7 @@ func wantCutLeft(t *testing.T, r *rig, st State, id core.SegmentID, planted []by
 			id, f.Offset, file[:f.Offset], planted[:f.Offset])
 	}
 	switch f.Kind {
-	case fateTornTail:
+	case fateTornTail, fateZeroTail:
 		footer, err := format.ReadFooter(bytes.NewReader(file), int64(len(file)), journalID, id)
 		if err != nil {
 			t.Fatalf("segment %d's cut left no verifying catalog: %v", id, err)

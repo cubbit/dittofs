@@ -20,6 +20,7 @@ const (
 	fateSealed                      // sealed, the seal proven: a successor names it, or a marker no successor names was proven on the device at this open
 	fateSealToProve                 // sealed by a marker no successor names; re-proven on the device later
 	fateTornTail                    // a torn tail from Offset; truncated there and sealed
+	fateZeroTail                    // an all-zero tail from Offset, the end of what was written: truncated there and sealed, not counted as torn
 	fateEnded                       // ended at Offset; truncated there and then emptied
 )
 
@@ -34,19 +35,25 @@ func (k fateKind) String() string {
 		return "seal-to-prove"
 	case fateTornTail:
 		return "torn-tail"
+	case fateZeroTail:
+		return "zero-tail"
 	case fateEnded:
 		return "ended"
 	}
 	return "unknown"
 }
 
-// segmentFate is one segment's fate. Offset is the start of the torn tail to
-// cut for fateTornTail and fateEnded: the end of the last verifying record,
-// never below a synced-through a verifying header names. It is 0 for every
-// other kind and for an ended segment with no tail to cut, so 0 means nothing
-// to cut. The later phase that truncates must never truncate at 0: no record
-// sits below the first record slot, where a cut would begin, so 0 is never a
-// cut point and truncating there would empty the verified records.
+// seals reports whether the fate cuts and seals the segment at its offset:
+// a torn or zero tail.
+func (k fateKind) seals() bool { return k == fateTornTail || k == fateZeroTail }
+
+// segmentFate is one segment's fate. Offset is the start of the tail to cut
+// for fateTornTail, fateZeroTail and fateEnded: the end of the last verifying
+// record, never below a synced-through a verifying header names. It is 0 for
+// every other kind and for an ended segment with no tail to cut, so 0 means
+// nothing to cut. The later phase that truncates must never truncate at 0: no
+// record sits below the first record slot, where a cut would begin, so 0 is
+// never a cut point and truncating there would empty the verified records.
 type segmentFate struct {
 	ID     core.SegmentID
 	Kind   fateKind
@@ -232,8 +239,8 @@ func classifyTails(rd *reader, identity core.JournalID, named, unverified map[co
 			len(sc.Aside) == 0 && len(sc.Dropped) == 0 {
 			continue
 		}
-		damaged, tornSlot, tail := false, false, false
-		tailAt := sc.VerifiedEnd // where a torn tail starts: before any torn drop at it
+		damaged, tornSlot, tail, tornTail := false, false, false, false
+		tailAt := sc.VerifiedEnd // where a tail starts: before any torn drop at it
 		var footer format.Footer
 		footerRead, footerOK := false, false
 		var err error
@@ -353,7 +360,13 @@ func classifyTails(rd *reader, identity core.JournalID, named, unverified map[co
 					countRange(&out, counted, id, u[0], u[1])
 				}
 			case r.Off >= sc.VerifiedEnd:
-				tail = true // the torn tail, or a rotten seal marker nothing names
+				// A range past the last verifying record is the tail; only
+				// bytes that are not all zero make it a torn tail, for a
+				// zero run there is the end of what was written.
+				tail = true
+				if r.Kind != format.RangeZero {
+					tornTail = true
+				}
 			default:
 				// A slot a crash tore before any proof reached it: it
 				// was never acknowledged, so it is never reported.
@@ -452,6 +465,7 @@ func classifyTails(rd *reader, identity core.JournalID, named, unverified map[co
 				// The tail starts at VerifiedEnd, before the record, never
 				// at it: the drop did not verify, so nothing below may reach.
 				tail = true
+				tornTail = true
 			default:
 				tornSlot = true
 			}
@@ -492,8 +506,10 @@ func classifyTails(rd *reader, identity core.JournalID, named, unverified map[co
 			if tail {
 				f.Offset = tailAt
 			}
-		case tail:
+		case tornTail:
 			f.Kind, f.Offset = fateTornTail, tailAt
+		case tail:
+			f.Kind, f.Offset = fateZeroTail, tailAt
 		default:
 			f.Kind = fateIntact
 		}
@@ -572,6 +588,9 @@ func unsealByProof(tl *tails, fate *segmentFate, sc *segmentScan, unverified map
 	// same floor the classing draws one at, clamped to the file's size as
 	// the flow's own cut rule clamps.
 	tailAt := min(max(sc.VerifiedEnd, sc.SyncedThrough), sc.Size)
+	// decision: an absent marker's tail stays fateTornTail even when the
+	// device shows zeros there, for the marker the cache held is part of
+	// that torn tail and the proof, not the classing, owns this end.
 	if tornSlot || (unverified[sc.ID] && sc.SyncedThrough < format.SegmentHeaderSize) {
 		fate.Kind = fateEnded
 	} else {

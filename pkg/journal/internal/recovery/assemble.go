@@ -60,14 +60,14 @@ type Assembled struct {
 // numbers its own header says, paired with the holder facts the feed
 // collected.
 //
-// The fates decide a segment's classed state: a torn tail seeds it Active —
-// the one state a seal takes, for the later phase cuts the segment's torn end
-// and seals it, the segment accounted at its cap until the cut — a fate the
-// open ended seeds it Ended whatever the scan's own seal bit says, for the
-// proof settles fates the scan's bits predate, a scan the seal marker closed
-// and no fate unsettled seeds it Sealed, and every other scanned segment —
-// fate or no fate — seeds it Active, an empty own segment accounted at its
-// cap beside the loaded ones.
+// The fates decide a segment's classed state: a torn or zero tail seeds it
+// Active — the one state a seal takes, for the later phase cuts the segment's
+// tail end and seals it, the segment accounted at its cap until the cut — a
+// fate the open ended seeds it Ended whatever the scan's own seal bit says,
+// for the proof settles fates the scan's bits predate, a scan the seal marker
+// closed and no fate unsettled seeds it Sealed, and every other scanned
+// segment — fate or no fate — seeds it Active, an empty own segment accounted
+// at its cap beside the loaded ones.
 //
 // A read-only journal's failed list is raised above whatever else the disk
 // holds: a number the feed already saw keeps its counter where it was, and
@@ -129,15 +129,15 @@ func runAssemble(_ context.Context, deps Deps, _ *reader, st *State, _ core.Jour
 		}
 		state, size, full := segment.Active, deps.SegmentCap, false
 		switch {
-		case kinds[sc.ID] == fateEnded, kinds[sc.ID] == fateTornTail:
+		case kinds[sc.ID] == fateEnded || kinds[sc.ID].seals():
 			// The fates were amended after the classing built them: the tail's
 			// proof settles each one the scan's own bits predate — a marker that
 			// verified in the cache but not on the device unsealed the segment,
 			// and a failed marker window ended it — so an ended fate seeds its
-			// Ended row and a torn tail its Active one whatever the walk's seal
-			// bit says, for the cut-and-seal phase the seal writer runs for
-			// answers the Active rows alone and the row of an ended segment is
-			// failed, never sealed.
+			// Ended row and a torn or zero tail its Active one whatever the
+			// walk's seal bit says, for the cut-and-seal phase the seal writer
+			// runs for answers the Active rows alone and the row of an ended
+			// segment is failed, never sealed.
 			//
 			// decision: a torn tail a live window of an earlier journal in this
 			// process failed — Deps.FailedWindows, which the cut-and-seal

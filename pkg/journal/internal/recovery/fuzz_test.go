@@ -138,7 +138,7 @@ func FuzzOpen(f *testing.F) {
 		}
 		for _, f := range st.Tails.Fates {
 			// R50: a cut never goes below a synced-through a verifying header names.
-			if (f.Kind == fateTornTail || f.Kind == fateEnded) && f.Offset != 0 && f.Offset < syncedThrough[f.ID] {
+			if (f.Kind.seals() || f.Kind == fateEnded) && f.Offset != 0 && f.Offset < syncedThrough[f.ID] {
 				t.Fatalf("fate %+v: cut below the synced-through %d", f, syncedThrough[f.ID])
 			}
 			if sz := size[f.ID]; f.Offset != 0 && (f.Offset < format.SegmentHeaderSize || f.Offset > sz) {
