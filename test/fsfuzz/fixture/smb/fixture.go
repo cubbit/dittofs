@@ -448,13 +448,25 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 func backupKrb5Conf(path, state string) error {
 	orig := filepath.Join(state, "krb5.conf.orig")
 	created := filepath.Join(state, "created-krb5.conf")
+	if finfo, err := os.Lstat(path); err == nil && finfo.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing symlinked %s: replace it with a regular file or remove it first", path)
+	}
 	if _, err := os.Stat(orig); err == nil {
+		cur, cerr := os.ReadFile(path)
+		old, oerr := os.ReadFile(orig)
+		if cerr == nil && oerr == nil && !bytes.Equal(cur, old) && !bytes.HasPrefix(cur, []byte(krb5FixtureMarker)) {
+			return fmt.Errorf("existing backup %s belongs to a different %s; refusing to overwrite it", orig, path)
+		}
 		return nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	if _, err := os.Stat(created); err == nil {
-		if b, rerr := os.ReadFile(path); rerr == nil && !bytes.HasPrefix(b, []byte(krb5FixtureMarker)) {
+		b, rerr := os.ReadFile(path)
+		if rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+			return rerr
+		}
+		if rerr == nil && !bytes.HasPrefix(b, []byte(krb5FixtureMarker)) {
 			_ = os.Remove(created)
 		} else {
 			return nil
@@ -488,6 +500,11 @@ func restoreKrb5Conf(path, state string) error {
 	orig := filepath.Join(state, "krb5.conf.orig")
 	created := filepath.Join(state, "created-krb5.conf")
 	if b, err := os.ReadFile(orig); err == nil {
+		if cur, cerr := os.ReadFile(path); cerr == nil && !bytes.HasPrefix(cur, []byte(krb5FixtureMarker)) {
+			return fmt.Errorf("refusing to restore %s over a file the fixture did not write; backup kept in %s", path, orig)
+		} else if cerr != nil && !errors.Is(cerr, os.ErrNotExist) {
+			return cerr
+		}
 		mode := os.FileMode(0o600)
 		if m, merr := os.ReadFile(orig + ".mode"); merr == nil {
 			if v, perr := strconv.ParseUint(strings.TrimSpace(string(m)), 8, 32); perr == nil {
@@ -497,8 +514,10 @@ func restoreKrb5Conf(path, state string) error {
 		if err := writeFileAtomic(path, b, mode); err != nil {
 			return fmt.Errorf("restore %s from %s: %w", path, orig, err)
 		}
-		_ = os.Remove(orig + ".mode")
-		return os.Remove(orig)
+		if err := os.Remove(orig); err != nil {
+			return err
+		}
+		return os.Remove(orig + ".mode")
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -529,6 +548,7 @@ func (c Config) hostKerberos() error {
 	if err := backupKrb5Conf(krb5Conf, c.State); err != nil {
 		return err
 	}
+	c.logf("krb5.conf backup: %s", filepath.Join(c.State, "krb5.conf.orig"))
 	if err := writeFileAtomic(krb5Conf, krb5FixtureConf(), 0o644); err != nil {
 		return err
 	}
@@ -634,6 +654,7 @@ func Down(ctx context.Context, c Config) error {
 		return err
 	}
 	restoreErr := restoreKrb5Conf(krb5Conf, c.State)
+	_ = os.Remove("/tmp/krb5cc_0")
 	for _, u := range users {
 		_ = os.Remove(fmt.Sprintf("/tmp/krb5cc_%d", u.uid))
 	}

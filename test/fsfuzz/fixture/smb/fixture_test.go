@@ -142,6 +142,42 @@ func TestKrb5ConfAbsentAndRestoreFailure(t *testing.T) {
 	}
 }
 
+func TestKrb5ConfRestoreRefusesOverForeignFile(t *testing.T) {
+	state := t.TempDir()
+	conf := filepath.Join(t.TempDir(), "krb5.conf")
+	if err := os.WriteFile(conf, []byte("host-original\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := backupKrb5Conf(conf, state); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(conf, []byte("host-changed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := restoreKrb5Conf(conf, state); err == nil {
+		t.Fatal("restore overwrote a file the fixture did not write")
+	}
+	if _, err := os.Stat(filepath.Join(state, "krb5.conf.orig")); err != nil {
+		t.Fatalf("backup was removed after refusal: %v", err)
+	}
+}
+
+func TestKrb5ConfBackupRefusesSymlink(t *testing.T) {
+	state := t.TempDir()
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target.conf")
+	if err := os.WriteFile(target, []byte("host-config\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "krb5.conf")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := backupKrb5Conf(link, state); err == nil {
+		t.Fatal("backup accepted a symlinked krb5.conf")
+	}
+}
+
 func TestKrb5ConfRestoreKeepsForeignFile(t *testing.T) {
 	state := t.TempDir()
 	conf := filepath.Join(t.TempDir(), "krb5.conf")

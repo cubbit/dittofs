@@ -1560,9 +1560,9 @@ the fixed set, so that is roughly 120-150 rounds; 300 rounds is a cautious targe
 steadier p90). The difference between a first-after-change round and a same-set round
 estimates the cost the nightly pays per epoch, but plan cost varies, so use the remount
 hook median as a floor (the hook excludes the worker close, which every round includes).
-Size the block so `rounds * same-set cost + remounts * extra` fits the cell's test timeout
-with headroom, remembering that the remount count includes retries triggered without a
-drawn-set change.
+Size the block from the p90 (not the median) so `rounds * same-set cost + remounts * extra`
+fits the cell's test timeout with headroom, remembering that the remount count includes
+retries triggered without a drawn-set change.
 
 Measured on ditto on 2026-12-21 (ditto-run job 1298, commit `4b1728419`, 300 rounds from
 1000, `--gen 5`, `--dut ref`, all cells 0 diverged and 0 not run; later commits only harden
@@ -1573,6 +1573,8 @@ the krb5 backup/restore, which adds negligible work to its remount hook):
 | SMB ntlm | 0.517s (2.083s) | 0.651s (2.358s) | 0.031s (0.036s) |
 | SMB krb5 | 0.856s (2.464s) | 1.152s (2.884s) | 0.120s (0.125s) |
 | NFSv3 | 1.033s (12.124s) | 1.217s (12.138s) | 0.056s (0.066s) |
+
+Each row has n=272-273 same-set rounds and n=27 first-after-change/remount samples.
 
 The remount term is small enough that `MountEpoch = 10` remains the choice for generators
 2 through 6; no new generator is needed. The NFSv3 same-set p90 of 12.1 s is much larger
