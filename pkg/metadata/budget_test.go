@@ -133,10 +133,11 @@ func keyRecordKeyOf(ns entity.NamespaceID, id []byte) []byte {
 // that where every item is at its worst: one such commit, an adopted chunk
 // splitting a ref, writes the floor.
 //
+// limitsKV enforces the limits, so each commit is also shown within T.
+//
 // ponytail: the commit does not yet read the primary's node record or its
 // materials' key records, so the floor's commit is not shown within T with
-// every tracked read made. Assert its bytes against T once the commit
-// makes them.
+// every tracked read made. It is, unchanged, once the commit makes them.
 func runKeyFloor(t *testing.T, open func(testing.TB) kv.KV) {
 	ctx := context.Background()
 	b, fixed, _ := costs()
@@ -280,11 +281,83 @@ func runKeyFloor(t *testing.T, open func(testing.TB) kv.KV) {
 }
 
 // limitsKV reports lim as its limits, so a store opened over it derives K
-// from them. Every call passes through to the backend, whose own limits are
-// larger.
+// from them, and holds every Update to them as kv.Txn's contract says: the
+// call that takes a transaction past them gets kv.ErrTooLarge. The backend's
+// own limits are larger, so without it nothing would hold a commit to T.
 type limitsKV struct {
 	kv.KV
 	lim kv.TxnLimits
 }
 
 func (l limitsKV) Limits() kv.TxnLimits { return l.lim }
+
+func (l limitsKV) Update(ctx context.Context, fn func(kv.Txn) error) error {
+	return l.KV.Update(ctx, func(t kv.Txn) error {
+		return fn(&limitedTxn{Txn: t, lim: l.lim})
+	})
+}
+
+// limitedTxn charges each call what kv.TxnLimits counts: a Set its key and
+// value bytes and an entry, a Delete its key bytes and an entry, and a Get,
+// Guard or GuardRange its key's or prefix's bytes, its conflict range.
+type limitedTxn struct {
+	kv.Txn
+	lim            kv.TxnLimits
+	bytes, entries int
+}
+
+func (t *limitedTxn) charge(bytes, entries int) error {
+	t.bytes += bytes
+	t.entries += entries
+	if t.bytes > t.lim.TxnBytes || (t.lim.TxnEntries > 0 && t.entries > t.lim.TxnEntries) {
+		return kv.ErrTooLarge
+	}
+	return nil
+}
+
+func (t *limitedTxn) Get(key []byte) ([]byte, error) {
+	if err := t.charge(len(key), 0); err != nil {
+		return nil, err
+	}
+	return t.Txn.Get(key)
+}
+
+func (t *limitedTxn) GetMany(keys [][]byte) ([][]byte, error) {
+	for _, k := range keys {
+		if err := t.charge(len(k), 0); err != nil {
+			return nil, err
+		}
+	}
+	return t.Txn.GetMany(keys)
+}
+
+func (t *limitedTxn) Guard(key []byte) error {
+	if err := t.charge(len(key), 0); err != nil {
+		return err
+	}
+	return t.Txn.Guard(key)
+}
+
+func (t *limitedTxn) GuardRange(prefix []byte) error {
+	if err := t.charge(len(prefix), 0); err != nil {
+		return err
+	}
+	return t.Txn.GuardRange(prefix)
+}
+
+func (t *limitedTxn) Set(key, value []byte) error {
+	if len(key) > t.lim.Key || len(value) > t.lim.Value {
+		return kv.ErrTooLarge
+	}
+	if err := t.charge(len(key)+len(value), 1); err != nil {
+		return err
+	}
+	return t.Txn.Set(key, value)
+}
+
+func (t *limitedTxn) Delete(key []byte) error {
+	if err := t.charge(len(key), 1); err != nil {
+		return err
+	}
+	return t.Txn.Delete(key)
+}

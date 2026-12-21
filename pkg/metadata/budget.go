@@ -29,14 +29,12 @@ const maxBlockMaterials = 4
 // key's, a big-endian uint64 generation and a minted ID.
 //
 // decision: the key-record view stores an ID of any length, so a longer one
-// read by a commit would pass the bytes the floor counts. Every ID the key
-// provider mints is a UUID, mintedIDLen bytes; raise it when one is longer.
-const maxKeyRecordID = generationLen + mintedIDLen
+// read by a commit would pass the bytes the floor counts. The key provider
+// mints a keys.IDLen-byte UUID, which an export key's ID prefixes with its
+// generation; raise this when an ID is longer.
+const maxKeyRecordID = generationLen + keys.IDLen
 
-const (
-	generationLen = 8  // an export key's uint64 generation
-	mintedIDLen   = 16 // a UUID, the key provider's minted ID
-)
+const generationLen = 8 // an export key's uint64 generation
 
 // Budget is entity.Budget, the metadata contract's.
 type Budget = entity.Budget
