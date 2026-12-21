@@ -110,6 +110,12 @@ type carriedCall struct {
 	first time.Duration
 }
 
+// endCallsPerSlot is how many calls one slot of a channel can leave for its
+// end to carry: one the client refused at the RPC level (keepRefusedLocked
+// keeps one per slot), one in flight on the slot, and one overtaken recall
+// held to send again (holdOvertakenLocked holds one per slot).
+const endCallsPerSlot = 3
+
 // carryList is the calls a client's ended or silent sessions left held,
 // oldest first, for the client's live back channels to send as new calls. Its
 // mutex is the last lock of all, taken under a channel's: a slot that frees
@@ -118,8 +124,9 @@ type carryList struct {
 	mu    sync.Mutex
 	calls []carriedCall
 
-	// room is the largest slot count of the channels whose end or silence
-	// put calls on the list while it held any: the room that admitted them.
+	// room is the most calls the end of any channel that put calls on the
+	// list while it held any can hand over: endCallsPerSlot calls per slot
+	// of the largest such channel.
 	room int
 }
 
@@ -135,7 +142,7 @@ func (l *carryList) add(slots int, calls ...carriedCall) {
 	}
 
 	if len(calls) > 0 {
-		l.room = max(l.room, slots)
+		l.room = max(l.room, endCallsPerSlot*slots)
 	}
 
 	l.calls = append(l.calls, calls...)
