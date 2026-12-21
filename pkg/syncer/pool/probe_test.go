@@ -152,6 +152,17 @@ func (r *probeRig) join(t *testing.T, name, group string, key syncer.ProbeKey, d
 	return m
 }
 
+// leave closes m's flow and unregisters its store.
+func (r *probeRig) leave(t *testing.T, m member) {
+	t.Helper()
+	if err := m.f.Close(); err != nil {
+		t.Fatalf("Flow.Close(%s) = %v, want nil", m.name, err)
+	}
+	if err := r.s.Unregister(m.id); err != nil {
+		t.Fatalf("Unregister(%s) = %v, want nil", m.name, err)
+	}
+}
+
 // sharedKey is the non-zero probe key the rows' shared groups register
 // under.
 var sharedKey = syncer.ProbeKey{1}
@@ -363,9 +374,8 @@ func TestProbeSpuriousFailureAndRecovery(t *testing.T) {
 // Flow.Health naming the store and wrapping the cause, while fetches go on;
 // a get probe answered ErrNotFound twice turns get alone, its Flow.Health
 // wrapping ErrTransient, not ErrNotFound, a class no direction is unhealthy
-// with; one answered
-// ErrThrottled is neither a pass nor a failure and turns nothing (RFC 3
-// §2.8).
+// with; one answered ErrThrottled is neither a pass nor a failure and turns
+// nothing (RFC 3 §2.8).
 func TestProbeHealthIsPerDirection(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
@@ -1060,13 +1070,12 @@ func heldBehindC(t *testing.T, r *probeRig) (a, b, c member) {
 	if turned := r.turnedAt(t, c, remote.DirPut, 2*interval); turned != interval {
 		t.Fatalf("the key turned at %v, want %v", turned, interval)
 	}
+	var denied *remote.DeniedError
+	if err := a.f.Health(remote.DirPut); !errors.Is(err, remote.ErrTransient) || errors.As(err, &denied) {
+		t.Fatalf("a's Health(put) at the turn = %v, want its own transient failure, not x's denial", err)
+	}
 	aOutage()
-	if err := x.f.Close(); err != nil {
-		t.Fatalf("Flow.Close(x) = %v, want nil", err)
-	}
-	if err := r.s.Unregister(x.id); err != nil {
-		t.Fatalf("Unregister(x) = %v, want nil", err)
-	}
+	r.leave(t, x)
 	b = r.join(t, "b", "g", sharedKey, nil)
 	r.sleepTo(2*interval + time.Second)
 	if !a.f.Healthy(remote.DirPut) || !b.f.Healthy(remote.DirPut) || c.f.Healthy(remote.DirPut) {
@@ -1077,28 +1086,53 @@ func heldBehindC(t *testing.T, r *probeRig) (a, b, c member) {
 
 // One failed probe of a, held because c is unhealthy and found a's alone by
 // c's two passes, is one failure of a's run, not a pair: a stays healthy
-// (RFC 3 §2.8, "one spurious failure").
-func TestHeldFailureFoundOwnDoesNotTurnAlone(t *testing.T) {
-	prof.Watch(t, prof.Options{})
-	synctest.Test(t, func(t *testing.T) {
-		r := newProbeRig(t, 1)
-		a, _, c := heldBehindC(t, r)
-		a.w.Inject(memory.Rule{Op: "health", Dir: remote.DirPut, Count: 1}, memory.Fail(remote.ErrTransient))
+// (RFC 3 §2.8, "one spurious failure"), and is probed again at once, so a
+// failure that persists turns it alone at that probe, with its own cause.
+func TestHeldFailureFoundOwnTurnsOnlyAPair(t *testing.T) {
+	t.Run("once", func(t *testing.T) {
+		prof.Watch(t, prof.Options{})
+		synctest.Test(t, func(t *testing.T) {
+			r := newProbeRig(t, 1)
+			a, _, c := heldBehindC(t, r)
+			a.w.Inject(memory.Rule{Op: "health", Dir: remote.DirPut, Count: 1}, memory.Fail(remote.ErrTransient))
 
-		r.sleepTo(3*interval + time.Second)
-		if es := r.log.of("c", remote.DirPut); len(es) != 2 || es[0].in != 3*interval {
-			t.Fatalf("c's put probes %+v, want the check pair at %v", es, 3*interval)
-		}
-		for r.clock.Elapsed() < 6*interval {
-			if err := a.f.Health(remote.DirPut); err != nil {
-				t.Fatalf("a's Health(put) at %v = %v, want nil: one failed probe does not turn it", r.clock.Elapsed(), err)
+			r.sleepTo(3*interval + time.Second)
+			if es := r.log.of("a", remote.DirPut); len(es) < 2 || es[len(es)-1].in != 3*interval || es[len(es)-2].in != 3*interval {
+				t.Fatalf("a's put probes %+v, want the failed one and the next at once at %v", es, 3*interval)
 			}
-			r.sleepTo(r.clock.Elapsed() + time.Second)
-		}
-		if !c.f.Healthy(remote.DirPut) {
-			t.Errorf("c's put unhealthy at %v: %v", r.clock.Elapsed(), c.f.Health(remote.DirPut))
-		}
-		r.log.noOverlap(t)
+			for r.clock.Elapsed() < 6*interval {
+				if err := a.f.Health(remote.DirPut); err != nil {
+					t.Fatalf("a's Health(put) at %v = %v, want nil: one failed probe does not turn it", r.clock.Elapsed(), err)
+				}
+				r.sleepTo(r.clock.Elapsed() + time.Second)
+			}
+			if !c.f.Healthy(remote.DirPut) {
+				t.Errorf("c's put unhealthy at %v: %v", r.clock.Elapsed(), c.f.Health(remote.DirPut))
+			}
+			r.log.noOverlap(t)
+		})
+	})
+	t.Run("persisting", func(t *testing.T) {
+		prof.Watch(t, prof.Options{})
+		synctest.Test(t, func(t *testing.T) {
+			r := newProbeRig(t, 1)
+			a, b, c := heldBehindC(t, r)
+			failHealth(a, remote.DirPut, &remote.DeniedError{Cause: remote.CauseAccess, Code: "AccessDenied"})
+
+			if turned := r.turnedAt(t, a, remote.DirPut, 4*interval); turned != 3*interval {
+				t.Fatalf("a turned at %v, want %v: its second failure at once, checked again", turned, 3*interval)
+			}
+			var denied *remote.DeniedError
+			if err := a.f.Health(remote.DirPut); !errors.As(err, &denied) || denied.Cause != remote.CauseAccess {
+				t.Fatalf("a's Health(put) = %v, want its own access denial", err)
+			}
+			for _, m := range []member{b, c} {
+				if !m.f.Healthy(remote.DirPut) {
+					t.Errorf("store %q put unhealthy for a's prefix: %v", m.name, m.f.Health(remote.DirPut))
+				}
+			}
+			r.log.noOverlap(t)
+		})
 	})
 }
 
@@ -1139,12 +1173,7 @@ func TestJoinerBehindASingledOutStoreTakesItsSecondAtOnce(t *testing.T) {
 		b := r.join(t, "b", "g", sharedKey, nil)
 		failHealth(a, remote.DirPut, &remote.DeniedError{Cause: remote.CauseAccess, Code: "AccessDenied"})
 		r.turnedAt(t, a, remote.DirPut, 2*interval)
-		if err := b.f.Close(); err != nil {
-			t.Fatalf("Flow.Close(b) = %v, want nil", err)
-		}
-		if err := r.s.Unregister(b.id); err != nil {
-			t.Fatalf("Unregister(b) = %v, want nil", err)
-		}
+		r.leave(t, b)
 		c := r.join(t, "c", "g", sharedKey, nil)
 		failHealth(c, remote.DirPut, remote.ErrTransient)
 		if turned := r.turnedAt(t, c, remote.DirPut, 4*interval); turned != 2*interval {
@@ -1170,18 +1199,9 @@ func TestLeaveHandsTheProbeToASoundMember(t *testing.T) {
 		failHealth(b, remote.DirPut, access)
 		r.turnedAt(t, b, remote.DirPut, 3*interval)
 
-		leave := func(m member) {
-			t.Helper()
-			if err := m.f.Close(); err != nil {
-				t.Fatalf("Flow.Close(%s) = %v, want nil", m.name, err)
-			}
-			if err := r.s.Unregister(m.id); err != nil {
-				t.Fatalf("Unregister(%s) = %v, want nil", m.name, err)
-			}
-		}
-		leave(c) // the probe wraps to a, with no sound member left
+		r.leave(t, c) // the probe wraps to a, with no sound member left
 		d := r.join(t, "d", "g", sharedKey, nil)
-		leave(a) // the next member, b, is singled out; d is sound
+		r.leave(t, a) // the next member, b, is singled out; d is sound
 		n := len(r.log.of("b", remote.DirPut))
 
 		r.sleepTo(6 * interval)

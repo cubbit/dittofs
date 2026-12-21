@@ -70,6 +70,12 @@ type effect struct {
 // passed, that turns a direction.
 const probesToTurn = 2
 
+// failureCounts reports whether one more failed probe would turn s, which
+// completes its failed run, or finds it unhealthy already.
+func (s dirState) failureCounts() bool {
+	return s.unhealthy || s.run <= 1-probesToTurn
+}
+
 // ownDue is the effect that schedules a direction's next own probe at at,
 // while only its own probes can re-admit it; otherwise none.
 func (s dirState) ownDue(at time.Duration) effect {
@@ -282,7 +288,8 @@ func (st *store) step(i int, e event, now time.Duration) (before, after dirState
 // healthClass is cause as an unhealthy direction reports it: ErrDenied,
 // ErrTransient or ErrCorrupt as it is, and any other class, a get probe's
 // ErrNotFound or an ErrInvalid, as transient with its text kept, so a refused
-// call never reads as a missing block or a bad call.
+// call never reads as a missing block or a bad call. A class R19's list
+// gains, drift's, joins the three.
 func healthClass(cause error) error {
 	if errors.Is(cause, remote.ErrDenied) || errors.Is(cause, remote.ErrTransient) || errors.Is(cause, remote.ErrCorrupt) {
 		return cause

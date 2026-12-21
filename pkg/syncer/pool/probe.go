@@ -83,8 +83,10 @@ func (g *group) leave(st *store) (empty bool, inFlight <-chan struct{}) {
 			g.rep = g.members[at%len(g.members)]
 			// A store already singled out would hand its own failures to the
 			// key as shared evidence: pass it over while a sound member is left.
-			if s := g.sound(g.rep); g.rep.state(g.i).byWindow && s != nil {
-				g.rep = s
+			if g.rep.state(g.i).byWindow {
+				if s := g.sound(g.rep); s != nil {
+					g.rep = s
+				}
 			}
 		}
 	}
@@ -138,18 +140,16 @@ func (g *group) drain() {
 // shared turn left unhealthy, is held, and the slot probes the next member as a
 // check before the failure counts for the group: a pass is followed at once by
 // a second check probe, and two passes make the failure the called store's
-// alone. It alone takes the held failure: as its own verdict, turning it or
-// marking its shared turn as its own, when it is unhealthy or the failure
-// completes its failed run, and otherwise as one failure of its run, so one
-// failed probe never turns a healthy store. The others take the two passes,
-// and the shared probe moves to the member checked, the first after it whose
-// own namespace is not known to fail; with none, the failure stands. A check
-// that fails, or is not sent behind a hung call, counts for the group: the
-// held failure and every check result go to every member as shared evidence,
-// each carrying the error of the store whose namespace it is not about: the
-// held failure goes to the others with the failed check's error, and each
-// failed check to the called store with its own, so no member's cause is
-// another prefix's. A throttled check is inconclusive and drops the round, the
+// alone, which it alone takes, through verdict; the others take the two
+// passes. Once it is the store's own verdict, the shared probe moves to the
+// member checked, the first after it whose own namespace is not known to
+// fail; while it is one failure of the store's run, the store is probed
+// again at once. With no member to check, the failure stands. A check that
+// fails, or is not sent behind a hung call, counts for the group: the held
+// failure and every check result go to every member as shared evidence, the
+// called store keeping its own error as their cause and the others taking
+// the failed check's, so no member's cause is another prefix's. A throttled
+// check is inconclusive and drops the round, the
 // next probe an interval later; a check whose store leaves, or whose loop
 // stops, drops it too, the next probe then at once. So one store's prefix
 // never turns, or holds, the whole key unhealthy,
@@ -167,7 +167,8 @@ func (g *group) drain() {
 //
 // decision: a store singled out here stays unhealthy until an own probe of
 // its namespace passes, and nothing sends own probes yet, so it stays
-// unhealthy. No node runs the syncer yet; withdraw this when one does.
+// unhealthy. Withdraw this once own probes are sent; no node may run the
+// syncer before then.
 func (g *group) round() time.Duration {
 	g.mu.Lock()
 	rep := g.rep
@@ -187,7 +188,7 @@ func (g *group) round() time.Duration {
 	// and is left out of the hold and the verdict.
 	var skip *store
 	if rep.state(g.i).byWindow {
-		if !g.verdict(rep, err) {
+		if kept, _ := g.verdict(rep, err); !kept {
 			return 0 // rep left since the call: probe the next at once
 		}
 		skip = rep
@@ -216,11 +217,18 @@ func (g *group) round() time.Duration {
 		}
 	}
 	if len(checks) == probesToTurn && checks[len(checks)-1] == nil {
-		if skip == nil && !g.verdict(rep, err) {
-			return 0 // rep left during the check
+		own := true
+		if skip == nil {
+			var kept bool
+			if kept, own = g.verdict(rep, err); !kept {
+				return 0 // rep left during the check
+			}
 		}
 		for _, c := range checks {
 			g.deliver(nil, nil, c, rep)
+		}
+		if !own {
+			return 0 // one failure of rep's run: probe rep again at once for its second
 		}
 		g.mu.Lock()
 		// chk may have left after its check returned and before this lock; a
@@ -235,39 +243,35 @@ func (g *group) round() time.Duration {
 	if !g.has(rep) {
 		return 0
 	}
-	// The held failure and the checks count for every member, each with the
-	// error of the store its namespace is not about: the others take the
-	// failed check's as the held failure's, the called store its own as each
-	// failed check's.
 	g.deliver(rep, err, checks[len(checks)-1], skip)
 	var wait time.Duration
 	for _, c := range checks {
-		mine := c
-		if c != nil {
-			mine = err
+		if c == nil {
+			wait = g.deliver(rep, nil, nil, skip)
+		} else {
+			wait = g.deliver(rep, err, c, skip)
 		}
-		wait = g.deliver(rep, mine, c, skip)
 	}
 	return wait
 }
 
 // verdict hands st err, a failure of the shared probe known to be about st's
-// own namespace: as its own evidence while st is unhealthy or err completes
-// its failed run, and otherwise as one failure of its run, so one failed
-// probe never turns a healthy store. It reports false, handing nothing, once
-// st has left.
-func (g *group) verdict(st *store, err error) bool {
+// own namespace: as its own evidence, own true, while a failure counts for st
+// (failureCounts), and otherwise as one failure of its run, so one failed
+// probe never turns a healthy store. It reports kept false, handing nothing,
+// once st has left.
+func (g *group) verdict(st *store, err error) (kept, own bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if !slices.Contains(g.members, st) {
-		return false
+		return false, false
 	}
-	kind := probeOwn
-	if s := st.state(g.i); !s.unhealthy && s.run > 1-probesToTurn {
-		kind = probeShared
+	kind := probeShared
+	if st.state(g.i).failureCounts() {
+		kind = probeOwn
 	}
 	st.step(g.i, event{kind: kind, err: err}, g.clock.Elapsed())
-	return true
+	return true, kind == probeOwn
 }
 
 // call probes st, bounded by firstByteBound from now, and returns the probe's
@@ -383,8 +387,7 @@ func (g *group) suspect() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	for _, m := range g.members {
-		s := m.state(g.i)
-		if !s.byWindow && (s.unhealthy || s.run <= 1-probesToTurn) {
+		if s := m.state(g.i); !s.byWindow && s.failureCounts() {
 			return true
 		}
 	}
