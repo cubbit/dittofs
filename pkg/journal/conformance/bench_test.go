@@ -364,13 +364,27 @@ func jbJournalOpen(b *testing.B, streams int) jbJournal {
 // jbWarmFile is the file the warm-up writes: no writer's, at any row's count.
 var jbWarmFile = journaltest.File(1 << 30)
 
+// jbWaitPoolIdle waits out the spare pool's background writes — the
+// conditioning behind the refill and any queued or outliving make — which
+// WaitSpares can answer before and which would otherwise land in the timed
+// burst. The wait is bounded because a conditioning that fails never lets the
+// pool idle.
+func jbWaitPoolIdle(b *testing.B, pool journaltest.SparesWait) {
+	b.Helper()
+	idle, cancel := context.WithTimeout(b.Context(), jbPoolIdleBackstop)
+	defer cancel()
+	if err := pool.WaitIdle(idle); err != nil {
+		b.Fatalf("bench: the pool's background writes: %v", err)
+	}
+}
+
 // jbJournalJ1 opens J1's one-stream journal for spec. A sync row's stream is
 // warmed before the timer: one write and Sync of a file no writer uses takes
-// the stream's first segment, and the pool's refill behind that take is
-// waited out, so the burst times steady-state Syncs, as its raw twin does,
-// rather than a fresh stream's spare refusals and the refill. A streamed row
-// keeps its first take inside the burst, as first recorded; the 128 MiB burst
-// carries it.
+// the stream's first segment, and the pool's refill and conditioning behind
+// that take are waited out, so the burst times steady-state Syncs, as its raw
+// twin does, rather than a fresh stream's spare refusals and pool writes. A
+// streamed row keeps its first take inside the burst, as first recorded; the
+// 128 MiB burst carries it.
 func jbJournalJ1(b *testing.B, spec jbSpec) jbJournal {
 	b.Helper()
 
@@ -389,6 +403,7 @@ func jbJournalJ1(b *testing.B, spec jbSpec) jbJournal {
 	if err := s.pool.WaitSpares(b.Context()); err != nil {
 		b.Fatalf("bench: the pool's refill behind the warm-up: %v", err)
 	}
+	jbWaitPoolIdle(b, s.pool)
 	return s
 }
 
@@ -402,9 +417,9 @@ const jbProbeOff = 1 << 40
 // writers land on every stream evenly rather than wherever File(w)'s hash
 // puts them. Before the timer it writes one probe record per file and syncs
 // that file alone: each stream takes its first segment and the pool then
-// refills behind the takes, so neither lands in the timed burst, and the one
-// mark each file's sync returns names the stream the journal put it on, which
-// fails the row when the placement did not hold.
+// refills and conditions behind the takes, so none of that lands in the timed
+// burst, and the one mark each file's sync returns names the stream the
+// journal put it on, which fails the row when the placement did not hold.
 func jbJournalOver(b *testing.B, streams, writers int) jbJournal {
 	b.Helper()
 
@@ -426,6 +441,7 @@ func jbJournalOver(b *testing.B, streams, writers int) jbJournal {
 	if err := s.pool.WaitSpares(b.Context()); err != nil {
 		b.Fatalf("bench: the pool's refill behind the first takes: %v", err)
 	}
+	jbWaitPoolIdle(b, s.pool)
 	return s
 }
 
@@ -435,6 +451,11 @@ func jbJournalOver(b *testing.B, streams, writers int) jbJournal {
 // the pool stops — hits the deadline instead of outlasting the run. One
 // generous backstop, per the contributor rules.
 const jbSpareWait = 5 * time.Minute
+
+// jbPoolIdleBackstop bounds the wait for the pool's background writes: a
+// conditioning that fails never lets the pool idle, so one generous deadline
+// fails the row instead of hanging it.
+const jbPoolIdleBackstop = 30 * time.Minute
 
 // jbSpareGrants caps the loop a nil settle could spin: WaitSpares answers
 // nil when every class holds its goal, which does not promise the next roll
