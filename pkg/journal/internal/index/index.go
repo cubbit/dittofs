@@ -383,6 +383,20 @@ func (ix *Index) NotePlaced(tag core.ShareTag, id core.FileID, seg core.SegmentI
 	})
 }
 
+// NoteOwned notes a record of a file already owned by tag, as NotePlaced
+// does, and is a no-op when the file has no entry, is untagged, rivalled or
+// owned by another tag. A loss record of a forgotten generation names a file
+// another share may have claimed afresh; its note keeps no claim and marks no
+// rivalry.
+func (ix *Index) NoteOwned(tag core.ShareTag, id core.FileID, seg core.SegmentID, e core.Extent, n Numbers) error {
+	return ix.fs.note(id, func(f *file) error {
+		if !f.tagged || f.tag != tag || f.rivalled {
+			return nil
+		}
+		return f.recorded(seg, e, n, tag, id)
+	})
+}
+
 // RetireSegment withdraws seg's per-segment byte counters, so a segment
 // gone from the journal answers SegmentBytes zero however its last content
 // left. Retirement is idempotent, so the journal's own retirement — which
