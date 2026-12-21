@@ -119,9 +119,9 @@ func (s dirState) ownDue(at time.Duration) effect {
 // decision: a direction turned by shared evidence that a failed probeOwn
 // marks as its own takes that probe's error as its cause, keeping n and the
 // backoff: a store an outage turned that its own prefix then refuses for
-// quota reports the quota refusal, not the outage, while n is not raised. A direction already its own keeps the cause that turned it.
-// Raise n too if a store's re-admissions after such a refusal are seen to
-// fail again at once.
+// quota reports the quota refusal, not the outage, while n is not raised. A
+// direction already its own keeps the cause that turned it. Raise n too if a
+// store's re-admissions after such a refusal are seen to fail again at once.
 //
 // decision: a run of own passes is not broken by the shared results that
 // arrive between them, which an own-evidence direction ignores, so its pair
