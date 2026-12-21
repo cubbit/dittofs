@@ -1434,12 +1434,17 @@ whole chunk where the search reads about three quarters of it, so it lowers the
 boundary search's rate against BLAKE3's ([§10.5](#10.5%20Performance%20targets)). A warm-up planted from the
 chunk's start, the warm-up's own shift-add loop over every byte before the first tested one,
 took K1 on the reference box to 0.277 at 64 KiB and 0.286 to 0.291 at the larger `Target`s,
-about 20% under each `Target`'s lowest night and under 0.30 at all seven, in a run on 18
-December 2026 at the settings and toolchain of §10.5; the eleven nights from 8 to 18 December,
-unplanted, pass the same check. The closest miss, at 4 MiB, is 3% under the target, and the nights
-spread by at most 1.4% at one `Target`. Should a later planted run pass K1, a check that needs
-no timing replaces it: the bytes more than 64 before `Min` in a page that cannot be read, and
-`NextBoundary` called with a fault turned into a panic, so any read there fails on any box.
+about 20% under each `Target`'s lowest night and under 0.30 at all seven. It ran on 18 December
+2026 at the settings and toolchain of §10.5, on develop's carver at `0adbf6ca` with the warm-up
+planted. Unplanted, the ten nights of §10.5 pass the same check, and so do the three after them,
+18 to 20 December at `2e02a101`, `cc03ef4b` and `4e45199b`. The closest miss, at 4 MiB, is 3%
+under the target, and K1's nights spread by at most 1.4% at one `Target`. The planted run is
+repeated whenever the search's speed can move against BLAKE3's: a change to `NextBoundary`'s
+loop, a new toolchain or `blake3` version (the weekly dependency update can bring one unasked),
+or a new reference box. Should a planted run pass K1, a check that needs no timing replaces it:
+the chunk starts 64 bytes into a page, so the 64 bytes before `Min` begin a readable page and
+every byte before them lies in pages that cannot be read, and `NextBoundary` is called with a
+fault turned into a panic, so any read there fails on any box.
 
 ### 10.5 Performance targets
 
