@@ -112,7 +112,7 @@ func fixtureConfig(fs *flag.FlagSet, args []string) (smbfixture.Config, fixtureF
 	fs.StringVar(&f.profile, "profile", "sd", "sd or posix")
 	fs.StringVar(&f.proto, "proto", "smb", "file protocol: smb or nfs")
 	fs.StringVar(&f.dut, "dut", "dfs", "dfs, or ref for the reference against itself")
-	fs.StringVar(&f.vers, "vers", "", "the NFS version, for an NFS fixture")
+	fs.StringVar(&f.vers, "vers", "", "the NFS base version, for an NFS fixture (3 for generator 6 and later)")
 	fs.StringVar(&f.server, "dut-server", "", "NFS: the DittoFS server dt started")
 	fs.StringVar(&f.port, "dut-port", "", "NFS: its port")
 	fs.StringVar(&f.export, "dut-export", "", "NFS: its export path")
@@ -448,6 +448,36 @@ func runCmd(args []string) (int, error) {
 		fmt.Printf("NOT RUN: %s\n", env.NotRun)
 		return exitNotRun, nil
 	}
+	var plans []*fuzz.Plan
+	if *planFile != "" {
+		f, err := os.Open(*planFile)
+		if err != nil {
+			return 2, err
+		}
+		p, err := fuzz.ParsePlan(f)
+		_ = f.Close() // opened read-only: a failed close loses nothing
+		if err != nil {
+			return 2, err
+		}
+		if p.Proto != env.Proto {
+			return 2, fmt.Errorf("plan is for protocol %s, fixture is %s", p.Proto, env.Proto)
+		}
+		if err := checkBaseVersion(env.Proto, env.Vers, p.Gen); err != nil {
+			return 2, err
+		}
+		plans = append(plans, p)
+	} else {
+		if err := checkBaseVersion(env.Proto, env.Vers, *gen); err != nil {
+			return 2, err
+		}
+		for n := *from; n < *from+*count; n++ {
+			p, err := fuzz.Generate(env.Proto, *gen, n)
+			if err != nil {
+				return 2, err
+			}
+			plans = append(plans, p)
+		}
+	}
 	// A reference-vs-reference control compares Samba with itself, so DittoFS's
 	// accepted divergences must not mask a control failure. Load the protocol's
 	// known list only for a DittoFS side, or when the caller names one.
@@ -484,30 +514,6 @@ func runCmd(args []string) (int, error) {
 		if err := r.Probe(); err != nil {
 			fmt.Printf("NOT RUN: %v\n", err)
 			return exitNotRun, nil
-		}
-	}
-	var plans []*fuzz.Plan
-	if *planFile != "" {
-		f, err := os.Open(*planFile)
-		if err != nil {
-			return 2, err
-		}
-		p, err := fuzz.ParsePlan(f)
-		_ = f.Close() // opened read-only: a failed close loses nothing
-		if err != nil {
-			return 2, err
-		}
-		if p.Proto != env.Proto {
-			return 2, fmt.Errorf("plan is for protocol %s, fixture is %s", p.Proto, env.Proto)
-		}
-		plans = append(plans, p)
-	} else {
-		for n := *from; n < *from+*count; n++ {
-			p, err := fuzz.Generate(env.Proto, *gen, n)
-			if err != nil {
-				return 2, err
-			}
-			plans = append(plans, p)
 		}
 	}
 	kernel, _ := exec.Command("uname", "-r").Output()
@@ -572,6 +578,29 @@ func runCmd(args []string) (int, error) {
 		fmt.Fprintf(os.Stderr, "mount-option coverage: %v\n", err)
 	}
 	return exitCode(failed, notRun), nil
+}
+
+// checkBaseVersion refuses a generator 6+ NFS run whose fixture base is not
+// the protocol's vers default. The fixture base is the single version the
+// suite matrix names; a generator 6 plan must not depend on it for the rounds
+// whose effective set leaves vers at the default.
+func checkBaseVersion(proto, envVers string, gen int) error {
+	if proto != "nfs" {
+		return nil
+	}
+	pr, err := fuzz.ProtocolFor(proto)
+	if err != nil {
+		return err
+	}
+	o := pr.MountOption("vers")
+	if o == nil || gen < o.Since || envVers == o.Default {
+		return nil
+	}
+	fallback := fmt.Sprintf("--gen %d for generated rounds", o.Since-1)
+	if envVers == "" {
+		return fmt.Errorf("NFS fixture has no recorded --vers; generator %d needs a --vers %s fixture (bring it up with --vers %s, or use %s)", gen, o.Default, o.Default, fallback)
+	}
+	return fmt.Errorf("NFS fixture is --vers %q; generator %d needs a --vers %s base fixture (bring it up with --vers %s, or use %s)", envVers, gen, o.Default, o.Default, fallback)
 }
 
 // failureMeta is the report header a divergence needs beyond the result itself.

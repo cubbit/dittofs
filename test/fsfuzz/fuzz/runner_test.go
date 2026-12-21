@@ -75,3 +75,19 @@ func TestResolveRefusesFallocateModeOver32Bits(t *testing.T) {
 		}
 	}
 }
+
+// A gen <=5 NFS run on a --vers 4.1 fixture reports the version it mounted,
+// and a drawn version still wins.
+func TestRunnerEffectiveOptionsUsesFixtureBase(t *testing.T) {
+	r := &Runner{env: Env{Proto: "nfs", Vers: "4.1"}}
+	if got := r.effectiveOptions(nil)["vers"]; got != "4.1" {
+		t.Errorf("effective vers on a 4.1 fixture with no drawn vers: %q, want 4.1", got)
+	}
+	if got := r.effectiveOptions(map[string]string{"vers": "4.0"})["vers"]; got != "4.0" {
+		t.Errorf("drawn vers did not win: %q, want 4.0", got)
+	}
+	smb := &Runner{env: Env{Proto: "smb"}}
+	if got := smb.effectiveOptions(nil)["vers"]; got != "3.1.1" {
+		t.Errorf("SMB effective vers: %q, want its default 3.1.1", got)
+	}
+}
