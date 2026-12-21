@@ -109,6 +109,12 @@ func newStoreHealth(elapsed func() time.Duration) *storeHealth {
 var errStalled = errors.New("the store's KV updates have not returned")
 
 // begin counts one update outstanding.
+//
+// decision: busySince is stored before the count rises, so a reading that
+// sees the count leave zero sees its time too, never one from before an
+// idle; an update that finds others outstanding stores nothing, and the
+// latest return then bounds the stall from below. No seam pins the order: a
+// reading between the two steps is a race a test cannot place.
 func (h *storeHealth) begin() {
 	if h.updates.Load() == 0 {
 		h.busySince.Store(int64(h.elapsed()))

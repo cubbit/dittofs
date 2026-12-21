@@ -125,9 +125,22 @@ func TestHealthUnhealthyOnceCallsFailForTheWindow(t *testing.T) {
 // has been outstanding for failingFor with no update returning, with no
 // failure counted, and clears it once the update returns. The stall holds
 // the update on the store's clock, as a Badger commit waiting on a sync that
-// does not come holds it with no context to end it.
+// does not come holds it with no context to end it. An idle store raises
+// nothing however long since its last update returned, and an update that
+// begins after such an idle counts its failingFor from its own begin.
 func TestHealthUnhealthyWhileAnUpdateStallsForTheWindow(t *testing.T) {
 	s, faults, clk, reg := openWatched(t)
+	for range 3 {
+		if err := s.kv.Update(context.Background(), func(tx kv.Txn) error { return tx.Set(idKey(byte(IDClient)), encodeCounter(1)) }); err != nil {
+			t.Fatalf("an update with the store answering: %v", err)
+		}
+	}
+	const idle = 2 * failingFor
+	clk.Advance(idle)
+	if c, ok := condition(s, conditionUnhealthy); ok {
+		t.Fatalf("a store idle for %v with every update returned: %+v, want no %s", idle, c, conditionUnhealthy)
+	}
+
 	// stall is longer than failingFor, and a duration nothing else waits on,
 	// so its arming is this update's.
 	const stall = failingFor + 7*time.Second
@@ -147,6 +160,9 @@ func TestHealthUnhealthyWhileAnUpdateStallsForTheWindow(t *testing.T) {
 		t.Fatal("the update never reached the stall")
 	}
 	faults.SetFault(nil)
+	if c, ok := condition(s, conditionUnhealthy); ok {
+		t.Fatalf("an update just begun after %v idle: %+v, want %s only %v after its begin", idle, c, conditionUnhealthy, failingFor)
+	}
 
 	clk.Advance(failingFor - time.Second)
 	if c, ok := condition(s, conditionUnhealthy); ok {
