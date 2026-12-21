@@ -327,6 +327,7 @@ type mFC struct {
 	seenS           map[entry]bool // stores on its class's ring while it waited
 	seenF           map[entry]bool // flows on its store's ring while it waited
 	joins           int            // times it joined its store's ring
+	stays           int            // times it became runnable
 	returned        int64
 	// lastQ is the largest quantum it may carry credit of into its next
 	// turn: its last turn's, or a release's off its turn; endQ its own
@@ -1172,6 +1173,7 @@ func (m *model) runnable(fc *mFC) {
 	}
 
 	fc.cumQ, fc.cumGot, fc.cumLost, fc.cumSkip, fc.cumOn, fc.lossOn = m.quantum(m.cls[sc.c]), 0, 0, 0, true, true
+	fc.stays++
 
 	// Joined behind the cursor, past this round's last turn: its first turn
 	// is the next round's, so this round is not owed it, on its ring or
@@ -2013,7 +2015,6 @@ func newRun(src source) *run {
 const (
 	capPool  = 2
 	capFlows = 2
-	capOps   = 84 // capStep's draw
 )
 
 // capSeed reports whether the property test's seed draws a cap run.
@@ -2159,7 +2160,7 @@ func (r *run) step() {
 // opened. Nothing else is drawn, since a removal, a close, a rate change or a
 // requeue each exempts the flow it touches from the cap release's check.
 func (r *run) capStep() {
-	switch op := r.src.intn(capOps); {
+	switch op := r.src.intn(84); {
 	case op < 30:
 		r.add()
 	case op < 60:
@@ -3025,8 +3026,10 @@ func (r *run) lostAt(fc *mFC, loss, relQ int64, turn bool) {
 	r.m.capJudged++
 	may := r.m.charge(fc.sc.st, fc.queue[0].e.Size)
 	if fc.slack {
-		// A removed head is one excuse: the head it parked for, larger than
-		// its head now, then still fits.
+		// A refund, a removed head or a sitting out while parked: the excuse
+		// a release at its turn has. This holds while the park has one
+		// excuse; a removed head and a refund in one park can pass it,
+		// a fault of the model, not of the scheduler.
 		may += q - 1
 	}
 
@@ -3289,10 +3292,12 @@ func TestSchedMatchesModel(t *testing.T) {
 		n = shortSeeds
 	}
 
-	ran, compares, owes, skips, capRuns, capReached := 0, 0, 0, 0, 0, 0
+	ran, compares, owes, skips, capRuns, capReached, filtered := 0, 0, 0, 0, 0, 0, false
 	for seed := range uint64(n) {
 		r := runSeed(t, seed)
 		if r == nil { // filtered out by -run
+			filtered = true
+
 			continue
 		}
 
@@ -3308,6 +3313,10 @@ func TestSchedMatchesModel(t *testing.T) {
 		ran, compares, owes, skips = ran+1, compares+r.compares, owes+r.m.owes, skips+r.m.paidSkips
 	}
 
+	if filtered {
+		return // the floors are rates over every seed
+	}
+
 	// The cumulative check and the credit rules it guards are reached, not
 	// skipped by their exemptions: each at least half as often as measured.
 	if compares*perK < ran*comparesPerK || owes*perK < ran*owesPerK || skips*perK < ran*skipsPerK {
@@ -3321,13 +3330,14 @@ func TestSchedMatchesModel(t *testing.T) {
 	t.Logf("over %d seeds: %d compares, %d owed parks, %d paid re-rings; %d of %d cap runs had a cap release judged", ran, compares, owes, skips, capReached, capRuns)
 }
 
-// Runs of newCapRun's seeds whose releases at a flow's cap failed when
-// judged over a whole stay, the scheduler and the model agreeing. Each still
-// reaches its case.
+// Runs of newCapRun's seeds that reach releases at a flow's cap which
+// lostAt judges and must accept, each on its own: two in one stay that
+// together pass the second's head's charge, and one after a refund while
+// parked that passes its head's charge.
 func TestCapReleasesJudgedEach(t *testing.T) {
 	type stay struct {
-		fc   *mFC
-		base uint64 // its cumBase, which each refill sets
+		fc *mFC
+		n  int // its stays
 	}
 
 	for _, tc := range []struct {
@@ -3355,7 +3365,7 @@ func TestCapReleasesJudgedEach(t *testing.T) {
 				r.lostAt(fc, loss, q, turn)
 
 				if r.m.capJudged != judged {
-					k := stay{fc, fc.cumBase}
+					k := stay{fc, fc.stays}
 					reached = reached || tc.reached(fc, loss, r.m.charge(fc.sc.st, fc.queue[0].e.Size), dropped[k])
 					dropped[k] += loss
 				}
@@ -3373,16 +3383,17 @@ func TestCapReleasesJudgedEach(t *testing.T) {
 }
 
 // The reach the property test requires of the cumulative check and the
-// credit rules, per perK seeds: half what was measured under -short (3,722
-// compares, 1,850 owed parks and 130 paid re-rings per 1,000 seeds), so a new
-// exemption that switches one off fails here rather than passing unseen.
+// credit rules, per perK seeds other than cap runs: half what was measured
+// under -short (3,722 compares, 1,850 owed parks and 130 paid re-rings per
+// 1,000 seeds), so a new exemption that switches one off fails here rather
+// than passing unseen.
 const (
 	perK         = 1000
 	comparesPerK = 1800
 	owesPerK     = 900
 	skipsPerK    = 60
-	// capReachedPerK is per perK cap runs: about half the 30 measured, 37
-	// of 1,250 cap runs (3 of 62 under -short).
+	// capReachedPerK is per perK cap runs: about half the measured rate,
+	// 37 of 1,250 cap runs (3 of 62 under -short).
 	capReachedPerK = 14
 )
 
