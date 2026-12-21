@@ -419,7 +419,8 @@ DNS names of §3.1, never an address.
 looks the calling uid up in the password database before it reads that uid's credential
 cache. Under `krb5` the fixture therefore changes the client host, and `fixture down` undoes
 each change: it backs up and replaces `/etc/krb5.conf` for the fixture (the original is
-`krb5.conf.orig` in the fixture state directory until `fixture down` restores it), adds the
+`krb5.conf.orig` with its mode in `krb5.conf.orig.mode` in the fixture state directory until
+`fixture down` restores it; a host with none gets `created-krb5.conf`), adds the
 servers' names in a marked block of `/etc/hosts`, and creates a system user per worker uid. Each worker's
 ticket comes from its keytab through the domain controller's own `kinit`, so the client needs
 no Kerberos tools of its own; a credential cache is portable and is copied to the worker's.
@@ -1573,9 +1574,10 @@ Measured on ditto on 2026-12-21 (ditto-run job 1298, commit `4b1728419`, 300 rou
 | NFSv3 | 1.033s (12.124s) | 1.217s (12.138s) | 0.056s (0.066s) |
 
 The remount term is small enough that `MountEpoch = 10` remains the choice for generators
-2 through 5 (and generator 6 uses the same epoch); no new generator is needed. The NFSv3
-p90 is large because slow option sets dominate, not because of remounts; a generator 6
-NFS timing run is still pending before its v4 epochs join the nightly.
+2 through 5 (and generator 6 uses the same epoch; its SMB plans are the same as generator
+5's, only NFS `vers` differs); no new generator is needed. The NFSv3 p90 is large because
+slow option sets dominate, not because of remounts; a generator 6 NFS timing run is still
+pending before its v4 epochs join the nightly.
 
 
 ### 12.4 Opening an issue for a divergence

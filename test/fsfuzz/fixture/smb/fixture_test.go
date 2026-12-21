@@ -142,6 +142,23 @@ func TestKrb5ConfAbsentAndRestoreFailure(t *testing.T) {
 	}
 }
 
+func TestKrb5ConfRestoreKeepsForeignFile(t *testing.T) {
+	state := t.TempDir()
+	conf := filepath.Join(t.TempDir(), "krb5.conf")
+	if err := backupKrb5Conf(conf, state); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFileAtomic(conf, []byte("host-config\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := restoreKrb5Conf(conf, state); err == nil {
+		t.Fatal("restore removed a non-fixture krb5.conf")
+	}
+	if _, err := os.Stat(conf); err != nil {
+		t.Fatalf("foreign krb5.conf was removed: %v", err)
+	}
+}
+
 // The reference serves the lowest dialect RFC 22 has the node serve, so the
 // three older dialects the generator draws are not refused by the fixture.
 func TestRefMinProtocolIsSMB2_10(t *testing.T) {

@@ -61,7 +61,7 @@ func RunWorker(cfg WorkerConfig, in io.Reader, out io.Writer) error {
 	return sc.Err()
 }
 
-// signIn gives this process its own session keyring holding the user's
+// signIn gives this worker thread its own session keyring holding the user's
 // credential, which is where the kernel client looks when this uid first
 // touches a multiuser mount.
 func signIn(cfg WorkerConfig) error {

@@ -484,14 +484,14 @@ func restoreKrb5Conf(path, state string) error {
 	orig := filepath.Join(state, "krb5.conf.orig")
 	created := filepath.Join(state, "created-krb5.conf")
 	if b, err := os.ReadFile(orig); err == nil {
-		mode := os.FileMode(0o644)
+		mode := os.FileMode(0o600)
 		if m, merr := os.ReadFile(orig + ".mode"); merr == nil {
 			if v, perr := strconv.ParseUint(strings.TrimSpace(string(m)), 8, 32); perr == nil {
 				mode = os.FileMode(v)
 			}
 		}
 		if err := writeFileAtomic(path, b, mode); err != nil {
-			return fmt.Errorf("restore %s: %w", path, err)
+			return fmt.Errorf("restore %s from %s: %w", path, orig, err)
 		}
 		_ = os.Remove(orig + ".mode")
 		return os.Remove(orig)
@@ -499,6 +499,13 @@ func restoreKrb5Conf(path, state string) error {
 		return err
 	}
 	if _, err := os.Stat(created); err == nil {
+		b, rerr := os.ReadFile(path)
+		if rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+			return rerr
+		}
+		if rerr == nil && !bytes.HasPrefix(b, []byte(krb5FixtureMarker)) {
+			return fmt.Errorf("refusing to remove %s: not the fixture krb5.conf", path)
+		}
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("remove %s: %w", path, err)
 		}
