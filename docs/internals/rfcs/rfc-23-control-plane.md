@@ -1071,8 +1071,9 @@ them and decides nothing about identity:
   protocol spelling — uid, gid, SID, Kerberos name — is checked unique in its
   scheme and never defaulted ([RFC 18 §2.3](rfc-18-identity.md#2.3%20IDs%20are%20never%20defaulted%20and%20never%20reused)). Under the
   `sssd` ID source, a write moving a local principal's uid or gid into the
-  formula's span is refused `ErrInvalid`, and one keeping a number inside it
-  the principal already holds is accepted ([RFC 18 §4.7](rfc-18-identity.md#4.7%20ID%20sources%20and%20algorithmic%20ID%20mapping)). Writing a user's Kerberos
+  formula's span, or a directory principal's to a number that is neither its
+  formula ID nor inside `identity.id_range`, is refused `ErrInvalid`, and one
+  keeping a number the principal already holds is accepted ([RFC 18 §4.7](rfc-18-identity.md#4.7%20ID%20sources%20and%20algorithmic%20ID%20mapping)). Writing a user's Kerberos
   name stores beside it the directory user SID the link is made for, asked of
   the directory in the write: one that cannot answer refuses the write
   `ErrUnavailable`, one that holds no such entry refuses it naming the name,
@@ -1087,8 +1088,11 @@ them and decides nothing about identity:
   signs in over no file protocol ([RFC 18 §8](rfc-18-identity.md#8.%20Management-API%20users));
 - **remap** the principals' uids and gids with `POST /installation:remap-ids`,
   taking the installation right, an `admin`'s. It is an operation,
-  `identity.remap-ids`, whose runner reads `identity.id_source` once at its
-  start and rewrites each directory principal whose stored uid or gid differs
+  `installation.remap-ids`, whose runner reads `identity.id_source` once at its
+  start and rewrites each directory principal, named or not, walking every
+  user and group record (`ControlPlane.UserRecords` and `GroupRecords`,
+  [RFC 16 §3](rfc-16-metadata-store.md#3.%20Interfaces%2C%20by%20consumer)),
+  whose stored uid or gid differs
   from the number that source gives it
   ([RFC 18 §4.7](rfc-18-identity.md#4.7%20ID%20sources%20and%20algorithmic%20ID%20mapping)),
   where it gives one, allocating none, one principal per transaction,
@@ -1103,12 +1107,14 @@ them and decides nothing about identity:
   counts of each, then the principals in order, cut where the result passes
   the 64 KiB a change holds (§6), each rewrite's own audit record keeping the
   whole list. While it
-  runs, a write of `identity.id_source` is refused `409` `operation_running`,
-  naming it, as a write of `identity.ntlm` is during a deletion (§4.1), so the
-  source it applies cannot change under it. `check=true` is not an operation:
-  it writes nothing and answers `200` with the same report, plus, under
-  `sssd`, every principal, local ones included, whose stored number lies in
-  the formula's span and is not its formula ID. The audit holds one record for
+  runs, a write of `identity.id_source` or of the directory record is refused
+  `409` `operation_running`, naming it, as a write of `identity.ntlm` is during
+  a deletion (§4.1), so neither the source it applies nor the domain whose
+  SIDs it maps can change under it. With `check=true` it is an operation of
+  the same kind that writes nothing and refuses no write, since under
+  `attributes` it reads every entry from the directory; its result is the
+  same report, plus, under `sssd`, every principal whose stored number names
+  no one ([RFC 18 §4.7](rfc-18-identity.md#4.7%20ID%20sources%20and%20algorithmic%20ID%20mapping)). The audit holds one record for
   the operation and one per rewrite, in the rewrite's own transaction, naming
   the principal and both numbers (§6);
 
@@ -1297,7 +1303,7 @@ this table is all of them:
 | `join-domain` | installation | `admin` | yes | §3.5, [RFC 18 §3.5](rfc-18-identity.md#3.5%20NTLMv2) |
 | `rotate-machine-password` | installation | `admin` | yes | §3.5, [RFC 18 §3.5](rfc-18-identity.md#3.5%20NTLMv2) |
 | `leave-domain` | installation | `admin` | yes | §3.5, [RFC 18 §3.5](rfc-18-identity.md#3.5%20NTLMv2) |
-| `remap-ids` | installation | `admin` | yes; not with `check=true` | §3.5, [RFC 18 §4.7](rfc-18-identity.md#4.7%20ID%20sources%20and%20algorithmic%20ID%20mapping) |
+| `remap-ids` | installation | `admin` | yes | §3.5, [RFC 18 §4.7](rfc-18-identity.md#4.7%20ID%20sources%20and%20algorithmic%20ID%20mapping) |
 | `cancel` | operation | the role that may start its kind | no | §4.6 |
 
 `decommission` marks the node record decommissioned, never deleting it, and
@@ -1620,7 +1626,7 @@ first durable step and answers `202 Accepted` with `Location:
 // when, and the answer.
 type Operation struct {
 	ID       OperationID
-	Kind     OpKind     // closed set (§4.1): "share.delete", "user.delete", "share.rehome", "namespace.rebuild-index", "namespace.accept-copy", "identity.remap-ids", ...
+	Kind     OpKind     // closed set (§4.1): "share.delete", "user.delete", "share.rehome", "namespace.rebuild-index", "namespace.accept-copy", "installation.remap-ids", ...
 	Target   ResourceRef
 	Account  Principal  // who started it; zero for an operation no call started, read as the schedule
 	State    OpState    // pending, running, succeeded, failed, cancelling, cancelled
@@ -1667,7 +1673,7 @@ type Progress struct {
 - **One per target and kind.** A second request for the same work on the same
   target while one runs is refused `409` `operation_running`, naming it, as
   is a write §4.1 refuses because of an operation of a named kind (`identity.ntlm`
-  turned on before an `identity.nt-hash-delete` has completed since the last turn-off, as `Installation.NTLMOff` records it, names the deletion only while one runs; a write of `identity.id_source` names a running `identity.remap-ids`), except an acknowledgement of unreadable ranges, which joins the running one
+  turned on before an `identity.nt-hash-delete` has completed since the last turn-off, as `Installation.NTLMOff` records it, names the deletion only while one runs; a write of `identity.id_source` or of the directory record names a running `installation.remap-ids` that is not a check), except an acknowledgement of unreadable ranges, which joins the running one
   ([§3.3](#3.3%20Stores%20and%20namespaces)).
 - **Ends.** A finished operation is kept 7 days, then deleted; its audit records
   stay for the audit's own retention (§6).

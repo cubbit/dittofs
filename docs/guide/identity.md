@@ -147,6 +147,8 @@ that off.
 
 ### How a directory user gets a uid
 
+> This section and the next three describe a later build; see the first note at the top.
+
 A directory user or group gets a DittoFS identity the first time it signs in or a grant
 names it. Its uid or gid comes from the ID source, `identity.id_source`'s `source`,
 which is one of two and never a mix:
@@ -194,12 +196,20 @@ defaults:
 | `ldap_idmap_range_min` | `range_min` | `200000` |
 | `ldap_idmap_range_max` | `range_max`, at most `2147483647`, the most SSSD can read | `2000200000` |
 | `ldap_idmap_range_size` | `range_size` | `200000` |
+| `ldap_idmap_helper_table_size` | `helpers`, at most `21474` | `10` |
 | `ldap_idmap_default_domain_sid = S-1-5-21-…` | `"slices": {"S-1-5-21-…": 0}` | none |
 
 List in `domains` every domain your clients map, by its domain SID (`S-1-5-21-` and three numbers), in any order: the domain
 they join and its trusted domains. Leave it empty when they map
-your directory's domain alone. DittoFS maps 10 secondary slices, SSSD's default
-`ldap_idmap_helper_table_size`; keep that default on the clients.
+your directory's domain alone.
+
+SSSD gives a user's uid from its RID, and DittoFS matches it for RIDs below
+(`helpers` + 1) × `range_size`, 2 200 000 with the defaults. A client still maps a user
+with a larger RID, on a slice it picks the first time it meets that user, which DittoFS
+cannot see; that slice may be one DittoFS gives to other users. DittoFS gives such a user
+a uid from `identity.id_range` and reports `id_source_collision` naming the RID. Then
+raise `helpers` to cover your highest RID, here and in every client's `sssd.conf`; a
+client keeps the slices it already picked until its SSSD cache is cleared.
 
 ```bash
 dfsctl setting set installation identity.id_source \
@@ -210,8 +220,8 @@ dfsctl setting set installation identity.id_source \
 be an Active Directory one (schema `ad`); otherwise the setting is refused. While the
 `sssd` source is on, a local user or group cannot be given a uid or gid inside that span.
 
-**Check one user.** Compare one directory user's uid on a client with the uid DittoFS
-gives the same user, which NFSv3 shows as the owner of a file that user created, over
+**Check one user, on every client.** Compare one directory user's uid on each client
+with the uid DittoFS gives the same user, which NFSv3 shows as the owner of a file that user created, over
 SMB for example:
 
 ```bash
@@ -234,7 +244,8 @@ getent group 'domain users@corp.example'   # e.g. gid 449400513
 # slice = (449400513 - 200000) / 200000 = 2246, rounded down
 ```
 
-and pin the domain to it, then run `remap-ids` below:
+and pin the domain to it, once every client shows that slice (a client that met the
+domains in another order holds them elsewhere), then run `remap-ids` below:
 
 ```bash
 dfsctl setting set installation identity.id_source \
@@ -242,10 +253,12 @@ dfsctl setting set installation identity.id_source \
 ```
 
 A pin onto a slice another known domain's key holds, or that such a move could reach, is
-refused.
+refused. A pin fixes only its own domain: a domain that shared the slice with it stays
+reported until it is pinned too.
 
-A user whose RID lies past 10 secondary slices (above 2 199 999 with the default
-`range_size`) always gets a uid from `identity.id_range`.
+Users DittoFS knew before their slice was reported keep the uid it gave them, which no
+client's uid now reaches, until you pin the slice and run `remap-ids`. Only users it
+meets afterwards get a uid from `identity.id_range`, and `remap-ids` allocates none.
 
 ### Changing the ID source
 
@@ -255,15 +268,29 @@ DittoFS knew before keeps its old uid. Once your clients match, rewrite them wit
 and group it would change, each it cannot because another user holds the new number,
 each pair that would swap numbers, which you change by hand through a spare number, and,
 under `sssd`, every user or group whose uid lies inside SSSD's span without being its
-mapped uid. A user keeps its files; a client still sending the old uid loses access
-until it picks up the new one.
+mapped uid. A user keeps its files; a client still sending the old uid acts as whoever
+holds that uid now, or as anonymous, until it picks up the new one. It needs the `admin`
+role:
+
+```bash
+curl -X POST -H "Authorization: Bearer $TOKEN" \
+  "http://127.0.0.1:8080/api/v1/installation:remap-ids?check=true"
+```
+
+Both runs are operations; read the report from the operation they return.
 
 A uid inside SSSD's span that is not the user's mapped uid — a local user's, one
 DittoFS allocated from an earlier default range (1 000 000 to 1 999 999 999), or a
 `uidNumber` kept from `attributes` — can be the uid a client gives another directory
-user. Under `sssd`, DittoFS never lets a client's uid reach such a user: that client
-acts as anonymous. Give the DittoFS user a uid outside the span with
+user. Under `sssd`, DittoFS never lets such a uid name that user: a client sending it
+acts as anonymous, a `chown` to it is refused, and the user's files show as owner 65534.
+A directory user's uid outside the span reaches it only when DittoFS allocated it from
+`identity.id_range`; a `uidNumber` kept from `attributes` is treated the same way until
+`remap-ids`. Give a local user a uid outside the span with
 `dfsctl user update <name> --uid`, or run `remap-ids` for a directory user.
+
+If you lower `identity.id_range` back below 2 000 200 000 later, DittoFS refuses it once
+it has allocated uids above the new top, so the move to the new default is one-way.
 
 ### Other identity settings
 
