@@ -50,21 +50,37 @@ const (
 // slices of 200000 from 0.
 var (
 	threeSlices = Range{Min: 0, Max: 1_000_000, Size: 300_000}
-	fiftySlices = Range{Min: 0, Max: 10_000_000, Size: 200_000}
-	topRange    = Range{Min: sssdRangeMin, Max: maxRangeMax, Size: sssdRangeSize}
+	// elevenSlices is exactly one slice per key of a domain.
+	elevenSlices = Range{Min: 0, Max: keysPerDomain * sssdRangeSize, Size: sssdRangeSize}
+	fiftySlices  = Range{Min: 0, Max: 10_000_000, Size: 200_000}
+	topRange     = Range{Min: sssdRangeMin, Max: maxRangeMax, Size: sssdRangeSize}
 )
 
 const (
-	rid1107   = 1107
-	rid1108   = 1108
-	rid801000 = 801000
-	rid400000 = 400000
+	rid1107    = 1107
+	rid1108    = 1108
+	rid801000  = 801000
+	rid400000  = 400000
+	rid800000  = 800000
+	rid1400123 = 1_400_123 // k = 7
 )
+
+// slice13 is where the pin-of-an-unknown-key rows pin two keys of d989.
+const slice13 = 13
+
+// pinnedInOrder pins each of d789's keys to the slice of its own k.
+func pinnedInOrder() map[string]uint64 {
+	pins := map[string]uint64{}
+	for k, key := range domainKeys(d789, sssdRangeSize) {
+		pins[key.String()] = uint64(k)
+	}
+	return pins
+}
 
 // collisionVectors is every collision row of RFC 18 §4.7's vectors and of its
 // §10 "slice collisions and pins" row. want is the Installation column, 0 when
 // it says allocated. coll names the collisions to find; all asks for all 11 of
-// the directory's keys in collision.
+// the directory's keys in collision, none for no key in collision.
 var collisionVectors = []struct {
 	name     string
 	p        Params
@@ -73,6 +89,7 @@ var collisionVectors = []struct {
 	want     uint32
 	coll     []Collision
 	all      bool
+	none     bool
 	unlisted bool
 }{
 	{
@@ -143,6 +160,28 @@ var collisionVectors = []struct {
 		coll: []Collision{{Key: d11710, Slice: slice2248, Shared: slice2245, Holders: []string{d74, d81}}},
 	},
 	{
+		name: "a ring exactly full", dir: d789, rid: rid1107, all: true,
+		p: Params{Range: elevenSlices},
+	},
+	{
+		name: "a ring exactly full, each key pinned to its own k", dir: d789, rid: rid1400123, want: rid1400123, none: true,
+		p: Params{Range: elevenSlices, Pins: pinnedInOrder()},
+	},
+	{
+		name: "a lone key just past a wrapped cluster", dir: d989, rid: rid800000, want: 1_000_000,
+		p: Params{Range: fiftySlices, Domains: []string{d25, d129, d989}},
+	},
+	{
+		name: "the directory's primary pinned past the last slice", dir: d789, rid: rid1107,
+		p:    Params{Range: defaultRange, Pins: map[string]uint64{d789: defaultRange.Slices()}},
+		coll: []Collision{{Key: d789, Slice: defaultRange.Slices(), Shared: defaultRange.Slices()}},
+	},
+	{
+		name: "a pin of a key no known domain has holds its slice", dir: d989, rid: rid1107,
+		p:    Params{Range: fiftySlices, Pins: map[string]uint64{d989 + "-2200000": slice13, d989: slice13}},
+		coll: []Collision{{Key: d989, Slice: slice13, Shared: slice13}},
+	},
+	{
 		name: "a wrapped cluster reaches a lone key on 0", dir: d989, rid: rid400000,
 		p:    Params{Range: fiftySlices, Domains: []string{d25, d129, d989}},
 		coll: []Collision{{Key: d989 + "-400000", Slice: 0, Shared: slice49, Holders: []string{d129, d25}}},
@@ -179,7 +218,7 @@ func TestCollisionsVectors(t *testing.T) {
 				}
 				key, _ := KeyOf(v.dir, v.rid, v.p.Range.Size)
 				for _, c := range got {
-					if c.Key == key.String() {
+					if c.Key == key.String() || v.none {
 						t.Errorf("Collisions() names %s, want it free", c.Key)
 					}
 				}
@@ -344,8 +383,9 @@ func TestParseKey(t *testing.T) {
 		{d789, Key{Domain: d789}, true},
 		{d789 + "-200000", Key{Domain: d789, First: 200000}, true},
 		{d789 + "-2000000", Key{Domain: d789, First: 2000000}, true},
-		{d789 + "-2200000", Key{}, false},         // k = 11
-		{"S-1-5-21-1-2-3-150000", Key{}, false},   // not a multiple of range_size
+		{d789 + "-2200000", Key{}, false}, // k = 11
+		{"S-1-5-21-1-2-3-150000", Key{}, false},
+		{d789 + "-250000", Key{}, false},          // k = 1, not a multiple of range_size   // not a multiple of range_size
 		{d789 + "-0", Key{}, false},               // k = 0 is the bare domain
 		{d789 + "-0200000", Key{}, false},         // leading zero
 		{"s-1-5-21-123-456-789", Key{}, false},    // lower case
@@ -364,15 +404,18 @@ func TestPinConflict(t *testing.T) {
 		name string
 		p    Params
 		key  string // the pin's key the refusal names; "" when accepted
+		why  string // the reason the refusal gives, when the row names one
 	}{
-		{"81 onto 74's 2245", Params{Range: defaultRange, Domains: []string{d74, d81}, Pins: map[string]uint64{d81: slice2245}}, d81},
-		{"789 onto its own secondary's 7717", Params{Range: defaultRange, Pins: map[string]uint64{d789: 7717}}, d789},
-		{"3912 into the cluster 2245 to 2246", Params{Range: defaultRange, Domains: []string{d74, d81, d3912}, Pins: map[string]uint64{d3912: slice2246}}, d3912},
-		{"81 onto 2246", Params{Range: defaultRange, Domains: []string{d74, d81}, Pins: map[string]uint64{d81: slice2246}}, ""},
-		{"a pin past the last slice", Params{Range: defaultRange, Pins: map[string]uint64{d789: defaultRange.Slices()}}, d789},
-		{"onto 0, which the cluster from 49 wraps onto", Params{Range: fiftySlices, Domains: []string{d25, d129}, Pins: map[string]uint64{d989 + "-400000": 0}}, d989 + "-400000"},
-		{"onto 0 with nothing on 49", Params{Range: fiftySlices, Pins: map[string]uint64{d989 + "-400000": 0}}, ""},
-		{"81 onto 2245, held by the unlisted pinned domain 74's primary", Params{Range: defaultRange, Domains: []string{d81}, Pins: map[string]uint64{d74 + "-200000": slice5000, d81: slice2245}}, d81},
+		{"81 onto 74's 2245", Params{Range: defaultRange, Domains: []string{d74, d81}, Pins: map[string]uint64{d81: slice2245}}, d81, ""},
+		{"789 onto its own secondary's 7717", Params{Range: defaultRange, Pins: map[string]uint64{d789: 7717}}, d789, ""},
+		{"3912 into the cluster 2245 to 2246", Params{Range: defaultRange, Domains: []string{d74, d81, d3912}, Pins: map[string]uint64{d3912: slice2246}}, d3912, ""},
+		{"81 onto 2246", Params{Range: defaultRange, Domains: []string{d74, d81}, Pins: map[string]uint64{d81: slice2246}}, "", ""},
+		{"a pin past the last slice", Params{Range: defaultRange, Pins: map[string]uint64{d789: defaultRange.Slices()}}, d789, "past the last slice"},
+		{"a ring exactly full, each key pinned to its own k", Params{Range: elevenSlices, Pins: pinnedInOrder()}, "", ""},
+		{"the primary onto a pin of a key no known domain has", Params{Range: fiftySlices, Pins: map[string]uint64{d989 + "-2200000": slice13, d989: slice13}}, d989, ""},
+		{"onto 0, which the cluster from 49 wraps onto", Params{Range: fiftySlices, Domains: []string{d25, d129}, Pins: map[string]uint64{d989 + "-400000": 0}}, d989 + "-400000", ""},
+		{"onto 0 with nothing on 49", Params{Range: fiftySlices, Pins: map[string]uint64{d989 + "-400000": 0}}, "", ""},
+		{"81 onto 2245, held by the unlisted pinned domain 74's primary", Params{Range: defaultRange, Domains: []string{d81}, Pins: map[string]uint64{d74 + "-200000": slice5000, d81: slice2245}}, d81, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -380,8 +423,8 @@ func TestPinConflict(t *testing.T) {
 			switch {
 			case c.key == "" && err != nil:
 				t.Errorf("PinConflict = %v, want nil", err)
-			case c.key != "" && (err == nil || !strings.Contains(err.Error(), c.key)):
-				t.Errorf("PinConflict = %v, want an error naming %s", err, c.key)
+			case c.key != "" && (err == nil || !strings.Contains(err.Error(), "pin of "+c.key+" to slice") || !strings.Contains(err.Error(), c.why)):
+				t.Errorf("PinConflict = %v, want an error naming the pin of %s, %q", err, c.key, c.why)
 			}
 		})
 	}

@@ -24,7 +24,7 @@ type Miss int
 
 const (
 	MissNone          Miss = iota // a formula ID
-	MissNoDomain                  // the directory's domain SID is not known, or is not one SSSD maps
+	MissNoDomain                  // the directory's domain SID is not known or not one SSSD maps, or Valid refuses the range
 	MissOtherDomain               // the SID is not of the directory's domain
 	MissPastSecondary             // the RID lies past the last secondary slice
 	MissCollision                 // the RID's key is in collision
