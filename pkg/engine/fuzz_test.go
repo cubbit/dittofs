@@ -141,8 +141,7 @@ type faultState struct {
 	recorded [fuzzFiles]int
 
 	// pending is the data writes of each file a sync has not taken, and
-	// pendingGrow its grows, which stay through a failed window: they are what
-	// the arm of a window needs settled, and what its drop leaves behind.
+	// pendingGrow its grows, which the arm of a window needs settled.
 	// syncSize is what each file fell back to at its last sync, the fallback a
 	// failed window reads.
 	pending     [fuzzFiles]int
@@ -200,9 +199,9 @@ func (s *faultState) removed(step int) {
 	s.lastRemovalStep = step
 }
 
-// grown takes an accepted truncate that made file longer: its mark in the
-// journal is header-only, so no sync holds it back, and a failed window keeps
-// it.
+// grown takes an accepted truncate that made file longer: its record is
+// durable on return, and the arm bounds refuse a window while a grow is
+// pending.
 func (s *faultState) grown(file int) {
 	s.pendingGrow[file]++
 }
@@ -682,6 +681,35 @@ func (w *engineWorld) syncedSince(from int) (synced [fuzzFiles]bool) {
 	return synced
 }
 
+// pendingOps reports which files hold pending operations.
+func (w *engineWorld) pendingOps() (has [fuzzFiles]bool) {
+	for i := range fuzzFiles {
+		has[i] = len(w.fix.E.Pending(w.files[i])) > 0
+	}
+
+	return has
+}
+
+// sweptOps reports the other files whose pending operations a commit-now round
+// committed whole since before, and marks them synced in the fault state.
+//
+// decision: a full sweep is inferred from the engine's pending set, not the
+// journal's Unsynced bound; sweptOthers confirms the store committed each
+// swept file whole. Verify Unsynced before the sweep if the capped capture
+// path is under change.
+func (w *engineWorld) sweptOps(file, step int, before [fuzzFiles]bool) (swept [fuzzFiles]bool) {
+	for i := range fuzzFiles {
+		if i == file || !before[i] || len(w.fix.E.Pending(w.files[i])) > 0 {
+			continue
+		}
+
+		swept[i] = true
+		w.faults.synced(i, step)
+	}
+
+	return swept
+}
+
 // uncovered names the first mark that file's own sync, the last sync from the
 // from-th that named file alone, returned and no mark the store recorded
 // covers, or says no such sync ran. Empty when every one is covered. The last,
@@ -863,9 +891,20 @@ type commitAnswer struct {
 	// uncovered, over an extent that held committed content, names a mark
 	// of the commit's own sync the store had not recorded when it returned.
 	uncovered string
+
+	// swept marks the other files whose pending operations the commit's now
+	// round committed whole. sweptLeft is the journal's changes above each
+	// file's applied version after the call; a swept file must leave none.
+	// countErr is the harness failure to count those changes, not the engine's.
+	swept     [fuzzFiles]bool
+	sweptLeft [fuzzFiles]int
+	countErr  error
 }
 
 func (a commitAnswer) String() string {
+	if a.countErr != nil {
+		return "count failed: " + a.countErr.Error()
+	}
 	if a.err != nil {
 		return errorClass(a.err)
 	}
@@ -877,16 +916,26 @@ func (a commitAnswer) String() string {
 	return fmt.Sprintf("ok loss=%d", a.lossSeq)
 }
 
-// existenceAnswer is what an existence commit answered, and, after a success,
-// how many changes of its file the journal still yields above what the store
-// has applied: what the next start would replay.
+// existenceAnswer is what an existence commit answered, and how many changes
+// each file has in the journal above what the store has applied: what the next
+// start would replay. left is the named file's count, kept only on success.
 type existenceAnswer struct {
 	step int
 	err  error
 	left int
+	// swept marks the other files whose pending operations the commit's now
+	// round committed whole. sweptLeft is the journal's changes above each
+	// file's applied version after the call; a swept file must leave none.
+	// countErr is the harness failure to count those changes, not the engine's.
+	swept     [fuzzFiles]bool
+	sweptLeft [fuzzFiles]int
+	countErr  error
 }
 
 func (a existenceAnswer) String() string {
+	if a.countErr != nil {
+		return "count failed: " + a.countErr.Error()
+	}
 	if a.err != nil {
 		return errorClass(a.err)
 	}
@@ -1087,6 +1136,7 @@ func engineCommit(env *fuzz.Env, w *engineWorld, a fuzz.Args) fuzz.Result {
 	}
 
 	from := len(w.fix.Syncs())
+	before := w.pendingOps()
 	verifier, lossSeq, err := w.fix.E.Commit(ctx, share, id, x.Offset, int64(a.Int("len")))
 
 	answer := commitAnswer{step: env.Step, err: err, verifier: verifier, lossSeq: lossSeq}
@@ -1096,6 +1146,15 @@ func engineCommit(env *fuzz.Env, w *engineWorld, a fuzz.Args) fuzz.Result {
 		}
 
 		w.faults.committed(file, env.Step)
+	}
+	answer.swept = w.sweptOps(file, env.Step, before)
+	if err == nil {
+		left, lerr := w.leftToReplay(env.T.Context())
+		if lerr != nil {
+			answer.countErr = lerr
+		} else {
+			answer.sweptLeft = left
+		}
 	}
 
 	return answer
@@ -1131,9 +1190,9 @@ func engineAdvance(env *fuzz.Env, w *engineWorld, a fuzz.Args) fuzz.Result {
 	return answer
 }
 
-// engineCommitExistence commits a file's pending existence and, once it
-// returns success, counts what the journal still holds of the file above what
-// the store has applied.
+// engineCommitExistence commits a file's pending existence and counts per file
+// what the journal still holds above what the store has applied, keeping the
+// named file's count only on success.
 func engineCommitExistence(env *fuzz.Env, w *engineWorld, a fuzz.Args) fuzz.Result {
 	file := a.Int("file")
 	ctx := env.T.Context()
@@ -1151,16 +1210,22 @@ func engineCommitExistence(env *fuzz.Env, w *engineWorld, a fuzz.Args) fuzz.Resu
 		defer cancel()
 	}
 
+	before := w.pendingOps()
 	err := w.fix.E.CommitExistence(ctx, w.fix.Share.ID, w.files[file])
-
 	answer := existenceAnswer{step: env.Step, err: err}
+	answer.swept = w.sweptOps(file, env.Step, before)
+	left, lerr := w.leftToReplay(env.T.Context())
+	answer.sweptLeft = left
+	if lerr != nil {
+		answer.countErr = lerr
+		return answer
+	}
 	if err != nil {
 		return answer
 	}
 
 	w.faults.synced(file, env.Step)
-	left, err := w.leftToReplay(env.T.Context())
-	answer.left, answer.err = left[file], err
+	answer.left = left[file]
 
 	return answer
 }
@@ -1181,6 +1246,7 @@ func engineCommitHeldCancel(env *fuzz.Env, w *engineWorld, a fuzz.Args) fuzz.Res
 	ctx, cancel := context.WithCancel(env.T.Context())
 	defer cancel()
 
+	before := w.pendingOps()
 	call := fuzz.Begin(env, func() error {
 		return w.fix.E.CommitExistence(ctx, w.fix.Share.ID, w.files[file])
 	})
@@ -1203,14 +1269,19 @@ func engineCommitHeldCancel(env *fuzz.Env, w *engineWorld, a fuzz.Args) fuzz.Res
 	}
 
 	answer.after.step = env.Step
-
+	answer.after.swept = w.sweptOps(file, env.Step, before)
+	left, lerr := w.leftToReplay(env.T.Context())
+	answer.after.sweptLeft = left
+	if lerr != nil {
+		answer.after.countErr = lerr
+		return answer
+	}
 	if answer.after.err != nil {
 		return answer
 	}
 
 	w.faults.synced(file, env.Step)
-	left, err := w.leftToReplay(env.T.Context())
-	answer.after.left, answer.after.err = left[file], err
+	answer.after.left = left[file]
 
 	return answer
 }
@@ -1513,12 +1584,9 @@ type modelFile struct {
 	unsynced []unsyncedWrite
 }
 
-// unsyncedWrite is a write not yet synced, or, with grow set, a truncate that
-// made the file longer, to off bytes. A removal is durable once it returns, so
-// every crash keeps a grow. A removal that takes bytes away needs no entry: its
-// first transaction syncs the file before it, so what is left is all synced.
+// unsyncedWrite is a write not yet synced. A removal leaves no entry: a grow is
+// durable on return, and one that takes bytes away syncs the file first.
 type unsyncedWrite struct {
-	grow   bool
 	step   int
 	off    int64
 	length int
@@ -1529,14 +1597,6 @@ type unsyncedWrite struct {
 func apply(content string, writes []unsyncedWrite) string {
 	out := []byte(content)
 	for _, w := range writes {
-		if w.grow {
-			if int(w.off) > len(out) {
-				out = append(out, make([]byte, int(w.off)-len(out))...)
-			}
-
-			continue
-		}
-
 		if end := int(w.off) + w.length; end > len(out) {
 			out = append(out, make([]byte, end-len(out))...)
 		}
@@ -1558,12 +1618,6 @@ func (f modelFile) afterCrash(found string) (modelFile, error) {
 	// later kept writes, and changes nothing.
 	var kept []unsyncedWrite
 	for _, w := range f.unsynced {
-		if w.grow {
-			kept = append(kept, w)
-
-			continue
-		}
-
 		for off := w.off; off < w.off+int64(w.length) && off < int64(len(found)); off++ {
 			if found[off] == fuzzByte(w.step, off) {
 				kept = append(kept, w)
@@ -1613,6 +1667,28 @@ func (m engineModel) syncedFile(file int) engineModel {
 	return m
 }
 
+// sweptOthers folds the other files a commit-now round swept whole.
+func (m engineModel) sweptOthers(file, step int, swept [fuzzFiles]bool, left [fuzzFiles]int) (engineModel, error) {
+	for i, ok := range swept {
+		if !ok || i == file {
+			continue
+		}
+
+		if left[i] != 0 {
+			return m, fmt.Errorf(
+				"file %d was swept whole, and the journal still holds %d changes of it above applied",
+				i,
+				left[i],
+			)
+		}
+
+		m.faults.synced(i, step)
+		m = m.syncedFile(i)
+	}
+
+	return m, nil
+}
+
 // one is the single state a model step allows, or why it allows none.
 func one(m engineModel, err error) ([]engineModel, error) {
 	if err != nil {
@@ -1645,13 +1721,16 @@ func modelWrite(m engineModel, a fuzz.Args, got fuzz.Result) ([]engineModel, err
 }
 
 // modelCommit makes the file's own parked writes synced, whatever their
-// extent: the sync of a commit takes its file whole, and no other file's,
-// not even the sibling sharing its segment (probed 20/20: a sibling commit
-// leaves the other file's write to die at the crash). Over the armed file it
-// is the seal too: the commit answers the writes the window dropped as a
-// raised loss sequence.
+// extent: the sync of a commit takes its file whole. A sibling sharing its
+// segment may also become durable, which the model allows by leaving its
+// writes unsynced; the now round may sweep other files' already durable
+// operations whole. Over the armed file it is the seal too: the commit
+// answers the writes the window dropped as a raised loss sequence.
 func modelCommit(m engineModel, a fuzz.Args, got fuzz.Result) ([]engineModel, error) {
 	answer := got.(commitAnswer)
+	if answer.countErr != nil {
+		return nil, fmt.Errorf("counting what to replay: %w", answer.countErr)
+	}
 	if answer.err != nil {
 		return nil, fmt.Errorf("the commit failed, and nothing allows it: %w", answer.err)
 	}
@@ -1664,6 +1743,10 @@ func modelCommit(m engineModel, a fuzz.Args, got fuzz.Result) ([]engineModel, er
 	file := a.Int("file")
 	m.faults.committed(file, answer.step)
 	m = m.syncedFile(file)
+	m, err := m.sweptOthers(file, answer.step, answer.swept, answer.sweptLeft)
+	if err != nil {
+		return nil, err
+	}
 
 	if seq, want := answer.lossSeq, uint64(m.faults.loss[file]); seq != want {
 		return nil, fmt.Errorf("the loss sequence of the commit of file %d is %d, and the losses the model holds are %d",
@@ -1680,6 +1763,9 @@ func modelCommit(m engineModel, a fuzz.Args, got fuzz.Result) ([]engineModel, er
 func modelCommitExistence(m engineModel, a fuzz.Args, got fuzz.Result) ([]engineModel, error) {
 	answer := got.(existenceAnswer)
 	file := a.Int("file")
+	if answer.countErr != nil {
+		return nil, fmt.Errorf("counting what to replay: %w", answer.countErr)
+	}
 
 	switch {
 	case answer.err == nil && answer.left != 0:
@@ -1698,14 +1784,24 @@ func modelCommitExistence(m engineModel, a fuzz.Args, got fuzz.Result) ([]engine
 			)
 		}
 
+		m, err := m.sweptOthers(file, answer.step, answer.swept, answer.sweptLeft)
+		if err != nil {
+			return nil, err
+		}
+
 		return []engineModel{m}, nil
 	case answer.err != nil:
 		return nil, fmt.Errorf("the existence commit failed, and nothing allows it: %w", answer.err)
 	}
 
 	m.faults.synced(file, answer.step)
+	m = m.syncedFile(file)
+	m, err := m.sweptOthers(file, answer.step, answer.swept, answer.sweptLeft)
+	if err != nil {
+		return nil, err
+	}
 
-	return []engineModel{m.syncedFile(file)}, nil
+	return []engineModel{m}, nil
 }
 
 // modelCommitHeldCancel holds a commit its caller cancelled to answering the
@@ -1841,15 +1937,17 @@ func modelTruncate(m engineModel, a fuzz.Args, got fuzz.Result) ([]engineModel, 
 		return m.reachedFirstTransaction(a.Int("file"), answer, view[:size])
 	}
 
-	// A grow takes no transaction, so a failing store does not delay it.
+	// A grow takes no transaction, so a failing store does not delay it. Its
+	// record is durable on return, so the zeros it adds are synced content at
+	// once. Earlier writes stay unsynced: the model cannot prove they share its
+	// segment.
 	if answer.err != nil {
 		return nil, fmt.Errorf("a truncate that takes nothing away failed: %w", answer.err)
 	}
 
-	file.unsynced = append(slices.Clip(file.unsynced), unsyncedWrite{
-		grow: true,
-		off:  int64(size),
-	})
+	if size > len(file.synced) {
+		file.synced += strings.Repeat("\x00", size-len(file.synced))
+	}
 	m.faults.truncated(a.Int("file"), size, false)
 	m.faults.grown(a.Int("file"))
 
@@ -1900,9 +1998,8 @@ func modelFailUpdates(m engineModel, a fuzz.Args, _ fuzz.Result) ([]engineModel,
 // The arm step's own oracle read serves the loss the fault made and consumes
 // it, the loss record lands in the journal and raises the generation the whole
 // share hashes, so every answer from here, of any file, carries the new value
-// until a new process starts. The grows stay: they are a mark in the journal's
-// headers, not the window. The arm bounds allow no grow, so what is kept is
-// empty; the rule is what the loop documents.
+// until a new process starts. The arm bounds allow no pending grow, so every
+// unsynced write is one the window drops.
 // It takes the write's range and reach before the drop (probed 20/20): a read
 // of the armed file that meets the range answers lost while the window waits
 // for its seal and what the file synced does not cover the range, and a hole
@@ -1917,13 +2014,11 @@ func modelFailWindow(m engineModel, _ fuzz.Args, _ fuzz.Result) ([]engineModel, 
 
 	lo, hi := -1, 0
 	for _, write := range file.unsynced {
-		if !write.grow {
-			if lo < 0 || int(write.off) < lo {
-				lo = int(write.off)
-			}
-
-			hi = max(hi, int(write.off)+write.length)
+		if lo < 0 || int(write.off) < lo {
+			lo = int(write.off)
 		}
+
+		hi = max(hi, int(write.off)+write.length)
 	}
 
 	if lo < 0 {
@@ -1933,14 +2028,7 @@ func modelFailWindow(m engineModel, _ fuzz.Args, _ fuzz.Result) ([]engineModel, 
 	m.faults.windowLostLo, m.faults.windowLostHi = lo, hi
 	m.faults.windowTail = len(view)
 
-	kept := make([]unsyncedWrite, 0, len(file.unsynced))
-	for _, write := range file.unsynced {
-		if write.grow {
-			kept = append(kept, write)
-		}
-	}
-
-	file.unsynced = kept
+	file.unsynced = nil
 
 	return []engineModel{m}, nil
 }
@@ -2421,6 +2509,54 @@ var engineSeeds = []struct {
 			"crash()",
 			"read(file=0, off=0, len=8192)",
 			"read(file=2, off=0, len=512)",
+		},
+	},
+	{
+		// A grow's record is durable on return, so another file's existence
+		// commit sweeps it in a capped batch; no later sync names it.
+		name: "a grow truncate swept by another file's commit",
+		calls: []string{
+			"truncate(file=1, size=0)",
+			"write(file=0, off=0, len=1)",
+			"commit_existence(file=0)",
+			"advance(ms=60000)",
+		},
+	},
+	{
+		// A grow's durable record covers an earlier write of its file, so
+		// another file's commit sweeps both without naming it.
+		name: "a grow that covers a write swept by another file's commit",
+		calls: []string{
+			"write(file=1, off=0, len=1)",
+			"truncate(file=1, size=4096)",
+			"write(file=0, off=0, len=1)",
+			"commit_existence(file=0)",
+			"advance(ms=60000)",
+		},
+	},
+	{
+		// A held commit's now round sweeps the grow and the write it covered.
+		name: "a grow that covers a write swept by a held commit",
+		calls: []string{
+			"write(file=1, off=0, len=1)",
+			"truncate(file=1, size=4096)",
+			"write(file=0, off=0, len=1)",
+			"commit_held_cancel(file=0)",
+			"advance(ms=60000)",
+		},
+	},
+	{
+		// Committing the first write's existence makes the later commit see an
+		// overwrite, so its now round sweeps file 1's durable operations.
+		name: "a grow that covers a write swept by a commit's now round",
+		calls: []string{
+			"write(file=0, off=0, len=4096)",
+			"commit_existence(file=0)",
+			"write(file=1, off=0, len=1)",
+			"truncate(file=1, size=4096)",
+			"write(file=0, off=0, len=1)",
+			"commit(file=0, off=0, len=1)",
+			"advance(ms=60000)",
 		},
 	},
 	{
