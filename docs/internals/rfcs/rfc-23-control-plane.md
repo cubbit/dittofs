@@ -1069,7 +1069,9 @@ them and decides nothing about identity:
 - **create** a user or group with `POST /users` or `POST /groups` and an
   idempotency key (§4.5); **edit** one with `PUT`/`PATCH` and `If-Match`. A
   protocol spelling — uid, gid, SID, Kerberos name — is checked unique in its
-  scheme and never defaulted ([RFC 18 §2.3](rfc-18-identity.md#2.3%20IDs%20are%20never%20defaulted%20and%20never%20reused)). Writing a user's Kerberos
+  scheme and never defaulted ([RFC 18 §2.3](rfc-18-identity.md#2.3%20IDs%20are%20never%20defaulted%20and%20never%20reused)). Under the
+  `sssd` ID source, a local principal's uid or gid inside the formula's span
+  is refused `ErrInvalid` ([RFC 18 §4.7](rfc-18-identity.md#4.7%20ID%20sources%20and%20algorithmic%20ID%20mapping)). Writing a user's Kerberos
   name stores beside it the directory user SID the link is made for, asked of
   the directory in the write: one that cannot answer refuses the write
   `ErrUnavailable`, one that holds no such entry refuses it naming the name,
@@ -1082,17 +1084,33 @@ them and decides nothing about identity:
   created without a uid, gid or SID gets one allocated in the create's transaction; an account
   created with a role and no spelling at all is API-only and gets none, so it
   signs in over no file protocol ([RFC 18 §8](rfc-18-identity.md#8.%20Management-API%20users));
-- **remap** the directory principals' uids and gids with the `remap-ids`
-  operation, taking the installation right, an `admin`'s, and `dry_run`. Its
-  runner rewrites each directory principal whose stored uid or gid differs
-  from the number the current scheme of `identity.id_mapping` gives it
-  ([RFC 18 §4.7](rfc-18-identity.md#4.7%20ID%20schemes%20and%20algorithmic%20ID%20mapping)),
-  where it gives one, allocating none, one principal per
-  transaction, re-reading the record and the number's holder in it; a number
-  another principal holds is left as it is. Its result lists each principal
-  rewritten, with its old and new number, and each left because the number is
-  held; a dry run writes nothing and lists the same. Each rewrite is audited as
-  a change of the principal (§6);
+- **remap** the principals' uids and gids with `POST /installation:remap-ids`,
+  taking the installation right, an `admin`'s. It is an operation,
+  `identity.remap-ids`, whose runner reads `identity.id_source` once at its
+  start and rewrites each directory principal whose stored uid or gid differs
+  from the number that source gives it
+  ([RFC 18 §4.7](rfc-18-identity.md#4.7%20ID%20sources%20and%20algorithmic%20ID%20mapping)),
+  where it gives one, allocating none, one principal per transaction,
+  re-reading the record and the number's holder in it. A number another
+  principal holds is left and reported held, and two principals each needing
+  the other's are reported as a swap to make by hand. Its result lists each
+  principal rewritten, with its old and new number, and each left. While it
+  runs, a write of `identity.id_source` is refused `409` `operation_running`,
+  naming it, as a write of `identity.ntlm` is during a deletion (§4.1), so the
+  source it applies cannot change under it. `check=true` is not an operation:
+  it writes nothing and answers `200` with the same report, plus, under
+  `sssd`, every principal, local ones included, whose stored number lies in
+  the formula's span and is not its formula ID. The audit holds one record for
+  the operation and one per rewrite, in the rewrite's own transaction, naming
+  the principal and both numbers (§6);
+
+  > decision: one audit record per rewrite rather than one summary. A summary
+  > of 10^5 rewrites passes the 64 KiB a record's change holds and would be
+  > cut to `{"": "cut"}` at about a thousand, losing which uid each principal
+  > had; a record per rewrite keeps "who changed alice's uid" answerable by
+  > target, as every other change of a principal is, and commits with the
+  > change it records. The cost is 10^5 records once, inside the audit's
+  > retention batches. Overturned if remaps of that size prove routine.
 - **link** an OpenID Connect subject to a user by writing its `oidc` spelling,
   the (issuer, subject) pair, and **unlink** it by removing it, under the same
   account rules (§5.2): checked unique, allocating nothing, giving no file
@@ -1271,7 +1289,7 @@ this table is all of them:
 | `join-domain` | installation | `admin` | yes | §3.5, [RFC 18 §3.5](rfc-18-identity.md#3.5%20NTLMv2) |
 | `rotate-machine-password` | installation | `admin` | yes | §3.5, [RFC 18 §3.5](rfc-18-identity.md#3.5%20NTLMv2) |
 | `leave-domain` | installation | `admin` | yes | §3.5, [RFC 18 §3.5](rfc-18-identity.md#3.5%20NTLMv2) |
-| `remap-ids` | installation | `admin` | yes | §3.5, [RFC 18 §4.7](rfc-18-identity.md#4.7%20ID%20schemes%20and%20algorithmic%20ID%20mapping) |
+| `remap-ids` | installation | `admin` | yes; not with `check=true` | §3.5, [RFC 18 §4.7](rfc-18-identity.md#4.7%20ID%20sources%20and%20algorithmic%20ID%20mapping) |
 | `cancel` | operation | the role that may start its kind | no | §4.6 |
 
 `decommission` marks the node record decommissioned, never deleting it, and
@@ -1582,7 +1600,7 @@ changed. A client **MUST** reuse a key across its own retries of one action and
 
 Work that does not finish in one transaction — a share's removal, a user's
 deletion, a clone, a restore, a backup, a re-home, a move, a credential
-rotation, a signing-key rotation, a data-key or master-key rotation, the NT hashes' deletion, an index rebuild, a copy's acceptance, a location's loss — is an **operation**. Its call commits the work's
+rotation, a signing-key rotation, a data-key or master-key rotation, the NT hashes' deletion, a remap of uids and gids, an index rebuild, a copy's acceptance, a location's loss — is an **operation**. Its call commits the work's
 first durable step and answers `202 Accepted` with `Location:
 /api/v1/operations/{id}` and the operation's body.
 
@@ -1594,7 +1612,7 @@ first durable step and answers `202 Accepted` with `Location:
 // when, and the answer.
 type Operation struct {
 	ID       OperationID
-	Kind     OpKind     // closed set (§4.1): "share.delete", "user.delete", "share.rehome", "namespace.rebuild-index", "namespace.accept-copy", ...
+	Kind     OpKind     // closed set (§4.1): "share.delete", "user.delete", "share.rehome", "namespace.rebuild-index", "namespace.accept-copy", "identity.remap-ids", ...
 	Target   ResourceRef
 	Account  Principal  // who started it; zero for an operation no call started, read as the schedule
 	State    OpState    // pending, running, succeeded, failed, cancelling, cancelled
@@ -1619,7 +1637,7 @@ type Progress struct {
   The operation record **MUST NOT** choose a driver for such work. Its progress
   is read from the owner's durable cursor, so a restart loses none of it.
 - **Work no component drives on its own** — a credential, signing-key, data-key or master-key rotation, GC's index
-  rebuilds, a new namespace's first claim and a copy's acceptance, a provisioning reload — is driven by the operation runner (§2.2) of a
+  rebuilds, a remap of uids and gids, a new namespace's first claim and a copy's acceptance, a provisioning reload — is driven by the operation runner (§2.2) of a
   node, under a claim in the operation record: (node, node epoch,
   expiry), the expiry 30 s ahead and renewed every 10 s, both fixed.
   **(cluster)** A claim that lapses is taken by any node, which resumes from the
@@ -1641,7 +1659,7 @@ type Progress struct {
 - **One per target and kind.** A second request for the same work on the same
   target while one runs is refused `409` `operation_running`, naming it, as
   is a write §4.1 refuses because of an operation of a named kind (`identity.ntlm`
-  turned on before an `identity.nt-hash-delete` has completed since the last turn-off, as `Installation.NTLMOff` records it, names the deletion only while one runs), except an acknowledgement of unreadable ranges, which joins the running one
+  turned on before an `identity.nt-hash-delete` has completed since the last turn-off, as `Installation.NTLMOff` records it, names the deletion only while one runs; a write of `identity.id_source` names a running `identity.remap-ids`), except an acknowledgement of unreadable ranges, which joins the running one
   ([§3.3](#3.3%20Stores%20and%20namespaces)).
 - **Ends.** A finished operation is kept 7 days, then deleted; its audit records
   stay for the audit's own retention (§6).
