@@ -422,10 +422,10 @@ func TestRecordsExpireAndBackOffsAreBounded(t *testing.T) {
 	l := conns(t)
 	h := startHost(t, "127.0.0.2", nil)
 	toHost := nfsclient.DialHosts(h)
-	// Every host but h has its port mapper's dial refused (kind 3): the
-	// wrapper fails it with the error a refused connection returns, dialling
-	// nothing. A real port closed for the purpose would not stay closed: any
-	// listener on the machine may bind it once freed and answer in its place.
+	// Every dial to a host but h is refused (kind 3): the wrapper fails it
+	// with a connection-refused error, dialling nothing. A real port closed
+	// for the purpose would not stay closed: any listener on the machine may
+	// bind it once freed and answer in its place.
 	dial := func(ctx context.Context, network string, from netip.Addr, to netip.AddrPort) (net.Conn, error) {
 		if to.Addr() != h.Addr {
 			return nil, &net.OpError{Op: "dial", Net: network, Err: syscall.ECONNREFUSED}
