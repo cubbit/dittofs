@@ -90,7 +90,9 @@ func FormulaID(r Range, slice uint64, k Key, rid uint32) uint32 {
 
 // CanonicalSID reports whether s is a domain SID SSSD maps, "S-1-5-21-" and
 // three sub-authorities, in its canonical text: decimal, no leading zero, each
-// below 2^32. That text is the one keys are hashed in.
+// below 2^32. That text is the one keys are hashed in. It is stricter than
+// SSSD's own parse, which also takes a sign, a leading zero or an empty last
+// part: a directory never writes those, so refusing them costs nothing.
 func CanonicalSID(s string) bool {
 	rest, ok := strings.CutPrefix(s, domainPrefix)
 	if !ok {
