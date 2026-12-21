@@ -236,13 +236,14 @@ func (w *IdleSealer) run() {
 // the scan.
 //
 // decision: core.IdleSealAge here, and the threshold beside it in each
-// stream's idleDue, are the idle seal's two bounds, and both are unmeasured
-// constants (RFC 28 §3.1). They are long enough that a stream taking steady
-// writes never seals early, and short enough that an idle tail is usually
-// catalogued before a restart. They are overturned by active-segment scans
-// dominating time to first read, or by a trickle workload whose early seals
-// show up in footer writes. The core constant itself is where whoever
-// retunes it will look first; this marker carries what overturns it.
+// stream's idleDue, are the idle seal's two bounds, exercised by the
+// idle-seal benchmark row (RFC 28 §3.1). They are long enough that a stream
+// taking steady writes never seals early, and short enough that an idle tail
+// is usually catalogued before a restart. They are overturned by
+// active-segment scans dominating time to first read, or by a trickle
+// workload whose early seals show up in footer writes. The core constant
+// itself is where whoever retunes it will look first; this marker carries
+// what overturns it.
 //
 // The fallback is core.IdleSealAge past the pass's first reading, never that
 // reading itself, so a refusing check or a failed seal cannot spin the worker.
@@ -256,8 +257,8 @@ func (w *IdleSealer) run() {
 // exact remaining wait. That span apart, no seal is late: the worker wakes
 // no more than one IdleSealAge after a stream's deadline, and the stamp's
 // own error errs toward sealing sooner, never later. The age is the
-// unmeasured constant the decision comment above names, whose bound this
-// argument holds by.
+// constant the decision comment above names, whose bound this argument
+// holds by.
 func (w *IdleSealer) pass() time.Duration {
 	next := w.clock.Elapsed() + core.IdleSealAge
 

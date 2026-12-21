@@ -4,12 +4,14 @@
 dedicated host's figures feed the keep-or-change decisions below; a developer machine's run
 compares only against that same machine's earlier figures, and a Mac's absolute values are
 `F_FULLFSYNC` figures that feed no decision (RFC 29 §4.10, and the RFC index's "Recording
-results" rule). The dedicated host's section holds its two recorded fulls — the `e5e487cbe`
-baseline and the `7e3505d0e` reference, the range between them carrying the three journal
-changes `#6472`, `#6473` and `#6511` (`#6472` a no-op on Linux: its readahead hint is
-Darwin's alone) — and the J1 stream-count run below the constants; every other box's tables
-stay empty until its first run. The Tuesday and
-Friday fulls from there are the reference the trend compares against. Every median is of its
+results" rule). The dedicated host's section holds its two first recorded fulls — the
+`e5e487cbe` baseline and the `7e3505d0e` reference, the range between them carrying the three
+journal changes `#6472`, `#6473` and `#6511` (`#6472` a no-op on Linux: its readahead hint
+is Darwin's alone) — the scheduled fulls' trend below them, and the J1 stream-count run below
+the constants; every other box's tables stay empty until its first run. The Tuesday and
+Friday fulls from there are the reference the trend compares against, and the trend table
+records the scheduled fulls after the first two that the keep-or-change decisions read.
+Every median is of its
 run's ten counts, the device's raw figures of its 64-overwrite probe; none is invented.
 
 ## How a run is made
@@ -77,10 +79,13 @@ that much free on the device besides the bytes it writes. The Stats layout rows 
 test segment cap, about 34 MiB of spares at 16 streams. The large-file
 row needs its span besides its own journal's three spares (one content spare, one headroom
 segment, one reserve, about 768 MiB at one stream), and its twin prepares the span again
-zero-filled. The bench journal names no capacity maximum: it names only the streams, and the
-settings' `MaxBytes` default, 80% of the device, is derived at open, so the real ceiling on
-every row is the smaller of free disk and 80% of the device (or the first spare stock when
-that is larger).
+zero-filled. Every bench journal but the over-capacity row names no capacity maximum: it
+names only the streams, and the settings' `MaxBytes` default, 80% of the device, is derived
+at open, so the real ceiling on every other row is the smaller of free disk and 80% of the
+device (or the first spare stock when that is larger). `BenchmarkJ1_OverCapacity` opens a
+six-segment cage (1.5 GiB at the format's cap, 96 MiB at the small scale's 16 MiB cap) and
+needs no more than that cage on the device whatever its span, since it releases and repacks
+the content it writes.
 
 The large-file row streams 30 GiB at the full sizes, 512 MiB at the small ones. `JOURNAL_BENCH_LARGE_BYTES`
 sizes it for a bigger customer-shaped file instead — `100g` for a 100 GiB one; the value is a
@@ -92,17 +97,25 @@ slow device, so run overrides with `JOURNAL_BENCH_COUNT=1`.
 
 Notes on what a row measures:
 
-- `p99-write-µs` is the 99th percentile of one `WriteAt` call, sync excluded. Where the
+- `p99-write-µs` is the 99th percentile of one `WriteAt` call, sync excluded — the
+  submission latency. On a row with a sync after each write (`-sync`), `p99-complete-µs` is
+  the 99th percentile of the completion latency, the time from that write call's start
+  through the return of the `Sync` that follows it; the raw twins report both the same way.
+  A 16-stream row's writers each own a stream, so a writer's Sync covers its own record; on
+  a one-stream row the Sync waits for the whole segment's group commit, and the completion
+  figure includes it. Where the
   platform file takes a vectored write, a content record's header, payload and padding reach
-  the file without copying the payload, so the figure excludes both sync and copy as RFC 1
-  §9.6 asks; a platform without a vectored write copies the payload inside the call. It drops
-  attempts refused for want of a spare, so it can understate when a roll happens inside the
-  burst. Every J1 and J2 row over the journal but the mixed case reports `spare-refusals/iter`,
-  the writes refused for want of a spare inside the timed window. The large-file row reports
+  the file without copying the payload, so the submission figure excludes both sync and copy
+  as RFC 1 §9.6 asks; a platform without a vectored write copies the payload inside the
+  call. It drops attempts refused for want of a spare, so it can understate when a roll
+  happens inside the burst. The J1 and J2 burst rows over the journal report
+  `spare-refusals/iter` inside the timed window, the writes refused for want of a spare;
+  the mixed case reports none. The large-file row reports
   the complement beside it: `p99-write-waited-µs`, the whole call from first attempt to
   success, so every spare refusal's wait is timed in. Its MB/s is the average over the whole
-  stream, the cache-absorbed start included; the rate past the device's write cache is a
-  separate figure no row reports yet.
+  stream, the cache-absorbed start included; `MB/s-after-cache` is the second half of each
+  stream, from its first write through the final sync, once the device's write cache is
+  full.
 - `BenchmarkJ1_WriteAtP99` reports `p99-write-µs` at one writer per stream (`w1-s1`) and at the
   default sixteen writers on sixteen streams (`w16-s16`) across the block sizes, without a sync
   after each write; `BenchmarkRawWriteAtP99` gives each configuration its same-named raw twin
@@ -130,12 +143,35 @@ Notes on what a row measures:
   growth with the share count is allowed.
 - `BenchmarkJ1_LargeSequential` is the customer-shaped write: one writer, one file tens of
   gigabytes long (30 GiB at the full sizes), 1 MiB blocks, one sync at the file's end (its report
-  is this list's rows above: MB/s, `p99-write-µs`, `p99-write-waited-µs`, `spare-refusals/iter`).
+  is this list's rows above: MB/s, `MB/s-after-cache`, `p99-write-µs`,
+  `p99-write-waited-µs`, `spare-refusals/iter`, `spare-wait-ms/iter`, `spare-waits/iter`).
   It is the only row over more than a couple of segment caps, so it is where rolls show and
   where spare refusals sustain past the first take. Its twin is flattering beside it: the twin's prepare spends the device's write
   cache zero-filling the full file right before its timed stream, while the journal row starts
   after its spares' own writes, and the twin overwrites a file it owns where the journal appends
-  new segments — read the fraction with that.
+  new segments — read the fraction with that. On `MB/s-after-cache` the twin's single sync at
+  its end also flushes whatever dirty backlog its stream left, while the journal's rolls synced
+  each sealed segment as it filled, so the after-cache pair is not the whole-stream fraction's
+  flattering twin.
+- `BenchmarkJ1_OverCapacity` opens a one-stream journal whose `MaxBytes` is six segments — the
+  format's cap at the full scale, a 16 MiB cap at the small scale so the nightly stays minutes
+  long — and streams twice that capacity sequentially in 1 MiB blocks with a `Sync` after each
+  accepted write. A write refused at the journal limit is answered as the engine answers it:
+  the row offers the file's dirty extents, reads and reports them offloaded, releases them, and
+  repacks until nothing more frees, then retries. It fails if it accepted no more than the
+  capacity or saw no journal-limit refusal. It reports `p99-write-µs` (submission),
+  `p99-complete-µs` (completion), `journal-refusals/iter`, `spare-refusals/iter`,
+  `reclaim-ms/iter` and Go's MB/s; it has no raw twin and is judged on its own.
+- `BenchmarkJ1_SyncBound` writes one block without calling `Sync` and waits for the durability
+  timer to clear `Unsynced`, while a tracer times the timer-issued sync. It reports
+  `durable-wait-ms` (the `WriteAt` return to durable), `timer-sync-ms` (the timer's own sync)
+  and `timer-syncs/iter`; it fails if the write was already durable at return or no sync ran.
+  It has no raw twin and is judged on its own.
+- `BenchmarkJ1_IdleSeal` writes past the default `IdleSealBytes` (16 MiB) into one active
+  segment and stops, then waits on the real clock for the sealed-segment count to rise: one
+  iteration costs the 30 s idle-seal age. It reports `idle-seal-ms` (the last write's return to
+  the seal) and `sealed-segments/iter`, fails if no seal lands within three idle ages, and has
+  no raw twin.
 - The J1 rows with a sync after each write (`WriteSequential`, `WriteRandom`, `OverwriteSequential`
   and `OverwriteRandom`, `-sync`) time steady-state Syncs on a warmed stream: before the timer, one
   write and `Sync` of a file no writer uses takes the stream's first segment, and the pool's refill
@@ -212,53 +248,44 @@ Notes on what a row measures:
   `BenchmarkJ1_WriteSequential` keeps its one stream and its name so the recorded history stays
   comparable.
 - The mixed-durability row has no raw twin and no target: it is judged on its own, by its
-  `p99-sync-write-µs` against the same box's earlier runs.
+  `p99-sync-write-µs` against the same box's earlier runs. The over-capacity, sync-bound and
+  idle-seal rows likewise have no raw twin and are judged on their own metrics.
 - A journal is opened with its content spares, headroom and repack reserve at full size before
   the timer starts.
 
 Do not quote a figure of this suite as the device's speed: its bursts are short and run on a
 fresh journal, so they report a warm-cache rate. The large-file row's stream is long enough to
-pass the cache, but its MB/s still averages the whole stream, cache-absorbed start included.
+pass the cache: its MB/s averages the whole stream, cache-absorbed start included, and
+`MB/s-after-cache` is the second-half rate.
 
 To add a result: copy the box's field table (commit, CPU and memory, device and its raw figures,
 operating system and kernel, filesystem and mount options, sync bound) from the `bench.txt` box
 lines into the box's heading below, then each row's figures beside its raw twin, as RFC 1 §9.6
 asks ("each result also records the device's raw figures, the filesystem and mount options").
-The first runs on the dedicated host are recorded below; the open rows remain tracked by
-issue #6611.
+The first runs on the dedicated host are recorded below, followed by the scheduled fulls'
+trend.
 
-## What the suite does not yet measure (open)
+## RFC 1 §9.6's method rows
 
-RFC 1 §9.6's method asks for more than these rows give. Each item below is OPEN, owned by issue
-#6611 and the deferral list of the epic 12 plan, and comes back when a row that measures it is
-built:
+All of RFC 1 §9.6's method rows are carried by built rows: create and overwrite are reported
+apart by the overwrite rows, with the create rows drawing each block once (the Notes above);
+the index sizes between 10^3 and 10^6 by J3's point per decade at the full sizes; the 256 MiB
+mixed stream of RFC 1 §9.6's J1 by the mixed case, which streams it as the RFC sets it, rolls
+beside the small writer included; submission and completion latency apart by
+`p99-complete-µs` on every sync row and on `BenchmarkJ1_OverCapacity`, with the RFC method
+defining the two; the rate after the device's write cache by `MB/s-after-cache` on the
+large-file row and its raw twin; and more data than the journal holds by
+`BenchmarkJ1_OverCapacity`. The cold-page write rows, the clean-Sync row, the multi-stream
+random and overwrite rows, the copy-excluded `WriteAt` p99 rows, the `Stats` rows, the
+sync-bound row and the idle-seal row are built in the same bench set and selected by the
+scheduled runs.
 
-- Write-cache exhaustion, and the rate after it. The large-file row's span is far past any write
-  cache, but its MB/s averages the whole stream, cache-absorbed start included, so the rate with
-  the cache exhausted is still unreported.
-- More data than the journal holds. No row reaches it: the bench journal sets no capacity
-  maximum, so no write is ever refused for the journal's own limit, and nothing in a row
-  offloads, releases or repacks, so the data one run writes simply grows. What the large-file
-  row does time in is the spare refusals of its rolls, `p99-write-waited-µs` and
-  `spare-refusals/iter`; a run past a capacity needs a journal opened with one, which no row
-  here is.
-- Submission and completion latency reported apart.
-
-Three method items are carried by built rows, recorded in the dedicated host's two fulls
-below and carried forward by the scheduled ones: create and overwrite are reported apart by the overwrite rows, with the create rows
-drawing each block once (the Notes above); the index sizes between 10^3 and 10^6 by J3's
-point per decade at the full sizes; and the 256 MiB mixed stream of RFC 1 §9.6's J1 by the
-mixed case, which streams it as the RFC sets it, rolls beside the small writer included
-(the Notes' sizes bullet). The cold-page write rows, the clean-Sync row, the multi-stream random
-and overwrite rows, the copy-excluded `WriteAt` p99 rows and the `Stats` rows are built in the same
-bench set and selected by the scheduled runs; the cold-page write rows' reference-host figures are
-recorded below.
-
-Of the keep-or-change decisions, only the segment cap has a row that exercises it — the
-large-file row's sustained rolls; the sync bound and the idle seal wait for theirs (the table
-below marks both). Two recorded fulls name the cap's question, and the scheduled twice-weekly
-fulls accumulate the trend that decides it. The comparison is by hand for now: the runs' ten
-count medians and this doc carry what each table holds.
+Of the keep-or-change decisions, all three constants now have rows that exercise them: the
+segment cap by the large-file row's sustained rolls, the sync bound by
+`BenchmarkJ1_SyncBound`, and the idle seal by `BenchmarkJ1_IdleSeal`. The scheduled
+twice-weekly fulls accumulate the segment-cap trend, and the decisions are recorded in the
+table below. The comparison is by hand for now: the runs' ten count medians and this doc
+carry what each table holds.
 
 Today's values, from `pkg/journal/internal/core/limits.go` and `config.go`:
 
@@ -362,17 +389,30 @@ and J2's 1-file fraction went from 16 to 81% while the other J2 rows moved less 
 `#6511` (an opening spare held until the first stream rolls) predicts, but the trend over more
 fulls still decides. The synced rows swing most between runs and are the last to read.
 
-Keep-or-change decision for each constant, with the evidence. Two recorded runs under a
-device whose raw probe moved 2.2x between them cannot decide anything; what they do is name the
-cap's question, and the by-hand pair against the reference fulls at `7e3505d0e` and later —
-which carry `#6473` and `#6511` on this host, `#6472` a Linux no-op — is the trend's first
-entry:
+### Scheduled fulls after the reference
+
+The host's full folders hold five fulls after the two recorded above. Each figure is the
+large-file row's median of its run's ten counts against its raw twin; a run without a `done`
+marker failed or timed out after its J1 rows, and only its large-file row is recorded here.
+The device's own 4 KiB overwrite-flush p50 moves with the device's state and sits beside each.
+
+| Full run | Commit | Done | Device probe p50 | J1 large MB/s | Raw twin MB/s | Fraction | Refusals/iter | Wait ms/iter | p99-waited µs |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `20261201T073546Z-854a4449dd39` | `v0.36.0-1990-g854a4449d` | yes | 2.96 ms | 475 | 773 | 61% | 0 | 0 | 522.3 |
+| `20261204T073004Z-87a687a2fe2a` | `v0.36.0-2216-g87a687a2f` | yes | 1.41 ms | 306 | 854 | 36% | 0 | 0 | 523.0 |
+| `20261208T073002Z-e7aceb3e31aa` | `v0.36.0-2356-ge7aceb3e3` | no: J7 failed | 2.66 ms | 374 | 791 | 47% | 0 | 0 | 525.2 |
+| `20261215T073005Z-6595776c6b58` | `v0.36.0-2637-g6595776c6` | no: stopped at J6 | 1.38 ms | 852 | 867 | 98% | 1.0 | 33.1 | 403.9 |
+| `20261218T073012Z-0adbf6ca2dce` | `v0.36.0-2781-g0adbf6ca2` | no: timed out after 5 h | 1.38 ms | 874 | 893 | 98% | 0.5 | 1.2 | 403.2 |
+
+Keep-or-change decision for each constant, with the evidence. The first two fulls moved the
+device's raw probe 2.2× between them and cannot decide anything; the scheduled fulls after
+them accumulate the trend, read below as medians of each run's ten counts:
 
 | Constant | Today | Decision | Evidence |
 | --- | --- | --- | --- |
-| Segment cap | 256 MiB | open: the trend decides | the large-file row: 104.5 refusals over the ~120 rolls of a 30 GiB stream, at 25% of a flattering twin (the Notes) — the refusals are 0.34% of the calls, out of p99 reach, so the waited p99 cannot see the waits and a max-waited or per-iteration wait total is the figure the cap's decision needs; whether a smaller cap (cheaper spares, more rolls) or a bigger one trades better is what the twice-weekly fulls accumulate |
-| Sync bound | 1 s | open: not exercised | the bound times records that wait by their own accord, when no Sync names their file (limits.go); the mixed row's 522 ms is an explicit Sync's latency, which the bound does not govern, and no row measures the timer's own cost yet |
-| Idle seal | 30 s, 16 MiB | open: not exercised | no row waits out a 30 s idle segment; nothing in this run bears on it |
+| Segment cap | 256 MiB | **keep** | The scheduled fulls' large-file trend above: the Dec 15 and Dec 18 fulls run 852 and 874 MB/s against raw twins of 867 and 893 (98% of the twin), with 1.0 and 0.5 spare refusals per 30 GiB stream — half to one per ~120 rolls, 0.003% of the 30,720 calls, so the waited p99 (403.9 / 403.2 µs) still rounds the plain p99 (400.4 / 400.0 µs) and `spare-wait-ms/iter` is the figure that sees the waits: 33.1 and 1.2 ms per iteration. The earlier fulls had 0 refusals but ran at 36–61% of the twin before the December seal and spare changes; no run shows the 256 MiB cap's rolls or spares holding the stream back, so a smaller cap's more frequent rolls or a larger cap's costlier spares are not indicated. |
+| Sync bound | 1 s | **keep** | `BenchmarkJ1_SyncBound` on the reference host (full scale, ten counts, 2026-12-21, commit `ebfe8bc`): a 1 MiB write with no `Sync` named was unsynced at `WriteAt` return and durable 1019.5 ms later (`durable-wait-ms`), with the timer-issued sync itself taking 19.34 ms (`timer-sync-ms`), one timer sync per iteration. The bound holds and its flush is a small fraction of the bound; a per-share sync-on-request mode is not indicated. |
+| Idle seal | 30 s, 16 MiB | **keep** | `BenchmarkJ1_IdleSeal` on the reference host (full scale, ten counts, 2026-12-21, commit `ebfe8bc`): a 17 MiB active segment with no appends sealed 30028 ms after its last write (`idle-seal-ms`), one sealed segment per iteration, with no seal before the age. The row shows the idle seal firing at its age with one seal per idle tail; RFC 28 §3.1's costs (J6's open scan and a trickle workload's footer writes) remain the overturn conditions. |
 
 J1 across stream counts — a by-hand run of 2026-11-28, ten counts of
 `BenchmarkJ1_WriteSequentialStreams1/4/16`, `RawSequentialOneFile` and `RawSequential` only,
@@ -427,6 +467,20 @@ the resident rate, at 64 KiB 51% and 29%, and at 1 MiB 40% and 22%, with the 16-
 rising to 5.3 ms and 18.9 ms at 64 KiB and 1 MiB for 16 writers. `BenchmarkRawColdPages` is the
 one-file raw twin with and without the 104-byte record head, resident and evicted; it and the
 other new rows are selected by the scheduled full and small runs that record their figures next.
+
+The remaining §9.6 rows — the after-cache rate and the three new rows — ran by hand on the
+reference host on 2026-12-21: commit `ebfe8bc`, full scale, ten counts of one iteration each,
+through the host's queue under its run lock (`go test -count=10 -benchtime=1x -tags=journal_conformance,journal_bench -run '^$' -bench '^Benchmark(J1_OverCapacity|J1_SyncBound|J1_IdleSeal|J1_LargeSequential|RawLargeSequential)$' ./pkg/journal/conformance/`). Its box
+lines: AMD Ryzen 7 PRO 8700GE, 64 GB; Linux 7.0.0-48-generic, amd64; ext4 on `/dev/md2`,
+`rw,relatime`; sync bound 1 s; segment cap 256 MiB; device-raw 4 KiB overwrite-flush
+p50 1.376 ms, p99 1.749 ms.
+
+| Row | Result |
+| --- | --- |
+| J1 large sequential, 30 GiB | 804 MB/s whole stream, 827 MB/s after cache; p99-write 401 µs, p99-waited 405 µs, 1.0 spare-refusal/iter, 18.8 spare-wait-ms/iter. `RawLargeSequential`: 848 MB/s whole stream, 524 MB/s after cache, p99-write 10.7 ms |
+| J1 over capacity | 465 MB/s; p99-write 168 µs, p99-complete 7.17 ms; 4.0 journal-refusals/iter, 0 spare-refusals/iter, 661 reclaim-ms/iter |
+| J1 sync bound | durable-wait-ms 1019.5, timer-sync-ms 19.34, timer-syncs/iter 1 |
+| J1 idle seal | idle-seal-ms 30028, sealed-segments/iter 1 |
 
 ## Davide's MacBook
 

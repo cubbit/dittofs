@@ -1096,11 +1096,10 @@ threshold stays open: sealing it would cost a footer and a new segment every
 30 s for a trickle of writes, and scanning it costs little.
 
 > decision: the 30 s idle time is a constant of the implementation and, like the default
-> of `journal.idle_seal_bytes`, unmeasured: long enough that a stream taking
-> steady writes never seals early, short enough that an idle tail is usually
-> catalogued before a restart. Overturned by J6 showing active-segment scans
-> dominating time to first read, or by a trickle workload whose early seals
-> show up in footer writes.
+> of `journal.idle_seal_bytes`, kept by the reference-host idle-seal row: an active
+> segment past the threshold seals 30 s after its last append, one seal per idle tail.
+> Overturned by J6 showing active-segment scans dominating time to first read, or by a
+> trickle workload whose early seals show up in footer writes.
 
 **Recovery does not trust a tail it cannot prove synced.** After the process
 died but the host did not, records written and never synced are still in the
@@ -2371,8 +2370,9 @@ benchmarks.
 4. **Journal shape** ([§2.6](#2.6%20Segments%20or%20staging%20files%2C%20chosen%20by%20benchmark)). Segments or one staging file per dirty slice,
    decided by J9.
 5. **Idle seal** ([§3.1](#3.1%20Rebuilding)). The 30 s idle time and `journal.idle_seal_bytes`
-   (proposal: 16 MiB) are unmeasured against recovery time at open and against
-   a trickle workload's footer writes.
+   (proposal: 16 MiB) are kept by the reference-host idle-seal row; their trade against
+   recovery time at open and against a trickle workload's footer writes is still
+   unmeasured.
 
 ---
 

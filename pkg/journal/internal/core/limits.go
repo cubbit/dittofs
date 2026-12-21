@@ -5,8 +5,8 @@ import "time"
 // The journal's fixed values: constants of the implementation, not settings,
 // and not part of the public API, so changing one breaks no caller.
 //
-// decision: each is the value the journal's design proposes, and none is
-// measured yet; changing one changes the implementation, not a deployment.
+// decision: each is the value the journal's design proposes; changing one
+// changes the implementation, not a deployment.
 const (
 	// SegmentCap is the size of a segment, in bytes.
 	//

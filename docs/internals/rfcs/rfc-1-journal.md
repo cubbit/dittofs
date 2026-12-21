@@ -3773,9 +3773,10 @@ the whole-stream average; state each row's queue depth; repeat J1 with more data
 than the journal holds — a journal whose `MaxBytes` is below the data written,
 its offloaded content released and repacked as the engine does at capacity —
 reporting submission and completion latency apart: submission latency is the
-`WriteAt` call's return, and completion latency is the return of the `Sync`
-that proves the write durable, timed on one writer per stream where that sync
-covers the writer's own record; report create and overwrite separately; time
+`WriteAt` call's duration through its return, and completion latency is the
+time from that call's start through the return of the `Sync` that proves the
+write durable, timed on one writer per stream where that sync covers the
+writer's own record; report create and overwrite separately; time
 J1's rows with a `Sync` after each write on a warmed
 stream, its first segment taken and the spare pool refilled before the timer, as the raw run's
 own preparation is untimed. Each result also records the device's raw
