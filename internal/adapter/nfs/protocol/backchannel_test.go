@@ -696,9 +696,8 @@ func TestFreedSlotCarriesNothingWhereTheChannelCannotSend(t *testing.T) {
 }
 
 // A session's end carries its held calls with those the client carries
-// already, oldest first by their first sending, and no more than the ended
-// channel's slot count, the oldest dropped past it.
-func TestCarriedCallsOldestFirstWithinTheSlotCount(t *testing.T) {
+// already, oldest first by their first sending.
+func TestCarriedCallsOldestFirst(t *testing.T) {
 	clk := &fakeClock{}
 	ended := NewBackChannel(SessionID{5}, 1, 0x40000000, 0, nil, 2, clk)
 	one := &core.Conn{}
@@ -730,8 +729,8 @@ func TestCarriedCallsOldestFirstWithinTheSlotCount(t *testing.T) {
 		got = append(got, c.op.Recall.Stateid.Other[0])
 	}
 
-	// First sent at 10 s, 20 s and 15 s: two slots keep 15 s then 20 s.
-	if want := []byte{3, 2}; !bytes.Equal(got, want) {
+	// First sent at 10 s, 20 s and 15 s.
+	if want := []byte{1, 3, 2}; !bytes.Equal(got, want) {
 		t.Errorf("the client carries recalls %v, want %v", got, want)
 	}
 }
@@ -782,101 +781,67 @@ func TestCarryOfASmallChannelKeepsWhatTheClientCarried(t *testing.T) {
 	}
 }
 
+// recalls is a carried CB_RECALL for each id, first sent id seconds after
+// the clock's start.
+func recalls(ids ...byte) []carriedCall {
+	out := make([]carriedCall, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, carriedCall{op: recallOf(id), first: time.Duration(id) * time.Second})
+	}
+
+	return out
+}
+
+// carriedIDs is the id of each CB_RECALL l carries, in the list's order.
+func carriedIDs(l *carryList) []byte {
+	l.mu.Lock()
+
+	defer l.mu.Unlock()
+
+	var out []byte
+	for _, c := range l.calls {
+		out = append(out, c.op.Recall.Stateid.Other[0])
+	}
+
+	return out
+}
+
 // A call past the bound still drops the oldest, within its deadline: the
-// bound is one channel's slots, not every call a client's sessions held.
+// bound is what the largest channel's end can hand over, endCallsPerSlot
+// calls per slot, not every call a client's sessions held.
 func TestCarryPastTheLargestChannelDropsTheOldest(t *testing.T) {
-	clk := &fakeClock{}
-	big := NewBackChannel(SessionID{5}, 1, 0x40000000, 0, nil, 2, clk)
-	small := NewBackChannel(SessionID{6}, 1, 0x40000000, 0, nil, 1, clk)
-	bigConn, smallConn := &core.Conn{}, &core.Conn{}
+	const slots = 2
 
-	if big.Bind(bigConn, new(Bound)) != nil || small.Bind(smallConn, new(Bound)) != nil {
-		t.Fatal("Bind of the connection's state said no")
-	}
+	var l carryList
 
-	for id := range byte(2) {
-		clk.advance(1 * time.Second)
+	l.add(slots, recalls(1, 2, 3, 4, 5, 6)...)
+	l.add(1, recalls(7)...)
 
-		if err := big.Send(context.Background(), []cb.Argop{recallOf(id + 1)}); err != nil {
-			t.Fatalf("Send %d answered %v, want it sent", id+1, err)
-		}
-	}
-
-	clk.advance(1 * time.Second)
-
-	if err := small.Send(context.Background(), []cb.Argop{recallOf(3)}); err != nil {
-		t.Fatalf("Send 3 answered %v, want it sent", err)
-	}
-
-	big.Unbind(bigConn)
-	small.Unbind(smallConn)
-
-	lim := new(limiter)
-	s := new(Sessions)
-
-	s.carryLocked(0, lim, big)
-	s.carryLocked(0, lim, small)
-
-	var got []byte
-	for _, c := range lim.carried.calls {
-		got = append(got, c.op.Recall.Stateid.Other[0])
-	}
-
-	if want := []byte{2, 3}; !bytes.Equal(got, want) {
-		t.Errorf("the client carries recalls %v, want %v", got, want)
+	if got, want := carriedIDs(&l), []byte{2, 3, 4, 5, 6, 7}; !bytes.Equal(got, want) {
+		t.Errorf("the client carries recalls %v, want %v: %d calls of a %d-slot channel's end",
+			got, want, endCallsPerSlot*slots, slots)
 	}
 }
 
 // The room that admitted the carried calls lasts only while the list holds
 // any: a four-slot channel's calls go, and two one-slot channels' calls then
-// meet a bound of one slot, not the four of a channel long gone.
+// meet the bound of one slot's end, not the four of a channel long gone.
 func TestCarriedRoomEndsWithTheCallsItAdmitted(t *testing.T) {
-	clk := &fakeClock{}
-	lim := new(limiter)
-	s := new(Sessions)
+	var l carryList
 
-	ends := []struct {
-		slots uint32
-		id    byte
-	}{{4, 1}, {1, 2}, {1, 3}}
+	l.add(4, recalls(1)...)
 
-	for i, e := range ends {
-		bc := NewBackChannel(SessionID{byte(10 + i)}, 1, 0x40000000, 0, nil, e.slots, clk)
-		conn := &core.Conn{}
+	// The four-slot channel's call is spent, as a send would.
+	l.mu.Lock()
+	l.calls = nil
+	l.mu.Unlock()
 
-		if bc.Bind(conn, new(Bound)) != nil {
-			t.Fatal("Bind of the connection's state said no")
-		}
+	l.add(1, recalls(2, 3, 4)...)
+	l.add(1, recalls(5)...)
 
-		clk.advance(1 * time.Second)
-
-		if err := bc.Send(context.Background(), []cb.Argop{recallOf(e.id)}); err != nil {
-			t.Fatalf("Send %d answered %v, want it sent", e.id, err)
-		}
-
-		bc.Unbind(conn)
-
-		if i == 0 {
-			s.carryLocked(0, lim, bc)
-
-			// The four-slot channel's call is spent, as a send would.
-			lim.carried.mu.Lock()
-			lim.carried.calls = nil
-			lim.carried.mu.Unlock()
-
-			continue
-		}
-
-		s.carryLocked(0, lim, bc)
-	}
-
-	var got []byte
-	for _, c := range lim.carried.calls {
-		got = append(got, c.op.Recall.Stateid.Other[0])
-	}
-
-	if want := []byte{3}; !bytes.Equal(got, want) {
-		t.Errorf("the client carries recalls %v, want %v", got, want)
+	if got, want := carriedIDs(&l), []byte{3, 4, 5}; !bytes.Equal(got, want) {
+		t.Errorf("the client carries recalls %v, want %v: one slot's end hands over %d",
+			got, want, endCallsPerSlot)
 	}
 }
 
@@ -1020,10 +985,10 @@ func TestSilentChannelResendsNoHeldCall(t *testing.T) {
 // silent, and carries the call, with its first sending's reading, for the
 // client's next back channel to send: nothing is sent on this one again, a
 // call already carried included (RFC 8881 sections 2.10.6.2 and 18.46.3).
-// The carried list keeps at most the channel's slot count, the oldest
-// dropped. Catches the recall freed and lost, a freed slot handing a carried
+// The carried list keeps at most what the channel's end can hand over,
+// endCallsPerSlot calls per slot, the oldest dropped. Catches the recall freed and lost, a freed slot handing a carried
 // call to the faulted channel, the connection left routing the answered XID,
-// the carried list growing past the slot count, and the carried call's first
+// the carried list growing past that bound, and the carried call's first
 // sending's reading replaced by the answer's.
 func TestSessionErrorCarriesTheCall(t *testing.T) {
 	answer := carriedCall{op: recallOf(1), first: 5 * time.Second}
@@ -1045,8 +1010,11 @@ func TestSessionErrorCarriesTheCall(t *testing.T) {
 		},
 		"carried list already full": {
 			wire.NFS4ErrBadSession,
-			[]byte{7, 8},
-			[]carriedCall{{op: recallOf(8)}, answer},
+			[]byte{7, 8, 9, 10, 11, 12},
+			[]carriedCall{
+				{op: recallOf(8)}, {op: recallOf(9)}, {op: recallOf(10)},
+				{op: recallOf(11)}, {op: recallOf(12)}, answer,
+			},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1230,5 +1198,183 @@ func TestDestroyCarriesARecallInFlightToTheNextBackChannel(t *testing.T) {
 
 	if got := onSlot(next.Back, 0); got != 1 {
 		t.Errorf("the new session's slot 0 holds recall %d, want 1: the recall left unanswered on the destroyed session is sent again", got)
+	}
+}
+
+// slotXID is the XID of the call on slot idx of b.
+func slotXID(t *testing.T, b *BackChannel, idx int) uint32 {
+	t.Helper()
+
+	b.mu.Lock()
+
+	defer b.mu.Unlock()
+
+	e := b.tab[idx].call
+	if e == nil {
+		t.Fatalf("slot %d holds no call", idx)
+	}
+
+	return e.xid
+}
+
+// refuse has the client refuse the call on slot idx of b at the RPC level,
+// SYSTEM_ERR, on the connection c.
+func refuse(t *testing.T, b *BackChannel, c *core.Conn, idx int) {
+	t.Helper()
+
+	xid := slotXID(t, b, idx)
+	if !b.Reply(c, wire.Reply{XID: xid, Stat: wire.AcceptSystemErr}) {
+		t.Fatalf("Reply found no call under XID %d", xid)
+	}
+}
+
+// sortedCarried is the id of each CB_RECALL l carries, in ascending order.
+func sortedCarried(l *carryList) []byte {
+	ids := carriedIDs(l)
+	slices.Sort(ids)
+
+	return ids
+}
+
+// Every call a one-slot channel's end hands over is carried: a recall the
+// client refused at the RPC level, the recall that took its freed slot and is
+// in flight, and a recall the client answered NFS4ERR_DELAY, held to send
+// again. Each is one the client still has to return the delegation for (RFC
+// 8881 section 18.37.3), and a carried call dropped is never sent again.
+func TestDestroyCarriesEveryCallOfTheSessionsEnd(t *testing.T) {
+	for name, row := range map[string]struct {
+		delayed bool
+		want    []byte
+	}{
+		"refused and in flight":            {false, []byte{1, 2}},
+		"refused, in flight and overtaken": {true, []byte{1, 2, 3}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reg, _ := registry(t, 1<<20)
+			sess := mustCreate(t, reg, 7, Spec{
+				Fore:     ask(1, 4<<10, 0, 1),
+				Back:     ask(1, 4<<10, 0, 1),
+				Callback: sysCallback(),
+			})
+
+			one := &core.Conn{}
+			if err := sess.Back.Bind(one, new(Bound)); err != nil {
+				t.Fatalf("Bind answered %v, want nil", err)
+			}
+
+			if row.delayed {
+				if err := sess.Back.Send(context.Background(), []cb.Argop{recallOf(3)}); err != nil {
+					t.Fatalf("Send 3 answered %v, want it sent", err)
+				}
+
+				reply := answered(t, sess.Back, slotXID(t, sess.Back, 0), 0, 0, 0)
+				res := cb.CompoundRes{}
+				if _, err := res.DecodeWire(reply.Body, cb.Vers); err != nil {
+					t.Fatalf("decoding the answer: %v", err)
+				}
+
+				res.Res = append(res.Res, cb.Resop{Op: cb.OpRecall, Recall: cb.StatusRes{Status: wire.NFS4ErrDelay}})
+
+				var buf resources.Buf
+				if err := res.EncodeWire(cb.Vers, &buf); err != nil {
+					t.Fatalf("encoding the answer: %v", err)
+				}
+
+				reply.Body = buf.B
+				if !sess.Back.Reply(one, reply) {
+					t.Fatalf("Reply found no call under XID %d", reply.XID)
+				}
+
+				if got := len(sess.Back.Overtaken()); got != 1 {
+					t.Fatalf("the channel holds %d overtaken recalls, want 1", got)
+				}
+			}
+
+			if err := sess.Back.Send(context.Background(), []cb.Argop{recallOf(1)}); err != nil {
+				t.Fatalf("Send 1 answered %v, want it sent", err)
+			}
+
+			refuse(t, sess.Back, one, 0)
+
+			if err := sess.Back.Send(context.Background(), []cb.Argop{recallOf(2)}); err != nil {
+				t.Fatalf("Send 2 answered %v, want it sent", err)
+			}
+
+			reg.Destroy(context.Background(), sess.ID)
+
+			if got := sortedCarried(&sess.lim.carried); !bytes.Equal(got, row.want) {
+				t.Errorf("the client carries recalls %v, want %v", got, row.want)
+			}
+		})
+	}
+}
+
+// A recall the client carries already, taken by the slot its refusal of
+// another recall frees, and that refused recall are both carried by the
+// session's end, whichever of the refusal and the end comes first, as a
+// connection's records are served concurrently: the list the slot emptied
+// keeps both, not one slot's worth.
+func TestDestroyCarriesARefusedRecallBesideACarriedOne(t *testing.T) {
+	for name, refuseFirst := range map[string]bool{
+		"refusal before the end": true,
+		"end before the refusal": false,
+	} {
+		t.Run(name, func(t *testing.T) {
+			reg, _ := registry(t, 1<<20)
+			small := mustCreate(t, reg, 7, Spec{
+				Fore:     ask(1, 4<<10, 0, 1),
+				Back:     ask(1, 4<<10, 0, 1),
+				Callback: sysCallback(),
+			})
+
+			one := &core.Conn{}
+			if err := small.Back.Bind(one, new(Bound)); err != nil {
+				t.Fatalf("Bind answered %v, want nil", err)
+			}
+
+			if err := small.Back.Send(context.Background(), []cb.Argop{recallOf(1)}); err != nil {
+				t.Fatalf("Send 1 answered %v, want it sent", err)
+			}
+
+			// A four-slot session's end leaves recall 9 carried: the one-slot
+			// channel, its slot busy, cannot take it yet.
+			big := mustCreate(t, reg, 7, Spec{
+				Fore:     ask(1, 4<<10, 0, 1),
+				Back:     ask(4, 4<<10, 0, 1),
+				Callback: sysCallback(),
+			})
+			if err := big.Back.Bind(&core.Conn{}, new(Bound)); err != nil {
+				t.Fatalf("Bind answered %v, want nil", err)
+			}
+
+			if err := big.Back.Send(context.Background(), []cb.Argop{recallOf(9)}); err != nil {
+				t.Fatalf("Send 9 answered %v, want it sent", err)
+			}
+
+			reg.Destroy(context.Background(), big.ID)
+
+			if got, want := carriedIDs(&small.lim.carried), []byte{9}; !bytes.Equal(got, want) {
+				t.Fatalf("the client carries recalls %v, want %v before the one-slot session's end", got, want)
+			}
+
+			xid := slotXID(t, small.Back, 0)
+			if refuseFirst {
+				refuse(t, small.Back, one, 0)
+
+				if got := onSlot(small.Back, 0); got != 9 {
+					t.Fatalf("the freed slot holds recall %d, want the carried 9", got)
+				}
+			}
+
+			reg.Destroy(context.Background(), small.ID)
+
+			if !refuseFirst && small.Back.Reply(one, wire.Reply{XID: xid, Stat: wire.AcceptSystemErr}) {
+				t.Error("the ended channel applied a refusal under the XID its end forgot")
+			}
+
+			if got, want := sortedCarried(&small.lim.carried), []byte{1, 9}; !bytes.Equal(got, want) {
+				t.Errorf("the client carries recalls %v, want %v", got, want)
+			}
+		})
 	}
 }

@@ -140,15 +140,18 @@ func (s *Sessions) Destroy(ctx context.Context, id SessionID) (last bool) {
 // client's limiter, oldest first, then sends what lim carries. The caller
 // holds the client's back-channel lock.
 //
-// decision: the limiter carries at most as many calls as the largest slot
-// count of the channels that put calls on it while it held any, the bound on
-// one channel's calls, dropping the oldest past it, and keeps them past the
-// session that held them, until each one's deadline or the client's end. A
-// small channel's end so keeps the calls a larger one's admitted, but a
-// further call past that bound still drops the oldest, within its deadline,
-// and the service then revokes that recall's delegation despite a live back
-// channel. Overturned if a client is seen ending sessions faster than its
-// calls' deadline with more calls held than one channel's slots.
+// decision: the limiter carries at most as many calls as the end of the
+// largest channel that put calls on it while it held any can hand over,
+// endCallsPerSlot per slot: the calls refused at the RPC level, those in
+// flight and the overtaken recalls, each kept to one per slot. So a session
+// whose end finds no other end's calls carried, a freed slot having just
+// taken the last of them included, has every call it hands over kept. They
+// are kept past the session that held them, until each one's deadline or the
+// client's end. The calls of several ends past that bound still drop the
+// oldest, within its deadline, and the service then revokes that recall's
+// delegation despite a live back channel. Overturned if a client is seen
+// ending sessions faster than its calls' deadline with more calls held than
+// one channel's end hands over.
 func (s *Sessions) carryLocked(cl vfs.ClientID, lim *limiter, ended *BackChannel) {
 	lim.carried.add(len(ended.tab), ended.heldLocked()...)
 
