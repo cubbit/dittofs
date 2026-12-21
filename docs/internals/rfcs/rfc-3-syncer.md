@@ -705,7 +705,8 @@ Both return a stream of chunks, and:
 The syncer's **`Close`** stops accepting work and returns once every transfer in
 flight has ended, which [§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports) bounds, every probe loop has stopped and every
 `Unregister` under way has returned. `Unregister` returns once the store's
-cancelled probe has, so its caller holds no lock the store's `Health` may take. `Flow.Close` refuses the flow's queued
+cancelled probe has returned, so its caller holds no lock the store's `Health`
+may take. `Flow.Close` refuses the flow's queued
 transfers with an error and lets its running ones finish; callers from other
 flows joined to one of its fetches are detached, not failed ([§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch)). A call
 after either **MUST** fail. A store removed from the configuration — a backup

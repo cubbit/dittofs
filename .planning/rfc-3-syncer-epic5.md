@@ -335,11 +335,11 @@ the counters T5.5 keeps as E3's D11 does.
   after the interval, up to four probes run in turn before a shared key is refused: at most one
   own probe in flight (D3), the pair, and D2's check probe. Probes that fail at once take four
   round trips; probes that hang take a bound each, so one interval plus four bounds. A zero key
-  has no check probe. A probe sent after a cancelled call returns gets its own bound, so the wait
-  before it never cuts off a prompt answer. A backend that ignores `ctx` and answers just inside
-  each wait can then take two bounds per probe after the first, so a direction turns within one
-  interval plus five bounds, or seven on a shared key behind an own probe, once own probes are
-  sent (the user's decision of 2026-12-21; RFC 3 §8.5 says so). Prior art: none found.
+  has no check probe. Each probe sent once a cancelled call has returned gets its own bound, so
+  the wait before it never cuts off a prompt answer. A backend that ignores `ctx` and answers just
+  inside each wait can then take two bounds per probe after the first, so a direction turns within
+  one interval plus five bounds, or seven on a shared key behind an own probe of D3 (the user's
+  decision of 2026-12-21; RFC 3 §8.5 says so). Prior art: none found.
 - **D5, the second probe of a pair is sent at once.** After a failed probe while healthy, and
   after a first pass while unhealthy, the next probe is sent at once; after anything else, an
   interval later. That is RFC 3 §2.8's "after a failed probe, and after a first success while
@@ -748,8 +748,9 @@ wait for probes to end at shutdown and at `Unregister`.
     and plus four bounds when they hang" (T5.2). The user accepted "three bounds" on 2026-11-26,
     which missed the check probe, and then four. §2.8's "a dead or recovered store is
     still seen within about one interval" reads "within §8.5's bounds" in the same amendment, so
-    the two sections agree (T5.2, the user's decision of 2026-11-26). On 2026-12-21 the user added the corner of D4, a backend that
-    ignores cancellation: plus five bounds, or seven on a shared key behind an own probe.
+    the two sections agree (T5.2, the user's decision of 2026-11-26). On 2026-12-21 the user
+    added D4's corner, a backend that ignores cancellation: plus five bounds, or seven on a shared
+    key behind an own probe.
   - The cause of a shared turn found to be the store's own, decided by the user on 2026-12-16.
     §2.8 and RFC 3 S26 read that such a direction takes the own probe's error as its cause,
     keeping *n* and its backoff (T5.1).
