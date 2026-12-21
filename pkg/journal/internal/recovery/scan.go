@@ -943,6 +943,11 @@ func rebuildIndex(ctx context.Context, rd *reader, identity core.JournalID, own 
 				return rebuilt{}, kindResults{}, tails{}, ferr
 			}
 		}
+		// UnreadRecords are noted after the segment's readable records. The
+		// feed's bookkeeping is order-independent: notes sort by sequence at
+		// replay, segment lists collect per segment, withheld numbers fold by
+		// max, and ks.forget is folded before this loop; an unfed record
+		// applies no effect, so the position changes no rule.
 		for _, rec := range sc.UnreadRecords {
 			if ferr := filter.feed(rec, nil); ferr != nil {
 				return rebuilt{}, kindResults{}, tails{}, ferr

@@ -36,17 +36,6 @@ type faultRule struct {
 // NewFaults returns an empty fault layer.
 func NewFaults() *Faults { return &Faults{} }
 
-// Fail adds a rule that fails every call of op on files matching name.
-func (f *Faults) Fail(op, name string, err error) int {
-	return f.add(faultRule{op: op, name: name, err: err})
-}
-
-// FailFrom adds a rule that fails matching calls numbered from through
-// from+count-1, or every matching call from from on when count is zero.
-func (f *Faults) FailFrom(op, name string, from, count int, err error) int {
-	return f.add(faultRule{op: op, name: name, from: from, count: count, err: err})
-}
-
 // FailRange adds a rule that fails every call of op on files matching name
 // whose byte range overlaps [off, end).
 func (f *Faults) FailRange(op, name string, off, end int64, err error) int {
@@ -124,8 +113,11 @@ func faultNameMatch(pattern, name string) bool {
 	if sim.Match(pattern, name) {
 		return true
 	}
-	if i := strings.IndexByte(name, '.'); i > 0 {
-		return sim.Match(pattern, name[:i]+".seg")
+	// A spare's open handle keeps its temporary name across the rename, so
+	// match it as the segment it becomes.
+	if strings.HasSuffix(name, ".spare.tmp") {
+		base, _, _ := strings.Cut(name, ".")
+		return sim.Match(pattern, base+".seg")
 	}
 	return false
 }
