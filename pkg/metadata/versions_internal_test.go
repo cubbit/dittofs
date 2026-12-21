@@ -277,3 +277,28 @@ func TestExistenceVersionsPastSizeAndUnfinishedRemoval(t *testing.T) {
 		t.Errorf("runs %+v, want %+v", runs, want)
 	}
 }
+
+// Over each piece the highest version among the records covering it wins,
+// whichever started last: a lower overwrite record starting inside a higher
+// live ref does not take its piece, and two higher records that ended before
+// a piece both leave the sweep before it reads the ref under them.
+func TestVersionRunsTakesTheHighestCoveringRecord(t *testing.T) {
+	const kib = 1 << 10
+	v := entity.VersionOf
+	refs := []entity.ChunkRef{{Offset: 0, Length: 128 * kib, Newest: v(9)}}
+	ovs := []overwrite{
+		{Extent: entity.ExtentOf(16*kib, 32*kib), Version: v(12)},
+		{Extent: entity.ExtentOf(16*kib, 48*kib), Version: v(11)},
+		{Extent: entity.ExtentOf(64*kib, 96*kib), Version: v(7)},
+	}
+	got := versionRuns(entity.ExtentOf(0, 128*kib), nil, refs, ovs, nil, entity.JournalVersion{}, 0)
+	want := []VersionRun{
+		{Offset: 0, Length: 16 * kib, Version: v(9)},
+		{Offset: 16 * kib, Length: 16 * kib, Version: v(12)},
+		{Offset: 32 * kib, Length: 16 * kib, Version: v(11)},
+		{Offset: 48 * kib, Length: 80 * kib, Version: v(9)},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("versionRuns: runs %+v, want %+v", got, want)
+	}
+}

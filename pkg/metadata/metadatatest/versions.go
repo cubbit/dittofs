@@ -12,7 +12,7 @@ import (
 // RFC 6 §10.1's Existence.Versions, one row per record that carries a
 // version — a live ref's newest, an overwrite record, a committed hole, a
 // removal not done, the removal floor — each laid down through the store's
-// own calls. Three rows overlap two sources on one piece, and the higher
+// own calls. Some rows overlap two sources on one piece, and the higher
 // version wins over either source: an overwrite record over an older live
 // ref, a newer live ref over the removal floor, and a newer live ref inside a
 // removal not done.
@@ -68,14 +68,13 @@ func testExistenceVersions(t *testing.T, kvo Opener) {
 	resume := func(f *fs, file entity.File) {
 		f.t.Helper()
 		must(f.t, errOf(f.s.Content().Resume(ctx, f.share.ID, file.ID)))
-		n := 0
-		for _, u := range listed(f, file) {
-			n++
+		us := listed(f, file)
+		for _, u := range us {
 			if !u.Removal.Done {
 				f.t.Fatalf("removal at %d not done after Resume", u.Version.Counter())
 			}
 		}
-		if n == 0 {
+		if len(us) == 0 {
 			f.t.Fatalf("no removal of the file listed after Resume, want its done ones")
 		}
 	}
@@ -173,6 +172,14 @@ func testExistenceVersions(t *testing.T, kvo Opener) {
 				release(f, file.ID, 6)
 			},
 			off: mib, n: -mib,
+		},
+		{
+			name: "read from below 0",
+			lay: func(f *fs, file entity.File) {
+				exist(f, file.ID, write(1, 0, 2*mib))
+			},
+			off: -mib, n: 2 * mib, size: 2 * mib, applied: 1,
+			want: []metadata.VersionRun{{Length: mib, Version: v(1)}},
 		},
 		{
 			name: "read at the size",

@@ -12,15 +12,16 @@ import (
 )
 
 // Versions reports, over [off, off+n) — from 0 at the least, clipped to the
-// file's size when the File exists, and over the whole request when the File
-// is missing and a removal is not done — each run with the highest version metadata records
-// over it: its overwrite record, the covering live ref's newest, a committed
-// hole, a removal not done, or the file's RemovedThrough at and past
-// RemovedFrom. It also returns the file's committed size and applied, in one
-// read, for RFC 8 §2.5's metadata reconcile and RFC 28 §3.3's unnamed-range
-// sweep. The removal floor is at or below applied, since phase 1 sets both in
-// one transaction. A file with no File record and no removal not done is
-// ErrStale, the value every Existence read answers for a missing file.
+// file's size when the File exists, and over the whole request when the
+// File is missing and a removal is not done — each run with the highest
+// version metadata records over it: its overwrite record, the covering live
+// ref's newest, a committed hole, a removal not done, or the file's
+// RemovedThrough at and past RemovedFrom. It also returns the file's
+// committed size and applied, in one read, for RFC 8 §2.5's metadata
+// reconcile and RFC 28 §3.3's unnamed-range sweep. The removal floor is at
+// or below applied, since phase 1 sets both in one transaction. A file with
+// no File record and no removal not done is ErrStale, the value every
+// Existence read answers for a missing file.
 func (e Existence) Versions(ctx context.Context, share entity.ShareID, file entity.FileID, off, n int64) (runs []VersionRun, size int64, applied entity.JournalVersion, err error) {
 	err = e.s.kv.View(ctx, func(r kv.Reader) error {
 		runs, size, applied = nil, 0, entity.JournalVersion{}
@@ -32,14 +33,17 @@ func (e Existence) Versions(ctx context.Context, share entity.ShareID, file enti
 		if err != nil {
 			return err
 		}
-		// A negative off or n names no byte below 0 or before off.
-		req := entity.Extent{Offset: off, Length: n}.Intersect(entity.Extent{Length: entity.EndOfFile})
+		// A negative off or n names no byte below 0 or before off. Clipped
+		// here, not through Intersect, since Extent.End saturates to
+		// EndOfFile for a negative offset.
+		n = max(n, 0)
+		if off < 0 {
+			off, n = 0, max(n+off, 0)
+		}
+		req := entity.Extent{Offset: off, Length: n}
 		if ferr != nil {
 			if len(ms) == 0 {
 				return entity.ErrStale
-			}
-			if req.IsEmpty() {
-				return nil
 			}
 			// The File is gone and a removal is not done: only the removal
 			// bounds what the file held.
@@ -78,8 +82,8 @@ func (e Existence) Versions(ctx context.Context, share entity.ShareID, file enti
 // and past removedFrom. Adjacent pieces of one version merge. Records of one
 // kind can overlap while a removal masks some of them, so every covering
 // record counts, not only the first. It sweeps the pieces in order, holding
-// the records begun and not yet ended in a heap by version, so it costs
-// O(r log r) in the r records rather than a scan of every record per piece.
+// the records begun and not yet ended in a heap by version: O(r log r) in
+// the r records.
 func versionRuns(e entity.Extent, holes []hole, refs []entity.ChunkRef, ovs []overwrite, ms masks, removedThrough entity.JournalVersion, removedFrom int64) []VersionRun {
 	spans := make([]versionSpan, 0, len(holes)+len(refs)+len(ovs)+len(ms))
 	for _, h := range holes {
@@ -96,8 +100,7 @@ func versionRuns(e entity.Extent, holes []hole, refs []entity.ChunkRef, ovs []ov
 	}
 	slices.SortFunc(spans, func(a, b versionSpan) int { return cmp.Compare(a.Offset, b.Offset) })
 
-	cuts := make([]int64, 0, 2*len(spans)+3)
-	cuts = append(cuts, e.Offset, e.End())
+	cuts := []int64{e.Offset, e.End()}
 	cut := func(p int64) {
 		if p > e.Offset && p < e.End() {
 			cuts = append(cuts, p)
