@@ -246,8 +246,8 @@ func TestAReadAsksTheJournalFirst(t *testing.T) {
 	}
 }
 
-// An engine whose shares have no flow reports no remote read class, so a node
-// that offloads nothing exports the read rows it did before reads could fetch.
+// An engine whose shares have no flow counts a read under a local class and
+// reports every read class but remote.
 func TestAnEngineWithNoFlowReportsNoRemoteReads(t *testing.T) {
 	u := newUnit(t)
 	f := u.x.Create(t, "local")
@@ -255,6 +255,9 @@ func TestAnEngineWithNoFlowReportsNoRemoteReads(t *testing.T) {
 		t.Fatalf("Read: %v", err)
 	}
 	reads := u.e.Stats().Reads
+	if reads["journal"]+reads["hole"] != 1 {
+		t.Errorf("reads %v, want the one read counted journal or hole", reads)
+	}
 	got := slices.Sorted(maps.Keys(reads))
 	if want := []string{"corrupt", "hole", "journal", "lost", "unavailable"}; !slices.Equal(got, want) {
 		t.Errorf("read classes %v, want %v: no remote row without a flow", got, want)

@@ -85,8 +85,8 @@ type Stats struct {
 	PendingExistenceOps int64
 	// GroupCommitSplits is engine_group_commit_splits_total.
 	GroupCommitSplits int64
-	// Reads is engine_reads_total by its class label, and ReadSeconds
-	// engine_read_seconds.
+	// Reads is engine_reads_total by its class label, the remote class absent
+	// until a read fetches, and ReadSeconds engine_read_seconds.
 	Reads       map[string]int64
 	ReadSeconds Series
 	// FileStateLockWaits is engine_lock_wait_seconds{area="file_state"}: the

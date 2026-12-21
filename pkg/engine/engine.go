@@ -569,12 +569,14 @@ func (e *Engine) counters(s *Stats, table bindings) {
 	s.Reads = map[string]int64{}
 	for c, name := range readClassNames {
 		n := e.reads.byClass[c].Load()
-		// decision: the remote row shows from its first read, which only a
-		// share with a flow makes, so a node that offloads nothing exports
-		// the rows it did before reads could fetch.
-		if name != "" && (n > 0 || readClass(c) != classRemote) {
-			s.Reads[name] = n
+		// decision: the remote class is reported from its first read, which
+		// only a share with a flow makes, so a node that never fetches exports
+		// no remote row. Report it at 0 from a flow's attach once a dashboard
+		// needs the series before the first fetch.
+		if name == "" || readClass(c) == classRemote && n == 0 {
+			continue
 		}
+		s.Reads[name] = n
 	}
 	s.ReadSeconds = Series{Count: e.reads.count.Load(), Total: time.Duration(e.reads.total.Load())}
 	s.Fetches = map[string]int64{fetchShapeChunks: e.fetches.Load()}
