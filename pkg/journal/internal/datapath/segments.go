@@ -27,8 +27,8 @@ type SegmentRow struct {
 	Suspect bool
 	Unread  []core.SegmentRange
 	// UnreadFiles is the file each of Unread's ranges belongs to, index for
-	// index, zero where the unread set knows none: a record naming no file of
-	// its own (a forget), or a range no header or catalog entry names.
+	// index, zero for a record that names no file of its own: a forget, an
+	// unhold, a reconcile or a reconciled.
 	UnreadFiles []core.FileID
 
 	// Unreclaimed is the part of the segment backing nothing, as selection

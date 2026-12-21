@@ -84,8 +84,9 @@ type unreadRange struct {
 }
 
 // unreadKey names one unread range: its journal, segment and offset. Its
-// length is left out, for the paths that mark a range can know more or less
-// of the record.
+// length and file are left out, for the paths that mark a range can know more
+// or less of the record: a later mark can fill the file in, and keying on it
+// would reset the condition's Since.
 type unreadKey struct {
 	journal journal.JournalID
 	segment journal.SegmentID
@@ -107,14 +108,14 @@ const maxUnreadConditions = 16
 func unreadRangeConditions(segs []journal.SegmentInfo, dir string, id journal.JournalID) []unreadRange {
 	type ranged struct {
 		journal.SegmentRange
-		file journal.FileID // zero when the journal knows none
+		file journal.FileID // all-zero means unknown, as the unread set reads it
 	}
 	var ranges []ranged
 	for _, s := range segs {
 		for i, r := range s.UnreadRanges {
 			r.Segment = s.ID
 			u := ranged{SegmentRange: r}
-			if i < len(s.UnreadFiles) {
+			if i < len(s.UnreadFiles) { // defensive: the journal gives one file per range
 				u.file = s.UnreadFiles[i]
 			}
 			ranges = append(ranges, u)
@@ -132,6 +133,10 @@ func unreadRangeConditions(segs []journal.SegmentInfo, dir string, id journal.Jo
 		if r.Len > 0 {
 			at += fmt.Sprintf(" for %d bytes", r.Len)
 		}
+		// decision: the full file id is shown, as the engine's read errors
+		// already carry it, so an operator can match it to the file's
+		// metadata. Withdraw it if health reaches a viewer who may not learn
+		// file ids.
 		if r.file != (journal.FileID{}) {
 			at += fmt.Sprintf("; file %v", entity.FileID(r.file.Bytes()))
 		}

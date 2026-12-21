@@ -285,9 +285,9 @@ type SegmentInfo struct {
 	UnreadRanges []SegmentRange
 
 	// UnreadFiles is the file each of UnreadRanges belongs to, index for
-	// index: the zero FileID where the journal knows none, as for a record
-	// naming no file of its own (a forget names a share) or a range the open
-	// found with no header or catalog entry naming its record.
+	// index: the zero FileID for a record that names no file of its own — a
+	// forget, an unhold, a reconcile or a reconciled — as the unread set
+	// holds it.
 	UnreadFiles []FileID
 
 	// SyncedThrough is the offset the segment's stream has synced it through
