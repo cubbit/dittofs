@@ -51,6 +51,10 @@ import (
 // meets the no-spare refusal while the pool can be refilled" is stronger than a
 // no-wait pool keeps; the ceiling is stated at Hold.Take.
 //
+// A write whose stream is fresh and another write is opening waits for that
+// opening write to finish before it reserves, so concurrent first writes share
+// the one opening roll and its spare.
+//
 // The version is drawn, and the record appended and published, with the
 // file's append domain held, so the versions of one file are appended in the
 // order they were assigned. The tag is checked again under that domain,
@@ -103,6 +107,16 @@ func (c *Core) WriteAt(ctx context.Context, s *Share, id core.FileID, off int64,
 // write's version is drawn here too, from the reservation, under the file's
 // append domain: the ordering the plain path keeps.
 func (c *Core) appendAndPublish(ctx context.Context, s *Share, id core.FileID, off int64, p []byte, mtime int64, res *capacity.Reservation) (core.Version, int64, error) {
+	// The opening turn is taken before the file's append domain, so a writer
+	// waiting on another file's opening never holds this domain against a
+	// read of this file. It ends when the write returns, after grant.Release
+	// and the domain unlock.
+	stream := c.streams.For(id)
+	var turn segment.OpenTurn
+	if stream.Opening() {
+		stream.BeginOpen(&turn)
+		defer turn.End()
+	}
 	unlock := c.domains.Lock(id)
 	defer unlock()
 
@@ -117,7 +131,6 @@ func (c *Core) appendAndPublish(ctx context.Context, s *Share, id core.FileID, o
 	if err := c.checkTag(s, id); err != nil {
 		return core.Version{}, 0, err
 	}
-	stream := c.streams.For(id)
 	// The write's grant: for a reserved write, one drawn from its reservation,
 	// the draw taken here under the domain exactly as the plain path's Take is,
 	// so the version it carries is drawn in the file's append order; for a
@@ -127,6 +140,11 @@ func (c *Core) appendAndPublish(ctx context.Context, s *Share, id core.FileID, o
 	// decision.
 	var grant capacity.Grant
 	if res != nil {
+		// WriteReserved checked Admit before the opening wait; a journal that
+		// turned read-only meanwhile refuses the write before it draws.
+		if err := c.dur.Admit(); err != nil {
+			return core.Version{}, 0, err
+		}
 		if err := res.DrawInto(int64(len(p)), &grant); err != nil {
 			return core.Version{}, 0, err
 		}

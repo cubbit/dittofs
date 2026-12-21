@@ -404,10 +404,13 @@ func TestRFC1C_FileIsItsSharesShare(t *testing.T) {
 		f := testFile(20)
 		parked := make(chan struct{})
 		release := make(chan struct{})
-		var armed atomic.Bool
+		var staged, armed atomic.Bool
 		waiting := make(chan struct{})
 		c, seam := newTestCore(t, func(o *coreOptions) {
 			o.afterAppend = func() {
+				if !staged.Load() {
+					return
+				}
 				select {
 				case <-release:
 				default:
@@ -428,6 +431,10 @@ func TestRFC1C_FileIsItsSharesShare(t *testing.T) {
 			}
 		})
 		a, b := twoHandles(t, c)
+		// Warm the stream so A's write is not its opening write, which would
+		// hold the opening turn and keep B from queueing on F's domain.
+		warm(t, c, a, testFile(2))
+		staged.Store(true)
 		doneA := make(chan error, 1)
 		go func() {
 			_, err := c.WriteAt(context.Background(), a, f, 0, []byte("aaaa"), 1)

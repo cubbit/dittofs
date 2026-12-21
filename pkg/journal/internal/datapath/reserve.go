@@ -82,24 +82,23 @@ func (c *Core) WriteReserved(ctx context.Context, s *Share, r *capacity.Reservat
 	// A reserved write appends a record, so a read-only journal refuses it at
 	// once, drawing nothing from the reservation (RFC 1 §5.4). The plain
 	// write's check runs inside the admission's Take, which a reserved write
-	// never reaches, so this is its only one.
+	// never reaches, so this is its first one; appendAndPublish checks again
+	// after a fresh stream's opening wait and before the write draws from the
+	// reservation.
 	//
-	// decision: the check runs once, before the append domain, as Take's
-	// does for a plain write, so it leaves the window every append path's
-	// check leaves: a write already past it when the journal turns read-only
-	// draws its version and goes on. On the stream whose stop turned the
-	// journal read-only it answers the stream's stopped error; on any other
-	// stream it appends as it would have a moment before. The window holds
-	// only the writes past the check at the entry; every later one is
-	// refused here. Close it for every write path at once if a caller must
-	// see ErrJournalReadOnly for every write after the entry: a stopped
-	// append can answer the read-only refusal instead, since the stream
-	// fires its stop consumer, which enters the state, under the lock its
-	// appends read the stop under, and an append on another stream would
-	// need the check under that stream's own append lock. A stop whose
-	// cause chains fs.ErrClosed enters nothing — the journal's own close,
-	// which every later call answers its own way — so for that cause alone
-	// this gate holds nothing to refuse.
+	// decision: the check runs here, before the append domain, as Take's does
+	// for a plain write, so a reserved write refused before the opening wait
+	// draws nothing; the check appendAndPublish runs after that wait closes the
+	// window the wait opens. A write that passes both still goes on if the
+	// journal turns read-only in the instant before it appends. Close that
+	// remaining window for every write path at once if a caller must see
+	// ErrJournalReadOnly for every write after the entry: a stopped append can
+	// answer the read-only refusal instead, since the stream fires its stop
+	// consumer, which enters the state, under the lock its appends read the
+	// stop under, and an append on another stream would need the check under
+	// that stream's own append lock. A stop whose cause chains fs.ErrClosed
+	// enters nothing — the journal's own close, which every later call answers
+	// its own way — so for that cause alone this gate holds nothing to refuse.
 	if err := c.dur.Admit(); err != nil {
 		return core.Version{}, err
 	}

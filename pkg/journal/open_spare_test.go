@@ -2,6 +2,7 @@ package journal_test
 
 import (
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -61,6 +62,105 @@ func TestFirstRollTakesTheTargetSpare(t *testing.T) {
 				t.Fatalf("Spares = %d once the pool settled after the first roll, want %d: the target alone", got, want)
 			}
 		})
+	}
+}
+
+// TestConcurrentFirstWritesOnAFreshStreamWaitForTheOpeningWriter opens a
+// one-stream journal with a spare target of one and holds the opening writer
+// at its segment write, then at its record write after the opening roll has
+// reserved the first record: concurrent first writes must wait for the opener
+// instead of being refused LimitSpare or borrowing a protection spare.
+func TestConcurrentFirstWritesOnAFreshStreamWaitForTheOpeningWriter(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		atRecord bool
+		fill     bool
+	}{
+		{"opening roll", false, false},
+		{"first record in flight", true, false},
+		{"fill behind the opening roll", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := journaltest.NewWith(t, func(s *journal.Settings) {
+				s.Streams = 1
+				s.SpareTarget = 1
+			})
+			f.WaitSpares()
+			if got, want := f.J.Stats().Spares, 2; got != want {
+				t.Fatalf("Spares = %d once the pool settled at open, want %d: the target's one and the opening spare", got, want)
+			}
+			h := f.Share(0)
+			hold := f.Seam.Hold(t, kit.OpWrite, "*.seg")
+			opener := make(chan error, 1)
+			go func() {
+				_, err := h.WriteAt(t.Context(), journaltest.File(1), 0, make([]byte, 4096), 0)
+				opener <- err
+			}()
+			waitReached(t, hold, "the opening write's segment write")
+			if tc.atRecord {
+				// Swap the hold to the opener's record write: the opening
+				// roll has installed the segment and reserved its record, so
+				// the stream publishes room while its opener's grant stays open.
+				record := f.Seam.HoldFirst(t, kit.OpWrite, "*.seg")
+				hold.Release()
+				hold = record
+				waitReached(t, hold, "the opening write's record write")
+			}
+
+			const writers = 6
+			errs := make(chan error, writers)
+			var wg sync.WaitGroup
+			for i := range writers {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					id := journaltest.File(10 + i)
+					if tc.fill {
+						_, _, _, asOf, err := h.ReadAt(t.Context(), id, 0, make([]byte, 1))
+						if err != nil {
+							errs <- err
+							return
+						}
+						errs <- h.Fill(t.Context(), id, 0, make([]byte, 4096), asOf, journal.Version{Counter: 1})
+						return
+					}
+					_, err := h.WriteAt(t.Context(), id, 0, make([]byte, 4096), 0)
+					errs <- err
+				}()
+			}
+			// While the opener is held no concurrent first write may return:
+			// returning would mean refused LimitSpare or completed beside the
+			// opener's grant. The bounded wait is the assertion.
+			select {
+			case err := <-errs:
+				hold.Release()
+				wg.Wait()
+				t.Fatalf("a concurrent first write returned while the opening write was held: %v", err)
+			case <-time.After(500 * time.Millisecond): // bounded wait is the assertion
+			}
+			hold.Release()
+			wg.Wait()
+			close(errs)
+			if err := <-opener; err != nil {
+				t.Fatalf("the opening write: %v", err)
+			}
+			for err := range errs {
+				if err != nil {
+					t.Fatalf("a concurrent first write: %v", err)
+				}
+			}
+		})
+	}
+}
+
+// waitReached waits for a hold to stop a seam call, failing the test if the
+// call never arrives.
+func waitReached(t *testing.T, h *kit.Hold, what string) {
+	t.Helper()
+	select {
+	case <-h.Reached():
+	case <-time.After(30 * time.Second): // backstop only
+		t.Fatalf("the write never reached %s", what)
 	}
 }
 

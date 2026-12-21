@@ -29,7 +29,9 @@ import (
 // rest is decided under the file's append domain, where the absent parts are
 // read, so a write that lands afterwards is serialised after the fill and
 // supersedes it. Its record bytes are admitted by every limit a write is, but
-// the version limit.
+// the version limit. A fill whose stream is fresh and another write is opening
+// waits for that opening write to finish before it checks for gaps or
+// reserves, as WriteAt does.
 func (c *Core) Fill(ctx context.Context, s *Share, id core.FileID, off int64, p []byte, asOf, v core.Version) (err error) {
 	exit, err := beginCall(ctx, s)
 	if err != nil {
@@ -58,6 +60,16 @@ func (c *Core) Fill(ctx context.Context, s *Share, id core.FileID, off int64, p 
 // fillAndPublish does Fill's work under the file's append domain and returns
 // the payload bytes published.
 func (c *Core) fillAndPublish(ctx context.Context, s *Share, id core.FileID, off int64, p []byte, asOf, v core.Version) (int64, error) {
+	// The opening turn is taken before the file's append domain, so a fill
+	// waiting on another file's opening never holds this domain against a read
+	// of this file. It ends when the fill returns, after grant.Release and the
+	// domain unlock.
+	stream := c.streams.For(id)
+	var turn segment.OpenTurn
+	if stream.Opening() {
+		stream.BeginOpen(&turn)
+		defer turn.End()
+	}
 	unlock := c.domains.Lock(id)
 	defer unlock()
 
@@ -86,7 +98,6 @@ func (c *Core) fillAndPublish(ctx context.Context, s *Share, id core.FileID, off
 	}
 	payload += int64(len(gaps)-1) * (segment.RecordBytesFor(c.set.FormatVersion(), 0) + 7)
 	last := gaps[len(gaps)-1]
-	stream := c.streams.For(id)
 	var grant capacity.Grant
 	if err := c.cap.TakeInto(ctx, capacity.Request{
 		Tag:        s.Tag,

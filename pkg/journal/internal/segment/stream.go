@@ -319,9 +319,12 @@ type Stream struct {
 	afterSealBroadcast func()
 	// rollStartHook runs as a roll begins, before its spare take, holding no
 	// lock; leaveParkHook runs, with no lock held, when LeaveEnded parks on
-	// another caller's roll. Nil outside the check that sets them.
+	// another caller's roll. openWaitHook runs as BeginOpen parks a writer on
+	// the opening turn, holding openMu: it must not block or call back. Nil
+	// outside the checks that set them.
 	rollStartHook func()
 	leaveParkHook func()
+	openWaitHook  func()
 
 	// decision: every field below is guarded by appendMu, the segment append
 	// domain of RFC 1 §8.2 — next, count, entries, the tracker, the active
@@ -372,6 +375,14 @@ type Stream struct {
 	// zero: that room is the roller's record's before anyone else's.
 	room  atomic.Int64
 	fresh atomic.Bool
+
+	// decision: openMu is a leaf: it guards openHeld and the waiters on
+	// openCond for a fresh stream's opening turn, holds no I/O, and acquires
+	// nothing under it. openHeld is true while one writer's opening turn is in
+	// flight, stored under openMu and read lock-free by Opening.
+	openMu   sync.Mutex
+	openCond *sync.Cond
+	openHeld atomic.Bool
 
 	// idleClock is the clock the idle sealer installed, boxed so the
 	// pointer's loads and stores are lock-free reads before a sealer exists.
@@ -560,6 +571,7 @@ func NewStream(no uint32, identity core.JournalID, set *Set, pool *Pool, cache *
 	}
 	s := &Stream{no: no, identity: identity, set: set, pool: pool, cache: cache, sink: sink, failedAt: -1}
 	s.drained = sync.NewCond(&s.appendMu)
+	s.openCond = sync.NewCond(&s.openMu)
 	// The stream is fresh: it has taken no segment yet, so Room answers
 	// zero — no active segment holds room — while the placement answers the
 	// whole room a first roll opens (RoomForPick).
@@ -1789,6 +1801,62 @@ func (s *Stream) leaveEnded(only core.SegmentID) error {
 	s.rollSettle()
 	s.appendMu.Unlock()
 	return rerr
+}
+
+// Opening reports whether the stream's opening turn is still pending or in
+// flight: true while the stream is fresh or an opening turn is held.
+func (s *Stream) Opening() bool { return s.fresh.Load() || s.openHeld.Load() }
+
+// OpenTurn is one writer's hold on a fresh stream's opening turn; its zero
+// value holds nothing, so End is safe on a turn never taken or already ended.
+type OpenTurn struct {
+	s *Stream
+}
+
+// BeginOpen waits for a fresh stream's opening turn and takes it in t. While
+// another writer holds the turn, the call waits until that writer ends it; a
+// stream that is no longer fresh leaves t empty.
+//
+// decision: concurrent first writes wait for the opening writer's write rather
+// than each reserving a spare: a fresh stream publishes no room, so every
+// writer admitted before the opening roll would hold its own spare, and
+// covered claims would borrow another to protect themselves against the
+// opening grant. The wait is for another writer's in-flight append, not for
+// space; once a writer reaches its reservation, a refusal still returns at
+// once. Withdrawn by an admission that grants concurrent first writes the room
+// the opening segment will publish.
+func (s *Stream) BeginOpen(t *OpenTurn) {
+	if !s.Opening() {
+		return
+	}
+	s.openMu.Lock()
+	defer s.openMu.Unlock()
+	for s.openHeld.Load() {
+		if s.openWaitHook != nil {
+			s.openWaitHook()
+		}
+		s.openCond.Wait()
+	}
+	if !s.fresh.Load() {
+		return
+	}
+	s.openHeld.Store(true)
+	t.s = s
+}
+
+// End ends the opening turn, waking the writers waiting for it: a waiter
+// takes the turn only when the stream is still fresh. It does nothing on a
+// turn never taken or already ended.
+func (t *OpenTurn) End() {
+	if t.s == nil {
+		return
+	}
+	s := t.s
+	t.s = nil
+	s.openMu.Lock()
+	s.openHeld.Store(false)
+	s.openCond.Broadcast()
+	s.openMu.Unlock()
 }
 
 // Room returns the payload bytes the active segment can still take, the same

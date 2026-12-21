@@ -2559,6 +2559,16 @@ footer entry the next piece may consume, bounded by one segment's record room,
 so a displaced tail cannot spend a later grant's claim; the extension fails
 closed against concurrent takes on the same stream.
 
+**A fresh stream's opening roll is charged once.** A stream with no active
+segment reports no room until its opening roll installs one. Content writes
+that arrive while another content write is opening such a stream **MUST** wait
+for the opening writer's write to finish before they reserve or draw, so the
+one opening roll reserves one spare and the covered writes after it neither
+reserve a spare of their own nor borrow one to protect themselves against the
+opening grant; their reservations then read the room the first segment leaves.
+The wait is for another writer's in-flight append, not for space: once a
+writer reaches its reservation, a refusal still returns at once.
+
 **A caller can reserve ahead.** `(*Handle).Reserve(n int64, writes int) (*Reservation, error)` takes,
 at once and refused as above, everything `writes` writes of `n` record bytes in
 all need: the bytes against the share's limit and the journal's maximum, and,
@@ -3342,10 +3352,12 @@ limit, and shows up only as a reopen on nearly every read.
 
 A read of one file never waits on a write to another file, on a sync, or on
 reclamation of a segment it does not read. A write waits only for its own file's
-append and for capacity. A truncate, deallocate or delete never waits on an
-offload pass — its callback or the upload inside it — of its own file or of
-another; the pass keeps the bytes it was offered ([§3.3](#3.3%20Offload)), and the storage they
-occupy is reclaimed once the pass ends. The rest of this section is how.
+append, for capacity, and — while its stream's first segment is being opened —
+for the write opening it ([§6](#6.%20Capacity)). A truncate, deallocate or delete
+never waits on an offload pass — its callback or the upload inside it — of its
+own file or of another; the pass keeps the bytes it was offered
+([§3.3](#3.3%20Offload)), and the storage they occupy is reclaimed once the pass
+ends. The rest of this section is how.
 
 ### 8.2 Lock domains
 
@@ -3367,6 +3379,9 @@ it guards one file only, so writes to different files still run concurrently.
 A wait for it is not abandoned when the caller's context is done: the domain is
 held across one local record write and nothing remote, which is the bound
 [RFC 0 §10.3](rfc-0-data-lifecycle.md#10.3%20Every%20wait%20on%20a%20request%20ends%20at%20a%20deadline) asks a lock that cannot be abandoned to state.
+The wait on a fresh stream's opening turn ([§6](#6.%20Capacity)) is not
+abandoned when the caller's context is done, for the same reason: it waits on
+another writer's local record write and nothing remote.
 
 The file index domain is deliberately per-file, not store-wide: a store-wide
 index lock makes every read of every file contend with every write to any file.
@@ -3381,12 +3396,14 @@ Acquisition **MUST** follow one total order: **file append → capacity → file
 index → file map → segment append → storage guard.** An implementation **MUST NOT**
 acquire in any other order, and **MUST NOT** hold two locks of one domain at
 once, so no two files' append locks are ever held together: `OffloadMany` and a
-repack pass take each file's lock in turn. The one exception is a *leaf* of the
-capacity domain: a lock over one append stream's share of the reservation
-counters ([§6](#6.%20Capacity)), under which no I/O is performed and nothing is
-acquired except, by a holder of the capacity lock, another leaf. A leaf may be
-taken alone or under the capacity lock. Since nothing is ever taken under a leaf
-outside the capacity lock, leaves cannot close a cycle.
+repack pass take each file's lock in turn. The one exception is a *leaf*: a lock
+under which no I/O is performed and nothing is acquired, so leaves cannot close
+a cycle. A leaf of the capacity domain guards one append stream's share of the
+reservation counters ([§6](#6.%20Capacity)); it may be taken alone or under the
+capacity lock, which may take another such leaf. A stream's opening leaf guards
+a fresh stream's opening turn ([§6](#6.%20Capacity)) and is never taken while a
+file append domain is held, so a writer waiting on the turn holds no file's
+domain.
 
 Two rules matter more than the order itself, because both have produced real
 deadlocks:

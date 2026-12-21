@@ -144,10 +144,16 @@ func TestInFlightCallsFinishAtClose(t *testing.T) {
 	go func() { closed <- c.Close() }()
 
 	// The fence is observable once a probe call through the second share is
-	// refused; before the fence it is a real write on a fresh file and simply
-	// lands.
+	// refused; before the fence it is a real write on a fresh file of the
+	// opened stream — never the parked write's opening stream, whose turn
+	// the probe would wait on — and simply lands.
+	probe := testFile(4)
+	if streamOf(c, probe) != streamOf(c, f2) || streamOf(c, probe) == streamOf(c, f1) {
+		t.Fatalf("the probe file's stream = %d, want stream %d of the published file, not stream %d of the parked write",
+			streamOf(c, probe), streamOf(c, f2), streamOf(c, f1))
+	}
 	eventually(t, "a probe write to be refused once the fence went up", func() bool {
-		_, err := c.WriteAt(context.Background(), s2, testFile(3), 0, []byte("probe"), 1)
+		_, err := c.WriteAt(context.Background(), s2, probe, 0, []byte("probe"), 1)
 		return errors.Is(err, core.ErrClosed)
 	})
 	// The bounded wait is the assertion, not a sleep before one: a close that
