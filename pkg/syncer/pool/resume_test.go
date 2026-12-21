@@ -22,10 +22,6 @@ import (
 	_ "github.com/cubbit/dittofs/pkg/transform/encrypt/aesgcm" // registers aes-gcm
 )
 
-// resumeChunk is the bytes of each chunk of the six-chunk block, under the
-// env's chunk cap.
-const resumeChunk = 1000
-
 // putStored puts a block of cs through the suite's put and returns its name,
 // its chunks' ranges in the block and its census.
 func (e *env) putStored(t *testing.T, cs []remote.Chunk) (remote.Name, []remote.ChunkRange, remote.Census) {
@@ -59,7 +55,10 @@ func askedAre(got, want [][]remote.ChunkRange) bool {
 // the first three twice.
 func TestFetchRetryResumesPastWhatItHanded(t *testing.T) {
 	prof.Watch(t, prof.Options{})
-	const chunks, cutAfter = 6, 3
+	const (
+		chunks, cutAfter = 6, 3
+		chunk            = 1000 // under the env's chunk cap
+	)
 	for _, whole := range []bool{false, true} {
 		what := "a ranged get"
 		if whole {
@@ -68,7 +67,7 @@ func TestFetchRetryResumesPastWhatItHanded(t *testing.T) {
 		t.Run(what, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				e := newEnv(t, 1, 1, smallMax)
-				cs := chunksOfSize(1, chunks, resumeChunk)
+				cs := chunksOfSize(1, chunks, chunk)
 				name, ranges, census := e.putStored(t, cs)
 				rec, f, id := e.recorded(t)
 				// The cut counts the body's bytes: a ranged get's body
@@ -251,6 +250,32 @@ func TestFetchReGetsAChunkThatFailedVerificationOnce(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A whole-block get whose header has a byte flipped once is refused before
+// any chunk, as remote.ErrCorrupt, and is re-got like a chunk: the whole
+// block once more, every chunk yielded once, one verify retry.
+func TestFetchReGetsAHeaderThatFailedVerificationOnce(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t, 1, 1, smallMax)
+		cs := blockChunks(1)
+		name, ranges, census := e.putStored(t, cs)
+		rec, f, id := e.recorded(t)
+		// The header ends where chunk 0's body starts.
+		undo, _ := e.faults(t).Flip(ranges[0].Range.Off/2, 1)
+		defer undo()
+		got, errs := drain(f.Fetch(t.Context(), name, nil, census))
+		if len(errs) != 0 || !sameChunks(got, cs) {
+			t.Errorf("a get with its header flipped once yielded chunks %x and errors %v, want each of %x once and no error", hashes(got), errs, hashes(cs))
+		}
+		if asked, want := rec.asked(), [][]remote.ChunkRange{nil, nil}; !askedAre(asked, want) {
+			t.Errorf("a get with its header flipped once asked the store for %v, want the whole block twice", asked)
+		}
+		if st := storeStats(t, e.s, id, pool.FetchHalf); st.Retries != (syncer.Retries{Verify: 1}) {
+			t.Errorf("retries = %+v, want one verify retry alone", st.Retries)
+		}
+	})
 }
 
 // A recorded range the store refuses as past the block's end, which the
