@@ -2020,8 +2020,8 @@ const (
 // capSeed reports whether the property test's seed draws a cap run.
 func capSeed(seed uint64) bool { return seed%capEvery == capEvery-1 }
 
-// newCapRun draws a run shaped to reach releases at a flow's cap (capFlow's
-// release): its configuration but the largest block is fixed.
+// newCapRun draws a run shaped to reach releases at a flow's cap: its
+// configuration but the largest block is fixed.
 func newCapRun(src source) *run {
 	r := &run{src: src, capRun: true}
 	r.attach(sched.Config{Pool: capPool, Cap: capPool - 1, QueueLen: 4 * capPool, Waiters: 8 * capPool, MaxBlock: 1 + int64(src.intn(1<<maxBlockB))})
@@ -3027,9 +3027,11 @@ func (r *run) lostAt(fc *mFC, loss, relQ int64, turn bool) {
 	may := r.m.charge(fc.sc.st, fc.queue[0].e.Size)
 	if fc.slack {
 		// A refund, a removed head or a sitting out while parked: the excuse
-		// a release at its turn has. This holds while the park has one
-		// excuse; a removed head and a refund in one park can pass it,
-		// a fault of the model, not of the scheduler.
+		// a release at its turn has.
+		//
+		// ponytail: one excuse per park; a removed head and a refund in one
+		// park can pass q-1, a fault of the model. Allow what each excuse
+		// counted in the park gave when a seed reaches both.
 		may += q - 1
 	}
 
@@ -3333,7 +3335,8 @@ func TestSchedMatchesModel(t *testing.T) {
 // Runs of newCapRun's seeds that reach releases at a flow's cap which
 // lostAt judges and must accept, each on its own: two in one stay that
 // together pass the second's head's charge, and one after a refund while
-// parked that passes its head's charge.
+// parked that passes its head's charge. The seeds go to newCapRun
+// directly, whatever capSeed says of them.
 func TestCapReleasesJudgedEach(t *testing.T) {
 	type stay struct {
 		fc *mFC
