@@ -110,7 +110,8 @@ type kindResults struct {
 
 	// PastReserve holds the failed records the open reserve could not take,
 	// each a record the loss pass appends nothing for: the loss pass fills
-	// it, and the emptying empties the sealed segments that hold them.
+	// it, and the emptying empties the sealed or unsealed segments that
+	// hold them.
 	PastReserve []ReadOnlyDrop
 
 	// ReserveDrawn counts the loss records the loss pass appended on the open

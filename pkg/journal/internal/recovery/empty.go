@@ -214,14 +214,30 @@ func (e *emptying) runEmptying(ctx context.Context) error {
 		}
 		ended = append(ended, row.ID) // rows ascend, so ended does too
 	}
-	// The sealed segments holding a failed record the open reserve could not
-	// take join the ended ones: each is emptied the same way, the failed
-	// records left out of the copy because the index serves none of them.
-	// An ended segment already goes through its own leg, so none is listed
-	// twice.
+	// The sealed and unsealed segments holding a failed record the open
+	// reserve could not take join the ended ones: each is emptied the same
+	// way, the failed records left out of the copy because the index serves
+	// none of them. An unsealed row is ended before it is copied, the shape
+	// a failed segment takes, never sealed — a seal would prove the failed
+	// records before the marker synced. An ended segment already goes through
+	// its own leg, so none is listed twice.
+	//
+	// decision: an unsealed row still holding an unread record is not emptied
+	// with the past-reserve failed records: the emptying would read a record
+	// its own buffered read could not, and the open keeps an unread segment
+	// intact. Withdrawn if the emptying gains a read that can carry an unread
+	// record without judging it.
+	unread := make(map[core.SegmentID]bool, len(e.st.Unread))
+	for _, ref := range e.st.Unread {
+		unread[core.SegmentID(ref.Segment)] = true
+	}
 	for _, drop := range e.st.Kinds.PastReserve {
 		for _, id := range drop.Segments {
-			if state, err := e.st.Assembled.Set.State(id); err == nil && state == segment.Sealed {
+			state, serr := e.st.Assembled.Set.State(id)
+			if serr != nil {
+				continue
+			}
+			if state == segment.Sealed || state == segment.Active && !unread[id] {
 				ended = append(ended, id)
 			}
 		}
@@ -254,6 +270,11 @@ func (e *emptying) runEmptying(ctx context.Context) error {
 	for _, id := range ended {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if state, serr := e.st.Assembled.Set.State(id); serr == nil && state == segment.Active {
+			if err := e.st.Assembled.Set.End(id); err != nil {
+				return fmt.Errorf("%w: ending segment %d for its emptying: %w", core.ErrOpenRefused, id, err)
+			}
 		}
 		if err := e.oneSegment(ctx, id, deferred[id]); err != nil {
 			return err

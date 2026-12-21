@@ -114,6 +114,67 @@ func TestReadOnlyReopenPastTheReserveEmpties(t *testing.T) {
 		t.Fatalf("the failed records %v are on no durable segment before the reopen: the fixture holds nothing the emptying could leave out", failed)
 	}
 
+	f.assertFailedHoldersEmptied(t, failed, kept, holders)
+}
+
+// TestReadOnlyReopenPastTheReserveEmptiesAnUnsealedHolder holds the same
+// emptying when the failed records sit in a segment the open leaves
+// unsealed: the file ends at its last record, the shape a crash between an
+// early seal's truncation and its marker leaves. The open keeps the segment
+// active and the emptying ends it before copying, so the failed records
+// leave the directory with it.
+func TestReadOnlyReopenPastTheReserveEmptiesAnUnsealedHolder(t *testing.T) {
+	f := newAssembledJournal(t)
+	failed, kept := f.failedJournal(t, 3)
+	before := f.recordSeqs(t, false)
+	holders := map[core.SegmentID]bool{}
+	for _, seq := range failed {
+		if seg, ok := before[seq]; ok {
+			holders[seg] = true
+		}
+	}
+	if len(holders) == 0 {
+		t.Fatalf("the failed records %v are on no segment before the reopen: the fixture holds nothing the emptying could leave out", failed)
+	}
+	for seg := range holders {
+		f.truncateToRecords(t, seg)
+	}
+
+	f.assertFailedHoldersEmptied(t, failed, kept, holders)
+}
+
+// truncateToRecords shrinks the segment file to the end of its last record,
+// leaving an unsealed file the open classifies as intact.
+func (f *assembledJournal) truncateToRecords(t *testing.T, seg core.SegmentID) {
+	t.Helper()
+	name := format.SegmentName(seg)
+	b, err := f.cached(name)
+	if err != nil {
+		t.Fatalf("read %s: %v", name, err)
+	}
+	scan, err := format.ScanSegmentHeaders(bytes.NewReader(b), int64(len(b)), f.id, seg)
+	if err != nil || len(scan.Records) == 0 {
+		t.Fatalf("scan %s for its records: %d records, err %v", name, len(scan.Records), err)
+	}
+	last := scan.Records[len(scan.Records)-1].Header
+	end := last.Offset + last.Size()
+	file, err := f.seam.Open(name)
+	if err != nil {
+		t.Fatalf("open %s to truncate: %v", name, err)
+	}
+	if err := file.Truncate(end); err != nil {
+		t.Fatalf("truncate %s at %d: %v", name, end, err)
+	}
+	if err := errors.Join(file.Sync(), file.Close()); err != nil {
+		t.Fatalf("sync the truncated %s: %v", name, err)
+	}
+}
+
+// assertFailedHoldersEmptied opens the directory over a one-record reserve
+// and asserts the opening leaves no failed record on disk, empties each
+// holder segment, and serves the synced content from the copy.
+func (f *assembledJournal) assertFailedHoldersEmptied(t *testing.T, failed []core.Seq, kept []byte, holders map[core.SegmentID]bool) {
+	t.Helper()
 	// Two headroom records keep an open reserve of one.
 	j2 := f.publicOpen(t, func(s *Settings) { s.HeadroomRecords = 2 })
 

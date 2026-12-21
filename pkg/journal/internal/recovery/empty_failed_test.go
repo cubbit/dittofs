@@ -13,6 +13,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
+	"github.com/cubbit/dittofs/pkg/journal/journaltest/raw"
 )
 
 // noPiece names no piece: the planner sees no record on disk naming a drop.
@@ -33,19 +34,40 @@ type failedFixture struct {
 	survOff  int64
 	failed   []core.Seq
 	failOffs []int64
+	// early says the source was sealed early, so its copy is early-sealed
+	// too; an unsealed source copies into a full-sealed target.
+	early bool
 }
 
 func newFailedFixture(t *testing.T) *failedFixture {
 	t.Helper()
+	return newFailedFixtureSealed(t, true)
+}
+
+// newUnsealedFailedFixture plants the fixture unsealed, at its records'
+// exact end: the intact active shape the open leaves unsealed.
+func newUnsealedFailedFixture(t *testing.T) *failedFixture {
+	t.Helper()
+	return newFailedFixtureSealed(t, false)
+}
+
+func newFailedFixtureSealed(t *testing.T, sealed bool) *failedFixture {
+	t.Helper()
 	r := newRig(t)
 	r.writeFormat()
 	f := &failedFixture{r: r, file: tailFile(), survSeq: 10, survOff: 0x4100,
-		failed: []core.Seq{20, 21}, failOffs: []int64{0x100, 0x200}}
-	b, _ := buildSealed(5,
+		failed: []core.Seq{20, 21}, failOffs: []int64{0x100, 0x200}, early: sealed}
+	recs := []raw.Record{
 		collectWrite(7, f.file, 10, 10, f.survOff, 32),
 		collectWrite(7, f.file, 20, 20, f.failOffs[0], 32),
-		collectWrite(7, f.file, 21, 21, f.failOffs[1], 32))
-	r.plantSeg(5, b)
+		collectWrite(7, f.file, 21, 21, f.failOffs[1], 32),
+	}
+	if sealed {
+		b, _ := buildSealed(5, recs...)
+		r.plantSeg(5, b)
+	} else {
+		r.plantSeg(5, buildSeg(5, recs...))
+	}
 	f.d = r.runDeps()
 	f.d.Failed = failedWords(f.failed)
 	return f
@@ -118,8 +140,8 @@ func (f *failedFixture) settled(t *testing.T, st *State) {
 		if state, serr := st.Assembled.Set.State(placed.Record.Segment); serr != nil || state != segment.Sealed {
 			t.Errorf("the survivor's copy segment %d is in state %v (err %v), want Sealed", placed.Record.Segment, state, serr)
 		}
-		if st.Assembled.Set.SealedFull(placed.Record.Segment) {
-			t.Errorf("the survivor's copy segment %d is sealed full, want early-sealed as its source", placed.Record.Segment)
+		if got, want := st.Assembled.Set.SealedFull(placed.Record.Segment), !f.early; got != want {
+			t.Errorf("the survivor's copy segment %d is sealed full %v, want %v for its source's seal", placed.Record.Segment, got, want)
 		}
 	}
 	for _, off := range f.failOffs {
@@ -216,6 +238,23 @@ func TestEarlySealTailFailureUsesTheSealedTarget(t *testing.T) {
 func TestSealedHolderOfAFailedRecordIsEmptied(t *testing.T) {
 	f := newFailedFixture(t)
 	st, h := f.open(t)
+	if err := Emptying(context.Background(), h.deps, st, journalID, core.Version{}, nil); err != nil {
+		t.Fatalf("Emptying: %v", err)
+	}
+	h.settle(t)
+	f.settled(t, st)
+}
+
+// TestUnsealedHolderOfAFailedRecordIsEmptied holds the same emptying for a
+// segment the open leaves unsealed: the open ends it before copying, its
+// failed records are left out of the copy, and its survivors read back from
+// the sealed target after the source is unlinked.
+func TestUnsealedHolderOfAFailedRecordIsEmptied(t *testing.T) {
+	f := newUnsealedFailedFixture(t)
+	st, h := f.open(t)
+	if got, err := st.Assembled.Set.State(5); err != nil || got != segment.Active {
+		t.Fatalf("precondition: the unsealed holder's row got %v (%v), want Active", got, err)
+	}
 	if err := Emptying(context.Background(), h.deps, st, journalID, core.Version{}, nil); err != nil {
 		t.Fatalf("Emptying: %v", err)
 	}

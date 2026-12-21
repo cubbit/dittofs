@@ -489,15 +489,40 @@ p50 1.376 ms, p99 1.749 ms.
 
 ## Davide's MacBook
 
-A desktop run, comparable only with this machine's earlier figures. Not yet recorded.
+A desktop run, comparable only with this machine's earlier figures. The J1 to
+J3 rows were not re-run for the J9 shape comparison below.
 
 | Field | Value |
 | --- | --- |
-| Commit | |
-| Chip, memory | |
-| Filesystem (APFS), volume | |
-| Sync bound | |
+| Commit | `v0.37.0-1176-ged69a68e6b-dirty` |
+| Chip, memory | Apple M5, 24 GB |
+| Filesystem (APFS), volume | `/dev/disk3s5`, darwin 27.3.0 arm64 |
+| Sync bound | 1 s |
 
-| Row | Queue depth | Raw twin | Result |
+### J9 shape rows (2026-12-21)
+
+A local development run of the J9 segments and staging-file rows on this
+machine, not a gate result: the gate reads the reference host's full-scale run
+in one invocation, ten counts, both shapes. The segments rows and the staging
+rows ran on the same APFS volume under the same small-scale env overrides
+(`DITTOFS_BENCH_SCALE=small`; `JOURNAL_BENCH_J9_FILES=200`,
+`JOURNAL_BENCH_J9_OVERWRITE_BYTES=67108864`, `JOURNAL_BENCH_LARGE_BYTES=16m`,
+`JOURNAL_BENCH_J6_BYTES=8m`; one count of one iteration per row), in separate
+invocations; the device-raw 4 KiB overwrite-flush p50 ranged 4.0 to 7.8 ms
+across them, so the figures are indicative only. The staging design is
+`.planning/2026-12-21-staging-file-shape-design.md`.
+
+| Row | Override | Segments | Staging |
 | --- | --- | --- | --- |
-| J1 to J3 | | | |
+| J9 small-file commit (4 KiB, write+sync) | 200 files | 200.6 files/s, median 4.132 ms, p99 13.157 ms | 191.4 files/s, median 4.028 ms, p99 8.330 ms |
+| J9 large sequential (1 MiB blocks, one sync) | 16 MiB span | 90.99 MB/s whole, 48.15 MB/s after cache, p99-write 1056 µs | 13.18 MB/s whole, 6.672 MB/s after cache, p99-write 1388 µs |
+| J9 random overwrites (64 KiB) + cold read | 64 MiB span | 3709.59 MB/s overwrite, median 0.015 ms, p99 84.33 µs; cold read median 12.40 ms, p99 12.40 ms | 318.24 MB/s overwrite, median 0.137 ms, p99 829.4 µs; cold read median 43.36 ms, p99 43.36 ms |
+| J9 recovery (J6 reopen from catalogs) | 8 MiB held | reopen 722.2 ms, first read 0.298 ms | reopen 6.473 ms, 128 slices |
+| J9 space amplification (J8 eviction-heavy) | small scale | `allocated-per-held` 160 on the 5 GiB spare cage, dominated by fixed spares at the small burst; not comparable | `allocated-per-held` 1.002, 4 MiB held, 64 slices |
+
+The staging shape loses large sequential and random overwrite throughput, as
+RFC 28 §2.6 predicts: it pays one file sync per slice plus one directory sync
+per new slice, where the segments shape group-commits one segment sync. The
+shape's recovery is file-per-slice scans, and its space amplification is near
+one because an unheld slice is unlinked directly. None of these local figures
+moves the gate; that awaits a full-scale run on the reference host.

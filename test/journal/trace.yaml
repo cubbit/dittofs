@@ -434,11 +434,11 @@ rfc28 / 4.2 / C / "an open at an exhausted headroom":
     an early-sealed holder's copy is early-sealed too;
     an ended holder's emptying writes the deferred loss record into its target;
     a sealed segment holding failed records past the reserve is emptied without them;
+    an unsealed segment holding failed records past the reserve is ended and emptied without them;
     the repack of segments holding deferred records writes their loss records and ends
     their deferrals.
     Not built, epic 7: ending a sealed holder's deferral. It never ends in-process and stands
     across restarts, each open re-detecting and re-deferring it.
-    Not built, epic 7: the emptying of an unsealed segment holding failed records past the reserve.
     Not checked: Files and Since listing a deferred loss before Settle.
 rfc1 / 9.4 / B / "a closed writer forgets its error":
   owner: epic 5
