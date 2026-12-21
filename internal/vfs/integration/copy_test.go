@@ -632,13 +632,23 @@ func TestACloneInItsStep1HoldsNoLockOfItsFiles(t *testing.T) {
 		return err
 	})
 	release()
-	select {
-	case err := <-cloned:
-		if err != nil {
-			t.Fatalf("the clone once released: %v", err)
+	err := answer(t, cloned, "the clone once released")
+	// The setup writes and the write above drew on the journal's content
+	// spares, which the pool makes back in real time, and the clone's
+	// reservation, made in its step 1 once the source's pending existence
+	// has committed, asks for cloneSpares at once: refused for want of
+	// them, it answers retry-later (RFC 8 §10.2) and is sent again, as a
+	// client does. The calls above have already run inside the first
+	// attempt's step 1.
+	var d *vfs.Delay
+	if errors.As(err, &d) && d.Cause == vfs.DelayCapacity {
+		ctx, cancel := context.WithTimeout(t.Context(), backstop)
+		defer cancel()
+		if err := c.cloneSpared(ctx, src, dst, vfs.Extent{Len: 4}); err != nil {
+			t.Fatalf("the clone sent again after a capacity refusal: %v", err)
 		}
-	case <-time.After(backstop):
-		t.Fatalf("the clone did not answer within %v of its release", backstop)
+	} else if err != nil {
+		t.Fatalf("the clone once released: %v", err)
 	}
 	if got, err := c.readAt(t, dst, 0, 8); err != nil || !bytes.Equal(got, []byte("abcdwxyz")) {
 		t.Errorf("the destination after the clone reads %q, %v; want %q", got, err, "abcdwxyz")
