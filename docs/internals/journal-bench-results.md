@@ -84,7 +84,8 @@ the settings' `MaxBytes` default, 80% of the device, is derived at open, so the 
 on them is the smaller of free disk and 80% of the device (or the first spare stock when
 that is larger). The capped journals name their maximum: `BenchmarkJ1_OverCapacity` and
 `BenchmarkJ4_PinsBesideRepack` cage it in six segments, `BenchmarkJ8_RepackAmplification` in
-twenty, and `BenchmarkWriteCostNull` names a large maximum over its null storage.
+twenty, and `BenchmarkWriteCostNull` and `BenchmarkRollStopNull` name a large maximum over
+their null storage.
 `BenchmarkJ1_OverCapacity` opens a six-segment cage (1.5 GiB at the format's cap, 96 MiB at
 the small scale's 16 MiB cap) and needs no more than that cage on the device whatever its
 span, since it releases and repacks the content it writes.
