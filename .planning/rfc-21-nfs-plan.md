@@ -175,8 +175,7 @@ client in E16:
   v1's baseline for parity.
 
 **What the catalogue leaves out.** RFC 21's (cluster) steps (RFC 21 §13's opening paragraph), the
-namespace-move rows of §7.4, the row no suite runs yet (xfstests; RFC 21 §13's suites paragraph)
-and a remote outage on the composed node, each parked in §6.6.
+namespace-move rows of §7.4 and a remote outage on the composed node, each parked in §6.6.
 
 **Test components.** The three pieces both adapters share (S0), built in E2: `vfstest.Mutations`
 keeping each call's reference and answer, the script that cuts captures into golden files through
@@ -332,7 +331,7 @@ the second because this plan takes over rows of two other plans' ledgers.
 
 **Plan estimate: 129 subtasks, 372.0 man-days, not counting epic 15.**
 
-Nor E16's burn-down of the four NFS and POSIX suites, which waits for E15 as E15 waits for S7 (§6.2, point
+Nor E16's burn-down of the five NFS and POSIX suites, which waits for E15 as E15 waits for S7 (§6.2, point
 6), nor the rows parked in §6.6's deferral ledger.
 
 The estimate `N = round(3148 / 400) = 8` against twelve middle epics. RFC 21 serves five RPC
@@ -1173,9 +1172,9 @@ the cutover's (§6.6).
 
 **Epic 16 estimate: 14 subtasks, 51.5 man-days.**
 
-`pjdfstest`, `pynfs`, `cthon04` and `nfstest` burned down to RFC 21 §13's expected failures (after
-E15, counted in neither figure; RFC 21 §13's release goal, and the epic is not done until all four
-are green at them),
+`pjdfstest`, `pynfs`, `cthon04`, `nfstest` and `xfstests` burned down to RFC 21 §13's expected
+failures (after E15, counted in neither figure; RFC 21 §13's release goal, and the epic is not
+done until all five are green at them),
 the totality test over every complete table, and every row no lower layer can show: on the composed
 node at S5, with both adapters, through Linux kernel clients once `dfs` serves NFS (S7), and
 the benchmarks and soak.
@@ -1194,8 +1193,9 @@ node)*"'s NFSv4 steps, "§6.1 NLM grace" and "§6"'s
 `SM_NOTIFY` step on a restart of the one node, "§5.3 lock recall", "§5.3 handle-cached deny mode", "§8.1 ctime",
 "§9.3 NFSv4.2"'s non-xfstests steps, "§9.3 copy and clone"'s steps that need a clone the engine runs
 and its Linux `cp` step, "§9.3 hold budget *(1 node)*" on a running `CLONE`, N22's held I/O (the held
-clone wait needs RFC 17's plan's piece 13 on the branch, §6.2, point 5); after E15, `pjdfstest`, `pynfs`, `cthon04` and `nfstest` at their expected
-failures, the pynfs steps of "§3.1, §3.2 sessions *(1 node)*", "§3.2 reply cache", "§4.2 v4.0
+clone wait needs RFC 17's plan's piece 13 on the branch, §6.2, point 5); after E15, `pjdfstest`,
+`pynfs`, `cthon04`, `nfstest` and `xfstests` at their expected failures, the pynfs steps of "§3.1,
+§3.2 sessions *(1 node)*", "§3.2 reply cache", "§4.2 v4.0
 owners *(1 node)*" and "§5.2 stateids *(1 node)*" among them.
 
 **Expected content:**
@@ -1213,7 +1213,8 @@ owners *(1 node)*" and "§5.2 stateids *(1 node)*" among them.
   nightly `nfs-night` cell against knfsd; a soak under real traffic (RFC 20's plan's ledger).
 - Pins: NFS's authorization gates in `test/required-tests.json`; `unit/adapter-allocs` runs every
   NFS gate.
-- After E15, the burn-down of `pjdfstest`, `pynfs`, `cthon04` and `nfstest`, until all four are green.
+- After E15, the burn-down of `pjdfstest`, `pynfs`, `cthon04`, `nfstest` and `xfstests`, until all
+  five are green.
 
 ## 6. Risks and open points
 
@@ -1406,7 +1407,6 @@ What this plan knowingly does not build. Each row cites the section that defers 
 | The namespace move over NFS: §7.4's address move, `SM_NOTIFY` from B, the NFS-only grace (§1.4) | needs RFC 27's move | RFC 27's plan, not written yet | RFC 27's move is built |
 | Snapshots over NFS: a snapshot's `fsid`, its root's `mounted_on_fileid`, `NFS4ERR_ROFS` there (RFC 21 §7.1) | `Snapshots` answers an empty list until RFC 12's store view | the stage that builds RFC 12's store view | RFC 12's store view answers `Snapshots` |
 | The port mapper answering on UDP and TCP, rpcbind registration (RFC 21 §2.2) | sidecars, which RFC 20's plan's ledger gives the cutover | cutover (stage 7) | stage 7 |
-| RFC 21 §13's row no suite runs: xfstests (§9.3) (§1.4). pynfs's reboot tests (§5.4), once in this row, are in v1.0, Marco's decision of 11 Dec, and #7985 runs them | RFC 21 §13's suites paragraph names no suite for it | unowned: the test infrastructure's | a suite registered for it |
 | A suite running E14's capture diffs (E14; RFC 21 §13's suites paragraph) | the paragraph names none, so the diffs are run by hand and fail no pull request | RFC 21, by a pull request to §13's suites paragraph, which registers the suite with it | a diff's divergence is seen regress unnoticed, or the cutover's suites go back on (stage 7) |
 | A capture-diff script for Kerberos's security exchange (E14's §9, point 3) | it needs S6b, S6c and a scripted client that speaks `RPCSEC_GSS` | unowned | E13's T13.5 adds `RPCSEC_GSS` to `nfsclient` |
 | A capture diff of the TLS handshake after the `AUTH_TLS` probe (E14's §9, point 3) | its fields are each side's TLS library's, not NFS's, so a difference has no RFC 21 rule to cite | unowned | a TLS interop failure with a supported client |
