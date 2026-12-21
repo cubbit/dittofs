@@ -8,15 +8,6 @@
 # with "fixture:", or on a journal that does not yet refuse what the RFC refuses -- and any
 # other failure is graded new.
 
-- test: TestRFC28A_AZeroSlotIsNotTheEnd
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens; the check fails on a stub call. Needs reservations, failed writes and a recovery scan that steps over a zero slot.'
-  issue: '#3596'
-  message: 'the failed write''s zero slot was reported as damage or a torn tail'
-
-
 - test: TestRFC28Reconcile_V6NeverServed
   status: fail
   fix: planned
@@ -32,11 +23,3 @@
   reason: 'RFC 28 section 3.3''s lost synced tail, its lost-removal half: the journal''s half is green (the withdrawn lost-tail refusal: the tail is counted, the journal opens, the reconcile is owed on disk), but a truncate the device lost under a recorded mark leaves nothing on disk that says what it removed, so the content below it reads back until the engine runs the reconcile at start; the engine only refuses the shares of a journal that owes it. The exposure window is deliberate and named at the withdrawal''s decision marker in recovery/marks.go; it closes when #6315''s epic-19 reconcile composes (RFC 8 section 2.5).'
   issue: '#6315'
   message: 'a lost truncate''s file served the content it removed'
-
-- test: TestRFC28C_SealMarkerCopiedIntoAPayload
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The marker half is green: the scan steps past the genuine marker the payload carries, the record past it attaches, the carrier''s range counts and resyncs once. The row now fails on its torn-tail count alone, which fails the same with no marker in the payload: the open counts a torn tail for the other stream''s unsealed newest segment, whose one synced record is followed by nothing but zeros, as a plain crash over that one write counts one too. The zero-tail rule the zero-slot row waits on owns it.'
-  issue: '#3596'
-  message: 'the scan through the copied marker: TornTails = 1, ScanResyncs = 1, want 0 and 1'

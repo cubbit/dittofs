@@ -34,7 +34,6 @@ const (
 // epics leave red would name a closed issue, and that leak is what this
 // marker points at.
 var openOwners = map[string]string{
-	"#3596": "epic 7b",
 	"#3379": "epic 9b",
 	"#4859": "the open's loss records for synced damage",
 	"#4860": "the record-less take's return to the pool",
@@ -65,7 +64,6 @@ var classOwner = map[string]string{
 	"Offload":       "#3379",
 	"Release":       "#3379",
 	"Unmark":        "#3379",
-	"Restamp":       "#3596",
 }
 
 // stubClass names the call a `stub: ` message stops at: the identifier up to
@@ -83,12 +81,6 @@ var stubClass = regexp.MustCompile(`^stub: ([A-Za-z_.]+)`)
 // rows. The ceiling is that a new row has no entry until someone adds it, and
 // the test fails on it.
 var testOwner = map[string]string{
-	"TestRFC28A_AZeroSlotIsNotTheEnd": "#3596",
-
-	// The copied-marker row's marker half is green; it fails on the torn
-	// tail the open counts for the other stream's unsealed zero tail, the
-	// shape the zero-slot row owes as well.
-	"TestRFC28C_SealMarkerCopiedIntoAPayload": "#3596",
 	// The v6-not-served row: the journal's open half is done and the
 	// fail-open is pinned by the withdrawal marker at the classing; the
 	// gate that turns it green is the engine's start reconcile.
@@ -100,15 +92,11 @@ var testOwner = map[string]string{
 }
 
 // owner returns the open issue that owns e's failure, and whether any table
-// holds it: the call its message stops at, a recovery message that names no
-// record, or its test.
+// holds it: the call its message stops at or its test.
 func owner(e known.Entry) (string, bool) {
 	if m := stubClass.FindStringSubmatch(e.Message); m != nil {
 		issue, ok := classOwner[m[1]]
 		return issue, ok
-	}
-	if strings.HasSuffix(e.Message, "names no record") {
-		return "#3596", true
 	}
 	issue, ok := testOwner[e.Test]
 	return issue, ok

@@ -12,9 +12,9 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 )
 
-// runSeal is the open's cut-and-seal phase: each torn-tail fate the classing
-// and the tail's proof answered is truncated at the fate's offset — never
-// below a verifying record, below the highest synced-through a verifying
+// runSeal is the open's cut-and-seal phase: each torn or zero tail fate the
+// classing and the tail's proof answered is truncated at the fate's offset —
+// never below a verifying record, below the highest synced-through a verifying
 // record names or below a mark's own Through, the floors the classing, the
 // marks raise and the proof already folded into the offset and the truncation
 // here keeps once more — the truncation is made durable, and the segment is
@@ -69,7 +69,7 @@ func runSeal(ctx context.Context, deps Deps, rd *reader, st *State, expect core.
 		if fate.Offset == 0 {
 			continue // no cut behind a record exists: the emptying unlinks the segment whole
 		}
-		if fate.Kind != fateTornTail && fate.Kind != fateEnded {
+		if !fate.Kind.seals() && fate.Kind != fateEnded {
 			continue // sealed or intact: nothing to cut
 		}
 		// Each write's doorstep: the write this segment's cut is about to
@@ -110,17 +110,17 @@ func runSeal(ctx context.Context, deps Deps, rd *reader, st *State, expect core.
 			// tail at every later open, counted again each time.
 			cut = max(cut, min(m.Through, sc.Size))
 		}
-		// Only a torn tail seals: an ended fate's cut takes the truncation
-		// alone, its counted range's bytes kept below the cut until the
-		// emptying copies the segment out and unlinks it.
-		// decision: the footerless seal is the torn tail's no-footer arm, not a
-		// rule for every segment holding a range. An intact segment has no cut
-		// to make a footer impossible, so it stays Active: the next open scans
-		// it and counts the range again, and a stream's roll finds no
-		// predecessor to name, so nothing is lost. An owner ruling that an
+		// Only a torn or zero tail seals: an ended fate's cut takes the
+		// truncation alone, its counted range's bytes kept below the cut
+		// until the emptying copies the segment out and unlinks it.
+		// decision: the footerless seal is the torn or zero tail's no-footer
+		// arm, not a rule for every segment holding a range. An intact segment
+		// has no cut to make a footer impossible, so it stays Active: the next
+		// open scans it and counts the range again, and a stream's roll finds
+		// no predecessor to name, so nothing is lost. An owner ruling that an
 		// intact segment holding a range must be footerless-sealed overturns
 		// it; runSeal then gains that arm.
-		noFooter := fate.Kind == fateTornTail && rangeIn(st.Tails.Ranges, fate.ID)
+		noFooter := fate.Kind.seals() && rangeIn(st.Tails.Ranges, fate.ID)
 		entries, marker := []format.CatalogEntry(nil), cut
 		if noFooter {
 			// The footerless marker takes the fate's own cut — the floor
@@ -128,7 +128,7 @@ func runSeal(ctx context.Context, deps Deps, rd *reader, st *State, expect core.
 			// for the range's bytes stay below it on disk until the
 			// segment's retirement takes them: no entry ever names them,
 			// so the tiling a footer's marker needs checks nothing here.
-		} else if fate.Kind == fateTornTail {
+		} else if fate.Kind.seals() {
 			var aerr error
 			entries, marker, aerr = sealAnswers(rd, expect, fate.ID, sc, cut)
 			if aerr != nil {
@@ -176,7 +176,7 @@ func runSeal(ctx context.Context, deps Deps, rd *reader, st *State, expect core.
 		if cutErr == nil {
 			cutErr = ref.Sync()
 		}
-		if cutErr == nil && fate.Kind == fateTornTail {
+		if cutErr == nil && fate.Kind.seals() {
 			_, serr := segment.WriteSeal(set, ref, expect, fate.ID, marker, entries, true,
 				func(core.SegmentID, int64) {}, nil)
 			if serr != nil {
@@ -232,7 +232,7 @@ func runSeal(ctx context.Context, deps Deps, rd *reader, st *State, expect core.
 		// ceiling is a device that refuses the cut at every open, which
 		// keeps counting the segment torn without ever sealing it — an
 		// honest word for a device that will not close it.
-		if fate.Kind == fateTornTail && !errors.Is(cutErr, segment.ErrSegmentEnded) {
+		if fate.Kind.seals() && !errors.Is(cutErr, segment.ErrSegmentEnded) {
 			if uerr := set.End(fate.ID); uerr != nil {
 				return errors.Join(cutErr, uerr)
 			}

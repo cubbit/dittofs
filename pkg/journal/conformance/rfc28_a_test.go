@@ -351,8 +351,9 @@ func TestRFC28A_AZeroSlotIsNotTheEnd(t *testing.T) {
 
 	waitAtHold(t, parked{held: append1, done: appended}, "the held append")
 
-	// The rolling write's piece in the held segment, if it has one, parks at
-	// a hold of its own, so the failure below falls on the held append.
+	// The rolling write's piece in the held segment parks at a hold of its
+	// own, so the failure below falls on the held append while that piece is
+	// in flight.
 	piece := k.Seam.HoldFirst(t, kit.OpWrite, segName)
 	rolled := make(chan error, 1)
 
@@ -360,6 +361,8 @@ func TestRFC28A_AZeroSlotIsNotTheEnd(t *testing.T) {
 		_, err := tryWrite(t, kh, journaltest.File(3), 0, pattern(fmtTag("y", 0, 3, 0), int(journaltest.FixtureSegmentCap)))
 		rolled <- err
 	}()
+
+	waitAtHold(t, parked{held: piece, done: rolled}, "the rolling write's piece")
 
 	if live := liveBytes(t, k, segName); bytes.Contains(live[raw.SegmentHeaderSize:], []byte("DJS1")) {
 		t.Fatalf("segment %d carries a seal marker while an append into it is in flight", seg)
@@ -387,9 +390,26 @@ func TestRFC28A_AZeroSlotIsNotTheEnd(t *testing.T) {
 		t.Fatalf("segment %d, ended by a failed append, carries a seal marker", seg)
 	}
 
-	hdr, err := raw.ParseSegmentHeader(headerSlot(t, segmentName(nseg), durable(t, k, segmentName(nseg))))
-	if err != nil || hdr.Predecessor != 0 {
-		t.Fatalf("segment %d, which the stream went on in, names predecessor %d (%v), want none: the ended segment was not sealed", nseg, hdr.Predecessor, err)
+	// A re-append can roll the stream once more before the next write lands,
+	// so check that no segment names the failed one rather than expecting
+	// the next write's segment to carry no predecessor.
+	for _, name := range segmentFiles(t, k) {
+		if name == segName {
+			continue
+		}
+		b, ok := segmentImage(t, k, name, true)
+		if !ok || len(b) < raw.SegmentHeaderSize {
+			continue
+		}
+		hdr, err := raw.ParseSegmentHeader(b[:raw.SegmentHeaderSize])
+		if err != nil {
+			// A zeroed spare or a damaged header; this check needs only
+			// successors whose header parses.
+			continue
+		}
+		if hdr.Predecessor == uint64(seg) {
+			t.Fatalf("segment %s names predecessor %d, want none: the segment a failed append ended was sealed", name, seg)
+		}
 	}
 
 	k.Reopen()

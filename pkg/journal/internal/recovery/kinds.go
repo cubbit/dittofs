@@ -1627,10 +1627,10 @@ func keptHome(tl tails) func(core.SegmentID, int64) bool {
 			// whole segment. Overturned by an ended fate that leaves any
 			// record behind.
 			return false
-		case fateTornTail:
-			// decision: only the records at or above a torn tail's cut go
-			// with it — the tail truncates the segment at the cut and then
-			// seals it, so a record whose slot starts below the cut
+		case fateTornTail, fateZeroTail:
+			// decision: only the records at or above a torn or zero tail's
+			// cut go with it — the tail truncates the segment at the cut and
+			// then seals it, so a record whose slot starts below the cut
 			// survives with the segment the open keeps. Overturned by a
 			// torn-tail fate that drops a record below its cut.
 			return off < f.Offset
