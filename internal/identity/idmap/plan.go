@@ -13,8 +13,11 @@ import (
 // Params is the decoded sssd source: range, the secondary slices per domain,
 // the listed domains and the pins.
 type Params struct {
-	Range   Range
-	Helpers uint64            // ldap_idmap_helper_table_size: secondary slices k = 1 to Helpers; DefaultHelpers unless set
+	Range Range
+	// Helpers is ldap_idmap_helper_table_size, the secondary slices k = 1 to
+	// Helpers. It has no default here: 0 maps no secondary slice, and the
+	// settings decoder fills DefaultHelpers (10) when the field is absent.
+	Helpers uint64
 	Domains []string          // canonical domain SIDs; empty: the directory's domain alone
 	Pins    map[string]uint64 // slice key -> slice
 }
@@ -85,7 +88,8 @@ func domainKeys(domain string, size, helpers uint64) []Key {
 
 // ParseKey parses a slice key as KeyOf writes it under range_size size: a
 // domain SID SSSD maps alone, the primary, or followed by "-" and k * size in
-// canonical decimal for k from 1 to helpers. size is not 0.
+// canonical decimal for k from 1 to helpers. size and helpers are from Params
+// that pass Valid, so size is not 0 and helpers * size is at most 2^32 - 1.
 func ParseKey(s string, size, helpers uint64) (Key, bool) {
 	if CanonicalSID(s) {
 		return Key{Domain: s}, true

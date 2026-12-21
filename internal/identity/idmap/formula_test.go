@@ -18,7 +18,8 @@ var defaultRange = Range{Min: sssdRangeMin, Max: sssdRangeMax, Size: sssdRangeSi
 // formulaVectors is every row of RFC 18 §4.7's vector table. key is the slice
 // key the formula hashes; keyOK is false for a RID past k = 10, which KeyOf
 // refuses under the default helpers but SSSD still maps under key, as the
-// table shows. pinned rows take slice from the pin and hash nothing. id is the Formula column.
+// table shows. pinned rows take slice from the pin and hash nothing. id is the
+// Formula column.
 var formulaVectors = []struct {
 	name   string
 	sid    string

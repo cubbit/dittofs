@@ -2,6 +2,7 @@ package idmap
 
 import (
 	"fmt"
+	"math"
 	"runtime"
 	"slices"
 	"strings"
@@ -36,6 +37,10 @@ const (
 	// Found by search: a domain whose k = 2 key alone hashes to slice 0 of the
 	// fifty slices, where only the cluster wrapping from d25 and d129's 49 reaches.
 	d989 = "S-1-5-21-9-8-9"
+
+	// Found by search: a domain whose primary hashes to 2610, where d81's k = 1
+	// key hashes under the defaults.
+	d15673 = "S-1-5-21-1000-2000-15673"
 )
 
 // Slices the vectors name.
@@ -47,6 +52,7 @@ const (
 	slice9743 = 9743
 	slice49   = 49
 	slice5000 = 5000 // a slice no vector key holds or reaches
+	slice2610 = 2610
 )
 
 // The other ranges the vectors name: three slices of 300000 from 0, and fifty
@@ -113,6 +119,11 @@ var collisionVectors = []struct {
 	{
 		name: "74 beside 81 pinned to slice 0, never set aside", dir: d74, rid: rid1107, want: 449201107,
 		p: Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d74, d81}, Pins: map[string]uint64{d81: 0}},
+	},
+	{
+		name: "81's secondary pinned to slice 0 is set aside, back on 2610", dir: d15673, rid: rid1107,
+		p:    Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d15673, d81}, Pins: map[string]uint64{d81 + "-200000": 0}},
+		coll: []Collision{{Key: d15673, Slice: slice2610, Shared: slice2610, Holders: []string{d81}}},
 	},
 	{
 		name: "pinned to 2246", dir: d81, rid: rid1108, want: 449401108,
@@ -311,6 +322,8 @@ const (
 	helpersTooBig = maxHelpers + 1
 	bigRangeSize  = 300_000 // with helpersOver, a first RID past 2^32 - 1
 	helpersOver   = 15_000
+	helpers5      = 5
+	exactSize     = math.MaxUint32 / helpers5 // helpers5 * exactSize is 2^32 - 1 exactly
 )
 
 func TestHelpers(t *testing.T) {
@@ -343,6 +356,8 @@ func TestHelpers(t *testing.T) {
 		{"helpers above the cap", Params{Range: defaultRange, Helpers: helpersTooBig}, "helpers is above"},
 		{"helpers at the cap", Params{Range: defaultRange, Helpers: maxHelpers}, ""},
 		{"helpers * range_size past 2^32 - 1", Params{Range: Range{Min: 0, Max: maxRangeMax, Size: bigRangeSize}, Helpers: helpersOver}, "helpers * range_size"},
+		{"helpers * range_size exactly 2^32 - 1", Params{Range: Range{Min: 0, Max: maxRangeMax, Size: exactSize}, Helpers: helpers5}, ""},
+		{"helpers * range_size just past 2^32 - 1", Params{Range: Range{Min: 0, Max: maxRangeMax, Size: exactSize + 1}, Helpers: helpers5}, "helpers * range_size"},
 	}
 	for _, c := range refusals {
 		for _, check := range []struct {

@@ -57,7 +57,8 @@ func (r Range) Slices() uint64 { return (r.Max - r.Min) / r.Size }
 // Contains reports whether Min <= n < Max.
 func (r Range) Contains(n uint32) bool { return r.Min <= uint64(n) && uint64(n) < r.Max }
 
-// Key is a slice key: Domain alone (First 0, the primary) or Domain-First (k = 1..10).
+// Key is a slice key: Domain alone (First 0, the primary) or Domain-First
+// (k = 1 to helpers).
 type Key struct {
 	Domain string
 	First  uint64
@@ -73,6 +74,8 @@ func (k Key) String() string {
 }
 
 // KeyOf is the key of RID rid in domain; false when k = rid/size is above helpers.
+// size and helpers are from Params that pass Valid, so size is not 0 and
+// helpers * size is at most 2^32 - 1, as Range.Slices assumes a Valid range.
 //
 // decision: a RID past the helpers secondary slices gets no key, although
 // SSSD's get_range makes a slice for it on demand. Which slice that is depends

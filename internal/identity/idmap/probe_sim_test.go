@@ -54,7 +54,11 @@ type simCase struct {
 	domains []string // every domain a client registers; domains[0] is the directory's
 	listed  []string // Params.Domains: domains, or empty when only the directory's
 	pins    map[string]uint64
+	helpers uint64
 }
+
+// simHelpers is the helpers a case draws from: none, SSSD's default, and more.
+var simHelpers = []uint64{0, DefaultHelpers, 2 * DefaultHelpers}
 
 // The generator's shape: slice counts from tight to SSSD's default, domains per
 // case scaled so collisions are common, and a pin on about one key in pinOdds.
@@ -66,6 +70,7 @@ const (
 	simOrders       = 20
 	simSidPart      = 1 << 20 // sub-authorities drawn below this
 	pinOdds         = 25
+	zeroPinOdds     = 3   // a pin goes to slice 0, SSSD's default domain slice, about once in this many
 	unlistedPinOdds = 5   // a case pins a key of a domain no one lists about once in this many
 	keysPerSliceIn  = 2   // at most one random domain per this many keys' worth of slices
 	maxSimDomains   = 60  // random domains in one case, at most
@@ -88,11 +93,11 @@ func sidAt(rng *rand.Rand, n, s uint64) string {
 }
 
 // sharingSID is a random domain SID whose primary shares its slice of n with
-// one of its own secondaries.
-func sharingSID(rng *rand.Rand, n uint64) string {
+// one of its own secondaries; helpers is above 0.
+func sharingSID(rng *rand.Rand, n, helpers uint64) string {
 	for {
 		d := randomSID(rng)
-		ks := domainKeys(d, simSliceSize, DefaultHelpers)
+		ks := domainKeys(d, simSliceSize, helpers)
 		p := HashSlice(ks[0].String(), n)
 		for _, k := range ks[1:] {
 			if HashSlice(k.String(), n) == p {
@@ -110,17 +115,19 @@ func genCase(rng *rand.Rand) simCase {
 	n := simSliceCounts[rng.IntN(len(simSliceCounts))]
 	maxDomains := max(1, int(n)/(keysPerDomain*keysPerSliceIn)) //nolint:gosec // n is at most 10000
 	c := simCase{r: Range{Min: 0, Max: n * simSliceSize, Size: simSliceSize}, pins: map[string]uint64{}}
-	targeted := n <= maxTargetedN && rng.IntN(2) == 0
+	c.helpers = simHelpers[rng.IntN(len(simHelpers))]
+	keys := int(c.helpers) + 1 //nolint:gosec // at most 21
+	targeted := n <= maxTargetedN && c.helpers > 0 && rng.IntN(2) == 0
 	if targeted {
-		c.domains = append(c.domains, sharingSID(rng, n))
+		c.domains = append(c.domains, sharingSID(rng, n, c.helpers))
 	}
 	for range 1 + rng.IntN(min(maxDomains, maxSimDomains)) {
 		c.domains = append(c.domains, randomSID(rng))
 	}
 	if targeted {
-		dir := domainKeys(c.domains[0], simSliceSize, DefaultHelpers)
+		dir := domainKeys(c.domains[0], simSliceSize, c.helpers)
 		for range 1 + rng.IntN(maxCrowding) {
-			s := HashSlice(dir[rng.IntN(keysPerDomain)].String(), n)
+			s := HashSlice(dir[rng.IntN(keys)].String(), n)
 			c.domains = append(c.domains, sidAt(rng, n, (s+n-rng.Uint64N(maxCrowdReach))%n))
 		}
 	}
@@ -130,17 +137,25 @@ func genCase(rng *rand.Rand) simCase {
 	}
 	// Pins of the client's keys, and now and then of a domain nobody lists.
 	for _, d := range c.domains {
-		for _, k := range domainKeys(d, simSliceSize, DefaultHelpers) {
+		for _, k := range domainKeys(d, simSliceSize, c.helpers) {
 			if rng.IntN(pinOdds) == 0 {
-				c.pins[k.String()] = rng.Uint64N(n)
+				c.pins[k.String()] = pinSlice(rng, n)
 			}
 		}
 	}
 	if rng.IntN(unlistedPinOdds) == 0 {
-		k := domainKeys(randomSID(rng), simSliceSize, DefaultHelpers)[rng.IntN(keysPerDomain)]
-		c.pins[k.String()] = rng.Uint64N(n)
+		k := domainKeys(randomSID(rng), simSliceSize, c.helpers)[rng.IntN(keys)]
+		c.pins[k.String()] = pinSlice(rng, n)
 	}
 	return c
+}
+
+// pinSlice is a pin's slice: slice 0 about once in zeroPinOdds, else any.
+func pinSlice(rng *rand.Rand, n uint64) uint64 {
+	if rng.IntN(zeroPinOdds) == 0 {
+		return 0
+	}
+	return rng.Uint64N(n)
 }
 
 // keys is every key the case's client registers: its domains' 11 each and
@@ -157,13 +172,13 @@ func (c simCase) keys(applyMoved bool) []simKey {
 	var ks []simKey
 	domains := slices.Clone(c.domains)
 	for s := range c.pins {
-		if k, ok := ParseKey(s, c.r.Size, DefaultHelpers); ok && !slices.Contains(domains, k.Domain) {
+		if k, ok := ParseKey(s, c.r.Size, c.helpers); ok && !slices.Contains(domains, k.Domain) {
 			domains = append(domains, k.Domain)
 		}
 	}
 	seen := map[string]bool{}
 	for _, d := range domains {
-		for _, k := range domainKeys(d, c.r.Size, DefaultHelpers) {
+		for _, k := range domainKeys(d, c.r.Size, c.helpers) {
 			s := k.String()
 			seen[s] = true
 			_, wasPinned := c.pins[s]
@@ -224,23 +239,27 @@ func order(rng *rand.Rand, ks []simKey) []simKey {
 func TestPlanSoundAgainstProbe(t *testing.T) {
 	const seed = 2985
 	rng := rand.New(rand.NewPCG(seed, seed))
-	var moved, free int
+	var moved, free, zeroPins int
 	for ci := range simCases {
 		c := genCase(rng)
 		dir := c.domains[0]
-		pl := NewPlan(Params{Helpers: DefaultHelpers, Range: c.r, Domains: c.listed, Pins: c.pins}, dir)
+		pl := NewPlan(Params{Helpers: c.helpers, Range: c.r, Domains: c.listed, Pins: c.pins}, dir)
 		keySets := [2][]simKey{c.keys(true), c.keys(false)}
 		for oi := range simOrders {
-			applyMoved := oi%2 == 0
-			ks := keySets[oi%2]
+			set := oi % len(keySets)
+			applyMoved := set == 0
+			ks := keySets[set]
 			o := order(rng, ks)
 			for _, probe := range []bool{true, false} {
 				got := simulate(c.r.Slices(), o, probe)
-				for _, k := range ks[:keysPerDomain] {
+				for _, k := range ks[:c.helpers+1] {
 					if k.moved {
 						continue
 					}
-					_, miss := pl.ID(dir, ridOf(k, dir, c.r.Size))
+					if k.pinned && k.slice == 0 && !applyMoved {
+						zeroPins++
+					}
+					_, miss := pl.ID(dir, ridOf(k, dir, c.r.Size, c.helpers))
 					if got[k.key] == k.slice {
 						if miss == MissNone {
 							free++
@@ -256,15 +275,15 @@ func TestPlanSoundAgainstProbe(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("moved %d free %d", moved, free)
-	if moved == 0 || free == 0 {
-		t.Fatalf("vacuous run: %d directory keys moved, %d free on their slice; want both above 0", moved, free)
+	t.Logf("moved %d free %d, directory primaries pinned to 0 under slice-0-only clients %d", moved, free, zeroPins)
+	if moved == 0 || free == 0 || zeroPins == 0 {
+		t.Fatalf("vacuous run: %d directory keys moved, %d free on their slice, %d primaries pinned to 0 judged; want all above 0", moved, free, zeroPins)
 	}
 }
 
 // ridOf is the first RID of the directory's key k.
-func ridOf(k simKey, dir string, size uint64) uint32 {
-	for _, dk := range domainKeys(dir, size, DefaultHelpers) {
+func ridOf(k simKey, dir string, size, helpers uint64) uint32 {
+	for _, dk := range domainKeys(dir, size, helpers) {
 		if dk.String() == k.key {
 			return uint32(dk.First) //nolint:gosec // at most 10 * simSliceSize
 		}
