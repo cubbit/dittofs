@@ -590,6 +590,9 @@ linters:
       - path: "(^|/)\\Qpkg/journal/internal/datapath/read.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qat := index.RecordAt{Segment: out.Copy.Segment, Offset: uint32(out.Copy.Off)}\\E\\s*$"
+      - path: "(^|/)\\Qpkg/journal/internal/datapath/read_record.go\\E$"
+        linters: [gosec]
+        source: "^\\s*\\Qmtime = int64(binary.LittleEndian.Uint64(bodyData[:format.WriteMTimeSize]))\\E\\s*$"
       - path: "(^|/)\\Qpkg/journal/internal/datapath/reconcile.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QEnd:     uint32(r.End),\\E\\s*$"
@@ -601,7 +604,7 @@ linters:
         source: "^\\s*\\Qc.releasedBytes.Add(uint64(releasedLen(landed)))\\E\\s*$"
       - path: "(^|/)\\Qpkg/journal/internal/datapath/removals.go\\E$"
         linters: [gosec]
-        source: "^\\s*\\Qhd, moved, err := c.index.ApplyRemoval(s.Tag, id, spec.change, spec.marker, v, seq, index.RecordAt{Segment: pl.Loc.Segment, Offset: uint32(pl.Loc.Off)}, spec.spec)\\E\\s*$"
+        source: "^\\s*\\Qhd, moved, err := c.index.ApplyRemoval(s.Tag, id, spec.change, spec.marker, v, seq, index.RecordAt{Segment: pl.Loc.Segment, Offset: uint32(pl.Loc.Off)}, spec.spec, spec.suspend)\\E\\s*$"
       - path: "(^|/)\\Qpkg/journal/internal/datapath/reserve.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qc.writtenBytes.Add(uint64(n))\\E\\s*$"
@@ -619,7 +622,7 @@ linters:
         source: "^\\s*\\Qat := index.RecordAt{Segment: ref.Segment, Offset: uint32(ref.Off)}\\E\\s*$"
       - path: "(^|/)\\Qpkg/journal/internal/datapath/unread_gate.go\\E$"
         linters: [gosec]
-        source: "^\\s*\\Qindex.RecordAt{Segment: ref.Segment, Offset: uint32(ref.Off)}, ap.Clone)\\E\\s*$"
+        source: "^\\s*\\Qindex.RecordAt{Segment: ref.Segment, Offset: uint32(ref.Off)}, ap.Clone, ap.Suspend)\\E\\s*$"
       - path: "(^|/)\\Qpkg/journal/internal/datapath/write.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QRecord:  index.RecordAt{Segment: pl.Loc.Segment, Offset: uint32(pl.Loc.Off)},\\E\\s*$"
@@ -682,7 +685,13 @@ linters:
         source: "^\\s*\\Qreturn int64(off), err\\E\\s*$"
       - path: "(^|/)\\Qpkg/journal/internal/format/crc.go\\E$"
         linters: [gosec]
+        source: "^\\s*\\Qcrc = castagnoli[byte(crc)^byte(u>>(8*i))] ^ crc>>8\\E\\s*$"
+      - path: "(^|/)\\Qpkg/journal/internal/format/crc.go\\E$"
+        linters: [gosec]
         source: "^\\s*\\Qcrc = castagnoli[byte(crc)^v] ^ crc>>8\\E\\s*$"
+      - path: "(^|/)\\Qpkg/journal/internal/format/crc.go\\E$"
+        linters: [gosec]
+        source: "^\\s*\\Qu := uint64(index)\\E\\s*$"
       - path: "(^|/)\\Qpkg/journal/internal/format/record.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QExtent:        core.Extent{Off: int64(binary.LittleEndian.Uint64(b[32:40])), Len: int64(binary.LittleEndian.Uint64(b[40:48]))},\\E\\s*$"
@@ -712,7 +721,7 @@ linters:
         source: "^\\s*\\Qoff := int64(binary.LittleEndian.Uint64(body[32:40]))\\E\\s*$"
       - path: "(^|/)\\Qpkg/journal/internal/format/record.go\\E$"
         linters: [gosec]
-        source: "^\\s*\\Qout.MTime = int64(binary.LittleEndian.Uint64(body[0:8]))\\E\\s*$"
+        source: "^\\s*\\Qout.MTime = int64(binary.LittleEndian.Uint64(body[:WriteMTimeSize]))\\E\\s*$"
       - path: "(^|/)\\Qpkg/journal/internal/format/record.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreason := LossReason(flags >> 8)\\E\\s*$"
@@ -826,13 +835,22 @@ linters:
         source: "^\\s*\\Qto:   index.RecordAt{Segment: target, Offset: uint32(at[i])},\\E\\s*$"
       - path: "(^|/)\\Qpkg/journal/internal/recovery/kinds.go\\E$"
         linters: [gosec]
-        source: "^\\s*\\Qif skip[index.RecordAt{Segment: a.Header.Segment, Offset: uint32(a.Header.Offset)}] {\\E\\s*$"
+        source: "^\\s*\\Qextent:  h.Extent, segment: segment, at: uint32(at),\\E\\s*$"
+      - path: "(^|/)\\Qpkg/journal/internal/recovery/prove.go\\E$"
+        linters: [gosec]
+        source: "^\\s*\\Qat := index.RecordAt{Segment: sc.ID, Offset: uint32(h.Offset)}\\E\\s*$"
+      - path: "(^|/)\\Qpkg/journal/internal/recovery/prove.go\\E$"
+        linters: [gosec]
+        source: "^\\s*\\QcandAt[index.RecordAt{Segment: sc.ID, Offset: uint32(h.Offset)}] = true\\E\\s*$"
       - path: "(^|/)\\Qpkg/journal/internal/recovery/prove.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif withheld[index.RecordAt{Segment: sc.ID, Offset: uint32(h.Offset)}] {\\E\\s*$"
       - path: "(^|/)\\Qpkg/journal/internal/recovery/prove.go\\E$"
         linters: [gosec]
-        source: "^\\s*\\QtornSoFar[index.RecordAt{Segment: sc.ID, Offset: uint32(h.Offset)}] = true\\E\\s*$"
+        source: "^\\s*\\Qplace := index.RecordAt{Segment: sc.ID, Offset: uint32(h.Offset)}\\E\\s*$"
+      - path: "(^|/)\\Qpkg/journal/internal/recovery/scan.go\\E$"
+        linters: [gosec]
+        source: "^\\s*\\Qif skip[index.RecordAt{Segment: info.ID, Offset: uint32(h.Offset)}] {\\E\\s*$"
       - path: "(^|/)\\Qpkg/journal/internal/recovery/scan.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qr.At = uint32(h.Offset)\\E\\s*$"
@@ -887,6 +905,12 @@ linters:
       - path: "(^|/)\\Qpkg/journal/journaltest/modeltarget.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qopts = append(opts, kit.Torn(int(arg)))\\E\\s*$"
+      - path: "(^|/)\\Qpkg/journal/journaltest/pointindex.go\\E$"
+        linters: [gosec]
+        source: "^\\s*\\QOffset:  uint32(recordOff % core.SegmentCap),\\E\\s*$"
+      - path: "(^|/)\\Qpkg/journal/journaltest/pointindex.go\\E$"
+        linters: [gosec]
+        source: "^\\s*\\QSegment: core.SegmentID(1 + recordOff/core.SegmentCap),\\E\\s*$"
       - path: "(^|/)\\Qpkg/journal/journaltest/raw/record.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qb = binary.LittleEndian.AppendUint64(b, uint64(r.Write.MTime))\\E\\s*$"
@@ -1061,6 +1085,12 @@ linters:
       - path: "(^|/)\\Qpkg/metadata/kv/internal/backend/clock.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn time.Unix(0, int64(ns)), nil\\E\\s*$"
+      - path: "(^|/)\\Qpkg/metadata/metadatatest/active.go\\E$"
+        linters: [gosec]
+        source: "^\\s*\\Qcl := binary.PutUvarint(count[:], uint64(n))\\E\\s*$"
+      - path: "(^|/)\\Qpkg/metadata/metadatatest/active.go\\E$"
+        linters: [gosec]
+        source: "^\\s*\\Qif got, k := binary.Uvarint(b[p : p+cl]); k != cl || int(got) != n {\\E\\s*$"
       - path: "(^|/)\\Qpkg/metadata/metadatatest/bench.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qv := entity.VersionOf(uint64(round) + 1)\\E\\s*$"
