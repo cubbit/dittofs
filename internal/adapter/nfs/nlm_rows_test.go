@@ -98,18 +98,27 @@ const (
 	grantRefuse
 )
 
-// switching is a host's script answering each grant as mode holds it then.
-func switching(mode *atomic.Int32) nfsclient.Script {
-	return answering(
-		func(int) uint32 {
-			if grantMode(mode.Load()) == grantRefuse {
-				return nlmDenied
-			}
-			return nlmGranted
-		},
-		func(int) nfsclient.Action {
-			return nfsclient.Action{Close: grantMode(mode.Load()) == grantDrop}
-		})
+// switching is a host's script answering each grant as mode holds it when
+// the script runs, one reading deciding the whole answer, and counting in
+// acked each grant it acknowledged. The host counts a call among its Calls
+// before its script runs, so a grant already counted may still be answered
+// under a mode set after it was.
+func switching(mode, acked *atomic.Int32) nfsclient.Script {
+	return func(c nfsclient.Received) nfsclient.Action {
+		if c.Service != nfsclient.ServiceNLM || c.Proc != nlmGrantCB {
+			return nfsclient.Action{}
+		}
+		stat := uint32(nlmGranted)
+		switch grantMode(mode.Load()) {
+		case grantDrop:
+			return nfsclient.Action{Close: true}
+		case grantRefuse:
+			stat = nlmDenied
+		default:
+			acked.Add(1)
+		}
+		return nfsclient.Action{Results: append(opaque(cookie), words(stat)...)}
+	}
 }
 
 // "§6.1 waiter lifetime", its resends: B's acknowledgements of its grant are
@@ -127,8 +136,8 @@ func switching(mode *atomic.Int32) nfsclient.Script {
 // would hold every resend back in real time.
 func TestWaiterLifetimeRowResends(t *testing.T) {
 	g := newNLMRig(t)
-	var bMode atomic.Int32
-	hb := g.newHost(t, addrB, switching(&bMode))
+	var bMode, bAcked atomic.Int32
+	hb := g.newHost(t, addrB, switching(&bMode, &bAcked))
 	hc := g.newHost(t, addrC, acks())
 	a := g.host(t, addrA, "hostA")
 	b := g.host(t, addrB, "hostB")
@@ -172,7 +181,12 @@ func TestWaiterLifetimeRowResends(t *testing.T) {
 	}
 
 	bMode.Store(int32(grantAck))
-	g.resendUntil(t, hb, last+1)
+	// The grant B acknowledges may be the one counted last above, still
+	// unanswered when acknowledgements are switched on, or a later resend:
+	// wait for the acknowledgement itself, not for one more grant.
+	if !g.advanceUntil(t, hb, func() bool { return bAcked.Load() > 0 }) {
+		t.Fatalf("host %v acknowledged none of its %d NLMPROC4_GRANTED in 2 minutes on the clock with acknowledgements switched on, want one", hb.Addr, len(grants(hb)))
+	}
 	acked := len(grants(hb))
 	for range 6 {
 		g.mem.Clock.Advance(10 * time.Second)

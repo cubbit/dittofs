@@ -93,22 +93,32 @@ func awaitGrants(t *testing.T, hh *nfsclient.Host, n int) []nfsclient.Received {
 // resendUntil advances the filesystem's clock 10 s at a time until hh has
 // received n grants: the service sends an unanswered grant again every 10 s
 // on that clock, and rpcclient, on the same clock, holds a host whose call
-// failed back for 30 s. Each step waits for the grant itself, bounded only by
-// a hang guard: a resend can reach a loaded host later than a short budget,
-// and advances paced to a budget the resend outlasts run the clock out from
-// under it before the grant lands.
+// failed back for 30 s.
 func (g *nlmRig) resendUntil(t *testing.T, hh *nfsclient.Host, n int) {
 	t.Helper()
+	if !g.advanceUntil(t, hh, func() bool { return len(grants(hh)) >= n }) {
+		t.Fatalf("host %v received %d NLMPROC4_GRANTED after 2 minutes on the clock, want %d", hh.Addr, len(grants(hh)), n)
+	}
+}
+
+// advanceUntil advances the filesystem's clock 10 s at a time, 12 times at
+// most, until cond, a condition on what hh received, holds, and reports
+// whether it did. Each step waits for cond on hh's events, bounded only by a
+// hang guard: a resend can reach a loaded host later than a short budget,
+// and advances paced to a budget the resend outlasts run the clock out from
+// under it before the grant lands.
+func (g *nlmRig) advanceUntil(t *testing.T, hh *nfsclient.Host, cond func() bool) bool {
+	t.Helper()
 	for range 12 {
-		if len(grants(hh)) >= n {
-			return
+		if cond() {
+			return true
 		}
 		g.mem.Clock.Advance(10 * time.Second)
 		ctx, cancel := context.WithTimeout(t.Context(), callGuard)
-		_ = hh.Until(ctx, func() bool { return len(grants(hh)) >= n })
+		_ = hh.Until(ctx, cond)
 		cancel()
 	}
-	t.Fatalf("host %v received %d NLMPROC4_GRANTED after 2 minutes on the clock, want %d", hh.Addr, len(grants(hh)), n)
+	return cond()
 }
 
 // grantOf is the nlm4_testargs a GRANTED of l carries as RFC 1813 lays it
