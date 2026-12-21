@@ -18,8 +18,8 @@ var denied = &remote.DeniedError{Cause: remote.CauseQuota, Code: "QuotaExceeded"
 
 // rfcTable is RFC 3 §1.3's error table, typed from the RFC: for each error
 // var of RFC 4's set, named, the error a store returns for it and its verdict
-// on a put and on a get. A fetch's ErrCorrupt is re-got by the fetcher, not
-// retried here.
+// on a put and on a get. A fetch's ErrCorrupt is a verification re-get,
+// counted nowhere toward health.
 var rfcTable = []struct {
 	name     string
 	sentinel error // the var called name
@@ -33,7 +33,7 @@ var rfcTable = []struct {
 	{"ErrTransient", remote.ErrTransient, remote.ErrTransient,
 		verdict{retry: errorRetry, counts: true, cause: remote.ErrTransient},
 		verdict{retry: errorRetry, counts: true, cause: remote.ErrTransient}},
-	{"ErrCorrupt", remote.ErrCorrupt, remote.ErrCorrupt, verdict{retry: errorRetry, counts: true, cause: remote.ErrCorrupt}, verdict{}},
+	{"ErrCorrupt", remote.ErrCorrupt, remote.ErrCorrupt, verdict{retry: errorRetry, counts: true, cause: remote.ErrCorrupt}, verdict{retry: verifyRetry}},
 	// ErrMalformed matches ErrCorrupt; its put verdict pins that it is matched first.
 	{"ErrMalformed", remote.ErrMalformed, remote.ErrMalformed, verdict{}, verdict{}},
 }
@@ -196,6 +196,33 @@ func TestTriesRetriesASlowTailOnce(t *testing.T) {
 	}
 }
 
+// A transfer's verification re-gets are bounded apart from its slow tail, at
+// one, and count toward the four error attempts: after three error endings
+// none is allowed.
+func TestTriesReGetsOnceWithinTheErrorBound(t *testing.T) {
+	var tr tries
+	if !tr.next(verifyRetry) {
+		t.Fatalf("a fresh transfer's first verification ending refused, want a re-get")
+	}
+	if tr.next(verifyRetry) {
+		t.Fatalf("a second verification ending allowed a re-get, want refused")
+	}
+	if !tr.next(slowTailRetry) {
+		t.Fatalf("a slow tail after a re-get refused, want its own retry")
+	}
+	if !tr.next(errorRetry) {
+		t.Fatalf("an error ending after a re-get and a slow tail refused, want the fourth attempt")
+	}
+	if tr.next(errorRetry) {
+		t.Fatalf("a re-get, a slow tail and two error endings allowed a fifth attempt, want refused")
+	}
+
+	tr = tries{errors: maxErrorAttempts - 1}
+	if tr.next(verifyRetry) {
+		t.Fatalf("a verification ending after three error endings allowed a fifth attempt, want refused")
+	}
+}
+
 func TestBackoffIsBoundedAndRepeatable(t *testing.T) {
 	var name remote.Name
 	for _, k := range []retryKind{errorRetry, throttledRetry, slowTailRetry} {
@@ -259,6 +286,7 @@ func TestFixedValuesAreRFCFigures(t *testing.T) {
 	}{
 		{"maxErrorAttempts", maxErrorAttempts, 4},
 		{"maxThrottledAttempts", maxThrottledAttempts, 8},
+		{"maxVerifyRegets", maxVerifyRegets, 1},
 		{"backoffBase", int64(backoffBase), int64(100 * time.Millisecond)},
 		{"backoffCap", int64(backoffCap), int64(5 * time.Second)},
 		{"tokenTenths", tokenTenths, 10},
