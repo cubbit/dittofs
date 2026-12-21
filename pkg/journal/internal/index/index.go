@@ -383,17 +383,6 @@ func (ix *Index) NotePlaced(tag core.ShareTag, id core.FileID, seg core.SegmentI
 	})
 }
 
-// NoteWithheld notes a record the rebuild withheld from the content fold:
-// seg joins the file's drop ranges and the file is claimed for tag, as a fed
-// record's replay notes it, creating the entry when the withheld record is
-// the only one on disk. The record's content is not held. A file whose records
-// a forget withheld is not passed here.
-func (ix *Index) NoteWithheld(tag core.ShareTag, id core.FileID, seg core.SegmentID, e core.Extent, n Numbers) {
-	_, _ = ix.fs.update(id, func(f *file) error {
-		return f.recorded(seg, e, n, tag, id)
-	})
-}
-
 // RetireSegment withdraws seg's per-segment byte counters, so a segment
 // gone from the journal answers SegmentBytes zero however its last content
 // left. Retirement is idempotent, so the journal's own retirement — which

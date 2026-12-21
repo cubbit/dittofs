@@ -83,6 +83,9 @@ type bufRec struct {
 	numbers Numbers
 	suspend core.TimeMask
 	clone   *core.CloneSpec
+	// noteOnly marks a withheld record: the note pass notes its segment, tag
+	// and extent in sequence order, and the content fold skips it.
+	noteOnly bool
 }
 
 // keepBuf is one buffered retained piece, with its file.
@@ -240,6 +243,15 @@ func (r *Rebuilder) Stamp(id core.FileID, st Stamp) error {
 	return nil
 }
 
+// Note buffers a withheld record's placement for the note pass: its segment,
+// tag and extent are noted in sequence order beside the fed records, creating
+// the entry when the record is the file's only one on disk, while the content
+// fold skips it. Once Finish has begun it is refused with errRebuilt, as Feed
+// is.
+func (r *Rebuilder) Note(tag core.ShareTag, file core.FileID, seg core.SegmentID, at uint32, e core.Extent, n Numbers) error {
+	return r.b.Note(tag, file, seg, at, e, n)
+}
+
 // Finish applies everything fed, in the precedence of the records, and ends
 // the builder, as the unexported builder does.
 func (r *Rebuilder) Finish(floor core.Version) error { return r.b.Finish(floor) }
@@ -331,6 +343,28 @@ func (b *rebuilder) Feed(r Record) error {
 		numbers: r.Numbers, suspend: r.Suspend, clone: r.Clone,
 	})
 	s.mu.Unlock()
+	return nil
+}
+
+// Note buffers a withheld record's placement for the note pass only, without
+// observing its numbers, which the caller folds with the other withheld ones.
+func (b *rebuilder) Note(tag core.ShareTag, file core.FileID, seg core.SegmentID, at uint32, e core.Extent, n Numbers) error {
+	if b.finishing.Load() {
+		return errRebuilt
+	}
+	s := b.shards[hashID(file)>>(64-fileShardBits)]
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.drained {
+		return errRebuilt
+	}
+	if s.bufs == nil {
+		s.bufs = make(map[core.FileID][]bufRec)
+	}
+	s.bufs[file] = append(s.bufs[file], bufRec{
+		tag: tag, seg: seg, at: at, off: e.Off, n: e.Len,
+		numbers: n, noteOnly: true,
+	})
 	return nil
 }
 
@@ -563,7 +597,14 @@ func (b *rebuilder) replayFile(f *file, id core.FileID, recs []bufRec, retained 
 		)
 	})
 	for _, r := range notes {
-		_ = f.recorded(r.seg, reachOf(r.kind, r.off, r.n), r.numbers, r.tag, id)
+		e := core.Extent{Off: r.off, Len: r.n}
+		if !r.noteOnly {
+			e = reachOf(r.kind, r.off, r.n)
+		}
+		_ = f.recorded(r.seg, e, r.numbers, r.tag, id)
+	}
+	if slices.ContainsFunc(recs, func(r bufRec) bool { return r.noteOnly }) {
+		recs = slices.DeleteFunc(recs, func(r bufRec) bool { return r.noteOnly })
 	}
 
 	// The live hold marks go on before the fold, so the write replay below

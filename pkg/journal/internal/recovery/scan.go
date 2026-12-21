@@ -936,15 +936,53 @@ func rebuildIndex(ctx context.Context, rd *reader, identity core.JournalID, own 
 		sc.Records = nil
 	}
 
+	kept := keptHome(tl)
+	for _, rec := range filter.notes {
+		if !kept(rec.Segment, int64(rec.At)) {
+			continue
+		}
+		if nerr := b.Note(rec.Tag, rec.File, rec.Segment, rec.At, rec.Reach(), rec.Numbers); nerr != nil {
+			return rebuilt{}, kindResults{}, tails{}, nerr
+		}
+	}
+	for _, rec := range ks.LossRecs {
+		if rec.File == (core.FileID{}) || rec.Tag == 0 {
+			continue
+		}
+		if nerr := b.Note(rec.Tag, rec.File, rec.Seg, uint32(rec.Loc.Off),
+			core.Extent{Off: rec.Ext.Off, Len: rec.Ext.Len}, rec.Pair); nerr != nil {
+			return rebuilt{}, kindResults{}, tails{}, nerr
+		}
+	}
+	for _, rec := range ks.HoldRecs {
+		if rec.Kind != format.KindHold || rec.File == (core.FileID{}) || rec.Tag == 0 {
+			continue
+		}
+		if nerr := b.Note(rec.Tag, rec.File, rec.Seg, uint32(rec.Loc.Off), core.Extent{}, rec.Pair); nerr != nil {
+			return rebuilt{}, kindResults{}, tails{}, nerr
+		}
+	}
+	for _, sc := range scans {
+		for _, d := range sc.Dropped {
+			h := d.Header
+			if h.File == (core.FileID{}) || h.Tag == 0 || !kept(h.Segment, h.Offset) {
+				continue
+			}
+			if cut, ok := ks.forget[h.Tag]; ok && h.Seq < cut {
+				continue
+			}
+			if nerr := b.Note(h.Tag, h.File, h.Segment, uint32(h.Offset), h.Extent,
+				index.Numbers{Version: h.Version, Seq: h.Seq}); nerr != nil {
+				return rebuilt{}, kindResults{}, tails{}, nerr
+			}
+		}
+	}
 	// Finish runs with every scan's records fed. The floor's epoch half is
 	// refused before the claim takes it, so a refused floor builds nothing
 	// and changes nothing, and the counters' error answers as the record's
 	// own epoch refusal does.
 	if err := b.Finish(floor); err != nil {
 		return rebuilt{}, kindResults{}, tails{}, err
-	}
-	for _, rec := range filter.notes {
-		ix.NoteWithheld(rec.Tag, rec.File, rec.Segment, rec.Reach(), rec.Numbers)
 	}
 	// The cuts the synced loss records carry apply over the finished index,
 	// where their extent-marker discipline and the version raise below it

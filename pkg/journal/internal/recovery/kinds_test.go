@@ -264,6 +264,25 @@ func TestRunKeepsTheTagOfAWithheldRecord(t *testing.T) {
 	}
 }
 
+// TestRunKeepsTheTagOfALossRecord: a loss record on disk keeps its file's tag
+// and drop range even when the record it names is gone, so another share's
+// call is refused until the loss record's segment retires.
+func TestRunKeepsTheTagOfALossRecord(t *testing.T) {
+	r := newRig(t)
+	r.writeFormat()
+	file := kindsFile(1)
+	r.plantSeg(2, buildSeg(2, plantLossRec(file, 11, 12, 201, 0, 64, 1<<8)))
+
+	st := kindsRun(t, r)
+
+	if tag, ok := st.Rebuilt.Index.Owner(file); !ok || tag != 7 {
+		t.Fatalf("Owner of the loss-named file = %d, %v, want 7, true", tag, ok)
+	}
+	if err := st.Rebuilt.Index.CheckTag(8, file); !errors.Is(err, core.ErrOtherShare) {
+		t.Fatalf("CheckTag through another share = %v, want ErrOtherShare", err)
+	}
+}
+
 // TestRunForgetsTheTagOfAWithheldForgottenRecord: a record withheld by a
 // forget of its tag claims no tag or range for it.
 func TestRunForgetsTheTagOfAWithheldForgottenRecord(t *testing.T) {
