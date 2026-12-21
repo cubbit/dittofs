@@ -2,7 +2,7 @@ module github.com/cubbit/dittofs
 
 go 1.26.0
 
-// Pinned to go1.26.10 until the 1.27 release recovers the throughput that
+// Pinned to the 1.26 line until the 1.27 release recovers the throughput that
 // go1.27.3 lost: the nightly benchmark dropped from 60% to 58% on the same
 // code, and the same commit scores 60.5% under go1.26.10 against 57.8% under
 // go1.27.3. The pin follows the 1.26 line's patch releases: go1.26.12 is the
