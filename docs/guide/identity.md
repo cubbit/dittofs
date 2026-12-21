@@ -220,7 +220,9 @@ stat -c %u /mnt/share/alice-report.docx   # DittoFS's uid for alice, over NFSv3
 ```
 
 They differ when a client met a domain you did not list, or two domains whose slices
-collide. DittoFS reports a collision it can see as `id_source_collision` in
+collide. A collision also moves the domains whose slices follow it, since SSSD hands a
+displaced domain the next free slice. DittoFS reports a collision it can see, and every
+slice such a move could reach, as `id_source_collision` in
 `dfsctl status`, naming the domain, the slice and the listed domain holding it, and gives
 the users of that slice uids from `identity.id_range` until you pin it. Read the slice
 your clients chose from a number whose RID is below `range_size`, such as the gid of
@@ -238,6 +240,8 @@ and pin the domain to it, then run `remap-ids` below:
 dfsctl setting set installation identity.id_source \
   '{"source":"sssd","range_min":200000,"range_max":2000200000,"range_size":200000,"domains":["S-1-5-21-1000-2000-74","S-1-5-21-1000-2000-81"],"slices":{"S-1-5-21-1000-2000-81":2246}}'
 ```
+
+A pin onto a slice a listed domain already holds is refused.
 
 A user whose RID lies past 10 secondary slices (above 2 199 999 with the default
 `range_size`) always gets a uid from `identity.id_range`.
