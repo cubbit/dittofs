@@ -32,8 +32,11 @@ import (
 // call, between the drop and its retry — the guard's ledger holds: the pass
 // records them there while the drop wants the piece, and the drop names
 // every one before it answers (withholdMoved). atOpen is the class every
-// loss record the cut writes draws as.
-func (c *Core) holdCut(ctx context.Context, id core.FileID, p index.Piece, atOpen bool) ([]index.Piece, func(), error) {
+// loss record the cut writes draws as. took, when set, is told the extent of
+// every placement one of those records took, error or not: the cut's own
+// drop of an abandoned unit's source then answers the already-taken no-op,
+// so the record written here is the one that took it.
+func (c *Core) holdCut(ctx context.Context, id core.FileID, p index.Piece, atOpen bool, took func(core.Extent)) ([]index.Piece, func(), error) {
 	for {
 		unlock := c.domains.Lock(id)
 		cur := c.heldAs(id, p)
@@ -55,7 +58,7 @@ func (c *Core) holdCut(ctx context.Context, id core.FileID, p index.Piece, atOpe
 			}
 		}
 		if wait == nil {
-			if err := c.withholdMoved(ctx, id, p, cur, atOpen); err != nil {
+			if err := c.withholdMoved(ctx, id, p, cur, atOpen, took); err != nil {
 				release()
 				return nil, func() {}, err
 			}
@@ -65,7 +68,7 @@ func (c *Core) holdCut(ctx context.Context, id core.FileID, p index.Piece, atOpe
 			return cur, release, nil
 		}
 		release()
-		if err := c.lossPlacement(ctx, id, waitingOn, atOpen); err != nil {
+		if err := c.lossPlacement(ctx, id, waitingOn, atOpen, took); err != nil {
 			return nil, func() {}, err
 		}
 		if err := c.waitFlight(ctx, wait); err != nil {
@@ -103,7 +106,7 @@ func (c *Core) waitFlight(ctx context.Context, wait <-chan struct{}) error {
 // no-op. The loss withholds the source record whole, which takes nothing
 // kept with it: the unit made every held piece of it durable in its copies
 // before it repointed them.
-func (c *Core) lossPlacement(ctx context.Context, id core.FileID, q index.Piece, atOpen bool) error {
+func (c *Core) lossPlacement(ctx context.Context, id core.FileID, q index.Piece, atOpen bool, took func(core.Extent)) error {
 	if _, err := c.set.State(q.Record.Segment); err != nil {
 		return nil // retired: nothing of the placement is left to serve
 	}
@@ -112,11 +115,19 @@ func (c *Core) lossPlacement(ctx context.Context, id core.FileID, q index.Piece,
 		owner, _ := c.index.Owner(id)
 		tag = owner
 	}
-	_, err := c.dur.Lose(ctx, durability.Loss{
+	ev, err := c.dur.Lose(ctx, durability.Loss{
 		Share: tag, File: id, Extent: q.Extent, Version: q.Version, Seq: q.Seq,
 		Reason: core.LossAcknowledged, Offloaded: q.Offloaded, Synced: true, AtOpen: atOpen,
 	})
+	tookPiece(took, ev, q.Extent)
 	return err
+}
+
+// tookPiece tells took, when set, of ext when ev says the loss took its piece.
+func tookPiece(took func(core.Extent), ev core.LossEvent, ext core.Extent) {
+	if took != nil && ev.SeqNum != 0 {
+		took(ext)
+	}
 }
 
 // withholdMoved appends, for each placement the guard's ledger holds of p —
@@ -127,7 +138,7 @@ func (c *Core) lossPlacement(ctx context.Context, id core.FileID, q index.Piece,
 // the piece (nothing moved them) and retired ones leave the ledger; named
 // ones leave it too, so a retry after a failed loss consults only what no
 // record names.
-func (c *Core) withholdMoved(ctx context.Context, id core.FileID, p index.Piece, now []index.Piece, atOpen bool) error {
+func (c *Core) withholdMoved(ctx context.Context, id core.FileID, p index.Piece, now []index.Piece, atOpen bool, took func(core.Extent)) error {
 	owner, _ := c.index.Owner(id)
 	for _, q := range c.cutGuard.MovedFrom(id, p.Extent, p.Version) {
 		if inPieces(now, q.Record) {
@@ -144,10 +155,12 @@ func (c *Core) withholdMoved(ctx context.Context, id core.FileID, p index.Piece,
 		if tag == 0 {
 			tag = owner
 		}
-		if _, err := c.dur.Lose(ctx, durability.Loss{
+		ev, err := c.dur.Lose(ctx, durability.Loss{
 			Share: tag, File: id, Extent: q.Extent, Version: q.Version, Seq: q.Seq,
 			Reason: core.LossAcknowledged, Offloaded: q.Offloaded, Synced: true, AtOpen: atOpen,
-		}); err != nil {
+		})
+		tookPiece(took, ev, q.Extent)
+		if err != nil {
 			return err // the entry stays, for the retry to name
 		}
 		c.cutGuard.ForgetMoved(id, q)

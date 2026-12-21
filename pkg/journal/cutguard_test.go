@@ -524,8 +524,10 @@ func TestAcknowledgeCountsADropWhoseRepackUnitAbandons(t *testing.T) {
 			}
 			before := j.Stats().Counters
 			acked := make(chan error, 1)
+			var ackRes AckResult
 			go func() {
-				_, err := j.Acknowledge(t.Context(), segmentTwo)
+				var err error
+				ackRes, err = j.Acknowledge(t.Context(), segmentTwo)
 				acked <- err
 			}()
 			select {
@@ -552,6 +554,7 @@ func TestAcknowledgeCountsADropWhoseRepackUnitAbandons(t *testing.T) {
 			if got, want := after.AcknowledgedExtentsDataLoss, before.AcknowledgedExtentsDataLoss+1; got != want {
 				t.Fatalf("Counters.AcknowledgedExtentsDataLoss = %d after the acknowledgement dropped W0's [0,16), want %d", got, want)
 			}
+			wantAckDropped(t, ackRes, AckDrop{File: fileOf(1), Extents: []Extent{{Off: 0, Len: 8}}})
 		})
 	}
 }

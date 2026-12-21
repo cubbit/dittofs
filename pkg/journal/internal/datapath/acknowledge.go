@@ -185,12 +185,22 @@ func (a *ackRun) ready(ctx context.Context, file core.FileID) error {
 	return a.c.WaitRecordSpares(ctx, len(a.streams))
 }
 
+// list records that the run took ext of file id. A cut that named a
+// placement before waiting out a repack unit and then took the copy the unit
+// repointed took one extent twice; it is listed once.
+func (a *ackRun) list(id core.FileID, ext core.Extent) {
+	if !slices.Contains(a.dropped[id], ext) {
+		a.dropped[id] = append(a.dropped[id], ext)
+	}
+}
+
 func (a *ackRun) result() core.AckResult {
 	var r core.AckResult
 	for f := range a.holdFiles {
 		r.HoldFiles = append(r.HoldFiles, f)
 	}
 	slices.SortFunc(r.HoldFiles, compareFiles)
+	r.Dropped = make([]core.AckDrop, 0, len(a.dropped))
 	for f, ext := range a.dropped {
 		r.Dropped = append(r.Dropped, core.AckDrop{File: f, Extents: ext})
 	}
@@ -292,7 +302,7 @@ func (a *ackRun) drop(ctx context.Context, id core.FileID, pieces []index.Piece)
 		// placement it displaced in the guard's ledger, against the want,
 		// for the cut doing the dropping — this one or its retry — to name.
 		unwant := c.cutGuard.Want(id, p.Extent, p.Version)
-		cur, release, err := c.holdCut(ctx, id, p, a.atOpen)
+		cur, release, err := c.holdCut(ctx, id, p, a.atOpen, func(e core.Extent) { a.list(id, e) })
 		if err != nil {
 			return err
 		}
@@ -364,10 +374,14 @@ func (a *ackRun) dropHeld(ctx context.Context, id core.FileID, pieces []index.Pi
 		// content the record replaced. The record's marker cuts what lies
 		// below the dropped record's version; the piece itself leaves the
 		// index here.
-		// ponytail: a Lose that places its record but fails before the sync
-		// answers an error, and the extent is never listed; the loss record
-		// is the trace. List it here if a report must be complete after an
-		// I/O error.
+		// ponytail: a Lose that takes the piece and then answers an error —
+		// its record placed but not synced, or synced with the marker's cut
+		// failing — keeps the piece taken, so neither this call nor a retry
+		// lists the extent; the loss record and its event are the trace.
+		// Listing on the event alone would list a refused record's extent
+		// too, whose piece Lose hands back undropped. Have Lose answer
+		// whether the piece stays taken, and list on that, if a report must
+		// be complete after an I/O error.
 		ev, err := c.dur.Lose(ctx, l)
 		if err != nil {
 			if counted {
@@ -378,11 +392,12 @@ func (a *ackRun) dropHeld(ctx context.Context, id core.FileID, pieces []index.Pi
 		// A published event says this call took the piece: its loss record
 		// is synced, or deferred to the retiring copy, so the extent is
 		// gone whether or not the cut below succeeds. The zero event is a
-		// piece an earlier call took — a corrupt read, or this
-		// acknowledgement's own first try before a failed cut — which that
-		// call reported, so it is not listed twice.
+		// piece already taken: by this cut's own placement record before a
+		// repack unit it waited out abandoned, which listed it then, or by
+		// an earlier call — a corrupt read, or this acknowledgement's own
+		// first try on this journal before a failed cut — which reported it.
 		if ev.SeqNum != 0 {
-			a.dropped[id] = append(a.dropped[id], p.Extent)
+			a.list(id, p.Extent)
 		}
 		if c.ackAfterLose != nil {
 			if err := c.ackAfterLose(id, p.Extent); err != nil {
