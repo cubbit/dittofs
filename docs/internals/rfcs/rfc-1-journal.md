@@ -3785,6 +3785,17 @@ own preparation is untimed. Each result also records the device's raw
 figures, the filesystem and mount options, and the sync bound, besides what
 [the index](rfc-index.md#Test%20tiers) requires.
 
+On the sync rows, "the spare pool refilled" means the pool is idle before the
+timer: its refill makes, recycles and background conditioning have finished, so
+no pool write lands in the timed burst. A fresh journal conditions its stock
+spares before the first segment is taken ([RFC 28 §2.2](rfc-28-journal-format.md#2.2%20Segments)), so a row that opens a
+new journal per count starts after several gibibytes of conditioning writes,
+while the raw twin prepares only its own span. Where that leaves the device's
+write cache in a different state, the result reports the fraction beside the
+device state, and the sync rows' ≥ 95% target is read on a steady-state burst
+whose timer does not follow the stock conditioning directly (a journal whose
+spares are already conditioned), not on the fresh-journal count alone.
+
 ### 9.7 What CI checks instead of timing
 
 No timed check runs per change ([tiers](rfc-index.md#Test%20tiers)). The regressions that matter here — a

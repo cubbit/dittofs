@@ -1733,3 +1733,35 @@ against the ≤2× target.
 
 **Not checked:** the Linux reference-host and NFS nightly reruns; existing
 installations need the raise-format gate to reach format 3.
+
+## Iteration 10 — 2026-12-21: J1 sync warm-up waits out the spare pool
+
+**Context.** On the reference host `BenchmarkJ1_WriteSequentialStreams16/{256k,1m}-sync`
+sat at 77.6% and 70.1% of their raw twins (#8540). The warm-up waited for the spare
+pool's refill counts (`WaitSpares`) but not its background writes: the pool's
+conditioner wrote zeros over the refilled spares and synced each piece while the
+timed 16–120 ms burst ran, so the journal waited behind its own pool's writes.
+
+**Implemented.** The J1 sync warm-ups (`jbJournalJ1` and `jbJournalOver`) call a
+bounded `WaitIdle` after `WaitSpares`, as the commit-storm benchmark already does, so
+the timed burst starts after the refill makes, recycles and conditioning are done.
+The streamed rows still keep their first take inside the burst.
+
+**Measured — reference host (full scale, n=10 focused rows unless noted).** Before the
+change, the issue's 2026-12-18 run gave 77.6% at 256k-sync and 70.1% at 1m-sync.
+Diagnostics with the conditioning active against waiting it out gave 256k-sync
+170.6–185.9 ms against 94–103 ms, and 1m-sync 41.7–51.8 ms against 30.6–34.6 ms. After
+the change, three focused runs gave 93.6%, 94.9% and 92.9% at 256k-sync and 107.8%,
+87.1% and 89.4% at 1m-sync, with both raw twins inside the ±25% gate; the absolute
+medians moved with the host's device state (raw 256k-sync 166–206 MB/s, raw 1m-sync
+592–703 MB/s). In one process alternating journal and raw bursts on one setup, the
+journal and raw medians were 77.7 against 77.1 ms at 256k-sync and 12.2 against
+13.5 ms at 1m-sync. A writer's Sync call averaged 14.54 ms against 14.43 ms inside
+`fdatasync`, so the sync path itself adds no measurable time over the raw twin.
+
+**Open.** The fresh-journal rows still open a journal per count, and its stock
+conditioning writes ~8.25 GiB before the timer; that leaves the device in a lower
+write-throughput state than the raw twin's 1 MiB preparation, so the two rows can
+miss the ≥95% target without the write path differing. Whether the target is restated
+for this setup or the row measures both sides in the same device state is for the RFC
+owner (#6685).
