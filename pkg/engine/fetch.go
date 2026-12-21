@@ -60,7 +60,7 @@ func partErr(p part) error {
 	case loc.Block == (entity.BlockName{}) || loc.Position < 0 || loc.Length <= 0 || loc.BlockSize < 0 ||
 		loc.Position > math.MaxInt64-loc.Length || loc.Position+loc.Length > loc.BlockSize:
 		return fmt.Errorf("chunk location %+v is outside its block: %w", loc, vfserr.ErrCorrupt)
-	case ref.Offset != p.off || ref.Length != p.end-p.off || ref.Skip < 0:
+	case ref.Chunk == (entity.ChunkHash{}) || ref.Offset != p.off || ref.Length != p.end-p.off || ref.Skip < 0:
 		return fmt.Errorf("ref %+v does not cover the part: %w", ref, vfserr.ErrCorrupt)
 	}
 	return nil
@@ -161,9 +161,10 @@ func (r *reader) fetchBlock(ctx context.Context, g *blockFetch, carved []part, e
 // iteration, since its bytes are borrowed until then. When again allows and
 // the fetch ended in a way worth fetching again, it answers the chunks still
 // wanted and leaves their parts unfilled; otherwise it answers nil, every
-// part of g left unfilled having its error. An error the stream yields with
-// the hash of a chunk it asked for is that chunk's, and the stream goes on;
-// the last error it yields is the outcome of the chunks it never yields.
+// part of g left unfilled having its error. An error yielded with the hash of
+// a chunk it asked for is that chunk's, whether or not the stream goes on
+// after it; any other error, and one that is no chunk's own corruption,
+// answers for the chunks the stream never yields.
 //
 // decision: each fetch opens its own engine.fetch span, never a link to the
 // span of a fetch it joined, since the syncer joins fetches inside and
@@ -182,7 +183,7 @@ func (r *reader) fetchOnce(ctx context.Context, g *blockFetch, want []remote.Chu
 	for c, ferr := range r.b.flow.Fetch(sctx, remote.Name(g.name), want) {
 		h := entity.ChunkHash(c.Hash)
 		n, asked := length[h]
-		if ferr != nil {
+		if ferr != nil && (!asked || !errors.Is(ferr, remote.ErrCorrupt)) {
 			ended = ferr
 		}
 		if !asked {
@@ -191,21 +192,18 @@ func (r *reader) fetchOnce(ctx context.Context, g *blockFetch, want []remote.Chu
 			}
 			continue
 		}
-		var chunkErr error
 		if ferr != nil {
-			var transient bool
-			if chunkErr, transient = fetchErr(ferr, ctx.Err()); transient {
-				continue // its parts stay unfilled, to be fetched again
+			chunkErr, _ := fetchErr(ferr, ctx.Err())
+			for _, i := range g.byHash[h] {
+				if errs[i] == errNotYielded {
+					errs[i] = fmt.Errorf("block %v, chunk %v: %w", g.name, h, chunkErr)
+				}
 			}
-		} else {
-			r.e.fetchBytes.Add(n)
+			continue
 		}
+		r.e.fetchBytes.Add(n)
 		for _, i := range g.byHash[h] {
 			if errs[i] != errNotYielded {
-				continue
-			}
-			if chunkErr != nil {
-				errs[i] = fmt.Errorf("block %v, chunk %v: %w", g.name, h, chunkErr)
 				continue
 			}
 			ref := carved[i].sp.Ref
@@ -225,9 +223,6 @@ func (r *reader) fetchOnce(ctx context.Context, g *blockFetch, want []remote.Chu
 			left = append(left, w)
 		}
 	}
-	if ended == nil {
-		ended = ctx.Err() // a stream that stopped short at its context's end
-	}
 	var out error // the fetch's outcome, which its span ends with
 	retry := false
 	if len(left) > 0 {
@@ -238,12 +233,12 @@ func (r *reader) fetchOnce(ctx context.Context, g *blockFetch, want []remote.Chu
 		}
 	}
 	for _, i := range g.parts {
-		if _, mine := length[carved[i].sp.Ref.Chunk]; mine && out == nil && errs[i] != nil && errs[i] != errNotYielded {
+		if _, mine := length[carved[i].sp.Ref.Chunk]; out == nil && mine && errs[i] != nil && errs[i] != errNotYielded {
 			out = errs[i]
 		}
 	}
 	end(out)
-	if retry && again && ctx.Err() == nil {
+	if retry && again {
 		return left
 	}
 	for _, i := range g.parts {

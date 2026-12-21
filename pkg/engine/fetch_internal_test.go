@@ -16,13 +16,12 @@ import (
 // A carved part is refused before any fetch when its span cannot be read
 // from its chunk: lost with no location; corrupt when its location names no
 // block or no bytes, has a negative field, overflows or passes its block, or
-// when its ref does not
-// cover the part exactly or skips a negative count. A part a store answered
-// right passes.
+// when its ref names no chunk, does not cover the part exactly or skips a
+// negative count. A part a store answered right passes.
 func TestPartErr(t *testing.T) {
 	const blockSize, n = 1 << 20, 4096
 	good := part{off: n, end: 2 * n, res: resCarved, sp: entity.Span{
-		Ref: entity.ChunkRef{Offset: n, Length: n, Skip: n},
+		Ref: entity.ChunkRef{Chunk: entity.ChunkHash{1}, Offset: n, Length: n, Skip: n},
 		Loc: entity.Location{Block: entity.BlockName{1}, Position: 0, Length: 2 * n, BlockSize: blockSize},
 	}}
 	for _, c := range []struct {
@@ -42,6 +41,7 @@ func TestPartErr(t *testing.T) {
 		{"a ref starting after the part", func(p *part) { p.sp.Ref.Offset++; p.sp.Ref.Length-- }, vfserr.ErrCorrupt},
 		{"a ref shorter than the part", func(p *part) { p.sp.Ref.Length-- }, vfserr.ErrCorrupt},
 		{"a negative skip", func(p *part) { p.sp.Ref.Skip = -1 }, vfserr.ErrCorrupt},
+		{"no chunk hash", func(p *part) { p.sp.Ref.Chunk = entity.ChunkHash{} }, vfserr.ErrCorrupt},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := good
