@@ -19,18 +19,17 @@ import (
 // chunks a read wants.
 const fetchShapeChunks = "chunks"
 
-// carvedErr is why carved part p cannot be fetched, before any fetch: a span
-// with no chunk location reads lost, one whose location cannot be inside its
-// block is corrupt, and a share with no flow open cannot reach the remote.
+// carvedErr is why carved part p cannot be fetched, before any fetch: its
+// span's own fault (partErr), or a share with no flow open, which cannot
+// reach the remote. A lost part is logged.
 func (r *reader) carvedErr(p part) error {
-	loc := p.sp.Loc
-	switch {
-	case loc == (entity.Location{}):
-		r.e.reportLoss(r.f, p.off, p.end-p.off, "lost")
-		return fmt.Errorf("engine: file %v [%d, %d): its chunk has no location: %w", r.f, p.off, p.end, vfserr.ErrLost)
-	case !locValid(loc):
-		return fmt.Errorf("engine: file %v [%d, %d): chunk location %+v is outside its block: %w", r.f, p.off, p.end, loc, vfserr.ErrCorrupt)
-	case r.b.flow == nil:
+	if err := partErr(p); err != nil {
+		if errors.Is(err, vfserr.ErrLost) {
+			r.e.reportLoss(r.f, p.off, p.end-p.off, "lost")
+		}
+		return fmt.Errorf("engine: file %v [%d, %d): %w", r.f, p.off, p.end, err)
+	}
+	if r.b.flow == nil {
 		// decision: a share no flow is open on answers a carved run
 		// unavailable, as an unreachable remote does: only offload opens a
 		// flow, so a node that does not offload never fetches, and serves
@@ -41,12 +40,23 @@ func (r *reader) carvedErr(p part) error {
 	return nil
 }
 
-// locValid reports whether loc can name a body inside its block: no field
-// negative, and its position and length within the block's encoded size
-// without overflowing.
-func locValid(loc entity.Location) bool {
-	return loc.Position >= 0 && loc.Length >= 0 && loc.BlockSize >= 0 &&
-		loc.Position <= math.MaxInt64-loc.Length && loc.Position+loc.Length <= loc.BlockSize
+// partErr is why carved part p's span cannot be read from its chunk,
+// whatever the remote answers: a span with no chunk location reads lost; one
+// whose location cannot lie inside its block, or whose ref does not cover the
+// part exactly, is corrupt, since a copy from it would leave part of the
+// reply unwritten.
+func partErr(p part) error {
+	loc, ref := p.sp.Loc, p.sp.Ref
+	switch {
+	case loc == (entity.Location{}):
+		return fmt.Errorf("its chunk has no location: %w", vfserr.ErrLost)
+	case loc.Position < 0 || loc.Length < 0 || loc.BlockSize < 0 ||
+		loc.Position > math.MaxInt64-loc.Length || loc.Position+loc.Length > loc.BlockSize:
+		return fmt.Errorf("chunk location %+v is outside its block: %w", loc, vfserr.ErrCorrupt)
+	case ref.Offset != p.off || ref.Length != p.end-p.off || ref.Skip < 0:
+		return fmt.Errorf("ref %+v does not cover the part: %w", ref, vfserr.ErrCorrupt)
+	}
+	return nil
 }
 
 // errNotYielded marks a carved part whose chunk no fetch has yielded yet.
@@ -166,8 +176,9 @@ func (r *reader) fetchBlock(ctx context.Context, g *blockFetch, carved []part, e
 // fetchOnce runs one fetch of want from block g, copying each chunk into the
 // parts of dst it fills before the next iteration, since its bytes are
 // borrowed until then, and answers the error that ended the fetch, nil when
-// it ended clean. A chunk shorter than a part's ref needs fails that part
-// corrupt, with nothing copied.
+// it ended clean. Each part's ref covers the part exactly and skips no
+// negative count (partErr), so a chunk shorter than the ref's skip and length
+// is the one bound left: it fails that part corrupt, with nothing copied.
 func (r *reader) fetchOnce(ctx context.Context, g *blockFetch, want []remote.ChunkRange, carved []part, errs []error, off int64, dst []byte) (err error) {
 	var bytes int64
 	for _, w := range want {
@@ -199,7 +210,7 @@ func (r *reader) fetchOnce(ctx context.Context, g *blockFetch, want []remote.Chu
 				continue
 			}
 			ref := carved[i].sp.Ref
-			if ref.Skip < 0 || ref.Skip > int64(len(c.Bytes))-ref.Length {
+			if ref.Skip > int64(len(c.Bytes))-ref.Length {
 				errs[i] = fmt.Errorf("chunk %v of %d bytes is shorter than its ref's skip %d and length %d: %w", h, len(c.Bytes), ref.Skip, ref.Length, vfserr.ErrCorrupt)
 				continue
 			}
