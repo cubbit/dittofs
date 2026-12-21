@@ -1812,10 +1812,13 @@ the two do the same:
    `AckResult.Dropped` with the extents it dropped, so the operation's result
    and audit record name each file that lost data
    ([RFC 23 §3.3](rfc-23-control-plane.md#3.3%20Stores%20and%20namespaces)). An
-   answer returned with an error lists what dropped before the error, and an
-   extent an earlier call took is not listed again. The engine persists each
-   answer before it retries and merges them by file, each extent once, with
-   the extents step 2 drops, which it drops itself. In `AcknowledgeUnreadable`, and in an `Acknowledge` a resume runs
+   answer returned with an error lists what dropped before the error, bar
+   the extent whose own loss record answered the error, which no call lists
+   and its loss record traces. An extent an earlier call on the same journal
+   took is not listed again; a retry through `AcknowledgeUnreadable`, whose
+   failed try closed its journal, may list again what that try listed. The
+   engine persists each answer before it retries and merges them by file,
+   each extent once, with the extents step 2 drops, which it drops itself. In `AcknowledgeUnreadable`, and in an `Acknowledge` a resume runs
    before the shares attach (below), these loss records are
    appended before the journal serves, so they draw on the open reserve after
    the records of [RFC 1 §5.4](rfc-1-journal.md#5.4%20A%20journal%20that%20cannot%20write), alongside the open's corrupt drops, and past it
@@ -1941,7 +1944,11 @@ nothing names. Each range has its own mark: once steps 1 and 2 have run for it
 and the engine has marked `failed` the snapshots the `AckResult` names, the
 range is recorded **done**, with the extents step 2 left pending and their
 bound, by file, and the files steps 1 and 2 dropped from with their extents,
-for the operation's result. A stop between a drop and that record loses its
+for the operation's result, cut as that result is
+([RFC 23 §3.3](rfc-23-control-plane.md#3.3%20Stores%20and%20namespaces)). A
+call that acknowledges several ranges at once — `AcknowledgeUnreadable`'s open
+must pass over all of them — answers one list, recorded with the marks of
+every range it acknowledged. A stop between a drop and that record loses its
 files from the result, which then says it is incomplete for the range: the
 loss records of reason *acknowledged* stay the complete trace. A
 range added to a running operation ([RFC 23 §3.3](rfc-23-control-plane.md#3.3%20Stores%20and%20namespaces)) takes its own mark, set once its own

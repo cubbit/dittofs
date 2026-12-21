@@ -1040,8 +1040,9 @@ an answer nobody gave.
 > decision: the preview and the confirmation guard only the CLI. The
 > route's request is the same with or without them, and a direct caller of
 > the API is not guarded: it runs `check=true` itself or drops unseen, as
-> an `admin` may. Overturned if a caller other than the CLI is found
-> dropping data it never previewed.
+> an `admin` may. Overturned when a second client of the route is built,
+> a UI or an automation: it previews too, or the route takes the
+> confirmation itself.
 
 The preview is a forecast, not the drop. For a part nothing names it can name
 the segment and range but not every file step 2 of RFC 28 §3.3 drops there:
@@ -1057,17 +1058,23 @@ and range. The journal answers only that a part was unnamed; the engine
 supplies its segment and range, from the ranges it acknowledged. The engine
 builds the list: it persists each answer of the journal before it retries,
 one returned with an error included, for the losses it lists stay; it merges
-the answers by file with each extent listed once, step 2's drops included;
-and it records the list with each range's done mark (RFC 28 §3.3). The list
-is bounded at 10,000 files, each with at most 64 extents; past either bound a
-file keeps its count of extents in place of them. The operation's `Result`
+the answers by file with each extent listed once, step 2's drops included,
+so an extent a retry lists again counts once; and it records the list with
+each range's done mark (RFC 28 §3.3), exact totals and the files with their
+extents up to §6's 64 KiB cut, below the smallest metadata backend's value
+limit ([RFC 16 §5](rfc-16-metadata-store.md#5.%20Decisions%20and%20evidence)), marking itself
+cut when it stops short. The list it builds in memory is bounded at 10,000
+files, each with at most 64 extents; past either bound a file keeps its count
+of extents in place of them. The operation's `Result`
 (§4.6), kept in the operation record for the operation's 7 days, holds the
 exact totals, files and extents, and lists the files with their extents only
 up to §6's 64 KiB cut, marking itself cut when it stops short. The audit
-record of the operation's ended transition (§6) carries the same list in the
-`result` field of its `change`, cut by §6's per-field convention. The node
-log records the full list at Info, one line per file, as each drop happens:
-beside the loss records on disk, it is the only full list. A crash between
+record of the operation's ended transition (§6) carries the totals and the
+list in two fields of its `change`, the list cut by §6's per-field
+convention, so the totals outlive the operation record. The node log records
+the full list at Info as each answer of the journal arrives, one line per
+file naming its file ID and extents, never a path: beside the loss records on
+disk, it is the only full list. A crash between
 a drop and the persist of its answer
 loses those files from the list: the result then marks it incomplete for
 each range not done when the run stopped, and the loss records of reason
@@ -1692,7 +1699,7 @@ type Operation struct {
 	Started  time.Time  // store time
 	Updated  time.Time
 	Error    *Problem   // set when failed: the owner's error, as §4.7 carries it
-	Result   json.RawMessage // set when it ends, succeeded, failed or cancelled: the new share's ID, the mismatches found, the files an acknowledgement dropped, ...
+	Result   json.RawMessage // set when succeeded: the new share's ID, the mismatches found, ...; for acknowledge-unreadable also when failed or cancelled: the files it dropped (§3.3)
 }
 
 type Progress struct {
