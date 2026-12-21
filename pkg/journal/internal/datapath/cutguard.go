@@ -33,7 +33,7 @@ import (
 // records them there while the drop wants the piece, and the drop names
 // every one before it answers (withholdMoved). atOpen is the class every
 // loss record the cut writes draws as. took, when set, is told the extent of
-// every placement one of those records took, error or not: the cut's own
+// every placement one of those records took and synced: the cut's own
 // drop of an abandoned unit's source then answers the already-taken no-op,
 // so the record written here is the one that took it.
 func (c *Core) holdCut(ctx context.Context, id core.FileID, p index.Piece, atOpen bool, took func(core.Extent)) ([]index.Piece, func(), error) {
@@ -119,11 +119,16 @@ func (c *Core) lossPlacement(ctx context.Context, id core.FileID, q index.Piece,
 		Share: tag, File: id, Extent: q.Extent, Version: q.Version, Seq: q.Seq,
 		Reason: core.LossAcknowledged, Offloaded: q.Offloaded, Synced: true, AtOpen: atOpen,
 	})
+	if err != nil {
+		return err
+	}
 	tookPiece(took, ev, q.Extent)
-	return err
+	return nil
 }
 
 // tookPiece tells took, when set, of ext when ev says the loss took its piece.
+// The caller calls it only once Lose answered nil: an error answer publishes
+// an event for a refused record too, whose piece Lose hands back undropped.
 func tookPiece(took func(core.Extent), ev core.LossEvent, ext core.Extent) {
 	if took != nil && ev.SeqNum != 0 {
 		took(ext)
@@ -159,10 +164,10 @@ func (c *Core) withholdMoved(ctx context.Context, id core.FileID, p index.Piece,
 			Share: tag, File: id, Extent: q.Extent, Version: q.Version, Seq: q.Seq,
 			Reason: core.LossAcknowledged, Offloaded: q.Offloaded, Synced: true, AtOpen: atOpen,
 		})
-		tookPiece(took, ev, q.Extent)
 		if err != nil {
 			return err // the entry stays, for the retry to name
 		}
+		tookPiece(took, ev, q.Extent)
 		c.cutGuard.ForgetMoved(id, q)
 	}
 	return nil

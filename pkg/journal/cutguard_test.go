@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -557,4 +558,60 @@ func TestAcknowledgeCountsADropWhoseRepackUnitAbandons(t *testing.T) {
 			wantAckDropped(t, ackRes, AckDrop{File: fileOf(1), Extents: []Extent{{Off: 0, Len: 8}}})
 		})
 	}
+}
+
+// An acknowledgement whose loss record naming a repack unit's source is
+// refused before the cut waits answers the refusal and lists nothing: Lose
+// handed the piece back, so nothing dropped. The retry, once the device
+// writes again, drops the piece and lists it.
+func TestAcknowledgeRefusedPlacementRecordListsNothing(t *testing.T) {
+	w0 := rawRecordWrite(200, 3, 16, 0x11)
+	d := rawRemoval(uint8(format.KindTruncate), 301, 5, 8)
+	p := plantAck(t, []raw.Record{w0, rawRecordWriteOf(201, 4, 8, 0x44, fileOf(2))}, []raw.Record{d}, 0,
+		[]raw.Record{rawRecordWriteOf(400, 7, 8, 0x77, fileOf(3))})
+	j, _ := p.open(t)
+
+	held := make(chan struct{})   // the repack holds its copies, nothing carried yet
+	resume := make(chan struct{}) // the repack may go on
+	release := sync.OnceFunc(func() { close(resume) })
+	t.Cleanup(release) // a failed assertion still frees the repack before the journal closes
+	j.core.SetAfterCopies(func(seg core.SegmentID) {
+		if seg == 1 {
+			close(held)
+			<-resume
+		}
+	})
+	if err := j.core.WaitSpares(t.Context()); err != nil {
+		t.Fatalf("WaitSpares: %v", err)
+	}
+	repacked := make(chan error, 1)
+	go func() {
+		_, err := j.Repack(t.Context(), 1<<30, RepackScope{Segments: []SegmentID{1}})
+		repacked <- err
+	}()
+	select {
+	case <-held:
+	case err := <-repacked:
+		t.Fatalf("the repack of segment 1 ended (%v) before it held its copies", err)
+	case <-time.After(time.Minute): // backstop only
+		t.Fatal("the repack of segment 1 never held its copies")
+	}
+
+	p.writes.Store(true) // the placement's loss record is refused
+	res, err := j.Acknowledge(t.Context(), segmentTwo)
+	p.writes.Store(false)
+	if err == nil {
+		t.Fatal("Acknowledge whose placement loss record the device refused answered nil, want the refusal")
+	}
+	wantAckDropped(t, res)
+
+	release()
+	if err := <-repacked; err != nil {
+		t.Fatalf("the repack of segment 1: %v", err)
+	}
+	res, err = j.Acknowledge(t.Context(), segmentTwo)
+	if err != nil {
+		t.Fatalf("the acknowledgement's retry: %v", err)
+	}
+	wantAckDropped(t, res, AckDrop{File: fileOf(1), Extents: []Extent{{Off: 0, Len: 8}}})
 }

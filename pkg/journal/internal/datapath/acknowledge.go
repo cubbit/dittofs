@@ -61,7 +61,8 @@ func (c *Core) Acknowledge(ctx context.Context, ranges []core.SegmentRange, atOp
 		return core.AckResult{}, ro
 	}
 	a := ackRun{c: c, atOpen: atOpen, holdFiles: map[core.FileID]bool{}, holders: map[core.SegmentID]bool{},
-		streams: map[int]bool{}, dropped: map[core.FileID][]core.Extent{}}
+		streams: map[int]bool{}, dropped: map[core.FileID][]core.Extent{},
+		listed: map[core.FileID]map[core.Extent]struct{}{}}
 	var segs []core.SegmentID
 	// Each acknowledged record's segment is pinned before the record stops
 	// holding it, and stays pinned until every segment holding a deferred
@@ -167,6 +168,7 @@ type ackRun struct {
 	atOpen    bool
 	holdFiles map[core.FileID]bool
 	dropped   map[core.FileID][]core.Extent
+	listed    map[core.FileID]map[core.Extent]struct{} // dropped's extents, for list's dedup
 	holders   map[core.SegmentID]bool
 	// streams are the streams this run has appended a record on: each
 	// stream's first record may roll onto a spare, so the run waits for the
@@ -189,7 +191,13 @@ func (a *ackRun) ready(ctx context.Context, file core.FileID) error {
 // placement before waiting out a repack unit and then took the copy the unit
 // repointed took one extent twice; it is listed once.
 func (a *ackRun) list(id core.FileID, ext core.Extent) {
-	if !slices.Contains(a.dropped[id], ext) {
+	seen := a.listed[id]
+	if seen == nil {
+		seen = map[core.Extent]struct{}{}
+		a.listed[id] = seen
+	}
+	if _, ok := seen[ext]; !ok {
+		seen[ext] = struct{}{}
 		a.dropped[id] = append(a.dropped[id], ext)
 	}
 }
