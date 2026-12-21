@@ -218,6 +218,97 @@ func TestRFC8B_OffloadHealth(t *testing.T) {
 		capacity, time.Duration(fillSteps)*stallStep, names(f.E.Stats().Shares[f.Share.ID].Conditions))
 }
 
+// The extents of TestRFC8B_JournalRangeUnreadableWhileServing's file, each
+// healthFile bytes, and the seeds of their bytes.
+const (
+	remoteOff, remoteSeed   = 0, 80              // offloaded, its record kept
+	journalOff, journalSeed = healthFile, 81     // committed below applied, never offloaded
+	aboveOff, aboveSeed     = 2 * healthFile, 82 // synced, never committed: above applied
+)
+
+// remoteGets counts the gets that reached remote store r.
+func remoteGets(r *memory.Wrapper) int {
+	n := 0
+	for _, c := range r.Load().Calls {
+		if c.Op == "get" {
+			n++
+		}
+	}
+	return n
+}
+
+// §11.1 journal_range_unreadable while serving, the reads of a file whose
+// records are unread: an extent whose offloaded bit is set still reads,
+// resolved as Remote, and an extent only the journal holds fails; once a
+// record above the file's applied version is unread, the whole file is
+// unread and every read of it fails, the offloaded extent included (RFC 28
+// §3.3). The condition the range raises is not asserted here, nor the
+// header-only whole-file case: the journal applies a header-only record from
+// memory while it serves, so only an open's scan finds one unread.
+func TestRFC8B_JournalRangeUnreadableWhileServing(t *testing.T) {
+	f := offloadFixture(t)
+	_, id := f.File("a")
+
+	remoteHeld := pattern(healthFile, remoteSeed)
+	offWrite(t, f, id, remoteOff, remoteHeld)
+	ageOut(f)
+	offPass(t, f)
+	if got, want := f.Offloaded(id), []entity.Extent{{Offset: remoteOff, Length: healthFile}}; !slices.Equal(got, want) {
+		t.Fatalf("after the pass the journal marks %v offloaded, want %v", got, want)
+	}
+
+	journalOnly := pattern(healthFile, journalSeed)
+	offWrite(t, f, id, journalOff, journalOnly)
+	if _, _, err := f.E.Commit(t.Context(), f.Share.ID, id, journalOff, healthFile); err != nil {
+		t.Fatalf("Commit of the journal-only extent: %v", err)
+	}
+	if err := f.E.CommitExistence(t.Context(), f.Share.ID, id); err != nil {
+		t.Fatalf("CommitExistence past the journal-only extent: %v", err)
+	}
+
+	// The journal refuses a Sync naming a file that holds any unread content
+	// record, and the stop's last group commit makes one.
+	f.FailReads(f.SegmentHolding(remoteHeld), f.SegmentHolding(journalOnly))
+	t.Cleanup(f.HealReads)
+
+	// The journal today refuses every read of a file holding a live unread
+	// content record that is not offloaded, whatever its version, so this leg
+	// needs the read path to resolve the offloaded extent as Remote past that
+	// refusal.
+	before := remoteGets(f.Remote())
+	got := make([]byte, healthFile)
+	if n, err := f.E.Read(t.Context(), f.Share.ID, id, remoteOff, got); err != nil || n != healthFile || !bytes.Equal(got, remoteHeld) {
+		t.Errorf("read of the offloaded extent of an unread record: got %d bytes, err %v, want %d from the remote", n, err, healthFile)
+	}
+	if after := remoteGets(f.Remote()); after == before {
+		t.Errorf("read of the offloaded extent of an unread record: %d gets reached the remote store, want at least one", after-before)
+	}
+	if n, err := f.E.Read(t.Context(), f.Share.ID, id, journalOff, make([]byte, healthFile)); !errors.Is(err, vfserr.ErrIO) || n != 0 {
+		t.Errorf("read of the journal-only extent of an unread record: got n=%d err=%v, want 0 bytes and ErrIO", n, err)
+	}
+
+	// Healed, the journal Sync of the third extent tries the held records
+	// again and they read, so none stays unread. The fault then returns on
+	// the third record's segment alone, and the one access before the read of
+	// the offloaded extent is the read of the third, which leaves its record,
+	// above applied, the only one unread. A segment fault cannot pick one
+	// record of a segment several share, so isolation rests on that order.
+	f.HealReads()
+	above := pattern(healthFile, aboveSeed)
+	offWrite(t, f, id, aboveOff, above)
+	if _, err := f.Handle().Sync(t.Context(), journal.NewFileID(id)); err != nil {
+		t.Fatalf("journal Sync of the extent above applied: %v", err)
+	}
+	f.FailReads(f.SegmentHolding(above))
+	if _, err := f.E.Read(t.Context(), f.Share.ID, id, aboveOff, make([]byte, healthFile)); !errors.Is(err, vfserr.ErrIO) {
+		t.Fatalf("read of the extent above applied with its segment failing: err %v, want ErrIO, the access that finds its record unread", err)
+	}
+
+	if n, err := f.E.Read(t.Context(), f.Share.ID, id, remoteOff, make([]byte, healthFile)); !errors.Is(err, vfserr.ErrIO) || n != 0 {
+		t.Errorf("read of the offloaded extent of a file unread whole: got n=%d err=%v, want 0 bytes and ErrIO, never the remote store's bytes", n, err)
+	}
+}
+
 // §11.1 stranded_export_failed: a stranded tag's salvage export refused by
 // its directory names the tag while the share is served, and once the
 // directory accepts writes a retry exports the tag and the condition clears
