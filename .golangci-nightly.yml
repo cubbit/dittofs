@@ -825,9 +825,6 @@ linters:
       - path: "(^|/)\\Qpkg/journal/internal/reclaim/carry.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QTo:   index.RecordAt{Segment: pl.Loc.Segment, Offset: uint32(pl.Loc.Off)},\\E\\s*$"
-      - path: "(^|/)\\Qpkg/journal/internal/reclaim/carry.go\\E$"
-        linters: [gosec]
-        source: "^\\s*\\Qat := index.RecordAt{Segment: rec.Loc.Segment, Offset: uint32(rec.Loc.Off)}\\E\\s*$"
       - path: "(^|/)\\Qpkg/journal/internal/reclaim/copy.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QTo:      index.RecordAt{Segment: pl.Loc.Segment, Offset: uint32(pl.Loc.Off)},\\E\\s*$"
