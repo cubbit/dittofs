@@ -185,8 +185,8 @@ tests, sized as §1.5's opening instruction (Step 3) says. Cut subtasks by what 
 one logical change, readable on its own, following the dependencies, delivering a piece of
 functionality that can be named. There is no target number of subtasks per epic; the count
 follows from the work. The plan gives only the expected count, as a size; the subtasks
-themselves are carved, numbered and ordered when the epic starts, with the `epic-breakdown`
-skill. How subtasks become pull requests is under "Subtasks and pull requests" below.
+themselves are carved, numbered and ordered by the epic's breakdown, with the `epic-breakdown`
+skill, soon after the plan merges. How subtasks become pull requests is under "Subtasks and pull requests" below.
 
 **Expected content, not subtasks.** Under each epic the plan writes what the epic is
 expected to deliver, as a short unnumbered list, one line per piece, in the RFC's terms and
@@ -197,45 +197,12 @@ cite a subtask before the epic document exists.
 
 **Man-days.** The plan estimates **epics, not subtasks**. Its expected content is an
 outline, and the per-subtask estimate belongs to the epic's breakdown, so the plan's figure is a first,
-higher-level one. An epic that is "planned after Sx" gets no figure. Reach it like this,
-with the scale under "Estimating in man-days" below:
+higher-level one. An epic that is "planned after Sx" gets no figure. The scale, the number
+rules and the method for an epic's figure are the `task-estimate` skill's
+(`.claude/skills/task-estimate/SKILL.md`, "An epic"), the one place they live, so a plan's
+figure and its epics' refined figures share one scale.
 
-1. Place each piece of the epic's expected content roughly on the scale; most land at 1–3
-   man-days. Do not write per-piece figures into the plan.
-2. Add the work the outline does not name but the epic owns (see the scale's last
-   paragraph).
-3. Weight the sum as the scale says.
-
-## Estimating in man-days
-
-This section is the one place the estimating rules live. The `epic-breakdown` skill uses it
-for its per-subtask figures, so a plan's figure and its epics' refined figures share one
-scale.
-
-**Unit.** Man-days of one engineer, in multiples of 0.25. This is effort, not calendar time:
-no parallelism, no waiting on reviews, other epics or external dependencies. An estimate
-includes the work's tests, doc comments, review fixes and whatever the plan's general rules
-require of it (fuzzing, metrics, profiling, known-failure bookkeeping). Numbers are plain:
-no `~`, no ranges, no comma, no `+ E11`, no unit inside the number.
-
-| Man-days | Typical work |
-| --- | --- |
-| 0.25 | a very small change: wording or a comment, a minor visual tweak, a one-line default |
-| 0.5 | a type or constant set with tests; a doc table; a config key |
-| 1 | a small codec, or one well-specified function with edge-case tests |
-| 2 | a component with a few interacting rules, or about five conformance checks |
-| 3 | concurrency, crash safety or on-disk ordering in one component |
-| 5 | a subsystem's core algorithm under race or crash testing |
-
-Weight upward for crash or durability semantics, lock ordering, per-OS code, anything
-verified only with fault injection, and burn-down work whose size cannot be known in advance
-(estimate it, and name it as an open point). Weight downward for pure declaration work:
-signatures, stubs, types the RFC already states. Do not drop work because no subtask names
-it: tests and fuzz targets, CI wiring, metrics, docs, the review or freeze step and
-per-platform variants each belong somewhere. Size test-catalogue work by the number of
-checks the RFC names, not by the number of bullet families.
-
-### Subtasks and pull requests
+## Subtasks and pull requests
 
 A subtask is not a pull request, and the plan does not decide how subtasks ship. Some
 engineers open one pull request per subtask, others group several; both are fine, and neither
@@ -436,7 +403,7 @@ the `Subtasks` and `Man-days` columns; an epic "planned after" counts in neither
 ```
 
 Use the second form when some epic is "planned after", and list every such epic. Numbers
-follow "Estimating in man-days". Compute the total with the check beside this file, never by
+follow `task-estimate`'s scale. Compute the total with the check beside this file, never by
 hand:
 
 ```bash
@@ -653,17 +620,22 @@ use `epic-breakdown` in the document they are reading:
 Roadmap epics, epic issues and subtask issues are described in one place, `epic-breakdown`
 Step 6 (`.claude/skills/epic-breakdown/issues.md`): its lookups, labels, bodies, milestones,
 project fields and blocked-by links apply as written. Two requests come to this skill and
-are carried out there: a **roadmap epic** for the RFC and a release (Step 6.2), before the
-plan, and **epic issues for a merged plan**, one per epic that has none, before its epic
+are carried out there: a **roadmap epic** for the RFC and a release (Step 6.2), best made
+before the plan, with a rough `Estimate` of the RFC (`task-estimate`) until its epic issues
+exist, and **epic issues for a merged plan**, one per epic that has none, before its epic
 document exists (Step 6.3), each with the plan's figure as its `Estimate` and the plan's
 dependencies as blocked-by links, so the epics can be placed under a roadmap epic, the
 burn-up can show the plan's scope epic by epic, and E2's `known.yaml` entries can name them.
-The roadmap epic comes first: without one, stop and ask for it.
+Once the last of them is created, the roadmap epic's `Estimate` is cleared: the epics size
+it now. The order of the roadmap epic and the plan's pull request is a suggestion; what is
+required is that the roadmap epic exists before any epic issue, since they are created
+under it: without one, stop and ask for it.
 A third request, the **deferral ledger's issues** for a merged plan, is `issues.md` 6.6.
 
 Then report the output path, the epic count against the estimate, the plan estimate line
 (subtasks and man-days), the epics whose man-days are least certain, and the open points,
 in a few lines; then, at whatever length they take, the target tree (Design principles),
 the review passes still to run independently, if any, and the questions pending the
-user's answer. End by saying that each epic is expanded with `epic-breakdown` when it
-starts.
+user's answer. End by saying that each epic is expanded with `epic-breakdown` soon
+after the plan merges, one pull request per epic (an epic "planned after Sx" once Sx is
+reached), and that each epic's issues are created as soon as its document merges.

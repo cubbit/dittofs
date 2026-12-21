@@ -314,8 +314,8 @@ on whether the team wants the sweep (`practices.md` says which). Each epic has:
   refactor does not move a bug out of sight; structure comes before tests that the new layout
   moves;
 - whether it can run in parallel with the others;
-- its man-days, on the scale in `rfc-to-epic-plan`'s "Estimating in man-days", the one place
-  that scale lives;
+- its man-days, sized with the `task-estimate` skill, the one place the scale and its rules
+  live;
 - the kind of its issue (`bug`, `tech-debt`, `test`, `documentation`, `performance`; a security
   epic becomes a board draft), and the section and priority
   [`docs/internals/priorities.md`](../../../docs/internals/priorities.md) gives it, proposed

@@ -59,7 +59,12 @@ Two things decide the numbers: the order of work, and whether an id has been cit
 
 ## When to use
 
-- An epic of an existing plan is about to start and needs its detailed breakdown.
+- A plan has merged: break its epics down **soon after, one pull request each**, rather
+  than waiting until each is about to start. Until an epic has its document it has no
+  subtask issues, so the burn-up sizes it with the plan's rough figure and nobody can pick
+  up its work; left for later, the breakdown tends not to happen. Only an epic "planned
+  after Sx" waits for Sx.
+- An epic of an existing plan is about to start and still has no document.
 - An epic's subtasks are too vague to estimate or to hand to someone.
 - The owner wants to know which RFC obligations the epic is answerable for.
 
@@ -249,10 +254,10 @@ work. Checkpoints are the natural places to cut a pull request.
 
 ## Step 4 — Estimate each subtask in man-days
 
-Estimate each subtask with the scale, the weighting and the number rules under "Estimating
-in man-days" in `.claude/skills/rfc-to-epic-plan/SKILL.md`. That section is the only copy:
-read it there rather than restating it here, so the plan's figures and these stay on one
-scale.
+Estimate each subtask with the `task-estimate` skill
+(`.claude/skills/task-estimate/SKILL.md`, "A subtask"): its scale, weighting and number rules
+are the only copy, so the plan's figures and these stay on one scale. This step owns only the
+form of the lines and their total.
 
 Each subtask carries exactly one estimate line, on its own line, in this form:
 
@@ -266,7 +271,7 @@ The epic total goes in the document header, in the same form the plan uses:
 **Epic 4 estimate: 12 subtasks, 21.5 man-days.**
 ```
 
-Numbers follow "Estimating in man-days" in `rfc-to-epic-plan/SKILL.md`. Compute the total
+Numbers follow `task-estimate`'s scale. Compute the total
 with the check beside this file, never by hand:
 
 ```bash
@@ -467,8 +472,9 @@ estimate is least certain, and the open points, in a few lines; then, at whateve
 they take, the target tree and every exported symbol signature (Design principles), the
 review passes still to run independently, if any, and the questions pending the user's
 answer. End with one line
-reminding the user to create the GitHub issues with Step 6 (`issues.md`) once the epic
-document is approved and its pull request has merged; for a revision of an epic that already has
-issues, the line reminds them instead that the issues need syncing once the revision
-merges. The line names Step 6 as the next step for the user to ask for; it does not offer
-to run it now.
+reminding the user to create the GitHub issues with Step 6 (`issues.md`) as soon as the
+epic document's pull request has merged, not later: the epic issue if it has none, its
+subtask issues with their `Estimate`, the epic's `Estimate` cleared, then the blocked-by
+pass (6.5); for a revision of an epic that already has issues, the line reminds them
+instead that the issues need syncing once the revision merges. The line names Step 6 as
+the next step for the user to ask for; it does not offer to run it now.
