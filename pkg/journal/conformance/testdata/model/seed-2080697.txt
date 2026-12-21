@@ -1,0 +1,11 @@
+# drawn from seed 2080697 over the alphabet with offload and release, 200 steps
+# diverged: step 8, reopen s=1 f=1 off=264 len=288 b=77 pick=234: model: compare file 6d6f64656c2d66696c652d3030303030: Extents: journal: file 6d6f64656c2d66696c652d3030303030 belongs to share tag 2, not 1: the journal did what the RFC does not allow
+write s=1 off=107 len=37 b=132 pick=202
+fail_window f=2 off=200 len=36 b=55 pick=192
+write f=2 off=78 len=44 b=203 pick=228
+write s=1 f=3 off=25 len=16 b=189 pick=246
+write s=1 f=1 off=208 len=31 b=81 pick=243
+sync s=1 f=1 off=32 len=29 b=32 pick=165
+sync s=1 f=3 off=160 len=22 b=157 pick=107
+write off=99 len=34 b=196 pick=95
+reopen s=1 f=1 off=264 len=288 b=77 pick=234
