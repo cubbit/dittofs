@@ -752,7 +752,7 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
   - Of a file with a `File` record, a read at or past its size, or of no bytes, answers no runs, with the size
     and `applied` (RFC 6 §10.1).
 - **Tests:** in `metadatatest`, one table row per source of a version (catches a source left out, R4),
-  two of them where two sources overlap and the higher wins (catches a source that shadows a higher
+  three of them where two sources overlap and the higher wins (catches a source that shadows a higher
   one, R4); a read at the size, answering no runs but the size and `applied` (catches a run past the
   size, R4), and one of no bytes (catches the size or `applied` dropped when nothing is read, R4); a
   released file answering `ErrStale` once its release is done and again once pruned (catches a done
