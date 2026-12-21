@@ -454,7 +454,11 @@ func backupKrb5Conf(path, state string) error {
 		return err
 	}
 	if _, err := os.Stat(created); err == nil {
-		return nil
+		if b, rerr := os.ReadFile(path); rerr == nil && !bytes.HasPrefix(b, []byte(krb5FixtureMarker)) {
+			_ = os.Remove(created)
+		} else {
+			return nil
+		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}

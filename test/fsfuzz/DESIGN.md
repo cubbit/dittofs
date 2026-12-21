@@ -1565,7 +1565,8 @@ with headroom, remembering that the remount count includes retries triggered wit
 drawn-set change.
 
 Measured on ditto on 2026-12-21 (ditto-run job 1298, commit `4b1728419`, 300 rounds from
-1000, `--gen 5`, `--dut ref`, all cells 0 diverged and 0 not run):
+1000, `--gen 5`, `--dut ref`, all cells 0 diverged and 0 not run; later commits only harden
+the krb5 backup/restore, which adds negligible work to its remount hook):
 
 | Cell | same-set median (p90) | first-after-change median (p90) | remount hook median (p90) |
 | --- | --- | --- | --- |
@@ -1574,10 +1575,9 @@ Measured on ditto on 2026-12-21 (ditto-run job 1298, commit `4b1728419`, 300 rou
 | NFSv3 | 1.033s (12.124s) | 1.217s (12.138s) | 0.056s (0.066s) |
 
 The remount term is small enough that `MountEpoch = 10` remains the choice for generators
-2 through 5 (and generator 6 uses the same epoch; its SMB plans are the same as generator
-5's, only NFS `vers` differs); no new generator is needed. The NFSv3 p90 is large because
-slow option sets dominate, not because of remounts; a generator 6 NFS timing run is still
-pending before its v4 epochs join the nightly.
+2 through 6; no new generator is needed. The NFSv3 same-set p90 of 12.1 s is much larger
+than its median, so the nightly NFS block sizing is worth re-checking separately; a
+generator 6 NFS timing run is still pending before its v4 epochs join the nightly.
 
 
 ### 12.4 Opening an issue for a divergence
