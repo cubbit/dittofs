@@ -356,9 +356,9 @@ func TestOpenProvesIntegrityOncePerClient(t *testing.T) {
 }
 
 // An open that takes a kept proof wrote nothing under its check namespace's
-// integrity/ keys, so its cleanup sends no delete for them; the open that
-// proved does. Batch delete is refused so each delete is a request naming its
-// key.
+// integrity/ keys, so its cleanup sends no delete for them, and it still
+// reports put integrity present; the open that proved does delete them.
+// Batch delete is refused so each delete is a request naming its key.
 func TestOpenOnAKeptProofDeletesNoProofKeys(t *testing.T) {
 	r := newOpenRig(t, s3fault.Emulator, nil)
 	r.tr.Inject(s3fault.Rule{Op: "DeleteObjects"}, s3fault.Answer(http.StatusNotImplemented, "NotImplemented", nil))
@@ -399,6 +399,10 @@ func TestOpenOnAKeptProofDeletesNoProofKeys(t *testing.T) {
 
 	if keys := r.rawKeys(t, ns+"check/"); len(keys) != 0 {
 		t.Errorf("the open on the kept proof left %v under its check namespace, want nothing", keys)
+	}
+
+	if want := (capability{ns, featPutIntegrity.String(), true}); !slices.Contains(r.rec.capabilities(), want) {
+		t.Errorf("the open on the kept proof recorded no %+v among %+v", want, r.rec.capabilities())
 	}
 }
 
