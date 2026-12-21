@@ -34,11 +34,8 @@ func getEnv(t *testing.T, fetch int) (*env, *outcomes) {
 // putChunks puts a block of cs through the suite's put and returns its name.
 func (e *env) putChunks(t *testing.T, cs []remote.Chunk) remote.Name {
 	t.Helper()
-	p := e.suitePut(chunksOf(cs))
-	if err := p.Attempt(t.Context(), remote.Meter{}); err != nil {
-		t.Fatalf("put through the codec = %v, want nil", err)
-	}
-	return p.Name
+	name, _, _ := e.putStored(t, cs)
+	return name
 }
 
 // chunksOfSize is n chunks of size bytes, distinct within block i.

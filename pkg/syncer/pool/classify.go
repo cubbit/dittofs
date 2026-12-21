@@ -89,8 +89,9 @@ func (t tries) slowTailAllowed() bool {
 // attempt may follow: the second to fourth after error, slow-tail and
 // verification endings, and the second to eighth after throttled ones,
 // counted apart; a slow tail is retried at most once per transfer, and a
-// failed verification maxVerifyRegets times (RFC 3 §2.4). A slow tail is recorded only
-// after slowTailAllowed said yes, so its refusal here never ends a transfer.
+// failed verification maxVerifyRegets times (RFC 3 §2.4). A slow tail is
+// recorded only after slowTailAllowed said yes, so its refusal here never
+// ends a transfer.
 func (t *tries) next(k retryKind) bool {
 	switch k {
 	case verifyRetry:

@@ -368,7 +368,7 @@ func (l *loop) run(ctx context.Context) error {
 		case verifyRetry:
 			// The re-get waits no backoff: a byte flipped in transit says
 			// nothing about the store, so there is no load to back off from.
-			if !l.t.next(verifyRetry) {
+			if ctx.Err() != nil || !l.t.next(verifyRetry) {
 				return l.ended(ctx, err)
 			}
 			l.cl.sh.retries[retryVerify].Add(1)

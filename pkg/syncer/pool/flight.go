@@ -37,10 +37,8 @@ type flight struct {
 	cancel context.CancelCauseFunc
 
 	// On the flight's goroutine: the block's chunks, as a whole-block get
-	// reported them, kept across tries, and the func the get reports them
-	// to, set once for a whole-block flight.
-	index   []remote.ChunkRange
-	onIndex func([]remote.ChunkRange)
+	// reported them, kept across tries.
+	index []remote.ChunkRange
 
 	mu        sync.Mutex
 	callers   []*caller
@@ -84,9 +82,6 @@ func (h *half) startFlight(ctx context.Context, c *caller, name remote.Name, wan
 	fl.ctx, fl.cancel = context.WithCancelCause(context.WithoutCancel(ctx))
 	fl.l = &loop{name: name, dir: remote.DirGet, fl: fl}
 	fl.l.attempt = fl.get
-	if len(want) == 0 {
-		fl.onIndex = func(rs []remote.ChunkRange) { fl.index = append(fl.index[:0], rs...) }
-	}
 	fl.cl = h.newCall(c.flow, c.class, c.flow.p.fetchSize(want))
 	fl.cl.fl = fl
 	if err := h.admit(fl.cl); err != nil {
@@ -209,11 +204,20 @@ func (fl *flight) rest() []remote.ChunkRange {
 	return all[fl.handed:]
 }
 
-// more reports whether the flight has anything left to ask for: the whole
-// block, its index unknown, or a position not handed yet.
+// keepIndex is a whole-block try's Meter.Index: it copies the block's chunks,
+// which the get lends only for the call.
+func (fl *flight) keepIndex(rs []remote.ChunkRange) { fl.index = slices.Clone(rs) }
+
+// more reports whether the flight has anything left to ask for: a position
+// not handed yet, or the whole block while its index is unknown and nothing
+// was handed. A whole-block get that handed chunks without reporting its
+// index breaks Meter.Index's contract, and is not resumed: a retry would hand
+// those chunks again.
 func (fl *flight) more() bool {
-	r := fl.rest()
-	return r == nil || len(r) > 0
+	if r := fl.rest(); r != nil {
+		return len(r) > 0
+	}
+	return fl.handed == 0
 }
 
 // finished marks the store's stream as ended whole, so a caller whose ctx
