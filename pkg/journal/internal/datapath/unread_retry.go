@@ -59,7 +59,7 @@ func (c *Core) retryUnreadPass(ctx context.Context) time.Duration {
 // ends it. Overturned by a scrub that judges a segment's records with no
 // access asking.
 func (c *Core) retryContentUnread(ctx context.Context, ref unread.Ref) {
-	at := index.RecordAt{Segment: ref.Segment, Offset: uint32(ref.Off)}
+	at := index.RecordAt{Segment: ref.Segment, Offset: uint32(ref.Off)} //nolint:gosec // a ref's offset lies inside its segment, below the segment cap
 	_, live, verdict := c.retryContent(ctx, c.streams.For(ref.File), ref.File, at)
 	switch {
 	case !live:
