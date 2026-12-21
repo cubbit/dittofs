@@ -15,13 +15,14 @@ import (
 )
 
 // Bounds on a file's xattrs, so the release that deletes them stays one
-// bounded transaction.
+// bounded transaction: RFC 13's defaults, a value of 64 KiB and 1024 xattrs
+// a file.
 //
 // ponytail: fixed here; they are share settings once settings reach the
 // namespace.
 const (
 	maxXattrValue = 64 << 10
-	maxXattrs     = 128
+	maxXattrs     = 1024
 )
 
 // changed stamps a change of f: Change advances to the later of now and

@@ -461,7 +461,7 @@ func testXattrs(t *testing.T, kvo Opener) {
 // own, one past the bound and not at it, and a refused set stores nothing. A
 // name of 255 bytes is set, one of 256 ErrNameTooLong; an empty name or one
 // holding a NUL ErrInvalidName; a value of 64 KiB is set, one byte more
-// ErrXattrTooBig; the 128th xattr is set, the 129th no space, and a held
+// ErrXattrTooBig; RFC 13's 1024th xattr is set, the next no space, and a held
 // name is still replaced on the full file. Where two refusals meet, the name
 // is judged before its length, as entity.ValidateName judges an entry name,
 // the name before the value, and the value before the count.
@@ -503,17 +503,18 @@ func testXattrBounds(t *testing.T, kvo Opener) {
 			t.Errorf("%s: %v, want %v", c.what, err, c.want)
 		}
 	}
-	for i := 3; i < 128; i++ {
-		must(t, set(fmt.Sprintf("k%03d", i), 0))
+	// The three set above, then the rest up to the bound.
+	for i := 3; i < xattrsPerFile; i++ {
+		must(t, set(fmt.Sprintf("k%04d", i), 0))
 	}
-	if err := set("128th", 0); err != nil {
-		t.Errorf("the 128th xattr: %v", err)
+	if err := set("last", 0); err != nil {
+		t.Errorf("xattr %d, the last the bound allows: %v", xattrsPerFile, err)
 	}
-	if err := set("129th", 0); !isCode(err, merrs.ErrNoSpace) {
-		t.Errorf("the 129th xattr: %v, want no space", err)
+	if err := set("past", 0); !isCode(err, merrs.ErrNoSpace) {
+		t.Errorf("xattr %d, past the bound: %v, want no space", xattrsPerFile+1, err)
 	}
-	if err := set("129th", 64<<10+1); !errors.Is(err, entity.ErrXattrTooBig) {
-		t.Errorf("a value too large for a 129th xattr: %v, want ErrXattrTooBig", err)
+	if err := set("past", 64<<10+1); !errors.Is(err, entity.ErrXattrTooBig) {
+		t.Errorf("a value too large for xattr %d: %v, want ErrXattrTooBig", xattrsPerFile+1, err)
 	}
 	if err := set(long, 1); err != nil {
 		t.Errorf("replacing a held name on a full file: %v", err)
@@ -523,10 +524,13 @@ func testXattrBounds(t *testing.T, kvo Opener) {
 		must(t, err)
 		held[string(x.Name)] = len(x.Value)
 	}
-	if len(held) != 128 || held[long] != 1 || held["64k"] != 64<<10 {
-		t.Errorf("the file holds %d xattrs, the 255-byte name's value of %d bytes and 64k's of %d; want 128, 1 and 65536", len(held), held[long], held["64k"])
+	if len(held) != xattrsPerFile || held[long] != 1 || held["64k"] != 64<<10 {
+		t.Errorf("the file holds %d xattrs, the 255-byte name's value of %d bytes and 64k's of %d; want %d, 1 and 65536", len(held), held[long], held["64k"], xattrsPerFile)
 	}
 }
+
+// xattrsPerFile is RFC 13's bound on a file's xattrs.
+const xattrsPerFile = 1024
 
 // RFC 17 §4.3: SetXattr and RemoveXattr answer a file gone under them stale,
 // never not found, so not found from either is the name alone.
