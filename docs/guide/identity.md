@@ -196,8 +196,8 @@ defaults:
 | `ldap_idmap_range_size` | `range_size` | `200000` |
 | `ldap_idmap_default_domain_sid = S-1-5-21-…` | `"slices": {"S-1-5-21-…": 0}` | none |
 
-List in `domains` every domain your clients map, by its SID, in the order they meet
-them: the domain they join first, then its trusted domains. Leave it empty when they map
+List in `domains` every domain your clients map, by its SID, in any order: the domain
+they join and its trusted domains. Leave it empty when they map
 your directory's domain alone. DittoFS maps 10 secondary slices, SSSD's default
 `ldap_idmap_helper_table_size`; keep that default on the clients.
 
