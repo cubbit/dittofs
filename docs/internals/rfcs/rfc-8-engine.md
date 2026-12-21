@@ -1936,16 +1936,23 @@ older content served as newer.
 > write-intent record per region and dirty period: a write inside a region
 > already marked needs no transaction, and the region's overwrite records are
 > written when it is cleaned. It removes the wait for the group commit and its
-> transaction, not the journal sync or the read of the overwritten ranges. It
-> is not an engine change alone: the overwrite set
+> transaction, not the journal sync, the marks wait or the read of the
+> overwritten ranges: a stable overwrite still needs a transaction that records
+> its sync mark. It is not an engine change alone: the overwrite set
 > ([RFC 6 §3.2](rfc-6-block-metadata.md#3.2%20Every%20offset%20is%20in%20exactly%20one%20class), [§3.3](rfc-6-block-metadata.md#3.3%20Holes%2C%20not%20written%20extents)), recovery's drop of an extent above
 > the file's `applied` ([RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records)) and `Over` ([RFC 1 §3.10](rfc-1-journal.md#3.10%20Settle%20and%20Since)) each
-> assume one overwrite record per write, committed before the stable reply.
-> Upgrade when a B9 run shows the existence commit and the wait for it as more
-> than half of a stable overwrite's `Commit` at p50 (proposal). The B9 runs of
-> §15.4's B9 decision do not show that: their spare pool had not settled before
-> the timed bursts, and the read of the overwritten ranges cost about as much as
-> the transaction.
+> assume a write's overwrite records, one per run over committed content, are
+> committed before the stable reply.
+> Upgrade when a B9 run shows the wait in `commitThrough`, the existence commit
+> included, as more than half of a stable overwrite's `Commit` at p50 (proposal).
+> The bench does not time that wait alone yet: its residual, `engine-commit` less
+> `span-engine-sync` and `existence-overwrites`, also holds the marks wait and the
+> group commit's own sync. The B9 runs of §15.4's B9 decision do not show it:
+> their spare pool had not settled before the timed bursts, and a run that timed
+> the wait and the existence commit with a scratch patch put them at 31 to 39 ms
+> of a stable write's p50 of 102 to 108 ms, its `Commit` included. The log has
+> no p50 of `Commit` alone, and the part of the write outside it was 1.2 to
+> 1.5 ms at p50.
 
 ### 5.2 Group commit is bounded, and retries only the files that conflict
 
@@ -4539,12 +4546,27 @@ change and each real service daily.
 > acknowledgement policy ([RFC 1 §5.2](rfc-1-journal.md#5.2%20Syncing)), and an unstable write does not, so no
 > engine design meets it on a device whose sync costs more than an unstable
 > write. On the bench host, at `develop` `b7e60b1742`, the stable
-> write p99 was 356 ms at the median of four runs against 2.1 ms unstable, and a
-> stable write's sync alone took 36 to 41 ms at p50. The new target compares the
-> stable write with the floor it cannot go below, the same run's `engine.sync`
-> span, and is a proposal. B9's Setup has the journal's spare pool settled
-> before the timed bursts: in the first baseline the syncs that make and
-> condition its spares shared the disk with the timed writes. The withdrawal follows [the index's
+> write p99 was 356 ms at the median of four runs against 2.1 ms unstable. A run
+> of the same code with a scratch timer put a stable write's sync alone at 36 to
+> 41 ms at p50 and the whole stable write at 102 to 108 ms, 2.6 to 3.0 times
+> the sync. That
+> timer runs from the start of `Commit` to the end of the `engine.sync` span, so
+> it holds the span: its p99 was 72.2 to 74.7 ms, and the stable write p99 of
+> the same four runs, 200.8 to 339.5 ms, was 2.8 to 4.7 times it, so at least
+> that many times the span's own p99. The new target, within 2× of that span's p99, is
+> missed on those runs too, while the spare pool was unsettled. B9 reports the
+> span as `step-span-engine-sync-p99-µs` beside `write-p99-µs`, so the next run
+> states the ratio itself. `baseline.txt` backs the withdrawal on its own: the
+> device's raw flush p99 is 20.75 ms (line 28) against an unstable write's p99
+> of about 2 ms (lines 44 to 47), and that flush p99 is below the sync p50, so
+> the device does not account for all of it. The new target compares the stable
+> write with a lower bound on it, the same run's `engine.sync` span (the group
+> commit's own sync and the marks wait run outside it), and is a proposal. A
+> device whose sync costs no more than an unstable write would put the old
+> target back in reach. B9's Setup has the
+> journal's spare pool settled before the timed bursts: in the first baseline the
+> syncs that make and condition its spares shared the disk with the timed
+> writes. The withdrawal follows [the index's
 > rule for proposed targets](rfc-index.md#Test%20tiers); `baseline.txt` keeps the old target's miss as a
 > finding. A miss of B9 is not by itself the evidence for the
 > write-intent upgrade: that upgrade has its own trigger in [§5.1](#5.1%20Commit%20is%20answered%20by%20the%20journal).

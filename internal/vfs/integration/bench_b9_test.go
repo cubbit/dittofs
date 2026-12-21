@@ -44,6 +44,8 @@ const (
 // write, and its latency target, against the same run's engine.sync span, is
 // a proposal. A miss is not by itself the evidence for the write-intent
 // upgrade of §5.1. A burst that misses the bound (burstTxnError) is logged.
+// §15.4's Setup asks for the journal's spare pool settled before the timed
+// bursts, which this bench does not wait for yet.
 //
 // The held run makes the stable run's writes while one unrelated append to a
 // file of the writers' stream is held in flight for b9Hold at a time, over the
