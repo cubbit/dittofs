@@ -41,6 +41,12 @@ const (
 	// Found by search: a domain whose primary hashes to 2610, where d81's k = 1
 	// key hashes under the defaults.
 	d15673 = "S-1-5-21-1000-2000-15673"
+
+	// RFC 18's default_domain vectors: both primaries hash to 9999.
+	d9501  = "S-1-5-21-1000-2000-9501"
+	d23651 = "S-1-5-21-1000-2000-23651"
+	// Found by search: a third primary on 9999, so 23651 and it run a cluster onto 0.
+	d29307 = "S-1-5-21-1000-2000-29307"
 )
 
 // Slices the vectors name.
@@ -53,6 +59,7 @@ const (
 	slice49   = 49
 	slice5000 = 5000 // a slice no vector key holds or reaches
 	slice2610 = 2610
+	slice9999 = 9999 // the last slice under the defaults
 )
 
 // The other ranges the vectors name: three slices of 300000 from 0, and fifty
@@ -71,6 +78,7 @@ const (
 	rid801000  = 801000
 	rid400000  = 400000
 	rid800000  = 800000
+	rid300000  = 300_000   // k = 1 under threeSlices
 	rid1400123 = 1_400_123 // k = 7
 )
 
@@ -117,8 +125,39 @@ var collisionVectors = []struct {
 		coll: []Collision{{Key: d74, Slice: slice2245, Shared: slice2245, Holders: []string{d81}}},
 	},
 	{
-		name: "74 beside 81 pinned to slice 0, never set aside", dir: d74, rid: rid1107, want: 449201107,
-		p: Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d74, d81}, Pins: map[string]uint64{d81: 0}},
+		name: "74 judged with 81's pin to slice 0 set aside", dir: d74, rid: rid1107,
+		p:    Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d74, d81}, Pins: map[string]uint64{d81: 0}},
+		coll: []Collision{{Key: d74, Slice: slice2245, Shared: slice2245, Holders: []string{d81}}},
+	},
+	{
+		name: "74 beside 81 as the default domain", dir: d74, rid: rid1107, want: 449201107,
+		p: Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d74, d81}, DefaultDomain: d81},
+	},
+	{
+		name: "default_domain", dir: d789, rid: rid1107, want: 201107,
+		p: Params{Helpers: DefaultHelpers, Range: defaultRange, DefaultDomain: d789},
+	},
+	{
+		name: "23651 on 9999 beside the default domain 9501", dir: d23651, rid: rid1107, want: 2000001107,
+		p: Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d9501, d23651}, DefaultDomain: d9501},
+	},
+	{
+		name: "23651 on 9999 with 9501 pinned to 0 instead, set aside", dir: d23651, rid: rid1107,
+		p:    Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d9501, d23651}, Pins: map[string]uint64{d9501: 0}},
+		coll: []Collision{{Key: d23651, Slice: slice9999, Shared: slice9999, Holders: []string{d9501}}},
+	},
+	{
+		name: "the default domain's primary is never in collision, a cluster running onto 0", dir: d9501, rid: rid1107, want: 201107,
+		p: Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d9501, d23651, d29307}, DefaultDomain: d9501},
+	},
+	{
+		name: "the default domain is known with all its keys, domains empty", dir: d15673, rid: rid1107,
+		p:    Params{Helpers: DefaultHelpers, Range: defaultRange, DefaultDomain: d81},
+		coll: []Collision{{Key: d15673, Slice: slice2610, Shared: slice2610, Holders: []string{d81}}},
+	},
+	{
+		name: "the default domain's secondary is judged like any key", dir: d9501, rid: rid300000,
+		p: Params{Helpers: DefaultHelpers, Range: threeSlices, DefaultDomain: d9501},
 	},
 	{
 		name: "81's secondary pinned to slice 0 is set aside, back on 2610", dir: d15673, rid: rid1107,
@@ -485,6 +524,29 @@ func TestParseKey(t *testing.T) {
 	}
 }
 
+func TestDefaultDomainRefusals(t *testing.T) {
+	cases := []struct {
+		name string
+		p    Params
+		want string // the text the refusal names; "" when accepted
+	}{
+		{"not a domain SID", Params{Range: defaultRange, DefaultDomain: "S-1-5-21-1-2"}, "default_domain"},
+		{"not listed in domains", Params{Range: defaultRange, Domains: []string{d74}, DefaultDomain: d81}, "default_domain"},
+		{"listed", Params{Range: defaultRange, Domains: []string{d74, d81}, DefaultDomain: d81}, ""},
+		{"domains empty", Params{Range: defaultRange, DefaultDomain: d81}, ""},
+	}
+	for _, c := range cases {
+		for _, check := range []struct {
+			what string
+			err  error
+		}{{"Valid", c.p.Valid()}, {"PinConflict", PinConflict(c.p)}} {
+			if c.want == "" && check.err != nil || c.want != "" && (check.err == nil || !strings.Contains(check.err.Error(), c.want)) {
+				t.Errorf("%s: %s = %v, want %q", c.name, check.what, check.err, c.want)
+			}
+		}
+	}
+}
+
 func TestPinConflict(t *testing.T) {
 	cases := []struct {
 		name string
@@ -501,6 +563,11 @@ func TestPinConflict(t *testing.T) {
 		{"the primary onto a pin of a key no known domain has", Params{Helpers: DefaultHelpers, Range: fiftySlices, Pins: map[string]uint64{d989 + "-2200000": slice13, d989: slice13}}, d989, ""},
 		{"onto 0, which the cluster from 49 wraps onto", Params{Helpers: DefaultHelpers, Range: fiftySlices, Domains: []string{d25, d129}, Pins: map[string]uint64{d989 + "-400000": 0}}, d989 + "-400000", ""},
 		{"onto 0 with nothing on 49", Params{Helpers: DefaultHelpers, Range: fiftySlices, Pins: map[string]uint64{d989 + "-400000": 0}}, "", ""},
+		{"the default domain's primary key", Params{Helpers: DefaultHelpers, Range: defaultRange, DefaultDomain: d789, Pins: map[string]uint64{d789: slice5000}}, d789, "default_domain's primary key"},
+		{"a key to slice 0 beside a default domain", Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d74, d81}, DefaultDomain: d74, Pins: map[string]uint64{d81 + "-200000": 0}}, d81 + "-200000", "default_domain's slice"},
+		{"a key to slice 0 with no default domain", Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d74, d81}, Pins: map[string]uint64{d81 + "-200000": 0}}, "", ""},
+		{"the default domain beside a key on 9999", Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d9501, d23651}, DefaultDomain: d9501}, "", ""},
+		{"the default domain under a cluster running from 9999 onto 0", Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d9501, d23651, d29307}, DefaultDomain: d9501}, "", ""},
 		{"81 onto 2245, held by the unlisted pinned domain 74's primary", Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d81}, Pins: map[string]uint64{d74 + "-200000": slice5000, d81: slice2245}}, d81, ""},
 	}
 	for _, c := range cases {

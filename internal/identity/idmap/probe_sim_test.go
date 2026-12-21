@@ -2,6 +2,7 @@ package idmap
 
 import (
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"testing"
@@ -15,6 +16,7 @@ type simKey struct {
 	slice   uint64 // its pin, or its hashed slice
 	pinned  bool
 	moved   bool // its pin is set aside: the client probes it from its hashed slice
+	dflt    bool // the default domain's primary: on slice 0, registered before any other key
 }
 
 // unplaced is a key the client failed to register.
@@ -54,6 +56,7 @@ type simCase struct {
 	domains []string // every domain a client registers; domains[0] is the directory's
 	listed  []string // Params.Domains: domains, or empty when only the directory's
 	pins    map[string]uint64
+	dflt    string // Params.DefaultDomain: one of domains, or empty
 	helpers uint64
 }
 
@@ -71,6 +74,7 @@ const (
 	simSidPart      = 1 << 20 // sub-authorities drawn below this
 	pinOdds         = 25
 	zeroPinOdds     = 3   // a pin goes to slice 0, SSSD's default domain slice, about once in this many
+	defaultOdds     = 3   // a case names a default domain about once in this many
 	unlistedPinOdds = 5   // a case pins a key of a domain no one lists about once in this many
 	keysPerSliceIn  = 2   // at most one random domain per this many keys' worth of slices
 	maxSimDomains   = 60  // random domains in one case, at most
@@ -147,6 +151,12 @@ func genCase(rng *rand.Rand) simCase {
 		k := domainKeys(randomSID(rng), simSliceSize, c.helpers)[rng.IntN(keys)]
 		c.pins[k.String()] = pinSlice(rng, n)
 	}
+	// A default domain, the directory's or another; the pins a write then
+	// refuses, of its primary or to slice 0, are dropped.
+	if rng.IntN(defaultOdds) == 0 {
+		c.dflt = c.domains[rng.IntN(len(c.domains))]
+		maps.DeleteFunc(c.pins, func(key string, s uint64) bool { return key == c.dflt || s == 0 })
+	}
 	return c
 }
 
@@ -160,14 +170,14 @@ func pinSlice(rng *rand.Rand, n uint64) uint64 {
 
 // keys is every key the case's client registers: its domains' 11 each and
 // every pinned domain's 11, a client mapping a pin mapping its whole domain.
-// With applyMoved false the client applies only the pins SSSD can be given, a
-// primary to slice 0, and probes every other key from its hashed slice: moved
-// marks such a key, whose pin records only where some other client put it.
+// With applyMoved false the client applies no pin, only the default domain,
+// and probes every other key from its hashed slice: moved marks such a key,
+// whose pin records only where some other client put it.
 func (c simCase) keys(applyMoved bool) []simKey {
 	n := c.r.Slices()
 	pins := c.pins
 	if !applyMoved {
-		pins = unmovedPins(c.pins)
+		pins = nil
 	}
 	var ks []simKey
 	domains := slices.Clone(c.domains)
@@ -186,7 +196,11 @@ func (c simCase) keys(applyMoved bool) []simKey {
 			if !pinned {
 				pin = HashSlice(s, n)
 			}
-			ks = append(ks, simKey{key: s, domain: d, primary: k.First == 0, slice: pin, pinned: pinned, moved: wasPinned && !pinned})
+			dflt := s == c.dflt
+			if dflt {
+				pin, pinned = 0, true
+			}
+			ks = append(ks, simKey{key: s, domain: d, primary: k.First == 0, slice: pin, pinned: pinned, moved: wasPinned && !pinned, dflt: dflt})
 		}
 	}
 	for s, pin := range pins {
@@ -199,10 +213,22 @@ func (c simCase) keys(applyMoved bool) []simKey {
 
 // order is a random registration order in which each domain's primary comes
 // before its secondaries: either every primary at domain load and then the
-// secondaries lazily, or domains loading among other domains' secondaries.
+// secondaries lazily, or domains loading among other domains' secondaries. The
+// default domain's primary, when there is one, comes first of all.
 func order(rng *rand.Rand, ks []simKey) []simKey {
 	o := append([]simKey(nil), ks...)
 	rng.Shuffle(len(o), func(i, j int) { o[i], o[j] = o[j], o[i] })
+	i := slices.IndexFunc(o, func(k simKey) bool { return k.dflt })
+	if i < 0 {
+		return orderDomains(rng, o)
+	}
+	o[0], o[i] = o[i], o[0]
+	return append([]simKey{o[0]}, orderDomains(rng, o[1:])...)
+}
+
+// orderDomains reorders the shuffled o so each domain's primary comes before
+// its secondaries.
+func orderDomains(rng *rand.Rand, o []simKey) []simKey {
 	if rng.IntN(2) == 0 {
 		var prim, sec []simKey
 		for _, k := range o {
@@ -234,16 +260,17 @@ func order(rng *rand.Rand, ks []simKey) []simKey {
 // register, is in collision, so a key NewPlan leaves free lands on its formula
 // slice in every order, and no other key can hold that slice. It runs clients
 // that apply every pin, as those that met the keys in the pinned order, and
-// clients that apply only a primary pinned to slice 0; a key whose own pin the
+// clients that apply no pin but the default domain; a key whose own pin the
 // second set aside is not judged there, its pin holding only for the first.
+// The default domain's primary must be free in every case.
 func TestPlanSoundAgainstProbe(t *testing.T) {
 	const seed = 2985
 	rng := rand.New(rand.NewPCG(seed, seed))
-	var moved, free, zeroPins int
+	var moved, free, defaults int
 	for ci := range simCases {
 		c := genCase(rng)
 		dir := c.domains[0]
-		pl := NewPlan(Params{Helpers: c.helpers, Range: c.r, Domains: c.listed, Pins: c.pins}, dir)
+		pl := NewPlan(Params{Helpers: c.helpers, Range: c.r, Domains: c.listed, DefaultDomain: c.dflt, Pins: c.pins}, dir)
 		keySets := [2][]simKey{c.keys(true), c.keys(false)}
 		for oi := range simOrders {
 			set := oi % len(keySets)
@@ -256,10 +283,13 @@ func TestPlanSoundAgainstProbe(t *testing.T) {
 					if k.moved {
 						continue
 					}
-					if k.pinned && k.slice == 0 && !applyMoved {
-						zeroPins++
-					}
 					_, miss := pl.ID(dir, ridOf(k, dir, c.r.Size, c.helpers))
+					if k.dflt {
+						defaults++
+						if miss != MissNone {
+							t.Errorf("case %d (N %d): the default domain's primary %s miss = %v, want MissNone", ci, c.r.Slices(), k.key, miss)
+						}
+					}
 					if got[k.key] == k.slice {
 						if miss == MissNone {
 							free++
@@ -268,16 +298,16 @@ func TestPlanSoundAgainstProbe(t *testing.T) {
 					}
 					moved++
 					if miss != MissCollision {
-						t.Errorf("case %d (N %d, listed %d, pins %v), order %d, moved pins applied %v, secondaries probe %v: key %s left slice %d for %d, but ID miss = %v, want MissCollision",
+						t.Errorf("case %d (N %d, listed %d, pins %v), order %d, pins applied %v, secondaries probe %v: key %s left slice %d for %d, but ID miss = %v, want MissCollision",
 							ci, c.r.Slices(), len(c.listed), c.pins, oi, applyMoved, probe, k.key, k.slice, got[k.key], miss)
 					}
 				}
 			}
 		}
 	}
-	t.Logf("moved %d free %d, directory primaries pinned to 0 under slice-0-only clients %d", moved, free, zeroPins)
-	if moved == 0 || free == 0 || zeroPins == 0 {
-		t.Fatalf("vacuous run: %d directory keys moved, %d free on their slice, %d primaries pinned to 0 judged; want all above 0", moved, free, zeroPins)
+	t.Logf("moved %d free %d, default-domain directory primaries judged %d", moved, free, defaults)
+	if moved == 0 || free == 0 || defaults == 0 {
+		t.Fatalf("vacuous run: %d directory keys moved, %d free on their slice, %d default-domain primaries judged; want all above 0", moved, free, defaults)
 	}
 }
 

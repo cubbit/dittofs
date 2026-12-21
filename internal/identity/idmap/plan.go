@@ -11,20 +11,25 @@ import (
 )
 
 // Params is the decoded sssd source: range, the secondary slices per domain,
-// the listed domains and the pins.
+// the listed domains, the default domain and the pins.
 type Params struct {
 	Range Range
 	// Helpers is ldap_idmap_helper_table_size, the secondary slices k = 1 to
 	// Helpers. It has no default here: 0 maps no secondary slice, and the
 	// settings decoder fills DefaultHelpers (10) when the field is absent.
 	Helpers uint64
-	Domains []string          // canonical domain SIDs; empty: the directory's domain alone
-	Pins    map[string]uint64 // slice key -> slice
+	Domains []string // canonical domain SIDs; empty: the directory's domain alone
+	// DefaultDomain is ldap_idmap_default_domain_sid, a domain SID whose primary
+	// key every client puts on slice 0 before it registers any other domain;
+	// empty for none.
+	DefaultDomain string
+	Pins          map[string]uint64 // slice key -> slice
 }
 
 // Valid refuses what SSSD or the formula cannot take, naming the setting: a
-// range Range.Valid refuses, helpers above 21474, or helpers * range_size above
-// 2^32 - 1, which would make a key's first RID no RID.
+// range Range.Valid refuses, helpers above 21474, helpers * range_size above
+// 2^32 - 1, which would make a key's first RID no RID, or a default_domain that
+// is not a domain SID or that a non-empty Domains does not list.
 func (p Params) Valid() error {
 	if err := p.Range.Valid(); err != nil {
 		return err
@@ -34,6 +39,11 @@ func (p Params) Valid() error {
 		return fmt.Errorf("helpers is above %d", maxHelpers)
 	case p.Helpers*p.Range.Size > math.MaxUint32:
 		return errors.New("helpers * range_size is above 4294967295")
+	case p.DefaultDomain == "":
+	case !CanonicalSID(p.DefaultDomain):
+		return fmt.Errorf("default_domain %q is not a domain SID", p.DefaultDomain)
+	case len(p.Domains) > 0 && !slices.Contains(p.Domains, p.DefaultDomain):
+		return fmt.Errorf("default_domain %s is not listed in domains", p.DefaultDomain)
 	}
 	return nil
 }
@@ -123,7 +133,8 @@ func (r Range) locate(n uint32) (slice, off uint64, ok bool) {
 
 // NewPlan places the known keys for the directory's domain dir ("" when not yet known).
 // Each unpinned key of dir is judged twice, once with every pin at its slice and once
-// with the moved pins set aside, and is in collision when either puts it there.
+// with every pin set aside, and is in collision when either puts it there. The default
+// domain's primary sits at slice 0 in both and is never in collision.
 //
 // decision: a directory domain SID SSSD does not map, or settings Valid refuses,
 // plans no key, so every ID misses MissNoDomain: SSSD maps no principal of such a
@@ -136,9 +147,9 @@ func NewPlan(p Params, dir string) Plan {
 	}
 	pl.dir = dir
 	pl.unlisted = len(p.Domains) > 0 && !slices.Contains(p.Domains, dir)
-	known := knownDomains(append([]string{dir}, p.Domains...), p.Pins)
+	known := knownDomains(append([]string{dir}, p.Domains...), p.DefaultDomain, p.Pins)
 	pinned := newLayout(p, known, p.Pins)
-	unmoved := newLayout(p, known, unmovedPins(p.Pins))
+	unmoved := newLayout(p, known, nil)
 	pl.keys = make([]dirKey, p.Helpers+1)
 	for i := range pl.keys {
 		k := pinned.ps[i]
@@ -163,19 +174,6 @@ func NewPlan(p Params, dir string) Plan {
 	return pl
 }
 
-// unmovedPins is the pins every client applies: a primary key pinned to slice 0,
-// SSSD's ldap_idmap_default_domain_sid. Any other pin records where some client's
-// probe moved its key, which holds only for clients that met the keys in that order.
-func unmovedPins(pins map[string]uint64) map[string]uint64 {
-	kept := map[string]uint64{}
-	for key, s := range pins {
-		if s == 0 && CanonicalSID(key) {
-			kept[key] = s
-		}
-	}
-	return kept
-}
-
 // layout is the known keys placed under one set of pins, with their clusters.
 type layout struct {
 	n        uint64
@@ -186,9 +184,11 @@ type layout struct {
 	inOthers func(int) bool
 }
 
+// newLayout places the known keys under pins, nil to set every pin aside; the
+// default domain's primary sits at slice 0 either way.
 func newLayout(p Params, known []string, pins map[string]uint64) layout {
 	n := p.Range.Slices()
-	ps := place(p.Range, p.Helpers, known, pins)
+	ps := place(p.Range, p.Helpers, known, p.DefaultDomain, pins)
 	l := layout{n: n, ps: ps, bySlice: map[uint64][]string{}, inOthers: pinsInOthers(n, ps)}
 	l.cs, l.at = clusters(n, occupancy(ps))
 	for _, k := range ps {
@@ -212,6 +212,11 @@ func (l layout) judge(i int) (cluster, bool) {
 		return cluster{}, true
 	}
 	c := l.cs[l.at[k.slice]]
+	if k.fixed {
+		// Every client applies the default domain before any other, so its
+		// primary holds slice 0 and a key hashing there moves on.
+		return c, false
+	}
 	if k.pinned {
 		return c, l.inOthers(i)
 	}
@@ -220,7 +225,8 @@ func (l layout) judge(i int) (cluster, bool) {
 	}
 	// Every client registers a domain's primary first, and no key reaches a
 	// cluster's first slice from before it. A pinned key on that slice holds it
-	// whatever the order, so it voids the exception.
+	// whatever the order, so it voids the exception, as another domain's key
+	// does, the default domain's primary included.
 	exempt := k.primary && c.size < l.n && c.first == k.slice && !slices.ContainsFunc(l.ps, func(o placed) bool {
 		return o.ok && o.slice == k.slice && (o.domain != k.domain || o.pinned)
 	})
@@ -295,14 +301,26 @@ func (pl Plan) Collisions() []Collision {
 
 // PinConflict refuses a pin past the last slice, or whose slice lies in a cluster of the
 // other known keys, a slice one of them holds included, naming the pin's key; the known
-// keys are the listed domains' and every pinned domain's, Helpers + 1 of each. It
-// refuses settings Valid refuses first.
+// keys are the listed domains', the default domain's and every pinned domain's, Helpers
+// + 1 of each. With a default domain it also refuses a pin of its primary key and a pin
+// of any key to slice 0, its slice. The default domain itself is never refused for a
+// cluster covering slice 0. It refuses settings Valid refuses first.
 func PinConflict(p Params) error {
 	if err := p.Valid(); err != nil {
 		return err
 	}
 	n := p.Range.Slices()
-	ps := place(p.Range, p.Helpers, knownDomains(p.Domains, p.Pins), p.Pins)
+	if p.DefaultDomain != "" {
+		for _, key := range slices.Sorted(maps.Keys(p.Pins)) {
+			switch {
+			case key == p.DefaultDomain:
+				return fmt.Errorf("slices: the pin of %s to slice %d pins default_domain's primary key", key, p.Pins[key])
+			case p.Pins[key] == 0:
+				return fmt.Errorf("slices: the pin of %s to slice 0 takes default_domain's slice", key)
+			}
+		}
+	}
+	ps := place(p.Range, p.Helpers, knownDomains(p.Domains, p.DefaultDomain, p.Pins), p.DefaultDomain, p.Pins)
 	inOthers := pinsInOthers(n, ps)
 	for i, k := range ps {
 		switch {
@@ -316,15 +334,15 @@ func PinConflict(p Params) error {
 	return nil
 }
 
-// knownDomains is the domains SSSD maps among listed and the domains of the
-// pinned keys, each once, in that order.
+// knownDomains is the domains SSSD maps among listed, the default domain and
+// the domains of the pinned keys, each once, in that order.
 //
 // decision: a pinned domain is known with all helpers + 1 of its keys, listed or not,
 // since a client mapping a pin maps every key of its domain. It fails closed:
 // it can refuse a pin, or put a key in collision, that a client never meeting
 // the rest of that domain would accept. Overturned if clients are shown to
 // register a pinned key without its domain's other keys.
-func knownDomains(listed []string, pins map[string]uint64) []string {
+func knownDomains(listed []string, dflt string, pins map[string]uint64) []string {
 	var ds []string
 	add := func(d string) {
 		if CanonicalSID(d) && !slices.Contains(ds, d) {
@@ -334,6 +352,7 @@ func knownDomains(listed []string, pins map[string]uint64) []string {
 	for _, d := range listed {
 		add(d)
 	}
+	add(dflt)
 	for _, key := range slices.Sorted(maps.Keys(pins)) {
 		add(keyDomain(key))
 	}
@@ -367,11 +386,12 @@ type placed struct {
 	key, domain         string
 	slice               uint64
 	ok, pinned, primary bool
+	fixed               bool // the default domain's primary, at slice 0 under every set of pins
 }
 
 // place is every key of domains, by domain and then by k, then each pin of a
 // key outside them, sorted: a pin reserves its slice whoever's it is.
-func place(r Range, helpers uint64, domains []string, pins map[string]uint64) []placed {
+func place(r Range, helpers uint64, domains []string, dflt string, pins map[string]uint64) []placed {
 	n := r.Slices()
 	var ps []placed
 	seen := map[string]bool{}
@@ -383,7 +403,11 @@ func place(r Range, helpers uint64, domains []string, pins map[string]uint64) []
 			if !pinned {
 				s = HashSlice(key, n)
 			}
-			ps = append(ps, placed{key: key, domain: d, slice: s, ok: s < n, pinned: pinned, primary: k.First == 0})
+			fixed := key == dflt
+			if fixed {
+				s, pinned = 0, false
+			}
+			ps = append(ps, placed{key: key, domain: d, slice: s, ok: s < n, pinned: pinned, primary: k.First == 0, fixed: fixed})
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(pins)) {
