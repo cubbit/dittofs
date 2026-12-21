@@ -327,9 +327,9 @@ other row has a test here.
   ```go
   type Budget struct {
   	K        int // the most keys one commit may write
-  	NewRef   int // a ref the commit writes: the ref, its reverse key, its chunk record
-  	Replaced int // each existing ref it replaces, at worst split: the delete, the pieces, their reverse keys, the chunk and block records its count reaches, the block's GC index keys
-  	Block    int // a block commit's own: the intent's delete, the block record, its GC index keys
+  	NewRef   int // a ref written: the ref, its reverse key, its chunk record written twice or adopted with its block's; 2 more per part a later commit split it into
+  	Replaced int // each cut of an existing ref, a piece the commit wrote included: at worst split, or its count reaching zero
+  	Block    int // a block commit's own: the intent's delete, the block record, its GC index key
   	File     int // each file in the commit: the offload fence
   }
   ```
@@ -580,7 +580,10 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   replacing a ref it splits, of a block and of each extra file, at worst-case encoding, each writing
   at most the `Budget` count (catches an undercount the fold would trust, R23). The limits are
   lowered by a wrapper that reports smaller `TxnLimits` over the real backend and enforces them,
-  as the fixture's `limitedKV` does (kind 3); `kv.Counting` records and passes every call through.
+  failing the call that passes them with `kv.ErrTooLarge` as `kv.Txn`'s contract says (kind 3);
+  `kv.Counting` records and passes every call through. Until the commit reads `Node(primary)` and
+  its key records (epic 18), the floor's commit is shown within `T` without those two reads, so
+  the tracked-read half of the "K floor" row is not yet met; a `ponytail:` at the test says so.
 - **Rules:** rule 8, the three backends.
 
 ### T15.3 The block record's `encodings`

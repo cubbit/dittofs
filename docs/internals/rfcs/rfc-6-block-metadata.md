@@ -1365,7 +1365,7 @@ own, can write ([§4.1](#4.1%20What%20one%20commit%20records)): its fixed keys �
 chunk record, and the delete of the ref it replaces, at worst one it lands
 inside and splits, with the reverse keys, history moves ([§6.5](#6.5%20Who%20owns%20a%20ref)) and count
 changes that replacement requires ([§6](#6.%20Reference%20counting)); the per-block keys — the put
-intent's delete, the block record and its GC index keys
+intent's delete, the block record and its GC index key
 ([RFC 9 §7.2](rfc-9-gc.md#7.2%20Every%20record%20GC%20stores%20names%20its%20reclamation)); and the per-file key, the offload fence `F_o(file)`. It also counts what
 the commit reads with conflict tracking, whose conflict ranges [RFC 16 §4.1](rfc-16-metadata-store.md#4.1%20One%20small%20interface%20per%20backend)
 charges to `TxnBytes`: `F_o(file)`, `Intent(name)`, `Node(primary)` and one key
