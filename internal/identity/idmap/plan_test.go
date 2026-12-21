@@ -1,0 +1,346 @@
+package idmap
+
+import (
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// The domain SIDs of RFC 18 §4.7's vectors, named by their last sub-authority.
+const (
+	d74    = "S-1-5-21-1000-2000-74"
+	d81    = "S-1-5-21-1000-2000-81"
+	d540   = "S-1-5-21-1000-2000-540"
+	d789   = "S-1-5-21-123-456-789"
+	d3912  = "S-1-5-21-3000-4000-3912"
+	d6325  = "S-1-5-21-5000-6000-6325"
+	d7251  = "S-1-5-21-5000-6000-7251"
+	d7784  = "S-1-5-21-5000-6000-7784"
+	d11710 = "S-1-5-21-5000-6000-11710"
+	d13659 = "S-1-5-21-5000-6000-13659"
+	d19434 = "S-1-5-21-1000-2000-19434"
+	d72    = "S-1-5-21-7-8-72"
+	d25    = "S-1-5-21-9-9-25"
+	d129   = "S-1-5-21-9-9-129"
+
+	// Found by search: domains whose primary hashes to 9742 under the defaults,
+	// the slice just before d540's 9743.
+	d21549 = "S-1-5-21-1000-2000-21549"
+	d37164 = "S-1-5-21-1000-2000-37164"
+)
+
+// Slices the vectors name.
+const (
+	slice2245 = 2245
+	slice2246 = 2246
+	slice2247 = 2247
+	slice2248 = 2248
+	slice9743 = 9743
+	slice49   = 49
+)
+
+// The other ranges the vectors name: three slices of 300000 from 0, and fifty
+// slices of 200000 from 0.
+var (
+	threeSlices = Range{Min: 0, Max: 1_000_000, Size: 300_000}
+	fiftySlices = Range{Min: 0, Max: 10_000_000, Size: 200_000}
+	topRange    = Range{Min: sssdRangeMin, Max: maxRangeMax, Size: sssdRangeSize}
+)
+
+const (
+	rid1107   = 1107
+	rid1108   = 1108
+	rid801000 = 801000
+)
+
+// collisionVectors is every collision row of RFC 18 §4.7's vectors and of its
+// §10 "slice collisions and pins" row. want is the Installation column, 0 when
+// it says allocated. coll names the collisions to find; all asks for all 11 of
+// the directory's keys in collision.
+var collisionVectors = []struct {
+	name     string
+	p        Params
+	dir      string
+	rid      uint32
+	want     uint32
+	coll     []Collision
+	all      bool
+	unlisted bool
+}{
+	{
+		name: "two primaries on 2245", dir: d81, rid: rid1107,
+		p:    Params{Range: defaultRange, Domains: []string{d74, d81}},
+		coll: []Collision{{Key: d81, Slice: slice2245, Shared: slice2245, Holders: []string{d74}}},
+	},
+	{
+		name: "two primaries on 2245, listed the other way round", dir: d81, rid: rid1107,
+		p:    Params{Range: defaultRange, Domains: []string{d81, d74}},
+		coll: []Collision{{Key: d81, Slice: slice2245, Shared: slice2245, Holders: []string{d74}}},
+	},
+	{
+		name: "pinned to 2246", dir: d81, rid: rid1108, want: 449401108,
+		p: Params{Range: defaultRange, Domains: []string{d74, d81}, Pins: map[string]uint64{d81: slice2246}},
+	},
+	{
+		name: "directory's domain unlisted", dir: d81, rid: rid1107, all: true, unlisted: true,
+		p: Params{Range: defaultRange, Domains: []string{d74}},
+	},
+	{
+		name: "secondary on its own primary's slice", dir: d540, rid: rid801000,
+		p:    Params{Range: defaultRange},
+		coll: []Collision{{Key: d540 + "-800000", Slice: slice9743, Shared: slice9743}},
+	},
+	{
+		name: "primary sharing only with its own secondary", dir: d540, rid: rid1107, want: 1948801107,
+		p: Params{Range: defaultRange},
+	},
+	{
+		name: "pinned to 0", dir: d789, rid: rid1107, want: 201107,
+		p: Params{Range: defaultRange, Pins: map[string]uint64{d789: 0}},
+	},
+	{
+		name: "3912 in the cluster 2245 to 2246", dir: d3912, rid: rid1107,
+		p:    Params{Range: defaultRange, Domains: []string{d74, d81, d3912}},
+		coll: []Collision{{Key: d3912, Slice: slice2246, Shared: slice2245, Holders: []string{d74, d81}}},
+	},
+	{
+		name: "3912 without 81", dir: d3912, rid: rid1107, want: 449401107,
+		p: Params{Range: defaultRange, Domains: []string{d74, d3912}},
+	},
+	{
+		name: "three slices", dir: d789, rid: rid1107, all: true,
+		p: Params{Range: threeSlices},
+	},
+	{
+		name: "cluster wrapping from 49 onto 0", dir: d72, rid: rid1107,
+		p:    Params{Range: fiftySlices, Domains: []string{d72, d25, d129}},
+		coll: []Collision{{Key: d72, Slice: 0, Shared: slice49, Holders: []string{d129, d25}}},
+	},
+	{
+		name: "7784 outside the cluster 2245 to 2246", dir: d7784, rid: rid1107, want: 449601107,
+		p: Params{Range: defaultRange, Domains: []string{d74, d81, d7784}},
+	},
+	{
+		name: "7784 at s + 2 behind three keys", dir: d7784, rid: rid1107,
+		p:    Params{Range: defaultRange, Domains: []string{d74, d81, d7784, d6325}},
+		coll: []Collision{{Key: d7784, Slice: slice2247, Shared: slice2245, Holders: []string{d74, d81, d6325}}},
+	},
+	{
+		name: "11710 outside the cluster 2245 to 2246", dir: d11710, rid: rid1107, want: 449801107,
+		p: Params{Range: defaultRange, Domains: []string{d74, d81, d11710}},
+	},
+	{
+		name: "11710 at s + 3 behind two pairs", dir: d11710, rid: rid1107,
+		p:    Params{Range: defaultRange, Domains: []string{d74, d81, d11710, d7251, d13659}},
+		coll: []Collision{{Key: d11710, Slice: slice2248, Shared: slice2245, Holders: []string{d74, d81}}},
+	},
+	{
+		name: "a pin of an unlisted domain reserves its slice", dir: d81, rid: rid1107,
+		p:    Params{Range: defaultRange, Pins: map[string]uint64{d74: slice2245}},
+		coll: []Collision{{Key: d81, Slice: slice2245, Shared: slice2245, Holders: []string{d74}}},
+	},
+}
+
+func TestCollisionsVectors(t *testing.T) {
+	for _, v := range collisionVectors {
+		t.Run(v.name, func(t *testing.T) {
+			pl := NewPlan(v.p, v.dir)
+			id, miss := pl.ID(v.dir, v.rid)
+			got := pl.Collisions()
+			if v.want != 0 {
+				if miss != MissNone || id != v.want {
+					t.Errorf("ID(%s, %d) = %d, %v; want %d, MissNone", v.dir, v.rid, id, miss, v.want)
+				}
+				key, _ := KeyOf(v.dir, v.rid, v.p.Range.Size)
+				for _, c := range got {
+					if c.Key == key.String() {
+						t.Errorf("Collisions() names %s, want it free", c.Key)
+					}
+				}
+				return
+			}
+			if miss != MissCollision {
+				t.Errorf("ID(%s, %d) = %d, %v; want MissCollision", v.dir, v.rid, id, miss)
+			}
+			if v.all && len(got) != keysPerDomain {
+				t.Errorf("Collisions() = %d keys, want all %d", len(got), keysPerDomain)
+			}
+			for _, c := range got {
+				if c.Unlisted != v.unlisted {
+					t.Errorf("Collisions() key %s Unlisted = %v, want %v", c.Key, c.Unlisted, v.unlisted)
+				}
+			}
+			for _, w := range v.coll {
+				i := slices.IndexFunc(got, func(c Collision) bool { return c.Key == w.Key })
+				if i < 0 {
+					t.Errorf("Collisions() = %+v, want it to name %s", got, w.Key)
+					continue
+				}
+				c := got[i]
+				if c.Slice != w.Slice || c.Shared != w.Shared || !slices.Equal(c.Holders, w.Holders) {
+					t.Errorf("Collisions() %s = slice %d, shared %d, holders %v; want %d, %d, %v",
+						w.Key, c.Slice, c.Shared, c.Holders, w.Slice, w.Shared, w.Holders)
+				}
+			}
+			if !slices.IsSortedFunc(got, func(a, b Collision) int { return strings.Compare(a.Key, b.Key) }) {
+				t.Errorf("Collisions() not sorted by key: %+v", got)
+			}
+		})
+	}
+}
+
+func TestPrimaryExemption(t *testing.T) {
+	cases := []struct {
+		name      string
+		domains   []string
+		primaryOK bool
+	}{
+		{"alone: the cluster starts at 9743", nil, true},
+		{"one key on 9742 ends its own cluster there", []string{d540, d21549}, true},
+		{"two keys on 9742 run their cluster onto 9743", []string{d540, d21549, d37164}, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			pl := NewPlan(Params{Range: defaultRange, Domains: c.domains}, d540)
+			id, miss := pl.ID(d540, rid1107)
+			if c.primaryOK && (miss != MissNone || id != 1948801107) {
+				t.Errorf("primary ID(%s, %d) = %d, %v; want 1948801107, MissNone", d540, rid1107, id, miss)
+			}
+			if !c.primaryOK && miss != MissCollision {
+				t.Errorf("primary ID(%s, %d) = %d, %v; want MissCollision", d540, rid1107, id, miss)
+			}
+			if _, miss := pl.ID(d540, rid801000); miss != MissCollision {
+				t.Errorf("secondary ID(%s, %d) miss = %v, want MissCollision", d540, rid801000, miss)
+			}
+		})
+	}
+}
+
+func TestIDMisses(t *testing.T) {
+	pl := NewPlan(Params{Range: defaultRange}, d789)
+	if _, miss := NewPlan(Params{Range: defaultRange}, "").ID(d789, rid1107); miss != MissNoDomain {
+		t.Errorf("ID with no directory domain: miss = %v, want MissNoDomain", miss)
+	}
+	if _, miss := pl.ID(d81, rid1107); miss != MissOtherDomain {
+		t.Errorf("ID(%s) under %s: miss = %v, want MissOtherDomain", d81, d789, miss)
+	}
+	if _, miss := pl.ID(d789, 2_200_000); miss != MissPastSecondary {
+		t.Errorf("ID(%s, 2200000): miss = %v, want MissPastSecondary", d789, miss)
+	}
+	if _, miss := NewPlan(Params{Range: defaultRange}, "S-1-5-32").ID("S-1-5-32", 544); miss != MissNoDomain {
+		t.Errorf("ID under a directory domain SSSD does not map: miss = %v, want MissNoDomain", miss)
+	}
+}
+
+func TestClaimInvertsID(t *testing.T) {
+	checked := 0
+	for _, v := range collisionVectors {
+		if v.want == 0 {
+			continue
+		}
+		if rid, ok := NewPlan(v.p, v.dir).Claim(v.want); !ok || rid != v.rid {
+			t.Errorf("%s: Claim(%d) = %d, %v; want %d, true", v.name, v.want, rid, ok, v.rid)
+		}
+		checked++
+	}
+	// The formula rows a mint under the defaults, domains empty, allocates.
+	allocated := map[string]bool{"three slices": true, "secondary on own primary": true}
+	for _, v := range formulaVectors {
+		if !v.keyOK {
+			continue
+		}
+		var pins map[string]uint64
+		if v.pinned {
+			pins = map[string]uint64{v.key.String(): v.slice}
+		}
+		_, rid, _ := DomainRID(v.sid)
+		pl := NewPlan(Params{Range: v.r, Pins: pins}, v.key.Domain)
+		id, miss := pl.ID(v.key.Domain, rid)
+		if allocated[v.name] {
+			if miss != MissCollision {
+				t.Errorf("%s: ID(%s) = %d, %v; want MissCollision", v.name, v.sid, id, miss)
+			}
+			continue
+		}
+		if miss != MissNone || id != v.id {
+			t.Errorf("%s: ID(%s) = %d, %v; want %d, MissNone", v.name, v.sid, id, miss, v.id)
+			continue
+		}
+		if got, ok := pl.Claim(id); !ok || got != rid {
+			t.Errorf("%s: Claim(%d) = %d, %v; want %d, true", v.name, id, got, ok, rid)
+		}
+		checked++
+	}
+	if checked == 0 {
+		t.Fatal("no vector row checked")
+	}
+
+	plain := NewPlan(Params{Range: defaultRange}, d789)
+	collided := NewPlan(Params{Range: defaultRange, Domains: []string{d74, d81}}, d81)
+	top := NewPlan(Params{Range: topRange}, d19434)
+	claims := []struct {
+		name string
+		pl   Plan
+		n    uint32
+		rid  uint32
+		ok   bool
+	}{
+		{"Domain Users' gid maps to RID 513", plain, 1842600513, 513, true},
+		{"k = 10 maps back", plain, 1484000005, 2000005, true},
+		{"k = 11's slice", plain, 1073600000, 0, false},
+		{"below range_min", plain, 199999, 0, false},
+		{"range_max, excluded", plain, 2000200000, 0, false},
+		{"a slice whose key is in collision", collided, 449201107, 0, false},
+		{"the directory's domain not known", NewPlan(Params{Range: defaultRange}, ""), 1842601107, 0, false},
+		{"the last whole slice", top, 2147201107, 1107, true},
+		{"past the last whole slice", top, 2147400000, 0, false},
+	}
+	for _, c := range claims {
+		if rid, ok := c.pl.Claim(c.n); ok != c.ok || rid != c.rid {
+			t.Errorf("%s: Claim(%d) = %d, %v; want %d, %v", c.name, c.n, rid, ok, c.rid, c.ok)
+		}
+	}
+}
+
+func TestPinConflict(t *testing.T) {
+	cases := []struct {
+		name string
+		p    Params
+		key  string // the pin's key the refusal names; "" when accepted
+	}{
+		{"81 onto 74's 2245", Params{Range: defaultRange, Domains: []string{d74, d81}, Pins: map[string]uint64{d81: slice2245}}, d81},
+		{"789 onto its own secondary's 7717", Params{Range: defaultRange, Pins: map[string]uint64{d789: 7717}}, d789},
+		{"3912 into the cluster 2245 to 2246", Params{Range: defaultRange, Domains: []string{d74, d81, d3912}, Pins: map[string]uint64{d3912: slice2246}}, d3912},
+		{"81 onto 2246", Params{Range: defaultRange, Domains: []string{d74, d81}, Pins: map[string]uint64{d81: slice2246}}, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			err := PinConflict(c.p)
+			switch {
+			case c.key == "" && err != nil:
+				t.Errorf("PinConflict = %v, want nil", err)
+			case c.key != "" && (err == nil || !strings.Contains(err.Error(), c.key)):
+				t.Errorf("PinConflict = %v, want an error naming %s", err, c.key)
+			}
+		})
+	}
+}
+
+// maxPlanBytes bounds what one plan over a few domains allocates: far below a
+// byte per slice of a range of 2^31 slices.
+const maxPlanBytes = 1 << 20
+
+func TestPlanSparseHugeN(t *testing.T) {
+	p := Params{Range: Range{Min: 0, Max: maxRangeMax, Size: 1}, Domains: []string{d74, d81, d3912}}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	pl := NewPlan(p, d81)
+	runtime.ReadMemStats(&after)
+	if got := after.TotalAlloc - before.TotalAlloc; got > maxPlanBytes {
+		t.Errorf("NewPlan over %d slices allocated %d bytes, want at most %d", p.Range.Slices(), got, maxPlanBytes)
+	}
+	if _, miss := pl.ID(d81, 0); miss == MissNoDomain {
+		t.Errorf("ID(%s, 0) miss = MissNoDomain, want a plan of the domain", d81)
+	}
+}

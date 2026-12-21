@@ -1,0 +1,247 @@
+package idmap
+
+import (
+	"fmt"
+	"math/rand/v2"
+	"testing"
+)
+
+// simKey is one slice key a simulated client registers.
+type simKey struct {
+	key     string
+	domain  string
+	primary bool
+	slice   uint64 // its pin, or its hashed slice
+	pinned  bool
+}
+
+// unplaced is a key the client failed to register.
+const unplaced = ^uint64(0)
+
+// simulate is SSSD's sss_idmap_calculate_range over one registration order: a
+// pinned key takes its pin or fails; a hashed key takes its slice when free,
+// else moves to the next free slice, wrapping from n - 1 to 0. With
+// secondariesProbe false, a secondary key fails on a taken slice instead of
+// moving. It returns each key's final slice, unplaced on a failure. It touches
+// only taken slices, so n can be large.
+func simulate(n uint64, order []simKey, secondariesProbe bool) map[string]uint64 {
+	taken := make(map[uint64]bool, len(order))
+	got := make(map[string]uint64, len(order))
+	for _, k := range order {
+		got[k.key] = unplaced
+		if k.pinned || (!k.primary && !secondariesProbe) {
+			if !taken[k.slice] {
+				taken[k.slice], got[k.key] = true, k.slice
+			}
+			continue
+		}
+		for s, i := k.slice, uint64(0); i < n; s, i = (s+1)%n, i+1 {
+			if !taken[s] {
+				taken[s], got[k.key] = true, s
+				break
+			}
+		}
+	}
+	return got
+}
+
+// simCase is one generated installation: a range, the client's domains, the
+// directory's domain among them, and the pins.
+type simCase struct {
+	r       Range
+	domains []string // every domain a client registers; domains[0] is the directory's
+	listed  []string // Params.Domains: domains, or empty when only the directory's
+	pins    map[string]uint64
+}
+
+// The generator's shape: slice counts from tight to SSSD's default, domains per
+// case scaled so collisions are common, and a pin on about one key in pinOdds.
+var simSliceCounts = []uint64{12, 30, 50, 120, 400, 10_000}
+
+const (
+	simSliceSize   = 1000
+	simCases       = 300
+	simOrders      = 20
+	simSidPart     = 1 << 20 // sub-authorities drawn below this
+	pinOdds        = 25
+	keysPerSliceIn = 2   // at most one random domain per this many keys' worth of slices
+	maxSimDomains  = 60  // random domains in one case, at most
+	maxCrowding    = 3   // crowding domains in one case, at most
+	maxCrowdReach  = 3   // a crowding primary lands fewer than this many slices before a directory key
+	maxTargetedN   = 400 // the largest ring searched for SIDs hashing to a chosen slice
+)
+
+func randomSID(rng *rand.Rand) string {
+	return fmt.Sprintf("S-1-5-21-%d-%d-%d", rng.IntN(simSidPart), rng.IntN(simSidPart), rng.IntN(simSidPart))
+}
+
+// sidAt is a random domain SID whose primary hashes to slice s of n: about n draws.
+func sidAt(rng *rand.Rand, n, s uint64) string {
+	for {
+		if d := randomSID(rng); HashSlice(d, n) == s {
+			return d
+		}
+	}
+}
+
+// sharingSID is a random domain SID whose primary shares its slice of n with
+// one of its own secondaries.
+func sharingSID(rng *rand.Rand, n uint64) string {
+	for {
+		d := randomSID(rng)
+		ks := Keys(d, simSliceSize)
+		p := HashSlice(ks[0].String(), n)
+		for _, k := range ks[1:] {
+			if HashSlice(k.String(), n) == p {
+				return d
+			}
+		}
+	}
+}
+
+// genCase draws an installation. On a small ring it often crowds the
+// directory's keys on purpose: a directory domain whose primary shares a slice
+// with its own secondary, and domains whose primaries hash onto or just before
+// the directory's slices, the shapes random SIDs rarely reach.
+func genCase(rng *rand.Rand) simCase {
+	n := simSliceCounts[rng.IntN(len(simSliceCounts))]
+	maxDomains := max(1, int(n)/(keysPerDomain*keysPerSliceIn)) //nolint:gosec // n is at most 10000
+	c := simCase{r: Range{Min: 0, Max: n * simSliceSize, Size: simSliceSize}, pins: map[string]uint64{}}
+	targeted := n <= maxTargetedN && rng.IntN(2) == 0
+	if targeted {
+		c.domains = append(c.domains, sharingSID(rng, n))
+	}
+	for range 1 + rng.IntN(min(maxDomains, maxSimDomains)) {
+		c.domains = append(c.domains, randomSID(rng))
+	}
+	if targeted {
+		dir := Keys(c.domains[0], simSliceSize)
+		for range 1 + rng.IntN(maxCrowding) {
+			s := HashSlice(dir[rng.IntN(keysPerDomain)].String(), n)
+			c.domains = append(c.domains, sidAt(rng, n, (s+n-rng.Uint64N(maxCrowdReach))%n))
+		}
+	}
+	if len(c.domains) > 1 || rng.IntN(2) == 0 {
+		c.listed = append([]string(nil), c.domains...)
+		rng.Shuffle(len(c.listed), func(i, j int) { c.listed[i], c.listed[j] = c.listed[j], c.listed[i] })
+	}
+	// Pins of the client's keys, and now and then of a domain nobody lists.
+	for _, d := range c.domains {
+		for _, k := range Keys(d, simSliceSize) {
+			if rng.IntN(pinOdds) == 0 {
+				c.pins[k.String()] = rng.Uint64N(n)
+			}
+		}
+	}
+	if rng.IntN(pinOdds/5) == 0 {
+		c.pins[fmt.Sprintf("S-1-5-21-%d-1-1", rng.IntN(simSidPart))] = rng.Uint64N(n)
+	}
+	return c
+}
+
+// keys is every key the case's client registers: its domains' 11 each, and the
+// pins of keys outside them.
+func (c simCase) keys() []simKey {
+	n := c.r.Slices()
+	var ks []simKey
+	seen := map[string]bool{}
+	for _, d := range c.domains {
+		for _, k := range Keys(d, c.r.Size) {
+			s := k.String()
+			seen[s] = true
+			pin, pinned := c.pins[s]
+			if !pinned {
+				pin = HashSlice(s, n)
+			}
+			ks = append(ks, simKey{key: s, domain: d, primary: k.First == 0, slice: pin, pinned: pinned})
+		}
+	}
+	for s, pin := range c.pins {
+		if !seen[s] {
+			ks = append(ks, simKey{key: s, domain: s, primary: true, slice: pin, pinned: true})
+		}
+	}
+	return ks
+}
+
+// order is a random registration order in which each domain's primary comes
+// before its secondaries: either every primary at domain load and then the
+// secondaries lazily, or domains loading among other domains' secondaries.
+func order(rng *rand.Rand, ks []simKey) []simKey {
+	o := append([]simKey(nil), ks...)
+	rng.Shuffle(len(o), func(i, j int) { o[i], o[j] = o[j], o[i] })
+	if rng.IntN(2) == 0 {
+		var prim, sec []simKey
+		for _, k := range o {
+			if k.primary {
+				prim = append(prim, k)
+			} else {
+				sec = append(sec, k)
+			}
+		}
+		return append(prim, sec...)
+	}
+	first := map[string]int{}
+	for i, k := range o {
+		if _, ok := first[k.domain]; !ok {
+			first[k.domain] = i
+		}
+	}
+	for i, k := range o {
+		if j := first[k.domain]; k.primary && j < i {
+			o[i], o[j] = o[j], o[i]
+		}
+	}
+	return o
+}
+
+// TestPlanSoundAgainstProbe checks NewPlan against an independent model of
+// SSSD's client over seeded random installations and registration orders:
+// every directory key a client leaves off its formula slice, or fails to
+// register, is in collision, so a key NewPlan leaves free lands on its formula
+// slice in every order, and no other key can hold that slice.
+func TestPlanSoundAgainstProbe(t *testing.T) {
+	const seed = 2985
+	rng := rand.New(rand.NewPCG(seed, seed))
+	var moved, free int
+	for ci := range simCases {
+		c := genCase(rng)
+		dir := c.domains[0]
+		pl := NewPlan(Params{Range: c.r, Domains: c.listed, Pins: c.pins}, dir)
+		ks := c.keys()
+		for oi := range simOrders {
+			o := order(rng, ks)
+			for _, probe := range []bool{true, false} {
+				got := simulate(c.r.Slices(), o, probe)
+				for _, k := range ks[:keysPerDomain] {
+					_, miss := pl.ID(dir, ridOf(k, dir, c.r.Size))
+					if got[k.key] == k.slice {
+						if miss == MissNone {
+							free++
+						}
+						continue
+					}
+					moved++
+					if miss != MissCollision {
+						t.Errorf("case %d (N %d, listed %d, pins %v), order %d, secondaries probe %v: key %s left slice %d for %d, but ID miss = %v, want MissCollision",
+							ci, c.r.Slices(), len(c.listed), c.pins, oi, probe, k.key, k.slice, got[k.key], miss)
+					}
+				}
+			}
+		}
+	}
+	t.Logf("moved %d free %d", moved, free)
+	if moved == 0 || free == 0 {
+		t.Fatalf("vacuous run: %d directory keys moved, %d free on their slice; want both above 0", moved, free)
+	}
+}
+
+// ridOf is the first RID of the directory's key k.
+func ridOf(k simKey, dir string, size uint64) uint32 {
+	for _, dk := range Keys(dir, size) {
+		if dk.String() == k.key {
+			return uint32(dk.First) //nolint:gosec // at most 10 * simSliceSize
+		}
+	}
+	panic("not a key of " + dir)
+}
