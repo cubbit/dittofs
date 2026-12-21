@@ -59,16 +59,13 @@ type Stats struct {
 
 // sliceFile is one slice file on disk and its state in this process.
 type sliceFile struct {
-	no        uint64
-	name      string
-	hdr       sliceHeader
-	refs      int  // interval nodes pointing at this slice
-	retained  bool // a hold keeps the slice after release
-	pending   bool // created since the last successful Sync
-	synced    bool // a successful Sync covered the slice
-	offered   int  // pinned by an active offer
-	offloaded bool // every referenced byte is marked offloaded
-	dying     bool // superseded and waiting for its superseding sync
+	no       uint64
+	name     string
+	hdr      sliceHeader
+	refs     int  // interval nodes pointing at this slice
+	retained bool // a hold keeps the slice after release
+	pending  bool // created since the last successful Sync
+	offered  int  // pinned by an active offer
 }
 
 func (sl *sliceFile) recordBytes() int64 { return sliceHeaderSize + sl.hdr.Len }
@@ -105,12 +102,6 @@ type pendingWrite struct {
 	removed []interval
 }
 
-// pendingSync is the set of slices one Sync window covers.
-type pendingSlice struct {
-	sl   *sliceFile
-	file *fileState
-}
-
 // headerLog is the append-only log of fixed-size header-only records.
 type headerLog struct {
 	file    storage.File
@@ -141,7 +132,6 @@ type Store struct {
 	hlog   *headerLog
 
 	pending     []pendingWrite
-	deferredGC  []*sliceFile
 	failed      map[core.FileID]error
 	holds       map[core.SnapshotCut]map[core.FileID]core.Version
 	reserveUsed int64
@@ -342,10 +332,6 @@ func (s *Store) Share(tag core.ShareTag, limit int64, floor core.Version) (*Hand
 	}
 	if floor.Counter >= s.nextVersion {
 		s.nextVersion = floor.Counter
-	}
-	if s.versionLimit == (core.Version{}) {
-		// A floor above the limit is the caller's to raise the limit over;
-		// keep the floor as the next version.
 	}
 	sh := s.shares[tag]
 	if sh == nil {

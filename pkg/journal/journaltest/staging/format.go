@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"hash/crc32"
+	"math"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
@@ -75,7 +76,7 @@ func encodeSliceHeader(dst []byte, identity core.JournalID, h sliceHeader) error
 	binary.LittleEndian.PutUint64(dst[64:72], h.Version.Counter)
 	binary.LittleEndian.PutUint64(dst[72:80], uint64(h.Off))
 	binary.LittleEndian.PutUint64(dst[80:88], uint64(h.Len))
-	binary.LittleEndian.PutUint64(dst[88:96], uint64(h.MTime))
+	binary.LittleEndian.PutUint64(dst[88:96], uint64(h.MTime)) //nolint:gosec // mtime keeps its 64 bits through the codec
 	binary.LittleEndian.PutUint32(dst[96:100], h.Payload)
 	binary.LittleEndian.PutUint32(dst[100:104], crc32c(dst[0:100]))
 	return nil
@@ -115,13 +116,15 @@ func decodeSliceHeader(b []byte, identity core.JournalID) (sliceHeader, error) {
 	if h.Version.Epoch != 0 {
 		return h, fmt.Errorf("%w: slice version carries non-zero epoch %d", core.ErrUnknownFormat, h.Version.Epoch)
 	}
-	h.Off = int64(binary.LittleEndian.Uint64(b[72:80]))
-	h.Len = int64(binary.LittleEndian.Uint64(b[80:88]))
-	h.MTime = int64(binary.LittleEndian.Uint64(b[88:96]))
-	h.Payload = binary.LittleEndian.Uint32(b[96:100])
-	if h.Off < 0 || h.Len < 0 {
-		return h, fmt.Errorf("%w: slice extent [%d,+%d) is invalid", core.ErrCorrupt, h.Off, h.Len)
+	off := binary.LittleEndian.Uint64(b[72:80])
+	length := binary.LittleEndian.Uint64(b[80:88])
+	if off > math.MaxInt64 || length > math.MaxInt64 {
+		return h, fmt.Errorf("%w: slice extent [%d,+%d) overflows", core.ErrCorrupt, off, length)
 	}
+	h.Off = int64(off)                                    //nolint:gosec // checked against MaxInt64 above
+	h.Len = int64(length)                                 //nolint:gosec // checked against MaxInt64 above
+	h.MTime = int64(binary.LittleEndian.Uint64(b[88:96])) //nolint:gosec // mtime keeps its 64 bits through the codec
+	h.Payload = binary.LittleEndian.Uint32(b[96:100])
 	return h, nil
 }
 
@@ -162,7 +165,7 @@ func encodeHeaderEntry(dst []byte, identity core.JournalID, e headerEntry) error
 	copy(dst[8:24], identity[:])
 	dst[24] = byte(e.Kind)
 	dst[25] = e.Suspend
-	dst[26] = byte(len(e.Body))
+	dst[26] = byte(len(e.Body)) //nolint:gosec // the bodySize check above bounds the length
 	dst[27] = 0
 	binary.LittleEndian.PutUint32(dst[28:32], uint32(e.Tag))
 	binary.LittleEndian.PutUint64(dst[32:40], uint64(e.Seq))
@@ -214,11 +217,13 @@ func decodeHeaderEntry(b []byte, identity core.JournalID) (headerEntry, error) {
 	var f [16]byte
 	copy(f[:], b[56:72])
 	e.File = core.NewFileID(f)
-	e.Off = int64(binary.LittleEndian.Uint64(b[72:80]))
-	e.Len = int64(binary.LittleEndian.Uint64(b[80:88]))
-	if e.Off < 0 || e.Len < 0 {
-		return e, fmt.Errorf("%w: header entry extent [%d,+%d) is invalid", core.ErrCorrupt, e.Off, e.Len)
+	off := binary.LittleEndian.Uint64(b[72:80])
+	length := binary.LittleEndian.Uint64(b[80:88])
+	if off > math.MaxInt64 || length > math.MaxInt64 {
+		return e, fmt.Errorf("%w: header entry extent [%d,+%d) overflows", core.ErrCorrupt, off, length)
 	}
+	e.Off = int64(off)    //nolint:gosec // checked against MaxInt64 above
+	e.Len = int64(length) //nolint:gosec // checked against MaxInt64 above
 	if n > 0 {
 		e.Body = append([]byte(nil), b[88:88+n]...)
 	}
@@ -261,7 +266,7 @@ func cloneBody(spec core.CloneSpec) []byte {
 	copy(b[0:16], spec.SrcShare[:])
 	f := spec.Src.Bytes()
 	copy(b[16:32], f[:])
-	binary.LittleEndian.PutUint64(b[32:40], uint64(spec.SrcOff))
+	binary.LittleEndian.PutUint64(b[32:40], uint64(spec.SrcOff)) //nolint:gosec // CloneTarget refuses a negative source offset
 	binary.LittleEndian.PutUint64(b[40:48], spec.AsOf.Epoch)
 	binary.LittleEndian.PutUint64(b[48:56], spec.AsOf.Counter)
 	return b

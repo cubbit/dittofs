@@ -207,7 +207,7 @@ func (s *Store) loadSliceFileLocked(name string, no uint64) (*sliceFile, bool, e
 	if err := fh.Close(); err != nil {
 		return nil, false, err
 	}
-	return &sliceFile{no: no, name: name, hdr: hdr, synced: true}, true, nil
+	return &sliceFile{no: no, name: name, hdr: hdr}, true, nil
 }
 
 // applyContentLocked inserts one recovered content record into its file's

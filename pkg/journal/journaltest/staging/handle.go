@@ -139,11 +139,8 @@ func (h *Handle) Fill(ctx context.Context, id core.FileID, off int64, p []byte, 
 	}
 	// A fill is older than newer writes: it only fills holes, so no removed
 	// interval should exist; put any back defensively.
-	if len(removed) > 0 {
-		for _, iv := range removed {
-			f.tree.root = f.tree.insertRaw(f.tree.root, iv)
-		}
-		removed = nil
+	for _, iv := range removed {
+		f.tree.root = f.tree.insertRaw(f.tree.root, iv)
 	}
 	s.pending = append(s.pending, pendingWrite{sl: sl, file: f, added: added})
 	return nil
@@ -262,7 +259,6 @@ func (s *Store) syncPendingLocked(ids []core.FileID) ([]core.SyncMark, error) {
 	for i := range s.pending {
 		p := &s.pending[i]
 		p.sl.pending = false
-		p.sl.synced = true
 	}
 	// Drop or rewrite the slices the synced writes superseded: a slice with
 	// nothing left is unlinked, and one still holding part of its bytes is
@@ -522,7 +518,7 @@ func (h *Handle) CloneTarget(ctx context.Context, id core.FileID, spec core.Clon
 	if spec.Len == 0 {
 		return core.Version{}, core.ErrZeroLength
 	}
-	if spec.DstOff < 0 || spec.Len < 0 || spec.DstOff > math.MaxInt64-spec.Len {
+	if spec.SrcOff < 0 || spec.DstOff < 0 || spec.Len < 0 || spec.DstOff > math.MaxInt64-spec.Len {
 		return core.Version{}, core.ErrInvalidExtent
 	}
 	return h.removal(ctx, format.KindCloneTarget, id, spec.DstOff, spec.Len, cloneBody(spec), 0)
