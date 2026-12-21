@@ -364,6 +364,10 @@ func (a *ackRun) dropHeld(ctx context.Context, id core.FileID, pieces []index.Pi
 		// content the record replaced. The record's marker cuts what lies
 		// below the dropped record's version; the piece itself leaves the
 		// index here.
+		// ponytail: a Lose that places its record but fails before the sync
+		// answers an error, and the extent is never listed; the loss record
+		// is the trace. List it here if a report must be complete after an
+		// I/O error.
 		ev, err := c.dur.Lose(ctx, l)
 		if err != nil {
 			if counted {
