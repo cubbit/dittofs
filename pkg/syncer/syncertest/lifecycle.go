@@ -358,6 +358,38 @@ func notReturned(t *testing.T, e Env, call string, done <-chan struct{}, when st
 	}
 }
 
+// closing is the syncer's Close a row started: its error once done closes.
+type closing struct {
+	done chan struct{}
+	err  error
+}
+
+// startClose starts the syncer's Close and returns once it has begun.
+func startClose(t *testing.T, e Env, id syncer.StoreID) *closing {
+	t.Helper()
+
+	c := &closing{done: make(chan struct{})}
+
+	go func() {
+		defer close(c.done)
+
+		c.err = e.Syncer.Close()
+	}()
+
+	// Close has begun once it refuses a new flow; a flow it opened instead is
+	// closed again.
+	until(t, e, "Close refusing a new flow", func() bool {
+		g, err := e.Syncer.OpenFlow(id, false)
+		if err == nil {
+			_ = g.Close()
+		}
+
+		return err != nil
+	})
+
+	return c
+}
+
 // With an upload's put held at its end and a fetch's get held after its
 // first chunk, Close has not returned; once the put is released and the
 // upload has returned, it has not either, nor while the get is released and
@@ -475,38 +507,6 @@ func closeWaitsForTransfers(t *testing.T, e Env) {
 	if c.err != nil {
 		t.Errorf("Close = %v, want nil", c.err)
 	}
-}
-
-// closing is the syncer's Close a row started: its error once done closes.
-type closing struct {
-	done chan struct{}
-	err  error
-}
-
-// startClose starts the syncer's Close and returns once it has begun.
-func startClose(t *testing.T, e Env, id syncer.StoreID) *closing {
-	t.Helper()
-
-	c := &closing{done: make(chan struct{})}
-
-	go func() {
-		defer close(c.done)
-
-		c.err = e.Syncer.Close()
-	}()
-
-	// Close has begun once it refuses a new flow; a flow it opened instead is
-	// closed again.
-	until(t, e, "Close refusing a new flow", func() bool {
-		g, err := e.Syncer.OpenFlow(id, false)
-		if err == nil {
-			_ = g.Close()
-		}
-
-		return err != nil
-	})
-
-	return c
 }
 
 // With only an upload's put held at its end, Close has not returned; it
