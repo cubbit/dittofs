@@ -4,8 +4,8 @@
 # clients, root without sudo, GNU userland, bash 5.
 #
 # Pins follow the repo: Go from go.mod's toolchain line, golangci-lint at the lint
-# checks' version, pjdfstest, pynfs, cthon04 and nfstest from flake.lock, the test
-# tools the suites' {tools} names.
+# checks' version, pjdfstest, pynfs, cthon04, nfstest and xfstests from
+# flake.lock, the test tools the suites' {tools} names.
 # The kernel is the Docker host's; Docker Desktop's has no kernel TLS, so no
 # xprtsec=tls mount, and no dm-flakey.
 
@@ -32,6 +32,32 @@ RUN git clone https://git.linux-nfs.org/cgit/steved/cthon04.git /opt/cthon04/sha
     && cd /opt/cthon04/share/cthon04 && git checkout "$CTHON04_REV" && make \
     && mkdir /opt/cthon04/bin && ln -s /opt/cthon04/share/cthon04/runtests /opt/cthon04/share/cthon04/server /opt/cthon04/bin/
 
+# xfstests at the flake.lock revision, built in its tree, laid out as the
+# flake's output: the tree in lib/xfstests and its wrapper in bin.
+FROM debian:bookworm-slim AS xfstests
+ARG XFSTESTS_REV=71641219a506ac62bfa231592394265ca812670e
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential automake pkg-config libacl1-dev libaio-dev libcap-dev \
+        libgdbm-dev libtool libtool-bin liburing-dev uuid-dev xfslibs-dev \
+        libbtrfs-dev libtirpc-dev git ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+RUN git clone https://github.com/kdave/xfstests /src && cd /src && git checkout "$XFSTESTS_REV" \
+    && make -j"$(nproc)" \
+    && mkdir -p /opt/xfstests/lib/xfstests /opt/xfstests/bin \
+    && cp -a . /opt/xfstests/lib/xfstests/ \
+    && { \
+        echo '#!/bin/sh'; \
+        echo 'set -e'; \
+        echo 'export RESULT_BASE="${RESULT_BASE:-$(pwd)/results}"'; \
+        echo 'dir=$(mktemp -d /tmp/xfstests.XXXXXX)'; \
+        echo 'trap "rm -rf $dir" EXIT'; \
+        echo 'chmod a+rx "$dir"'; \
+        echo 'cd "$dir"'; \
+        echo 'for f in /opt/xfstests/lib/xfstests/*; do ln -s "$f" .; done'; \
+        echo './check "$@"'; \
+    } > /opt/xfstests/bin/xfstests-check \
+    && chmod +x /opt/xfstests/bin/xfstests-check
+
 FROM docker:29-cli AS dockercli
 
 FROM golang:1.26.10-bookworm
@@ -42,7 +68,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         # userland the repo's scripts assume (GNU, bash 5, perl and prove for pjdfstest)
         bash coreutils util-linux procps psmisc lsof iproute2 iptables netcat-openbsd \
         socat curl ca-certificates openssl netbase kmod acl attr perl git \
-        jq shellcheck fio \
+        jq shellcheck fio bc xfsprogs liburing2 \
         # gawk becomes /usr/bin/awk, for regex intervals: bookworm's mawk
         # 1.3.4-20200120 has none
         gawk \
@@ -91,6 +117,7 @@ RUN git clone https://github.com/kofemann/pynfs.git /opt/pynfs && cd /opt/pynfs 
         chmod +x bin/pynfs-$v; done
 
 COPY --from=cthon04 /opt/cthon04 /opt/cthon04
+COPY --from=xfstests /opt/xfstests /opt/xfstests
 
 # nfstest at the flake.lock revision, with a wrapper per module in its bin, as
 # in the flake's output.
@@ -101,7 +128,7 @@ RUN git clone https://git.linux-nfs.org/cgit/mora/nfstest.git /opt/nfstest/share
         printf '#!/bin/sh\nPYTHONPATH=/opt/nfstest/share/nfstest exec python3 %s "$@"\n' "$t" > "/opt/nfstest/bin/${t##*/}"; \
         chmod +x "/opt/nfstest/bin/${t##*/}"; done
 
-ENV PATH=/opt/pjdfstest/bin:/opt/pynfs/bin:$PATH \
+ENV PATH=/opt/pjdfstest/bin:/opt/pynfs/bin:/opt/xfstests/bin:$PATH \
     GOTOOLCHAIN=local \
     DT_IN_CONTAINER=1
 # The repo is bind-mounted from the host and owned by another uid.

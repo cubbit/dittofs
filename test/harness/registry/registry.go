@@ -27,9 +27,10 @@ const QuarantinePath = "test/harness/quarantine.yaml"
 // ToolDirs maps each test tool {tools} holds to the directory of its output
 // that {tools}/NAME links to: pjdfstest's share/pjdfstest holds its binary
 // beside its tests, where misc.sh looks for it, pynfs's and nfstest's whole
-// outputs hold bin/pynfs-4.x and bin/nfstest_MODULE, and cthon04's
-// share/cthon04 is its built tree. A suite names a tool as {tools}/NAME.
-var ToolDirs = map[string]string{"cthon04": "share/cthon04", "nfstest": ".", "pjdfstest": "share/pjdfstest", "pynfs": "."}
+// outputs hold bin/pynfs-4.x and bin/nfstest_MODULE, cthon04's
+// share/cthon04 is its built tree, and xfstests's root holds lib/xfstests
+// and its check wrapper in bin. A suite names a tool as {tools}/NAME.
+var ToolDirs = map[string]string{"cthon04": "share/cthon04", "nfstest": ".", "pjdfstest": "share/pjdfstest", "pynfs": ".", "xfstests": "."}
 
 // ToolCopies are the tools {tools} holds a copy of, writable by the user dt
 // runs as, rather than a link to. cthon04's general tests cp their sources to

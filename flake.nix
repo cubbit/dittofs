@@ -34,6 +34,10 @@
       url = "git+https://git.linux-nfs.org/cgit/mora/nfstest.git?shallow=0";
       flake = false;
     };
+    xfstests-src = {
+      url = "github:kdave/xfstests";
+      flake = false;
+    };
   };
 
   outputs =
@@ -45,6 +49,7 @@
       pynfs-src,
       cthon04-src,
       nfstest-src,
+      xfstests-src,
     }:
     let
       # Version configuration - update this for releases
@@ -326,6 +331,47 @@
             };
           };
 
+        # xfstests over an NFS mount: check, common and the built helpers under
+        # lib/xfstests, with its wrapper setting the tools its scripts call.
+        xfstests = pkgs.xfstests.overrideAttrs (old: {
+          version = "2026-11-10";
+          src = xfstests-src;
+          patches = [];
+          wrapperScript = pkgs.writeScript "xfstests-check" ''
+            #!${pkgs.runtimeShell}
+            set -e
+            export RESULT_BASE="''${RESULT_BASE:-$(pwd)/results}"
+            dir=$(mktemp --tmpdir -d xfstests.XXXXXX)
+            trap 'rm -rf "$dir"' EXIT
+            chmod a+rx "$dir"
+            cd "$dir"
+            for f in @out@/lib/xfstests/*; do
+              ln -s "$f" .
+            done
+            export PATH=${
+              pkgs.lib.makeBinPath (with pkgs; [
+                acl
+                attr
+                bc
+                e2fsprogs
+                fio
+                gawk
+                keyutils
+                libcap
+                lvm2
+                perl
+                procps
+                killall
+                quota
+                util-linux
+                which
+                xfsprogs
+              ])
+            }:$PATH
+            ./check "$@"
+          '';
+        });
+
         # Common build inputs for both development and CI
         commonBuildInputs = with pkgs; [
           # Shell
@@ -535,7 +581,7 @@
             inherit pynfs;
           }
           // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
-            inherit pjdfstest cthon04 nfstest;
+            inherit pjdfstest cthon04 nfstest xfstests;
           };
 
         # `nix run .#dfs` / `nix run github:cubbit/dittofs#dfsctl`, so the
