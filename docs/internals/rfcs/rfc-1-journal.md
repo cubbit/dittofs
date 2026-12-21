@@ -449,9 +449,11 @@ AcknowledgeUnreadable(ctx context.Context, dir string, expect JournalID, marks [
 
 type SegmentRange struct{ Segment SegmentID; Off, Len int64 } // a byte range of one segment
 type AckResult struct {
-    HoldFiles []FileID // files whose unread hold record it met, or whose dropped extent lay at or below a live hold mark
-    Unnamed   bool     // a range nothing named: it may have held any file's hold
+    HoldFiles []FileID  // files whose unread hold record it met, or whose dropped extent lay at or below a live hold mark
+    Unnamed   bool      // a range nothing named: it may have held any file's hold
+    Dropped   []AckDrop // every file it dropped an extent of, for the operation's report
 } // the engine marks the snapshots RFC 28 §3.3 names failed from it
+type AckDrop struct{ File FileID; Extents []Extent } // the extents one file lost to the acknowledgement
 type Unsynced struct {
     From Version // the lowest version of the file's records no completed sync covers yet, or whose superseded bytes the journal has not lifted
     Owed bool    // a Sync of the file would answer more than its records

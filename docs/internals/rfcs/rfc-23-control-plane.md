@@ -1028,6 +1028,26 @@ another unread range — and never blocks one. A range that
 reads again before the operation reaches it is dropped from the operation
 with nothing of it dropped, and the result says so.
 
+The CLI's `node acknowledge-unreadable` **previews before it drops**: it
+first calls the route with `check=true` and prints what will lose data —
+each file and its held extents, the files made unread, and each part nothing
+names with its segment and range — then asks the operator to type a
+confirmation before it sends the request that drops. `--yes` skips the
+prompt, for scripts. Without `--yes` and with no terminal on its input it
+refuses, prints why, and sends nothing that drops, so a script never drops on
+an answer nobody gave. The preview is the CLI's: the route's request is the
+same with or without it, and a caller of the API runs `check=true` itself.
+The drop can still take more than the preview showed — a range added to the
+running operation, or a write between the two calls — so the report, not the
+preview, is the record.
+
+**The operation's result and its audit record list every file that lost
+data**: each file the acknowledgement dropped an extent of, by either step of
+RFC 28 §3.3, with its extents, or with their count where the list would pass
+the audit's 64 KiB bound (§6), and each part nothing names with its segment
+and range. The result is written as each range is marked done, so a resumed
+operation keeps the files its first run dropped from.
+
 ### 3.4 Adapters
 
 An adapter is configured by its own record, at installation scope per adapter
