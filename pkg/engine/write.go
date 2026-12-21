@@ -139,6 +139,7 @@ func (e *Engine) Write(ctx context.Context, s entity.ShareID, f entity.FileID, o
 		unsynced:  unsynced,
 		done:      o.Done,
 	})
+	fe.stagedBytes += int64(len(p))
 	// A loss drained between this write's WriteAt and its insert may have
 	// left an earlier write's pieces covered only once this one is in the
 	// entry, and this write's own kept losses may cover it: drop what is.

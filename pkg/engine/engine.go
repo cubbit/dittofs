@@ -127,6 +127,14 @@ type Engine struct {
 	block   uint64 // the versions one raise of the version limit covers
 	raising raises // the version limit raises running
 
+	// uploadWorkers is the pass bound, in block targets, offloadDue reads
+	// through journalStats.Workers.
+	//
+	// ponytail: a per-engine default, set at New and by a test; replace it
+	// with the upload_workers setting once the node loads it into Settings,
+	// at no migration, since nothing persists it.
+	uploadWorkers int
+
 	// passing is the share passes in flight, which Close cancels and joins.
 	passing sharePasses
 
@@ -194,6 +202,7 @@ func New(d Deps) (*Engine, error) {
 		stopping: make(chan struct{}),
 		block:    cmp.Or(d.VersionBlock, defaultVersionBlock),
 	}
+	e.uploadWorkers = defaultUploadWorkers
 	if e.d.FreeSpace == nil {
 		e.d.FreeSpace = freeSpace
 	}

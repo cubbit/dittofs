@@ -63,14 +63,35 @@ type fileEntry struct {
 	overlayLen     int
 	overlayDrops   uint64
 	inBatch        bool            // a group commit batch claimed its leading operations
+	staging        bool            // a removal waits out the writes admitted before it: no other is admitted meanwhile
 	batchDone      chan struct{}   // closed when that batch returns
 	writing        []entity.Extent // admitted writes not yet inserted, one per write
-	staging        bool            // a removal waits out the writes admitted before it: no other is admitted meanwhile
 	regs           []*reg          // the clones registered on the file
 	done           []*doneClone    // the done clones remembered with the file as source or destination
 	guarded        atomic.Bool     // a removal holds the file's guard: read without mu by a capture
 	guardDone      chan struct{}   // non-nil while guarded, closed when the guard is released
 	removing       *entity.Extent  // the extent of the removal in flight, until its phase 1 ends
+	// stagedBytes is the bytes Write staged since the file's last offloaded
+	// pass, which offloadDue reads as the file's dirty bytes.
+	//
+	// ponytail: the count goes with the entry, dropped once the file holds
+	// nothing: when its writes' existence commits, about existence_age after its
+	// oldest uncommitted write, or at once on an fsync or another file's group
+	// commit; a retried commit or a done clone keeps it longer. So a file
+	// staging less than a block target between commits is never due by size,
+	// only by max_age or pressure. And since existence_age is far shorter than
+	// max_age, a file due by age has almost always lost its count, and
+	// offloadDue packs it as a whole block target: small files due by age go at
+	// most Workers to a pass, so 100k files of 4 KiB take 782 passes where, by
+	// bytes, one pass of 128 targets of 4 MiB holds them all. A pass cut at its
+	// limit, if it ends in the file's Done, zeroes the count, so the rest of a
+	// large file due by size waits, short of pressure or a full block target of
+	// new writes, until its oldest dirty write reaches max_age. The count is an
+	// estimate too: an overwrite counts twice, a truncate or deallocation does
+	// not lower it, and a clone's copies or a write replayed after a restart are
+	// not counted. Replace it with a per-file dirty-bytes figure from the
+	// journal before offload is on by default.
+	stagedBytes int64
 }
 
 // empty reports the entry holds nothing. The caller holds mu.
@@ -294,4 +315,33 @@ type lockWaits struct {
 func (w *lockWaits) record(d time.Duration) {
 	w.count.Add(1)
 	w.total.Add(int64(d))
+}
+
+// stagedBytes is f's staged bytes, read under its entry's lock; zero when f
+// has no entry.
+//
+// decision: reached only from a test until the offload source, which fills
+// each dirty file's bytes from it, lands; it is here so Write's count has
+// its reader beside it.
+func (fs *files) stagedBytes(f entity.FileID) int64 {
+	fe := fs.lockOf(f)
+	if fe == nil {
+		return 0
+	}
+	n := fe.stagedBytes
+	fs.unlock(f, fe)
+	return n
+}
+
+// offloaded zeroes f's staged bytes, as a pass that offloaded f does at its
+// Done.
+//
+// decision: reached only from a test until the offload pass, which calls it
+// at each file's Done, lands; it is here so Write's count has its reset
+// beside it.
+func (fs *files) offloaded(f entity.FileID) {
+	if fe := fs.lockOf(f); fe != nil {
+		fe.stagedBytes = 0
+		fs.unlock(f, fe)
+	}
 }

@@ -1099,3 +1099,18 @@ func (e *Engine) DoneClones() int {
 // JournalReadErr is journalReadErr: how the engine answers an error the
 // journal's read returned.
 func (e *Engine) JournalReadErr(err error) error { return e.journalReadErr(err) }
+
+// DefaultUploadWorkers is the pass bound, in block targets, an engine takes
+// at New.
+const DefaultUploadWorkers = defaultUploadWorkers
+
+// UploadWorkers is the pass bound, in block targets, the engine hands
+// offloadDue.
+func (e *Engine) UploadWorkers() int { return e.uploadWorkers }
+
+// StagedBytes is f's staged-bytes count: what Write staged since its last
+// offloaded pass, zero when f has no entry.
+func (e *Engine) StagedBytes(f entity.FileID) int64 { return e.files.stagedBytes(f) }
+
+// PassDone zeroes f's staged-bytes count, as a pass's Done for f does.
+func (e *Engine) PassDone(f entity.FileID) { e.files.offloaded(f) }
