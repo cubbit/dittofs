@@ -10,6 +10,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
+	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 )
 
 // lossSlot is the extent offset every unsynced loss record covers, past
@@ -403,6 +404,96 @@ func TestRegisterAtOpen_PresenceMarksDoNotPin(t *testing.T) {
 	// own segment — once, through the registry's take gate.
 	if _, ok := tr.recs[id][loss]; ok {
 		t.Fatalf("the unsynced loss record is still registered, want the last retirement to have taken its now-droppable registration")
+	}
+}
+
+// TestRegisterAtOpen_OwnSegmentIsNotAHolder: the loss record's own segment
+// holds no presence mark, so a loss whose named record copy sits in that
+// same segment retires with it instead of keeping itself live for ever.
+func TestRegisterAtOpen_OwnSegmentIsNotAHolder(t *testing.T) {
+	f := newFixture(t)
+	id := fid(62)
+	p := newPlant(f)
+	sit := f.takeIn(t)
+	p.finish(t)
+	tr := New(f.ix, nil)
+	loss := Rec{
+		Kind: format.KindLoss, File: id, Seg: sit,
+		Ext:  core.Extent{Off: lossSlot, Len: 4096},
+		Pair: index.Numbers{Version: ver(9), Seq: 9}, Seq: 9, Named: 3,
+	}
+	tr.RegisterAtOpen(nil, nil, []UnsyncedLoss{{Rec: loss, HeldBy: []core.SegmentID{sit}}})
+
+	if got := tr.Droppable(loss); !got {
+		t.Fatalf("Droppable of the unsynced loss with only its own segment as holder = %v, want true: the segment retires with the record", got)
+	}
+	tr.OpenDone()
+	if _, ok := tr.recs[id][loss]; ok {
+		t.Fatalf("the unsynced loss record is still registered, want OpenDone to have taken it")
+	}
+	if got := tr.Held(sit); got {
+		t.Fatalf("Held of the loss record's own segment after OpenDone = %v, want false", got)
+	}
+}
+
+// TestForgetCoversAnOlderUnsyncedLoss: a durable forget of the loss's tag
+// above its seq drops the unsynced loss from liveness even while its named
+// record's holder segment remains.
+func TestForgetCoversAnOlderUnsyncedLoss(t *testing.T) {
+	const tag = core.ShareTag(7)
+	f := newFixture(t)
+	id := fid(63)
+	p := newPlant(f)
+	holder := f.takeIn(t)
+	sit := f.takeIn(t)
+	home := f.takeIn(t)
+	p.finish(t)
+	tr := New(f.ix, nil)
+	loss := Rec{
+		Kind: format.KindLoss, File: id, Seg: sit, Tag: tag,
+		Ext:  core.Extent{Off: lossSlot, Len: 4096},
+		Pair: index.Numbers{Version: ver(9), Seq: 9}, Seq: 9, Named: 3,
+	}
+	tr.RegisterAtOpen(nil, nil, []UnsyncedLoss{{Rec: loss, HeldBy: []core.SegmentID{holder}}})
+	if got := tr.Droppable(loss); got {
+		t.Fatalf("Droppable of the unsynced loss before any forget = %v, want false", got)
+	}
+
+	forget := forgetAt(10)
+	forget.Tag = tag
+	forget.Seg = home
+	tr.RegisterForget(forget, []core.SegmentID{holder})
+	if got := tr.Droppable(loss); !got {
+		t.Fatalf("Droppable of the unsynced loss under a durable covering forget = %v, want true", got)
+	}
+}
+
+// TestRegisterReappendDropsAnOwnSegmentMark: re-appending an unsynced loss
+// into the segment holding its named record drops that segment's mark, so
+// the copy does not wait on its own home.
+func TestRegisterReappendDropsAnOwnSegmentMark(t *testing.T) {
+	const tag = core.ShareTag(7)
+	f := newFixture(t)
+	id := fid(64)
+	p := newPlant(f)
+	holder := f.takeIn(t)
+	oldSeg := f.takeIn(t)
+	p.finish(t)
+	tr := New(f.ix, nil)
+	oldLoc := segment.Location{Segment: oldSeg, Off: 100, Len: 20}
+	loss := Rec{
+		Kind: format.KindLoss, File: id, Seg: oldSeg, Tag: tag, Loc: oldLoc,
+		Ext:  core.Extent{Off: lossSlot, Len: 4096},
+		Pair: index.Numbers{Version: ver(9), Seq: 9}, Seq: 9, Named: 3,
+	}
+	tr.RegisterAtOpen(nil, nil, []UnsyncedLoss{{Rec: loss, HeldBy: []core.SegmentID{holder}}})
+	if got := tr.Droppable(loss); got {
+		t.Fatalf("Droppable before the re-append = %v, want false: the holder segment still stands", got)
+	}
+	newLoc := segment.Location{Segment: holder, Off: 200, Len: 20}
+	tr.RegisterReappend(oldLoc, newLoc)
+	if got := tr.Droppable(loss); !got {
+		t.Fatalf("Droppable after re-appending into the holder segment = %v, want true: the copy retires with its own home", got)
 	}
 }
 

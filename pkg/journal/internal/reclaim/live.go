@@ -795,6 +795,7 @@ func (t *Tracker) reappendLocked(src Rec, newLoc segment.Location) (Rec, []core.
 		return cp, nil, nil, false, false
 	}
 	marks := maps.Clone(t.marks[src])
+	delete(marks, cp.Seg)
 	t.markTaken(src)
 	rel := []spentRec{{rec: src, delta: delta}}
 	crossed := t.addLocked(cp)
@@ -2111,6 +2112,11 @@ func (t *Tracker) OpenDone() {
 // the loss undroppable for ever — a record kept too long, the safer
 // direction — until that path reached the marks too.
 func (t *Tracker) registerMark(rec Rec, seg core.SegmentID) {
+	if seg == rec.Seg {
+		// The loss record's own segment retires with the record itself, so
+		// it cannot be a holder the record waits on.
+		return
+	}
 	t.rm.Lock()
 	defer t.rm.Unlock()
 	if t.marks == nil {

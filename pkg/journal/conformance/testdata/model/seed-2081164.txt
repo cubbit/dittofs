@@ -1,0 +1,11 @@
+# drawn from seed 2081164 over the alphabet with offload and release, 200 steps
+# diverged: step 8, repack s=1 f=3 off=55 len=60 b=239 pick=70: model: repack: returned reclaim: the unit over segment 119: reclaim: noting the carried record of seq 4: journal: file 6d6f64656c2d66696c652d3030303032 belongs to share tag 2, not 1: the journal did what the RFC does not allow
+write s=1 f=3 off=163 len=3 b=122 pick=176
+write f=2 off=516 len=157 b=66 pick=153
+offload f=2 off=75 len=3 b=141 pick=11
+fail_window off=7 len=38 b=68 pick=78
+sync f=2 off=123 len=60 b=202 pick=50
+reopen f=2 off=255 len=37 b=237 pick=126
+forget f=2 off=235 len=26 b=238 pick=224
+write s=1 f=2 off=210 len=21 b=229 pick=69
+repack s=1 f=3 off=55 len=60 b=239 pick=70
