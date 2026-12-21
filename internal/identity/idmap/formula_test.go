@@ -44,7 +44,7 @@ var formulaVectors = []struct {
 	{"named range primary", "S-1-5-21-123-456-789-1107", Range{100000, 1000100000, 500000}, Key{"S-1-5-21-123-456-789", 0}, true, false, 0x56d96abc, 1212, 606101107},
 	{"named range secondary", "S-1-5-21-2153326666-2176343378-3404031434-700000", Range{100000, 1000100000, 500000}, Key{"S-1-5-21-2153326666-2176343378-3404031434", 500000}, true, false, 0x1bbb33b8, 1304, 652300000},
 	{"three slices", "S-1-5-21-123-456-789-1107", Range{0, 1000000, 300000}, Key{"S-1-5-21-123-456-789", 0}, true, false, 0x56d96abc, 0, 1107},
-	{"range_max at 2^31 - 1", "S-1-5-21-1000-2000-34996-1107", Range{sssdRangeMin, maxRangeMax, sssdRangeSize}, Key{"S-1-5-21-1000-2000-34996", 0}, true, false, 0xdf6fd80e, 2798, 559801107},
+	{"last slice, range_max at 2^31 - 1", "S-1-5-21-1000-2000-19434-1107", Range{sssdRangeMin, maxRangeMax, sssdRangeSize}, Key{"S-1-5-21-1000-2000-19434", 0}, true, false, 0x50748dff, 10735, 2147201107},
 	{"pinned to 0", "S-1-5-21-123-456-789-1107", defaultRange, Key{"S-1-5-21-123-456-789", 0}, true, true, 0, 0, 201107},
 	{"domain 74", "S-1-5-21-1000-2000-74-1107", defaultRange, Key{"S-1-5-21-1000-2000-74", 0}, true, false, 0xc1512b85, 2245, 449201107},
 	{"domain 81 hashed", "S-1-5-21-1000-2000-81-1107", defaultRange, Key{"S-1-5-21-1000-2000-81", 0}, true, false, 0x05cb0935, 2245, 449201107},
