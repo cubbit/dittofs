@@ -1736,6 +1736,35 @@ func TestRunFoldsAVerifiedHoldKindRecord(t *testing.T) {
 	}
 }
 
+// TestRunHoldRegistrationCarriesTheHeaderVersion holds that the hold record
+// the open decodes registers with the header's version in its pair, the same
+// metadata a hold appended at run time registers.
+func TestRunHoldRegistrationCarriesTheHeaderVersion(t *testing.T) {
+	file := [16]byte{1}
+	r := newRig(t)
+	r.writeFormat()
+	r.plantSeg(1, buildSeg(1, rec(11, func(rc *raw.Record) {
+		rc.FileID = file
+		rc.Version = raw.Version{Counter: 40}
+		rc.Tag = 7
+		rc.Offset, rc.Length = 0, 0
+		rc.Cut = &raw.CutBody{Cut: 3}
+	})))
+
+	st, err := r.asideRun(nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(st.Kinds.HoldRecs) != 1 {
+		t.Fatalf("Run registered %d hold records, want the one hold record", len(st.Kinds.HoldRecs))
+	}
+	got := st.Kinds.HoldRecs[0]
+	wantPair := index.Numbers{Version: core.Version{Counter: 40}, Seq: 100}
+	if got.Kind != format.KindHold || got.Pair != wantPair {
+		t.Errorf("the hold registration = %+v, want kind hold with pair %+v", got, wantPair)
+	}
+}
+
 // TestRunCoveredHoldKindRecordsHoldNoMarks holds the covered half of the
 // aside rule: a hold that another rule on the same disk already drops — a
 // loss record naming its seq, a forget of its own tag above it, the failed

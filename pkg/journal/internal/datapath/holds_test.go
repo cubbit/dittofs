@@ -9,7 +9,10 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/capacity"
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
+	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
+	"github.com/cubbit/dittofs/pkg/journal/internal/reclaim"
+	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 )
 
 // retainedVersions returns the versions f retains, in the index's order.
@@ -59,6 +62,41 @@ func TestHoldKeepsWhatItCoversUntilUnhold(t *testing.T) {
 	}
 	if got := c.Index().HoldMarks(f); len(got) != 0 {
 		t.Fatalf("marks after Unhold = %+v, want none", got)
+	}
+}
+
+// TestHoldRegistrationCarriesTheHeaderVersion holds that the liveness
+// registration a hold's append makes carries the version its header carries.
+func TestHoldRegistrationCarriesTheHeaderVersion(t *testing.T) {
+	c, seam := newTestCore(t)
+	s := mustShare(t, c, 1)
+	f := testFile(1)
+	v1 := publish(t, c, f, 0, "0123456789abcdef")
+	syncFiles(t, c, f)
+	if err := c.Hold(context.Background(), s, 7, map[core.FileID]core.Version{f: v1}); err != nil {
+		t.Fatalf("Hold: %v", err)
+	}
+	var hold onDisk
+	for _, r := range readRecords(t, seam) {
+		if r.Header.Kind == format.KindHold {
+			hold = r
+		}
+	}
+	if hold.Header.Kind != format.KindHold {
+		t.Fatal("fixture: no hold record on disk")
+	}
+	rec := reclaim.Rec{
+		Kind: format.KindHold,
+		File: f,
+		Seg:  hold.Segment,
+		Pair: index.Numbers{Version: hold.Header.Version, Seq: hold.Header.Seq},
+		Seq:  hold.Header.Seq,
+		Tag:  s.Tag,
+		Cut:  7,
+		Loc:  segment.Location{Segment: hold.Segment, Off: hold.Header.Offset, Len: hold.Header.Size()},
+	}
+	if !c.liveness.HasRegistration(rec) {
+		t.Fatalf("the tracker has no registration of %+v: the hold's appended registration must carry the header's version", rec)
 	}
 }
 
