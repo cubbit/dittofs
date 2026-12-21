@@ -2121,7 +2121,9 @@ func appendSeg(segs []core.SegmentID, id core.SegmentID) []core.SegmentID {
 // feed judges one buffered record against every rule the decoded asides
 // carry, and feeds what survives to do — the serial feed drives a whole scan
 // by it, so this is the only path a converted record reaches the builder
-// through. The rules decide, in feed order:
+// through. A nil do notes the record's liveness and numbers without feeding
+// its effect, for a record held unread whose cut waits for a read or an
+// acknowledgement. The rules decide, in feed order:
 //
 //   - a seq on the failed list, a forget of the record's tag above its seq,
 //     or a loss record naming the seq whole withholds the record whole, and
@@ -2194,7 +2196,7 @@ func (f *feedFilter) feed(rec index.Record, do func(index.Record) error) error {
 
 	withheld := ks.withheldWhole(rec) ||
 		ks.confined[index.RecordAt{Segment: rec.Segment, Offset: rec.At}]
-	if withheld {
+	if withheld || do == nil {
 		if rec.File != (core.FileID{}) && rec.Tag != 0 {
 			// A record withheld for a reason other than a forget of its tag
 			// still notes its segment, tag and range, so the file's tag lasts
@@ -2204,7 +2206,7 @@ func (f *feedFilter) feed(rec index.Record, do func(index.Record) error) error {
 				f.notes = append(f.notes, rec)
 			}
 		}
-		if ks.withheldWhole(rec) {
+		if withheld && ks.withheldWhole(rec) {
 			// The location joins the withheld set the later phases read: a
 			// record the rules drop whole is judged nowhere past this feed.
 			// The confined copies stay out, for the classing already names

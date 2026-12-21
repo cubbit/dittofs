@@ -41,7 +41,11 @@ type asideRecord struct {
 type segmentScan struct {
 	ID      core.SegmentID
 	Records []index.Record
-	Aside   []asideRecord
+	// UnreadRecords are content-kind records held unread whose effect the
+	// open does not apply: they are charged and noted for liveness, never
+	// fed to the index, so their cuts wait for a read or acknowledgement.
+	UnreadRecords []index.Record
+	Aside         []asideRecord
 
 	// Gone marks a segment whose file answered gone at its first read —
 	// retired, recycled or unlinked between its listing and its scan. A
@@ -351,19 +355,30 @@ func scanSegment(rd *reader, identity core.JournalID, info SegmentInfo, skip map
 // source: a named segment with a verified header takes the catalogue its
 // trailer names — the source the rebuild indexed it by — and falls back to
 // the walk where the trailer holds nothing it verifies with or an entry its
-// record contradicts, while every unnamed or unverified-header segment takes
-// the walk, never offered a catalogue. The newest segment of a stream — the
-// one no verified own header names as predecessor, the same claim the
-// classing's corrupt arm reads — walks with Newest set, so its records past
-// the synced-through stay for the tail proof rather than the kinds pass's
-// payload fold. forceScan turns the catalogue off, the test-only switch a
-// source-compare check needs. skip holds placements the tail proof judged
-// torn, handed to the walk: a named segment read by its catalogue is a
-// sealed predecessor the proof never judges, so no skipped placement lies
-// there.
+// record contradicts. A no-stream segment takes the same catalogue path
+// unnamed, its verified footer proving the copy target's seal, while every
+// other unnamed or unverified-header segment takes the walk, never offered a
+// catalogue. The newest segment of a stream — the one no verified own header
+// names as predecessor, the same claim the classing's corrupt arm reads —
+// walks with Newest set, so its records past the synced-through stay for the
+// tail proof rather than the kinds pass's payload fold. forceScan turns the
+// catalogue off, the test-only switch a source-compare check needs. skip
+// holds placements the tail proof judged torn, handed to the walk: a segment
+// read by its catalogue is a sealed predecessor the proof never judges, so
+// no skipped placement lies there.
 func readSegment(rd *reader, identity core.JournalID, info SegmentInfo, named map[core.SegmentID]bool, forceScan bool, skip map[index.RecordAt]bool) (segmentScan, error) {
 	newest := !named[info.ID]
-	if forceScan || info.Unverified || !named[info.ID] {
+	// A copy target carries no stream: its catalog is its seal's proof, so
+	// it takes the catalog path unnamed and a verified footer seals it
+	// without a marker proof on the next open.
+	//
+	// decision: a no-stream segment with a verifying catalog is sealed
+	// without a marker proof. Its records were synced before the marker was
+	// written, so a marker lost later leaves durable records for a scan to
+	// recover. Overturned by a no-stream segment sealed over unsynced
+	// records.
+	catalogued := named[info.ID] || info.Header.Stream == format.NoStream
+	if forceScan || info.Unverified || !catalogued {
 		sc, err := scanSegment(rd, identity, info, skip)
 		sc.Newest = newest
 		sc.noteTailContent()
@@ -374,9 +389,10 @@ func readSegment(rd *reader, identity core.JournalID, info SegmentInfo, named ma
 		sc.noteTailContent()
 		return sc, err
 	}
-	// The demotion: a named segment whose trailer holds no verifying
-	// footer — a segment sealed at a crash holds a marker but no trailer —
-	// falls back to the walk, whose answer the catalogued one must match.
+	// The demotion: a named or no-stream segment whose trailer holds no
+	// verifying footer — a segment sealed at a crash holds a marker but no
+	// trailer — falls back to the walk, whose answer the catalogued one
+	// must match.
 	sc, err = scanSegment(rd, identity, info, skip)
 	sc.Newest = newest
 	sc.noteTailContent()
@@ -927,6 +943,11 @@ func rebuildIndex(ctx context.Context, rd *reader, identity core.JournalID, own 
 				return rebuilt{}, kindResults{}, tails{}, ferr
 			}
 		}
+		for _, rec := range sc.UnreadRecords {
+			if ferr := filter.feed(rec, nil); ferr != nil {
+				return rebuilt{}, kindResults{}, tails{}, ferr
+			}
+		}
 		// The aside headers charge their own slots beside the records the
 		// feed charged, before the scan keeps only what the later phases
 		// read — the header of an aside is the one placement its bytes have.
@@ -935,6 +956,7 @@ func rebuildIndex(ctx context.Context, rd *reader, identity core.JournalID, own 
 		// what the later phases read, so a journal of millions of records
 		// does not hold every converted record twice.
 		sc.Records = nil
+		sc.UnreadRecords = nil
 	}
 
 	kept := keptHome(tl)

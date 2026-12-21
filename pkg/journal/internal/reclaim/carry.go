@@ -570,7 +570,8 @@ func (t *Tracker) registeredIn(seg core.SegmentID) []Rec {
 }
 
 // UnregisterAt releases every registration of the record whose bytes sit at
-// offset off of segment seg: a record an acknowledgement turned into a loss,
+// offset off of segment seg, and forgets its released entries too, so a
+// carry cannot relearn it: a record an acknowledgement turned into a loss,
 // whose bytes no read returns, so no carry may copy it and nothing it held
 // keeps its segment standing. A record nothing registered releases nothing.
 func (t *Tracker) UnregisterAt(seg core.SegmentID, off int64) {
@@ -579,6 +580,16 @@ func (t *Tracker) UnregisterAt(seg core.SegmentID, off int64) {
 			t.Unregister(rec)
 		}
 	}
+	t.rm.Lock()
+	for rec := range t.released[seg] {
+		if rec.Loc.Segment == seg && rec.Loc.Off == off {
+			delete(t.released[seg], rec)
+		}
+	}
+	if len(t.released[seg]) == 0 {
+		delete(t.released, seg)
+	}
+	t.rm.Unlock()
 }
 
 // forgetSnapshotOf returns a clone of the forget record rec's snapshot: the

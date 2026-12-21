@@ -430,10 +430,10 @@ func TestAcknowledgeAnUnreadTruncateDropsOlderContent(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Since: %v", err)
 			}
-			lost = lost || (c.Kind == ChangeLoss && c.Extent == (Extent{Off: 0, Len: 8}))
+			lost = lost || (c.Kind == ChangeLoss && c.Extent == (Extent{Off: 0, Len: 16}))
 		}
 		if !lost {
-			t.Fatalf("Since yields no loss over the dropped [0,8), want the acknowledged drop's loss")
+			t.Fatalf("Since yields no loss over the dropped [0,16), want the acknowledged drop's loss")
 		}
 	}
 	check(j, h)
@@ -512,10 +512,10 @@ func TestAcknowledgeUnreadableDefersPastTheOpenReserve(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Since: %v", err)
 		}
-		lost = lost || (c.Kind == ChangeLoss && c.Extent == (Extent{Off: 0, Len: 8}))
+		lost = lost || (c.Kind == ChangeLoss && c.Extent == (Extent{Off: 0, Len: 16}))
 	}
 	if !lost {
-		t.Fatalf("Since after the reopen yields no loss over [0,8), want the deferred loss the copy wrote")
+		t.Fatalf("Since after the reopen yields no loss over [0,16), want the deferred loss the copy wrote")
 	}
 }
 
@@ -859,9 +859,8 @@ func TestAcknowledgeNamesTheFileADropUnderAHoldMarkTouches(t *testing.T) {
 // An acknowledged unread unmark clears the offloaded bit of every extent of
 // its file: an extent a readable offloaded record marked reads dirty after.
 func TestAcknowledgeAnUnreadUnmarkClearsTheOffloadedBits(t *testing.T) {
-	// The catalog feeds an unread unmark on its entry's word, so the
-	// offloaded record that sets the bit follows it: the bit stands at the
-	// open, and only the acknowledgement's rule clears it.
+	// The readable offloaded record sets the bit, and the unread unmark's
+	// effect waits for the acknowledgement: only its rule clears the bit.
 	w := rawRecordWrite(300, 1, 16, 0x22)
 	unmark := rawRemoval(uint8(format.KindUnmark), 301, 1, 0)
 	unmark.Length = 16
@@ -906,9 +905,9 @@ func TestAcknowledgeAnUnreadUnmarkClearsTheOffloadedBits(t *testing.T) {
 // and answered over a clearing nothing on disk backs, and the restart read
 // the bit set again by the offloaded record nothing outranked.
 func TestAcknowledgeClearsAnUnreadUnmarksBitsOnlyAfterItsRecordIsDurable(t *testing.T) {
-	// The catalog feeds an unread unmark on its entry's word, so the
-	// offloaded record that sets the bit follows it: the bit stands at the
-	// open, and only the acknowledgement's record clears it durably.
+	// The readable offloaded record sets the bit, and the unread unmark's
+	// effect waits for the acknowledgement: only its record clears the bit
+	// durably.
 	w := rawRecordWrite(300, 1, 16, 0x22)
 	unmark := rawRemoval(uint8(format.KindUnmark), 301, 1, 0)
 	unmark.Length = 16

@@ -179,7 +179,7 @@ func catalogSegment(rd *reader, identity core.JournalID, info SegmentInfo) (segm
 					// A read no bounded attempt returned, over a record the
 					// verified footer names: held as unread and skipped, the
 					// scan resuming past it.
-					catalogHold(rd, info.ID, e)
+					catalogHold(rd, info.ID, e, true)
 					continue
 				}
 				return sc, false, herr
@@ -231,13 +231,18 @@ func catalogSegment(rd *reader, identity core.JournalID, info SegmentInfo) (segm
 				// the entry's word below, exactly as a rotted header's is,
 				// for the index must hold the record the entry names — a
 				// held write's extent reads ErrUnreadable, never the older
-				// record it superseded, and a held removal's marker stands.
-				catalogHold(rd, info.ID, e)
+				// record it superseded; a held removal's cut waits instead
+				// for the record to read or be acknowledged.
+				catalogHold(rd, info.ID, e, !unreadContentUnfed(e.Kind))
 				held = true
 			}
 			rec, rerr := contentRecord(rd, identity, headerFromEntry(info.ID, e))
 			if rerr != nil {
 				return sc, false, rerr
+			}
+			if held && unreadContentUnfed(e.Kind) {
+				sc.UnreadRecords = append(sc.UnreadRecords, rec)
+				continue
 			}
 			sc.Records = append(sc.Records, rec)
 			// A content record whose header rotted — or was held as
@@ -265,7 +270,7 @@ func catalogSegment(rd *reader, identity core.JournalID, info SegmentInfo) (segm
 				if !errors.Is(herr, core.ErrUnknownFormat) && !isContextErr(herr) {
 					// A read no bounded attempt returned, over a record the
 					// verified footer names: held as unread and skipped.
-					catalogHold(rd, info.ID, e)
+					catalogHold(rd, info.ID, e, true)
 					continue
 				}
 				return sc, false, herr
@@ -328,7 +333,7 @@ func catalogSegment(rd *reader, identity core.JournalID, info SegmentInfo) (segm
 					// A read no bounded attempt returned, over a record the
 					// verified footer names: held as unread and skipped,
 					// its range counted nowhere until it reads.
-					catalogHold(rd, info.ID, e)
+					catalogHold(rd, info.ID, e, true)
 					continue
 				}
 				return sc, false, herr
@@ -356,21 +361,41 @@ func catalogSegment(rd *reader, identity core.JournalID, info SegmentInfo) (segm
 // its file and extent, so the record's extents stay held and its segment
 // suspect, and a header-only or aside kind makes its file serve no read
 // until the record reads. No range is collected — the entry names it.
-func catalogHold(rd *reader, seg core.SegmentID, e format.CatalogEntry) {
+func catalogHold(rd *reader, seg core.SegmentID, e format.CatalogEntry, openFed bool) {
 	// OpenFed names the record the open fed itself: a removal read on its
 	// entry's word is one whose liveness the feed's own Rec registration
 	// already covers, and a runtime re-apply of it must not register a
-	// second unit over the same record.
+	// second unit over the same record. A record held without its effect
+	// leaves its runtime apply to register its liveness.
 	rd.hold(unread.Ref{
 		SegmentRange: core.SegmentRange{Segment: seg, Off: e.RecordOffset, Len: format.RecordSizeForLayout(e.Layout, e.Kind, e.Extent.Len)},
 		Kind:         unreadKindFor(e.Kind),
 		File:         e.File,
 		Tag:          e.Tag,
-		OpenFed:      true,
+		OpenFed:      openFed,
 		Record:       e.Kind,
 		Seq:          e.Seq,
 		Version:      e.Version,
 	})
+}
+
+// unreadContentUnfed reports whether a content-kind record held unread
+// applies no effect at the open: its cut, mark or unmark waits for the
+// record to read or be acknowledged, while the unread ref gates its file.
+//
+// decision: a content record held unread applies no effect from its catalog
+// entry, so an acknowledged removal still finds and drops every lower-version
+// piece the journal holds rather than only pieces its marker left. The
+// unread ref gates the file until the record reads or is acknowledged, so
+// nothing the removal superseded serves meanwhile. Overturned by an unread
+// content effect a gated file cannot defer.
+func unreadContentUnfed(k format.Kind) bool {
+	switch k {
+	case format.KindRelease, format.KindTruncate, format.KindDeallocate, format.KindDelete,
+		format.KindOffloaded, format.KindUnmark:
+		return true
+	}
+	return false
 }
 
 // readRecordHeaderAt reads and decodes one record header at the offset a

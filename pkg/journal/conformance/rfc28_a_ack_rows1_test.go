@@ -607,10 +607,13 @@ func TestRFC28A_ResumeAfterTheUnlink(t *testing.T) {
 
 // TestRFC28A_ADeferredDropInAnotherSegment covers an unread truncate whose
 // lower-version content lies in another segment: acknowledging it drops that
-// content, defers its loss to the other segment's copy, and never lets the
-// truncated content serve again after the unread segment is unlinked.
+// content through a loss deferred to the holder's copy, keeps the truncate's
+// segment standing until that copy is synced, and never serves the truncated
+// content after either crash.
 func TestRFC28A_ADeferredDropInAnotherSegment(t *testing.T) {
-	f := journaltest.New(t)
+	f := journaltest.NewWithSegmentCap(t, 1<<20, func(s *journal.Settings) {
+		s.HeadroomRecords = 1 // no open reserve: every at-open loss defers
+	})
 	f.Shutdown()
 	F, K := journaltest.File(0), journaltest.File(1)
 	tag := journaltest.Tag(0)
@@ -618,10 +621,9 @@ func TestRFC28A_ADeferredDropInAnotherSegment(t *testing.T) {
 	xBytes := distinct(121, 64)
 	keepBytes := distinct(122, 64)
 	seg1 := newestID(t, f) + 1
+	// K keeps T live so the deferred loss's copy is made and synced before
+	// the truncate's segment S can be unlinked.
 	x := rawWriteRec(F, 10, 1, 5*mib, xBytes, tag)
-	// Another file's live record keeps the segment holding X alive, so a
-	// design that unlinks S before T's copy carries the loss would serve X
-	// again on the next open.
 	keep := rawWriteRec(K, 11, 1, 0, keepBytes, tag)
 	plantSealedRaw(t, f, seg1, 0, x, keep)
 	seg2 := seg1 + 1
@@ -630,57 +632,145 @@ func TestRFC28A_ADeferredDropInAnotherSegment(t *testing.T) {
 	offs := plantSealedRaw(t, f, seg2, seg1, u, w)
 	rfc28APlantSuccessor(t, f, seg2)
 	rfc28AFailHeader(t, f, seg2, offs[0])
+	durableLossForX := func() bool {
+		for _, r := range rfc28ALossRecordsFor(t, f, F) {
+			if r.dropped == 10 && r.reason == 5 && r.synced && r.header.Offset == uint64(5*mib) {
+				return true
+			}
+		}
+		return false
+	}
 	if err := f.TryReopen(); err != nil {
 		t.Fatalf("open over the named unread truncate: %v", err)
 	}
+	f.WaitSpares()
+	// Acknowledge U and crash before its loss records are appended: X's
+	// loss defers to T's copy, whose sync is held when the power is cut.
+	hold1 := f.Seam.HoldFirst(t, kit.OpSync, "*.seg")
+	ack1 := make(chan error, 1)
+	go func() {
+		_, err := f.J.Acknowledge(t.Context(), []journal.SegmentRange{{Segment: seg2, Off: 0, Len: 1 << 30}})
+		ack1 <- err
+	}()
+	select {
+	case <-hold1.Reached():
+	case err := <-ack1:
+		stub(t, "Acknowledge", err)
+		t.Fatalf("Acknowledge returned (%v) before reaching T's copy sync", err)
+	case <-time.After(callWait):
+		t.Fatal("Acknowledge never reached T's copy sync")
+	}
+	if retired(f, seg2) {
+		t.Fatalf("segment %d was unlinked before T's copy was synced", seg2)
+	}
+	if durableLossForX() {
+		t.Fatalf("a loss record for X reached durable storage before the crash: %+v", rfc28ALossRecordsFor(t, f, F))
+	}
+	if err := f.Seam.Crash(); err != nil {
+		t.Fatalf("crash before the copy sync: %v", err)
+	}
+	hold1.Release()
+	select {
+	case <-ack1:
+	case <-time.After(callWait):
+		t.Fatal("the interrupted Acknowledge did not return after the crash")
+	}
+	f.Crash()
+	if !listed(t, f, segmentName(seg2)) {
+		t.Fatalf("segment %d left before its acknowledgement resumed", seg2)
+	}
+
+	// Restart with no open reserve and the headroom exhausted: the resume
+	// runs Acknowledge before any share attaches, defers X's loss rather
+	// than failing with ErrNoSpace, and keeps S standing until T's copy is
+	// synced.
+	f.WaitSpares()
+	hold2 := f.Seam.HoldFirst(t, kit.OpSync, "*.seg")
+	ack2 := make(chan error, 1)
+	go func() {
+		_, err := f.J.Acknowledge(t.Context(), []journal.SegmentRange{{Segment: seg2, Off: 0, Len: 1 << 30}})
+		ack2 <- err
+	}()
+	select {
+	case <-hold2.Reached():
+	case err := <-ack2:
+		stub(t, "Acknowledge", err)
+		if err != nil {
+			var ns *journal.NoSpaceError
+			if errors.As(err, &ns) {
+				t.Fatalf("resumed Acknowledge was refused with NoSpace(%v), want the loss deferred", ns.Limit)
+			}
+			t.Fatalf("resumed Acknowledge returned %v before T's copy sync", err)
+		}
+		t.Fatal("resumed Acknowledge returned before T's copy sync")
+	case <-time.After(callWait):
+		t.Fatal("resumed Acknowledge never reached T's copy sync")
+	}
+	if retired(f, seg2) {
+		t.Fatalf("segment %d was unlinked before T's copy was synced on the resume", seg2)
+	}
+	var deferred bool
+	for _, l := range f.J.Stats().Losses {
+		if l.File == F && l.Extent == ext(5*mib, 64) && l.Reason == journal.LossAcknowledged && l.Deferred {
+			deferred = true
+		}
+	}
+	if !deferred {
+		t.Fatalf("the resumed Acknowledge published no deferred acknowledged loss for X: %+v", f.J.Stats().Losses)
+	}
+	if durableLossForX() {
+		t.Fatalf("a loss record for X reached durable storage before T's copy synced: %+v", rfc28ALossRecordsFor(t, f, F))
+	}
+	if err := f.Seam.Crash(); err != nil {
+		t.Fatalf("crash before the second copy sync: %v", err)
+	}
+	hold2.Release()
+	select {
+	case <-ack2:
+	case <-time.After(callWait):
+		t.Fatal("the interrupted resumed Acknowledge did not return after the crash")
+	}
+	f.Crash()
+
+	// The restart after the second crash never serves X where the truncate
+	// left zeros: the unread truncate still gates F until its loss lands.
+	h := f.Share(0)
+	buf := bytes.Repeat([]byte{sentinel}, 64)
+	_, _, _, _, err := h.ReadAt(t.Context(), F, 5*mib, buf)
+	stub(t, "ReadAt", err)
+	if !errors.Is(err, journal.ErrUnreadable) {
+		t.Fatalf("ReadAt(F, 5 MiB) after the second crash = %v, want ErrUnreadable while U is unread", err)
+	}
+	if bytes.Contains(buf, xBytes) {
+		t.Fatalf("ReadAt(F, 5 MiB) served X's bytes %x after the second crash", buf)
+	}
+
+	// Let the operation end before any share attaches: the resumed
+	// Acknowledge defers the loss, copies T with the loss record, and only
+	// then unlinks S.
+	if err := f.Detach(0); err != nil {
+		t.Fatalf("detach the share: %v", err)
+	}
+	f.Reopen()
+	f.WaitSpares()
 	res, err := f.J.Acknowledge(t.Context(), []journal.SegmentRange{{Segment: seg2, Off: 0, Len: 1 << 30}})
 	stub(t, "Acknowledge", err)
 	if err != nil {
-		var ns *journal.NoSpaceError
-		if errors.As(err, &ns) {
-			t.Errorf("Acknowledge before any share attaches was refused with NoSpace(%v), want the loss deferred", ns.Limit)
-		} else {
-			t.Fatalf("Acknowledge: %v", err)
-		}
+		t.Fatalf("Acknowledge to end the operation: %v", err)
 	}
 	if res.Unnamed {
 		t.Errorf("Acknowledge answered Unnamed over the named unread truncate: %+v", res)
 	}
-	var deferred bool
-	for _, l := range f.J.Stats().Losses {
-		if l.File == F && l.Extent == ext(5*mib, 64) && l.Reason == journal.LossAcknowledged {
-			deferred = deferred || l.Deferred
-		}
+	if !durableLossForX() {
+		t.Fatalf("no synced acknowledged loss record names X at 5 MiB after the operation ended: %+v", rfc28ALossRecordsFor(t, f, F))
 	}
-	if !deferred {
-		t.Errorf("Acknowledge published no deferred acknowledged loss for X at 5 MiB: %+v", f.J.Stats().Losses)
-	}
-	if f.J.Stats().LossGeneration == 0 {
-		t.Errorf("LossGeneration = 0 after X's dirty content was dropped, want it raised")
-	}
-	f.Faults.Clear()
 	rfc28ASegmentGone(t, f, seg2, "the acknowledged truncate's segment S was not unlinked")
-	// Crash after S is unlinked and let the journal reopen: X's record in T
-	// must never serve where the truncate left zeros.
-	if err := f.TryCrash(); err != nil {
-		t.Fatalf("crash after the acknowledgement: %v", err)
-	}
-	h := f.Share(0)
+	f.Faults.Clear()
+	h = f.Share(0)
+	wantExtentMissing(t, h, F, ext(5*mib, 64), "F at 5 MiB, never X")
 	r := read(t, h, F, 5*mib, 64)
 	if bytes.Contains(r.p, xBytes) {
-		t.Errorf("ReadAt(F, 5 MiB) served X %x after S was unlinked, want the truncate's zeros", r.p)
-	}
-	if len(r.missing) == 0 {
-		t.Errorf("ReadAt(F, 5 MiB) reported no missing extent after X was truncated away: bytes %x", r.p)
-	}
-	var named bool
-	for _, lr := range rfc28ALossRecordsFor(t, f, F) {
-		if lr.reason == 5 && lr.synced && lr.header.Offset == uint64(5*mib) {
-			named = true
-		}
-	}
-	if !named {
-		t.Errorf("no acknowledged loss record names X at 5 MiB: %+v", rfc28ALossRecordsFor(t, f, F))
+		t.Fatalf("ReadAt(F, 5 MiB) served X %x after the operation ended, want it lost", r.p)
 	}
 	wantBytes(t, h, K, 0, keepBytes)
 }
