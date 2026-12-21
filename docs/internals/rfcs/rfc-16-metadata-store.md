@@ -2976,6 +2976,9 @@ violation found by audit are `Error` with the entity ID. Each such event carries
     unless a read of its last attempt failed first, and not a conflict, a
     cancelled context or a transaction past the backend's limits; a call cut by
     its caller's deadline counts, since the store keeps no bound of its own.
+    Only FoundationDB ends a call at its caller's deadline, so there a store
+    that answers nothing shows as failures; an embedded store's call reads no
+    context, so a stalled commit or sync there ends no call and raises nothing.
     The format record is read only by `Open`, which refuses a store whose record
     cannot be read, so the node's `New` fails and no node serves over it
     ([RFC 23 §2.2](rfc-23-control-plane.md#2.2%20Start%20and%20stop), step 1):
