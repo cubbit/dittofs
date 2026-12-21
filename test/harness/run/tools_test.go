@@ -505,7 +505,7 @@ func TestImagesUseTheModuleToolchain(t *testing.T) {
 		return data
 	}
 	files := map[string][]byte{}
-	for _, f := range []string{"go.mod", "k8s/dittofs-operator/go.mod", "Dockerfile", "k8s/dittofs-operator/Dockerfile", "test/harness/docker/dev.Dockerfile"} {
+	for _, f := range []string{"go.mod", "k8s/dittofs-operator/go.mod", "Dockerfile", "Dockerfile.foundationdb", "k8s/dittofs-operator/Dockerfile", "test/harness/docker/dev.Dockerfile"} {
 		files[f] = read(f)
 	}
 	for _, d := range toolchainDrift(files) {
