@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"os"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
@@ -21,7 +20,6 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal"
-	"github.com/cubbit/dittofs/pkg/journal/journaltest"
 )
 
 // Bench-only probe of a COMMIT storm: many writers syncing different files
@@ -384,50 +382,11 @@ func stormRow(b *testing.B, n, streams int, files []journal.FileID) {
 // word.
 func stormOpen(b *testing.B, streams int, tr *stormTrace, joint bool) (*journal.Journal, jbJournal) {
 	b.Helper()
-	dir := filepath.Join(jbBase(b), "journal")
-	if err := os.Mkdir(dir, 0o700); err != nil {
-		b.Fatalf("bench: journal directory: %v", err)
-	}
-	var pool journaltest.SparesWait
-	opts := []journal.Option{
-		journal.WithClock(jbClock{origin: time.Now()}),
-		journal.WithSettings(journal.Settings{Streams: streams}),
-		journaltest.WithSparesReady(&pool),
-	}
+	var extra []journal.Option
 	if joint {
-		opts = append(opts, journal.WithTracer(tr.tracer))
+		extra = append(extra, journal.WithTracer(tr.tracer))
 	}
-	ctx := b.Context()
-	id, err := journal.Init(ctx, dir, jbInstall, opts...)
-	if err != nil {
-		b.Fatalf("bench: journal init: %v", err)
-	}
-	j, err := journal.Open(ctx, dir, journal.Version{}, id, nil, opts...)
-	if err != nil {
-		b.Fatalf("bench: journal open: %v", err)
-	}
-	b.Cleanup(func() { _ = j.Close() })
-	if err := j.SetVersionLimit(journal.Version{Counter: 1 << 62}); err != nil {
-		b.Fatalf("bench: version limit: %v", err)
-	}
-	deadline := time.Now().Add(30 * time.Minute)
-	want := int64(2*streams+2) * journaltest.SegmentCap
-	for {
-		st := j.Stats()
-		if st.Spares >= streams+1 && st.RepackReserveBytes >= journaltest.SegmentCap && st.UsedBytes >= want {
-			break
-		}
-		if time.Now().After(deadline) {
-			b.Fatalf("bench: the pool made %d of %d spares and reserve %d of %d bytes, footprint %d of %d",
-				st.Spares, streams+1, st.RepackReserveBytes, int64(journaltest.SegmentCap), st.UsedBytes, want)
-		}
-		time.Sleep(time.Millisecond)
-	}
-	h, err := j.Share(journaltest.Tag(0), 0, journal.Version{})
-	if err != nil {
-		b.Fatalf("bench: share: %v", err)
-	}
-	b.Cleanup(func() { _ = h.Close() })
+	_, j, h, pool := jbOpenSettings(b, journal.Settings{Streams: streams}, extra...)
 	return j, jbJournal{b: b, h: h, pool: pool, refused: new(atomic.Int64)}
 }
 

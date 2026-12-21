@@ -53,7 +53,7 @@ func jbOfferSizes(b *testing.B) (many, few jbOfferShape) {
 // the journal's configured capacity: zero keeps the settings' own.
 func jbOpenFull(b *testing.B, streams int, maxBytes int64) (dir string, j *journal.Journal, sink jbJournal) {
 	b.Helper()
-	return jbOpenCapped(b, streams, journaltest.SegmentCap, maxBytes)
+	return jbOpenSink(b, streams, journaltest.SegmentCap, maxBytes)
 }
 
 // jbOfferFile writes shape's extents to id and syncs them, leaving a held

@@ -52,7 +52,7 @@ func BenchmarkJ1_OverCapacity(b *testing.B) {
 		b.Fatalf("bench: span %d is not a multiple of the %d-byte block", span, jbCapacityBlock)
 	}
 
-	_, j, sink := jbOpenCapped(b, 1, segCap, cage)
+	_, j, sink := jbOpenSink(b, 1, segCap, cage)
 	id := sink.file(0)
 	through := journal.Version{Counter: 1 << 62}
 	p := make([]byte, jbCapacityBlock)
@@ -95,10 +95,11 @@ func BenchmarkJ1_OverCapacity(b *testing.B) {
 					}
 				case journal.LimitJournal:
 					journalRefusals++
-					if tries++; tries > jbCapacityReclaimTries {
+					tries++
+					if tries > jbCapacityReclaimTries {
 						st := j.Stats()
 						b.Fatalf("bench: write at %d still refused by the journal limit after %d reclaim attempts (used %d of %d bytes, %d spares, %d extents)",
-							off, tries-1, st.UsedBytes, st.MaxBytes, st.Spares, st.ExtentCount)
+							off, jbCapacityReclaimTries, st.UsedBytes, st.MaxBytes, st.Spares, st.ExtentCount)
 					}
 					rs := time.Now()
 					jbReclaimCapacity(b, j, sink.h, id, through, span, segCap, scratch)

@@ -17,12 +17,12 @@ import (
 // an active segment that stopped taking appends past its threshold.
 
 const (
-	jbSyncBoundPollPause     = time.Millisecond
-	jbSyncBoundBackstop      = 5 * journal.SyncBound
-	jbIdleSealBlock          = 1 << 20
-	jbIdleSealThreshold      = 16 << 20
-	jbIdleSealPollPause      = 10 * time.Millisecond
-	jbIdleSealBackstopFactor = 3
+	jbSyncBoundPollPause = time.Millisecond
+	jbSyncBoundBackstop  = 5 * journal.SyncBound
+	jbIdleSealBlock      = 1 << 20
+	jbIdleSealThreshold  = 16 << 20
+	jbIdleSealPollPause  = 10 * time.Millisecond
+	jbIdleSealBackstop   = 3 * journaltest.IdleSealAge
 )
 
 // syncBoundTrace records the duration of each sync the journal issues. The
@@ -153,12 +153,12 @@ func BenchmarkJ1_IdleSeal(b *testing.B) {
 			}
 		}
 		last := time.Now()
-		deadline := last.Add(jbIdleSealBackstopFactor * journaltest.IdleSealAge)
+		deadline := last.Add(jbIdleSealBackstop)
 		for j.Stats().Sealed <= before {
 			if time.Now().After(deadline) {
 				st := j.Stats()
 				b.Fatalf("bench: no segment sealed within %v after the last write (sealed %d, want above %d, segments %d)",
-					jbIdleSealBackstopFactor*journaltest.IdleSealAge, st.Sealed, before, st.Segments)
+					jbIdleSealBackstop, st.Sealed, before, st.Segments)
 			}
 			select {
 			case <-poll.C:
