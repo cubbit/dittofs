@@ -85,12 +85,12 @@ type fileEntry struct {
 	// most Workers to a pass, so 100k files of 4 KiB take 782 passes where, by
 	// bytes, one pass of 128 targets of 4 MiB holds them all. A pass cut at its
 	// limit, if it ends in the file's Done, zeroes the count, so the rest of a
-	// large file due by size waits, short of pressure or new writes, until its
-	// oldest dirty write reaches max_age. The count is an estimate too: an
-	// overwrite counts twice, a truncate or deallocation does not lower it, and
-	// a clone's copies or a write replayed after a restart are not counted.
-	// Replace it with a per-file dirty-bytes figure from the journal before
-	// offload is on by default.
+	// large file due by size waits, short of pressure or a full block target of
+	// new writes, until its oldest dirty write reaches max_age. The count is an
+	// estimate too: an overwrite counts twice, a truncate or deallocation does
+	// not lower it, and a clone's copies or a write replayed after a restart are
+	// not counted. Replace it with a per-file dirty-bytes figure from the
+	// journal before offload is on by default.
 	stagedBytes int64
 }
 

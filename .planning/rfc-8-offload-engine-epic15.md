@@ -424,14 +424,14 @@ other row has a test here.
   `DirtyFiles`' zero oldest-write time makes every rebuilt file due at once. Overwrites count twice,
   so a file can be offered before its dirty bytes truly reach the target: an early offer, never a
   lost one (RFC 8 §3.2). The count goes with the file state's entry, which is dropped about
-  `existence_age` after the file's oldest uncommitted write, or at once on an fsync: a file staging
-  less than a block target between commits is never due by size, and since that is far sooner than
-  `max_age`, a file due by age has almost always lost its count, and `offloadDue` packs it as a
-  whole block target, so small files due by age gather at most `upload_workers` to a pass. A
-  `ponytail:` at the count names both ceilings and the upgrade, a per-file dirty-bytes figure from
-  the journal, which must land before offload is on by default (#8555 tracks it). Deferred to that
-  upgrade rather than built here: a per-file figure the journal does not have yet is an RFC 1 change
-  for a policy input. Prior art: none found.
+  `existence_age` after the file's oldest uncommitted write, or at once on an fsync or another
+  file's group commit, far sooner than `max_age`. So a file staging less than a block target between
+  commits is never due by size, only by `max_age` or pressure; and a file due by age has almost
+  always lost its count, so `offloadDue` packs it as a whole block target and small files due by age
+  gather at most `upload_workers` to a pass. A `ponytail:` at the count names both ceilings and the
+  upgrade, a per-file dirty-bytes figure from the journal, which must land before offload is on by
+  default (#8555 tracks it). Deferred to that upgrade rather than built here: a per-file figure the
+  journal does not have yet is an RFC 1 change for a policy input. Prior art: none found.
 - **D14, `offload` keeps its own `Stats`; the engine copies them with epic 16.** `offload/` cannot
   import the engine, so its counters, the pipeline's series of RFC 8 §14 and the `carver_` series per
   namespace (RFC 2 §2.3), live in an `offload.Stats` value that `Run` adds to, under one mutex per
