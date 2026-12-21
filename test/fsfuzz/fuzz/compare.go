@@ -34,6 +34,7 @@ type comparer struct {
 	cached     bool // the drawn mount options let the client cache attributes
 	fold       bool // names compare without case (SMB; NFS exports ext4, case-sensitive)
 	noFollow   bool // the mount carries nosymfollow (NFS): no path resolution follows a link
+	nfs        bool // NFS leaves a directory's size to the server's allocation
 	res        *sd.Resolver
 	prev       [2]map[string]int64  // side -> "path|field" -> last value, in 100 ns units
 	ino        [2]map[string]uint64 // side -> path -> inode
@@ -51,6 +52,7 @@ func newComparer(proto, profile string, res *sd.Resolver, opts ...map[string]str
 		ownerBits:  proto == "nfs" || profile == "posix",
 		fold:       proto != "nfs",
 		noFollow:   proto == "nfs",
+		nfs:        proto == "nfs",
 		res:        res,
 		prev:       [2]map[string]int64{{}, {}},
 		ino:        [2]map[string]uint64{{}, {}},
@@ -855,7 +857,21 @@ func (c *comparer) compareStat(s Step, path string, r, d *StatOut) (*Divergence,
 	// The object's type narrows a field's signature: a directory's size
 	// and a file's are different situations.
 	if r.Size != d.Size {
-		return classed(s, "size", r.Type, fmt.Sprint(r.Size), fmt.Sprint(d.Size)), nil
+		// decision: on NFS a directory's size is the server's allocation (ext4 via
+		// knfsd reports its directory block, DittoFS 0) and POSIX leaves it
+		// unspecified, so a difference is a note and the remaining attributes are
+		// still compared. A known entry would skip nlink, perm, owner and times on
+		// every directory look, and the sweep always looks at one. SMB stays exact;
+		// the knfsd reference control is relaxed too: it compares two ext4
+		// exports, where a directory size difference would show a fixture problem
+		// and stays visible as a note in the report. Overturn if a client or
+		// DittoFS behaviour shows a directory's size carries meaning that must be
+		// compared.
+		if c.nfs && r.Type == "dir" {
+			notes = append(notes, fmt.Sprintf("size: ref %d, dut %d (directory, allocation-dependent)", r.Size, d.Size))
+		} else {
+			return classed(s, "size", r.Type, fmt.Sprint(r.Size), fmt.Sprint(d.Size)), nil
+		}
 	}
 	if r.Nlink != d.Nlink {
 		return classed(s, "nlink", r.Type, fmt.Sprint(r.Nlink), fmt.Sprint(d.Nlink)), nil

@@ -1218,25 +1218,26 @@ suites:
         timeout: { test: 20m, cell: 25m }
       nfs:
         # decision: 200 rounds. Three hosted-runner samples with the size:dir
-        # and other observed divergences accepted by a local known file
-        # (pending #8090) had 200-round cells of 11m32s, 11m43s and 12m2s
-        # (3.12-3.29 s a round, ~5% spread), inside the 10-15 minute budget;
-        # re-size from dt history if the plan mix shifts.
-        # --stop ends the block at the first untriaged divergence; until #8090
-        # records the size:dir and other observed divergences it stops within
-        # its first few rounds. The namespaced client gives the reference its
-        # own rpcbind
-        # and statd beside the DittoFS share, which registers on the host's
-        # rpcbind.
+        # and other observed divergences accepted by a local known file had
+        # 200-round cells of 11m32s, 11m43s and 12m2s (3.12-3.29 s a round,
+        # ~5% spread), inside the 10-15 minute budget; re-size from dt history
+        # if the plan mix shifts.
+        # --stop ends the block at the first untriaged divergence; the observed
+        # directory-size, symlink-size and flock divergences are handled by the
+        # comparer and known-nfs.yaml. The namespaced client gives the reference
+        # its own rpcbind and statd beside the DittoFS share, which registers on
+        # the host's rpcbind.
         # decision: stays on --gen 5 (NFSv3) until the generator 6 timing run
         # fits the nightly budget; generator 6 then draws the version per
         # epoch on a v3 base (DESIGN §5.1).
         # decision: the reference knfsd mounts its nfsd filesystem again inside
         # the client's network namespace, so it exports and listens there
         # rather than on the host's stack.
-        # decision: starts non-blocking while known-nfs.yaml is untriaged;
-        # divergences are triaged under #8090. The explicit --known path makes a
-        # missing file fail instead of loading empty.
+        # decision: starts non-blocking; the observed divergences are recorded
+        # in the comparer and known-nfs.yaml, and new ones are triaged under
+        # #8090. Make it blocking after a few nightlies have run it green. The
+        # explicit --known path makes a missing file fail instead of loading
+        # empty.
         # A timed-out run receives SIGINT when dt runs as a user, which
         # fsfuzz's signal handler uses to tear down the NFS fixture in this
         # namespace before exiting; when dt runs as root it is killed and the
