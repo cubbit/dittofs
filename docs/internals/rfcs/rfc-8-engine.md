@@ -1693,11 +1693,17 @@ after a loss, each client resends its recent unstable writes once.
   ([RFC 7 §9.5](rfc-7-namespace-metadata.md#9.5%20An%20explicit%20time%20outlives%20the%20writes%20staged%20before%20it)), before an owner or group change ([RFC 17 §5.5](rfc-17-vfs.md#5.5%20Size%20changes)), and behind a snapshot cut's closed gate.
   A truncate up commits nothing first: it is staged after the file's pending
   writes and commits with them ([§8](#8.%20Truncate%2C%20deallocate%20and%20release)).
-  A file's age runs from the staging of its oldest uncommitted write, which is no
+  A file's age runs from the staging of its oldest uncommitted operation, which is no
   later than that sync. A file a group commit cannot take, held behind a removal's
   phase 1 or behind step 3's re-apply ([§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)), starts its age again when it goes
-  back on the due set. A group commit is due by age when it takes any file whose
-  age has reached the existence age, however it started. It takes every file staged
+  back on the due set. A file a group commit takes only up to its synced records
+  ([§5.2](#5.2%20Group%20commit%20is%20bounded%2C%20and%20retries%20only%20the%20files%20that%20conflict)) goes back on the due set keeping the age of its oldest uncommitted
+  operation, so it can come due again sooner than one existence age later.
+  A group commit is due by age when it starts with a file not asked for now whose
+  age has reached the existence age, even if a file asked for now also started it.
+  A file asked for now, a failed file's retry included, does not make it due by
+  age, even when its age has reached the existence age, and nor does a file that
+  turns due by age after the group commit started. It takes every file staged
   at or before the moment it starts, except those backed off or held ([§5.2](#5.2%20Group%20commit%20is%20bounded%2C%20and%20retries%20only%20the%20files%20that%20conflict)).
   The **existence interval** bounds group commits due by age, per journal. The start
   of a group commit due by age opens one. It lasts one existence age. It slides: the
@@ -1980,7 +1986,7 @@ older content served as newer.
   commits each other file it takes only up to its first record no completed sync covers yet, that record excluded (`Unsynced`,
   [RFC 1 §3.7](rfc-1-journal.md#3.7%20State%20introspection)), and leaves out a file whose `Owed` is set (RFC 1 §3.7).
   A stability point that starts a group commit waits only for the syncs of the files asked for now.
-  A group commit that a file due by `existence_age` starts takes every file staged at or before its start and not backed off, synced or not.
+  A group commit that a file due by `existence_age` starts takes every file staged at or before its start and not backed off or held, synced or not.
   Such group commits number at most one per journal per existence interval, apart from retries ([§5.1](#5.1%20Commit%20is%20answered%20by%20the%20journal)).
 - One transaction of each group commit also records the journal's sync marks
   (`Stats.SyncMarks`, [RFC 1 §3.7](rfc-1-journal.md#3.7%20State%20introspection)), read after the batches' sync: one key per append
