@@ -949,6 +949,11 @@ func rebuildIndex(ctx context.Context, rd *reader, identity core.JournalID, own 
 		if rec.File == (core.FileID{}) || rec.Tag == 0 {
 			continue
 		}
+		// A loss record of a forgotten record keeps the file's failure owed
+		// but claims no tag or range for the forgotten generation.
+		if cut, ok := ks.forget[rec.Tag]; ok && rec.Named < cut {
+			continue
+		}
 		if nerr := b.Note(rec.Tag, rec.File, rec.Seg, uint32(rec.Loc.Off),
 			core.Extent{Off: rec.Ext.Off, Len: rec.Ext.Len}, rec.Pair); nerr != nil {
 			return rebuilt{}, kindResults{}, tails{}, nerr

@@ -283,6 +283,43 @@ func TestRunKeepsTheTagOfALossRecord(t *testing.T) {
 	}
 }
 
+// TestRunNotesALossRecordOnlyForTheCurrentTagGeneration: a loss record of a
+// record below a forget claims no tag or range for the forgotten generation,
+// while a loss record naming a record above the forget keeps them.
+func TestRunNotesALossRecordOnlyForTheCurrentTagGeneration(t *testing.T) {
+	for _, c := range []struct {
+		name        string
+		write, loss uint64
+		wantOwner   bool
+	}{
+		{"below the forget", 11, 13, false},
+		{"above the forget", 13, 14, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRig(t)
+			r.writeFormat()
+			file := kindsFile(1)
+			r.plantSeg(1, buildSeg(1, writeRec(c.write, 5, 0, 64)))
+			r.plantSeg(2, buildSeg(2, forgetRec(7, 12), plantLossRec(file, c.write, c.loss, 201, 0, 64, 1<<8)))
+
+			st := kindsRun(t, r)
+
+			tag, ok := st.Rebuilt.Index.Owner(file)
+			if ok != c.wantOwner {
+				t.Fatalf("Owner of the loss-named file = %d, %v, want owner present %v", tag, ok, c.wantOwner)
+			}
+			if c.wantOwner && tag != 7 {
+				t.Fatalf("Owner of the loss-named file = %d, want 7", tag)
+			}
+			if !c.wantOwner {
+				if got := st.Rebuilt.Index.DropRanges(); got != 0 {
+					t.Fatalf("DropRanges after the forgotten loss record = %d, want 0", got)
+				}
+			}
+		})
+	}
+}
+
 // TestRunForgetsTheTagOfAWithheldForgottenRecord: a record withheld by a
 // forget of its tag claims no tag or range for it.
 func TestRunForgetsTheTagOfAWithheldForgottenRecord(t *testing.T) {
