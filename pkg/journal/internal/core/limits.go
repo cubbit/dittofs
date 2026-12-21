@@ -6,7 +6,9 @@ import "time"
 // and not part of the public API, so changing one breaks no caller.
 //
 // decision: each is the value the journal's design proposes; changing one
-// changes the implementation, not a deployment.
+// changes the implementation, not a deployment. SegmentCap, SyncBound and
+// IdleSealAge are exercised by the journal benchmarks; OfferPins, JournalPins,
+// FloorBuckets and ProbeInterval are not yet measured.
 const (
 	// SegmentCap is the size of a segment, in bytes.
 	//

@@ -271,11 +271,13 @@ All of RFC 1 §9.6's method rows are carried by built rows: create and overwrite
 apart by the overwrite rows, with the create rows drawing each block once (the Notes above);
 the index sizes between 10^3 and 10^6 by J3's point per decade at the full sizes; the 256 MiB
 mixed stream of RFC 1 §9.6's J1 by the mixed case, which streams it as the RFC sets it, rolls
-beside the small writer included; submission and completion latency apart by
-`p99-complete-µs` on every sync row and on `BenchmarkJ1_OverCapacity`, with the RFC method
-defining the two; the rate after the device's write cache by `MB/s-after-cache` on the
-large-file row and its raw twin; and more data than the journal holds by
-`BenchmarkJ1_OverCapacity`. The cold-page write rows, the clean-Sync row, the multi-stream
+beside the small writer included; submission and completion latency apart by `p99-complete-µs` on the sync rows and on
+`BenchmarkJ1_OverCapacity`: the one-writer-per-stream rows time each writer's own record,
+while the shared-stream rows include the segment's group commit (the Notes above); the
+rate after the device's write cache by `MB/s-after-cache` on the large-file row and its raw
+twin — J5's short reclaim-under-load burst is not a sustained stream and reports none; and
+more data than the journal holds by `BenchmarkJ1_OverCapacity`. The cold-page write rows,
+the clean-Sync row, the multi-stream
 random and overwrite rows, the copy-excluded `WriteAt` p99 rows, the `Stats` rows, the
 sync-bound row and the idle-seal row are built in the same bench set and selected by the
 scheduled runs.
@@ -287,7 +289,7 @@ twice-weekly fulls accumulate the segment-cap trend, and the decisions are recor
 table below. The comparison is by hand for now: the runs' ten count medians and this doc
 carry what each table holds.
 
-Today's values, from `pkg/journal/internal/core/limits.go` and `config.go`:
+Today's values, from `pkg/journal/internal/core/limits.go`, `config.go` and `open.go`:
 
 | Constant | Today's value | Where |
 | --- | --- | --- |
@@ -411,8 +413,8 @@ them accumulate the trend, read below as medians of each run's ten counts:
 | Constant | Today | Decision | Evidence |
 | --- | --- | --- | --- |
 | Segment cap | 256 MiB | **keep** | The scheduled fulls' large-file trend above: the Dec 15 and Dec 18 fulls run 852 and 874 MB/s against raw twins of 867 and 893 (98% of the twin), with 1.0 and 0.5 spare refusals per 30 GiB stream — half to one per ~120 rolls, 0.003% of the 30,720 calls, so the waited p99 (403.9 / 403.2 µs) still rounds the plain p99 (400.4 / 400.0 µs) and `spare-wait-ms/iter` is the figure that sees the waits: 33.1 and 1.2 ms per iteration. The earlier fulls had 0 refusals but ran at 36–61% of the twin before the December seal and spare changes; no run shows the 256 MiB cap's rolls or spares holding the stream back, so a smaller cap's more frequent rolls or a larger cap's costlier spares are not indicated. |
-| Sync bound | 1 s | **keep** | `BenchmarkJ1_SyncBound` on the reference host (full scale, ten counts, 2026-12-21, commit `ebfe8bc`): a 1 MiB write with no `Sync` named was unsynced at `WriteAt` return and durable 1019.5 ms later (`durable-wait-ms`), with the timer-issued sync itself taking 19.34 ms (`timer-sync-ms`), one timer sync per iteration. The bound holds and its flush is a small fraction of the bound; a per-share sync-on-request mode is not indicated. |
-| Idle seal | 30 s, 16 MiB | **keep** | `BenchmarkJ1_IdleSeal` on the reference host (full scale, ten counts, 2026-12-21, commit `ebfe8bc`): a 17 MiB active segment with no appends sealed 30028 ms after its last write (`idle-seal-ms`), one sealed segment per iteration, with no seal before the age. The row shows the idle seal firing at its age with one seal per idle tail; RFC 28 §3.1's costs (J6's open scan and a trickle workload's footer writes) remain the overturn conditions. |
+| Sync bound | 1 s | **keep** | `BenchmarkJ1_SyncBound` on the reference host (full scale, ten counts, 2026-12-21, commit `ebfe8bc`): a 1 MiB write with no `Sync` named was unsynced at `WriteAt` return and durable 1019.5 ms later (`durable-wait-ms`), with the timer-issued sync itself taking 19.34 ms (`timer-sync-ms`), one timer sync per iteration. Kept: the row confirms the mechanism and measures the timer sync's cost; the condition that would overturn it (a writer that never calls `Sync` showing the timer flush costing real throughput, RFC 1 §5.2) is still not measured. |
+| Idle seal | 30 s, 16 MiB | **keep** | `BenchmarkJ1_IdleSeal` on the reference host (full scale, ten counts, 2026-12-21, commit `ebfe8bc`): a 17 MiB active segment with no appends sealed 30028 ms after its last write (`idle-seal-ms`), one sealed segment per iteration. Kept: the row confirms the mechanism at its age; the trade that would overturn it (RFC 28 §5: recovery time at open and a trickle workload's footer writes) is still not measured. |
 
 J1 across stream counts — a by-hand run of 2026-11-28, ten counts of
 `BenchmarkJ1_WriteSequentialStreams1/4/16`, `RawSequentialOneFile` and `RawSequential` only,
