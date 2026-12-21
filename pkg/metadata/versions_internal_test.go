@@ -280,8 +280,9 @@ func TestExistenceVersionsPastSizeAndUnfinishedRemoval(t *testing.T) {
 
 // Over each piece the highest version among the records covering it wins,
 // whichever started last: a lower overwrite record starting inside a higher
-// live ref does not take its piece, and two higher records that ended before
-// a piece both leave the sweep before it reads the ref under them.
+// live ref does not take its piece, and once the top record ends, every
+// record ended under it leaves the sweep too, so a piece past them reads the
+// ref under them.
 func TestVersionRunsTakesTheHighestCoveringRecord(t *testing.T) {
 	const kib = 1 << 10
 	v := entity.VersionOf
@@ -289,6 +290,7 @@ func TestVersionRunsTakesTheHighestCoveringRecord(t *testing.T) {
 	ovs := []overwrite{
 		{Extent: entity.ExtentOf(16*kib, 32*kib), Version: v(12)},
 		{Extent: entity.ExtentOf(16*kib, 48*kib), Version: v(11)},
+		{Extent: entity.ExtentOf(20*kib, 24*kib), Version: v(10)}, // ends under v11 and v12
 		{Extent: entity.ExtentOf(64*kib, 96*kib), Version: v(7)},
 	}
 	got := versionRuns(entity.ExtentOf(0, 128*kib), nil, refs, ovs, nil, entity.JournalVersion{}, 0)

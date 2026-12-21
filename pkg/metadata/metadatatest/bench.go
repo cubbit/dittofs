@@ -344,17 +344,17 @@ func benchRename(b *testing.B, open Opener, n int) {
 	l.report(b)
 }
 
-// benchPer is the one-MiB chunks of each block a benchmark commits.
-const benchPer = 64
+const (
+	benchPer = 64      // the chunks of each block a benchmark commits
+	benchMiB = 1 << 20 // each chunk's bytes
+	// seqAt is where a benchmark block's name or chunk hash carries its
+	// sequence: its low 8 bytes, a big-endian uint64.
+	seqAt = len(entity.BlockName{}) - 8
+)
 
-// seqAt is where a benchmark block's name or chunk hash carries its
-// sequence: its low 8 bytes.
-const seqAt = len(entity.BlockName{}) - 8
-
-// commitBlock commits block seq of benchPer one-MiB chunks into file, its
+// commitBlock commits block seq of benchPer chunks into file, its
 // refs from base at version v.
 func (f *bfs) commitBlock(b *testing.B, nsID entity.NamespaceID, file entity.FileID, seq uint64, base int64, v entity.JournalVersion) {
-	const mib = 1 << 20
 	ctx := context.Background()
 	var name entity.BlockName
 	binary.BigEndian.PutUint64(name[seqAt:], seq)
@@ -363,13 +363,13 @@ func (f *bfs) commitBlock(b *testing.B, nsID entity.NamespaceID, file entity.Fil
 	for i := range benchPer {
 		var hash entity.ChunkHash
 		binary.BigEndian.PutUint64(hash[seqAt:], seq*benchPer+uint64(i))
-		chunks[i] = metadata.ChunkAt{Hash: hash, Position: int64(i) * mib, Length: mib}
-		refs[i] = entity.ChunkRef{Offset: base + int64(i)*mib, Length: mib, Chunk: hash, Oldest: v, Newest: v}
+		chunks[i] = metadata.ChunkAt{Hash: hash, Position: int64(i) * benchMiB, Length: benchMiB}
+		refs[i] = entity.ChunkRef{Offset: base + int64(i)*benchMiB, Length: benchMiB, Chunk: hash, Oldest: v, Newest: v}
 	}
 	if err := f.s.Content().Intend(ctx, nsID, name, metadata.Intent{Domain: metadata.DomainShard}); err != nil {
 		b.Fatal(err)
 	}
-	if _, err := f.s.Content().Commit(ctx, metadata.BlockCommit{Namespace: nsID, Name: name, Size: benchPer * mib, Chunks: chunks,
+	if _, err := f.s.Content().Commit(ctx, metadata.BlockCommit{Namespace: nsID, Name: name, Size: benchPer * benchMiB, Chunks: chunks,
 		Files: []metadata.FileCommit{{Share: f.share.ID, File: file, Refs: refs}}}); err != nil {
 		b.Fatal(err)
 	}
@@ -383,20 +383,19 @@ func benchOffload(b *testing.B, open Opener, n int) {
 	h := f.fill(b, f.root, 1)[0]
 	_, file, _ := h.Parse()
 	nsID := shareNamespace(b, f.s, f.share.ID)
-	const mib = 1 << 20
 	seq := uint64(0)
 	commit := func(round int, base int64) {
 		seq++
 		f.commitBlock(b, nsID, file, seq, base, entity.VersionOf(uint64(round)+1))
 	}
 	for i := 0; i < n; i += benchPer {
-		commit(0, int64(i)*mib)
+		commit(0, int64(i)*benchMiB)
 	}
 	var l latencies
 	f.c.Take()
 	b.ResetTimer()
 	for i := range b.N {
-		base := int64((i*benchPer)%max(n, benchPer)) * mib
+		base := int64((i*benchPer)%max(n, benchPer)) * benchMiB
 		timed(&l, func() { commit(i+1, base) })
 	}
 	b.StopTimer()
@@ -414,9 +413,8 @@ func benchVersions(b *testing.B, open Opener, n int) {
 	_, file, _ := h.Parse()
 	ctx := context.Background()
 	nsID := shareNamespace(b, f.s, f.share.ID)
-	const mib = 1 << 20
 	blocks := (n + benchPer - 1) / benchPer
-	size := int64(blocks) * benchPer * mib
+	size := int64(blocks) * benchPer * benchMiB
 	v := entity.VersionOf(1)
 	failed, err := f.s.Existence().Commit(ctx, []metadata.PendingExistence{{Share: f.share.ID, File: file,
 		Ops: []metadata.PendingOp{{Kind: metadata.OpWrite, Version: v, Extent: entity.ExtentOf(0, size)}}}}, nil)
@@ -427,7 +425,7 @@ func benchVersions(b *testing.B, open Opener, n int) {
 		b.Fatal(err)
 	}
 	for i := range blocks {
-		f.commitBlock(b, nsID, file, uint64(i)+1, int64(i)*benchPer*mib, v)
+		f.commitBlock(b, nsID, file, uint64(i)+1, int64(i)*benchPer*benchMiB, v)
 	}
 	var l latencies
 	f.c.Take()
