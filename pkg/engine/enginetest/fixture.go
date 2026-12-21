@@ -447,8 +447,9 @@ func (f *Fixture) FailReadsAfterOpen(segments ...string) {
 // FailReads makes every read of the named segments fail with the device's EIO
 // from now until HealReads, in the running journal as well as in a later open.
 // Each call replaces the segments an earlier one named.
-func (f *Fixture) FailReads(segments ...string) {
+func (f *Fixture) FailReads(segment string, more ...string) {
 	f.t.Helper()
+	segments := append([]string{segment}, more...)
 	f.FailReadsAfterOpen(segments...)
 	if err := f.watch.rules(readFaults(segments)...); err != nil {
 		f.t.Fatalf("fixture: schedule a read failure: %v", err)

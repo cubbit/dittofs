@@ -32,6 +32,10 @@ var _ remote.Store = (*Wrapper)(nil)
 // Wrap returns a wrapper around s that passes every call through.
 func Wrap(s *Store) *Wrapper { return &Wrapper{s: s} }
 
+// Load is the wrapped store's record of the calls that reached it; a call the
+// wrapper refuses never reaches the store, so it is not in the record.
+func (w *Wrapper) Load() Load { return w.s.Load() }
+
 // SetReadOnly turns the read-only namespace on or off, from the next call on.
 func (w *Wrapper) SetReadOnly(on bool) { w.readOnly.Store(on) }
 
