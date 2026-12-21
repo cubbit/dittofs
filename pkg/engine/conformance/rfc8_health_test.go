@@ -300,7 +300,9 @@ func TestRFC8B_JournalRangeUnreadableWhileServing(t *testing.T) {
 		t.Fatalf("journal Sync of the extent above applied: %v", err)
 	}
 	f.FailReads(f.SegmentHolding(above))
-	_, _ = f.E.Read(t.Context(), f.Share.ID, id, aboveOff, make([]byte, healthFile)) // the access that finds the record unread
+	if _, err := f.E.Read(t.Context(), f.Share.ID, id, aboveOff, make([]byte, healthFile)); !errors.Is(err, vfserr.ErrIO) {
+		t.Fatalf("read of the extent above applied with its segment failing: err %v, want ErrIO, the access that finds its record unread", err)
+	}
 
 	if n, err := f.E.Read(t.Context(), f.Share.ID, id, remoteOff, make([]byte, healthFile)); !errors.Is(err, vfserr.ErrIO) || n != 0 {
 		t.Errorf("read of the offloaded extent of a file unread whole: got n=%d err=%v, want 0 bytes and ErrIO, never the remote store's bytes", n, err)
