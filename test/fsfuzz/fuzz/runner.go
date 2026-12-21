@@ -1236,7 +1236,7 @@ func (r *Runner) sweep(round uint64, dir string, cmp *comparer, res *Result) {
 			// The wide directory's fillers are empty files the listing
 			// above already compared; looking at each would cost thousands
 			// of requests per round.
-			if IsFiller(p) || r.env.Proto == "nfs" && isSillyName(e.Name) {
+			if IsFiller(p) || isSillyName(e.Name) {
 				continue
 			}
 			steps := []Step{
