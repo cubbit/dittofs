@@ -119,8 +119,7 @@ func (s dirState) ownDue(at time.Duration) effect {
 // decision: a direction turned by shared evidence that a failed probeOwn
 // marks as its own takes that probe's error as its cause, keeping n and the
 // backoff: a store an outage turned that its own prefix then refuses for
-// quota reports the quota refusal, not the outage, while its re-admission is
-// not delayed. A direction already its own keeps the cause that turned it.
+// quota reports the quota refusal, not the outage, while n is not raised. A direction already its own keeps the cause that turned it.
 // Raise n too if a store's re-admissions after such a refusal are seen to
 // fail again at once.
 //
@@ -231,7 +230,7 @@ func turn(s dirState, cause error, own bool, now time.Duration) (dirState, effec
 // an outage only transfers see.
 func readmit(s dirState, now time.Duration) (dirState, effect) {
 	s.unhealthy, s.byWindow, s.cause = false, false, nil
-	s.readmitted, s.run = now, 0
+	s.readmitted = now
 
 	return s, effect{turnedHealthy: true}
 }
