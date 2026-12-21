@@ -11,6 +11,94 @@ import (
 	"github.com/cubbit/dittofs/test/harness/report"
 )
 
+// Nightly checks appear in the score thread, with their failure detail read
+// from the failed cell's log and a fallback to its note when the log is missing.
+func TestScoreNightlyChecks(t *testing.T) {
+	results := filepath.Join(t.TempDir(), "results")
+	deadcodeLog := "deadcode: new finding(s) not in test/deadcode/baseline.txt:\n" +
+		"example.com/x/pkg\tDead\n" +
+		"deadcode: wire or delete new findings; run dt deadcode --update only for stale entries\n"
+	lintLog := "g115: a baseline rule matches nothing: update it\n"
+	run := report.Run{Name: "20261220T040000Z-nightly", Cells: []report.Cell{
+		{Name: "pjdfstest/badger/3", Result: report.Passed, Tests: []report.Test{{Name: "p", Status: report.Passed}}},
+		{Name: "deadcode", Result: report.Failed, Log: "logs/deadcode.log", Note: "`dt deadcode` exited 1"},
+		{Name: "lint-extra", Result: report.Failed, Log: "logs/lint-extra.log", Note: "`test/lint-extra/g115.sh` exited 1"},
+	}}
+	dir := filepath.Join(results, run.Name)
+	if err := run.Write(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "logs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "logs", "deadcode.log"), []byte(deadcodeLog), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "logs", "lint-extra.log"), []byte(lintLog), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	execScore := func(args ...string) (string, string, error) {
+		var out, errOut bytes.Buffer
+		root := newRoot(&out)
+		root.SetErr(&errOut)
+		root.SetArgs(append(args, "--results", results))
+		err := root.Execute()
+		return out.String(), errOut.String(), err
+	}
+	out, errOut, err := execScore("score", run.Name, "--planned", "deadcode,lint-extra,pjdfstest/badger/3",
+		"--format", "slack-thread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out == "" {
+		t.Fatalf("empty output, stderr: %s", errOut)
+	}
+	var thread struct {
+		Title  string `json:"title"`
+		Text   string `json:"text"`
+		Blocks []struct {
+			Text *struct {
+				Text string `json:"text"`
+			} `json:"text"`
+		} `json:"blocks"`
+	}
+	if err := json.Unmarshal([]byte(out), &thread); err != nil {
+		t.Fatalf("slack-thread JSON: %v\n%s", err, out)
+	}
+	if !strings.Contains(thread.Title, "checks: deadcode failed, lint-extra failed") {
+		t.Errorf("title = %q, want failed checks suffix", thread.Title)
+	}
+	for _, want := range []string{
+		":x: deadcode: failed (1 new finding)",
+		":x: lint-extra: failed (stale baseline rule)",
+	} {
+		if !strings.Contains(thread.Text, want) {
+			t.Errorf("text lacks %q:\n%s", want, thread.Text)
+		}
+		found := false
+		for _, bl := range thread.Blocks {
+			if bl.Text != nil && strings.Contains(bl.Text.Text, want) {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("blocks lack %q: %+v", want, thread.Blocks)
+		}
+	}
+
+	// A missing log falls back to the cell's note without failing dt score.
+	if err := os.Remove(filepath.Join(dir, "logs", "lint-extra.log")); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err = execScore("score", run.Name, "--format", "slack")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, ":x: lint-extra: failed (`test/lint-extra/g115.sh` exited 1)") {
+		t.Errorf("missing log fallback missing:\n%s", out)
+	}
+}
+
 // dt score reads the latest run, or the runs named, scores their conformance
 // cells, and compares them with --previous; several runs merge by cell. A
 // format it doesn't write is an error, and no run at all is a note and no
