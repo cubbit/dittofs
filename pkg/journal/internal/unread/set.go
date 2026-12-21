@@ -9,6 +9,7 @@ import (
 	"sort"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
@@ -75,6 +76,10 @@ type Ref struct {
 	Record  format.Kind
 	Seq     core.Seq
 	Version core.Version
+	// Tried is the journal clock's Elapsed when the range was marked unread
+	// or last handed out by Due: the time its next periodic re-read counts
+	// from. The set stamps it; a caller's value is ignored.
+	Tried time.Duration
 }
 
 // Set holds the journal's records whose bytes no read attempt returned,
@@ -94,10 +99,13 @@ type Ref struct {
 // again, leave the range unread and its segment suspect after a read
 // returned bytes, until the next access clears it. The set relies on its
 // caller never retiring a segment while a read of it is in flight and on
-// the next access following a concurrent failure. Upgrade to a mark
-// conditional on the segment still being live and on nothing having
-// cleared the range since the read started, once a caller exists that
-// retires or races on one.
+// the next access following a concurrent failure. The re-read worker has
+// the same window: its read clears a range on bytes alone and it marks the
+// range again when they do not verify, so an Acknowledge or a retire landing
+// between the two brings the range back until the next pass prunes it.
+// Upgrade to a mark conditional on the segment still being live and on
+// nothing having cleared the range since the read started, once a caller
+// exists that retires or races on one.
 type Set struct {
 	// decision: mu is a leaf: every critical section is map and counter
 	// work, and the read a Try makes runs with it released.
@@ -126,17 +134,21 @@ type Set struct {
 	holds   map[core.SegmentID]int
 	suspect atomic.Int64
 	clk     core.Clock
+	// suspected receives, without blocking, each time a segment becomes
+	// suspect, so a worker idle while nothing is unread wakes.
+	suspected chan struct{}
 }
 
 // New returns an empty set reading the journal's clock.
 func New(clk core.Clock) *Set {
 	return &Set{
-		entries: map[core.SegmentID]map[int64]Ref{},
-		files:   map[core.FileID]int{},
-		tags:    map[core.ShareTag]int{},
-		pending: map[core.FileID]bool{},
-		holds:   map[core.SegmentID]int{},
-		clk:     clk,
+		entries:   map[core.SegmentID]map[int64]Ref{},
+		files:     map[core.FileID]int{},
+		tags:      map[core.ShareTag]int{},
+		pending:   map[core.FileID]bool{},
+		holds:     map[core.SegmentID]int{},
+		clk:       clk,
+		suspected: make(chan struct{}, 1),
 	}
 }
 
@@ -429,6 +441,84 @@ func (s *Set) PruneDead(seg core.SegmentID, offs []int64) {
 	}
 }
 
+// Due returns every unread range whose last try is at least every before
+// now, stamping each as tried at now, so a periodic re-read reads a range
+// once per period whatever else reads it. next is Next's answer once the
+// ranges handed out are stamped.
+//
+// ponytail: Due and Next each walk the whole set under the mutex, about
+// three walks a re-read pass, which a set of a few unread ranges never
+// notices. Upgrade to a heap of ranges by due time once a profile shows a
+// pass holding the mutex against reads.
+func (s *Set) Due(now, every time.Duration) (due []Ref, next time.Duration) {
+	if s.suspect.Load() == 0 {
+		return nil, now + every
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, offs := range s.entries {
+		for off, ref := range offs {
+			if ref.Verified || ref.Tried+every > now {
+				continue
+			}
+			ref.Tried = now
+			offs[off] = ref
+			due = append(due, ref)
+		}
+	}
+	return due, s.nextLocked(now, every)
+}
+
+// Next returns the Elapsed at which the earliest unread range comes due, from
+// each range's own last try, or now+every when none is unread.
+func (s *Set) Next(now, every time.Duration) time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.nextLocked(now, every)
+}
+
+func (s *Set) nextLocked(now, every time.Duration) time.Duration {
+	next, any := time.Duration(0), false
+	for _, offs := range s.entries {
+		for _, ref := range offs {
+			if ref.Verified {
+				continue
+			}
+			if at := ref.Tried + every; !any || at < next {
+				next, any = at, true
+			}
+		}
+	}
+	if !any {
+		return now + every
+	}
+	return next
+}
+
+// Attempted stamps ref's range as tried at now: the time a re-read of it
+// ended, which its next periodic re-read counts from.
+func (s *Set) Attempted(ref Ref, now time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if held, ok := s.entries[ref.Segment][ref.Off]; ok {
+		held.Tried = now
+		s.entries[ref.Segment][ref.Off] = held
+	}
+}
+
+// Suspected returns a channel that receives once a segment becomes suspect
+// after the last receive.
+func (s *Set) Suspected() <-chan struct{} { return s.suspected }
+
+// becameSuspect counts one more suspect segment and wakes Suspected.
+func (s *Set) becameSuspect() {
+	s.suspect.Add(1)
+	select {
+	case s.suspected <- struct{}{}:
+	default:
+	}
+}
+
 // SuspectSegments returns how many distinct segments hold unread ranges.
 // SuspectSegments is a maintained value, never a walk: its atomic read takes
 // no lock, so Stats may read it while a mark or a clear holds the set's own.
@@ -462,13 +552,15 @@ func (s *Set) markLocked(ref Ref) {
 			// A read that fails again after the record read is unread
 			// again: the gate stood throughout, but the segment is suspect.
 			if !anyUnverified(offs) {
-				s.suspect.Add(1)
+				s.becameSuspect()
 			}
 			held.Verified = false
+			held.Tried = s.clk.Elapsed()
 			offs[ref.Off] = held
 		}
 		return
 	}
+	ref.Tried = s.clk.Elapsed()
 	if offs == nil {
 		offs = map[int64]Ref{}
 		s.entries[ref.Segment] = offs
@@ -477,7 +569,7 @@ func (s *Set) markLocked(ref Ref) {
 		// The per-segment gauge: this mark is the segment's first
 		// unverified ref, so the count names the segment once, not per
 		// record.
-		s.suspect.Add(1)
+		s.becameSuspect()
 	}
 	s.holds[ref.Segment]++
 	offs[ref.Off] = ref

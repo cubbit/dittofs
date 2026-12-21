@@ -244,9 +244,9 @@ func statsSnapshot() *journal.Stats {
 		UnreclaimedBytes: 112, UnreclaimedEndedBytes: 113,
 		HeadroomBytes: 114, RepackReserveBytes: 115, ReconcileSpares: 302, ReconcileSparesTarget: 305,
 		PinnedSegments: 116, OpenDescriptors: 117, DescriptorLimit: 118,
-		DamagedSegments: 119,
-		SyncMarks:       map[uint32]journal.SyncMark{7: {Stream: 7, Through: 120, Offset: 121, Sequence: 122}},
-		LastSyncError:   &journal.SyncFailure{Err: errors.New("the sync failed"), At: startish},
+		DamagedSegments: 119, SuspectSegments: 308,
+		SyncMarks:     map[uint32]journal.SyncMark{7: {Stream: 7, Through: 120, Offset: 121, Sequence: 122}},
+		LastSyncError: &journal.SyncFailure{Err: errors.New("the sync failed"), At: startish},
 		SyncDuration: journal.Histogram{
 			Bounds: []time.Duration{time.Second, 2 * time.Second},
 			Counts: []uint64{1, 2, 3}, Sum: 4 * time.Second,
@@ -398,6 +398,7 @@ func TestJournalSeriesReadTheirFields(t *testing.T) {
 		"dittofs_journal_reconcile_spares_target":   305,
 		"dittofs_journal_version_limit":             306,
 		"dittofs_journal_next_version":              307,
+		"dittofs_journal_suspect_segments":          308,
 	}
 	for series, v := range want {
 		vals, ok := scr[series]

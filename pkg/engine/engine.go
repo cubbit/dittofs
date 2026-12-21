@@ -56,6 +56,9 @@ type Engine struct {
 	health    Stats                       // the shares refused at start and the conditions raised
 
 	conds conditionSet // the conditions raised as the engine runs
+	// unreadRaised is when each unread range the serving journal reports was
+	// first raised, kept past its clearing for reraiseWindow.
+	unreadRaised raiseTimes
 
 	// closed is set under mu when Close begins: every call answers
 	// ErrUnavailable from then on, and every publish checks it under mu. It
@@ -413,9 +416,15 @@ func (e *Engine) startOver(ctx context.Context, shares []Share, u *undo) (opened
 //
 // It is a read: of the engine's locks it takes only the lifecycle mutex,
 // which no content call takes, the condition set's, which is held for no
-// call but a condition's log line, and each removal loop's, held for no run and no store call (a log
-// write can make either of the last two wait); it reads the share table and the counters
-// without a lock and makes no I/O beyond each journal's Stats.
+// call but a condition's log line, each removal loop's, held for no run and no store call (a log
+// write can make either of the last two wait), and the unread raise times', held for no call;
+// it reads the share table and the counters without a lock and makes no I/O beyond each
+// journal's Stats. While a journal counts a suspect segment it also walks the journal's
+// segment listing, whose rows take each durability stream's mutex.
+//
+// ponytail: the walk lists every segment to find the suspect ones. Add a journal
+// accessor that lists only the suspect segments' unread ranges once Stats shows in a
+// profile of a journal with many segments.
 func (e *Engine) Stats() Stats {
 	e.mu.Lock()
 	s := e.health.clone()
@@ -425,6 +434,7 @@ func (e *Engine) Stats() Stats {
 	table := e.table()
 	conds := e.conditions()
 
+	var unread []unreadRange
 	for _, j := range js { // Start serves one device: journals[0] is Devices[0]'s
 		dir := e.d.Devices[0]
 		js := s.Journals[dir]
@@ -454,6 +464,11 @@ func (e *Engine) Stats() Stats {
 		if c, ok := sparesUnreadyCondition(st, dir, id); ok {
 			js.Conditions = append(js.Conditions, c)
 		}
+		// The per-segment walk runs only while the journal counts a suspect
+		// segment; with none, every range it raised has cleared.
+		if st.SuspectSegments > 0 {
+			unread = append(unread, unreadRangeConditions(j.j.Segments(), dir, id)...)
+		}
 		// ponytail: every journal condition the set holds is reported for
 		// the one device Start serves, as Start's own ponytail says. Key
 		// them by the group commit's journal once Start serves more.
@@ -464,6 +479,14 @@ func (e *Engine) Stats() Stats {
 			}
 		}
 		s.Journals[dir] = js
+	}
+	// One stamp over every journal's ranges, so one device's report never
+	// clears another's.
+	e.unreadRaised.stamp(unread, e.d.Clock.Now())
+	for _, r := range unread {
+		js := s.Journals[r.dir]
+		js.Conditions = append(js.Conditions, r.c)
+		s.Journals[r.dir] = js
 	}
 
 	for _, c := range conds {

@@ -150,8 +150,9 @@ rfc1 / 9.4 / B / "no deadlock":
 rfc1 / 9.4 / B / "background joined":
   tests: [TestRFC1B_BackgroundJoined]
 rfc1 / 9.4 / B / "the unread range is re-read":
+  tests: [TestRFC1B_TheUnreadRangeIsReRead]
   owner: epic 9
-  reason: 'the journal''s 60 s re-read of a reported unread range is not built yet; it extends the unread set'
+  reason: 'the test asserts the range is still reported just under 60 s and leaves the report after the re-read of a healed device. The other legs are asserted outside the conformance package, which TestTrace cannot name: the unread set''s TestDueOncePerPeriod (nothing due before 60 s, a range handed out is not handed out again within the period, a retired segment''s ranges are never due) and TestDueCountsFromTheAttemptsEnd, and datapath''s TestAStalledReReadDelaysTheNextOne. What stays argued: the worker runs one pass at a time, so no second re-read of a range starts while one is in flight'
 rfc1 / 9.4 / B / "removal records dropped per extent":
   tests: [TestRFC1B_RemovalRecordsDroppedPerExtent]
 rfc1 / 9.4 / B / "repack aimed at a share":

@@ -1,0 +1,97 @@
+package engine
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/cubbit/dittofs/pkg/journal"
+)
+
+// TestUnreadRaiseTimes holds RFC 8 §11.1's 15 min rule over stamp, a pure
+// function of the ranges reported and the time: a range reported again
+// within 15 min of clearing keeps its first raise time, whatever length the
+// report gives it now; one reported again after more than 15 min is raised
+// anew; and a range cleared more than 15 min ago is forgotten.
+func TestUnreadRaiseTimes(t *testing.T) {
+	t0 := time.Unix(1000, 0)
+	id := journal.JournalID{1}
+	at := func(off, n int64) []unreadRange {
+		return unreadRangeConditions([]journal.SegmentInfo{{ID: 5, UnreadRanges: []journal.SegmentRange{{Segment: 5, Off: off, Len: n}}}}, "dev", id)
+	}
+	for _, tc := range []struct {
+		name      string
+		again     time.Duration // after the clear
+		againLen  int64
+		wantFirst bool
+	}{
+		{"within 15 min", 10 * time.Minute, 4096, true},
+		{"within 15 min, its length learnt", 10 * time.Minute, 4200, true},
+		{"at exactly 15 min", reraiseWindow, 4096, true},
+		{"past 15 min", reraiseWindow + time.Second, 4096, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var r raiseTimes
+			first := at(48, 4096)
+			r.stamp(first, t0)
+			cleared := t0.Add(time.Minute)
+			r.stamp(nil, cleared)
+			now := cleared.Add(tc.again)
+			again := at(48, tc.againLen)
+			r.stamp(again, now)
+			want := now
+			if tc.wantFirst {
+				want = t0
+			}
+			if got := again[0].c.Since; !got.Equal(want) {
+				t.Errorf("Since of the range reported again %v after clearing = %v, want %v", tc.again, got, want)
+			}
+		})
+	}
+
+	t.Run("forgotten after 15 min", func(t *testing.T) {
+		var r raiseTimes
+		r.stamp(at(48, 4096), t0)
+		r.stamp(nil, t0.Add(time.Minute))
+		r.stamp(nil, t0.Add(time.Minute+reraiseWindow+time.Second))
+		if len(r.m) != 0 {
+			t.Errorf("raiseTimes holds %d ranges %v after the window past their clearing, want none", len(r.m), r.m)
+		}
+	})
+}
+
+// TestUnreadRangeConditionsAreCapped holds RFC 8 §11.1's bound: of 17 unread
+// ranges a journal reports, out of segment order, 16 conditions are raised,
+// for the ranges lowest by segment and offset in that order, and the last one
+// raised gives the one range it does not list.
+func TestUnreadRangeConditionsAreCapped(t *testing.T) {
+	var segs []journal.SegmentInfo
+	// Segments 9 down to 1, two ranges each but the last, reported highest
+	// first: 17 ranges.
+	for seg := journal.SegmentID(9); seg >= 1; seg-- {
+		info := journal.SegmentInfo{ID: seg}
+		for off := int64(1); off >= 0; off-- {
+			if seg == 9 && off == 0 {
+				continue
+			}
+			info.UnreadRanges = append(info.UnreadRanges, journal.SegmentRange{Segment: seg, Off: off * 4096, Len: 64})
+		}
+		segs = append(segs, info)
+	}
+	got := unreadRangeConditions(segs, "dev", journal.JournalID{1})
+	if len(got) != 16 {
+		t.Fatalf("%d conditions from 17 unread ranges, want 16", len(got))
+	}
+	for i, r := range got {
+		want := unreadKey{journal: journal.JournalID{1}, segment: journal.SegmentID(i/2 + 1), off: int64(i%2) * 4096}
+		if r.key != want {
+			t.Errorf("condition %d names %+v, want %+v: the lowest by segment and offset, in order", i, r.key, want)
+		}
+	}
+	if last := got[15].c.Detail; !strings.Contains(last, "1 more unread range not listed") {
+		t.Errorf("the last condition's detail is %q, want it to give the 1 range not listed", last)
+	}
+	if first := got[0].c.Detail; strings.Contains(first, "not listed") {
+		t.Errorf("the first condition's detail is %q, want no count of ranges not listed", first)
+	}
+}
