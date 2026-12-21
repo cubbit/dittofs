@@ -167,8 +167,8 @@ func TestStoreHealthRaisesEachDirectionWhileUnhealthy(t *testing.T) {
 		if !errors.As(c.Cause, &denied) || denied.Cause != remote.CauseQuota {
 			t.Errorf("%s cause %v: errors.As found %+v, want a *remote.DeniedError of cause quota", c.Name, c.Cause, denied)
 		}
-		if c.Detail == "" {
-			t.Errorf("%s detail is empty, want its constant message", c.Name)
+		if c.Detail != storeConditions[0].detail {
+			t.Errorf("%s detail = %q, want the put row's %q", c.Name, c.Detail, storeConditions[0].detail)
 		}
 		held := health.Condition{Name: "held"}
 		if got := src.Conditions([]health.Condition{held}); !slices.Equal(names(got), []string{"held", "store_put_unhealthy"}) {
