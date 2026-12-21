@@ -18,6 +18,7 @@ const (
 	errorRetry                      // retried within the four-attempt bound, taking a budget token
 	throttledRetry                  // retried after backoff within the eight-throttled bound, taking no token
 	slowTailRetry                   // retried once, counted as an error attempt, taking no token
+	verifyRetry                     // a fetch's re-get of a chunk that failed verification: once, counted as an error attempt, taking no token
 )
 
 // verdict is what one ended try says: how it may be retried, whether it counts
@@ -30,7 +31,9 @@ type verdict struct {
 
 // classify reads a try's error as RFC 3 §1.3's table does, over RFC 4's error
 // set. ErrThrottled is matched before ErrTransient, which it wraps, and
-// ErrMalformed before ErrCorrupt. Any other error, a local failure or a
+// ErrMalformed before ErrCorrupt. A get's ErrCorrupt is a verification
+// re-get, uncounted toward health: a byte flipped in transit says nothing
+// about the store (RFC 3 §2.4). Any other error, a local failure or a
 // transform's material error, is neither retried nor counted, and the caller
 // returns it as it is. So is a context's ending, which is right only for the
 // caller's ctx: a try the syncer ends itself, at the first-byte bound, the
@@ -57,17 +60,20 @@ func classify(err error, d remote.Direction) verdict {
 		return verdict{}
 	case errors.Is(err, remote.ErrCorrupt) && d == remote.DirPut:
 		return verdict{retry: errorRetry, counts: true, cause: remote.ErrCorrupt}
+	case errors.Is(err, remote.ErrCorrupt):
+		return verdict{retry: verifyRetry}
 	}
 
 	return verdict{}
 }
 
-// tries counts a transfer's ended attempts by kind: those ended by an error or
-// a slow tail, and those ended by throttling, each under its own bound, and
-// whether the transfer's one slow-tail retry was taken (RFC 3 §2.4).
+// tries counts a transfer's ended attempts by kind: those ended by an error,
+// a slow tail or a failed verification, and those ended by throttling, each
+// under its own bound, whether the transfer's one slow-tail retry was taken,
+// and its verification re-gets (RFC 3 §2.4).
 type tries struct {
-	errors, throttled int
-	slowTail          bool
+	errors, throttled, verify int
+	slowTail                  bool
 }
 
 // slowTailAllowed reports, changing nothing, whether a slow try may be ended
@@ -80,12 +86,20 @@ func (t tries) slowTailAllowed() bool {
 }
 
 // next records an attempt ended with retry kind k and reports whether another
-// attempt may follow: the second to fourth after error and slow-tail endings,
-// and the second to eighth after throttled ones, counted apart; a slow tail is
-// retried at most once per transfer (RFC 3 §2.4). A slow tail is recorded only
+// attempt may follow: the second to fourth after error, slow-tail and
+// verification endings, and the second to eighth after throttled ones,
+// counted apart; a slow tail is retried at most once per transfer, and a
+// failed verification maxVerifyRegets times (RFC 3 §2.4). A slow tail is recorded only
 // after slowTailAllowed said yes, so its refusal here never ends a transfer.
 func (t *tries) next(k retryKind) bool {
 	switch k {
+	case verifyRetry:
+		if t.verify == maxVerifyRegets {
+			return false
+		}
+		t.verify++
+		t.errors++
+		return t.errors < maxErrorAttempts
 	case slowTailRetry:
 		if t.slowTail {
 			return false
