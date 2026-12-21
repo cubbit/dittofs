@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"iter"
 	"log/slog"
+	"maps"
 	"math"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -241,6 +243,21 @@ func TestAReadAsksTheJournalFirst(t *testing.T) {
 	}
 	if u.e.Stats().Reads["journal"] != 1 || u.e.Stats().Reads["hole"] != 1 {
 		t.Errorf("reads: journal %d, hole %d; want 1 each", u.e.Stats().Reads["journal"], u.e.Stats().Reads["hole"])
+	}
+}
+
+// An engine whose shares have no flow reports no remote read class, so a node
+// that offloads nothing exports the read rows it did before reads could fetch.
+func TestAnEngineWithNoFlowReportsNoRemoteReads(t *testing.T) {
+	u := newUnit(t)
+	f := u.x.Create(t, "local")
+	if _, err := u.e.Read(t.Context(), u.share.ID, f, 0, make([]byte, 4*kib)); err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	reads := u.e.Stats().Reads
+	got := slices.Sorted(maps.Keys(reads))
+	if want := []string{"corrupt", "hole", "journal", "lost", "unavailable"}; !slices.Equal(got, want) {
+		t.Errorf("read classes %v, want %v: no remote row without a flow", got, want)
 	}
 }
 

@@ -568,8 +568,12 @@ func (e *Engine) counters(s *Stats, table bindings) {
 	s.GroupCommitSplits = e.splits.Load()
 	s.Reads = map[string]int64{}
 	for c, name := range readClassNames {
-		if name != "" {
-			s.Reads[name] = e.reads.byClass[c].Load()
+		n := e.reads.byClass[c].Load()
+		// decision: the remote row shows from its first read, which only a
+		// share with a flow makes, so a node that offloads nothing exports
+		// the rows it did before reads could fetch.
+		if name != "" && (n > 0 || readClass(c) != classRemote) {
+			s.Reads[name] = n
 		}
 	}
 	s.ReadSeconds = Series{Count: e.reads.count.Load(), Total: time.Duration(e.reads.total.Load())}
