@@ -1,4 +1,4 @@
-# Performance comparison: DittoFS and other NFS servers
+# Performance comparison: DittoFS and other systems
 
 Measured on the dedicated host `ditto0926` on 16–19 December 2026, with the nightly
 harness in [`bench/ditto/`](../../bench/ditto/README.md). DittoFS is compared with the
@@ -64,8 +64,8 @@ records), so their large-writes area is the 30 GiB one-thread point only.
 ## What the numbers say
 
 In the pairs below, numbers are DittoFS vs the baseline in MiB/s. Each comparison ran
-its own DittoFS target on its own night, so the same DittoFS point differs slightly
-between columns.
+its own DittoFS target on its own night, so the same DittoFS point differs between
+columns.
 
 - **Against the kernel NFS server:** DittoFS scores 44–45% overall. Its closest areas are
   small files on NFSv3 (51%) and sequential on NFSv4.1 (57%); most examples show the gap
@@ -79,16 +79,29 @@ between columns.
 - **Against JuiceFS:** DittoFS wins the large sequential write area (128% on NFSv3,
   131% on NFSv4.1 at 30 GiB x 1, e.g. 712 vs 556 MiB/s on NFSv3), while JuiceFS is
   much faster at creating small files (4 KiB create 0.48 vs 4.9 MiB/s on NFSv3) and
-  sequential reads.
+  sequential reads. The large-writes win rests on that one 30 GiB one-thread point
+  (the four-thread point was dropped there) and is not settled: across the four nights
+  at `3e2792142`, DittoFS's 30 GiB x 1 ranged 570–994 MiB/s over NFSv3 and 696–1081
+  over NFSv4.1; with the DittoFS value from job 712 (the knfsd night), the ratio would
+  be about 103% and 84%.
+- **Against JuiceFS, small files:** one point carries most of that area. JuiceFS's
+  1.75 MiB file read is 120 MiB/s over NFSv3 and 20 MiB/s over NFSv4.1, against
+  DittoFS's 1913 and 1802 (16× and 90×). Without it, recomputed from `points.csv`, the
+  small-files area is 32% and 31% instead of 61% and 80%, and the headline figure is
+  52% and 50% instead of 61% and 64%; it may be a read affected by background uploads
+  (see Writeback and background uploads below).
 - **Against rclone:** rclone's 4 KiB random writes are dramatically faster (1.5 vs 170
   MiB/s at 8 threads on NFSv3), likely because of its FUSE writeback cache, and DittoFS
   scores 26% / 21% overall. rclone's small-file create and sequential read speeds are
   also higher; DittoFS's large sequential write at 30 GiB x 1 is closer (65% / 70%).
-- **Against s3fs:** DittoFS is far faster on every measured area. s3fs rewrites the
-  whole object on every flush, so its direct write points are very slow (for example
-  NFSv3 1 MiB x 8 write 461 vs 1.5 MiB/s), and it is also slower on reads and small
-  files. Large sequential writes were skipped for s3fs: 30 GiB through s3fs re-exported
-  by knfsd stalls in `fsync` and does not finish in its time box.
+- **Against s3fs:** DittoFS scores 546% / 506% over three areas, driven by the writes:
+  s3fs rewrites the whole object on every flush, so its direct write points are very
+  slow (for example NFSv3 1 MiB x 8 write 461 vs 1.5 MiB/s). Every sequential and
+  random **read** point is faster on s3fs (NFSv3 1 MiB x 8 read 3557 vs 7086 MiB/s; 4
+  KiB x 1 random read 28 vs 127), and small files are mixed (157% / 123%, with some points
+  slower on DittoFS). Large sequential writes were not measured for s3fs: 30 GiB
+  through s3fs re-exported by knfsd stalls in `fsync` and does not finish in its time
+  box.
 
 ## Measured runs
 
@@ -132,19 +145,33 @@ reruns above use `BIG_LIST=1g:1` and the compact comparison's 3-of-4-area figure
 
 ## How to reproduce
 
-Follow [`bench/ditto/README.md`](../../bench/ditto/README.md). The comparison keys are
-`nfs`, `nfs-v41`, `juicefs`, `juicefs-v41`, `rclone`, `rclone-v41`, `ganesha`,
-`ganesha-v41`, `s3fs` and `s3fs-v41`. The first four comparisons used
-`BIG_LIST="30g:1 30g:4"`; s3fs used `BIG_LIST=1g:1`:
+Follow [`bench/ditto/README.md`](../../bench/ditto/README.md). With `HARNESS=local`,
+`night.sh` builds `dfs` from `${DEVELOP:-origin/develop}`; set `DEVELOP` to the measured
+commit and check the same commit out so the harness and scoring match too. The published
+runs were one job per row of the table above, each with its own hard stop:
 
 ```sh
-CALIBRATION=no ROTATE=0 COMPARISONS="nfs nfs-v41 juicefs juicefs-v41 \
-  rclone rclone-v41 ganesha ganesha-v41" BIG_LIST="30g:1 30g:4" \
-  STOP_AFTER=3000 HARNESS=local bench/ditto/night.sh
+# 712: knfsd, both protocols
+CALIBRATION=no ROTATE=0 HARNESS=local DEVELOP=3e2792142 COMPARISONS="nfs nfs-v41" \
+  BIG_LIST="30g:1 30g:4" STOP_AFTER=10200 bench/ditto/night.sh
 
-CALIBRATION=no ROTATE=0 COMPARISONS="s3fs s3fs-v41" BIG_LIST="1g:1" \
-  STOP_AFTER=3000 HARNESS=local bench/ditto/night.sh
+# 713: JuiceFS, both protocols
+CALIBRATION=no ROTATE=0 HARNESS=local DEVELOP=3e2792142 COMPARISONS="juicefs juicefs-v41" \
+  BIG_LIST="30g:1 30g:4" STOP_AFTER=6600 bench/ditto/night.sh
+
+# 846: rclone, both protocols
+CALIBRATION=no ROTATE=0 HARNESS=local DEVELOP=3e2792142 COMPARISONS="rclone rclone-v41" \
+  BIG_LIST="30g:1 30g:4" STOP_AFTER=5400 bench/ditto/night.sh
+
+# 847: NFS-Ganesha, both protocols
+CALIBRATION=no ROTATE=0 HARNESS=local DEVELOP=3e2792142 COMPARISONS="ganesha ganesha-v41" \
+  BIG_LIST="30g:1 30g:4" STOP_AFTER=5400 bench/ditto/night.sh
+
+# 1216: s3fs, NFSv3
+CALIBRATION=no ROTATE=0 HARNESS=local DEVELOP=366d786ef COMPARISONS="s3fs" \
+  BIG_LIST="1g:1" STOP_AFTER=3000 bench/ditto/night.sh
+
+# 1217: s3fs, NFSv4.1
+CALIBRATION=no ROTATE=0 HARNESS=local DEVELOP=366d786ef COMPARISONS="s3fs-v41" \
+  BIG_LIST="1g:1" STOP_AFTER=3000 bench/ditto/night.sh
 ```
-
-The commands build from the current `develop`; to reproduce the published builds,
-check out `3e2792142` (first four) or `366d786ef` (s3fs) in the harness checkout.

@@ -104,7 +104,7 @@ server's remote stores were removed. See
 
 In the dedicated-host NFS benchmark of December 2026, DittoFS scored **44% of the Linux
 kernel NFS server over NFSv3 and 45% over NFSv4.1** (geometric mean of the per-area scores, same host,
-same client options). Against the other NFS servers tested, it scored 61% /
+same client options). Against the other systems tested, it scored 61% /
 64% of JuiceFS, 26% / 21% of rclone, 49% / 48% of NFS-Ganesha, and 546% / 506% of s3fs
 on three of four areas (s3fs large writes not measured).
 
