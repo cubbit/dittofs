@@ -1541,8 +1541,13 @@ Each half runs its own scheduler over its own pool:
   at once, the flow's turns end at the cap with credit left, and each round
   still gives a full quantum. Unless the flow runs into debt, the deficit then
   does not decide which flow takes the next free worker, so the worker-time of
-  flows on one store can drift apart by more than one quantum. Only the caps
-  and debt then bound a flow. *(Added 2026-12-21, after the user's acceptance.)*
+  flows on one store can drift apart by more than one quantum. A store's cap,
+  or its throttle limit below it, cuts short the turn of the store's flow the
+  same way, and with it the store's turn, so the worker-time of the stores of
+  one class can drift apart by more than one quantum too. Only the caps and
+  debt then bound a flow, and a store also its throttle limit and fair share
+  (below). *(Added 2026-12-21, after the
+  user's acceptance, and widened to stores the same day.)*
 - **A throttled store holds no more than its throttle limit** ([§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports)), which
   is never above its cap.
 - **No store holding a worker gets another beyond its fair share while another store with work
@@ -2051,7 +2056,7 @@ keeps it from holding its share's flow at its cap while that share's reads wait.
 | S19 | Every store error the syncer classifies is one of RFC 4's closed set, and any other error is returned as it is, unretried and uncounted; only `ErrTransient`, `ErrDenied` and a put's `ErrCorrupt` count toward health, `ErrThrottled` never does, and a floor trip only when the store's aggregate is below the floor. |
 | S20 | Waiters per half — queued transfers and joined callers — never exceed the waiter bound, beside at most one requeued throttled transfer per worker, whatever the number of flows, and a flow below its share of the bound is never refused for the bound being full, unless no waiter can be displaced. |
 | S21 | Error retries on a store and direction never exceed what that bucket holds, and never spend its reserve unless they are demand retries: in the get direction a `Fetch` on a flow that is not background, in the put direction an upload on a flow that is not background (offload's); throttled retries, slow-tail retries and verification re-gets take no token; slow-tail retries are at most one per transfer and the larger of one and 5% of the store's transfers in that direction over 60 s, verification re-gets at most one per transfer; no transfer makes more than four error attempts or eight throttled ones. |
-| S22 | Turns are charged in worker-time: over a round, stores of one class with work waiting, and the flows on one store, hold workers for times within one quantum of each other, but for flows whose turns end at a cap before they spend their quantum, which only the caps and debt bound *(exception added 2026-12-21, after the user's acceptance)*. |
+| S22 | Turns are charged in worker-time: over a round, stores of one class with work waiting, and the flows on one store, hold workers for times within one quantum of each other, but for flows and stores whose turns end at a cap, or at a store's throttle limit, before they spend their quantum, which only the caps and debt bound, and, for a store, also its throttle limit and fair share *(exception added 2026-12-21, after the user's acceptance, and widened to stores the same day)*. |
 | S23 | No transfer holds a worker while moving under a quarter of its store's mean per-transfer rate for the floor's interval. |
 | S24 | A raw transfer moves exactly the recorded size of opaque bytes, never decodes them, and an upload returns the version the store recorded. |
 | S25 | A direction registered without a probe is never probed; while unhealthy it turns healthy once its re-admission backoff has run, so it never latches. |

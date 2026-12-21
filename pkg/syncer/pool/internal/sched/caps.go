@@ -188,9 +188,9 @@ func (s *Sched) capFlow(fc *flowClass) {
 	fc.where = atCap
 }
 
-// cutTurn caps the credit of fc, whose turn a cap cuts short, at one quantum
-// of its own store's bucket, the quantum it parks in: repeated cuts cannot
-// build credit past it.
+// cutTurn caps the credit of fc, whose turn a cap or bound cuts short, at
+// one quantum of its own store's bucket, the quantum it parks in: repeated
+// cuts cannot build credit past it.
 //
 // decision: the cap is one quantum of the flow's own store, the quantum its
 // debt parks in, not the class quantum: a turn's head never charges more
@@ -199,12 +199,15 @@ func (s *Sched) capFlow(fc *flowClass) {
 // keeps. A cut flow loses the rest of what its turn gave.
 //
 // ponytail: while a cap binds first, flows on one store are not held within
-// one quantum of each other, only to their caps and debt. A cut flow's turns
-// end at the cap with credit left and each round still gives a full quantum,
-// so, short of debt, the deficit does not decide who takes the next free
-// worker, and turn order and hold times split the workers. Four backlogged
-// flows on one store, 1 MiB transfers against a 1.07 s quantum: over one
-// minute one flow held workers for 1m40s in all, the others about 2m06s.
+// one quantum of each other, only to their caps and debt, nor are the
+// stores of one class, since a store's cap or bound cuts the turn of the
+// flow it serves the same way. A cut flow's turns end at the cap with credit
+// left and each round still gives a full quantum, so, short of debt, the
+// deficit does not decide who takes the next free worker, and turn order and
+// hold times split the workers; a store keeps no deficit of its own. Four
+// backlogged flows on one store, 1 MiB transfers against a 1.07 s quantum:
+// over one minute one flow held workers for 1m40s in all, the others about
+// 2m06s. The drift between stores is not measured.
 // Capping the credit here only hides what the flow could not use: held time
 // is the same without it. Revisit if a cut turn that resumes on what it has
 // left, instead of taking a new quantum, keeps such flows within one quantum
