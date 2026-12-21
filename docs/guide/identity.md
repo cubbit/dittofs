@@ -269,7 +269,9 @@ elsewhere, so check one user again on such a client. Pin your clients'
 `ldap_idmap_default_domain_sid` with `default_domain`, never with a pin to slice 0: only
 `default_domain` tells DittoFS that every client puts that domain there first. SSSD
 applies that setting only to an empty cache, so when you set or change `default_domain`,
-clear the SSSD cache on every client (`sss_cache -E`, then restart `sssd`).
+clear the SSSD cache on every client: stop `sssd`, remove its cache files under
+`/var/lib/sss/db/`, and start it again (`sss_cache -E` only expires entries, and keeps
+the slices).
 
 Users DittoFS knew before their slice was reported keep the uid it gave them, which no
 client's uid now reaches, until you pin the slice and run `remap-ids`. Only users it
