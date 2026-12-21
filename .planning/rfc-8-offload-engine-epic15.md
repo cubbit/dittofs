@@ -326,7 +326,7 @@ other row has a test here.
   encoders that write them, so `Content.Budget()` returns them, beside `K`, computed once at open:
   ```go
   type Budget struct {
-  	K        int // the most keys one commit may write
+  	K        int // the most keys one transaction may write
   	NewRef   int // a ref written: the ref, its reverse key, its chunk record written twice or adopted with its block's; 2 more per part a later commit split it into
   	Replaced int // each cut of an existing ref, a piece the commit wrote included: at worst split, or its count reaching zero
   	Block    int // a block commit's own: the intent's delete, the block record, its GC index key
@@ -580,10 +580,13 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   replacing a ref it splits, of a block and of each extra file, at worst-case encoding, each writing
   at most the `Budget` count (catches an undercount the fold would trust, R23). The limits are
   lowered by a wrapper that reports smaller `TxnLimits` over the real backend and enforces them,
-  failing the call that passes them with `kv.ErrTooLarge` as `kv.Txn`'s contract says (kind 3);
-  `kv.Counting` records and passes every call through. Until the commit reads `Node(primary)` and
-  its key records (epic 18), the floor's commit is shown within `T` without those two reads, so
-  the tracked-read half of the "K floor" row is not yet met; a `ponytail:` at the test says so.
+  failing the call that passes them with `kv.ErrTooLarge` as `kv.Txn`'s contract says (kind 3,
+  `kvtest.Limited`, which the suite's limit cases run over); `kv.Counting` records and passes every
+  call through. `T` charges each key the worst record's bytes, so being within it catches only a
+  gross overrun. The commit does not yet read its key records (epic 18) or, in a cluster,
+  `Node(primary)` (no plan owns that read yet), so the floor's commit is shown within `T` without
+  them and the tracked-read half of the "K floor" row is not yet met; a `ponytail:` at the test
+  says so.
 - **Rules:** rule 8, the three backends.
 
 ### T15.3 The block record's `encodings`
