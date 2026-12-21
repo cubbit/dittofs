@@ -956,6 +956,11 @@ func TestReRegisteringWaitsForTheKeysCancelledProbe(t *testing.T) {
 		if es := r.log.of("b", remote.DirPut); len(es) != 0 {
 			t.Fatalf("b's put probes %+v while a's cancelled probe is held, want none", es)
 		}
+		select {
+		case err := <-left:
+			t.Fatalf("Unregister(a) = %v returned with its cancelled probe still held, want it to wait", err)
+		default:
+		}
 		release()
 		if err := <-left; err != nil {
 			t.Fatalf("Unregister(a) = %v, want nil", err)
@@ -1005,11 +1010,16 @@ func TestCloseWaitsForALoopUnregisterIsEnding(t *testing.T) {
 				select {
 				case err := <-closed:
 					t.Fatalf("Close = %v returned with a's cancelled probe still held, want it to wait", err)
+				case err := <-left:
+					t.Fatalf("Unregister(a) = %v returned with its cancelled probe still held, want it to wait", err)
 				default:
 				}
 				release()
 				if err := <-closed; err != nil {
 					t.Fatalf("Close = %v, want nil", err)
+				}
+				if err := <-left; err != nil {
+					t.Fatalf("Unregister(a) = %v, want nil", err)
 				}
 				for _, d := range []remote.Direction{remote.DirPut, remote.DirGet} {
 					for _, e := range r.log.of("a", d) {
@@ -1017,9 +1027,6 @@ func TestCloseWaitsForALoopUnregisterIsEnding(t *testing.T) {
 							t.Errorf("a's %v probe %+v still running once Close returned", d, e)
 						}
 					}
-				}
-				if err := <-left; err != nil {
-					t.Fatalf("Unregister(a) = %v, want nil", err)
 				}
 				r.log.noOverlap(t)
 			})
