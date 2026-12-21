@@ -2082,3 +2082,26 @@ func TestAParkWhoseStatusCarriesNoResultIsAnsweredItsHeaderAlone(t *testing.T) {
 		}
 	})
 }
+
+// A request held on its read, then parked on its re-drive, went pending
+// once: its slot moves from held to parked, so the count reads one request
+// at 1 (§4.6, §10.1).
+func TestARequestHeldThenParkedReadsItsCountOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const p = "{protocol=" + testproto.Name + "}"
+		m := metrics.New("v", "c")
+		clk := newManualClock()
+		s := newHeld(t, 1<<20, adapter.Deps{Metrics: m}, clk)
+		s.faults.Fail(vfs.OpGetAttr, vfs.ErrDelay)
+		hold := s.faults.Hold(vfs.OpCreate)
+		defer hold.Release()
+		s.serve(s.parkChain(1, "f")...)
+		s.interimOf(2)
+		clk.Advance(10 * time.Millisecond)
+		<-hold.Reached()
+		got, _ := scrape(t, m)
+		if n, sum := got["adapter_pending_requests"+p], got["adapter_pending_requests_sum"+p]; n != 1 || sum != 1 {
+			t.Errorf("held then parked: adapter_pending_requests count %v sum %v, want 1 and 1", n, sum)
+		}
+	})
+}

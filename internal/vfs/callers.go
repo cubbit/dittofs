@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -70,9 +71,12 @@ type callers struct {
 
 	mu      sync.Mutex
 	entries map[callerKey]*list.Element // each holding a *cachedCaller
-	lru     list.List                   // most recently used first
-	groups  int                         // the group references the entries hold
-	flights map[callerKey]*flight       // the resolutions running, by key
+	// held is len(entries), stored under mu and read at each scrape without
+	// it, so an export takes no lock an admitted call needs.
+	held    atomic.Int64
+	lru     list.List             // most recently used first
+	groups  int                   // the group references the entries hold
+	flights map[callerKey]*flight // the resolutions running, by key
 
 	beforeStore func(context.Context) // run with the resolution's context once it answered, before its caller is stored; nil but in tests
 	waiting     func()                // run as a missing call starts waiting on another's flight; nil but in tests
@@ -123,9 +127,7 @@ func newCallers(r identity.Resolver, now func() time.Time, maxEntries, maxGroups
 		Namespace: "dittofs", Name: "vfs_caller_cache_entries",
 		Help: "Callers the cache holds, those built under an older State among them until evicted.",
 	}, func() float64 {
-		cs.mu.Lock()
-		defer cs.mu.Unlock()
-		return float64(len(cs.entries))
+		return float64(cs.held.Load())
 	})
 	cs.sizeLimit = prometheus.NewGaugeFunc(prometheus.GaugeOpts{
 		Namespace: "dittofs", Name: "vfs_caller_cache_entries_limit",
@@ -247,6 +249,7 @@ func (cs *callers) store(k callerKey, c *identity.Caller) {
 		cs.remove(e)
 	}
 	cs.entries[k] = cs.lru.PushFront(&cachedCaller{key: k, caller: c})
+	cs.held.Store(int64(len(cs.entries)))
 	cs.groups += n
 	for cs.lru.Len() > cs.maxEntries || cs.groups > cs.maxGroups {
 		cs.remove(cs.lru.Back())
@@ -258,5 +261,6 @@ func (cs *callers) store(k callerKey, c *identity.Caller) {
 func (cs *callers) remove(e *list.Element) {
 	cc := cs.lru.Remove(e).(*cachedCaller)
 	delete(cs.entries, cc.key)
+	cs.held.Store(int64(len(cs.entries)))
 	cs.groups -= len(cc.caller.Groups) + len(cc.caller.DenyOnly)
 }
