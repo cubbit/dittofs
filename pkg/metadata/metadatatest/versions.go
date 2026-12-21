@@ -178,8 +178,10 @@ func testExistenceVersions(t *testing.T, kvo Opener) {
 			lay: func(f *fs, file entity.File) {
 				exist(f, file.ID, write(1, 0, 2*mib))
 			},
+			// The v1 write lay past size 0, so it left no record: the run is
+			// unversioned, and ends at off+n, not at the size.
 			off: -mib, n: 2 * mib, size: 2 * mib, applied: 1,
-			want: []metadata.VersionRun{{Length: mib, Version: v(1)}},
+			want: []metadata.VersionRun{{Length: mib}},
 		},
 		{
 			name: "read at the size",
