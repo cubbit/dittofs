@@ -66,12 +66,14 @@ func testExistenceVersions(t *testing.T, kvo Opener) {
 		{
 			name: "live ref's newest, not its oldest",
 			lay: func(f *fs, file entity.FileID) {
+				// The v3 record lies past the ref, so only the ref's newest
+				// can give its piece v3.
 				exist(f, file, write(1, 0, 2*mib))
-				exist(f, file, write(3, 0, mib))
+				exist(f, file, write(3, mib, mib))
 				commit(f, file, 1, 3, 0)
 			},
 			n: 2 * mib, size: 2 * mib, applied: 3,
-			want: []metadata.VersionRun{{Length: mib, Version: v(3)}, {Offset: mib, Length: mib}},
+			want: []metadata.VersionRun{{Length: 2 * mib, Version: v(3)}},
 		},
 		{
 			name: "overwrite record over a live ref",
