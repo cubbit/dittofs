@@ -579,3 +579,35 @@ func TestVerifyBesideAnUnreadRecord(t *testing.T) {
 		}
 	}
 }
+
+// TestSegmentsNameTheFileOfAnUnreadRange holds the per-segment report's file
+// half: for the suspect segment an open met an unread truncate in, whose
+// header read failed but whose catalog entry names its file, the report
+// gives one file per unread range, and the truncate's range carries its
+// file.
+func TestSegmentsNameTheFileOfAnUnreadRange(t *testing.T) {
+	c := plantUnreadCrop(t)
+	j, _ := c.open(t, nil)
+
+	var found bool
+	for _, seg := range j.Inspect().Segments() {
+		if !seg.Suspect {
+			continue
+		}
+		if len(seg.UnreadFiles) != len(seg.UnreadRanges) {
+			t.Fatalf("segment %d reports %d unread files for %d unread ranges, want one per range", seg.ID, len(seg.UnreadFiles), len(seg.UnreadRanges))
+		}
+		for i, r := range seg.UnreadRanges {
+			if r.Off != c.truncOff {
+				continue
+			}
+			found = true
+			if got := seg.UnreadFiles[i]; got != c.file {
+				t.Errorf("unread range %+v of segment %d names file %x, want the truncate's file %x", r, seg.ID, got.Bytes(), c.file.Bytes())
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("no suspect segment reports the truncate's range at %d unread", c.truncOff)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata/entity"
 )
 
 // TestUnreadRaiseTimes holds RFC 8 §11.1's 15 min rule over stamp, a pure
@@ -63,7 +64,8 @@ func TestUnreadRaiseTimes(t *testing.T) {
 // TestUnreadRangeConditionsAreCapped holds RFC 8 §11.1's bound: of 17 unread
 // ranges a journal reports, out of segment order, 16 conditions are raised,
 // for the ranges lowest by segment and offset in that order, and the last one
-// raised gives the one range it does not list.
+// raised gives the one range it does not list. Each range's file stays with
+// its range through the sort and the cut.
 func TestUnreadRangeConditionsAreCapped(t *testing.T) {
 	var segs []journal.SegmentInfo
 	// Segments 9 down to 1, two ranges each but the last, reported highest
@@ -75,6 +77,7 @@ func TestUnreadRangeConditionsAreCapped(t *testing.T) {
 				continue
 			}
 			info.UnreadRanges = append(info.UnreadRanges, journal.SegmentRange{Segment: seg, Off: off * 4096, Len: 64})
+			info.UnreadFiles = append(info.UnreadFiles, rangeFile(seg, off))
 		}
 		segs = append(segs, info)
 	}
@@ -87,11 +90,21 @@ func TestUnreadRangeConditionsAreCapped(t *testing.T) {
 		if r.key != want {
 			t.Errorf("condition %d names %+v, want %+v: the lowest by segment and offset, in order", i, r.key, want)
 		}
+		file := "; file " + entity.FileID(rangeFile(want.segment, want.off/4096).Bytes()).String() + ";"
+		if !strings.Contains(r.c.Detail, file) {
+			t.Errorf("condition %d detail = %q, want it to name its own range's file with %q", i, r.c.Detail, file)
+		}
 	}
-	if last := got[15].c.Detail; !strings.Contains(last, "1 more unread range not listed") {
+	if last := got[15].c.Detail; !strings.Contains(last, "; reads of the files it holds fail until it reads or is acknowledged; 1 more unread range not listed") {
 		t.Errorf("the last condition's detail is %q, want it to give the 1 range not listed", last)
 	}
 	if first := got[0].c.Detail; strings.Contains(first, "not listed") {
 		t.Errorf("the first condition's detail is %q, want no count of ranges not listed", first)
 	}
+}
+
+// rangeFile is a file distinct to each unread range of the capped test, by
+// its segment and its slot in the segment.
+func rangeFile(seg journal.SegmentID, slot int64) journal.FileID {
+	return journal.NewFileID([16]byte{byte(seg), byte(slot) + 1})
 }

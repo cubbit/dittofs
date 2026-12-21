@@ -30,8 +30,10 @@ const (
 
 // Ref names one unread range of one segment, and the kind of record it holds.
 // Its identity is (Segment, Off): marking and clearing find the same entry
-// regardless of the Kind or Len a later pass carries. File names the file a
-// Content record belongs to; the zero value means the caller does not know it.
+// regardless of the Kind or Len a later pass carries. File names the file the
+// record belongs to — a Content record's, or a file-gated header-only one's —
+// and is zero for a kind that names no file (a forget) or where the caller
+// does not know it.
 // The set keeps a known File: a later mark carrying one fills in an entry that
 // lacks it, and a mark without one never drops it. Tag is the share the
 // record belongs to — the owner of the file-gated kinds, and the only gate a
