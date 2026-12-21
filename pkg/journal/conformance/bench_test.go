@@ -345,11 +345,8 @@ func jbOpenSettings(b *testing.B, settings journal.Settings, extra ...journal.Op
 func jbOpenSink(b *testing.B, streams int, segCap, maxBytes int64) (dir string, j *journal.Journal, sink jbJournal) {
 	b.Helper()
 
-	settings := journal.Settings{Streams: streams}
+	settings := journal.Settings{Streams: streams, MaxBytes: maxBytes}
 	journaltest.SetSegmentCap(&settings, segCap)
-	if maxBytes > 0 {
-		settings.MaxBytes = maxBytes
-	}
 	dir, j, h, pool := jbOpenSettings(b, settings)
 	return dir, j, jbJournal{b: b, h: h, pool: pool, refused: new(atomic.Int64)}
 }
@@ -819,20 +816,17 @@ func jbBurst(b *testing.B, sink jbSink, spec jbSpec) {
 						off = base + int64(perm[i]*spec.block)
 					}
 				}
-				var start time.Time
-				if spec.syncEach {
-					start = time.Now()
-				}
 				d, err := sink.write(w, off, p)
 				if err != nil {
 					return err
 				}
 				took[w] = append(took[w], d)
 				if spec.syncEach {
+					syncStart := time.Now()
 					if err := sink.sync(w); err != nil {
 						return err
 					}
-					complete[w] = append(complete[w], time.Since(start))
+					complete[w] = append(complete[w], d+time.Since(syncStart))
 				}
 			}
 			if spec.syncEnd {

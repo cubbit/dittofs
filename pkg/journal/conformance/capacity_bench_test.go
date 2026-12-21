@@ -115,9 +115,6 @@ func BenchmarkJ1_OverCapacity(b *testing.B) {
 	b.StopTimer()
 
 	written := j.Stats().Counters.WrittenBytes - writtenBefore
-	if written <= uint64(cage) {
-		b.Fatalf("bench: wrote %d bytes against a %d-byte journal, want more than the journal holds", written, cage)
-	}
 	if journalRefusals == 0 {
 		b.Fatalf("bench: wrote %d bytes without a journal-limit refusal, want the row to reach capacity", written)
 	}

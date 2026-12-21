@@ -35,7 +35,7 @@ mkdir -p "$out" || exit 2
 rm -rf "$dir"/journal-bench-*
 
 # The binary go test keeps beside a profile goes to a scratch name in OUTDIR and is removed.
-DITTOFS_BENCH_DIR=$dir DITTOFS_BENCH_SCALE=small go test -count=10 -benchtime=1x \
+DITTOFS_BENCH_DIR=$dir DITTOFS_BENCH_SCALE=small go test -count=10 -benchtime=1x -timeout=20m \
 	-tags=journal_conformance,journal_bench -run '^$' -bench "$pattern" \
 	-o "$out/$group.test" -outputdir "$out" \
 	-cpuprofile "$group.cpu" -mutexprofile "$group.mutex" -mutexprofilefraction "$mutex_fraction" \

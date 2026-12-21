@@ -20,9 +20,11 @@ const (
 	jbSyncBoundPollPause = time.Millisecond
 	jbSyncBoundBackstop  = 5 * journal.SyncBound
 	jbIdleSealBlock      = 1 << 20
-	jbIdleSealThreshold  = 16 << 20
-	jbIdleSealPollPause  = 10 * time.Millisecond
-	jbIdleSealBackstop   = 3 * journaltest.IdleSealAge
+	// jbIdleSealThreshold matches the journal's default IdleSealBytes, the
+	// 16 MiB whose idle seal the row exercises; keep it in step with the default.
+	jbIdleSealThreshold = 16 << 20
+	jbIdleSealPollPause = 10 * time.Millisecond
+	jbIdleSealBackstop  = 3 * journaltest.IdleSealAge
 )
 
 // syncBoundTrace records the duration of each sync the journal issues. The
