@@ -21,12 +21,12 @@ import (
 // decision: the share-scoped rule is what RFC 1 §10 question 5 words, which
 // §7.2 does not state yet. The zero-scope extension is this code's reading of
 // RFC 8 §10.2, whose journal-wide refusals call Repack with a zero scope and
-// need the same sealing for every stream. The marker draws on the headroom,
-// and the seals are capped at one per stream until repack retires it. A §7.2
-// text that differs — another reserve for the marker, or no cap of one per
-// stream — replaces it. The cap's own ceiling: a sealed segment the
-// retirement cannot take, one a hold keeps or a window pins, keeps its stream
-// from sealing another until it goes.
+// need the same sealing for every stream, less a segment a liveness pin holds.
+// The marker draws on the headroom, and the seals are capped at one per stream
+// until repack retires it. A §7.2 text that differs — another reserve for the
+// marker, or no cap of one per stream — replaces it. The cap's own ceiling: a
+// sealed segment the retirement cannot take, one a hold keeps or a window
+// pins, keeps its stream from sealing another until it goes.
 type Sealer struct {
 	streams *segment.Streams
 	set     *segment.Set
@@ -68,6 +68,13 @@ func NewSealer(streams *segment.Streams, set *segment.Set, live func(core.Segmen
 // is still in the set, or whose open segment holds none of the share's bytes,
 // seals nothing; a refused admission or a failed seal skips the stream and
 // leaves it as it was, for the pass runs on with what it can already select.
+//
+// decision: SealShare does not test liveness pins: its rule qualifies an open
+// segment by the share's bytes whether their records are live or dead, so a
+// pin cannot make the predicate read in-flight bytes as dead. A pinned
+// segment's retirement still waits on the tracker's pin count until its
+// publish names the record. Overturned by a share rule narrowed to
+// unreclaimed bytes, where an in-flight record's charge would read as dead.
 func (s *Sealer) SealShare(share core.ShareTag) int {
 	rows := s.set.Snapshot()
 	n := 0
@@ -101,9 +108,17 @@ func (s *Sealer) SealAll(liveHeader, pinned func(core.SegmentID) bool) int {
 	for i := range s.streams.Len() {
 		st := s.streams.Stream(i)
 		id, ok := st.OpenSegment()
-		// decision: pinned is read before the seal drains; a record pinned
-		// after it joins a segment the snapshot already judged worth sealing,
-		// and its pin keeps the segment held until its publish names it.
+		// decision: a pinned segment is skipped, so reclaimable bytes in it
+		// wait for a later pass. The snapshot is read first, the pin next,
+		// and the live bytes last: a record pins its segment before AddRecord
+		// charges it and unpins only after publish names it, so that order
+		// never judges an in-flight record dead — a pin seen set skips the
+		// segment, and one already released means the later live read sees
+		// the published bytes. A record pinned after the snapshot joins a
+		// segment the snapshot already judged worth sealing, and its pin keeps
+		// the segment held until publish names it. Overturned by a stream
+		// observed pinned on every pass while its dead bytes hold the journal
+		// at its limit.
 		if !ok || (pinned != nil && pinned(id)) || !s.worthSealingLive(rows, id, liveHeader) {
 			continue
 		}
