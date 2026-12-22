@@ -3714,9 +3714,11 @@ The journal refuses a write it cannot reserve for, and does not evict for itself
    both records are held, so a repack frees nothing; after it, the old 1 GiB
    frees. Then repack over the scope, which seals each active
    segment that holds the scope's unreclaimed bytes, but never one of a stream
-   with a capacity-sealed segment still awaiting repack, nor one a running
-   append or offer pins — a later pass seals it — so a refused share seals at
-   most one segment per stream; and retry. Still refused while the scope's sealed segments, and those a failed sync or
+   with a capacity-sealed segment still awaiting repack, so a refused share
+   seals at most one segment per stream; for the journal's own capacity a
+   zero-scope pass also never seals one a liveness pin holds — a running
+   append, an offer reading it, or a carried record's handoff — which a later
+   pass seals; and retry. Still refused while the scope's sealed segments, and those a failed sync or
    append ended, whether or not their window has resolved ([RFC 1 §5.3](rfc-1-journal.md#5.3%20A%20failed%20sync)), hold unreclaimed
    bytes ([RFC 1 §4.4](rfc-1-journal.md#4.4%20Inspection)) and no cause of the table's second row holds: `ErrDelay`
    (`DelayCapacity`); else refuse, as the table below says. RFC 1's `Repack`
