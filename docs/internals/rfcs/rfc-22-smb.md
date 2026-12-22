@@ -592,8 +592,10 @@ one gateway node's memory; a client that loses the node signs in again.
 ### 4.1 Signing in
 
 - `SESSION_SETUP` carries SPNEGO (the negotiation wrapper that picks an
-  authentication method) with Kerberos or NTLMv2 (NT LAN Manager version 2).
-  NTLMv1 and LM (LAN Manager) are refused. Which identity results, guest and anonymous
+  authentication method) with Kerberos or NTLMv2 (NT LAN Manager version 2),
+  or a bare NTLMSSP message, which is taken as NTLM and answered bare: the
+  Linux client sends it so (`fs/smb/client/smb2pdu.c`). NTLMv1 and LM (LAN
+  Manager) are refused. Which identity results, guest and anonymous
   access, and whether NTLM is allowed at all are
   [RFC 18 §3](rfc-18-identity.md#3.%20Authentication)'s.
 - A Kerberos ticket may list the client addresses it is valid from. Only its
@@ -633,6 +635,30 @@ one gateway node's memory; a client that loses the node signs in again.
   connect to an encrypting share, and every request on that tree is then
   encrypted. Only a client that cannot encrypt at all is refused at tree
   connect.
+
+- **What asks for an anonymous or a guest session.** The adapter classifies an
+  NTLM `AUTHENTICATE` before any `SignIn`:
+  - **null**: the user name and `NtChallengeResponse` are empty, and
+    `LmChallengeResponse` is empty or one zero byte (MS-NLMP 3.2.5.1.2);
+  - **guest**: the user name is `guest`, ASCII case ignored, under any domain,
+    and `NtChallengeResponse` is empty or is the NTLMv2 response of the empty
+    password, computed with the user and domain as sent;
+  - **anything else** goes to `SignIn`, `guest` with a password included, but
+    for two cases the adapter refuses itself: an
+    empty user name with any other response, and another name with an empty
+    response, **MUST** fail `STATUS_LOGON_FAILURE`. `identity.ntlm`
+    off refuses NTLM at `SignIn`; a null or guest session makes none, and is
+    still set up.
+
+> decision: no standard says what asks for a guest session: MS-NLMP knows only
+> the anonymous one, and a server's guest there is a fallback for a failed
+> logon, which RFC 18 §3.6 refuses. The name and an empty password are what a
+> client sends when a user asks for guest access. The empty password's hash is
+> public, so checking it gives the adapter no secret. Ceilings: an account
+> called `guest` with an empty password is only ever a guest session, and Linux
+> `mount -o guest` sends no user name, so it is a null session and reaches no
+> guest share; `username=guest,password=` does. Revisit if a client that users
+> rely on cannot ask for guest access this way.
 
 - **A session without a key reaches only what admits it.** An anonymous (null)
   session and a guest one are both set up as anonymous
@@ -700,7 +726,11 @@ one gateway node's memory; a client that loses the node signs in again.
   `STATUS_INSUFFICIENT_RESOURCES`. A session in setup whose next leg does not
   arrive within **60 s** of the last is removed, and so is every one on a
   connection that closes; a later leg naming it is
-  `STATUS_USER_SESSION_DELETED`.
+  `STATUS_USER_SESSION_DELETED`. A re-authentication's and a binding's
+  unfinished sign-in are held and timed out the same way, outside the count of
+  64 and at most one a session, and one abandoned and timed out leaves the established session as it was. Until the
+  connection's first session is authenticated, the handshake deadline also
+  bounds it ([RFC 20 §6.4](rfc-20-adapters.md#6.4%20Deadlines%20and%20limits)).
 
 > decision: sessions in setup are capped per connection and timed out, since
 > each holds sign-in state that a client can start and never finish. 64,
@@ -713,6 +743,44 @@ one gateway node's memory; a client that loses the node signs in again.
   ([RFC 18 §3.5](rfc-18-identity.md#3.5%20NTLMv2)), so the adapter keeps the
   `NEGOTIATE`, `CHALLENGE` and `AUTHENTICATE` bytes exactly as they crossed
   the wire and passes them in `SignInStep`.
+- **SPNEGO's mechanism list is protected** by `mechListMIC`, computed over the
+  list's DER encoding as the client sent it (RFC 4178 §5). When the mechanism
+  chosen is not the first one offered, the first answer **MUST** ask for it
+  (`request-mic`), and the sign-in **MUST** fail without one that verifies. It
+  is required too, whatever the list's order, when a verified `AUTHENTICATE`
+  marks a MIC in `MsvAvFlags` (MS-SPNG's product behaviour for 3.1.5.1). One
+  that is present **MUST** verify, required or not, and the server answers with
+  its own. When Kerberos needs one more leg for this, the session stays in
+  setup until it verifies. An anonymous or guest sign-in has no key, so
+  it needs none even when the first answer asked for one: the server sends none
+  and ignores one it receives. Kerberos's two OIDs count as one mechanism. A refusal is
+  `STATUS_LOGON_FAILURE`.
+- **The `CHALLENGE` names the server.** Its AV pairs (MS-NLMP 2.2.2.1) are the
+  names below, `MsvAvTimestamp`, without which a client sends no MIC
+  (3.1.5.1.2), and `MsvAvEOL`:
+
+  | AV pair | joined to a directory's domain | not joined |
+  |---|---|---|
+  | `MsvAvNbComputerName` | `identity.netbios_name` | `identity.netbios_name` |
+  | `MsvAvNbDomainName` | the directory record's NetBIOS domain | `identity.netbios_name` |
+  | `MsvAvDnsComputerName` | the host's DNS name | the host's DNS name |
+  | `MsvAvDnsDomainName` | the directory record's realm, in lower case | the host's own domain, left out when it has none |
+
+  `TargetName` is `MsvAvNbDomainName`'s value, flagged as a domain when joined
+  and as a server when not (3.2.5.1.1). The adapter reads the names through
+  `vfs.Service`'s `ServerNames`
+  ([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations)) for each `CHALLENGE` and
+  keeps none, since a settings change, a join and a leave change them while the
+  server runs.
+
+> decision: a bare NTLMSSP message is accepted, and a list of NTLM alone with no
+> MIC flagged needs no `mechListMIC`, though RFC 4178 §5 read strictly asks for
+> one of a server that prefers Kerberos. Both serve clients that send no more,
+> the Linux client among them. The ceiling: an attacker on the path can strip
+> SPNEGO and turn a client that offered Kerberos into an NTLM one, which 3.1.1's
+> preauthentication hash defeats and 2.x, 3.0 and 3.0.2 do not. Withdraw it if the
+> Linux client comes to wrap NTLM in SPNEGO, or if NTLM is turned off by
+> default.
 
 > decision: a keyless session is exempt from signing rather than refused
 > outright, and the exemption's ceiling is the shares that admit it: `IPC$`
@@ -2365,8 +2433,8 @@ state (§16.4) and the errors that come back (§16.5); then how the translations
 are tested (§16.6) and watched (§16.7).
 
 The adapter reaches the core only through `vfs.Service`
-([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations)): `SignIn`, `Spell` and `Find`
-for identities, SIDs and names, and the file and state calls for everything
+([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations)): `SignIn`, `ServerNames`,
+`Spell` and `Find` for identities, SIDs and names, and the file and state calls for everything
 else. It imports no identity, metadata or open-state package. What it must keep
 beyond a connection it keeps in the opaque `Adapter` bytes of a record, which
 the core stores and never reads (§16.4).
@@ -3052,7 +3120,10 @@ service, before any wire suite runs:
 | §16.5 a copychunk failure in a chain | Open a file and take its resume key (`FSCTL_SRV_REQUEST_RESUME_KEY`). Send `FSCTL_SRV_COPYCHUNK` on that open with a `MaxOutputResponse` of 8 bytes, below the 12-byte `SRV_COPYCHUNK_RESPONSE`, then a related `CLOSE`: the `IOCTL` is a plain `STATUS_INVALID_PARAMETER` failure (MS-SMB2 3.3.5.15.6), the status of copychunk's `NotFailure` pair, and the `CLOSE` answers it with no call, and the open stays. | a `NotFailure` row for copychunk keyed on its status or a shared error rather than its own value, which would run the related members after a plain failure |
 | §16.5 a session in setup | Send a `SESSION_SETUP` for a new session that the server answers `STATUS_MORE_PROCESSING_REQUIRED`, then a related `TREE_CONNECT`: it is refused at `Unwrap` with `STATUS_USER_SESSION_DELETED`, in a record of its own, its response's `SessionId` the new session's, and no tree is connected; a related `CLOSE` in its place is refused, and no open is closed. Then re-authenticate a valid session with a leg answered `STATUS_MORE_PROCESSING_REQUIRED`, followed by a related `TREE_CONNECT`: it runs as the identity the session already holds. Repeat on an expired session: the `TREE_CONNECT` is refused `STATUS_NETWORK_SESSION_EXPIRED`, §4.1's rule. Bind a second connection to a valid session with a leg answered `STATUS_MORE_PROCESSING_REQUIRED`, followed by a related `LOGOFF`: it is refused with `STATUS_USER_SESSION_DELETED`, and the session still serves its first connection. | a related member run on a new session that has not finished its setup, or on a connection not yet bound to its session, or one refused on a valid session mid re-authentication |
 | §4.1 a request with no session | On a connection that has negotiated and set up no session, send a `TREE_CONNECT` to a share with `SessionId` 0, then one with a `SessionId` the server never issued: both are `STATUS_USER_SESSION_DELETED`, and no tree is connected. Send an unsigned `CANCEL` with `SessionId` 0 naming no outstanding request, then a `TREE_CONNECT` with `SessionId` 0: the only response is the `TREE_CONNECT`'s `STATUS_USER_SESSION_DELETED`. Once a session is set up, an unsigned `ECHO` with `SessionId` 0 is answered `STATUS_SUCCESS`, and one with a `SessionId` the server never issued is `STATUS_USER_SESSION_DELETED`. | a command that reaches a share without a sign-in; a `CANCEL` answered; an `ECHO` let through on a session the connection does not hold |
-| §4.1 sessions in setup | On one connection, send 65 first `SESSION_SETUP`s, each an NTLM `NEGOTIATE` leg, and no `AUTHENTICATE`: the first 64 answer `STATUS_MORE_PROCESSING_REQUIRED` and the 65th `STATUS_INSUFFICIENT_RESOURCES`. Past 60 s on the injected clock, the `AUTHENTICATE` for the first is `STATUS_USER_SESSION_DELETED` and a new first leg is answered `STATUS_MORE_PROCESSING_REQUIRED`. After the connection closes, the adapter holds no session in setup. | sign-in state that piles up when clients never finish |
+| §4.1 sessions in setup | On one connection holding one authenticated session, send 65 first `SESSION_SETUP`s, each an NTLM `NEGOTIATE` leg, and no `AUTHENTICATE`: the first 64 answer `STATUS_MORE_PROCESSING_REQUIRED` and the 65th `STATUS_INSUFFICIENT_RESOURCES`. Past 60 s on the injected clock, the `AUTHENTICATE` for the first is `STATUS_USER_SESSION_DELETED` and a new first leg is answered `STATUS_MORE_PROCESSING_REQUIRED`. After the connection closes, the adapter holds no session in setup. | sign-in state that piles up when clients never finish |
+| §4.1 mechanism list | Sign in with NTLM inside SPNEGO with a MIC flagged, with `mechListMIC` intact, altered and removed: only the first succeeds. Offer Kerberos first and fall back to NTLM without `mechListMIC`, and rewrite a Kerberos-first list to NTLM alone with a MIC flagged: both are `STATUS_LOGON_FAILURE`. Sign in with a bare NTLMSSP exchange: it succeeds. | a downgraded mechanism list accepted, or the Linux client refused |
+| §4.1 CHALLENGE names | Read the `CHALLENGE`'s AV pairs and `TargetName` on a server not joined and on a joined one; on the one not joined, change `identity.netbios_name` and read them again: each value is the table's, the new name included. | a name the client echoes that routes nowhere, or a stale one |
+| §4.1 keyless sessions | Send an empty `AUTHENTICATE`; `GUEST` with an empty response and with the empty password's; `guest` with a wrong password; another name with an empty response; an empty user name with a response. Assert a null session that reaches only `IPC$`, two guest sessions, and `STATUS_LOGON_FAILURE` for the last three. | a failed password that becomes a guest session, or a user's sign-in taken for a guest |
 | §16.4 end to end | smbtorture, the Windows Protocol Test Suites, the platform clients and fsfuzz run through `dt` ([RFC 29](rfc-29-test-harness.md)) as the end-to-end layer above the vectors and fuzz targets, green at §18's release goal. | a translation correct in vectors but wrong against a real client |
 
 ### 16.7 Monitoring
