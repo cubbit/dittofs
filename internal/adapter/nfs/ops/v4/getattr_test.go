@@ -768,3 +768,18 @@ func TestGetattrCodecAllocatesNothing(t *testing.T) {
 		t.Errorf("the encode allocates %v times and writes %d bytes, want none and the reply", n, len(room.B))
 	}
 }
+
+// GETATTR of a symlink reports its target's length in bytes as size and
+// nothing as space_used, at every minor version.
+func TestGetattrOfASymlinkReportsItsTargetsLength(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	const target, targetBytes = "dé/目", 7
+	link := newFile(t, rn, "l", vfs.CreateArgs{Kind: vfs.CreateSymlink, Target: []byte(target)})
+	const spaceUsed = 45 // FATTR4_SPACE_USED
+	attrs := []int{attrSize, spaceUsed}
+	for v := range core.Version(3) {
+		if got, want := getattr(t, rn, rn.Mem.Admin(), v, link, attrs...), attrsResult(attrs, hyper(targetBytes), hyper(0)); !bytes.Equal(got, want) {
+			t.Errorf("minor version %d: GETATTR's size and space_used of a symlink are %x, want %x", v, got, want)
+		}
+	}
+}

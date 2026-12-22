@@ -76,6 +76,11 @@ func decodeFile(share entity.ShareID, id entity.FileID, b []byte) (entity.File, 
 	f.Shard, f.Project, f.Number = r.Uint64(), r.Uint64(), r.Uint64()
 	f.CreateVerifier = cloneOrNil(r.Bytes())
 	f.Target = cloneOrNil(r.Bytes())
+	if f.IsSymlink() {
+		// A symlink's size is its target's length, whatever the record holds:
+		// records written with a size of zero read right without a rewrite.
+		f.Size = int64(len(f.Target))
+	}
 	f.Device = entity.DeviceID{Major: r.Uint32(), Minor: r.Uint32()}
 	f.StreamOf = readFileID(r)
 	if ver >= fileV2 {

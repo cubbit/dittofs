@@ -99,3 +99,17 @@ func TestGetattrUsedCountsUncommittedWrites(t *testing.T) {
 		t.Errorf("GETATTR after an unstable write of %d bytes: used %d, want %d", len(data), a.Used, len(data))
 	}
 }
+
+// GETATTR of a symlink reports its target's length in bytes as size and
+// nothing as used.
+func TestGetattrOfASymlinkReportsItsTargetsLength(t *testing.T) {
+	g := newRig(t)
+	const target, targetBytes = "dé/目", 7
+	link := g.create(t, g.rn.Mem.Store.Root, "l", vfs.CreateArgs{Kind: vfs.CreateSymlink, Target: []byte(target)})
+	f := g.file(t, link)
+	f.Size, f.Charged = targetBytes, 0
+	got := g.call(t, procGetattr, &getattr3Args{Object: nfsFH3{Data: link}}, adaptertest.Expect{})
+	if want := append(words(0), fattrOf(f, 1, 100, 65534)...); !bytes.Equal(got, want) {
+		t.Errorf("GETATTR of a symlink to %d bytes answered\n%x\nwant\n%x", targetBytes, got, want)
+	}
+}
