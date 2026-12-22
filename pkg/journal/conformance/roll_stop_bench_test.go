@@ -40,7 +40,7 @@ func BenchmarkRollStopNull(b *testing.B) {
 			null := kit.NewNullFS(dir)
 			// wcOpen's settings already name the format's default segment
 			// cap, 256 MiB, which this row crosses one full segment of.
-			h := wcOpen(b, dir, 1, null)
+			h, _ := wcOpen(b, dir, 1, null)
 
 			// sealAndCrossRoom keeps back the records the seal reserves
 			// for its footer beside the one the row's writers park behind.

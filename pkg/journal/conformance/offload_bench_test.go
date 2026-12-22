@@ -92,6 +92,7 @@ func BenchmarkJ4_Offer(b *testing.B) {
 		{"few-large-extents", journaltest.File(1), few},
 	} {
 		jbOfferFile(b, sink, row.id, row.shape)
+		jbWaitPoolIdle(b, sink.pool)
 		through := journal.Version{Counter: 1 << 62}
 		limit := int64(row.shape.extents) * row.shape.block
 		b.Run(row.name, func(b *testing.B) {
@@ -136,6 +137,7 @@ func BenchmarkJ4_IndexInsertion(b *testing.B) {
 					b.Fatalf("bench: build the index, extent %d: %v", i, err)
 				}
 			}
+			jbWaitPoolIdle(b, sink.pool)
 			// The insertions walk the strides the index does not hold yet,
 			// each insert its own fresh piece, never the one before's.
 			var parked time.Duration
@@ -217,6 +219,7 @@ func BenchmarkJ4_PinsBesideRepack(b *testing.B) {
 	if found := jbFillPins(b, sink, j, id, pinBenchLimit); !found {
 		b.Fatalf("bench: the pin row never offered a dirty extent")
 	}
+	jbWaitPoolIdle(b, sink.pool)
 
 	var (
 		pins   int
@@ -277,9 +280,10 @@ func jbFillPins(b *testing.B, sink jbJournal, j *journal.Journal, id journal.Fil
 // repack pass within a segment budget runs, and a round runs only once the
 // journal's writers have written another round's limit of bytes — the
 // engine's own shape, eviction at the pace of the load — polled by a short
-// sleep, so an idle journal evicts nothing. Its unwonted errors reach the
-// caller through errs once done closed.
-func jbEvictor(j *journal.Journal, h *journal.Handle, id journal.FileID, done <-chan struct{}, repackEvery int, errs chan<- error, notes chan<- string) {
+// sleep, so an idle journal evicts nothing. It closes ready once its unpaced
+// first round has finished. Its unwonted errors reach the caller through errs
+// once done closed.
+func jbEvictor(j *journal.Journal, h *journal.Handle, id journal.FileID, done <-chan struct{}, ready chan<- struct{}, repackEvery int, errs chan<- error, notes chan<- string) {
 	ctx := context.Background()
 	through := journal.Version{Counter: 1 << 62}
 	const (
@@ -355,27 +359,33 @@ func jbEvictor(j *journal.Journal, h *journal.Handle, id journal.FileID, done <-
 			}
 		}
 		round++
+		if round == 1 {
+			close(ready)
+		}
 	}
 }
 
-// jbEvictorStart starts jbEvictor on id and answers the func that stops it,
-// logs the loop's own count of rounds and released bytes, and reports its
-// errors, which the caller defers so the loop runs beside the whole timed
-// region. The stop closes done and then WAITS for the loop's goroutine to
-// exit before it closes and drains errs: a round already past done's check
-// can still send what it met, and closing errs ahead of that exit would
-// have the send land on a closed channel while the round keeps using a
-// journal the timed region is otherwise done with.
+// jbEvictorStart starts jbEvictor on id, waits for its unpaced first round so
+// its writes and repack land in the caller's untimed setup and pool wait, and
+// answers the func that stops it, logs the loop's own count of rounds and
+// released bytes, and reports its errors, which the caller defers so the loop
+// runs beside the whole timed region. The stop closes done and then WAITS for
+// the loop's goroutine to exit before it closes and drains errs: a round
+// already past done's check can still send what it met, and closing errs ahead
+// of that exit would have the send land on a closed channel while the round
+// keeps using a journal the timed region is otherwise done with.
 func jbEvictorStart(b *testing.B, j *journal.Journal, h *journal.Handle, id journal.FileID, repackEvery int) (stop func()) {
 	b.Helper()
 
 	done, errs := make(chan struct{}), make(chan error, 16)
 	notes := make(chan string, 1)
+	ready := make(chan struct{})
 	exited := make(chan struct{})
 	go func() {
 		defer close(exited)
-		jbEvictor(j, h, id, done, repackEvery, errs, notes)
+		jbEvictor(j, h, id, done, ready, repackEvery, errs, notes)
 	}()
+	<-ready
 	return func() {
 		close(done)
 		<-exited
@@ -492,10 +502,8 @@ func BenchmarkJ7_Reseed(b *testing.B) {
 			if err := j.Close(); err != nil {
 				b.Fatalf("bench: close before the reopen: %v", err)
 			}
-			j, err := jbReopenReseed(b, dir)
-			if err != nil {
-				b.Fatal(err)
-			}
+			_, j, pool := jbReopen(b, dir)
+			jbWaitPoolIdle(b, pool)
 			h, err := j.Share(journaltest.Tag(0), 0, journal.Version{})
 			if err != nil {
 				b.Fatalf("bench: share: %v", err)
@@ -531,26 +539,4 @@ func BenchmarkJ7_Reseed(b *testing.B) {
 			b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(int64(b.N)*int64(held)), "ns/reseeded-extent")
 		})
 	}
-}
-
-// jbReopenReseed opens the closed journal of dir the way the production open
-// does, answering the reopened journal, and prints the box lines a row's
-// figures are recorded with.
-func jbReopenReseed(b *testing.B, dir string) (*journal.Journal, error) {
-	b.Helper()
-
-	jbPrintBox(b, dir)
-	id, _, ferr := journal.ReadFormat(b.Context(), dir)
-	if ferr != nil {
-		return nil, ferr
-	}
-	j, oerr := journal.Open(b.Context(), dir, journal.Version{}, id, nil, journal.WithClock(jbClock{origin: time.Now()}))
-	if oerr != nil {
-		return nil, oerr
-	}
-	b.Cleanup(func() { _ = j.Close() })
-	if err := j.SetVersionLimit(journal.Version{Counter: 1 << 62}); err != nil {
-		return nil, err
-	}
-	return j, nil
 }

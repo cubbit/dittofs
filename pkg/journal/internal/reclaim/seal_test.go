@@ -151,7 +151,7 @@ func TestSealer_ZeroScopeSkipsAFullyLiveSegment(t *testing.T) {
 	file := copyFile(1)
 	rec, _, _ := p.f.plant(t, copyTag, file, []byte("fully live payload"), 0)
 
-	if n := sl.SealAll(nil); n != 0 {
+	if n := sl.SealAll(nil, nil); n != 0 {
 		t.Fatalf("SealAll sealed %d segments, want 0: the segment's payload is all live", n)
 	}
 	if st, _ := p.f.set.State(rec.Segment); st != segment.Active {
@@ -159,8 +159,48 @@ func TestSealer_ZeroScopeSkipsAFullyLiveSegment(t *testing.T) {
 	}
 
 	p.f.plantDead(t, file)
-	if n := sl.SealAll(nil); n != 1 {
+	if n := sl.SealAll(nil, nil); n != 1 {
 		t.Fatalf("SealAll sealed %d segments after a dead record landed, want 1", n)
+	}
+}
+
+// TestSealer_ZeroScopeSkipsAPinnedSegment: an active segment holding a record
+// appended but not yet named by the index is pinned; its charged bytes read as
+// dead until the publish names it, so a zero-scope pass leaves the segment
+// active until the pin releases.
+func TestSealer_ZeroScopeSkipsAPinnedSegment(t *testing.T) {
+	p := &passFixture{f: newCopyFixture(t)}
+	file := copyFile(1)
+	stream := p.f.core.Streams().For(file)
+	seq, err := p.f.counters.NextSeq()
+	if err != nil {
+		t.Fatalf("NextSeq: %v", err)
+	}
+	placed, err := stream.AppendRoll(format.RecordHeader{
+		Kind: format.KindWrite, File: file,
+		Extent: core.Extent{Len: 5}, Seq: seq,
+		Version: core.Version{Counter: 1}, Tag: copyTag,
+	}, format.RecordBody{Payload: []byte("hello")}, segment.Roll{Pin: p.f.core.Liveness()})
+	if err != nil {
+		t.Fatalf("AppendRoll: %v", err)
+	}
+	seg := placed.Loc.Segment
+	if _, err := p.f.core.Repack(t.Context(), copySegCap, reclaim.Scope{}); err != nil {
+		t.Fatalf("Repack with a zero scope: %v", err)
+	}
+	if st, err := p.f.set.State(seg); err != nil || st != segment.Active {
+		t.Fatalf("segment %d is in state %v (%v) after a zero-scope pass while a record was pinned, want it still Active", seg, st, err)
+	}
+	p.f.core.Liveness().Unpin(seg)
+	if _, err := p.f.core.Repack(t.Context(), copySegCap, reclaim.Scope{}); err != nil {
+		t.Fatalf("Repack after the pin released: %v", err)
+	}
+	if st, err := p.f.set.State(seg); err == nil {
+		if st == segment.Active {
+			t.Fatalf("segment %d is still Active after the pin released, want it sealed or retired", seg)
+		}
+	} else if !errors.Is(err, segment.ErrNotInSet) {
+		t.Fatalf("segment %d after the pin released: state error %v, want a sealed state or %v", seg, err, segment.ErrNotInSet)
 	}
 }
 
