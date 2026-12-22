@@ -203,20 +203,20 @@ func (r *logRecorder) countAt(level slog.Level, sub string) int {
 	return n
 }
 
-// awaitHoldReached fails t unless the hold confirms its call arrived within
-// ten seconds: it proves a take's kick started the refill, so the test reads
-// what it reads with the replacement really in flight. Without the bound a
-// regression that never kicks would leave the test hanging at the channel
-// instead of failing; the hold's own Cleanup releases it on that path, so a
-// create that reaches the seam afterwards passes through instead of parking
-// the worker.
+// awaitHoldReached fails t unless the hold confirms a call arrived within
+// ten seconds: it proves a take's or a hold's kick started the refill, so the
+// test reads what it reads with the replacement really in flight. Without the
+// bound a regression that never kicks would leave the test hanging at the
+// channel instead of failing; the hold's own Cleanup releases it on that path,
+// so a create that reaches the seam afterwards passes through instead of
+// parking the worker.
 func awaitHoldReached(t *testing.T, h *kit.Hold) {
 	t.Helper()
 
 	select {
 	case <-h.Reached():
 	case <-time.After(10 * time.Second):
-		t.Fatal("the take never kicked the worker: its refill's create never reached the seam")
+		t.Fatal("the refill's make never reached the held call at the seam")
 	}
 }
 
@@ -1236,9 +1236,14 @@ func TestPoolDeviceFullOnlyAMadeSpareClears(t *testing.T) {
 	}
 	// The second failure must land before the state is read: the count of
 	// allocations — two, one per failed make — is the arrival of both.
+	// The wait stops at poolWait: a make that never fails a second time
+	// leaves the seam at one allocation.
 	p.Kick()
-	for seam.Calls(kit.OpAllocate) < 2 {
-		runtime.Gosched()
+	landed := poolPoll(func() bool {
+		return seam.Calls(kit.OpAllocate) >= 2
+	})
+	if !landed {
+		t.Fatalf("the second failed allocation never reached the seam within %v: the seam saw %d allocations, want 2", poolWait, seam.Calls(kit.OpAllocate))
 	}
 	awaitDeviceFull(t, true, p)
 	if !p.DeviceFull() {
@@ -1660,10 +1665,7 @@ func TestPoolAHoldClosedDuringAMakeLeavesTheTarget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Hold(1) over two ready spares: %v", err)
 	}
-	for park.Waiting() == 0 {
-		runtime.Gosched()
-
-	}
+	awaitHoldReached(t, park)
 
 	// The hold closes before the make lands, returning its demand.
 	h.Close()

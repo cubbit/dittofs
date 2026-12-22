@@ -714,8 +714,13 @@ func TestRetireReserveWaitAnswersACancelDuringTheRetirerQuestion(t *testing.T) {
 	defer cancel()
 	// The pool settles its own first pass before the retirer's lock is held:
 	// that pass asks the retirer too, and one parked on its lock keeps the
-	// pool filling.
+	// pool filling. The bound is the assertion: no clock reaches the
+	// worker's pass.
+	deadline := time.Now().Add(30 * time.Second)
 	for p.FillingForTest() {
+		if time.Now().After(deadline) {
+			t.Fatalf("the pool's first pass never ended: the refill still reports filling")
+		}
 		runtime.Gosched()
 	}
 	unlock := r.HoldMuForTest()
@@ -726,7 +731,7 @@ func TestRetireReserveWaitAnswersACancelDuringTheRetirerQuestion(t *testing.T) {
 	// The wait is inside its question to the retirer when a goroutine stack
 	// shows it blocked in the question; cancel then, and let the question
 	// answer.
-	deadline := time.Now().Add(30 * time.Second)
+	deadline = time.Now().Add(30 * time.Second)
 	for !questionInFlight() {
 		if time.Now().After(deadline) {
 			t.Fatalf("the reserve wait never reached its question to the retirer")
@@ -2754,7 +2759,13 @@ func TestRetireStopDropsTheRestOfAnInterruptedPass(t *testing.T) {
 	e.r.Enqueue(second, segment.NotHeld)
 	remove := e.seam.HoldFirst(t, kit.OpRemove, format.SegmentName(first))
 	e.r.Start()
-	<-remove.Reached()
+	// The bound is the assertion: the first retirement reaches its held
+	// remove or the pass never started.
+	select {
+	case <-remove.Reached():
+	case <-time.After(30 * time.Second):
+		t.Fatal("the first retirement never reached its held remove")
+	}
 
 	// Stop runs beside the parked retirement and joins it — the release
 	// below lets it finish — and must not run the second id. It is called
@@ -2766,11 +2777,21 @@ func TestRetireStopDropsTheRestOfAnInterruptedPass(t *testing.T) {
 		e.r.Stop()
 		close(stopped)
 	}()
+	// The bound is the assertion: the retirer reports stopped only by
+	// closing done, and no clock reaches the Stop in flight.
+	deadline := time.Now().Add(30 * time.Second)
 	for !e.r.Stopped() {
+		if time.Now().After(deadline) {
+			t.Fatalf("the retirer never reported stopped: Stop did not close done before the parked retirement was released")
+		}
 		runtime.Gosched()
 	}
 	remove.Release()
-	<-stopped
+	select {
+	case <-stopped:
+	case <-time.After(30 * time.Second):
+		t.Fatal("Stop did not return after the parked remove was released")
+	}
 
 	// The first retirement finished; the second was dropped, still in the
 	// set at its size, and neither signals again.
