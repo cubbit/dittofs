@@ -20,18 +20,23 @@ const benchScaleEnv = "DITTOFS_STRESS_SCALE"
 // segments B5's bursts were refused for capacity.
 const benchSmallSegmentCap = 16 << 20
 
-// benchScaleOf is s at the scale value names, or an error naming the value
-// when it names no scale.
-func benchScaleOf(value string, s journal.Settings) (journal.Settings, error) {
+// benchScaleOf is s at the scale value names, and whether that scale takes
+// the suitable mount, or an error naming the value when it names no scale.
+//
+// decision: the small scale takes the suitable mount, so the journal does not
+// refuse a directory on a mount without cache flushes, where no sync reaches
+// the device. Its figures are not read. The full scale keeps the real check.
+// Withdraw this once a small scale figure is read.
+func benchScaleOf(value string, s journal.Settings) (journal.Settings, bool, error) {
 	switch value {
 	case "", "full":
-		return s, nil
+		return s, false, nil
 	case "small":
 		journaltest.SetSegmentCap(&s, benchSmallSegmentCap)
 
-		return s, nil
+		return s, true, nil
 	default:
-		return journal.Settings{}, fmt.Errorf("%s=%q: want small or full", benchScaleEnv, value)
+		return journal.Settings{}, false, fmt.Errorf("%s=%q: want small or full", benchScaleEnv, value)
 	}
 }
 
@@ -41,19 +46,20 @@ func TestBenchScaleOf(t *testing.T) {
 	journaltest.SetSegmentCap(&small, 16<<20)
 
 	for _, c := range []struct {
-		value   string
-		want    journal.Settings
-		wantCap int64
-		err     string
+		value    string
+		want     journal.Settings
+		wantCap  int64
+		suitable bool
+		err      string
 	}{
-		{"", in, journaltest.SegmentCap, ""},
-		{"full", in, journaltest.SegmentCap, ""},
-		{"small", small, 16 << 20, ""},
-		{"SMALL", journal.Settings{}, 0, `DITTOFS_STRESS_SCALE="SMALL": want small or full`},
-		{"small ", journal.Settings{}, 0, `DITTOFS_STRESS_SCALE="small ": want small or full`},
-		{"1", journal.Settings{}, 0, `DITTOFS_STRESS_SCALE="1": want small or full`},
+		{"", in, journaltest.SegmentCap, false, ""},
+		{"full", in, journaltest.SegmentCap, false, ""},
+		{"small", small, 16 << 20, true, ""},
+		{"SMALL", journal.Settings{}, 0, false, `DITTOFS_STRESS_SCALE="SMALL": want small or full`},
+		{"small ", journal.Settings{}, 0, false, `DITTOFS_STRESS_SCALE="small ": want small or full`},
+		{"1", journal.Settings{}, 0, false, `DITTOFS_STRESS_SCALE="1": want small or full`},
 	} {
-		got, err := benchScaleOf(c.value, in)
+		got, suitable, err := benchScaleOf(c.value, in)
 		if c.err != "" {
 			if err == nil || err.Error() != c.err {
 				t.Errorf("%q: error %v, want %s", c.value, err, c.err)
@@ -70,6 +76,10 @@ func TestBenchScaleOf(t *testing.T) {
 
 		if got != c.want {
 			t.Errorf("%q: settings %+v, want %+v", c.value, got, c.want)
+		}
+
+		if suitable != c.suitable {
+			t.Errorf("%q: suitable mount %v, want %v", c.value, suitable, c.suitable)
 		}
 
 		if n := journal.SegmentCapOf(got); n != c.wantCap {

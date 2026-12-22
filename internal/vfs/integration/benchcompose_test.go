@@ -87,7 +87,7 @@ func composeBenchOn(
 ) *bench {
 	b.Helper()
 
-	settings, err := benchScaleOf(os.Getenv(benchScaleEnv), settings)
+	settings, suitable, err := benchScaleOf(os.Getenv(benchScaleEnv), settings)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -100,7 +100,8 @@ func composeBenchOn(
 	rec := &txnRecord{}
 	steps := newStepRecorder(time.Now)
 	nc := composeNode(b, base, nodeParams{
-		journal: settings,
+		journal:  settings,
+		suitable: suitable,
 		engine: func(s *engine.Settings) {
 			s.ExistenceAge = age
 			s.GroupCommitMaxFiles = benchMaxFiles
