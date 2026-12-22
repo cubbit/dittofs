@@ -211,7 +211,7 @@ func TestRFC28A_AFailedReadIsNotDamage(t *testing.T) {
 		loc := entryAt(t, f, id, 0).Location
 		seg := loc.Segment
 		name := segmentName(seg)
-		sealNow(t, f, seg)
+		sealTrimmed(t, f, seg)
 		if !ownedSegment(t, f, seg).Sealed {
 			t.Fatalf("segment %d is not sealed", seg)
 		}

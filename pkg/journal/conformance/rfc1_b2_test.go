@@ -181,6 +181,27 @@ func sealNow(t *testing.T, f *journaltest.Fixture, seg journal.SegmentID) {
 	})
 }
 
+// sealTrimmed is sealNow waited on to the seal's last step. The journal lists
+// the segment Sealed once its trailer is durable, and only then returns the
+// free tail: it truncates the file past the trailer, syncs that, and accounts
+// the segment at its new size. A caller that reads the segment's file, to
+// compare its bytes later or to find the trailer at its end, waits here for
+// the truncation and its accounting, or the file changes under it. A segment
+// sealed full keeps its cap and satisfies the wait as soon as it is Sealed.
+func sealTrimmed(t *testing.T, f *journaltest.Fixture, seg journal.SegmentID) {
+	t.Helper()
+
+	sealNow(t, f, seg)
+	eventually(t, fmt.Sprintf("segment %d, sealed idle, did not end in its trailer at its accounted size", seg), func() bool {
+		s, ok := segmentInfo(f, seg)
+		if !ok {
+			return false
+		}
+		b := durable(t, f, segmentName(seg))
+		return endsInTrailer(b) && int64(len(b)) == s.Allocated
+	})
+}
+
 // wantPieces fails the test unless the held entries of es over within cover
 // it whole, end to end, and no two of them that touch, at one version and one
 // offloaded bit, lie in one segment: one piece of a record is one entry, so
