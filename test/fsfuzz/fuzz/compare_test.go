@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"math"
+	"strings"
 	"testing"
 )
 
@@ -292,5 +293,51 @@ func TestGetbtimeAllOnesIsNotZero(t *testing.T) {
 	c = newComparer("smb", "sd", testResolver())
 	if d, _ := c.compare(s, Reply{Out: &Output{Bytes: tick(math.MaxInt64)}}, Reply{Out: &Output{Bytes: tick(math.MaxInt64)}}); d != nil {
 		t.Fatalf("largest valid FILETIME: got %+v, want agreement", d)
+	}
+}
+
+// On NFS a directory's size is the server's allocation: ext4 via knfsd reports
+// its directory block, DittoFS reports 0. It is a note, not a divergence, and
+// the comparer keeps checking the remaining directory attributes.
+func TestDirectorySizeNoteOnNFS(t *testing.T) {
+	stat := func(size int64, typ string) Reply {
+		return Reply{Out: &Output{Stat: &StatOut{
+			Type: typ, Size: size, Nlink: 2, Perm: 0o755, UID: 1000, GID: 1000,
+		}}}
+	}
+	for _, op := range []string{"stat", "lstat", "fstat"} {
+		c := newComparer("nfs", "sd", testResolver())
+		s := Step{Op: op, Args: map[string]string{"path": "d0"}}
+		d, notes := c.compare(s, stat(4096, "dir"), stat(0, "dir"))
+		if d != nil {
+			t.Errorf("%s: directory size diverged: %+v", op, d)
+		}
+		if len(notes) != 1 || !strings.Contains(notes[0], "size: ref 4096, dut 0 (directory") {
+			t.Errorf("%s: notes = %q, want one directory-size note", op, notes)
+		}
+	}
+
+	c := newComparer("nfs", "sd", testResolver())
+	r, dut := stat(4096, "dir"), stat(0, "dir")
+	dut.Out.Stat.Nlink = 3
+	s := Step{Op: "stat", Args: map[string]string{"path": "d0"}}
+	if d, _ := c.compare(s, r, dut); d == nil || d.Sig != "stat:nlink:dir" {
+		t.Errorf("directory nlink after size note: got %+v, want stat:nlink:dir", d)
+	}
+
+	for _, tc := range []struct {
+		name, proto, op, typ string
+		refSize, dutSize     int64
+		want                 string
+	}{
+		{"file size NFS", "nfs", "stat", "file", 4096, 0, "stat:size:file"},
+		{"symlink size NFS", "nfs", "lstat", "symlink", 2, 0, "lstat:size:symlink"},
+		{"directory size SMB", "smb", "stat", "dir", 4096, 0, "stat:size:dir"},
+	} {
+		c := newComparer(tc.proto, "sd", testResolver())
+		s := Step{Op: tc.op, Args: map[string]string{"path": "p"}}
+		if d, _ := c.compare(s, stat(tc.refSize, tc.typ), stat(tc.dutSize, tc.typ)); d == nil || d.Sig != tc.want {
+			t.Errorf("%s: got %+v, want %s", tc.name, d, tc.want)
+		}
 	}
 }

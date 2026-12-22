@@ -1337,8 +1337,10 @@ tests.
   owner special principal under some of its settings, the model for RFC 22 §11's owner fold; its
   share ACLs are a ceiling intersected with the file ACL, the model for §3.2.
 - **The Linux NFS server** — translates NFSv4 ACLs to POSIX ACLs and refuses
-  what POSIX cannot hold, rather than storing less: the model for §2.8; lets its
-  lock manager through for read access or ownership, the model for §3.8.
+  what POSIX cannot hold, rather than storing less: the model for §2.8; its lock
+  manager on older kernels let a lock through for read access or ownership, the
+  model for §3.8; current kernels ask write access or ownership for an
+  exclusive lock.
 - **ZFS and its NFSv4 ACLs** — one ACL model served to both NFS and SMB, with
   a property choosing how `chmod` treats an ACL, and the sticky bit enforced
   alongside an ACL; the reason §4 fixes one rule rather than a setting.

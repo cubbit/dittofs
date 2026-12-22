@@ -2,8 +2,26 @@
 # One entry per signature and mount-option scope (signature, where, reason),
 # each with an issue (a number or a URL) or, when DittoFS differs by design, a
 # spec citing the rule it follows:
-#   - signature: stat:size:dir
-#     where: {ac: "no"}         # optional: only under this mount-option set
+#   - signature: <op>:<field>:<class>
+#     where: {vers: "3"}         # optional: only under this mount-option set
 #     reason: ...
-#     issue: "#8090"
-divergences: []
+#     issue: "#NNN"              # digits or a URL in a real entry
+divergences:
+  - signature: lstat:size:symlink
+    reason: >
+      DittoFS reports 0 for a symlink's size because no path derives Size from
+      its target; POSIX requires the target pathname's length. A server bug
+      tracked separately, not a by-design difference; the size difference
+      returns before the link's other attributes are compared.
+    issue: "#8615"
+  - signature: flock:errno:ENOLCK/OK
+    where: {vers: "3"}
+    reason: >
+      Current knfsd opens the file for write to grant an exclusive NLM lock and
+      returns ENOLCK when the caller lacks write access or ownership; DittoFS
+      asks only read data or ownership for shared and exclusive locks alike
+      (RFC 19 §3.8), so it grants the lock. The signature carries only the errno
+      pair, so this entry also covers a shared-lock ENOLCK/OK; narrow it if one
+      is ever seen. An exclusive fcntl lock refused the same way after a chmod
+      would surface as lock:errno:ENOLCK/OK and need its own entry.
+    spec: RFC 19 §3.8

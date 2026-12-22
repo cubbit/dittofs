@@ -1323,7 +1323,7 @@ server's local accounts compare by role, not by machine.
 | Field | Compared |
 |---|---|
 | file type | exact: `file`, `dir`, `symlink`, `fifo`, `socket`, `char`, `block` |
-| size | exact |
+| size | exact, except on NFS a directory's size is **allocation-dependent**: any difference is a note, not a divergence (e.g., the reference's directory block against DittoFS's 0), with no admissibility check because POSIX leaves a directory's `st_size` unspecified; the remaining attributes are still compared |
 | nlink | exact |
 | inode | never as a number, which is each server's own; as a relation only: two paths of the round that have equal inode numbers on one side must have equal ones on the other. A removed name is forgotten with every name below it and every name that differs from it only in case (a file's case alias, §6.3, names the same object on both servers, which compare names without case), so a number one server reuses is never related to a name gone; a rename forgets the source's case aliases likewise. A rename carries the source's number to the target, and the next look there relates it before replacing it, so a rename that changes an object's id on one side diverges. A `stat` follows a symlink, so the link and the target it named are one inode; an `lstat` reports the link's own, and removing either name forgets the relation. After each round the runner checks that both mounts still have `serverino` in `/proc/mounts`; when either lost it (a step made a directory under a file's case alias), an inode divergence of that round is reported as not run, and both shares are mounted again |
 | uid, gid, permission bits | `posix` profile only, exact |
@@ -1559,9 +1559,10 @@ base cell stays not run, and off the workflow's schedule, until the node serves 
 cells `fs-fuzz/knfsd` and `fs-fuzz/nfs` run random blocks. The reference control compares
 knfsd with itself on a block sized from hosted measurements; the DittoFS cell compares a
 DittoFS share with the knfsd reference on a block sized from hosted-runner samples; it
-starts non-blocking and stops at the first untriaged divergence. Both NFS cells stay on
-`--gen 5` until a generator 6 timing run fits the nightly budget, after which the v4 epochs
-drawn by generator 6 are added. New divergences are triaged under #8090.
+starts non-blocking and stops at the first untriaged divergence; the observed directory-size,
+symlink-size and flock divergences are handled by the comparer and `known-nfs.yaml`. Both NFS
+cells stay on `--gen 5` until a generator 6 timing run fits the nightly budget, after which the
+v4 epochs drawn by generator 6 are added. New divergences are triaged under #8090.
 
 At the end of a `run`, a mount-option coverage table is written to
 `{reports}/mount-options.txt` and its path is printed: for every option and value the run's

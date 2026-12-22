@@ -106,3 +106,43 @@ func TestKnownWhereNFSScopesVers(t *testing.T) {
 		t.Error("a gen 5 plan on a 4.1 base did not match where vers=4.1")
 	}
 }
+
+// The repository's NFS list records the observed DittoFS divergences with
+// exact signatures and scopes: the NLM flock difference is v3-only, and none
+// of the entries mutes directory attributes or a neighbouring signature.
+func TestKnownNFSDivergences(t *testing.T) {
+	k, err := LoadKnown("../known-nfs.yaml", "nfs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr, err := ProtocolFor("nfs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	eff3 := pr.EffectiveOn(map[string]string{"vers": "3"}, nil)
+	eff41 := pr.EffectiveOn(map[string]string{"vers": "4.1"}, nil)
+	for _, sig := range []string{"lstat:size:symlink", "flock:errno:ENOLCK/OK"} {
+		if !k.Match(sig, eff3) {
+			t.Errorf("%s does not match under vers=3", sig)
+		}
+	}
+	if !k.Match("lstat:size:symlink", eff41) {
+		t.Error("lstat:size:symlink is unscoped and shares the metadata path; it should match under vers=4.1 too")
+	}
+	if k.Match("flock:errno:ENOLCK/OK", eff41) {
+		t.Error("flock:errno:ENOLCK/OK matched under vers=4.1; it is an NLM/v3 difference")
+	}
+	for _, tc := range []struct{ sig, why string }{
+		{"stat:size:dir", "directory size must stay a comparer note, not a known entry"},
+		{"lstat:size:dir", "directory size must stay a comparer note, not a known entry"},
+		{"fstat:size:dir", "directory size must stay a comparer note, not a known entry"},
+		{"stat:size:file", "neighbouring signature"},
+		{"lock:errno:ENOLCK/OK", "neighbouring signature"},
+		{"flock:errno:EAGAIN/OK", "neighbouring signature"},
+		{"flock:errno:OK/ENOLCK", "neighbouring signature"},
+	} {
+		if k.Match(tc.sig, eff3) {
+			t.Errorf("%s matched; %s", tc.sig, tc.why)
+		}
+	}
+}
