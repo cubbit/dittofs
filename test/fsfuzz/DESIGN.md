@@ -761,7 +761,9 @@ later steps can still reach what moved:
 - awkward but legal on both: `a b` (space), `é` (NFC), `É` (case of a non-ASCII letter),
   `.hidden`;
 - long: a 255-byte name (`l` repeated);
-- the wide directory `w`, with `w/e0`, `w/e1` and `w/new`.
+- the wide directory `w`, with `w/e0`, `w/e1` and `w/new`; its filler entries
+  `x0000`, `x0001`, … reserve the `x` plus four digits shape for §9.1's sweep,
+  so a plan naming one, whatever its case, is refused.
 
 Names the client rewrites or refuses before the server sees them — a trailing dot or space,
 a component over 255 bytes, characters SMB reserves — are not drawn: they test the client.
@@ -1280,10 +1282,13 @@ A round with no divergence ends with a **sweep**: the admin worker walks the rou
 on both sides — `readdir`, `stat`, DOS attributes, the content of every file (§9.3) and its
 `ntsd` — and compares them as if they were steps. The sweep catches state no step happened to
 observe, including whatever a rename moved out of the pool. It looks at the wide directory's
-fillers only through the directory's listing, and skips the client's silly names
-(`.__smb*` for CIFS and `.nfs*` for NFS) because the listing already compares them and
-their counters differ between the two mounts. It is not one of the 12 steps, and a divergence
-in it is reported as a step numbered `S`.
+fillers only through the directory's listing, wherever a rename moved the wide directory, and
+skips any file named `x` plus four digits (§6.3) and the client's silly names (`.__smb*` for
+CIFS and `.nfs*` for NFS): the listing already compares both, and the silly names' counters
+differ between the two mounts. Fillers' per-entry attributes and content are therefore not
+compared, as for the unmoved wide directory; `w/e0` and `w/e1`, when present, still check
+children's attributes after a rename. It is not one of the 12 steps, and a
+divergence in it is reported as a step numbered `S`.
 
 ### 9.2 Errors
 
@@ -1322,7 +1327,7 @@ server's local accounts compare by role, not by machine.
 | nlink | exact |
 | inode | never as a number, which is each server's own; as a relation only: two paths of the round that have equal inode numbers on one side must have equal ones on the other. A removed name is forgotten with every name below it and every name that differs from it only in case (a file's case alias, §6.3, names the same object on both servers, which compare names without case), so a number one server reuses is never related to a name gone; a rename forgets the source's case aliases likewise. A rename carries the source's number to the target, and the next look there relates it before replacing it, so a rename that changes an object's id on one side diverges. A `stat` follows a symlink, so the link and the target it named are one inode; an `lstat` reports the link's own, and removing either name forgets the relation. After each round the runner checks that both mounts still have `serverino` in `/proc/mounts`; when either lost it (a step made a directory under a file's case alias), an inode divergence of that round is reported as not run, and both shares are mounted again |
 | uid, gid, permission bits | `posix` profile only, exact |
-| mtime, btime | the first look at a time compares the two values, which may be up to 1 s apart (each step runs on one server and then the other); every later look is **relative**: per path (and, at a symlink, separately for `stat` and `lstat`, which see the target and the link), each side remembers the last value it observed, and the comparison is "unchanged", "advanced" or "went back". A time the plan sets — `utimensat`, `setbtime`, the tree's setup — becomes the remembered value on both sides, so "unchanged" after it means both kept exactly what was set, truncated to 100 ns. A rename carries what is remembered of the source, and of every name below it, to the target: a later look at a moved object compares against what it was before the move. When the round mounts with attribute caching (SMB `actimeo` above 0, or `nolease=no`/`nohandlecache=no`; NFS `ac=yes` and `actimeo` not 0, including its default), a later look at a path **the round wrote** and did not write since the previous look may see "advanced" on one side and "unchanged" on the other, depending on when the client flushed: that relation is a note, not a divergence. A path never written, a write since the previous look, and a "went back" all stay strict. A FILETIME whose top bit is set is not a valid time (MS-DTYP 2.3.3, MS-FSCC 2.4.7): it is compared exactly as a raw value, never with either the first-look slack or the relative rule, and a difference is signed `<op>:ftbtime:invalid:<side>`, where the side is `ref`, `dut` or `both` when the two invalid values differ |
+| mtime, btime | the first look at a time compares the two values, which may be up to 1 s apart (each step runs on one server and then the other); every later look is **relative**: per path (and, at a symlink, separately for `stat` and `lstat`, which see the target and the link), each side remembers the last value it observed, and the comparison is "unchanged", "advanced" or "went back". A time the plan sets — `utimensat`, `setbtime`, the tree's setup — becomes the remembered value on both sides, so "unchanged" after it means both kept exactly what was set, truncated to 100 ns. A rename carries what is remembered of the source, and of every name below it, to the target: a later look at a moved object compares against what it was before the move. When the round mounts with attribute caching (SMB `actimeo` above 0, or `nolease=no`/`nohandlecache=no`; NFS `ac=yes` and `actimeo` not 0, including its default), a later look at a path **the round wrote** and did not write since the previous look may see "advanced" on one side and "unchanged" on the other, depending on when the client flushed: that relation is a note, not a divergence. A path never written, a write since the previous look, and a "went back" all stay strict. A FILETIME whose top bit is set is not a valid time (MS-DTYP 2.3.3, MS-FSCC 2.4.7): it is compared exactly as a raw value, never with either the first-look slack or the relative rule, and a difference is signed `<op>:ftbtime:invalid:<side>`, where the side is `ref`, `dut` or `both` when the two invalid values differ. The wide directory's fillers are never looked at one by one (§9.1), so their times are not compared |
 | atime | not compared (the reference's mount options decide when it moves) |
 | ctime | not compared: Samba reports a file's ChangeTime as its modification time, DittoFS as the time of its last change, metadata included, as Windows does, so every ACL, attribute or rename step would diverge on semantics alone |
 | blocks, `SEEK_DATA`, `SEEK_HOLE` | **allocation-dependent**: compared exactly; when they differ, the comparator checks each side's answer against the logical content both sides agree on (a reported hole must read as zeros, a reported data offset must not be past the size). If both are admissible, the difference is recorded as a note, not a divergence. `SEEK_DATA` answered `ENXIO` on one side and an offset on the other is the same difference: the client turns a sparse file's empty allocated range into `ENXIO`, so a server that reports written zeros as a hole answers `ENXIO` where the other answers an offset. `SEEK_HOLE`'s `ENXIO` is not: it means an offset at or past the size, which both sides agree on |

@@ -747,13 +747,19 @@ const maxSymlinkTarget = 1024
 
 // planPath checks a path a plan names. A plan file can come from outside the
 // run, so a path must be relative and have no ".." component: joined to the
-// round directory, it then stays inside it.
+// round directory, it then stays inside it. The filler name shape is reserved
+// for the sweep, so a plan must not name an entry with it.
 func planPath(p string) error {
 	if path.IsAbs(p) {
 		return fmt.Errorf("path %q is absolute", p)
 	}
-	if slices.Contains(strings.Split(p, "/"), "..") {
-		return fmt.Errorf("path %q has a .. component", p)
+	for _, comp := range strings.Split(p, "/") {
+		if comp == ".." {
+			return fmt.Errorf("path %q has a .. component", p)
+		}
+		if IsFiller(strings.ToLower(comp)) {
+			return fmt.Errorf("path %q names a reserved filler entry", p)
+		}
 	}
 	return nil
 }
@@ -1242,10 +1248,11 @@ func (r *Runner) removeTree(side, path string) bool {
 }
 
 // sweepEntrySkipped reports a directory entry the sweep does not visit: the
-// wide directory's fillers, already compared by the listing, and client silly
-// names whose counters differ between the two mounts.
-func sweepEntrySkipped(p string) bool {
-	return IsFiller(p) || isSillyName(path.Base(p))
+// wide directory's fillers, already compared by the listing wherever a rename
+// moved the directory, and client silly names whose counters differ between
+// the two mounts.
+func sweepEntrySkipped(p, typ string) bool {
+	return (typ == "file" && IsFiller(p)) || isSillyName(path.Base(p))
 }
 
 // sweep walks the round directory as admin on both sides and compares what
@@ -1275,9 +1282,10 @@ func (r *Runner) sweep(round uint64, dir string, cmp *comparer, res *Result) {
 				p = rel + "/" + e.Name
 			}
 			// The wide directory's fillers are empty files the listing
-			// above already compared; looking at each would cost thousands
-			// of requests per round.
-			if sweepEntrySkipped(p) {
+			// above already compares by name and type, even if a rename
+			// moved the directory; looking at each would cost thousands of
+			// requests per round.
+			if sweepEntrySkipped(p, e.Type) {
 				continue
 			}
 			steps := []Step{
