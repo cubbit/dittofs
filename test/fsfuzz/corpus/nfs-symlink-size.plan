@@ -1,0 +1,2 @@
+# fsfuzz plan proto=nfs gen=5 round=1 root=open
+01 alice  symlink    f0 target=f1

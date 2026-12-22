@@ -1278,7 +1278,7 @@ suites:
         # ~5% spread), inside the 10-15 minute budget; re-size from dt history
         # if the plan mix shifts.
         # --stop ends the block at the first untriaged divergence; the observed
-        # directory-size, symlink-size and flock divergences are handled by the
+        # directory-size and flock divergences are handled by the
         # comparer and known-nfs.yaml. The namespaced client gives the reference
         # its own rpcbind and statd beside the DittoFS share, which registers on
         # the host's rpcbind.

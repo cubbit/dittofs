@@ -7,13 +7,6 @@
 #     reason: ...
 #     issue: "#NNN"              # digits or a URL in a real entry
 divergences:
-  - signature: lstat:size:symlink
-    reason: >
-      DittoFS reports 0 for a symlink's size because no path derives Size from
-      its target; POSIX requires the target pathname's length. A server bug
-      tracked separately, not a by-design difference; the size difference
-      returns before the link's other attributes are compared.
-    issue: "#8615"
   - signature: flock:errno:ENOLCK/OK
     where: {vers: "3"}
     reason: >

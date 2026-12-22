@@ -3,6 +3,7 @@
 package fuzz
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -121,13 +122,8 @@ func TestKnownNFSDivergences(t *testing.T) {
 	}
 	eff3 := pr.EffectiveOn(map[string]string{"vers": "3"}, nil)
 	eff41 := pr.EffectiveOn(map[string]string{"vers": "4.1"}, nil)
-	for _, sig := range []string{"lstat:size:symlink", "flock:errno:ENOLCK/OK"} {
-		if !k.Match(sig, eff3) {
-			t.Errorf("%s does not match under vers=3", sig)
-		}
-	}
-	if !k.Match("lstat:size:symlink", eff41) {
-		t.Error("lstat:size:symlink is unscoped and shares the metadata path; it should match under vers=4.1 too")
+	if !k.Match("flock:errno:ENOLCK/OK", eff3) {
+		t.Error("flock:errno:ENOLCK/OK does not match under vers=3")
 	}
 	if k.Match("flock:errno:ENOLCK/OK", eff41) {
 		t.Error("flock:errno:ENOLCK/OK matched under vers=4.1; it is an NLM/v3 difference")
@@ -136,6 +132,7 @@ func TestKnownNFSDivergences(t *testing.T) {
 		{"stat:size:dir", "directory size must stay a comparer note, not a known entry"},
 		{"lstat:size:dir", "directory size must stay a comparer note, not a known entry"},
 		{"fstat:size:dir", "directory size must stay a comparer note, not a known entry"},
+		{"lstat:size:symlink", "a symlink's size is its target's length on both servers"},
 		{"stat:size:file", "neighbouring signature"},
 		{"lock:errno:ENOLCK/OK", "neighbouring signature"},
 		{"flock:errno:EAGAIN/OK", "neighbouring signature"},
@@ -143,6 +140,29 @@ func TestKnownNFSDivergences(t *testing.T) {
 	} {
 		if k.Match(tc.sig, eff3) {
 			t.Errorf("%s matched; %s", tc.sig, tc.why)
+		}
+	}
+}
+
+// Every corpus plan is one this build reads and writes back the same: replay
+// is by hand, so nothing else notices a plan the format has left behind.
+func TestCorpusPlansParse(t *testing.T) {
+	files, err := filepath.Glob("../corpus/*.plan")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("corpus plans: %v, %v, want at least one", files, err)
+	}
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := ParsePlan(bytes.NewReader(b))
+		if err != nil {
+			t.Errorf("%s: %v", f, err)
+			continue
+		}
+		if got := p.Format(); got != string(b) {
+			t.Errorf("%s reads back as\n%swant\n%s", f, got, b)
 		}
 	}
 }
