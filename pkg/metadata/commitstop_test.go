@@ -284,7 +284,8 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 	// Two refs of one file cut one existing ref E, whose rest two removals
 	// split: the second ref meets three pieces the first cut left, each a
 	// ref to delete. The commit writes 32 keys and is charged 34, so it
-	// stops at K 31 and applies at K 34.
+	// stops at K 31 and applies at K 34. The refs come out of offset order,
+	// and are charged in the order the commit applies them.
 	for _, tc := range []struct {
 		k       int
 		applied bool
@@ -293,7 +294,7 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 		fe, ce, ca, cb := g.file(mib), chunk(70), chunk(71), chunk(72)
 		g.commit(fe, carry(ce), ref(0, 100, ce, 1, 1))
 		holes(g, fe, 2, entity.ExtentOf(40, 45), entity.ExtentOf(60, 65))
-		got, _, err := commit(g, gc, "two cuts of one ref", carry(ca, cb), g.fc(fe, ref(10, 10, ca, 5, 5), ref(30, 60, cb, 5, 5)))
+		got, _, err := commit(g, gc, "two cuts of one ref", carry(ca, cb), g.fc(fe, ref(30, 60, cb, 5, 5), ref(10, 10, ca, 5, 5)))
 		if err != nil {
 			t.Fatalf("K %d: commit of two cuts of one ref: %v", tc.k, err)
 		}
@@ -333,29 +334,30 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 		g.checkCounts()
 	}
 
-	// Each cut is charged what it writes, not Replaced: three refs under one
-	// overwrite, each cut keeping nothing, charge 23 keys; at Replaced each
-	// they would charge 29. A ref found already committed is charged the one
-	// more piece the new ref may split into, not a cut: replaying two refs
-	// charges 16 keys, not 26. The first cut of a ref deletes that one ref,
-	// whatever removals hide inside it: three holes in E charge its cut 5
-	// keys, not 11, and three fences raise the commit to 16, not 22.
+	// Each row's commit is charged exactly k keys: it stops at k-1 and
+	// applies at k.
 	for _, tc := range []struct {
 		what  string
 		k     int
 		setup func(g *cfix) (entity.FileID, []ChunkAt, []FileCommit)
 	}{
+		// Each cut is charged what it writes, not Replaced: three cuts keeping
+		// nothing, 5 keys each.
 		{"three refs under one overwrite", 23, func(g *cfix) (entity.FileID, []ChunkAt, []FileCommit) {
 			fe, a, b, c, n := g.file(mib), chunk(90), chunk(91), chunk(92), chunk(93)
 			g.commit(fe, carry(a, b, c), ref(0, 10, a, 1, 1), ref(10, 10, b, 1, 1), ref(20, 10, c, 1, 1))
 			return fe, carry(n), []FileCommit{g.fc(fe, ref(0, 30, n, 5, 5))}
 		}},
+		// A ref already committed is not cut: it is charged the one more
+		// piece the new ref may split into, 2 keys.
 		{"a replayed commit", 16, func(g *cfix) (entity.FileID, []ChunkAt, []FileCommit) {
 			fe, a, b := g.file(mib), chunk(94), chunk(95)
 			refs := []entity.ChunkRef{ref(0, mib/2, a, 1, 1), ref(mib/2, mib/2, b, 1, 1)}
 			g.commit(fe, carry(a, b), refs...)
 			return fe, carry(a, b), []FileCommit{g.fc(fe, refs...)}
 		}},
+		// The first cut of a ref deletes that one ref, whatever removals hide
+		// inside it: 5 keys, beside three fences.
 		{"a cut of a ref with holes", 16, func(g *cfix) (entity.FileID, []ChunkAt, []FileCommit) {
 			fe, ce, n := g.file(mib), chunk(96), chunk(97)
 			g.commit(fe, carry(ce), ref(0, 100, ce, 1, 1))

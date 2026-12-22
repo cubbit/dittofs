@@ -263,9 +263,10 @@ func commitBlock(tx kv.Txn, bc BlockCommit, b Budget) (CommitResult, error) {
 }
 
 // fitting is how many leading files of bc its commit applies: the most whose
-// keys, with the block's own, fit K. It charges each file by the Budget's
-// counts, as the engine plans a commit, over the refs the file's refs
-// replace now, so a commit landed since the plan that split them leaves the
+// keys, with the block's own, fit K. It charges the block, each file's fence
+// and new refs by the Budget's counts, and each cut what it writes, over the
+// refs the file's refs replace now: no more than Replaced while no removal
+// is pending, so a plan the engine made within K still fits, so a commit landed since the plan that split them leaves the
 // files past K to a later pass. It only reads, since a kv.Txn cannot take
 // back a write: the commit runs it before writing anything. A block whose
 // own keys pass K is ErrLimits, and a file named twice ErrInconsistent.
@@ -316,25 +317,16 @@ func fitting(tx kv.Txn, bc BlockCommit, b Budget, named bool, carried map[entity
 	return len(bc.Files), nil
 }
 
-// fileCost bounds the keys commitFile writes for fc: the fence, per ref
-// NewRef for each part a removal leaves visible, at least one, and per
-// existing ref a part overlaps what replaceRefs does to it. One it cuts
-// writes its chunk record, deletes the ref, and keeps each visible piece
-// outside the part; a cut keeping no piece may retire the block its chunk
-// names, its record and GC index key. One it leaves, already committed or
-// newer, splits the part's new ref around it, one ref more. It follows
-// commitFile's cuts: a change to what a cut writes changes it.
-//
-// Each existing ref is read as the commit starts, and fc's refs are walked
-// in commitFile's order. The first cut of an existing ref deletes that one
-// ref. A later cut meets the pieces an earlier cut left, one ref for each
-// visible run inside the part, and keeps no more pieces than the ref itself
-// would give. It is charged the retirement only when the ref keeps nothing
-// outside the part: otherwise a cut that retires the block keeps none of
-// the pieces it was charged for, and those keys, with the chunk record the
-// first cut already charged, pay for it.
-// It returns as soon as the charge passes limit, and a released file writes
-// none.
+// fileCost bounds the keys commitFile writes for fc: the fence, NewRef per
+// part of each ref a removal leaves visible, and per existing ref a part
+// overlaps what replaceRefs does to it. A cut writes the chunk record,
+// deletes the ref, keeps each visible piece outside the part, and retires
+// the chunk's block when it keeps none; a ref left in place splits the new
+// ref, one ref more at most. Existing refs are read as the commit starts and
+// fc's refs walked in commitFile's order, so a later cut of a ref meets one
+// piece per visible run inside the part. It returns once the charge passes
+// limit; a released file writes none. A change to what a cut writes changes
+// it.
 func fileCost(tx kv.Txn, fc FileCommit, b Budget, limit int) (int, error) {
 	if _, live, err := get(tx, fileKey(fc.Share, fc.File)); err != nil || !live {
 		return 0, err
@@ -346,7 +338,7 @@ func fileCost(tx kv.Txn, fc FileCommit, b Budget, limit int) (int, error) {
 	all := masks(rms)
 	n := b.File
 	cut := map[int64]bool{} // the existing refs, by offset, an earlier part cut
-	refs := slices.SortedFunc(slices.Values(fc.Refs), func(a, b entity.ChunkRef) int { return cmp.Compare(a.Offset, b.Offset) })
+	refs := slices.SortedFunc(slices.Values(fc.Refs), byOffset)
 	for _, nr := range refs {
 		parts := all.visible(nr.Newest, nr.Extent())
 		n += b.NewRef * max(1, len(parts))
@@ -359,11 +351,11 @@ func fileCost(tx kv.Txn, fc FileCommit, b Budget, limit int) (int, error) {
 				return 0, err
 			}
 			for _, e := range existing {
-				over := e.Extent().Intersect(part)
 				if !e.Newest.Less(nr.Newest) {
 					n += refKeys
 					continue
 				}
+				over := e.Extent().Intersect(part)
 				deleted := 1
 				if cut[e.Offset] {
 					deleted = max(1, len(all.visible(e.Newest, over)))
@@ -374,6 +366,11 @@ func fileCost(tx kv.Txn, fc FileCommit, b Budget, limit int) (int, error) {
 					kept += len(all.visible(e.Newest, side))
 				}
 				n += chunkKeys + refKeys*(deleted+kept)
+				// decision: a later cut is charged the retirement only when
+				// the ref keeps nothing outside the part. If it retires the
+				// block otherwise, it kept none of the pieces it was charged
+				// for, and those keys, with the chunk record the first cut
+				// charged, pay for it. Redo this when a cut writes more.
 				if kept == 0 {
 					n += retireKeys
 				}
@@ -484,7 +481,7 @@ func commitFile(tx kv.Txn, ns entity.NamespaceID, fc FileCommit, delta counts) (
 	}
 	all := masks(rms)
 	refs := slices.Clone(fc.Refs)
-	slices.SortFunc(refs, func(a, b entity.ChunkRef) int { return cmp.Compare(a.Offset, b.Offset) })
+	slices.SortFunc(refs, byOffset)
 	var done []entity.Extent
 	for i, nr := range refs {
 		if nr.Length <= 0 || (i > 0 && refs[i-1].End() > nr.Offset) {
@@ -501,6 +498,8 @@ func commitFile(tx kv.Txn, ns entity.NamespaceID, fc FileCommit, delta counts) (
 	}
 	return entity.MergeExtents(done), nil
 }
+
+func byOffset(a, b entity.ChunkRef) int { return cmp.Compare(a.Offset, b.Offset) }
 
 // generationOf is the generation the share counts its content in ns under.
 func generationOf(r kv.Reader, share entity.ShareID, ns entity.NamespaceID) (uint32, error) {
@@ -531,8 +530,7 @@ func generationOf(r kv.Reader, share entity.ShareID, ns entity.NamespaceID) (uin
 // ponytail: each ref the commit writes looks up the refs it overlaps with
 // its own seek and scan, so a 64-chunk block opens 128 iterators, about 8 ms
 // a commit on Badger in memory against the 5 ms p99 target, and fileCost
-// has already looked up the same refs once to charge the file, about a
-// quarter more allocations and up to 40% more time a commit. Read the refs
+// has already looked up the same refs once to charge the file. Read the refs
 // over the whole commit's extent once per file, charge and replace them
 // from that one view, when the offload benchmark is gated.
 func replaceRefs(tx kv.Txn, ns entity.NamespaceID, share entity.ShareID, nr entity.ChunkRef, delta counts, ms masks) ([]entity.Extent, error) {

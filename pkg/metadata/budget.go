@@ -52,6 +52,9 @@ const (
 	budgetReplaced = refKeys + chunkKeys + 2*refKeys // the ref and reverse key deleted, the chunk record, two pieces and theirs
 	budgetBlock    = intentKeys + retireKeys         // the intent's delete, the block record, its GC index key
 	budgetFile     = 1                               // the offload fence
+	// A cut keeping no piece retires its chunk's block instead: it must stay
+	// within Replaced, which the engine plans each replaced ref at.
+	_ = uint(budgetReplaced - (chunkKeys + refKeys + retireKeys))
 	// floorKeys bounds the keys the commit of one 1-byte chunk in a block of
 	// its own writes, RFC 6's floor: one new ref, which lands inside one
 	// existing ref and splits it, one block and one file. A larger chunk, or
