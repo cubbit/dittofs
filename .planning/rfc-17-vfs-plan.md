@@ -329,8 +329,10 @@ its §5.9 row (an `Incomplete` source) waits for RFC 12's snapshot view.
    it; a write is `ErrReadOnly` for a caller narrowed by `ReadOnly` or by a client rule, and
    `ErrAccess` for one whose grant is `read`.
 4. **Clients and callbacks:** the `Clients` area over open state's `Clients` view; `Connect`,
-   from an authenticated session only for SMB, never a null or guest one, registering the
-   client's callback path, the latest winning; and the `Sink`'s delivery of every callback by
+   from an authenticated session only for SMB, never a null or guest one (one
+   re-authenticated as a user connects then), one of an all-zero
+   `ClientGuid` naming a client of its own (RFC 22 §4.4), registering the client's callback
+   path, the latest winning; and the `Sink`'s delivery of every callback by
    that path but an SMB lease or oplock break, which goes by the grant's opens: to a session
    holding one, else to a session of the client signed in as one of their openers, else nowhere
    (§3.2 and RFC 14 §2.1 at #3547). Open state gains the read of a grant's opens this needs,

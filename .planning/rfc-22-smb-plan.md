@@ -964,17 +964,22 @@ client rows; Appendix G's `SESSION_SETUP` and `LOGOFF`; RFC 20 §3.2's cleanup p
   `OpenFilesKeepNames` and leaves `PrivilegeOnEveryCall` unset (RFC 17 §3.0, RFC 22 §16.1), with a
   test that an SMB request's `Call` has the first and not the second; null and guest sessions anonymous, keyless and exempt from
   signing (plan gap 17); a failed credential fails.
-- T5.4 The client record: `Connect` at a `ClientGuid`'s first authenticated setup on the node, its
+- T5.4 The client record: `Connect` at a client's first authenticated setup on the node, its
   `ClientInfo` with `ClientIsMachine` set and `Recovery` reconnect (RFC 22 §4.4, §16.4),
   outside the one-call rule (A5), its `Gen`, and Appendix G's counted and skipped setups; `LOGOFF`
   as `Disconnect` with `Logoff`, and `Last` at the node's last session, repeated at a newer `Gen`
-  outside the rule (A5); null and guest sessions
-  never join; RFC 14's L52 cases.
+  outside the rule (A5); a session joins no client while null or guest, and joins at a
+  re-authentication that makes it a
+  user; an authenticated session of an
+  all-zero `ClientGuid` joins a record of its own; records no live node lists and that hold
+  nothing released, with the store call that lists client records (RFC 14 §2.1, §11.1); RFC 14's
+  L52 cases.
 - T5.5 Re-authentication in place, its failure torn down as a `LOGOFF`; an expired session refused
-  `STATUS_NETWORK_SESSION_EXPIRED` but for re-authentication, `LOGOFF` and the releases.
+  `STATUS_NETWORK_SESSION_EXPIRED` but for re-authentication, `LOGOFF` and the releases; a null or
+  guest session re-authenticated as a user joins its client (RFC 22 §4.4).
 - T5.6 Multichannel: binding, channel signing keys, on 3.1.1 from the session's preauthentication
-  hash on the binding connection, never the first channel's (T3.5), an unknown session
-  `STATUS_USER_SESSION_DELETED`; `QUERY_NETWORK_INTERFACE_INFO` with this node's addresses, an
+  hash on the binding connection, never the first channel's (T3.5), each refusal of
+  RFC 22 §4.2's table with its status; `QUERY_NETWORK_INTERFACE_INFO` with this node's addresses, an
   `ioctl/` row.
 - T5.7 `PreviousSessionId`: the previous session torn down only after `SignIn` bound the same
   `PrincipalID` (§4.3), its volatile opens closed and its durable ones disconnected by a
@@ -1137,7 +1142,8 @@ bounds by cause; Appendix D's `RqLs`; Appendix G's `OPLOCK_BREAK`; RFC 20 §3.3'
   forms.
 - T9.2 Caching requests on `CREATE`: lease key, parent, epoch and version, oplock levels as grant
   kinds, with `SMBCaps`' `GrantBelongsToOpen` on every `CREATE` so an oplock is its open's own
-  (RFC 22 §6.2); none for a guest or null session; the join test through `OpenRequest.Conn` (plan gap
+  (RFC 22 §6.2); none for a guest or null session, or one with a record of its own
+  (RFC 22 §4.4); the join test through `OpenRequest.Conn` (plan gap
   18); the service grants none on a directory (RFC 22 §6.2; plan gap 23, T2.5) and refuses the
   other-file key with
   `ErrInvalid` (RFC 14 §2.4); the adapter encodes `OpenResult.Grant` in the response's lease
@@ -1175,7 +1181,8 @@ RFC 20 §4.7's `Keep`, §6.4.
   by a call stating `WantOpenID` (T7.2; RFC 14 §8.1 refuses one without), granted only with a batch oplock or a lease with
   handle caching (plan gap 22); v2's timeout, 60 s if zero and at most 300 s; persistent only on a
   continuously available share, and durable for a stream; none for a directory, whose response
-  carries no durable context (RFC 22 §6.4; T2.5); the response contexts.
+  carries no durable context (RFC 22 §6.4; T2.5), and none of them for a session with a record
+  of its own (RFC 22 §4.4); the response contexts.
 - T10.2 Reconnect: routed by the `FileId`'s persistent half, never the path; the client, create
   GUID, lease key, principal and share passed for RFC 14's match, a lease's name match plan gap
   21's; the open attached to the reconnecting session and tree; otherwise
@@ -1186,7 +1193,8 @@ RFC 20 §4.7's `Keep`, §6.4.
   `STATUS_DUPLICATE_OBJECTID`; the request's `Channel` from its channel sequence and replay flag on
   3.x; no replay matched by message ID.
 - T10.4 App instance takeover: `AppInstanceId` and its version as `OpenRequest.Instance`, the
-  client from the `Call`; the different-client and read checks are the service's (RFC 14 §8.1).
+  client from the `Call`; the different-client and read checks are the service's (RFC 14 §8.1);
+  no app instance passed for a session with a record of its own (RFC 22 §4.4).
 - T10.5 §18's §4.3, §4.4, §6.4 and §6.5 rows over loopback (§7): the client record's durable
   reconnect, the matching rules, a reconnect after a rename, app instance takeover,
   `PreviousSessionId` and the per-session disconnect, a durable and a persistent open across a
@@ -1620,17 +1628,17 @@ settled keeps its number, with what settled it.
     or `QUERY_ALLOCATED_RANGES`, and Explorer's security tab sizes a descriptor by asking first
     with a small buffer. Proposed for the RFC pull request: each of those commands' answer, as
     MS-SMB2 gives it. Epics 8, 12 and 13.
-32. **Binding a channel** (RFC 22 §4.2). §4.2 refuses only a bind to an unknown session; MS-SMB2
-    3.3.5.5.2 also requires the bind signed, with the session's dialect, `ClientGuid` and
-    principal. Proposed for the RFC pull request: §4.2 lists each refusal. §3.1's one `ServerGuid`
-    relies on these refusals: session IDs count from 1 in each process (§4.3), so another node can
-    hold a different session under the ID a bind names. Epic 5 (T5.6).
+32. **Binding a channel** (RFC 22 §4.2). Settled by RFC 22 §4.2, which lists each refusal of a
+    bind and its status.
+    §3.1's one `ServerGuid` relies on these refusals: session IDs count from 1 in each process
+    (§4.3), so another node can hold a different session under the ID a bind names. Epic 5
+    (T5.6).
 33. **`Exchanges`' key** (RFC 20 §4.4's `Exchanges`). SMB keys an exchange in
     progress by session ID alone, which is predictable. Proposed for the RFC pull request: key it
     by the connection too. Epic 4.
-34. **An all-zero `ClientGuid`** (RFC 22 §4.4). The client record is keyed by `ClientGuid` alone,
-    so clients that send zeros would merge into one record. Proposed for the RFC pull request: say
-    what a zero `ClientGuid` gets. Epic 5.
+34. **An all-zero `ClientGuid`** (RFC 22 §4.4). Settled by RFC 22 §4.4: it is served, and each of
+    its authenticated sessions joins a record of its own, so its opens get no lease, oplock,
+    durable or persistent handle. Epic 5 (T5.4), with T9.2, T10.1 and T10.4.
 35. **Reused resume keys and volatile `FileId`s** (RFC 22 §6.1, Appendix F's
     `SRV_REQUEST_RESUME_KEY`). Either can name a later open after a `CLOSE` or in another session.
     Proposed for the RFC pull request: generation bits in both, so a stale one names nothing.
@@ -1852,6 +1860,8 @@ each check runs").
 | §3.2 nonces | T3.4 (on the counter), T5.5, T5.6 |
 | §4.1 ticket addresses | T4.3 (the address passed to `SignIn`), T16.1 |
 | §4.2 multichannel | T5.6, T5.8, T16.3; the bind at another node (cluster) |
+| §4.2 bind refusals | T5.6, T5.8 |
+| §4.4 zero `ClientGuid` | T5.4, T9.2, T10.1, T10.4; the lease and durable handle half T10.5 |
 | §4.3, §6.4 reconnect | T10.5, T16.3, T16.5 (the primary's loss as a restart); the gateway node killed (cluster) |
 | §6.4 matching | T10.5 |
 | §6.4 directory | T10.5 |

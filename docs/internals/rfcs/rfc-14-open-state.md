@@ -299,22 +299,46 @@ nothing the adapter refuses.
 > would admit only the client's own machine principal to its own state. Move it
 > to the adapter if the opener check ever moves there.
 
-**An SMB client record names a machine, not a user.** One Windows machine sends
-one name on every connection, and a multi-session host carries many users'
-sessions under it. The SMB adapter therefore registers it with `ClientIsMachine` set
-([RFC 17 §3.0](rfc-17-vfs.md#3.0%20Value%20types)), and the record holds no `Owner`: the first
-authenticated session setup naming a known name finds its record whoever
-authenticates, and is never refused for its principal. A null or guest session
-never joins a client: it registers no record and is never one of a record's
-sessions. Its opens are therefore offered no caching grant, lease or oplock:
-the grant budget, the caching fence and a break's routing all hang off a
-client (§5.3, §5.5), and a guest has none. Principals bind per session and per open: every
-open keeps its opener's principal (§2.2) and a reconnect must match it
-([§8.1](#8.1%20SMB%20durable%20and%20persistent%20opens)). A session's end
-closes only that session's opens, and such a record is released once it holds
-no open, no SMB-durable or persistent open's `Timeout` is still running, and
-`Reach.Sessions` is empty. An
+**An SMB client record names a machine, not a user**, or one session (below).
+One Windows machine sends one name on every connection, and a multi-session host
+carries many users' sessions under it. The SMB adapter therefore registers it
+with `ClientIsMachine` set ([RFC 17 §3.0](rfc-17-vfs.md#3.0%20Value%20types)),
+and the record holds no `Owner`: the first authenticated session setup naming a
+known name finds its record whoever authenticates, and is never refused for its
+principal. A session joins no client while it is null or guest: it registers no
+record and is never one of a record's sessions. One re-authenticated as a user
+joins then, as at a first
+authenticated setup. A session re-authenticated as null or guest stays in the
+record it had joined until it ends. While null or guest, its opens
+are offered no caching grant, lease or oplock: the grant budget, the caching fence
+and a break's routing all hang off a client (§5.3, §5.5), and a guest has none.
+A session of a connection whose `ClientGuid` is all zero never joins a machine's
+record ([RFC 22
+§4.4](rfc-22-smb.md#4.4%20The%20client%20record%20is%20the%20machine)): each one
+that authenticates, as neither null nor guest, registers a record of its own,
+which no other session shares, so its opens have a client and its end closes
+them. Its opens are offered no caching grant either. Principals bind per session
+and per open: every open keeps its opener's principal (§2.2) and a reconnect
+must match it ([§8.1](#8.1%20SMB%20durable%20and%20persistent%20opens)). A
+session's end closes only that session's opens. An SMB client record, a
+machine's or a session's, is released once it holds no open, no SMB-durable or
+persistent open's `Timeout` is still running, and `Reach.Sessions` is empty. An
 NLM record has no owner either; its host is named by its `Name` alone.
+
+**A record left by a node that ended is released too.** A node that crashes or
+restarts calls no `Disconnect`, so its entry stays, and nothing may ever name
+the record again. A record whose `Recovery` is reconnect, that no live node
+lists and that holds nothing, **MUST** be released without waiting for its
+client, once that is safe to tell: the process that made each of its entries has
+ended, since an entry at an older epoch alone may belong to a node about to list
+itself again (below), and every shard the record marks is served with its
+durable opens restored, holding none of its state. The delete is made in a step
+that fails if a node has listed the record since, so a `Connect` landing first
+keeps it. **(cluster)** It also fails if a batch move has committed entries
+naming the client since the first shard answered, or has committed such entries
+and not yet installed them, whether or not the record
+already marked the receiving shard: the move can carry state from a shard not
+yet asked into one that has answered.
 
 **An SMB break is routed by the grant's opens, never by the record.** A
 `ClientGuid` travels in clear, so anyone can send a machine's and hold a session
@@ -2621,8 +2645,8 @@ namespace move starts it at 0 too. A persistent open from before an acknowledged
 
 **A disconnect is scoped by `Session`.** When a session's last channel ends,
 the volatile opens that session made close; one channel lost while another
-stays up closes nothing. A client record names a machine, so a disconnect acts
-on the opens whose `Session` it is, never on the client record: one machine's
+stays up closes nothing. A machine's record holds many sessions, so a disconnect
+acts on the opens whose `Session` it is, never on the client record: one machine's
 other sessions keep their opens. Its persistent opens, and its SMB-durable ones
 a grant with handle caching covers, stay, with every lock, deny mode and lease
 they hold, and conflict as before; its other SMB-durable opens close, as its
@@ -3640,7 +3664,7 @@ Deleted numbers are not reused.
 | L49 | A state reference carries its type, shard, grace-instance bits and ≥64 random bits; a miss is stale in grace or for another instance's bits, bad otherwise. | A recall misses its deadline: `ErrRevoked` until `FreeState`. An expired client's references are `ErrBadState`, as a forged one. A single-node restart under an NFSv4.0 lock: `ErrStaleState`, and the reclaim granted. Restart 40 times: a reference of the first instance is never answered as anything but stale or bad. **(cluster)** After a batch move, `TestState` and `FreeState` answer as before and a reconnect by the old `FileId` succeeds; fail the receiving shard over: the moved reference is stale, the forwarding entry kept, and works after the reclaim. |
 | L50 | An expired or revoked client's state is released in every view; an administrator's revoke keeps its record, sessions and revoked references, each answered revoked until freed (but a persistent open it could not close at once stays, answered held, until the timer closes it, §5.3), and empties its `Shards`, so no reclaim survives a restart; an ownerless client's revoke deletes its record; `Destroy` releases nothing. | Grant through one adapter, let the lease expire, open conflictingly through the other: granted without a restart. Revoke a client: its state is released for others at once, but for a persistent open whose record delete fails, each reference `ErrRevoked` with `AdminRevoked` set and `RecallableRevoked` clear until freed; a persistent open whose record delete fails is instead answered held, setting no flag, until the timer closes it, and then as the others. Revoke X, let Y take its lock, restart: X's reclaim is `ErrNoGrace`, and its next ordinary open lists the shard again. Revoke an NLM host and restart: no notice, no record, a reclaim `ErrNoGrace`. `Destroy` with a session or state: `ErrClientBusy`, nothing released; with only revoked references: the record and its revoked set gone. |
 | L51 | No grant with write caching is offered on a file whose mode has the setuid or setgid bit, and a mode change that sets either bit recalls the write caching of every grant held on the file. | Open a setuid file for write as a non-owner: no write grant offered, over NFS and SMB, and for setgid. Grant a write delegation, then set setuid from another client: the delegation is recalled before the mode change returns; a `ChangeSetID` from the holder itself recalls its own write caching too. pjdfstest `chmod/12.t` is the e2e half (§13). |
-| L52 | An SMB logoff closes only its own session's opens and releases nothing else; a node leaves `Reach.Sessions` at its last session of the client, and the record is not released while any node remains. | Two sessions under one `ClientGuid` each hold opens; log one off: only its opens close, and the node stays listed. Log the other off: one `Disconnect` with `Last`, the node unlisted and the record released. Hold one idle session on each of two nodes with no open: the record stays until both end. Race a `SESSION_SETUP` against a node's last `LOGOFF`: the node is listed exactly when it holds a session, and the setup does not wait for the `LOGOFF`. Restart a listed node: its old entry counts as absent and `Destroy` succeeds. Mark a listed node lapsed and let it take a new lease with its session alive: it is listed again at the new epoch. `LOGOFF` the last session holding a delete-on-close open: the file is released. Make one primary unreachable during a `LOGOFF`: the entry stays until a repeat succeeds there. Re-list a node at a new epoch while its last session ends, the re-list's `Connect` landing before the `Disconnect`: the `Disconnect` returns the new `Gen`, the adapter's repeat unlists the node, and the record is released; again with the `Connect` landing after the `Disconnect` removed the entry: the adapter, finding no session on return, sends `Disconnect` with the re-list's `Gen`, the node is unlisted and the record released. Drop a `SESSION_SETUP`'s connection while its `Connect` is in flight: the same. Authenticate a second session while the first's `Connect` is in flight, so it skips its own, then drop the first's connection and return its `Connect` before the second reaches the session table: no `Disconnect` is sent, and the node stays listed. Repeat a `Disconnect` after the record is released: `ErrStaleClient`, counted as success. Count a second session behind a first's `Connect` in flight, then drop the second's connection before it reaches the session table: the node's last `LOGOFF` sends `Disconnect` with `Last`. Fail the first's `Connect` while a second skips its own: the second sends its own `Connect`, and serves only once the node is listed. Drop the first's connection while its `Connect` is in flight, with a second counted behind it, so that `Connect` fails: the first is uncounted once, the second sends its own `Connect`, and no `Disconnect` is sent. |
+| L52 | An SMB logoff closes only its own session's opens and releases nothing else; a node leaves `Reach.Sessions` at its last session of the client, and the record is not released while any node remains; one a stopped node left is released once that is safe to tell (§2.1). | Two sessions under one `ClientGuid` each hold opens; log one off: only its opens close, and the node stays listed. Log the other off: one `Disconnect` with `Last`, the node unlisted and the record released. Hold one idle session on each of two nodes with no open: the record stays until both end. Race a `SESSION_SETUP` against a node's last `LOGOFF`: the node is listed exactly when it holds a session, and the setup does not wait for the `LOGOFF`. Restart a listed node: its old entry counts as absent and `Destroy` succeeds. Mark a listed node lapsed and let it take a new lease with its session alive: it is listed again at the new epoch. `LOGOFF` the last session holding a delete-on-close open: the file is released. Make one primary unreachable during a `LOGOFF`: the entry stays until a repeat succeeds there. Re-list a node at a new epoch while its last session ends, the re-list's `Connect` landing before the `Disconnect`: the `Disconnect` returns the new `Gen`, the adapter's repeat unlists the node, and the record is released; again with the `Connect` landing after the `Disconnect` removed the entry: the adapter, finding no session on return, sends `Disconnect` with the re-list's `Gen`, the node is unlisted and the record released. Drop a `SESSION_SETUP`'s connection while its `Connect` is in flight: the same. Authenticate a second session while the first's `Connect` is in flight, so it skips its own, then drop the first's connection and return its `Connect` before the second reaches the session table: no `Disconnect` is sent, and the node stays listed. Repeat a `Disconnect` after the record is released: `ErrStaleClient`, counted as success. Count a second session behind a first's `Connect` in flight, then drop the second's connection before it reaches the session table: the node's last `LOGOFF` sends `Disconnect` with `Last`. Fail the first's `Connect` while a second skips its own: the second sends its own `Connect`, and serves only once the node is listed. Drop the first's connection while its `Connect` is in flight, with a second counted behind it, so that `Connect` fails: the first is uncounted once, the second sends its own `Connect`, and no `Disconnect` is sent. Stop a listed node: the record is released once every shard it marks is served, and not before. Stop one with a persistent open disconnected: the record is kept until the `Timeout` ends. Race a `Connect` against that release's delete: the record stays and the node is listed. **(cluster)** Move a batch holding the client's opens between the shards' answers and the delete: the record is kept. |
 | L53 | (cluster) The opens of sessions held by a node whose node lease lapsed are timed as disconnected from the lapse. | Kill the node holding a session with SMB durable opens: each `Timeout` starts at the lapse, and a reconnect through another node finds them. |
 | L54 | The stateid index, the per-client index, the per-`Via` counts and the grant-budget counts are derived from the files' entries. | Model layer: after any operation sequence, each equals the rebuild `export_test.go` exposes; after `Expire`, the client is in none of them. |
 | L55 | Watches are bounded per client, and a watch's undelivered changes are bounded: it hands the `Sink` at most 65 changes a sweep. | Register watches past 1,024: `ErrDelay` (`DelayResources`). A burst of 10⁵ changes under one watch whose client does not read leaves one pending `ChangeEnumerate` and a bounded heap. Across sweeps of more than 65 changes each, no sweep hands the `Sink` more than 65 for the watch. |
