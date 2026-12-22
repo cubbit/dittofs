@@ -7,7 +7,9 @@ go 1.26.0
 // code, and the same commit scores 60.5% under go1.26.10 against 57.8% under
 // go1.27.3. The pin follows the 1.26 line's patch releases: go1.26.12 is the
 // first whose fuzz coordinator no longer reports its own -fuzztime expiry as a
-// failure ("context deadline exceeded" with no crasher).
+// failure ("context deadline exceeded" with no crasher). A release with a
+// newer Unicode than 15.0.0 makes upcasegen's test skip comparing its frozen
+// table: keep that comparison running under a release that has 15.0.0.
 toolchain go1.26.12
 
 require (

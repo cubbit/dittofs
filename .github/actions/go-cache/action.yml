@@ -8,11 +8,8 @@ description: >
 
 inputs:
   go-version-file:
-    description: The file setup-go reads the Go version from. Ignored when go-version is set.
+    description: The go.mod setup-go reads the Go release from, off its toolchain line.
     default: go.mod
-  go-version:
-    description: The Go version, when no file names it.
-    default: ''
   flavor:
     description: >
       A name for the builds the job compiles, appended to the key, so a job
@@ -45,8 +42,7 @@ runs:
       id: go
       uses: actions/setup-go@v7
       with:
-        go-version: ${{ inputs.go-version }}
-        go-version-file: ${{ inputs.go-version == '' && inputs.go-version-file || '' }}
+        go-version-file: ${{ inputs.go-version-file }}
         cache: false
 
     # ImageOS is the runner's variable, not in the env context. A cache entry is
