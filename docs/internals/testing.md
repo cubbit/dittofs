@@ -939,8 +939,9 @@ running, and the kernel must have kernel TLS (`modprobe tls`). The plain cell sk
 `tlshd` could not finish a handshake there; dtc does not install it, and dt skips the option there.
 
 The plain `e2e` cell runs after a merge and blocks there. Its `kerberos`, `cross-protocol` and
-`tls` options run on pull requests that touch their files, without blocking. The suite sets `DITTOFS_E2E_REQUIRE_KERBEROS=1`, so a missing prerequisite fails a test instead of
-skipping it. E2E has no known file: a failing e2e test is fixed, not listed.
+`tls` options run on pull requests that touch their files, without blocking. The suite sets
+`DITTOFS_E2E_REQUIRE_KERBEROS=1`, so a missing prerequisite fails a test instead of skipping it.
+E2E has no known file: a failing e2e test is fixed, not listed.
 
 The system scenarios are the end-to-end suite that stays: `test/e2e` is deleted once they check
 what it checks. [`testing-end-to-end.md`](testing-end-to-end.md) has the rows only `test/e2e`
@@ -1282,8 +1283,9 @@ Each of these is a real failure mode:
 
 ### Running it
 
-The driver script is `test/e2e/testdata/nlm/nlm_axis_interop.sh`. No Go test currently runs it;
-the launcher tests read it as text.
+The driver script is `test/e2e/testdata/nlm/nlm_axis_interop.sh`. It runs on Linux as root with
+`rpcbind`, `rpc.statd` and `iproute2`, takes the path to `nlmlock.py` as its argument, and reads
+`DFS_BIN` and `DFSCTL_BIN`. No Go test currently runs it; the launcher tests read it as text.
 
 ## Command reference
 
