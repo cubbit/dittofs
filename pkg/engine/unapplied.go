@@ -8,6 +8,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 )
 
 // unappliedKey names a file whose start step 3 was skipped.
@@ -17,7 +18,8 @@ type unappliedKey struct {
 }
 
 // unappliedFile is a file whose step 3 a start skipped because its journal
-// record is unread, with the version the journal drew next at that start.
+// record is unread or a store record of its own does not decode, with the
+// version the journal drew next at that start.
 type unappliedFile struct {
 	key     unappliedKey
 	id      journal.FileID
@@ -68,16 +70,19 @@ func (u *unappliedSet) has(k unappliedKey) bool {
 	return ok
 }
 
-// skipUnread records the file whose Since yielded err, an ErrUnreadable, as
-// skipped by o's start, and logs it once. The file is held out of service when
-// o is published.
+// skipUnread records the file whose step 3 failed with err, an ErrUnreadable
+// from Since or a store's refusal of a record of the file's own that does not
+// decode, as skipped by o's start, and logs it once. The file is held out of
+// service when o is published.
 func (e *Engine) skipUnread(o *opened, b *binding, id journal.FileID, ceiling journal.Version, err error) {
 	f := entity.FileID(id.Bytes())
 
-	e.d.Logger.Warn(
-		"start skipped a file whose journal record is unread: it serves no read until the record reads",
-		"share", b.share.ID, "file", f, "err", err,
-	)
+	msg := "start skipped a file whose journal record is unread: it serves no read until the record reads"
+	if merrs.FileRecordUndecodable(err) {
+		msg = "start skipped a file whose store record does not decode: it serves no read until the record is repaired"
+	}
+
+	e.d.Logger.Warn(msg, "share", b.share.ID, "file", f, "err", err)
 
 	o.unapplied = append(o.unapplied, unappliedFile{
 		key:     unappliedKey{share: b.share.ID, file: f},

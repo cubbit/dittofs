@@ -30,6 +30,15 @@ import (
 // fail the start, or by a journal that reports its unread files without
 // failing Since.
 //
+// decision: a file whose step 3 a store call refuses because one of the
+// file's own records does not decode is skipped and held the same way: the
+// refusal names that file alone and repeats until the record is repaired, as
+// it wedges only that file while serving, so it does not fail Start. The
+// retry runs step 3 for it again, failing until the record is repaired. Each
+// call that can answer it comes before anything of the file is posted, so
+// nothing is left half-built. Overturned by RFC 8 making a corrupt record
+// fail the start.
+//
 // ponytail: start time grows linearly with the files a journal holds, one
 // file after another, each costing a read of its applied version and a walk of
 // Since, and the batch of one file costs superseded's O(n²). No commit
@@ -57,7 +66,7 @@ func (e *Engine) replay(ctx context.Context, o *opened) error {
 
 		for id := range b.h.Files() {
 			err := e.replayFile(ctx, o, b, id, now, journal.Version{})
-			if errors.Is(err, journal.ErrUnreadable) {
+			if errors.Is(err, journal.ErrUnreadable) || merrs.FileRecordUndecodable(err) {
 				e.skipUnread(o, b, id, ceiling, err)
 
 				continue

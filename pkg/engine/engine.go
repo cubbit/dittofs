@@ -151,8 +151,8 @@ type Engine struct {
 		latest map[entity.ShareID]Share
 	}
 
-	// unapplied is the files whose step 3 a start skipped for an unread
-	// record, held out of reads until a retry applies them.
+	// unapplied is the files whose step 3 a start skipped for an unread or
+	// undecodable record, held out of reads until a retry applies them.
 	unapplied unappliedSet
 
 	// cloneRemoval, a test's stand-in for the clone's rebuild, is called by

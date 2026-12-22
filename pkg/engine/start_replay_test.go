@@ -22,6 +22,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
@@ -1069,6 +1070,78 @@ func TestAFailedReplayCommitFailsStartAndSettlesNothing(t *testing.T) {
 
 	if got := r.file(t, h); got.Size != 4096 {
 		t.Errorf("size %d, want 4096", got.Size)
+	}
+}
+
+// replayRetry is the interval at which the engine runs step 3 again for a
+// file its start skipped.
+const replayRetry = time.Minute
+
+// A file with a write to replay whose hole or overwrite record does not
+// decode fails each commit of its existence, which wedges that file alone.
+// Start goes on: the file is held, its reads refused ErrIO, while the sound
+// file beside it is committed and serves. Once the record is repaired, the
+// retry applies the held file's write. Failing Start on the refusal fails
+// here.
+func TestStartHoldsAFileWhoseRecordDoesNotDecode(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		record byte
+	}{
+		{"hole", keys.FH},
+		{"overwrite", keys.FOv},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			_, bad := r.newFile(t, "bad")
+			sh, sound := r.newFile(t, "sound")
+			vBad := r.write(t, bad, 0, 4096, writeMtime)
+			vSound := r.write(t, sound, 0, 4096, writeMtime)
+
+			key := keys.Uint64(append(keys.ID(keys.ID([]byte{keys.KindF}, r.one.ID[:]), bad[:]), tc.record), 0)
+			if err := r.db.Update(t.Context(), func(tx kv.Txn) error { return tx.Set(key, []byte{0xff}) }); err != nil {
+				t.Fatal(err)
+			}
+			repair := func() {
+				if err := r.db.Update(context.Background(), func(tx kv.Txn) error { return tx.Delete(key) }); err != nil {
+					t.Error(err)
+				}
+			}
+			t.Cleanup(repair)
+
+			r.begin(t)
+
+			if got := r.file(t, sh); got.Size != 4096 {
+				t.Errorf("size of the sound file %d, want 4096", got.Size)
+			}
+			if a := r.applied(t, sound); a != jver(vSound) {
+				t.Errorf("applied of the sound file = %v, want %v", a, jver(vSound))
+			}
+			dst := make([]byte, 4096)
+			if _, err := r.e.Read(t.Context(), r.one.ID, sound, 0, dst); err != nil {
+				t.Errorf("read of the sound file: %v", err)
+			} else if !bytes.Equal(dst, fill(4096, 'a')) {
+				t.Errorf("read of the sound file: content differs from what was written")
+			}
+			if n, err := r.e.Read(t.Context(), r.one.ID, bad, 0, dst); !errors.Is(err, vfserr.ErrIO) || n != 0 {
+				t.Errorf("read of the held file: got n=%d err=%v, want 0 bytes and ErrIO", n, err)
+			}
+			if a := r.applied(t, bad); a == jver(vBad) {
+				t.Errorf("applied of the held file = %v, want below %v", a, jver(vBad))
+			}
+
+			repair()
+			eventually(t, "the retry applies the held file's write once its record is repaired", func() bool {
+				if r.applied(t, bad) == jver(vBad) {
+					return true
+				}
+				r.clock.Advance(replayRetry)
+				return false
+			})
+			if _, err := r.e.Read(t.Context(), r.one.ID, bad, 0, dst); err != nil {
+				t.Errorf("read of the repaired file: %v", err)
+			}
+		})
 	}
 }
 

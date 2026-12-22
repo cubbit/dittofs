@@ -93,8 +93,8 @@ type opened struct {
 	// start step that fails after a rebuild runs it, so Start can run again.
 	undoRebuilds []func()
 
-	// unapplied are the files step 3 skipped for an unread record, held out
-	// of service once the table is published.
+	// unapplied are the files step 3 skipped for an unread or undecodable
+	// record, held out of service once the table is published.
 	unapplied []unappliedFile
 }
 
