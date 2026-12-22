@@ -66,6 +66,8 @@ func TestSweepEntrySkipped(t *testing.T) {
 		{"w/xabcd", "file", false},
 		{"w/x+123", "file", false},
 		{"w/x-123", "file", false},
+		{"w/x000a", "file", false},
+		{"w/y0001", "file", false},
 		{"w", "dir", false},
 		{"d1/d0/d0/f1", "file", false},
 	} {
