@@ -40,7 +40,9 @@ go build -o /var/tmp/fsfuzz-bin ./test/fsfuzz/cmd/fsfuzz   # as yourself, not ro
 
 Nightly, `dt` runs `fs-fuzz/samba` on a random block of rounds, `fs-fuzz/knfsd` as the NFSv3
 reference control, and `fs-fuzz/nfs` with DittoFS as the NFSv3 DUT; both NFS cells pass
-`--gen 5` until the generator timing run fits the budget; a gen-9 run also exercises v4.2. The random cells' log names
+`--gen 5` until the generator timing run fits the budget; a gen-9 run also exercises v4.2,
+and its default NFS rounds need a 4.2-capable host (`--gen 8` avoids it). The random cells'
+log names
 the range and commit; dt's log records the commit for every cell, and a failure report names
 it too. A failure names its round and the report directory. Replaying needs the fixture up
 first (`fixture up --proto smb --dut ref`), then at that commit

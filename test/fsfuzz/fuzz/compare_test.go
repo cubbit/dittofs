@@ -359,22 +359,83 @@ func TestComparerV42Classes(t *testing.T) {
 	if dv == nil || dv.Sig == "fallocate:errno:allocate" {
 		t.Fatalf("unknown mode: %+v, want a plain errno divergence", dv)
 	}
-	fallocate.Args["mode"] = "PUNCH_HOLE|KEEP_SIZE"
-	dv, _ = c.compare(fallocate, Reply{Errno: 0}, Reply{Errno: int(unix.EOPNOTSUPP)})
-	if dv == nil || dv.Sig == "fallocate:errno:allocate" {
-		t.Fatalf("punch hole: %+v, want a plain errno divergence", dv)
-	}
-	for _, mode := range []string{"KEEP_SIZE", "ZERO_RANGE", "ZERO_RANGE|KEEP_SIZE"} {
+	for _, mode := range []string{"PUNCH_HOLE|KEEP_SIZE", "KEEP_SIZE", "ZERO_RANGE|KEEP_SIZE"} {
 		fallocate.Args["mode"] = mode
 		dv, _ = c.compare(fallocate, Reply{Errno: 0}, Reply{Errno: int(unix.EOPNOTSUPP)})
-		if dv == nil || dv.Sig != "fallocate:errno:allocate" {
-			t.Fatalf("%s: %+v, want fallocate:errno:allocate", mode, dv)
+		if dv == nil || dv.Sig == "fallocate:errno:allocate" {
+			t.Fatalf("%s: %+v, want a plain errno divergence", mode, dv)
 		}
 	}
+	fallocate.Args["mode"] = "0"
+	fallocate.Args["mode"] = "ZERO_RANGE"
+	dv, _ = c.compare(fallocate, Reply{Errno: 0}, Reply{Errno: int(unix.EOPNOTSUPP)})
+	if dv == nil || dv.Sig != "fallocate:errno:allocate" {
+		t.Fatalf("zero range: %+v, want fallocate:errno:allocate", dv)
+	}
+	// Negative rows: other errnos stay ordinary divergences.
+	fallocate.Args["mode"] = "0"
+	for _, tc := range []struct{ ref, dut int }{{0, int(unix.EIO)}, {int(unix.EOPNOTSUPP), 0}} {
+		dv, _ = c.compare(fallocate, Reply{Errno: tc.ref}, Reply{Errno: tc.dut})
+		if dv == nil || dv.Sig == "fallocate:errno:allocate" {
+			t.Fatalf("fallocate %v/%v: %+v, want a plain divergence", tc.ref, tc.dut, dv)
+		}
+	}
+	old := newComparer("nfs", "sd", testResolver(), map[string]string{"vers": "4.1"})
+	dv, _ = old.compare(fallocate, Reply{Errno: 0}, Reply{Errno: int(unix.EOPNOTSUPP)})
+	if dv == nil || dv.Sig == "fallocate:errno:allocate" {
+		t.Fatalf("vers 4.1 fallocate: %+v, want a plain divergence", dv)
+	}
 	clone := Step{Op: "ficlone_range", Args: map[string]string{"slot": "h0", "slot2": "h1", "off": "0", "off2": "0", "len": "1"}}
-	dv, _ = c.compare(clone, Reply{Errno: int(unix.EOPNOTSUPP)}, Reply{Errno: 0})
-	if dv == nil || dv.Sig != "ficlone_range:errno:noreflink" {
-		t.Fatalf("clone: %+v, want ficlone_range:errno:noreflink", dv)
+	for _, tc := range []struct {
+		ref, dut int
+		want     string
+	}{
+		{int(unix.EOPNOTSUPP), 0, "ficlone_range:errno:noreflink"},
+		{int(unix.EOPNOTSUPP), int(unix.EINVAL), "ficlone_range:errno:noreflink"},
+		{int(unix.EINVAL), 0, "ficlone_range:errno:noreflink"},
+		{int(unix.EIO), 0, "ficlone_range:errno:EIO/OK"},
+		{int(unix.EINVAL), int(unix.EINVAL), ""},
+		{0, int(unix.EOPNOTSUPP), "ficlone_range:errno:OK/ENOTSUP"},
+	} {
+		dv, _ = c.compare(clone, Reply{Errno: tc.ref}, Reply{Errno: tc.dut})
+		if tc.want == "" {
+			if dv != nil {
+				t.Fatalf("clone %v/%v: unexpected %+v", tc.ref, tc.dut, dv)
+			}
+			continue
+		}
+		if dv == nil || dv.Sig != tc.want {
+			t.Fatalf("clone %v/%v: %+v, want %s", tc.ref, tc.dut, dv, tc.want)
+		}
+	}
+	xattr := Step{Op: "setxattr", Args: map[string]string{"path": "f0", "name": "user.a", "value": "seq:4096", "flags": "0"}}
+	dv, _ = c.compare(xattr, Reply{Errno: int(unix.ENOSPC)}, Reply{Errno: 0})
+	if dv == nil || dv.Sig != "setxattr:errno:enospc" {
+		t.Fatalf("large xattr: %+v, want setxattr:errno:enospc", dv)
+	}
+	dv, _ = old.compare(xattr, Reply{Errno: int(unix.ENOSPC)}, Reply{Errno: 0})
+	if dv == nil || dv.Sig == "setxattr:errno:enospc" {
+		t.Fatalf("vers 4.1 xattr: %+v, want a plain divergence", dv)
+	}
+	xattr.Args["value"] = "seq:1"
+	dv, _ = c.compare(xattr, Reply{Errno: int(unix.ENOSPC)}, Reply{Errno: 0})
+	if dv == nil || dv.Sig == "setxattr:errno:enospc" {
+		t.Fatalf("small xattr: %+v, want a plain divergence", dv)
+	}
+	dv, _ = c.compare(xattr, Reply{Errno: 0}, Reply{Errno: int(unix.ENOSPC)})
+	if dv == nil || dv.Sig == "setxattr:errno:enospc" {
+		t.Fatalf("reverse xattr: %+v, want a plain divergence", dv)
+	}
+	xattr.Args["value"] = "seq:4096"
+	aligned := Step{Op: "ficlone_range", Args: map[string]string{"slot": "h0", "slot2": "h1", "off": "0", "off2": "0", "len": "4096"}}
+	dv, _ = c.compare(aligned, Reply{Errno: int(unix.EINVAL)}, Reply{Errno: 0})
+	if dv == nil || dv.Sig == "ficlone_range:errno:noreflink" {
+		t.Fatalf("aligned EINVAL/OK clone: %+v, want a plain divergence", dv)
+	}
+	oldClone := Step{Op: "ficlone_range", Args: map[string]string{"slot": "h0", "slot2": "h1", "off": "0", "off2": "0", "len": "1"}}
+	dv, _ = old.compare(oldClone, Reply{Errno: int(unix.EOPNOTSUPP)}, Reply{Errno: 0})
+	if dv == nil || dv.Sig == "ficlone_range:errno:noreflink" {
+		t.Fatalf("vers 4.1 clone: %+v, want a plain divergence", dv)
 	}
 	copyStep := Step{Op: "copy_file_range", Args: map[string]string{"slot": "h0", "slot2": "h1", "off": "0", "off2": "0", "len": "100"}}
 	dv, _ = c.compare(copyStep, Reply{Out: &Output{N: 40}}, Reply{Out: &Output{N: 100}})

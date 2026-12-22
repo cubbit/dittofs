@@ -20,9 +20,13 @@ divergences:
     spec: RFC 19 §3.8
   - signature: fallocate:errno:allocate
     where: {vers: "4.2"}
-    reason: DittoFS answers NFSv4.2 ALLOCATE (sent by modes 0, KEEP_SIZE, ZERO_RANGE or ZERO_RANGE|KEEP_SIZE) with NFS4ERR_NOTSUPP; the reference allows it
+    reason: DittoFS answers NFSv4.2 ALLOCATE (sent by modes 0 or ZERO_RANGE) with NFS4ERR_NOTSUPP; the reference allows it
     spec: RFC 21 §9.3
   - signature: ficlone_range:errno:noreflink
     where: {vers: "4.2"}
-    reason: the reference export's filesystem may not support reflink, so knfsd answers CLONE with EOPNOTSUPP while DittoFS serves it
+    reason: the reference export's filesystem may not support reflink, or rejects unaligned CLONE ranges, while DittoFS serves it; the round ends before the sweep so the cloned content is not checked
+    issue: "#8090"
+  - signature: setxattr:errno:enospc
+    where: {vers: "4.2"}
+    reason: the default ext4 reference export cannot hold a 4096- or 65000-byte xattr value, while DittoFS stores it
     issue: "#8090"

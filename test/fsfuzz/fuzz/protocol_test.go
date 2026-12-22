@@ -21,8 +21,9 @@ func narrowProtocol(t *testing.T) {
 	t.Cleanup(func() { delete(Protocols, "narrow") })
 }
 
-// An NFS plan draws only what the Linux NFS client can express: no ACE edit,
-// DOS attribute or NFSv4.2-only operation, and one of the NFS roots.
+// An NFS plan draws only what the Linux NFS client can express: no ACE edit
+// or DOS attribute, v4.2-only operations only under vers=4.2, and one of the
+// NFS roots.
 func TestNFSPlansDrawOnlyNFSOps(t *testing.T) {
 	for gen := 1; gen <= LatestGen; gen++ {
 		for round := uint64(1); round <= 500; round++ {

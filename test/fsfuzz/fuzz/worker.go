@@ -230,6 +230,14 @@ func timespec(t TimeArg) unix.Timespec {
 	return unix.Timespec{Sec: t.Sec, Nsec: t.Nsec}
 }
 
+// keepXattrName keeps only the user.* namespace and excludes the protocol
+// metadata xattrs (DESIGN.md §6.3, §7.4): system.nfs4_* names differ by
+// server ACL support, and cifs/smb3 names are internal.
+func keepXattrName(name string) bool {
+	return name != "" && strings.HasPrefix(name, "user.") &&
+		!strings.HasPrefix(name, "user.cifs.") && !strings.HasPrefix(name, "user.smb3.")
+}
+
 func getxattr(path, name string) ([]byte, error) {
 	buf := make([]byte, 128<<10)
 	n, err := unix.Getxattr(path, name, buf)
@@ -538,7 +546,7 @@ func (w *worker) exec(r *Request) (*Output, error) {
 		}
 		o := &Output{Names: []string{}}
 		for _, name := range strings.Split(string(buf[:n]), "\x00") {
-			if name == "" || strings.HasPrefix(name, "user.cifs.") || strings.HasPrefix(name, "user.smb3.") {
+			if !keepXattrName(name) {
 				continue
 			}
 			o.Names = append(o.Names, name)

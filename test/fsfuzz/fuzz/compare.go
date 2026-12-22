@@ -10,6 +10,7 @@ import (
 	"math"
 	pathpkg "path"
 	"slices"
+	"strconv"
 	"strings"
 
 	"golang.org/x/sys/unix"
@@ -692,6 +693,8 @@ func (c *comparer) compare(s Step, ref, dut Reply) (*Divergence, []string) {
 			d.Sig = s.Op + ":errno:allocate"
 		case c.cloneUnsupported(s, ref, dut):
 			d.Sig = s.Op + ":errno:noreflink"
+		case c.setxattrTooBig(s, ref, dut):
+			d.Sig = s.Op + ":errno:enospc"
 		}
 		return d, nil
 	}
@@ -846,21 +849,60 @@ func (c *comparer) allocateUnsupported(s Step, ref, dut Reply) bool {
 		return false
 	}
 	switch s.Args["mode"] {
-	case "0", "KEEP_SIZE", "ZERO_RANGE", "ZERO_RANGE|KEEP_SIZE":
+	case "0", "ZERO_RANGE":
 	default:
 		return false
 	}
 	return ref.Errno == 0 && dut.Errno == int(unix.EOPNOTSUPP)
 }
 
-// cloneUnsupported reports a v4.2 CLONE answered EOPNOTSUPP by the reference
-// while DittoFS cloned: a reference export on a filesystem without reflink
-// (ext4, for example) cannot clone.
+// cloneUnsupported reports a v4.2 CLONE the reference refused while DittoFS
+// served it: a reference export on a filesystem without reflink (ext4, for
+// example) answers EOPNOTSUPP, and the client's alignment check returns
+// EINVAL when DittoFS accepts a clone ext4 refuses as unaligned.
 func (c *comparer) cloneUnsupported(s Step, ref, dut Reply) bool {
 	if c.proto != "nfs" || c.vers != "4.2" || s.Op != "ficlone_range" {
 		return false
 	}
-	return ref.Errno == int(unix.EOPNOTSUPP) && dut.Errno == 0
+	if ref.Errno == int(unix.EOPNOTSUPP) && (dut.Errno == 0 || dut.Errno == int(unix.EINVAL)) {
+		return true
+	}
+	return ref.Errno == int(unix.EINVAL) && dut.Errno == 0 && c.cloneUnaligned(s)
+}
+
+// ext4Block is the alignment ext4's reflink range requires; a clone whose
+// offset, destination or length is not a multiple is refused by knfsd.
+const ext4Block = 4096
+
+func (c *comparer) cloneUnaligned(s Step) bool {
+	for _, k := range []string{"off", "off2", "len"} {
+		n, err := EvalSize(s.Args[k])
+		if err != nil {
+			return false
+		}
+		if n%ext4Block != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// setxattrTooBig reports a v4.2 SETXATTR of a 4096- or 65000-byte value that
+// the ext4 reference refused with ENOSPC while DittoFS stored it.
+func (c *comparer) setxattrTooBig(s Step, ref, dut Reply) bool {
+	if c.proto != "nfs" || c.vers != "4.2" || s.Op != "setxattr" {
+		return false
+	}
+	if ref.Errno != int(unix.ENOSPC) || dut.Errno != 0 {
+		return false
+	}
+	v := s.Args["value"]
+	i := strings.LastIndexByte(v, ':')
+	if i < 0 {
+		return false
+	}
+	n, err := strconv.Atoi(v[i+1:])
+	return err == nil && n >= 4096
 }
 
 // seekDataNote returns the note for a SEEK_DATA answered ENXIO on one side

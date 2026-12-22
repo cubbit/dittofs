@@ -633,10 +633,11 @@ SEEK and COPY, and `pread` may use READ_PLUS. Where an epoch's effective options
 vers=4.2, the drawn steps are version 8's and NFSv3 plans are unchanged; SMB steps and
 options are unchanged apart from the header's gen. Adding the 4.2 value can move an epoch
 among 4.0, 4.1 and 4.2, but only a 4.2 epoch draws the new operations. On the DittoFS cell a
-v4.2 round that draws the ALLOCATE modes (0, KEEP_SIZE, ZERO_RANGE or
-ZERO_RANGE|KEEP_SIZE) or a successful `ficlone_range` can end early at the known
-`fallocate:errno:allocate` or `ficlone_range:errno:noreflink` divergence; that is §9.1's
-round-ending rule. Because the client may disable an operation on
+v4.2 round that draws the ALLOCATE modes (0 or ZERO_RANGE), a successful
+`ficlone_range`, or a `setxattr` too large for the ext4 reference can end early at the known
+`fallocate:errno:allocate`, `ficlone_range:errno:noreflink` or `setxattr:errno:enospc`
+divergence; that is §9.1's round-ending rule. Tree setup fsyncs each file's content before
+setting its fixed time, adding one fsync per non-empty tree file to every round. Because the client may disable an operation on
 the mount after a NOTSUPP, an epoch's later rounds can answer differently from a single
 replayed round.
 
@@ -973,7 +974,7 @@ releases the slot's byte-range locks, which later steps observe.
 | `setsparse(path, on)` | **admin only**; `ioctl(CIFS_QUERY_INFO)` with `PASSTHRU_FSCTL`, `FSCTL_SET_SPARSE`; `true`, `false` | — |
 | `fsync(slot)`, `fdatasync(slot)` | | — |
 | `copy_file_range(slot_in, off_in, slot_out, off_out, len)` | both slots of the step's user; §6.4 ×3 | bytes copied (server-side copy, `FSCTL_SRV_COPYCHUNK_WRITE`) |
-| `ficlone_range(slot_in, off_in, slot_out, off_out, len)` | as above; `ioctl(FICLONERANGE)` | — (`FSCTL_DUPLICATE_EXTENTS_TO_FILE`, unsupported on ext4: equal errors are the test; on NFSv4.2 the reference's EOPNOTSUPP against DittoFS's CLONE is the `ficlone_range:errno:noreflink` known class) |
+| `ficlone_range(slot_in, off_in, slot_out, off_out, len)` | as above; `ioctl(FICLONERANGE)` | — (`FSCTL_DUPLICATE_EXTENTS_TO_FILE`, unsupported on ext4: equal errors are the test; on NFSv4.2 the reference's EOPNOTSUPP or unaligned EINVAL against DittoFS's CLONE is the `ficlone_range:errno:noreflink` known class) |
 
 `SEEK_SET` and `SEEK_CUR` are not drawn: the client answers them without a request.
 
@@ -1391,7 +1392,8 @@ step that times out on both sides is agreement, like any equal errno, and the ro
   two defaults differ by design.
 - Then admin builds the plan's tree (§6.3) on both sides, one object at a time, the reference
   first: each directory, each file with its content (fsynced before its fixed times are set,
-  so a delayed writeback cannot move the mtime afterwards), the wide directory's fillers in steps of
+  so a delayed writeback cannot move the mtime afterwards; this adds one fsync per non-empty
+  tree file to every round, including generators 1-8 and SMB), the wide directory's fillers in steps of
   100. Then it sets each object's access and modification time to `1500000000.1234567 + 1000·k`
   seconds and its creation time to `1400000000 + 1000·k`, the `k`-th object first from the
   deepest, so no later creation moves a time already set. These are steps like the plan's,
@@ -1544,11 +1546,12 @@ are gone is not used to stop a running server.
 
   Errnos (`<op>:errno:<ref>/<dut>`) and times (`<op>:mtime:<ref>/<dut>` as §9.4 relates
   them) are already narrow; an invalid FILETIME is signed `<op>:ftbtime:invalid:<side>` (§9.4).
-  Two NFSv4.2 errno classes name a specific by-design or reference limitation instead of the
-  two errno names: `fallocate:errno:allocate` (DittoFS refuses ALLOCATE sent by modes 0,
-  KEEP_SIZE, ZERO_RANGE or ZERO_RANGE|KEEP_SIZE with `NFS4ERR_NOTSUPP`, RFC 21 §9.3) and
-  `ficlone_range:errno:noreflink` (the reference export cannot reflink while DittoFS serves
-  CLONE).
+  Three NFSv4.2 errno classes name a specific by-design or reference limitation instead of
+  the two errno names: `fallocate:errno:allocate` (DittoFS refuses ALLOCATE sent by modes 0
+  or ZERO_RANGE with `NFS4ERR_NOTSUPP`, RFC 21 §9.3), `ficlone_range:errno:noreflink` (the
+  reference export cannot reflink or rejects unaligned CLONE ranges while DittoFS serves
+  CLONE) and `setxattr:errno:enospc` (the ext4 reference cannot hold
+  the larger generated xattr values).
   The class costs the minimiser nothing it should keep: a shrink that changes it reproduces
   another situation, which §11.2 records as a lead.
 - `test/fsfuzz/corpus/*.plan` holds minimised plans. A plan enters the corpus when the bug it
@@ -1643,7 +1646,7 @@ Each row has n=272-273 same-set rounds and n=27 first-after-change/remount sampl
 The remount term is small enough that `MountEpoch = 10` remains the choice for generators
 2 through 6; no new generator is needed. The NFSv3 same-set p90 of 12.1 s is much larger
 than its median, so the nightly NFS block sizing is worth re-checking separately; a
-generator 6 NFS timing run is still pending before its v4 epochs join the nightly.
+generator 9 NFS timing run is still pending before its v4/v4.2 epochs join the nightly.
 
 
 ### 12.4 Opening an issue for a divergence
