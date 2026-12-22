@@ -28,11 +28,36 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # decision: a tag is released only from its branch, main for a final
+  # vX.Y.Z and develop for an rc, and only in those two forms
+  # (scripts/release-on-branch.sh). Every other job waits for this one, so a
+  # tag pushed on a commit off its branch builds, pushes and publishes
+  # nothing, not even the FoundationDB images pushed by digest. It guards
+  # against a mistake, not an intruder: only admins push tags.
+  check-tag:
+    name: Check the tag's branch
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0  # The ancestry walk needs main's and develop's history
+          persist-credentials: false
+
+      - name: Fetch main and develop
+        run: git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main +refs/heads/develop:refs/remotes/origin/develop
+
+      - name: Refuse a tag off its branch
+        run: scripts/release-on-branch.sh "${GITHUB_REF#refs/tags/}" "$GITHUB_SHA"
+
   # decision: the release tree's tests run here, in a job that holds no
   # secret and only reads the repository, rather than in GoReleaser's before
   # hook beside the publish tokens.
   test:
     name: Test the release tree
+    needs: [check-tag]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -253,6 +278,7 @@ jobs:
   # native runner each, since cgo does not cross-compile here.
   tarball-foundationdb:
     name: FoundationDB tarball (${{ matrix.arch }})
+    needs: [check-tag]
     strategy:
       matrix:
         include:
@@ -305,6 +331,7 @@ jobs:
   # pushed, so an image that cannot reach FoundationDB never leaves the runner.
   image-foundationdb:
     name: FoundationDB image (${{ matrix.platform }})
+    needs: [check-tag]
     strategy:
       matrix:
         include:

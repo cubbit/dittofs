@@ -737,6 +737,10 @@ of its major or minor. Each job that publishes decides this itself, right before
 re-run of a failed job decides again. Releases run one at a time, so two tags pushed together
 cannot both claim it.
 
+A tag is released only from its branch: before anything builds or publishes, `release.yml`
+refuses a final `vX.Y.Z` whose commit `main` does not hold, an rc `vX.Y.Z-rcN` whose commit
+`develop` does not hold, and any tag of another form (`scripts/release-on-branch.sh`).
+
 Long-lived feature branches are avoided. If one is ever needed, it goes through the same
 rulesets as `develop`. `feat/storage-v2`, the v2 line, was merged into `develop` on 2026-11-30
 and deleted.
