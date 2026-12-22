@@ -112,11 +112,15 @@ func (s dirState) ownDue(at time.Duration) effect {
 // sees turns and re-admits every member by shared evidence and queues no own
 // probe. The caller's check probe (round) decides when a failure is the
 // store's own: the verdict is probeOwn only while a failure counts for the
-// store (failureCounts), so a failed probeOwn turns a healthy direction at
-// once, and marks an unhealthy one, as its own evidence, while one failed
-// probe never turns a healthy direction. Nothing reads ownProbeAt yet.
-// Revisit if a check probe's failure is ever to count against the store it
-// called.
+// store (group.counts), its failed run so far from its own calls, so a failed
+// probeOwn turns a healthy direction at once, and marks an unhealthy one, as
+// its own evidence, while one failed probe never turns a healthy direction.
+// A check that fails after the store's first failure of its own hands that
+// failure to the store alone too, as probeShared, or, when its run already
+// holds another store's failure, lets that one stand for it. Nothing reads
+// ownProbeAt yet. An own probe goes only to an unhealthy store, whose
+// failures count whoever's call failed last, so its result steps the store as
+// probeOwn and leaves the group's record of that call alone.
 //
 // decision: a direction turned by shared evidence that a failed probeOwn
 // marks as its own takes that probe's error as its cause, keeping n and the
@@ -281,11 +285,14 @@ func (st *store) step(i int, e event, now time.Duration) (before, after dirState
 }
 
 // healthClass is cause as an unhealthy direction reports it: ErrDenied,
-// ErrTransient or ErrCorrupt as it is, and any other class, a get probe's
-// ErrNotFound or an ErrInvalid, as transient with its text kept, so a refused
+// ErrTransient or ErrCorrupt as it is, unless it also matches ErrNotFound or
+// ErrInvalid; any other cause as transient with its text kept, so a refused
 // call never reads as a missing block or a bad call.
 func healthClass(cause error) error {
-	if errors.Is(cause, remote.ErrDenied) || errors.Is(cause, remote.ErrTransient) || errors.Is(cause, remote.ErrCorrupt) {
+	switch {
+	case errors.Is(cause, remote.ErrNotFound), errors.Is(cause, remote.ErrInvalid):
+		// transient below, whatever else it wraps
+	case errors.Is(cause, remote.ErrDenied), errors.Is(cause, remote.ErrTransient), errors.Is(cause, remote.ErrCorrupt):
 		return cause
 	}
 
