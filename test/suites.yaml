@@ -541,18 +541,18 @@ suites:
       # change that breaks one, or makes one of its timed calls fail, fails a run rather than
       # only a manual one. The cell's own directory is the device: the figures are not read, only the
       # checks each benchmark makes. A benchmark that skips passes go test, so each family must
-      # print a result line. The timeout is a first estimate, from 13 minutes of go test
-      # on a quiet 4 CPU machine; it follows the hosted runner's measured time once known.
+      # print a result line. The timeout is about six times a hosted runner's
+      # measured run: 146 s of go test, 2m50s for the cell.
       # decision: non-blocking in every tier it runs in, after a merge and nightly as on pull
       # requests: a hosted runner's time for these benchmarks has not been measured, and a
       # failure here must not turn develop red. Make it blocking once it has settled.
       smoke:
         cmd:
-          - { sh: 'go test -count=1 -benchtime=1x -timeout=40m -tags=engine_bench -run ^$ -bench . ./internal/vfs/integration/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; test $s -ne 0 || for f in B5 B7 B9; do grep -q "^Benchmark$f/" {out}/bench.txt || { echo "no Benchmark$f result: the benchmark did not run" >&2; exit 2; }; done; exit $s' }
+          - { sh: 'go test -count=1 -benchtime=1x -timeout=15m -tags=engine_bench -run ^$ -bench . ./internal/vfs/integration/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; test $s -ne 0 || for f in B5 B7 B9; do grep -q "^Benchmark$f/" {out}/bench.txt || { echo "no Benchmark$f result: the benchmark did not run" >&2; exit 2; }; done; exit $s' }
         env: { DITTOFS_BENCH_DIR: "{out}", DITTOFS_STRESS_SCALE: small }
         tier: pr
         blocking: false
-        timeout: { test: 45m, cell: 50m }
+        timeout: { test: 20m, cell: 25m }
   # The reconcile pass a live change waits on, at 10⁴ shares cold and under share churn, against
   # RFC 23 §8's 5 s; run by hand, gating nothing. -count=10 gives benchstat its samples, written
   # to {out}/bench.txt. A figure over the bound is a finding, not a failure: the cell fails only
