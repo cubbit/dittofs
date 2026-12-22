@@ -3325,9 +3325,10 @@ func TestSchedMatchesModel(t *testing.T) {
 		t.Errorf("over %d seeds: cumulative compared %d times, %d parks owed a round, %d turns took no second quantum; want at least %d, %d and %d per %d seeds",
 			ran, compares, owes, skips, comparesPerK, owesPerK, skipsPerK, perK)
 	}
-	// And lostAt judges a release at a flow's cap, which only cap runs reach.
-	if capReached*perK < capRuns*capReachedPerK {
-		t.Errorf("over %d cap runs: %d had a release at a flow's cap judged; want at least %d per %d", capRuns, capReached, capReachedPerK, perK)
+	// And lostAt judges a release at a flow's cap, which only cap runs reach;
+	// with no cap run the rate is 0 of 0, which proves nothing.
+	if capRuns == 0 || capReached*perK < capRuns*capReachedPerK {
+		t.Errorf("over %d cap runs: %d had a release at a flow's cap judged; want at least one cap run, and at least %d per %d", capRuns, capReached, capReachedPerK, perK)
 	}
 	t.Logf("over %d seeds: %d compares, %d owed parks, %d paid re-rings; %d of %d cap runs had a cap release judged", ran, compares, owes, skips, capReached, capRuns)
 }

@@ -971,16 +971,13 @@ linters:
         source: "^\\s*\\Qc.SrcOff, c.DstOff, c.Len = int64(r.Uint64()), int64(r.Uint64()), int64(r.Uint64())\\E\\s*$"
       - path: "(^|/)\\Qpkg/metadata/contentcodecs.go\\E$"
         linters: [gosec]
-        source: "^\\s*\\Qh := hole{Extent: entity.ExtentOf(start, int64(r.Uint64()))}\\E\\s*$"
+        source: "^\\s*\\Qend := int64(r.Uint64())\\E\\s*$"
       - path: "(^|/)\\Qpkg/metadata/contentcodecs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qm.Cursor = int64(r.Uint64())\\E\\s*$"
       - path: "(^|/)\\Qpkg/metadata/contentcodecs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qm.OvSpan = int64(r.Uint64())\\E\\s*$"
-      - path: "(^|/)\\Qpkg/metadata/contentcodecs.go\\E$"
-        linters: [gosec]
-        source: "^\\s*\\Qo := overwrite{Extent: entity.ExtentOf(start, int64(r.Uint64()))}\\E\\s*$"
       - path: "(^|/)\\Qpkg/metadata/contentcodecs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn codec.NewWriter(holeV2).Uint64(uint64(h.End())).Fixed(h.Version[:]).Uint64(uint64(h.Born)).Bool(h.Lost).Encode()\\E\\s*$"
