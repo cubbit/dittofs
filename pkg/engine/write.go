@@ -218,7 +218,12 @@ func (fe *fileEntry) insert(op pendingOp) {
 	i, _ := slices.BinarySearchFunc(fe.ops, op.version, func(o pendingOp, v journal.Version) int {
 		return o.version.Compare(v)
 	})
+	fold := i == len(fe.ops) && fe.overlayFresh()
 	fe.ops = slices.Insert(fe.ops, i, op)
+	if fold {
+		fe.foldOverlay(op)
+		return
+	}
 	fe.overlayValid = false
 }
 

@@ -220,12 +220,20 @@ func (o *Overlay) Write(x entity.Extent) {
 	if x.IsEmpty() {
 		return
 	}
-	if n := len(o.Written); n > 0 && o.Written[n-1].Offset <= x.Offset && x.Offset <= o.Written[n-1].End() {
+	if o.joinsLast(x.Offset) {
+		n := len(o.Written)
 		last := o.Written[n-1]
 		o.Written[n-1] = entity.ExtentOf(last.Offset, max(last.End(), x.End()))
 		return
 	}
 	o.Written = append(o.Written, x)
+}
+
+// joinsLast reports whether a write at off starts within the last run or at
+// its end, so Write merges it into that run in place.
+func (o *Overlay) joinsLast(off int64) bool {
+	n := len(o.Written)
+	return n > 0 && o.Written[n-1].Offset <= off && off <= o.Written[n-1].End()
 }
 
 // Cut takes x out of the runs o's pending writes hold data in.

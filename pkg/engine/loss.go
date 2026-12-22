@@ -343,6 +343,7 @@ func (e *Engine) markLost(l *losses, f entity.FileID, ev journal.LossEvent) (don
 		found = true
 		if !drops(ev, op.extent) {
 			op.lost, op.unsynced = addLoss(op.lost, op.unsynced, op.extent, ev)
+			fe.overlayValid = false // the overlay cuts the write's lost runs
 			continue
 		}
 		done, deleted := fe.dropWrite(i)
