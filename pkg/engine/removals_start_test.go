@@ -21,6 +21,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -695,7 +696,7 @@ func TestARemovalCrashedBetweenBatchesResumesAndReadsRemovedThroughout(t *testin
 	db.left.Store(-1)
 
 	r := newRig(t, withStore(func(tb testing.TB) kv.KV {
-		db.KV = limitKV{memKV(tb), 14}
+		db.KV = limitKV{memKV(tb), metadatatest.FloorEntries}
 
 		return db
 	}))

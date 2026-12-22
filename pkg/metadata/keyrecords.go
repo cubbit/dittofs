@@ -70,6 +70,11 @@ func keyRecordPrefix(ns entity.NamespaceID) []byte {
 	return append(keys.ID([]byte{keys.KindNS}, ns[:]), keys.NSKey)
 }
 
+// keyRecordKey is NS‖ns‖key‖kind‖keyID.
+func keyRecordKey(ns entity.NamespaceID, kind byte, id []byte) []byte {
+	return keys.String(append(keyRecordPrefix(ns), kind), id)
+}
+
 // keySeqKey is NS‖ns‖keyseq‖target with the empty target that names ns's
 // own keys object.
 func keySeqKey(ns entity.NamespaceID) []byte {
@@ -91,7 +96,7 @@ func encodeKeyRecord(ns entity.NamespaceID, row keyRow) (key, value []byte, err 
 	if !ok {
 		return nil, nil, merrs.NewInvalidArgumentError(fmt.Sprintf("key record state %q", row.State))
 	}
-	key = keys.String(append(keyRecordPrefix(ns), kind), []byte(row.ID))
+	key = keyRecordKey(ns, kind, []byte(row.ID))
 	return key, codec.NewWriter(v1).Uint8(state).Fixed(row.Record).Encode(), nil
 }
 

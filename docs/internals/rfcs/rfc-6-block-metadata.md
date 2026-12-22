@@ -1365,7 +1365,7 @@ own, can write ([§4.1](#4.1%20What%20one%20commit%20records)): its fixed keys �
 chunk record, and the delete of the ref it replaces, at worst one it lands
 inside and splits, with the reverse keys, history moves ([§6.5](#6.5%20Who%20owns%20a%20ref)) and count
 changes that replacement requires ([§6](#6.%20Reference%20counting)); the per-block keys — the put
-intent's delete, the block record and its GC index keys
+intent's delete, the block record and its GC index key
 ([RFC 9 §7.2](rfc-9-gc.md#7.2%20Every%20record%20GC%20stores%20names%20its%20reclamation)); and the per-file key, the offload fence `F_o(file)`. It also counts what
 the commit reads with conflict tracking, whose conflict ranges [RFC 16 §4.1](rfc-16-metadata-store.md#4.1%20One%20small%20interface%20per%20backend)
 charges to `TxnBytes`: `F_o(file)`, `Intent(name)`, `Node(primary)` and one key
@@ -2738,9 +2738,9 @@ type Content interface {
 // Budget is K and the worst-case keys of each part of an offload commit (§5.2).
 type Budget struct {
     K        int // the most keys one transaction may write
-    NewRef   int // a ref written: the ref, its reverse key, its chunk record
-    Replaced int // each existing ref replaced, at worst split, with what its count reaches
-    Block    int // a block commit's own: the intent's delete, the block record, its GC index keys
+    NewRef   int // a ref written: the ref, its reverse key, its chunk record written twice or adopted with its block's; 2 more per part a later commit split it into
+    Replaced int // each cut of an existing ref, a piece the commit wrote included: at worst split, or its count reaching zero
+    Block    int // a block commit's own: the intent's delete, the block record, its GC index key
     File     int // each file in the commit: the offload fence
 }
 

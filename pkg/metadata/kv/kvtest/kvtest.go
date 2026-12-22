@@ -844,6 +844,18 @@ func testLimits(t *testing.T, s kv.KV) {
 		}); !errors.Is(err, kv.ErrTooLarge) {
 			t.Fatalf("a transaction past the entry limit: got %v, want ErrTooLarge", err)
 		}
+		// A Delete is an entry, as a Set is: deleting a key the first
+		// transaction wrote, past the entry limit, is refused.
+		if err := s.Update(ctx(t), func(tx kv.Txn) error {
+			for i := range l.TxnEntries {
+				if err := tx.Set(key(i+1), nil); err != nil {
+					return err
+				}
+			}
+			return tx.Delete(key(0))
+		}); !errors.Is(err, kv.ErrTooLarge) {
+			t.Fatalf("a Delete past the entry limit: got %v, want ErrTooLarge", err)
+		}
 	})
 
 	t.Run("TxnBytes", func(t *testing.T) {
@@ -885,6 +897,7 @@ func testLimits(t *testing.T, s kv.KV) {
 		for name, past := range map[string]func(kv.Txn) error{
 			"Guard":      func(tx kv.Txn) error { return tx.Guard(append(guard, 'x')) },
 			"GuardRange": func(tx kv.Txn) error { return tx.GuardRange(append(guard, 'x')) },
+			"Delete":     func(tx kv.Txn) error { return tx.Delete(append(guard, 'x')) },
 			"Get": func(tx kv.Txn) error {
 				_, err := tx.Get(append(guard, 'x'))
 				return err

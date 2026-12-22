@@ -17,6 +17,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
+	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
@@ -189,7 +190,7 @@ func newCutUnit(t *testing.T) *fenceUnit {
 	fu := &fenceUnit{logs: newLogRecorder()}
 	fu.unit = newUnitWith(t, unitConfig{
 		kv: func(k kv.KV) kv.KV {
-			fu.faults = kvtest.NewFaultKV(limitKV{KV: k, entries: 12})
+			fu.faults = kvtest.NewFaultKV(limitKV{KV: k, entries: metadatatest.FloorEntries})
 			return fu.faults
 		},
 		deps: []func(*engine.Deps){func(d *engine.Deps) { d.Logger = slog.New(fu.logs) }},
