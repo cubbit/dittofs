@@ -1030,11 +1030,7 @@ func (s *Server) verifyCoverage(pid int) error {
 		}
 	}
 	if meta && !counter {
-		log := "dfs.log"
-		if s.log != nil {
-			log = s.log.Name()
-		}
-		return fmt.Errorf("dfs pid %d wrote no covcounters file in %s; its output is %s", pid, s.coverDir, log)
+		return fmt.Errorf("dfs pid %d wrote no covcounters file in %s; its output is %s", pid, s.coverDir, s.log.Name())
 	}
 	return nil
 }

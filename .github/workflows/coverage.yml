@@ -7,7 +7,8 @@
 #
 # decision: the run covers the suites' base cells, not their option cells
 # (integration's kerberos, mit-gss, ad-dc and portmap, unit's allocation
-# checks). The cards are a week-over-week trend, and six consistent cells
+# checks, e2e's restart, stress, kerberos and other options). The cards are a
+# week-over-week trend, and six consistent cells
 # feed it; an option joins when its code path needs a card of its own.
 #
 # decision: no pull_request or merge_group trigger. A change pays nothing for

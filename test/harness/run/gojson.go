@@ -138,6 +138,14 @@ func (t tester) goJSON(names []string, retries int) (string, string, []report.Te
 	return report.Passed, res.note(nil), res.cases
 }
 
+// withoutRace drops -race from a go test command, since coverage under it
+// writes atomic counts that a covered dfs build's set profile cannot merge.
+func withoutRace(argv []string) []string {
+	return slices.DeleteFunc(slices.Clone(argv), func(s string) bool {
+		return s == "-race" || s == "--race" || strings.HasPrefix(s, "-race=") || strings.HasPrefix(s, "--race=")
+	})
+}
+
 // withCoverage adds the profile flags after `go test` and drops -race:
 // coverage under -race writes atomic counts, which a covered dfs build's set
 // profile cannot merge with. A retry gets the same flags and a throwaway
@@ -146,9 +154,7 @@ func withCoverage(argv []string, profile string) ([]string, error) {
 	if len(argv) < 2 || argv[0] != "go" || argv[1] != "test" {
 		return nil, fmt.Errorf("--coverage needs a command that starts `go test`: %q", strings.Join(argv, " "))
 	}
-	out := slices.DeleteFunc(slices.Clone(argv), func(s string) bool {
-		return s == "-race" || s == "--race" || strings.HasPrefix(s, "-race=") || strings.HasPrefix(s, "--race=")
-	})
+	out := withoutRace(argv)
 	flags := []string{"-covermode=" + coverMode, "-coverpkg=" + coverPkg, "-coverprofile=" + profile}
 	return slices.Concat(out[:2], flags, out[2:]), nil
 }
@@ -264,6 +270,8 @@ func (t tester) goTests(names []string, root bool, res *results, suffix string) 
 			if !root {
 				t.env = withEnv(t.env, "DITTOFS_E2E_BIN="+t.vals["bin"])
 			}
+			argv = withoutRace(argv)
+			shown = strings.Join(argv, " ")
 		} else if t.coverage {
 			profile = filepath.Join(t.vals["out"], fmt.Sprintf("coverage-%d%s.txt", i+1, suffix))
 			// go test writes a relative -coverprofile under -outputdir, and

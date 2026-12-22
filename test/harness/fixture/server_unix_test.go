@@ -650,7 +650,12 @@ func TestStopGraceCoversDrainage(t *testing.T) {
 // stand in for a server's counters.
 func TestVerifyCoverageCounters(t *testing.T) {
 	dir := t.TempDir()
-	s := &Server{coverDir: dir}
+	log, err := os.Create(filepath.Join(dir, "dfs.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = log.Close() })
+	s := &Server{coverDir: dir, log: log}
 	if err := s.verifyCoverage(123); err != nil {
 		t.Fatalf("empty GOCOVERDIR: %v, want nil", err)
 	}

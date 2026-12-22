@@ -998,7 +998,7 @@ func TestRunServer(t *testing.T) {
 }
 `,
 	})
-	root, r := anyRepo(t, "suites:\n  g: { cmd: go test ./..., format: go-json, needs: [root] }\n", files)
+	root, r := anyRepo(t, "suites:\n  g: { cmd: go test -race ./..., format: go-json, needs: [root] }\n", files)
 	cells, err := Select(root, r, "g", "", "pr", nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -1021,8 +1021,11 @@ func TestRunServer(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(rep.Dir, "g", "covdata")); err != nil {
 		t.Fatalf("covdata directory missing: %v", err)
 	}
-	if !strings.Contains(out.String(), "-cover") || !strings.Contains(out.String(), "cmd/dfs") {
-		t.Fatalf("covered build line missing cover flags or main package:\n%s", out.String())
+	if !strings.Contains(out.String(), "-coverpkg=./pkg/...,./internal/...,./cmd/dfs/...") {
+		t.Fatalf("covered build line missing -coverpkg with cmd/dfs:\n%s", out.String())
+	}
+	if strings.Contains(out.String(), " -race") {
+		t.Fatalf("covered cell kept -race:\n%s", out.String())
 	}
 }
 
@@ -1060,12 +1063,32 @@ func TestCoverageRootServerWithoutCountersFails(t *testing.T) {
 func TestCoverageRootServerRetryKeepsFirstPass(t *testing.T) {
 	t.Setenv("DT_IN_CONTAINER", "")
 	fakeSudo(t)
-	root, r := anyRepo(t, "suites:\n  g: { cmd: go test ./..., format: go-json, needs: [root] }\n", withBins(map[string]string{
+	marker := filepath.Join(t.TempDir(), "attempt")
+	y := "suites:\n  g: { cmd: go test ./..., format: go-json, needs: [root], env: { DT_MARKER: " + strconv.Quote(marker) + " } }\n"
+	root, r := anyRepo(t, y, withBins(map[string]string{
 		"go.mod":     "module example.com/m\n\ngo 1.21\n",
 		"pkg/x/x.go": "package x\n",
+		"pkg/a/a.go": `package a
+
+func Work() int { return 1 }
+
+func RetryOnly() int { return 2 }
+`,
 		"cmd/dfs/main.go": `package main
 
-func main() {}
+import (
+	"os"
+
+	"example.com/m/pkg/a"
+)
+
+func main() {
+	if len(os.Args) > 1 {
+		a.RetryOnly()
+		return
+	}
+	a.Work()
+}
 `,
 		"a/a_test.go": `package a
 
@@ -1078,7 +1101,16 @@ import (
 
 func TestRunServer(t *testing.T) {
 	bin := filepath.Join(os.Getenv("DITTOFS_E2E_BIN"), "dfs")
-	if err := exec.Command(bin).Run(); err != nil {
+	marker := os.Getenv("DT_MARKER")
+	args := []string(nil)
+	if _, err := os.Stat(marker); os.IsNotExist(err) {
+		if err := os.WriteFile(marker, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		args = []string{"retry"}
+	}
+	if err := exec.Command(bin, args...).Run(); err != nil {
 		t.Fatalf("running %s: %v", bin, err)
 	}
 	t.Fatal("once")
@@ -1095,8 +1127,24 @@ func TestRunServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := filepath.Join(rep.Dir, "g")
-	if _, err := os.Stat(filepath.Join(dir, "coverage.txt")); err != nil {
+	body, err := os.ReadFile(filepath.Join(dir, "coverage.txt"))
+	if err != nil {
 		t.Fatalf("no first-pass profile: %v", err)
+	}
+	var work, retry string
+	for _, line := range strings.Split(string(body), "\n") {
+		if strings.Contains(line, "pkg/a/a.go:3.") {
+			work = line
+		}
+		if strings.Contains(line, "pkg/a/a.go:5.") {
+			retry = line
+		}
+	}
+	if work == "" || !strings.HasSuffix(work, " 1") {
+		t.Fatalf("first-pass Work block = %q in profile:\n%s", work, body)
+	}
+	if retry == "" || !strings.HasSuffix(retry, " 0") {
+		t.Fatalf("retry-only RetryOnly block = %q, want count 0 in first-pass profile:\n%s", retry, body)
 	}
 	entries, err := os.ReadDir(filepath.Join(dir, "covdata-retry-1"))
 	if err != nil {

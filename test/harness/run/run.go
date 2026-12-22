@@ -1201,10 +1201,11 @@ func asRoot(c Cell) bool {
 }
 
 // coversServer reports whether c is the base cell of a go-json suite that
-// runs as root and has no fixture: its tests mount from a dfs the harness
-// builds with -cover, so the profile comes from that server rather than go
-// test. Option and fixture cells are refused by --coverage, since only the
-// suite's base cell feeds the weekly cards.
+// runs as root and has no fixture: its tests are expected to mount from a dfs
+// the harness builds with -cover, so the profile comes from that server rather
+// than go test. Option and fixture cells are refused by --coverage, since only
+// the suite's base cell feeds the weekly cards. A suite with no server start
+// fails closed at serverCoverage, which finds no covcounters files.
 func coversServer(c Cell) bool {
 	return c.Option == "" && c.Unit != nil && c.Unit.Format == "go-json" &&
 		slices.Contains(c.Unit.Needs, "root") && c.Unit.Fixture == nil
