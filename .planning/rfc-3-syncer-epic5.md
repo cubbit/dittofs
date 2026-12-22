@@ -156,7 +156,7 @@ can cite them.
 | R7 | Two consecutive failed probes make a direction unhealthy, and two consecutive passing ones make it healthy again, once its backoff has run and except as R14 restricts | invariant | RFC 3 §2.8; §6, RFC 3 S15 | T5.1, T5.2 |
 | R8 | After a failed probe, and after a first success while unhealthy, the next probe is sent at once, not an interval later | invariant | RFC 3 §2.8; §2.10, "probe interval" | T5.2 |
 | R9 | A probe is bounded in time, and one that does not return within its bound is a failed probe | MUST | RFC 3 §2.8; §8.2, "Probes" | T5.2 |
-| R10 | An unhealthy direction keeps being probed | MUST | RFC 3 §2.8; §6, RFC 3 S15 | T5.2 |
+| R10 | An unhealthy direction keeps being probed | MUST | RFC 3 §2.8; §6, RFC 3 S15 | T5.2, T5.4 |
 | R11 | Every probe error but `ErrThrottled` is a failed probe, a get probe's `ErrNotFound` included: the health object it reads is one the store guarantees. `ErrThrottled` is neither a pass nor a failure | invariant | RFC 4 §4.7; RFC 3 §1.3, `ErrThrottled` "is backpressure, not failure" | T5.1, T5.2 |
 
 **The failure window**
@@ -190,7 +190,7 @@ can cite them.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R23 | `Upload` to a put-unhealthy store, and `Fetch` or `Prefetch` from a get-unhealthy one, fail at once, before taking a worker or a waiter slot and without calling the backend; a transfer queued before its direction turned fails the same way when it is dispatched. A put-unhealthy store still serves fetches | MUST | RFC 3 §2.8; §2.9; §6, RFC 3 S14 | T5.2 |
-| R24 | A refused call returns an error that names the store and wraps the cause: the direction's `Flow.Health` error. RFC 3 §2.8 says it wraps "the probe's error"; for a direction the failure window turned, the cause is a transfer's error, and E1's D1 settles on `Flow.Health`'s (§9) | invariant | RFC 3 §2.8; E1's D1 | T5.2 |
+| R24 | A refused call returns an error that names the store and wraps the cause: the direction's `Flow.Health` error. RFC 3 §2.8 reads "wraps the direction's cause", amended from "the probe's error" since for a direction the failure window turned the cause is a transfer's error, as E1's D1 settles (§9) | invariant | RFC 3 §2.8; E1's D1 | T5.2 |
 | R25 | A transfer already running when its store turns unhealthy is not cancelled for that reason | invariant | RFC 3 §2.8; §8.2, "Timing of a call" | T5.2 |
 | R26 | Only the flows on that store are affected; every other flow carries on | invariant | RFC 3 §2.8; §7.2, "§2.8 refusal contained" | T5.2 |
 
@@ -258,13 +258,26 @@ the counters T5.5 keeps as E3's D11 does.
   representative's prefix alone. So before a failed pair counts as shared, the slot probes the
   next member, as a pair: a pass is followed by a second check probe at once. If both pass, the
   failed pair was the representative's own evidence: the representative alone turns unhealthy,
-  as if tripped by its window, and the shared role moves to the next member. If either fails,
+  as if tripped by its window, and the shared role moves to the next member. A single failure,
+  held because another member is unhealthy or part way through its failed run, is one failure of
+  the representative's run rather than a verdict, so one failed probe never turns a healthy store;
+  the representative is probed again at once, and a second failure, checked the same way, is its
+  verdict. If either fails,
   the failure counts for the group. One spurious pass therefore cannot blame the representative
   during a key-wide outage, as two results are needed for any transition (R7). A check probe the
   slot cannot send, because it still waits on a hung call, fails as D4 says, so a backend that
   ignores `ctx` turns the group unhealthy rather than freezing it healthy. A whole key is
-  therefore never turned, or held, unhealthy by one store's prefix, at the cost of one or two
-  probes per suspected outage. A `decision:` marker says so. Prior art: none found.
+  therefore never turned, or held, unhealthy by one store's prefix, at the cost of one to four
+  check probes per suspected outage, four when a healthy store's own prefix fails. A failure that
+  would only hold members a shared turn left unhealthy is checked the same way, so a key is never held unhealthy by its oldest store's prefix
+  once the rest of it answers; while a key-wide outage lasts that costs one check probe per
+  interval in each direction. A check answered `ErrThrottled` is inconclusive (R11) and drops the
+  round, as does a check whose store leaves, or whose loop stops; the next probe is then sent at
+  once, or an interval later after a throttled check. The check, and the shared role it hands on,
+  go only to a member not own-evidence, whose namespace is not known to fail; with none, the
+  failed pair stands. When the check fails, the called store takes its own error as the cause, for
+  its failure and for each failed check, and every other member the failed check's error. A `decision:` marker says so. Prior art:
+  none found.
 - **D3, one slot per group, ordered: the shared probe first, own probes only after a pass. This
   answers RFC 4 plan epic 8's §9 point 3.** The group's loop is its slot: it is the only
   goroutine that calls `Health` for the group, so at most one probe runs at a time (R6). Each
@@ -322,7 +335,11 @@ the counters T5.5 keeps as E3's D11 does.
   after the interval, up to four probes run in turn before a shared key is refused: at most one
   own probe in flight (D3), the pair, and D2's check probe. Probes that fail at once take four
   round trips; probes that hang take a bound each, so one interval plus four bounds. A zero key
-  has no check probe. Prior art: none found.
+  has no check probe. Each probe sent once a cancelled call has returned gets its own bound, so
+  the wait before it never cuts off a prompt answer. A backend that ignores `ctx` and answers just
+  inside each wait can then take two bounds per probe after the first, so a direction turns within
+  one interval plus five bounds, or seven on a shared key behind an own probe of D3 (the user's
+  decision of 2026-12-21; RFC 3 §8.5 says so). Prior art: none found.
 - **D5, the second probe of a pair is sent at once.** After a failed probe while healthy, and
   after a first pass while unhealthy, the next probe is sent at once; after anything else, an
   interval later. That is RFC 3 §2.8's "after a failed probe, and after a first success while
@@ -475,8 +492,11 @@ internal/node/content/
     whose `Health` was called.
   - `pool.go`: `Register` joins its two groups, a zero key making new ones; `Unregister` leaves
     them, cancelling and waiting for its store's probe in flight, whose result is dropped, ending
-    a loop with its last member and handing the shared probe to the next member;
-    `Close` stops every loop and waits for it on a channel, holding no lock (E3's D12), beside
+    a loop with its last member and handing the shared probe to the next member; a store
+    registering under a key whose emptied loop has not ended starts a new group whose first
+    probe waits for that loop's cancelled call;
+    `Close` stops every loop and waits for it on a channel, and for every `Unregister` still
+    ending its store's probes, holding no lock (E3's D12), beside
     E3's D6 wait for callers.
   - `health.go`: D7's snapshot, `Flow.Health` and `Flow.Healthy` over it.
   - `half.go`: `admit` refuses an unhealthy direction right after the closed check and before the
@@ -503,10 +523,10 @@ internal/node/content/
   - After `Unregister`, no probe of the store's is sent, a probe of it in flight has returned and
     changed nothing, and with its group's last member gone, the loop has ended.
 - **Tests:** through `Syncer` and `Flow` over `codec.Store` on the in-memory store, under E2's
-  wrapper, in E3's bubble (kinds 2, 3 and 1). Probes are counted by a rule on `Op: "health"`,
-  injected before every other rule so its `When` sees every call, which records each call's
-  entry time and direction and returns false: the recording wrapper that passes every call
-  through, never answering (`CLAUDE.md`, "Writing tests"). Backend calls of a refused transfer
+  wrapper, in E3's bubble (kinds 2, 3 and 1). Probes are recorded by a wrapper over each
+  registered `Store` that records each `Health` call's store, direction, entry and return time and
+  passes the call through, never answering (`CLAUDE.md`, "Writing tests"); the same wrapper holds
+  a probe ignoring its `ctx` where a row needs a backend that does not honour cancellation. Backend calls of a refused transfer
   are counted the same way on `put` and `get`. One helper over that record asserts no two
   entries of a group and direction overlap, and every probe test calls it (R6).
   - RFC 3 §7.2's "§2.8 refusal contained" (catches a refusal that queues, or one that refuses the
@@ -545,7 +565,9 @@ internal/node/content/
   plus the probe's bound when probes fail at once, and plus four bounds when they hang" (D4), with
   §2.8's "a dead or recovered store is still seen within about one interval" reading "within
   §8.5's bounds", the user's decision of 2026-11-26. The user accepted "three bounds" on
-  2026-11-26; four is pending their decision (§9).
+  2026-11-26, and then four, which counts the check probe (§9). The same pull request adds §8.5's
+  corner for a backend that ignores cancellation (D4) and amends §1.3: `Unregister` and `Close`
+  wait for their probes and loops (§9), both the user's decisions of 2026-12-21.
 
 ### T5.3 The conditions' `health.Source`
 
@@ -708,7 +730,7 @@ wait for probes to end at shutdown and at `Unregister`.
   `ponytail:`. The customer scale target has 10⁴ namespaces, which could sit on one configuration;
   for all of them to be tripped by the failure window at once, a fault must deny every block
   prefix while the shared probe passes.
-- **Four RFC 3 wordings, accepted by the user on 2026-11-26.** Each lands with its subtask's
+- **Six RFC 3 wordings, the first four accepted by the user on 2026-11-26.** Each lands with its subtask's
   pull request (the subtask's **Rules:** line):
   - §7.2's "§2.8 failure window" row says puts are retried "once per probe interval"; under R16 a
     denial raises *n*, so after the `ErrDenied` run the retry comes once per backoff, two
@@ -724,12 +746,17 @@ wait for probes to end at shutdown and at `Unregister`.
     for an own probe in flight (D3), two for the pair, and one for D2's check probe, which hangs
     too. §8.5 reads "within one probe interval plus the probe's bound when probes fail at once,
     and plus four bounds when they hang" (T5.2). The user accepted "three bounds" on 2026-11-26,
-    which missed the check probe; four needs their decision. §2.8's "a dead or recovered store is
+    which missed the check probe, and then four. §2.8's "a dead or recovered store is
     still seen within about one interval" reads "within §8.5's bounds" in the same amendment, so
-    the two sections agree (T5.2, the user's decision of 2026-11-26).
+    the two sections agree (T5.2, the user's decision of 2026-11-26). On 2026-12-21 the user
+    added D4's corner, a backend that ignores cancellation: plus five bounds, or seven on a shared
+    key behind an own probe.
   - The cause of a shared turn found to be the store's own, decided by the user on 2026-12-16.
     §2.8 and RFC 3 S26 read that such a direction takes the own probe's error as its cause,
     keeping *n* and its backoff (T5.1).
+  - §1.3's `Unregister` returns once the store's cancelled probe has returned, and `Close` once
+    every probe loop has stopped and every `Unregister` under way has returned, decided by the
+    user on 2026-12-21 (T5.2).
 - **RFC 25 §5.2 and RFC 3 §2.8 disagree on a summary line** (D10). This epic follows RFC 3, the
   owner; RFC 25 §5.2's sentence would name RFC 3 §2.8's two lines as the exception.
 - **The plan's epic 5 outline names an unprobed direction re-admitted by its backoff.** That is row

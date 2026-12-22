@@ -11,12 +11,6 @@ import (
 	"github.com/cubbit/dittofs/pkg/syncer/pool/internal/sched"
 )
 
-// RegisterNoStore registers a store under name with no Store behind it, both
-// probes on. The registry makes no Store call, so its tests need none.
-func RegisterNoStore(s syncer.Syncer, name string) (syncer.StoreID, error) {
-	return s.(*pool).register(name, nil, syncer.ProbeKey{}, syncer.Probes{PutProbe: true, GetProbe: true})
-}
-
 // BubbleClock is the syncer's clock over the standard library's time, which
 // inside a testing/synctest bubble is the bubble's fake time.
 type BubbleClock struct{ start time.Time }
@@ -83,6 +77,18 @@ func LockHalf(s syncer.Syncer, i int) (unlock func()) {
 	h := s.(*pool).halves[i]
 	h.mu.Lock()
 	return h.mu.Unlock
+}
+
+// LockHealth takes store id's health lock in half i and returns the func
+// that releases it. The store must still be registered.
+func LockHealth(s syncer.Syncer, id syncer.StoreID, i int) (unlock func()) {
+	p := s.(*pool)
+	p.mu.Lock()
+	st := p.stores[id]
+	p.mu.Unlock()
+	sh := &st.halves[i]
+	sh.hmu.Lock()
+	return sh.hmu.Unlock
 }
 
 // LockRegistry takes the registry's lock and returns the func that releases
@@ -255,6 +261,7 @@ func BudgetTenths(s syncer.Syncer, i int, id syncer.StoreID) int64 {
 // The loop's fixed inputs.
 const (
 	FirstByteBound       = firstByteBound
+	ProbeInterval        = probeInterval
 	FloorWindow          = floorWindow
 	FloorRate            = floorRate
 	FloorSlots           = floorSlots

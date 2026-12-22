@@ -224,8 +224,9 @@ Outcome: one get and one worker serve twenty readers.
 5. Probes never stop. Two passing in a row make the direction healthy again
    ([§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work)).
 
-Outcome: the outage is seen within about one probe interval, its end likewise,
-and writers lose nothing while the journal has room.
+Outcome: the outage is seen within [§8.5](#8.5%20Performance%20targets)'s
+bounds, about one probe interval, its end likewise, and writers lose nothing
+while the journal has room.
 
 ### How the rest is organised
 
@@ -355,7 +356,8 @@ type Syncer interface {
     // probes says which directions are probed at all.
     Register(name string, store Store, probe ProbeKey, probes Probes) (StoreID, error)
     // Unregister drops a store once no flow on it is open: its health state, its
-    // probes and its counters end with it.
+    // probes and its counters end with it. It cancels the store's probe in flight
+    // and returns once that probe has returned.
     Unregister(store StoreID) error
     // SetDrift raises the store's drift condition, err naming the drifted
     // setting, or clears it when err is nil (§2.8). The process's GC is its one
@@ -366,6 +368,8 @@ type Syncer interface {
     // A background flow's fetches run in the background class (§2.9); GC, copying
     // backups and re-homes open one.
     OpenFlow(store StoreID, background bool) (Flow, error)
+    // Close returns once every transfer in flight has ended, every probe loop has
+    // stopped and every Unregister under way has returned.
     Close() error // the syncer's own
     Stats() Stats // the counters of §2.12, each read atomically
 }
@@ -699,7 +703,10 @@ Both return a stream of chunks, and:
   ([§2.10](#2.10%20Two%20settings%2C%20and%20everything%20else%20fixed)) and its stream ends with an error; the inner call gets its chunks.
 
 The syncer's **`Close`** stops accepting work and returns once every transfer in
-flight has ended, which [§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports) bounds. `Flow.Close` refuses the flow's queued
+flight has ended, which [§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports) bounds, every probe loop has stopped and every
+`Unregister` under way has returned. `Unregister` returns once the store's
+cancelled probe has returned, so its caller holds no lock the store's `Health`
+may take. `Flow.Close` refuses the flow's queued
 transfers with an error and lets its running ones finish; callers from other
 flows joined to one of its fetches are detached, not failed ([§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch)). A call
 after either **MUST** fail. A store removed from the configuration — a backup
@@ -1316,7 +1323,7 @@ each direction on its own:
   failed probe, and after a first success while unhealthy, the syncer probes
   again at once rather than waiting an interval, so one spurious result costs a
   round trip, not an interval, and a dead or recovered store is still seen
-  within about one interval;
+  within [§8.5](#8.5%20Performance%20targets)'s bounds;
 - a direction also turns unhealthy when every transfer in it over a stated
   window ([§2.10](#2.10%20Two%20settings%2C%20and%20everything%20else%20fixed)) failed with an error that counts toward health ([§1.3](#1.3%20Interface)),
   although its probe passed — a store that answers the probe but refuses puts
@@ -1450,8 +1457,8 @@ whatever the load and however long it lasts.
 
 Each line also names the direction; a store unhealthy in both logs two outages.
 
-A refused call returns an error that names the store and wraps the probe's
-error, so the caller can tell an unhealthy store from a failed transfer without
+A refused call returns an error that names the store and wraps the direction's
+cause, so the caller can tell an unhealthy store from a failed transfer without
 logging its own diagnosis. A caller **SHOULD** log such an error at debug at
 most: the syncer's lines are the record of the outage.
 
@@ -2122,7 +2129,7 @@ half-complete. A backend that always succeeds asserts nothing about any of them.
 | [§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work) no put probe | Register a store with `PutProbe` false: over an hour no put probe reaches it. Fail every upload for the failure window: put-unhealthy, uploads refused; with no probe and no transfer, it turns healthy once its re-admission backoff has run and the next upload is sent; fail uploads again for the window: unhealthy again with the backoff doubled. A design that waits for a put probe here latches it unhealthy for good. |
 | [§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work) cause per direction | Turn a store put-unhealthy with `ErrDenied` of cause quota, then another with cause access, a third with cause size, a fourth with `ErrTransient`, and raise a fifth's drift condition: `Flow.Health(Put)` wraps the quota cause, the access cause, the size cause, `ErrTransient` and `ErrDrift` in turn, and `Flow.Healthy(Put)` is false for all five. |
 | [§1.3](#1.3%20Interface) destroyed material | Fetch through `codec.Store` whose chain's material the transforms' in-memory provider reports destroyed, for the failure window: each call fails unretried with the transforms' `ErrMaterialDestroyed`, never `ErrCorrupt`, and the store stays get-healthy. |
-| [§1.3](#1.3%20Interface) unregister | `Unregister` a store with an open flow: refused. Close its flows and unregister it: its probes stop and its counters leave `Stats`. |
+| [§1.3](#1.3%20Interface) unregister | `Unregister` a store with an open flow: refused. Close its flows and unregister it: its probes stop, a probe of it in flight has returned before `Unregister` does, and its counters leave `Stats`. |
 | [§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch) re-home and close | Join a queued speculative fetch with a demand from another flow; assert it moves to the demanding flow in the demand class. Close the flow that owns a running joined fetch; assert the other flows' callers are detached, not failed. Detach a caller holding its chunk; assert its bytes are unchanged until its next iteration while the fetch continues. |
 
 ### 7.3 What must not stand in
@@ -2277,7 +2284,7 @@ recorded in absolute numbers.
 | B3 | a fetch's queue wait while another flow saturates uploads | p99 within one round |
 | B5 | throughput through the syncer on a real store | ≥ 95% of raw calls on the same store at the same pool size; below 90% is a regression |
 | — | peak memory per half | ≤ pool × the per-transfer figure of [§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound), plus 10% |
-| — | a failed store refused | within one probe interval plus the probe's bound |
+| — | a failed store refused | within one probe interval plus the probe's bound when probes fail at once, and plus four bounds when they hang; when the backend ignores cancellation and answers just inside each wait, plus five bounds, or seven on a shared key behind an own probe |
 | — | a recovered store accepting work | within one probe interval |
 
 B4 is a count, not a speed, and is fully checked in CI.

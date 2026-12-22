@@ -196,7 +196,8 @@ func TestRetryRowBudgetPerStoreAndDirection(t *testing.T) {
 
 		// Store A fails every call until both its buckets are empty.
 		aName, _, _ := a.putBlock(t, 1)
-		undo := a.w.Inject(memory.Rule{}, memory.Fail(remote.ErrTransient))
+		// Transfers only: a failing probe could turn A unhealthy and refuse the calls before its buckets drain.
+		undo := a.w.Inject(memory.Rule{When: func(m memory.Match) bool { return m.Op != "health" }}, memory.Fail(remote.ErrTransient))
 		for i := 0; budget(a, pool.UploadHalf) >= pool.TokenTenths || budget(a, pool.FetchHalf) >= pool.TokenTenths; i++ {
 			if i == maxTries {
 				t.Fatalf("store A's buckets after %d failing calls = %d and %d tenths, want both under a token", i, budget(a, pool.UploadHalf), budget(a, pool.FetchHalf))

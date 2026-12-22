@@ -2,6 +2,7 @@ package pool
 
 import (
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/remote"
@@ -69,6 +70,12 @@ type effect struct {
 // passed, that turns a direction.
 const probesToTurn = 2
 
+// failureCounts reports whether one more failed probe would turn s, which
+// completes its failed run, or finds it unhealthy already.
+func (s dirState) failureCounts() bool {
+	return s.unhealthy || s.run <= 1-probesToTurn
+}
+
 // ownDue is the effect that schedules a direction's next own probe at at,
 // while only its own probes can re-admit it; otherwise none.
 func (s dirState) ownDue(at time.Duration) effect {
@@ -99,22 +106,17 @@ func (s dirState) ownDue(at time.Duration) effect {
 // decision: probeOwn is a result about the store's own namespace taken as
 // its own evidence: an own re-admission probe; the shared probe's result for
 // the store it called, while that store is own-evidence, a zero key's group
-// of one included; and the verdict that a failed shared pair was the called
-// store's alone. The caller picks the kind when the result arrives. Every
+// of one included; and the verdict that a failed shared probe was the
+// called store's alone. The caller picks the kind when the result arrives. Every
 // other shared or check result is probeShared, so an outage the whole key
 // sees turns and re-admits every member by shared evidence and queues no own
-// probe. The caller holds a failed shared pair until its check probe ends: if
-// the check fails, the pair and the check go to every member as probeShared;
-// if it passes, the check goes to every member but the called store, which
-// gets the verdict instead, carrying the pair's second error. A called store
-// that is own-evidence takes each result as probeOwn at once and is left out
-// of the hold and the verdict. The caller always keeps the schedule
-// ownProbeAt sets, and skips a due own probe only while the store is the one
-// the shared probe calls, so a store the shared role leaves is probed on its
-// schedule. The verdict stands for a pair the check confirmed, so a failed
-// probeOwn turns a healthy direction at once, and marks an unhealthy one, as
-// its own evidence. Revisit if a check probe's failure is ever to count
-// against the store it called.
+// probe. The caller's check probe (round) decides when a failure is the
+// store's own: the verdict is probeOwn only while a failure counts for the
+// store (failureCounts), so a failed probeOwn turns a healthy direction at
+// once, and marks an unhealthy one, as its own evidence, while one failed
+// probe never turns a healthy direction. Nothing reads ownProbeAt yet.
+// Revisit if a check probe's failure is ever to count against the store it
+// called.
 //
 // decision: a direction turned by shared evidence that a failed probeOwn
 // marks as its own takes that probe's error as its cause, keeping n and the
@@ -234,3 +236,91 @@ func readmit(s dirState, now time.Duration) (dirState, effect) {
 
 	return s, effect{turnedHealthy: true}
 }
+
+// unhealthy is a direction's published state while it is unhealthy: the
+// Flow.Health error, built once at the turn, naming the store and wrapping
+// the cause. A nil *unhealthy is a healthy direction.
+type unhealthy struct{ err error }
+
+// dirOf is half i's direction, and halfName its name in a health error.
+func dirOf(i int) remote.Direction {
+	if i == fetchHalf {
+		return remote.DirGet
+	}
+
+	return remote.DirPut
+}
+
+func halfName(i int) string {
+	if i == fetchHalf {
+		return "get"
+	}
+
+	return "put"
+}
+
+// step feeds e, at now, to st's direction i under its lock, and publishes the
+// direction's snapshot when its state or its cause changed, a read-copy-
+// update: admit and Flow.Health load it and take no lock. It returns the
+// state before and after.
+func (st *store) step(i int, e event, now time.Duration) (before, after dirState) {
+	sh := &st.halves[i]
+	sh.hmu.Lock()
+	defer sh.hmu.Unlock()
+	before = sh.hs
+	after, ef := next(before, e, now)
+	sh.hs = after
+	switch {
+	case ef.turnedHealthy:
+		sh.health.Store(nil)
+	case after.unhealthy && (ef.turnedUnhealthy || after.byWindow != before.byWindow):
+		sh.health.Store(&unhealthy{err: fmt.Errorf("syncer: store %q is %s-unhealthy: %w", st.name, halfName(i), healthClass(after.cause))})
+	}
+
+	return before, after
+}
+
+// healthClass is cause as an unhealthy direction reports it: ErrDenied,
+// ErrTransient or ErrCorrupt as it is, and any other class, a get probe's
+// ErrNotFound or an ErrInvalid, as transient with its text kept, so a refused
+// call never reads as a missing block or a bad call.
+func healthClass(cause error) error {
+	if errors.Is(cause, remote.ErrDenied) || errors.Is(cause, remote.ErrTransient) || errors.Is(cause, remote.ErrCorrupt) {
+		return cause
+	}
+
+	return fmt.Errorf("%w: %v", remote.ErrTransient, cause)
+}
+
+// healthErr is direction i of st's Flow.Health: nil while healthy, one atomic
+// load, no lock.
+func (st *store) healthErr(i int) error {
+	if u := st.halves[i].health.Load(); u != nil {
+		return u.err
+	}
+
+	return nil
+}
+
+// halfOf is direction d's half, false for a direction outside the two.
+func halfOf(d remote.Direction) (int, bool) {
+	switch d {
+	case remote.DirPut:
+		return upHalf, true
+	case remote.DirGet:
+		return fetchHalf, true
+	}
+
+	return 0, false
+}
+
+func (f *flow) Health(d remote.Direction) error {
+	i, ok := halfOf(d)
+	if !ok {
+		return fmt.Errorf("syncer: %w: health of direction %d", remote.ErrInvalid, d)
+	}
+
+	return f.store.healthErr(i)
+}
+
+func (f *flow) Healthy(d remote.Direction) bool { return f.Health(d) == nil }

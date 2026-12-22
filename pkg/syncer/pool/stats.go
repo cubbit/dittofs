@@ -10,8 +10,8 @@ import (
 	"github.com/cubbit/dittofs/pkg/syncer/pool/internal/sched"
 )
 
-// histogram is a syncer.Histogram kept in atomics, observed under a half's
-// lock and read by Stats without it.
+// histogram is a syncer.Histogram kept in atomics, so observed and read by
+// Stats with no lock.
 type histogram struct {
 	counts [len(syncer.Histogram{}.Counts)]atomic.Uint64
 	sum    atomic.Int64
@@ -105,7 +105,9 @@ func (p *pool) Stats() syncer.Stats {
 				Displaced:   r[sched.Displaced].Load(),
 				Evicted:     r[sched.Evicted].Load(),
 				Closed:      r[sched.Closed].Load(),
+				Unhealthy:   sh.refusedUnhealthy.Load(),
 			}
+			ss.ProbeDuration = sh.probeDur.load()
 			h.Stores = append(h.Stores, ss)
 		}
 		slices.SortFunc(h.Stores, func(a, b syncer.StoreStats) int { return cmp.Compare(a.Store, b.Store) })
