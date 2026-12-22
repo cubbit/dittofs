@@ -266,8 +266,10 @@ subtasks come long after the epic issue.
   needs `-F replace_parent=true` on the same call; without it the API refuses the child.
 - **Every issue joins the repo's project board** that 6.1 found (for example the cubbit
   "DittoFS" project). Subtask issues get `Estimate`: their man-days from §6. An epic issue
-  gets the plan's figure (none while it is "planned after Sx") only while it has no subtask
-  issues; when all of them exist with their `Estimate`, its own is cleared, since an issue with
+  gets the plan's figure only while it has no subtask issues, an epic "planned after Sx"
+  included: Sx is a blocker, not a reason to leave it unsized. When an older plan gives such an
+  epic no figure, size it with `task-estimate` ("An epic") as its issue is created. Once all its
+  subtask issues exist with their `Estimate`, its own is cleared, since an issue with
   sub-issues is sized by them alone. The roadmap epic gets the RFC's rough figure (6.2) only
   until its epic issues exist, and is cleared the same way (6.3). A milestone issue gets none.
   In a new shell, set `R`, `owner`, `num`, `project` and `field` again as 6.1 does.

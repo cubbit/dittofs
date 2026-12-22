@@ -99,7 +99,9 @@ document's subtasks refine it.
 2. Add the work the outline does not name but the epic owns ("Do not drop work" above).
 3. Weight the sum as the scale says.
 
-An epic "planned after Sx" gets no figure. The figure is the epic's estimate line
+An epic "planned after Sx" is sized like any other: Sx is a blocker, and an estimate leaves
+waiting out. If the interface it waits for is still open, size it on the likeliest shape and
+name it among the least certain figures. The figure is the epic's estimate line
 (`rfc-to-epic-plan`, "Estimate lines") and, until its subtask issues exist, its epic
 issue's `Estimate`.
 
@@ -125,7 +127,7 @@ it: once the plan's epic issues exist with their `Estimate`, the roadmap epic's 
    again:
    ```bash
    awk -F'|' '/^\| *[0-9]+\.[0-9]+ *\|/{
-       if ($4 !~ /^ *[0-9]+(\.(0|25|5|75))? *$/) { printf "bad figure, line %d:%s(want a multiple of 0.25, written plain: 2.5, not 2.50)\n", NR, $4; bad=1 }
+       if ($4 !~ /^ *[0-9]+(\.(25|5|75))? *$/) { printf "bad figure, line %d:%s(want a multiple of 0.25, written plain: 2 or 2.5, not 2.0 or 2.50)\n", NR, $4; bad=1 }
        split($2,a,"."); s=a[1]+0; d[s]+=$4; t+=$4; if ($3 ~ /provisional/) p+=$4 }
      END{ for (k in d) printf "step %s\t%g\n", k, d[k] | "sort -k2n"; close("sort -k2n")
           printf "TOTAL\t%g\nWITHOUT PROVISIONAL\t%g\n", t, t-p; exit bad }' <table.md>

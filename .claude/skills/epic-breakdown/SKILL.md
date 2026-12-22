@@ -352,7 +352,7 @@ Each subtask in §6:
 
 **Subtask T4.2 estimate: 2.5 man-days.**
 
-- **Track:** B. **Depends on:** T4.1, T4.3; E3's T3.9; S2. Prose, if any, comes after.
+- **Track:** B. **Depends on:** T4.1; E3's T3.2, T3.9; S2. Prose, if any, comes after.
 - **Covers:** R1–R6, R13–R16.
 - **Deliverables:** the types, functions and files it adds, with signatures where they are
   a contract, each with the subtask or epic that consumes it.
@@ -373,7 +373,7 @@ blocked-by pass that creates the GitHub links (`issues.md` 6.5). Write it so:
 - **Only blockers go in it.** An id the subtask does not wait on ("merged before E3's
   T3.10") goes after the sentence end.
 - Ids are written one by one (`T7.2, T7.3`), never as a range. One of another RFC's plan
-  names that RFC right before it (`RFC 23's T2.3`), each id its own.
+  names that RFC right before it, on the same line (`RFC 23's T2.3`), each id its own.
 - `none` when it waits on nothing of its own.
 - It may wrap; it runs at most to the next `**Field:**`, bullet, blank line or heading.
 
