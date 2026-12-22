@@ -1390,7 +1390,8 @@ step that times out on both sides is agreement, like any equal errno, and the ro
   server's default descriptor for a new directory would decide every inheritance test, and the
   two defaults differ by design.
 - Then admin builds the plan's tree (§6.3) on both sides, one object at a time, the reference
-  first: each directory, each file with its content, the wide directory's fillers in steps of
+  first: each directory, each file with its content (fsynced before its fixed times are set,
+  so a delayed writeback cannot move the mtime afterwards), the wide directory's fillers in steps of
   100. Then it sets each object's access and modification time to `1500000000.1234567 + 1000·k`
   seconds and its creation time to `1400000000 + 1000·k`, the `k`-th object first from the
   deepest, so no later creation moves a time already set. These are steps like the plan's,
