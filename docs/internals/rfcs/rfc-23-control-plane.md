@@ -628,8 +628,12 @@ begins. Steps 5, 6, 7 and 9 start the components in build order (§2.1):
    > accept or a mismatch. Key the rerun on a per-namespace change stamp when a
    > fleet's creates make those reads show in its request costs.
 
-   None of these fails the start. Then open state, handed the built filesystem
-   as its `Sink` ([RFC 14 §11.2](rfc-14-open-state.md#11.2%20Lifecycle)); the engine, in
+   None of these fails the start, with one exception: a pre-claim v1.0
+   namespace (no claim record, no first-claim operation, no drain mark) refuses
+   the start (§3.3); a namespace carrying the drain mark is a v1.1 drain in
+   progress and resumes. Then open state,
+   handed the built filesystem as its `Sink`
+   ([RFC 14 §11.2](rfc-14-open-state.md#11.2%20Lifecycle)); the engine, in
    [RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)'s order, handed the whole set of attached shares in
    one call, whose rebuilt clones wait to run until step 6 serves their
    source's shard; GC, with each namespace `Claim` answered held, and no other;
@@ -993,10 +997,12 @@ its own, the first two below:
   what still holds it, when the gate does not pass; an existing `NS‖ns‖drain`
   is left unchanged and the call succeeds — after which GC drains it — collecting
   a held namespace, forgetting any other ([RFC 9 §7.6](rfc-9-gc.md#7.6%20A%20namespace%20no%20share%20names%20is%20drained)) — and the
-  namespace's status shows the drain. A namespace with no claim record created
-  before the claim gate (a v1.0 namespace) is not upgraded: the node refuses
-  start, naming v1.0→v1.1 upgrades unsupported, rather than attaching its shares
-  or draining it. Deleting a namespace while a
+  namespace's status shows the drain. A pre-claim v1.0 namespace — no claim
+  record, no `namespace.first-claim` operation and no `NS‖ns‖drain` mark — is not
+  upgraded: the node refuses start, naming v1.0→v1.1 upgrades unsupported,
+  rather than attaching its shares or draining it. A namespace carrying the
+  drain mark is a v1.1 drain or `Forget` in progress, which deletes the claim
+  record, and a node that finds it resumes it ([RFC 9 §7.6](rfc-9-gc.md#7.6%20A%20namespace%20no%20share%20names%20is%20drained)). Deleting a namespace while a
   `namespace.first-claim` operation for it runs is refused `409 operation_running`;
   a first-claim operation whose namespace has been deleted or carries a drain mark
   fails without creating records.

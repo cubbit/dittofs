@@ -956,7 +956,10 @@ and material.
   fence against new pins, **MUST** first make sure the material is current in no
   open chain, then wait for every open pin that holds it to be released, and only
   then check that the census is empty. A pin taken after the fence finds the
-  material not current and cannot take it.
+  material not current and cannot take it. A transform has no material to erase,
+  but stopping compiling one in takes the same checks: it is in no open chain,
+  every open pin that uses it is released, and no block record's census names
+  it.
 - **Copying backups hold material too.** A copying backup copies sealed blocks,
   never re-sealed, into a block folder at its location, and each retained
   backup's manifest keeps the census of every folder block it lists
