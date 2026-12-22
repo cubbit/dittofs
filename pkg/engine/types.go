@@ -242,17 +242,25 @@ func (o *Overlay) Cut(x entity.Extent) {
 	o.Written = kept
 }
 
-// WrittenPast is how many bytes the pending writes hold data in at or past
-// off, each counted once.
 // Above is how many of o's operations have a version above v: those a
 // record that applied up to v has not folded.
 func (o Overlay) Above(v entity.JournalVersion) int {
 	return len(o.Versions) - sort.Search(len(o.Versions), func(i int) bool { return v.Less(o.Versions[i]) })
 }
 
+// WrittenPast is how many bytes the pending writes hold data in at or past
+// off, each counted once. Every attribute read of a file being written asks
+// it, so only the runs reaching past off are merged: none, for overwrites
+// below the file's size.
 func (o Overlay) WrittenPast(off int64) int64 {
+	var past []entity.Extent
+	for _, w := range o.Written {
+		if w.End() > off {
+			past = append(past, w)
+		}
+	}
 	var n int64
-	for _, w := range entity.MergeExtents(o.Written) {
+	for _, w := range entity.MergeExtents(past) {
 		n += w.Intersect(entity.ExtentOf(off, entity.EndOfFile)).Length
 	}
 	return n

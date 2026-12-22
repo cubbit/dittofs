@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata/entity"
 )
 
 // The overlay cache is only a cache: after every mutation of the pending
@@ -60,4 +61,27 @@ func TestOverlayCacheFollowsPendingOps(t *testing.T) {
 	mid.dropWrite(0)
 	mid.insert(pendingOp{version: journal.Version{Counter: 2}, kind: opWrite, extent: journal.Extent{Off: 4, Len: 100}, at: at})
 	check(mid, "a write inserted below the newest after a removal")
+}
+
+// Pending overwrites below the offset asked cost WrittenPast no allocation,
+// so an attribute read of a file under random overwrites does not copy and
+// sort every pending run.
+func TestWrittenPastMergesNoRunBelowTheOffset(t *testing.T) {
+	const runs, size, stride = 1000, 4096, 8192
+	var o Overlay
+	for i := range int64(runs) {
+		o.Write(entity.ExtentOf(i*stride, i*stride+size))
+	}
+	end := int64(runs) * stride
+	if got := testing.AllocsPerRun(10, func() {
+		if n := o.WrittenPast(end); n != 0 {
+			t.Fatalf("WrittenPast(%d) = %d, want 0: every run ends below it", end, n)
+		}
+	}); got != 0 {
+		t.Errorf("WrittenPast past %d runs allocates %v objects, want 0", runs, got)
+	}
+	// The last run straddles the offset: only its bytes from there on count.
+	if got := o.WrittenPast(end - stride + 1); got != size-1 {
+		t.Errorf("WrittenPast one byte into the last run = %d, want %d", got, size-1)
+	}
 }
