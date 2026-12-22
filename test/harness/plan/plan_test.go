@@ -82,6 +82,33 @@ func TestPRTier(t *testing.T) {
 	}
 }
 
+// A cell the pr tier runs non-blocking blocks after a merge and nightly, where
+// a non-blocking cell's failure posts nowhere.
+func TestNonBlockingOnPullRequestsOnly(t *testing.T) {
+	r := repo(t)
+	pr, err := Plan("../../..", r, "pr", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var nonBlocking []string
+	for _, c := range pr {
+		if !c.Blocking {
+			nonBlocking = append(nonBlocking, c.Name)
+		}
+	}
+	for _, tier := range []string{"merge", "nightly"} {
+		cells, err := Plan("../../..", r, tier, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range cells {
+			if slices.Contains(nonBlocking, c.Name) && !c.Blocking {
+				t.Errorf("%s: %s blocking %t, want true: it is non-blocking on pull requests only", tier, c.Name, c.Blocking)
+			}
+		}
+	}
+}
+
 // The engine benchmarks' pull request cell runs them at the small scale, in its
 // own directory: at the full scale the journal's first spare stock, which each
 // composition fills before it starts, is about 24.5 GiB, more than a hosted
