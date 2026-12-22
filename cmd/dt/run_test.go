@@ -162,18 +162,18 @@ func TestRunJSON(t *testing.T) {
 	}
 }
 
-// --coverage is for a go-json cell that runs as the user: a root cell's
-// -cover build and a tool's output have no profile to merge yet.
+// --coverage refuses cells it cannot profile: an option of a root go-json
+// suite, a non-go-json cell and a cell with a dir.
 func TestCoverageRefusesCellsItCannotProfile(t *testing.T) {
 	t.Setenv("DT_IN_CONTAINER", "")
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "test", "suites.yaml"), "version: 1\ndefaults: { format: exit, tier: pr, timeout: { test: 30m, cell: 60m } }\nsuites:\n"+
-		"  rootcell: { cmd: \"go test ./...\", format: go-json, needs: [root] }\n"+
+		"  rootcell: { cmd: \"go test ./...\", format: go-json, needs: [root], options: { opt: { cmd: \"go test ./...\", tier: pr } } }\n"+
 		"  toolcell: { cmd: \"true\" }\n"+
 		"  dircell: { cmd: \"go test ./...\", format: go-json, dir: sub }\n")
 	t.Chdir(root)
-	if _, err := dt(t, "run", "rootcell", "--coverage"); err == nil || !strings.Contains(err.Error(), "runs as root") {
-		t.Errorf("root go-json cell with --coverage: %v", err)
+	if _, err := dt(t, "run", "rootcell", "--coverage", "--opt"); err == nil || !strings.Contains(err.Error(), "runs as root") {
+		t.Errorf("root go-json option with --coverage: %v", err)
 	}
 	if _, err := dt(t, "run", "toolcell", "--coverage"); err == nil || !strings.Contains(err.Error(), "needs a go-json cell") {
 		t.Errorf("exit cell with --coverage: %v", err)

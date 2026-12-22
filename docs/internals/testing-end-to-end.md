@@ -202,38 +202,19 @@ deleting pull request.
 Neither suite's code coverage has been measured. The figures above count behaviours, not
 statements.
 
-**Why `dt run --coverage` doesn't.**
-
-- It writes a profile only for a go-json cell that runs as the user and names no tests
-  (`test/harness/run/run.go`). No system cell is go-json, every e2e cell runs as root, and every
-  e2e option names its tests.
-- Where it does run, it adds `-coverpkg` and `-coverprofile` to `go test`
-  (`test/harness/run/gojson.go`), which instruments the test binary alone. The server is a
-  separate `dfs`: dt builds it with no cover flags (`buildBin`) and hands it over through
-  `DITTOFS_E2E_BIN` (`test/e2e/framework/binaries.go`), and `setup.sh` builds its own in the
-  container. `gojson.go` names the gap: "wiring that build is the upgrade path".
-- The weekly [`coverage.yml`](../../.github/workflows/coverage.yml) covers unit, integration,
-  journal-conformance, engine-conformance and adapter-conformance.
-- `dt coverage merge` and `dt coverage summary` union and summarise profiles once they exist.
-
 **test/e2e** (about 1 h of setup and 45 min of run, on Linux with root and a kernel NFS client: a
 GitHub runner through a manual dispatch of a branch, or the dedicated host through its queue):
 
-1. `export GOFLAGS='-cover -covermode=set -coverpkg=github.com/cubbit/dittofs/...'` before
-   `dt run`. dt builds `dfs` for a root suite in the caller's environment (`needs.Environ()`, in
-   `test/harness/run/run.go`), and `go build` reads `GOFLAGS`.
-2. Add `GOCOVERDIR: /var/tmp/e2e-cover` to the `e2e` suite's `env` in a local, uncommitted
-   `test/suites.yaml`, and create the directory. sudo resets the environment and passes only the
-   suite's variables (`sudo` in `gojson.go`), and the fixture keeps `GOCOVERDIR` in the server's
-   environment: it drops only `DITTOFS_`, home, XDG and profile variables
-   (`test/harness/fixture/server.go`).
-3. `test/harness/bin/dt run e2e --tier nightly`. The fixture stops the server with SIGTERM, on
-   which `dfs start` returns cleanly (`cmd/dfs/commands/start.go`), so the counters are written.
-4. `go tool covdata percent -i=/var/tmp/e2e-cover`, then
-   `go tool covdata textfmt -i=/var/tmp/e2e-cover -o e2e.txt` and
-   `test/harness/bin/dt coverage summary e2e.txt`.
-
-Steps 1 and 2 are untried.
+- `dt run e2e --tier nightly --coverage` runs the base e2e cell with its `dfs` built under
+  `{bin}/cover` with `-cover -covermode=set -coverpkg=./pkg/...,./internal/...,./cmd/dfs/...`.
+  The cmd/dfs package must be in `-coverpkg`: otherwise `go build -cover` silently writes no
+  counters. `GOCOVERDIR` is passed to the base cell only, its fixture raises the stop grace to
+  `haltGrace` and checks the server pid's `covcounters.*` after a clean stop, and dt runs
+  `go tool covdata textfmt` after the cell's `go test` commands, writing
+  `{out}/coverage.txt` in set mode.
+- The weekly [`coverage.yml`](../../.github/workflows/coverage.yml) includes that cell alongside
+  unit, integration, journal-conformance, engine-conformance and adapter-conformance.
+- `dt coverage merge` and `dt coverage summary` union and summarise profiles once they exist.
 
 **test/scenarios** (about 1 h of setup and 15 min of run, on the dedicated host, through its
 queue):

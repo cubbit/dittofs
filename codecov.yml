@@ -16,7 +16,7 @@ coverage:
     patch: off                  # no per-pull-request coverage at all
 
 flags:
-  full:                         # the weekly scheduled run's five base cells
+  full:                         # the weekly scheduled run's six base cells
     carryforward: false         # every suite must have written a profile; a week
                                 # that missed one is recorded, never merged into
                                 # the trend. A red suite's profile still counts.

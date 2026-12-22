@@ -628,6 +628,73 @@ wait
 	}
 }
 
+// A covered server's Stop waits past drainage (haltGrace), not the 10 s
+// stopGrace, and an explicit grace still wins.
+func TestStopGraceCoversDrainage(t *testing.T) {
+	s := &Server{}
+	if got := s.stopGrace(); got != stopGrace {
+		t.Errorf("stopGrace without GOCOVERDIR = %s, want %s", got, stopGrace)
+	}
+	s.coverDir = t.TempDir()
+	if got := s.stopGrace(); got != haltGrace {
+		t.Errorf("stopGrace with GOCOVERDIR = %s, want %s", got, haltGrace)
+	}
+	s.grace = time.Second
+	if got := s.stopGrace(); got != time.Second {
+		t.Errorf("stopGrace with explicit grace = %s, want %s", got, time.Second)
+	}
+}
+
+// verifyCoverage requires a counter file for this server's pid when the
+// GOCOVERDIR holds covmeta files, so a killed or init-only process cannot
+// stand in for a server's counters.
+func TestVerifyCoverageCounters(t *testing.T) {
+	dir := t.TempDir()
+	s := &Server{coverDir: dir}
+	if err := s.verifyCoverage(123); err != nil {
+		t.Fatalf("empty GOCOVERDIR: %v, want nil", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "covmeta.abc"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.verifyCoverage(123); err == nil || !strings.Contains(err.Error(), "pid 123") {
+		t.Fatalf("meta without counters: %v, want pid named", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "covcounters.abc.456.1"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.verifyCoverage(123); err == nil {
+		t.Fatal("counter for another pid satisfied pid 123")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "covcounters.abc.123.2"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.verifyCoverage(123); err != nil {
+		t.Fatalf("matching counter: %v, want nil", err)
+	}
+}
+
+// run records GOCOVERDIR from the server's environment, and Stop validates
+// the server's pid counters after a clean exit.
+func TestRunRecordsCoverDirAndStopChecksCounters(t *testing.T) {
+	cover := t.TempDir()
+	t.Setenv("GOCOVERDIR", cover)
+	addr := readyAPI(t)
+	s := fakeDfs(t, `trap 'echo covmeta > "$GOCOVERDIR/covmeta.x"; echo counters > "$GOCOVERDIR/covcounters.x.$$.1"; exit 0' TERM
+echo "node: listening api=`+addr+`"
+while :; do sleep 0.1; done
+`)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	_ = s.run(ctx)
+	if s.coverDir != cover {
+		t.Fatalf("coverDir = %q, want %q", s.coverDir, cover)
+	}
+	if err := s.Stop(); err != nil {
+		t.Fatalf("Stop with matching counters: %v", err)
+	}
+}
+
 // env keeps a child off the user's own directories and away from a
 // DITTOFS_ variable set for the developer's server: every home and profile
 // directory points under the fixture's home, and the passphrase is the only

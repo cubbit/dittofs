@@ -85,7 +85,8 @@ type Server struct {
 	client  *client.Client
 	session *session // the client's token source
 
-	grace    time.Duration // how long Stop waits after SIGTERM; zero is stopGrace
+	grace    time.Duration // how long Stop waits after SIGTERM; zero is stopGrace, or haltGrace when coverDir is set
+	coverDir string        // GOCOVERDIR from the server's environment, empty when uncovered
 	stop     sync.Once
 	stopDone bool // Stop has run: nothing starts again
 	stopErr  error

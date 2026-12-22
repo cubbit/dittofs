@@ -631,12 +631,13 @@ percentile), and a run after a merge about 23 minutes (30). The slowest `pr` cel
 `pynfs` and the `wpts` and `smbtorture` shards, each 10 to 20 minutes.
 
 **Coverage.** One scheduled run a week, `.github/workflows/coverage.yml`, instruments the go-json
-suites behind `dt run --coverage` and uploads the merged profile, under `codecov.yml`'s `full`
-flag, to the component cards. It is a trend, not a gate, and no pull request or merge-group run
-measures coverage: with `-race` a profile made some tests many times slower. `--coverage` drops
-`-race` to write a `set` profile, so tests that skip under the race detector can run in that job;
-it is a coverage feed, not the race gate. For one package's coverage, run
-`go test -cover ./pkg/<package>`.
+base cells behind `dt run --coverage` — unit, integration, the base e2e cell (a covered `dfs`
+built under `{bin}/cover`, with its counters in `GOCOVERDIR`) and the three tagged conformance
+suites — and uploads the merged profile, under `codecov.yml`'s `full` flag, to the component
+cards. It is a trend, not a gate, and no pull request or merge-group run measures coverage: with
+`-race` a profile made some tests many times slower. `--coverage` drops `-race` to write a `set`
+profile, so tests that skip under the race detector can run in that job; it is a coverage feed,
+not the race gate. For one package's coverage, run `go test -cover ./pkg/<package>`.
 
 **Weekly quality report.** The same weekly run posts a second message to the CI channel, right
 after the coverage summary: `dt quality summary`, the 7 days before the run beside the 7 days
