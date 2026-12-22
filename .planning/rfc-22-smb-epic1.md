@@ -200,7 +200,7 @@ internal/adapter/smb/
 - **Deliverables:**
   - `type callbacks struct{ client atomic.Uint64 }` in `smb/callbacks.go`, with `var _ vfs.Callbacks = (*callbacks)(nil)`. E5 constructs it, passes it to `Connect` and stores in `client` the `vfs.ClientID` `Connect` answers. A callback the service sends before that reads zero, no client; E9 and E11 fill its methods and add what they reach a session through.
   - `RecallGrant` returns not sent and no error; `Notify` and `LockWaitOver` return an error; `Revoked` does nothing; `RecallAny` returns nil.
-  - An entry in `test/deadcode/baseline.txt` for each method but `RecallAny`, which no caller or test reaches. The epic that first reaches one removes its entry.
+  - An entry in `test/deadcode/baseline.txt` for each of the four methods no caller or test reaches, all but `RecallAny`. The epic that first reaches one removes its entry.
 - **Acceptance criteria:**
   - The assertion that the type satisfies `vfs.Callbacks` compiles.
   - No constructor exists: it lands with its caller in E5.
@@ -235,4 +235,4 @@ A suggestion only: one pull request per subtask works as well.
 - **Two types named `Caps`.** RFC 20 §4.9's `protocol.Caps` is what a connection negotiated; `vfs.Caps` travels on a `vfs.Call`. Both names stay, as each RFC writes them.
 - **`TREE_CONNECT` makes a second read.** After `Root`, E6 also calls `StatFS`, for the share's ID. #8656 writes it in RFC 17 §4.9, RFC 20 §4.3 and §4.10, RFC 22 §5.1 and Appendix G, and the SMB plan's T6.1.
 - **Write-through after a durable reconnect.** E10 builds a new entry of the table, but `vfs.OpenResult` does not answer `FILE_WRITE_THROUGH` and the record's `Adapter` bytes are empty (RFC 22 §16.4). E10 settles where the flag is kept, before T10.2: without it, later writes are no longer stable, against RFC 22 §9.4.
-- **`TREE_DISCONNECT` closes its tree's opens.** RFC 22 Appendix G gives it no service call; closing them one `Close` at a time is more than the one state-changing call RFC 20 §4.3 allows a handler. A docs pull request settles, before E6 starts, whether RFC 20 exempts it or the service gets one call for it. A pipe has no service open, so it only leaves the table.
+- **`TREE_DISCONNECT` closes its tree's opens.** RFC 22 Appendix G says it closes every open of the tree, and that no service call does it (plan gap 36); closing them one `Close` at a time is more than the one state-changing call RFC 20 §4.3 allows a handler. A docs pull request settles, before E6 starts, whether RFC 20 exempts it or the service gets one call for it. A pipe has no service open, so it only leaves the table.
