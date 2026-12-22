@@ -19,7 +19,8 @@ func (s *Store) Minter() Minter { return Minter{s} }
 // Alloc names, and the principals generation raised once, every record
 // taking the raised value as its position. A record that exists, or a name
 // or protocol ID another principal holds, fails the whole batch ErrExist,
-// and nothing is written.
+// and nothing is written. The batch's PastTable is raised into the
+// installation's IDMap in the same transaction.
 //
 // decision: an Unnamed record is stored with no name at all, not with its
 // name and no name row: a later put keeping the name would leave the row
@@ -60,7 +61,15 @@ func (m Minter) Create(ctx context.Context, b entity.MintBatch) error {
 				return err
 			}
 		}
-		return nil
+		return c.raisePastTable(b.PastTable)
+	})
+}
+
+// SetIDMapDomainSID records sid as the directory's domain SID in one
+// transaction, as ControlPlaneTx's SetIDMapDomainSID does.
+func (m Minter) SetIDMapDomainSID(ctx context.Context, sid string) error {
+	return m.s.kv.Update(ctx, func(tx kv.Txn) error {
+		return controlTx{tx: tx, pgen: new(uint64)}.SetIDMapDomainSID(sid)
 	})
 }
 

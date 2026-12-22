@@ -87,6 +87,9 @@ type Alloc struct {
 type MintBatch struct {
 	Users  []MintUser
 	Groups []MintGroup
+	// PastTable is raised into Installation.IDMap.PastTable in the batch's
+	// transaction, each k keeping the higher RID.
+	PastTable map[uint32]uint32
 }
 
 // MintUser is a user or machine record of a MintBatch.
@@ -187,6 +190,10 @@ type ControlPlaneTx interface {
 	// SetSigningKey names the secret holding the management API's
 	// access-token signing key, in the write that seals its first version.
 	SetSigningKey(ref SecretRef) error
+	// SetIDMapDomainSID records sid as the directory's domain SID: a
+	// different one replaces it and clears IDMap.PastTable, an equal one
+	// writes nothing.
+	SetIDMapDomainSID(sid string) error
 	// Now is the transaction's store time, fixed for its life; a retried
 	// attempt gets a new one.
 	Now() time.Time
