@@ -783,15 +783,17 @@ sites, file sizes), §7.2 (handlers on `memory.New` and `vfstest.Faults`).
   `READ`, granted `READ` alone (what `forOpen` before the grant guards); RFC 14's L36 rename case
   in `pkg/openstate`.
 - T2.5 The service's changes of plan gaps 23 and 25, after S2b, before T9.2's directory row and
-  T7.5's stream `CREATE`: the service asking open state for no caching grant on a directory, and
-  `pkg/vfs`'s `OpenRequest` carrying a stream's name, which `memory.New` passes to open state.
-  Tests: a caching grant asked on a directory granted none, with no key recorded; an open naming
-  a stream the file lacks never answered with the base file. The rows that need a stream to
-  exist wait for the store to list and create named streams (RFC 17's plan, §5 point 3's
-  `Files.Streams`; plan gap 25), and come with `renameAt`'s branch refusing a rename through a
-  named stream's open before either name is looked up (RFC 17 §5.4): a `SetAttr` setting
-  `DeleteOnClose` through that open refused `ErrInvalid`, the base file kept, and a `Rename`
-  through it refused `ErrInvalid` on `memory.New`, before T8.8's wire row.
+  T7.5's stream `CREATE`: the service asking open state for no caching grant on a directory,
+  `pkg/vfs`'s `OpenRequest` carrying a stream's name, and the service refusing an open that names
+  one with `ErrInvalid`, before it creates or truncates anything, until the store has streams.
+  Tests: a caching grant asked on a directory granted none, with no key recorded; an open naming a
+  stream refused `ErrInvalid`, never answered with the base file, nothing created or truncated.
+  Passing the stream to open state and the rows that need a stream to exist wait for the store to
+  list and create named streams (RFC 17's plan, §5 point 3's `Files.Streams`; plan gap 25), and
+  come with `renameAt`'s branch refusing a rename through a named stream's open before either name
+  is looked up (RFC 17 §5.4): a `SetAttr` setting `DeleteOnClose` through that open refused
+  `ErrInvalid`, the base file kept, and a `Rename` through it refused `ErrInvalid` on
+  `memory.New`, before T8.8's wire row.
 
 ### Epic 3 - Negotiation and the connection's stages
 
@@ -1745,7 +1747,7 @@ What this plan knowingly does not build. Each row cites the section that defers 
 
 | Deferred | Why | Owner | Trigger |
 | --- | --- | --- | --- |
-| Named streams in the service: `renameAt` refusing a rename through a stream's open, the `SetAttr` and `Rename` tests of A6, and the stream rows of T7.5, T8.4, T8.5 and T8.8 (plan gap 25) | the store neither lists nor creates a named stream, and no RFC names the call that creates one | listing: RFC 17's plan, §5 point 3 (`Files.Streams`); creating: unowned | the store lists and creates named streams |
+| Named streams in the service: passing the stream an open names to open state, `renameAt` refusing a rename through a stream's open, the `SetAttr` and `Rename` tests of A6, and the stream rows of T7.5, T8.4, T8.5 and T8.8 (plan gap 25) | the store neither lists nor creates a named stream, and no RFC names the call that creates one | listing: RFC 17's plan, §5 point 3 (`Files.Streams`); creating: unowned | the store lists and creates named streams |
 | The profile-container run (§6.2, point 8) | it needs a Windows client with FSLogix joined to the test domain | unowned: the test infrastructure's | E15's Windows runner joined to the test domain |
 | Claim-based access control (Dynamic Access Control): conditional entries on directory claims, WPTS's `BVT_CBAC_*` ([#5732](https://github.com/cubbit/dittofs/issues/5732)) | RFC 22 §11 declines it: no identity carries directory claims, and conditional entries are refused | unowned | a customer needs claim-based access control, or RFC 18 adds AD claims |
 | §6.3's namespace-move rows, RFC 22 §18's move rows (§6.2, point 10) | a move between installations needs RFC 27's move | RFC 27's plan, not written yet | RFC 27's move is built |
