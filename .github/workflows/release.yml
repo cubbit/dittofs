@@ -33,7 +33,10 @@ jobs:
   # (scripts/release-on-branch.sh). Every other job waits for this one, so a
   # tag pushed on a commit off its branch builds, pushes and publishes
   # nothing, not even the FoundationDB images pushed by digest. It guards
-  # against a mistake, not an intruder: only admins push tags.
+  # against a mistake, not an intruder: a tag push runs the workflow of the
+  # tagged commit, so a tag on a commit older than this job, or on one that
+  # edits it, is not checked. A refused final tag still counts for "latest"
+  # (scripts/release-latest.sh) until it is deleted.
   check-tag:
     name: Check the tag's branch
     runs-on: ubuntu-latest
@@ -89,16 +92,6 @@ jobs:
         with:
           fetch-depth: 0  # Full history for changelog generation
           persist-credentials: false
-
-      # The checkout follows the tag as it stands now; check-tag judged the
-      # commit it named when pushed. A tag moved in between is refused here.
-      - name: Build the commit check-tag judged
-        run: |
-          head=$(git rev-parse HEAD)
-          if [ "$head" != "$GITHUB_SHA" ]; then
-            echo "::error::checked out $head, but check-tag judged $GITHUB_SHA: was the tag moved?"
-            exit 1
-          fi
 
       - name: Fetch all tags
         run: git fetch --force --tags

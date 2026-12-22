@@ -739,7 +739,10 @@ cannot both claim it.
 
 A tag is released only from its branch: before anything builds or publishes, `release.yml`
 refuses a final `vX.Y.Z` whose commit `main` does not hold, an rc `vX.Y.Z-rcN` whose commit
-`develop` does not hold, and any tag of another form (`scripts/release-on-branch.sh`).
+`develop` does not hold, and any tag of another form (`scripts/release-on-branch.sh`). The
+check runs from the tagged commit's own `release.yml`, so a tag on a commit that predates it
+is not checked. A refused final tag still counts when the next release decides "latest", so
+delete it (`git push --delete origin vX.Y.Z`) before releasing again.
 
 Long-lived feature branches are avoided. If one is ever needed, it goes through the same
 rulesets as `develop`. `feat/storage-v2`, the v2 line, was merged into `develop` on 2026-11-30

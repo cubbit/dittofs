@@ -52,6 +52,8 @@ check "a commit the repository lacks" refused v0.37.0 0123456789abcdef0123456789
 
 git -C "$REPO" update-ref -d refs/remotes/origin/main
 check "main not fetched" refused v0.37.0 "$ON_MAIN"
+git -C "$REPO" update-ref -d refs/remotes/origin/develop
+check "develop not fetched" refused v0.38.0-rc1 "$ON_DEVELOP"
 
 [ "$FAILURES" -eq 0 ] || { echo "$FAILURES failed"; exit 1; }
 echo "all passed"
