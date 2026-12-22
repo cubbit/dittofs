@@ -111,9 +111,8 @@ and E5 to E8, for sign-in (§3.2).
   alone, whatever the open holds, and §18's §12.1 row and RFC 14's L36 follow. RFC 17 §5.4's
   `renameAt` refuses a stream's open before it looks up either name; RFC 22 §12.1 parses a rename
   target as a `CREATE` path, `$DATA` without case, and §18's §12.1 row adds an existing target, an
-  unlinked base name and the target's parse. T2.4 and T2.5 (the service's half), T8.4, T8.5;
-  plan gaps 6
-  and 25.
+  unlinked base name and the target's parse. T2.4 (open state's half; the service's waits for
+  the store's streams, plan gap 25), T8.4, T8.5; plan gaps 6 and 25.
 - **A7. RFC 7 §3.2 and §3.8, RFC 22 §12.3: on a `windows` share a reserved character from NFS is
   stored in its private-use spelling.** Simone's answer to plan gap 27, with the user's choices: in
   a name given by a call that states `SpellsReservedNames`, as both NFS profiles do, RFC 7's reserved characters and a trailing space or dot are stored
@@ -372,7 +371,7 @@ rows of RFC 20's deferral ledger.
 | # | Epic | Content | Subtasks | Man-days | Track | Blocks |
 | --- | --- | --- | --- | --- | --- | --- |
 | E1 ⛔ | SMB surface | `smb/protocol`'s request state; `smb/ops`' handler set, table and `ioctl/` table; the callbacks value | 3 | 3 | team | all |
-| E2 ⛔ | Test foundations | the SMB handler harness on `memory.New` and `vfstest.Faults`; golden files cut from Samba captures (the import test's call-site and file-size rules are RFC 21's plan's E2); the service's halves of A3, A6, A7 and plan gaps 23 and 25 | 5 | 11 | team; T2.4 and T2.5 in B | E3 to E14, but T2.4, beside E3, only T6.1, T8.1 and T8.5, and T2.5, after S2b, only the rows of plan gaps 23 and 25 |
+| E2 ⛔ | Test foundations | the SMB handler harness on `memory.New` and `vfstest.Faults`; golden files cut from Samba captures (the import test's call-site and file-size rules are RFC 21's plan's E2); the service's halves of A3, A7 and plan gaps 23 and 25, and open state's half of A6 | 5 | 11 | team; T2.4 and T2.5 in B | E3 to E14, but T2.4, beside E3, only T6.1, T8.1 and T8.5, and T2.5, after S2b, only the rows of plan gaps 23 and 25 |
 | E3 | Negotiation and the connection's stages | `NEGOTIATE`, `Caps`, signing, encryption, preauthentication, credits, the message-ID window, `HoldCodec`, the error table and its totality test, `ECHO`, `CANCEL` | 9 | 24 | A | E5; S4 |
 | E4 | Authentication mechanisms | `gss`: `Exchanges`, NTLM, Kerberos, SPNEGO, `Identity`, `gsstest` (the Kerberos side is RFC 21's plan's E13) | 6 | 17.5 | B | E5; S4 |
 | E5 🔀 | Sessions | `SESSION_SETUP`, `LOGOFF`, the session registry, the client record, re-authentication, expiry, multichannel, `PreviousSessionId`, the scripted client | 8 | 15 | A | E9; E14 (partly); S4 |
@@ -482,9 +481,10 @@ holds its S4 and its epic 7.
   test reports its two new seeded violations. Unblocks every middle epic but those that wait on
   another epic.
 - **🔀 S2b the stream and directory RFC changes** (outside: the RFC pull requests of plan gaps 23
-  and 25, which this plan proposes). RFC 17 §3.0's `OpenRequest` names a stream, and RFC 14 §2.4
-  grants no caching grant on a directory. Unblocks T2.5, and through it T7.5's stream `CREATE`,
-  the stream rows of T8.4, T8.5 and T8.8, and T9.2's directory row.
+  and 25, which settle them). RFC 17 §3.0's `OpenRequest` names a stream, and RFC 14 §2.4
+  grants no caching grant on a directory. Unblocks T2.5, and through it T9.2's directory row.
+  T7.5's stream `CREATE` and the stream rows of T8.4, T8.5 and T8.8 also wait for the store to
+  list and create named streams (plan gap 25).
 - **🔀 S3 SMB scaffold on core** (outside: RFC 20's S3 with its T6.3). An SMB connection runs
   through `core`'s pipeline over loopback, every command answered not supported. Unblocks E3's
   loopback rows and, with E3, E4 and E5, S4.
@@ -520,8 +520,8 @@ holds its S4 and its epic 7.
 | ⛔ E1 | E2, and through it every epic | the request state and handler set every handler epic writes against |
 | 🔀 RFC 20 S2 and T6.1 | E2 | the import test E2 extends, and `smb/wire`'s header the harness decodes |
 | ⛔ E2 | E3, E4, E6, E7, E12, E13 and E14, through S2, but T2.4 and T2.5 | the harness every handler test runs on, and the import test from the first SMB package |
-| T2.4 | T6.1, T8.1 and T8.5 | the service's halves of A3, A6 and A7 that T6.1's `MaximalAccess`, T8.1's names made over NFS and T8.5's stream rename rely on |
-| T2.5 | the rows of plan gaps 23 and 25 in E7, E8 and E9 | the service's changes of plan gaps 23 and 25, after S2b: no caching grant on a directory, a named stream's open |
+| T2.4 | T6.1, T8.1 and T8.5 | the service's halves of A3 and A7 and open state's half of A6, that T6.1's `MaximalAccess`, T8.1's names made over NFS and T8.5's stream rename rely on (T8.5's stream row also waits for plan gap 25) |
+| T2.5 | the rows of plan gaps 23 and 25 in E7, E8 and E9 | the service's changes of plan gaps 23 and 25, after S2b: no caching grant on a directory, a stream's name in `OpenRequest` |
 | E3 | E5; S4 | a session needs a negotiated connection, its signing keys and credits |
 | E4 | E5; S4 | T5.3 drives every mechanism and `Identity`, and T5.8 signs in through `gsstest`; E4 but T4.3 starts after T2.4, at S2 + 3.5, and ends inside E3, at S2 + 17; T4.3 follows T6.4 (§3.4) |
 | 🔀 E5 | E9; E14, partly; S4 | breaks go to sessions; the wire scripts drive the scripted client |
@@ -550,7 +550,7 @@ holds its S4 and its epic 7.
   18's plan's S2 (S6a). E9 needs E7's `CREATE` and E6's `TREE_CONNECT`, which tracks C and B finish
   well before. At 70 man-days this is the longest track and the workload's critical path.
 - **Track B: E2's T2.4, E4 but T4.3, E6's T6.1 to T6.4, T4.3, T6.5, E12, E14, and T2.5 as soon
-  as S2b lands.** The service's halves of the amendments, then
+  as S2b lands.** The amendments below the adapter, then
   authentication, then trees and the RPC services, then security descriptors, then the wire tests.
   T2.4 comes first, beside E3: it gates only T6.1, T8.1, T8.5 and the rows of plan gaps 23 and 25,
   and ends at S2 + 3.5, before track C reaches E8 at S2 + 21; T2.5, plan gaps 23 and 25's
@@ -596,7 +596,8 @@ user, comes before AD:
 - **First mount, NTLM with a local user:** E1 to E3, E4 but T4.3, E5, E7, T6.1 to T6.4, T8.1 to
   T8.6, and E15, T8.4's and T8.5's answers for a stream excepted: they wait for plan gaps 6 and
   25, so the first mount ships open state's refusal of a stream's rename, tested in
-  `pkg/openstate` (T2.4), and `renameAt`'s earlier refusal comes with T2.5; T16.4's `mount.cifs`
+  `pkg/openstate` (T2.4), and `renameAt`'s earlier refusal comes with the store's streams (plan
+  gap 25); T16.4's `mount.cifs`
   and `smbclient` rows signed in with NTLM, but RFC 20 §7.5's
   reconnect, cancel and order rows, which need E10, E11 and E9; sign-in at #4058's S2 and E8
   (S6a), and S7. About 117.5 man-days: the figures of E1 to E8 named, less about 14.5 for T2.5
@@ -760,7 +761,8 @@ sites, file sizes), §7.2 (handlers on `memory.New` and `vfstest.Faults`).
 - T2.3 The import test: entry methods (`Root`, `SecInfo`, `ListShares`) called only from RFC 20
   §4.10's entry files, and adapter files over 800 lines against an allowlist that may only shrink,
   each with a seeded violation it must report.
-- T2.4 The service's halves of amendments A3, A6 and A7, on `feat/storage-v2`, beside E3 and
+- T2.4 The service's halves of amendments A3 and A7 and open state's half of A6, on
+  `feat/storage-v2`, beside E3 and
   before T6.1, T8.1 and T8.5 rely on them: RFC 7 §3.8's private-use spelling of a reserved
   character, or a trailing space or dot, in a name an NFS call gives on a `windows` share, at
   every name it looks up or stores (A7), tested on `memory.New` as RFC 7's §3.8 names row says:
@@ -781,14 +783,15 @@ sites, file sizes), §7.2 (handlers on `memory.New` and `vfstest.Faults`).
   `READ`, granted `READ` alone (what `forOpen` before the grant guards); RFC 14's L36 rename case
   in `pkg/openstate`.
 - T2.5 The service's changes of plan gaps 23 and 25, after S2b, before T9.2's directory row and
-  T7.5's stream `CREATE`: open state granting no caching grant on a directory, and `pkg/vfs`'s
-  `OpenRequest` carrying a stream's name, which `memory.New` passes to open state, and with it
-  `renameAt`'s branch refusing a rename through a named stream's open before either name is
-  looked up (RFC 17 §5.4). Tests: a
-  caching grant asked on a directory granted none; an open naming a stream the file lacks never
-  answered with the base file; a `SetAttr` setting `DeleteOnClose` through a named stream's open
-  refused `ErrInvalid`, the base file kept; a `Rename` through a named stream's open refused
-  `ErrInvalid` on `memory.New`, before T8.8's wire row.
+  T7.5's stream `CREATE`: the service asking open state for no caching grant on a directory, and
+  `pkg/vfs`'s `OpenRequest` carrying a stream's name, which `memory.New` passes to open state.
+  Tests: a caching grant asked on a directory granted none, with no key recorded; an open naming
+  a stream the file lacks never answered with the base file. The rows that need a stream to
+  exist wait for the store to list and create named streams (RFC 17's plan, §5 point 3's
+  `Files.Streams`; plan gap 25), and come with `renameAt`'s branch refusing a rename through a
+  named stream's open before either name is looked up (RFC 17 §5.4): a `SetAttr` setting
+  `DeleteOnClose` through that open refused `ErrInvalid`, the base file kept, and a `Rename`
+  through it refused `ErrInvalid` on `memory.New`, before T8.8's wire row.
 
 ### Epic 3 - Negotiation and the connection's stages
 
@@ -1072,7 +1075,8 @@ Appendix F's reparse codes; RFC 20 §4.9's `Fit`, §6.10's `QUERY_INFO` gate.
 - T8.5 Rename and link (§13): the target from the share root, `ReplaceIfExists`, one `Rename` with
   the open as `from.Open`; the refusals of an open target and of a directory with an open inside
   it come from T5.3's `OpenFilesKeepNames`, tested here over loopback against an NFS rename of the
-  directory that succeeds; a stream's open's refused by the service (A6, T2.4) and answered
+  directory that succeeds; a stream's open's refused by the service (A6; T2.4 and plan gap 25) and
+  answered
   `STATUS_NOT_SUPPORTED` (plan gap 6); a target naming a stream, as T7.3 parses it, refused from
   the request alone.
 - T8.6 `QUERY_DIRECTORY`: `ReadDir` by cursor, `Fit` to the client's buffer, every directory class,
@@ -1523,28 +1527,23 @@ settled keeps its number, with what settled it.
     can disagree. Proposed: RFC 14 §8.1 grants durability only alongside a handle-caching or batch
     grant, and `OpenResult` reports it. Epic 10.
 23. **A lease on a directory** (RFC 22 §6.2; RFC 14 §2.4). RFC 22 §6.2 grants a lease request on a
-    directory none, but the adapter learns the file's type only from `OpenResult`, after open state
-    has granted, and no RFC has the service refuse it: RFC 14 has no such rule, and
-    `feat/storage-v2`'s open state grants on any file. Proposed for the RFC pull request: RFC 14
-    §2.4 grants no caching grant on a directory until directory leases (RFC 22 §20, point 4); T2.5
-    makes the service's change once it settles (S2b). Epics 2 and 9.
+    directory none, and the adapter learns the file's type only from `OpenResult`. RFC 14 §2.4 now
+    has the service ask open state for no grant on a directory. T2.5 makes the service's change.
+    Epics 2 and 9.
 24. **Encryption nonces** (RFC 22 §3.2): settled. A session's channels share one nonce sequence, a
     counter that starts at a random value. T3.4 carries it, with a test that two 3.0 sessions given
     one session key start at different values. That two channels draw from one unbroken run of
     values, and that re-authentication does not restart it, is tested in T5.6 and T5.5. Epics 3
     and 5.
-25. **Opening a named stream** (RFC 17 §3.0's `OpenRequest`; RFC 22 §12.1; RFC 14 §11.3). RFC 14's
-    `OpenRequest` names the stream opened, and RFC 17 §5.3's sketch passes it on, but RFC 17 §3.0's
-    `OpenRequest` and `pkg/vfs`'s have no field for it, and the store creates no stream yet (RFC
-    17's plan, §5 point 3's `Files.Streams` row). So T7.5's stream `CREATE` and the §12.1 rows of
-    T8.4, T8.5 and T8.8 cannot run on `memory.New`. Proposed for the RFC pull request: RFC 17 §3.0's
-    `OpenRequest` carries the stream's name, which T2.5 adds to `pkg/vfs` and `memory.New` once it
-    settles (S2b). Who refuses a stream's rename is settled by A6: `renameAt` refuses it first,
-    `ErrAccess` from the open's grant, else open state's `ErrInvalid` (RFC 17 §5.4, RFC 14 §9.4);
-    the same pull request turns RFC 17 §5.4's comment for that branch into code once `OpenRequest`
-    names the stream, and fixes §5.3's `openLocked` sketch, which drops `Rights`' errors
-    (`g, _ :=`, `max, _ :=`) where `internal/vfs/opens.go` returns `storeErr`, and calls `Rights`
-    a third time where the code reuses the first result. Epics 2, 7 and 8.
+25. **Opening a named stream** (RFC 17 §3.0's `OpenRequest`; RFC 22 §12.1; RFC 14 §11.3). RFC 17
+    §3.0's `OpenRequest` now carries the stream's name; `pkg/vfs`'s has no field for it yet, which
+    T2.5 adds. The store neither lists nor creates a named stream (RFC 17's plan, §5 point 3's
+    `Files.Streams` row, which covers the listing; no RFC yet names the call that creates one). So
+    T7.5's stream `CREATE` and the §12.1 rows of T8.4, T8.5 and T8.8 cannot run on `memory.New`
+    until both land, beside T2.5. Who refuses a stream's rename is settled by A6: `renameAt`
+    refuses it first, `ErrAccess` from the open's grant, else open state's `ErrInvalid` (RFC 17
+    §5.4, RFC 14 §9.4). RFC 17 §5.4's sketch holds that branch as a comment; it becomes code with
+    the service's. Epics 2, 7 and 8.
 26. **An exact-name `QUERY_DIRECTORY` pattern** (RFC 22 Appendix G's `QUERY_DIRECTORY` row; §5.1,
     §12.2, §12.3). Appendix G maps `QUERY_DIRECTORY` to `ReadDir` alone, so a pattern without
     wildcards, which Windows sends to probe one name, scans the directory by cursor. Settled in
@@ -1746,6 +1745,7 @@ What this plan knowingly does not build. Each row cites the section that defers 
 
 | Deferred | Why | Owner | Trigger |
 | --- | --- | --- | --- |
+| Named streams in the service: `renameAt` refusing a rename through a stream's open, the `SetAttr` and `Rename` tests of A6, and the stream rows of T7.5, T8.4, T8.5 and T8.8 (plan gap 25) | the store neither lists nor creates a named stream, and no RFC names the call that creates one | listing: RFC 17's plan, §5 point 3 (`Files.Streams`); creating: unowned | the store lists and creates named streams |
 | The profile-container run (§6.2, point 8) | it needs a Windows client with FSLogix joined to the test domain | unowned: the test infrastructure's | E15's Windows runner joined to the test domain |
 | Claim-based access control (Dynamic Access Control): conditional entries on directory claims, WPTS's `BVT_CBAC_*` ([#5732](https://github.com/cubbit/dittofs/issues/5732)) | RFC 22 §11 declines it: no identity carries directory claims, and conditional entries are refused | unowned | a customer needs claim-based access control, or RFC 18 adds AD claims |
 | §6.3's namespace-move rows, RFC 22 §18's move rows (§6.2, point 10) | a move between installations needs RFC 27's move | RFC 27's plan, not written yet | RFC 27's move is built |
