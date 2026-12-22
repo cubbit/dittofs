@@ -813,8 +813,10 @@ RFC sections: §3.1, §3.2, §3.3's credits and pending ceiling, §4.1's signing
   on the connection; a second `NEGOTIATE` closes it; the server GUID per plan gap 5.
 - T3.3 Key derivation and signing: each dialect's keys (3.1.1's from the preauthentication hash),
   HMAC-SHA256, AES-CMAC and AES-GMAC; an unsigned request after setup and a bad signature each
-  `STATUS_ACCESS_DENIED` on its message ID with the connection kept; keyless sessions exempt;
-  MS-SMB2's test vectors; the session key's first 16 bytes for signing, the whole key only for
+  `STATUS_ACCESS_DENIED` on its message ID with the connection kept, but a `CANCEL` with a bad
+  signature, which closes it unanswered; keyless sessions exempt;
+  Microsoft's published test vectors, or a Windows client's captures where none is published; the
+  session key's first 16 bytes for signing, the whole key only for
   AES-256 encryption (MS-SMB2 3.3.5.5.3), with a 32-byte Kerberos key's vector run under both
   AES-128 and AES-256 (catching the whole key used under 128 and a cut key under 256), and on 2.x
   its first 16 bytes signing directly.
