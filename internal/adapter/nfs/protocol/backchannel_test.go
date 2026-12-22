@@ -1426,16 +1426,7 @@ func TestDestroyTakesTheRefusedCallsBeforeTheHeldOnes(t *testing.T) {
 
 	reg.Destroy(context.Background(), sess.ID)
 
-	sess.lim.carried.mu.Lock()
-
-	var got []byte
-	for _, c := range sess.lim.carried.calls {
-		got = append(got, c.op.Recall.Stateid.Other[0])
-	}
-
-	sess.lim.carried.mu.Unlock()
-
-	if want := []byte{1, 3}; !bytes.Equal(got, want) {
+	if got, want := sortedCarried(&sess.lim.carried), []byte{1, 3}; !bytes.Equal(got, want) {
 		t.Errorf("the client carries recalls %v, want %v: the refused recall 1 is taken before the held recall 3 silences the channel", got, want)
 	}
 }
