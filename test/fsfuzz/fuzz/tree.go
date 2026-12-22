@@ -254,7 +254,13 @@ func (g *genState) drawTree() Tree {
 			}
 			obj.Data = g.data()
 		}
-		if !o.Dir && obj.Len != "0" && obj.Len != "" && g.gen >= 9 && g.proto.Name == "nfs" && r.Chance(0.25) {
+		nonZeroLen := false
+		if obj.Len != "" {
+			if n, err := EvalSize(obj.Len); err == nil && n != 0 {
+				nonZeroLen = true
+			}
+		}
+		if !o.Dir && nonZeroLen && g.gen >= 9 && g.proto.Name == "nfs" && r.Chance(0.25) {
 			if off := g.size(4 * mib); off != "0" {
 				if n, err := EvalSize(off); err == nil && n > 0 {
 					obj.Off = off
@@ -391,8 +397,10 @@ func parseTreeLine(line string) (TreeObj, error) {
 	if !o.Dir && o.Len == "" {
 		o.Len, o.Data = "0", "zero"
 	}
-	if o.Off != "" && o.Len == "0" {
-		return TreeObj{}, fmt.Errorf("off= needs a non-zero len")
+	if o.Off != "" {
+		if n, err := EvalSize(o.Len); err != nil || n == 0 {
+			return TreeObj{}, fmt.Errorf("off= needs a non-zero len")
+		}
 	}
 	return o, nil
 }

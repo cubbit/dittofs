@@ -1513,7 +1513,8 @@ replay, not by special cases.
 
 The tree shrinks after step removal and before the parameters: each object is removed with
 what is below it, deepest first,
-then the wide directory's `fill` goes to 0 and each file's length is tried at simpler sizes,
+then the wide directory's `fill` goes to 0, each file's `off=` is tried removed, and each
+file's length is tried at simpler sizes (clearing `off=` when the length becomes zero),
 under the same rule.
 
 ### 11.4 What a report carries

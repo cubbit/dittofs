@@ -831,9 +831,10 @@ func (g *genState) rangeFor(slot string) (string, string) {
 
 // readRange draws a pread's off and len. On a file an earlier pwrite or
 // fallocate named, by any user through any slot, it starts with probability
-// 0.6 where that range starts (0.5), one byte into it (0.25) or at its last
-// byte (0.25), and reads that range's length or a fresh one with probability
-// 0.5 each. Otherwise it is rangeFor's draw.
+// 0.6 where that range starts, one byte into it or at its last byte (four
+// cases: 0.5/0.25/0.25; NFS gen 9 adds one byte before in a fifth case), and
+// reads that range's length or a fresh one with probability 0.5 each.
+// Otherwise it is rangeFor's draw.
 func (g *genState) readRange(slot string) (string, string) {
 	path := g.slotOf[slot]
 	var mine []lockRef

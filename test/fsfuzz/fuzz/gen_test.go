@@ -540,7 +540,7 @@ func TestGeneratorV8IsFrozen(t *testing.T) {
 func TestGeneratorV9IsFrozen(t *testing.T) {
 	want := map[string]string{
 		"smb": "f9aead1d9bb48e41ffe9994db66164ef59ade75e931d00ea37cd96eb8449c4a2",
-		"nfs": "f790e423ff13af1e695bf1dc81ca234e8b8ab0ef891df26f1d59dadf067806e9",
+		"nfs": "db248fb01f4ae230c4b751748b850727e47739d18bc6de961a4ddb62af7d5452",
 	}
 	for proto, pin := range want {
 		h := sha256.New()

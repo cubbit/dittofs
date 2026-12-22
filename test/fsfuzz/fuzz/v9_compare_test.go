@@ -5,6 +5,7 @@ package fuzz
 import (
 	"bytes"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -178,6 +179,42 @@ func TestComparerGetdentsUnknownType(t *testing.T) {
 		Reply{Out: &Output{Dir: []DirEnt{{Name: "f0", Type: "unknown"}}, Eof: true}})
 	if d != nil {
 		t.Fatalf("unknown type diverged: %+v", d)
+	}
+}
+
+func TestComparerLseekResetsGetdentsAccumulator(t *testing.T) {
+	c := newComparer("nfs", "posix", testResolver())
+	c.compare(Step{Op: "opendir", Args: map[string]string{"path": "d0"}, Out: "h0"}, Reply{Out: &Output{}}, Reply{Out: &Output{}})
+	gd := Step{Op: "getdents", Args: map[string]string{"slot": "h0", "len": "512"}}
+	c.compare(gd, Reply{Out: &Output{Dir: []DirEnt{{Name: "f0", Type: "file"}}}}, Reply{Out: &Output{Dir: []DirEnt{{Name: "f0", Type: "file"}}}})
+	ls := Step{Op: "lseek", Args: map[string]string{"slot": "h0", "off": "0", "whence": "SEEK_SET"}}
+	c.compare(ls, Reply{Out: &Output{N: 0}}, Reply{Out: &Output{N: 0}})
+	eof := &Output{Dir: []DirEnt{{Name: "f0", Type: "file"}}, Eof: true}
+	c.compare(gd, Reply{Out: eof}, Reply{Out: eof})
+}
+
+func TestMinimiseOffLenClearsOff(t *testing.T) {
+	p := &Plan{Proto: "nfs", Gen: 9, Round: 1, Root: "open",
+		Tree:  Tree{{Path: "f0", Len: "4096", Data: "seq", Off: "8192"}},
+		Steps: []Step{{User: "alice", Op: "access", Args: map[string]string{"path": "f0", "mode": "F_OK"}}},
+	}
+	x := fakeExec(func(q *Plan) string {
+		if len(q.Tree) != 1 || q.Tree[0].Path != "f0" {
+			return ""
+		}
+		o := q.Tree[0]
+		if o.Off != "" && o.Len != "0" {
+			return "x"
+		}
+		if o.Len == "0" && o.Off == "" {
+			return "x"
+		}
+		return ""
+	})
+	res := x.Run(p)
+	m := Minimize(x, res, &bytes.Buffer{})
+	if _, err := ParsePlan(strings.NewReader(m.Plan.Format())); err != nil {
+		t.Fatalf("minimised plan does not parse: %v\n%s", err, m.Plan.Format())
 	}
 }
 

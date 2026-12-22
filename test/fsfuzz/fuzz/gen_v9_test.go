@@ -119,7 +119,18 @@ func TestGeneratorV9KeepsSMBV8Steps(t *testing.T) {
 		if !sameMountOptions(p8.MountOptions, p9.MountOptions) {
 			t.Fatalf("round %d: SMB gen 9 options differ: %v vs %v", round, p8.MountOptions, p9.MountOptions)
 		}
+		if treeText(p8) != treeText(p9) {
+			t.Fatalf("round %d: SMB gen 9 tree differs from gen 8:\n%s\n---\n%s", round, treeText(p8), treeText(p9))
+		}
 	}
+}
+
+func treeText(p *Plan) string {
+	var b strings.Builder
+	for _, o := range p.Tree {
+		b.WriteString(o.format() + "\n")
+	}
+	return b.String()
 }
 
 func sameMountOptions(a, b map[string]string) bool {
