@@ -45,7 +45,7 @@ type Budget = entity.Budget
 const (
 	refKeys        = 2                       // a ref and its reverse key, written or deleted
 	retireKeys     = 2                       // a block retired: its record and its GC index key
-	budgetNewRef   = 4                       // the ref, its reverse key, its chunk record written twice
+	budgetNewRef   = refKeys + 2             // the ref, its reverse key, its chunk record written twice
 	budgetReplaced = refKeys + 1 + 2*refKeys // the ref and reverse key deleted, the chunk record, two pieces and theirs
 	budgetBlock    = 1 + retireKeys          // the intent's delete, the block record, its GC index key
 	budgetFile     = 1                       // the offload fence

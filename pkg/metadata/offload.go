@@ -99,8 +99,8 @@ func (c Content) Intend(ctx context.Context, ns entity.NamespaceID, name entity.
 //
 // A commit with no Name is a zero-ref commit, of zero refs no block carries:
 // it consumes no intent and writes no block or chunk record, and runs every
-// per-file check and count change above. It carries no chunks and no data
-// ref.
+// per-file check and count change above. It carries no chunks, no
+// encodings and no data ref.
 //
 // The commit writes at most K keys. It applies only the leading files whose
 // keys fit K, with the block's own, counted from the refs each replaces now;
@@ -108,6 +108,13 @@ func (c Content) Intend(ctx context.Context, ns entity.NamespaceID, name entity.
 // block still records every chunk it carries, so a chunk only a file left out
 // names keeps a record here, with no count, until a later carrier finds the
 // block retired and takes it over.
+//
+// decision: a file left out at K, a file whose refs a removal hides and a
+// released file are all absent from the result alike. The caller must keep
+// an absent file dirty, so a file left out at K is offered again; a hidden
+// or released one has nothing left to offer, and costs the caller one
+// counted retry. Report the files left out at K apart when that retry
+// starts to matter to the pipeline's backoff.
 func (c Content) Commit(ctx context.Context, bc BlockCommit) (CommitResult, error) {
 	var out CommitResult
 	err := c.s.kv.Update(ctx, func(tx kv.Txn) (err error) {
@@ -141,6 +148,9 @@ func commitBlock(tx kv.Txn, bc BlockCommit, b Budget) (CommitResult, error) {
 	if !named {
 		if len(bc.Chunks) > 0 {
 			return nil, fmt.Errorf("%w: a zero-ref commit carries chunks", ErrInconsistent)
+		}
+		if len(bc.Encodings) > 0 {
+			return nil, fmt.Errorf("%w: a zero-ref commit carries encodings", ErrInconsistent)
 		}
 		for _, fc := range bc.Files {
 			for _, r := range fc.Refs {

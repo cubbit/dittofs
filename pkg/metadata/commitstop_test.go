@@ -67,6 +67,7 @@ func runZeroRefCommit(t *testing.T, open func(testing.TB) kv.KV) {
 		{"carrying a chunk", BlockCommit{Namespace: f.ns, Chunks: carry(chunk(2)), Files: []FileCommit{f.fc(file, zeroRef(0, mib, 3))}}},
 		{"carrying a data ref", BlockCommit{Namespace: f.ns, Files: []FileCommit{f.fc(file, ref(0, mib, a, 3, 3))}}},
 		{"naming a file twice", BlockCommit{Namespace: f.ns, Files: []FileCommit{f.fc(file, zeroRef(0, 1, 3)), f.fc(file, zeroRef(1, 1, 3))}}},
+		{"carrying encodings", BlockCommit{Namespace: f.ns, Encodings: []entity.Encoding{{Transform: 1}}, Files: []FileCommit{f.fc(file, zeroRef(0, mib, 3))}}},
 	} {
 		if _, err := f.s.Content().Commit(ctx, c.bc); !errors.Is(err, ErrInconsistent) {
 			t.Errorf("zero-ref commit %s: %v, want ErrInconsistent", c.what, err)
@@ -171,7 +172,7 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 	if err != nil {
 		t.Fatalf("commit over K: %v", err)
 	}
-	if len(res) != 1 || len(res[f1]) != 1 {
+	if len(res) != 1 || len(res[f1]) != 1 || res[f1][0] != entity.ExtentOf(0, mib) {
 		t.Errorf("commit over K reported %v, want the first file only", res)
 	}
 	if r := f.refs(f1); len(r) != 1 || r[0].Chunk != c1 {
@@ -235,7 +236,7 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 	if err != nil {
 		t.Fatalf("commit of a ref resurrecting a block: %v", err)
 	}
-	if len(res) != 1 || len(res[fa]) != 1 {
+	if len(res) != 1 || len(res[fa]) != 1 || res[fa][0] != entity.ExtentOf(0, mib) {
 		t.Errorf("commit of a ref resurrecting a block reported %v, want the adopting file only", res)
 	}
 	if blk, _ := f.block(ub); blk.State != entity.BlockRetired {

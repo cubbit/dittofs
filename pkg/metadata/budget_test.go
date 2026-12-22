@@ -259,6 +259,7 @@ func runKeyFloor(t *testing.T, open func(testing.TB) kv.KV) {
 	// at the floor: the file is left out. The intent's delete, the two
 	// carried chunks' records, the block born retired, its record and GC
 	// index key.
+	// runCommitStopsAtK's "two cuts of one ref" charges each cut on its own.
 	g, h := chunk(6), chunk(7)
 	commit("two refs cutting one ref twice", carry(g, h), []FileCommit{f.fc(file, ref(mib/4, 1, g, 3, 3), ref(mib/2, 1, h, 3, 3))},
 		5, budget.Block+2, true)
