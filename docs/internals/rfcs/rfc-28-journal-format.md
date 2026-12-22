@@ -1809,16 +1809,18 @@ the two do the same:
    held. A file whose dropped extent lies at or below a live hold mark is
    listed in `AckResult.HoldFiles` too, so the engine fails that snapshot as
    for an unread `hold`. Every file the step drops an extent of is listed in
-   `AckResult.Dropped` with the extents it dropped, so the operation's result
+   `AckResult.Dropped` with the extents it dropped, merged by offset, the
+   offloaded ones apart as repairable, so the operation's result
    and audit record name each file that lost data
    ([RFC 23 §3.3](rfc-23-control-plane.md#3.3%20Stores%20and%20namespaces)). An
-   answer returned with an error lists what dropped before the error, bar
-   the extent whose own loss record answered the error, which no call lists
-   and its loss record traces. An extent an earlier call on the same journal
-   took is not listed again; a retry through `AcknowledgeUnreadable`, whose
-   failed try closed its journal, may list again what that try listed. The
-   engine persists each answer before it retries and merges them by file,
-   each extent once, with the extents step 2 drops, which it drops itself. In `AcknowledgeUnreadable`, and in an `Acknowledge` a resume runs
+   answer returned with an error lists what dropped before the error. A loss
+   record placed but answered with an error keeps its piece taken and no call
+   lists its extent; a record refused outright hands the piece back, and the
+   retry lists it. Two answers can list one extent: a repack copy of a piece
+   an earlier call took, and a retry through `AcknowledgeUnreadable`, whose
+   failed try closed its journal. The engine persists each answer before it
+   retries and merges them by file, overlapping ranges joined, with the
+   extents step 2 drops, which it drops itself. In `AcknowledgeUnreadable`, and in an `Acknowledge` a resume runs
    before the shares attach (below), these loss records are
    appended before the journal serves, so they draw on the open reserve after
    the records of [RFC 1 §5.4](rfc-1-journal.md#5.4%20A%20journal%20that%20cannot%20write), alongside the open's corrupt drops, and past it
@@ -1950,7 +1952,8 @@ call that acknowledges several ranges at once — `AcknowledgeUnreadable`'s open
 must pass over all of them — answers one list, recorded with the marks of
 every range it acknowledged. A stop between a drop and that record loses its
 files from the result, which then says it is incomplete for the range: the
-loss records of reason *acknowledged* stay the complete trace. A
+loss records of reason *acknowledged* stay the trace while they stand, until
+repack drops them ([RFC 1 §3.8](rfc-1-journal.md#3.8%20Loss%20events)). A
 range added to a running operation ([RFC 23 §3.3](rfc-23-control-plane.md#3.3%20Stores%20and%20namespaces)) takes its own mark, set once its own
 steps are done, and never clears another range's. **It stays running until** the journal's shares are attached
 with their loss sequences raised, no extent is left pending, and every segment

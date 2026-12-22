@@ -453,7 +453,7 @@ type AckResult struct {
     Unnamed   bool      // a range nothing named: it may have held any file's hold
     Dropped   []AckDrop // every file it dropped an extent of, for the operation's report; on an error, what dropped before it
 } // the engine marks the snapshots RFC 28 §3.3 names failed from it
-type AckDrop struct{ File FileID; Extents []Extent } // the extents one file lost to the acknowledgement
+type AckDrop struct{ File FileID; Extents, Repairable []Extent } // what one file lost to the acknowledgement, each list by offset with overlaps merged: Extents no remote store holds, Repairable offloaded
 type Unsynced struct {
     From Version // the lowest version of the file's records no completed sync covers yet, or whose superseded bytes the journal has not lifted
     Owed bool    // a Sync of the file would answer more than its records
