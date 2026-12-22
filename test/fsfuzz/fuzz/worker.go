@@ -718,15 +718,24 @@ func direntType(d byte) string {
 	return "other"
 }
 
+// linux_dirent64 layout (see getdents64(2)): ino is 8 bytes, off 8, reclen
+// 2, d_type 1, then the name.
+const (
+	dirent64ReclenOff = 16
+	dirent64TypeOff   = 18
+	dirent64NameOff   = 19
+	dirent64HeaderLen = 19
+)
+
 func parseDirents(buf []byte) []DirEnt {
 	var out []DirEnt
-	for off := 0; off+19 <= len(buf); {
-		reclen := int(binary.LittleEndian.Uint16(buf[off+16 : off+18]))
-		if reclen < 19 || off+reclen > len(buf) {
+	for off := 0; off+dirent64HeaderLen <= len(buf); {
+		reclen := int(binary.NativeEndian.Uint16(buf[off+dirent64ReclenOff : off+dirent64ReclenOff+2]))
+		if reclen < dirent64HeaderLen || off+reclen > len(buf) {
 			break
 		}
-		typ := direntType(buf[off+18])
-		name := buf[off+19 : off+reclen]
+		typ := direntType(buf[off+dirent64TypeOff])
+		name := buf[off+dirent64NameOff : off+reclen]
 		if i := bytes.IndexByte(name, 0); i >= 0 {
 			name = name[:i]
 		}

@@ -320,7 +320,7 @@ func genSteps(pr *Protocol, gen int, round uint64, ops []WeightedChoice[string],
 				op = "open"
 			}
 		}
-		if op == "getdents" && len(g.dirSlots()) == 0 && r.Chance(0.8) {
+		if op == "getdents" && len(g.dirSlots()) == 0 {
 			op = "opendir"
 		}
 		p.Steps = append(p.Steps, g.step(user, op))
@@ -813,14 +813,6 @@ func (g *genState) readRange(slot string) (string, string) {
 	return off, g.length()
 }
 
-func mustEval(expr string) int64 {
-	v, err := EvalSize(expr)
-	if err != nil {
-		panic(err)
-	}
-	return v
-}
-
 func parentOf(p string) string { return path.Dir(p) }
 
 // otherUser draws a user other than u, by weight.
@@ -884,7 +876,7 @@ func (g *genState) step(user, op string) Step {
 		slot, u := g.dirSlot(s.User)
 		s.User = u
 		a["slot"] = slot
-		a["len"] = Pick(r, []string{"256", "512", "1024", "4096"})
+		a["len"] = Pick(r, []string{"512", "1024", "4096"})
 	case "access":
 		a["path"] = g.observed(objAny)
 		a["mode"] = PickW(r, []WeightedChoice[string]{

@@ -455,11 +455,24 @@ const (
 	errCrashed = -2
 )
 
+func prepareRawPaths(req *Request) {
+	if req.Path != "" && !utf8.ValidString(req.Path) {
+		req.PathRaw = []byte(req.Path)
+	}
+	if req.Path2 != "" && !utf8.ValidString(req.Path2) {
+		req.Path2Raw = []byte(req.Path2)
+	}
+	if req.Target != "" && !utf8.ValidString(req.Target) {
+		req.TargetRaw = []byte(req.Target)
+	}
+}
+
 func (r *Runner) call(user string, req *Request) Reply {
 	w, err := r.worker(user)
 	if err != nil {
 		return Reply{Fatal: err.Error()}
 	}
+	prepareRawPaths(req)
 	b, _ := json.Marshal(req)
 	if _, err := w.in.Write(append(b, '\n')); err != nil {
 		r.dropWorker(user, w)
@@ -578,7 +591,10 @@ func (r *Runner) resolveStep(round uint64, dir, side string, n int, s Step, tree
 		} else if e := planPath(t); e != nil {
 			err = e
 		} else {
-			req.Target = t
+			req.Target = ExpandPath(t)
+			if !utf8.ValidString(req.Target) {
+				req.TargetRaw = []byte(req.Target)
+			}
 		}
 	}
 	if v, ok := a["slot"]; ok {
@@ -607,7 +623,7 @@ func (r *Runner) resolveStep(round uint64, dir, side string, n int, s Step, tree
 		return nil, err
 	}
 	req.Data = a["data"]
-	if v, ok := a["mode"]; ok && s.Op != "fallocate" {
+	if v, ok := a["mode"]; ok && s.Op != "fallocate" && s.Op != "access" {
 		m, e := strconv.ParseUint(v, 8, 32)
 		if e != nil {
 			return nil, fmt.Errorf("mode %q", v)
@@ -657,6 +673,9 @@ func (r *Runner) resolveStep(round uint64, dir, side string, n int, s Step, tree
 		var m int
 		m, err = flagsOf(a["mode"], accessNames)
 		req.Mode = uint32(m)
+		if err != nil {
+			err = fmt.Errorf("access mode %q: %w", a["mode"], err)
+		}
 	case "setsparse":
 		req.On = a["on"] == "true"
 	case "mkfiles":

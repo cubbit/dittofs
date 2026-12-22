@@ -123,6 +123,13 @@ func Minimize(x Executor, failing *Result, log io.Writer) *Minimized {
 		if m.Plan.Tree[i].Dir {
 			continue
 		}
+		if m.Plan.Tree[i].Off != "" {
+			cand := m.Plan.Clone()
+			cand.Tree[i].Off = ""
+			if try(cand) {
+				_, _ = fmt.Fprintf(log, "  minimise: tree %s off removed\n", cand.Tree[i].Path)
+			}
+		}
 		for _, simpler := range simplerValues("tree", "len", m.Plan.Tree[i].Len) {
 			cand := m.Plan.Clone()
 			cand.Tree[i].Len = simpler

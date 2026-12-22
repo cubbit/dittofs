@@ -349,6 +349,13 @@ func ParsePlan(r io.Reader) (*Plan, error) {
 		if !pr.StepAllowed(s.Op, p.Gen, p.MountOptions) {
 			return nil, fmt.Errorf("step %q: %s is not drawn under this plan's generator and mount options", s.Op, s.Op)
 		}
+		if s.Op == "access" {
+			for _, part := range strings.Split(s.Args["mode"], "|") {
+				if !slices.ContainsFunc(accessNames, func(f flagName) bool { return f.name == part }) {
+					return nil, fmt.Errorf("step %q: access mode %q names no access flag", s.Op, s.Args["mode"])
+				}
+			}
+		}
 		if s.Op == "mknod" {
 			typ := s.Args["type"]
 			if !slices.Contains(pr.NodeTypesFor(p.Gen), typ) {
@@ -384,6 +391,13 @@ func ParsePlan(r io.Reader) (*Plan, error) {
 	}
 	if !pr.RootAllowed(p.Root, p.Gen, p.MountOptions) {
 		return nil, fmt.Errorf("root %q is not drawable under this plan's generator and mount options", p.Root)
+	}
+	if p.Proto != "nfs" || p.Gen < 9 {
+		for _, o := range p.Tree {
+			if o.Off != "" {
+				return nil, fmt.Errorf("tree %s: off= needs an NFS generator 9 plan", o.Path)
+			}
+		}
 	}
 	return p, nil
 }

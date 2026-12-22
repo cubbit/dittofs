@@ -346,8 +346,9 @@ of the options above whose effect is on the client's transport, caching, negotia
 dialect or version, or the encoding in which it stores a symlink or special file — `cache`,
 `actimeo`, `nolease`, `nohandlecache`, `rsize`, `wsize`, `seal` for SMB, with `vers` from
 version 3 and `mfsymlinks`/`sfu` from version 4; `ac`, `lookupcache`, `sync`, `rsize`,
-`wsize`, `timeo`, `nconnect`, `cto` for NFS, with NFS `vers` from version 6 and `retrans`,
-`actimeo`, `acreg`, `acdir` from version 7 — and the plan's
+`wsize`, `timeo`, `nconnect`, `cto` for NFS, with NFS `vers` from version 6, `retrans`,
+`actimeo`, `acreg`, `acdir` from version 7 and `rdirplus` (`yes` default, `no` renders
+`nordirplus`) from version 9 — and the plan's
 header prints
 them (`mount-options=...`). From version 8 the server-side `squash` setting (`none`, `root`,
 `all`) is carried in the same table and counts toward that three. Both shares **MUST** still mount with the same set, so a
@@ -715,7 +716,8 @@ the lock succeeded). It knows the tree (§6.3), because the tree is in the plan:
   than the writer if the draw named the writer: whether the descriptor just written lets
   someone else read it is the test. An ACE edit picks such a path with probability 0.5, so
   entries are added to and taken from lists the plan built as well as inherited ones;
-- `readdir` picks, with probability 0.3, the wide directory when the tree filled it;
+- `readdir`, `readdirplus` and `opendir` pick, with probability 0.3, the wide directory when
+  the tree filled it; `readdirplus` and `getdents` are NFS generator 9 operations;
 - a data, truncate or lock operation on a file some earlier step locked picks, with
   probability 0.5, an offset and length that overlap that lock: the same range, a range
   starting inside it, or one ending inside it;
@@ -725,7 +727,8 @@ the lock succeeded). It knows the tree (§6.3), because the tree is in the plan:
   holes and past the end of the file.
 
 - a handle operation drawn before any step of the plan opened a slot becomes an `open`, with
-  probability 0.8.
+  probability 0.8; `getdents` becomes `opendir` instead when no directory slot is open
+  (always from generator 9).
 
 Every probability here is a generator constant (part of `gen`), not a setting.
 
@@ -777,7 +780,8 @@ later steps can still reach what moved:
 - files `f0`, `f1` at the top and in every directory: 30 files, `d1/d0/d1/f1` the deepest;
 - case: `F0`, `d0/F0`, `d1/F0` (each share's case rule decides whether these are new names,
   [RFC 22 §12.2](../../docs/internals/rfcs/rfc-22-smb.md#12.2%20Case)). Only files have case
-  aliases, and a rename changes the case of a file's name only: when a case-insensitive server
+  aliases on SMB; NFS generator 9 adds the directory case variant `D0`, and a rename changes
+  the case of a file's name only: when a case-insensitive server
   gives a second name of a directory the first one's file id, the client turns server inode
   numbers off for the whole mount, and §9.4's inode relation then compares nothing;
 - awkward but legal on both: `a b` (space), `é` (NFC), `É` (case of a non-ASCII letter),
@@ -796,8 +800,9 @@ a component over 255 bytes, characters SMB reserves — are not drawn: they test
 
 **The tree** is drawn per round, parents before children: a top-level directory exists with
 probability 0.85, a deeper one with 0.7, each if its parent does; a file with 0.55; `a b`, `é`,
-`.hidden` and the long name with 0.3. The case names and `w/new` are never created, since the
-first would collide with what they alias and the second is the wide directory's free name. A
+`.hidden` and the long name with 0.3. The SMB case aliases and `w/new` are never created,
+since the first would collide with what they alias and the second is the wide directory's
+free name; NFS generator 9's `D0` is a distinct directory name and may be created. A
 file's length is 0 with probability 0.2, a §6.4 size up to `2^21` otherwise, and with
 probability 0.05 any write length; its content is a §6.6 pattern, written as step `100+k` for
 the tree's `k`-th object, so no two objects and no plan step share bytes.
@@ -1029,7 +1034,7 @@ opens it inside the same compound, so it takes a path.
 | `readdir(path)` | §6.3 (`opendir` + `getdents64` to the end) | the sorted list of (name, type) without `.` and `..` (§9.4) |
 | `readdirplus(path)` | NFS gen 9: listing plus `lstat` of each entry (READDIRPLUS) | names, types and §9.4 attributes |
 | `opendir(path)` | NFS gen 9: opens a directory handle slot | — |
-| `getdents(slot, len)` | NFS gen 9: one `getdents64` batch of a directory handle | accumulated per slot; at EOF duplicate names diverge, stable names must match, changed names are notes |
+| `getdents(slot, len)` | NFS gen 9: one `getdents64` batch of a directory handle | accumulated per slot; at EOF duplicate names diverge, stable names must match, changed names are notes; `.`, `..` and silly names are ignored like `readdir` |
 | `statfs(path)` | §6.3 (`statfs`, `FileFsFullSizeInformation`) | — (sizes and free space are each server's own) |
 | `pathconf(path)` | NFS gen 9: `statfs`'s `f_namelen` (PATHCONF) | exact |
 | `access(path, mode)` | NFS gen 9: `faccessat` with `F_OK`/`R_OK`/`W_OK`/`X_OK` | errno |
@@ -1212,7 +1217,9 @@ From generator 4 an SMB round whose mount carries `mfsymlinks=yes` also draws `s
 round draws all three with the same weights, with no mount gate. From generator 9 an NFS
 round whose effective version is 4.2 also draws `fallocate` 6, `setxattr` 3, `getxattr` 2,
 `listxattr` 2, `removexattr` 2 and `ficlone_range` 2. They are appended to the table rather
-than folded into a group, so the fixed operations keep their relative weights.
+than folded into a group, so the fixed operations keep their relative weights. From
+generator 9 an NFS round also draws `access` 4, `pathconf` 2, `readdirplus` 5, `opendir` 8
+and `getdents` 20, also appended.
 
 ## 8. The ACL generator
 
@@ -1356,7 +1363,7 @@ to one errno and be invisible here (§14).
 | security descriptor | parsed, then compared field by field: owner, group, DACL present/null, each ACE in order (type, flags, mask, trustee), SACL likewise; control flags `SE_DACL_PROTECTED`, `SE_DACL_AUTO_INHERITED`, `SE_SACL_PROTECTED`, `SE_SACL_AUTO_INHERITED` only (`SE_SELF_RELATIVE` and the "defaulted" flags are not compared) |
 | lock query | type, start, length |
 | pathconf | `f_namelen`, exact |
-| readdirplus | names, types, and each entry's §9.4 attributes |
+| readdirplus | names, types, and each entry's §9.4 attributes (fillers and silly names listed but attributes not compared) |
 | getdents | per slot at EOF: no duplicate names, stable names present and equal, names changed mid-listing are notes |
 
 **Trustees in descriptors are normalised to §6.2's names**, through the domain SID the fixture

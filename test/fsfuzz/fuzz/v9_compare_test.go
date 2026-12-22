@@ -75,6 +75,53 @@ func TestComparerGetdentsUnchangedMissingDiverges(t *testing.T) {
 	}
 }
 
+// A mutation before the directory slot is opened does not excuse a missing
+// entry in that slot's listing.
+func TestComparerGetdentsPreOpenMutationDoesNotExcuse(t *testing.T) {
+	c := newComparer("nfs", "posix", testResolver())
+	mk := Step{User: "bob", Op: "mkdir", Args: map[string]string{"path": "d0/d1"}}
+	if d, _ := c.compare(mk, Reply{}, Reply{}); d != nil {
+		t.Fatal(d)
+	}
+	c.compare(Step{Op: "opendir", Args: map[string]string{"path": "d0"}, Out: "h0"}, Reply{Out: &Output{}}, Reply{Out: &Output{}})
+	gd := Step{Op: "getdents", Args: map[string]string{"slot": "h0", "len": "512"}}
+	d, _ := c.compare(gd, Reply{Out: &Output{Dir: []DirEnt{{Name: "d1", Type: "dir"}}, Eof: true}}, Reply{Out: &Output{Eof: true}})
+	if d == nil || d.Sig != "getdents:listing" {
+		t.Fatalf("pre-open mutation excused missing entry: %+v", d)
+	}
+}
+
+// Reopening a directory slot through open clears stale getdents state.
+func TestComparerOpenClearsGetdentsAccumulator(t *testing.T) {
+	c := newComparer("nfs", "posix", testResolver())
+	c.compare(Step{Op: "opendir", Args: map[string]string{"path": "d0"}, Out: "h0"}, Reply{Out: &Output{}}, Reply{Out: &Output{}})
+	gd := Step{Op: "getdents", Args: map[string]string{"slot": "h0", "len": "512"}}
+	c.compare(gd, Reply{Out: &Output{Dir: []DirEnt{{Name: "f0", Type: "file"}}}}, Reply{Out: &Output{Dir: []DirEnt{{Name: "f0", Type: "file"}}}})
+	op := Step{Op: "open", Args: map[string]string{"path": "d0", "flags": "O_RDONLY", "mode": "0000"}, Out: "h0"}
+	if d, _ := c.compare(op, Reply{Out: &Output{}}, Reply{Out: &Output{}}); d != nil {
+		t.Fatal(d)
+	}
+	eof := &Output{Dir: []DirEnt{{Name: "f1", Type: "file"}}, Eof: true}
+	if d, _ := c.compare(gd, Reply{Out: eof}, Reply{Out: eof}); d != nil {
+		t.Fatalf("stale accumulator after open: %+v", d)
+	}
+}
+
+// A mutating step between opendir and getdents allows that entry to differ
+// without a divergence, and an unchanged missing entry still diverges.
+func TestComparerGetdentsMidListingMutation(t *testing.T) {
+	c := newComparer("nfs", "posix", testResolver())
+	c.compare(Step{Op: "opendir", Args: map[string]string{"path": "d0"}, Out: "h0"}, Reply{Out: &Output{}}, Reply{Out: &Output{}})
+	gd := Step{Op: "getdents", Args: map[string]string{"slot": "h0", "len": "512"}}
+	c.compare(gd, Reply{Out: &Output{Dir: []DirEnt{{Name: "f0", Type: "file"}}}}, Reply{Out: &Output{Dir: []DirEnt{{Name: "f0", Type: "file"}}}})
+	rm := Step{User: "bob", Op: "unlink", Args: map[string]string{"path": "d0/f1"}}
+	c.compare(rm, Reply{}, Reply{})
+	d, notes := c.compare(gd, Reply{Out: &Output{Dir: []DirEnt{{Name: "f1", Type: "file"}}, Eof: true}}, Reply{Out: &Output{Eof: true}})
+	if d != nil || len(notes) == 0 {
+		t.Fatalf("mid-listing mutation: div=%+v notes=%v", d, notes)
+	}
+}
+
 func TestComparerGetdentsDuplicateDiverges(t *testing.T) {
 	c := newComparer("nfs", "posix", testResolver())
 	c.compare(Step{Op: "opendir", Args: map[string]string{"path": "d0"}, Out: "h0"}, Reply{Out: &Output{}}, Reply{Out: &Output{}})

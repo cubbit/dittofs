@@ -16,7 +16,6 @@ import (
 func TestGeneratorV9DrawsWidenedNFS(t *testing.T) {
 	ops := map[string]bool{}
 	names := map[string]bool{}
-	opts := map[string]bool{}
 	var points = map[string]bool{}
 	sawOff, sawFill, sawRdirNo := false, false, false
 	for round := uint64(1); round <= 20000; round++ {
@@ -34,7 +33,6 @@ func TestGeneratorV9DrawsWidenedNFS(t *testing.T) {
 			}
 		}
 		for k, v := range p.MountOptions {
-			opts[k+"="+v] = true
 			if k == "rdirplus" && v == "no" {
 				sawRdirNo = true
 			}
@@ -100,7 +98,6 @@ func TestGeneratorV9DrawsWidenedNFS(t *testing.T) {
 	if !sawRdirNo {
 		t.Error("20000 rounds never drew rdirplus=no")
 	}
-	_ = opts
 }
 
 func TestGeneratorV9KeepsSMBV8Steps(t *testing.T) {
@@ -233,9 +230,11 @@ func runLocalWorker(t *testing.T, reqs []Request) []Reply {
 func TestWorkerV9OpsLocal(t *testing.T) {
 	dir := t.TempDir()
 	f := filepath.Join(dir, "f0")
-	if fd, err := unix.Open(f, unix.O_CREAT|unix.O_WRONLY|unix.O_CLOEXEC, 0o644); err == nil {
-		_ = unix.Close(fd)
+	fd, err := unix.Open(f, unix.O_CREAT|unix.O_WRONLY|unix.O_CLOEXEC, 0o644)
+	if err != nil {
+		t.Fatal(err)
 	}
+	_ = unix.Close(fd)
 	reqs := []Request{
 		{Step: 1, Op: "access", Path: f, Mode: unix.R_OK | unix.W_OK},
 		{Step: 2, Op: "pathconf", Path: dir},
@@ -262,6 +261,66 @@ func TestWorkerV9OpsLocal(t *testing.T) {
 	}
 	if reps[6].Out == nil || len(reps[6].Out.Dir) == 0 || reps[6].Out.Dir[0].Stat == nil {
 		t.Errorf("readdirplus: %+v", reps[6].Out)
+	}
+}
+
+// Every generated generator-9 NFS step resolves, including access modes.
+func TestGeneratorV9StepsResolve(t *testing.T) {
+	r := &Runner{env: Env{Proto: "nfs", RefRoot: t.TempDir(), DutRoot: t.TempDir()}, resolver: testResolver()}
+	for round := uint64(1); round <= 2000; round++ {
+		p, err := Generate("nfs", 9, round)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, s := range p.Steps {
+			if _, err := r.resolve(round, "r1", SideRef, i+1, s); err != nil {
+				t.Fatalf("round %d step %d %s: %v", round, i+1, FormatStep(i+1, s), err)
+			}
+		}
+	}
+}
+
+func TestParseRefusesBadAccessModeAndOffGate(t *testing.T) {
+	for _, tc := range []struct{ head, line string }{
+		{"# fsfuzz plan proto=nfs gen=9 round=1 root=open", "01 alice access f0 mode=R_OK|BOGUS"},
+		{"# fsfuzz plan proto=nfs gen=9 round=1 root=open", "01 alice access f0 mode=0777"},
+	} {
+		text := tc.head + "\n" + tc.line + "\n"
+		if _, err := ParsePlan(strings.NewReader(text)); err == nil {
+			t.Errorf("accepted %q", text)
+		}
+	}
+	// off= is refused outside NFS generator 9.
+	for _, head := range []string{
+		"# fsfuzz plan gen=9 round=1 root=open",
+		"# fsfuzz plan proto=nfs gen=8 round=1 root=open",
+	} {
+		text := head + "\n# tree file f0 len=1 data=zero off=4096\n"
+		if _, err := ParsePlan(strings.NewReader(text)); err == nil {
+			t.Errorf("accepted %q", text)
+		}
+	}
+	ok := "# fsfuzz plan proto=nfs gen=9 round=1 root=open\n# tree file f0 len=1 data=zero off=4096\n"
+	if _, err := ParsePlan(strings.NewReader(ok)); err != nil {
+		t.Errorf("gen 9 NFS off= refused: %v", err)
+	}
+	neg := "# fsfuzz plan proto=nfs gen=9 round=1 root=open\n# tree file f0 len=1 data=zero off=-1\n"
+	if _, err := ParsePlan(strings.NewReader(neg)); err == nil {
+		t.Error("accepted negative off=")
+	}
+}
+
+func TestPrepareRawPaths(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "d0", string([]byte{0xe9}))
+	req := &Request{Path: p, Path2: p + string([]byte{0xff}), Target: string([]byte{0xff})}
+	prepareRawPaths(req)
+	if string(req.PathRaw) != p || string(req.Path2Raw) != p+string([]byte{0xff}) || string(req.TargetRaw) != string([]byte{0xff}) {
+		t.Fatalf("raw paths not populated: %+v", req)
+	}
+	clean := &Request{Path: "/tmp/f0"}
+	prepareRawPaths(clean)
+	if clean.PathRaw != nil || clean.Path2Raw != nil || clean.TargetRaw != nil {
+		t.Fatalf("clean paths got raw fields: %+v", clean)
 	}
 }
 

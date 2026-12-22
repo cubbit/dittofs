@@ -49,14 +49,15 @@ type comparer struct {
 	symlink    map[string]string          // link path -> the path its target names
 	symlinkRaw map[string]string          // link path -> the target as written
 	dirs       map[string]*dirAccum       // getdents accumulation per directory slot
-	mutated    map[string]bool            // paths a namespace step changed
 }
 
 type dirAccum struct {
-	count [2]map[string]int
-	types [2]map[string]string
-	eof   [2]bool
-	done  bool
+	dir     string
+	count   [2]map[string]int
+	types   [2]map[string]string
+	eof     [2]bool
+	done    bool
+	mutated map[string]bool // expanded paths changed while this slot was open
 }
 
 func newComparer(proto, profile string, res *sd.Resolver, opts ...map[string]string) *comparer {
@@ -77,7 +78,6 @@ func newComparer(proto, profile string, res *sd.Resolver, opts ...map[string]str
 		symlink:    map[string]string{},
 		symlinkRaw: map[string]string{},
 		dirs:       map[string]*dirAccum{},
-		mutated:    map[string]bool{},
 	}
 	if pr, err := ProtocolFor(proto); err == nil {
 		var drawn map[string]string
@@ -95,7 +95,7 @@ func newComparer(proto, profile string, res *sd.Resolver, opts ...map[string]str
 // isAttributeLook reports whether op reads attributes through the cache.
 func isAttributeLook(op string) bool {
 	switch op {
-	case "stat", "lstat", "fstat":
+	case "stat", "lstat", "fstat", "readdirplus":
 		return true
 	}
 	return false
@@ -318,8 +318,14 @@ func (c *comparer) markWrites(s Step, okv ...bool) {
 		}
 	}
 	mutate := func(p string) {
-		if ok && p != "" && p != "." {
-			c.mutated[p] = true
+		if !ok || p == "" || p == "." {
+			return
+		}
+		exp := ExpandPath(p)
+		for _, acc := range c.dirs {
+			if strings.HasPrefix(exp, acc.dir+"/") {
+				acc.mutated[exp] = true
+			}
 		}
 	}
 	switch s.Op {
@@ -733,11 +739,16 @@ func (c *comparer) compare(s Step, ref, dut Reply) (*Divergence, []string) {
 	switch s.Op {
 	case "open":
 		c.slotPath[s.Out] = s.Args["path"]
+		delete(c.dirs, s.Out)
+	case "close":
+		delete(c.dirs, s.Args["slot"])
 	case "opendir":
 		c.slotPath[s.Out] = s.Args["path"]
 		c.dirs[s.Out] = &dirAccum{
-			count: [2]map[string]int{{}, {}},
-			types: [2]map[string]string{{}, {}},
+			dir:     ExpandPath(s.Args["path"]),
+			count:   [2]map[string]int{{}, {}},
+			types:   [2]map[string]string{{}, {}},
+			mutated: map[string]bool{},
 		}
 	case "unlink", "rmdir":
 		c.forget(path)
@@ -1271,6 +1282,14 @@ func (c *comparer) compareReaddirplus(s Step, path string, ro, do *Output) (*Div
 	var notes []string
 	for i := range rnorm {
 		re, de := rnorm[i], dnorm[i]
+		// Fillers' times are never compared (DESIGN §9.1), and silly names
+		// are client bookkeeping skipped by the sweep too.
+		if IsFiller(re.Name) || isSillyName(re.Name) {
+			continue
+		}
+		if re.Stat == nil && de.Stat == nil {
+			continue
+		}
 		if re.Stat == nil || de.Stat == nil {
 			return div(s, "stat", fmt.Sprint(re.Stat), fmt.Sprint(de.Stat)), nil
 		}
@@ -1287,15 +1306,16 @@ func (c *comparer) compareReaddirplus(s Step, path string, ro, do *Output) (*Div
 // compareGetdents accumulates a directory handle slot across getdents batches
 // and compares only at EOF: server ordering and batch boundaries are not part
 // of the contract. Duplicate stable names diverge; names present on one side
-// only are notes when a namespace step could have changed them mid-listing.
+// only are notes when a namespace step changed them while the slot was open.
 // decision: the getdents handle op is used instead of a compound list-mutate
 // step so ordinary namespace steps by any user can interleave with the read.
 func (c *comparer) compareGetdents(s Step, ro, do *Output) (*Divergence, []string) {
 	slot := s.Args["slot"]
 	acc := c.dirs[slot]
 	if acc == nil {
-		acc = &dirAccum{count: [2]map[string]int{{}, {}}, types: [2]map[string]string{{}, {}}}
-		c.dirs[slot] = acc
+		// A getdents on a slot that was never opendir'd (or reopened) has no
+		// history to compare; both sides saw the same refusal or empty state.
+		return nil, nil
 	}
 	if acc.done {
 		return nil, nil
@@ -1303,6 +1323,9 @@ func (c *comparer) compareGetdents(s Step, ro, do *Output) (*Divergence, []strin
 	for side, o := range []*Output{ro, do} {
 		for _, e := range o.Dir {
 			name := entName(e)
+			if name == "." || name == ".." || isSillyName(name) {
+				continue
+			}
 			acc.count[side][name]++
 			acc.types[side][name] = e.Type
 		}
@@ -1312,51 +1335,65 @@ func (c *comparer) compareGetdents(s Step, ro, do *Output) (*Divergence, []strin
 		return nil, nil
 	}
 	acc.done = true
-	for side := range 2 {
-		for name, n := range acc.count[side] {
-			if n > 1 {
-				sideName := "ref"
-				if side == 1 {
-					sideName = "dut"
-				}
-				return div(s, "duplicate", sideName+" "+displayName(name)+" x"+fmt.Sprint(n), sideName), nil
-			}
+	var notes []string
+	isMutated := func(name string) bool {
+		return acc.mutated[joinRel(acc.dir, name)] || acc.mutated[joinRel(acc.dir, ExpandPath(name))]
+	}
+	// Duplicates: a stable name returned twice is a server bug; a name that
+	// changed while listing may legitimately appear twice.
+	allNames := map[string]bool{}
+	for _, m := range acc.count {
+		for n := range m {
+			allNames[n] = true
 		}
 	}
-	dir := c.slotPath[slot]
-	var notes []string
+	for _, name := range slices.Sorted(maps.Keys(allNames)) {
+		if acc.count[0][name] <= 1 && acc.count[1][name] <= 1 {
+			continue
+		}
+		if isMutated(name) {
+			notes = append(notes, fmt.Sprintf("getdents: %s changed while listing (ref x%d, dut x%d)",
+				displayName(name), acc.count[0][name], acc.count[1][name]))
+			continue
+		}
+		return div(s, "duplicate",
+			fmt.Sprintf("ref %s x%d", displayName(name), acc.count[0][name]),
+			fmt.Sprintf("dut %s x%d", displayName(name), acc.count[1][name])), nil
+	}
 	var missingRef, missingDut []string
 	seen := map[string]bool{}
-	for name, typ := range acc.types[0] {
+	for _, name := range slices.Sorted(maps.Keys(acc.types[0])) {
 		seen[name] = true
-		if dt, ok := acc.types[1][name]; !ok {
-			p := joinRel(dir, name)
-			if c.mutated[p] || c.mutated[parentOf(p)] {
-				missingRef = append(missingRef, name)
+		typ := acc.types[0][name]
+		dt, ok := acc.types[1][name]
+		if !ok {
+			if isMutated(name) {
 				notes = append(notes, fmt.Sprintf("getdents: %s only on ref while changing", displayName(name)))
 			} else {
-				missingRef = append(missingRef, name)
+				missingRef = append(missingRef, displayName(name))
 			}
-		} else if dt != typ {
-			return div(s, "type", typ, dt), nil
+			continue
+		}
+		if dt != typ {
+			if isMutated(name) {
+				notes = append(notes, fmt.Sprintf("getdents: %s changed type while listing (ref %s, dut %s)",
+					displayName(name), typ, dt))
+			} else {
+				return div(s, "type", fmt.Sprintf("%s %s", displayName(name), typ), fmt.Sprintf("%s %s", displayName(name), dt)), nil
+			}
 		}
 	}
-	for name := range acc.types[1] {
+	for _, name := range slices.Sorted(maps.Keys(acc.types[1])) {
 		if seen[name] {
 			continue
 		}
-		p := joinRel(dir, name)
-		if c.mutated[p] || c.mutated[parentOf(p)] {
-			missingDut = append(missingDut, name)
+		if isMutated(name) {
 			notes = append(notes, fmt.Sprintf("getdents: %s only on dut while changing", displayName(name)))
 		} else {
-			missingDut = append(missingDut, name)
+			missingDut = append(missingDut, displayName(name))
 		}
 	}
 	if len(missingRef) > 0 || len(missingDut) > 0 {
-		if len(notes) == len(missingRef)+len(missingDut) {
-			return nil, notes
-		}
 		return div(s, "listing", "missing "+strings.Join(missingRef, ","), "missing "+strings.Join(missingDut, ",")), nil
 	}
 	return nil, notes
