@@ -637,6 +637,17 @@ type Installation struct {
 	// rotation's and the leave's steps (RFC 18 §3.5); zero while no join has
 	// run.
 	Join MachineJoin
+	// IDMap is what the sssd ID source keeps beyond its setting (RFC 18
+	// §4.7). DomainSID is the directory's domain SID last read, written by
+	// the first read that returns it and replaced only by a read returning
+	// another, which clears PastTable; a failed read leaves it. PastTable
+	// maps each k above helpers that a minted RID of that domain fell in to
+	// the highest such RID, written in the mint's transaction; a delete
+	// lowers nothing.
+	IDMap struct {
+		DomainSID string
+		PastTable map[uint32]uint32
+	}
 }
 
 // MachineJoin outlives the operations that write it, and a restart: the
@@ -1522,6 +1533,7 @@ type TagRecord struct {
 // nothing under any F‖ prefix.
 type ControlPlane interface {
 	Users(ctx context.Context, after string) iter.Seq2[User, error]
+	UserRecords(ctx context.Context, after PrincipalID) iter.Seq2[User, error] // every user record, machines and unnamed users included, in ID order, one marked deleted left out: a walk of U‖, not the name index; for RFC 23's remap-ids (RFC 18 §4.7)
 	User(ctx context.Context, p Principal) (User, bool, error)        // a user's or machine's read by ID; false once marked deleted, or for a principal of another kind
 	UserNamed(ctx context.Context, name string) (User, bool, error)   // the users listing's ?name= filter: the name folded as sign-in folds it
 	Holder(ctx context.Context, id ProtocolID) (User, bool, error)    // the user or machine holding the spelling id; false when none does or a group does
@@ -1545,6 +1557,7 @@ type ControlPlane interface {
 	PutUser(ctx context.Context, u User, expect uint64, a Alloc) error // a applies only to a create (expect zero), as Minter's does; a later put allocates nothing; ErrInvalid if Password or NTHash names a held secret whose current version is another holder's or another kind than the field's, or if both name one secret
 	DeleteUser(ctx context.Context, p Principal, expect uint64) error // as DeleteGroup: the first transaction deletes the indexes (NX, and every PX row but the record's `dir` spelling, which reads as not found and refuses a new holder until the record goes with it) and marks the record deleted, bounded batches a restart resumes from that mark drop its grants (through GR), memberships (MR, M) and quota records, and the last transaction deletes the record with every version of the secret it names (SEC‖id‖*, through RFC 13 §7), so no password or NT hash outlives its user; that transaction refuses, ErrInvalid, a named secret whose current version is another holder's or another kind than the field's, leaving the record marked with every version of its secrets: the deletion fails closed and nothing resumes it yet; a marked user is admitted nowhere
 	Groups(ctx context.Context, after string) iter.Seq2[Group, error]
+	GroupRecords(ctx context.Context, after PrincipalID) iter.Seq2[Group, error] // every group record, unnamed ones included, in ID order, one marked deleted left out: a walk of G‖
 	Group(ctx context.Context, p Principal) (Group, bool, error)      // a group's read by ID; false once marked deleted, or for a principal of another kind
 	GroupNamed(ctx context.Context, name string) (Group, bool, error) // the groups listing's ?name= filter
 	PutGroup(ctx context.Context, g Group, expect uint64, a Alloc) error

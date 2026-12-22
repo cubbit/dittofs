@@ -21,6 +21,10 @@ it uses.
 >   request with `AUTH_BADCRED`, so `sec=krb5` mounts fail. Kerberos works for SMB.
 > - The Kubernetes operator does not run this release (see
 >   [Part D](#part-d-kubernetes-operator-dittoserver-cr)).
+> - The ID sources (`identity.id_source`) and the new default `identity.id_range`
+>   are not built yet: a directory user always gets its `uidNumber`, or a uid from
+>   1 000 000 to 1 999 999 999, as [How a directory user gets a uid](#how-a-directory-user-gets-a-uid)
+>   describes for a later build.
 > - The directory's bind password is sealed under `keys.protocol`, so add that key to
 >   the config file before you set it (see [Encryption](encryption.md)).
 
@@ -143,40 +147,184 @@ that off.
 
 ### How a directory user gets a uid
 
+> This section and the next three describe a later build; see the first note at the top.
+
 A directory user or group gets a DittoFS identity the first time it signs in or a grant
-names it. Its uid or gid is the entry's `uidNumber` or `gidNumber`. An entry with none,
-or with `0`, `65534` or a number another user already holds, gets one from
-`identity.id_range` instead. That number is kept, so it does not change at the next
-sign-in.
+names it. Its uid or gid comes from the ID source, `identity.id_source`'s `source`,
+which is one of two and never a mix:
 
-### How the range meets your clients' uids
+- **`attributes`** (the default): the entry's `uidNumber` or `gidNumber`.
+- **`sssd`**: the uid or gid SSSD's ID mapping (`ldap_id_mapping = True`) computes from
+  the user's SID. The entry's `uidNumber` and `gidNumber` are ignored, as SSSD ignores
+  them.
 
-The default `identity.id_range` is 1 000 000 to 1 999 999 999. Whether it clashes
-with the uids your clients use depends on the protocol and on how they learn them:
+When the source gives no number, or gives `0`, `65534` or one another user already
+holds, DittoFS allocates one from `identity.id_range` instead. The number is kept, so it
+does not change at the next sign-in, nor when you change the source or its settings.
 
-- **NFSv4 with Kerberos** (`sec=krb5*`), and **SMB**: owners travel as names, or as
-  SIDs over SMB, never as numbers, so on a share served only this way no range
-  clashes. NFSv3 under every flavor, and NFSv4 with `AUTH_SYS` or for a user with no
-  name, show owners as numbers. A user first seen over SMB still gets a uid from
-  `identity.id_range`, so on a share also exported that way the cases below apply.
-- **`AUTH_SYS` with `uidNumber` and `gidNumber` in the directory**, read by the
-  clients (with SSSD, `ldap_id_mapping = False`): the clients and DittoFS read the
-  same numbers. Only a uid DittoFS allocates, for an entry that has none or one
-  that gets a new uid as above, can clash with one a client uses, and a client
-  user sending that uid acts as the DittoFS user holding it, with that user's
-  rights. Keep the uids and gids you set yourself outside `identity.id_range`.
-- **`AUTH_SYS` with a client that maps SIDs to uids by algorithm** (SSSD's default
-  maps into 200 000 to 2 000 200 000): the same user gets one uid on the client and
-  another on DittoFS, so files show the wrong owner, and a uid DittoFS allocates can
-  be one the client maps to another user, who then acts with that user's rights.
-  DittoFS does not solve this yet; use Kerberos over NFSv4 once it is served, or put
-  `uidNumber` and `gidNumber` in the directory and have the clients read them.
+### Which ID source to pick
+
+Pick the source that matches how your NFS clients learn uids:
+
+| Your clients | ID source |
+| --- | --- |
+| SSSD with `ldap_id_mapping = False`, `nslcd`, or a site whose other file servers read `uidNumber` and `gidNumber` from AD (NetApp ONTAP style) | `attributes` |
+| SSSD with its default Active Directory mapping (`id_provider = ad`, `ldap_id_mapping = True`) | `sssd`, with an Active Directory directory (schema `ad`) and every domain your clients map listed in `domains` |
+| Only Kerberos NFSv4 (`sec=krb5*`) or SMB, which send names and SIDs rather than numbers | leave the default, `attributes` |
+| Winbind (`idmap_rid`, `idmap_autorid`), local passwd files or NIS | neither matches: give the users `uidNumber` and `gidNumber` and use `attributes` |
+| A mix of the above | make the clients agree first; DittoFS matches one kind |
+
+NFSv3 under every flavor, and NFSv4 with `AUTH_SYS` or for a user with no name, show
+owners as numbers, so they need the source that matches. A user first seen over SMB still
+gets a uid, so a share also exported over NFS needs it too.
+
+The default `identity.id_range` is 2 000 200 000 to 2 147 483 647: above the span SSSD
+maps into by default, so a uid DittoFS allocates from it is never in a slice a default
+SSSD client maps, and below 2^31, for tools that read uids as signed numbers. A uid
+already inside SSSD's span is another matter (see [Changing the ID source](#changing-the-id-source)).
+Under `attributes`, keep the uids and gids you set in the directory outside
+`identity.id_range`.
+
+### Using the `sssd` ID source
+
+Turn it on, with the values your clients' `sssd.conf` sets if they changed SSSD's
+defaults:
+
+| `sssd.conf` | `identity.id_source` field | Default |
+| --- | --- | --- |
+| `ldap_id_mapping = True` | `"source": "sssd"` | `"attributes"` |
+| `ldap_idmap_range_min` | `range_min` | `200000` |
+| `ldap_idmap_range_max` | `range_max`, at most `2147483647`, the most SSSD can read | `2000200000` |
+| `ldap_idmap_range_size` | `range_size` | `200000` |
+| `ldap_idmap_helper_table_size` | `helpers`, at most `21474` | `10` |
+| `ldap_idmap_default_domain_sid = S-1-5-21-…` | `"default_domain": "S-1-5-21-…"` | none |
+| `auto_private_groups = false` (the default for the joined domain) | required: DittoFS gives a user its primary group's gid | — |
+| `ldap_idmap_autorid_compat` | must not be set: DittoFS does not match it | — |
+
+List in `domains` every domain your clients map, by its domain SID (`S-1-5-21-` and three numbers), in any order: the domain
+they join and its trusted domains, at most 64. Leave it empty when they map
+your directory's domain alone.
+
+SSSD gives a user's uid from its RID, and DittoFS matches it for RIDs below
+(`helpers` + 1) × `range_size`, 2 200 000 with the defaults. A client still maps a user
+with a larger RID, on a slice it picks the first time it meets that user, which DittoFS
+cannot see; that slice may be one DittoFS gives to other users. This holds for every
+domain the clients map, not only yours. So, before you turn the source on, raise
+`helpers` to cover the highest RID of every listed domain, here and in every client's
+`sssd.conf` (at most 21 474 whatever `range_size` is; a client set beyond that cannot be
+matched). DittoFS sees only the RIDs of your directory's domain that it stores: it gives
+such a user a uid from `identity.id_range`, keeps the slice that RID hits out of use,
+and reports `id_source_collision` naming the RID, even after the user is deleted. It
+never sees a listed domain's RIDs, nor a RID from a number a client sends. A client keeps
+the slices it already picked until its SSSD cache is cleared.
+
+```bash
+dfsctl setting set installation identity.id_source \
+  '{"source":"sssd","range_min":200000,"range_max":2000200000,"range_size":200000,"domains":["S-1-5-21-1000-2000-74","S-1-5-21-1000-2000-81"]}'
+```
+
+`identity.id_range` must lie outside `range_min` to `range_max`, and a directory must be
+configured and be an Active Directory one (schema `ad`); otherwise the setting is refused,
+and so is deleting the directory while the source is on. DittoFS keeps the domain SID it
+last read from the directory, so a restart while the directory is down keeps mapping uids. While the
+`sssd` source is on, a local user or group cannot be given a uid or gid inside that span.
+
+**Check one user, on every client.** Compare one directory user's uid on each client
+with the uid DittoFS gives the same user, which NFSv3 shows as the owner of a file that user created, over
+SMB for example:
+
+```bash
+id -u alice@corp.example                  # the client's uid for alice
+stat -c %u /mnt/share/alice-report.docx   # DittoFS's uid for alice, over NFSv3
+```
+
+They differ when a client met a domain you did not list, or two domains whose slices
+collide. A collision also moves the domains whose slices follow it, since SSSD hands a
+displaced domain the next free slice. DittoFS reports a collision it can see, and every
+slice such a move could reach, as `id_source_collision` in
+`dfsctl status`, naming the domain, the slice and the listed domain holding it, and gives
+the users of that slice uids from `identity.id_range` until you pin it. Read the slice
+your clients chose from a number whose RID is below `range_size`, such as the gid of
+Domain Users (RID 513), never from an ordinary user, whose RID can lie in a secondary
+slice:
+
+```bash
+getent group 'domain users@corp.example'   # e.g. gid 449400513
+# slice = (449400513 - 200000) / 200000 = 2246, rounded down
+```
+
+and pin the domain to it, once every client shows that slice (a client that met the
+domains in another order holds them elsewhere), then run `remap-ids` below:
+
+```bash
+dfsctl setting set installation identity.id_source \
+  '{"source":"sssd","range_min":200000,"range_max":2000200000,"range_size":200000,"domains":["S-1-5-21-1000-2000-74","S-1-5-21-1000-2000-81"],"slices":{"S-1-5-21-1000-2000-81":2246}}'
+```
+
+A pin onto a slice another known domain's key holds, or that such a move could reach, is
+refused. A pin fixes only its own key: another key that shared the slice with it stays
+reported until it is pinned too. A pin holds only while the clients keep the key where
+they moved it: a client enrolled later, or whose SSSD cache was cleared, may place it
+elsewhere, so check one user again on such a client. Pin your clients'
+`ldap_idmap_default_domain_sid` with `default_domain`, never with a pin to slice 0: only
+`default_domain` tells DittoFS that every client puts that domain there first. SSSD
+applies that setting only to an empty cache, so when you set or change `default_domain`,
+clear the SSSD cache on every client: stop `sssd`, remove its cache files under
+`/var/lib/sss/db/`, and start it again (`sss_cache -E` only expires entries, and keeps
+the slices).
+
+Users DittoFS knew before their slice was reported keep the uid it gave them, which no
+client's uid now reaches, until you pin the slice and run `remap-ids`. Only users it
+meets afterwards get a uid from `identity.id_range`, and `remap-ids` allocates none.
+
+### Changing the ID source
+
+Changing the source, or its settings, moves no uid already given: a directory user
+DittoFS knew before keeps its old uid. Once your clients match, rewrite them with the
+`remap-ids` operation. Run it first as a check, which writes nothing and lists each user
+and group it would change, each it cannot because another user holds the new number,
+each pair that would swap numbers, which you change by hand through a spare number, and,
+under `sssd`, every user or group whose uid names no one: one inside SSSD's span that is
+not its mapped uid, or is but on a slice now in collision, and a directory user's outside
+the span and outside `identity.id_range`. A user keeps its files; a client still sending the old uid acts as whoever
+holds that uid now, or as anonymous, until it picks up the new one. It needs the `admin`
+role:
+
+```bash
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Idempotency-Key: $(uuidgen)" \
+  "http://127.0.0.1:8080/api/v1/installation:remap-ids?check=true"
+```
+
+Both runs are operations; read the report from the operation they return. A long check
+report is cut: it names the last user it lists, and a check with `after=<that id>` reads
+on. The check also returns the `identity.id_source` ETag it read; send it as `If-Match`
+on the real run, which is then refused if the setting changed since.
+
+If you switch back from `sssd` to `attributes`, users keep their SSSD-mapped uids, and
+those uids still name them until you run `remap-ids`; a client that reads `uidNumber` may
+give one of them to another user meanwhile, so run it once your clients have switched.
+
+A uid inside SSSD's span that is not the user's mapped uid — a local user's, one
+DittoFS allocated from an earlier default range (1 000 000 to 1 999 999 999), or a
+`uidNumber` kept from `attributes` — can be the uid a client gives another directory
+user. Under `sssd`, DittoFS never lets such a uid name that user: a client sending it
+acts as anonymous, or as the user whose mapped uid it is; a `chown` to it is refused, or
+gives the file to that user; and the user's files show as owner 65534.
+A directory user's uid outside the span names it only while it lies inside
+`identity.id_range`, whoever set it; changing `identity.id_range` so that it leaves a
+directory user's uid outside is refused. A `uidNumber` kept from `attributes` outside
+both names no one until `remap-ids`. Give a local user a uid outside the span with
+`dfsctl user update <name> --uid`, or run `remap-ids` for a directory user.
+
+If you lower `identity.id_range` back below 2 000 200 000 later, DittoFS refuses it once
+it has allocated uids above the new top, so the move to the new default is one-way.
 
 ### Other identity settings
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `identity.id_range` | `{"lo":1000000,"hi":1999999999}` | where missing uids and gids are allocated from; changing it moves no existing ID |
+| `identity.id_range` | `{"lo":2000200000,"hi":2147483647}` | where missing uids and gids are allocated from; changing it moves no existing ID, and a change that would leave a directory user's uid or gid outside it is refused. With the `sssd` ID source it must lie outside SSSD's span |
+| `identity.id_source` | `{"source":"attributes"}`; the `sssd` fields default to SSSD's | where a directory user's uid and gid come from: `attributes`, the entry's `uidNumber` and `gidNumber`, or `sssd`, computed from its SID; see [Which ID source to pick](#which-id-source-to-pick) |
 | `identity.ntlm` | `true` | whether NTLM (password) sign-in is accepted; admin only. Turning it off deletes every stored NT hash |
 | `identity.netbios_name` | `DITTOFS` | the server's NetBIOS name, at most 15 bytes; a join sets it |
 | `identity.keytab` | none | the imported keytab; written only through the keytab route in [Part C](#import-the-keytab) |
