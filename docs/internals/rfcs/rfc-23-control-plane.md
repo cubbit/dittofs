@@ -992,7 +992,13 @@ its own, the first two below:
   runs the gate in its own transaction, refusing while a parked ref, use record,
   backup record or non-empty folder record still names the namespace — after
   which GC drains it — collecting a held namespace, forgetting any other ([RFC 9 §7.6](rfc-9-gc.md#7.6%20A%20namespace%20no%20share%20names%20is%20drained)) — and the
-  namespace's status shows the drain.
+  namespace's status shows the drain. A namespace with no claim record created
+  before the claim gate (a v1.0 namespace) is not upgraded: the node refuses
+  start, naming v1.0→v1.1 upgrades unsupported, rather than attaching its shares
+  or draining it. Deleting a namespace while a
+  `namespace.first-claim` operation for it runs is refused `409 operation_running`;
+  a first-claim operation whose namespace has been deleted or carries a drain mark
+  fails without creating records.
 
 **Accepting a copy is an action on a namespace**, `POST /namespaces/{id}:accept-copy`,
 and the CLI's `namespace accept-copy`: the operator's statement that this

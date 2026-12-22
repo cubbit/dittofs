@@ -460,7 +460,7 @@ from its index keys and cursors.
 | `Blocks` | block metadata's transactions over the shared metadata store ([RFC 6](rfc-6-block-metadata.md), [RFC 16](rfc-16-metadata-store.md)) | — | — | `View.Blocks` | the root; shared process-wide | opened before GC starts, closed after it closes |
 | `Remote` | the namespace's one remote store ([RFC 4 §4.1](rfc-4-remote-tier.md#4.1%20Interface)) | — | the remote service | `View.Remote` | the root, ref-counted per store configuration | never closed by GC |
 | syncer flow | one background flow per namespace store ([RFC 3 §1.3](rfc-3-syncer.md#1.3%20Interface)) | `Deps.Syncer` | `Remote` | opened by GC through `OpenFlow` | GC; the syncer is shared | closed at `Remove` and `Close` |
-| `Keys` | the transform layer's keys-object read-back and material removal ([RFC 5 Appendix B.2](rfc-5-transforms.md#B.2%20Keys), [§5.3](rfc-5-transforms.md#5.3%20Retiring%20material%20or%20a%20transform%20needs%20a%20census)) | RFC 5's key lock | the keys object | `View.Keys` | the root | `Repair` once per `Recheck`; `Remove` by the compactor when a retirement's walk and census end |
+| `Keys` | the transform layer's keys-object read-back and material removal ([RFC 5 Appendix B.2](rfc-5-transforms.md#B.2%20Keys), [§5.3](rfc-5-transforms.md#5.3%20Retiring%20material%20or%20a%20transform%20needs%20a%20census)) | RFC 5's key lock | the keys object | `View.Keys` | the root | `Repair` once per `Recheck`; `Remove` by the compactor when a retirement's walk and census end; `RemoveAll` by drain/Forget |
 | work scheduler | [RFC 8 §6.1.1](rfc-8-engine.md#6.1.1%20The%20shared%20work%20scheduler)'s library, GC's own instance | — | the sources | `Deps.Sched` | the root; shared by every context | started by `Start`, drained by `Drain` |
 | clock, metrics, logger | the node's | — | — | `Deps` | the root, shared | — |
 | health evaluator | the node's ([RFC 25 §8.2](rfc-25-observability.md#8.2%20The%20packages)) | — | `Conditions` on GC | nothing is injected: `*gc.GC` is a `health.Source` the node adds | the root | asks at each evaluation until the node removes GC |
@@ -1225,6 +1225,16 @@ unchanged. Retiring material or a transform starts a resumable walk of `B‖ns�
 per partition (cursor kind `retirement`, [§7.2](#7.2%20Every%20record%20GC%20stores%20names%20its%20reclamation)) that yields every block whose
 census names it; its candidates come before the index's. Where the retiring set
 is recorded is [§7.2](#7.2%20Every%20record%20GC%20stores%20names%20its%20reclamation)'s.
+The walk keeps no completion record: a partition's cursor is deleted when it
+finishes, and while a retiring row remains the next pass walks that partition
+again from the start, so a failed move, a block retired during the walk or a row
+set mid-walk is visited. `SetRetiring(item, true)` deletes every `retirement`
+cursor of the namespace in the same transaction; a finished walk does not clear
+the row — the census stays non-empty while retired or deleted sources await
+pruning, and the compactor clears the row only after `Keys.Remove` succeeds
+([§7.2](#7.2%20Every%20record%20GC%20stores%20names%20its%20reclamation)). A
+transform has no material: `Keys.Remove` is a no-op for `Retiring.Kind`
+`"transform"`.
 
 **Finding candidates MUST NOT cost a scan of every block per pass.** A block's
 dead bytes change only in a transaction that moves one of its chunks' refcounts
@@ -1543,8 +1553,9 @@ refused, and every other block it passed was checked against its refs
 ### 7.1 GC bounds its own work
 
 GC schedules through the shared work scheduler ([RFC 8 §6.1.1](rfc-8-engine.md#6.1.1%20The%20shared%20work%20scheduler)), one instance
-per process, with one source each for the deleter, the compactor, the audit,
-the collection and the recheck of every lease partition it holds.
+per process, with one source each for the deleter, the compactor, the audit and
+the collection of every lease partition it holds, and one for the recheck of
+every namespace whose first partition it holds.
 
 > decision: GC runs one scheduler instance per process, not one per lease
 > partition, because the bounds below are per process and fairness is between
@@ -1614,7 +1625,7 @@ key column is that table's, repeated so a reader of this one need not switch.
 | hold ([§6.4](#6.4%20A%20store-wide%20trip%20holds%20the%20deleter)) | `NS‖ns‖gc‖hold` | authoritative | one per namespace, listing its reasons | cleared when its last reason clears |
 | lowering suspect ([§6.2](#6.2%20Corrections)) | `NS‖ns‖gc‖suspect‖hash` | authoritative | one per hash found high by the last walk | the next walk over its range, which lowers or deletes it; a walk runs every period, so its removal is guaranteed |
 | forward pass ([§6.2](#6.2%20Corrections)) | `NS‖ns‖gc‖forward` | authoritative | one per namespace: the numbers of the last full forward walk started and the last completed over every share, and when; and the start change sequence of the last completed pass of either kind, which the next incremental pass compares against | overwritten as each pass starts and completes |
-| walk cursor | `NS‖ns‖gc‖cursor‖walk‖partition` | derived | one per kind of walk (audit, block walk, index rebuild, `retirement`) per partition: the last key done | overwritten as the walk advances; deleted when it completes |
+| walk cursor | `NS‖ns‖gc‖cursor‖walk‖partition` | derived | one per kind of walk (audit, block walk, index rebuild, `retirement`) per partition: the last key done | overwritten as the walk advances; deleted when it completes; `SetRetiring(item, true)` deletes the `retirement` cursors |
 | retiring set | `NS‖ns‖gc‖retiring‖kind‖id` | authoritative | one per material or transform being retired ([RFC 5 §5.3](rfc-5-transforms.md#5.3%20Retiring%20material%20or%20a%20transform%20needs%20a%20census)) | the compactor, through `SetRetiring(item, false)` only after `Keys.Remove` succeeds — RFC 5 §5.3's checks passed: current in no open chain, every open pin released, block census empty, no folder record's census in any namespace, no retained export naming its keys; `ErrMaterialInUse` leaves the row |
 
 A record not in this table **MUST NOT** be added without a row. Where a pass
@@ -1741,9 +1752,13 @@ no space meanwhile, for a cause that clears by itself.
 
 **`Recheck` also brings the namespace's `keys` object up to date.** Each
 `Recheck` then calls the namespace's `Keys.Repair` ([RFC 5 Appendix B.2](rfc-5-transforms.md#B.2%20Keys)), which
-reads the `keys` object back and re-puts it under its own key lock when it lags.
-That call also runs [RFC 5 Appendix B.1](rfc-5-transforms.md#B.1%20How%20a%20chunk%20is%20encrypted)'s primary-version and key-state read,
-replacing the provider's own ticker.
+reads the `keys` object back and re-puts it under its own key lock when it lags,
+and retries any repair queued for that namespace by a destroy; a failure is
+retried at the next `Recheck` period. That call also runs [RFC 5 Appendix B.1](rfc-5-transforms.md#B.1%20How%20a%20chunk%20is%20encrypted)'s
+primary-version and key-state read even when an earlier `Recheck` step failed,
+replacing the provider's own ticker. The provider shares that provider-wide read
+across the namespaces it serves, so it is one custody read per period, not one
+per namespace.
 
 **The claim is read before it is rewritten, and the nonce is recorded before it
 is put.** Each `Recheck` that rewrites the claim with a fresh instance nonce
@@ -1918,9 +1933,10 @@ the last runs the check. A namespace whose `Claim` does not answer held when the
 check passes — pending, foreign or copy — is not in GC, and its remote objects
 are not this installation's to delete. The node that removed its last share
 calls GC's `Forget` for it: in batched transactions it deletes the namespace's
-block records and its `NS‖ns` records but its keys, issuing no remote delete;
-then runs step 2's key check below and destroys the keys only when it passes;
-then deletes the drain mark. An unread namespace waits: the node retries its
+block records and its `NS‖ns` records except `NS‖ns‖info` and its `NSR` key,
+keeping those with the keys, issuing no remote delete; then runs step 2's key
+check below through `Keys.RemoveAll` and destroys the keys only when it passes; then deletes
+`NS‖ns‖info` and its `NSR` key, then the drain mark. An unread namespace waits: the node retries its
 `Claim` as for any unread namespace ([RFC 23 §2.2](rfc-23-control-plane.md#2.2%20Start%20and%20stop) step 5), draining ones
 included.
 
@@ -1942,7 +1958,7 @@ Then, for a held namespace:
 2. Once no block record remains, trash has been emptied ([§3.7](#3.7%20Trash)) and the
    namespace's put-intent prefix `I‖ns‖` is empty, the namespace's keys are
    destroyed through the census rule of
-   [RFC 5 §5.3](rfc-5-transforms.md#5.3%20Retiring%20material%20or%20a%20transform%20needs%20a%20census). Its own census and folder censuses are empty by then, but
+   [RFC 5 §5.3](rfc-5-transforms.md#5.3%20Retiring%20material%20or%20a%20transform%20needs%20a%20census). `Keys.RemoveAll` (§8) removes every one of them or none, under the check token below. Its own census and folder censuses are empty by then, but
    a copying backup taken during a re-home out of this namespace copied its
    blocks, still sealed under this namespace's keys, into the other namespace's
    folder ([RFC 26 §2.4.1](rfc-26-catalog-backups.md#2.4.1%20Layout%20at%20the%20location)). So a key that a folder record of any namespace
@@ -2006,6 +2022,14 @@ concrete type ([§2.5](#2.5%20Composition%20and%20lifecycle)).
 ```go
 package gc // internal/gc
 
+// Metrics is GC's own metric sink (RFC 25 §2.9); the node's wiring adapts the
+// process registry to it. Name and labels are RFC 9 §10's closed sets.
+type Metrics interface {
+	Inc(name string, labels map[string]string)
+	Set(name string, labels map[string]string, value float64)
+	Observe(name string, labels map[string]string, value float64)
+}
+
 // Deps is everything GC is built from (§2.5). The composition root fills it;
 // the node then drives Start, Add, Remove, Drain and Close (RFC 23 §2.2).
 type Deps struct {
@@ -2019,7 +2043,7 @@ type Deps struct {
 }
 
 type Settings struct {
-	Interval       time.Duration // §4.4, the pass interval, default 1 h
+	Interval       time.Duration // §4.4, the pass interval, at least 1 min, default 1 h
 	TrashRetention time.Duration // §3.7, default 48 h
 	SpaceAmpTarget float64       // §4.4, 0 turns compaction off
 	AuditPeriod    time.Duration // §6.1
@@ -2219,10 +2243,14 @@ type Flow interface {
 }
 
 // Keys is the transform layer's keys read-back and removal: Repair runs under
-// its own key lock, Remove is RFC 5 §5.3's removal of a retired item.
+// its own key lock, Remove is RFC 5 §5.3's removal of a retired item (a no-op
+// for Retiring.Kind "transform", which has no material), and RemoveAll is
+// §7.6 step 2's all-or-none removal of the namespace's keys under its check
+// token.
 type Keys interface {
 	Repair(ctx context.Context) error
 	Remove(ctx context.Context, item Retiring) error
+	RemoveAll(ctx context.Context) error
 }
 ```
 
