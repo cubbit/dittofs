@@ -1,7 +1,6 @@
 package idmap
 
 import (
-	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -26,24 +25,37 @@ type Params struct {
 	Pins          map[string]uint64 // slice key -> slice
 }
 
-// Valid refuses what SSSD or the formula cannot take, naming the setting: a
-// range Range.Valid refuses, helpers above 21474, helpers * range_size above
-// 2^32 - 1, which would make a key's first RID no RID, or a default_domain that
-// is not a domain SID or that a non-empty Domains does not list.
+// The most domains and pins Params takes, so a write's check and an apply
+// judge at most 66 known domains, the listed ones, the directory's and the
+// default domain, whatever N is.
+const (
+	maxDomains = 64
+	maxPins    = 64
+)
+
+// Valid refuses what SSSD or the formula cannot take, each error opening with
+// the setting it names and a colon: a range Range.Valid refuses, helpers above
+// 21474, helpers * range_size above 2^32 - 1, which would make a key's first
+// RID no RID, more than 64 domains or 64 pins, or a default_domain that is not
+// a domain SID or that a non-empty Domains does not list.
 func (p Params) Valid() error {
 	if err := p.Range.Valid(); err != nil {
 		return err
 	}
 	switch {
 	case p.Helpers > maxHelpers:
-		return fmt.Errorf("helpers is above %d", maxHelpers)
+		return fmt.Errorf("helpers: %d is above %d", p.Helpers, maxHelpers)
 	case p.Helpers*p.Range.Size > math.MaxUint32:
-		return errors.New("helpers * range_size is above 4294967295")
+		return fmt.Errorf("helpers: helpers * range_size, %d, is above %d", p.Helpers*p.Range.Size, uint64(math.MaxUint32))
+	case len(p.Domains) > maxDomains:
+		return fmt.Errorf("domains: %d listed, more than %d", len(p.Domains), maxDomains)
+	case len(p.Pins) > maxPins:
+		return fmt.Errorf("slices: %d pins, more than %d", len(p.Pins), maxPins)
 	case p.DefaultDomain == "":
 	case !CanonicalSID(p.DefaultDomain):
-		return fmt.Errorf("default_domain %q is not a domain SID", p.DefaultDomain)
+		return fmt.Errorf("default_domain: %q is not a domain SID", p.DefaultDomain)
 	case len(p.Domains) > 0 && !slices.Contains(p.Domains, p.DefaultDomain):
-		return fmt.Errorf("default_domain %s is not listed in domains", p.DefaultDomain)
+		return fmt.Errorf("default_domain: %s is not listed in domains", p.DefaultDomain)
 	}
 	return nil
 }

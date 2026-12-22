@@ -2,6 +2,7 @@ package idmap
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -33,19 +34,19 @@ const (
 // Range is the sssd source's span: [Min, Max) cut into slices of Size.
 type Range struct{ Min, Max, Size uint64 }
 
-// Valid refuses a span SSSD refuses, naming the setting: range_size 0,
-// range_max at or below range_min, a span smaller than one slice, or a
-// range_max above 2^31 - 1.
+// Valid refuses a span SSSD refuses, each error opening with the setting it
+// names and a colon: range_size 0, range_max at or below range_min, a span
+// smaller than one slice, or a range_max above 2^31 - 1.
 func (r Range) Valid() error {
 	switch {
 	case r.Size == 0:
-		return errors.New("range_size is 0")
+		return errors.New("range_size: 0 gives no slice")
 	case r.Max <= r.Min:
-		return errors.New("range_max is not above range_min")
+		return fmt.Errorf("range_max: %d is not above range_min %d", r.Max, r.Min)
 	case r.Max-r.Min < r.Size:
-		return errors.New("range_max - range_min is below range_size")
+		return fmt.Errorf("range_size: %d is above range_max - range_min, %d", r.Size, r.Max-r.Min)
 	case r.Max > maxRangeMax:
-		return errors.New("range_max is above 2147483647")
+		return fmt.Errorf("range_max: %d is above %d", r.Max, maxRangeMax)
 	}
 	return nil
 }
