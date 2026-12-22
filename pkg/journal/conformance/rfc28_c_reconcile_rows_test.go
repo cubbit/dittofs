@@ -50,18 +50,6 @@ func c28writeRecord(id journal.FileID, seq, counter uint64, off int64, p []byte,
 	}
 }
 
-// c28writePlacements counts intact write headers of seq on disk.
-func c28writePlacements(t *testing.T, f *journaltest.Fixture, seq uint64) int {
-	t.Helper()
-	n := 0
-	for _, r := range rowRecordsOfKind(t, f, rkWrite) {
-		if r.Seq == seq {
-			n++
-		}
-	}
-	return n
-}
-
 // c28lossCount counts loss records naming dropped on disk.
 func c28lossCount(t *testing.T, f *journaltest.Fixture, dropped uint64, reason uint8) int {
 	t.Helper()

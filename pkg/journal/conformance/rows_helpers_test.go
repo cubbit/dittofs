@@ -68,24 +68,8 @@ func rawExtentRec(kind uint8, file journal.FileID, seq, counter uint64, off, len
 	return rawRemovalRec(kind, file, seq, counter, off, length, tag)
 }
 
-func rawForgetRec(seq, counter uint64, tag journal.ShareTag) raw.Record {
-	return raw.Record{Kind: rkForget, Seq: seq, Version: raw.Version{Counter: counter}, Tag: uint32(tag)}
-}
-
 func rawReconcileRec(seq uint64) raw.Record {
 	return raw.Record{Kind: rkReconcile, Seq: seq}
-}
-
-func rawReconciledRec(seq uint64, body raw.ReconciledBody) raw.Record {
-	return raw.Record{Kind: rkReconciled, Seq: seq, Reconciled: &body}
-}
-
-func rawLossRec(file journal.FileID, seq, counter uint64, off, length int64, dropped, flags uint64, tag journal.ShareTag) raw.Record {
-	return raw.Record{
-		Kind: rkLoss, FileID: file.Bytes(), Offset: uint64(off), Length: uint64(length),
-		Seq: seq, Version: raw.Version{Counter: counter}, Tag: uint32(tag),
-		Loss: &raw.LossBody{Dropped: dropped, Flags: flags},
-	}
 }
 
 func plantSealedRaw(t *testing.T, f *journaltest.Fixture, id, predecessor journal.SegmentID, recs ...raw.Record) []int64 {
@@ -235,17 +219,4 @@ func rowReconciledBodies(t *testing.T, f *journaltest.Fixture) []raw.ReconciledB
 		out = append(out, r.Body)
 	}
 	return out
-}
-
-// rowSegmentOffset returns the offset the record with the given sequence
-// number lies at in its segment file, and the segment id.
-func rowSegmentOffset(t *testing.T, f *journaltest.Fixture, seq uint64) (journal.SegmentID, int64) {
-	t.Helper()
-	for _, r := range rowRecords(t, f) {
-		if r.Seq == seq {
-			return idOf(t, r.name), r.off
-		}
-	}
-	t.Fatalf("no verified record of sequence %d on disk", seq)
-	return 0, 0
 }

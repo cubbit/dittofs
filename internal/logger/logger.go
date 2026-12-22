@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"gopkg.in/natefinch/lumberjack.v2"
 )
@@ -225,13 +224,6 @@ func SetLevel(level string) {
 	reconfigure()
 }
 
-// IsDebugEnabled returns true if the current log level is DEBUG.
-// Use this to guard expensive debug-only operations (e.g. iterating sync.Maps)
-// so they are skipped entirely when the level is above DEBUG.
-func IsDebugEnabled() bool {
-	return Level(currentLevel.Load()) <= LevelDebug
-}
-
 // SetFormat sets the output format (text or json)
 func SetFormat(format string) {
 	format = strings.ToLower(format)
@@ -313,24 +305,6 @@ func WarnCtx(_ context.Context, msg string, args ...any) { Warn(msg, args...) }
 
 // ErrorCtx logs at error level. The context is not inspected.
 func ErrorCtx(_ context.Context, msg string, args ...any) { Error(msg, args...) }
-
-// ============================================================================
-// Logger with pre-bound fields
-// ============================================================================
-
-// With returns a new slog.Logger with additional attributes
-func With(args ...any) *slog.Logger {
-	return getLogger().With(args...)
-}
-
-// ============================================================================
-// Duration helper
-// ============================================================================
-
-// Duration returns duration since start time in milliseconds
-func Duration(start time.Time) float64 {
-	return float64(time.Since(start).Microseconds()) / 1000.0
-}
 
 // Debugf logs at debug level with printf-style formatting (backward compatibility)
 func Debugf(format string, v ...any) {
