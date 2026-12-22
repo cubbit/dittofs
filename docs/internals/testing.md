@@ -1670,7 +1670,7 @@ Flags:
 
 ### `dt restart`
 
-Ask the dt listening on SOCKET, while a cell's command runs, to restart the cell's server for the verb reboot, and wait for its answer; any other verb is answered at once. The program a cell's {restart} names runs it
+Ask the dt listening on SOCKET, while a cell's command runs, to restart the cell's server for the verb reboot or change its share's squash for the verb squash, and wait for its answer; any other verb is answered at once. The programs a cell's {restart} and {squash} name run it
 
 ```text
 dt restart SOCKET VERB [ARG...]

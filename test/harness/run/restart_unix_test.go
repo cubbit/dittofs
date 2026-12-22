@@ -119,7 +119,28 @@ func TestRestartReboots(t *testing.T) {
 	}
 }
 
-// Any verb but reboot, as pynfs's delegation tests send unlink, rename, link
+// The squash verb sets the fixture share's squash mode and answers ok, without
+// restarting dfs.
+func TestRestartAnswersSquash(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	s, out := startServer(t, ctx, registry.Fixture{Profile: "memory"})
+	h, _ := serveHook(t, ctx, s)
+	before := starts(t, out)
+	for _, mode := range []string{"root", "all", "none"} {
+		if err := AskRestart(h.sock, []string{"squash", mode}); err != nil {
+			t.Errorf("squash %s: %v, want it answered ok", mode, err)
+		}
+	}
+	if err := AskRestart(h.sock, []string{"squash", "bogus"}); err == nil {
+		t.Error("squash bogus was answered ok, want the mode refused")
+	}
+	if got := starts(t, out); got != before {
+		t.Errorf("dfs.log holds %d starts after squash changes, want %d: none restarts it", got, before)
+	}
+}
+
+// Any verb but reboot and squash, as pynfs's delegation tests send unlink, rename, link
 // and chmod, is answered ok at once, with nothing done: dfs isn't restarted.
 func TestRestartAnswersOtherVerbs(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)

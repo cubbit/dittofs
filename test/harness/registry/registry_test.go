@@ -84,6 +84,13 @@ func TestLoadRules(t *testing.T) {
 			"a: {restart} is used, but dt restarts only a DittoFS fixture's server\n" +
 				"b: {restart} is used, but dt restarts only a DittoFS fixture's server\n" +
 				"c: env holds {restart}, which dt answers only while a command holding it runs"},
+		{"{squash} is a DittoFS fixture's, in cmd", ok + "suites:\n" +
+			"  a: { cmd: 'run {squash}', fixture: { server: knfsd, nfs: export } }\n" +
+			"  b: { cmd: 'run {squash}' }\n" +
+			"  c: { cmd: 'run {squash}', env: { R: '{squash}' }, fixture: { profile: memory } }\n",
+			"a: {squash} is used, but dt changes squash only on a DittoFS fixture's share\n" +
+				"b: {squash} is used, but dt changes squash only on a DittoFS fixture's share\n" +
+				"c: env holds {squash}, which dt answers only while a command holding it runs"},
 		{"a dfs fixture names its profile", ok + "suites:\n  a: { cmd: true, fixture: { server: dfs, nfs: export } }\n  b: { cmd: true, fixture: { nfs: export } }\n",
 			"a: fixture: a dfs fixture names its profile\nb: fixture: a dfs fixture names its profile"},
 		{"a knfsd fixture exports, with squash none and a lease at most", ok + "suites:\n" +

@@ -6,6 +6,7 @@
 package fixture
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -33,8 +34,11 @@ type Config struct {
 	Server string // dfs: the NFS server dt started
 	Port   string // dfs: its NFS port
 	Export string // dfs: its export path
-	Log    io.Writer
-	Ctx    context.Context // cancels in-flight remounts; nil uses Background
+	// SquashCmd, when set, is the dt helper that sets the DittoFS share's
+	// squash mode; its argument is none, root or all.
+	SquashCmd string
+	Log       io.Writer
+	Ctx       context.Context // cancels in-flight remounts; nil uses Background
 }
 
 const (
@@ -42,7 +46,7 @@ const (
 	nfsAddr    = "127.0.0.1:2049"
 	fsidRef    = "8701"
 	fsidDut    = "8702"
-	exportBase = "rw,sync,no_subtree_check,no_root_squash,secure,sec=sys"
+	exportBase = "rw,sync,no_subtree_check,secure,sec=sys"
 
 	// TeardownTimeout bounds a stop that follows cancellation, leaving room
 	// under the harness's two-minute grace before it sends SIGKILL.
@@ -65,13 +69,14 @@ const (
 	noMountdClaim = "-"
 )
 
-func (c Config) exportRoot() string { return filepath.Join(c.State, "export") }
-func (c Config) refExport() string  { return filepath.Join(c.State, "export", "ref") }
-func (c Config) dutExport() string  { return filepath.Join(c.State, "export", "dut") }
-func (c Config) refMount() string   { return filepath.Join(c.State, "mnt", "ref") }
-func (c Config) dutMount() string   { return filepath.Join(c.State, "mnt", "dut") }
-func (c Config) envFile() string    { return filepath.Join(c.State, "env.json") }
-func (c Config) marker() string     { return filepath.Join(c.State, "up") }
+func (c Config) exportRoot() string  { return filepath.Join(c.State, "export") }
+func (c Config) refExport() string   { return filepath.Join(c.State, "export", "ref") }
+func (c Config) dutExport() string   { return filepath.Join(c.State, "export", "dut") }
+func (c Config) refMount() string    { return filepath.Join(c.State, "mnt", "ref") }
+func (c Config) dutMount() string    { return filepath.Join(c.State, "mnt", "dut") }
+func (c Config) envFile() string     { return filepath.Join(c.State, "env.json") }
+func (c Config) squashState() string { return filepath.Join(c.State, "squash") }
+func (c Config) marker() string      { return filepath.Join(c.State, "up") }
 func (c Config) claimPath() string {
 	return filepath.Join(filepath.Dir(filepath.Clean(c.State)), ".fsfuzz-nfs-claim")
 }
@@ -601,7 +606,22 @@ func MountOptions(vers string, port string, opts map[string]string) string {
 	return strings.Join(o, ",")
 }
 
-func exportOpts(fsid string) string { return exportBase + ",fsid=" + fsid }
+// anonID is RFC 18 §2.1's anonymous principal, matching DittoFS's fixed id.
+const anonID = "65534"
+
+// exportOpts renders the reference's export options for a squash mode.
+func exportOpts(fsid, squash string) string {
+	o := exportBase
+	switch squash {
+	case "root":
+		o += ",root_squash,anonuid=" + anonID + ",anongid=" + anonID
+	case "all":
+		o += ",all_squash,anonuid=" + anonID + ",anongid=" + anonID
+	default:
+		o += ",no_root_squash"
+	}
+	return o + ",fsid=" + fsid
+}
 func exportSpec(path string) string { return refIP + ":" + path }
 
 func validVers(vers string) error {
@@ -824,7 +844,7 @@ func Up(ctx context.Context, c Config) (env *fuzz.Env, err error) {
 		return nil, err
 	}
 	env = &fuzz.Env{Proto: "nfs", Dut: c.Dut, Vers: c.Vers,
-		Server: c.Server, Port: c.Port, Export: c.Export,
+		Server: c.Server, Port: c.Port, Export: c.Export, SquashCmd: c.SquashCmd,
 		RefRoot: c.refMount(), DutRoot: c.dutMount(),
 		Auth: "local", Users: map[string]fuzz.UserCred{
 			"admin": {Account: "Administrator", UID: 0, GID: 0, Groups: []int{21000}},
@@ -918,6 +938,7 @@ func (c Config) exportAndStart(ctx context.Context) error {
 	if err := os.Chmod(c.exportRoot(), 0o700); err != nil {
 		return err
 	}
+	_ = os.Remove(c.squashState())
 	for _, p := range []string{c.refExport(), c.dutExport()} {
 		_ = os.RemoveAll(p) // a round directory an earlier run left
 		if err := os.MkdirAll(p, 0o777); err != nil {
@@ -978,13 +999,16 @@ func (c Config) exportAndStart(ctx context.Context) error {
 	}
 	// v4 mounts resolve these paths through the pseudo-root rpc.mountd builds
 	// from these non-fsid=0 exports.
-	if _, err := run(ctx, "exportfs", "-i", "-o", exportOpts(fsidRef), exportSpec(c.refExport())); err != nil {
+	if _, err := run(ctx, "exportfs", "-i", "-o", exportOpts(fsidRef, "none"), exportSpec(c.refExport())); err != nil {
 		return err
 	}
 	if c.Dut == "ref" {
-		if _, err := run(ctx, "exportfs", "-i", "-o", exportOpts(fsidDut), exportSpec(c.dutExport())); err != nil {
+		if _, err := run(ctx, "exportfs", "-i", "-o", exportOpts(fsidDut, "none"), exportSpec(c.dutExport())); err != nil {
 			return err
 		}
+	}
+	if err := os.WriteFile(c.squashState(), []byte("none"), 0o600); err != nil {
+		return err
 	}
 	if err := c.startMountd(ctx); err != nil {
 		return err
@@ -1151,13 +1175,49 @@ func (c Config) mountAll(ctx context.Context, opts map[string]string) error {
 	if err := safeDir(filepath.Dir(c.refMount()), 0o710, 21000); err != nil {
 		return err
 	}
+	squash := fuzz.ProtocolEffective("nfs", opts)["squash"]
+	lastBytes, _ := os.ReadFile(c.squashState())
+	last := strings.TrimSpace(string(lastBytes))
+	if c.Dut != "ref" && last != squash && c.SquashCmd == "" {
+		return fmt.Errorf("squash %s -> %s needs --dut-squash-cmd on a DittoFS NFS fixture", cmp.Or(last, "unset"), squash)
+	}
+	// Unmount both before changing either export, so no mount observes a
+	// half-applied squash mode.
+	for _, dir := range []string{c.refMount(), c.dutMount()} {
+		_, _ = run(ctx, "umount", dir)
+		_, _ = run(ctx, "umount", "-l", dir)
+	}
+	if last != squash {
+		// Forget the old mode before changing either server: a failure part
+		// way through leaves the file unset, so the next mount retries the
+		// whole change instead of trusting a half-applied mode.
+		if err := os.Remove(c.squashState()); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if _, err := run(ctx, "exportfs", "-i", "-o", exportOpts(fsidRef, squash), exportSpec(c.refExport())); err != nil {
+			return err
+		}
+		if c.Dut == "ref" {
+			if _, err := run(ctx, "exportfs", "-i", "-o", exportOpts(fsidDut, squash), exportSpec(c.dutExport())); err != nil {
+				return err
+			}
+		} else if c.SquashCmd != "" {
+			out, err := exec.CommandContext(ctx, c.SquashCmd, squash).CombinedOutput()
+			if err != nil {
+				return fmt.Errorf("setting DittoFS squash to %s: %w: %s", squash, err, strings.TrimSpace(string(out)))
+			}
+		}
+		if _, err := run(ctx, "exportfs", "-f"); err != nil {
+			return err
+		}
+		if err := os.WriteFile(c.squashState(), []byte(squash), 0o600); err != nil {
+			return err
+		}
+	}
 	refSrc, dutSrc := refIP+":"+c.refExport(), refIP+":"+c.dutExport()
 	for _, m := range []struct{ dir, src string }{
 		{c.refMount(), refSrc},
 	} {
-		// A mount an earlier run left serves the old export; unmount first.
-		_, _ = run(ctx, "umount", m.dir)
-		_, _ = run(ctx, "umount", "-l", m.dir)
 		if err := os.MkdirAll(m.dir, 0o755); err != nil {
 			return err
 		}
@@ -1165,8 +1225,6 @@ func (c Config) mountAll(ctx context.Context, opts map[string]string) error {
 			return &fuzz.MountError{Side: fuzz.SideRef, Err: err}
 		}
 	}
-	_, _ = run(ctx, "umount", c.dutMount())
-	_, _ = run(ctx, "umount", "-l", c.dutMount())
 	if err := os.MkdirAll(c.dutMount(), 0o755); err != nil {
 		return err
 	}

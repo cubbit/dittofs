@@ -664,3 +664,169 @@ func TestMountOptionShrinksDropNFSVers(t *testing.T) {
 		t.Errorf("candidate without vers is invalid: %v", err)
 	}
 }
+
+// Generator 7 draws the remaining NFSv3 client options: every value is
+// reachable, the attribute options require ac and exclude each other, and
+// older generators never draw them.
+func TestGeneratorV7DrawsNFSOptions(t *testing.T) {
+	pr, err := ProtocolFor("nfs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]map[string]bool{}
+	for round := uint64(1); round <= 20000; round++ {
+		p, err := Generate("nfs", 7, round)
+		if err != nil {
+			t.Fatalf("round %d: %v", round, err)
+		}
+		q, err := Generate("nfs", 7, round)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !maps.Equal(p.MountOptions, q.MountOptions) {
+			t.Fatalf("round %d is not deterministic: %v then %v", round, p.MountOptions, q.MountOptions)
+		}
+		if !pr.ValidMountOptions(p.MountOptions) {
+			t.Fatalf("round %d drew invalid options %v", round, p.MountOptions)
+		}
+		if _, err := ParsePlan(strings.NewReader(p.Format())); err != nil {
+			t.Fatalf("round %d round-trip: %v", round, err)
+		}
+		if p.MountOptions["actimeo"] != "" || p.MountOptions["acreg"] != "" ||
+			p.MountOptions["acdir"] != "" || p.MountOptions["retrans"] != "" {
+			if p.MountOptions["ac"] != "yes" && (p.MountOptions["actimeo"] != "" || p.MountOptions["acreg"] != "" || p.MountOptions["acdir"] != "") {
+				t.Fatalf("round %d drew attribute options without ac=yes: %v", round, p.MountOptions)
+			}
+			if p.MountOptions["actimeo"] != "" && (p.MountOptions["acreg"] != "" || p.MountOptions["acdir"] != "") {
+				t.Fatalf("round %d drew actimeo with acreg/acdir: %v", round, p.MountOptions)
+			}
+		}
+		for _, k := range []string{"retrans", "actimeo", "acreg", "acdir"} {
+			if v := p.MountOptions[k]; v != "" {
+				if seen[k] == nil {
+					seen[k] = map[string]bool{}
+				}
+				seen[k][v] = true
+			}
+		}
+	}
+	want := map[string][]string{
+		"retrans": {"5"},
+		"actimeo": {"0", "600"},
+		"acreg":   {"0-3", "60-600"},
+		"acdir":   {"0-3", "60-600"},
+	}
+	for k, vals := range want {
+		for _, v := range vals {
+			if !seen[k][v] {
+				t.Errorf("%s=%s never drawn in 20000 rounds (saw %v)", k, v, seen[k])
+			}
+		}
+	}
+	for round := uint64(1); round <= 2000; round++ {
+		p, err := Generate("nfs", 6, round)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, k := range []string{"retrans", "actimeo", "acreg", "acdir", "squash"} {
+			if _, ok := p.MountOptions[k]; ok {
+				t.Fatalf("gen 6 round %d drew %s", round, k)
+			}
+		}
+	}
+}
+
+// The attribute options are refused outside ac, and with each other.
+func TestNFSAttributeOptionRules(t *testing.T) {
+	pr, err := ProtocolFor("nfs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		opts map[string]string
+		want bool
+	}{
+		{map[string]string{"actimeo": "0"}, false},
+		{map[string]string{"ac": "yes", "actimeo": "0"}, true},
+		{map[string]string{"ac": "yes", "acreg": "0-3"}, true},
+		{map[string]string{"ac": "yes", "actimeo": "0", "acreg": "0-3"}, false},
+		{map[string]string{"ac": "yes", "actimeo": "0", "acdir": "0-3"}, false},
+		{map[string]string{"ac": "no", "acreg": "0-3"}, false},
+	} {
+		if got := pr.ValidMountOptions(c.opts); got != c.want {
+			t.Errorf("ValidMountOptions(%v) = %v, want %v", c.opts, got, c.want)
+		}
+	}
+}
+
+// Generator 8 draws every squash mode, limits squash=all to the root-owned
+// roots, and never draws squash before generator 8.
+func TestGeneratorV8DrawsSquash(t *testing.T) {
+	pr, err := ProtocolFor("nfs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	squashed := 0
+	for round := uint64(1); round <= 20000; round++ {
+		p, err := Generate("nfs", 8, round)
+		if err != nil {
+			t.Fatalf("round %d: %v", round, err)
+		}
+		if !pr.ValidMountOptions(p.MountOptions) {
+			t.Fatalf("round %d drew invalid options %v", round, p.MountOptions)
+		}
+		if _, err := ParsePlan(strings.NewReader(p.Format())); err != nil {
+			t.Fatalf("round %d round-trip: %v", round, err)
+		}
+		if v := p.MountOptions["squash"]; v != "" {
+			seen[v] = true
+			squashed++
+			if v == "all" && p.Root != "open" && p.Root != "sticky" {
+				t.Fatalf("round %d drew root %s under squash=all", round, p.Root)
+			}
+		}
+	}
+	for _, v := range []string{"root", "all"} {
+		if !seen[v] {
+			t.Errorf("squash=%s never drawn in 20000 rounds", v)
+		}
+	}
+	if squashed == 0 {
+		t.Fatal("no round drew squash")
+	}
+	if _, err := ParsePlan(strings.NewReader("# fsfuzz plan proto=nfs gen=8 round=1 root=private mount-options=squash=all\n")); err == nil {
+		t.Fatal("all-squashed plan with a private root parsed")
+	}
+	if _, err := ParsePlan(strings.NewReader("# fsfuzz plan proto=nfs gen=8 round=1 root=private mount-options=squash=root\n")); err != nil {
+		t.Errorf("root-squashed plan with a private root was refused: %v", err)
+	}
+	for round := uint64(1); round <= 2000; round++ {
+		p, err := Generate("nfs", 7, round)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := p.MountOptions["squash"]; ok {
+			t.Fatalf("gen 7 round %d drew squash", round)
+		}
+	}
+}
+
+// ac=yes with actimeo=0 caches no attributes, and the minimiser refuses a
+// squash=all plan on a root that all-squash cannot set up.
+func TestCachesAttributesAndSquashRootGate(t *testing.T) {
+	if nfsProtocol.CachesAttributes(map[string]string{"ac": "yes", "actimeo": "0"}) {
+		t.Error("ac=yes,actimeo=0 reported attribute caching")
+	}
+	if !nfsProtocol.CachesAttributes(map[string]string{"ac": "yes"}) {
+		t.Error("ac=yes with default actimeo reported no attribute caching")
+	}
+	p := &Plan{Proto: "nfs", Gen: 8, Round: 1, Root: "private", MountOptions: map[string]string{"squash": "all"}}
+	if stepsAllowed(&nfsProtocol, p) {
+		t.Error("stepsAllowed accepted squash=all with a private root")
+	}
+	p.MountOptions = map[string]string{"squash": "root"}
+	if !stepsAllowed(&nfsProtocol, p) {
+		t.Error("stepsAllowed refused squash=root with a private root")
+	}
+}

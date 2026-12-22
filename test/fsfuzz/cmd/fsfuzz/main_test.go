@@ -385,6 +385,35 @@ func TestCoverageNamesGeneratorFourOptions(t *testing.T) {
 	}
 }
 
+// NFS coverage reports the options and squash modes its generators introduce.
+func TestCoverageNamesNFSV3Options(t *testing.T) {
+	read := func(gen int) string {
+		c := newCoverage("nfs", gen)
+		c.record(nil, &fuzz.Result{})
+		dir := t.TempDir()
+		if err := c.write(dir); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(filepath.Join(dir, "mount-options.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	eight := read(8)
+	for _, want := range []string{"retrans", "actimeo", "acreg", "acdir", "squash"} {
+		if !strings.Contains(eight, want) {
+			t.Errorf("generator 8 NFS coverage omits %s:\n%s", want, eight)
+		}
+	}
+	five := read(5)
+	for _, not := range []string{"retrans", "actimeo", "squash"} {
+		if strings.Contains(five, not) {
+			t.Errorf("generator 5 NFS coverage lists %s it cannot draw:\n%s", not, five)
+		}
+	}
+}
+
 func TestSignalExit(t *testing.T) {
 	if got := signalExit(os.Interrupt); got != 130 {
 		t.Errorf("SIGINT exit = %d, want 130", got)

@@ -26,7 +26,7 @@ var (
 	metrics    = set("fio-json", "dfsbench-json", "go-bench")
 	plainNeeds = set("linux", "windows", "macos", "root", "docker", "podman", "rpcbind", "knfsd", "nfs-client", "smb-client", "smbclient", "nfs4-acl-tools", "kerberos", "dm-flakey", "fio", "gss-client", "tcpdump", "tshark", "tlshd", "host:dedicated")
 	// Placeholders every cell may use; a cell's matrix axes add their own.
-	placeholders = set("test", "test-args", "args", "names", "base", "bin", "tools", "out", "packages", "server", "nfs-port", "smb-port", "mount", "bucket", "share", "user", "user2", "password", "realm", "krb5-conf", "krb5-ccache", "client2", "restart")
+	placeholders = set("test", "test-args", "args", "names", "base", "bin", "tools", "out", "packages", "server", "nfs-port", "smb-port", "mount", "bucket", "share", "user", "user2", "password", "realm", "krb5-conf", "krb5-ccache", "client2", "restart", "squash")
 
 	// runFlags are dt run's flags, the planned ones included, which no option
 	// may share a name with.
@@ -322,6 +322,9 @@ func checkUnit(root string, u *Suite) []error {
 		if field != "cmd" && holds("restart") {
 			fail("%s holds {restart}, which dt answers only while a command holding it runs", field)
 		}
+		if field != "cmd" && holds("squash") {
+			fail("%s holds {squash}, which dt answers only while a command holding it runs", field)
+		}
 	}
 	if used["test"] && !u.Tests.Set() {
 		fail("{test} is used, but the suite has no tests")
@@ -331,6 +334,9 @@ func checkUnit(root string, u *Suite) []error {
 	}
 	if used["restart"] && (u.Fixture == nil || u.Fixture.Server == "knfsd") {
 		fail("{restart} is used, but dt restarts only a DittoFS fixture's server")
+	}
+	if used["squash"] && (u.Fixture == nil || u.Fixture.Server == "knfsd") {
+		fail("{squash} is used, but dt changes squash only on a DittoFS fixture's share")
 	}
 	inCell := map[string]bool{}
 	for _, s := range u.cellStrings() {

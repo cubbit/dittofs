@@ -1022,3 +1022,32 @@ func TestServerGroupsHoldTheirGIDs(t *testing.T) {
 		t.Errorf("a file root created over AUTH_SYS with gid %d carries gid %d, want %d", gid, got, gid)
 	}
 }
+
+// SetSquash changes the fixture share's export-policy squash mode and the
+// change is readable back through the API.
+func TestServerSetSquash(t *testing.T) {
+	bin := buildDfs(t)
+	t.Setenv("DITTOFS_LOGGING_LEVEL", "error")
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	out := t.TempDir()
+	var w strings.Builder
+	s, err := Start(ctx, registry.Fixture{Profile: "memory", NFS: registry.NFS{Version: "export"}, Squash: "none"}, bin, out, &w)
+	if err != nil {
+		t.Fatalf("Start: %v\n%s", err, w.String())
+	}
+	t.Cleanup(func() { _ = s.Stop() })
+	id := s.shareIDs[strings.TrimPrefix(Share, "/")]
+	for _, mode := range []string{"root", "all", "none"} {
+		if err := s.SetSquash(ctx, mode); err != nil {
+			t.Fatalf("SetSquash(%s): %v", mode, err)
+		}
+		cur, err := s.client.ExportPolicies().Get(ctx, id)
+		if err != nil {
+			t.Fatalf("reading policy after %s: %v", mode, err)
+		}
+		if cur.Spec.Squash != mode {
+			t.Errorf("squash = %q, want %q", cur.Spec.Squash, mode)
+		}
+	}
+}

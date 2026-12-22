@@ -404,3 +404,39 @@ func TestParseQuotedPath(t *testing.T) {
 		t.Fatalf("%+v", p.Steps)
 	}
 }
+
+// Test N of generator 7 is fixed: its tables are frozen with it.
+func TestGeneratorV7IsFrozen(t *testing.T) {
+	want := map[string]string{"smb": "8c985b1acb3f07452abce23274027022a45207bee9b4324455eab7ff11933d66", "nfs": "c7e803559f29ba9952a7a976fe21e358f57b9670ff6e1373f41db4cb5a8c7448"}
+	for proto, pin := range want {
+		h := sha256.New()
+		for round := uint64(1); round <= 2000; round++ {
+			p, err := Generate(proto, 7, round)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.Write([]byte(p.Format()))
+		}
+		if got := hex.EncodeToString(h.Sum(nil)); got != pin {
+			t.Errorf("%s generator 7 changed: hash %s, pinned %s", proto, got, pin)
+		}
+	}
+}
+
+// Test N of generator 8 is fixed: its tables are frozen with it.
+func TestGeneratorV8IsFrozen(t *testing.T) {
+	want := map[string]string{"smb": "6e2ee6e895b968825ec1d25341c0d76ae8f7d8d8076874100d51e3a031837398", "nfs": "5c9c93ee50042511f790b8ac9827bfbdd53f5929f907abb7c9776d6487fd80e4"}
+	for proto, pin := range want {
+		h := sha256.New()
+		for round := uint64(1); round <= 2000; round++ {
+			p, err := Generate(proto, 8, round)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.Write([]byte(p.Format()))
+		}
+		if got := hex.EncodeToString(h.Sum(nil)); got != pin {
+			t.Errorf("%s generator 8 changed: hash %s, pinned %s", proto, got, pin)
+		}
+	}
+}

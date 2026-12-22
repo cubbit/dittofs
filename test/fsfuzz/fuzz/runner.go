@@ -73,12 +73,13 @@ func (c UserCred) validate(name string, allowRoot bool) error {
 
 // Env is everything a run needs from the fixture.
 type Env struct {
-	Proto     string              `json:"proto"`            // smb | nfs
-	Dut       string              `json:"dut"`              // dfs | ref
-	Vers      string              `json:"vers,omitempty"`   // nfs: 3, 4.0 or 4.1
-	Server    string              `json:"server,omitempty"` // nfs --dut dfs: export's server
-	Port      string              `json:"port,omitempty"`   // nfs --dut dfs: its port
-	Export    string              `json:"export,omitempty"` // nfs --dut dfs: its export path
+	Proto     string              `json:"proto"`                // smb | nfs
+	Dut       string              `json:"dut"`                  // dfs | ref
+	Vers      string              `json:"vers,omitempty"`       // nfs: 3, 4.0 or 4.1
+	Server    string              `json:"server,omitempty"`     // nfs --dut dfs: export's server
+	Port      string              `json:"port,omitempty"`       // nfs --dut dfs: its port
+	Export    string              `json:"export,omitempty"`     // nfs --dut dfs: its export path
+	SquashCmd string              `json:"squash_cmd,omitempty"` // nfs --dut dfs: changes the share's squash mode
 	NotRun    string              `json:"not_run,omitempty"`
 	RefRoot   string              `json:"ref_root"` // mountpoint of the reference share
 	DutRoot   string              `json:"dut_root"`
@@ -873,7 +874,18 @@ func (r *Runner) Run(p *Plan) *Result {
 	res := &Result{Plan: p, Dir: dir}
 	start := time.Now()
 	defer func() { res.Duration = time.Since(start) }()
-	if err := r.ensureMount(p.MountOptions); err != nil {
+	var pr *Protocol
+	if envPr, perr := ProtocolFor(r.env.Proto); perr == nil {
+		pr = envPr
+	}
+	squash := false
+	baseOpts := p.MountOptions
+	if pr != nil && r.env.Proto == "nfs" && pr.Effective(p.MountOptions)["squash"] != "none" {
+		squash = true
+		baseOpts = maps.Clone(p.MountOptions)
+		delete(baseOpts, "squash")
+	}
+	if err := r.ensureMount(baseOpts); err != nil {
 		eff := r.effectiveOptions(p.MountOptions)
 		// livenessKnown is false on NFS: its fixture cannot tell an
 		// unreachable server from a refused option, so both stay not run.
@@ -899,7 +911,15 @@ func (r *Runner) Run(p *Plan) *Result {
 			}
 		}
 	}()
-	defer r.cleanup(dir)
+	defer func() {
+		if squash {
+			// Cleanup runs unsquashed as admin, as setup did.
+			if err := r.ensureMount(baseOpts); err != nil {
+				_, _ = fmt.Fprintf(r.log, "restore fixed mount before cleanup: %v\n", err)
+			}
+		}
+		r.cleanup(dir)
+	}()
 	if err := r.setupRound(dir, p.Root); err != nil {
 		res.Err = err
 		return res
@@ -916,6 +936,14 @@ func (r *Runner) Run(p *Plan) *Result {
 			return res
 		}
 		if sr.Diverge != nil && r.ends(res, ts.Step, sr.Diverge) {
+			return res
+		}
+	}
+	if squash {
+		// Like the first NFS mount, a failed squash remount is unknown
+		// liveness and stays not run rather than a Diverge.
+		if err := r.ensureMount(p.MountOptions); err != nil {
+			res.Err = err
 			return res
 		}
 	}
@@ -944,6 +972,12 @@ func (r *Runner) Run(p *Plan) *Result {
 			if rb.Diverge != nil && r.ends(res, s, rb.Diverge) {
 				return res
 			}
+		}
+	}
+	if squash {
+		if err := r.ensureMount(baseOpts); err != nil {
+			res.Err = err
+			return res
 		}
 	}
 	r.sweep(p.Round, dir, cmp, res)
