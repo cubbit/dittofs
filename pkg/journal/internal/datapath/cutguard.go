@@ -2,6 +2,7 @@ package datapath
 
 import (
 	"context"
+	"math"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/durability"
@@ -200,11 +201,13 @@ func (c *Core) heldAs(id core.FileID, p index.Piece) []index.Piece {
 		qEnd := q.Extent.Off + q.Extent.Len
 		for _, h := range c.index.HeldAt(id, q.Record) {
 			lo, hi := max(h.Extent.Off, q.Extent.Off), min(h.Extent.Off+h.Extent.Len, qEnd)
-			if lo >= hi {
+			// lo's offset into q: below q.Extent.Len, which a record's 32-bit offsets hold
+			into := lo - q.Extent.Off
+			if lo >= hi || into < 0 || into > math.MaxUint32 {
 				continue
 			}
 			out = append(out, index.Piece{Extent: core.Extent{Off: lo, Len: hi - lo}, Record: q.Record,
-				Skip: q.Skip + uint32(lo-q.Extent.Off), Version: q.Version, Seq: q.Seq, Tag: q.Tag, Offloaded: h.Offloaded})
+				Skip: q.Skip + uint32(into), Version: q.Version, Seq: q.Seq, Tag: q.Tag, Offloaded: h.Offloaded})
 		}
 	}
 	return out
