@@ -20,10 +20,12 @@ import (
 )
 
 // Bench runs the store's benchmarks against KVs from open: the namespace
-// targets of RFC 7 §12.4 and the offload commit of RFC 6 §11.3. Each reports
+// targets of RFC 7 §12.4, the offload commit of RFC 6 §11.3, and
+// Existence.Versions over a whole file as its refs grow. Each reports
 // p50 and p99 latency, since the targets are percentiles, and the records an
 // operation writes or reads, since the shape that matters is a cost that does
-// not grow with the directory or the file.
+// not grow with the directory or the file, except Versions', which reads the
+// whole file and so must grow only linearly.
 //
 // Directory and file sizes default to 10² and 10⁴. KVSTORE_BENCH_SIZES takes
 // a comma-separated list instead, such as 100,10000,1000000; the larger ones
@@ -51,6 +53,9 @@ func Bench(b *testing.B, open Opener) {
 	}
 	for _, n := range sizes {
 		b.Run(fmt.Sprintf("OffloadCommit/refs=%d", n), func(b *testing.B) { benchOffload(b, open, n) })
+	}
+	for _, n := range sizes {
+		b.Run(fmt.Sprintf("Versions/refs=%d", n), func(b *testing.B) { benchVersions(b, open, n) })
 	}
 }
 
@@ -339,48 +344,101 @@ func benchRename(b *testing.B, open Opener, n int) {
 	l.report(b)
 }
 
-// benchOffload commits blocks of 64 one-MiB chunks into a file that already
-// holds n refs, each block replacing 64 of them: the records a commit writes
+const (
+	benchPer = 64      // the chunks of each block a benchmark commits
+	benchMiB = 1 << 20 // each chunk's bytes
+	// seqAt is where a benchmark block's name or chunk hash carries its
+	// sequence: its low 8 bytes, a big-endian uint64.
+	seqAt = len(entity.BlockName{}) - 8
+)
+
+// commitBlock commits block seq of benchPer chunks into file, its
+// refs from base at version v.
+func (f *bfs) commitBlock(b *testing.B, nsID entity.NamespaceID, file entity.FileID, seq uint64, base int64, v entity.JournalVersion) {
+	ctx := context.Background()
+	var name entity.BlockName
+	binary.BigEndian.PutUint64(name[seqAt:], seq)
+	chunks := make([]metadata.ChunkAt, benchPer)
+	refs := make([]entity.ChunkRef, benchPer)
+	for i := range benchPer {
+		var hash entity.ChunkHash
+		binary.BigEndian.PutUint64(hash[seqAt:], seq*benchPer+uint64(i))
+		chunks[i] = metadata.ChunkAt{Hash: hash, Position: int64(i) * benchMiB, Length: benchMiB}
+		refs[i] = entity.ChunkRef{Offset: base + int64(i)*benchMiB, Length: benchMiB, Chunk: hash, Oldest: v, Newest: v}
+	}
+	if err := f.s.Content().Intend(ctx, nsID, name, metadata.Intent{Domain: metadata.DomainShard}); err != nil {
+		b.Fatal(err)
+	}
+	if _, err := f.s.Content().Commit(ctx, metadata.BlockCommit{Namespace: nsID, Name: name, Size: benchPer * benchMiB, Chunks: chunks,
+		Files: []metadata.FileCommit{{Share: f.share.ID, File: file, Refs: refs}}}); err != nil {
+		b.Fatal(err)
+	}
+}
+
+// benchOffload commits blocks of benchPer chunks into a file that already
+// holds n refs, each block replacing benchPer of them: the records a commit writes
 // must stay constant as the file grows (RFC 6 §11.3).
 func benchOffload(b *testing.B, open Opener, n int) {
 	f := newBenchFS(b, open)
 	h := f.fill(b, f.root, 1)[0]
 	_, file, _ := h.Parse()
-	ctx := context.Background()
 	nsID := shareNamespace(b, f.s, f.share.ID)
-	const per = 64
-	const mib = 1 << 20
 	seq := uint64(0)
-	commit := func(round int, base int64) {
+	commit := func(round uint64, base int64) {
 		seq++
-		var name entity.BlockName
-		binary.BigEndian.PutUint64(name[24:], seq)
-		chunks := make([]metadata.ChunkAt, per)
-		refs := make([]entity.ChunkRef, per)
-		for i := range per {
-			var hash entity.ChunkHash
-			binary.BigEndian.PutUint64(hash[24:], seq*per+uint64(i))
-			chunks[i] = metadata.ChunkAt{Hash: hash, Position: int64(i) * mib, Length: mib}
-			v := entity.VersionOf(uint64(round) + 1)
-			refs[i] = entity.ChunkRef{Offset: base + int64(i)*mib, Length: mib, Chunk: hash, Oldest: v, Newest: v}
-		}
-		if err := f.s.Content().Intend(ctx, nsID, name, metadata.Intent{Domain: metadata.DomainShard}); err != nil {
-			b.Fatal(err)
-		}
-		if _, err := f.s.Content().Commit(ctx, metadata.BlockCommit{Namespace: nsID, Name: name, Size: per * mib, Chunks: chunks,
-			Files: []metadata.FileCommit{{Share: f.share.ID, File: file, Refs: refs}}}); err != nil {
-			b.Fatal(err)
-		}
+		f.commitBlock(b, nsID, file, seq, base, entity.VersionOf(round+1))
 	}
-	for i := 0; i < n; i += per {
-		commit(0, int64(i)*mib)
+	for i := 0; i < n; i += benchPer {
+		commit(0, int64(i)*benchMiB)
 	}
 	var l latencies
 	f.c.Take()
 	b.ResetTimer()
+	round := uint64(0)
 	for i := range b.N {
-		base := int64((i*per)%max(n, per)) * mib
-		timed(&l, func() { commit(i+1, base) })
+		base := int64((i*benchPer)%max(n, benchPer)) * benchMiB
+		round++
+		timed(&l, func() { commit(round, base) })
+	}
+	b.StopTimer()
+	l.report(b)
+	perOp(b, f.c.Take(), b.N)
+}
+
+// benchVersions times Existence.Versions over the whole of a file of n
+// one-MiB refs, rounded up to whole blocks. Versions reads every record over
+// the range, so its cost grows with n by design; the bench is there to show
+// it grows linearly, not quadratically.
+func benchVersions(b *testing.B, open Opener, n int) {
+	f := newBenchFS(b, open)
+	h := f.fill(b, f.root, 1)[0]
+	_, file, _ := h.Parse()
+	ctx := context.Background()
+	nsID := shareNamespace(b, f.s, f.share.ID)
+	blocks := (n + benchPer - 1) / benchPer
+	size := int64(blocks) * benchPer * benchMiB
+	v := entity.VersionOf(1)
+	failed, err := f.s.Existence().Commit(ctx, []metadata.PendingExistence{{Share: f.share.ID, File: file,
+		Ops: []metadata.PendingOp{{Kind: metadata.OpWrite, Version: v, Extent: entity.ExtentOf(0, size)}}}}, nil)
+	if err == nil {
+		err = failed[file]
+	}
+	if err != nil {
+		b.Fatal(err)
+	}
+	for i := range blocks {
+		f.commitBlock(b, nsID, file, uint64(i)+1, int64(i)*benchPer*benchMiB, v)
+	}
+	var l latencies
+	f.c.Take()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		timed(&l, func() {
+			if _, _, _, err := f.s.Existence().Versions(ctx, f.share.ID, file, 0, size); err != nil {
+				b.Fatal(err)
+			}
+		})
 	}
 	b.StopTimer()
 	l.report(b)

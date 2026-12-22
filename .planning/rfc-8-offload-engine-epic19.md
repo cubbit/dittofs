@@ -73,7 +73,7 @@ metadata reconcile drops, file by file, what metadata shows superseded, gating e
 
 ### 1.1 In scope
 
-`kvstore`'s `Census`, `Inspect.Refs`, `Existence.Versions`, the
+`kvstore`'s `Census` and `Inspect.Refs`, `metadata`'s `Existence.Versions`, the
 lost-journal acknowledgement record, the shard's journal identity; the engine's start step 7 reseed and
 reconcile, the late attach's steps 6 and 7, the restart's intent abandonment, one journal per device,
 the reconcile's handle ownership; the fixture controls epic 12 left refusing for this epic.
@@ -427,8 +427,10 @@ pkg/metadata/kvstore/
   blocks.go               T19.5  AbandonShardIntents paged within K
   shards.go, shares.go    T19.6  the shard's journal identity, written at creation
   lifecycle.go            T19.6  Tags' journals, ShareJournals, RecordJournal's rewrite; T19.8 AcknowledgeLoss, LossAcknowledged, ConsumeLossAck, Reinitialised, ClearReinitialised, the marker write
+  kvstoretest/            T19.1, T19.2, T19.6, T19.8  each view's rows over every backend
+pkg/metadata/
   versions.go             T19.9  Existence.Versions
-  kvstoretest/            T19.1, T19.2, T19.6, T19.8, T19.9  each view's rows over every backend
+  metadatatest/           T19.9  Existence.Versions' rows over every backend
 pkg/engine/
   deps.go                 T19.3  Refs, Handle.MarkOffloaded; T19.6 Lifecycle.ShareJournals; T19.8 Lifecycle's four acknowledgement calls, `LossAcknowledged`, `ConsumeLossAck`, `Reinitialised` and `ClearReinitialised`; T19.10 Handle.DropOlder, Journal.Reconciled
   reseed.go               T19.3  the reseed walk; T19.4 the asked-first queue and the gates
@@ -740,17 +742,17 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
 - **Track:** C. **Depends on:** none.
 - **Covers:** R4.
 - **Deliverables:** `func (e Existence) Versions(ctx context.Context, share entity.ShareID, file
-  entity.FileID, off, n int64) (runs []entity.VersionRun, size int64, applied entity.JournalVersion, err error)` in `kvstore`, with
+  entity.FileID, off, n int64) (runs []entity.VersionRun, size int64, applied entity.JournalVersion, err error)` in `metadata`, with
   `entity.VersionRun` as RFC 6 §10.1 writes it, a second fold over the scan `Covering` already makes
   of refs, overwrite records, holes and unfinished removals, reporting the highest version per run
-  instead of masking, and its `kvstoretest` rows. Consumed by T19.10.
+  instead of masking, and its `metadatatest` rows. Consumed by T19.10.
 - **Acceptance criteria:**
   - Each run reports the highest of its overwrite record, the covering live ref's `newest`, a committed
     hole, a removal not done and the removal floor; a file with no `File` record and no removal not done is `ErrStale` (RFC 6 §10.1).
   - Of a file with a `File` record, a read at or past its size, or of no bytes, answers no runs, with the size
     and `applied` (RFC 6 §10.1).
 - **Tests:** in `metadatatest`, one table row per source of a version (catches a source left out, R4),
-  two of them where two sources overlap and the higher wins (catches a source that shadows a higher
+  three of them where two sources overlap and the higher wins (catches a source that shadows a higher
   one, R4); a read at the size, answering no runs but the size and `applied` (catches a run past the
   size, R4), and one of no bytes (catches the size or `applied` dropped when nothing is read, R4); a
   released file answering `ErrStale` once its release is done and again once pruned (catches a done

@@ -1098,9 +1098,6 @@ linters:
       - path: "(^|/)\\Qpkg/metadata/metadatatest/active.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif got, k := binary.Uvarint(b[p : p+cl]); k != cl || int(got) != n {\\E\\s*$"
-      - path: "(^|/)\\Qpkg/metadata/metadatatest/bench.go\\E$"
-        linters: [gosec]
-        source: "^\\s*\\Qv := entity.VersionOf(uint64(round) + 1)\\E\\s*$"
       - path: "(^|/)\\Qpkg/metadata/metadatatest/fuzz.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qif f.Nlink != uint32(n.links) {\\E\\s*$"
