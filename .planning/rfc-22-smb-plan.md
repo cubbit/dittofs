@@ -155,7 +155,7 @@ built where they are adapter code, and tested only once a second node exists. Wi
 ### 1.2 How the plan is organised
 
 Epic 1 fixes what several epics of SMB share before any is built: the request state handlers read,
-the handler set and its tables, and the callbacks value.
+the handler set and its table, and the callbacks value.
 Epic 2 builds what the tests stand on: the SMB handler harness on `memory.New` and
 `vfstest.Faults` and golden files cut from Samba captures, over the runner, the `tshark` cut script and
 the import test's last two rules that RFC 21's plan's epic 2 builds. Twelve
@@ -170,18 +170,18 @@ failures and runs the end-to-end, Windows and benchmark rows.
 - **`smb/protocol`'s request state** (RFC 20 §4.7's `Request.State`, §4.9's `Caps`): the session,
   the tree, `Caps`, the session's `FileId` table and the chain's current open, as handlers read
   them, with stub bodies. Every handler epic, on three tracks, reads it.
-- **`smb/ops`' handler set and tables** (RFC 20 §4.7, §4.8, §2.5): `Handlers`, holding
-  `Deps.VFS`; the one operation table for every dialect, built from one row file per command;
-  and the `ioctl/` table its `IOCTL` row dispatches to by control code, which five epics fill. Both
-  empty. RFC 20's epic 6 keeps its empty table in `smb.go`; this subtask moves it here.
+- **`smb/ops`' handler set and table** (RFC 20 §4.7, §4.8, §2.5): `Handlers`, holding
+  `Deps.VFS`; the one operation table for every dialect, one `core.Row` line per operation;
+  empty. RFC 20's epic 6 keeps its empty table in `smb.go`; this subtask moves it here. Epic 3 adds
+  `ioctl/`, the table the `IOCTL` row dispatches to by control code, with the first control code;
+  five epics fill it.
 - **`smb/callbacks.go`'s per-client value** (RFC 20 §3.3, RFC 17 §3.2), implementing
   `vfs.Callbacks`, which epic 5 registers at `Connect` and epics 9 and 11 fill.
 - **A test with every new package.** `lint-repo`'s `test/new-package-tests.sh` fails a new
   directory with no `_test.go`; each package epic 1 creates lands with a test that can fail
   (rule 10).
 
-`smb/protocol` and `smb/wire` are created by RFC 20's epic 6 (T6.1, T6.3). If T6.3 has not landed
-when epic 1 starts, epic 1 creates `smb/protocol` and T6.3 adds its router to it.
+`smb/protocol` and `smb/wire` are created by RFC 20's epic 6 (T6.1, T6.3); epic 1 adds to them.
 
 ### 1.4 What epic 2 must deliver
 
@@ -370,9 +370,9 @@ rows of RFC 20's deferral ledger.
 
 | # | Epic | Content | Subtasks | Man-days | Track | Blocks |
 | --- | --- | --- | --- | --- | --- | --- |
-| E1 ⛔ | SMB surface | `smb/protocol`'s request state; `smb/ops`' handler set, table and `ioctl/` table; the callbacks value | 3 | 3 | team | all |
+| E1 ⛔ | SMB surface | `smb/protocol`'s request state; `smb/ops`' handler set and table; the callbacks value | 3 | 3 | team | all |
 | E2 ⛔ | Test foundations | the SMB handler harness on `memory.New` and `vfstest.Faults`; golden files cut from Samba captures (the import test's call-site and file-size rules are RFC 21's plan's E2); the service's halves of A3 and A7, plan gap 23 and the stream's name of plan gap 25 (the service's other stream work is deferred, §6.5), and open state's half of A6 | 4 | 7.75 | team; T2.4 and T2.5 in B | E3 to E14, but T2.4, beside E3, only T6.1, T8.1 and T8.5, and T2.5, after S2b, only the rows of plan gaps 23 and 25 |
-| E3 | Negotiation and the connection's stages | `NEGOTIATE`, `Caps`, signing, encryption, preauthentication, credits, the message-ID window, `HoldCodec`, the error table and its totality test, `ECHO`, `CANCEL` | 9 | 24 | A | E5; S4 |
+| E3 | Negotiation and the connection's stages | `NEGOTIATE`, `Caps`, signing, encryption, preauthentication, credits, the message-ID window, `HoldCodec`, the error table and its totality test, the `ioctl/` table, `ECHO`, `CANCEL` | 9 | 24 | A | E5; S4 |
 | E4 | Authentication mechanisms | `gss`: `Exchanges`, NTLM, Kerberos, SPNEGO, `Identity`, `gsstest` (the Kerberos side is RFC 21's plan's E13) | 6 | 17.5 | B | E5; S4 |
 | E5 🔀 | Sessions | `SESSION_SETUP`, `LOGOFF`, the session registry, the client record, re-authentication, expiry, multichannel, `PreviousSessionId`, the scripted client | 8 | 15 | A | E9; E14 (partly); S4 |
 | E6 | Trees, IPC$ and the RPC services | `TREE_CONNECT`, share flags, keyless confinement, DCE/RPC, named pipes, srvsvc, wkssvc, lsarpc | 5 | 18.5 | B | E9, E11 and S4 (partly); E16 |
@@ -472,7 +472,7 @@ How they join RFC 20's plan: S1 follows its S1, S2 its S2 and T6.1, S3 is its S3
 holds its S4 and its epic 7.
 
 - **S1 SMB surface frozen** (after E1, which starts at RFC 20's S1, when `core`'s §4.7 surface and
-  `Bind`'s body exist). The request state, the handler set and its tables and the callbacks value
+  `Bind`'s body exist). The request state, the handler set and its table and the callbacks value
   compile with stub bodies. Unblocks E2.
 - **S2 SMB test foundations in CI** (after E2 but T2.4 and T2.5, which run beside E3 and after S2b
   (§3.4); E2 needs RFC
@@ -632,7 +632,7 @@ internal/adapter/
     wire/                     RFC 20's E6: NetBIOS framer, header, codec generator and runtime
       transform.go            E3
       names.go                E8: RFC 22 Appendix B's mapping
-    protocol/                 RFC 20's E6: Router; E1: State, Session, Tree, FileIds, Caps
+    protocol/                 RFC 20's E6: Router; E1: State, Session, Tree, FileIDs, Caps
       security.go             E3: signing, encryption, preauthentication
       credits.go              E3: Flow
       window.go               E3: Replay, the message-ID window
@@ -640,8 +640,8 @@ internal/adapter/
       sessions.go             E5: the session registry
     ops/                      E1: Handlers and the table; <cmd>.go per command, in its epic
       codec_gen.go            generated from the commands' tagged structs; each command's epic regenerates it
-      errors.go               E3: RFC 22 §16.5's table
-      ioctl/                  E1 table; one file per control code: E3, E5, E6, E8, E13
+      errors.go               E1: the table smb.go builds; E3: RFC 22 §16.5's rows
+      ioctl/                  E3 table; one file per control code: E3, E5, E6, E8, E13
     dcerpc/                   E6: NDR, PDUs, interfaces by opnum; imports no SMB package
       srvsvc/  wkssvc/  lsarpc/                E6
 test/
@@ -688,8 +688,12 @@ func (h *Handlers) Create(
 	if err != nil {
 		return CreateResponse{}, err // the error table answers it (RFC 22 §16.5), never the handler
 	}
+	id, err := st.Files.Add(res.Ref) // the volatile half in the session's table (T7.2)
+	if err != nil {
+		return CreateResponse{}, err // the body closes the open it cannot name
+	}
 	return CreateResponse{
-		FileId: st.Files.Add(res.Ref), File: res.File, // the volatile half in the session's table (T7.2)
+		Persistent: id.Persistent, Volatile: id.Volatile, File: res.File,
 		Grant: res.Grant, MaximalAccess: res.MaximalAccess, // as the service answered them; MxAc by A3
 	}, nil
 }
@@ -713,12 +717,12 @@ What several epics on different tracks read or fill before any of them is built,
 At the end the branch builds, every new package has a test that can fail, and S1 holds.
 
 RFC sections: RFC 20 §4.7's `Request.State`, §4.8 (one table for every dialect), §4.9's `Caps`,
-§3.3's callbacks value, §2.5's `ops/` and `ioctl/`.
+§3.3's callbacks value, §2.5's `ops/`.
 
 - T1.1 `smb/protocol`'s request state: the session, the tree, `Caps`, the session's `FileId` table
   and the chain's current open, as handlers read them through `r.State`.
-- T1.2 `smb/ops`: `Handlers` holding the service, the table for every dialect assembled from row
-  files, and the `ioctl/` table the `IOCTL` row dispatches to; RFC 20's empty table moved here.
+- T1.2 `smb/ops`: `Handlers` holding the service, the table for every dialect, one `core.Row` line
+  per operation; RFC 20's empty table moved here.
 - T1.3 `smb/callbacks.go`: the per-client value implementing `vfs.Callbacks`, `RecallAny` nil as
   RFC 17 §3.2 has it for SMB.
 
@@ -810,7 +814,7 @@ goes through. Stages are tested without a socket from S2; their loopback rows ru
 RFC sections: §3.1, §3.2, §3.3's credits and pending ceiling, §4.1's signing and encryption rules,
 §16.5's table, chain paragraph, `core`'s refusals and the roles a drain serves; Appendix F's
 `VALIDATE_NEGOTIATE_INFO`; Appendix G's `NEGOTIATE`, `ECHO` and `CANCEL`; RFC 20 §4.5, §4.7's
-`Security`, `Flow`, `Replay` and `HoldCodec`, §5.5, §7.3.
+`Security`, `Flow`, `Replay` and `HoldCodec`, §5.5, §7.3, and §2.5's `ioctl/`.
 
 - T3.1 `NEGOTIATE`'s tagged structs: request, response and negotiate contexts (preauthentication,
   encryption, signing, netname read and not checked; compression, RDMA and transport capabilities
@@ -836,7 +840,8 @@ RFC sections: §3.1, §3.2, §3.3's credits and pending ceiling, §4.1's signing
   counted from the record's start.
 - T3.5 Preauthentication integrity: SHA-512 per connection and per session over `NEGOTIATE` and
   `SESSION_SETUP`; the `IOCTL` command's request and response codec, and `VALIDATE_NEGOTIATE_INFO`
-  for 3.0 and 3.0.2, the first `ioctl/` row.
+  for 3.0 and 3.0.2, the first `ioctl/` row, with the `ioctl/` table the `IOCTL` row dispatches to
+  by control code.
 - T3.6 `Flow` and `Replay`: credits as RFC 22 §3.3 states them (a target of 512 counting what
   withheld interims still owe, grants for synchronous, interim and final responses, at least one,
   never zero, never revoked, one credit per 64 KiB), as a state machine with property tests; SMB's

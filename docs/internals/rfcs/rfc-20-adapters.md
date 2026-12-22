@@ -892,7 +892,7 @@ type smbCallbacks struct {
 	sessions *protocol.Table // this node's sessions: each one's current principal, which re-authentication replaces, its channels' writers, its pending requests
 }
 
-func (c *smbCallbacks) RecallGrant(ctx context.Context, s vfs.SessionRef, openers []vfs.Principal, g vfs.CachingGrant, to vfs.GrantKind) (bool, error) {
+func (c *smbCallbacks) RecallGrant(ctx context.Context, s vfs.SessionRef, openers []vfs.Principal, g vfs.CachingGrant, h vfs.Handle, to vfs.GrantKind) (bool, error) {
 	if s == (vfs.SessionRef{}) {
 		sess, ok := c.sessions.SignedInAs(c.client, openers) // every open is disconnected: a session of the client signed in now as an opener
 		if !ok {
