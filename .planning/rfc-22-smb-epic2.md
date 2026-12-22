@@ -7,10 +7,11 @@
 **Track:** the team; T2.4 and T2.5 in B.
 **Epic 2 estimate: 4 subtasks, 7.75 man-days.**
 **Depends on:** sync point **S1, SMB surface frozen** (E1: the request state T2.1 builds);
-RFC 20's sync point S2 and its T6.1, both already on `develop`; for T2.5 only, **S2b**.
+RFC 20's sync point S2 and its T6.1, both already on `develop`; for T2.5 only, **S2b**. This
+document merges after #8653, the pull request behind S2b.
 **Blocks:** E3, E4, E6, E7, E12, E13 and E14 through **S2, SMB test foundations in CI** (T2.1
-and T2.2); T6.1, T8.1 and T8.5 (T2.4); the directory rows of E7, E8 and E9 (T2.5); their stream rows also wait for
-the store's named streams (§9, point 3).
+and T2.2); T6.1, T8.1 and T8.5 (T2.4); T9.2's directory row (T2.5). The stream rows of T7.5,
+T8.4, T8.5 and T8.8 wait for T2.5 and for the store's named streams (§9, point 3).
 
 ---
 
@@ -24,10 +25,11 @@ rely on it.
 
 - a handler test runs golden SMB2 request bytes through its row against `memory.New`, compares
   the reply bytes, and fails on a second mutating call;
-- `test/pcap-corpus/smb` holds Samba's captures and the golden files cut from them;
+- `test/pcap-corpus/smb` holds Samba's captures, and the golden files cut from them are in
+  `internal/adapter/smb/wire/testdata/golden/`;
 - a name an NFS call gives on a `windows` share is stored in the spelling SMB shows;
 - open state refuses a rename through a named stream's open, and, once S2b lands, a directory
-  is granted no caching grant and an open can name a stream.
+  is granted no caching grant and an open naming a stream is never answered with the file.
 
 ### 1.1 In scope
 
@@ -40,13 +42,14 @@ state's refusal of a stream's rename; the tests the maximal-access rules still l
 
 - The handler runner, the record of mutating calls with each call's reference and answer, the
   capture cut script and the import test's entry call sites and file sizes: built by RFC 21's
-  epic 2, already on `develop` and reused as they are.
+  epic 2, already on `develop` and reused. The one change here is that the runner's reply carries
+  the row's role (D2).
 - The SMB2 header codec and its fuzz target: RFC 20's epic 6.
 - The request state, handler set and operation table: E1.
 - The scripted SMB client: E5.
 - What SMB shows of a name (RFC 22 §12.3) and what it answers to a stream's rename or delete:
   E8 (T8.1, T8.5); `TREE_CONNECT`'s `MaximalAccess`: E6 (T6.1).
-- The RFC text behind S2b: a documentation pull request, not this epic.
+- The RFC text behind S2b: #8653, not this epic.
 
 ### 1.3 Names used here
 
@@ -59,7 +62,7 @@ state's refusal of a stream's rename; the tests the maximal-access rules still l
   **E12**, security descriptors; **E13**, control codes; **E14**, wire tests against Samba.
 - **S1**, SMB surface frozen: E1's exported symbols no longer change.
 - **S2**, SMB test foundations in CI: the harness runs a row on `memory.New`, the golden files
-  load from the corpus, and the import test reports its seeded violations. **S2b**, the stream
+  cut from the corpus load, and the import test reports its seeded violations. **S2b**, the stream
   and directory RFC changes: the RFCs say a directory is granted no caching grant and
   `OpenRequest` carries a stream's name.
 - **S9**, RFC 22's invariant that SMB keeps nothing durable but the `Adapter` bytes.
@@ -160,16 +163,16 @@ state's refusal of a stream's rename; the tests the maximal-access rules still l
 | Rule | Subtasks | How |
 | --- | --- | --- |
 | 1 Unit tests | all | every requirement has a test that can fail; service behaviour on `memory.New` or `pkg/openstate` |
-| 2 Fuzz | none | no decoder is added: the harness reads bytes through `smb/wire`, already fuzzed; the spelling maps a name already validated, and its totality is a table test (T2.4) |
+| 2 Fuzz | T2.4 | no decoder is added: the harness reads bytes through `smb/wire`, already fuzzed; the spelling runs on the raw name, before `entity.ValidateName`, so T2.4 runs `FuzzNames` on a `windows` share too; its totality is a table test |
 | 3 Observability | none | no metric, span or log key is added |
-| 4 Leaks and allocations | T2.1 | the runner's `CheckLeaks` covers every harness test; the spelling allocates only for a name that needs it, held by a benchmark-free test on a plain name (T2.4) |
+| 4 Leaks and allocations | T2.1, T2.4 | the runner's `CheckLeaks` covers every harness test; the spelling allocates only for a name that needs it, held by a `TestAllocs` test on a lowercase name on a `windows` share (T2.4) |
 | 5 Known failures | none | no red suite is registered; every test lands green with its subtask |
 | 6 v2 ignores v1 | T2.1, T2.2 | nothing is taken from the first adapter; the captures are of Samba, never of it |
 | 7 Real dependencies | T2.1, T2.2 | the real filesystem over memory stores; Samba's own bytes, never vectors the codec under test made |
 | 8 Translate, never decide | T2.1, T2.4 | the harness enforces the one-call rule; the spelling and the refusals are the service's, never an adapter's |
-| 9 Comments | T2.4, T2.5 | the `decision:` marker of D4 at its site; the `NamesWindows` and `reservedDevice` comments rewritten |
+| 9 Comments | T2.4, T2.5 | the `decision:` marker of D4 at its site; the `NamesWindows` and `ReservedDevice` comments rewritten |
 | 10 A test must be able to fail | all | each subtask names the change its tests catch |
-| 11 Exports | T2.1 | `smbharness` exports only what a handler test calls |
+| 11 Exports | T2.1, T2.4 | `smbharness` exports only what a handler test calls; `entity.ReservedDevice` is called by `internal/vfs` |
 | 12 Declares what it creates | T2.1 | the harness lands with a row the test declares; no `ops/` row is added |
 | 13 Nothing deferred is lost | T2.4, T2.5 | §9 names what is left and who brings it back |
 
@@ -183,7 +186,7 @@ the epic adds only the tests it lacks.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R1 | A handler is tested against `memory.New`, errors through `vfstest`'s fault wrapper | invariant | RFC 20 §7.2 | T2.1 |
-| R2 | The encoded reply is the expected bytes, for a success and for each injected error | invariant | §7.2 | T2.1 |
+| R2 | The encoded reply is the expected bytes or golden fields, for a success and for each injected error | invariant | §7.2 | T2.1 |
 | R3 | The state the service holds afterwards is what the request asked for, and unchanged where it should have changed nothing | invariant | §7.2 | T2.1 |
 | R4 | A test fails when a request leaves more than one mutating call in the record | invariant | §4.3, §7.2 | T2.1 |
 | R5 | A call outside that rule is exempted by the request's context, never by its operation; read-only calls are not asserted | invariant | §4.3, §7.2 | T2.1 |
@@ -206,7 +209,7 @@ the epic adds only the tests it lacks.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R14 | A maximal request is granted `G`, and refused `ErrAccess` when `G` is empty or a right asked by name is outside it | MUST (kept) | RFC 19 §3.4 | T2.4 |
-| R15 | An open's grant counts privilege only on a backup or restore intent; a `MaximalAccess` answer never does | invariant (kept) | §3.5, RFC 17 §3.0 | T2.4 |
+| R15 | For a call that does not state `PrivilegeOnEveryCall`, an open's grant counts privilege only on a backup or restore intent; a `MaximalAccess` answer never does | invariant (kept) | §3.5, RFC 17 §3.0 | T2.4 |
 | R16 | A rename through a named stream's open is `ErrInvalid` when the open holds delete access, and nothing is renamed; without it, `ErrAccess` from the service's check of the grant | invariant | RFC 14 §9.4, RFC 22 §12.1 | T2.4 (open state half; §9, point 3) |
 | R17 | `renameAt` refuses such a rename before it looks up either name | invariant | RFC 17 §5.4 | with the store's streams (§9, point 3) |
 
@@ -215,7 +218,7 @@ the epic adds only the tests it lacks.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R18 | The service asks open state for no caching grant on a directory, so its open is granted none and records no key | MUST | RFC 14 §2.4 (§9, point 2), RFC 22 §6.2 | T2.5 |
-| R19 | An open naming a stream reaches open state with it, and is never answered with the file itself | invariant | RFC 17 §3.0 (§9, point 3), RFC 22 §12.1, RFC 14 §11.3 | T2.5 |
+| R19 | An open naming a stream is never answered with the file itself | invariant | RFC 17 §3.0 (§9, point 3), RFC 22 §12.1, RFC 14 §11.3 | T2.5 |
 
 ## 4. Decisions this epic takes
 
@@ -237,8 +240,12 @@ the epic adds only the tests it lacks.
 - **D4, the spelling lives in `internal/vfs`.** It runs on the name a `Call` carries, before the
   metadata store's `entity.ValidateName`, which takes no protocol and never rewrites a name. The
   device check runs there too, on the NFS name before the spelling, or `CON.` would be stored as
-  `CON` U+F029. A `decision:` marker at the site names RFC 7 §3.8 and what would overturn it: NFS
-  clients found to need the bytes they wrote, served by the `posix` rule.
+  `CON` U+F029; it uses `entity`'s device list, which T2.4 exports as `ReservedDevice`, so there
+  is one copy. `.` and `..` are never spelled. A name is spelled once, on entry to each operation
+  that takes one, so the store, open state's record of a rename, the change events and the name
+  an open records all hold the same spelling. A `decision:` marker at the site names RFC 7 §3.8
+  and what would overturn it: NFS clients found to need the bytes they wrote, served by the
+  `posix` rule.
 
 ## 5. Target tree
 
@@ -249,10 +256,10 @@ internal/adapter/adaptertest/
 test/pcap-corpus/
   README.md                      T2.2  SMB captures: signed, not encrypted
   smb-record.sh                  T2.2  records Samba per command area
-  smb/<area>/                    T2.2  capture, CAPTURE.md, golden .hex files
-internal/adapter/smb/wire/       T2.2  test that every golden file decodes
-internal/vfs/                    T2.4  private-use spelling at every name; T2.5 no grant on a directory, stream in Open
-pkg/metadata/entity/names.go     T2.4  device names, comments
+  smb/<area>/                    T2.2  capture, skeleton, CAPTURE.md
+internal/adapter/smb/wire/       T2.2  testdata/golden/samba-<area>-*.hex; test that every one decodes
+internal/vfs/                    T2.4  private-use spelling at every name; T2.5 no grant on a directory, stream opens refused
+pkg/metadata/entity/names.go     T2.4  device names, ReservedDevice exported, comments
 pkg/openstate/                   T2.4  refusal of a stream's rename
 pkg/vfs/open.go                  T2.5  stream name in OpenRequest
 ```
@@ -273,13 +280,20 @@ pkg/vfs/open.go                  T2.5  stream name in OpenRequest
 - **Acceptance criteria:**
   - A row on `memory.New` answers its golden reply; an injected `vfs` error answers the status the
     table maps it to.
+  - The reply's bytes are compared except the fields a captured reply and `memory.New` cannot
+    share (the signature, the `FileId`, the times, the session ID), each named by the test that
+    leaves it out; a wrong byte in any other field fails.
+  - The state `memory.New` holds afterwards is what the request asked for, and unchanged after a
+    refused request.
   - A second mutating call, a wrong reply byte, a `FreeState` with no revoked answer before it, a
     `Connect` on a leg that does not complete the setup and a `Find` in a `READ` each fail.
   - A session setup's `SignIn` and `Connect`, and one `Find` per SID before one `SetACL`, pass.
   - The role of a row that computes it from the request is reported.
 - **Tests:** the harness's own tests over rows the test declares: a wrong byte (catches a harness
-  that compares nothing), a second call and each exemption misapplied through the SMB request
-  (catches a request whose expectation is dropped on the way to the runner), a
+  that compares nothing), a wrong byte beside an excluded field (catches an exclusion that hides
+  more than its field), the state after a success and after a refused request (catches a right
+  reply over a wrong or unwanted change), a second call and each exemption misapplied through the
+  SMB request (catches a request whose expectation is dropped on the way to the runner), a
   success and an injected error (catches a status taken from somewhere else than the table), a
   `Role` that differs by argument (catches a role read from the row, not the request). The double
   is `vfstest.Faults`, for an error the service answers (kind 3, fault injection).
@@ -296,16 +310,19 @@ pkg/vfs/open.go                  T2.5  stream name in OpenRequest
   each area of D3 from the fixture's Samba member; per area `reference.pcap`, its skeleton and
   `CAPTURE.md` as the corpus README lays out, and a
   README line saying the SMB captures are signed and never encrypted; golden `.hex` files cut with
-  `cut-golden.sh`'s `smb2` framing; a test that decodes every golden file's header with `smb/wire`.
+  `cut-golden.sh`'s `smb2` framing into `internal/adapter/smb/wire/testdata/golden/`, named
+  `samba-<area>-*.hex`; a test that decodes the header of every
+  `samba-*.hex` file with `smb/wire`.
 - **Acceptance criteria:**
   - Every area of D3 has a capture, a recipe and at least one request and reply golden file, or its
     `CAPTURE.md` names what could not be recorded.
   - Each `.hex` header names its capture, frame and `tshark` command.
   - The script refuses to run on a host not marked throwaway.
-  - The test fails on a golden file that is not an SMB2 message.
+  - The test fails on a `samba-*.hex` file that is not an SMB2 message, on an empty set of them,
+    and on an area of D3 with none, unless the test lists that area as not recorded.
 - **Tests:** the golden-file decode test (catches a file cut with the wrong framing, or from
-  another protocol). The recording itself needs a domain controller and root and runs in no suite;
-  its files are committed. No test double.
+  another protocol, and an area or the whole set left uncut). The recording itself needs a domain
+  controller and root and runs in no suite; its files are committed. No test double.
 - **Rules:** rule 2: the captures seed the fuzz targets of the epics that decode them. Rule 7:
   Samba's bytes.
 
@@ -315,51 +332,66 @@ pkg/vfs/open.go                  T2.5  stream name in OpenRequest
 
 - **Track:** B. **Depends on:** none.
 - **Covers:** R7, R8, R9, R10, R11, R12, R13, R14, R15, R16.
-- **Deliverables:** the private-use spelling in `internal/vfs` at every name looked up or stored
-  (D4), for calls stating `SpellsReservedNames`; `reservedDevice` with the added names and
-  trailing spaces, and the `NamesWindows` comment and `names_test.go` with it; open state's
-  `CheckChange` refusing a rename through a named stream's open with `ErrInvalid`; the
-  maximal-access tests not on `develop` yet (`opens_test.go` covers a delete-on-close open
-  asking a right outside `G` and a backup open's `MaximalAccess`, `capabilities_test.go` a
-  privileged admin's `Root`; the empty `G` is missing).
+- **Deliverables:** the private-use spelling in `internal/vfs`, applied once on entry to each
+  operation that takes a name: lookup, create, link, unlink, rmdir, rename (source and target) and
+  open by name (D4), for calls stating `SpellsReservedNames`; `reservedDevice`, exported as
+  `ReservedDevice`, with the added names and trailing spaces, compared without a copy of the name,
+  and the `NamesWindows` comment and `names_test.go` with it; open state's `CheckChange` refusing
+  a rename through a named stream's open with `ErrInvalid`; the maximal-access tests not on
+  `develop` yet (`opens_test.go` covers a delete-on-close open asking a right outside `G` and a
+  backup open's `MaximalAccess`, `capabilities_test.go` a privileged admin's `Root`; the empty `G`
+  is missing).
 - **Acceptance criteria:**
   - On a `windows` share an NFS create of `a:b` lists as `a` U+F022 `b`; `a..` is stored with both
     dots spelled; both spellings find one entry, and creating one beside the other is `ErrExist`.
   - An SMB create of `a:b` is `ErrInvalid`; `CON`, `CON.`, `CON .txt`, `CONIN$` and `LPT¹` are
     `ErrInvalid` from both protocols.
-  - A lookup of `..` from NFS finds the parent; a `posix` share stores every name unchanged.
+  - A lookup of `..` from NFS finds the parent; `.` and `..` are never spelled, and a create,
+    link or rename to either is `ErrInvalid`; a `posix` share stores every name unchanged.
+  - A link, unlink, rmdir, rename and open by name from NFS of a name holding a reserved
+    character reach the entry stored in its spelling; an SMB open of a file that NFS then renames
+    to such a name still removes it by delete on close.
+  - U+F022 given by NFS and by SMB is stored and listed as itself.
+  - 254 `x` and a `:` from NFS, 255 bytes given and 257 stored, is refused `ErrNameTooLong`.
   - A rename through a named stream's open holding delete access is `ErrInvalid` and nothing
     moves.
   - A maximal open with `G` empty, or naming a right outside `G`, is `ErrAccess`; an admin's
-    maximal open with no backup intent, the DACL granting `READ`, is granted `READ` alone.
+    maximal open from SMB with no backup intent, the DACL granting `READ`, is granted `READ` alone.
 - **Tests:** on `memory.New`, the RFC 7 §3.8 row from NFS and SMB callers (catches a spelling
   before `..` is resolved, one at create but not lookup or rename target, and a device check after
-  the spelling); `names_test.go` over every added device name (catches `CON .txt` accepted);
-  a table test over every reserved character and trailing run (catches one left unspelled) and an
-  allocation test on a plain name (catches a copy made for every name); in
-  `pkg/openstate`, RFC 14's L36 rename step (catches a stream's rename taken as its base file's);
-  in `internal/vfs`, the two maximal refusals and the unprivileged, privileged and no-intent
-  maximal opens (catches a grant computed with privilege that no backup intent asked for). No
-  test double.
+  the spelling); `names_test.go` over every added device name (catches `CON .txt` accepted); a
+  table test over every reserved character and trailing run (catches one left unspelled) and an
+  allocation test named `TestAllocs…`, as `unit/vfs-allocs` runs only those, on a lowercase name
+  on a `windows` share (catches a copy made for every name; an uppercase name would hide the one
+  `strings.ToUpper` makes); `FuzzNames` on a `windows` share too, expecting the stored spelling
+  (catches an invalid byte turned into a valid one); each of link, unlink, rmdir, rename and open
+  by name, and the delete on close after an NFS rename (catches a name spelled at the store call
+  alone); in `pkg/openstate`, RFC 14's L36 rename step (catches a stream's rename taken as its
+  base file's); in `internal/vfs`, the two maximal refusals and the unprivileged, privileged and
+  no-intent maximal opens (catches a grant computed with privilege that no backup intent asked
+  for). No test double.
 - **Rules:** rule 8: the service decides, never an adapter. Rule 9: D4's `decision:` marker.
 
 ### T2.5 Directory grants and stream opens
 
 **Subtask T2.5 estimate: 1 man-days.**
 
-- **Track:** B. **Depends on:** T2.4 and S2b.
+- **Track:** B. **Depends on:** S2b.
 - **Covers:** R18, R19.
 - **Deliverables:** the service asks open state for no caching grant on a directory; `pkg/vfs`'s
-  `OpenRequest` carries a stream's name, which `memory.New` passes to open state.
+  `OpenRequest` carries a stream's name, and the service refuses an open that names one with
+  `ErrInvalid`, before it creates or truncates anything. Open state takes a stream's `FileID`, and
+  the store has no way to look one up yet.
 - **Acceptance criteria:**
   - A caching grant asked on a directory is granted none, and no key is recorded.
-  - An open naming a stream the file lacks is never answered with the base file.
-- **Tests:** on `memory.New`, each criterion (catch a stream name dropped on the way to open
-  state, a grant or a key given to a directory). No test double.
-- **Left out:** the service's half of R16, and R17. Both need an open of a named stream, and the
-  store neither lists nor creates one. They come back with the store's streams (§9, point 3;
-  RFC 22's plan, §6.5): `renameAt` refusing before either name lookup, and
-  `SetAttr` and `Rename` through a stream's open.
+  - An open naming a stream is `ErrInvalid`, never answered with the base file, and creates and
+    truncates nothing.
+- **Tests:** on `memory.New`, each criterion (catch a stream name ignored, a refusal that comes
+  after the create or the truncate, a grant or a key given to a directory). No test double.
+- **Left out:** passing the stream to open state, the service's half of R16, and R17. All need an
+  open of a named stream, and the store neither lists nor creates one. They come back with the
+  store's streams (§9, point 3; the row #8653 adds to RFC 22's plan, §6.5): `renameAt` refusing
+  before either name lookup, and `SetAttr` and `Rename` through a stream's open.
 
 ## 7. Order of work
 
@@ -368,8 +400,8 @@ flowchart LR
   s1(["S1 surface frozen"]) --> t21["T2.1 harness"]
   t22["T2.2 captures"] --> s2(["S2 foundations in CI"])
   t21 --> s2
-  t24["T2.4 amendments"] --> t25["T2.5 directory and stream"]
-  s2b(["S2b RFC changes"]) --> t25
+  t24["T2.4 amendments"]
+  s2b(["S2b RFC changes"]) --> t25["T2.5 directory and stream"]
   classDef t fill:none,stroke:#4f7cff,stroke-width:2px
   class t21,t22,t24,t25 t
   classDef c fill:none,stroke:#999,stroke-width:2px
@@ -385,23 +417,33 @@ Only a suggestion: the owner groups subtasks as they see fit.
 | 1 | T2.2 | 2 | nothing | the corpus and its decode test, no product code |
 | 2 | T2.1 | 2 | E1 | the harness, unblocking every handler epic |
 | 3 | T2.4 | 2.75 | nothing | the service's behaviour, on its own review |
-| 4 | T2.5 | 1 | PR 3 and S2b | waits for the RFC text |
+| 4 | T2.5 | 1 | S2b | waits for the RFC text |
 
 ## 9. Open points
 
-1. **Where SMB's harness lives.** RFC 20 §2.5's layout named only NFS's handler harness. The
-   documentation pull request behind S2b names `smbharness/` beside it; pending until it merges.
+1. **Where SMB's harness lives.** RFC 20 §2.5's layout named only NFS's handler harness. #8653,
+   the documentation pull request behind S2b, names `smbharness/` beside it; pending until it
+   merges.
 2. **A lease on a directory.** RFC 22 §6.2 grants a lease request on a directory none, and no rule
-   said who refuses it. The same pull request has RFC 14 §2.4 make the service ask for none.
-3. **Named streams.** RFC 17 §3.0's `OpenRequest` had no field for the stream RFC 14 §11.3
-   opens; the same pull request adds it. The store neither lists nor creates a stream, and no RFC
-   names the call that creates one. So the service's half of R16, and R17, are not built here:
-   they come with the store's streams. Listing them is RFC 17's plan's, §5 point 3 (`Files.Streams`);
-   creating one has no owner. RFC 22's plan, §6.5, carries the row.
+   said who refuses it. #8653 has RFC 14 §2.4 make the service ask for none.
+3. **Named streams.** RFC 17 §3.0's `OpenRequest` had no field for the stream RFC 14 §11.3 opens;
+   #8653 adds it. The store neither lists nor creates a stream, and no RFC names the call that
+   creates one. So passing the stream to open state, the service's half of R16, and R17 are not
+   built here: they come with the store's streams. Listing them is RFC 17's plan's, §5 point 3
+   (`Files.Streams`); creating one has no owner. #8653 also adds that row to RFC 22's plan, §6.5,
+   and takes `renameAt`'s branch and the `SetAttr` and `Rename` stream tests out of the plan's
+   T2.5.
 4. **T2.3, the import test's entry call sites and file sizes**, is not a subtask here: it is on
    `develop`, built by RFC 21's epic 2 for both adapters.
 5. **Rule 5 names `feat/storage-v2`.** The branch is no longer a base; the rule reads for
    `develop`.
 6. **Totals differ from RFC 22's plan**, which counts 5 subtasks and 11 man-days: the import
    test and the neutral runner are already on `develop`, so T2.3 is gone and T2.1 and T2.4 are
-   priced for what is left.
+   priced for what is left. The plan's figures built on the old totals, in its §3.4 and §3.5
+   (S2 at 9.5 man-days, the critical path), are not changed here.
+7. **A persistent directory open and its reconnect.** A reconnect matches the lease key
+   (RFC 14 §8.1), and with R18 a directory's open records none, so a reconnect that sends the key
+   it first asked with matches nothing. By RFC 22 §6.4 such an open is made persistent on a
+   continuously available share, and that reconnect is refused `STATUS_OBJECT_NAME_NOT_FOUND`.
+   No RFC says whether that refusal is wanted for a directory, so it needs RFC text before the
+   reconnect work of RFC 22's plan's epic 10. T2.5 does not decide it.
