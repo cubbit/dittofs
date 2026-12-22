@@ -849,9 +849,10 @@ func TestReopenAssembled_EqualityOfUsedBytes(t *testing.T) {
 // records, one catalogue entry per record, the seal marker and the trailer,
 // as the journal's seal writer leaves them, under the identity the caller
 // names. It returns the offsets the records landed at, in the order the
-// records were given.
+// records were given. A planted segment names stream 0, not no-stream: a
+// no-stream segment is a recovery copy target.
 func plantSealedAt(t *testing.T, seam *kit.Seam, identity core.JournalID, id core.SegmentID, recs ...raw.Record) []uint32 {
-	return plantSealedStreamAt(t, seam, identity, id, format.NoStream, recs...)
+	return plantSealedStreamAt(t, seam, identity, id, 0, recs...)
 }
 
 // plantSealedStreamAt plants the sealed segment as plantSealedAt does, with

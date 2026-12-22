@@ -14,9 +14,9 @@ import (
 )
 
 // A drop races a repack copy: an unread truncate D of F to 8 at v5 over W0
-// at v3 in segment 1, the catalog's word applying D past 8 and W0's [0,8)
-// left for the acknowledgement to drop, a repack of segment 1 holding its durable copy of W0 before
-// the repoint, and D acknowledged inside that window. The cut waits out the
+// at v3 in segment 1, W0 left whole for the acknowledgement to drop, a
+// repack of segment 1 holding its durable copy of W0 before the repoint,
+// and D acknowledged inside that window. The cut waits out the
 // copy and drops W0 where the copy put it, so after a crash and a restart
 // the truncated range never reads W0. A cut that does not wait drops the
 // source alone, and the copy — a new sequence number at W0's version, which
@@ -159,7 +159,7 @@ func TestAcknowledgeDropHoldsOffANewRepackCopy(t *testing.T) {
 	}
 }
 
-// copySegment answers the segment holding the copy of file 1's [0, 8): the
+// copySegment answers the segment holding the copy of file 1's [0, 16): the
 // placement the latest repack moved W0 to.
 func copySegment(t *testing.T, j *Journal) SegmentID {
 	t.Helper()
@@ -169,11 +169,11 @@ func copySegment(t *testing.T, j *Journal) SegmentID {
 		return 0
 	}
 	for _, e := range es {
-		if e.Kind == EntryHeld && e.Extent == (Extent{Off: 0, Len: 8}) && e.Location.Segment != 0 {
+		if e.Kind == EntryHeld && e.Extent == (Extent{Off: 0, Len: 16}) && e.Location.Segment != 0 {
 			return e.Location.Segment
 		}
 	}
-	t.Errorf("no placement of file 1 at [0, 8), want the repack's copy of W0")
+	t.Errorf("no placement of file 1 at [0, 16), want the repack's copy of W0")
 	return 0
 }
 
@@ -546,11 +546,11 @@ func TestAcknowledgeCountsADropWhoseRepackUnitAbandons(t *testing.T) {
 				t.Fatalf("Acknowledge: %v", err)
 			}
 			if got, missing := readBytes(t, h, fileOf(1), 0, 8); bytes.Contains(got, []byte{0x11}) || len(missing) != 1 {
-				t.Fatalf("the truncated range read %x missing %v, want it missing: W0's [0,8) dropped", got, missing)
+				t.Fatalf("the truncated range read %x missing %v, want it missing: W0's [0,16) dropped", got, missing)
 			}
 			after := j.Stats().Counters
 			if got, want := after.AcknowledgedExtentsDataLoss, before.AcknowledgedExtentsDataLoss+1; got != want {
-				t.Fatalf("Counters.AcknowledgedExtentsDataLoss = %d after the acknowledgement dropped W0's [0,8), want %d", got, want)
+				t.Fatalf("Counters.AcknowledgedExtentsDataLoss = %d after the acknowledgement dropped W0's [0,16), want %d", got, want)
 			}
 		})
 	}

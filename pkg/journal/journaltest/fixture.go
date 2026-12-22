@@ -88,6 +88,10 @@ type Fixture struct {
 	// faults, holds, call counts and durable images.
 	Seam *kit.Seam
 
+	// Faults is the call-level fault layer every open wraps the seam's view
+	// with, for faults a rule cannot key on a file or an op alone.
+	Faults *kit.Faults
+
 	// Dir is the journal's directory.
 	Dir string
 
@@ -303,6 +307,7 @@ func bareFixture(tb testing.TB, fault sim.Fault, segCap int64, set func(*journal
 	clock := sim.NewTestClock(fixtureStart)
 	f := &Fixture{
 		Seam:    seam,
+		Faults:  kit.NewFaults(),
 		Dir:     dir,
 		tb:      tb,
 		clock:   clock,
@@ -378,9 +383,9 @@ func (f *Fixture) durabilityWait() core.DurabilityWait {
 }
 
 // options returns the journal's options with a view of the seam the next
-// journal opened is the only one to use.
+// journal opened is the only one to use, under the fixture's fault layer.
 func (f *Fixture) options() []journal.Option {
-	return append(f.opts[:len(f.opts):len(f.opts)], journal.WithStorage(f.Seam.FS()))
+	return append(f.opts[:len(f.opts):len(f.opts)], journal.WithStorage(f.Faults.Wrap(f.Seam.FS())))
 }
 
 // open opens the fixture's journal, raises its version limit when limit is
@@ -910,6 +915,26 @@ func (f *Fixture) TryRestamp(install journal.InstallationID) error {
 
 	f.Shutdown()
 	return journal.Restamp(f.tb.Context(), f.Dir, f.id, install, f.options()...)
+}
+
+// AcknowledgeUnreadable shuts the journal down and runs the acknowledgement
+// of ranges over its directory with the fixture's identity, marks and
+// options. The journal stays shut; Reopen or Crash opens it again.
+func (f *Fixture) AcknowledgeUnreadable(ctx context.Context, ranges []journal.SegmentRange) (journal.AckResult, error) {
+	f.tb.Helper()
+
+	f.Shutdown()
+	return journal.AcknowledgeUnreadable(ctx, f.Dir, f.id, f.Marks, ranges, f.options()...)
+}
+
+// RebuildFormat shuts the journal down and rebuilds its format file from the
+// segments, with the fixture's identity and options. The journal stays shut;
+// Reopen or TryReopen opens it again.
+func (f *Fixture) RebuildFormat(ctx context.Context, install journal.InstallationID, gen uint64, acked []journal.SegmentRange) error {
+	f.tb.Helper()
+
+	f.Shutdown()
+	return journal.RebuildFormat(ctx, f.Dir, f.id, install, gen, acked, f.options()...)
 }
 
 // FailNext makes the next n calls of op on a file matching key fail with

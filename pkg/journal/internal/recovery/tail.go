@@ -499,6 +499,12 @@ func classifyTails(rd *reader, identity core.JournalID, named, unverified map[co
 		switch {
 		case named[id]:
 			f.Kind = fateSealed
+		case sc.Sealed && sc.SealedByCatalog:
+			// A copy target's verified catalog proves its seal without the
+			// marker proof: its records were synced before the marker was
+			// written, so a marker lost later leaves durable records a scan
+			// still recovers.
+			f.Kind = fateSealed
 		case sc.Sealed:
 			f.Kind = fateSealToProve
 		case tornSlot || tornHeader:
