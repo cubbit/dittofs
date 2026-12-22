@@ -27,6 +27,16 @@ func checkEpochs(r *codec.Reader, vs ...entity.JournalVersion) error {
 	return r.Done()
 }
 
+// checkExtent refuses the extent [start, end) a record names when it lies
+// below zero or ends before it starts: no writer records one, and the bytes
+// on disk can hold any.
+func checkExtent(record string, start, end int64) error {
+	if start < 0 || end < start {
+		return fileRecord(fmt.Errorf("%w: %s extent [%d, %d)", errMalformed, record, start, end))
+	}
+	return nil
+}
+
 // A ref's value: the key holds its file and offset, and a live ref's died is
 // zero.
 func encodeRef(c entity.ChunkRef) []byte {
@@ -93,22 +103,12 @@ func decodeHole(start int64, b []byte) (hole, error) {
 		h.Lost = r.Bool()
 	}
 	if err := checkEpochs(r, h.Version); err != nil {
-		return h, fileRecord(err)
+		return hole{}, fileRecord(err)
 	}
 	if err := checkExtent("hole", start, end); err != nil {
 		return hole{}, err
 	}
 	return h, nil
-}
-
-// checkExtent refuses the extent [start, end) a record names when it lies
-// below zero or ends before it starts: no writer records one, and the bytes
-// on disk can hold any.
-func checkExtent(record string, start, end int64) error {
-	if start < 0 || end < start {
-		return fileRecord(fmt.Errorf("%w: %s extent [%d, %d)", errMalformed, record, start, end))
-	}
-	return nil
 }
 
 // overwrite is one extent a committed write replaced committed content over,
@@ -133,7 +133,7 @@ func decodeOverwrite(start int64, b []byte) (overwrite, error) {
 	o.Version = readVersion(r)
 	o.Born = entity.SnapshotCut(r.Uint64())
 	if err := checkEpochs(r, o.Version); err != nil {
-		return o, fileRecord(err)
+		return overwrite{}, fileRecord(err)
 	}
 	if err := checkExtent("overwrite", start, end); err != nil {
 		return overwrite{}, err

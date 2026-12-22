@@ -219,10 +219,10 @@ func FuzzDecodeHole(f *testing.F) {
 	epoch := valid
 	epoch.Version = entity.JournalVersion{0: 1}
 	f.Add(valid.Offset, encodeHole(epoch))
-	toEnd, empty := hole{entity.ExtentOf(4096, entity.EndOfFile), fuzzVersion, 3, false}, valid // the largest extent, and none
-	empty.Extent = entity.ExtentOf(4096, 4096)
-	f.Add(toEnd.Offset, encodeHole(toEnd))
-	f.Add(empty.Offset, encodeHole(empty))
+	f.Add(int64(4096), encodeHole(hole{entity.ExtentOf(4096, entity.EndOfFile), fuzzVersion, 3, false})) // the largest extent
+	f.Add(int64(4096), encodeHole(hole{entity.ExtentOf(4096, 4096), fuzzVersion, 3, true}))
+	f.Add(int64(-1), enc)   // a start below zero
+	f.Add(int64(8193), enc) // a start past the end
 
 	f.Fuzz(func(t *testing.T, start int64, value []byte) {
 		h, err := decodeHole(start, value)
@@ -235,6 +235,8 @@ func FuzzDecodeHole(f *testing.F) {
 		if h.Offset != start {
 			t.Fatalf("value %x at %d: offset %d, want the key's start", value, start, h.Offset)
 		}
+		// The last clause catches an end before the start whose length wrapped
+		// past zero: End would clamp it, so the extent no longer names the end.
 		if h.Offset < 0 || h.Length < 0 || h.Length > entity.EndOfFile-h.Offset {
 			t.Fatalf("value %x at %d: accepted extent %+v, want offset and length no lower than zero and an end no later than EndOfFile", value, start, h.Extent)
 		}
@@ -260,8 +262,8 @@ func FuzzDecodeHole(f *testing.F) {
 // file record; what it accepts starts where its key said, holds an extent no
 // lower than zero that ends no earlier than it starts and no later than
 // EndOfFile, and a version with no epoch. It is written back as the bytes it
-// read, so no field was read past the value or left unread, and those bytes
-// decode to the same overwrite.
+// read, so no field was read past the value or left unread; the decoder reads
+// nothing else, so those bytes decode to the same overwrite.
 func FuzzDecodeOverwrite(f *testing.F) {
 	for _, c := range contentCodecCases() {
 		if o, ok := c.value.(overwrite); ok {
@@ -276,10 +278,10 @@ func FuzzDecodeOverwrite(f *testing.F) {
 	epoch := valid
 	epoch.Version = entity.JournalVersion{0: 1}
 	f.Add(valid.Offset, encodeOverwrite(epoch))
-	toEnd, empty := overwrite{Extent: entity.ExtentOf(4096, entity.EndOfFile), Version: fuzzVersion, Born: 3}, valid // the largest extent, and none
-	empty.Extent = entity.ExtentOf(4096, 4096)
-	f.Add(toEnd.Offset, encodeOverwrite(toEnd))
-	f.Add(empty.Offset, encodeOverwrite(empty))
+	f.Add(int64(4096), encodeOverwrite(overwrite{Extent: entity.ExtentOf(4096, entity.EndOfFile), Version: fuzzVersion, Born: 3})) // the largest extent
+	f.Add(int64(4096), encodeOverwrite(overwrite{Extent: entity.ExtentOf(4096, 4096), Version: fuzzVersion, Born: 3}))
+	f.Add(int64(-1), enc)   // a start below zero
+	f.Add(int64(8193), enc) // a start past the end
 
 	f.Fuzz(func(t *testing.T, start int64, value []byte) {
 		o, err := decodeOverwrite(start, value)
@@ -292,18 +294,16 @@ func FuzzDecodeOverwrite(f *testing.F) {
 		if o.Offset != start {
 			t.Fatalf("value %x at %d: offset %d, want the key's start", value, start, o.Offset)
 		}
+		// The last clause catches an end before the start whose length wrapped
+		// past zero: End would clamp it, so the extent no longer names the end.
 		if o.Offset < 0 || o.Length < 0 || o.Length > entity.EndOfFile-o.Offset {
 			t.Fatalf("value %x at %d: accepted extent %+v, want offset and length no lower than zero and an end no later than EndOfFile", value, start, o.Extent)
 		}
 		if o.Version.Epoch() != 0 {
 			t.Fatalf("value %x: accepted version %x with an epoch, want it refused", value, o.Version)
 		}
-		again := encodeOverwrite(o)
-		if !bytes.Equal(again, value) {
+		if again := encodeOverwrite(o); !bytes.Equal(again, value) {
 			t.Fatalf("value %x decoded as %+v, written back as %x, want %x", value, o, again, value)
-		}
-		if back, err := decodeOverwrite(start, again); err != nil || back != o {
-			t.Fatalf("overwrite %+v written as %x decoded as %+v, %v, want the same overwrite", o, again, back, err)
 		}
 	})
 }
