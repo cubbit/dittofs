@@ -18,6 +18,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 	"github.com/cubbit/dittofs/pkg/settings"
 )
 
@@ -585,6 +586,30 @@ func TestIDRangeOrphansNoDirectoryPrincipal(t *testing.T) {
 				t.Errorf("put past a local user's uid: %v, want committed", err)
 			}
 		})
+	}
+}
+
+// A uid index row whose record is gone makes an id_range write that gives
+// up its number fail, never skip it: the holder could be a directory
+// principal the write orphans.
+func TestIDRangeOrphansStaleIndexFails(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	st, db := kvStore(t)
+	cp := st.ControlPlane()
+	mustPut(t, cp, dcAddress, dcAddrJSON)
+	p := entity.NewUser()
+	ids := append(fileIDs("2000200005"), entity.ProtocolID{Scheme: entity.SchemeDir, Value: "entry-stale"})
+	if _, err := cp.PutUser(context.Background(), entity.User{Principal: p, Name: "stale", IDs: ids}, 0, entity.Alloc{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Update(context.Background(), func(tx kv.Txn) error {
+		return tx.Delete(keys.ID([]byte{keys.KindU}, p.ID[:]))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	err := putSetting(cp, entity.RoleAdmin, idRangeKey, idRange(2_000_200_010, maxRangeMax))
+	if err == nil || !strings.Contains(err.Error(), "which no record holds") {
+		t.Errorf("id_range write giving up uid 2000200005, whose record is gone: %v, want an error naming the stale index row", err)
 	}
 }
 

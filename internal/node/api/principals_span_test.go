@@ -145,28 +145,54 @@ func TestProvisionLocalInsideSpanRefused(t *testing.T) {
 	}
 }
 
-// A fresh installation's file that stores the directory record, turns
-// identity.id_source to sssd and declares a local user inside the span is
-// refused naming the user and the field, and writes nothing: the source the
-// file states judges its own principals.
+// A file that stores the directory record and turns identity.id_source to
+// sssd judges its own principals against that source: a local user or group
+// it creates inside the span, and a user it moves into the span, are refused
+// naming the item and the field, and nothing is written; a user it edits
+// that keeps a number inside the span it already held is accepted.
 func TestProvisionSSSDAndLocalInsideSpanInOneFile(t *testing.T) {
-	p := planServeWith(t, nil, func(d *api.Deps) {
-		d.Settings = append(writeTable(), settings.Of("nd", settings.At(entity.ScopeNode), nodeFields{}),
-			identity.Section(), identity.DirectorySection())
-	})
-	before := p.userCount(t)
-	file := fmt.Sprintf("source: test\nrevision: 1\nsettings:\n  identity.directory.address: ldaps://dc.example.com\n"+
-		"  identity.id_source: {source: sssd}\nusers:\n  bob: {uid: %d}\n", inSpan)
-	_, err := p.provision(t, file)
-	if reason, item, ok := api.ProvisionRefusal(err); !ok || reason != "invalid" || item != "users.bob" || !strings.Contains(err.Error(), "spec.uid") {
-		t.Errorf("an apply turning sssd on and naming uid %d: %v (reason %q, item %q), want refused invalid naming users.bob and spec.uid", inSpan, err, reason, item)
+	const head = "source: test\nrevision: 1\nsettings:\n  identity.directory.address: ldaps://dc.example.com\n" +
+		"  identity.id_source: {source: sssd}\n"
+	for _, tc := range []struct {
+		name   string
+		before func(*planned, *testing.T) // stored before the apply, under attributes
+		file   string
+		item   string // the refused item; "" for an apply that commits
+		field  string
+	}{
+		{"a created user", nil, fmt.Sprintf("users:\n  bob: {uid: %d}\n", inSpan), "users.bob", "spec.uid"},
+		{"a created group", nil, fmt.Sprintf("groups:\n  g: {gid: %d}\n", inSpan), "groups.g", "spec.gid"},
+		{"a user moved into the span", func(p *planned, t *testing.T) {
+			p.createUser(t, apiv1.UserSpec{Name: "carol", UID: ptr(uint32(pastSpan))}, "c-carol")
+		}, fmt.Sprintf("users:\n  carol: {uid: %d}\n", inSpan), "users.carol", "spec.uid"},
+		{"a user keeping its number", func(p *planned, t *testing.T) {
+			p.createUser(t, apiv1.UserSpec{Name: "dave", UID: ptr(uint32(inSpan))}, "c-dave")
+		}, fmt.Sprintf("users:\n  dave: {uid: %d, email: dave@example.com}\n", inSpan), "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := planServeWith(t, nil, func(d *api.Deps) {
+				d.Settings = append(writeTable(), settings.Of("nd", settings.At(entity.ScopeNode), nodeFields{}),
+					identity.Section(), identity.DirectorySection())
+			})
+			if tc.before != nil {
+				tc.before(p, t)
+			}
+			before := p.written(t, entity.SettingScope{Kind: entity.ScopeInstallation})
+			_, err := p.provision(t, head+tc.file)
+			if tc.item == "" {
+				if err != nil {
+					t.Errorf("%s: apply: %v, want committed", tc.name, err)
+				}
+				return
+			}
+			if reason, item, ok := api.ProvisionRefusal(err); !ok || reason != "invalid" || item != tc.item || !strings.Contains(err.Error(), tc.field) {
+				t.Errorf("%s: apply: %v (reason %q, item %q), want refused invalid naming %s and %s", tc.name, err, reason, item, tc.item, tc.field)
+			}
+			if after := p.written(t, entity.SettingScope{Kind: entity.ScopeInstallation}); after != before {
+				t.Errorf("%s: the refused apply changed the store:\nbefore %s\nafter  %s", tc.name, before, after)
+			}
+		})
 	}
-	if n := p.userCount(t); n != before {
-		t.Errorf("users after the refused apply: %d, want %d", n, before)
-	}
-	// The same file with bob past the span applies, so the refusal above is
-	// the span's.
-	p.apply(t, strings.Replace(file, fmt.Sprint(inSpan), fmt.Sprint(pastSpan), 1))
 }
 
 // On an empty installation a user created with no uid gets the default
