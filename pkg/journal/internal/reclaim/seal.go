@@ -89,17 +89,22 @@ func (s *Sealer) SealShare(share core.ShareTag) int {
 
 // SealAll seals, on each stream that may take one, the open segment that
 // would be a candidate once sealed, and returns how many it sealed. A stream
-// whose earlier seal is still in the set, or whose open segment holds no
-// record worth sealing, seals nothing. liveHeader reports whether a
-// header-only segment holds a record a pass would carry; nil means no such
-// record is known, so every header-only segment is worth sealing.
-func (s *Sealer) SealAll(liveHeader func(core.SegmentID) bool) int {
+// whose earlier seal is still in the set, whose open segment is pinned, or
+// whose open segment holds no record worth sealing, seals nothing. liveHeader
+// reports whether a header-only segment holds a record a pass would carry; nil
+// means no such record is known, so every header-only segment is worth
+// sealing. pinned reports whether a segment holds any liveness pin; nil treats
+// none as pinned.
+func (s *Sealer) SealAll(liveHeader, pinned func(core.SegmentID) bool) int {
 	rows := s.set.Snapshot()
 	n := 0
 	for i := range s.streams.Len() {
 		st := s.streams.Stream(i)
 		id, ok := st.OpenSegment()
-		if !ok || !s.worthSealingLive(rows, id, liveHeader) {
+		// decision: pinned is read before the seal drains; a record pinned
+		// after it joins a segment the snapshot already judged worth sealing,
+		// and its pin keeps the segment held until its publish names it.
+		if !ok || (pinned != nil && pinned(id)) || !s.worthSealingLive(rows, id, liveHeader) {
 			continue
 		}
 		if !s.reserve(i, id) {

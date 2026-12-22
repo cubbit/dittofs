@@ -2274,6 +2274,15 @@ func (t *Tracker) Pin(seg core.SegmentID) {
 	t.entry(seg).pins.Add(1)
 }
 
+// Pinned reports whether seg holds any liveness pin: an append not yet named,
+// an offer reading it, or a carried record's handoff.
+func (t *Tracker) Pinned(seg core.SegmentID) bool {
+	if st := t.stateOf(seg); st != nil {
+		return st.pins.Load() > 0
+	}
+	return false
+}
+
 // Unpin releases the pin of one record: the index or the tracker now names
 // it, or the write was refused and the record is dead weight the segment may
 // now drop. The last release on a segment holding nothing else fires the
