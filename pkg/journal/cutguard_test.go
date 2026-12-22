@@ -555,7 +555,7 @@ func TestAcknowledgeCountsADropWhoseRepackUnitAbandons(t *testing.T) {
 			if got, want := after.AcknowledgedExtentsDataLoss, before.AcknowledgedExtentsDataLoss+1; got != want {
 				t.Fatalf("Counters.AcknowledgedExtentsDataLoss = %d after the acknowledgement dropped W0's [0,16), want %d", got, want)
 			}
-			wantAckDropped(t, ackRes, AckDrop{File: fileOf(1), Extents: []Extent{{Off: 0, Len: 8}}})
+			wantAckDropped(t, ackRes, AckDrop{File: fileOf(1), Extents: []Extent{{Off: 0, Len: 16}}})
 		})
 	}
 }
@@ -613,5 +613,5 @@ func TestAcknowledgeRefusedPlacementRecordListsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the acknowledgement's retry: %v", err)
 	}
-	wantAckDropped(t, res, AckDrop{File: fileOf(1), Extents: []Extent{{Off: 0, Len: 8}}})
+	wantAckDropped(t, res, AckDrop{File: fileOf(1), Extents: []Extent{{Off: 0, Len: 16}}})
 }

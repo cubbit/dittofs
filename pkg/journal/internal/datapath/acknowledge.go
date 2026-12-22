@@ -61,8 +61,7 @@ func (c *Core) Acknowledge(ctx context.Context, ranges []core.SegmentRange, atOp
 		return core.AckResult{}, ro
 	}
 	a := ackRun{c: c, atOpen: atOpen, holdFiles: map[core.FileID]bool{}, holders: map[core.SegmentID]bool{},
-		streams: map[int]bool{}, dropped: map[core.FileID][]core.Extent{},
-		listed: map[core.FileID]map[core.Extent]struct{}{}}
+		streams: map[int]bool{}, dropped: map[core.FileID]*core.AckDrop{}}
 	var segs []core.SegmentID
 	// Each acknowledged record's segment is pinned before the record stops
 	// holding it, and stays pinned until every segment holding a deferred
@@ -167,8 +166,7 @@ type ackRun struct {
 	c         *Core
 	atOpen    bool
 	holdFiles map[core.FileID]bool
-	dropped   map[core.FileID][]core.Extent
-	listed    map[core.FileID]map[core.Extent]struct{} // dropped's extents, for list's dedup
+	dropped   map[core.FileID]*core.AckDrop // merged by result
 	holders   map[core.SegmentID]bool
 	// streams are the streams this run has appended a record on: each
 	// stream's first record may roll onto a spare, so the run waits for the
@@ -187,18 +185,18 @@ func (a *ackRun) ready(ctx context.Context, file core.FileID) error {
 	return a.c.WaitRecordSpares(ctx, len(a.streams))
 }
 
-// list records that the run took ext of file id. A cut that named a
-// placement before waiting out a repack unit and then took the copy the unit
-// repointed took one extent twice; it is listed once.
-func (a *ackRun) list(id core.FileID, ext core.Extent) {
-	seen := a.listed[id]
-	if seen == nil {
-		seen = map[core.Extent]struct{}{}
-		a.listed[id] = seen
+// list records that the run took ext of file id, as lost or, offloaded, as
+// repairable; result merges what a cut took twice or in parts.
+func (a *ackRun) list(id core.FileID, ext core.Extent, offloaded bool) {
+	d := a.dropped[id]
+	if d == nil {
+		d = &core.AckDrop{File: id}
+		a.dropped[id] = d
 	}
-	if _, ok := seen[ext]; !ok {
-		seen[ext] = struct{}{}
-		a.dropped[id] = append(a.dropped[id], ext)
+	if offloaded {
+		d.Repairable = append(d.Repairable, ext)
+	} else {
+		d.Extents = append(d.Extents, ext)
 	}
 }
 
@@ -209,8 +207,9 @@ func (a *ackRun) result() core.AckResult {
 	}
 	slices.SortFunc(r.HoldFiles, compareFiles)
 	r.Dropped = make([]core.AckDrop, 0, len(a.dropped))
-	for f, ext := range a.dropped {
-		r.Dropped = append(r.Dropped, core.AckDrop{File: f, Extents: ext})
+	for _, d := range a.dropped {
+		d.Extents, d.Repairable = coalesce(d.Extents), coalesce(d.Repairable)
+		r.Dropped = append(r.Dropped, *d)
 	}
 	slices.SortFunc(r.Dropped, func(x, y core.AckDrop) int { return compareFiles(x.File, y.File) })
 	return r
@@ -310,7 +309,7 @@ func (a *ackRun) drop(ctx context.Context, id core.FileID, pieces []index.Piece)
 		// placement it displaced in the guard's ledger, against the want,
 		// for the cut doing the dropping — this one or its retry — to name.
 		unwant := c.cutGuard.Want(id, p.Extent, p.Version)
-		cur, release, err := c.holdCut(ctx, id, p, a.atOpen, func(e core.Extent) { a.list(id, e) })
+		cur, release, err := c.holdCut(ctx, id, p, a.atOpen, func(q index.Piece) { a.list(id, q.Extent, q.Offloaded) })
 		if err != nil {
 			return err
 		}
@@ -405,7 +404,7 @@ func (a *ackRun) dropHeld(ctx context.Context, id core.FileID, pieces []index.Pi
 		// an earlier call — a corrupt read, or this acknowledgement's own
 		// first try on this journal before a failed cut — which reported it.
 		if ev.SeqNum != 0 {
-			a.list(id, p.Extent)
+			a.list(id, p.Extent, p.Offloaded)
 		}
 		if c.ackAfterLose != nil {
 			if err := c.ackAfterLose(id, p.Extent); err != nil {

@@ -67,7 +67,7 @@ func wantAcknowledgedLoss(t *testing.T, fixture *assembledJournal, j *Journal, h
 func wantAckDropped(t *testing.T, res AckResult, want ...AckDrop) {
 	t.Helper()
 	if !slices.EqualFunc(res.Dropped, want, func(a, b AckDrop) bool {
-		return a.File == b.File && slices.Equal(a.Extents, b.Extents)
+		return a.File == b.File && slices.Equal(a.Extents, b.Extents) && slices.Equal(a.Repairable, b.Repairable)
 	}) {
 		t.Fatalf("AckResult.Dropped = %+v, want %+v", res.Dropped, want)
 	}
@@ -430,7 +430,7 @@ func TestAcknowledgeAnUnreadTruncateDropsOlderContent(t *testing.T) {
 	if len(res.HoldFiles) != 0 {
 		t.Fatalf("Acknowledge named hold files %v, want none: no hold mark covers the file", res.HoldFiles)
 	}
-	wantAckDropped(t, res, AckDrop{File: fileOf(1), Extents: []Extent{{Off: 0, Len: 8}}})
+	wantAckDropped(t, res, AckDrop{File: fileOf(1), Extents: []Extent{{Off: 0, Len: 16}}})
 	check := func(j *Journal, h *Handle) {
 		t.Helper()
 		if got, missing := readBytes(t, h, fileOf(1), 0, 8); len(missing) != 1 || !bytes.Equal(got, bytes.Repeat([]byte{0xED}, 8)) {
@@ -513,7 +513,7 @@ func TestAcknowledgeUnreadableDefersPastTheOpenReserve(t *testing.T) {
 	}
 	// A deferred loss is taken now and its record written by the retiring
 	// copy: the extent is listed as dropped all the same.
-	wantAckDropped(t, res, AckDrop{File: fileOf(1), Extents: []Extent{{Off: 0, Len: 8}}})
+	wantAckDropped(t, res, AckDrop{File: fileOf(1), Extents: []Extent{{Off: 0, Len: 16}}})
 	for _, id := range []core.SegmentID{1, 2} {
 		wantRetired(t, p.fixture, id)
 	}

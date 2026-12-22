@@ -123,7 +123,7 @@ func TestAcknowledgeUnreadableRetryAfterADeferredDropListsItAgain(t *testing.T) 
 	p := truncatePlant(t)
 	// A headroom of one record keeps an open reserve of none: the drop defers.
 	narrow := func(s *Settings) { s.HeadroomRecords = 1 }
-	want := AckDrop{File: fileOf(ackFirstFile), Extents: []Extent{{Off: 0, Len: 8}}}
+	want := AckDrop{File: fileOf(ackFirstFile), Extents: []Extent{{Off: 0, Len: ackWriteLen}}}
 
 	p.syncDir.Store(true)
 	res, err := AcknowledgeUnreadable(t.Context(), p.fixture.dir, p.fixture.id, nil, segmentTwo, p.opts(narrow)...)
@@ -138,4 +138,33 @@ func TestAcknowledgeUnreadableRetryAfterADeferredDropListsItAgain(t *testing.T) 
 		t.Fatalf("the retry after the failed try: %v", err)
 	}
 	wantAckDropped(t, res, want)
+}
+
+// An acknowledged drop of an offloaded extent is listed apart from a lost
+// one: the remote store still holds the offloaded bytes, and the next read
+// fetches them again. File 1 holds an offloaded [0,16) and a dirty
+// [32,40), both below an unread truncate, which drops every lower-version
+// piece of the file.
+func TestAcknowledgeListsAnOffloadedDropAsRepairable(t *testing.T) {
+	w := rawRecordWrite(200, 3, ackWriteLen, 0x11)
+	off := raw.Record{Kind: uint8(format.KindOffloaded), FileID: fileOf(ackFirstFile).Bytes(), Offset: 0, Length: ackWriteLen,
+		Seq: 201, Version: raw.Version{Counter: 3}, Tag: 1}
+	dirty := rawRecordWrite(202, 4, ackSecondLen, 0x12)
+	dirty.Offset = ackSecondOff
+	truncate := rawRemoval(uint8(format.KindTruncate), 301, 5, 8)
+	p := plantAck(t, []raw.Record{w, off, dirty}, []raw.Record{truncate}, 0,
+		[]raw.Record{rawRecordWriteOf(400, 7, ackSecondLen, 0xcd, fileOf(ackSecondFile))})
+	j, _ := p.open(t)
+	before := j.Stats().Counters
+	res, err := j.Acknowledge(t.Context(), segmentTwo)
+	if err != nil {
+		t.Fatalf("Acknowledge of the unread truncate: %v", err)
+	}
+	wantAckDropped(t, res, AckDrop{File: fileOf(ackFirstFile),
+		Extents:    []Extent{{Off: ackSecondOff, Len: ackSecondLen}},
+		Repairable: []Extent{{Off: 0, Len: ackWriteLen}}})
+	after := j.Stats().Counters
+	if got, want := after.AcknowledgedExtentsRepairable-before.AcknowledgedExtentsRepairable, uint64(1); got != want {
+		t.Fatalf("Counters.AcknowledgedExtentsRepairable rose by %d, want %d: the one offloaded piece the result lists as repairable", got, want)
+	}
 }

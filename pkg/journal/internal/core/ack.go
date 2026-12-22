@@ -7,7 +7,8 @@ package core
 // part of a range named no record, so any held record may be content the
 // range superseded and every snapshot with a live hold on the journal fails.
 // Dropped lists every file the acknowledgement dropped an extent of, with
-// the extents it dropped, so the caller can report what the drop took.
+// the extents it dropped, so the caller can report what the drop took and
+// tell a loss from what the remote store still holds.
 type AckResult struct {
 	HoldFiles []FileID
 	Unnamed   bool
@@ -20,8 +21,16 @@ type AckResult struct {
 }
 
 // AckDrop is one file an acknowledgement dropped held extents of, each
-// through a loss record of reason acknowledged, in the order they dropped.
+// through a loss record of reason acknowledged. Extents are the bytes no
+// remote store holds, lost; Repairable the offloaded ones, which the next
+// read fetches again. Each list is sorted by offset with touching and
+// overlapping extents merged: a cut that named a repack unit's source and
+// then took the copy took the same bytes twice, and a copy split across
+// segments took them in parts. An extent covers the dropped content's
+// bytes, so a newer write over part of it since the drop is no loss and
+// still serves.
 type AckDrop struct {
-	File    FileID
-	Extents []Extent
+	File       FileID
+	Extents    []Extent
+	Repairable []Extent
 }
