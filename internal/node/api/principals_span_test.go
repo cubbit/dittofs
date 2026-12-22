@@ -6,9 +6,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cubbit/dittofs/internal/identity"
 	"github.com/cubbit/dittofs/internal/node/api"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
+	"github.com/cubbit/dittofs/pkg/settings"
 )
 
 // Numbers the rows name: one inside SSSD's default span [200000, 2000200000),
@@ -18,6 +20,8 @@ const (
 	inSpan    = 1_842_609_999
 	pastSpan  = 2_000_300_000
 	spanEnd   = 2_000_200_000 // range_max, the first ID past the span
+	spanStart = 200_000       // range_min, the span's first ID
+	newLo     = 2_000_200_000 // the default identity.id_range's low end
 	sssdValue = `{"source":"sssd"}`
 )
 
@@ -76,6 +80,40 @@ func TestLocalPrincipalInsideSpanRefused(t *testing.T) {
 		"spec.gid")
 }
 
+// refusedUID asserts a POST of a user holding uid is answered 400 under
+// spec.uid naming uid.
+func refusedUID(t *testing.T, s *served, uid uint32, key string) {
+	t.Helper()
+	r := s.do(t, http.MethodPost, "/api/v1/users", jsonOf(t, map[string]any{"spec": apiv1.UserSpec{Name: key, UID: ptr(uid)}}), "Idempotency-Key", key)
+	if p := r.problem(t); r.status != http.StatusBadRequest || p.Field != "spec.uid" || !strings.Contains(p.Detail, fmt.Sprint(uid)) {
+		t.Errorf("POST /users uid %d: answered %d field %q detail %q, want 400 under spec.uid naming %d", uid, r.status, p.Field, p.Detail, uid)
+	}
+}
+
+// Under the default sssd span, range_min is refused and the ID below it
+// accepted.
+func TestLocalPrincipalSpanStart(t *testing.T) {
+	s := serve(t, as(entity.RoleOperator, false))
+	s.sssd(t)
+	refusedUID(t, s, spanStart, "c-start")
+	s.createUser(t, apiv1.UserSpec{Name: "below", UID: ptr(uint32(spanStart - 1))}, "c-below")
+}
+
+// A stored span moves both ends: its range_min and the ID below its
+// range_max are refused, the ID below range_min, range_max itself and a
+// number inside the default span are accepted.
+func TestLocalPrincipalStoredSpan(t *testing.T) {
+	const customMin, customMax = 300_000, 500_000
+	c := serve(t, as(entity.RoleOperator, false))
+	c.putSetting(t, entity.SettingScope{Kind: entity.ScopeInstallation}, "identity.id_source",
+		fmt.Sprintf(`{"source":"sssd","range_min":%d,"range_max":%d}`, customMin, customMax))
+	refusedUID(t, c, customMin, "c-cmin")
+	refusedUID(t, c, customMax-1, "c-ctop")
+	c.createUser(t, apiv1.UserSpec{Name: "cbelow", UID: ptr(uint32(customMin - 1))}, "c-cbelow")
+	c.createUser(t, apiv1.UserSpec{Name: "cpast", UID: ptr(uint32(customMax))}, "c-cpast")
+	c.createUser(t, apiv1.UserSpec{Name: "cdefault", UID: ptr(uint32(inSpan))}, "c-cdefault")
+}
+
 // Under sssd, an edit of a local user's or group's name that keeps the
 // number inside the span it took under attributes is accepted.
 func TestLocalPrincipalKeepsItsNumberInsideSpan(t *testing.T) {
@@ -107,6 +145,30 @@ func TestProvisionLocalInsideSpanRefused(t *testing.T) {
 	}
 }
 
+// A fresh installation's file that stores the directory record, turns
+// identity.id_source to sssd and declares a local user inside the span is
+// refused naming the user and the field, and writes nothing: the source the
+// file states judges its own principals.
+func TestProvisionSSSDAndLocalInsideSpanInOneFile(t *testing.T) {
+	p := planServeWith(t, nil, func(d *api.Deps) {
+		d.Settings = append(writeTable(), settings.Of("nd", settings.At(entity.ScopeNode), nodeFields{}),
+			identity.Section(), identity.DirectorySection())
+	})
+	before := p.userCount(t)
+	file := fmt.Sprintf("source: test\nrevision: 1\nsettings:\n  identity.directory.address: ldaps://dc.example.com\n"+
+		"  identity.id_source: {source: sssd}\nusers:\n  bob: {uid: %d}\n", inSpan)
+	_, err := p.provision(t, file)
+	if reason, item, ok := api.ProvisionRefusal(err); !ok || reason != "invalid" || item != "users.bob" || !strings.Contains(err.Error(), "spec.uid") {
+		t.Errorf("an apply turning sssd on and naming uid %d: %v (reason %q, item %q), want refused invalid naming users.bob and spec.uid", inSpan, err, reason, item)
+	}
+	if n := p.userCount(t); n != before {
+		t.Errorf("users after the refused apply: %d, want %d", n, before)
+	}
+	// The same file with bob past the span applies, so the refusal above is
+	// the span's.
+	p.apply(t, strings.Replace(file, fmt.Sprint(inSpan), fmt.Sprint(pastSpan), 1))
+}
+
 // On an empty installation a user created with no uid gets the default
 // range's first, 2000200000; with the uid counter raised to 1000050 under the
 // earlier default, the next still gets 2000200000, and the holder of 1000050
@@ -124,8 +186,8 @@ func TestDefaultIDRangeLocal(t *testing.T) {
 				}
 			}
 			u, _ := s.createUser(t, apiv1.UserSpec{Name: "fresh"}, "c-fresh")
-			if got := numberIn(u.Spec.UID); got != entity.DefaultIDRange.Lo {
-				t.Errorf("a user created with no uid: uid %d, want %d", got, entity.DefaultIDRange.Lo)
+			if got := numberIn(u.Spec.UID); got != newLo {
+				t.Errorf("a user created with no uid: uid %d, want %d", got, newLo)
 			}
 			if raised {
 				if rec, _ := s.userRecord(t, holder.Principal.ID.String()); uidOf(rec) != fmt.Sprint(old) {

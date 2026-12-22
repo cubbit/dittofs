@@ -14,8 +14,9 @@ import (
 type Params struct {
 	Range Range
 	// Helpers is ldap_idmap_helper_table_size, the secondary slices k = 1 to
-	// Helpers. It has no default here: 0 maps no secondary slice, and the
-	// settings decoder fills DefaultHelpers (10) when the field is absent.
+	// Helpers. It has no default here: 0 maps no secondary slice. The
+	// identity.id_source decode fills SSSD's default, DefaultHelpers, when the
+	// field is absent, and keeps an explicit 0.
 	Helpers uint64
 	Domains []string // canonical domain SIDs; empty: the directory's domain alone
 	// DefaultDomain is ldap_idmap_default_domain_sid, a domain SID whose primary

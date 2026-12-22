@@ -114,7 +114,10 @@ type planSeals map[string]entity.Secret
 // allocated its id from the identity.id_range stored before the file, not
 // from one the file states. Withdraw this if a file must state the range
 // its own principals are drawn from: plan the installation's settings
-// first then.
+// first then. The one rule a setting puts on principals, identity.id_source's
+// span, is run again on the file's principals once the settings are
+// planned (recheckSpan), so a file turning sssd on cannot slip a local
+// number into the span.
 //
 // A refusal is a *planRefusal naming the item: unresolved for a name no
 // record the store holds or the file declares answers, a directory
@@ -132,7 +135,7 @@ func (s *Server) planProvisioning(ctx context.Context, tx entity.ControlPlaneTx,
 		users: map[string]entity.PrincipalID{}, groups: map[string]entity.PrincipalID{}, shares: map[string]entity.ShareID{},
 		planned: map[string]string{},
 	}
-	for _, step := range []func() error{p.nodeScope, p.marked, p.planStores, p.planNamespaces, p.planUsers, p.planGroups, p.planShares, p.planGrants, p.planQuotas, p.planSettings} {
+	for _, step := range []func() error{p.nodeScope, p.marked, p.planStores, p.planNamespaces, p.planUsers, p.planGroups, p.planShares, p.planGrants, p.planQuotas, p.planSettings, p.recheckSpan} {
 		if err := step(); err != nil {
 			return nil, err
 		}
@@ -155,6 +158,15 @@ type planner struct {
 	shares     map[string]entity.ShareID     // declared in the file
 	items      []planItem
 	planned    map[string]string // the declaring name of each record planned, by kind and reference
+	numbered   []numbered        // each user and group the plan created or replaced, for recheckSpan
+}
+
+// numbered is a principal the plan wrote, under its item, with the
+// spellings it held before the plan, nil for one the plan created.
+type numbered struct {
+	item string
+	p    entity.Principal
+	was  entity.ProtocolIDs
 }
 
 // settingMark is the declaring name a mark gives the setting of key at the
@@ -666,6 +678,7 @@ func (p *planner) planUsers() error {
 			return judged(item, err)
 		}
 		p.users[name] = entity.PrincipalID(wrote)
+		p.numbered = append(p.numbered, numbered{item, entity.Principal{Kind: entity.PrincipalUser, ID: entity.PrincipalID(wrote)}, u.IDs})
 		if err := p.add(item, name, action, recordRef(entity.ResourceUser, wrote)); err != nil {
 			return err
 		}
@@ -711,6 +724,7 @@ func (p *planner) planGroups() error {
 			return judged(item, err)
 		}
 		p.groups[name] = entity.PrincipalID(wrote)
+		p.numbered = append(p.numbered, numbered{item, entity.Principal{Kind: entity.PrincipalGroup, ID: entity.PrincipalID(wrote)}, g.IDs})
 		if err := p.add(item, name, action, recordRef(entity.ResourceGroup, wrote)); err != nil {
 			return err
 		}
@@ -953,6 +967,33 @@ func (p *planner) quota(shareName, name, item string, n *principalName, spec api
 		return err
 	}
 	p.items[len(p.items)-1].principal = pr
+	return nil
+}
+
+// recheckSpan runs the span rule again on each user and group the plan
+// created or replaced, once the file's settings are planned: a file that
+// turns identity.id_source to sssd is judged after its principals, so their
+// own writes judged them against the source stored before the file.
+func (p *planner) recheckSpan() error {
+	for _, n := range p.numbered {
+		var ids entity.ProtocolIDs
+		if n.p.Kind == entity.PrincipalGroup {
+			g, _, err := p.tx.Group(n.p)
+			if err != nil {
+				return err
+			}
+			ids = g.IDs
+		} else {
+			u, _, err := p.tx.User(n.p)
+			if err != nil {
+				return err
+			}
+			ids = u.IDs
+		}
+		if err := judged(n.item, refuseLocalInSpan(p.tx, n.was, ids)); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/cubbit/dittofs/internal/identity/directory"
@@ -167,29 +168,29 @@ func checkSettings(tx entity.ControlPlaneTx, w settings.Write, s Settings) error
 // leave a directory principal's uid or gid inside the current range and
 // outside next, naming the principal: under sssd such a number outside the
 // span names its principal only inside the range. It reads the stored range
-// and the holders over each part of it next gives up, tracked, so a
-// principal given such a number concurrently makes the write retry.
+// and every holder inside it, tracked, so a principal given such a number
+// concurrently makes the write retry; a holder whose number next still
+// covers is not judged.
 func checkOrphans(tx entity.ControlPlaneTx, w settings.Write, next entity.IDRange) error {
 	cur, err := storedIDRange(tx)
 	if err != nil {
 		return err
 	}
-	for _, part := range givenUp(cur, next) {
-		for _, scheme := range []entity.ProtocolScheme{entity.SchemeUID, entity.SchemeGID} {
-			for p, err := range tx.HeldIn(scheme, part.Lo, part.Hi) {
-				if err != nil {
-					return fmt.Errorf("identity: read the %s holders in [%d, %d]: %w", scheme, part.Lo, part.Hi, err)
-				}
-				name, n, dir, err := directoryHolder(tx, p, scheme)
-				if err != nil {
-					return err
-				}
-				if dir {
-					return w.Refuse(fmt.Sprintf("the directory principal %s holds %s %s, inside the current range [%d, %d] "+
-						"and outside [%d, %d], where it would name no one; keep the range covering it",
-						name, scheme, n, cur.Lo, cur.Hi, next.Lo, next.Hi))
-				}
+	for _, scheme := range []entity.ProtocolScheme{entity.SchemeUID, entity.SchemeGID} {
+		for p, err := range tx.HeldIn(scheme, cur.Lo, cur.Hi) {
+			if err != nil {
+				return fmt.Errorf("identity: read the %s holders in [%d, %d]: %w", scheme, cur.Lo, cur.Hi, err)
 			}
+			name, n, dir, err := directoryHolder(tx, p, scheme)
+			if err != nil {
+				return err
+			}
+			if !dir || next.Lo <= n && n <= next.Hi {
+				continue
+			}
+			return w.Refuse(fmt.Sprintf("the directory principal %s holds %s %d, inside the current range [%d, %d] "+
+				"and outside [%d, %d], where it would name no one; keep the range covering it",
+				name, scheme, n, cur.Lo, cur.Hi, next.Lo, next.Hi))
 		}
 	}
 	return nil
@@ -209,35 +210,27 @@ func storedIDRange(tx entity.ControlPlaneTx) (entity.IDRange, error) {
 	return r, nil
 }
 
-// givenUp is the parts of cur outside next, below it and above it, each
-// with both ends included.
-func givenUp(cur, next entity.IDRange) []entity.IDRange {
-	var parts []entity.IDRange
-	if cur.Lo < next.Lo {
-		parts = append(parts, entity.IDRange{Lo: cur.Lo, Hi: min(cur.Hi, next.Lo-1)})
-	}
-	if cur.Hi > next.Hi {
-		parts = append(parts, entity.IDRange{Lo: max(cur.Lo, next.Hi+1), Hi: cur.Hi})
-	}
-	return parts
-}
-
-// directoryHolder is p's name, or its ID when it has none, and its number in
-// scheme, and whether it is a directory principal; read tracked.
-func directoryHolder(tx entity.ControlPlaneTx, p entity.Principal, scheme entity.ProtocolScheme) (name, n string, dir bool, err error) {
+// directoryHolder is p's name, or its ID when it has none, its number in
+// scheme, and whether it is a directory principal; read tracked. A holder
+// the index names and no record holds is an error, never skipped, since a
+// skipped one could be a directory principal the write orphans.
+func directoryHolder(tx entity.ControlPlaneTx, p entity.Principal, scheme entity.ProtocolScheme) (name string, n uint32, dir bool, err error) {
 	var ids entity.ProtocolIDs
+	var found bool
 	if p.Kind == entity.PrincipalGroup {
-		g, _, err := tx.Group(p)
-		if err != nil {
-			return "", "", false, err
-		}
+		var g entity.Group
+		g, found, err = tx.Group(p)
 		name, ids = g.Name, g.IDs
 	} else {
-		u, _, err := tx.User(p)
-		if err != nil {
-			return "", "", false, err
-		}
+		var u entity.User
+		u, found, err = tx.User(p)
 		name, ids = u.Name, u.IDs
+	}
+	if err != nil {
+		return "", 0, false, err
+	}
+	if !found {
+		return "", 0, false, fmt.Errorf("identity: the %s index names %s, which no record holds", scheme, p.ID)
 	}
 	if name == "" {
 		name = p.ID.String()
@@ -245,7 +238,11 @@ func directoryHolder(tx entity.ControlPlaneTx, p entity.Principal, scheme entity
 	for _, id := range ids {
 		switch id.Scheme {
 		case scheme:
-			n = id.Value
+			v, err := strconv.ParseUint(id.Value, 10, 32)
+			if err != nil {
+				return "", 0, false, fmt.Errorf("identity: %s holds %s %q, no number: %w", name, scheme, id.Value, err)
+			}
+			n = uint32(v)
 		case entity.SchemeDir:
 			dir = true
 		}
@@ -255,10 +252,11 @@ func directoryHolder(tx entity.ControlPlaneTx, p entity.Principal, scheme entity
 
 // checkIDSource refuses, under sssd, an id_range overlapping the span
 // [range_min, range_max), no directory record, or one of schema rfc2307,
-// whose directory has no domain SID to map. It runs on a write of id_source
-// and of id_range, which s holds both of, each read tracked by the section's
-// own check; the directory record's address and schema are read tracked
-// here, so a record removed or changed concurrently makes the write retry.
+// whose directory has no domain SID to map. It runs every rule on a write of
+// id_source and of id_range, which s holds both of, each read tracked by the
+// section's own check; the directory record's address and schema are read
+// tracked here, so a record removed or changed concurrently makes the write
+// retry.
 // checkDirectory runs the same rule from the record's side.
 func checkIDSource(tx entity.ControlPlaneTx, w settings.Write, s Settings) error {
 	lo, hi, on := s.IDSource.Span()
@@ -268,9 +266,6 @@ func checkIDSource(tx entity.ControlPlaneTx, w settings.Write, s Settings) error
 	if r := s.IDRange; uint64(r.Lo) < hi && uint64(r.Hi) >= lo {
 		return w.Refuse(fmt.Sprintf("id_range [%d, %d] overlaps the sssd span [%d, %d) of id_source, "+
 			"so an allocated ID could land in a slice; keep the two apart", r.Lo, r.Hi, lo, hi))
-	}
-	if w.Key != identity.IDSourceSetting {
-		return nil
 	}
 	_, found, err := tx.Setting(entity.SettingScope{Kind: entity.ScopeInstallation}, KeyDirectoryAddress)
 	if err != nil {
@@ -334,10 +329,12 @@ const (
 // decision: a delete of the record under sssd is not judged here, since no
 // write removes the record: its address is Required and Record.Validate
 // refuses an empty one, so the section's own check refuses a delete of it
-// before this runs, whatever id_source holds. Refuse a record left with no
+// before this runs, whatever id_source holds. The refusal is ErrRequired
+// naming identity.directory.address, not the ErrInvalid a rule of this
+// check would give. Refuse a record left with no
 // address here if a section with no rows ever passes that check.
 func checkDirectory(tx entity.ControlPlaneTx, w settings.Write, r directory.Record) error {
-	src, err := storedIDSource(tx)
+	src, err := identity.StoredIDSource(tx)
 	if err != nil {
 		return err
 	}
@@ -369,20 +366,6 @@ func checkNetBIOS(w settings.Write, value, other, otherValue string) error {
 	}
 	return w.Refuse(fmt.Sprintf("%q is %s %q, ASCII letters folded; the installation's NetBIOS name "+
 		"and the directory's NetBIOS domain must differ", value, other, otherValue))
-}
-
-// storedIDSource is the stored id_source, read tracked, or the default where
-// no row sets it.
-func storedIDSource(tx entity.ControlPlaneTx) (identity.IDSource, error) {
-	row, found, err := tx.Setting(entity.SettingScope{Kind: entity.ScopeInstallation}, identity.IDSourceSetting)
-	if err != nil || !found {
-		return identity.DefaultIDSource(), err
-	}
-	var src identity.IDSource
-	if err := json.Unmarshal(row.Value, &src); err != nil {
-		return src, fmt.Errorf("identity: read %s: %w", identity.IDSourceSetting, err)
-	}
-	return src, nil
 }
 
 // settingString is the string the installation's row of key holds, read
@@ -456,7 +439,9 @@ func validIDSource(s identity.IDSource) error {
 	if err := p.Valid(); err != nil {
 		return err
 	}
-	// Valid first: ParseKey divides by range_size.
+	// Valid runs before the pin keys are parsed and before PinConflict on
+	// purpose: ParseKey divides by range_size, and PinConflict assumes a
+	// valid range.
 	for _, key := range slices.Sorted(maps.Keys(s.Slices)) {
 		k, ok := idmap.ParseKey(key, s.RangeSize, s.Helpers)
 		switch {

@@ -1,6 +1,12 @@
 package identity
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/cubbit/dittofs/pkg/metadata/entity"
+)
 
 // IDSourceSetting is the installation setting naming where a directory
 // principal's uid and gid come from, with the sssd source's range, slices
@@ -64,4 +70,23 @@ func (s *IDSource) UnmarshalJSON(b []byte) error {
 // under any source but sssd, where no number is the formula's.
 func (s IDSource) Span() (lo, hi uint64, on bool) {
 	return s.RangeMin, s.RangeMax, s.Source == SourceSSSD
+}
+
+// ErrIDSourceValue is StoredIDSource's error for a stored row that does not
+// decode as an IDSource; any other error is the store's.
+var ErrIDSourceValue = errors.New("the stored identity.id_source is not an ID source")
+
+// StoredIDSource is identity.id_source as the installation's row holds it,
+// read tracked in tx, so a write of it concurrently makes tx retry. Where no
+// row is stored it is the zero IDSource, whose Span is off as attributes' is.
+func StoredIDSource(tx entity.ControlPlaneTx) (IDSource, error) {
+	row, found, err := tx.Setting(entity.SettingScope{Kind: entity.ScopeInstallation}, IDSourceSetting)
+	if err != nil || !found {
+		return IDSource{}, err
+	}
+	var src IDSource
+	if err := json.Unmarshal(row.Value, &src); err != nil {
+		return IDSource{}, fmt.Errorf("%w: %w", ErrIDSourceValue, err)
+	}
+	return src, nil
 }

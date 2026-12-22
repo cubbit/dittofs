@@ -1161,7 +1161,11 @@ func testHeldIn(t *testing.T, kvo Opener) {
 			s, h := heldStore(t, b)
 			cp := s.ControlPlane()
 			lo, in, hi, out, gone := user("lo", uid("1000")), user("in", uid("1500")), user("hi", uid("2000")), user("out", uid("2001")), user("gone", uid("1600"))
-			for _, u := range []entity.User{lo, in, hi, out, gone} {
+			// Inside [1000, 2000] as text, outside it as numbers. A spelling
+			// that is no number cannot be stored: the store refuses a uid
+			// that is not a canonical decimal.
+			short, long, longer := user("short", uid("999")), user("long", uid("10000")), user("longer", uid("20000"))
+			for _, u := range []entity.User{lo, in, hi, out, gone, short, long, longer} {
 				must(t, errOf(cp.PutUser(ctx, u, 0, entity.Alloc{})))
 			}
 			staff := entity.Group{Principal: entity.NewGroup(), Name: "staff", IDs: entity.ProtocolIDs{gid("1700"), freshSID()}}
@@ -1185,7 +1189,7 @@ func testHeldIn(t *testing.T, kvo Opener) {
 			}
 			must(t, cp.Write(ctx, entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
 				if got, err := held(tx, entity.SchemeUID); err != nil || !sameSet(got, []entity.Principal{lo.Principal, in.Principal, hi.Principal}) {
-					t.Errorf("HeldIn(uid, 1000, 2000) = %v, %v; want lo, in and hi, not out (2001) nor the marked gone", got, err)
+					t.Errorf("HeldIn(uid, 1000, 2000) = %v, %v; want lo, in and hi, not out (2001), 999, 10000, 20000 nor the marked gone", got, err)
 				}
 				if got, err := held(tx, entity.SchemeGID); err != nil || !sameSet(got, []entity.Principal{staff.Principal}) {
 					t.Errorf("HeldIn(gid, 1000, 2000) = %v, %v; want staff alone", got, err)

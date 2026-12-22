@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/identity"
 	"github.com/cubbit/dittofs/internal/identity/directory"
+	"github.com/cubbit/dittofs/internal/identity/idmap"
 	"github.com/cubbit/dittofs/internal/prof"
 	pid "github.com/cubbit/dittofs/pkg/identity"
 	"github.com/cubbit/dittofs/pkg/metadata"
@@ -50,6 +52,7 @@ const (
 	slice5000   = 5000 // a slice no vector key holds or reaches
 	cap64       = 64   // the most domains, and pins, id_source takes
 	pinSpacing  = 100
+	twoTo32     = 1 << 32 // one past the largest 32-bit value
 )
 
 // src is identity.id_source's JSON: the defaults under source, with edit.
@@ -119,7 +122,7 @@ func TestIDSourceDecodeFillsDefaults(t *testing.T) {
 			if err := json.Unmarshal([]byte(tc.value), &got); err != nil {
 				t.Fatalf("json.Unmarshal(%s): %v", tc.value, err)
 			}
-			if fmt.Sprint(got) != fmt.Sprint(tc.want) {
+			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("json.Unmarshal(%s) = %+v, want %+v", tc.value, got, tc.want)
 			}
 
@@ -136,10 +139,20 @@ func TestIDSourceDecodeFillsDefaults(t *testing.T) {
 			if err != nil {
 				t.Fatalf("SettingsOf: %v", err)
 			}
-			if fmt.Sprint(s.IDSource) != fmt.Sprint(tc.want) {
+			if !reflect.DeepEqual(s.IDSource, tc.want) {
 				t.Errorf("the node's id_source read of %s = %+v, want %+v", tc.value, s.IDSource, tc.want)
 			}
 		})
+	}
+}
+
+// identity.id_source's SSSD defaults, spelled in pkg/identity, agree with the
+// formula's own: helpers and range_size.
+func TestIDSourceDefaultsMatchIdmap(t *testing.T) {
+	d := pid.DefaultIDSource()
+	if d.Helpers != idmap.DefaultHelpers || d.RangeSize != idmap.DefaultRangeSize {
+		t.Errorf("DefaultIDSource() helpers %d, range_size %d; want idmap's %d and %d",
+			d.Helpers, d.RangeSize, idmap.DefaultHelpers, idmap.DefaultRangeSize)
 	}
 }
 
@@ -202,6 +215,10 @@ func TestIDSourceSettingsRefused(t *testing.T) {
 		{"a pin to default_domain's slice 0", pid.SourceAttributes, func(s *pid.IDSource) {
 			s.DefaultDomain, s.Slices = sid789, map[string]uint64{sid74: 0}
 		}, "slices"},
+		{"range_min 4294967296", pid.SourceAttributes, func(s *pid.IDSource) { s.RangeMin = twoTo32 }, "range_min"},
+		{"range_max 4294967296", pid.SourceAttributes, func(s *pid.IDSource) { s.RangeMax = twoTo32 }, "range_max"},
+		{"range_size 4294967296", pid.SourceAttributes, func(s *pid.IDSource) { s.RangeSize = twoTo32 }, "range_size"},
+		{"helpers 4294967296", pid.SourceAttributes, func(s *pid.IDSource) { s.Helpers = twoTo32 }, "helpers"},
 		{"helpers 21475", pid.SourceAttributes, func(s *pid.IDSource) { s.Helpers = 21_475 }, "helpers"},
 		{"helpers 4295 with range_size 1000000", pid.SourceAttributes, func(s *pid.IDSource) { s.Helpers, s.RangeSize = 4295, bigSize }, "helpers"},
 	}
@@ -220,12 +237,36 @@ func TestIDSourceSettingsRefused(t *testing.T) {
 				field  string
 			}{"pin key " + bad, pid.SourceAttributes, pin(bad, slice5000), "slices"})
 	}
+	// The rule each slices row must be refused by, since one field holds
+	// several rules; a pin key row is refused as no slice key.
+	rules := map[string]string{
+		"pin to slice 10000 under the defaults":     "is past the last slice, 9999",
+		"two pins on one slice":                     "lies in a cluster of other keys",
+		"pin of an unlisted domain":                 "which domains does not list",
+		"81 pinned onto 74's 2245":                  "lies in a cluster of other keys",
+		"789 pinned onto its own secondary's 7717":  "lies in a cluster of other keys",
+		"3912 pinned into the cluster 2245 to 2246": "lies in a cluster of other keys",
+		"65 pins":                              "65 pins, more than 64",
+		"a pin of default_domain's primary":    "pins default_domain's primary key",
+		"a pin to default_domain's slice 0":    "takes default_domain's slice",
+		"pin key not a multiple of range_size": "is not a slice key",
+		"pin key in lower case":                "is not a slice key",
+		"pin key k = 11":                       "is not a slice key",
+	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			prof.Watch(t, prof.Options{})
 			cp := newStore(t).ControlPlane()
 			mustPut(t, cp, dcAddress, dcAddrJSON)
-			refusedLine(t, tc.name, putSetting(cp, entity.RoleAdmin, idSourceKey, src(t, tc.source, tc.edit)), idSourceKey, tc.field+": ")
+			err := putSetting(cp, entity.RoleAdmin, idSourceKey, src(t, tc.source, tc.edit))
+			refusedLine(t, tc.name, err, idSourceKey, tc.field+": ")
+			rule, ok := rules[tc.name]
+			if !ok && strings.HasPrefix(tc.name, "pin key ") {
+				rule = "is not a slice key"
+			}
+			if err != nil && !strings.Contains(err.Error(), rule) {
+				t.Errorf("%s: refused %v, want the rule %q", tc.name, err, rule)
+			}
 		})
 	}
 }
@@ -257,6 +298,23 @@ func TestIDSourceSettingsAccepted(t *testing.T) {
 		}},
 		{"id_range [1000000, 1999999999] under attributes", nil, idRangeKey, func(*testing.T) string { return idRange(1_000_000, 1_999_999_999) }},
 		{"helpers 0", nil, idSourceKey, func(t *testing.T) string { return src(t, pid.SourceSSSD, func(s *pid.IDSource) { s.Helpers = 0 }) }},
+		{"64 domains", nil, idSourceKey, func(t *testing.T) string {
+			return src(t, pid.SourceSSSD, func(s *pid.IDSource) {
+				for i := range cap64 {
+					s.Domains = append(s.Domains, fmt.Sprintf("S-1-5-21-1-1-%d", i))
+				}
+			})
+		}},
+		// Slices of one ID, so 64 domains' keys hash far apart and no pin
+		// lands in another key's cluster.
+		{"64 pins", nil, idSourceKey, func(t *testing.T) string {
+			return src(t, pid.SourceSSSD, func(s *pid.IDSource) {
+				s.RangeSize, s.Slices = 1, map[string]uint64{}
+				for i := range cap64 {
+					s.Slices[fmt.Sprintf("S-1-5-21-1-1-%d", i)] = uint64(i+1) * pinSpacing
+				}
+			})
+		}},
 		{"helpers 4294 with range_size 1000000", nil, idSourceKey, func(t *testing.T) string {
 			return src(t, pid.SourceSSSD, func(s *pid.IDSource) { s.Helpers, s.RangeSize = 4294, bigSize })
 		}},
@@ -288,6 +346,17 @@ func TestIDSourceCrossChecksBothKeys(t *testing.T) {
 	refusedLine(t, "range_max into the default id_range", putSetting(cp, entity.RoleAdmin, idSourceKey,
 		src(t, pid.SourceSSSD, func(s *pid.IDSource) { s.RangeMax = 2_100_000_000 })), idSourceKey, "id_range [2000200000, 2147483647] overlaps")
 
+	// The span is [range_min, range_max): an id_range ending at range_min
+	// or starting at range_max - 1 overlaps it, one starting at range_max
+	// does not.
+	refusedLine(t, "id_range ending at range_min", putSetting(cp, entity.RoleAdmin, idRangeKey, idRange(100_000, sssdMin)),
+		idRangeKey, "id_range [100000, 200000] overlaps")
+	refusedLine(t, "id_range starting at range_max - 1", putSetting(cp, entity.RoleAdmin, idRangeKey, idRange(sssdMax-1, maxRangeMax)),
+		idRangeKey, "id_range [2000199999, 2147483647] overlaps")
+	if err := putSetting(cp, entity.RoleAdmin, idRangeKey, idRange(sssdMax, maxRangeMax)); err != nil {
+		t.Errorf("id_range starting at range_max under sssd: %v, want committed", err)
+	}
+
 	cp = newStore(t).ControlPlane()
 	mustPut(t, cp, dcAddress, dcAddrJSON)
 	mustPut(t, cp, idRangeKey, wide)
@@ -296,7 +365,7 @@ func TestIDSourceCrossChecksBothKeys(t *testing.T) {
 
 // sssd needs a directory record whose schema is not rfc2307, judged from
 // either side: sssd over an rfc2307 record, an rfc2307 schema under sssd, and
-// sssd with no record; a delete of the record's address under sssd is
+// sssd with no record, from an id_source write and an id_range write; a delete of the record's address under sssd is
 // refused, and the record stays.
 func TestIDSourceDirectoryFromEither(t *testing.T) {
 	prof.Watch(t, prof.Options{})
@@ -310,8 +379,8 @@ func TestIDSourceDirectoryFromEither(t *testing.T) {
 	cp = newStore(t).ControlPlane()
 	sssdOn(t, cp)
 	refusedLine(t, "rfc2307 under sssd", putSetting(cp, entity.RoleAdmin, schemaKey, rfc2307), schemaKey, "schema rfc2307 has no domain SID, and "+idSourceKey+" is sssd")
-	if err := deleteSetting(cp, dcAddress); err == nil {
-		t.Errorf("delete of %s under sssd: committed, want refused", dcAddress)
+	if err := deleteSetting(cp, dcAddress); !errors.Is(err, settings.ErrRequired) || !strings.Contains(fmt.Sprint(err), dcAddress) {
+		t.Errorf("delete of %s under sssd: %v, want ErrRequired naming %s", dcAddress, err, dcAddress)
 	}
 	if err := cp.Write(context.Background(), entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
 		if _, found, err := tx.Setting(installationScope, dcAddress); err != nil || !found {
@@ -324,6 +393,18 @@ func TestIDSourceDirectoryFromEither(t *testing.T) {
 
 	cp = newStore(t).ControlPlane()
 	refusedLine(t, "sssd with no directory record", putSetting(cp, entity.RoleAdmin, idSourceKey, src(t, pid.SourceSSSD, nil)), idSourceKey, "source sssd maps SIDs of the directory's domain, and no directory record")
+
+	// Every write of either key runs every rule: an id_range write over a
+	// sssd row stored with no directory record, past the table's check, is
+	// refused too.
+	if err := cp.Write(context.Background(), entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
+		_, err := tx.PutSetting(entity.Setting{Scope: installationScope, Key: idSourceKey, Value: []byte(src(t, pid.SourceSSSD, nil))}, 0)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	refusedLine(t, "id_range under sssd with no directory record", putSetting(cp, entity.RoleAdmin, idRangeKey, idRange(sssdMax, maxRangeMax)),
+		idRangeKey, "source sssd maps SIDs of the directory's domain, and no directory record")
 }
 
 // The sssd put's reads of id_range, the directory record's schema and its
@@ -365,6 +446,58 @@ func TestCheckIDSourceReadTracked(t *testing.T) {
 			refusedLine(t, tc.name, err, idSourceKey, tc.rule)
 			if attempts != 2 {
 				t.Errorf("%s: attempts of the sssd put = %d, want 2: its read of %s must be tracked", tc.name, attempts, tc.key)
+			}
+		})
+	}
+}
+
+// The other sides' reads are tracked too: a write of the directory record
+// reads id_source, an id_range write reads the stored range for its orphan
+// check and id_source for its overlap check. A raw write of that row
+// between check and commit retries the write, and the second attempt is
+// refused on what it now reads.
+func TestIDSourceRulesReadTrackedFromEitherSide(t *testing.T) {
+	sssd := func(t *testing.T) string { return src(t, pid.SourceSSSD, nil) }
+	attrs := func(t *testing.T) string { return src(t, pid.SourceAttributes, nil) }
+	for _, tc := range []struct {
+		name        string
+		readKey     string                                  // the row the write reads and the raw write changes
+		raw, stored func(*testing.T) string                 // the raw row's value, then the value stored under it
+		setup       func(metadata.ControlPlane, *testing.T) // stored after the stored row
+		key, value  string                                  // the write
+		rule        string                                  // what the second attempt's refusal says
+	}{
+		{"a directory write reads id_source", idSourceKey, sssd, attrs, nil,
+			schemaKey, `"` + directory.SchemaRFC2307 + `"`, "schema rfc2307 has no domain SID"},
+		{"an id_range write reads id_source", idSourceKey, sssd, attrs, nil,
+			idRangeKey, idRange(1_000_000, 1_999_999_999), "id_range [1000000, 1999999999] overlaps"},
+		{"an id_range write reads the stored range", idRangeKey,
+			func(*testing.T) string { return idRange(1_000_000, maxRangeMax) },
+			func(*testing.T) string { return idRange(sssdMax, maxRangeMax) },
+			func(cp metadata.ControlPlane, t *testing.T) { spanUser(t, cp, "dirann", "1000005", "entry-ann") },
+			idRangeKey, idRange(sssdMax+1, maxRangeMax), "the directory principal dirann holds uid 1000005"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prof.Watch(t, prof.Options{})
+			ctx := context.Background()
+			st, db := kvStore(t)
+			cp := st.ControlPlane()
+			mustPut(t, cp, dcAddress, dcAddrJSON)
+			mustPut(t, cp, tc.readKey, tc.raw(t))
+			k, v := rawRow(t, db, tc.readKey)
+			mustPut(t, cp, tc.readKey, tc.stored(t))
+			if tc.setup != nil {
+				tc.setup(cp, t)
+			}
+			attempts, err := putSettingWith(cp, entity.RoleAdmin, tc.key, tc.value, func(attempt int) error {
+				if attempt > 1 {
+					return nil
+				}
+				return db.Update(ctx, func(tx kv.Txn) error { return tx.Set(k, v) })
+			})
+			refusedLine(t, tc.name, err, tc.key, tc.rule)
+			if attempts != 2 {
+				t.Errorf("%s: attempts of the %s write = %d, want 2: its read of %s must be tracked", tc.name, tc.key, attempts, tc.readKey)
 			}
 		})
 	}
@@ -432,6 +565,18 @@ func TestIDRangeOrphansNoDirectoryPrincipal(t *testing.T) {
 			spanUser(t, cp, "dirann", "1000005", "entry-ann")
 			refusedLine(t, "delete leaving a directory uid", deleteSetting(cp, idRangeKey),
 				idRangeKey, "the directory principal dirann holds uid 1000005")
+		})
+		t.Run(source+"/covered", func(t *testing.T) {
+			cp := setup(t)
+			spanUser(t, cp, "dirbob", "2000200005", "entry-bob")
+			spanGroup(t, cp, "dirstaff", "2000200007", "entry-staff")
+			// The top narrowed and then the bottom widened: both ranges hold
+			// both numbers each time.
+			for _, put := range []string{idRange(2_000_200_000, 2_100_000_000), idRange(bigSize, 2_100_000_000)} {
+				if err := putSetting(cp, entity.RoleAdmin, idRangeKey, put); err != nil {
+					t.Errorf("put of %s that still covers dirbob's uid and dirstaff's gid: %v, want committed", put, err)
+				}
+			}
 		})
 		t.Run(source+"/local", func(t *testing.T) {
 			cp := setup(t)

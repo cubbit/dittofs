@@ -8,21 +8,23 @@ import (
 	"strings"
 )
 
-// SSSD's values: the hash seed, its default range_size, and the highest
-// range_max, since SSSD reads ldap_idmap_range_min and ldap_idmap_range_max as
-// signed ints.
+// SSSD's values: the hash seed and the highest range_max, since SSSD reads
+// ldap_idmap_range_min and ldap_idmap_range_max as signed ints.
 const (
-	sssdSeed             = 0xdeadbeef
-	sssdDefaultRangeSize = 200_000
-	maxRangeMax          = 1<<31 - 1
+	sssdSeed    = 0xdeadbeef
+	maxRangeMax = 1<<31 - 1
 )
+
+// DefaultRangeSize is SSSD's default ldap_idmap_range_size, the IDs in one
+// slice.
+const DefaultRangeSize = 200_000
 
 // DefaultHelpers is SSSD's default ldap_idmap_helper_table_size, the secondary
 // slices a client places per domain. maxHelpers is enough secondary slices at
 // SSSD's default range_size to cover every 32-bit RID.
 const (
 	DefaultHelpers = 10
-	maxHelpers     = math.MaxUint32 / sssdDefaultRangeSize
+	maxHelpers     = math.MaxUint32 / DefaultRangeSize
 )
 
 // A domain SID SSSD maps: "S-1-5-21-" and exactly three sub-authorities.
@@ -35,12 +37,15 @@ const (
 type Range struct{ Min, Max, Size uint64 }
 
 // Valid refuses a span SSSD refuses, each error opening with the setting it
-// names and a colon: range_size 0, range_max at or below range_min, a span
-// smaller than one slice, or a range_max above 2^31 - 1.
+// names and a colon: range_size 0, a range_min above 2^31 - 1, range_max at
+// or below range_min, a span smaller than one slice, or a range_max above
+// 2^31 - 1, since SSSD reads both ends as signed ints.
 func (r Range) Valid() error {
 	switch {
 	case r.Size == 0:
 		return errors.New("range_size: 0 gives no slice")
+	case r.Min > maxRangeMax:
+		return fmt.Errorf("range_min: %d is above %d", r.Min, maxRangeMax)
 	case r.Max <= r.Min:
 		return fmt.Errorf("range_max: %d is not above range_min %d", r.Max, r.Min)
 	case r.Max-r.Min < r.Size:
