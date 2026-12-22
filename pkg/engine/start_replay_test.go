@@ -1073,6 +1073,44 @@ func TestAFailedReplayCommitFailsStartAndSettlesNothing(t *testing.T) {
 	}
 }
 
+// corrupt stores a record of file f of share one at offset 0 under sub that
+// does not decode, and answers its repair, which deletes it.
+func (r *rig) corrupt(t *testing.T, f entity.FileID, sub byte) (repair func()) {
+	t.Helper()
+	key := keys.Uint64(append(keys.ID(keys.ID([]byte{keys.KindF}, r.one.ID[:]), f[:]), sub), 0)
+	if err := r.db.Update(t.Context(), func(tx kv.Txn) error { return tx.Set(key, []byte{0xff}) }); err != nil {
+		t.Fatal(err)
+	}
+	repair = func() {
+		if err := r.db.Update(context.Background(), func(tx kv.Txn) error { return tx.Delete(key) }); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(repair)
+	return repair
+}
+
+// A file whose backlog holds a clone marker, with a write below it to replay
+// and a hole record that does not decode, fails Start naming the file: held,
+// its clone would not be rebuilt and the clone's source would be served
+// unprotected. Holding it starts the engine here.
+func TestStartFailsOnACloneDestinationWhoseRecordDoesNotDecode(t *testing.T) {
+	r := newRig(t)
+	_, f := r.newFile(t, "dst")
+	r.write(t, f, 0, 4096, writeMtime)
+	if _, err := r.jh.CloneTarget(t.Context(), journal.NewFileID(f), journal.CloneSpec{DstOff: 4096, Len: 4096}); err != nil {
+		t.Fatal(err)
+	}
+	r.corrupt(t, f, keys.FH)
+	r.e.SetCloneMarkerHook(func(entity.ShareID, entity.FileID, journal.CloneSpec, journal.Version) {})
+	r.atRestart()
+
+	err := r.start(t)
+	if err == nil || !strings.Contains(err.Error(), f.String()) {
+		t.Fatalf("Start = %v, want a failure naming file %v", err, f)
+	}
+}
+
 // replayRetry is the interval at which the engine runs step 3 again for a
 // file its start skipped.
 const replayRetry = time.Minute
@@ -1098,16 +1136,7 @@ func TestStartHoldsAFileWhoseRecordDoesNotDecode(t *testing.T) {
 			vBad := r.write(t, bad, 0, 4096, writeMtime)
 			vSound := r.write(t, sound, 0, 4096, writeMtime)
 
-			key := keys.Uint64(append(keys.ID(keys.ID([]byte{keys.KindF}, r.one.ID[:]), bad[:]), tc.record), 0)
-			if err := r.db.Update(t.Context(), func(tx kv.Txn) error { return tx.Set(key, []byte{0xff}) }); err != nil {
-				t.Fatal(err)
-			}
-			repair := func() {
-				if err := r.db.Update(context.Background(), func(tx kv.Txn) error { return tx.Delete(key) }); err != nil {
-					t.Error(err)
-				}
-			}
-			t.Cleanup(repair)
+			repair := r.corrupt(t, bad, tc.record)
 
 			r.begin(t)
 

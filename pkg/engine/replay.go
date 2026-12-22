@@ -36,8 +36,9 @@ import (
 // it wedges only that file while serving, so it does not fail Start. The
 // retry runs step 3 for it again, failing until the record is repaired. Each
 // call that can answer it comes before anything of the file is posted, so
-// nothing is left half-built. Overturned by RFC 8 making a corrupt record
-// fail the start.
+// nothing is left half-built. A file whose backlog holds a clone marker is
+// the exception and fails Start (replayFile). Overturned by RFC 8 making a
+// corrupt record fail the start.
 //
 // ponytail: start time grows linearly with the files a journal holds, one
 // file after another, each costing a read of its applied version and a walk of
@@ -66,7 +67,7 @@ func (e *Engine) replay(ctx context.Context, o *opened) error {
 
 		for id := range b.h.Files() {
 			err := e.replayFile(ctx, o, b, id, now, journal.Version{})
-			if errors.Is(err, journal.ErrUnreadable) || merrs.FileRecordUndecodable(err) {
+			if errors.Is(err, journal.ErrUnreadable) || (merrs.FileRecordUndecodable(err) && !errors.Is(err, errCorruptCloneDst)) {
 				e.skipUnread(o, b, id, ceiling, err)
 
 				continue
@@ -80,6 +81,10 @@ func (e *Engine) replay(ctx context.Context, o *opened) error {
 
 	return nil
 }
+
+// errCorruptCloneDst is a file whose backlog holds a clone marker failing its
+// step 3 on a store record of its own that does not decode.
+var errCorruptCloneDst = errors.New("a clone destination's store record does not decode")
 
 // errCloneInBacklog is the re-run of a skipped file finding a clone marker in
 // its backlog, which only a start applies.
@@ -162,7 +167,23 @@ func (e *Engine) replayFile(
 		now:  now,
 	}
 
-	return r.run(ctx, stepsOf(changes))
+	err = r.run(ctx, stepsOf(changes))
+
+	// decision: a file whose backlog holds a clone marker and whose step 3 a
+	// store record of its own refuses fails Start rather than being held: the
+	// clone is rebuilt only by the step, so a held file leaves its source
+	// served with no registration, open to writes and removal, and the start
+	// after the repair rebuilds the clone from the changed source, copying
+	// other bytes into the destination with no error. Overturned by a start
+	// that registers the source of every clone marker it reads before the
+	// step can fail.
+	if merrs.FileRecordUndecodable(err) && slices.ContainsFunc(changes, func(c journal.Change) bool {
+		return c.Kind == journal.ChangeCloneTarget
+	}) {
+		return fmt.Errorf("engine: start: file %v: %w: %w", f, errCorruptCloneDst, err)
+	}
+
+	return err
 }
 
 // settleGone settles the journal through the newest change of a file the
