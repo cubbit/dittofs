@@ -235,10 +235,17 @@ func (s *Server) run(ctx context.Context) error {
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Env = s.env()
 	s.coverDir = ""
+	cover := false
 	for _, kv := range cmd.Env {
+		if kv == CoverageEnv+"=1" {
+			cover = true
+		}
 		if dir, ok := strings.CutPrefix(kv, "GOCOVERDIR="); ok {
 			s.coverDir = dir
 		}
+	}
+	if !cover {
+		s.coverDir = ""
 	}
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {
@@ -250,19 +257,19 @@ func (s *Server) run(ctx context.Context) error {
 		return err
 	}
 	s.cmd, s.exited, s.killed, s.api = cmd, make(chan struct{}), false, ""
-	if s.coverDir != "" {
-		marker := filepath.Join(s.coverDir, fmt.Sprintf("dfs-start.%d", cmd.Process.Pid))
-		if err := os.WriteFile(marker, nil, 0o644); err != nil {
-			stopGroup(cmd, true)
-			_ = cmd.Wait()
-			return fmt.Errorf("writing coverage start marker: %w", err)
-		}
-	}
 	addr := make(chan string, 1)
 	go func() {
 		s.err = s.copyLog(pipe, addr)
 		close(s.exited)
 	}()
+	if s.coverDir != "" {
+		marker := filepath.Join(s.coverDir, fmt.Sprintf("dfs-start.%d", cmd.Process.Pid))
+		if err := os.WriteFile(marker, nil, 0o644); err != nil {
+			stopGroup(cmd, true)
+			<-s.exited
+			return fmt.Errorf("writing coverage start marker: %w", err)
+		}
+	}
 	select {
 	case a := <-addr:
 		s.api = "http://" + a

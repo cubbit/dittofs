@@ -29,7 +29,10 @@
 # the partial case, and nothing is uploaded. A test binary that dies before
 # its end (an init panic, os.Exit, or go test's own -timeout panic) can leave
 # its own package's hits out while the other packages' profile makes the week
-# complete; the failed-suite line is the only signal for that.
+# complete; the failed-suite line is the only signal for that. The base e2e
+# cell is stricter: every server start it recorded must have its counters, so
+# a timed-out or killed server makes the cell write no profile and the week
+# partial, with nothing uploaded.
 name: Coverage
 
 on:
@@ -150,6 +153,12 @@ jobs:
         run: '"$RUNNER_TEMP/dt" run "$SUITE" --tier nightly --ci --retry 1 --coverage'
         env:
           SUITE: ${{ matrix.suite }}
+
+      # What a failed e2e run left running, such as a hung mount helper or
+      # server, to tell a wedge from a test failure.
+      - name: Processes still running
+        if: failure() && matrix.suite == 'e2e'
+        run: ps -eo pid,ppid,pgid,stat,etimes,user,args
 
       # The merged coverage.txt is what the report and the upload need; the raw
       # per-command profiles are about a gigabyte and would only fill the disk.

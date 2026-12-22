@@ -981,6 +981,7 @@ func main() { _ = a.Work() }
 		"internal/a/run_test.go": `package a
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -992,7 +993,15 @@ func TestRunServer(t *testing.T) {
 		t.Fatal("GOCOVERDIR is not set")
 	}
 	bin := filepath.Join(os.Getenv("DITTOFS_E2E_BIN"), "dfs")
-	if err := exec.Command(bin).Run(); err != nil {
+	cmd := exec.Command(bin)
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("starting %s: %v", bin, err)
+	}
+	marker := filepath.Join(os.Getenv("GOCOVERDIR"), fmt.Sprintf("dfs-start.%d", cmd.Process.Pid))
+	if err := os.WriteFile(marker, nil, 0o644); err != nil {
+		t.Fatalf("writing start marker: %v", err)
+	}
+	if err := cmd.Wait(); err != nil {
 		t.Fatalf("running %s: %v", bin, err)
 	}
 }
@@ -1017,6 +1026,9 @@ func TestRunServer(t *testing.T) {
 	}
 	if !strings.HasPrefix(string(body), "mode: set\n") || !strings.Contains(string(body), "internal/a/a.go") || !strings.Contains(string(body), " 1\n") {
 		t.Fatalf("coverage.txt = %q", body)
+	}
+	if strings.Contains(string(body), "cmd/dfs") {
+		t.Fatalf("coverage.txt includes cmd/dfs despite the -pkg filter:\n%s", body)
 	}
 	if _, err := os.Stat(filepath.Join(rep.Dir, "g", "covdata")); err != nil {
 		t.Fatalf("covdata directory missing: %v", err)
@@ -1148,7 +1160,7 @@ func TestRunServer(t *testing.T) {
 	}
 	entries, err := os.ReadDir(filepath.Join(dir, "covdata-retry-1"))
 	if err != nil {
-		t.Fatalf("retry did not get its own covdata directory: %v", err)
+		t.Fatalf("retry did not get its own covdata directory: %v; outcome %+v\noutput:\n%s", err, rep.Outcomes[0], out.String())
 	}
 	var meta, counters bool
 	for _, e := range entries {

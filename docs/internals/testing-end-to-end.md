@@ -203,15 +203,15 @@ The base `test/e2e` cell is measured by the weekly run; `test/scenarios` has onl
 procedure below, and no figures have been recorded yet. The behaviour figures above count
 behaviours, not statements.
 
-**test/e2e** (about 1 h of setup and 45 min of run, on Linux with root and a kernel NFS client: a
-GitHub runner through a manual dispatch of a branch, or the dedicated host through its queue):
+**test/e2e** (on Linux with root and a kernel NFS client: a GitHub runner through the weekly
+workflow or a manual dispatch of a branch, or the dedicated host through its queue):
 
 - `dt run e2e --tier nightly --coverage` runs the base e2e cell with its `dfs` built under
   `{bin}/cover` with `-cover -covermode=set -coverpkg=./pkg/...,./internal/...,./cmd/dfs/...`.
   The cmd/dfs package must be in `-coverpkg`: otherwise `go build -cover` silently writes no
-  counters. `GOCOVERDIR` is passed to the base cell only, its fixture raises the stop grace to
-  `haltGrace` and checks the server pid's `covcounters.*` after a clean stop, and dt runs
-  `go tool covdata textfmt` after the cell's `go test` commands, writing
+  covmeta or covcounters. `GOCOVERDIR` is passed to the base cell only, its fixture raises the
+  stop grace to `haltGrace` and checks each started server pid's `covcounters.*` after a clean
+  stop, and dt runs `go tool covdata textfmt` after the cell's `go test` commands, writing
   `{out}/coverage.txt` in set mode.
 - The weekly [`coverage.yml`](../../.github/workflows/coverage.yml) includes that cell alongside
   unit, integration, journal-conformance, engine-conformance and adapter-conformance.
@@ -236,7 +236,7 @@ offload.
 gives the union, where `<e2e-out>` is the base cell's `{out}`. The blocks only one of the two
 set-mode profiles marks take a short awk over them.
 
-**Until then, reach by area.** Read from the code each suite drives beyond its start-up, not
+**Reach by area.** Read from the code each suite drives beyond its start-up, not
 from a run: only `test/e2e` drives RPCSEC_GSS and the TLS certificates; only the scenarios drive
 the settings today, and by design SMB, the remote store and syncer, and the transforms too. No
 suite drives the KMIP key provider, netlogon, or NLM and NSM (`test/e2e` mounts NFSv3 with

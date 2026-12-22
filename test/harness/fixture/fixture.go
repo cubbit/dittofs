@@ -32,14 +32,20 @@ const (
 	User2UID = uint32(65536)
 )
 
+// CoverageEnv is the variable dt sets to 1 alongside GOCOVERDIR for a covered
+// base cell, so a fixture only records server starts and checks counters when
+// dt asked for coverage, not when go test -cover inherits GOCOVERDIR.
+const CoverageEnv = "DT_COVERAGE"
+
 // stopGrace is how long a process dt started has to exit before its group is
 // killed.
 const stopGrace = 10 * time.Second
 
-// haltGrace is how long Halt gives dfs to exit: a clean stop drains every
-// adapter, a step the node bounds by the longest drain_timeout, 90 s by
-// default, plus 30 s (RFC 23 §2.2), and its other steps take seconds.
-const haltGrace = 3 * time.Minute
+// haltGrace is how long Halt gives dfs to exit, and Stop a covered server:
+// a clean stop drains every adapter, a step the node bounds by the longest
+// drain_timeout, 90 s by default, plus 30 s (RFC 23 §2.2), and its other steps
+// take seconds. A variable so the tests can shorten it.
+var haltGrace = 3 * time.Minute
 
 // Server is a DittoFS fixture: the dfs it started, the API client signed in
 // as its administrator, the share it mounts, over NFS or SMB, the

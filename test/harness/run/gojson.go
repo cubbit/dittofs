@@ -20,6 +20,7 @@ import (
 	"unicode"
 
 	"github.com/cubbit/dittofs/test/harness/coverage"
+	"github.com/cubbit/dittofs/test/harness/fixture"
 	"github.com/cubbit/dittofs/test/harness/needs"
 	"github.com/cubbit/dittofs/test/harness/registry"
 	"github.com/cubbit/dittofs/test/harness/report"
@@ -266,7 +267,9 @@ func (t tester) goTests(names []string, root bool, res *results, suffix string) 
 				return problems, err.Error()
 			}
 			t.own = withEnv(t.own, "GOCOVERDIR="+covdir)
+			t.own = withEnv(t.own, fixture.CoverageEnv+"=1")
 			t.env = withEnv(t.env, "GOCOVERDIR="+covdir)
+			t.env = withEnv(t.env, fixture.CoverageEnv+"=1")
 			if !root {
 				t.env = withEnv(t.env, "DITTOFS_E2E_BIN="+t.vals["bin"])
 			}

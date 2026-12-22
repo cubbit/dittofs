@@ -645,6 +645,35 @@ func TestStopGraceCoversDrainage(t *testing.T) {
 	}
 }
 
+// Stop consumes the covered grace: a covered server that ignores SIGTERM is
+// killed after the shortened haltGrace, not after the 10 s stopGrace.
+func TestStopUsesCoveredGrace(t *testing.T) {
+	old := haltGrace
+	haltGrace = 100 * time.Millisecond
+	t.Cleanup(func() { haltGrace = old })
+	cover := t.TempDir()
+	t.Setenv("GOCOVERDIR", cover)
+	t.Setenv(CoverageEnv, "1")
+	addr := readyAPI(t)
+	s := fakeDfs(t, `trap '' TERM
+sleep 1000 &
+echo "node: listening api=`+addr+`"
+wait
+`)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	_ = s.run(ctx)
+	start := time.Now()
+	err := s.Stop()
+	elapsed := time.Since(start)
+	if err == nil || !strings.Contains(err.Error(), "did not stop cleanly") {
+		t.Fatalf("Stop of a covered dfs ignoring SIGTERM: %v, want it killed and reported", err)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("Stop took %s; covered server did not use haltGrace instead of stopGrace", elapsed)
+	}
+}
+
 // verifyCoverage requires a counter file for this server's pid when the
 // GOCOVERDIR holds covmeta files, so a killed or init-only process cannot
 // stand in for a server's counters.
@@ -684,6 +713,7 @@ func TestVerifyCoverageCounters(t *testing.T) {
 func TestRunRecordsCoverDirAndStopChecksCounters(t *testing.T) {
 	cover := t.TempDir()
 	t.Setenv("GOCOVERDIR", cover)
+	t.Setenv(CoverageEnv, "1")
 	addr := readyAPI(t)
 	s := fakeDfs(t, `trap 'echo covmeta > "$GOCOVERDIR/covmeta.x"; echo counters > "$GOCOVERDIR/covcounters.x.$$.1"; exit 0' TERM
 echo "node: listening api=`+addr+`"
@@ -695,13 +725,38 @@ while :; do sleep 0.1; done
 	if s.coverDir != cover {
 		t.Fatalf("coverDir = %q, want %q", s.coverDir, cover)
 	}
-	if entries, err := os.ReadDir(cover); err != nil {
-		t.Fatal(err)
-	} else if !slices.ContainsFunc(entries, func(e os.DirEntry) bool { return strings.HasPrefix(e.Name(), "dfs-start.") }) {
-		t.Fatal("run wrote no dfs-start marker")
+	if _, err := os.Stat(filepath.Join(cover, fmt.Sprintf("dfs-start.%d", s.cmd.Process.Pid))); err != nil {
+		t.Fatalf("run wrote no marker for pid %d: %v", s.cmd.Process.Pid, err)
 	}
 	if err := s.Stop(); err != nil {
 		t.Fatalf("Stop with matching counters: %v", err)
+	}
+}
+
+// A fixture started under go test -cover inherits GOCOVERDIR but not dt's
+// signal; it must ignore the directory and use the plain stop grace.
+func TestRunIgnoresInheritedCoverDirWithoutSignal(t *testing.T) {
+	cover := t.TempDir()
+	t.Setenv("GOCOVERDIR", cover)
+	t.Setenv(CoverageEnv, "")
+	addr := readyAPI(t)
+	s := fakeDfs(t, `trap 'exit 0' TERM
+echo "node: listening api=`+addr+`"
+while :; do sleep 0.1; done
+`)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	_ = s.run(ctx)
+	if s.coverDir != "" {
+		t.Fatalf("coverDir = %q, want empty without %s", s.coverDir, CoverageEnv)
+	}
+	if entries, err := os.ReadDir(cover); err != nil {
+		t.Fatal(err)
+	} else if len(entries) != 0 {
+		t.Fatalf("marker written without %s: %v", CoverageEnv, entries)
+	}
+	if err := s.Stop(); err != nil {
+		t.Fatalf("Stop: %v", err)
 	}
 }
 
@@ -712,6 +767,7 @@ func TestStopAndHaltRequireCounters(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			cover := t.TempDir()
 			t.Setenv("GOCOVERDIR", cover)
+			t.Setenv(CoverageEnv, "1")
 			addr := readyAPI(t)
 			s := fakeDfs(t, `trap 'echo covmeta > "$GOCOVERDIR/covmeta.x"; exit 0' TERM
 echo "node: listening api=`+addr+`"
