@@ -265,8 +265,9 @@ func commitBlock(tx kv.Txn, bc BlockCommit, b Budget) (CommitResult, error) {
 // fitting is how many leading files of bc its commit applies: the most whose
 // keys, with the block's own, fit K. It charges the block, each file's fence
 // and new refs by the Budget's counts, and each cut what it writes, over the
-// refs the file's refs replace now: no more than Replaced while no removal
-// is pending, so a plan the engine made within K still fits, so a commit landed since the plan that split them leaves the
+// refs the file's refs replace now. While no removal is pending a cut
+// charges no more than Replaced, so a plan the engine made within K still
+// fits; a commit landed since the plan that split those refs leaves the
 // files past K to a later pass. It only reads, since a kv.Txn cannot take
 // back a write: the commit runs it before writing anything. A block whose
 // own keys pass K is ErrLimits, and a file named twice ErrInconsistent.
@@ -278,7 +279,7 @@ func commitBlock(tx kv.Txn, bc BlockCommit, b Budget) (CommitResult, error) {
 // resurrected, its GC index key deleted.
 func fitting(tx kv.Txn, bc BlockCommit, b Budget, named bool, carried map[entity.ChunkHash]bool) (int, error) {
 	unnamed := maps.Clone(carried)
-	keys := len(unnamed)
+	keys := len(unnamed) * chunkKeys
 	if named {
 		keys += b.Block
 	}
@@ -294,7 +295,7 @@ func fitting(tx kv.Txn, bc BlockCommit, b Budget, named bool, carried map[entity
 	}
 	for i, fc := range bc.Files {
 		// The carried chunks fc's refs adopt take back at most one key each.
-		n, err := fileCost(tx, fc, b, b.K-keys+len(unnamed))
+		n, err := fileCost(tx, fc, b, b.K-keys+len(unnamed)*chunkKeys)
 		if err != nil {
 			return 0, err
 		}
@@ -303,7 +304,7 @@ func fitting(tx kv.Txn, bc BlockCommit, b Budget, named bool, carried map[entity
 				switch {
 				case unnamed[r.Chunk]:
 					delete(unnamed, r.Chunk)
-					n-- // already charged by its ref's NewRef
+					n -= chunkKeys // already charged by its ref's NewRef
 				case !r.IsZeroRef() && !carried[r.Chunk]:
 					n++
 				}
@@ -325,8 +326,7 @@ func fitting(tx kv.Txn, bc BlockCommit, b Budget, named bool, carried map[entity
 // ref, one ref more at most. Existing refs are read as the commit starts and
 // fc's refs walked in commitFile's order, so a later cut of a ref meets one
 // piece per visible run inside the part. It returns once the charge passes
-// limit; a released file writes none. A change to what a cut writes changes
-// it.
+// limit; a released file writes none.
 func fileCost(tx kv.Txn, fc FileCommit, b Budget, limit int) (int, error) {
 	if _, live, err := get(tx, fileKey(fc.Share, fc.File)); err != nil || !live {
 		return 0, err
@@ -369,8 +369,9 @@ func fileCost(tx kv.Txn, fc FileCommit, b Budget, limit int) (int, error) {
 				// decision: a later cut is charged the retirement only when
 				// the ref keeps nothing outside the part. If it retires the
 				// block otherwise, it kept none of the pieces it was charged
-				// for, and those keys, with the chunk record the first cut
-				// charged, pay for it. Redo this when a cut writes more.
+				// for, refKeys each, and those keys pay for it, with the chunk
+				// record the first cut already wrote. Redo this when a cut
+				// writes more.
 				if kept == 0 {
 					n += retireKeys
 				}

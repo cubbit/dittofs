@@ -284,12 +284,12 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 	// Two refs of one file cut one existing ref E, whose rest two removals
 	// split: the second ref meets three pieces the first cut left, each a
 	// ref to delete. The commit writes 32 keys and is charged 34, so it
-	// stops at K 31 and applies at K 34. The refs come out of offset order,
+	// stops at K 33 and applies at K 34. The refs come out of offset order,
 	// and are charged in the order the commit applies them.
 	for _, tc := range []struct {
 		k       int
 		applied bool
-	}{{31, false}, {34, true}} {
+	}{{33, false}, {34, true}} {
 		g, gc := at(tc.k)
 		fe, ce, ca, cb := g.file(mib), chunk(70), chunk(71), chunk(72)
 		g.commit(fe, carry(ce), ref(0, 100, ce, 1, 1))
@@ -309,11 +309,11 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 	// record and GC index key, which the first cut's charge left no room
 	// for. Both carried chunks are adopted, so every other charge is
 	// spent. The commit writes 29 keys and is charged 30, so it stops at
-	// K 28 and applies at K 30.
+	// K 29 and applies at K 30.
 	for _, tc := range []struct {
 		k       int
 		applied bool
-	}{{28, false}, {30, true}} {
+	}{{29, false}, {30, true}} {
 		g, gc := at(tc.k)
 		ca, cb := chunk(81), chunk(83)
 		g.commit(g.file(mib), carry(chunk(80), ca), ref(0, mib, chunk(80), 1, 1)) // A's record names a live block, with no count
@@ -341,12 +341,23 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 		k     int
 		setup func(g *cfix) (entity.FileID, []ChunkAt, []FileCommit)
 	}{
-		// Each cut is charged what it writes, not Replaced: three cuts keeping
-		// nothing, 5 keys each.
-		{"three refs under one overwrite", 23, func(g *cfix) (entity.FileID, []ChunkAt, []FileCommit) {
-			fe, a, b, c, n := g.file(mib), chunk(90), chunk(91), chunk(92), chunk(93)
-			g.commit(fe, carry(a, b, c), ref(0, 10, a, 1, 1), ref(10, 10, b, 1, 1), ref(20, 10, c, 1, 1))
-			return fe, carry(n), []FileCommit{g.fc(fe, ref(0, 30, n, 5, 5))}
+		// Each cut is charged what it writes, not Replaced: 31 refs of 4 KiB
+		// under one 124 KiB overwrite, which a plan from Covering sees as one
+		// ref, are 31 cuts keeping nothing, 5 keys each, 163 keys in all. At
+		// Replaced each they charge 225, past a K of 214, and the file is
+		// left out on every pass.
+		{"small refs under one overwrite", 163, func(g *cfix) (entity.FileID, []ChunkAt, []FileCommit) {
+			const small, count = 4 * 1024, 31
+			fe, n := g.file(mib), chunk(130)
+			var hs []entity.ChunkHash
+			var refs []entity.ChunkRef
+			for i := range count {
+				h := chunk(byte(131 + i))
+				hs = append(hs, h)
+				refs = append(refs, ref(int64(i)*small, small, h, 1, 1))
+			}
+			g.commit(fe, carry(hs...), refs...)
+			return fe, carry(n), []FileCommit{g.fc(fe, ref(0, count*small, n, 5, 5))}
 		}},
 		// A ref already committed is not cut: it is charged the one more
 		// piece the new ref may split into, 2 keys.
