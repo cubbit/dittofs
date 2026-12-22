@@ -344,8 +344,8 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 	}{
 		// A cut is charged its own keys, not Replaced: 31 refs of 4 KiB under
 		// one 124 KiB overwrite, which Covering shows as one uncarved span,
-		// are 31 cuts keeping nothing, each its ref, reverse key, chunk record
-		// and block retired. The block 3, the fence 1, the new ref 4, and 31
+		// are 31 cuts keeping nothing, each charged its ref, reverse key,
+		// chunk record and a retirement of the one block they share. The block 3, the fence 1, the new ref 4, and 31
 		// cuts of 5 make 163; at Replaced, 7 a cut, 225, past Badger's K of
 		// 214, and the file would be left out on every pass.
 		{"small refs under one overwrite", 163, entity.ExtentOf(0, 31*4*1024), func(g *cfix) (entity.FileID, []ChunkAt, []FileCommit) {
@@ -363,8 +363,8 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 		}},
 		// A ref already committed is not cut: it is charged the one more
 		// piece the new ref may split into, 2 keys. The block 3, the fence 1,
-		// and two new refs of 4 + 2 make 16; each carried chunk's record is
-		// counted in its ref.
+		// and two new refs of 4, each with its 2, make 3 + 1 + 2×6 = 16; each
+		// carried chunk's record is counted in its ref.
 		{"a replayed commit", 16, entity.ExtentOf(0, mib), func(g *cfix) (entity.FileID, []ChunkAt, []FileCommit) {
 			fe, a, b := g.file(mib), chunk(94), chunk(95)
 			refs := []entity.ChunkRef{ref(0, mib/2, a, 1, 1), ref(mib/2, mib/2, b, 1, 1)}

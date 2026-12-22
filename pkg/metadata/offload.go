@@ -268,9 +268,10 @@ func commitBlock(tx kv.Txn, bc BlockCommit, b Budget) (CommitResult, error) {
 // refs the file's refs replace now. While no removal is pending a cut
 // charges no more than Replaced, so a plan made within K over every ref the
 // commit meets still fits; a commit landed since the plan that split those
-// refs leaves the files past K to a later pass. It only reads, since a kv.Txn cannot take
-// back a write: the commit runs it before writing anything. A block whose
-// own keys pass K is ErrLimits, and a file named twice ErrInconsistent.
+// refs leaves the files past K to a later pass. It only reads, since a
+// kv.Txn cannot take back a write: the commit runs it before writing
+// anything. A block whose own keys pass K is ErrLimits, and a file named
+// twice ErrInconsistent.
 //
 // Every carried chunk's record may be written whichever files apply. A
 // live file's ref charges its chunk's record in NewRef; one no applied ref
@@ -319,8 +320,8 @@ func fitting(tx kv.Txn, bc BlockCommit, b Budget, named bool, carried map[entity
 }
 
 // fileCost bounds the keys commitFile writes for fc: the fence, NewRef per
-// part of each ref a removal leaves visible, at least one, and per existing ref a part
-// overlaps what replaceRefs does to it. A cut writes the chunk record,
+// part of each ref a removal leaves visible, at least one, and per existing
+// ref a part overlaps what replaceRefs does to it. A cut writes the chunk record,
 // deletes the ref, keeps each visible piece outside the part, and retires
 // the chunk's block when it keeps none; a ref left in place splits the new
 // ref, one ref more at most. Existing refs are read as the commit starts and
@@ -328,13 +329,14 @@ func fitting(tx kv.Txn, bc BlockCommit, b Budget, named bool, carried map[entity
 // piece per visible run inside the part. It returns once the charge passes
 // limit; a released file writes none.
 //
-// ponytail: a plan from Covering sees refs under a newer overwrite as one
-// span and charges one Replaced, while each is a cut here, and each cut
-// keeping nothing is charged a retirement even when their chunks share one
-// block, so a file with more such refs than K holds, about 40 at Badger's,
-// is left out on every pass. Have the lookup report the refs under a span,
-// and the plan charge each, before the engine plans from it; charge one
-// retirement per block when such files are seen held back.
+// ponytail: a plan that counts from Covering would see refs under a newer
+// overwrite as one uncarved span and charge one Replaced, while each is a
+// cut here, and each cut keeping nothing is charged a retirement even when
+// their chunks share one block, so a file with more such refs than K less
+// the block, fence and new ref holds, at 5 keys a cut, is left out on every
+// pass. Have a lookup report the refs under an uncarved span, Covering or a
+// sibling, and the plan charge each, before the engine plans from it;
+// charge one retirement per block when such files are seen held back.
 func fileCost(tx kv.Txn, fc FileCommit, b Budget, limit int) (int, error) {
 	if _, live, err := get(tx, fileKey(fc.Share, fc.File)); err != nil || !live {
 		return 0, err
