@@ -181,7 +181,7 @@ can cite them.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R19 | An unhealthy direction keeps the error class that turned it: `ErrDenied` with its cause, quota, size or access, `ErrTransient` or `ErrCorrupt`. Where the outcomes that turned it differ, the latest one counted decides, so a quota refusal is told apart from an access refusal and from an outage. A direction turned by shared evidence that a failed own probe marks as its own takes that probe's error, keeping *n* and the backoff (the user's decision of 2026-12-16) | invariant | RFC 3 §2.8; §6, RFC 3 S26 | T5.1, T5.2, T5.4 |
-| R20 | `Flow.Health(d)` is nil while `d` is healthy, and otherwise an error naming the store and wrapping that cause; `Flow.Healthy(d)` is `Flow.Health(d) == nil`. Both read memory and never call the backend | invariant | RFC 3 §1.3; §2.8 | T5.2 |
+| R20 | `Flow.Health(d)` is nil while `d` is healthy, and otherwise an error naming the store and wrapping that cause, a cause of no class R19 names, or one that also matches `ErrNotFound` or `ErrInvalid`, as `ErrTransient` with its text kept; `Flow.Healthy(d)` is `Flow.Health(d) == nil`. Both read memory and never call the backend | invariant | RFC 3 §1.3; §2.8 | T5.2 |
 | R21 | Health is not persisted, and a lifetime count is never its source: it is the latest probes, or the window of failures since the last success | MUST NOT | RFC 3 §2.7; §2.8; §7.3 | T5.1 |
 | R22 | `Unregister` ends the store's probes and its health state | invariant | RFC 3 §1.3; §7.2, "§1.3 unregister" | T5.2 |
 
@@ -262,20 +262,32 @@ the counters T5.5 keeps as E3's D11 does.
   held because another member is unhealthy or part way through its failed run, is one failure of
   the representative's run rather than a verdict, so one failed probe never turns a healthy store;
   the representative is probed again at once, and a second failure, checked the same way, is its
-  verdict. If either fails,
-  the failure counts for the group. One spurious pass therefore cannot blame the representative
+  verdict. If either fails after the representative's first failure of its run, that failure is
+  the representative's alone and it is probed again at once (the user's decision of 2026-12-22),
+  so a check store's own refusal never turns the others on one failure; if either fails after a
+  failure that counts for the representative, the failure counts for the group. One spurious pass therefore cannot blame the representative
   during a key-wide outage, as two results are needed for any transition (R7). A check probe the
   slot cannot send, because it still waits on a hung call, fails as D4 says, so a backend that
   ignores `ctx` turns the group unhealthy rather than freezing it healthy. A whole key is
   therefore never turned, or held, unhealthy by one store's prefix, at the cost of one to four
-  check probes per suspected outage, four when a healthy store's own prefix fails. A failure that
+  check probes per suspected outage, two when a healthy store's own prefix fails, four when its
+  first failure was held too, plus one per held round whose check moves off a throttled store. A failure that
   would only hold members a shared turn left unhealthy is checked the same way, so a key is never held unhealthy by its oldest store's prefix
   once the rest of it answers; while a key-wide outage lasts that costs one check probe per
   interval in each direction. A check answered `ErrThrottled` is inconclusive (R11) and drops the
   round, as does a check whose store leaves, or whose loop stops; the next probe is then sent at
-  once, or an interval later after a throttled check. The check, and the shared role it hands on,
-  go only to a member not own-evidence, whose namespace is not known to fail; with none, the
-  failed pair stands. When the check fails, the called store takes its own error as the cause, for
+  once, or an interval later after a throttled check. The first throttled check, after a pass
+  too, moves, once, to the next sound member; a second throttled check hands the shared role to
+  the next sound member after the throttled one, and a throttled shared probe hands it past the called store, so a
+  throttled store neither hides the called store's refusal nor keeps the rest of the key
+  unprobed. A refused called store can so be re-admitted by shared evidence while two or more of
+  its check stores throttle; the failure window, once T5.4 feeds it transfer outcomes, catches
+  it. With two members both moves, and with three the hand-on, come back to the called store, so while the other is
+  throttled its failures count for nothing, as a throttled answer does. The shared probe
+  calls a sound member while one is left, so a store singled out never hands its own failures to
+  a joiner. Only the members in as a round's shared probe returned take its results (D8). The
+  check, and the shared role it hands on, go only to a member not own-evidence, whose namespace
+  is not known to fail; with none, the failed pair stands. When the check fails, the called store takes its own error as the cause, for
   its failure and for each failed check, and every other member the failed check's error. A `decision:` marker says so. Prior art:
   none found.
 - **D3, one slot per group, ordered: the shared probe first, own probes only after a pass. This
@@ -332,19 +344,25 @@ the counters T5.5 keeps as E3's D11 does.
   returning once its `ctx` ends, as `Close` already does for transfers (RFC 3 §1.3; its D14
   rejects waits that give up after a timeout); a backend that ignores `ctx` holds them as long
   as it holds the call. How R32 reads:
-  after the interval, up to four probes run in turn before a shared key is refused: at most one
-  own probe in flight (D3), the pair, and D2's check probe. Probes that fail at once take four
-  round trips; probes that hang take a bound each, so one interval plus four bounds. A zero key
-  has no check probe. Each probe sent once a cancelled call has returned gets its own bound, so
+  after the interval, up to seven probes run in turn before a shared key is refused: at most one
+  own probe in flight (D3), two shared probes, and up to four check probes of D2 when the first
+  failure is held. Probes that fail at once take up to seven round trips; probes that hang take a
+  bound each, and a hung check is never followed by a second, so one interval plus five bounds
+  (the user's decision of 2026-12-22 added the second shared probe). A zero key
+  has no check probe. These figures count no probe answered `ErrThrottled`. Each probe sent once a cancelled call has returned gets its own bound, so
   the wait before it never cuts off a prompt answer. A backend that ignores `ctx` and answers just
   inside each wait can then take two bounds per probe after the first, so a direction turns within
-  one interval plus five bounds, or seven on a shared key behind an own probe of D3 (the user's
+  one interval plus five bounds, seven on a shared key whose first failure was held, or nine
+  behind an own probe of D3 (the user's
   decision of 2026-12-21; RFC 3 §8.5 says so). Prior art: none found.
 - **D5, the second probe of a pair is sent at once.** After a failed probe while healthy, and
   after a first pass while unhealthy, the next probe is sent at once; after anything else, an
   interval later. That is RFC 3 §2.8's "after a failed probe, and after a first success while
   unhealthy", read as completing a pair: a dead store is not probed back to back, and a probe
-  alternating pass and fail is sent at most twice per interval. "While healthy" and "while
+  alternating pass and fail starts at most three rounds per interval: the loop starts at most
+  two rounds in a row at once, as a result alternating across members can leave one part way
+  through a run at every result, so a flap inside one interval can push a pair's second probe
+  an interval later. "While healthy" and "while
   unhealthy" are each member's state, not the group's: a result completes a pair for any member
   that takes it as evidence. So a store joining an unhealthy group (D8) gets its second failure at
   once, not an interval later, at the cost of one extra probe per join. A `decision:` marker says
@@ -514,7 +532,8 @@ internal/node/content/
   - A probe held past 10 s fails at its bound with an error wrapping `remote.ErrTransient`, and
     the next probe starts only once the held call has returned.
   - Two failed probes, the second at once, make `Flow.Health(d)` an error naming the store and
-    wrapping the probe's error, `Flow.Healthy(d)` false, and the other direction untouched.
+    wrapping the probe's error, or `remote.ErrTransient` with its text for a get probe's
+    `ErrNotFound` or an `ErrInvalid`, `Flow.Healthy(d)` false, and the other direction untouched.
   - A call refused for health returns `Flow.Health`'s error, holds no waiter slot, reaches no
     backend, and counts once under `Refused.Unhealthy`; a transfer queued before the turn fails
     the same way at dispatch; a running transfer finishes.
@@ -534,8 +553,8 @@ internal/node/content/
     failure, R7, R8), "§2.8 per direction" for probes (catches one state, R1), and "§1.3
     unregister"'s probe half (catches a loop left running, R22, also under the leak check).
   - §8.2's hung probe: `Hold` on `Op: "health"` never released; it fails at 10 s, the next is
-    sent once it returns, and on a shared key the pair and the check probe turn the direction
-    unhealthy within one interval plus four bounds (catches an unbounded probe, R9, R32). A probe
+    sent once it returns, and on a shared key the two shared probes and the check probes turn the direction
+    unhealthy within one interval plus five bounds (catches an unbounded probe, R9, R32). A probe
     that ignores its `ctx`, held by a `Hold` whose release the test keeps, turns a zero-key store
     unhealthy at two bounds and a two-store key at three, the check probe unsent (catches a check
     probe waiting on the hung call, D2, D4). A
@@ -562,10 +581,11 @@ internal/node/content/
   - `Flow.Health` and `Flow.Healthy` return while a test holds the half's lock (R20, D7).
 - **Rules:** its pull request amends RFC 3 §2.8 so that a refused call "wraps the direction's
   cause" (R24), as the user accepted on 2026-11-26, and RFC 3 §8.5 to "within one probe interval
-  plus the probe's bound when probes fail at once, and plus four bounds when they hang" (D4), with
+  plus the probe's bound when probes fail at once, and plus five bounds when they hang" (D4), with
   §2.8's "a dead or recovered store is still seen within about one interval" reading "within
   §8.5's bounds", the user's decision of 2026-11-26. The user accepted "three bounds" on
-  2026-11-26, and then four, which counts the check probe (§9). The same pull request adds §8.5's
+  2026-11-26, then four, which counts the check probe, and then five, which counts the re-probe
+  of 2026-12-22 (§9). The same pull request adds §8.5's
   corner for a backend that ignores cancellation (D4) and amends §1.3: `Unregister` and `Close`
   wait for their probes and loops (§9), both the user's decisions of 2026-12-21.
 
@@ -606,7 +626,9 @@ internal/node/content/
   - `pool.go`: `New` sets each half's `onOutcome` (E4's D10) to a recorder that feeds each try's
     `outcome` into `next` (D1). A counting failure also asks the group for a probe (D6).
   - `probe.go`: own re-admission probes, ordered behind the shared probe and paused after a failed
-    shared result (D3), with D3's `ponytail:` and `decision:` at the slot.
+    shared result (D3), with D3's `ponytail:` and `decision:` at the slot. An own probe goes only to an
+    unhealthy store, whose failures count whoever's call failed last, so its result steps the
+    store as own evidence and leaves the group's record of whose call failed alone.
 
   Consumed by E7's sweep, which asserts the refusal rules, and S3.
 - **Acceptance criteria:**
@@ -622,6 +644,8 @@ internal/node/content/
     every interval meanwhile (D3, R6).
 - **Tests:** through `Flow` over `codec.Store` on the in-memory store under E2's wrapper, in E3's
   bubble, with `Link` of 50 ms per call where a row needs a round trip.
+  - A store singled out by D2 because an outage ended between its failed probe and the check
+    is re-admitted by its own probes once its backoff has run.
   - RFC 3 §7.2's "§2.8 failure window", whole: the window run with `ErrTransient` and again with
     `ErrDenied`, each turning put-unhealthy and leaving get healthy; every put failing with
     `ErrCorrupt` for the window, put-unhealthy; the non-counting errors, `ErrNotFound`,
@@ -742,15 +766,17 @@ wait for probes to end at shutdown and at `Unregister`.
   - What a refused call wraps. RFC 3 §2.8 says the probe's error; a direction the window turned
     has a transfer's error as its cause. This epic returns `Flow.Health`'s error, as E1's D1
     settled, and §2.8 reads "wraps the direction's cause" (T5.2).
-  - D4's reading of §8.5. A hung outage on a shared key takes one interval plus four bounds: one
-    for an own probe in flight (D3), two for the pair, and one for D2's check probe, which hangs
-    too. §8.5 reads "within one probe interval plus the probe's bound when probes fail at once,
-    and plus four bounds when they hang" (T5.2). The user accepted "three bounds" on 2026-11-26,
-    which missed the check probe, and then four. §2.8's "a dead or recovered store is
+  - D4's reading of §8.5. A hung outage on a shared key takes one interval plus five bounds: one
+    for an own probe in flight (D3), two for the shared probes, and two for D2's check probes,
+    which hang too, when the first failure is held. §8.5 reads "within one probe interval plus the
+    probe's bound when probes fail at once, and plus five bounds when they hang" (T5.2). The user
+    accepted "three bounds" on 2026-11-26, which missed the check probe, then four, and the
+    re-probe the user chose on 2026-12-22 adds the second shared probe and its check. §2.8's "a dead or recovered store is
     still seen within about one interval" reads "within §8.5's bounds" in the same amendment, so
     the two sections agree (T5.2, the user's decision of 2026-11-26). On 2026-12-21 the user
     added D4's corner, a backend that ignores cancellation: plus five bounds, or seven on a shared
-    key behind an own probe.
+    key behind an own probe; with the re-probe of 2026-12-22, five, seven on a shared key whose
+    first failure was held, or nine behind an own probe.
   - The cause of a shared turn found to be the store's own, decided by the user on 2026-12-16.
     §2.8 and RFC 3 S26 read that such a direction takes the own probe's error as its cause,
     keeping *n* and its backoff (T5.1).

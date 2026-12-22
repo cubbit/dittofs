@@ -1395,7 +1395,10 @@ namespace then finds failing, takes that probe's error as its cause, keeping *n*
 and its backoff, so a quota refusal found after an outage reports quota.
 `Flow.Health(d)`
 returns nil while `d` is healthy and otherwise an error naming the store and
-wrapping that cause; `Flow.Healthy(d)` is `Flow.Health(d) == nil`. The engine
+wrapping that cause, a cause of no class a direction can be unhealthy with (a get probe's
+`ErrNotFound`, an `ErrInvalid`), or one that also matches `ErrNotFound` or `ErrInvalid`, as
+`ErrTransient` with its text kept;
+`Flow.Healthy(d)` is `Flow.Health(d) == nil`. The engine
 needs the cause, not only the state: a put direction refused for quota is a
 store that is full, and writes waiting on it answer as out of space, while one
 that is unreachable is an outage writes wait out ([RFC 8 §10.2](rfc-8-engine.md#10.2%20A%20capacity%20refusal%20comes%20back%20here)). A bare
@@ -1680,7 +1683,7 @@ setting:
 > is a bug to fix here, not a knob to hand an operator. What would move them: a
 > healthy store's p99.9 first byte or stall under B5 nearing the first-byte
 > bound or the floor (raise the bound); a measured outage seen later than one
-> probe interval plus the bound, or a flap the re-admission backoff lets
+> probe interval plus the bounds of [§8.5](#8.5%20Performance%20targets), or a flap the re-admission backoff lets
 > through, in the fault runs of [§8.3](#8.3%20Faults%20and%20outside%20interference) (shorten or lengthen the interval, or
 > the 60 s that counts a re-trip as a flap); B3's
 > queue wait above one round (revisit the cap and multiples); the scripted
@@ -2284,7 +2287,7 @@ recorded in absolute numbers.
 | B3 | a fetch's queue wait while another flow saturates uploads | p99 within one round |
 | B5 | throughput through the syncer on a real store | ≥ 95% of raw calls on the same store at the same pool size; below 90% is a regression |
 | — | peak memory per half | ≤ pool × the per-transfer figure of [§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound), plus 10% |
-| — | a failed store refused | within one probe interval plus the probe's bound when probes fail at once, and plus four bounds when they hang; when the backend ignores cancellation and answers just inside each wait, plus five bounds, or seven on a shared key behind an own probe |
+| — | a failed store refused | within one probe interval plus the probe's bound when probes fail at once, and plus five bounds when they hang; when the backend ignores cancellation and answers just inside each wait, plus five bounds, seven on a shared key whose first failure was held, or nine behind an own probe; with no probe answered `ErrThrottled` |
 | — | a recovered store accepting work | within one probe interval |
 
 B4 is a count, not a speed, and is fully checked in CI.
