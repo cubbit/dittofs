@@ -144,10 +144,10 @@ whether this machine can run it, or why not.
 
 ### Go version
 
-`go.mod` pins the toolchain to `go1.26.10`, and CI, the dtc image and the harness's own tests all
+`go.mod` pins the toolchain to `go1.26.12`, and CI, the dtc image and the harness's own tests all
 follow it. Go's toolchain switching only ever moves up, so a newer local Go (1.27 from a package
 manager, say) keeps running as 1.27. Install a Go 1.26 release, or run with
-`GOTOOLCHAIN=go1.26.10`. A different release formats some code differently, and `gofmt` then fails
+`GOTOOLCHAIN=go1.26.12`. A different release formats some code differently, and `gofmt` then fails
 lint-go.
 
 `test/harness/bin/dt` builds `dt` from your checkout with that Go each time you call it (a few
@@ -1807,7 +1807,7 @@ dt unit [ARGS...]
 | "unexpected skip", exit 2 | A test skipped that the known file doesn't expect: fix the environment, or add an expected skip with its reason |
 | Repo Checks fails on `dt doctor` | A quarantine entry has expired: fix the test, or renew the entry with its issue |
 | Repo Checks fails on `dt docs --check` | The suite table or the command reference is out of date: run `test/harness/bin/dt docs` and commit |
-| gofmt differences you didn't make | A Go release other than 1.26: set `GOTOOLCHAIN=go1.26.10` |
+| gofmt differences you didn't make | A Go release other than 1.26: set `GOTOOLCHAIN=go1.26.12` |
 | The disk fills up | `test/harness/results/` is never pruned: delete old runs; `dt cleanup --volumes`; `dtc clean` |
 | CI fails in a download, the package mirror, the runner's Docker or its disk | Infrastructure, not your change: re-run the job |
 | Your pull request left the merge queue | A check failed on the merged result, and auto-merge is off. Find out why, then queue it again |
