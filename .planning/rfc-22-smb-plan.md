@@ -794,6 +794,11 @@ sites, file sizes), §7.2 (handlers on `memory.New` and `vfstest.Faults`).
 
 **Epic 3 estimate: 9 subtasks, 24 man-days.**
 
+**Built by RFC 21's plan.** [RFC 21's plan](rfc-21-nfs-plan.md) built two pieces this epic only
+calls: `core`'s `ErrorTable.Gaps` and `NotFailures` (its T16.11), which T3.8 calls, and
+`adaptertest.FlowConformance` (its T8.5), which T3.6 calls. The figure above was set when T3.8 was
+to build the first, and is kept, since no plan prices that piece alone; it never counted the second.
+
 Everything a connection does before and around a session: the dialect and its capabilities, the
 algorithms, signing and encryption in `Security`, credits in `Flow`, the message-ID window in
 `Replay`, held and cancelled requests in `HoldCodec`, and the error table every handler's answer
@@ -828,8 +833,8 @@ RFC sections: §3.1, §3.2, §3.3's credits and pending ceiling, §4.1's signing
   for 3.0 and 3.0.2, the first `ioctl/` row.
 - T3.6 `Flow` and `Replay`: credits as RFC 22 §3.3 states them (a target of 512 counting what
   withheld interims still owe, grants for synchronous, interim and final responses, at least one,
-  never zero, never revoked, one credit per 64 KiB), as a state machine with property tests; the
-  message-ID window.
+  never zero, never revoked, one credit per 64 KiB), as a state machine with property tests; SMB's
+  `Flow` run through `adaptertest.FlowConformance`; the message-ID window.
 - T3.7 `HoldCodec`: the key, a synchronous `CANCEL`'s message ID and an asynchronous one's async ID
   both mapped to it; `Interim` granting or withholding to a balance of one, with `after`; `Final`;
   `Cancels`; `Pends` true only for a `CREATE` before the last member held on a lease or oplock
@@ -837,9 +842,10 @@ RFC sections: §3.1, §3.2, §3.3's credits and pending ceiling, §4.1's signing
   `MaxPending` 511.
 - T3.8 The error table: every row of RFC 22 §16.5 and `core`'s refusals, by typed kinds; `NoReply`
   rows for `ErrDraining` and `ErrMoved`; each command's drain role (`RoleRelease`, `RoleFlush`); a
-  golden vector per row; the totality test over `vfs.Errors()` and `core.Errors()` (plan gap 6),
-  through the one helper it builds in `core`'s `errors.go` (RFC 20 §4.5), which RFC 21's tables
-  call too,
+  golden vector per row; the totality test over the table's declared domain, all of
+  `vfs.Errors()` with `core.Errors()`'s and SMB's own errors that can reach it (plan gap 6),
+  through `core`'s `ErrorTable.Gaps`, with the `NotFailure` rows pinned through its `NotFailures`
+  (RFC 20 §4.5, §7.3), both built by RFC 21's plan's T16.11 and called by its tables too,
   and `&vfs.Delay{}`, a `Delay` with no cause, which RFC 17 §4.3 rules out, asserted never held
   as a break, the fallback amendment A1 removed;
   the held rows' `Hold` is T9.5's.
@@ -1713,7 +1719,7 @@ the row names it, of the open points (§9) of RFC 20's [epic 2](rfc-20-adapters-
 | `gss`: RFC 4121 MIC token (`Context.MIC`) | not here: RFC 21's plan's E13 (its T13.12); E4's T4.4 calls it for the mechanism-list MIC |
 | `gss`: RFC 4121 `Wrap`, `Unwrap` | not here: the row stays in RFC 20's plan's ledger, its owner RFC 21's plan and its trigger RFC 21's first RPCSEC_GSS `INIT` handler (§6.2, point 2) |
 | `translate` | E7 (access masks), E8 (attributes, times, `Fit`), E12 (descriptors) |
-| the error-table rows and the totality test | E3 |
+| the error-table rows and the totality test | E3 (T3.8); the helper it calls, built by RFC 21's plan's E16 (its T16.11) |
 | handler tests on `memory.New` and `vfstest.Faults`, the one-call rule read per handler from `memory.New`'s record | E2 (harness), every handler epic |
 | operation codecs, golden vectors, 0-allocation gates | each command's epic; the gates in E7 and E8 |
 | the import test's entry call sites and 800-line allowlist | RFC 21's plan's E2 (its T2.6) |
@@ -1727,7 +1733,7 @@ the row names it, of the open points (§9) of RFC 20's [epic 2](rfc-20-adapters-
 | `test/required-tests.json` pins for SMB's authorization gates | E16 |
 | SMB's suites skipped by the data-path skip (`smbtorture`, `smbtorture/kerberos`, `wpts`, `clients`, `fs-fuzz`'s base cell) | E15 (turned on), E16 (green) |
 | `ConnInfo.Session`: the `Conn` call that names the session a connection carries (RFC 20 §3.4) | E5, with the session registry (T5.2) |
-| a `FlowControl` conformance check in `adaptertest` that each protocol's `Flow` passes: under an ended context `Admit` takes a free place or returns at once (RFC 20's epic 5, its D8) | E3, with `Flow` (T3.6) |
+| a `FlowControl` conformance check in `adaptertest` that each protocol's `Flow` passes: under an ended context `Admit` takes a free place or returns at once (RFC 20's epic 5, its D8) | built by RFC 21's plan's E8 (its T8.5), `adaptertest.FlowConformance`; E3's T3.6 runs SMB's `Flow` through it |
 | RFC 20 §10.1's `adapter_translation_refused_total`, `adapter_record_decode_failures_total` and `adapter_record_replays_total` | with `translate` (E7, E8, E12) and the client record (T5.4) |
 | `internal/mfsymlink`, deleted by RFC 20's T1.1 for having no importer | not here: unowned, §6.5's deferral ledger |
 | the import test's cases for the packages two protocols share: a protocol may import `translate` and `gss`, `translate` imports only neutral types, `gss`'s own clause, `smb/dcerpc` imports no SMB package (epic 2's §9) | each with its package's first commit: `gss` in RFC 21's plan's E13 (its T13.9), `dcerpc` in E6, `translate` in E7 |
