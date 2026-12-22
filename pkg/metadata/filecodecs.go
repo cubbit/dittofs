@@ -22,10 +22,14 @@ func putTime(w *codec.Writer, t time.Time) *codec.Writer {
 
 func readTime(r *codec.Reader) time.Time {
 	sec, nsec := int64(r.Uint64()), r.Uint32()
-	if sec == zeroTime {
+	t := time.Unix(sec, int64(nsec)).UTC()
+	// A nanosecond count past a second carries into the seconds, and from
+	// seconds near the largest it can wrap to the zero marker, which reads
+	// as zero once written back, so it reads as zero here too.
+	if sec == zeroTime || t.Unix() == zeroTime {
 		return time.Time{}
 	}
-	return time.Unix(sec, int64(nsec)).UTC()
+	return t
 }
 
 func readFileID(r *codec.Reader) (id entity.FileID) {

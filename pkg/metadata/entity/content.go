@@ -195,14 +195,15 @@ type Chunk struct {
 type Block struct {
 	Name       BlockName
 	State      BlockState
-	NotBefore  time.Time // store time: the earliest the deleter may delete it, set at retirement
-	MarkedAt   time.Time // store time of its move to deleted, which the delete compares with the next recheck; zero in any other state
-	Live       int64     // chunk records naming it with a nonzero refcount
-	Dead       int64     // bytes of carried chunks dead here
-	DeadAt     time.Time // store time Dead last grew
-	Size       int64     // the block's encoded bytes
-	Carried    []Carried // every chunk it carries, in order; written once
-	Generation uint8     // 0 from offload; one above its highest source from compaction
+	NotBefore  time.Time  // store time: the earliest the deleter may delete it, set at retirement
+	MarkedAt   time.Time  // store time of its move to deleted, which the delete compares with the next recheck; zero in any other state
+	Live       int64      // chunk records naming it with a nonzero refcount
+	Dead       int64      // bytes of carried chunks dead here
+	DeadAt     time.Time  // store time Dead last grew
+	Size       int64      // the block's encoded bytes
+	Carried    []Carried  // every chunk it carries, in order; written once
+	Encodings  []Encoding // the transforms its bodies use, as the put's census reported them; written once
+	Generation uint8      // 0 from offload; one above its highest source from compaction
 }
 
 // Retired reports a block no referenced chunk record names: retired, or on
@@ -227,6 +228,21 @@ func (s *BlockState) UnmarshalText(b []byte) error { return enumUnmarshal(blockS
 type Carried struct {
 	Hash   ChunkHash
 	Length int64
+}
+
+// Encoding is one transform a block's bodies use: its ID and version,
+// whether it changed the bytes, and each material it used.
+type Encoding struct {
+	Transform uint16
+	Version   uint8
+	Applied   bool
+	Material  []MaterialRef
+}
+
+// MaterialRef is one material a transform used, in the block's namespace.
+type MaterialRef struct {
+	Kind, ID    string
+	Fingerprint [32]byte
 }
 
 // Class is what metadata says of an offset below a file's size.
