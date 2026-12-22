@@ -43,11 +43,8 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0  # The ancestry walk needs main's and develop's history
+          fetch-depth: 0  # Every branch with its history, which the ancestry walk needs
           persist-credentials: false
-
-      - name: Fetch main and develop
-        run: git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main +refs/heads/develop:refs/remotes/origin/develop
 
       - name: Refuse a tag off its branch
         run: scripts/release-on-branch.sh "${GITHUB_REF#refs/tags/}" "$GITHUB_SHA"
@@ -92,6 +89,16 @@ jobs:
         with:
           fetch-depth: 0  # Full history for changelog generation
           persist-credentials: false
+
+      # The checkout follows the tag as it stands now; check-tag judged the
+      # commit it named when pushed. A tag moved in between is refused here.
+      - name: Build the commit check-tag judged
+        run: |
+          head=$(git rev-parse HEAD)
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            echo "::error::checked out $head, but check-tag judged $GITHUB_SHA: was the tag moved?"
+            exit 1
+          fi
 
       - name: Fetch all tags
         run: git fetch --force --tags
