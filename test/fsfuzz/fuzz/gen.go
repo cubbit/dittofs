@@ -131,14 +131,6 @@ func genV8(pr *Protocol, round uint64) *Plan {
 	return p
 }
 
-// genV9 widens the NFS domains and adds the NFS-only operations.
-func genV9(pr *Protocol, round uint64) *Plan {
-	opts := drawMountOptions(pr, 9, round)
-	p := genSteps(pr, 9, round, pr.OpsFor(9, opts), opts)
-	p.MountOptions = opts
-	return p
-}
-
 // genV6 draws gen 5's steps and adds the NFS version to the option table.
 func genV6(pr *Protocol, round uint64) *Plan {
 	opts := drawMountOptions(pr, 6, round)
@@ -147,8 +139,8 @@ func genV6(pr *Protocol, round uint64) *Plan {
 	return p
 }
 
-// genV9 draws gen 8's steps and options with the v4.2 version value and the
-// gated v4.2 operations.
+// genV9 draws gen 8's steps and options with the v4.2 version value and
+// gated v4.2 operations, widened NFS domains and the NFS-only operations.
 func genV9(pr *Protocol, round uint64) *Plan {
 	opts := drawMountOptions(pr, 9, round)
 	p := genSteps(pr, 9, round, pr.OpsFor(9, opts), opts)

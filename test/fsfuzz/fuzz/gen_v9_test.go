@@ -322,6 +322,7 @@ func TestGeneratorV9StepsResolve(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		r.mount.done(p.MountOptions)
 		for i, s := range p.Steps {
 			if _, err := r.resolve(round, "r1", SideRef, i+1, s); err != nil {
 				t.Fatalf("round %d step %d %s: %v", round, i+1, FormatStep(i+1, s), err)
