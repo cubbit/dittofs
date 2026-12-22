@@ -16,17 +16,15 @@ import (
 )
 
 // BenchmarkRollStopNull times the one writer-crossed roll directly, over null
-// storage so the figure is the journal's own work alone: the seal's catalog
-// clone and sort under the stream's append lock, the footer's encode, and the
-// successor's install — the rolls' CPU stop, with the device out of it.
+// storage so the figure is the journal's own work alone: the drain, the
+// catalog handoff and the successor's install, while the seal runs behind
+// the stream.
 //
 // One iteration fills one whole 256 MiB segment with records of the row's
 // size and crosses into the next: the fills are the row's ordinary writes,
 // and the crossings are what the timer reports apart. The write that crossed
-// is the stream's own roll path inline (RFC 28 §2.2: the seal settles before
-// the successor names the segment), so its duration is the stop every later
-// writer on the stream would have parked behind (null storage measured the
-// stop at 6–16 ms at 4 KiB records on 16-core amd64).
+// runs the stream's own roll path inline, so its duration is the stop every
+// later writer on the stream would have parked behind.
 func BenchmarkRollStopNull(b *testing.B) {
 	for _, row := range []struct {
 		name string
@@ -73,8 +71,7 @@ func BenchmarkRollStopNull(b *testing.B) {
 			b.ResetTimer()
 			// Every writer writes its own disjoint span of the file, so the
 			// extents are new while the writers interleave on the one
-			// stream, completing records out of offset order — the shape
-			// whose seal the row times.
+			// stream — the concurrent-writer shape the row times.
 			for range b.N {
 				for w := range blk.w {
 					wg.Go(func() {
@@ -110,10 +107,10 @@ func BenchmarkRollStopNull(b *testing.B) {
 			}
 			b.ReportMetric(float64(slices.Min(fill100).Microseconds()), "fill-p0-µs")
 			b.ReportMetric(float64(p(fill100, 0.99).Microseconds()), "fill-p99-µs")
-			// A roll's write is one of the fills — the last one into the
-			// old segment that found no room and paid the seal — so the
-			// roll figure is the tail, and the writes over a millisecond
-			// count its outliers apart from the ordinary ones.
+			// A roll's write is one of the fills — the write that found no
+			// room in the old segment and paid the roll — so the roll figure
+			// is the tail, and the writes over a millisecond count its
+			// outliers apart from the ordinary ones.
 			stalls := 0
 			for _, d := range fills {
 				if d > time.Millisecond {

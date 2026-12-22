@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -317,6 +316,10 @@ type Stream struct {
 	// afterSealBroadcast runs in sealBehind right after the broadcast that
 	// releases the successor's syncs. Nil outside the check that sets it.
 	afterSealBroadcast func()
+	// afterSealWriteUnlock runs in sealWrite after its success path releases
+	// appendMu, before the sealed reference is released. It may block; nil
+	// outside the check that sets it.
+	afterSealWriteUnlock func()
 	// rollStartHook runs as a roll begins, before its spare take, holding no
 	// lock; leaveParkHook runs, with no lock held, when LeaveEnded parks on
 	// another caller's roll. openWaitHook runs as BeginOpen parks a writer on
@@ -339,13 +342,16 @@ type Stream struct {
 	appendMu lockorder.Mutex
 	next     int64 // the first free record slot of the active segment
 	count    int64 // records reserved in the active segment
-	// entries are the catalog entries of the segment's records, kept in
-	// completion order for the seal, which sorts them by offset.
+	// entries are the catalog entries of the segment's records, appended at
+	// reservation so they stay ascending by offset for the seal.
 	entries []format.CatalogEntry
-	tracker tracker
-	id      core.SegmentID // 0 until a roll installs its segment
-	ref     Ref
-	rolling chan struct{} // armed while one caller runs a roll for all
+	// entriesSpare is the emptied array a finished seal returned, handed to
+	// the next successor when the seal takes the active segment's array.
+	entriesSpare []format.CatalogEntry
+	tracker      tracker
+	id           core.SegmentID // 0 until a roll installs its segment
+	ref          Ref
+	rolling      chan struct{} // armed while one caller runs a roll for all
 	// rollerFirst says the segment a roll installed waits for its roller's
 	// record: set at the install, cleared when the roll's gate is lifted.
 	rollerFirst bool
@@ -444,8 +450,8 @@ type Stream struct {
 	// successor is installed over it, from the end itself until its notifier
 	// cleared it: the roll the next append makes waits out that record, so a
 	// late completion of the ended segment never touches the successor's
-	// tracker or catalog, and the end's own word reaches its consumer before
-	// the segment it names is left behind (R48, R49).
+	// tracker, and the end's own word reaches its consumer before the
+	// segment it names is left behind (R48, R49).
 	ending *endRec
 	// apending is the appends reserved in the active segment whose
 	// completion section has not run. It rises at the reservation and falls
@@ -496,8 +502,9 @@ type Stream struct {
 }
 
 // sealJob is a seal the drain has readied: the segment, the write reference
-// the seal drives, the marker and the sorted catalog, and what the segment's
-// end would need if the seal fails once the stream has moved past it.
+// the seal drives, the marker and the catalog, ascending by offset, and what
+// the segment's end would need if the seal fails once the stream has moved
+// past it.
 type sealJob struct {
 	id      core.SegmentID
 	ref     Ref
@@ -804,12 +811,12 @@ func (s *Stream) Append(h format.RecordHeader, body format.RecordBody) (Placed, 
 // AppendRoll writes one record and returns where it landed and how many
 // payload bytes it placed, taking the spare its roll may need as r names. The
 // reservation — filling the header's segment and synced-through, sizing the
-// record against the seal's reserve, advancing the byte position and taking
-// the tracker's slot — happens under the append lock with no I/O; the
-// encoding and the write run outside it; the completion — the tracker's slot
-// and the record's catalog entry — runs back under it. The location is
-// returned only once the bytes have been written, so a caller may publish it
-// as its last step (R5).
+// record against the seal's reserve, advancing the byte position, taking the
+// tracker's slot and recording its catalog entry — happens under the append
+// lock with no I/O; the encoding and the write run outside it; the completion
+// — the tracker's slot — runs back under it. The location is returned only
+// once the bytes have been written, so a caller may publish it as its last
+// step (R5).
 //
 // When the record does not fit what remains of the active segment — or the
 // segment is sealed, or the stream has none — the append arms the roll's gate
@@ -1126,6 +1133,22 @@ func (s *Stream) AppendRoll(h format.RecordHeader, body format.RecordBody, r Rol
 		h.Offset = s.next
 
 		slot := s.tracker.reserve(h.Offset, h.Offset+size)
+		// decision: the entry joins at reservation, not completion, so the
+		// catalog stays ascending by offset without a sort. A failed write
+		// freezes the tracker and the seal ends that segment instead of
+		// sealing it; withdrawn if a seal ever covers a segment holding a
+		// failed slot.
+		s.entries = append(s.entries, format.CatalogEntry{
+			File:         h.File,
+			Extent:       h.Extent,
+			RecordOffset: h.Offset,
+			Seq:          h.Seq,
+			Version:      h.Version,
+			Kind:         h.Kind,
+			Tag:          h.Tag,
+			Suspend:      h.Suspend,
+			Layout:       h.Layout,
+		})
 		s.next += size
 		if s.next+s.hintStep > s.hinted && s.hinted < s.set.cap {
 			s.hintAheadLocked()
@@ -1253,19 +1276,7 @@ func (s *Stream) AppendRoll(h format.RecordHeader, body format.RecordBody, r Rol
 		if s.apending == 0 {
 			s.drained.Broadcast()
 		}
-		if werr == nil {
-			s.entries = append(s.entries, format.CatalogEntry{
-				File:         h.File,
-				Extent:       h.Extent,
-				RecordOffset: off,
-				Seq:          h.Seq,
-				Version:      h.Version,
-				Kind:         h.Kind,
-				Tag:          h.Tag,
-				Suspend:      h.Suspend,
-				Layout:       h.Layout,
-			})
-		} else {
+		if werr != nil {
 			// A failed write ends its segment (R48, RFC 28 §2.2): its slot
 			// may hold bytes the zero-slot rule cannot step over, or zeros
 			// no later synced-through offset may pass, so nothing could
@@ -1599,16 +1610,16 @@ func (s *Stream) roll(hasPayload bool, r Roll, opening bool) (err error) {
 	// appender before the roll runs, while an append failure ends its
 	// segment with writes still in flight. Waiting for the end's record to
 	// clear keeps a late completion of the ended segment from touching the
-	// successor's tracker or catalog — the completion would complete and
-	// charge a record the successor never reserved — and the wait costs the
+	// successor's tracker — the completion would complete and charge a
+	// record the successor never reserved — and the wait costs the
 	// in-flight writes of the ended segment alone, on the failure path
 	// only. The record is all the roll waits on: the notifier that clears it
 	// first waits out every reservation and every sync in flight, and an
 	// ended segment takes no new one, so a cleared record means the segment
-	// holds none. Withdrawn the day completions
-	// stop touching the stream's shared tracker and catalog — per-segment
-	// trackers, for instance — for a late completion of an ended segment
-	// would then be harmless to a successor installed at once.
+	// holds none. Withdrawn the day completions stop touching the stream's
+	// shared tracker — per-segment trackers, for instance — for a late
+	// completion of an ended segment would then be harmless to a successor
+	// installed at once.
 	for s.ending != nil && !s.closed {
 		s.drained.Wait()
 	}
@@ -1629,20 +1640,24 @@ func (s *Stream) roll(hasPayload bool, r Roll, opening bool) (err error) {
 	s.failedAt = -1
 	s.failErr = nil
 	// decision: the entries keep their capacity across the roll, so the
-	// completions of the new segment append under appendMu without regrowing
+	// reservations of the new segment append under appendMu without regrowing
 	// the slice from nothing — a regrowth copies every entry so far under the
-	// lock, once per doubling, each segment. The seal may run behind the
-	// stream, so sealDrainLocked clones the ordered entries before the
-	// successor's appends refill this array; the clone is what the footer
-	// reads while the stream moves on. The array is kept only when the ended segment held no more records than a segment of
-	// the smallest pooled record class can, cap >> minRecordClass: every
-	// record of a 4 KiB or larger write is bigger than 1<<minRecordClass, so a
-	// stream of such writes always reuses it, holding at most append's
-	// growth past that count, about 1.25 times its 4.7 MB at the 256 MiB cap
-	// and 72 bytes an entry. A segment of smaller records drops the array, so a stream of
-	// header-only records, some 186 MB of entries a segment, regrows it each
-	// segment as before rather than holding it for good. Raise the bound if a
-	// workload of sub-4 KiB writes shows the regrowth under appendMu.
+	// lock, once per doubling, each segment. A sealed segment's array went to
+	// the seal and its spare comes back here; an ended segment's array is
+	// emptied in place. The array is kept only when the segment held no more
+	// records than a segment of the smallest pooled record class can,
+	// cap >> minRecordClass: every record of a 4 KiB or larger write is bigger
+	// than 1<<minRecordClass, so a stream of such writes always reuses them,
+	// holding at most append's growth past that count, about 1.25 times its
+	// 5 MB at the 256 MiB cap and 80 bytes an entry, per array. A stream that
+	// has rolled or sealed in place holds two such arrays, the active entries
+	// and the spare the finished seal returned, so about 10–12 MB at that
+	// cap. A segment of
+	// smaller records drops the active array (a sealed segment's spare too),
+	// so a stream of header-only records, some 186 MB of entries a segment,
+	// regrows them each segment as before rather than holding them for good.
+	// Raise the bound if a workload of sub-4 KiB writes shows the regrowth
+	// under appendMu.
 	if int64(len(s.entries)) > s.set.cap>>minRecordClass {
 		s.entries = nil
 	} else {
@@ -2333,24 +2348,41 @@ func (s *Stream) sealDrainLocked(early bool) (job sealJob, ok bool, res SealResu
 	}
 
 	// The marker sits at the stream's next free slot: every record below it
-	// has completed. The entries are ordered for the footer's reader — it
-	// takes them ascending by offset while the stream kept them in
-	// completion order — by sealSortedEntries. The seal may run behind the
-	// stream, so the slice is cloned when the sort hands back the stream's
-	// own: the successor's appends refill that one while the seal reads.
+	// has completed. The seal takes the stream's entries array and the
+	// successor starts on the spare the previous seal returned, or a fresh
+	// array of the same capacity when no spare fits, so neither a sort nor a
+	// copy runs under the lock while the successor appends into the other
+	// array.
 	// The id and the ref are the pair the seal read before the drain's
 	// park — the same segment it took, whose ref the close racing the
 	// park may already have cleared from the stream.
-	entries := sealSortedEntries(s.entries)
-	if len(entries) > 0 && &entries[0] == &s.entries[0] {
-		entries = slices.Clone(entries)
+	entries := s.entries
+	if int64(len(entries)) > s.set.cap>>minRecordClass {
+		s.entries = nil
+	} else if s.entriesSpare != nil && cap(s.entriesSpare) >= cap(entries) {
+		s.entries = s.entriesSpare
+	} else {
+		s.entries = make([]format.CatalogEntry, 0, cap(entries))
 	}
+	s.entriesSpare = nil
 	job = sealJob{
 		id: sealedID, ref: sealedRef, marker: s.next, entries: entries, early: early,
 		synced: s.tracker.synced, leftFailed: s.leftFailed, syncedOnce: s.syncedOnce,
 	}
 	s.appendMu.Unlock()
 	return job, true, SealResult{}, nil
+}
+
+// recycleEntriesLocked hands a finished seal's entries array back to the
+// stream's spare, when its size fits a segment of the smallest pooled record
+// class. The caller holds appendMu.
+func (s *Stream) recycleEntriesLocked(entries []format.CatalogEntry) {
+	if cap(entries) == 0 || int64(len(entries)) > s.set.cap>>minRecordClass {
+		return
+	}
+	if cap(entries) > cap(s.entriesSpare) {
+		s.entriesSpare = entries[:0]
+	}
 }
 
 // sealWrite is the seal's second half, run in place: the stream still stands
@@ -2376,6 +2408,7 @@ func (s *Stream) sealWrite(job sealJob) (SealResult, error) {
 			if ours {
 				s.ref = Ref{}
 			}
+			s.recycleEntriesLocked(job.entries)
 			s.drained.Broadcast()
 			s.appendMu.Unlock()
 			if ours {
@@ -2404,6 +2437,7 @@ func (s *Stream) sealWrite(job sealJob) (SealResult, error) {
 			s.syncedOnce = true
 		}
 		endID, notify := s.endLocked(EndSeal, err)
+		s.recycleEntriesLocked(job.entries)
 		s.drained.Broadcast() // the Syncs parked on the seal leave with the end
 		if !errors.Is(err, ErrSegmentEnded) {
 			s.appendMu.Unlock()
@@ -2431,8 +2465,12 @@ func (s *Stream) sealWrite(job sealJob) (SealResult, error) {
 	if ours {
 		s.ref = Ref{}
 	}
+	s.recycleEntriesLocked(job.entries)
 	s.drained.Broadcast() // the Syncs parked on the seal leave with the seal
 	s.appendMu.Unlock()
+	if s.afterSealWriteUnlock != nil {
+		s.afterSealWriteUnlock()
+	}
 	// Here, at the seal that made the segment durable whole — records,
 	// marker, footer and trailer alike — rather than at the roll that may
 	// never come: a stream that never appends again stays on a sealed
@@ -2476,6 +2514,7 @@ func (s *Stream) sealBehind(job *sealJob) {
 		_, herr := job.succRef.WriteAt(job.header, 0)
 		s.appendMu.Lock()
 		s.behind = nil
+		s.recycleEntriesLocked(job.entries)
 		var succ core.SegmentID
 		var notify bool
 		if herr != nil && !s.closed && s.sealState == sealOpen {
@@ -2512,6 +2551,7 @@ func (s *Stream) sealBehind(job *sealJob) {
 
 	s.appendMu.Lock()
 	s.behind = nil
+	s.recycleEntriesLocked(job.entries)
 	if s.endedLeft == nil {
 		s.endedLeft = make(map[core.SegmentID]struct{})
 	}
