@@ -544,7 +544,7 @@ suites:
       # print a result line. The timeout is about six times a hosted runner's
       # measured run: 146 s of go test, 2m50s for the cell.
       # decision: non-blocking in every tier it runs in, after a merge and nightly as on pull
-      # requests: a hosted runner's time for these benchmarks has not been measured, and a
+      # requests: a hosted runner's time for these benchmarks rests on one measured run, and a
       # failure here must not turn develop red. Make it blocking once it has settled.
       smoke:
         cmd:
