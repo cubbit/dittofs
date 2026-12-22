@@ -462,8 +462,13 @@ func decodeNetgroup(name string, b []byte) (entity.Netgroup, error) {
 	return g, r.Done()
 }
 
+// installationV2 is the installation record's layout with its IDMap before
+// Active; a version 1 record reads with an empty IDMap. It is written under
+// store format 1 for markedV2's reason.
+const installationV2 = 2
+
 func encodeInstallation(in entity.Installation) []byte {
-	w := codec.NewWriter(v1).Fixed(in.ID[:]).Fixed(in.Instance[:]).Bytes(in.Generation).
+	w := codec.NewWriter(installationV2).Fixed(in.ID[:]).Fixed(in.Instance[:]).Bytes(in.Generation).
 		Uint64(in.NTLMOff.Off).Fixed(in.NTLMOff.Deleted[:]).
 		Fixed(in.MachinePassword[:]).Fixed(in.SigningKey[:])
 	j := in.Join
@@ -474,6 +479,10 @@ func encodeInstallation(in entity.Installation) []byte {
 	rot := j.LastRotation
 	putTime(w, rot.At).Bool(rot.Failed).Uint32(rot.Tag).Uint32(rot.Read).Uint64(rot.Version)
 	putTime(w, rot.Confirmed)
+	w.String(in.IDMap.DomainSID).Len(len(in.IDMap.PastTable))
+	for _, k := range slices.Sorted(maps.Keys(in.IDMap.PastTable)) {
+		w.Uint32(k).Uint32(in.IDMap.PastTable[k])
+	}
 	// Active is the last field, sorted by format: a test that writes active
 	// versions as raw bytes appends them to the record Init wrote.
 	w.Len(len(in.Active))
@@ -486,7 +495,7 @@ func encodeInstallation(in entity.Installation) []byte {
 }
 
 func decodeInstallation(b []byte) (entity.Installation, error) {
-	r, err := open(b)
+	r, ver, err := codec.NewReader(b, v1, installationV2)
 	if err != nil {
 		return entity.Installation{}, err
 	}
@@ -511,6 +520,16 @@ func decodeInstallation(b []byte) (entity.Installation, error) {
 	rot := &j.LastRotation
 	rot.At, rot.Failed, rot.Tag, rot.Read, rot.Version = readTime(r), r.Bool(), r.Uint32(), r.Uint32(), r.Uint64()
 	rot.Confirmed = readTime(r)
+	if ver >= installationV2 {
+		in.IDMap.DomainSID = r.String()
+		if n := r.Len(); n > 0 {
+			in.IDMap.PastTable = make(map[uint32]uint32, n)
+			for range n {
+				k := r.Uint32()
+				in.IDMap.PastTable[k] = r.Uint32()
+			}
+		}
+	}
 	if n := r.Len(); n > 0 {
 		in.Active = make(map[entity.Format]uint32, n)
 		for range n {

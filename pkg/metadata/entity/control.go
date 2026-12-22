@@ -450,6 +450,20 @@ type Installation struct {
 	// its first version, Format.FirstVersion. It keeps every format it reads,
 	// one this binary does not know included, so a start can refuse it.
 	Active map[Format]uint32
+	// IDMap is what the sssd ID source keeps of the directory's domain
+	// (RFC 18 §4.7): its domain SID as last read, and each RID past the
+	// helper slices a mint stored.
+	IDMap IDMap
+}
+
+// IDMap is the installation's record of the directory domain the sssd ID
+// source maps.
+type IDMap struct {
+	DomainSID string // the directory's domain SID as last read, canonical; empty until one is read
+	// PastTable maps each k above helpers, k = RID / range_size, of a RID of
+	// the directory's domain a mint stored, to the highest such RID minted.
+	// A delete lowers nothing; a new DomainSID clears it.
+	PastTable map[uint32]uint32
 }
 
 // MachineJoin is the machine account's state, outliving the operations that

@@ -68,6 +68,7 @@ func Run(t *testing.T, open Opener) {
 		{"KrbLinkedSID", testKrbLinkedSID},
 		{"SpellingHolder", testSpellingHolder},
 		{"HeldIn", testHeldIn},
+		{"IDMapRecord", testIDMapRecord},
 		{"PrincipalUniqueness", testPrincipalUniqueness},
 		{"WellKnownUserRefused", testWellKnownUserRefused},
 		{"ReservedIDsRefused", testReservedIDsRefused},
