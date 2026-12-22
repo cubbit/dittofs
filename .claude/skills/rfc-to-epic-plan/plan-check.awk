@@ -13,7 +13,8 @@
 # with no §5 heading, or a row whose figures differ from its §5 line or that holds a figure
 # for an epic planned after; a missing or second plan line, one that differs from the sum,
 # or whose "not counting" clause does not name exactly the epics planned after. An epic id
-# is a number with an optional letter (7, 7a), for the parts of a split epic.
+# is a number with an optional letter (7, 7a), for the parts of a split epic. The planned
+# after form is read for plans already merged; a new plan gives every epic a figure.
 /^## /                                   { in2 = ($0 ~ /^## 2\./); in5 = ($0 ~ /^## 5\./); cur = "" }
 in2 && /^\|/ {
   nc2 = split($0, cell, "|")

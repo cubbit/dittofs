@@ -19,11 +19,13 @@
 # (a `.` before a space or the line's end), and what follows is prose that is not
 # read, so `S1. First, since T2.1 reads it` depends on S1 alone. A dependency on T4.3 when
 # §6 holds only T4.3a and T4.3b stands for both parts. An id with no heading here (another
-# epic's, or the other part's of a split epic) is not checked.
+# epic's, or the other part's of a split epic) is not checked, nor is another RFC's plan's id,
+# written with its RFC right before it on the same line (`RFC 23's T2.3`).
 function dep_scan(text,   tok, ends, i) {
   if (sub(/\*\*[A-Z][A-Za-z ]*:\*\*.*/, "", text)) indep = 0
   if (match(text, /\.( |$)/)) { text = substr(text, 1, RSTART - 1); indep = 0 }
   if (text ~ /^[ .]*([Nn]one|[Nn]othing)([^A-Za-z]|$)/) { indep = 0; return }
+  gsub(/RFC [0-9]+'s T[0-9]+\.[0-9]+[a-z]?/, "", text)
   while (match(text, /T[0-9]+\.[0-9]+[a-z]?( *(–|-|to) *T?[0-9]+\.[0-9]+[a-z]?)?/)) {
     tok = substr(text, RSTART, RLENGTH); text = substr(text, RSTART + RLENGTH)
     if (tok ~ /(–|-| to )/) {

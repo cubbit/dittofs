@@ -143,7 +143,7 @@ revision takes a letter (under "Terminology"), so the numbers above never move.
 | --- | --- |
 | **E1 Interfaces** | The public surface only: the exported symbols with their exact signatures, the error set, and the injection points: options and the `Deps` fields RFC 25 §8 names (logger, metrics registry, tracer), or the RFC's own observability surface where rule 3's exception applies. Stub bodies. No behaviour, except where a type's encoding *is* the contract. An internal interface belongs here only if it has two consumers before any implementation exists (for example a storage seam that an option takes and its conformance suite calls, before the smallest in-memory implementation passing that suite (kind 2 of `CLAUDE.md`'s "Writing tests") exists). Every other internal package — codecs, index, state machines — is created by the middle epic that implements it, as concrete types, with its first caller (rule 12). |
 | **E2 Red e2e suite and test foundations** | E2E tests for every use case and scenario that can be named: from the RFC, from the in-scope related RFCs, and from other sources (protocol specs, past issues, v1's own bug history). Every test in a suite that keeps a `known.yaml` starts red and is listed there as a known failure; one the suites paragraph puts in `unit` or `e2e` lands green with the epic that makes it pass (below). **E2 registers the suite with the harness**, not E2E green, so CI runs it from the first pull request and a test pinned green stays green; registered at the end, a test an epic turned green could go red again unseen. Concretely, E2 registers the red tests where the RFC's suites paragraph (RFC 29 R11) puts them: a suite of its own only when the paragraph calls for one, as an entry in the suite registry (`test/suites.yaml`) with `tier: pr` (the default, `merge`, keeps it off pull requests), `format: go-json` and `known:` naming its `known.yaml`, behind its own build tag so `unit` does not turn red on it, in a component group named for the component (RFC 29 §4.9); the tag joins `lint-go`'s `go vet -tags=` line, which is the only check that compiles tagged tests on a pull request; the suite's name also joins the plan job's select in `.github/workflows/tests.yml` (RFC 29 §4.8), or CI never runs it; otherwise the existing suites the paragraph names. **An RFC with no suites paragraph** already fails `lint-repo`, since `dt docs --check` wants exactly one in every RFC: E2 gets a suite of its own, in that same form, and the pull request that registers it adds a minimal paragraph naming that suite, which §6 lists as an open point for the RFC's author to review. Each red test is one entry in its suite's `known.yaml`, never a pattern, which the test runner (`dt`) grades, so a listed test that passes fails the run and the epic that turns it green removes its entry. The entry is `status: fail`, `fix: planned`, `category: feature`, a `reason`, `message:` the failure it is known by, and `issue:` the issue of the epic that turns the test green (its subtask's issue where that epic already has subtask issues), written quoted as `issue: "#1234"` (unquoted, the `#` starts a YAML comment and the entry has no issue): a planned entry with no issue is refused, and one bad entry stops every runner command from loading the registry (`fix: wontfix` would load, and say the opposite of the truth). So **the plan's epic issues exist before E2's pull request lands**: E2 asks for them (`epic-breakdown` Step 6.3, for a merged plan) if they are missing, and they in turn need the RFC's roadmap epic; with no roadmap epic, stop and ask for one rather than cite some other issue. Where a red test fails in a shared fixture until a later epic lands, its message is the fixture's specific failing check (the step and the error it reports), not a prefix every fixture failure shares, so a test that fails for another reason is graded new rather than excused. A suite that keeps no `known.yaml` (`unit`, `e2e`) cannot hold a red test: a test the paragraph puts there lands green, with the epic that makes it pass. A new suite and group join the paragraph in the pull request that registers them, and that pull request runs `test/harness/bin/dt docs` so `docs/internals/testing.md` matches the registry; `lint-repo`'s `dt docs --check` compares that file with the registry and checks every RFC's paragraph: exactly one per RFC, and every code span in it naming a suite, group or option of the registry. The small test components that everything else needs (an injected clock, a reference model, a profiling harness, and a fault-injection wrapper only around an implementation that already exists; otherwise the wrapper lands with its first consumer) also go here. **A test lands with the epic that creates the packages it imports:** at S2 only E1's packages exist, so a test that needs a middle epic's package (an encoder, a platform layer) belongs to that epic and is listed there. Format checks in E2 write their bytes by hand from the RFC, which also makes them an oracle independent of the encoder. **The catalogue holds only what can run:** a scenario that needs a host nobody provisions is parked in §6, and a system-level scenario that a component-level test against a verified in-memory implementation already covers is dropped. |
-| **Integration** | Wire v2 into the system as the programme (Step 0 #8) stages it, not into code a later stage replaces. Typical shape changes: one instance per share becomes one per disk; a value read once at start becomes reloadable; an owner-local decision becomes cluster-wide. Also: the transition policy from Step 0 #3, config keys, observability wiring (the component's `Deps` from the root's logger, registry and tracer; its `health.Source` added to the evaluator; its conditions in RFC 25 §3.9's registry and its alert rules per RFC 25 §7 — or, under rule 3's exception, the bridge to them), error mapping, API and CLI. **If it depends on an interface not yet agreed** (owned by another team or stage), add a synchronisation point for that agreement, keep in this epic only what is already decided, and put the rest in a following epic that is **planned after** that point and not estimated (Step 3). |
+| **Integration** | Wire v2 into the system as the programme (Step 0 #8) stages it, not into code a later stage replaces. Typical shape changes: one instance per share becomes one per disk; a value read once at start becomes reloadable; an owner-local decision becomes cluster-wide. Also: the transition policy from Step 0 #3, config keys, observability wiring (the component's `Deps` from the root's logger, registry and tracer; its `health.Source` added to the evaluator; its conditions in RFC 25 §3.9's registry and its alert rules per RFC 25 §7 — or, under rule 3's exception, the bridge to them), error mapping, API and CLI. **If it depends on an interface not yet agreed** (owned by another team or stage), add a synchronisation point for that agreement, keep in this epic only what is already decided, and put the rest in a following epic that is **planned after** that point (Step 3). |
 | **E2E green** | Burn down the suite's `known.yaml` to empty. Also soak tests, the benchmarks the RFC names, and the suite's tiers past `pr`; the suite itself was registered in E2. |
 | **Dashboards** (optional) | Only if Step 0 #9 said yes: a small number of dashboards, each with an automated test and a consumer before release. |
 
@@ -185,8 +185,8 @@ tests, sized as §1.5's opening instruction (Step 3) says. Cut subtasks by what 
 one logical change, readable on its own, following the dependencies, delivering a piece of
 functionality that can be named. There is no target number of subtasks per epic; the count
 follows from the work. The plan gives only the expected count, as a size; the subtasks
-themselves are carved, numbered and ordered when the epic starts, with the `epic-breakdown`
-skill. How subtasks become pull requests is under "Subtasks and pull requests" below.
+themselves are carved, numbered and ordered by the epic's breakdown, with the `epic-breakdown`
+skill, soon after the plan merges. How subtasks become pull requests is under "Subtasks and pull requests" below.
 
 **Expected content, not subtasks.** Under each epic the plan writes what the epic is
 expected to deliver, as a short unnumbered list, one line per piece, in the RFC's terms and
@@ -197,45 +197,12 @@ cite a subtask before the epic document exists.
 
 **Man-days.** The plan estimates **epics, not subtasks**. Its expected content is an
 outline, and the per-subtask estimate belongs to the epic's breakdown, so the plan's figure is a first,
-higher-level one. An epic that is "planned after Sx" gets no figure. Reach it like this,
-with the scale under "Estimating in man-days" below:
+higher-level one. An epic that is "planned after Sx" gets one too. The scale, the number
+rules and the method for an epic's figure are the `task-estimate` skill's
+(`.claude/skills/task-estimate/SKILL.md`, "An epic"), the one place they live, so a plan's
+figure and its epics' refined figures share one scale.
 
-1. Place each piece of the epic's expected content roughly on the scale; most land at 1–3
-   man-days. Do not write per-piece figures into the plan.
-2. Add the work the outline does not name but the epic owns (see the scale's last
-   paragraph).
-3. Weight the sum as the scale says.
-
-## Estimating in man-days
-
-This section is the one place the estimating rules live. The `epic-breakdown` skill uses it
-for its per-subtask figures, so a plan's figure and its epics' refined figures share one
-scale.
-
-**Unit.** Man-days of one engineer, in multiples of 0.25. This is effort, not calendar time:
-no parallelism, no waiting on reviews, other epics or external dependencies. An estimate
-includes the work's tests, doc comments, review fixes and whatever the plan's general rules
-require of it (fuzzing, metrics, profiling, known-failure bookkeeping). Numbers are plain:
-no `~`, no ranges, no comma, no `+ E11`, no unit inside the number.
-
-| Man-days | Typical work |
-| --- | --- |
-| 0.25 | a very small change: wording or a comment, a minor visual tweak, a one-line default |
-| 0.5 | a type or constant set with tests; a doc table; a config key |
-| 1 | a small codec, or one well-specified function with edge-case tests |
-| 2 | a component with a few interacting rules, or about five conformance checks |
-| 3 | concurrency, crash safety or on-disk ordering in one component |
-| 5 | a subsystem's core algorithm under race or crash testing |
-
-Weight upward for crash or durability semantics, lock ordering, per-OS code, anything
-verified only with fault injection, and burn-down work whose size cannot be known in advance
-(estimate it, and name it as an open point). Weight downward for pure declaration work:
-signatures, stubs, types the RFC already states. Do not drop work because no subtask names
-it: tests and fuzz targets, CI wiring, metrics, docs, the review or freeze step and
-per-platform variants each belong somewhere. Size test-catalogue work by the number of
-checks the RFC names, not by the number of bullet families.
-
-### Subtasks and pull requests
+## Subtasks and pull requests
 
 A subtask is not a pull request, and the plan does not decide how subtasks ship. Some
 engineers open one pull request per subtask, others group several; both are fine, and neither
@@ -329,8 +296,9 @@ epics. So it has none of the following:
   (Design principles, "Ask, don't guess").
 
 The one exception is an epic that cannot be broken down yet because it waits on an
-interface someone else owns: give it "planned after Sx" in place of an estimate (subtasks
-and man-days alike), and name the synchronisation point and what it waits for.
+interface someone else owns: mark it "planned after Sx", and name the
+synchronisation point and what it waits for. Sx is a blocker, which delays the epic's document
+and not its figure: it is estimated like the others.
 
 §6 lists the open points as they stood when the plan was written. Each is resolved in an
 epic or an issue. The plan is revised only if the answer changes the breakdown, not to
@@ -413,16 +381,17 @@ Mark blockers with ⛔ and synchronisation points with 🔀, in the headings and
 
 ### Estimate lines: one fixed form, so `grep` can read them
 
-Each epic in §5 opens with exactly one line, on a line of its own, in one of these two forms:
+Each epic in §5 opens with exactly one line, on a line of its own, in this form, and an epic
+"planned after" a point names it on the next line:
 
 ```markdown
 **Epic 4 estimate: 11 subtasks, 17.5 man-days.**
-**Epic 11 estimate: planned after S4a.**
-**Epic 7b estimate: planned after S5.**
+**Epic 11 estimate: 5 subtasks, 8 man-days.**
+Planned after S4a.
 ```
 
 §2's table ends with a total row: `**Total**` in the `Epic` column, and the sums, in bold, in
-the `Subtasks` and `Man-days` columns; an epic "planned after" counts in neither.
+the `Subtasks` and `Man-days` columns, over every epic.
 
 ```markdown
 | | **Total** | | **120** | **190** | | |
@@ -432,12 +401,11 @@ the `Subtasks` and `Man-days` columns; an epic "planned after" counts in neither
 
 ```markdown
 **Plan estimate: 120 subtasks, 190 man-days.**
-**Plan estimate: 108 subtasks, 172 man-days, not counting epic 11.**
 ```
 
-Use the second form when some epic is "planned after", and list every such epic. Numbers
-follow "Estimating in man-days". Compute the total with the check beside this file, never by
-hand:
+Merged plans may still say `**Epic <k> estimate: planned after Sx.**` and `not counting epic
+<k>`; the check reads both, and a new plan writes neither. Numbers follow
+`task-estimate`'s scale. Compute the total with the check beside this file, never by hand:
 
 ```bash
 awk -f .claude/skills/rfc-to-epic-plan/plan-check.awk <plan>
@@ -640,8 +608,8 @@ use `epic-breakdown` in the document they are reading:
   `<e>.<n>`, with or without the `T`, and only in epic documents. Read the plan for it; a word search only suggests
   where to look, since phase, stage and milestone are also ordinary words.
 - `plan-check.awk` prints only its `TOTAL` line, which matches the `**Plan estimate: …**`
-  line, the §2 total row and every epic's §2 row; every epic without a figure is "planned after Sx" and named
-  in the plan estimate line.
+  line, the §2 total row and every epic's §2 row; every epic has a figure, one
+  "planned after Sx" included.
 - Nothing in the plan tracks progress: no status, no checkboxes, no placeholders.
 - Every deferral in the plan is a row of §6's deferral ledger: search the plan for "defer",
   "later", "out of scope", "planned after" and each `ponytail:` upgrade, and give each hit
@@ -653,17 +621,22 @@ use `epic-breakdown` in the document they are reading:
 Roadmap epics, epic issues and subtask issues are described in one place, `epic-breakdown`
 Step 6 (`.claude/skills/epic-breakdown/issues.md`): its lookups, labels, bodies, milestones,
 project fields and blocked-by links apply as written. Two requests come to this skill and
-are carried out there: a **roadmap epic** for the RFC and a release (Step 6.2), before the
-plan, and **epic issues for a merged plan**, one per epic that has none, before its epic
+are carried out there: a **roadmap epic** for the RFC and a release (Step 6.2), best made
+before the plan, with a rough `Estimate` of the RFC (`task-estimate`) until its epic issues
+exist, and **epic issues for a merged plan**, one per epic that has none, before its epic
 document exists (Step 6.3), each with the plan's figure as its `Estimate` and the plan's
 dependencies as blocked-by links, so the epics can be placed under a roadmap epic, the
 burn-up can show the plan's scope epic by epic, and E2's `known.yaml` entries can name them.
-The roadmap epic comes first: without one, stop and ask for it.
+Once all of them exist with their `Estimate`, the roadmap epic's `Estimate` is cleared: the epics size
+it now. The order of the roadmap epic and the plan's pull request is a suggestion; what is
+required is that the roadmap epic exists before any epic issue, since they are created
+under it: without one, stop and ask for it.
 A third request, the **deferral ledger's issues** for a merged plan, is `issues.md` 6.6.
 
 Then report the output path, the epic count against the estimate, the plan estimate line
 (subtasks and man-days), the epics whose man-days are least certain, and the open points,
 in a few lines; then, at whatever length they take, the target tree (Design principles),
 the review passes still to run independently, if any, and the questions pending the
-user's answer. End by saying that each epic is expanded with `epic-breakdown` when it
-starts.
+user's answer. End by saying that each epic is expanded with `epic-breakdown` soon
+after the plan merges, one pull request per epic (an epic "planned after Sx" once Sx is
+reached), and that each epic's issues are created as soon as its document merges.

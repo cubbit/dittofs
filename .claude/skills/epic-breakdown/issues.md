@@ -4,10 +4,13 @@ Step 6 of the `epic-breakdown` skill (`SKILL.md`, beside this file).
 
 ## Step 6 — GitHub issues: at each merge, as pointers to the documents
 
-Issues come at fixed points of the planning lifecycle (the wiki's "From RFC to plan to
-epics"): the RFC's roadmap epic before its plan, the epic issues once the plan merges, and
-an epic's subtask issues once its epic document merges. Create them when the user asks at
-one of those points, never while the document is still in review.
+Issues come at fixed points of the planning lifecycle (the knowledge base's "From RFC to
+plan to epics", `docs/planning/rfc-to-epics.md` in cubbit/dittofs-kb): the RFC's roadmap
+epic best before its plan and always before its first epic issue, the epic issues once the
+plan merges, and an epic's subtask issues once its epic document merges. Create them when
+the user asks at one of those points, never while the document is still in review, and
+right after the merge rather than later: until the issues exist the burn-up sizes the work
+with the coarser figure above it, and nobody can pick it up.
 
 **Once an issue exists, it holds the figures.** The documents keep the first ones and are
 never revised to follow the issues. Each figure is read from the newest source that states
@@ -16,8 +19,12 @@ it, which is also what the burn-up does:
 - **Estimate.** A subtask's is its issue's `Estimate`, else its epic document's estimate
   line, else its share of the plan's epic figure. An epic's is the sum of its subtask
   issues; with none, its issue's `Estimate`, else its document's figure, else the plan's.
-  An issue with sub-issues carries no `Estimate` of its own: its size is their sum, and an
-  `Estimate` beside them drifts from it (the burn-up's Process tab lists one).
+  An RFC's, before its plan has epic issues, is its roadmap epic's `Estimate`.
+  **A parent carries its own `Estimate` only until its children carry theirs:** a roadmap
+  epic until all its epic issues exist with their `Estimate`, an epic issue until all its
+  subtask issues do. Then the parent's `Estimate` is cleared (6.5), and from then on its size
+  is their sum; an `Estimate` left beside them drifts from it (the burn-up's Process tab
+  lists one). The figures come from the `task-estimate` skill, the one place the scale lives.
   To change an estimate once its issue exists, change the issue: a document revision never
   overwrites an issue's `Estimate` (6.7).
 - **Dependencies.** An issue's blocked-by links, else its document's: a subtask's
@@ -152,7 +159,10 @@ split across releases.
 
   The RFC's epic issues for this release, and its deferred items due in it, are sub-issues of this one, and each carries this milestone. A unit of the RFC with no epic issue of its own ships with this roadmap epic. The plan and the epic documents say what to build; the milestone is the only place that says when.
   ```
-- Add it to the project (6.5) with no `Estimate`.
+- Add it to the project (6.5) with the RFC's rough figure as its `Estimate`, for the part
+  that ships in this milestone: the figure the user gives, or the one `task-estimate` ("An
+  RFC with no plan") reaches when the user asks for it; with neither, leave it empty and
+  report it. The `Estimate` stays until the roadmap epic's epic issues exist (6.3).
 
 ### 6.3 The epic issue
 
@@ -196,6 +206,10 @@ them), and `everything` or `all` names every later epic; §3 gives the reasons. 
 document has merged, it is blocked by the epics the document's header **Depends on:** line
 names, where "every earlier epic" is a link to each of them. A sync point resolves as
 "Sync points" above says.
+
+When every epic issue under a roadmap epic exists with its `Estimate` (for a merged plan, at
+the end of the pass that creates them all), clear the roadmap epic's `Estimate` (6.5): its epics size
+it now. A roadmap epic of an RFC split across releases is cleared when its own epics do.
 
 ### 6.4 One issue per subtask
 
@@ -252,15 +266,20 @@ subtasks come long after the epic issue.
   needs `-F replace_parent=true` on the same call; without it the API refuses the child.
 - **Every issue joins the repo's project board** that 6.1 found (for example the cubbit
   "DittoFS" project). Subtask issues get `Estimate`: their man-days from §6. An epic issue
-  gets the plan's figure (none while it is "planned after Sx") only while it has no subtask
-  issues; when they are created, its `Estimate` is cleared, since an issue with sub-issues is
-  sized by them alone. The roadmap epic gets none.
+  gets the plan's figure only while it has no subtask issues, an epic "planned after Sx"
+  included: Sx is a blocker, not a reason to leave it unsized. When an older plan gives such an
+  epic no figure, size it with `task-estimate` ("An epic") as its issue is created. Once all its
+  subtask issues exist with their `Estimate`, its own is cleared, since an issue with
+  sub-issues is sized by them alone. The roadmap epic gets the RFC's rough figure (6.2) only
+  until its epic issues exist, and is cleared the same way (6.3). A milestone issue gets none.
   In a new shell, set `R`, `owner`, `num`, `project` and `field` again as 6.1 does.
   ```bash
   item=$(gh project item-add "$num" --owner "$owner" --url <issue-url> --format json --jq .id)
   gh project item-edit --project-id "$project" --id "$item" --field-id "$field" --number <man-days>
   ```
-  An epic issue's `Estimate` is cleared, once its subtask issues exist, with the same call and
+  A parent's `Estimate` is cleared once all its children are added with their `Estimate`: an
+  epic issue's children are its subtask issues, a roadmap epic's its epic issues (its loose
+  sub-issues, a deferral row or a follow-up, do not count). The call is the same, with
   `--clear` in place of `--number <man-days>`.
 - **Blocked-by links**, created from the documents' dependencies (6.3, 6.4) and never
   written as a **Depends on:** line in the issue's body: an epic issue is blocked by other
@@ -272,6 +291,45 @@ subtasks come long after the epic issue.
   ```
   Two epics the plan has blocking each other (`9a` blocks `7a` for T9.1 alone) are never
   linked both ways: link the subtask that waits, once its issue exists.
+
+#### The blocked-by pass, at the end of each epic's issues
+
+Epic documents merge one at a time, days apart, so when an epic's subtask issues are created
+some of the subtasks they wait on, or that wait on them, have no issue yet. The links are
+therefore completed in a pass that **ends every request that creates an epic's subtask
+issues**, so they fill in epic by epic.
+
+Steps 2 and 3 read a **Depends on:** field as `epic-check.awk` does, in the form `SKILL.md`
+Step 5 gives: the whole field, wrapped lines included, up to its first sentence end. An id
+after that is prose, never a link, and an id of another RFC's plan (`RFC 23's T2.3`) is not
+this plan's.
+
+1. **List the links that exist**, so none is made twice:
+   `gh api "repos/$R/issues/<n>/dependencies/blocked_by" --jq '.[].number'` for each issue
+   the pass touches.
+2. **This epic's subtasks.** For each subtask's **Depends on:** field in §6, link every
+   blocker whose issue exists, except the epic's own blockers on its first subtask, which
+   stay implied (6.4): a subtask's issue, a whole epic's epic issue, a sync point as
+   "Sync points" says. A blocker that is a subtask of an epic with no subtask issues yet is
+   left unlinked and reported as pending: that epic's own pass links it, from the other
+   side. Never stand its epic issue in for it, which would make the subtask wait on the
+   whole epic.
+3. **The other epics' subtasks that wait on this one.** In every merged epic document of
+   the plan, find what names this epic's subtasks: their ids (`rg -n 'T<e>\.<n>\b'
+   .planning/rfc-<n>-*-epic*.md`, which also finds an id on a wrapped line) and every sync
+   point whose §3 definition lists one of them, ranges included (`S3`: T6.1–T6.4). Attribute
+   each hit to the `### T<f>.<m>` heading above it, keep those its **Depends on:** field
+   reads as a blocker, and link that waiting subtask's issue, where it exists, to the issue
+   of the matching subtask of this epic. As in step 2, skip a hit on the first subtask of
+   its epic when that epic's header **Depends on:** names the blocker, directly or through a
+   sync point: it stays implied (6.4).
+4. **The epic issue** keeps the epic-level links of 6.3; the pass does not remove them.
+5. **Report** the links added and those still pending, each with the epic whose issues it
+   waits for.
+
+The burn-up checks the result: its Process tab lists every blocker a document names that
+GitHub's links leave out ("Dependencies"), and `burnup.py backfill` in cubbit/dittofs-progress
+proposes the missing links from the documents.
 
 ### 6.6 Deferral-ledger issues
 
@@ -348,8 +406,10 @@ backticks, which a shell quote ends or runs.
 
 ### 6.8 Report
 
-The issue links, each epic's roadmap epic, the subtask numbers, any body left as it was,
-and any epic placed in an earlier release than an epic it depends on. Check the result with
+The issue links, each epic's roadmap epic, the subtask numbers, the `Estimate` cleared on a
+parent (epic or roadmap epic) and any left because a child is still missing, the blocked-by
+links added and those still pending (6.5), any body left as it was, and any epic placed in
+an earlier release than an epic it depends on. Check the result with
 `gh api --paginate "repos/$R/issues/<epic-number>/sub_issues" --jq '.[].title'`.
 
 Before reporting, check each rule of 6.1–6.6 against what was created.

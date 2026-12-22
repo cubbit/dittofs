@@ -59,7 +59,12 @@ Two things decide the numbers: the order of work, and whether an id has been cit
 
 ## When to use
 
-- An epic of an existing plan is about to start and needs its detailed breakdown.
+- A plan has merged: break its epics down **soon after, one pull request each**, rather
+  than waiting until each is about to start. Until an epic has its document it has no
+  subtask issues, so the burn-up sizes it with the plan's rough figure and nobody can pick
+  up its work; left for later, the breakdown tends not to happen. Only an epic "planned
+  after Sx" waits for Sx.
+- An epic of an existing plan is about to start and still has no document.
 - An epic's subtasks are too vague to estimate or to hand to someone.
 - The owner wants to know which RFC obligations the epic is answerable for.
 
@@ -249,10 +254,10 @@ work. Checkpoints are the natural places to cut a pull request.
 
 ## Step 4 — Estimate each subtask in man-days
 
-Estimate each subtask with the scale, the weighting and the number rules under "Estimating
-in man-days" in `.claude/skills/rfc-to-epic-plan/SKILL.md`. That section is the only copy:
-read it there rather than restating it here, so the plan's figures and these stay on one
-scale.
+Estimate each subtask with the `task-estimate` skill
+(`.claude/skills/task-estimate/SKILL.md`, "A subtask"): its scale, weighting and number rules
+are the only copy, so the plan's figures and these stay on one scale. This step owns only the
+form of the lines and their total.
 
 Each subtask carries exactly one estimate line, on its own line, in this form:
 
@@ -266,7 +271,7 @@ The epic total goes in the document header, in the same form the plan uses:
 **Epic 4 estimate: 12 subtasks, 21.5 man-days.**
 ```
 
-Numbers follow "Estimating in man-days" in `rfc-to-epic-plan/SKILL.md`. Compute the total
+Numbers follow `task-estimate`'s scale. Compute the total
 with the check beside this file, never by hand:
 
 ```bash
@@ -276,8 +281,8 @@ awk -f .claude/skills/epic-breakdown/epic-check.awk <epic-doc>
 Only the `TOTAL` line may print; write it into the header. Anything else is a defect to
 fix. The comment at the top of `epic-check.awk` is the one list of what it reports and of
 the format it reads: the estimate lines, the subtask headings and the `**Depends on:**`
-field, which names ids one by one (`T7.2, T7.3`), never as a range. Fixtures for each case
-live in `testdata/`, beside it; `testdata/run.sh` runs them.
+field (its form is under Step 5). Fixtures for each case live in `testdata/`, beside it;
+`testdata/run.sh` runs them.
 
 `grep -E '^\*\*(Epic [0-9]+[a-z]?|Subtask T[0-9]+\.[0-9]+[a-z]?) estimate:' <epic-doc>` lists the whole estimate.
 
@@ -347,7 +352,7 @@ Each subtask in §6:
 
 **Subtask T4.2 estimate: 2.5 man-days.**
 
-- **Track:** B. **Depends on:** T4.1.
+- **Track:** B. **Depends on:** T4.1; E3's T3.2, T3.9; S2. Prose, if any, comes after.
 - **Covers:** R1–R6, R13–R16.
 - **Deliverables:** the types, functions and files it adds, with signatures where they are
   a contract, each with the subtask or epic that consumes it.
@@ -357,6 +362,20 @@ Each subtask in §6:
   test that nothing plausible would make fail is not listed.
 - **Rules:** how it meets each general rule that applies, unless §2 already says it.
 ```
+
+**The `**Depends on:**` field is parsed, not interpreted**: by `epic-check.awk`, and by the
+blocked-by pass that creates the GitHub links (`issues.md` 6.5). Write it so:
+
+- **Every blocker goes in the first sentence**: this epic's subtasks, other epics' subtasks,
+  whole epics and sync points, separated by `,` or `;`. The sentence ends at the first `.`
+  followed by a space or the line's end, and nothing after it is read as a dependency. So
+  `T8.1; E3's T3.1, T3.6`, never `T8.1. E3's T3.1, T3.6`, which loses epic 3's two.
+- **Only blockers go in it.** An id the subtask does not wait on ("merged before E3's
+  T3.10") goes after the sentence end.
+- Ids are written one by one (`T7.2, T7.3`), never as a range. One of another RFC's plan
+  names that RFC right before it, on the same line (`RFC 23's T2.3`), each id its own.
+- `none` when it waits on nothing of its own.
+- It may wrap; it runs at most to the next `**Field:**`, bullet, blank line or heading.
 
 Graphs are Mermaid, never ASCII art, styled with stroke only and quoted labels, as the
 plan skill describes. Checkpoints are stadium nodes (`(["after T4.3: index API usable"])`).
@@ -467,8 +486,9 @@ estimate is least certain, and the open points, in a few lines; then, at whateve
 they take, the target tree and every exported symbol signature (Design principles), the
 review passes still to run independently, if any, and the questions pending the user's
 answer. End with one line
-reminding the user to create the GitHub issues with Step 6 (`issues.md`) once the epic
-document is approved and its pull request has merged; for a revision of an epic that already has
-issues, the line reminds them instead that the issues need syncing once the revision
-merges. The line names Step 6 as the next step for the user to ask for; it does not offer
-to run it now.
+reminding the user to create the GitHub issues with Step 6 (`issues.md`) as soon as the
+epic document's pull request has merged, not later: the epic issue if it has none, its
+subtask issues with their `Estimate`, the epic's `Estimate` cleared, then the blocked-by
+pass (6.5); for a revision of an epic that already has issues, the line reminds them
+instead that the issues need syncing once the revision merges. The line names Step 6 as
+the next step for the user to ask for; it does not offer to run it now.

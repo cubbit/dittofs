@@ -47,7 +47,7 @@ so no name carries a version.
 **Transition:** as RFC 20's plan says: v1 is deleted on `feat/storage-v2` with no migration of SMB
 state (an adapter holds none durably, RFC 20 A2), and the cutover, programme stage 7, wires the
 adapters into `dfs` and turns the protocol suites back on.
-**Estimates** are human man-days on the shared scale of `rfc-to-epic-plan`, kept as they are
+**Estimates** are human man-days on the shared scale of `task-estimate`, kept as they are
 although the code is written by an agent; a scale for agent-written work was proposed in #3524's
 review and declined there.
 **Format:** written before `rfc-to-epic-plan` moved to unnumbered outlines and epic-level figures
