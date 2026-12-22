@@ -69,11 +69,12 @@ type bench struct {
 // composeBench builds the benchmark composition, with existence age age, and
 // creates n files in the share's root, all before the benchmark's timer
 // starts. heapSlack is the live heap growth the profiler allows; zero is its
-// default.
+// default. Its settings are those of a run that settles the pool, which the
+// caller still does itself with settlePool.
 func composeBench(b *testing.B, n int, age time.Duration, heapSlack uint64) *bench {
 	b.Helper()
 
-	return composeBenchOn(b, n, age, heapSlack, benchJournalSettings, nil)
+	return composeBenchOn(b, n, age, heapSlack, benchSettledSettings, nil)
 }
 
 // composeBenchOn is composeBench with the journal's settings set and over the
@@ -305,14 +306,11 @@ func (c *bench) awaitSizes(b *testing.B, want int64, deadline time.Duration) {
 // covers one burst: a run of them takes benchBurstSettings.
 const benchSpares = benchWriters + 16
 
-// benchJournalSettings are the journal's defaults but for the spare target.
-var benchJournalSettings = journal.Settings{SpareTarget: benchSpares}
-
-// benchSettledSettings are benchJournalSettings with idle sealing off, for a
-// run that settles the pool before its timer: a segment idle-seals only past
-// IdleSealBytes, which none passes at the segment cap. A settle longer than the
-// idle seal age could otherwise seal the prefilled segments, and the first
-// timed writes would roll them.
+// benchSettledSettings are the journal's defaults but for the spare target and
+// idle sealing, which is off, for a run that settles the pool before its timer:
+// a segment idle-seals only past IdleSealBytes, which none passes at the
+// segment cap. A settle longer than the idle seal age could otherwise seal the
+// prefilled segments, and the first timed writes would roll them.
 var benchSettledSettings = journal.Settings{
 	SpareTarget:   benchSpares,
 	IdleSealBytes: journaltest.SegmentCap,
@@ -346,11 +344,15 @@ func benchBurstSettings(b *testing.B, bursts int) journal.Settings {
 	return settings
 }
 
-// benchAppenderSettings are benchJournalSettings for a run that makes one
+// benchAppenderSettings are benchSettledSettings for a run that makes one
 // more write in flight beside the benchWriters of a burst, over one stream, so
 // that the appender's file shares the writers' stream wherever the journal
 // places it: one spare per write in flight and one for the stream's first roll.
-var benchAppenderSettings = journal.Settings{Streams: 1, SpareTarget: benchWriters + 2}
+var benchAppenderSettings = journal.Settings{
+	Streams:       1,
+	SpareTarget:   benchWriters + 2,
+	IdleSealBytes: journaltest.SegmentCap,
+}
 
 // benchBase is a fresh directory under benchDirEnv, removed when the benchmark
 // ends; the benchmark skips when benchDirEnv is unset.
@@ -407,8 +409,7 @@ const benchSetupDeadline = 10 * time.Minute
 //
 // decision: composeBench does not settle the pool itself: a benchmark calls
 // settlePool after its last untimed write, which can take spares and set the
-// pool to work again. B9 does not call it: its runs keep the setup they were
-// compared on, and moving it to a settled pool is a change of its own.
+// pool to work again.
 func (c *bench) settlePool(b *testing.B) {
 	b.Helper()
 
