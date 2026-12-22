@@ -135,6 +135,10 @@ func (s *Stream) EntriesOffsetsForTest() []int64 {
 	return offs
 }
 
+// DirtyForTest reports whether the reference's descriptor has a write no sync
+// has covered.
+func (r Ref) DirtyForTest() bool { return r.e.dirty() }
+
 // CondChunk is the most one write of zeros covers, FillPiece how many bytes
 // of a conditioned make's zeros are written between two syncs, and
 // ConditionPiece the same for a conditioning.

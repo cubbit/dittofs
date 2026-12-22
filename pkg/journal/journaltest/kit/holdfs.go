@@ -13,12 +13,12 @@ import (
 
 // HoldFS is the platform's storage over a directory that can hold one segment
 // write in flight, and passes every call through otherwise, but for the
-// read-ahead hint, which its files do not take. Once armed, the first WriteAt
-// whose bytes carry the armed marker parks before it acts until the hold is
-// released. A journal appends each record with one WriteAt, so a marker in
-// one record's payload holds that record alone, while the other files' records
-// go on around it. The format file is never held, so Init and Open are never
-// stalled.
+// read-ahead and writeback hints, which its files do not take. Once armed, the
+// first WriteAt whose bytes carry the armed marker parks before it acts until
+// the hold is released. A journal appends each record with one WriteAt, so a
+// marker in one record's payload holds that record alone, while the other
+// files' records go on around it. The format file is never held, so Init and
+// Open are never stalled.
 //
 // Over it, the journal sees a storage that is not the platform's own, so it
 // does not condition its spare segments: a run over it is compared with a run
@@ -160,7 +160,8 @@ func (h *HoldFS) Open(name string) (storage.File, error) {
 }
 
 // holdFile is one segment file of a HoldFS. Embedding storage.File hides
-// the platform file's ReadAhead, so the journal gives it no read-ahead hint.
+// the platform file's ReadAhead and StartWriteback, so the journal gives it
+// neither hint.
 type holdFile struct {
 	storage.File
 	fs *HoldFS
