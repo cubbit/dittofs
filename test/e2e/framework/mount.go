@@ -41,8 +41,6 @@ type Mount struct {
 	T        *testing.T
 	Path     string
 	Protocol string // "nfs" or "smb"
-	Port     int
-	Version  string // NFS version: "3", "4.0", "4.1", or "" (unset for SMB)
 	mounted  bool
 }
 

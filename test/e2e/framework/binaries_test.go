@@ -27,15 +27,3 @@ func TestPrebuilt(t *testing.T) {
 		t.Errorf("a missing dfsctl: %t, %v", ok, err)
 	}
 }
-
-// The network-namespace tests' binaries come from DITTOFS_E2E_BIN too.
-func TestBuildE2EBinaryPrebuilt(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "dfsctl"), nil, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("DITTOFS_E2E_BIN", dir)
-	if got := buildE2EBinary(t, t.TempDir(), "./cmd/dfsctl", "dfsctl"); got != filepath.Join(dir, "dfsctl") {
-		t.Errorf("buildE2EBinary: %s", got)
-	}
-}

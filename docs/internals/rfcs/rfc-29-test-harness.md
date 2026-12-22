@@ -527,8 +527,7 @@ suites:
     format: go-json
     cmd: go test -tags=e2e -timeout=30m ./test/e2e/...
     env:
-      DITTOFS_E2E_REQUIRE_NLM: "1"      # a missing prerequisite fails instead of skipping
-      DITTOFS_E2E_REQUIRE_KERBEROS: "1" # the same for Kerberos mounts
+      DITTOFS_E2E_REQUIRE_KERBEROS: "1" # a missing prerequisite fails instead of skipping
       # nightly: { DITTOFS_E2E_NIGHTLY: "1" }, once the dedup tests have known-failure entries (§9)
     needs: [linux, root, nfs-client, smb-client, nfs4-acl-tools, "service:localstack"]
     blocking: { pr: false }             # on PRs, until a week with no failure on develop (§8)

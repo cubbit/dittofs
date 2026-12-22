@@ -291,12 +291,11 @@ jobs:
           echo "$RUNNER_TEMP/golangci-lint" >> "$GITHUB_PATH"
 
       # The programs the e2e tests run that no need installs: the Kerberos
-      # client, rpcbind for the NLM interop tests, and setfattr and getfattr
-      # for the NFSv4.2 xattr tests.
+      # client, and setfattr and getfattr for the NFSv4.2 xattr tests.
       - name: Install the e2e tests' system packages
         timeout-minutes: 5
         if: matrix.suite == 'e2e' && matrix.name != 'e2e/second-user'
-        run: .github/scripts/apt-install.sh krb5-user rpcbind attr
+        run: .github/scripts/apt-install.sh krb5-user attr
 
       # The runner's root mount has nobarrier, which the journal's platform
       # check refuses, so the server the e2e tests start would not install.

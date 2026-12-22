@@ -2,6 +2,11 @@
 # plus test tags (foundationdb, journal_plant_* and race excluded).
 # Keyed by import path and function name; regenerate with dt deadcode --update.
 github.com/cubbit/dittofs/pkg/engine/enginetest	WithJournalFormatVersion
+github.com/cubbit/dittofs/pkg/journal/conformance	c28writePlacements
+github.com/cubbit/dittofs/pkg/journal/conformance	rawForgetRec
+github.com/cubbit/dittofs/pkg/journal/conformance	rawLossRec
+github.com/cubbit/dittofs/pkg/journal/conformance	rawReconciledRec
+github.com/cubbit/dittofs/pkg/journal/conformance	rowSegmentOffset
 github.com/cubbit/dittofs/pkg/journal/conformance	versionAt
 github.com/cubbit/dittofs/pkg/metadata/kv/kvtest	NowAcrossStores
 github.com/cubbit/dittofs/pkg/settings	ExampleOf

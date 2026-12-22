@@ -281,31 +281,3 @@ func CheckLocalstackAvailable(t *testing.T) bool {
 	// With testcontainers, we can always start the container on demand
 	return true
 }
-
-// imagePullTimeout bounds the registry probe in imageObtainable. It mirrors the
-// three-minute container wait the emulator helpers already allow, so a slow pull
-// that would have succeeded at container-start time is not refused here.
-const imagePullTimeout = 3 * time.Minute
-
-// imageObtainable reports whether the Docker daemon can supply image: already
-// present locally, or pullable from its registry. A guard that assumes Docker
-// can pull any tag converts "emulator unavailable" into a permanently red run.
-func imageObtainable(ctx context.Context, image string) bool {
-	provider, err := testcontainers.NewDockerProvider()
-	if err != nil {
-		return false
-	}
-	defer func() { _ = provider.Close() }()
-
-	if images, err := provider.ListImages(ctx); err == nil {
-		for _, img := range images {
-			if img.Name == image {
-				return true
-			}
-		}
-	}
-
-	pullCtx, cancel := context.WithTimeout(ctx, imagePullTimeout)
-	defer cancel()
-	return provider.PullImage(pullCtx, image) == nil
-}
