@@ -40,3 +40,25 @@ func (b *BackChannel) unhandledLocked(idx int, xid, status uint32) {
 			"session", fmt.Sprintf("%x", b.ID), "slot", idx, "xid", xid, "status", status)
 	}
 }
+
+// refusedSlotLocked reports slot idx retired because the client answered the
+// call under xid with status, a refusal of the slot's use, logged at Debug.
+// The caller holds the channel's mutex.
+func (b *BackChannel) refusedSlotLocked(idx int, xid, status uint32) {
+	if b.log.Enabled(context.Background(), slog.LevelDebug) {
+		b.log.Debug("nfs: retired a back channel slot the client refused",
+			"session", fmt.Sprintf("%x", b.ID), "slot", idx, "xid", xid, "status", status)
+	}
+}
+
+// expiredLocked reports n calls on no slot dropped past their deadline, in one
+// line at Debug, and nothing for none: from names the list that held them,
+// "refused", "overtaken" or "carried". A carried call may have started on
+// another session: the line names the one that found it expired. The caller
+// holds the channel's mutex.
+func (b *BackChannel) expiredLocked(from string, n int) {
+	if n > 0 && b.log.Enabled(context.Background(), slog.LevelDebug) {
+		b.log.Debug("nfs: dropped back channel calls past their deadline",
+			"session", fmt.Sprintf("%x", b.ID), "from", from, "calls", n)
+	}
+}

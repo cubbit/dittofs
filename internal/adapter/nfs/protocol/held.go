@@ -169,7 +169,8 @@ type placedCall struct {
 // connection, whose XID it forgets. The session's end leaves no way to retry
 // them over it (RFC 8881 section 2.10.6.2), and the delegation a recall
 // names outlives the session (RFC 8881 section 18.37.3). Each slot it takes
-// is retired, so a call is carried once. The caller holds the client's
+// is retired, so a call is carried once; a slot whose call is past its
+// deadline is retired as the sweep retires it. The caller holds the client's
 // back-channel lock.
 //
 // decision: a call in flight at the session's end is carried though the
@@ -196,19 +197,31 @@ func (b *BackChannel) takeHeldLocked() []carriedCall {
 
 	for i := range b.tab {
 		s := &b.tab[i]
-		if e := s.call; s.busy && e != nil && now-e.first < backCallDeadline {
-			if e.w != nil {
-				e.w.forget(e.xid)
-			}
 
-			out = append(out, carriedCall{
-				op:    e.op,
-				first: e.first,
-			})
-
-			s.busy, s.retired, s.call = false, true, nil
+		e := s.call
+		if !s.busy || e == nil {
+			continue
 		}
+
+		if now-e.first >= backCallDeadline {
+			b.retireLocked(i)
+
+			continue
+		}
+
+		if e.w != nil {
+			e.w.forget(e.xid)
+		}
+
+		out = append(out, carriedCall{
+			op:    e.op,
+			first: e.first,
+		})
+
+		s.busy, s.retired, s.call = false, true, nil
 	}
+
+	b.expireOvertakenLocked(now)
 
 	for _, r := range b.overtaken {
 		if carriable(r, now) {
@@ -252,28 +265,43 @@ func (b *BackChannel) takeRefusedLocked() []carriedCall {
 		return nil
 	}
 
-	now := b.clk.Elapsed()
+	return b.unexpiredLocked("refused", refused, b.clk.Elapsed())
+}
 
-	var out []carriedCall
+// unexpiredLocked is calls, reusing its array, without those past their
+// deadline at now, which it reports as dropped from the list named from. The
+// caller holds the channel's mutex.
+func (b *BackChannel) unexpiredLocked(from string, calls []carriedCall, now time.Duration) []carriedCall {
+	all := len(calls)
+	calls = slices.DeleteFunc(calls, func(c carriedCall) bool {
+		return now-c.first >= backCallDeadline
+	})
+	b.expiredLocked(from, all-len(calls))
 
-	for _, c := range refused {
-		if now-c.first < backCallDeadline {
-			out = append(out, c)
+	return calls
+}
+
+// expireOvertakenLocked drops the held recalls past their deadline at now. It
+// reports those not sent again: the call of one sent again is on a slot, or
+// was answered. The caller holds the channel's mutex.
+func (b *BackChannel) expireOvertakenLocked(now time.Duration) {
+	unsent := 0
+	b.overtaken = slices.DeleteFunc(b.overtaken, func(r heldRecall) bool {
+		over := now-r.first >= backCallDeadline
+		if over && !r.sent {
+			unsent++
 		}
-	}
 
-	return out
+		return over
+	})
+	b.expiredLocked("overtaken", unsent)
 }
 
 // keepRefusedLocked keeps c, a call the client refused at the RPC level,
 // among those the session's end carries, dropping those past their deadline
 // and, past one per slot, the oldest. The caller holds the channel's mutex.
 func (b *BackChannel) keepRefusedLocked(c carriedCall) {
-	now := b.clk.Elapsed()
-	b.refused = slices.DeleteFunc(b.refused, func(r carriedCall) bool {
-		return now-r.first >= backCallDeadline
-	})
-	b.refused = append(b.refused, c)
+	b.refused = append(b.unexpiredLocked("refused", b.refused, b.clk.Elapsed()), c)
 
 	if over := len(b.refused) - len(b.tab); over > 0 {
 		b.refused = slices.Delete(b.refused, 0, over)
@@ -335,9 +363,7 @@ func (b *BackChannel) carryOnLocked(idx int) (x placedCall, took bool) {
 
 	b.carry.mu.Lock()
 
-	b.carry.calls = slices.DeleteFunc(b.carry.calls, func(c carriedCall) bool {
-		return now-c.first >= backCallDeadline
-	})
+	b.carry.calls = b.unexpiredLocked("carried", b.carry.calls, now)
 
 	if len(b.carry.calls) == 0 {
 		b.carry.mu.Unlock()
