@@ -888,13 +888,13 @@ nothing ([RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks)):
 ```go
 // smbCallbacks is what the SMB adapter registers at Connect for one client.
 type smbCallbacks struct {
-	client   vfs.ClientID
+	client   atomic.Uint64   // the vfs.ClientID Connect answers, zero until then
 	sessions *protocol.Table // this node's sessions: each one's current principal, which re-authentication replaces, its channels' writers, its pending requests
 }
 
 func (c *smbCallbacks) RecallGrant(ctx context.Context, s vfs.SessionRef, openers []vfs.Principal, g vfs.CachingGrant, h vfs.Handle, to vfs.GrantKind) (bool, error) {
 	if s == (vfs.SessionRef{}) {
-		sess, ok := c.sessions.SignedInAs(c.client, openers) // every open is disconnected: a session of the client signed in now as an opener
+		sess, ok := c.sessions.SignedInAs(vfs.ClientID(c.client.Load()), openers) // every open is disconnected: a session of the client signed in now as an opener
 		if !ok {
 			return false, nil // none on this node: nothing sent, not an error
 		}
@@ -3729,7 +3729,7 @@ type Caps struct {
 }
 ```
 
-A handler asks its session's `Caps.Leases`, reached through `r.State` (§4.7), not `dialect >= 0x0300`. Adding a dialect is
+A handler asks its connection's `Caps.Leases`, reached through `r.State` (§4.7), not `dialect >= 0x0300`. Adding a dialect is
 then one function from dialect and negotiate contexts to `Caps`, tested on its
 own, and no handler changes. NFSv4 does the same for what a minor version adds:
 sessions (4.1) are a `Flow` and `Replay` stage, not a check in each handler.

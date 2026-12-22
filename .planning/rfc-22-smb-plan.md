@@ -638,7 +638,7 @@ internal/adapter/
       fileid.go               E1: FileID
       transform.go            E3
       names.go                E8: RFC 22 Appendix B's mapping
-    protocol/                 RFC 20's E6: Router; E1: State, Conn, Session, Tree, Open, FileIDs, Caps
+    protocol/                 RFC 20's E6: Router; E1: State, Conn, Negotiated, Session, Tree, Open, FileIDs, Caps
       security.go             E3: signing, encryption, preauthentication
       credits.go              E3: Flow
       window.go               E3: Replay, the message-ID window
@@ -730,7 +730,7 @@ At the end the branch builds, every new package has a test that can fail, and S1
 RFC sections: RFC 20 §4.7's `Request.State`, §4.8 (one table for every dialect), §4.9's `Caps`,
 §3.3's callbacks value, §2.5's `ops/`.
 
-- T1.1 `smb/protocol`'s request state: `State`, `Conn`, the session, the tree, `Open`, `Caps`, the
+- T1.1 `smb/protocol`'s request state: `State`, `Conn`, `Negotiated`, the session, the tree, `Open`, `Caps`, the
   session's `FileId` table and the chain's current open, as handlers read them through `r.State`,
   with `wire/fileid.go`'s `FileID`.
 - T1.2 `smb/ops`: `Handlers` holding the service, the table for every dialect, one `core.Row` line
