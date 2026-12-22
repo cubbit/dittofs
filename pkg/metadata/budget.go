@@ -45,7 +45,8 @@ type Budget = entity.Budget
 // The per-item keys of Budget, as commitBlock writes them at their worst.
 const (
 	refKeys        = 2                               // a ref and its reverse key, written or deleted
-	retireKeys     = 2                               // a block retired: its record and its GC index key
+	gcIndexKeys    = 1                               // a retired block's GC index key
+	retireKeys     = 1 + gcIndexKeys                 // a block retired: its record and its GC index key
 	chunkKeys      = 1                               // a chunk record
 	intentKeys     = 1                               // the put intent's delete
 	budgetNewRef   = refKeys + 2*chunkKeys           // the ref, its reverse key, its chunk record written twice

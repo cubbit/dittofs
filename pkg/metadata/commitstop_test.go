@@ -339,16 +339,18 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 	for _, tc := range []struct {
 		what  string
 		k     int
+		ext   entity.Extent // the extent the commit reports for its file
 		setup func(g *cfix) (entity.FileID, []ChunkAt, []FileCommit)
 	}{
-		// Each cut is charged what it writes, not Replaced: 31 refs of 4 KiB
-		// under one 124 KiB overwrite, which a plan from Covering sees as one
-		// ref, are 31 cuts keeping nothing, 5 keys each, 163 keys in all. At
-		// Replaced each they charge 225, past a K of 214, and the file is
-		// left out on every pass.
-		{"small refs under one overwrite", 163, func(g *cfix) (entity.FileID, []ChunkAt, []FileCommit) {
+		// A cut is charged its own keys, not Replaced: 31 refs of 4 KiB under
+		// one 124 KiB overwrite, which a plan from Covering sees as one ref,
+		// are 31 cuts keeping nothing, each its ref, reverse key, chunk record
+		// and block retired. The block 3, the fence 1, the new ref 4, and 31
+		// cuts of 5 make 163; at Replaced, 7 a cut, 225, past Badger's K of
+		// 214, and the file would be left out on every pass.
+		{"small refs under one overwrite", 163, entity.ExtentOf(0, 31*4*1024), func(g *cfix) (entity.FileID, []ChunkAt, []FileCommit) {
 			const small, count = 4 * 1024, 31
-			fe, n := g.file(mib), chunk(130)
+			fe, n := g.file(mib), chunk(130) // hashes past every other row's
 			var hs []entity.ChunkHash
 			var refs []entity.ChunkRef
 			for i := range count {
@@ -360,16 +362,20 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 			return fe, carry(n), []FileCommit{g.fc(fe, ref(0, count*small, n, 5, 5))}
 		}},
 		// A ref already committed is not cut: it is charged the one more
-		// piece the new ref may split into, 2 keys.
-		{"a replayed commit", 16, func(g *cfix) (entity.FileID, []ChunkAt, []FileCommit) {
+		// piece the new ref may split into, 2 keys. The block 3, the fence 1,
+		// and two new refs of 4 + 2 make 16; each carried chunk's record is
+		// counted in its ref.
+		{"a replayed commit", 16, entity.ExtentOf(0, mib), func(g *cfix) (entity.FileID, []ChunkAt, []FileCommit) {
 			fe, a, b := g.file(mib), chunk(94), chunk(95)
 			refs := []entity.ChunkRef{ref(0, mib/2, a, 1, 1), ref(mib/2, mib/2, b, 1, 1)}
 			g.commit(fe, carry(a, b), refs...)
 			return fe, carry(a, b), []FileCommit{g.fc(fe, refs...)}
 		}},
 		// The first cut of a ref deletes that one ref, whatever removals hide
-		// inside it: 5 keys, beside three fences.
-		{"a cut of a ref with holes", 16, func(g *cfix) (entity.FileID, []ChunkAt, []FileCommit) {
+		// inside it: its ref and reverse key, the chunk record and its block
+		// retired, 5 keys, not one delete per visible run. The block 3, four
+		// fences, the new ref 4 and the cut make 16.
+		{"a cut of a ref with holes", 16, entity.ExtentOf(0, 100), func(g *cfix) (entity.FileID, []ChunkAt, []FileCommit) {
 			fe, ce, n := g.file(mib), chunk(96), chunk(97)
 			g.commit(fe, carry(ce), ref(0, 100, ce, 1, 1))
 			holes(g, fe, 2, entity.ExtentOf(10, 15), entity.ExtentOf(20, 25), entity.ExtentOf(30, 35))
@@ -387,8 +393,8 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 				t.Errorf("K %d: commit of %s reported %v, want applied %v", k, tc.what, got, want)
 			}
 			if k == tc.k {
-				if got := got[fe]; len(got) != 1 || got[0].Offset != 0 {
-					t.Errorf("K %d: commit of %s reported %v for its file, want one extent from 0", k, tc.what, got)
+				if got := got[fe]; len(got) != 1 || got[0] != tc.ext {
+					t.Errorf("K %d: commit of %s reported %v for its file, want [%v]", k, tc.what, got, tc.ext)
 				}
 			}
 			g.checkCounts()

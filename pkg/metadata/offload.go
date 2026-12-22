@@ -266,9 +266,9 @@ func commitBlock(tx kv.Txn, bc BlockCommit, b Budget) (CommitResult, error) {
 // keys, with the block's own, fit K. It charges the block, each file's fence
 // and new refs by the Budget's counts, and each cut what it writes, over the
 // refs the file's refs replace now. While no removal is pending a cut
-// charges no more than Replaced, so a plan the engine made within K still
-// fits; a commit landed since the plan that split those refs leaves the
-// files past K to a later pass. It only reads, since a kv.Txn cannot take
+// charges no more than Replaced, so a plan made within K over every ref the
+// commit meets still fits; a commit landed since the plan that split those
+// refs leaves the files past K to a later pass. It only reads, since a kv.Txn cannot take
 // back a write: the commit runs it before writing anything. A block whose
 // own keys pass K is ErrLimits, and a file named twice ErrInconsistent.
 //
@@ -306,7 +306,7 @@ func fitting(tx kv.Txn, bc BlockCommit, b Budget, named bool, carried map[entity
 					delete(unnamed, r.Chunk)
 					n -= chunkKeys // already charged by its ref's NewRef
 				case !r.IsZeroRef() && !carried[r.Chunk]:
-					n++
+					n += gcIndexKeys
 				}
 			}
 		}
@@ -327,6 +327,12 @@ func fitting(tx kv.Txn, bc BlockCommit, b Budget, named bool, carried map[entity
 // fc's refs walked in commitFile's order, so a later cut of a ref meets one
 // piece per visible run inside the part. It returns once the charge passes
 // limit; a released file writes none.
+//
+// ponytail: a plan from Covering sees refs under a newer overwrite as one
+// span and charges one Replaced, while each is a cut here, so a file with
+// more such refs than K holds is left out on every pass. Have the lookup
+// report the refs under a span, and the plan charge each, before the
+// engine plans from it.
 func fileCost(tx kv.Txn, fc FileCommit, b Budget, limit int) (int, error) {
 	if _, live, err := get(tx, fileKey(fc.Share, fc.File)); err != nil || !live {
 		return 0, err
@@ -573,6 +579,8 @@ func replaceRefs(tx kv.Txn, ns entity.NamespaceID, share entity.ShareID, nr enti
 // cutRef removes the part over of an existing ref, keeping what lies on
 // either side as refs of their own, less what a removal of ms hides: a
 // masked piece kept behind a removal's cursor would never be dropped.
+//
+// fileCost charges what this writes: change both together.
 func cutRef(tx kv.Txn, ns entity.NamespaceID, share entity.ShareID, e entity.ChunkRef, over entity.Extent, delta counts, ms masks) error {
 	if err := dropRef(tx, ns, share, e, delta); err != nil {
 		return err
