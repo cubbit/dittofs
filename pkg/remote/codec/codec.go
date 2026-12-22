@@ -172,7 +172,7 @@ func writeVersion(v uint8, known []uint8) bool {
 // MaxHeaderLen is the largest header format version v's reader accepts, and
 // false for a version this codec does not know (RFC 4 §3.2, §3.5): the read
 // cap. It equals WriteHeaderLen, since a reader refuses any header longer than
-// the largest the writer makes (RFC 3 §2.2).
+// the largest the writer makes (RFC 4 §3.2; RFC 3 §2.2 sizes from it).
 func MaxHeaderLen(v uint8) (n int, ok bool) {
 	return WriteHeaderLen(v)
 }

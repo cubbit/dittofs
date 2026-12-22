@@ -264,7 +264,7 @@ func TestParseHeaderRefusals(t *testing.T) {
 		{"version 0", func(h *rawHeader) { h.version = 0 }, "block format version 0 is unknown", true},
 		{"version 2", func(h *rawHeader) { h.version = 2 }, "block format version 2 is unknown", true},
 		{"length below the fixed part", func(h *rawHeader) { h.length = fixedLen - 1 }, "header length 92", true},
-		{"length above the bound", func(h *rawHeader) { h.length = maxHeaderLenV1 + 1 }, "header length 42026", true},
+		{"length above the bound", func(h *rawHeader) { h.length = maxHeaderLenV1 + 1 }, "header length 42026 is outside [93, 42025]", true},
 		{"no chunk", func(h *rawHeader) { h.chunks = 0 }, "chunk count 0", true},
 		{"1,025 chunks", func(h *rawHeader) { h.declare = maxChunks + 1 }, "chunk count 1025", true},
 		{"4 census entries", func(h *rawHeader) {

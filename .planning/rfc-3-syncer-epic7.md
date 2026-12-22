@@ -36,8 +36,9 @@ waiter bound with nothing displaceable; epic 4's D3 jitter inputs, its floor row
 S20's text for a requeued throttled transfer.
 
 **Decided by the user, 2026-11-26:** D6 defers the fit to the transfers pool, and this pull
-request amends the plan's D6 and its epic 7 to match; the three RFC 3 wordings of D1, D3 and D7
-are accepted, each landing with the subtask pull request that needs it.
+request amends the plan's D6 and its epic 7 to match; the RFC 3 wordings of D1 and D3 are
+accepted, each landing with the subtask pull request that needs it. D7's wording was dropped when
+the read cap shrank to the write cap (2026-12-17): RFC 3 stands as written there.
 
 ---
 
