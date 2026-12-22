@@ -250,6 +250,14 @@ func (s *Server) run(ctx context.Context) error {
 		return err
 	}
 	s.cmd, s.exited, s.killed, s.api = cmd, make(chan struct{}), false, ""
+	if s.coverDir != "" {
+		marker := filepath.Join(s.coverDir, fmt.Sprintf("dfs-start.%d", cmd.Process.Pid))
+		if err := os.WriteFile(marker, nil, 0o644); err != nil {
+			stopGroup(cmd, true)
+			_ = cmd.Wait()
+			return fmt.Errorf("writing coverage start marker: %w", err)
+		}
+	}
 	addr := make(chan string, 1)
 	go func() {
 		s.err = s.copyLog(pipe, addr)
@@ -930,8 +938,10 @@ func (s *Server) Restart(ctx context.Context) error {
 
 // Stop unmounts the share, stops the process group dt started dfs in, and
 // nothing outside it, removes the namespaced clients, and removes the
-// server's data; its output stays. dfs gets SIGTERM and
-// stopGrace to exit before SIGKILL. Its error is stopResult's.
+// server's data; its output stays. dfs gets SIGTERM and stopGrace to exit
+// before SIGKILL, or haltGrace for a covered server, and its pid's counters
+// are checked when GOCOVERDIR is set. Its error is stopResult's or the
+// counter check's.
 func (s *Server) Stop() error {
 	s.stop.Do(func() {
 		s.stopDone = true

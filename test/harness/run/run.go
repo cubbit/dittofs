@@ -533,7 +533,7 @@ func runCell(ctx context.Context, c Cell, o Options, dir, commit string) (res re
 		return didntRun(step + ": " + err.Error())
 	}
 	var server fixtureServer
-	if c.Unit.Fixture != nil || len(c.Unit.Bins()) > 0 {
+	if (c.Unit.Fixture != nil || len(c.Unit.Bins()) > 0) && !(o.Coverage && coversServer(c)) {
 		if err := buildBin(setup, o.Root, vals["bin"], c.Unit.Bins(), needs.Environ(), w); err != nil {
 			step := "the fixture"
 			if c.Unit.Fixture == nil {

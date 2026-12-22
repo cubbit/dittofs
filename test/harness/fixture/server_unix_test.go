@@ -690,8 +690,35 @@ while :; do sleep 0.1; done
 	if s.coverDir != cover {
 		t.Fatalf("coverDir = %q, want %q", s.coverDir, cover)
 	}
+	if entries, err := os.ReadDir(cover); err != nil {
+		t.Fatal(err)
+	} else if !slices.ContainsFunc(entries, func(e os.DirEntry) bool { return strings.HasPrefix(e.Name(), "dfs-start.") }) {
+		t.Fatal("run wrote no dfs-start marker")
+	}
 	if err := s.Stop(); err != nil {
 		t.Fatalf("Stop with matching counters: %v", err)
+	}
+}
+
+// Stop and Halt fail when the covered server's pid wrote covmeta but no
+// covcounters, so a killed or timed-out server cannot pass for a flushed one.
+func TestStopAndHaltRequireCounters(t *testing.T) {
+	for name, stop := range map[string]func(*Server) error{"Stop": (*Server).Stop, "Halt": (*Server).Halt} {
+		t.Run(name, func(t *testing.T) {
+			cover := t.TempDir()
+			t.Setenv("GOCOVERDIR", cover)
+			addr := readyAPI(t)
+			s := fakeDfs(t, `trap 'echo covmeta > "$GOCOVERDIR/covmeta.x"; exit 0' TERM
+echo "node: listening api=`+addr+`"
+while :; do sleep 0.1; done
+`)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			_ = s.run(ctx)
+			if err := stop(s); err == nil || !strings.Contains(err.Error(), "no covcounters") {
+				t.Fatalf("%s with meta but no counters: %v, want an error naming the missing counters", name, err)
+			}
+		})
 	}
 }
 

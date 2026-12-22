@@ -1086,7 +1086,7 @@ dt plan --tier T [--base REF] [--shard I/N]    the cells a tier runs, each with 
    [--estimate [--ci] [--last N]]              and the tier's runner-minutes, from dt history
 dt run SUITE|GROUP[/CELL] [--OPTION] [TEST...] run, grade and write results; exit status below
    [--tier T] [--only A,B] [--skip A,B] [--parallel N] [--base REF] [--changed]
-   [--coverage]                                write and merge a profile for a go-json cell's first pass; drops -race
+   [--coverage]                                write and merge a profile for a go-json cell's first pass (covered dfs for a base root cell); drops -race
    [--packages P,...]                          overrides both: only these packages, in every cell that takes {packages}
    [--json] [--no-color]                       the run on stdout as `dt report --format json` prints it; no colors
 dt run --tier T --place P                      the cells of tier T that dt plan gives place P (the dedicated host)

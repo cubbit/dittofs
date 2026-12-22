@@ -1098,8 +1098,39 @@ func TestRunServer(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "coverage.txt")); err != nil {
 		t.Fatalf("no first-pass profile: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "covdata-retry-1")); err != nil {
+	entries, err := os.ReadDir(filepath.Join(dir, "covdata-retry-1"))
+	if err != nil {
 		t.Fatalf("retry did not get its own covdata directory: %v", err)
+	}
+	var meta, counters bool
+	for _, e := range entries {
+		meta = meta || strings.HasPrefix(e.Name(), "covmeta.")
+		counters = counters || strings.HasPrefix(e.Name(), "covcounters.")
+	}
+	if !meta || !counters {
+		t.Fatalf("retry covdata has meta=%v counters=%v; want the retried server's files there", meta, counters)
+	}
+}
+
+// serverCoverage refuses a profile when a recorded server start (dfs-start.pid)
+// has no covcounters file, so one process's counters cannot mask a lost
+// server's data.
+func TestServerCoverageRequiresCounterPerStart(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "out")
+	cov := filepath.Join(out, "covdata")
+	if err := os.MkdirAll(cov, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{"dfs-start.123": "", "covmeta.x": "", "covcounters.x.456.1": ""} {
+		if err := os.WriteFile(filepath.Join(cov, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tester := tester{root: dir, vals: map[string]string{"out": out}, coverage: true, out: &bytes.Buffer{}}
+	err := tester.serverCoverage()
+	if err == nil || !strings.Contains(err.Error(), "pid 123") {
+		t.Fatalf("serverCoverage with a missing started pid: %v, want pid 123 named", err)
 	}
 }
 

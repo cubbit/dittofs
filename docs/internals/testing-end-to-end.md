@@ -199,8 +199,9 @@ deleting pull request.
 
 ## Measuring each suite's code coverage
 
-Neither suite's code coverage has been measured. The figures above count behaviours, not
-statements.
+The base `test/e2e` cell is measured by the weekly run; `test/scenarios` has only the manual
+procedure below, and no figures have been recorded yet. The behaviour figures above count
+behaviours, not statements.
 
 **test/e2e** (about 1 h of setup and 45 min of run, on Linux with root and a kernel NFS client: a
 GitHub runner through a manual dispatch of a branch, or the dedicated host through its queue):
@@ -231,8 +232,9 @@ queue):
 Today this measures the 16 NFS scenarios. The by-design figure waits for SMB and a build with
 offload.
 
-**Both.** `test/harness/bin/dt coverage merge -o union.txt e2e.txt system.txt` gives the union.
-The blocks only one of the two set-mode profiles marks take a short awk over them.
+**Both.** `test/harness/bin/dt coverage merge -o union.txt <e2e-out>/coverage.txt system.txt`
+gives the union, where `<e2e-out>` is the base cell's `{out}`. The blocks only one of the two
+set-mode profiles marks take a short awk over them.
 
 **Until then, reach by area.** Read from the code each suite drives beyond its start-up, not
 from a run: only `test/e2e` drives RPCSEC_GSS and the TLS certificates; only the scenarios drive

@@ -197,13 +197,25 @@ func (t tester) serverCoverage() error {
 	if err != nil {
 		return fmt.Errorf("reading GOCOVERDIR: %w", err)
 	}
-	counters := 0
+	started, counters := map[string]bool{}, map[string]bool{}
 	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), "covcounters.") {
-			counters++
+		name := e.Name()
+		switch {
+		case strings.HasPrefix(name, "dfs-start."):
+			started[strings.TrimPrefix(name, "dfs-start.")] = true
+		case strings.HasPrefix(name, "covcounters."):
+			parts := strings.Split(name, ".")
+			if len(parts) >= 3 {
+				counters[parts[2]] = true
+			}
 		}
 	}
-	if counters == 0 {
+	for _, pid := range slices.Sorted(maps.Keys(started)) {
+		if !counters[pid] {
+			return fmt.Errorf("covered dfs pid %s started but wrote no covcounters file in %s", pid, dir)
+		}
+	}
+	if len(counters) == 0 {
 		return fmt.Errorf("%s has no covcounters.* files: the covered dfs wrote no profile", dir)
 	}
 	module, err := output(t.root, "go", "list", "-m")
