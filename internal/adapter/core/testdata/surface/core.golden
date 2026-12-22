@@ -110,6 +110,8 @@ type ErrorTable struct{}
 
 type FlowControl interface {
 	Admit(ctx context.Context, h Header) (release func(), err error)
+
+	InFlight() (n, limit int)
 }
 
 type Framer interface {

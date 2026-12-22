@@ -14,12 +14,14 @@ import (
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
-// adder and observer are the one method core calls on a resolved child: a
-// counter's or a gauge's Add, a histogram's Observe. core does not import the
-// client library, whose children satisfy them.
+// adder, observer and setter are the one method core calls on a resolved
+// child: a counter's or a gauge's Add, a histogram's Observe, a limit
+// gauge's Set. core does not import the client library, whose children
+// satisfy them.
 type (
 	adder    interface{ Add(float64) }
 	observer interface{ Observe(float64) }
+	setter   interface{ Set(float64) }
 )
 
 // nop is a child of a server with no registry: it records nothing.
@@ -27,11 +29,14 @@ type nop struct{}
 
 func (nop) Add(float64)     {}
 func (nop) Observe(float64) {}
+func (nop) Set(float64)     {}
 
-// family and histFamily resolve a vector's child for its label values.
+// family, histFamily and setFamily resolve a vector's child for its label
+// values.
 type (
 	family     func(values ...string) adder
 	histFamily func(values ...string) observer
+	setFamily  func(values ...string) setter
 )
 
 // vec names a counter or gauge vector of the request path (§10.1) by its
@@ -80,6 +85,38 @@ var specs = [vecs]struct {
 }
 
 var wireSpec = metrics.Spec{Name: "adapter_wire_seconds", Help: "Time a request spends in each stage around the service call.", Labels: []string{"protocol", "stage"}, Buckets: metrics.Request}
+
+// connFlightSpec is a connection's requests in flight, read from its flow
+// control as each one is admitted, itself counted; and connFlightLimitSpec is
+// that flow's cap, read at the same admission (§10.1). Both are under the
+// connection's label.
+//
+// decision: one series per protocol label, not one per connection: a
+// connection label is no closed set, so each connection's count is a
+// histogram observation, and the limit is the cap of the last connection
+// admitted, every flow today capping each connection at one fixed number.
+// Overturned when one label's connections carry different caps, such as SMB's
+// credits: then read the limit per connection, or the most over them.
+//
+// ponytail: the count is observed as a request is admitted, so a connection
+// that stays at its cap shows only in the window it got there, and the count
+// set's power-of-two bounds read a level between two of them as the upper
+// one. Read the most in flight on one connection at each scrape when a panel
+// must show the level a connection holds now.
+var (
+	connFlightSpec      = metrics.Spec{Name: "adapter_connection_requests_in_flight", Help: "Requests in flight on a connection, read from its flow control as each one is admitted, itself counted.", Labels: []string{"protocol"}, Buckets: metrics.Count}
+	connFlightLimitSpec = metrics.Spec{Name: "adapter_connection_requests_in_flight_limit", Help: "Requests a connection's flow control admits at once: its cap, slots or credits, 0 for none.", Labels: []string{"protocol"}}
+)
+
+// newFlightFamilies registers connFlightSpec and connFlightLimitSpec once on
+// r, or, with no registry, resolves every child to nop.
+func newFlightFamilies(r *metrics.Registry) (histFamily, setFamily) {
+	if r == nil {
+		return func(...string) observer { return nop{} }, func(...string) setter { return nop{} }
+	}
+	h, g := r.Histogram(connFlightSpec), r.Gauge(connFlightLimitSpec)
+	return func(lv ...string) observer { return h.WithLabelValues(lv...) }, func(lv ...string) setter { return g.WithLabelValues(lv...) }
+}
 
 // newFamilies registers each vector once on r, or, with no registry,
 // resolves every child to nop.
@@ -261,11 +298,13 @@ type protocolSeries struct {
 // named.
 type labelSeries struct {
 	protocolSeries
-	protocol   string
-	replayHits adder
-	states     [connStates]adder
-	closes     [reasons]adder
-	in, out    adder
+	protocol    string
+	replayHits  adder
+	states      [connStates]adder
+	closes      [reasons]adder
+	in, out     adder
+	connFlight  observer // a connection's requests in flight, as one is admitted
+	flightLimit setter   // its flow control's cap
 }
 
 // tableSeries is what a request records from Route on, and its rows'
@@ -287,7 +326,15 @@ func (s *protocolSeries) answered()                         { s.inFlight.Add(-1)
 func (s *protocolSeries) refused(st stage)                  { s.refusals[st].Add(1) }
 func (s *protocolSeries) observe(st stage, d time.Duration) { s.wire[st].Observe(d.Seconds()) }
 
-func (s *labelSeries) admitted()  { s.inFlight.Add(1) }
+// admitted counts a request in flight, and reads f, its connection's flow
+// control, for the connection's count and its cap.
+func (s *labelSeries) admitted(f FlowControl) {
+	s.inFlight.Add(1)
+	n, limit := f.InFlight()
+	s.connFlight.Observe(float64(n))
+	s.flightLimit.Set(float64(limit))
+}
+
 func (s *labelSeries) replayHit() { s.replayHits.Add(1) }
 
 // routed moves a request's in-flight count from its connection's label to t's.
@@ -401,6 +448,8 @@ func (sh *shared) label(p string) *labelSeries {
 		replayHits:     sh.fam[vReplayHits](p),
 		in:             sh.fam[vBytes](p, dirIn),
 		out:            sh.fam[vBytes](p, dirOut),
+		connFlight:     sh.connFlight(p),
+		flightLimit:    sh.flightLimit(p),
 	}
 	for st, name := range stateNames {
 		ls.states[st] = sh.fam[vConnections](p, name)

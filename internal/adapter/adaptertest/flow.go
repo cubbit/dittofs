@@ -15,9 +15,10 @@ import (
 // admits, it takes capacity requests at once and holds the next until a release
 // frees a place or its context ends, and under a context already ended it tries
 // once, taking a free place and otherwise returning the context's error at
-// once. A capacity of 0 is a flow with no cap, which admits under any context
-// and never waits. It runs in a synctest bubble, so a flow must wait on a
-// channel, a context or a timer, not on a lock.
+// once. Its InFlight reports the requests admitted and not released, and
+// capacity as its limit. A capacity of 0 is a flow with no cap, which admits
+// under any context and never waits. It runs in a synctest bubble, so a flow
+// must wait on a channel, a context or a timer, not on a lock.
 func FlowConformance(t *testing.T, newFlow func() core.FlowControl, h core.Header, capacity int) {
 	t.Helper()
 
@@ -94,7 +95,25 @@ func uncapped(f core.FlowControl, h core.Header, ended context.Context) (problem
 		releases = append(releases, w.release)
 	}
 
+	// decision: a flow with no cap is checked for its count alone, since a
+	// flow of 200 places or more passes as one with no cap above and reports
+	// its places as its limit.
+	if n, _ := f.InFlight(); n != len(releases) {
+		problems = append(problems, fmt.Sprintf(
+			"InFlight with %d admitted counts %d, want %d", len(releases), n, len(releases)))
+	}
+
 	return problems
+}
+
+// inFlight is the problem, if any, of f's InFlight reporting other than n
+// admitted under a limit of capacity, after what.
+func inFlight(f core.FlowControl, what string, n, capacity int) []string {
+	if got, limit := f.InFlight(); got != n || limit != capacity {
+		return []string{fmt.Sprintf("InFlight %s = %d of %d, want %d of %d", what, got, limit, n, capacity)}
+	}
+
+	return nil
 }
 
 // capped is the problems of a flow of capacity places.
@@ -123,6 +142,8 @@ func capped(
 
 		releases = append(releases, w.release)
 	}
+
+	problems = append(problems, inFlight(f, "at the cap", capacity, capacity)...)
 
 	// the next waits, and a release lets it in.
 	next := admitting(live, f, h)
@@ -171,6 +192,8 @@ func capped(
 			left.done, left.err, context.Canceled))
 	}
 
+	problems = append(problems, inFlight(f, "after a waiting Admit left", capacity, capacity)...)
+
 	// under an ended context it tries once: a full flow answers at once, a
 	// free place is taken.
 	refused := admitting(ended, f, h)
@@ -184,6 +207,8 @@ func capped(
 	releases[0] = func() {}
 
 	synctest.Wait()
+
+	problems = append(problems, inFlight(f, "after a release", capacity-1, capacity)...)
 
 	taken := admitting(ended, f, h)
 	if !taken.done || taken.err != nil {

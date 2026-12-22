@@ -128,9 +128,16 @@ var errOverdraw = errors.New("testproto: a message that charges more credits tha
 type flow struct {
 	mu      sync.Mutex
 	balance int
+	n       int    // requests admitted and not released
+	done    func() // release, bound once so an admit allocates nothing
 }
 
-func newFlow() *flow { return &flow{balance: 1} }
+func newFlow() *flow {
+	f := &flow{balance: 1}
+	f.done = f.release
+
+	return f
+}
 
 // Admit charges the header's credits, refusing a message that would overdraw.
 func (f *flow) Admit(_ context.Context, h core.Header) (func(), error) {
@@ -145,8 +152,25 @@ func (f *flow) Admit(_ context.Context, h core.Header) (func(), error) {
 	} else {
 		f.balance -= c
 	}
+	f.n++
 
-	return func() {}, nil
+	return f.done, nil
+}
+
+// release ends one admitted request. core calls it once per Admit.
+func (f *flow) release() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.n--
+}
+
+// InFlight is the requests admitted and not released, under no cap: a
+// message is refused for overdrawing its credits, never for the count.
+func (f *flow) InFlight() (n, limit int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.n, 0
 }
 
 // charge takes n credits, as many as the connection holds: those of a message

@@ -353,7 +353,7 @@ func (c *chain) one(e *entry) bool {
 		c.refusal(e, e.u)
 		return false
 	}
-	e.tr.label.admitted()
+	e.tr.label.admitted(p.st.Flow)
 	e.tr.flight = true
 	if related && c.failed {
 		c.answerFailed(e)

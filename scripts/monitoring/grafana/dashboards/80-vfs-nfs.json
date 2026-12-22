@@ -476,7 +476,7 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 12,
+        "w": 8,
         "x": 0,
         "y": 17
       },
@@ -546,8 +546,8 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 12,
-        "x": 12,
+        "w": 8,
+        "x": 8,
         "y": 17
       },
       "fieldConfig": {
@@ -602,6 +602,88 @@
           "interval": "5s",
           "range": true,
           "refId": "B"
+        }
+      ]
+    },
+    {
+      "id": 27,
+      "type": "timeseries",
+      "title": "Requests in flight per connection against its flow control's cap",
+      "description": "A connection's requests in flight, read from its flow control as each request is admitted, itself counted (dittofs_adapter_connection_requests_in_flight), p99 and the largest bucket reached, against the cap that flow control admits at once (dittofs_adapter_connection_requests_in_flight_limit): 64 per connection for NFS and for any protocol with no flow control of its own. A connection at its cap is not read until a request completes, so TCP's window pushes back on the client. The buckets are powers of two, so a level between two reads as the upper one, and a connection that stays at its cap shows only in the window it got there. The limit is the last admitted connection's, one number while every connection of a protocol shares one cap.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 17
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.99, sum by (le, protocol) (rate(dittofs_adapter_connection_requests_in_flight_bucket{instance=~\"$instance\",pid=~\"$node\",protocol=~\"$protocol\"}[$__rate_interval])))",
+          "legendFormat": "{{protocol}} p99",
+          "interval": "5s",
+          "range": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(1, sum by (le, protocol) (rate(dittofs_adapter_connection_requests_in_flight_bucket{instance=~\"$instance\",pid=~\"$node\",protocol=~\"$protocol\"}[$__rate_interval])))",
+          "legendFormat": "{{protocol}} max (bucket)",
+          "interval": "5s",
+          "range": true,
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "max by (protocol) (dittofs_adapter_connection_requests_in_flight_limit{instance=~\"$instance\",pid=~\"$node\",protocol=~\"$protocol\"})",
+          "legendFormat": "{{protocol}} limit",
+          "interval": "5s",
+          "range": true,
+          "refId": "C"
         }
       ]
     },
