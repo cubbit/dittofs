@@ -36,8 +36,9 @@ waiter bound with nothing displaceable; epic 4's D3 jitter inputs, its floor row
 S20's text for a requeued throttled transfer.
 
 **Decided by the user, 2026-11-26:** D6 defers the fit to the transfers pool, and this pull
-request amends the plan's D6 and its epic 7 to match; the three RFC 3 wordings of D1, D3 and D7
-are accepted, each landing with the subtask pull request that needs it.
+request amends the plan's D6 and its epic 7 to match; the RFC 3 wordings of D1 and D3 are
+accepted, each landing with the subtask pull request that needs it. D7's wording was dropped when
+the read cap shrank to the write cap (2026-12-17): RFC 3 stands as written there.
 
 ---
 
@@ -208,10 +209,12 @@ node passes the pool's size (D6).
   chunk's bytes: the codec holds them inside `attempt` and `Store.Get` (RFC 3 §1.3). The `Meter`
   reports bytes moved, not bytes held, so a gauge summed from it would not compare with §2.2's
   bound. So `InflightBytes` is the store's busy workers in the half times the per-worker figure,
-  `Max + MaxDecodeLen` from E1's `Config` plus the header read cap, `codec.MaxHeaderLen(1)` (D7),
-  not `Config.HeaderCap`, which is the write cap; computed once in `New`. A slow-tail try
+  `Max + MaxDecodeLen` from E1's `Config` plus the header read cap, `codec.MaxHeaderLen(1)`, which
+  equals the write cap `Config.HeaderCap` holds (D7); computed once in `New`. A slow-tail try
   whose `ctx` has ended is not counted once its worker is returned (R5). A detached buffer is
-  reported by E6's `DetachedBuffers`, not here: it belongs to a caller, not to a transfer. By
+  reported by E6's `DetachedBuffers`, not here: it belongs to a caller, not to a transfer. Nor is
+  E6's index copy (its D8), at most 49,152 bytes, above the header read cap: it belongs to a
+  flight across its tries, not to a transfer. By
   construction the gauge never exceeds the bound, so it shows how much of the bound is in use, not
   a breach; T7.3's heap check is what ties the reservation to the heap. A `decision:` marker at
   the computation says both. RFC 3 §2.12's "bytes held" reads as a measurement, so its row
@@ -246,10 +249,9 @@ node passes the pool's size (D6).
   - Pools of 16 in each half; `Max` 1 MiB, the default whose per-worker figure the settings
     document; `MaxDecodeLen` from RFC 5's chain over the transforms the test registers;
     blocks of four 1 MiB chunks. `InflightBytes` counts the header at `codec.MaxHeaderLen(1)`'s
-    `n` (D7), the read cap, not `Config.HeaderCap`, but the heap bound counts the header the test's blocks carry, read from their
-    encoding: a four-chunk block's header is far below the cap's 1,036,381 bytes, and a bound
-    with the cap's header in it leaves about 1 MiB a worker spare, enough to pass a design that
-    double-buffers a chunk.
+    `n` (D7), the read cap, but the heap bound counts the header the test's blocks carry, read from
+    their encoding: a four-chunk block's header is far below the cap's 42,025 bytes, so a bound
+    with the cap's header in it would leave that difference a worker spare.
   - **Fetch half:** every block it reads is in the in-memory store before the baseline. Each get
     is held at the start of its last chunk's body, after three chunks were served, so a fetch that
     gathers a block before yielding holds three chunks and a correct one holds one. After the heap
@@ -313,23 +315,16 @@ node passes the pool's size (D6).
   once the node passes the transfers pool's size (RFC 24 §7.2). Not chosen: building it now, about
   1 man-day plus an amendment of E1's frozen `Config` and of RFC 3 §1.3's table. Prior art: none
   found.
-- **D7, the header cap is the codec's bound, `codec.MaxHeaderLen(1)`.** RFC 4 §3.2 puts the
-  census in the header, and RFC 4 plan epic 6's breakdown (#5942) puts the bound at 1,036,381 bytes,
-  where RFC 3 §2.2's derivation from the chunk index alone gives about 41 KB. The per-worker figure,
-  and so `InflightBytes`, uses the codec's figure, which is what a worker's codec can hold; a figure
-  sized from the smaller one would fail on a header the codec accepts. The pool's
-  `Config.HeaderCap` is another figure, the write cap `codec.WriteHeaderLen(1)` that bounds a
-  block, its charge and the store's put limit (RFC 3 epic 3's T3.5); `InflightBytes` counts the
-  read cap, not it. T7.3's heap bound counts the
-  header its own blocks carry (D3). The user accepted the RFC text (2026-11-26), which
-  lands with T7.3's pull request: RFC 3 §2.2 reads "its header cap is `N` times one fixed-size
-  index entry, plus the census at its bound, plus the fixed fields: a constant of the format
-  version ([RFC 4 §3.2](rfc-4-remote-tier.md#3.2%20Layout))", and the per-worker figures in RFC 3
-  §2.2, §2.10 and RFC 24 §7.2 are recomputed from it: 2 × 1 MiB + 1,036,381 bytes, about
-  3.0 MiB per worker at the default `Max`; 128 workers in each half, the fetch half's detached
-  buffers and the staging budget (98 blocks of about 6 MiB, the header now included) come to
-  about 1.7 GiB, where RFC 24 §7.2's text, at 2 MiB per worker, says about 1.2 GiB. Prior art:
-  none found.
+- **D7, the header cap is the codec's bound, `codec.MaxHeaderLen(1)`, and equals the write cap.**
+  RFC 4 §3.2 bounds the census at one entry per stage per block, and the codec's reader refuses a
+  header longer than the largest its writer makes, so the read cap `codec.MaxHeaderLen(1)` equals
+  the write cap `codec.WriteHeaderLen(1)`, 42,025 bytes, RFC 3 §2.2's header cap (decided by the
+  user, 2026-12-17; it replaces an earlier read cap of 1,036,381 bytes that allowed one census entry
+  per stage per chunk). The per-worker figure, and so `InflightBytes`, uses the codec's figure,
+  which is what a worker's codec can hold; the pool's `Config.HeaderCap`, which bounds a block, its
+  charge and the store's put limit (RFC 3 epic 3's T3.5), is the same number. T7.3's heap bound
+  counts the header its own blocks carry (D3). RFC 3 §2.2, §2.10 and RFC 24 §7.2 stand as written:
+  2 × 1 MiB + 42,025 bytes, about 2.04 MiB per worker at the default `Max`. Prior art: none found.
 
 ## 5. Target tree
 

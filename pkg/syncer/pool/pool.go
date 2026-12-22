@@ -80,11 +80,10 @@ type Config struct {
 	// HeaderCap is the block format's header cap: the largest header the
 	// codec writes, its fixed fields, MaxChunks index entries and one census
 	// entry per transform stage at its longest (RFC 3 §2.2). Set it from
-	// codec.WriteHeaderLen(v), not MaxHeaderLen, the read cap. It bounds
-	// what the codec writes, so a fetched header can be larger, up to
-	// codec.MaxHeaderLen. A fetch's charge will be capped at the largest
-	// encoded block like any other, and fetch memory is to be bounded per
-	// worker from the read cap.
+	// codec.WriteHeaderLen(v). The read cap, codec.MaxHeaderLen, equals it:
+	// the codec refuses a longer header, so no fetched header is larger. A
+	// fetch's charge will be capped at the largest encoded block like any
+	// other, and fetch memory is to be bounded per worker from this cap.
 	HeaderCap int64
 
 	// BlockTarget is the largest current block target of the namespaces

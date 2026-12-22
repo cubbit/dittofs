@@ -171,13 +171,10 @@ func writeVersion(v uint8, known []uint8) bool {
 
 // MaxHeaderLen is the largest header format version v's reader accepts, and
 // false for a version this codec does not know (RFC 4 §3.2, §3.5): the read
-// cap, which allows a census entry per stage for every chunk. It bounds what a
-// read allocates, not the largest encoded block; that takes WriteHeaderLen.
+// cap. It equals WriteHeaderLen, since a reader refuses any header longer than
+// the largest the writer makes (RFC 4 §3.2; RFC 3 §2.2 sizes from it).
 func MaxHeaderLen(v uint8) (n int, ok bool) {
-	if v == 1 {
-		return maxHeaderLenV1, true
-	}
-	return 0, false
+	return WriteHeaderLen(v)
 }
 
 // WriteHeaderLen is the largest header this codec writes in format version v,
@@ -188,7 +185,7 @@ func MaxHeaderLen(v uint8) (n int, ok bool) {
 // encoded block.
 func WriteHeaderLen(v uint8) (n int, ok bool) {
 	if v == 1 {
-		return writeHeaderLenV1, true
+		return maxHeaderLenV1, true
 	}
 	return 0, false
 }

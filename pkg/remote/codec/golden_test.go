@@ -3,6 +3,7 @@ package codec
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -22,7 +23,8 @@ import (
 // does not share, so a layout change that the encoder and the parser make
 // together fails here even though their round trip still agrees. Each
 // version's directory holds a block with its inputs (block.bin, block.json)
-// and a header alone with its fields (header.bin, header.json).
+// and headers alone with their fields (header.bin, concatenated, and
+// header.json, a list in the same order).
 
 // unhex decodes a fixture's hex field.
 func unhex(t *testing.T, s string) []byte {
@@ -106,8 +108,8 @@ func goldenRig(t *testing.T, in goldenBlock) *rig {
 
 // Every version's fixtures: its block decodes through Get, whole and by each
 // chunk's range, to its chunks, and encoding its inputs gives its bytes and
-// ranges exactly; its header parses to its fields and re-encodes to its bytes
-// (RFC 4 §3.5: readers accept every version that may still be stored).
+// ranges exactly; each of its headers parses to its fields and re-encodes to
+// its bytes (RFC 4 §3.5: readers accept every version that may still be stored).
 func TestEveryGoldenFixtureDecodesAndReencodes(t *testing.T) {
 	dirs, err := filepath.Glob(filepath.Join("testdata", "v[0-9]*"))
 	if err != nil {
@@ -204,10 +206,32 @@ func goldenBlockRows(t *testing.T, dir string) {
 }
 
 func goldenHeaderRows(t *testing.T, dir string) {
-	var want goldenHeader
-	readJSON(t, filepath.Join(dir, "header.json"), &want)
-	raw := readBin(t, filepath.Join(dir, "header.bin"))
+	var wants []goldenHeader
+	readJSON(t, filepath.Join(dir, "header.json"), &wants)
+	if len(wants) == 0 {
+		t.Fatal("header.json lists no header")
+	}
+	// Split header.bin at each header's declared length, so each row parses
+	// its own bytes.
+	rest := readBin(t, filepath.Join(dir, "header.bin"))
+	raws := make([][]byte, len(wants))
+	for i := range wants {
+		if len(rest) < fixedLen {
+			t.Fatalf("header.bin ends %d bytes into header %d, before its fixed part", len(rest), i)
+		}
+		n := min(int(binary.LittleEndian.Uint32(rest[5:9])), len(rest))
+		raws[i], rest = rest[:n], rest[n:]
+	}
+	if len(rest) != 0 {
+		t.Errorf("header.bin holds %d bytes past its %d headers", len(rest), len(wants))
+	}
+	for i, want := range wants {
+		t.Run(fmt.Sprint(i), func(t *testing.T) { goldenHeaderRow(t, raws[i], want) })
+	}
+}
 
+// goldenHeaderRow parses raw, one header, and checks it against want.
+func goldenHeaderRow(t *testing.T, raw []byte, want goldenHeader) {
 	h, err := parseHeader(bytes.NewReader(raw), makeBuf)
 	if err != nil {
 		t.Fatalf("parseHeader of the golden header: %v", err)

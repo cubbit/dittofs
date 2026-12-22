@@ -29,16 +29,16 @@ import (
 const (
 	marker         = "DFSB"
 	fixedLen       = 93
-	maxChunks      = 1024 // RFC 2 §5's N
-	censusStages   = 3    // RFC 5 §2.3's stages: at most one census entry each per chunk
-	maxCensus      = maxChunks * censusStages
+	maxChunks      = 1024               // RFC 2 §5's N
+	maxCensus      = 3                  // RFC 5 §2.3's stages: at most one census entry each per block
 	indexEntryLen  = 32 + 4 + 4         // chunk ID, offset, length
 	censusFixedLen = 2 + 1 + 32 + 1 + 1 // transform ID, version, fingerprint, two length bytes
 	maxKindLen     = 32
 	maxIDLen       = 255
 
-	maxHeaderLenV1   = fixedLen + maxChunks*indexEntryLen + maxCensus*(censusFixedLen+maxKindLen+maxIDLen)
-	writeHeaderLenV1 = fixedLen + maxChunks*indexEntryLen + censusStages*(censusFixedLen+maxKindLen+maxIDLen)
+	// One cap for reading and writing, so a fetch is sized from the
+	// writer's bound (RFC 3 §2.2, RFC 4 §3.2).
+	maxHeaderLenV1 = fixedLen + maxChunks*indexEntryLen + maxCensus*(censusFixedLen+maxKindLen+maxIDLen)
 )
 
 // indexEntry is one chunk's entry: its ID and its body's place in the block.
@@ -153,8 +153,8 @@ func parseHeader(r io.Reader, alloc func(int) []byte) (*header, error) {
 		return nil, malformed("chunk count %d is outside [1, %d]", chunks, maxChunks)
 	}
 	entries := int(binary.LittleEndian.Uint16(fixed[11:13]))
-	if entries > chunks*censusStages {
-		return nil, malformed("census count %d is above %d for %d chunks", entries, chunks*censusStages, chunks)
+	if entries > maxCensus {
+		return nil, malformed("census count %d is above %d", entries, maxCensus)
 	}
 	// The counts bound the length from both sides: every index entry and
 	// census entry's fixed part, and at most the longest kind and ID each.
@@ -174,7 +174,7 @@ func parseHeader(r io.Reader, alloc func(int) []byte) (*header, error) {
 	copy(h.chain[:], buf[61:93])
 
 	// ponytail: the index and census are allocated outside alloc, about
-	// 311 KB beyond MaxHeaderLen(1) for a header at every bound, which a
+	// 41 KB beyond MaxHeaderLen(1) for a header at every bound, which a
 	// budget counting only alloc's bytes misses. Parse them as views over buf,
 	// or ask alloc for them, when a budget must count every byte a decode holds.
 	at := fixedLen
