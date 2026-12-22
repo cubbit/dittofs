@@ -209,11 +209,16 @@ workflow or a manual dispatch of a branch, or the dedicated host through its que
 - `dt run e2e --tier nightly --coverage` runs the base e2e cell with its `dfs` built under
   `{bin}/cover` with `-cover -covermode=set -coverpkg=./pkg/...,./internal/...,./cmd/dfs/...`.
   The cmd/dfs package must be in `-coverpkg`: otherwise `go build -cover` silently writes no
-  covmeta or covcounters. `GOCOVERDIR` is passed to the base cell only, its fixture raises the
-  stop grace to `haltGrace` and checks each started server pid's `covcounters.*` after a clean
-  stop, and dt runs `go tool covdata textfmt` after the cell's `go test` commands, writing
-  `{out}/coverage.txt` in set mode. Server processes a test starts directly
-  from `helpers.Binary`, outside the fixture, are not recorded or checked.
+  covmeta or covcounters. `GOCOVERDIR` and `DT_COVERAGE=1` are passed to the base cell only;
+  its fixture raises the stop grace to `haltGrace`, writes a `dfs-start.<pid>` marker for each
+  server start and checks its own server pid's `covcounters.*` on `Stop`/`Halt`, while dt
+  checks every recorded start marker before running `go tool covdata textfmt` after the
+  cell's `go test` commands, writing `{out}/coverage.txt` in set mode. Server processes a test
+  starts directly
+  from `helpers.Binary`, outside the fixture, have their counters included in
+  the profile, but their starts are not recorded or checked. A base-cell test
+  must not `Kill` a covered fixture server: SIGKILL loses its counters, so
+  the cell writes no profile.
 - The weekly [`coverage.yml`](../../.github/workflows/coverage.yml) includes that cell alongside
   unit, integration, journal-conformance, engine-conformance and adapter-conformance.
 - `dt coverage merge` and `dt coverage summary` union and summarise profiles once they exist.

@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"time"
 
@@ -40,6 +41,19 @@ const CoverageEnv = "DT_COVERAGE"
 // StartMarkerPrefix names the empty marker a covered fixture writes for each
 // started server pid; dt requires a covcounters file for every marked pid.
 const StartMarkerPrefix = "dfs-start."
+
+// CounterPID returns the pid field of a covcounters.<hash>.<pid>.<nanos>
+// filename.
+func CounterPID(name string) (string, bool) {
+	if !strings.HasPrefix(name, "covcounters.") {
+		return "", false
+	}
+	parts := strings.Split(name, ".")
+	if len(parts) < 4 {
+		return "", false
+	}
+	return parts[2], true
+}
 
 // stopGrace is how long a process dt started has to exit before its group is
 // killed.

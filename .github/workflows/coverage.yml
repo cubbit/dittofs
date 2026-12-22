@@ -31,8 +31,10 @@
 # its own package's hits out while the other packages' profile makes the week
 # complete; the failed-suite line is the only signal for that. The base e2e
 # cell is stricter for fixture-started servers: every recorded server start
-# must have its counters, so a timed-out or killed fixture server makes the
-# cell write no profile and the week partial, with nothing uploaded.
+# must have its counters. A server stopped on SIGTERM while starting flushes
+# them, but a server that crashed, was SIGKILLed, or was never stopped because
+# its test binary died makes the cell write no profile and the week partial,
+# with nothing uploaded.
 name: Coverage
 
 on:
@@ -100,6 +102,8 @@ jobs:
         if: matrix.suite == 'integration' || matrix.suite == 'e2e'
         run: '"$RUNNER_TEMP/dt" services up localstack'
 
+      # decision: the e2e setup below is a hand-kept copy of tests.yml's base
+      # e2e setup; update both together when e2e's needs change.
       - name: Install the e2e tests' system packages
         timeout-minutes: 5
         if: matrix.suite == 'e2e'

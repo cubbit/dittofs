@@ -888,6 +888,10 @@ func (s *Server) Placeholders() map[string]string {
 // Kill ends dfs's group with SIGKILL, leaving its installation for Restart.
 // It returns an error, and leaves dfs not restartable, when dfs had already
 // exited on its own: a crash it would otherwise hide.
+//
+// decision: Kill keeps the covered start marker while SIGKILL loses the
+// server's counters, so a base-cell test must not Kill a covered fixture
+// server; only Halt and Stop flush counters.
 func (s *Server) Kill() error {
 	select {
 	case <-s.exited:
@@ -1024,12 +1028,8 @@ func (s *Server) verifyCoverage(pid int) error {
 		return fmt.Errorf("reading GOCOVERDIR: %w", err)
 	}
 	for _, e := range entries {
-		name := e.Name()
-		if strings.HasPrefix(name, "covcounters.") {
-			parts := strings.Split(name, ".")
-			if len(parts) >= 3 && parts[2] == strconv.Itoa(pid) {
-				counter = true
-			}
+		if got, ok := CounterPID(e.Name()); ok && got == strconv.Itoa(pid) {
+			counter = true
 		}
 	}
 	if !counter {

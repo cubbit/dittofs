@@ -690,8 +690,9 @@ func TestWait(t *testing.T) {
 // nothing left running holds the tests' output, a file, open.
 func TestRootPathCellLimit(t *testing.T) {
 	fakeSudo(t)
+	old := sudoGrace
 	sudoGrace = time.Second
-	t.Cleanup(func() { sudoGrace = 2 * time.Minute })
+	t.Cleanup(func() { sudoGrace = old })
 	started := filepath.Join(t.TempDir(), "started")
 	files := withBins(map[string]string{"go.mod": goModule["go.mod"], "w/w_test.go": `package w
 
@@ -1071,6 +1072,58 @@ func TestCoverageRootServerWithoutCountersFails(t *testing.T) {
 	}
 }
 
+// A covered root server whose covdata yields a profile with no coverable
+// statements fails the cell and writes no coverage.txt.
+func TestCoverageRootServerEmptyProfileFails(t *testing.T) {
+	t.Setenv("DT_IN_CONTAINER", "")
+	fakeSudo(t)
+	root, r := anyRepo(t, "suites:\n  g: { cmd: go test ./..., format: go-json, needs: [root] }\n", withBins(map[string]string{
+		"go.mod":          "module example.com/m\n\ngo 1.21\n",
+		"pkg/x/x.go":      "package x\n",
+		"cmd/dfs/main.go": "package main\n\nfunc main() {}\n",
+		"a/a_test.go": `package a
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+func TestRunServer(t *testing.T) {
+	bin := filepath.Join(os.Getenv("DITTOFS_E2E_BIN"), "dfs")
+	cmd := exec.Command(bin)
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("starting %s: %v", bin, err)
+	}
+	marker := filepath.Join(os.Getenv("GOCOVERDIR"), fmt.Sprintf("dfs-start.%d", cmd.Process.Pid))
+	if err := os.WriteFile(marker, nil, 0o644); err != nil {
+		t.Fatalf("writing start marker: %v", err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("running %s: %v", bin, err)
+	}
+}
+`,
+	}))
+	cells, err := Select(root, r, "g", "", "pr", nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	rep, err := Run(context.Background(), cells, Options{Root: root, Results: filepath.Join(root, "results"), Out: &out, Coverage: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o := rep.Outcomes[0]; o.Result != report.Failed || !strings.Contains(o.Note, "no coverage blocks") {
+		t.Fatalf("outcome %+v, want failed naming the empty profile; output:\n%s", o, out.String())
+	}
+	if _, err := os.Stat(filepath.Join(rep.Dir, "g", "coverage.txt")); !os.IsNotExist(err) {
+		t.Fatalf("coverage.txt left behind for empty profile: %v", err)
+	}
+}
+
 // A retry of a covered root cell keeps its counters apart from the first
 // pass's profile.
 func TestCoverageRootServerRetryKeepsFirstPass(t *testing.T) {
@@ -1197,7 +1250,7 @@ func TestServerCoverageRequiresCounterPerStart(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	tester := tester{root: dir, vals: map[string]string{"out": out}, coverage: true, out: &bytes.Buffer{}}
+	tester := tester{ctx: t.Context(), root: dir, vals: map[string]string{"out": out}, coverage: true, out: &bytes.Buffer{}}
 	err := tester.serverCoverage()
 	if err == nil || !strings.Contains(err.Error(), "pid 123") {
 		t.Fatalf("serverCoverage with a missing started pid: %v, want pid 123 named", err)

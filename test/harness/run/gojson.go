@@ -212,10 +212,9 @@ func (t tester) serverCoverage() error {
 		switch {
 		case strings.HasPrefix(name, fixture.StartMarkerPrefix):
 			started[strings.TrimPrefix(name, fixture.StartMarkerPrefix)] = true
-		case strings.HasPrefix(name, "covcounters."):
-			parts := strings.Split(name, ".")
-			if len(parts) >= 3 {
-				counters[parts[2]] = true
+		default:
+			if pid, ok := fixture.CounterPID(name); ok {
+				counters[pid] = true
 			}
 		}
 	}
@@ -232,15 +231,35 @@ func (t tester) serverCoverage() error {
 		return fmt.Errorf("module path: %w", err)
 	}
 	module = strings.TrimSpace(module)
+	// coverPkg entries are "./<dir>/..." patterns; derive the textfmt -pkg
+	// filter from the same list so a new tree is not silently dropped.
+	var pkgs []string
+	for _, p := range strings.Split(coverPkg, ",") {
+		rel := strings.TrimSuffix(strings.TrimPrefix(p, "./"), "/...")
+		pkgs = append(pkgs, module+"/"+rel+"/...")
+	}
 	out := filepath.Join(t.vals["out"], "coverage.txt")
-	argv := []string{"go", "tool", "covdata", "textfmt", "-i=" + dir, "-pkg=" + module + "/pkg/...," + module + "/internal/...", "-o", out}
+	argv := []string{"go", "tool", "covdata", "textfmt", "-i=" + dir, "-pkg=" + strings.Join(pkgs, ","), "-o", out}
 	_, _ = fmt.Fprintf(t.out, "[dt] $ %s\n", strings.Join(argv, " "))
 	code, err := execute(t.ctx, argv, t.root, t.env, t.out, false)
 	if err != nil {
+		_ = os.Remove(out)
 		return fmt.Errorf("go tool covdata textfmt: %w", err)
 	}
 	if code != 0 {
+		_ = os.Remove(out)
 		return fmt.Errorf("go tool covdata textfmt exited %d", code)
+	}
+	f, err := os.Open(out)
+	if err != nil {
+		_ = os.Remove(out)
+		return fmt.Errorf("reading profile: %w", err)
+	}
+	_, err = coverage.Read(f)
+	_ = f.Close()
+	if err != nil {
+		_ = os.Remove(out)
+		return fmt.Errorf("%s: %w", out, err)
 	}
 	return nil
 }

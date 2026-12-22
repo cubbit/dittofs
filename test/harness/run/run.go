@@ -276,7 +276,7 @@ func prepare(ctx context.Context, cells []Cell, o Options, dir string) {
 	for _, c := range cells {
 		tools = append(tools, c.Unit.Tools()...)
 		bins = append(bins, c.Unit.Bins()...)
-		bin = bin || c.Unit.Fixture != nil && c.Unit.Fixture.Server != "knfsd" || c.Unit.Format == "go-json" && asRoot(c) && !(o.Coverage && coversServer(c)) || len(c.Unit.Bins()) > 0
+		bin = bin || c.Unit.Fixture != nil && c.Unit.Fixture.Server != "knfsd" || c.Unit.Format == "go-json" && asRoot(c) && (!o.Coverage || !coversServer(c)) || len(c.Unit.Bins()) > 0
 	}
 	if bin {
 		if err := buildBin(ctx, o.Root, filepath.Join(dir, "bin"), slices.Compact(slices.Sorted(slices.Values(bins))), needs.Environ(), o.Out); err != nil {
@@ -533,7 +533,7 @@ func runCell(ctx context.Context, c Cell, o Options, dir, commit string) (res re
 		return didntRun(step + ": " + err.Error())
 	}
 	var server fixtureServer
-	if (c.Unit.Fixture != nil || len(c.Unit.Bins()) > 0) && !(o.Coverage && coversServer(c)) {
+	if (c.Unit.Fixture != nil || len(c.Unit.Bins()) > 0) && (!o.Coverage || !coversServer(c)) {
 		if err := buildBin(setup, o.Root, vals["bin"], c.Unit.Bins(), needs.Environ(), w); err != nil {
 			step := "the fixture"
 			if c.Unit.Fixture == nil {
