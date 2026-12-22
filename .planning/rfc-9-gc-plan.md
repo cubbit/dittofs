@@ -118,7 +118,7 @@ The exported surface frozen at S1 with stub bodies (rule 11):
 
 **Plan estimate: 78 subtasks, 217 man-days.**
 
-RFC 9 is 2,514 lines, which gives N = round(2514 / 400) = 6, clamped to 3..8. Its cohesive areas are seven rather than six: block metadata splits into block life and the walks/rebuilds, the GC service into lifecycle/recheck, compactor and collection/audit, and the component seams into remote/syncer/scheduler and transforms retirement. The count differs by one from N.
+RFC 9 is 2,514 lines, which gives N = round(2514 / 400) = 6, clamped to 3..8. Its cohesive areas are seven rather than six — block metadata splits into block life (E3) and the walks/rebuilds (E4), the GC service into lifecycle/recheck (E5), compactor (E6) and collection/audit (E7), and the component seams into remote/syncer/scheduler (E8) and transforms retirement (E9) — so with the four fixed epics (E1 interfaces, E2 test foundations, E10 integration, E11 E2E green) the plan has 4 + 7 = 11 epics, one more than N + 4.
 
 ⛔ = blocker: other epics cannot finish until this one has delivered.
 🔀 = synchronisation point: the team converges, and the work that follows depends on everything before it.
@@ -273,7 +273,7 @@ Epic 3 builds the block-metadata side of a block's life. **Owns:** RFC 6 §6, §
 
 **Expected content:**
 - Block record GC fields (`live`, `dead`, `dead_at`, state, `not_before`, `marked_at`, generation, size, carried) maintained by every count-changing transaction, with retirement and resurrection inside it and `BC`/`BR`/`BD` keys written and deleted with it (RFC 9 §2.2, §3.1–§3.3, RFC 6 §6.1, §7.1), instrumented through D2's recorder.
-- `MarkDue` (K-bounded transactions, §3.5's verification and refusal, §7.5's tracked `Recheck` read, tracked hold/pause gates, `ErrDeleterHeld`/`ErrPaused`), `Marked`, `MarkGone` and `Prune` (RFC 9 §3.1–§3.2, §3.5–§3.6, §7.5; RFC 6 §7.1), replacing the old `Due`, `MarkDeleted`, `Deleted` and `Prune(names)` methods and moving their callers and tests (`Due`+`MarkDeleted` fold into `MarkDue`; `Deleted` becomes `MarkGone`; `Prune` takes the partition and reads the `Recheck` record).
+- `MarkDue` (K-bounded transactions, §3.5's verification and refusal, §7.5's tracked `Recheck` read, tracked hold/pause gates, `ErrDeleterHeld`/`ErrPaused`), `Marked`, `MarkGone` and `Prune` (RFC 9 §3.1–§3.2, §3.5–§3.6, §7.5; RFC 6 §7.1), replacing the old `Due`, `MarkDeleted`, `Deleted` and `Prune(names)` methods and moving their callers and tests (`Due`+`MarkDeleted` fold into `MarkDue`; `Deleted` becomes `MarkGone`; `Prune` takes the partition and reads the `Recheck` record); update `.planning/rfc-5-transforms-epic10.md`'s `MarkDeleted` reference with the rename.
 - Intents: `Intend`, `Abandon`, `AbandonSuperseded`, `AbandonShardIntents` (whose single-node start call RFC 8 offload plan epic 19 owns; E3 keeps it working) (RFC 9 §3.4, §5.2, §7.6; RFC 6 §7.6).
 - Namespace records: `Lease`, `State`, `RecordRecheck`, `RecordNonce`, `Settle`, and the `CGEN` counter (RFC 9 §3.7, §7.3, §7.5; RFC 16 §4.2, §4.2.1).
 - The drain gate `NS‖ns‖drain`: tracked-read check, token and write in the transaction that removes the last thing it reads and in `DeleteNamespace`'s own transaction, which runs RFC 9 §7.6's gate (refusing `409 namespace_in_use` when it does not pass) and leaves an existing mark unchanged (idempotent success); the mark is read with tracking by share creation, clone and restore into the namespace, refusing while it exists (RFC 9 §7.6; RFC 16 §2.3.2 step 7, §3), for E10.
