@@ -622,6 +622,32 @@ func TestCensusBoundsDistinctEntries(t *testing.T) {
 	}
 }
 
+// A put whose chunks carry three census entries each, four distinct across
+// the block, is refused before any byte moves: the header's census is the
+// union of its chunks', and only the union's bound keeps it readable.
+func TestPutBoundsTheCensusAcrossChunks(t *testing.T) {
+	warmZstd(t)
+	prof.Watch(t, prof.Options{})
+
+	r := newRig(t, []string{zstd}, nil, nil)
+	// zstd declares no length, so every chunk is encoded while planning; from
+	// the second encode on, its version moves, so the two chunks differ.
+	pin := &faultyPin{Attempt: r.pin(t), versionOff: 1, extra: []transform.Encoded{{ID: 0xff01}, {ID: 0xff02}}}
+	cs := chunks(2, 100)
+	name := nameOf(pin, cs)
+	m := remote.Meter{
+		Moved: func(b int64) { t.Errorf("Moved(%d), want no byte moved", b) },
+		Sent:  func() { t.Error("Sent, want nothing sent") },
+	}
+	err := r.s.NewPut(name, testNonce, pin, seq(cs)).Attempt(t.Context(), m)
+	if !errors.Is(err, remote.ErrInvalid) || !strings.Contains(err.Error(), "census of 4 distinct entries") {
+		t.Errorf("Attempt = %v, want remote.ErrInvalid naming a census of 4 distinct entries", err)
+	}
+	if r.object(t, name) != nil {
+		t.Errorf("block %x stored, want nothing", name)
+	}
+}
+
 // The put refuses a census past three entries, the per-block bound, at any
 // chunk count; it refuses before any byte moves, so it never stores a header
 // no read accepts.
