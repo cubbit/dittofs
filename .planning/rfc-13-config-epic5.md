@@ -487,7 +487,11 @@ internal/node/series_test.go                T5.9  RFC 13 §8's series on the reg
   component's value unchanged (catches a restart-class change applied live); a test-declared
   next-write section changed, the test's writer reading the new value on its next write (catches a
   next-write change never published, R13); a test-declared live section with no map entry changed,
-  reported refused (catches a section marked applied that nothing ran, R14).
+  reported refused (catches a section marked applied that nothing ran, R14); a test-declared live
+  section whose apply fails once on a new value, then the backoff's pass, with no write between: the
+  apply run again, once, with the new value, which is published, and the refusal cleared, and no
+  apply run by the pass after it (catches a change taken as delivered because the walk already read
+  it, so a failed apply is never retried, R8).
 
 ### T5.4 The write path on `Check`
 
@@ -683,7 +687,7 @@ internal/node/series_test.go                T5.9  RFC 13 §8's series on the reg
   sparse fixture over the node's table and test sections, and 16 references for the secrets pass,
   timed from the commit to the end of the pass; its figure in the pull request against the 100 ms
   ceiling (the index's trigger is not this figure but epic 3's `BenchmarkReconcileScan`, its
-  `walk` or `scan_above` case passing 100 ms); the call
+  `walk`, `scan_above/none` or `scan_above/one_share_key` case passing 100 ms); the call
   `(Table).WithMetrics(registry)` on the node's table, built in `node.New`; `series_test.go`
   reading the node's registry after a start and after a refused write through the settings route.
 - **Acceptance criteria:**

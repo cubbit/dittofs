@@ -146,6 +146,7 @@ Every obligation RFC 13, RFC 16 and RFC 23 place on this epic, and those RFC 13'
 | R4 | A record with a schema version the reader does not know is refused whole, never read for the fields it recognises | MUST | RFC 13 §2.3; RFC 16 §2.3 (`Setting.Schema`) | T3.1, T3.4, T3.5 |
 | R5 | A delete removes one row, so the wider value is effective, and raises the settings generation in its transaction as a put does | MUST | RFC 16 §3 (`DeleteSetting`) | T3.1 |
 | R6 | Reconcile reads every scope's rows in one `AllSettings` walk, in pages, never one read per scope | invariant | RFC 13's plan, §4.3; the read is RFC 23's epic 2's T2.8 (#4812) | T3.4 |
+| R35 | Every write that changes a settings row raises `CFGGEN` in its transaction, and either leaves the row's `Position` at the raised value or changes its scope's row count, so a pass that looks only at those two (R34) misses no write; a `DeleteSetting` that finds no row, with `expect` zero, changes neither and raises nothing; a write of another record, as a new `Secret` version, raises `CFGGEN` with no settings row changed | invariant | RFC 13 §5 ("Every change to a setting or `Secret` record raises one installation-wide settings generation, in the same transaction"); RFC 16 §3 (`DeleteSetting`), §4.2 (`CFGGEN`) | T3.1, T3.10 |
 
 **Declaring a section**
 
@@ -186,7 +187,7 @@ Every obligation RFC 13, RFC 16 and RFC 23 place on this epic, and those RFC 13'
 | R24 | A namespace's block format version is not advanced past the oldest version a node that may read the namespace supports; on one node, this node's range | MUST | RFC 13 §5.4 | T3.6 |
 | R25 | A secret reference names a secret of the kind its field declares, owned by the record or key that names it; until T3.7 builds that check, a write that sets a reference field is refused | MUST | RFC 13's plan, D10; RFC 23 §5.2 | T3.5, T3.7 |
 | R26 | A section's newer schema is written only once the installation's active version allows it | invariant | RFC 13's plan, D11; RFC 13 §1 | T3.6, D11's `decision:` note only |
-| R32 | A write's reads are point reads: one per declared field of the key's section at each scope of its chain (`Check` decodes, validates and checks the required keys of the whole effective section), the current row, each reference's `Secret` and what the section's `CheckTx` reads, never the settings scan, so a write conflicts with a concurrent write made straight to any row it read, a sibling key of its own section included, and not with a write made straight to a row it did not read; every settings write also raises `CFGGEN` in its transaction (RFC 13's plan, §4.3, the one-key `ponytail:`), so two settings writes always conflict through that key, and `Check` adds no conflict beyond it | invariant | RFC 13 §6 ("A rule across settings": tracked, "so that a concurrent write of the other side conflicts") | T3.5 |
+| R32 | A write's reads are point reads: one per declared field of the key's section at each scope of its chain (`Check` decodes, validates and checks the required keys of the whole effective section), the current row, each reference's `Secret` and what the section's `CheckTx` reads, never the settings scan, so a write conflicts with a concurrent write made straight to any row it read, a sibling key of its own section included, and not with a write made straight to a row it did not read; every write that changes a settings row also raises `CFGGEN` in its transaction (R35; RFC 13's plan, §4.3, the one-key `ponytail:`), so two such writes always conflict through that key, and `Check` adds no conflict beyond it | invariant | RFC 13 §6 ("A rule across settings": tracked, "so that a concurrent write of the other side conflicts") | T3.5 |
 | R33 | `Of` takes the section's `CheckTx` option, E1's frozen `func(entity.ControlPlaneTx, Write, T) error`, and `Check` runs it after `Validate`, handing it the write's `tx`, the write and the decoded section, and returns its refusal as it is; what it reads through `tx` is tracked | invariant | RFC 13 §6 ("A write check may read store state beyond settings"); E1's D9; RFC 13's plan, §4.4 (`sec.checkTx`) | T3.2, T3.5 |
 
 **Classes and change**
@@ -201,7 +202,7 @@ Every obligation RFC 13, RFC 16 and RFC 23 place on this epic, and those RFC 13'
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R29 | `config_refused_total` by component and reason and `config_bound_refusals_total`; no label names a record or a secret: `reason` is a name of E1's closed error list, `component` the declared section prefix, and an unknown key has one fixed value | MUST | RFC 13 §8; RFC 25 §2.4 | T3.9 |
-| R30 | The reconcile scan and `Diff` are measured at 10⁴ shares' settings, against a ceiling of 100 ms | bound | RFC 13's plan, §4.3 | T3.9, T3.10 |
+| R30 | The reconcile scan and `Diff` are measured at 10⁴ shares' settings, against a ceiling of 100 ms, held from T3.10 on by three cases of `BenchmarkReconcileScan`, `walk`, `scan_above/none` and `scan_above/one_share_key`; the other cases are reported with no limit | bound | RFC 13's plan, §4.3 | T3.9, T3.10 |
 | R34 | A pass that decodes only the scope instances holding a record whose `Position` is above `at`, the `CFGGEN` the last published walk was read at (never below the reconciled position), whose row count moved, holding an undecodable row, or held by the previous snapshot and not seen by the walk, returns the snapshot, the changes, in the same order, and the refused sections that `Read` and `Diff` return over every row, except D7's one exception (a value `json.Marshal` cannot encode) | invariant | RFC 13 §5 ("re-reads the records whose generation moved"); RFC 23 §2.4 | T3.10 |
 
 **Secrecy**
@@ -337,10 +338,10 @@ leaves the `decision:` note only.
   `Read` and `Diff` at 279 ms (sparse) and 563 ms (dense) at 10⁴ shares, past the 100 ms trigger of
   T3.4's marker. #5563's measurement split the pass: on a quiet machine, at the median of ten runs,
   the full pass takes 298 ms (sparse) and 595 ms (dense) and the store's walk alone 47 ms and 89 ms,
-  about 15 percent of the wall time. The rest is decoding and diffing rows that did not change. The
-  dense walk leaves 11 ms under the ceiling, which T3.10's `walk` case watches. So T3.10 keeps E1's
-  `entity.SettingsReader` and its one walk, and decodes and diffs only the scopes with a row above
-  `at`, the `CFGGEN` the last published walk was read at (never below the reconciled position), a
+  about 15 percent of the wall time. The rest is decoding and diffing rows that did not change. In
+  that measurement the dense walk left 11 ms under the ceiling, which T3.10's `walk` case watches.
+  So T3.10 keeps E1's `entity.SettingsReader` and its one walk, and decodes and diffs only
+  the scopes with a row above `at`, the `CFGGEN` the last published walk was read at (never below the reconciled position), a
   moved row count (a delete), an undecodable row, or held by the previous snapshot and not seen by
   the walk, through a new
   `Advance` beside `Read`, which returns the snapshot and its `Pass`. Rows of one scope come together in `CFG`'s key order and the
@@ -355,7 +356,9 @@ leaves the `decision:` note only.
   changed, so one reconfigure fewer, never one more. RFC 23 §2.3's "reads every scope's settings ...
   through `AllSettings`" stays true. An index by (kind, position) would make a pass cheaper again,
   but needs an RFC 16 key, a removal entry on every delete path and its pruning: the plan's ledger
-  gives it to RFC 16, with the `walk` or `scan_above` case passing 100 ms as its trigger.
+  gives it to RFC 16, with the `walk`, `scan_above/none` or `scan_above/one_share_key` case passing
+  100 ms as its trigger. #7575's figures fired it (T3.10's acceptance criteria): the index is due,
+  and #5563 stays open for it.
   `Advance` is an exception to E1's freeze, with its `Pass`, beside D6's `FormatVersion` and T3.9's
   `WithMetrics`: T3.10 adds both to the export pin. T3.10 makes the swap, `settings.Read` in
   reconcile's `walkSettings` and the `Diff` calls in `routeSettings`, once E5's T5.2 and T5.3 have
@@ -390,7 +393,7 @@ internal/node (reconcile)               T3.10 walkSettings calls Advance, routeS
 **Subtask T3.1 estimate: 1 man-day.**
 
 - **Track:** B. **Depends on:** S1; E2's T2.8 (the settings schema format's registered range).
-- **Covers:** R4, R5.
+- **Covers:** R4, R5, R35.
 - **Deliverables:** `DeleteSetting` and its transaction form, deleting the row its `expect` names
   and raising `CFGGEN` in the same transaction; `PutSetting` refusing a newer `Schema` (D2); the
   `ponytail:` marker of the one `CFGGEN` key at its raise (RFC 13's plan, §4.3); the `setting` row
@@ -401,7 +404,13 @@ internal/node (reconcile)               T3.10 walkSettings calls Advance, routeS
 - **Tests:** on Badger under `t.TempDir()`: a delete raises the settings generation by one; a
   delete of a share's row while the share is being removed is refused as `PutSetting`'s is; a put
   with `Schema` one past the binary's is refused and the row unchanged (catches a check on read
-  only).
+  only). In the conformance suite, `pkg/metadata/metadatatest`, on every kv backend (R35): a setting
+  deleted beside another of its scope raises `CFGGEN` by exactly one and leaves the other row alone,
+  at its old `Position` (catches a delete no node reads again); an absent setting deleted, with
+  `expect` zero, leaves `CFGGEN` and the rows as they were (catches a delete of nothing that costs
+  every node a walk); and a share's removal raises `CFGGEN` once in each batch that deletes a
+  setting of the share, checked over batches of one row (catches a node that read between two
+  batches and never reads again).
 
 ### T3.2 `Of`, the table and their options
 
@@ -524,8 +533,8 @@ internal/node (reconcile)               T3.10 walkSettings calls Advance, routeS
   trigger, the scan's time passing a tenth of the poll's one second (100 ms, measured in T3.9's
   benchmark), and its upgrade path, reading only the records above the reconciled position, with
   an index by (kind, position) (RFC 13's plan, §4.3). T3.10 moves the marker to `Advance` (D7),
-  where the trigger becomes `BenchmarkReconcileScan`'s `walk` case (the store walk alone) or its
-  `scan_above` case passing 100 ms.
+  where the trigger becomes `BenchmarkReconcileScan`'s `walk` case (the store walk alone), its
+  `scan_above/none` case or its `scan_above/one_share_key` case passing 100 ms.
 - **Acceptance criteria:**
   - One bad row refuses its section and no other.
   - `Get` on a refused section returns its error, never the default.
@@ -768,10 +777,10 @@ internal/node (reconcile)               T3.10 walkSettings calls Advance, routeS
   while a section stays refused and not refusals, and its help text says so; `Check` raises it once
   per refused write. The `manual` run's figures, the sparse and the dense case, land in the
   subtask's pull request. E5 judges R30's 100 ms ceiling on the full figure (D3), so the bound has
-  one judge until T3.10, whose `scan_above` case is judged against the same ceiling. The full figure
-  past the ceiling is what T3.10 answers. From T3.10 on, the index's trigger is
-  `BenchmarkReconcileScan`'s `walk` case (the store walk alone) or its `scan_above` case passing
-  100 ms.
+  one judge until T3.10, whose `scan_above/none` and `scan_above/one_share_key` cases are judged
+  against the same ceiling. The full figure past the ceiling is what T3.10 answers. From T3.10 on,
+  the index's trigger is `BenchmarkReconcileScan`'s `walk` case (the store walk alone) or either of
+  those two passing 100 ms.
 - **Tests:** each series read from the registry after the refusal that raises it; the closed list
   checked: every one of E1's errors raises the series under its own `reason` and its section's
   prefix, an unknown key under the one fixed value whatever its spelling, and a marker value in a
@@ -785,7 +794,7 @@ internal/node (reconcile)               T3.10 walkSettings calls Advance, routeS
 **Subtask T3.10 estimate: 4.5 man-days.**
 
 - **Track:** B. **Depends on:** T3.4, T3.8, T3.9; E5's T5.2 and T5.3 merged, for the swap in `walkSettings` and `routeSettings` only.
-- **Covers:** R30, R34.
+- **Covers:** R30, R34, R35.
 - **Deliverables:** `Advance(ctx, r, table, node, prev, at)` and `(*Pass).Diff(was, cur)` in
   `pkg/settings` (D7): with no previous snapshot, `Read`, every section marked rebuilt; otherwise one `AllSettings` walk through
   E1's frozen reader, keeping each scope instance with a row whose `Position` is above `at`, a row
@@ -803,8 +812,9 @@ internal/node (reconcile)               T3.10 walkSettings calls Advance, routeS
   The snapshot keeps each scope instance's row count and the sorted scopes. `Advance` and `Pass` in
   the export pin; the test hook on the `Table` instance. The `ponytail:` marker moves from `Read` to
   `Advance`: one walk of every row per pass, only the changed scopes decoded; upgrade to an index by
-  (kind, position) in RFC 16 once `BenchmarkReconcileScan`'s `walk` or `scan_above` case passes
-  100 ms. In `walkSettings` (package `internal/node`, E5's T5.2, merged first), the swap:
+  (kind, position) in RFC 16 once `BenchmarkReconcileScan`'s `walk`, `scan_above/none` or
+  `scan_above/one_share_key` case passes 100 ms.
+  In `walkSettings` (package `internal/node`, E5's T5.2, merged first), the swap:
   `settings.Read` becomes `settings.Advance`, the kept walk's raw snapshot and the `CFGGEN` it was
   read at kept for the next pass only once `keepSettings` published the pass's snapshot, so a pass
   that returns an error before that decodes its scopes again; a walk the generation moved under
@@ -819,30 +829,54 @@ internal/node (reconcile)               T3.10 walkSettings calls Advance, routeS
   (E5's T5.3, merged first), each `Diff` call (against the previous snapshot, and against what
   each section first ran, `r.ran`) becomes `pass.Diff` where it stands: after `keepSettings`' `Keep`
   calls, before the apply holds.
-  `BenchmarkReconcileScan` gains `scan_above`, `Advance` from the fixture's previous
-  snapshot, with the same guards, and `walk`, the store walk alone through `SettingsReader` with no
-  decode, which with `scan_above` is the index's trigger; the `walk` case fails itself when the rows
-  it counted differ from the fixture's, like T3.9's guards. After the swap, T3.10 runs E5's
-  `BenchmarkReconcile` `settings` case again and puts its figure in its pull request.
+  `BenchmarkReconcileScan` gains `walk`, the store walk alone through `SettingsReader` with no
+  decode, which fails itself when the rows it counted differ from the fixture's, like T3.9's guards,
+  and four `scan_above` cases. Each times `Advance` from a snapshot read before the case's writes and
+  then `pass.Diff` over the result, together, with T3.9's guards: no refused section, and exactly the
+  changes the writes made. Their writes, outside the timed region:
+  - `scan_above/none`: no write, the empty pass;
+  - `scan_above/one_share_key`: one key of one share, the fixture's one change;
+  - `scan_above/one_override_key`: one installation row of an `Override` section, over a fixture of
+    its own whose table declares that section, which rebuilds the section's instance of every share that has one;
+  - `scan_above/every_field`: every field of every section each share holds, the worst case.
+
+  `walk` and the first two are the index's trigger. The last two rebuild an instance of every share
+  the write reaches, a full pass by design, so no index makes them cheap: they are reported with no
+  limit. After the swap, T3.10 runs E5's `BenchmarkReconcile` `settings` case again and puts its
+  figure in its pull request.
   T5.9 merged first.
 - **Acceptance criteria:**
-  - `scan_above` under 100 ms at 10⁴ shares, sparse and dense, `benchstat`'s median over
-    `-count=10` on one machine, `GOMAXPROCS=4`, no other test running, the run started with the
-    one-minute load average under a quarter of the machine's hardware threads, the load range
-    during the runs reported beside the figures. `scan_above` holds the store walk, so a dense
-    `walk` past 100 ms makes the criterion
-    unmeetable, and `scan_above` can pass 100 ms while the walk stays under it: in either case
-    T3.10 does not close, the index's trigger has fired and RFC 16's index replaces it. `walk` is
-    reported beside `scan_above`.
+  - `scan_above/none` and `scan_above/one_share_key` under 100 ms at 10⁴ shares, sparse and dense,
+    `benchstat`'s median over `-count=10` on one machine, `GOMAXPROCS=4`, no other test
+    running, the run started with the one-minute load average under a quarter of the machine's
+    hardware threads, the load range during the runs reported beside the figures. Both cases hold the
+    store walk, so a dense `walk` past 100 ms makes the criterion unmeetable, and either can pass
+    100 ms while the walk stays under it: whichever happens,
+    T3.10 does not close, the index's trigger has fired and RFC 16's index replaces it. `walk`,
+    `scan_above/one_override_key` and `scan_above/every_field` are reported beside them, the last two
+    with no limit.
+  - The figures of the pass as first built (#7575, before #8306 narrowed its diff): sparse, `walk`
+    took 45.4 ms, `none` 52.4 ms and `one_share_key` 58.2 ms; dense, `walk` took 93.8 ms, `none`
+    107.7 ms and `one_share_key` 119.9 ms. The two dense `scan_above` cases were past the limit,
+    so the criterion is not met and the trigger has fired: the index is due, and #5563 stays open for it.
   - Over a seeded sequence of writes, `Advance` and `Read` with `Diff` give snapshots that diff
-    empty both ways, the same changes in the same order and the same refused sections; the
-    sequence's sections hold no value `json.Marshal` cannot encode (D7's one exception).
+    empty both ways, the same changes in the same order, the same refused sections, texts and rows,
+    and the same `Stored` and `Snapshot.Secrets`; the sequence's sections hold no value
+    `json.Marshal` cannot encode (D7's one exception).
   - A row above `at` is decoded and a row at or below it is not.
 - **Tests:** on Badger under `t.TempDir()` through `kvstore`, never a fake reader: a seeded
   sequence of 200 writes on 50 shares over an `At`, an `Override` with a required key, an
-  `OverrideOnly`, a per-thing and an `At(node)` section, writes on the first and the last scope in
-  key order among them, each step's snapshot diffed both ways against `Read`'s (catches any
-  divergence, R34); the first pass equal to `Diff` over no previous snapshot; the scopes decoded,
+  `OverrideOnly`, a per-thing and an `At(node)` section, and two more sections with a required key,
+  one with a value per share and one with a value per thing of a node (catches an instance rebuilt
+  without its rows, whose good value would be refused for a key it holds), writes on the first and
+  the last scope in key order among them. Each step compares `Advance` with `Read` on the same state
+  (catches any divergence, R34): the two snapshots diffed both ways; `pass.Diff`'s changes against
+  `Diff`'s, in order; the refused sections, each refusal's text and the rows `RefusedRows` names;
+  `Stored` of every section; the secret references, through `Snapshot.Secrets` (epic 5's T5.8); and
+  each scope's row count. After the sequence, the mixed case: share A's value of a section refused in
+  one pass and share B's changed validly in the next, with share A's row still named among the
+  refused (catches a refusal lost when another instance of its section is rebuilt).
+  Beside the sequence: the first pass equal to `Diff` over no previous snapshot; the scopes decoded,
   read from the `Table`'s hook, exactly the one above `at` (catches an off-by-one on the position);
   a delete and a removed share listed as a full `Diff` lists them (catches a scope dropped); an
   installation row of an `Override` section reaching every instance, and a required key written
@@ -863,9 +897,11 @@ internal/node (reconcile)               T3.10 walkSettings calls Advance, routeS
   its first walk, and the next pass's `Advance` starting from the kept walk's `CFGGEN`, not the
   reported one (catches `at` taken from the reported position or from the discarded walk); a pass
   that returns an error after `Advance` and before the publication (identity's apply failing, or
-  `routeSettings` failing), then a pass with no write: the changed scope decoded again, read from
-  the `Table`'s hook, and the change listed (catches `at` advanced before the publication; part of
-  #5634 item 4); T5.2's and T5.3's own tests passing unchanged. No case lowers
+  `routeSettings` failing), then a pass with no write: the changed scope decoded again, seen by
+  counting the calls of the section's `Validate`, since the `Table`'s hook is out of reach outside
+  `pkg/settings`' own tests, and the change run by its apply (catches `at` advanced before the
+  publication; an apply that fails after `Advance` is epic 5's T5.3's test); T5.2's
+  and T5.3's own tests passing unchanged. No case lowers
   `CFGGEN`: no path does it while the node runs (RFC 26 §2.3, RFC 16 §5).
 
 ## 7. Order of work
