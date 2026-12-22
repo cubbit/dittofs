@@ -647,8 +647,8 @@ and `off.max` (2^63−1, in offset-like arguments including `truncate`'s length,
 variant `D0`, non-UTF-8 names `X8` (0xE9) and `XFF`, the decomposed `ENFD`, and the 255-byte
 multi-byte `L255M`; the wide directory may hold 5000 entries; the steps add `access`,
 `pathconf`, `readdirplus`, `opendir` and `getdents`, and the NFS client mount option
-`rdirplus` (`yes` default, `no` renders `nordirplus`). SMB plans are unchanged from version
-8, and the nightly stays on `--gen 5` until a timing run fits.
+`rdirplus` (`yes` default heuristic, `no` renders `nordirplus`). SMB plans are unchanged from
+version 8, and the nightly stays on `--gen 5` until a timing run fits.
 
 ### 5.2 Shape
 
@@ -801,8 +801,8 @@ later steps can still reach what moved:
 
 Names the client rewrites or refuses before the server sees them — a trailing dot or space,
 a component over 255 bytes, characters SMB reserves — are not drawn: they test the client.
-The symbolic tokens `L255`, `L255M`, `ENFD`, `X8` and `XFF` are reserved in every plan and
-are expanded by `ExpandPath`; older hand-written plans should not use them as literals.
+The symbolic tokens `L255`, `L255M`, `ENFD`, `X8` and `XFF` are reserved and expanded by
+`ExpandPath`; `ParsePlan` refuses `L255M`, `ENFD`, `X8` and `XFF` outside an NFS generator 9 plan.
 
 **The tree** is drawn per round, parents before children: a top-level directory exists with
 probability 0.85, a deeper one with 0.7, each if its parent does; a file with 0.55; `a b`, `é`,
@@ -815,7 +815,7 @@ the tree's `k`-th object, so no two objects and no plan step share bytes.
 
 **The wide directory** holds `fill` entries `x0000`, `x0001`, … that no step names: 0 with
 probability 0.6, 128 with 0.2, 600 with 0.15, 1500 with 0.05; NFS generator 9 adds 5000 with
-weight 0.5. They exist so a listing spans
+probability about 0.005 (weight 0.5 against the others' 100). They exist so a listing spans
 several `QUERY_DIRECTORY` responses, and a creation, removal or rename among them is followed by
 a listing that has to resume correctly. With `fill=0` the directory exists with probability
 0.3, empty.
@@ -1039,9 +1039,9 @@ opens it inside the same compound, so it takes a path.
 | `readlink(path)` | §6.3; SMB only under `mfsymlinks=yes`, NFS from gen 5 | the target bytes, exact |
 | `mknod(path, mode, type)` | §6.3, §6.5, §6.10; SMB only under `sfu=yes`, NFS from gen 5 | — |
 | `readdir(path)` | §6.3 (`opendir` + `getdents64` to the end) | the sorted list of (name, type) without `.` and `..` (§9.4) |
-| `readdirplus(path)` | NFS gen 9: listing plus `lstat` of each entry (READDIRPLUS) | names, types and §9.4 attributes |
+| `readdirplus(path)` | NFS gen 9: listing plus `lstat` of each entry (READDIRPLUS when the client chooses it; a failed entry `lstat` fails the step) | names, types and §9.4 attributes |
 | `opendir(path)` | NFS gen 9: opens a directory handle slot | — |
-| `getdents(slot, len)` | NFS gen 9: one `getdents64` batch of a directory handle; len from 512, 1024, 4096, 65536, 262144 | accumulated per slot; at EOF any duplicate name diverges (even if both sides duplicate it), stable names must match, changed names are notes; `.`, `..` and silly names are dropped (unlike `readdir`, which normalizes silly names) |
+| `getdents(slot, len)` | NFS gen 9: one `getdents64` batch of a directory handle; len from 512, 1024, 4096, 65536, 262144 | accumulated per slot; at EOF an unchanged duplicate name diverges, stable names must match, changed names are notes; a listing not reaching EOF is not compared; `.`, `..` and silly names are dropped (unlike `readdir`, which normalizes silly names) |
 | `statfs(path)` | §6.3 (`statfs`, `FileFsFullSizeInformation`) | — (sizes and free space are each server's own) |
 | `pathconf(path)` | NFS gen 9: `statfs`'s `f_namelen` (PATHCONF; the client caches the mount-time value) | exact |
 | `access(path, mode)` | NFS gen 9: `faccessat`; mode weights F_OK 15, R_OK 20, W_OK 15, X_OK 15, R_OK\|W_OK 10, R_OK\|X_OK 10, R_OK\|W_OK\|X_OK 15 | errno |

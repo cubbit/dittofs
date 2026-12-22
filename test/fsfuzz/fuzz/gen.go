@@ -663,7 +663,42 @@ func (g *genState) slot(user string) (string, string) {
 		s := Pick(g.r, fileSlots)
 		return s.slot, s.user
 	}
-	return fmt.Sprintf("%s.h%d", user, g.r.Below(4)), user
+	return g.freshFileSlot(user), user
+}
+
+// freshFileSlot returns a slot name for user that is not an open directory
+// slot; it consumes the same single draw as the old fallback for file slots.
+func (g *genState) freshFileSlot(user string) string {
+	name := fmt.Sprintf("%s.h%d", user, g.r.Below(4))
+	if !g.isGen9NFS() {
+		return name
+	}
+	isDir := false
+	for _, s := range g.slots {
+		if s.dir && s.slot == name {
+			isDir = true
+		}
+	}
+	if !isDir {
+		return name
+	}
+	var avail []string
+	for i := 0; i < 4; i++ {
+		n := fmt.Sprintf("%s.h%d", user, i)
+		dir := false
+		for _, s := range g.slots {
+			if s.dir && s.slot == n {
+				dir = true
+			}
+		}
+		if !dir {
+			avail = append(avail, n)
+		}
+	}
+	if len(avail) == 0 {
+		return name
+	}
+	return Pick(g.r, avail)
 }
 
 // slotAny picks any open slot, including a directory handle (close, fstat).
@@ -695,7 +730,7 @@ func (g *genState) slotOfUser(user string) string {
 	if len(mine) > 0 && g.r.Chance(0.85) {
 		return Pick(g.r, mine)
 	}
-	return fmt.Sprintf("%s.h%d", user, g.r.Below(4))
+	return g.freshFileSlot(user)
 }
 
 func (g *genState) removeSlot(name string) {

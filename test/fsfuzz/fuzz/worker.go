@@ -313,11 +313,21 @@ func (w *worker) exec(r *Request) (*Output, error) {
 			_ = unix.Close(old)
 			delete(w.slots, r.Slot2)
 		}
+		created := false
+		if r.Flags&unix.O_CREAT != 0 {
+			var st unix.Statx_t
+			if err := unix.Statx(unix.AT_FDCWD, r.Path, 0, unix.STATX_BASIC_STATS, &st); err != nil && errors.Is(err, unix.ENOENT) {
+				created = true
+			}
+		}
 		fd, err := openRequest(r)
 		if err != nil {
 			return nil, err
 		}
 		w.slots[r.Slot2] = fd
+		if created {
+			return &Output{Created: true}, nil
+		}
 		return nil, nil
 	case "close":
 		fd, ok := w.fd(r.Slot)

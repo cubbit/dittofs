@@ -318,16 +318,8 @@ func (c *comparer) markWrites(s Step, okv ...bool) {
 		}
 	}
 	mutate := func(p string) {
-		if !ok || p == "" || p == "." {
-			return
-		}
-		exp := ExpandPath(p)
-		for _, acc := range c.dirs {
-			if acc.dir == "." {
-				acc.mutated[exp] = true
-			} else if strings.HasPrefix(exp, acc.dir+"/") {
-				acc.mutated[exp] = true
-			}
+		if ok {
+			c.markMutated(p)
 		}
 	}
 	switch s.Op {
@@ -365,7 +357,6 @@ func (c *comparer) markWrites(s Step, okv ...bool) {
 			data(s.Args["path"])
 		}
 		if strings.Contains(flags, "O_CREAT") {
-			mutate(s.Args["path"])
 			strict(s.Args["path"])
 			strict(parentOf(s.Args["path"]))
 		}
@@ -712,6 +703,20 @@ func (c *comparer) seed(path, field string, v int64) {
 	c.prev[0][path+"|"+field], c.prev[1][path+"|"+field] = v, v
 }
 
+func (c *comparer) markMutated(p string) {
+	if p == "" || p == "." {
+		return
+	}
+	exp := ExpandPath(p)
+	for _, acc := range c.dirs {
+		if acc.dir == "." {
+			acc.mutated[exp] = true
+		} else if strings.HasPrefix(exp, acc.dir+"/") {
+			acc.mutated[exp] = true
+		}
+	}
+}
+
 func (c *comparer) compare(s Step, ref, dut Reply) (*Divergence, []string) {
 	if n := seekDataNote(s, ref, dut); n != "" {
 		return nil, []string{n}
@@ -721,6 +726,12 @@ func (c *comparer) compare(s Step, ref, dut Reply) (*Divergence, []string) {
 	// caching rule must not excuse its mtime on a later look. A write that
 	// both sides refused is strict only, not a data write.
 	c.markWrites(s, ref.Errno == 0 || dut.Errno == 0)
+	if s.Op == "open" && strings.Contains(s.Args["flags"], "O_CREAT") {
+		created := (ref.Out != nil && ref.Out.Created) || (dut.Out != nil && dut.Out.Created)
+		if created {
+			c.markMutated(s.Args["path"])
+		}
+	}
 	// A crashed worker is always a finding, on one side or both (DESIGN.md
 	// §9.5): an application must not crash whatever the server answers. A
 	// timeout on both sides is agreement, like any equal errno, and falls
@@ -1284,7 +1295,7 @@ func equalDirEnts(a, b []DirEnt) bool {
 func fmtDir(es []DirEnt) string {
 	var parts []string
 	for _, e := range es {
-		parts = append(parts, displayName(e.Name)+"("+e.Type+")")
+		parts = append(parts, displayName(entName(e))+"("+e.Type+")")
 	}
 	return "[" + strings.Join(parts, " ") + "]"
 }

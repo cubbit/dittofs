@@ -356,6 +356,11 @@ func ParsePlan(r io.Reader) (*Plan, error) {
 				}
 			}
 		}
+		if s.Op == "getdents" {
+			if n, err := EvalSize(s.Args["len"]); err != nil || n <= 0 {
+				return nil, fmt.Errorf("step %q: bad getdents len %q", s.Op, s.Args["len"])
+			}
+		}
 		if s.Op == "mknod" {
 			typ := s.Args["type"]
 			if !slices.Contains(pr.NodeTypesFor(p.Gen), typ) {
@@ -402,7 +407,7 @@ func ParsePlan(r io.Reader) (*Plan, error) {
 	reservedTokens := map[string]bool{"X8": true, "XFF": true, "ENFD": true, "L255M": true}
 	checkReserved := func(where, v string) error {
 		for _, c := range strings.Split(v, "/") {
-			if reservedTokens[c] && !(p.Proto == "nfs" && p.Gen >= 9) {
+			if reservedTokens[c] && (p.Proto != "nfs" || p.Gen < 9) {
 				return fmt.Errorf("%s: token %q needs an NFS generator 9 plan", where, c)
 			}
 		}

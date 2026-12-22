@@ -583,12 +583,13 @@ func (r *Runner) resolveStep(round uint64, dir, side string, n int, s Step, tree
 		req.Path2 = abs(p)
 	}
 	if t, ok := a["target"]; ok {
-		if t == "" || len(t) > maxSymlinkTarget {
+		expanded := ExpandPath(t)
+		if t == "" || len(expanded) > maxSymlinkTarget {
 			err = fmt.Errorf("symlink target %q", t)
 		} else if e := planPath(t); e != nil {
 			err = e
 		} else {
-			req.Target = ExpandPath(t)
+			req.Target = expanded
 		}
 	}
 	if v, ok := a["slot"]; ok {

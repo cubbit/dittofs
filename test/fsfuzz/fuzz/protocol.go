@@ -474,17 +474,15 @@ var nfsMountOptions = []MountOption{
 		{V: "root", W: 1},
 		{V: "all", W: 1},
 	}},
-	// rdirplus=no renders nordirplus, which makes the client send READDIR
-	// without attributes; the default lets it choose READDIRPLUS. The option
-	// only applies to NFSv3.
+	// rdirplus=no renders nordirplus, which disables READDIRPLUS on NFSv3/v4
+	// mounts; the default leaves the client's heuristic in charge. The client
+	// still owns the choice (force/none is a possible follow-up).
 	//
 	// decision: the client chooses READDIR versus READDIRPLUS internally, so
 	// the mount option is the only deterministic handle on it; no other
 	// protocol option is drawn for this step. Overturn if the client exposes
 	// a per-step way to force either listing.
-	{Name: "rdirplus", Default: "yes", Since: 9, Needs: func(drawn map[string]string) bool {
-		return drawn["vers"] == "3"
-	}, Values: []MountValue{
+	{Name: "rdirplus", Default: "yes", Since: 9, Values: []MountValue{
 		{V: "yes", W: 1},
 		{V: "no", Drop: []string{"rdirplus", "nordirplus"}, Add: []string{"nordirplus"}, W: 1},
 	}},

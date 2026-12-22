@@ -4,6 +4,7 @@ package fuzz
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"path/filepath"
 	"strings"
@@ -149,16 +150,16 @@ func TestEvalSizeRejectsOverflow(t *testing.T) {
 
 func TestExpandPathV9Tokens(t *testing.T) {
 	if got := ExpandPath("X8"); got != string([]byte{0xe9}) {
-		t.Errorf("X8 = %q", got)
+		t.Errorf("X8 = %q, want %q", got, string([]byte{0xe9}))
 	}
 	if got := ExpandPath("XFF"); got != string([]byte{0xff}) {
-		t.Errorf("XFF = %q", got)
+		t.Errorf("XFF = %q, want %q", got, string([]byte{0xff}))
 	}
 	if got := ExpandPath("ENFD"); got != "e\u0301" {
-		t.Errorf("ENFD = %q", got)
+		t.Errorf("ENFD = %q, want %q", got, "e\u0301")
 	}
-	if got := ExpandPath("L255M"); len(got) != 255 || !strings.ContainsRune(got, 'é') {
-		t.Errorf("L255M = len %d, valid? %q", len(got), got)
+	if got := ExpandPath("L255M"); got != strings.Repeat("é", 127)+"a" || len(got) != 255 {
+		t.Errorf("L255M = len %d %q, want 127 é then a", len(got), got)
 	}
 }
 
@@ -197,8 +198,44 @@ func TestNFSRdirplusMountOption(t *testing.T) {
 		t.Error("gen 8 accepted rdirplus=no")
 	}
 	v4 := "# fsfuzz plan proto=nfs gen=9 round=1 root=open mount-options=vers=4.1,rdirplus=no\n"
-	if _, err := ParsePlan(strings.NewReader(v4)); err == nil {
-		t.Error("rdirplus=no accepted with vers=4.1")
+	if _, err := ParsePlan(strings.NewReader(v4)); err != nil {
+		t.Errorf("rdirplus=no refused with vers=4.1: %v", err)
+	}
+}
+
+func TestCollapseNameInvertsExpandPath(t *testing.T) {
+	for _, tok := range []string{"L255", "L255M", "ENFD", "X8", "XFF"} {
+		if got := CollapseName(ExpandPath(tok)); got != tok {
+			t.Errorf("CollapseName(ExpandPath(%q)) = %q, want %q", tok, got, tok)
+		}
+	}
+	if got := CollapseName("f0"); got != "f0" {
+		t.Errorf("CollapseName(f0) = %q, want f0", got)
+	}
+}
+
+func TestExpandPathExactBytes(t *testing.T) {
+	if got := ExpandPath("L255M"); got != strings.Repeat("é", 127)+"a" || len(got) != 255 {
+		t.Errorf("L255M = %q (len %d), want 127 é then a (len 255)", got, len(got))
+	}
+	if got := ExpandPath("ENFD"); got != "e\u0301" {
+		t.Errorf("ENFD = %q, want %q", got, "e\u0301")
+	}
+}
+
+func TestParseDirents(t *testing.T) {
+	mk := func(name string, typ byte) []byte {
+		rec := make([]byte, 19+len(name)+1)
+		binary.NativeEndian.PutUint16(rec[16:18], uint16(len(rec)))
+		rec[18] = typ
+		copy(rec[19:], name)
+		return rec
+	}
+	buf := append(append(mk("f0", unix.DT_REG), mk("d0", unix.DT_DIR)...), mk(".", unix.DT_DIR)...)
+	got := parseDirents(buf)
+	want := []DirEnt{{Name: "f0", Type: "file"}, {Name: "d0", Type: "dir"}, {Name: ".", Type: "dir"}}
+	if !equalDirEnts(got, want) {
+		t.Errorf("parseDirents = %+v, want %+v", got, want)
 	}
 }
 

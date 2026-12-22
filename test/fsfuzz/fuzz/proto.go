@@ -82,6 +82,7 @@ type Output struct {
 	Lock    *LockOut `json:"lock,omitempty"`
 	Namelen int64    `json:"namelen,omitempty"`
 	Eof     bool     `json:"eof,omitempty"`
+	Created bool     `json:"created,omitempty"`
 }
 
 // StatOut is statx's answer.
