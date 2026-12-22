@@ -71,8 +71,8 @@ type Sessions struct {
 	closed   bool // Close ran: Propose and Create hold and charge nothing
 
 	// down is told a client lost its last back channel here, nil for none;
-	// log gets its refusals. stopping is set by the adapter's stop, whose
-	// closes mark nothing.
+	// log gets its refusals and the back channels' Debug lines. stopping is
+	// set by the adapter's stop, whose closes mark nothing.
 	down     vfs.Service
 	log      *slog.Logger
 	stopping atomic.Bool
@@ -460,6 +460,10 @@ func (s *Sessions) Create(cl vfs.ClientID, sp Spec) (*Session, error) {
 	if sp.Callback != nil && backSlots > 0 {
 		c := sp.Callback
 		sess.Back = NewBackChannel(sess.ID, sp.Minor, c.Program, c.Flavour, c.Cred, backSlots, s.clk)
+
+		if s.log != nil {
+			sess.Back.log = s.log
+		}
 	}
 
 	s.sessions[sess.ID] = sess

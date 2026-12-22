@@ -43,7 +43,7 @@ func (s *sink) only(t *testing.T) slog.Record {
 	defer s.mu.Unlock()
 
 	if len(s.recs) != 1 {
-		t.Fatalf("the drop wrote %d records, want 1", len(s.recs))
+		t.Fatalf("the log holds %d records, want 1", len(s.recs))
 	}
 
 	return s.recs[0]

@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"log/slog"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -63,6 +64,8 @@ type BackChannel struct {
 	// stamp orders the client's binds across its sessions: the value binds
 	// gave this channel's latest bind, 0 before any.
 	stamp uint64
+	// log gets what the channel handles on its own and no caller sees.
+	log *slog.Logger
 
 	// afterFreeLen and beforeWait are set by tests only: the first runs in
 	// takeLocked between its read of the free slots' count and its receive,
@@ -114,6 +117,7 @@ func NewBackChannel(
 		cl:      new(sync.Mutex),
 		tab:     make([]backSlot, n),
 		free:    make(chan int, n),
+		log:     quietLog,
 	}
 
 	for i := range b.tab {
