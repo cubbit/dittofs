@@ -1130,7 +1130,8 @@ type Deps struct {
 	// of its NodeID (RFC 23 §2.1; a UUID, RFC 13 §2.2, from the bootstrap).
 	// Both are constant for the adapter's life, and node.New fills them at
 	// build from the store and the bootstrap, so no service call carries them.
-	// NFS builds its server owner and scope from them (RFC 21 §3.3); an
+	// NFS builds its server owner and scope from them (RFC 21 §3.3), and SMB
+	// answers the installation's ID as its ServerGuid (RFC 22 §3.1); an
 	// adapter that names no server ignores it.
 	Server struct {
 		Installation [16]byte

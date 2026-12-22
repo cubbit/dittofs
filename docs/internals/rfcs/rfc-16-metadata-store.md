@@ -584,8 +584,9 @@ type Netgroup struct {
 // no record, or a record and no journal, reports the side that is missing
 // ("metadata store lost", or a journal foreign or missing) and waits for an
 // operator (RFC 13 §2.2). It is the NFSv4.1 server
-// owner's major ID and the server scope on every node (RFC 14 §2.1), and the
-// input the pseudo-filesystem's handles digest (RFC 7 §6.1). A store copied to
+// owner's major ID and the server scope on every node (RFC 14 §2.1), SMB's
+// ServerGuid (RFC 22 §3.1), and the input the pseudo-filesystem's handles
+// digest (RFC 7 §6.1). A store copied to
 // make a second installation MUST be given a new one, or two installations
 // answer clients as one server.
 type Installation struct {

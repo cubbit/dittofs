@@ -409,6 +409,23 @@ prefer the strongest algorithms.
 > connect; Windows 7 and Server 2008 R2 negotiate 2.1. Revisit 2.0.2 only for a
 > client population that cannot negotiate 2.1.
 
+- **`ServerGuid` is the installation's ID**, from `Deps.Server`
+  ([RFC 20 §3.4](rfc-20-adapters.md#3.4%20Interface)), so every gateway node
+  **MUST** answer the same value, across restarts too.
+
+> decision: one `ServerGuid` for the installation, not the newly generated one
+> MS-SMB2 3.3.3 asks for at each start. MS-SMB2 has an SMB 3.x client
+> disconnect when a server name it knows answers with another GUID (3.2.5.2),
+> and after a node is lost it reaches a surviving node under the same name
+> (§4.3). A client that takes two nodes for one machine and binds a channel to
+> the second is refused: as §4.2 says when that node holds no session of that
+> ID, and by the bind's own checks, its signature at the latest, when it holds
+> another's.
+> A namespace move to another installation changes the GUID under one name, so
+> whether a Windows client then reconnects is for §18's §6.3 move row to show.
+> Draw one per start if a capture shows Windows clients reconnect cleanly after
+> the GUID changes, and one value for two nodes harms them.
+
 ### 3.2 Algorithms, and what is not offered
 
 On 3.1.1 the client offers algorithms in negotiate contexts, and the server
@@ -424,6 +441,17 @@ takes the first of its own order that the client also offers:
 
 A 3.1.1 client that offers no cipher the server shares gets no encryption, and
 cannot reach a share that requires it ([§5.1](#5.1%20Share%20flags)).
+
+**No nonce repeats under one encryption key** (MS-SMB2 3.1.4.3). A session's
+channels share its key, so they **MUST** share one nonce sequence: a 64-bit
+counter that starts at a random value, with random bytes, fixed for the
+session, filling the rest of the nonce. The nonce is 11 bytes for CCM and 12
+for GCM (MS-SMB2 2.2.41), and what is left of the transform header's 16-byte
+`Nonce` field is zero. The counter takes a new value for every message the
+server encrypts, interim responses and break notifications included, and
+re-authentication, which keeps the key, does not restart it. The random start
+is for 3.0 and 3.0.2, where two sessions given one session key derive the same
+encryption key.
 
 > decision: compression is not offered. Content is already compressed below
 > the protocol where that pays ([RFC 5](rfc-5-transforms.md)); per-message
@@ -3084,9 +3112,11 @@ name, a SID, a principal or a client address
 | Requirement | Check | Fails without the rule |
 | --- | --- | --- |
 | §3.1 dialects | An SMB1-only and a 2.0.2-only negotiate are refused; a 3.1.1 client gets SHA-512 and its first shared cipher. | an SMB1 fallback left in |
+| §3.1 server GUID | Negotiate, restart the node, negotiate again: assert one `ServerGuid`, the installation's ID. **(cluster)** Negotiate with a second gateway node: assert the same one. | a GUID drawn at each start, or the node's own ID |
 | §4.1 signing | Negotiate from 2.1, 3.0 and 3.1.1 clients; assert `SMB2_NEGOTIATE_SIGNING_REQUIRED` in every response. After session setup, send an unsigned, unencrypted request; assert `STATUS_ACCESS_DENIED`. Replay a message ID already answered, with a bad signature: assert the connection closed and no second signed response for that ID. Set up a null session and a guest one: assert each `TREE_CONNECT` to `IPC$` succeeds and to a data share without the guest flag is `STATUS_ACCESS_DENIED`. Set the share's guest flag: assert the guest's `TREE_CONNECT` succeeds unsigned and the null session's is still `STATUS_ACCESS_DENIED`; set the share to encrypt as well: assert the guest refused. Re-authenticate a signed session as guest: assert it succeeds and its trees remain. Send a signed request with one signature byte flipped; assert `STATUS_ACCESS_DENIED` on its message ID and the next request on the connection served. | a per-share signing flag, unsigned requests accepted, a null session or a guest without the share's flag reaching data, a guest on an encrypting share, or a bad signature dropped unanswered |
 | §4.4 client record | From one machine, sign in as alice and then bob on two connections with one `ClientGuid`: assert both sessions succeed under one client record, and that bob's durable reconnect naming alice's FileId is refused. | a principal kept on the SMB client record, or opens checked against it |
 | §4.1, §5.1 encryption | A 3.1.1 session that does not encrypt connects to an encrypting share: assert the tree connect reply is unencrypted and carries `SMB2_SHAREFLAG_ENCRYPT_DATA`, the next request is accepted only encrypted, and an unencrypted one is `STATUS_ACCESS_DENIED`. A 3.1.1 client sharing no cipher, and a 2.1 client, are refused at tree connect. | a session refused at tree connect for not encrypting, or an unencrypted request accepted on an encrypting share |
+| §3.2 nonces | Encrypt from two channels of one session at once and across a re-authentication: assert every nonce carries the same fill, and the counter values are distinct and form one unbroken run. Set up two 3.0 sessions given one session key: assert their counters start at different values. | a counter kept per connection, or one that starts at zero |
 | §4.1 ticket addresses | Sign in with Kerberos tickets carrying no addresses, a NetBIOS address only, the connection's IPv4 address, and another IPv4 address only: assert the first three accepted and the last refused. | addresses ignored, or a NetBIOS entry treated as a restriction |
 | §4.2 multichannel | smbtorture `smb2.multichannel`; then bind a channel to a session on another node and assert `STATUS_USER_SESSION_DELETED`. | channels accepted across nodes |
 | §4.3, §6.4 reconnect | smbtorture `smb2.durable-open`, `smb2.durable-v2-open`; a Windows client copying a large file while its gateway node is killed finishes the copy; repeat killing the primary. | sessions assumed durable; reconnect matched on FileId alone |
@@ -3217,15 +3247,15 @@ compression ([§3.2](#3.2%20Algorithms%2C%20and%20what%20is%20not%20offered)).
 ([index](rfc-index.md#Test%20harness)), the first release's profile
 ([RFC 0 §1.4](rfc-0-data-lifecycle.md#1.4%20The%20single-node%20profile)).
 Every step that needs a second node — a channel bound at another `protocol`
-node (§4.2), a lost gateway node (§4.3), a reconnect or replay through
-another node (§6.4, §6.5), a write through a second node (§9.3), a
-recursive watch whose subtree is another shard's (§8), Witness (§14), and the
+node (§4.2), a `NEGOTIATE` at another node (§3.1), a lost gateway node
+(§4.3), a reconnect or replay through another node (§6.4, §6.5), a write
+through a second node (§9.3), a recursive watch whose subtree is another shard's (§8), Witness (§14), and the
 profile-container run's gateway node failure (§2) — is **(cluster)** and
 outside the first release's conformance; on the single node a restart of
 the node stands for the primary's loss.
 
 **What must not stand in.** A single-node run cannot fail §4.2, §4.3, or the
-cross-node halves of §6.4 and §6.5. A test client that never lets a break time out cannot fail §6.3. A
+cross-node halves of §3.1, §6.4 and §6.5. A test client that never lets a break time out cannot fail §6.3. A
 failover test that flushes before killing the primary cannot fail §6.4's
 durability rules: the writes that matter are the ones not yet flushed. A harness client that reconnects when told
 to cannot fail §6.3's move row: the row exists to see what a Windows client does
