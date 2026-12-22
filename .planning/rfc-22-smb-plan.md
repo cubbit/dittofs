@@ -1529,9 +1529,10 @@ settled keeps its number, with what settled it.
     §2.4 grants no caching grant on a directory until directory leases (RFC 22 §20, point 4); T2.5
     makes the service's change once it settles (S2b). Epics 2 and 9.
 24. **Encryption nonces** (RFC 22 §3.2): settled. A session's channels share one nonce sequence, a
-    counter that starts at a random value. T3.4 carries it, with a test that two channels draw
-    from one unbroken run of values, and that two 3.0 sessions given one session key start at
-    different ones. Epic 3.
+    counter that starts at a random value. T3.4 carries it, with a test that two 3.0 sessions given
+    one session key start at different values. That two channels draw from one unbroken run of
+    values, and that re-authentication does not restart it, is tested in T5.6 and T5.5. Epics 3
+    and 5.
 25. **Opening a named stream** (RFC 17 §3.0's `OpenRequest`; RFC 22 §12.1; RFC 14 §11.3). RFC 14's
     `OpenRequest` names the stream opened, and RFC 17 §5.3's sketch passes it on, but RFC 17 §3.0's
     `OpenRequest` and `pkg/vfs`'s have no field for it, and the store creates no stream yet (RFC
@@ -1587,7 +1588,9 @@ settled keeps its number, with what settled it.
     MS-SMB2 gives it. Epics 8, 12 and 13.
 32. **Binding a channel** (RFC 22 §4.2). §4.2 refuses only a bind to an unknown session; MS-SMB2
     3.3.5.5.2 also requires the bind signed, with the session's dialect, `ClientGuid` and
-    principal. Proposed for the RFC pull request: §4.2 lists each refusal. Epic 5 (T5.6).
+    principal. Proposed for the RFC pull request: §4.2 lists each refusal. §3.1's one `ServerGuid`
+    relies on these refusals: session IDs count from 1 in each process (§4.3), so another node can
+    hold a different session under the ID a bind names. Epic 5 (T5.6).
 33. **`Exchanges`' key** (RFC 20 §4.4's `Exchanges`). SMB keys an exchange in
     progress by session ID alone, which is predictable. Proposed for the RFC pull request: key it
     by the connection too. Epic 4.
@@ -1807,7 +1810,7 @@ each check runs").
 | §4.1 signing | T3.3 (on vectors), T6.1 |
 | §4.4 client record | T5.4, T10.5 |
 | §4.1, §5.1 encryption | T3.4, T6.1 |
-| §3.2 nonces | T3.4 |
+| §3.2 nonces | T3.4 (on the counter), T5.5, T5.6 |
 | §4.1 ticket addresses | T4.3 (the address passed to `SignIn`), T16.1 |
 | §4.2 multichannel | T5.6, T5.8, T16.3; the bind at another node (cluster) |
 | §4.3, §6.4 reconnect | T10.5, T16.3, T16.5 (the primary's loss as a restart); the gateway node killed (cluster) |

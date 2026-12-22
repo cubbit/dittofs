@@ -445,8 +445,10 @@ cannot reach a share that requires it ([§5.1](#5.1%20Share%20flags)).
 **No nonce repeats under one encryption key** (MS-SMB2 3.1.4.3). A session's
 channels share its key, so they **MUST** share one nonce sequence: a 64-bit
 counter that starts at a random value, with random bytes, fixed for the
-session, filling the rest of the nonce. It takes a new value for every message
-the server encrypts, interim responses and break notifications included, and
+session, filling the rest of the nonce. The nonce is 11 bytes for CCM and 12
+for GCM (MS-SMB2 2.2.41), and what is left of the transform header's 16-byte
+`Nonce` field is zero. The counter takes a new value for every message the
+server encrypts, interim responses and break notifications included, and
 re-authentication, which keeps the key, does not restart it. The random start
 is for 3.0 and 3.0.2, where two sessions given one session key derive the same
 encryption key.
