@@ -533,9 +533,26 @@ suites:
   # The find runs after s=$? so the cell's exit stays go test's.
   engine-bench:
     cmd:
-      - { sh: 'test -n "$DITTOFS_BENCH_DIR" || { echo "set DITTOFS_BENCH_DIR to a directory on the device under test" >&2; exit 2; }; n=4; test -z "$ENGINE_BENCH_COUNT" || n=$ENGINE_BENCH_COUNT; case $n in [!1-9]*|*[!0-9]*) echo "ENGINE_BENCH_COUNT must be a number of 1 or more, without a leading zero" >&2; exit 2;; esac; go test -count=$n -benchtime=1x -timeout=290m -artifacts -outputdir={out} -tags=engine_bench -run ^$ -bench . ./internal/vfs/integration/ > {out}/bench.txt; s=$?; find {out}/_artifacts -name b7-bursts.txt -exec cat {} + > {out}/b7-bursts.txt; cat {out}/bench.txt; exit $s' }
+      - { sh: 'test -n "$DITTOFS_BENCH_DIR" || { echo "set DITTOFS_BENCH_DIR to a directory on the device under test" >&2; exit 2; }; n=4; test -z "$ENGINE_BENCH_COUNT" || n=$ENGINE_BENCH_COUNT; case $n in [!1-9]*|*[!0-9]*) echo "ENGINE_BENCH_COUNT must be a number of 1 or more, without a leading zero" >&2; exit 2;; esac; DITTOFS_STRESS_SCALE=full go test -count=$n -benchtime=1x -timeout=290m -artifacts -outputdir={out} -tags=engine_bench -run ^$ -bench . ./internal/vfs/integration/ > {out}/bench.txt; s=$?; find {out}/_artifacts -name b7-bursts.txt -exec cat {} + > {out}/b7-bursts.txt; cat {out}/bench.txt; exit $s' }
     tier: manual
     timeout: { test: 300m, cell: 310m }
+    options:
+      # B5, B7 and B9 for one iteration each at the small scale, on every pull request, so a
+      # change that breaks one, or makes one of its timed calls fail, fails a run rather than
+      # only a manual one. The cell's own directory is the device: the figures are not read, only the
+      # checks each benchmark makes. A benchmark that skips passes go test, so each family must
+      # print a result line. The timeout is about six times a hosted runner's
+      # measured run: 146 s of go test, 2m50s for the cell.
+      # decision: non-blocking in every tier it runs in, after a merge and nightly as on pull
+      # requests: a hosted runner's time for these benchmarks rests on one measured run, and a
+      # failure here must not turn develop red. Make it blocking once it has settled.
+      smoke:
+        cmd:
+          - { sh: 'go test -count=1 -benchtime=1x -timeout=15m -tags=engine_bench -run ^$ -bench . ./internal/vfs/integration/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; test $s -ne 0 || for f in B5 B7 B9; do grep -q "^Benchmark$f/" {out}/bench.txt || { echo "no Benchmark$f result: the benchmark did not run" >&2; exit 2; }; done; exit $s' }
+        env: { DITTOFS_BENCH_DIR: "{out}", DITTOFS_STRESS_SCALE: small }
+        tier: pr
+        blocking: false
+        timeout: { test: 20m, cell: 25m }
   # The reconcile pass a live change waits on, at 10⁴ shares cold and under share churn, against
   # RFC 23 §8's 5 s; run by hand, gating nothing. -count=10 gives benchstat its samples, written
   # to {out}/bench.txt. A figure over the bound is a finding, not a failure: the cell fails only

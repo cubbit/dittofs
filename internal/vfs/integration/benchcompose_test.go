@@ -87,6 +87,11 @@ func composeBenchOn(
 ) *bench {
 	b.Helper()
 
+	settings, suitable, err := benchScaleOf(os.Getenv(benchScaleEnv), settings)
+	if err != nil {
+		b.Fatal(err)
+	}
+
 	// Registered first, so its checks run after every other cleanup.
 	prof.Watch(b, prof.Options{HeapSlack: heapSlack})
 
@@ -95,7 +100,8 @@ func composeBenchOn(
 	rec := &txnRecord{}
 	steps := newStepRecorder(time.Now)
 	nc := composeNode(b, base, nodeParams{
-		journal: settings,
+		journal:  settings,
+		suitable: suitable,
 		engine: func(s *engine.Settings) {
 			s.ExistenceAge = age
 			s.GroupCommitMaxFiles = benchMaxFiles

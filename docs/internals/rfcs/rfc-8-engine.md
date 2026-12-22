@@ -4620,9 +4620,11 @@ also checks growth: from the end of the first round to the end of the last, goro
 at most 2, descriptors by at most 10 and the live heap by at most 1 MiB. The suite runs without
 the race detector, so it checks the heap too; under the detector the test skips that bound. A seed
 that stops early at the fail-stop its schedule asks for has no
-last round, so it does not check growth. `engine-bench` is not run automatically: it runs B5, B7
-and B9 on a directory named by DITTOFS_BENCH_DIR, four counts by default. No suite yet runs the
-other §15.4 benchmarks (B1 to B4, B6 and B8), or the rows that need a second node or a shard move.
+last round, so it does not check growth. `engine-bench` runs B5, B7 and B9 by hand on a directory
+named by DITTOFS_BENCH_DIR, four counts by default; `engine-bench/smoke` runs each once per change,
+non-blocking, at a small scale with 16 MiB segments, and checks that each runs and holds its own
+checks; its figures are not compared. No suite yet runs the other §15.4 benchmarks (B1 to B4, B6
+and B8), or the rows that need a second node or a shard move.
 
 ## 16. Open questions
 

@@ -46,7 +46,7 @@ func TestPRTier(t *testing.T) {
 		"lint-go", "lint-repo", "shellcheck",
 		"unit", "unit/windows", "unit/journal-index", "unit/journal-plant", "unit/journal-conformance-norace", "unit/adapter-allocs", "unit/nfs-pipeline-bench", "unit/carver-allocs", "unit/carver-rows", "unit/transform-allocs", "unit/remote-allocs", "unit/vfs-allocs", "unit/whole-tree",
 		"journal-conformance",
-		"engine-conformance", "engine-soak", "engine-offload", "syncer-fairness", "vfs-stress", "settings-scan-smoke", "reconcile-settings-smoke",
+		"engine-conformance", "engine-soak", "engine-offload", "syncer-fairness", "vfs-stress", "engine-bench/smoke", "settings-scan-smoke", "reconcile-settings-smoke",
 		"adapter-conformance",
 		"integration", "integration/portmap", "integration/kerberos", "integration/mit-gss", "integration/kdc", "integration/s3-allocs",
 		"operator",
@@ -67,7 +67,8 @@ func TestPRTier(t *testing.T) {
 		nonBlocking := c.Name == "unit/windows" ||
 			c.Name == "bench-smoke" || c.Name == "settings-scan-smoke" ||
 			c.Name == "reconcile-settings-smoke" || c.Name == "vfs-bench/smoke" ||
-			c.Name == "nfs-hotpath-bench/smoke" || c.Suite == "e2e"
+			c.Name == "nfs-hotpath-bench/smoke" || c.Name == "engine-bench/smoke" ||
+			c.Suite == "e2e"
 		if c.Blocking == nonBlocking {
 			t.Errorf("%s: blocking %t", c.Name, c.Blocking)
 		}
@@ -78,6 +79,37 @@ func TestPRTier(t *testing.T) {
 		if !slices.Equal(c.Tools, tools) {
 			t.Errorf("%s: tools %q, want %q", c.Name, c.Tools, tools)
 		}
+	}
+}
+
+// The engine benchmarks' pull request cell runs them at the small scale, in its
+// own directory: at the full scale the journal's first spare stock, which each
+// composition fills before it starts, is about 24.5 GiB, more than a hosted
+// runner's disk holds.
+func TestEngineBenchSmokeRunsSmall(t *testing.T) {
+	var env map[string]string
+
+	r := repo(t)
+	for _, u := range r.Units(r.Suite("engine-bench")) {
+		if u.Name == "engine-bench/smoke" {
+			env = u.Env.All
+		}
+	}
+
+	want := map[string]string{"DITTOFS_BENCH_DIR": "{out}", "DITTOFS_STRESS_SCALE": "small"}
+	if !reflect.DeepEqual(env, want) {
+		t.Errorf("engine-bench/smoke env %v, want %v", env, want)
+	}
+}
+
+// The full engine benchmark run sets the full scale itself, so a small scale left
+// in the caller's shell cannot shrink its segments and change what it measures.
+func TestEngineBenchRunsFull(t *testing.T) {
+	r := repo(t)
+	cmd := r.Suite("engine-bench").Cmd
+
+	if len(cmd) != 1 || !strings.Contains(cmd[0].Sh, "DITTOFS_STRESS_SCALE=full go test") {
+		t.Errorf("engine-bench cmd %v, want it to run DITTOFS_STRESS_SCALE=full go test", cmd)
 	}
 }
 
