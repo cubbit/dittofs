@@ -64,6 +64,22 @@ func sent(t *testing.T, b *BackChannel) (*core.Conn, *Bound, uint32) {
 	return c, w, xid
 }
 
+// sentSecond sends a second recall on b, after sent: the XID of the call on
+// slot 1.
+func sentSecond(t *testing.T, b *BackChannel) uint32 {
+	t.Helper()
+
+	if err := b.Send(context.Background(), []cb.Argop{recallOf(2)}); err != nil {
+		t.Fatalf("the second Send answered %v, want it sent", err)
+	}
+
+	b.mu.Lock()
+
+	defer b.mu.Unlock()
+
+	return b.tab[1].call.xid
+}
+
 // The sweep that finds a call past its deadline, held by NFS4ERR_DELAY or
 // still in flight, retires its slot with one Debug line, on the sessions'
 // logger, naming the session, the slot and the call's XID, 0 for a held
@@ -157,6 +173,30 @@ func TestBindRetiresAHeldCallPastItsDeadlineWithALog(t *testing.T) {
 	}
 }
 
+// The line names the slot it retires: with slot 0's call answered, only the
+// call on slot 1 reaches its deadline.
+func TestRetireLogNamesItsSlot(t *testing.T) {
+	out, clk := new(sink), &fakeClock{}
+	b := NewBackChannel(SessionID{5}, 1, 0x40000000, 0, nil, 2, clk)
+	b.log = slog.New(out)
+
+	c, _, first := sent(t, b)
+	xid := sentSecond(t, b)
+
+	if !b.Reply(c, answered(t, b, first, 0, 0, 1)) {
+		t.Fatalf("Reply found no call under XID %d", first)
+	}
+
+	clk.advance(backCallDeadline + time.Second)
+	b.sweepLocked()
+
+	wantRecord(t, out.only(t), retiredMsg, map[string]string{
+		"session": fmt.Sprintf("%x", b.ID),
+		"slot":    "1",
+		"xid":     strconv.FormatUint(uint64(xid), 10),
+	})
+}
+
 // A CB_SEQUENCE status no case handles frees the call with its sequence ID
 // unchanged, and writes one Debug line naming the status
 // (RFC 8881 section 2.10.6.1.2).
@@ -164,23 +204,25 @@ func TestUnhandledSequenceStatusLogs(t *testing.T) {
 	for _, status := range []uint32{wire.NFS4ErrServerFault, wire.NFS4ErrRetryUncachedRep} {
 		t.Run(strconv.FormatUint(uint64(status), 10), func(t *testing.T) {
 			out := new(sink)
-			b := NewBackChannel(SessionID{5}, 1, 0x40000000, 0, nil, 1, &fakeClock{})
+			b := NewBackChannel(SessionID{5}, 1, 0x40000000, 0, nil, 2, &fakeClock{})
 			b.log = slog.New(out)
 
-			c, _, xid := sent(t, b)
-			if !b.Reply(c, answered(t, b, xid, 0, status, 0)) {
+			c, _, _ := sent(t, b)
+			xid := sentSecond(t, b)
+
+			if !b.Reply(c, answered(t, b, xid, 1, status, 0)) {
 				t.Fatalf("Reply found no call under XID %d", xid)
 			}
 
 			wantRecord(t, out.only(t), unhandledMsg, map[string]string{
 				"session": fmt.Sprintf("%x", b.ID),
-				"slot":    "0",
+				"slot":    "1",
 				"xid":     strconv.FormatUint(uint64(xid), 10),
 				"status":  strconv.FormatUint(uint64(status), 10),
 			})
 
 			b.mu.Lock()
-			busy, seq := b.tab[0].busy, b.tab[0].seq
+			busy, seq := b.tab[1].busy, b.tab[1].seq
 			b.mu.Unlock()
 
 			if busy || seq != 1 {

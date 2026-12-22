@@ -12,7 +12,8 @@ var quietLog = slog.New(slog.DiscardHandler)
 // retireLocked retires slot idx, whose call reached its deadline: the call
 // is dropped, its XID withdrawn from the connection it went out on, if any,
 // and the slot takes no call again for the channel's life (RFC 24 section
-// 5.1). No caller sees it, so it is logged at Debug. The caller holds the
+// 5.1). No caller sees it, so it is logged at Debug. A held call is on no
+// connection, its XID cleared, so it is logged as 0. The caller holds the
 // channel's mutex.
 func (b *BackChannel) retireLocked(idx int) {
 	s := &b.tab[idx]

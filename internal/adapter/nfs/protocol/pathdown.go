@@ -15,8 +15,8 @@ import (
 type SessionsOption func(*Sessions)
 
 // MarkDown has the registry tell svc, through ChannelDown, that a client has
-// no back channel left on this node, and log a refusal of it on log, which
-// discards when nil.
+// no back channel left on this node. log gets a refusal of it and the back
+// channels' Debug lines, and discards when nil.
 func MarkDown(svc vfs.Service, log *slog.Logger) SessionsOption {
 	if log == nil {
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))
