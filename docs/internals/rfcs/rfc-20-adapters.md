@@ -1733,7 +1733,8 @@ type Handler[Req, Rep any] func(ctx context.Context, r *core.Request, req *Req) 
   `change_info4` come from it ([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations)).
   The one read-only call after a mutation is for an attribute no result
   carries: the `acl` attribute of a later NFSv4 `GETATTR` in the compound,
-  answered by `GetACL`.
+  answered by `GetACL`. SMB's `TREE_CONNECT` changes nothing and makes a second
+  read that fills no field: `StatFS`, for the share's ID its tree keeps (§4.10).
 - It **MUST NOT** branch on a file's attributes, mode, ACL or type to decide
   whether the operation is allowed. It may branch on them to format the reply.
 
@@ -3736,7 +3737,7 @@ sessions (4.1) are a `Flow` and `Replay` stage, not a check in each handler.
 How a client reaches a share — mounting, the NFSv4 pseudo-filesystem, tree
 connects, share lists — is the service's, written once for every protocol
 ([RFC 17 §4.9](rfc-17-vfs.md#4.9%20Shares%2C%20mounts%20and%20trees)). In the
-adapter each entry point is one handler and one call:
+adapter each entry point is one handler, making the calls its row lists:
 
 | Client does | Handler, in its file | Service call | Adapter keeps |
 | --- | --- | --- | --- |
@@ -3747,14 +3748,14 @@ adapter each entry point is one handler and one call:
 | NFSv4 public filehandle | `PUTPUBFH`: `nfs/ops/v4/putpubfh.go` | `Root` with the zero `ShareRef`, as `PUTROOTFH` | the compound's current filehandle |
 | NFSv4 crossing into a share | `LOOKUP` from a pseudo directory: `nfs/ops/v4/lookup.go` | `Lookup`, as any other | the handle it returns |
 | NFSv4 `SECINFO`, `SECINFO_NO_NAME` | `nfs/ops/v4/secinfo.go` | `SecInfo` | nothing |
-| SMB `net use` | `TREE_CONNECT`: `smb/ops/tree_connect.go` | `Root(name)` → root handle, share info | tree ID → root handle, in the session (§4.7) |
+| SMB `net use` | `TREE_CONNECT`: `smb/ops/tree_connect.go` | `Root(name)` → root handle, share info; then `StatFS` → the share's ID | tree ID → root handle and share ID, in the session (§4.7) |
 | SMB tree connect to `IPC$` | `TREE_CONNECT`: the same file | none: `IPC$` is the adapter's RPC endpoint, not a share, and reaches no file | tree ID marked as the pipe endpoint |
 | SMB share list | srvsvc `NetShareEnumAll` over `IPC$` (§3.1): `smb/dcerpc/srvsvc/netshareenum.go`; `NetShareGetInfo`: `netsharegetinfo.go` | `ListShares`; for `NetShareGetInfo`, filtered by name | nothing |
 
 **Finding it in the code.** Each entry is a file named after its wire
 operation, and the entry methods — `Root`, `SecInfo`, `ListShares` — are called
 from those files and nowhere else in an adapter. So "what runs when a client mounts" is one search for the method,
-which lands on one handler, whose one call leads into the service's filesystem ([RFC 17 §4.9](rfc-17-vfs.md#4.9%20Shares%2C%20mounts%20and%20trees)),
+which lands on one handler, whose calls lead into the service's filesystem ([RFC 17 §4.9](rfc-17-vfs.md#4.9%20Shares%2C%20mounts%20and%20trees)),
 where resolution, admission and the pseudo-filesystem are. Once the plan's
 ledger row for it lands, the import test (§7.1) will keep it so: it will list
 every call of an entry method from adapter code and fail on one outside the

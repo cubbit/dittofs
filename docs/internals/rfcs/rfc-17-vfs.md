@@ -2044,7 +2044,8 @@ name the client sent, admits, authorises the share grant, and returns the
 share's root handle and `ShareInfo`; the zero `ShareRef` returns the
 pseudo-root, from which an NFSv4 client `Lookup`s, and is `ErrNotFound` to a
 host call, MOUNT's empty path among them. NFSv4 `PUTROOTFH` and
-`PUTPUBFH` and SMB `TREE_CONNECT` are each one `Root` call; NFSv3 `MNT` is
+`PUTPUBFH` are each one `Root` call; SMB `TREE_CONNECT` is one `Root` call, then
+`StatFS` on its handle for the share's ID; NFSv3 `MNT` is
 one `Root` call with the share's path that prefixes its dirpath, then a
 `Lookup` of each component below it
 ([RFC 21 §6.3](rfc-21-nfs.md#6.3%20MOUNT)).

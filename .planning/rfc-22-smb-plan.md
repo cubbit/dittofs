@@ -172,7 +172,8 @@ failures and runs the end-to-end, Windows and benchmark rows.
   them, with stub bodies. Every handler epic, on three tracks, reads it.
 - **`smb/ops`' handler set and table** (RFC 20 §4.7, §4.8, §2.5): `Handlers`, holding
   `Deps.VFS`; the one operation table for every dialect, one `core.Row` line per operation;
-  empty. RFC 20's epic 6 keeps its empty table in `smb.go`; this subtask moves it here. Epic 3 adds
+  empty. RFC 20's epic 6 keeps its empty table in `smb.go`; this subtask moves it here, with the
+  error table `smb.go` builds, to `ops/errors.go`. Epic 3 adds
   `ioctl/`, the table the `IOCTL` row dispatches to by control code, with the first control code;
   five epics fill it.
 - **`smb/callbacks.go`'s per-client value** (RFC 20 §3.3, RFC 17 §3.2), implementing
@@ -352,9 +353,10 @@ scripted client with sessions (epic 5), the epics that create the packages they 
     `pkg/adapter/smb.New` and `settings.SMB`. Inside, a symbol is exported only for the package that
     calls it: `smb/protocol`'s request state for `smb/ops`, `smb/wire`'s codecs for `smb/ops` and the
     scripted client, RFC 20 §4.4's `gss` surface, RFC 19 §5.1's and RFC 20 §4.9's `translate`
-    functions. What E1 exports keeps its names and types after S1; the epic that owns a type may add
-    fields and methods. A symbol `core` lacks is added to RFC 20 §4.7 first, by a pull request to the
-    RFC.
+    functions. After S1 nothing E1 exports is renamed, removed or given another type, its fields and
+    methods included; the epic that owns a type may only add fields and methods, and so may an
+    epic that epic 1's document names for one. A symbol `core` lacks is added to RFC 20 §4.7
+    first, by a pull request to the RFC.
 12. **Each subtask creates only what it declares.** No empty package and no stub without a caller:
     no `ops/` row, `ioctl/` code, `dcerpc` interface, `translate` function or callbacks method
     before the subtask that fills it and calls it. A package, a stage or a test helper lands with
@@ -373,7 +375,7 @@ rows of RFC 20's deferral ledger.
 | --- | --- | --- | --- | --- | --- | --- |
 | E1 ⛔ | SMB surface | `smb/protocol`'s request state; `smb/ops`' handler set and table; the callbacks value | 3 | 3 | team | all |
 | E2 ⛔ | Test foundations | the SMB handler harness on `memory.New` and `vfstest.Faults`; golden files cut from Samba captures (the import test's call-site and file-size rules are RFC 21's plan's E2); the service's halves of A3 and A7, plan gap 23 and the stream's name of plan gap 25 (the service's other stream work is deferred, §6.5), and open state's half of A6 | 4 | 7.75 | team; T2.4 and T2.5 in B | E3 to E14, but T2.4, beside E3, only T6.1, T8.1 and T8.5, and T2.5, after S2b, only the rows of plan gaps 23 and 25 |
-| E3 | Negotiation and the connection's stages | `NEGOTIATE`, `Caps`, signing, encryption, preauthentication, credits, the message-ID window, `HoldCodec`, the error table and its totality test, the `ioctl/` table, `ECHO`, `CANCEL` | 9 | 24 | A | E5; S4 |
+| E3 | Negotiation and the connection's stages | `NEGOTIATE`, `Caps`, signing, encryption, preauthentication, credits, the message-ID window, `HoldCodec`, the error table and its totality test, the `ioctl/` table, `ECHO`, `CANCEL` | 9 | 24 | A | E5; E6, E8 and E13 (partly); S4 |
 | E4 | Authentication mechanisms | `gss`: `Exchanges`, NTLM, Kerberos, SPNEGO, `Identity`, `gsstest` (the Kerberos side is RFC 21's plan's E13) | 6 | 17.5 | B | E5; S4 |
 | E5 🔀 | Sessions | `SESSION_SETUP`, `LOGOFF`, the session registry, the client record, re-authentication, expiry, multichannel, `PreviousSessionId`, the scripted client | 8 | 15 | A | E9; E14 (partly); S4 |
 | E6 | Trees, IPC$ and the RPC services | `TREE_CONNECT`, share flags, keyless confinement, DCE/RPC, named pipes, srvsvc, wkssvc, lsarpc | 5 | 18.5 | B | E9, E11 and S4 (partly); E16 |
@@ -431,6 +433,7 @@ flowchart TD
   S2 --> E3 & E4 & E6 & E7 & E12 & E13 & E14
   E2 -. "T2.4, beside E3" .-> E6 & E8
   S2b(["S2b stream and directory RFC changes"]):::sync -. "T2.5" .-> E7 & E8 & E9 & E10
+  E3 -. "ioctl table" .-> E6 & E8 & E13
   E4 --> E5
   E7 -. "CREATE, READ, WRITE rows" .-> E6
   E6 -. "TREE_CONNECT" .-> E9
@@ -524,11 +527,11 @@ holds its S4 and its epic 7.
 | ⛔ E2 | E3, E4, E6, E7, E12, E13 and E14, through S2, but T2.4 and T2.5 | the harness every handler test runs on, and RFC 21's T2.6 import test from the first SMB package |
 | T2.4 | T6.1, T8.1 and T8.5 | the service's halves of A3 and A7 and open state's half of A6, that T6.1's `MaximalAccess`, T8.1's names made over NFS and T8.5's stream rename rely on (T8.5's stream row also waits for plan gap 25) |
 | T2.5 | the rows of plan gaps 23 and 25 in E7, E8, E9 and E10 | the service's change of plan gap 23 and the stream's name of gap 25, after S2b: no caching grant and no durability on a directory, a stream's name in `OpenRequest` |
-| E3 | E5; S4 | a session needs a negotiated connection, its signing keys and credits |
+| E3 | E5; E6, E8 and E13, partly; S4 | a session needs a negotiated connection, its signing keys and credits; the pipe, reparse and file control codes are rows of T3.5's `ioctl/` table |
 | E4 | E5; S4 | T5.3 drives every mechanism and `Identity`, and T5.8 signs in through `gsstest`; E4 but T4.3 starts after T2.4, at S2 + 2.75, and ends inside E3, at S2 + 16.25; T4.3 follows T6.4 (§3.4) |
 | 🔀 E5 | E9; E14, partly; S4 | breaks go to sessions; the wire scripts drive the scripted client |
 | E6 | E9, E11 and S4, partly | their loopback rows need a tree (T6.1), and S4's guest session a share with T6.1's guest flag (plan gap 19) |
-| E7 | E8; E6, E9, E11, E12 and E13, partly | queries, locks, descriptors and control codes resolve E7's `FileId`s; leases and `SecD` ride on `CREATE`; pipes on `IPC$` are reached through E7's `CREATE`, `READ` and `WRITE` rows (T7.5) |
+| E7 | E8; E6, E9, E11, E12 and E13, partly | queries, locks, descriptors and control codes resolve E7's `FileId`s; leases and `SecD` ride on `CREATE`; pipes on `IPC$` are reached through E7's `CREATE`, `READ` and `WRITE` rows (T7.5); `TREE_DISCONNECT` closes the opens of T7.2's table |
 | E8 | E11, E12 and E13, partly | a notification spells names as a listing does (RFC 22 §8); the security and quota classes go through `QUERY_INFO` and `SET_INFO`'s rows; a snapshot's volume serial is T8.3's |
 | E9 | E10; E11, partly | a durable handle needs a lease with handle caching or a batch oplock; locks and notify use the callbacks value and park as E9 leaves them |
 | 🔀 S3 | E3, partly; S4 | E3's loopback rows and the first session need SMB on `core` |
@@ -566,7 +569,8 @@ holds its S4 and its epic 7.
 - **Track C: E7, E8, E13, E11.** The data path, then file information and names, then control codes,
   then locks and notification, all on the open E7 resolves. E13 goes before E11 because E11 waits
   partly on E9 (track A, about man-day 57 of the tracks, which start at S2) and E13, with
-  Previous Versions parked (§6.5), on nothing outside the track: E11 then starts about man-day
+  Previous Versions parked (§6.5), on nothing outside the track but T3.5's `ioctl/` table, which
+  track A lands inside E3, well before: E11 then starts about man-day
   52 of the tracks instead of 43. Within E8,
   `QUERY_INFO` and `SET_INFO`, the end of file included, come before directories, reparse points
   and streams. At 66 man-days.
@@ -628,7 +632,7 @@ internal/adapter/
     smbclient/                E5: the scripted client (RFC 20 §8.2)
     imports_test.go           RFC 20's E2; RFC 21's plan's E2 (its T2.6): entry call sites, the 800-line allowlist
   smb/
-    smb.go                    RFC 20's E6: New; builds the stages and the tables
+    smb.go                    RFC 20's E6: New; builds the stages, serves E1's table
     callbacks.go              E1 type; E9 (RecallGrant, Revoked), E11 (LockWaitOver, Notify)
     wire/                     RFC 20's E6: NetBIOS framer, header, codec generator and runtime
       fileid.go               E1: FileID
@@ -692,11 +696,12 @@ func (h *Handlers) Create(
 		return CreateResponse{}, err // the error table answers it (RFC 22 §16.5), never the handler
 	}
 	id, err := st.Files.Add(protocol.Open{ // the volatile half in the session's table (T7.2)
+		Tree:         st.Tree.ID,
 		Ref:          res.Ref,
 		WriteThrough: req.CreateOptions&wire.FileWriteThrough != 0,
 	})
 	if err != nil {
-		return CreateResponse{}, err // the body closes the open it cannot name
+		return CreateResponse{}, err // no second call: the open ends with its session, or at its Timeout if kept
 	}
 	return CreateResponse{
 		Persistent: id.Persistent, Volatile: id.Volatile, File: res.File,
@@ -728,7 +733,8 @@ RFC sections: RFC 20 §4.7's `Request.State`, §4.8 (one table for every dialect
 - T1.1 `smb/protocol`'s request state: the session, the tree, `Caps`, the session's `FileId` table
   and the chain's current open, as handlers read them through `r.State`.
 - T1.2 `smb/ops`: `Handlers` holding the service, the table for every dialect, one `core.Row` line
-  per operation; RFC 20's empty table moved here.
+  per operation; RFC 20's empty table moved here, and the error table of
+  `smb.go` to `ops/errors.go`.
 - T1.3 `smb/callbacks.go`: the per-client value implementing `vfs.Callbacks`, `RecallAny` nil as
   RFC 17 §3.2 has it for SMB.
 
@@ -993,13 +999,15 @@ parked pipe `READ`; Appendix F's pipe codes; Appendix G's `TREE_CONNECT`, `TREE_
 rows; RFC 20 §3.1's `IPC$` seams, §4.10's SMB entries; RFC 18 §4.4's and §4.6's spellings for
 lsarpc.
 
-- T6.1 `TREE_CONNECT` and `TREE_DISCONNECT`: `Root` with the share's name, from this file alone; the
-  share's flags (the guest and access-based enumeration flags, added here to `ExportPolicy.SMB`,
-  `ShareInfo` and `memory.New` as plan gap 19's RFC pull request settles them, before S4) and
+- T6.1 `TREE_CONNECT` and `TREE_DISCONNECT`: `Root` with the share's name, from this file alone, then
+  `StatFS` on its handle for the share's ID, which the tree keeps; the share's flags (the guest and
+  access-based enumeration flags, added here to `ExportPolicy.SMB`, `ShareInfo` and `memory.New` as plan gap 19's RFC pull request settles them, before S4) and
   Appendix C's;
   `MaximalAccess` from `Root`'s `ShareInfo` (amendment A3); null and guest confinement; a client
   that cannot encrypt refused at an encrypting share; `IPC$` marked as the pipe endpoint with no
-  call; tree IDs never reissued while a held request names one (RFC 20 §2.2); §18's §4.1 signing
+  call; tree IDs never reissued while a held request (RFC 20 §2.2) or an open names one;
+  `TREE_DISCONNECT` closes the tree's opens, once T7.2 fills the table, in one service call or as
+  an exemption RFC 20 §4.3 gains: a docs pull request settles which before E6 starts; §18's §4.1 signing
   and §4.1, §5.1 encryption rows over loopback, which wait for S4b, so T6.1 closes only after
   RFC 18's plan's S2 (S6a).
 - T6.2 DCE/RPC: NDR codecs, bind and alter-context, request, response and fault PDUs, fragments;
@@ -1029,10 +1037,13 @@ Appendix G's `CREATE`, `CLOSE`, `READ`, `WRITE` and `FLUSH`; RFC 19 §2.4, §3.4
 `FileId` codec; RFC 20 §5.3, §6.10's `READ` and `WRITE` gates.
 
 - T7.1 `CREATE`'s and `CLOSE`'s tagged structs, with every create context of Appendix D decoded and
-  the response contexts encoded.
+  the response contexts encoded; the create options as constants of `smb/wire`,
+  `FileWriteThrough` included.
 - T7.2 `FileId`s: the persistent half from the open's `OpenID` and shard, which every `CREATE` gets
   from `SMBCaps`' `WantOpenID` (RFC 22 §6.1), through `pkg/vfs`'s codec;
-  the volatile half in the session's table, never reissued while held (RFC 20 §2.2); a related
+  the volatile half in the session's table, never reissued while held (RFC 20 §2.2); a request
+  acts only on an open of its own tree, another tree's `FileId` answered `STATUS_FILE_CLOSED`, with
+  a test, but for the source of a copy or clone (T13.2); a related
   member's current open; a `FileId` answered `STATUS_FILE_CLOSED` for `ErrState` (`Revoked`), then
   freed with `FreeState` in the handler (RFC 22 §16.5's row; RFC 14 §5.3; plan gap 14, amendment
   A2).
@@ -1166,9 +1177,10 @@ RFC 20 §4.7's `Keep`, §6.4.
   carries no durable context (RFC 22 §6.4; T2.5); the response contexts.
 - T10.2 Reconnect: routed by the `FileId`'s persistent half, never the path; the client, create
   GUID, lease key, principal and share passed for RFC 14's match, a lease's name match plan gap
-  21's; the open attached to the
-  reconnecting session; otherwise `STATUS_OBJECT_NAME_NOT_FOUND`; each channel kept by `Keep` while
-  its session holds a durable open (plan gap 10).
+  21's; the open attached to the reconnecting session and tree; otherwise
+  `STATUS_OBJECT_NAME_NOT_FOUND`; the open's `FILE_WRITE_THROUGH` found again, from where this
+  epic's document settles, since the record keeps none (RFC 22 §9.4, §16.4); each channel kept by
+  `Keep` while its session holds a durable open (plan gap 10).
 - T10.3 Replay: a replayed `CREATE` by its create GUID, `ErrCreateInUse` as
   `STATUS_DUPLICATE_OBJECTID`; the request's `Channel` from its channel sequence and replay flag on
   3.x; no replay matched by message ID.
@@ -1247,7 +1259,8 @@ RFC 17 §5.2, §5.9; RFC 12 §2.5, §2.10.
   Appendix F's refusals (ODX, resiliency, compression, trim, integrity, shared virtual disks).
 - T13.2 Server-side copy: the resume key in this node's table, copychunk as one `Copy` within
   Appendix F's limits and possibly short, duplicate-extents as one `Clone`; the service's
-  `ErrInvalid` and `ErrCross`, mapped; I/O held behind a running clone.
+  `ErrInvalid` and `ErrCross`, mapped; a source on another tree of the session resolved here
+  (RFC 22 §10); I/O held behind a running clone.
 - T13.3 `SET_ZERO_DATA` as `Deallocate`, `QUERY_ALLOCATED_RANGES` as `Seek` clamped to the size,
   `SET_SPARSE` as `SetAttr`, object IDs as the derived 128-bit ID.
 - T13.4, parked (§6.5): Previous Versions: snapshots visible at the handle's path through
