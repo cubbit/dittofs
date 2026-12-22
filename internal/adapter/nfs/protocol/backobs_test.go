@@ -19,6 +19,8 @@ import (
 const (
 	retiredMsg   = "nfs: retired a back channel slot past its deadline"
 	unhandledMsg = "nfs: back channel reply with an unhandled status"
+	refusedMsg   = "nfs: retired a back channel slot the client refused"
+	expiredMsg   = "nfs: dropped back channel calls past their deadline"
 )
 
 // written is how many records s holds.
@@ -232,10 +234,10 @@ func TestUnhandledSequenceStatusLogs(t *testing.T) {
 	}
 }
 
-// A status a case handles, success, NFS4ERR_DELAY or NFS4ERR_BADSLOT, writes
-// no line.
+// A status a case handles with the call answered or kept, success or
+// NFS4ERR_DELAY, writes no line.
 func TestHandledSequenceStatusLogsNothing(t *testing.T) {
-	for _, status := range []uint32{0, wire.NFS4ErrDelay, wire.NFS4ErrBadSlot} {
+	for _, status := range []uint32{0, wire.NFS4ErrDelay} {
 		t.Run(strconv.FormatUint(uint64(status), 10), func(t *testing.T) {
 			out := new(sink)
 			b := NewBackChannel(SessionID{5}, 1, 0x40000000, 0, nil, 1, &fakeClock{})
@@ -272,5 +274,127 @@ func TestCarriedCallLogsNothing(t *testing.T) {
 
 	if w.issued(xid) != nil {
 		t.Errorf("XID %d still routes to the channel, want it withdrawn", xid)
+	}
+}
+
+// A status that refuses the slot's use retires the slot with one Debug line
+// naming the status (RFC 8881 section 2.10.6).
+func TestSlotTheClientRefusesLogs(t *testing.T) {
+	for _, status := range []uint32{wire.NFS4ErrBadSlot, wire.NFS4ErrSeqMisordered} {
+		t.Run(strconv.FormatUint(uint64(status), 10), func(t *testing.T) {
+			out := new(sink)
+			b := NewBackChannel(SessionID{5}, 1, 0x40000000, 0, nil, 2, &fakeClock{})
+			b.log = slog.New(out)
+
+			c, _, _ := sent(t, b)
+			xid := sentSecond(t, b)
+
+			if !b.Reply(c, answered(t, b, xid, 1, status, 0)) {
+				t.Fatalf("Reply found no call under XID %d", xid)
+			}
+
+			wantRecord(t, out.only(t), refusedMsg, map[string]string{
+				"session": fmt.Sprintf("%x", b.ID),
+				"slot":    "1",
+				"xid":     strconv.FormatUint(uint64(xid), 10),
+				"status":  strconv.FormatUint(uint64(status), 10),
+			})
+		})
+	}
+}
+
+// A session's end that finds a call past its deadline on its slot carries
+// nothing and retires the slot, its XID withdrawn, with the sweep's line; a
+// second take finds nothing left to report.
+func TestEndRetiresACallPastItsDeadlineWithALog(t *testing.T) {
+	out, clk := new(sink), &fakeClock{}
+	b := NewBackChannel(SessionID{5}, 1, 0x40000000, 0, nil, 1, clk)
+	b.log = slog.New(out)
+
+	_, w, xid := sent(t, b)
+
+	clk.advance(backCallDeadline)
+
+	for range 2 {
+		if got := b.endedLocked(); len(got) != 0 {
+			t.Fatalf("the end carries %d calls, want none", len(got))
+		}
+	}
+
+	wantRecord(t, out.only(t), retiredMsg, map[string]string{
+		"session": fmt.Sprintf("%x", b.ID),
+		"slot":    "0",
+		"xid":     strconv.FormatUint(uint64(xid), 10),
+	})
+
+	if w.issued(xid) != nil {
+		t.Errorf("XID %d still routes to the channel, want it withdrawn", xid)
+	}
+}
+
+// Calls held on no slot and dropped past their deadline write one Debug line
+// that names the list and counts them, wherever the drop is found, and write
+// none within it. An overtaken recall already sent again is not counted: its
+// call is on a slot of its own.
+func TestCallsDroppedPastTheirDeadlineLog(t *testing.T) {
+	refused := func(b *BackChannel) {
+		b.refused = []carriedCall{{op: recallOf(1)}, {op: recallOf(2)}}
+	}
+	overtaken := func(b *BackChannel) {
+		b.overtaken = []heldRecall{{args: recallOf(1).Recall}, {args: recallOf(2).Recall}, {args: recallOf(3).Recall, sent: true}}
+	}
+
+	for name, row := range map[string]struct {
+		from string
+		hold func(b *BackChannel)
+		drop func(b *BackChannel)
+	}{
+		"refused, at the end": {"refused", refused, func(b *BackChannel) { b.endedLocked() }},
+		"refused, at the next refusal": {"refused", refused, func(b *BackChannel) {
+			b.mu.Lock()
+
+			defer b.mu.Unlock()
+
+			b.keepRefusedLocked(carriedCall{op: recallOf(4), first: b.clk.Elapsed()})
+		}},
+		"overtaken, at the end":   {"overtaken", overtaken, func(b *BackChannel) { b.endedLocked() }},
+		"overtaken, at the sweep": {"overtaken", overtaken, func(b *BackChannel) { b.sweepLocked() }},
+		"carried, at the next free slot": {"carried", func(b *BackChannel) { b.carry = carrying(1, 2) }, func(b *BackChannel) {
+			b.sendCarried()
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, past := range []bool{false, true} {
+				out, clk := new(sink), &fakeClock{}
+				b := NewBackChannel(SessionID{5}, 1, 0x40000000, 0, nil, 4, clk)
+				b.log = slog.New(out)
+
+				if err := b.Bind(&core.Conn{}, new(Bound)); err != nil {
+					t.Fatalf("Bind answered %v, want nil", err)
+				}
+
+				row.hold(b)
+
+				if !past {
+					clk.advance(backCallDeadline - time.Nanosecond)
+					row.drop(b)
+
+					if n := written(out); n != 0 {
+						t.Errorf("within the deadline the drop wrote %d records, want 0", n)
+					}
+
+					continue
+				}
+
+				clk.advance(backCallDeadline)
+				row.drop(b)
+
+				wantRecord(t, out.only(t), expiredMsg, map[string]string{
+					"session": fmt.Sprintf("%x", b.ID),
+					"from":    row.from,
+					"calls":   "2",
+				})
+			}
+		})
 	}
 }

@@ -693,6 +693,7 @@ func (b *BackChannel) replyLocked(c *core.Conn, r wire.Reply) (found bool, out [
 		// The client refuses the slot's use: retired, never sent on again,
 		// so the two sides cannot disagree on where its sequence stands
 		// (RFC 8881 section 2.10.6).
+		b.refusedSlotLocked(idx, e.xid, seq.Status)
 		e.w.forget(e.xid)
 
 		b.refusals = 0

@@ -2,7 +2,6 @@ package protocol
 
 import (
 	"context"
-	"slices"
 	"time"
 
 	"github.com/cubbit/dittofs/internal/adapter/nfs/ops/cb"
@@ -202,9 +201,7 @@ func (b *BackChannel) sweepLocked() (silenced bool) {
 		b.retireLocked(i)
 	}
 
-	b.overtaken = slices.DeleteFunc(b.overtaken, func(r heldRecall) bool {
-		return now-r.first >= backCallDeadline
-	})
+	b.expireOvertakenLocked(now)
 
 	if b.silentLocked() {
 		gone := b.conns
