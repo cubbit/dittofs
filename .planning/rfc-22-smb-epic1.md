@@ -12,21 +12,21 @@ E1 fixes what several epics of SMB share before any of them is built: the reques
 
 **At the end of the epic:**
 
-- `smb/protocol` declares the request state a handler reads through `core.Request.State`: the session, the tree, the connection's `Caps`, the session's `FileId` table and the chain's current open.
-- `smb/ops` holds `Handlers` and the one operation table with its error table, and `smb.New` serves that table. The table has no row, so every command is answered `STATUS_NOT_SUPPORTED`.
+- `smb/protocol` declares the request state a handler reads through `core.Request.State`: the session, the tree, the connection's `Caps` and `ClientGuid`, the session's `FileId` table and the chain's current open.
+- `smb/ops` holds `Handlers` and the one operation table with its error table, and `smb.New` serves that table. The table has no row, so every command is answered `STATUS_NOT_SUPPORTED`, except `CANCEL`, which is answered nothing.
 - `smb` holds the per-client value that implements `vfs.Callbacks`.
 - The branch builds, every new package has a test that can fail, and S1 holds.
 
 ### 1.1 In scope
 
 - `smb/protocol`'s request state and the `Caps` it carries, with stub bodies on the `FileId` table.
-- `smb/wire`'s `FileID` type, which the `FileId` table is keyed by.
+- `smb/wire`'s `FileID` type, whose `Volatile` half keys the `FileId` table.
 - `smb/ops`: `Handlers`, `Table` and the error table that `smb.go` builds today.
 - `smb/callbacks.go`.
 
 ### 1.2 Out of scope
 
-- How the state is filled: `Caps` at `NEGOTIATE` (E3), the session and its registry and registering the callbacks value at `Connect` (E5), the tree at `TREE_CONNECT` (E6), the `FileId` table's bodies and the current open (E7).
+- How the state is filled: `Caps` and the `ClientGuid` at `NEGOTIATE` (E3), the session and its registry and registering the callbacks value at `Connect` (E5), the tree at `TREE_CONNECT` (E6), the `FileId` table's bodies and the current open (E7).
 - Every command row, its structs and its handler: each in its epic.
 - The `ioctl/` package and the dispatch of `IOCTL` by control code: E3, whose `FSCTL_VALIDATE_NEGOTIATE_INFO` is the first control code (§4, D3).
 - Callback bodies, and with them the rule that a callback returns within its context's deadline: `RecallGrant` and `Revoked` in E9, `LockWaitOver` and `Notify` in E11.
@@ -51,7 +51,7 @@ E1 fixes what several epics of SMB share before any of them is built: the reques
 - **E14**, epic 14, wire tests against Samba.
 - **E15**, epic 15, integration with the node.
 - **E16**, epic 16, end to end suites green.
-- **S1**, the synchronisation point "SMB surface frozen", reached when E1 lands. What E1 exports does not change after it.
+- **S1**, the synchronisation point "SMB surface frozen", reached when E1 lands. What E1 exports keeps its names and types after it; the epic that owns a type may add fields and methods.
 
 ## 2. How the general rules apply
 
@@ -70,8 +70,8 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 | rule 9, Code comment conventions | T1.1, T1.2, T1.3 | The comment in `smb.go` on where the table is built moves with the table and is rewritten ([Code comments](../CLAUDE.md#code-comments)). |
 | rule 10, A test must be able to fail | T1.1, T1.2, T1.3 | Each test below names the change that fails it; no test asserts a stub's answer ([Verifying a change](../CLAUDE.md#verifying-a-change)). |
 | rule 11, A symbol is exported only if an interface uses it | T1.1, T1.2, T1.3 | Every exported symbol below names the package that reads it; the callbacks type is unexported. |
-| rule 12, Each subtask creates only what it declares | T1.2, T1.3 | No `ioctl/` package and no row (D3). The five callback methods exist at once because `vfs.Callbacks` requires all five (D4). |
-| rule 13, Nothing deferred is lost | T1.2 | The `ioctl/` dispatch goes to E3 (§1.2). |
+| rule 12, Each subtask creates only what it declares | T1.1, T1.2, T1.3 | The `FileId` table's methods are declared with stub bodies. No `ioctl/` package and no row (D3). The five callback methods exist at once because `vfs.Callbacks` requires all five (D4). |
+| rule 13, Nothing deferred is lost | T1.1, T1.2, T1.3 | Each deferral of §1.2 names the epic that takes it. |
 
 ## 3. Requirements and invariants
 
@@ -81,7 +81,7 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 | --- | --- | --- | --- | --- |
 | R1 | `core.Request.State` is SMB's session, tree, `Caps`, `FileId` table and the chain's current open. `core` carries it and never reads it. | invariant | RFC 20 §4.7 | T1.1 |
 | R2 | A handler asks its session's `Caps`, reached through `r.State`, and never compares a dialect number. `Caps` holds `Signing`, `Encryption`, `Leases`, `Durable`, `Multichannel` and `LargeMTU`. | invariant | RFC 20 §4.9 | T1.1 |
-| R3 | An adapter MUST NOT hold a cache of anything the service returns beyond the request that read it. A tree keeps its root handle and the marks the adapter itself enforces, never the `vfs.ShareInfo`. | MUST NOT | RFC 20 §2.2, RFC 22 §5.1 | T1.1 |
+| R3 | An adapter MUST NOT hold a cache of anything the service returns beyond the request that read it. A tree keeps its share's ID, its root handle and the marks the adapter itself enforces, never the `vfs.ShareInfo`. | MUST NOT | RFC 20 §2.2, RFC 22 §5.1 | T1.1 |
 
 **The handler set and its table**
 
@@ -102,20 +102,21 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 What enforces the requirements no E1 test can fail on:
 
 - **R1:** `core`'s import test, which keeps SMB out of `core`, and T1.1's router test, which reads the state.
-- **R2:** the declaration: `State` carries `Caps` and no dialect number.
+- **R2:** the declaration: `State` reaches `Caps` through its `Conn` and carries no dialect number.
 - **R3:** the declaration: `Tree` has no field for a `vfs.ShareInfo`.
 - **R4:** `TestRouteGivesTheOneTableAtNoLevel`, which holds every command to one table.
+- **R5:** the declaration: `ops.Table` takes no setting.
 - **R6:** `core.NewOpTable` takes the rows as arguments and there is no registry to append to.
 - **R7:** `ops/table_test.go`, which does not compile if `Table` leaves `smb/ops`.
 - **R8:** the declaration: `callbacks` holds a client ID and nothing about files.
 
 ## 4. Decisions this epic takes
 
-- **D1, the state is one struct of pointers and values, and its `FileId` table is a concrete type.** `State` holds the session, the tree, `Caps`, the table and the current open. Handlers call methods on `*FileIDs`, with no interface: there is one implementation. NFS does the same with `nfs/protocol.State`. `decision:` none.
-- **D2, the session and the tree hold only what `vfs.Call` does not.** Identity and `vfs.SessionRef` already reach a handler in `r.Call`, so `Session` holds the session ID alone. `Tree` holds its ID, the root handle `Root` answered, whether it is the `IPC$` pipe endpoint, whether every later request on it must be encrypted and whether the share is continuously available (RFC 22 §5.1, §6.3, §6.4). It keeps no `vfs.ShareInfo`: RFC 20 §2.2 forbids caching what the service returned, and a right taken from a user would stay in the tree. E5 and E6 add fields only through a change to this surface. `decision:` none.
+- **D1, the state is one struct of pointers and values, and its `FileId` table is a concrete type.** `State` holds the connection's `Conn`, the session, the tree, the table and the current open. Handlers call methods on `*FileIDs`, with no interface: there is one implementation. NFS does the same with `nfs/protocol.State`. `decision:` none.
+- **D2, the session and the tree hold only what `vfs.Call` does not.** Identity and `vfs.SessionRef` already reach a handler in `r.Call`, so `Session` holds the session ID and its kind: a guest and a null session carry the same identity (RFC 22 §16.1), and RFC 22 §4.1 treats them differently at `TREE_CONNECT`. `Tree` holds its ID, its share's ID, the root handle `Root` answered, whether it is the `IPC$` pipe endpoint, whether every later request on it must be encrypted and whether the share is continuously available (RFC 22 §5.1, §6.3, §6.4). It keeps no `vfs.ShareInfo`: RFC 20 §2.2 forbids caching what the service returned, and a right taken from a user would stay in the tree. E5 and E6 add fields as S1 allows (§1.3). `decision:` none.
 - **D3, E1 creates no `ioctl/` package.** RFC 20 §2.5 places one file per control code under `ops/ioctl/`, and no RFC fixes the type of that dispatch. A package with no control code would be an empty package with no caller, which rule 12, Each subtask creates only what it declares, forbids, and the `IOCTL` row that dispatches comes with the first control code. E3 adds both. Prior art: the NFS packages landed with their first rows. `decision:` none.
-- **D4, the callbacks value declares all five methods.** `vfs.Callbacks` is one interface, so the value cannot exist with fewer. `RecallGrant`, `Notify`, `Revoked` and `LockWaitOver` do nothing until E9 and E11; `RecallAny` returns nil, which is its final behaviour. NFS does the same in `internal/adapter/nfs/callbacks.go`. `decision:` none.
-- **D5, `FileID` is declared in `smb/wire`.** It is what the `FileId` table is keyed by, with two halves, `Persistent` and `Volatile`, as MS-SMB2 2.2.14.1 names them (from memory). The codec generator takes a struct field only as a union's arm, so each command's struct declares the two halves as two `uint64` fields and its handler builds the `FileID`. `decision:` none.
+- **D4, the callbacks value declares all five methods.** `vfs.Callbacks` is one interface, so the value cannot exist with fewer. Until E9 and E11, `RecallGrant` answers not sent, `Revoked` does nothing, and `Notify` and `LockWaitOver` return an error, so the service never takes a change as delivered or a grant as accepted; `RecallAny` returns nil, which is its final behaviour. NFS declares all five in `internal/adapter/nfs/callbacks.go`. `decision:` none.
+- **D5, `FileID` is declared in `smb/wire`.** It has two halves, `Persistent` and `Volatile`, as MS-SMB2 2.2.14.1 names them (from memory), and the `FileId` table is keyed by the `Volatile` half (RFC 20 §2.2). The codec generator takes a struct field only as a union's arm, so each command's struct declares the two halves as two `uint64` fields and its handler builds the `FileID`. `decision:` none.
 - **D6, the empty operation table moves although an empty `ioctl/` is not created.** `smb.New` serves the operation table from the day it lands, so `smb/ops` has a caller. `ioctl/` would have none (D3). The comment in `smb.go` that waits for the first row is rewritten with the move. `decision:` none.
 
 ## 5. Target tree
@@ -128,9 +129,9 @@ internal/adapter/smb/
   wire/
     fileid.go         type FileID                                              [T1.1]
   protocol/
-    state.go          State, Session, Tree, Caps and its kinds, FileIDs        [T1.1]
+    state.go          State, Conn, Session, Tree, Open, Caps, FileIDs          [T1.1]
     state_test.go                                                              [T1.1]
-    stages.go         Route gives each request its own State                   [T1.1]
+    stages.go         Route sets each request's State                          [T1.1]
     stages_test.go    the routed request now carries a state                   [T1.1]
   ops/
     handlers.go       type Handlers                                            [T1.2]
@@ -149,18 +150,22 @@ internal/adapter/smb/
 - **Covers:** R1, R2, R3.
 - **Deliverables:**
   - `wire.FileID struct{ Persistent, Volatile uint64 }`, read by `protocol` and `ops`.
-  - `protocol.State struct{ Session *Session; Tree *Tree; Caps Caps; Files *FileIDs; Current vfs.OpenRef }`, read by every handler epic. The router sets a new, empty `State` on every request it routes; E3 to E7 fill it. E7 makes the router give a related compound member the previous member's state (RFC 20 §4.7).
+  - `protocol.State struct{ Conn *Conn; Session *Session; Tree *Tree; Files *FileIDs; Current *Open }`, read by every handler epic, `Current` nil where the chain has no open. The router gives a related compound member the state of `prev`, and every other request a new, empty one, a related member with a nil `prev`, as after a `CANCEL`, included (RFC 20 §4.7); E3 to E7 fill it. A new state is allocated in one struct with its request, as NFS's `compoundRequest` is.
+  - `protocol.Conn struct{ Caps Caps; ClientGuid [16]byte }`, one per connection: the router sets the same one on every state of its connection, and E3 fills it at `NEGOTIATE`, safely for the connection's other requests, each on its own goroutine (RFC 20 §6.9).
   - The comment on `Route` and `TestRouteGivesTheOneTableAtNoLevel`, which say a routed request has no state, rewritten.
-  - `protocol.Session struct{ ID uint64 }` (E5 fills, handlers read).
-  - `protocol.Tree struct{ ID uint32; Root vfs.Handle; Pipe bool; Encrypt bool; Available bool }` (E6 fills, E7 resolves paths from `Root`, E3's stage reads `Encrypt`, E9's `Revoked` and E10's `CREATE` read `Available`, a continuously available share).
+  - `protocol.Session struct{ ID uint64; Kind SessionKind }` (E5 fills, handlers read), with `SessionKind` declared with its authenticated, guest and null constants; its zero value is none of the three and is refused.
+  - `protocol.Tree struct{ ID uint32; Share vfs.ShareID; Root vfs.Handle; Pipe bool; Encrypt bool; Available bool }` (E6 fills, reading `Share` with `StatFS` on the root, one call beside `Root`, since `vfs.ShareInfo` carries no share ID; E9's `Revoked` finds a share's trees by `Share`, E7 resolves paths from `Root`, E3's stage reads `Encrypt`, E9's `Revoked` and E10's `CREATE` read `Available`, a continuously available share).
   - `protocol.Caps` as RFC 20 §4.9 writes it, with `SigningAlg`, `Cipher`, `LeaseKind` and `DurableKind` declared; E3 adds their constants with the function that computes `Caps`.
-  - `protocol.FileIDs`, with `Add(vfs.OpenRef) (wire.FileID, error)` (`vfs.EncodeFileID` can refuse a ref), `Get(wire.FileID) (vfs.OpenRef, bool)` and `Remove(wire.FileID)`: stub bodies, filled by E7.
+  - `protocol.Open struct{ ID wire.FileID; Ref vfs.OpenRef; WriteThrough bool }`, one entry of the table. `ID`, which `Add` answers, is what a related `CLOSE` removes, and `WriteThrough` records `FILE_WRITE_THROUGH`, which makes every `WRITE` on the open stable (RFC 22 §9.4). A named pipe on `IPC$` has no service open: its `Ref` is zero, and E6 adds the endpoint's field.
+  - `protocol.FileIDs`, one per session and safe for concurrent use (RFC 20 §4.7), with `Add(Open) (wire.FileID, error)`, `Get(wire.FileID) (Open, bool)` and `Remove(wire.FileID)`: stub bodies, filled by E7. `Add` takes the persistent half from `vfs.EncodeFileID`, which can refuse a ref. For a pipe, whose zero `Ref` it would refuse, `Add` does not call it and answers a zero persistent half, which names no service open.
 - **Acceptance criteria:**
   - The package builds with the fields above, and `core` imports nothing of it.
   - A request the router routes today carries a non-nil `*State` on its connection, with no session, no tree and no open.
+  - Two requests of one connection reach the same `Conn`.
   - No constant of a `Caps` field's type is declared.
 - **Tests:**
-  - Route a message, set the current open on its state, route an unrelated second message: the second holds no current open. It fails if the router hands out one shared `*State`. Unit, on `protocol`'s own router, no double.
+  - Route a message, set the current open on its state, route an unrelated second message: the second holds no current open and the same `Conn`. It fails if the router hands out one shared `*State`, or a `Conn` per request. Unit, on `protocol`'s own router, no double.
+  - Route a related message with the first as `prev`: it holds the first's current open. With a nil `prev` it holds none. It fails if the router ignores `prev`. Unit.
   - No test of `FileIDs`: its bodies are stubs.
 - **Rules:** as §2.
 
@@ -179,7 +184,7 @@ internal/adapter/smb/
   - E3 adds a command by adding its file and one `core.Row` line in `ops/table.go`.
 - **Tests:**
   - `Table`'s errors map `core.ErrDecode` to `STATUS_INVALID_PARAMETER`, `core.ErrNotSupported` to `STATUS_NOT_SUPPORTED`, `protocol.ErrCancel` to no reply and an unknown error to `STATUS_INTERNAL_ERROR`. It fails if a row is lost in the move. Unit.
-  - The existing loopback tests of `smb` pass unchanged: they fail if `New` stops serving the table.
+  - The existing loopback tests of `smb` pass unchanged: they fail if a client is answered differently. They do not show that the table moved; the test above and the first acceptance criterion do.
 - **Rules:** as §2.
 
 ### T1.3 The callbacks value
@@ -189,8 +194,8 @@ internal/adapter/smb/
 - **Track:** the team. **Depends on:** none.
 - **Covers:** R8, R9.
 - **Deliverables:**
-  - `type callbacks struct{ client vfs.ClientID }` in `smb/callbacks.go`, with `var _ vfs.Callbacks = (*callbacks)(nil)`. E5 constructs it and passes it to `Connect`; E9 and E11 fill its methods and add what they reach a session through.
-  - `RecallGrant` returns not sent and no error; `Notify`, `Revoked` and `LockWaitOver` do nothing; `RecallAny` returns nil.
+  - `type callbacks struct{ client vfs.ClientID }` in `smb/callbacks.go`, with `var _ vfs.Callbacks = (*callbacks)(nil)`. E5 constructs it, passes it to `Connect` and sets `client` from the ID `Connect` answers, safely against a callback the service sends before `Connect` returns; E9 and E11 fill its methods and add what they reach a session through.
+  - `RecallGrant` returns not sent and no error; `Notify` and `LockWaitOver` return an error; `Revoked` does nothing; `RecallAny` returns nil.
 - **Acceptance criteria:**
   - The assertion that the type satisfies `vfs.Callbacks` compiles.
   - No constructor exists: it lands with its caller in E5.
@@ -224,3 +229,4 @@ A suggestion only: one pull request per subtask works as well.
 - **Settled outside this document.** RFC 20 §3.3's example of `RecallGrant` takes the `Handle` argument RFC 17 §3.2 declares, and the SMB plan places `ioctl/` in E3. Both land before this document.
 - **The total is under the SMB plan's 3 man-days**, since the `ioctl/` table moved to E3.
 - **Two types named `Caps`.** RFC 20 §4.9's `protocol.Caps` is what a connection negotiated; `vfs.Caps` travels on a `vfs.Call`. Both names stay, as each RFC writes them.
+- **`TREE_CONNECT` makes a second read.** RFC 22 §5.1 and Appendix G, RFC 20 §4.10 and the SMB plan's T6.1 name only `Root`; E6 also calls `StatFS`, for the share's ID. A docs pull request adds it before E6 starts.
