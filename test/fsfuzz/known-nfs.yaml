@@ -18,3 +18,15 @@ divergences:
       is ever seen. An exclusive fcntl lock refused the same way after a chmod
       would surface as lock:errno:ENOLCK/OK and need its own entry.
     spec: RFC 19 §3.8
+  - signature: fallocate:errno:allocate
+    where: {vers: "4.2"}
+    reason: DittoFS answers NFSv4.2 ALLOCATE (sent by modes 0 or ZERO_RANGE) with NFS4ERR_NOTSUPP; the reference allows it
+    spec: RFC 21 §9.3
+  - signature: ficlone_range:errno:noreflink
+    where: {vers: "4.2"}
+    reason: the reference export's filesystem may not support reflink, or rejects unaligned CLONE ranges, while DittoFS serves it; the round ends before the sweep so the cloned content is not checked
+    issue: "#8090"
+  - signature: setxattr:errno:enospc
+    where: {vers: "4.2"}
+    reason: the default ext4 reference export cannot hold a 4096- or 65000-byte xattr value, while DittoFS stores it
+    issue: "#8090"

@@ -515,3 +515,25 @@ func TestNFSComparerOwnerBits(t *testing.T) {
 		t.Fatalf("perm: got %+v", d)
 	}
 }
+
+// listxattr keeps only user.* names, excluding internal cifs/smb3 metadata
+// and server-dependent system.nfs4_* ACL names.
+func TestKeepXattrName(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want bool
+	}{
+		{"user.a", true},
+		{"user.L200", true},
+		{"user.cifs.dosattrib", false},
+		{"user.smb3.dosattrib", false},
+		{"system.nfs4_dacl", false},
+		{"system.nfs4_sacl", false},
+		{"security.selinux", false},
+		{"", false},
+	} {
+		if got := keepXattrName(tc.name); got != tc.want {
+			t.Errorf("keepXattrName(%q) = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

@@ -592,7 +592,7 @@ func runCmd(args []string) (int, error) {
 
 // checkBaseVersion refuses a generator 6+ NFS run whose fixture base is not
 // the protocol's vers default. The fixture base is the single version the
-// suite matrix names; a generator 6 plan must not depend on it for the rounds
+// suite matrix names; a generator 6+ plan must not depend on it for the rounds
 // whose effective set leaves vers at the default.
 func checkBaseVersion(proto, envVers string, gen int) error {
 	if proto != "nfs" {
@@ -720,6 +720,9 @@ func newCoverage(proto string, gen int) *coverage {
 		c.opts = append(c.opts, o)
 		c.cells[o.Name] = map[string]*covCell{}
 		for _, v := range o.Values {
+			if v.Since > gen {
+				continue
+			}
 			c.cells[o.Name][v.V] = &covCell{}
 		}
 	}
@@ -778,6 +781,9 @@ func (c *coverage) write(dir string) error {
 	for _, o := range c.opts {
 		for _, v := range o.Values {
 			cell := c.cells[o.Name][v.V]
+			if cell == nil {
+				continue
+			}
 			mark := ""
 			switch {
 			case cell.rounds == 0:

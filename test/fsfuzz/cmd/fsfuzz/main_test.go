@@ -496,6 +496,15 @@ func TestCoverageNamesNFSVers(t *testing.T) {
 			t.Errorf("generator 6 NFS coverage omits %s:\n%s", want, six)
 		}
 	}
+	if strings.Contains(six, "4.2") {
+		t.Errorf("generator 6 NFS coverage lists 4.2 it cannot draw:\n%s", six)
+	}
+	nine := read(9)
+	for _, want := range []string{"vers", "4.0", "4.1", "4.2"} {
+		if !strings.Contains(nine, want) {
+			t.Errorf("generator 9 NFS coverage omits %s:\n%s", want, nine)
+		}
+	}
 	five := read(5)
 	if strings.Contains(five, "vers") {
 		t.Errorf("generator 5 NFS coverage lists vers it cannot draw:\n%s", five)

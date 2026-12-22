@@ -8,6 +8,8 @@ import (
 	"math"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 // Creating a link or a node changes its parent's attributes and makes the
@@ -339,5 +341,114 @@ func TestDirectorySizeNoteOnNFS(t *testing.T) {
 		if d, _ := c.compare(s, stat(tc.refSize, tc.typ), stat(tc.dutSize, tc.typ)); d == nil || d.Sig != tc.want {
 			t.Errorf("%s: got %+v, want %s", tc.name, d, tc.want)
 		}
+	}
+}
+
+// On NFSv4.2 the comparer narrows a v4.2-only divergence to its class: an
+// ALLOCATE DittoFS refuses and a CLONE the reference cannot do; a COPY count
+// difference stays an ordinary divergence.
+func TestComparerV42Classes(t *testing.T) {
+	c := newComparer("nfs", "sd", testResolver(), map[string]string{"vers": "4.2"})
+	fallocate := Step{Op: "fallocate", Args: map[string]string{"mode": "0", "off": "0", "len": "1"}}
+	dv, _ := c.compare(fallocate, Reply{Errno: 0}, Reply{Errno: int(unix.EOPNOTSUPP)})
+	if dv == nil || dv.Sig != "fallocate:errno:allocate" {
+		t.Fatalf("allocate: %+v, want fallocate:errno:allocate", dv)
+	}
+	fallocate.Args["mode"] = "UNKNOWN_MODE"
+	dv, _ = c.compare(fallocate, Reply{Errno: 0}, Reply{Errno: int(unix.EOPNOTSUPP)})
+	if dv == nil || dv.Sig == "fallocate:errno:allocate" {
+		t.Fatalf("unknown mode: %+v, want a plain errno divergence", dv)
+	}
+	for _, mode := range []string{"PUNCH_HOLE|KEEP_SIZE", "KEEP_SIZE", "ZERO_RANGE|KEEP_SIZE"} {
+		fallocate.Args["mode"] = mode
+		dv, _ = c.compare(fallocate, Reply{Errno: 0}, Reply{Errno: int(unix.EOPNOTSUPP)})
+		if dv == nil || dv.Sig == "fallocate:errno:allocate" {
+			t.Fatalf("%s: %+v, want a plain errno divergence", mode, dv)
+		}
+	}
+	fallocate.Args["mode"] = "ZERO_RANGE"
+	dv, _ = c.compare(fallocate, Reply{Errno: 0}, Reply{Errno: int(unix.EOPNOTSUPP)})
+	if dv == nil || dv.Sig != "fallocate:errno:allocate" {
+		t.Fatalf("zero range: %+v, want fallocate:errno:allocate", dv)
+	}
+	// Negative rows: other errnos stay ordinary divergences.
+	fallocate.Args["mode"] = "0"
+	for _, tc := range []struct{ ref, dut int }{{0, int(unix.EIO)}, {int(unix.EOPNOTSUPP), 0}} {
+		dv, _ = c.compare(fallocate, Reply{Errno: tc.ref}, Reply{Errno: tc.dut})
+		if dv == nil || dv.Sig == "fallocate:errno:allocate" {
+			t.Fatalf("fallocate %v/%v: %+v, want a plain divergence", tc.ref, tc.dut, dv)
+		}
+	}
+	old := newComparer("nfs", "sd", testResolver(), map[string]string{"vers": "4.1"})
+	dv, _ = old.compare(fallocate, Reply{Errno: 0}, Reply{Errno: int(unix.EOPNOTSUPP)})
+	if dv == nil || dv.Sig == "fallocate:errno:allocate" {
+		t.Fatalf("vers 4.1 fallocate: %+v, want a plain divergence", dv)
+	}
+	clone := Step{Op: "ficlone_range", Args: map[string]string{"slot": "h0", "slot2": "h1", "off": "0", "off2": "0", "len": "1"}}
+	for _, tc := range []struct {
+		ref, dut int
+		want     string
+	}{
+		{int(unix.EOPNOTSUPP), 0, "ficlone_range:errno:noreflink"},
+		{int(unix.EOPNOTSUPP), int(unix.EINVAL), "ficlone_range:errno:noreflink"},
+		{int(unix.EINVAL), 0, "ficlone_range:errno:noreflink"},
+		{int(unix.EIO), 0, "ficlone_range:errno:EIO/OK"},
+		{int(unix.EOPNOTSUPP), int(unix.EIO), "ficlone_range:errno:ENOTSUP/EIO"},
+		{int(unix.EINVAL), int(unix.EINVAL), ""},
+		{0, int(unix.EOPNOTSUPP), "ficlone_range:errno:OK/ENOTSUP"},
+	} {
+		dv, _ = c.compare(clone, Reply{Errno: tc.ref}, Reply{Errno: tc.dut})
+		if tc.want == "" {
+			if dv != nil {
+				t.Fatalf("clone %v/%v: unexpected %+v", tc.ref, tc.dut, dv)
+			}
+			continue
+		}
+		if dv == nil || dv.Sig != tc.want {
+			t.Fatalf("clone %v/%v: %+v, want %s", tc.ref, tc.dut, dv, tc.want)
+		}
+	}
+	xattr := Step{Op: "setxattr", Args: map[string]string{"path": "f0", "name": "user.a", "value": "seq:4096", "flags": "0"}}
+	dv, _ = c.compare(xattr, Reply{Errno: int(unix.ENOSPC)}, Reply{Errno: 0})
+	if dv == nil || dv.Sig != "setxattr:errno:enospc" {
+		t.Fatalf("large xattr: %+v, want setxattr:errno:enospc", dv)
+	}
+	dv, _ = old.compare(xattr, Reply{Errno: int(unix.ENOSPC)}, Reply{Errno: 0})
+	if dv == nil || dv.Sig == "setxattr:errno:enospc" {
+		t.Fatalf("vers 4.1 xattr: %+v, want a plain divergence", dv)
+	}
+	xattr.Args["value"] = "seq:1"
+	dv, _ = c.compare(xattr, Reply{Errno: int(unix.ENOSPC)}, Reply{Errno: 0})
+	if dv == nil || dv.Sig == "setxattr:errno:enospc" {
+		t.Fatalf("small xattr: %+v, want a plain divergence", dv)
+	}
+	dv, _ = c.compare(xattr, Reply{Errno: 0}, Reply{Errno: int(unix.ENOSPC)})
+	if dv == nil || dv.Sig == "setxattr:errno:enospc" {
+		t.Fatalf("reverse xattr: %+v, want a plain divergence", dv)
+	}
+	xattr.Args["value"] = "seq:4096"
+	dv, _ = c.compare(xattr, Reply{Errno: int(unix.ENOSPC)}, Reply{Errno: int(unix.EIO)})
+	if dv == nil || dv.Sig == "setxattr:errno:enospc" {
+		t.Fatalf("mixed xattr: %+v, want a plain divergence", dv)
+	}
+	unalignedOff := Step{Op: "ficlone_range", Args: map[string]string{"slot": "h0", "slot2": "h1", "off": "1", "off2": "0", "len": "4096"}}
+	dv, _ = c.compare(unalignedOff, Reply{Errno: int(unix.EINVAL)}, Reply{Errno: 0})
+	if dv == nil || dv.Sig != "ficlone_range:errno:noreflink" {
+		t.Fatalf("unaligned off clone: %+v, want ficlone_range:errno:noreflink", dv)
+	}
+	aligned := Step{Op: "ficlone_range", Args: map[string]string{"slot": "h0", "slot2": "h1", "off": "0", "off2": "0", "len": "4096"}}
+	dv, _ = c.compare(aligned, Reply{Errno: int(unix.EINVAL)}, Reply{Errno: 0})
+	if dv == nil || dv.Sig == "ficlone_range:errno:noreflink" {
+		t.Fatalf("aligned EINVAL/OK clone: %+v, want a plain divergence", dv)
+	}
+	oldClone := Step{Op: "ficlone_range", Args: map[string]string{"slot": "h0", "slot2": "h1", "off": "0", "off2": "0", "len": "1"}}
+	dv, _ = old.compare(oldClone, Reply{Errno: int(unix.EOPNOTSUPP)}, Reply{Errno: 0})
+	if dv == nil || dv.Sig == "ficlone_range:errno:noreflink" {
+		t.Fatalf("vers 4.1 clone: %+v, want a plain divergence", dv)
+	}
+	copyStep := Step{Op: "copy_file_range", Args: map[string]string{"slot": "h0", "slot2": "h1", "off": "0", "off2": "0", "len": "100"}}
+	dv, _ = c.compare(copyStep, Reply{Out: &Output{N: 40}}, Reply{Out: &Output{N: 100}})
+	if dv == nil || dv.Sig != "copy_file_range:count" {
+		t.Fatalf("short copy: %+v, want a count divergence", dv)
 	}
 }

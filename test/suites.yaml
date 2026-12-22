@@ -1255,9 +1255,9 @@ suites:
         # round. The random start and --stop match the samba control, and the
         # timeout covers a block plus stability replays.
         # decision: the matrix value is the base version, and generator 6
-        # draws NFS 4.0/4.1 from the plan on a v3 base. The nightly stays on
-        # --gen 5 (NFSv3) until a ditto gen 6 timing run's wall time fits the
-        # nightly budget (#8418, #8372); flip both NFS commands to generator 6
+        # draws NFS 4.0/4.1 from the plan on a v3 base (generator 9 also draws
+        # 4.2). The nightly stays on --gen 5 (NFSv3) until a ditto timing run's
+        # wall time fits the nightly budget (#8418, #8372); flip both NFS commands to generator 9
         # in the follow-up after that timing and a green reference control;
         # that follow-up updates #8418 and #8372 as well.
         # Every fixture up enables all supported versions and waits for v4
@@ -1283,9 +1283,9 @@ suites:
         # comparer and known-nfs.yaml. The namespaced client gives the reference
         # its own rpcbind and statd beside the DittoFS share, which registers on
         # the host's rpcbind.
-        # decision: stays on --gen 5 (NFSv3) until the generator 6 timing run
-        # fits the nightly budget; generator 6 then draws the version per
-        # epoch on a v3 base (DESIGN §5.1).
+        # decision: stays on --gen 5 (NFSv3) until the generator 9 timing run
+        # fits the nightly budget; generator 9 then draws the version per
+        # epoch on a v3 base (DESIGN §5.1), including v4.2 and its operations.
         # decision: the reference knfsd mounts its nfsd filesystem again inside
         # the client's network namespace, so it exports and listens there
         # rather than on the host's stack.

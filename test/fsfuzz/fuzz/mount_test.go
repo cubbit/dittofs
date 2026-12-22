@@ -650,6 +650,15 @@ func TestParseNFSVersSince(t *testing.T) {
 			t.Errorf("gen 6 vers=%s refused: %v", vers, err)
 		}
 	}
+	if _, err := ParsePlan(strings.NewReader("# fsfuzz plan proto=nfs gen=6 round=1 root=open mount-options=vers=4.2\n")); err == nil {
+		t.Error("gen 6 plan accepted vers=4.2")
+	}
+	if _, err := ParsePlan(strings.NewReader("# fsfuzz plan proto=nfs gen=8 round=1 root=open mount-options=vers=4.2\n")); err == nil {
+		t.Error("gen 8 plan accepted vers=4.2")
+	}
+	if _, err := ParsePlan(strings.NewReader("# fsfuzz plan proto=nfs gen=9 round=1 root=open mount-options=vers=4.2\n")); err != nil {
+		t.Errorf("gen 9 vers=4.2 refused: %v", err)
+	}
 }
 
 // The minimiser can drop a drawn vers from a gen-6 plan: the resulting plan

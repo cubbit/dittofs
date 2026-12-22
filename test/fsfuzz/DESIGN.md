@@ -53,7 +53,7 @@ enter an NFS plan.
 
 Each protocol has its own **fixture** behind one `fuzz.Backend` seam: SMB brings up an AD-DC,
 a Samba member and two cifs mounts. An NFS backend exports a local filesystem
-through knfsd, mounted over NFSv3 or NFSv4 (4.0 and 4.1). The
+through knfsd, mounted over NFSv3 or NFSv4 (4.0, 4.1 and 4.2). The
 reference and DittoFS sides always mount with the same options, and a reference run
 (`--dut ref`) compares a server against a second reference server, which is the fixture's and
 comparer's control.
@@ -193,7 +193,7 @@ differently from Samba — and reduce each one to a plan short enough to read.
 - **Not a correctness oracle.** Samba is a reference, not the specification. Where Samba is
   wrong or DittoFS deliberately differs, the divergence is listed as known (§12.2), with its
   reason, and does not fail the suite.
-- **Not NFSv4.2 or Kerberos.** NFS runs against knfsd over v3, v4.0 or v4.1 with `sec=sys`;
+- **Not Kerberos.** NFS runs against knfsd over v3, v4.0, v4.1 or v4.2 with `sec=sys`;
   NFS `sec` waits for Kerberos, and §7 stays protocol-neutral where it can be.
 - **Not performance.** No timing is compared; the diagnostic round timings (§12.3) only
   size the nightly.
@@ -297,7 +297,7 @@ Rules:
 The DittoFS side is built from the checkout under test, as the user, by `dt` into `{bin}`
 ([RFC 29 §3](../../docs/internals/rfcs/rfc-29-test-harness.md#Getting%20%60dt%60): root never runs `go build`).
 While the node serves no SMB, the SMB side is reported not run; the nightly NFS DittoFS
-cell runs against the node's NFSv3 server on `--gen 5`, while generator 6 can draw v4 epochs.
+cell runs against the node's NFSv3 server on `--gen 5`, while generator 6 can draw v4 epochs and generator 9 also draws v4.2.
 
 So that the fixture and the comparer can be tested before that, `--dut ref` runs the
 reference server against a second, independent reference server: the same image, its own
@@ -341,7 +341,7 @@ uses (§7.2) — is admin's.
 
 **Generator version 2 draws deviations from this set; version 3 adds the SMB dialect,
 version 4 the client-side symlink and special-file encodings, and version 6 the NFS
-version.** A round may change up to three
+version (version 9 adds 4.2 to it).** A round may change up to three
 of the options above whose effect is on the client's transport, caching, negotiated
 dialect or version, or the encoding in which it stores a symlink or special file — `cache`,
 `actimeo`, `nolease`, `nohandlecache`, `rsize`, `wsize`, `seal` for SMB, with `vers` from
@@ -382,9 +382,9 @@ reference and RFC 22 both refuse it. Not drawable:
   every `EACCES` coming from the server.
 - `sec`, `cifsacl`, `serverino`, `nosharesock`, `soft`: fixed by the fixture, the profile, or
   the inode and hung-server rules (§9.4, §9.5). NFS `sec` waits for Kerberos (v1.1). NFS
-  `vers` is drawn from generator 6 with 3 as the default and 4.0/4.1 as deviations; the
-  matrix value is the base version, and a generator 6 run requires `--vers 3` (an older
-  generator still runs on `--vers 4.x`).
+  `vers` is drawn from generator 6 with 3 as the default and 4.0/4.1 as deviations, and from
+  generator 9 also 4.2; the matrix value is the base version, and a generator 6+ run requires
+  `--vers 3` (an older generator still runs on `--vers 4.x`).
 - NFS `proto=udp`: DittoFS serves NFS and MOUNT over TCP only (RFC 21 §2.2), the reference
   runs with `--no-udp`, and many kernel clients disable NFS-over-UDP, so every UDP epoch
   would be not run. NFS `hard`: a hard mount to a dead server hangs unmount and teardown,
@@ -596,8 +596,7 @@ mount. The header, the parser and the minimiser all hold a plan to the same rule
 whose gate is absent is not a plan this version could have drawn.
 
 **Version 5** draws the same three operations for NFS without a mount gate: they reach the
-server directly on v3 (on v4 SYMLINK and MKNOD are made by CREATE, READLINK its own operation). The NFS protocol
-table covers v3, v4.0 and v4.1. NFS
+server directly on v3 (on v4 SYMLINK and MKNOD are made by CREATE, READLINK its own operation). Version 5 plans draw no NFS version (the default fixture is v3); version 6 draws v4.0/4.1 and version 9 adds v4.2. NFS
 has its own node-type domain, `fifo`, `sock`, `chr` and `blk`; `chr` and `blk` are drawn only as
 `admin`, with device number 0:0 (§6.10). SMB steps are unchanged from version 4, and versions
 1–4 keep their pinned plans; every NFS open is bounded from version 5's runner on, including
@@ -607,7 +606,7 @@ replays of older NFS plans (§7.1).
 default is not drawn, so plans carry 4.0 or 4.1). The
 fixture serves every version it can on each start, and a round remounts both sides at the
 version its effective set names; v4 epochs are selected by the plan, not by `fixture up
---vers`. A generator 6 run requires the `--vers 3` base so a plan without a drawn version
+--vers`. A generator 6+ run requires the `--vers 3` base so a plan without a drawn version
 cannot replay differently; generator 5 and earlier keep their plans and pins. SMB steps and option
 draws are unchanged from version 5; only the header's gen changes. A DittoFS v4 mount
 failure is graded not run (the NFS fixture cannot tell a refusal from liveness), so the
@@ -625,6 +624,22 @@ sweep and cleanup; a cell running a generator that draws squash pays two extra r
 those rounds (the current nightly stays on `--gen 5`). The knfsd export and
 the DittoFS share are switched together; the DittoFS side uses the fixture's `{squash}`
 helper.
+
+**Version 9** adds NFSv4.2 to the `vers` domain (`{V: "4.2", Since: 9}`) and draws the
+v4.2-only NFS operations `fallocate` 6, `setxattr` 3, `getxattr` 2, `listxattr` 2,
+`removexattr` 2 and `ficlone_range` 2 as `GatedOp`s (`Since: 9`, `Needs: vers == "4.2"`).
+`lseek` and `copy_file_range` stay fixed operations; on a v4.2 mount the client sends them as
+SEEK and COPY, and `pread` may use READ_PLUS. Where an epoch's effective options do not name
+vers=4.2, the drawn steps are version 8's and NFSv3 plans are unchanged; SMB steps and
+options are unchanged apart from the header's gen. Adding the 4.2 value can move an epoch
+among 4.0, 4.1 and 4.2, but only a 4.2 epoch draws the new operations. On the DittoFS cell a
+v4.2 round that draws the ALLOCATE modes (0 or ZERO_RANGE), a successful
+`ficlone_range`, or a `setxattr` too large for the ext4 reference can end early at the known
+`fallocate:errno:allocate`, `ficlone_range:errno:noreflink` or `setxattr:errno:enospc`
+divergence; that is §9.1's round-ending rule. Tree setup fsyncs each file's content before
+setting its fixed time, adding one fsync per non-empty tree file to every round. Because the client may disable an operation on
+the mount after a NOTSUPP, an epoch's later rounds can answer differently from a single
+replayed round.
 
 ### 5.2 Shape
 
@@ -959,7 +974,7 @@ releases the slot's byte-range locks, which later steps observe.
 | `setsparse(path, on)` | **admin only**; `ioctl(CIFS_QUERY_INFO)` with `PASSTHRU_FSCTL`, `FSCTL_SET_SPARSE`; `true`, `false` | — |
 | `fsync(slot)`, `fdatasync(slot)` | | — |
 | `copy_file_range(slot_in, off_in, slot_out, off_out, len)` | both slots of the step's user; §6.4 ×3 | bytes copied (server-side copy, `FSCTL_SRV_COPYCHUNK_WRITE`) |
-| `ficlone_range(slot_in, off_in, slot_out, off_out, len)` | as above; `ioctl(FICLONERANGE)` | — (`FSCTL_DUPLICATE_EXTENTS_TO_FILE`, unsupported on ext4: equal errors are the test) |
+| `ficlone_range(slot_in, off_in, slot_out, off_out, len)` | as above; `ioctl(FICLONERANGE)` | — (`FSCTL_DUPLICATE_EXTENTS_TO_FILE`, unsupported on ext4: equal errors are the test; on NFSv4.2 the reference's EOPNOTSUPP or unaligned EINVAL against DittoFS's CLONE is the `ficlone_range:errno:noreflink` known class) |
 
 `SEEK_SET` and `SEEK_CUR` are not drawn: the client answers them without a request.
 
@@ -1024,6 +1039,11 @@ refused. For NFS they are drawn from generator version 5 with no mount gate, sin
 READLINK and MKNOD reach the server directly; `nosymfollow` means only the link itself is
 operated on (`lstat`, `readlink`, `link`, `rename`, `unlink`), never its target through the
 client. `RENAME_EXCHANGE` is still not drawn: the client refuses it.
+
+`fallocate`, `setxattr`, `getxattr`, `listxattr`, `removexattr` and `ficlone_range` are drawn
+for NFS from generator version 9 only when the effective mount options name `vers=4.2`: the
+client rejects them before reaching the server on older versions. READ_PLUS is not
+plan-controllable, so it is not a drawn operation.
 
 Gating the link operations on `mfsymlinks` means the server sees the XSym file, not a native
 `IO_REPARSE_TAG_SYMLINK` request (RFC 22 §12.4). That reparse path has no coverage from this
@@ -1168,8 +1188,10 @@ In the `posix` profile `chmod` and `chown` take 2 and 1 within the attribute gro
 
 From generator 4 an SMB round whose mount carries `mfsymlinks=yes` also draws `symlink` 5 and
 `readlink` 3; one whose mount carries `sfu=yes` also draws `mknod` 4. From generator 5 an NFS
-round draws all three with the same weights, with no mount gate. They are appended to the
-table rather than folded into a group, so the fixed operations keep their relative weights.
+round draws all three with the same weights, with no mount gate. From generator 9 an NFS
+round whose effective version is 4.2 also draws `fallocate` 6, `setxattr` 3, `getxattr` 2,
+`listxattr` 2, `removexattr` 2 and `ficlone_range` 2. They are appended to the table rather
+than folded into a group, so the fixed operations keep their relative weights.
 
 ## 8. The ACL generator
 
@@ -1369,7 +1391,9 @@ step that times out on both sides is agreement, like any equal errno, and the ro
   server's default descriptor for a new directory would decide every inheritance test, and the
   two defaults differ by design.
 - Then admin builds the plan's tree (§6.3) on both sides, one object at a time, the reference
-  first: each directory, each file with its content, the wide directory's fillers in steps of
+  first: each directory, each file with its content (fsynced before its fixed times are set,
+  so a delayed writeback cannot move the mtime afterwards; this adds one fsync per non-empty
+  tree file to every round, including generators 1-8 and SMB), the wide directory's fillers in steps of
   100. Then it sets each object's access and modification time to `1500000000.1234567 + 1000·k`
   seconds and its creation time to `1400000000 + 1000·k`, the `k`-th object first from the
   deepest, so no later creation moves a time already set. These are steps like the plan's,
@@ -1468,8 +1492,8 @@ under the same rule.
 
 ```
 fsfuzz fixture up --proto smb --dut ref [--auth ntlm|krb5] [--profile sd|posix]   # §3, state in /var/tmp/fsfuzz
-fsfuzz fixture up --proto nfs --vers 3|4.0|4.1 --dut ref                          # §3, state in /var/tmp/fsfuzz-nfs; gen 6+ needs --vers 3
-fsfuzz run   --proto smb --from 1 --count 500 [--gen 6] [--minimise=false] [--stop] [--junit FILE]
+fsfuzz fixture up --proto nfs --vers 3|4.0|4.1|4.2 --dut ref                      # §3, state in /var/tmp/fsfuzz-nfs; gen 6+ needs --vers 3
+fsfuzz run   --proto smb --from 1 --count 500 [--gen 9] [--minimise=false] [--stop] [--junit FILE]
 fsfuzz run   --proto smb --plan FILE              # one plan, e.g. a minimised one or a corpus entry
 fsfuzz plan  --round 4242 [--gen 1]   # print, don't run
 fsfuzz fixture down --proto smb|nfs
@@ -1522,6 +1546,12 @@ are gone is not used to stop a running server.
 
   Errnos (`<op>:errno:<ref>/<dut>`) and times (`<op>:mtime:<ref>/<dut>` as §9.4 relates
   them) are already narrow; an invalid FILETIME is signed `<op>:ftbtime:invalid:<side>` (§9.4).
+  Three NFSv4.2 errno classes name a specific by-design or reference limitation instead of
+  the two errno names: `fallocate:errno:allocate` (DittoFS refuses ALLOCATE sent by modes 0
+  or ZERO_RANGE with `NFS4ERR_NOTSUPP`, RFC 21 §9.3), `ficlone_range:errno:noreflink` (the
+  reference export cannot reflink or rejects unaligned CLONE ranges while DittoFS serves
+  CLONE) and `setxattr:errno:enospc` (the ext4 reference cannot hold
+  the larger generated xattr values).
   The class costs the minimiser nothing it should keep: a shrink that changes it reproduces
   another situation, which §11.2 records as a lead.
 - `test/fsfuzz/corpus/*.plan` holds minimised plans. A plan enters the corpus when the bug it
@@ -1561,8 +1591,9 @@ knfsd with itself on a block sized from hosted measurements; the DittoFS cell co
 DittoFS share with the knfsd reference on a block sized from hosted-runner samples; it
 starts non-blocking and stops at the first untriaged divergence; the observed directory-size
 and flock divergences are handled by the comparer and `known-nfs.yaml`. Both NFS
-cells stay on `--gen 5` until a generator 6 timing run fits the nightly budget, after which the
-v4 epochs drawn by generator 6 are added. New divergences are triaged under #8090.
+cells stay on `--gen 5` until a timing run fits the nightly budget, after which the v4 epochs
+drawn by the generator are added (generator 9 also draws v4.2, so its timing run is the one
+that adds v4.2). New divergences are triaged under #8090.
 
 At the end of a `run`, a mount-option coverage table is written to
 `{reports}/mount-options.txt` and its path is printed: for every option and value the run's
@@ -1615,7 +1646,7 @@ Each row has n=272-273 same-set rounds and n=27 first-after-change/remount sampl
 The remount term is small enough that `MountEpoch = 10` remains the choice for generators
 2 through 6; no new generator is needed. The NFSv3 same-set p90 of 12.1 s is much larger
 than its median, so the nightly NFS block sizing is worth re-checking separately; a
-generator 6 NFS timing run is still pending before its v4 epochs join the nightly.
+generator 9 NFS timing run is still pending before its v4/v4.2 epochs join the nightly.
 
 
 ### 12.4 Opening an issue for a divergence

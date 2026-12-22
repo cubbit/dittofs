@@ -291,6 +291,9 @@ func (t Tree) SetupSteps(proto string) []SetupStep {
 		add(k, "open", "admin.tree", "path", o.Path, "flags", "O_WRONLY|O_CREAT|O_EXCL", "mode", "0644")
 		if o.Len != "0" && o.Len != "" {
 			add(k, "pwrite", "", "slot", "admin.tree", "off", "0", "len", o.Len, "data", o.Data)
+			// Flush the write before utimensat sets the fixed mtime: a
+			// delayed writeback after that would advance it on one side only.
+			add(k, "fsync", "", "slot", "admin.tree")
 		}
 		add(k, "close", "", "slot", "admin.tree")
 	}

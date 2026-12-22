@@ -10,6 +10,7 @@ import (
 	"math"
 	pathpkg "path"
 	"slices"
+	"strconv"
 	"strings"
 
 	"golang.org/x/sys/unix"
@@ -30,11 +31,13 @@ type Divergence struct {
 // relative comparisons need (DESIGN.md §9.4).
 type comparer struct {
 	profile    string
-	ownerBits  bool // compare uid, gid and permissions
-	cached     bool // the drawn mount options let the client cache attributes
-	fold       bool // names compare without case (SMB; NFS exports ext4, case-sensitive)
-	noFollow   bool // the mount carries nosymfollow (NFS): no path resolution follows a link
-	nfs        bool // NFS leaves a directory's size to the server's allocation
+	proto      string
+	vers       string // NFS effective vers (default "3"); empty for other protocols
+	ownerBits  bool   // compare uid, gid and permissions
+	cached     bool   // the drawn mount options let the client cache attributes
+	fold       bool   // names compare without case (SMB; NFS exports ext4, case-sensitive)
+	noFollow   bool   // the mount carries nosymfollow (NFS): no path resolution follows a link
+	nfs        bool   // NFS leaves a directory's size to the server's allocation
 	res        *sd.Resolver
 	prev       [2]map[string]int64  // side -> "path|field" -> last value, in 100 ns units
 	ino        [2]map[string]uint64 // side -> path -> inode
@@ -49,6 +52,7 @@ type comparer struct {
 func newComparer(proto, profile string, res *sd.Resolver, opts ...map[string]string) *comparer {
 	c := &comparer{
 		profile:    profile,
+		proto:      proto,
 		ownerBits:  proto == "nfs" || profile == "posix",
 		fold:       proto != "nfs",
 		noFollow:   proto == "nfs",
@@ -63,9 +67,14 @@ func newComparer(proto, profile string, res *sd.Resolver, opts ...map[string]str
 		symlink:    map[string]string{},
 		symlinkRaw: map[string]string{},
 	}
-	if len(opts) > 0 {
-		if pr, err := ProtocolFor(proto); err == nil {
-			c.cached = pr.CachesAttributes(opts[0])
+	if pr, err := ProtocolFor(proto); err == nil {
+		var drawn map[string]string
+		if len(opts) > 0 {
+			drawn = opts[0]
+			c.cached = pr.CachesAttributes(drawn)
+		}
+		if proto == "nfs" {
+			c.vers = pr.Effective(drawn)["vers"]
 		}
 	}
 	return c
@@ -679,6 +688,14 @@ func (c *comparer) compare(s Step, ref, dut Reply) (*Divergence, []string) {
 		case dut.Errno:
 			d.Sig = s.Op + ":timeout:" + SideDut
 		}
+		switch {
+		case c.allocateUnsupported(s, ref, dut):
+			d.Sig = s.Op + ":errno:allocate"
+		case c.cloneUnsupported(s, ref, dut):
+			d.Sig = s.Op + ":errno:noreflink"
+		case c.setxattrTooBig(s, ref, dut):
+			d.Sig = s.Op + ":errno:enospc"
+		}
 		return d, nil
 	}
 	if ref.Errno != 0 {
@@ -822,13 +839,79 @@ func (c *comparer) compare(s Step, ref, dut Reply) (*Divergence, []string) {
 	return nil, notes
 }
 
+// allocateUnsupported reports a v4.2 ALLOCATE answered EOPNOTSUPP by DittoFS
+// while the reference succeeded: RFC 21 §9.3 has DittoFS answer ALLOCATE with
+// NFS4ERR_NOTSUPP. ZERO_RANGE is included because the client sends it as a
+// DEALLOCATE followed by ALLOCATE; DEALLOCATE itself is exercised by
+// PUNCH_HOLE, which stays unclassed.
+func (c *comparer) allocateUnsupported(s Step, ref, dut Reply) bool {
+	if c.proto != "nfs" || c.vers != "4.2" || s.Op != "fallocate" {
+		return false
+	}
+	switch s.Args["mode"] {
+	case "0", "ZERO_RANGE":
+	default:
+		return false
+	}
+	return ref.Errno == 0 && dut.Errno == int(unix.EOPNOTSUPP)
+}
+
+// cloneUnsupported reports a v4.2 CLONE the reference refused while DittoFS
+// served it: a reference export on a filesystem without reflink (ext4, for
+// example) answers EOPNOTSUPP, and the client's alignment check returns
+// EINVAL when DittoFS accepts a clone ext4 refuses as unaligned.
+func (c *comparer) cloneUnsupported(s Step, ref, dut Reply) bool {
+	if c.proto != "nfs" || c.vers != "4.2" || s.Op != "ficlone_range" {
+		return false
+	}
+	if ref.Errno == int(unix.EOPNOTSUPP) && (dut.Errno == 0 || dut.Errno == int(unix.EINVAL)) {
+		return true
+	}
+	return ref.Errno == int(unix.EINVAL) && dut.Errno == 0 && c.cloneUnaligned(s)
+}
+
+// ext4Block is the alignment ext4's reflink range requires; a clone whose
+// offset, destination or length is not a multiple is refused by knfsd.
+const ext4Block = 4096
+
+func (c *comparer) cloneUnaligned(s Step) bool {
+	for _, k := range []string{"off", "off2", "len"} {
+		n, err := EvalSize(s.Args[k])
+		if err != nil {
+			return false
+		}
+		if n%ext4Block != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// setxattrTooBig reports a v4.2 SETXATTR of a 4096- or 65000-byte value that
+// the ext4 reference refused with ENOSPC while DittoFS stored it.
+func (c *comparer) setxattrTooBig(s Step, ref, dut Reply) bool {
+	if c.proto != "nfs" || c.vers != "4.2" || s.Op != "setxattr" {
+		return false
+	}
+	if ref.Errno != int(unix.ENOSPC) || dut.Errno != 0 {
+		return false
+	}
+	v := s.Args["value"]
+	i := strings.LastIndexByte(v, ':')
+	if i < 0 {
+		return false
+	}
+	n, err := strconv.Atoi(v[i+1:])
+	return err == nil && n >= 4096
+}
+
 // seekDataNote returns the note for a SEEK_DATA answered ENXIO on one side
 // and with an offset on the other, the same allocation difference as two
-// different offsets (DESIGN.md §9.4): Samba reports ext4's allocation, where
-// written zeros are data, DittoFS reports an all-zero cluster as a hole, and
-// the client turns a sparse file's empty allocated range into ENXIO. SEEK_HOLE
-// is not excused: its ENXIO means an offset at or past the size, which both
-// sides agree on.
+// different offsets (DESIGN.md §9.4): each server reports its own allocation,
+// where written zeros can be data on one side and a hole on the other, and
+// the client turns an empty allocated range into ENXIO. SEEK_HOLE is not
+// excused: its ENXIO means an offset at or past the size, which both sides
+// agree on.
 func seekDataNote(s Step, ref, dut Reply) string {
 	if s.Op != "lseek" || s.Args["whence"] != "SEEK_DATA" {
 		return ""

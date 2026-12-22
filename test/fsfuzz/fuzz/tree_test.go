@@ -439,3 +439,26 @@ func TestNFSSetupSkipsBtime(t *testing.T) {
 		t.Fatal("SMB tree setup lost setbtime")
 	}
 }
+
+// A tree file's content is fsynced before utimensat fixes its times, so a
+// delayed writeback cannot advance the mtime afterwards on one side only.
+func TestTreeSetupFsyncsContentBeforeUtimensat(t *testing.T) {
+	tree := Tree{{Path: "f0", Len: "1", Data: "zero"}}
+	steps := tree.SetupSteps("nfs")
+	pwrite, fsync, utimensat := -1, -1, -1
+	for i, ts := range steps {
+		switch ts.Step.Op {
+		case "pwrite":
+			pwrite = i
+		case "fsync":
+			fsync = i
+		case "utimensat":
+			if utimensat < 0 {
+				utimensat = i
+			}
+		}
+	}
+	if pwrite < 0 || fsync <= pwrite || utimensat <= fsync {
+		t.Fatalf("pwrite %d, fsync %d, utimensat %d: want pwrite < fsync < utimensat", pwrite, fsync, utimensat)
+	}
+}

@@ -21,8 +21,9 @@ func narrowProtocol(t *testing.T) {
 	t.Cleanup(func() { delete(Protocols, "narrow") })
 }
 
-// An NFS plan draws only what the Linux NFS client can express: no ACE edit,
-// DOS attribute or NFSv4.2-only operation, and one of the NFS roots.
+// An NFS plan draws only what the Linux NFS client can express: no ACE edit
+// or DOS attribute, v4.2-only operations only under vers=4.2, and one of the
+// NFS roots.
 func TestNFSPlansDrawOnlyNFSOps(t *testing.T) {
 	for gen := 1; gen <= LatestGen; gen++ {
 		for round := uint64(1); round <= 500; round++ {
@@ -48,8 +49,7 @@ func TestNFSPlansDrawOnlyNFSOps(t *testing.T) {
 var smbOnlyOps = map[string]bool{
 	"getacl": true, "setacl": true, "setowner": true, "aceadd": true, "acedel": true,
 	"aceedit": true, "getdosattr": true, "setdosattr": true, "getbtime": true,
-	"setbtime": true, "setsparse": true, "fallocate": true, "ficlone_range": true,
-	"getxattr": true, "setxattr": true, "removexattr": true, "listxattr": true,
+	"setbtime": true, "setsparse": true,
 }
 
 func TestParseRefusesOpOutsideProtocol(t *testing.T) {
@@ -87,6 +87,10 @@ func TestParseRefusesUngatedOp(t *testing.T) {
 		{"nfs gen 5 mknod chr as alice", "# fsfuzz plan proto=nfs gen=5 round=1 root=open", "01 alice mknod f0 0644 type=chr", false},
 		{"nfs gen 5 mknod chr as admin", "# fsfuzz plan proto=nfs gen=5 round=1 root=open", "01 admin mknod f0 0644 type=chr", true},
 		{"nfs gen 5 mknod blk as admin", "# fsfuzz plan proto=nfs gen=5 round=1 root=open", "01 admin mknod f0 0644 type=blk", true},
+		{"nfs gen 9 setxattr without 4.2", "# fsfuzz plan proto=nfs gen=9 round=1 root=open", "01 alice setxattr f0 name=user.a value=seq:1 flags=0", false},
+		{"nfs gen 9 setxattr with 4.1", "# fsfuzz plan proto=nfs gen=9 round=1 root=open mount-options=vers=4.1", "01 alice setxattr f0 name=user.a value=seq:1 flags=0", false},
+		{"nfs gen 9 setxattr with 4.2", "# fsfuzz plan proto=nfs gen=9 round=1 root=open mount-options=vers=4.2", "01 alice setxattr f0 name=user.a value=seq:1 flags=0", true},
+		{"nfs gen 6 setxattr with 4.2", "# fsfuzz plan proto=nfs gen=6 round=1 root=open mount-options=vers=4.2", "01 alice setxattr f0 name=user.a value=seq:1 flags=0", false},
 		{"empty target", "# fsfuzz plan gen=4 round=1 root=open mount-options=mfsymlinks=yes", "01 alice symlink f0 target=", false},
 		{"overlong target", "# fsfuzz plan gen=4 round=1 root=open mount-options=mfsymlinks=yes", "01 alice symlink f0 target=" + strings.Repeat("x", maxSymlinkTarget+1), false},
 	} {
@@ -133,6 +137,29 @@ func TestResolveRefusesGatedOpWithoutOption(t *testing.T) {
 		if _, err := r.resolve(1, "r1", SideRef, 1, s); err == nil {
 			t.Errorf("%s resolved without its option, want it refused", s.Op)
 		}
+	}
+}
+
+// An NFSv4.2 gated operation is refused unless the effective mount options
+// name vers=4.2, including the fixture's base version when the plan drew none.
+func TestResolveNFSV42Gate(t *testing.T) {
+	step := Step{User: "alice", Op: "setxattr", Args: map[string]string{
+		"path": "f0", "name": "user.a", "value": "seq:1", "flags": "0",
+	}}
+	no := &Runner{env: Env{Proto: "nfs", Vers: "4.1", RefRoot: t.TempDir(), DutRoot: t.TempDir()}, resolver: testResolver()}
+	if _, err := no.resolve(1, "r1", SideRef, 1, step); err == nil {
+		t.Error("setxattr resolved on a 4.1 fixture without vers=4.2")
+	}
+	// Generated gen 6+ runs require a --vers 3 base, so this covers the
+	// resolve gate with a base-filled version for a manually built plan.
+	base := &Runner{env: Env{Proto: "nfs", Vers: "4.2", RefRoot: t.TempDir(), DutRoot: t.TempDir()}, resolver: testResolver()}
+	if _, err := base.resolve(1, "r1", SideRef, 1, step); err != nil {
+		t.Errorf("setxattr on a 4.2 base fixture: %v", err)
+	}
+	mounted := &Runner{env: Env{Proto: "nfs", Vers: "3", RefRoot: t.TempDir(), DutRoot: t.TempDir()}, resolver: testResolver()}
+	mounted.mount.done(map[string]string{"vers": "4.2"})
+	if _, err := mounted.resolve(1, "r1", SideRef, 1, step); err != nil {
+		t.Errorf("setxattr with vers=4.2 mounted: %v", err)
 	}
 }
 
@@ -337,12 +364,12 @@ func TestNFSVersDomainAndEffectiveOn(t *testing.T) {
 	if o == nil || o.Default != "3" || o.Since != 6 {
 		t.Fatalf("vers option %+v, want Default 3 Since 6", o)
 	}
-	for _, v := range []string{"3", "4.0", "4.1"} {
+	for _, v := range []string{"3", "4.0", "4.1", "4.2"} {
 		if !pr.HasMountValue("vers", v) {
 			t.Errorf("vers=%s is not in the domain", v)
 		}
 	}
-	for _, v := range []string{"2", "4", "4.2", "5", ""} {
+	for _, v := range []string{"2", "4", "4.3", "5", ""} {
 		if pr.HasMountValue("vers", v) {
 			t.Errorf("vers=%q should not be in the domain", v)
 		}
@@ -353,7 +380,10 @@ func TestNFSVersDomainAndEffectiveOn(t *testing.T) {
 	if got := pr.EffectiveOn(map[string]string{"vers": "4.1"}, map[string]string{"vers": "4.0"})["vers"]; got != "4.0" {
 		t.Errorf("drawn vers did not win: %q, want 4.0", got)
 	}
-	if got := pr.EffectiveOn(map[string]string{"vers": "4.2"}, nil)["vers"]; got != "3" {
+	if got := pr.EffectiveOn(map[string]string{"vers": "4.2"}, nil)["vers"]; got != "4.2" {
+		t.Errorf("base 4.2: effective vers %q, want 4.2", got)
+	}
+	if got := pr.EffectiveOn(map[string]string{"vers": "9"}, nil)["vers"]; got != "3" {
 		t.Errorf("base outside the domain took effect: %q, want the default 3", got)
 	}
 	smb, _ := ProtocolFor("smb")

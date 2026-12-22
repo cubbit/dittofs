@@ -75,7 +75,7 @@ func (c UserCred) validate(name string, allowRoot bool) error {
 type Env struct {
 	Proto     string              `json:"proto"`                // smb | nfs
 	Dut       string              `json:"dut"`                  // dfs | ref
-	Vers      string              `json:"vers,omitempty"`       // nfs: 3, 4.0 or 4.1
+	Vers      string              `json:"vers,omitempty"`       // nfs: 3, 4.0, 4.1 or 4.2
 	Server    string              `json:"server,omitempty"`     // nfs --dut dfs: export's server
 	Port      string              `json:"port,omitempty"`       // nfs --dut dfs: its port
 	Export    string              `json:"export,omitempty"`     // nfs --dut dfs: its export path
@@ -548,7 +548,7 @@ func (r *Runner) resolveStep(round uint64, dir, side string, n int, s Step, tree
 	if !tree && !pr.Can(s.Op) {
 		return nil, fmt.Errorf("protocol %s expresses no %s", proto, s.Op)
 	}
-	if g := pr.Gated(s.Op); !tree && g != nil && g.Needs != nil && !g.Needs(pr.Effective(r.mountedOpts())) {
+	if g := pr.Gated(s.Op); !tree && g != nil && g.Needs != nil && !g.Needs(r.effectiveOptions(r.mountedOpts())) {
 		return nil, fmt.Errorf("%s needs the mount option that carries it", s.Op)
 	}
 	req := &Request{Step: n, Side: side, Op: s.Op, Seed: round}
@@ -930,7 +930,7 @@ func (r *Runner) Run(p *Plan) *Result {
 		res.Err = err
 		return res
 	}
-	cmp := newComparer(r.env.Proto, r.env.Profile, r.resolver, p.MountOptions)
+	cmp := newComparer(r.env.Proto, r.env.Profile, r.resolver, r.effectiveOptions(p.MountOptions))
 	// The tree is built as admin steps, compared like plan steps: a server
 	// that cannot build it the same way diverges at a step numbered T.
 	for _, ts := range p.Tree.SetupSteps(r.env.Proto) {
