@@ -319,7 +319,7 @@ func fitting(tx kv.Txn, bc BlockCommit, b Budget, named bool, carried map[entity
 }
 
 // fileCost bounds the keys commitFile writes for fc: the fence, NewRef per
-// part of each ref a removal leaves visible, and per existing ref a part
+// part of each ref a removal leaves visible, at least one, and per existing ref a part
 // overlaps what replaceRefs does to it. A cut writes the chunk record,
 // deletes the ref, keeps each visible piece outside the part, and retires
 // the chunk's block when it keeps none; a ref left in place splits the new
@@ -329,10 +329,12 @@ func fitting(tx kv.Txn, bc BlockCommit, b Budget, named bool, carried map[entity
 // limit; a released file writes none.
 //
 // ponytail: a plan from Covering sees refs under a newer overwrite as one
-// span and charges one Replaced, while each is a cut here, so a file with
-// more such refs than K holds is left out on every pass. Have the lookup
-// report the refs under a span, and the plan charge each, before the
-// engine plans from it.
+// span and charges one Replaced, while each is a cut here, and each cut
+// keeping nothing is charged a retirement even when their chunks share one
+// block, so a file with more such refs than K holds, about 40 at Badger's,
+// is left out on every pass. Have the lookup report the refs under a span,
+// and the plan charge each, before the engine plans from it; charge one
+// retirement per block when such files are seen held back.
 func fileCost(tx kv.Txn, fc FileCommit, b Budget, limit int) (int, error) {
 	if _, live, err := get(tx, fileKey(fc.Share, fc.File)); err != nil || !live {
 		return 0, err

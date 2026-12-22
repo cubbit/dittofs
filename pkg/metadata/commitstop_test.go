@@ -343,7 +343,7 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 		setup func(g *cfix) (entity.FileID, []ChunkAt, []FileCommit)
 	}{
 		// A cut is charged its own keys, not Replaced: 31 refs of 4 KiB under
-		// one 124 KiB overwrite, which a plan from Covering sees as one ref,
+		// one 124 KiB overwrite, which Covering shows as one uncarved span,
 		// are 31 cuts keeping nothing, each its ref, reverse key, chunk record
 		// and block retired. The block 3, the fence 1, the new ref 4, and 31
 		// cuts of 5 make 163; at Replaced, 7 a cut, 225, past Badger's K of
