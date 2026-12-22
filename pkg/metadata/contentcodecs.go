@@ -162,7 +162,8 @@ func decodeRemoval(version entity.JournalVersion, b []byte) (entity.Removal, err
 		return m, fileRecord(err)
 	}
 	// No writer records an extent below zero or one ending before it starts,
-	// a kind it does not name, or a clone's spec on any kind but a clone's.
+	// a kind it does not name, a clone's spec on any kind but a clone's, or a
+	// clone without its spec.
 	switch {
 	case start < 0 || end < start:
 		return entity.Removal{}, fileRecord(fmt.Errorf("%w: removal extent [%d, %d)", errMalformed, start, end))
