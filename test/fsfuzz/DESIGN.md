@@ -1559,8 +1559,8 @@ base cell stays not run, and off the workflow's schedule, until the node serves 
 cells `fs-fuzz/knfsd` and `fs-fuzz/nfs` run random blocks. The reference control compares
 knfsd with itself on a block sized from hosted measurements; the DittoFS cell compares a
 DittoFS share with the knfsd reference on a block sized from hosted-runner samples; it
-starts non-blocking and stops at the first untriaged divergence; the observed directory-size,
-symlink-size and flock divergences are handled by the comparer and `known-nfs.yaml`. Both NFS
+starts non-blocking and stops at the first untriaged divergence; the observed directory-size
+and flock divergences are handled by the comparer and `known-nfs.yaml`. Both NFS
 cells stay on `--gen 5` until a generator 6 timing run fits the nightly budget, after which the
 v4 epochs drawn by generator 6 are added. New divergences are triaged under #8090.
 
