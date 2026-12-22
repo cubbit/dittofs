@@ -779,7 +779,8 @@ type Provider interface {
 	// any open chain, waits for every open pin that holds it, then checks the
 	// census, all under one fence, and erases every copy (§5.3). A master
 	// key or export key that a retained export names is ErrMaterialInUse.
-	// It lands with its first caller (§5.3).
+	// Removing an already destroyed material returns nil, so a retry after a
+	// crash is safe. It lands with its first caller (§5.3).
 	Remove(ctx context.Context, id MaterialID) error
 }
 

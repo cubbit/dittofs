@@ -989,9 +989,10 @@ its own, the first two below:
   machine password or the signing key, and deleted when it passes;
 - a remote store is deleted only when no namespace names it; a namespace only
   when no share names it and RFC 9 §7.6's drain gate passes — `DeleteNamespace`
-  runs the gate in its own transaction, refusing while a parked ref, use record,
-  backup record or non-empty folder record still names the namespace — after
-  which GC drains it — collecting a held namespace, forgetting any other ([RFC 9 §7.6](rfc-9-gc.md#7.6%20A%20namespace%20no%20share%20names%20is%20drained)) — and the
+  runs the gate in its own transaction, refusing `409 namespace_in_use`, naming
+  what still holds it, when the gate does not pass; an existing `NS‖ns‖drain`
+  is left unchanged and the call succeeds — after which GC drains it — collecting
+  a held namespace, forgetting any other ([RFC 9 §7.6](rfc-9-gc.md#7.6%20A%20namespace%20no%20share%20names%20is%20drained)) — and the
   namespace's status shows the drain. A namespace with no claim record created
   before the claim gate (a v1.0 namespace) is not upgraded: the node refuses
   start, naming v1.0→v1.1 upgrades unsupported, rather than attaching its shares
@@ -1718,7 +1719,7 @@ An error is an `application/problem+json` body (RFC 9457) with these fields:
 name, and the API adds only its own: `unauthenticated`, `forbidden`,
 `generation_mismatch`, `precondition_required`, `idempotency_mismatch`,
 `managed`, `operation_running`, `not_cancellable`, `last_admin`, `not_a_copy`,
-`joined`, `not_joined`, `password_change_required`, `throttled`, `starting`, `unavailable`. One component
+`joined`, `not_joined`, `namespace_in_use`, `password_change_required`, `throttled`, `starting`, `unavailable`. One component
 error is answered by the API's own code instead of its name: a failed sign-in,
 RFC 18's `ErrLogonFailure`, is `401` `unauthenticated`, so a refused credential
 reads as any other missing or refused token and the body tells no failure
@@ -1732,7 +1733,7 @@ status, and a test proves it total (§12):
 | `401` | no valid token; a failed sign-in (`ErrLogonFailure`) |
 | `403` | the role does not permit the call; a token that may only change its password |
 | `404` | no such resource, or one the caller may not know exists |
-| `409` | the resource's state refuses it: `ErrStale`, `ErrLocked`, `ErrMoving`, `ErrDelay`, a bound setting, a managed record, an operation running, the last admin, a namespace that is not a copy, a joined installation (`joined`), an installation not joined (`not_joined`) |
+| `409` | the resource's state refuses it: `ErrStale`, `ErrLocked`, `ErrMoving`, `ErrDelay`, a bound setting, a managed record, an operation running, the last admin, a namespace that is not a copy, a joined installation (`joined`), an installation not joined (`not_joined`), a namespace whose drain gate does not pass (`namespace_in_use`) |
 | `412`, `428` | §4.4 and §4.5 |
 | `422` | an idempotency key reused with another request |
 | `429` | sign-in throttled (§5.3), code `throttled`, so `api_sign_ins_total` counts it as that result |

@@ -1280,7 +1280,8 @@ finds the last shard done. One transaction over 10⁵ per-child shards would rea
    writes the drain mark in step 6's last transaction; `DeleteNamespace` runs
    the same check in its own transaction. The drain then runs
    RFC 9 §7.6 as written there: steps 1–3 for a namespace this installation
-   holds, `Forget` for any other.
+   holds, and `Forget` for any other by the node that wrote the mark (on
+   restart, any node finding the mark).
 
 > decision: removal frees the name at once and the space later. A client sees the share
 > gone at the first commit. The bytes stay in the bucket until GC has deleted
@@ -1583,8 +1584,8 @@ type ControlPlane interface {
 	DeleteNetgroup(ctx context.Context, name string, expect uint64) error // rules naming it are not rewritten and fail closed (Netgroup)
 	Namespaces(ctx context.Context, after NamespaceID) iter.Seq2[Namespace, error]
 	Namespace(ctx context.Context, id NamespaceID) (Namespace, bool, error) // one namespace's read by ID
-	PutNamespace(ctx context.Context, n Namespace, expect uint64) (uint64, error) // writes NS‖ns‖info and its NSR‖store‖ns key in one transaction and returns the generation written; a namespace naming no remote store is ErrInvalid; a bound field changed while content exists is refused (RFC 13 §5.1). Known narrowing: the store refuses any change to an existing namespace's store or bound fields, content or not, since nothing in its transaction reads whether content exists; an empty namespace no share names is deleted and created again instead (a decision: marker at the code)
-	DeleteNamespace(ctx context.Context, id NamespaceID, expect uint64) error // refused while a share's Namespaces names it or RFC 9 §7.6's drain gate still finds a parked ref, use record, backup record or non-empty folder record naming it; otherwise runs the gate in its own transaction and, when it passes, writes NS‖ns‖drain and keeps the record and its NSR key until RFC 9 §7.6 step 3 deletes them
+	PutNamespace(ctx context.Context, n Namespace, expect uint64) (uint64, error) // writes NS‖ns‖info and its NSR‖store‖ns key in one transaction and returns the generation written; a namespace naming no remote store is ErrInvalid; a bound field changed while content exists is refused (RFC 13 §5.1). Known narrowing: the store refuses any change to an existing namespace's store or bound fields, content or not, since nothing in its transaction reads whether content exists; an empty namespace no share names is deleted and created again once its drain has deleted the record (RFC 9 §7.6 step 3) instead (a decision: marker at the code)
+	DeleteNamespace(ctx context.Context, id NamespaceID, expect uint64) error // refused while a share's Namespaces names it or, when no NS‖ns‖drain exists, RFC 9 §7.6's drain gate does not pass; otherwise runs the gate in its own transaction, writes NS‖ns‖drain only when it passes or leaves an existing mark unchanged, and keeps the record and its NSR key until RFC 9 §7.6 step 3 deletes them
 	Snapshots(ctx context.Context, share ShareID) iter.Seq2[Snapshot, error]
 	Settings(ctx context.Context, scope SettingScope) iter.Seq2[Setting, error]
 	PutSetting(ctx context.Context, s Setting, expect uint64) error
