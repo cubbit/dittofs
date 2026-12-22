@@ -108,9 +108,8 @@ func awaitDeviceFull(t *testing.T, want bool, p *segment.Pool) {
 }
 
 // awaitPassRan fails t unless the pool's refill has no kick queued and no pass
-// running within poolWait, then yields a few more times: the kick queued
-// behind the check lets the pass run once more before the wait ends. A pass
-// that makes nothing moves no counter, so this is the only sign it ran.
+// running within poolWait. A pass that makes nothing moves no counter, so this
+// is the only sign it ran.
 func awaitPassRan(t *testing.T, p *segment.Pool) {
 	t.Helper()
 
@@ -119,10 +118,6 @@ func awaitPassRan(t *testing.T, p *segment.Pool) {
 	})
 	if !settled {
 		t.Fatalf("the pool still owes a pass after %v: a kick is queued or a pass is running", poolWait)
-	}
-
-	for range 16 {
-		runtime.Gosched()
 	}
 }
 
@@ -2087,13 +2082,7 @@ func TestPoolReadOnlyMakesNoSpare(t *testing.T) {
 	// then a kick runs a pass over the read-only full pool. A check asked
 	// before the class choice would be asked once per kick whatever the
 	// pool's fill.
-	//
-	// The first yields below are a settle delay, not a window for something
-	// not to happen: they only give the fill's last pass time to end before
-	// the count is read. The second yields are the absence window.
-	for range poolAttempts {
-		runtime.Gosched()
-	}
+	awaitPassRan(t, p)
 	before := ro.count()
 	ro.set(true)
 	p.Kick()
@@ -2668,9 +2657,9 @@ func TestPoolHoldTakenStandsInTheHeadroom(t *testing.T) {
 		p.Start()
 		defer p.Stop()
 
-		// A timed wait ends the pass's run, for the pass may make nothing and
-		// so move no counter: it has run once its kick drained and a yield
-		// had it, and a spare made over the held take would show in the
+		// The wait is for the pass's end, for the pass may make nothing and
+		// so move no counter: it has run once no kick is queued and no pass
+		// is running, and a spare made over the held take would show in the
 		// counters or the creates either side of it.
 		creates := seam.Calls(kit.OpCreate)
 		awaitPassRan(t, p)
@@ -2836,9 +2825,9 @@ func TestPoolAWaitReadsTheHeadroomTheHoldsFill(t *testing.T) {
 	p.Start()
 	defer p.Stop()
 
-	// The pass has run once the kick it owed has drained and a yield had
-	// it: over a held take it makes nothing, moves no counter and leaves
-	// only its end behind.
+	// The pass has run once no kick is queued and no pass is running: over
+	// a held take it makes nothing, moves no counter and leaves only its
+	// end behind.
 	creates := seam.Calls(kit.OpCreate)
 	awaitPassRan(t, p)
 	if got, want := seam.Calls(kit.OpCreate), creates; got != want {
