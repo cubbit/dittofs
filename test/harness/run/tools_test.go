@@ -579,6 +579,8 @@ func TestWorkflowsUseTheModuleToolchain(t *testing.T) {
 		{"workflows/tests.yml", "go-version-file: go.mod", "go-version: 1.26.x"},
 		{"workflows/tests.yml", "go-version-file: go.mod", "check-latest: true"}, // the runner's own Go
 		{"actions/go-cache/action.yml", "go-version-file: ${{", "go-version: ${{"},
+		{"actions/go-cache/action.yml", "default: go.mod", "default: ''"}, // every caller naming none floats
+		{"workflows/tests.yml", "go-version-file: go.mod", "go-version-file: pkg/remote/testdata/walk/go.mod"},
 	} {
 		changed := maps.Clone(files)
 		changed[c.path] = bytes.Replace(files[c.path], []byte(c.old), []byte(c.new), 1)
@@ -628,6 +630,14 @@ func goSetupDrift(files map[string][]byte) []string {
 			out = append(out, path+": "+err.Error())
 		}
 		walk(doc)
+		if path == "actions/go-cache/action.yml" {
+			top, _ := doc.(map[string]any)
+			inputs, _ := top["inputs"].(map[string]any)
+			input, _ := inputs["go-version-file"].(map[string]any)
+			if def := input["default"]; def != "go.mod" {
+				out = append(out, fmt.Sprintf("%s: go-version-file defaults to %v, want go.mod, the default its callers are read with", path, def))
+			}
+		}
 	}
 	return out
 }
