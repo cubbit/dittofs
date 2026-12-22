@@ -2744,39 +2744,43 @@ type Budget struct {
     File     int // each file in the commit: the offload fence
 }
 
-// Blocks is RFC 9 §8's view of block records, satisfied here, one per namespace:
-// every call reads and writes only that namespace's partition (§2.6). RFC 9's
-// per-namespace calls on NS‖ns records (Lease, State, RecordRecheck, RecordNonce)
-// are RFC 16 §4.2's; Settle, which moves retired blocks to deleted through BR
-// (RFC 9 §3.7), is listed here. Retirement and
-// resurrection are not calls: they happen inside count changes (§7.1).
+// Blocks is block metadata's view, satisfied here, one per namespace: every
+// call reads and writes only that namespace's partition (§2.6). Its first
+// block is RFC 9 §8's view of block records; RFC 9's per-namespace calls on
+// NS‖ns records (Lease, State, RecordRecheck, RecordNonce) are RFC 16 §4.2's,
+// and Settle, which moves retired blocks to deleted through BR (RFC 9 §3.7),
+// is listed here. Retirement and resurrection are not calls: they happen inside
+// count changes (§7.1). The value types the methods name are declared with
+// block metadata's contract (RFC 9 §8's view types and RFC 16's entity values).
+// The calls after Settle are block metadata's own, outside GC's view.
 type Blocks interface {
-    Due(ctx context.Context, part Partition) iter.Seq2[BlockName, error]          // RFC 9 §3.1
-    MarkDeleted(ctx context.Context, bs []BlockName) []error                   // §7.1, verified
-    Deleting(ctx context.Context, part Partition) iter.Seq2[Deleting, error]      // RFC 9 §3.2
-    Deleted(ctx context.Context, bs []BlockName) error                         // RFC 9 §3.1 step 4
-    Prune(ctx context.Context, bs []BlockName, before time.Time) error         // RFC 9 §3.1 step 5
-    Intend(ctx context.Context, intents []Intent) error                        // §7.6, relocation targets
-    // AbandonedIntents yields superseded intents (§7.6): a shard intent whose
-    // shard record no longer names its (node, nodeEpoch) as primary, a GC
-    // partition intent whose lease epoch moved on, or one whose domain is gone.
-    AbandonedIntents(ctx context.Context, part Partition) iter.Seq2[BlockName, error]
-    // Abandon deletes an intent and writes the name's record retired, due after
-    // the put bound, conflicting with a commit that consumes it (§7.6).
-    Abandon(ctx context.Context, names []BlockName) error
-    Unrecorded(ctx context.Context, names []BlockName) []error                 // RFC 9 §5, backstop
-    Names(ctx context.Context, after BlockName) iter.Seq2[NameState, error]    // RFC 9 §5.2 merge-join
+    MarkDue(ctx context.Context, part Partition) iter.Seq2[MarkResult, error]
+    Marked(ctx context.Context, part Partition) iter.Seq2[MarkedBlock, error]
+    MarkGone(ctx context.Context, names []BlockName) error
+    Prune(ctx context.Context, part Partition) error
+    CompactionCandidates(ctx context.Context, part Partition) iter.Seq2[Candidate, error]
     LiveChunks(ctx context.Context, b BlockName) iter.Seq2[ChunkLoc, error]
+    Intend(ctx context.Context, intents []Intent) error
+    Relocate(ctx context.Context, srcs []BlockName, dst NewBlock) error
+    Abandon(ctx context.Context, names []BlockName) error
+    AbandonSuperseded(ctx context.Context, part Partition) error
+    Names(ctx context.Context, after BlockName) iter.Seq2[NameState, error]
+    RetireUnrecorded(ctx context.Context, names []BlockName) []error
+    Audit(ctx context.Context, part Partition) iter.Seq2[Mismatch, error]
+    Recount(ctx context.Context, h ChunkHash) error
+    SetHold(ctx context.Context, on bool) error
+    Lease(ctx context.Context, part Partition, on bool) (epoch uint64, held bool, err error)
+    State(ctx context.Context) (NamespaceState, error)
+    RecordRecheck(ctx context.Context, r RecheckRecord) error
+    RecordNonce(ctx context.Context, n NonceRecord) error
+    Settle(ctx context.Context) error
+
+    // Block metadata's own calls, outside GC's view.
     Holders(ctx context.Context, h ChunkHash) iter.Seq2[Holder, error]         // reverse index prefix
-    CompactionCandidates(ctx context.Context, part Partition) iter.Seq2[Candidate, error] // RFC 9 §4.4
-    Relocate(ctx context.Context, src []BlockName, dst NewBlock) error         // §7.3
-    Audit(ctx context.Context, part Partition) iter.Seq2[Mismatch, error]         // §7.5
-    Recount(ctx context.Context, hash ChunkHash) error                         // §6.3
     Census(ctx context.Context) iter.Seq2[EncodingCount, error]                // RFC 5 §5.3
     RebuildIndex(ctx context.Context, check bool) iter.Seq2[Mismatch, error]   // RFC 9 §7.4
     RebuildReverse(ctx context.Context, share ShareID, check bool) iter.Seq2[Mismatch, error] // RFC 9 §7.4
-    Hold(ctx context.Context, reason string, on bool) error                    // RFC 9 §6.4
-    Settle(ctx context.Context) error                                          // RFC 9 §3.7: retired → deleted up to store time, unverified; last transaction updates the nonce record
+    SetRetiring(ctx context.Context, item Retiring, on bool) error             // RFC 9 §7.2, §4.4
 }
 
 // MarksWrite is one group commit's sync marks (RFC 8 §5.2): each replaces the
@@ -2797,7 +2801,9 @@ type VersionRun struct {
 var (
     ErrOpenGenMoved = errors.New("blockmeta: open generation moved")   // Commit: og is no longer Gen; the write is dropped, and marks stop only if og passed the current open's (RFC 8 §5.2)
     ErrSyncMarks    = errors.New("blockmeta: sync marks not written") // Commit: the marks keys still conflicting at the deadline; only where the store knows they conflicted: always with marks alone, beside files only where it names the keys, else the conflict is the files' (RFC 8 §5.2)
-    ErrReferenced   = errors.New("blockmeta: retired block referenced") // MarkDeleted refused, block resurrected
+    ErrDeleterHeld  = errors.New("blockmeta: deleter held")             // MarkDue: the namespace's hold is set (RFC 9 §6.4)
+    ErrPaused       = errors.New("blockmeta: namespace paused")        // MarkDue: the namespace's GC pause record exists (RFC 9 §7.5)
+    ErrReferenced   = errors.New("blockmeta: retired block referenced") // MarkDue refused, block resurrected
     ErrChunkDeleted = errors.New("blockmeta: adopted chunk deleted")   // §7.2
     ErrNoIntent     = errors.New("blockmeta: put intent absent")       // §7.6
     ErrStaleEpoch   = errors.New("blockmeta: primary epoch not current") // §4.1
@@ -2861,7 +2867,7 @@ the tiers and under the rules of the [index](rfc-index.md).
 | [§4.1](#4.1%20What%20one%20commit%20records), [§4.4](#4.4%20Commits%20for%20one%20file%20apply%20in%20order) commits serialise without the guard | From two processes, with no in-process guard, run two offload commits of one file over overlapping extents at different versions. Assert one retries on `F_o`, the refs never overlap, and the newer content survives. Replace the `F_o` write with a plain read; assert the check fails. |
 | [§4.3](#4.3%20The%20commit%20is%20the%20report%27s%20return%20edge) reseed after a crash | Commit an offload and crash before the journal records its report. Restart. Assert the extent is reported offloaded from its ref, no put is issued for it, and no born-dead block appears. Skip the check; assert the rig sees the second put and its born-dead block. |
 | [§4.1](#4.1%20What%20one%20commit%20records) partial adoption failure | Once deduplication is added: delete an adopted chunk's block before the commit. Assert the carried chunks and their refs apply and only the adopting refs fail. |
-| [§7.2](#7.2%20Adoption%20is%20conditional%20on%20existence) offload never resurrects | Commit chunk A in K1, release its file so K1 retires, then offload another file carrying A. Assert K1 stays `retired`, Chunk(A) names the new block, and `MarkDeleted` on K1 then succeeds. A build that lets offload adopt instead resurrects K1 and uploads nothing for A. |
+| [§7.2](#7.2%20Adoption%20is%20conditional%20on%20existence) offload never resurrects | Commit chunk A in K1, release its file so K1 retires, then offload another file carrying A. Assert K1 stays `retired`, Chunk(A) names the new block, and a `MarkDue` pass over K1's partition then marks K1 `deleted`. A build that lets offload adopt instead resurrects K1 and uploads nothing for A. |
 | [§5.4](#5.4%20Reads%20that%20gate%20a%20commit) gating reads | For each row of [§5.4](#5.4%20Reads%20that%20gate%20a%20commit)'s table, run the gated commit and the conflicting write concurrently on each backend, forcing each commit order. With the write first, assert the gated commit fails or retries; with the gated commit first, assert the writer is ordered after it and every invariant of [§9](#9.%20Invariants) holds. Commit two guards of one key in each order and assert neither aborts. Then replace the gating read with an untracked scan or a plain snapshot read. Assert the check fails, so the rig sees the defect. |
 | [§6.1](#6.1%20A%20refcount%20is%20exactly%20its%20refs) refcount | Over random interleavings of commit, truncate, deallocate, clone, snapshot, snapshot deletion and delete, with phase 2 batches interleaved, assert after every transaction that each refcount equals its reverse keys and its live, history and parked refs — with a re-home's finish parking refs among the interleavings — and that a block is `retired` exactly when its `live` is zero. |
 | [§6.2](#6.2%20Truncation%20and%20deallocation) versioned removal | Offer at versions ≤ 3, truncate at 4, commit. Assert refs past the new size are dropped, others apply, and no ref lies past `size`. Then offer, deallocate an extent the pass did not carve, commit. Assert every ref applies. |
@@ -2884,8 +2890,8 @@ the tiers and under the rules of the [index](rfc-index.md).
 | [§6.2](#6.2%20Truncation%20and%20deallocation), [§2.4](#2.4%20FileData%20and%20holes) hole credit under a busy writer | With K forced to 4, deallocate a range holding 10⁴ masked holes while a client keeps writing and flushing elsewhere in the file. Assert the removal reaches `done` within its bound, no phase-2 batch but the last writes the File, and `Charged` and usage are exact once done. A design whose batches write the File livelocks against the writer. |
 | [§6.2](#6.2%20Truncation%20and%20deallocation) hole credit when a hole leaves by another path | With K forced to 4 and `holeCredit` set: truncate across an unwritten hole straddling the new size; deallocate a range whose edge holes the merged hole joins; write over the key of a masked hole; run a later overlapping removal that drops the first one's masked holes. In each case assert `Charged` and usage equal a recount from the file's holes once every removal is done. A design that gives a credit back only when the removal's own phase 2 drops the hole leaves `Charged` low for good. |
 | [§7.2](#7.2%20Adoption%20is%20conditional%20on%20existence) resurrection counts every chunk | Restore two chunks of one retired block in one batch. Assert the block's `live` is 2, not 1, and a later drop of one leaves it `live`. |
-| [§7.1](#7.1%20Conditional%20retirement), [§7.2](#7.2%20Adoption%20is%20conditional%20on%20existence) resurrection race | Interleave `MarkDeleted` and an adopting commit on a retired block in every order. Assert that either the block is resurrected with the new ref and not deleted, or the adoption fails, and never a ref to a chunk of a `deleted` block. |
-| [§7.1](#7.1%20Conditional%20retirement) verified delete | Decrement a refcount without dropping its ref, then run `MarkDeleted`. Assert `ErrReferenced`, the block `live`, the count raised. |
+| [§7.1](#7.1%20Conditional%20retirement), [§7.2](#7.2%20Adoption%20is%20conditional%20on%20existence) resurrection race | Interleave a `MarkDue` pass over a retired block's partition and an adopting commit in every order. Assert that either the block is resurrected with the new ref and not deleted, or the adoption fails, and never a ref to a chunk of a `deleted` block. |
+| [§7.1](#7.1%20Conditional%20retirement) verified delete | Decrement a refcount without dropping its ref, then run a `MarkDue` pass over its partition. Assert the block is in `MarkResult.Refused` (cause `ErrReferenced`), the block `live`, the count raised. |
 | [§7.1](#7.1%20Conditional%20retirement) prune only its own | Commit a chunk in K1, commit the same chunk carried in K2, retire and prune K2. Assert the chunk record survives, naming K1. |
 | [§7.3](#7.3%20Relocation) relocation | Relocate two blocks into one. Assert no ref changed, every read resolves, the target name is fresh with its intent consumed, and the sources are retirable. Crash after the put; assert the re-run mints a new name and the first target's intent is found as abandoned. |
 | [§7.4](#7.4%20Restore) restore after delete | Take an uncounted copy, retire one of its chunks' blocks, restore: assert the block is resurrected. Delete another's block, restore: assert the restore fails and every staged ref is dropped. |

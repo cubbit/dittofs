@@ -653,7 +653,7 @@ which [§3.6](#3.6%20Failures%20resolve%20on%20their%20own) handles. The compact
 through the syncer ([§4.2](#4.2%20Read%20verified%2C%20mint%2C%20put%2C%20then%20move)).
 
 **Scheduling is the shared work scheduler's** ([RFC 8 §6.1.1](rfc-8-engine.md#6.1.1%20The%20shared%20work%20scheduler)). The deleter,
-the compactor, the audit and collection are its sources. The scheduler batches,
+the compactor, the audit, collection and recheck are its sources. The scheduler batches,
 retries with backoff and jitter, bounds concurrency and applies rate limits; each
 source owns its durability, and GC's is the index keys. A restart resumes from
 them — `BD` first, then `BR` up to store time — with no scan of block records.
@@ -1201,10 +1201,11 @@ several-fold ([RFC 2 §3](rfc-2-carver.md#3.%20The%20boundary%20function)). A ta
 namespace's configuration; such a namespace keeps every block with one live chunk
 indefinitely.
 
-> decision: the pass interval is a constant, not a setting: it sets only how soon
-> a still-dying block becomes a candidate and how old an intent is before
-> `gc_intents_stale` counts it, and neither changes what is safe. Its value is
-> unmeasured; set it from the space-amplification benchmark ([§11.6](#11.6%20Benchmarks%2C%20scale%20and%20soak)).
+The pass interval is the live setting `gc.interval` ([RFC 13 Appendix B](rfc-13-configuration.md#Appendix%20B%20%E2%80%94%20the%20settings), proposed
+1 h): it sets only how soon a still-dying block becomes a candidate and how old
+an intent is before `gc_intents_stale` counts it, and neither changes what is
+safe. Its default is unmeasured; [RFC 13 Appendix B](rfc-13-configuration.md#Appendix%20B%20%E2%80%94%20the%20settings) settles it from [§11.6](#11.6%20Benchmarks%2C%20scale%20and%20soak)'s
+backlog-drain and deletion-storm rows.
 
 > ponytail: the score takes age from the last increase of `dead`, one timestamp
 > per block. Replace it with a decayed death rate when the space-amplification
@@ -1223,7 +1224,7 @@ name ([§4.2](#4.2%20Read%20verified%2C%20mint%2C%20put%2C%20then%20move) step 4
 unchanged. Retiring material or a transform starts a resumable walk of `B‖ns‖`
 per partition (cursor kind `retirement`, [§7.2](#7.2%20Every%20record%20GC%20stores%20names%20its%20reclamation)) that yields every block whose
 census names it; its candidates come before the index's. Where the retiring set
-is recorded is [RFC 5 §5.3](rfc-5-transforms.md#5.3%20Retiring%20material%20or%20a%20transform%20needs%20a%20census)'s.
+is recorded is [§7.2](#7.2%20Every%20record%20GC%20stores%20names%20its%20reclamation)'s.
 
 **Finding candidates MUST NOT cost a scan of every block per pass.** A block's
 dead bytes change only in a transaction that moves one of its chunks' refcounts
@@ -1515,18 +1516,17 @@ would only add a stuck removal.
 
 Suspending one block per mismatch is right for one defect. Many low counts in one
 namespace mean a defect in a path, and every retirement that path made is
-suspect. So when more than the **trip threshold** of low-count mismatches (a constant; proposal: 16)
-— from the audit or from refused verifications — accumulate within one audit
-period, GC **MUST** set the namespace's hold key `NS‖ns‖gc‖hold` and raise a
-health condition. While the hold is set the deleter moves nothing to `deleted`
+suspect. So when more than the **trip threshold** (`gc.hold_threshold`, [RFC 13 Appendix B](rfc-13-configuration.md#Appendix%20B%20%E2%80%94%20the%20settings);
+proposal: 16, settable from 1 to 1,024) of low-count mismatches — from the audit
+or from refused verifications — accumulate within one audit period, GC **MUST**
+set the namespace's hold key `NS‖ns‖gc‖hold` and raise a health condition. While the hold is set the deleter moves nothing to `deleted`
 ([§3.5](#3.5%20The%20deleter%20verifies%20before%20it%20deletes)); retirements and resurrections continue, and the trash grows. The hold
 clears itself once a full audit period completes under the threshold, so no
 operator action is needed to leave it ([RFC 0 §10.2](rfc-0-data-lifecycle.md#10.2%20No%20state%20requires%20intervention%20to%20leave)).
 
-> decision: the trip threshold is a constant, not a setting: the only evidence
-> that could set it, an audit run on a real store ([§12](#12.%20Open%20questions) item 3), is the same
-> evidence that would change a constant, and a lower or higher value only holds
-> the deleter sooner or later, never deletes. 16 is unmeasured.
+The trip threshold is the live setting `gc.hold_threshold` ([RFC 13 Appendix B](rfc-13-configuration.md#Appendix%20B%20%E2%80%94%20the%20settings)): a lower or higher value only holds the
+deleter sooner or later, never deletes. Its default of 16 is unmeasured and
+settled by an audit run on a real store ([§12](#12.%20Open%20questions) item 3).
 
 The hold is a durable record; every deleter's transaction **MUST** read it with a tracked
 `Get` ([§2.1](#2.1%20References%20are%20the%20only%20authority)), so two GC holders see the same hold. A deleter whose snapshot already
@@ -1543,8 +1543,8 @@ refused, and every other block it passed was checked against its refs
 ### 7.1 GC bounds its own work
 
 GC schedules through the shared work scheduler ([RFC 8 §6.1.1](rfc-8-engine.md#6.1.1%20The%20shared%20work%20scheduler)), one instance
-per process, with one source each for the deleter, the compactor, the audit and
-collection of every lease partition it holds.
+per process, with one source each for the deleter, the compactor, the audit,
+the collection and the recheck of every lease partition it holds.
 
 > decision: GC runs one scheduler instance per process, not one per lease
 > partition, because the bounds below are per process and fairness is between
@@ -1615,6 +1615,7 @@ key column is that table's, repeated so a reader of this one need not switch.
 | lowering suspect ([§6.2](#6.2%20Corrections)) | `NS‖ns‖gc‖suspect‖hash` | authoritative | one per hash found high by the last walk | the next walk over its range, which lowers or deletes it; a walk runs every period, so its removal is guaranteed |
 | forward pass ([§6.2](#6.2%20Corrections)) | `NS‖ns‖gc‖forward` | authoritative | one per namespace: the numbers of the last full forward walk started and the last completed over every share, and when; and the start change sequence of the last completed pass of either kind, which the next incremental pass compares against | overwritten as each pass starts and completes |
 | walk cursor | `NS‖ns‖gc‖cursor‖walk‖partition` | derived | one per kind of walk (audit, block walk, index rebuild, `retirement`) per partition: the last key done | overwritten as the walk advances; deleted when it completes |
+| retiring set | `NS‖ns‖gc‖retiring‖kind‖id` | authoritative | one per material or transform being retired ([RFC 5 §5.3](rfc-5-transforms.md#5.3%20Retiring%20material%20or%20a%20transform%20needs%20a%20census)) | GC, once its retirement walk completes and no block record's census names it |
 
 A record not in this table **MUST NOT** be added without a row. Where a pass
 leaves state on disk, what removes it after a crash is part of the row, and "the
@@ -1741,6 +1742,8 @@ no space meanwhile, for a cause that clears by itself.
 **`Recheck` also brings the namespace's `keys` object up to date.** Each
 `Recheck` then calls the namespace's `Keys.Repair` ([RFC 5 Appendix B.2](rfc-5-transforms.md#B.2%20Keys)), which
 reads the `keys` object back and re-puts it under its own key lock when it lags.
+That call also runs [RFC 5 Appendix B.1](rfc-5-transforms.md#B.1%20How%20a%20chunk%20is%20encrypted)'s primary-version and key-state read,
+replacing the provider's own ticker.
 
 **The claim is read before it is rewritten, and the nonce is recorded before it
 is put.** Each `Recheck` that rewrites the claim with a fresh instance nonce
@@ -2005,25 +2008,35 @@ type Deps struct {
 	Sched    *workqueue.Scheduler       // RFC 8 §6.1.1: GC's own instance, one per process
 	Syncer   Syncer                     // RFC 3 §1.3, through the root's adapter
 	Settings func(NamespaceID) Settings // live namespace gc.* settings (RFC 13 App. B), read at each pass
-	Clock    Clock                      // the package's own subset of RFC 8 §2.1's Clock
-	Metrics  *metrics.Registry
+	Clock    Clock                       // the package's own subset of RFC 8 §2.1's Clock
+	Metrics  Metrics                     // GC's own metric sink; the node's wiring adapts the registry (RFC 25 §2.9)
 	Tracer   trace.Tracer // RFC 25 §8.1: spans; the no-op tracer when tracing is off
 	Logger   *slog.Logger
 }
 
 type Settings struct {
+	Interval       time.Duration // §4.4, the pass interval, default 1 h
 	TrashRetention time.Duration // §3.7, default 48 h
 	SpaceAmpTarget float64       // §4.4, 0 turns compaction off
 	AuditPeriod    time.Duration // §6.1
 	ForwardPeriod  time.Duration // §6.1
+	HoldThreshold  int           // §6.4, low-count mismatches per audit period, 1 to 1,024
 }
 
 // View is one namespace's dependencies, handed by the node at Add.
 type View struct {
-	Blocks Blocks  // RFC 6 §10.1 satisfies it, scoped to the namespace's partition
-	Remote Remote  // the namespace's one remote store (§3.6), ref-counted per config by the root
-	Store  StoreID // that store's syncer registration, for OpenFlow and SetDrift
-	Keys   Keys    // RFC 5 Appendix B.2: the keys-object read-back each Recheck runs
+	Blocks   Blocks   // RFC 6 §10.1 satisfies it, scoped to the namespace's partition
+	Remote   Remote   // the namespace's one remote store (§3.6), ref-counted per config by the root
+	Store    StoreID  // that store's syncer registration, for OpenFlow and SetDrift
+	Keys     Keys     // RFC 5 Appendix B.2: the keys-object read-back each Recheck runs
+	Claimant Claimant // this installation's identity and current instance part (RFC 27 §2.1)
+	Scoped   bool     // the keyspace proof §5.3 requires: one partition per namespace, key derivation includes the namespace ID
+}
+
+// Claimant is this installation as a namespace's claim names it (RFC 27 §2.1).
+type Claimant struct {
+	Installation [16]byte // this installation's identity
+	Instance     [16]byte // the instance part current at this start
 }
 
 // New validates d, refusing a nil field by name, and starts nothing.
@@ -2084,7 +2097,7 @@ type deleterBlocks interface {
 	// store time and whose §3.5 verification passes; a refused block is resurrected
 	// and listed in Refused. Each transaction reads the Recheck record with a tracked
 	// Get (§3.1 step 3). The caller may stop between results, so nothing accumulates.
-	// ErrHeld or ErrPaused (read with a tracked Get) ends the sequence.
+	// ErrDeleterHeld or ErrPaused (read with a tracked Get) ends the sequence.
 	MarkDue(ctx context.Context, part Partition) iter.Seq2[MarkResult, error]
 	Marked(ctx context.Context, part Partition) iter.Seq2[MarkedBlock, error]
 	MarkGone(ctx context.Context, names []BlockName) error // one batch: each name's delete succeeded
@@ -2111,8 +2124,8 @@ type collectorBlocks interface {
 
 type auditorBlocks interface {
 	Audit(ctx context.Context, part Partition) iter.Seq2[Mismatch, error]
-	Recount(ctx context.Context, h Hash) error  // targeted recount by the max rule (§6.2)
-	SetHold(ctx context.Context, on bool) error // the §6.4 trip reason only
+	Recount(ctx context.Context, h ChunkHash) error // targeted recount by the max rule (§6.2)
+	SetHold(ctx context.Context, on bool) error     // the §6.4 trip reason only
 }
 
 type namespaceBlocks interface {
@@ -2166,6 +2179,12 @@ type NonceRecord struct {
 // first claim's Claimed, an import — raises the installation's claim generation
 // in the same transaction (RFC 16 §4.2). A Recheck's routine rewrite does not.
 
+// Retiring names one material or transform being retired (RFC 5 §5.3, §7.2).
+type Retiring struct {
+	Kind string // the material's kind, or "transform"
+	ID   string
+}
+
 // Remote is the part of RFC 4 §4.1's Store GC calls; deletes and listing go direct (§3.1).
 type Remote interface {
 	Delete(ctx context.Context, names []BlockName) []error
@@ -2191,9 +2210,11 @@ type Flow interface {
 	Close() error
 }
 
-// Keys is the transform layer's keys-object read-back, run under its own key lock.
+// Keys is the transform layer's keys read-back and removal: Repair runs under
+// its own key lock, Remove is RFC 5 §5.3's removal of a retired item.
 type Keys interface {
 	Repair(ctx context.Context) error
+	Remove(ctx context.Context, item Retiring) error
 }
 ```
 
@@ -2202,12 +2223,12 @@ removes it once its `NS‖ns` records are gone ([§7.6](#7.6%20A%20namespace%20n
 rebuilds are block-metadata operations that [RFC 23](rfc-23-control-plane.md)'s operation runner calls
 directly. GC is not on that path ([§7.4](#7.4%20The%20index%20can%20be%20dropped%20and%20rebuilt)).
 
-The batch-level errors `ErrHeld` and `ErrPaused` are declared in RFC 6's `var`
-block ([RFC 6 §10.1](rfc-6-block-metadata.md#10.1%20Interface)); `ErrReferenced` stays for the per-block refusal, which
+The batch-level errors `ErrDeleterHeld` and `ErrPaused` are declared in RFC 6's
+`var` block ([RFC 6 §10.1](rfc-6-block-metadata.md#10.1%20Interface)); `ErrReferenced` stays for the per-block refusal, which
 `MarkResult.Refused` reports. Not due is a skip, not an error. The partition
-count, the lease duration, the `Recheck` period, the clock skew limit, the pass
-interval and the trip threshold are constants of the implementation, not
-settings, each with its `decision:` where it is set.
+count, the lease duration, the `Recheck` period and the clock skew limit are
+constants of the implementation, not settings, each with its `decision:` where
+it is set.
 
 ## 9. Invariants
 
@@ -2240,7 +2261,8 @@ Every metric is labelled by namespace. Per-block outcomes are metrics, not log
 lines. GC's scheduler instance also exports the scheduler library's series
 ([RFC 8 §14](rfc-8-engine.md#14.%20Observability)) — entries, the oldest due, runs in flight and overdue, drops and
 expiries — labelled by `source` (`gc_deleter`, `gc_compactor`, `gc_audit`,
-`gc_collect`) and tenant namespace, so a stalled GC source is seen as one.
+`gc_collect`, `gc_recheck`) and tenant namespace, so a stalled GC source is
+seen as one.
 
 | Answers | Metric | Type |
 | --- | --- | --- |
@@ -2466,7 +2488,7 @@ benchmarks, scale rows and soak, or the rows that need a second node or process.
    full pass runs every `gc.audit.forward_period`; 90 days, about 1,450 per
    second, is proposed and wants confirming against how long a leaked count may
    hold its block.
-3. **The trip threshold** ([§6.4](#6.4%20A%20store-wide%20trip%20holds%20the%20deleter)). A trip threshold of 16 low counts per period is proposed; it wants a
+3. **The `gc.hold_threshold` default** ([§6.4](#6.4%20A%20store-wide%20trip%20holds%20the%20deleter)). A default of 16 low counts per period is proposed; it wants a
    decision once the audit has run on a real store.
 4. *Withdrawn: a namespace has exactly one remote store ([§3.6](#3.6%20Failures%20resolve%20on%20their%20own)); the key scope is
    [RFC 2 §4.3](rfc-2-carver.md#4.3%20Key%20scope)'s to settle. The number is kept for citations.*

@@ -1125,7 +1125,7 @@ because the rule stands here alone, or marked not yet applied:
    the scopes of Appendix B: `snapshots.hold_bound` and `snapshots.directory`,
    which Appendix B scopes per share, sit under the share. *Applied.*
 5. **RFC 7 §3.3:** case sensitivity is fixed at the share's creation. *Applied.*
-6. **RFC 9 §8:** GC's `Config` holds the six namespace `gc.*` settings of
+6. **RFC 9 §8:** GC's `Settings` holds the six namespace `gc.*` settings of
    Appendix B, `gc.hold_threshold` among them. *Applied.*
 7. **RFC 2 §5:** the block target is a remote-store setting, next write, 4 MiB,
    settable from 1 MiB to 64 MiB. *Applied.*

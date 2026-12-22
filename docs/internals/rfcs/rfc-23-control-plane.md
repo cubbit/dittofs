@@ -975,7 +975,7 @@ its own, the first two below:
   names for one service are not judged): two stores never share a namespace
   ([RFC 4 §4.2](rfc-4-remote-tier.md#4.2%20Names%20in%2C%20locations%20kept%20inside)) and share a bucket only under different prefixes
   ([RFC 4 C.2](rfc-4-remote-tier.md#C.2%20Layout%20in%20the%20bucket)). Only the create is judged: namespaces created before the rule
-  may overlap, and a deleted namespace's prefix is free once its record goes;
+  may overlap, and a deleted namespace keeps its record and prefix taken until its drain finishes (RFC 9 §7.6);
 
 - a bound field is refused `409` `bound_setting` while content exists, naming the
   field ([RFC 13 §5.1](rfc-13-configuration.md#5.1%20A%20bound%20setting%20refuses%20change));
