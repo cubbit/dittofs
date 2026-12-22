@@ -305,7 +305,7 @@ sixteenth. It is not reserved by anyone and nothing waits for it.
 | **receive** | request buffers from frame until the call returns, writes' payloads included (§3.2) | 1/16 | 16 MiB | the connection's reader waits; the socket is not read, and TCP pushes back on the client |
 | **reply** | reply buffers from before the call until the writer has sent them (§3.3) | 1/16 | 16 MiB | the call waits, within its deadline; at the deadline `ErrDelay` with `DelayResources` |
 | **hold** | held requests' bytes past their connection's floor ([RFC 20 §4.6](rfc-20-adapters.md#4.6%20Held%20requests)) | 1/16 | none | the adapter answers a request whose hold starts on an error the service returned at once, holding nothing: `STATUS_INSUFFICIENT_RESOURCES` over SMB (§4.3); a call still in the service is not refused while it runs |
-| **connection state** | each connection's fixed cost; sessions and their reply caches (§4.4, §4.5); RPCSEC_GSS contexts (§2.5, [RFC 21 §10](rfc-21-nfs.md#10.%20RPCSEC_GSS)) | 1/16 | 4 MiB | new connections closed at accept; a new session refused retry-later or granted fewer slots; a new RPCSEC_GSS context refused `MSG_DENIED` `AUTH_ERROR` `AUTH_REJECTEDCRED` ([RFC 21 §10](rfc-21-nfs.md#10.%20RPCSEC_GSS)) |
+| **connection state** | each connection's fixed cost; sessions and their reply caches (§4.4, §4.5); SMB sign-ins waiting for their next leg (§4.4); RPCSEC_GSS contexts (§2.5, [RFC 21 §10](rfc-21-nfs.md#10.%20RPCSEC_GSS)) | 1/16 | 4 MiB | new connections closed at accept; a new session refused retry-later or granted fewer slots; an SMB sign-in refused `STATUS_INSUFFICIENT_RESOURCES` (§4.4); a new RPCSEC_GSS context refused `MSG_DENIED` `AUTH_ERROR` `AUTH_REJECTEDCRED` ([RFC 21 §10](rfc-21-nfs.md#10.%20RPCSEC_GSS)) |
 | **open state** | opens, byte-range locks, lock waiters, caching grants, quota reservations; **(cluster)** the routed-request dedup table (§4.6) | 1/16 | 4 MiB | new state refused with `ErrDelay` and `DelayResources`; no caching grant offered; never a close or unlock; a reclaim only past its allowance |
 | **metadata store** | the store's in-process memory: caches, write buffers, compaction (§7.3) | 3/16 | 64 MiB | the store evicts; it never refuses |
 | **journal index** | the placement index of every journal ([RFC 1 §4.2](rfc-1-journal.md#4.2%20The%20index%20is%20bounded%20by%20extent%20count%2C%20not%20by%20bytes)) (§7.1) | 1/8 | none | the index's own refusal ([RFC 1 §4.2](rfc-1-journal.md#4.2%20The%20index%20is%20bounded%20by%20extent%20count%2C%20not%20by%20bytes)), answered as [RFC 8 §10.2](rfc-8-engine.md#10.2%20A%20capacity%20refusal%20comes%20back%20here)'s table does |
@@ -517,7 +517,8 @@ func Join(n int, bufs ...*Buf) *Buf // a chain's record (RFC 20 §4.7): an empty
   > memory past *L*.
 - **Charged, not measured.** No pool reads the heap to decide. A charge is
   exact for buffers, and a fixed per-kind cost for state (§4.4, §4.6), which
-  §8 measures. An RPCSEC_GSS context is the one charged at a bound and then trimmed: the node's context
+  §8 measures. An SMB sign-in waiting for its next leg is charged the bytes it
+  keeps (§4.4). An RPCSEC_GSS context is the one charged at a bound and then trimmed: the node's context
   table, not a connection, holds it, so it is charged per context to the
   connection-state pool, outside any connection's fixed cost, at an upper
   bound from its `INIT` token's length, and trimmed with `Shrink` once the
@@ -1154,7 +1155,11 @@ security state (transport encryption, an SMB session's keys and signing
 state, a handshake in progress) — proposed at 64 KiB and settled by §8's M2. An
 RPCSEC_GSS context is not in it: a context outlives the connection that made
 it and several may use it, so the node's context table charges each one to
-this pool on its own (§2.5, [RFC 21 §10](rfc-21-nfs.md#10.%20RPCSEC_GSS)). A connection that
+this pool on its own (§2.5, [RFC 21 §10](rfc-21-nfs.md#10.%20RPCSEC_GSS)). That handshake does not
+cover an SMB sign-in waiting for its next leg
+([RFC 22 §4.1](rfc-22-smb.md#4.1%20Signing%20in)), of which a connection holds many: each charges
+the bytes it keeps to this pool on its own, and one the pool refuses is
+`STATUS_INSUFFICIENT_RESOURCES`. A connection that
 cannot be charged is closed at accept, before any byte is read
 ([RFC 20 §3.2](rfc-20-adapters.md#3.2%20A%20connection%27s%20lifecycle)).
 
@@ -1286,6 +1291,7 @@ from here. The inventory, from the socket down:
 | listen backlog | the system's maximum | [RFC 20 §6.7](rfc-20-adapters.md#6.7%20TCP) | the kernel refuses |
 | connections | `connection_limit`, a quarter per address | §4.4 | closed at accept |
 | RPCSEC_GSS contexts | 10,000 per node, each charged to the connection-state pool, at an upper bound trimmed to the lesser of the bound and its size once built (§2.5) | [RFC 21 §10](rfc-21-nfs.md#10.%20RPCSEC_GSS) | the same principal's least recently used context is evicted, else the least recently used overall; an `INIT` the pool refuses is `MSG_DENIED` `AUTH_ERROR` `AUTH_REJECTEDCRED` |
+| SMB sessions in setup | 64 a connection, outside them one re-authentication or binding a session, each 60 s between legs and charged to the connection-state pool (§4.4) | [RFC 22 §4.1](rfc-22-smb.md#4.1%20Signing%20in) | a first `SESSION_SETUP` past 64, or a sign-in the pool refuses, is `STATUS_INSUFFICIENT_RESOURCES` |
 | socket receive buffer | the kernel's autotuning | [RFC 20 §6.7](rfc-20-adapters.md#6.7%20TCP) | TCP window closes |
 | requests read on one connection | its flow control: slots, credits, 64 | [RFC 20 §6.3](rfc-20-adapters.md#6.3%20Flow%20control%20is%20the%20protocol%27s%20own), [§3.4](#3.4%20The%20per-connection%20cap%20for%20protocols%20without%20flow%20control) | not read |
 | readers waiting for receive bytes | one per connection | §3.2, §4.1 | turns |
