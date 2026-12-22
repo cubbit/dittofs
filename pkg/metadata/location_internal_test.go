@@ -191,6 +191,17 @@ func testCoveringLocation(t *testing.T, open contentFixOpener) {
 	if s := f.spans(other, 0, mib); len(s) != 1 || s[0].Class != entity.Carved || s[0].Loc != none {
 		t.Errorf("a chunk in a block with no record: %+v, want one carved span with no Loc", s)
 	}
+
+	// A block whose record carries its encodings names its chunks' location
+	// like any other.
+	encoded, eName, d := f.file(mib), f.name(), chunk(4)
+	if _, err := f.tryCommitEncoded(eName, encoded, census(), carry(d), ref(0, mib, d, 1, 1)); err != nil {
+		t.Fatal(err)
+	}
+	wantE := entity.Location{Block: eName, Position: 0, Length: mib, BlockSize: blockSize}
+	if s := f.spans(encoded, 0, mib); len(s) != 1 || s[0].Class != entity.Carved || s[0].Loc != wantE {
+		t.Errorf("a chunk in an encoded block: %+v, want one carved span with Loc %+v", s, wantE)
+	}
 }
 
 // The join's reads grow with the lookup's results, never with the file's
