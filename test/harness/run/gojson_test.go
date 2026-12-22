@@ -1063,8 +1063,8 @@ func TestCoverageRootServerWithoutCountersFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o := rep.Outcomes[0]; o.Result != report.Failed || !strings.Contains(o.Note, "covcounters") {
-		t.Fatalf("outcome %+v, want failed naming covcounters; output:\n%s", o, out.String())
+	if o := rep.Outcomes[0]; o.Result != report.Failed || !strings.Contains(o.Note, "no covered server start recorded") {
+		t.Fatalf("outcome %+v, want failed naming the missing start marker; output:\n%s", o, out.String())
 	}
 	if _, err := os.Stat(filepath.Join(rep.Dir, "g", "coverage.txt")); !os.IsNotExist(err) {
 		t.Fatalf("coverage.txt written with no counters: %v", err)

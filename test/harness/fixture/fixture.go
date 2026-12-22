@@ -96,7 +96,7 @@ type Server struct {
 	session *session // the client's token source
 
 	grace      time.Duration // how long Stop waits after SIGTERM; zero is stopGrace, or haltGrace when coverDir is set
-	coverGrace time.Duration // how long Stop waits for a covered server; zero is haltGrace
+	coverGrace time.Duration // decision: a per-instance test seam for covered stops; zero uses haltGrace
 	coverDir   string        // GOCOVERDIR from the server's environment, empty when uncovered
 	stop       sync.Once
 	stopDone   bool // Stop has run: nothing starts again

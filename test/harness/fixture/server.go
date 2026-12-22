@@ -234,18 +234,18 @@ func (s *Server) run(ctx context.Context) error {
 	_, _ = fmt.Fprintf(s.out, "[dt] fixture: $ %s\n", strings.Join(argv, " "))
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Env = s.env()
-	s.coverDir = ""
-	cover := false
+	coverDir, cover := "", false
 	for _, kv := range cmd.Env {
 		if kv == CoverageEnv+"=1" {
 			cover = true
 		}
 		if dir, ok := strings.CutPrefix(kv, "GOCOVERDIR="); ok {
-			s.coverDir = dir
+			coverDir = dir
 		}
 	}
-	if !cover {
-		s.coverDir = ""
+	s.coverDir = ""
+	if cover {
+		s.coverDir = coverDir
 	}
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {

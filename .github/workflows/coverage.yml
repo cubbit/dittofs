@@ -30,9 +30,9 @@
 # its end (an init panic, os.Exit, or go test's own -timeout panic) can leave
 # its own package's hits out while the other packages' profile makes the week
 # complete; the failed-suite line is the only signal for that. The base e2e
-# cell is stricter: every server start it recorded must have its counters, so
-# a timed-out or killed server makes the cell write no profile and the week
-# partial, with nothing uploaded.
+# cell is stricter for fixture-started servers: every recorded server start
+# must have its counters, so a timed-out or killed fixture server makes the
+# cell write no profile and the week partial, with nothing uploaded.
 name: Coverage
 
 on:

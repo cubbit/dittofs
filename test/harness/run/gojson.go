@@ -197,9 +197,9 @@ func (t tester) mergeCoverage(commands int) error {
 func (t tester) serverCovered() bool { return t.coverage && coversServer(t.cell) }
 
 // serverCoverage turns the covered root server's GOCOVERDIR counters into the
-// cell's {out}/coverage.txt, requiring a recorded server start and a
-// covcounters file for every started pid, so a week never uploads a partial
-// or all-zero profile as complete.
+// cell's {out}/coverage.txt, requiring a recorded fixture server start and a
+// covcounters file for every started pid, so a missing or partial fixture
+// server profile is never uploaded as complete.
 func (t tester) serverCoverage() error {
 	dir := filepath.Join(t.vals["out"], "covdata")
 	entries, err := os.ReadDir(dir)
@@ -220,15 +220,12 @@ func (t tester) serverCoverage() error {
 		}
 	}
 	if len(started) == 0 {
-		return fmt.Errorf("%s has no %s* marker: no covered server start recorded and no covcounters.* profile", dir, fixture.StartMarkerPrefix)
+		return fmt.Errorf("%s has no %s* marker: no covered server start recorded", dir, fixture.StartMarkerPrefix)
 	}
 	for _, pid := range slices.Sorted(maps.Keys(started)) {
 		if !counters[pid] {
 			return fmt.Errorf("covered server pid %s started but wrote no covcounters file in %s", pid, dir)
 		}
-	}
-	if len(counters) == 0 {
-		return fmt.Errorf("%s has no covcounters.* files: the covered server wrote no profile", dir)
 	}
 	module, err := output(t.root, "go", "list", "-m")
 	if err != nil {

@@ -1205,7 +1205,7 @@ func asRoot(c Cell) bool {
 // the harness builds with -cover, so the profile comes from that server rather
 // than go test. Root option and fixture cells are refused by --coverage, since
 // only the suite's base cell feeds the weekly cards. A suite with no server
-// start fails closed at serverCoverage, which finds no covcounters files.
+// start fails closed at serverCoverage, which finds no recorded start marker.
 func coversServer(c Cell) bool {
 	return c.Option == "" && c.Unit != nil && c.Unit.Format == "go-json" &&
 		slices.Contains(c.Unit.Needs, "root") && c.Unit.Fixture == nil

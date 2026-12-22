@@ -678,9 +678,9 @@ wait
 	}
 }
 
-// verifyCoverage requires a counter file for this server's pid when the
-// GOCOVERDIR holds covmeta files, so a killed or init-only process cannot
-// stand in for a server's counters.
+// verifyCoverage requires a counter file for this server's pid in dt's
+// covered GOCOVERDIR, so a killed or init-only process cannot stand in for a
+// server's counters.
 func TestVerifyCoverageCounters(t *testing.T) {
 	dir := t.TempDir()
 	log, err := os.Create(filepath.Join(dir, "dfs.log"))
