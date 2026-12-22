@@ -122,6 +122,36 @@ func TestComparerGetdentsMidListingMutation(t *testing.T) {
 	}
 }
 
+func TestComparerGetdentsRenamedOpenDirTracksMutation(t *testing.T) {
+	c := newComparer("nfs", "posix", testResolver())
+	c.compare(Step{Op: "opendir", Args: map[string]string{"path": "d0"}, Out: "h0"}, Reply{Out: &Output{}}, Reply{Out: &Output{}})
+	ren := Step{User: "bob", Op: "rename", Args: map[string]string{"path": "d0", "path2": "d1"}}
+	if d, _ := c.compare(ren, Reply{}, Reply{}); d != nil {
+		t.Fatal(d)
+	}
+	mk := Step{User: "bob", Op: "mkdir", Args: map[string]string{"path": "d1/d0"}}
+	if d, _ := c.compare(mk, Reply{}, Reply{}); d != nil {
+		t.Fatal(d)
+	}
+	gd := Step{Op: "getdents", Args: map[string]string{"slot": "h0", "len": "512"}}
+	d, notes := c.compare(gd, Reply{Out: &Output{Dir: []DirEnt{{Name: "d0", Type: "dir"}}, Eof: true}}, Reply{Out: &Output{Eof: true}})
+	if d != nil || len(notes) == 0 {
+		t.Fatalf("renamed open dir mutation: div=%+v notes=%v", d, notes)
+	}
+}
+
+func TestComparerGetdentsUnknownType(t *testing.T) {
+	c := newComparer("nfs", "posix", testResolver())
+	c.compare(Step{Op: "opendir", Args: map[string]string{"path": "d0"}, Out: "h0"}, Reply{Out: &Output{}}, Reply{Out: &Output{}})
+	gd := Step{Op: "getdents", Args: map[string]string{"slot": "h0", "len": "512"}}
+	d, _ := c.compare(gd,
+		Reply{Out: &Output{Dir: []DirEnt{{Name: "f0", Type: "file"}}, Eof: true}},
+		Reply{Out: &Output{Dir: []DirEnt{{Name: "f0", Type: "unknown"}}, Eof: true}})
+	if d != nil {
+		t.Fatalf("unknown type diverged: %+v", d)
+	}
+}
+
 func TestComparerGetdentsDuplicateDiverges(t *testing.T) {
 	c := newComparer("nfs", "posix", testResolver())
 	c.compare(Step{Op: "opendir", Args: map[string]string{"path": "d0"}, Out: "h0"}, Reply{Out: &Output{}}, Reply{Out: &Output{}})

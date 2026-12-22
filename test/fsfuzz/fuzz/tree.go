@@ -256,8 +256,10 @@ func (g *genState) drawTree() Tree {
 		}
 		if !o.Dir && obj.Len != "0" && obj.Len != "" && g.gen >= 9 && g.proto.Name == "nfs" && r.Chance(0.25) {
 			if off := g.size(4 * mib); off != "0" {
-				obj.Off = off
-				g.writes = append(g.writes, lockRef{path: o.Path, off: off, len: obj.Len})
+				if n, err := EvalSize(off); err == nil && n > 0 {
+					obj.Off = off
+					g.writes = append(g.writes, lockRef{path: o.Path, off: off, len: obj.Len})
+				}
 			}
 		}
 		t = append(t, obj)
@@ -369,6 +371,9 @@ func parseTreeLine(line string) (TreeObj, error) {
 		case "data":
 			o.Data = v
 		case "off":
+			if o.Dir {
+				return TreeObj{}, fmt.Errorf("off= is only for files")
+			}
 			if n, err := EvalSize(v); err != nil || n < 0 {
 				return TreeObj{}, fmt.Errorf("bad off %q", v)
 			}

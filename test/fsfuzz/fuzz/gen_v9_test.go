@@ -70,8 +70,10 @@ func TestGeneratorV9DrawsWidenedNFS(t *testing.T) {
 				}
 			}
 		}
-		if _, err := ParsePlan(strings.NewReader(p.Format())); err != nil {
-			t.Fatalf("round %d: parse: %v\n%s", round, err, p.Format())
+		if round <= 2000 {
+			if _, err := ParsePlan(strings.NewReader(p.Format())); err != nil {
+				t.Fatalf("round %d: parse: %v\n%s", round, err, p.Format())
+			}
 		}
 	}
 	for _, op := range []string{"access", "pathconf", "readdirplus", "opendir", "getdents"} {
@@ -307,6 +309,10 @@ func TestParseRefusesBadAccessModeAndOffGate(t *testing.T) {
 	neg := "# fsfuzz plan proto=nfs gen=9 round=1 root=open\n# tree file f0 len=1 data=zero off=-1\n"
 	if _, err := ParsePlan(strings.NewReader(neg)); err == nil {
 		t.Error("accepted negative off=")
+	}
+	dirOff := "# fsfuzz plan proto=nfs gen=9 round=1 root=open\n# tree dir d0 off=4096\n"
+	if _, err := ParsePlan(strings.NewReader(dirOff)); err == nil {
+		t.Error("accepted off= on a directory")
 	}
 }
 

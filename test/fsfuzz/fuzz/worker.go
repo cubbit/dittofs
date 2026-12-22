@@ -474,10 +474,12 @@ func (w *worker) exec(r *Request) (*Output, error) {
 			return nil, unix.EBADF
 		}
 		// decision: cap a hand-written plan's getdents buffer so a huge len
-		// cannot make the worker allocate unbounded memory.
+		// cannot make the worker allocate unbounded memory. Overturn if a
+		// plan needs more than 1 MiB in one batch.
+		const defaultGetdentsBuf = 4096
 		size := int(r.Len)
 		if size <= 0 {
-			size = 4096
+			size = defaultGetdentsBuf
 		}
 		if size > 1<<20 {
 			size = 1 << 20
@@ -714,6 +716,8 @@ func direntType(d byte) string {
 		return "file"
 	case unix.DT_SOCK:
 		return "socket"
+	case unix.DT_UNKNOWN:
+		return "unknown"
 	}
 	return "other"
 }

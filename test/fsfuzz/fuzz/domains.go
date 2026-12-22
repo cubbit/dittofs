@@ -43,6 +43,8 @@ var Trustees = []WeightedChoice[string]{
 // how each server refuses them is part of the test.
 var Owners = Trustees
 
+const nameMax = 255
+
 // ExpandPath turns a plan path into the on-disk relative path. The symbolic
 // names keep plan text valid UTF-8: "L255" is a 255-byte ASCII name, "L255M"
 // a 255-byte multi-byte name, "ENFD" a decomposed é, and "X8"/"XFF" raw bytes.
@@ -51,9 +53,9 @@ func ExpandPath(p string) string {
 	for i, c := range parts {
 		switch c {
 		case "L255":
-			parts[i] = strings.Repeat("l", 255)
+			parts[i] = strings.Repeat("l", nameMax)
 		case "L255M":
-			parts[i] = strings.Repeat("é", 127) + "a"
+			parts[i] = strings.Repeat("é", (nameMax-1)/2) + "a"
 		case "ENFD":
 			parts[i] = "e\u0301"
 		case "X8":
@@ -63,6 +65,24 @@ func ExpandPath(p string) string {
 		}
 	}
 	return strings.Join(parts, "/")
+}
+
+// CollapseName maps an on-disk path component back to its plan token, so
+// comparer state keyed by plan paths meets listing entries.
+func CollapseName(c string) string {
+	switch c {
+	case strings.Repeat("l", nameMax):
+		return "L255"
+	case strings.Repeat("é", (nameMax-1)/2) + "a":
+		return "L255M"
+	case "e\u0301":
+		return "ENFD"
+	case string([]byte{0xe9}):
+		return "X8"
+	case string([]byte{0xff}):
+		return "XFF"
+	}
+	return c
 }
 
 // Point is a named offset or length (DESIGN.md §6.4).

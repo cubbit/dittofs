@@ -480,7 +480,8 @@ var nfsMountOptions = []MountOption{
 	//
 	// decision: the client chooses READDIR versus READDIRPLUS internally, so
 	// the mount option is the only deterministic handle on it; no other
-	// protocol option is drawn for this step.
+	// protocol option is drawn for this step. Overturn if the client exposes
+	// a per-step way to force either listing.
 	{Name: "rdirplus", Default: "yes", Since: 9, Needs: func(drawn map[string]string) bool {
 		return drawn["vers"] == "3"
 	}, Values: []MountValue{

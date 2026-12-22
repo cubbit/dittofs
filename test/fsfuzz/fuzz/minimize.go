@@ -248,7 +248,7 @@ func simplerValues(op, key, v string) []string {
 			add(p)
 		}
 	case "flags", "attrs", "how", "mode":
-		if op == "open" || key == "attrs" || op == "fallocate" {
+		if op == "open" || key == "attrs" || op == "fallocate" || op == "access" {
 			parts := strings.Split(v, "|")
 			for i := range parts {
 				if op == "open" && i == 0 {
@@ -256,7 +256,11 @@ func simplerValues(op, key, v string) []string {
 				}
 				rest := append(append([]string(nil), parts[:i]...), parts[i+1:]...)
 				if len(rest) == 0 {
-					add("0")
+					if op == "access" {
+						add("F_OK")
+					} else {
+						add("0")
+					}
 				} else {
 					add(strings.Join(rest, "|"))
 				}

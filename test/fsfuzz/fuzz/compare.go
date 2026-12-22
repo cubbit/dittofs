@@ -323,7 +323,9 @@ func (c *comparer) markWrites(s Step, okv ...bool) {
 		}
 		exp := ExpandPath(p)
 		for _, acc := range c.dirs {
-			if strings.HasPrefix(exp, acc.dir+"/") {
+			if acc.dir == "." {
+				acc.mutated[exp] = true
+			} else if strings.HasPrefix(exp, acc.dir+"/") {
 				acc.mutated[exp] = true
 			}
 		}
@@ -608,6 +610,21 @@ func (c *comparer) move(from, to string) {
 		if np, ok := under(p, from, to); ok {
 			c.slotPath[slot] = np
 		}
+	}
+	fromE, toE := ExpandPath(from), ExpandPath(to)
+	for _, acc := range c.dirs {
+		if np, ok := under(acc.dir, fromE, toE); ok {
+			acc.dir = np
+		}
+		nm := make(map[string]bool, len(acc.mutated))
+		for p := range acc.mutated {
+			if np, ok := under(p, fromE, toE); ok {
+				nm[np] = true
+			} else {
+				nm[p] = true
+			}
+		}
+		acc.mutated = nm
 	}
 	nd, nw := map[string]bool{}, map[string]bool{}
 	for p := range dirty {
@@ -1029,9 +1046,11 @@ func (c *comparer) compareStat(s Step, path string, r, d *StatOut) (*Divergence,
 		written = c.wasWritten(path)
 	}
 	// A stat follows a link and an lstat does not, so the two are different
-	// objects and cannot share a remembered time.
+	// objects and cannot share a remembered time. readdirplus reports lstat
+	// attributes too.
+	noFollowLook := s.Op == "lstat" || s.Op == "readdirplus"
 	timePath := path
-	if _, ok := c.linkTarget(path); ok && s.Op == "lstat" {
+	if _, ok := c.linkTarget(path); ok && noFollowLook {
 		timePath += "|lstat"
 	}
 	if dv := c.compareTime(s, timePath, "mtime", r.Mtime, d.Mtime, 100); dv != nil {
@@ -1082,7 +1101,7 @@ func (c *comparer) compareStat(s Step, path string, r, d *StatOut) (*Divergence,
 	// A stat follows a symlink, so the link and its target name one inode.
 	// A stat or fstat follows a symlink, so the link and its target name one
 	// inode. An lstat does not: it reports the link's own.
-	if t, ok := c.linkTarget(path); ok && s.Op != "lstat" && !c.noFollow {
+	if t, ok := c.linkTarget(path); ok && !noFollowLook && !c.noFollow {
 		c.ino[0][t], c.ino[1][t] = r.Ino, d.Ino
 	}
 	if (r.Blocks == 0) != (d.Blocks == 0) || r.Blocks != d.Blocks {
@@ -1293,7 +1312,7 @@ func (c *comparer) compareReaddirplus(s Step, path string, ro, do *Output) (*Div
 		if re.Stat == nil || de.Stat == nil {
 			return div(s, "stat", fmt.Sprint(re.Stat), fmt.Sprint(de.Stat)), nil
 		}
-		p := joinRel(path, re.Name)
+		p := joinRel(path, CollapseName(re.Name))
 		d, n := c.compareStat(s, p, re.Stat, de.Stat)
 		if d != nil {
 			return d, nil
@@ -1309,6 +1328,7 @@ func (c *comparer) compareReaddirplus(s Step, path string, ro, do *Output) (*Div
 // only are notes when a namespace step changed them while the slot was open.
 // decision: the getdents handle op is used instead of a compound list-mutate
 // step so ordinary namespace steps by any user can interleave with the read.
+// Overturn if plan shape makes multi-batch listings too rare to test.
 func (c *comparer) compareGetdents(s Step, ro, do *Output) (*Divergence, []string) {
 	slot := s.Args["slot"]
 	acc := c.dirs[slot]
@@ -1374,7 +1394,7 @@ func (c *comparer) compareGetdents(s Step, ro, do *Output) (*Divergence, []strin
 			}
 			continue
 		}
-		if dt != typ {
+		if dt != typ && typ != "unknown" && dt != "unknown" {
 			if isMutated(name) {
 				notes = append(notes, fmt.Sprintf("getdents: %s changed type while listing (ref %s, dut %s)",
 					displayName(name), typ, dt))

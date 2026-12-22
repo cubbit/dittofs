@@ -797,6 +797,8 @@ later steps can still reach what moved:
 
 Names the client rewrites or refuses before the server sees them — a trailing dot or space,
 a component over 255 bytes, characters SMB reserves — are not drawn: they test the client.
+The symbolic tokens `L255`, `L255M`, `ENFD`, `X8` and `XFF` are reserved in every plan and
+are expanded by `ExpandPath`; older hand-written plans should not use them as literals.
 
 **The tree** is drawn per round, parents before children: a top-level directory exists with
 probability 0.85, a deeper one with 0.7, each if its parent does; a file with 0.55; `a b`, `é`,
@@ -1034,10 +1036,10 @@ opens it inside the same compound, so it takes a path.
 | `readdir(path)` | §6.3 (`opendir` + `getdents64` to the end) | the sorted list of (name, type) without `.` and `..` (§9.4) |
 | `readdirplus(path)` | NFS gen 9: listing plus `lstat` of each entry (READDIRPLUS) | names, types and §9.4 attributes |
 | `opendir(path)` | NFS gen 9: opens a directory handle slot | — |
-| `getdents(slot, len)` | NFS gen 9: one `getdents64` batch of a directory handle | accumulated per slot; at EOF duplicate names diverge, stable names must match, changed names are notes; `.`, `..` and silly names are ignored like `readdir` |
+| `getdents(slot, len)` | NFS gen 9: one `getdents64` batch of a directory handle; len from 512, 1024, 4096, 65536, 262144 | accumulated per slot; at EOF duplicate names diverge, stable names must match, changed names are notes; `.`, `..` and silly names are ignored like `readdir` |
 | `statfs(path)` | §6.3 (`statfs`, `FileFsFullSizeInformation`) | — (sizes and free space are each server's own) |
-| `pathconf(path)` | NFS gen 9: `statfs`'s `f_namelen` (PATHCONF) | exact |
-| `access(path, mode)` | NFS gen 9: `faccessat` with `F_OK`/`R_OK`/`W_OK`/`X_OK` | errno |
+| `pathconf(path)` | NFS gen 9: `statfs`'s `f_namelen` (PATHCONF; the client caches the mount-time value) | exact |
+| `access(path, mode)` | NFS gen 9: `faccessat`; mode weights F_OK 15, R_OK 20, W_OK 15, X_OK 15, R_OK\|W_OK 10, R_OK\|X_OK 10, R_OK\|W_OK\|X_OK 15 | errno |
 
 **What a rename's names are.** The source is, with probability 0.25, a directory above a file an
 earlier step opened — a directory with an open handle below it, which Windows and Samba refuse
@@ -1330,7 +1332,9 @@ signature. A round that met only known divergences is graded "known", not passed
 
 A round with no divergence ends with a **sweep**: the admin worker walks the round directory
 on both sides — `readdir`, `stat`, DOS attributes, the content of every file (§9.3) and its
-`ntsd` — and compares them as if they were steps. The sweep catches state no step happened to
+`ntsd` — and compares them as if they were steps. File content is read in a 32 MiB window
+from offset 0, plus a second 16 MiB window from 32 MiB on NFS generator 9; data beyond 48 MiB
+is checked only by size and by plan reads. The sweep catches state no step happened to
 observe, including whatever a rename moved out of the pool. It looks at the wide directory's
 fillers only through the directory's listing, wherever a rename moved the wide directory, and
 skips any file named `x` plus four digits (§6.3) and the client's silly names (`.__smb*` for

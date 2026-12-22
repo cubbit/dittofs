@@ -533,6 +533,9 @@ func elsewhereIn(pool []PoolObj, p string) []string {
 func (g *genState) openPaths(nested bool) []string {
 	var out []string
 	for _, s := range g.slots {
+		if s.dir {
+			continue
+		}
 		if !nested || strings.Contains(s.path, "/") {
 			out = append(out, s.path)
 		}
@@ -648,8 +651,23 @@ func (g *genState) linkArgs() (string, string) {
 	return src, dst
 }
 
-// slot picks a slot for a handle operation and the user who runs it.
+// slot picks a file slot for a handle operation and the user who runs it.
 func (g *genState) slot(user string) (string, string) {
+	var fileSlots []slotRef
+	for _, s := range g.slots {
+		if !s.dir {
+			fileSlots = append(fileSlots, s)
+		}
+	}
+	if len(fileSlots) > 0 && g.r.Chance(0.85) {
+		s := Pick(g.r, fileSlots)
+		return s.slot, s.user
+	}
+	return fmt.Sprintf("%s.h%d", user, g.r.Below(4)), user
+}
+
+// slotAny picks any open slot, including a directory handle (close, fstat).
+func (g *genState) slotAny(user string) (string, string) {
 	if len(g.slots) > 0 && g.r.Chance(0.85) {
 		s := Pick(g.r, g.slots)
 		return s.slot, s.user
@@ -851,6 +869,12 @@ func (g *genState) step(user, op string) Step {
 		a["slot"] = slot
 		return slot
 	}
+	handleAny := func() string {
+		slot, u := g.slotAny(user)
+		s.User = u
+		a["slot"] = slot
+		return slot
+	}
 	switch op {
 	case "open":
 		path := g.pathOf(objFile)
@@ -876,7 +900,7 @@ func (g *genState) step(user, op string) Step {
 		slot, u := g.dirSlot(s.User)
 		s.User = u
 		a["slot"] = slot
-		a["len"] = Pick(r, []string{"512", "1024", "4096"})
+		a["len"] = Pick(r, []string{"512", "1024", "4096", "65536", "262144"})
 	case "access":
 		a["path"] = g.observed(objAny)
 		a["mode"] = PickW(r, []WeightedChoice[string]{
@@ -891,7 +915,9 @@ func (g *genState) step(user, op string) Step {
 		} else {
 			a["path"] = g.observed(objDir)
 		}
-	case "close", "fsync", "fdatasync", "fstat":
+	case "close", "fstat":
+		handleAny()
+	case "fsync", "fdatasync":
 		handle()
 	case "pread":
 		slot := handle()

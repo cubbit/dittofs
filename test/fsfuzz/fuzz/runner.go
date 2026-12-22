@@ -575,15 +575,9 @@ func (r *Runner) resolveStep(round uint64, dir, side string, n int, s Step, tree
 	}
 	if p, ok := a["path"]; ok {
 		req.Path = abs(p)
-		if !utf8.ValidString(req.Path) {
-			req.PathRaw = []byte(req.Path)
-		}
 	}
 	if p, ok := a["path2"]; ok {
 		req.Path2 = abs(p)
-		if !utf8.ValidString(req.Path2) {
-			req.Path2Raw = []byte(req.Path2)
-		}
 	}
 	if t, ok := a["target"]; ok {
 		if t == "" || len(t) > maxSymlinkTarget {
@@ -592,9 +586,6 @@ func (r *Runner) resolveStep(round uint64, dir, side string, n int, s Step, tree
 			err = e
 		} else {
 			req.Target = ExpandPath(t)
-			if !utf8.ValidString(req.Target) {
-				req.TargetRaw = []byte(req.Target)
-			}
 		}
 	}
 	if v, ok := a["slot"]; ok {
@@ -619,6 +610,9 @@ func (r *Runner) resolveStep(round uint64, dir, side string, n int, s Step, tree
 		return x
 	}
 	req.Off, req.Off2, req.Len = size("off"), size("off2"), size("len")
+	if err == nil && s.Op == "getdents" && req.Len <= 0 {
+		err = fmt.Errorf("getdents len must be positive")
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1385,7 +1379,10 @@ func (r *Runner) effectiveOptions(opts map[string]string) map[string]string {
 }
 
 // unchanging are the operations that change nothing a later step sees. lseek
-// is not one: it moves the slot's offset, which a later write uses.
+// is not one: it moves the slot's offset, which a later write uses. getdents
+// moves a directory slot's offset, but only a later getdents reads it and the
+// comparer keeps that slot's state, so a known divergence at getdents does not
+// split the trees.
 var unchanging = map[string]bool{
 	"pread": true, "readdir": true, "readdirplus": true, "getdents": true, "readlink": true,
 	"statfs": true, "pathconf": true, "access": true, "stat": true, "lstat": true, "fstat": true,
