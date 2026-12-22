@@ -128,6 +128,12 @@ func jbReopen(b *testing.B, dir string) (time.Duration, *journal.Journal, journa
 // within 30 s (RFC 28 §4.3). The first read past the open is timed and
 // reported beside it, so the row records both figures the target reads.
 //
+// The share open and first read follow the reopen before the spare pool's
+// post-reopen wait, matching a restarted node that serves a read while the
+// pool conditions; first-read-ms therefore includes any pool-conditioning
+// contention. The wait runs with the timer stopped so the next iteration
+// starts with the pool idle.
+//
 // decision: the rollout raises the one held size the scale names via
 // JOURNAL_BENCH_J6_BYTES (1 GiB, 100 GiB, 1 TiB) rather than one body that
 // writes every size in turn: one 1 TiB journal is already an hours-long
@@ -171,6 +177,8 @@ func BenchmarkJ6_ReopenFromCatalogs(b *testing.B) {
 		if i == 0 {
 			b.ReportMetric(float64(time.Since(readStart).Microseconds())/1e3, "first-read-ms")
 		}
+		// The first read above already overlapped any pool conditioning; this
+		// wait only ensures the next iteration reopens with the pool idle.
 		b.StopTimer()
 		jbWaitPoolIdle(b, pool)
 		b.StartTimer()
