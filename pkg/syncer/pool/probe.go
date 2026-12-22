@@ -40,7 +40,8 @@ type group struct {
 	// mu is taken after the registry's and before a member's health lock.
 	mu      sync.Mutex
 	members []*store
-	rep     *store
+	rep     *store // moved by leave, round and handOn, always to a member
+	failed  *store // the member whose call gave the members' last failure, nil before one
 	calling *store
 	cancel  context.CancelFunc
 	done    <-chan struct{}
@@ -60,7 +61,7 @@ func newGroup(clock Clock, i int, st *store, prev <-chan struct{}) *group {
 }
 
 // join adds st as the group's newest member. It starts healthy and takes the
-// group's next result.
+// results of the rounds whose shared probe returned after it joined.
 func (g *group) join(st *store) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -81,13 +82,6 @@ func (g *group) leave(st *store) (empty bool, inFlight <-chan struct{}) {
 		g.rep = nil
 		if len(g.members) > 0 {
 			g.rep = g.members[at%len(g.members)]
-			// A store already singled out would hand its own failures to the
-			// key as shared evidence: pass it over while a sound member is left.
-			if g.rep.state(g.i).byWindow {
-				if s := g.sound(g.rep); s != nil {
-					g.rep = s
-				}
-			}
 		}
 	}
 	if g.calling == st {
@@ -102,7 +96,7 @@ func (g *group) leave(st *store) (empty bool, inFlight <-chan struct{}) {
 // for a probe in flight to return before it ends.
 func (g *group) run() {
 	defer close(g.ended)
-	for wait := probeInterval; ; {
+	for wait, quick := probeInterval, 0; ; {
 		if wait > 0 {
 			select {
 			case <-g.clock.After(wait):
@@ -116,8 +110,17 @@ func (g *group) run() {
 		default:
 		}
 		wait = g.round()
+		if quick++; wait > 0 || quick > maxQuick {
+			wait, quick = probeInterval, 0
+		}
 	}
 }
+
+// maxQuick is how many rounds in a row may start at once, so a slot sends at
+// most maxQuick+1 rounds per interval whatever its results: a pair's second,
+// and a joiner's second behind it. A round is a shared probe and its checks;
+// own probes, once sent, are outside the count.
+const maxQuick = 2
 
 // drain cancels the probe in flight, if any, and waits for it to return.
 func (g *group) drain() {
@@ -137,42 +140,64 @@ func (g *group) drain() {
 // interval otherwise.
 //
 // decision: a failed shared probe that would turn a member, or hold one a
-// shared turn left unhealthy, is held, and the slot probes the next member as a
-// check before the failure counts for the group: a pass is followed at once by
-// a second check probe, and two passes make the failure the called store's
+// shared turn left unhealthy, is held, and the slot probes the next member as
+// a check before the failure counts for the group: a pass is followed at once
+// by a second check probe. Two passes make the failure the called store's
 // alone, which it alone takes, through verdict; the others take the two
 // passes. Once it is the store's own verdict, the shared probe moves to the
 // member checked, the first after it whose own namespace is not known to
-// fail; while it is one failure of the store's run, the store is probed
-// again at once. With no member to check, the failure stands. A check that
-// fails, or is not sent behind a hung call, counts for the group: the held
-// failure and every check result go to every member as shared evidence, the
-// called store keeping its own error as their cause and the others taking
-// the failed check's, so no member's cause is another prefix's. A throttled
-// check is inconclusive and drops the round, the next probe an interval
-// later; a check whose store leaves, or whose loop stops, drops it too, the
-// next probe then at once. So one store's prefix never turns, or holds, the
-// whole key unhealthy, and one spurious pass cannot single out the called
-// store during a key-wide outage. The cost is one to four check probes per
-// suspected outage, four when a healthy store's own prefix fails, and one
-// check probe per interval in each direction while a key-wide outage lasts.
-// Revisit if the check probes show in a service's request bill during
-// outages.
+// fail; while it is one failure of the store's run, the store is probed again
+// at once. With no member to check, the failure stands.
+//
+// A check that fails, or is not sent behind a hung call, after the called
+// store's first failure of its own, gives that failure to the called store
+// alone, which is probed again at once, and the checks are dropped. After a
+// failure that counts for it, the check counts for the group: the held
+// failure and every check result go to every member in when the held failure
+// returned, as shared evidence, the called store keeping its own error as
+// their cause and the others taking the failed check's, so while one prefix
+// fails no member takes another's cause.
+//
+// The first throttled check, after a pass too, moves to the next sound
+// member, once, so one throttled store neither hides the called store's
+// refusal nor freezes the rest of the key. A second throttled check is
+// inconclusive: it drops the round, the next probe an interval later, and
+// hands the shared probe on (handOn). With two members both moves, and with
+// three the hand-on, come back to the called store, so
+// while the other is throttled its failures count for nothing, as a
+// throttled answer does. A check whose store
+// leaves, or whose loop stops, drops the round too, the next probe then at
+// once. So one store's prefix never turns, or holds, the whole key unhealthy,
+// and one spurious pass cannot single out the called store during a key-wide
+// outage. The cost is one to four check probes per suspected outage, two when
+// a healthy store's own prefix fails, four when its first failure was held
+// too, and one check probe per interval in each direction while a key-wide
+// outage lasts, plus one per held round whose check is moved off a throttled
+// store. Revisit if the check probes show in a service's request bill
+// during outages.
 //
 // decision: two refused prefixes under one key are not told apart from a
 // key-wide outage: the called store's failure is checked on one member only,
-// whose refusal then counts for the group, so a third member is turned, or
-// held if a shared turn left it unhealthy, with the checked store's cause,
-// while both prefixes refuse. Check the next sound member too before a
-// failed check counts if keys sharing a probe are seen with more than one
-// prefix refused.
+// whose refusal then counts for the group, so a third member is turned with
+// the checked store's cause, or held unhealthy with its own if a shared turn
+// left it so, while both prefixes refuse. Check the next sound member too
+// before a failed check counts if keys sharing a probe are seen with more
+// than one prefix refused.
 //
 // decision: a store singled out here stays unhealthy until an own probe of
 // its namespace passes, and nothing sends own probes yet, so it stays
-// unhealthy. Withdraw this once own probes are sent; no node may run the
+// unhealthy, unless no sound member is left and the shared probe, calling it,
+// passes. Withdraw this once own probes are sent; no node may run the
 // syncer before then.
 func (g *group) round() time.Duration {
 	g.mu.Lock()
+	// A store singled out would hand its own failures to the key as shared
+	// evidence: the shared probe calls a sound member while one is left.
+	if g.rep != nil && g.rep.state(g.i).byWindow {
+		if s := g.sound(g.rep); s != nil {
+			g.rep = s
+		}
+	}
 	rep := g.rep
 	g.mu.Unlock()
 	if rep == nil {
@@ -182,8 +207,21 @@ func (g *group) round() time.Duration {
 	if !kept {
 		return 0 // rep left during the call, its result dropped: probe the next at once
 	}
-	if err == nil || errors.Is(err, remote.ErrThrottled) || !g.suspect() {
-		return g.deliver(rep, err, err, nil)
+	// Only the members in as the call returned take this round's results, so
+	// a store joining after, during the checks too, takes none.
+	g.mu.Lock()
+	to := make(map[*store]bool, len(g.members))
+	for _, m := range g.members {
+		to[m] = true
+	}
+	g.mu.Unlock()
+	if errors.Is(err, remote.ErrThrottled) {
+		wait := g.deliver(rep, err, err, nil, to)
+		g.handOn(rep, rep)
+		return wait
+	}
+	if err == nil || !g.suspect() {
+		return g.deliver(rep, err, err, nil, to)
 	}
 
 	// The held failure. A called store that is own-evidence takes it at once
@@ -200,15 +238,33 @@ func (g *group) round() time.Duration {
 	case !in:
 		return 0 // rep left since suspect: probe the next at once
 	case chk == nil:
-		return g.deliver(rep, err, err, skip) // no other member can vouch for the key
+		return g.deliver(rep, err, err, skip, to) // no other member can vouch for the key
 	}
 	var checks []error
-	for range probesToTurn {
+	for retried := false; len(checks) < probesToTurn; {
 		kept, cerr := g.call(chk)
 		if !kept {
 			return 0 // the checked store left, or the loop is stopping: drop the round
 		}
 		if errors.Is(cerr, remote.ErrThrottled) {
+			g.mu.Lock()
+			next := g.sound(chk)
+			g.mu.Unlock()
+			if !retried && next != nil && next != rep {
+				chk, retried = next, true // the check moves to the next sound member, once
+				continue
+			}
+			// decision: a second throttled check hands the shared probe on
+			// past the throttled store, so a called store whose prefix is
+			// refused can be re-admitted by shared evidence while two or more
+			// of its check stores throttle and a sound member follows them.
+			// The failure window, once transfer outcomes feed it, will catch
+			// such a store; until then nothing does, which holds only while
+			// no node runs the syncer. Keeping the probe on it would freeze
+			// the key and refuse every healthy store behind it. Revisit if
+			// refused stores are seen re-admitted this way before the failure
+			// window trips them.
+			g.handOn(rep, chk)
 			return probeInterval // inconclusive: drop the round, as a throttled shared probe counts for nothing
 		}
 		checks = append(checks, cerr)
@@ -225,7 +281,7 @@ func (g *group) round() time.Duration {
 			}
 		}
 		for _, c := range checks {
-			g.deliver(nil, nil, c, rep)
+			g.deliver(nil, nil, c, rep, to)
 		}
 		if !own {
 			return 0 // one failure of rep's run: probe rep again at once for its second
@@ -240,6 +296,13 @@ func (g *group) round() time.Duration {
 		g.mu.Unlock()
 		return probeInterval
 	}
+	if !g.counts(rep) {
+		// rep's first failure of its own: rep alone takes it, and is probed
+		// again at once, so a check store's own refusal never turns the
+		// others on one failure of rep. verdict decides again under the lock.
+		g.verdict(rep, err)
+		return 0
+	}
 	if !g.has(rep) {
 		return 0
 	}
@@ -247,16 +310,31 @@ func (g *group) round() time.Duration {
 	// and the failed check each give rep its own error and the others the
 	// check's.
 	last := checks[len(checks)-1]
-	g.deliver(rep, err, last, skip)
+	g.deliver(rep, err, last, skip, to)
 	for range checks[:len(checks)-1] {
-		g.deliver(rep, nil, nil, skip)
+		g.deliver(rep, nil, nil, skip, to)
 	}
-	return g.deliver(rep, err, last, skip)
+	return g.deliver(rep, err, last, skip, to)
+}
+
+// handOn hands the shared probe from rep to the first sound member after at,
+// the store that answered throttled, so a store whose probes are throttled
+// does not keep the key's probe, or its check, from the others. It hands
+// nothing once the role or at has moved on.
+func (g *group) handOn(rep, at *store) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.rep != rep || !slices.Contains(g.members, at) {
+		return
+	}
+	if s := g.sound(at); s != nil {
+		g.rep = s
+	}
 }
 
 // verdict hands st err, a failure of the shared probe known to be about st's
 // own namespace: as its own evidence, own true, while a failure counts for st
-// (failureCounts), and otherwise as one failure of its run, so one failed
+// (counts), and otherwise as one failure of its run, so one failed
 // probe never turns a healthy store. It reports kept false, handing nothing,
 // once st has left.
 func (g *group) verdict(st *store, err error) (kept, own bool) {
@@ -265,12 +343,36 @@ func (g *group) verdict(st *store, err error) (kept, own bool) {
 	if !slices.Contains(g.members, st) {
 		return false, false
 	}
+	own = g.countsLocked(st)
+	borrowed := !own && st.state(g.i).run < 0
+	g.failed = st
+	if borrowed {
+		// st's run already holds one failure, another store's: it now stands
+		// for st's own, so st is one failure into its run, not two. The
+		// direction's last probe error stays the other store's until the next.
+		return true, false
+	}
 	kind := probeShared
-	if st.state(g.i).failureCounts() {
+	if own {
 		kind = probeOwn
 	}
 	st.step(g.i, event{kind: kind, err: err}, g.clock.Elapsed())
-	return true, kind == probeOwn
+	return true, own
+}
+
+// counts reports whether a failure of st's call counts for st: st is
+// unhealthy, or its failed run so far came from st's own calls, not from
+// another store's that held the shared probe before it.
+func (g *group) counts(st *store) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.countsLocked(st)
+}
+
+// countsLocked is counts; the caller holds mu.
+func (g *group) countsLocked(st *store) bool {
+	s := st.state(g.i)
+	return s.failureCounts() && (s.unhealthy || g.failed == st)
 }
 
 // call probes st, bounded by firstByteBound from now, and returns the probe's
@@ -401,26 +503,35 @@ func (st *store) state(i int) dirState {
 	return sh.hs
 }
 
-// deliver hands a probe's result to every member but skip: calledErr to
-// called, as its own evidence while it is own-evidence, and err to the
-// others as shared evidence; called is nil, with skip the called store, for
-// the passes that make a failure the called store's alone. It returns the
-// wait before the next probe: none while a member that took it is part way
-// through a run that would turn it, healthy after a failure or unhealthy
-// after a pass, an interval otherwise.
+// deliver hands a probe's result to every member in to but skip: calledErr to
+// called, as its own evidence while it is own-evidence, and err to the others
+// as shared evidence. called is nil, with skip the called store, for the
+// passes that make a failure the called store's alone. It returns the wait
+// before the next probe: none while a member that took it is part way through
+// a run that would turn it, healthy after a failure or unhealthy after a
+// pass, an interval otherwise.
 //
 // decision: a failed probe while already unhealthy is followed an interval
 // later, as is a pass that is not the first since a failure, so a dead store
-// is not probed back to back, and a result alternating pass and fail is sent
-// at most twice per interval, with two check probes when its failure is held.
+// is not probed back to back. A result alternating pass and fail can leave
+// some member part way through a run at every result, so the loop starts at
+// most maxQuick+1 rounds per interval, each with up to three check probes,
+// one of them the first throttled check.
 // Each member's own state decides, not the group's, so a store joining an
 // unhealthy group gets its second failure at once.
-func (g *group) deliver(called *store, calledErr, err error, skip *store) time.Duration {
+func (g *group) deliver(called *store, calledErr, err error, skip *store, to map[*store]bool) time.Duration {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if called != nil && calledErr != nil && !errors.Is(calledErr, remote.ErrThrottled) {
+		// A store that left gives a failure no member's own: none counts it.
+		g.failed = nil
+		if slices.Contains(g.members, called) {
+			g.failed = called
+		}
+	}
 	now, wait := g.clock.Elapsed(), probeInterval
 	for _, m := range g.members {
-		if m == skip {
+		if m == skip || !to[m] {
 			continue
 		}
 		kind, e := probeShared, err
