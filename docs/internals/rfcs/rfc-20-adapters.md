@@ -1024,10 +1024,10 @@ type Adapter interface {
 	Health() Health
 
 	// Connections lists the connections open now, for the API's client
-	// list. It is read from core's connection registry, never written by
-	// protocol code. A connection is listed from its accept, before its
-	// first byte is read, until its teardown ends, before its socket is
-	// closed.
+	// list. It is read from core's connection registry, which protocol
+	// code writes only to set a connection's Session text (§4.7). A
+	// connection is listed from its accept, before its first byte is read,
+	// until its teardown ends, before its socket is closed.
 	Connections() iter.Seq[ConnInfo]
 }
 
@@ -1058,9 +1058,8 @@ func (h Health) Ready() bool
 type ConnInfo struct {
 	Protocol string         // the first service its listener names (§4.7's Listener): "nfs", "smb"
 	Remote   netip.AddrPort // the client's address
-	// Session is the protocol's session the connection carries, as text,
-	// named through a Conn call RFC 21 and RFC 22 add with their sessions;
-	// empty until then, and where none.
+	// Session names the protocol's sessions the connection carries, as text,
+	// set through Conn.SetSession (§4.7); empty where none.
 	Session string
 	Since   time.Time // accepted at
 }
@@ -1137,6 +1136,16 @@ type Deps struct {
 		Installation [16]byte
 		Node         [16]byte
 	}
+	// NodeEpoch returns the node's current epoch (RFC 11 §3.1). SMB names a
+	// session by node, node epoch and session ID (RFC 22 §4.3), and NFSv4.1
+	// puts the same epoch in a forwarded request's ID (RFC 21 §11.2): each
+	// reads it as it creates a session and keeps that value for the session's
+	// life, and reads it again to list a node at a new epoch (RFC 14 §2.1).
+	// It is a function, not a field, since a cluster node's epoch can rise
+	// without a restart. node.New always fills it. nil reads as zero, which
+	// only a test leaves: sessions of two processes would then share names.
+	// An adapter whose sessions name no node epoch ignores it.
+	NodeEpoch func() uint64
 	// Clock is the node's time, which a credential's end is judged on: an
 	// RPCSEC_GSS context's ticket and each request's expired credential
 	// (§4.4 step 2). nil is the host's. An adapter's timers and deadlines run
@@ -3338,6 +3347,16 @@ func (c *Conn) TLS() bool
 // cancel called, replies dropped), and OnClose runs. err is logged and
 // counted.
 func (c *Conn) Close(err error)
+
+// SetSession replaces the text ConnInfo.Session reports (§3.4). The protocol
+// calls it whenever a session joins or leaves the connection, with every
+// session the connection then carries: each session's wire ID in hex, 16
+// digits for SMB and 32 for NFSv4.1, comma-separated, in the order bound,
+// and empty for none. The text holds no key, token, user name or principal.
+// The protocol makes its calls for one connection in the order of the
+// changes. It is safe to call while Connections reads, and core neither
+// parses nor logs the text.
+func (c *Conn) SetSession(s string)
 
 // HoldCodec is the stage a table that Holds needs (§4.6). The key doubles as
 // the async ID the interim and final replies carry; no two of a connection's

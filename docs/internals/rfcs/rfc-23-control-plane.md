@@ -439,7 +439,7 @@ func New(cfg Config) (*Node, error) {
 		checked := vfs.Serve(n.fs, cfg.Transport, n.router, ...)        // the fence and the dedup around the filesystem
 		svc = vfs.NewGateway(vfs.GatewayDeps{Local: checked, Router: n.router, Transport: cfg.Transport})
 	}
-	n.adapters = adapter.Deps{VFS: svc, ...}                        // handed to each adapter's factory as reconcile enables it; no identity; `Server` set from the store's `Installation` and `cfg.Bootstrap.Node`
+	n.adapters = adapter.Deps{VFS: svc, ...}                        // handed to each adapter's factory as reconcile enables it; no identity; `Server` set from the store's `Installation` and `cfg.Bootstrap.Node`, `NodeEpoch` reads the node's current epoch: the one open state's `Start` raised, or (cluster) its lease's
 	n.api      = api.New(api.Deps{SignIn: n.ident, ...})                // the same identity, called directly, never through vfs (RFC 18 §8.1)
 	return n, nil                                                       // only the metadata store opened; nothing started
 }
