@@ -575,7 +575,7 @@ client mount options (§3.4). The options come from their own PCG stream, seeded
 `(N / MountEpoch, mountSalt)`, so drawing them never moves a step and every round in one
 epoch mounts with the same set. `MountEpoch` is part of version 2 and is frozen with it:
 changing it moves every pinned hash from version 2 onward, so a different value needs a new
-generator version whose draw path uses its own epoch. Generators 2 through 6 keep 10: a
+generator version whose draw path uses its own epoch. Generators 2 through 9 keep 10: a
 clean 300-round generator-5 `--dut ref` measurement on ditto (job 1298, 2026-12-21) found
 a remount hook of 31 ms (SMB ntlm), 120 ms (SMB krb5) and 56 ms (NFSv3), so an epoch of 10
 adds only a small fraction of the round cost (§12.3).
@@ -1623,7 +1623,7 @@ part way still reports the rounds it finished. One test per corpus plan
 The suite runs nightly on a random block of rounds: the start is drawn from `/dev/urandom` and
 logged with the range and commit, so a failure replays with
 `fsfuzz run --proto <proto> --dut <ref|dfs> --gen <report's gen> --from <round> --count 1`
-or from the round's minimised plan when minimisation completed (the NFS cells run
+or from the round's minimised plan when the report has one (the NFS cells run
 `--minimise=false`, so they have no minimised plan and replay from `--gen`/`--from` or
 `original.plan`); `original.plan` is written before it, and the report records both its
 generator version and its commit. The block's size is fitted into the cell's budget from the
@@ -1665,9 +1665,10 @@ a recovery remount (`serverino` loss or a `ResetDut` in cleanup), which is not s
 from the round time.
 
 To measure the remount cost, run epoch-aligned rounds on `--dut ref` under SMB
-`--auth ntlm`, SMB `--auth krb5` and NFSv3; one generator that changes options (generator 7,
-which draws no squash remounts; the measurement below used generator 5) already yields
-both classes of round. Aim for at least ten option-set changes (a quarter of epochs keep
+`--auth ntlm`, SMB `--auth krb5` and NFS on a v3 base; generator 5 is the latest that
+changes options without drawing NFS versions, while generator 7 changes options and draws
+`vers` without squash remounts. Either yields both classes of round. Aim for at least ten
+option-set changes (a quarter of epochs keep
 the fixed set, so that is roughly 120-150 rounds; 300 rounds is a cautious target for a
 steadier p90). The difference between a first-after-change round and a same-set round
 estimates the cost the nightly pays per epoch, but plan cost varies, so use the remount
@@ -1709,8 +1710,9 @@ An issue opened for a divergence the fuzzer found carries:
 
 - the report's **summary line** (§11.4): round, generator version, commit, profile,
   authentication, kernel;
-- the **minimised plan** (`minimized.plan`) when minimisation completed, otherwise the
-  original plan (`original.plan`), pasted whole.
+- the **minimised plan** (`minimized.plan`) whenever the report has one (minimisation ran,
+  even if capped by its budget), otherwise the original plan (`original.plan`), pasted
+  whole.
 
 The plan is the reproducer. It is self-contained — the tree, the round root and every step
 with its arguments are in it — and runs with `fsfuzz run --plan` on any fixture with the

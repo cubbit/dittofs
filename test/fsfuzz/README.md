@@ -47,7 +47,7 @@ the range and commit; dt's log records the commit for every cell, and a failure 
 it too. A failure names its round and the report directory. Replaying needs the fixture up
 first (`fixture up --proto smb --dut ref`), then at that commit
 `fsfuzz run --proto smb --dut ref --gen <report's gen> --from <round> --count 1`, or from the
-report's `minimized.plan` when minimisation completed (`original.plan` is always there). An
+report's `minimized.plan` when the report has one (`original.plan` is always there). An
 interrupted NFS `run` stops the fixture, so bring it up again before replaying. For the NFS
 cells, `rounds.txt` carries their own range, commit and replay line. Replay the reference
 control with `fixture up --proto nfs --vers 3 --dut ref`, then

@@ -1256,8 +1256,9 @@ suites:
         # with 0 diverged and 0 not run; vers coverage was 3: 616, 4.0: 110,
         # 4.1: 74, all passed. A second generator 6 trial passed 800 rounds in
         # a 7m43s cell (vers 640/50/110; same-set median 0.307 s, p90 1.127 s).
-        # In this sample 184 of 800 rounds (23%) drew v4; v3 stays the base and
-        # majority. Re-size n from dt history if the cell time approaches the
+        # Both trials predate #8646's per-file tree-setup fsync. In the first
+        # trial 184 of 800 rounds (23%) drew v4, in the second 160 (20%); v3
+        # stays the base and majority. Re-size n from dt history if the cell time approaches the
         # budget; a climbing not-run count points to a v4 mount or kernel
         # problem. The random start and --stop match the samba control, and the
         # timeout covers a block plus stability replays.
@@ -1305,7 +1306,8 @@ suites:
         # rather than on the host's stack.
         # decision: starts non-blocking; the observed divergences are recorded
         # in the comparer and known-nfs.yaml, and new ones are triaged as they
-        # appear with the report's original.plan (DESIGN §12.4). Make it
+        # appear with the report's original.plan (DESIGN §12.4; the nightly
+        # runs --minimise=false). Make it
         # blocking after a few nightlies have run it green. The explicit
         # --known path makes a missing file fail instead of loading empty.
         # A timed-out run receives SIGINT when dt runs as a user, which
