@@ -1232,27 +1232,31 @@ set mid-walk is visited. `SetRetiring(item, true)` deletes every `retirement`
 cursor of the namespace in the same transaction; a finished walk does not clear
 the row — the census stays non-empty while retired or deleted sources await
 pruning. The first partition's holder finishes retirement for the namespace: it
-lists the rows through `Retiring` and calls `Keys.Remove(item)` for each. A
-cursor is not a completion signal — none exists before a partition's first
-walk, and `SetRetiring(item, true)` clears them — and none is needed:
-`Keys.Remove`'s checks decide, not the walk. `Keys.Remove` enforces RFC 5
-§5.3's checks: it refuses with `ErrMaterialInUse` while the item is current in
-an open chain, waits under its fence for every open pin that holds it to be
-released, then refuses with `ErrMaterialInUse` while a block or folder census
-or a retained export names it, and leaves the row for the next pass; a retry
-for an item already marked destroyed finishes any erasure a crash left undone
-and returns nil. Only after `Keys.Remove` succeeds does the holder call
+lists the rows through `Retiring` and calls `Keys.Remove(item)` for each, with
+a bounded wait per row; one still waiting when its bound ends leaves that row
+for the next pass and does not hold up the rows after it. A cursor is not a
+completion signal — none exists before a partition's first walk, and
+`SetRetiring(item, true)` clears them — and none is needed: `Keys.Remove`'s
+checks decide, not the walk. `Keys.Remove` enforces RFC 5 §5.3's checks: it
+refuses with `ErrMaterialInUse` while the item is current in an open chain,
+waits under its fence for every open pin that holds it to be released (bounded
+by that call), then refuses with `ErrMaterialInUse` while a block or folder
+census or a retained export names it, and leaves the row for the next pass; a
+retry for an item already marked destroyed finishes any erasure a crash left
+undone and returns nil. Only after `Keys.Remove` succeeds does the holder call
 `ClearRetiring(item)` ([§7.2](#7.2%20Every%20record%20GC%20stores%20names%20its%20reclamation)).
 An item whose census is already empty has no candidates, so the listing alone
 starts its finish. A transform has no material to erase, but `Keys.Remove` still
-runs RFC 5 §5.3's checks for it — it is in no open chain, it waits for every
-open pin that uses it to be released, no block record's census names it —
-returning `ErrMaterialInUse` while any fails, and skips only the erasure.
-Folder censuses name material only, so copying-backup folder blocks are not
-counted for a transform.
+runs RFC 5 §5.3's checks for it: it refuses with `ErrMaterialInUse` while the
+transform is in an open chain, waits under its fence for every open pin that
+uses it to be released (bounded by that call), then refuses with
+`ErrMaterialInUse` while a block record's census names it, and skips only the
+erasure. Folder censuses name material only, so copying-backup folder blocks
+are not counted for a transform.
 
 **Finding candidates MUST NOT cost a scan of every block per pass**, except the
-`retirement` walk while a retiring row remains (above). A block's
+`retirement` walk while a retiring row remains (above), even when no block
+record names it and only a folder census or a retained export holds the row. A block's
 dead bytes change only in a transaction that moves one of its chunks' refcounts
 across zero, which already writes the block record. That transaction **MUST**
 maintain `dead` and `dead_at`, and the **compaction index** key
@@ -1953,16 +1957,19 @@ are not this installation's to delete. The node whose transaction wrote the
 drain mark — the last share's removal or `DeleteNamespace` — calls GC's `Forget`
 for a namespace this installation does not hold, and on restart any node that
 finds the mark on such a namespace calls it too: in batched transactions it deletes the namespace's
-block records and its `NS‖ns` records except `NS‖ns‖info`, its `NSR` key and
-its `NS‖ns‖claim` record, keeping those with the keys, issuing no remote delete;
-then runs step 2's key check below through `Keys.RemoveAll` and destroys the
-keys only when it passes; then, in one transaction, deletes `NS‖ns‖info`, its
-`NSR` key, its `NS‖ns‖claim` record and the drain mark. An unread namespace
-waits: the node retries its `Claim` as for any unread namespace ([RFC 23 §2.2](rfc-23-control-plane.md#2.2%20Start%20and%20stop) step 5), draining ones
+block records and its `NS‖ns` records except `NS‖ns‖info`, its `NSR` key, its
+`NS‖ns‖claim` record, its key records and the drain mark, keeping those for the
+rest of the drain, issuing no remote delete; then runs step 2's key check
+below through `Keys.RemoveAll`, which destroys the keys and deletes the
+installation's key records only when it passes; then, in one transaction,
+deletes `NS‖ns‖info`, its `NSR` key, its `NS‖ns‖claim` record and the drain
+mark. The node retries a failed `Forget` with backoff while the mark remains,
+not only at the next restart. An unread namespace waits: the node retries its
+`Claim` as for any unread namespace ([RFC 23 §2.2](rfc-23-control-plane.md#2.2%20Start%20and%20stop) step 5), draining ones
 included. Every v1.1 namespace has its `NS‖ns‖claim` record, written unclaimed
-in its creation transaction, and keeps it until its records' final deletion
-below, so a draining v1.1 namespace is never refused at start as a pre-claim
-v1.0 one ([RFC 23 §3.3](rfc-23-control-plane.md#3.3%20Stores%20and%20namespaces)).
+in its creation transaction if absent, and keeps it until its records' final
+deletion below, so a draining v1.1 namespace is never refused at start as a
+pre-claim v1.0 one ([RFC 23 §3.3](rfc-23-control-plane.md#3.3%20Stores%20and%20namespaces)).
 
 > decision: a drain of a namespace this installation does not hold forgets it
 > rather than collecting it. A pending namespace put nothing but, at most, its
@@ -2021,7 +2028,7 @@ Then, for a held namespace:
    live writer, so this is the one abandonment [§5.4](#5.4%20Age%20is%20not%20the%20guard)'s rule allows besides
    supersession ([RFC 6 §7.6](rfc-6-block-metadata.md#7.6%20Put%20intents)), and the abandonment's
    deleter still holds the claim, which step 3 deletes only after.
-3. The remote claim and the other control objects are deleted, then every
+3. The other control objects are deleted, then the remote claim, then every
    `NS‖ns` record except `NS‖ns‖info`, its `NSR` key, its `NS‖ns‖claim` record
    and the drain mark; the last transaction deletes those together.
 
@@ -2127,7 +2134,8 @@ func (g *GC) AcceptCopy(ctx context.Context, ns NamespaceID, v View) error
 
 // Forget drains a namespace whose Claim does not answer held (§7.6): records
 // only, keys after step 2's check, no remote delete. The node calls it once the
-// drain mark is written; idempotent, and resumed at restart while the mark exists.
+// drain mark is written; idempotent, retried with backoff while the mark
+// remains, and resumed at restart while it exists.
 func (g *GC) Forget(ctx context.Context, ns NamespaceID, v View) error
 
 type ClaimState uint8
@@ -2275,12 +2283,12 @@ type Flow interface {
 
 // Keys is the transform layer's keys read-back and removal: Repair runs under
 // its own key lock, Remove is RFC 5 §5.3's removal of a retired item (it waits
-// for open pins and returns ErrMaterialInUse while an open chain, census or
-// retained export names it; for Retiring.Kind "transform" it runs the checks
-// that apply, skipping only the material erasure; a retry for an already
-// destroyed item finishes any erasure a crash left undone), and RemoveAll is
-// §7.6 step 2's all-or-none removal of the namespace's keys under its check
-// token.
+// for open pins, bounded by its context, and returns ErrMaterialInUse while an
+// open chain, census or retained export names it; for Retiring.Kind "transform"
+// it runs the checks that apply, skipping only the material erasure; a retry
+// for an already destroyed item finishes any erasure a crash left undone), and
+// RemoveAll is §7.6 step 2's all-or-none removal of the namespace's keys under
+// its check token.
 type Keys interface {
 	Repair(ctx context.Context) error
 	Remove(ctx context.Context, item Retiring) error
@@ -2426,7 +2434,7 @@ the implementation, not by timing.
 | [§3.1](#3.1%20Retire%20the%20records%2C%20then%20delete%20the%20object) mark against `Recheck` | From a snapshot taken before a `Recheck` records its intended nonce, commit a `MarkDue` batch (a) after that record and the claim put, and (b) before the record. Assert (a) aborts and its retry stamps `MarkedAt` at or above `started`, so no delete is issued for its names before a later `Recheck`; (b) commits and its names are deleted once that `Recheck` passes. Repeat (a) on a backend without a timestamp oracle with the marking node's clock σ behind the `Recheck` holder's; assert no delete before a later `Recheck`. Make the mark's read of the record untracked: assert (a) commits and the check fails. |
 | [§7.5](#7.5%20Service%20settings%20are%20rechecked%20on%20their%20own%20period) drift on every node | On two nodes, let node A hold the first partition and record a `Recheck` with drift. Assert node B's syncer refuses uploads to the store within one period, and at once after a restart's `Add`. Move the lease to B and record a passed `Recheck`; assert both syncers clear and A issued no remote check after the handoff. |
 | [§3.7](#3.7%20Trash) restore within one `Recheck` period | Snapshot the metadata store just after a claim rewrite; retire block *B* with zero retention and let the deleter mark it `deleted`; restore the snapshot before the next claim rewrite. Assert the deleter issued no delete for *B* before a `Recheck` that started after the mark rewrote the claim, and that the restored store either still finds *B*'s object or is detected as older and settles *B*. |
-| [§7.6](#7.6%20A%20namespace%20no%20share%20names%20is%20drained) census added during the key check | Start the drain's key check, let it read past folder record *F*, then commit a copy batch adding a census entry for the draining namespace's material to *F*, (a) before the key-removing transaction starts and (b) while it runs; then (c) commit the removal first and a copy batch after it. Assert in (a) and (b) the removal finds another token or conflicts, removes no key, and the re-run check finds the entry; in (c) the copy batch aborts. A mark with no token fails (a); a removal that does not rewrite the mark fails (c). Repeat in a plaintext namespace with a retained copying backup: assert the claim and folder records stay until a sweep removes its blocks. |
+| [§7.6](#7.6%20A%20namespace%20no%20share%20names%20is%20drained) census added during the key check | Start the drain's key check, let it read past folder record *F*, then commit a copy batch adding a census entry for the draining namespace's material to *F*, (a) before the key-removing transaction starts and (b) while it runs; then (c) commit the removal first and a copy batch after it. Assert in (a) and (b) the removal returns `ErrMaterialInUse`, removes no key, and the re-run check finds the entry; in (c) the copy batch aborts. A mark with no token fails (a); a removal that does not rewrite the mark fails (c). Repeat in a plaintext namespace with a retained copying backup: assert the claim and folder records stay until a sweep removes its blocks. |
 | [§4.2](#4.2%20Read%20verified%2C%20mint%2C%20put%2C%20then%20move) staging bound | Compact into a store whose puts stall while a copying backup to another folder runs. Assert the two together stay within the one staging budget, memory plus spill never pass `backups.spill_max` and reads wait there, neither starving the other, spill lies under `backups.spill_path` and is empty after a restart; with no spill path, assert nothing spills. |
 | [§7.2](#7.2%20Every%20record%20GC%20stores%20names%20its%20reclamation) retiring item with an empty census | Set a retiring row for an item no block record names, with no `retirement` cursor; assert the first partition's holder calls `Keys.Remove`, then `ClearRetiring`, and a retained export naming its keys leaves the row for retry. |
 | [§7.2](#7.2%20Every%20record%20GC%20stores%20names%20its%20reclamation) retiring clear after `Remove` crash | Crash after `Keys.Remove` succeeds and before `ClearRetiring`; on restart the first partition's holder calls `Keys.Remove` again, which finishes any unfinished erasure and returns nil, and clears the row. |

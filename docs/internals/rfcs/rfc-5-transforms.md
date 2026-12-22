@@ -777,20 +777,21 @@ type Provider interface {
 	Get(ctx context.Context, id MaterialID) ([]byte, error)
 	// Remove destroys material: under one fence it refuses with
 	// ErrMaterialInUse while the material is current in any open chain, waits
-	// for every open pin that holds it to be released, then checks the census
-	// and refuses with ErrMaterialInUse while a block or folder census or a
-	// retained export names it, and erases every copy (§5.3). Removing an
-	// already destroyed material finishes any erasure a crash left undone,
-	// then returns nil. It lands with its first caller (§5.3).
+	// for every open pin that holds it to be released (bounded by ctx), then
+	// checks the census and refuses with ErrMaterialInUse while a block or
+	// folder census or a retained export names it, and erases every copy
+	// (§5.3). Removing an already destroyed material finishes any erasure a
+	// crash left undone, then returns nil. It lands with its first caller (§5.3).
 	Remove(ctx context.Context, id MaterialID) error
-	// RemoveAll destroys every key of namespace ns, or none, under RFC 9
-	// §7.6 step 2's drain check: it writes a fresh token in NS‖ns‖drain, reads
-	// every namespace's folder censuses and ns's retained exports' material
-	// lists in batches, then in one transaction reads the mark with tracking,
-	// proceeds only while it still holds that token, marks every key record
-	// destroyed and rewrites the mark, and erases every copy. A listing naming
-	// its material or a moved token removes none; destroyed keys are removed
-	// idempotently.
+	// RemoveAll destroys every key of namespace ns and deletes its key records,
+	// or none, under RFC 9 §7.6 step 2's drain check: it writes a fresh token in
+	// NS‖ns‖drain, reads every namespace's folder censuses and every retained
+	// export's material list in batches, then in one transaction reads the mark
+	// with tracking, proceeds only while it still holds that token, marks every
+	// key record destroyed and rewrites the mark, and erases every copy. A
+	// listing naming its material or a moved token returns ErrMaterialInUse and
+	// removes none. A retry on keys already marked destroyed finishes any
+	// erasure a crash left undone, then deletes the key records and returns nil.
 	RemoveAll(ctx context.Context, ns entity.NamespaceID) error
 }
 
@@ -966,13 +967,16 @@ and material.
   fence against new pins, **MUST** first make sure the material is current in no
   open chain, then wait for every open pin that holds it to be released, and only
   then check that the census is empty. It returns `ErrMaterialInUse` while the
-  material is current in an open chain or the census still names it. A pin
-  taken after the fence finds the material not current and cannot take it. A
-  transform has no material to erase, but stopping compiling one in takes the
-  checks that apply to it: it is in no open chain, every open pin that uses it
-  is waited for, and no block record's census names it. A folder record's census
-  lists material, not transforms, so copying-backup folder blocks are not
-  counted for a transform.
+  material is current in an open chain or the census still names it; the wait
+  for open pins is bounded by its caller's context, and one cut short erases
+  nothing and returns the context's error. A pin taken after the fence finds
+  the material not current and cannot take it. A transform has no material to
+  erase, but stopping compiling one in takes the checks that apply to it: it
+  refuses with `ErrMaterialInUse` while it is in an open chain, waits under the
+  fence for every open pin that uses it to be released (bounded by its caller's
+  context), and refuses with `ErrMaterialInUse` while a block record's census
+  names it. A folder record's census lists material, not transforms, so
+  copying-backup folder blocks are not counted for a transform.
 - **Copying backups hold material too.** A copying backup copies sealed blocks,
   never re-sealed, into a block folder at its location, and each retained
   backup's manifest keeps the census of every folder block it lists
@@ -998,9 +1002,9 @@ and material.
   provider then reports the ID `ErrMaterialDestroyed` ([§2.7](#2.7%20Failures)). Material
   merely marked destroyed while a cache still held it would stay usable until
   that cache evicted it, which is no removal at all for a key thought exposed.
-  A retry on a record already marked `destroyed` finishes any erasure a crash
-  left undone before it returns nil; the mark alone is not proof the copies are
-  gone.
+  A retry on a record already marked `destroyed` (by `Remove` or `RemoveAll`)
+  finishes any erasure a crash left undone before it returns nil; the mark
+  alone is not proof the copies are gone.
   Erasure reaches only the installation's own copies. A wrapped copy of a
   namespace key stays in every export and every location `keys` object written
   before the removal, so removal is not crypto-shredding: a holder of the master
@@ -1025,14 +1029,17 @@ blocks are deleted, and T19 still holds. The check is one check before any
 `Remove`, not one transaction: it reads every namespace's folder census in
 K-bounded batches, and every retained export's material as the metadata store's
 backup state records it, never by reading remote locations. If any of them
-names **any** of the namespace's material, the drain destroys none of it and
-stops; it destroys all of it only when the whole check passed and no census
-entry naming its material has appeared since the check began
+names **any** of the namespace's material, `Provider.RemoveAll` returns
+`ErrMaterialInUse` and the drain destroys none of it and stops; it destroys all
+of it only when the whole check passed and no census entry naming its material
+has appeared since the check began
 ([RFC 9 §7.6](rfc-9-gc.md#7.6%20A%20namespace%20no%20share%20names%20is%20drained)).
 `Provider.RemoveAll(ctx, ns)` performs it for a drained namespace: it writes the
 mark's fresh token before its check, and its removing transaction proceeds only
 while the mark still holds that token, removing all the namespace's keys or
-none; already destroyed keys are skipped, so a retry finishes after a crash.
+none. It deletes the installation's key records once the keys are erased; a
+retry on keys already marked destroyed finishes any erasure a crash left undone
+before deleting them and returning nil.
 
 **The drain mark carries a check token.** The check first rewrites the drain
 mark `NS‖ns‖drain` with a fresh token. Every copy transaction that adds a
@@ -1041,12 +1048,12 @@ reads the mark with tracking and, while it exists, writes a new token into it
 in the same transaction ([RFC 26 §2.4.3](rfc-26-catalog-backups.md#2.4.3%20Writing%20one%2C%20step%20by%20step)).
 The transaction that removes the keys (inside `RemoveAll`) reads the mark with
 tracking, proceeds only if it still holds the token its own check wrote, and
-rewrites the mark.
+rewrites the mark; a moved token removes nothing and returns `ErrMaterialInUse`.
 Both commit orders are then caught:
 
 | Commits first | What stops the removal |
 | --- | --- |
-| a census entry, at any point after the check began — before the removal transaction started, or while it runs | it has replaced the token, so the removal finds another value, or conflicts, removes nothing, and the check runs again |
+| a census entry, at any point after the check began — before the removal transaction started, or while it runs | it has replaced the token, so the removal finds another value, or conflicts, removes nothing, returns `ErrMaterialInUse`, and the check runs again |
 | the removal | it has written the mark the later copy transaction read, so that copy aborts and finds the material gone |
 
 A mark with no value would catch neither: a census entry committed before the
@@ -1179,7 +1186,7 @@ alike. A new transform gets it by registering.
 | [§2.4](#2.4%20Every%20body%20records%20what%20was%20applied) | Envelopes with an unknown version, an unregistered ID, a duplicate ID, two IDs of one stage, or IDs out of stage order: `ErrMalformed` before any decode runs. A ranged get of one body decodes without the block header. |
 | [§2.5](#2.5%20Reading%20needs%20no%20configuration%2C%20only%20material) | With `require: [aes-gcm]`, a body without it is `ErrMalformed`; without `require`, it decodes. |
 | T12 | A body naming a material ID the store holds but its block record's census does not list: `ErrMalformed`, and the provider records no call. |
-| T13 | Pin a block under key K and hold the pin; retire K concurrently: removal waits for the pin's release, then finds K in the census once the block commits and refuses. Make K not current first: a pin taken after the fence uses the new key. Crash after the `destroyed` mark commits but before a copy is erased: the retry finishes the erasure before returning nil. |
+| T13 | Pin a block under key K and hold the pin; retire K concurrently: removal waits for the pin's release, then finds K in the census once the block commits and refuses. Make K not current first: a pin taken after the fence uses the new key. Crash after the `destroyed` mark commits but before a copy is erased, for `Remove` or `RemoveAll`: the retry finishes the erasure before returning nil, and `RemoveAll`'s retry then deletes the key records. |
 | [§3.1](#3.1%20Interfaces) | Write parity-protected bodies, remove parity from the chain, restart: the read-side bound still admits them and they decode. |
 | [§5.3](#5.3%20Retiring%20material%20or%20a%20transform%20needs%20a%20census) | Write blocks under two keys and two chains: the census each put returns, and the block records it reaches, list exactly the transform IDs, versions and material IDs used. Retire one key: every block naming it is relocated to a new name, fully live ones included, and the census then shows none. |
 | T10 | Build chains that differ in a transform's version, in a length-affecting setting and in current material: three different IDs. Change only a setting that is not length-affecting: the same ID. |

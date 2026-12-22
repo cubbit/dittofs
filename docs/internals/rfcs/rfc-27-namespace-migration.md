@@ -346,8 +346,10 @@ with a fresh nonce and the current instance part.
 API's create, a re-home's new namespace ([§2.7](#2.7%20Moving%20one%20share%20out%20of%20a%20shared%20namespace)), a restore into a new
 namespace ([RFC 26 §2.4.5](rfc-26-catalog-backups.md#2.4.5%20Restore%20into%20a%20new%20namespace)), an import. On every path the transaction that
 creates the namespace writes its `NS‖ns‖claim` record, unclaimed, with its
-other records ([RFC 16 §4.2](rfc-16-metadata-store.md#4.2%20Keys%3A%20per-file%2C%20per-share%2C%20content-addressed)); a missing record therefore means a
-pre-claim v1.0 namespace ([RFC 23 §3.3](rfc-23-control-plane.md#3.3%20Stores%20and%20namespaces)), and a failed first claim still
+other records if no claim record exists yet ([RFC 16 §4.2](rfc-16-metadata-store.md#4.2%20Keys%3A%20per-file%2C%20per-share%2C%20content-addressed));
+a recovery import has already recorded its claim nonces before it publishes, so
+they stay. A missing record therefore means a pre-claim v1.0 namespace
+([RFC 23 §3.3](rfc-23-control-plane.md#3.3%20Stores%20and%20namespaces)), and a failed first claim still
 leaves the record, so the namespace is not refused at start. The put is remote, so it runs after the
 transaction that creates the namespace, as a step of an operation that resumes
 after a crash ([RFC 23 §4.6](rfc-23-control-plane.md#4.6%20Long-running%20operations)): it puts the claim `owned` as every claim put
