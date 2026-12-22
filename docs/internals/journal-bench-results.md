@@ -255,6 +255,8 @@ Notes on what a row measures:
   idle-seal rows likewise have no raw twin and are judged on their own metrics.
 - A journal is opened with its content spares, headroom and repack reserve at full size, and rows
   wait the spare pool out after untimed setup writes and reopens before starting the timer.
+  Rows recorded before this change, apart from the warmed J1 sync rows the bullet above names, may
+  include pool writes in their timed region and are not directly comparable with later runs.
 
 Do not quote a figure of this suite as the device's speed: its bursts are short and run on a
 fresh journal, so they report a warm-cache rate. The large-file row's stream is long enough to

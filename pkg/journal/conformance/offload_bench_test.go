@@ -280,9 +280,10 @@ func jbFillPins(b *testing.B, sink jbJournal, j *journal.Journal, id journal.Fil
 // repack pass within a segment budget runs, and a round runs only once the
 // journal's writers have written another round's limit of bytes — the
 // engine's own shape, eviction at the pace of the load — polled by a short
-// sleep, so an idle journal evicts nothing. Its unwonted errors reach the
-// caller through errs once done closed.
-func jbEvictor(j *journal.Journal, h *journal.Handle, id journal.FileID, done <-chan struct{}, repackEvery int, errs chan<- error, notes chan<- string) {
+// sleep, so an idle journal evicts nothing. It closes ready once its unpaced
+// first round has finished. Its unwonted errors reach the caller through errs
+// once done closed.
+func jbEvictor(j *journal.Journal, h *journal.Handle, id journal.FileID, done <-chan struct{}, ready chan<- struct{}, repackEvery int, errs chan<- error, notes chan<- string) {
 	ctx := context.Background()
 	through := journal.Version{Counter: 1 << 62}
 	const (
@@ -358,27 +359,33 @@ func jbEvictor(j *journal.Journal, h *journal.Handle, id journal.FileID, done <-
 			}
 		}
 		round++
+		if round == 1 {
+			close(ready)
+		}
 	}
 }
 
-// jbEvictorStart starts jbEvictor on id and answers the func that stops it,
-// logs the loop's own count of rounds and released bytes, and reports its
-// errors, which the caller defers so the loop runs beside the whole timed
-// region. The stop closes done and then WAITS for the loop's goroutine to
-// exit before it closes and drains errs: a round already past done's check
-// can still send what it met, and closing errs ahead of that exit would
-// have the send land on a closed channel while the round keeps using a
-// journal the timed region is otherwise done with.
+// jbEvictorStart starts jbEvictor on id, waits for its unpaced first round so
+// its writes and repack land in the caller's untimed setup and pool wait, and
+// answers the func that stops it, logs the loop's own count of rounds and
+// released bytes, and reports its errors, which the caller defers so the loop
+// runs beside the whole timed region. The stop closes done and then WAITS for
+// the loop's goroutine to exit before it closes and drains errs: a round
+// already past done's check can still send what it met, and closing errs ahead
+// of that exit would have the send land on a closed channel while the round
+// keeps using a journal the timed region is otherwise done with.
 func jbEvictorStart(b *testing.B, j *journal.Journal, h *journal.Handle, id journal.FileID, repackEvery int) (stop func()) {
 	b.Helper()
 
 	done, errs := make(chan struct{}), make(chan error, 16)
 	notes := make(chan string, 1)
+	ready := make(chan struct{})
 	exited := make(chan struct{})
 	go func() {
 		defer close(exited)
-		jbEvictor(j, h, id, done, repackEvery, errs, notes)
+		jbEvictor(j, h, id, done, ready, repackEvery, errs, notes)
 	}()
+	<-ready
 	return func() {
 		close(done)
 		<-exited

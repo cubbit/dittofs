@@ -158,9 +158,6 @@ func BenchmarkJ6_ReopenFromCatalogs(b *testing.B) {
 	b.ResetTimer()
 	for i := range b.N {
 		took, j, pool := jbReopen(b, dirs[i])
-		b.StopTimer()
-		jbWaitPoolIdle(b, pool)
-		b.StartTimer()
 		b.ReportMetric(float64(took.Microseconds())/1e3, "reopen-ms")
 		h, err := j.Share(journaltest.Tag(0), 0, journal.Version{})
 		if err != nil {
@@ -174,6 +171,9 @@ func BenchmarkJ6_ReopenFromCatalogs(b *testing.B) {
 		if i == 0 {
 			b.ReportMetric(float64(time.Since(readStart).Microseconds())/1e3, "first-read-ms")
 		}
+		b.StopTimer()
+		jbWaitPoolIdle(b, pool)
+		b.StartTimer()
 	}
 }
 
