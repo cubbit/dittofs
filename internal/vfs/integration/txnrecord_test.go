@@ -383,14 +383,11 @@ const windowRounds = 2
 
 // appendIntervalError checks the shape the existence commits of an
 // append-interval window must have for RFC 8 §15.4's at most one per journal
-// per existence interval to hold. The interval itself is the engine's: take
-// takes nothing while a round is in flight, and a file is due one existence
-// age after its oldest write, so a round's first clock reading is at least one
-// age, less the time of one write, after the last one's when no batch fails.
-// That spacing is between the rounds' first clock readings, not between the
-// commits' starts (existenceCommit.at): a start is read after the round's
-// capture and its journal sync, so starts are only reported here and the check
-// is on counts.
+// per existence interval to hold: how many there are, and how many files each
+// carries. The spacing of the rounds is between their cut-offs, which the
+// engine reports and intervalsOf checks. The commits' starts
+// (existenceCommit.at) are read after the round's capture and its journal
+// sync, so they are only reported here.
 //
 // Every burst writes each of the files once, and the engine takes every file
 // staged at or before a group commit's first clock reading into that group
