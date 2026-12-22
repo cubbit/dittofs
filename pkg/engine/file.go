@@ -55,8 +55,10 @@ type fileEntry struct {
 	// the cached overlay is stale.
 	drops uint64
 	// overlay is the cached answer of replay over ops. Every op enters through
-	// insert, which invalidates it; every other change either removes ops, so
-	// the length moves, or marks one dropped, which drops counts. Guarded by mu.
+	// insert, which folds the newest into it and invalidates it for any other,
+	// and markLost invalidates it for a run a write lost; every other change
+	// either removes ops, so the length moves, or marks one dropped, which
+	// drops counts. Guarded by mu.
 	overlayValid   bool
 	overlay        Overlay
 	overlayPending bool

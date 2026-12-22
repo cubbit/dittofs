@@ -283,6 +283,31 @@ func TestAPartialLossMarksOnlyItsRuns(t *testing.T) {
 	}
 }
 
+// A pending write's lost run leaves the overlay at once, though the overlay
+// was read before the loss, and stays out of it once a later write lands.
+func TestAPartialLossLeavesTheOverlay(t *testing.T) {
+	u, _ := newHookedUnit(t)
+	_, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "a", metadata.Regular(0o644))
+	f := made.ID
+	check := func(step string, want int64) {
+		t.Helper()
+		o, pending, err := u.e.Overlay(t.Context(), u.share.ID, f)
+		if err != nil || !pending {
+			t.Fatalf("%s: overlay pending %v, %v; want one pending", step, pending, err)
+		}
+		if got := o.WrittenPast(0); got != want {
+			t.Errorf("%s: the overlay holds %d written bytes, want %d", step, got, want)
+		}
+	}
+	u.write(t, f, 0, []byte("12345678"))
+	check("one write", 8)
+	u.lose(f, 4, 4)
+	u.e.LossSeq(u.share.ID, f) // drains the loss
+	check("half of it lost", 4)
+	u.write(t, f, 8, []byte("12345678"))
+	check("a later write", 12)
+}
+
 // A corrupt loss drained between a write's WriteAt and its insert finds no
 // pending write to mark, so the insert applies it: the batch commits the
 // write lost, charging nothing, a read answers ErrLost, and Done runs once.
