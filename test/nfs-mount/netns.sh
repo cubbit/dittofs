@@ -17,7 +17,7 @@
 #
 # client_ns_exec runs a command inside a client's namespace with a private
 # /run, its own hostname and its own rpcbind and rpc.statd, the way the NLM
-# interop test (test/e2e/testdata/nlm/nlm_axis_interop.sh) runs its client.
+# interop driver (test/e2e/testdata/nlm/nlm_axis_interop.sh) runs its client.
 # Mounts made under it live in a mount namespace that ends with the command,
 # so a client's whole run has to happen inside one client_ns_exec.
 
