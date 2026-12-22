@@ -3,6 +3,7 @@ package api_test
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -78,6 +79,33 @@ func TestLocalPrincipalInsideSpanRefused(t *testing.T) {
 	refusedField(t, "PATCH a group into the span",
 		s.do(t, http.MethodPatch, "/api/v1/groups/"+pastGroup.ID, fmt.Sprintf(`{"spec":{"gid":%d}}`, inSpan), "If-Match", etag(pastGroup.Generation)),
 		"spec.gid")
+}
+
+// principals is every user and group the store holds, each by kind, name
+// and number, sorted, so a refused apply's snapshot equals the one before it.
+func (s *served) principals(t *testing.T) []string {
+	t.Helper()
+	var out []string
+	for u, err := range s.store.Users(t.Context(), "") {
+		if err != nil {
+			t.Fatalf("list users: %v", err)
+		}
+		out = append(out, "user "+u.Name+" "+uidOf(u))
+	}
+	for g, err := range s.store.Groups(t.Context(), "") {
+		if err != nil {
+			t.Fatalf("list groups: %v", err)
+		}
+		gid := ""
+		for _, id := range g.IDs {
+			if id.Scheme == entity.SchemeGID {
+				gid = id.Value
+			}
+		}
+		out = append(out, "group "+g.Name+" "+gid)
+	}
+	slices.Sort(out)
+	return out
 }
 
 // refusedUID asserts a POST of a user holding uid is answered 400 under
@@ -158,7 +186,7 @@ func TestProvisionSSSDAndLocalInsideSpanInOneFile(t *testing.T) {
 		before func(*planned, *testing.T) // stored before the apply, under attributes
 		file   string
 		item   string // the refused item; "" for an apply that commits
-		field  string
+		field  string // the refused field; for an apply that commits, what the store then holds
 	}{
 		{"a created user", nil, fmt.Sprintf("users:\n  bob: {uid: %d}\n", inSpan), "users.bob", "spec.uid"},
 		{"a created group", nil, fmt.Sprintf("groups:\n  g: {gid: %d}\n", inSpan), "groups.g", "spec.gid"},
@@ -167,7 +195,8 @@ func TestProvisionSSSDAndLocalInsideSpanInOneFile(t *testing.T) {
 		}, fmt.Sprintf("users:\n  carol: {uid: %d}\n", inSpan), "users.carol", "spec.uid"},
 		{"a user keeping its number", func(p *planned, t *testing.T) {
 			p.createUser(t, apiv1.UserSpec{Name: "dave", UID: ptr(uint32(inSpan))}, "c-dave")
-		}, fmt.Sprintf("users:\n  dave: {uid: %d, email: dave@example.com}\n", inSpan), "", ""},
+		}, fmt.Sprintf("users:\n  dave: {uid: %d, email: dave@example.com}\n", inSpan), "", fmt.Sprintf("user dave %d", inSpan)},
+		{"the control: a created user past the span", nil, fmt.Sprintf("users:\n  bob: {uid: %d}\n", pastSpan), "", fmt.Sprintf("user bob %d", pastSpan)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := planServeWith(t, nil, func(d *api.Deps) {
@@ -178,10 +207,14 @@ func TestProvisionSSSDAndLocalInsideSpanInOneFile(t *testing.T) {
 				tc.before(p, t)
 			}
 			before := p.written(t, entity.SettingScope{Kind: entity.ScopeInstallation})
+			held := p.principals(t)
 			_, err := p.provision(t, head+tc.file)
 			if tc.item == "" {
 				if err != nil {
 					t.Errorf("%s: apply: %v, want committed", tc.name, err)
+				}
+				if got := p.principals(t); !slices.Contains(got, tc.field) {
+					t.Errorf("%s: users and groups after the apply %v, want %q among them", tc.name, got, tc.field)
 				}
 				return
 			}
@@ -190,6 +223,11 @@ func TestProvisionSSSDAndLocalInsideSpanInOneFile(t *testing.T) {
 			}
 			if after := p.written(t, entity.SettingScope{Kind: entity.ScopeInstallation}); after != before {
 				t.Errorf("%s: the refused apply changed the store:\nbefore %s\nafter  %s", tc.name, before, after)
+			}
+			// No user or group is written, and none is renumbered: carol
+			// keeps her number past the span.
+			if got := p.principals(t); !slices.Equal(got, held) {
+				t.Errorf("%s: users and groups after the refused apply %v, want %v", tc.name, got, held)
 			}
 		})
 	}
