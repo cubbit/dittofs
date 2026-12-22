@@ -951,8 +951,8 @@ func (s *Server) Restart(ctx context.Context) error {
 // nothing outside it, removes the namespaced clients, and removes the
 // server's data; its output stays. dfs gets SIGTERM and stopGrace to exit
 // before SIGKILL, or haltGrace for a covered server, and its pid's counters
-// are checked when GOCOVERDIR is set. Its error is stopResult's or the
-// counter check's.
+// are checked when GOCOVERDIR and DT_COVERAGE=1 are set. Its error is
+// stopResult's or the counter check's.
 func (s *Server) Stop() error {
 	s.stop.Do(func() {
 		s.stopDone = true

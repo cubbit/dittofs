@@ -172,7 +172,7 @@ func TestCoverageRefusesCellsItCannotProfile(t *testing.T) {
 		"  toolcell: { cmd: \"true\" }\n"+
 		"  dircell: { cmd: \"go test ./...\", format: go-json, dir: sub }\n")
 	t.Chdir(root)
-	if _, err := dt(t, "run", "rootcell", "--coverage", "--opt"); err == nil || !strings.Contains(err.Error(), "runs as root") {
+	if _, err := dt(t, "run", "rootcell", "--coverage", "--opt"); err == nil || !strings.Contains(err.Error(), "dt run rootcell --coverage") {
 		t.Errorf("root go-json option with --coverage: %v", err)
 	}
 	if _, err := dt(t, "run", "toolcell", "--coverage"); err == nil || !strings.Contains(err.Error(), "needs a go-json cell") {

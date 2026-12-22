@@ -111,7 +111,10 @@ func Run(ctx context.Context, cells []Cell, o Options) (Report, error) {
 			case c.Unit == nil || c.Unit.Format != "go-json":
 				return Report{}, fmt.Errorf("--coverage needs a go-json cell: %s", c.Name)
 			case slices.Contains(c.Unit.Needs, "root") && !coversServer(c):
-				return Report{}, fmt.Errorf("--coverage needs a cell that runs as the user: %s runs as root", c.Name)
+				if c.Unit.Fixture != nil {
+					return Report{}, fmt.Errorf("--coverage can't profile a root cell with a fixture: %s has one", c.Name)
+				}
+				return Report{}, fmt.Errorf("--coverage profiles a root suite's base cell only: run `dt run %s --coverage`, not option %s", c.Suite, c.Name)
 			case c.Unit.Dir != "":
 				return Report{}, fmt.Errorf("--coverage's -coverpkg is relative to the checkout: %s runs in %s", c.Name, c.Unit.Dir)
 			case len(c.Tests) > 0:
