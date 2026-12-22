@@ -125,8 +125,12 @@ func (s *Sessions) Destroy(ctx context.Context, id SessionID) (last bool) {
 		// channel so still drops its refused calls, and their delegations
 		// are revoked at the recall's deadline. Overturned if a client is
 		// seen refusing calls until silence and then making a new session.
-		sess.lim.carried.add(len(sess.Back.tab), sess.Back.refusedLocked()...)
-		s.carryLocked(sess.Client, sess.lim, sess.Back)
+		//
+		// The refused and the held calls are taken in one step, since an
+		// answer on the channel can still move a call from one to the other,
+		// then kept and sent as carryLocked keeps and sends a channel's.
+		sess.lim.carried.add(len(sess.Back.tab), sess.Back.endedLocked()...)
+		s.sendCarriedLocked(sess.Client, sess.lim)
 	}
 
 	if !last && bound && s.down != nil {

@@ -1378,3 +1378,126 @@ func TestDestroyCarriesARefusedRecallBesideACarriedOne(t *testing.T) {
 		})
 	}
 }
+
+// A session's end takes the calls the client refused at the RPC level before
+// those still held or in flight: taking a call in flight retires its slot,
+// and once every slot is retired the channel is silent and drops its refused
+// calls. Slot 1 is retired by NFS4ERR_BADSLOT and recall 1 is refused on slot
+// 0, which frees it for recall 3; taking recall 3 then retires the last slot,
+// so recall 1 is carried only if it was taken first.
+func TestDestroyTakesTheRefusedCallsBeforeTheHeldOnes(t *testing.T) {
+	reg, _ := registry(t, 1<<20)
+	sess := mustCreate(t, reg, 7, Spec{
+		Fore:     ask(1, 4<<10, 0, 1),
+		Back:     ask(2, 4<<10, 0, 1),
+		Callback: sysCallback(),
+	})
+
+	one := &core.Conn{}
+	if err := sess.Back.Bind(one, new(Bound)); err != nil {
+		t.Fatalf("Bind answered %v, want nil", err)
+	}
+
+	for _, id := range []byte{1, 2} {
+		if err := sess.Back.Send(context.Background(), []cb.Argop{recallOf(id)}); err != nil {
+			t.Fatalf("Send of recall %d answered %v, want it sent", id, err)
+		}
+	}
+
+	sess.Back.mu.Lock()
+	refused, badSlot := sess.Back.tab[0].call.xid, sess.Back.tab[1].call.xid
+	sess.Back.mu.Unlock()
+
+	if !sess.Back.Reply(one, answered(t, sess.Back, badSlot, 1, wire.NFS4ErrBadSlot, 1)) {
+		t.Fatal("Reply applied no NFS4ERR_BADSLOT answer to recall 2 on slot 1")
+	}
+
+	if !sess.Back.Reply(one, wire.Reply{XID: refused, Stat: wire.AcceptSystemErr}) {
+		t.Fatal("Reply applied no SYSTEM_ERR refusal of recall 1 on slot 0")
+	}
+
+	if err := sess.Back.Send(context.Background(), []cb.Argop{recallOf(3)}); err != nil {
+		t.Fatalf("Send of recall 3 answered %v, want it sent on the freed slot 0", err)
+	}
+
+	if got := onSlot(sess.Back, 0); got != 3 {
+		t.Fatalf("slot 0 holds recall %d before the session's end, want 3", got)
+	}
+
+	reg.Destroy(context.Background(), sess.ID)
+
+	if got, want := sortedCarried(&sess.lim.carried), []byte{1, 3}; !bytes.Equal(got, want) {
+		t.Errorf("the client carries recalls %v, want %v: the refused recall 1 is taken before the held recall 3 silences the channel", got, want)
+	}
+}
+
+// raceRounds is how many times TestRefusalRacingDestroyIsCarriedOnce races a
+// refusal against a session's end: enough that, on more than one CPU, the
+// refusal lands inside the session's end's take of the channel's calls many
+// times over.
+const raceRounds = 3000
+
+// A recall the client refuses at the RPC level while DESTROY_SESSION ends its
+// session, the two applied concurrently as a connection's records are, is
+// carried to the client's next back channel exactly once: refused before the
+// session's end takes its calls, or in flight when it does, never lost between
+// the two (RFC 8881 sections 2.10.6.2 and 18.37.3).
+//
+// The two goroutines race only when they run at once, so on one CPU the test
+// cannot reach the take's middle and is skipped rather than passed.
+func TestRefusalRacingDestroyIsCarriedOnce(t *testing.T) {
+	if runtime.GOMAXPROCS(0) < 2 {
+		t.Skip("the refusal and the session's end race only on more than one CPU; GOMAXPROCS is 1")
+	}
+
+	for round := range raceRounds {
+		reg, _ := registry(t, 1<<20)
+		sess := mustCreate(t, reg, 7, Spec{
+			Fore:     ask(1, 4<<10, 0, 1),
+			Back:     ask(2, 4<<10, 0, 1),
+			Callback: sysCallback(),
+		})
+
+		one := &core.Conn{}
+		if err := sess.Back.Bind(one, new(Bound)); err != nil {
+			t.Fatalf("round %d: Bind answered %v, want nil", round, err)
+		}
+
+		if err := sess.Back.Send(context.Background(), []cb.Argop{recallOf(1)}); err != nil {
+			t.Fatalf("round %d: Send answered %v, want it sent", round, err)
+		}
+
+		sess.Back.mu.Lock()
+		xid := sess.Back.tab[0].call.xid
+		sess.Back.mu.Unlock()
+
+		var wg sync.WaitGroup
+
+		start := make(chan struct{})
+
+		wg.Go(func() {
+			<-start
+			sess.Back.Reply(one, wire.Reply{XID: xid, Stat: wire.AcceptSystemErr})
+		})
+		wg.Go(func() {
+			<-start
+			reg.Destroy(context.Background(), sess.ID)
+		})
+
+		close(start)
+		wg.Wait()
+
+		sess.lim.carried.mu.Lock()
+
+		var got []byte
+		for _, c := range sess.lim.carried.calls {
+			got = append(got, c.op.Recall.Stateid.Other[0])
+		}
+
+		sess.lim.carried.mu.Unlock()
+
+		if want := []byte{1}; !bytes.Equal(got, want) {
+			t.Fatalf("round %d: the client carries recalls %v, want %v", round, got, want)
+		}
+	}
+}
