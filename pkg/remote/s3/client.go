@@ -114,6 +114,11 @@ type Client struct {
 	// the connection before the client closed it itself. No metric reads it;
 	// the steady-load test bounds the connections opened by it.
 	peerClosed atomic.Int64
+
+	// proof is a one-slot lock holding the choice put integrity was proved
+	// with, nil until proved (see provedIntegrity); a channel rather than a
+	// mutex, so an open waiting on another's proof still honours its context.
+	proof chan *choice
 }
 
 // Dial bounds, net/http's DefaultTransport's: the context a dial gets is
@@ -171,7 +176,8 @@ func NewClient(cfg ClientConfig, d Deps) (*Client, error) {
 	})
 	cfg.AccessKeyID, cfg.SecretAccessKey = "", ""
 
-	c := &Client{cfg: cfg, log: d.Logger.With("component", "remote"), rec: d.Recorder, clock: realClock{}, rand: rand.Reader, rawDial: d.Dial}
+	c := &Client{cfg: cfg, log: d.Logger.With("component", "remote"), rec: d.Recorder, clock: realClock{}, rand: rand.Reader, rawDial: d.Dial, proof: make(chan *choice, 1)}
+	c.proof <- nil
 	if c.rawDial == nil {
 		c.rawDial = (&net.Dialer{Timeout: dialTimeout}).DialContext
 	}

@@ -5,12 +5,15 @@ package s3
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -246,6 +249,160 @@ func TestOpenOnLocalStack(t *testing.T) {
 
 	if l := r.lines(t, "ERROR"); len(l) != 0 {
 		t.Errorf("Error lines %v, want none", l)
+	}
+}
+
+// largePuts counts the requests that put the large proof's correct object,
+// one per proof whatever the mechanism.
+func largePuts(reqs []s3fault.Request) int {
+	n := 0
+	for _, q := range reqs {
+		if q.Op == "PutObject" && strings.HasSuffix(q.Key, "/integrity/large") {
+			n++
+		}
+	}
+
+	return n
+}
+
+// Opens of several namespaces at once on one client prove put integrity once
+// and each choose its mechanism; a proof that failed, or found integrity
+// missing, is not kept, and another client, though on the same
+// configuration, proves again.
+func TestOpenProvesIntegrityOncePerClient(t *testing.T) {
+	const opens = 4
+
+	r := newOpenRig(t, s3fault.Emulator, nil)
+
+	// The first proof fails at its large put: the seeded source draws its
+	// check namespace, the one the rule names.
+	r.tr.Inject(s3fault.Rule{Op: "PutObject", KeyPrefix: r.checkNS + "integrity/large", Times: 1},
+		s3fault.Answer(http.StatusInternalServerError, "InternalError", nil))
+
+	if _, _, err := r.open(t); !errors.Is(err, remote.ErrTransient) {
+		t.Fatalf("Open with its large put failing = %v, want ErrTransient", err)
+	}
+
+	// The seeded source is spent; the opens after it draw at random, before
+	// any of them runs, since the check reads its source unlocked.
+	r.c.setCheckSources(nil, rand.Reader)
+
+	// The second proof finds integrity missing at its large puts, both sent
+	// with no checksum and so both stored.
+	r.tr.Inject(s3fault.Rule{Op: "PutObject", KeyPrefix: r.ns, MinBody: openBlock / 2, Times: 2},
+		s3fault.StripHeaders("X-Amz-Checksum-Crc32c", "X-Amz-Sdk-Checksum-Algorithm"))
+
+	// A bound on the opens after the first, so one left waiting on a proof
+	// slot nobody returned fails its assertion instead of hanging the run.
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+
+	if _, _, err := Open(ctx, r.c, r.ns, remote.Mutable); !errors.Is(err, remote.ErrInvalid) || !strings.Contains(err.Error(), featPutIntegrity.String()) {
+		t.Fatalf("Open with its large puts unchecked = %v, want ErrInvalid naming %s", err, featPutIntegrity)
+	}
+
+	var wg sync.WaitGroup
+	stores := make([]remote.Store, opens)
+	errs := make([]error, opens)
+	for i := range opens {
+		ns := r.tg.Namespace(t)
+		wg.Go(func() {
+			stores[i], _, errs[i] = Open(ctx, r.c, ns, remote.Mutable)
+		})
+	}
+	wg.Wait()
+
+	for _, s := range stores {
+		if s != nil {
+			t.Cleanup(func() { _ = s.Close() })
+		}
+	}
+
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("Open %d of %d at once: %v", i+1, opens, err)
+		}
+
+		if got := stores[i].Checksum(); got != remote.ChecksumCRC32C {
+			t.Errorf("Open %d of %d at once chose %v, want CRC32C", i+1, opens, got)
+		}
+	}
+
+	if got := largePuts(r.tr.Requests()); got != 3 {
+		t.Errorf("%d large proofs across a failed open, a refused one and %d at once, want 3", got, opens)
+	}
+
+	// Another client on the same target, under the same watch.
+	cfg := r.config()
+	cfg.MaxBlockSize = openBlock
+
+	var otr *s3fault.Transport
+
+	other, err := NewClient(cfg, r.deps(slog.New(slog.DiscardHandler), &calls{}, &otr, nil))
+	if err != nil {
+		t.Fatalf("NewClient of another client: %v", err)
+	}
+	t.Cleanup(func() { _ = other.Close() })
+
+	s, _, err := Open(ctx, other, r.tg.Namespace(t), remote.Mutable)
+	if err != nil {
+		t.Fatalf("Open on another client: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	if got := largePuts(otr.Requests()); got != 1 {
+		t.Errorf("another client ran %d large proofs, want 1 of its own", got)
+	}
+}
+
+// An open that takes a kept proof wrote nothing under its check namespace's
+// integrity/ keys, so its cleanup sends no delete for them, and it still
+// reports put integrity present; the open that proved does delete them.
+// Batch delete is refused so each delete is a request naming its key.
+func TestOpenOnAKeptProofDeletesNoProofKeys(t *testing.T) {
+	r := newOpenRig(t, s3fault.Emulator, nil)
+	r.tr.Inject(s3fault.Rule{Op: "DeleteObjects"}, s3fault.Answer(http.StatusNotImplemented, "NotImplemented", nil))
+
+	proofDeletes := func(ns string) int {
+		n := 0
+		for _, q := range requestsOf(r.tr, "DeleteObject") {
+			if strings.HasPrefix(q.Key, ns) && strings.Contains(q.Key, "/integrity/") {
+				n++
+			}
+		}
+
+		return n
+	}
+
+	if _, _, err := r.open(t); err != nil {
+		t.Fatalf("Open that proves: %v", err)
+	}
+
+	r.leftUnderCheck(t)
+
+	if got, want := proofDeletes(r.ns), len(checkKeys(r.checkNS, true))-len(checkKeys(r.checkNS, false)); got != want {
+		t.Errorf("the open that proved sent %d deletes under integrity/, want %d, one per proof key", got, want)
+	}
+
+	r.c.setCheckSources(nil, rand.Reader) // the seeded source is spent
+
+	ns := r.tg.Namespace(t)
+	s, _, err := Open(t.Context(), r.c, ns, remote.Mutable)
+	if err != nil {
+		t.Fatalf("Open on the kept proof: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	if got := proofDeletes(ns); got != 0 {
+		t.Errorf("the open on the kept proof sent %d deletes under integrity/, want 0: it wrote none there", got)
+	}
+
+	if keys := r.rawKeys(t, ns+"check/"); len(keys) != 0 {
+		t.Errorf("the open on the kept proof left %v under its check namespace, want nothing", keys)
+	}
+
+	if want := (capability{ns, featPutIntegrity.String(), true}); !slices.Contains(r.rec.capabilities(), want) {
+		t.Errorf("the open on the kept proof recorded no %+v among %+v", want, r.rec.capabilities())
 	}
 }
 
@@ -511,8 +668,8 @@ func TestOpenSurvivesAFailedCleanup(t *testing.T) {
 		t.Fatalf("Open: %v, want a failed cleanup not to fail it", err)
 	}
 
-	if w := r.lines(t, "WARN"); len(w) != 1 || w[0]["left"] != float64(len(checkKeys(r.checkNS))) {
-		t.Errorf("Warn lines %v, want one with left %d", w, len(checkKeys(r.checkNS)))
+	if w := r.lines(t, "WARN"); len(w) != 1 || w[0]["left"] != float64(len(checkKeys(r.checkNS, true))) {
+		t.Errorf("Warn lines %v, want one with left %d", w, len(checkKeys(r.checkNS, true)))
 	}
 
 	if n := len(requestsOf(r.tr, "DeleteObject")); n != 1 {
@@ -534,10 +691,10 @@ func TestCleanupOfAFailedBatch(t *testing.T) {
 	r := newOpenRig(t, s3fault.Service, nil)
 	r.tr.Inject(s3fault.Rule{Op: "DeleteObjects"}, s3fault.Answer(500, "InternalError", nil))
 
-	cleanup(t.Context(), r.c, r.ns, r.checkNS, true)
+	cleanup(t.Context(), r.c, r.ns, r.checkNS, true, true)
 
-	if w := r.lines(t, "WARN"); len(w) != 1 || w[0]["left"] != float64(len(checkKeys(r.checkNS))) {
-		t.Errorf("Warn lines %v, want one with left %d", w, len(checkKeys(r.checkNS)))
+	if w := r.lines(t, "WARN"); len(w) != 1 || w[0]["left"] != float64(len(checkKeys(r.checkNS, true))) {
+		t.Errorf("Warn lines %v, want one with left %d", w, len(checkKeys(r.checkNS, true)))
 	}
 }
 

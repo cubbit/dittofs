@@ -1326,11 +1326,10 @@ how to test them: they are specific to each backend and live in its profile
   size the store will be asked to put, the put limit ([RFC 3 §2.2](rfc-3-syncer.md#2.2%20The%20pool%20size%20is%20a%20memory%20bound)), not only a small one:
   services change checksum, digest and server-side encryption behaviour with
   object size, and a digest is trusted as a content digest only where the check
-  proved it at that size. At the defaults the put limit is about 65 MiB, so each
-  open sends about 130 MiB under a checksum, two puts of it, or about 65 MiB under
-  the ETag, one put ([Appendix C.4](#C.4%20The%20capability%20check)); proving once per
-  client configuration rather than per namespace is the upgrade once many
-  namespaces share one;
+  proved it at that size. At the defaults the put limit is about 65 MiB, so the
+  proof sends about 130 MiB under a checksum, two puts of it, or about 65 MiB under
+  the ETag, one put ([Appendix C.4](#C.4%20The%20capability%20check)); it runs once per
+  client until one proof succeeds, so once per store configuration ([§4.10](#4.10%20The%20connection%20pool%20is%20derived%20from%20its%20callers)), not per namespace;
 - the client's checksum mode is pinned explicitly in the profile, never left to
   a client library's default, which can change between releases;
 - the namespace claim ([§4.13](#4.13%20Control%20objects)) is read, and handed to the opener; the store
@@ -1356,7 +1355,8 @@ how to test them: they are specific to each backend and live in its profile
   name is refused rather than guessed at.
 
 The check runs whenever a store is opened, since an endpoint can be upgraded or
-repointed between runs. It cleans up what it wrote, except the health object
+repointed between runs; only its put integrity proof, a property of the client
+configuration rather than of a prefix, runs once per client ([Appendix C.4](#C.4%20The%20capability%20check)). It cleans up what it wrote, except the health object
 ([§4.7](#4.7%20Health%20is%20one%20probe%20call)); a failed cleanup is logged, not fatal. An immutable store cleans up
 nothing ([§4.14](#4.14%20A%20backup%20location%20opens%20in%20one%20of%20two%20modes)), and adds a version at open only to re-put a recorded health
 object version found missing ([§4.7](#4.7%20Health%20is%20one%20probe%20call)).
@@ -2494,11 +2494,17 @@ namespace, with the production client configuration of [Appendix C.3](#C.3%20How
    stored bytes, not echoed. If that fails too, refuse. Whichever mechanism was
    chosen is then proved again with an object of the put limit's size
    ([RFC 3 §2.2](rfc-3-syncer.md#2.2%20The%20pool%20size%20is%20a%20memory%20bound)), about 65 MiB at the defaults — a correct put, and one with a
-   wrong checksum or a known body whose ETag must match, about 130 MiB sent per
-   open under a checksum and 65 MiB under the ETag — since services change
-   checksum, ETag and server-side encryption behaviour with size. On a versioned
-   bucket the cleanup leaves a noncurrent version of that size per open and per
-   prefix.
+   wrong checksum or a known body whose ETag must match, about 130 MiB sent
+   under a checksum and 65 MiB under the ETag — since services change
+   checksum, ETag and server-side encryption behaviour with size. Put integrity
+   is a property of the service under one endpoint, bucket and credential, not
+   of a prefix: the first open on a client to prove it keeps the choice, and
+   every later open on that client takes it without proving again; a proof that
+   fails or finds integrity missing is not kept. On a versioned bucket the
+   cleanup leaves noncurrent versions on each open that runs this step, at most
+   two of the put limit's size, and on each open the later steps' small ones and
+   a delete marker for each check key its cleanup deletes; an open that takes
+   the kept proof writes, and deletes, none of this step's.
 2. Put a 10-byte object in the configured storage class; get it at once, and
    expect it back, with that class reported (no class reported reads as
    `STANDARD`) and on [Appendix C.1](#C.1%20Required%20service%20features)'s list of classes

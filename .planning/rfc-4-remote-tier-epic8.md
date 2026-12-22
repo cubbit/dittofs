@@ -197,12 +197,20 @@ limit and the idle connections sized the same, E4's T4.2 test (its R44).
   connections; it was not taken, since E4's T4.2 test already shows the client never opens more
   than its caps allow. Prior art: none found.
 - **D5. R6's 1,000 opens run through the checked `Open`, at the smallest block target.** Each open
-  runs E5's capability check, which puts the largest encoded block twice (E5's D6), so the row
-  sets the block target to RFC 13's floor, 1 MiB, and runs the opens `clientLimit` at a time. That
-  is still about 2 GiB of check puts per run, at every pull request in `integration`. If its wall
-  time shows, the remedy is E5's D6 `ponytail:` upgrade, the proof once per client, never fewer
-  stores: the row's 1,000 is the RFC's, and a node serving 10⁴ namespaces on one configuration pays
-  the same check traffic at every start. Prior art: none needed.
+  runs E5's capability check, whose put integrity proof puts the largest encoded block at most twice
+  (E5's D6) but runs once per client: every later open on the client takes the kept proof. So on the
+  one client R6 expects, a run sends the large proof once: two puts of the put limit, the largest
+  encoded block at the format's largest block target whatever the configured one (RFC 4 §4.1), about
+  65 MiB each at the defaults, so about 130 MiB under a checksum; and each open runs only the
+  check's later steps, a few small objects. This holds once the holding builds the client with
+  `pool.PutLimit` as its `MaxBlockSize`, as §4.1 requires. The row sets the block target to RFC 13's
+  floor, 1 MiB, so the blocks D4's load puts beforehand stay small; it does not shrink the proof. It
+  runs the opens `clientLimit` at a time, so no open waits inside the client behind another's
+  connection. A regression to a client per store proves on every client, about 128 GiB of check puts
+  over the run, so the row opens two stores one after the other first and reads the holding's client
+  count, stopping the run if it is not one, before the rest open: the regression fails on R6's count
+  after two proofs, long before the package's timeout. Never fewer stores: the row's 1,000 is the RFC's.
+  Prior art: none needed.
 
 - **D6. Two probe slots, one per direction.** RFC 4 §4.10 counted one for the probe. RFC 3 §2.8
   probes each `ProbeKey` in both directions, the RFC 3 plan's epic 5 runs one probe loop per
@@ -278,12 +286,14 @@ docs/guide/configuration.md       T8.1  one line in the remote store section
     configuration by at most the limit plus 2, and 1,000 requests spread one per store over all
     1,000 stores grow it by at most the limit plus 2 again (R2, R6).
 - **Tests:** in `integration`, at the holding and the scraped metric (D4): a holding that builds a
-  client per store fails the client count, and its connections grow by about one per store, past
-  the bound (R2, R6); a limit other than `clientLimit`'s fails the equality. If LocalStack does not
+  client per store fails the client count, read after the first two opens (D5), and its
+  connections grow by about one per store, past the bound (R2, R6); a limit other than
+  `clientLimit`'s fails the equality. If LocalStack does not
   keep connections, the first run's precondition fails and says so, rather than letting the second
   pass. No double: LocalStack 4.13.1, the checked `Open`, and E7's recorder over a test registry.
 - **Rules:** rule 8: no fault transport, since neither half of the row needs a fault. If the run's
-  wall time shows in `integration`, the remedy is D5's, never a smaller row.
+  wall time shows in `integration`, it is D5's one proof and 1,000 opens' small steps; never a
+  smaller row.
 
 ## 7. Order of work
 
@@ -310,9 +320,10 @@ A suggestion only: one pull request per subtask works as well, T8.1 first.
    document names the holding by what it does; its type, its constructor and the name of the inline
    sum T8.1 replaces are epic 21's. When epic 21 is broken down, it may write `clientLimit` itself in
    place of its inline sum; T8.1 then shrinks to its tests and the marker.
-2. **Estimate least certain: T8.2**, on LocalStack's throughput for 1,000 checked opens (about 2
-   GiB of check puts, D5), on whether LocalStack 4.13.1 keeps HTTPS connections alive (D4's
-   precondition measures it), and on the holding's surface, which epic 21 settles.
+2. **Estimate least certain: T8.2**, on LocalStack's throughput for 1,000 checked opens (one
+   large proof and each open's small check puts, D5), on whether LocalStack 4.13.1 keeps HTTPS
+   connections alive (D4's precondition measures it), and on the holding's surface, which epic 21
+   settles.
 3. **Serialised re-admission is answered by the RFC 3 plan's epic 5, D3.** D6's amendment to RFC 3
    §2.8 runs a store's own re-admission probe in the one slot of its `ProbeKey` and direction.
    Epic 5's D3 runs the shared probe first and own probes only while the group's last shared

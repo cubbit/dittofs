@@ -1,12 +1,14 @@
 package s3
 
 import (
+	"context"
 	"crypto/x509"
 	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/remote"
@@ -84,6 +86,34 @@ func TestProveIntegrityRefusesNoLargestBlock(t *testing.T) {
 
 	if got := n.Load(); got != 0 {
 		t.Errorf("the service received %d requests, want 0", got)
+	}
+}
+
+// An open whose context ends while another open holds the proof returns the
+// context's error at once, and neither takes nor returns the proof.
+func TestProvedIntegrityWaitEndsWithTheContext(t *testing.T) {
+	c := &Client{proof: make(chan *choice, 1)} // empty: another open is proving
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	done := make(chan error, 1)
+	go func() {
+		_, _, _, err := provedIntegrity(ctx, c, "ns/check/00/")
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("provedIntegrity with its context ended while another proves = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Minute):
+		t.Fatal("provedIntegrity still waits for the proof with its context ended")
+	}
+
+	if n := len(c.proof); n != 0 {
+		t.Errorf("the proof slot holds %d after the cancelled wait, want 0: it is still the other open's", n)
 	}
 }
 
