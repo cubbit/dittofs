@@ -24,8 +24,8 @@ func readTime(r *codec.Reader) time.Time {
 	sec, nsec := int64(r.Uint64()), r.Uint32()
 	t := time.Unix(sec, int64(nsec)).UTC()
 	// A nanosecond count past a second carries into the seconds, and from
-	// the largest it wraps to the zero marker, so it reads as zero again
-	// once written back.
+	// seconds near the largest it can wrap to the zero marker, which reads
+	// as zero once written back, so it reads as zero here too.
 	if sec == zeroTime || t.Unix() == zeroTime {
 		return time.Time{}
 	}
