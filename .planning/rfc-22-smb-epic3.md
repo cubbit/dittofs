@@ -1,6 +1,6 @@
 # Epic 3: Negotiation and the connection's stages
 
-**Sources:** RFC 22 [§3.1](../docs/internals/rfcs/rfc-22-smb.md) (dialects), §3.2 (algorithms), §3.3 (credits, sizes and the pending ceiling), §4.1 (the signing and encryption rules), §16.5 (errors), Appendix F (`VALIDATE_NEGOTIATE_INFO`) and Appendix G (`NEGOTIATE`, `ECHO`, `CANCEL`); RFC 20 §4.5, §4.6, §4.7 (the `Security`, `Flow`, `Replay` and `HoldCodec` stages), §5.5 and §7.3.
+**Sources:** RFC 22 [§3.1](../docs/internals/rfcs/rfc-22-smb.md) (dialects), §3.2 (algorithms), §3.3 (credits, sizes and the pending ceiling), §4.1 (the signing and encryption rules), §10 (the `IOCTL` header rules), §16.5 (errors), Appendix F (`VALIDATE_NEGOTIATE_INFO`) and Appendix G (`NEGOTIATE`, `ECHO`, `CANCEL`); RFC 20 §4.5, §4.6, §4.7 (the `Security`, `Flow`, `Replay` and `HoldCodec` stages), §5.5 and §7.3.
 **Track:** A.
 
 **Epic 3 estimate: 9 subtasks, 24 man-days.**
@@ -76,8 +76,8 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 | R8 | `MaxReadSize`, `MaxWriteSize` and `MaxTransactSize` are 8 MiB. | bound | RFC 22 §3.3 | T3.2 |
 | R9 | A second `NEGOTIATE` on a connection is not answered and closes it. | MUST | RFC 22 §4.1 | T3.2 |
 | R10 | A 3.0 or 3.0.2 client's `FSCTL_VALIDATE_NEGOTIATE_INFO` is answered. | MUST | RFC 22 §3.1, Appendix F | T3.5 |
-| R35 | An `IOCTL` whose `Flags` is not `SMB2_0_IOCTL_IS_FSCTL` is `STATUS_NOT_SUPPORTED`, before its `FileId` is looked up. | MUST | MS-SMB2 3.3.5.15; #8592 | T3.5 |
-| R36 | A `VALIDATE_NEGOTIATE_INFO` whose `MaxOutputResponse` is below its 24-byte response, 0 included, closes the connection with no reply. | MUST | MS-SMB2 3.3.5.15.12; #8592 | T3.5 |
+| R35 | An `IOCTL` whose `Flags` is not `SMB2_0_IOCTL_IS_FSCTL` is `STATUS_NOT_SUPPORTED`, before its `FileId` is looked up. | MUST | RFC 22 §10; MS-SMB2 3.3.5.15 | T3.5 |
+| R36 | A `VALIDATE_NEGOTIATE_INFO` whose `MaxOutputResponse` is below its 24-byte response, 0 included, closes the connection with no reply. | MUST | RFC 22 §10; MS-SMB2 3.3.5.15.12 | T3.5 |
 | R37 | Every gateway node answers the installation's ID as `ServerGuid`, across restarts. | MUST | RFC 22 §3.1 | T3.2, T3.9 |
 
 ### 3.2 Signing and encryption
@@ -91,7 +91,7 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 | R15 | Session, signing and encryption keys and the preauthentication hash stay in the node's memory and are never stored or sent. | MUST NOT | RFC 22 §4.1, §17 S2 | T3.3, T3.5 |
 | R16 | A message that fails decryption is not answered and closes the connection. | MUST | RFC 22 §4.1 | T3.4 |
 | R17 | An encrypted message's inner headers are checked at unwrap: malformed is `STATUS_INVALID_PARAMETER`, encrypted; too short, misaligned, a command code no request carries, or an unrelated member naming another session, closes. | MUST | RFC 22 §4.1; RFC 20 §5.5 | T3.4 |
-| R18 | A tree that requires encryption refuses a plain request in `Unwrap`, before the replay check. A signed, plain `CANCEL` closes the connection with nothing sent (D7). | MUST | RFC 22 §4.1; RFC 20 §5.5 | T3.4 |
+| R18 | A tree that requires encryption refuses a plain request in `Unwrap`, before the replay check. The requirement is not applied to a `CANCEL`. | MUST | RFC 22 §4.1; RFC 20 §5.5; MS-SMB2 3.3.5.16 | T3.4 |
 | R19 | A chain is signed per member and encrypted once; the last reply is padded to 8 before it is signed. | MUST | RFC 20 §4.7 | T3.3, T3.4 |
 | R38 | A session's channels share one nonce sequence, a counter from a random start with random fill, that never restarts under its key. | MUST | RFC 22 §3.2 | T3.4 |
 
@@ -128,7 +128,7 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 - **D4, `ErrNoFH` and `ErrTooLong`.** `ErrNoFH` is `STATUS_INVALID_HANDLE`, the answer of MS-SMB2 3.3.5.2.7.2 to a related member with no file ID. `ErrTooLong` is raised only for a compound row's member cap, which SMB has none of, so its row is `STATUS_INTERNAL_ERROR`, as §16.5 treats `ErrReplyTooBig`. A `decision:` marker on each row says when it would become reachable. Prior art: none looked up.
 - **D5, where keys come from.** The `Security` stage reads keys through a small interface it declares; E5's registry implements it. The contract is pinned here because signing cannot be tested without it, and its conformance suite holds both implementations. Prior art: none looked up.
 - **D6, a `CANCEL` inside a chain.** `core` settles it: once `Cancels` (T3.7) answers for a `CANCEL`, it ends the hold after `Unwrap`, sends no reply and never reaches `Route`. The members after it run, a related one starting from no request (RFC 20 §4.7). T3.9 therefore removes the scaffold's `ErrCancel` refusal and its `NoReply` row.
-- **D7, a `CANCEL` that `Unwrap` would refuse with a signed reply.** It is not answered: `Unwrap` returns no header, which closes the connection. That covers a bad signature (T3.3) and a signed, plain `CANCEL` on a tree that requires encryption (T3.4). A refusal would be signed under its target's message ID. MS-SMB2 3.1.4.1 sets the cancel bit on a `CANCEL` request only, so under AES-GMAC the refusal, a response, would take the nonce of the target's own reply, and a second one would repeat it again, since the window never records a `CANCEL`. For a bad signature, MS-SMB2 3.3.5.2.4 asks for `STATUS_ACCESS_DENIED` and allows a disconnect: this takes the disconnect and drops the status, under every signing algorithm. It is also what RFC 22 §4.1 and RFC 20 §5.5 do on a message ID already used, which is what a `CANCEL` carries. A `decision:` marker in T3.3 and T3.4 says so. Prior art: none looked up.
+- **D7, a `CANCEL` that `Unwrap` would refuse with a signed reply.** It is not answered: `Unwrap` returns no header, which closes the connection. That covers a bad signature (T3.3). A tree's encryption requirement is not applied to a `CANCEL` (T3.4): an asynchronous one names no tree, and MS-SMB2 3.3.5.16 verifies only the session. A refusal would be signed under its target's message ID. MS-SMB2 3.1.4.1 sets the cancel bit on a `CANCEL` request only, so under AES-GMAC the refusal, a response, would take the nonce of the target's own reply, and a second one would repeat it again, since the window never records a `CANCEL`. For a bad signature, MS-SMB2 3.3.5.2.4 asks for `STATUS_ACCESS_DENIED` and allows a disconnect: this takes the disconnect and drops the status, under every signing algorithm. It is also what RFC 22 §4.1 and RFC 20 §5.5 do on a message ID already used, which is what a `CANCEL` carries. A `decision:` marker in T3.3 and T3.4 says so. Prior art: none looked up.
 
 ## 5. Target tree
 
@@ -268,13 +268,13 @@ In the order of their dependencies; the ids are the SMB plan's and are kept.
   - Each of the four ciphers passes Microsoft's published vectors, or a Windows client's capture where none is published.
   - A message that fails to decrypt closes the connection with nothing sent.
   - Inner headers are answered or closed as R17 says.
-  - A tree that requires encryption refuses a plain request before replay is consulted; a signed, plain `CANCEL` there closes the connection with nothing sent (D7).
+  - A tree that requires encryption refuses a plain request before replay is consulted; a signed, plain `CANCEL` there passes.
   - Interims are sealed; a chain is encrypted once, offsets counted from the record's start.
   - Every nonce of one session carries the same fill, and its counter values are distinct and form one unbroken run, across channels and a re-authentication.
   - Two 3.0 sessions given the same session key start their counters at different values.
 - **Tests:**
   - Vectors (unit): catches a wrong additional-data range.
-  - A signed, plain `CANCEL` on a tree that requires encryption (unit): catches a signed refusal, which a second such `CANCEL` would repeat under one nonce.
+  - A signed, plain, asynchronous `CANCEL` on a tree that requires encryption (unit): catches a tree requirement read from a header that names no tree.
   - A 3.0 and a 3.0.2 connection seal with AES-128-CCM (unit): catches AES-256-GCM, the head of the server's order, taken when nothing is offered.
   - Native fuzz of the transform header: catches an over-read of a forged length.
   - Concurrent sealing from two connections of one session, before and after a re-authentication, under `-race` (unit): catches a counter kept per connection, which random fill would hide from a test that only looks for a repeat.
@@ -384,6 +384,4 @@ A suggestion only: one pull request per subtask works as well.
 - **O4, §16.6's four chain checks.** RFC 22 names them and no epic's test rows claim them (#5106). T3.7 covers only what `Pends` decides; the rest needs an owner.
 - **O5, the `ops/ioctl/` table.** This document creates it in T3.5, with its first control code. The plan's epic 1 still delivers it empty; the change for #8655 moves it here.
 - **O6, errors with no stated status.** No RFC gives SMB's answer to `ErrCorrupt` and `ErrLost` outside `FLUSH`, or to `ErrUnknownPrincipal` outside a security descriptor (#5106). Nor does one say what the table answers for an `ErrState` (`NoRecall`), or for an `ErrUnknownPrincipal` in a descriptor, which §16.5 leaves to the handler. T3.8's totality test needs a row for each, so their statuses are settled before it starts.
-- **O7, `CANCEL` and the message-ID window** (R13). RFC 22 §4.1 and RFC 20 §5.5 say a message ID already used closes the connection, and name no exception for `CANCEL`, which carries its target's ID. This document follows MS-SMB2 3.3.5.2.3, which exempts it. Both RFCs need the exception. Both also say a bad signature, and a plain request on a tree that requires encryption, are refused with a reply, as does the unwrap row of RFC 20 §4.1; a signed `CANCEL` of either kind closes the connection here instead (D7). Both RFCs change before T3.3 starts.
-- **O8, the two `IOCTL` rules** (R35, R36). RFC 22 and the SMB plan's T3.5 state neither (#8592). This document takes them from MS-SMB2.
-- **O9, the Windows captures** (T3.3, T3.4). Where Microsoft publishes no vector, their checks need a Windows client's capture, and the plan records Samba captures only (its subtask T2.2). Who records the Windows ones is settled before T3.3 starts. RFC 20 §5.5 still says MS-SMB2 publishes test vectors, and needs the same correction.
+- **O7, the Windows captures** (T3.3, T3.4). Where Microsoft publishes no vector, their checks need a Windows client's capture, and the plan records Samba captures only (its subtask T2.2). Who records the Windows ones is settled before T3.3 starts.

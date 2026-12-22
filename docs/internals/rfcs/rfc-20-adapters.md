@@ -1606,7 +1606,7 @@ How each stage refuses:
 | --- | --- |
 | frame | length past the cap: connection closed. No room in the receive pool: not refused — the record is not read until room frees |
 | decode header, decode args | the protocol's garbage-args or invalid-parameter answer, from the table's row for `ErrDecode` (§4.7), or from the row that sets `CloseAfter` and names a typed refusal of the header (§4.7's `Decode`), closing after its reply. A chain member's header error is always wrapped. A header that did not decode far enough to address a reply: connection closed. Which malformed headers each protocol closes on: [RFC 21 §11.5](rfc-21-nfs.md#11.5%20Errors), [RFC 22 §16.5](rfc-22-smb.md#16.5%20Errors) |
-| unwrap | SMB: `STATUS_ACCESS_DENIED` on the request's message ID, or, for a malformed inner header of an encrypted message, `STATUS_INVALID_PARAMETER` from the row for `ErrDecode`, each wrapped as §5.5 says, connection kept; a message that fails decryption, or an inner header too short to be one, misaligned, naming a command code no request carries (MS-SMB2 2.2.1.2), or, for an unrelated member, naming another session than the transform header, closes it (`Conn.Close`, MS-SMB2 3.3.5.2.1.1, 3.3.5.2.6) ([RFC 22 §4.1](rfc-22-smb.md#4.1%20Signing%20in)). `RPCSEC_GSS`: a failed verifier `RPCSEC_GSS_CREDPROBLEM`; a sequence number below the window, or already seen, dropped unanswered and counted under `unwrap` (§10.1); one above it advances the window only once its verifier checks, so a call with a forged verifier leaves the window as it was ([RFC 21 §10](rfc-21-nfs.md#10.%20RPCSEC_GSS)) |
+| unwrap | SMB: `STATUS_ACCESS_DENIED` on the request's message ID, or, for a malformed inner header of an encrypted message, `STATUS_INVALID_PARAMETER` from the row for `ErrDecode`, each wrapped as §5.5 says, connection kept; a message that fails decryption, or an inner header too short to be one, misaligned, naming a command code no request carries (MS-SMB2 2.2.1.2), or, for an unrelated member, naming another session than the transform header, closes it (`Conn.Close`, MS-SMB2 3.3.5.2.1.1, 3.3.5.2.6); a `CANCEL` whose refusal would be signed closes it too, unanswered ([RFC 22 §4.1](rfc-22-smb.md#4.1%20Signing%20in)). `RPCSEC_GSS`: a failed verifier `RPCSEC_GSS_CREDPROBLEM`; a sequence number below the window, or already seen, dropped unanswered and counted under `unwrap` (§10.1); one above it advances the window only once its verifier checks, so a call with a forged verifier leaves the window as it was ([RFC 21 §10](rfc-21-nfs.md#10.%20RPCSEC_GSS)) |
 | admit | the default cap never refuses, since the connection is not read until a request completes; a protocol's `Flow` may refuse, and a `Stages.Errors` row maps that refusal |
 | replay check | the cached reply, or the protocol's sequence error; past the deadline, the reply reservation's `ErrDelay` with `DelayResources` (§4.7's `ReplayCache`) |
 | route | NFS: an RPC version other than 2 `RPC_MISMATCH`; a credential [RFC 21 §11.1](rfc-21-nfs.md#11.1%20Identity) refuses `AUTH_BADCRED`, and a verifier it does not allow `AUTH_BADVERF`; a program, version or minor version not served, as §4.8 says; a message that is not a call, and answers no callback sent on the connection (§3.3), dropped unanswered through a `NoReply` row. SMB: §4.8 |
@@ -4042,7 +4042,10 @@ encrypted SMB message, the inner one. A connection with no transform has no
     3.3.5.2.3 does before 3.3.5.2.4; a message ID outside the window, or one
     already used, closes the connection with nothing signed. Two messages
     signed under one message ID would reuse AES-GMAC's nonce (MS-SMB2 3.1.4.1).
-    A chain member refused at unwrap is held to the same rule.
+    A chain member refused at unwrap is held to the same rule. A `CANCEL`
+    carries its target's message ID, so the window neither checks nor records
+    it, and one whose refusal would be signed closes the connection instead
+    (RFC 22 §4.1).
   - A request neither signed nor encrypted, on a session that requires
     signing, is answered `STATUS_ACCESS_DENIED` with a zero signature: MS-SMB2
     3.3.5.2.4 fails it, and 3.3.4.1.1 zeroes the signature of the response to
@@ -4074,8 +4077,9 @@ encrypted SMB message, the inner one. A connection with no transform has no
   into the reply's own buffer (`Join`), in the room its reservation already
   counts for them, and seals there: the one copy, since sealing a segment
   where it lies would encrypt a buffer the reply only borrows.
-- Each transform is tested on its own with the specifications' test vectors
-  (MS-SMB2 and RFC 3961 publish them), and the pipeline's tests run every
+- Each transform is tested on its own with published test vectors (RFC 3961's,
+  and Microsoft's for SMB, or a Windows client's captures where none is
+  published), and the pipeline's tests run every
   message kind through each transform and back.
 
 > ponytail: unwrap on the reader. One connection's receive rate is capped by
