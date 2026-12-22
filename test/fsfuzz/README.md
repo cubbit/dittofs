@@ -11,9 +11,9 @@ Samba reference; `--dut ref` compares that reference against a second reference 
 is the fixture's and comparer's control. The DittoFS SMB cell is reported not run until the
 node serves SMB. `--proto nfs` exports a local filesystem through knfsd and mounts it beside
 the reference (or DittoFS); NFSv3 and NFSv4.0/4.1/4.2 are supported by the fixture. Generator
-6 draws the NFS version per epoch, and generator 9 adds 4.2 and its v4.2-only operations,
-while the nightly suite still runs the NFSv3 reference control and DittoFS cell on `--gen 5`
-until the timing run fits the budget.
+6 draws the NFS version per epoch, generator 9 adds 4.2 and its v4.2-only operations, and
+the nightly suite runs both the NFS reference control and the DittoFS cell on `--gen 6`,
+drawing NFS 4.0/4.1 per epoch on a v3 base.
 
 Linux only, as root. SMB needs `docker` (or `podman`), `mount.cifs` and `keyutils`, with
 `kinit` for `--auth krb5`. NFS needs the kernel NFS server (`nfs-kernel-server`/`exportfs`),
@@ -38,11 +38,11 @@ go build -o /var/tmp/fsfuzz-bin ./test/fsfuzz/cmd/fsfuzz   # as yourself, not ro
 /var/tmp/fsfuzz-bin fixture down --proto smb               # --proto nfs for an NFS fixture
 ```
 
-Nightly, `dt` runs `fs-fuzz/samba` on a random block of rounds, `fs-fuzz/knfsd` as the NFSv3
-reference control, and `fs-fuzz/nfs` with DittoFS as the NFSv3 DUT; both NFS cells pass
-`--gen 5` until the generator timing run fits the budget; a gen-10 run also exercises v4.2,
-and its default NFS rounds need a 4.2-capable host (`--gen 8` avoids it). The random cells'
-log names
+Nightly, `dt` runs `fs-fuzz/samba` on a random block of rounds, `fs-fuzz/knfsd` as the NFS
+reference control, and `fs-fuzz/nfs` with DittoFS as the NFS DUT; both NFS cells pass
+`--gen 6`, whose v4 epochs draw NFS 4.0/4.1 on a v3 base; a gen-10 run also exercises v4.2
+and the widened domains, and its default NFS rounds need a 4.2-capable host (`--gen 8`
+avoids it). The random cells' log names
 the range and commit; dt's log records the commit for every cell, and a failure report names
 it too. A failure names its round and the report directory. Replaying needs the fixture up
 first (`fixture up --proto smb --dut ref`), then at that commit

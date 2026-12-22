@@ -1247,18 +1247,21 @@ suites:
         blocking: false
       knfsd:
         # decision: 800 rounds. Six hosted nightly samples of the 50-round
-        # block measured 0.52-1.05 s a round, with ~11 s of probes and ~0.3 s
-        # for fixture up; 800 at the slowest figure is ~14.2 min with probes,
-        # inside the 10-15 minute nightly budget. The
-        # sizes are for hosted runners: a local ref cell measured 2.88 s a
-        # round. The random start and --stop match the samba control, and the
-        # timeout covers a block plus stability replays.
+        # generator 5 block measured 0.52-1.05 s a round, with ~11 s of probes
+        # and ~0.3 s for fixture up; 800 at the slowest figure is ~14.2 min
+        # with probes, inside the 10-15 minute nightly budget. A hosted
+        # nightly trial at generator 6 (run 51094681934) ran 800 rounds in
+        # 10m0s (round median 0.416 s, p90 1.455 s; 76 remounts, median
+        # 0.059 s) with 0 diverged and 0 not run; vers coverage was 3: 616,
+        # 4.0: 110, 4.1: 74, all passed. Re-size n from dt history if the p90
+        # or cell time approaches the budget or the not-run count climbs. The
+        # random start and --stop match the samba control, and the timeout
+        # covers a block plus stability replays.
         # decision: the matrix value is the base version, and generator 6
         # draws NFS 4.0/4.1 from the plan on a v3 base (generator 9 also draws
-        # 4.2). The nightly stays on --gen 5 (NFSv3) until a ditto timing run's
-        # wall time fits the nightly budget (#8418, #8372); flip both NFS commands to generator 9
-        # in the follow-up after that timing and a green reference control;
-        # that follow-up updates #8418 and #8372 as well.
+        # 4.2); generator 6 refuses a 4.x base, so the matrix stays ["3"] while
+        # both NFS cells run --gen 6. Generator 9 is the next step once a
+        # timing run fits the nightly budget.
         # Every fixture up enables all supported versions and waits for v4
         # grace (~10 s normally, up to ~60 s if v4 does not come up) even on
         # a v3 block.
@@ -1272,19 +1275,23 @@ suites:
         blocking: false
         timeout: { test: 20m, cell: 25m }
       nfs:
-        # decision: 200 rounds. Three hosted-runner samples with the size:dir
-        # and other observed divergences accepted by a local known file had
-        # 200-round cells of 11m32s, 11m43s and 12m2s (3.12-3.29 s a round,
-        # ~5% spread), inside the 10-15 minute budget; re-size from dt history
-        # if the plan mix shifts.
+        # decision: 200 rounds. Three hosted-runner samples at generator 5
+        # with the size:dir and other observed divergences accepted by a local
+        # known file had 200-round cells of 11m32s, 11m43s and 12m2s
+        # (3.12-3.29 s a round, ~5% spread), inside the 10-15 minute budget;
+        # generator 6 adds one remount per version-change epoch (median 0.059 s
+        # on the reference control), and the not-run count must be watched
+        # because a DittoFS v4 mount failure is graded not run (DESIGN §5.1).
+        # Re-size from dt history if the plan mix shifts or the cell nears the
+        # budget.
         # --stop ends the block at the first untriaged divergence; the observed
         # directory-size and flock divergences are handled by the
         # comparer and known-nfs.yaml. The namespaced client gives the reference
         # its own rpcbind and statd beside the DittoFS share, which registers on
         # the host's rpcbind.
-        # decision: stays on --gen 5 (NFSv3) until the generator 9 timing run
-        # fits the nightly budget; generator 9 then draws the version per
-        # epoch on a v3 base (DESIGN §5.1), including v4.2 and its operations.
+        # decision: generator 6 draws the version per epoch on a v3 base
+        # (DESIGN §5.1); the matrix stays ["3"]. Generator 9, including v4.2
+        # and its operations, is the next step after a timing run fits.
         # decision: the reference knfsd mounts its nfsd filesystem again inside
         # the client's network namespace, so it exports and listens there
         # rather than on the host's stack.

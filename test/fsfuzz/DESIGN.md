@@ -297,7 +297,8 @@ Rules:
 The DittoFS side is built from the checkout under test, as the user, by `dt` into `{bin}`
 ([RFC 29 §3](../../docs/internals/rfcs/rfc-29-test-harness.md#Getting%20%60dt%60): root never runs `go build`).
 While the node serves no SMB, the SMB side is reported not run; the nightly NFS DittoFS
-cell runs against the node's NFSv3 server on `--gen 5`, while generator 6 can draw v4 epochs and generator 9 also draws v4.2.
+cell runs on generator 6, which draws NFS 4.0/4.1 per epoch on a v3 base, and generator 9
+also draws v4.2; a DittoFS v4 mount failure is graded not run.
 
 So that the fixture and the comparer can be tested before that, `--dut ref` runs the
 reference server against a second, independent reference server: the same image, its own
@@ -611,8 +612,7 @@ version its effective set names; v4 epochs are selected by the plan, not by `fix
 cannot replay differently; generator 5 and earlier keep their plans and pins. SMB steps and option
 draws are unchanged from version 5; only the header's gen changes. A DittoFS v4 mount
 failure is graded not run (the NFS fixture cannot tell a refusal from liveness), so the
-coverage table's not-run count must be watched when the nightly flips. The nightly NFS
-cells stay on `--gen 5` until the timing run fits the budget; see §12.3.
+coverage table's not-run count must be watched. The nightly NFS cells run `--gen 6`; see §12.3.
 
 **Version 7** adds the remaining NFS client options (`retrans`, `actimeo`, `acreg`,
 `acdir`), `Since: 7` in the shared table; SMB plans are unchanged. **Version 8** adds the
@@ -622,7 +622,7 @@ rounds to the `open`/`sticky` roots because every actor acts as anonymous and an
 and all roots stay drawable. A squashed round mounts and builds its tree unsquashed,
 remounts with the squash mode for the plan steps, then restores the fixed mode for the
 sweep and cleanup; a cell running a generator that draws squash pays two extra remounts in
-those rounds (the current nightly stays on `--gen 5`). The knfsd export and
+those rounds (the current nightly runs `--gen 6`, which does not draw squash). The knfsd export and
 the DittoFS share are switched together; the DittoFS side uses the fixture's `{squash}`
 helper.
 
@@ -1634,10 +1634,11 @@ cells `fs-fuzz/knfsd` and `fs-fuzz/nfs` run random blocks. The reference control
 knfsd with itself on a block sized from hosted measurements; the DittoFS cell compares a
 DittoFS share with the knfsd reference on a block sized from hosted-runner samples; it
 starts non-blocking and stops at the first untriaged divergence; the observed directory-size
-and flock divergences are handled by the comparer and `known-nfs.yaml`. Both NFS
-cells stay on `--gen 5` until a timing run fits the nightly budget, after which the v4 epochs
-drawn by the generator are added (generator 10 includes v4.2 and the widened domains, so its timing run is the one
-that adds v4.2 and the new steps). New divergences are triaged under #8090.
+and flock divergences are handled by the comparer and `known-nfs.yaml`. Both NFS cells run
+generator 6, whose v4 epochs draw NFS 4.0 and 4.1 on a v3 base (generator 10 includes v4.2
+and the widened domains, so its timing run is the one that adds v4.2 and the new steps).
+New divergences are triaged as they appear with the report's original plan (§12.4; both NFS
+cells run `--minimise=false`).
 
 At the end of a `run`, a mount-option coverage table is written to
 `{reports}/mount-options.txt` and its path is printed: for every option and value the run's
@@ -1688,9 +1689,17 @@ the krb5 backup/restore, which adds negligible work to its remount hook):
 Each row has n=272-273 same-set rounds and n=27 first-after-change/remount samples.
 
 The remount term is small enough that `MountEpoch = 10` remains the choice for generators
-2 through 6; no new generator is needed. The NFSv3 same-set p90 of 12.1 s is much larger
-than its median, so the nightly NFS block sizing is worth re-checking separately; a
-generator 10 NFS timing run is still pending before its v4/v4.2 epochs join the nightly.
+2 through 9; no new generator is needed. The ditto NFSv3 same-set p90 of 12.1 s is much
+larger than its median; separately, a hosted generator 6 reference-cell sample (2026-12-22,
+commit `0cce94736`, run 51094681934) showed the hosted block fits: 800 rounds passed in a
+10m0s cell (~9m12s block; same-set median 0.416 s, p90 1.455 s a round) with 616/110/74
+passed rounds at vers 3/4.0/4.1 and 0 not run; a second run (51097032436, commit `f70b44ecc`) passed 800 in a
+7m43s cell with vers 640/50/110. Two hosted DittoFS trials (runs 51094681934 and
+51097032436) stopped after 8 and 131 rounds at vers 3 on the unstable
+`lstat:mtime:advanced/unchanged` divergence (#8718; both at `ac=yes`), so no DittoFS v4 round has
+run yet; watch the vers rows for a version never drawn. Both 800-round reference samples and
+both DittoFS trials predate #8646's per-file tree-setup fsync. A generator 10 NFS timing run is
+still pending before its v4.2 and widened-domain epochs join the nightly.
 
 
 ### 12.4 Opening an issue for a divergence
