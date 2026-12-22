@@ -95,12 +95,15 @@ func decodeHole(start int64, b []byte) (hole, error) {
 	if err := checkEpochs(r, h.Version); err != nil {
 		return h, fileRecord(err)
 	}
-	return h, checkExtent("hole", start, end)
+	if err := checkExtent("hole", start, end); err != nil {
+		return hole{}, err
+	}
+	return h, nil
 }
 
-// checkExtent refuses the extent [start, end) a key's start and a value's
-// end name when it lies below zero or ends before it starts: no writer
-// records one, and the bytes on disk can hold any.
+// checkExtent refuses the extent [start, end) a record names when it lies
+// below zero or ends before it starts: no writer records one, and the bytes
+// on disk can hold any.
 func checkExtent(record string, start, end int64) error {
 	if start < 0 || end < start {
 		return fileRecord(fmt.Errorf("%w: %s extent [%d, %d)", errMalformed, record, start, end))
@@ -132,7 +135,10 @@ func decodeOverwrite(start int64, b []byte) (overwrite, error) {
 	if err := checkEpochs(r, o.Version); err != nil {
 		return o, fileRecord(err)
 	}
-	return o, checkExtent("overwrite", start, end)
+	if err := checkExtent("overwrite", start, end); err != nil {
+		return overwrite{}, err
+	}
+	return o, nil
 }
 
 // A removal's value; its version is in its key.
