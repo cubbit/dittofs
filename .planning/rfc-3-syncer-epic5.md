@@ -154,7 +154,7 @@ can cite them.
 | R5 | Stores registered under one `ProbeKey` share one probe per direction for detecting an outage; a store under the zero key shares with nothing | MUST | RFC 3 §2.8; §1.3 | T5.2 |
 | R6 | At most one probe per `ProbeKey` and direction runs at a time, a store's own re-admission probe included, so the client the stores share carries at most two | invariant | RFC 3 §2.8; RFC 4 §4.10 | T5.2, T5.4 |
 | R7 | Two consecutive failed probes make a direction unhealthy, and two consecutive passing ones make it healthy again, once its backoff has run and except as R14 restricts | invariant | RFC 3 §2.8; §6, RFC 3 S15 | T5.1, T5.2 |
-| R8 | After a failed probe, and after a first success while unhealthy, the next probe is sent at once, not an interval later | invariant | RFC 3 §2.8; §2.10, "probe interval" | T5.2 |
+| R8 | After a failed probe, and after a first success while unhealthy, the next probe is sent at once, not an interval later, at most two shared probes in a row starting so | invariant | RFC 3 §2.8; §2.10, "probe interval" | T5.2 |
 | R9 | A probe is bounded in time, and one that does not return within its bound is a failed probe | MUST | RFC 3 §2.8; §8.2, "Probes" | T5.2 |
 | R10 | An unhealthy direction keeps being probed | MUST | RFC 3 §2.8; §6, RFC 3 S15 | T5.2, T5.4 |
 | R11 | Every probe error but `ErrThrottled` is a failed probe, a get probe's `ErrNotFound` included: the health object it reads is one the store guarantees. `ErrThrottled` is neither a pass nor a failure | invariant | RFC 4 §4.7; RFC 3 §1.3, `ErrThrottled` "is backpressure, not failure" | T5.1, T5.2 |
@@ -346,15 +346,15 @@ the counters T5.5 keeps as E3's D11 does.
   as it holds the call. How R32 reads:
   after the interval, up to seven probes run in turn before a shared key is refused: at most one
   own probe in flight (D3), two shared probes, and up to four check probes of D2 when the first
-  failure is held. Probes that fail at once take up to seven round trips; probes that hang take a
-  bound each, and a hung check is never followed by a second, so one interval plus five bounds
+  failure is held. Probes that fail at once take up to seven round trips. Probes that hang take a
+  bound each, and a check that passes slowly, just inside its bound, takes one too and is followed
+  by a second, so one interval plus at most seven bounds
   (the user's decision of 2026-12-22 added the second shared probe). A zero key
   has no check probe. These figures count no probe answered `ErrThrottled`. Each probe sent once a cancelled call has returned gets its own bound, so
   the wait before it never cuts off a prompt answer. A backend that ignores `ctx` and answers just
-  inside each wait can then take two bounds per probe after the first, so a direction turns within
-  one interval plus five bounds, seven on a shared key whose first failure was held, or nine
-  behind an own probe of D3 (the user's
-  decision of 2026-12-21; RFC 3 §8.5 says so). Prior art: none found.
+  inside each wait can then hold the next probe up to a bound more, after the own probe and after
+  each shared probe, so a direction turns within one interval plus at most ten bounds (the corner
+  is the user's decision of 2026-12-21; RFC 3 §8.5 says so). Prior art: none found.
 - **D5, the second probe of a pair is sent at once.** After a failed probe while healthy, and
   after a first pass while unhealthy, the next probe is sent at once; after anything else, an
   interval later. That is RFC 3 §2.8's "after a failed probe, and after a first success while
@@ -554,7 +554,7 @@ internal/node/content/
     unregister"'s probe half (catches a loop left running, R22, also under the leak check).
   - §8.2's hung probe: `Hold` on `Op: "health"` never released; it fails at 10 s, the next is
     sent once it returns, and on a shared key the two shared probes and the check probes turn the direction
-    unhealthy within one interval plus five bounds (catches an unbounded probe, R9, R32). A probe
+    unhealthy within RFC 3 §8.5's one interval plus seven bounds (catches an unbounded probe, R9, R32). A probe
     that ignores its `ctx`, held by a `Hold` whose release the test keeps, turns a zero-key store
     unhealthy at two bounds and a two-store key at three, the check probe unsent (catches a check
     probe waiting on the hung call, D2, D4). A
@@ -585,7 +585,8 @@ internal/node/content/
   §2.8's "a dead or recovered store is still seen within about one interval" reading "within
   §8.5's bounds", the user's decision of 2026-11-26. The user accepted "three bounds" on
   2026-11-26, then four, which counts the check probe, and then five, which counts the re-probe
-  of 2026-12-22 (§9). The same pull request adds §8.5's
+  of 2026-12-22 (§9); measured with checks that pass slowly, the ceiling is seven, which §8.5 now
+  states. The same pull request adds §8.5's
   corner for a backend that ignores cancellation (D4) and amends §1.3: `Unregister` and `Close`
   wait for their probes and loops (§9), both the user's decisions of 2026-12-21.
 
@@ -776,7 +777,10 @@ wait for probes to end at shutdown and at `Unregister`.
     the two sections agree (T5.2, the user's decision of 2026-11-26). On 2026-12-21 the user
     added D4's corner, a backend that ignores cancellation: plus five bounds, or seven on a shared
     key behind an own probe; with the re-probe of 2026-12-22, five, seven on a shared key whose
-    first failure was held, or nine behind an own probe.
+    first failure was held, or nine behind an own probe. These figures left out a check that passes
+    slowly: measured without an own probe, a hung outage took 5.60 bounds with the first failure
+    held, and the corner 5.60, or 7.40 with it held. §8.5 now gives the ceilings, seven bounds and
+    ten.
   - The cause of a shared turn found to be the store's own, decided by the user on 2026-12-16.
     §2.8 and RFC 3 S26 read that such a direction takes the own probe's error as its cause,
     keeping *n* and its backoff (T5.1).
