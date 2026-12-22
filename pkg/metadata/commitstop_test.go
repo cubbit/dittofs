@@ -7,6 +7,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
 )
 
 // fc is a file's share of a commit: its refs, in this fixture's share.
@@ -102,7 +103,7 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 		db := open(t)
 		lim := db.Limits()
 		lim.TxnEntries = len(fixed) + k
-		counts := &kv.Counting{KV: limitsKV{KV: db, lim: lim}}
+		counts := &kv.Counting{KV: kvtest.NewLimited(db, lim)}
 		f := newContentFixOn(t, counts, nil)
 		if got := f.s.Content().Budget().K; got != k {
 			t.Fatalf("Budget().K = %d, want %d", got, k)
