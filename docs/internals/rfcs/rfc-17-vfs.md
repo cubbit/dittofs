@@ -803,7 +803,7 @@ The request fields that already carry an intent state the rest:
 | Field | Set by | What the service does differently |
 | --- | --- | --- |
 | `OpenRequest.Lease` (a key) | SMB, for a lease request | The grant is held under the key, so the machine's opens under it never break each other; NFS sends no key. |
-| `OpenRequest.Durability` with a timeout | SMB, for a durable or persistent handle | The open survives its connection for the timeout and is found again by its `OpenID` (so it needs `WantOpenID`); NFS asks none. |
+| `OpenRequest.Durability` with a timeout | SMB, for a durable or persistent handle | The open survives its connection for the timeout and is found again by its `OpenID` (so it needs `WantOpenID`), but for a directory's, for which the service asks open state none ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)); NFS asks none. |
 | `OpenRequest.Backup` | SMB, for `FILE_OPEN_FOR_BACKUP_INTENT` | Without `PrivilegeOnEveryCall`, the one open where a privileged caller's privilege counts. |
 | `OpenRequest.RegularOnly` | NFSv4, on every `OPEN` | A directory, a symbolic link or any other file that is not regular is refused for its type, before open state records the open, and the NFS status comes from the `TypeError` alone; an SMB open, which opens a directory, does not set it. |
 | `Commit` through an `OpenRef` of an open named by its `OpenID`, for a caller stating `WantOpenID` | SMB `FLUSH` | A flush across a loss fails once with `ErrLost`, except as §5.8 says for a device re-initialisation; an NFS `COMMIT` names no open and learns of a loss from the verifier. |
@@ -2397,7 +2397,7 @@ func (s *Filesystem) openLocked(ctx context.Context, c Caller, r OpenRequest, se
 	if err := s.authz.Check(ctx, cp, f.Handle, r.Parent, r.Access); err != nil { // §4.6: via the parent, so DELETE comes from delete-child
 		return OpenResult{}, false, err
 	}
-	req := toOpenState(r, f)                                       // Name, the named stream's id, Owner, Via, Seqs and the rest of RFC 14's OpenRequest; no Want or Lease for a directory (RFC 14 §2.4)
+	req := toOpenState(r, f)                                       // Name, the named stream's id, Owner, Via, Seqs and the rest of RFC 14's OpenRequest; no Want, Lease or Durability for a directory (RFC 14 §2.4, §8.1)
 	req.Loss = s.engine.LossSeq(f.Share, f.ID)                     // RFC 14 §8.1: what a flush through this open compares with
 	o, err := s.opens.Open(ctx, c.Who(), keyOf(f), req)            // keyOf: share, shard and file. RFC 14 §6: deny modes; a handle-caching grant over a
 	if err != nil {                                                  //   conflict is broken first, ErrDelay(DelayRecall): no worker waits (§3.2)

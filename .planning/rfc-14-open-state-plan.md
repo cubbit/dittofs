@@ -477,7 +477,8 @@ What this plan knowingly does not build. Each row indexes the section that defer
 | Deadlock detection; smbtorture's open-brlock-deadlock stays a known failure (D3) | RFC 14 §2.10 decides against it | RFC 14 | RFC 14 §2.10 revisited |
 | L1 and L20, the service's; L9, the engine's; L29's restart case (plan §3) | rows of other layers; L9 needs eviction | RFC 17 plan (L1, L20, L29), RFC 8 second part plan (L9) | stage 2; offload |
 | L52's SMB session cases (piece 8) | they are SMB session steps | RFC 22 plan | the SMB adapter, stage 5 |
-| L36's rename case (piece 3) | RFC 22's plan's amendment A6 added it after piece 3 merged; that plan builds it with the service's refusal | RFC 22 plan (E2, T2.4) | that plan's T2.4 lands |
+| L36's rename case (piece 3) | RFC 22's plan's amendment A6 added it after piece 3 merged; that plan's T2.4 builds open state's refusal; the service's waits for the store's named streams | RFC 22 plan (E2, T2.4; gap 25) | that plan's T2.4 lands; the store's streams |
+| L16's and L30's directory cases | the service's: it asks no caching grant and no durability for a directory | RFC 22 plan (E2, T2.5) | that plan's T2.5 lands |
 | Model fuzzing: L56, L57 and L3b run as `-race` loops and a direct case (plan §4, piece 6) | model fuzzing comes after stage 1 | unowned | after stage 1 |
 | §13.3's benchmarks other than heap per state (plan §4) | their targets are fixed by a first after-merge run, and no registered suite runs `go test -bench` | RFC 29 harness | a registered suite runs `go test -bench` |
 | Concrete types for the seven views (plan §5 Q2) | §11.3 declares them as interfaces | RFC 14 edit, with RFC 17 plan's first area | RFC 14 §11.3 edited |

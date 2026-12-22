@@ -371,7 +371,7 @@ rows of RFC 20's deferral ledger.
 | # | Epic | Content | Subtasks | Man-days | Track | Blocks |
 | --- | --- | --- | --- | --- | --- | --- |
 | E1 ⛔ | SMB surface | `smb/protocol`'s request state; `smb/ops`' handler set, table and `ioctl/` table; the callbacks value | 3 | 3 | team | all |
-| E2 ⛔ | Test foundations | the SMB handler harness on `memory.New` and `vfstest.Faults`; golden files cut from Samba captures (the import test's call-site and file-size rules are RFC 21's plan's E2); the service's halves of A3, A7 and plan gaps 23 and 25, and open state's half of A6 | 5 | 11 | team; T2.4 and T2.5 in B | E3 to E14, but T2.4, beside E3, only T6.1, T8.1 and T8.5, and T2.5, after S2b, only the rows of plan gaps 23 and 25 |
+| E2 ⛔ | Test foundations | the SMB handler harness on `memory.New` and `vfstest.Faults`; golden files cut from Samba captures (the import test's call-site and file-size rules are RFC 21's plan's E2); the service's halves of A3, A7 and plan gaps 23 and 25, and open state's half of A6 | 4 | 7.75 | team; T2.4 and T2.5 in B | E3 to E14, but T2.4, beside E3, only T6.1, T8.1 and T8.5, and T2.5, after S2b, only the rows of plan gaps 23 and 25 |
 | E3 | Negotiation and the connection's stages | `NEGOTIATE`, `Caps`, signing, encryption, preauthentication, credits, the message-ID window, `HoldCodec`, the error table and its totality test, `ECHO`, `CANCEL` | 9 | 24 | A | E5; S4 |
 | E4 | Authentication mechanisms | `gss`: `Exchanges`, NTLM, Kerberos, SPNEGO, `Identity`, `gsstest` (the Kerberos side is RFC 21's plan's E13) | 6 | 17.5 | B | E5; S4 |
 | E5 🔀 | Sessions | `SESSION_SETUP`, `LOGOFF`, the session registry, the client record, re-authentication, expiry, multichannel, `PreviousSessionId`, the scripted client | 8 | 15 | A | E9; E14 (partly); S4 |
@@ -386,9 +386,9 @@ rows of RFC 20's deferral ledger.
 | E14 🔀 | Wire tests against Samba | the differential runner, SMB scripts per area, the divergence list | 4 | 13 | B | E16 |
 | E15 🔀 | Integration with the node | settings, the SMB suites turned on | none | planned after S7 | team | E16 (partly) |
 | E16 🔀 | E2E green | in-process rows, every SMB suite burned down to green, e2e, Windows and system rows, cross-protocol rows, benchmarks, pins | 7 | 22.5 | team | none |
-| | **Total** | | **88** | **234** | | |
+| | **Total** | | **87** | **230.75** | | |
 
-**Plan estimate: 88 subtasks, 234 man-days, not counting epic 15.**
+**Plan estimate: 87 subtasks, 230.75 man-days, not counting epic 15.**
 
 Nor T16.3, the SMB suites' burn-down, which is planned after E15 as E15 is (§6.2, point 12), nor
 the two rows parked in §6.5's deferral ledger: T13.4's Previous Versions and T16.1's remote outage
@@ -429,7 +429,7 @@ flowchart TD
   end
   S2 --> E3 & E4 & E6 & E7 & E12 & E13 & E14
   E2 -. "T2.4, beside E3" .-> E6 & E8
-  S2b(["S2b stream and directory RFC changes"]):::sync -. "T2.5" .-> E7 & E8 & E9
+  S2b(["S2b stream and directory RFC changes"]):::sync -. "T2.5" .-> E7 & E8 & E9 & E10
   E4 --> E5
   E7 -. "CREATE, READ, WRITE rows" .-> E6
   E6 -. "TREE_CONNECT" .-> E9
@@ -482,7 +482,8 @@ holds its S4 and its epic 7.
   another epic.
 - **🔀 S2b the stream and directory RFC changes** (outside: the RFC pull requests of plan gaps 23
   and 25, which settle them). RFC 17 §3.0's `OpenRequest` names a stream, and RFC 14 §2.4
-  grants no caching grant on a directory. Unblocks T2.5, and through it T9.2's directory row.
+  grants no caching grant and no durability (§8.1) on a directory. Unblocks T2.5, and
+  through it T9.2's directory row and T10.1's directory case.
   T7.5's stream `CREATE` and the stream rows of T8.4, T8.5 and T8.8 also wait for the store to
   list and create named streams (plan gap 25).
 - **🔀 S3 SMB scaffold on core** (outside: RFC 20's S3 with its T6.3). An SMB connection runs
@@ -518,12 +519,12 @@ holds its S4 and its epic 7.
 | --- | --- | --- |
 | 🔀 RFC 20 S1 | E1 | `core`'s surface and `Bind` are what E1's types plug into |
 | ⛔ E1 | E2, and through it every epic | the request state and handler set every handler epic writes against |
-| 🔀 RFC 20 S2 and T6.1 | E2 | the import test E2 extends, and `smb/wire`'s header the harness decodes |
+| 🔀 RFC 20 S2 and T6.1 | E2 | the import test every SMB package runs under, and `smb/wire`'s header the harness decodes |
 | ⛔ E2 | E3, E4, E6, E7, E12, E13 and E14, through S2, but T2.4 and T2.5 | the harness every handler test runs on, and the import test from the first SMB package |
 | T2.4 | T6.1, T8.1 and T8.5 | the service's halves of A3 and A7 and open state's half of A6, that T6.1's `MaximalAccess`, T8.1's names made over NFS and T8.5's stream rename rely on (T8.5's stream row also waits for plan gap 25) |
-| T2.5 | the rows of plan gaps 23 and 25 in E7, E8 and E9 | the service's changes of plan gaps 23 and 25, after S2b: no caching grant on a directory, a stream's name in `OpenRequest` |
+| T2.5 | the rows of plan gaps 23 and 25 in E7, E8, E9 and E10 | the service's changes of plan gaps 23 and 25, after S2b: no caching grant and no durability on a directory, a stream's name in `OpenRequest` |
 | E3 | E5; S4 | a session needs a negotiated connection, its signing keys and credits |
-| E4 | E5; S4 | T5.3 drives every mechanism and `Identity`, and T5.8 signs in through `gsstest`; E4 but T4.3 starts after T2.4, at S2 + 3.5, and ends inside E3, at S2 + 17; T4.3 follows T6.4 (§3.4) |
+| E4 | E5; S4 | T5.3 drives every mechanism and `Identity`, and T5.8 signs in through `gsstest`; E4 but T4.3 starts after T2.4, at S2 + 2.75, and ends inside E3, at S2 + 16.25; T4.3 follows T6.4 (§3.4) |
 | 🔀 E5 | E9; E14, partly; S4 | breaks go to sessions; the wire scripts drive the scripted client |
 | E6 | E9, E11 and S4, partly | their loopback rows need a tree (T6.1), and S4's guest session a share with T6.1's guest flag (plan gap 19) |
 | E7 | E8; E6, E9, E11, E12 and E13, partly | queries, locks, descriptors and control codes resolve E7's `FileId`s; leases and `SecD` ride on `CREATE`; pipes on `IPC$` are reached through E7's `CREATE`, `READ` and `WRITE` rows (T7.5) |
@@ -553,13 +554,13 @@ holds its S4 and its epic 7.
   as S2b lands.** The amendments below the adapter, then
   authentication, then trees and the RPC services, then security descriptors, then the wire tests.
   T2.4 comes first, beside E3: it gates only T6.1, T8.1, T8.5 and the rows of plan gaps 23 and 25,
-  and ends at S2 + 3.5, before track C reaches E8 at S2 + 21; T2.5, plan gaps 23 and 25's
+  and ends at S2 + 2.75, before track C reaches E8 at S2 + 21; T2.5, plan gaps 23 and 25's
   service changes, waits for S2b and for no subtask of the first mount. E4 follows because E5
   needs it, and its Kerberos subtask T4.3 waits until after T6.4: the first mount needs no
-  Kerberos, and T4.3's rows wait for S6b anyway. T2.4 and E4 but T4.3, 17 man-days, end inside
+  Kerberos, and T4.3's rows wait for S6b anyway. T2.4 and E4 but T4.3, 16.25 man-days, end inside
   E3's 24, so E5 starts no later. In E6, `TREE_CONNECT` comes first because every file
   request needs a tree. E14's runner and scripts are built against Samba alone and its DittoFS side
-  waits for S5. At 66 man-days the track ends about 4 man-days before track A; it then takes E16's
+  waits for S5. At 65.25 man-days the track ends about 5 man-days before track A; it then takes E16's
   in-process rows (T16.1, T16.2) as S5 and their epics allow.
 - **Track C: E7, E8, E13, E11.** The data path, then file information and names, then control codes,
   then locks and notification, all on the open E7 resolves. E13 goes before E11 because E11 waits
@@ -569,9 +570,9 @@ holds its S4 and its epic 7.
   `QUERY_INFO` and `SET_INFO`, the end of file included, come before directories, reparse points
   and streams. At 66 man-days.
 - **The team.** E1 and E2 but T2.4 and T2.5 before the tracks, which start at S2 without them; E15
-  at S7; E16 after the tracks. E1, E2 but T2.4 and T2.5, and E16, 32 man-days, are the
+  at S7; E16 after the tracks. E1, E2 but T2.4 and T2.5, and E16, 29.5 man-days, are the
   difference between the
-  tracks' 202 and the plan's 234.
+  tracks' 201.25 and the plan's 230.75.
 - **The FSLogix workload.** One VHDX of 10 to 30 GB per user, held open through one handle all
   session, overwritten at random in 64 KiB pieces, and truncated at sign-out. It can first run at
   three points, each as early as the dependencies allow:
@@ -600,12 +601,12 @@ user, comes before AD:
   gap 25); T16.4's `mount.cifs`
   and `smbclient` rows signed in with NTLM, but RFC 20 §7.5's
   reconnect, cancel and order rows, which need E10, E11 and E9; sign-in at #4058's S2 and E8
-  (S6a), and S7. About 117.5 man-days: the figures of E1 to E8 named, less about 14.5 for T2.5
+  (S6a), and S7. About 114.25 man-days: the figures of E1 to E8 named, less about 14.5 for T2.5
   (1), T4.3 (4), T6.5 (3.5), T8.7 (3) and T8.8 (3), and not counting T16.4's rows or E15, planned
-  after S7. The critical path is E1 → E2 but T2.4 and T2.5 → E3 → E5, 48.5 man-days in series,
-  then S7. The other tracks reach the first mount sooner, S2 being at 9.5: track B's T2.4, E4
-  but T4.3 and T6.1 to T6.4 at 41.5 (9.5 + 3.5 + 13.5 + 15), and track C's E7 and T8.1 to T8.6
-  at 46.5 (9.5 + 21 + 16).
+  after S7. The critical path is E1 → E2 but T2.4 and T2.5 → E3 → E5, 46 man-days in series,
+  then S7. The other tracks reach the first mount sooner, S2 being at 7: track B's T2.4, E4
+  but T4.3 and T6.1 to T6.4 at 38.25 (7 + 2.75 + 13.5 + 15), and track C's E7 and T8.1 to T8.6
+  at 44 (7 + 21 + 16).
 - **Then Kerberos and AD:** T4.3, and T16.4's Kerberos and AD row once S6b holds (#4058's E5 to
   E7).
 - **Off it:** E9 to E14, T6.5, T8.7, T8.8, and the rest of E16. #4053's stress run is not this
@@ -725,18 +726,18 @@ RFC sections: RFC 20 §4.7's `Request.State`, §4.8 (one table for every dialect
 
 ### Epic 2 - Test foundations ⛔
 
-**Epic 2 estimate: 5 subtasks, 11 man-days.**
+**Epic 2 estimate: 4 subtasks, 7.75 man-days.**
 
 **Built by RFC 21's plan.** [RFC 21's plan](rfc-21-nfs-plan.md)'s epic 2 builds, and prices, the
 pieces both adapters share (its T2.4, T2.5, T2.6) and the protocol-neutral handler runner (its
 T2.2). So T2.1 below keeps only SMB's harness, over that runner and `vfstest.Mutations`' record;
-T2.2 keeps only the Samba captures, cut with RFC 21's T2.5, a `tshark` script beside `normalize.py`; T2.3 is RFC 21's T2.6. The
-figure above still counts the moved work, until this epic is broken down; RFC 21's plan's T2.2,
-T2.4, T2.5 and T2.6 price that shared part too, so until then the programme counts it twice.
+T2.2 keeps only the Samba captures, cut with RFC 21's T2.5, a `tshark` script beside
+`normalize.py`. The import test is RFC 21's T2.6, so this epic has no T2.3, and the other
+subtasks keep their numbers. The figure above counts only what is left here.
 
 What every SMB test stands on (§1.4), and, beside E3, what the service owes this pull request's
 amendments and plan gaps 23 and 25 before T6.1, T8.1, T8.5 and those gaps' rows rely on it (T2.4,
-3.5 man-days, and T2.5, 1 man-day after S2b).
+2.75 man-days, and T2.5, 1 man-day after S2b).
 No red suite is registered: `unit` holds no known failures, and the SMB protocol suites are off on
 the branch until the cutover.
 
@@ -758,9 +759,6 @@ sites, file sizes), §7.2 (handlers on `memory.New` and `vfstest.Faults`).
 - T2.2 Reference captures: a script recording Samba per command area into `test/pcap-corpus/smb`,
   against the AD domain controller and Samba member of `test/fsfuzz`'s fixture rather than a
   second fixture, cut into golden files with `tshark` at recording time.
-- T2.3 The import test: entry methods (`Root`, `SecInfo`, `ListShares`) called only from RFC 20
-  §4.10's entry files, and adapter files over 800 lines against an allowlist that may only shrink,
-  each with a seeded violation it must report.
 - T2.4 The service's halves of amendments A3 and A7 and open state's half of A6, on
   `feat/storage-v2`, beside E3 and
   before T6.1, T8.1 and T8.5 rely on them: RFC 7 §3.8's private-use spelling of a reserved
@@ -782,12 +780,14 @@ sites, file sizes), §7.2 (handlers on `memory.New` and `vfstest.Faults`).
   `MaximalAccess` with none, and an admin's maximal open with no backup intent, the DACL granting
   `READ`, granted `READ` alone (what `forOpen` before the grant guards); RFC 14's L36 rename case
   in `pkg/openstate`.
-- T2.5 The service's changes of plan gaps 23 and 25, after S2b, before T9.2's directory row and
-  T7.5's stream `CREATE`: the service asking open state for no caching grant on a directory,
-  `pkg/vfs`'s `OpenRequest` carrying a stream's name, and the service refusing an open that names
-  one with `ErrInvalid`, before it creates or truncates anything, until the store has streams.
-  Tests: a caching grant asked on a directory granted none, with no key recorded; an open naming a
-  stream refused `ErrInvalid`, never answered with the base file, nothing created or truncated.
+- T2.5 The service's changes of plan gaps 23 and 25, after S2b, before T9.2's directory row,
+  T10.1's directory case and T7.5's stream `CREATE`: the service asking open state for no caching
+  grant and no durability (RFC 14 §8.1) on a directory, `pkg/vfs`'s `OpenRequest` carrying a
+  stream's name, and the service refusing an open that names one with `ErrInvalid`, a reconnect
+  included, before it creates or truncates anything, until the store has streams.
+  Tests: a caching grant asked on a directory granted none, with no key recorded; a persistent open
+  asked on a directory closed by its session's disconnect, and its reconnect refused; an open naming
+  a stream refused `ErrInvalid`, never answered with the base file, nothing created or truncated.
   Passing the stream to open state and the rows that need a stream to exist wait for the store to
   list and create named streams (RFC 17's plan, §5 point 3's `Files.Streams`; plan gap 25), and
   come with `renameAt`'s branch refusing a rename through a named stream's open before either name
@@ -1145,7 +1145,8 @@ RFC 20 §4.7's `Keep`, §6.4.
 - T10.1 Durability on `CREATE`: v1 and v2 requests, as `Durability` with its `Timeout` on an open
   by a call stating `WantOpenID` (T7.2; RFC 14 §8.1 refuses one without), granted only with a batch oplock or a lease with
   handle caching (plan gap 22); v2's timeout, 60 s if zero and at most 300 s; persistent only on a
-  continuously available share, and durable for a stream; the response contexts.
+  continuously available share, and durable for a stream; none for a directory, whose response
+  carries no durable context (RFC 22 §6.4; T2.5); the response contexts.
 - T10.2 Reconnect: routed by the `FileId`'s persistent half, never the path; the client, create
   GUID, lease key, principal and share passed for RFC 14's match, a lease's name match plan gap
   21's; the open attached to the
@@ -1530,8 +1531,9 @@ settled keeps its number, with what settled it.
     grant, and `OpenResult` reports it. Epic 10.
 23. **A lease on a directory** (RFC 22 §6.2; RFC 14 §2.4). RFC 22 §6.2 grants a lease request on a
     directory none, and the adapter learns the file's type only from `OpenResult`. RFC 14 §2.4 now
-    has the service ask open state for no grant on a directory. T2.5 makes the service's change.
-    Epics 2 and 9.
+    has the service ask open state for no grant on a directory, and §8.1 for no durability, so a
+    directory's open is never reconnected (RFC 22 §6.4). T2.5 makes the service's change.
+    Epics 2, 9 and 10.
 24. **Encryption nonces** (RFC 22 §3.2): settled. A session's channels share one nonce sequence, a
     counter that starts at a random value. T3.4 carries it, with a test that two 3.0 sessions given
     one session key start at different values. That two channels draw from one unbroken run of
@@ -1817,6 +1819,7 @@ each check runs").
 | §4.2 multichannel | T5.6, T5.8, T16.3; the bind at another node (cluster) |
 | §4.3, §6.4 reconnect | T10.5, T16.3, T16.5 (the primary's loss as a restart); the gateway node killed (cluster) |
 | §6.4 matching | T10.5 |
+| §6.4 directory | T10.5 |
 | §6.4 durable across primary loss | T16.2 |
 | §6.4, §9.4 stable on persistent | T16.2 |
 | §6.4 routing | T10.5 |
