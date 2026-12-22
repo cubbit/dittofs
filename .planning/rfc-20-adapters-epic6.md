@@ -99,7 +99,7 @@ plan and to the RFC 22 plan are made by other pull requests, not this epic.
   `NEGOTIATE` not supported, as every command, and an SMB connection, which never
   authenticates, closes at its handshake deadline.
 - SMB's `Security`, `Flow`, `Replay` and `HoldCodec`, the transform header, SMB1's
-  multi-protocol negotiate and the first authenticated session's `Conn.Established`: the
+  multi-protocol negotiate and the first session set up's `Conn.Established`: the
   ledger's row "SMB transform header, signing, encryption, credits, message-ID window,
   multichannel session registry, `Caps`", owned by the RFC 22 plan (its T3.1 to T3.7, and its
   epic 5 for sessions). Until its credits, a reply grants one credit (D4).
@@ -261,7 +261,7 @@ These rows cite RFC 20, 21 and 22 as #4562 amends them on develop (§1.3).
 | R37 | A message that is not a call, and answers no callback sent on the connection, is dropped unanswered through a `NoReply` row | MUST | §4.1's route row | T6.4a |
 | R22 | NFS, MOUNT, NLM and NSM are served over TCP | MUST | RFC 21 §2.2 | T6.4b |
 | R42 | NFS and MOUNT are not served over UDP. NLM and NSM are, while RFC 20 §11's question 3 stands (RFC 21 §2.2), which the ledger's rows "`core`'s datagram listener" and "MOUNT, NLM, NSM, `SM_NOTIFY`; NLM and NSM over UDP" defer, so this epic binds no UDP listener | MUST NOT | RFC 21 §2.2 | T6.4b |
-| R23 | An NFS connection's first routed call ends its handshake deadline (`Conn.Established`); an SMB connection's first authenticated session does, the RFC 22 plan's | MUST | §4.7 (`Conn.Established`), §6.4 | T6.4a, T6.4b |
+| R23 | An NFS connection's first routed call ends its handshake deadline (`Conn.Established`); an SMB connection's first session set up does, null and guest included, the RFC 22 plan's | MUST | §4.7 (`Conn.Established`), §6.4 | T6.4a, T6.4b |
 | R24 | SMB has one table for every dialect | MUST | §4.8 | T6.3a, T6.3b |
 | R25 | A version or dialect selects a table or a row: the table is chosen by `Route` from the decoded header, before any argument is decoded | invariant | §4.7 (`Router`), §4.8, §9 A17 | T6.3a, T6.4a |
 | R26 | A refusal before `Route` has chosen a table is mapped by `Stages.Errors`; `Route` returns its table together with its error whenever it has chosen one | MUST | §4.1, §4.7 (`Router`) | T6.4a, T6.3b, T6.4b |

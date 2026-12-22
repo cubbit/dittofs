@@ -594,7 +594,7 @@ only the store's value types (`entity`), the SID codec, `vfserr`, and
 `golang.org/x/crypto`'s `argon2` and `md4`, which `NewHashes` derives with. It
 holds the value
 types (`Identity`, `ProofKind`, `Protection`, `Claims`, `Evidence`, `Keys`,
-`SignInStep`, `SignInResult`, `Caller`, `Spelling`, `Scheme`, `SID`,
+`SignInStep`, `Transport`, `SignInResult`, `ServerNames`, `Caller`, `Spelling`, `Scheme`, `SID`,
 `NTLMAuthenticate`, `KeytabName`), the interfaces of §3.1, §4.1, §6.1 and §8.1,
 `NewHashes`, and the keytab import's checks the management API runs before it
 seals a keytab (§3.3): `CheckKeytab`, and `KeytabNames`, the name and realm of
@@ -617,14 +617,14 @@ neither identity package. The NTLM and SPNEGO wire code is
 
 Adapters run handshakes; this interface does the parts that need a secret or a
 directory. Its one caller is `*vfs.Filesystem`, which passes `vfs.Service`'s
-`SignIn` straight through, on the node holding the connection
+`SignIn` and `ServerNames` straight through, on the node holding the connection
 ([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations)). Signatures are indicative:
 
 ```go
 package identity // pkg/identity
 
-// Authenticator verifies one handshake round. It is the same shape as
-// vfs.Principals.SignIn, so the filesystem passes it through.
+// Authenticator verifies one handshake round. It has the same shape as
+// vfs.Principals' SignIn and ServerNames, so the filesystem passes them through.
 type Authenticator interface {
 	SignIn(ctx context.Context, step SignInStep) (SignInResult, error)
 	ServerNames(ctx context.Context) (ServerNames, error) // the names an NTLM CHALLENGE carries (RFC 22 §4.1)
@@ -683,6 +683,15 @@ type Evidence struct {
 type Keys struct{ Session, Subkey, APRep []byte }
 
 type Service uint8
+
+// Transport is the protocol a sign-in step arrived over.
+type Transport uint8
+
+const (
+	TransportNFS Transport = iota + 1
+	TransportSMB
+)
+
 // NTLMAuthenticate is the decoded AUTHENTICATE message the adapter's NTLM
 // mechanism hands over, with the three messages' bytes kept exactly as sent so
 // the MIC can be checked (§3.5). It carries no decoded MIC or MsvAvFlags:

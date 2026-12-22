@@ -1991,7 +1991,8 @@ const (
 // Exchanges holds exchanges in progress, keyed by the protocol's handle for
 // one: an SMB session ID, an RPCSEC_GSS context handle. The protocol sets how
 // many it holds and how long one waits for its next leg (SMB: RFC 22 §4.1;
-// NFS holds none, RFC 21 §10), and what they hold is charged as RFC 24 §4.4 says. Over
+// NFS holds none, RFC 21 §10), and what they hold is charged to the
+// connection-state pool as RFC 24 §4.4 says. Over
 // SMB each connection has its own Exchanges, so a leg on another connection
 // finds none, and closes it with the connection. The handshake deadline (§6.4)
 // bounds the connection apart from them.
@@ -2015,7 +2016,7 @@ func Identity(c *Context, addr netip.Addr) (vfs.Identity, error)
 | RFC 4121 per-message tokens (MIC and wrap) | `gss.Context`, called from NFS's `Security` stage (§5.5) | `krb5i`, `krb5p` and the verifier | `MIC`, inside SPNEGO for the mechanism-list MIC over Kerberos; its own keys from `Keys.Session` | RFC 4121, the Kerberos mechanism's |
 | `Identity`, expiry | `gss` | the RPC `Router` stage | the SMB `Router` stage | the one place either protocol builds one from a context |
 | `Identity` from an `AUTH_SYS` or `AUTH_NONE` credential | NFS adapter, `nfs/protocol`: a pure function the RPC `Router` stage calls | yes | — | only NFS has the flavour, and it proves nothing for `gss` to hold |
-| failure handling: every error a logon failure, never guest | `gss` | a failed `INIT` or `CONTINUE_INIT` whose token reached `gss.Exchanges`, or an `INIT` token past 64 KiB: an accepted `rpc_gss_init_res` carrying a GSS major status, never `CREDPROBLEM`; an `INIT` the connection-state pool refuses: `MSG_DENIED` `AUTH_ERROR` `AUTH_REJECTEDCRED` ([RFC 21 §10](rfc-21-nfs.md#10.%20RPCSEC_GSS)) | `STATUS_LOGON_FAILURE` | decided once for both: every error fails the logon, and `Step` keeps its cause, which NFS reads for the major status and SMB does not |
+| failure handling: every error a logon failure, never guest | `gss` | a failed `INIT` or `CONTINUE_INIT` whose token reached `gss.Exchanges`, or an `INIT` token past 64 KiB: an accepted `rpc_gss_init_res` carrying a GSS major status, never `CREDPROBLEM`; an `INIT` the connection-state pool refuses: `MSG_DENIED` `AUTH_ERROR` `AUTH_REJECTEDCRED` ([RFC 21 §10](rfc-21-nfs.md#10.%20RPCSEC_GSS)) | `STATUS_LOGON_FAILURE`; a sign-in the connection-state pool refuses: `STATUS_INSUFFICIENT_RESOURCES` | decided once for both: every error fails the logon, and `Step` keeps its cause, which NFS reads for the major status and SMB does not |
 | NTLMv2 verification — local NT hash, or pass-through to a domain controller over NETLOGON | the server's authenticator behind `SignIn` ([RFC 18 §3.5](rfc-18-identity.md#3.5%20NTLMv2)) | — | through the NTLM mechanism | needs the NT hash or the machine account's secure channel |
 | Kerberos AP-REQ acceptance, keytab, PAC verification | the server's authenticator behind `SignIn` ([RFC 18 §3.3](rfc-18-identity.md#3.3%20Kerberos), [§3.4](rfc-18-identity.md#3.4%20The%20PAC)) | through the Kerberos mechanism | through the Kerberos mechanism | needs the keytab; its rotation is RFC 18's |
 | SMB signing and encryption keys from the session key | SMB adapter, `smb/protocol` | — | yes | MS-SMB2's key derivation; the key arrives beside the `Evidence`, in `Keys` |
@@ -2066,7 +2067,8 @@ handler builds an `Identity` or a `Call` of its own, NFSv4's included.
 > will. Withdraw it only if RFC 18 §3.8 widens.
 
 **The `Call` is built beside the `Identity`, never inside it.** Every service
-method but `SignIn`, `ServerNames` and `Spell` takes a `vfs.Call`
+method but `SignIn`, `ServerNames`, `Spell`, `NoticeCallbacks` and `Lease`
+takes a `vfs.Call`
 ([RFC 17 §3.0](rfc-17-vfs.md#3.0%20Value%20types)), and the same `Router`
 stage builds it, as `r.Call`, once per request: the `Identity` above, and what
 the request's session gives: `Session` and
@@ -3297,9 +3299,9 @@ type Conn struct{ /* unexported */ }
 // reply's closes it, since its request has no other answer.
 func (c *Conn) Send(h Header, msg *Buf, before uint64) error
 
-// Established ends the handshake deadline (§6.4): SMB at its first
-// authenticated session, NFS at its first routed call, and core itself where
-// a TLS upgrade's handshake succeeds.
+// Established ends the handshake deadline (§6.4): SMB at its first session
+// set up, null and guest included (RFC 22 §4.1), NFS at its first routed call,
+// and core itself where a TLS upgrade's handshake succeeds.
 func (c *Conn) Established()
 
 // Keep marks state the client relies on — an SMB session's durable open, an

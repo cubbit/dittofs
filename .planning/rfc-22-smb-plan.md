@@ -145,7 +145,7 @@ and E5 to E8, for sign-in (§3.2).
 test enforces: `pkg/vfs`, `pkg/adapter`, `pkg/adapter/settings`, `pkg/resources`,
 `pkg/metrics`, `internal/tlsconfig`, `core`, and SMB's own packages. No SMB package imports
 `pkg/identity` or `internal/identity`: sign-in and principal spellings reach it as `vfs.Service`'s
-`SignIn`, `Spell` and `Find`. `smb/dcerpc` imports no SMB package (RFC 20 §3.1).
+`SignIn`, `ServerNames`, `Spell` and `Find`. `smb/dcerpc` imports no SMB package (RFC 20 §3.1).
 
 **What v2 serves at the end of the plan.** Everything RFC 22 specifies on one node, the first
 release's profile (RFC 22 §18, "Where each check runs"). The rows RFC 22 marks **(cluster)** are
@@ -893,7 +893,8 @@ null and guest classification,
 CHALLENGE, mechanism list and bare NTLMSSP.
 
 - T4.1 `Exchanges`: multi-leg state keyed by the protocol's handle, one per SMB connection, with
-  the count and the wait for a next leg the protocol gives, cleaned up on close or timeout.
+  the count and the wait for a next leg the protocol gives, cleaned up on close or timeout, what
+  each keeps charged to the connection-state pool (RFC 24 §4.4).
 - T4.2 NTLM: `NEGOTIATE` and `CHALLENGE` answered in the adapter, the CHALLENGE's AV pairs
   `MsvAvNbComputerName` (`identity.netbios_name`, #4058's A2), `MsvAvNbDomainName`,
   `MsvAvDnsComputerName` and `MsvAvDnsDomainName` read through the service's `ServerNames`
@@ -1631,7 +1632,9 @@ thread is named.
    real service: the workload with its lease and handle, AD sign-in,
    lsarpc and descriptors over the composed node. This plan does not build the authenticator, nor
    its SMB half: its code is `internal/identity`, which no adapter package may import (RFC 20
-   §2.3). #4058 has not merged; the S and E numbers cited here are checked again when it does.
+   §2.3). The one exception is `ServerNames`, which T4.2 adds to `pkg/identity` and
+   `internal/identity` in place of the `ComputerName` read RFC 18's plan's T7.11 built.
+   #4058 has not merged; the S and E numbers cited here are checked again when it does.
 2. **`gss`'s owner** (RFC 20 §4.4; RFC 20's plan's ledger and risk 5). The ledger gives `gss`'s
    NTLM and SPNEGO mechanisms, `Exchanges`' second leg, `Identity`'s `Secret` arm and their
    `gsstest` initiators to this plan (E4) until it has an RFC of its own; the Kerberos side, its
@@ -1780,7 +1783,7 @@ What this plan knowingly does not build. Each row cites the section that defers 
 | §2 (a profile container, end to end) | E16 (its §18 row) |
 | §3.1 (dialects, capabilities), §3.2 (algorithms) | E3 |
 | §3.3 (sizes, credits, held and parked requests, the pending ceiling) | E3 (credits, `HoldCodec`, ceiling); the floor and the pool are RFC 20's `core` |
-| §4.1 (signing in) | E3 (signing and encryption rules), E4 (the CHALLENGE, plan gap 15), E5 (setup, keyless sessions, re-authentication, expiry), E6 (keyless confinement at `TREE_CONNECT`) |
+| §4.1 (signing in) | E3 (signing and encryption rules), E4 (null and guest classification, the mechanism list, bare NTLMSSP and the CHALLENGE, plan gap 15), E5 (setup, keyless sessions, re-authentication, expiry), E6 (keyless confinement at `TREE_CONNECT`) |
 | §4.2 (multichannel within one node) | E5 |
 | §4.3 (reconnect after a node is lost) | E5 (`PreviousSessionId`, disconnect per session), E10 (reconnect) |
 | §4.4 (the client record) | E5 (the record), E9 (break routing, lease join) |
@@ -1823,6 +1826,10 @@ each check runs").
 | §3.1 dialects | T3.9 |
 | §3.1 server GUID | T3.2, T3.9; the second node (cluster) |
 | §4.1 signing | T3.3 (on vectors), T6.1 |
+| §4.1 mechanism list, bare NTLMSSP | T4.4, T5.3 |
+| §4.1 `CHALLENGE` names | T4.2, T5.3 |
+| §4.1 keyless sessions | T4.5, T5.3, T6.1 |
+| §4.1 sessions in setup | T4.1, T5.3, T5.5, T5.6 |
 | §4.4 client record | T5.4, T10.5 |
 | §4.1, §5.1 encryption | T3.4, T6.1 |
 | §3.2 nonces | T3.4 (on the counter), T5.5, T5.6 |
