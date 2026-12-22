@@ -1323,3 +1323,61 @@ func TestAJoinHoldsAcrossACommitBetweenItsReads(t *testing.T) {
 		}
 	}
 }
+
+// A symlink's size is its target's length in bytes, a multibyte character
+// counted by its bytes, in every answer that carries its attributes, a chmod's
+// before and after included; and it is charged as an inode with no bytes,
+// given back whole when the link is removed.
+func TestASymlinksSizeIsItsTargetsLength(t *testing.T) {
+	for _, c := range []struct {
+		name, target string
+		size         int64
+	}{
+		{"ascii", "d0", 2},
+		{"multibyte", "dé/目", 7}, // d, two bytes, a slash, three bytes
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			n := newNames(t)
+			ctx := t.Context()
+			usage := func() entity.Usage {
+				u, err := n.fs.Store.Capacity().Usage(ctx, n.share)
+				n.must(t, err)
+				return u
+			}
+			before := usage()
+			made, err := n.Create(ctx, n.admin, n.fs.Root, []byte("l"), vfs.CreateArgs{Kind: vfs.CreateSymlink, Target: []byte(c.target)})
+			n.must(t, err)
+			got, err := n.GetAttr(ctx, n.admin, made.Handle)
+			n.must(t, err)
+			_, found, err := n.Lookup(ctx, n.admin, n.fs.Root, []byte("l"))
+			n.must(t, err)
+			page, err := n.ReadDir(ctx, n.admin, n.fs.Root, 0, 1, vfs.EntryFile)
+			n.must(t, err)
+			if len(page.Entries) != 1 || page.Entries[0].File == nil {
+				t.Fatalf("ReadDir answered %+v, want the link with its attributes", page.Entries)
+			}
+			w, err := n.SetAttr(ctx, n.admin, vfs.Target{H: made.Handle}, vfs.AttrChange{Attrs: entity.Attrs{}.WithMode(0o700)})
+			n.must(t, err)
+			for _, a := range []struct {
+				from string
+				f    vfs.File
+			}{
+				{"Create", made.File}, {"GetAttr", got}, {"Lookup", found}, {"ReadDir", *page.Entries[0].File},
+				{"SetAttr's before", *w.Before}, {"SetAttr's after", w.After},
+			} {
+				if a.f.Size != c.size || a.f.Charged != 0 {
+					t.Errorf("%s: size %d, charged %d; want %d, 0", a.from, a.f.Size, a.f.Charged, c.size)
+				}
+			}
+			if u, want := usage(), (entity.Usage{Bytes: before.Bytes, Files: before.Files + 1}); u != want {
+				t.Errorf("the share's usage holding the link is %+v, want %+v", u, want)
+			}
+			_, err = n.Unlink(ctx, n.admin, vfs.Target{H: n.fs.Root}, []byte("l"))
+			n.must(t, err)
+			if u := usage(); u != before {
+				t.Errorf("the share's usage once the link is removed is %+v, want %+v", u, before)
+			}
+			n.must(t, n.fs.Store.Check(ctx))
+		})
+	}
+}

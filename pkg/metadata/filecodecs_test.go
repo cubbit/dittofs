@@ -36,7 +36,7 @@ func fileCodecCases() []codecCase {
 		Owner: entity.Principal{Kind: entity.PrincipalUser, ID: pid}, Group: group,
 		Mode: 0o4755, Flags: entity.FlagHidden | entity.FlagImmutable,
 		Birth: old, Modify: t0, Change: t0, // Access left zero
-		Version: entity.VersionOf(9), Size: 5, Charged: 4096, Applied: entity.VersionOf(7), MaxSpan: 6, MaxOverwrite: 8, Nlink: 2, Subdirs: 3,
+		Version: entity.VersionOf(9), Size: 2, Charged: 4096, Applied: entity.VersionOf(7), MaxSpan: 6, MaxOverwrite: 8, Nlink: 2, Subdirs: 3,
 		Shard: 3, Project: 4, Number: 42,
 		CreateVerifier: []byte("verifier"), Target: []byte("/a"),
 	}
@@ -54,7 +54,7 @@ func fileCodecCases() []codecCase {
 		"000009ed" + "00000011" +
 		"fffffffd49ef6f00" + "00000000" + "8000000000000000" + "00000000" + // birth 1601, access zero
 		"000000006b49d200" + "0000007b" + "000000006b49d200" + "0000007b" +
-		"00000000000000000000000000000009" + "0000000000000005" + "0000000000001000" +
+		"00000000000000000000000000000009" + "0000000000000002" + "0000000000001000" +
 		"00000000000000000000000000000007" + "0000000000000006" + "0000000000000008" + "00000002" + "0000000000000003" +
 		"00000000000000000000000000000000" + "0000000000000003" + "0000000000000004" + "000000000000002a" +
 		"087665726966696572" + "022f61" + "00000000" + "00000000" + "00000000000000000000000000000000"
@@ -62,7 +62,10 @@ func fileCodecCases() []codecCase {
 	fr := f
 	fr.RemovedThrough, fr.RemovedFrom = entity.VersionOf(12), 3*mib
 	fileV2RemovedHex := "02" + fileV1Hex[2:] + hexU64(0) + hexU64(12) + hexU64(3*mib)
+	unsizedHex := strings.Replace(fileV2Hex, hexU64(2)+hexU64(4096), hexU64(0)+hexU64(4096), 1)
 	return []codecCase{
+		{"symlink stored with no size", f, mustHex(unsizedHex), unsizedHex,
+			func(b []byte) (any, error) { return decodeFile(sid, fid, b) }},
 		{"file", f, encodeFile(f), fileV2Hex,
 			func(b []byte) (any, error) { return decodeFile(sid, fid, b) }},
 		{"file before removed-through", f, mustHex(fileV1Hex), fileV1Hex,

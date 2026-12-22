@@ -408,6 +408,7 @@ func newFile(tx kv.Txn, id entity.Identity, d entity.File, fileID entity.FileID,
 		Version: nextFileVersion(tx, entity.JournalVersion{}), Nlink: 1,
 		Shard: d.Shard, Project: d.Project, Number: number,
 		CreateVerifier: cloneOrNil(nf.Verifier), Target: cloneOrNil(nf.Target), Device: nf.Device,
+		Size: int64(len(nf.Target)), // a symlink's, as decodeFile reads it; Validate refuses a target on any other type
 	}
 	if f.IsDir() {
 		f.Parent = d.ID

@@ -30,7 +30,8 @@ type File struct {
 
 	// Size, Charged, Applied, RemovedThrough, RemovedFrom, MaxSpan and
 	// MaxOverwrite are the write path's: only an existence commit and a
-	// removal set them.
+	// removal set them. A symlink holds no content, so none of them touches
+	// it: its Size is its target's length in bytes and it charges nothing.
 	Size    int64
 	Charged int64 // logical bytes charged to Owner, Group and Project, holes excluded
 	Applied JournalVersion
