@@ -10,11 +10,11 @@
 
 [![Go Version](https://img.shields.io/badge/Go-1.26+-00ADD8?style=flat&logo=go)](https://go.dev/)
 [![Nix Flake](https://img.shields.io/badge/Nix-flake-5277C3?style=flat&logo=nixos)](https://nixos.org/)
-[![Go Report Card](https://goreportcard.com/badge/github.com/cubbit/dittofs)](https://goreportcard.com/report/github.com/cubbit/dittofs)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat)](LICENSE)
 [![Status](https://img.shields.io/badge/status-experimental-orange?style=flat)](https://github.com/cubbit/dittofs)
 
 [![Tests](https://github.com/cubbit/dittofs/actions/workflows/tests.yml/badge.svg?branch=develop)](https://github.com/cubbit/dittofs/actions/workflows/tests.yml)
+[![Line coverage, weekly](https://codecov.io/gh/cubbit/dittofs/branch/develop/graph/badge.svg "Line coverage, weekly")](https://app.codecov.io/gh/cubbit/dittofs)
 
 **A modular virtual filesystem written entirely in Go**
 
