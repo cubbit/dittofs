@@ -19,6 +19,9 @@ Never tag by hand, and never merge `develop` into `main`: `main` only fast-forwa
 
 The tag push runs `.github/workflows/release.yml`, which:
 
+- refuses the tag, before any other job starts, unless it is a final `vX.Y.Z` on a commit
+  `main` holds or an rc `vX.Y.Z-rcN` on one `develop` holds (`scripts/release-on-branch.sh`),
+  when the tagged commit carries that check;
 - tests the tree in a job that holds no secret;
 - builds binaries for Linux, macOS and Windows (amd64, arm64, arm), with checksums signed by
   Sigstore cosign (keyless OIDC);
