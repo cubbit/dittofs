@@ -404,7 +404,7 @@ store configuration, and the last storage binding to close one releases it.
 | 3 | syncer ([RFC 3](rfc-3-syncer.md)) | the remote stores | the remote stores | 5 / 8 |
 | 4 | open state ([RFC 14](rfc-14-open-state.md)) | `Records`, the metadata store's `OpenRecords` view; at `Start`, its `Sink`, which the filesystem implements | the metadata store, the `Sink` | 5 / 8, after the engine |
 | 5 | engine ([RFC 8 §2.6](rfc-8-engine.md#2.6%20Dependencies%20and%20wiring)) | `Devices` and `Open`, the journal opener; the carver; the syncer; the `Existence`, `Content` and `Lifecycle` views; `Holds`, an adapter over open state's table (RFC 8's `CloneHold`), so open state is built before it | the journals, the syncer, the block-metadata views, open state through `Holds` | 5 / 8 |
-| 6 | GC ([RFC 9 §2.5](rfc-9-gc.md#2.5%20Composition%20and%20lifecycle)), a sibling of the engine, never passed into it | its scheduler, the syncer; at each namespace's `Claim` and `Add`, the `View` of its `Blocks`, `Remote` and `Keys` | `Blocks`, `Remote`, the syncer, `Keys` | `Claim` before the engine at 5, then 5 / drains at 5, closes at 7 |
+| 6 | GC ([RFC 9 §2.5](rfc-9-gc.md#2.5%20Composition%20and%20lifecycle)), a sibling of the engine, never passed into it | its scheduler, the syncer; at each namespace's `Claim` and `Add`, the `View` of its `Blocks`, `Remote`, `Store`, `Keys`, `Claimant` and `Scoped` | `Blocks`, `Remote`, the syncer, `Keys` | `Claim` before the engine at 5, then 5 / drains at 5, closes at 7 |
 | 7 | identity ([RFC 18 §2.6](rfc-18-identity.md#2.6%20Components%2C%20wiring%20and%20lifecycle)), built once and shared by row 8 and the management API | RFC 18 §2.6's `Deps` | the metadata store, the directory | 5 / 7 |
 | 8 | `*vfs.Filesystem`, by `vfs.New` ([RFC 17](rfc-17-vfs.md)) | `Meta` (the metadata store), `Open` (open state), `Engine` (the engine); from identity, `Identity` (its `Resolver`), `Auth` (its `Authenticator`) and `Names` (its `Identities`) | identity, open state, the metadata views, the engine | 6 / 6 |
 | 9 | **(cluster)** `vfs.Serve`, then the gateway by `vfs.NewGateway` ([RFC 17](rfc-17-vfs.md)) | `Serve`: the filesystem, the `Transport`, the `Router`; the gateway: `Local` (the checked `Service` that `Serve` returns), `Router`, `Transport` | `Serve`: the fence, the dedup, then the filesystem; the gateway: `Service`, `Router`, `Transport` | 6 / 4 |
@@ -975,7 +975,7 @@ its own, the first two below:
   names for one service are not judged): two stores never share a namespace
   ([RFC 4 §4.2](rfc-4-remote-tier.md#4.2%20Names%20in%2C%20locations%20kept%20inside)) and share a bucket only under different prefixes
   ([RFC 4 C.2](rfc-4-remote-tier.md#C.2%20Layout%20in%20the%20bucket)). Only the create is judged: namespaces created before the rule
-  may overlap, and a deleted namespace keeps its record and prefix taken until its drain finishes (RFC 9 §7.6);
+  may overlap, and a deleted namespace keeps its record and prefix taken until RFC 9 §7.6 step 3 deletes them (RFC 9 §7.6);
 
 - a bound field is refused `409` `bound_setting` while content exists, naming the
   field ([RFC 13 §5.1](rfc-13-configuration.md#5.1%20A%20bound%20setting%20refuses%20change));
@@ -988,7 +988,10 @@ its own, the first two below:
   then deleted, or kept for the retention RFC 13 §7 names for a keytab, a
   machine password or the signing key, and deleted when it passes;
 - a remote store is deleted only when no namespace names it; a namespace only
-  when no share names it, after which GC drains it — collecting a held namespace, forgetting any other ([RFC 9 §7.6](rfc-9-gc.md#7.6%20A%20namespace%20no%20share%20names%20is%20drained)) and the
+  when no share names it and RFC 9 §7.6's drain gate passes — `DeleteNamespace`
+  runs the gate in its own transaction, refusing while a parked ref, use record,
+  backup record or non-empty folder record still names the namespace — after
+  which GC drains it — collecting a held namespace, forgetting any other ([RFC 9 §7.6](rfc-9-gc.md#7.6%20A%20namespace%20no%20share%20names%20is%20drained)) — and the
   namespace's status shows the drain.
 
 **Accepting a copy is an action on a namespace**, `POST /namespaces/{id}:accept-copy`,

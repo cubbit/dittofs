@@ -2764,6 +2764,7 @@ type Blocks interface {
     Intend(ctx context.Context, intents []Intent) error                      // RFC 9 §3.4, §4.2
     Relocate(ctx context.Context, srcs []BlockName, dst NewBlock) error      // RFC 9 §4.2
     Abandon(ctx context.Context, names []BlockName) error                    // RFC 9 §3.4, §7.6
+    SetRetiring(ctx context.Context, item Retiring, on bool) error           // RFC 9 §7.2, §4.4
     AbandonSuperseded(ctx context.Context, part Partition) error             // RFC 9 §3.4, §5.2
     Names(ctx context.Context, after BlockName) iter.Seq2[NameState, error]  // RFC 9 §5.2
     RetireUnrecorded(ctx context.Context, names []BlockName) []error         // RFC 9 §5.4
@@ -2781,7 +2782,6 @@ type Blocks interface {
     Census(ctx context.Context) iter.Seq2[EncodingCount, error]                // RFC 5 §5.3
     RebuildIndex(ctx context.Context, check bool) iter.Seq2[Mismatch, error]   // RFC 9 §7.4
     RebuildReverse(ctx context.Context, share ShareID, check bool) iter.Seq2[Mismatch, error] // RFC 9 §7.4
-    SetRetiring(ctx context.Context, item Retiring, on bool) error             // RFC 9 §7.2, §4.4
 }
 
 // MarksWrite is one group commit's sync marks (RFC 8 §5.2): each replaces the

@@ -449,18 +449,18 @@ one scheduler instance, whose tenants are the (namespace, partition) pairs this
 node leases ([§7.3](#7.3%20GC%20is%20one%20service%20per%20namespace%2C%20partitioned%20by%20prefix)). GC holds no state a restart needs: every source rebuilds
 from its index keys and cursors.
 
-![GC on one node. The node builds gc.New(Deps) and drives Start, Add, Remove, Drain and Close. Inside the GC, one context per namespace, added and removed by the node, holds that namespace's View: Blocks, Remote, Store and Keys. Five sources (deleter, compactor, collector, auditor, recheck) and a lease keeper run on GC's own work-scheduler instance, which every namespace shares. Below it sit the RFC 6 Blocks view over the shared metadata store, where every retirement, verification and gate happens; the RFC 4 remote store for direct deletes, listing and control objects, ref-counted per config; GC's RFC 3 syncer flow for compactor transfers and Recheck calls; RFC 5's keys read-back; and the node's clock, metrics and logger, and its health evaluator, which asks GC for its conditions. A lifecycle strip reads: New starts nothing, Start registers the sources and each Add acquires leases and rebuilds, Drain stops posting and abandons in-flight compactions, Close releases leases with their epochs kept and closes flows](img/rfc9-composition.svg)
+![GC on one node. The node builds gc.New(Deps) and drives Start, Add, Remove, Drain and Close. Inside the GC, one context per namespace, added and removed by the node, holds that namespace's View: Blocks, Remote, Store, Keys, Claimant and Scoped. Five sources (deleter, compactor, collector, auditor, recheck) and a lease keeper run on GC's own work-scheduler instance, which every namespace shares. Below it sit the RFC 6 Blocks view over the shared metadata store, where every retirement, verification and gate happens; the RFC 4 remote store for direct deletes, listing and control objects, ref-counted per config; GC's RFC 3 syncer flow for compactor transfers and Recheck calls; RFC 5's keys read-back and material removal; and the node's clock, metrics and logger, and its health evaluator, which asks GC for its conditions. A lifecycle strip reads: New starts nothing, Start registers the sources and each Add acquires leases and rebuilds, Drain stops posting and abandons in-flight compactions, Close releases leases with their epochs kept and closes flows](img/rfc9-composition.svg)
 
 | Component | Made of | Depends on | Calls | Injected how | Owned by | Lifecycle |
 | --- | --- | --- | --- | --- | --- | --- |
 | `*gc.GC`, one per node | namespace contexts, five sources, the lease keeper | everything below | `Blocks`, `Remote`, the syncer, `Keys` | `New(Deps)` | the composition root; the node drives it | `New` starts nothing; `Start` after the storage bindings; `Drain` and `Close` before they are joined |
-| namespace context | a `View` and the partitions this node holds | `Blocks`, `Remote`, `Keys`, its store's flow | its `View` | `Add(ns, View)` | GC, one per namespace with a remote store | added when the namespace's records name a remote store; removed once its `NS‖ns` records are gone ([§7.6](#7.6%20A%20namespace%20no%20share%20names%20is%20drained) step 3), or at `Close` |
-| deleter, compactor, collector, auditor, recheck | one scheduler source each | the context's `Blocks`, `Remote` and flow; `Clock` | `Blocks`, `Remote`, the flow | registered by `Start` | GC | run while a partition of the context is leased; `Recheck` by the holder of the first partition |
+| namespace context | a `View` and the partitions this node holds | `Blocks`, `Remote`, `Store`, `Keys`, `Claimant`, `Scoped`, its store's flow | its `View` | `Add(ns, View)` | GC, one per namespace with a remote store | added when the namespace's records name a remote store; removed once its `NS‖ns` records are gone ([§7.6](#7.6%20A%20namespace%20no%20share%20names%20is%20drained) step 3), or at `Close` |
+| deleter, compactor, collector, auditor, recheck | one scheduler source each | the context's `Blocks`, `Remote`, flow and `Keys`; `Clock` | `Blocks`, `Remote`, the flow, `Keys` (`Recheck`'s `Repair`, the compactor's `Remove`) | registered by `Start` | GC | run while a partition of the context is leased; `Recheck` by the holder of the first partition |
 | lease keeper | acquire, renew at a third of the lease, release | `Blocks.Lease`, `Clock` | `Blocks.Lease` | internal | GC | acquires at `Add`, releases at `Remove` and `Close`, never lowering an epoch |
 | `Blocks` | block metadata's transactions over the shared metadata store ([RFC 6](rfc-6-block-metadata.md), [RFC 16](rfc-16-metadata-store.md)) | — | — | `View.Blocks` | the root; shared process-wide | opened before GC starts, closed after it closes |
 | `Remote` | the namespace's one remote store ([RFC 4 §4.1](rfc-4-remote-tier.md#4.1%20Interface)) | — | the remote service | `View.Remote` | the root, ref-counted per store configuration | never closed by GC |
 | syncer flow | one background flow per namespace store ([RFC 3 §1.3](rfc-3-syncer.md#1.3%20Interface)) | `Deps.Syncer` | `Remote` | opened by GC through `OpenFlow` | GC; the syncer is shared | closed at `Remove` and `Close` |
-| `Keys` | the transform layer's keys-object read-back ([RFC 5 Appendix B.2](rfc-5-transforms.md#B.2%20Keys)) | RFC 5's key lock | the keys object | `View.Keys` | the root | called once per `Recheck` |
+| `Keys` | the transform layer's keys-object read-back and material removal ([RFC 5 Appendix B.2](rfc-5-transforms.md#B.2%20Keys), [§5.3](rfc-5-transforms.md#5.3%20Retiring%20material%20or%20a%20transform%20needs%20a%20census)) | RFC 5's key lock | the keys object | `View.Keys` | the root | `Repair` once per `Recheck`; `Remove` by the compactor when a retirement's walk and census end |
 | work scheduler | [RFC 8 §6.1.1](rfc-8-engine.md#6.1.1%20The%20shared%20work%20scheduler)'s library, GC's own instance | — | the sources | `Deps.Sched` | the root; shared by every context | started by `Start`, drained by `Drain` |
 | clock, metrics, logger | the node's | — | — | `Deps` | the root, shared | — |
 | health evaluator | the node's ([RFC 25 §8.2](rfc-25-observability.md#8.2%20The%20packages)) | — | `Conditions` on GC | nothing is injected: `*gc.GC` is a `health.Source` the node adds | the root | asks at each evaluation until the node removes GC |
@@ -1615,7 +1615,7 @@ key column is that table's, repeated so a reader of this one need not switch.
 | lowering suspect ([§6.2](#6.2%20Corrections)) | `NS‖ns‖gc‖suspect‖hash` | authoritative | one per hash found high by the last walk | the next walk over its range, which lowers or deletes it; a walk runs every period, so its removal is guaranteed |
 | forward pass ([§6.2](#6.2%20Corrections)) | `NS‖ns‖gc‖forward` | authoritative | one per namespace: the numbers of the last full forward walk started and the last completed over every share, and when; and the start change sequence of the last completed pass of either kind, which the next incremental pass compares against | overwritten as each pass starts and completes |
 | walk cursor | `NS‖ns‖gc‖cursor‖walk‖partition` | derived | one per kind of walk (audit, block walk, index rebuild, `retirement`) per partition: the last key done | overwritten as the walk advances; deleted when it completes |
-| retiring set | `NS‖ns‖gc‖retiring‖kind‖id` | authoritative | one per material or transform being retired ([RFC 5 §5.3](rfc-5-transforms.md#5.3%20Retiring%20material%20or%20a%20transform%20needs%20a%20census)) | GC, once its retirement walk completes and no block record's census names it |
+| retiring set | `NS‖ns‖gc‖retiring‖kind‖id` | authoritative | one per material or transform being retired ([RFC 5 §5.3](rfc-5-transforms.md#5.3%20Retiring%20material%20or%20a%20transform%20needs%20a%20census)) | the compactor, through `SetRetiring(item, false)` only after `Keys.Remove` succeeds — RFC 5 §5.3's checks passed: current in no open chain, every open pin released, block census empty, no folder record's census in any namespace, no retained export naming its keys; `ErrMaterialInUse` leaves the row |
 
 A record not in this table **MUST NOT** be added without a row. Where a pass
 leaves state on disk, what removes it after a crash is part of the row, and "the
@@ -1874,8 +1874,8 @@ of the namespace that is neither `expired` nor `lost` names it ([RFC 26 §2.2](r
 the blocks in its mark set — in a plaintext namespace the census names no
 material, so it is empty while retained copies still list blocks, and the
 count is what keeps the folder, and so the namespace's claim and folder records,
-until a sweep has removed them. This is the one drain gate: RFC 16's step 7, RFC 26 and
-RFC 27 cite it rather than restate it. A complete copying
+until a sweep has removed them. This is the one drain gate: RFC 16's step 7 and `DeleteNamespace`,
+RFC 26 and RFC 27 cite it rather than restate it. A complete copying
 backup has released its use record; its backup record and its folder record are
 what say it still needs the namespace's keys, claim and sweep. The check reads each of
 these with tracking — the parked refs, use records, backup records
@@ -1884,7 +1884,8 @@ mark `NS‖ns‖drain`. A share creation, clone
 or restore into a namespace reads that mark with tracking and is refused while it
 exists.
 
-The check runs in the transaction that removes the last thing it reads:
+The check runs in the transaction that removes the last thing it reads, or in
+its own transaction for a namespace deletion:
 
 - a share's removal, in the transaction that deletes its state record and its
   last shard record, so no crash between them leaves the check unrun
@@ -1907,7 +1908,10 @@ The check runs in the transaction that removes the last thing it reads:
 - the deletion of a retired share's last detached snapshot ([RFC 12 §2.8](rfc-12-snapshots.md#2.8%20Deleting));
 - a folder sweep's settle in **any** namespace that removes the last listing of
   this namespace's material — a drain stopped at step 2 by another
-  namespace's folder re-runs step 2 here, not at the next restart.
+  namespace's folder re-runs step 2 here, not at the next restart;
+- a namespace deletion through `DeleteNamespace`, in its own transaction, which
+  writes the drain mark only when the check passes and is refused while any
+  share or other record it reads still names the namespace ([RFC 16 §3](rfc-16-metadata-store.md#3.%20Interfaces%2C%20by%20consumer), [RFC 23 §3.3](rfc-23-control-plane.md#3.3%20Stores%20and%20namespaces)).
 
 A namespace any of them still names stays as it is until the one that removes
 the last runs the check. A namespace whose `Claim` does not answer held when the
@@ -2028,7 +2032,7 @@ type View struct {
 	Blocks   Blocks   // RFC 6 §10.1 satisfies it, scoped to the namespace's partition
 	Remote   Remote   // the namespace's one remote store (§3.6), ref-counted per config by the root
 	Store    StoreID  // that store's syncer registration, for OpenFlow and SetDrift
-	Keys     Keys     // RFC 5 Appendix B.2: the keys-object read-back each Recheck runs
+	Keys     Keys     // RFC 5 Appendix B.2, §5.3: Repair once per Recheck; Remove by the compactor at a retirement's end
 	Claimant Claimant // this installation's identity and current instance part (RFC 27 §2.1)
 	Scoped   bool     // the keyspace proof §5.3 requires: one partition per namespace, key derivation includes the namespace ID
 }
@@ -2114,6 +2118,10 @@ type compactorBlocks interface {
 	Intend(ctx context.Context, intents []Intent) error
 	Relocate(ctx context.Context, srcs []BlockName, dst NewBlock) error
 	Abandon(ctx context.Context, names []BlockName) error // a writer giving up, or a draining namespace
+	// SetRetiring writes or clears a retiring-set row (§7.2). The compactor clears
+	// it, on false, only after Keys.Remove succeeds, with RFC 5 §5.3's checks
+	// passed; ErrMaterialInUse leaves the row.
+	SetRetiring(ctx context.Context, item Retiring, on bool) error
 }
 
 type collectorBlocks interface {

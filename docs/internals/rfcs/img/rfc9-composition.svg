@@ -26,9 +26,9 @@
 <text x="48" y="172" class="l">ns A: View + held partitions</text>
 <text x="48" y="189" class="l">ns B: View + held partitions</text>
 <text x="48" y="206" class="l">… added and removed by the node</text>
-<text x="48" y="230" class="s">View = Blocks, Remote, Store, Keys</text>
-<text x="48" y="245" class="s">removed once its NS‖ns records are</text>
-<text x="48" y="260" class="s">gone (drain step 3), or at Close</text>
+<text x="48" y="230" class="s">View = Blocks, Remote, Store, Keys,</text>
+<text x="48" y="245" class="s">Claimant, Scoped; removed when NS‖ns</text>
+<text x="48" y="260" class="s">is gone (drain step 3), or at Close</text>
 
 <rect x="284" y="134" width="334" height="150" rx="4" class="ext"/>
 <text x="296" y="153" class="h">sources (tenants: ns × partition)</text>
@@ -80,10 +80,10 @@
 
 <rect x="630" y="394" width="130" height="96" rx="4" class="p"/>
 <text x="642" y="413" class="h">Keys (RFC 5)</text>
-<text x="642" y="431" class="s">Repair, called once</text>
-<text x="642" y="446" class="s">per Recheck; reads</text>
-<text x="642" y="461" class="s">the keys object back</text>
-<text x="642" y="476" class="s">under its key lock</text>
+<text x="642" y="431" class="s">Repair per Recheck;</text>
+<text x="642" y="446" class="s">Remove by the compactor</text>
+<text x="642" y="461" class="s">at a retirement's end;</text>
+<text x="642" y="476" class="s">keys object, key lock</text>
 
 <rect x="770" y="394" width="110" height="96" rx="4" class="ext"/>
 <text x="782" y="413" class="h">node services</text>
