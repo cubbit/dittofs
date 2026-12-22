@@ -397,18 +397,18 @@ func ParsePlan(r io.Reader) (*Plan, error) {
 	if !pr.RootAllowed(p.Root, p.Gen, p.MountOptions) {
 		return nil, fmt.Errorf("root %q is not drawable under this plan's generator and mount options", p.Root)
 	}
-	if p.Proto != "nfs" || p.Gen < 9 {
+	if p.Proto != "nfs" || p.Gen < 10 {
 		for _, o := range p.Tree {
 			if o.Off != "" {
-				return nil, fmt.Errorf("tree %s: off= needs an NFS generator 9 plan", o.Path)
+				return nil, fmt.Errorf("tree %s: off= needs an NFS generator 10 plan", o.Path)
 			}
 		}
 	}
 	reservedTokens := map[string]bool{"X8": true, "XFF": true, "ENFD": true, "L255M": true}
 	checkReserved := func(where, v string) error {
 		for _, c := range strings.Split(v, "/") {
-			if reservedTokens[c] && (p.Proto != "nfs" || p.Gen < 9) {
-				return fmt.Errorf("%s: token %q needs an NFS generator 9 plan", where, c)
+			if reservedTokens[c] && (p.Proto != "nfs" || p.Gen < 10) {
+				return fmt.Errorf("%s: token %q needs an NFS generator 10 plan", where, c)
 			}
 		}
 		return nil

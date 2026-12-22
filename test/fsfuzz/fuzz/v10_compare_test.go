@@ -190,11 +190,13 @@ func TestComparerLseekResetsGetdentsAccumulator(t *testing.T) {
 	ls := Step{Op: "lseek", Args: map[string]string{"slot": "h0", "off": "0", "whence": "SEEK_SET"}}
 	c.compare(ls, Reply{Out: &Output{N: 0}}, Reply{Out: &Output{N: 0}})
 	eof := &Output{Dir: []DirEnt{{Name: "f0", Type: "file"}}, Eof: true}
-	c.compare(gd, Reply{Out: eof}, Reply{Out: eof})
+	if d, _ := c.compare(gd, Reply{Out: eof}, Reply{Out: eof}); d != nil {
+		t.Fatalf("stale accumulator after lseek: %+v", d)
+	}
 }
 
 func TestMinimiseOffLenClearsOff(t *testing.T) {
-	p := &Plan{Proto: "nfs", Gen: 9, Round: 1, Root: "open",
+	p := &Plan{Proto: "nfs", Gen: 10, Round: 1, Root: "open",
 		Tree:  Tree{{Path: "f0", Len: "4096", Data: "seq", Off: "8192"}},
 		Steps: []Step{{User: "alice", Op: "access", Args: map[string]string{"path": "f0", "mode": "F_OK"}}},
 	}
@@ -215,6 +217,9 @@ func TestMinimiseOffLenClearsOff(t *testing.T) {
 	m := Minimize(x, res, &bytes.Buffer{})
 	if _, err := ParsePlan(strings.NewReader(m.Plan.Format())); err != nil {
 		t.Fatalf("minimised plan does not parse: %v\n%s", err, m.Plan.Format())
+	}
+	if len(m.Plan.Tree) != 1 || m.Plan.Tree[0].Len != "0" || m.Plan.Tree[0].Off != "" {
+		t.Fatalf("minimised tree = %+v, want len=0 with off cleared", m.Plan.Tree)
 	}
 }
 

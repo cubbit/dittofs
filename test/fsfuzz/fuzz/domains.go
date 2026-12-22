@@ -123,8 +123,8 @@ var dittoBoundaries = []Point{
 // AllPoints lists every non-negative point in a fixed order.
 var AllPoints = append(append([]Point(nil), genericPoints...), dittoBoundaries...)
 
-// nfsGen9Points are the wider offsets drawn by NFS plans from generator 9.
-var nfsGen9Points = []Point{
+// nfsGen10Points are the wider offsets drawn by NFS plans from generator 10.
+var nfsGen10Points = []Point{
 	{"2^31", int64(1) << 31},
 	{"2^32", int64(1) << 32},
 	{"off.max", int64(^uint64(0) >> 1)},
@@ -135,7 +135,7 @@ var pointByName = func() map[string]int64 {
 	for _, p := range AllPoints {
 		m[p.Name] = p.Value
 	}
-	for _, p := range nfsGen9Points {
+	for _, p := range nfsGen10Points {
 		m[p.Name] = p.Value
 	}
 	return m

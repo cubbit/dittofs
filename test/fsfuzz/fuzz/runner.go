@@ -670,9 +670,12 @@ func (r *Runner) resolveStep(round uint64, dir, side string, n int, s Step, tree
 	case "access":
 		var m int
 		m, err = flagsOf(a["mode"], accessNames)
-		req.Mode = uint32(m)
 		if err != nil {
 			err = fmt.Errorf("access mode %q: %w", a["mode"], err)
+		} else if m < 0 || uint64(m) > math.MaxUint32 {
+			err = fmt.Errorf("access mode %q: out of range", a["mode"])
+		} else {
+			req.Mode = uint32(m)
 		}
 	case "setsparse":
 		req.On = a["on"] == "true"
@@ -1335,7 +1338,7 @@ func (r *Runner) sweep(round uint64, dir string, cmp *comparer, res *Result) {
 					{User: "admin", Op: "open", Args: map[string]string{"path": tokPath, "flags": "O_RDONLY", "mode": "0000"}, Out: "admin.sweep"},
 					{User: "admin", Op: "pread", Args: map[string]string{"slot": "admin.sweep", "off": "0", "len": "16777216+16777216"}},
 				}
-				if res.Plan != nil && res.Plan.Proto == "nfs" && res.Plan.Gen >= 9 {
+				if res.Plan != nil && res.Plan.Proto == "nfs" && res.Plan.Gen >= 10 {
 					fileSteps = append(fileSteps, Step{User: "admin", Op: "pread", Args: map[string]string{
 						"slot": "admin.sweep", "off": "16777216+16777216", "len": "16777216",
 					}})

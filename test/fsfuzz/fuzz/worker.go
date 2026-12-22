@@ -559,11 +559,15 @@ func (w *worker) exec(r *Request) (*Output, error) {
 		for _, e := range ents {
 			t := fileModeType(e.Type())
 			de := makeDirEnt(e.Name(), t)
-			var st unix.Statx_t
-			if err := unix.Statx(unix.AT_FDCWD, filepath.Join(r.Path, e.Name()), unix.AT_SYMLINK_NOFOLLOW, mask, &st); err != nil {
-				return nil, err
+			// The comparer never reads a filler's or a silly name's attributes;
+			// skipping the lookup also avoids racing a client silly rename.
+			if !IsFiller(e.Name()) && !isSillyName(e.Name()) {
+				var st unix.Statx_t
+				if err := unix.Statx(unix.AT_FDCWD, filepath.Join(r.Path, e.Name()), unix.AT_SYMLINK_NOFOLLOW, mask, &st); err != nil {
+					return nil, err
+				}
+				de.Stat = statOut(&st)
 			}
-			de.Stat = statOut(&st)
 			o.Dir = append(o.Dir, de)
 		}
 		sort.Slice(o.Dir, func(i, j int) bool { return entName(o.Dir[i]) < entName(o.Dir[j]) })

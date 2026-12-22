@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,19 +14,19 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Generator 9 widens NFS domains and adds the NFS-only steps, deterministically.
-func TestGeneratorV9DrawsWidenedNFS(t *testing.T) {
+// Generator 10 widens NFS domains and adds the NFS-only steps, deterministically.
+func TestGeneratorV10DrawsWidenedNFS(t *testing.T) {
 	ops := map[string]bool{}
 	names := map[string]bool{}
 	var points = map[string]bool{}
 	sawOff, sawFill, sawRdirNo := false, false, false
 	for round := uint64(1); round <= 20000; round++ {
-		p, err := Generate("nfs", 9, round)
+		p, err := Generate("nfs", 10, round)
 		if err != nil {
 			t.Fatalf("round %d: %v", round, err)
 		}
 		if round <= 200 {
-			q, err := Generate("nfs", 9, round)
+			q, err := Generate("nfs", 10, round)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -103,24 +104,24 @@ func TestGeneratorV9DrawsWidenedNFS(t *testing.T) {
 	}
 }
 
-func TestGeneratorV9KeepsSMBV8Steps(t *testing.T) {
+func TestGeneratorV10KeepsSMBV9Steps(t *testing.T) {
 	for round := uint64(1); round <= 5000; round++ {
-		p8, err := Generate("smb", 8, round)
-		if err != nil {
-			t.Fatal(err)
-		}
 		p9, err := Generate("smb", 9, round)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if stepsText(p8) != stepsText(p9) {
-			t.Fatalf("round %d: SMB gen 9 steps differ from gen 8:\n%s\n---\n%s", round, stepsText(p8), stepsText(p9))
+		p10, err := Generate("smb", 10, round)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if !sameMountOptions(p8.MountOptions, p9.MountOptions) {
-			t.Fatalf("round %d: SMB gen 9 options differ: %v vs %v", round, p8.MountOptions, p9.MountOptions)
+		if stepsText(p9) != stepsText(p10) {
+			t.Fatalf("round %d: SMB gen 10 steps differ from gen 9:\n%s\n---\n%s", round, stepsText(p9), stepsText(p10))
 		}
-		if treeText(p8) != treeText(p9) {
-			t.Fatalf("round %d: SMB gen 9 tree differs from gen 8:\n%s\n---\n%s", round, treeText(p8), treeText(p9))
+		if !sameMountOptions(p9.MountOptions, p10.MountOptions) {
+			t.Fatalf("round %d: SMB gen 10 options differ: %v vs %v", round, p9.MountOptions, p10.MountOptions)
+		}
+		if treeText(p9) != treeText(p10) {
+			t.Fatalf("round %d: SMB gen 10 tree differs from gen 9:\n%s\n---\n%s", round, treeText(p9), treeText(p10))
 		}
 	}
 }
@@ -159,7 +160,7 @@ func TestEvalSizeRejectsOverflow(t *testing.T) {
 	}
 }
 
-func TestExpandPathV9Tokens(t *testing.T) {
+func TestExpandPathV10Tokens(t *testing.T) {
 	if got := ExpandPath("X8"); got != string([]byte{0xe9}) {
 		t.Errorf("X8 = %q, want %q", got, string([]byte{0xe9}))
 	}
@@ -174,8 +175,8 @@ func TestExpandPathV9Tokens(t *testing.T) {
 	}
 }
 
-func TestParseGatesV9Ops(t *testing.T) {
-	base := "# fsfuzz plan proto=nfs gen=9 round=1 root=open\n"
+func TestParseGatesV10Ops(t *testing.T) {
+	base := "# fsfuzz plan proto=nfs gen=10 round=1 root=open\n"
 	for _, step := range []string{
 		"01 alice access f0 mode=R_OK",
 		"01 alice pathconf d0",
@@ -184,12 +185,12 @@ func TestParseGatesV9Ops(t *testing.T) {
 		"01 alice getdents alice.h0 len=512",
 	} {
 		if _, err := ParsePlan(strings.NewReader(base + step + "\n")); err != nil {
-			t.Errorf("gen 9 NFS refused %q: %v", step, err)
+			t.Errorf("gen 10 NFS refused %q: %v", step, err)
 		}
-		if _, err := ParsePlan(strings.NewReader("# fsfuzz plan proto=nfs gen=8 round=1 root=open\n" + step + "\n")); err == nil {
-			t.Errorf("gen 8 NFS accepted %q", step)
+		if _, err := ParsePlan(strings.NewReader("# fsfuzz plan proto=nfs gen=9 round=1 root=open\n" + step + "\n")); err == nil {
+			t.Errorf("gen 9 NFS accepted %q", step)
 		}
-		if _, err := ParsePlan(strings.NewReader("# fsfuzz plan gen=9 round=1 root=open\n" + step + "\n")); err == nil {
+		if _, err := ParsePlan(strings.NewReader("# fsfuzz plan gen=10 round=1 root=open\n" + step + "\n")); err == nil {
 			t.Errorf("SMB accepted %q", step)
 		}
 	}
@@ -200,15 +201,15 @@ func TestNFSRdirplusMountOption(t *testing.T) {
 	if !strings.Contains(got, "nordirplus") || strings.Contains(got, ",rdirplus") {
 		t.Fatalf("rdirplus=no renders %q, want nordirplus", got)
 	}
-	ok := "# fsfuzz plan proto=nfs gen=9 round=1 root=open mount-options=rdirplus=no\n"
+	ok := "# fsfuzz plan proto=nfs gen=10 round=1 root=open mount-options=rdirplus=no\n"
 	if _, err := ParsePlan(strings.NewReader(ok)); err != nil {
-		t.Errorf("gen 9 rdirplus=no refused: %v", err)
+		t.Errorf("gen 10 rdirplus=no refused: %v", err)
 	}
-	old := "# fsfuzz plan proto=nfs gen=8 round=1 root=open mount-options=rdirplus=no\n"
+	old := "# fsfuzz plan proto=nfs gen=9 round=1 root=open mount-options=rdirplus=no\n"
 	if _, err := ParsePlan(strings.NewReader(old)); err == nil {
-		t.Error("gen 8 accepted rdirplus=no")
+		t.Error("gen 9 accepted rdirplus=no")
 	}
-	v4 := "# fsfuzz plan proto=nfs gen=9 round=1 root=open mount-options=vers=4.1,rdirplus=no\n"
+	v4 := "# fsfuzz plan proto=nfs gen=10 round=1 root=open mount-options=vers=4.1,rdirplus=no\n"
 	if _, err := ParsePlan(strings.NewReader(v4)); err != nil {
 		t.Errorf("rdirplus=no refused with vers=4.1: %v", err)
 	}
@@ -277,7 +278,7 @@ func runLocalWorker(t *testing.T, reqs []Request) []Reply {
 	return reps
 }
 
-func TestWorkerV9OpsLocal(t *testing.T) {
+func TestWorkerV10OpsLocal(t *testing.T) {
 	dir := t.TempDir()
 	f := filepath.Join(dir, "f0")
 	fd, err := unix.Open(f, unix.O_CREAT|unix.O_WRONLY|unix.O_CLOEXEC, 0o644)
@@ -285,6 +286,14 @@ func TestWorkerV9OpsLocal(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = unix.Close(fd)
+	if err := os.Symlink("f0", filepath.Join(dir, "l0")); err != nil {
+		t.Fatal(err)
+	}
+	if fd, err := unix.Open(filepath.Join(dir, "x0001"), unix.O_CREAT|unix.O_WRONLY|unix.O_CLOEXEC, 0o644); err == nil {
+		_ = unix.Close(fd)
+	} else {
+		t.Fatal(err)
+	}
 	reqs := []Request{
 		{Step: 1, Op: "access", Path: f, Mode: unix.R_OK | unix.W_OK},
 		{Step: 2, Op: "pathconf", Path: dir},
@@ -293,9 +302,10 @@ func TestWorkerV9OpsLocal(t *testing.T) {
 		{Step: 5, Op: "getdents", Slot: "ref:alice.h0", Len: 4096},
 		{Step: 6, Op: "close", Slot: "ref:alice.h0"},
 		{Step: 7, Op: "readdirplus", Path: dir},
+		{Step: 8, Op: "access", Path: f, Mode: unix.X_OK},
 	}
 	reps := runLocalWorker(t, reqs)
-	for i, want := range []int{0, 0, 0, 0, 0, 0, 0} {
+	for i, want := range []int{0, 0, 0, 0, 0, 0, 0, int(unix.EACCES)} {
 		if reps[i].Errno != want {
 			t.Errorf("step %d: errno %s, want %s", i+1, errName(reps[i].Errno), errName(want))
 		}
@@ -309,16 +319,26 @@ func TestWorkerV9OpsLocal(t *testing.T) {
 	if reps[4].Out == nil || !reps[4].Out.Eof {
 		t.Errorf("second getdents at EOF: %+v", reps[4].Out)
 	}
-	if reps[6].Out == nil || len(reps[6].Out.Dir) == 0 || reps[6].Out.Dir[0].Stat == nil {
-		t.Errorf("readdirplus: %+v", reps[6].Out)
+	if reps[6].Out == nil || len(reps[6].Out.Dir) != 3 || reps[6].Out.Dir[0].Stat == nil {
+		t.Fatalf("readdirplus: %+v", reps[6].Out)
+	}
+	byName := map[string]DirEnt{}
+	for _, e := range reps[6].Out.Dir {
+		byName[e.Name] = e
+	}
+	if l := byName["l0"]; l.Stat == nil || l.Stat.Type != "symlink" {
+		t.Errorf("readdirplus l0: %+v, want the link's own attributes", l)
+	}
+	if f := byName["x0001"]; f.Stat != nil {
+		t.Errorf("readdirplus filler stat = %+v, want nil", f.Stat)
 	}
 }
 
-// Every generated generator-9 NFS step resolves, including access modes.
-func TestGeneratorV9StepsResolve(t *testing.T) {
+// Every generated generator-10 NFS step resolves, including access modes.
+func TestGeneratorV10StepsResolve(t *testing.T) {
 	r := &Runner{env: Env{Proto: "nfs", RefRoot: t.TempDir(), DutRoot: t.TempDir()}, resolver: testResolver()}
 	for round := uint64(1); round <= 2000; round++ {
-		p, err := Generate("nfs", 9, round)
+		p, err := Generate("nfs", 10, round)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -333,35 +353,48 @@ func TestGeneratorV9StepsResolve(t *testing.T) {
 
 func TestParseRefusesBadAccessModeAndOffGate(t *testing.T) {
 	for _, tc := range []struct{ head, line string }{
-		{"# fsfuzz plan proto=nfs gen=9 round=1 root=open", "01 alice access f0 mode=R_OK|BOGUS"},
-		{"# fsfuzz plan proto=nfs gen=9 round=1 root=open", "01 alice access f0 mode=0777"},
+		{"# fsfuzz plan proto=nfs gen=10 round=1 root=open", "01 alice access f0 mode=R_OK|BOGUS"},
+		{"# fsfuzz plan proto=nfs gen=10 round=1 root=open", "01 alice access f0 mode=0777"},
 	} {
 		text := tc.head + "\n" + tc.line + "\n"
 		if _, err := ParsePlan(strings.NewReader(text)); err == nil {
 			t.Errorf("accepted %q", text)
 		}
 	}
-	// off= is refused outside NFS generator 9.
+	// off= is refused outside NFS generator 10.
 	for _, head := range []string{
-		"# fsfuzz plan gen=9 round=1 root=open",
-		"# fsfuzz plan proto=nfs gen=8 round=1 root=open",
+		"# fsfuzz plan gen=10 round=1 root=open",
+		"# fsfuzz plan proto=nfs gen=9 round=1 root=open",
 	} {
 		text := head + "\n# tree file f0 len=1 data=zero off=4096\n"
 		if _, err := ParsePlan(strings.NewReader(text)); err == nil {
 			t.Errorf("accepted %q", text)
 		}
 	}
-	ok := "# fsfuzz plan proto=nfs gen=9 round=1 root=open\n# tree file f0 len=1 data=zero off=4096\n"
+	ok := "# fsfuzz plan proto=nfs gen=10 round=1 root=open\n# tree file f0 len=1 data=zero off=4096\n"
 	if _, err := ParsePlan(strings.NewReader(ok)); err != nil {
-		t.Errorf("gen 9 NFS off= refused: %v", err)
+		t.Errorf("gen 10 NFS off= refused: %v", err)
 	}
-	neg := "# fsfuzz plan proto=nfs gen=9 round=1 root=open\n# tree file f0 len=1 data=zero off=-1\n"
+	neg := "# fsfuzz plan proto=nfs gen=10 round=1 root=open\n# tree file f0 len=1 data=zero off=-1\n"
 	if _, err := ParsePlan(strings.NewReader(neg)); err == nil {
 		t.Error("accepted negative off=")
 	}
-	dirOff := "# fsfuzz plan proto=nfs gen=9 round=1 root=open\n# tree dir d0 off=4096\n"
+	dirOff := "# fsfuzz plan proto=nfs gen=10 round=1 root=open\n# tree dir d0 off=4096\n"
 	if _, err := ParsePlan(strings.NewReader(dirOff)); err == nil {
 		t.Error("accepted off= on a directory")
+	}
+	negLen := "# fsfuzz plan proto=nfs gen=10 round=1 root=open\n# tree file f0 len=0-1 data=zero\n"
+	if _, err := ParsePlan(strings.NewReader(negLen)); err == nil {
+		t.Error("accepted negative tree len=")
+	}
+	for _, head := range []string{
+		"# fsfuzz plan proto=nfs gen=9 round=1 root=open",
+		"# fsfuzz plan gen=10 round=1 root=open",
+	} {
+		text := head + "\n01 alice access X8 mode=F_OK\n"
+		if _, err := ParsePlan(strings.NewReader(text)); err == nil {
+			t.Errorf("accepted reserved token under %q", head)
+		}
 	}
 }
 

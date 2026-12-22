@@ -40,7 +40,7 @@ go build -o /var/tmp/fsfuzz-bin ./test/fsfuzz/cmd/fsfuzz   # as yourself, not ro
 
 Nightly, `dt` runs `fs-fuzz/samba` on a random block of rounds, `fs-fuzz/knfsd` as the NFSv3
 reference control, and `fs-fuzz/nfs` with DittoFS as the NFSv3 DUT; both NFS cells pass
-`--gen 5` until the generator timing run fits the budget; a gen-9 run also exercises v4.2,
+`--gen 5` until the generator timing run fits the budget; a gen-10 run also exercises v4.2,
 and its default NFS rounds need a 4.2-capable host (`--gen 8` avoids it). The random cells'
 log names
 the range and commit; dt's log records the commit for every cell, and a failure report names
@@ -94,11 +94,11 @@ the fixture's state (`/var/tmp/fsfuzz`, or `/var/tmp/fsfuzz-nfs` for `--proto nf
 unless `--state`; its parent must already exist, and be owned by root or by you). `run --junit FILE` also writes one
 JUnit test case per round, which is how `dt` reports each round (DESIGN.md §12.3).
 
-Generator 9, the default, adds NFSv4.2 (`vers=4.2` drawn per epoch), draws the v4.2-only
-operations (`fallocate`, xattrs, `ficlone_range`) only under it, widens the NFS domains
-(large offsets, sparse tree files, non-UTF-8 and multi-byte names, a directory case variant
-and a 5000-entry wide directory), and adds `access`, `pathconf`, `readdirplus`, `opendir`
-and `getdents` plus the `rdirplus` mount option. Generator 8 adds the server-side `squash`
+Generator 10, the default, adds the widened NFS domains (large offsets, sparse tree files,
+non-UTF-8 and multi-byte names, a directory case variant and a 5000-entry wide directory) and
+`access`, `pathconf`, `readdirplus`, `opendir`, `getdents` and `rdirplus` on top of generator
+9, which adds NFSv4.2 (`vers=4.2` drawn per epoch) and draws the v4.2-only operations
+(`fallocate`, xattrs, `ficlone_range`) only under it. Generator 8 adds the server-side `squash`
 modes (`none`, `root`, `all`) and limits `squash=all` rounds to `open`/`sticky` roots;
 generator 7 added the NFS client options (`retrans`, `actimeo`, `acreg`, `acdir`), generator
 6 the NFS version (`vers=4.0` or `4.1` drawn per epoch, `3` stays the default and the

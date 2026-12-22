@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -235,6 +236,27 @@ func TestGeneratorV9DrawsV42Ops(t *testing.T) {
 	for _, want := range []string{"vers=4.2", "fallocate", "setxattr", "getxattr", "listxattr", "removexattr", "ficlone_range"} {
 		if !seen[want] {
 			t.Errorf("20000 rounds never drew %s", want)
+		}
+	}
+}
+
+// Where the effective version is not 4.2, generator 9's steps, tree and root
+// are generator 8's: a v4.2-only difference can never change a v3 plan.
+func TestGeneratorV9KeepsV8StepsWithoutV42(t *testing.T) {
+	for round := uint64(1); round <= 5000; round++ {
+		p9, err := Generate("nfs", 9, round)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if nfsProtocol.Effective(p9.MountOptions)["vers"] == "4.2" {
+			continue
+		}
+		p8, err := Generate("nfs", 8, round)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p9.Root != p8.Root || !reflect.DeepEqual(p8.Tree, p9.Tree) || stepsText(p9) != stepsText(p8) {
+			t.Fatalf("round %d: gen 9 differs from gen 8 without vers=4.2:\n%s\n---\n%s", round, stepsText(p8), stepsText(p9))
 		}
 	}
 }
@@ -492,11 +514,12 @@ func TestGeneratorV8IsFrozen(t *testing.T) {
 	}
 }
 
-// Test N of generator 9 is fixed: its widened NFS tables are frozen with it.
+// Version 9 is fixed too: NFS adds the v4.2 version value and the
+// v4.2-only operations.
 func TestGeneratorV9IsFrozen(t *testing.T) {
 	want := map[string]string{
 		"smb": "f9aead1d9bb48e41ffe9994db66164ef59ade75e931d00ea37cd96eb8449c4a2",
-		"nfs": "4afbe39dba13650338d62e7285a3837b7e3641c81ad228fe0cbdaaf92feb34df",
+		"nfs": "52821e1046930f165e7764495bc1fbb75105e6974e1bc6c4fc6afe54492f4b70",
 	}
 	for proto, pin := range want {
 		h := sha256.New()
@@ -509,6 +532,27 @@ func TestGeneratorV9IsFrozen(t *testing.T) {
 		}
 		if got := hex.EncodeToString(h.Sum(nil)); got != pin {
 			t.Errorf("%s generator 9 changed: hash %s, pinned %s", proto, got, pin)
+		}
+	}
+}
+
+// Version 10 is fixed too: its widened NFS tables are frozen with it.
+func TestGeneratorV10IsFrozen(t *testing.T) {
+	want := map[string]string{
+		"smb": "172a818b1b04616330103ee7d7bbd6924120ed2c439acb9825357e8797aa5708",
+		"nfs": "6657916619a6c9a5441e75fe76a2dc2201ec30b6d4b1ea9391645ff92ed7931d",
+	}
+	for proto, pin := range want {
+		h := sha256.New()
+		for round := uint64(1); round <= 2000; round++ {
+			p, err := Generate(proto, 10, round)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.Write([]byte(p.Format()))
+		}
+		if got := hex.EncodeToString(h.Sum(nil)); got != pin {
+			t.Errorf("%s generator 10 changed: hash %s, pinned %s", proto, got, pin)
 		}
 	}
 }

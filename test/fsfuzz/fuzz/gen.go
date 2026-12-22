@@ -14,7 +14,7 @@ import (
 const StepsPerPlan = 12
 
 // LatestGen is the newest generator version, the default.
-const LatestGen = 9
+const LatestGen = 10
 
 // Generate returns round's plan for a protocol and generator version.
 //
@@ -34,10 +34,11 @@ const LatestGen = 9
 // to the root-owned roots. Version 9 adds NFSv4.2 to the NFS version domain
 // and draws the v4.2-only operations (xattrs, fallocate, clone) when an epoch
 // mounts with vers=4.2 (adding a vers value can move an epoch among 4.0, 4.1
-// and 4.2, but never adds a v4.2 op to a non-4.2 round), widens the NFS value
-// domains (large offsets, holes, non-UTF-8 and multi-byte names, a larger
-// wide directory) and adds access, pathconf, readdirplus, opendir and
-// getdents; SMB plans are unchanged from version 8.
+// and 4.2, but never adds a v4.2 op to a non-4.2 round). SMB plans are
+// unchanged from version 8. Version 10 widens the NFS value domains (large
+// offsets, holes, non-UTF-8 and multi-byte names, a larger wide directory)
+// and adds access, pathconf, readdirplus, opendir and getdents; SMB plans are
+// unchanged from version 9.
 func Generate(proto string, gen int, round uint64) (*Plan, error) {
 	pr, err := ProtocolFor(proto)
 	if err != nil {
@@ -62,6 +63,8 @@ func Generate(proto string, gen int, round uint64) (*Plan, error) {
 		return genV8(pr, round), nil
 	case 9:
 		return genV9(pr, round), nil
+	case 10:
+		return genV10(pr, round), nil
 	}
 	return nil, fmt.Errorf("unknown generator version %d", gen)
 }
@@ -139,11 +142,19 @@ func genV6(pr *Protocol, round uint64) *Plan {
 	return p
 }
 
-// genV9 draws gen 8's steps and options with the v4.2 version value and
-// gated v4.2 operations, widened NFS domains and the NFS-only operations.
+// genV9 draws gen 8's steps and options with the v4.2 version value and the
+// gated v4.2 operations.
 func genV9(pr *Protocol, round uint64) *Plan {
 	opts := drawMountOptions(pr, 9, round)
 	p := genSteps(pr, 9, round, pr.OpsFor(9, opts), opts)
+	p.MountOptions = opts
+	return p
+}
+
+// genV10 is genV9 with the widened NFS domains and NFS-only operations.
+func genV10(pr *Protocol, round uint64) *Plan {
+	opts := drawMountOptions(pr, 10, round)
+	p := genSteps(pr, 10, round, pr.OpsFor(10, opts), opts)
 	p.MountOptions = opts
 	return p
 }
@@ -662,7 +673,7 @@ func (g *genState) slot(user string) (string, string) {
 // slot; it consumes the same single draw as the old fallback for file slots.
 func (g *genState) freshFileSlot(user string) string {
 	name := fmt.Sprintf("%s.h%d", user, g.r.Below(4))
-	if !g.isGen9NFS() {
+	if !g.isGen10NFS() {
 		return name
 	}
 	isDir := false
@@ -755,7 +766,7 @@ func validSize(expr string) bool {
 	return err == nil && v >= 0
 }
 
-func (g *genState) isGen9NFS() bool { return g.gen >= 9 && g.proto.Name == "nfs" }
+func (g *genState) isGen10NFS() bool { return g.gen >= 10 && g.proto.Name == "nfs" }
 
 // size draws one point (0.5) or a sum of two (0.5). The second term of a sum
 // is 1 or -1 with probability 0.25 each, so every point is as likely to be
@@ -787,7 +798,7 @@ func (g *genState) size(maxPoint int64) string {
 }
 
 func (g *genState) offset() string {
-	if g.isGen9NFS() {
+	if g.isGen10NFS() {
 		return g.size(int64(^uint64(0) >> 1))
 	}
 	return g.size(1 << 62)
@@ -824,7 +835,7 @@ func (g *genState) rangeFor(slot string) (string, string) {
 // readRange draws a pread's off and len. On a file an earlier pwrite or
 // fallocate named, by any user through any slot, it starts with probability
 // 0.6 where that range starts, one byte into it or at its last byte (four
-// cases: 0.5/0.25/0.25; NFS gen 9 adds one byte before in a fifth case), and
+// cases: 0.5/0.25/0.25; NFS gen 10 adds one byte before in a fifth case), and
 // reads that range's length or a fresh one with probability 0.5 each.
 // Otherwise it is rangeFor's draw.
 func (g *genState) readRange(slot string) (string, string) {
@@ -841,7 +852,7 @@ func (g *genState) readRange(slot string) (string, string) {
 	w := Pick(g.r, mine)
 	off := w.off
 	choices := uint64(4)
-	if g.isGen9NFS() {
+	if g.isGen10NFS() {
 		choices = 5
 	}
 	switch g.r.Below(choices) {
@@ -851,7 +862,7 @@ func (g *genState) readRange(slot string) (string, string) {
 			off = expr
 		}
 	case 3:
-		if g.isGen9NFS() && w.off != "0" {
+		if g.isGen10NFS() && w.off != "0" {
 			if expr := w.off + "-1"; validSize(expr) {
 				off = expr // straddle the hole boundary
 			}
@@ -923,7 +934,7 @@ func (g *genState) step(user, op string) Step {
 		}
 		a["mode"] = Pick(r, Modes)
 		s.Out = fmt.Sprintf("%s.h%d", user, r.Below(4))
-		if g.isGen9NFS() {
+		if g.isGen10NFS() {
 			g.removeSlot(s.Out)
 		}
 		g.slots = append(g.slots, slotRef{user: user, slot: s.Out, path: path})
@@ -935,7 +946,7 @@ func (g *genState) step(user, op string) Step {
 			a["path"] = g.observed(objDir)
 		}
 		s.Out = fmt.Sprintf("%s.h%d", user, r.Below(4))
-		if g.isGen9NFS() {
+		if g.isGen10NFS() {
 			g.removeSlot(s.Out)
 		}
 		g.slots = append(g.slots, slotRef{user: user, slot: s.Out, path: a["path"], dir: true})
@@ -961,7 +972,7 @@ func (g *genState) step(user, op string) Step {
 		}
 	case "close":
 		slot := handleAny()
-		if g.isGen9NFS() {
+		if g.isGen10NFS() {
 			g.removeSlot(slot)
 		}
 	case "fstat":

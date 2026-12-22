@@ -100,10 +100,10 @@ var poolSpecial = []poolSpecialEntry{
 	{PoolObj{"L255", false}, true},
 }
 
-// nfsGen9Special are the NFS-only names added by generator 9: a directory
+// nfsGen10Special are the NFS-only names added by generator 10: a directory
 // case variant, a non-UTF-8 byte, a decomposed accent and a 255-byte
 // multi-byte name. Their plan tokens stay ASCII and ExpandPath builds the bytes.
-var nfsGen9Special = []poolSpecialEntry{
+var nfsGen10Special = []poolSpecialEntry{
 	{PoolObj{"D0", true}, true},
 	{PoolObj{"X8", false}, true},
 	{PoolObj{"XFF", false}, true},
@@ -260,7 +260,7 @@ func (g *genState) drawTree() Tree {
 				nonZeroLen = true
 			}
 		}
-		if !o.Dir && nonZeroLen && g.gen >= 9 && g.proto.Name == "nfs" && r.Chance(0.25) {
+		if !o.Dir && nonZeroLen && g.isGen10NFS() && r.Chance(0.25) {
 			if off := g.size(4 * mib); off != "0" {
 				if n, err := EvalSize(off); err == nil && n > 0 {
 					obj.Off = off
@@ -397,9 +397,14 @@ func parseTreeLine(line string) (TreeObj, error) {
 	if !o.Dir && o.Len == "" {
 		o.Len, o.Data = "0", "zero"
 	}
+	if !o.Dir && o.Len != "" {
+		if n, err := EvalSize(o.Len); err != nil || n < 0 {
+			return TreeObj{}, fmt.Errorf("bad len %q", o.Len)
+		}
+	}
 	if o.Off != "" {
-		if n, err := EvalSize(o.Len); err != nil || n == 0 {
-			return TreeObj{}, fmt.Errorf("off= needs a non-zero len")
+		if n, err := EvalSize(o.Len); err != nil || n <= 0 {
+			return TreeObj{}, fmt.Errorf("off= needs a positive len")
 		}
 	}
 	return o, nil
