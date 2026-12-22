@@ -1807,10 +1807,11 @@ until then the generator is unreleased and may change freely.
    30-minute test limit (§12.3). The 2026-12-21 clean measurement (§12.3) puts the remount
    hook at 31-120 ms and the first-after-change extra at 134-296 ms per epoch, so the
    remount term does not require changing `MountEpoch = 10` or resizing the SMB block.
-   The NFS reference control runs 800 rounds from hosted samples of 0.52, 0.70, 0.76 and
-   1.05 s a round (~14 min at the slowest with probes); the NFS DittoFS cell runs 200
-   rounds from three hosted-runner samples of 3.12-3.29 s a round (~11.5-12 min cells),
-   inside the 10-15 minute budget.
+   The NFS reference control runs 800 generator 6 rounds: two hosted samples took 10m0s
+   and 7m43s with 0 not run and vers 3/4.0/4.1 coverage (616/110/74 and 640/50/110); the
+   earlier generator 5 samples of 0.52-1.05 s a round gave ~14 min at the slowest. The NFS
+   DittoFS cell runs 200 rounds, sized from three generator 5 hosted-runner samples of
+   3.12-3.29 s a round (~11.5-12 min cells); its generator 6 v4 cost is untimed.
 2. **Which combinations of profile and authentication** a scheduled run covers. The nightly
    control runs the defaults, `--auth ntlm --profile sd`; every one of the four is runnable by
    hand, and a scheduled krb5 or posix combination is still open (§12.3).

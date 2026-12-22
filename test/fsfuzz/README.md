@@ -124,7 +124,8 @@ Test N is always the same plan for a generator version (`--gen`, default the new
 diverging round is replayed three times; a stable one is minimised, and its report —
 original and minimised plan, both sides' trace, the replay command — goes to
 `fsfuzz-reports/round-N/`. An issue for a divergence quotes the report's summary line and
-pastes `minimized.plan` whole: the plan is the reproducer (DESIGN.md §12.4). Exit status: 0 nothing new, 1 a new divergence, 75 rounds not run (a failed probe
+pastes the minimised plan whole, or `original.plan` when minimisation did not run: the plan is
+the reproducer (DESIGN.md §12.4). Exit status: 0 nothing new, 1 a new divergence, 75 rounds not run (a failed probe
 included; `dt` grades 75 as not run), 2 the command could not start.
 
 - `known-smb.yaml` — accepted SMB divergences, one per signature, each with its reason and an

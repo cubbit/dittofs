@@ -1254,11 +1254,13 @@ suites:
         # at generator 6: 800 rounds passed in a 10m0s cell (~9m12s block;
         # same-set median 0.416 s, p90 1.455 s; 76 remounts, median 0.059 s)
         # with 0 diverged and 0 not run; vers coverage was 3: 616, 4.0: 110,
-        # 4.1: 74, all passed. In this sample 184 of 800 rounds (23%) drew v4;
-        # v3 stays the base and majority. Re-size n from dt history if the cell
-        # time approaches the budget; a climbing not-run count points to a v4
-        # mount or kernel problem. The random start and --stop match the samba
-        # control, and the timeout covers a block plus stability replays.
+        # 4.1: 74, all passed. A second generator 6 trial passed 800 rounds in
+        # a 7m43s cell (vers 640/50/110; same-set median 0.307 s, p90 1.127 s).
+        # In this sample 184 of 800 rounds (23%) drew v4; v3 stays the base and
+        # majority. Re-size n from dt history if the cell time approaches the
+        # budget; a climbing not-run count points to a v4 mount or kernel
+        # problem. The random start and --stop match the samba control, and the
+        # timeout covers a block plus stability replays.
         # decision: the matrix value is the base version, and generator 6
         # draws NFS 4.0/4.1 from the plan on a v3 base (generator 9 also draws
         # 4.2); generator 6 refuses a 4.x base, so the matrix stays ["3"] while
@@ -1283,12 +1285,13 @@ suites:
         # (3.12-3.29 s a round, ~5% spread), inside the 10-15 minute budget.
         # The generator 6 block is untimed at v4 on DittoFS: two trials
         # stopped after 8 and 131 rounds at vers 3 (127 passed, 3 known, 1
-        # diverged, 0 not run in the longer) on the untriaged
-        # lstat:mtime:advanced/unchanged signature, so no v4 round has run
-        # and v4 cost is unknown. A v4 mount failure is graded not run (DESIGN
-        # §5.1), and one not-run round with no divergence grades the whole cell
-        # not run (exit 75). Watch the not-run count and re-size from dt history
-        # if the plan mix shifts or the cell nears the budget.
+        # diverged, 0 not run in the longer) on the untriaged, unstable
+        # lstat:mtime:advanced/unchanged signature (both at ac=yes), so no v4
+        # round has run and v4 cost is unknown. A v4 mount failure is graded
+        # not run (DESIGN §5.1), and one not-run round with no divergence grades
+        # the whole cell not run (exit 75). Watch the not-run count and the
+        # vers rows for "never drawn"; re-size from dt history if the plan mix
+        # shifts or the cell nears the budget.
         # --stop ends the block at the first untriaged divergence; the observed
         # directory-size and flock divergences are handled by the
         # comparer and known-nfs.yaml. The namespaced client gives the reference
