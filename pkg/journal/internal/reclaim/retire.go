@@ -428,7 +428,6 @@ func (w *Worker) handle(id core.SegmentID, locs []segment.Location, first time.T
 	// and the unlink is a race the unread set's own clear resolves, and
 	// the next offer takes the segment then.
 	if w.unread != nil && w.unread(id) {
-		w.segs.Release(id)
 		w.requeue(id)
 		return
 	}
@@ -448,7 +447,6 @@ func (w *Worker) handle(id core.SegmentID, locs []segment.Location, first time.T
 		if w.gate != nil && (w.gate.WindowOpen(id) || w.gate.ReclaimBlocked(id)) {
 			// The claim held across the re-read is what serialises this
 			// against the copy hold that flips the window.
-			w.segs.Release(id)
 			w.requeue(id)
 			return
 		}
@@ -517,7 +515,6 @@ func (w *Worker) handle(id core.SegmentID, locs []segment.Location, first time.T
 		}
 		for _, at := range locs {
 			if !w.gate.Durable(at) {
-				w.segs.Release(id)
 				w.requeue(id)
 				return
 			}
@@ -541,7 +538,6 @@ func (w *Worker) handle(id core.SegmentID, locs []segment.Location, first time.T
 			w.mu.Unlock()
 		}
 		if len(kept) != 0 {
-			w.segs.Release(id)
 			w.requeue(id)
 			return
 		}
@@ -556,7 +552,6 @@ func (w *Worker) handle(id core.SegmentID, locs []segment.Location, first time.T
 		// whose emptier reported nothing still owes the worker one full
 		// scan pass of grace; dropping the wait would only retire such a
 		// candidate a tick sooner.
-		w.segs.Release(id)
 		w.requeue(id)
 		return
 	}
@@ -594,7 +589,6 @@ func (w *Worker) handle(id core.SegmentID, locs []segment.Location, first time.T
 		w.beforeGate(id)
 	}
 	if w.tr.markClassesInFlight(id) {
-		w.segs.Release(id)
 		w.requeue(id)
 		return
 	}
@@ -663,10 +657,16 @@ func (w *Worker) drop(id core.SegmentID) {
 	w.mu.Unlock()
 }
 
-// requeue puts a refused candidate back for the next pass, keeping its
-// recorded locations, its frozen pending tail and its first offer; the
-// entry above it stays until something hands it over or drops it.
+// requeue lets a refused candidate's claim go and puts the candidate back
+// for the next pass, keeping its recorded locations, its frozen pending tail
+// and its first offer; the entry above it stays until something hands it over
+// or drops it. The release is reported, as a drop's is: an acknowledgement
+// parked on the claim looks again and may retire the segment itself, for the
+// pass that would hand it over may not come — a frozen tail whose record no
+// sync reaches, or a record that stays unread until that acknowledgement
+// retires its segment.
 func (w *Worker) requeue(id core.SegmentID) {
+	w.segs.ReleaseAbandoned(id)
 	w.mu.Lock()
 	if _, ok := w.entries[id]; ok {
 		w.order = append(w.order, id)

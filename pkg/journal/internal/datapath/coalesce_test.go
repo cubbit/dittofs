@@ -26,3 +26,23 @@ func TestCoalesceJoinsTouchingAndOverlappingExtents(t *testing.T) {
 		}
 	}
 }
+
+// An acknowledgement's result keeps a byte listed both lost and repairable
+// as lost only, and leaves a repairable byte no lost listing covers.
+func TestAckResultListsAByteListedBothWaysAsLost(t *testing.T) {
+	a := ackRun{dropped: map[core.FileID]*core.AckDrop{}}
+	var id core.FileID
+	a.list(id, core.Extent{Off: 0, Len: 16}, true)
+	a.list(id, core.Extent{Off: 8, Len: 16}, false)
+	r := a.result()
+	if len(r.Dropped) != 1 {
+		t.Fatalf("result().Dropped = %+v, want one file", r.Dropped)
+	}
+	d := r.Dropped[0]
+	if want := []core.Extent{{Off: 8, Len: 16}}; !slices.Equal(d.Extents, want) {
+		t.Errorf("Extents = %v, want %v", d.Extents, want)
+	}
+	if want := []core.Extent{{Off: 0, Len: 8}}; !slices.Equal(d.Repairable, want) {
+		t.Errorf("Repairable = %v, want %v: the bytes [8,16) listed lost too stay lost only", d.Repairable, want)
+	}
+}

@@ -89,14 +89,14 @@ func TestAcknowledgeAfterAFailedCutListsTheExtentOnce(t *testing.T) {
 
 // An unread forget drops every file of its tag: the result lists the files
 // in identifier order whatever order their records were written in, and
-// gathers each file's extents under one entry, in the order they dropped.
+// gathers each file's extents under one entry, sorted by offset.
 // The writes lie above the forget in the tail, where the open did not apply
 // it, so the acknowledgement alone drops them.
 func TestAcknowledgeAnUnreadForgetListsEveryFileItDropped(t *testing.T) {
 	forget := raw.Record{Kind: uint8(format.KindForget), Seq: 400, Tag: 1}
 	two := rawRecordWriteOf(401, 3, ackWriteLen, 0x22, fileOf(ackSecondFile))
-	// File 1's higher extent is written first: the forget drops a file's
-	// pieces in offset order, so the list follows the drop, not the writes.
+	// File 1's higher extent is written first: the list is sorted by offset,
+	// not by the order of the writes.
 	second := rawRecordWriteOf(402, 4, ackSecondLen, 0x12, fileOf(ackFirstFile))
 	second.Offset = ackSecondOff
 	first := rawRecordWriteOf(403, 5, ackWriteLen, 0x11, fileOf(ackFirstFile))
@@ -167,4 +167,43 @@ func TestAcknowledgeListsAnOffloadedDropAsRepairable(t *testing.T) {
 	if got, want := after.AcknowledgedExtentsRepairable-before.AcknowledgedExtentsRepairable, uint64(1); got != want {
 		t.Fatalf("Counters.AcknowledgedExtentsRepairable rose by %d, want %d: the one offloaded piece the result lists as repairable", got, want)
 	}
+}
+
+// A piece whose offloaded bit changes in part between the drop's reading of
+// the pieces and its cut is listed by the bit of each byte: the cut reads the
+// piece as one part per index entry, so the offloaded part is repairable and
+// the dirty rest lost, and never the whole piece by the bit of its first
+// byte. The truncate drops file 1's [0,16) and then its dirty [32,40); after
+// the first loss, [32,36) is marked offloaded.
+func TestAcknowledgeListsAPartlyOffloadedPieceByEachBytesBit(t *testing.T) {
+	const offloadedLen = 4 // the head of the dirty piece marked offloaded
+	w := rawRecordWrite(200, 3, ackWriteLen, 0x11)
+	dirty := rawRecordWrite(202, 4, ackSecondLen, 0x12)
+	dirty.Offset = ackSecondOff
+	truncate := rawRemoval(uint8(format.KindTruncate), 301, 5, 8)
+	p := plantAck(t, []raw.Record{w, dirty}, []raw.Record{truncate}, 0,
+		[]raw.Record{rawRecordWriteOf(400, 7, ackSecondLen, 0xcd, fileOf(ackSecondFile))})
+	j, h := p.open(t)
+	if err := j.core.WaitSpares(t.Context()); err != nil {
+		t.Fatalf("WaitSpares: %v", err)
+	}
+	dirtyVersion := Version{Counter: 4}
+	var markErr error
+	j.core.SetAckAfterLose(func(_ core.FileID, e core.Extent) error {
+		if e.Off == 0 {
+			markErr = h.MarkOffloaded(t.Context(), fileOf(ackFirstFile),
+				[]Extent{{Off: ackSecondOff, Len: offloadedLen}}, dirtyVersion, dirtyVersion)
+		}
+		return nil
+	})
+	res, err := j.Acknowledge(t.Context(), segmentTwo)
+	if err != nil {
+		t.Fatalf("Acknowledge of the unread truncate: %v", err)
+	}
+	if markErr != nil {
+		t.Fatalf("MarkOffloaded of [32,36) between the drop's two cuts: %v", markErr)
+	}
+	wantAckDropped(t, res, AckDrop{File: fileOf(ackFirstFile),
+		Extents:    []Extent{{Off: 0, Len: ackWriteLen}, {Off: ackSecondOff + offloadedLen, Len: ackSecondLen - offloadedLen}},
+		Repairable: []Extent{{Off: ackSecondOff, Len: offloadedLen}}})
 }

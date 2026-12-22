@@ -33,9 +33,11 @@ import (
 // records them there while the drop wants the piece, and the drop names
 // every one before it answers (withholdMoved). atOpen is the class every
 // loss record the cut writes draws as. took, when set, is told of every
-// placement lossPlacement's record took and synced: the cut's own
-// drop of an abandoned unit's source then answers the already-taken no-op,
-// so the record written here is the one that took it.
+// placement lossPlacement's record took and synced, with the offloaded bit
+// read before the wait: the cut's own drop of an abandoned unit's source
+// then answers the already-taken no-op, so the record written here is the
+// one that took it, and the caller lists that placement from the cut's own
+// read of the piece once the cut settles (ackRun.drop).
 func (c *Core) holdCut(ctx context.Context, id core.FileID, p index.Piece, atOpen bool, took func(index.Piece)) ([]index.Piece, func(), error) {
 	for {
 		unlock := c.domains.Lock(id)
@@ -68,8 +70,13 @@ func (c *Core) holdCut(ctx context.Context, id core.FileID, p index.Piece, atOpe
 			return cur, release, nil
 		}
 		release()
-		if err := c.lossPlacement(ctx, id, waitingOn, atOpen, took); err != nil {
-			return nil, func() {}, err
+		for _, q := range cur {
+			if q.Record != waitingOn.Record {
+				continue
+			}
+			if err := c.lossPlacement(ctx, id, q, atOpen, took); err != nil {
+				return nil, func() {}, err
+			}
 		}
 		if err := c.waitFlight(ctx, wait); err != nil {
 			return nil, func() {}, err
@@ -179,7 +186,10 @@ func inPieces(ps []index.Piece, rec index.RecordAt) bool {
 
 // heldAs returns the held pieces of id over p's extent that carry p's
 // version: p itself while it has not moved, or the copies a repack moved it
-// to, each with its own record, sequence number and offloaded bit.
+// to, each with its own record, sequence number and offloaded bit. A placed
+// piece is answered as one piece per held entry under it, for Span joins
+// neighbours that differ only in the offloaded bit, and each part's loss and
+// list follow its own bit.
 func (c *Core) heldAs(id core.FileID, p index.Piece) []index.Piece {
 	placed, _ := c.index.Span(id, p.Extent)
 	var out []index.Piece
@@ -187,14 +197,15 @@ func (c *Core) heldAs(id core.FileID, p index.Piece) []index.Piece {
 		if q.Version != p.Version {
 			continue
 		}
-		off := false
+		qEnd := q.Extent.Off + q.Extent.Len
 		for _, h := range c.index.HeldAt(id, q.Record) {
-			if h.Extent.Off <= q.Extent.Off && q.Extent.Off < h.Extent.Off+h.Extent.Len {
-				off = h.Offloaded
+			lo, hi := max(h.Extent.Off, q.Extent.Off), min(h.Extent.Off+h.Extent.Len, qEnd)
+			if lo >= hi {
+				continue
 			}
+			out = append(out, index.Piece{Extent: core.Extent{Off: lo, Len: hi - lo}, Record: q.Record,
+				Skip: q.Skip + uint32(lo-q.Extent.Off), Version: q.Version, Seq: q.Seq, Tag: q.Tag, Offloaded: h.Offloaded})
 		}
-		out = append(out, index.Piece{Extent: q.Extent, Record: q.Record, Skip: q.Skip,
-			Version: q.Version, Seq: q.Seq, Tag: q.Tag, Offloaded: off})
 	}
 	return out
 }

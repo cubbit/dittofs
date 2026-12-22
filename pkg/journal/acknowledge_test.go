@@ -180,8 +180,9 @@ type unreadRangeFS struct {
 	on *atomic.Bool
 	// syncDir, while set, fails every directory sync with EIO.
 	syncDir *atomic.Bool
-	// writes, while set, fails every write of a segment with EIO: an
-	// append the device refuses.
+	// writes, while set, fails the next write of a segment with EIO and
+	// clears itself: one append the device refuses. A second refused segment
+	// in a row would stop the stream and fail whatever runs after the fault.
 	writes *atomic.Bool
 	// pass, when set, lets that many reads touching the range through
 	// before the fault fires: a header the scan reads whole whose later
@@ -267,7 +268,7 @@ func (f unreadRangeFile) ReadAt(p []byte, off int64) (int, error) {
 }
 
 func (f unreadRangeFile) WriteAt(p []byte, off int64) (int, error) {
-	if f.u.writes != nil && f.u.writes.Load() && strings.HasSuffix(f.name, ".seg") {
+	if f.u.writes != nil && strings.HasSuffix(f.name, ".seg") && f.u.writes.CompareAndSwap(true, false) {
 		return 0, syscall.EIO
 	}
 	return f.File.WriteAt(p, off)
@@ -931,7 +932,6 @@ func TestAcknowledgeClearsAnUnreadUnmarksBitsOnlyAfterItsRecordIsDurable(t *test
 	unmark.Length = 16
 	off := raw.Record{Kind: uint8(format.KindOffloaded), FileID: fileOf(1).Bytes(), Offset: 0, Length: 16, Seq: 302, Version: raw.Version{Counter: 1}, Tag: 1}
 	p := plantAck(t, nil, []raw.Record{w, unmark, off}, 1, []raw.Record{rawRecordWriteOf(400, 3, 8, 0xcd, fileOf(2))})
-	p.writes.Store(true) // the fault the plant holds: every segment write fails
 	j, _ := p.open(t)
 	offloaded := func() bool {
 		es, err := j.Inspect().File(fileOf(1))
@@ -943,6 +943,7 @@ func TestAcknowledgeClearsAnUnreadUnmarksBitsOnlyAfterItsRecordIsDurable(t *test
 	if !offloaded() {
 		t.Fatalf("the open rebuilt no offloaded bit from the readable offloaded record")
 	}
+	p.writes.Store(true) // the next segment write, the unmark record's append, fails
 	if _, err := j.Acknowledge(t.Context(), segmentTwo); err == nil {
 		t.Fatalf("the faulted acknowledgement answered nil, want its unmark record's append refused")
 	}

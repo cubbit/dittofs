@@ -26,7 +26,8 @@ type AckResult struct {
 // read fetches again. Each list is sorted by offset with touching and
 // overlapping extents merged: a cut that named a repack unit's source and
 // then took the copy took the same bytes twice, and a copy split across
-// segments took them in parts. An extent covers the dropped content's
+// segments took them in parts. A byte listed both ways is listed lost only,
+// the safe answer. An extent covers the dropped content's
 // bytes, so a newer write over part of it since the drop is no loss and
 // still serves.
 type AckDrop struct {

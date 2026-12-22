@@ -1058,8 +1058,9 @@ and range. The journal answers only that a part was unnamed; the engine
 supplies its segment and range, from the ranges it acknowledged. The engine
 builds the list: it persists each answer of the journal before it retries,
 one returned with an error included, for the losses it lists stay; it merges
-the answers by file, joining overlapping ranges, step 2's drops included,
-so bytes two answers list count once; and it records the list with
+the answers by file, joining touching and overlapping ranges, step 2's drops included,
+so bytes two answers list count once, as lost where one answer lists them
+lost and the other repairable; and it records the list with
 each range's done mark (RFC 28 §3.3), exact totals and the files with their
 extents up to §6's 64 KiB cut, below the smallest metadata backend's value
 limit ([RFC 16 §5](rfc-16-metadata-store.md#5.%20Decisions%20and%20evidence)), marking itself
@@ -1069,7 +1070,10 @@ of extents in place of them. Each file's extents come in two lists with
 their own totals: lost, which no remote store holds, and repairable, which
 were offloaded and the next read fetches again. An extent covers the dropped
 content's bytes: a write over part of it after the drop is no loss and still
-serves. The totals are exact over what the journal listed; an extent whose
+serves. The totals are exact over what the journal listed while each file
+stays within 64 extents: past that bound a file keeps only its count, which a
+later answer cannot merge by range, so bytes two answers list may count twice
+there. An extent whose
 loss record placed but answered an error is listed by no answer, so it is
 missing from them, and its loss record names it. The operation's `Result`
 (§4.6), kept in the operation record for the operation's 7 days, holds the
@@ -1078,10 +1082,10 @@ up to §6's 64 KiB cut, marking itself cut when it stops short. The audit
 record of the operation's ended transition (§6) carries the totals and the
 list in two fields of its `change`, the list cut by §6's per-field
 convention, so the totals outlive the operation record. The node log records
-the full list at Info as each answer of the journal arrives, one line per
+every file at Info as each answer of the journal arrives, one line per
 file naming its file ID and at most 64 of its extents, then its count past
-them, never a path: beside the loss records on disk, it is the only full
-list. A crash between
+them, never a path: beside the loss records on disk, it is the only list of
+every file. A crash between
 a drop and the persist of its answer
 loses those files from the list: the result then marks it incomplete for
 each range not done when the run stopped, and the loss records of reason
@@ -1706,7 +1710,7 @@ type Operation struct {
 	Started  time.Time  // store time
 	Updated  time.Time
 	Error    *Problem   // set when failed: the owner's error, as §4.7 carries it
-	Result   json.RawMessage // set when succeeded: the new share's ID, the mismatches found, ...; for acknowledge-unreadable also when failed or cancelled: the files it dropped (§3.3)
+	Result   json.RawMessage // set when succeeded: the new share's ID, the mismatches found, ...; for acknowledge-unreadable also when failed: the files it dropped (§3.3)
 }
 
 type Progress struct {

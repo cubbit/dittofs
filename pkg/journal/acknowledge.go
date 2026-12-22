@@ -28,8 +28,9 @@ import (
 // can report what the acknowledgement took; on an error it lists what dropped
 // before the error, for those losses stay. A loss record placed but answered
 // with an error — unsynced, or synced with its marker's cut failing — keeps
-// the piece taken, and no call lists its extent; a record refused outright
-// hands the piece back, and the retry drops and lists it. A piece an earlier
+// the piece taken, and no call lists it through that record, though a retry
+// lists a repack copy of it the record did not name; a record refused
+// outright hands the piece back, and the retry drops and lists it. A piece an earlier
 // call on this journal took — a corrupt read, or a failed try of this
 // acknowledgement — is not listed again, but a repack copy of it the earlier
 // call did not take is, and a retry through AcknowledgeUnreadable, whose

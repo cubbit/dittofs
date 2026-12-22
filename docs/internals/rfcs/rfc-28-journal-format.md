@@ -1819,7 +1819,7 @@ the two do the same:
    retry lists it. Two answers can list one extent: a repack copy of a piece
    an earlier call took, and a retry through `AcknowledgeUnreadable`, whose
    failed try closed its journal. The engine persists each answer before it
-   retries and merges them by file, overlapping ranges joined, with the
+   retries and merges them by file, touching and overlapping ranges joined, with the
    extents step 2 drops, which it drops itself. In `AcknowledgeUnreadable`, and in an `Acknowledge` a resume runs
    before the shares attach (below), these loss records are
    appended before the journal serves, so they draw on the open reserve after
@@ -1969,7 +1969,8 @@ else it does depends on each range's mark:
 
 - **Not done.** It marks `failed` every snapshot with a live hold on the
   journal, as for a range nothing names, since an `AckResult` returned before
-  the stop is not kept. For a part nothing names, it also runs step 2's check of
+  the stop is kept only as its `Dropped`, for the report, and no snapshot is
+  judged from it. For a part nothing names, it also runs step 2's check of
   every held extent before re-apply, whether or not its open fails, since once
   the segment is unlinked nothing on disk says what the range held. No share of
   the journal has served since that range was found: a range nothing names

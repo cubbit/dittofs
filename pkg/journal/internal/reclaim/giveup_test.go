@@ -71,6 +71,39 @@ func TestWorkerHeldAfterTheGateDropReportsTheClaimRelease(t *testing.T) {
 	})
 }
 
+// TestWorkerUnreadRequeueReportsTheClaimRelease pins the unread give-up: a
+// segment still holding an unread record is let go and requeued, and the
+// claim it lets go is reported, for no retirement of the worker's comes while
+// the record stays unread and an acknowledgement parked on the claim must
+// retire the segment itself.
+func TestWorkerUnreadRequeueReportsTheClaimRelease(t *testing.T) {
+	f := newRetireFixture(t)
+	w := NewWorker(f.set, f.tr, nil, f.retirer)
+	w.tickEvery = 10 * time.Millisecond
+	t.Cleanup(w.Stop)
+	seg := f.sealed(t)
+	w.SetUnread(func(id core.SegmentID) bool { return id == seg })
+	released := make(chan core.SegmentID, 1)
+	f.set.OnClaimRelease(func(id core.SegmentID) {
+		select {
+		case released <- id:
+		default:
+		}
+	})
+
+	w.Start()
+	w.Emptied(seg, at64(seg))
+
+	select {
+	case got := <-released:
+		if got != seg {
+			t.Fatalf("the claim-release observer named segment %d, want %d", got, seg)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the worker's unread requeue did not report the claim release")
+	}
+}
+
 // TestSelectorDoneReportsTheClaimRelease pins the selector's give-up: a pass
 // that ends with a claimed segment it did not retire releases the claim and
 // reports it.

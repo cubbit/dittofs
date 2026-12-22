@@ -186,7 +186,8 @@ func (a *ackRun) ready(ctx context.Context, file core.FileID) error {
 }
 
 // list records that the run took ext of file id, as lost or, offloaded, as
-// repairable; result merges what a cut took twice or in parts.
+// repairable; result merges what a cut took twice or in parts, and keeps a
+// byte listed both ways as lost only.
 func (a *ackRun) list(id core.FileID, ext core.Extent, offloaded bool) {
 	d := a.dropped[id]
 	if d == nil {
@@ -208,7 +209,14 @@ func (a *ackRun) result() core.AckResult {
 	slices.SortFunc(r.HoldFiles, compareFiles)
 	r.Dropped = make([]core.AckDrop, 0, len(a.dropped))
 	for _, d := range a.dropped {
-		d.Extents, d.Repairable = coalesce(d.Extents), coalesce(d.Repairable)
+		// Lost wins: a byte one read saw offloaded and another did not is
+		// reported as the loss, never only as a repair the next read makes.
+		d.Extents = coalesce(d.Extents)
+		var repairable []core.Extent
+		for _, e := range coalesce(d.Repairable) {
+			repairable = append(repairable, subtract(d.Extents, e)...)
+		}
+		d.Repairable = repairable
 		r.Dropped = append(r.Dropped, *d)
 	}
 	slices.SortFunc(r.Dropped, func(x, y core.AckDrop) int { return compareFiles(x.File, y.File) })
@@ -309,12 +317,24 @@ func (a *ackRun) drop(ctx context.Context, id core.FileID, pieces []index.Piece)
 		// placement it displaced in the guard's ledger, against the want,
 		// for the cut doing the dropping — this one or its retry — to name.
 		unwant := c.cutGuard.Want(id, p.Extent, p.Version)
-		cur, release, err := c.holdCut(ctx, id, p, a.atOpen, func(q index.Piece) { a.list(id, q.Extent, q.Offloaded) })
-		if err != nil {
-			return err
+		// A placement record the cut wrote before a wait took its bytes,
+		// but the offloaded bit it read may change during the wait: the
+		// cut lists those bytes from its own read once it settles, and a
+		// placement only with the bit read before the wait where the wait
+		// or the cut failed, or the cut found nothing left to take there.
+		var took []index.Piece
+		cur, release, err := c.holdCut(ctx, id, p, a.atOpen, func(q index.Piece) { took = append(took, q) })
+		var cut []core.Extent
+		if err == nil {
+			cut, err = a.dropHeld(ctx, id, cur, took)
+			release()
 		}
-		err = a.dropHeld(ctx, id, cur)
-		release()
+		cut = coalesce(cut)
+		for _, q := range took {
+			for _, e := range subtract(cut, q.Extent) {
+				a.list(id, e, q.Offloaded)
+			}
+		}
 		if err != nil {
 			return err
 		}
@@ -326,8 +346,12 @@ func (a *ackRun) drop(ctx context.Context, id core.FileID, pieces []index.Piece)
 }
 
 // dropHeld drops each of pieces, whose records the caller holds dropping
-// against the repack's copies, as drop describes.
-func (a *ackRun) dropHeld(ctx context.Context, id core.FileID, pieces []index.Piece) error {
+// against the repack's copies, as drop describes, and answers the extents it
+// listed. took are the placements the cut's own loss records took before it
+// waited: a piece over one of them is listed even when its loss answers the
+// already-taken no-op, for the cut's record took it.
+func (a *ackRun) dropHeld(ctx context.Context, id core.FileID, pieces []index.Piece, took []index.Piece) ([]core.Extent, error) {
+	var listed []core.Extent
 	c := a.c
 	marks := c.index.HoldMarks(id)
 	owner, _ := c.index.Owner(id)
@@ -369,7 +393,7 @@ func (a *ackRun) dropHeld(ctx context.Context, id core.FileID, pieces []index.Pi
 				c.liveness.SetDeferred(l.Seg, true)
 			}
 		} else if err := a.ready(ctx, id); err != nil {
-			return err
+			return listed, err
 		}
 		// The loss record first, the piece's own cut after it: Lose answers
 		// once the record is synced, or appends nothing and hands the piece
@@ -394,21 +418,23 @@ func (a *ackRun) dropHeld(ctx context.Context, id core.FileID, pieces []index.Pi
 			if counted {
 				c.liveness.SetDeferred(l.Seg, false)
 			}
-			return err
+			return listed, err
 		}
 		// A published event says this call took the piece: its loss record
 		// is synced, or deferred to the retiring copy, so the extent is
 		// gone whether or not the cut below succeeds. The zero event is a
 		// piece already taken: by this cut's own placement record before a
-		// repack unit it waited out abandoned, which listed it then, or by
-		// an earlier call — a corrupt read, or this acknowledgement's own
-		// first try on this journal before a failed cut — which reported it.
-		if ev.SeqNum != 0 {
+		// repack unit it waited out abandoned — listed here, with the bit
+		// read now, as the record's and the counter's own — or by an earlier
+		// call — a corrupt read, or this acknowledgement's own first try on
+		// this journal before a failed cut — which reported it.
+		if ev.SeqNum != 0 || slices.ContainsFunc(took, func(q index.Piece) bool { return extentOverlaps(q.Extent, p.Extent) }) {
 			a.list(id, p.Extent, p.Offloaded)
+			listed = append(listed, p.Extent)
 		}
 		if c.ackAfterLose != nil {
 			if err := c.ackAfterLose(id, p.Extent); err != nil {
-				return err
+				return listed, err
 			}
 		}
 		unlock := c.domains.Lock(id)
@@ -416,7 +442,7 @@ func (a *ackRun) dropHeld(ctx context.Context, id core.FileID, pieces []index.Pi
 		c.Account(hd)
 		unlock()
 		if err != nil {
-			return err
+			return listed, err
 		}
 		// Counted once the cut lands, whatever record named the piece: this
 		// call's own, a deferral, a placement record the cut wrote before
@@ -429,7 +455,7 @@ func (a *ackRun) dropHeld(ctx context.Context, id core.FileID, pieces []index.Pi
 			c.ackDataLoss.Add(1)
 		}
 	}
-	return nil
+	return listed, nil
 }
 
 // deferredAlready reports whether the directory's registry already holds the
@@ -589,8 +615,11 @@ func extentOverlaps(a, b core.Extent) bool {
 // decision: the wait ends on the retirement's answer, on a claim released
 // without one (which looks again, the segment having become retirable or
 // held), on the core's close, on the journal turning read-only or on the
-// caller's context, never on a timer. A hand-over or requeue signals
-// nothing: that retirement is still to come. A read-only journal retries
+// caller's context, never on a timer. A hand-over signals nothing: that
+// retirement is still to come. The worker's requeue signals as a release,
+// for its next pass may wait on what only this call ends — a record left
+// unread, or a frozen tail whose record no sync reaches — and the call then
+// looks again and retires the segment itself. A read-only journal retries
 // nothing, so the switch ends the wait whoever holds the claim. The ceiling
 // is a retirement already past its read-only check, which unlinks after the
 // call answered: the operation stays running and its resume finds the
