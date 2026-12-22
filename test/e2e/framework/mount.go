@@ -36,11 +36,11 @@ func makeTraversableMountPoint(prefix string) (string, error) {
 	return p, nil
 }
 
-// Mount represents a mounted filesystem (NFS or SMB).
+// Mount represents a mounted filesystem.
 type Mount struct {
 	T        *testing.T
 	Path     string
-	Protocol string // "nfs" or "smb"
+	Protocol string
 	mounted  bool
 }
 

@@ -157,8 +157,7 @@ func (lh *LocalstackHelper) CreateBucket(ctx context.Context, bucketName string)
 	return nil
 }
 
-// S3ObjectInfo is a minimal projection of an S3 ListObjects entry used
-// by dedup ratio assertions.
+// S3ObjectInfo is a minimal projection of an S3 ListObjects entry.
 type S3ObjectInfo struct {
 	Key  string
 	Size int64
@@ -189,8 +188,7 @@ func (lh *LocalstackHelper) listAllObjects(ctx context.Context, bucket, prefix s
 }
 
 // ListS3PrefixWithSizes lists all objects under the given prefix in
-// the given bucket, returning their key + size. DEDUP-02 + DEDUP-03
-// use this for byte-summation assertions.
+// the given bucket, returning their key + size.
 func (lh *LocalstackHelper) ListS3PrefixWithSizes(t *testing.T, bucket, prefix string) []S3ObjectInfo {
 	t.Helper()
 	if lh.Client == nil {

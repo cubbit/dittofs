@@ -391,7 +391,7 @@ sudo.
 
 `sudo` resets the environment by default (`env_reset`), so nothing reaches a command run under it
 by inheritance. `dt` passes what the command needs explicitly, as `sudo -n env NAME=value ...`:
-the suite's `env` (e2e's `DITTOFS_E2E_REQUIRE_*` and `DITTOFS_E2E_NIGHTLY`), the variables of
+the suite's `env` (e2e's `DITTOFS_E2E_REQUIRE_*`), the variables of
 the services the suite needs (`LOCALSTACK_ENDPOINT`, for one, so e2e uses the Localstack its
 `service:` need found rather than starting its own), `DITTOFS_E2E_BIN` and `PATH`. The commands of a
 suite that isn't `go-json` get its `env` and `PATH` only, as they get neither of the others when
@@ -528,7 +528,6 @@ suites:
     cmd: go test -tags=e2e -timeout=30m ./test/e2e/...
     env:
       DITTOFS_E2E_REQUIRE_KERBEROS: "1" # a missing prerequisite fails instead of skipping
-      # nightly: { DITTOFS_E2E_NIGHTLY: "1" }, once the dedup tests have known-failure entries (§9)
     needs: [linux, root, nfs-client, smb-client, nfs4-acl-tools, "service:localstack"]
     blocking: { pr: false }             # on PRs, until a week with no failure on develop (§8)
     options:
@@ -907,7 +906,7 @@ There is no field for a setup script. A suite that needs something these fields 
 new field in `dt`, with a test, so the setup stays in one place that has tests. WPTS shows this
 works: its 8 shares are plain `dfsctl share create` flags, and its encryption is one adapter
 setting. The client namespaces are the same case: they replace the shell that builds them today,
-for e2e's NLM interop test (`test/e2e/testdata/nlm/nlm_axis_interop.sh`) and, with #3101, for
+for e2e's NLM interop driver (`test/e2e/testdata/nlm/nlm_axis_interop.sh`) and, with #3101, for
 cthon04 and nfstest, and none of it needs a test account of its own, since `dt` already runs as an
 ordinary user with passwordless sudo (§3).
 
@@ -2435,8 +2434,7 @@ Carried over from earlier reviews:
 - **When the gate becomes required:** after two green weeks of the `pr` tier.
 - **The bar for deleting a suite's scripts:** 5 consecutive runs with matching results.
 - **The e2e nightly tier and the stress tests:** they start in `nightly` with known-failure entries.
-  Fixing them is outside this RFC; the dedup tests broken at setup are #2992. Until e2e has those
-  entries, `DITTOFS_E2E_NIGHTLY`, which turns the dedup tests on, stays off, as `e2e-tests.yml` left it.
+  Fixing them is outside this RFC.
 - **History:** stays in GitHub artifacts for now, and moves to a data branch only if benchmarks
   need more than their 90 days.
 
