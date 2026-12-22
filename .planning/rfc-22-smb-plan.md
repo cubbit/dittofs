@@ -352,8 +352,9 @@ scripted client with sessions (epic 5), the epics that create the packages they 
     `pkg/adapter/smb.New` and `settings.SMB`. Inside, a symbol is exported only for the package that
     calls it: `smb/protocol`'s request state for `smb/ops`, `smb/wire`'s codecs for `smb/ops` and the
     scripted client, RFC 20 §4.4's `gss` surface, RFC 19 §5.1's and RFC 20 §4.9's `translate`
-    functions. What E1 exports is frozen at S1. A symbol `core` lacks is added to RFC 20 §4.7 first,
-    by a pull request to the RFC.
+    functions. What E1 exports keeps its names and types after S1; the epic that owns a type may add
+    fields and methods. A symbol `core` lacks is added to RFC 20 §4.7 first, by a pull request to the
+    RFC.
 12. **Each subtask creates only what it declares.** No empty package and no stub without a caller:
     no `ops/` row, `ioctl/` code, `dcerpc` interface, `translate` function or callbacks method
     before the subtask that fills it and calls it. A package, a stage or a test helper lands with
@@ -630,9 +631,10 @@ internal/adapter/
     smb.go                    RFC 20's E6: New; builds the stages and the tables
     callbacks.go              E1 type; E9 (RecallGrant, Revoked), E11 (LockWaitOver, Notify)
     wire/                     RFC 20's E6: NetBIOS framer, header, codec generator and runtime
+      fileid.go               E1: FileID
       transform.go            E3
       names.go                E8: RFC 22 Appendix B's mapping
-    protocol/                 RFC 20's E6: Router; E1: State, Session, Tree, FileIDs, Caps
+    protocol/                 RFC 20's E6: Router; E1: State, Conn, Session, Tree, Open, FileIDs, Caps
       security.go             E3: signing, encryption, preauthentication
       credits.go              E3: Flow
       window.go               E3: Replay, the message-ID window
@@ -666,6 +668,7 @@ type CreateRequest struct { // MS-SMB2 2.2.13, abridged
 	DesiredAccess     uint32
 	ShareAccess       uint32
 	CreateDisposition uint32
+	CreateOptions     uint32
 	Name              string          `smb2:"offset=NameOffset,len=NameLength,utf16"`
 	Contexts          []CreateContext `smb2:"chain"`
 }
@@ -688,7 +691,10 @@ func (h *Handlers) Create(
 	if err != nil {
 		return CreateResponse{}, err // the error table answers it (RFC 22 §16.5), never the handler
 	}
-	id, err := st.Files.Add(res.Ref) // the volatile half in the session's table (T7.2)
+	id, err := st.Files.Add(protocol.Open{ // the volatile half in the session's table (T7.2)
+		Ref:          res.Ref,
+		WriteThrough: req.CreateOptions&wire.FileWriteThrough != 0,
+	})
 	if err != nil {
 		return CreateResponse{}, err // the body closes the open it cannot name
 	}
