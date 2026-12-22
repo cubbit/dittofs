@@ -219,10 +219,12 @@ func FuzzDecodeHole(f *testing.F) {
 	epoch := valid
 	epoch.Version = entity.JournalVersion{0: 1}
 	f.Add(valid.Offset, encodeHole(epoch))
-	f.Add(int64(4096), encodeHole(hole{entity.ExtentOf(4096, entity.EndOfFile), fuzzVersion, 3, false})) // the largest extent
+	// The largest extent and an empty one, then the valid value at a start
+	// below zero and at one past its end.
+	f.Add(int64(4096), encodeHole(hole{entity.ExtentOf(4096, entity.EndOfFile), fuzzVersion, 3, false}))
 	f.Add(int64(4096), encodeHole(hole{entity.ExtentOf(4096, 4096), fuzzVersion, 3, true}))
-	f.Add(int64(-1), enc)   // a start below zero
-	f.Add(int64(8193), enc) // a start past the end
+	f.Add(int64(-1), enc)
+	f.Add(int64(8193), enc)
 
 	f.Fuzz(func(t *testing.T, start int64, value []byte) {
 		h, err := decodeHole(start, value)
@@ -235,8 +237,8 @@ func FuzzDecodeHole(f *testing.F) {
 		if h.Offset != start {
 			t.Fatalf("value %x at %d: offset %d, want the key's start", value, start, h.Offset)
 		}
-		// The last clause catches an end before the start whose length wrapped
-		// past zero: End would clamp it, so the extent no longer names the end.
+		// The last clause catches an end before the start whose difference
+		// overflowed to a positive length: End would clamp it at EndOfFile.
 		if h.Offset < 0 || h.Length < 0 || h.Length > entity.EndOfFile-h.Offset {
 			t.Fatalf("value %x at %d: accepted extent %+v, want offset and length no lower than zero and an end no later than EndOfFile", value, start, h.Extent)
 		}
@@ -251,6 +253,7 @@ func FuzzDecodeHole(f *testing.F) {
 		if !bytes.Equal(again, want) {
 			t.Fatalf("value %x decoded as %+v, written back as %x, want %x", value, h, again, want)
 		}
+		// A v1 hole was written back as other bytes, so decode them again.
 		if back, err := decodeHole(start, again); err != nil || back != h {
 			t.Fatalf("hole %+v written as %x decoded as %+v, %v, want the same hole", h, again, back, err)
 		}
@@ -278,10 +281,12 @@ func FuzzDecodeOverwrite(f *testing.F) {
 	epoch := valid
 	epoch.Version = entity.JournalVersion{0: 1}
 	f.Add(valid.Offset, encodeOverwrite(epoch))
-	f.Add(int64(4096), encodeOverwrite(overwrite{Extent: entity.ExtentOf(4096, entity.EndOfFile), Version: fuzzVersion, Born: 3})) // the largest extent
+	// The largest extent and an empty one, then the valid value at a start
+	// below zero and at one past its end.
+	f.Add(int64(4096), encodeOverwrite(overwrite{Extent: entity.ExtentOf(4096, entity.EndOfFile), Version: fuzzVersion, Born: 3}))
 	f.Add(int64(4096), encodeOverwrite(overwrite{Extent: entity.ExtentOf(4096, 4096), Version: fuzzVersion, Born: 3}))
-	f.Add(int64(-1), enc)   // a start below zero
-	f.Add(int64(8193), enc) // a start past the end
+	f.Add(int64(-1), enc)
+	f.Add(int64(8193), enc)
 
 	f.Fuzz(func(t *testing.T, start int64, value []byte) {
 		o, err := decodeOverwrite(start, value)
@@ -294,8 +299,8 @@ func FuzzDecodeOverwrite(f *testing.F) {
 		if o.Offset != start {
 			t.Fatalf("value %x at %d: offset %d, want the key's start", value, start, o.Offset)
 		}
-		// The last clause catches an end before the start whose length wrapped
-		// past zero: End would clamp it, so the extent no longer names the end.
+		// The last clause catches an end before the start whose difference
+		// overflowed to a positive length: End would clamp it at EndOfFile.
 		if o.Offset < 0 || o.Length < 0 || o.Length > entity.EndOfFile-o.Offset {
 			t.Fatalf("value %x at %d: accepted extent %+v, want offset and length no lower than zero and an end no later than EndOfFile", value, start, o.Extent)
 		}
