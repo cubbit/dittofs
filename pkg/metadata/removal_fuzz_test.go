@@ -197,3 +197,99 @@ func FuzzRef(f *testing.F) {
 		}
 	})
 }
+
+// FuzzDecodeHole decodes any bytes as a hole record's value at any start its
+// key could hold. Nothing panics; a refusal is an undecodable file record;
+// what it accepts starts where its key said, holds an extent no lower than
+// zero that ends no earlier than it starts and a version with no epoch.
+// Written back it is the very bytes it read, a hole written before
+// lost runs were recorded coming back at the current version with its lost
+// byte unset, so no field was read past the value or left unread; and those
+// bytes decode to the same hole.
+func FuzzDecodeHole(f *testing.F) {
+	for _, c := range contentCodecCases() {
+		if h, ok := c.value.(hole); ok {
+			f.Add(h.Offset, c.enc)
+		}
+	}
+	valid := hole{entity.ExtentOf(4096, 8192), fuzzVersion, 3, true}
+	f.Add(valid.Offset, encodeHole(valid)[:len(encodeHole(valid))-1])
+	f.Add(valid.Offset, append(encodeHole(valid), 0))
+	f.Add(int64(0), []byte{0xff})
+	epoch := valid
+	epoch.Version = entity.JournalVersion{0: 1}
+	f.Add(valid.Offset, encodeHole(epoch))
+
+	f.Fuzz(func(t *testing.T, start int64, value []byte) {
+		h, err := decodeHole(start, value)
+		if err != nil {
+			if !undecodableRecord(err) {
+				t.Fatalf("value %x: error %v, want an undecodable file record", value, err)
+			}
+			return
+		}
+		if h.Offset != start {
+			t.Fatalf("value %x at %d: offset %d, want the key's start", value, start, h.Offset)
+		}
+		if h.Offset < 0 || h.Length < 0 {
+			t.Fatalf("value %x at %d: accepted extent %+v, want offset and length no lower than zero", value, start, h.Extent)
+		}
+		if h.Version.Epoch() != 0 {
+			t.Fatalf("value %x: accepted version %x with an epoch, want it refused", value, h.Version)
+		}
+		want := value
+		if value[0] == v1 { // the hole's version byte; a v1 hole has no lost byte
+			want = append(append([]byte{holeV2}, value[1:]...), 0)
+		}
+		again := encodeHole(h)
+		if !bytes.Equal(again, want) {
+			t.Fatalf("value %x decoded as %+v, written back as %x, want %x", value, h, again, want)
+		}
+		if back, err := decodeHole(start, again); err != nil || back != h {
+			t.Fatalf("hole %+v written as %x decoded as %+v, %v, want the same hole", h, again, back, err)
+		}
+	})
+}
+
+// FuzzDecodeOverwrite decodes any bytes as an overwrite record's value at
+// any start its key could hold. Nothing panics; a refusal is an undecodable
+// file record; what it accepts starts where its key said, holds an extent no
+// lower than zero that ends no earlier than it starts and a version with no
+// epoch, and is written back as the very bytes it read, so those
+// bytes decode to the same overwrite.
+func FuzzDecodeOverwrite(f *testing.F) {
+	for _, c := range contentCodecCases() {
+		if o, ok := c.value.(overwrite); ok {
+			f.Add(o.Offset, c.enc)
+		}
+	}
+	valid := overwrite{Extent: entity.ExtentOf(4096, 8192), Version: fuzzVersion, Born: 3}
+	f.Add(valid.Offset, encodeOverwrite(valid)[:len(encodeOverwrite(valid))-1])
+	f.Add(valid.Offset, append(encodeOverwrite(valid), 0))
+	f.Add(int64(0), []byte{0xff})
+	epoch := valid
+	epoch.Version = entity.JournalVersion{0: 1}
+	f.Add(valid.Offset, encodeOverwrite(epoch))
+
+	f.Fuzz(func(t *testing.T, start int64, value []byte) {
+		o, err := decodeOverwrite(start, value)
+		if err != nil {
+			if !undecodableRecord(err) {
+				t.Fatalf("value %x: error %v, want an undecodable file record", value, err)
+			}
+			return
+		}
+		if o.Offset != start {
+			t.Fatalf("value %x at %d: offset %d, want the key's start", value, start, o.Offset)
+		}
+		if o.Offset < 0 || o.Length < 0 {
+			t.Fatalf("value %x at %d: accepted extent %+v, want offset and length no lower than zero", value, start, o.Extent)
+		}
+		if o.Version.Epoch() != 0 {
+			t.Fatalf("value %x: accepted version %x with an epoch, want it refused", value, o.Version)
+		}
+		if again := encodeOverwrite(o); !bytes.Equal(again, value) {
+			t.Fatalf("value %x decoded as %+v, written back as %x, want %x", value, o, again, value)
+		}
+	})
+}

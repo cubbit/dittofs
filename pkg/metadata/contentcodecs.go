@@ -85,13 +85,27 @@ func decodeHole(start int64, b []byte) (hole, error) {
 	if err != nil {
 		return hole{}, fileRecord(err)
 	}
-	h := hole{Extent: entity.ExtentOf(start, int64(r.Uint64()))}
+	end := int64(r.Uint64())
+	h := hole{Extent: entity.ExtentOf(start, end)}
 	h.Version = readVersion(r)
 	h.Born = entity.SnapshotCut(r.Uint64())
 	if ver >= holeV2 {
 		h.Lost = r.Bool()
 	}
-	return h, fileRecord(checkEpochs(r, h.Version))
+	if err := checkEpochs(r, h.Version); err != nil {
+		return h, fileRecord(err)
+	}
+	return h, checkExtent("hole", start, end)
+}
+
+// checkExtent refuses the extent [start, end) a key's start and a value's
+// end name when it lies below zero or ends before it starts: no writer
+// records one, and the bytes on disk can hold any.
+func checkExtent(record string, start, end int64) error {
+	if start < 0 || end < start {
+		return fileRecord(fmt.Errorf("%w: %s extent [%d, %d)", errMalformed, record, start, end))
+	}
+	return nil
 }
 
 // overwrite is one extent a committed write replaced committed content over,
@@ -111,10 +125,14 @@ func decodeOverwrite(start int64, b []byte) (overwrite, error) {
 	if err != nil {
 		return overwrite{}, fileRecord(err)
 	}
-	o := overwrite{Extent: entity.ExtentOf(start, int64(r.Uint64()))}
+	end := int64(r.Uint64())
+	o := overwrite{Extent: entity.ExtentOf(start, end)}
 	o.Version = readVersion(r)
 	o.Born = entity.SnapshotCut(r.Uint64())
-	return o, fileRecord(checkEpochs(r, o.Version))
+	if err := checkEpochs(r, o.Version); err != nil {
+		return o, fileRecord(err)
+	}
+	return o, checkExtent("overwrite", start, end)
 }
 
 // A removal's value; its version is in its key.
@@ -164,9 +182,10 @@ func decodeRemoval(version entity.JournalVersion, b []byte) (entity.Removal, err
 	// No writer records an extent below zero or one ending before it starts,
 	// a kind it does not name, a clone's spec on any kind but a clone's, or a
 	// clone without its spec.
+	if err := checkExtent("removal", start, end); err != nil {
+		return entity.Removal{}, err
+	}
 	switch {
-	case start < 0 || end < start:
-		return entity.Removal{}, fileRecord(fmt.Errorf("%w: removal extent [%d, %d)", errMalformed, start, end))
 	case m.Kind.String() == "":
 		return entity.Removal{}, fileRecord(fmt.Errorf("%w: removal kind %d", errMalformed, m.Kind))
 	case (m.Kind == entity.RemoveClone) != (m.Clone != nil):
