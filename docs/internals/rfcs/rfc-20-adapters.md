@@ -1724,7 +1724,8 @@ type Handler[Req, Rep any] func(ctx context.Context, r *core.Request, req *Req) 
   `Disconnect` with `Last` repeated at the newer `Gen` the previous one
   returned, in any handler. §7.2's test exempts every call this item places
   outside the rule by the request's context, not by its operation.
-- It **MAY** make further read-only calls only to fill fields the reply
+- Except for SMB's `TREE_CONNECT` below, it **MAY** make further read-only
+  calls only to fill fields the reply
   carries, and only where the service's mutating call does not already return
   them. Every mutating call returns the `WCC` of each object it changed —
   `WriteResult`, `CreateResult`, `UnlinkResult`, `RenameResult`, the `WCC` of
@@ -1733,8 +1734,9 @@ type Handler[Req, Rep any] func(ctx context.Context, r *core.Request, req *Req) 
   `change_info4` come from it ([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations)).
   The one read-only call after a mutation is for an attribute no result
   carries: the `acl` attribute of a later NFSv4 `GETATTR` in the compound,
-  answered by `GetACL`. SMB's `TREE_CONNECT` changes nothing and makes a second
-  read that fills no field: `StatFS`, for the share's ID its tree keeps (§4.10).
+  answered by `GetACL`. The exception is SMB's `TREE_CONNECT`, which changes
+  nothing and makes a second read that fills no reply field: `StatFS`, for the
+  share's ID its tree keeps (§4.10).
 - It **MUST NOT** branch on a file's attributes, mode, ACL or type to decide
   whether the operation is allowed. It may branch on them to format the reply.
 

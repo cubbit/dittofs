@@ -646,7 +646,7 @@ internal/adapter/
       sessions.go             E5: the session registry
     ops/                      E1: Handlers and the table; <cmd>.go per command, in its epic
       codec_gen.go            generated from the commands' tagged structs; each command's epic regenerates it
-      errors.go               E1: the table smb.go builds; E3: RFC 22 §16.5's rows
+      errors.go               E1: the error table, moved from smb.go; E3: RFC 22 §16.5's rows
       ioctl/                  E3 table; one file per control code: E3, E5, E6, E8, E13
     dcerpc/                   E6: NDR, PDUs, interfaces by opnum; imports no SMB package
       srvsvc/  wkssvc/  lsarpc/                E6
@@ -730,8 +730,9 @@ At the end the branch builds, every new package has a test that can fail, and S1
 RFC sections: RFC 20 §4.7's `Request.State`, §4.8 (one table for every dialect), §4.9's `Caps`,
 §3.3's callbacks value, §2.5's `ops/`.
 
-- T1.1 `smb/protocol`'s request state: the session, the tree, `Caps`, the session's `FileId` table
-  and the chain's current open, as handlers read them through `r.State`.
+- T1.1 `smb/protocol`'s request state: `State`, `Conn`, the session, the tree, `Open`, `Caps`, the
+  session's `FileId` table and the chain's current open, as handlers read them through `r.State`,
+  with `wire/fileid.go`'s `FileID`.
 - T1.2 `smb/ops`: `Handlers` holding the service, the table for every dialect, one `core.Row` line
   per operation; RFC 20's empty table moved here, and the error table of
   `smb.go` to `ops/errors.go`.
@@ -1007,7 +1008,7 @@ lsarpc.
   that cannot encrypt refused at an encrypting share; `IPC$` marked as the pipe endpoint with no
   call; tree IDs never reissued while a held request (RFC 20 §2.2) or an open names one;
   `TREE_DISCONNECT` closes the tree's opens, once T7.2 fills the table, in one service call or as
-  an exemption RFC 20 §4.3 gains: a docs pull request settles which before E6 starts; §18's §4.1 signing
+  an exemption RFC 20 §4.3 gains: a docs pull request settles which before E6 starts (plan gap 36); §18's §4.1 signing
   and §4.1, §5.1 encryption rows over loopback, which wait for S4b, so T6.1 closes only after
   RFC 18's plan's S2 (S6a).
 - T6.2 DCE/RPC: NDR codecs, bind and alter-context, request, response and fault PDUs, fragments;
@@ -1634,6 +1635,10 @@ settled keeps its number, with what settled it.
     `SRV_REQUEST_RESUME_KEY`). Either can name a later open after a `CLOSE` or in another session.
     Proposed for the RFC pull request: generation bits in both, so a stale one names nothing.
     Epics 7 and 13.
+36. **Closing one tree's opens** (RFC 17, RFC 20 §4.3, RFC 22 Appendix G). `TREE_DISCONNECT` closes
+    every open of the tree, no RFC 17 call does it, and one `Close` per open is more than §4.3
+    allows. Proposed for the RFC pull request: one service call, or an exemption in §4.3. It settles
+    before E6 starts (T6.1).
 
 ### 6.2 Programme and ownership
 
