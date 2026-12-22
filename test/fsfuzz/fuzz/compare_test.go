@@ -366,7 +366,6 @@ func TestComparerV42Classes(t *testing.T) {
 			t.Fatalf("%s: %+v, want a plain errno divergence", mode, dv)
 		}
 	}
-	fallocate.Args["mode"] = "0"
 	fallocate.Args["mode"] = "ZERO_RANGE"
 	dv, _ = c.compare(fallocate, Reply{Errno: 0}, Reply{Errno: int(unix.EOPNOTSUPP)})
 	if dv == nil || dv.Sig != "fallocate:errno:allocate" {
@@ -394,6 +393,7 @@ func TestComparerV42Classes(t *testing.T) {
 		{int(unix.EOPNOTSUPP), int(unix.EINVAL), "ficlone_range:errno:noreflink"},
 		{int(unix.EINVAL), 0, "ficlone_range:errno:noreflink"},
 		{int(unix.EIO), 0, "ficlone_range:errno:EIO/OK"},
+		{int(unix.EOPNOTSUPP), int(unix.EIO), "ficlone_range:errno:ENOTSUP/EIO"},
 		{int(unix.EINVAL), int(unix.EINVAL), ""},
 		{0, int(unix.EOPNOTSUPP), "ficlone_range:errno:OK/ENOTSUP"},
 	} {
@@ -427,6 +427,15 @@ func TestComparerV42Classes(t *testing.T) {
 		t.Fatalf("reverse xattr: %+v, want a plain divergence", dv)
 	}
 	xattr.Args["value"] = "seq:4096"
+	dv, _ = c.compare(xattr, Reply{Errno: int(unix.ENOSPC)}, Reply{Errno: int(unix.EIO)})
+	if dv == nil || dv.Sig == "setxattr:errno:enospc" {
+		t.Fatalf("mixed xattr: %+v, want a plain divergence", dv)
+	}
+	unalignedOff := Step{Op: "ficlone_range", Args: map[string]string{"slot": "h0", "slot2": "h1", "off": "1", "off2": "0", "len": "4096"}}
+	dv, _ = c.compare(unalignedOff, Reply{Errno: int(unix.EINVAL)}, Reply{Errno: 0})
+	if dv == nil || dv.Sig != "ficlone_range:errno:noreflink" {
+		t.Fatalf("unaligned off clone: %+v, want ficlone_range:errno:noreflink", dv)
+	}
 	aligned := Step{Op: "ficlone_range", Args: map[string]string{"slot": "h0", "slot2": "h1", "off": "0", "off2": "0", "len": "4096"}}
 	dv, _ = c.compare(aligned, Reply{Errno: int(unix.EINVAL)}, Reply{Errno: 0})
 	if dv == nil || dv.Sig == "ficlone_range:errno:noreflink" {
