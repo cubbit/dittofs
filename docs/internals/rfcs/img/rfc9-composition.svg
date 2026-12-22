@@ -81,8 +81,8 @@
 <rect x="630" y="394" width="130" height="96" rx="4" class="p"/>
 <text x="642" y="413" class="h">Keys (RFC 5)</text>
 <text x="642" y="431" class="s">Repair per Recheck;</text>
-<text x="642" y="446" class="s">Remove by the compactor</text>
-<text x="642" y="461" class="s">at a retirement's end;</text>
+<text x="642" y="446" class="s">Remove by the first</text>
+<text x="642" y="461" class="s">partition holder;</text>
 <text x="642" y="476" class="s">keys object, key lock</text>
 
 <rect x="770" y="394" width="110" height="96" rx="4" class="ext"/>
