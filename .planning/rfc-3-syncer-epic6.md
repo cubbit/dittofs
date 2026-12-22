@@ -369,8 +369,10 @@ T4.7), which this epic runs on the flight unchanged.
   then only the garbage collector's, so a caller still reading them after its `ctx` ended reads what it was
   given. `syncer_detached_buffers` is the slots taken. The one allocation once warm is the codec's
   fresh buffer after a `Keep`. No buffer is sized here by the header cap: the index copy of D8 is
-  at most the format's chunk-count cap of `remote.ChunkRange` values, below the codec's read
-  bound, `MaxHeaderLen(1)`, which E7's figure takes per its D7; the pool's `Config.HeaderCap`
+  at most the format's chunk-count cap of 1024 `remote.ChunkRange` values, 48 bytes each, so
+  49,152 bytes, above the codec's read bound `MaxHeaderLen(1)` of 42,025 bytes. The copy belongs
+  to the flight, kept across its tries, not to a transfer, so E7's per-worker figure does not
+  count it (E7's D1), as it does not count a detached buffer; the pool's `Config.HeaderCap`
   comes from `WriteHeaderLen(1)`, the write cap. A `decision:` marker at the semaphore. Prior art: `golang.org/x/sync/semaphore`'s
   weighted semaphore, not imported for one channel (from memory).
 - **D8, resume replaces E4's D9.** After any retried try, the flight's next try asks for the

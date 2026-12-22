@@ -5,7 +5,7 @@
 """Writes testdata/vectors.json, the carver's golden vectors,
 pkg/transform/transformtest/testdata/vectors.json, RFC 5's, and
 pkg/remote/codec/testdata/v1/, RFC 4's block format version 1: a block with
-its inputs and a header alone.
+its inputs and headers alone.
 
 Run by hand, from the repository root, whenever RFC 2 §3.2 or §4.2, RFC 5
 §2.4, §2.8 or Appendix B.1, or RFC 4 §3.2, changes:

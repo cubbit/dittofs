@@ -212,7 +212,9 @@ node passes the pool's size (D6).
   `Max + MaxDecodeLen` from E1's `Config` plus the header read cap, `codec.MaxHeaderLen(1)`, which
   equals the write cap `Config.HeaderCap` holds (D7); computed once in `New`. A slow-tail try
   whose `ctx` has ended is not counted once its worker is returned (R5). A detached buffer is
-  reported by E6's `DetachedBuffers`, not here: it belongs to a caller, not to a transfer. By
+  reported by E6's `DetachedBuffers`, not here: it belongs to a caller, not to a transfer. Nor is
+  E6's index copy (its D8), at most 49,152 bytes, above the header read cap: it belongs to a
+  flight across its tries, not to a transfer. By
   construction the gauge never exceeds the bound, so it shows how much of the bound is in use, not
   a breach; T7.3's heap check is what ties the reservation to the heap. A `decision:` marker at
   the computation says both. RFC 3 §2.12's "bytes held" reads as a measurement, so its row

@@ -108,8 +108,8 @@ func goldenRig(t *testing.T, in goldenBlock) *rig {
 
 // Every version's fixtures: its block decodes through Get, whole and by each
 // chunk's range, to its chunks, and encoding its inputs gives its bytes and
-// ranges exactly; its header parses to its fields and re-encodes to its bytes
-// (RFC 4 §3.5: readers accept every version that may still be stored).
+// ranges exactly; each of its headers parses to its fields and re-encodes to
+// its bytes (RFC 4 §3.5: readers accept every version that may still be stored).
 func TestEveryGoldenFixtureDecodesAndReencodes(t *testing.T) {
 	dirs, err := filepath.Glob(filepath.Join("testdata", "v[0-9]*"))
 	if err != nil {
