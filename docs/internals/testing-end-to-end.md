@@ -175,8 +175,6 @@ on develop; the NFS calls go through libnfs, NFSv3 and v4.0, with `uid=` and `gi
 - Give the `second-user` cell a new home: `cmd/dfsctl/e2e_test.go` keeps the `e2e` tag.
 - Drop the `e2e` suite and its options from `test/suites.yaml`, and its steps and the
   `e2e/cross-protocol` skip from `.github/workflows/tests.yml`.
-- Delete `test/e2e/framework`'s `lock_helpers.go`, `netns.go` and `qcow2_fixture.go`, which
-  nothing calls, with the rest.
 - Update what describes the suite: [`testing.md`](testing.md), `CLAUDE.md`, `README.md`.
 
 **Total: about 48 to 70 h (6 to 9 days).**

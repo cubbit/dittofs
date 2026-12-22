@@ -94,10 +94,6 @@ test/harness/state/
 .pi/tasks/
 .pi/fusion/
 .agent-orphans/
-
-# Phase 13 DEDUP-03 (VER-03 gate) qcow2 fixture cache. Pinned base
-# image is downloaded on first nightly run; never committed.
-test/e2e/fixtures/qcow2/*.qcow2
 __pycache__/
 
 # dfsbench local run artifacts (never committed)

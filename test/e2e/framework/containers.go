@@ -261,15 +261,6 @@ func (lh *LocalstackHelper) CleanupBucket(ctx context.Context, bucketName string
 	}
 }
 
-// Cleanup removes all created buckets and their contents.
-func (lh *LocalstackHelper) Cleanup() {
-	lh.T.Helper()
-	ctx := context.Background()
-	for _, bucketName := range lh.Buckets {
-		lh.CleanupBucket(ctx, bucketName)
-	}
-}
-
 // CheckLocalstackAvailable checks if Localstack is available.
 func CheckLocalstackAvailable(t *testing.T) bool {
 	t.Helper()
@@ -291,26 +282,14 @@ func CheckLocalstackAvailable(t *testing.T) bool {
 	return true
 }
 
-// MinIO credentials used by the emulator and the DittoFS share that targets it.
-const (
-	minioAccessKey = "minioadmin"
-	minioSecretKey = "minioadmin"
-)
-
-// minioImage is the tag NewMinioHelper starts and CheckMinioAvailable probes.
-// Kept in one place so the guard checks exactly the image the helper will use.
-const minioImage = "minio/minio:RELEASE.2024-09-13T20-26-02Z"
-
 // imagePullTimeout bounds the registry probe in imageObtainable. It mirrors the
 // three-minute container wait the emulator helpers already allow, so a slow pull
 // that would have succeeded at container-start time is not refused here.
 const imagePullTimeout = 3 * time.Minute
 
 // imageObtainable reports whether the Docker daemon can supply image: already
-// present locally, or pullable from its registry. The emulator guards use it to
-// refuse an image they cannot actually start — NewMinioHelper turns a failed
-// container start into a hard test failure, so a guard that assumes Docker can
-// pull any tag converts "emulator unavailable" into a permanently red run.
+// present locally, or pullable from its registry. A guard that assumes Docker
+// can pull any tag converts "emulator unavailable" into a permanently red run.
 func imageObtainable(ctx context.Context, image string) bool {
 	provider, err := testcontainers.NewDockerProvider()
 	if err != nil {
@@ -329,129 +308,4 @@ func imageObtainable(ctx context.Context, image string) bool {
 	pullCtx, cancel := context.WithTimeout(ctx, imagePullTimeout)
 	defer cancel()
 	return provider.PullImage(pullCtx, image) == nil
-}
-
-// sharedMinioHelper is the MinIO container reused across the test run, mirroring
-// sharedLocalstackHelper.
-var sharedMinioHelper *LocalstackHelper
-
-// NewMinioHelper creates or returns a shared MinIO emulator helper. MinIO is a
-// distinct S3-compatible backend (vs Localstack) used to exercise the
-// custom-endpoint + auto-path-style preset path documented in
-// docs/CONFIGURATION.md. The returned helper reuses every LocalstackHelper
-// bucket/list/cleanup method.
-func NewMinioHelper(t *testing.T) *LocalstackHelper {
-	t.Helper()
-
-	if sharedMinioHelper != nil {
-		return sharedMinioHelper
-	}
-
-	ctx := context.Background()
-
-	// Honor an external MinIO when configured, like the Localstack path.
-	if endpoint := os.Getenv("MINIO_ENDPOINT"); endpoint != "" {
-		helper := &LocalstackHelper{
-			T:         t,
-			Endpoint:  endpoint,
-			Buckets:   make([]string, 0),
-			AccessKey: minioAccessKey,
-			SecretKey: minioSecretKey,
-		}
-		helper.createClient()
-		sharedMinioHelper = helper
-		return helper
-	}
-
-	req := testcontainers.ContainerRequest{
-		Image:        minioImage,
-		ExposedPorts: []string{"9000/tcp"},
-		Env: map[string]string{
-			"MINIO_ROOT_USER":     minioAccessKey,
-			"MINIO_ROOT_PASSWORD": minioSecretKey,
-		},
-		Cmd: []string{"server", "/data"},
-		WaitingFor: wait.ForAll(
-			wait.ForListeningPort("9000/tcp"),
-			wait.ForHTTP("/minio/health/live").WithPort("9000/tcp"),
-		).WithDeadline(3 * time.Minute),
-	}
-
-	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
-		ContainerRequest: req,
-		Started:          true,
-	})
-	if err != nil {
-		t.Fatalf("failed to start minio container: %v", err)
-	}
-
-	host, err := container.Host(ctx)
-	if err != nil {
-		_ = container.Terminate(ctx)
-		t.Fatalf("failed to get minio host: %v", err)
-	}
-
-	port, err := container.MappedPort(ctx, "9000")
-	if err != nil {
-		_ = container.Terminate(ctx)
-		t.Fatalf("failed to get minio port: %v", err)
-	}
-
-	helper := &LocalstackHelper{
-		T:         t,
-		Container: container,
-		Endpoint:  fmt.Sprintf("http://%s:%s", host, port.Port()),
-		Buckets:   make([]string, 0),
-		AccessKey: minioAccessKey,
-		SecretKey: minioSecretKey,
-	}
-	helper.createClient()
-	sharedMinioHelper = helper
-
-	return helper
-}
-
-// CheckMinioAvailable reports whether MinIO can be used: an external instance is
-// reachable, or the minio image the helper starts can actually be obtained. The
-// no-endpoint branch must establish that second fact rather than assume it — a
-// guard that returns true unconditionally there waves through the one case it
-// exists to catch, and NewMinioHelper's t.Fatalf on the failed pull turns an
-// unavailable emulator into a permanently red run instead of a skip.
-func CheckMinioAvailable(t *testing.T) bool {
-	t.Helper()
-
-	if endpoint := os.Getenv("MINIO_ENDPOINT"); endpoint != "" {
-		helper := &LocalstackHelper{
-			T:         t,
-			Endpoint:  endpoint,
-			Buckets:   make([]string, 0),
-			AccessKey: minioAccessKey,
-			SecretKey: minioSecretKey,
-		}
-		helper.createClient()
-
-		ctx := context.Background()
-		_, err := helper.Client.ListBuckets(ctx, &s3.ListBucketsInput{})
-		return err == nil
-	}
-
-	return imageObtainable(context.Background(), minioImage)
-}
-
-// CleanupSharedContainers terminates all shared test containers.
-// This should be called from TestMain after all tests complete.
-func CleanupSharedContainers() {
-	ctx := context.Background()
-
-	// Cleanup Localstack container
-	if sharedLocalstackHelper != nil && sharedLocalstackHelper.Container != nil {
-		_ = sharedLocalstackHelper.Container.Terminate(ctx)
-		sharedLocalstackHelper = nil
-	}
-
-	// Cleanup MinIO container
-	if sharedMinioHelper != nil && sharedMinioHelper.Container != nil {
-		_ = sharedMinioHelper.Container.Terminate(ctx)
-		sharedMinioHelper = nil
-	}
 }

@@ -12,9 +12,7 @@ import (
 
 // TestImageObtainable_RefusesAnUnpullableImage pins the property the emulator
 // guards exist for: an image Docker cannot supply must be refused, not assumed
-// available. The pre-fix CheckMinioAvailable returned true here without checking
-// anything, which is how an unpullable minio image reached NewMinioHelper's
-// t.Fatalf and reddened every E2E run.
+// available.
 func TestImageObtainable_RefusesAnUnpullableImage(t *testing.T) {
 	provider, err := testcontainers.NewDockerProvider()
 	if err != nil {

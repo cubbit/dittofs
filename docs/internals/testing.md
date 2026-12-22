@@ -1291,9 +1291,7 @@ skipping it. CI's e2e cells install `rpcbind`, and dt runs the tests as root.
 test/harness/bin/dt run e2e TestNLMAxisInterop
 ```
 
-The framework is in `test/e2e/framework/netns.go` and the tests in
-`test/e2e/nlm_axis_interop_test.go`. The single-host registration check, which can't take a real
-lock for the reason above, is `TestNLMSystemRpcbindRegistration` in `test/e2e/nlm_locking_test.go`.
+The driver script is `test/e2e/testdata/nlm/nlm_axis_interop.sh`.
 
 ## Command reference
 

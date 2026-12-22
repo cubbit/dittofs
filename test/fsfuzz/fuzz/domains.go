@@ -19,15 +19,6 @@ var Users = []WeightedChoice[string]{
 	{"alice", 35}, {"bob", 30}, {"carol", 20}, {"admin", 15},
 }
 
-// UserNames lists the users in their fixed order.
-func UserNames() []string {
-	out := make([]string, len(Users))
-	for i, u := range Users {
-		out[i] = u.V
-	}
-	return out
-}
-
 // Trustees an ACE, an owner or a group may name, with the weights of
 // DESIGN.md §8.1. Names are SDDL aliases where one exists.
 var Trustees = []WeightedChoice[string]{
