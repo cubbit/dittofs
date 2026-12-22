@@ -67,6 +67,7 @@ func Run(t *testing.T, open Opener) {
 		{"UserAPIFields", testUserAPIFields},
 		{"KrbLinkedSID", testKrbLinkedSID},
 		{"SpellingHolder", testSpellingHolder},
+		{"HeldIn", testHeldIn},
 		{"PrincipalUniqueness", testPrincipalUniqueness},
 		{"WellKnownUserRefused", testWellKnownUserRefused},
 		{"ReservedIDsRefused", testReservedIDsRefused},

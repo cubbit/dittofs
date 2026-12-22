@@ -882,14 +882,17 @@ func componentAllowed(rel string) bool {
 // the join credential the API hands identity, the keytab's names, the
 // keytab's setting key, which the API seals the keytab under, the NetBIOS
 // name's setting key, which the settings route refuses to change while joined,
-// and NewHashes and the NTLM setting it takes, the pure derivation of a new
-// password's hashes, which the password write seals.
+// NewHashes and the NTLM setting it takes, the pure derivation of a new
+// password's hashes, which the password write seals, and the ID source's
+// record and setting key, whose span the principal writes keep a local
+// principal's number out of.
 var onlyNames = map[string]func(name string) bool{
 	"pkg/metadata/kv":    func(n string) bool { return strings.HasPrefix(n, "Err") },
 	"pkg/transform/keys": func(n string) bool { return strings.HasPrefix(n, "Err") },
 	"pkg/identity": func(n string) bool {
 		return n == "JoinCredential" || n == "KeytabNames" || n == "KeytabName" || n == "KeytabSetting" ||
-			n == "NetBIOSNameSetting" || n == "NewHashes" || n == "NTLMSetting"
+			n == "NetBIOSNameSetting" || n == "NewHashes" || n == "NTLMSetting" ||
+			n == "IDSource" || n == "IDSourceSetting" || n == "DefaultIDSource"
 	},
 }
 

@@ -4,9 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/cubbit/dittofs/internal/identity/directory"
+	"github.com/cubbit/dittofs/internal/identity/idmap"
 	"github.com/cubbit/dittofs/pkg/identity"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/settings"
@@ -33,6 +36,10 @@ type Settings struct {
 	// is the default, derived at each Apply: the first realm of the
 	// keytab's current version in lower case, else localdomain.
 	NFS4Domain string `json:"nfs4_domain" class:"live"`
+	// IDSource is where a directory principal's uid and gid come from, and
+	// the sssd source's range, slices and pins. A change applies to the next
+	// mint and moves no existing ID.
+	IDSource identity.IDSource `json:"id_source" class:"live"`
 }
 
 // maxNFS4Domain is a DNS name's length in bytes, the longest domain
@@ -54,6 +61,7 @@ func defaultSettings() Settings {
 		NTLM:                true,
 		NetBIOSName:         "DITTOFS",
 		DirectoryStaleGrace: 15 * time.Minute,
+		IDSource:            identity.DefaultIDSource(),
 	}
 }
 
@@ -104,7 +112,10 @@ func DirectoryOf(snap *settings.Snapshot, node entity.NodeID) (*directory.Record
 // a put or a delete back to the default, is refused when the range's high end
 // is at or below the uid or the gid counter's high-water mark: the counters
 // never fall, so the next uid or gid, past the mark, would lie past the high
-// end, and every later create drawing one would fail. A write of
+// end, and every later create drawing one would fail. It is refused too when
+// it would leave a directory principal's uid or gid inside the current range
+// and outside the new one (checkOrphans). A write of id_range or id_source
+// runs the id_source rules that read another key (checkIDSource). A write of
 // netbios_name is refused when it equals the directory record's NetBIOS
 // domain, read tracked. A write of any other key passes unread, so a range
 // already used up never refuses one.
@@ -119,14 +130,17 @@ func DirectoryOf(snap *settings.Snapshot, node entity.NodeID) (*directory.Record
 // read its range at, conflicting with every setting change; worth it only if
 // such a race is ever seen outside a test.
 func checkSettings(tx entity.ControlPlaneTx, w settings.Write, s Settings) error {
-	if w.Key == KeyNetBIOSName {
+	switch w.Key {
+	case KeyNetBIOSName:
 		domain, _, err := settingString(tx, KeyNetBIOSDomain)
 		if err != nil {
 			return err
 		}
 		return checkNetBIOS(w, s.NetBIOSName, KeyNetBIOSDomain, domain)
-	}
-	if w.Key != "identity.id_range" {
+	case identity.IDSourceSetting:
+		return checkIDSource(tx, w, s)
+	case entity.IDRangeSetting:
+	default:
 		return nil
 	}
 	uid, gid, err := tx.IDHighWater()
@@ -142,6 +156,136 @@ func checkSettings(tx entity.ControlPlaneTx, w settings.Write, s Settings) error
 				"so no further %s could be drawn from it; set a high end above %d",
 				s.IDRange.Hi, m.kind, m.mark, m.kind, m.mark))
 		}
+	}
+	if err := checkOrphans(tx, w, s.IDRange); err != nil {
+		return err
+	}
+	return checkIDSource(tx, w, s)
+}
+
+// checkOrphans refuses a write of id_range, a put or a delete, that would
+// leave a directory principal's uid or gid inside the current range and
+// outside next, naming the principal: under sssd such a number outside the
+// span names its principal only inside the range. It reads the stored range
+// and the holders over each part of it next gives up, tracked, so a
+// principal given such a number concurrently makes the write retry.
+func checkOrphans(tx entity.ControlPlaneTx, w settings.Write, next entity.IDRange) error {
+	cur, err := storedIDRange(tx)
+	if err != nil {
+		return err
+	}
+	for _, part := range givenUp(cur, next) {
+		for _, scheme := range []entity.ProtocolScheme{entity.SchemeUID, entity.SchemeGID} {
+			for p, err := range tx.HeldIn(scheme, part.Lo, part.Hi) {
+				if err != nil {
+					return fmt.Errorf("identity: read the %s holders in [%d, %d]: %w", scheme, part.Lo, part.Hi, err)
+				}
+				name, n, dir, err := directoryHolder(tx, p, scheme)
+				if err != nil {
+					return err
+				}
+				if dir {
+					return w.Refuse(fmt.Sprintf("the directory principal %s holds %s %s, inside the current range [%d, %d] "+
+						"and outside [%d, %d], where it would name no one; keep the range covering it",
+						name, scheme, n, cur.Lo, cur.Hi, next.Lo, next.Hi))
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// storedIDRange is the stored id_range, read tracked, or the default where
+// no row sets it.
+func storedIDRange(tx entity.ControlPlaneTx) (entity.IDRange, error) {
+	row, found, err := tx.Setting(entity.SettingScope{Kind: entity.ScopeInstallation}, entity.IDRangeSetting)
+	if err != nil || !found {
+		return entity.DefaultIDRange, err
+	}
+	var r entity.IDRange
+	if err := json.Unmarshal(row.Value, &r); err != nil {
+		return r, fmt.Errorf("identity: read %s: %w", entity.IDRangeSetting, err)
+	}
+	return r, nil
+}
+
+// givenUp is the parts of cur outside next, below it and above it, each
+// with both ends included.
+func givenUp(cur, next entity.IDRange) []entity.IDRange {
+	var parts []entity.IDRange
+	if cur.Lo < next.Lo {
+		parts = append(parts, entity.IDRange{Lo: cur.Lo, Hi: min(cur.Hi, next.Lo-1)})
+	}
+	if cur.Hi > next.Hi {
+		parts = append(parts, entity.IDRange{Lo: max(cur.Lo, next.Hi+1), Hi: cur.Hi})
+	}
+	return parts
+}
+
+// directoryHolder is p's name, or its ID when it has none, and its number in
+// scheme, and whether it is a directory principal; read tracked.
+func directoryHolder(tx entity.ControlPlaneTx, p entity.Principal, scheme entity.ProtocolScheme) (name, n string, dir bool, err error) {
+	var ids entity.ProtocolIDs
+	if p.Kind == entity.PrincipalGroup {
+		g, _, err := tx.Group(p)
+		if err != nil {
+			return "", "", false, err
+		}
+		name, ids = g.Name, g.IDs
+	} else {
+		u, _, err := tx.User(p)
+		if err != nil {
+			return "", "", false, err
+		}
+		name, ids = u.Name, u.IDs
+	}
+	if name == "" {
+		name = p.ID.String()
+	}
+	for _, id := range ids {
+		switch id.Scheme {
+		case scheme:
+			n = id.Value
+		case entity.SchemeDir:
+			dir = true
+		}
+	}
+	return name, n, dir, nil
+}
+
+// checkIDSource refuses, under sssd, an id_range overlapping the span
+// [range_min, range_max), no directory record, or one of schema rfc2307,
+// whose directory has no domain SID to map. It runs on a write of id_source
+// and of id_range, which s holds both of, each read tracked by the section's
+// own check; the directory record's address and schema are read tracked
+// here, so a record removed or changed concurrently makes the write retry.
+// checkDirectory runs the same rule from the record's side.
+func checkIDSource(tx entity.ControlPlaneTx, w settings.Write, s Settings) error {
+	lo, hi, on := s.IDSource.Span()
+	if !on {
+		return nil
+	}
+	if r := s.IDRange; uint64(r.Lo) < hi && uint64(r.Hi) >= lo {
+		return w.Refuse(fmt.Sprintf("id_range [%d, %d] overlaps the sssd span [%d, %d) of id_source, "+
+			"so an allocated ID could land in a slice; keep the two apart", r.Lo, r.Hi, lo, hi))
+	}
+	if w.Key != identity.IDSourceSetting {
+		return nil
+	}
+	_, found, err := tx.Setting(entity.SettingScope{Kind: entity.ScopeInstallation}, KeyDirectoryAddress)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return w.Refuse("source sssd maps SIDs of the directory's domain, and no directory record is stored")
+	}
+	schema, found, err := settingString(tx, KeyDirectorySchema)
+	if err != nil {
+		return err
+	}
+	if found && schema == directory.SchemaRFC2307 {
+		return w.Refuse(fmt.Sprintf("source sssd maps SIDs, and %s is %s, whose directory has no domain SID",
+			KeyDirectorySchema, directory.SchemaRFC2307))
 	}
 	return nil
 }
@@ -175,10 +319,32 @@ const (
 	KeyNetBIOSDomain = "identity.directory.netbios_domain"
 )
 
-// checkDirectory is the directory section's write check: a write of the
-// record's NetBIOS domain reads identity.netbios_name in the write's
+// The directory record's keys identity.id_source's rules read.
+const (
+	KeyDirectoryAddress = DirectorySectionName + ".address"
+	KeyDirectorySchema  = DirectorySectionName + ".schema"
+)
+
+// checkDirectory is the directory section's write check: a write of any key
+// of the record reads identity.id_source tracked and, under sssd, refuses a
+// record of schema rfc2307, whose directory has no domain SID to map; a write
+// of the record's NetBIOS domain reads identity.netbios_name in the write's
 // transaction, tracked, and refuses a domain equal to it.
+//
+// decision: a delete of the record under sssd is not judged here, since no
+// write removes the record: its address is Required and Record.Validate
+// refuses an empty one, so the section's own check refuses a delete of it
+// before this runs, whatever id_source holds. Refuse a record left with no
+// address here if a section with no rows ever passes that check.
 func checkDirectory(tx entity.ControlPlaneTx, w settings.Write, r directory.Record) error {
+	src, err := storedIDSource(tx)
+	if err != nil {
+		return err
+	}
+	if src.Source == identity.SourceSSSD && r.Schema == directory.SchemaRFC2307 {
+		return w.Refuse(fmt.Sprintf("schema %s has no domain SID, and %s is sssd, which maps SIDs",
+			directory.SchemaRFC2307, identity.IDSourceSetting))
+	}
 	if w.Key != KeyNetBIOSDomain {
 		return nil
 	}
@@ -203,6 +369,20 @@ func checkNetBIOS(w settings.Write, value, other, otherValue string) error {
 	}
 	return w.Refuse(fmt.Sprintf("%q is %s %q, ASCII letters folded; the installation's NetBIOS name "+
 		"and the directory's NetBIOS domain must differ", value, other, otherValue))
+}
+
+// storedIDSource is the stored id_source, read tracked, or the default where
+// no row sets it.
+func storedIDSource(tx entity.ControlPlaneTx) (identity.IDSource, error) {
+	row, found, err := tx.Setting(entity.SettingScope{Kind: entity.ScopeInstallation}, identity.IDSourceSetting)
+	if err != nil || !found {
+		return identity.DefaultIDSource(), err
+	}
+	var src identity.IDSource
+	if err := json.Unmarshal(row.Value, &src); err != nil {
+		return src, fmt.Errorf("identity: read %s: %w", identity.IDSourceSetting, err)
+	}
+	return src, nil
 }
 
 // settingString is the string the installation's row of key holds, read
@@ -241,7 +421,54 @@ func (s Settings) Validate() error {
 	if err := validNFS4Domain(s.NFS4Domain); err != nil {
 		return fmt.Errorf("nfs4_domain: %w", err)
 	}
+	if err := validIDSource(s.IDSource); err != nil {
+		return fmt.Errorf("id_source: %w", err)
+	}
 	return nil
+}
+
+// paramsOf is the formula's parameters s states.
+func paramsOf(s identity.IDSource) idmap.Params {
+	return idmap.Params{Range: idmap.Range{Min: s.RangeMin, Max: s.RangeMax, Size: s.RangeSize},
+		Helpers: s.Helpers, Domains: s.Domains, DefaultDomain: s.DefaultDomain, Pins: s.Slices}
+}
+
+// validIDSource is every rule of id_source that reads no other key, each
+// error opening with the field it names and a colon: a source other than
+// attributes or sssd; a domain that is not a domain SID or is listed twice;
+// what Params.Valid refuses; a pin whose key is not a slice key under
+// range_size and helpers, or names a domain a non-empty domains does not
+// list; and what PinConflict refuses, two pins on one slice among it. Each
+// holds whatever the source, since the fields are kept under attributes.
+func validIDSource(s identity.IDSource) error {
+	if s.Source != identity.SourceAttributes && s.Source != identity.SourceSSSD {
+		return fmt.Errorf("source: %q is neither %s nor %s", s.Source, identity.SourceAttributes, identity.SourceSSSD)
+	}
+	for i, d := range s.Domains {
+		switch {
+		case !idmap.CanonicalSID(d):
+			return fmt.Errorf("domains: %q is not a domain SID, S-1-5-21- and three sub-authorities", d)
+		case slices.Contains(s.Domains[:i], d):
+			return fmt.Errorf("domains: %s is listed twice", d)
+		}
+	}
+	p := paramsOf(s)
+	if err := p.Valid(); err != nil {
+		return err
+	}
+	// Valid first: ParseKey divides by range_size.
+	for _, key := range slices.Sorted(maps.Keys(s.Slices)) {
+		k, ok := idmap.ParseKey(key, s.RangeSize, s.Helpers)
+		switch {
+		case !ok:
+			return fmt.Errorf("slices: %q is not a slice key: a domain SID, or one followed by k * range_size for k from 1 to %d", key, s.Helpers)
+		case len(s.Domains) > 0 && !slices.Contains(s.Domains, k.Domain):
+			return fmt.Errorf("slices: the pin of %s names %s, which domains does not list", key, k.Domain)
+		}
+	}
+	// Two pins on one slice are each in the other's cluster, which
+	// PinConflict refuses.
+	return idmap.PinConflict(p)
 }
 
 // validNFS4Domain refuses a set domain longer than 253 bytes or holding a

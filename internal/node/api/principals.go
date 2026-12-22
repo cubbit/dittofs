@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/cubbit/dittofs/internal/node/api/auth"
+	"github.com/cubbit/dittofs/pkg/identity"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
@@ -31,6 +33,55 @@ func idRange(tx entity.ControlPlaneTx) (entity.IDRange, error) {
 		return r, &componentError{field: s.Key, detail: "the stored value is not an ID range", err: vfserr.ErrCorrupt}
 	}
 	return r, nil
+}
+
+// idSource is the installation's identity.id_source, read tracked in tx, so
+// a write judged against its span retries when the setting changes; the
+// default, attributes, where no row sets it.
+//
+// ponytail: decoded as JSON here, as idRange is, rather than through the
+// settings table. Read it through the table once the node hands it in.
+func idSource(tx entity.ControlPlaneTx) (identity.IDSource, error) {
+	s, ok, err := tx.Setting(entity.SettingScope{Kind: entity.ScopeInstallation}, identity.IDSourceSetting)
+	if err != nil || !ok {
+		return identity.DefaultIDSource(), err
+	}
+	var src identity.IDSource
+	if err := json.Unmarshal(s.Value, &src); err != nil {
+		return src, &componentError{field: s.Key, detail: "the stored value is not an ID source", err: vfserr.ErrCorrupt}
+	}
+	return src, nil
+}
+
+// refuseLocalInSpan refuses, 400 under spec.uid or spec.gid, a create or an
+// edit that moves a local principal's uid or gid into the sssd span
+// [range_min, range_max), where a client may map the number to another user
+// and none maps it to this one; was is the spellings the principal held, nil
+// on a create. A number it already holds is kept, and a directory
+// principal's number is not judged here. identity.id_source is read only
+// when a number moves.
+func refuseLocalInSpan(tx entity.ControlPlaneTx, was, ids entity.ProtocolIDs) error {
+	if _, dir := spelling(ids, entity.SchemeDir); dir {
+		return nil
+	}
+	for _, f := range []struct {
+		scheme entity.ProtocolScheme
+		field  string
+	}{{entity.SchemeUID, "spec.uid"}, {entity.SchemeGID, "spec.gid"}} {
+		n, held := numberOf(ids, f.scheme), numberOf(was, f.scheme)
+		if n == nil || held != nil && *held == *n {
+			continue
+		}
+		src, err := idSource(tx)
+		if err != nil {
+			return err
+		}
+		if lo, hi, on := src.Span(); on && lo <= uint64(*n) && uint64(*n) < hi {
+			return &fieldError{field: f.field, detail: fmt.Sprintf("%d lies in the sssd span [%d, %d) of %s, "+
+				"where a client may map it to another user; give a number outside it", *n, lo, hi, identity.IDSourceSetting)}
+		}
+	}
+	return nil
 }
 
 // nameField is err with the store's refusal of a user's or group's name
