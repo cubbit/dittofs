@@ -21,6 +21,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
 
@@ -561,9 +562,15 @@ func (r *Runner) resolveStep(round uint64, dir, side string, n int, s Step, tree
 	}
 	if p, ok := a["path"]; ok {
 		req.Path = abs(p)
+		if !utf8.ValidString(req.Path) {
+			req.PathRaw = []byte(req.Path)
+		}
 	}
 	if p, ok := a["path2"]; ok {
 		req.Path2 = abs(p)
+		if !utf8.ValidString(req.Path2) {
+			req.Path2Raw = []byte(req.Path2)
+		}
 	}
 	if t, ok := a["target"]; ok {
 		if t == "" || len(t) > maxSymlinkTarget {
@@ -646,6 +653,10 @@ func (r *Runner) resolveStep(round uint64, dir, side string, n int, s Step, tree
 		req.Flags, err = flagsOf(a["flags"], xattrFlagNames)
 	case "flock":
 		req.Flags, err = flagsOf(a["how"], flockNames)
+	case "access":
+		var m int
+		m, err = flagsOf(a["mode"], accessNames)
+		req.Mode = uint32(m)
 	case "setsparse":
 		req.On = a["on"] == "true"
 	case "mkfiles":
@@ -1231,7 +1242,7 @@ func (r *Runner) removeTree(side, path string) bool {
 		}
 		if ls.Out != nil {
 			for _, e := range ls.Out.Dir {
-				r.removeTree(side, filepath.Join(path, e.Name))
+				r.removeTree(side, filepath.Join(path, entName(e)))
 			}
 		}
 		if r.call("admin", &Request{Side: side, Op: "rmdir", Path: path}).Errno == 0 {
@@ -1277,9 +1288,10 @@ func (r *Runner) sweep(round uint64, dir string, cmp *comparer, res *Result) {
 			continue
 		}
 		for _, e := range sr.Ref.Out.Dir {
-			p := e.Name
+			name := entName(e)
+			p := name
 			if rel != "." {
-				p = rel + "/" + e.Name
+				p = rel + "/" + name
 			}
 			// The wide directory's fillers are empty files the listing
 			// above already compares by name and type, even if a rename
@@ -1298,11 +1310,17 @@ func (r *Runner) sweep(round uint64, dir string, cmp *comparer, res *Result) {
 				)
 			}
 			if e.Type == "file" {
-				steps = append(steps,
-					Step{User: "admin", Op: "open", Args: map[string]string{"path": p, "flags": "O_RDONLY", "mode": "0000"}, Out: "admin.sweep"},
-					Step{User: "admin", Op: "pread", Args: map[string]string{"slot": "admin.sweep", "off": "0", "len": "16777216+16777216"}},
-					Step{User: "admin", Op: "close", Args: map[string]string{"slot": "admin.sweep"}},
-				)
+				fileSteps := []Step{
+					{User: "admin", Op: "open", Args: map[string]string{"path": p, "flags": "O_RDONLY", "mode": "0000"}, Out: "admin.sweep"},
+					{User: "admin", Op: "pread", Args: map[string]string{"slot": "admin.sweep", "off": "0", "len": "16777216+16777216"}},
+				}
+				if res.Plan != nil && res.Plan.Proto == "nfs" && res.Plan.Gen >= 9 {
+					fileSteps = append(fileSteps, Step{User: "admin", Op: "pread", Args: map[string]string{
+						"slot": "admin.sweep", "off": "16777216+16777216", "len": "16777216",
+					}})
+				}
+				fileSteps = append(fileSteps, Step{User: "admin", Op: "close", Args: map[string]string{"slot": "admin.sweep"}})
+				steps = append(steps, fileSteps...)
 			}
 			for _, s := range steps {
 				if !pr.Can(s.Op) {
@@ -1350,7 +1368,8 @@ func (r *Runner) effectiveOptions(opts map[string]string) map[string]string {
 // unchanging are the operations that change nothing a later step sees. lseek
 // is not one: it moves the slot's offset, which a later write uses.
 var unchanging = map[string]bool{
-	"pread": true, "readdir": true, "readlink": true, "statfs": true, "stat": true, "lstat": true, "fstat": true,
+	"pread": true, "readdir": true, "readdirplus": true, "getdents": true, "readlink": true,
+	"statfs": true, "pathconf": true, "access": true, "stat": true, "lstat": true, "fstat": true,
 	"getdosattr": true, "getbtime": true, "getxattr": true, "listxattr": true, "getacl": true,
 	"testlock": true,
 }

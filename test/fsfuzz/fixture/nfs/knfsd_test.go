@@ -542,6 +542,14 @@ func TestMountOptionsDrawOverFixedSet(t *testing.T) {
 	}
 }
 
+// A drawn rdirplus=no renders nordirplus on an NFSv3 mount.
+func TestMountOptionsRdirplusNo(t *testing.T) {
+	o := MountOptions("3", "", map[string]string{"rdirplus": "no"})
+	if !strings.Contains(","+o+",", ",nordirplus,") {
+		t.Errorf("missing nordirplus in %s", o)
+	}
+}
+
 // Only a missing base version refuses an NFS fixture start; a missing v4
 // minor leaves its flags out and lets v4 epochs be not run.
 func TestNFSDStartFlags(t *testing.T) {

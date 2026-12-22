@@ -2,6 +2,8 @@
 
 package fuzz
 
+import "unicode/utf8"
+
 // Request is one system call for a worker, already resolved: paths are
 // absolute, sizes evaluated, descriptors marshalled.
 type Request struct {
@@ -10,6 +12,12 @@ type Request struct {
 	Op    string `json:"op"`
 	Path  string `json:"path,omitempty"`
 	Path2 string `json:"path2,omitempty"`
+	// PathRaw, Path2Raw and TargetRaw carry paths whose bytes are not valid
+	// UTF-8 across the JSON worker protocol; the plain fields hold the same
+	// value when it is valid UTF-8.
+	PathRaw   []byte `json:"path_raw,omitempty"`
+	Path2Raw  []byte `json:"path2_raw,omitempty"`
+	TargetRaw []byte `json:"target_raw,omitempty"`
 	// Target is a symlink's target, relative to the link's directory.
 	Target string `json:"target,omitempty"`
 	// NoBlock opens without waiting for a FIFO's peer, then restores the
@@ -64,14 +72,16 @@ type Reply struct {
 // Output is what an operation observed. Which fields are set depends on the
 // operation.
 type Output struct {
-	N      int64    `json:"n,omitempty"`
-	Hash   string   `json:"hash,omitempty"`   // SHA-256 of bytes read
-	Blocks []string `json:"blocks,omitempty"` // per-64KiB hashes, to locate a difference
-	Stat   *StatOut `json:"stat,omitempty"`
-	Dir    []DirEnt `json:"dir,omitempty"`
-	Bytes  []byte   `json:"bytes,omitempty"` // xattr value, descriptor, DOS attributes
-	Names  []string `json:"names,omitempty"`
-	Lock   *LockOut `json:"lock,omitempty"`
+	N       int64    `json:"n,omitempty"`
+	Hash    string   `json:"hash,omitempty"`   // SHA-256 of bytes read
+	Blocks  []string `json:"blocks,omitempty"` // per-64KiB hashes, to locate a difference
+	Stat    *StatOut `json:"stat,omitempty"`
+	Dir     []DirEnt `json:"dir,omitempty"`
+	Bytes   []byte   `json:"bytes,omitempty"` // xattr value, descriptor, DOS attributes
+	Names   []string `json:"names,omitempty"`
+	Lock    *LockOut `json:"lock,omitempty"`
+	Namelen int64    `json:"namelen,omitempty"`
+	Eof     bool     `json:"eof,omitempty"`
 }
 
 // StatOut is statx's answer.
@@ -90,10 +100,31 @@ type StatOut struct {
 	Blocks   int64  `json:"blocks"`
 }
 
-// DirEnt is one listing entry.
+// DirEnt is one listing entry. Raw carries non-UTF-8 name bytes, while Name
+// stays a valid JSON string for the common case.
 type DirEnt struct {
-	Name string `json:"name"`
-	Type string `json:"type"`
+	Name string   `json:"name"`
+	Type string   `json:"type"`
+	Raw  []byte   `json:"raw,omitempty"`
+	Stat *StatOut `json:"stat,omitempty"`
+}
+
+// entName returns the entry's raw name bytes as a Go string.
+func entName(e DirEnt) string {
+	if len(e.Raw) > 0 {
+		return string(e.Raw)
+	}
+	return e.Name
+}
+
+func makeDirEnt(name, typ string) DirEnt {
+	e := DirEnt{Type: typ}
+	if utf8.ValidString(name) {
+		e.Name = name
+	} else {
+		e.Raw = []byte(name)
+	}
+	return e
 }
 
 // LockOut is F_OFD_GETLK's answer.

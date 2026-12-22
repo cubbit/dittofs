@@ -94,13 +94,16 @@ the fixture's state (`/var/tmp/fsfuzz`, or `/var/tmp/fsfuzz-nfs` for `--proto nf
 unless `--state`; its parent must already exist, and be owned by root or by you). `run --junit FILE` also writes one
 JUnit test case per round, which is how `dt` reports each round (DESIGN.md §12.3).
 
-Generator 9, the default, adds NFSv4.2 (`vers=4.2` drawn per epoch) and draws the
-v4.2-only operations (`fallocate`, xattrs, `ficlone_range`) only under it. Generator 8
-adds the server-side `squash` modes (`none`, `root`, `all`) and limits `squash=all` rounds
-to `open`/`sticky` roots; generator 7 added the NFS client options (`retrans`, `actimeo`,
-`acreg`, `acdir`), generator 6 the NFS version (`vers=4.0` or `4.1` drawn per epoch, `3`
-stays the default and the required `--vers 3` fixture base), and generator 5 `symlink`,
-`readlink` and `mknod` to the NFS plans
+Generator 9, the default, adds NFSv4.2 (`vers=4.2` drawn per epoch), draws the v4.2-only
+operations (`fallocate`, xattrs, `ficlone_range`) only under it, widens the NFS domains
+(large offsets, sparse tree files, non-UTF-8 and multi-byte names, a directory case variant
+and a 5000-entry wide directory), and adds `access`, `pathconf`, `readdirplus`, `opendir`
+and `getdents` plus the `rdirplus` mount option. Generator 8 adds the server-side `squash`
+modes (`none`, `root`, `all`) and limits `squash=all` rounds to `open`/`sticky` roots;
+generator 7 added the NFS client options (`retrans`, `actimeo`, `acreg`, `acdir`), generator
+6 the NFS version (`vers=4.0` or `4.1` drawn per epoch, `3` stays the default and the
+required `--vers 3` fixture base), and generator 5 `symlink`, `readlink` and `mknod` to the
+NFS plans
 (generator 4 did the same for SMB, gated on its mount options). Generator 2 and later also
 draw the client's mount options from the round's seed — generator 3 adds an older SMB dialect
 (`vers=2.1`, `3.0` or `3.02`; `3.1.1` stays the default), and generator 4 the

@@ -639,7 +639,14 @@ v4.2 round that draws the ALLOCATE modes (0 or ZERO_RANGE), a successful
 divergence; that is §9.1's round-ending rule. Tree setup fsyncs each file's content before
 setting its fixed time, adding one fsync per non-empty tree file to every round. Because the client may disable an operation on
 the mount after a NOTSUPP, an epoch's later rounds can answer differently from a single
-replayed round.
+replayed round. Version 9 also widens the NFS value domains: its points add `2^31`, `2^32`
+and `off.max` (2^63−1, offset-like arguments paired with `-1` so no sum overflows); NFS tree
+files may start with a leading hole (`off=`); the pool adds a directory case variant `D0`,
+non-UTF-8 names `X8` (0xE9) and `XFF`, the decomposed `ENFD`, and the 255-byte multi-byte
+`L255M`; the wide directory may hold 5000 entries; the steps add `access`, `pathconf`,
+`readdirplus`, `opendir` and `getdents`; and the mount option `rdirplus` (`yes` default,
+`no` renders `nordirplus`). SMB plans are unchanged from version 8, and the nightly stays on
+`--gen 5` until a timing run fits.
 
 ### 5.2 Shape
 
@@ -776,6 +783,10 @@ later steps can still reach what moved:
 - awkward but legal on both: `a b` (space), `é` (NFC), `É` (case of a non-ASCII letter),
   `.hidden`;
 - long: a 255-byte name (`l` repeated);
+- NFS generator 9 adds: a directory case variant `D0`, raw-byte names `X8` (0xE9) and `XFF`
+  (0xFF), the decomposed `ENFD` (`e` plus U+0301), and a 255-byte multi-byte name `L255M`
+  (127 `é` and `a`); their plan tokens stay ASCII and `ExpandPath` builds the bytes, carried
+  across the worker protocol as raw bytes;
 - the wide directory `w`, with `w/e0`, `w/e1` and `w/new`; its filler entries
   `x0000`, `x0001`, … reserve the `x` plus four digits shape for §9.1's sweep,
   so a plan naming one, whatever its case, is refused.
@@ -792,7 +803,8 @@ probability 0.05 any write length; its content is a §6.6 pattern, written as st
 the tree's `k`-th object, so no two objects and no plan step share bytes.
 
 **The wide directory** holds `fill` entries `x0000`, `x0001`, … that no step names: 0 with
-probability 0.6, 128 with 0.2, 600 with 0.15, 1500 with 0.05. They exist so a listing spans
+probability 0.6, 128 with 0.2, 600 with 0.15, 1500 with 0.05; NFS generator 9 adds 5000 with
+low weight. They exist so a listing spans
 several `QUERY_DIRECTORY` responses, and a creation, removal or rename among them is followed by
 a listing that has to resume correctly. With `fill=0` the directory exists with probability
 0.3, empty.
@@ -832,7 +844,11 @@ the generator version was released; the fixture runs DittoFS with default sizes 
 change of a default is a new generator version (§5.1), so a plan never silently tests a
 boundary that has moved.
 
-**Offsets** use every point, so a file can reach 32 MiB, written sparsely. **Lengths** of
+NFS generator 9 adds points `2^31`, `2^32` and `off.max` (2^63−1); `off.max` is offset-only
+and may pair only with `-1`, and `EvalSize` rejects overflow. NFS generator 9 tree files may
+also draw a leading hole with `# tree file ... off=<size>`, and `pread` may straddle the hole
+boundary. **Offsets** use every point, so a file can reach 32 MiB (or, on NFS gen 9, 63-bit
+offsets), written sparsely. **Lengths** of
 `pread`, `pwrite`, `write`, `copy_file_range` and `fallocate` use only points up to `block`
 (and sums up to 16 MiB), and points above 4 MiB are drawn with weight 0.1 of the others, so a
 round writes at most a few tens of MiB on each side. The journal's segment size (256 MiB) is
@@ -1011,7 +1027,12 @@ opens it inside the same compound, so it takes a path.
 | `readlink(path)` | §6.3; SMB only under `mfsymlinks=yes`, NFS from gen 5 | the target bytes, exact |
 | `mknod(path, mode, type)` | §6.3, §6.5, §6.10; SMB only under `sfu=yes`, NFS from gen 5 | — |
 | `readdir(path)` | §6.3 (`opendir` + `getdents64` to the end) | the sorted list of (name, type) without `.` and `..` (§9.4) |
+| `readdirplus(path)` | NFS gen 9: listing plus `lstat` of each entry (READDIRPLUS) | names, types and §9.4 attributes |
+| `opendir(path)` | NFS gen 9: opens a directory handle slot | — |
+| `getdents(slot, len)` | NFS gen 9: one `getdents64` batch of a directory handle | accumulated per slot; at EOF duplicate names diverge, stable names must match, changed names are notes |
 | `statfs(path)` | §6.3 (`statfs`, `FileFsFullSizeInformation`) | — (sizes and free space are each server's own) |
+| `pathconf(path)` | NFS gen 9: `statfs`'s `f_namelen` (PATHCONF) | exact |
+| `access(path, mode)` | NFS gen 9: `faccessat` with `F_OK`/`R_OK`/`W_OK`/`X_OK` | errno |
 
 **What a rename's names are.** The source is, with probability 0.25, a directory above a file an
 earlier step opened — a directory with an open handle below it, which Windows and Samba refuse
@@ -1334,6 +1355,9 @@ to one errno and be invisible here (§14).
 | DOS attributes | exact, every bit of §6.9 |
 | security descriptor | parsed, then compared field by field: owner, group, DACL present/null, each ACE in order (type, flags, mask, trustee), SACL likewise; control flags `SE_DACL_PROTECTED`, `SE_DACL_AUTO_INHERITED`, `SE_SACL_PROTECTED`, `SE_SACL_AUTO_INHERITED` only (`SE_SELF_RELATIVE` and the "defaulted" flags are not compared) |
 | lock query | type, start, length |
+| pathconf | `f_namelen`, exact |
+| readdirplus | names, types, and each entry's §9.4 attributes |
+| getdents | per slot at EOF: no duplicate names, stable names present and equal, names changed mid-listing are notes |
 
 **Trustees in descriptors are normalised to §6.2's names**, through the domain SID the fixture
 learnt. A SID that is neither a domain SID nor a well-known one — a server's own local SID,

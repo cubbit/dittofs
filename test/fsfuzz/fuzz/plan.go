@@ -79,6 +79,11 @@ var opList = []OpSpec{
 	{Name: "rename", Params: []param{{"path", kPath}, {"path2", kPath}, {"flags", kEnum}}},
 	{Name: "link", Params: []param{{"path", kPath}, {"path2", kPath}}},
 	{Name: "readdir", Params: []param{{"path", kPath}}},
+	{Name: "readdirplus", Params: []param{{"path", kPath}}},
+	{Name: "access", Params: []param{{"path", kPath}, {"mode", kEnum}}},
+	{Name: "pathconf", Params: []param{{"path", kPath}}},
+	{Name: "opendir", Params: []param{{"path", kPath}}, Opens: true},
+	{Name: "getdents", Params: []param{{"slot", kSlot}, {"len", kSize}}, Handle: true},
 	{Name: "statfs", Params: []param{{"path", kPath}}},
 	// mkfiles is the tree setup's: it creates count filler entries of the
 	// wide directory, FillName(from) onwards, and is never drawn.

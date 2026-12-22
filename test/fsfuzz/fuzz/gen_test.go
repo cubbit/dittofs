@@ -535,3 +535,24 @@ func TestGeneratorV8IsFrozen(t *testing.T) {
 		}
 	}
 }
+
+// Test N of generator 9 is fixed: its widened NFS tables are frozen with it.
+func TestGeneratorV9IsFrozen(t *testing.T) {
+	want := map[string]string{
+		"smb": "f9aead1d9bb48e41ffe9994db66164ef59ade75e931d00ea37cd96eb8449c4a2",
+		"nfs": "52077d7c43fdadc8ed75243133ad817442eaeeb66732640a3649ee8da1bda779",
+	}
+	for proto, pin := range want {
+		h := sha256.New()
+		for round := uint64(1); round <= 2000; round++ {
+			p, err := Generate(proto, 9, round)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.Write([]byte(p.Format()))
+		}
+		if got := hex.EncodeToString(h.Sum(nil)); got != pin {
+			t.Errorf("%s generator 9 changed: hash %s, pinned %s", proto, got, pin)
+		}
+	}
+}

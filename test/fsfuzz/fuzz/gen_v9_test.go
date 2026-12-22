@@ -1,0 +1,320 @@
+//go:build linux
+
+package fuzz
+
+import (
+	"bytes"
+	"encoding/json"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"golang.org/x/sys/unix"
+)
+
+// Generator 9 widens NFS domains and adds the NFS-only steps, deterministically.
+func TestGeneratorV9DrawsWidenedNFS(t *testing.T) {
+	ops := map[string]bool{}
+	names := map[string]bool{}
+	opts := map[string]bool{}
+	var points = map[string]bool{}
+	sawOff, sawFill, sawRdirNo := false, false, false
+	for round := uint64(1); round <= 20000; round++ {
+		p, err := Generate("nfs", 9, round)
+		if err != nil {
+			t.Fatalf("round %d: %v", round, err)
+		}
+		if round <= 200 {
+			q, err := Generate("nfs", 9, round)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p.Format() != q.Format() {
+				t.Fatalf("round %d: a rerun drew a different plan", round)
+			}
+		}
+		for k, v := range p.MountOptions {
+			opts[k+"="+v] = true
+			if k == "rdirplus" && v == "no" {
+				sawRdirNo = true
+			}
+		}
+		for _, o := range p.Tree {
+			if o.Off != "" && o.Off != "0" {
+				sawOff = true
+			}
+			if o.Path == WideDir && o.Fill == 5000 {
+				sawFill = true
+			}
+			for _, part := range strings.Split(o.Path, "/") {
+				names[part] = true
+			}
+			if o.Len != "" {
+				for _, term := range SizeTerms(o.Len) {
+					points[strings.TrimLeft(term, "+")] = true
+				}
+			}
+		}
+		for _, s := range p.Steps {
+			ops[s.Op] = true
+			for _, k := range []string{"path", "path2", "target"} {
+				if v := s.Args[k]; v != "" {
+					for _, part := range strings.Split(v, "/") {
+						names[part] = true
+					}
+				}
+			}
+			for _, k := range []string{"off", "off2", "len"} {
+				if v := s.Args[k]; v != "" {
+					for _, term := range SizeTerms(v) {
+						points[strings.TrimLeft(term, "+")] = true
+					}
+				}
+			}
+		}
+		if _, err := ParsePlan(strings.NewReader(p.Format())); err != nil {
+			t.Fatalf("round %d: parse: %v\n%s", round, err, p.Format())
+		}
+	}
+	for _, op := range []string{"access", "pathconf", "readdirplus", "opendir", "getdents"} {
+		if !ops[op] {
+			t.Errorf("20000 rounds never drew %s", op)
+		}
+	}
+	for _, n := range []string{"D0", "X8", "XFF", "ENFD", "L255M"} {
+		if !names[n] {
+			t.Errorf("20000 rounds never drew pool name %s", n)
+		}
+	}
+	for _, p := range []string{"2^31", "2^32", "off.max"} {
+		if !points[p] {
+			t.Errorf("20000 rounds never drew point %s", p)
+		}
+	}
+	if !sawOff {
+		t.Error("20000 rounds never drew a sparse tree file")
+	}
+	if !sawFill {
+		t.Error("20000 rounds never drew a 5000-entry wide directory")
+	}
+	if !sawRdirNo {
+		t.Error("20000 rounds never drew rdirplus=no")
+	}
+	_ = opts
+}
+
+func TestGeneratorV9KeepsSMBV8Steps(t *testing.T) {
+	for round := uint64(1); round <= 5000; round++ {
+		p8, err := Generate("smb", 8, round)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p9, err := Generate("smb", 9, round)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stepsText(p8) != stepsText(p9) {
+			t.Fatalf("round %d: SMB gen 9 steps differ from gen 8:\n%s\n---\n%s", round, stepsText(p8), stepsText(p9))
+		}
+		if !sameMountOptions(p8.MountOptions, p9.MountOptions) {
+			t.Fatalf("round %d: SMB gen 9 options differ: %v vs %v", round, p8.MountOptions, p9.MountOptions)
+		}
+	}
+}
+
+func sameMountOptions(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if b[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
+func TestEvalSizeRejectsOverflow(t *testing.T) {
+	for _, expr := range []string{"off.max+1", "off.max+4096", "2^63-1+1"} {
+		if v, err := EvalSize(expr); err == nil {
+			t.Errorf("%s = %d, want overflow error", expr, v)
+		}
+	}
+	if v, err := EvalSize("off.max"); err != nil || v != int64(^uint64(0)>>1) {
+		t.Errorf("off.max = %d, %v", v, err)
+	}
+	if v, err := EvalSize("off.max-1"); err != nil || v != int64(^uint64(0)>>1)-1 {
+		t.Errorf("off.max-1 = %d, %v", v, err)
+	}
+}
+
+func TestExpandPathV9Tokens(t *testing.T) {
+	if got := ExpandPath("X8"); got != string([]byte{0xe9}) {
+		t.Errorf("X8 = %q", got)
+	}
+	if got := ExpandPath("XFF"); got != string([]byte{0xff}) {
+		t.Errorf("XFF = %q", got)
+	}
+	if got := ExpandPath("ENFD"); got != "e\u0301" {
+		t.Errorf("ENFD = %q", got)
+	}
+	if got := ExpandPath("L255M"); len(got) != 255 || !strings.ContainsRune(got, 'é') {
+		t.Errorf("L255M = len %d, valid? %q", len(got), got)
+	}
+}
+
+func TestParseGatesV9Ops(t *testing.T) {
+	base := "# fsfuzz plan proto=nfs gen=9 round=1 root=open\n"
+	for _, step := range []string{
+		"01 alice access f0 mode=R_OK",
+		"01 alice pathconf d0",
+		"01 alice readdirplus d0",
+		"01 alice opendir d0 -> alice.h0",
+		"01 alice getdents alice.h0 len=512",
+	} {
+		if _, err := ParsePlan(strings.NewReader(base + step + "\n")); err != nil {
+			t.Errorf("gen 9 NFS refused %q: %v", step, err)
+		}
+		if _, err := ParsePlan(strings.NewReader("# fsfuzz plan proto=nfs gen=8 round=1 root=open\n" + step + "\n")); err == nil {
+			t.Errorf("gen 8 NFS accepted %q", step)
+		}
+		if _, err := ParsePlan(strings.NewReader("# fsfuzz plan gen=9 round=1 root=open\n" + step + "\n")); err == nil {
+			t.Errorf("SMB accepted %q", step)
+		}
+	}
+}
+
+func TestNFSRdirplusMountOption(t *testing.T) {
+	got := strings.Join(MergeMountOptions([]string{"vers=3"}, nfsProtocol.MountEdits(map[string]string{"rdirplus": "no"})), ",")
+	if !strings.Contains(got, "nordirplus") || strings.Contains(got, ",rdirplus") {
+		t.Fatalf("rdirplus=no renders %q, want nordirplus", got)
+	}
+	ok := "# fsfuzz plan proto=nfs gen=9 round=1 root=open mount-options=rdirplus=no\n"
+	if _, err := ParsePlan(strings.NewReader(ok)); err != nil {
+		t.Errorf("gen 9 rdirplus=no refused: %v", err)
+	}
+	old := "# fsfuzz plan proto=nfs gen=8 round=1 root=open mount-options=rdirplus=no\n"
+	if _, err := ParsePlan(strings.NewReader(old)); err == nil {
+		t.Error("gen 8 accepted rdirplus=no")
+	}
+	v4 := "# fsfuzz plan proto=nfs gen=9 round=1 root=open mount-options=vers=4.1,rdirplus=no\n"
+	if _, err := ParsePlan(strings.NewReader(v4)); err == nil {
+		t.Error("rdirplus=no accepted with vers=4.1")
+	}
+}
+
+func runLocalWorker(t *testing.T, reqs []Request) []Reply {
+	t.Helper()
+	var in bytes.Buffer
+	enc := json.NewEncoder(&in)
+	for i := range reqs {
+		if err := enc.Encode(&reqs[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out bytes.Buffer
+	if err := RunWorker(WorkerConfig{User: "alice", Auth: "local"}, &in, &out); err != nil {
+		t.Fatal(err)
+	}
+	var reps []Reply
+	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+		var r Reply
+		if err := json.Unmarshal([]byte(line), &r); err != nil {
+			t.Fatal(err)
+		}
+		reps = append(reps, r)
+	}
+	if len(reps) != len(reqs) {
+		t.Fatalf("%d replies for %d requests", len(reps), len(reqs))
+	}
+	return reps
+}
+
+func TestWorkerV9OpsLocal(t *testing.T) {
+	dir := t.TempDir()
+	f := filepath.Join(dir, "f0")
+	if fd, err := unix.Open(f, unix.O_CREAT|unix.O_WRONLY|unix.O_CLOEXEC, 0o644); err == nil {
+		_ = unix.Close(fd)
+	}
+	reqs := []Request{
+		{Step: 1, Op: "access", Path: f, Mode: unix.R_OK | unix.W_OK},
+		{Step: 2, Op: "pathconf", Path: dir},
+		{Step: 3, Op: "opendir", Path: dir, Slot2: "ref:alice.h0"},
+		{Step: 4, Op: "getdents", Slot: "ref:alice.h0", Len: 4096},
+		{Step: 5, Op: "getdents", Slot: "ref:alice.h0", Len: 4096},
+		{Step: 6, Op: "close", Slot: "ref:alice.h0"},
+		{Step: 7, Op: "readdirplus", Path: dir},
+	}
+	reps := runLocalWorker(t, reqs)
+	for i, want := range []int{0, 0, 0, 0, 0, 0, 0} {
+		if reps[i].Errno != want {
+			t.Errorf("step %d: errno %s, want %s", i+1, errName(reps[i].Errno), errName(want))
+		}
+	}
+	if reps[1].Out == nil || reps[1].Out.Namelen == 0 {
+		t.Errorf("pathconf namelen: %+v", reps[1].Out)
+	}
+	if reps[3].Out == nil || len(reps[3].Out.Dir) == 0 || reps[3].Out.Eof {
+		t.Errorf("first getdents: %+v", reps[3].Out)
+	}
+	if reps[4].Out == nil || !reps[4].Out.Eof {
+		t.Errorf("second getdents at EOF: %+v", reps[4].Out)
+	}
+	if reps[6].Out == nil || len(reps[6].Out.Dir) == 0 || reps[6].Out.Dir[0].Stat == nil {
+		t.Errorf("readdirplus: %+v", reps[6].Out)
+	}
+}
+
+func TestWorkerNonUTF8NameRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	name := string([]byte{0xe9})
+	path := filepath.Join(dir, name)
+	reqs := []Request{
+		{Step: 1, Op: "open", Path: path, PathRaw: []byte(path), Flags: unix.O_CREAT | unix.O_WRONLY, Mode: 0o644, Slot2: "ref:alice.h0"},
+		{Step: 2, Op: "close", Slot: "ref:alice.h0"},
+		{Step: 3, Op: "readdir", Path: dir},
+	}
+	reps := runLocalWorker(t, reqs)
+	if reps[0].Errno != 0 || reps[2].Errno != 0 {
+		t.Fatalf("errnos %v %v", reps[0].Errno, reps[2].Errno)
+	}
+	found := false
+	for _, e := range reps[2].Out.Dir {
+		if entName(e) == name {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("raw name missing from %+v", reps[2].Out.Dir)
+	}
+}
+
+func mustJSONLine(t *testing.T, v any) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	if err := enc.Encode(v); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+func runLocalWorkerLines(t *testing.T, data []byte) []Reply {
+	t.Helper()
+	var out bytes.Buffer
+	if err := RunWorker(WorkerConfig{User: "admin", Auth: "local"}, bytes.NewReader(data), &out); err != nil {
+		t.Fatal(err)
+	}
+	var reps []Reply
+	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		var r Reply
+		if err := json.Unmarshal([]byte(line), &r); err != nil {
+			t.Fatal(err)
+		}
+		reps = append(reps, r)
+	}
+	return reps
+}
