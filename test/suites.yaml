@@ -1254,8 +1254,8 @@ suites:
         # at generator 6: 800 rounds passed in a 10m0s cell (~9m12s block;
         # same-set median 0.416 s, p90 1.455 s; 76 remounts, median 0.059 s)
         # with 0 diverged and 0 not run; vers coverage was 3: 616, 4.0: 110,
-        # 4.1: 74, all passed. About 23% of rounds draw v4 at this mix; v3
-        # stays the base and majority. Re-size n from dt history if the cell
+        # 4.1: 74, all passed. In this sample 184 of 800 rounds (23%) drew v4;
+        # v3 stays the base and majority. Re-size n from dt history if the cell
         # time approaches the budget; a climbing not-run count points to a v4
         # mount or kernel problem. The random start and --stop match the samba
         # control, and the timeout covers a block plus stability replays.
@@ -1281,13 +1281,14 @@ suites:
         # with the size:dir and other observed divergences accepted by a local
         # known file had 200-round cells of 11m32s, 11m43s and 12m2s
         # (3.12-3.29 s a round, ~5% spread), inside the 10-15 minute budget.
-        # The generator 6 block is untimed at v4 on DittoFS: a trial ran 131
-        # rounds at vers 3 (127 passed, 3 known, 1 diverged, 0 not run) before
-        # stopping on the untriaged lstat:mtime:advanced/unchanged signature,
-        # so v4 round cost is unknown. A v4 mount failure is graded not run
-        # (DESIGN §5.1), and one not-run round with no divergence grades the
-        # whole cell not run (exit 75). Watch the not-run count and re-size
-        # from dt history if the plan mix shifts or the cell nears the budget.
+        # The generator 6 block is untimed at v4 on DittoFS: two trials
+        # stopped after 8 and 131 rounds at vers 3 (127 passed, 3 known, 1
+        # diverged, 0 not run in the longer) on the untriaged
+        # lstat:mtime:advanced/unchanged signature, so no v4 round has run
+        # and v4 cost is unknown. A v4 mount failure is graded not run (DESIGN
+        # §5.1), and one not-run round with no divergence grades the whole cell
+        # not run (exit 75). Watch the not-run count and re-size from dt history
+        # if the plan mix shifts or the cell nears the budget.
         # --stop ends the block at the first untriaged divergence; the observed
         # directory-size and flock divergences are handled by the
         # comparer and known-nfs.yaml. The namespaced client gives the reference
@@ -1331,9 +1332,10 @@ suites:
           - /var/tmp/fsfuzz-bin fixture down --proto nfs
         needs: [linux, root, knfsd, nfs-client, rpcbind]
         blocking: false
-        # The generator 5 hosted-measured block is ~11.5-12 min; 30m covers
-        # it with headroom for a slower hosted round or a divergence's
-        # stability replays.
+        # The generator 5 hosted-measured block is ~11.5-12 min; the generator
+        # 6 v3 trial measured same-set median 1.121 s, p90 8.379 s over 131
+        # rounds (6m35s cell). 30m covers slower hosted rounds, a mount retry
+        # or a divergence's stability replays.
         timeout: { test: 30m, cell: 35m }
 
   # Each platform's own client mounts the fixture's share over SMB, and the workloads run over the

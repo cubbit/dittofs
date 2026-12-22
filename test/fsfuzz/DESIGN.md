@@ -1665,8 +1665,8 @@ a recovery remount (`serverino` loss or a `ResetDut` in cleanup), which is not s
 from the round time.
 
 To measure the remount cost, run epoch-aligned rounds on `--dut ref` under SMB
-`--auth ntlm`, SMB `--auth krb5` and NFSv3; one generator that changes options (generator 8 at
-the time of writing; the measurement below used generator 5) already yields
+`--auth ntlm`, SMB `--auth krb5` and NFSv3; one generator that changes options (generator 7,
+which draws no squash remounts; the measurement below used generator 5) already yields
 both classes of round. Aim for at least ten option-set changes (a quarter of epochs keep
 the fixed set, so that is roughly 120-150 rounds; 300 rounds is a cautious target for a
 steadier p90). The difference between a first-after-change round and a same-set round
@@ -1709,7 +1709,8 @@ An issue opened for a divergence the fuzzer found carries:
 
 - the report's **summary line** (§11.4): round, generator version, commit, profile,
   authentication, kernel;
-- the **minimised plan** (`minimized.plan`), pasted whole.
+- the **minimised plan** (`minimized.plan`) when minimisation completed, otherwise the
+  original plan (`original.plan`), pasted whole.
 
 The plan is the reproducer. It is self-contained — the tree, the round root and every step
 with its arguments are in it — and runs with `fsfuzz run --plan` on any fixture with the
