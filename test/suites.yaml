@@ -1249,14 +1249,16 @@ suites:
         # decision: 800 rounds. Six hosted nightly samples of the 50-round
         # generator 5 block measured 0.52-1.05 s a round, with ~11 s of probes
         # and ~0.3 s for fixture up; 800 at the slowest figure is ~14.2 min
-        # with probes, inside the 10-15 minute nightly budget. A hosted
-        # nightly trial at generator 6 passed 800 rounds in a 10m0s cell
-        # (~9m12s block; same-set median 0.416 s, p90 1.455 s; 76 remounts,
-        # median 0.059 s) with 0 diverged and 0 not run; vers coverage was
-        # 3: 616, 4.0: 110, 4.1: 74, all passed. Re-size n from dt history if
-        # the cell time approaches the budget or the not-run count climbs. The
-        # random start and --stop match the samba control, and the timeout
-        # covers a block plus stability replays.
+        # with probes, inside the 10-15 minute nightly budget. The generator
+        # 5 estimate is superseded here by a hosted nightly trial on 2026-12-22
+        # at generator 6: 800 rounds passed in a 10m0s cell (~9m12s block;
+        # same-set median 0.416 s, p90 1.455 s; 76 remounts, median 0.059 s)
+        # with 0 diverged and 0 not run; vers coverage was 3: 616, 4.0: 110,
+        # 4.1: 74, all passed. About 23% of rounds draw v4 at this mix; v3
+        # stays the base and majority. Re-size n from dt history if the cell
+        # time approaches the budget; a climbing not-run count points to a v4
+        # mount or kernel problem. The random start and --stop match the samba
+        # control, and the timeout covers a block plus stability replays.
         # decision: the matrix value is the base version, and generator 6
         # draws NFS 4.0/4.1 from the plan on a v3 base (generator 9 also draws
         # 4.2); generator 6 refuses a 4.x base, so the matrix stays ["3"] while
@@ -1279,11 +1281,13 @@ suites:
         # with the size:dir and other observed divergences accepted by a local
         # known file had 200-round cells of 11m32s, 11m43s and 12m2s
         # (3.12-3.29 s a round, ~5% spread), inside the 10-15 minute budget.
-        # The generator 6 block is untimed on DittoFS; v4 rounds may cost
-        # differently. A v4 mount failure is graded not run (DESIGN §5.1), and
-        # one not-run round with no divergence grades the whole cell not run
-        # (exit 75). Watch the not-run count and re-size from dt history if the
-        # plan mix shifts or the cell nears the budget.
+        # The generator 6 block is untimed at v4 on DittoFS: a trial ran 131
+        # rounds at vers 3 (127 passed, 3 known, 1 diverged, 0 not run) before
+        # stopping on the untriaged lstat:mtime:advanced/unchanged signature,
+        # so v4 round cost is unknown. A v4 mount failure is graded not run
+        # (DESIGN §5.1), and one not-run round with no divergence grades the
+        # whole cell not run (exit 75). Watch the not-run count and re-size
+        # from dt history if the plan mix shifts or the cell nears the budget.
         # --stop ends the block at the first untriaged divergence; the observed
         # directory-size and flock divergences are handled by the
         # comparer and known-nfs.yaml. The namespaced client gives the reference
@@ -1295,11 +1299,11 @@ suites:
         # decision: the reference knfsd mounts its nfsd filesystem again inside
         # the client's network namespace, so it exports and listens there
         # rather than on the host's stack.
-        # decision: starts non-blocking; the observed v3 divergences are
-        # recorded in the comparer and known-nfs.yaml, and new ones are triaged
-        # per §12.4. Make it blocking after a few nightlies have run it green.
-        # The explicit --known path makes a missing file fail instead of
-        # loading empty.
+        # decision: starts non-blocking; the observed divergences are recorded
+        # in the comparer and known-nfs.yaml, and new ones are triaged as they
+        # appear with the report's original.plan (DESIGN §12.4). Make it
+        # blocking after a few nightlies have run it green. The explicit
+        # --known path makes a missing file fail instead of loading empty.
         # A timed-out run receives SIGINT when dt runs as a user, which
         # fsfuzz's signal handler uses to tear down the NFS fixture in this
         # namespace before exiting; when dt runs as root it is killed and the
