@@ -2,17 +2,26 @@ package idmap
 
 import (
 	"errors"
+	"math"
 	"strconv"
 	"strings"
 )
 
-// SSSD's values: the hash seed, the secondary slices mapped per domain
-// (ldap_idmap_helper_table_size), and the highest range_max, since SSSD reads
-// ldap_idmap_range_min and ldap_idmap_range_max as signed ints.
+// SSSD's values: the hash seed, its default range_size, and the highest
+// range_max, since SSSD reads ldap_idmap_range_min and ldap_idmap_range_max as
+// signed ints.
 const (
-	sssdSeed           = 0xdeadbeef
-	maxSecondarySlices = 10
-	maxRangeMax        = 1<<31 - 1
+	sssdSeed             = 0xdeadbeef
+	sssdDefaultRangeSize = 200_000
+	maxRangeMax          = 1<<31 - 1
+)
+
+// DefaultHelpers is SSSD's default ldap_idmap_helper_table_size, the secondary
+// slices a client places per domain. maxHelpers is enough secondary slices at
+// SSSD's default range_size to cover every 32-bit RID.
+const (
+	DefaultHelpers = 10
+	maxHelpers     = math.MaxUint32 / sssdDefaultRangeSize
 )
 
 // A domain SID SSSD maps: "S-1-5-21-" and exactly three sub-authorities.
@@ -48,7 +57,8 @@ func (r Range) Slices() uint64 { return (r.Max - r.Min) / r.Size }
 // Contains reports whether Min <= n < Max.
 func (r Range) Contains(n uint32) bool { return r.Min <= uint64(n) && uint64(n) < r.Max }
 
-// Key is a slice key: Domain alone (First 0, the primary) or Domain-First (k = 1..10).
+// Key is a slice key: Domain alone (First 0, the primary) or Domain-First
+// (k = 1 to helpers).
 type Key struct {
 	Domain string
 	First  uint64
@@ -63,16 +73,18 @@ func (k Key) String() string {
 	return k.Domain + "-" + strconv.FormatUint(k.First, 10)
 }
 
-// KeyOf is the key of RID rid in domain; false when k = rid/Size is above 10.
+// KeyOf is the key of RID rid in domain; false when k = rid/size is above helpers.
+// size and helpers are from Params that pass Valid, so size is not 0 and
+// helpers * size is at most 2^32 - 1, as Range.Slices assumes a Valid range.
 //
-// decision: a RID past 10 secondary slices gets no key, although SSSD's
-// get_range makes a slice for it on demand. Which slice that is depends on the
-// order the client met such RIDs, which no server can reproduce, so callers
-// allocate an ID and never fall back to another key. Overturned if SSSD makes
-// those slices independent of request order.
-func KeyOf(domain string, rid uint32, size uint64) (Key, bool) {
+// decision: a RID past the helpers secondary slices gets no key, although
+// SSSD's get_range makes a slice for it on demand. Which slice that is depends
+// on the order the client met such RIDs, which no server can reproduce, so
+// callers allocate an ID and never fall back to another key. Overturned if SSSD
+// makes those slices independent of request order.
+func KeyOf(domain string, rid uint32, size, helpers uint64) (Key, bool) {
 	k := uint64(rid) / size
-	if k > maxSecondarySlices {
+	if k > helpers {
 		return Key{}, false
 	}
 	return Key{Domain: domain, First: k * size}, true
