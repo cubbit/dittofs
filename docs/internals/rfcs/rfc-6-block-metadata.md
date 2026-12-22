@@ -2746,34 +2746,35 @@ type Budget struct {
 
 // Blocks is block metadata's view, satisfied here, one per namespace: every
 // call reads and writes only that namespace's partition (§2.6). Its first
-// block is RFC 9 §8's view of block records; RFC 9's per-namespace calls on
-// NS‖ns records (Lease, State, RecordRecheck, RecordNonce) are RFC 16 §4.2's,
-// and Settle, which moves retired blocks to deleted through BR (RFC 9 §3.7),
-// is listed here. Retirement and resurrection are not calls: they happen inside
-// count changes (§7.1). The value types the methods name are declared with
-// block metadata's contract (RFC 9 §8's view types and RFC 16's entity values).
-// The calls after Settle are block metadata's own, outside GC's view.
+// block is RFC 9 §8's composite view of block records: its per-namespace calls
+// on NS‖ns records (Lease, State, RecordRecheck, RecordNonce, Settle) use the
+// keys RFC 16 §4.2 defines, and Settle moves retired blocks to deleted through
+// BR (RFC 9 §3.7). Retirement and resurrection are not calls: they happen
+// inside count changes (§7.1). The value types the methods
+// name are declared with block metadata's contract (RFC 9 §8's view types and
+// RFC 16's entity values). The calls after Settle are block metadata's own,
+// outside GC's view.
 type Blocks interface {
-    MarkDue(ctx context.Context, part Partition) iter.Seq2[MarkResult, error]
-    Marked(ctx context.Context, part Partition) iter.Seq2[MarkedBlock, error]
-    MarkGone(ctx context.Context, names []BlockName) error
-    Prune(ctx context.Context, part Partition) error
-    CompactionCandidates(ctx context.Context, part Partition) iter.Seq2[Candidate, error]
-    LiveChunks(ctx context.Context, b BlockName) iter.Seq2[ChunkLoc, error]
-    Intend(ctx context.Context, intents []Intent) error
-    Relocate(ctx context.Context, srcs []BlockName, dst NewBlock) error
-    Abandon(ctx context.Context, names []BlockName) error
-    AbandonSuperseded(ctx context.Context, part Partition) error
-    Names(ctx context.Context, after BlockName) iter.Seq2[NameState, error]
-    RetireUnrecorded(ctx context.Context, names []BlockName) []error
-    Audit(ctx context.Context, part Partition) iter.Seq2[Mismatch, error]
-    Recount(ctx context.Context, h ChunkHash) error
-    SetHold(ctx context.Context, on bool) error
-    Lease(ctx context.Context, part Partition, on bool) (epoch uint64, held bool, err error)
-    State(ctx context.Context) (NamespaceState, error)
-    RecordRecheck(ctx context.Context, r RecheckRecord) error
-    RecordNonce(ctx context.Context, n NonceRecord) error
-    Settle(ctx context.Context) error
+    MarkDue(ctx context.Context, part Partition) iter.Seq2[MarkResult, error] // RFC 9 §3.1, §3.5, §7.5
+    Marked(ctx context.Context, part Partition) iter.Seq2[MarkedBlock, error] // RFC 9 §3.1–§3.2
+    MarkGone(ctx context.Context, names []BlockName) error                    // RFC 9 §3.1 step 4
+    Prune(ctx context.Context, part Partition) error                          // RFC 9 §3.1 step 5
+    CompactionCandidates(ctx context.Context, part Partition) iter.Seq2[Candidate, error] // RFC 9 §4.4
+    LiveChunks(ctx context.Context, b BlockName) iter.Seq2[ChunkLoc, error]  // RFC 9 §4.5
+    Intend(ctx context.Context, intents []Intent) error                      // RFC 9 §3.4, §4.2
+    Relocate(ctx context.Context, srcs []BlockName, dst NewBlock) error      // RFC 9 §4.2
+    Abandon(ctx context.Context, names []BlockName) error                    // RFC 9 §3.4, §7.6
+    AbandonSuperseded(ctx context.Context, part Partition) error             // RFC 9 §3.4, §5.2
+    Names(ctx context.Context, after BlockName) iter.Seq2[NameState, error]  // RFC 9 §5.2
+    RetireUnrecorded(ctx context.Context, names []BlockName) []error         // RFC 9 §5.4
+    Audit(ctx context.Context, part Partition) iter.Seq2[Mismatch, error]    // RFC 9 §6
+    Recount(ctx context.Context, h ChunkHash) error                          // RFC 9 §6.2
+    SetHold(ctx context.Context, on bool) error                              // RFC 9 §6.4
+    Lease(ctx context.Context, part Partition, on bool) (epoch uint64, held bool, err error) // RFC 9 §7.3
+    State(ctx context.Context) (NamespaceState, error)                       // RFC 9 §7.3, §7.5
+    RecordRecheck(ctx context.Context, r RecheckRecord) error                // RFC 9 §7.5
+    RecordNonce(ctx context.Context, n NonceRecord) error                    // RFC 9 §7.5
+    Settle(ctx context.Context) error                                        // RFC 9 §3.7
 
     // Block metadata's own calls, outside GC's view.
     Holders(ctx context.Context, h ChunkHash) iter.Seq2[Holder, error]         // reverse index prefix
