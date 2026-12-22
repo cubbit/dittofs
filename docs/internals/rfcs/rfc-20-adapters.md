@@ -2003,8 +2003,12 @@ const (
 )
 
 // Exchanges holds exchanges in progress, keyed by the protocol's handle for
-// one — an SMB session ID, an RPCSEC_GSS context handle — each bounded by the
-// handshake deadline (§6.4) and the connection-state pool.
+// one: an SMB session ID, an RPCSEC_GSS context handle. The protocol sets how
+// many it holds and how long one waits for its next leg (SMB: RFC 22 §4.1;
+// NFS holds none, RFC 21 §10), and what they hold is charged as RFC 24 §4.4 says. Over
+// SMB each connection has its own Exchanges, so a leg on another connection
+// finds none, and closes it with the connection. The handshake deadline (§6.4)
+// bounds the connection apart from them.
 type Exchanges struct{ /* … */ }
 
 func (x *Exchanges) Step(ctx context.Context, key Key, newMech func() Mechanism, in []byte) (out []byte, done *Context, err error)
@@ -2019,9 +2023,9 @@ func Identity(c *Context, addr netip.Addr) (vfs.Identity, error)
 | Piece | Where | NFS | SMB | Why there |
 | --- | --- | --- | --- | --- |
 | Kerberos mechanism: AP-REQ through `Service.SignIn`, AP-REP, subkey | `gss` | `RPCSEC_GSS` `INIT` / `CONTINUE_INIT` | inside SPNEGO in `SESSION_SETUP` | wire format, no secret |
-| NTLM mechanism: challenge, then `Service.SignIn` | `gss` | — | inside SPNEGO | wire format, no secret |
+| NTLM mechanism: challenge, then `Service.SignIn` | `gss` | — | inside SPNEGO, or bare | wire format, no secret |
 | SPNEGO, which composes the two | `gss` | — | `SESSION_SETUP` | wire format, no secret |
-| `Exchanges`: multi-leg state, deadline, cleanup | `gss` | keyed by GSS context handle | keyed by session ID | one exchange machine for both |
+| `Exchanges`: multi-leg state, deadline, cleanup | `gss` | keyed by GSS context handle | one per connection, keyed by session ID | one exchange machine for both |
 | RFC 4121 per-message tokens (MIC and wrap) | `gss.Context`, called from NFS's `Security` stage (§5.5) | `krb5i`, `krb5p` and the verifier | `MIC`, inside SPNEGO for the mechanism-list MIC over Kerberos; its own keys from `Keys.Session` | RFC 4121, the Kerberos mechanism's |
 | `Identity`, expiry | `gss` | the RPC `Router` stage | the SMB `Router` stage | the one place either protocol builds one from a context |
 | `Identity` from an `AUTH_SYS` or `AUTH_NONE` credential | NFS adapter, `nfs/protocol`: a pure function the RPC `Router` stage calls | yes | — | only NFS has the flavour, and it proves nothing for `gss` to hold |
@@ -2077,7 +2081,7 @@ handler builds an `Identity` or a `Call` of its own, NFSv4's included.
 > will. Withdraw it only if RFC 18 §3.8 widens.
 
 **The `Call` is built beside the `Identity`, never inside it.** Every service
-method takes a `vfs.Call`
+method but `SignIn`, `ServerNames` and `Spell` takes a `vfs.Call`
 ([RFC 17 §3.0](rfc-17-vfs.md#3.0%20Value%20types)), and the same `Router`
 stage builds it, as `r.Call`, once per request: the `Identity` above, and what
 the request's session gives: `Session` and

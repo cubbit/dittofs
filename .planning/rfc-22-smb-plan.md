@@ -910,13 +910,16 @@ against `memory.New`'s `SignIn` (RFC 20 §4.4): codec and vector rows run from S
 RFC sections: RFC 20 §4.4 (the package, its pieces table for SMB, its tests); RFC 18 §3.3's,
 §3.5's and §3.6's wire halves (an AP-REQ passed to `SignIn` with the client's address, the NTLM
 messages' bytes kept for the MIC, anonymous and guest set up as anonymous); RFC 22 §4.1's
-CHALLENGE (plan gap 15).
+null and guest classification,
+CHALLENGE, mechanism list and bare NTLMSSP.
 
-- T4.1 `Exchanges`: multi-leg state keyed by the protocol's handle, bounded by the handshake
-  deadline and charged to the connection-state pool, cleaned up on close or deadline.
+- T4.1 `Exchanges`: multi-leg state keyed by the protocol's handle, one per SMB connection, with
+  the count and the wait for a next leg the protocol gives, cleaned up on close or timeout.
 - T4.2 NTLM: `NEGOTIATE` and `CHALLENGE` answered in the adapter, the CHALLENGE's AV pairs
   `MsvAvNbComputerName` (`identity.netbios_name`, #4058's A2), `MsvAvNbDomainName`,
-  `MsvAvDnsComputerName` and `MsvAvDnsDomainName` read through the service (plan gap 15), and
+  `MsvAvDnsComputerName` and `MsvAvDnsDomainName` read through the service's `ServerNames`
+  (RFC 17 §3.1), which this subtask adds in place of
+  `Server.ComputerName`, and
   `MsvAvTimestamp`, without which a client sends no MIC (MS-NLMP 3.1.5.1.2); `AUTHENTICATE`
   decoded into `NTLMAuthenticate` with the three messages' bytes as sent; NTLMv1 and LM refused;
   the session key from `SignIn`'s `Keys`.
@@ -940,7 +943,8 @@ CHALLENGE (plan gap 15).
   a test that rewrites a Kerberos-first list to NTLM alone and is refused.
 - T4.5 `Identity`: from a context, `Secret` or `Ticket` with the protection the protocol sets per
   request, expiry from the evidence; every `SignIn` error the logon failure, never a guest session;
-  the anonymous and guest path with proof `None` and no key (plan gap 17).
+  the null and guest classification (RFC 22 §4.1) with proof
+  `None` and no key (plan gap 17).
 - T4.6 `gsstest`: initiators for each mechanism, and RFC 20 §4.4's mechanism tests (Kerberos
   without a KDC, NTLM against `memory.New`'s `SignIn`, SPNEGO with fallback and the MIC), in
   process; the SMB handshake over loopback is T5.8's.
@@ -961,11 +965,11 @@ client rows; Appendix G's `SESSION_SETUP` and `LOGOFF`; RFC 20 §3.2's cleanup p
 - T5.2 The session registry: sessions over channels, named by node, node epoch and session ID, IDs
   counted from 1 per process; each session's cleanup completed before a reconnect of it is served;
   `Disconnect` at a session's last channel.
-- T5.3 `SESSION_SETUP`: SPNEGO through `Exchanges` keyed by session ID, `SignIn` (outside the
+- T5.3 `SESSION_SETUP`: SPNEGO through its connection's `Exchanges` keyed by session ID, `SignIn` (outside the
   one-call rule, amendment A5), the session's keys derived, the final response signed, the
   identity of §16.1, `Established`; the `Call` every request of the session carries sets
   `OpenFilesKeepNames` and leaves `PrivilegeOnEveryCall` unset (RFC 17 §3.0, RFC 22 §16.1), with a
-  test that an SMB request's `Call` has the first and not the second; null and guest sessions anonymous, keyless and exempt from
+  test that an SMB request's `Call` has the first and not the second; null and guest sessions (RFC 22 §4.1) anonymous, keyless and exempt from
   signing (plan gap 17); a failed credential fails.
 - T5.4 The client record: `Connect` at a client's first authenticated setup on the node, its
   `ClientInfo` with `ClientIsMachine` set and `Recovery` reconnect (RFC 22 §4.4, §16.4),
@@ -1520,7 +1524,8 @@ settled keeps its number, with what settled it.
     and domain names, which #4058's A2 takes from the host and the directory record's realm;
     neither `vfs.Principals` nor `settings.SMB` carries any of them (#4058's O3). Proposed for the
     RFC pull request: RFC 22 §4.1 names the AV pairs, and a read-only `vfs.Principals` call returns
-    the names, rather than an `adapters.smb` key that duplicates identity's setting. Epic 4.
+    the names, rather than an `adapters.smb` key that duplicates identity's setting. Settled by
+    RFC 22 §4.1 and `ServerNames` (RFC 17 §3.1). Epic 4.
 16. **lsarpc's legacy and newest opnums** (RFC 22 §5.2, Appendix G): `OpenPolicy` (6),
     `LookupSids` (15) and `OpenPolicy3` (130), which `smbcacls`, `rpcclient` and the Security
     tab of Windows 10 and 11 Explorer call. Either §5.2 lists them and T6.5 serves them, or the
@@ -1639,7 +1644,7 @@ settled keeps its number, with what settled it.
     (T5.6).
 33. **`Exchanges`' key** (RFC 20 §4.4's `Exchanges`). SMB keys an exchange in
     progress by session ID alone, which is predictable. Proposed for the RFC pull request: key it
-    by the connection too. Epic 4.
+    by the connection too. Settled by RFC 20 §4.4: one `Exchanges` per connection. Epic 4.
 34. **An all-zero `ClientGuid`** (RFC 22 §4.4). Settled by RFC 22 §4.4: it is served, and each of
     its authenticated sessions joins a record of its own, so its opens get no lease, oplock,
     durable or persistent handle. Epic 5 (T5.4), with T9.2, T10.1 and T10.4.
