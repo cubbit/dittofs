@@ -74,7 +74,9 @@ esac
 # No device, filesystem or mount option is recorded: the speed group's inputs are built in memory
 # before the timer starts and nothing it measures touches a device. The corpus group reads files,
 # but its figures are counts of the bytes read, untimed, which no device changes. Withdraw that
-# exemption if a timed carver benchmark ever reads a file.
+# exemption if a timed carver benchmark ever reads a file. The ratio checker reads the cpu and simd
+# lines and refuses a run whose lines differ from RFC 2 §10.5's reference box, so a change to how
+# either line is written changes that record too.
 # Any command that fails fails the script, so a run never stands on a partial record. The block
 # runs as a command of its own: set -e has no effect on the left side of ||.
 (
