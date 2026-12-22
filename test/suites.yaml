@@ -1287,11 +1287,12 @@ suites:
         # The generator 6 block is untimed at v4 on DittoFS: two trials
         # stopped after 8 and 131 rounds at vers 3 (127 passed, 3 known, 1
         # diverged, 0 not run in the longer) on the unstable
-        # lstat:mtime:advanced/unchanged signature (#8718; both at ac=yes), so no v4
-        # round has run and v4 cost is unknown; until #8718 is fixed or accepted,
-        # most nights will likely stop before a v4 epoch. A v4 mount failure is graded
-        # not run (DESIGN §5.1), and one not-run round with no divergence grades
-        # the whole cell not run (exit 75). Watch the not-run count and the
+        # lstat:mtime:advanced/unchanged signature (#8718; both at ac=yes), so
+        # no v4 round has run and v4 cost is unknown; until #8718 is fixed or
+        # accepted, a night may stop before a v4 epoch and is unlikely to
+        # finish its 200 rounds. A v4 mount failure is graded not run (DESIGN
+        # §5.1), and one not-run round with no divergence grades the whole cell
+        # not run (exit 75). Watch the not-run count and the
         # vers rows for "never drawn"; re-size from dt history if the plan mix
         # shifts or the cell nears the budget.
         # --stop ends the block at the first untriaged divergence; the observed
