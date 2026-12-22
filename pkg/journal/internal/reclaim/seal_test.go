@@ -195,8 +195,12 @@ func TestSealer_ZeroScopeSkipsAPinnedSegment(t *testing.T) {
 	if _, err := p.f.core.Repack(t.Context(), copySegCap, reclaim.Scope{}); err != nil {
 		t.Fatalf("Repack after the pin released: %v", err)
 	}
-	if st, err := p.f.set.State(seg); err == nil && st == segment.Active {
-		t.Fatalf("segment %d is still Active after the pin released, want it sealed or retired", seg)
+	if st, err := p.f.set.State(seg); err == nil {
+		if st == segment.Active {
+			t.Fatalf("segment %d is still Active after the pin released, want it sealed or retired", seg)
+		}
+	} else if !errors.Is(err, segment.ErrNotInSet) {
+		t.Fatalf("segment %d after the pin released: state error %v, want a sealed state or %v", seg, err, segment.ErrNotInSet)
 	}
 }
 
