@@ -2,10 +2,15 @@ package segment_test
 
 import (
 	"errors"
+	"runtime"
+	"sync"
 	"testing"
+	"time"
+	"unsafe"
 
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
+	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 )
 
@@ -63,7 +68,7 @@ func appendEntriesSegments(t *testing.T, e rollEnv, size int, seen func(i, segs,
 // TestRollKeepsTheCatalogEntriesCapacity checks that a roll empties the
 // stream's catalog entries but keeps their capacity when the segment held
 // no more records than its bound: segments of 4 KiB writes after the first
-// complete every record without growing the slice, which their completions
+// reserve every record without growing the slice, which their reservations
 // would otherwise regrow from nothing under the append lock, once per
 // segment. It catches a roll that drops the slice.
 func TestRollKeepsTheCatalogEntriesCapacity(t *testing.T) {
@@ -91,10 +96,10 @@ func TestRollKeepsTheCatalogEntriesCapacity(t *testing.T) {
 
 // TestRollDropsTheCatalogEntriesPastTheBound checks that a roll out of a
 // segment holding more records than the bound, cap >> 12, drops the entries'
-// array rather than keeping it: the first record of each later segment of
-// 16-byte writes completes into a fresh slice, not the one the segment before
-// grew. It catches a roll that keeps any capacity whatever, the memory a
-// stream of small records would hold for good.
+// array rather than keeping it: the first reservation of each later segment
+// of 16-byte writes grows a fresh slice, not the one the segment before grew.
+// It catches a roll that keeps any capacity whatever, the memory a stream of
+// small records would hold for good.
 func TestRollDropsTheCatalogEntriesPastTheBound(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -117,4 +122,98 @@ func TestRollDropsTheCatalogEntriesPastTheBound(t *testing.T) {
 			t.Fatalf("append %d, the first in segment %d: the catalog entries' capacity is %d, want the previous segment's %d dropped at the roll", i, segs, got, last)
 		}
 	})
+}
+
+// TestRollRecyclesTheCatalogEntriesArray checks that after the first roll the
+// stream alternates between two arrays: the array a sealed segment used comes
+// back as the next spare and is reused instead of allocated on every roll.
+func TestRollRecyclesTheCatalogEntriesArray(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	e := rollBuild(t, rollEntriesCap, segment.Targets{Content: 4}, nil).withStream(t, 1)
+	awaitCounters(t, "the content spares ready", e.pool,
+		func(c segment.PoolCounters) bool { return c.Spares >= 2 })
+
+	var active [5]uintptr
+	var keep [5][]format.CatalogEntry
+	appendEntriesSegments(t, e, 4096, func(i, segs, before int) {
+		entries, _ := e.s.EntriesForTest()
+		if len(entries) == 0 {
+			return
+		}
+		active[segs] = uintptr(unsafe.Pointer(unsafe.SliceData(entries)))
+		keep[segs] = entries
+	})
+	for seg := 1; seg <= 4; seg++ {
+		if active[seg] == 0 {
+			t.Fatalf("segment %d had no entries array", seg)
+		}
+	}
+	if active[1] == active[2] {
+		t.Fatalf("segments 1 and 2 share entries array %#x, want a fresh array for the successor", active[1])
+	}
+	if active[3] != active[1] {
+		t.Fatalf("segment 3's entries array is %#x, want segment 1's recycled array %#x", active[3], active[1])
+	}
+	if active[4] != active[2] {
+		t.Fatalf("segment 4's entries array is %#x, want segment 2's recycled array %#x", active[4], active[2])
+	}
+	runtime.KeepAlive(keep)
+}
+
+// TestSealWriteRecyclesTheEntriesArrayBeforeUnlocking checks that an in-place
+// Seal returns the sealed segment's entries array to the spare before it
+// releases appendMu, so a racing roll sees it instead of allocating.
+func TestSealWriteRecyclesTheEntriesArrayBeforeUnlocking(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	e := rollBuild(t, rollEntriesCap, segment.Targets{Content: 4}, nil).withStream(t, 1)
+	awaitCounters(t, "the content spares ready", e.pool,
+		func(c segment.PoolCounters) bool { return c.Spares >= 2 })
+
+	payload := make([]byte, 4096)
+	h, b := streamWriteHeader(streamFileID(1), 0, payload, 7, core.Version{Counter: 1})
+	streamAppendWrite(t, e.stream(t), h, b)
+	before, _ := e.s.EntriesForTest()
+	if len(before) == 0 {
+		t.Fatal("the segment has no entries before its seal")
+	}
+
+	reached := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+	e.s.SetAfterSealWriteUnlockHook(func() {
+		close(reached)
+		<-release
+	})
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.s.Seal(false)
+		done <- err
+	}()
+	select {
+	case <-reached:
+	case err := <-done:
+		t.Fatalf("Seal returned (%v) before releasing appendMu", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("Seal did not reach the hook after releasing appendMu")
+	}
+
+	_, spare := e.s.EntriesForTest()
+	if cap(spare) == 0 || unsafe.SliceData(spare) != unsafe.SliceData(before) {
+		t.Fatalf("the seal's spare is %p (cap %d), want the sealed segment's array %p",
+			unsafe.SliceData(spare), cap(spare), unsafe.SliceData(before))
+	}
+	unblock()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Seal: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Seal did not return after the hook released appendMu")
+	}
+	runtime.KeepAlive(before)
 }

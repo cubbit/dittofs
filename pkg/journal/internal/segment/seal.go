@@ -1,12 +1,10 @@
 package segment
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"io"
 	"math"
-	"slices"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
@@ -346,45 +344,6 @@ func writeWhole(ref Ref, p []byte, off int64) error {
 		return io.ErrShortWrite
 	}
 	return nil
-}
-
-// sealSortedEntries returns the seal's entries ordered ascending by
-// RecordOffset, the order the footer's reader requires. The stream keeps its
-// entries in completion order, which one writer's records arrive in already;
-// the slices.IsSortedFunc pass hands the stream's entries back in that common
-// case, and a segment filled by concurrent writers completes out of offset
-// order only within the writers' own depth, where the entries are gathered by
-// a permutation — sorting the offsets alone, one comparison a side, and
-// moving each whole entry once into its place — so a full entry never rides a
-// comparison sort's swaps. The slice the stream keeps is handed over untouched
-// in the sorted case: the caller clones it before the successor's appends can
-// refill it, for the seal may run behind the stream.
-//
-// ponytail: the permutation is rebuilt per seal from fresh slices, as the
-// clone it replaces was. The caller clones only the ascending case, where
-// this hands back the stream's own slice. Pool the destination in the
-// record-buffer pool once a profile shows the allocation itself in a roll's
-// window.
-func sealSortedEntries(src []format.CatalogEntry) []format.CatalogEntry {
-	if slices.IsSortedFunc(src, func(a, b format.CatalogEntry) int {
-		return cmp.Compare(a.RecordOffset, b.RecordOffset)
-	}) {
-		return src
-	}
-	type place struct {
-		off int64
-		idx int
-	}
-	order := make([]place, len(src))
-	for i := range src {
-		order[i] = place{off: src[i].RecordOffset, idx: i}
-	}
-	slices.SortFunc(order, func(a, b place) int { return cmp.Compare(a.off, b.off) })
-	sorted := make([]format.CatalogEntry, len(src))
-	for i := range order {
-		sorted[i] = src[order[i].idx]
-	}
-	return sorted
 }
 
 // WriteSealNoFooter seals segment id with its seal marker alone — no footer,

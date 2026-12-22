@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
+	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 )
 
 // SetSyncAtGapHook sets the hook in SyncAt between its checks and its sync.
@@ -20,6 +21,10 @@ func (s *Stream) SetRollTakeHook(f func()) { s.rollTakeHook = f }
 // SetAfterSealBroadcastHook sets the instance's hook right after the
 // broadcast that releases the successor's syncs in sealBehind.
 func (s *Stream) SetAfterSealBroadcastHook(f func()) { s.afterSealBroadcast = f }
+
+// SetAfterSealWriteUnlockHook sets the instance's hook sealWrite calls after
+// releasing appendMu on its success path.
+func (s *Stream) SetAfterSealWriteUnlockHook(f func()) { s.afterSealWriteUnlock = f }
 
 // SetCloseWaitHook sets the cache's hook Close runs each time it parks on a
 // segment's drain, holding the cache mutex. The hook must not call back.
@@ -103,11 +108,31 @@ func (p *Pool) OpenedForTest() bool { return p.opened() }
 func (p *Pool) OpeningRefusedForTest() { p.openingRefused() }
 
 // EntriesCapForTest reports the capacity of the stream's catalog entries
-// under appendMu, so a test sees whether a segment's completions grew it.
+// under appendMu, so a test sees whether a segment's reservations grew it.
 func (s *Stream) EntriesCapForTest() int {
 	s.appendMu.Lock()
 	defer s.appendMu.Unlock()
 	return cap(s.entries)
+}
+
+// EntriesForTest returns the stream's active catalog entries and its recycled
+// spare, so a check can hold a backing array alive while comparing identities.
+func (s *Stream) EntriesForTest() (entries, spare []format.CatalogEntry) {
+	s.appendMu.Lock()
+	defer s.appendMu.Unlock()
+	return s.entries, s.entriesSpare
+}
+
+// EntriesOffsetsForTest reports the active segment's catalog entries'
+// record offsets in the order the stream keeps them.
+func (s *Stream) EntriesOffsetsForTest() []int64 {
+	s.appendMu.Lock()
+	defer s.appendMu.Unlock()
+	offs := make([]int64, len(s.entries))
+	for i := range s.entries {
+		offs[i] = s.entries[i].RecordOffset
+	}
+	return offs
 }
 
 // CondChunk is the most one write of zeros covers, FillPiece how many bytes

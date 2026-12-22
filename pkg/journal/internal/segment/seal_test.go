@@ -1200,10 +1200,10 @@ func TestSealWaitsForTheInFlightAppends(t *testing.T) {
 // TestSealAppendsRacingItLandBeforeItsMarkerOrAreRefused checks R1 and R85
 // under the race detector: sixteen goroutines append while one Seal runs.
 // Every success lands at or below the marker, the footer lists exactly the
-// successes in offset order — entries kept in completion order must have
-// been sorted — and the share bytes sum to the placed records' whole sizes,
-// so no charge was refused its record. An appender the seal parks rolls to
-// the next segment rather than failing, which is the roll's own contract.
+// successes in offset order, and the share bytes sum to the placed records'
+// whole sizes, so no charge was refused its record. An appender the seal
+// parks rolls to the next segment rather than failing, which is the roll's
+// own contract.
 func TestSealAppendsRacingItLandBeforeItsMarkerOrAreRefused(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
