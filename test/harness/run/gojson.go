@@ -139,8 +139,9 @@ func (t tester) goJSON(names []string, retries int) (string, string, []report.Te
 	return report.Passed, res.note(nil), res.cases
 }
 
-// withoutRace drops -race from a go test command, since coverage under it
-// writes atomic counts that a covered dfs build's set profile cannot merge.
+// withoutRace drops -race from a go test command for a coverage run, so a
+// profile under it (atomic estimates) never mixes with set profiles; a
+// covered root cell also runs without it for consistency.
 func withoutRace(argv []string) []string {
 	return slices.DeleteFunc(slices.Clone(argv), func(s string) bool {
 		return s == "-race" || s == "--race" || strings.HasPrefix(s, "-race=") || strings.HasPrefix(s, "--race=")
@@ -196,8 +197,9 @@ func (t tester) mergeCoverage(commands int) error {
 func (t tester) serverCovered() bool { return t.coverage && coversServer(t.cell) }
 
 // serverCoverage turns the covered root server's GOCOVERDIR counters into the
-// cell's {out}/coverage.txt, refusing a directory with no counters so a week
-// never uploads an all-zero profile as complete.
+// cell's {out}/coverage.txt, requiring a recorded server start and a
+// covcounters file for every started pid, so a week never uploads a partial
+// or all-zero profile as complete.
 func (t tester) serverCoverage() error {
 	dir := filepath.Join(t.vals["out"], "covdata")
 	entries, err := os.ReadDir(dir)
@@ -208,8 +210,8 @@ func (t tester) serverCoverage() error {
 	for _, e := range entries {
 		name := e.Name()
 		switch {
-		case strings.HasPrefix(name, "dfs-start."):
-			started[strings.TrimPrefix(name, "dfs-start.")] = true
+		case strings.HasPrefix(name, fixture.StartMarkerPrefix):
+			started[strings.TrimPrefix(name, fixture.StartMarkerPrefix)] = true
 		case strings.HasPrefix(name, "covcounters."):
 			parts := strings.Split(name, ".")
 			if len(parts) >= 3 {
@@ -217,13 +219,16 @@ func (t tester) serverCoverage() error {
 			}
 		}
 	}
+	if len(started) == 0 {
+		return fmt.Errorf("%s has no %s* marker: no covered server start recorded and no covcounters.* profile", dir, fixture.StartMarkerPrefix)
+	}
 	for _, pid := range slices.Sorted(maps.Keys(started)) {
 		if !counters[pid] {
-			return fmt.Errorf("covered dfs pid %s started but wrote no covcounters file in %s", pid, dir)
+			return fmt.Errorf("covered server pid %s started but wrote no covcounters file in %s", pid, dir)
 		}
 	}
 	if len(counters) == 0 {
-		return fmt.Errorf("%s has no covcounters.* files: the covered dfs wrote no profile", dir)
+		return fmt.Errorf("%s has no covcounters.* files: the covered server wrote no profile", dir)
 	}
 	module, err := output(t.root, "go", "list", "-m")
 	if err != nil {

@@ -8,8 +8,8 @@
 # decision: the run covers the suites' base cells, not their option cells
 # (integration's kerberos, mit-gss, ad-dc and portmap, unit's allocation
 # checks, e2e's restart, stress, kerberos and other options). The cards are a
-# week-over-week trend, and six consistent cells
-# feed it; an option joins when its code path needs a card of its own.
+# week-over-week trend, and six consistent cells feed it; an option joins when
+# its code path needs a card of its own.
 #
 # decision: no pull_request or merge_group trigger. A change pays nothing for
 # coverage; the weekly run is the cards' one data source, so the trend cannot
@@ -164,7 +164,9 @@ jobs:
       # per-command profiles are about a gigabyte and would only fill the disk.
       - name: Remove the raw per-command profiles
         if: always()
-        run: find test/harness/results -type f -name 'coverage-[0-9]*.txt' -delete 2>/dev/null || true
+        run: |
+          find test/harness/results -type f -name 'coverage-[0-9]*.txt' -delete 2>/dev/null || true
+          find test/harness/results -type d -name 'covdata*' -prune -exec rm -rf {} + 2>/dev/null || true
 
       # The unit cell has no known file, so dt reports a skip without failing
       # the cell. An installation test that skipped on the journal's platform

@@ -212,7 +212,8 @@ workflow or a manual dispatch of a branch, or the dedicated host through its que
   covmeta or covcounters. `GOCOVERDIR` is passed to the base cell only, its fixture raises the
   stop grace to `haltGrace` and checks each started server pid's `covcounters.*` after a clean
   stop, and dt runs `go tool covdata textfmt` after the cell's `go test` commands, writing
-  `{out}/coverage.txt` in set mode.
+  `{out}/coverage.txt` in set mode. Server processes a test starts directly
+  from `helpers.Binary`, outside the fixture, are not recorded or checked.
 - The weekly [`coverage.yml`](../../.github/workflows/coverage.yml) includes that cell alongside
   unit, integration, journal-conformance, engine-conformance and adapter-conformance.
 - `dt coverage merge` and `dt coverage summary` union and summarise profiles once they exist.

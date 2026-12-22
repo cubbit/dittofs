@@ -263,7 +263,7 @@ func (s *Server) run(ctx context.Context) error {
 		close(s.exited)
 	}()
 	if s.coverDir != "" {
-		marker := filepath.Join(s.coverDir, fmt.Sprintf("dfs-start.%d", cmd.Process.Pid))
+		marker := filepath.Join(s.coverDir, StartMarkerPrefix+strconv.Itoa(cmd.Process.Pid))
 		if err := os.WriteFile(marker, nil, 0o644); err != nil {
 			stopGroup(cmd, true)
 			<-s.exited
@@ -1006,29 +1006,25 @@ func (s *Server) Stop() error {
 // counters, else stopGrace.
 func (s *Server) stopGrace() time.Duration {
 	if s.coverDir != "" {
-		return cmp.Or(s.grace, haltGrace)
+		return cmp.Or(s.grace, s.coverGrace, haltGrace)
 	}
 	return cmp.Or(s.grace, stopGrace)
 }
 
-// verifyCoverage requires a covcounters file for this server's pid when the
-// GOCOVERDIR holds covmeta files, so a killed or init-only process cannot
-// stand in for the server's counters. A directory with no covmeta is a plain
-// dfs that merely inherited a stray GOCOVERDIR, and passes.
+// verifyCoverage requires a covcounters file for this server's pid in dt's
+// covered GOCOVERDIR, so a killed or init-only process cannot stand in for
+// the server's counters.
 func (s *Server) verifyCoverage(pid int) error {
 	if s.coverDir == "" {
 		return nil
 	}
+	counter := false
 	entries, err := os.ReadDir(s.coverDir)
 	if err != nil {
 		return fmt.Errorf("reading GOCOVERDIR: %w", err)
 	}
-	meta, counter := false, false
 	for _, e := range entries {
 		name := e.Name()
-		if strings.HasPrefix(name, "covmeta.") {
-			meta = true
-		}
 		if strings.HasPrefix(name, "covcounters.") {
 			parts := strings.Split(name, ".")
 			if len(parts) >= 3 && parts[2] == strconv.Itoa(pid) {
@@ -1036,8 +1032,8 @@ func (s *Server) verifyCoverage(pid int) error {
 			}
 		}
 	}
-	if meta && !counter {
-		return fmt.Errorf("dfs pid %d wrote no covcounters file in %s; its output is %s", pid, s.coverDir, s.log.Name())
+	if !counter {
+		return fmt.Errorf("server pid %d wrote no covcounters file in %s; its output is %s", pid, s.coverDir, s.log.Name())
 	}
 	return nil
 }

@@ -639,18 +639,19 @@ func TestStopGraceCoversDrainage(t *testing.T) {
 	if got := s.stopGrace(); got != haltGrace {
 		t.Errorf("stopGrace with GOCOVERDIR = %s, want %s", got, haltGrace)
 	}
-	s.grace = time.Second
+	s.coverGrace = time.Second
 	if got := s.stopGrace(); got != time.Second {
-		t.Errorf("stopGrace with explicit grace = %s, want %s", got, time.Second)
+		t.Errorf("stopGrace with covered grace = %s, want %s", got, time.Second)
+	}
+	s.grace = 2 * time.Second
+	if got := s.stopGrace(); got != 2*time.Second {
+		t.Errorf("stopGrace with explicit grace = %s, want %s", got, 2*time.Second)
 	}
 }
 
 // Stop consumes the covered grace: a covered server that ignores SIGTERM is
 // killed after the shortened haltGrace, not after the 10 s stopGrace.
 func TestStopUsesCoveredGrace(t *testing.T) {
-	old := haltGrace
-	haltGrace = 100 * time.Millisecond
-	t.Cleanup(func() { haltGrace = old })
 	cover := t.TempDir()
 	t.Setenv("GOCOVERDIR", cover)
 	t.Setenv(CoverageEnv, "1")
@@ -660,6 +661,7 @@ sleep 1000 &
 echo "node: listening api=`+addr+`"
 wait
 `)
+	s.coverGrace = 100 * time.Millisecond
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	_ = s.run(ctx)
@@ -669,7 +671,9 @@ wait
 	if err == nil || !strings.Contains(err.Error(), "did not stop cleanly") {
 		t.Fatalf("Stop of a covered dfs ignoring SIGTERM: %v, want it killed and reported", err)
 	}
-	if elapsed > 2*time.Second {
+	// The bounded wait is the assertion: stopGrace is 10 s, so passing 5 s
+	// means Stop used the shortened covered grace.
+	if elapsed > 5*time.Second {
 		t.Fatalf("Stop took %s; covered server did not use haltGrace instead of stopGrace", elapsed)
 	}
 }
@@ -685,8 +689,8 @@ func TestVerifyCoverageCounters(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = log.Close() })
 	s := &Server{coverDir: dir, log: log}
-	if err := s.verifyCoverage(123); err != nil {
-		t.Fatalf("empty GOCOVERDIR: %v, want nil", err)
+	if err := s.verifyCoverage(123); err == nil || !strings.Contains(err.Error(), "pid 123") {
+		t.Fatalf("empty GOCOVERDIR: %v, want pid named", err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "covmeta.abc"), nil, 0o644); err != nil {
 		t.Fatal(err)
@@ -725,7 +729,7 @@ while :; do sleep 0.1; done
 	if s.coverDir != cover {
 		t.Fatalf("coverDir = %q, want %q", s.coverDir, cover)
 	}
-	if _, err := os.Stat(filepath.Join(cover, fmt.Sprintf("dfs-start.%d", s.cmd.Process.Pid))); err != nil {
+	if _, err := os.Stat(filepath.Join(cover, StartMarkerPrefix+fmt.Sprintf("%d", s.cmd.Process.Pid))); err != nil {
 		t.Fatalf("run wrote no marker for pid %d: %v", s.cmd.Process.Pid, err)
 	}
 	if err := s.Stop(); err != nil {

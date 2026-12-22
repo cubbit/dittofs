@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/test/harness/fixture"
 	"github.com/cubbit/dittofs/test/harness/registry"
 	"github.com/cubbit/dittofs/test/harness/report"
 )
@@ -1105,6 +1106,7 @@ func main() {
 		"a/a_test.go": `package a
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1122,7 +1124,15 @@ func TestRunServer(t *testing.T) {
 	} else {
 		args = []string{"retry"}
 	}
-	if err := exec.Command(bin, args...).Run(); err != nil {
+	cmd := exec.Command(bin, args...)
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("starting %s: %v", bin, err)
+	}
+	startMarker := filepath.Join(os.Getenv("GOCOVERDIR"), fmt.Sprintf("dfs-start.%d", cmd.Process.Pid))
+	if err := os.WriteFile(startMarker, nil, 0o644); err != nil {
+		t.Fatalf("writing start marker: %v", err)
+	}
+	if err := cmd.Wait(); err != nil {
 		t.Fatalf("running %s: %v", bin, err)
 	}
 	t.Fatal("once")
@@ -1182,7 +1192,7 @@ func TestServerCoverageRequiresCounterPerStart(t *testing.T) {
 	if err := os.MkdirAll(cov, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for name, body := range map[string]string{"dfs-start.123": "", "covmeta.x": "", "covcounters.x.456.1": ""} {
+	for name, body := range map[string]string{fixture.StartMarkerPrefix + "123": "", "covmeta.x": "", "covcounters.x.456.1": ""} {
 		if err := os.WriteFile(filepath.Join(cov, name), []byte(body), 0o644); err != nil {
 			t.Fatal(err)
 		}

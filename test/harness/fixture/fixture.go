@@ -37,6 +37,10 @@ const (
 // dt asked for coverage, not when go test -cover inherits GOCOVERDIR.
 const CoverageEnv = "DT_COVERAGE"
 
+// StartMarkerPrefix names the empty marker a covered fixture writes for each
+// started server pid; dt requires a covcounters file for every marked pid.
+const StartMarkerPrefix = "dfs-start."
+
 // stopGrace is how long a process dt started has to exit before its group is
 // killed.
 const stopGrace = 10 * time.Second
@@ -44,8 +48,8 @@ const stopGrace = 10 * time.Second
 // haltGrace is how long Halt gives dfs to exit, and Stop a covered server:
 // a clean stop drains every adapter, a step the node bounds by the longest
 // drain_timeout, 90 s by default, plus 30 s (RFC 23 §2.2), and its other steps
-// take seconds. A variable so the tests can shorten it.
-var haltGrace = 3 * time.Minute
+// take seconds.
+const haltGrace = 3 * time.Minute
 
 // Server is a DittoFS fixture: the dfs it started, the API client signed in
 // as its administrator, the share it mounts, over NFS or SMB, the
@@ -91,11 +95,12 @@ type Server struct {
 	client  *client.Client
 	session *session // the client's token source
 
-	grace    time.Duration // how long Stop waits after SIGTERM; zero is stopGrace, or haltGrace when coverDir is set
-	coverDir string        // GOCOVERDIR from the server's environment, empty when uncovered
-	stop     sync.Once
-	stopDone bool // Stop has run: nothing starts again
-	stopErr  error
+	grace      time.Duration // how long Stop waits after SIGTERM; zero is stopGrace, or haltGrace when coverDir is set
+	coverGrace time.Duration // how long Stop waits for a covered server; zero is haltGrace
+	coverDir   string        // GOCOVERDIR from the server's environment, empty when uncovered
+	stop       sync.Once
+	stopDone   bool // Stop has run: nothing starts again
+	stopErr    error
 }
 
 // Command is argv as a cell's test runs it, in dir with env added: on the
