@@ -1288,7 +1288,8 @@ suites:
         # stopped after 8 and 131 rounds at vers 3 (127 passed, 3 known, 1
         # diverged, 0 not run in the longer) on the unstable
         # lstat:mtime:advanced/unchanged signature (#8718; both at ac=yes), so no v4
-        # round has run and v4 cost is unknown. A v4 mount failure is graded
+        # round has run and v4 cost is unknown; until #8718 is fixed or accepted,
+        # most nights will likely stop before a v4 epoch. A v4 mount failure is graded
         # not run (DESIGN §5.1), and one not-run round with no divergence grades
         # the whole cell not run (exit 75). Watch the not-run count and the
         # vers rows for "never drawn"; re-size from dt history if the plan mix
@@ -1337,10 +1338,11 @@ suites:
           - /var/tmp/fsfuzz-bin fixture down --proto nfs
         needs: [linux, root, knfsd, nfs-client, rpcbind]
         blocking: false
-        # The generator 5 hosted-measured block is ~11.5-12 min; the generator
-        # 6 v3 trial measured same-set median 1.121 s, p90 8.379 s over 131
-        # rounds (6m35s cell). 30m covers slower hosted rounds, a mount retry
-        # or a divergence's stability replays.
+        # The generator 5 hosted-measured block is ~11.5-12 min; a full
+        # generator 6 DittoFS block is unmeasured. The v3 trial measured
+        # same-set median 1.121 s, p90 8.379 s over 131 rounds (6m35s cell).
+        # 30m covers slower hosted rounds, a mount retry or a divergence's
+        # stability replays.
         timeout: { test: 30m, cell: 35m }
 
   # Each platform's own client mounts the fixture's share over SMB, and the workloads run over the

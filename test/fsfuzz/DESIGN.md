@@ -1667,7 +1667,8 @@ from the round time.
 To measure the remount cost, run epoch-aligned rounds on `--dut ref` under SMB
 `--auth ntlm`, SMB `--auth krb5` and NFS on a v3 base; generator 5 is the latest that
 changes options without drawing NFS versions; generator 6 draws `vers` and no squash, and
-generator 7 adds the NFS client options on top. Either yields both classes of round. Aim for at least ten
+generator 7 adds the NFS client options on top. Any of these yields both classes of round.
+Aim for at least ten
 option-set changes (a quarter of epochs keep
 the fixed set, so that is roughly 120-150 rounds; 300 rounds is a cautious target for a
 steadier p90). The difference between a first-after-change round and a same-set round
