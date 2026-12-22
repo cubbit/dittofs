@@ -90,11 +90,8 @@ func (fs *Filesystem) admitHandleFor(ctx context.Context, c vfs.Call, h vfs.Hand
 // state, releases among them, with the pools.
 func (fs *Filesystem) admit(ctx context.Context, c vfs.Call, share entity.ShareID, w how) (*admitted, func(), error) {
 	release := fs.count(share)
-	if _, err := fs.tree(ctx); err != nil {
-		release()
-		return nil, func() {}, err
-	}
-	a, err := fs.check(ctx, c, share, false, w)
+
+	a, err := fs.check(ctx, c, share, false, true, w)
 	if err == nil && fs.running != nil && !fs.running(share) {
 		err = &vfs.Delay{Cause: vfs.DelayFrozen}
 	}
@@ -141,7 +138,10 @@ func (fs *Filesystem) servedShard(ctx context.Context, sh entity.Share) error {
 // releases state, the client rules' refusal is not answered: the call is
 // admitted narrowed to read-only, as a client rule narrows one; nor is an
 // unsquashed caller's share grant of none (see acting, which names the
-// squashed caller's gap).
+// squashed caller's gap). With tree, as admit asks, the share is read with
+// the share list's version in one snapshot, and the pseudo-filesystem
+// brought to that version before the share is answered, a share never
+// created included.
 //
 // decision: a call that only releases state is exempt from the client rules'
 // refusal, as RFC 17 §4.9 step 5 and RFC 19 §3.1 ask, so a client the rules
@@ -170,14 +170,38 @@ func (fs *Filesystem) servedShard(ctx context.Context, sh entity.Share) error {
 // file's attributes, and an open of an existing file with its close. Key the
 // lowering on something an adapter cannot set by mistake if a mis-set flag
 // is ever found.
-func (fs *Filesystem) check(ctx context.Context, c vfs.Call, share entity.ShareID, paused bool, w how) (*admitted, error) {
+func (fs *Filesystem) check(
+	ctx context.Context,
+	c vfs.Call,
+	share entity.ShareID,
+	paused, tree bool,
+	w how,
+) (*admitted, error) {
 	if hostRefused(c, w) {
 		return nil, vfs.ErrInvalid
 	}
 	if fs.beforeShareRead != nil {
 		fs.beforeShareRead()
 	}
-	sh, p, err := fs.meta.ShareIndex().Share(ctx, share)
+
+	var (
+		sh  entity.Share
+		p   entity.ExportPolicy
+		err error
+	)
+
+	if tree {
+		var v entity.ShareList
+
+		sh, p, v, err = fs.meta.ShareIndex().ShareAt(ctx, share)
+		if err == nil || merrs.IsNotFoundError(err) {
+			if _, err := fs.treeAt(ctx, v.Version); err != nil {
+				return nil, err
+			}
+		}
+	} else {
+		sh, p, err = fs.meta.ShareIndex().Share(ctx, share)
+	}
 	if merrs.IsNotFoundError(err) {
 		return nil, vfs.ErrStale
 	}

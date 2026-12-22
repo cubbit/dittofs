@@ -16,6 +16,7 @@ import (
 	"github.com/cubbit/dittofs/internal/vfs/authz"
 	"github.com/cubbit/dittofs/pkg/auth/sid"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
 	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/openstate"
@@ -298,5 +299,45 @@ func TestAWellKnownPrincipalIsResolvedWithNoUserRead(t *testing.T) {
 	}
 	if id, err := c.admitCall(c.ticket(entity.RootPrincipal, inLab, 0)); err != nil || id.Principal != entity.RootPrincipal {
 		t.Errorf("root's call, every user read failing: acts as %v, %v; want %v, served", id.Principal, err, entity.RootPrincipal)
+	}
+}
+
+// Admission reads the share, its policy and the share list's version in one
+// store read: on a share whose pseudo-filesystem is built, an admitted call
+// makes one View for them.
+func TestAnAdmittedCallReadsTheShareAndTheListVersionInOneView(t *testing.T) {
+	db := &failKV{}
+	over := func(tb testing.TB) kv.KV {
+		db.KV = memKV(tb)
+
+		return db
+	}
+	s := startShares(t, newFixtureOver(t, Deps{}, metadatatest.NewFS(t, over)), nil)
+	ctx := t.Context()
+	admin := proven(s.fs.Admin.Principal, inLab)
+	_, release, err := s.admit(ctx, admin, s.share, 0) // builds the pseudo-filesystem
+	s.must(t, err)
+	release()
+
+	var shareViews int
+
+	db.failing(func(update bool) error {
+		if !update && (onStack("metadata.ShareIndex.Share") ||
+			onStack("metadata.ShareIndex.ShareAt") || onStack("metadata.ShareIndex.Version")) {
+			shareViews++
+		}
+
+		return nil
+	})
+
+	_, release, err = s.admit(ctx, admin, s.share, 0)
+
+	db.failing(nil)
+	s.must(t, err)
+	release()
+
+	if shareViews != 1 {
+		t.Errorf("an admitted call made %d Views for the share and the list version, want 1",
+			shareViews)
 	}
 }

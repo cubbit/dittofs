@@ -23,20 +23,61 @@ func (s *Store) ShareIndex() ShareIndex { return ShareIndex{s} }
 func (x ShareIndex) Share(ctx context.Context, id entity.ShareID) (entity.Share, entity.ExportPolicy, error) {
 	var sh entity.Share
 	p := defaultPolicy(id)
-	err := x.s.kv.View(ctx, func(r kv.Reader) error {
-		var err error
-		if sh, err = shareIn(r, id); errors.Is(err, kv.ErrNotFound) {
-			return merrs.NewNotFoundError(id.String(), "share")
-		} else if err != nil {
-			return err
-		}
-		b, ok, err := get(r, shareKey(id, keys.SXp))
-		if err != nil || !ok {
-			return err
-		}
-		p, err = decodePolicy(id, b)
+	err := x.s.kv.View(ctx, func(r kv.Reader) (err error) {
+		sh, p, err = shareWithPolicy(r, id)
 		return err
 	})
+
+	return sh, p, err
+}
+
+// ShareAt is Share and the share list's version, read in one snapshot: what
+// admission reads on every call, so the version is the one the share was
+// read at. A share never created is not found, with the version all the same.
+func (x ShareIndex) ShareAt(
+	ctx context.Context,
+	id entity.ShareID,
+) (entity.Share, entity.ExportPolicy, entity.ShareList, error) {
+	var (
+		sh entity.Share
+		v  uint64
+	)
+
+	p := defaultPolicy(id)
+	err := x.s.kv.View(ctx, func(r kv.Reader) (err error) {
+		if v, err = counterIn(r, shareListKey); err != nil {
+			return err
+		}
+
+		sh, p, err = shareWithPolicy(r, id)
+
+		return err
+	})
+
+	return sh, p, entity.ShareList{Version: v}, err
+}
+
+// shareWithPolicy is the share id in r with its export policy, defaultPolicy's
+// when none is stored.
+func shareWithPolicy(r kv.Reader, id entity.ShareID) (entity.Share, entity.ExportPolicy, error) {
+	p := defaultPolicy(id)
+
+	sh, err := shareIn(r, id)
+	if errors.Is(err, kv.ErrNotFound) {
+		return sh, p, merrs.NewNotFoundError(id.String(), "share")
+	}
+
+	if err != nil {
+		return sh, p, err
+	}
+
+	b, ok, err := get(r, shareKey(id, keys.SXp))
+	if err != nil || !ok {
+		return sh, p, err
+	}
+
+	p, err = decodePolicy(id, b)
+
 	return sh, p, err
 }
 
