@@ -19,10 +19,10 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 )
 
-// endAttempts bounds the spins an event check makes before it gives up: the
-// notifier runs on a goroutine the test cannot hold, so a check that must see
-// no event yields this many times to be certain a wrongly-timed hand-over
-// would have landed — and one that waits for an event crosses the same bound.
+// endAttempts is the length of a window in which a check must see no event:
+// the notifier runs on a goroutine the test cannot hold, so the check yields
+// this many times, certain that a wrongly timed hand-over would have landed.
+// A check that waits for an event uses poolPoll instead.
 const endAttempts = 1 << 18
 
 // endRecorder is a recording consumer of a stream's end events: a mutex and a
@@ -53,18 +53,15 @@ func (r *endRecorder) count() int {
 	return len(r.ev)
 }
 
-// awaitCount fails the test unless at least n events arrived within a bounded
-// spin, and returns all that did: a check whose scenario hands over more
-// than one event waits for the last of them without pinning the ones before.
+// awaitCount fails the test unless at least n events arrived within poolWait,
+// and returns all that did: a check whose scenario hands over more than one
+// event waits for the last of them without pinning the ones before.
 func (r *endRecorder) awaitCount(t *testing.T, n int, what string) []segment.EndEvent {
 	t.Helper()
 
-	for range endAttempts {
-		if r.count() >= n {
-			break
-		}
-		runtime.Gosched()
-	}
+	poolPoll(func() bool {
+		return r.count() >= n
+	})
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if len(r.ev) < n {
@@ -86,19 +83,19 @@ func (r *endRecorder) one(t *testing.T) segment.EndEvent {
 	return r.ev[0]
 }
 
-// awaitOne fails the test unless exactly one event arrived within a bounded
-// spin, and returns it.
+// awaitOne fails the test unless exactly one event arrived within poolWait,
+// and returns it.
 func (r *endRecorder) awaitOne(t *testing.T, what string) segment.EndEvent {
 	t.Helper()
 
-	for range endAttempts {
-		if r.count() == 0 {
-			runtime.Gosched()
-			continue
-		}
+	reached := poolPoll(func() bool {
+		return r.count() > 0
+	})
+	if reached {
 		return r.one(t)
 	}
-	t.Fatalf("%s: no end event arrived within the bounded wait", what)
+
+	t.Fatalf("%s: no end event arrived within %v", what, poolWait)
 	return segment.EndEvent{}
 }
 
@@ -889,17 +886,20 @@ func TestEndEveryEndedSegmentHandsOneEventUnderRace(t *testing.T) {
 						return
 					}
 					pool.Kick()
-					ready := false
-					for k := range poolAttempts {
-						if k%4096 == 0 {
+
+					nextKick := time.Now().Add(poolKickEvery)
+
+					ready := poolPoll(func() bool {
+						if now := time.Now(); now.After(nextKick) {
 							pool.Kick()
+
+							nextKick = now.Add(poolKickEvery)
 						}
-						runtime.Gosched()
-						if c := pool.Counters(); c.Spares+c.HeadroomBytes/raceCap+c.RepackReserveBytes/raceCap > 0 {
-							ready = true
-							break
-						}
-					}
+
+						c := pool.Counters()
+
+						return c.Spares+c.HeadroomBytes/raceCap+c.RepackReserveBytes/raceCap > 0
+					})
 					if !ready {
 						t.Errorf("appender %d's roll found no spare again: %v", i, err)
 						return

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"math"
-	"runtime"
 	"slices"
 	"sync"
 	"syscall"
@@ -1411,7 +1410,7 @@ func TestRollTwoFilesOnTwoStreamsNeverBlockEachOther(t *testing.T) {
 // TestRollSixteenAppendersOverFourStreamsWithTheRefillUnderRace checks R6
 // and R7 under -race: sixteen appenders over four streams, many rolls on a
 // small cap with the refill running behind them, spare refusals retried
-// after a Kick on a bounded spin; every record reads back byte for byte;
+// after a Kick within poolWait; every record reads back byte for byte;
 // per stream every segment's header names the previous segment of the same
 // stream; each stream holds exactly one Active segment and every other
 // segment of it is sealed.
@@ -1474,23 +1473,26 @@ func TestRollSixteenAppendersOverFourStreamsWithTheRefillUnderRace(t *testing.T)
 						break
 					}
 					// A spare refusal clears on its own: kick the refill
-					// and poll its counters until a spare is ready or the
-					// bounded attempts run out. The poll yields every pass
-					// and re-kicks every few thousand, so the worker
-					// behind its coalesced kick slot is never left idle
-					// while sixteen consumers wait on its makes.
+					// and poll its counters until a spare is ready or
+					// poolWait runs out. The poll kicks again every
+					// poolKickEvery, so the worker behind its coalesced
+					// kick slot is never left idle while sixteen consumers
+					// wait on its makes.
 					e.pool.Kick()
-					ready := false
-					for i := range poolAttempts {
-						if i%4096 == 0 {
+
+					nextKick := time.Now().Add(poolKickEvery)
+
+					ready := poolPoll(func() bool {
+						if now := time.Now(); now.After(nextKick) {
 							e.pool.Kick()
+
+							nextKick = now.Add(poolKickEvery)
 						}
-						runtime.Gosched()
-						if c := e.pool.Counters(); c.Spares+c.HeadroomBytes/rollCap+c.RepackReserveBytes/rollCap > 0 {
-							ready = true
-							break
-						}
-					}
+
+						c := e.pool.Counters()
+
+						return c.Spares+c.HeadroomBytes/rollCap+c.RepackReserveBytes/rollCap > 0
+					})
 					if !ready {
 						errs <- err
 						break
@@ -1705,12 +1707,15 @@ func TestRollTheStreamClosedWhileItsSealRanBehindWaitsTheSealOut(t *testing.T) {
 	go func() { closed <- e.s.Close() }()
 	// Seal answers ErrStreamClosed once the close has set the stream's flag,
 	// without waiting out the seal behind the stream.
-	for range 1 << 20 {
-		if _, err := e.s.Seal(false); errors.Is(err, segment.ErrStreamClosed) {
-			break
-		}
-		runtime.Gosched()
+	flagged := poolPoll(func() bool {
+		_, err := e.s.Seal(false)
+
+		return errors.Is(err, segment.ErrStreamClosed)
+	})
+	if !flagged {
+		t.Fatalf("Seal did not answer ErrStreamClosed within %v of the Close", poolWait)
 	}
+
 	select {
 	case err := <-closed:
 		t.Fatalf("Close returned %v while the seal behind the stream was parked, want it to wait the seal out", err)
@@ -2300,11 +2305,14 @@ func TestRollAStreamClosedAtItsSuccessorsHeaderIsRefusedAndTheSpareEnded(t *test
 	// the flag set at install.
 	closed := make(chan error, 1)
 	go func() { closed <- e.s.Close() }()
-	for range 1 << 20 {
-		if _, err := e.s.Seal(false); errors.Is(err, segment.ErrStreamClosed) {
-			break
-		}
-		runtime.Gosched()
+
+	flagged := poolPoll(func() bool {
+		_, err := e.s.Seal(false)
+
+		return errors.Is(err, segment.ErrStreamClosed)
+	})
+	if !flagged {
+		t.Fatalf("Seal did not answer ErrStreamClosed within %v of the Close", poolWait)
 	}
 
 	// Release the header write: the append answers the close and the taken

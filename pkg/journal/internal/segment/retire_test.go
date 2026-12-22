@@ -873,14 +873,9 @@ func TestRetireRecycleCallLogAndFootprint(t *testing.T) {
 	// behind — one remove per failed pass — so the count rising is the
 	// gate that proves the take's kick ran a pass and the pass returned
 	// before the reads below, and the test fails unless it does.
-	landed := false
-	for range poolAttempts {
-		if e.seam.Calls(kit.OpRemove) >= removesAtTail+1 {
-			landed = true
-			break
-		}
-		runtime.Gosched()
-	}
+	landed := poolPoll(func() bool {
+		return e.seam.Calls(kit.OpRemove) >= removesAtTail+1
+	})
 	if !landed {
 		t.Fatalf("the take never kicked a refill pass: no failed make's cleanup remove reached the seam")
 	}
@@ -990,14 +985,10 @@ func TestRetireDecidesAtRetirement(t *testing.T) {
 		if _, err := e.p.Take(segment.Content); err != nil {
 			t.Fatalf("the take that empties the pool: %v", err)
 		}
-		ran := false
-		for range poolAttempts {
-			if e.seam.Calls(kit.OpRemove) >= removes+1 {
-				ran = true
-				break
-			}
-			runtime.Gosched()
-		}
+
+		ran := poolPoll(func() bool {
+			return e.seam.Calls(kit.OpRemove) >= removes+1
+		})
 		if !ran {
 			t.Fatalf("the take never kicked a refill pass: no failed make's cleanup remove reached the seam")
 		}

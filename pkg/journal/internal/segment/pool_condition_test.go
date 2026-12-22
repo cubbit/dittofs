@@ -260,12 +260,9 @@ func TestTheConditionerRunsOnlyWhileItPays(t *testing.T) {
 	// Spare 4 lands allocated and stays so: the conditioner waits on the
 	// clock for twice the measure past the last take.
 	awaitCounters(t, "spare 4 ready", p, func(c segment.PoolCounters) bool { return c.Spares == 1 })
-	for range poolAttempts {
-		if clk.Pending() > 0 {
-			break
-		}
-		runtime.Gosched()
-	}
+	poolPoll(func() bool {
+		return clk.Pending() > 0
+	})
 	if clk.Pending() == 0 {
 		t.Fatalf("the paused conditioner armed no wait on the clock")
 	}

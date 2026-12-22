@@ -20,10 +20,49 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 )
 
-// poolAttempts bounds the polls a test makes on the pool before it gives up:
-// a count of yields, never a sleep — the refill worker is a goroutine the test
-// cannot hold, so a test watches the counters move instead of sleeping.
+// poolAttempts is the length of a window in which a test checks that something
+// does not happen: the worker is a goroutine the test cannot hold, so the test
+// yields this many times and a wrongly timed step would have landed within
+// them. A slow machine only makes such a window weaker, never a false failure.
+// A test that waits for something to happen uses poolPoll instead.
 const poolAttempts = 1 << 22
+
+// poolWait bounds a wait for the pool to reach a state. It is a time, not a
+// count of yields, because what the test waits for is a make on a real
+// directory: a busy disk slows a make far more than a slow CPU slows a yield.
+const poolWait = 60 * time.Second
+
+// poolSpin is the number of polls that only yield before each further poll
+// also sleeps a millisecond, so a long wait leaves the CPU to the worker.
+const poolSpin = 1 << 12
+
+// poolKickEvery is how often a poll that waits on the refill kicks it again,
+// so the worker behind its coalesced kick slot is never left idle while the
+// test waits on its makes.
+const poolKickEvery = 100 * time.Millisecond
+
+// poolPoll calls done until it reports true or poolWait has passed, and
+// reports whether done did. It polls rather than sleeps first, so a state the
+// worker reaches at once is seen at once.
+func poolPoll(done func() bool) bool {
+	deadline := time.Now().Add(poolWait)
+
+	for i := 0; ; i++ {
+		if done() {
+			return true
+		}
+
+		if time.Now().After(deadline) {
+			return false
+		}
+
+		if i < poolSpin {
+			runtime.Gosched()
+		} else {
+			time.Sleep(time.Millisecond)
+		}
+	}
+}
 
 // poolOf is a pool over a fresh seam and ledger: the Maker seeded with last,
 // reserving against max, the pool keeping spares of t ready under a nil
@@ -40,33 +79,46 @@ func poolOf(t *testing.T, t2 segment.Targets, max int64, last core.SegmentID, lo
 	return seam, set, m, segment.NewPool(m, t2, nil, log)
 }
 
-// awaitCounters fails t unless what the pool reports satisfies want within a
-// bounded count of yields.
+// awaitCounters fails t unless what the pool reports satisfies want within
+// poolWait.
 func awaitCounters(t *testing.T, what string, p *segment.Pool, want func(segment.PoolCounters) bool) {
 	t.Helper()
 
-	for range poolAttempts {
-		if c := p.Counters(); want(c) {
-			return
-		}
-		runtime.Gosched()
+	reached := poolPoll(func() bool {
+		return want(p.Counters())
+	})
+	if reached {
+		return
 	}
 	t.Fatalf("the pool never reached %s: it reports %+v", what, p.Counters())
 }
 
-// awaitDeviceFull fails t unless DeviceFull reports want within a bounded
-// count of yields: one make's outcome lands in the state only once the
-// worker returns.
+// awaitDeviceFull fails t unless DeviceFull reports want within poolWait:
+// one make's outcome lands in the state only once the worker returns.
 func awaitDeviceFull(t *testing.T, want bool, p *segment.Pool) {
 	t.Helper()
 
-	for range poolAttempts {
-		if p.DeviceFull() == want {
-			return
-		}
-		runtime.Gosched()
+	reached := poolPoll(func() bool {
+		return p.DeviceFull() == want
+	})
+	if reached {
+		return
 	}
 	t.Fatalf("the pool's device-full state never became %v", want)
+}
+
+// awaitPassRan fails t unless the pool's refill has no kick queued and no pass
+// running within poolWait. A pass that makes nothing moves no counter, so this
+// is the only sign it ran.
+func awaitPassRan(t *testing.T, p *segment.Pool) {
+	t.Helper()
+
+	settled := poolPoll(func() bool {
+		return !p.KickQueuedForTest() && !p.FillingForTest()
+	})
+	if !settled {
+		t.Fatalf("the pool still owes a pass after %v: a kick is queued or a pass is running", poolWait)
+	}
 }
 
 // assertSpareRefusal fails t unless err is the NoSpaceError the spare pool
@@ -169,8 +221,8 @@ func awaitHoldReached(t *testing.T, h *kit.Hold) {
 }
 
 // awaitLogged fails t unless the handler holds n records at level whose
-// message contains sub, within a bounded count of yields: the worker logs
-// from its own goroutine, the test cannot hold.
+// message contains sub, within poolWait: the worker logs from its own
+// goroutine, the test cannot hold.
 func awaitLogged(t *testing.T, h slog.Handler, level slog.Level, sub string, n int) {
 	t.Helper()
 
@@ -178,11 +230,12 @@ func awaitLogged(t *testing.T, h slog.Handler, level slog.Level, sub string, n i
 	if !ok {
 		t.Fatalf("awaitLogged: the handler is not the test's recorder")
 	}
-	for range poolAttempts {
-		if got := recs.countAt(level, sub); got >= n {
-			return
-		}
-		runtime.Gosched()
+
+	reached := poolPoll(func() bool {
+		return recs.countAt(level, sub) >= n
+	})
+	if reached {
+		return
 	}
 	t.Fatalf("the pool never logged %d records at %s containing %q; the handler holds %d",
 		n, level, sub, recs.countAt(level, sub))
@@ -1268,22 +1321,22 @@ func TestPoolHoldAboveTheTargetIsSatisfiableOnRetry(t *testing.T) {
 
 	// The refused ask is demand the refill makes up: the retry must find the
 	// third spare. The retry is the engine's own — refused, then asked again
-	// once the pool has made the spare up — so it is bounded-yielded here.
-	// The bound counts attempts, not time, and the waits it has to cover are
-	// a make or two each: a runner whose makes are slow spends the budget on
-	// yields, not on the makes, and the settle below settles however long
-	// the makes take, because demand is a level (see the accumulation test)
-	// and never refills more than the shortfall.
+	// once the pool has made the spare up, so it is retried here within
+	// poolWait. The waits it has to cover are a make or two each, and the
+	// settle below settles however long the makes take, because demand is a
+	// level (see the accumulation test) and never refills more than the
+	// shortfall.
 	var h *segment.Hold
-	for range poolAttempts {
+
+	poolPoll(func() bool {
 		var herr error
-		h, herr = p.Hold(3, 0)
-		if herr == nil {
-			break
+		if h, herr = p.Hold(3, 0); herr == nil {
+			return true
 		}
 		assertSpareRefusal(t, "a retried Hold(3) while the shortfall is made up", herr, 1)
-		runtime.Gosched()
-	}
+
+		return false
+	})
 	if h == nil {
 		t.Fatalf("the retried Hold(3) never cleared: the pool made up no shortfall the refusal asked for")
 	}
@@ -1326,17 +1379,19 @@ func TestPoolHoldShortByMoreThanOneIsSatisfiableOnRetry(t *testing.T) {
 				func(c segment.PoolCounters) bool { return c.Spares == 2 })
 
 			var h *segment.Hold
-			for range poolAttempts {
+
+			poolPoll(func() bool {
 				var err error
 				if h, err = p.Hold(ask, 0); err == nil {
-					break
+					return true
 				}
 				var ns *core.NoSpaceError
 				if !errors.As(err, &ns) || ns.Limit != core.LimitSpare {
 					t.Fatalf("a retried Hold(%d): %v, want served or refused `spare`", ask, err)
 				}
-				runtime.Gosched()
-			}
+
+				return false
+			})
 			if h == nil {
 				t.Fatalf("the retried Hold(%d) never cleared: the pool stopped at %+v", ask, p.Counters())
 			}
@@ -1371,14 +1426,15 @@ func TestPoolOpenHoldDoesNotStarveUnreservedRolls(t *testing.T) {
 	// held pair; the bounded wait is the retry the engine performs, and the
 	// take must be served while the pool can make.
 	var id core.SegmentID
-	for range poolAttempts {
-		id, err = p.Take(segment.Content)
-		if err == nil {
-			break
+
+	poolPoll(func() bool {
+		if id, err = p.Take(segment.Content); err == nil {
+			return true
 		}
 		assertSpareRefusal(t, "a refused unreserved take over an open hold", err, 1)
-		runtime.Gosched()
-	}
+
+		return false
+	})
 	if err != nil || id == 0 {
 		t.Fatalf("the unreserved take over an open hold: (%d, %v), want served: the target keeps spares above what the hold owes", id, err)
 	}
@@ -1929,7 +1985,7 @@ func TestPoolARecycledContentSpareClearsTheDemandLevel(t *testing.T) {
 // therefore see a pass that has ended, not one still in flight, and a branch
 // that loops instead of ending its pass (a `continue` where the pass returns)
 // spins the count up without a kick. Second, bounded: each wait fails within
-// poolAttempts yields rather than hanging, so a worker that never wakes is a
+// poolWait rather than hanging, so a worker that never wakes is a
 // failure, not a timeout. A check that returns nil again lets the next kick
 // fill every class: a property of the refill, not a claim that a journal
 // clears (a read-only journal stays so until it is reopened, which builds a
@@ -1956,14 +2012,15 @@ func TestPoolReadOnlyMakesNoSpare(t *testing.T) {
 	// The first pass ran: the check was asked. Without this wait the
 	// assertions below would pass vacuously, for a worker that never woke
 	// makes no spare either.
-	for range poolAttempts {
-		if ro.count() > 0 {
-			break
-		}
-		runtime.Gosched()
-	}
+	poolPoll(func() bool {
+		return ro.count() > 0
+	})
 	if first := ro.count(); first < 1 {
-		t.Fatalf("the refill worker never asked the read-only check in %d yields: a worker that never woke makes no spare either", poolAttempts)
+		t.Fatalf(
+			"the refill worker never asked the read-only check within %v: "+
+				"a worker that never woke makes no spare either",
+			poolWait,
+		)
 	}
 
 	// A pass that asked the check must end without making: the kick is held
@@ -1973,14 +2030,16 @@ func TestPoolReadOnlyMakesNoSpare(t *testing.T) {
 	// pass ends as it should; a branch that spins on the refusal instead
 	// drives the count unbounded.
 	p.Kick()
-	for range poolAttempts {
-		if ro.count() > 1 {
-			break
-		}
-		runtime.Gosched()
-	}
+	poolPoll(func() bool {
+		return ro.count() > 1
+	})
 	if got := ro.count(); got < 2 {
-		t.Fatalf("the read-only pass never ended: after the kick the check was asked %d times in %d yields, want the first pass returned and a second asked", got, poolAttempts)
+		t.Fatalf(
+			"the read-only pass never ended: after the kick the check was asked %d times "+
+				"within %v, want the first pass returned and a second asked",
+			got,
+			poolWait,
+		)
 	}
 
 	if got := fault.count(); got > 0 {
@@ -2023,9 +2082,7 @@ func TestPoolReadOnlyMakesNoSpare(t *testing.T) {
 	// then a kick runs a pass over the read-only full pool. A check asked
 	// before the class choice would be asked once per kick whatever the
 	// pool's fill.
-	for range poolAttempts {
-		runtime.Gosched()
-	}
+	awaitPassRan(t, p)
 	before := ro.count()
 	ro.set(true)
 	p.Kick()
@@ -2080,14 +2137,11 @@ func TestPoolRetriesAFailedFirstMakeOnItsClock(t *testing.T) {
 	p.Start()
 
 	// The first make fails, and the worker arms its retry on the clock.
-	for range poolAttempts {
-		if clk.Pending() > 0 {
-			break
-		}
-		runtime.Gosched()
-	}
+	poolPoll(func() bool {
+		return clk.Pending() > 0
+	})
 	if got := clk.Pending(); got == 0 {
-		t.Fatalf("the failed first make armed no timed retry in %d yields", poolAttempts)
+		t.Fatalf("the failed first make armed no timed retry within %v", poolWait)
 	}
 	clk.Advance(time.Second)
 	awaitCounters(t, "the retried make to land", p,
@@ -2192,29 +2246,29 @@ func TestPoolWaitSparesReturnsOnlyOnceSettled(t *testing.T) {
 }
 
 // awaitParked waits for the pool to report n waits parked on its settle
-// condition, within a bounded count of yields.
+// condition, within poolWait.
 func awaitParked(t *testing.T, p *segment.Pool, n int) {
 	t.Helper()
 
-	for range poolAttempts {
-		if p.ParkedWaitersForTest() == n {
-			return
-		}
-		runtime.Gosched()
+	reached := poolPoll(func() bool {
+		return p.ParkedWaitersForTest() == n
+	})
+	if reached {
+		return
 	}
 	t.Fatalf("the pool never showed %d waits parked: %d are", n, p.ParkedWaitersForTest())
 }
 
-// awaitKickQueued waits for the pool's kick channel to report want, within a
-// bounded count of yields.
+// awaitKickQueued waits for the pool's kick channel to report want, within
+// poolWait.
 func awaitKickQueued(t *testing.T, p *segment.Pool, want bool) {
 	t.Helper()
 
-	for range poolAttempts {
-		if p.KickQueuedForTest() == want {
-			return
-		}
-		runtime.Gosched()
+	reached := poolPoll(func() bool {
+		return p.KickQueuedForTest() == want
+	})
+	if reached {
+		return
 	}
 	t.Fatalf("the pool's kick channel never reported %v", want)
 }
@@ -2603,22 +2657,12 @@ func TestPoolHoldTakenStandsInTheHeadroom(t *testing.T) {
 		p.Start()
 		defer p.Stop()
 
-		// A bounded wait is the assertion, for the pass may make nothing and
-		// so move no counter: it has run once its kick drained and a yield
-		// had it, and a spare made over the held take would show in the
+		// The wait is for the pass's end, for the pass may make nothing and
+		// so move no counter: it has run once no kick is queued and no pass
+		// is running, and a spare made over the held take would show in the
 		// counters or the creates either side of it.
 		creates := seam.Calls(kit.OpCreate)
-		for range 1 << 20 {
-			if !p.KickQueuedForTest() && !p.FillingForTest() {
-				// the queued kick behind this check lets the pass run once
-				// more before the wait ends
-				for range 16 {
-					runtime.Gosched()
-				}
-				break
-			}
-			runtime.Gosched()
-		}
+		awaitPassRan(t, p)
 		c := p.Counters()
 		if c.HeadroomBytes != 0 || c.Spares != 0 {
 			t.Fatalf("the pool over a held take reports headroom %d and content %d, want none made: the held take occupies the headroom's only slot", c.HeadroomBytes, c.Spares)
@@ -2781,19 +2825,11 @@ func TestPoolAWaitReadsTheHeadroomTheHoldsFill(t *testing.T) {
 	p.Start()
 	defer p.Stop()
 
-	// The pass has run once the kick it owed has drained and a yield had
-	// it: over a held take it makes nothing, moves no counter and leaves
-	// only its end behind.
+	// The pass has run once no kick is queued and no pass is running: over
+	// a held take it makes nothing, moves no counter and leaves only its
+	// end behind.
 	creates := seam.Calls(kit.OpCreate)
-	for range 1 << 20 {
-		if !p.KickQueuedForTest() && !p.FillingForTest() {
-			for range 16 {
-				runtime.Gosched()
-			}
-			break
-		}
-		runtime.Gosched()
-	}
+	awaitPassRan(t, p)
 	if got, want := seam.Calls(kit.OpCreate), creates; got != want {
 		t.Fatalf("the pool made %d new files over a held take, want %d: the headroom's slot is occupied", got, want)
 	}
@@ -3070,18 +3106,17 @@ func TestPoolCheckAfterAMakeLandsPastStop(t *testing.T) {
 	go func() { p.Stop(); close(stopped) }()
 	// Stop marks the pool stopped before it joins the parked make, and a Hold
 	// answers ErrClosed from that mark on: the landing below is past it.
-	closed := false
-	for range poolAttempts {
+	closed := poolPoll(func() bool {
 		hold, err := p.Hold(1, 0)
 		if errors.Is(err, core.ErrClosed) {
-			closed = true
-			break
+			return true
 		}
 		if err == nil {
 			hold.Close()
 		}
-		runtime.Gosched()
-	}
+
+		return false
+	})
 	if !closed {
 		h.Release()
 		<-stopped
