@@ -391,5 +391,8 @@ func parseTreeLine(line string) (TreeObj, error) {
 	if !o.Dir && o.Len == "" {
 		o.Len, o.Data = "0", "zero"
 	}
+	if o.Off != "" && o.Len == "0" {
+		return TreeObj{}, fmt.Errorf("off= needs a non-zero len")
+	}
 	return o, nil
 }

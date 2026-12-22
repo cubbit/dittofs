@@ -684,11 +684,11 @@ func (g *genState) dirSlot(user string) (string, string) {
 	return fmt.Sprintf("%s.h%d", user, g.r.Below(4)), user
 }
 
-// slotOfUser picks a second slot of the same user, for copy and clone.
+// slotOfUser picks a second file slot of the same user, for copy and clone.
 func (g *genState) slotOfUser(user string) string {
 	var mine []string
 	for _, s := range g.slots {
-		if s.user == user {
+		if s.user == user && !s.dir {
 			mine = append(mine, s.slot)
 		}
 	}
@@ -696,6 +696,16 @@ func (g *genState) slotOfUser(user string) string {
 		return Pick(g.r, mine)
 	}
 	return fmt.Sprintf("%s.h%d", user, g.r.Below(4))
+}
+
+func (g *genState) removeSlot(name string) {
+	kept := g.slots[:0]
+	for _, s := range g.slots {
+		if s.slot != name {
+			kept = append(kept, s)
+		}
+	}
+	g.slots = kept
 }
 
 func (g *genState) point(maxValue int64) string {
@@ -885,6 +895,9 @@ func (g *genState) step(user, op string) Step {
 		}
 		a["mode"] = Pick(r, Modes)
 		s.Out = fmt.Sprintf("%s.h%d", user, r.Below(4))
+		if g.isGen9NFS() {
+			g.removeSlot(s.Out)
+		}
 		g.slots = append(g.slots, slotRef{user: user, slot: s.Out, path: path})
 		g.slotOf[s.Out] = path
 	case "opendir":
@@ -894,6 +907,9 @@ func (g *genState) step(user, op string) Step {
 			a["path"] = g.observed(objDir)
 		}
 		s.Out = fmt.Sprintf("%s.h%d", user, r.Below(4))
+		if g.isGen9NFS() {
+			g.removeSlot(s.Out)
+		}
 		g.slots = append(g.slots, slotRef{user: user, slot: s.Out, path: a["path"], dir: true})
 		g.slotOf[s.Out] = a["path"]
 	case "getdents":
@@ -915,7 +931,12 @@ func (g *genState) step(user, op string) Step {
 		} else {
 			a["path"] = g.observed(objDir)
 		}
-	case "close", "fstat":
+	case "close":
+		slot := handleAny()
+		if g.isGen9NFS() {
+			g.removeSlot(slot)
+		}
+	case "fstat":
 		handleAny()
 	case "fsync", "fdatasync":
 		handle()

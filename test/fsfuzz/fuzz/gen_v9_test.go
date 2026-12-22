@@ -134,7 +134,7 @@ func sameMountOptions(a, b map[string]string) bool {
 }
 
 func TestEvalSizeRejectsOverflow(t *testing.T) {
-	for _, expr := range []string{"off.max+1", "off.max+4096", "2^63-1+1"} {
+	for _, expr := range []string{"off.max+1", "off.max+4096", "9223372036854775807+1"} {
 		if v, err := EvalSize(expr); err == nil {
 			t.Errorf("%s = %d, want overflow error", expr, v)
 		}

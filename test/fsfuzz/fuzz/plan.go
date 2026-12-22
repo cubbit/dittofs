@@ -399,6 +399,29 @@ func ParsePlan(r io.Reader) (*Plan, error) {
 			}
 		}
 	}
+	reservedTokens := map[string]bool{"X8": true, "XFF": true, "ENFD": true, "L255M": true}
+	checkReserved := func(where, v string) error {
+		for _, c := range strings.Split(v, "/") {
+			if reservedTokens[c] && !(p.Proto == "nfs" && p.Gen >= 9) {
+				return fmt.Errorf("%s: token %q needs an NFS generator 9 plan", where, c)
+			}
+		}
+		return nil
+	}
+	for _, o := range p.Tree {
+		if err := checkReserved("tree "+o.Path, o.Path); err != nil {
+			return nil, err
+		}
+	}
+	for _, s := range p.Steps {
+		for _, k := range []string{"path", "path2", "target"} {
+			if v := s.Args[k]; v != "" {
+				if err := checkReserved("step "+s.Op+" "+k, v); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
 	return p, nil
 }
 

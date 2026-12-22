@@ -641,13 +641,14 @@ divergence; that is §9.1's round-ending rule. Tree setup fsyncs each file's con
 setting its fixed time, adding one fsync per non-empty tree file to every round. Because the client may disable an operation on
 the mount after a NOTSUPP, an epoch's later rounds can answer differently from a single
 replayed round. Version 9 also widens the NFS value domains: its points add `2^31`, `2^32`
-and `off.max` (2^63−1, offset-like arguments paired with `-1` so no sum overflows); NFS tree
-files may start with a leading hole (`off=`); the pool adds a directory case variant `D0`,
-non-UTF-8 names `X8` (0xE9) and `XFF`, the decomposed `ENFD`, and the 255-byte multi-byte
-`L255M`; the wide directory may hold 5000 entries; the steps add `access`, `pathconf`,
-`readdirplus`, `opendir` and `getdents`; and the mount option `rdirplus` (`yes` default,
-`no` renders `nordirplus`). SMB plans are unchanged from version 8, and the nightly stays on
-`--gen 5` until a timing run fits.
+and `off.max` (2^63−1, in offset-like arguments including `truncate`'s length, paired with
+`-1` when summed so no expression overflows); NFS tree files may start with a leading hole
+(`off=`, probability 0.25, up to 4 MiB plus a second term); the pool adds a directory case
+variant `D0`, non-UTF-8 names `X8` (0xE9) and `XFF`, the decomposed `ENFD`, and the 255-byte
+multi-byte `L255M`; the wide directory may hold 5000 entries; the steps add `access`,
+`pathconf`, `readdirplus`, `opendir` and `getdents`, and the NFS client mount option
+`rdirplus` (`yes` default, `no` renders `nordirplus`). SMB plans are unchanged from version
+8, and the nightly stays on `--gen 5` until a timing run fits.
 
 ### 5.2 Shape
 
@@ -717,14 +718,17 @@ the lock succeeded). It knows the tree (§6.3), because the tree is in the plan:
   someone else read it is the test. An ACE edit picks such a path with probability 0.5, so
   entries are added to and taken from lists the plan built as well as inherited ones;
 - `readdir`, `readdirplus` and `opendir` pick, with probability 0.3, the wide directory when
-  the tree filled it; `readdirplus` and `getdents` are NFS generator 9 operations;
+  the tree filled it; `readdirplus` and `getdents` are NFS generator 9 operations, and
+  `getdents` picks an open directory slot with probability 0.9; `close` and `fstat` may pick
+  any open slot, including a directory handle, while other handle operations pick file slots;
 - a data, truncate or lock operation on a file some earlier step locked picks, with
   probability 0.5, an offset and length that overlap that lock: the same range, a range
   starting inside it, or one ending inside it;
 - a `pread` on a file an earlier `pwrite` or `fallocate` named, by any user, starts with
   probability 0.6 where one of those ranges starts, one byte into it, or at its last byte, and
   reads that range's length or a fresh one, so reads land on written data rather than mostly on
-  holes and past the end of the file.
+  holes and past the end of the file. NFS generator 9 also draws one byte before the range
+  (one of five cases) to straddle a leading hole.
 
 - a handle operation drawn before any step of the plan opened a slot becomes an `open`, with
   probability 0.8; `getdents` becomes `opendir` instead when no directory slot is open
@@ -811,7 +815,7 @@ the tree's `k`-th object, so no two objects and no plan step share bytes.
 
 **The wide directory** holds `fill` entries `x0000`, `x0001`, … that no step names: 0 with
 probability 0.6, 128 with 0.2, 600 with 0.15, 1500 with 0.05; NFS generator 9 adds 5000 with
-low weight. They exist so a listing spans
+weight 0.5. They exist so a listing spans
 several `QUERY_DIRECTORY` responses, and a creation, removal or rename among them is followed by
 a listing that has to resume correctly. With `fill=0` the directory exists with probability
 0.3, empty.
@@ -851,8 +855,9 @@ the generator version was released; the fixture runs DittoFS with default sizes 
 change of a default is a new generator version (§5.1), so a plan never silently tests a
 boundary that has moved.
 
-NFS generator 9 adds points `2^31`, `2^32` and `off.max` (2^63−1); `off.max` is offset-only
-and may pair only with `-1`, and `EvalSize` rejects overflow. NFS generator 9 tree files may
+NFS generator 9 adds points `2^31`, `2^32` and `off.max` (2^63−1); `off.max` is drawn for
+offset-like arguments, including `truncate`'s length, and may pair only with `-1` so no sum
+overflows; `EvalSize` rejects overflow. NFS generator 9 tree files may
 also draw a leading hole with `# tree file ... off=<size>`, and `pread` may straddle the hole
 boundary. **Offsets** use every point, so a file can reach 32 MiB (or, on NFS gen 9, 63-bit
 offsets), written sparsely. **Lengths** of
@@ -1036,7 +1041,7 @@ opens it inside the same compound, so it takes a path.
 | `readdir(path)` | §6.3 (`opendir` + `getdents64` to the end) | the sorted list of (name, type) without `.` and `..` (§9.4) |
 | `readdirplus(path)` | NFS gen 9: listing plus `lstat` of each entry (READDIRPLUS) | names, types and §9.4 attributes |
 | `opendir(path)` | NFS gen 9: opens a directory handle slot | — |
-| `getdents(slot, len)` | NFS gen 9: one `getdents64` batch of a directory handle; len from 512, 1024, 4096, 65536, 262144 | accumulated per slot; at EOF duplicate names diverge, stable names must match, changed names are notes; `.`, `..` and silly names are ignored like `readdir` |
+| `getdents(slot, len)` | NFS gen 9: one `getdents64` batch of a directory handle; len from 512, 1024, 4096, 65536, 262144 | accumulated per slot; at EOF any duplicate name diverges (even if both sides duplicate it), stable names must match, changed names are notes; `.`, `..` and silly names are dropped (unlike `readdir`, which normalizes silly names) |
 | `statfs(path)` | §6.3 (`statfs`, `FileFsFullSizeInformation`) | — (sizes and free space are each server's own) |
 | `pathconf(path)` | NFS gen 9: `statfs`'s `f_namelen` (PATHCONF; the client caches the mount-time value) | exact |
 | `access(path, mode)` | NFS gen 9: `faccessat`; mode weights F_OK 15, R_OK 20, W_OK 15, X_OK 15, R_OK\|W_OK 10, R_OK\|X_OK 10, R_OK\|W_OK\|X_OK 15 | errno |
@@ -1221,7 +1226,8 @@ round whose effective version is 4.2 also draws `fallocate` 6, `setxattr` 3, `ge
 `listxattr` 2, `removexattr` 2 and `ficlone_range` 2. They are appended to the table rather
 than folded into a group, so the fixed operations keep their relative weights. From
 generator 9 an NFS round also draws `access` 4, `pathconf` 2, `readdirplus` 5, `opendir` 8
-and `getdents` 20, also appended.
+and `getdents` 30, also appended. The `rdirplus` option's drawn `no` value has weight 1;
+`yes` is the baseline default.
 
 ## 8. The ACL generator
 

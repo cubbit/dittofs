@@ -140,6 +140,35 @@ func TestComparerGetdentsRenamedOpenDirTracksMutation(t *testing.T) {
 	}
 }
 
+func TestComparerGetdentsRenamedEntryTracksMutation(t *testing.T) {
+	c := newComparer("nfs", "posix", testResolver())
+	c.compare(Step{Op: "opendir", Args: map[string]string{"path": "d0"}, Out: "h0"}, Reply{Out: &Output{}}, Reply{Out: &Output{}})
+	gd := Step{Op: "getdents", Args: map[string]string{"slot": "h0", "len": "512"}}
+	c.compare(gd,
+		Reply{Out: &Output{Dir: []DirEnt{{Name: "f0", Type: "file"}}}},
+		Reply{Out: &Output{}})
+	ren := Step{User: "bob", Op: "rename", Args: map[string]string{"path": "d0/f0", "path2": "d0/f1"}}
+	if d, _ := c.compare(ren, Reply{}, Reply{}); d != nil {
+		t.Fatal(d)
+	}
+	d, notes := c.compare(gd, Reply{Out: &Output{Eof: true}}, Reply{Out: &Output{Eof: true}})
+	if d != nil || len(notes) == 0 {
+		t.Fatalf("renamed entry mid-listing: div=%+v notes=%v", d, notes)
+	}
+	// Renaming to another directory also excuses the source name.
+	c = newComparer("nfs", "posix", testResolver())
+	c.compare(Step{Op: "opendir", Args: map[string]string{"path": "d0"}, Out: "h0"}, Reply{Out: &Output{}}, Reply{Out: &Output{}})
+	c.compare(gd, Reply{Out: &Output{Dir: []DirEnt{{Name: "f0", Type: "file"}}}}, Reply{Out: &Output{}})
+	ren2 := Step{User: "bob", Op: "rename", Args: map[string]string{"path": "d0/f0", "path2": "d1/f0"}}
+	if d, _ := c.compare(ren2, Reply{}, Reply{}); d != nil {
+		t.Fatal(d)
+	}
+	d, notes = c.compare(gd, Reply{Out: &Output{Eof: true}}, Reply{Out: &Output{Eof: true}})
+	if d != nil || len(notes) == 0 {
+		t.Fatalf("renamed out of dir mid-listing: div=%+v notes=%v", d, notes)
+	}
+}
+
 func TestComparerGetdentsUnknownType(t *testing.T) {
 	c := newComparer("nfs", "posix", testResolver())
 	c.compare(Step{Op: "opendir", Args: map[string]string{"path": "d0"}, Out: "h0"}, Reply{Out: &Output{}}, Reply{Out: &Output{}})

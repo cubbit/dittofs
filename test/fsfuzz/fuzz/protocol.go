@@ -352,7 +352,7 @@ var nfsProtocol = Protocol{
 		{Op: WeightedChoice[string]{"pathconf", 2}, Since: 9},
 		{Op: WeightedChoice[string]{"readdirplus", 5}, Since: 9},
 		{Op: WeightedChoice[string]{"opendir", 8}, Since: 9},
-		{Op: WeightedChoice[string]{"getdents", 20}, Since: 9},
+		{Op: WeightedChoice[string]{"getdents", 30}, Since: 9},
 	},
 	NodeTypes:    append(append([]string(nil), NodeTypes...), "sock", "chr", "blk"),
 	MountOptions: nfsMountOptions,

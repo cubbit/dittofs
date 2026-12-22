@@ -618,6 +618,10 @@ func (c *comparer) move(from, to string) {
 		}
 		nm := make(map[string]bool, len(acc.mutated))
 		for p := range acc.mutated {
+			if p == fromE {
+				nm[p] = true // the source name itself went away
+				continue
+			}
 			if np, ok := under(p, fromE, toE); ok {
 				nm[np] = true
 			} else {
@@ -1333,8 +1337,9 @@ func (c *comparer) compareGetdents(s Step, ro, do *Output) (*Divergence, []strin
 	slot := s.Args["slot"]
 	acc := c.dirs[slot]
 	if acc == nil {
-		// A getdents on a slot that was never opendir'd (or reopened) has no
-		// history to compare; both sides saw the same refusal or empty state.
+		// decision: a slot opened with plain open (not opendir) or reopened
+		// has no listing history to compare, so its getdents output is not
+		// checked. Overturn if plans commonly open directories with open.
 		return nil, nil
 	}
 	if acc.done {
@@ -1357,7 +1362,7 @@ func (c *comparer) compareGetdents(s Step, ro, do *Output) (*Divergence, []strin
 	acc.done = true
 	var notes []string
 	isMutated := func(name string) bool {
-		return acc.mutated[joinRel(acc.dir, name)] || acc.mutated[joinRel(acc.dir, ExpandPath(name))]
+		return acc.mutated[joinRel(acc.dir, name)]
 	}
 	// Duplicates: a stable name returned twice is a server bug; a name that
 	// changed while listing may legitimately appear twice.
@@ -1414,7 +1419,7 @@ func (c *comparer) compareGetdents(s Step, ro, do *Output) (*Divergence, []strin
 		}
 	}
 	if len(missingRef) > 0 || len(missingDut) > 0 {
-		return div(s, "listing", "missing "+strings.Join(missingRef, ","), "missing "+strings.Join(missingDut, ",")), nil
+		return div(s, "listing", "only on ref: "+strings.Join(missingRef, ","), "only on dut: "+strings.Join(missingDut, ",")), nil
 	}
 	return nil, notes
 }

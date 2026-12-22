@@ -245,6 +245,9 @@ func simplerValues(op, key, v string) []string {
 			}
 		}
 		for _, p := range []string{"0", "1", "4096"} {
+			if op == "getdents" && p == "0" {
+				continue
+			}
 			add(p)
 		}
 	case "flags", "attrs", "how", "mode":

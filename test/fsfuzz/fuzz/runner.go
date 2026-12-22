@@ -456,6 +456,9 @@ const (
 )
 
 func prepareRawPaths(req *Request) {
+	req.PathRaw = nil
+	req.Path2Raw = nil
+	req.TargetRaw = nil
 	if req.Path != "" && !utf8.ValidString(req.Path) {
 		req.PathRaw = []byte(req.Path)
 	}
@@ -1306,6 +1309,10 @@ func (r *Runner) sweep(round uint64, dir string, cmp *comparer, res *Result) {
 			if rel != "." {
 				p = rel + "/" + name
 			}
+			tokPath := CollapseName(name)
+			if rel != "." {
+				tokPath = rel + "/" + CollapseName(name)
+			}
 			// The wide directory's fillers are empty files the listing
 			// above already compares by name and type, even if a rename
 			// moved the directory; looking at each would cost thousands of
@@ -1314,17 +1321,17 @@ func (r *Runner) sweep(round uint64, dir string, cmp *comparer, res *Result) {
 				continue
 			}
 			steps := []Step{
-				{User: "admin", Op: "lstat", Args: map[string]string{"path": p}},
+				{User: "admin", Op: "lstat", Args: map[string]string{"path": tokPath}},
 			}
 			if r.env.Proto != "nfs" {
 				steps = append(steps,
-					Step{User: "admin", Op: "getdosattr", Args: map[string]string{"path": p}},
-					Step{User: "admin", Op: "getacl", Args: map[string]string{"path": p, "part": "ntsd"}},
+					Step{User: "admin", Op: "getdosattr", Args: map[string]string{"path": tokPath}},
+					Step{User: "admin", Op: "getacl", Args: map[string]string{"path": tokPath, "part": "ntsd"}},
 				)
 			}
 			if e.Type == "file" {
 				fileSteps := []Step{
-					{User: "admin", Op: "open", Args: map[string]string{"path": p, "flags": "O_RDONLY", "mode": "0000"}, Out: "admin.sweep"},
+					{User: "admin", Op: "open", Args: map[string]string{"path": tokPath, "flags": "O_RDONLY", "mode": "0000"}, Out: "admin.sweep"},
 					{User: "admin", Op: "pread", Args: map[string]string{"slot": "admin.sweep", "off": "0", "len": "16777216+16777216"}},
 				}
 				if res.Plan != nil && res.Plan.Proto == "nfs" && res.Plan.Gen >= 9 {
@@ -1347,7 +1354,7 @@ func (r *Runner) sweep(round uint64, dir string, cmp *comparer, res *Result) {
 				}
 			}
 			if e.Type == "dir" {
-				queue = append(queue, p)
+				queue = append(queue, tokPath)
 			}
 		}
 	}
