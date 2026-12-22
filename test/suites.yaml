@@ -1285,8 +1285,8 @@ suites:
         # (3.12-3.29 s a round, ~5% spread), inside the 10-15 minute budget.
         # The generator 6 block is untimed at v4 on DittoFS: two trials
         # stopped after 8 and 131 rounds at vers 3 (127 passed, 3 known, 1
-        # diverged, 0 not run in the longer) on the untriaged, unstable
-        # lstat:mtime:advanced/unchanged signature (both at ac=yes), so no v4
+        # diverged, 0 not run in the longer) on the unstable
+        # lstat:mtime:advanced/unchanged signature (#8718; both at ac=yes), so no v4
         # round has run and v4 cost is unknown. A v4 mount failure is graded
         # not run (DESIGN §5.1), and one not-run round with no divergence grades
         # the whole cell not run (exit 75). Watch the not-run count and the
