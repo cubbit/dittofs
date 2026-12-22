@@ -162,13 +162,13 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 
 	f1, f2, f3 := f.file(mib), f.file(mib), f.file(mib)
 	// After the plan, a commit lands a ref under the second file, which the
-	// planned ref now replaces.
+	// planned ref now splits.
 	x := chunk(9)
 	f.commit(f2, carry(x), ref(0, mib, x, 1, 1))
 
 	c1, c2, c3 := chunk(1), chunk(2), chunk(3)
 	res, _, err := commit(f, counts, "a commit over K", carry(c1, c2, c3),
-		f.fc(f1, ref(0, mib, c1, 2, 2)), f.fc(f2, ref(0, mib, c2, 2, 2)), f.fc(f3, ref(0, mib, c3, 2, 2)))
+		f.fc(f1, ref(0, mib, c1, 2, 2)), f.fc(f2, ref(mib/4, mib/4, c2, 2, 2)), f.fc(f3, ref(0, mib, c3, 2, 2)))
 	if err != nil {
 		t.Fatalf("commit over K: %v", err)
 	}
@@ -253,8 +253,9 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 		t.Errorf("commit of a block of %d chunks: %v, %d keys written, want ErrLimits and none", len(many), err, w)
 	}
 
-	// Zero refs over three files with a data ref each: one file costs
-	// File + NewRef + Replaced, 12 keys, so only the first fits K.
+	// Zero refs over three files with a data ref each: one file costs the
+	// fence, NewRef and a cut retiring a block, 10 keys, so only the first
+	// fits K.
 	z := []entity.FileID{f.file(mib), f.file(mib), f.file(mib)}
 	var zs []FileCommit
 	for i, id := range z {
@@ -330,5 +331,54 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 			t.Errorf("K %d: E's block after the commit = %+v, want retired %v", tc.k, blk, tc.applied)
 		}
 		g.checkCounts()
+	}
+
+	// Each cut is charged what it writes, not Replaced: three refs under one
+	// overwrite, each cut keeping nothing, charge 23 keys; at Replaced each
+	// they would charge 29. A ref found already committed is charged the one
+	// more piece the new ref may split into, not a cut: replaying two refs
+	// charges 16 keys, not 26. The first cut of a ref deletes that one ref,
+	// whatever removals hide inside it: three holes in E charge its cut 5
+	// keys, not 11, and three fences raise the commit to 16, not 22.
+	for _, tc := range []struct {
+		what  string
+		k     int
+		setup func(g *cfix) (entity.FileID, []ChunkAt, []FileCommit)
+	}{
+		{"three refs under one overwrite", 23, func(g *cfix) (entity.FileID, []ChunkAt, []FileCommit) {
+			fe, a, b, c, n := g.file(mib), chunk(90), chunk(91), chunk(92), chunk(93)
+			g.commit(fe, carry(a, b, c), ref(0, 10, a, 1, 1), ref(10, 10, b, 1, 1), ref(20, 10, c, 1, 1))
+			return fe, carry(n), []FileCommit{g.fc(fe, ref(0, 30, n, 5, 5))}
+		}},
+		{"a replayed commit", 16, func(g *cfix) (entity.FileID, []ChunkAt, []FileCommit) {
+			fe, a, b := g.file(mib), chunk(94), chunk(95)
+			refs := []entity.ChunkRef{ref(0, mib/2, a, 1, 1), ref(mib/2, mib/2, b, 1, 1)}
+			g.commit(fe, carry(a, b), refs...)
+			return fe, carry(a, b), []FileCommit{g.fc(fe, refs...)}
+		}},
+		{"a cut of a ref with holes", 16, func(g *cfix) (entity.FileID, []ChunkAt, []FileCommit) {
+			fe, ce, n := g.file(mib), chunk(96), chunk(97)
+			g.commit(fe, carry(ce), ref(0, 100, ce, 1, 1))
+			holes(g, fe, 2, entity.ExtentOf(10, 15), entity.ExtentOf(20, 25), entity.ExtentOf(30, 35))
+			return fe, carry(n), append(pads(g, 3), g.fc(fe, ref(0, 100, n, 5, 5)))
+		}},
+	} {
+		for _, k := range []int{tc.k - 1, tc.k} {
+			g, gc := at(k)
+			fe, chunks, files := tc.setup(g)
+			got, _, err := commit(g, gc, tc.what, chunks, files...)
+			if err != nil {
+				t.Fatalf("K %d: commit of %s: %v", k, tc.what, err)
+			}
+			if applied, want := len(got[fe]) > 0, k == tc.k; applied != want {
+				t.Errorf("K %d: commit of %s reported %v, want applied %v", k, tc.what, got, want)
+			}
+			if k == tc.k {
+				if got := got[fe]; len(got) != 1 || got[0].Offset != 0 {
+					t.Errorf("K %d: commit of %s reported %v for its file, want one extent from 0", k, tc.what, got)
+				}
+			}
+			g.checkCounts()
+		}
 	}
 }
