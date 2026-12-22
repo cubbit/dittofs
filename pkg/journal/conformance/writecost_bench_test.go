@@ -22,13 +22,15 @@ import (
 // journal's Go code alone.
 
 // wcOpen opens a journal of streams append streams in dir over null, the null
-// storage over that same directory.
-func wcOpen(b *testing.B, dir string, streams int, null kit.NullFS) *journal.Handle {
+// storage over that same directory, and waits for its spare pool to go idle.
+func wcOpen(b *testing.B, dir string, streams int, null kit.NullFS) (*journal.Handle, journaltest.SparesWait) {
 	b.Helper()
+	var pool journaltest.SparesWait
 	opts := []journal.Option{
 		journal.WithClock(jbClock{origin: time.Now()}),
 		journal.WithSettings(journal.Settings{Streams: streams, MaxBytes: 1 << 50}),
 		journal.WithStorage(null),
+		journaltest.WithSparesReady(&pool),
 	}
 	ctx := b.Context()
 	id, err := journal.Init(ctx, dir, jbInstall, opts...)
@@ -52,12 +54,13 @@ func wcOpen(b *testing.B, dir string, streams int, null kit.NullFS) *journal.Han
 		}
 		time.Sleep(time.Millisecond)
 	}
+	jbWaitPoolIdle(b, pool)
 	h, err := j.Share(journaltest.Tag(0), 0, journal.Version{})
 	if err != nil {
 		b.Fatal(err)
 	}
 	b.Cleanup(func() { _ = h.Close() })
-	return h
+	return h, pool
 }
 
 // BenchmarkWriteCostNull: b.N sequential writes split over w writers, each
@@ -78,7 +81,7 @@ func BenchmarkWriteCostNull(b *testing.B) {
 					b.Fatalf("bench: journal directory: %v", err)
 				}
 				null := kit.NewNullFS(dir)
-				h := wcOpen(b, dir, c.s, null)
+				h, pool := wcOpen(b, dir, c.s, null)
 				// b.N split exactly: the first b.N%w writers take one more,
 				// so the run makes b.N writes and ns/op divides by them.
 				per := make([]int, c.w)
@@ -133,6 +136,7 @@ func BenchmarkWriteCostNull(b *testing.B) {
 				if _, err := h.Sync(b.Context(), ids...); err != nil {
 					b.Fatalf("bench: the warm pass's sync: %v", err)
 				}
+				jbWaitPoolIdle(b, pool)
 				warm := null.Nulled()
 				b.ResetTimer()
 				pass(slices.Max(per), true)

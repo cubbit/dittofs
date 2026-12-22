@@ -48,8 +48,9 @@ func BenchmarkStats(b *testing.B) {
 
 // jbStatsMeasure runs Stats jbStatsCalls times per iteration and reports the
 // average as ns/call.
-func jbStatsMeasure(b *testing.B, j *journal.Journal) {
+func jbStatsMeasure(b *testing.B, j *journal.Journal, pool journaltest.SparesWait) {
 	b.Helper()
+	jbWaitPoolIdle(b, pool)
 	b.ReportAllocs()
 
 	var spent time.Duration
@@ -68,12 +69,12 @@ func jbStatsMeasure(b *testing.B, j *journal.Journal) {
 
 func jbStatsEmpty(b *testing.B) {
 	b.Helper()
-	_, j, _, _ := jbOpen(b, 1)
+	_, j, _, pool := jbOpen(b, 1)
 	st := j.Stats()
 	if st.ExtentCount != 0 || len(st.Shares) != 1 {
 		b.Fatalf("bench: empty journal Stats = %d extents, %d shares, want 0 extents and the one open share", st.ExtentCount, len(st.Shares))
 	}
-	jbStatsMeasure(b, j)
+	jbStatsMeasure(b, j, pool)
 }
 
 func jbStatsExtents(b *testing.B, n int) {
@@ -89,7 +90,7 @@ func jbStatsExtents(b *testing.B, n int) {
 	if st := j.Stats(); st.ExtentCount != int64(n) {
 		b.Fatalf("bench: journal holds %d extents, want %d", st.ExtentCount, n)
 	}
-	jbStatsMeasure(b, j)
+	jbStatsMeasure(b, j, pool)
 }
 
 func jbStatsStreams(b *testing.B, streams int) {
@@ -110,7 +111,7 @@ func jbStatsStreams(b *testing.B, streams int) {
 	if st.Segments < streams {
 		b.Fatalf("bench: journal holds %d segments, want at least the %d streams' active segments", st.Segments, streams)
 	}
-	jbStatsMeasure(b, j)
+	jbStatsMeasure(b, j, pool)
 	b.ReportMetric(float64(st.Segments), "segments")
 }
 
@@ -134,13 +135,13 @@ func jbStatsSegments(b *testing.B, want int) {
 	if err := pool.WaitSpares(b.Context()); err != nil {
 		b.Fatalf("bench: pool wait after filling segments: %v", err)
 	}
-	jbStatsMeasure(b, j)
+	jbStatsMeasure(b, j, pool)
 	b.ReportMetric(float64(st.Segments), "segments")
 }
 
 func jbStatsShares(b *testing.B, shares int) {
 	b.Helper()
-	_, j, _, _ := jbOpen(b, 1)
+	_, j, _, pool := jbOpen(b, 1)
 	ctx := b.Context()
 	p := make([]byte, jbPointExtent)
 	for i := range shares {
@@ -160,7 +161,7 @@ func jbStatsShares(b *testing.B, shares int) {
 	if len(st.Shares) != shares {
 		b.Fatalf("bench: Stats names %d shares, want %d", len(st.Shares), shares)
 	}
-	jbStatsMeasure(b, j)
+	jbStatsMeasure(b, j, pool)
 }
 
 func jbStatsUnderLoad(b *testing.B) {

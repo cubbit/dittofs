@@ -92,11 +92,11 @@ func jbRecoveryDir(b *testing.B, held int64, block int) string {
 }
 
 // jbReopen answers how long one reopen of dir took, the same call the
-// production open makes with the same defaults. The identity is read back
-// untimed from the format file the shape's Init wrote — the figure a caller
-// that reopens records, which a zero expect cannot stand in for: the open
-// refuses one, whoever calls it.
-func jbReopen(b *testing.B, dir string) (time.Duration, *journal.Journal) {
+// production open makes with the same defaults, with the reopened journal's
+// spare pool wait. The identity is read back untimed from the format file the
+// shape's Init wrote — the figure a caller that reopens records, which a zero
+// expect cannot stand in for: the open refuses one, whoever calls it.
+func jbReopen(b *testing.B, dir string) (time.Duration, *journal.Journal, journaltest.SparesWait) {
 	b.Helper()
 
 	jbPrintBox(b, dir)
@@ -104,7 +104,11 @@ func jbReopen(b *testing.B, dir string) (time.Duration, *journal.Journal) {
 	if ferr != nil {
 		b.Fatalf("bench: read the format: %v", ferr)
 	}
-	opts := []journal.Option{journal.WithClock(jbClock{origin: time.Now()})}
+	var pool journaltest.SparesWait
+	opts := []journal.Option{
+		journal.WithClock(jbClock{origin: time.Now()}),
+		journaltest.WithSparesReady(&pool),
+	}
 	start := time.Now()
 	j, oerr := journal.Open(b.Context(), dir, journal.Version{}, id, nil, opts...)
 	took := time.Since(start)
@@ -115,7 +119,7 @@ func jbReopen(b *testing.B, dir string) (time.Duration, *journal.Journal) {
 	if err := j.SetVersionLimit(journal.Version{Counter: 1 << 62}); err != nil {
 		b.Fatalf("bench: version limit: %v", err)
 	}
-	return took, j
+	return took, j, pool
 }
 
 // BenchmarkJ6_ReopenFromCatalogs times the reopen of a clean journal that
@@ -153,7 +157,10 @@ func BenchmarkJ6_ReopenFromCatalogs(b *testing.B) {
 	}
 	b.ResetTimer()
 	for i := range b.N {
-		took, j := jbReopen(b, dirs[i])
+		took, j, pool := jbReopen(b, dirs[i])
+		b.StopTimer()
+		jbWaitPoolIdle(b, pool)
+		b.StartTimer()
 		b.ReportMetric(float64(took.Microseconds())/1e3, "reopen-ms")
 		h, err := j.Share(journaltest.Tag(0), 0, journal.Version{})
 		if err != nil {
@@ -198,8 +205,9 @@ func BenchmarkJ6_ReopenByScan(b *testing.B) {
 		// size; the demotion asserts are the open's own recovery stats,
 		// read untimed.
 		b.StartTimer()
-		took, j := jbReopen(b, dirs[i])
+		took, j, pool := jbReopen(b, dirs[i])
 		b.StopTimer()
+		jbWaitPoolIdle(b, pool)
 		st := j.Stats().Recovery
 		if st.CatalogSegments != 0 {
 			b.Fatalf("bench: %d segments read by catalog, want 0: every sealed trailer is torn", st.CatalogSegments)
@@ -399,6 +407,7 @@ func BenchmarkJ9_RandomOverwrites(b *testing.B) {
 	if _, err := h.Sync(b.Context(), id); err != nil {
 		b.Fatalf("bench: the file's create sync: %v", err)
 	}
+	jbWaitPoolIdle(b, pool)
 	b.StartTimer()
 
 	rng := rand.New(rand.NewPCG(0, 7))

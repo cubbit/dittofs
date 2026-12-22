@@ -92,6 +92,7 @@ func BenchmarkJ4_Offer(b *testing.B) {
 		{"few-large-extents", journaltest.File(1), few},
 	} {
 		jbOfferFile(b, sink, row.id, row.shape)
+		jbWaitPoolIdle(b, sink.pool)
 		through := journal.Version{Counter: 1 << 62}
 		limit := int64(row.shape.extents) * row.shape.block
 		b.Run(row.name, func(b *testing.B) {
@@ -136,6 +137,7 @@ func BenchmarkJ4_IndexInsertion(b *testing.B) {
 					b.Fatalf("bench: build the index, extent %d: %v", i, err)
 				}
 			}
+			jbWaitPoolIdle(b, sink.pool)
 			// The insertions walk the strides the index does not hold yet,
 			// each insert its own fresh piece, never the one before's.
 			var parked time.Duration
@@ -217,6 +219,7 @@ func BenchmarkJ4_PinsBesideRepack(b *testing.B) {
 	if found := jbFillPins(b, sink, j, id, pinBenchLimit); !found {
 		b.Fatalf("bench: the pin row never offered a dirty extent")
 	}
+	jbWaitPoolIdle(b, sink.pool)
 
 	var (
 		pins   int
@@ -492,10 +495,8 @@ func BenchmarkJ7_Reseed(b *testing.B) {
 			if err := j.Close(); err != nil {
 				b.Fatalf("bench: close before the reopen: %v", err)
 			}
-			j, err := jbReopenReseed(b, dir)
-			if err != nil {
-				b.Fatal(err)
-			}
+			_, j, pool := jbReopen(b, dir)
+			jbWaitPoolIdle(b, pool)
 			h, err := j.Share(journaltest.Tag(0), 0, journal.Version{})
 			if err != nil {
 				b.Fatalf("bench: share: %v", err)
@@ -531,26 +532,4 @@ func BenchmarkJ7_Reseed(b *testing.B) {
 			b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(int64(b.N)*int64(held)), "ns/reseeded-extent")
 		})
 	}
-}
-
-// jbReopenReseed opens the closed journal of dir the way the production open
-// does, answering the reopened journal, and prints the box lines a row's
-// figures are recorded with.
-func jbReopenReseed(b *testing.B, dir string) (*journal.Journal, error) {
-	b.Helper()
-
-	jbPrintBox(b, dir)
-	id, _, ferr := journal.ReadFormat(b.Context(), dir)
-	if ferr != nil {
-		return nil, ferr
-	}
-	j, oerr := journal.Open(b.Context(), dir, journal.Version{}, id, nil, journal.WithClock(jbClock{origin: time.Now()}))
-	if oerr != nil {
-		return nil, oerr
-	}
-	b.Cleanup(func() { _ = j.Close() })
-	if err := j.SetVersionLimit(journal.Version{Counter: 1 << 62}); err != nil {
-		return nil, err
-	}
-	return j, nil
 }

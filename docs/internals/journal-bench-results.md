@@ -177,8 +177,8 @@ Notes on what a row measures:
   no raw twin.
 - The J1 rows with a sync after each write (`WriteSequential`, `WriteRandom`, `OverwriteSequential`
   and `OverwriteRandom`, `-sync`) time steady-state Syncs on a warmed stream: before the timer, one
-  write and `Sync` of a file no writer uses takes the stream's first segment, and the pool's refill
-  behind that take is waited out, as the raw twin's own preparation runs untimed; their
+  write and `Sync` of a file no writer uses takes the stream's first segment, and the pool's refill and
+  conditioning behind that take are waited out, as the raw twin's own preparation runs untimed; their
   `spare-refusals/iter` reads 0. RFC 1 §9.6's J1 target is judged on this warmed form for the
   sync pattern. **Recorded runs before this change timed a cold stream** — the
   first writes refused for want of a spare (87 to 884 refusals per iteration) and, on Linux, the
@@ -253,8 +253,8 @@ Notes on what a row measures:
 - The mixed-durability row has no raw twin and no target: it is judged on its own, by its
   `p99-sync-write-µs` against the same box's earlier runs. The over-capacity, sync-bound and
   idle-seal rows likewise have no raw twin and are judged on their own metrics.
-- A journal is opened with its content spares, headroom and repack reserve at full size before
-  the timer starts.
+- A journal is opened with its content spares, headroom and repack reserve at full size, and rows
+  wait the spare pool out after untimed setup writes and reopens before starting the timer.
 
 Do not quote a figure of this suite as the device's speed: its bursts are short and run on a
 fresh journal, so they report a warm-cache rate. The large-file row's stream is long enough to

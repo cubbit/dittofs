@@ -220,9 +220,9 @@ func (jbClock) After(d time.Duration) <-chan struct{} {
 }
 
 // jbOpen builds a journal with streams append streams in a fresh directory,
-// waits for its first spares and returns the journal, the share's handle
-// and the spare pool's wait, which the large-file row's retry needs to tell
-// a slow pool from one that stopped; Open hands it out through
+// waits for its spare pool to go idle and returns the journal, the share's
+// handle and the spare pool's wait, which the large-file row's retry needs to
+// tell a slow pool from one that stopped; Open hands it out through
 // WithSparesReady. The journal is the caller's to close — the handle's own
 // Close leaves it open, as the journal's Close does the handle — and dir is
 // the journal's own directory, the name a reopen takes.
@@ -261,7 +261,7 @@ func jbOpenWith(b *testing.B, streams int, segCap int64, version uint16, extra .
 
 // jbOpenSettings opens a journal from settings in a fresh directory under
 // the bench root, applies extra options after the ones every row takes, sets
-// the version limit, waits for its spare pool to settle and returns the
+// the version limit, waits for its spare pool to go idle and returns the
 // directory, journal, share handle and pool wait. A journal with a capacity
 // maximum settles by its own wait.
 func jbOpenSettings(b *testing.B, settings journal.Settings, extra ...journal.Option) (string, *journal.Journal, *journal.Handle, journaltest.SparesWait) {
@@ -330,6 +330,7 @@ func jbOpenSettings(b *testing.B, settings journal.Settings, extra ...journal.Op
 		st := j.Stats()
 		b.Logf("bench: the cage holds %d of %d bytes, %d spares, reserve %d", st.UsedBytes, st.MaxBytes, st.Spares, st.RepackReserveBytes)
 	}
+	jbWaitPoolIdle(b, pool)
 
 	h, err := j.Share(journaltest.Tag(0), 0, journal.Version{})
 	if err != nil {
@@ -417,13 +418,14 @@ func jbWaitPoolIdle(b *testing.B, pool journaltest.SparesWait) {
 	}
 }
 
-// jbJournalJ1 opens J1's one-stream journal for spec. A sync row's stream is
-// warmed before the timer: one write and Sync of a file no writer uses takes
-// the stream's first segment, and the pool's refill and conditioning behind
-// that take are waited out, so the burst times steady-state Syncs, as its raw
-// twin does, rather than a fresh stream's spare refusals and pool writes. A
-// streamed row keeps its first take inside the burst, as first recorded; the
-// 128 MiB burst carries it.
+// jbJournalJ1 opens J1's one-stream journal for spec. The shared opener has
+// waited out the journal's stock spares and conditioning. A sync row's stream
+// is warmed before the timer: one write and Sync of a file no writer uses
+// takes the stream's first segment, and the pool's refill and conditioning
+// behind that take are waited out, so the burst times steady-state Syncs, as
+// its raw twin does, rather than a fresh stream's spare refusals and pool
+// writes. A streamed row keeps its first take inside the burst, as first
+// recorded; the 128 MiB burst carries it.
 func jbJournalJ1(b *testing.B, spec jbSpec) jbJournal {
 	b.Helper()
 
@@ -619,6 +621,8 @@ func (s jbJournal) spareRefusals() int64 {
 	return s.refused.Load()
 }
 
+func (s jbJournal) waitPoolIdle() { jbWaitPoolIdle(s.b, s.pool) }
+
 func (s jbJournal) sync(w int) error {
 	_, err := s.h.Sync(s.b.Context(), s.file(w))
 	return err
@@ -813,6 +817,9 @@ func jbBurst(b *testing.B, sink jbSink, spec jbSpec) {
 	var refusedBefore int64
 	if overJournal {
 		refusedBefore = counted.spareRefusals()
+	}
+	if w, ok := sink.(interface{ waitPoolIdle() }); ok {
+		w.waitPoolIdle()
 	}
 
 	b.ResetTimer()
@@ -1256,6 +1263,7 @@ func jbPointLookup(b *testing.B, n int) {
 			b.Fatalf("bench: build the index, extent %d: %v", i, err)
 		}
 	}
+	jbWaitPoolIdle(b, sink.pool)
 	rng := rand.New(rand.NewPCG(1, 2))
 
 	b.ResetTimer()
@@ -1496,6 +1504,7 @@ func BenchmarkJ3_SyncClean(b *testing.B) {
 			if err := sink.sync(0); err != nil {
 				b.Fatalf("bench: the first sync: %v", err)
 			}
+			jbWaitPoolIdle(b, sink.pool)
 			b.ResetTimer()
 			for range b.N {
 				if err := sink.sync(0); err != nil {
@@ -1513,15 +1522,16 @@ func BenchmarkJ3_WarmRead1m(b *testing.B) {
 
 	warm := jbSizes(b).warmBytes
 
-	_, _, h, _ := jbOpen(b, 16)
+	_, _, h, pool := jbOpen(b, 16)
 	id := journaltest.File(0)
-	sink := jbJournal{b: b, h: h}
+	sink := jbJournal{b: b, h: h, pool: pool}
 	p := make([]byte, 1<<20)
 	for off := int64(0); off < warm; off += int64(len(p)) {
 		if _, err := sink.write(0, off, p); err != nil {
 			b.Fatalf("bench: fill the file at %d: %v", off, err)
 		}
 	}
+	jbWaitPoolIdle(b, pool)
 	readAll := func() {
 		for off := int64(0); off < warm; off += int64(len(p)) {
 			if _, missing, _, _, err := h.ReadAt(b.Context(), id, off, p); err != nil || len(missing) != 0 {
@@ -1564,15 +1574,16 @@ func jbSmallReadJournal(b *testing.B, record int, version uint16) {
 
 	warm := jbSizes(b).warmBytes
 	reads := jbSizes(b).lookups
-	_, _, h, _ := jbOpenVersion(b, 1, version)
+	_, _, h, pool := jbOpenVersion(b, 1, version)
 	id := journaltest.File(0)
-	sink := jbJournal{b: b, h: h}
+	sink := jbJournal{b: b, h: h, pool: pool}
 	p := make([]byte, record)
 	for off := int64(0); off < warm; off += int64(record) {
 		if _, err := sink.write(0, off, p); err != nil {
 			b.Fatalf("bench: fill the file at %d: %v", off, err)
 		}
 	}
+	jbWaitPoolIdle(b, pool)
 	buf := make([]byte, 4<<10)
 	readAt := func(off int64) {
 		if _, missing, _, _, err := h.ReadAt(b.Context(), id, off, buf); err != nil || len(missing) != 0 {
