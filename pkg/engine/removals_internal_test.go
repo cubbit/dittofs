@@ -335,7 +335,7 @@ func TestByShareCountsEveryItemOnceAndTheOldestAge(t *testing.T) {
 	clock.Advance(10 * time.Second)
 	l.enqueue(item(a)) // queued at 10 s
 	l.enqueue(item(b)) // queued at 10 s
-	if it, _ := l.next(); it == nil || it.b.share.ID != a {
+	if it, _ := l.next(clock.Now()); it == nil || it.b.share.ID != a {
 		t.Fatalf("next took %+v, want share a's first item", it)
 	}
 	l.waiting(item(b), true, "held back by the test") // held back, never queued
@@ -414,7 +414,7 @@ func TestByShareCountsAPutBackItemOnce(t *testing.T) {
 		run: func(context.Context) answer { return itemAdvanced },
 	})
 
-	it, _ := l.next()
+	it, _ := l.next(clock.Now())
 	if it == nil {
 		t.Fatal("next took nothing")
 	}

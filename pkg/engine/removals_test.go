@@ -152,6 +152,40 @@ func TestAFailingRemovalWedgesNoOther(t *testing.T) {
 	})
 }
 
+// A clock that passes a failed removal's backoff while the loop arms its
+// timer runs the removal again, rather than leaving it a whole backoff late.
+func TestAClockPastTheBackoffWhileTheLoopArmsRunsTheRemoval(t *testing.T) {
+	x := newResuming()
+	u := newUnit(t, func(d *engine.Deps) { x.Content = d.Content; d.Content = x })
+	f := u.create(t, "f")
+	u.write(t, f, 0, fill(16, 'a'))
+	if err := u.e.CommitExistence(t.Context(), u.share.ID, f); err != nil {
+		t.Fatal(err)
+	}
+	x.mu.Lock()
+	x.failing[f] = true
+	x.mu.Unlock()
+
+	// The first arm after f's phase 2 fails moves the clock past its backoff
+	// before the timer is armed, as a test's Advance racing the loop can.
+	before := u.e.LoopSteps(u.share.ID)
+	var moved atomic.Bool
+	u.e.OnRemovalArm(func() {
+		if u.e.LoopSteps(u.share.ID) > before && moved.CompareAndSwap(false, true) {
+			u.clock.Advance(time.Second)
+		}
+	})
+
+	if err := u.e.Truncate(t.Context(), u.share.ID, f, 4); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the clock moved between the loop's read and its arm", moved.Load)
+	// The clock never moves again, so the bound is the assertion.
+	eventually(t, "f's phase 2 run again without another advance", func() bool {
+		return u.e.LoopSteps(u.share.ID) >= before+2
+	})
+}
+
 // A phase 2 whose store never answers is cut at the conflict bound, so the
 // loop moves on: another file's removal is pruned meanwhile.
 func TestAStalledPhase2HoldsNoOther(t *testing.T) {

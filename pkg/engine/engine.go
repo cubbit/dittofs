@@ -90,6 +90,7 @@ type Engine struct {
 	beforeTake      atomic.Pointer[func()]                          // a test's seam: run before each take of a group commit's loop
 	fullChecked     atomic.Pointer[func()]                          // a test's seam: run each time a group commit's loop judged journal_full's room
 	fullJudging     atomic.Pointer[func()]                          // a test's seam: run between a judge's reads and its verdict
+	removalArm      atomic.Pointer[func()]                          // a test's seam: run between the removal loop's read of the clock and its timer's arm
 	afterRegister   func() error                                    // a test's hook: run once a clone's registrations are installed; an error stops the clone there
 	awaiting        func()                                          // a test's hook: run by AwaitClones once it has read the clones it waits for
 

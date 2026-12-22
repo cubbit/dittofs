@@ -128,7 +128,8 @@ func (l *removalLoop) run() {
 	defer close(l.done)
 	defer l.e.fence.release(ownerOf(l.ctx)) // a stopped owner fails no more
 	for {
-		it, wait := l.next()
+		start := l.e.d.Clock.Now()
+		it, wait := l.next(start)
 		if it != nil {
 			l.step(it)
 			l.finish()
@@ -142,7 +143,17 @@ func (l *removalLoop) run() {
 		}
 		var timer <-chan struct{}
 		if wait >= 0 {
+			if f := l.e.removalArm.Load(); f != nil {
+				(*f)()
+			}
 			timer = l.e.d.Clock.After(wait)
+			// The timer counts wait from when it is armed: a clock that
+			// reached the deadline since next read it would leave it a
+			// whole wait late, so next looks again; the look must follow
+			// the arm, or a clock moving between the two is missed.
+			if !l.e.d.Clock.Now().Before(start.Add(wait)) {
+				continue
+			}
 		}
 
 		l.mu.Lock()
@@ -172,10 +183,9 @@ func (it *loopItem) refused() bool {
 
 // next is the first item whose backoff has passed, taken off the loop and
 // recorded as the running one, or how long until the first one's has, -1 when
-// the loop is empty. An item of a share being unbound stays parked on the
-// loop, never run: Drop ends it.
-func (l *removalLoop) next() (*loopItem, time.Duration) {
-	now := l.e.d.Clock.Now()
+// the loop is empty, both judged at now. An item of a share being unbound
+// stays parked on the loop, never run: Drop ends it.
+func (l *removalLoop) next(now time.Time) (*loopItem, time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	wait := time.Duration(-1)
