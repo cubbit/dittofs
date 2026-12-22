@@ -411,7 +411,7 @@ Each run writes to `test/harness/results/<UTC time>-<commit>/`:
 | `report.md` | The report as Markdown, as CI shows it |
 | `junit/<cell>.xml` | JUnit, one file per cell |
 | `logs/<cell>.log` | Everything the cell printed |
-| `<cell>/` | The cell's own outputs: `dfs.log`, the tool's result files, a failed scenario's logs under `failed/`, and, under `--coverage`, each command's `coverage-N.txt` and the merged `coverage.txt` |
+| `<cell>/` | The cell's own outputs: `dfs.log`, the tool's result files, a failed scenario's logs under `failed/`, and, under `--coverage`, each command's `coverage-N.txt` (or `covdata/`, `covdata-retry-N/` for a covered root cell) and the merged `coverage.txt` |
 | `bin/`, `tools/` | The `dfs` and `dfsctl` built for the run, and the test tools it used |
 
 A run ends with its results directory and a line counting its cells by result, with the run's time:
@@ -631,12 +631,13 @@ percentile), and a run after a merge about 23 minutes (30). The slowest `pr` cel
 `pynfs` and the `wpts` and `smbtorture` shards, each 10 to 20 minutes.
 
 **Coverage.** One scheduled run a week, `.github/workflows/coverage.yml`, instruments the go-json
-suites behind `dt run --coverage` and uploads the merged profile, under `codecov.yml`'s `full`
-flag, to the component cards. It is a trend, not a gate, and no pull request or merge-group run
-measures coverage: with `-race` a profile made some tests many times slower. `--coverage` drops
-`-race` to write a `set` profile, so tests that skip under the race detector can run in that job;
-it is a coverage feed, not the race gate. For one package's coverage, run
-`go test -cover ./pkg/<package>`.
+base cells behind `dt run --coverage` — unit, integration, the base e2e cell (a covered `dfs`
+built under `{bin}/cover`, with its counters in `GOCOVERDIR`) and the three tagged conformance
+suites — and uploads the merged profile, under `codecov.yml`'s `full` flag, to the component
+cards. It is a trend, not a gate, and no pull request or merge-group run measures coverage: with
+`-race` a profile made some tests many times slower. `--coverage` drops `-race` to write a `set`
+profile, so tests that skip under the race detector can run in that job; it is a coverage feed,
+not the race gate. For one package's coverage, run `go test -cover ./pkg/<package>`.
 
 **Weekly quality report.** The same weekly run posts a second message to the CI channel, right
 after the coverage summary: `dt quality summary`, the 7 days before the run beside the 7 days
@@ -1697,7 +1698,7 @@ Flags:
       --changed[=true|false]                      where a suite's packages gives patterns, test only the packages with a change committed since the base: every one without a base, when go.mod, go.sum or go.work changed, or when a changed file outside .planning is in no package
       --ci[=true|false]                           an unmet need fails the run instead of skipping the cell, and new failures are annotated
       --corpus[=true|false]                       run the suite's corpus option
-      --coverage[=true|false]                     write one profile per go-json cell's first pass, in set mode over ./pkg/... and ./internal/..., and merge it to <out>/coverage.txt; drops -race and runs on the host
+      --coverage[=true|false]                     write one set-mode profile over ./pkg/... and ./internal/... for a go-json cell's first pass (a base root cell profiles its covered dfs), merging to <out>/coverage.txt; drops -race and runs on the host
       --cross-protocol[=true|false]               run the suite's cross-protocol option
       --in string                                 where the run happens: host, container (dtc) or auto, which moves it to dtc when a cell needs what only the container gives (default auto, host with --ci)
       --journal-conformance-norace[=true|false]   run the suite's journal-conformance-norace option

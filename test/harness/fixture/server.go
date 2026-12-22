@@ -234,6 +234,19 @@ func (s *Server) run(ctx context.Context) error {
 	_, _ = fmt.Fprintf(s.out, "[dt] fixture: $ %s\n", strings.Join(argv, " "))
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Env = s.env()
+	coverDir, cover := "", false
+	for _, kv := range cmd.Env {
+		if kv == CoverageEnv+"=1" {
+			cover = true
+		}
+		if dir, ok := strings.CutPrefix(kv, "GOCOVERDIR="); ok {
+			coverDir = dir
+		}
+	}
+	s.coverDir = ""
+	if cover {
+		s.coverDir = coverDir
+	}
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
@@ -249,6 +262,14 @@ func (s *Server) run(ctx context.Context) error {
 		s.err = s.copyLog(pipe, addr)
 		close(s.exited)
 	}()
+	if s.coverDir != "" {
+		marker := filepath.Join(s.coverDir, StartMarkerPrefix+strconv.Itoa(cmd.Process.Pid))
+		if err := os.WriteFile(marker, nil, 0o644); err != nil {
+			stopGroup(cmd, true)
+			<-s.exited
+			return fmt.Errorf("writing coverage start marker: %w", err)
+		}
+	}
 	select {
 	case a := <-addr:
 		s.api = "http://" + a
@@ -867,6 +888,10 @@ func (s *Server) Placeholders() map[string]string {
 // Kill ends dfs's group with SIGKILL, leaving its installation for Restart.
 // It returns an error, and leaves dfs not restartable, when dfs had already
 // exited on its own: a crash it would otherwise hide.
+//
+// decision: Kill keeps the covered start marker while SIGKILL loses the
+// server's counters, so a base-cell test must not Kill a covered fixture
+// server; only Halt and Stop flush counters.
 func (s *Server) Kill() error {
 	select {
 	case <-s.exited:
@@ -892,6 +917,7 @@ func (s *Server) Halt() error {
 		return fmt.Errorf("dfs exited on its own before Halt (%v); its output is %s", s.err, s.log.Name())
 	default:
 	}
+	pid := s.cmd.Process.Pid
 	stopGroup(s.cmd, false)
 	select {
 	case <-s.exited:
@@ -900,7 +926,10 @@ func (s *Server) Halt() error {
 		<-s.exited
 	}
 	s.killed = true
-	return stopResult(false, s.err, s.log.Name())
+	if err := stopResult(false, s.err, s.log.Name()); err != nil {
+		return err
+	}
+	return s.verifyCoverage(pid)
 }
 
 // Restart starts dfs again over the installation a Kill or a Halt left, and
@@ -920,8 +949,10 @@ func (s *Server) Restart(ctx context.Context) error {
 
 // Stop unmounts the share, stops the process group dt started dfs in, and
 // nothing outside it, removes the namespaced clients, and removes the
-// server's data; its output stays. dfs gets SIGTERM and
-// stopGrace to exit before SIGKILL. Its error is stopResult's.
+// server's data; its output stays. dfs gets SIGTERM and stopGrace to exit
+// before SIGKILL, or haltGrace for a covered server, and its pid's counters
+// are checked when GOCOVERDIR and DT_COVERAGE=1 are set. Its error is
+// stopResult's or the counter check's.
 func (s *Server) Stop() error {
 	s.stop.Do(func() {
 		s.stopDone = true
@@ -943,6 +974,7 @@ func (s *Server) Stop() error {
 		if s.cmd == nil {
 			return
 		}
+		pid := s.cmd.Process.Pid
 		// Deferred after the cleanup, so it runs first, once dfs has exited.
 		defer func() {
 			if s.logErr != nil {
@@ -957,7 +989,7 @@ func (s *Server) Stop() error {
 			stopGroup(s.cmd, false)
 			select {
 			case <-s.exited:
-			case <-time.After(cmp.Or(s.grace, stopGrace)):
+			case <-time.After(s.stopGrace()):
 				stopGroup(s.cmd, true)
 				<-s.exited
 			}
@@ -966,8 +998,44 @@ func (s *Server) Stop() error {
 			return
 		}
 		s.stopErr = stopResult(early, s.err, s.log.Name())
+		if s.stopErr == nil {
+			s.stopErr = s.verifyCoverage(pid)
+		}
 	})
 	return s.stopErr
+}
+
+// stopGrace is how long Stop waits after SIGTERM: the explicit grace when
+// set, haltGrace for a covered server so it outlasts drainage and flushes its
+// counters, else stopGrace.
+func (s *Server) stopGrace() time.Duration {
+	if s.coverDir != "" {
+		return cmp.Or(s.grace, s.coverGrace, haltGrace)
+	}
+	return cmp.Or(s.grace, stopGrace)
+}
+
+// verifyCoverage requires a covcounters file for this server's pid in dt's
+// covered GOCOVERDIR, so a killed or init-only process cannot stand in for
+// the server's counters.
+func (s *Server) verifyCoverage(pid int) error {
+	if s.coverDir == "" {
+		return nil
+	}
+	counter := false
+	entries, err := os.ReadDir(s.coverDir)
+	if err != nil {
+		return fmt.Errorf("reading GOCOVERDIR: %w", err)
+	}
+	for _, e := range entries {
+		if got, ok := CounterPID(e.Name()); ok && got == strconv.Itoa(pid) {
+			counter = true
+		}
+	}
+	if !counter {
+		return fmt.Errorf("server pid %d wrote no covcounters file in %s; its output is %s", pid, s.coverDir, s.log.Name())
+	}
+	return nil
 }
 
 // stopResult is Stop's answer for a dfs that exited before Stop, early, or

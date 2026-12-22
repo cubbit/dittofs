@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,13 +33,36 @@ const (
 	User2UID = uint32(65536)
 )
 
+// CoverageEnv is the variable dt sets to 1 alongside GOCOVERDIR for a covered
+// base cell, so a fixture only records server starts and checks counters when
+// dt asked for coverage, not when go test -cover inherits GOCOVERDIR.
+const CoverageEnv = "DT_COVERAGE"
+
+// StartMarkerPrefix names the empty marker a covered fixture writes for each
+// started server pid; dt requires a covcounters file for every marked pid.
+const StartMarkerPrefix = "dfs-start."
+
+// CounterPID returns the pid field of a covcounters.<hash>.<pid>.<nanos>
+// filename.
+func CounterPID(name string) (string, bool) {
+	if !strings.HasPrefix(name, "covcounters.") {
+		return "", false
+	}
+	parts := strings.Split(name, ".")
+	if len(parts) < 4 {
+		return "", false
+	}
+	return parts[2], true
+}
+
 // stopGrace is how long a process dt started has to exit before its group is
 // killed.
 const stopGrace = 10 * time.Second
 
-// haltGrace is how long Halt gives dfs to exit: a clean stop drains every
-// adapter, a step the node bounds by the longest drain_timeout, 90 s by
-// default, plus 30 s (RFC 23 §2.2), and its other steps take seconds.
+// haltGrace is how long Halt gives dfs to exit, and Stop a covered server:
+// a clean stop drains every adapter, a step the node bounds by the longest
+// drain_timeout, 90 s by default, plus 30 s (RFC 23 §2.2), and its other steps
+// take seconds.
 const haltGrace = 3 * time.Minute
 
 // Server is a DittoFS fixture: the dfs it started, the API client signed in
@@ -85,10 +109,12 @@ type Server struct {
 	client  *client.Client
 	session *session // the client's token source
 
-	grace    time.Duration // how long Stop waits after SIGTERM; zero is stopGrace
-	stop     sync.Once
-	stopDone bool // Stop has run: nothing starts again
-	stopErr  error
+	grace      time.Duration // how long Stop waits after SIGTERM; zero is stopGrace, or haltGrace when coverDir is set
+	coverGrace time.Duration // decision: a per-instance test seam for covered stops; zero uses haltGrace
+	coverDir   string        // GOCOVERDIR from the server's environment, empty when uncovered
+	stop       sync.Once
+	stopDone   bool // Stop has run: nothing starts again
+	stopErr    error
 }
 
 // Command is argv as a cell's test runs it, in dir with env added: on the

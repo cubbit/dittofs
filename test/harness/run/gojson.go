@@ -20,6 +20,7 @@ import (
 	"unicode"
 
 	"github.com/cubbit/dittofs/test/harness/coverage"
+	"github.com/cubbit/dittofs/test/harness/fixture"
 	"github.com/cubbit/dittofs/test/harness/needs"
 	"github.com/cubbit/dittofs/test/harness/registry"
 	"github.com/cubbit/dittofs/test/harness/report"
@@ -29,13 +30,17 @@ import (
 // every profile, so a package exercised by another package's tests is
 // credited.
 //
+// serverCoverPkg adds cmd/dfs: go build -cover instruments nothing, and
+// silently writes no covmeta or covcounters, when the main package is not
+// matched by -coverpkg.
+//
 // decision: set mode, because a profile under -race is atomic and slows the
-// tests it instruments. A future e2e -cover build must also write set, or the
-// merged profiles must be split per mode; wiring that build is the upgrade
-// path.
+// tests it instruments. The covered dfs build writes set too, so both kinds
+// of profile merge without splitting per mode.
 const (
-	coverPkg  = "./pkg/...,./internal/..."
-	coverMode = "set"
+	coverPkg       = "./pkg/...,./internal/..."
+	serverCoverPkg = coverPkg + ",./cmd/dfs/..."
+	coverMode      = "set"
 )
 
 // sudoGrace is how long a command of a suite that runs as root, go test
@@ -59,7 +64,12 @@ var sudoGrace = 2 * time.Minute
 func (t tester) goJSON(names []string, retries int) (string, string, []report.Test) {
 	t.env = append(t.env, needs.ServiceEnv(t.root, t.cell.Needs)...)
 	root := asRoot(t.cell)
-	if root {
+	covered := t.serverCovered()
+	if covered {
+		if err := buildCoverBin(t.ctx, t.root, t.vals["bin"], t.cell.Unit.Bins(), t.env, t.out); err != nil {
+			return report.NotRun, fmt.Sprintf("{bin} didn't build: %v", err), nil
+		}
+	} else if root {
 		if err := buildBin(t.ctx, t.root, t.vals["bin"], t.cell.Unit.Bins(), t.env, t.out); err != nil {
 			return report.NotRun, fmt.Sprintf("{bin} didn't build: %v", err), nil
 		}
@@ -71,8 +81,16 @@ func (t tester) goJSON(names []string, retries int) (string, string, []report.Te
 		limited := slices.Contains(problems, atCellLimit)
 		if stop != "" || limited || errors.Is(t.ctx.Err(), context.DeadlineExceeded) {
 			problems = append(problems, "coverage: the cell did not finish, so it has no profile")
-		} else if err := t.mergeCoverage(len(t.cell.Unit.Cmd)); err != nil {
-			problems = append(problems, "coverage: "+err.Error())
+		} else {
+			var err error
+			if covered {
+				err = t.serverCoverage()
+			} else {
+				err = t.mergeCoverage(len(t.cell.Unit.Cmd))
+			}
+			if err != nil {
+				problems = append(problems, "coverage: "+err.Error())
+			}
 		}
 	}
 	// decision: a package that failed outside any test isn't retried: -run
@@ -121,17 +139,24 @@ func (t tester) goJSON(names []string, retries int) (string, string, []report.Te
 	return report.Passed, res.note(nil), res.cases
 }
 
+// withoutRace drops -race from a go test command for a coverage run, so a
+// profile under it (atomic estimates) never mixes with set profiles; a
+// covered root cell also runs without it for consistency.
+func withoutRace(argv []string) []string {
+	return slices.DeleteFunc(slices.Clone(argv), func(s string) bool {
+		return s == "-race" || s == "--race" || strings.HasPrefix(s, "-race=") || strings.HasPrefix(s, "--race=")
+	})
+}
+
 // withCoverage adds the profile flags after `go test` and drops -race:
-// coverage under -race writes atomic counts, which a future e2e -cover
-// build's set profile cannot merge with. A retry gets the same flags and a
-// throwaway profile, so it runs the same build as the first pass.
+// coverage under -race writes atomic counts, which a covered dfs build's set
+// profile cannot merge with. A retry gets the same flags and a throwaway
+// profile, so it runs the same build as the first pass.
 func withCoverage(argv []string, profile string) ([]string, error) {
 	if len(argv) < 2 || argv[0] != "go" || argv[1] != "test" {
 		return nil, fmt.Errorf("--coverage needs a command that starts `go test`: %q", strings.Join(argv, " "))
 	}
-	out := slices.DeleteFunc(slices.Clone(argv), func(s string) bool {
-		return s == "-race" || s == "--race" || strings.HasPrefix(s, "-race=") || strings.HasPrefix(s, "--race=")
-	})
+	out := withoutRace(argv)
 	flags := []string{"-covermode=" + coverMode, "-coverpkg=" + coverPkg, "-coverprofile=" + profile}
 	return slices.Concat(out[:2], flags, out[2:]), nil
 }
@@ -167,6 +192,78 @@ func (t tester) mergeCoverage(commands int) error {
 	return out.Close()
 }
 
+// serverCovered reports whether this coverage run profiles a covered server
+// build instead of the go test binary.
+func (t tester) serverCovered() bool { return t.coverage && coversServer(t.cell) }
+
+// serverCoverage turns the covered root server's GOCOVERDIR counters into the
+// cell's {out}/coverage.txt, requiring a recorded fixture server start and a
+// covcounters file for every started pid, so a missing or partial fixture
+// server profile is never uploaded as complete.
+func (t tester) serverCoverage() error {
+	dir := filepath.Join(t.vals["out"], "covdata")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return fmt.Errorf("reading GOCOVERDIR: %w", err)
+	}
+	started, counters := map[string]bool{}, map[string]bool{}
+	for _, e := range entries {
+		name := e.Name()
+		switch {
+		case strings.HasPrefix(name, fixture.StartMarkerPrefix):
+			started[strings.TrimPrefix(name, fixture.StartMarkerPrefix)] = true
+		default:
+			if pid, ok := fixture.CounterPID(name); ok {
+				counters[pid] = true
+			}
+		}
+	}
+	if len(started) == 0 {
+		return fmt.Errorf("%s has no %s* marker: no covered server start recorded", dir, fixture.StartMarkerPrefix)
+	}
+	for _, pid := range slices.Sorted(maps.Keys(started)) {
+		if !counters[pid] {
+			return fmt.Errorf("covered server pid %s started but wrote no covcounters file in %s", pid, dir)
+		}
+	}
+	module, err := output(t.root, "go", "list", "-m")
+	if err != nil {
+		return fmt.Errorf("module path: %w", err)
+	}
+	module = strings.TrimSpace(module)
+	// coverPkg entries are "./<dir>/..." patterns; derive the textfmt -pkg
+	// filter from the same list so a new tree is not silently dropped.
+	var pkgs []string
+	for _, p := range strings.Split(coverPkg, ",") {
+		rel := strings.TrimSuffix(strings.TrimPrefix(p, "./"), "/...")
+		pkgs = append(pkgs, module+"/"+rel+"/...")
+	}
+	out := filepath.Join(t.vals["out"], "coverage.txt")
+	argv := []string{"go", "tool", "covdata", "textfmt", "-i=" + dir, "-pkg=" + strings.Join(pkgs, ","), "-o", out}
+	_, _ = fmt.Fprintf(t.out, "[dt] $ %s\n", strings.Join(argv, " "))
+	code, err := execute(t.ctx, argv, t.root, t.env, t.out, false)
+	if err != nil {
+		_ = os.Remove(out)
+		return fmt.Errorf("go tool covdata textfmt: %w", err)
+	}
+	if code != 0 {
+		_ = os.Remove(out)
+		return fmt.Errorf("go tool covdata textfmt exited %d", code)
+	}
+	f, err := os.Open(out)
+	if err != nil {
+		_ = os.Remove(out)
+		return fmt.Errorf("reading profile: %w", err)
+	}
+	_, err = coverage.Read(f)
+	_ = f.Close()
+	if err != nil {
+		_ = os.Remove(out)
+		return fmt.Errorf("%s: %w", out, err)
+	}
+	return nil
+}
+
 // goTests runs each of the cell's commands into res, with -run naming the
 // tests when names are given, each command's events in a file named after
 // it and suffix. It returns what went wrong outside the tests' own results,
@@ -185,7 +282,21 @@ func (t tester) goTests(names []string, root bool, res *results, suffix string) 
 		shown := strings.Join(argv, " ")
 		failed := res.failures()
 		profile := ""
-		if t.coverage {
+		if t.serverCovered() {
+			covdir := filepath.Join(t.vals["out"], "covdata"+suffix)
+			if err := os.MkdirAll(covdir, 0o755); err != nil {
+				return problems, err.Error()
+			}
+			t.own = withEnv(t.own, "GOCOVERDIR="+covdir)
+			t.own = withEnv(t.own, fixture.CoverageEnv+"=1")
+			t.env = withEnv(t.env, "GOCOVERDIR="+covdir)
+			t.env = withEnv(t.env, fixture.CoverageEnv+"=1")
+			if !root {
+				t.env = withEnv(t.env, "DITTOFS_E2E_BIN="+t.vals["bin"])
+			}
+			argv = withoutRace(argv)
+			shown = strings.Join(argv, " ")
+		} else if t.coverage {
 			profile = filepath.Join(t.vals["out"], fmt.Sprintf("coverage-%d%s.txt", i+1, suffix))
 			// go test writes a relative -coverprofile under -outputdir, and
 			// some cells carry one; keep it absolute so the merged file is
@@ -269,6 +380,55 @@ func buildBin(ctx context.Context, root, bin string, progs []string, env []strin
 	}
 	_, _ = fmt.Fprintf(w, "[dt] $ %s\n", strings.Join(build, " "))
 	code, err := execute(ctx, build, root, env, w, false)
+	if err == nil && code != 0 {
+		err = fmt.Errorf("go build exited %d", code)
+	}
+	return err
+}
+
+// withEnv returns env with kv's variable replacing any earlier value.
+func withEnv(env []string, kv string) []string {
+	name, _, _ := strings.Cut(kv, "=")
+	out := slices.DeleteFunc(slices.Clone(env), func(e string) bool {
+		n, _, _ := strings.Cut(e, "=")
+		return n == name
+	})
+	return append(out, kv)
+}
+
+// buildCoverBin builds dfs with coverage into bin, and the other root-suite
+// binaries plain beside it. The directory is keyed by name ({bin}/cover), so
+// cell order never decides which build a later cell runs.
+func buildCoverBin(ctx context.Context, root, bin string, progs []string, env []string, w io.Writer) error {
+	if bin == "" {
+		return nil
+	}
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		return err
+	}
+	progs = slices.Compact(slices.Sorted(slices.Values(append([]string{"dfs", "dfsctl"}, progs...))))
+	if !slices.ContainsFunc(progs, func(n string) bool { _, err := os.Stat(filepath.Join(bin, n)); return err != nil }) {
+		return nil
+	}
+	build := []string{"go", "build", "-o", bin + string(filepath.Separator), "-cover", "-covermode=" + coverMode, "-coverpkg=" + serverCoverPkg, registry.BinPackages["dfs"]}
+	_, _ = fmt.Fprintf(w, "[dt] $ %s\n", strings.Join(build, " "))
+	code, err := execute(ctx, build, root, env, w, false)
+	if err == nil && code != 0 {
+		err = fmt.Errorf("go build exited %d", code)
+	}
+	if err != nil {
+		return err
+	}
+	rest := slices.DeleteFunc(slices.Clone(progs), func(n string) bool { return n == "dfs" })
+	if len(rest) == 0 {
+		return nil
+	}
+	plain := []string{"go", "build", "-o", bin + string(filepath.Separator)}
+	for _, n := range rest {
+		plain = append(plain, registry.BinPackages[n])
+	}
+	_, _ = fmt.Fprintf(w, "[dt] $ %s\n", strings.Join(plain, " "))
+	code, err = execute(ctx, plain, root, env, w, false)
 	if err == nil && code != 0 {
 		err = fmt.Errorf("go build exited %d", code)
 	}

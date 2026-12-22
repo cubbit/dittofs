@@ -110,8 +110,11 @@ func Run(ctx context.Context, cells []Cell, o Options) (Report, error) {
 			switch {
 			case c.Unit == nil || c.Unit.Format != "go-json":
 				return Report{}, fmt.Errorf("--coverage needs a go-json cell: %s", c.Name)
-			case slices.Contains(c.Unit.Needs, "root"):
-				return Report{}, fmt.Errorf("--coverage needs a cell that runs as the user: %s runs as root", c.Name)
+			case slices.Contains(c.Unit.Needs, "root") && !coversServer(c):
+				if c.Unit.Fixture != nil {
+					return Report{}, fmt.Errorf("--coverage can't profile a root cell with a fixture: %s has one", c.Name)
+				}
+				return Report{}, fmt.Errorf("--coverage profiles a root suite's base cell only: run `dt run %s --coverage`, not option %s", c.Suite, c.Name)
 			case c.Unit.Dir != "":
 				return Report{}, fmt.Errorf("--coverage's -coverpkg is relative to the checkout: %s runs in %s", c.Name, c.Unit.Dir)
 			case len(c.Tests) > 0:
@@ -276,7 +279,7 @@ func prepare(ctx context.Context, cells []Cell, o Options, dir string) {
 	for _, c := range cells {
 		tools = append(tools, c.Unit.Tools()...)
 		bins = append(bins, c.Unit.Bins()...)
-		bin = bin || c.Unit.Fixture != nil && c.Unit.Fixture.Server != "knfsd" || c.Unit.Format == "go-json" && asRoot(c) || len(c.Unit.Bins()) > 0
+		bin = bin || c.Unit.Fixture != nil && c.Unit.Fixture.Server != "knfsd" || c.Unit.Format == "go-json" && asRoot(c) && (!o.Coverage || !coversServer(c)) || len(c.Unit.Bins()) > 0
 	}
 	if bin {
 		if err := buildBin(ctx, o.Root, filepath.Join(dir, "bin"), slices.Compact(slices.Sorted(slices.Values(bins))), needs.Environ(), o.Out); err != nil {
@@ -430,8 +433,12 @@ func runCell(ctx context.Context, c Cell, o Options, dir, commit string) (res re
 		}
 		lists["packages"] = pkgs
 	}
-	if c.Unit.Format == "go-json" && asRoot(c) || len(c.Unit.Bins()) > 0 {
-		vals["bin"] = filepath.Join(dir, "bin") // built before the commands run
+	if c.Unit.Format == "go-json" && (asRoot(c) || o.Coverage && coversServer(c)) || len(c.Unit.Bins()) > 0 {
+		bin := filepath.Join(dir, "bin")
+		if o.Coverage && coversServer(c) {
+			bin = filepath.Join(bin, "cover")
+		}
+		vals["bin"] = bin // built before the commands run
 	}
 	if len(c.Unit.Tools()) > 0 {
 		vals["tools"] = filepath.Join(dir, "tools") // laid out below, before the tests are found
@@ -529,7 +536,7 @@ func runCell(ctx context.Context, c Cell, o Options, dir, commit string) (res re
 		return didntRun(step + ": " + err.Error())
 	}
 	var server fixtureServer
-	if c.Unit.Fixture != nil || len(c.Unit.Bins()) > 0 {
+	if (c.Unit.Fixture != nil || len(c.Unit.Bins()) > 0) && (!o.Coverage || !coversServer(c)) {
 		if err := buildBin(setup, o.Root, vals["bin"], c.Unit.Bins(), needs.Environ(), w); err != nil {
 			step := "the fixture"
 			if c.Unit.Fixture == nil {
@@ -1194,6 +1201,17 @@ func (t tester) run(test string, limit time.Duration) testRun {
 // fixture implies are for the fixture's own steps, which call sudo themselves.
 func asRoot(c Cell) bool {
 	return slices.Contains(c.Unit.Needs, "root") && os.Geteuid() != 0
+}
+
+// coversServer reports whether c is the base cell of a go-json suite that
+// runs as root and has no fixture: its tests are expected to mount from a dfs
+// the harness builds with -cover, so the profile comes from that server rather
+// than go test. Root option and fixture cells are refused by --coverage, since
+// only the suite's base cell feeds the weekly cards. A suite with no server
+// start fails closed at serverCoverage, which finds no recorded start marker.
+func coversServer(c Cell) bool {
+	return c.Option == "" && c.Unit != nil && c.Unit.Format == "go-json" &&
+		slices.Contains(c.Unit.Needs, "root") && c.Unit.Fixture == nil
 }
 
 // sudoIn is argv run as root in dir, and the same command to print, with each

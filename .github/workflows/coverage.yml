@@ -7,8 +7,9 @@
 #
 # decision: the run covers the suites' base cells, not their option cells
 # (integration's kerberos, mit-gss, ad-dc and portmap, unit's allocation
-# checks). The cards are a week-over-week trend, and five consistent cells
-# feed it; an option joins when its code path needs a card of its own.
+# checks, e2e's restart, stress, kerberos and other options). The cards are a
+# week-over-week trend, and six consistent cells feed it; an option joins when
+# its code path needs a card of its own.
 #
 # decision: no pull_request or merge_group trigger. A change pays nothing for
 # coverage; the weekly run is the cards' one data source, so the trend cannot
@@ -28,7 +29,12 @@
 # the partial case, and nothing is uploaded. A test binary that dies before
 # its end (an init panic, os.Exit, or go test's own -timeout panic) can leave
 # its own package's hits out while the other packages' profile makes the week
-# complete; the failed-suite line is the only signal for that.
+# complete; the failed-suite line is the only signal for that. The base e2e
+# cell is stricter for fixture-started servers: every recorded server start
+# must have its counters. A server stopped on SIGTERM while starting flushes
+# them, but a server that crashed, was SIGKILLed, or was never stopped because
+# its test binary died makes the cell write no profile and the week partial,
+# with nothing uploaded.
 name: Coverage
 
 on:
@@ -62,7 +68,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [unit, integration, journal-conformance, engine-conformance, adapter-conformance]
+        suite: [unit, integration, e2e, journal-conformance, engine-conformance, adapter-conformance]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -93,8 +99,53 @@ jobs:
         run: '"$RUNNER_TEMP/dt" services up kmip'
 
       - name: Start LocalStack
-        if: matrix.suite == 'integration'
+        if: matrix.suite == 'integration' || matrix.suite == 'e2e'
         run: '"$RUNNER_TEMP/dt" services up localstack'
+
+      # decision: the e2e setup below is a hand-kept copy of tests.yml's base
+      # e2e setup; update both together when e2e's needs change.
+      - name: Install the e2e tests' system packages
+        timeout-minutes: 5
+        if: matrix.suite == 'e2e'
+        run: .github/scripts/apt-install.sh krb5-user rpcbind attr
+
+      # The runner's root mount has nobarrier, which the journal's platform
+      # check refuses, so the base e2e cell's servers need a journal-grade
+      # image of their own at /tmp/dittofs-e2e (tests.yml uses the same).
+      - name: Mount a journal-grade directory for the e2e server's data
+        if: matrix.suite == 'e2e'
+        run: |
+          img="$RUNNER_TEMP/e2e-data.img"
+          if ! fallocate -l 16G "$img"; then
+            rm -f "$img"
+            df -h "$RUNNER_TEMP"
+            echo "::error::the runner's disk has no room for the server's 16 GiB data image"
+            exit 1
+          fi
+          mkfs.ext4 -q -F -E nodiscard "$img"
+          sudo mkdir -p /tmp/dittofs-e2e
+          sudo mount -o loop "$img" /tmp/dittofs-e2e
+          sudo chmod 755 /tmp/dittofs-e2e
+
+      - name: Install NFS client utilities
+        timeout-minutes: 5
+        if: matrix.suite == 'e2e'
+        run: .github/scripts/apt-install.sh nfs-common
+
+      - name: Install the NFSv4 ACL tools
+        timeout-minutes: 5
+        if: matrix.suite == 'e2e'
+        run: .github/scripts/apt-install.sh nfs4-acl-tools
+
+      - name: Install the SMB clients
+        timeout-minutes: 5
+        if: matrix.suite == 'e2e'
+        run: .github/scripts/apt-install.sh cifs-utils smbclient
+
+      - name: Install tcpdump and tshark
+        timeout-minutes: 5
+        if: matrix.suite == 'e2e'
+        run: .github/scripts/apt-install.sh --no-install-recommends tcpdump tshark
 
       # --coverage writes a profile on the first pass only: a retry adds
       # nothing to it, so the whole first pass's profile is the one kept.
@@ -107,11 +158,19 @@ jobs:
         env:
           SUITE: ${{ matrix.suite }}
 
+      # What a failed e2e run left running, such as a hung mount helper or
+      # server, to tell a wedge from a test failure.
+      - name: Processes still running
+        if: failure() && matrix.suite == 'e2e'
+        run: ps -eo pid,ppid,pgid,stat,etimes,user,args
+
       # The merged coverage.txt is what the report and the upload need; the raw
       # per-command profiles are about a gigabyte and would only fill the disk.
       - name: Remove the raw per-command profiles
         if: always()
-        run: find test/harness/results -type f -name 'coverage-[0-9]*.txt' -delete 2>/dev/null || true
+        run: |
+          find test/harness/results -type f -name 'coverage-[0-9]*.txt' -delete 2>/dev/null || true
+          find test/harness/results -type d -name 'covdata*' -prune -exec rm -rf {} + 2>/dev/null || true
 
       # The unit cell has no known file, so dt reports a skip without failing
       # the cell. An installation test that skipped on the journal's platform
@@ -159,6 +218,7 @@ jobs:
             !test/harness/results/*/bin/
             !test/harness/results/*/tools/
             !test/harness/results/*/*/coverage-[0-9]*.txt
+            !test/harness/results/*/*/covdata*/
             outcome.txt
           if-no-files-found: ignore
 
@@ -194,7 +254,7 @@ jobs:
           pattern: coverage-*
           path: artifacts
 
-      # Each of the five suites must have exactly one non-empty profile, or
+      # Each of the six suites must have exactly one non-empty profile, or
       # the cards would carry a figure that only some of the suite explains.
       # The suites' own outcomes are recorded beside the figures, never
       # treated as completeness: a red suite still ran code.
@@ -202,7 +262,7 @@ jobs:
         id: gather
         run: |
           set -euo pipefail
-          suites=(unit integration journal-conformance engine-conformance adapter-conformance)
+          suites=(unit integration e2e journal-conformance engine-conformance adapter-conformance)
           files=()
           missing=()
           many=()

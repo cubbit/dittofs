@@ -628,6 +628,165 @@ wait
 	}
 }
 
+// A covered server's Stop waits past drainage (haltGrace), not the 10 s
+// stopGrace, and an explicit grace still wins.
+func TestStopGraceCoversDrainage(t *testing.T) {
+	s := &Server{}
+	if got := s.stopGrace(); got != stopGrace {
+		t.Errorf("stopGrace without GOCOVERDIR = %s, want %s", got, stopGrace)
+	}
+	s.coverDir = t.TempDir()
+	if got := s.stopGrace(); got != haltGrace {
+		t.Errorf("stopGrace with GOCOVERDIR = %s, want %s", got, haltGrace)
+	}
+	s.coverGrace = time.Second
+	if got := s.stopGrace(); got != time.Second {
+		t.Errorf("stopGrace with covered grace = %s, want %s", got, time.Second)
+	}
+	s.grace = 2 * time.Second
+	if got := s.stopGrace(); got != 2*time.Second {
+		t.Errorf("stopGrace with explicit grace = %s, want %s", got, 2*time.Second)
+	}
+}
+
+// Stop consumes the covered grace: a covered server that ignores SIGTERM is
+// killed after the shortened haltGrace, not after the 10 s stopGrace.
+func TestStopUsesCoveredGrace(t *testing.T) {
+	cover := t.TempDir()
+	t.Setenv("GOCOVERDIR", cover)
+	t.Setenv(CoverageEnv, "1")
+	addr := readyAPI(t)
+	s := fakeDfs(t, `trap '' TERM
+sleep 1000 &
+echo "node: listening api=`+addr+`"
+wait
+`)
+	s.coverGrace = 100 * time.Millisecond
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	_ = s.run(ctx)
+	start := time.Now()
+	err := s.Stop()
+	elapsed := time.Since(start)
+	if err == nil || !strings.Contains(err.Error(), "did not stop cleanly") {
+		t.Fatalf("Stop of a covered dfs ignoring SIGTERM: %v, want it killed and reported", err)
+	}
+	// The bounded wait is the assertion: stopGrace is 10 s, so passing 5 s
+	// means Stop used the shortened covered grace.
+	if elapsed > 5*time.Second {
+		t.Fatalf("Stop took %s; covered server did not use haltGrace instead of stopGrace", elapsed)
+	}
+}
+
+// verifyCoverage requires a counter file for this server's pid in dt's
+// covered GOCOVERDIR, so a killed or init-only process cannot stand in for a
+// server's counters.
+func TestVerifyCoverageCounters(t *testing.T) {
+	dir := t.TempDir()
+	log, err := os.Create(filepath.Join(dir, "dfs.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = log.Close() })
+	s := &Server{coverDir: dir, log: log}
+	if err := s.verifyCoverage(123); err == nil || !strings.Contains(err.Error(), "pid 123") {
+		t.Fatalf("empty GOCOVERDIR: %v, want pid named", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "covmeta.abc"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.verifyCoverage(123); err == nil || !strings.Contains(err.Error(), "pid 123") {
+		t.Fatalf("meta without counters: %v, want pid named", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "covcounters.abc.456.1"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.verifyCoverage(123); err == nil {
+		t.Fatal("counter for another pid satisfied pid 123")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "covcounters.abc.123.2"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.verifyCoverage(123); err != nil {
+		t.Fatalf("matching counter: %v, want nil", err)
+	}
+}
+
+// run records GOCOVERDIR from the server's environment, and Stop validates
+// the server's pid counters after a clean exit.
+func TestRunRecordsCoverDirAndStopChecksCounters(t *testing.T) {
+	cover := t.TempDir()
+	t.Setenv("GOCOVERDIR", cover)
+	t.Setenv(CoverageEnv, "1")
+	addr := readyAPI(t)
+	s := fakeDfs(t, `trap 'echo covmeta > "$GOCOVERDIR/covmeta.x"; echo counters > "$GOCOVERDIR/covcounters.x.$$.1"; exit 0' TERM
+echo "node: listening api=`+addr+`"
+while :; do sleep 0.1; done
+`)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	_ = s.run(ctx)
+	if s.coverDir != cover {
+		t.Fatalf("coverDir = %q, want %q", s.coverDir, cover)
+	}
+	if _, err := os.Stat(filepath.Join(cover, StartMarkerPrefix+fmt.Sprintf("%d", s.cmd.Process.Pid))); err != nil {
+		t.Fatalf("run wrote no marker for pid %d: %v", s.cmd.Process.Pid, err)
+	}
+	if err := s.Stop(); err != nil {
+		t.Fatalf("Stop with matching counters: %v", err)
+	}
+}
+
+// A fixture started under go test -cover inherits GOCOVERDIR but not dt's
+// signal; it must ignore the directory and use the plain stop grace.
+func TestRunIgnoresInheritedCoverDirWithoutSignal(t *testing.T) {
+	cover := t.TempDir()
+	t.Setenv("GOCOVERDIR", cover)
+	t.Setenv(CoverageEnv, "")
+	addr := readyAPI(t)
+	s := fakeDfs(t, `trap 'exit 0' TERM
+echo "node: listening api=`+addr+`"
+while :; do sleep 0.1; done
+`)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	_ = s.run(ctx)
+	if s.coverDir != "" {
+		t.Fatalf("coverDir = %q, want empty without %s", s.coverDir, CoverageEnv)
+	}
+	if entries, err := os.ReadDir(cover); err != nil {
+		t.Fatal(err)
+	} else if len(entries) != 0 {
+		t.Fatalf("marker written without %s: %v", CoverageEnv, entries)
+	}
+	if err := s.Stop(); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+}
+
+// Stop and Halt fail when the covered server's pid wrote covmeta but no
+// covcounters, so a killed or timed-out server cannot pass for a flushed one.
+func TestStopAndHaltRequireCounters(t *testing.T) {
+	for name, stop := range map[string]func(*Server) error{"Stop": (*Server).Stop, "Halt": (*Server).Halt} {
+		t.Run(name, func(t *testing.T) {
+			cover := t.TempDir()
+			t.Setenv("GOCOVERDIR", cover)
+			t.Setenv(CoverageEnv, "1")
+			addr := readyAPI(t)
+			s := fakeDfs(t, `trap 'echo covmeta > "$GOCOVERDIR/covmeta.x"; exit 0' TERM
+echo "node: listening api=`+addr+`"
+while :; do sleep 0.1; done
+`)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			_ = s.run(ctx)
+			if err := stop(s); err == nil || !strings.Contains(err.Error(), "no covcounters") {
+				t.Fatalf("%s with meta but no counters: %v, want an error naming the missing counters", name, err)
+			}
+		})
+	}
+}
+
 // env keeps a child off the user's own directories and away from a
 // DITTOFS_ variable set for the developer's server: every home and profile
 // directory points under the fixture's home, and the passphrase is the only

@@ -199,41 +199,29 @@ deleting pull request.
 
 ## Measuring each suite's code coverage
 
-Neither suite's code coverage has been measured. The figures above count behaviours, not
-statements.
+The base `test/e2e` cell is measured by the weekly run; `test/scenarios` has only the manual
+procedure below, and no figures have been recorded yet. The behaviour figures above count
+behaviours, not statements.
 
-**Why `dt run --coverage` doesn't.**
+**test/e2e** (on Linux with root and a kernel NFS client: a GitHub runner through the weekly
+workflow or a manual dispatch of a branch, or the dedicated host through its queue):
 
-- It writes a profile only for a go-json cell that runs as the user and names no tests
-  (`test/harness/run/run.go`). No system cell is go-json, every e2e cell runs as root, and every
-  e2e option names its tests.
-- Where it does run, it adds `-coverpkg` and `-coverprofile` to `go test`
-  (`test/harness/run/gojson.go`), which instruments the test binary alone. The server is a
-  separate `dfs`: dt builds it with no cover flags (`buildBin`) and hands it over through
-  `DITTOFS_E2E_BIN` (`test/e2e/framework/binaries.go`), and `setup.sh` builds its own in the
-  container. `gojson.go` names the gap: "wiring that build is the upgrade path".
-- The weekly [`coverage.yml`](../../.github/workflows/coverage.yml) covers unit, integration,
-  journal-conformance, engine-conformance and adapter-conformance.
+- `dt run e2e --tier nightly --coverage` runs the base e2e cell with its `dfs` built under
+  `{bin}/cover` with `-cover -covermode=set -coverpkg=./pkg/...,./internal/...,./cmd/dfs/...`.
+  The cmd/dfs package must be in `-coverpkg`: otherwise `go build -cover` silently writes no
+  covmeta or covcounters. `GOCOVERDIR` and `DT_COVERAGE=1` are passed to the base cell only;
+  its fixture raises the stop grace to `haltGrace`, writes a `dfs-start.<pid>` marker for each
+  server start and checks its own server pid's `covcounters.*` on `Stop`/`Halt`, while dt
+  checks every recorded start marker before running `go tool covdata textfmt` after the
+  cell's `go test` commands, writing `{out}/coverage.txt` in set mode. Server processes a test
+  starts directly
+  from `helpers.Binary`, outside the fixture, have their counters included in
+  the profile, but their starts are not recorded or checked. A base-cell test
+  must not `Kill` a covered fixture server: SIGKILL loses its counters, so
+  the cell writes no profile.
+- The weekly [`coverage.yml`](../../.github/workflows/coverage.yml) includes that cell alongside
+  unit, integration, journal-conformance, engine-conformance and adapter-conformance.
 - `dt coverage merge` and `dt coverage summary` union and summarise profiles once they exist.
-
-**test/e2e** (about 1 h of setup and 45 min of run, on Linux with root and a kernel NFS client: a
-GitHub runner through a manual dispatch of a branch, or the dedicated host through its queue):
-
-1. `export GOFLAGS='-cover -covermode=set -coverpkg=github.com/cubbit/dittofs/...'` before
-   `dt run`. dt builds `dfs` for a root suite in the caller's environment (`needs.Environ()`, in
-   `test/harness/run/run.go`), and `go build` reads `GOFLAGS`.
-2. Add `GOCOVERDIR: /var/tmp/e2e-cover` to the `e2e` suite's `env` in a local, uncommitted
-   `test/suites.yaml`, and create the directory. sudo resets the environment and passes only the
-   suite's variables (`sudo` in `gojson.go`), and the fixture keeps `GOCOVERDIR` in the server's
-   environment: it drops only `DITTOFS_`, home, XDG and profile variables
-   (`test/harness/fixture/server.go`).
-3. `test/harness/bin/dt run e2e --tier nightly`. The fixture stops the server with SIGTERM, on
-   which `dfs start` returns cleanly (`cmd/dfs/commands/start.go`), so the counters are written.
-4. `go tool covdata percent -i=/var/tmp/e2e-cover`, then
-   `go tool covdata textfmt -i=/var/tmp/e2e-cover -o e2e.txt` and
-   `test/harness/bin/dt coverage summary e2e.txt`.
-
-Steps 1 and 2 are untried.
 
 **test/scenarios** (about 1 h of setup and 15 min of run, on the dedicated host, through its
 queue):
@@ -250,10 +238,11 @@ queue):
 Today this measures the 16 NFS scenarios. The by-design figure waits for SMB and a build with
 offload.
 
-**Both.** `test/harness/bin/dt coverage merge -o union.txt e2e.txt system.txt` gives the union.
-The blocks only one of the two set-mode profiles marks take a short awk over them.
+**Both.** `test/harness/bin/dt coverage merge -o union.txt <e2e-out>/coverage.txt system.txt`
+gives the union, where `<e2e-out>` is the base cell's `{out}`. The blocks only one of the two
+set-mode profiles marks take a short awk over them.
 
-**Until then, reach by area.** Read from the code each suite drives beyond its start-up, not
+**Reach by area.** Read from the code each suite drives beyond its start-up, not
 from a run: only `test/e2e` drives RPCSEC_GSS and the TLS certificates; only the scenarios drive
 the settings today, and by design SMB, the remote store and syncer, and the transforms too. No
 suite drives the KMIP key provider, netlogon, or NLM and NSM (`test/e2e` mounts NFSv3 with

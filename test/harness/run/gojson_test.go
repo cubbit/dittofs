@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/test/harness/fixture"
 	"github.com/cubbit/dittofs/test/harness/registry"
 	"github.com/cubbit/dittofs/test/harness/report"
 )
@@ -689,8 +690,9 @@ func TestWait(t *testing.T) {
 // nothing left running holds the tests' output, a file, open.
 func TestRootPathCellLimit(t *testing.T) {
 	fakeSudo(t)
+	old := sudoGrace
 	sudoGrace = time.Second
-	t.Cleanup(func() { sudoGrace = 2 * time.Minute })
+	t.Cleanup(func() { sudoGrace = old })
 	started := filepath.Join(t.TempDir(), "started")
 	files := withBins(map[string]string{"go.mod": goModule["go.mod"], "w/w_test.go": `package w
 
@@ -959,6 +961,299 @@ func TestCoverageRunWritesMergedProfile(t *testing.T) {
 	}
 	if !strings.HasPrefix(string(body), "mode: set\n") || !strings.Contains(string(body), "internal/a/a.go") {
 		t.Fatalf("coverage.txt = %q", body)
+	}
+}
+
+// A base root go-json cell with --coverage builds a covered dfs under
+// {bin}/cover, forwards GOCOVERDIR and DITTOFS_E2E_BIN to the tests, and
+// merges the server's counters into a set-mode profile.
+func TestCoverageCoversRootServer(t *testing.T) {
+	t.Setenv("DT_IN_CONTAINER", "")
+	fakeSudo(t)
+	files := withBins(map[string]string{
+		"go.mod":          "module example.com/m\n\ngo 1.21\n",
+		"internal/a/a.go": "package a\n\nfunc Work() int { return 42 }\n",
+		"pkg/x/x.go":      "package x\n",
+		"cmd/dfs/main.go": `package main
+
+import "example.com/m/internal/a"
+
+func main() { _ = a.Work() }
+`,
+		"internal/a/run_test.go": `package a
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+func TestRunServer(t *testing.T) {
+	if os.Getenv("GOCOVERDIR") == "" {
+		t.Fatal("GOCOVERDIR is not set")
+	}
+	bin := filepath.Join(os.Getenv("DITTOFS_E2E_BIN"), "dfs")
+	cmd := exec.Command(bin)
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("starting %s: %v", bin, err)
+	}
+	marker := filepath.Join(os.Getenv("GOCOVERDIR"), fmt.Sprintf("dfs-start.%d", cmd.Process.Pid))
+	if err := os.WriteFile(marker, nil, 0o644); err != nil {
+		t.Fatalf("writing start marker: %v", err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("running %s: %v", bin, err)
+	}
+}
+`,
+	})
+	root, r := anyRepo(t, "suites:\n  g: { cmd: go test -race ./..., format: go-json, needs: [root] }\n", files)
+	cells, err := Select(root, r, "g", "", "pr", nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	rep, err := Run(context.Background(), cells, Options{Root: root, Results: filepath.Join(root, "results"), Out: &out, Coverage: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o := rep.Outcomes[0]; o.Result != report.Passed {
+		t.Fatalf("outcome %+v, want passed; output:\n%s", o, out.String())
+	}
+	body, err := os.ReadFile(filepath.Join(rep.Dir, "g", "coverage.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(body), "mode: set\n") || !strings.Contains(string(body), "internal/a/a.go") || !strings.Contains(string(body), " 1\n") {
+		t.Fatalf("coverage.txt = %q", body)
+	}
+	if strings.Contains(string(body), "cmd/dfs") {
+		t.Fatalf("coverage.txt includes cmd/dfs despite the -pkg filter:\n%s", body)
+	}
+	if _, err := os.Stat(filepath.Join(rep.Dir, "g", "covdata")); err != nil {
+		t.Fatalf("covdata directory missing: %v", err)
+	}
+	if !strings.Contains(out.String(), "-coverpkg=./pkg/...,./internal/...,./cmd/dfs/...") {
+		t.Fatalf("covered build line missing -coverpkg with cmd/dfs:\n%s", out.String())
+	}
+	if strings.Contains(out.String(), " -race") {
+		t.Fatalf("covered cell kept -race:\n%s", out.String())
+	}
+}
+
+// A covered root server that wrote no counters leaves the cell failed with no
+// profile, rather than an empty profile uploaded as complete.
+func TestCoverageRootServerWithoutCountersFails(t *testing.T) {
+	t.Setenv("DT_IN_CONTAINER", "")
+	fakeSudo(t)
+	files := withBins(map[string]string{
+		"go.mod":          "module example.com/m\n\ngo 1.21\n",
+		"pkg/x/x.go":      "package x\n",
+		"a/a_test.go":     "package a\n\nimport \"testing\"\n\nfunc TestPass(t *testing.T) {}\n",
+		"cmd/dfs/main.go": "package main\n\nfunc main() {}\n",
+	})
+	root, r := anyRepo(t, "suites:\n  g: { cmd: go test ./..., format: go-json, needs: [root] }\n", files)
+	cells, err := Select(root, r, "g", "", "pr", nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	rep, err := Run(context.Background(), cells, Options{Root: root, Results: filepath.Join(root, "results"), Out: &out, Coverage: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o := rep.Outcomes[0]; o.Result != report.Failed || !strings.Contains(o.Note, "no covered server start recorded") {
+		t.Fatalf("outcome %+v, want failed naming the missing start marker; output:\n%s", o, out.String())
+	}
+	if _, err := os.Stat(filepath.Join(rep.Dir, "g", "coverage.txt")); !os.IsNotExist(err) {
+		t.Fatalf("coverage.txt written with no counters: %v", err)
+	}
+}
+
+// A covered root server whose covdata yields a profile with no coverable
+// statements fails the cell and writes no coverage.txt.
+func TestCoverageRootServerEmptyProfileFails(t *testing.T) {
+	t.Setenv("DT_IN_CONTAINER", "")
+	fakeSudo(t)
+	root, r := anyRepo(t, "suites:\n  g: { cmd: go test ./..., format: go-json, needs: [root] }\n", withBins(map[string]string{
+		"go.mod":          "module example.com/m\n\ngo 1.21\n",
+		"pkg/x/x.go":      "package x\n",
+		"cmd/dfs/main.go": "package main\n\nfunc main() {}\n",
+		"a/a_test.go": `package a
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+func TestRunServer(t *testing.T) {
+	bin := filepath.Join(os.Getenv("DITTOFS_E2E_BIN"), "dfs")
+	cmd := exec.Command(bin)
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("starting %s: %v", bin, err)
+	}
+	marker := filepath.Join(os.Getenv("GOCOVERDIR"), fmt.Sprintf("dfs-start.%d", cmd.Process.Pid))
+	if err := os.WriteFile(marker, nil, 0o644); err != nil {
+		t.Fatalf("writing start marker: %v", err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("running %s: %v", bin, err)
+	}
+}
+`,
+	}))
+	cells, err := Select(root, r, "g", "", "pr", nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	rep, err := Run(context.Background(), cells, Options{Root: root, Results: filepath.Join(root, "results"), Out: &out, Coverage: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o := rep.Outcomes[0]; o.Result != report.Failed || !strings.Contains(o.Note, "no coverage blocks") {
+		t.Fatalf("outcome %+v, want failed naming the empty profile; output:\n%s", o, out.String())
+	}
+	if _, err := os.Stat(filepath.Join(rep.Dir, "g", "coverage.txt")); !os.IsNotExist(err) {
+		t.Fatalf("coverage.txt left behind for empty profile: %v", err)
+	}
+}
+
+// A retry of a covered root cell keeps its counters apart from the first
+// pass's profile.
+func TestCoverageRootServerRetryKeepsFirstPass(t *testing.T) {
+	t.Setenv("DT_IN_CONTAINER", "")
+	fakeSudo(t)
+	marker := filepath.Join(t.TempDir(), "attempt")
+	y := "suites:\n  g: { cmd: go test ./..., format: go-json, needs: [root], env: { DT_MARKER: " + strconv.Quote(marker) + " } }\n"
+	root, r := anyRepo(t, y, withBins(map[string]string{
+		"go.mod":     "module example.com/m\n\ngo 1.21\n",
+		"pkg/x/x.go": "package x\n",
+		"pkg/a/a.go": `package a
+
+func Work() int { return 1 }
+
+func RetryOnly() int { return 2 }
+`,
+		"cmd/dfs/main.go": `package main
+
+import (
+	"os"
+
+	"example.com/m/pkg/a"
+)
+
+func main() {
+	if len(os.Args) > 1 {
+		a.RetryOnly()
+		return
+	}
+	a.Work()
+}
+`,
+		"a/a_test.go": `package a
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+func TestRunServer(t *testing.T) {
+	bin := filepath.Join(os.Getenv("DITTOFS_E2E_BIN"), "dfs")
+	marker := os.Getenv("DT_MARKER")
+	args := []string(nil)
+	if _, err := os.Stat(marker); os.IsNotExist(err) {
+		if err := os.WriteFile(marker, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		args = []string{"retry"}
+	}
+	cmd := exec.Command(bin, args...)
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("starting %s: %v", bin, err)
+	}
+	startMarker := filepath.Join(os.Getenv("GOCOVERDIR"), fmt.Sprintf("dfs-start.%d", cmd.Process.Pid))
+	if err := os.WriteFile(startMarker, nil, 0o644); err != nil {
+		t.Fatalf("writing start marker: %v", err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("running %s: %v", bin, err)
+	}
+	t.Fatal("once")
+}
+`,
+	}))
+	cells, err := Select(root, r, "g", "", "pr", nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	rep, err := Run(context.Background(), cells, Options{Root: root, Results: filepath.Join(root, "results"), Out: &out, Coverage: true, Retry: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(rep.Dir, "g")
+	body, err := os.ReadFile(filepath.Join(dir, "coverage.txt"))
+	if err != nil {
+		t.Fatalf("no first-pass profile: %v", err)
+	}
+	var work, retry string
+	for _, line := range strings.Split(string(body), "\n") {
+		if strings.Contains(line, "pkg/a/a.go:3.") {
+			work = line
+		}
+		if strings.Contains(line, "pkg/a/a.go:5.") {
+			retry = line
+		}
+	}
+	if work == "" || !strings.HasSuffix(work, " 1") {
+		t.Fatalf("first-pass Work block = %q in profile:\n%s", work, body)
+	}
+	if retry == "" || !strings.HasSuffix(retry, " 0") {
+		t.Fatalf("retry-only RetryOnly block = %q, want count 0 in first-pass profile:\n%s", retry, body)
+	}
+	entries, err := os.ReadDir(filepath.Join(dir, "covdata-retry-1"))
+	if err != nil {
+		t.Fatalf("retry did not get its own covdata directory: %v; outcome %+v\noutput:\n%s", err, rep.Outcomes[0], out.String())
+	}
+	var meta, counters bool
+	for _, e := range entries {
+		meta = meta || strings.HasPrefix(e.Name(), "covmeta.")
+		counters = counters || strings.HasPrefix(e.Name(), "covcounters.")
+	}
+	if !meta || !counters {
+		t.Fatalf("retry covdata has meta=%v counters=%v; want the retried server's files there", meta, counters)
+	}
+}
+
+// serverCoverage refuses a profile when a recorded server start (dfs-start.pid)
+// has no covcounters file, so one process's counters cannot mask a lost
+// server's data.
+func TestServerCoverageRequiresCounterPerStart(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "out")
+	cov := filepath.Join(out, "covdata")
+	if err := os.MkdirAll(cov, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{fixture.StartMarkerPrefix + "123": "", "covmeta.x": "", "covcounters.x.456.1": ""} {
+		if err := os.WriteFile(filepath.Join(cov, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tester := tester{ctx: t.Context(), root: dir, vals: map[string]string{"out": out}, coverage: true, out: &bytes.Buffer{}}
+	err := tester.serverCoverage()
+	if err == nil || !strings.Contains(err.Error(), "pid 123") {
+		t.Fatalf("serverCoverage with a missing started pid: %v, want pid 123 named", err)
 	}
 }
 
