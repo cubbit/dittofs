@@ -515,7 +515,7 @@ func TestRFC1C_Monotonicity(t *testing.T) {
 	// maximum again instead would compare the old maximum with itself.
 	syncFile(t, f.Share(0), journaltest.File(0))
 	seg := segmentOf(t, f, journaltest.File(0), 3*512)
-	sealNow(t, f, seg)
+	sealTrimmed(t, f, seg)
 	wantEntry := journaltest.File(0).Bytes()
 	const wantOff = 3 * 512
 	var got uint64
