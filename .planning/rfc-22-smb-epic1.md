@@ -2,7 +2,7 @@
 
 **Sources:** RFC 20 [§2.5](../docs/internals/rfcs/rfc-20-adapters.md) (the SMB packages), §2.2 (what an adapter may hold), §3.3 (the callbacks value), §4.7 (`Request.State`), §4.8 (one table for every dialect) and §4.9 (`Caps`). RFC 17 [§3.2](../docs/internals/rfcs/rfc-17-vfs.md) (`vfs.Callbacks`). RFC 22 [§5.1](../docs/internals/rfcs/rfc-22-smb.md) (share flags), §6.3 and §6.4.
 **Track:** the team.
-**Epic 1 estimate: 3 subtasks, 2.75 man-days.**
+**Epic 1 estimate: 3 subtasks, 3 man-days.**
 **Depends on:** RFC 20's S1, the core surface: `core.OpTable`, `core.Row`, `core.Request`, `core.ErrorTable`. RFC 20's SMB scaffold: `smb.New`, `smb/protocol` and `smb/wire`. Both are on `develop`.
 **Blocks:** S1, and through it E2 to E16: every handler epic reads the request state, adds rows to the table and fills the callbacks value.
 
@@ -144,7 +144,7 @@ internal/adapter/smb/
 
 ### T1.1 The request state
 
-**Subtask T1.1 estimate: 1.25 man-days.**
+**Subtask T1.1 estimate: 1.5 man-days.**
 
 - **Track:** the team. **Depends on:** none.
 - **Covers:** R1, R2, R3.
@@ -220,13 +220,12 @@ The three subtasks do not depend on each other and can be done at once.
 
 | PR | Subtasks | Man-days | After | Why together |
 | --- | --- | --- | --- | --- |
-| 1 | T1.1, T1.2, T1.3 | 2.75 | none | one review freezes the whole surface at S1 |
+| 1 | T1.1, T1.2, T1.3 | 3 | none | one review freezes the whole surface at S1 |
 
 A suggestion only: one pull request per subtask works as well.
 
 ## 9. Open points
 
 - **Settled outside this document.** RFC 20 §3.3's example of `RecallGrant` takes the `Handle` argument RFC 17 §3.2 declares, and the SMB plan places `ioctl/` in E3. Both land before this document.
-- **The total is under the SMB plan's 3 man-days**, since the `ioctl/` table moved to E3.
 - **Two types named `Caps`.** RFC 20 §4.9's `protocol.Caps` is what a connection negotiated; `vfs.Caps` travels on a `vfs.Call`. Both names stay, as each RFC writes them.
 - **`TREE_CONNECT` makes a second read.** RFC 22 §5.1 and Appendix G, RFC 20 §4.10 and the SMB plan's T6.1 name only `Root`; E6 also calls `StatFS`, for the share's ID. A docs pull request adds it before E6 starts.
