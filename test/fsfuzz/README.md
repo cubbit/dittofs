@@ -13,7 +13,7 @@ node serves SMB. `--proto nfs` exports a local filesystem through knfsd and moun
 the reference (or DittoFS); NFSv3 and NFSv4.0/4.1/4.2 are supported by the fixture. Generator
 6 draws the NFS version per epoch, generator 9 adds 4.2 and its v4.2-only operations, and
 the nightly suite runs both the NFS reference control and the DittoFS cell on `--gen 6`,
-drawing NFS 4.0/4.1 per epoch on a v3 base.
+whose v4 epochs draw NFS 4.0/4.1 on a v3 base.
 
 Linux only, as root. SMB needs `docker` (or `podman`), `mount.cifs` and `keyutils`, with
 `kinit` for `--auth krb5`. NFS needs the kernel NFS server (`nfs-kernel-server`/`exportfs`),

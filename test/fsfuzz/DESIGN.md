@@ -297,7 +297,7 @@ Rules:
 The DittoFS side is built from the checkout under test, as the user, by `dt` into `{bin}`
 ([RFC 29 §3](../../docs/internals/rfcs/rfc-29-test-harness.md#Getting%20%60dt%60): root never runs `go build`).
 While the node serves no SMB, the SMB side is reported not run; the nightly NFS DittoFS
-cell runs on generator 6, which draws NFS 4.0/4.1 per epoch on a v3 base, and generator 9
+cell runs on generator 6, whose v4 epochs draw NFS 4.0/4.1 on a v3 base, and generator 9
 also draws v4.2; a DittoFS v4 mount failure is graded not run.
 
 So that the fixture and the comparer can be tested before that, `--dut ref` runs the
@@ -1666,8 +1666,8 @@ from the round time.
 
 To measure the remount cost, run epoch-aligned rounds on `--dut ref` under SMB
 `--auth ntlm`, SMB `--auth krb5` and NFS on a v3 base; generator 5 is the latest that
-changes options without drawing NFS versions, while generator 7 changes options and draws
-`vers` without squash remounts. Either yields both classes of round. Aim for at least ten
+changes options without drawing NFS versions; generator 6 draws `vers` and no squash, and
+generator 7 adds the NFS client options on top. Either yields both classes of round. Aim for at least ten
 option-set changes (a quarter of epochs keep
 the fixed set, so that is roughly 120-150 rounds; 300 rounds is a cautious target for a
 steadier p90). The difference between a first-after-change round and a same-set round
