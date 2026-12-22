@@ -50,26 +50,27 @@ func TestApplyRemountTiming(t *testing.T) {
 
 func TestSweepEntrySkipped(t *testing.T) {
 	for _, tc := range []struct {
-		path string
-		want bool
+		path, typ string
+		want      bool
 	}{
-		{"d1/d0/d0/.__smb005B", true},
-		{"d1/d0/d0/.nfs0000000001", true},
-		{"w/x0001", true},
-		{"é/x0300", true},
-		{"F0/x0100", true},
-		{"d1/d0/x1499", true},
-		{"w/e0", false},
-		{"w/new", false},
-		{"w/x12", false},
-		{"w/xabcd", false},
-		{"w/x+123", false},
-		{"w/x-123", false},
-		{"w", false},
-		{"d1/d0/d0/f1", false},
+		{"d1/d0/d0/.__smb005B", "file", true},
+		{"d1/d0/d0/.nfs0000000001", "file", true},
+		{"w/x0001", "file", true},
+		{"é/x0300", "file", true},
+		{"F0/x0100", "file", true},
+		{"d1/d0/x1499", "file", true},
+		{"é/x0300", "dir", false},
+		{"w/e0", "file", false},
+		{"w/new", "file", false},
+		{"w/x12", "file", false},
+		{"w/xabcd", "file", false},
+		{"w/x+123", "file", false},
+		{"w/x-123", "file", false},
+		{"w", "dir", false},
+		{"d1/d0/d0/f1", "file", false},
 	} {
-		if got := sweepEntrySkipped(tc.path); got != tc.want {
-			t.Errorf("sweepEntrySkipped(%q) = %v, want %v", tc.path, got, tc.want)
+		if got := sweepEntrySkipped(tc.path, tc.typ); got != tc.want {
+			t.Errorf("sweepEntrySkipped(%q, %q) = %v, want %v", tc.path, tc.typ, got, tc.want)
 		}
 	}
 }

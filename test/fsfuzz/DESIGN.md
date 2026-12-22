@@ -763,7 +763,7 @@ later steps can still reach what moved:
 - long: a 255-byte name (`l` repeated);
 - the wide directory `w`, with `w/e0`, `w/e1` and `w/new`; its filler entries
   `x0000`, `x0001`, … reserve the `x` plus four digits shape for §9.1's sweep,
-  so a plan naming one is refused.
+  so a plan naming one, whatever its case, is refused.
 
 Names the client rewrites or refuses before the server sees them — a trailing dot or space,
 a component over 255 bytes, characters SMB reserves — are not drawn: they test the client.
@@ -1283,11 +1283,12 @@ on both sides — `readdir`, `stat`, DOS attributes, the content of every file (
 `ntsd` — and compares them as if they were steps. The sweep catches state no step happened to
 observe, including whatever a rename moved out of the pool. It looks at the wide directory's
 fillers only through the directory's listing, wherever a rename moved the wide directory, and
-skips any entry named `x` plus four digits (§6.3) and the client's silly names (`.__smb*` for
+skips any file named `x` plus four digits (§6.3) and the client's silly names (`.__smb*` for
 CIFS and `.nfs*` for NFS): the listing already compares both, and the silly names' counters
-differ between the two mounts. Fillers' per-entry attributes and content are therefore not compared,
-as for the unmoved wide directory. It is not one of the 12 steps, and a divergence in it is
-reported as a step numbered `S`.
+differ between the two mounts. Fillers' per-entry attributes and content are therefore not
+compared, as for the unmoved wide directory; `w/e0` and `w/e1`, when present, still check
+children's attributes after a rename. It is not one of the 12 steps, and a
+divergence in it is reported as a step numbered `S`.
 
 ### 9.2 Errors
 

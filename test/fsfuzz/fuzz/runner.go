@@ -1251,8 +1251,8 @@ func (r *Runner) removeTree(side, path string) bool {
 // wide directory's fillers, already compared by the listing wherever a rename
 // moved the directory, and client silly names whose counters differ between
 // the two mounts.
-func sweepEntrySkipped(p string) bool {
-	return IsFiller(p) || isSillyName(path.Base(p))
+func sweepEntrySkipped(p, typ string) bool {
+	return (typ == "file" && IsFiller(p)) || isSillyName(path.Base(p))
 }
 
 // sweep walks the round directory as admin on both sides and compares what
@@ -1285,7 +1285,7 @@ func (r *Runner) sweep(round uint64, dir string, cmp *comparer, res *Result) {
 			// above already compares by name and type, even if a rename
 			// moved the directory; looking at each would cost thousands of
 			// requests per round.
-			if sweepEntrySkipped(p) {
+			if sweepEntrySkipped(p, e.Type) {
 				continue
 			}
 			steps := []Step{

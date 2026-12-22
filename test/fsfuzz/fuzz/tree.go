@@ -22,6 +22,10 @@ const WideDir = "w"
 // fillerNameLen is the length of a filler entry's name: "x" and four digits.
 const fillerNameLen = 5
 
+// maxFill is the most filler entries a wide directory may have: FillName's
+// four digits run out at 10000.
+const maxFill = 10000
+
 // FillName is the i-th filler entry of the wide directory.
 func FillName(i int) string { return fmt.Sprintf("x%04d", i) }
 
@@ -31,8 +35,8 @@ func FillName(i int) string { return fmt.Sprintf("x%04d", i) }
 //
 // decision: fillers are recognised by their base name in any directory,
 // relying on no generated path having the xNNNN shape: generated base names
-// come from the pool or are derived from pool names, and none has that shape.
-// planPath refuses a plan that names an xNNNN entry, so only the pool
+// come from the pool, its derived names and link targets, and none has that
+// shape. planPath refuses a plan that names an xNNNN entry, so only the pool
 // invariant can reintroduce the collision; revisit if plans can name entries
 // outside the pool.
 func IsFiller(rel string) bool {
@@ -336,7 +340,7 @@ func parseTreeLine(line string) (TreeObj, error) {
 			o.Data = v
 		case "fill":
 			n, err := strconv.Atoi(v)
-			if err != nil || n < 0 {
+			if err != nil || n < 0 || n > maxFill {
 				return TreeObj{}, fmt.Errorf("bad fill %q", v)
 			}
 			o.Fill = n

@@ -286,6 +286,18 @@ func TestPlanPathsStayInTheRound(t *testing.T) {
 	if _, err := r.resolve(1, "r1-a1", SideRef, 1, Step{Op: "stat", Args: map[string]string{"path": "d0/.hidden"}}); err != nil {
 		t.Errorf("a path inside the round: %v", err)
 	}
+	plan := "# fsfuzz plan proto=nfs gen=5 round=1 root=open\n01 alice symlink f0 target=x0001\n"
+	if _, err := ParsePlan(strings.NewReader(plan)); err == nil {
+		t.Error("a symlink target naming a filler was accepted")
+	}
+	plan = "# fsfuzz plan gen=1 round=1 root=open\n# tree dir w fill=10001\n"
+	if _, err := ParsePlan(strings.NewReader(plan)); err == nil {
+		t.Error("a wide directory with more than maxFill entries was accepted")
+	}
+	plan = "# fsfuzz plan gen=1 round=1 root=open\n# tree dir w fill=10000\n"
+	if _, err := ParsePlan(strings.NewReader(plan)); err != nil {
+		t.Errorf("a wide directory with maxFill entries was refused: %v", err)
+	}
 }
 
 // A file's case alias names the same object: removing or moving the object
@@ -342,12 +354,12 @@ func TestInodeRelationFollowsAliasesAndRenames(t *testing.T) {
 // A filler is recognised by its name wherever a rename moved the wide
 // directory.
 func TestIsFillerFollowsRename(t *testing.T) {
-	maxFill := 0
+	largest := 0
 	for _, c := range fillCounts {
-		maxFill = max(maxFill, c.V)
+		largest = max(largest, c.V)
 	}
 	for _, parent := range []string{WideDir, "é", "d1/d0", ""} {
-		for i := 0; i < maxFill; i++ {
+		for i := 0; i < largest; i++ {
 			p := FillName(i)
 			if parent != "" {
 				p = parent + "/" + p
@@ -358,6 +370,12 @@ func TestIsFillerFollowsRename(t *testing.T) {
 			}
 		}
 	}
+	if !IsFiller(FillName(maxFill - 1)) {
+		t.Errorf("IsFiller(%q) = false at maxFill-1", FillName(maxFill-1))
+	}
+	if IsFiller(FillName(maxFill)) {
+		t.Errorf("IsFiller(%q) = true at maxFill", FillName(maxFill))
+	}
 }
 
 // No name the pool or the generator can produce has the shape of a filler,
@@ -365,8 +383,8 @@ func TestIsFillerFollowsRename(t *testing.T) {
 // check covers the pool; the generated rounds sample the derived names.
 func TestPoolNamesAreNotFillers(t *testing.T) {
 	for _, o := range Pool {
-		if IsFiller(o.Path) {
-			t.Errorf("IsFiller(%q) = true for a pool object", o.Path)
+		if err := planPath(o.Path); err != nil {
+			t.Errorf("planPath(%q) = %v, want nil", o.Path, err)
 		}
 	}
 	for _, proto := range []string{"smb", "nfs"} {
@@ -377,17 +395,15 @@ func TestPoolNamesAreNotFillers(t *testing.T) {
 					t.Fatalf("%s gen %d round %d: %v", proto, gen, round, err)
 				}
 				for _, o := range p.Tree {
-					for _, comp := range strings.Split(o.Path, "/") {
-						if IsFiller(comp) {
-							t.Errorf("%s gen %d round %d: IsFiller(%q) = true in tree path %q", proto, gen, round, comp, o.Path)
-						}
+					if err := planPath(o.Path); err != nil {
+						t.Errorf("%s gen %d round %d: planPath(%q) = %v", proto, gen, round, o.Path, err)
 					}
 				}
 				for _, s := range p.Steps {
-					for _, key := range []string{"path", "path2"} {
-						for _, comp := range strings.Split(s.Args[key], "/") {
-							if IsFiller(comp) {
-								t.Errorf("%s gen %d round %d: IsFiller(%q) = true in step path %q", proto, gen, round, comp, s.Args[key])
+					for _, key := range []string{"path", "path2", "target"} {
+						if q := s.Args[key]; q != "" {
+							if err := planPath(q); err != nil {
+								t.Errorf("%s gen %d round %d: planPath(%q) = %v", proto, gen, round, q, err)
 							}
 						}
 					}
