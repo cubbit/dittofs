@@ -19,18 +19,33 @@ import (
 // QUERY_DIRECTORY responses.
 const WideDir = "w"
 
+// fillerNameLen is the length of a filler entry's name: "x" and four digits.
+const fillerNameLen = 5
+
 // FillName is the i-th filler entry of the wide directory.
 func FillName(i int) string { return fmt.Sprintf("x%04d", i) }
 
-// IsFiller reports whether rel (relative to the round directory) is a filler
-// entry of the wide directory.
+// IsFiller reports whether rel (relative to the round directory) names a
+// filler entry of the wide directory, wherever a rename has moved the wide
+// directory.
+//
+// decision: fillers are recognised by their base name in any directory,
+// relying on no generated path having the xNNNN shape: generated base names
+// come from the pool or are derived from pool names, and none has that shape.
+// planPath refuses a plan that names an xNNNN entry, so only the pool
+// invariant can reintroduce the collision; revisit if plans can name entries
+// outside the pool.
 func IsFiller(rel string) bool {
-	dir, name := path.Split(rel)
-	if dir != WideDir+"/" || len(name) != 5 || name[0] != 'x' {
+	name := path.Base(rel)
+	if len(name) != fillerNameLen || name[0] != 'x' {
 		return false
 	}
-	_, err := strconv.Atoi(name[1:])
-	return err == nil
+	for i := 1; i < len(name); i++ {
+		if name[i] < '0' || name[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // PoolObj is one name of the pool and the kind of object it is meant for. The
@@ -234,9 +249,9 @@ const TreeStepBase = 100
 func treeMtime(k int) string { return fmt.Sprintf("%d.123456700", 1500000000+1000*k) }
 func treeBtime(k int) string { return fmt.Sprintf("%d.0", 1400000000+1000*k) }
 
-// fillChunk is how many filler entries one setup step creates. It keeps one
-// side's step short enough that both sides create entry i within the time
-// slack of a first comparison (§9.4).
+// fillChunk is how many filler entries one setup step creates, keeping one
+// worker request short. Fillers are never compared one by one (§9.1), so the
+// chunk size does not affect any time comparison.
 const fillChunk = 100
 
 // SetupStep is one step of the tree's setup and the step number its data

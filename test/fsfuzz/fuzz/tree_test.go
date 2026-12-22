@@ -258,7 +258,11 @@ func TestPlanPathsStayInTheRound(t *testing.T) {
 		"01 admin  stat       d0/../../x\n",
 		"01 admin  rename     d0 ../d0 flags=0\n",
 		"01 admin  stat       /etc\n",
+		"01 admin  stat       d0/x0001\n",
+		"01 admin  stat       d0/X0001\n",
 		"# tree file ../x len=0 data=zero\n",
+		"# tree file d0/x0001 len=0 data=zero\n",
+		"# tree dir d0/x0001\n",
 	} {
 		p, err := ParsePlan(strings.NewReader("# fsfuzz plan gen=1 round=1 root=open\n" + text))
 		if err != nil {
@@ -332,6 +336,64 @@ func TestInodeRelationFollowsAliasesAndRenames(t *testing.T) {
 	step(c, "rename", "f0", "f1")
 	if d := stat(c, "f1", 7, 10); d == nil || d.Sig != "stat:inode" {
 		t.Fatalf("a rename changed the id on DittoFS only: got %+v", d)
+	}
+}
+
+// A filler is recognised by its name wherever a rename moved the wide
+// directory.
+func TestIsFillerFollowsRename(t *testing.T) {
+	maxFill := 0
+	for _, c := range fillCounts {
+		maxFill = max(maxFill, c.V)
+	}
+	for _, parent := range []string{WideDir, "é", "d1/d0", ""} {
+		for i := 0; i < maxFill; i++ {
+			p := FillName(i)
+			if parent != "" {
+				p = parent + "/" + p
+			}
+			if !IsFiller(p) {
+				t.Errorf("parent %q: IsFiller(%q) = false, want true", parent, p)
+				break
+			}
+		}
+	}
+}
+
+// No name the pool or the generator can produce has the shape of a filler,
+// so skipping a filler by its base name never skips another object. The pool
+// check covers the pool; the generated rounds sample the derived names.
+func TestPoolNamesAreNotFillers(t *testing.T) {
+	for _, o := range Pool {
+		if IsFiller(o.Path) {
+			t.Errorf("IsFiller(%q) = true for a pool object", o.Path)
+		}
+	}
+	for _, proto := range []string{"smb", "nfs"} {
+		for gen := 1; gen <= LatestGen; gen++ {
+			for round := uint64(1); round <= 100; round++ {
+				p, err := Generate(proto, gen, round)
+				if err != nil {
+					t.Fatalf("%s gen %d round %d: %v", proto, gen, round, err)
+				}
+				for _, o := range p.Tree {
+					for _, comp := range strings.Split(o.Path, "/") {
+						if IsFiller(comp) {
+							t.Errorf("%s gen %d round %d: IsFiller(%q) = true in tree path %q", proto, gen, round, comp, o.Path)
+						}
+					}
+				}
+				for _, s := range p.Steps {
+					for _, key := range []string{"path", "path2"} {
+						for _, comp := range strings.Split(s.Args[key], "/") {
+							if IsFiller(comp) {
+								t.Errorf("%s gen %d round %d: IsFiller(%q) = true in step path %q", proto, gen, round, comp, s.Args[key])
+							}
+						}
+					}
+				}
+			}
+		}
 	}
 }
 

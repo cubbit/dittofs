@@ -56,6 +56,16 @@ func TestSweepEntrySkipped(t *testing.T) {
 		{"d1/d0/d0/.__smb005B", true},
 		{"d1/d0/d0/.nfs0000000001", true},
 		{"w/x0001", true},
+		{"é/x0300", true},
+		{"F0/x0100", true},
+		{"d1/d0/x1499", true},
+		{"w/e0", false},
+		{"w/new", false},
+		{"w/x12", false},
+		{"w/xabcd", false},
+		{"w/x+123", false},
+		{"w/x-123", false},
+		{"w", false},
 		{"d1/d0/d0/f1", false},
 	} {
 		if got := sweepEntrySkipped(tc.path); got != tc.want {
