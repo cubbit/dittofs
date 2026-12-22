@@ -175,7 +175,9 @@ func testShareRemovalAcrossReopens(t *testing.T, d Durable) {
 		must(t, errOf(cp.SetGrant(ctx, entity.ShareGrant{Share: sh.ID, Principal: p, Access: entity.AccessRead}, 0)))
 		rows++
 	}
-	for _, k := range []string{"a", "b", "c", "d"} {
+
+	settingKeys := []string{"a", "b", "c", "d"}
+	for _, k := range settingKeys {
 		must(t, errOf(cp.PutSetting(ctx, entity.Setting{Scope: entity.SettingScope{Kind: entity.ScopeShare, ID: sh.ID}, Key: k, Value: []byte{1}}, 0)))
 		rows++
 	}
@@ -183,6 +185,7 @@ func testShareRemovalAcrossReopens(t *testing.T, d Durable) {
 	must(t, err)
 	must(t, cp.DeleteShare(ctx, sh.ID, entity.SnapshotsDelete, got.Generation))
 
+	before := settingsCounter(t, s)
 	atFive := 0
 	for done, batches := false, 0; !done; batches++ {
 		if batches > 100 {
@@ -206,6 +209,12 @@ func testShareRemovalAcrossReopens(t *testing.T, d Durable) {
 		t.Errorf("batches at step 5: got %d, want one per grant and setting, %d", atFive, rows)
 	}
 	s = reopen()
+	// Each batch commits alone, so each one that deletes a setting raises the
+	// generation: a node that read between two batches reads again.
+	want := before + uint64(len(settingKeys))
+	if after := settingsCounter(t, s); after != want {
+		t.Errorf("settings generation after the removal: got %d, want %d", after, want)
+	}
 	if _, _, err := s.ShareIndex().Share(ctx, sh.ID); !merrs.IsNotFoundError(err) {
 		t.Errorf("the removed share after a reopen: %v, want not found", err)
 	}
