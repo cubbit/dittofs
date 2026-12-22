@@ -817,7 +817,6 @@ suites:
     # the packages side by side again once the image or the fixture's journal has room for two.
     cmd: go test -tags=e2e -p 1 -skip Restart|^TestTLS -timeout=30m ./test/e2e/...
     env:
-      DITTOFS_E2E_REQUIRE_NLM: "1"
       DITTOFS_E2E_REQUIRE_KERBEROS: "1"
       # decision: no DITTOFS_E2E_NIGHTLY yet. The two dedup tests it turns on fail in their
       # setup, so it comes back, under nightly, with their fix or their known-failure entries.

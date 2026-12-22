@@ -18,9 +18,9 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 )
 
-// LocalstackHelper manages an S3-compatible emulator (Localstack or MinIO)
-// for tests. The bucket/list/cleanup helpers below are emulator-agnostic — they
-// only need Endpoint, Client, and the per-emulator credentials.
+// LocalstackHelper manages an S3-compatible emulator for tests. The
+// bucket/list/cleanup helpers below only need Endpoint, Client, and the
+// emulator's credentials.
 type LocalstackHelper struct {
 	T         *testing.T
 	Container testcontainers.Container
@@ -29,8 +29,8 @@ type LocalstackHelper struct {
 	Buckets   []string
 
 	// AccessKey/SecretKey are the static credentials the emulator accepts.
-	// They default to "test"/"test" (Localstack) when empty; MinIO overrides
-	// them. DittoFS shares are configured with these same values.
+	// They default to "test"/"test" when empty. DittoFS shares are configured
+	// with these same values.
 	AccessKey string
 	SecretKey string
 }
