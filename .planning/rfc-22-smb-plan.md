@@ -810,7 +810,8 @@ RFC sections: §3.1, §3.2, §3.3's credits and pending ceiling, §4.1's signing
 - T3.2 `NEGOTIATE`: the highest of 3.1.1, 3.0.2, 3.0 and 2.1; SMB1 answered with the multi-protocol
   response or closed; 2.0.2 alone `STATUS_NOT_SUPPORTED`; capabilities exactly as §3.1's table, "if
   asked" bits only when asked; `SIGNING_REQUIRED` always; 8 MiB sizes; `Caps`; the `ClientGuid` kept
-  on the connection; a second `NEGOTIATE` closes it; the server GUID per plan gap 5.
+  on the connection; a second `NEGOTIATE` closes it; the server GUID is the installation's ID
+  (RFC 22 §3.1).
 - T3.3 Key derivation and signing: each dialect's keys (3.1.1's from the preauthentication hash),
   HMAC-SHA256, AES-CMAC and AES-GMAC; an unsigned request after setup and a bad signature each
   `STATUS_ACCESS_DENIED` on its message ID with the connection kept; keyless sessions exempt;
@@ -819,10 +820,10 @@ RFC sections: §3.1, §3.2, §3.3's credits and pending ceiling, §4.1's signing
   AES-128 and AES-256 (catching the whole key used under 128 and a cut key under 256), and on 2.x
   its first 16 bytes signing directly.
 - T3.4 Encryption: the transform header; AES-128 and AES-256, CCM and GCM, in place, with room for
-  the transform header in reply buffers, nonces as plan gap 24 settles them; a message that fails
-  decryption closes the connection; a
-  tree's encryption requirement checked in `Unwrap`; interims sealed; a chain signed per member and
-  encrypted once, its members' offsets counted from the record's start.
+  the transform header in reply buffers, nonces from the session's one sequence (RFC 22 §3.2);
+  a message that fails decryption closes the connection; a tree's encryption requirement checked in
+  `Unwrap`; interims sealed; a chain signed per member and encrypted once, its members' offsets
+  counted from the record's start.
 - T3.5 Preauthentication integrity: SHA-512 per connection and per session over `NEGOTIATE` and
   `SESSION_SETUP`; the `IOCTL` command's request and response codec, and `VALIDATE_NEGOTIATE_INFO`
   for 3.0 and 3.0.2, the first `ioctl/` row.
@@ -844,7 +845,8 @@ RFC sections: §3.1, §3.2, §3.3's credits and pending ceiling, §4.1's signing
   as a break, the fallback amendment A1 removed;
   the held rows' `Hold` is T9.5's.
 - T3.9 `ECHO` and `CANCEL`; at S3, `NEGOTIATE` for each dialect, `ECHO` and chains of `ECHO`
-  members over loopback through `core`; §18's §3.1 dialect and capability rows.
+  members over loopback through `core`; §18's §3.1 dialect, server GUID and
+  capability rows.
 
 ### Epic 4 - Authentication mechanisms
 
@@ -1418,9 +1420,8 @@ settled keeps its number, with what settled it.
    causing request's key, which the adapter passes as `Send`'s `before` (RFC 20 §4.7); (b) a
    same-node break raised by a call is delivered before that call returns, an exception to RFC 14
    §11.1 and §5.4's decision. Epic 9.
-5. **The server GUID** (RFC 22 §3.1). `NEGOTIATE` answers a `ServerGuid`, which clients compare
-   across channels and reconnects; RFC 22 names no source: per node or per installation, stable
-   across a restart or not. Epic 3.
+5. **The server GUID** (RFC 22 §3.1): settled. It is the installation's ID, from `Deps.Server`, the
+   same on every node and across restarts. T3.2 carries it. Epic 3.
 6. **Answers that turn on more than the error, operation and version** (RFC 20 §4.5's table key;
    RFC 22 §6.2, §13, §16.5). `ErrNotFound` as `STATUS_OBJECT_PATH_NOT_FOUND` for an earlier
    component when `CREATE` resolves its path by `Lookup`; `NoRecall` and `ErrInvalid` answered
@@ -1527,12 +1528,10 @@ settled keeps its number, with what settled it.
     `feat/storage-v2`'s open state grants on any file. Proposed for the RFC pull request: RFC 14
     §2.4 grants no caching grant on a directory until directory leases (RFC 22 §20, point 4); T2.5
     makes the service's change once it settles (S2b). Epics 2 and 9.
-24. **Encryption nonces** (RFC 22 §3.2, §4.2). Neither RFC 22 nor this plan says how a GCM or CCM
-    nonce is chosen, and a session's channels share one key (T5.6); a nonce repeated under one key
-    breaks GCM. Proposed for the RFC pull request: RFC 22 §3.2 names the source, such as a
-    per-session counter its channels share; T3.4 then carries it, with a test that no nonce
-    repeats across two channels. #4053's cut names no encryption, so this need not settle before
-    the first mount's other work. Epic 3.
+24. **Encryption nonces** (RFC 22 §3.2): settled. A session's channels share one nonce sequence, a
+    counter that starts at a random value. T3.4 carries it, with a test that two channels draw
+    from one unbroken run of values, and that two 3.0 sessions given one session key start at
+    different ones. Epic 3.
 25. **Opening a named stream** (RFC 17 §3.0's `OpenRequest`; RFC 22 §12.1; RFC 14 §11.3). RFC 14's
     `OpenRequest` names the stream opened, and RFC 17 §5.3's sketch passes it on, but RFC 17 §3.0's
     `OpenRequest` and `pkg/vfs`'s have no field for it, and the store creates no stream yet (RFC
@@ -1804,9 +1803,11 @@ each check runs").
 | RFC 22 row | Subtasks |
 | --- | --- |
 | §3.1 dialects | T3.9 |
+| §3.1 server GUID | T3.2, T3.9; the second node (cluster) |
 | §4.1 signing | T3.3 (on vectors), T6.1 |
 | §4.4 client record | T5.4, T10.5 |
 | §4.1, §5.1 encryption | T3.4, T6.1 |
+| §3.2 nonces | T3.4 |
 | §4.1 ticket addresses | T4.3 (the address passed to `SignIn`), T16.1 |
 | §4.2 multichannel | T5.6, T5.8, T16.3; the bind at another node (cluster) |
 | §4.3, §6.4 reconnect | T10.5, T16.3, T16.5 (the primary's loss as a restart); the gateway node killed (cluster) |
