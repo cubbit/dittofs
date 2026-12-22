@@ -121,6 +121,91 @@ func TestHealthUnhealthyOnceCallsFailForTheWindow(t *testing.T) {
 	}
 }
 
+// An update whose function panics, a panic its caller recovers, has
+// returned: the store stays healthy past failingFor with nothing outstanding.
+func TestHealthAnUpdateThatPanicsHasReturned(t *testing.T) {
+	s, _, clk, _ := openWatched(t)
+	func() {
+		defer func() { _ = recover() }()
+		_ = s.kv.Update(context.Background(), func(kv.Txn) error { panic("a bug in the update") })
+	}()
+	const idle = 2 * failingFor
+	clk.Advance(idle)
+	if c, ok := condition(s, conditionUnhealthy); ok {
+		t.Errorf("%v after an update that panicked: %+v, want no %s", idle, c, conditionUnhealthy)
+	}
+}
+
+// An update the KV has not answered raises metadata_store_unhealthy once it
+// has been outstanding for failingFor with no update returning, with no
+// failure counted, and clears it once the update returns. The stall holds
+// the update on the store's clock, as a Badger commit waiting on a sync that
+// does not come holds it with no context to end it. An idle store raises
+// nothing however long since its last update returned, and an update that
+// begins after such an idle counts its failingFor from its own begin.
+func TestHealthUnhealthyWhileAnUpdateStallsForTheWindow(t *testing.T) {
+	s, faults, clk, reg := openWatched(t)
+	for range 3 {
+		if err := s.kv.Update(context.Background(), func(tx kv.Txn) error { return tx.Set(idKey(byte(IDClient)), encodeCounter(1)) }); err != nil {
+			t.Fatalf("an update with the store answering: %v", err)
+		}
+	}
+	const idle = 2 * failingFor
+	clk.Advance(idle)
+	if c, ok := condition(s, conditionUnhealthy); ok {
+		t.Fatalf("a store idle for %v with every update returned: %+v, want no %s", idle, c, conditionUnhealthy)
+	}
+
+	// stall is longer than failingFor, and a duration nothing else waits on,
+	// so its arming is this update's.
+	const stall = failingFor + 7*time.Second
+	sched, err := sim.NewSchedule(1, clk, sim.Rule{Op: kvtest.OpUpdate, Key: "*", Action: sim.FaultAction{Delay: stall}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	armed := clk.Armed(stall)
+	faults.SetFault(sched)
+	returned := make(chan error, 1)
+	go func() {
+		returned <- s.kv.Update(context.Background(), func(tx kv.Txn) error { return tx.Set(idKey(byte(IDClient)), encodeCounter(1)) })
+	}()
+	select {
+	case <-armed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the update never reached the stall")
+	}
+	faults.SetFault(nil)
+	if c, ok := condition(s, conditionUnhealthy); ok {
+		t.Fatalf("an update just begun after %v idle: %+v, want %s only %v after its begin", idle, c, conditionUnhealthy, failingFor)
+	}
+
+	clk.Advance(failingFor - time.Second)
+	if c, ok := condition(s, conditionUnhealthy); ok {
+		t.Fatalf("an update outstanding for %v: %+v, want %s only from %v", failingFor-time.Second, c, conditionUnhealthy, failingFor)
+	}
+	clk.Advance(time.Second)
+	c, ok := condition(s, conditionUnhealthy)
+	if !ok || c.Subject != (health.Subject{Scope: health.ScopeNode}) || !errors.Is(c.Cause, errStalled) {
+		t.Fatalf("an update outstanding for %v: %+v (raised %v), want %s on the node's scope, its cause %v", failingFor, c, ok, conditionUnhealthy, errStalled)
+	}
+	if got := value(t, reg, "metadata_kv_failures_total"); got != 0 {
+		t.Errorf("metadata_kv_failures_total with the update still outstanding = %v, want 0", got)
+	}
+
+	clk.Advance(stall - failingFor)
+	select {
+	case err := <-returned:
+		if err != nil {
+			t.Fatalf("the stalled update once released: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the stalled update never returned once released")
+	}
+	if c, ok := condition(s, conditionUnhealthy); ok {
+		t.Errorf("after the stalled update returned: %+v, want no %s", c, conditionUnhealthy)
+	}
+}
+
 // metadata_store_degraded is raised while at least conflictRatio of a whole
 // conflict window's attempts conflicted, over at least conflictMinAttempts,
 // and cleared by a whole window under the ratio; a window with fewer
