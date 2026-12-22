@@ -301,15 +301,16 @@ issues**, so they fill in epic by epic.
 
 Steps 2 and 3 read a **Depends on:** field as `epic-check.awk` does, in the form `SKILL.md`
 Step 5 gives: the whole field, wrapped lines included, up to its first sentence end. An id
-after that is prose, never a link, and an id of another RFC's plan (`RFC 23's T2.3`) is not
-this plan's.
+after that is prose, never a link. A blocker in another RFC's plan (`RFC 23's T2.3`) is never
+linked by the pass, even when its issue exists, and the burn-up does not report it as missing:
+step 5 lists it, to be linked by hand.
 
 1. **List the links that exist**, so none is made twice:
    `gh api "repos/$R/issues/<n>/dependencies/blocked_by" --jq '.[].number'` for each issue
    the pass touches.
 2. **This epic's subtasks.** For each subtask's **Depends on:** field in §6, link every
-   blocker whose issue exists, except the epic's own blockers on its first subtask, which
-   stay implied (6.4): a subtask's issue, a whole epic's epic issue, a sync point as
+   blocker of this plan whose issue exists, except the epic's own blockers on its first
+   subtask, which stay implied (6.4): a subtask's issue, a whole epic's epic issue, a sync point as
    "Sync points" says. A blocker that is a subtask of an epic with no subtask issues yet is
    left unlinked and reported as pending: that epic's own pass links it, from the other
    side. Never stand its epic issue in for it, which would make the subtask wait on the
@@ -324,12 +325,12 @@ this plan's.
    its epic when that epic's header **Depends on:** names the blocker, directly or through a
    sync point: it stays implied (6.4).
 4. **The epic issue** keeps the epic-level links of 6.3; the pass does not remove them.
-5. **Report** the links added and those still pending, each with the epic whose issues it
-   waits for.
+5. **Report** the links added, those still pending, each with the epic whose issues it
+   waits for, and the blockers in another RFC's plan, each with the subtask that waits on it.
 
-The burn-up checks the result: its Process tab lists every blocker a document names that
-GitHub's links leave out ("Dependencies"), and `burnup.py backfill` in cubbit/dittofs-progress
-proposes the missing links from the documents.
+The burn-up checks the result: its Process tab lists every open blocker of the same plan that a
+document names and GitHub's links leave out ("Dependencies"), and `burnup.py backfill` in
+cubbit/dittofs-progress proposes the missing links from the documents.
 
 ### 6.6 Deferral-ledger issues
 
