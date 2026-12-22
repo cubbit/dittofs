@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/cubbit/dittofs/test/harness/fixture"
 	"github.com/cubbit/dittofs/test/harness/registry"
 	"github.com/cubbit/dittofs/test/harness/report"
@@ -539,6 +541,95 @@ func TestImagesUseTheModuleToolchain(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Every step that sets up Go, in a workflow or a composite action, takes its
+// release from a go.mod whose toolchain line TestImagesUseTheModuleToolchain
+// checks: setup-go sets GOTOOLCHAIN=local, so a step that names a version
+// itself, or none, builds with whatever release that gives it.
+func TestWorkflowsUseTheModuleToolchain(t *testing.T) {
+	root := filepath.Join("..", "..", "..", ".github")
+	files := map[string][]byte{}
+	for _, glob := range []string{"workflows/*.y*ml", "actions/*/action.y*ml"} {
+		paths, err := filepath.Glob(filepath.Join(root, filepath.FromSlash(glob)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(paths) == 0 {
+			t.Fatalf("no file matches .github/%s", glob)
+		}
+		for _, p := range paths {
+			data, err := os.ReadFile(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rel, err := filepath.Rel(root, p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			files[filepath.ToSlash(rel)] = data
+		}
+	}
+	for _, d := range goSetupDrift(files) {
+		t.Error(d)
+	}
+	const cached = "uses: ./.github/actions/go-cache"
+	for _, c := range []struct{ path, old, new string }{
+		{"workflows/journal-platforms.yml", cached, cached + "\n        with:\n          go-version: 1.26.x"},
+		{"workflows/tests.yml", "go-version-file: go.mod", "go-version: 1.26.x"},
+		{"workflows/tests.yml", "go-version-file: go.mod", "check-latest: true"}, // the runner's own Go
+		{"actions/go-cache/action.yml", "go-version-file: ${{", "go-version: ${{"},
+	} {
+		changed := maps.Clone(files)
+		changed[c.path] = bytes.Replace(files[c.path], []byte(c.old), []byte(c.new), 1)
+		if d := goSetupDrift(changed); len(d) != 1 || !strings.Contains(d[0], c.path) {
+			t.Errorf("%q for %q in %s gives %q", c.new, c.old, c.path, d)
+		}
+	}
+}
+
+// goSetupDrift names each step of files, by path, that sets up Go, through
+// setup-go or the go-cache action, from anything but a checked go.mod.
+func goSetupDrift(files map[string][]byte) []string {
+	var out []string
+	for _, path := range slices.Sorted(maps.Keys(files)) {
+		var walk func(v any)
+		walk = func(v any) {
+			switch v := v.(type) {
+			case []any:
+				for _, e := range v {
+					walk(e)
+				}
+			case map[string]any:
+				for _, k := range slices.Sorted(maps.Keys(v)) {
+					walk(v[k])
+				}
+				uses, _ := v["uses"].(string)
+				cached := uses == "./.github/actions/go-cache"
+				if !cached && !strings.HasPrefix(uses, "actions/setup-go@") {
+					return
+				}
+				with, _ := v["with"].(map[string]any)
+				file, named := with["go-version-file"]
+				if !named && cached {
+					file = "go.mod" // the action's default
+				}
+				from := []any{"go.mod", "k8s/dittofs-operator/go.mod"}
+				if path == "actions/go-cache/action.yml" {
+					from = []any{"${{ inputs.go-version-file }}"} // its callers', checked at each
+				}
+				if version, ok := with["go-version"]; ok || !slices.Contains(from, file) {
+					out = append(out, fmt.Sprintf("%s: %s has go-version %v and go-version-file %v, want go-version-file alone, one of %v", path, uses, version, file, from))
+				}
+			}
+		}
+		var doc any
+		if err := yaml.Unmarshal(files[path], &doc); err != nil {
+			out = append(out, path+": "+err.Error())
+		}
+		walk(doc)
+	}
+	return out
 }
 
 // The envtest the operator cell gets in CI is the Kubernetes minor of the

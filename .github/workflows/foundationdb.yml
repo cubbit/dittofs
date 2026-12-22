@@ -52,8 +52,6 @@ jobs:
         if: github.event_name != 'pull_request' || steps.filter.outputs.kv == 'true'
         id: go
         uses: ./.github/actions/go-cache
-        with:
-          go-version: "1.26.x"
 
       - name: Install the FoundationDB client
         if: github.event_name != 'pull_request' || steps.filter.outputs.kv == 'true'
@@ -133,8 +131,6 @@ jobs:
       - name: Set up Go
         if: github.event_name != 'pull_request' || steps.filter.outputs.install == 'true'
         uses: ./.github/actions/go-cache
-        with:
-          go-version: "1.26.x"
 
       - name: Install the FoundationDB client
         if: github.event_name != 'pull_request' || steps.filter.outputs.install == 'true'

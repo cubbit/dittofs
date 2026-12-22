@@ -67,8 +67,6 @@ jobs:
         if: github.event_name != 'pull_request' || steps.filter.outputs.journal == 'true'
         id: go
         uses: ./.github/actions/go-cache
-        with:
-          go-version: "1.26.x"
 
       # -p 2: each -race test binary reserves a large
       # shadow arena, and several at once can exhaust a Windows runner's
