@@ -3285,7 +3285,7 @@ rows reaching one file over SMB and NFS in `e2e/cross-protocol`, those with a
 Linux kernel client in `e2e`, those that need Windows itself in
 `clients/windows`, the platform clients' workloads over a mount in `clients`,
 `clients/smb21` and `clients/macos`, and the hour-long profile-container run
-in `system`. fsfuzz's SMB rounds are registered as `fs-fuzz` (the tool restored
+in `e2e/system`. fsfuzz's SMB rounds are registered as `fs-fuzz` (the tool restored
 from the deleted test/smbfuzz as test/fsfuzz): the DittoFS base cell reports not
 run until the node serves SMB, and the `fs-fuzz/samba` option runs the
 reference control. Once the DittoFS SMB backend is written, the base cell compares

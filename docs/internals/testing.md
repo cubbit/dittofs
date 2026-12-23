@@ -169,7 +169,7 @@ the cell doesn't run.
 
 ### On Linux
 
-Everything but `system`, `perf-night` and `nfs-night` can run on the host. Suites that mount need root through
+Everything but `e2e/system`, `perf-night` and `nfs-night` can run on the host. Suites that mount need root through
 passwordless `sudo` (dt calls `sudo -n`), plus the client packages `dt doctor` names: the NFS
 client, `cifs-utils`, `smbclient`, `nfs4-acl-tools`, and a running `rpcbind` for
 `integration/portmap`, `cthon04` and `nfstest`. On the host, dt takes pjdfstest, pynfs, cthon04,
@@ -548,8 +548,9 @@ of its own with `dt run CELL --ci`. A new suite in the registry reaches CI with 
   request. Everything else does.
 - **The data-path skip:** until the adapters serve the data path, `tests.yml` skips the suites
   that need it, on every run, a PR stacked on another branch included: the suites `wpts`,
-  `smbtorture`, `clients`, `fio-verify` and `system`, the `badger-s3` cells of `pjdfstest`,
-  `pynfs`, `cthon04` and `nfstest`, and the cells `e2e/cross-protocol` and `unit/windows`. The
+  `smbtorture`, `clients` and `fio-verify`, the `badger-s3` cells of `pjdfstest`, `pynfs`,
+  `cthon04` and `nfstest`, and the cells `e2e/cross-protocol` and `unit/windows`. It also skips
+  `e2e/system`, which needs the dedicated host, whose own runs set its status. The
   other `e2e` cells and the `badger` cells run: the node serves what they mount. `bench-smoke`
   runs too: it mounts nothing.
 
@@ -919,6 +920,7 @@ test/harness/bin/dt run e2e --kerberos                       # Kerberos over NFS
 test/harness/bin/dt run e2e --cross-protocol                 # NFS and SMB on the same files
 test/harness/bin/dt run e2e --tls                            # xprtsec=tls, on a kernel with kernel TLS
 test/harness/bin/dt run e2e --stress                         # nightly
+test/harness/bin/dt run e2e --system                         # the system scenarios, on the dedicated host
 test/harness/bin/dt run e2e --restart-drain                  # tar across a drained restart
 test/harness/bin/dt run e2e --restart                        # nightly: NFSv4 recoveries
 ```
@@ -941,11 +943,11 @@ running, and the kernel must have kernel TLS (`modprobe tls`). The plain cell sk
 The plain `e2e` cell runs after a merge and blocks there. Its `kerberos`, `cross-protocol` and
 `tls` options run on pull requests that touch their files, without blocking. The suite sets
 `DITTOFS_E2E_REQUIRE_KERBEROS=1`, so a missing prerequisite fails a test instead of skipping it.
-E2E has no known file: a failing e2e test is fixed, not listed.
+The Go cells have no known file: a failing Go e2e test is fixed, not listed.
 
-The system scenarios are the end-to-end suite that stays: `test/e2e` is deleted once they check
-what it checks. [`testing-end-to-end.md`](testing-end-to-end.md) has the rows only `test/e2e`
-covers, the port plan and the condition.
+The system scenarios are the suite's `e2e/system` cells, so `dt run e2e` runs both kinds. A Go
+test stays only for what no scenario can check: [`testing-end-to-end.md`](testing-end-to-end.md)
+has the rows each covers, why each Go test stays, and when one goes.
 
 **Operator.** `dt run operator` runs the Kubernetes operator's `make test`, `make lint`,
 `make manifests-verify` and a `kubectl kustomize` render, in `k8s/dittofs-operator/`. `make test`
@@ -987,7 +989,7 @@ Localstack. The table comes from the registry:
 | `fs-fuzz/knfsd` | none | none | nfs: `3` | `nightly` | [`test/fsfuzz/known-skip.yaml`](../../test/fsfuzz/known-skip.yaml) |
 | `fs-fuzz/nfs` | NFS | `badger` | nfs: `3` | `nightly` | [`test/fsfuzz/known-skip.yaml`](../../test/fsfuzz/known-skip.yaml) |
 | `perf-night` | none | none | none | `nightly` | [`bench/ditto/known.yaml`](../../bench/ditto/known.yaml) |
-| `system` | none | none | none | `merge` | [`test/scenarios/known.yaml`](../../test/scenarios/known.yaml) |
+| `e2e/system` | none | none | none | `merge` | [`test/scenarios/known.yaml`](../../test/scenarios/known.yaml) |
 
 From [`test/suites.yaml`](../../test/suites.yaml): its suites graded against a known file, and their options.
 Each runs in its tier and the wider ones, `pr` then `merge` then `nightly`; a `manual` one only when asked.
@@ -1118,13 +1120,14 @@ section lists by `go run ./test/spec-citations`, part of lint-go. The rules are 
 Each scenario in [`test/scenarios/`](../../test/scenarios/README.md) runs a DittoFS server in a
 throwaway podman container, with SMB and NFS clients and faults such as an S3 outage or a crash.
 Names follow `NN-what-size.sh`, the size bounding its run time (`xs` under 10 s up to `xxl`).
-They are the end-to-end suite DittoFS keeps ([`testing-end-to-end.md`](testing-end-to-end.md)).
+They are the `e2e` suite's `e2e/system` cells, beside its Go tests
+([`testing-end-to-end.md`](testing-end-to-end.md)).
 
-- **Where it runs:** the `system` suite needs the dedicated host. Until RFC 22 serves SMB it runs
+- **Where it runs:** `e2e/system` needs the dedicated host. Until RFC 22 serves SMB it runs
   only the NFS scenarios, `[0-8][0-9]-nfs-*.sh` after every merge to develop and
   `[0-9][0-9]-nfs-*.sh` each night (`select` in `test/suites.yaml`). It sets the
   `system (dedicated)` commit status.
-- **A failed scenario's logs:** under the run's `system/failed/<scenario>/`, the last 4 MiB of each
+- **A failed scenario's logs:** under the run's `e2e-system/failed/<scenario>/`, the last 4 MiB of each
   file.
 - **Known failures:** [`test/scenarios/known.yaml`](../../test/scenarios/known.yaml). A failed
   scenario's message ends with where `setup.sh`'s `FAIL` line says it stopped, as `exited 1: line
@@ -1811,8 +1814,8 @@ dt unit [ARGS...]
 - [`testing-windows.md`](testing-windows.md): the manual checklists for real Windows applications, over SMB and NFS.
 - [`testing-parallel.md`](testing-parallel.md): when a suite may run beside others.
 - [`testing-flaky.md`](testing-flaky.md): the flaky test catalogue, from the repo's closed flaky issues.
-- [`testing-end-to-end.md`](testing-end-to-end.md): the system scenarios against `test/e2e`, row by
-  row, and what deleting `test/e2e` takes.
+- [`testing-end-to-end.md`](testing-end-to-end.md): the system scenarios against the Go e2e tests,
+  row by row, and why each Go test stays.
 - [`test/suites.yaml`](../../test/suites.yaml): the registry itself.
 - [`test/harness/demo/`](../../test/harness/demo/README.md): a ten-step terminal demo of `dt`,
   and the player it runs on.

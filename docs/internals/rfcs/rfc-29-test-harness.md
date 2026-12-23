@@ -830,7 +830,7 @@ timeout is twice its class's bound plus 2 minutes for the container's setup, so 
 `l`. An `xxl` scenario has no bound, so only the cell's timeout applies to it. Those 2 minutes
 assume `setup.sh`'s images and caches are there, and a hosted runner starts without them: the
 cell's first scenario, which pulls and fills them, also gets the fixture's 5 minutes, which the
-cell's limit counts (below) though `system` has no fixture.
+cell's limit counts (below) though `e2e/system` has no fixture.
 
 **A cell outlasts its tests.** A cell runs its tests one after another, so `dt plan` never gives
 it a limit shorter than the sum of its tests' limits plus the fixture's 5 minutes (§4.2); it raises
@@ -1327,7 +1327,7 @@ is exit 2. With `--ci` it is an error, exit 2 (§4.4). In CI, `dt plan` gives ea
 and `macos` get those hosted runners, a cell needing `host:dedicated` or more disk than a runner has
 gets the dedicated host, and everything else Ubuntu. A `needs_by_test` entry splits its tests into
 cells of their own, so the 9x scenarios, which need the host's disk, run apart from the rest of
-`system`, which needs the host too.
+`e2e/system`, which needs the host too.
 
 There are three places to run:
 
@@ -1536,7 +1536,7 @@ cell's note gives why once, however many it stopped. A name with several results
 graded at each of them: smbtorture reports four subcases as `smb2.charset.Testing`, and three pass
 where one fails.
 
-The `system` suite is `exit` per scenario file. When another run holds its lock, `setup.sh` runs
+The `e2e/system` option is `exit` per scenario file. When another run holds its lock, `setup.sh` runs
 nothing and exits 75 (since #3018; it used to exit 0, #3000). `dt` reads 75 as not run, exit 2, and
 doesn't take the lock itself, so `setup.sh` stays the lock's only owner. The suite's `env` sets
 `SLACK_DIR` to a directory that doesn't exist, so `setup.sh` posts nothing to the scenarios' Slack
@@ -1766,7 +1766,7 @@ listed as an expected skip, with its reason. A skip that isn't listed makes the 
 run that names no tests grades every test the tool reports. A run that names tests, on `dt run`'s
 command line or for a retry, grades only those: a named test that skipped because of a test it
 depends on is not run (exit 2), and any other skip is graded against the expected skips. The
-conformance suites and `system` have `known` files from the start. The Go suites have hundreds of
+conformance suites and `e2e/system` have `known` files from the start. The Go suites have hundreds of
 skips (331 `Skip` calls on develop, and 71 test files that branch on `testing.Short()`), so they opt
 in package by package, starting with e2e (§9); until a Go suite opts in, its skips are reported and
 counted but not graded (`ungraded`, §4.6). Step 2 grades the skips of the suites with a `known`
@@ -2184,7 +2184,7 @@ in `unit` only as a kind 2, whose conformance suite also runs against the real s
   scenarios and the Go tests run as they are, against the same known failures (as data) and the
   same grading rules. What changes is around them: their setup scripts give way to fixtures
   (§4.2), and their skips are now graded.
-- **`setup.sh`.** The `system` suite runs it as it is. Since #3018 it exits 75 when another run
+- **`setup.sh`.** The `e2e/system` option runs it as it is. Since #3018 it exits 75 when another run
   holds its lock, which `dt` reads as not run (§4.6).
 - **The required check names.** Go Checks, Repo Checks and ShellCheck keep their names and their
   steps, which run through `dt` from the registry instead of inline YAML. The security scans,
@@ -2364,7 +2364,7 @@ suite, whoever takes them. They don't wait for the harness, and each fix makes a
      again (§4.8).
 
    *Exit:* PR p90 ≤ 20 min over a week, the gate required, and none of §3's 35 scripts left.
-4. **System scenarios, clients and fio.** The `system` suite, its known list, its exit 75 read as not
+4. **System scenarios, clients and fio.** The `e2e/system` option, its known list, its exit 75 read as not
    run, and the podman-in-container path on runners. The `clients` suite on Linux, macOS and Windows,
    and then `smb-client-compat.yml` goes. Groups 0x-8x ran in the merge tier, sharded over runners,
    until the dedicated host set the `system (dedicated)` status on develop's commits: the whole

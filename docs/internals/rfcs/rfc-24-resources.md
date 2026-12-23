@@ -1578,7 +1578,7 @@ once cannot fill a pool.
 
 **Suites.** §9's rows run in `unit` on the composed single-node harness, with a
 real journal and a remote it slows and stops; R1's memory-limited server and
-R2's hour-long overload in a 2 GiB container are `system` scenarios, R2 among
+R2's hour-long overload in a 2 GiB container are `e2e/system` scenarios, R2 among
 the long ones run nightly. No suite runs yet the timing claims on the reference
 box or §8's measurements and benchmarks.
 

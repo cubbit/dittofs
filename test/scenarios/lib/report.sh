@@ -22,10 +22,10 @@
 #   - its first slow pass is a message, and the pass back at normal speed replies in its thread;
 #   - a run of several scenarios (setup.sh all) posts one message instead, puts all of the above in
 #     its thread, and ends with a summary there, with the chart;
-#   - a failure that dt grades known, as it grades the system suite's (known.yaml lists the scenario
-#     at the line it stopped at), is marked known, and only replies in a thread, the run's or the
-#     scenario's own, so with neither, as on a single run's first failure, it posts nothing. A
-#     failure whose grade, known or new, changed since its last graded run, which CACHE/failed/
+#   - a failure that dt grades known, as it grades the e2e/system cell's (known.yaml lists the
+#     scenario at the line it stopped at), is marked known, and only replies in a thread, the run's
+#     or the scenario's own, so with neither, as on a single run's first failure, it posts nothing.
+#     A failure whose grade, known or new, changed since its last graded run, which CACHE/failed/
 #     <scenario>/grade keeps, posts as a change does, at the same check too: a known failure that is
 #     new now posts as a new one. A run's summary counts the known failures apart;
 #   - a reply never also shows in the channel: only a thread's first message does.
@@ -156,7 +156,7 @@ chart() {
 grade() {
     local GRADE STATUS=0
     slack_on || return 0
-    GRADE="$(timeout "$SCENARIO_DT_TIMEOUT" "$SCENARIO_DT" known grade --tier "$SCENARIO_DT_TIER" system "$1" ": $2")" || STATUS=$?
+    GRADE="$(timeout "$SCENARIO_DT_TIMEOUT" "$SCENARIO_DT" known grade --tier "$SCENARIO_DT_TIER" e2e/system "$1" ": $2")" || STATUS=$?
     case "$STATUS:$GRADE" in
     0:?* | 1:new) echo "$GRADE" ;;
     124:*) echo "not graded: $1 posts as new, dt known grade took over $SCENARIO_DT_TIMEOUT s" >&2 ;;

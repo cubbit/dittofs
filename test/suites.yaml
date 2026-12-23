@@ -807,115 +807,6 @@ suites:
       - make manifests-verify
       - kubectl kustomize config/default
     tier: pr
-  e2e:
-    format: go-json
-    # The restart rows run in options of their own: each restarts the server under kernel clients,
-    # the NFSv4 ones waiting out a grace of at least the 90 s lease, which would crowd the cell's
-    # 30 minutes.
-    # decision: -p 1, one package at a time. test/e2e and test/e2e/helpers each start a server, and
-    # CI puts the servers' data on one image sized for one journal (tests.yml). Two started at once
-    # need 68 segments of 256 MiB before their tests run, 34 each with their 16 spares, and the
-    # 16 GiB image holds 62, so both stop at 13 spares and wait until their start times out. Run
-    # the packages side by side again once the image or the fixture's journal has room for two.
-    cmd: go test -tags=e2e -p 1 -skip Restart|^TestTLS -timeout=30m ./test/e2e/...
-    env:
-      DITTOFS_E2E_REQUIRE_KERBEROS: "1"
-    needs: [linux, root, nfs-client, smb-client, nfs4-acl-tools, tcpdump, tshark, "service:localstack"]
-    # decision: non-blocking on pull requests only, so a failure from outside the code, such as a
-    # change to the machine it runs on, can't hold every merge while it's fixed; after a merge and
-    # nightly it blocks, so a red e2e makes develop red and posts. Drop this after a week with no
-    # e2e failure on develop.
-    blocking: { pr: false }
-    options:
-      # A kernel client's tar across a restart that drains the node (RFC 20 §7.5's drain, after
-      # every merge), and the recoveries of NFSv4.1 and NFSv4.0 clients holding locks across one.
-      restart-drain: { cmd: "go test -tags=e2e -run ^TestNFSRestartDrain -timeout=15m ./test/e2e/", tier: merge }
-      restart: { cmd: "go test -tags=e2e -run Restart -skip ^TestNFSRestartDrain -timeout=30m ./test/e2e/", tier: nightly }
-      # The NFS soak: kernel NFSv3 and NFSv4.1 mounts under fio and untars, then the node's
-      # metrics. -run names the soak alone, since ^TestStress would take in the scenarios, which
-      # have their own cell below. Its 45 minutes hold the fixture's start, the 20 minutes of
-      # traffic, fio's grace past them and the settle, with room for a slow runner.
-      # decision: non-blocking nightly, the one tier it runs in, until a few nightlies have run it
-      # green: it has not yet run in CI. Make it blocking then.
-      stress:
-        cmd: "go test -tags=e2e,stress -run ^TestStressNFS -timeout=45m ./test/e2e/"
-        tier: nightly
-        needs: [linux, root, nfs-client, fio]
-        blocking: { nightly: false }
-        timeout: { test: 45m }
-      # The stress scenarios of test/stress through NFSv4.1 and NFSv3 kernel mounts, a restart
-      # of the server among them, in a cell of their own. The timeout is a generous first guess,
-      # resized from the first runs.
-      stress-scenarios:
-        cmd: "go test -tags=e2e,stress -run ^TestStressScenarios -timeout=110m ./test/e2e/"
-        tier: nightly
-        timeout: { test: 110m, cell: 120m }
-      # The CLI's suite from a dfsctl child run as uid 65534, to whom the node's files and the
-      # bootstrap are unreadable.
-      second-user:
-        cmd: go test -tags=e2e -run SecondUser -timeout=5m ./cmd/dfsctl
-        tier: pr
-        needs: [linux, root]
-        paths:
-          - cmd/dfsctl/**
-          - pkg/node/**
-          - internal/node/**
-          - internal/cli/**                 # the credentials file the child writes
-      kerberos:                         # the Kerberos mounts, on pull requests that can affect them
-        cmd: go test -tags=e2e -run Kerberos -timeout=30m ./test/e2e/
-        tier: pr
-        paths:
-          - internal/adapter/**
-          - pkg/adapter/**
-          - pkg/metadata/**
-          - internal/identity/**            # the identity server: sign-in and resolution
-          - pkg/identity/**                 # identity's contract
-          - pkg/auth/**
-          - pkg/bootstrap/**                # the Kerberos keytab and principal
-          - cmd/dfs/**                      # the server's Kerberos capability at start
-          - internal/node/**                # the sign-in, the keytab and the export policy reach the mount
-          - pkg/node/**                     # through the node and its API
-          - test/e2e/framework/kerberos.go
-          - test/e2e/admission_kerberos_test.go
-          - test/e2e/nfs_kerberos_test.go
-          - test/integration/kerberos/**
-      # The tests that reach one file through both protocols, on pull requests that can break
-      # them: a drift between NFS and SMB is invisible to every single-protocol suite. The
-      # Kerberos one runs in kerberos above.
-      # decision: no system scenarios beside them yet. They are the scenarios of the slices that
-      # move the adapters onto the VFS service, and none has landed.
-      cross-protocol:
-        cmd: go test -tags=e2e -run CrossProtocol -skip Kerberos -timeout=30m ./test/e2e/
-        tier: pr
-        # Selection is by test name, so a cross-protocol test named for what it
-        # checks rather than the protocol pair needs its file here or a name it
-        # matches: only tests the -run pattern hits run.
-        paths:
-          - internal/adapter/**
-          - pkg/adapter/**
-          - internal/vfs/**
-          - pkg/vfs/**
-          - pkg/metadata/**
-          - pkg/auth/**                       # the SIDs both adapters encode
-          - pkg/identity/**                   # the caller and identity types both adapters carry
-          - internal/node/**                  # the grants and export policy both adapters admit by
-          - pkg/node/**
-          - test/e2e/framework/**             # the mount and fixture code the option runs on
-      # The xprtsec=tls mounts, on pull requests that can affect them. tlshd shakes hands for them
-      # on a kernel with kernel TLS, which tests.yml loads. The dev container's kernel has none, so
-      # dtc does not install tlshd and dt skips this option there, while the plain cell, which
-      # skips these rows, still runs.
-      tls:
-        cmd: go test -tags=e2e -run ^TestTLS -timeout=15m ./test/e2e/
-        tier: pr
-        needs: [linux, root, nfs-client, smb-client, nfs4-acl-tools, tcpdump, tshark, tlshd, "service:localstack"]
-        paths:
-          - internal/tlsconfig/**             # the certificate files and their reload
-          - internal/adapter/nfs/**           # the AUTH_TLS probe and the handshake
-          - pkg/adapter/settings/**           # adapters.nfs.tls
-          - test/e2e/nfs_tls_test.go
-          - test/e2e/framework/capture.go
-
   pjdfstest:
     format: tap
     cmd: prove -v {test}
@@ -1642,30 +1533,142 @@ suites:
     tier: nightly
     needs: [linux]
     timeout: { test: 60m, cell: 70m }
-  # The system scenarios: a real server in a container, real clients, faults injected.
-  # setup.sh takes a scenario by its file name, in its own directory. A run through dt is reported
-  # by dt, and never posts to the scenarios' Slack channel.
-  system:
-    cmd: { sh: 'test/scenarios/setup.sh "$(basename {test})"' }
-    tests: test/scenarios/[0-9][0-9]-*.sh
-    # decision: the merge and nightly tiers run only the NFS scenarios until RFC 22 serves SMB
-    # (roadmap v1.1): v2's SMB adapter answers every command NT_STATUS_NOT_SUPPORTED, so the SMB
-    # scenarios fail at their first SMB call on every develop commit. The nightly keeps the long
-    # 9x ones an NFS scenario may add. Drop both selects when RFC 22's rows land.
-    select: { merge: "[0-8][0-9]-nfs-*.sh", nightly: "[0-9][0-9]-nfs-*.sh" }
-    # decision: setup.sh caps a scenario at 900 s unless told otherwise, and grades a run past its
-    # cap a fail even when every check passed. 10800 is the most any scenario asks for. dt's size
-    # limits bound the others; xxl has none in dt, so this cap is its only one.
-    env: { SLACK_DIR: /nonexistent, SCENARIO_TIMEOUT: "10800" }
-    known: test/scenarios/known.yaml
-    # decision: on the dedicated host alone, which sets the `system (dedicated)` status on the
-    # develop commits it runs. Should it be down for long, dropping host:dedicated and putting back
-    # `shards: 4` and `blocking: false` runs the scenarios on hosted runners again, where apt
-    # mirrors stalled setup.sh for minutes.
-    needs: [linux, podman, host:dedicated]
-    needs_by_test:
-      "9?-*.sh": ["disk:110"]
-    timeout: { test: size, cell: 90m }
+  e2e:
+    format: go-json
+    # The restart rows run in options of their own: each restarts the server under kernel clients,
+    # the NFSv4 ones waiting out a grace of at least the 90 s lease, which would crowd the cell's
+    # 30 minutes.
+    # decision: -p 1, one package at a time. test/e2e and test/e2e/helpers each start a server, and
+    # CI puts the servers' data on one image sized for one journal (tests.yml). Two started at once
+    # need 68 segments of 256 MiB before their tests run, 34 each with their 16 spares, and the
+    # 16 GiB image holds 62, so both stop at 13 spares and wait until their start times out. Run
+    # the packages side by side again once the image or the fixture's journal has room for two.
+    cmd: go test -tags=e2e -p 1 -skip Restart|^TestTLS -timeout=30m ./test/e2e/...
+    env:
+      DITTOFS_E2E_REQUIRE_KERBEROS: "1"
+    needs: [linux, root, nfs-client, smb-client, nfs4-acl-tools, tcpdump, tshark, "service:localstack"]
+    # decision: non-blocking on pull requests only, so a failure from outside the code, such as a
+    # change to the machine it runs on, can't hold every merge while it's fixed; after a merge and
+    # nightly it blocks, so a red e2e makes develop red and posts. Drop this after a week with no
+    # e2e failure on develop.
+    blocking: { pr: false }
+    options:
+      # A kernel client's tar across a restart that drains the node (RFC 20 §7.5's drain, after
+      # every merge), and the recoveries of NFSv4.1 and NFSv4.0 clients holding locks across one.
+      restart-drain: { cmd: "go test -tags=e2e -run ^TestNFSRestartDrain -timeout=15m ./test/e2e/", tier: merge }
+      restart: { cmd: "go test -tags=e2e -run Restart -skip ^TestNFSRestartDrain -timeout=30m ./test/e2e/", tier: nightly }
+      # The NFS soak: kernel NFSv3 and NFSv4.1 mounts under fio and untars, then the node's
+      # metrics. -run names the soak alone, since ^TestStress would take in the scenarios, which
+      # have their own cell below. Its 45 minutes hold the fixture's start, the 20 minutes of
+      # traffic, fio's grace past them and the settle, with room for a slow runner.
+      # decision: non-blocking nightly, the one tier it runs in, until a few nightlies have run it
+      # green: it has not yet run in CI. Make it blocking then.
+      stress:
+        cmd: "go test -tags=e2e,stress -run ^TestStressNFS -timeout=45m ./test/e2e/"
+        tier: nightly
+        needs: [linux, root, nfs-client, fio]
+        blocking: { nightly: false }
+        timeout: { test: 45m }
+      # The stress scenarios of test/stress through NFSv4.1 and NFSv3 kernel mounts, a restart
+      # of the server among them, in a cell of their own. The timeout is a generous first guess,
+      # resized from the first runs.
+      stress-scenarios:
+        cmd: "go test -tags=e2e,stress -run ^TestStressScenarios -timeout=110m ./test/e2e/"
+        tier: nightly
+        timeout: { test: 110m, cell: 120m }
+      # The CLI's suite from a dfsctl child run as uid 65534, to whom the node's files and the
+      # bootstrap are unreadable.
+      second-user:
+        cmd: go test -tags=e2e -run SecondUser -timeout=5m ./cmd/dfsctl
+        tier: pr
+        needs: [linux, root]
+        paths:
+          - cmd/dfsctl/**
+          - pkg/node/**
+          - internal/node/**
+          - internal/cli/**                 # the credentials file the child writes
+      kerberos:                         # the Kerberos mounts, on pull requests that can affect them
+        cmd: go test -tags=e2e -run Kerberos -timeout=30m ./test/e2e/
+        tier: pr
+        paths:
+          - internal/adapter/**
+          - pkg/adapter/**
+          - pkg/metadata/**
+          - internal/identity/**            # the identity server: sign-in and resolution
+          - pkg/identity/**                 # identity's contract
+          - pkg/auth/**
+          - pkg/bootstrap/**                # the Kerberos keytab and principal
+          - cmd/dfs/**                      # the server's Kerberos capability at start
+          - internal/node/**                # the sign-in, the keytab and the export policy reach the mount
+          - pkg/node/**                     # through the node and its API
+          - test/e2e/framework/kerberos.go
+          - test/e2e/admission_kerberos_test.go
+          - test/e2e/nfs_kerberos_test.go
+          - test/integration/kerberos/**
+      # The tests that reach one file through both protocols, on pull requests that can break
+      # them: a drift between NFS and SMB is invisible to every single-protocol suite. The
+      # Kerberos one runs in kerberos above.
+      # decision: no system scenarios beside them yet. They are the scenarios of the slices that
+      # move the adapters onto the VFS service, and none has landed.
+      cross-protocol:
+        cmd: go test -tags=e2e -run CrossProtocol -skip Kerberos -timeout=30m ./test/e2e/
+        tier: pr
+        # Selection is by test name, so a cross-protocol test named for what it
+        # checks rather than the protocol pair needs its file here or a name it
+        # matches: only tests the -run pattern hits run.
+        paths:
+          - internal/adapter/**
+          - pkg/adapter/**
+          - internal/vfs/**
+          - pkg/vfs/**
+          - pkg/metadata/**
+          - pkg/auth/**                       # the SIDs both adapters encode
+          - pkg/identity/**                   # the caller and identity types both adapters carry
+          - internal/node/**                  # the grants and export policy both adapters admit by
+          - pkg/node/**
+          - test/e2e/framework/**             # the mount and fixture code the option runs on
+      # The xprtsec=tls mounts, on pull requests that can affect them. tlshd shakes hands for them
+      # on a kernel with kernel TLS, which tests.yml loads. The dev container's kernel has none, so
+      # dtc does not install tlshd and dt skips this option there, while the plain cell, which
+      # skips these rows, still runs.
+      tls:
+        cmd: go test -tags=e2e -run ^TestTLS -timeout=15m ./test/e2e/
+        tier: pr
+        needs: [linux, root, nfs-client, smb-client, nfs4-acl-tools, tcpdump, tshark, tlshd, "service:localstack"]
+        paths:
+          - internal/tlsconfig/**             # the certificate files and their reload
+          - internal/adapter/nfs/**           # the AUTH_TLS probe and the handshake
+          - pkg/adapter/settings/**           # adapters.nfs.tls
+          - test/e2e/nfs_tls_test.go
+          - test/e2e/framework/capture.go
+      # The system scenarios (test/scenarios): a real server in a rootless container, userspace
+      # clients, faults injected. They and the kernel-client tests above are one end-to-end suite,
+      # so `dt run e2e` runs both, and a Go test stays only for what no scenario can check
+      # (docs/internals/testing-end-to-end.md). setup.sh takes a scenario by its file name, in its
+      # own directory. A run through dt is reported by dt, and never posts to the scenarios' Slack
+      # channel.
+      system:
+        format: exit
+        cmd: { sh: 'test/scenarios/setup.sh "$(basename {test})"' }
+        tests: test/scenarios/[0-9][0-9]-*.sh
+        # decision: the merge and nightly tiers run only the NFS scenarios until RFC 22 serves SMB
+        # (roadmap v1.1): v2's SMB adapter answers every command NT_STATUS_NOT_SUPPORTED, so the SMB
+        # scenarios fail at their first SMB call on every develop commit. The nightly keeps the long
+        # 9x ones an NFS scenario may add. Drop both selects when RFC 22's rows land.
+        select: { merge: "[0-8][0-9]-nfs-*.sh", nightly: "[0-9][0-9]-nfs-*.sh" }
+        # decision: setup.sh caps a scenario at 900 s unless told otherwise, and grades a run past
+        # its cap a fail even when every check passed. 10800 is the most any scenario asks for. dt's
+        # size limits bound the others; xxl has none in dt, so this cap is its only one.
+        env: { SLACK_DIR: /nonexistent, SCENARIO_TIMEOUT: "10800" }
+        known: test/scenarios/known.yaml
+        # decision: on the dedicated host alone, which sets the `system (dedicated)` status on the
+        # develop commits it runs. Should it be down for long, dropping host:dedicated and putting
+        # back `shards: 4` and `blocking: false` runs the scenarios on hosted runners again, where
+        # apt mirrors stalled setup.sh for minutes.
+        needs: [linux, podman, host:dedicated]
+        needs_by_test:
+          "9?-*.sh": ["disk:110"]
+        timeout: { test: size, cell: 90m }
   fio-verify:
     # The job files are templates, as dfsbench's are: fio doesn't expand their ${VAR:-default}s, so
     # perl fills them from the environment into a copy below {out}, which fio runs.
