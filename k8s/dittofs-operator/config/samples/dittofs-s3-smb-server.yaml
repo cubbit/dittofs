@@ -78,10 +78,11 @@ spec:
     type: ClusterIP
 
   # Resource configuration
+  # The node sizes its memory pools for 8 GiB, so ask for at least that.
   resources:
     limits:
       cpu: "2"
-      memory: "4Gi"
+      memory: "8Gi"
     requests:
       cpu: "500m"
-      memory: "1Gi"
+      memory: "8Gi"

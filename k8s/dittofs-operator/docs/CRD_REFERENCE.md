@@ -64,7 +64,7 @@ graph TB
 |-------|------|---------|----------|-------------|
 | `image` | string | `marmos91c/dittofs:latest` | No | Container image for DittoFS server |
 | `replicas` | int32 | `1` | No | Number of server replicas (0 or 1 only) |
-| `resources` | [ResourceRequirements](https://kubernetes.io/docs/reference/kubernetes-api/workload-resources/pod-v1/#resources) | - | No | Container resource requirements |
+| `resources` | [ResourceRequirements](https://kubernetes.io/docs/reference/kubernetes-api/workload-resources/pod-v1/#resources) | - | No | Container resource requirements. Request and limit at least `8Gi` of memory: the node sizes its memory pools for 8 GiB |
 | `securityContext` | [SecurityContext](https://kubernetes.io/docs/reference/kubernetes-api/workload-resources/pod-v1/#security-context) | - | No | Container security context |
 | `podSecurityContext` | [PodSecurityContext](https://kubernetes.io/docs/reference/kubernetes-api/workload-resources/pod-v1/#security-context-1) | - | No | Pod-level security context |
 
@@ -554,10 +554,10 @@ spec:
   resources:
     limits:
       cpu: "2"
-      memory: "4Gi"
+      memory: "8Gi"
     requests:
       cpu: "500m"
-      memory: "1Gi"
+      memory: "8Gi"
 ---
 # JWT Secret
 apiVersion: v1
@@ -643,7 +643,7 @@ spec:
       memory: "8Gi"
     requests:
       cpu: "1"
-      memory: "2Gi"
+      memory: "8Gi"
 ```
 
 ### With SMB Protocol Enabled
