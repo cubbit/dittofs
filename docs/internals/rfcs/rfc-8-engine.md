@@ -816,17 +816,17 @@ tag counter above that journal's tags ([RFC 26 §2.3](rfc-26-catalog-backups.md#
    removal and, for a file still there, reported as data loss naming the file.
    A file whose re-apply the store refuses because one of the file's own hole,
    overwrite or ref records does not decode is held the same way as an unread
-   file: it takes writes, serves no read and commits no existence, and this
-   step runs for it again until the record is repaired. While serving, the same
-   refusal wedges only that file, so it does not fail `Start`; what the step
-   committed before the refusal stays committed. A start still fails when a
-   clone it rebuilds would touch such a file: a clone marker in the file's own
-   backlog, or the file as the source or destination of a clone rebuilt here or
-   at step 4. Held, the clone would not be rebuilt, or would copy from or commit
+   file: it takes writes, serves no read and commits no further existence, and
+   this step runs for it again until the record is repaired. While serving,
+   the same refusal wedges only that file, so it does not fail `Start`; what
+   the step committed before the refusal stays committed. A start still fails
+   when a clone it rebuilds would touch such a file: a clone marker in the
+   file's own backlog, or the file as the source or destination of a clone
+   rebuilt here or at step 4. Held, the clone would not be rebuilt, or would copy from or commit
    into existence that lacks the held backlog, and a later rebuild would copy
    changed bytes with no error. A removal record that does not decode still
    fails `Start`, since step 4 lists every unfinished removal. A held file
-   raises `file_held` ([§11.1](#11.1%20Health%20is%20derived%20from%20recent%20outcomes%2C%20offload%20included)) until its step 3 applies.
+   raises `file_replay_held` ([§11.1](#11.1%20Health%20is%20derived%20from%20recent%20outcomes%2C%20offload%20included)) until its step 3 applies.
 4. **Resume removals and clones.** List the shard's unfinished-removal index
    `S‖id‖rr‖shard‖file‖version` rather than scanning its files — an entry
    lives until its removal is pruned
@@ -3944,7 +3944,7 @@ Share health adds what only the engine sees:
 
 The engine raises these [RFC 25 §3.9](rfc-25-observability.md#3.9%20The%20condition%20registry) conditions: `offload_stalled` (share),
 `file_offload_failing` (share, naming the file), `existence_commit_failing`
-(share, naming the file, [§5.2](#5.2%20Group%20commit%20is%20bounded%2C%20and%20retries%20only%20the%20files%20that%20conflict)), `file_held` (share, naming the file and
+(share, naming the file, [§5.2](#5.2%20Group%20commit%20is%20bounded%2C%20and%20retries%20only%20the%20files%20that%20conflict)), `file_replay_held` (share, naming the file and
 the record that holds it, unread or not decoding, while a start holds the file
 and until its step 3 applies, at most 16 per share, [§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)), `offload_age_exceeded` (share,
 [§11.4](#11.4%20How%20far%20behind%20offload%20is%2C%20is%20observable)), `removal_stalled` (share, naming the file, [§8.1](#8.1%20A%20removal%20is%20one%20transaction%2C%20then%20batches)),
