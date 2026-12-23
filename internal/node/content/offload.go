@@ -3,13 +3,11 @@ package content
 import (
 	"context"
 	"fmt"
-	"io"
 	"iter"
 	"log/slog"
 	"sync"
 
 	"github.com/cubbit/dittofs/pkg/carver"
-	"github.com/cubbit/dittofs/pkg/carver/assembler"
 	"github.com/cubbit/dittofs/pkg/carver/carve"
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -29,10 +27,10 @@ type StoreConfig struct {
 	// Scope is the configuration's scope ID, as a namespace record's Store
 	// names it.
 	Scope [16]byte
-	// Stores are the configuration's stores, by namespace and then by the
-	// syncer's ID, each the codec a put is built on: a codec serves one
-	// namespace, under its keys and its names' scope.
-	Stores map[entity.NamespaceID]map[syncer.StoreID]*codec.Store
+	// Store answers the codec a put of ns into store is built on, false
+	// when store is not one of the configuration's stores: a codec serves
+	// one namespace, under its keys and its names' scope.
+	Store func(ns entity.NamespaceID, store syncer.StoreID) (*codec.Store, bool)
 	// Keys is the configuration's material provider, one per configuration.
 	Keys keys.Provider
 	// Transforms and Require are the configuration's chain.
@@ -204,23 +202,6 @@ func key(ctx context.Context, p keys.Provider, ns entity.NamespaceID, kind strin
 	return [keyLen]byte(b), nil
 }
 
-// Cut is carve.Cut.
-func (Carver) Cut(r io.Reader, base int64, s carver.Settings, buf []byte, realEnd bool,
-	emit func(carver.Chunk, []byte) error) (int64, error) {
-	return carve.Cut(r, base, s, buf, realEnd, emit)
-}
-
-// ChunkID is carve.ChunkID.
-func (Carver) ChunkID(s carver.Settings, p []byte) entity.ChunkHash { return carve.ChunkID(s, p) }
-
-// BlockName is carve.BlockName.
-func (Carver) BlockName(scope entity.NamespaceID, nonce [16]byte, chainID [32]byte, ids []entity.ChunkHash) entity.BlockName {
-	return carve.BlockName(scope, nonce, chainID, ids)
-}
-
-// NewFold is assembler.New.
-func (Carver) NewFold(c carver.AssemblerConfig) (*assembler.Fold, error) { return assembler.New(c) }
-
 // Chain pins the chain of a namespace's configuration.
 type Chain struct{ r *resolver }
 
@@ -262,9 +243,12 @@ func (p Puts) NewPut(ns entity.NamespaceID, store syncer.StoreID, name remote.Na
 	if !ok {
 		return nil, fmt.Errorf("content: namespace %s is not resolved: pin its chain before a put", ns)
 	}
-	s, ok := v.cfg.Stores[ns][store]
+	var s *codec.Store
+	if v.cfg.Store != nil {
+		s, ok = v.cfg.Store(ns, store)
+	}
 	if !ok {
-		return nil, fmt.Errorf("content: store %d is not one of namespace %s's store configuration %x", store, ns, v.cfg.Scope)
+		return nil, fmt.Errorf("content: store configuration %x has no store %d for namespace %s", v.cfg.Scope, store, ns)
 	}
 	return s.NewPut(name, nonce, pin, src), nil
 }
