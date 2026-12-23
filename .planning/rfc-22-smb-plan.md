@@ -976,15 +976,14 @@ client rows; Appendix G's `SESSION_SETUP` and `LOGOFF`; RFC 20 §3.2's cleanup p
   `ClientInfo` with `ClientIsMachine` set and `Recovery` reconnect (RFC 22 §4.4, §16.4),
   outside the one-call rule (A5), its `Gen`, and Appendix G's counted and skipped setups; `LOGOFF`
   as `Disconnect` with `Logoff`, and `Last` at the node's last session, repeated at a newer `Gen`
-  outside the rule (A5); a session joins no client while null or guest, and joins at a
-  re-authentication that makes it a
-  user; an authenticated session of an
+  outside the rule (A5); a session joins no client while null or guest; an authenticated session of an
   all-zero `ClientGuid` joins a record of its own; records no live node lists and that hold
   nothing released, with the store call that lists client records (RFC 14 §2.1, §11.1); RFC 14's
   L52 cases.
-- T5.5 Re-authentication in place, its failure torn down as a `LOGOFF`; an expired session refused
-  `STATUS_NETWORK_SESSION_EXPIRED` but for re-authentication, `LOGOFF`, the releases and
-  `CANCEL`; a null or guest session re-authenticated as a user joins its client (RFC 22 §4.4).
+- T5.5 Re-authentication in place, its failure torn down as a `LOGOFF`, one that changes the
+  principal or the kind refused `STATUS_ACCESS_DENIED` as a failed one (RFC 22 §4.1); an expired
+  session refused `STATUS_NETWORK_SESSION_EXPIRED` but for re-authentication, `LOGOFF`, the
+  releases and `CANCEL`.
 - T5.6 Multichannel: binding, channel signing keys, on 3.1.1 from the session's preauthentication
   hash on the binding connection, never the first channel's (T3.5), each refusal of
   RFC 22 §4.2's table with its status; `QUERY_NETWORK_INTERFACE_INFO` with this node's addresses, an
