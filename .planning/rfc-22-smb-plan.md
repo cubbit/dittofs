@@ -73,7 +73,8 @@ and E5 to E8, for sign-in (§3.2).
 - **A2. RFC 20 §4.3: `FreeState` after a revoked answer is not a second call.** In a protocol with
   no operation that frees a reference, a handler whose call returns `ErrState` (`Revoked`) calls
   `FreeState` once for that reference (RFC 14 §5.3), which RFC 20 §7.2's test exempts by the
-  request's context (A5), and RFC 22 §16.5's `Revoked` row says the handler makes it. Plan gap 14.
+  request's context (A5). That protocol is NFSv4.0: an SMB client has no revoked set, so no SMB
+  handler meets the error (RFC 22 §16.5). Plan gap 14.
 - **A3. RFC 22, RFC 19 §3.4 and Z4, RFC 17 §3.0 and §5.3: maximal access is the service's.** An
   open passes `MAXIMUM_ALLOWED` as `vfs.MaximumAllowed` in `OpenRequest.Access`, with or without
   backup intent, and the service grants `G` or refuses it, as `pkg/vfs`'s `Open` does on
@@ -717,10 +718,8 @@ func (h *Handlers) Create(
 core.Row(wire.Create, "CREATE", core.NeedsTree, h.Create)
 ```
 
-A handler whose call answers `ErrState` (`Revoked`) for a `FileId` calls `FreeState` once for
-that open after the table has answered it (RFC 20 §4.3, amendment A2; T7.2); the one-call record
-leaves that call out, as it leaves out `SignIn`, `Find`, session setup's client-record calls
-(amendment A5) and the `Close` calls RFC 20 §4.3 names.
+The one-call record leaves out `SignIn`, `Find`, session setup's client-record calls (amendment
+A5) and the `Close` calls RFC 20 §4.3 names.
 
 ## 5. The epics in detail
 
@@ -1080,9 +1079,7 @@ Appendix G's `CREATE`, `CLOSE`, `READ`, `WRITE` and `FLUSH`; RFC 19 §2.4, §3.4
   trees, and an open of any other, so of a disconnected one, refused under its lock, with a
   test, an open whose `CREATE` ran meanwhile then closed with `Close`, with a test (RFC 20 §4.3); a related
   member's current open, refused `STATUS_FILE_CLOSED` where its tree is not the member's, with a
-  test; a `FileId` answered `STATUS_FILE_CLOSED` for `ErrState` (`Revoked`), then
-  freed with `FreeState` in the handler (RFC 22 §16.5's row; RFC 14 §5.3; plan gap 14, amendment
-  A2).
+  test.
 - T7.3 Path resolution: a `CREATE`'s or rename target's components looked up from the tree's root,
   the last one opened (plan gap 6); a stream in either parsed by one function, §12.1's rules (plan
   gap 28).
@@ -1545,11 +1542,12 @@ settled keeps its number, with what settled it.
     ledger (§6.5): RFC 23 defines no endpoint for it, so the row is unowned there and this plan
     builds none.
 14. **`FreeState` after a revoked answer** (RFC 20 §4.3, §7.2; RFC 22 §16.5's `ErrState` (`Revoked`)
-    row; RFC 14 §5.3; RFC 21 §5.1). RFC 22 §16.5 and RFC 14 §5.3 have the adapter call `FreeState`
-    once it has answered a reference revoked, but RFC 20 §4.3 allows one mutating call per handler
-    and §7.2's record fails a second: a `WRITE` or `SET_INFO` on a revoked `FileId` would leave its
-    own call and `FreeState`. RFC 21 §5.1's NFSv4.0 stateid has the same case, so the rule is
-    RFC 20's, shared with RFC 21's plan. Settled by amendment A2. Epic 7.
+    row; RFC 14 §5.3; RFC 21 §5.1). RFC 14 §5.3 has the adapter of a protocol that frees no
+    reference call `FreeState` once it has answered one revoked, but RFC 20 §4.3 allows one mutating
+    call per handler and §7.2's record fails a second. Settled by amendment A2 for RFC 21 §5.1's
+    NFSv4.0 stateid. SMB does not have the case: its client has no `Owner`, so no revoked set
+    (RFC 14 §5.3), and an administrator's revoke leaves its `FileId`s `ErrState` (`BadState`). No
+    epic builds anything for it.
 15. **The CHALLENGE's names** (RFC 22 §4.1; RFC 17 §3.1; RFC 13 Appendix B after #4058's A2).
     T4.2's CHALLENGE advertises `identity.netbios_name`, the NetBIOS domain, and the DNS computer
     and domain names, which #4058's A2 takes from the host and the directory record's realm;
@@ -1863,7 +1861,7 @@ What this plan knowingly does not build. Each row cites the section that defers 
 | §16.2 (request identity) | E10 (replays matched against the open); the request ID minted for a forwarded call: RFC 20's plan's ledger row for `vfs.WithRequestID`, owner the RFC 17 cluster stage |
 | §16.3 (namespace) | E8 (attributes, times, short names, names, delete pending), E7 (rights, open by ID), E12 (principals by SID) |
 | §16.4 (open state) | E5 (client rows), E7 (open rows, `Adapter` bytes), E9 (grant rows), E10 (durable rows), E11 (lock and watch rows) |
-| §16.5 (errors) | E3 (the table, chains, `core`'s refusals, drain roles), E7 (`FreeState` after `ErrState` (`Revoked`), plan gap 14; the read-only narrowing), E9 (holds by cause) |
+| §16.5 (errors) | E3 (the table, chains, `core`'s refusals, drain roles), E7 (the read-only narrowing), E9 (holds by cause) |
 | §16.6 (testing) | each epic's vectors, properties and fuzz targets; its table row by row below |
 | §16.7, §19 (monitoring, observability) | rule 3; §19's recorder: plan gap 2 |
 | §17 (invariants) | S1, S11, S27's credits: E3; S2, S20: E5; S19: E6; S3, S10's stability, S22, S28's open: E7; S7, S8, S15's IDs and change time, S17, S30: E8; S5, S6, S12, S13, S23, S26, S27's holds: E9; S4, S14, S25's replay, S29: E10 (a moved open's timeout: §6.2, point 10); S21, S25's names: E11; S16, (cluster): the cluster stage; S15's SACL, S28's handle: E12; S18: T13.4, parked (§6.5); S24: E13; S9: rule 8 and E7 |

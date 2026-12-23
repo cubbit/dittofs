@@ -29,7 +29,6 @@ A connection negotiates its dialect and algorithms, signs and encrypts, accounts
 - Kerberos ticket address checks and the NTLM messages: E4.
 - Keyless confinement at `TREE_CONNECT` and the share's encryption flag as stored state: E6.
 - The `Hold` values of the held rows and the recall and freeze bounds: E9, subtask T9.5.
-- `FreeState` on drain: E7.
 - Compression, the RDMA transform and QUIC: not offered (§3.2), not built.
 
 ### 1.3 Names used here

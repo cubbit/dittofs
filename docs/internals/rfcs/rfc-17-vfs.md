@@ -1226,7 +1226,7 @@ type RevokeReason uint8
 
 const (
 	RevokedLeaseExpired RevokeReason = iota // the client's lease expired
-	RevokedByAdmin                          // an administrator revoked the client; its record and sessions are kept (RFC 14 §5.3)
+	RevokedByAdmin                          // an administrator revoked the client; its record and sessions are kept, but for a client with no owner, whose record is deleted (RFC 14 §5.3)
 	RevokedShare                            // RFC 14 DropShare: the share was removed, or moved away when Moved is set
 	RevokedGrant                            // one caching grant whose recall missed its deadline
 	RevokedShardState                       // a shard's open state was lost
