@@ -72,14 +72,12 @@ verdict='walk(if type == "object" then (if .author.login? == "ghost" then .autho
 
 # judge reads the query's answer on stdin and prints its verdict; it fails
 # when the answer yields no verdict, and answers 1 when the verdict is not
-# ready. The gate and the test run it alike, in one jq. An empty answer is
-# refused before jq: jq 1.6 reads it with exit 0 and no output, where jq 1.7
-# exits 4.
+# ready. The gate and the test run it alike, in one jq. jq 1.6 answers an
+# empty input with exit 0 and no output, where jq 1.7 exits 4, so an empty
+# verdict fails as well.
 judge() {
-	local in v
-	in=$(cat)
-	[[ $in =~ [^[:space:]] ]] || return 2
-	v=$(jq -ce "$verdict" <<<"$in") || return 2
+	local v
+	v=$(jq -ce "$verdict") && [ -n "$v" ] || return 2
 	echo "$v"
 	if [ "$(jq -r '.approved and .open == 0 and (.blocked | length) == 0' <<<"$v")" != true ]; then
 		echo "arm-pr: not ready: it needs an approved head, no open thread, and no review or thread naming a blocking point" >&2
