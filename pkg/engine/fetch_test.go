@@ -240,6 +240,14 @@ func (r *remoteRig) carve(t *testing.T, s entity.ShareID, f entity.FileID, chunk
 func (r *remoteRig) carveAs(t *testing.T, s entity.ShareID, f entity.FileID, chunks [][]byte, edit func(*metadata.BlockCommit), refs ...cref) (entity.BlockName, []metadata.ChunkAt) {
 	t.Helper()
 	name, at, size, encs := r.put(t, chunks)
+	r.commitBlock(t, s, f, name, at, size, encs, edit, refs...)
+	return name, at
+}
+
+// commitBlock commits refs of file f of share s over block name, which put
+// stored, as carveAs does once the block is stored.
+func (r *remoteRig) commitBlock(t *testing.T, s entity.ShareID, f entity.FileID, name entity.BlockName, at []metadata.ChunkAt, size int64, encs []entity.Encoding, edit func(*metadata.BlockCommit), refs ...cref) {
+	t.Helper()
 	ctx := t.Context()
 	ns := r.nsOf(t, s)
 	if err := r.fs.Store.Content().Intend(ctx, ns, name, metadata.Intent{Domain: metadata.DomainShard}); err != nil {
@@ -266,7 +274,6 @@ func (r *remoteRig) carveAs(t *testing.T, s entity.ShareID, f entity.FileID, chu
 	if err != nil || len(res[f]) == 0 {
 		t.Fatalf("Commit the refs of %v: %v, %v", f, res, err)
 	}
-	return name, at
 }
 
 // nsOf is share s's write namespace in the control plane, which its blocks
@@ -535,7 +542,8 @@ func TestAReadInsideCarvedChunksReturnsTheirBytes(t *testing.T) {
 
 // With the fifth of eight chunks corrupt in transit, the read answers the
 // first four chunks exactly and fails corrupt. No byte of the fifth reaches
-// dst; the chunks after it may, whether or not the stream goes on.
+// dst; the chunks after it may, whether or not the stream goes on. A
+// corrupt chunk is never re-resolved.
 func TestACorruptChunkStopsTheReadAtItsStart(t *testing.T) {
 	r := newRemote(t, rigOpts{})
 	const chunkLen, chunks, corrupt = 4 * kib, 8, 4
@@ -559,6 +567,9 @@ func TestACorruptChunkStopsTheReadAtItsStart(t *testing.T) {
 	}
 	if got := r.e.Stats().Reads["corrupt"]; got != 1 {
 		t.Errorf("reads counted corrupt: %d, want 1", got)
+	}
+	if got := r.e.Stats().Reresolves; got != 0 {
+		t.Errorf("Reresolves = %d, want 0: a corrupt chunk was re-resolved", got)
 	}
 	if spans := r.spans.named("engine.fetch"); len(spans) != 1 || !errors.Is(spans[0].err, vfserr.ErrCorrupt) {
 		t.Errorf("engine.fetch spans %+v, want one ended corrupt", spans)
@@ -822,6 +833,9 @@ func TestAReadPastItsDeadlineFailsUnavailable(t *testing.T) {
 	if err := within(t, "the read whose deadline ended did not return", done); !errors.Is(err, vfserr.ErrUnavailable) || errors.Is(err, vfserr.ErrLost) {
 		t.Errorf("Read whose deadline ended during its get = %v, want ErrUnavailable, not ErrLost", err)
 	}
+	if got := r.e.Stats().Reresolves; got != 0 {
+		t.Errorf("Reresolves = %d, want 0: a timeout was re-resolved", got)
+	}
 }
 
 // Every get of a block failing past the syncer's retry bound fails the read
@@ -838,6 +852,9 @@ func TestAnUnreachableStoreFailsUnavailableAfterTwoFetches(t *testing.T) {
 	}
 	if got := r.fetches(); got != 2 {
 		t.Errorf("fetches = %d, want exactly 2", got)
+	}
+	if got := r.e.Stats().Reresolves; got != 0 {
+		t.Errorf("Reresolves = %d, want 0: a transport error was re-resolved", got)
 	}
 }
 

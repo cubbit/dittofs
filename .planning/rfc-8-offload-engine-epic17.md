@@ -279,7 +279,7 @@ Each is green in whichever change lands last of this epic, S3 and, where the row
   the codec decodes under it with no metadata read of its own (the user's decision). Prior art: none found.
 - **D2, re-resolution is a pure function of the locations seen.** The loop of RFC 8 §7.7 keeps the
   locations that missed and calls `reresolve(missed []entity.Location, next entity.Span, asOf
-  entity.JournalVersion) step`, two locations being the same when their block, position, length and
+  entity.JournalVersion) res`, two locations being the same when their block, position, length and
   size agree (never their encodings, which make `Location` incomparable with `==`), answering fetch, re-ask the journal, zeros, past end of file or
   **Lost**. It is table-tested on its own (`CLAUDE.md`, "Put the logic in a function of its
   inputs"), so a location moving twice is tested here although nothing in v1.1 moves a chunk.
@@ -594,7 +594,7 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
 - **Track:** B. **Depends on:** T17.2.
 - **Covers:** R2, R19 to R23, R42, R44.
 - **Deliverables:** in `fetch.go`, `reresolve(missed []entity.Location, next entity.Span, asOf
-  entity.JournalVersion) step`, pure (D2), answering fetch, re-ask, zeros, past end of file or lost,
+  entity.JournalVersion) res`, pure (D2), answering fetch, re-ask, zeros, past end of file or lost,
   and its loop on `remote.ErrNotFound`: covering lookup again for the part, the step applied to
   each span of the new answer, the
   journal re-asked for an uncarved run above `asOf`, bounded by the read's deadline. A re-ask takes

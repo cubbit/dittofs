@@ -55,7 +55,8 @@ func TestPartErr(t *testing.T) {
 }
 
 // A fetch's end maps in a fixed order, since several of these errors wrap
-// others: the read's own cancel as itself; an absent block lost, before
+// others: the read's own cancel as itself; an absent block lost, and marked
+// absent, which alone is re-resolved, unless it is also corrupt, before
 // corruption; corruption, a malformed range included, corrupt, before a
 // destroyed material and any transient it also wraps; a destroyed material
 // lost; a material unavailable or unknown, and throttling, unavailable and
@@ -94,6 +95,10 @@ func TestFetchErr(t *testing.T) {
 			if !errors.Is(got, c.want) || again != c.again {
 				t.Errorf("fetchErr(%v) = %v, again %v; want %v, again %v", c.err, got, again, c.want, c.again)
 			}
+			absent := errors.Is(c.err, remote.ErrNotFound) && !errors.Is(c.err, remote.ErrCorrupt) && c.ctxErr == nil
+			if errors.Is(got, errAbsent) != absent {
+				t.Errorf("fetchErr(%v) = %v, marked absent %v; want %v: only an absent block is re-resolved", c.err, got, !absent, absent)
+			}
 			for _, other := range []error{vfserr.ErrLost, vfserr.ErrCorrupt, vfserr.ErrUnavailable} {
 				if other != c.want && errors.Is(got, other) {
 					t.Errorf("fetchErr(%v) = %v, which also matches %v", c.err, got, other)
@@ -128,3 +133,58 @@ func TestCensusOf(t *testing.T) {
 		}
 	}
 }
+
+// A re-resolution's span is answered by the locations that already missed:
+// a carved span at a new location is fetched, at one that missed or with no
+// location lost; two locations are one when block, position, length and
+// size agree, whatever their encodings. A hole or a zero ref reads as zeros,
+// a span with no class is past the end of file, and an uncarved run is asked
+// again when its file's applied or its overwrite version is above asOf, and
+// lost at or below both.
+func TestReresolve(t *testing.T) {
+	const chunk, block = 4096, 8192 // a chunk's length and its block's size
+	asOf := entity.VersionOf(5)
+	l1 := entity.Location{Block: entity.BlockName{1}, Length: chunk, BlockSize: block}
+	l2 := entity.Location{Block: entity.BlockName{2}, Length: chunk, BlockSize: block}
+	l1Moved := l1
+	l1Moved.Position = chunk
+	l1Encoded := l1
+	l1Encoded.Encodings = []entity.Encoding{{Transform: 1, Version: 1}}
+	l1Shorter := l1
+	l1Shorter.Length = chunk / 2
+	l1Resized := l1
+	l1Resized.BlockSize = 2 * block
+	carved := func(l entity.Location) entity.Span {
+		return entity.Span{Class: entity.Carved, Ref: entity.ChunkRef{Length: chunk, Chunk: entity.ChunkHash{9}}, Loc: l}
+	}
+	missed := []entity.Location{l1}
+	for _, c := range []struct {
+		name   string
+		missed []entity.Location
+		next   entity.Span
+		want   res
+	}{
+		{"new location", missed, carved(l2), resCarved},
+		{"same block, other position", missed, carved(l1Moved), resCarved},
+		{"same block and position, other length", missed, carved(l1Shorter), resCarved},
+		{"same block and position, other block size", missed, carved(l1Resized), resCarved},
+		{"repeated location", missed, carved(l1), resLost},
+		{"repeated location, other encodings", missed, carved(l1Encoded), resLost},
+		{"repeated earlier location", []entity.Location{l1, l2}, carved(l1), resLost},
+		{"no location", missed, carved(entity.Location{}), resLost},
+		{"hole", missed, entity.Span{Class: entity.Hole}, resZeros},
+		{"zero ref", missed, entity.Span{Class: entity.Carved, Ref: entity.ChunkRef{Length: chunk}}, resZeros},
+		{"past end of file", missed, entity.Span{}, resEOF},
+		{"uncarved above asOf by applied", missed, entity.Span{Class: entity.Uncarved, Applied: entity.VersionOf(6)}, resReask},
+		{"uncarved above asOf by overwrite", missed, entity.Span{Class: entity.Uncarved, Applied: asOf, Overwrite: entity.VersionOf(6)}, resReask},
+		{"uncarved at or below both", missed, entity.Span{Class: entity.Uncarved, Applied: asOf, Overwrite: asOf}, resLost},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := reresolve(c.missed, c.next, asOf); got != c.want {
+				t.Errorf("reresolve(%v, %+v) = %s, want %s", c.missed, c.next, resNames[got], resNames[c.want])
+			}
+		})
+	}
+}
+
+var resNames = map[res]string{resZeros: "zeros", resReask: "re-ask", resLost: "lost", resCarved: "fetch", resEOF: "past end of file"}

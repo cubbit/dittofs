@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/transform/keys"
@@ -54,7 +55,7 @@ func (r *reader) failPart(p part, err error) error {
 func partErr(p part) error {
 	loc, ref := p.sp.Loc, p.sp.Ref
 	switch {
-	case loc.Block == (entity.BlockName{}) && loc.Position == 0 && loc.Length == 0 && loc.BlockSize == 0 && len(loc.Encodings) == 0:
+	case noLocation(loc):
 		return fmt.Errorf("its chunk has no location: %w", vfserr.ErrLost)
 	case loc.Block == (entity.BlockName{}) || loc.Position < 0 || loc.Length <= 0 ||
 		loc.Position > math.MaxInt64-loc.Length || loc.Position+loc.Length > loc.BlockSize:
@@ -64,6 +65,13 @@ func partErr(p part) error {
 		return fmt.Errorf("ref %+v does not cover the part: %w", ref, vfserr.ErrCorrupt)
 	}
 	return nil
+}
+
+// noLocation reports whether loc is a span's absent location, which the
+// covering lookup leaves zero when the chunk has no record or names a deleted
+// block or one with no record.
+func noLocation(loc entity.Location) bool {
+	return loc.Block == (entity.BlockName{}) && loc.Position == 0 && loc.Length == 0 && loc.BlockSize == 0 && len(loc.Encodings) == 0
 }
 
 // errNotYielded marks a carved part whose chunk no fetch has yielded yet.
@@ -83,9 +91,12 @@ type blockFetch struct {
 
 // fetch reads carved parts, in file order, from the remote into dst, which
 // holds the read from off: one fetch per block, all at once, each joined
-// before it returns. It answers where the read stops, the start of the first
-// part not filled, and why; len(dst) and nil when every part is filled. A
-// block's bytes may land in dst past the part that stops the read.
+// before it returns. A part whose block is absent is re-resolved by reread,
+// with missed, the locations that already missed. It answers where the read
+// stops and why: the start of the first part not filled, or an end of file a
+// re-resolution found; len(dst) and nil when every part is filled; or again
+// when a re-resolution asks the journal again. A block's bytes may land in
+// dst past the part that stops the read.
 //
 // decision: every carved read of a share is fetched through the share's one
 // flow, on the share's store, whatever namespace generation the ref names:
@@ -98,16 +109,22 @@ type blockFetch struct {
 // unavailable on a healthy store. Cap the fetches one read has in flight
 // before a flow is opened in production.
 //
+// ponytail: each part whose block is absent is re-resolved alone, one after
+// another, so an absent block holding k chunks of the read costs k covering
+// lookups, counted k times, and k fetches at the new location. Re-resolve the
+// absent parts of one block over their span at once when RFC 9's relocation
+// moves chunks between blocks.
+//
 // ponytail: a read waits for every block's fetch, its retry included, even
 // once an earlier part has failed and fixed the answer. Cancel the fetches of
 // the blocks past the first failed part if failed reads show their latency.
-func (r *reader) fetch(ctx context.Context, carved []part, off int64, dst []byte) (int, error) {
+func (r *reader) fetch(ctx context.Context, carved []part, missed []entity.Location, off int64, dst []byte) (int, bool, error) {
 	if dl, ok := ctx.Deadline(); ok && !r.e.d.Clock.Now().Before(dl) {
 		p := carved[0]
 		if err := ctx.Err(); errors.Is(err, context.Canceled) {
-			return int(p.off - off), err
+			return int(p.off - off), false, err
 		}
-		return int(p.off - off), fmt.Errorf("engine: file %v [%d, %d): the read's deadline passed before its fetch: %w", r.f, p.off, p.end, vfserr.ErrUnavailable)
+		return int(p.off - off), false, fmt.Errorf("engine: file %v [%d, %d): the read's deadline passed before its fetch: %w", r.f, p.off, p.end, vfserr.ErrUnavailable)
 	}
 	var blocks []*blockFetch
 	of := map[entity.BlockName]*blockFetch{}
@@ -142,13 +159,93 @@ func (r *reader) fetch(ctx context.Context, carved []part, off int64, dst []byte
 	}
 	wg.Wait()
 	for i, p := range carved {
-		if errs[i] != nil {
-			return int(p.off - off), r.failPart(p, errs[i])
+		switch {
+		case errs[i] == nil:
+			r.fetched = true
+		case errors.Is(errs[i], errAbsent):
+			if n, again, err := r.reread(ctx, p, append(slices.Clip(missed), p.sp.Loc), off, dst); again || n < int(p.end-off) {
+				return n, again, err
+			}
+		default:
+			return int(p.off - off), false, r.failPart(p, errs[i])
 		}
 	}
-	r.fetched = true
-	return len(dst), nil
+	return len(dst), false, nil
 }
+
+// reread reads carved part p again, its get having found its block absent:
+// the covering lookup runs again for p's extent, each span of the new answer
+// is answered by reresolve, missed being the locations that already missed,
+// p's last, and each part is taken as pass takes it. It answers where the
+// read stops and why, p's end once p reads whole, or again.
+//
+// decision: the loop is bounded by the read's deadline only through fetch,
+// which every new location reaches and which refuses once the deadline has
+// passed, so one lookup may run past it and answer what it finds; within one
+// part's re-resolutions a location that missed is never fetched again, so a
+// read with no deadline loops only while its chunk keeps moving. A re-ask
+// starts a pass with nothing missed, bounded as window bounds it. Overturned
+// if a chunk can move without end under a read.
+//
+// decision: the new answer is painted with the pass's operations, those at
+// or below its asOf, never the entry's current ones: an operation committed
+// since is in the new answer already, and one staged since is above asOf,
+// which this read does not see, so the stale set can only refuse more.
+func (r *reader) reread(ctx context.Context, p part, missed []entity.Location, off int64, dst []byte) (int, bool, error) {
+	r.e.reresolves.Add(1)
+	parts, err := r.e.resolve(ctx, r.s, r.f, journal.Extent{Off: p.off, Len: p.end - p.off}, r.ops, r.asOf)
+	if err != nil {
+		return int(p.off - off), false, err
+	}
+	n := int(p.end - off)
+	var carved []part
+	for _, q := range parts {
+		q.res = reresolve(missed, q.sp, r.asOf)
+		stop, again, qerr := r.take(q, off, dst, &carved)
+		if again {
+			return 0, true, nil
+		}
+		if stop {
+			n, err = int(q.off-off), qerr
+			break
+		}
+	}
+	return r.fetchBelow(ctx, carved, missed, n, err, off, dst)
+}
+
+// reresolve is how a span of a re-resolution's answer is answered, missed
+// being the locations whose get found their block absent: a span with no
+// class, which resolve answers only past the end of file, is past it; a
+// carved span is fetched at a location that has not missed, and lost at one
+// that has or with no location, as partErr also answers it; any other span
+// is answered as a first resolution answers it, a hole or a zero ref as
+// zeros, an uncarved run above asOf asked again and any other lost.
+//
+// decision: an end of file or a hole the new answer names is answered though
+// it may postdate asOf, the bytes around it read at asOf: a removal landing
+// during the read is concurrent with it, and RFC 8 §7.7 answers it as such.
+func reresolve(missed []entity.Location, next entity.Span, asOf entity.JournalVersion) res {
+	if next.Class == 0 {
+		return resEOF
+	}
+	got := resolution(next, asOf)
+	if got == resCarved && (noLocation(next.Loc) || slices.ContainsFunc(missed, func(l entity.Location) bool { return sameLocation(l, next.Loc) })) {
+		return resLost
+	}
+	return got
+}
+
+// sameLocation reports whether a and b name one place: their block,
+// position, length and block size agree. Their encodings are the block's,
+// and are not compared.
+func sameLocation(a, b entity.Location) bool {
+	return a.Block == b.Block && a.Position == b.Position && a.Length == b.Length && a.BlockSize == b.BlockSize
+}
+
+// errAbsent marks a fetch that found its block absent, which the read
+// re-resolves. It wraps ErrLost so the mapping keeps an absent block in the
+// lost family; a re-resolution that gives up answers its own lost error.
+var errAbsent = fmt.Errorf("engine: block absent: %w", vfserr.ErrLost)
 
 // fetchBlock fetches block g's chunks and copies each into its parts of dst,
 // setting each part's entry of errs: nil once filled, else why not. A fetch
@@ -293,15 +390,15 @@ func censusOf(es []entity.Encoding) remote.Census {
 // read's context's; again asks for one more fetch. The cases run in this
 // order because these errors wrap each other: a corruption or a material
 // error wrapped as transient is still final, and a throttle is never
-// fetched again.
-//
-// ponytail: an absent block reads lost at its first miss. Run the covering
-// lookup again while each answer names a new location (RFC 8 §7.7) before
-// answering lost.
+// fetched again. Only an absent block that is not also corrupt is marked
+// errAbsent, so a corrupt chunk, a transport error or a timeout is never
+// re-resolved.
 func fetchErr(err, ctxErr error) (out error, again bool) {
 	switch {
 	case errors.Is(ctxErr, context.Canceled):
 		return ctxErr, false
+	case errors.Is(err, remote.ErrNotFound) && !errors.Is(err, remote.ErrCorrupt):
+		return fmt.Errorf("%v: %w", err, errAbsent), false
 	case errors.Is(err, remote.ErrNotFound):
 		return fmt.Errorf("%v: %w", err, vfserr.ErrLost), false
 	case errors.Is(err, remote.ErrCorrupt): // remote.ErrMalformed among them
