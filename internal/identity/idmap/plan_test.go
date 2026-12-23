@@ -674,27 +674,48 @@ func TestPastTableKeys(t *testing.T) {
 	}
 }
 
-// The bounds on a plan at the most helpers Valid accepts, where the
-// directory's keys fill the default ring and all sit in one cluster.
+// The bounds on a plan's cost. From helpersSmall the two domains' keys join
+// into long clusters of the default ring, so doubling helpers less than
+// doubles a linear build's bytes and grows a build with one shared-slice list
+// per key about tenfold, at a size it survives; at maxHelpers, the most Valid
+// accepts, the build and a status read stay bounded.
 const (
-	planBuildBytesMax = 128 << 20 // a linear build takes about 46 MiB; one list per key took 23 GiB
+	helpersSmall      = 3000
+	planGrowthMax     = 3         // bytes at 2 * helpersSmall over bytes at helpersSmall: 1.6 measured linear, 9.9 with a list per key
+	planBuildBytesMax = 128 << 20 // a linear build takes about 46 MiB at maxHelpers; one list per key took 23 GiB
 	namedCollisions   = 16
 	collisionsAllocs  = 1 // the returned slice alone
 )
 
-// NewPlan at maxHelpers builds each cluster's shared slices once, not once
-// per key in it, and Collisions hands back the count and the first n without
-// copying those lists. Catches a build quadratic in the cluster's keys, which
-// at maxHelpers takes tens of GiB under the identity lock, and a status read
-// that copies them again.
-func TestPlanCostAtMaxHelpers(t *testing.T) {
-	p := Params{Range: defaultRange, Helpers: maxHelpers, Domains: []string{d74, d81}}
+// planBytes is what NewPlan allocates for p with dir d81, and the plan.
+func planBytes(p Params) (uint64, Plan) {
 	var before, after runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&before)
 	pl := NewPlan(p, d81)
 	runtime.ReadMemStats(&after)
-	if got := after.TotalAlloc - before.TotalAlloc; got > planBuildBytesMax {
+	return after.TotalAlloc - before.TotalAlloc, pl
+}
+
+// NewPlan builds each cluster's shared slices once, not once per key in it,
+// so its bytes grow linearly with helpers, and Collisions hands back the
+// count and the first n without copying those lists. The growth is checked
+// first, at sizes a quadratic build survives, so it fails on its assertion
+// before the maxHelpers build could take tens of GiB. Catches a build
+// quadratic in the cluster's keys, held under the identity lock, and a
+// status read that copies the lists again.
+func TestPlanCostAtMaxHelpers(t *testing.T) {
+	p := Params{Range: defaultRange, Helpers: helpersSmall, Domains: []string{d74, d81}}
+	small, _ := planBytes(p)
+	p.Helpers *= 2
+	double, _ := planBytes(p)
+	if double > planGrowthMax*small {
+		t.Fatalf("NewPlan bytes at helpers %d = %d KiB, %.1f times %d KiB at helpers %d; want at most %d times",
+			p.Helpers, double>>10, float64(double)/float64(small), small>>10, helpersSmall, planGrowthMax)
+	}
+	p.Helpers = maxHelpers
+	got, pl := planBytes(p)
+	if got > planBuildBytesMax {
 		t.Errorf("NewPlan at helpers %d allocated %d MiB, want at most %d MiB", maxHelpers, got>>20, planBuildBytesMax>>20)
 	}
 	total, first := pl.Collisions(namedCollisions)
