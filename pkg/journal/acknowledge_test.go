@@ -26,6 +26,10 @@ import (
 // acknowledges in the rows below.
 var segmentTwo = []SegmentRange{{Segment: 2, Off: 0, Len: 1 << 30}}
 
+// ackParkEvents is room for the parks one acknowledgement reports, so a hook
+// that records them never blocks the call.
+const ackParkEvents = 8
+
 // wantAcknowledgedLoss checks what an acknowledged unread W2 leaves in a
 // journal: the extent reads missing and never W1 beneath it, Since yields its
 // loss, no segment is suspect, and segment 2 is gone from the directory.
@@ -801,6 +805,87 @@ func TestAcknowledgeAnswersARetirementWhoseSyncFailed(t *testing.T) {
 			}
 		case <-time.After(time.Minute):
 			t.Fatalf("Acknowledge did not answer within a minute of the retirement landing") // a backstop bound
+		}
+	})
+	t.Run("a retirement whose answer lands after the settle wait ends", func(t *testing.T) {
+		p := truncatePlant(t)
+		j, settle := p.openSettled(t)
+		h := shareOf(t, j, 1)
+		writeAtReady(t, h, fileOf(2), 0, []byte{0x22})
+		writeAtReady(t, h, fileOf(3), 0, []byte{0x33})
+		es, err := j.Inspect().File(fileOf(3))
+		if err != nil || len(es) == 0 {
+			t.Fatalf("inspect file 3 = %v, %v; want its entry", es, err)
+		}
+		hold := p.fixture.seam.Hold(t, kit.OpSync, format.SegmentName(es[0].Location.Segment))
+		// The retirement of segment 2 pauses once the set has given the
+		// segment up and before it reports its failed directory sync.
+		unlinked := make(chan struct{})
+		answer := make(chan struct{})
+		var pause sync.Once
+		j.core.Retirer().SetBeforeAnswer(func(id core.SegmentID) {
+			if id == 2 {
+				pause.Do(func() { close(unlinked); <-answer })
+			}
+		})
+		freeAnswer := sync.OnceFunc(func() { close(answer) })
+		t.Cleanup(freeAnswer)
+		complete := claimRetirement(t, j)
+		parked := make(chan struct{}, ackParkEvents)
+		j.core.SetAckParked(func(core.SegmentID) {
+			select {
+			case parked <- struct{}{}:
+			default:
+			}
+		})
+		done := make(chan error, 1)
+		go func() {
+			_, err := j.Acknowledge(context.Background(), segmentTwo)
+			done <- err
+		}()
+		viaPark := false
+		select {
+		case <-hold.Reached(): // the call waits for the pending record
+		case <-parked: // the call waits on the claim
+			viaPark = true
+		case err := <-done:
+			t.Fatalf("Acknowledge answered %v before waiting", err)
+		case <-time.After(time.Minute):
+			t.Fatalf("Acknowledge never waited within a minute") // a backstop bound
+		}
+		settle()
+		p.syncDir.Store(true)
+		go complete()
+		select {
+		case <-unlinked:
+		case <-time.After(time.Minute):
+			t.Fatalf("the retirement of segment 2 never left the set within a minute") // a backstop bound
+		}
+		hold.Release()
+		// The call ends its settle wait and looks at a segment already gone:
+		// it answers at once, or parks for the retirement's answer.
+		var got error
+		answered := false
+		if !viaPark {
+			select {
+			case got = <-done:
+				answered = true
+			case <-parked:
+			case <-time.After(time.Minute):
+				t.Fatalf("Acknowledge neither answered nor waited within a minute of the segment leaving the set") // a backstop bound
+			}
+		}
+		freeAnswer()
+		if !answered {
+			select {
+			case got = <-done:
+			case <-time.After(time.Minute):
+				t.Fatalf("Acknowledge did not answer within a minute of the retirement's answer") // a backstop bound
+			}
+		}
+		p.syncDir.Store(false)
+		if got == nil || !strings.Contains(got.Error(), want) {
+			t.Fatalf("Acknowledge over a retirement whose failed directory sync was reported after the settle wait answered %v, want %q", got, want)
 		}
 	})
 }

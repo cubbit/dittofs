@@ -696,6 +696,10 @@ func (w *Worker) requeue(id core.SegmentID) {
 // it first looks. That wait need not cover a tail the worker froze later, and
 // need not: the segment was sealed or ended before the acknowledgement looked,
 // so whatever emptied it was appended before that look and is in the wait.
+// The ceiling is a write whose window fails after the call's last wait: the
+// older bytes it holds again are repacked and waited for anew when the call
+// sees the segment held, but a retried overwrite of them appended after that
+// last wait is not waited on, and a crash there can lose both versions.
 // Waking it on any other refusal would let it unlink past a check it does not
 // make. Overturned by an acknowledgement that
 // makes the worker's every check, which could then be woken on all of them.

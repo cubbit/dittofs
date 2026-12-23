@@ -648,10 +648,32 @@ func extentOverlaps(a, b core.Extent) bool {
 // pass does.
 func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 	settled := false
+	// carried is a waiter registered before the settle wait, while the
+	// segment stood: a retirement that took the segment since owes it an
+	// answer, which the next look waits for.
+	var carried chan retiredAnswer
 	for steps := 0; steps < ackRetireSteps; {
-		gone := c.ackWaits.wait(seg)
+		gone, wasCarried := carried, carried != nil
+		carried = nil
+		if gone == nil {
+			gone = c.ackWaits.wait(seg)
+		}
 		st, err := c.set.State(seg)
 		if errors.Is(err, segment.ErrNotInSet) {
+			if wasCarried {
+				// The segment left the set during the settle wait: the
+				// retirement that took it answers the carried waiter, even
+				// when it has not yet, for the set gives the segment up
+				// before the retirer reports its directory sync.
+				if c.ackParked != nil {
+					c.ackParked(seg)
+				}
+				again, werr := c.waitRetired(ctx, seg, gone)
+				if again {
+					continue
+				}
+				return werr
+			}
 			c.ackWaits.cancel(seg, gone)
 			return nil
 		}
@@ -672,6 +694,10 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 		if c.liveness.Held(seg) || len(c.dur.DeferredAgainst(seg)) > 0 {
 			steps++
 			c.ackWaits.cancel(seg, gone)
+			// Held again since a settle wait — a failed window re-holding
+			// older bytes — the segment owes a new wait once the repack
+			// moves them, for a retried write over them may be pending.
+			settled = false
 			// The copy draws a spare of the repack reserve, which a pass reads
 			// once: a reserve the pool has not refilled yet would answer a
 			// pass that copies nothing.
@@ -693,17 +719,18 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 			// touch its content. A record that can never land, lost to a
 			// failed window, ends its own wait, as it leaves the worker's
 			// tail. The state may change while the call waits: it looks again.
-			// The retirement waiter stays registered across the wait, so a
-			// retirement another path completes meanwhile answers the call,
-			// a failed directory sync included.
+			// The retirement waiter stays registered across the wait and is
+			// carried into the next look, so a retirement another path
+			// completes meanwhile answers the call, a failed directory sync
+			// included.
 			settled = true
-			werr := c.dur.WaitSettled(ctx, c.dur.Pending())
-			if r, ok := c.ackWaits.take(seg, gone); ok && r != retiredReleased {
-				return retiredResult(seg, r)
-			}
-			if werr != nil {
+			if werr := c.dur.WaitSettled(ctx, c.dur.Pending()); werr != nil {
+				if r, ok := c.ackWaits.take(seg, gone); ok && r != retiredReleased {
+					return retiredResult(seg, r)
+				}
 				return werr
 			}
+			carried = gone
 			continue
 		}
 		reason := segment.NotHeld
@@ -907,7 +934,10 @@ func (w *retiredWaits) cancel(seg core.SegmentID, ch chan retiredAnswer) {
 // take ends the waiter ch of seg and reports the answer it got, if any. A
 // waiter still registered is dropped with no answer; one that done or the
 // close already took is owed its answer, which take waits for, since done
-// sends it after letting go of the lock.
+// sends it after letting go of the lock. ch must not have been cancelled:
+// cancel drops it unanswered, and take would wait on it for ever. Its one
+// caller, a settle wait that failed, holds a waiter still registered or
+// answered.
 func (w *retiredWaits) take(seg core.SegmentID, ch chan retiredAnswer) (retiredAnswer, bool) {
 	w.mu.Lock()
 	registered := slices.Contains(w.waits[seg], ch)

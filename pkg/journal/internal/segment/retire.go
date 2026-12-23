@@ -171,6 +171,10 @@ type Retirer struct {
 	// before the ledger's claim: where a test takes the claim a racing
 	// retirement would. Nil in production.
 	retireHook func(core.SegmentID, Reason)
+	// beforeAnswer runs once a retirement has taken the segment out of the
+	// set and before it reports the directory sync to Durable or Undurable.
+	// Nil in production.
+	beforeAnswer atomic.Pointer[func(core.SegmentID)]
 }
 
 // NewRetirer returns the executor over c's dependencies. A nil Set, Cache,
@@ -331,6 +335,16 @@ func (r *Retirer) retire(id core.SegmentID, reason Reason, claim func(core.Segme
 // needs to observe retirements: then the field becomes an atomic and the
 // setter gains a production caller.
 func (r *Retirer) SetRetireHook(f func(core.SegmentID, Reason)) { r.retireHook = f }
+
+// SetBeforeAnswer installs the test seam that runs inside a retirement after
+// the set gave the segment up and before the directory sync is reported, so a
+// test can hold a caller between the segment leaving the set and its answer.
+// It is per instance and may be installed on a running retirer.
+//
+// decision: no production caller; acknowledgement tests in another package
+// hold its signature, so it is exported rather than set from export_test.go.
+// Drop it with those tests, or give it a production caller.
+func (r *Retirer) SetBeforeAnswer(f func(core.SegmentID)) { r.beforeAnswer.Store(&f) }
 
 // reasonState is the state the reason names. The pairs are exactly two, and
 // nothing between them is served: NotHeld is the seal's reason, ReasonEnded
@@ -541,6 +555,9 @@ func (r *Retirer) unlink(id core.SegmentID, st State) (Retirement, error) {
 	// the set — whatever the sync did, so a not-durable unlink calls it too.
 	r.retired(id)
 
+	if f := r.beforeAnswer.Load(); f != nil {
+		(*f)(id)
+	}
 	if ret.Durable {
 		r.signal(ret)
 	} else if r.cfg.Undurable != nil {

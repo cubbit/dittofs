@@ -1858,9 +1858,12 @@ func (st *stream) pending(loc segment.Location) bool {
 	return lost || st.inWindowLocked(loc)
 }
 
-// indexTargets is the number of targets from which one walk of the ledger and
-// the windows, indexed by location, costs less than a linear scan per target.
-const indexTargets = 8
+// indexTargets is the number of targets from which check indexes the ledger
+// and the windows by location in one walk. The index wins only for many
+// targets spread over the ledger: a scan per target finds a recent entry at
+// once, and building the index costs a walk of the whole ledger. A few
+// targets, or targets among the newest entries, scan faster.
+const indexTargets = 64
 
 // ledgerIndex answers pending and inWindowLocked for many locations from one
 // walk of the stream's ledger and windows, taken under mu and valid only while
