@@ -2,11 +2,14 @@ package metadata
 
 import (
 	"context"
+	"errors"
+	"sync/atomic"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/codec"
 )
 
 // contentFixOpener opens the content fixture over one backend, its store
@@ -69,6 +72,100 @@ func TestCoveringLocationNoChunkFree(t *testing.T) {
 	}
 	if reads := c.TakeReads(); reads != 0 {
 		t.Errorf("locate over spans naming no chunk: %d reads, want 0", reads)
+	}
+}
+
+func TestCoveringLocationTwoBlocks(t *testing.T) {
+	for _, b := range locationBackends {
+		t.Run(b.name, func(t *testing.T) { testCoveringLocationTwoBlocks(t, b.open) })
+	}
+}
+
+// A lookup over chunks of two blocks reads both chunk records in one call and
+// both block records in one more, as a lookup over one block does.
+func testCoveringLocationTwoBlocks(t *testing.T, open contentFixOpener) {
+	var c *kv.Counting
+	f := open(t, countingWrap(&c))
+	const fileSize = 3 * mib // a chunk of each block, then an uncarved tail
+	file := f.file(fileSize)
+	a, b := chunk(1), chunk(2)
+	nameA, _ := f.commit(file, carry(a), ref(0, mib, a, 1, 1))
+	nameB, _ := f.commit(file, carry(b), ref(mib, mib, b, 1, 1))
+
+	c.Take()
+	c.TakeReads()
+	f.spans(file, 2*mib, mib)
+	base, baseReads := c.Take(), c.TakeReads()
+	spans := f.spans(file, 0, 2*mib)
+	got, reads := c.Take(), c.TakeReads()
+
+	want := []entity.Location{
+		{Block: nameA, Position: 0, Length: mib, BlockSize: 4 * mib}, // tryCommit's size
+		{Block: nameB, Position: 0, Length: mib, BlockSize: 4 * mib},
+	}
+	if len(spans) != len(want) {
+		t.Fatalf("Covering(0, %d): %d spans %+v, want %d", 2*mib, len(spans), spans, len(want))
+	}
+	for i, s := range spans {
+		if s.Loc != want[i] {
+			t.Errorf("Covering(0, %d): span %d Loc = %+v, want %+v", 2*mib, i, s.Loc, want[i])
+		}
+	}
+	const chunkRecords, blockRecords = 2, 2
+	if wantGets := base.Gets + namespaceRecords + chunkRecords + blockRecords; got.Gets != wantGets || reads != baseReads+joinReads {
+		t.Errorf("Covering(0, %d) join over two blocks: %d gets in %d reads, want %d gets in %d reads",
+			2*mib, got.Gets, reads, wantGets, baseReads+joinReads)
+	}
+}
+
+// A lookup reads its spans and their locations in one transaction, so a
+// reader comparing two answers never sees a chunk moved between two reads.
+func TestCoveringLocationOneView(t *testing.T) {
+	var v *viewCounting
+	f := newContentFix(t, func(db kv.KV) kv.KV { v = &viewCounting{KV: db}; return v })
+	file, a := f.file(mib), chunk(1)
+	f.commit(file, carry(a), ref(0, mib, a, 1, 1))
+	v.views.Store(0)
+	if s := f.spans(file, 0, mib); len(s) != 1 || s[0].Loc.Length != mib {
+		t.Fatalf("Covering(0, %d) = %+v, want one span with its chunk's location", mib, s)
+	}
+	if n := v.views.Load(); n != 1 {
+		t.Errorf("Covering(0, %d) with locations: %d transactions, want 1", mib, n)
+	}
+}
+
+// viewCounting passes every call through to its store and counts the Views.
+type viewCounting struct {
+	kv.KV
+	views atomic.Int64
+}
+
+func (v *viewCounting) View(ctx context.Context, fn func(kv.Reader) error) error {
+	v.views.Add(1)
+	return v.KV.View(ctx, fn)
+}
+
+// A chunk or block record that does not decode fails the lookup: the span
+// never reads as if its chunk were gone.
+func TestCoveringRefusesACorruptLocation(t *testing.T) {
+	for _, c := range []string{"chunk", "block"} {
+		t.Run(c, func(t *testing.T) {
+			f := newContentFix(t, nil)
+			file, a := f.file(mib), chunk(1)
+			name, _ := f.commit(file, carry(a), ref(0, mib, a, 1, 1))
+			key := chunkKey(f.ns, a)
+			if c == "block" {
+				key = blockKey(f.ns, name)
+			}
+			rows(t, f.s, key, []byte{1, 0}) // cut inside the first fields
+			var err error
+			for _, e := range f.s.Content().Covering(context.Background(), f.share, file, 0, mib) {
+				err = e
+			}
+			if !errors.Is(err, codec.ErrTruncated) {
+				t.Errorf("Covering over a truncated %s record: error %v, want %v", c, err, codec.ErrTruncated)
+			}
+		})
 	}
 }
 
