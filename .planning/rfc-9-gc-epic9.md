@@ -89,7 +89,7 @@ internal/gc/gctest/           T9.2        Keys.Remove wiring over keystest
 ### T9.5 Provider.RemoveAll and the drain token
 **Subtask T9.5 estimate: 3 man-days.**
 - **Track:** C. **Depends on:** T9.1; S3. **Covers:** R7, R9–R11.
-- **Deliverables:** `Provider.RemoveAll` token check, tracked all-or-none removal and key-record delete, and the view's real-store half over S3's `NS‖ns‖drain` mark in the tracked-read transaction (folder censuses and retained-export lists injected, since no epic defines the `NS‖ns‖bk`/`NS‖ns‖backup` records; RFC 5 §5.3; RFC 9 §7.6; D4); consumed by E5/E10. **Acceptance criteria:** R7, R9–R11; no-op without mark; census/export view reads tracked. **Tests:** RFC 9 §11.1 drain-token unit half, RFC 5 §8.2 §5.3 drain row, T13 `RemoveAll` retry, no-mark no-op, real-store drain mark and tracked-read tests with injected folder-census/retained-export state, `-race`. **Rules:** §2.
+- **Deliverables:** `Provider.RemoveAll` token check, tracked all-or-none removal and key-record delete, and the view's real-store half over S3's `NS‖ns‖drain` mark in the tracked-read transaction (folder censuses and retained-export lists injected, since no epic defines the `NS‖ns‖bk`/`NS‖ns‖backup` records; RFC 5 §5.3; RFC 9 §7.6; D4); consumed by E5/E10. **Acceptance criteria:** R7, R9–R11; no-op without mark; census/export view reads tracked. **Tests:** RFC 9 §11.1 drain-token unit half, RFC 5 §8.2 §5.3 drain row, T13 `RemoveAll` retry, no-mark no-op, T9.1's view contract against the real-store half, real-store drain mark and tracked-read tests with injected folder-census/retained-export state, `-race`. **Rules:** §2.
 ## 7. Order of work
 ```mermaid
 flowchart TD

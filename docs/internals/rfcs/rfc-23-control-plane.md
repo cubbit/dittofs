@@ -981,7 +981,7 @@ its own, the first two below:
   names for one service are not judged): two stores never share a namespace
   ([RFC 4 §4.2](rfc-4-remote-tier.md#4.2%20Names%20in%2C%20locations%20kept%20inside)) and share a bucket only under different prefixes
   ([RFC 4 C.2](rfc-4-remote-tier.md#C.2%20Layout%20in%20the%20bucket)). Only the create is judged: namespaces created before the rule
-  may overlap, and a deleted namespace keeps its record and prefix taken until RFC 9 §7.6's drain deletes them (`Forget` for a namespace this installation does not hold, step 3 for a held one; [RFC 9 §7.6](rfc-9-gc.md#7.6%20A%20namespace%20no%20share%20names%20is%20drained));
+  may overlap, and a deleted namespace keeps its record and prefix taken until RFC 9 §7.6's drain deletes them (`Forget` for pending, foreign or copy, step 3 for a held one, unread waiting on `Claim`; [RFC 9 §7.6](rfc-9-gc.md#7.6%20A%20namespace%20no%20share%20names%20is%20drained));
 
 - a bound field is refused `409` `bound_setting` while content exists, naming the
   field ([RFC 13 §5.1](rfc-13-configuration.md#5.1%20A%20bound%20setting%20refuses%20change));
@@ -998,7 +998,7 @@ its own, the first two below:
   runs the gate in its own transaction, refusing `409 namespace_in_use`, naming
   what still holds it, when the gate does not pass; an existing `NS‖ns‖drain`
   is left unchanged and the call succeeds — after which GC drains it — collecting
-  a held namespace, forgetting any other ([RFC 9 §7.6](rfc-9-gc.md#7.6%20A%20namespace%20no%20share%20names%20is%20drained)) — and the
+  a held namespace, forgetting pending, foreign or copy, unread waiting on `Claim` ([RFC 9 §7.6](rfc-9-gc.md#7.6%20A%20namespace%20no%20share%20names%20is%20drained)) — and the
   namespace's status shows the drain. Its namespace-scope settings stay while it
   drains and are removed in the drain's last transaction. A pre-claim v1.0 namespace — one
   with no `NS‖ns‖claim` record — is not upgraded: the node refuses start before

@@ -128,3 +128,4 @@ A suggestion only: one pull request per subtask works as well.
 ## 9. Open points
 - RFC 8 offload plan epics 15/19 (`encodings`, `Census` view) are in progress; T4.3's census delta and tests wait on them.
 - RFC 9 §4.4 bucket constants are unmeasured until RFC 9 §11.6; D4 markers name the trigger.
+- A share removed while its failed rebuild's `reverse` reason is set leaves the namespace held; tracked in the plan's §6.1 deferral ledger row "Clearing a removed share's `reverse` hold reason when its rebuild failed before removal".

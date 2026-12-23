@@ -1751,7 +1751,13 @@ completes. Block metadata's reverse rebuild sets the hold's `reverse` reason for
 share in its first transaction — one reason per share, so a rebuild finishing
 while another share's still runs leaves that share's hold — and clears its
 share's reason in its last. A resumed rebuild finds it set, and RFC 23's operation
-runner resumes it, so no crash leaves the hold set for good. The rebuild writes every missing key from a walk of the share's refs and
+runner resumes it, so no crash leaves the hold set for good.
+
+> ponytail: a share removed while its failed rebuild's `reverse` reason is
+> still set leaves the namespace held, since share removal clears no reason.
+> Clear that share's reason in the removal transaction when this blocks deletes.
+
+The rebuild writes every missing key from a walk of the share's refs and
 history before deleting any key without a ref, and each batch guards the refs'
 file fences so a concurrent ref change serialises with it.
 
@@ -1997,6 +2003,10 @@ pre-claim v1.0 one ([RFC 23 §3.3](rfc-23-control-plane.md#3.3%20Stores%20and%20
 > condition reports a stuck drain. Cap it and add a condition when a stuck
 > drain is seen in practice.
 
+> ponytail: a copy accepted after `Forget` deleted its block records drains as
+> held with nothing left to retire, so its remote objects stay with no record.
+> Refuse `:accept-copy` while the drain mark exists when that is seen.
+
 > decision: a drain of a namespace this installation does not hold forgets it
 > rather than collecting it. A pending namespace put nothing but, at most, its
 > own claim; a foreign or copy namespace's objects belong to whichever
@@ -2054,9 +2064,10 @@ Then, for a held namespace:
    live writer, so this is the one abandonment [§5.4](#5.4%20Age%20is%20not%20the%20guard)'s rule allows besides
    supersession ([RFC 6 §7.6](rfc-6-block-metadata.md#7.6%20Put%20intents)), and the abandonment's
    deleter still holds the claim, which step 3 deletes only after.
-3. Before its deletes the drain reads the claim and stops without deleting
-   anything if it no longer answers held; otherwise
-   the other control objects are deleted through `DeleteControl`, then the
+3. Before its deletes the drain reads the claim. When it no longer answers
+   held, the drain stops and the node routes the answer at once: pending,
+   foreign or copy goes to `Forget`, and unread waits and retries `Claim`.
+   Otherwise the other control objects are deleted through `DeleteControl`, then the
    remote claim, then every remaining content record (`B‖ns`, `C‖ns`, `CR‖ns`,
    `I‖ns`, `BR`/`BD`/`BC`) and every `NS‖ns` record except `NS‖ns‖info`, its
    `NSR` key, its `NS‖ns‖claim` record and the drain mark; each transaction

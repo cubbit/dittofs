@@ -1281,8 +1281,9 @@ finds the last shard done. One transaction over 10⁵ per-child shards would rea
    writes the drain mark in step 6's last transaction; `DeleteNamespace` runs
    the same check in its own transaction. The drain then runs
    RFC 9 §7.6 as written there: steps 1–3 for a namespace this installation
-   holds, and `Forget` for any other by the node that wrote the mark (on
-   restart, any node finding the mark).
+   holds, and `Forget` for pending, foreign or copy (an unread one waits and
+   retries `Claim`) by the node that wrote the mark (on restart, any node
+   finding the mark).
 
 > decision: removal frees the name at once and the space later. A client sees the share
 > gone at the first commit. The bytes stay in the bucket until GC has deleted
