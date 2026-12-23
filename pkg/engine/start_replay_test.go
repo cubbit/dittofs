@@ -1086,6 +1086,8 @@ func (r *rig) corrupt(t *testing.T, f entity.FileID, sub byte) (repair func()) {
 			t.Error(err)
 		}
 	}
+	// The store's check at the test's end decodes the records, so the record
+	// never outlives the test.
 	t.Cleanup(repair)
 	return repair
 }
@@ -1102,18 +1104,17 @@ func TestStartFailsOnACloneDestinationWhoseRecordDoesNotDecode(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.corrupt(t, f, keys.FH)
-	r.e.SetCloneMarkerHook(func(entity.ShareID, entity.FileID, journal.CloneSpec, journal.Version) {})
 	r.atRestart()
 
 	err := r.start(t)
-	if err == nil || !strings.Contains(err.Error(), f.String()) {
-		t.Fatalf("Start = %v, want a failure naming file %v", err, f)
+	if !errors.Is(err, engine.ErrCorruptCloneDst) || !merrs.FileRecordUndecodable(err) || !strings.Contains(err.Error(), f.String()) {
+		t.Fatalf("Start = %v, want ErrCorruptCloneDst over the undecodable record, naming file %v", err, f)
 	}
 }
 
-// replayRetry is the interval at which the engine runs step 3 again for a
-// file its start skipped.
-const replayRetry = time.Minute
+// retryFailedMessage is what the retry of a held file logs when its step 3
+// fails.
+const retryFailedMessage = "step 3 of a file the start skipped failed, retried later"
 
 // A file with a write to replay whose hole or overwrite record does not
 // decode fails each commit of its existence, which wedges that file alone.
@@ -1159,12 +1160,23 @@ func TestStartHoldsAFileWhoseRecordDoesNotDecode(t *testing.T) {
 				t.Errorf("applied of the held file = %v, want below %v", a, jver(vBad))
 			}
 
+			eventually(t, "the retry of the held file fails while its record is corrupt", func() bool {
+				if slices.ContainsFunc(r.logs.records(), func(rec slog.Record) bool { return rec.Message == retryFailedMessage }) {
+					return true
+				}
+				r.clock.Advance(engine.UnreadableRetry)
+				return false
+			})
+			if n, err := r.e.Read(t.Context(), r.one.ID, bad, 0, dst); !errors.Is(err, vfserr.ErrIO) || n != 0 {
+				t.Errorf("read of the held file after a failed retry: got n=%d err=%v, want 0 bytes and ErrIO", n, err)
+			}
+
 			repair()
 			eventually(t, "the retry applies the held file's write once its record is repaired", func() bool {
 				if r.applied(t, bad) == jver(vBad) {
 					return true
 				}
-				r.clock.Advance(replayRetry)
+				r.clock.Advance(engine.UnreadableRetry)
 				return false
 			})
 			if _, err := r.e.Read(t.Context(), r.one.ID, bad, 0, dst); err != nil {

@@ -31,14 +31,16 @@ import (
 // failing Since.
 //
 // decision: a file whose step 3 a store call refuses because one of the
-// file's own records does not decode is skipped and held the same way: the
-// refusal names that file alone and repeats until the record is repaired, as
-// it wedges only that file while serving, so it does not fail Start. The
-// retry runs step 3 for it again, failing until the record is repaired. Each
-// call that can answer it comes before anything of the file is posted, so
-// nothing is left half-built. A file whose backlog holds a clone marker is
-// the exception and fails Start (replayFile). Overturned by RFC 8 making a
-// corrupt record fail the start.
+// file's own hole, overwrite or ref records does not decode is skipped and
+// held the same way: the refusal names that file alone and repeats until the
+// record is repaired, and while serving it wedges only that file, so it does
+// not fail Start. This departs from RFC 8 §2.5 steps 3 and 8, which exempt
+// only an unread file. What step 3 committed and settled before the refusal
+// stays so, and the retry resumes from the applied version, failing until the
+// record is repaired; nothing of the file is posted before the refusal. A
+// removal record that does not decode still fails Start at step 4, which
+// lists it, and a file whose backlog holds a clone marker fails Start
+// (replayFile). Overturned by RFC 8 keeping a corrupt record a start failure.
 //
 // ponytail: start time grows linearly with the files a journal holds, one
 // file after another, each costing a read of its applied version and a walk of
@@ -82,9 +84,9 @@ func (e *Engine) replay(ctx context.Context, o *opened) error {
 	return nil
 }
 
-// errCorruptCloneDst is a file whose backlog holds a clone marker failing its
-// step 3 on a store record of its own that does not decode.
-var errCorruptCloneDst = errors.New("a clone destination's store record does not decode")
+// errCorruptCloneDst is the step 3 of a file whose backlog holds a clone
+// marker failing on a store record that does not decode.
+var errCorruptCloneDst = errors.New("a file with a clone marker failed on a store record that does not decode")
 
 // errCloneInBacklog is the re-run of a skipped file finding a clone marker in
 // its backlog, which only a start applies.
@@ -127,6 +129,10 @@ func (e *Engine) replayFile(
 		})
 	}
 
+	clone := slices.ContainsFunc(changes, func(c journal.Change) bool {
+		return c.Kind == journal.ChangeCloneTarget
+	})
+
 	// decision: the re-run of a skipped file applies nothing of a backlog that
 	// holds a clone marker: the rebuild of a clone is a start step, which
 	// assumes nothing is served, no write is admitted and no clone is
@@ -137,9 +143,7 @@ func (e *Engine) replayFile(
 	// start, which rebuilds the clone before serving and applies the backlog.
 	// Overturned by an in-process rebuild that has the start's table and keeps
 	// the writes taken while held on top.
-	if below != (journal.Version{}) && slices.ContainsFunc(changes, func(c journal.Change) bool {
-		return c.Kind == journal.ChangeCloneTarget
-	}) {
+	if below != (journal.Version{}) && clone {
 		return fmt.Errorf("engine: file %v holds a clone marker in its backlog, applied by the next start: %w", f, errCloneInBacklog)
 	}
 
@@ -177,9 +181,7 @@ func (e *Engine) replayFile(
 	// other bytes into the destination with no error. Overturned by a start
 	// that registers the source of every clone marker it reads before the
 	// step can fail.
-	if merrs.FileRecordUndecodable(err) && slices.ContainsFunc(changes, func(c journal.Change) bool {
-		return c.Kind == journal.ChangeCloneTarget
-	}) {
+	if clone && merrs.FileRecordUndecodable(err) {
 		return fmt.Errorf("engine: start: file %v: %w: %w", f, errCorruptCloneDst, err)
 	}
 

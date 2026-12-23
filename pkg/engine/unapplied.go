@@ -26,7 +26,8 @@ type unappliedFile struct {
 	ceiling journal.Version
 }
 
-// unappliedSet is the files whose step 3 waits for their record to read. It
+// unappliedSet is the files whose step 3 waits for their record to read or
+// be repaired. It
 // is read on every Read and every group commit capture, so the empty case is
 // one atomic load. It outlives Close, which clears nothing: an engine is never
 // started again after Close, and the next process skips the files again from

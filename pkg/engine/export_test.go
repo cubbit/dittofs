@@ -20,6 +20,9 @@ import (
 // zero.
 const DefaultVersionBlock = defaultVersionBlock
 
+// UnreadableRetry is the interval of the retry of a file a start skipped.
+const UnreadableRetry = unreadableRetry
+
 // ErrNotStarted is the answer of a Bind while no journal is open.
 var ErrNotStarted = errNotStarted
 
@@ -27,6 +30,7 @@ var ErrNotStarted = errNotStarted
 var (
 	ErrUnbuilt         = errUnbuilt
 	ErrSourceNotServed = errSourceNotServed
+	ErrCorruptCloneDst = errCorruptCloneDst
 	ErrStarted         = errStarted
 	ErrJournalLost     = errJournalLost
 	ErrNotRecorded     = errNotRecorded

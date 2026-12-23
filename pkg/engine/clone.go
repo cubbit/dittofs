@@ -262,9 +262,9 @@ func (e *Engine) Clone(ctx context.Context, srcShare entity.ShareID, src entity.
 	// says a held file serves no read and commits no existence. Nothing rebuilds
 	// into a held destination today: a start cannot read the marker of an unread
 	// file, a file whose store record does not decode is held only when its
-	// backlog holds no marker, and the re-run refuses a backlog that holds one. The guard's
-	// exemption for a clone's own removal exists for the rebuild a later start
-	// makes. A copy rides Clone. Overturned by a clone that waits for the re-run
+	// backlog holds no marker, and the re-run refuses a backlog that holds
+	// one. The guard's exemption for a clone's own removal exists for the
+	// rebuild a later start makes. A copy rides Clone. Overturned by a clone that waits for the re-run
 	// instead of being refused.
 	if e.unapplied.has(unappliedKey{share: srcShare, file: src}) || e.unapplied.has(unappliedKey{share: dstShare, file: dst}) {
 		return &vfserr.Delay{Cause: vfserr.DelayCommit}
