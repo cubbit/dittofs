@@ -348,11 +348,12 @@ func benchBurstSettings(b *testing.B, bursts int) journal.Settings {
 // more write in flight beside the benchWriters of a burst, over one stream, so
 // that the appender's file shares the writers' stream wherever the journal
 // places it: one spare per write in flight and one for the stream's first roll.
-var benchAppenderSettings = journal.Settings{
-	Streams:       1,
-	SpareTarget:   benchWriters + 2,
-	IdleSealBytes: journaltest.SegmentCap,
-}
+var benchAppenderSettings = func() journal.Settings {
+	s := benchSettledSettings
+	s.Streams, s.SpareTarget = 1, benchWriters+2
+
+	return s
+}()
 
 // benchBase is a fresh directory under benchDirEnv, removed when the benchmark
 // ends; the benchmark skips when benchDirEnv is unset.
@@ -404,8 +405,9 @@ const benchSetupDeadline = 10 * time.Minute
 // spare pool writes nothing in the background, so the timer does not start
 // while the pool is still making and conditioning the spares the composition
 // asked for. It does not keep the pool idle after that: a timed write that
-// takes a spare can set it to work again. It logs how long the wait took, and
-// fails the benchmark when the pool did not settle in time.
+// takes a spare can set it to work again. B9 calls it again once its timer
+// stops, so its log shows such work still running. It logs how long the wait
+// took, and fails the benchmark when the pool did not settle in time.
 //
 // decision: composeBench does not settle the pool itself: a benchmark calls
 // settlePool after its last untimed write, which can take spares and set the
