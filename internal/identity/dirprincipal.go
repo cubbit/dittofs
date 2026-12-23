@@ -260,14 +260,6 @@ func (s *Server) dirPrincipal(ctx context.Context, st *State, a directory.Answer
 		if a.SID != nil && !inDomain(domain, a.SID) {
 			return entity.Principal{}, vfserr.ErrUnknownPrincipal
 		}
-		// The State's plan may not hold the domain yet: its apply's read is
-		// still running, or failed. Storing it first keeps the mint from
-		// allocating a number the formula would give.
-		if st.sssd() {
-			if err := s.storeDomainSID(ctx, st.dir, domain); err != nil {
-				return entity.Principal{}, err
-			}
-		}
 	}
 	entries := []directory.Answer{a}
 	groupsQueried := false
@@ -376,6 +368,19 @@ func (s *Server) mintDir(ctx context.Context, st *State, entries []directory.Ans
 	}
 	var remapped []remap
 	var past map[uint32]uint32 // the past-table RIDs the batch written stored
+	// The State's plan may not hold the domain yet: its apply's read is still
+	// running, or failed. Storing the SID first, the one the caller's closure
+	// was read under, keeps the mint from allocating a number the formula
+	// would give.
+	if st.sssd() && st.dir != nil && st.Directory.IsAD() {
+		domain, err := st.dir.domainSID(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := s.storeDomainSID(ctx, st.dir, domain); err != nil {
+			return nil, nil, err
+		}
+	}
 	ps = make([]entity.Principal, len(entries))
 	taken, short := 0, false // the records charged to the mint cap, and whether the batch was cut to fit
 	var at int64             // when they were charged
@@ -404,16 +409,19 @@ func (s *Server) mintDir(ctx context.Context, st *State, entries []directory.Ans
 			}
 			return false, fmt.Errorf("%w: %w", vfserr.ErrUnavailable, err)
 		}
-		planned := map[string]entity.Principal{} // by entry ID, each entry planned once
+		firstOf := map[string]int{} // the index each entry ID is planned at, each planned once
+		var pending []int           // the indexes of the entries this batch mints
+		var dups [][2]int           // an entry repeated, and the index it was planned at
 		for i, e := range entries {
-			if q, ok := planned[string(e.EntryID)]; ok {
-				ps[i] = q
+			if j, ok := firstOf[string(e.EntryID)]; ok {
+				dups = append(dups, [2]int{i, j})
 				continue
 			}
+			firstOf[string(e.EntryID)] = i
 			q, err := s.byDir(ctx, e.EntryID)
 			switch {
 			case err == nil:
-				ps[i], planned[string(e.EntryID)] = q, q
+				ps[i] = q
 				bound = append(bound, i)
 				continue
 			case !errors.Is(err, vfserr.ErrUnknownPrincipal):
@@ -428,14 +436,24 @@ func (s *Server) mintDir(ctx context.Context, st *State, entries []directory.Ans
 			case marked && i == 0 && first:
 				return entity.MintBatch{}, 0, vfserr.ErrUnknownPrincipal
 			case marked:
-				planned[string(e.EntryID)] = entity.Principal{}
 				continue
 			}
+			pending = append(pending, i)
+		}
+		// Every past-table key the batch records is in the plan before any
+		// entry is judged, so an entry's key that one of them puts in
+		// collision is judged so whichever comes first.
+		for _, i := range pending {
+			if _, _, pr := formulaNumber(judge, entries[i].SID); pr != (pastRID{}) {
+				judge.addPastKey(pr)
+			}
+		}
+		for _, i := range pending {
+			e := entries[i]
 			ids, alloc, why, from, pr, err := dirSpellings(e, judge, held)
 			if err != nil {
 				return entity.MintBatch{}, 0, err
 			}
-			judge.addPastKey(pr)
 			var np entity.Principal
 			if e.Group {
 				np = entity.NewGroup()
@@ -444,10 +462,13 @@ func (s *Server) mintDir(ctx context.Context, st *State, entries []directory.Ans
 				np = entity.NewUser()
 				b.Users = append(b.Users, entity.MintUser{User: entity.User{Principal: np, Name: e.Name, IDs: ids, Email: e.Mail}, Alloc: alloc})
 			}
-			ps[i], planned[string(e.EntryID)] = np, np
+			ps[i] = np
 			if why != "" || pr != (pastRID{}) {
 				remapped = append(remapped, remap{np, why, from, pr})
 			}
+		}
+		for _, d := range dups {
+			ps[d[0]] = ps[d[1]]
 		}
 		if n := len(b.Users) + len(b.Groups); ch != nil && n > 0 {
 			taken, at = s.mintCap.take(s.deps.Clock.Now(), n)
