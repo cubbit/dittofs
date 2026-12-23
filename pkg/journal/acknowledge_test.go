@@ -943,7 +943,7 @@ func TestAcknowledgeClearsAnUnreadUnmarksBitsOnlyAfterItsRecordIsDurable(t *test
 	if !offloaded() {
 		t.Fatalf("the open rebuilt no offloaded bit from the readable offloaded record")
 	}
-	p.writes.Store(true) // the next segment write, the unmark record's append, fails
+	p.writes.Store(true) // the next segment write fails: the next segment's header, so the unmark record is never appended
 	if _, err := j.Acknowledge(t.Context(), segmentTwo); err == nil {
 		t.Fatalf("the faulted acknowledgement answered nil, want its unmark record's append refused")
 	}

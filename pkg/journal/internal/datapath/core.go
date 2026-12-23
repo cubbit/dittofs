@@ -1581,6 +1581,17 @@ func (c *Core) retiredSegment(id core.SegmentID) {
 // own events through it, where the worker's real timer allows no clock.
 func (c *Core) AfterRetirementTick(fn func()) { c.retiring.AfterTick(fn) }
 
+// SetRetirementAfterClaim makes the retirement worker call fn right after
+// each claim of a candidate, holding the claim it took. It has no production
+// caller: a test holds a pass inside its claim while an acknowledgement meets
+// that claim.
+func (c *Core) SetRetirementAfterClaim(fn func(core.SegmentID)) { c.retiring.SetAfterClaim(fn) }
+
+// PromptRetirement offers seg to the retirement worker for its next pass. It
+// has no production caller beyond the tracker's own offers, which reach the
+// worker directly: a test offers a segment the tracker would not.
+func (c *Core) PromptRetirement(seg core.SegmentID) { c.retiring.Prompt(seg) }
+
 // HoldRetirements stops the core's retirement worker: offers that reach it
 // after drop, and nothing retires a segment in the background until the core
 // closes (Close stops the worker again, harmlessly).

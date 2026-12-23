@@ -1,6 +1,7 @@
 package reclaim
 
 import (
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -101,6 +102,59 @@ func TestWorkerUnreadRequeueReportsTheClaimRelease(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("the worker's unread requeue did not report the claim release")
+	}
+}
+
+// TestWorkerClassRefusalReleasesQuietly pins a refusal that must not wake an
+// acknowledgement parked on the claim: a candidate whose identity class is in
+// flight under another segment is requeued with its claim released
+// unreported, for the acknowledgement makes no class check and would unlink
+// past the one the worker refused on.
+func TestWorkerClassRefusalReleasesQuietly(t *testing.T) {
+	f := newRetireFixture(t)
+	w := NewWorker(f.set, f.tr, nil, f.retirer)
+	w.tickEvery = 10 * time.Millisecond
+	t.Cleanup(w.Stop)
+	// One identity in two placements, so neither segment is held, and the
+	// mate's flight holds the class.
+	src, mate := f.sealed(t), f.sealed(t)
+	f.tr.Register(oneRec(src))
+	f.tr.Register(oneRec(mate))
+	if refused := f.tr.markClassesInFlight(mate); refused {
+		t.Fatalf("the mate's class mark was refused, want it taken")
+	}
+	released := make(chan core.SegmentID, 1)
+	f.set.OnClaimRelease(func(id core.SegmentID) {
+		if id != src {
+			return
+		}
+		select {
+		case released <- id:
+		default:
+		}
+	})
+	// The second claim of the source comes after the first pass released
+	// its claim, on the worker's one goroutine.
+	second := make(chan struct{})
+	var claims atomic.Int32
+	w.afterClaim = func(id core.SegmentID) {
+		if id == src && claims.Add(1) == 2 {
+			close(second)
+		}
+	}
+
+	w.Start()
+	w.Emptied(src, at64(src))
+
+	select {
+	case <-second:
+	case <-time.After(2 * time.Second): // a backstop bound
+		t.Fatal("the worker never passed over the class-refused source twice")
+	}
+	select {
+	case <-released:
+		t.Fatalf("the worker's class refusal of segment %d reported its claim release, want it quiet", src)
+	default:
 	}
 }
 

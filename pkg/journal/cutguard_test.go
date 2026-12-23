@@ -484,8 +484,7 @@ func TestAcknowledgeNamesAWaitingSourceBeforeItsWaitIsCancelled(t *testing.T) {
 // abandoned unit leaves the piece there for the cut's own drop. An offloaded
 // bit that changes while the cut waits — an Unmark of a piece offloaded
 // before, or a MarkOffloaded of a dirty one — is read once, by the cut: the
-// piece is listed in the one list its counter names, never in both, and a
-// loss is never reported only as repairable.
+// piece is listed in the one list its counter names, never in both.
 func TestAcknowledgeCountsADropWhoseRepackUnitAbandons(t *testing.T) {
 	const (
 		none = iota

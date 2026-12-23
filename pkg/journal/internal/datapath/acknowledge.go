@@ -211,6 +211,11 @@ func (a *ackRun) result() core.AckResult {
 	for _, d := range a.dropped {
 		// Lost wins: a byte one read saw offloaded and another did not is
 		// reported as the loss, never only as a repair the next read makes.
+		//
+		// ponytail: each repairable extent subtracts the file's whole lost
+		// list, quadratic when the two lists alternate (about 2 s at 100,000
+		// extents). Walk the two sorted lists together once a file's drop
+		// list can grow that long.
 		d.Extents = coalesce(d.Extents)
 		var repairable []core.Extent
 		for _, e := range coalesce(d.Repairable) {
@@ -616,17 +621,31 @@ func extentOverlaps(a, b core.Extent) bool {
 // without one (which looks again, the segment having become retirable or
 // held), on the core's close, on the journal turning read-only or on the
 // caller's context, never on a timer. A hand-over signals nothing: that
-// retirement is still to come. The worker's requeue signals as a release,
-// for its next pass may wait on what only this call ends — a record left
-// unread, or a frozen tail whose record no sync reaches — and the call then
-// looks again and retires the segment itself. A read-only journal retries
+// retirement is still to come. The worker's requeue signals as a release
+// only on the two refusals whose next pass may wait on what only this call
+// ends — a record left unread, or a frozen tail whose record no sync reaches
+// — and the call then looks again and retires the segment itself, past its
+// own wait for the pending records, which covers the frozen tail. The
+// worker's other refusals stay silent, for this call checks none of them: an
+// offered location not yet durable, an ended segment's open window or
+// reclaim block, the prompt-only tick and an identity class already in
+// flight; each ends with a later pass of the worker's own, whose retirement
+// answers the call. A read-only journal retries
 // nothing, so the switch ends the wait whoever holds the claim. The ceiling
 // is a retirement already past its read-only check, which unlinks after the
 // call answered: the operation stays running and its resume finds the
 // segment gone (ErrNotInSet answers nil).
 // Overturned by a retirer that signals every refusal it or its worker gives,
 // which would let the call answer the refusal at once.
+//
+// decision: the call takes no in-flight class mark before it unlinks, which
+// the worker and the pass both take, so a record standing in this segment and
+// a class-mate whose retirement is in flight can lose both placements. The
+// ceiling is that race, an acknowledgement beside a class-mate's retirement.
+// Overturned by the call taking the marks and waiting out a refusal, as the
+// pass does.
 func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
+	settled := false
 	for steps := 0; steps < ackRetireSteps; {
 		gone := c.ackWaits.wait(seg)
 		st, err := c.set.State(seg)
@@ -658,6 +677,23 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 				return err
 			}
 			if _, err := c.Repack(ctx, c.set.Cap(), reclaim.Scope{Segments: []core.SegmentID{seg}}); err != nil {
+				return err
+			}
+			continue
+		}
+		if !settled {
+			// A segment is unlinked only once the records that may describe
+			// its removal are durable (RFC 1 §3.5): a release or loss record
+			// still unsynced would let a crash bring back what the segment's
+			// records superseded. The records pending now are waited on once,
+			// as the retirement worker freezes its pending tail once: the
+			// segment is sealed or ended, so a record appended later cannot
+			// touch its content. A record that can never land, lost to a
+			// failed window, ends its own wait, as it leaves the worker's
+			// tail. The state may change while the call waits: it looks again.
+			settled = true
+			c.ackWaits.cancel(seg, gone)
+			if err := c.dur.WaitSettled(ctx, c.dur.Pending()); err != nil {
 				return err
 			}
 			continue

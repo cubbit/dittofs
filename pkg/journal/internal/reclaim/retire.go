@@ -98,8 +98,8 @@ type Worker struct {
 	stopped   bool
 	tickEvery time.Duration // the re-offer and scan rhythm; a test shortens it
 
-	// afterClaim runs right after the worker's claim of a candidate,
-	// whatever the claim answered; set only from tests, before Start.
+	// afterClaim, under mu, runs right after the worker's claim of a
+	// candidate, whatever the claim answered; set only from tests.
 	afterClaim func(core.SegmentID)
 
 	// beforeGate runs on a candidate's pass between the durability gates
@@ -219,6 +219,19 @@ func (w *Worker) SetUnread(f func(core.SegmentID) bool) {
 func (w *Worker) AfterTick(fn func()) {
 	w.mu.Lock()
 	w.afterTick = fn
+	w.mu.Unlock()
+}
+
+// SetAfterClaim makes the worker call fn right after each claim of a
+// candidate, whatever the claim answered, on the worker's goroutine and
+// holding the claim it took.
+//
+// decision: the only callers are tests, which reach the worker through the
+// core to hold a pass inside its claim while another path meets that claim.
+// Withdrawn with those tests.
+func (w *Worker) SetAfterClaim(fn func(core.SegmentID)) {
+	w.mu.Lock()
+	w.afterClaim = fn
 	w.mu.Unlock()
 }
 
@@ -401,8 +414,11 @@ func (w *Worker) pass() {
 // claim and hands the segment to the executor.
 func (w *Worker) handle(id core.SegmentID, locs []segment.Location, first time.Time) {
 	claimed := w.segs.Claim(id)
-	if w.afterClaim != nil {
-		w.afterClaim(id)
+	w.mu.Lock()
+	afterClaim := w.afterClaim
+	w.mu.Unlock()
+	if afterClaim != nil {
+		afterClaim(id)
 	}
 	if !claimed {
 		w.drop(id)
@@ -428,7 +444,7 @@ func (w *Worker) handle(id core.SegmentID, locs []segment.Location, first time.T
 	// and the unlink is a race the unread set's own clear resolves, and
 	// the next offer takes the segment then.
 	if w.unread != nil && w.unread(id) {
-		w.requeue(id)
+		w.requeueWaking(id)
 		return
 	}
 
@@ -538,7 +554,7 @@ func (w *Worker) handle(id core.SegmentID, locs []segment.Location, first time.T
 			w.mu.Unlock()
 		}
 		if len(kept) != 0 {
-			w.requeue(id)
+			w.requeueWaking(id)
 			return
 		}
 	}
@@ -660,13 +676,34 @@ func (w *Worker) drop(id core.SegmentID) {
 // requeue lets a refused candidate's claim go and puts the candidate back
 // for the next pass, keeping its recorded locations, its frozen pending tail
 // and its first offer; the entry above it stays until something hands it over
-// or drops it. The release is reported, as a drop's is: an acknowledgement
-// parked on the claim looks again and may retire the segment itself, for the
-// pass that would hand it over may not come — a frozen tail whose record no
-// sync reaches, or a record that stays unread until that acknowledgement
-// retires its segment.
+// or drops it. The release is not reported: an acknowledgement parked on the
+// claim keeps waiting for the retirement a later pass hands over, for it
+// checks none of what this refusal was over.
 func (w *Worker) requeue(id core.SegmentID) {
+	w.segs.Release(id)
+	w.enqueue(id)
+}
+
+// requeueWaking is requeue with the release reported, as a drop's is: an
+// acknowledgement parked on the claim looks again and may retire the segment
+// itself, for the pass that would hand it over may not come — a frozen tail
+// whose record no sync reaches, or a record that stays unread until that
+// acknowledgement retires its segment.
+//
+// decision: only the unread and the frozen-tail refusals wake, the two the
+// acknowledgement answers for itself: it retires the unread records it
+// acknowledged, and waits for every record pending when it looks, a superset
+// of the tail, before it unlinks. Waking it on any other refusal would let it
+// unlink past a check it does not make. Overturned by an acknowledgement that
+// makes the worker's every check, which could then be woken on all of them.
+func (w *Worker) requeueWaking(id core.SegmentID) {
 	w.segs.ReleaseAbandoned(id)
+	w.enqueue(id)
+}
+
+// enqueue puts a requeued candidate back in the pass order, if its entry
+// still stands.
+func (w *Worker) enqueue(id core.SegmentID) {
 	w.mu.Lock()
 	if _, ok := w.entries[id]; ok {
 		w.order = append(w.order, id)

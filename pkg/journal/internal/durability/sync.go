@@ -1829,6 +1829,11 @@ type work struct {
 	// newest queued job. nil when the call owed none.
 	owed     owedCorrupt
 	failLost bool
+	// skipLost ends the wait on a target a failed window settled as lost,
+	// which can never become durable: the wait a retirement takes over the
+	// records pending when it looked, which asks only that none of them can
+	// still land.
+	skipLost bool
 }
 
 // pending reports whether the record at loc is in a pending window, or still in
@@ -2213,6 +2218,29 @@ func (d *Durability) WaitDurableAt(at segment.Location) (segment.Location, error
 	return final, err
 }
 
+// WaitSettled waits until no record at locs can still land: each is durable,
+// or a failed window settled it as lost. It leads a sync as WaitDurable does,
+// so a record nothing else syncs is not waited on for ever. A record the
+// read-only journal undid answers its refusal; ctx and the layer's stop end
+// the wait early.
+func (d *Durability) WaitSettled(ctx context.Context, locs []segment.Location) error {
+	var ws []work
+	for _, st := range d.snapshot() {
+		var ts []target
+		st.mu.Lock()
+		for _, at := range locs {
+			if st.pending(st.followLocked(at)) {
+				ts = append(ts, target{loc: at})
+			}
+		}
+		st.mu.Unlock()
+		if len(ts) > 0 {
+			ws = append(ws, work{st: st, targets: ts, skipLost: true})
+		}
+	}
+	return d.await(ctx, ws, nil, false)
+}
+
 // WaitCopy waits for one repack copy's place to become durable, as WaitDurable
 // does, except on a failed window: the window's resolution re-appends a
 // content record too — to a place a pass that waits for it cannot name, for
@@ -2431,7 +2459,7 @@ func (d *Durability) await(ctx context.Context, ws []work, ids []core.FileID, fa
 		wait := d.changes()
 		pending, failing := false, false
 		for _, w := range ws {
-			p, f, found, err := w.st.check(ids, w.targets, w.cands, failFast, w.failLost, w.owed)
+			p, f, found, err := w.st.check(ids, w.targets, w.cands, failFast, w.failLost, w.skipLost, w.owed)
 			if found != nil {
 				// Every stream owes the call its marks, and a mark left on one
 				// stream would be told to the file's next Sync again: the rest
@@ -2604,7 +2632,7 @@ func (st *stream) undoingLocked(ids []core.FileID) bool {
 // debt is the call's corrupt-debt snapshot, taken beside its targets: the
 // per-file seqs of the corrupt jobs a read queued before the call, which
 // the wait parks until each has appended and synced the loss record it owes.
-func (st *stream) check(ids []core.FileID, targets []target, cs []cand, failFast, failLost bool, debt owedCorrupt) (pending, failing bool, found *owedFailure, err error) {
+func (st *stream) check(ids []core.FileID, targets []target, cs []cand, failFast, failLost, skipLost bool, debt owedCorrupt) (pending, failing bool, found *owedFailure, err error) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	st.resolveCandsLocked(cs)
@@ -2675,6 +2703,11 @@ func (st *stream) check(ids []core.FileID, targets []target, cs []cand, failFast
 				// wait's whole concern, it is dead, and the mark settle set
 				// answers the file's callers.
 				return false, false, owed, l.err
+			}
+			if skipLost {
+				// Lost is settled: the record never lands, so nothing of it
+				// is left to wait for.
+				continue
 			}
 			if !failFast {
 				// A durability wait on a failed record ends with the
