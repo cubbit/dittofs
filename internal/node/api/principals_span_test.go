@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"bytes"
 	"fmt"
 	"net/http"
 	"slices"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/cubbit/dittofs/internal/identity"
 	"github.com/cubbit/dittofs/internal/node/api"
+	"github.com/cubbit/dittofs/pkg/auth/sid"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/settings"
@@ -339,5 +341,73 @@ func TestDefaultIDRangeLocal(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The directory principal RFC 18 §4.7's guard row edits: RID 1107 of
+// S-1-5-21-123-456-789, whose formula ID under SSSD's defaults is 1842601107.
+const (
+	guardDomain  = "S-1-5-21-123-456-789"
+	guardFormula = 1_842_601_107
+	guardOther   = 1_842_601_108 // RID 1108's formula ID
+	guardAttr    = 10030         // a uidNumber kept from attributes
+)
+
+// dirUserRecord stores a directory principal named name holding RID 1107 of
+// guardDomain and uid, as a mint leaves it.
+func (s *served) dirUserRecord(t *testing.T, name string, uid uint32) entity.User {
+	t.Helper()
+	d, err := sid.ParseSIDString(guardDomain + "-1107")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b bytes.Buffer
+	sid.EncodeSID(&b, d)
+	u := entity.User{Principal: entity.NewUser(), Name: name, IDs: entity.ProtocolIDs{
+		{Scheme: entity.SchemeDir, Value: name},
+		{Scheme: entity.SchemeSID, Value: b.String()},
+		{Scheme: entity.SchemeUID, Value: fmt.Sprint(uid)},
+	}}
+	if u.Generation, err = s.store.PutUser(t.Context(), u, 0, entity.Alloc{}); err != nil {
+		t.Fatalf("store directory principal %s: %v", name, err)
+	}
+	return u
+}
+
+// RFC 18 §10's "ID source settings", its directory bullet: under sssd, with
+// the directory's domain SID stored, an edit moving a directory principal's
+// uid to another RID's formula ID or to a number outside the span and
+// identity.id_range is refused 400 under spec.uid; to its own formula ID or
+// into identity.id_range it is accepted, and so is an edit keeping a number
+// it already holds. Catches the guard skipped for a directory principal, and
+// a kept number refused.
+func TestDirectoryPrincipalNumberGuard(t *testing.T) {
+	s := serve(t, as(entity.RoleOperator, false))
+	s.sssd(t)
+	if err := s.store.Write(t.Context(), entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
+		return tx.SetIDMapDomainSID(guardDomain)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	u := s.dirUserRecord(t, "dir1107", guardAttr)
+	id := u.Principal.ID.String()
+	patch := func(uid uint32) reply {
+		t.Helper()
+		rec, _ := s.userRecord(t, id)
+		return s.do(t, http.MethodPatch, "/api/v1/users/"+id, fmt.Sprintf(`{"spec":{"uid":%d}}`, uid), "If-Match", etag(rec.Generation))
+	}
+	if r := patch(guardAttr); r.status != http.StatusOK {
+		t.Errorf("an edit keeping uid %d it holds: %d, want 200", guardAttr, r.status)
+	}
+	for _, n := range []uint32{guardOther, guardAttr + 1} {
+		r := patch(n)
+		if p := r.problem(t); r.status != http.StatusBadRequest || p.Field != "spec.uid" || !strings.Contains(p.Detail, fmt.Sprint(n)) {
+			t.Errorf("an edit to uid %d: answered %d field %q detail %q, want 400 under spec.uid naming %d", n, r.status, p.Field, p.Detail, n)
+		}
+	}
+	for _, n := range []uint32{guardFormula, pastSpan} {
+		if r := patch(n); r.status != http.StatusOK {
+			t.Errorf("an edit to uid %d: %d %s, want 200", n, r.status, r.body)
+		}
 	}
 }

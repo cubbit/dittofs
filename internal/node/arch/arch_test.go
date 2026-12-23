@@ -857,7 +857,9 @@ func TestImportRules(t *testing.T) {
 // behind an interface the API declares, the names onlyNames admits of
 // identity's package, the material provider's contract, of which onlyNames
 // admits only the error values, which the problem table answers by name, and
-// the SID's encoding, which the domain's routes store, apart from identity's
+// the SID's encoding, which the domain's routes store, the sssd formula,
+// a pure computation the principal writes check a directory principal's
+// number against, apart from identity's
 // server, also handed in behind interfaces the
 // API declares; nodetest, which imports Badger, is not allowed. Everything
 // else it reaches through an interface it declares or a value the node hands
@@ -867,7 +869,7 @@ func componentAllowed(rel string) bool {
 	switch rel {
 	case "pkg/health", "pkg/metrics", "pkg/metadata/entity", "pkg/node/apiv1",
 		"pkg/metadata/errors", "pkg/metadata/kv", "pkg/vfs/vfserr", "internal/tlsconfig",
-		"pkg/settings", "pkg/secrets/secreterr", "pkg/auth/sid", "pkg/transform/keys":
+		"pkg/settings", "pkg/secrets/secreterr", "pkg/auth/sid", "pkg/transform/keys", "internal/identity/idmap":
 		return true
 	}
 	return strings.HasPrefix(rel, "internal/node/") && !strings.HasPrefix(rel, "internal/node/nodetest") &&
@@ -885,8 +887,9 @@ func componentAllowed(rel string) bool {
 // NewHashes and the NTLM setting it takes, the pure derivation of a new
 // password's hashes, which the password write seals, and the stored ID
 // source's reader, its error, its setting key and the sssd source's name,
-// whose span the principal writes keep a local principal's number out of and
-// by which a provisioning plan orders the source among its items.
+// whose span the principal writes keep a local principal's number out of, by
+// which a provisioning plan orders the source among its items, and against
+// which the principal writes judge a directory principal's number.
 var onlyNames = map[string]func(name string) bool{
 	"pkg/metadata/kv":    func(n string) bool { return strings.HasPrefix(n, "Err") },
 	"pkg/transform/keys": func(n string) bool { return strings.HasPrefix(n, "Err") },

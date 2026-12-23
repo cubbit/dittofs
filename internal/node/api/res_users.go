@@ -264,6 +264,9 @@ func putUser(ctx context.Context, tx entity.ControlPlaneTx, in writeIn[userDoc, 
 	if err := refuseLocalInSpan(tx, was.IDs, u.IDs); err != nil {
 		return apiv1.User{}, in.ID, err
 	}
+	if err := refuseDirNumber(tx, was.IDs, u.IDs); err != nil {
+		return apiv1.User{}, in.ID, err
+	}
 	if err := uidFree(tx, u); err != nil {
 		return apiv1.User{}, in.ID, err
 	}

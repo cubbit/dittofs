@@ -82,6 +82,9 @@ func putGroup(_ context.Context, tx entity.ControlPlaneTx, in writeIn[groupDoc, 
 	if err := refuseLocalInSpan(tx, was, g.IDs); err != nil {
 		return apiv1.Group{}, in.ID, err
 	}
+	if err := refuseDirNumber(tx, was, g.IDs); err != nil {
+		return apiv1.Group{}, in.ID, err
+	}
 	g.Name = in.Body.Spec.Name
 	if g.Generation, err = tx.PutGroup(g, in.Expect, entity.Alloc{}); err != nil {
 		return apiv1.Group{}, in.ID, nameField("spec.name", err)
