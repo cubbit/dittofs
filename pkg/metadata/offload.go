@@ -334,8 +334,8 @@ func fitting(tx kv.Txn, bc BlockCommit, b Budget, named bool, carried map[entity
 // cut here, and each cut keeping nothing is charged a retirement even when
 // their chunks share one block, so a file with more such refs than K less
 // the block, fence and new ref holds, at 5 keys a cut, is left out on every
-// pass. Have a lookup report the refs under an uncarved span, Covering or a
-// sibling, and the plan charge each, before the engine plans from it;
+// pass. Have Covering report the refs under an uncarved span, and the plan
+// charge each, before the engine plans from it;
 // charge one retirement per block when such files are seen held back.
 func fileCost(tx kv.Txn, fc FileCommit, b Budget, limit int) (int, error) {
 	if _, live, err := get(tx, fileKey(fc.Share, fc.File)); err != nil || !live {
@@ -356,7 +356,9 @@ func fileCost(tx kv.Txn, fc FileCommit, b Budget, limit int) (int, error) {
 			if n > limit {
 				return n, nil
 			}
-			existing, err := refsOver(tx, fc.Share, fc.File, part)
+			// Every existing ref charges refKeys at least, so this many
+			// pass limit: the charge is over limit before the rest is read.
+			existing, err := refsOverAtMost(tx, fc.Share, fc.File, part, (limit-n)/refKeys+1)
 			if err != nil {
 				return 0, err
 			}

@@ -188,13 +188,17 @@ func ref(off, length int64, h entity.ChunkHash, oldest, newest uint64) entity.Ch
 }
 
 // commit records a put intent and commits a block carrying chunks, with
-// refs for one file.
+// refs for one file, which it fails unless the commit applied: a commit left
+// out at a small K would leave the test with no refs to check.
 func (f *cfix) commit(file entity.FileID, chunks []ChunkAt, refs ...entity.ChunkRef) (entity.BlockName, CommitResult) {
 	f.t.Helper()
 	name := f.name()
 	res, err := f.tryCommit(name, file, chunks, refs...)
 	if err != nil {
 		f.t.Fatal(err)
+	}
+	if _, applied := res[file]; len(refs) > 0 && !applied {
+		f.t.Fatalf("commit of %d refs left file %s out at K %d", len(refs), file, f.s.k)
 	}
 	return name, res
 }
@@ -336,7 +340,10 @@ func TestCommitOrder(t *testing.T) {
 	a, b := chunk(1), chunk(2)
 	f.commit(file, carry(b), ref(0, 4*mib, b, 4, 5))
 	// An older pass's commit lands after: its ref is refused, B survives.
-	_, res := f.commit(file, carry(a), ref(0, 4*mib, a, 1, 3))
+	res, err := f.tryCommit(f.name(), file, carry(a), ref(0, 4*mib, a, 1, 3))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(res[file]) != 0 {
 		t.Errorf("an older ref was reported offloaded: %v", res[file])
 	}
@@ -428,7 +435,10 @@ func TestCommitRefusals(t *testing.T) {
 	}
 	// A released file's refs are dropped, and not reported.
 	gone := entity.NewFileID()
-	_, res := f.commit(gone, carry(chunk(2)), ref(0, mib, chunk(2), 1, 1))
+	res, err := f.tryCommit(f.name(), gone, carry(chunk(2)), ref(0, mib, chunk(2), 1, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(res) != 0 {
 		t.Errorf("a released file's refs were applied: %v", res)
 	}

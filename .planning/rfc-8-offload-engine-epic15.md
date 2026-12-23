@@ -804,7 +804,7 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   span, while the commit charges a cut for each (5 keys, a retirement included). Counting
   `Replaced` once for that span leaves a file with more such refs than `K` holds (about 41 at
   Badger's `K` of 214) out of every commit, Dirty for ever. The key-budget end counts the refs
-  under an uncarved span, through `Covering` or a sibling lookup, before it plans from it
+  under an uncarved span, through `Covering`, before it plans from it
   (`fileCost`'s `ponytail:` in `pkg/metadata/offload.go`).
 - **Acceptance criteria:**
   - Every byte offered is in exactly one emitted chunk or in a tail past `consumed`.

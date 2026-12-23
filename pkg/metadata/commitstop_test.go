@@ -351,9 +351,10 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 		ext   entity.Extent // the extent the commit reports for its file
 		setup func(g *cfix) (entity.FileID, []ChunkAt, []FileCommit)
 	}{
-		// A cut is charged its own keys, not Replaced: count refs of 4 KiB
-		// under one overwrite, which Covering shows as one uncarved span,
-		// are count cuts keeping nothing, each charged its ref, reverse key,
+		// A cut is charged its own keys, not Replaced: count refs of 4 KiB,
+		// which a plan made under one newer overwrite would see as one
+		// uncarved span (the row records no overwrite: the cuts are the
+		// same without it), are count cuts keeping nothing, each charged its ref, reverse key,
 		// chunk record and a retirement of the one block they share. The
 		// block 3, the fence 1, the new ref 4 and count cuts of 5 make k. At
 		// Badger's K of 214 that is 31 refs and 163 keys, where Replaced, 7 a
@@ -427,5 +428,41 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 			}
 			g.checkCounts()
 		}
+	}
+
+	// One new ref over many small ones stops reading them once their cuts
+	// pass K: every existing ref charges refKeys at least, so the read takes
+	// at most K of them, not the whole file.
+	const smallRefs = 600
+	bc := &kv.Counting{KV: open(t)}
+	g := newContentFixOn(t, bc, nil)
+	fo := g.file(smallRefs * small)
+	per := (natural - b.Block - b.File) / b.NewRef // refs one commit holds at the backend's K
+	for from := 0; from < smallRefs; from += per {
+		var hs []entity.ChunkHash
+		var refs []entity.ChunkRef
+		for i := from; i < min(smallRefs, from+per); i++ {
+			h := entity.ChunkHash{0: 0xD0, 30: byte(i >> 8), 31: byte(i)}
+			hs = append(hs, h)
+			refs = append(refs, ref(int64(i)*small, small, h, 1, 1))
+		}
+		g.commit(fo, carry(hs...), refs...)
+	}
+	g.s.SetKeyBudget(k)
+	name, over := g.name(), chunk(200)
+	if err := g.s.Content().Intend(ctx, g.ns, name, Intent{Domain: DomainShard}); err != nil {
+		t.Fatal(err)
+	}
+	bc.Take()
+	got, err := g.s.Content().Commit(ctx, BlockCommit{Namespace: g.ns, Name: name, Size: mib, Chunks: carry(over),
+		Files: []FileCommit{g.fc(fo, ref(0, smallRefs*small, over, 5, 5))}})
+	if err != nil {
+		t.Fatalf("commit of one ref over %d small ones: %v", smallRefs, err)
+	}
+	if len(got) != 0 {
+		t.Errorf("commit of one ref over %d small ones at K %d reported %v, want none", smallRefs, k, got)
+	}
+	if read := bc.Take().Scanned; read > k {
+		t.Errorf("commit of one ref over %d small ones read %d records, want at most K %d", smallRefs, read, k)
 	}
 }
