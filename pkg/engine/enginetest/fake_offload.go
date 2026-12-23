@@ -3,6 +3,7 @@ package enginetest
 import (
 	"context"
 	"fmt"
+	"math"
 	"sync/atomic"
 
 	"github.com/cubbit/dittofs/pkg/journal"
@@ -74,6 +75,9 @@ func (h *FakeHandle) offer(files []journal.Capture, limit int64) ([]fakeOffer, e
 	defer h.j.mu.Unlock()
 	var out []fakeOffer
 	left := limit
+	if left <= 0 { // a limit of zero or less is no bound, as the journal's
+		left = math.MaxInt64
+	}
 	for _, c := range files {
 		f, err := h.file(c.ID, false)
 		if err != nil {
@@ -81,17 +85,14 @@ func (h *FakeHandle) offer(files []journal.Capture, limit int64) ([]fakeOffer, e
 		}
 		o := fakeOffer{Offer: journal.Offer{ID: c.ID}}
 		for _, p := range f.pieces {
-			if limit > 0 && left <= 0 {
+			if left <= 0 {
 				break
 			}
 			if p.offloaded || p.v.Compare(c.Through) > 0 {
 				continue
 			}
-			n := int64(len(p.b))
-			if limit > 0 { // a limit of zero or less is no bound, as the journal's
-				n = min(n, left)
-				left -= n
-			}
+			n := min(int64(len(p.b)), left)
+			left -= n
 			o.Dirty = append(o.Dirty, journal.OfferedExtent{Extent: journal.Extent{Off: p.off, Len: n}, Version: p.v})
 			o.bytes = append(o.bytes, p.b[:n:n])
 			if len(o.Dirty) == 1 || p.v.Compare(o.Oldest) < 0 {
