@@ -114,22 +114,22 @@ var collisionVectors = []struct {
 	{
 		name: "two primaries on 2245", dir: d81, rid: rid1107,
 		p:    Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d74, d81}},
-		coll: []Collision{{Key: d81, Slice: slice2245, Shared: slice2245, Holders: []string{d74}}},
+		coll: []Collision{{Key: d81, Slice: slice2245, Shared: []Shared{{slice2245, []string{d74}}}}},
 	},
 	{
 		name: "two primaries on 2245, listed the other way round", dir: d81, rid: rid1107,
 		p:    Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d81, d74}},
-		coll: []Collision{{Key: d81, Slice: slice2245, Shared: slice2245, Holders: []string{d74}}},
+		coll: []Collision{{Key: d81, Slice: slice2245, Shared: []Shared{{slice2245, []string{d74}}}}},
 	},
 	{
 		name: "74 judged with 81's pin to 2246 set aside", dir: d74, rid: rid1107,
 		p:    Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d74, d81}, Pins: map[string]uint64{d81: slice2246}},
-		coll: []Collision{{Key: d74, Slice: slice2245, Shared: slice2245, Holders: []string{d81}}},
+		coll: []Collision{{Key: d74, Slice: slice2245, Shared: []Shared{{slice2245, []string{d81}}}}},
 	},
 	{
 		name: "74 judged with 81's pin to slice 0 set aside", dir: d74, rid: rid1107,
 		p:    Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d74, d81}, Pins: map[string]uint64{d81: 0}},
-		coll: []Collision{{Key: d74, Slice: slice2245, Shared: slice2245, Holders: []string{d81}}},
+		coll: []Collision{{Key: d74, Slice: slice2245, Shared: []Shared{{slice2245, []string{d81}}}}},
 	},
 	{
 		name: "74 beside 81 as the default domain", dir: d74, rid: rid1107, want: 449201107,
@@ -146,7 +146,7 @@ var collisionVectors = []struct {
 	{
 		name: "23651 on 9999 with 9501 pinned to 0 instead, set aside", dir: d23651, rid: rid1107,
 		p:    Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d9501, d23651}, Pins: map[string]uint64{d9501: 0}},
-		coll: []Collision{{Key: d23651, Slice: slice9999, Shared: slice9999, Holders: []string{d9501}}},
+		coll: []Collision{{Key: d23651, Slice: slice9999, Shared: []Shared{{slice9999, []string{d9501}}}}},
 	},
 	{
 		name: "the default domain's primary is never in collision, a cluster running onto 0", dir: d9501, rid: rid1107, want: 201107,
@@ -155,12 +155,12 @@ var collisionVectors = []struct {
 	{
 		name: "a directory primary hashing to 0 beside the default domain", dir: d353, rid: rid1107,
 		p:    Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d353, d81}, DefaultDomain: d81},
-		coll: []Collision{{Key: d353, Slice: 0, Shared: 0, Holders: []string{d81}}},
+		coll: []Collision{{Key: d353, Slice: 0, Shared: []Shared{{0, []string{d81}}}}},
 	},
 	{
 		name: "the default domain is known with all its keys, domains empty", dir: d15673, rid: rid1107,
 		p:    Params{Helpers: DefaultHelpers, Range: defaultRange, DefaultDomain: d81},
-		coll: []Collision{{Key: d15673, Slice: slice2610, Shared: slice2610, Holders: []string{d81}}},
+		coll: []Collision{{Key: d15673, Slice: slice2610, Shared: []Shared{{slice2610, []string{d81}}}}},
 	},
 	{
 		name: "the default domain's secondary is judged like any key", dir: d9501, rid: rid300000,
@@ -169,7 +169,7 @@ var collisionVectors = []struct {
 	{
 		name: "81's secondary pinned to slice 0 is set aside, back on 2610", dir: d15673, rid: rid1107,
 		p:    Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d15673, d81}, Pins: map[string]uint64{d81 + "-200000": 0}},
-		coll: []Collision{{Key: d15673, Slice: slice2610, Shared: slice2610, Holders: []string{d81}}},
+		coll: []Collision{{Key: d15673, Slice: slice2610, Shared: []Shared{{slice2610, []string{d81}}}}},
 	},
 	{
 		name: "pinned to 2246", dir: d81, rid: rid1108, want: 449401108,
@@ -182,7 +182,7 @@ var collisionVectors = []struct {
 	{
 		name: "secondary on its own primary's slice", dir: d540, rid: rid801000,
 		p:    Params{Helpers: DefaultHelpers, Range: defaultRange},
-		coll: []Collision{{Key: d540 + "-800000", Slice: slice9743, Shared: slice9743}},
+		coll: []Collision{{Key: d540 + "-800000", Slice: slice9743, Shared: []Shared{{slice9743, nil}}}},
 	},
 	{
 		name: "primary sharing only with its own secondary", dir: d540, rid: rid1107, want: 1948801107,
@@ -195,7 +195,7 @@ var collisionVectors = []struct {
 	{
 		name: "3912 in the cluster 2245 to 2246", dir: d3912, rid: rid1107,
 		p:    Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d74, d81, d3912}},
-		coll: []Collision{{Key: d3912, Slice: slice2246, Shared: slice2245, Holders: []string{d74, d81}}},
+		coll: []Collision{{Key: d3912, Slice: slice2246, Shared: []Shared{{slice2245, []string{d74, d81}}}}},
 	},
 	{
 		name: "3912 without 81", dir: d3912, rid: rid1107, want: 449401107,
@@ -208,7 +208,7 @@ var collisionVectors = []struct {
 	{
 		name: "cluster wrapping from 49 onto 0", dir: d72, rid: rid1107,
 		p:    Params{Helpers: DefaultHelpers, Range: fiftySlices, Domains: []string{d72, d25, d129}},
-		coll: []Collision{{Key: d72, Slice: 0, Shared: slice49, Holders: []string{d129, d25}}},
+		coll: []Collision{{Key: d72, Slice: 0, Shared: []Shared{{slice49, []string{d129, d25}}, {0, nil}}}},
 	},
 	{
 		name: "7784 outside the cluster 2245 to 2246", dir: d7784, rid: rid1107, want: 449601107,
@@ -217,7 +217,7 @@ var collisionVectors = []struct {
 	{
 		name: "7784 at s + 2 behind three keys", dir: d7784, rid: rid1107,
 		p:    Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d74, d81, d7784, d6325}},
-		coll: []Collision{{Key: d7784, Slice: slice2247, Shared: slice2245, Holders: []string{d74, d81, d6325}}},
+		coll: []Collision{{Key: d7784, Slice: slice2247, Shared: []Shared{{slice2245, []string{d74, d81, d6325}}}}},
 	},
 	{
 		name: "11710 outside the cluster 2245 to 2246", dir: d11710, rid: rid1107, want: 449801107,
@@ -226,7 +226,7 @@ var collisionVectors = []struct {
 	{
 		name: "11710 at s + 3 behind two pairs", dir: d11710, rid: rid1107,
 		p:    Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d74, d81, d11710, d7251, d13659}},
-		coll: []Collision{{Key: d11710, Slice: slice2248, Shared: slice2245, Holders: []string{d74, d81}}},
+		coll: []Collision{{Key: d11710, Slice: slice2248, Shared: []Shared{{slice2245, []string{d74, d81}}, {slice2246, []string{d13659, d7251}}}}},
 	},
 	{
 		name: "a ring exactly full", dir: d789, rid: rid1107, all: true,
@@ -243,36 +243,40 @@ var collisionVectors = []struct {
 	{
 		name: "the directory's primary pinned past the last slice", dir: d789, rid: rid1107,
 		p:    Params{Helpers: DefaultHelpers, Range: defaultRange, Pins: map[string]uint64{d789: defaultRange.Slices()}},
-		coll: []Collision{{Key: d789, Slice: defaultRange.Slices(), Shared: defaultRange.Slices()}},
+		coll: []Collision{{Key: d789, Slice: defaultRange.Slices()}},
 	},
 	{
 		// A settings write refuses this k = 11 pin key under the default helpers;
 		// the plan still holds its slice.
 		name: "a pin of a key no known domain has holds its slice", dir: d989, rid: rid1107,
 		p:    Params{Helpers: DefaultHelpers, Range: fiftySlices, Pins: map[string]uint64{d989 + "-2200000": slice13, d989: slice13}},
-		coll: []Collision{{Key: d989, Slice: slice13, Shared: slice13}},
+		coll: []Collision{{Key: d989, Slice: slice13, Shared: []Shared{{slice13, nil}}}},
 	},
 	{
 		name: "a wrapped cluster reaches a lone key on 0", dir: d989, rid: rid400000,
 		p:    Params{Helpers: DefaultHelpers, Range: fiftySlices, Domains: []string{d25, d129, d989}},
-		coll: []Collision{{Key: d989 + "-400000", Slice: 0, Shared: slice49, Holders: []string{d129, d25}}},
+		coll: []Collision{{Key: d989 + "-400000", Slice: 0, Shared: []Shared{{slice49, []string{d129, d25}}}}},
 	},
 	{
 		name: "a pin of a secondary makes its whole domain known", dir: d81, rid: rid1107,
 		p:    Params{Helpers: DefaultHelpers, Range: defaultRange, Pins: map[string]uint64{d74 + "-200000": slice5000}},
-		coll: []Collision{{Key: d81, Slice: slice2245, Shared: slice2245, Holders: []string{d74}}},
+		coll: []Collision{{Key: d81, Slice: slice2245, Shared: []Shared{{slice2245, []string{d74}}}}},
 	},
 	{
 		name: "a pinned secondary on its primary's slice voids the exception", dir: d540, rid: rid1107,
 		p:    Params{Helpers: DefaultHelpers, Range: defaultRange, Pins: map[string]uint64{d540 + "-800000": slice9743}},
-		coll: []Collision{{Key: d540, Slice: slice9743, Shared: slice9743}},
+		coll: []Collision{{Key: d540, Slice: slice9743, Shared: []Shared{{slice9743, nil}}}},
 	},
 	{
 		name: "a pin of an unlisted domain reserves its slice", dir: d81, rid: rid1107,
 		p:    Params{Helpers: DefaultHelpers, Range: defaultRange, Pins: map[string]uint64{d74: slice2245}},
-		coll: []Collision{{Key: d81, Slice: slice2245, Shared: slice2245, Holders: []string{d74}}},
+		coll: []Collision{{Key: d81, Slice: slice2245, Shared: []Shared{{slice2245, []string{d74}}}}},
 	},
 }
+
+// sameShared compares two shared slices by slice and holders, an empty
+// holders list equal to none.
+func sameShared(a, b Shared) bool { return a.Slice == b.Slice && slices.Equal(a.Holders, b.Holders) }
 
 func TestCollisionsVectors(t *testing.T) {
 	for _, v := range collisionVectors {
@@ -308,9 +312,9 @@ func TestCollisionsVectors(t *testing.T) {
 					continue
 				}
 				c := got[i]
-				if c.Slice != w.Slice || c.Shared != w.Shared || !slices.Equal(c.Holders, w.Holders) {
-					t.Errorf("Collisions() %s = slice %d, shared %d, holders %v; want %d, %d, %v",
-						w.Key, c.Slice, c.Shared, c.Holders, w.Slice, w.Shared, w.Holders)
+				if c.Slice != w.Slice || !slices.EqualFunc(c.Shared, w.Shared, sameShared) {
+					t.Errorf("Collisions() %s = slice %d, shared %+v; want %d, %+v",
+						w.Key, c.Slice, c.Shared, w.Slice, w.Shared)
 				}
 			}
 			if !slices.IsSortedFunc(got, func(a, b Collision) int { return strings.Compare(a.Key, b.Key) }) {
@@ -350,11 +354,11 @@ func TestPrimaryExemption(t *testing.T) {
 func TestCollisionsCopiesHolders(t *testing.T) {
 	pl := NewPlan(Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d74, d81}}, d81)
 	first := pl.Collisions()
-	if len(first) == 0 || len(first[0].Holders) == 0 {
+	if len(first) == 0 || len(first[0].Shared) == 0 || len(first[0].Shared[0].Holders) == 0 {
 		t.Fatalf("Collisions() = %+v, want %s with holder %s", first, d81, d74)
 	}
-	first[0].Holders[0] = "changed"
-	if got := pl.Collisions()[0].Holders[0]; got != d74 {
+	first[0].Shared[0].Holders[0] = "changed"
+	if got := pl.Collisions()[0].Shared[0].Holders[0]; got != d74 {
 		t.Errorf("Collisions() holder after a caller's write = %q, want %q", got, d74)
 	}
 }
