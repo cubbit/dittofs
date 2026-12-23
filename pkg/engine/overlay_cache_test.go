@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"math/rand/v2"
 	"reflect"
 	"sync"
 	"testing"
@@ -168,4 +169,62 @@ func TestOverlayReadDuringFold(t *testing.T) {
 		insert(i + 1)
 	}
 	readers.Wait()
+}
+
+// Writes sent together land out of order, so few join the run before them. The
+// runs an attribute read sorts stay bounded all the same: one writer's file
+// from its start on is one run but for the newest writes.
+func TestOverlayMergesWritesLandingOutOfOrder(t *testing.T) {
+	const writes, size, together = 1024, 4096, 32
+	const most = 64 // runs held; not merged, they are about one per write
+	fe := &fileEntry{}
+	fe.overlayView()
+	for i := range int64(writes) {
+		at := i - i%together + (together - 1 - i%together) // each group lands last write first
+		fe.insert(pendingOp{version: journal.Version{Counter: uint64(i + 1)}, kind: opWrite, extent: journal.Extent{Off: at * size, Len: size}})
+	}
+	o, _ := fe.overlayView()
+	if got := len(o.Written); got > most {
+		t.Errorf("after %d writes the overlay holds %d runs, want at most %d", writes, got, most)
+	}
+	if got := o.WrittenPast(0); got != writes*size {
+		t.Errorf("WrittenPast(0) = %d, want %d", got, writes*size)
+	}
+}
+
+// WrittenPast counts each block written and not cut since once, whichever
+// runs hold it, merged or not, folded or replayed.
+func TestWrittenPastCountsEachByteOnce(t *testing.T) {
+	const blocks, ops, block = 400, 1000, 512
+	r := rand.New(rand.NewPCG(1, 2))
+	fe := &fileEntry{}
+	fe.overlayView()
+	var held [blocks]bool
+	for i := range ops {
+		off, n := r.IntN(blocks), 1+r.IntN(4)
+		n = min(n, blocks-off)
+		kind := opWrite
+		switch r.IntN(200) {
+		case 0, 1:
+			kind = opDeallocate
+		case 2, 3:
+			kind, n = opTruncate, blocks-off
+		}
+		for b := off; b < off+n; b++ {
+			held[b] = kind == opWrite
+		}
+		fe.insert(pendingOp{version: journal.Version{Counter: uint64(i + 1)}, kind: kind, extent: journal.Extent{Off: int64(off) * block, Len: int64(n) * block}})
+		past := r.IntN(blocks)
+		var want int64
+		for _, h := range held[past:] {
+			if h {
+				want += block
+			}
+		}
+		folded, _ := fe.overlayView()
+		replayed, _ := replay(fe.ops)
+		if f, p := folded.WrittenPast(int64(past)*block), replayed.WrittenPast(int64(past)*block); f != want || p != want {
+			t.Fatalf("after %d operations WrittenPast(%d) = %d folded, %d replayed, want %d", i+1, past*block, f, p, want)
+		}
+	}
 }

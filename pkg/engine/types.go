@@ -211,33 +211,42 @@ type Overlay struct {
 	Mtime, Ctime time.Time
 	Version      entity.JournalVersion
 	Versions     []entity.JournalVersion
-	Written      []entity.Extent // not merged: runs may overlap or touch
+	// Written[:merged] is sorted and holds no two runs that overlap or touch;
+	// the runs after it are as their writes came.
+	Written []entity.Extent
+	merged  int
 }
 
-// Write adds x to the runs o's pending writes hold data in, merged into the
-// last run when it starts within or at its end, as a sequential writer's do.
+// overlayTail is how many runs an overlay kept across writes holds past its
+// merged ones before compact merges them: a write appends, so it copies the
+// runs once in overlayTail writes, and WrittenPast sorts at most as many.
+const overlayTail = 64
+
+// Write adds x to the runs o's pending writes hold data in.
 func (o *Overlay) Write(x entity.Extent) {
-	if x.IsEmpty() {
-		return
+	if !x.IsEmpty() {
+		o.Written = append(o.Written, x)
 	}
-	if o.joinsLast(x.Offset) {
-		n := len(o.Written)
-		last := o.Written[n-1]
-		o.Written[n-1] = entity.ExtentOf(last.Offset, max(last.End(), x.End()))
-		return
-	}
-	o.Written = append(o.Written, x)
 }
 
-// joinsLast reports whether a write at off starts within the last run or at
-// its end, so Write merges it into that run in place.
-func (o *Overlay) joinsLast(off int64) bool {
-	n := len(o.Written)
-	return n > 0 && o.Written[n-1].Offset <= off && off <= o.Written[n-1].End()
+// compact merges the runs once overlayTail of them are not, into a new slice,
+// since a reader may hold the old one.
+func (o *Overlay) compact() {
+	if len(o.Written)-o.merged >= overlayTail {
+		o.merge()
+	}
+}
+
+func (o *Overlay) merge() {
+	if o.merged < len(o.Written) {
+		o.Written = entity.MergeExtents(o.Written)
+		o.merged = len(o.Written)
+	}
 }
 
 // Cut takes x out of the runs o's pending writes hold data in.
 func (o *Overlay) Cut(x entity.Extent) {
+	o.merge()
 	kept := o.Written[:0:0]
 	for _, w := range o.Written {
 		if !w.Overlaps(x) {
@@ -247,7 +256,7 @@ func (o *Overlay) Cut(x entity.Extent) {
 		kept = appendNonEmpty(kept, w.Intersect(entity.ExtentOf(w.Offset, x.Offset)))
 		kept = appendNonEmpty(kept, w.Intersect(entity.ExtentOf(x.End(), entity.EndOfFile)))
 	}
-	o.Written = kept
+	o.Written, o.merged = kept, len(kept)
 }
 
 // Above is how many of o's operations have a version above v: those a
@@ -258,18 +267,29 @@ func (o Overlay) Above(v entity.JournalVersion) int {
 
 // WrittenPast is how many bytes the pending writes hold data in at or past
 // off, each counted once. Every attribute read of a file being written asks
-// it, so only the runs reaching past off are merged: none, for overwrites
-// below the file's size.
+// it, so it sorts only the runs not merged yet, and none for overwrites below
+// the file's size.
 func (o Overlay) WrittenPast(off int64) int64 {
-	var past []entity.Extent
-	for _, w := range o.Written {
-		if w.End() > off {
-			past = append(past, w)
-		}
+	past := entity.ExtentOf(off, entity.EndOfFile)
+	merged := o.Written[:o.merged]
+	reaching := func(at int64) int {
+		return sort.Search(len(merged), func(i int) bool { return merged[i].End() > at })
 	}
 	var n int64
-	for _, w := range entity.MergeExtents(past) {
-		n += w.Intersect(entity.ExtentOf(off, entity.EndOfFile)).Length
+	for _, w := range merged[reaching(off):] {
+		n += w.Intersect(past).Length
+	}
+	var tail []entity.Extent
+	for _, w := range o.Written[o.merged:] {
+		if w.End() > off {
+			tail = append(tail, w.Intersect(past))
+		}
+	}
+	for _, w := range entity.MergeExtents(tail) {
+		n += w.Length
+		for i := reaching(w.Offset); i < len(merged) && merged[i].Offset < w.End(); i++ {
+			n -= w.Intersect(merged[i]).Length // counted above
+		}
 	}
 	return n
 }
