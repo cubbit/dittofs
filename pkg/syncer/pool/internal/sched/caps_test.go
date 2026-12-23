@@ -414,13 +414,22 @@ func TestRemovedStoreLeavesShareCount(t *testing.T) {
 
 // Pool 8, cap 6: flow 1 holds 6 with more queued while its sibling flow 2 is
 // parked in debt. A parked flow is not work waiting, so flow 1 takes the
-// next workers and none idles.
+// next workers and none idles. Parked reports flow 2 parked, and neither
+// flow 1 nor a flow never added.
 func TestParkedSiblingCapsNoFlow(t *testing.T) {
 	r := newRig(t, 8, 6)
 	r.store(1, 1, 2)
 	r.add(2, Background, block, 2)
 	r.over(r.next(), 10)
 	r.add(1, Background, block, 20)
+	for _, c := range []struct {
+		f    FlowKey
+		want bool
+	}{{2, true}, {1, false}, {99, false}} {
+		if got := r.s.Parked(c.f, Background); got != c.want {
+			t.Fatalf("Parked(flow %d) = %v, want %v", c.f, got, c.want)
+		}
+	}
 
 	for i := range 8 {
 		if e := r.next(); e.Flow != 1 {

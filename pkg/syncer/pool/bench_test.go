@@ -387,10 +387,11 @@ func benchFairness(b *testing.B) {
 
 	// Flow A: as many closed-loop callers as fill its queue while B holds
 	// its P/b3OutstandingDen workers and A the rest, so A always has work
-	// waiting and none of its calls is refused.
+	// waiting and none of its calls is refused: its queue fills exactly, so one
+	// caller more is refused and fails the run.
 	outstanding := benchPool / b3OutstandingDen
 	if free := benchPool - pool.WorkerCap(benchPool); outstanding < 1 || outstanding >= free {
-		b.Fatalf("flow B keeps %d uploads outstanding, want at least 1 and fewer than the %d workers flow A's cap leaves free", outstanding, free)
+		b.Fatalf("upload pool %d: flow B keeps %d uploads outstanding, want at least 1 and fewer than the %d workers flow A's cap leaves free", benchPool, outstanding, free)
 	}
 	callersA := benchPool - outstanding + pool.QueueMultiple*benchPool
 	aCtx, stopA := context.WithCancel(ctx)
