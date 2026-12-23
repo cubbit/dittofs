@@ -128,7 +128,7 @@ number and title, not copied.
 | rule 6, known failures shrink | none | No suite this epic's benchmarks run in keeps a `known.yaml`; a benchmark that fails is a finding to fix |
 | rule 7, v2 ignores v1 | all | Nothing reads `pkg/block`. The benchmarks are test files, which import RFC 4's codec, its stores and `s3fault` as amended RFC 0 §1.2 allows; T9.1's sampler adds `runtime/metrics` to `internal/prof` only |
 | rule 8, real dependencies for properties of those dependencies ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T9.4, T9.5 | B5 is the rule's last clause: the S3 store against LocalStack over HTTPS and against a real service, where credentials are. Nothing needs a disk |
-| rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T9.1, T9.2, T9.3, T9.4 | `decision:` markers at B2's level (D2), at B3's round (D3), at the peak memory B1 reports (D4), at B3's dispatch count and its margin (D3), at B5's census lookup and its bandwidth record (D6) and on the `syncer-bench` entry (D5); a `ponytail:` at the sampler (D4) |
+| rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T9.1, T9.2, T9.3, T9.4 | `decision:` markers at B2's level (D2), at B3's round (D3), at the peak memory B1 reports (D4), at B3's dispatch count, taken at the dispatch (D3 as amended), at B5's census lookup and its bandwidth record (D6) and on the `syncer-bench` entry (D5); a `ponytail:` at the sampler (D4) |
 | rule 10, a test must be able to fail ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T9.1, T9.3 | The sampler's test fails on a sampler that reads the heap only at `stop`, and on one whose finalizer still runs after `stop`. The cell's guard is seen to fail on a run missing one expected result line. A figure is never asserted, so no figure needs a planted failure; B3's `a-over-cap`, a count that reads no clock, is asserted 0 and is seen to fail with the per-flow cap removed (D3's amendment of 2026-12-17) |
 | rule 11, a symbol is exported only if the RFC's interface uses it | T9.1 | One export, `prof.PeakLiveHeap`, which two packages' benchmarks call (B1, B3 and B4 in `pool`, B5 in `content`), and `internal/prof` exists to serve tests. No syncer symbol is added |
 | rule 12, each subtask creates only what it declares | all | The sampler lands with B1, its first consumer; the cells with the benchmarks they run (T9.3), and B5's option with B5 |
@@ -146,7 +146,7 @@ can cite them.
 | R2 | B1, B3 and B4 run on the in-memory store with a simulated link, a per-call latency and a per-byte time, neither ever zero: a backend that returns instantly never binds the pool. B2 runs on the scheduler alone (D2), as T9.3's amendment of §8.1 says | MUST NOT | RFC 3 §7.3; §7.4; §8.1, "Benchmark" | T9.1, T9.2, T9.3 |
 | R3 | B5 runs on a real store: a local emulator of the remote service, and a real service where credentials are | invariant | RFC 3 §7.4; §8.1, "Benchmark"; §8.6, "Suites" | T9.4, T9.5 |
 | R4 | Each benchmark reports throughput, allocations and peak memory; B2, which holds no transfer, reports dispatches per second and allocations | invariant | RFC 3 §7.4 | T9.1, T9.2, T9.4 |
-| R5 | A benchmark never gates a change; what gates one is the counts of RFC 3 §8.4, each standing behind one benchmark. B3's `a-over-cap` is the one count a benchmark asserts, 0, since it reads no clock and fails a run only where the cap is broken (D3's amendment of 2026-12-17) | invariant | RFC 3 §7.4; §8.1, "Benchmark"; §8.4; RFC index, "Test tiers" | T9.3 |
+| R5 | A benchmark never gates a change; what gates one is the counts of RFC 3 §8.4, each standing behind one benchmark. B3's `a-over-cap` is the one count a benchmark asserts, 0, since it reads no clock and fails a run only where the cap is broken; that failure fails the benchmark's own run and gates no change, the smoke cell being never gated (D3's amendment of 2026-12-17) | invariant | RFC 3 §7.4; §8.1, "Benchmark"; §8.4; RFC index, "Test tiers" | T9.3 |
 | R6 | A benchmark that did not run is a failure: a run missing any expected result line, or a B5 skipped because no store was reachable, fails its cell, its reason reported | invariant | RFC index, "A check that did not run is a failure" | T9.3, T9.4 |
 | R7 | The benchmarks run in a manual suite of the syncer's own, B5 against a real service only where credentials are, and RFC 3 §8.6's suites paragraph names the suite | invariant | RFC 3 §8.6, "Suites" | T9.3, T9.4 |
 | R8 | B5's store is built as production builds it, so the harness is not a second construction standing in for the node's | invariant | RFC index, "What must not stand in" | T9.4 |
@@ -159,7 +159,7 @@ can cite them.
 | R10 | B1: no allocation per chunk once warm, buffers being reused, reported beside the raw twin's allocations | bound | RFC 3 §7.4, B1; §8.4, "allocations" | T9.1 |
 | R11 | B2: one transfer dispatched with 1, 10, 100 and 1,000 flows waiting; target at most 1 µs at 1,000, and flat from 1 | bound | RFC 3 §7.4, B2; §8.5, B2; §2.9 | T9.2 |
 | R12 | B3: one flow saturating uploads on a slow store while a second uploading to it wants fewer workers than the first's cap leaves free, so only the cap holds the first back (D3); target the second flow's p99 queue wait within one round, and the first given no worker while it holds its cap and the second has work waiting that is neither parked in debt nor waiting, at its head, on a throttled try's backoff (RFC 3 §2.9 as amended 2026-12-17), counted at each dispatch (`a-over-cap`, 0 on a correct syncer; B3's store never throttles, so the count leaves out only the parked case, D3's amendment). A round in time is ceil(flows waiting / pool) transfers of the largest encoded block, retries excluded (D3), so one transfer for B3's two flows. The cross-half shape of RFC 3 §7.4 is B5's mixed shape (R23) | bound | RFC 3 §7.4, B3; §8.5, B3; §2.9 | T9.2 |
-| R13 | B4: N readers on one cold chunk make one transfer, whatever N | bound | RFC 3 §7.4, B4; §8.5 ("B4 is a count") | T9.2's follow-up, blocked by T6.4 (T9.2's amendment) |
+| R13 | B4: N readers on one cold chunk make one transfer, whatever N | bound | RFC 3 §7.4, B4; §8.5 ("B4 is a count") | #8397, blocked by T6.4 (T9.2's amendment) |
 | R14 | B5: the syncer over the store, and raw calls on the same store at the same pool size: `codec.Store`'s put attempt and `Get`, encoding and checksum included, called directly at the configured `upload_workers` and `fetch_workers`; target at least 95% of raw, below 90% a regression | bound | RFC 3 §7.4, B5; §8.5, B5 | T9.4 |
 | R15 | B5 reports its throughput as a fraction of the raw calls', with the pools' occupancy beside it | invariant | RFC 3 §7.4 | T9.4 |
 | R16 | Peak memory per half: target at most the pool size times the per-transfer figure of RFC 3 §2.2, plus 10%, read on B5 alone (D4). No benchmark here has a detached caller, so §2.2's detached term is zero in every run | bound | RFC 3 §8.5; §2.2 | T9.4 |
@@ -171,7 +171,7 @@ can cite them.
 | --- | --- | --- | --- | --- |
 | R17 | A result is recorded with the revision it measured, in absolute numbers, with the box (CPU and memory), the operating system and each row's concurrency | invariant | RFC 3 §7.4; §8.5; RFC index, "Recording results" | T9.1, T9.3, T9.5 |
 | R18 | B5's result records the backend and its region, the round-trip time, the bandwidth, the block size, the pool sizes and the raw calls' throughput | MUST | RFC 3 §8.6 | T9.4 |
-| R19 | B1, B3 and B4's results record the in-memory store's simulated latency and per-byte time; B2 has no link (D2) | MUST | RFC 3 §8.6 | T9.1, T9.2; B4's half T9.2's follow-up |
+| R19 | B1, B3 and B4's results record the in-memory store's simulated latency and per-byte time; B2 has no link (D2) | MUST | RFC 3 §8.6 | T9.1, T9.2; B4's half #8397 |
 | R20 | A target is stated against something measured on the same box: B1 against raw calls on the same in-memory store, B5 against raw calls on the same store at the same pool size | invariant | RFC 3 §8.5; RFC index, "Recording results" | T9.1, T9.4 |
 | R21 | A proposed benchmark target is replaced once, by the first run on the reference box, with the measured value plus headroom stated beside the result; a target that run misses is a design finding against RFC 3, changed in the design or withdrawn with its reason, never relaxed; results from another box are compared only with themselves and replace no target | invariant | RFC index, "A proposed target is replaced once, by measurement", "Recording results" | T9.5 |
 | R22 | RFC 3 §2.10's fixed values are proposals until §8.5's benchmarks measure them; each one a run bears on is confirmed or proposed anew through RFC 3, and none becomes a setting unless a measurement shows it wrong for a workload an operator can name | invariant | RFC 3 §9, open question 1; §2.10 and its decision note | T9.5 |
@@ -616,7 +616,7 @@ docs/internals/testing.md  T9.3  regenerated by dt docs
 
 ### T9.2 B2, B3 and B4
 
-**Subtask T9.2 estimate: 2.75 man-days.** *(B4's share stays in this figure until T9.2's follow-up is estimated; see the amendment below.)*
+**Subtask T9.2 estimate: 2.75 man-days.** *(B4's share stays in this figure until #8397 is estimated; see the amendment below.)*
 
 - **Track:** the team. **Depends on:** T9.1.
 - **Covers:** R1, R2, R4, R11, R12, R19; R13 moved by the amendment below.
@@ -656,7 +656,7 @@ docs/internals/testing.md  T9.3  regenerated by dt docs
 - *Amended 2026-12-17, as T9.2 landed:* `BenchmarkB4` is not built here. It reads `Stats`'
   `Joined` and needs readers to join one fetch in flight, which epic 6's single flight (T6.4)
   adds; until then no caller joins another and `Joined` stays 0. B4, R13 and B4's half of R19
-  move to a follow-up blocked by T6.4, and T9.3's line guard expects B4's lines only once B4
+  move to #8397, blocked by T6.4, and T9.3's line guard expects B4's lines only once B4
   exists.
 - **Acceptance criteria:**
   - B2 prints eight results in ns per dispatch, read against R11's 1 µs and against each other
@@ -823,7 +823,7 @@ late, so T9.1 to T9.3 can land well before it. Checkpoint after T9.3: B1 to B3 r
 
 | PR | Subtasks | Man-days | After | Why together |
 | --- | --- | --- | --- | --- |
-| 1 | T9.1, T9.2, T9.3 | 6.75 | — | B1 to B3 and the cells that run them, everything over the in-memory store; B4 follows T6.4, and the 6.75 keeps its share until its follow-up is estimated |
+| 1 | T9.1, T9.2, T9.3 | 6.75 | — | B1 to B3 and the cells that run them, everything over the in-memory store; B4 follows T6.4, and the 6.75 keeps its share until #8397 is estimated |
 | 2 | T9.4 | 3.75 | PR 1, E8, RFC 8 offload plan S7, RFC 4 plan epic 3 | B5 on the composed node's store, which waits on S7 |
 | 3 | T9.5 | 1.5 | PR 2 | the reference-box run and the RFC 3 amendments it supports, on `develop` |
 
