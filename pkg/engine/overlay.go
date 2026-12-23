@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"slices"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 )
@@ -45,6 +44,7 @@ func replay(ops []pendingOp) (o Overlay, pending bool) {
 			pending = true
 		}
 	}
+	o.compact()
 	return o, pending
 }
 
@@ -89,15 +89,12 @@ func (fe *fileEntry) overlayFresh() bool {
 // foldOverlay adds op, just inserted last, to a cached overlay that was fresh
 // before it, so a write costs no replay of those still pending. A reader may
 // hold the cached slices: appending past its length is out of its sight, and
-// Cut builds a new slice, but a write joining the last run changes that run,
-// so the runs are copied first. The caller holds fe.mu.
+// Cut and compact build a new slice. The caller holds fe.mu.
 func (fe *fileEntry) foldOverlay(op pendingOp) {
-	if op.kind == opWrite && fe.overlay.joinsLast(op.extent.Off) {
-		fe.overlay.Written = slices.Clone(fe.overlay.Written)
-	}
 	if fe.overlay.add(op) {
 		fe.overlayPending = true
 	}
+	fe.overlay.compact()
 	fe.overlayLen = len(fe.ops)
 }
 
