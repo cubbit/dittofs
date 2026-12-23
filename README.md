@@ -153,6 +153,10 @@ keys:
     kind: local
     local:
       file: $HOME/dittofs-data/storage.key
+  protocol:
+    kind: local
+    local:
+      file: $HOME/dittofs-data/protocol.key
 EOF
 
 export DITTOFS_ENCRYPTION_PASSPHRASE='correct horse battery staple'   # pick your own
@@ -160,8 +164,8 @@ dfs init
 ```
 
 `dfs init` prints the `admin` account's generated password once. Copy it. It also
-creates `~/dittofs-data/storage.key`: keep a copy of that file and the passphrase, since
-losing either loses the installation.
+creates the key files `storage.key` and `protocol.key` in `~/dittofs-data`: keep a copy
+of both and the passphrase, since losing any of them loses what they protect.
 
 ### 3. Start the node
 

@@ -25,8 +25,8 @@ it uses.
 >   its `uidNumber`, or a uid from `identity.id_range` (2 000 200 000 to 2 147 483 647 by
 >   default), as [How a directory user gets a uid](#how-a-directory-user-gets-a-uid)
 >   describes for a later build.
-> - The directory's bind password is sealed under `keys.protocol`, so add that key to
->   the config file before you set it (see [Encryption](encryption.md)).
+> - The directory's bind password is sealed under `keys.protocol`, so keep a copy of
+>   that key file (see [Encryption](encryption.md)).
 
 ## What you set up, and why
 

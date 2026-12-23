@@ -202,12 +202,9 @@ both key files.
          file: /config/keys/storage.key
    ```
 
-3. Write the protocol key file with the program in
-   [Adding the protocol key](configuration.md#adding-the-protocol-key), run from your
-   clone: `(cd ~/dittofs && go run /tmp/dfs-keygen/main.go ~/dittofs-docker/keys/protocol.key)`. Then
-   hand `keys` and `tls` to the container's user, `65532`; `dfs init` writes
-   `keys/storage.key` itself. Write the first `admin` password to a file the container
-   mounts, and hand that file to `65532` too:
+3. Hand `keys` and `tls` to the container's user, `65532`: `dfs init` writes
+   `keys/storage.key` and `keys/protocol.key` itself. Write the first `admin` password
+   to a file the container mounts, and hand that file to `65532` too:
 
    ```bash
    cd ~/dittofs-docker
@@ -273,8 +270,8 @@ Things to know:
   `/data/cache`, `/data/state`, `/config`). An `init` without them writes to anonymous
   volumes that `--rm` deletes, and the `start` then refuses, since a start opens what
   exists and creates nothing.
-- `init` prints where it wrote `keys/storage.key`. Copy that file off the host and
-  keep the passphrase: losing either loses the data.
+- `init` prints where it wrote `keys/storage.key` and `keys/protocol.key`. Copy both
+  files off the host and keep the passphrase: losing any of them loses what they protect.
 - **Never keep the journal in the container's writable layer.** `dittofs-blocks`
   holds the journal, the only copy of every byte written. A volume only receives
   data if the config points inside it, not at its mount point: hence
@@ -376,9 +373,8 @@ keys:
       file: /config/keys/storage.key
 ```
 
-The journals stay on local disk: FoundationDB holds only the metadata. Write the
-protocol key file first ([how](configuration.md#adding-the-protocol-key)); `dfs init`
-creates the storage key file in a directory that must exist and be writable. Every
+The journals stay on local disk: FoundationDB holds only the metadata. `dfs init`
+creates the two key files, in a directory that must exist and be writable. Every
 key is in [Configuration](configuration.md#foundationdb-metadata).
 
 With the tarball's binary:
@@ -399,7 +395,6 @@ and hand them to user `65532`; a directory Docker creates for a missing path is 
 ```bash
 mkdir -p ./foundationdb ./keys
 cp /etc/foundationdb/fdb.cluster ./foundationdb/
-# write the protocol key file into ./keys here, as the single-container steps show
 sudo chown -R 65532:65532 ./foundationdb ./keys
 
 export DITTOFS_ENCRYPTION_PASSPHRASE='correct horse battery staple'
