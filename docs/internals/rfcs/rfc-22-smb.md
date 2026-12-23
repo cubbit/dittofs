@@ -959,12 +959,23 @@ carries many users' sessions at once.
   ([RFC 14 §2.1](rfc-14-open-state.md#2.1%20Client)): the first
   authenticated `SESSION_SETUP` naming a known `ClientGuid` finds that record
   whoever authenticates, and is never refused for its principal.
-  A session joins no client while it is null or guest, and since a
-  re-authentication keeps its kind (§4.1), a null or guest session never joins
-  one. A null or guest session is granted no
-  lease or oplock: the grant budget, the caching fence and a break's routing are
-  a client's, and a guest has none. The `CREATE` succeeds with
-  `SMB2_OPLOCK_LEVEL_NONE` and no lease context in the response.
+  A null session joins no client: it reaches only `IPC$` (§4.1), whose pipes are
+  the adapter's, and opens no file. A re-authentication keeps a session's kind
+  (§4.1), so a null session never joins one, and a guest session never leaves
+  its own record.
+- A guest session **MUST** join a record of its own, which no other session
+  shares, at its setup: the adapter's `Connect` sets `Recovery` never and a
+  `Name` made of the session's gateway node, node epoch and session ID, as for
+  an all-zero `ClientGuid` (below), whatever `ClientGuid` the client sent
+  ([RFC 14 §2.1](rfc-14-open-state.md#2.1%20Client)). A guest's `CREATE` works
+  only on a share whose policy enables guest access, as `TREE_CONNECT` decides
+  (§4.1, §5.1). The guest's `LOGOFF`, or the loss of its last connection, closes
+  every open it holds and releases the record, through the `Disconnect` with
+  `Last` that a machine's last session sends.
+- A guest session is granted no lease, oplock, durable or persistent handle, and
+  the adapter passes no app instance for it. The `CREATE` succeeds with
+  `SMB2_OPLOCK_LEVEL_NONE`, no lease context and no durable context in the
+  response.
 - A connection whose `NEGOTIATE` carried an all-zero `ClientGuid` **MUST** be
   served, and none of its sessions joins a machine's record: they keep their
   identity, signing and share access. Each of its sessions that authenticates,
@@ -988,7 +999,7 @@ carries many users' sessions at once.
 
   > decision: a record for each authenticated session, not opens with no client.
   > Open state keeps a new open under a client it knows, and closes a session's
-  > opens only for a client that recovers by reconnecting
+  > opens only for a client that recovers by reconnecting or never
   > ([RFC 14 §2.1](rfc-14-open-state.md#2.1%20Client)). The cost is several writes
   > per such session: creating the record, listing the node, marking each shard it
   > opens a file in, unlisting the node and deleting the record. Revisit if those
@@ -2879,11 +2890,11 @@ mapping it needs is here.
 
 | RFC 14 field or call | ← SMB | Kept in `Adapter` bytes | Notes |
 | --- | --- | --- | --- |
-| `Client.Name` | `ClientGuid`, or the session's own name for an all-zero one | — | indexed with the protocol; one record per machine, or per authenticated session of an all-zero `ClientGuid` (§4.4) |
+| `Client.Name` | `ClientGuid`, or the session's own name for a guest or an all-zero one | — | indexed with the protocol; one record per machine, per guest session, or per authenticated session of an all-zero `ClientGuid` (§4.4) |
 | `Client.Boot` | unused, zero | — | a `ClientGuid` carries no boot instance; a restarted machine reconnects its handles under the same record |
 | `Client.Owner`, `Client.Protect` | zero, false: `ClientIsMachine` in `SMBCaps` | — | principals bind per session and per open (§4.4) |
-| `Client.Recovery` | reconnect | — | no client lease; listed per node with a session, released with the last; a null or guest session never connects one (§4.4) |
-| `Client.Reach.Sessions` | the nodes holding an authenticated session of the record, each added by `Connect` at its first one and again at each new node epoch or when the `Connect` a session skipped behind failed; removed by the `Disconnect` that ends the node's last one, or with the node's loss or restart ([RFC 14 §2.1](rfc-14-open-state.md#2.1%20Client)) | none | the nodes asked to pick a session for a break whose opens are all disconnected and one persistent (§4.4); the record is not released while any remains (RFC 14 §2.1) |
+| `Client.Recovery` | reconnect; never for a guest session | — | no client lease; listed per node with a session, released with the last; a null session never connects one (§4.4) |
+| `Client.Reach.Sessions` | the nodes holding an authenticated or guest session of the record, each added by `Connect` at its first one and again at each new node epoch or when the `Connect` a session skipped behind failed; removed by the `Disconnect` that ends the node's last one, or with the node's loss or restart ([RFC 14 §2.1](rfc-14-open-state.md#2.1%20Client)) | none | the nodes asked to pick a session for a break whose opens are all disconnected and one persistent (§4.4); the record is not released while any remains (RFC 14 §2.1) |
 | `Client.Pending` | never set | — | an SMB client is confirmed in one step, at its first authenticated `SESSION_SETUP` |
 | `Client.Adapter` | — | empty | nothing SMB-only must outlive a connection at the client level |
 | `Open.Mode.Access` | `DesiredAccess`, as granted, generic rights expanded (§6.1) | — | `MAXIMUM_ALLOWED` passed as `vfs.MaximumAllowed`, which the service resolves to the granted mask (§11) |
@@ -3379,7 +3390,8 @@ name, a SID, a principal or a client address
 | §4.1 ticket addresses | Sign in with Kerberos tickets carrying no addresses, a NetBIOS address only, the connection's IPv4 address, and another IPv4 address only: assert the first three accepted and the last refused. | addresses ignored, or a NetBIOS entry treated as a restriction |
 | §4.2 multichannel | smbtorture `smb2.multichannel`; then bind a channel to a session on another node and assert `STATUS_USER_SESSION_DELETED`. | channels accepted across nodes |
 | §4.2 bind refusals | On one node, send a bind for each row of §4.2's table: assert its status, that a `TREE_CONNECT` naming the session on that connection is then `STATUS_USER_SESSION_DELETED`, except where the connection already carried the session, and, where the session is established and valid, that it still serves its first channel. | a channel added that the table refuses, or a session damaged by a refused bind |
-| §4.4 zero `ClientGuid` | Negotiate with an all-zero `ClientGuid` from two machines and sign in as users: assert each session sends `Connect` under a name of its own, an open asking for a lease and a durable handle succeeds and gets neither, one asking for a persistent handle on a continuously available share gets none, a `CREATE` with the same app instance id from the second leaves the first's open, and a `LOGOFF` of one closes its opens alone. Sign in as guest: assert no `Connect` is sent, and that re-authenticating it as a user is refused and still sends none. Repeat the guest half with a non-zero `ClientGuid`. | unrelated machines merged into one client record, or closing each other's opens; an authenticated open refused or left behind for lack of a client |
+| §4.4 zero `ClientGuid` | Negotiate with an all-zero `ClientGuid` from two machines and sign in as users: assert each session sends `Connect` under a name of its own, an open asking for a lease and a durable handle succeeds and gets neither, one asking for a persistent handle on a continuously available share gets none, a `CREATE` with the same app instance id from the second leaves the first's open, and a `LOGOFF` of one closes its opens alone. Set up a null session: assert no `Connect` is sent, and that re-authenticating it as a user is refused and still sends none. | unrelated machines merged into one client record, or closing each other's opens; an authenticated open refused or left behind for lack of a client |
+| §4.4 guest session | Set up two guest sessions sending one non-zero `ClientGuid`, on a share whose policy enables guest access: assert each sends `Connect` with `Recovery` never under a name of its own, which is not the `ClientGuid`; a `CREATE` asking for a lease and a durable handle succeeds and gets neither; and a `LOGOFF` of one, then a dropped connection of the other, closes that session's opens alone and releases its record. Re-authenticate a guest as a user: assert it is refused, sends no `Connect`, and releases the guest's record. | a guest's `CREATE` refused for lack of a client; a guest in a machine's record, or in another guest's; a guest's open left behind |
 | §4.3, §6.4 reconnect | smbtorture `smb2.durable-open`, `smb2.durable-v2-open`; a Windows client copying a large file while its gateway node is killed finishes the copy; repeat killing the primary. | sessions assumed durable; reconnect matched on FileId alone |
 | §6.4 matching | Reconnect with another user, another share, another `CreateGuid`; assert each refused. | |
 | §6.4 directory | On a continuously available share, open a directory asking a persistent handle and a lease: assert the open succeeds with no durable context and no lease. Drop the network and reconnect it, once with the lease key and once without: assert `STATUS_OBJECT_NAME_NOT_FOUND` each time. | a persistent handle granted on a directory |
@@ -3726,7 +3738,7 @@ What each method then calls below is
 | Command | Method | Notes |
 | --- | --- | --- |
 | `NEGOTIATE` | none (adapter only) | the `ClientGuid` is kept with the connection; the client is registered at an authenticated `SESSION_SETUP`, each session's own for an all-zero `ClientGuid` (§4.4) ([RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks)) |
-| `SESSION_SETUP` | RFC 18's authenticator, then `Connect` at the first authenticated one that completes for the session's client on this node (§4.4), again after the node's entry was removed or at each new node epoch or when the `Connect` it skipped behind failed, storing the `Gen` each returns and, if the node then holds no session of the client, a session counted from the step that decides its `Connect` or skips it (the setup's connection dropped, or a re-list landed after the last `LOGOFF`), sending `Disconnect` with `Last` and that `Gen`; a counted setup that ends before it reaches the session table is uncounted under the per-client step; a setup that skipped its `Connect` answers only once a `Connect` has listed the node ([RFC 14 §2.1](rfc-14-open-state.md#2.1%20Client)) | a break with every open disconnected and one persistent is sent from the adapter's session table ([RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks)); a failed re-authentication's teardown ends the session as `LOGOFF` does |
+| `SESSION_SETUP` | RFC 18's authenticator, then `Connect` at the first authenticated or guest one that completes for the session's client on this node (§4.4), again after the node's entry was removed or at each new node epoch or when the `Connect` it skipped behind failed, storing the `Gen` each returns and, if the node then holds no session of the client, a session counted from the step that decides its `Connect` or skips it (the setup's connection dropped, or a re-list landed after the last `LOGOFF`), sending `Disconnect` with `Last` and that `Gen`; a counted setup that ends before it reaches the session table is uncounted under the per-client step; a setup that skipped its `Connect` answers only once a `Connect` has listed the node ([RFC 14 §2.1](rfc-14-open-state.md#2.1%20Client)) | a break with every open disconnected and one persistent is sent from the adapter's session table ([RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks)); a failed re-authentication's teardown ends the session as `LOGOFF` does |
 | `LOGOFF` | `Disconnect` with `Logoff`, which closes every open of the session, durable and persistent ones included, running delete on close and orphan releases through `Sink.Closed` as a `CLOSE` runs them, and `Last` with the node entry's latest `Gen` when it was the node's last session of the client, repeated at the newer `Gen` it returns while the node still holds none; `ErrStaleClient` counts as success | MS-SMB2 3.3.5.6 closes every open of the session; a lost connection's `Disconnect`, without `Logoff`, keeps its persistent opens and the durable ones a grant with handle caching covers ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)) |
 | `TREE_CONNECT` | `Root` with the name, then `StatFS` for the share's ID; `\IPC$`: none | `IPC$` is the adapter's RPC endpoint, not a share, and reaches no file |
 | `TREE_DISCONNECT` | closes every open of the tree; `\IPC$`: no service call | MS-SMB2 3.3.5.8; one `Close` per open, which [RFC 20 §4.3](rfc-20-adapters.md#4.3%20A%20handler%20makes%20at%20most%20one%20mutating%20call) allows here |

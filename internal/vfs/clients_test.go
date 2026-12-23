@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
@@ -499,9 +500,9 @@ func TestAFailedBreakGoesToTheNextSession(t *testing.T) {
 	}
 }
 
-// A null or guest session never connects an SMB client: its Connect is
-// ErrInvalid and registers no path.
-func TestAGuestOrNullSessionNeverConnectsAClient(t *testing.T) {
+// A session that proved no one never connects an SMB machine's client, one
+// that reconnects: its Connect is ErrInvalid and registers no path.
+func TestAGuestSessionNeverConnectsAMachine(t *testing.T) {
 	s := newShares(t, nil, nil)
 	alice := s.user(t, "alice", "", s.share, entity.AccessReadWrite)
 	guest := signedIn(entity.Principal{}, 1)
@@ -515,6 +516,39 @@ func TestAGuestOrNullSessionNeverConnectsAClient(t *testing.T) {
 	}
 	if n := len(s.reg.cb); n != 0 {
 		t.Errorf("refused Connects registered %d paths", n)
+	}
+}
+
+// A guest session connects a client of its own, which never recovers: its open
+// is granted under it, and its session's end closes the open and drops the
+// record and the path.
+func TestAGuestSessionConnectsAClientOfItsOwn(t *testing.T) {
+	n := newNames(t)
+	h, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "f", metadata.Regular(0o666))
+	n.must(t, errOf(n.cp.SetGrant(t.Context(), entity.ShareGrant{Share: n.share, Principal: entity.Everyone, Access: entity.AccessRead}, 0)))
+	c := smbCall(vfs.Call{Identity: vfs.Identity{Proof: vfs.ProofNone, Client: inLab}, Session: vfs.SessionRef{ID: 1}})
+	info := smb("node 1, epoch 1, session 1", 0)
+	info.Recovery = entity.RecoverNever
+	id, gen, err := n.Connect(t.Context(), c, info, &vfstest.Callbacks{})
+	if err != nil {
+		t.Fatalf("a guest's Connect: %v, want it connected", err)
+	}
+	c.Client = id
+	if _, err := n.Open(t.Context(), c, vfs.OpenRequest{H: h, Disposition: vfs.OpenExisting, Access: entity.ReadData, Deny: entity.WriteData}); err != nil {
+		t.Fatalf("a guest's open: %v, want it granted", err)
+	}
+	if _, err := n.Disconnect(t.Context(), c, id, c.Session, vfs.SessionEnd{Logoff: true, Last: true, Gen: gen}); err != nil {
+		t.Fatalf("the guest's logoff: %v", err)
+	}
+	if _, err := n.tab.Clients().Record(t.Context(), id); !errors.Is(err, openstate.ErrStaleClient) {
+		t.Errorf("the guest's record after its logoff: %v, want ErrStaleClient", err)
+	}
+	if got := len(n.reg.cb); got != 0 {
+		t.Errorf("%d paths registered after the guest's logoff, want none", got)
+	}
+	pc := n.smbClient(t, "pc", n.fs.Admin.Principal)
+	if _, err := n.Open(t.Context(), pc, vfs.OpenRequest{H: h, Disposition: vfs.OpenExisting, Access: entity.WriteData}); err != nil {
+		t.Errorf("a write open after the guest's logoff: %v, want its deny-write open closed", err)
 	}
 }
 

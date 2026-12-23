@@ -214,15 +214,15 @@ func (v clients) Disconnect(ctx context.Context, c entity.ClientID, s entity.Ses
 	t.idx.Lock()
 	t.ended[sessionKey{c, s}] = t.d.Clock.Elapsed()
 	t.idx.Unlock()
-	// Only a client whose Recovery is reconnect, an SMB one, holds opens of
-	// its session. Any other client's, an NFSv4.1 one's, are its client
+	// Only a client whose Recovery is reconnect or never, an SMB one, holds
+	// opens of its session. Any other client's, an NFSv4.1 one's, are its client
 	// ID's, not the session's (RFC 8881 §2.10.2.2, §18.37.3): its session's
 	// end closes none, and its next session serves them.
 	t.cmu.Lock()
-	reconnects := t.known[c].recovery == entity.RecoverReconnect
+	sessions := t.known[c].recovery.EndsWithSessions()
 	t.cmu.Unlock()
 	var hs []held
-	if reconnects {
+	if sessions {
 		hs = t.heldBy(c)
 	}
 	for _, h := range hs {
@@ -270,7 +270,7 @@ var leaveReachHook func()
 // leaveReach takes node's entry at gen, and every entry under an earlier
 // epoch, out of c's Reach.Sessions, under the client step; an entry at
 // another Gen was listed again since, and stays, and its Gen is returned.
-// A record of a client that reconnects, left with no live node and no state,
+// A record of a client that reconnects or never recovers, left with no live node and no state,
 // is released: nothing else ends it.
 //
 // ponytail: an entry under an earlier epoch is dropped whatever its node,
@@ -299,7 +299,7 @@ func (t *Table) leaveReach(ctx context.Context, c entity.ClientID, node entity.N
 	if err != nil {
 		return 0, err
 	}
-	if kept != 0 || rec.Recovery != entity.RecoverReconnect || len(rec.Reach.Sessions) > 0 || t.holdsAny(c) {
+	if kept != 0 || !rec.Recovery.EndsWithSessions() || len(rec.Reach.Sessions) > 0 || t.holdsAny(c) {
 		return kept, nil
 	}
 	// A parked open is held, so a durable open's Timeout still running

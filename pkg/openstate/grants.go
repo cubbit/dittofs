@@ -444,7 +444,8 @@ func (t *Table) offer(e *entry, f FileKey, who Caller, o *open, r OpenRequest, o
 // offerable is the most of want a grant to who, through o under key, and
 // belonging to o alone when who's grants belong to their open and key is
 // zero, may hold
-// on e: none to a client fenced, at its budget or with its back channel down,
+// on e: none to a client that never recovers, fenced, at its budget or with
+// its back channel down,
 // on a file with a recall in flight, recalled within a recall deadline, with
 // a lock waiter or another holder's byte-range lock, with a record not yet
 // written again, or under 16 grants already; and no caching another holder's
@@ -477,7 +478,7 @@ func (t *Table) offerable(e *entry, who Caller, o *open, key LeaseKey, want Gran
 	t.idx.Lock()
 	recalled := now < t.recalled[e.file]
 	t.idx.Unlock()
-	if !ok || k.down || fenced || recalled {
+	if !ok || k.recovery == entity.RecoverNever || k.down || fenced || recalled {
 		return GrantNone
 	}
 	for _, ls := range e.lstates {

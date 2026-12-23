@@ -159,9 +159,10 @@ const (
 	RecoverRefusal
 	RecoverReconnect
 	RecoverNotice
+	RecoverNever // its client is one session that proved no one: its state ends with the session
 )
 
-var recoveryKinds = []string{RecoverStatus: "status", RecoverRefusal: "refusal", RecoverReconnect: "reconnect", RecoverNotice: "notice"}
+var recoveryKinds = []string{RecoverStatus: "status", RecoverRefusal: "refusal", RecoverReconnect: "reconnect", RecoverNotice: "notice", RecoverNever: "never"}
 
 func (k RecoveryKind) String() string                { return enumString(recoveryKinds, k) }
 func (k RecoveryKind) MarshalText() ([]byte, error)  { return enumMarshal(recoveryKinds, k) }
@@ -171,6 +172,12 @@ func (k *RecoveryKind) UnmarshalText(b []byte) error { return enumUnmarshal(reco
 // of a loss by a status or a refusal keeps calling; one that reconnects or is
 // sent a notice does not.
 func (k RecoveryKind) RenewsLease() bool { return k == RecoverStatus || k == RecoverRefusal }
+
+// EndsWithSessions reports whether a session's end closes the opens a client
+// of this kind made on it, and the last one's releases its record: one that
+// reconnects, whose durable opens alone outlive a disconnect, and one that
+// never recovers.
+func (k RecoveryKind) EndsWithSessions() bool { return k == RecoverReconnect || k == RecoverNever }
 
 // NSMBoot is an NLM host's NSM state number as its client's Boot: big-endian
 // in the last four bytes, so a host that restarts with a new number is a

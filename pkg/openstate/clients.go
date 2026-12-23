@@ -485,7 +485,7 @@ func (v clients) Connect(ctx context.Context, c Client, p *Proposal) (entity.Cli
 	t.cstep.Lock()
 
 	ended, err := t.connect(ctx, &rec, p, c.Proved, c.Existing, c.HeldID, source(c.From), &out)
-	if err == nil && rec.Recovery == entity.RecoverReconnect {
+	if err == nil && rec.Recovery.EndsWithSessions() {
 		// Listed under the client step, so a last Disconnect's release, which
 		// holds it, runs wholly before or after: a session set up while the
 		// last one ends never finds its record deleted (RFC 14 §2.1).
@@ -576,6 +576,10 @@ func (t *Table) connect(
 		if err, found = xerr, false; expired {
 			ended = &gone
 		}
+	}
+
+	if err == nil && found && !t.joins(*rec, cur) {
+		return ended, ErrClientInUse
 	}
 
 	rebind := rebinds(*rec, p)
@@ -683,6 +687,18 @@ func (t *Table) connect(
 	return ended, nil
 }
 
+// joins reports whether a Connect of rec may find cur, the record under its
+// name. One of a client that never recovers is one session's: no other session
+// joins it while a live node lists it, and no client of another kind ever
+// does, nor does its own join one of theirs, so a caller that proved no one
+// never comes under a record whose opens reconnect.
+func (t *Table) joins(rec, cur entity.ClientRecord) bool {
+	if rec.Recovery != entity.RecoverNever && cur.Recovery != entity.RecoverNever {
+		return true
+	}
+	return rec.Recovery == cur.Recovery && t.liveReach(cur.Reach.Sessions) == 0
+}
+
 // markDone sets rec's Done to each served shard's grace instance it is
 // below, as a client that recovers by connecting again does when it confirms
 // again, and returns the marks as written: it then reclaims.
@@ -783,7 +799,8 @@ func (v clients) Restarted(ctx context.Context, p entity.Protocol, name []byte, 
 // decision: only a client told of a loss by a status or a refusal holds a
 // lease, since only it keeps calling. A client that reconnects keeps its
 // opens by their durable Timeout and one sent a notice its locks until its
-// restart notice, so neither is expired for silence. Give a kind a lease if
+// restart notice, and one that never recovers its opens until its session
+// ends, so none is expired for silence. Give a kind a lease if
 // one is served whose clients renew.
 func (t *Table) leaseEnd(k entity.RecoveryKind) time.Duration {
 	if !k.RenewsLease() {

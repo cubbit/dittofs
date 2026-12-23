@@ -225,7 +225,7 @@ type ReachNode struct {
 
 // SessionEnd is how Disconnect ends one session.
 type SessionEnd struct {
-	Logoff bool // SMB LOGOFF or a failed re-authentication's teardown: every open of the session closes, durable and persistent included; otherwise, for a client whose Recovery is reconnect (SMB), its last channel ended: volatile opens close, the rest start their Timeout (§8.1); an NFSv4.1 session's end closes none (§2.1)
+	Logoff bool // SMB LOGOFF or a failed re-authentication's teardown: every open of the session closes, durable and persistent included; otherwise, for a client whose Recovery is reconnect or never (SMB), its last channel ended: volatile opens close, the rest start their Timeout (§8.1); an NFSv4.1 session's end closes none (§2.1)
 	Last   bool   // the node's last session of the client: removes the node's Reach.Sessions entry in the same step, if its Gen is still Gen
 	Gen    uint64 // with Last: the latest Gen the adapter holds for the entry when it decided last; a newer one means the node was listed again meanwhile: the entry stays and Disconnect returns its Gen
 }
@@ -238,7 +238,7 @@ type ShardMark struct {
 
 // RecoveryKind is how a loss of the client's state reaches it (§4.4); the
 // adapter picks one at first contact.
-type RecoveryKind uint8 // RecoverStatus, RecoverRefusal, RecoverReconnect, RecoverNotice
+type RecoveryKind uint8 // RecoverStatus, RecoverRefusal, RecoverReconnect, RecoverNotice, RecoverNever
 ```
 
 A client that reboots is a new `ClientID`, which is how its stale state is
@@ -305,12 +305,28 @@ carries many users' sessions under it. The SMB adapter therefore registers it
 with `ClientIsMachine` set ([RFC 17 §3.0](rfc-17-vfs.md#3.0%20Value%20types)),
 and the record holds no `Owner`: the first authenticated session setup naming a
 known name finds its record whoever authenticates, and is never refused for its
-principal. A session joins no client while it is null or guest: it registers no
-record and is never one of a record's sessions. A re-authentication keeps a session's kind
-([RFC 18 §3.8](rfc-18-identity.md#3.8%20Re-authentication)), so a null or
-guest session never joins one. Its opens are offered no caching grant, lease or
-oplock: the grant budget, the caching fence
-and a break's routing all hang off a client (§5.3, §5.5), and a guest has none.
+principal. A null session joins no client: it opens no file. A guest session
+never joins a machine's record: it registers one of its own (below). A
+re-authentication keeps a session's kind
+([RFC 18 §3.8](rfc-18-identity.md#3.8%20Re-authentication)), so neither ever
+joins a machine's record later.
+
+**A guest's record is its session's alone.** A guest proves no one, so its
+record **MUST** be named by its session, never by the `ClientGuid` the client
+sends, and its `Recovery` is never. No other session joins it while a live node
+lists it, and neither it nor a client of another `Recovery` ever finds the
+other's record under one name: such a `Connect` is `ErrClientInUse`. So no
+other guest reaches its opens. They are offered no caching grant, a durable or
+persistent one is refused `ErrInvalid`, and its session's end, a logoff or a
+lost connection, closes them all and releases the record. `Connect` still
+refuses an unproven client whose `Recovery` is reconnect.
+
+> decision: a guest gets a record at all because open state keeps no open under
+> a client it does not know, and closes a session's opens only through its
+> client. The exemption from proof holds only while such a client can neither
+> reconnect an open nor hold a caching grant or a durable open. Withdraw it if
+> one ever can.
+
 A session of a connection whose `ClientGuid` is all zero never joins a machine's
 record ([RFC 22
 §4.4](rfc-22-smb.md#4.4%20The%20client%20record%20is%20the%20machine)): each one
@@ -326,7 +342,7 @@ NLM record has no owner either; its host is named by its `Name` alone.
 
 **A record left by a node that ended is released too.** A node that crashes or
 restarts calls no `Disconnect`, so its entry stays, and nothing may ever name
-the record again. A record whose `Recovery` is reconnect, that no live node
+the record again. A record whose `Recovery` is reconnect or never, that no live node
 lists and that holds nothing, **MUST** be released without waiting for its
 client, once that is safe to tell: the process that made each of its entries has
 ended, since an entry at an older epoch alone may belong to a node about to list
@@ -383,8 +399,8 @@ the rule for moving it (`Reach.Callback`, §4.1); NLM's callbacks
 go to the address in the host's name, which nothing moves.
 
 **A session's end closes opens only for a client whose `Recovery` is
-reconnect.** A `Disconnect` ending the session of a client whose `Recovery` is
-not reconnect, an NFSv4.1 one, closes none of its opens: they are its client
+reconnect or never.** A `Disconnect` ending the session of a client of any
+other `Recovery`, an NFSv4.1 one, closes none of its opens: they are its client
 ID's, not the session's (RFC 8881 §2.10.2.2, §18.37.3), so its other
 sessions, and its next, still use them, and their mark (§2.2) stays.
 
@@ -1586,7 +1602,7 @@ errors; every mapping from a protocol to them, and back, is its adapter's
 A **client lease** is how long the server keeps a client's state while the
 client is silent. A client holds one when its `Recovery` (§4.4) is status or
 refusal, the kinds whose client keeps calling, as NFSv4's do; one that
-recovers by reconnect or by notice holds none. Every request from the client renews it (`Renew`); a client
+recovers by reconnect or by notice, or never, holds none. Every request from the client renews it (`Renew`); a client
 with nothing to do sends an empty renewal. A client silent for a whole lease
 period is treated as gone. Without that, a laptop that sleeps holding a lock
 blocks every other client forever. An SMB-durable open's `Timeout` plays the
@@ -1949,6 +1965,7 @@ lost shard is told as its `Recovery` says:
 | refusal | `ErrStaleClient` to its renewal and to every call naming its client ID; a reference of the lost shard is still `ErrStaleState` by its `Instance`, so the client recovers rather than loops | never: it proposes and confirms again with the same name and `Boot`, which keeps its ID (not a reboot, §2.1) and sets `Done` in every shard to the current instance, and then reclaims | NFSv4.0 |
 | reconnect | `Revoked` with `RevokedShardState`, on which the adapter ends its connection | it has reconnected every persistent open the shard's records hold for it, or let each `Timeout` pass | SMB |
 | notice | `Revoked` with `RevokedShardState`, on which the adapter sends a restart notice ([§4.5](#4.5%20NLM%20locks%20and%20restart%20notification)) | never | NLM |
+| never | `Revoked` with `RevokedShardState`, on which the adapter ends its connection | at once: it reclaims nothing, and no grace waits for it | an SMB guest session |
 
 A shard that lost nothing answers a reclaim with what it holds (§4.2). Each
 adapter spells its kind on the wire ([RFC 21 §11.4](rfc-21-nfs.md#11.4%20Open%20state), [RFC 22 §16.4](rfc-22-smb.md#16.4%20Open%20state)).
