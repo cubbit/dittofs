@@ -496,7 +496,7 @@ pkg/syncer/
     As built (2026-12-17), T6.2 differs in shape, not in rule: `startFlight(ctx, c, name, want, census)`, its census passed on to the store's `Get`;
     `run()`, the worker carried on the flight's call `fl.cl`, whose `e` is the entry; `caller.ch` is
     a `chan remote.Chunk` beside `next` and `gone`; `key`, `done` and `wants` are absent, arriving
-    with the flight table and joins (T6.4, T6.6, T6.7). Four rules T6.4 inherits: only the last
+    with the flight table and joins (T6.4, T6.6, T6.7). Five rules T6.4 inherits: a get pulls no more once no caller moved past a chunk, so a caller left at it keeps its bytes, and its try ends with `errLeft`; with joins, a caller left at a chunk gets it through the codec's `Keep`, and the get waits only once no caller is attached (the `ponytail:` at `hand`); only the last
     caller waits for the flight it leaves, so a joined caller leaving before the end needs its own
     delivered check, and a caller's yielded count is compared with the chunks handed since it
     joined, not since the flight started; and a flight whose last caller left is cancelled with the cause `errLeft`, though one that never
