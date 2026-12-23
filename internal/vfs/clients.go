@@ -122,10 +122,12 @@ func (fs *Filesystem) Propose(ctx context.Context, c vfs.Call, info vfs.ClientIn
 // session on the node, which lists the node among its sessions, under the
 // node's current epoch, until the Disconnect of its last session there. A
 // call below a shared-secret proof never connects such a client, and is
-// ErrInvalid: one that reconnects its opens must have proved who it is. So is a zero info.Recovery: the
-// kind sticks for the record's life, and a client of none is never told of a
-// lost shard, so it holds the shard's grace open for the whole period.
-// It answers the entry's Gen, zero for any other client.
+// ErrInvalid: one that reconnects its opens must have proved who it is. So is
+// a zero info.Recovery: the kind sticks for the record's life, and a client of
+// none is never told of a lost shard, so it holds the shard's grace open for
+// the whole period. A client that never recovers is one guest session's: it
+// is listed as one that reconnects is, and its session's end closes its opens
+// and drops its record. It answers the entry's Gen, zero for any other client.
 //
 // The adapter decides which session is a client's first and last on the
 // node under a per-client step held only around that decision; the Gen
@@ -141,6 +143,13 @@ func (fs *Filesystem) Connect(ctx context.Context, c vfs.Call, info vfs.ClientIn
 		return 0, 0, err
 	}
 	defer done()
+	// decision: a guest, who proved no one, gets a record of its own under
+	// RecoverNever, since open state keeps no open under a client it does not
+	// know and only a record's session closes its opens. Its adapter names the
+	// record by the session, never by what the client sent, and open state
+	// joins no other session to it while it lives. The exemption holds only
+	// while such a client can neither reconnect an open nor hold a grant or
+	// a durable open: withdraw it if it ever can.
 	if cb == nil || info.Recovery == 0 || info.Recovery == entity.RecoverReconnect && c.Identity.Proof < vfs.ProofSecret {
 		return 0, 0, vfs.ErrInvalid
 	}

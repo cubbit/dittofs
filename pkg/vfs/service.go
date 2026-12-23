@@ -48,7 +48,8 @@ type Clients interface {
 	// its own when the record is protected and the call does not prove the
 	// machine credential, a confirm only while the record's client holds
 	// state, as Propose. An SMB client is connected once per node, at its first authenticated session
-	// there, whatever its principal, and never by a null or guest one, and
+	// there, whatever its principal, never by a null one, and by a guest one
+	// only as a client of its own whose Recovery is never, and
 	// again at each new node epoch while the node holds a session of it:
 	// that lists the node in the record's sessions and answers the entry's
 	// Gen, which the last session's Disconnect passes back; any other

@@ -452,6 +452,9 @@ func (t *Table) grantOpen(ctx context.Context, who Caller, f FileKey, r OpenRequ
 	if r.Durability != entity.DurabilityNone && (r.Durable.Timeout <= 0 || !who.wantsOpenID()) {
 		return OpenResult{}, ErrInvalid // only an open named by its ID is found again
 	}
+	if r.Durability != entity.DurabilityNone && t.neverRecovers(who.Client) {
+		return OpenResult{}, ErrInvalid // no later session could reconnect it
+	}
 	// decision: a persistent open of a named stream is refused, since its
 	// record names the stream and not the base file whose table it is
 	// installed into, and the store makes no stream to test one on; the
@@ -1060,6 +1063,14 @@ func (t *Table) dropOpen(e *entry, o *open) {
 			delete(t.via, o.Via)
 		}
 	}
+}
+
+// neverRecovers reports whether client c is one session's, whose state ends
+// with it.
+func (t *Table) neverRecovers(c entity.ClientID) bool {
+	t.cmu.Lock()
+	defer t.cmu.Unlock()
+	return t.known[c].recovery == entity.RecoverNever
 }
 
 // markShard lists shard s in client c's record, once: it commits before the

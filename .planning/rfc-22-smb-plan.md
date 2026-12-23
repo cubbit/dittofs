@@ -968,15 +968,16 @@ client rows; Appendix G's `SESSION_SETUP` and `LOGOFF`; RFC 20 §3.2's cleanup p
   `ClientInfo` with `ClientIsMachine` set and `Recovery` reconnect (RFC 22 §4.4, §16.4),
   outside the one-call rule (A5), its `Gen`, and Appendix G's counted and skipped setups; `LOGOFF`
   as `Disconnect` with `Logoff`, and `Last` at the node's last session, repeated at a newer `Gen`
-  outside the rule (A5); a session joins no client while null or guest, and joins at a
-  re-authentication that makes it a
-  user; an authenticated session of an
+  outside the rule (A5); a session joins no client while null, and joins at a
+  re-authentication that makes it a user or a guest; a guest session joins a record of its own,
+  named by the session, with `Recovery` never; an authenticated session of an
   all-zero `ClientGuid` joins a record of its own; records no live node lists and that hold
   nothing released, with the store call that lists client records (RFC 14 §2.1, §11.1); RFC 14's
   L52 cases.
 - T5.5 Re-authentication in place, its failure torn down as a `LOGOFF`; an expired session refused
-  `STATUS_NETWORK_SESSION_EXPIRED` but for re-authentication, `LOGOFF` and the releases; a null or
-  guest session re-authenticated as a user joins its client (RFC 22 §4.4).
+  `STATUS_NETWORK_SESSION_EXPIRED` but for re-authentication, `LOGOFF` and the releases; a null
+  session re-authenticated as a user joins its client, and a guest one keeps its own record
+  (RFC 22 §4.4).
 - T5.6 Multichannel: binding, channel signing keys, on 3.1.1 from the session's preauthentication
   hash on the binding connection, never the first channel's (T3.5), each refusal of
   RFC 22 §4.2's table with its status; `QUERY_NETWORK_INTERFACE_INFO` with this node's addresses, an
@@ -1862,6 +1863,7 @@ each check runs").
 | §4.2 multichannel | T5.6, T5.8, T16.3; the bind at another node (cluster) |
 | §4.2 bind refusals | T5.6, T5.8 |
 | §4.4 zero `ClientGuid` | T5.4, T9.2, T10.1, T10.4; the lease and durable handle half T10.5 |
+| §4.4 guest session | T5.4, T5.5, T9.2, T10.1; the `CREATE` half T10.5 |
 | §4.3, §6.4 reconnect | T10.5, T16.3, T16.5 (the primary's loss as a restart); the gateway node killed (cluster) |
 | §6.4 matching | T10.5 |
 | §6.4 directory | T10.5 |

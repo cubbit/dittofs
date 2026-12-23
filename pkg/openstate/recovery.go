@@ -173,6 +173,12 @@ func (t *Table) beginShard(ctx context.Context, share entity.ShareID, s ShardID,
 		if rec.Ended {
 			continue // its state is being released everywhere: nothing to reclaim
 		}
+		if rec.Recovery == entity.RecoverNever {
+			// It reclaims nothing, so no grace waits for it; it is told of the
+			// loss, as its session may outlive the shard's old table.
+			told = append(told, Revocation{Client: rec.ID, Shard: s, Reason: RevokedShardState, Adapter: rec.Adapter})
+			continue
+		}
 		named[rec.ID] = rec
 		// decision: a client that recovers by reconnecting holds no deny mode
 		// grace waits for, though an SMB client can hold one: its volatile
