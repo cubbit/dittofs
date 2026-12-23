@@ -2268,11 +2268,11 @@ func (d *Durability) WaitDurableAt(at segment.Location) (segment.Location, error
 // the wait early, and a ctx already done answers before any record is looked
 // at or any sync is led.
 func (d *Durability) WaitSettled(ctx context.Context, locs []segment.Location) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	var ws []work
 	for _, st := range d.snapshot() {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
 		var ts []target
 		st.mu.Lock()
 		x := st.indexLocked()

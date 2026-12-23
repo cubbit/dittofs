@@ -758,6 +758,51 @@ func TestAcknowledgeAnswersARetirementWhoseSyncFailed(t *testing.T) {
 			t.Fatalf("Acknowledge did not answer within a minute of the retirement landing") // a backstop bound
 		}
 	})
+	t.Run("another path's retirement landing while the call waits for pending records", func(t *testing.T) {
+		p := truncatePlant(t)
+		j, settle := p.openSettled(t)
+		h := shareOf(t, j, 1)
+		// File 3 lands on the stream file 2 did not take: its unsynced record
+		// is pending on a segment whose sync the hold parks, so the call's
+		// wait for pending records blocks there.
+		writeAtReady(t, h, fileOf(2), 0, []byte{0x22})
+		writeAtReady(t, h, fileOf(3), 0, []byte{0x33})
+		es, err := j.Inspect().File(fileOf(3))
+		if err != nil || len(es) == 0 {
+			t.Fatalf("inspect file 3 = %v, %v; want its entry", es, err)
+		}
+		hold := p.fixture.seam.Hold(t, kit.OpSync, format.SegmentName(es[0].Location.Segment))
+		complete := claimRetirement(t, j)
+		parked := make(chan struct{})
+		var once sync.Once
+		j.core.SetAckParked(func(core.SegmentID) { once.Do(func() { close(parked) }) })
+		done := make(chan error, 1)
+		go func() {
+			_, err := j.Acknowledge(context.Background(), segmentTwo)
+			done <- err
+		}()
+		select {
+		case <-hold.Reached(): // the call waits for the pending record
+		case <-parked: // the call waits on the claim
+		case err := <-done:
+			t.Fatalf("Acknowledge answered %v before waiting", err)
+		case <-time.After(time.Minute):
+			t.Fatalf("Acknowledge never waited within a minute") // a backstop bound
+		}
+		settle()
+		p.syncDir.Store(true)
+		complete()
+		hold.Release()
+		select {
+		case err := <-done:
+			p.syncDir.Store(false)
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("Acknowledge over a retirement whose directory sync failed during its wait for pending records answered %v, want %q", err, want)
+			}
+		case <-time.After(time.Minute):
+			t.Fatalf("Acknowledge did not answer within a minute of the retirement landing") // a backstop bound
+		}
+	})
 }
 
 // ackBehindAClaim starts Acknowledge of segment two while another path holds

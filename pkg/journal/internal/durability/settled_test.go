@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
+	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 )
 
 // settledBackstop bounds a wait the code under test is expected to end on its
@@ -57,5 +58,22 @@ func TestWaitSettledEndsOnALostRecord(t *testing.T) {
 	r.d.beforeWait = func([]work) { parked = true; cancel() }
 	if err := r.d.WaitSettled(ctx, []segment.Location{a}); err != nil || parked {
 		t.Fatalf("WaitSettled over a lost record = %v, parked %v; want nil without parking", err, parked)
+	}
+}
+
+// A done context answers its error even when the layer has made no stream
+// yet, so nothing is left to look at.
+func TestWaitSettledOnADoneContextWithNoStreams(t *testing.T) {
+	d, err := New(testConfig(t, kit.NewStopwatchClock(), &testDomains{}))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if n := len(d.snapshot()); n != 0 {
+		t.Fatalf("the new layer has %d streams, want none", n)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := d.WaitSettled(ctx, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("WaitSettled on a cancelled context with no streams = %v, want context.Canceled", err)
 	}
 }

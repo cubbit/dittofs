@@ -693,10 +693,16 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 			// touch its content. A record that can never land, lost to a
 			// failed window, ends its own wait, as it leaves the worker's
 			// tail. The state may change while the call waits: it looks again.
+			// The retirement waiter stays registered across the wait, so a
+			// retirement another path completes meanwhile answers the call,
+			// a failed directory sync included.
 			settled = true
-			c.ackWaits.cancel(seg, gone)
-			if err := c.dur.WaitSettled(ctx, c.dur.Pending()); err != nil {
-				return err
+			werr := c.dur.WaitSettled(ctx, c.dur.Pending())
+			if r, ok := c.ackWaits.take(seg, gone); ok && r != retiredReleased {
+				return retiredResult(seg, r)
+			}
+			if werr != nil {
+				return werr
 			}
 			continue
 		}
@@ -896,6 +902,26 @@ func (w *retiredWaits) cancel(seg core.SegmentID, ch chan retiredAnswer) {
 	if len(w.waits[seg]) == 0 {
 		delete(w.waits, seg)
 	}
+}
+
+// take ends the waiter ch of seg and reports the answer it got, if any. A
+// waiter still registered is dropped with no answer; one that done or the
+// close already took is owed its answer, which take waits for, since done
+// sends it after letting go of the lock.
+func (w *retiredWaits) take(seg core.SegmentID, ch chan retiredAnswer) (retiredAnswer, bool) {
+	w.mu.Lock()
+	registered := slices.Contains(w.waits[seg], ch)
+	if registered {
+		w.waits[seg] = slices.DeleteFunc(w.waits[seg], func(c chan retiredAnswer) bool { return c == ch })
+		if len(w.waits[seg]) == 0 {
+			delete(w.waits, seg)
+		}
+	}
+	w.mu.Unlock()
+	if registered {
+		return 0, false
+	}
+	return <-ch, true
 }
 
 // done hands every waiter of seg the answer r: its retirement's, or the
