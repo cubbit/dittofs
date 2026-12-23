@@ -24,6 +24,22 @@ func (e *Engine) SetFlowForTest(s entity.ShareID, f syncer.Flow) {
 	e.table()[s].flow = f
 }
 
+// ReadStateFilesForTest is how many files the read table remembers.
+func (e *Engine) ReadStateFilesForTest() int {
+	n := 0
+	for i := range e.readState.shards {
+		sh := &e.readState.shards[i]
+		sh.mu.Lock()
+		n += len(sh.m)
+		sh.mu.Unlock()
+	}
+	return n
+}
+
+// Quarter is how much of its block a read may miss, 1/Quarter of it, and
+// still ask for only its chunks.
+const Quarter = quarter
+
 // DefaultVersionBlock is the version block of an engine whose Deps leave it
 // zero.
 const DefaultVersionBlock = defaultVersionBlock

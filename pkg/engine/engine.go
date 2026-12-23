@@ -42,10 +42,12 @@ type Engine struct {
 	reads    readSeries
 	fence    *fence // the self-fence, which the store views record into
 	lost     lostLog
-	// fetches is engine_fetches_total{shape="chunks"} and fetchBytes
-	// engine_fetch_bytes_total: the encoded bytes of the chunks fetched.
-	fetches, fetchBytes atomic.Int64
-	reresolves          atomic.Int64 // engine_reresolves_total
+	// fetches is engine_fetches_total{shape="chunks"}, fetchBlocks
+	// {shape="block"}, and fetchBytes engine_fetch_bytes_total: the encoded
+	// bytes of the chunks fetched, a whole block's encoded size.
+	fetches, fetchBlocks, fetchBytes atomic.Int64
+	reresolves                       atomic.Int64 // engine_reresolves_total
+	readState                        readTable    // the speculator's per-file read state
 
 	// mu is the lifecycle mutex: Bind takes it only to read and swap the
 	// share table and the fields below, never across I/O, and no content call
@@ -583,8 +585,8 @@ func (e *Engine) counters(s *Stats, table bindings) {
 		s.Reads[name] = n
 	}
 	s.ReadSeconds = Series{Count: e.reads.count.Load(), Total: time.Duration(e.reads.total.Load())}
-	if n := e.fetches.Load(); n > 0 {
-		s.Fetches = map[string]int64{fetchShapeChunks: n}
+	if n, b := e.fetches.Load(), e.fetchBlocks.Load(); n+b > 0 {
+		s.Fetches = map[string]int64{string(shapeChunks): n, string(shapeBlock): b}
 		s.FetchBytes = e.fetchBytes.Load()
 	}
 	s.Reresolves = e.reresolves.Load()
