@@ -68,7 +68,7 @@ func (e *Engine) offerGuard(ctx context.Context, files []entity.FileID) (unlock 
 // decision: the share's gate covers the capture only. The offer that follows
 // runs on the share's handle, whose Close waits out every call in flight, so
 // a share's drop waits for the offer's callback. Hold the gate until the pass
-// ends instead, once the callback puts.
+// ends instead, if the callback comes to put under it.
 func (e *Engine) offerCapture(ctx context.Context, b *binding, files []entity.FileID) (throughs []journal.Capture, unlock func(), err error) {
 	// The capture is the share's work, as a commit is: an unbind waits for
 	// the capture and a share being removed refuses it. A self-fenced node commits

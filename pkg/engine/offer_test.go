@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -250,7 +249,7 @@ func TestRegisterRunsUnderTheGuardsAndReleasesOnce(t *testing.T) {
 // RFC 8 §8.3: a pass whose offered content was wholly removed puts nothing
 // and ends each file Done; otherwise a file whose dirty content was offered
 // and not reported is Retry.
-func TestARemovedShareEndsEachFileDone(t *testing.T) {
+func TestWhollyRemovedOfferedContentEndsEachFileDone(t *testing.T) {
 	u := newUnit(t)
 	a, b := u.create(t, "a"), u.create(t, "b")
 	u.write(t, a, 0, []byte("aaaa"))
@@ -273,7 +272,8 @@ func TestARemovedShareEndsEachFileDone(t *testing.T) {
 }
 
 // RFC 8 §6.3 (Capture): a capture whose existence commit fails offers
-// nothing and ends the pass Retry for each file, with the failure.
+// nothing and ends the pass Retry for each file, with the failure; with no
+// offered content, Removed is never asked, and the guards are released.
 func TestAFailedCaptureOffersNothingAndRetries(t *testing.T) {
 	db := &failingKV{}
 	db.left.Store(-1)
@@ -287,6 +287,10 @@ func TestAFailedCaptureOffersNothingAndRetries(t *testing.T) {
 	p.Register = func([]journal.Offer) func() {
 		t.Error("Register ran for a pass whose capture failed, want nothing offered")
 		return func() {}
+	}
+	p.Removed = func() bool {
+		t.Error("Removed asked after a failed capture, want it asked only inside the offer")
+		return true
 	}
 	// The capture's commit is retried until its deadline, which ends the
 	// capture: the deadline is the failure the pass reports, not a backstop.
@@ -346,32 +350,6 @@ func TestAPassThatTimesOutOnAGuardReleasesTheOthers(t *testing.T) {
 	}
 }
 
-// RFC 8 §6.3 (Capture): a failed capture offered nothing, so no offered
-// content can have been removed: the pass ends Retry without asking Removed.
-func TestAFailedCaptureRetriesWithoutAskingRemoved(t *testing.T) {
-	db := &failingKV{}
-	db.left.Store(-1)
-	u := newUnitOver(t, func(k kv.KV) kv.KV { db.KV = k; return db })
-	f := u.create(t, "a")
-	u.write(t, f, 0, []byte("aaaa"))
-	db.left.Store(0)
-
-	d, p := passOver(t, u, f)
-	p.Removed = func() bool {
-		t.Error("Removed asked after a failed capture, want it asked only inside the offer")
-		return true
-	}
-	// The capture's commit is retried until its deadline, which ends it.
-	// bounded wait is the assertion
-	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
-	defer cancel()
-	rs := offload.Run(ctx, d, p)
-
-	if len(rs) != 1 || rs[0].Outcome != workqueue.Retry || !errors.Is(rs[0].Err, context.DeadlineExceeded) {
-		t.Errorf("results %v, want [Retry] with the capture's deadline", rs)
-	}
-}
-
 // The capture is the share's work: over a share an unbind has shut, it
 // refuses before it commits or offers anything.
 func TestACaptureOverAnUnboundShareOffersNothing(t *testing.T) {
@@ -419,24 +397,22 @@ func TestACaptureOnAFencedNodeRefusesBeforeItsGuards(t *testing.T) {
 }
 
 // RFC 8 §6.3: an offer that fails before its callback offered nothing, so it
-// ends each file Retry with its failure, whatever Removed would answer.
+// ends each file Retry with its failure, without asking Removed.
 func TestAFailedOfferRetries(t *testing.T) {
-	for _, removed := range []bool{false, true} {
-		t.Run(fmt.Sprintf("removed=%v", removed), func(t *testing.T) {
-			u := newUnit(t)
-			f := u.create(t, "a")
-			u.write(t, f, 0, []byte("aaaa"))
+	u := newUnit(t)
+	f := u.create(t, "a")
+	u.write(t, f, 0, []byte("aaaa"))
 
-			d, p := passOver(t, u, f)
-			d.Offers = refusedOffers{d.Offers}
-			p.Removed = func() bool { return removed }
-			rs := offload.Run(backstop(t), d, p)
+	d, p := passOver(t, u, f)
+	d.Offers = refusedOffers{d.Offers}
+	p.Removed = func() bool {
+		t.Error("Removed asked after a refused offer, want it asked only inside the offer")
+		return true
+	}
+	rs := offload.Run(backstop(t), d, p)
 
-			want := workqueue.Result{Outcome: workqueue.Retry, Err: errOfferRefused}
-			if len(rs) != 1 || rs[0].Outcome != want.Outcome || !errors.Is(rs[0].Err, want.Err) {
-				t.Errorf("removed %v: results %v, want [%v]", removed, rs, want)
-			}
-		})
+	if len(rs) != 1 || rs[0].Outcome != workqueue.Retry || !errors.Is(rs[0].Err, errOfferRefused) {
+		t.Errorf("results %v, want [Retry] with the offer's refusal", rs)
 	}
 }
 

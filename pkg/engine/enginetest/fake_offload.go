@@ -109,8 +109,9 @@ func (h *FakeHandle) offer(files []journal.Capture, limit int64) ([]fakeOffer, e
 
 // report marks offloaded the pieces still holding the version offered over
 // each extent of offloaded intersected with id's offer, refusing an extent
-// that touches no offered extent, as the journal does (RFC 1 §3.3); an
-// extent superseded since marks nothing.
+// that touches no offered extent, as the journal does (RFC 1 §3.3), which
+// also counts an offered neighbour, and the fake offers none; an extent
+// superseded since marks nothing.
 func (h *FakeHandle) report(offers []fakeOffer, id journal.FileID, offloaded []journal.Extent) error {
 	var dirty []journal.OfferedExtent
 	for _, o := range offers {
