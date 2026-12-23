@@ -137,8 +137,10 @@ func TestWorkerLocalLinksAndNodes(t *testing.T) {
 	if reps[6].Out.Stat.Type != "socket" {
 		t.Errorf("lstat node type = %q, want socket", reps[6].Out.Stat.Type)
 	}
-	wantDir := []DirEnt{{"f1", "symlink"}, {"p0", "fifo"}, {"s0", "socket"}}
-	if got := reps[7].Out.Dir; len(got) != len(wantDir) || got[0] != wantDir[0] || got[1] != wantDir[1] || got[2] != wantDir[2] {
+	wantDir := []DirEnt{{Name: "f1", Type: "symlink"}, {Name: "p0", Type: "fifo"}, {Name: "s0", Type: "socket"}}
+	if got := reps[7].Out.Dir; len(got) != len(wantDir) || entName(got[0]) != wantDir[0].Name || got[0].Type != wantDir[0].Type ||
+		entName(got[1]) != wantDir[1].Name || got[1].Type != wantDir[1].Type ||
+		entName(got[2]) != wantDir[2].Name || got[2].Type != wantDir[2].Type {
 		t.Errorf("readdir = %+v, want %+v", got, wantDir)
 	}
 }

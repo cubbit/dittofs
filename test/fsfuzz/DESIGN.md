@@ -346,8 +346,9 @@ of the options above whose effect is on the client's transport, caching, negotia
 dialect or version, or the encoding in which it stores a symlink or special file — `cache`,
 `actimeo`, `nolease`, `nohandlecache`, `rsize`, `wsize`, `seal` for SMB, with `vers` from
 version 3 and `mfsymlinks`/`sfu` from version 4; `ac`, `lookupcache`, `sync`, `rsize`,
-`wsize`, `timeo`, `nconnect`, `cto` for NFS, with NFS `vers` from version 6 and `retrans`,
-`actimeo`, `acreg`, `acdir` from version 7 — and the plan's
+`wsize`, `timeo`, `nconnect`, `cto` for NFS, with NFS `vers` from version 6, `retrans`,
+`actimeo`, `acreg`, `acdir` from version 7 and `rdirplus` (`yes` default, `no` renders
+`nordirplus`) from version 10 — and the plan's
 header prints
 them (`mount-options=...`). From version 8 the server-side `squash` setting (`none`, `root`,
 `all`) is carried in the same table and counts toward that three. Both shares **MUST** still mount with the same set, so a
@@ -641,6 +642,16 @@ setting its fixed time, adding one fsync per non-empty tree file to every round.
 the mount after a NOTSUPP, an epoch's later rounds can answer differently from a single
 replayed round.
 
+**Version 10** is version 9 plus the widened NFS value domains: its points add `2^31`, `2^32`
+and `off.max` (2^63−1, in offset-like arguments including `truncate`'s length, paired with
+`-1` when summed so no expression overflows); NFS tree files may start with a leading hole
+(`off=`, probability 0.25, up to 4 MiB plus a second term); the pool adds a directory case
+variant `D0`, non-UTF-8 names `X8` (0xE9) and `XFF`, the decomposed `ENFD`, and the 255-byte
+multi-byte `L255M`; the wide directory may hold 5000 entries; the steps add `access`,
+`pathconf`, `readdirplus`, `opendir` and `getdents`, and the NFS client mount option
+`rdirplus` (`yes` default heuristic, `no` renders `nordirplus`). SMB plans are unchanged from
+version 9, and the nightly does not run generator 10 until a timing run fits.
+
 ### 5.2 Shape
 
 - A plan has **12 steps**.
@@ -708,17 +719,22 @@ the lock succeeded). It knows the tree (§6.3), because the tree is in the plan:
   than the writer if the draw named the writer: whether the descriptor just written lets
   someone else read it is the test. An ACE edit picks such a path with probability 0.5, so
   entries are added to and taken from lists the plan built as well as inherited ones;
-- `readdir` picks, with probability 0.3, the wide directory when the tree filled it;
+- `readdir`, `readdirplus` and `opendir` pick, with probability 0.3, the wide directory when
+  the tree filled it; `readdirplus` and `getdents` are NFS generator 10 operations, and
+  `getdents` picks an open directory slot with probability 0.9; `close` and `fstat` may pick
+  any open slot, including a directory handle, while other handle operations pick file slots;
 - a data, truncate or lock operation on a file some earlier step locked picks, with
   probability 0.5, an offset and length that overlap that lock: the same range, a range
   starting inside it, or one ending inside it;
 - a `pread` on a file an earlier `pwrite` or `fallocate` named, by any user, starts with
   probability 0.6 where one of those ranges starts, one byte into it, or at its last byte, and
   reads that range's length or a fresh one, so reads land on written data rather than mostly on
-  holes and past the end of the file.
+  holes and past the end of the file. NFS generator 10 also draws one byte before the range
+  (one of five cases) to straddle a leading hole.
 
 - a handle operation drawn before any step of the plan opened a slot becomes an `open`, with
-  probability 0.8.
+  probability 0.8; `getdents` becomes `opendir` instead when no directory slot is open
+  (always from generator 10).
 
 Every probability here is a generator constant (part of `gen`), not a setting.
 
@@ -766,33 +782,42 @@ directory to another name at its depth carries every name below it onto another 
 later steps can still reach what moved:
 
 - directories `d0`, `d1` at the top, in each of them, and in each of those: 14 directories,
-  `d0/d1/d0` the deepest;
+  `d0/d1/d0` the deepest (plus the NFS generator-10 top-level `D0`);
 - files `f0`, `f1` at the top and in every directory: 30 files, `d1/d0/d1/f1` the deepest;
 - case: `F0`, `d0/F0`, `d1/F0` (each share's case rule decides whether these are new names,
   [RFC 22 §12.2](../../docs/internals/rfcs/rfc-22-smb.md#12.2%20Case)). Only files have case
-  aliases, and a rename changes the case of a file's name only: when a case-insensitive server
+  aliases on SMB; NFS generator 10 adds the directory case variant `D0`, and a rename changes
+  the case of a file's name only: when a case-insensitive server
   gives a second name of a directory the first one's file id, the client turns server inode
   numbers off for the whole mount, and §9.4's inode relation then compares nothing;
 - awkward but legal on both: `a b` (space), `é` (NFC), `É` (case of a non-ASCII letter),
   `.hidden`;
 - long: a 255-byte name (`l` repeated);
+- NFS generator 10 adds: raw-byte names `X8` (0xE9) and `XFF`
+  (0xFF), the decomposed `ENFD` (`e` plus U+0301), and a 255-byte multi-byte name `L255M`
+  (127 `é` and `a`); their plan tokens stay ASCII and `ExpandPath` builds the bytes, carried
+  across the worker protocol as raw bytes;
 - the wide directory `w`, with `w/e0`, `w/e1` and `w/new`; its filler entries
   `x0000`, `x0001`, … reserve the `x` plus four digits shape for §9.1's sweep,
   so a plan naming one, whatever its case, is refused.
 
 Names the client rewrites or refuses before the server sees them — a trailing dot or space,
 a component over 255 bytes, characters SMB reserves — are not drawn: they test the client.
+The symbolic tokens `L255`, `L255M`, `ENFD`, `X8` and `XFF` are reserved and expanded by
+`ExpandPath`; `ParsePlan` refuses `L255M`, `ENFD`, `X8` and `XFF` outside an NFS generator 10 plan.
 
 **The tree** is drawn per round, parents before children: a top-level directory exists with
 probability 0.85, a deeper one with 0.7, each if its parent does; a file with 0.55; `a b`, `é`,
-`.hidden` and the long name with 0.3. The case names and `w/new` are never created, since the
-first would collide with what they alias and the second is the wide directory's free name. A
+`.hidden` and the long name with 0.3. The SMB case aliases and `w/new` are never created,
+since the first would collide with what they alias and the second is the wide directory's
+free name; NFS generator 10's `D0` is a distinct directory name and may be created. A
 file's length is 0 with probability 0.2, a §6.4 size up to `2^21` otherwise, and with
 probability 0.05 any write length; its content is a §6.6 pattern, written as step `100+k` for
 the tree's `k`-th object, so no two objects and no plan step share bytes.
 
 **The wide directory** holds `fill` entries `x0000`, `x0001`, … that no step names: 0 with
-probability 0.6, 128 with 0.2, 600 with 0.15, 1500 with 0.05. They exist so a listing spans
+probability 0.6, 128 with 0.2, 600 with 0.15, 1500 with 0.05; NFS generator 10 adds 5000 with
+probability about 0.005 (weight 0.5 against the others' 100). They exist so a listing spans
 several `QUERY_DIRECTORY` responses, and a creation, removal or rename among them is followed by
 a listing that has to resume correctly. With `fill=0` the directory exists with probability
 0.3, empty.
@@ -832,7 +857,12 @@ the generator version was released; the fixture runs DittoFS with default sizes 
 change of a default is a new generator version (§5.1), so a plan never silently tests a
 boundary that has moved.
 
-**Offsets** use every point, so a file can reach 32 MiB, written sparsely. **Lengths** of
+NFS generator 10 adds points `2^31`, `2^32` and `off.max` (2^63−1); `off.max` is drawn for
+offset-like arguments, including `truncate`'s length, and may pair only with `-1` so no sum
+overflows; `EvalSize` rejects overflow. NFS generator 10 tree files may
+also draw a leading hole with `# tree file ... off=<size>`, and `pread` may straddle the hole
+boundary. **Offsets** use every point, so a file can reach 32 MiB or, on NFS gen 10, 63-bit
+offsets, written sparsely. **Lengths** of
 `pread`, `pwrite`, `write`, `copy_file_range` and `fallocate` use only points up to `block`
 (and sums up to 16 MiB), and points above 4 MiB are drawn with weight 0.1 of the others, so a
 round writes at most a few tens of MiB on each side. The journal's segment size (256 MiB) is
@@ -1011,7 +1041,12 @@ opens it inside the same compound, so it takes a path.
 | `readlink(path)` | §6.3; SMB only under `mfsymlinks=yes`, NFS from gen 5 | the target bytes, exact |
 | `mknod(path, mode, type)` | §6.3, §6.5, §6.10; SMB only under `sfu=yes`, NFS from gen 5 | — |
 | `readdir(path)` | §6.3 (`opendir` + `getdents64` to the end) | the sorted list of (name, type) without `.` and `..` (§9.4) |
+| `readdirplus(path)` | NFS gen 10: listing plus `lstat` of each entry except fillers and silly names (READDIRPLUS when the client chooses it; a failed entry `lstat` fails the step) | names, types and §9.4 attributes |
+| `opendir(path)` | NFS gen 10: opens a directory handle slot | — |
+| `getdents(slot, len)` | NFS gen 10: one `getdents64` batch of a directory handle; len from 512, 1024, 4096, 65536, 262144 | accumulated per slot; at EOF an unchanged duplicate name diverges, stable names must match, changed names are notes; a listing not reaching EOF is not compared; `.`, `..` and silly names are dropped (unlike `readdir`, which normalizes silly names) |
 | `statfs(path)` | §6.3 (`statfs`, `FileFsFullSizeInformation`) | — (sizes and free space are each server's own) |
+| `pathconf(path)` | NFS gen 10: `statfs`'s `f_namelen` (PATHCONF; the client caches the mount-time value) | exact |
+| `access(path, mode)` | NFS gen 10: `faccessat`; mode weights F_OK 15, R_OK 20, W_OK 15, X_OK 15, R_OK\|W_OK 10, R_OK\|X_OK 10, R_OK\|W_OK\|X_OK 15 | errno |
 
 **What a rename's names are.** The source is, with probability 0.25, a directory above a file an
 earlier step opened — a directory with an open handle below it, which Windows and Samba refuse
@@ -1191,7 +1226,10 @@ From generator 4 an SMB round whose mount carries `mfsymlinks=yes` also draws `s
 round draws all three with the same weights, with no mount gate. From generator 9 an NFS
 round whose effective version is 4.2 also draws `fallocate` 6, `setxattr` 3, `getxattr` 2,
 `listxattr` 2, `removexattr` 2 and `ficlone_range` 2. They are appended to the table rather
-than folded into a group, so the fixed operations keep their relative weights.
+than folded into a group, so the fixed operations keep their relative weights. From
+generator 10 an NFS round also draws `access` 4, `pathconf` 2, `readdirplus` 5, `opendir` 8
+and `getdents` 30, also appended. The `rdirplus` option's drawn `no` value has weight 1;
+`yes` is the baseline default.
 
 ## 8. The ACL generator
 
@@ -1302,7 +1340,9 @@ signature. A round that met only known divergences is graded "known", not passed
 
 A round with no divergence ends with a **sweep**: the admin worker walks the round directory
 on both sides — `readdir`, `stat`, DOS attributes, the content of every file (§9.3) and its
-`ntsd` — and compares them as if they were steps. The sweep catches state no step happened to
+`ntsd` — and compares them as if they were steps. File content is read in a 32 MiB window
+from offset 0, plus a second 16 MiB window from 32 MiB on NFS generator 10; data beyond 48 MiB
+is checked only by size and by plan reads. The sweep catches state no step happened to
 observe, including whatever a rename moved out of the pool. It looks at the wide directory's
 fillers only through the directory's listing, wherever a rename moved the wide directory, and
 skips any file named `x` plus four digits (§6.3) and the client's silly names (`.__smb*` for
@@ -1334,6 +1374,9 @@ to one errno and be invisible here (§14).
 | DOS attributes | exact, every bit of §6.9 |
 | security descriptor | parsed, then compared field by field: owner, group, DACL present/null, each ACE in order (type, flags, mask, trustee), SACL likewise; control flags `SE_DACL_PROTECTED`, `SE_DACL_AUTO_INHERITED`, `SE_SACL_PROTECTED`, `SE_SACL_AUTO_INHERITED` only (`SE_SELF_RELATIVE` and the "defaulted" flags are not compared) |
 | lock query | type, start, length |
+| pathconf | `f_namelen`, exact |
+| readdirplus | names, types, and each entry's §9.4 attributes (fillers and silly names listed but attributes not compared) |
+| getdents | per slot at EOF: no duplicate names, stable names present and equal, names changed mid-listing are notes |
 
 **Trustees in descriptors are normalised to §6.2's names**, through the domain SID the fixture
 learnt. A SID that is neither a domain SID nor a well-known one — a server's own local SID,
@@ -1472,7 +1515,8 @@ replay, not by special cases.
 
 The tree shrinks after step removal and before the parameters: each object is removed with
 what is below it, deepest first,
-then the wide directory's `fill` goes to 0 and each file's length is tried at simpler sizes,
+then the wide directory's `fill` goes to 0, each file's `off=` is tried removed, and each
+file's length is tried at simpler sizes (clearing `off=` when the length becomes zero),
 under the same rule.
 
 ### 11.4 What a report carries
@@ -1493,7 +1537,7 @@ under the same rule.
 ```
 fsfuzz fixture up --proto smb --dut ref [--auth ntlm|krb5] [--profile sd|posix]   # §3, state in /var/tmp/fsfuzz
 fsfuzz fixture up --proto nfs --vers 3|4.0|4.1|4.2 --dut ref                      # §3, state in /var/tmp/fsfuzz-nfs; gen 6+ needs --vers 3
-fsfuzz run   --proto smb --from 1 --count 500 [--gen 9] [--minimise=false] [--stop] [--junit FILE]
+fsfuzz run   --proto smb --from 1 --count 500 [--gen 10] [--minimise=false] [--stop] [--junit FILE]
 fsfuzz run   --proto smb --plan FILE              # one plan, e.g. a minimised one or a corpus entry
 fsfuzz plan  --round 4242 [--gen 1]   # print, don't run
 fsfuzz fixture down --proto smb|nfs
@@ -1592,8 +1636,8 @@ DittoFS share with the knfsd reference on a block sized from hosted-runner sampl
 starts non-blocking and stops at the first untriaged divergence; the observed directory-size
 and flock divergences are handled by the comparer and `known-nfs.yaml`. Both NFS
 cells stay on `--gen 5` until a timing run fits the nightly budget, after which the v4 epochs
-drawn by the generator are added (generator 9 also draws v4.2, so its timing run is the one
-that adds v4.2). New divergences are triaged under #8090.
+drawn by the generator are added (generator 10 includes v4.2 and the widened domains, so its timing run is the one
+that adds v4.2 and the new steps). New divergences are triaged under #8090.
 
 At the end of a `run`, a mount-option coverage table is written to
 `{reports}/mount-options.txt` and its path is printed: for every option and value the run's
@@ -1646,7 +1690,7 @@ Each row has n=272-273 same-set rounds and n=27 first-after-change/remount sampl
 The remount term is small enough that `MountEpoch = 10` remains the choice for generators
 2 through 6; no new generator is needed. The NFSv3 same-set p90 of 12.1 s is much larger
 than its median, so the nightly NFS block sizing is worth re-checking separately; a
-generator 9 NFS timing run is still pending before its v4/v4.2 epochs join the nightly.
+generator 10 NFS timing run is still pending before its v4/v4.2 epochs join the nightly.
 
 
 ### 12.4 Opening an issue for a divergence

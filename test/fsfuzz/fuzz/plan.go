@@ -79,6 +79,11 @@ var opList = []OpSpec{
 	{Name: "rename", Params: []param{{"path", kPath}, {"path2", kPath}, {"flags", kEnum}}},
 	{Name: "link", Params: []param{{"path", kPath}, {"path2", kPath}}},
 	{Name: "readdir", Params: []param{{"path", kPath}}},
+	{Name: "readdirplus", Params: []param{{"path", kPath}}},
+	{Name: "access", Params: []param{{"path", kPath}, {"mode", kEnum}}},
+	{Name: "pathconf", Params: []param{{"path", kPath}}},
+	{Name: "opendir", Params: []param{{"path", kPath}}, Opens: true},
+	{Name: "getdents", Params: []param{{"slot", kSlot}, {"len", kSize}}, Handle: true},
 	{Name: "statfs", Params: []param{{"path", kPath}}},
 	// mkfiles is the tree setup's: it creates count filler entries of the
 	// wide directory, FillName(from) onwards, and is never drawn.
@@ -344,6 +349,18 @@ func ParsePlan(r io.Reader) (*Plan, error) {
 		if !pr.StepAllowed(s.Op, p.Gen, p.MountOptions) {
 			return nil, fmt.Errorf("step %q: %s is not drawn under this plan's generator and mount options", s.Op, s.Op)
 		}
+		if s.Op == "access" {
+			for _, part := range strings.Split(s.Args["mode"], "|") {
+				if !slices.ContainsFunc(accessNames, func(f flagName) bool { return f.name == part }) {
+					return nil, fmt.Errorf("step %q: access mode %q names no access flag", s.Op, s.Args["mode"])
+				}
+			}
+		}
+		if s.Op == "getdents" {
+			if n, err := EvalSize(s.Args["len"]); err != nil || n <= 0 {
+				return nil, fmt.Errorf("step %q: bad getdents len %q", s.Op, s.Args["len"])
+			}
+		}
 		if s.Op == "mknod" {
 			typ := s.Args["type"]
 			if !slices.Contains(pr.NodeTypesFor(p.Gen), typ) {
@@ -379,6 +396,36 @@ func ParsePlan(r io.Reader) (*Plan, error) {
 	}
 	if !pr.RootAllowed(p.Root, p.Gen, p.MountOptions) {
 		return nil, fmt.Errorf("root %q is not drawable under this plan's generator and mount options", p.Root)
+	}
+	if p.Proto != "nfs" || p.Gen < 10 {
+		for _, o := range p.Tree {
+			if o.Off != "" {
+				return nil, fmt.Errorf("tree %s: off= needs an NFS generator 10 plan", o.Path)
+			}
+		}
+	}
+	reservedTokens := map[string]bool{"X8": true, "XFF": true, "ENFD": true, "L255M": true}
+	checkReserved := func(where, v string) error {
+		for _, c := range strings.Split(v, "/") {
+			if reservedTokens[c] && (p.Proto != "nfs" || p.Gen < 10) {
+				return fmt.Errorf("%s: token %q needs an NFS generator 10 plan", where, c)
+			}
+		}
+		return nil
+	}
+	for _, o := range p.Tree {
+		if err := checkReserved("tree "+o.Path, o.Path); err != nil {
+			return nil, err
+		}
+	}
+	for _, s := range p.Steps {
+		for _, k := range []string{"path", "path2", "target"} {
+			if v := s.Args[k]; v != "" {
+				if err := checkReserved("step "+s.Op+" "+k, v); err != nil {
+					return nil, err
+				}
+			}
+		}
 	}
 	return p, nil
 }

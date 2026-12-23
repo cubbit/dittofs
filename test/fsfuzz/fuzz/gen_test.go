@@ -206,28 +206,6 @@ func TestGeneratorV6IsFrozen(t *testing.T) {
 	}
 }
 
-// Version 9 is fixed too: NFS adds the v4.2 version value and the
-// v4.2-only operations.
-func TestGeneratorV9IsFrozen(t *testing.T) {
-	want := map[string]string{
-		"smb": "f9aead1d9bb48e41ffe9994db66164ef59ade75e931d00ea37cd96eb8449c4a2",
-		"nfs": "52821e1046930f165e7764495bc1fbb75105e6974e1bc6c4fc6afe54492f4b70",
-	}
-	for proto, pin := range want {
-		h := sha256.New()
-		for round := uint64(1); round <= 2000; round++ {
-			p, err := Generate(proto, 9, round)
-			if err != nil {
-				t.Fatal(err)
-			}
-			h.Write([]byte(p.Format()))
-		}
-		if got := hex.EncodeToString(h.Sum(nil)); got != pin {
-			t.Errorf("%s generator 9 changed: hash %s, pinned %s", proto, got, pin)
-		}
-	}
-}
-
 // Generator 9 draws the v4.2-only operations only under vers=4.2, and draws
 // each of them at least once.
 func TestGeneratorV9DrawsV42Ops(t *testing.T) {
@@ -532,6 +510,49 @@ func TestGeneratorV8IsFrozen(t *testing.T) {
 		}
 		if got := hex.EncodeToString(h.Sum(nil)); got != pin {
 			t.Errorf("%s generator 8 changed: hash %s, pinned %s", proto, got, pin)
+		}
+	}
+}
+
+// Version 9 is fixed too: NFS adds the v4.2 version value and the
+// v4.2-only operations.
+func TestGeneratorV9IsFrozen(t *testing.T) {
+	want := map[string]string{
+		"smb": "f9aead1d9bb48e41ffe9994db66164ef59ade75e931d00ea37cd96eb8449c4a2",
+		"nfs": "52821e1046930f165e7764495bc1fbb75105e6974e1bc6c4fc6afe54492f4b70",
+	}
+	for proto, pin := range want {
+		h := sha256.New()
+		for round := uint64(1); round <= 2000; round++ {
+			p, err := Generate(proto, 9, round)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.Write([]byte(p.Format()))
+		}
+		if got := hex.EncodeToString(h.Sum(nil)); got != pin {
+			t.Errorf("%s generator 9 changed: hash %s, pinned %s", proto, got, pin)
+		}
+	}
+}
+
+// Version 10 is fixed too: its widened NFS tables are frozen with it.
+func TestGeneratorV10IsFrozen(t *testing.T) {
+	want := map[string]string{
+		"smb": "172a818b1b04616330103ee7d7bbd6924120ed2c439acb9825357e8797aa5708",
+		"nfs": "6657916619a6c9a5441e75fe76a2dc2201ec30b6d4b1ea9391645ff92ed7931d",
+	}
+	for proto, pin := range want {
+		h := sha256.New()
+		for round := uint64(1); round <= 2000; round++ {
+			p, err := Generate(proto, 10, round)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.Write([]byte(p.Format()))
+		}
+		if got := hex.EncodeToString(h.Sum(nil)); got != pin {
+			t.Errorf("%s generator 10 changed: hash %s, pinned %s", proto, got, pin)
 		}
 	}
 }

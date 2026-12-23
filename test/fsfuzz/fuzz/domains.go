@@ -43,16 +43,46 @@ var Trustees = []WeightedChoice[string]{
 // how each server refuses them is part of the test.
 var Owners = Trustees
 
-// ExpandPath turns a plan path into the on-disk relative path. "L255" stands
-// for a 255-byte name.
+const nameMax = 255
+
+// ExpandPath turns a plan path into the on-disk relative path. The symbolic
+// names keep plan text valid UTF-8: "L255" is a 255-byte ASCII name, "L255M"
+// a 255-byte multi-byte name, "ENFD" a decomposed é, and "X8"/"XFF" raw bytes.
 func ExpandPath(p string) string {
 	parts := strings.Split(p, "/")
 	for i, c := range parts {
-		if c == "L255" {
-			parts[i] = strings.Repeat("l", 255)
+		switch c {
+		case "L255":
+			parts[i] = strings.Repeat("l", nameMax)
+		case "L255M":
+			parts[i] = strings.Repeat("é", (nameMax-1)/2) + "a"
+		case "ENFD":
+			parts[i] = "e\u0301"
+		case "X8":
+			parts[i] = string([]byte{0xe9})
+		case "XFF":
+			parts[i] = string([]byte{0xff})
 		}
 	}
 	return strings.Join(parts, "/")
+}
+
+// CollapseName maps an on-disk path component back to its plan token, so
+// comparer state keyed by plan paths meets listing entries.
+func CollapseName(c string) string {
+	switch c {
+	case strings.Repeat("l", nameMax):
+		return "L255"
+	case strings.Repeat("é", (nameMax-1)/2) + "a":
+		return "L255M"
+	case "e\u0301":
+		return "ENFD"
+	case string([]byte{0xe9}):
+		return "X8"
+	case string([]byte{0xff}):
+		return "XFF"
+	}
+	return c
 }
 
 // Point is a named offset or length (DESIGN.md §6.4).
@@ -93,9 +123,19 @@ var dittoBoundaries = []Point{
 // AllPoints lists every non-negative point in a fixed order.
 var AllPoints = append(append([]Point(nil), genericPoints...), dittoBoundaries...)
 
+// nfsGen10Points are the wider offsets drawn by NFS plans from generator 10.
+var nfsGen10Points = []Point{
+	{"2^31", int64(1) << 31},
+	{"2^32", int64(1) << 32},
+	{"off.max", int64(^uint64(0) >> 1)},
+}
+
 var pointByName = func() map[string]int64 {
 	m := map[string]int64{}
 	for _, p := range AllPoints {
+		m[p.Name] = p.Value
+	}
+	for _, p := range nfsGen10Points {
 		m[p.Name] = p.Value
 	}
 	return m
@@ -141,6 +181,13 @@ func EvalSize(expr string) (int64, error) {
 				return 0, fmt.Errorf("bad size term %q in %q", term, expr)
 			}
 			v = n
+		}
+		if sign > 0 {
+			if v > 0 && total > int64(^uint64(0)>>1)-v {
+				return 0, fmt.Errorf("size overflow in %q", expr)
+			}
+		} else if v > 0 && total < -int64(^uint64(0)>>1)-1+v {
+			return 0, fmt.Errorf("size underflow in %q", expr)
 		}
 		total += sign * v
 	}
@@ -223,6 +270,11 @@ var xattrFlagNames = []flagName{{"0", 0}, {"XATTR_CREATE", unix.XATTR_CREATE}, {
 
 var flockNames = []flagName{
 	{"LOCK_SH", unix.LOCK_SH}, {"LOCK_EX", unix.LOCK_EX}, {"LOCK_UN", unix.LOCK_UN}, {"LOCK_NB", unix.LOCK_NB},
+}
+
+var accessNames = []flagName{
+	{"F_OK", uint64(unix.F_OK)}, {"R_OK", uint64(unix.R_OK)},
+	{"W_OK", uint64(unix.W_OK)}, {"X_OK", uint64(unix.X_OK)},
 }
 
 // DOS attributes (DESIGN.md §6.9).

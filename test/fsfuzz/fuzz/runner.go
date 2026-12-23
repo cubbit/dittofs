@@ -21,6 +21,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
 
@@ -454,11 +455,27 @@ const (
 	errCrashed = -2
 )
 
+func prepareRawPaths(req *Request) {
+	req.PathRaw = nil
+	req.Path2Raw = nil
+	req.TargetRaw = nil
+	if req.Path != "" && !utf8.ValidString(req.Path) {
+		req.PathRaw = []byte(req.Path)
+	}
+	if req.Path2 != "" && !utf8.ValidString(req.Path2) {
+		req.Path2Raw = []byte(req.Path2)
+	}
+	if req.Target != "" && !utf8.ValidString(req.Target) {
+		req.TargetRaw = []byte(req.Target)
+	}
+}
+
 func (r *Runner) call(user string, req *Request) Reply {
 	w, err := r.worker(user)
 	if err != nil {
 		return Reply{Fatal: err.Error()}
 	}
+	prepareRawPaths(req)
 	b, _ := json.Marshal(req)
 	if _, err := w.in.Write(append(b, '\n')); err != nil {
 		r.dropWorker(user, w)
@@ -566,12 +583,13 @@ func (r *Runner) resolveStep(round uint64, dir, side string, n int, s Step, tree
 		req.Path2 = abs(p)
 	}
 	if t, ok := a["target"]; ok {
-		if t == "" || len(t) > maxSymlinkTarget {
+		expanded := ExpandPath(t)
+		if t == "" || len(expanded) > maxSymlinkTarget {
 			err = fmt.Errorf("symlink target %q", t)
 		} else if e := planPath(t); e != nil {
 			err = e
 		} else {
-			req.Target = t
+			req.Target = expanded
 		}
 	}
 	if v, ok := a["slot"]; ok {
@@ -596,11 +614,14 @@ func (r *Runner) resolveStep(round uint64, dir, side string, n int, s Step, tree
 		return x
 	}
 	req.Off, req.Off2, req.Len = size("off"), size("off2"), size("len")
+	if err == nil && s.Op == "getdents" && req.Len <= 0 {
+		err = fmt.Errorf("getdents len must be positive")
+	}
 	if err != nil {
 		return nil, err
 	}
 	req.Data = a["data"]
-	if v, ok := a["mode"]; ok && s.Op != "fallocate" {
+	if v, ok := a["mode"]; ok && s.Op != "fallocate" && s.Op != "access" {
 		m, e := strconv.ParseUint(v, 8, 32)
 		if e != nil {
 			return nil, fmt.Errorf("mode %q", v)
@@ -646,6 +667,16 @@ func (r *Runner) resolveStep(round uint64, dir, side string, n int, s Step, tree
 		req.Flags, err = flagsOf(a["flags"], xattrFlagNames)
 	case "flock":
 		req.Flags, err = flagsOf(a["how"], flockNames)
+	case "access":
+		var m int
+		m, err = flagsOf(a["mode"], accessNames)
+		if err != nil {
+			err = fmt.Errorf("access mode %q: %w", a["mode"], err)
+		} else if m < 0 || uint64(m) > math.MaxUint32 {
+			err = fmt.Errorf("access mode %q: out of range", a["mode"])
+		} else {
+			req.Mode = uint32(m)
+		}
 	case "setsparse":
 		req.On = a["on"] == "true"
 	case "mkfiles":
@@ -1231,7 +1262,7 @@ func (r *Runner) removeTree(side, path string) bool {
 		}
 		if ls.Out != nil {
 			for _, e := range ls.Out.Dir {
-				r.removeTree(side, filepath.Join(path, e.Name))
+				r.removeTree(side, filepath.Join(path, entName(e)))
 			}
 		}
 		if r.call("admin", &Request{Side: side, Op: "rmdir", Path: path}).Errno == 0 {
@@ -1277,9 +1308,14 @@ func (r *Runner) sweep(round uint64, dir string, cmp *comparer, res *Result) {
 			continue
 		}
 		for _, e := range sr.Ref.Out.Dir {
-			p := e.Name
+			name := entName(e)
+			p := name
 			if rel != "." {
-				p = rel + "/" + e.Name
+				p = rel + "/" + name
+			}
+			tokPath := CollapseName(name)
+			if rel != "." {
+				tokPath = rel + "/" + CollapseName(name)
 			}
 			// The wide directory's fillers are empty files the listing
 			// above already compares by name and type, even if a rename
@@ -1289,20 +1325,26 @@ func (r *Runner) sweep(round uint64, dir string, cmp *comparer, res *Result) {
 				continue
 			}
 			steps := []Step{
-				{User: "admin", Op: "lstat", Args: map[string]string{"path": p}},
+				{User: "admin", Op: "lstat", Args: map[string]string{"path": tokPath}},
 			}
 			if r.env.Proto != "nfs" {
 				steps = append(steps,
-					Step{User: "admin", Op: "getdosattr", Args: map[string]string{"path": p}},
-					Step{User: "admin", Op: "getacl", Args: map[string]string{"path": p, "part": "ntsd"}},
+					Step{User: "admin", Op: "getdosattr", Args: map[string]string{"path": tokPath}},
+					Step{User: "admin", Op: "getacl", Args: map[string]string{"path": tokPath, "part": "ntsd"}},
 				)
 			}
 			if e.Type == "file" {
-				steps = append(steps,
-					Step{User: "admin", Op: "open", Args: map[string]string{"path": p, "flags": "O_RDONLY", "mode": "0000"}, Out: "admin.sweep"},
-					Step{User: "admin", Op: "pread", Args: map[string]string{"slot": "admin.sweep", "off": "0", "len": "16777216+16777216"}},
-					Step{User: "admin", Op: "close", Args: map[string]string{"slot": "admin.sweep"}},
-				)
+				fileSteps := []Step{
+					{User: "admin", Op: "open", Args: map[string]string{"path": tokPath, "flags": "O_RDONLY", "mode": "0000"}, Out: "admin.sweep"},
+					{User: "admin", Op: "pread", Args: map[string]string{"slot": "admin.sweep", "off": "0", "len": "16777216+16777216"}},
+				}
+				if res.Plan != nil && res.Plan.Proto == "nfs" && res.Plan.Gen >= 10 {
+					fileSteps = append(fileSteps, Step{User: "admin", Op: "pread", Args: map[string]string{
+						"slot": "admin.sweep", "off": "16777216+16777216", "len": "16777216",
+					}})
+				}
+				fileSteps = append(fileSteps, Step{User: "admin", Op: "close", Args: map[string]string{"slot": "admin.sweep"}})
+				steps = append(steps, fileSteps...)
 			}
 			for _, s := range steps {
 				if !pr.Can(s.Op) {
@@ -1316,7 +1358,7 @@ func (r *Runner) sweep(round uint64, dir string, cmp *comparer, res *Result) {
 				}
 			}
 			if e.Type == "dir" {
-				queue = append(queue, p)
+				queue = append(queue, tokPath)
 			}
 		}
 	}
@@ -1348,9 +1390,13 @@ func (r *Runner) effectiveOptions(opts map[string]string) map[string]string {
 }
 
 // unchanging are the operations that change nothing a later step sees. lseek
-// is not one: it moves the slot's offset, which a later write uses.
+// is not one: it moves the slot's offset, which a later write uses. getdents
+// moves a directory slot's offset, but only a later getdents reads it and the
+// comparer keeps that slot's state, so a known divergence at getdents does not
+// split the trees.
 var unchanging = map[string]bool{
-	"pread": true, "readdir": true, "readlink": true, "statfs": true, "stat": true, "lstat": true, "fstat": true,
+	"pread": true, "readdir": true, "readdirplus": true, "getdents": true, "readlink": true,
+	"statfs": true, "pathconf": true, "access": true, "stat": true, "lstat": true, "fstat": true,
 	"getdosattr": true, "getbtime": true, "getxattr": true, "listxattr": true, "getacl": true,
 	"testlock": true,
 }

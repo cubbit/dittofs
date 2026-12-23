@@ -123,9 +123,19 @@ func Minimize(x Executor, failing *Result, log io.Writer) *Minimized {
 		if m.Plan.Tree[i].Dir {
 			continue
 		}
+		if m.Plan.Tree[i].Off != "" {
+			cand := m.Plan.Clone()
+			cand.Tree[i].Off = ""
+			if try(cand) {
+				_, _ = fmt.Fprintf(log, "  minimise: tree %s off removed\n", cand.Tree[i].Path)
+			}
+		}
 		for _, simpler := range simplerValues("tree", "len", m.Plan.Tree[i].Len) {
 			cand := m.Plan.Clone()
 			cand.Tree[i].Len = simpler
+			if n, err := EvalSize(simpler); err == nil && n == 0 {
+				cand.Tree[i].Off = ""
+			}
 			if try(cand) {
 				_, _ = fmt.Fprintf(log, "  minimise: tree %s len=%s\n", cand.Tree[i].Path, simpler)
 				break
@@ -238,10 +248,13 @@ func simplerValues(op, key, v string) []string {
 			}
 		}
 		for _, p := range []string{"0", "1", "4096"} {
+			if op == "getdents" && p == "0" {
+				continue
+			}
 			add(p)
 		}
 	case "flags", "attrs", "how", "mode":
-		if op == "open" || key == "attrs" || op == "fallocate" {
+		if op == "open" || key == "attrs" || op == "fallocate" || op == "access" {
 			parts := strings.Split(v, "|")
 			for i := range parts {
 				if op == "open" && i == 0 {
@@ -249,7 +262,11 @@ func simplerValues(op, key, v string) []string {
 				}
 				rest := append(append([]string(nil), parts[:i]...), parts[i+1:]...)
 				if len(rest) == 0 {
-					add("0")
+					if op == "access" {
+						add("F_OK")
+					} else {
+						add("0")
+					}
 				} else {
 					add(strings.Join(rest, "|"))
 				}

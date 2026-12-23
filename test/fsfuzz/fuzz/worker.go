@@ -4,6 +4,7 @@ package fuzz
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -12,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
@@ -117,6 +119,15 @@ func (w *worker) fd(slot string) (int, bool) {
 }
 
 func (w *worker) do(r *Request) Reply {
+	if len(r.PathRaw) > 0 {
+		r.Path = string(r.PathRaw)
+	}
+	if len(r.Path2Raw) > 0 {
+		r.Path2 = string(r.Path2Raw)
+	}
+	if len(r.TargetRaw) > 0 {
+		r.Target = string(r.TargetRaw)
+	}
 	out, err := w.exec(r)
 	if err != nil {
 		// An ACE edit returns what it read even when its write fails.
@@ -438,6 +449,50 @@ func (w *worker) exec(r *Request) (*Output, error) {
 	case "statfs":
 		var st unix.Statfs_t
 		return nil, unix.Statfs(r.Path, &st)
+	case "pathconf":
+		var st unix.Statfs_t
+		if err := unix.Statfs(r.Path, &st); err != nil {
+			return nil, err
+		}
+		return &Output{Namelen: int64(st.Namelen)}, nil
+	case "access":
+		return nil, unix.Faccessat(unix.AT_FDCWD, r.Path, r.Mode, 0)
+	case "opendir":
+		if old, ok := w.slots[r.Slot2]; ok {
+			_ = unix.Close(old)
+			delete(w.slots, r.Slot2)
+		}
+		fd, err := unix.Open(r.Path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return nil, err
+		}
+		w.slots[r.Slot2] = fd
+		return nil, nil
+	case "getdents":
+		fd, ok := w.fd(r.Slot)
+		if !ok {
+			return nil, unix.EBADF
+		}
+		// decision: cap a hand-written plan's getdents buffer so a huge len
+		// cannot make the worker allocate unbounded memory. Overturn if a
+		// plan needs more than 1 MiB in one batch.
+		const defaultGetdentsBuf = 4096
+		size := int(r.Len)
+		if size <= 0 {
+			size = defaultGetdentsBuf
+		}
+		if size > 1<<20 {
+			size = 1 << 20
+		}
+		buf := make([]byte, size)
+		n, err := unix.Getdents(fd, buf)
+		if err != nil {
+			return nil, err
+		}
+		if n == 0 {
+			return &Output{Eof: true}, nil
+		}
+		return &Output{Dir: parseDirents(buf[:n])}, nil
 	case "mkfiles":
 		for i := r.Off; i < r.Off+r.Len; i++ {
 			fd, err := unix.Open(r.Path+"/"+FillName(int(i)), unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_CLOEXEC, 0o644)
@@ -484,9 +539,38 @@ func (w *worker) exec(r *Request) (*Output, error) {
 					t = "block"
 				}
 			}
-			o.Dir = append(o.Dir, DirEnt{Name: e.Name(), Type: t})
+			o.Dir = append(o.Dir, makeDirEnt(e.Name(), t))
 		}
-		sort.Slice(o.Dir, func(i, j int) bool { return o.Dir[i].Name < o.Dir[j].Name })
+		sort.Slice(o.Dir, func(i, j int) bool { return entName(o.Dir[i]) < entName(o.Dir[j]) })
+		return o, nil
+	case "readdirplus":
+		fd, err := unix.Open(r.Path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return nil, err
+		}
+		f := os.NewFile(uintptr(fd), r.Path)
+		defer func() { _ = f.Close() }()
+		ents, err := f.ReadDir(-1)
+		if err != nil {
+			return nil, err
+		}
+		o := &Output{}
+		mask := unix.STATX_BASIC_STATS | unix.STATX_BTIME
+		for _, e := range ents {
+			t := fileModeType(e.Type())
+			de := makeDirEnt(e.Name(), t)
+			// The comparer never reads a filler's or a silly name's attributes;
+			// skipping the lookup also avoids racing a client silly rename.
+			if !IsFiller(e.Name()) && !isSillyName(e.Name()) {
+				var st unix.Statx_t
+				if err := unix.Statx(unix.AT_FDCWD, filepath.Join(r.Path, e.Name()), unix.AT_SYMLINK_NOFOLLOW, mask, &st); err != nil {
+					return nil, err
+				}
+				de.Stat = statOut(&st)
+			}
+			o.Dir = append(o.Dir, de)
+		}
+		sort.Slice(o.Dir, func(i, j int) bool { return entName(o.Dir[i]) < entName(o.Dir[j]) })
 		return o, nil
 	case "stat", "lstat", "fstat":
 		var st unix.Statx_t
@@ -597,6 +681,78 @@ func (w *worker) exec(r *Request) (*Output, error) {
 		return nil, nil
 	}
 	return nil, fmt.Errorf("unknown op %q: %w", r.Op, unix.ENOSYS)
+}
+
+func fileModeType(m os.FileMode) string {
+	switch {
+	case m.IsDir():
+		return "dir"
+	case m.IsRegular():
+		return "file"
+	case m&os.ModeSymlink != 0:
+		return "symlink"
+	case m&os.ModeNamedPipe != 0:
+		return "fifo"
+	case m&os.ModeSocket != 0:
+		return "socket"
+	case m&os.ModeDevice != 0:
+		if m&os.ModeCharDevice != 0 {
+			return "char"
+		}
+		return "block"
+	}
+	return "other"
+}
+
+func direntType(d byte) string {
+	switch d {
+	case unix.DT_BLK:
+		return "block"
+	case unix.DT_CHR:
+		return "char"
+	case unix.DT_DIR:
+		return "dir"
+	case unix.DT_FIFO:
+		return "fifo"
+	case unix.DT_LNK:
+		return "symlink"
+	case unix.DT_REG:
+		return "file"
+	case unix.DT_SOCK:
+		return "socket"
+	case unix.DT_UNKNOWN:
+		return "unknown"
+	}
+	return "other"
+}
+
+// linux_dirent64 layout (see getdents64(2)): ino is 8 bytes, off 8, reclen
+// 2, d_type 1, then the name.
+const (
+	dirent64ReclenOff = 16
+	dirent64TypeOff   = 18
+	dirent64NameOff   = 19
+	dirent64HeaderLen = 19
+)
+
+func parseDirents(buf []byte) []DirEnt {
+	var out []DirEnt
+	for off := 0; off+dirent64HeaderLen <= len(buf); {
+		reclen := int(binary.NativeEndian.Uint16(buf[off+dirent64ReclenOff : off+dirent64ReclenOff+2]))
+		if reclen < dirent64HeaderLen || off+reclen > len(buf) {
+			break
+		}
+		typ := direntType(buf[off+dirent64TypeOff])
+		name := buf[off+dirent64NameOff : off+reclen]
+		if i := bytes.IndexByte(name, 0); i >= 0 {
+			name = name[:i]
+		}
+		if len(name) > 0 {
+			out = append(out, makeDirEnt(string(name), typ))
+		}
+		off += reclen
+	}
+	return out
 }
 
 // aceIndex resolves an ACE position against a list of n entries: "0" and "1"

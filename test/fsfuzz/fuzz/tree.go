@@ -84,10 +84,12 @@ var Pool = buildPool()
 // relation stops meaning anything on that side. A step can still make a
 // directory where a file alias is, which the runner catches after the round
 // (Runner.checkServerino).
-var poolSpecial = []struct {
+type poolSpecialEntry struct {
 	obj       PoolObj
 	creatable bool
-}{
+}
+
+var poolSpecial = []poolSpecialEntry{
 	{PoolObj{"F0", false}, false},
 	{PoolObj{"d0/F0", false}, false},
 	{PoolObj{"d1/F0", false}, false},
@@ -96,6 +98,17 @@ var poolSpecial = []struct {
 	{PoolObj{"É", false}, false},
 	{PoolObj{".hidden", false}, true},
 	{PoolObj{"L255", false}, true},
+}
+
+// nfsGen10Special are the NFS-only names added by generator 10: a directory
+// case variant, a non-UTF-8 byte, a decomposed accent and a 255-byte
+// multi-byte name. Their plan tokens stay ASCII and ExpandPath builds the bytes.
+var nfsGen10Special = []poolSpecialEntry{
+	{PoolObj{"D0", true}, true},
+	{PoolObj{"X8", false}, true},
+	{PoolObj{"XFF", false}, true},
+	{PoolObj{"ENFD", false}, true},
+	{PoolObj{"L255M", false}, true},
 }
 
 func buildPool() []PoolObj {
@@ -144,6 +157,7 @@ type TreeObj struct {
 	Dir  bool
 	Len  string // files: the content's length, as a size expression
 	Data string // files: the content's pattern
+	Off  string // files: a leading hole before the content, empty for 0
 	Fill int    // the wide directory: how many filler entries it holds
 }
 
@@ -192,13 +206,13 @@ func (g *genState) drawTree() Tree {
 	var t Tree
 	exists := map[string]bool{"": true, ".": true}
 	special := map[string]bool{}
-	for _, s := range poolSpecial {
+	for _, s := range g.specials {
 		special[s.obj.Path] = true
 	}
-	fill := PickW(r, fillCounts)
-	for _, o := range Pool {
+	fill := PickW(r, g.proto.FillCountsFor(g.gen))
+	for _, o := range g.pool {
 		parent := path.Dir(o.Path)
-		if !exists[parent] || !poolCreatable(o.Path) {
+		if !exists[parent] || !g.poolCreatable(o.Path) {
 			continue
 		}
 		var p float64
@@ -239,6 +253,20 @@ func (g *genState) drawTree() Tree {
 				obj.Len = g.size(2 * mib)
 			}
 			obj.Data = g.data()
+		}
+		nonZeroLen := false
+		if obj.Len != "" {
+			if n, err := EvalSize(obj.Len); err == nil && n != 0 {
+				nonZeroLen = true
+			}
+		}
+		if !o.Dir && nonZeroLen && g.isGen10NFS() && r.Chance(0.25) {
+			if off := g.size(4 * mib); off != "0" {
+				if n, err := EvalSize(off); err == nil && n > 0 {
+					obj.Off = off
+					g.writes = append(g.writes, lockRef{path: o.Path, off: off, len: obj.Len})
+				}
+			}
 		}
 		t = append(t, obj)
 	}
@@ -290,7 +318,11 @@ func (t Tree) SetupSteps(proto string) []SetupStep {
 		}
 		add(k, "open", "admin.tree", "path", o.Path, "flags", "O_WRONLY|O_CREAT|O_EXCL", "mode", "0644")
 		if o.Len != "0" && o.Len != "" {
-			add(k, "pwrite", "", "slot", "admin.tree", "off", "0", "len", o.Len, "data", o.Data)
+			off := o.Off
+			if off == "" {
+				off = "0"
+			}
+			add(k, "pwrite", "", "slot", "admin.tree", "off", off, "len", o.Len, "data", o.Data)
 			// Flush the write before utimensat sets the fixed mtime: a
 			// delayed writeback after that would advance it on one side only.
 			add(k, "fsync", "", "slot", "admin.tree")
@@ -316,6 +348,9 @@ func (o TreeObj) format() string {
 		return b.String()
 	}
 	fmt.Fprintf(&b, "# tree file %s len=%s data=%s", quoteIfNeeded(o.Path), o.Len, o.Data)
+	if o.Off != "" {
+		fmt.Fprintf(&b, " off=%s", o.Off)
+	}
 	return b.String()
 }
 
@@ -341,6 +376,14 @@ func parseTreeLine(line string) (TreeObj, error) {
 			o.Len = v
 		case "data":
 			o.Data = v
+		case "off":
+			if o.Dir {
+				return TreeObj{}, fmt.Errorf("off= is only for files")
+			}
+			if n, err := EvalSize(v); err != nil || n < 0 {
+				return TreeObj{}, fmt.Errorf("bad off %q", v)
+			}
+			o.Off = v
 		case "fill":
 			n, err := strconv.Atoi(v)
 			if err != nil || n < 0 || n > maxFill {
@@ -353,6 +396,16 @@ func parseTreeLine(line string) (TreeObj, error) {
 	}
 	if !o.Dir && o.Len == "" {
 		o.Len, o.Data = "0", "zero"
+	}
+	if !o.Dir && o.Len != "" {
+		if n, err := EvalSize(o.Len); err != nil || n < 0 {
+			return TreeObj{}, fmt.Errorf("bad len %q", o.Len)
+		}
+	}
+	if o.Off != "" {
+		if n, err := EvalSize(o.Len); err != nil || n <= 0 {
+			return TreeObj{}, fmt.Errorf("off= needs a positive len")
+		}
 	}
 	return o, nil
 }

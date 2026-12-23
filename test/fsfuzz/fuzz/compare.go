@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
 
@@ -47,6 +48,16 @@ type comparer struct {
 	links      map[string]map[string]bool // path -> other names of the same object
 	symlink    map[string]string          // link path -> the path its target names
 	symlinkRaw map[string]string          // link path -> the target as written
+	dirs       map[string]*dirAccum       // getdents accumulation per directory slot
+}
+
+type dirAccum struct {
+	dir     string
+	count   [2]map[string]int
+	types   [2]map[string]string
+	eof     [2]bool
+	done    bool
+	mutated map[string]bool // expanded paths changed while this slot was open
 }
 
 func newComparer(proto, profile string, res *sd.Resolver, opts ...map[string]string) *comparer {
@@ -66,6 +77,7 @@ func newComparer(proto, profile string, res *sd.Resolver, opts ...map[string]str
 		links:      map[string]map[string]bool{},
 		symlink:    map[string]string{},
 		symlinkRaw: map[string]string{},
+		dirs:       map[string]*dirAccum{},
 	}
 	if pr, err := ProtocolFor(proto); err == nil {
 		var drawn map[string]string
@@ -83,7 +95,7 @@ func newComparer(proto, profile string, res *sd.Resolver, opts ...map[string]str
 // isAttributeLook reports whether op reads attributes through the cache.
 func isAttributeLook(op string) bool {
 	switch op {
-	case "stat", "lstat", "fstat":
+	case "stat", "lstat", "fstat", "readdirplus":
 		return true
 	}
 	return false
@@ -305,6 +317,11 @@ func (c *comparer) markWrites(s Step, okv ...bool) {
 			strict(p)
 		}
 	}
+	mutate := func(p string) {
+		if ok {
+			c.markMutated(p)
+		}
+	}
 	switch s.Op {
 	case "pwrite", "write", "truncate", "ftruncate", "fallocate", "setsparse":
 		data(c.pathOf(s))
@@ -314,18 +331,23 @@ func (c *comparer) markWrites(s Step, okv ...bool) {
 		// Slot is the source, Slot2 the destination (DESIGN.md §7.4).
 		data(c.slotPath[s.Args["slot2"]])
 	case "mkdir", "rmdir", "unlink":
+		mutate(c.pathOf(s))
 		strict(parentOf(c.pathOf(s)))
 	case "symlink", "mknod":
+		mutate(s.Args["path"])
 		strict(s.Args["path"])
 		strict(parentOf(s.Args["path"]))
 	case "link":
 		// path is the source, path2 the new name in the directory that
 		// changes (DESIGN.md §7.4). Both names are the same object, so both
 		// stay strict, though nothing was written.
+		mutate(s.Args["path2"])
 		strict(parentOf(s.Args["path2"]))
 		strict(s.Args["path"])
 		strict(s.Args["path2"])
 	case "rename":
+		mutate(s.Args["path"])
+		mutate(s.Args["path2"])
 		strict(parentOf(s.Args["path"]))
 		strict(parentOf(s.Args["path2"]))
 		strict(s.Args["path2"])
@@ -335,6 +357,11 @@ func (c *comparer) markWrites(s Step, okv ...bool) {
 			data(s.Args["path"])
 		}
 		if strings.Contains(flags, "O_CREAT") {
+			// decision: O_CREAT is treated as a possible namespace change
+			// without a pre-open probe, so each step stays one syscall; a
+			// missing entry opened with O_CREAT is a note. Overturn if a
+			// pre-stat is worth the extra lookup.
+			mutate(s.Args["path"])
 			strict(s.Args["path"])
 			strict(parentOf(s.Args["path"]))
 		}
@@ -580,6 +607,25 @@ func (c *comparer) move(from, to string) {
 			c.slotPath[slot] = np
 		}
 	}
+	fromE, toE := ExpandPath(from), ExpandPath(to)
+	for _, acc := range c.dirs {
+		if np, ok := under(acc.dir, fromE, toE); ok {
+			acc.dir = np
+		}
+		nm := make(map[string]bool, len(acc.mutated))
+		for p := range acc.mutated {
+			if p == fromE {
+				nm[p] = true // the source name itself went away
+				continue
+			}
+			if np, ok := under(p, fromE, toE); ok {
+				nm[np] = true
+			} else {
+				nm[p] = true
+			}
+		}
+		acc.mutated = nm
+	}
 	nd, nw := map[string]bool{}, map[string]bool{}
 	for p := range dirty {
 		np := p
@@ -662,6 +708,20 @@ func (c *comparer) seed(path, field string, v int64) {
 	c.prev[0][path+"|"+field], c.prev[1][path+"|"+field] = v, v
 }
 
+func (c *comparer) markMutated(p string) {
+	if p == "" || p == "." {
+		return
+	}
+	exp := ExpandPath(p)
+	for _, acc := range c.dirs {
+		if acc.dir == "." {
+			acc.mutated[exp] = true
+		} else if strings.HasPrefix(exp, acc.dir+"/") {
+			acc.mutated[exp] = true
+		}
+	}
+}
+
 func (c *comparer) compare(s Step, ref, dut Reply) (*Divergence, []string) {
 	if n := seekDataNote(s, ref, dut); n != "" {
 		return nil, []string{n}
@@ -710,6 +770,19 @@ func (c *comparer) compare(s Step, ref, dut Reply) (*Divergence, []string) {
 	switch s.Op {
 	case "open":
 		c.slotPath[s.Out] = s.Args["path"]
+		delete(c.dirs, s.Out)
+	case "close":
+		delete(c.dirs, s.Args["slot"])
+	case "opendir":
+		c.slotPath[s.Out] = s.Args["path"]
+		c.dirs[s.Out] = &dirAccum{
+			dir:     ExpandPath(s.Args["path"]),
+			count:   [2]map[string]int{{}, {}},
+			types:   [2]map[string]string{{}, {}},
+			mutated: map[string]bool{},
+		}
+	case "lseek":
+		delete(c.dirs, s.Args["slot"])
 	case "unlink", "rmdir":
 		c.forget(path)
 	case "link":
@@ -769,8 +842,24 @@ func (c *comparer) compare(s Step, ref, dut Reply) (*Divergence, []string) {
 			}
 		}
 	case "readdir":
-		if rd, dd := sillyNames(ro.Dir), sillyNames(do.Dir); !slices.Equal(rd, dd) {
+		if rd, dd := sillyNames(ro.Dir), sillyNames(do.Dir); !equalDirEnts(rd, dd) {
 			return div(s, "listing", fmtDir(rd), fmtDir(dd)), nil
+		}
+	case "readdirplus":
+		if d, n := c.compareReaddirplus(s, path, ro, do); d != nil {
+			return d, nil
+		} else {
+			notes = append(notes, n...)
+		}
+	case "getdents":
+		if d, n := c.compareGetdents(s, ro, do); d != nil {
+			return d, nil
+		} else {
+			notes = append(notes, n...)
+		}
+	case "pathconf":
+		if ro.Namelen != do.Namelen {
+			return div(s, "namelen", fmt.Sprint(ro.Namelen), fmt.Sprint(do.Namelen)), nil
 		}
 	case "readlink":
 		if !slices.Equal(ro.Bytes, do.Bytes) {
@@ -973,9 +1062,11 @@ func (c *comparer) compareStat(s Step, path string, r, d *StatOut) (*Divergence,
 		written = c.wasWritten(path)
 	}
 	// A stat follows a link and an lstat does not, so the two are different
-	// objects and cannot share a remembered time.
+	// objects and cannot share a remembered time. readdirplus reports lstat
+	// attributes too.
+	noFollowLook := s.Op == "lstat" || s.Op == "readdirplus"
 	timePath := path
-	if _, ok := c.linkTarget(path); ok && s.Op == "lstat" {
+	if _, ok := c.linkTarget(path); ok && noFollowLook {
 		timePath += "|lstat"
 	}
 	if dv := c.compareTime(s, timePath, "mtime", r.Mtime, d.Mtime, 100); dv != nil {
@@ -1026,7 +1117,7 @@ func (c *comparer) compareStat(s Step, path string, r, d *StatOut) (*Divergence,
 	// A stat follows a symlink, so the link and its target name one inode.
 	// A stat or fstat follows a symlink, so the link and its target name one
 	// inode. An lstat does not: it reports the link's own.
-	if t, ok := c.linkTarget(path); ok && s.Op != "lstat" && !c.noFollow {
+	if t, ok := c.linkTarget(path); ok && !noFollowLook && !c.noFollow {
 		c.ino[0][t], c.ino[1][t] = r.Ino, d.Ino
 	}
 	if (r.Blocks == 0) != (d.Blocks == 0) || r.Blocks != d.Blocks {
@@ -1176,24 +1267,173 @@ func isSillyName(name string) bool {
 func sillyNames(es []DirEnt) []DirEnt {
 	out := make([]DirEnt, len(es))
 	for i, e := range es {
+		name := entName(e)
 		switch {
-		case strings.HasPrefix(e.Name, ".__smb"):
-			e.Name = ".__smb*" // the cifs client
-		case strings.HasPrefix(e.Name, ".nfs"):
-			e.Name = ".nfs*" // the Linux NFS client's silly rename
+		case strings.HasPrefix(name, ".__smb"):
+			name = ".__smb*" // the cifs client
+		case strings.HasPrefix(name, ".nfs"):
+			name = ".nfs*" // the Linux NFS client's silly rename
 		}
+		e.Name, e.Raw = name, nil
 		out[i] = e
 	}
 	slices.SortStableFunc(out, func(a, b DirEnt) int { return strings.Compare(a.Name, b.Name) })
 	return out
 }
 
+func equalDirEnts(a, b []DirEnt) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Name != b[i].Name || a[i].Type != b[i].Type {
+			return false
+		}
+	}
+	return true
+}
+
 func fmtDir(es []DirEnt) string {
 	var parts []string
 	for _, e := range es {
-		parts = append(parts, e.Name+"("+e.Type+")")
+		parts = append(parts, displayName(entName(e))+"("+e.Type+")")
 	}
 	return "[" + strings.Join(parts, " ") + "]"
+}
+
+func displayName(s string) string {
+	if utf8.ValidString(s) {
+		return s
+	}
+	return strconv.Quote(s)
+}
+
+func (c *comparer) compareReaddirplus(s Step, path string, ro, do *Output) (*Divergence, []string) {
+	rnorm := sillyNames(ro.Dir)
+	dnorm := sillyNames(do.Dir)
+	if !equalDirEnts(rnorm, dnorm) {
+		return div(s, "listing", fmtDir(rnorm), fmtDir(dnorm)), nil
+	}
+	var notes []string
+	for i := range rnorm {
+		re, de := rnorm[i], dnorm[i]
+		// Fillers' times are never compared (DESIGN §9.1), and silly names
+		// are client bookkeeping skipped by the sweep too.
+		if IsFiller(re.Name) || isSillyName(re.Name) {
+			continue
+		}
+		if re.Stat == nil && de.Stat == nil {
+			continue
+		}
+		if re.Stat == nil || de.Stat == nil {
+			return div(s, "stat", fmt.Sprint(re.Stat), fmt.Sprint(de.Stat)), nil
+		}
+		p := joinRel(path, CollapseName(re.Name))
+		d, n := c.compareStat(s, p, re.Stat, de.Stat)
+		if d != nil {
+			return d, nil
+		}
+		notes = append(notes, n...)
+	}
+	return nil, notes
+}
+
+// compareGetdents accumulates a directory handle slot across getdents batches
+// and compares only at EOF: server ordering and batch boundaries are not part
+// of the contract. Duplicate stable names diverge; names present on one side
+// only are notes when a namespace step changed them while the slot was open.
+// decision: the getdents handle op is used instead of a compound list-mutate
+// step so ordinary namespace steps by any user can interleave with the read.
+// Overturn if plan shape makes multi-batch listings too rare to test.
+func (c *comparer) compareGetdents(s Step, ro, do *Output) (*Divergence, []string) {
+	slot := s.Args["slot"]
+	acc := c.dirs[slot]
+	if acc == nil {
+		// decision: a slot opened with plain open (not opendir) or reopened
+		// has no listing history to compare, so its getdents output is not
+		// checked. Overturn if plans commonly open directories with open.
+		return nil, nil
+	}
+	if acc.done {
+		return nil, nil
+	}
+	for side, o := range []*Output{ro, do} {
+		for _, e := range o.Dir {
+			name := entName(e)
+			if name == "." || name == ".." || isSillyName(name) {
+				continue
+			}
+			acc.count[side][name]++
+			acc.types[side][name] = e.Type
+		}
+		acc.eof[side] = acc.eof[side] || o.Eof
+	}
+	if !acc.eof[0] || !acc.eof[1] {
+		return nil, nil
+	}
+	acc.done = true
+	var notes []string
+	isMutated := func(name string) bool {
+		return acc.mutated[joinRel(acc.dir, name)]
+	}
+	// Duplicates: a stable name returned twice is a server bug; a name that
+	// changed while listing may legitimately appear twice.
+	allNames := map[string]bool{}
+	for _, m := range acc.count {
+		for n := range m {
+			allNames[n] = true
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(allNames)) {
+		if acc.count[0][name] <= 1 && acc.count[1][name] <= 1 {
+			continue
+		}
+		if isMutated(name) {
+			notes = append(notes, fmt.Sprintf("getdents: %s changed while listing (ref x%d, dut x%d)",
+				displayName(name), acc.count[0][name], acc.count[1][name]))
+			continue
+		}
+		return div(s, "duplicate",
+			fmt.Sprintf("ref %s x%d", displayName(name), acc.count[0][name]),
+			fmt.Sprintf("dut %s x%d", displayName(name), acc.count[1][name])), nil
+	}
+	var missingRef, missingDut []string
+	seen := map[string]bool{}
+	for _, name := range slices.Sorted(maps.Keys(acc.types[0])) {
+		seen[name] = true
+		typ := acc.types[0][name]
+		dt, ok := acc.types[1][name]
+		if !ok {
+			if isMutated(name) {
+				notes = append(notes, fmt.Sprintf("getdents: %s only on ref while changing", displayName(name)))
+			} else {
+				missingRef = append(missingRef, displayName(name))
+			}
+			continue
+		}
+		if dt != typ && typ != "unknown" && dt != "unknown" {
+			if isMutated(name) {
+				notes = append(notes, fmt.Sprintf("getdents: %s changed type while listing (ref %s, dut %s)",
+					displayName(name), typ, dt))
+			} else {
+				return div(s, "type", fmt.Sprintf("%s %s", displayName(name), typ), fmt.Sprintf("%s %s", displayName(name), dt)), nil
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(acc.types[1])) {
+		if seen[name] {
+			continue
+		}
+		if isMutated(name) {
+			notes = append(notes, fmt.Sprintf("getdents: %s only on dut while changing", displayName(name)))
+		} else {
+			missingDut = append(missingDut, displayName(name))
+		}
+	}
+	if len(missingRef) > 0 || len(missingDut) > 0 {
+		return div(s, "listing", "only on ref: "+strings.Join(missingRef, ","), "only on dut: "+strings.Join(missingDut, ",")), nil
+	}
+	return nil, notes
 }
 
 func short(b []byte) string {

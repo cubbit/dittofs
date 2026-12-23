@@ -40,6 +40,42 @@ func (p *Protocol) NodeTypesFor(gen int) []string {
 	return NodeTypes
 }
 
+// PointsFor returns the offset/length points a protocol draws from at gen.
+func (p *Protocol) PointsFor(gen int) []Point {
+	if p.Name == "nfs" && gen >= 10 {
+		return append(append([]Point(nil), AllPoints...), nfsGen10Points...)
+	}
+	return AllPoints
+}
+
+// PoolFor returns the path pool a protocol draws from at gen.
+func (p *Protocol) PoolFor(gen int) []PoolObj {
+	if p.Name != "nfs" || gen < 10 {
+		return Pool
+	}
+	out := append([]PoolObj(nil), Pool...)
+	for _, s := range nfsGen10Special {
+		out = append(out, s.obj)
+	}
+	return out
+}
+
+// poolSpecialsFor returns the special pool names a protocol uses at gen.
+func (p *Protocol) poolSpecialsFor(gen int) []poolSpecialEntry {
+	if p.Name != "nfs" || gen < 10 {
+		return poolSpecial
+	}
+	return append(append([]poolSpecialEntry(nil), poolSpecial...), nfsGen10Special...)
+}
+
+// FillCountsFor returns the wide-directory fill sizes a protocol draws at gen.
+func (p *Protocol) FillCountsFor(gen int) []WeightedChoice[int] {
+	if p.Name == "nfs" && gen >= 10 {
+		return append(append([]WeightedChoice[int](nil), fillCounts...), WeightedChoice[int]{5000, 0.5})
+	}
+	return fillCounts
+}
+
 // MountValue is one value a mount option can take.
 //
 // Drop names the mount tokens to remove from the fixture's fixed set before
@@ -312,6 +348,11 @@ var nfsProtocol = Protocol{
 		{Op: WeightedChoice[string]{"listxattr", 2}, Since: 9, Needs: nfsV42},
 		{Op: WeightedChoice[string]{"removexattr", 2}, Since: 9, Needs: nfsV42},
 		{Op: WeightedChoice[string]{"ficlone_range", 2}, Since: 9, Needs: nfsV42},
+		{Op: WeightedChoice[string]{"access", 4}, Since: 10},
+		{Op: WeightedChoice[string]{"pathconf", 2}, Since: 10},
+		{Op: WeightedChoice[string]{"readdirplus", 5}, Since: 10},
+		{Op: WeightedChoice[string]{"opendir", 8}, Since: 10},
+		{Op: WeightedChoice[string]{"getdents", 30}, Since: 10},
 	},
 	NodeTypes:    append(append([]string(nil), NodeTypes...), "sock", "chr", "blk"),
 	MountOptions: nfsMountOptions,
@@ -432,6 +473,18 @@ var nfsMountOptions = []MountOption{
 		{V: "none", W: 1},
 		{V: "root", W: 1},
 		{V: "all", W: 1},
+	}},
+	// rdirplus=no renders nordirplus, which disables READDIRPLUS on NFSv3/v4
+	// mounts; the default leaves the client's heuristic in charge. The client
+	// still owns the choice (force/none is a possible follow-up).
+	//
+	// decision: the client chooses READDIR versus READDIRPLUS internally, so
+	// the mount option is the only deterministic handle on it; no other
+	// protocol option is drawn for this step. Overturn if the client exposes
+	// a per-step way to force either listing.
+	{Name: "rdirplus", Default: "yes", Since: 10, Values: []MountValue{
+		{V: "yes", W: 1},
+		{V: "no", Drop: []string{"rdirplus", "nordirplus"}, Add: []string{"nordirplus"}, W: 1},
 	}},
 }
 

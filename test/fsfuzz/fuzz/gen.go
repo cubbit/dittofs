@@ -14,7 +14,7 @@ import (
 const StepsPerPlan = 12
 
 // LatestGen is the newest generator version, the default.
-const LatestGen = 9
+const LatestGen = 10
 
 // Generate returns round's plan for a protocol and generator version.
 //
@@ -34,7 +34,11 @@ const LatestGen = 9
 // to the root-owned roots. Version 9 adds NFSv4.2 to the NFS version domain
 // and draws the v4.2-only operations (xattrs, fallocate, clone) when an epoch
 // mounts with vers=4.2 (adding a vers value can move an epoch among 4.0, 4.1
-// and 4.2, but never adds a v4.2 op to a non-4.2 round).
+// and 4.2, but never adds a v4.2 op to a non-4.2 round). SMB plans are
+// unchanged from version 8. Version 10 widens the NFS value domains (large
+// offsets, holes, non-UTF-8 and multi-byte names, a larger wide directory)
+// and adds access, pathconf, readdirplus, opendir and getdents; SMB plans are
+// unchanged from version 9.
 func Generate(proto string, gen int, round uint64) (*Plan, error) {
 	pr, err := ProtocolFor(proto)
 	if err != nil {
@@ -59,6 +63,8 @@ func Generate(proto string, gen int, round uint64) (*Plan, error) {
 		return genV8(pr, round), nil
 	case 9:
 		return genV9(pr, round), nil
+	case 10:
+		return genV10(pr, round), nil
 	}
 	return nil, fmt.Errorf("unknown generator version %d", gen)
 }
@@ -141,6 +147,14 @@ func genV6(pr *Protocol, round uint64) *Plan {
 func genV9(pr *Protocol, round uint64) *Plan {
 	opts := drawMountOptions(pr, 9, round)
 	p := genSteps(pr, 9, round, pr.OpsFor(9, opts), opts)
+	p.MountOptions = opts
+	return p
+}
+
+// genV10 is genV9 with the widened NFS domains and NFS-only operations.
+func genV10(pr *Protocol, round uint64) *Plan {
+	opts := drawMountOptions(pr, 10, round)
+	p := genSteps(pr, 10, round, pr.OpsFor(10, opts), opts)
 	p.MountOptions = opts
 	return p
 }
@@ -258,7 +272,10 @@ var opWeights = func() []WeightedChoice[string] {
 	return out
 }()
 
-type slotRef struct{ user, slot, path string }
+type slotRef struct {
+	user, slot, path string
+	dir              bool
+}
 
 type lockRef struct{ path, off, len string }
 
@@ -273,6 +290,8 @@ type genState struct {
 	symlinks []string          // paths an earlier symlink created
 	slotOf   map[string]string // slot -> path
 	tree     Tree
+	pool     []PoolObj
+	specials []poolSpecialEntry
 	touched  []string  // paths a namespace step changed, and their parents
 	sdWrote  []slotRef // descriptor writes so far: who wrote which path
 }
@@ -288,7 +307,8 @@ func genSteps(pr *Protocol, gen int, round uint64, ops []WeightedChoice[string],
 	r := NewRNG(round)
 	p := &Plan{Proto: pr.Name, Gen: gen, Round: round}
 	p.Root = PickW(r, pr.RootsFor(gen, opts))
-	g := &genState{r: r, proto: pr, gen: gen, slotOf: map[string]string{}}
+	g := &genState{r: r, proto: pr, gen: gen, slotOf: map[string]string{},
+		pool: pr.PoolFor(gen), specials: pr.poolSpecialsFor(gen)}
 	p.Tree = g.drawTree()
 	g.tree = p.Tree
 	for i := 0; i < StepsPerPlan; i++ {
@@ -297,7 +317,14 @@ func genSteps(pr *Protocol, gen int, round uint64, ops []WeightedChoice[string],
 		// A handle operation drawn before any open would only hit an empty
 		// slot; it becomes an open with probability 0.8 (DESIGN.md §5.4).
 		if spec := Ops[op]; spec.Handle && len(g.slots) == 0 && r.Chance(0.8) {
-			op = "open"
+			if op == "getdents" {
+				op = "opendir"
+			} else {
+				op = "open"
+			}
+		}
+		if op == "getdents" && len(g.dirSlots()) == 0 {
+			op = "opendir"
 		}
 		p.Steps = append(p.Steps, g.step(user, op))
 	}
@@ -353,7 +380,7 @@ func (g *genState) poolPath(k objKind) string {
 	}
 	pick := func(created bool) []string {
 		var out []string
-		for _, o := range Pool {
+		for _, o := range g.pool {
 			if g.tree.Has(o.Path) != created || (k == objDir && !o.Dir) || (k == objFile && o.Dir) {
 				continue
 			}
@@ -420,6 +447,43 @@ func inPool(p string) bool {
 	return false
 }
 
+func (g *genState) poolFile(p string) bool {
+	for _, o := range g.pool {
+		if o.Path == p {
+			return !o.Dir
+		}
+	}
+	return false
+}
+
+func (g *genState) inPool(p string) bool {
+	for _, o := range g.pool {
+		if o.Path == p {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *genState) poolCreatable(p string) bool {
+	for _, s := range g.specials {
+		if s.obj.Path == p {
+			return s.creatable
+		}
+	}
+	return true
+}
+
+func (g *genState) dirSlots() []slotRef {
+	var out []slotRef
+	for _, s := range g.slots {
+		if s.dir {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 func joinRel(dir, name string) string {
 	if dir == "." || dir == "" {
 		return name
@@ -429,11 +493,19 @@ func joinRel(dir, name string) string {
 
 // sibling is another pool name of the same kind in the same directory.
 func sibling(p string) string {
+	return siblingIn(Pool, func(q string) bool { return inPool(q) }, p)
+}
+
+func (g *genState) sibling(p string) string {
+	return siblingIn(g.pool, g.inPool, p)
+}
+
+func siblingIn(pool []PoolObj, contains func(string) bool, p string) string {
 	alt := map[string]string{"d0": "d1", "d1": "d0", "f0": "f1", "f1": "f0", "e0": "e1", "e1": "e0"}[path.Base(p)]
 	if alt == "" {
 		return ""
 	}
-	if q := joinRel(path.Dir(p), alt); inPool(q) {
+	if q := joinRel(path.Dir(p), alt); contains(q) {
 		return q
 	}
 	return ""
@@ -442,9 +514,17 @@ func sibling(p string) string {
 // elsewhere lists the pool names with p's base name in another directory at
 // p's depth: where a move keeps every name below it in the pool.
 func elsewhere(p string) []string {
+	return elsewhereIn(Pool, p)
+}
+
+func (g *genState) elsewhere(p string) []string {
+	return elsewhereIn(g.pool, p)
+}
+
+func elsewhereIn(pool []PoolObj, p string) []string {
 	var out []string
 	depth := strings.Count(p, "/")
-	for _, o := range Pool {
+	for _, o := range pool {
 		if o.Path != p && path.Base(o.Path) == path.Base(p) && strings.Count(o.Path, "/") == depth {
 			out = append(out, o.Path)
 		}
@@ -456,6 +536,9 @@ func elsewhere(p string) []string {
 func (g *genState) openPaths(nested bool) []string {
 	var out []string
 	for _, s := range g.slots {
+		if s.dir {
+			continue
+		}
 		if !nested || strings.Contains(s.path, "/") {
 			out = append(out, s.path)
 		}
@@ -492,9 +575,9 @@ func (g *genState) renameArgs() (string, string) {
 	g.paths = append(g.paths, dst)
 	// The names below the source move below the target: later steps name
 	// them there.
-	for _, o := range Pool {
+	for _, o := range g.pool {
 		if strings.HasPrefix(o.Path, src+"/") {
-			if moved := dst + strings.TrimPrefix(o.Path, src); inPool(moved) {
+			if moved := dst + strings.TrimPrefix(o.Path, src); g.inPool(moved) {
 				g.paths = append(g.paths, moved)
 				g.touch(moved)
 			}
@@ -519,16 +602,16 @@ func (g *genState) renameTarget(src string) string {
 	r := g.r
 	switch x := r.Float(); {
 	case x < 0.3:
-		if s := sibling(src); s != "" {
+		if s := g.sibling(src); s != "" {
 			return s
 		}
 	case x < 0.5:
-		if alts := elsewhere(src); len(alts) > 0 {
+		if alts := g.elsewhere(src); len(alts) > 0 {
 			return Pick(r, alts)
 		}
 	case x < 0.6:
 		var inside []string
-		for _, o := range Pool {
+		for _, o := range g.pool {
 			if strings.HasPrefix(o.Path, src+"/") {
 				inside = append(inside, o.Path)
 			}
@@ -538,7 +621,7 @@ func (g *genState) renameTarget(src string) string {
 		}
 		return src + "/f0"
 	case x < 0.65:
-		if poolFile(src) {
+		if g.poolFile(src) {
 			dir, base := path.Dir(src), path.Base(src)
 			return joinRel(dir, strings.ToUpper(base[:1])+base[1:])
 		}
@@ -557,11 +640,11 @@ func (g *genState) linkArgs() (string, string) {
 	var dst string
 	switch x := r.Float(); {
 	case x < 0.4:
-		if alts := elsewhere(src); len(alts) > 0 {
+		if alts := g.elsewhere(src); len(alts) > 0 {
 			dst = Pick(r, alts)
 		}
 	case x < 0.6:
-		dst = sibling(src)
+		dst = g.sibling(src)
 	}
 	if dst == "" {
 		dst = g.pathOf(objFile)
@@ -571,8 +654,58 @@ func (g *genState) linkArgs() (string, string) {
 	return src, dst
 }
 
-// slot picks a slot for a handle operation and the user who runs it.
+// slot picks a file slot for a handle operation and the user who runs it.
 func (g *genState) slot(user string) (string, string) {
+	var fileSlots []slotRef
+	for _, s := range g.slots {
+		if !s.dir {
+			fileSlots = append(fileSlots, s)
+		}
+	}
+	if len(fileSlots) > 0 && g.r.Chance(0.85) {
+		s := Pick(g.r, fileSlots)
+		return s.slot, s.user
+	}
+	return g.freshFileSlot(user), user
+}
+
+// freshFileSlot returns a slot name for user that is not an open directory
+// slot; it consumes the same single draw as the old fallback for file slots.
+func (g *genState) freshFileSlot(user string) string {
+	name := fmt.Sprintf("%s.h%d", user, g.r.Below(4))
+	if !g.isGen10NFS() {
+		return name
+	}
+	isDir := false
+	for _, s := range g.slots {
+		if s.dir && s.slot == name {
+			isDir = true
+		}
+	}
+	if !isDir {
+		return name
+	}
+	var avail []string
+	for i := 0; i < 4; i++ {
+		n := fmt.Sprintf("%s.h%d", user, i)
+		dir := false
+		for _, s := range g.slots {
+			if s.dir && s.slot == n {
+				dir = true
+			}
+		}
+		if !dir {
+			avail = append(avail, n)
+		}
+	}
+	if len(avail) == 0 {
+		return name
+	}
+	return Pick(g.r, avail)
+}
+
+// slotAny picks any open slot, including a directory handle (close, fstat).
+func (g *genState) slotAny(user string) (string, string) {
 	if len(g.slots) > 0 && g.r.Chance(0.85) {
 		s := Pick(g.r, g.slots)
 		return s.slot, s.user
@@ -580,23 +713,42 @@ func (g *genState) slot(user string) (string, string) {
 	return fmt.Sprintf("%s.h%d", user, g.r.Below(4)), user
 }
 
-// slotOfUser picks a second slot of the same user, for copy and clone.
+// dirSlot picks a directory handle slot for getdents.
+func (g *genState) dirSlot(user string) (string, string) {
+	if ds := g.dirSlots(); len(ds) > 0 && g.r.Chance(0.9) {
+		s := Pick(g.r, ds)
+		return s.slot, s.user
+	}
+	return fmt.Sprintf("%s.h%d", user, g.r.Below(4)), user
+}
+
+// slotOfUser picks a second file slot of the same user, for copy and clone.
 func (g *genState) slotOfUser(user string) string {
 	var mine []string
 	for _, s := range g.slots {
-		if s.user == user {
+		if s.user == user && !s.dir {
 			mine = append(mine, s.slot)
 		}
 	}
 	if len(mine) > 0 && g.r.Chance(0.85) {
 		return Pick(g.r, mine)
 	}
-	return fmt.Sprintf("%s.h%d", user, g.r.Below(4))
+	return g.freshFileSlot(user)
+}
+
+func (g *genState) removeSlot(name string) {
+	kept := g.slots[:0]
+	for _, s := range g.slots {
+		if s.slot != name {
+			kept = append(kept, s)
+		}
+	}
+	g.slots = kept
 }
 
 func (g *genState) point(maxValue int64) string {
 	var w []WeightedChoice[string]
-	for _, p := range AllPoints {
+	for _, p := range g.proto.PointsFor(g.gen) {
 		if p.Value > maxValue {
 			continue
 		}
@@ -609,6 +761,13 @@ func (g *genState) point(maxValue int64) string {
 	return PickW(g.r, w)
 }
 
+func validSize(expr string) bool {
+	v, err := EvalSize(expr)
+	return err == nil && v >= 0
+}
+
+func (g *genState) isGen10NFS() bool { return g.gen >= 10 && g.proto.Name == "nfs" }
+
 // size draws one point (0.5) or a sum of two (0.5). The second term of a sum
 // is 1 or -1 with probability 0.25 each, so every point is as likely to be
 // met by its neighbours as alone. 0 stays alone: a sum with it is another
@@ -620,17 +779,30 @@ func (g *genState) size(maxPoint int64) string {
 	}
 	switch x := g.r.Float(); {
 	case x < 0.25:
-		return a + MinusOne.Name
+		if expr := a + MinusOne.Name; validSize(expr) {
+			return expr
+		}
+		return a
 	case x < 0.5:
-		return a + "+1"
+		if expr := a + "+1"; validSize(expr) {
+			return expr
+		}
+		return a
 	}
 	if b := g.point(maxPoint); b != "0" {
-		return a + "+" + b
+		if expr := a + "+" + b; validSize(expr) {
+			return expr
+		}
 	}
 	return a
 }
 
-func (g *genState) offset() string { return g.size(1 << 62) }
+func (g *genState) offset() string {
+	if g.isGen10NFS() {
+		return g.size(int64(^uint64(0) >> 1))
+	}
+	return g.size(1 << 62)
+}
 func (g *genState) length() string { return g.size(8 * mib) }
 
 // rangeFor draws off and len, overlapping an earlier lock on the slot's file
@@ -651,7 +823,10 @@ func (g *genState) rangeFor(slot string) (string, string) {
 		case 2:
 			return l.off, g.length()
 		default:
-			return l.off + "+1", l.len
+			if expr := l.off + "+1"; validSize(expr) {
+				return expr, l.len
+			}
+			return l.off, l.len
 		}
 	}
 	return g.offset(), g.length()
@@ -659,9 +834,10 @@ func (g *genState) rangeFor(slot string) (string, string) {
 
 // readRange draws a pread's off and len. On a file an earlier pwrite or
 // fallocate named, by any user through any slot, it starts with probability
-// 0.6 where that range starts (0.5), one byte into it (0.25) or at its last
-// byte (0.25), and reads that range's length or a fresh one with probability
-// 0.5 each. Otherwise it is rangeFor's draw.
+// 0.6 where that range starts, one byte into it or at its last byte (four
+// cases: 0.5/0.25/0.25; NFS gen 10 adds one byte before in a fifth case), and
+// reads that range's length or a fresh one with probability 0.5 each.
+// Otherwise it is rangeFor's draw.
 func (g *genState) readRange(slot string) (string, string) {
 	path := g.slotOf[slot]
 	var mine []lockRef
@@ -675,12 +851,26 @@ func (g *genState) readRange(slot string) (string, string) {
 	}
 	w := Pick(g.r, mine)
 	off := w.off
-	switch g.r.Below(4) {
+	choices := uint64(4)
+	if g.isGen10NFS() {
+		choices = 5
+	}
+	switch g.r.Below(choices) {
 	case 0, 1:
 	case 2:
-		off = w.off + "+1"
+		if expr := w.off + "+1"; validSize(expr) {
+			off = expr
+		}
+	case 3:
+		if g.isGen10NFS() && w.off != "0" {
+			if expr := w.off + "-1"; validSize(expr) {
+				off = expr // straddle the hole boundary
+			}
+			break
+		}
+		fallthrough
 	default:
-		if last := w.off + "+" + w.len + "-1"; mustEval(last) >= 0 {
+		if last := w.off + "+" + w.len + "-1"; validSize(last) {
 			off = last
 		}
 	}
@@ -688,14 +878,6 @@ func (g *genState) readRange(slot string) (string, string) {
 		return off, w.len
 	}
 	return off, g.length()
-}
-
-func mustEval(expr string) int64 {
-	v, err := EvalSize(expr)
-	if err != nil {
-		panic(err)
-	}
-	return v
 }
 
 func parentOf(p string) string { return path.Dir(p) }
@@ -736,6 +918,12 @@ func (g *genState) step(user, op string) Step {
 		a["slot"] = slot
 		return slot
 	}
+	handleAny := func() string {
+		slot, u := g.slotAny(user)
+		s.User = u
+		a["slot"] = slot
+		return slot
+	}
 	switch op {
 	case "open":
 		path := g.pathOf(objFile)
@@ -746,9 +934,50 @@ func (g *genState) step(user, op string) Step {
 		}
 		a["mode"] = Pick(r, Modes)
 		s.Out = fmt.Sprintf("%s.h%d", user, r.Below(4))
-		g.slots = append(g.slots, slotRef{user, s.Out, path})
+		if g.isGen10NFS() {
+			g.removeSlot(s.Out)
+		}
+		g.slots = append(g.slots, slotRef{user: user, slot: s.Out, path: path})
 		g.slotOf[s.Out] = path
-	case "close", "fsync", "fdatasync", "fstat":
+	case "opendir":
+		if g.wideFilled() && r.Chance(0.3) {
+			a["path"] = WideDir
+		} else {
+			a["path"] = g.observed(objDir)
+		}
+		s.Out = fmt.Sprintf("%s.h%d", user, r.Below(4))
+		if g.isGen10NFS() {
+			g.removeSlot(s.Out)
+		}
+		g.slots = append(g.slots, slotRef{user: user, slot: s.Out, path: a["path"], dir: true})
+		g.slotOf[s.Out] = a["path"]
+	case "getdents":
+		slot, u := g.dirSlot(s.User)
+		s.User = u
+		a["slot"] = slot
+		a["len"] = Pick(r, []string{"512", "1024", "4096", "65536", "262144"})
+	case "access":
+		a["path"] = g.observed(objAny)
+		a["mode"] = PickW(r, []WeightedChoice[string]{
+			{"F_OK", 15}, {"R_OK", 20}, {"W_OK", 15}, {"X_OK", 15},
+			{"R_OK|W_OK", 10}, {"R_OK|X_OK", 10}, {"R_OK|W_OK|X_OK", 15},
+		})
+	case "pathconf":
+		a["path"] = g.observed(objDir)
+	case "readdirplus":
+		if g.wideFilled() && r.Chance(0.3) {
+			a["path"] = WideDir
+		} else {
+			a["path"] = g.observed(objDir)
+		}
+	case "close":
+		slot := handleAny()
+		if g.isGen10NFS() {
+			g.removeSlot(slot)
+		}
+	case "fstat":
+		handleAny()
+	case "fsync", "fdatasync":
 		handle()
 	case "pread":
 		slot := handle()
