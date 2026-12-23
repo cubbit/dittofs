@@ -569,10 +569,11 @@ func (e *Engine) counters(s *Stats, table bindings) {
 	s.Reads = map[string]int64{}
 	for c, name := range readClassNames {
 		n := e.reads.byClass[c].Load()
-		// decision: the remote class, and the fetch series below, are
-		// reported from the first fetch, which only a share with a flow makes,
-		// so a node that never fetches exports neither. Report it at 0 from a flow's attach once a dashboard
-		// needs the series before the first fetch.
+		// decision: the remote class is reported from the first read served
+		// from the remote, and the fetch series below from the first fetch.
+		// Only a share with a flow fetches, so a node that never fetches
+		// exports neither. Report them at 0 from a flow's attach once a
+		// dashboard needs the series before the first fetch.
 		if name == "" || readClass(c) == classRemote && n == 0 {
 			continue
 		}
