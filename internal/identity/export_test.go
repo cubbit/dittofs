@@ -251,7 +251,9 @@ func (s *Server) OnCreate(f func(entity.MintBatch)) { s.beforeCreate = f }
 var FreshUntil = freshUntil
 
 // OnDomainSIDRead has every domain SID read an Apply starts call f as it
-// ends, whether it read, failed or changed nothing.
+// ends, whether it read, failed or changed nothing: after each failed read
+// tried again, the client's read slot still held, and after the last one,
+// the slot free.
 func (s *Server) OnDomainSIDRead(f func()) { s.sidRead = f }
 
 // OnDomainSIDAnswer has every domain SID read an Apply starts call f once

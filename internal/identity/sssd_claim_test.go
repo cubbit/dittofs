@@ -279,6 +279,9 @@ func TestSetAndShownUnderSSSD(t *testing.T) {
 			t.Errorf("%s: %v, %v; want ErrUnknownPrincipal", row.name, p, err)
 		}
 	}
+	if p, err := e.find(t, uid(entity.NoID), false); !errors.Is(err, vfserr.ErrInvalid) {
+		t.Errorf("a chown to 4294967295: %v, %v; want ErrInvalid, as chown(2) reads it as leave unchanged", p, err)
+	}
 	if got := e.pgen(t); got != before {
 		t.Errorf("principals generation after sets naming no one = %d, want %d: one minted", got, before)
 	}
@@ -342,5 +345,8 @@ func TestBareNumberShownUnderSSSD(t *testing.T) {
 		if got := e.num(t, row.p, row.scheme); got != row.want {
 			t.Errorf("%s shown as %d, want %d", row.name, got, row.want)
 		}
+	}
+	if sp, err := e.spell(t, entity.NumericUser(1842601120), pid.SchemeOwner); err != nil || sp.Text != "65534" {
+		t.Errorf("a bare uid 1842601120 in the owner scheme = %q, %v; want 65534", sp.Text, err)
 	}
 }

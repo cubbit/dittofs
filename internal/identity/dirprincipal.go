@@ -377,7 +377,7 @@ func (s *Server) mintDir(ctx context.Context, st *State, entries []directory.Ans
 		if err != nil {
 			return nil, nil, err
 		}
-		if err := s.storeDomainSID(ctx, st.dir, domain); err != nil {
+		if err := s.storeDomainSID(ctx, st.dir, domain); err != nil && !errors.Is(err, errNotDomainSID) {
 			return nil, nil, err
 		}
 	}
@@ -523,6 +523,7 @@ const (
 	remapHeld      remapReason = "held"       // the entry's or the formula's number is 0, 65534, 4294967295 or another principal's
 	remapCollision remapReason = "collision"  // the RID's slice key is in collision
 	remapPastTable remapReason = "past_table" // the RID lies past the helper slices
+	remapNotDomain remapReason = "not_domain" // the directory's SID is not a domain SID
 )
 
 // pastRID is a RID of the directory's domain past the helper slices and its
@@ -594,9 +595,13 @@ func dirSpellings(a directory.Answer, st *State, held func(entity.ProtocolID) (b
 
 // formulaNumber is the formula ID st's plan gives the binary SID b, or nil
 // with the reason a mint counts for none: a key in collision, or a RID past
-// the helper slices, which past then names. A SID of another domain, or one
-// SSSD maps no domain of, gets none and no reason.
+// the helper slices, which past then names, or a directory whose SID is not
+// a domain SID. A SID of another domain, or one SSSD maps no domain of, gets
+// none and no reason.
 func formulaNumber(st *State, b []byte) (*uint32, remapReason, pastRID) {
+	if st.dirSIDNotDomain() {
+		return nil, remapNotDomain, pastRID{}
+	}
 	n, rid, miss := st.plan.IDOfSID(b)
 	switch miss {
 	case idmap.MissNone:

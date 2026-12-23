@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -76,11 +77,13 @@ func sssdSource(set func(*pid.IDSource)) pid.IDSource {
 }
 
 // sssdEnv is a server over a directory of one domain, applied with an
-// ID source; reads receives the end of each domain SID read.
+// ID source; reads receives the end of each domain SID read, and each end
+// reported after a test sets hold then waits for hold to close.
 type sssdEnv struct {
 	*dirPrincipals
 	domain string
 	reads  chan struct{}
+	hold   atomic.Pointer[chan struct{}]
 }
 
 // newSSSD is a server over a new store and a directory of domain, applied
@@ -111,9 +114,15 @@ func newSSSDWith(t *testing.T, st *metadata.Store, inst uuid.UUID, domain string
 		reads: make(chan struct{}, 64)}
 	e.clock = clock
 	e.s.OnDomainSIDRead(func() {
+		// hold is read before the end is reported, so a hold a test sets on
+		// seeing this end holds only a later one.
+		h := e.hold.Load()
 		select {
 		case e.reads <- struct{}{}:
 		default:
+		}
+		if h != nil {
+			<-*h
 		}
 	})
 	return e
