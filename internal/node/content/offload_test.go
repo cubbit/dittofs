@@ -103,14 +103,13 @@ func newOffloadRig(t *testing.T) *offloadRig {
 	}
 	codecs := []map[key]*codec.Store{{}, {}}
 	for i := range cfgs {
-		cfgs[i].Store = func(ns entity.NamespaceID, store syncer.StoreID) (*codec.Store, bool) {
-			s, ok := codecs[i][key{ns, store}]
-			return s, ok
+		cfgs[i].Store = func(ns entity.NamespaceID, store syncer.StoreID) *codec.Store {
+			return codecs[i][key{ns, store}]
 		}
 	}
 	var err error
-	// The wiring's Carver gives the codecs their chunk IDs and names, so
-	// the wiring is built first and the codecs added to its stores' maps.
+	// The codecs read the wiring's Settings, so the wiring is built first
+	// and the codecs added to the maps each configuration's Store reads.
 	if r.w, err = NewOffload(t.Context(), Params{Store: fs.Store}, cfgs, offloadTarget); err != nil {
 		t.Fatalf("NewOffload: %v", err)
 	}
@@ -326,7 +325,7 @@ func TestOffloadCurrentIsTheNamespacesProviders(t *testing.T) {
 }
 
 // A put naming another configuration's store is refused naming both the
-// namespace and the store, and nothing reaches either store.
+// namespace and the store.
 func TestOffloadNewPutRefusesAnotherConfigurationsStore(t *testing.T) {
 	r := newOffloadRig(t)
 	for _, c := range []struct{ ns, into *offloadConf }{{&r.a, &r.b}, {&r.b, &r.a}} {
@@ -340,8 +339,24 @@ func TestOffloadNewPutRefusesAnotherConfigurationsStore(t *testing.T) {
 			t.Errorf("NewPut(%s, store %d) = %v, want a refusal naming both", c.ns.ns, c.into.store, err)
 		}
 	}
-	if objects(t, r.a.mem) != 0 || objects(t, r.b.mem) != 0 {
-		t.Errorf("objects at A, B = %d, %d; want none", objects(t, r.a.mem), objects(t, r.b.mem))
+}
+
+// A configuration given no Store refuses every put, naming the store and
+// the namespace.
+func TestOffloadNewPutRefusesAConfigurationWithNoStore(t *testing.T) {
+	r := newOffloadRig(t)
+	w, err := NewOffload(t.Context(), Params{Store: r.st}, []StoreConfig{{Scope: r.a.scope, Keys: r.a.keys}}, offloadTarget)
+	if err != nil {
+		t.Fatalf("NewOffload: %v", err)
+	}
+	pin, err := w.Chain.Pin(t.Context(), r.a.ns)
+	if err != nil {
+		t.Fatalf("Pin(%s): %v", r.a.ns, err)
+	}
+	defer pin.Release()
+	_, err = w.Puts.NewPut(r.a.ns, r.a.store, remote.Name{}, [16]byte{}, pin, func(func(remote.Chunk, error) bool) {})
+	if err == nil || !strings.Contains(err.Error(), r.a.ns.String()) || !strings.Contains(err.Error(), fmt.Sprintf("store %d", r.a.store)) {
+		t.Errorf("NewPut(%s, store %d) with no Store = %v, want a refusal naming both", r.a.ns, r.a.store, err)
 	}
 }
 

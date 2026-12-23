@@ -27,10 +27,11 @@ type StoreConfig struct {
 	// Scope is the configuration's scope ID, as a namespace record's Store
 	// names it.
 	Scope [16]byte
-	// Store answers the codec a put of ns into store is built on, false
-	// when store is not one of the configuration's stores: a codec serves
-	// one namespace, under its keys and its names' scope.
-	Store func(ns entity.NamespaceID, store syncer.StoreID) (*codec.Store, bool)
+	// Store answers the codec a put of ns into store is built on, nil when
+	// store is not one of the configuration's stores: a codec serves one
+	// namespace, under its keys and its names' scope. A nil Store holds no
+	// store.
+	Store func(ns entity.NamespaceID, store syncer.StoreID) *codec.Store
 	// Keys is the configuration's material provider, one per configuration.
 	Keys keys.Provider
 	// Transforms and Require are the configuration's chain.
@@ -159,7 +160,7 @@ func (r *resolver) encrypts(ns entity.NamespaceID) bool {
 }
 
 // Carver is the carver's settings per namespace, under its configuration's
-// keys, and the carver and assembler's own functions.
+// keys.
 type Carver struct {
 	r      *resolver
 	target int
@@ -234,8 +235,8 @@ type Puts struct{ r *resolver }
 
 // NewPut builds the put of block name into store for ns, under pin. It does
 // no I/O: ns must have been resolved, as the Pin that made pin resolves it,
-// and a store that is not one of ns's configuration's stores for ns is
-// refused naming both, so no namespace's blocks reach another
+// and a store the configuration does not answer for ns is refused naming
+// both, so no namespace's blocks reach another
 // configuration's store or another namespace's codec.
 func (p Puts) NewPut(ns entity.NamespaceID, store syncer.StoreID, name remote.Name, nonce [16]byte,
 	pin transform.Attempt, src iter.Seq2[remote.Chunk, error]) (*codec.Put, error) {
@@ -245,9 +246,9 @@ func (p Puts) NewPut(ns entity.NamespaceID, store syncer.StoreID, name remote.Na
 	}
 	var s *codec.Store
 	if v.cfg.Store != nil {
-		s, ok = v.cfg.Store(ns, store)
+		s = v.cfg.Store(ns, store)
 	}
-	if !ok {
+	if s == nil {
 		return nil, fmt.Errorf("content: store configuration %x has no store %d for namespace %s", v.cfg.Scope, store, ns)
 	}
 	return s.NewPut(name, nonce, pin, src), nil
