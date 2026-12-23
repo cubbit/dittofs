@@ -530,7 +530,7 @@ holds its S4 and its epic 7.
 | E3 | E5; E6, E8 and E13, partly; S4 | a session needs a negotiated connection, its signing keys and credits; the pipe, reparse and file control codes are rows of T3.5's `ioctl/` table |
 | E4 | E5; S4 | T5.3 drives every mechanism and `Identity`, and T5.8 signs in through `gsstest`; E4 but T4.3 starts after T2.4, at S2 + 2.75, and ends inside E3, at S2 + 16.25; T4.3 follows T6.4 (§3.4) |
 | 🔀 E5 | E9; E14, partly; S4 | breaks go to sessions; the wire scripts drive the scripted client |
-| E6 | E9, E11 and S4, partly | their loopback rows need a tree (T6.1), and S4's guest session a share with T6.1's guest flag (plan gap 19) |
+| E6 | E5, E9, E11 and S4, partly | T5.5's tests of a related `TREE_CONNECT` and E9's and E11's loopback rows need a tree (T6.1), and S4's guest session a share with T6.1's guest flag (plan gap 19) |
 | E7 | E8; E6, E9, E11, E12 and E13, partly | queries, locks, descriptors and control codes resolve E7's `FileId`s; leases and `SecD` ride on `CREATE`; pipes on `IPC$` are reached through E7's `CREATE`, `READ` and `WRITE` rows (T7.5); `TREE_DISCONNECT` closes the opens of T7.2's table |
 | E8 | E11, E12 and E13, partly | a notification spells names as a listing does (RFC 22 §8); the security and quota classes go through `QUERY_INFO` and `SET_INFO`'s rows; a snapshot's volume serial is T8.3's |
 | E9 | E10; E11, partly | a durable handle needs a lease with handle caching or a batch oplock; locks and notify use the callbacks value and park as E9 leaves them |
@@ -850,11 +850,11 @@ RFC sections: §3.1, §3.2, §3.3's credits and pending ceiling, §4.1's signing
 - T3.4 Encryption: the transform header; AES-128 and AES-256, CCM and GCM, in place, with room for
   the transform header in reply buffers, nonces from the session's one sequence (RFC 22 §3.2);
   a message that fails decryption closes the connection; a tree's encryption requirement checked in
-  `Unwrap`, for every request but a `CANCEL`; interims sealed; a chain signed per member and
-  encrypted once, its members' offsets counted from the record's start. A related member whose
+  `Unwrap`, for every request but a `CANCEL` and one on a tree made earlier in its chain, which
+  `Route` checks; interims sealed; a chain signed per member and encrypted once, its members' offsets counted from the record's start. A related member whose
   session or tree, by ID, is not the one its signature and encryption were checked against is
   refused, in `Route`, with a test; a tree a `TREE_CONNECT` earlier in the chain made is accepted
-  if the record met its encryption requirement.
+  if the record met its encryption requirement, and a state with no tree is no mismatch.
 - T3.5 Preauthentication integrity: SHA-512 per connection and per session over `NEGOTIATE` and
   `SESSION_SETUP`; the `IOCTL` command's request and response codec, and `VALIDATE_NEGOTIATE_INFO`
   for 3.0 and 3.0.2, the first `ioctl/` row, with the `ioctl/` table the `IOCTL` row dispatches to
@@ -987,7 +987,7 @@ client rows; Appendix G's `SESSION_SETUP` and `LOGOFF`; RFC 20 §3.2's cleanup p
   principal or the kind refused `STATUS_ACCESS_DENIED` as a failed one (RFC 22 §4.1); an expired
   session refused `STATUS_NETWORK_SESSION_EXPIRED` but for re-authentication, `LOGOFF`, the
   releases and `CANCEL`; the request's own state pointed at the new session, so a related member
-  after it reads the new groups and evidence, with a test.
+  after it reads the new groups and evidence, with a test, which needs T6.1's `TREE_CONNECT`.
 - T5.6 Multichannel: binding, channel signing keys, on 3.1.1 from the session's preauthentication
   hash on the binding connection, never the first channel's (T3.5), each refusal of
   RFC 22 §4.2's table with its status; `QUERY_NETWORK_INTERFACE_INFO` with this node's addresses, an
@@ -1022,9 +1022,14 @@ lsarpc.
   Appendix C's;
   `MaximalAccess` from `Root`'s `ShareInfo` (amendment A3); null and guest confinement; a client
   that cannot encrypt refused at an encrypting share; `IPC$` marked as the pipe endpoint with no
-  call; tree IDs never reissued within their session;
-  `TREE_DISCONNECT` closes the tree's opens, once T7.2 fills the table, in one service call or as
-  an exemption RFC 20 §4.3 gains: a docs pull request settles which before E6 starts (plan gap 36); §18's §4.1 signing
+  call; tree IDs never reissued within their session; `TREE_CONNECT` enters the tree in the
+  `FileId` table (T7.2) and marks the request's state as holding a tree the chain made (T3.4);
+  the epic 6 breakdown says what `TREE_CONNECT` answers when the tree IDs run out, and whether 0
+  and all-ones are left out;
+  `TREE_DISCONNECT` clears the state's tree, a related member after it that needs a tree answered
+  `STATUS_NETWORK_NAME_DELETED`, with a test, and closes the tree's opens, once T7.2 fills the
+  table, in one service call or as an exemption RFC 20 §4.3 gains: a docs pull request settles
+  which before E6 or T7.2 starts, whichever is first (plan gap 36); §18's §4.1 signing
   and §4.1, §5.1 encryption rows over loopback, which wait for S4b, so T6.1 closes only after
   RFC 18's plan's S2 (S6a). Those two rows' `CANCEL` steps are T11.5's.
 - T6.2 DCE/RPC: NDR codecs, bind and alter-context, request, response and fault PDUs, fragments;
@@ -1060,8 +1065,8 @@ Appendix G's `CREATE`, `CLOSE`, `READ`, `WRITE` and `FLUSH`; RFC 19 §2.4, §3.4
   from `SMBCaps`' `WantOpenID` (RFC 22 §6.1), through `pkg/vfs`'s codec;
   the volatile half in the session's table, never reissued in its session (RFC 22 §6.1); a request
   acts only on an open of its own tree, another tree's `FileId` answered `STATUS_FILE_CLOSED`, with
-  a test, but for the source of a copy or clone (T13.2); an open whose tree has been disconnected
-  refused by the table, under its lock, with a test; a related
+  a test, but for the source of a copy or clone (T13.2); the table holding the set of connected
+  trees, and an open of any other, so of a disconnected one, refused under its lock, with a test; a related
   member's current open, refused `STATUS_FILE_CLOSED` where its tree is not the member's, with a
   test; a `FileId` answered `STATUS_FILE_CLOSED` for `ErrState` (`Revoked`), then
   freed with `FreeState` in the handler (RFC 22 §16.5's row; RFC 14 §5.3; plan gap 14, amendment
@@ -1658,7 +1663,7 @@ settled keeps its number, with what settled it.
     allows. Proposed for the RFC pull request: one service call, or an exemption in §4.3. The same
     pull request says how a `CREATE` closes its open when the table refuses it, its tree having
     been disconnected (T7.2), a second changing call §4.3 does not allow. It settles before E6
-    starts (T6.1).
+    (T6.1) or T7.2 starts, whichever is first.
 
 ### 6.2 Programme and ownership
 
