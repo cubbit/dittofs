@@ -140,7 +140,6 @@ func benchHalf(b *testing.B, l benchLink, half int, through bool, src []remote.C
 		if errs := e.mem.Delete(ctx, []remote.Name{p.Name}); errs[0] != nil {
 			return errs[0]
 		}
-		e.forget(p.Name)
 		return nil
 	}
 	if half == pool.FetchHalf {
@@ -156,9 +155,9 @@ func benchHalf(b *testing.B, l benchLink, half int, through bool, src []remote.C
 		call = func(caller int, raw bool) error {
 			var seq iter.Seq2[remote.Chunk, error]
 			if raw {
-				seq = e.codec.Get(ctx, names[caller], nil, remote.Meter{})
+				seq = e.codec.Get(ctx, names[caller], nil, nil, remote.Meter{})
 			} else {
-				seq = e.f.Fetch(ctx, names[caller], nil)
+				seq = e.f.Fetch(ctx, names[caller], nil, nil)
 			}
 			n := 0
 			for _, err := range seq {
@@ -214,19 +213,6 @@ func benchHalf(b *testing.B, l benchLink, half int, through bool, src []remote.C
 		}
 	}
 	b.StopTimer()
-
-	// The upload half forgets each block it deletes; the fetch half keeps one
-	// per caller.
-	want := 0
-	if half == pool.FetchHalf {
-		want = l.workers
-	}
-	e.mu.Lock()
-	n := len(e.census)
-	e.mu.Unlock()
-	if n != want {
-		b.Fatalf("census entries after the %s workloads = %d, want %d", halfNames[half], n, want)
-	}
 
 	peak := stop()
 	if peak > base {

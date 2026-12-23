@@ -128,6 +128,22 @@ type ChunkRange struct {
 	Range Range
 }
 
+// Census is a block's census as its block record holds it (RFC 4 §3.2), what
+// a get decodes the block's bodies under: one entry per material each
+// transform used, or one with no material for a transform that used none.
+// It names no namespace, since a store's codec reads one.
+type Census []CensusEntry
+
+// CensusEntry is one entry of a census: a transform's ID and format version,
+// and the kind, ID and fingerprint of the material it used, Kind empty when
+// it used none.
+type CensusEntry struct {
+	Transform   uint16
+	Version     uint8
+	Kind, ID    string
+	Fingerprint [32]byte
+}
+
 // Meter receives a transfer's wire bytes (RFC 3 §2.4) and, on a whole-block
 // get, the block's index: Moved with each count of the encoded block's bytes
 // sent or read, header and index included when the transfer carries them, and

@@ -48,6 +48,8 @@ var frozenExports = []string{
 	"type Range struct{Off int64; Len int64}",
 	"type Chunk struct{Hash [32]byte; Bytes []byte; Keep func()}",
 	"type ChunkRange struct{Hash [32]byte; Range Range}",
+	"type Census []CensusEntry",
+	"type CensusEntry struct{Transform uint16; Version uint8; Kind string; ID string; Fingerprint [32]byte}",
 	"type Meter struct{Moved func(n int64); Sent func(); Index func(rs []ChunkRange)}",
 	"type Cursor string",
 	"type Info struct{Name Name; Size int64; ModTime time.Time}",

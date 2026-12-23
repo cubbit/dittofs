@@ -23,7 +23,6 @@ var frozenExports = []string{
 	"type Config struct{Namespace entity.NamespaceID; Chain transform.Chain; " +
 		"ChunkID func(plain []byte) [32]byte; " +
 		"Name func(nonce [16]byte, chain [32]byte, ids [][32]byte) remote.Name; " +
-		"Census func(ctx context.Context, name remote.Name) ([]transform.Encoded, error); " +
 		"MaxChunk int; Version uint8}",
 	"type Recorder interface{MeasuringPass(); Took(d remote.Direction, took time.Duration); " +
 		"Verified(n int); VerifyFailed(kind string)}",
@@ -31,7 +30,7 @@ var frozenExports = []string{
 	"type Deps struct{Logger *slog.Logger; Recorder Recorder; CPU CPU}",
 	"type Store struct{}",
 	"func New(st store, cfg Config, d Deps) (*Store, error)",
-	"func (*Store).Get(ctx context.Context, name remote.Name, want []remote.ChunkRange, m remote.Meter) " +
+	"func (*Store).Get(ctx context.Context, name remote.Name, want []remote.ChunkRange, census remote.Census, m remote.Meter) " +
 		"iter.Seq2[remote.Chunk, error]",
 	"func (*Store).Health(ctx context.Context, d remote.Direction) error",
 	newPutExport,

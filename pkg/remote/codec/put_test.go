@@ -231,7 +231,6 @@ func TestNewRefusesAMissingField(t *testing.T) {
 		{"Config.Chain", func(_ *store, c *Config, _ *Deps) { c.Chain = nil }},
 		{"Config.ChunkID", func(_ *store, c *Config, _ *Deps) { c.ChunkID = nil }},
 		{"Config.Name", func(_ *store, c *Config, _ *Deps) { c.Name = nil }},
-		{"Config.Census", func(_ *store, c *Config, _ *Deps) { c.Census = nil }},
 		{"Config.MaxChunk", func(_ *store, c *Config, _ *Deps) { c.MaxChunk = 0 }},
 		{"Deps.Logger", func(_ *store, _ *Config, d *Deps) { d.Logger = nil }},
 		{"Deps.Recorder", func(_ *store, _ *Config, d *Deps) { d.Recorder = nil }},

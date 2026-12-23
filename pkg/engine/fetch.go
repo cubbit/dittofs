@@ -55,7 +55,7 @@ func (r *reader) failPart(p part, err error) error {
 func partErr(p part) error {
 	loc, ref := p.sp.Loc, p.sp.Ref
 	switch {
-	case loc == (entity.Location{}):
+	case loc.Block == (entity.BlockName{}) && loc.Position == 0 && loc.Length == 0 && loc.BlockSize == 0 && len(loc.Encodings) == 0:
 		return fmt.Errorf("its chunk has no location: %w", vfserr.ErrLost)
 	case loc.Block == (entity.BlockName{}) || loc.Position < 0 || loc.Length <= 0 ||
 		loc.Position > math.MaxInt64-loc.Length || loc.Position+loc.Length > loc.BlockSize:
@@ -70,10 +70,11 @@ func partErr(p part) error {
 var errNotYielded = errors.New("engine: chunk not yielded")
 
 // blockFetch is the carved parts of one read whose chunks one block carries:
-// the parts, indexes into the read's carved parts, and the chunks to ask
-// for, each distinct hash once with its range.
+// the parts, indexes into the read's carved parts, the block's census, and
+// the chunks to ask for, each distinct hash once with its range.
 type blockFetch struct {
 	name   entity.BlockName
+	census remote.Census
 	parts  []int
 	want   []remote.ChunkRange
 	byHash map[entity.ChunkHash][]int // the parts each chunk fills
@@ -104,7 +105,7 @@ func (r *reader) fetch(ctx context.Context, carved []part, off int64, dst []byte
 		loc := p.sp.Loc
 		g := of[loc.Block]
 		if g == nil {
-			g = &blockFetch{name: loc.Block, byHash: map[entity.ChunkHash][]int{}}
+			g = &blockFetch{name: loc.Block, census: censusOf(loc.Encodings), byHash: map[entity.ChunkHash][]int{}}
 			of[loc.Block] = g
 			blocks = append(blocks, g)
 		}
@@ -179,7 +180,7 @@ func (r *reader) fetchOnce(ctx context.Context, g *blockFetch, want []remote.Chu
 		slog.String("share", fmt.Sprint(r.s)), slog.String("file", fmt.Sprint(r.f)), slog.Int64("bytes", bytes))
 	r.e.fetches.Add(1)
 	var ended error
-	for c, ferr := range r.b.flow.Fetch(sctx, remote.Name(g.name), want) {
+	for c, ferr := range r.b.flow.Fetch(sctx, remote.Name(g.name), want, g.census) {
 		h := entity.ChunkHash(c.Hash)
 		n, asked := length[h]
 		if ferr != nil {
@@ -250,6 +251,23 @@ func (r *reader) fetchOnce(ctx context.Context, g *blockFetch, want []remote.Chu
 		}
 	}
 	return nil
+}
+
+// censusOf is a block's encodings, as its record holds them, as the census a
+// fetch decodes the block's bodies under: one entry per material each
+// encoding used, or one with no material. The store's codec reads one
+// namespace, so the census names none.
+func censusOf(es []entity.Encoding) remote.Census {
+	var c remote.Census
+	for _, e := range es {
+		if len(e.Material) == 0 {
+			c = append(c, remote.CensusEntry{Transform: e.Transform, Version: e.Version})
+		}
+		for _, m := range e.Material {
+			c = append(c, remote.CensusEntry{Transform: e.Transform, Version: e.Version, Kind: m.Kind, ID: m.ID, Fingerprint: m.Fingerprint})
+		}
+	}
+	return c
 }
 
 // fetchErr is a read's answer for err, a fetch's error, with ctxErr the

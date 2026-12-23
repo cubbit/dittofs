@@ -372,7 +372,7 @@ pkg/syncer/                     RFC 3's contract
 
   ```go
   type Store interface {
-      Get(ctx context.Context, name remote.Name, want []remote.ChunkRange, m remote.Meter) iter.Seq2[remote.Chunk, error]
+      Get(ctx context.Context, name remote.Name, want []remote.ChunkRange, census remote.Census, m remote.Meter) iter.Seq2[remote.Chunk, error]
       Health(ctx context.Context, d remote.Direction) error
   }
   type Syncer interface {
@@ -385,8 +385,8 @@ pkg/syncer/                     RFC 3's contract
   type Flow interface {
       ID() FlowID
       Upload(ctx context.Context, name remote.Name, size int64, attempt func(ctx context.Context, m remote.Meter) error) error
-      Fetch(ctx context.Context, name remote.Name, want []remote.ChunkRange) iter.Seq2[remote.Chunk, error]
-      Prefetch(ctx context.Context, name remote.Name, want []remote.ChunkRange) iter.Seq2[remote.Chunk, error]
+      Fetch(ctx context.Context, name remote.Name, want []remote.ChunkRange, census remote.Census) iter.Seq2[remote.Chunk, error]
+      Prefetch(ctx context.Context, name remote.Name, want []remote.ChunkRange, census remote.Census) iter.Seq2[remote.Chunk, error]
       Healthy(d remote.Direction) bool
       Health(d remote.Direction) error
       Close() error

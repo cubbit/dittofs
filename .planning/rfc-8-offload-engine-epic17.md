@@ -127,7 +127,7 @@ cited by number and title and not copied.
 | rule 8, real dependencies for properties of those dependencies | T17.1, T17.5, T17.6, T17.9 | the location join is tested in `kvstore` over each backend RFC 6's suite runs; the in-memory journal's `Fill` and `Extents` are held to the real journal by the fixture's agreement tests; T17.9's rows run over the real journal |
 | rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T17.2, T17.4, T17.8 | `read.go`'s carved-run `decision:` deleted, its read-class `decision:` reworded for D13, and `allocation.go`'s `ponytail:` on `paint` deleted once carved pieces are clipped (T17.2); §7.8's quarter `decision:` at the choice (T17.4); §9.1's clone-copies `decision:` kept and reworded for the narrowed copies (T17.8); each §4 decision leaves the marker it names |
 | rule 10, a test must be able to fail | all | each test names the break it catches; none asserts a stub's answer |
-| rule 11, a symbol is exported only if the RFC's interface uses it | T17.1, T17.5, T17.6, T17.8, T17.9 | the only exported additions are RFC 6's `Location` and `Span.Loc`, the record codec's `Reader.Err` (for a reader that stops before a record's end), `kvstore`'s `Content.WithLogger`, the in-memory journal's `Fill` and `Extents`, and epic 12's proposed fixture controls, `FailNextFill` among them; the clone-hold contract's widened signatures, `CloneHold.Release` and open state's `CloneClose` (RFC 14's frozen surface, which grows here); `fill` and the speculator are unexported |
+| rule 11, a symbol is exported only if the RFC's interface uses it | T17.1, T17.5, T17.6, T17.8, T17.9 | the only exported additions are RFC 6's `Location` (with its block's `Encodings`) and `Span.Loc`, RFC 4's `remote.Census` and `remote.CensusEntry` (the census a fetch hands the codec, through the syncer's `Fetch`, `Prefetch` and `Store.Get`, which take it) and `syncertest.Put.Census`, `kvstore`'s `Content.WithLogger`, the in-memory journal's `Fill` and `Extents`, and epic 12's proposed fixture controls, `FailNextFill` among them; the clone-hold contract's widened signatures, `CloneHold.Release` and open state's `CloneClose` (RFC 14's frozen surface, which grows here); `fill` and the speculator are unexported |
 | rule 12, each subtask creates only what it declares | all | `Handle.Fill` joins `Deps` with T17.5 and `Handle.Extents` with T17.6, each with its first caller; each fixture control lands with its first test; the read state lands with T17.4, its first reader |
 
 ## 3. Requirements and invariants
@@ -259,7 +259,7 @@ Each is green in whichever change lands last of this epic, S3 and, where the row
   chunk and §7.7 has the reader "run the covering lookup again" while "each answer names a different
   location", but RFC 6 §8.1 returned the ref alone and no engine view read a chunk record. This
   epic's pull request amends RFC 6 §8.1 and its types: `Location` (block, position, length and the
-  block's encoded size, never the refcount, so two answers compare by where the chunk is) and
+  block's encoded size and the encodings its record lists, never the refcount) and
   `Span.Loc`, set on a carved span in `Content.Covering`'s own transaction and zero when the chunk
   record is gone, names a deleted block or names a block with no record. Those two new **Lost**
   causes are why this pull request also amends RFC 8 §7.7's rule and E14, and RFC 9 §4.3's, which
@@ -270,11 +270,13 @@ Each is green in whichever change lands last of this epic, S3 and, where the row
   one `GetMany`, then their blocks' records in a second, so it costs two round trips whatever the
   results. A second call for the location would let a relocation
   slip between the two reads. The ref still names only its hash (RFC 6 §2.5). Changing it later
-  costs a field and the join, nothing persisted. The join decodes the block record only up to its
-  `Size`, which the record stores before its carried list, so its CPU does not grow with the block's
-  chunks; a `ponytail:` at the join says the point read still fetches the whole record, up to 1,024
-  carried entries, and names the upgrade, the size kept on the chunk record, if lookups over
-  many-chunk blocks show in a profile. Prior art: none found.
+  costs a field and the join, nothing persisted. The join decodes the whole block record, its
+  carried list with it, since the location carries the record's encodings, which the record stores
+  after that list; a `ponytail:` at the join says so, up to 1,024 carried entries, and names the
+  upgrade, the carried list skipped unread or the size and encodings kept on the chunk record, if
+  lookups over many-chunk blocks show in a profile. The fetch hands the encodings to the codec as
+  the block's census (`remote.Census`, RFC 4's type, so the syncer passes it through unread), and
+  the codec decodes under it with no metadata read of its own (the user's decision). Prior art: none found.
 - **D2, re-resolution is a pure function of the locations seen.** The loop of RFC 8 §7.7 keeps the
   locations that missed and calls `reresolve(missed []entity.Location, next entity.Span, asOf
   entity.JournalVersion) step`, answering fetch, re-ask the journal, zeros, past end of file or
@@ -438,11 +440,12 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
 - **Covers:** R5, R6.
 - **Deliverables:** in `entity`, as RFC 6 §8.1 and §2 now say:
   ```go
-  // Location is where a chunk's body is: its block, its position and length there, and the
-  // block's encoded size (RFC 6 §8.1).
+  // Location is where a chunk's body is: its block, its position and length there, the
+  // block's encoded size, and the encodings its record lists (RFC 6 §8.1).
   type Location struct {
   	Block                       BlockName
   	Position, Length, BlockSize int64
+  	Encodings                   []Encoding
   }
   // Span gains:
   	Loc Location // when Carved, but a zero ref: where the chunk is; zero when its record is gone,
@@ -451,7 +454,7 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   ```
   `kvstore`'s `Content.Covering` fills `Loc` inside its one `View`: one `GetMany` of the chunk
   records of the distinct hashes the results name, in the namespace `Ref.NSGen` names, then one of
-  the records of the distinct blocks they name, each decoded up to its `Size`; `adopt` and `Allocation`, which share
+  the records of the distinct blocks they name, each decoded whole for its size and encodings; `adopt` and `Allocation`, which share
   `covering`, do not. D1's `ponytail:`. Consumed by T17.2 (the fetch), T17.3 (the location compare), T17.4 (the quarter) and
   T17.8 (the narrowed copies).
 - **Acceptance criteria:**
@@ -477,7 +480,7 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
 - **Track:** C. **Depends on:** T17.1.
 - **Covers:** R1 to R4, R7 to R14, R16 to R18, R22, R25, R41 to R44, R64, R65.
 - **Deliverables:** in `read.go` and `fetch.go`, `resCarved` fetches: each carved part of a missing
-  extent, one per block, is one `Fetch(ctx, name, want)` on the binding's `syncer.Flow`, `name` the
+  extent, one per block, is one `Fetch(ctx, name, want, census)` on the binding's `syncer.Flow`, `census` the block's encodings from `Loc` as RFC 4's `remote.Census`, `name` the
   span's block as RFC 4's `remote.Name`, `want` its chunks as `remote.ChunkRange`s from `Loc`, one per distinct hash however many spans
   name it (R25); the parts of one read run at once, one goroutine per part joined before `Read`
   returns; each yielded chunk is copied into `dst` at the file offsets of every span naming its
@@ -717,7 +720,7 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   queued on its binding's own queue, never one shared across shares (R41), and resolved and issued
   off `Read`'s goroutine by that binding's own bounded set of consumers: checked first against
   the journal's `Extents` (D6), so a block held whole costs no covering lookup, then resolved
-  through the covering lookup and issued as `Prefetch(ctx, name, want)` with `want` empty or the
+  through the covering lookup and issued as `Prefetch(ctx, name, want, census)` with `want` empty or the
   missing chunks by T17.4's rule; its stream is consumed by that consumer, which picks each span's
   chunk out of it by `Ref.Hash`, as T17.4 does for a demand read, and hands each span its own
   chunk's bytes to `fill`; each consumer runs inside its binding's gate, so `Unbind` and `Drop` wait

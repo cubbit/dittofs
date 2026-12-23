@@ -37,22 +37,6 @@ type Config struct {
 	// Name is a block's name from its nonce, its chain ID and its chunk IDs,
 	// the key scope bound in (RFC 2 §4.2).
 	Name func(nonce [16]byte, chain [32]byte, ids [][32]byte) remote.Name
-	// Census returns the census in the record of the block called name
-	// (RFC 6 §2.3), for Get to pass to Chain.Decode (RFC 4 §3.4, §4.3). An
-	// absent record is remote.ErrNotFound; any other failure is returned as
-	// itself, a local failure that counts against no store's health.
-	//
-	// ponytail: Get reads one block record per call through this lookup.
-	// Upgrade to the census passed in with Get if a read-path profile shows
-	// the lookup.
-	//
-	// decision: a reader with no block record, such as a read at a backup
-	// location or one made before a recovery import publishes, has no census
-	// source, and Get answers it remote.ErrNotFound (RFC 4 §4.3). No such
-	// reader exists yet, so no read a census would serve is refused. Give the
-	// codec a second census source, or pass the census in with Get, when the
-	// first such reader is built.
-	Census func(ctx context.Context, name remote.Name) ([]transform.Encoded, error)
 	// MaxChunk is the carver's largest chunk (RFC 2 §3.2); a body is bounded
 	// by Chain.MaxDecodeLen(MaxChunk).
 	MaxChunk int
@@ -148,7 +132,6 @@ func check(st store, cfg Config, d Deps) error {
 		{"Config.Chain", cfg.Chain == nil},
 		{"Config.ChunkID", cfg.ChunkID == nil},
 		{"Config.Name", cfg.Name == nil},
-		{"Config.Census", cfg.Census == nil},
 		{"Deps.Logger", d.Logger == nil},
 		{"Deps.Recorder", d.Recorder == nil},
 		{"Deps.CPU", d.CPU == nil},

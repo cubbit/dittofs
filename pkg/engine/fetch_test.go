@@ -77,9 +77,6 @@ type remoteRig struct {
 	spans *spanSink
 	ns    entity.NamespaceID
 	nonce atomic.Uint64
-
-	mu     sync.Mutex
-	census map[remote.Name][]transform.Encoded // what each put stored, for the codec's census
 }
 
 // rigOpts is what a test asks of newRemote.
@@ -90,7 +87,7 @@ type rigOpts struct {
 
 func newRemote(t *testing.T, o rigOpts) *remoteRig {
 	t.Helper()
-	r := &remoteRig{logs: &lockedBuffer{}, spans: &spanSink{}, census: map[remote.Name][]transform.Encoded{}}
+	r := &remoteRig{logs: &lockedBuffer{}, spans: &spanSink{}}
 	deps := []func(*engine.Deps){func(d *engine.Deps) {
 		d.Logger = slog.New(slog.NewTextHandler(r.logs, nil))
 		d.Tracer = r.spans.tracer
@@ -120,7 +117,7 @@ func newRemote(t *testing.T, o rigOpts) *remoteRig {
 
 	r.w = memory.Wrap(memory.New(time.Now, remote.ChecksumNone))
 	r.codec, err = codec.New(r.w, codec.Config{
-		Namespace: r.ns, Chain: c, ChunkID: chunkID, Name: blockName, Census: r.censusOf, MaxChunk: rigMaxChunk, Version: rigFormat,
+		Namespace: r.ns, Chain: c, ChunkID: chunkID, Name: blockName, MaxChunk: rigMaxChunk, Version: rigFormat,
 	}, codec.Deps{Logger: discard, Recorder: noRecorder{}, CPU: freeCPU{}})
 	if err != nil {
 		t.Fatalf("codec.New: %v", err)
@@ -162,18 +159,10 @@ func (r *remoteRig) openFlow(t *testing.T, s entity.ShareID) *recFlow {
 	return rf
 }
 
-func (r *remoteRig) censusOf(_ context.Context, name remote.Name) ([]transform.Encoded, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if c, ok := r.census[name]; ok {
-		return c, nil
-	}
-	return nil, remote.ErrNotFound
-}
-
 // put stores chunks as one block through the codec, and answers its name,
-// where each chunk's body is, and its encoded size.
-func (r *remoteRig) put(t *testing.T, chunks [][]byte) (entity.BlockName, []metadata.ChunkAt, int64) {
+// where each chunk's body is, its encoded size, and its encodings as its
+// block record keeps them.
+func (r *remoteRig) put(t *testing.T, chunks [][]byte) (entity.BlockName, []metadata.ChunkAt, int64, []entity.Encoding) {
 	t.Helper()
 	cs := make([]remote.Chunk, len(chunks))
 	ids := make([][hashLen]byte, len(chunks))
@@ -195,16 +184,21 @@ func (r *remoteRig) put(t *testing.T, chunks [][]byte) (entity.BlockName, []meta
 		t.Fatalf("put Attempt: %v", err)
 	}
 	ranges, census := p.Stored()
-	r.mu.Lock()
-	r.census[name] = census
-	r.mu.Unlock()
+	var encs []entity.Encoding
+	for _, e := range census {
+		enc := entity.Encoding{Transform: uint16(e.ID), Version: e.Version, Applied: e.Applied}
+		for _, m := range e.Material {
+			enc.Material = append(enc.Material, entity.MaterialRef{Kind: m.Kind, ID: m.ID, Fingerprint: m.Fingerprint})
+		}
+		encs = append(encs, enc)
+	}
 	at := make([]metadata.ChunkAt, len(ranges))
 	var size int64
 	for i, rg := range ranges {
 		at[i] = metadata.ChunkAt{Hash: entity.ChunkHash(rg.Hash), Position: rg.Range.Off, Length: rg.Range.Len}
 		size = max(size, rg.Range.Off+rg.Range.Len)
 	}
-	return entity.BlockName(name), at, size
+	return entity.BlockName(name), at, size, encs
 }
 
 // exist commits file f's existence over [off, off+n) at rigVersion, written by
@@ -244,7 +238,7 @@ func (r *remoteRig) carve(t *testing.T, s entity.ShareID, f entity.FileID, chunk
 // committed, as a store holding wrong records would answer.
 func (r *remoteRig) carveAs(t *testing.T, s entity.ShareID, f entity.FileID, chunks [][]byte, edit func(*metadata.BlockCommit), refs ...cref) (entity.BlockName, []metadata.ChunkAt) {
 	t.Helper()
-	name, at, size := r.put(t, chunks)
+	name, at, size, encs := r.put(t, chunks)
 	ctx := t.Context()
 	ns := r.nsOf(t, s)
 	if err := r.fs.Store.Content().Intend(ctx, ns, name, metadata.Intent{Domain: metadata.DomainShard}); err != nil {
@@ -261,7 +255,7 @@ func (r *remoteRig) carveAs(t *testing.T, s entity.ShareID, f entity.FileID, chu
 		}
 	}
 	bc := metadata.BlockCommit{
-		Namespace: ns, Name: name, Size: size, Chunks: uniq,
+		Namespace: ns, Name: name, Size: size, Chunks: uniq, Encodings: encs,
 		Files: []metadata.FileCommit{{Share: s, File: f, Refs: crs}},
 	}
 	if edit != nil {
@@ -383,19 +377,27 @@ func blockName(nonce [nonceLen]byte, chainID [hashLen]byte, ids [][hashLen]byte)
 }
 
 // recFlow passes every call through to its flow and records each Fetch's
-// block and want, since which chunks a read asks for is itself the
-// requirement.
+// want and census, since which chunks a read asks for, and the census it
+// decodes them under, are themselves the requirement.
 type recFlow struct {
 	syncer.Flow
-	mu    sync.Mutex
-	wants [][]remote.ChunkRange
+	mu       sync.Mutex
+	wants    [][]remote.ChunkRange
+	censuses []remote.Census
 }
 
-func (f *recFlow) Fetch(ctx context.Context, name remote.Name, want []remote.ChunkRange) iter.Seq2[remote.Chunk, error] {
+func (f *recFlow) Fetch(ctx context.Context, name remote.Name, want []remote.ChunkRange, census remote.Census) iter.Seq2[remote.Chunk, error] {
 	f.mu.Lock()
 	f.wants = append(f.wants, slices.Clone(want))
+	f.censuses = append(f.censuses, slices.Clone(census))
 	f.mu.Unlock()
-	return f.Flow.Fetch(ctx, name, want)
+	return f.Flow.Fetch(ctx, name, want, census)
+}
+
+func (f *recFlow) given() []remote.Census {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.censuses)
 }
 
 func (f *recFlow) asked() [][]remote.ChunkRange {
@@ -850,6 +852,45 @@ func TestMaterialErrorsAtARead(t *testing.T) {
 				t.Errorf("Read = %v, want %v and never ErrCorrupt", err, c.want)
 			}
 		})
+	}
+}
+
+// A carved span in an encoded block, its record at version 2 with the
+// encryption's encoding, reads back its plaintext through the fetch: the
+// covering lookup's Location carries the record's encodings, and the fetch
+// hands them to the codec as the block's census, which the chunk decrypts
+// under.
+func TestACarvedSpanInAnEncodedBlockReadsItsPlaintext(t *testing.T) {
+	r := newRemote(t, rigOpts{encrypt: true})
+	f, want, _, _ := r.carvedFile(t, "encoded", payload(4*kib, 17))
+	key, err := r.keys.Current(t.Context(), r.ns, tkeys.KindDataKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var spans []entity.Span
+	for sp, err := range r.fs.Store.Content().Covering(t.Context(), r.share.ID, f, 0, int64(len(want))) {
+		if err != nil {
+			t.Fatalf("Covering: %v", err)
+		}
+		spans = append(spans, sp)
+	}
+	wantMat := entity.MaterialRef{Kind: key.Kind, ID: key.ID, Fingerprint: key.Fingerprint}
+	if len(spans) != 1 || len(spans[0].Loc.Encodings) != 1 || !slices.Equal(spans[0].Loc.Encodings[0].Material, []entity.MaterialRef{wantMat}) {
+		t.Fatalf("Covering = %+v, want one span whose Loc carries one encoding with material %+v", spans, wantMat)
+	}
+	enc := spans[0].Loc.Encodings[0]
+
+	dst := make([]byte, len(want))
+	if n, err := r.e.Read(t.Context(), r.share.ID, f, 0, dst); n != len(want) || err != nil {
+		t.Fatalf("Read = %d, %v; want %d", n, err, len(want))
+	}
+	if !bytes.Equal(dst, want) {
+		t.Errorf("the read's bytes differ from the plaintext written")
+	}
+	wantCensus := remote.Census{{Transform: enc.Transform, Version: enc.Version, Kind: wantMat.Kind, ID: wantMat.ID, Fingerprint: wantMat.Fingerprint}}
+	if got := r.flow.given(); len(got) != 1 || !slices.Equal(got[0], wantCensus) {
+		t.Errorf("fetch censuses %+v, want one fetch under %+v", got, wantCensus)
 	}
 }
 

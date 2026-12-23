@@ -150,7 +150,7 @@ func failsEveryChunk(t *testing.T, g *getRig, name remote.Name, want []remote.Ch
 	}
 	verified, before := g.rec.snapshot()
 	var got [][32]byte
-	for c, err := range g.s.Get(t.Context(), name, want, remote.Meter{}) {
+	for c, err := range g.s.Get(t.Context(), name, want, g.census(name), remote.Meter{}) {
 		if err == nil || len(c.Bytes) != 0 {
 			t.Errorf("Get(%v): yielded chunk %x with %d bytes and error %v, want no byte and an error", want, c.Hash, len(c.Bytes), err)
 		}
@@ -443,7 +443,7 @@ func TestABlockDecodesUnderAnotherConfiguration(t *testing.T) {
 				return
 			}
 			for _, want := range [][]remote.ChunkRange{nil, ranges} {
-				if r := collect(s.Get(t.Context(), name, want, remote.Meter{})); len(r.errs) != 0 || !sameChunks(r.chunks, cs) {
+				if r := collect(s.Get(t.Context(), name, want, g.census(name), remote.Meter{})); len(r.errs) != 0 || !sameChunks(r.chunks, cs) {
 					t.Errorf("ranged %v: Get yielded %d chunks and %v, want the %d chunks put", want != nil, len(r.chunks), r.errs, len(cs))
 				}
 			}
@@ -572,7 +572,7 @@ func TestGetUnavailableMaterialEndsTheRead(t *testing.T) {
 				s    *Store
 			}{{"unavailable", g.s}, {"never given", other}} {
 				for _, want := range [][]remote.ChunkRange{nil, ranges} {
-					r := collect(tc.s.Get(t.Context(), name, want, remote.Meter{}))
+					r := collect(tc.s.Get(t.Context(), name, want, g.census(name), remote.Meter{}))
 					if len(r.errs) != 1 || len(r.chunks) != 0 || !errors.Is(r.errs[0], keys.ErrMaterialUnavailable) || errors.Is(r.errs[0], remote.ErrCorrupt) {
 						t.Errorf("%s, ranged %v: Get yielded %d chunks and %v, want one keys.ErrMaterialUnavailable and no ErrCorrupt", tc.what, want != nil, len(r.chunks), r.errs)
 					} else if r.hashes[0] != cs[0].Hash {
@@ -649,7 +649,7 @@ func TestAnEncryptingBlockShowsOnlyItsLayout(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			r := collect(s.Get(t.Context(), name, nil, remote.Meter{}))
+			r := collect(s.Get(t.Context(), name, nil, g.census(name), remote.Meter{}))
 			if _, f := rec.snapshot(); len(f) != 0 || len(r.errs) != 1 || !errors.Is(r.errs[0], keys.ErrMaterialUnavailable) || r.hashes[0] != cs[0].Hash {
 				t.Errorf("with no material: Get yielded %v with hashes %x and failures %q, want the name checked and chunk 0's keys.ErrMaterialUnavailable", r.errs, r.hashes, f)
 			}
@@ -659,7 +659,7 @@ func TestAnEncryptingBlockShowsOnlyItsLayout(t *testing.T) {
 			g.replace(t, moved, obj)
 			g.recs.m[moved] = g.recs.m[name]
 			calls := none.Calls()
-			r = collect(s.Get(t.Context(), moved, nil, remote.Meter{}))
+			r = collect(s.Get(t.Context(), moved, nil, g.census(moved), remote.Meter{}))
 			if _, f := rec.snapshot(); !slices.Equal(f, []string{"name"}) || len(r.chunks) != 0 || len(r.errs) != 1 || !errors.Is(r.errs[0], remote.ErrCorrupt) {
 				t.Errorf("with no material, under another name: Get yielded %d chunks and %v with failures %q, want one ErrCorrupt of kind name", len(r.chunks), r.errs, f)
 			}

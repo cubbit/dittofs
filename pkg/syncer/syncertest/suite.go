@@ -28,8 +28,7 @@ import (
 // opened, the block Run's read-back check puts included, and every goroutine
 // and descriptor, idle connections too, since each row runs under a leak
 // check. ok is false when it cannot select m; every opener selects the zero
-// Mode. Its codec's Config.Census answers for each block its puts store,
-// since Put.Stored carries only the ranges. A row may close the syncer
+// Mode. A row may close the syncer
 // itself, so the opener's cleanup accepts Close's closed refusal, an error
 // wrapping remote.ErrInvalid, as the in-memory opener's does. A Hold's wait
 // ends once the call's ctx does, so a row that fails holding a call lets
@@ -109,6 +108,7 @@ type Put struct {
 	Name    remote.Name // the block's name, which NewPut minted
 	Attempt func(ctx context.Context, m remote.Meter) error
 	Stored  func() []remote.ChunkRange // once a put of the block has stored it
+	Census  func() remote.Census       // the census a fetch of the block decodes under, once stored
 }
 
 // Faults are what the opener can make Remote do. A nil field is a fault it
@@ -408,8 +408,8 @@ func readBack(ctx context.Context, e Env, m Mode) error {
 			}
 		}
 	})
-	if p.Attempt == nil || p.Stored == nil {
-		return fmt.Errorf("Env.NewPut returned a Put with no Attempt or no Stored")
+	if p.Attempt == nil || p.Stored == nil || p.Census == nil {
+		return fmt.Errorf("Env.NewPut returned a Put with no Attempt, Stored or Census")
 	}
 
 	name := p.Name
@@ -425,7 +425,7 @@ func readBack(ctx context.Context, e Env, m Mode) error {
 
 	var got []remote.Chunk
 
-	for c, err := range e.Store.Get(ctx, name, stored, remote.Meter{}) {
+	for c, err := range e.Store.Get(ctx, name, stored, p.Census(), remote.Meter{}) {
 		if err != nil {
 			return fmt.Errorf("the get through Env.Store failed after %d chunks: %w", len(got), err)
 		}

@@ -390,10 +390,12 @@ type Span struct {
 }
 
 // Location: where a chunk's body is, as a covering lookup joins it (§8.1): its
-// block, the body's position and length there, and the block's encoded size.
+// block, the body's position and length there, the block's encoded size, and
+// the encodings the block's record lists, which a read decodes the body under.
 type Location struct {
 	Block                       BlockName
 	Position, Length, BlockSize int64
+	Encodings                   []Encoding
 }
 
 // Pure methods: no I/O, no store. Each states one rule of this document once,
@@ -2477,7 +2479,8 @@ writes overwrite records for versions `applied` has not yet reached.
 returns, but a zero ref's, **MUST** carry its `Location`, read in the same
 transaction from the chunk record its ref names, in the namespace the ref's
 generation names ([§2.1](#2.1%20ChunkRef), [§2.2](#2.2%20Chunk)), and from that record's block: the
-block, the body's position and length there, and the block's encoded size. A
+block, the body's position and length there, the block's encoded size, and the
+encodings its record lists ([§2.3](#2.3%20Block)), which a read decodes the body under. A
 span whose chunk record is gone, names a `deleted` block, or names a block with
 no record carries none. The ref still names only its hash ([§2.5](#2.5%20Refs%20name%20hashes%2C%20never%20blocks)): the
 location is joined at the lookup, one point read per chunk and per block the
