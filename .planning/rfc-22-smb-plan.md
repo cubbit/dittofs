@@ -773,7 +773,7 @@ sites, file sizes), §7.2 (handlers on `memory.New` and `vfstest.Faults`).
   own test proving a second mutating call and a wrong byte each fail it, so do a `FreeState` with
   no revoked answer before it, a `Connect` on a leg that does not complete its setup and a `Find`
   in a `READ`, and that
-  a session setup's `SignIn` and `Connect`, a `Find` per SID before one `SetACL`, and the `Close`
+  a session setup's `SignIn` and `Connect`, a `Find` per SID before one `SetAttr`, and the `Close`
   calls of a `TREE_DISCONNECT` and of a `CREATE` whose tree was disconnected while it ran, do not.
 - T2.2 Reference captures: a script recording Samba per command area into `test/pcap-corpus/smb`,
   against the AD domain controller and Samba member of `test/fsfuzz`'s fixture rather than a
@@ -1282,12 +1282,16 @@ classes; RFC 19 §2, §3.4, §3.5, §4.4, §5.1, §5.2; RFC 18 §4.4.
   refused ones included.
 - T12.2 `translate`'s `DescriptorFromACL` and `ACLFromDescriptor`: the owner and group fold, control
   bits, flags by name, order kept, §11's refusals, the null DACL, `Normalised` (RFC 19 §5.1); names
-  through `Spell` and `Find` bound to the call, one `Find` per SID beside the one `SetACL` or `Open`,
+  through `Spell` and `Find` bound to the call, one `Find` per SID beside the one `SetAttr` or `Open`,
   outside the one-call rule (A5); round-trip property tests.
 - T12.3 Principals by SID: §16.3's well-known SIDs, a deleted principal as `S-1-0-0`.
 - T12.4 Security `QUERY_INFO` and `SET_INFO`: the parts the security-information bits name, through
   the open; the owner and group refusals; the auto-inherit request; the SACL behind
-  `ACCESS_SYSTEM_SECURITY`; `SecD` on `CREATE`, its SIDs found as T12.2's are (A5).
+  `ACCESS_SYSTEM_SECURITY`; `SecD` on `CREATE`, its SIDs found as T12.2's are (A5). In the service
+  and the store, which the estimate above does not count yet: the built `vfs.GetACL` and `Files.ACL`
+  take the target's open and return `ACLView`, the NFS adapter's call and `vfstest`'s wrappers
+  changed with them, a security set through an open is decided by its grant, and `Files.SetAttrs`
+  takes RFC 7 §2.6's inheritance parts.
 - T12.5 The quota class by SID through `Quota`, and `FsControl`; §18's §11 rows on
   `memory.New`.
 
@@ -1655,7 +1659,8 @@ settled keeps its number, with what settled it.
     `STATUS_BUFFER_TOO_SMALL` or `STATUS_BUFFER_OVERFLOW` for `QUERY_INFO`, a security descriptor
     or `QUERY_ALLOCATED_RANGES`, and Explorer's security tab sizes a descriptor by asking first
     with a small buffer. Proposed for the RFC pull request: each of those commands' answer, as
-    MS-SMB2 gives it. Epics 8, 12 and 13.
+    MS-SMB2 gives it. Epics 8, 12 and 13. Settled for a security descriptor: RFC 22 §11 answers
+    `STATUS_BUFFER_TOO_SMALL` with the size needed. Epic 12 (T12.4).
 32. **Binding a channel** (RFC 22 §4.2). Settled by RFC 22 §4.2, which lists each refusal of a
     bind and its status.
     §3.1's one `ServerGuid` relies on these refusals: session IDs count from 1 in each process
@@ -1825,7 +1830,7 @@ What this plan knowingly does not build. Each row cites the section that defers 
 | The profile-container run (§6.2, point 8) | it needs a Windows client with FSLogix joined to the test domain | unowned: the test infrastructure's | E15's Windows runner joined to the test domain |
 | Claim-based access control (Dynamic Access Control): conditional entries on directory claims, WPTS's `BVT_CBAC_*` ([#5732](https://github.com/cubbit/dittofs/issues/5732)) | RFC 22 §11 declines it: no identity carries directory claims, and conditional entries are refused | unowned | a customer needs claim-based access control, or RFC 18 adds AD claims |
 | §6.3's namespace-move rows, RFC 22 §18's move rows (§6.2, point 10) | a move between installations needs RFC 27's move | RFC 27's plan, not written yet | RFC 27's move is built |
-| A `Find` in `SET_INFO` minting a principal record before `SetACL` is authorised (A5): a `Find` that does not mint, or a `decision:` naming the directory's size as the ceiling | RFC 18 §4.1 mints on `Find`, and A5 keeps the call where the request needs it | the RFC 18 plan (#4058) | before T12.4's `SetACL` row |
+| A `Find` in `SET_INFO` minting a principal record before the `SetAttr` is authorised (A5): a `Find` that does not mint, or a `decision:` naming the directory's size as the ceiling | RFC 18 §4.1 mints on `Find`, and A5 keeps the call where the request needs it | the RFC 18 plan (#4058) | before T12.4's `SET_INFO` row |
 | Witness, RFC 22 §14 (amendment A1; §6.2, point 13) | **(cluster)**: one node has no other node to move a client to | the cluster stage | a share served by more than one node |
 | The trigger of the re-list at a new node epoch (RFC 14 §2.1): what tells the adapter that the epoch rose under live sessions, so that it calls `Connect` again for each client it holds a session of | **(cluster)**: on a single node the epoch rises only at `Start` (RFC 14 §11.2), when the node holds no session; a rise under live sessions comes with a new node lease, which only a cluster has (RFC 0's glossary, node epoch) | the cluster stage | a node takes a new lease at a higher node epoch while it holds sessions |
 | `/durable-handles`, v1's listing of durable opens, which RFC 20's plan's ledger gives this plan (plan gap 13, §6.4) | RFC 23 defines no endpoint or record for it, and RFC 23's plan (#4050) builds none | unowned | RFC 23 adds an endpoint over RFC 14 §8.1's durable opens |
@@ -1960,6 +1965,9 @@ each check runs").
 | §11 inheritance at set | T12.5 |
 | §11 owner SID | T12.5 |
 | §11 null DACL | T12.5 |
+| §11 descriptor size | T12.5 |
+| §11 query through the handle | T12.5 |
+| Appendix E quota by SID | T12.5 |
 | §16.6: §16.1 to §16.5 translation vectors | each table's subtask: T5.3 (§16.1), T10.3 (§16.2), T7.4 and T8.3 (§16.3), T7.5, T9.2, T10.1 and T11.2 (§16.4), T3.8 (§16.5) |
 | §16.6: §16.4 decoders fuzzed | rule 2, in each decoder's subtask (T7.1, T7.4, T7.8, T11.1, T12.1) |
 | §16.6: §16.4 NLM against an SMB byte-range lock | T16.6 |

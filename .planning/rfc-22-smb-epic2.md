@@ -303,7 +303,7 @@ pkg/vfs/vfstest/mutations.go     T2.1  the open an Open answered
     refused request.
   - A second mutating call, a wrong reply byte, a `FreeState` with no revoked answer before it, a
     `Connect` on a leg that does not complete the setup and a `Find` in a `READ` each fail.
-  - A session setup's `SignIn` and `Connect`, one `Find` per SID before one `SetACL`, and the
+  - A session setup's `SignIn` and `Connect`, one `Find` per SID before one `SetAttr`, and the
     `Close` calls of a `TREE_DISCONNECT` and of a `CREATE` whose tree was disconnected while it
     ran, pass.
   - The role of a row that computes it from the request is reported.

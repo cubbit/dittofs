@@ -655,7 +655,7 @@ Signatures are indicative; the obligations are normative.
 
 Every type an adapter passes or receives is in `pkg/vfs`. Types the metadata
 store and open state define — `ClientID`, `OpenID`, `GrantID`, `WatchID`,
-`SessionRef`, `StateRef`, `OpenRef`, `RefKind`, `Seqs`, `ClientStatus`, `GraceRef`, `Revocation`, `RevokeReason`, `LockOwner`, `ByteRange`, `LockRange`, `Lock`, `LockedError`, `LockSequence`, `File`, `Attrs`, `ACL`, `ACLParts`, `ACLSet`, `ACLFlags`, `ACE`, `ACEType`, `ACEFlags`,
+`SessionRef`, `StateRef`, `OpenRef`, `RefKind`, `Seqs`, `ClientStatus`, `GraceRef`, `Revocation`, `RevokeReason`, `LockOwner`, `ByteRange`, `LockRange`, `Lock`, `LockedError`, `LockSequence`, `File`, `Attrs`, `ACL`, `ACLParts`, `ACLSet`, `ACLView`, `ACLFlags`, `ACE`, `ACEType`, `ACEFlags`,
 `Xattr`, `Principal`, `Usage`, `Quota`, `CachingGrant`,
 `LockWaiter`, `ChangeMask`, `ShareID`, `FileType` — are re-declared there as aliases
 (`type File = metadata.File`), so an adapter imports one package and the
@@ -683,7 +683,7 @@ store holds (below).
 | `Call` | `{Identity Identity; Caps Caps; Client ClientID; Session SessionRef; ByHolder bool; Channel struct{Seq uint16; Replay bool}}`: who a call comes from, taken by every method of every area but `SignIn`, `Keyless`, `ServerNames`, `Spell`, `NoticeCallbacks` and `Lease`, which act for no caller (§3.1). `Identity` is the user, what the resolver resolves and caches; the rest sit beside it, never inside it, so no cache ever sees them and two machines signed in as one principal share a resolution but never a client. `Caps` the capabilities the adapter states, one profile per call (below); the protocol is no field of `Call`, only a context label for observability (below); `Client` the machine, as the adapter proved it — for NFSv4.1 and SMB its session's, for an NFSv4.0 operation that names an open or lock owner that owner's client, and only a client confirmed under NFSv4.0, as [RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open) defines it, for NLM the host's client record, zero for an NFSv3 call that names no lock and for an NFSv4.0 operation that names only a stateid, which sets `ByHolder` instead; `Session` the SMB or NFSv4.1 session, zero otherwise; `ByHolder` a mark, set only by an NFSv4.0 row's `Resolve`, asking the service to judge a call that has no session and names no client by the holder of the state it presents (below); `Channel` an SMB request's channel sequence and whether it is a replay, checked through `Opens.Channel` ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)). It is not `Identity.Client`, which is the client's address. One shape serves every call: an NFSv4 `REMOVE` or an SMB delete on close can name an open (`Target.Open`) whose `NotYours` check needs the call's client, and every access event carries the call's protocol label and the client the service judged the call by, `Client` or, for a call marked `ByHolder`, the holder (§3.3); a call that names no open, a `Lookup` say, leaves `Client` unused. A `Clients` method names the client it acts on as its own argument; only `Propose` and `Connect`, which come before there is one, take a `Call` whose `Client` is not yet that client |
 | `Handle` | opaque bytes naming a file or a pseudo directory (§3.4, [§4.4](#4.4%20Handles%20are%20opaque)) |
 | `OpenRef` | RFC 14's, aliased: `{Kind RefKind; State StateRef; Open OpenID; Handle Handle}` ([RFC 14 §11.3](rfc-14-open-state.md#11.3%20Methods)). `Kind` is `Opened`, `Locked` (a lock state), `Delegated` or `Anonymous`; an NFS reference is its stateid, `State`, whose `Seq` is the seqid presented (zero: current; an older one is `StateError` `OldState`); an SMB one is its `OpenID`, its shard in `State.Shard`. It is the only place that seqid travels: `Seqs` carries the owner sequence numbers only. It names no client — the call's client is the one the adapter proved (`Call.Client`), or for a call marked `ByHolder` the one on the state it resolves to — and carries no identity: the call's `Identity` is compared with the principal the open was granted to, a lock state's open's for a `Locked` one (§3.1). `vfs.Anonymous(h)` builds an anonymous one, `vfs.Delegated(g, h)` one for I/O under a delegation |
-| `Target` | `{H Handle; Open *OpenRef}`: what a mutation acts on — the file for an attribute change, the directory for a name change — and, when set, the open the request came through, whose grant authorises it ([§4.6](#4.6%20One%20chokepoint)). `Open` is always an open of the file the change acts on — for a name change, the named entry's file, as an SMB rename or delete through its `FileId` sends — never an open of the directory in `H`; it is the `via` RFC 14's `CheckChange` takes, which refuses an open of any other file ([RFC 14 §2.4](rfc-14-open-state.md#2.4%20CachingGrant)) |
+| `Target` | `{H Handle; Open *OpenRef}`: what a mutation, or a read of the ACL, acts on: the file for an attribute change or an ACL read, the directory for a name change, and, when set, the open the request came through, whose grant authorises it ([§4.6](#4.6%20One%20chokepoint)). `Open` is always an open of the file the call acts on — for a name change, the named entry's file, as an SMB rename or delete through its `FileId` sends — never an open of the directory in `H`; it is the `via` RFC 14's `CheckChange` takes, which refuses an open of any other file ([RFC 14 §2.4](rfc-14-open-state.md#2.4%20CachingGrant)) |
 | `Cursor` | where a listing resumes: the 63-bit digest of the last entry returned ([RFC 7 §3.5](rfc-7-namespace-metadata.md#3.5%20A%20cookie%20survives%20concurrent%20mutation)), zero to start |
 | `FilesystemInfo`, `Capabilities` | what `StatFS` answers: [RFC 7 §2.8](rfc-7-namespace-metadata.md#2.8%20A%20share%20is%20one%20filesystem)'s two types, each with one more field. `FilesystemInfo.MountedOn uint64` is the numeric file id of the pseudo-filesystem node at the share's path, the directory the share is mounted on, never the directory above it, which NFSv4 reports as the share root's `mounted_on_fileid` ([RFC 21 §7.4](rfc-21-nfs.md#7.4%20Pseudo-filesystem%2C%20SECINFO%20and%20locations)); for a handle inside a snapshot, which NFS serves as a filesystem of its own, it is the numeric id of the share's browse directory, which the snapshot's root reports as its `mounted_on_fileid` ([RFC 12 §2.5](rfc-12-snapshots.md#2.5%20Browsing%20a%20snapshot), [RFC 21 §7.1](rfc-21-nfs.md#7.1%20File%20handles)); it is zero in what `StatFS` answers for a pseudo directory, which is mounted on nothing. The service computes it from the pseudo-filesystem ([§4.9](#4.9%20Shares%2C%20mounts%20and%20trees)) and the snapshot view, not from the `File`, which is the stored record. `Capabilities.UTF8Only bool` is true where the share holds no name that is not UTF-8: under the `windows` name rule, or on a case-insensitive share ([RFC 7 §3.8](rfc-7-namespace-metadata.md#3.8%20Names%20every%20protocol%20of%20a%20share%20can%20use), [RFC 7 §3.3](rfc-7-namespace-metadata.md#3.3%20Case)); false on a case-sensitive share under the `posix` rule. The service computes it from those two rules, so an adapter reads one bit and decides nothing ([RFC 21 §7.3](rfc-21-nfs.md#7.3%20Names)'s `fs_charset_cap`) |
 | `DirEntry`, `Page`, `EntryFields` | one listed entry — name, handle, its digest as cursor, its file's `Number`, and its `File` when asked; the number is filled for every entry the caller may list, from the entry row ([RFC 7 §2.2](rfc-7-namespace-metadata.md#2.2%20Entry)), also where a caller who may not traverse the directory is given no handle or `File`, as POSIX `readdir` gives `d_ino` without search permission, so NFS's required `fileid` costs no record read per entry; a mount in the pseudo-filesystem lists with its pseudo directory's number, the file id it is mounted on; a page `{Entries []DirEntry; Next Cursor; EOF bool}`; which fields a listing fills |
@@ -928,7 +928,7 @@ type Attributes interface {
 	GetAttr(ctx context.Context, c Call, h Handle) (File, error)
 	DeletePending(ctx context.Context, c Call, h Handle) (bool, error) // h's file is delete pending (RFC 14 §9.4); admitted as GetAttr
 	SetAttr(ctx context.Context, c Call, t Target, a AttrChange) (WCC, error)
-	GetACL(ctx context.Context, c Call, h Handle, parts ACLParts) (ACL, error) // the parts named, and nothing else (below)
+	GetACL(ctx context.Context, c Call, t Target, parts ACLParts) (ACLView, error) // the parts named, with the owner and group (below)
 	SetACL(ctx context.Context, c Call, t Target, acl ACL) (WCC, error)
 	Xattrs(ctx context.Context, c Call, h Handle) ([]Xattr, error)
 	SetXattr(ctx context.Context, c Call, t Target, x Xattr, m XattrMode) (WCC, error) // a refused name, value or count each names its error (§4.3)
@@ -1020,13 +1020,18 @@ So no handler follows a mutation with a `GetAttr`
 ([RFC 20 §4.3](rfc-20-adapters.md#4.3%20A%20handler%20makes%20at%20most%20one%20mutating%20call)).
 
 **An ACL is read and set by its parts, and a set rides the one call that
-carries it.** `GetACL` returns the parts its `ACLParts` names and nothing else
+carries it.** `GetACL` returns the parts its `ACLParts` names, no other part,
+and the owner and group the file held in the same read
 ([RFC 7 §2.6](rfc-7-namespace-metadata.md#2.6%20ACL%2C%20and%20how%20it%20agrees%20with%20the%20mode)):
 it asks read the ACL when they name the access list, and the system-security
 right when they name the audit list, which alone suffices to read it;
 `ACLAudit` without that right is `ErrAccess`, and `ACLAuditIfHeld` leaves the
 audit list out instead
 ([RFC 19 §3.5](rfc-19-authorization.md#3.5%20Privilege%20and%20the%20system-security%20right)).
+The owner and group ask no right of their own here, so a caller that shows them
+under read the ACL names the access list. A read naming neither list is
+`ErrInvalid`. Through an open, named by its `Target`, those rights are the
+open's grant's (§4.6).
 A `SetAttr` whose `AttrChange.ACL` is set **MUST** apply the ACL set and every
 attribute the change names in one store transaction, or neither: the parts the
 set names are applied and every other part is left as stored, so no attribute
@@ -1036,10 +1041,11 @@ back ([RFC 19 §5.1](rfc-19-authorization.md#5.1%20One%20translation%2C%20two%20
 Beside the rights of the other attributes it changes, it asks write the ACL for
 a set naming the access list, and for one naming the audit list the
 system-security right with write the ACL in the call's ceiling; a set naming
-`ACLAuditIfHeld` is `ErrInvalid`. A set naming the access list stores `Mode` as
-the new list's `Mode(o)` for the owner the change leaves the file, the special
-bits kept; beside `AttrMode`, it stores the list as sent and takes only setuid,
-setgid and sticky from the mode, masked by `ModeMask` when set
+`ACLAuditIfHeld`, or an inheritance part without its list, is `ErrInvalid`. A
+set naming the access list stores `Mode` as the new list's `Mode(o)` for the
+owner the change leaves the file, the special bits kept; beside `AttrMode`, it
+stores the list as sent and takes only setuid, setgid and sticky from the mode,
+masked by `ModeMask` when set
 ([RFC 19 §4.3](rfc-19-authorization.md#4.3%20Setting%20mode%20and%20ACL)).
 A `Create`, or an `Open` that creates, whose `CreateArgs.ACL` names the access
 list sets the new file's access list in place of the inherited one, in the
@@ -1558,7 +1564,7 @@ qualified so as not to read as the store's `metadata.Clients`, and a bare
 | `GetAttr` | `Files.Get` | `Overlay` | primary |
 | `DeletePending` | `openstate.Opens.DeletePending` | — | primary |
 | `SetAttr` | `Files.SetAttrs`, with the mode mask and ACL set its `AttrChange` carries, `Files.Authorize`; `Checks.CheckChange` through the target's open, `ChangeSetID` for a mode setting setuid or setgid; `Opens.Update` for delete on close and suspended times; `Opens.Suspended` for the times its open suspends, for a size; `Capacity.Usage` for quota on an owner or group change; `Opens.Entry` and `Watches.Changed` for the change (below) | `Draw`; `Truncate` for a size; `CommitExistence` first for an owner or group change (§5.5) | primary |
-| `GetACL`, `Xattrs`, `Streams` | `Files.ACL` by the parts named, `Xattrs`, `Streams`, authorised inside ([RFC 7 §11.1](rfc-7-namespace-metadata.md#11.1%20Interface)) | — | primary |
+| `GetACL`, `Xattrs`, `Streams` | `Files.ACL` by the parts named, with the target's open, `Xattrs`, `Streams`, authorised inside ([RFC 7 §11.1](rfc-7-namespace-metadata.md#11.1%20Interface)) | — | primary |
 | `Access` | `Files.Granted`, through `authz` (§4.6) | — | primary |
 | `SetACL`, `SetXattr`, `ChangeXattrs`, `RemoveXattr` | `Files.SetAttrs` with an `ACLSet` naming the access list and its flags, and the audit list when the ACL holds audit entries; `Files.SetXattr`, `ChangeXattrs`, `RemoveXattr`; `Opens.Entry` and `Watches.Changed` for the change (below) | `Draw` | primary |
 | `Open` | `Opens.Reconnect` or `Replay`; else `Namespace.Lookup` or `Create` (with what its `CreateArgs` carry, as `Create`'s row), `Files.Authorize`, `Granted`, `Opens.Open` | `Draw` when it creates | primary ([§2.2](#2.2%20Who%20owns%20open%20state%20and%20locks)) |
@@ -1897,10 +1903,10 @@ err = open.CheckIO(ctx, keyOf(f), ref, r, want)   // or CheckChange: deny modes,
   when the parent grants deleting a child, as removing the name over NFS is.
   Holding a handle grants nothing: a handle names a file, and every call on it
   is authorised afresh.
-- **A call through an open uses the open's grant.** A write, and a
-  set-information, rename, delete, delete on close, set-security or EA change
-  whose `Target.Open` is set, pass the metadata store an `OpenGrant` built from
-  that open's record — its file, the access granted at open, whether it is
+- **A call through an open uses the open's grant.** A write, a read of the
+  ACL, and a set-information, rename, delete, delete on close, set-security or
+  EA change whose `Target.Open` is set, pass the metadata store an `OpenGrant`
+  built from that open's record: its file, the access granted at open, whether it is
   privileged (an open with `OpenRequest.Backup` set by a caller privileged
   for it) and the directory it resolved through
   ([RFC 7 §11.1](rfc-7-namespace-metadata.md#11.1%20Interface),

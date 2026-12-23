@@ -351,10 +351,13 @@ a deleted principal (§5.2). Leaving out an allow loses a grant the client meant
 leaving out a deny grants what the client forbade, and the client is told it
 succeeded.
 
-**A list the server builds** — the ACL a `chmod` merges (§4.3), the inherited
-ACL of a create (§4.4) — **MUST** be within the same limit. One that would
-exceed it fails the operation building it, `ErrInvalid` for a `chmod` and
-`ErrNoSpace` for a create, and stores nothing. A list is never truncated to fit:
+**A list the server builds**, the ACL a `chmod` merges (§4.3), the inherited
+ACL of a create (§4.4) or a set's entries with the inherited ones it asks to be
+recomputed
+([RFC 7 §2.6](rfc-7-namespace-metadata.md#2.6%20ACL%2C%20and%20how%20it%20agrees%20with%20the%20mode)),
+**MUST** be within the same limit. One that would exceed it fails the operation
+building it, `ErrInvalid` for a `chmod` or a set and `ErrNoSpace` for a create,
+and stores nothing. A list is never truncated to fit:
 truncation can drop a deny. A read never truncates either: a reply that cannot
 carry the list whole fails with the protocol's too-small status.
 
@@ -628,11 +631,11 @@ This section says what privilege changes in a decision.
   (step 8), and the ceiling still cuts it (step 9).
 - **Privilege may be scoped to an open.** An open the service marks privileged
   makes its granted access and **every** later request through it privileged — a
-  set of the owner to another principal, a write of the owner, group and ACL, a
-  rename — and no other open of the same principal. Those requests reach the
-  chokepoint with the open they came through (`SetAttrs`, `SetACL`, `Rename`,
-  `Unlink` and the xattr calls take an open reference,
-  [RFC 7 §11.1](rfc-7-namespace-metadata.md#11.1%20Interface)), so the open's
+  set of the owner to another principal, a read or a write of the owner, group
+  and ACL, a rename, and no other open of the same principal. Those requests
+  reach the chokepoint with the open they came through (`SetAttrs`, `ACL`,
+  `SetACL`, `Rename`, `Unlink` and the xattr calls that change one take an open
+  reference, [RFC 7 §11.1](rfc-7-namespace-metadata.md#11.1%20Interface)), so the open's
   grant and privilege decide them, never a fresh unprivileged check. An open asks
   for it as a backup or restore intent (`OpenRequest.Backup`,
   [RFC 17 §3.0](rfc-17-vfs.md#3.0%20Value%20types)), and the service marks it
@@ -1006,25 +1009,43 @@ type Normalised struct{ MaskBits, EntryFlags, DeletedPrincipals, NullDACL int }
 // the lookup's ErrUnknownPrincipal (§2.8).
 type RefusedError struct {
 	Reason string // kind, principal, limit, deny_unmatched, generic
+	Part   string // of a descriptor: owner or group when that SID is what is refused; empty otherwise
 	Err    error
 }
 
+// DescriptorParts names a descriptor's parts: the ACL's, and the owner and
+// group, which are the File's attributes and no part of its ACL.
+type DescriptorParts struct {
+	Owner, Group bool
+	ACL          metadata.ACLParts
+}
+
+// DescriptorSet is what a descriptor sets, carried by one call: Owner and Group
+// in its Attrs, ACL as its ACL set. A part the descriptor does not set is nil.
+type DescriptorSet struct {
+	Owner, Group *metadata.Principal
+	ACL          *metadata.ACLSet
+}
+
 // ctx: each function may look a principal up through n, which passes it on.
-// owner, group: the file's before the set (RFC 22 §11); NFSv4 folds OWNER@ and GROUP@,
+// owner, group: the file's before the set; one the descriptor sets takes its
+// place in the fold (RFC 22 §11). NFSv4 folds OWNER@ and GROUP@,
 // never the owner's own principal, so ACLFromNFSv4 takes neither (RFC 21 §11.3).
 // a holds only the lists the caller may read (§3.5).
 // p: the parts the request's security-information bits name; for a CREATE's descriptor, the parts it holds (RFC 22 §11).
 // flags: the list's aclflag4 for dacl and sacl; zero for acl, which carries none (RFC 21 §11.3).
-func DescriptorFromACL(ctx context.Context, a metadata.ACL, owner, group metadata.Principal, p metadata.ACLParts, n Names) ([]byte, error)
-func ACLFromDescriptor(ctx context.Context, sd []byte, owner, group metadata.Principal, p metadata.ACLParts, n Names) (metadata.ACLSet, Normalised, error)
+func DescriptorFromACL(ctx context.Context, a metadata.ACL, owner, group metadata.Principal, p DescriptorParts, n Names) ([]byte, error)
+func ACLFromDescriptor(ctx context.Context, sd []byte, owner, group metadata.Principal, p DescriptorParts, n Names) (DescriptorSet, Normalised, error)
 func NFSv4FromACL(ctx context.Context, a metadata.ACL, attr Attr, n Names) (v []NFSv4ACE, flags uint32, sidWhos int, err error)
 func ACLFromNFSv4(ctx context.Context, v []NFSv4ACE, flags uint32, attr Attr, n Names) (metadata.ACLSet, Normalised, error)
 ```
 
-`SID` is RFC 18's. `ACLParts` names which parts a request reads or sets — owner,
-group, access list, audit list — and `ACLSet` is a set by those parts: owner,
-group, each list's entries and flags, and the request to recompute inheritance.
-Two parts beside them serve NFSv4: on a read, the audit list where the caller
+`SID` is RFC 18's. `ACLParts` names which parts of the ACL a request reads or
+sets, the access list, the audit list and the flags of those lists, and `ACLSet`
+is a set by those parts. A descriptor's list always goes with its flags. Its
+request to recompute a list's inherited entries is a part of a set. Its owner and
+group are no part of the ACL: a set of them travels in the same call's `Attrs`.
+Two parts serve NFSv4: on a read, the audit list where the caller
 holds the system-security right, left out otherwise, which an `acl` read asks;
 and the named lists' flags as a part of their own, since `acl` sets a list and
 not its flags, which a set not naming them keeps

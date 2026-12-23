@@ -2189,12 +2189,23 @@ This section is that spelling.
 
 - The rights are asked of the chokepoint through the open the request came on
   ([RFC 17 §4.6](rfc-17-vfs.md#4.6%20One%20chokepoint)), so the open's grant
-  decides, as Windows' set-security does. A query returns only the parts its
+  decides, on a query as on a set, as Windows' set-security does. A query for the
+  owner or the group names `ACLAccess` in its `GetACL`, whether or not it asks for
+  the DACL, so it asks read the ACL as one for the DACL does. It takes them from
+  that read's `ACLView` ([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations)), and the
+  list is left out of the answer when the DACL was not asked for. A query returns only the parts its
   security-information bits ask for, and never a label, attribute or scope
   part. A set changes only the parts its security-information bits name,
   whatever else the descriptor holds, and the parts it names change together,
   in one transaction, with `Mode`
-  ([RFC 19 §4.3](rfc-19-authorization.md#4.3%20Setting%20mode%20and%20ACL)).
+  ([RFC 19 §4.3](rfc-19-authorization.md#4.3%20Setting%20mode%20and%20ACL)): one
+  `SetAttr` through the open carries the owner and group in its attributes and
+  the lists in its ACL set.
+- **A descriptor larger than the query's `OutputBufferLength`**, zero included,
+  is `STATUS_BUFFER_TOO_SMALL` with the size needed, 4 bytes, as its error data
+  (MS-SMB2 3.3.5.20.3; on 3.1.1 inside one error context whose `ErrorId` is 0),
+  and no part of the descriptor is returned: Explorer's security tab asks with a
+  small buffer to learn the size, and half a DACL would read as another DACL.
 - **Owner and group SIDs** are RFC 18's principals
   ([RFC 18 §4.4](rfc-18-identity.md#4.4%20SIDs)), spelled as §16.3 says; a
   deleted one is shown as the null SID `S-1-0-0`. On a set, one no principal
@@ -2333,7 +2344,7 @@ nothing is stored ([RFC 19 §2.8](rfc-19-authorization.md#2.8%20What%20a%20store
 | callback (conditional) entries, allow, deny or audit | `STATUS_INVALID_SECURITY_DESCR` |
 | mandatory-label, resource-attribute and scoped-policy entries, and the label, attribute and scope security-information parts | a query returns none; a set carrying any is `STATUS_INVALID_SECURITY_DESCR` |
 | an entry kind or revision the model does not hold; an audit entry in the DACL or an allow in the SACL | `STATUS_INVALID_SECURITY_DESCR` |
-| everything else RFC 19 §2.8 refuses — a list over its limit, a generic bit left in a mask, an entry naming a SID no principal holds, a deny naming a well-known principal that matches no caller | `STATUS_INVALID_SECURITY_DESCR` |
+| everything else RFC 19 §2.8 refuses — a list over its limit, a generic bit left in a mask, an entry naming a SID no principal holds, an entry, of any kind, naming a well-known principal with no row in [RFC 18 §2.1](rfc-18-identity.md#2.1%20Kinds%20and%20well-known%20principals)'s table | `STATUS_INVALID_SECURITY_DESCR` |
 | an owner or group SID no principal holds | `STATUS_INVALID_OWNER`, `STATUS_INVALID_PRIMARY_GROUP` |
 
 > decision: an unsupported entry fails the whole set rather than being skipped.
@@ -2394,7 +2405,7 @@ reads and restores files their DACLs would refuse it, and `robocopy /B /SECFIX`
 restores owner, group and DACL alike.
 
 **A request through a handle uses the handle's grant.** A security descriptor
-set, a rename, an EA set or removal (§9.5) and a delete, a delete on close's
+query or set, a rename, an EA set or removal (§9.5) and a delete, a delete on close's
 included (§13), through a FileId pass the open to the service as the `Target`'s
 `Open` (an `OpenRef`, [RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations)), so the
 access the open was granted — the privileged flag of an intent handle, and the
@@ -3161,7 +3172,7 @@ a freeze is held for the freeze's bound, not as capacity, and so never ends
 | `ErrDeletePending` | `STATUS_DELETE_PENDING` |
 | `ErrPastEnd` — not reached: `QUERY_ALLOCATED_RANGES` clamps its range to the file's size before calling `Seek` | `STATUS_SUCCESS` with no ranges, should it ever be reached |
 | `ErrLogonFailure`: a credential or account `SignIn` refuses at `SESSION_SETUP` (§4.1) | `STATUS_LOGON_FAILURE`, the protocol's logon failure ([RFC 18 §3.1](rfc-18-identity.md#3.1%20The%20authentication%20interface), [RFC 20 §4.4](rfc-20-adapters.md#4.4%20Identity)) |
-| `ErrUnknownPrincipal` in a security descriptor (§11): a deleted principal `Spell` cannot spell, or a SID `Find` finds no principal for | decided by the descriptor's handler in its own translation, outside this table, since the answer turns on where the principal stands ([RFC 20 §4.5](rfc-20-adapters.md#4.5%20One%20error%20table%20per%20protocol)): none on a query, which shows the deleted principal as the null SID `S-1-0-0` (§16.3); on a set, `STATUS_INVALID_OWNER` or `STATUS_INVALID_PRIMARY_GROUP` for the owner or group, and `STATUS_INVALID_SECURITY_DESCR` for an entry (§11) |
+| `ErrUnknownPrincipal` in a security descriptor (§11), a deleted principal `Spell` cannot spell or a SID `Find` finds no principal for, or in a quota query's SID list ([Appendix E.1](#E.1%20Supported)) | decided by the handler in its own translation, outside this table, since the answer turns on where the principal stands ([RFC 20 §4.5](rfc-20-adapters.md#4.5%20One%20error%20table%20per%20protocol)): none on a query, which shows the deleted principal as the null SID `S-1-0-0` (§16.3); on a set, `STATUS_INVALID_OWNER` or `STATUS_INVALID_PRIMARY_GROUP` for the owner or group, and `STATUS_INVALID_SECURITY_DESCR` for an entry (§11); on a quota query, none: the SID's entry is answered with its times and sizes zero |
 | `ErrState` (`NoRecall`): a lease or oplock acknowledgement with no break in flight (§6.2) | decided by the `OPLOCK_BREAK` handler in its own translation, outside this table, since both acknowledgements are that one command ([RFC 20 §4.5](rfc-20-adapters.md#4.5%20One%20error%20table%20per%20protocol)): `STATUS_UNSUCCESSFUL` for a lease, `STATUS_INVALID_DEVICE_STATE` for an oplock (§6.2) |
 | `ErrState` (`ClientInUse`) | never met: it refuses a client name whose record names another owner, and an SMB record names none (§16.4); the fault, `STATUS_INTERNAL_ERROR`, should one arrive |
 | `ErrState` (`ClientBusy`) | never met: only `Destroy` answers it, and no SMB command calls `Destroy` (Appendix G); the fault, as for `ClientInUse` |
@@ -3259,10 +3270,12 @@ in an `FSCTL_SRV_COPYCHUNK` or `FSCTL_SRV_COPYCHUNK_WRITE` response returning an
 They are also `STATUS_BUFFER_OVERFLOW` in an `FSCTL_GET_REPARSE_POINT` response,
 which this server serves (Appendix F) and Windows answers so (MS-SMB2
 Appendix A, note 244), and an error response carrying the command's error data,
-as `STATUS_STOPPED_ON_SYMLINK`'s does ([§12.4](#12.4%20Reparse%20points)): the
-`CREATE` handler returns its reply beside that status, as RFC 20 §4.7 lets an
-NFSv3 failure return its WCC data, and `CREATE`'s encoder writes the whole
-error response, with the symlink error data (MS-SMB2 2.2.2.2.1), or the
+as `STATUS_STOPPED_ON_SYMLINK`'s does ([§12.4](#12.4%20Reparse%20points)) and
+`STATUS_BUFFER_TOO_SMALL`'s to a security `QUERY_INFO`, the size needed
+([§11](#11.%20Security%20descriptors)): the `CREATE` or `QUERY_INFO` handler
+returns its reply beside that status, as RFC 20 §4.7 lets an NFSv3 failure
+return its WCC data, and that command's encoder writes the whole error response,
+with the symlink error data (MS-SMB2 2.2.2.2.1) or the size needed, or the
 generic one from a nil reply. The
 named-pipe `READ` case never arises here: a pipe `READ` that does not fit is
 answered a short read with `STATUS_SUCCESS` ([§3.3](#3.3%20Sizes%20and%20credits)).
@@ -3271,16 +3284,16 @@ code `STATUS_FS_DRIVER_REQUIRED`.
 The error table marks MS-SMB2 3.3.4.4's pairs above, and `STATUS_BUFFER_OVERFLOW`
 in an `FSCTL_GET_REPARSE_POINT` response, `NotFailure`, so a related member after
 one runs, as MS-SMB2 3.3.5.2.7.2 fails a related member only after a failure; an
-error response that carries error data, as `STATUS_STOPPED_ON_SYMLINK`'s, stays a
-failure
+error response that carries error data, as those two do, stays a failure
 ([RFC 20 §4.3](rfc-20-adapters.md#4.3%20A%20handler%20makes%20at%20most%20one%20mutating%20call)).
 Each pair reaches the runner as an error its handler returns beside the reply
 its encoder writes the body from
 ([RFC 20 §4.7](rfc-20-adapters.md#4.7%20Wiring%3A%20what%20a%20protocol%20plugs%20into%20%60core%60)'s
-`Invocation.Encode`): a `QUERY_INFO` whose output buffer is too small returns
-the information cut to the buffer with an error of its own, never a success its
-encoder truncates, so the runner reads the verdict from the row alone. Each
-pair's error is its own, a typed value only that pair's handler returns, never
+`Invocation.Encode`): a file or file system `QUERY_INFO` whose output buffer
+holds the class's fixed part but not all of it returns the information cut to
+the buffer with an error of its own, never a success its encoder truncates, so
+the runner reads the verdict from the row alone. Each pair's error is its own,
+a typed value only that pair's handler returns, never
 `ErrInvalid` or another class sentinel, since an `IOCTL` row names the command
 and not the FSCTL (RFC 20 §4.7's `ErrorRow`): copychunk's
 `STATUS_INVALID_PARAMETER` with an `SRV_COPYCHUNK_RESPONSE` maps from a value
@@ -3581,6 +3594,9 @@ name, a SID, a principal or a client address
 | §11 inheritance at set | A set with the auto-inherit request on a child whose parent changed: assert the child's inherited entries recomputed and its explicit ones kept; assert its siblings unchanged. |
 | §11 owner SID | Set an owner SID no principal holds together with a DACL: assert `STATUS_INVALID_OWNER` and the DACL unchanged. |
 | §11 null DACL | Set a null DACL: assert everyone granted, and one allow-everyone entry read back. |
+| §11 descriptor size | Query a file's owner, group and DACL with an output buffer of 0 bytes, then of one byte less than the descriptor: assert each `STATUS_BUFFER_TOO_SMALL` with the needed size as its error data, on 3.0.2 and on 3.1.1, and no descriptor bytes; with that size, assert the descriptor whole. | a truncated DACL answered as a warning, or no size for Explorer to retry with |
+| §11 query through the handle | As an `admin` a file's DACL excludes, query its descriptor through a handle opened with the intent: assert it returned. Through a handle opened without `READ_CONTROL`, as the file's owner, query the owner alone: assert `STATUS_ACCESS_DENIED`. Deny alice every right in the DACL of a file she does not own, after she opened it with `READ_CONTROL`: assert her handle still reads the descriptor. | a query decided on the caller's rights now, not the open's grant |
+| Appendix E quota by SID | As an `admin`, on a share with a quota for alice and no default user quota, query quotas for a list of alice's SID, a user's with no quota and a SID no principal holds: assert alice's usage and limit, -1 as the other user's limit, and an entry of zeros for the last, with `STATUS_SUCCESS`. Set a quota: assert `STATUS_ACCESS_DENIED` and nothing changed. | one unknown SID failing the whole list, or "no limit" sent as a limit of 0 bytes |
 
 **Release goal.** These suites are the end-to-end layer over §16.6's rows and
 this section's: smbtorture, its `smb2.*` list and its Kerberos option; the
@@ -3803,7 +3819,7 @@ A context the table does not list is ignored
 | directory | `Directory`, `FullDirectory`, `BothDirectory` and `IdBothDirectory` (short name empty), `IdFullDirectory`, `Names`, `IdExtdDirectory` |
 | file system | `FsVolume` (serial and object id from `ShareID`, or for a snapshot from the share and its ordinal (§15); label the share name), `FsSize`, `FsFullSize` (the caller's quota where one applies), `FsDevice`, `FsAttribute` (E.2), `FsControl` (quota), `FsObjectId`, `FsSectorSize` (4096) |
 | security | owner, group, DACL, SACL ([§11](#11.%20Security%20descriptors)) |
-| quota | `SMB2_0_INFO_QUOTA`: per-user quotas, by SID through [RFC 18 §4.4](rfc-18-identity.md#4.4%20SIDs) |
+| quota | `SMB2_0_INFO_QUOTA`: per-user quotas, by SID through [RFC 18 §4.4](rfc-18-identity.md#4.4%20SIDs); a limit that is not set is sent as -1, never as 0; a SID no principal holds gets an entry whose times and sizes are zero, and the query succeeds; a buffer too small for one entry is `STATUS_BUFFER_TOO_SMALL` with no error data (MS-SMB2 3.3.5.20.4) |
 
 | Set | Classes |
 | --- | --- |
@@ -3828,7 +3844,8 @@ maximum component length 255; and the file system name `NTFS`
 | `FileValidDataLengthInformation` (set) | `STATUS_NOT_SUPPORTED` | no valid-data length is kept; unwritten ranges read zeros |
 | `FileFsLabelInformation` (set) | `STATUS_ACCESS_DENIED` | the label is the share name, set by the management API |
 | `FileObjectIdInformation` (set) | `STATUS_NOT_SUPPORTED` | object ids are derived ([Appendix F](#Appendix%20F%20%E2%80%94%20control%20codes)) |
-| mandatory label (`LABEL_SECURITY_INFORMATION`) | queried empty; set refused `STATUS_NOT_SUPPORTED` | no record holds it |
+| mandatory label, resource attribute and scoped policy (`LABEL_SECURITY_INFORMATION`, `ATTRIBUTE_SECURITY_INFORMATION`, `SCOPE_SECURITY_INFORMATION`) | left out of a query's answer; a set is `STATUS_INVALID_SECURITY_DESCR` ([§11](#11.%20Security%20descriptors)) | no record holds them |
+| `SMB2_0_INFO_QUOTA` and `FileFsControlInformation` (set) | `STATUS_ACCESS_DENIED` | quotas are set by the management API |
 
 ## Appendix F — control codes
 
@@ -3888,7 +3905,7 @@ What each method then calls below is
 | `CHANGE_NOTIFY` | `Watch` | |
 | `QUERY_INFO` file classes | `GetAttr`; `DeletePending` for `Standard`, `All`; `Streams` for `Stream`; `Xattrs` for `Ea`, `FullEa`; `Access` for `Access` | |
 | `QUERY_INFO` file system classes | `StatFS` | |
-| `QUERY_INFO` security | `GetACL` | |
+| `QUERY_INFO` security | `GetACL` through the open | the owner and group come with it ([§11](#11.%20Security%20descriptors)) |
 | `QUERY_INFO` quota | `Quota` | |
 | `SET_INFO` `Basic`, `EndOfFile`, `Allocation` | `SetAttr` | timestamp suspension is `AttrChange.Suspend`; an allocation below the end of file is a size change (§9.3) |
 | `SET_INFO` `Mode`, `Position` | none | the open's I/O flags and byte position, held with the open and answered to its own queries; write-through among them applies to the open's later writes |
@@ -3896,7 +3913,8 @@ What each method then calls below is
 | `SET_INFO` `Rename` | `Rename` with the open as `from.Open` | |
 | `SET_INFO` `Link` | `Link` | |
 | `SET_INFO` `FullEa` | `ChangeXattrs` | [§9.5](#9.5%20Extended%20attributes) |
-| `SET_INFO` security | `SetACL` | |
+| `SET_INFO` security | `SetAttr` with its ACL set, through the open | the owner, the group and the lists in one call ([§11](#11.%20Security%20descriptors)) |
+| `SET_INFO` quota, `FsControl` | none | refused ([Appendix E.3](#E.3%20Not%20supported)) |
 | `OPLOCK_BREAK` (lease or oplock acknowledgement) | `AckRecall` | `NoRecall` and `ErrInvalid` as §6.2 maps them |
 | `CANCEL` | `CancelLock` for a waiting lock; otherwise none, a notification's watch staying (§8) | |
 | `ECHO` | none (adapter only) | |

@@ -680,8 +680,8 @@ type ACE struct {
 }
 
 // ACLParts names the parts of an ACL a read returns or a set changes
-// (RFC 19 §5.1). RFC 19 §5.1's owner, group and inheritance parts, which an
-// SMB request's security information names, join these with the fields they set.
+// (RFC 19 §5.1). The owner and group are no part of it: they are the File's,
+// which a read returns beside the parts and a set names in Attrs.
 type ACLParts uint8
 
 const (
@@ -689,6 +689,8 @@ const (
 	ACLAudit                            // the audit list's entries: the system-security right (RFC 19 §3.5)
 	ACLAuditIfHeld                      // a read only: the audit list's entries where the caller holds that right, left out otherwise
 	ACLListFlags                        // the flags of each list named; a set without it keeps them as stored
+	ACLInheritAccess                    // a set only, with ACLAccess: the access list's inherited entries are recomputed
+	ACLInheritAudit                     // a set only, with ACLAudit: the audit list's are
 )
 
 // ACLSet is a set by parts: the parts named are taken from ACL and applied in
@@ -696,6 +698,14 @@ const (
 type ACLSet struct {
 	ACL   ACL
 	Parts ACLParts
+}
+
+// ACLView is what a read returns: the parts it named, and the owner and group
+// the file held in that same read, which a descriptor spells OWNER@ and GROUP@
+// with (RFC 22 §11).
+type ACLView struct {
+	ACL          ACL
+	Owner, Group Principal
 }
 ```
 
@@ -711,7 +721,16 @@ A part named needs the right RFC 19 gives it: the audit list needs the
 system-security right, and a call naming `ACLAudit` without it is refused
 `ErrAccess`, while a read naming `ACLAuditIfHeld` leaves the audit list out
 instead ([RFC 19 §3.5](rfc-19-authorization.md#3.5%20Privilege%20and%20the%20system-security%20right)).
-A set naming `ACLAuditIfHeld` is `ErrInvalid`.
+A set naming `ACLAuditIfHeld` is `ErrInvalid`, and so are a read naming neither
+list, a read naming an inheritance part and a set naming one without its list.
+
+A set naming `ACLInheritAccess` or `ACLInheritAudit` keeps the entries it
+carries without the inherited flag, drops those with it, and stores after them
+the entries the file would inherit now, by
+[RFC 19 §4.4](rfc-19-authorization.md#4.4%20Inheritance)'s rules, from the
+current lists of the directory the open was resolved through (`OpenGrant.Via`,
+§11.1), read in the set's transaction. With no such directory it stores the
+entries as sent ([RFC 22 §11](rfc-22-smb.md#11.%20Security%20descriptors)).
 
 **`Mode` and the ACL always agree, and neither is updated alone.**
 
@@ -2628,7 +2647,7 @@ type Files interface {
 	// MoveAccess stores the access times of reads already judged, many files in
 	// a transaction; it only moves a time later, and skips a file gone (§9.2).
 	MoveAccess(ctx context.Context, moves []AccessMove) error
-	// open, on SetAttrs, SetACL, SetXattr, ChangeXattrs and RemoveXattr: the open the
+	// open, on SetAttrs, ACL, SetACL, SetXattr, ChangeXattrs and RemoveXattr: the open the
 	// request came through, as for Rename; nil for a request on no open.
 	SetAttrs(ctx context.Context, id Identity, v JournalVersion, h Handle, a Attrs, modeMask *uint32, acl *ACLSet, open *OpenGrant) (File, error) // v: as for Namespace's mutating calls; modeMask, when set: a's Mode applies only to the bits it names, a zero mask to none; acl, when set: applied with a in one transaction (§2.6)
 	// SetProject makes the empty directory h a new project's root (§2.8):
@@ -2636,7 +2655,7 @@ type Files interface {
 	// project it is not the root of or not a directory, ErrPerm for a caller
 	// not privileged (§7.4). On a project's root it returns that project.
 	SetProject(ctx context.Context, id Identity, v JournalVersion, h Handle) (ProjectID, error)
-	ACL(ctx context.Context, id Identity, h Handle, parts ACLParts) (ACL, error) // the parts named (§2.6), synthesised from Mode if none stored
+	ACL(ctx context.Context, id Identity, h Handle, parts ACLParts, open *OpenGrant) (ACLView, error) // the parts named (§2.6), synthesised from Mode if none stored
 	SetACL(ctx context.Context, id Identity, v JournalVersion, h Handle, acl ACL, open *OpenGrant) (File, error) // ErrInvalid for an entry naming a well-known principal with no row in RFC 18 §2.1's table (RFC 19 §2.8)
 	Xattrs(ctx context.Context, id Identity, h Handle) iter.Seq2[Xattr, error]
 	SetXattr(ctx context.Context, id Identity, v JournalVersion, h Handle, x Xattr, open *OpenGrant) error
