@@ -1004,6 +1004,35 @@ func TestReleaseClassesInFlightGivesBackOnlyItsOwnShare(t *testing.T) {
 	}
 }
 
+// TestReleaseQueuedClassesInFlightKeepsADirectToken: a failed queued worker
+// retirement releases the worker's token alone while a direct hand-over's
+// marks stay standing until its own release.
+func TestReleaseQueuedClassesInFlightKeepsADirectToken(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	seg, mate := f.seg, f.takeIn(t)
+	tr.Register(oneRec(seg))
+	tr.Register(oneRec(mate))
+	busy, _ := tr.markClassesInFlightQueued(seg)
+	if busy {
+		t.Fatal("markClassesInFlightQueued(seg) = refused, want allowed")
+	}
+	busySegs, releaseDirect := tr.MarkClassesInFlight(seg)
+	if busySegs != nil {
+		t.Fatalf("MarkClassesInFlight(seg) = %v, want nil", busySegs)
+	}
+	tr.ReleaseQueuedClassesInFlight(seg)
+	if busy, _ := tr.MarkClassesInFlight(mate); len(busy) == 0 || busy[0] != seg {
+		t.Fatalf("MarkClassesInFlight(mate) = %v after the queued token released, want the segment busy from the direct token", busy)
+	}
+	releaseDirect()
+	if busy, release := tr.MarkClassesInFlight(mate); busy != nil {
+		t.Fatalf("MarkClassesInFlight(mate) = %v after the direct release, want nil", busy)
+	} else {
+		release()
+	}
+}
+
 // TestPruneClassesInFlightNeedsBothVanishedAndSwept: the janitor behind the
 // in-flight class gate clears a mark only when both of the hand-over's ends
 // lie behind it — the retiring segment answers gone from the set, and the

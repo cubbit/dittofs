@@ -156,3 +156,36 @@ func TestWithholdDeferredSettleReportsAndDefersTheCopy(t *testing.T) {
 		t.Error("EndDeferral = false, want the registered entry ended")
 	}
 }
+
+// TestWithholdDeferredSettleReplacesTheDeferralsBit pins a deferred settle
+// whose offloaded bit changed since the deferral was registered: the copy
+// writes the record with the settled bit, not the stale one.
+func TestWithholdDeferredSettleReplacesTheDeferralsBit(t *testing.T) {
+	e := newEnv(t)
+	l := loss(10)
+	l.Reason = core.LossAcknowledged
+	l.Synced = true
+	l.Offloaded = false
+	if placed, err := e.d.Withhold(context.Background(), l); err != nil || !placed {
+		t.Fatalf("Withhold = %v, %v, want the record placed", placed, err)
+	}
+	first := l
+	first.Deferred = true
+	first.Seg = 7
+	first.Offloaded = true
+	if ev, err := e.d.Lose(context.Background(), first); err != nil || !ev.Offloaded {
+		t.Fatalf("first deferred settle = %+v, %v, want the offloaded event", ev, err)
+	}
+	second := first
+	second.Offloaded = false
+	if ev, err := e.d.Lose(context.Background(), second); err != nil || ev.Offloaded || ev.SeqNum == 0 {
+		t.Fatalf("second deferred settle = %+v, %v, want the settled clear-bit event", ev, err)
+	}
+	deferred := e.d.DeferredAgainst(second.Seg)
+	if len(deferred) != 1 || deferred[0].Offloaded || !deferred[0].Deferred {
+		t.Fatalf("DeferredAgainst(%d) = %+v, want one entry with the settled clear bit", second.Seg, deferred)
+	}
+	if lh, _ := e.lossRecords(); len(lh) != 1 {
+		t.Errorf("%d loss records after the deferred settles, want the withheld one alone", len(lh))
+	}
+}

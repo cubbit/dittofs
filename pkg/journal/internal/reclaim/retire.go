@@ -609,7 +609,7 @@ func (w *Worker) handle(id core.SegmentID, locs []segment.Location, first time.T
 	if w.beforeGate != nil {
 		w.beforeGate(id)
 	}
-	busy, release := w.tr.markClassesInFlightOwned(id)
+	busy, release := w.tr.markClassesInFlightQueued(id)
 	if busy {
 		w.requeue(id)
 		return

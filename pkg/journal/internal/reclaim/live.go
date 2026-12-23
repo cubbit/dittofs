@@ -247,11 +247,12 @@ type Tracker struct {
 	// Guarded by rm, like the registries the gate reads.
 	inflight map[recId]core.SegmentID
 	// inflightOwners holds, per segment, the hand-over tokens of the flights
-	// holding the marks naming it: a release gives back only its own token,
-	// so a hand-over that never claimed the segment cannot take the marks
-	// off a retirement that still owns them, and a token cleared with the
-	// segment leaves a stale release a no-op. Guarded by rm.
-	inflightOwners map[core.SegmentID]map[uint64]struct{}
+	// holding the marks naming it, each naming whether the hand-over was the
+	// retirement worker's queued hand-over: a release gives back only its own
+	// token, so a hand-over that never claimed the segment cannot take the
+	// marks off a retirement that still owns them, and a failed queued
+	// retirement releases the worker's token alone. Guarded by rm.
+	inflightOwners map[core.SegmentID]map[uint64]bool
 	// ownerSeq numbers the hand-over tokens. Guarded by rm.
 	ownerSeq uint64
 	// released keeps, per segment, the records a re-test's release spent:
@@ -1248,7 +1249,15 @@ func (t *Tracker) markClassesInFlight(seg core.SegmentID) (refused bool) {
 // hand-over's token, for a caller that hands the marks back on a refusal it
 // answers itself.
 func (t *Tracker) markClassesInFlightOwned(seg core.SegmentID) (refused bool, release func()) {
-	busy, rel := t.takeClassesInFlight(seg)
+	busy, rel := t.takeClassesInFlight(seg, false)
+	return busy != nil, rel
+}
+
+// markClassesInFlightQueued is markClassesInFlightOwned for the retirement
+// worker's queued hand-over, whose token a failed queued retirement gives
+// back through ReleaseQueuedClassesInFlight.
+func (t *Tracker) markClassesInFlightQueued(seg core.SegmentID) (refused bool, release func()) {
+	busy, rel := t.takeClassesInFlight(seg, true)
 	return busy != nil, rel
 }
 
@@ -1283,10 +1292,10 @@ func (t *Tracker) classesOfLocked(seg core.SegmentID) (classes []recId, busy []c
 // busy segments and a release that does nothing, with no mark taken. A mark
 // naming seg itself is not busy.
 func (t *Tracker) MarkClassesInFlight(seg core.SegmentID) ([]core.SegmentID, func()) {
-	return t.takeClassesInFlight(seg)
+	return t.takeClassesInFlight(seg, false)
 }
 
-func (t *Tracker) takeClassesInFlight(seg core.SegmentID) (busy []core.SegmentID, release func()) {
+func (t *Tracker) takeClassesInFlight(seg core.SegmentID, queued bool) (busy []core.SegmentID, release func()) {
 	t.rm.Lock()
 	defer t.rm.Unlock()
 	classes, busy := t.classesOfLocked(seg)
@@ -1300,7 +1309,7 @@ func (t *Tracker) takeClassesInFlight(seg core.SegmentID) (busy []core.SegmentID
 		t.inflight = make(map[recId]core.SegmentID)
 	}
 	if t.inflightOwners == nil {
-		t.inflightOwners = make(map[core.SegmentID]map[uint64]struct{})
+		t.inflightOwners = make(map[core.SegmentID]map[uint64]bool)
 	}
 	for _, id := range classes {
 		t.inflight[id] = seg
@@ -1308,9 +1317,9 @@ func (t *Tracker) takeClassesInFlight(seg core.SegmentID) (busy []core.SegmentID
 	t.ownerSeq++
 	owner := t.ownerSeq
 	if t.inflightOwners[seg] == nil {
-		t.inflightOwners[seg] = make(map[uint64]struct{})
+		t.inflightOwners[seg] = make(map[uint64]bool)
 	}
-	t.inflightOwners[seg][owner] = struct{}{}
+	t.inflightOwners[seg][owner] = queued
 	return nil, func() {
 		t.rm.Lock()
 		t.releaseClassesInFlightLocked(seg, owner)
@@ -1327,12 +1336,26 @@ func (t *Tracker) ClassesInFlight(seg core.SegmentID) []core.SegmentID {
 	return busy
 }
 
-// UnmarkClassesInFlight clears the marks and owners naming seg, for a
-// retirement that failed after taking its claim: no flight remains for the
-// segment, and a mark kept by a failed attempt would refuse its class-mates'
-// hand-overs from a segment that never retired.
-func (t *Tracker) UnmarkClassesInFlight(seg core.SegmentID) {
+// ReleaseQueuedClassesInFlight releases the retirement worker's queued
+// hand-over token for seg when a queued retirement failed after taking its
+// claim: a direct hand-over's token stays, its caller releasing it after its
+// own retirement answers. The marks go once no token remains.
+func (t *Tracker) ReleaseQueuedClassesInFlight(seg core.SegmentID) {
 	t.rm.Lock()
+	owners := t.inflightOwners[seg]
+	if owners == nil {
+		t.rm.Unlock()
+		return
+	}
+	for owner, queued := range owners {
+		if queued {
+			delete(owners, owner)
+		}
+	}
+	if len(owners) > 0 {
+		t.rm.Unlock()
+		return
+	}
 	t.clearClassesInFlightLocked(seg)
 	t.rm.Unlock()
 }

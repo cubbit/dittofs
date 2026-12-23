@@ -104,6 +104,7 @@ func (c *Core) DropSuperseded(ctx context.Context, s *Share, id core.FileID, ext
 		}
 	}
 	limit := 0
+	var withheldAll []index.Piece
 	for round := 0; ; round++ {
 		bySeg := c.superseded(id, extents, through)
 		for _, ps := range bySeg {
@@ -132,6 +133,8 @@ func (c *Core) DropSuperseded(ctx context.Context, s *Share, id core.FileID, ext
 			c.unread.SetPending(id, len(pending) > 0)
 			if len(pending) == 0 {
 				unwantAll()
+			} else if err := c.reportWithheld(ctx, id, withheldAll, pending); err != nil {
+				return pending, err
 			}
 			return pending, nil
 		}
@@ -140,8 +143,10 @@ func (c *Core) DropSuperseded(ctx context.Context, s *Share, id core.FileID, ext
 			continue
 		}
 		var err error
+		var withheld []index.Piece
 		if len(bySeg[next]) > 0 {
-			err = c.dropSegment(ctx, id, next, extents, through)
+			withheld, err = c.dropSegment(ctx, id, next, extents, through)
+			withheldAll = append(withheldAll, withheld...)
 		} else {
 			// A loss an earlier call registered and no repack carried yet:
 			// its segment retires now, the repack writing the record.
@@ -252,11 +257,11 @@ func (c *Core) offloadedAt(id core.FileID, p index.Placed) bool {
 // loss record is synced: the cut may leave it holding nothing, and an
 // unlink before the loss records would leave no record on disk naming the
 // drop.
-func (c *Core) dropSegment(ctx context.Context, id core.FileID, seg core.SegmentID, extents []core.Extent, through core.Version) error {
+func (c *Core) dropSegment(ctx context.Context, id core.FileID, seg core.SegmentID, extents []core.Extent, through core.Version) ([]index.Piece, error) {
 	owner, _ := c.index.Owner(id)
-	pieces, release, err := c.holdSegment(ctx, id, seg, extents, through)
+	pieces, withheld, release, err := c.holdSegment(ctx, id, seg, extents, through)
 	if err != nil {
-		return err
+		return withheld, err
 	}
 	err = func() error {
 		defer release()
@@ -294,12 +299,12 @@ func (c *Core) dropSegment(ctx context.Context, id core.FileID, seg core.Segment
 		return nil
 	}()
 	if err != nil || len(pieces) == 0 {
-		return err
+		return withheld, err
 	}
 	if c.dropCut != nil {
 		c.dropCut()
 	}
-	return c.retireAcked(ctx, seg)
+	return withheld, c.retireAcked(ctx, seg)
 }
 
 // holdSegment holds, under the file's domain, the pieces of id in seg that
@@ -310,8 +315,10 @@ func (c *Core) dropSegment(ctx context.Context, id core.FileID, seg core.Segment
 // repointed after it would hold the dropped bytes under a sequence number no
 // loss record names. After the wait the pieces sit in the copy's segment,
 // this one holds none of them, and the sources the copies left standing are
-// withheld (withholdSources): it answers no piece, for the next round.
-func (c *Core) holdSegment(ctx context.Context, id core.FileID, seg core.SegmentID, extents []core.Extent, through core.Version) ([]index.Piece, func(), error) {
+// withheld (withholdMoved) and answered beside the pieces: it answers no
+// piece to cut, for the next round, and a call that answers pending reports
+// the withheld sources still pending before it answers.
+func (c *Core) holdSegment(ctx context.Context, id core.FileID, seg core.SegmentID, extents []core.Extent, through core.Version) ([]index.Piece, []index.Piece, func(), error) {
 	unlock := c.domains.Lock(id)
 	// The pieces are read again under the domain: a write, a repack's
 	// repoint or another drop may have moved them since the caller's look.
@@ -332,25 +339,28 @@ func (c *Core) holdSegment(ctx context.Context, id core.FileID, seg core.Segment
 			rel()
 		}
 	}
+	var withheld []index.Piece
 	if wait == nil {
 		// Every placement a repack moved a piece away from while the drop
 		// wanted it — across this call's rounds, inside a wait or between
-		// a failed call and its repeat — is named before the cut, as the
-		// acknowledgement's cut names them (withholdMoved).
+		// a failed call and its repeat — is withheld before the cut, as
+		// the acknowledgement's cut withholds them (withholdMoved).
 		for _, p := range pieces {
-			if err := c.withholdMoved(ctx, id, p, c.heldAs(id, p), false, true); err != nil {
+			named, err := c.withholdMoved(ctx, id, p, c.heldAs(id, p), false)
+			withheld = append(withheld, named...)
+			if err != nil {
 				release()
-				return nil, func() {}, err
+				return nil, withheld, func() {}, err
 			}
 		}
 		if len(pieces) > 0 && c.cutHeld != nil {
 			c.cutHeld()
 		}
-		return pieces, release, nil
+		return pieces, withheld, release, nil
 	}
 	release()
 	if err := c.waitFlight(ctx, wait); err != nil {
-		return nil, func() {}, err
+		return nil, withheld, func() {}, err
 	}
 	// The flight moved the pieces to its copies, where the next round drops
 	// them, and recorded each source it displaced in the guard's ledger; the
@@ -362,11 +372,39 @@ func (c *Core) holdSegment(ctx context.Context, id core.FileID, seg core.Segment
 	// never hold these pieces — their copy's segment set aside as pinned, the
 	// call ended — and the displaced source would then stay nameless.
 	for _, p := range pieces {
-		if err := c.withholdMoved(ctx, id, p, c.heldAs(id, p), false, true); err != nil {
-			return nil, func() {}, err
+		named, err := c.withholdMoved(ctx, id, p, c.heldAs(id, p), false)
+		withheld = append(withheld, named...)
+		if err != nil {
+			return nil, withheld, func() {}, err
 		}
 	}
-	return nil, func() {}, nil
+	return nil, withheld, func() {}, nil
+}
+
+// reportWithheld reports the withheld moved sources whose extents are still
+// pending: no round reaches their copies before the call answers, so the
+// loss is reported here with the source's bit instead of waiting for a copy
+// settle that may never come in this call.
+func (c *Core) reportWithheld(ctx context.Context, id core.FileID, withheld []index.Piece, pending []core.Extent) error {
+	owner, _ := c.index.Owner(id)
+	for _, q := range withheld {
+		if !slices.ContainsFunc(pending, func(e core.Extent) bool {
+			return q.Extent.Off < e.Off+e.Len && e.Off < q.Extent.Off+q.Extent.Len
+		}) {
+			continue
+		}
+		tag := q.Tag
+		if tag == 0 {
+			tag = owner
+		}
+		if _, err := c.dur.Lose(ctx, durability.Loss{
+			Share: tag, File: id, Extent: q.Extent, Version: q.Version, Seq: q.Seq,
+			Reason: core.LossAcknowledged, Offloaded: q.Offloaded, Synced: true,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // sortExtents orders es by offset, for an answer that reads the same whatever
