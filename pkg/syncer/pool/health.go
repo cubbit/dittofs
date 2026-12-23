@@ -293,8 +293,9 @@ func halfName(i int) string {
 // slow log sink holds that group's probes and its Register and Unregister,
 // or, for a turn by transfers, the worker whose try ended; and two turns
 // racing on two goroutines may write their lines out of order (the
-// re-admission backoff between them keeps that from happening). Write a summary line if operators miss an outage lasting hours
-// between the two; log after the group's lock if a sink is seen to stall it.
+// re-admission backoff between them keeps that from happening). Write a
+// summary line if operators miss an outage lasting hours between the two;
+// log after the group's lock if a sink is seen to stall it.
 func (st *store) step(i int, e event, now time.Duration) (before, after dirState) {
 	sh := &st.halves[i]
 	sh.hmu.Lock()
