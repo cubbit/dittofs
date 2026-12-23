@@ -129,7 +129,7 @@ number and title, not copied.
 | rule 7, v2 ignores v1 | all | Nothing reads `pkg/block`. The benchmarks are test files, which import RFC 4's codec, its stores and `s3fault` as amended RFC 0 §1.2 allows; T9.1's sampler adds `runtime/metrics` to `internal/prof` only |
 | rule 8, real dependencies for properties of those dependencies ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T9.4, T9.5 | B5 is the rule's last clause: the S3 store against LocalStack over HTTPS and against a real service, where credentials are. Nothing needs a disk |
 | rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T9.1, T9.2, T9.3, T9.4 | `decision:` markers at B2's level (D2), at B3's round (D3), at the peak memory B1 reports (D4), at B3's dispatch count, taken at the dispatch (D3 as amended), at B5's census lookup and its bandwidth record (D6) and on the `syncer-bench` entry (D5), and at the pinned upload pool and `Sched.Parked`; a `ponytail:` at the sampler (D4) and at B3's count, for a head in throttle backoff (D3) |
-| rule 10, a test must be able to fail ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T9.1, T9.2, T9.3 | The sampler's test fails on a sampler that reads the heap only at `stop`, and on one whose finalizer still runs after `stop`. The cell's guard is seen to fail on a run missing one expected result line. No other figure is asserted, so no other figure needs a planted failure; B3's `a-over-cap`, a count that reads no clock, is asserted 0 and is seen to fail with the per-flow cap removed (D3's amendment of 2026-12-17), and B3's `wait-p99/round`, asserted at most 1, is seen to fail on the one break found that fails it, one `a-over-cap` also catches, as D3's amendment of 2026-12-23 says |
+| rule 10, a test must be able to fail ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T9.1, T9.2, T9.3 | The sampler's test fails on a sampler that reads the heap only at `stop`, and on one whose finalizer still runs after `stop`. The cell's guard is seen to fail on a run missing one expected result line. No other figure is asserted, so no other figure needs a planted failure; B3's `a-over-cap`, a count that reads no clock, is asserted 0 and is seen to fail with the per-flow cap removed (D3's amendment of 2026-12-17), and B3's `wait-p99/round`, asserted at most 1, is seen to fail only on a break `a-over-cap` also catches (D3's amendment of 2026-12-23) |
 | rule 11, a symbol is exported only if the RFC's interface uses it | T9.1, T9.2 | One export, `prof.PeakLiveHeap`, which two packages' benchmarks call (B1 and B3 in `pool`, B4 once it lands, B5 in `content`), and `internal/prof` exists to serve tests. No public syncer symbol is added; T9.2 adds `Sched.Parked` to the internal scheduler, an accessor only tests call (`pool`'s held hook and `sched`'s own), behind a `decision:` marker as `Credit` and `Quantum` are, and names it in the frozen surface list |
 | rule 12, each subtask creates only what it declares | all | The sampler lands with B1, its first consumer; the cells with the benchmarks they run (T9.3), and B5's option with B5; `Sched.Parked` with B3, its first consumer |
 
@@ -329,17 +329,17 @@ a schedule, which is RFC 4's (§1.2).
     round. Only a dispatch straight after a give-back is sampled.
   - In B3's shape, once `a-over-cap` is 0, B takes the next freed worker unless it is parked in
     debt, so the check fails only when more than a pool of dispatches pass B: it backs up
-    `a-over-cap` rather than standing apart. It is seen to fail, at 36 rounds, on a scheduler
+    `a-over-cap` rather than standing apart. It is seen to fail, at 29 and 36 rounds in two runs, on a scheduler
     that charges the flow holding few workers 200 times its charge with the per-flow cap
     removed and `a-over-cap`'s stop turned off; the same overcharge with the cap kept, 20 times
     with the cap kept, the cap removed alone, and the heavy flow undercharged 200 times all pass
     near 0.97. How often B
     parks past one transfer follows its puts' real time, and a flow in debt may wait longer
     than a round (§2.9); the p99 leaves such waits their 1%, and `wait-over-1`, reported on
-    every run, is their share of the samples. B's first calls queue behind A's fill, started
+    every passing run, is their share of the samples (a failing run prints their count). B's first calls queue behind A's fill, started
     before them, and read just under 1, so they set the reported p99 on most runs;
-    `wait-over-1` is the headroom, for T9.3 to read over manual runs before its smoke cell,
-    which blocks after a merge, carries the check.
+    `wait-over-1` is the headroom against the p99's 1%, read from hand runs and, once T9.3
+    registers them, from the cells' history.
   - The round is §2.9's transfer in flight, measured rather than computed from the link's
     figures. An error retry holds its worker through its backoff, so a dispatch that a retried
     transfer frees reads against a longer hold, and lower; `b-retried` bounds how many. B3
@@ -662,7 +662,7 @@ docs/internals/testing.md  T9.3  regenerated by dt docs
   - In `pool`'s `bench_test.go`:
     - `BenchmarkB3` (D3): the slow store under `Link` at 200 ms per call; per iteration 1,000 of
       flow B's uploads, P/8 of them outstanding at once, while flow A keeps the upload half's queue
-      full, every block of either flow deleted once its `Upload` returns (D1); metrics `wait-p99/round` over B's queue waits, each B dispatch straight after a give-back, asserted at most 1, `wait-over-1`, `round-ns`, the median freeing transfer, `a-over-cap`, asserted 0, `a-over-cap-raw` and `b-retried` (D3 as amended); the cap and
+      full, every block of either flow deleted once its `Upload` returns (D1); metrics `wait-p99/round` over B's queue waits (each B dispatch straight after a give-back), asserted at most 1, `wait-over-1`, `round-ns`, the median freeing transfer, `a-over-cap`, asserted 0, `a-over-cap-raw` and `b-retried` (D3 as amended); the cap and
       the link as configuration lines printed once by a parent benchmark; the peak heap as in B1;
       D3's `decision:` marker. The held hook reports each call's queue wait at its dispatch (`Waited`), and whether each flow's queue is parked in
       debt through `Sched.Parked`, an accessor on the internal scheduler that only tests
@@ -725,9 +725,9 @@ docs/internals/testing.md  T9.3  regenerated by dt docs
     group, its last sentence rewritten to name only the suites still unregistered when this
     lands; §7.4's sentence on when the benchmarks run (D5); and §8.1's "Benchmark" row, "real
     time; B1, B3 and B4 on the in-memory store with a simulated link, B2 on the scheduler alone,
-    B5 on a real store; by hand in the syncer's manual suite, and once per pull request in its smoke cell; never gating;
-    B3 fails its own run unless `a-over-cap` is 0 and its p99 queue wait is within one round, the one a count
-    that reads no clock and the other an order, not a speed", which D2 and D5
+    B5 on a real store; by hand in the syncer's manual suite, and once per pull request in its smoke cell; never gating a change, though the smoke cell blocks after a merge;
+    B3 fails its own run unless `a-over-cap`, a count that reads no clock, is 0 and its p99 queue wait, an order,
+    not a speed, is within one round", which D2 and D5
     would otherwise contradict. The same pull request also amends: §7.4's intro, "B1, B3 and B4
     use the in-memory store with a simulated link, B2 the scheduler alone and B5 a real store",
     where it now binds every benchmark to the simulated link; after D5's accepted §7.4 sentence,
