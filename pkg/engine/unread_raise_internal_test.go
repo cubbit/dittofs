@@ -109,9 +109,10 @@ func rangeFile(seg journal.SegmentID, slot int64) journal.FileID {
 	return journal.NewFileID([16]byte{byte(seg), byte(slot) + 1})
 }
 
-// file_held is capped per share: one share holding 18 files raises 16
+// file_replay_held is capped per share: one share holding 18 files raises 16
 // conditions, its lowest files, the last giving the 2 not listed, while
-// another share's one file raises its own.
+// another share's one file raises its own. A file of a removed share, or of
+// one not bound, raises none.
 func TestHeldFileConditionsAreCappedPerShare(t *testing.T) {
 	const held = maxHeldConditions + 2
 	var u unappliedSet
@@ -122,25 +123,39 @@ func TestHeldFileConditionsAreCappedPerShare(t *testing.T) {
 	}
 	other := unappliedKey{share: entity.ShareID{2}, file: entity.FileID{1}}
 	u.files[other] = unappliedFile{key: other, err: journal.ErrUnreadable}
+	gone := []entity.ShareID{{3}, {4}} // removed, and not bound
+	for _, sid := range gone {
+		k := unappliedKey{share: sid, file: entity.FileID{1}}
+		u.files[k] = unappliedFile{key: k, err: journal.ErrUnreadable}
+	}
 	u.n.Store(int64(len(u.files)))
 
 	s := newStats()
-	u.conditions(&s)
+	u.conditions(&s, bindings{
+		{1}: {},
+		{2}: {},
+		{3}: {removed: true},
+	})
 
 	got := s.Shares[entity.ShareID{1}].Conditions
 	if len(got) != maxHeldConditions {
-		t.Fatalf("%d file_held conditions for %d held files of one share, want %d", len(got), held, maxHeldConditions)
+		t.Fatalf("%d file_replay_held conditions for %d held files of one share, want %d", len(got), held, maxHeldConditions)
 	}
 	for i, c := range got {
 		file := "file " + (entity.FileID{byte(i + 1)}).String() + ":"
-		if c.Name != conditionFileHeld || !strings.Contains(c.Detail, file) {
-			t.Errorf("condition %d = %s %q, want file_held naming %q: the lowest files, in order", i, c.Name, c.Detail, file)
+		if c.Name != conditionFileReplayHeld || !strings.Contains(c.Detail, file) {
+			t.Errorf("condition %d = %s %q, want file_replay_held naming %q: the lowest files, in order", i, c.Name, c.Detail, file)
 		}
 	}
 	if last := got[len(got)-1].Detail; !strings.HasSuffix(last, "; 2 more held files not listed") {
 		t.Errorf("the last condition's detail is %q, want it to give the 2 files not listed", last)
 	}
 	if n := len(s.Shares[entity.ShareID{2}].Conditions); n != 1 {
-		t.Errorf("%d file_held conditions for the other share's one held file, want 1", n)
+		t.Errorf("%d file_replay_held conditions for the other share's one held file, want 1", n)
+	}
+	for _, sid := range gone {
+		if c := s.Shares[sid].Conditions; len(c) != 0 {
+			t.Errorf("share %v, removed or not bound, raises %v, want no file_replay_held", sid, c)
+		}
 	}
 }

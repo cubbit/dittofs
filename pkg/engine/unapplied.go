@@ -6,10 +6,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
+	"log/slog"
 	"slices"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -29,7 +30,8 @@ type unappliedFile struct {
 	key     unappliedKey
 	id      journal.FileID
 	ceiling journal.Version
-	err     error // what held it: ErrUnreadable, or the store's refusal of a record that does not decode
+	err     error     // what held it: ErrUnreadable, or the store's refusal of a record that does not decode
+	since   time.Time // when the set took it
 }
 
 // unappliedSet is the files whose step 3 waits for their record to read or be
@@ -117,26 +119,27 @@ func (o *opened) heldByClone() error {
 	return nil
 }
 
-// conditionFileHeld is RFC 25 §3.9's condition for a file a start skipped
-// and holds: its reads fail and its writes wait until its step 3 applies.
-const conditionFileHeld = "file_held"
-
-// maxHeldConditions is how many file_held conditions one share raises at
+// maxHeldConditions is how many file_replay_held conditions one share raises at
 // most, as journal_range_unreadable caps its ranges: a failing device or
 // store can hold many files, and one condition each would flood the set.
 const maxHeldConditions = 16
 
-// conditions adds to s file_held for the files the set holds, read from the
-// set itself, so a file's condition clears when its re-run settles it: at
-// most maxHeldConditions per share, lowest by file, the last giving how many
-// it does not list. The empty set costs one atomic load.
-func (u *unappliedSet) conditions(s *Stats) {
+// conditions adds to s file_replay_held for the files the set holds on a
+// share of table, read from the set itself, so a file's condition clears when
+// its re-run settles it or its share is removed: at most maxHeldConditions per
+// share, lowest by file, the last giving how many it does not list.
+func (u *unappliedSet) conditions(s *Stats, table bindings) {
 	if u.n.Load() == 0 {
 		return
 	}
 
 	u.mu.RLock()
-	files := slices.Collect(maps.Values(u.files))
+	files := make([]unappliedFile, 0, len(u.files))
+	for k, f := range u.files {
+		if b := table[k.share]; b != nil && !b.removed {
+			files = append(files, f)
+		}
+	}
 	u.mu.RUnlock()
 
 	slices.SortFunc(files, func(a, b unappliedFile) int {
@@ -160,17 +163,22 @@ func (u *unappliedSet) conditions(s *Stats) {
 			}
 
 			detail := "file " + f.key.file.String() + ": held since the start: " + why +
-				"; its reads fail and its writes wait until then"
-			if unlisted > 0 && k == len(of)-1 {
+				"; its reads fail and its writes are taken, their existence commit waiting, until then"
+			switch {
+			case unlisted == 0 || k < len(of)-1:
+			case unlisted == 1:
+				detail += "; 1 more held file not listed"
+			default:
 				detail += fmt.Sprintf("; %d more held files not listed", unlisted)
 			}
 
 			sh := s.Shares[f.key.share]
 			sh.Conditions = append(sh.Conditions, Condition{
-				Name:    conditionFileHeld,
+				Name:    conditionFileReplayHeld,
 				Subject: Subject{Scope: ScopeShare, ID: f.key.share.String()},
 				Cause:   f.err,
 				Detail:  detail,
+				Since:   f.since,
 			})
 			s.Shares[f.key.share] = sh
 		}
@@ -195,8 +203,21 @@ func (e *Engine) holdUnapplied(files []unappliedFile) {
 		u.files = map[unappliedKey]unappliedFile{}
 	}
 
+	now := e.d.Clock.Now()
 	for _, f := range files {
+		f.since = now
 		u.files[f.key] = f
+		e.raiseCondition(condKey{conditionFileReplayHeld, f.key}, raising{
+			Condition: Condition{
+				Name:    conditionFileReplayHeld,
+				Subject: Subject{Scope: ScopeShare, ID: f.key.share.String()},
+				Cause:   f.err,
+				Since:   now,
+			},
+			level:  slog.LevelError,
+			attrs:  []any{"file", f.key.file},
+			logged: true,
+		})
 	}
 
 	u.n.Store(int64(len(u.files)))
@@ -255,6 +276,7 @@ func (e *Engine) rerunUnapplied(ctx context.Context) bool {
 			delete(u.files, f.key)
 			delete(u.failing, f.key)
 			u.n.Store(int64(len(u.files)))
+			e.clearCondition(condKey{conditionFileReplayHeld, f.key})
 			u.mu.Unlock()
 		}
 	}

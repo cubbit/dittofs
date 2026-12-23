@@ -1146,15 +1146,12 @@ func TestStartFailsOnARebuiltCloneDestinationWhoseRecordDoesNotDecode(t *testing
 	}
 }
 
-// heldCondition is the file_held condition share one's Stats raises naming
-// file f, and whether there is one.
-func (r *rig) heldCondition(f entity.FileID) (engine.Condition, bool) {
-	for _, c := range r.e.Stats().Shares[r.one.ID].Conditions {
-		if c.Name == "file_held" && strings.Contains(c.Detail, f.String()) {
-			return c, true
-		}
-	}
-	return engine.Condition{}, false
+// heldLogged reports whether file_replay_held logged a line with message msg
+// naming file f.
+func (r *rig) heldLogged(msg string, f entity.FileID) bool {
+	return slices.ContainsFunc(r.logs.records(), func(rec slog.Record) bool {
+		return rec.Message == msg && replayAttr(rec, "file") == f
+	})
 }
 
 // retryFailedMessage is what the retry of a held file logs when its step 3
@@ -1204,11 +1201,14 @@ func TestStartHoldsAFileWhoseRecordDoesNotDecode(t *testing.T) {
 			if a := r.applied(t, bad); a == jver(vBad) {
 				t.Errorf("applied of the held file = %v, want below %v", a, jver(vBad))
 			}
-			if c, ok := r.heldCondition(bad); !ok || c.Subject.Scope != engine.ScopeShare || !merrs.FileRecordUndecodable(c.Cause) {
-				t.Errorf("file_held for the held file = %+v (found %t), want one on share %v caused by the undecodable record", c, ok, r.one.ID)
+			if c, ok := shareCondition(r.e.Stats(), r.one.ID, "file_replay_held", bad); !ok || c.Subject.Scope != engine.ScopeShare || !merrs.FileRecordUndecodable(c.Cause) {
+				t.Errorf("file_replay_held for the held file = %+v (found %t), want one on share %v caused by the undecodable record", c, ok, r.one.ID)
 			}
-			if c, ok := r.heldCondition(sound); ok {
-				t.Errorf("file_held for the sound file = %+v, want none", c)
+			if c, ok := shareCondition(r.e.Stats(), r.one.ID, "file_replay_held", sound); ok {
+				t.Errorf("file_replay_held for the sound file = %+v, want none", c)
+			}
+			if !r.heldLogged("file_replay_held", bad) {
+				t.Errorf("no file_replay_held raise line naming the held file %v", bad)
 			}
 
 			eventually(t, "the retry of the held file fails while its record is corrupt", func() bool {
@@ -1236,8 +1236,11 @@ func TestStartHoldsAFileWhoseRecordDoesNotDecode(t *testing.T) {
 			if _, err := r.e.Read(t.Context(), r.one.ID, bad, 0, dst); err != nil {
 				t.Errorf("read of the repaired file: %v", err)
 			}
-			if c, ok := r.heldCondition(bad); ok {
-				t.Errorf("file_held after the repaired file applied = %+v, want cleared", c)
+			if c, ok := shareCondition(r.e.Stats(), r.one.ID, "file_replay_held", bad); ok {
+				t.Errorf("file_replay_held after the repaired file applied = %+v, want cleared", c)
+			}
+			if !r.heldLogged("file_replay_held cleared", bad) {
+				t.Errorf("no file_replay_held clear line naming the repaired file %v", bad)
 			}
 		})
 	}

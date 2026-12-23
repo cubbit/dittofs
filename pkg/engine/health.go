@@ -371,6 +371,10 @@ const (
 	conditionExistenceCommitFailing = "existence_commit_failing"
 	conditionRemovalStalled         = "removal_stalled"
 	conditionJournalSyncFailed      = "journal_sync_failed"
+	// conditionFileReplayHeld is a file a start skipped and holds: its reads
+	// fail and its writes are taken, their existence commit waiting, until
+	// its step 3 applies.
+	conditionFileReplayHeld = "file_replay_held"
 )
 
 // syncFailedFor is how long journal_sync_failed stands after the latest
