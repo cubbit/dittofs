@@ -13,7 +13,8 @@ import (
 // prepareRemap is remap-ids' pre-write step: check, true or false, starts
 // the dry run, and after, a principal as "kind:id" that only a dry run
 // takes, the principal it lists after, both recorded as the operation's
-// params; refused 503 while the node holds no identity service to drive it.
+// params; a run without If-Match is refused 428, and any is refused 503
+// while the node holds no identity service to drive it.
 func prepareRemap(ctx context.Context, rq request[none]) (opStart, error) {
 	var p apiv1.RemapIDsParams
 	if v := rq.Query.Get("check"); v != "" {
@@ -29,6 +30,9 @@ func prepareRemap(ctx context.Context, rq request[none]) (opStart, error) {
 		if _, err := entity.ParsePrincipal(p.After); err != nil {
 			return opStart{}, &fieldError{field: "after", detail: "a principal as kind:id, as a report's last names it"}
 		}
+	}
+	if !p.Check && !rq.matched {
+		return opStart{}, &refusal{code: apiv1.CodePreconditionRequired, detail: "a run carries If-Match: the identity.id_source ETag its dry run reported"}
 	}
 	st, err := identityDrives(ctx, rq)
 	if err != nil {

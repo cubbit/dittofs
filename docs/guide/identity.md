@@ -305,22 +305,27 @@ role.
    dfsctl installation remap-ids --check --after user:<id>
    ```
 
-3. Run the remap with the ETag the check printed. The run is refused (412) if
-   `identity.id_source` changed since the check:
+3. Run the remap with the ETag the check printed. The run requires it, and is refused
+   (412) if `identity.id_source` changed since the check:
 
    ```bash
    dfsctl installation remap-ids --etag <etag> --wait
    ```
 
+4. Run the check and the remap again while the report's `held` list gets shorter. A
+   number held by a user the run moves is free on the next run, so a chain of numbers
+   moves one step per run. Stop when `held` stops shrinking, and change the rest by hand.
+
 While a run runs, a change of `identity.id_source` or of the directory record is
-refused (409); a check does not block them. Under `attributes` the run reads each user's
+refused (409); a check does not block them. A check and a run refuse each other (409)
+while one of them runs. Under `attributes` the run reads each user's
 number from the directory, so it fails if the directory does not answer; run it again
 when the directory is back, and it skips the users already at their number. A user whose
 entry is gone from the directory keeps its number and shows as skipped.
 
 Through the API, the same operation is `POST /api/v1/installation:remap-ids`, with
 `?check=true` (and `&after=<kind:id>`) for the check, and the ETag in `If-Match` for the
-run. Read the report from the result of the operation it returns.
+run, which is refused (428) without it. Read the report from the result of the operation it returns.
 
 If you switch back from `sssd` to `attributes`, users keep their SSSD-mapped uids, and
 those uids still name them until you run `remap-ids`; a client that reads `uidNumber` may

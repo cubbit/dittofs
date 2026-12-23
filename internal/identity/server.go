@@ -104,6 +104,7 @@ type ControlPlane interface {
 	ExportPolicy(ctx context.Context, share entity.ShareID) (entity.ExportPolicy, error)
 	UserRecords(ctx context.Context, after entity.PrincipalID) iter.Seq2[entity.User, error]
 	GroupRecords(ctx context.Context, after entity.PrincipalID) iter.Seq2[entity.Group, error]
+	Settings(ctx context.Context, scope entity.SettingScope) iter.Seq2[entity.Setting, error]
 }
 
 var _ ControlPlane = metadata.ControlPlane{}
@@ -248,7 +249,7 @@ type Server struct {
 	beforeMachineLink func()                 // a test's pause just before a machine's link is written; nil in production
 	beforeRename      func()                 // a test's pause between a refresh's plan and its Rename; nil in production
 	beforeCreate      func(entity.MintBatch) // a test's pause between a mint's plan and its Create; nil in production
-	beforeRemapWrite  func(entity.Principal) // a test's pause in a remap's rewrite transaction, after it reads the number's holder; nil in production
+	beforeRemapWrite  func(entity.Principal) // a test's pause between a remap's holder lookup and its rewrite transaction; nil in production
 
 	sidReads  sync.WaitGroup // the domain SID reads Apply started, which Stop waits for
 	sidRead   func()         // a test's view of each domain SID read's end; nil in production

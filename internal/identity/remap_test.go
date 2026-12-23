@@ -1,19 +1,26 @@
 package identity_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
 
+	"github.com/cubbit/dittofs/internal/identity"
 	"github.com/cubbit/dittofs/internal/identity/directory"
 	"github.com/cubbit/dittofs/internal/node/step"
 	pid "github.com/cubbit/dittofs/pkg/identity"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/sim"
@@ -47,10 +54,53 @@ func (e *sssdEnv) useSource(t *testing.T, src pid.IDSource) {
 		t.Fatalf("put %s: %v", pid.IDSourceSetting, err)
 	}
 	e.s.UseControlPlane(cp)
+	e.storeDirectory(t, &e.rec)
 	wasSSSD := src.Source == pid.SourceSSSD
 	e.apply(t, src, entity.IDRange{})
 	if wasSSSD {
 		e.awaitRead(t)
+	}
+}
+
+// storeDirectory writes rec, nil for none, as the installation's
+// identity.directory rows, as a settings write would leave them, each field
+// a row but a null one; the rows rec does not hold are deleted.
+func (e *dirPrincipals) storeDirectory(t *testing.T, rec *directory.Record) {
+	t.Helper()
+	cp := e.st.ControlPlane()
+	scope := entity.SettingScope{Kind: entity.ScopeInstallation}
+	held := map[string]uint64{}
+	for s, err := range cp.Settings(context.Background(), scope) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		held[s.Key] = s.Generation
+	}
+	fields := map[string]json.RawMessage{}
+	if rec != nil {
+		b, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(b, &fields); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for k, gen := range held {
+		if f, ok := strings.CutPrefix(k, identity.DirectorySectionName+"."); ok && (fields[f] == nil || string(fields[f]) == "null") {
+			if err := cp.DeleteSetting(context.Background(), scope, k, gen); err != nil {
+				t.Fatalf("delete %s: %v", k, err)
+			}
+		}
+	}
+	for f, v := range fields {
+		if string(v) == "null" {
+			continue
+		}
+		k := identity.DirectorySectionName + "." + f
+		if _, err := cp.PutSetting(context.Background(), entity.Setting{Scope: scope, Key: k, Value: v}, held[k]); err != nil {
+			t.Fatalf("put %s: %v", k, err)
+		}
 	}
 }
 
@@ -67,20 +117,19 @@ func remapOp(t *testing.T, check bool, after string) entity.Operation {
 
 // remap drives op through RemapIDsStep, each turn handed the last one's
 // cursor as the runner hands it, to its end, and returns its report, or the
-// error a turn failed the operation with.
+// error a turn answered with the report it answered beside it, if any.
 func (e *dirPrincipals) remap(t *testing.T, op entity.Operation) (apiv1.RemapIDsReport, error) {
 	t.Helper()
 	for range remapMaxTurns {
 		res, err := e.s.RemapIDsStep(context.Background(), op)
-		if err != nil {
-			return apiv1.RemapIDsReport{}, err
-		}
-		if res.Done {
-			var r apiv1.RemapIDsReport
+		var r apiv1.RemapIDsReport
+		if len(res.Result) > 0 {
 			if err := json.Unmarshal(res.Result, &r); err != nil {
 				t.Fatalf("the remap's result %s: %v", res.Result, err)
 			}
-			return r, nil
+		}
+		if err != nil || res.Done {
+			return r, err
 		}
 		op.Step = res.Next
 	}
@@ -127,6 +176,50 @@ func (e *dirPrincipals) highWater(t *testing.T) (uid, gid uint32) {
 
 func idOf(p entity.Principal) string { return p.ID.String() }
 
+// faultyControlPlane is the store's control plane, each write's
+// transaction failing its next user or group read once failRead is armed.
+type faultyControlPlane struct {
+	metadata.ControlPlane
+	failRead *atomic.Bool
+}
+
+var errInjectedRead = errors.New("injected record read fault")
+
+func (c faultyControlPlane) Write(ctx context.Context, meta entity.WriteMeta, fn func(entity.ControlPlaneTx) error) error {
+	return c.ControlPlane.Write(ctx, meta, func(tx entity.ControlPlaneTx) error { return fn(faultyTx{tx, c.failRead}) })
+}
+
+type faultyTx struct {
+	entity.ControlPlaneTx
+	failRead *atomic.Bool
+}
+
+func (tx faultyTx) User(p entity.Principal) (entity.User, bool, error) {
+	if tx.failRead.CompareAndSwap(true, false) {
+		return entity.User{}, false, errInjectedRead
+	}
+	return tx.ControlPlaneTx.User(p)
+}
+
+// listed reports whether r names p in any of its lists.
+func listed(r apiv1.RemapIDsReport, p entity.Principal) bool {
+	id := idOf(p)
+	return slices.ContainsFunc(r.Rewrites, func(w apiv1.RemapRewrite) bool { return w.Principal == id }) ||
+		slices.ContainsFunc(r.Held, func(h apiv1.RemapHeld) bool { return h.Principal == id || h.Holder == id }) ||
+		slices.ContainsFunc(r.Swaps, func(w apiv1.RemapSwap) bool { return w.A == id || w.B == id }) ||
+		slices.ContainsFunc(r.Skipped, func(k apiv1.RemapSkipped) bool { return k.Principal == id }) ||
+		slices.ContainsFunc(r.NamesNoOne, func(n apiv1.RemapNoOne) bool { return n.Principal == id })
+}
+
+// skippedFor is r's skip of p and whether it lists one.
+func skippedFor(r apiv1.RemapIDsReport, p entity.Principal) (apiv1.RemapSkipped, bool) {
+	i := slices.IndexFunc(r.Skipped, func(k apiv1.RemapSkipped) bool { return k.Principal == idOf(p) })
+	if i < 0 {
+		return apiv1.RemapSkipped{}, false
+	}
+	return r.Skipped[i], true
+}
+
 // RFC 18 §10's "remap-ids", its identity half: under attributes RIDs 1107
 // and 1108 hold allocated uids, 1112 holds 10012, 1113 and 1114 each other's
 // formula ID, and a local user L1 holds 1108's; a directory group with no
@@ -136,10 +229,13 @@ func idOf(p entity.Principal) string { return p.ID.String() }
 // every PrincipalID, leaves the swap and the held one, and writes one audit
 // record per rewrite naming both numbers. Back under attributes, a local user
 // taking 10012 between the read and the write of RID 1112 leaves it held, and
-// 1107, whose entry holds no uidNumber, keeps its number, nothing allocated.
-// Catches a rewrite giving a held uid twice, a swap half made, a dry run that
-// writes, a rewrite that allocates, a rewrite left out of the audit, and an
-// unnamed group left stale.
+// 1107 and 1108, whose entries hold no uidNumber, keep their numbers and are
+// reported skipped, nothing allocated. A machine and a local group, holding
+// numbers outside the span, are neither rewritten nor listed under either
+// source. Catches a rewrite giving a held uid twice, a swap half made, a dry
+// run that writes, a rewrite that allocates, a rewrite left out of the audit,
+// an unnamed group left stale, an unnumbered entry dropped silently, and a
+// principal no directory holds judged as one.
 func TestRemapIDs(t *testing.T) {
 	st, inst := dirStore(t)
 	e := newSSSDOver(t, st, inst, dom789)
@@ -158,6 +254,23 @@ func TestRemapIDs(t *testing.T) {
 		was[rid] = e.stored(t, q, entity.SchemeUID)
 	}
 	l1 := e.localUser(t, "l1", 1842601108)
+	machine := entity.User{Principal: entity.Principal{Kind: entity.PrincipalMachine, ID: entity.NewPrincipalID()},
+		IDs: entity.ProtocolIDs{{Scheme: entity.SchemeKerberos, Value: "host/build01@CORP.EXAMPLE"}}}
+	localGroup := entity.Group{Principal: entity.NewGroup(), Name: "lg", IDs: entity.ProtocolIDs{{Scheme: entity.SchemeGID, Value: "2000300778"}, sidID("S-1-5-21-9-9-9-2000300778")}}
+	if _, err := st.ControlPlane().PutUser(context.Background(), machine, 0, entity.Alloc{}); err != nil {
+		t.Fatalf("store the machine: %v", err)
+	}
+	if _, err := st.ControlPlane().PutGroup(context.Background(), localGroup, 0, entity.Alloc{}); err != nil {
+		t.Fatalf("store the local group: %v", err)
+	}
+	notDirectory := func(what string, r apiv1.RemapIDsReport) {
+		t.Helper()
+		for _, q := range []entity.Principal{machine.Principal, localGroup.Principal} {
+			if listed(r, q) {
+				t.Errorf("%s lists %v, a principal no directory holds, outside the span: %+v", what, q, r)
+			}
+		}
+	}
 	unnamed := entity.Group{Principal: entity.NewGroup(), IDs: entity.ProtocolIDs{
 		{Scheme: entity.SchemeDir, Value: "entry-g1140"}, sidID(dom789 + "-1140"), {Scheme: entity.SchemeGID, Value: "2000300040"}}}
 	if _, err := st.ControlPlane().PutGroup(context.Background(), unnamed, 0, entity.Alloc{}); err != nil {
@@ -221,11 +334,16 @@ func TestRemapIDs(t *testing.T) {
 			t.Errorf("RID %d after the dry run holds uid %d, want %d unchanged", rid, got, was[rid])
 		}
 	}
+	notDirectory("the dry run under sssd", r)
 
 	run := remapOp(t, false, "")
 	r = e.mustRemap(t, run)
 	if r.ETag != "" || len(r.NamesNoOne) != 0 {
 		t.Errorf("the run's report names ETag %q and %d names-no-one, want neither: a dry run's", r.ETag, len(r.NamesNoOne))
+	}
+	notDirectory("the run under sssd", r)
+	if len(r.Skipped) != 0 {
+		t.Errorf("the run under sssd skipped %+v, want none: every SID gives a formula ID", r.Skipped)
 	}
 	recs := e.audited(t, run)
 	if len(recs) != len(r.Rewrites) || len(r.Rewrites) != r.Counts.Rewritten {
@@ -278,17 +396,25 @@ func TestRemapIDs(t *testing.T) {
 	if got := e.stored(t, p[1107], entity.SchemeUID); got != 1842601107 {
 		t.Errorf("RID 1107, its entry holding no uidNumber, after the run under attributes holds uid %d, want 1842601107 kept", got)
 	}
+	notDirectory("the run under attributes", r)
+	for _, rid := range []uint32{1107, 1108} {
+		if k, ok := skippedFor(r, p[rid]); !ok || k.Reason != "the entry holds no number" || k.Number != e.stored(t, p[rid], entity.SchemeUID) {
+			t.Errorf("the run under attributes skips RID %d as %+v (listed %v), want it skipped, its entry holding no number, keeping its uid", rid, k, ok)
+		}
+	}
 	if uid, gid := e.highWater(t); uid != uid0 || gid != gid0 {
 		t.Errorf("uid and gid counters after the run under attributes = %d, %d; want %d, %d: nothing allocated", uid, gid, uid0, gid0)
 	}
 }
 
-// RFC 23 §3.5's attributes walk: a directory that does not answer fails the
-// operation, and a run once it answers again skips the principals already at
-// their number; an entry gone from the directory is reported skipped and
-// keeps its number; and no entry the walk read lands in the shared directory
-// cache. Catches a walk that serves cached numbers, evicts sign-ins' entries,
-// or reads an unreachable directory as "no number".
+// RFC 23 §3.5's attributes walk: a directory that stops answering partway
+// fails the operation, its result listing the rewrites made before, and a
+// run once it answers again skips the principals already at their number;
+// an entry gone from the directory is reported skipped and keeps its number;
+// and no entry the walk read lands in the shared directory cache. Catches a
+// walk that serves cached numbers, evicts sign-ins' entries, reads an
+// unreachable directory as "no number", or loses the rewrites a failed run
+// made from its result.
 func TestRemapIDsAttributesDirectory(t *testing.T) {
 	st, inst := dirStore(t)
 	e := newSSSDOver(t, st, inst, dom789)
@@ -305,32 +431,68 @@ func TestRemapIDsAttributesDirectory(t *testing.T) {
 	if len(r.Rewrites) != 1 || r.Rewrites[0].Principal != idOf(pa) || r.Rewrites[0].New != 10101 {
 		t.Errorf("rewrites = %+v, want RID 1107 alone to 10101", r.Rewrites)
 	}
-	if len(r.Skipped) != 1 || r.Skipped[0].Principal != idOf(pg) || r.Skipped[0].Number != 10003 {
-		t.Errorf("skipped = %+v, want RID 1109, its entry gone, keeping 10003", r.Skipped)
+	if k, ok := skippedFor(r, pg); !ok || k.Number != 10003 || k.Reason != "the entry is gone from the directory" {
+		t.Errorf("skipped = %+v, want RID 1109 among them, its entry gone, keeping 10003", r.Skipped)
 	}
 	if got := e.stored(t, pg, entity.SchemeUID); got != 10003 {
 		t.Errorf("RID 1109, its entry gone, holds uid %d, want 10003 kept", got)
 	}
-	ua, _ := e.st.Principals().User(context.Background(), pa)
-	entryID, _ := spelling(ua.IDs, entity.SchemeDir)
-	if e.s.DirectoryCached(directory.ByEntryID, []byte(entryID)) {
+	if e.s.DirectoryCached(directory.ByEntryID, []byte(e.entryID(t, pa))) {
 		t.Error("the shared directory cache holds RID 1107's entry by its entry ID after the walk read it")
 	}
 
-	e.d.Modify(b, map[string][][]byte{"uidNumber": attr("10102")})
-	e.fail(t, sim.Rule{Op: "search", Key: "*", Action: sim.FaultAction{Err: errors.New("injected directory fault")}})
-	_, err := e.remap(t, remapOp(t, false, ""))
-	if _, failed := step.Failure(err); !failed {
-		t.Errorf("a remap under attributes with the directory down: %v, want the operation failed", err)
+	// The walk goes in ID order: the first of 1107 and 1108 is rewritten,
+	// and the directory fails on the second's entry.
+	first, second, firstDN, secondDN := pa, pb, a, b
+	if bytes.Compare(pb.ID[:], pa.ID[:]) < 0 {
+		first, second, firstDN, secondDN = pb, pa, b, a
 	}
-	if got := e.stored(t, pb, entity.SchemeUID); got != 10002 {
-		t.Errorf("RID 1108 after the failed remap holds uid %d, want 10002", got)
+	e.d.Modify(firstDN, map[string][][]byte{"uidNumber": attr("10201")})
+	e.d.Modify(secondDN, map[string][][]byte{"uidNumber": attr("10202")})
+	secondWas := e.stored(t, second, entity.SchemeUID)
+	e.fail(t, sim.Rule{Op: "search", Key: "(objectGUID=" + escaped(e.entryID(t, second)) + ")", Action: sim.FaultAction{Err: errors.New("injected directory fault")}})
+	r, err := e.remap(t, remapOp(t, false, ""))
+	if _, failed := step.Failure(err); !failed {
+		t.Errorf("a remap under attributes with the directory down at %v's entry: %v, want the operation failed", second, err)
+	}
+	if len(r.Rewrites) != 1 || r.Rewrites[0].Principal != idOf(first) || r.Rewrites[0].New != 10201 || r.Counts.Rewritten != 1 {
+		t.Errorf("the failed remap's result lists %+v (counted %d), want the rewrite of %v to 10201 it made before the failure", r.Rewrites, r.Counts.Rewritten, first)
+	}
+	if got := e.stored(t, first, entity.SchemeUID); got != 10201 {
+		t.Errorf("%v after the failed remap holds uid %d, want 10201", first, got)
+	}
+	if got := e.stored(t, second, entity.SchemeUID); got != secondWas {
+		t.Errorf("%v after the failed remap holds uid %d, want %d", second, got, secondWas)
 	}
 	e.fail(t)
 	r = e.mustRemap(t, remapOp(t, false, ""))
-	if len(r.Rewrites) != 1 || r.Rewrites[0].Principal != idOf(pb) || r.Rewrites[0].New != 10102 {
-		t.Errorf("rewrites of the rerun = %+v, want RID 1108 alone to 10102, RID 1107 skipped at its number", r.Rewrites)
+	if len(r.Rewrites) != 1 || r.Rewrites[0].Principal != idOf(second) || r.Rewrites[0].New != 10202 {
+		t.Errorf("rewrites of the rerun = %+v, want %v alone to 10202, %v skipped at its number", r.Rewrites, second, first)
 	}
+}
+
+// entryID is p's directory entry ID as its record holds it.
+func (e *dirPrincipals) entryID(t *testing.T, p entity.Principal) string {
+	t.Helper()
+	u, err := e.st.Principals().User(context.Background(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, ok := spelling(u.IDs, entity.SchemeDir)
+	if !ok {
+		t.Fatalf("%v holds no entry ID", p)
+	}
+	return id
+}
+
+// escaped is v with every byte an RFC 4515 \xx escape, as a search by an
+// AD entry ID spells its objectGUID.
+func escaped(v string) string {
+	var b strings.Builder
+	for _, c := range []byte(v) {
+		fmt.Fprintf(&b, `\%02x`, c)
+	}
+	return b.String()
 }
 
 // spelling is ids' value in scheme.
@@ -343,13 +505,18 @@ func spelling(ids entity.ProtocolIDs, scheme entity.ProtocolScheme) (string, boo
 	return "", false
 }
 
-// remapCutUsers is how many principals pass the 64 KiB a report holds, at a
-// rewrite entry of about 150 bytes.
-const remapCutUsers = 600
+// remapCutUsers is how many principals' rewrites pass the 64 KiB a report
+// holds: one more than the cap holds of the smallest entry such a principal
+// lists.
+var remapCutUsers = func() int {
+	b, _ := json.Marshal(apiv1.RemapRewrite{Principal: uuid.Nil.String(), Kind: "user", Scheme: "uid", Old: 2000300000, New: 1842603000})
+	return 64<<10/(len(b)+1) + 1
+}()
 
 // RFC 23 §3.5's cut report: a dry run over more principals than 64 KiB lists
 // counts them all, lists them in order up to the cut and names the last; a
-// dry run after it lists on, and the two lists join to the whole set. Under
+// dry run after it lists on, and the two lists join to the whole set; a run
+// over them all counts every rewrite and names the last it lists. Under
 // sssd it lists a principal holding its formula ID under a key now in
 // collision. Catches a report past a change's 64 KiB, counts cut with the
 // list, and a cut no dry run can read on from.
@@ -392,6 +559,10 @@ func TestRemapIDsCheckCut(t *testing.T) {
 		if !got[id] {
 			t.Errorf("principal %s listed by neither dry run", id)
 		}
+	}
+	run := e.mustRemap(t, remapOp(t, false, ""))
+	if run.Counts.Rewritten != remapCutUsers || run.Last == "" || len(run.Rewrites) >= remapCutUsers {
+		t.Errorf("the run over %d rewrites counts %d, lists %d and names last %q; want all counted, the list cut and its last named", remapCutUsers, run.Counts.Rewritten, len(run.Rewrites), run.Last)
 	}
 
 	st, inst = dirStore(t)
@@ -449,5 +620,226 @@ func TestClaimedRoundTripAfterRemap(t *testing.T) {
 	}
 	if got := e.num(t, kept, pid.SchemeUID); got != 1842601130 {
 		t.Errorf("RID 1130's principal after the remap shown as uid %d, want 1842601130", got)
+	}
+}
+
+// renumber stores p's user record holding uid n in place of its own.
+func (e *dirPrincipals) renumber(t *testing.T, p entity.Principal, n uint32) {
+	t.Helper()
+	u, _, err := e.st.ControlPlane().User(context.Background(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range u.IDs {
+		if u.IDs[i].Scheme == entity.SchemeUID {
+			u.IDs[i].Value = strconv.FormatUint(uint64(n), 10)
+		}
+	}
+	if _, err := e.st.ControlPlane().PutUser(context.Background(), u, u.Generation, entity.Alloc{}); err != nil {
+		t.Fatalf("renumber %v to %d: %v", p, n, err)
+	}
+}
+
+// A store fault on the record's read in a rewrite's transaction ends the
+// turn with it, nothing rewritten, and a run after it rewrites the
+// principal. Catches a fault swallowed as "nothing to rewrite", which would
+// leave the principal unjudged and unreported.
+func TestRemapIDsStoreFault(t *testing.T) {
+	st, inst := dirStore(t)
+	e := newSSSDOver(t, st, inst, dom789)
+	u := e.dirUser(t, "u1107", 1107, 2000300107)
+	e.useSource(t, sssdSource(nil))
+	var armed atomic.Bool
+	e.s.UseControlPlane(faultyControlPlane{st.ControlPlane(), &armed})
+	armed.Store(true)
+	if _, err := e.remap(t, remapOp(t, false, "")); !errors.Is(err, errInjectedRead) {
+		t.Errorf("a remap whose record read fails: %v, want the injected fault", err)
+	}
+	if got := e.stored(t, u.Principal, entity.SchemeUID); got != 2000300107 {
+		t.Errorf("RID 1107 after the failed read holds uid %d, want 2000300107", got)
+	}
+	r := e.mustRemap(t, remapOp(t, false, ""))
+	if len(r.Rewrites) != 1 || r.Rewrites[0].Principal != idOf(u.Principal) || r.Rewrites[0].New != 1842601107 {
+		t.Errorf("the run after the fault rewrote %+v, want RID 1107 to 1842601107", r.Rewrites)
+	}
+}
+
+// RFC 18 §4.7's collisions under a running remap: a mint that records the
+// past-table key k 11 (RID 2200042 of S-1-5-21-1000-2000-515), on the slice
+// RID 1000042's key falls in, between the remap's read of the IDMap record
+// and its rewrite of RID 1000042, leaves 1000042 unrewritten and
+// unreported as a rewrite, since the stored record now puts its formula ID
+// in collision. Catches a run judging by the IDMap record it froze at its
+// start.
+func TestRemapIDsIDMapMoved(t *testing.T) {
+	st, inst := dirStore(t)
+	e := newSSSDOver(t, st, inst, dom515)
+	near := e.dirUser(t, "near", 1000042, 2000300042)
+	e.useSource(t, sssdSource(nil))
+	var once sync.Once
+	e.s.BeforeRemapWrite(func(q entity.Principal) {
+		if q == near.Principal {
+			once.Do(func() {
+				if err := st.Minter().Create(context.Background(), entity.MintBatch{PastTable: map[uint32]uint32{11: 2200042}}); err != nil {
+					t.Errorf("record the past-table key: %v", err)
+				}
+			})
+		}
+	})
+	r := e.mustRemap(t, remapOp(t, false, ""))
+	if listedAs := slices.ContainsFunc(r.Rewrites, func(w apiv1.RemapRewrite) bool { return w.Principal == idOf(near.Principal) }); listedAs {
+		t.Errorf("the run rewrote RID 1000042 after its key's slice came into collision: %+v", r.Rewrites)
+	}
+	if got := e.stored(t, near.Principal, entity.SchemeUID); got != 2000300042 {
+		t.Errorf("RID 1000042 after the mid-run past-table key holds uid %d, want 2000300042 kept", got)
+	}
+}
+
+// RFC 23 §3.5's run under attributes reads entries from the directory the
+// settings name: a run started after the directory record changed, before
+// this node applies the change, waits, retried, rewriting nothing; once the
+// node applies it, the run goes on. Catches a run reading numbers from the
+// directory the node applied before.
+func TestRemapIDsWaitsForTheDirectory(t *testing.T) {
+	st, inst := dirStore(t)
+	e := newSSSDOver(t, st, inst, dom789)
+	a := e.entry(t, "u1107", 1107, false, map[string][][]byte{"uidNumber": attr("10001")})
+	pa := e.mintRID(t, 1107)
+	e.useSource(t, pid.DefaultIDSource())
+	e.d.Modify(a, map[string][][]byte{"uidNumber": attr("10101")})
+	next := e.rec
+	next.Realm = "OTHER.EXAMPLE"
+	e.storeDirectory(t, &next)
+	if _, err := e.remap(t, remapOp(t, false, "")); !errors.Is(err, identity.ErrDirectoryNotApplied) {
+		t.Errorf("a run before the node applies the stored directory record: %v, want it retried until then", err)
+	}
+	if got := e.stored(t, pa, entity.SchemeUID); got != 10001 {
+		t.Errorf("RID 1107 before the node applies the directory record holds uid %d, want 10001", got)
+	}
+	e.rec = next
+	e.apply(t, pid.DefaultIDSource(), entity.IDRange{})
+	r := e.mustRemap(t, remapOp(t, false, ""))
+	if len(r.Rewrites) != 1 || r.Rewrites[0].Principal != idOf(pa) || r.Rewrites[0].New != 10101 {
+		t.Errorf("the run once the directory record is applied rewrote %+v, want RID 1107 to 10101", r.Rewrites)
+	}
+}
+
+// A rewrite's transaction judges the record and the number's holder as it
+// reads them, not as the walk did: a principal renumbered between the two
+// is left, with no audit record; a swap whose holder moved away and whose
+// number another took between the two is reported held by the new holder,
+// never a swap. Catches a rewrite over a concurrent change, and a swap
+// judged on a holder read before the transaction.
+func TestRemapIDsJudgedInItsTransaction(t *testing.T) {
+	st, inst := dirStore(t)
+	e := newSSSDOver(t, st, inst, dom789)
+	moved := e.dirUser(t, "u1107", 1107, 2000300107)
+	x, y := e.dirUser(t, "u1113", 1113, 1842601114), e.dirUser(t, "u1114", 1114, 1842601113)
+	e.useSource(t, sssdSource(nil))
+	var renumbered, swapped sync.Once
+	var taker entity.User
+	var hooked entity.Principal
+	e.s.BeforeRemapWrite(func(q entity.Principal) {
+		switch q {
+		case moved.Principal:
+			renumbered.Do(func() { e.renumber(t, moved.Principal, 2000300555) })
+		case x.Principal, y.Principal:
+			swapped.Do(func() {
+				other := y.Principal
+				if q == y.Principal {
+					other = x.Principal
+				}
+				n := e.stored(t, q, entity.SchemeUID)
+				want := map[uint32]uint32{1842601114: 1842601113, 1842601113: 1842601114}[n]
+				e.renumber(t, other, 2000300999)
+				taker, hooked = e.localUser(t, "taker", want), q
+			})
+		}
+	})
+	run := remapOp(t, false, "")
+	r := e.mustRemap(t, run)
+	if got := e.stored(t, moved.Principal, entity.SchemeUID); got != 2000300555 {
+		t.Errorf("RID 1107, renumbered mid-write, holds uid %d, want 2000300555 kept", got)
+	}
+	if slices.ContainsFunc(r.Rewrites, func(w apiv1.RemapRewrite) bool { return w.Principal == idOf(moved.Principal) }) ||
+		slices.ContainsFunc(e.audited(t, run), func(a entity.AuditRecord) bool { return uuid.UUID(a.Target.ID).String() == idOf(moved.Principal) }) {
+		t.Errorf("RID 1107, renumbered mid-write, is listed rewritten or audited: %+v", r.Rewrites)
+	}
+	if len(r.Swaps) != 0 {
+		t.Errorf("swaps after the holder moved mid-write = %+v, want none", r.Swaps)
+	}
+	if !slices.ContainsFunc(r.Held, func(h apiv1.RemapHeld) bool { return h.Principal == idOf(hooked) && h.Holder == idOf(taker.Principal) }) {
+		t.Errorf("held = %+v, want %v held by the local user %v that took its number mid-write", r.Held, hooked, taker.Principal)
+	}
+}
+
+// A number the directory gives that no principal may hold, 0 or 65534, is
+// reported held by no one, and the principal keeps its own; a directory
+// principal under attributes with no directory configured fails the
+// operation 409. Catches a rewrite to root's or anonymous's number, and a
+// missing directory read as "no number".
+func TestRemapIDsReservedAndNoDirectory(t *testing.T) {
+	st, inst := dirStore(t)
+	e := newSSSDOver(t, st, inst, dom789)
+	root := e.entry(t, "u1107", 1107, false, map[string][][]byte{"uidNumber": attr("10001")})
+	anon := e.entry(t, "u1108", 1108, false, map[string][][]byte{"uidNumber": attr("10002")})
+	pr, pa := e.mintRID(t, 1107), e.mintRID(t, 1108)
+	e.useSource(t, pid.DefaultIDSource())
+	e.d.Modify(root, map[string][][]byte{"uidNumber": attr("0")})
+	e.d.Modify(anon, map[string][][]byte{"uidNumber": attr("65534")})
+	for _, check := range []bool{true, false} {
+		r := e.mustRemap(t, remapOp(t, check, ""))
+		for _, c := range []struct {
+			p          entity.Principal
+			want, kept uint32
+		}{{pr, 0, 10001}, {pa, 65534, 10002}} {
+			if !slices.ContainsFunc(r.Held, func(h apiv1.RemapHeld) bool { return h.Principal == idOf(c.p) && h.Want == c.want && h.Holder == "" }) {
+				t.Errorf("held (check %v) = %+v, want %v wanting %d held by no one", check, r.Held, c.p, c.want)
+			}
+			if got := e.stored(t, c.p, entity.SchemeUID); got != c.kept {
+				t.Errorf("%v, its entry giving %d, holds uid %d after a remap (check %v), want %d kept", c.p, c.want, got, check, c.kept)
+			}
+		}
+	}
+
+	e.storeDirectory(t, nil)
+	if err := e.s.Apply(identity.State{Settings: identity.DefaultSettings()}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := e.remap(t, remapOp(t, false, ""))
+	body, failed := step.Failure(err)
+	var p apiv1.Problem
+	if failed {
+		_ = json.Unmarshal(body, &p)
+	}
+	if !failed || p.Status != http.StatusConflict {
+		t.Errorf("a remap under attributes with no directory: %v (problem %+v), want the operation failed 409", err, p)
+	}
+}
+
+// A dry run resumed after a group, as a report cut in the group walk names
+// its last, lists the groups after it and no user. Catches a resumed check
+// that walks the users again from a group's ID.
+func TestRemapIDsCheckAfterGroup(t *testing.T) {
+	st, inst := dirStore(t)
+	e := newSSSDOver(t, st, inst, dom789)
+	var groups []entity.Group
+	for i := range uint32(4) {
+		e.dirUser(t, "u"+strconv.FormatUint(uint64(i), 10), 3000+i, 2000300000+i)
+		groups = append(groups, e.dirGroup(t, "g"+strconv.FormatUint(uint64(i), 10), 4000+i, 2000400000+i))
+	}
+	slices.SortFunc(groups, func(a, b entity.Group) int { return bytes.Compare(a.Principal.ID[:], b.Principal.ID[:]) })
+	e.useSource(t, sssdSource(nil))
+	r := e.mustRemap(t, remapOp(t, true, groups[0].Principal.String()))
+	var got []string
+	for _, w := range r.Rewrites {
+		got = append(got, w.Principal)
+	}
+	var want []string
+	for _, g := range groups[1:] {
+		want = append(want, idOf(g.Principal))
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("a check after %v lists %v, want the groups after it, %v, and no user", groups[0].Principal, got, want)
 	}
 }

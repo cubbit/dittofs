@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cubbit/dittofs/internal/identity"
+	"github.com/cubbit/dittofs/internal/identity/directory"
 	"github.com/cubbit/dittofs/internal/node/api"
 	"github.com/cubbit/dittofs/internal/node/api/auth"
 	pid "github.com/cubbit/dittofs/pkg/identity"
@@ -39,6 +40,9 @@ type remapServed struct {
 	ids *identity.Server
 }
 
+// remapSettings is the identity section the remap tests apply.
+var remapSettings = identity.Settings{IDRange: entity.DefaultIDRange, NetBIOSName: "DITTOFS", IDSource: pid.DefaultIDSource()}
+
 func serveRemap(t *testing.T, role *atomic.Uint32) *remapServed {
 	t.Helper()
 	disk := newOnDisk(t)
@@ -47,7 +51,7 @@ func serveRemap(t *testing.T, role *atomic.Uint32) *remapServed {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ids.Apply(identity.State{Settings: identity.Settings{IDRange: entity.DefaultIDRange, NetBIOSName: "DITTOFS", IDSource: pid.DefaultIDSource()}}); err != nil {
+	if err := ids.Apply(identity.State{Settings: remapSettings}); err != nil {
 		t.Fatal(err)
 	}
 	s := serve(t, func(r *http.Request) (auth.Caller, error) { return as(entity.APIRole(role.Load()), false)(r) },
@@ -92,10 +96,27 @@ func (s *remapServed) started(t *testing.T, what string, r reply) entity.Operati
 	return op
 }
 
-// finish drives op through identity's step to its end, as the runner would,
-// records it succeeded with its result, and returns the report.
+// finish applies the directory record the store holds, as the node's
+// reconcile would, drives op through identity's step to its end, as the
+// runner would, records it succeeded with its result, and returns the
+// report.
 func (s *remapServed) finish(t *testing.T, op entity.Operation) apiv1.RemapIDsReport {
 	t.Helper()
+	rec := directory.Record{Schema: directory.SchemaAD}
+	for st, err := range s.store.Settings(t.Context(), installation) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch st.Key {
+		case "identity.directory.address":
+			_ = json.Unmarshal(st.Value, &rec.Address)
+		case dirRealmKey:
+			_ = json.Unmarshal(st.Value, &rec.Realm)
+		}
+	}
+	if err := s.ids.Apply(identity.State{Settings: remapSettings, Directory: &rec}); err != nil {
+		t.Fatal(err)
+	}
 	for range remapMaxTurns {
 		res, err := s.ids.RemapIDsStep(t.Context(), op)
 		if err != nil {
@@ -120,12 +141,13 @@ func (s *remapServed) finish(t *testing.T, op entity.Operation) apiv1.RemapIDsRe
 }
 
 // RFC 18 §10's "remap-ids", its route half: a viewer and an operator are
-// refused 403; the dry run answers 202 naming its operation, whose result
+// refused 403; a run with no If-Match is refused 428, starting nothing; the dry run answers 202 naming its operation, whose result
 // holds the identity.id_source ETag it read; while only a dry run runs, a put
 // and a delete of identity.id_source and of the directory record are
 // accepted; a run naming an ETag from before a change of identity.id_source
 // is refused 412, and one naming the current ETag answers 202; while it runs,
-// each of those writes is refused 409 operation_running naming it. Catches
+// each of those writes is refused 409 operation_running naming it, the
+// setting left as it was. Catches
 // a non-admin rewriting uids, a run applying settings its dry run did not
 // show, and the source or directory changed under a running remap.
 func TestRemapIDsRoute(t *testing.T) {
@@ -146,6 +168,9 @@ func TestRemapIDsRoute(t *testing.T) {
 		if r := s.do(t, http.MethodPost, remapPath+tc.query, "", "Idempotency-Key", tc.name); r.status != http.StatusBadRequest || r.problem(t).Field != tc.field {
 			t.Errorf("remap-ids with %s: answered %d %s, want 400 naming %s", tc.name, r.status, r.body, tc.field)
 		}
+	}
+	if r := s.do(t, http.MethodPost, remapPath, "", "Idempotency-Key", "blind"); r.status != http.StatusPreconditionRequired || r.problem(t).Code != apiv1.CodePreconditionRequired {
+		t.Errorf("a run with no If-Match: answered %d %s, want 428 precondition_required", r.status, r.body)
 	}
 	if ops := s.operations(t); len(ops) != 0 {
 		t.Fatalf("operations after the refusals: %+v, want none", ops)
@@ -192,7 +217,12 @@ func TestRemapIDsRoute(t *testing.T) {
 					return []string{"If-Match", s.tagOf(t, dirRealmKey), "Idempotency-Key", "d-dir-" + what}
 				}},
 		} {
+			key := strings.TrimPrefix(w.path, "/api/v1/settings/")
+			before := s.tagOf(t, key)
 			r := s.do(t, w.method, w.path, w.body, w.hdr()...)
+			if after := s.tagOf(t, key); want != http.StatusOK && after != before {
+				t.Errorf("%s %s: refused, yet %s's tag moved from %s to %s", w.name, what, key, before, after)
+			}
 			switch {
 			case want == http.StatusOK && r.status != http.StatusOK:
 				t.Errorf("%s %s: answered %d %s, want 200", w.name, what, r.status, r.body)

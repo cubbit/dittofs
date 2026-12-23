@@ -1,10 +1,13 @@
 package identity
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
+	"maps"
 	"net/http"
 	"strconv"
 
@@ -16,6 +19,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/identity"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
+	"github.com/cubbit/dittofs/pkg/settings"
 )
 
 // remapBatch is how many principal records one turn of a remap walks.
@@ -36,19 +40,21 @@ const (
 )
 
 // remapCursor is a remap's durable cursor, recorded as the operation's Step
-// after each turn: what its first turn read (the ID source, its ETag, the
-// id_range and the IDMap record's domain SID and past table), where the walk
-// is (in the group records once Groups is set, past After), and the report
-// so far with the bytes its lists hold and the last principal they name.
+// after each turn: what its first turn read (the ID source, the id_range,
+// the directory record as JSON, and the IDMap record's domain SID and past
+// table, which a turn reads again once a mint has moved them), where the
+// walk is (in the group records once Groups is set, past After), and the
+// report so far with the bytes its lists hold and the last principal they
+// name.
 type remapCursor struct {
 	Started   bool              `json:"started"`
 	Source    identity.IDSource `json:"source"`
-	ETag      string            `json:"etag"`
 	Range     entity.IDRange    `json:"range"`
+	Directory json.RawMessage   `json:"directory,omitempty"`
 	DomainSID string            `json:"domain_sid,omitempty"`
 	Past      map[uint32]uint32 `json:"past,omitempty"`
 	Groups    bool              `json:"groups"`
-	After     entity.Principal  `json:"after"`
+	After     entity.Principal  `json:"after,omitzero"` // zero, which does not marshal, before the walk's first record
 	Walked    int64             `json:"walked"`
 	Size      int               `json:"size"`
 	Listed    string            `json:"listed,omitempty"`
@@ -63,20 +69,13 @@ func remapCursorOf(op entity.Operation) (remapCursor, error) {
 	return c, json.Unmarshal(op.Step, &c)
 }
 
-// remapParams is op's parameters and, for a dry run, the principal it lists
-// after, zero for none.
-func remapParams(op entity.Operation) (apiv1.RemapIDsParams, entity.Principal, error) {
+// remapParams is op's parameters.
+func remapParams(op entity.Operation) (apiv1.RemapIDsParams, error) {
 	var p apiv1.RemapIDsParams
-	if len(op.Params) > 0 {
-		if err := json.Unmarshal(op.Params, &p); err != nil {
-			return p, entity.Principal{}, err
-		}
+	if len(op.Params) == 0 {
+		return p, nil
 	}
-	if p.After == "" {
-		return p, entity.Principal{}, nil
-	}
-	after, err := entity.ParsePrincipal(p.After)
-	return p, after, err
+	return p, json.Unmarshal(op.Params, &p)
 }
 
 func remapProblem(status int, detail string) *apiv1.Problem {
@@ -101,16 +100,28 @@ func remapProblem(status int, detail string) *apiv1.Problem {
 // principal whose stored number names no one. The report, cut at reportCap,
 // is the operation's result.
 //
-// An unreachable directory, or none, fails the operation under attributes;
-// a rerun skips the principals already at their number, since no cursor is
-// kept across runs.
+// An unreachable directory, or none, fails the operation under attributes,
+// its result the report of the principals judged before; a rerun skips the
+// principals already at their number, since no cursor is kept across runs.
+// Under attributes each turn waits, retried, until this node has applied the
+// directory record the run read at its start. A turn whose transaction finds
+// the IDMap record moved since the cursor read it, a mint having raised the
+// past table or replaced the domain SID, ends there, and the next turn
+// judges by the record as it now stands.
+//
+// decision: a run that stops between a rewrite's commit and its turn's
+// cursor, a crash or a lost claim, loses that rewrite from the report: the
+// rerun finds the principal at its number already. The audit records, one
+// per rewrite and each naming the operation, are the complete list.
+// Overturned if the report must stand alone, which would commit the cursor
+// with each rewrite.
 //
 // ponytail: each rewrite raises the principals generation on its own, so
 // every node's caller cache empties once per rewrite while the remap runs.
 // Raise the generation once per batch of rewrites when a remap of 10^5
 // principals shows that miss rate in admission's cost.
 func (s *Server) RemapIDsStep(ctx context.Context, op entity.Operation) (step.StepResult, error) {
-	params, after, err := remapParams(op)
+	params, err := remapParams(op)
 	if err != nil {
 		return step.StepResult{}, remapProblem(http.StatusBadRequest, fmt.Sprintf("the parameters do not decode: %v", err))
 	}
@@ -126,26 +137,54 @@ func (s *Server) RemapIDsStep(ctx context.Context, op entity.Operation) (step.St
 		return step.StepResult{}, errNotApplied
 	}
 	if !c.Started {
-		if err := s.remapStart(ctx, &c); err != nil {
+		after, err := entity.ParsePrincipal(params.After)
+		if params.After != "" && err != nil {
+			return step.StepResult{}, remapProblem(http.StatusBadRequest, fmt.Sprintf("after: %v", err))
+		}
+		etag, err := s.remapStart(ctx, &c)
+		if err != nil {
 			return step.StepResult{}, err
 		}
 		c.After, c.Groups = after, after.Kind == entity.PrincipalGroup
 		if params.Check {
-			c.Report.ETag = c.ETag
+			c.Report.ETag = etag
+		}
+	}
+	if c.Source.Source != identity.SourceSSSD {
+		if applied, _ := json.Marshal(st.Directory); !bytes.Equal(applied, c.Directory) {
+			return step.StepResult{}, errDirectoryNotApplied
 		}
 	}
 	w := remapWalk{s: s, op: op, check: params.Check, c: &c, st: c.judging(st)}
 	done, err := w.turn(ctx)
-	if err != nil {
+	var moved *idMapMoved
+	switch {
+	case errors.As(err, &moved):
+		c.DomainSID, c.Past = moved.m.DomainSID, moved.m.PastTable
+	case err != nil:
+		if _, fails := step.Failure(err); fails {
+			res, _ := json.Marshal(c.Report) // the report holds strings and numbers, which always marshal
+			return step.StepResult{Result: res}, err
+		}
 		return step.StepResult{}, err
+	case done:
+		res, err := json.Marshal(c.Report)
+		return step.StepResult{Done: true, Result: res}, err
 	}
-	if !done {
-		b, err := json.Marshal(c)
-		return step.StepResult{Next: b, More: true}, err
-	}
-	res, err := json.Marshal(c.Report)
-	return step.StepResult{Done: true, Result: res}, err
+	b, err := json.Marshal(c)
+	return step.StepResult{Next: b, More: true}, err
 }
+
+// errDirectoryNotApplied retries a remap's turn under attributes until this
+// node has applied the directory record the run read at its start, so no
+// number is read from a directory the run was not started under.
+var errDirectoryNotApplied = errors.New("identity: the directory record the remap started under is not applied yet")
+
+// idMapMoved ends a remap's turn whose transaction found the IDMap record,
+// m, moved from the one the cursor judges by.
+type idMapMoved struct{ m entity.IDMap }
+
+func (e *idMapMoved) Error() string { return "identity: the IDMap record moved under the remap" }
 
 // RemapIDsProgress is a remap's progress, read from its cursor: the
 // principal records it has walked, out of a total no record keeps.
@@ -160,10 +199,22 @@ func (s *Server) RemapIDsProgress(_ context.Context, op entity.Operation) apiv1.
 
 // remapStart reads, once, what the remap judges by: identity.id_source, the
 // default where no row sets it, with its ETag, "0" for no row; the
-// id_range; and the IDMap record's domain SID and past table.
-func (s *Server) remapStart(ctx context.Context, c *remapCursor) error {
-	return s.deps.ControlPlane.Write(ctx, entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
-		c.Source, c.ETag = identity.DefaultIDSource(), `"0"`
+// id_range; the directory record; and the IDMap record's domain SID and past
+// table. The operation's running row, written before this first turn, keeps
+// the source and the directory record as read for the whole run
+// (remapRunning).
+//
+// decision: with no identity.id_source row the ETag is "0", which a run's
+// If-Match then matches, though no record holds that tag: a setting's
+// generation never repeats and is never 0, so "0" can name only the absent
+// row, and a row put since refuses the run 412. Overturned if a generation
+// can ever be 0.
+func (s *Server) remapStart(ctx context.Context, c *remapCursor) (etag string, err error) {
+	if c.Directory, err = s.storedDirectory(ctx); err != nil {
+		return "", err
+	}
+	return etag, s.deps.ControlPlane.Write(ctx, entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
+		c.Source, etag = identity.DefaultIDSource(), `"0"`
 		row, found, err := tx.Setting(entity.SettingScope{Kind: entity.ScopeInstallation}, identity.IDSourceSetting)
 		if err != nil {
 			return err
@@ -172,7 +223,7 @@ func (s *Server) remapStart(ctx context.Context, c *remapCursor) error {
 			if err := json.Unmarshal(row.Value, &c.Source); err != nil {
 				return fmt.Errorf("%w: read %s: %w", step.ErrStepFailed, identity.IDSourceSetting, err)
 			}
-			c.ETag = `"` + strconv.FormatUint(row.Generation, 10) + `"`
+			etag = `"` + strconv.FormatUint(row.Generation, 10) + `"`
 		}
 		if c.Range, err = storedIDRange(tx); err != nil {
 			return err
@@ -184,6 +235,29 @@ func (s *Server) remapStart(ctx context.Context, c *remapCursor) error {
 		c.DomainSID, c.Past, c.Started = in.IDMap.DomainSID, in.IDMap.PastTable, true
 		return nil
 	})
+}
+
+// storedDirectory is the directory record the installation's settings hold,
+// as JSON, "null" for none, decoded as the node's settings read decodes it.
+func (s *Server) storedDirectory(ctx context.Context) (json.RawMessage, error) {
+	rows := s.deps.ControlPlane.Settings(ctx, entity.SettingScope{Kind: entity.ScopeInstallation})
+	snap, _, err := settings.Read(ctx, settingRows(rows), settings.Table{DirectorySection()}, entity.NodeID{})
+	if err != nil {
+		return nil, err
+	}
+	rec, err := DirectoryOf(snap, entity.NodeID{}) // nil when no row is stored
+	if err != nil {
+		return nil, fmt.Errorf("%w: the directory record does not read: %w", step.ErrStepFailed, err)
+	}
+	return json.Marshal(rec)
+}
+
+// settingRows is the installation's settings as the one full listing
+// settings.Read makes, which always starts from the first.
+type settingRows iter.Seq2[entity.Setting, error]
+
+func (r settingRows) AllSettings(context.Context, entity.SettingKey) iter.Seq2[entity.Setting, error] {
+	return iter.Seq2[entity.Setting, error](r)
 }
 
 // judging is st as the remap judges by: the ID source and id_range c read,
@@ -217,25 +291,7 @@ type record struct {
 func (w *remapWalk) turn(ctx context.Context) (bool, error) {
 	cp := w.s.deps.ControlPlane
 	n := 0
-	walk := func(kind entity.PrincipalKind) (bool, error) {
-		var seq func(func(record, error) bool)
-		if kind == entity.PrincipalGroup {
-			seq = func(yield func(record, error) bool) {
-				for g, err := range cp.GroupRecords(ctx, w.c.After.ID) {
-					if !yield(record{g.Principal, g.IDs}, err) {
-						return
-					}
-				}
-			}
-		} else {
-			seq = func(yield func(record, error) bool) {
-				for u, err := range cp.UserRecords(ctx, w.c.After.ID) {
-					if !yield(record{u.Principal, u.IDs}, err) {
-						return
-					}
-				}
-			}
-		}
+	walk := func(seq iter.Seq2[record, error]) (bool, error) {
 		for r, err := range seq {
 			if err != nil {
 				return false, err
@@ -251,13 +307,24 @@ func (w *remapWalk) turn(ctx context.Context) (bool, error) {
 		return true, nil
 	}
 	if !w.c.Groups {
-		ended, err := walk(entity.PrincipalUser)
+		ended, err := walk(recordsOf(cp.UserRecords(ctx, w.c.After.ID), func(u entity.User) record { return record{u.Principal, u.IDs} }))
 		if err != nil || !ended {
 			return false, err
 		}
 		w.c.Groups, w.c.After = true, entity.Principal{}
 	}
-	return walk(entity.PrincipalGroup)
+	return walk(recordsOf(cp.GroupRecords(ctx, w.c.After.ID), func(g entity.Group) record { return record{g.Principal, g.IDs} }))
+}
+
+// recordsOf is seq's records as the walk reads them.
+func recordsOf[T any](seq iter.Seq2[T, error], of func(T) record) iter.Seq2[record, error] {
+	return func(yield func(record, error) bool) {
+		for v, err := range seq {
+			if !yield(of(v), err) {
+				return
+			}
+		}
+	}
 }
 
 // schemeOf is the scheme p's own number is in: a gid for a group, a uid for
@@ -306,12 +373,12 @@ func (w *remapWalk) judge(ctx context.Context, r record) error {
 	scheme := schemeOf(r.p)
 	cur, numbered := numberOf(r.ids, scheme)
 	if has(r.ids, entity.SchemeDir) && numbered {
-		want, gives, gone, err := w.target(ctx, r)
+		want, gives, skip, err := w.target(ctx, r)
 		switch {
 		case err != nil:
 			return err
-		case gone:
-			e.skipped = &apiv1.RemapSkipped{Principal: r.p.ID.String(), Kind: kind, Number: cur}
+		case skip != "":
+			e.skipped = &apiv1.RemapSkipped{Principal: r.p.ID.String(), Kind: kind, Number: cur, Reason: skip}
 		case gives && want != cur:
 			if err := w.move(ctx, r, scheme, cur, want, &e); err != nil {
 				return err
@@ -322,21 +389,29 @@ func (w *remapWalk) judge(ctx context.Context, r record) error {
 	return nil
 }
 
+// The reasons a remap under attributes skips a directory principal, which
+// keeps its number.
+const (
+	skipGone     = "the entry is gone from the directory"
+	skipNoNumber = "the entry holds no number"
+)
+
 // target is the number r's source gives it, and whether it gives one: under
 // sssd the formula ID of its SID, under attributes its entry's uidNumber or
-// gidNumber, read fresh, gone reporting an entry no longer there. A
-// directory that does not answer, or none, fails the operation.
-func (w *remapWalk) target(ctx context.Context, r record) (want uint32, gives, gone bool, err error) {
+// gidNumber, read fresh, skip naming why it gives none: an entry no longer
+// there, or one holding no number. A directory that does not answer, or
+// none, fails the operation.
+func (w *remapWalk) target(ctx context.Context, r record) (want uint32, gives bool, skip string, err error) {
 	if w.st.sssd() {
 		b, ok := spellingOf(r.ids, entity.SchemeSID)
 		if !ok {
-			return 0, false, false, nil
+			return 0, false, "", nil
 		}
 		n, _, miss := w.st.plan.IDOfSID([]byte(b))
-		return n, miss == idmap.MissNone, false, nil
+		return n, miss == idmap.MissNone, "", nil
 	}
 	if w.st.dir == nil {
-		return 0, false, false, remapProblem(http.StatusConflict, "the source is attributes, and no directory is configured on this node to read the entries' numbers from")
+		return 0, false, "", remapProblem(http.StatusConflict, "the source is attributes, and no directory is configured on this node to read the entries' numbers from")
 	}
 	entryID, _ := spellingOf(r.ids, entity.SchemeDir)
 	// decision: the entry is read from the directory client itself, never
@@ -345,20 +420,20 @@ func (w *remapWalk) target(ctx context.Context, r record) (want uint32, gives, g
 	a, found, err := w.st.dir.client.Lookup(ctx, directory.ByEntryID, []byte(entryID))
 	switch {
 	case err != nil && ctx.Err() != nil:
-		return 0, false, false, ctx.Err() // the turn was stopped, not answered: run it again
+		return 0, false, "", ctx.Err() // the turn was stopped, not answered: run it again
 	case err != nil:
-		return 0, false, false, remapProblem(http.StatusServiceUnavailable, fmt.Sprintf("the directory did not answer for %s: %v", r.p, err))
+		return 0, false, "", remapProblem(http.StatusServiceUnavailable, fmt.Sprintf("the directory did not answer for %s: %v", r.p, err))
 	case !found:
-		return 0, false, true, nil
+		return 0, false, skipGone, nil
 	}
 	num := a.UID
 	if r.p.Kind == entity.PrincipalGroup {
 		num = a.GID
 	}
 	if num == nil {
-		return 0, false, false, nil
+		return 0, false, skipNoNumber, nil
 	}
-	return *num, true, false, nil
+	return *num, true, "", nil
 }
 
 // errNoRewrite ends a remap's transaction that writes nothing, so it
@@ -383,12 +458,27 @@ func (w *remapWalk) move(ctx context.Context, r record, scheme entity.ProtocolSc
 	if err != nil {
 		return err
 	}
+	if w.s.beforeRemapWrite != nil {
+		w.s.beforeRemapWrite(r.p)
+	}
 	var rec entity.AuditRecord
 	err = w.s.deps.ControlPlane.Write(ctx, entity.WriteMeta{Audit: &rec}, func(tx entity.ControlPlaneTx) error {
 		*e = remapEntries{noOne: e.noOne}
+		if w.st.sssd() {
+			in, err := tx.Installation()
+			if err != nil {
+				return err
+			}
+			if in.IDMap.DomainSID != w.c.DomainSID || !maps.Equal(in.IDMap.PastTable, w.c.Past) {
+				return &idMapMoved{in.IDMap}
+			}
+		}
 		ids, gen, live, err := recordIn(tx, r.p)
-		if err != nil || !live {
-			return errors.Join(err, errNoRewrite)
+		if err != nil {
+			return err
+		}
+		if !live {
+			return errNoRewrite
 		}
 		if n, ok := numberOf(ids, scheme); !ok || n != cur {
 			return errNoRewrite // changed since the walk read it: the next run judges it
@@ -396,9 +486,6 @@ func (w *remapWalk) move(ctx context.Context, r record, scheme entity.ProtocolSc
 		h, held, err := tx.Holding(spelled)
 		if err != nil {
 			return err
-		}
-		if w.s.beforeRemapWrite != nil {
-			w.s.beforeRemapWrite(r.p)
 		}
 		switch {
 		case held && h == holder && swap:
@@ -439,9 +526,11 @@ func (w *remapWalk) move(ctx context.Context, r record, scheme entity.ProtocolSc
 }
 
 // swapWith is the principal holding spelled, outside any transaction, and
-// whether it and p form a swap: it is a directory principal other than p,
-// of p's kind, whose source gives it cur, p's own number in scheme. No
-// holder, or a holder whose record is gone, is no swap.
+// whether it and p form a swap: it is a directory principal other than p
+// whose source gives it cur, p's own number in scheme. No holder, or a
+// holder whose record is gone, is no swap. Only a user holds a uid and only
+// a group a gid (the store refuses either on any other kind), so a holder is
+// of p's kind.
 func (w *remapWalk) swapWith(ctx context.Context, spelled entity.ProtocolID, p entity.Principal, scheme entity.ProtocolScheme, cur uint32) (entity.Principal, bool, error) {
 	var h entity.Principal
 	var ids entity.ProtocolIDs
@@ -454,7 +543,7 @@ func (w *remapWalk) swapWith(ctx context.Context, spelled entity.ProtocolID, p e
 		ids, _, _, err = recordIn(tx, h)
 		return err
 	})
-	if err != nil || h == p || h.Kind != p.Kind || !has(ids, entity.SchemeDir) {
+	if err != nil || h == p || !has(ids, entity.SchemeDir) {
 		return h, false, err
 	}
 	want, gives, _, err := w.target(ctx, record{h, ids})
@@ -557,6 +646,14 @@ func (w *remapWalk) add(p entity.Principal, e remapEntries) {
 // read tracked in tx, so neither the source a run applies nor the domain
 // whose SIDs it maps changes under it. A running dry run refuses nothing.
 // An operation whose parameters do not decode is taken for a run.
+//
+// decision: the guard covers identity.id_source and the directory record,
+// the two rows the RFCs name. A domain join or leave, another kind, runs
+// beside a remap, and the run keeps judging by the domain SID it read; a
+// mint that replaces the domain SID or raises the past table is caught at
+// each rewrite (idMapMoved). Overturned if a join or leave during a run is
+// seen to leave principals at numbers of the old domain, which would refuse
+// them here too.
 func remapRunning(tx entity.ControlPlaneTx) error {
 	in, err := tx.Installation()
 	if err != nil {
@@ -566,7 +663,7 @@ func remapRunning(tx entity.ControlPlaneTx) error {
 	if err != nil || !ok {
 		return err
 	}
-	if p, _, err := remapParams(op); err == nil && p.Check {
+	if p, err := remapParams(op); err == nil && p.Check {
 		return nil
 	}
 	return &entity.OperationRunningError{ID: op.ID}

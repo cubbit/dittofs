@@ -54,10 +54,6 @@ type route struct {
 	// desc is the operation's description in the OpenAPI document, "" for
 	// none.
 	desc string
-	// mayMatch marks a POST action that carries If-Match when its caller
-	// holds a tag, compared with the one its writing reads, and none
-	// otherwise.
-	mayMatch bool
 }
 
 // ref is the ID the audit records of the row's record id and sub name it
@@ -128,14 +124,15 @@ type precondition struct{ key, match, create, optional bool }
 // but on a keyless row, which refuses one;
 // a PATCH, a DELETE and a POST action that changes the spec carry If-Match;
 // a PUT carries If-Match or If-None-Match: *, which a record that always
-// exists answers 412; a POST action marked mayMatch may carry If-Match.
+// exists answers 412; a tagged POST action (taggedAction) compares an
+// If-Match it carries, and its pre-write step requires one where it must.
 func (rt *route) precondition() precondition {
 	m := rt.method
 	return precondition{
 		key:      (m == http.MethodPost || m == http.MethodDelete) && !rt.keyless,
 		match:    m == http.MethodPatch || m == http.MethodDelete || m == http.MethodPost && rt.serve.changesSpec,
 		create:   m == http.MethodPut,
-		optional: m == http.MethodPost && rt.mayMatch,
+		optional: m == http.MethodPost && rt.serve.tagged,
 	}
 }
 
@@ -272,21 +269,20 @@ var baseRoutes = []route{
 	{method: http.MethodPost, pattern: "/api/v1/installation", verb: "join-domain", kind: entity.ResourceInstallation, right: auth.Installation, starts: apiv1.OpJoinDomain, keyless: true, serve: action(prepareJoin)},
 	{method: http.MethodPost, pattern: "/api/v1/installation", verb: "rotate-signing-key", kind: entity.ResourceInstallation, right: auth.Installation, starts: apiv1.OpRotateSigningKey, serve: action[none](nil)},
 	{method: http.MethodPost, pattern: "/api/v1/installation", verb: "rotate-machine-password", kind: entity.ResourceInstallation, right: auth.Installation, starts: apiv1.OpRotateMachinePassword, serve: action(prepareRotate)},
-	// decision: a run's If-Match is optional, against conditionOf's rule,
-	// since it names identity.id_source's tag rather than a record the run
-	// changes, and a dry run, on this row too, has no tag to send before it
-	// reads one; a run sent without it applies the source it reads at its
-	// start. A check and a run share the installation as their target, so
-	// a run is refused 409 while a check runs, and the other way round.
-	// Overturned if operators are seen running remaps blind.
+	// decision: a run carries If-Match, the identity.id_source ETag its dry
+	// run reported, and is refused 428 without it (prepareRemap), so a run
+	// applies only the settings a dry run showed; the dry run, on this row
+	// too, carries none, having no tag before it reads one. A check and a
+	// run share the installation as their target, so a run is refused 409
+	// while a check runs, and the other way round.
 	{
 		method: http.MethodPost, pattern: "/api/v1/installation", verb: "remap-ids", kind: entity.ResourceInstallation, right: auth.Installation, starts: apiv1.OpRemapIDs,
-		query: []string{"check", "after"}, mayMatch: true,
+		query: []string{"check", "after"},
 		params: []param{
 			{name: "check", desc: "true, or false the default: true starts the dry run, which writes nothing and reports the identity.id_source ETag it read."},
 			{name: "after", example: "user:7c1e2f3a-0000-4000-8000-000000000001", desc: "A dry run's: the principal, as a cut report's last names it, it lists after."},
 		},
-		desc:  "Rewrites each directory principal's uid or gid to the number the current ID source gives it, allocating none; If-Match, the ETag a dry run reported, refuses the run 412 once identity.id_source has changed since.",
+		desc:  "Rewrites each directory principal's uid or gid to the number the current ID source gives it, allocating none; a run carries If-Match, the ETag a dry run reported, and is refused 428 without it and 412 once identity.id_source has changed since.",
 		serve: taggedAction(idSourceTag, prepareRemap),
 	},
 	{method: http.MethodPost, pattern: "/api/v1/installation", verb: "leave-domain", kind: entity.ResourceInstallation, right: auth.Installation, starts: apiv1.OpLeaveDomain, keyless: true, serve: action(prepareLeave)},

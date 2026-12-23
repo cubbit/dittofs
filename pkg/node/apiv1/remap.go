@@ -18,9 +18,9 @@ type RemapIDsParams struct {
 // report lists; a dry run with After set to it lists on from the next.
 type RemapIDsReport struct {
 	Counts     RemapCounts    `json:"counts"`
-	Rewrites   []RemapRewrite `json:"rewrites"`
-	Held       []RemapHeld    `json:"held"`
-	Swaps      []RemapSwap    `json:"swaps"`
+	Rewrites   []RemapRewrite `json:"rewrites,omitempty"`
+	Held       []RemapHeld    `json:"held,omitempty"`
+	Swaps      []RemapSwap    `json:"swaps,omitempty"`
 	Skipped    []RemapSkipped `json:"skipped,omitempty"`
 	NamesNoOne []RemapNoOne   `json:"names_no_one,omitempty"`
 	ETag       string         `json:"etag,omitempty"`
@@ -70,12 +70,14 @@ type RemapSwap struct {
 	BNumber uint32 `json:"b_number"`
 }
 
-// RemapSkipped is a principal whose directory entry is gone under the
-// attributes source: it keeps Number.
+// RemapSkipped is a directory principal the attributes source gives no
+// number, Reason saying why: its entry is gone, or holds none. It keeps
+// Number.
 type RemapSkipped struct {
 	Principal string `json:"principal"`
 	Kind      string `json:"kind"`
 	Number    uint32 `json:"number"`
+	Reason    string `json:"reason"`
 }
 
 // RemapNoOne is a principal whose stored Number, in Scheme, names no one

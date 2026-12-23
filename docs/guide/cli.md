@@ -1532,9 +1532,11 @@ local numbers inside the sssd span that no SID names. It also prints the
 ETag of the identity.id_source it judged. A report past 64 KiB is cut; it
 names the last principal it lists, and --after with that name lists on.
 
-Without --check the command starts the run. Pass the dry run's ETag with
---etag: the run is refused if identity.id_source changed since. The command
-prints the operation's ID, or, with --wait, follows it to its end.
+Without --check the command starts the run, which takes the dry run's ETag
+with --etag: the run is refused if identity.id_source changed since. The
+command prints the operation's ID, or, with --wait, follows it to its end.
+A check and a run refuse each other while one of them runs. A chain of
+numbers resolves one step per run: run again while the held list shrinks.
 
 ```
 dfsctl installation remap-ids [flags]
@@ -1545,7 +1547,7 @@ Flags:
 ```
       --after string         With --check, list after the principal a cut report names last (kind:id)
       --check[=true|false]   Run a dry run, wait for it and print its report
-      --etag string          The ETag a dry run printed; a run is refused if identity.id_source changed since
+      --etag string          The ETag a dry run printed, which a run requires; it is refused if identity.id_source changed since
       --wait[=true|false]    Follow the operation the command starts to its end
 ```
 

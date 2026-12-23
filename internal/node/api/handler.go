@@ -44,7 +44,10 @@ type request[B any] struct {
 	Body   B
 	Expect uint64
 	Query  url.Values // a write's query, holding only parameters its row takes
-	d      Deps       // the serving server's, which every adapter sets, for a handler and a pre-write step
+	// matched is whether the request carries an If-Match, which a tagged
+	// action's pre-write step may require.
+	matched bool
+	d       Deps // the serving server's, which every adapter sets, for a handler and a pre-write step
 	// own commits fn in a Write of its own, before the write's, audited as
 	// the request arrived with target, change and an applied outcome, for a
 	// pre-write step whose change must commit first; set by the write adapter.
@@ -88,6 +91,7 @@ type adapter struct {
 	words       []param
 	refuses     []error
 	changesSpec bool
+	tagged      bool // an action comparing If-Match when sent (taggedAction)
 	replays     bool
 	raises      bool
 	roleByKind  bool

@@ -264,8 +264,9 @@ func (s *Server) OnDomainSIDAnswer(f func()) { s.sidAnswer = f }
 // as the node hands in its store's.
 func (s *Server) UseControlPlane(cp ControlPlane) { s.deps.ControlPlane = cp }
 
-// BeforeRemapWrite has each remap's rewrite transaction call f with its
-// principal, after it reads the number's holder and before it writes.
+// BeforeRemapWrite has each remap's move call f with its principal after
+// the walk read its record and looked up the number's holder, before the
+// transaction that judges and writes it.
 func (s *Server) BeforeRemapWrite(f func(entity.Principal)) { s.beforeRemapWrite = f }
 
 // DirectoryCached reports whether the applied State's shared directory cache
@@ -273,3 +274,7 @@ func (s *Server) BeforeRemapWrite(f func(entity.Principal)) { s.beforeRemapWrite
 func (s *Server) DirectoryCached(by directory.Key, value []byte) bool {
 	return s.state.Load().dir.get(dirKey{by: by, value: string(value)}) != nil
 }
+
+// ErrDirectoryNotApplied is a remap turn's retry while this node has not
+// applied the directory record the run started under.
+var ErrDirectoryNotApplied = errDirectoryNotApplied

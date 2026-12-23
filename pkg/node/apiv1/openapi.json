@@ -3795,7 +3795,7 @@
     },
     "/api/v1/installation:remap-ids": {
       "post": {
-        "description": "Rewrites each directory principal's uid or gid to the number the current ID source gives it, allocating none; If-Match, the ETag a dry run reported, refuses the run 412 once identity.id_source has changed since.",
+        "description": "Rewrites each directory principal's uid or gid to the number the current ID source gives it, allocating none; a run carries If-Match, the ETag a dry run reported, and is refused 428 without it and 412 once identity.id_source has changed since.",
         "operationId": "installation_remap_ids",
         "parameters": [
           {
@@ -3828,7 +3828,7 @@
             }
           },
           {
-            "description": "The ETag the write expects, when the caller holds one.",
+            "description": "The tag the action is judged against; the operation says which of its requests require it, answering 428 without it.",
             "in": "header",
             "name": "If-Match",
             "schema": {

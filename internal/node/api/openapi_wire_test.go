@@ -243,17 +243,21 @@ func TestOpenAPIListingFiltersAreTaken(t *testing.T) {
 
 // Each header an operation documents as required, left out with every other
 // one it requires sent, is refused 428; and a request carrying every one,
-// and If-None-Match: * where it is documented, is not, so no header the
-// server requires goes undocumented.
+// every optional If-Match it documents, which an action requires only of
+// some of its requests, and If-None-Match: * where it is documented, is not,
+// so no header the server requires goes undocumented.
 func TestOpenAPIRequiredHeadersAreRequired(t *testing.T) {
 	s := serve(t, as(entity.RoleAdmin, false))
 	doc := openAPIDoc(t)
 	n := 0
 	operations(doc, func(method, path string, op map[string]any) {
-		var required []string
+		var required, optional []string
 		for _, p := range params(op) {
-			if p["in"] == "header" && p["required"] == true {
+			switch {
+			case p["in"] == "header" && p["required"] == true:
 				required = append(required, p["name"].(string))
+			case p["in"] == "header" && p["name"] == "If-Match":
+				optional = append(optional, "If-Match", headerValue("If-Match", n))
 			}
 		}
 		all := []string{"If-None-Match", "*"}
@@ -264,6 +268,7 @@ func TestOpenAPIRequiredHeadersAreRequired(t *testing.T) {
 		if !slices.ContainsFunc(params(op), func(p map[string]any) bool { return p["name"] == "If-None-Match" }) {
 			all = all[2:]
 		}
+		all = append(all, optional...)
 		if r := s.do(t, method, filled(path, op), "{}", all...); r.status == http.StatusPreconditionRequired {
 			t.Errorf("%s with every header %s %s documents as required %v: answered 428 %s", r.req, method, path, required, r.body)
 		}

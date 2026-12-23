@@ -52,7 +52,13 @@ func (c controlTx) Holder(id entity.ProtocolID) (entity.User, bool, error) { ret
 // deletion's mark removes its principal's spelling rows, so no marked
 // principal is found.
 func (c controlTx) Holding(id entity.ProtocolID) (entity.Principal, bool, error) {
-	b, ok, err := get(c.tx, protocolKey(id))
+	return holdingIn(c.tx, id)
+}
+
+// holdingIn is the principal whose spelling row for id r reads; false for
+// none.
+func holdingIn(r kv.Reader, id entity.ProtocolID) (entity.Principal, bool, error) {
+	b, ok, err := get(r, protocolKey(id))
 	if err != nil || !ok {
 		return entity.Principal{}, false, err
 	}
@@ -102,12 +108,8 @@ func (c controlTx) HeldIn(scheme entity.ProtocolScheme, lo, hi uint32) iter.Seq2
 // holderIn reads the spelling id's row and the user or machine record it
 // names.
 func holderIn(r kv.Reader, id entity.ProtocolID) (entity.User, bool, error) {
-	b, ok, err := get(r, protocolKey(id))
-	if err != nil || !ok {
-		return entity.User{}, false, err
-	}
-	p, _, err := decodeProtocolRow(id.Scheme, b)
-	if err != nil || p.Kind == entity.PrincipalGroup {
+	p, ok, err := holdingIn(r, id)
+	if err != nil || !ok || p.Kind == entity.PrincipalGroup {
 		return entity.User{}, false, err
 	}
 	return userIn(r, p)

@@ -32,7 +32,9 @@ type StepResult struct {
 	// so the runner runs the next turn without waiting. Leave it unset while
 	// the step waits on something else, such as time passing.
 	More bool
-	// Result, set with Done, is recorded as Operation.Result.
+	// Result, set with Done, is recorded as Operation.Result; set beside an
+	// error that fails the operation, it is recorded too, as what the work
+	// did before it failed.
 	Result json.RawMessage
 	// End, set with Done, writes in the transaction that ends the operation:
 	// both commit or neither does. Its error is sorted as a step's is, and
