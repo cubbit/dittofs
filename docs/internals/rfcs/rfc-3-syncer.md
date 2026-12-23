@@ -1324,7 +1324,10 @@ each direction on its own:
   failed probe, and after a first success while unhealthy, the syncer probes
   again at once rather than waiting an interval, so one spurious result costs a
   round trip, not an interval, and a dead or recovered store is still seen
-  within [§8.5](#8.5%20Performance%20targets)'s bounds;
+  within [§8.5](#8.5%20Performance%20targets)'s bounds. At most two shared
+  probes in a row start this way: after them the next waits an interval, so a
+  store alternating pass and fail is not probed back to back, and such a flap
+  can put a pair's second probe an interval later;
 - a direction also turns unhealthy when every transfer in it over a stated
   window ([§2.10](#2.10%20Two%20settings%2C%20and%20everything%20else%20fixed)) failed with an error that counts toward health ([§1.3](#1.3%20Interface)),
   although its probe passed — a store that answers the probe but refuses puts
@@ -2297,7 +2300,7 @@ recorded in absolute numbers.
 | B3 | a fetch's queue wait while another flow saturates uploads | p99 within one round |
 | B5 | throughput through the syncer on a real store | ≥ 95% of raw calls on the same store at the same pool size; below 90% is a regression |
 | — | peak memory per half | ≤ pool × the per-transfer figure of [§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound), plus 10% |
-| — | a failed store refused | within one probe interval plus the probe's bound when probes fail at once, and plus five bounds when they hang; when the backend ignores cancellation and answers just inside each wait, plus five bounds, seven on a shared key whose first failure was held, or nine behind an own probe; with no probe answered `ErrThrottled` |
+| — | a failed store refused | within one probe interval plus the probe's bound when probes fail at once, and plus at most seven bounds when they hang or answer slowly: one for each probe that can run in turn, an own probe, two shared probes and two checks behind each. When the backend ignores cancellation, plus at most eleven: the own probe, each shared probe and a hung check before the second shared probe can also hold the next one up to a bound. With no probe answered `ErrThrottled`, no store of the key unregistered meanwhile, and no flap just before ([§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work)) |
 | — | a recovered store accepting work | within one probe interval |
 
 B4 is a count, not a speed, and is fully checked in CI.
