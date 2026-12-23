@@ -1,5 +1,5 @@
-// Package smb builds the SMB adapter: SMB's one table, its error table, and
-// the server that serves them on one TCP listener (RFC 20 §2.5, §4.8).
+// Package smb builds the SMB adapter: the server that serves SMB's one table
+// on one TCP listener (RFC 20 §2.5, §4.8).
 package smb
 
 import (
@@ -7,8 +7,8 @@ import (
 	"strings"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/internal/adapter/smb/ops"
 	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
-	"github.com/cubbit/dittofs/internal/adapter/smb/wire"
 	"github.com/cubbit/dittofs/pkg/adapter"
 	"github.com/cubbit/dittofs/pkg/adapter/settings"
 )
@@ -31,18 +31,6 @@ func New(d adapter.Deps, s settings.SMB) (*core.Server, error) {
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("smb: %s required", strings.Join(missing, ", "))
 	}
-	// core's own refusals that reach the table, as RFC 22 §16.5 maps them.
-	errs := core.NewErrorTable(wire.StatusInternalError,
-		core.ErrorRow{Err: core.ErrNotSupported, Status: wire.StatusNotSupported},
-		core.ErrorRow{Err: core.ErrDecode, Status: wire.StatusInvalidParameter},
-		// A CANCEL is answered nothing (MS-SMB2 3.3.5.16).
-		core.ErrorRow{Err: protocol.ErrCancel, NoReply: true},
-	)
-	// decision: SMB's one table, which does not hold, is built here, not in
-	// the ops package RFC 20 §2.5 lays out: it has no row yet, and a package
-	// of none would be empty. Empty, it answers every command
-	// STATUS_NOT_SUPPORTED. It moves to ops with the first command's row.
-	t := core.NewOpTable(errs, false)
-	t.Protocol = "smb"
+	t := ops.Table(&ops.Handlers{VFS: d.VFS})
 	return core.NewServer(d, s, core.Listener{Services: []string{"smb"}, Network: "tcp", Port: s.Port, Protocol: protocol.New(t)})
 }
