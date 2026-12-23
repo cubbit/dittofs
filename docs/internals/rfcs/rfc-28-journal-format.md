@@ -1809,8 +1809,9 @@ the two do the same:
    held. A file whose dropped extent lies at or below a live hold mark is
    listed in `AckResult.HoldFiles` too, so the engine fails that snapshot as
    for an unread `hold`. Every file the step drops an extent of is listed in
-   `AckResult.Dropped` with the extents it dropped, merged by offset, the
-   offloaded ones apart as repairable, so the operation's result
+   `AckResult.Dropped` with the extents it dropped, by offset with touching
+   and overlapping extents merged, the offloaded ones apart as repairable and
+   a byte listed lost never listed repairable too, so the operation's result
    and audit record name each file that lost data
    ([RFC 23 §3.3](rfc-23-control-plane.md#3.3%20Stores%20and%20namespaces)). An
    answer returned with an error lists what dropped before the error. A loss
