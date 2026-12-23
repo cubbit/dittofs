@@ -222,7 +222,7 @@ holds it.
   bytes read, the owner read back), and is named in its R row when nothing crosses (R2, R9, R13,
   R15's release calls). Re-authentication's teardown and the release calls past `Expires` are the
   adapter's alone, run by RFC 22's plan's T5.5 on `memory.New` and its T16.3 through smbtorture's
-  `smb2.session.reauth1` to `reauth6` and `expire2s`, which RFC 22 §18 names; what the real
+  `smb2.session.reauth6` and `expire2s`, which RFC 22 §18 names; what the real
   Kerberos `SignIn` adds, `Expires` from the ticket and the refusal of another principal, is T9.5's. No marker: test
   placement. Prior art: `CLAUDE.md`, "Verifying a change".
 - **D3, the real KDC runs only to capture its ticket, pending the user's answer (§9).** RFC 18
