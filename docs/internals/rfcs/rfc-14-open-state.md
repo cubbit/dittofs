@@ -307,8 +307,9 @@ and the record holds no `Owner`: the first authenticated session setup naming a
 known name finds its record whoever authenticates, and is never refused for its
 principal. A session joins no client while it is null or guest: it registers no
 record and is never one of a record's sessions. A re-authentication keeps a session's kind
-([RFC 18 §3.8](rfc-18-identity.md#3.8%20Re-authentication)), so it never joins one. Its opens
-are offered no caching grant, lease or oplock: the grant budget, the caching fence
+([RFC 18 §3.8](rfc-18-identity.md#3.8%20Re-authentication)), so a null or
+guest session never joins one. Its opens are offered no caching grant, lease or
+oplock: the grant budget, the caching fence
 and a break's routing all hang off a client (§5.3, §5.5), and a guest has none.
 A session of a connection whose `ClientGuid` is all zero never joins a machine's
 record ([RFC 22
