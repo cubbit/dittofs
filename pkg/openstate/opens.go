@@ -178,6 +178,18 @@ type Opens interface {
 	// reclaim is answered with the open, and the grant, the owner still
 	// holds, granting nothing new.
 	Open(ctx context.Context, who Caller, f FileKey, r OpenRequest) (OpenResult, error)
+	// Replay answers a create on share whose create ID names an open the
+	// caller's client holds, of whichever file, as Open answers it: a replay
+	// with that open, Replayed, any other ErrCreateInUse or ErrNotYours. The
+	// result is zero where no open is named, and nothing changes. The service
+	// asks it before it looks up the name or judges the create, both of which
+	// the first run passed. Of r it reads the create ID, the lease key, the
+	// session and the replay mark.
+	//
+	// decision: an owner's sequence is not judged or advanced here, as create
+	// IDs are SMB's, whose owners number no request. Number it as Open does
+	// if a protocol sends both.
+	Replay(ctx context.Context, who Caller, share entity.ShareID, r OpenRequest) (OpenResult, error)
 	// Renamed moves every open of f made through the entry fromName in
 	// fromDir to toName in toDir, as a rename of that entry commits through
 	// any open or none, so a deferred unlink removes the entry's current
@@ -493,7 +505,7 @@ func (t *Table) grantOpen(ctx context.Context, who Caller, f FileKey, r OpenRequ
 	}
 	var res OpenResult
 	err = t.step(f.ID, func(e *entry) (err error) {
-		if done, err := t.sameCreate(e, who, r, &res); done {
+		if done, err := t.sameCreate(e, who, f.Share, r, &res); done {
 			return err
 		}
 		if grace, err = t.admit(who, f.Shard, r.Reclaim); err != nil {
@@ -669,18 +681,39 @@ func (t *Table) reclaimHeld(e *entry, who Caller, r OpenRequest, res *OpenResult
 	return nil
 }
 
-// sameCreate answers, under e's step, a create naming by its create ID an
-// open of who's client on e: a replay of that open, on the session it is
+func (v opens) Replay(_ context.Context, who Caller, share entity.ShareID, r OpenRequest) (OpenResult, error) {
+	t := v.t
+	if r.Durable.Create == ([16]byte{}) {
+		return OpenResult{}, nil
+	}
+	if _, err := t.running(); err != nil {
+		return OpenResult{}, err
+	}
+	if err := t.active(who); err != nil {
+		return OpenResult{}, err
+	}
+	t.idx.Lock()
+	k, ok := t.creates[createKey{who.Client, r.Durable.Create}]
+	f := t.refs[k].file
+	t.idx.Unlock()
+	if !ok {
+		return OpenResult{}, nil
+	}
+	var res OpenResult
+	err := t.step(f, func(e *entry) error {
+		_, err := t.sameCreate(e, who, share, r, &res)
+		return err
+	})
+	return res, err
+}
+
+// sameCreate answers, under e's step, a create on share naming by its create
+// ID an open of who's client: a replay of that open, on the session it is
 // attached to and usable by who, with the open, Replayed, unless it names
 // another lease key than the open's, ErrNotYours; any other, a create
-// that is no replay, one of an open disconnected or one on another session,
-// ErrCreateInUse. done is false when no open is
-// named, and the create is made as any other.
-//
-// decision: a create ID is matched among the opens of the file the create
-// names, not the client's every open, as the table finds opens by file;
-// an ID reused on another file is not refused. Index opens by create ID
-// if a client is seen reusing one across files.
+// that is no replay, one of an open disconnected, or one on another session,
+// another share or another file than e's, ErrCreateInUse. done is false when
+// no open is named, and the create is made as any other.
 //
 // decision: replay eligibility is not kept. MS-SMB2 ends it on an open's
 // first LOCK and the other requests that clear IsReplayEligible, after which
@@ -693,24 +726,25 @@ func (t *Table) reclaimHeld(e *entry, who Caller, r OpenRequest, res *OpenResult
 // pending.CreateDRC behind handlers/replay_store.go, once the adapter moves
 // onto the table; until then that cache is the live one. Delete it with the
 // move.
-func (t *Table) sameCreate(e *entry, who Caller, r OpenRequest, res *OpenResult) (done bool, err error) {
+func (t *Table) sameCreate(e *entry, who Caller, share entity.ShareID, r OpenRequest, res *OpenResult) (done bool, err error) {
 	if r.Durable.Create == ([16]byte{}) {
 		return false, nil
 	}
-	for _, o := range e.opens {
-		if o.Client != who.Client || o.Durable.Create != r.Durable.Create {
-			continue
-		}
-		switch {
-		case !r.Replay || o.parked != 0 || o.Session != r.Session:
-			return true, ErrCreateInUse
-		case !t.mayUse(o, who), r.Lease != (LeaseKey{}) && o.lease != r.Lease && o.asked != r.Lease:
-			return true, ErrNotYours
-		}
-		*res = OpenResult{Open: o.Open, Grant: e.grantOf(o), Replayed: true}
-		return true, nil
+	t.idx.Lock()
+	k, ok := t.creates[createKey{who.Client, r.Durable.Create}]
+	t.idx.Unlock()
+	if !ok {
+		return false, nil
 	}
-	return false, nil
+	o := e.opens[k.token]
+	switch {
+	case o == nil || !r.Replay || o.parked != 0 || o.Session != r.Session || o.share != share:
+		return true, ErrCreateInUse
+	case !t.mayUse(o, who), r.Lease != (LeaseKey{}) && o.lease != r.Lease && o.asked != r.Lease:
+		return true, ErrNotYours
+	}
+	*res = OpenResult{Open: o.Open, Grant: e.grantOf(o), Replayed: true}
+	return true, nil
 }
 
 // takeOver closes, under e's step, the open of e's file another client holds
@@ -997,6 +1031,15 @@ func (t *Table) mintOpen(e *entry, o *open, s ShardID) error {
 		if o.lease != (LeaseKey{}) && u.opens > 0 && u.file != e.file {
 			return ErrInvalid
 		}
+		// decision: of two installed opens stored under one create ID, the
+		// ID names the first installed, and none once that one closes. No
+		// create stores such a pair, as the second is refused here. Index
+		// both if a store is found holding one.
+		ci := createKey{o.Client, o.Durable.Create}
+		_, named := t.creates[ci]
+		if named && o.parked == 0 {
+			return ErrCreateInUse // a create under the ID on another file came first
+		}
 		// A new open's place under its client's cap was taken when it
 		// was judged; an installed open, minted disconnected, is counted
 		// here and never refused: it was granted before the restart.
@@ -1013,6 +1056,9 @@ func (t *Table) mintOpen(e *entry, o *open, s ShardID) error {
 		}
 		if o.ID != 0 {
 			t.byID[o.ID] = refKey{s, ref.Token}
+		}
+		if ci.id != ([16]byte{}) && !named {
+			t.creates[ci] = refKey{s, ref.Token}
 		}
 		if !o.Via.IsZero() {
 			t.via[o.Via]++
@@ -1031,10 +1077,17 @@ func (t *Table) mintOpen(e *entry, o *open, s ShardID) error {
 }
 
 // dropOpen removes o from e, its file's entry, under its step: its
-// reference, its ID, its count under Via and its hold on its lease key.
+// reference, its ID, its create ID, its count under Via and its hold on its lease key.
 func (t *Table) dropOpen(e *entry, o *open) {
 	t.unowe(o)
 	delete(e.opens, o.Ref.Token)
+	// The create ID goes before the reference it names, so a replay that
+	// finds the ID finds the file too.
+	t.idx.Lock()
+	if ci := (createKey{o.Client, o.Durable.Create}); t.creates[ci] == (refKey{o.Ref.Shard, o.Ref.Token}) {
+		delete(t.creates, ci)
+	}
+	t.idx.Unlock()
 	t.release(e, o.Ref)
 	if o.adopted {
 		defer t.unadopt(o.Client)

@@ -85,6 +85,12 @@ type clientKey struct {
 	key    LeaseKey
 }
 
+// createKey is a client's create ID, which names one open of the client.
+type createKey struct {
+	client entity.ClientID
+	id     [16]byte
+}
+
 // keyUse is the file a client's lease key is held on, and the opens holding
 // it there, by principal: a key is held from its first open, granted or not,
 // to its last close, and names one file meanwhile.

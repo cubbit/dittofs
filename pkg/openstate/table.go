@@ -41,6 +41,7 @@ type Table struct {
 	idx       sync.Mutex
 	refs      map[refKey]holder
 	byID      map[entity.OpenID]refKey
+	creates   map[createKey]refKey            // the open each client's create ID names
 	via       map[entity.FileID]int           // the opens made through each directory
 	polls     map[entity.FileID]struct{}      // the files holding a poll waiter, which the timer lapses
 	revoked   map[refKey]revokedRef           // every client's revoked set, until each reference is freed
@@ -243,7 +244,7 @@ func New(d Deps) (*Table, error) {
 		d.Logger = slog.Default()
 	}
 	t := &Table{
-		d: d, refs: map[refKey]holder{}, byID: map[entity.OpenID]refKey{}, via: map[entity.FileID]int{}, polls: map[entity.FileID]struct{}{},
+		d: d, refs: map[refKey]holder{}, byID: map[entity.OpenID]refKey{}, creates: map[createKey]refKey{}, via: map[entity.FileID]int{}, polls: map[entity.FileID]struct{}{},
 		revoked: map[refKey]revokedRef{}, granted: map[entity.ClientID]int{}, keys: map[clientKey]keyUse{}, recalling: map[entity.FileID]struct{}{}, recalled: map[entity.FileID]time.Duration{}, parked: map[entity.FileID]struct{}{}, watched: map[entity.FileID]struct{}{}, ended: map[sessionKey]time.Duration{},
 		adopted: map[entity.ClientID]struct{}{}, held: map[heldKey]int{}, owners: map[ownerKey]int{},
 		seqs: sequence.Book{}, inflight: map[sequence.Owner]struct{}{},

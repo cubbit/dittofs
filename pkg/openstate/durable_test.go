@@ -642,10 +642,10 @@ func TestFailedInstallLeavesNothing(t *testing.T) {
 	fs, st := failingFS(t)
 	f := reopen(t, fs, &fakeClock{})
 	a := f.caller(t, smbMachine("pc-a"))
-	for _, name := range []string{"a", "b"} {
+	for i, name := range []string{"a", "b"} {
 		file, r := f.fileIn(t, name)
 		r.Access = rd
-		f.mustOpen(t, a, file, keep(r, entity.DurabilityPersistent, s1, time.Minute, 1))
+		f.mustOpen(t, a, file, keep(r, entity.DurabilityPersistent, s1, time.Minute, byte(i+1)))
 	}
 	f.Stop()
 	for at := int64(1); ; at++ {

@@ -35,6 +35,7 @@ func (s *seeded) Read(p []byte) (int, error) {
 type indexes struct {
 	refs    map[refKey]holder
 	byID    map[entity.OpenID]refKey
+	creates map[createKey]refKey
 	via     map[entity.FileID]int
 	granted map[entity.ClientID]int
 	keys    map[clientKey]keyUse
@@ -44,7 +45,7 @@ type indexes struct {
 }
 
 func newIndexes() indexes {
-	return indexes{refs: map[refKey]holder{}, byID: map[entity.OpenID]refKey{}, via: map[entity.FileID]int{},
+	return indexes{refs: map[refKey]holder{}, byID: map[entity.OpenID]refKey{}, creates: map[createKey]refKey{}, via: map[entity.FileID]int{},
 		granted: map[entity.ClientID]int{}, keys: map[clientKey]keyUse{}, states: map[entity.FileID]int{},
 		held: map[heldKey]int{}, owners: map[ownerKey]int{}}
 }
@@ -59,6 +60,9 @@ func (t *Table) kept() indexes {
 	}
 	for k, v := range t.byID {
 		x.byID[k] = v
+	}
+	for k, v := range t.creates {
+		x.creates[k] = v
 	}
 	for k, v := range t.via {
 		x.via[k] = v
@@ -90,6 +94,9 @@ func (t *Table) rebuild() indexes {
 			x.refs[k] = holder{StateOpen, e.file, o.Client, o.Principal, o.Ref.Seq, o.sessioned()}
 			if o.ID != 0 {
 				x.byID[o.ID] = k
+			}
+			if o.Durable.Create != ([16]byte{}) {
+				x.creates[createKey{o.Client, o.Durable.Create}] = k
 			}
 			if !o.Via.IsZero() {
 				x.via[o.Via]++
@@ -171,7 +178,7 @@ func (t *Table) check() error {
 	for _, d := range []struct {
 		name       string
 		kept, want any
-	}{{"refs", k.refs, b.refs}, {"byID", k.byID, b.byID}, {"via", k.via, b.via}, {"granted", k.granted, b.granted}, {"keys", k.keys, b.keys}, {"states", k.states, b.states}, {"held", k.held, b.held}, {"owners", k.owners, b.owners}} {
+	}{{"refs", k.refs, b.refs}, {"byID", k.byID, b.byID}, {"creates", k.creates, b.creates}, {"via", k.via, b.via}, {"granted", k.granted, b.granted}, {"keys", k.keys, b.keys}, {"states", k.states, b.states}, {"held", k.held, b.held}, {"owners", k.owners, b.owners}} {
 		if !reflect.DeepEqual(d.kept, d.want) {
 			return fmt.Errorf("the index %s kept, %v, is not the one the entries derive, %v", d.name, d.kept, d.want)
 		}
