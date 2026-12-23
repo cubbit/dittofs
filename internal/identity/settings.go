@@ -429,7 +429,7 @@ func validIDSource(s identity.IDSource) error {
 			return fmt.Errorf("domains: %s is listed twice", d)
 		}
 	}
-	p := s.Params(nil)
+	p := idmap.SourceParams(s, nil)
 	if err := p.Valid(); err != nil {
 		return err
 	}

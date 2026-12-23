@@ -121,7 +121,7 @@ func refuseDirNumber(tx entity.ControlPlaneTx, was, ids entity.ProtocolIDs) erro
 		if err != nil {
 			return err
 		}
-		if formula, ok := formulaID(src.Plan(in.IDMap), ids); ok && formula == *n {
+		if formula, ok := formulaID(idmap.SourcePlan(src, in.IDMap), ids); ok && formula == *n {
 			continue
 		}
 		return &fieldError{field: f.field, detail: fmt.Sprintf("%d is neither the directory principal's formula ID under %s "+

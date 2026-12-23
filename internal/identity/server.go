@@ -373,7 +373,7 @@ func (s *Server) Apply(st State) error {
 	st.idMap, st.plan = entity.IDMap{}, idmap.Plan{}
 	if st.sssd() {
 		st.idMap = s.storedIDMap()
-		st.plan = st.Settings.IDSource.Plan(st.idMap)
+		st.plan = idmap.SourcePlan(st.Settings.IDSource, st.idMap)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

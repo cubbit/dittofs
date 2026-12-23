@@ -60,6 +60,10 @@ func forbidden(dir, imp string) string {
 	case dir == "pkg/identity/identitytest" &&
 		(under(imp, module+server+"/directory") || under(imp, module+server+"/netlogon")):
 		return ""
+	// idmap is the sssd formula's arithmetic, with no state: the API computes
+	// a directory principal's formula ID with it to judge a number edit.
+	case dir == "internal/node/api" && imp == module+server+"/idmap":
+		return ""
 	case under(imp, module+server) && dir != "internal/node" && !under(dir, server):
 		return "only internal/node and identity's own packages import the identity server"
 	case under(imp, ldap) && dir != server+"/directory":

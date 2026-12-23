@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/internal/identity/directory"
+	"github.com/cubbit/dittofs/internal/identity/idmap"
 	"github.com/cubbit/dittofs/pkg/auth/sid"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
@@ -140,7 +141,7 @@ func (s *Server) updateIDMap(change func(*entity.IDMap) bool) {
 	if !change(&st.idMap) {
 		return
 	}
-	st.plan = st.Settings.IDSource.Plan(st.idMap)
+	st.plan = idmap.SourcePlan(st.Settings.IDSource, st.idMap)
 	s.serial++
 	st.Serial = s.serial
 	s.state.Store(&st)
