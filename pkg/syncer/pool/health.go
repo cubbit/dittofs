@@ -51,8 +51,9 @@ const (
 // end as the classifier gave it.
 type event struct {
 	kind   eventKind
-	err    error // the probe's error, or the try's counted cause
-	counts bool  // for transferFailed: whether it counts toward health
+	err    error         // the probe's error, or the try's counted cause
+	counts bool          // for transferFailed: whether it counts toward health
+	start  time.Duration // for a try: when it started
 }
 
 // effect is what a step changed that its caller acts on.
@@ -147,7 +148,11 @@ func (s dirState) ownDue(at time.Duration) effect {
 // unhealthy was dispatched before the turn, since every later one is refused,
 // so it changes nothing: a success then neither re-admits nor resets n, and a
 // transfer in flight at a trip cannot cut a flapping store's backoff short.
-// Only probes re-admit. Withdraw this if a transfer can be dispatched to an
+// A try that started before the last re-admission ends the same way once the
+// direction is healthy again: it was dispatched before the turn, so its
+// success does not reset n and its failure does not turn the store just
+// re-admitted. A try started at the instant of the re-admission counts. Only
+// probes re-admit. Withdraw this if a transfer can be dispatched to an
 // unhealthy direction.
 //
 // decision: a direction that keeps failing is re-tried at most every 15
@@ -190,14 +195,14 @@ func next(s dirState, e event, now time.Duration) (dirState, effect) {
 		return s, s.ownDue(s.turned + s.backoff())
 
 	case transferOK:
-		if !s.unhealthy {
+		if !s.unhealthy && e.start >= s.readmitted {
 			s.n, s.streak = 1, -1
 		}
 
 		return s, effect{}
 
 	case transferFailed:
-		if s.unhealthy || !e.counts {
+		if s.unhealthy || !e.counts || e.start < s.readmitted {
 			return s, effect{}
 		}
 		s.lastXfer = e.err
@@ -339,19 +344,22 @@ func (f *flow) Healthy(d remote.Direction) bool { return f.Health(d) == nil }
 
 // record feeds o, one ended try, to its store's health in its direction
 // (RFC 3 §2.8): a success, or a failure with whether it counts and its cause,
-// never the error itself. A failure that counts also asks the direction's
+// never the error itself, with when the try started. A failure that counts,
+// of a try started since the last re-admission, also asks the direction's
 // group for its shared probe at once.
 func (p *pool) record(o outcome) {
 	i, ok := halfOf(o.dir)
 	if !ok || p.closed.Load() { // Close leaves the health snapshots as they are
 		return
 	}
-	e := event{kind: transferOK}
+	e := event{kind: transferOK, start: o.start}
 	if !o.ok {
-		e = event{kind: transferFailed, err: o.cause, counts: o.counts}
+		e = event{kind: transferFailed, err: o.cause, counts: o.counts, start: o.start}
 	}
-	o.st.step(i, e, p.cfg.Clock.Elapsed())
-	if e.counts {
+	before, _ := o.st.step(i, e, p.cfg.Clock.Elapsed())
+	// A try from before the last re-admission asks nothing; one ending while
+	// the direction is unhealthy still asks, though next ignores it.
+	if e.counts && o.start >= before.readmitted {
 		o.st.groups[i].ask()
 	}
 }

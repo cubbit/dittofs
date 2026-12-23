@@ -44,6 +44,7 @@ type outcomes struct {
 func (o *outcomes) hook(x pool.Outcome) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	x.Start = 0 // the rows compare what each try says, not when it started
 	o.got = append(o.got, x)
 }
 

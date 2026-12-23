@@ -946,7 +946,7 @@ func TestStoreJoiningAnUnhealthyGroup(t *testing.T) {
 		// c being the only healthy member.
 		failHealth(c, remote.DirPut, remote.ErrTransient)
 		if turned := r.turnedAt(t, c, remote.DirPut, 4*interval); turned != 2*interval {
-			t.Fatalf("c turned at %v, want %v: the group's next probe and its pair's second at once", turned, 2*interval)
+			t.Fatalf("c turned at %v, want %v: the group's next round, whose check calls c and gives it both failures", turned, 2*interval)
 		}
 		r.log.noOverlap(t)
 	})

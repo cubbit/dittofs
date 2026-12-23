@@ -30,9 +30,9 @@ func sharedFail(at time.Duration, err error) step {
 	return step{at, event{kind: probeShared, err: err}}
 }
 func ownFail(at time.Duration, err error) step { return step{at, event{kind: probeOwn, err: err}} }
-func xferOK(at time.Duration) step             { return step{at, event{kind: transferOK}} }
+func xferOK(at time.Duration) step             { return step{at, event{kind: transferOK, start: at}} }
 func xferFail(at time.Duration, err error, counts bool) step {
-	return step{at, event{kind: transferFailed, err: err, counts: counts}}
+	return step{at, event{kind: transferFailed, err: err, counts: counts, start: at}}
 }
 
 // replay feeds steps to next from a new state and returns the state and the
@@ -243,6 +243,15 @@ func TestNext(t *testing.T) {
 		{"a success resets n",
 			slices.Concat(healthyN3, []step{xferOK(45 * time.Second)}),
 			healthy(1)},
+		{"a success of a try started before the re-admission leaves n",
+			slices.Concat(healthyN3, []step{{45 * time.Second, event{kind: transferOK, start: 39 * time.Second}}}),
+			healthy(3)},
+		{"a denial of a try started before the re-admission does not turn it",
+			slices.Concat(healthyN3, []step{{45 * time.Second, event{kind: transferFailed, err: accessErr, counts: true, start: 39 * time.Second}}}),
+			healthy(3)},
+		{"a denial of a try started at the re-admission turns it at once while n is above one",
+			slices.Concat(healthyN3, []step{{45 * time.Second, event{kind: transferFailed, err: accessErr, counts: true, start: 40 * time.Second}}}),
+			want{unhealthy: true, byWindow: true, n: 4, cause: accessErr, ef: effect{turnedUnhealthy: true, ownProbeAt: 85 * time.Second}}},
 		{"a success while unhealthy changes nothing",
 			slices.Concat(healthyN3, []step{sharedFail(time.Hour, errProbe1), sharedFail(time.Hour, errProbe1), xferOK(time.Hour + time.Second)}),
 			want{unhealthy: true, n: 3, cause: errProbe1}},

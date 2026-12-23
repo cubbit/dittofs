@@ -18,6 +18,7 @@ import (
 type outcome struct {
 	st     *store
 	dir    remote.Direction
+	start  time.Duration // when the try started, on the pool's clock
 	ok     bool
 	counts bool
 	cause  error
@@ -310,11 +311,11 @@ func (l *loop) run(ctx context.Context) error {
 		// yielded once a rule cut it (see pauseWindow).
 		err := tr.err
 		if err == nil && (l.dir == remote.DirGet || tr.tripped() == nil) {
-			l.hand(outcome{dir: l.dir, ok: true})
+			l.hand(outcome{dir: l.dir, start: tr.start, ok: true})
 			return nil
 		}
 		v, rule := l.verdict(ctx, tr)
-		l.hand(outcome{dir: l.dir, counts: v.counts, cause: v.cause})
+		l.hand(outcome{dir: l.dir, start: tr.start, counts: v.counts, cause: v.cause})
 		if rule != noTrip {
 			err = fmt.Errorf("syncer: %w: store %q: %s of block %x: %s", remote.ErrTransient, l.cl.f.store.name, l.op(), l.name, rule)
 		}

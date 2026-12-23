@@ -101,6 +101,14 @@ func fetches(t *testing.T, m member, name remote.Name, period time.Duration) *tr
 	})
 }
 
+// offBeat is a put period off the whole-second grid that shared probes and
+// most turns fall on: a put lands on the instant of a re-admission only when
+// a backoff plus the gap inside its probe pair is a multiple of 73 s, the
+// least common multiple of 730 ms and a second, which none of 10 s × 2^k to
+// 15 minutes is. A put on that instant counts, and would turn the store again
+// before a poll sees it healthy.
+const offBeat = 730 * time.Millisecond
+
 // denied is a store's refusal of cause c.
 func denied(c remote.Cause) error {
 	return &remote.DeniedError{Cause: c, Code: "Denied" + c.String()}
@@ -226,6 +234,69 @@ func TestCutPutsBackOffOnEachRetrip(t *testing.T) {
 			turned = r.turnedAt(t, b, remote.DirPut, healed+window+2*interval)
 		}
 		r.log.noOverlap(t)
+	})
+}
+
+// Each ended try hands health the instant it started, a retry its own, so
+// health can tell a try dispatched before the last re-admission from one
+// dispatched since (RFC 3 §2.8).
+func TestAnOutcomeCarriesItsTrysStart(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		r := newProbeRig(t, 1)
+		m := r.join(t, "a", "a", syncer.ProbeKey{}, nil)
+		var starts []time.Duration
+		pool.SetOutcomeHook(r.s, pool.UploadHalf, func(o pool.Outcome) { starts = append(starts, o.Start) })
+		defer m.w.Inject(memory.Rule{Op: "put", Count: 1}, memory.Fail(remote.ErrTransient))()
+		r.sleepTo(interval + offBeat)
+		sent := r.clock.Elapsed()
+		p := blockOf(m.suite(t), 0, 1, trafficBlock)
+		if err := m.f.Upload(t.Context(), p.Name, 1, p.Attempt); err != nil {
+			t.Fatalf("Upload = %v, want nil after one retry", err)
+		}
+		if len(starts) != 2 || starts[0] != sent || starts[1] <= sent {
+			t.Errorf("tries started at %v, want two: the first at %v, when the put was sent, and its retry after", starts, sent)
+		}
+	})
+}
+
+// Every put held by the store until its caller's ctx ends, for twice the
+// window, leaves the store put-healthy, each ended try reaching health as an
+// uncounted failure (RFC 3 §2.8).
+func TestCallerCancelLeavesTheStoreHealthy(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		r := newProbeRig(t, 1)
+		m := r.join(t, "a", "a", syncer.ProbeKey{}, nil)
+		var failed, counted atomic.Int64
+		pool.SetOutcomeHook(r.s, pool.UploadHalf, func(o pool.Outcome) {
+			if !o.OK {
+				failed.Add(1)
+			}
+			if o.Counts {
+				counted.Add(1)
+			}
+		})
+		defer m.w.Inject(memory.Rule{Op: "put"}, memory.Hold(memory.End, make(chan struct{})))()
+		se := m.suite(t)
+		tr := every(t, time.Second, func(i int) error {
+			p := blockOf(se, i, 1, trafficBlock)
+			ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+			defer cancel()
+			return m.f.Upload(ctx, p.Name, 1, p.Attempt)
+		})
+		end := r.clock.Elapsed() + 2*window
+		for r.clock.Elapsed() < end {
+			r.sleepTo(r.clock.Elapsed() + time.Second)
+			if !m.f.Healthy(remote.DirPut) {
+				tr.end()
+				t.Fatalf("put unhealthy at %v with every put cancelled by its caller: %v", r.clock.Elapsed(), m.f.Health(remote.DirPut))
+			}
+		}
+		calls, ok := tr.end()
+		if ok != 0 || failed.Load() < int64(window/time.Second) || counted.Load() != 0 {
+			t.Errorf("%d calls, %d succeeded, %d failed outcomes, %d counted; want every call cancelled, each an uncounted failure, a window's %d at least", calls, ok, failed.Load(), counted.Load(), window/time.Second)
+		}
 	})
 }
 
@@ -405,7 +476,7 @@ func TestReadmissionBacksOffUnderADenial(t *testing.T) {
 		pool.SetOutcomeHook(r.s, pool.UploadHalf, func(pool.Outcome) { tries.Add(1) })
 		deny := func() func() { return b.w.Inject(memory.Rule{Op: "put"}, memory.Fail(denied(remote.CauseAccess))) }
 		undo := deny()
-		tr := uploads(t, b, time.Second, nil)
+		tr := uploads(t, b, offBeat, nil)
 		defer func() { tr.end() }()
 
 		defer func() {
@@ -441,7 +512,7 @@ func TestReadmissionBacksOffUnderADenial(t *testing.T) {
 		if _, ok := tr.end(); ok == 0 {
 			t.Fatalf("no put succeeded once the denial was lifted")
 		}
-		tr = uploads(t, b, time.Second, nil)
+		tr = uploads(t, b, offBeat, nil)
 		undo = deny()
 		defer undo()
 		start := r.clock.Elapsed()
@@ -1129,6 +1200,190 @@ func TestACheckStoreTrippedDuringItsCheckConfirmsNothing(t *testing.T) {
 		close(deaf)
 		r.healthyUntil(t, held+bound+4*interval, "c's failed check is about c's own prefix", x)
 		r.turnedAt(t, rep, remote.DirPut, held+bound+4*interval) // x's passing pair singles rep out
+		r.log.noOverlap(t)
+	})
+}
+
+// A store tripped by its window recovers while the sound members, which
+// confirmed an outage, answer every probe throttled: their throttled answers
+// say nothing of the key, so once they span the failure window they lift the
+// pause of own probes, and the store's own probes re-admit it (RFC 3 §2.8).
+func TestThrottledMembersDoNotHoldThePause(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		r := newProbeRig(t, 1)
+		a := r.join(t, "a", "g", sharedKey, nil)
+		c := r.join(t, "c", "g", sharedKey, nil)
+		x := r.join(t, "x", "g", sharedKey, nil)
+		turned := r.tripByWindow(t, x)
+		backoff := 2 * interval // a denial raised n to two
+		undoA := failHealth(a, remote.DirPut, remote.ErrTransient)
+		undoC := failHealth(c, remote.DirPut, remote.ErrTransient)
+		r.turnedAt(t, c, remote.DirPut, r.clock.Elapsed()+2*interval) // c's check confirmed the outage: paused
+		undoA()
+		undoC()
+		if x.f.Healthy(remote.DirPut) {
+			t.Fatalf("x re-admitted by %v, before own probes were paused: the row proves nothing", r.clock.Elapsed())
+		}
+		from := r.clock.Elapsed()
+		failHealth(a, remote.DirPut, remote.ErrThrottled)
+		failHealth(c, remote.DirPut, remote.ErrThrottled)
+		healed := r.healedAt(t, x, remote.DirPut, max(from+window, turned+backoff)+3*interval)
+		if healed < from+window {
+			t.Errorf("x re-admitted at %v, the members throttled from %v: want the pause held until throttled rounds span the window of %v", healed, from, window)
+		}
+		r.log.noOverlap(t)
+	})
+}
+
+// While own probes are paused, a healthy store holding the shared probe
+// fails on its own prefix and the only sound store left to check it answers
+// throttled, so the shared probe is handed back to the holder: such hands
+// over the failure window lift the pause too, and a store tripped by its
+// window that recovered is re-admitted by its own probes (RFC 3 §2.8).
+func TestAHandBackToTheHolderLiftsThePause(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		r := newProbeRig(t, 1)
+		a := r.join(t, "a", "g", sharedKey, nil)
+		c := r.join(t, "c", "g", sharedKey, nil)
+		x := r.join(t, "x", "g", sharedKey, nil)
+		turned := r.tripByWindow(t, x)
+		backoff := 2 * interval // a denial raised n to two
+		failHealth(a, remote.DirPut, remote.ErrTransient)
+		undoC := failHealth(c, remote.DirPut, remote.ErrTransient)
+		r.turnedAt(t, c, remote.DirPut, r.clock.Elapsed()+2*interval) // c's check confirmed the outage: paused
+		// c answers throttled from here on: injected behind its failure, so
+		// no probe of c passes in between and lifts the pause.
+		failHealth(c, remote.DirPut, remote.ErrThrottled)
+		undoC()
+		if x.f.Healthy(remote.DirPut) {
+			t.Fatalf("x re-admitted by %v, before own probes were paused: the row proves nothing", r.clock.Elapsed())
+		}
+		// j, healthy, joins with its own prefix refused; a leaves, c's
+		// throttled probe hands the shared probe on to j, and c, the only
+		// sound store left to check j, hands it back each round.
+		j := r.join(t, "j", "g", sharedKey, nil)
+		failHealth(j, remote.DirPut, denied(remote.CauseQuota))
+		left := r.clock.Elapsed()
+		r.leave(t, a)
+		healed := r.healedAt(t, x, remote.DirPut, max(left+window, turned+backoff)+3*interval)
+		if healed < left+window {
+			t.Errorf("x re-admitted at %v, the only check store throttled from %v: want the pause held until throttled rounds span the window of %v", healed, left, window)
+		}
+		if !j.f.Healthy(remote.DirPut) {
+			t.Errorf("j put unhealthy: %v; want its refusal unconfirmed, every check of it throttled", j.f.Health(remote.DirPut))
+		}
+		r.log.noOverlap(t)
+	})
+}
+
+// While own probes are paused, the rotating check reaches a store tripped by
+// its window that has recovered: its passing pair singles out the called
+// store, refused on its own prefix, and lifts the pause, and the shared probe
+// goes on past the checked store to a sound one, so the checked store's own
+// pair runs in that same round rather than an interval later (RFC 3 §2.8).
+func TestAPassingCheckPairDoesNotDelayTheStoreItChecked(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		r := newProbeRig(t, 1)
+		rep := r.join(t, "rep", "g", sharedKey, nil)
+		b := r.join(t, "b", "g", sharedKey, nil)
+		x := r.join(t, "x", "g", sharedKey, nil)
+		turned := r.tripByWindow(t, x)
+		backoff := 2 * interval // a denial raised n to two
+		// x's first own probe, as its backoff ends, fails, so its next falls
+		// due a backoff later, inside the pause below.
+		undoX := failHealth(x, remote.DirPut, remote.ErrTransient)
+		r.sleepTo(turned + backoff + pollStep)
+		failHealth(rep, remote.DirPut, denied(remote.CauseQuota))
+		failHealth(b, remote.DirPut, remote.ErrTransient)
+		r.turnedAt(t, b, remote.DirPut, r.clock.Elapsed()+2*interval) // b's check confirmed the failure: paused
+		undoX()
+
+		paused := r.clock.Elapsed()
+		healed := r.healedAt(t, x, remote.DirPut, paused+backoff+2*interval)
+		var lastCheck time.Duration
+		for _, e := range r.log.of("x", remote.DirPut) {
+			if e.in > paused && e.in <= healed && r.log.countAt("rep", remote.DirPut, e.in) > 0 {
+				lastCheck = e.in // a check of x, right after a shared probe of rep
+			}
+		}
+		if lastCheck == 0 {
+			t.Fatalf("x not checked between the pause at %v and its re-admission at %v, want the rotation on it", paused, healed)
+		}
+		if healed > lastCheck+pollStep {
+			t.Errorf("x re-admitted at %v, its passing checks at %v, its own probe due by then: want its own pair in that round", healed, lastCheck)
+		}
+		r.log.noOverlap(t)
+	})
+}
+
+// A shared probe slower than the interval, with a healthy store's transfers
+// failing every other put, keeps a request pending at the end of every round:
+// a requested round yields to an own probe already due, so a store tripped by
+// its window that has recovered is still re-admitted by its own probes
+// (RFC 3 §2.8).
+func TestRequestedRoundsDoNotStarveOwnProbes(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		r := newProbeRig(t, 1)
+		const slow = interval + time.Second // each shared probe outlasts the interval
+		rep := r.joinWith(t, "rep", &probed{log: r.log, group: "g", name: "rep", rtt: slow}, sharedKey)
+		x := r.join(t, "x", "g", sharedKey, nil)
+		turned := r.tripByWindow(t, x)
+		backoff := 2 * interval // a denial raised n to two
+		var n atomic.Int64
+		rep.w.Inject(memory.Rule{Op: "put", When: func(memory.Match) bool { return n.Add(1)%2 == 0 }}, memory.Fail(remote.ErrTransient))
+		uploads(t, rep, offBeat, nil)
+		r.healedAt(t, x, remote.DirPut, turned+backoff+2*slow+interval)
+		if !rep.f.Healthy(remote.DirPut) {
+			t.Errorf("rep put unhealthy: %v; want healthy, every other put succeeding", rep.f.Health(remote.DirPut))
+		}
+		r.log.noOverlap(t)
+	})
+}
+
+// A store tripped by its window that holds its group's shared probe, alone
+// on the zero key, takes the shared probe's results as its own evidence and
+// gets no own probe beside them: every probe of it after its turn falls on
+// the shared probe's cadence, though its backoff ends between two (RFC 3
+// §2.8).
+func TestTheCalledStoreGetsNoOwnProbe(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		r := newProbeRig(t, 1)
+		x := r.join(t, "x", "g", syncer.ProbeKey{}, nil)
+		deny := func(j int) {
+			undo := x.w.Inject(memory.Rule{Op: "put", Count: 1}, memory.Fail(denied(remote.CauseAccess)))
+			p := blockOf(x.suite(t), j, 1, trafficBlock)
+			err := x.f.Upload(t.Context(), p.Name, 1, p.Attempt)
+			undo()
+			if !errors.Is(err, remote.ErrDenied) {
+				t.Fatalf("store \"x\": Upload = %v, want its denial", err)
+			}
+		}
+		start := r.clock.Elapsed()
+		deny(0)
+		// A denial a second before the window ends brings the shared probe
+		// forward, so the one that trips x, inside the same interval, does
+		// not: the shared probe's cadence then runs from beat, and x's
+		// backoff, from its turn, ends between two of its probes.
+		beat := start + window - time.Second
+		r.sleepTo(beat)
+		deny(1)
+		r.sleepTo(start + window)
+		deny(2)
+		turned := r.clock.Elapsed()
+		if x.f.Healthy(remote.DirPut) {
+			t.Fatalf("store \"x\" put healthy after its denials spanned the window")
+		}
+		healed := r.healedAt(t, x, remote.DirPut, turned+4*interval)
+		for _, e := range r.log.of("x", remote.DirPut) {
+			if e.in > turned && (e.in-beat)%interval != 0 {
+				t.Errorf("x probed at %v, off the shared probe's cadence of %v from %v, re-admitted at %v: want no own probe of the store the shared probe calls", e.in, interval, beat, healed)
+			}
+		}
 		r.log.noOverlap(t)
 	})
 }

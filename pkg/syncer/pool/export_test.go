@@ -208,9 +208,11 @@ func Credit(s syncer.Syncer, i int, f syncer.Flow, c int) time.Duration {
 }
 
 // Outcome is one ended try as the half hands it to health: its direction,
-// whether it succeeded, whether it counts toward health, and its cause.
+// when it started, whether it succeeded, whether it counts toward health, and
+// its cause.
 type Outcome struct {
 	Dir    remote.Direction
+	Start  time.Duration
 	OK     bool
 	Counts bool
 	Cause  error
@@ -223,7 +225,7 @@ func SetOutcomeHook(s syncer.Syncer, i int, hook func(Outcome)) {
 	health := h.onOutcome
 	h.onOutcome = func(o outcome) {
 		health(o)
-		hook(Outcome{Dir: o.dir, OK: o.ok, Counts: o.counts, Cause: o.cause})
+		hook(Outcome{Dir: o.dir, Start: o.start, OK: o.ok, Counts: o.counts, Cause: o.cause})
 	}
 }
 
