@@ -115,9 +115,10 @@ type RetirerConfig struct {
 	// call; the same concurrency rule as Durable's holds.
 	Undurable func(Retirement)
 	// Failed is called once per retirement attempt that took its claim and
-	// then answered an error without completing, after its claim is released,
-	// so a hand-over that marked its identity classes in flight learns the
-	// flight ended without a retirement. Nil means no call; the same
+	// then answered an error without completing, before its claim is
+	// released, so a hand-over that marked its identity classes in flight
+	// learns the flight ended without a retirement before a waiter woken by
+	// the release can hand the same segment over. Nil means no call; the same
 	// concurrency rule as Durable's holds.
 	Failed func(core.SegmentID)
 	// Log is the executor's logger; nil keeps it silent.
@@ -275,18 +276,20 @@ func (r *Retirer) retire(id core.SegmentID, reason Reason, claim func(core.Segme
 	if err != nil {
 		return Retirement{}, err
 	}
-	if r.cfg.Failed != nil {
-		defer func() {
-			if err != nil {
-				r.cfg.Failed(id)
-			}
-		}()
-	}
-	// The reason must name the state the ledger answered. The claim is
-	// released rather than kept: the segment was not retired, so R57 does
-	// not reach it, and the right reason's retirement may claim again.
-	if st != reasonState(reason) {
+	defer func() {
+		if err == nil {
+			return
+		}
+		if r.cfg.Failed != nil {
+			r.cfg.Failed(id)
+		}
+		// The claim is released rather than kept: the segment was not
+		// retired, so R57 does not reach it, and the right reason's
+		// retirement may claim again.
 		r.cfg.Set.ReleaseAbandoned(id)
+	}()
+	// The reason must name the state the ledger answered.
+	if st != reasonState(reason) {
 		return Retirement{}, ErrWrongReason
 	}
 
@@ -513,7 +516,6 @@ func (r *Retirer) unlink(id core.SegmentID, st State) (Retirement, error) {
 			// The segment stays in the set, accounted, and the claim goes
 			// back so a retry can take it again: it was not retired.
 			r.unlinkF.Add(1)
-			r.cfg.Set.ReleaseAbandoned(id)
 			return ret, fmt.Errorf("segment: retiring %d: unlink %s: %w", uint64(id), name, err)
 		}
 	}
