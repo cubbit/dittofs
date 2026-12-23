@@ -42,7 +42,7 @@ func TestDomainSIDStoredAndRead(t *testing.T) {
 	e.entry(t, "past", 2200000, false, nil)
 	local := e.localUser(t, "local", 2000300000)
 	e.fail(t, sim.Rule{Op: "dial", Key: "*", Action: sim.FaultAction{Err: identitytest.ErrHold}})
-	armed := e.clock.Armed(domainSIDBound)
+	dialed := len(e.f.Dials())
 	e.apply(t, sssdSource(nil), entity.IDRange{})
 	e.apply(t, sssdSource(func(s *pid.IDSource) { s.Helpers = 9 }), entity.IDRange{})
 
@@ -57,7 +57,17 @@ func TestDomainSIDStoredAndRead(t *testing.T) {
 		t.Errorf("a claim of a local user's 2000300000 before the domain SID is read = %v, want %v", got, local.Principal)
 	}
 
-	<-armed // the read's bound is set
+	// The held dial is armed on the client's 5-second query timeout after
+	// the read's own bound of the same length, so the test waits for the
+	// dial itself: advanced past the read's bound alone, the dial would
+	// outlive it and hold the client's one connect for the next read.
+	deadline := time.Now().Add(sidWaitBound)
+	for len(e.f.Dials()) == dialed {
+		if time.Now().After(deadline) {
+			t.Fatal("the domain SID read never dialed the directory")
+		}
+		time.Sleep(time.Millisecond)
+	}
 	e.clock.Advance(domainSIDBound)
 	e.awaitRead(t)
 	if got := e.idMap(t).DomainSID; got != "" {
