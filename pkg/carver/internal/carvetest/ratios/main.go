@@ -1,8 +1,12 @@
 // Command ratios reads go test -bench output and checks RFC 2 §10.5's speed
 // targets at every profile of carvetest.Targets, on medians, against BLAKE3
-// alone in the same function. With -record it checks only that every
-// benchmark ran with no allocation, on arm64. It exits non-zero naming each
-// target missed, benchmark absent or allocation counted.
+// alone in the same function. It holds them on the reference box only: it
+// first reads the meta.txt that test/carver/bench.sh writes beside FILE, and
+// refuses a run whose record is missing, unreadable, or names another CPU or
+// other SIMD extensions, before reading a ratio. With -record it checks only
+// that every benchmark ran with no allocation, on arm64, and reads no
+// meta.txt. It exits non-zero naming each target missed, benchmark absent,
+// allocation counted or way the box is refused.
 //
 //	go run ./pkg/carver/internal/carvetest/ratios [-record] FILE
 package main
@@ -13,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,6 +44,26 @@ const (
 	k3OverK2     = 0.74 // Zeros' and Period64's rate over Random's, in BenchmarkCut
 )
 
+// The reference box of RFC 2 §10.5, which the targets above are settled on,
+// named by the two lines of bench.sh's meta.txt that move a ratio: the CPU,
+// and the SIMD extensions lukechampine.com/blake3/guts picks its path from.
+// RFC 2 §10.5 quotes both lines, and a test holds the RFC to these values, so
+// a new reference box changes the record and the RFC together.
+//
+// decision: the extensions are compared as bench.sh lists them, not reduced to
+// the path guts takes, so the checker keeps no copy of guts' dispatch; a box
+// that differs only in an extension guts would not use is refused too. The
+// toolchain and the blake3 version are not compared, since RFC 2 §10.4
+// repeats the planted run when either changes. Compare them too if a new
+// toolchain or blake3 version ever moves a ratio by more than its headroom.
+const (
+	referenceCPU  = "AMD Ryzen 7 PRO 8700GE w/ Radeon 780M Graphics"
+	referenceSIMD = "avx512f avx512vl avx2 sse4_1 ssse3"
+)
+
+// metaFile is bench.sh's record of the box, beside the run's figures.
+const metaFile = "meta.txt"
+
 func main() {
 	record := flag.Bool("record", false, "check presence, allocations and goarch: arm64 only, no ratio")
 	flag.Parse()
@@ -59,13 +84,48 @@ func main() {
 		os.Exit(2)
 	}
 
-	failed := check(m, goarch, carvetest.Targets[:], *record)
+	var failed []string
+	if !*record {
+		failed = box(filepath.Join(filepath.Dir(flag.Arg(0)), metaFile))
+	}
+	if len(failed) == 0 {
+		failed = check(m, goarch, carvetest.Targets[:], *record)
+	}
 	for _, line := range failed {
 		fmt.Println(line)
 	}
 	if len(failed) > 0 {
 		os.Exit(1)
 	}
+}
+
+// box returns one line per way the record at path fails to name the reference
+// box: a record it cannot read, or a cpu or simd line absent or different. A
+// line's value is what follows its first colon, trimmed; a key that repeats
+// counts at its first line.
+func box(path string) []string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return []string{fmt.Sprintf("no record of the run's box: %v", err)}
+	}
+	fields := map[string]string{}
+	for _, line := range strings.Split(string(b), "\n") {
+		k, v, ok := strings.Cut(line, ":")
+		if _, seen := fields[k]; ok && !seen {
+			fields[k] = strings.TrimSpace(v)
+		}
+	}
+
+	var failed []string
+	for _, f := range []struct{ key, want string }{{"cpu", referenceCPU}, {"simd", referenceSIMD}} {
+		switch got, ok := fields[f.key]; {
+		case !ok:
+			failed = append(failed, fmt.Sprintf("not the reference box: %s has no %s line, want %q", path, f.key, f.want))
+		case got != f.want:
+			failed = append(failed, fmt.Sprintf("not the reference box: the run's %s is %q, want %q", f.key, got, f.want))
+		}
+	}
+	return failed
 }
 
 // medians reads go test -bench output: each benchmark's median per unit, keyed

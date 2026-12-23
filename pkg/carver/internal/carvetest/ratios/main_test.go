@@ -30,13 +30,14 @@ type sample struct {
 
 // bench writes ten passes of go test -bench output as bench.sh appends them,
 // each pass two packages with their headers, every sub-benchmark of base at
-// every Target; edit changes a line's figures, or drops it by returning false.
-func bench(goarch string, edit func(pass int, name string, s *sample) bool) string {
+// every Target of ts; edit changes a line's figures, or drops it by returning
+// false.
+func bench(goarch string, ts []int, edit func(pass int, name string, s *sample) bool) string {
 	var b strings.Builder
 	for pass := range 10 {
 		for _, fn := range []string{"BenchmarkNextBoundary", "BenchmarkCut"} {
 			fmt.Fprintf(&b, "goos: linux\ngoarch: %s\npkg: example/%s\ncpu: some CPU\n", goarch, fn)
-			for _, t := range targets {
+			for _, t := range ts {
 				for _, kind := range []string{"Search", "Random", "BLAKE3", "Zeros", "Period64"} {
 					pattern := fn + "/%d/" + kind
 					rate, ok := base[pattern]
@@ -212,7 +213,7 @@ func TestCheck(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			m, goarch, err := medians(strings.NewReader(bench(tc.goarch, tc.edit)))
+			m, goarch, err := medians(strings.NewReader(bench(tc.goarch, targets, tc.edit)))
 			if err != nil {
 				t.Fatalf("medians: %v", err)
 			}

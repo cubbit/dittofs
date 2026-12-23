@@ -1,0 +1,8 @@
+commit: cbb20759acad4a2ec25ee8664fee3a59a1c26fc0
+go version go1.26.10 linux/amd64
+Linux 7.0.0-48-generic x86_64
+MemTotal:       64926800 kB
+cpu: AMD Ryzen 7 PRO 8700GE w/ Radeon 780M Graphics
+GOMAXPROCS: 1 (go test -cpu=1)
+simd: avx512f avx512vl avx2 sse4_1 ssse3
+lukechampine.com/blake3 v1.5.3

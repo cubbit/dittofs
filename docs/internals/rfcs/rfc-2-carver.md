@@ -1502,6 +1502,21 @@ nights' own medians.
 | 2048 KiB | 1835 | 5063 | 1261 | 5025 | 1090 | 1090 | 0.359 to 0.364 | 0.250 to 0.264 | 0.862 to 0.871 |
 | 4096 KiB | 1859 | 5057 | 1272 | 5025 | 1059 | 1061 | 0.365 to 0.370 | 0.251 to 0.266 | 0.831 to 0.837 |
 
+**The reference box, as the check holds it.** The ratio checker holds K1 to K3 on that box
+alone. It reads the `meta.txt` that `test/carver/bench.sh` writes beside the run's figures, and
+refuses the run, before any ratio, unless the record names the box by these two lines: its CPU,
+and the SIMD extensions `lukechampine.com/blake3` picks its assembly from.
+
+```text
+cpu: AMD Ryzen 7 PRO 8700GE w/ Radeon 780M Graphics
+simd: avx512f avx512vl avx2 sse4_1 ssse3
+```
+
+A run with no readable `meta.txt` is refused too. The toolchain and the `blake3` version are not
+held: a new one repeats [§10.4](#10.4%20What%20CI%20checks%20instead%20of%20timing)'s planted run
+instead. A new reference box changes these two lines and the checker's together; the checker's
+tests fail while they differ.
+
 **K4 and K5 over the pinned corpus.** The K4 and K5 corpus rows above are settled by this run of
 `test/carver/bench.sh corpus` at commit `b8ec78f85`, under go1.27.4 on darwin/arm64 (an Apple
 M1 Max) and `lukechampine.com/blake3` v1.5.3. Two earlier runs of the same counting before that
