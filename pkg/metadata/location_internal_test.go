@@ -313,10 +313,10 @@ func testCoveringLocationCost(t *testing.T, open contentFixOpener) {
 	f := open(t, countingWrap(&c))
 	const (
 		nRefs    = 10_000
-		nChunks  = 64 // each ref names the next chunk, so no two adjacent refs merge
-		unit     = 64 // each ref's length
-		chunkLen = 16 << 10
-		extent   = 4 // refs the lookup reads
+		nChunks  = 8         // each ref names the next chunk, so no two adjacent refs merge; one commit of 8 new refs fits every backend's K
+		unit     = 64        // each ref's length
+		chunkLen = 128 << 10 // holds the ref of the largest Skip, nRefs/nChunks units in
+		extent   = 4         // refs the lookup reads
 		at       = nRefs / 2
 	)
 	file := f.file(nRefs*unit + mib)
