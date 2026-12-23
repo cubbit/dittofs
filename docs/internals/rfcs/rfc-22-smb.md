@@ -2475,7 +2475,7 @@ link).
   `STATUS_NOT_A_REPARSE_POINT`, and with an output buffer smaller than the
   reparse header `STATUS_BUFFER_TOO_SMALL` (MS-FSA 2.1.5.10.14). A buffer that
   holds the header and not the whole reply gets what fits,
-  `STATUS_BUFFER_OVERFLOW` (MS-SMB2 3.3.5.15).
+  `STATUS_BUFFER_OVERFLOW` (MS-FSCC 2.3.28; MS-SMB2 3.3.5.15).
 
 ## 13. Rename and delete with open handles
 
@@ -2862,6 +2862,14 @@ onto them and onto the file's type:
   ([RFC 7 §8.2](rfc-7-namespace-metadata.md#8.2%20A%20delete%20on%20close%20is%20an%20ordinary%20unlink%2C%20later)). The same mark refuses NFS requests too, as an access
   error ([RFC 21 §11.3](rfc-21-nfs.md#11.3%20Namespace)).
 
+> decision: `DeletePending` is the file's, where MS-FSA 2.1.5.12.27 reports the
+> mark of the link, or of the named stream, the open came through. RFC 14 §9.4
+> holds one mark for the file and refuses every new open of it, through any of
+> its names, so the query reports what a `CREATE` of that name would meet. The
+> cost: an open made through a second hard link reports 1 though its own name
+> stays after the last close, and an open of a stream reports the file's mark.
+> Report it per link once the mark itself is held per link.
+
 ### 16.4 Open state
 
 Open state takes only neutral requests and returns neutral results and errors
@@ -2962,7 +2970,7 @@ a freeze is held for the freeze's bound, not as capacity, and so never ends
 
 | Service error | SMB answer |
 | --- | --- |
-| `ErrNotFound` | `STATUS_OBJECT_NAME_NOT_FOUND` for the last component of a path, `STATUS_OBJECT_PATH_NOT_FOUND` for an earlier one; `STATUS_NO_SUCH_FILE` for a directory query that finds nothing (§12.2) |
+| `ErrNotFound` | `STATUS_OBJECT_NAME_NOT_FOUND` for the last component of a path, `STATUS_OBJECT_PATH_NOT_FOUND` for an earlier one; for a directory query that finds nothing, `STATUS_NO_SUCH_FILE` on the open's first query and `STATUS_NO_MORE_FILES` on a later one (§12.2) |
 | `ErrExist` | `STATUS_OBJECT_NAME_COLLISION` |
 | `ErrNotEmpty` | `STATUS_DIRECTORY_NOT_EMPTY` |
 | `ErrNotDir`, `ErrIsDir` | `STATUS_NOT_A_DIRECTORY`, `STATUS_FILE_IS_A_DIRECTORY` |

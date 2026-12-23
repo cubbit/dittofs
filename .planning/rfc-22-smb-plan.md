@@ -1482,13 +1482,14 @@ settled keeps its number, with what settled it.
    same on every node and across restarts. T3.2 carries it. Epic 3.
 6. **Answers that turn on more than the error, operation and version** (RFC 20 §4.5's table key;
    RFC 22 §6.2, §13, §16.5). `ErrNotFound` as `STATUS_OBJECT_PATH_NOT_FOUND` for an earlier
-   component when `CREATE` resolves its path by `Lookup`; `NoRecall` and `ErrInvalid` answered
+   component when `CREATE` resolves its path by `Lookup`, and as `STATUS_NO_SUCH_FILE` or
+   `STATUS_NO_MORE_FILES` by whether a directory query is the open's first (§12.2); `NoRecall` and `ErrInvalid` answered
    differently for a lease's and an oplock's acknowledgement, which share one command code;
    `ErrInvalid` as `STATUS_OBJECT_NAME_INVALID` for a name, `STATUS_NOT_SUPPORTED` for a rename or
    disposition through a named stream's open (amendment A6) and `STATUS_INVALID_PARAMETER`
    otherwise; `ErrShareViolation` as `STATUS_ACCESS_DENIED` only for a directory with an open
-   child. The adapter can tell each case from the request it decoded, and the stream's from the
-   path the open's `CREATE` named, but an RFC 20 §4.5 row sees only the error, the operation and
+   child. The adapter can tell each case from the request it decoded, the stream's from the
+   path the open's `CREATE` named, and the query's from the pattern the open keeps, but an RFC 20 §4.5 row sees only the error, the operation and
    the version, and §4.5 sends an answer that turns on more to two kinds the service tells apart,
    while the service refuses a stream's rename or disposition with a bare `ErrInvalid`. The
    finding is §4.5's key. It is a precondition of T8.4's and T8.5's answer for a stream. Epics 3,
