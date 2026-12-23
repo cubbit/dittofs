@@ -286,7 +286,7 @@ func TestCollisionsVectors(t *testing.T) {
 				t.Errorf("Unlisted() = %v, want %v", pl.Unlisted(), v.unlisted)
 			}
 			id, miss := pl.ID(v.dir, v.rid)
-			got := pl.Collisions()
+			_, got := pl.Collisions(-1)
 			if v.want != 0 {
 				if miss != MissNone || id != v.want {
 					t.Errorf("ID(%s, %d) = %d, %v; want %d, MissNone", v.dir, v.rid, id, miss, v.want)
@@ -348,18 +348,6 @@ func TestPrimaryExemption(t *testing.T) {
 				t.Errorf("secondary ID(%s, %d) miss = %v, want MissCollision", d540, rid801000, miss)
 			}
 		})
-	}
-}
-
-func TestCollisionsCopiesHolders(t *testing.T) {
-	pl := NewPlan(Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d74, d81}}, d81)
-	first := pl.Collisions()
-	if len(first) == 0 || len(first[0].Shared) == 0 || len(first[0].Shared[0].Holders) == 0 {
-		t.Fatalf("Collisions() = %+v, want %s with holder %s", first, d81, d74)
-	}
-	first[0].Shared[0].Holders[0] = "changed"
-	if got := pl.Collisions()[0].Shared[0].Holders[0]; got != d74 {
-		t.Errorf("Collisions() holder after a caller's write = %q, want %q", got, d74)
 	}
 }
 
@@ -683,5 +671,37 @@ func TestPastTableKeys(t *testing.T) {
 		if _, miss := NewPlan(p, d515).ID(d515, rid1000042); miss != tc.want {
 			t.Errorf("%s: ID(%s, %d) miss = %v, want %v", tc.name, d515, rid1000042, miss, tc.want)
 		}
+	}
+}
+
+// The bounds on a plan at the most helpers Valid accepts, where the
+// directory's keys fill the default ring and all sit in one cluster.
+const (
+	planBuildBytesMax = 128 << 20 // a linear build takes about 46 MiB; one list per key took 23 GiB
+	namedCollisions   = 16
+	collisionsAllocs  = 1 // the returned slice alone
+)
+
+// NewPlan at maxHelpers builds each cluster's shared slices once, not once
+// per key in it, and Collisions hands back the count and the first n without
+// copying those lists. Catches a build quadratic in the cluster's keys, which
+// at maxHelpers takes tens of GiB under the identity lock, and a status read
+// that copies them again.
+func TestPlanCostAtMaxHelpers(t *testing.T) {
+	p := Params{Range: defaultRange, Helpers: maxHelpers, Domains: []string{d74, d81}}
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	pl := NewPlan(p, d81)
+	runtime.ReadMemStats(&after)
+	if got := after.TotalAlloc - before.TotalAlloc; got > planBuildBytesMax {
+		t.Errorf("NewPlan at helpers %d allocated %d MiB, want at most %d MiB", maxHelpers, got>>20, planBuildBytesMax>>20)
+	}
+	total, first := pl.Collisions(namedCollisions)
+	if total != maxHelpers+1 || len(first) != namedCollisions {
+		t.Errorf("Collisions(%d) = %d keys, %d named; want %d, %d", namedCollisions, total, len(first), maxHelpers+1, namedCollisions)
+	}
+	if got := testing.AllocsPerRun(10, func() { pl.Collisions(namedCollisions) }); got > collisionsAllocs {
+		t.Errorf("Collisions(%d) at helpers %d = %v allocations, want at most %d", namedCollisions, maxHelpers, got, collisionsAllocs)
 	}
 }
