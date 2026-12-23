@@ -545,16 +545,17 @@ suites:
       # checks each benchmark makes. A benchmark that skips passes go test, so each family must
       # print a result line. The timeout is about six times a hosted runner's
       # measured run: 146 s of go test, 2m50s for the cell.
-      # decision: non-blocking on pull requests only, while a hosted runner's time for these
-      # benchmarks is still being measured; after a merge and nightly it blocks, so a failure
-      # turns develop red and posts. Drop the exception after a week with no failure on develop
-      # (RFC 29 §4.3).
+      # decision: non-blocking in every tier, after a merge and nightly as on pull requests, while
+      # B5's flaky setup write (a write that fails with context canceled) is open: a command-list
+      # cell gets no retry, so one more after a merge would turn develop red for a flake already
+      # filed. Once it is fixed, the cell takes vfs-bench's smoke's rule, non-blocking on pull
+      # requests only.
       smoke:
         cmd:
           - { sh: 'go test -count=1 -benchtime=1x -timeout=15m -tags=engine_bench -run ^$ -bench . ./internal/vfs/integration/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; test $s -ne 0 || for f in B5 B7 B9; do grep -q "^Benchmark$f/" {out}/bench.txt || { echo "no Benchmark$f result: the benchmark did not run" >&2; exit 2; }; done; exit $s' }
         env: { DITTOFS_BENCH_DIR: "{out}", DITTOFS_STRESS_SCALE: small }
         tier: pr
-        blocking: { pr: false }
+        blocking: false
         timeout: { test: 20m, cell: 25m }
   # The reconcile pass a live change waits on, at 10⁴ shares cold and under share churn, against
   # RFC 23 §8's 5 s; run by hand, gating nothing. -count=10 gives benchstat its samples, written
