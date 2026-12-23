@@ -106,7 +106,7 @@ The rules are [the plan's general rules for each epic](rfc-22-smb-plan.md#15-gen
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R9 | Each SMB connection has its own `Exchanges`, keyed by session ID; a leg on another connection finds none | invariant | RFC 20 §4.4 | T4.1 |
-| R10 | At most 64 exchanges in setup on a connection; an unfinished re-authentication or binding is outside the count, at most one a session; what each waiting one keeps is charged to the connection-state pool, and one the pool refuses is not held | bound | RFC 22 §4.1; RFC 24 §4.4 | T4.1 |
+| R10 | At most 64 exchanges in setup on a connection; an unfinished re-authentication or binding is outside the count, at most one a session on each connection; what each waiting one keeps is charged to the connection-state pool, and one the pool refuses is not held | bound | RFC 22 §4.1; RFC 24 §4.4 | T4.1 |
 | R11 | An exchange whose next leg has not arrived within 60 s is removed, and so are all on a closed connection; a later leg finds none | bound | RFC 22 §4.1 | T4.1 |
 
 **NTLM**
@@ -201,13 +201,13 @@ test/integration/ad-dc/  T4.2  tests moved off Server.ComputerName
 
 - **Track:** B. **Depends on:** none.
 - **Covers:** R1, R9, R10, R11, R27.
-- **Deliverables:** a constructor beside `NewExchanges()` taking the count, the wait, a clock and
+- **Deliverables:** a constructor beside `NewExchanges()` taking the count, the wait and
   the connection-state pool's budget; `Step` holding a
   mechanism that is not done under its `Key` and charging what it keeps, a number the mechanism
   reports after each leg; `Drop(Key)`; `Close()`;
   `ErrTooManyExchanges`, for a full count or a refused charge,
   apart from the logon failure so the caller can answer insufficient resources; a way to step
-  an exchange for an established session outside the count, at most one for a session. NFS's
+  an exchange for an established session outside the count, at most one for a session on a connection. NFS's
   one-leg use is unchanged.
 - **Acceptance criteria:**
   - A second leg continues the same mechanism; any mechanism error removes it.
@@ -216,16 +216,17 @@ test/integration/ad-dc/  T4.2  tests moved off Server.ComputerName
   - An exchange is not timed out while one of its legs runs, and its place is freed once.
 - **Tests:** a fake two-leg mechanism: the 65th new exchange is refused and a finished one frees
   its place (catches a count that never falls); a second leg at 59 s passes and at 61 s finds
-  none, on an injected clock (catches the wrong bound or one measured from the first leg);
+  none, on the host clock in a `testing/synctest` bubble (catches the wrong bound or one measured from the first leg);
   a re-authentication and a binding step while 64 are
-  held, and a second one for the same session is refused (catches them counted or unbounded);
+  held, and a second step under the same key continues that exchange and holds no second one
+  (catches them counted or unbounded);
   one of those left past 60 s is gone, its next leg finds none and another one can start (catches
   an exchange outside the count that is never timed out);
   a second leg sent to another connection's `Exchanges` under the same key finds none (catches a
   table shared between connections); concurrent legs on one key under `-race` (catches an
   unguarded context); NFS's existing sign-ins, run concurrently (catches
   them contending for the empty key); the leak check after `Close` (catches a timer left
-  running); a mechanism held inside a leg while the injected clock passes 60 s, under `-race`:
+  running); a mechanism held inside a leg while the bubble's clock passes 60 s, under `-race`:
   the leg finishes and the count is right (catches a context returned for a removed exchange, or
   a place freed twice); a budget too small for one exchange refuses its first leg and holds
   nothing, and after a finished, a timed-out and a closed exchange the budget holds no byte
@@ -385,15 +386,8 @@ A suggestion only: one pull request per subtask works as well.
 - **An anonymous session's key.** RFC 22 §4.1 and RFC 18 §3.6 give it none; clients and
   smbtorture's anonymous encryption tests derive one from NTLM's all-zero base key. This epic
   follows the RFCs.
-- **Pending text.** `ServerNames`, the `CHALLENGE`'s table, bare NTLMSSP, the `mechListMIC`
-  rules, the guest classification, one `Exchanges` per connection and its pool charge, a sign-in
-  step's transport and an empty `APRep` are cited here as #8665 writes them: R7 to R11, R16 to
-  R25, R27 to R30, D1 and D3. This document merges after #8665, with each of those read again
-  against the merged text.
-- **The proof on a context.** RFC 20 §4.4's sketch of `Context` has no field for the proof or for
-  guest. T4.2 and T4.5 add them, and the sketch gains them by a pull request to the RFC.
-  `Mechanism` has no way to report what it keeps either; T4.1 adds it, and the sketch gains it in
-  the same pull request.
+- **What a mechanism keeps.** `Mechanism` (RFC 20 §4.4) has no way to report what it keeps. T4.1
+  adds it, and the sketch gains it by a pull request to the RFC.
 - **The test initiators' subtask.** The plan's T4.6 is not a subtask here: the NTLM initiator is
   T4.2's and the SPNEGO one T4.4's. The Kerberos one is already on `develop`.
 - **Logon events for a sign-in with no `SignIn`.** A null or guest sign-in and the one refusal

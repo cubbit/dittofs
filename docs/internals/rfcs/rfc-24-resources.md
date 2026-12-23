@@ -1291,7 +1291,7 @@ from here. The inventory, from the socket down:
 | listen backlog | the system's maximum | [RFC 20 §6.7](rfc-20-adapters.md#6.7%20TCP) | the kernel refuses |
 | connections | `connection_limit`, a quarter per address | §4.4 | closed at accept |
 | RPCSEC_GSS contexts | 10,000 per node, each charged to the connection-state pool, at an upper bound trimmed to the lesser of the bound and its size once built (§2.5) | [RFC 21 §10](rfc-21-nfs.md#10.%20RPCSEC_GSS) | the same principal's least recently used context is evicted, else the least recently used overall; an `INIT` the pool refuses is `MSG_DENIED` `AUTH_ERROR` `AUTH_REJECTEDCRED` |
-| SMB sessions in setup | 64 a connection, outside them one re-authentication or binding a session, each 60 s between legs and charged to the connection-state pool (§4.4) | [RFC 22 §4.1](rfc-22-smb.md#4.1%20Signing%20in) | a first `SESSION_SETUP` past 64, or a sign-in the pool refuses, is `STATUS_INSUFFICIENT_RESOURCES` |
+| SMB sessions in setup | 64 a connection, outside them one re-authentication or binding a session on each connection, each 60 s between legs and charged to the connection-state pool (§4.4) | [RFC 22 §4.1](rfc-22-smb.md#4.1%20Signing%20in) | a first `SESSION_SETUP` past 64, or a sign-in the pool refuses, is `STATUS_INSUFFICIENT_RESOURCES` |
 | socket receive buffer | the kernel's autotuning | [RFC 20 §6.7](rfc-20-adapters.md#6.7%20TCP) | TCP window closes |
 | requests read on one connection | its flow control: slots, credits, 64 | [RFC 20 §6.3](rfc-20-adapters.md#6.3%20Flow%20control%20is%20the%20protocol%27s%20own), [§3.4](#3.4%20The%20per-connection%20cap%20for%20protocols%20without%20flow%20control) | not read |
 | readers waiting for receive bytes | one per connection | §3.2, §4.1 | turns |
