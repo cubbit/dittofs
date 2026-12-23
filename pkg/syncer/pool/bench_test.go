@@ -307,14 +307,14 @@ const fillBackstop = 10 * time.Second
 // workers A's cap leaves free, so only the cap holds A back. One iteration
 // is b3Uploads of B's uploads; every block of either flow is deleted once
 // its Upload returns.
-// It reports B's p99 queue wait as a share of one round, wait-p99/round,
-// and the samples above one round, wait-over-1, beside round-ns, a-over-cap,
+// It reports the p99 of B's queue waits in rounds, wait-p99/round, and the
+// share of them above one round, wait-over-1, beside round-ns, a-over-cap,
 // a-over-cap-raw and b-retried, B's throughput, and the peak heap as B1
 // reports it.
 // It fails unless wait-p99/round is at most 1 (RFC 3 §7.4), unless
 // a-over-cap, A's dispatches past its cap beside a B not parked in debt, is
-// 0, and unless some dispatch came while A held its cap beside such a B,
-// without which a 0 proves nothing.
+// 0, and unless some dispatch came while A held its cap beside such a B and
+// some B dispatch was sampled, without which a 0 or a p99 proves nothing.
 //
 // decision: both flows upload, unlike RFC 3 §7.4's fetch wait beside the
 // upload load. Uploads and fetches run in separate halves that share no worker,
@@ -326,24 +326,25 @@ const fillBackstop = 10 * time.Second
 // decision: each B dispatch's wait is read against the transfer whose end
 // freed its worker: the pool's record of how long the B call queued, over
 // how long that transfer held the worker. The give-back and B's dispatch come
-// in one lock section, so the ratio is above 1 exactly when that transfer was
-// dispatched after B queued: the bound at 1 reads an order, not a speed, and
-// B3's blocks all take one transfer's time, so 1 is one round (RFC 3 §2.9).
+// in one lock section, so, up to the time between two clock reads there, the
+// ratio is above 1 exactly when that transfer was dispatched after B queued:
+// the bound at 1 reads an order, not a speed, and B3's blocks all take one
+// transfer's time, so 1 is one round (RFC 3 §2.9).
 // In B3's shape, once a-over-cap is 0, B takes the next freed worker unless
 // it is parked in debt, so the check fails only when more than a pool of
-// dispatches pass B: it backs up a-over-cap rather than standing apart, and
-// is seen to fail only with B overcharged and the cap removed. How often B
-// parks past one transfer does follow its puts' real time, and a flow in debt
-// may wait longer than a round; the p99 leaves such waits their 1%, and
-// wait-over-1 shows how many there were. B's first calls queue behind A's
-// fill, started before them, and read just under 1, so they set the reported
-// p99 on most runs; wait-over-1 is the headroom.
-// Only a dispatch straight after a give-back is sampled. An error retry holds
-// its worker through its backoff, so a B dispatch that a retried transfer
-// frees reads against a longer hold, and lower. A cancelled dispatch or a
-// store marked unhealthy gives its worker back after almost no time, and a
-// throttled requeue resets the call's queue time; none comes in the timed
-// region, where no context is cancelled and the store never throttles.
+// dispatches pass B: it backs up a-over-cap rather than standing apart. How
+// often B parks past one transfer follows its puts' real time, and a flow in
+// debt may wait longer than a round; the p99 leaves such waits their 1%, and
+// wait-over-1 is their share. B's first calls, queued behind A's fill, read
+// just under 1 and usually set the reported p99.
+// The hook pairs a B dispatch with a give-back only when it is the next event
+// after it. A freed worker never sits idle in B3, A always having calls
+// queued, so the pair is one lock section. An error retry holds its worker
+// through its backoff, so a B dispatch that a retried transfer frees reads
+// against a longer hold, and lower. A cancelled dispatch or a store marked
+// unhealthy gives its worker back after almost no time, and a throttled
+// requeue resets the call's queue time; none comes in the timed region, where
+// no context is cancelled and the store never throttles.
 func BenchmarkB3(b *testing.B) {
 	prof.Watch(b, prof.Options{})
 	// Printed by the parent, once, so each line sits above every count of
@@ -478,7 +479,7 @@ func benchFairness(b *testing.B) {
 			len(r.waits), p99, over, r.waits[len(r.waits)-1], r.raw)
 	}
 	b.ReportMetric(p99, "wait-p99/round")
-	b.ReportMetric(float64(over)/float64(b.N), "wait-over-1")
+	b.ReportMetric(float64(over)/float64(len(r.waits)), "wait-over-1")
 	b.ReportMetric(float64(r.rounds[len(r.rounds)/2]), "round-ns")
 	b.ReportMetric(float64(r.overCap)/float64(b.N), "a-over-cap")
 	b.ReportMetric(float64(r.raw)/float64(b.N), "a-over-cap-raw")

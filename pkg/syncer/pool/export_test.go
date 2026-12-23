@@ -155,9 +155,9 @@ func QueuedSizes(s syncer.Syncer, i int) []int64 {
 // flow, store and class, Delta +1 as it takes a worker and -1 as it gives one
 // back, and the flows with calls still queued then. Charge is the worker-time
 // the call was charged at its dispatch, Took the time it has held its worker,
-// Waited the time it queued before its dispatch, and Quantum its class's
-// quantum after the change. Took is the held time the scheduler is told only
-// at an attempt's end, not at a cancelled dispatch or a throttled requeue.
+// and Quantum its class's quantum after the change. Took is the held time the
+// scheduler is told only at an attempt's end, not at a cancelled dispatch or a
+// throttled requeue. Waited is the time the call queued before its dispatch.
 type Held struct {
 	Flow    syncer.FlowID
 	Store   syncer.StoreID
