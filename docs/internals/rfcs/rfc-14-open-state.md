@@ -2684,7 +2684,10 @@ whose `Durable.Create` names an existing open of the same client returns that
 open (`OpenResult.Replayed`). A create naming a create ID that another open of
 its client holds is `ErrCreateInUse` (`STATUS_DUPLICATE_OBJECTID`): one not
 marked as a replay, a replay of an open that is disconnected, and a replay on
-another session than the open's. A replayed
+another session or share than the open's. The service asks this
+(`Opens.Replay`) before it looks up the name or judges the create, so a replay
+answers the open though its file was renamed or unlinked, is not refused for
+the name it finds or the open's own deny modes, and truncates nothing. A replayed
 create, like a replayed lock, is answered in grace too, as it creates no new
 state. A lock request on an SMB-durable v2 or persistent
 open names an index and a sequence; if `LockSeq` at that index already holds
@@ -3328,6 +3331,7 @@ type Clients interface {
 
 type Opens interface {
 	Open(ctx, who Caller, f FileKey, r OpenRequest) (OpenResult, error)
+	Replay(ctx, who Caller, share ShareID, r OpenRequest) (OpenResult, error) // §8.1: a create whose create ID names an open its client holds, of whichever file, answered as Open answers it; a zero result where none is named; changes nothing
 	Reconnect(ctx, who Caller, o OpenID, m ReconnectMatch, s SessionRef) (OpenResult, error) // the open and its lease's state and epoch, which the response carries (MS-SMB2 3.3.5.9.7, 3.3.5.9.12); ErrNotYoursSessioned for a call with no session reconnecting an open created on one (§2.2)
 	Downgrade(ctx, who Caller, o OpenRef, q Seqs, access, deny Access) (seq uint32, err error) // the open's new Seq
 	ConfirmOpen(ctx, who Caller, o OpenRef, q Seqs) (seq uint32, err error)                   // §2.8; the open's new Seq

@@ -50,7 +50,7 @@ type OpenRequest struct {
 	Timeout    time.Duration // a durable or persistent open's: how long it is kept once its session ends
 	CreateID   [16]byte      // the create's own ID, which a reconnect or a replay names; zero: none
 	Instance   AppInstance   // zero: none
-	Replay     bool          // a create marked as a replay
+	Replay     bool          // a create marked as a replay: one whose CreateID names an open its client holds answers that open and changes nothing
 	Reconnect  *OpenRef      // a durable reconnect: the open its FileId names, as DecodeFileID reads it; nil: a new open
 	Reclaim    bool          // an open the client held before its shard lost its state
 	Snapshot   []byte        // the snapshot opened; nil: the live file

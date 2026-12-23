@@ -103,10 +103,10 @@ func TestPerClientCaps(t *testing.T) {
 	t.Run("installed", func(t *testing.T) {
 		f := newFixture(t)
 		a := f.caller(t, smbMachine("pc-a"))
-		for _, name := range []string{"one", "two"} {
+		for i, name := range []string{"one", "two"} {
 			file, r := f.fileIn(t, name)
 			r.Access = rd | wr
-			o := f.mustOpen(t, a, file, keep(r, entity.DurabilityPersistent, s1, time.Hour, 1))
+			o := f.mustOpen(t, a, file, keep(r, entity.DurabilityPersistent, s1, time.Hour, byte(i+1)))
 			f.mustLock(t, a, file, LockReq{Owner: smbOwner(a, o), Open: byID(o), Ranges: []LockRange{x(0, 10)}})
 		}
 		f.Stop()

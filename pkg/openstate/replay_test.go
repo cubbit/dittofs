@@ -65,6 +65,88 @@ func TestCreateReplay(t *testing.T) {
 	}
 }
 
+// A create ID names one open of its client whichever file it opened: a create
+// of another file under it is ErrCreateInUse, asked before the open or as it
+// is made, and once the open closes the ID names none.
+func TestCreateIDNamesOneOpenAcrossFiles(t *testing.T) {
+	f := newFixture(t)
+	a := f.caller(t, smbMachine("pc-a"))
+	file, other := anyFile(), anyFile()
+	r := keep(OpenRequest{Access: rd}, entity.DurabilityDurable, s1, time.Minute, 7)
+	first := f.mustOpen(t, a, file, r)
+	if _, err := f.Opens().Open(ctx, a, other, r); !errors.Is(err, ErrCreateInUse) {
+		t.Errorf("a create of another file under the ID: %v, want ErrCreateInUse", err)
+	}
+	if _, err := f.Opens().Replay(ctx, a, file.Share, r); !errors.Is(err, ErrCreateInUse) {
+		t.Errorf("Replay of a create that is none: %v, want ErrCreateInUse", err)
+	}
+	r.Replay = true
+	if res, err := f.Opens().Replay(ctx, a, file.Share, r); err != nil || !res.Replayed || res.Open.ID != first.ID {
+		t.Errorf("Replay: %+v, %v; want the first open, Replayed", res, err)
+	}
+	if _, err := f.Opens().Close(ctx, a, byID(first), Seqs{}); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := f.Opens().Replay(ctx, a, file.Share, r); err != nil || res.Replayed {
+		t.Errorf("Replay once the open closed: %+v, %v; want no open", res, err)
+	}
+	if res, err := f.Opens().Open(ctx, a, other, r); err != nil || res.Replayed {
+		t.Errorf("a create of another file once the open closed: %+v, %v; want an open of its own", res, err)
+	}
+}
+
+// A replay racing the close of the open it names finds the open or none,
+// never an ID in use. Catches an open's reference dropped before its ID.
+func TestReplayRacingAClose(t *testing.T) {
+	const rounds = 2000 // the window is a few instructions wide
+	f := newFixture(t)
+	a := f.caller(t, smbMachine("pc-a"))
+	file := anyFile()
+	r := keep(OpenRequest{Access: rd}, entity.DurabilityDurable, s1, time.Minute, 7)
+	replay := r
+	replay.Replay = true
+	for i := range rounds {
+		o := f.mustOpen(t, a, file, r)
+		closed := make(chan error, 1)
+		go func() {
+			_, err := f.Opens().Close(ctx, a, byID(o), Seqs{})
+			closed <- err
+		}()
+		for res := (OpenResult{Replayed: true}); res.Replayed; {
+			var err error
+			if res, err = f.Opens().Replay(ctx, a, file.Share, replay); err != nil {
+				t.Fatalf("round %d: Replay racing the close: %v, want the open or none", i, err)
+			}
+		}
+		if err := <-closed; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Two creates of two files under one create ID, running at once, make one
+// open: the later to be made is ErrCreateInUse. Catches an ID asked only
+// before the open is made.
+func TestCreateIDNamesOneOpenOfTwoRacing(t *testing.T) {
+	f := newFixture(t)
+	rnd := &blockingRand{entered: make(chan struct{}), released: make(chan struct{}), r: newSeeded(t.Name())}
+	f.d.Rand = rnd
+	a := f.caller(t, smbMachine("pc-a"))
+	r := keep(OpenRequest{Access: rd}, entity.DurabilityDurable, s1, time.Minute, 7)
+	rnd.armed.Store(true)
+	held := make(chan error, 1)
+	go func() {
+		_, err := f.Opens().Open(ctx, a, anyFile(), r)
+		held <- err
+	}()
+	rnd.wait(t) // past its check of the ID, before its open is made
+	f.mustOpen(t, a, anyFile(), r)
+	close(rnd.released)
+	if err := <-held; !errors.Is(err, ErrCreateInUse) {
+		t.Errorf("the create overtaken under its ID: %v, want ErrCreateInUse", err)
+	}
+}
+
 // A replay creates no new state, so a replayed create is answered in grace
 // as a replayed lock is.
 func TestCreateReplayInGrace(t *testing.T) {
@@ -77,10 +159,16 @@ func TestCreateReplayInGrace(t *testing.T) {
 	f.mustOpen(t, c, file, OpenRequest{Access: rd}) // c holds grace open after the restart
 	g := f.restart(t)
 	g.renew(t, c)
+	q.Replay, q.Session = true, s2
+	if res, err := g.Opens().Replay(ctx, a, file.Share, q); !errors.Is(err, ErrCreateInUse) {
+		t.Errorf("Replay of an installed open not reconnected: %+v, %v; want ErrCreateInUse", res, err)
+	}
 	if _, err := g.reconnect(a, o, ReconnectMatch{Share: file.Share, Create: [16]byte{1}}, s2); err != nil {
 		t.Fatal(err)
 	}
-	q.Replay, q.Session = true, s2
+	if res, err := g.Opens().Replay(ctx, a, file.Share, q); err != nil || !res.Replayed || res.Open.ID != o.ID {
+		t.Errorf("Replay in grace: %+v, %v; want the reconnected open, Replayed", res, err)
+	}
 	if res, err := g.Opens().Open(ctx, a, file, q); err != nil || !res.Replayed || res.Open.ID != o.ID {
 		t.Errorf("a replayed create in grace: %+v, %v; want the reconnected open, Replayed", res, err)
 	}
@@ -430,8 +518,8 @@ func TestAppInstanceWaitsForItsShardMark(t *testing.T) {
 func TestChannelSequenceHalfSpaceIsStale(t *testing.T) {
 	f := newFixture(t)
 	a := f.caller(t, smbMachine("pc-a"))
-	for _, c := range []struct{ open, req uint16 }{{5, 0x8005}, {0x8005, 5}, {0xFFFF, 0x7FFF}} {
-		r := keep(OpenRequest{Access: rd, Channel: c.open}, entity.DurabilityDurable, s1, time.Hour, byte(c.open))
+	for i, c := range []struct{ open, req uint16 }{{5, 0x8005}, {0x8005, 5}, {0xFFFF, 0x7FFF}} {
+		r := keep(OpenRequest{Access: rd, Channel: c.open}, entity.DurabilityDurable, s1, time.Hour, byte(i+1))
 		o := f.mustOpen(t, a, anyFile(), r)
 		stale, _, err := f.Opens().Channel(ctx, a, o.ID, c.req, false)
 		if err != nil || !stale {
@@ -448,18 +536,18 @@ func TestChannelSequenceHalfSpaceIsStale(t *testing.T) {
 func TestAppInstanceJudgesEveryVersionFirst(t *testing.T) {
 	f := newFixture(t)
 	a, b, c := f.caller(t, smbMachine("pc-a")), f.caller(t, smbMachine("pc-b")), f.caller(t, smbMachine("pc-c"))
-	as := func(who Caller, version uint64, read bool) OpenRequest {
-		q := keep(OpenRequest{Access: rd}, entity.DurabilityDurable, s1, time.Hour, byte(who.Client))
+	as := func(version uint64, read bool, create byte) OpenRequest {
+		q := keep(OpenRequest{Access: rd}, entity.DurabilityDurable, s1, time.Hour, create)
 		q.Durable.Instance, q.MaxRead = AppInstance{ID: [16]byte{9}, Version: [2]uint64{1, version}}, read
 		return q
 	}
 	// The opens are met in the map's order, so several files make a close
 	// before the refusal all but certain where it can happen.
-	for range 16 {
-		file := anyFile()
-		f.mustOpen(t, a, file, as(a, 5, true))
-		f.mustOpen(t, c, file, as(c, 7, false)) // one that may not read replaces nothing
-		if _, err := f.open(b, file, as(b, 6, true)); !errors.Is(err, ErrInstanceVersion) {
+	for i := range byte(16) {
+		file, create := anyFile(), i+1 // a create ID names one open of a client
+		f.mustOpen(t, a, file, as(5, true, create))
+		f.mustOpen(t, c, file, as(7, false, create)) // one that may not read replaces nothing
+		if _, err := f.open(b, file, as(6, true, create)); !errors.Is(err, ErrInstanceVersion) {
 			t.Fatalf("a create below one open's version: %v, want ErrInstanceVersion", err)
 		}
 		if n := len(f.entryOf(file.ID).opens); n != 2 {

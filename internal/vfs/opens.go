@@ -81,6 +81,9 @@ func (fs *Filesystem) Open(ctx context.Context, c vfs.Call, req vfs.OpenRequest)
 	if req.Reconnect != nil {
 		return fs.reconnect(ctx, a, c, req)
 	}
+	if r, done, err := fs.replay(ctx, a, c, req); done {
+		return r, err
+	}
 	// The whole open, its lookup, create and truncate included, is decided
 	// as the open is: unless privilege counts on every call, privileged only
 	// with backup or restore intent.
@@ -174,6 +177,10 @@ func (fs *Filesystem) openLocked(ctx context.Context, a *admitted, c vfs.Call, r
 	// ErrNotFound where the lookup answered ErrStale. Look the name up again
 	// here if a client is found to rely on a withdrawn traverse right
 	// refusing an open already under way, or on that ErrStale.
+	// Asked again under the locks, which a first run still going held.
+	if r, done, err := fs.replayed(ctx, a, c, req); done {
+		return r, false, err
+	}
 	f, err := fs.named(ctx, req.Dir, req.Name)
 	if err != nil || (f == nil) != (seen == nil) || f != nil && f.ID != seen.ID {
 		return vfs.OpenResult{}, err == nil, err
@@ -216,6 +223,10 @@ func (fs *Filesystem) openHandle(ctx context.Context, a *admitted, c vfs.Call, r
 	var undone func()
 	defer func() { runAfter(undone) }() // deferred first, so it runs after unlock
 	defer unlock()
+	// Asked again under the locks, which a first run still going held.
+	if r, done, err := fs.replayed(ctx, a, c, req); done {
+		return r, err
+	}
 	f, err := fs.meta.Files().Get(ctx, a.caller.Identity, req.H)
 	switch {
 	case err != nil:
@@ -225,6 +236,67 @@ func (fs *Filesystem) openHandle(ctx context.Context, a *admitted, c vfs.Call, r
 	}
 	r, undone, err := fs.grant(ctx, a, c, req, req.H, f, false)
 	return r, err
+}
+
+// replay is replayed for a caller holding no lock: a replay's open is found,
+// then asked for again under its file's admission lock, which the first run
+// holds until it has truncated the file and answered, or failed and undone
+// the open.
+func (fs *Filesystem) replay(ctx context.Context, a *admitted, c vfs.Call, req vfs.OpenRequest) (_ vfs.OpenResult, done bool, _ error) {
+	o, err := fs.askReplay(ctx, a, c, req)
+	if err != nil || !o.Replayed {
+		return vfs.OpenResult{}, err != nil, err
+	}
+	unlock, err := fs.locks.Take(ctx, lockorder.Set{Admit: []lockorder.Key{lockorder.Key(o.Open.File)}})
+	if err != nil {
+		return vfs.OpenResult{}, true, errContended
+	}
+	defer unlock()
+	return fs.replayed(ctx, a, c, req)
+}
+
+// askReplay asks open state for the open req's create ID names.
+func (fs *Filesystem) askReplay(ctx context.Context, a *admitted, c vfs.Call, req vfs.OpenRequest) (openstate.OpenResult, error) {
+	o, err := fs.opens.Replay(ctx, a.who(), a.share.ID, openstate.OpenRequest{
+		Lease: req.Lease, Durable: openstate.DurableKeys{Create: req.CreateID}, Session: c.Session, Replay: req.Replay,
+	})
+	if err != nil {
+		return openstate.OpenResult{}, openErr(err)
+	}
+	return o, nil
+}
+
+// replayed answers a create whose create ID names an open the caller's client
+// holds, before the create is judged and under the locks its first run takes:
+// a replay with that open, its file as it stands and the caller's maximal
+// access, any other refused. done is false where no open is named, and the
+// create is made as any other. A failed read leaves the open held, as its
+// client may hold the first answer.
+func (fs *Filesystem) replayed(ctx context.Context, a *admitted, c vfs.Call, req vfs.OpenRequest) (_ vfs.OpenResult, done bool, _ error) {
+	o, err := fs.askReplay(ctx, a, c, req)
+	if err != nil || !o.Replayed {
+		return vfs.OpenResult{}, err != nil, err
+	}
+	r, err := fs.heldOpen(ctx, a, c, o)
+	return r, true, err
+}
+
+// heldOpen is the answer for o, an open the caller held before this call: its
+// file as it stands, its grant, and the caller's maximal access, without
+// privilege unless privilege counts on every call, as a new open answers it.
+func (fs *Filesystem) heldOpen(ctx context.Context, a *admitted, c vfs.Call, o openstate.OpenResult) (vfs.OpenResult, error) {
+	h := entity.NewHandle(a.share.ID, o.Open.File)
+	var via vfs.Handle
+	if !o.Open.Via.IsZero() {
+		via = entity.NewHandle(a.share.ID, o.Open.Via)
+	}
+	r := vfs.OpenResult{Ref: vfs.OpenRef{Kind: openstate.RefOpened, State: o.Open.Ref, Open: o.Open.ID, Handle: h}, Grant: o.Grant}
+	var err error
+	if r.File, err = fs.file(ctx, a, h); err != nil {
+		return r, err
+	}
+	r.MaximalAccess, err = fs.authz.Rights(ctx, forOpen(a.caller, c, false), h, via, entity.EntryRights)
+	return r, storeErr(err)
 }
 
 // runAfter runs what an undone open left to run once its locks are released,
@@ -435,18 +507,7 @@ func (fs *Filesystem) reconnect(ctx context.Context, a *admitted, c vfs.Call, re
 	}
 	ctx, cancel := fs.detached(ctx)
 	defer cancel()
-	h := entity.NewHandle(a.share.ID, o.Open.File)
-	var via vfs.Handle
-	if !o.Open.Via.IsZero() {
-		via = entity.NewHandle(a.share.ID, o.Open.Via)
-	}
-	ref := vfs.OpenRef{Kind: openstate.RefOpened, State: o.Open.Ref, Open: o.Open.ID, Handle: h}
-	f, err := fs.file(ctx, a, h)
-	var max entity.AccessMask
-	if err == nil {
-		max, err = fs.authz.Rights(ctx, forOpen(a.caller, c, false), h, via, entity.EntryRights)
-		err = storeErr(err)
-	}
+	r, err := fs.heldOpen(ctx, a, c, o)
 	if err != nil {
 		if ctx.Err() != nil {
 			// Drain's deadline ended the reads: the open stays attached, as
@@ -455,7 +516,7 @@ func (fs *Filesystem) reconnect(ctx context.Context, a *admitted, c vfs.Call, re
 		}
 		// No client holds the reference to close it.
 		unlock := fs.Admission(o.Open.File)
-		cr, cerr := fs.opens.Close(ctx, a.who(), ref, vfs.Seqs{})
+		cr, cerr := fs.opens.Close(ctx, a.who(), r.Ref, vfs.Seqs{})
 		unlock()
 		if cerr != nil {
 			fs.log.Warn("vfs: a failed reconnect not closed", "file", o.Open.File, "err", cerr)
@@ -464,7 +525,7 @@ func (fs *Filesystem) reconnect(ctx context.Context, a *admitted, c vfs.Call, re
 		}
 		return vfs.OpenResult{}, err
 	}
-	return vfs.OpenResult{Ref: ref, File: f, MaximalAccess: max, Grant: o.Grant}, nil
+	return r, nil
 }
 
 // detached is ctx without the call's own end, for what a call finishes once
