@@ -77,8 +77,8 @@ func TestRunRegistersUnderTheGuardsAndReleasesOnce(t *testing.T) {
 }
 
 // A failed capture offers nothing and ends each file Retry with its error,
-// or Done when the share is being removed. The pass has no handle: a call
-// on it would panic.
+// whatever Removed would answer, which it never asks: no offered content can
+// have been removed. The pass has no handle: a call on it would panic.
 func TestRunAfterAFailedCapture(t *testing.T) {
 	errCapture := errors.New("capture failed")
 	for _, c := range []struct {
@@ -86,7 +86,7 @@ func TestRunAfterAFailedCapture(t *testing.T) {
 		want    workqueue.Result
 	}{
 		{false, workqueue.Result{Outcome: workqueue.Retry, Err: errCapture}},
-		{true, workqueue.Result{Outcome: workqueue.Done}},
+		{true, workqueue.Result{Outcome: workqueue.Retry, Err: errCapture}},
 	} {
 		files := []entity.FileID{{1}, {2}}
 		rs := offload.Run(t.Context(), offload.Deps{}, offload.Pass{
@@ -98,7 +98,10 @@ func TestRunAfterAFailedCapture(t *testing.T) {
 				t.Errorf("removed %v: Register ran after a failed capture, want nothing offered", c.removed)
 				return func() {}
 			},
-			Removed: func() bool { return c.removed },
+			Removed: func() bool {
+				t.Errorf("removed %v: Removed asked after a failed capture, want it asked only inside the offer", c.removed)
+				return c.removed
+			},
 		})
 		if len(rs) != len(files) {
 			t.Fatalf("removed %v: %d results, want one per file", c.removed, len(rs))

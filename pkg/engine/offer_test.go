@@ -22,7 +22,7 @@ import (
 const offerLimit = 1 << 20
 
 // passOver is an offload pass over files of the unit's share, which registers
-// nothing and whose share is not being removed unless the test says so.
+// nothing and whose offered content is not removed unless the test says so.
 func passOver(t *testing.T, u *unit, files ...entity.FileID) (offload.Deps, offload.Pass) {
 	t.Helper()
 	d, p, err := u.e.OffloadPass(u.share.ID, files, offerLimit)
@@ -247,9 +247,9 @@ func TestRegisterRunsUnderTheGuardsAndReleasesOnce(t *testing.T) {
 	}
 }
 
-// RFC 8 §8.3: a pass whose share is being removed puts nothing and ends
-// each file Done; otherwise a file whose dirty content was offered and not
-// reported is Retry.
+// RFC 8 §8.3: a pass whose offered content was wholly removed puts nothing
+// and ends each file Done; otherwise a file whose dirty content was offered
+// and not reported is Retry.
 func TestARemovedShareEndsEachFileDone(t *testing.T) {
 	u := newUnit(t)
 	a, b := u.create(t, "a"), u.create(t, "b")
@@ -306,11 +306,49 @@ func TestAFailedCaptureOffersNothingAndRetries(t *testing.T) {
 	if len(u.e.Pending(a)) == 0 {
 		t.Error("after the failed capture nothing of the file is pending, want its existence still uncommitted")
 	}
+	for _, f := range []entity.FileID{a, b} {
+		if u.e.GuardTaken(f) {
+			t.Errorf("after the failed capture the guard of %v is held, want it released", f)
+		}
+	}
 }
 
-// RFC 8 §8.3: a capture that fails over a share being removed ends each file
-// Done, as the drop that cut it short leaves nothing of the share to offload.
-func TestAFailedCaptureOfARemovedShareEndsDone(t *testing.T) {
+// A pass whose deadline ends while it waits on a guard held elsewhere lets
+// go of the guards it already took, so no removal of those files waits on a
+// pass that has returned.
+func TestAPassThatTimesOutOnAGuardReleasesTheOthers(t *testing.T) {
+	u := newUnit(t)
+	lo, hi := u.create(t, "a"), u.create(t, "b")
+	if bytes.Compare(lo[:], hi[:]) > 0 {
+		lo, hi = hi, lo
+	}
+	u.write(t, lo, 0, []byte("aaaa"))
+	u.write(t, hi, 0, []byte("bbbb"))
+	unlockHi, err := u.e.OfferGuard(t.Context(), hi)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(unlockHi)
+
+	d, p := passOver(t, u, lo, hi)
+	// The pass takes lo, then waits on hi until its deadline, which ends
+	// it: the deadline is the failure the pass reports, not a backstop.
+	// bounded wait is the assertion
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	rs := offload.Run(ctx, d, p)
+
+	if len(rs) != 2 || !errors.Is(rs[0].Err, context.DeadlineExceeded) {
+		t.Fatalf("results %v, want two Retry with the pass's deadline", rs)
+	}
+	if u.e.GuardTaken(lo) {
+		t.Error("after the pass's deadline the guard of lo is held, want it released")
+	}
+}
+
+// RFC 8 §6.3 (Capture): a failed capture offered nothing, so no offered
+// content can have been removed: the pass ends Retry without asking Removed.
+func TestAFailedCaptureRetriesWithoutAskingRemoved(t *testing.T) {
 	db := &failingKV{}
 	db.left.Store(-1)
 	u := newUnitOver(t, func(k kv.KV) kv.KV { db.KV = k; return db })
@@ -319,15 +357,18 @@ func TestAFailedCaptureOfARemovedShareEndsDone(t *testing.T) {
 	db.left.Store(0)
 
 	d, p := passOver(t, u, f)
-	p.Removed = func() bool { return true }
+	p.Removed = func() bool {
+		t.Error("Removed asked after a failed capture, want it asked only inside the offer")
+		return true
+	}
 	// The capture's commit is retried until its deadline, which ends it.
 	// bounded wait is the assertion
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()
 	rs := offload.Run(ctx, d, p)
 
-	if len(rs) != 1 || rs[0].Outcome != workqueue.Done || rs[0].Err != nil {
-		t.Errorf("results %v, want [Done] for a removed share's failed capture", rs)
+	if len(rs) != 1 || rs[0].Outcome != workqueue.Retry || !errors.Is(rs[0].Err, context.DeadlineExceeded) {
+		t.Errorf("results %v, want [Retry] with the capture's deadline", rs)
 	}
 }
 
@@ -377,9 +418,9 @@ func TestACaptureOnAFencedNodeRefusesBeforeItsGuards(t *testing.T) {
 	}
 }
 
-// RFC 8 §8.3: an offer that fails ends each file Retry with its failure,
-// unless the share is removed, which ends each file Done.
-func TestAFailedOfferRetriesUnlessTheShareIsRemoved(t *testing.T) {
+// RFC 8 §6.3: an offer that fails before its callback offered nothing, so it
+// ends each file Retry with its failure, whatever Removed would answer.
+func TestAFailedOfferRetries(t *testing.T) {
 	for _, removed := range []bool{false, true} {
 		t.Run(fmt.Sprintf("removed=%v", removed), func(t *testing.T) {
 			u := newUnit(t)
@@ -392,9 +433,6 @@ func TestAFailedOfferRetriesUnlessTheShareIsRemoved(t *testing.T) {
 			rs := offload.Run(backstop(t), d, p)
 
 			want := workqueue.Result{Outcome: workqueue.Retry, Err: errOfferRefused}
-			if removed {
-				want = workqueue.Result{Outcome: workqueue.Done}
-			}
 			if len(rs) != 1 || rs[0].Outcome != want.Outcome || !errors.Is(rs[0].Err, want.Err) {
 				t.Errorf("removed %v: results %v, want [%v]", removed, rs, want)
 			}

@@ -34,7 +34,9 @@ type Pass struct {
 	// calls it while it still holds the files' guards, and calls the release
 	// it answers once, when the pass returns.
 	Register func(offers []journal.Offer) (release func())
-	// Removed reports that the share is being removed: the pass then puts
-	// nothing and ends each file Done (RFC 8 §8.3).
+	// Removed reports that every extent the pass was offered is covered by
+	// a recorded removal of higher version: the pass, which asks it once
+	// inside the offer before its first block's intent, then puts nothing
+	// and ends each file Done (RFC 8 §8.3).
 	Removed func() bool
 }
