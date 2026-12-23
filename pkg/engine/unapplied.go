@@ -85,13 +85,6 @@ func (u *unappliedSet) has(k unappliedKey) bool {
 func (e *Engine) skipUnread(o *opened, b *binding, id journal.FileID, ceiling journal.Version, err error) {
 	f := entity.FileID(id.Bytes())
 
-	msg := "start skipped a file whose journal record is unread: it serves no read until the record reads"
-	if merrs.FileRecordUndecodable(err) {
-		msg = "start skipped a file whose store record does not decode: it serves no read until the record is repaired"
-	}
-
-	e.d.Logger.Warn(msg, "share", b.share.ID, "file", f, "err", err)
-
 	o.unapplied = append(o.unapplied, unappliedFile{
 		key:     unappliedKey{share: b.share.ID, file: f},
 		id:      id,
@@ -157,19 +150,9 @@ func (u *unappliedSet) conditions(s *Stats, table bindings) {
 		of = of[:len(of)-unlisted]
 
 		for k, f := range of {
-			why := "its journal record is unread; it is retried until the record reads"
-			if merrs.FileRecordUndecodable(f.err) {
-				why = "a store record of its own does not decode; it is retried until the record is repaired"
-			}
-
-			detail := "file " + f.key.file.String() + ": held since the start: " + why +
-				"; its reads fail and its writes are taken, their existence commit waiting, until then"
-			switch {
-			case unlisted == 0 || k < len(of)-1:
-			case unlisted == 1:
-				detail += "; 1 more held file not listed"
-			default:
-				detail += fmt.Sprintf("; %d more held files not listed", unlisted)
+			detail := f.detail()
+			if unlisted > 0 && k == len(of)-1 {
+				detail += fmt.Sprintf("; %d more held file(s) not listed", unlisted)
 			}
 
 			sh := s.Shares[f.key.share]
@@ -187,6 +170,18 @@ func (u *unappliedSet) conditions(s *Stats, table bindings) {
 	}
 }
 
+// detail is what file_replay_held says of f: the file, what holds it, and
+// what it serves meanwhile.
+func (f unappliedFile) detail() string {
+	why := "its journal record is unread; it is retried until the record reads"
+	if merrs.FileRecordUndecodable(f.err) {
+		why = "a store record of its own does not decode; it is retried until the record is repaired"
+	}
+
+	return "file " + f.key.file.String() + ": held since the start: " + why +
+		"; its reads fail and its writes are taken, their existence commit waiting, until then"
+}
+
 // holdUnapplied adds the files a start skipped to the set and starts the retry
 // that runs their step 3 again, if none runs. The caller holds mu.
 func (e *Engine) holdUnapplied(files []unappliedFile) {
@@ -196,6 +191,31 @@ func (e *Engine) holdUnapplied(files []unappliedFile) {
 
 	u := &e.unapplied
 
+	now := e.d.Clock.Now()
+	for i := range files {
+		files[i].since = now
+	}
+
+	// The raise lines are logged after u.mu is released, so no Read or group
+	// commit, which take it, waits on the log; under the caller's mu no re-run
+	// of a file held here can clear its line before it is raised.
+	defer func() {
+		for _, f := range files {
+			e.raiseCondition(condKey{conditionFileReplayHeld, f.key}, raising{
+				Condition: Condition{
+					Name:    conditionFileReplayHeld,
+					Subject: Subject{Scope: ScopeShare, ID: f.key.share.String()},
+					Cause:   f.err,
+					Detail:  f.detail(),
+					Since:   now,
+				},
+				level:  slog.LevelError,
+				attrs:  []any{"file", f.key.file},
+				logged: true,
+			})
+		}
+	}()
+
 	u.mu.Lock()
 	defer u.mu.Unlock()
 
@@ -203,21 +223,8 @@ func (e *Engine) holdUnapplied(files []unappliedFile) {
 		u.files = map[unappliedKey]unappliedFile{}
 	}
 
-	now := e.d.Clock.Now()
 	for _, f := range files {
-		f.since = now
 		u.files[f.key] = f
-		e.raiseCondition(condKey{conditionFileReplayHeld, f.key}, raising{
-			Condition: Condition{
-				Name:    conditionFileReplayHeld,
-				Subject: Subject{Scope: ScopeShare, ID: f.key.share.String()},
-				Cause:   f.err,
-				Since:   now,
-			},
-			level:  slog.LevelError,
-			attrs:  []any{"file", f.key.file},
-			logged: true,
-		})
 	}
 
 	u.n.Store(int64(len(u.files)))
@@ -276,8 +283,8 @@ func (e *Engine) rerunUnapplied(ctx context.Context) bool {
 			delete(u.files, f.key)
 			delete(u.failing, f.key)
 			u.n.Store(int64(len(u.files)))
-			e.clearCondition(condKey{conditionFileReplayHeld, f.key})
 			u.mu.Unlock()
+			e.clearCondition(condKey{conditionFileReplayHeld, f.key})
 		}
 	}
 

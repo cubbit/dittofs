@@ -1203,6 +1203,8 @@ func TestStartHoldsAFileWhoseRecordDoesNotDecode(t *testing.T) {
 			}
 			if c, ok := shareCondition(r.e.Stats(), r.one.ID, "file_replay_held", bad); !ok || c.Subject.Scope != engine.ScopeShare || !merrs.FileRecordUndecodable(c.Cause) {
 				t.Errorf("file_replay_held for the held file = %+v (found %t), want one on share %v caused by the undecodable record", c, ok, r.one.ID)
+			} else if !c.Since.Equal(restartAt) {
+				t.Errorf("file_replay_held Since = %v, want the start's %v", c.Since, restartAt)
 			}
 			if c, ok := shareCondition(r.e.Stats(), r.one.ID, "file_replay_held", sound); ok {
 				t.Errorf("file_replay_held for the sound file = %+v, want none", c)
@@ -1236,12 +1238,12 @@ func TestStartHoldsAFileWhoseRecordDoesNotDecode(t *testing.T) {
 			if _, err := r.e.Read(t.Context(), r.one.ID, bad, 0, dst); err != nil {
 				t.Errorf("read of the repaired file: %v", err)
 			}
-			if c, ok := shareCondition(r.e.Stats(), r.one.ID, "file_replay_held", bad); ok {
-				t.Errorf("file_replay_held after the repaired file applied = %+v, want cleared", c)
-			}
-			if !r.heldLogged("file_replay_held cleared", bad) {
-				t.Errorf("no file_replay_held clear line naming the repaired file %v", bad)
-			}
+			// The retry clears the condition and logs its clear just after it
+			// applies the file.
+			eventually(t, "file_replay_held cleared, its clear line logged, once the repaired file applied", func() bool {
+				_, ok := shareCondition(r.e.Stats(), r.one.ID, "file_replay_held", bad)
+				return !ok && r.heldLogged("file_replay_held cleared", bad)
+			})
 		})
 	}
 }

@@ -243,6 +243,11 @@ func TestRFC8A_ASkippedFileIsAppliedOnceItsRecordReads(t *testing.T) {
 		t.Fatalf("CommitExistence asked while the file was held: %v", err)
 	}
 
+	advanceUntil(t, u.f, "file_replay_held cleared once the skipped file applied", func() bool {
+		_, ok := u.heldCondition()
+		return !ok
+	})
+
 	want := append(bytes.Clone(u.heldBytes), live...)
 
 	if got := read(t, u.f, u.heldID, 0, len(want)); !bytes.Equal(got, want) {
@@ -264,9 +269,6 @@ func TestRFC8A_ASkippedFileIsAppliedOnceItsRecordReads(t *testing.T) {
 		t.Errorf("the journal yields %v above the applied version after both applied, want nothing", cs)
 	}
 
-	if c, ok := u.heldCondition(); ok {
-		t.Errorf("file_replay_held after the skipped file applied = %+v, want cleared", c)
-	}
 }
 
 // The re-run applies the backlog and nothing at or above the version the

@@ -147,11 +147,14 @@ func TestHeldFileConditionsAreCappedPerShare(t *testing.T) {
 			t.Errorf("condition %d = %s %q, want file_replay_held naming %q: the lowest files, in order", i, c.Name, c.Detail, file)
 		}
 	}
-	if last := got[len(got)-1].Detail; !strings.HasSuffix(last, "; 2 more held files not listed") {
+	if last := got[len(got)-1].Detail; !strings.HasSuffix(last, "; 2 more held file(s) not listed") {
 		t.Errorf("the last condition's detail is %q, want it to give the 2 files not listed", last)
 	}
-	if n := len(s.Shares[entity.ShareID{2}].Conditions); n != 1 {
-		t.Errorf("%d file_replay_held conditions for the other share's one held file, want 1", n)
+	if first := got[0].Detail; strings.Contains(first, "not listed") {
+		t.Errorf("the first condition's detail is %q, want no count of files not listed", first)
+	}
+	if c := s.Shares[entity.ShareID{2}].Conditions; len(c) != 1 || strings.Contains(c[0].Detail, "not listed") {
+		t.Errorf("the other share's one held file raises %v, want one file_replay_held with no count of files not listed", c)
 	}
 	for _, sid := range gone {
 		if c := s.Shares[sid].Conditions; len(c) != 0 {
