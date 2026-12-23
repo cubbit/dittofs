@@ -656,7 +656,7 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 	defer c.ackWaits.cancel(seg, gone)
 	settled := false
 	first := true
-	for steps := 0; steps < ackRetireSteps; {
+	for steps := 0; ; {
 		st, err := c.set.State(seg)
 		firstLook := first
 		first = false
@@ -685,6 +685,12 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 		}
 		if err != nil {
 			return err
+		}
+		// The budget is spent only on a segment still standing: one that a
+		// last close or repack took out of the set is answered by the look
+		// above, its retirement's answer owed to gone.
+		if steps >= ackRetireSteps {
+			return fmt.Errorf("journal: the acknowledged segment %d still stands: a record in it is still held", seg)
 		}
 		if st == segment.Active {
 			// An acknowledged segment still open to appends is closed first:
@@ -776,10 +782,6 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 			return rerr
 		}
 	}
-	if _, err := c.set.State(seg); errors.Is(err, segment.ErrNotInSet) {
-		return nil
-	}
-	return fmt.Errorf("journal: the acknowledged segment %d still stands: a record in it is still held", seg)
 }
 
 // waitRetired parks the call on gone, the call's registration for seg's
