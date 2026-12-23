@@ -59,66 +59,116 @@ func (s *Server) storedIDMap() entity.IDMap {
 // startDomainSIDRead starts, under Apply's lock, a read of the directory's
 // domain SID for st on a goroutine of its own, so a dead domain controller
 // holds no apply: under sssd, with an ad directory client, unless the client
-// has read the SID the record holds or one that is not a domain SID, and
-// while no read runs for that client. A failed read is tried again, as
-// readDomainSID says.
+// has read a SID the record already reflects (recordedSID), and while no
+// read runs for that client; a read waiting to be tried again, as
+// readDomainSID says, is woken to read now.
 func (s *Server) startDomainSIDRead(st *State) {
 	if !st.sssd() || st.dir == nil || st.Directory == nil || !st.Directory.IsAD() {
 		return
 	}
 	if b := st.dir.knownSID(); b != nil {
-		if v, err := decodeSID(b); err == nil && (sid.FormatSID(v) == st.idMap.DomainSID || !idmap.CanonicalSID(sid.FormatSID(v))) {
+		if v, err := decodeSID(b); err == nil && recordedSID(sid.FormatSID(v)) == st.idMap.DomainSID {
 			return
 		}
 	}
 	if !st.dir.reading.CompareAndSwap(false, true) {
+		select {
+		case st.dir.wake <- struct{}{}:
+		default:
+		}
 		return
 	}
 	dc := st.dir
 	s.sidReads.Add(1)
 	go func() {
-		// Deferred in reverse: the slot is free before the hook reports the
-		// last read's end, and the hook runs before Stop stops waiting.
+		// Deferred in reverse: the hook reports the last read's end, the
+		// slot free, before Stop stops waiting.
 		defer s.sidReads.Done()
 		if s.sidRead != nil {
 			defer s.sidRead()
 		}
-		defer dc.reading.Store(false)
-		s.readDomainSID(dc)
+		for {
+			s.readDomainSID(dc)
+			dc.reading.Store(false)
+			// An apply that found the slot held as the read gave up woke it;
+			// that wake would be lost, so the read starts again for it.
+			select {
+			case <-dc.wake:
+			default:
+				return
+			}
+			if !s.readsFor(dc) || !dc.reading.CompareAndSwap(false, true) {
+				return
+			}
+		}
 	}()
 }
 
 // readDomainSID reads dc's domain SID with refreshDomainSID until a read
 // ends for good, waiting on the clock after each failed one, from
-// domainSIDRetryFirst doubled up to domainSIDRetryCap. It stops once dc is
-// closed, as Apply closes a client it replaces and Stop the applied one;
-// a read that lands after the replacement stores nothing. The test hook
-// reports each failed read that is tried again, with dc's slot still held.
+// domainSIDRetryFirst doubled up to domainSIDRetryCap, or until an apply
+// made during the wait wakes it. It stops once dc is closed, as Apply closes a client it
+// replaces and Stop the applied one, and once the applied State is not
+// sssd over dc. The test hook reports each failed read that is tried again,
+// with dc's slot still held.
 func (s *Server) readDomainSID(dc *dirCache) {
 	wait := domainSIDRetryFirst
-	for s.refreshDomainSID(dc) {
+	for {
+		again := s.refreshDomainSID(dc)
+		select { // an apply made while the read ran was served by it
+		case <-dc.wake:
+		default:
+		}
+		if !again {
+			return
+		}
 		if s.sidRead != nil {
 			s.sidRead()
 		}
 		select {
 		case <-dc.life.Done():
 			return
+		case <-dc.wake:
 		case <-s.deps.Clock.After(wait):
+		}
+		if !s.readsFor(dc) {
+			return
 		}
 		wait = min(2*wait, domainSIDRetryCap)
 	}
 }
 
+// readsFor reports whether dc is the applied State's directory client under
+// sssd, the one a domain SID read serves.
+func (s *Server) readsFor(dc *dirCache) bool {
+	cur := s.state.Load()
+	return cur != nil && cur.sssd() && cur.dir == dc
+}
+
+// recordedSID is what the IDMap record holds for the directory's domain SID
+// read: read itself when it is a domain SID, else none, since a directory
+// whose SID is not one gives no formula ID (RFC 18 §4.7).
+func recordedSID(read string) string {
+	if idmap.CanonicalSID(read) {
+		return read
+	}
+	return ""
+}
+
 // refreshDomainSID reads dc's domain SID, off Apply's lock and under
 // domainSIDBound, and stores it with storeDomainSID. A failed read leaves
 // the record and the State, and reports true when it is worth trying again:
-// the directory or the store did not answer. A SID that does not decode, one
-// that is not a domain SID, and a replaced client are not tried again.
+// the directory or the store did not answer while dc is still the applied
+// client under sssd. A SID that does not decode, one that is not a domain
+// SID, a replaced or closed client are not tried again.
 func (s *Server) refreshDomainSID(dc *dirCache) bool {
 	ctx, cancel := directory.Bounded(dc.life, s.deps.Clock, domainSIDBound, errDomainSIDBound)
 	defer cancel()
 	b, err := dc.domainSID(ctx)
 	if err != nil {
+		if dc.life.Err() != nil || !s.readsFor(dc) {
+			return false // a replace or Stop ended it, or sssd no longer reads over dc
+		}
 		s.logger.Warn("identity: the directory's domain SID does not read; the stored one is kept", "error", err)
 		return true
 	}
@@ -134,8 +184,7 @@ func (s *Server) refreshDomainSID(dc *dirCache) bool {
 		return false
 	}
 	s.logger.Warn("identity: the directory's domain SID does not store; the stored one is kept", "error", err)
-	_, undecodable := decodeSID(b)
-	return undecodable == nil
+	return !errors.Is(err, errUndecodableSID)
 }
 
 // storeDomainSID records b, the domain SID dc read, in the IDMap record,
@@ -143,31 +192,32 @@ func (s *Server) refreshDomainSID(dc *dirCache) bool {
 // under Apply's lock, so no apply or other write of the record interleaves.
 // It writes nothing when the record holds that SID already, and refuses a
 // SID that does not decode, ErrUnavailable, and errDirectoryReplaced when dc
-// is no longer the applied client. A SID that SSSD maps no domain of writes
-// nothing and is errNotDomainSID: dc holds it, and dirSIDNotDomain then
-// reports it for every State over dc.
+// is no longer the applied client. A SID that SSSD maps no domain of clears
+// the record, as any change of the domain SID does, and is errNotDomainSID
+// once cleared: dc holds the SID, and dirSIDNotDomain then reports it for
+// every State over dc.
 func (s *Server) storeDomainSID(ctx context.Context, dc *dirCache, b []byte) error {
 	v, err := decodeSID(b)
 	if err != nil {
 		return err
 	}
 	read := sid.FormatSID(v)
-	if !idmap.CanonicalSID(read) {
-		return fmt.Errorf("%w: %s", errNotDomainSID, read)
-	}
+	want := recordedSID(read)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cur := s.state.Load()
 	if cur == nil || !cur.sssd() || cur.dir != dc {
 		return errDirectoryReplaced
 	}
-	if cur.idMap.DomainSID == read {
-		return nil
+	if cur.idMap.DomainSID != want {
+		if err := s.deps.Store.Minter().SetIDMapDomainSID(ctx, want); err != nil {
+			return unavailable(err)
+		}
+		s.applyIDMap(cur, entity.IDMap{DomainSID: want})
 	}
-	if err := s.deps.Store.Minter().SetIDMapDomainSID(ctx, read); err != nil {
-		return unavailable(err)
+	if want == "" {
+		return fmt.Errorf("%w: %s", errNotDomainSID, read)
 	}
-	s.applyIDMap(cur, entity.IDMap{DomainSID: read})
 	return nil
 }
 

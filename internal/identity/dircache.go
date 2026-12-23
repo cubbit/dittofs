@@ -137,6 +137,7 @@ type dirCache struct {
 	recent  *list.List               // most recently used first
 	sid     []byte                   // the domain SID, once read
 	reading atomic.Bool              // an apply's domain SID read runs
+	wake    chan struct{}            // an apply asking a read in backoff to read now
 }
 
 // newDirCache is a cache of c's answers, observed through d's clock,
@@ -162,6 +163,7 @@ func newDirCache(c *directory.Client, d Deps) *dirCache {
 		flights: map[string]*lookupCall{},
 		calls:   map[*call]struct{}{},
 		recent:  list.New(),
+		wake:    make(chan struct{}, 1),
 	}
 	dc.settled = sync.NewCond(&dc.mu)
 	return dc

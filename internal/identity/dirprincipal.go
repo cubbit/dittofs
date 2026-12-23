@@ -185,6 +185,9 @@ func (s *Server) KerberosLinkSID(ctx context.Context, name string) (sid.SID, err
 	return *v, nil
 }
 
+// errUndecodableSID marks a SID the directory answered that does not decode.
+var errUndecodableSID = errors.New("identity: the directory answered an undecodable SID")
+
 // decodeSID decodes a directory's binary SID, refusing one with trailing
 // bytes, which Find would re-encode without them and miss.
 func decodeSID(b []byte) (*sid.SID, error) {
@@ -193,7 +196,7 @@ func decodeSID(b []byte) (*sid.SID, error) {
 		err = fmt.Errorf("%d trailing bytes", len(b)-n)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%w: identity: the directory answered an undecodable SID: %w", vfserr.ErrUnavailable, err)
+		return nil, fmt.Errorf("%w: %w: %w", vfserr.ErrUnavailable, errUndecodableSID, err)
 	}
 	return v, nil
 }

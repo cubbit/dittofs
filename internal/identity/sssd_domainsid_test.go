@@ -255,8 +255,9 @@ func TestStopJoinsRetryingRead(t *testing.T) {
 // gives no formula ID to any principal. Its users are minted with an
 // allocated ID, counted remapped, a number in the span names no one, even
 // the holder of a formula ID the IDMap record's domain gives, and the read
-// is not tried again. Catches the mint refused, and a stored domain's
-// formula ID still naming its holder.
+// is not tried again; the read clears the IDMap record, as any change of the
+// domain SID does. Catches the mint refused, a stored domain's formula ID
+// still naming its holder, and an older domain's record kept for a restart.
 func TestNotDomainSIDAllocates(t *testing.T) {
 	const domNot = "S-1-5-21-123-456"
 	st, inst := dirStore(t)
@@ -264,12 +265,20 @@ func TestNotDomainSIDAllocates(t *testing.T) {
 	prev.apply(t, sssdSource(nil), entity.IDRange{})
 	prev.awaitRead(t)
 	prev.entry(t, "u1107", 1107, false, nil)
+	prev.entry(t, "past", 2200000, false, nil)
 	held := prev.mintRID(t, 1107)
+	prev.mintRID(t, 2200000)
+	if got := prev.idMap(t); got.DomainSID != dom789 || len(got.PastTable) == 0 {
+		t.Fatalf("IDMap before the directory changed = %+v, want %s with a past table", got, dom789)
+	}
 
 	e := newSSSDOver(t, st, inst, domNot)
 	e.entry(t, "n1107", 1107, false, nil)
 	e.apply(t, sssdSource(nil), entity.IDRange{})
 	e.awaitRead(t)
+	if got := e.idMap(t); got.DomainSID != "" || len(got.PastTable) != 0 {
+		t.Errorf("IDMap after a read of a SID that is not a domain SID = %+v, want it cleared", got)
+	}
 	if got := e.claimUID(t, 1842601107); got != entity.AnonymousPrincipal {
 		t.Errorf("a claim of 1842601107, %v's formula ID, under a directory SID that is not a domain SID = %v, want anonymous", held, got)
 	}
@@ -284,4 +293,39 @@ func TestNotDomainSIDAllocates(t *testing.T) {
 		}
 	}
 	e.reasons(t, "the mint of a user and Domain Users under a directory SID that is not a domain SID", "not_domain", "not_domain")
+}
+
+// An apply made while a failed domain SID read waits to be tried again
+// wakes it: the read runs at once, with no clock moved, and stores the SID.
+// Catches an apply's read deferred by up to the retry cap.
+func TestApplyWakesWaitingRead(t *testing.T) {
+	st, inst := dirStore(t)
+	e := newSSSDOver(t, st, inst, dom789)
+	e.fail(t, sim.Rule{Op: "dial", Key: "*", Action: sim.FaultAction{Err: errors.New("the directory is down")}})
+	e.apply(t, sssdSource(nil), entity.IDRange{})
+	e.awaitRead(t)
+	e.fail(t)
+	e.apply(t, sssdSource(nil), entity.IDRange{})
+	e.awaitRead(t)
+	if got := e.idMap(t).DomainSID; got != dom789 {
+		t.Errorf("IDMap.DomainSID after an apply woke the waiting read = %q, want %s", got, dom789)
+	}
+}
+
+// A failed domain SID read is not tried again once the source leaves sssd
+// over the same directory client, which no apply closes. Catches a read
+// dialing a down directory for the node's life under attributes.
+func TestReadStopsWhenSourceLeavesSSSD(t *testing.T) {
+	st, inst := dirStore(t)
+	e := newSSSDOver(t, st, inst, dom789)
+	e.fail(t, sim.Rule{Op: "dial", Key: "*", Action: sim.FaultAction{Err: errors.New("the directory is down")}})
+	retry := e.clock.Armed(domainSIDRetryFirst)
+	e.apply(t, sssdSource(nil), entity.IDRange{})
+	e.awaitRead(t)
+	e.apply(t, pid.DefaultIDSource(), entity.IDRange{})
+	dialed := len(e.f.Dials())
+	e.retryRead(t, retry)
+	if got := len(e.f.Dials()) - dialed; got != 0 {
+		t.Errorf("dials after the source left sssd = %d, want 0", got)
+	}
 }
