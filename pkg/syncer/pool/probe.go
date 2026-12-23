@@ -50,8 +50,9 @@ type group struct {
 	// confirms, or throttled hand-ons span failureWindow with neither in
 	// between: own probes run only while it holds.
 	sharedOK bool
-	// thrFrom is when the first throttled hand-on since sharedOK last changed
-	// came, a hand-on that moves the role nowhere included; -1 for none.
+	// thrFrom is when the first throttled hand-on since sharedOK last changed,
+	// or a failure was last confirmed, came, a hand-on that moves the role
+	// nowhere included; -1 for none.
 	thrFrom time.Duration
 	chk     *store // the store the last suspect round chose to check
 	rot     *store // the rotation's place among the members, used while paused
@@ -144,7 +145,7 @@ func (g *group) ask() {
 // through them would latch, while one throttled answer amid a confirmed
 // outage keeps it, the next confirmed failure starting the count again.
 // Rounds that prove nothing come about when the rotating check lands on
-// stores tripped by their windows, so on a key with about seven or more of
+// stores tripped by their windows, so on a key with about five or more of
 // them two throttled answers 30 s apart can lift the pause mid-outage: own
 // probes then run, at the cost an unconfirmed failure has. A transfer's
 // request is honoured only if none was within the last interval, so a store
@@ -685,10 +686,11 @@ func (g *group) offWindow() {
 // seen with several prefixes refused at once.
 //
 // ponytail: the rotation runs only while paused, so a called store whose
-// probes alternate pass and fail, beside a store whose probes keep failing,
-// can hold the pause: each pass lifts it, and the pair's failure, at the same
-// instant, is checked on sound(rep), the failing store, and pauses again, so
-// a store tripped by its window gets no own probe. Rotate whenever rep is
+// probes pass between failures, as when they alternate pass and fail beside
+// a store whose probes keep failing, or when two stores cycle pass, fail,
+// throttled, can hold the pause: each pass lifts it, and the next failure is
+// checked on sound(rep), a failing store, and pauses again, so a store
+// tripped by its window gets no own probe. Rotate whenever rep is
 // unhealthy, keeping the throttled-check move, if such keys are seen.
 func (g *group) checkOf(rep *store) *store {
 	if !g.sharedOK {

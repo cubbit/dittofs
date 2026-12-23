@@ -242,8 +242,8 @@ func TestCutPutsBackOffOnEachRetrip(t *testing.T) {
 }
 
 // Each ended try hands health the instant it started, a retry its own, so
-// health can tell a try dispatched before the last re-admission from one
-// dispatched since (RFC 3 §2.8).
+// health can tell a try started before the last re-admission from one
+// started since (RFC 3 §2.8).
 func TestAnOutcomeCarriesItsTrysStart(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {

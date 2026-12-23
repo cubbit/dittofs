@@ -342,7 +342,7 @@ the counters T5.5 keeps as E3's D11 does.
   - The shared probe waits at most for one own probe in flight, so detecting an outage on the
     key is late by at most one own probe (D4).
 
-  The pause cannot latch: a shared failure counts only when two members failed (D2), and the
+  The pause cannot latch, except in the shape RFC 3 §2.8 names (the `ponytail:` at `checkOf`): a shared failure counts only when two members failed (D2), and the
   shared probe keeps running, so once the service answers it passes and own probes resume; the
   rotating check reaches a store that recovered; and throttled hand-ons that span the failure
   window with no pass or confirmed failure between them lift it too. The
@@ -362,7 +362,7 @@ the counters T5.5 keeps as E3's D11 does.
   also names the pause's gap: while paused, a store its window tripped, other than the one the
   shared probe calls, ignores the shared result and gets no own probe until a pass of the shared
   probe or of a check pair lifts the pause, or throttled hand-ons span the failure window, the
-  checks rotating onto it meanwhile, so the gap lasts as long as the confirmed outage (an exception to R10 and R14, bounded
+  checks rotating onto it meanwhile, so the gap lasts as long as the confirmed outage, except in the shape RFC 3 §2.8 names (an exception to R10 and R14, bounded
   by the outage, accepted by the user on 2026-12-21). Prior art: none found for sharing a probe across tenants.
 - **D4, a probe's bound is the first-byte bound, 10 s.** RFC 3 §2.8 bounds a probe "like any
   call" and gives it no value of its own, and a probe is one request whose answer is its first
@@ -516,7 +516,7 @@ internal/node/content/
   - The backoff is 5 s × 2^(*n*−1), at most 15 min; *n* rises on a turn within 60 s of
     `readmitted` and on a turn with `ErrDenied`, by one when both hold, and stops once the
     backoff is at the cap.
-  - A `transferOK` sets *n* to one and clears the streak; a counting failure 30 s after the
+  - A `transferOK` of a try started since the last re-admission sets *n* to one and clears the streak; a counting failure 30 s after the
     streak began trips the window; a non-counting failure changes nothing; while *n* is above
     one, a healthy state's `ErrDenied` transfer trips at once.
   - The cause is the latest counted error before the turn, and stays until re-admission, except
