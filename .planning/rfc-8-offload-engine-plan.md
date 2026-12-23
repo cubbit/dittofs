@@ -575,13 +575,15 @@ Two tracks, each held by one engineer, cut so that they share as few files as po
   the engine's sources on it; restart rebuilds their state; health reads what they report.
 - **Track B, the offload path, reads and local space:** epic 15, epic 17's T17.1 to T17.8, epic 16's
   T16.1 to T16.6, epic 18's T18.1 to T18.4, then the rest of epics 16 and 18 and T17.9. T19.6 and the
-  salvage export, T20.1 to T20.3, are track B's too and wait on nothing of track A: T19.6 lands
-  before track A reaches T19.7, and T20.1 to T20.3 before it reaches T20.6.
+  salvage export, T20.1 to T20.3, are track B's too and wait on nothing of track A. Track B takes
+  them after T18.4, with T18.5 and T18.6 before them since track A's T19.4 waits on T18.6: T19.6
+  lands before track A reaches T19.7, and T20.3 before the reconcile row of its T19.11.
 - **Where the team converges:** epics 11 and 12 before S2; epics 21 and 22 after S4, their subtasks
   shared out then.
 
 **Who writes what.** Each file below has one owner. A subtask of the other track that writes one waits
-only for a pull request already open on it, never for the owner's later subtasks.
+only for a pull request already open on it, never for the owner's later subtasks, except as listed
+below.
 
 | Track | Its own |
 | --- | --- |
@@ -590,12 +592,13 @@ only for a pull request already open on it, never for the owner's later subtasks
 
 - **Shared files** (`deps.go`, `engine.go`, `policy.go`, `health.go`, `material.go`, `types.go`,
   `write.go`, `close.go`, `share.go`, `unbind.go`, `background.go`, `removals_start.go`,
-  `export_test.go`, `enginetest`, `kvstore`'s `lifecycle.go`, `entity`'s `content.go`,
-  `internal/node`'s `node.go` and `content/content.go`, the known-failure files and the suites
-  registry): each pull request adds or edits only its own lines, and the one that merges second
-  rebases.
+  `export_test.go`, `enginetest`, `pkg/engine/conformance`, `kvstore`'s `lifecycle.go` and
+  `kvstoretest`, `entity`'s `content.go`, `internal/node`'s `node.go` and `content/content.go`, the
+  known-failure files and the suites registry): each pull request adds or edits only its own lines,
+  and the one that merges second rebases.
 - **Known crossings:** track A's T14.6 writes `clone.go`, and its T20.4 `pass.go` and
-  `offload/stats.go`; track B's T19.6 writes `recover.go`, and its T16.4, T16.8 and T18.7 `queue.go`.
+  `offload/stats.go`; track B's T19.6 writes `recover.go`, and its T16.3, T16.4, T16.8 and T18.7
+  `queue.go`.
 - **`removals.go`:** track B's T16.2 and T16.8 start after track A's T14.7, the last of epic 14 to
   write it.
 - **The offload commit in `pkg/metadata`:** track A's T19.1 counts inside the same transaction, so it
@@ -604,27 +607,33 @@ only for a pull request already open on it, never for the owner's later subtasks
 
 **Where one track waits on the other.**
 
-- Track B's T16.3 needs track A's offload source (T14.2): about 25 man-days into track A from S2,
+- Track B's T16.2 starts after track A's T14.7 (`removals.go`, above), and its T16.3 needs track A's
+  offload source (T14.2): at least 34 man-days into track A from S2 for T14.7 and about 25 for T14.2,
   against about 58 of track B's epic 15 and T17.1 to T17.8 before epic 16. Of track A those need only
   epic 13's scheduler, for T15.10's O6 leg.
-- Track B's T16.8 needs track A's removal source (T14.5), and its T18.7, late in epic 18, the
-  pressure event (T14.4).
-- Track A's T19.3 needs track B's T18.4. Its T19.4 needs T16.3 and the eviction loop (T18.3), its
-  T19.7 needs T19.6, and the reconcile row of its T19.11 needs T20.3.
+- Track B's T16.4 needs track A's age tick (T14.3) and pressure cap (T14.4), its T16.8 the removal
+  source (T14.5), and its T18.7, late in epic 18, the pressure event (T14.4).
+- Track A's T14.3 needs track B's `offloadDue` (T15.1), which track B ships first.
+- Track A's T19.3 needs track B's T18.4. Its T19.4 needs T16.3, the eviction loop (T18.3) and the
+  `HoldNextUnmark()` hold (T18.6), its T19.7 needs T19.6, and the reconcile row of its T19.11 needs
+  T20.3.
+- If S6's 9b lands before T19.4's reseed gate, the change that composes the real journal's `Release`
+  keeps `startEviction` off over a real journal until that gate is in (epic 18 §9).
 - Track A's epic 20 needs track B's passes (T20.4 on T16.3 and T16.4), the pipeline's outcomes and
   counters (T20.5 and T20.7 on T15.10), its salvage export (T20.6 and T20.8 on T20.3) and T18.4
   (T20.8).
 - Track A waits twice: about 20 man-days between T19.2 and T16.4, and about 10 between T20.7 and
   T18.4. It fills them with the preparation of epic 21's store composition (D5), once S1c and S1d are
-  agreed, and with T20.1 to T20.3 where nobody has claimed them.
+  agreed.
 
 **The critical path** runs E11, E12, then the whole of track B, which one engineer does in sequence:
-E15, T17.1 to T17.8, E16 to T16.6, E18 to T18.4, the rest of E16 and E18, T17.9, with T19.6 and
-T20.1 to T20.3 among them; then S4, E21 and E22. E19 from T19.3 on runs beside its last stretch.
-Every subtask track A takes over from track B shortens the path. Track A's scheduler and queue are
-off it while the offload source lands before track B reaches T16.3. S5's first half (the carver, RFC
-3's syncer, RFC 4's in-memory store, RFC 5's chain and in-memory `keys.Provider`) and S6 lie on it
-whenever they land late, since epic 15 and S3 wait on them.
+E15, T17.1 to T17.8, E16 to T16.6, E18 to T18.4, then the rest of E16 and E18, T17.9, T19.6 and
+T20.1 to T20.3 in the order the waits above allow; then S4, E21 and E22. E19 from T19.3 on runs
+beside its last stretch. Every subtask track A takes over from track B shortens the path. Track A's
+scheduler and queue are off it while T14.7 lands before track B reaches T16.2, and the offload source
+before it reaches T16.3. S5's first half (the carver, RFC 3's syncer, RFC 4's in-memory store, RFC
+5's chain and in-memory `keys.Provider`) and S6 lie on it whenever they land late, since epic 15 and
+S3 wait on them.
 
 ## 4. Implementation decisions
 
