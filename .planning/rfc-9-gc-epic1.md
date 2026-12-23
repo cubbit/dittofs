@@ -45,7 +45,7 @@ Every binding obligation the sources place on this surface, compressed to the de
 | R1 | `internal/gc` declares `Deps`, `New`, `Start`, `Drain`, `Close`, `Conditions`, `Add`, `Remove`, `Claim`, `AcceptCopy`, `Forget`, `View`, `Claimant`, `ClaimState` constants | MUST | RFC 9 §2.5, §8; plan §1.3 | T1.1 |
 | R2 | `Settings` has exactly RFC 9 §8's six fields, matching RFC 13 Appendix B; fixed constants are not settings | MUST | RFC 9 §8; RFC 13 App. B, §10 item 6; plan §4.2 D7 | T1.1 |
 | R3 | `Metrics` sink is declared, `internal/gc` imports no `pkg/metrics`; recording is E5–E7's | MUST | RFC 9 §8; RFC 25 §2.9; plan §4.2 D2 | T1.1, T1.4 |
-| R4 | `entity` declares the shared types/errors, `Intent` alias, `ClaimRecord` fields and its encode/decode; undecodable claim bytes return an error (`Claim` answers unread: retry, no delete, no rewrite); `BlockName`, `ChunkHash`, `NamespaceID` reused | MUST | plan §1.3, §4.2 D1/D4; RFC 9 §2.5, §8; RFC 6 §10.1; RFC 27 §2.1 | T1.1 |
+| R4 | `entity` declares the shared types/errors, `Intent` alias, `ClaimRecord` fields and its encode/decode; undecodable claim bytes return an error (`Claim` answers unread; `Recheck` puts nothing and records `passed` false; retry, no delete, no rewrite); `BlockName`, `ChunkHash`, `NamespaceID` reused | MUST | plan §1.3, §4.2 D1/D4; RFC 9 §2.5, §8; RFC 6 §10.1; RFC 27 §2.1 | T1.1 |
 | R5 | `Blocks` has five unexported sub-interfaces with RFC 9 §8's methods, including `DrainRecords`/`FinishDrain`; metadata's own calls stay on `metadata.Blocks`; compactor view has `Retiring`/`ClearRetiring` | MUST | RFC 9 §8; RFC 6 §10.1; plan §4.2 D1/D5 | T1.2 |
 **Contracts, imports and freeze**
 
@@ -102,4 +102,5 @@ flowchart TD
 A suggestion only: one pull request per subtask works as well.
 ## 9. Open points
 - RFC 5 §3.1 lacks `Provider.Repair`; T1.3 freezes `Provider.Repair(ctx, ns entity.NamespaceID) error` per plan §4.2 D3 and E8/E9 confirm at S1.
-- `ClaimRecord`'s wire encoding is not in RFC 27 §2.1; T1.1 defines encode/decode and its fuzz target; undecodable bytes are unread (retry; no delete, no rewrite). E5 `Claim` and E10 first claim consume it (plan §4.2 D4).
+- `ClaimRecord`'s wire encoding is not in RFC 27 §2.1; T1.1 defines encode/decode and its fuzz target; undecodable bytes are unread (retry; no delete); `Recheck` puts nothing and records `passed` false. E5 `Claim`/`Recheck` and E10 first claim consume it (plan §4.2 D4).
+- Subtask estimates keep the plan's totals; sizing is settled at issue creation (plan §1.5).

@@ -1552,14 +1552,17 @@ Suspending one block per mismatch is right for one defect. Many low counts in on
 namespace mean a defect in a path, and every retirement that path made is
 suspect. So when more than the **trip threshold** (`gc.hold_threshold`, [RFC 13 Appendix B](rfc-13-configuration.md#Appendix%20B%20%E2%80%94%20the%20settings);
 proposal: 16, settable from 1 to 1,024) of low-count mismatches — from the audit
-or from refused verifications — accumulate within one audit period, GC **MUST**
-set the namespace's hold key `NS‖ns‖gc‖hold` and raise a health condition. The
-count is kept in GC's memory per namespace, counting the audit's low mismatches
-and the deleter's refused verifications; each process start begins it again, so
-a restart can delay the trip across periods but never permits a delete. While the hold is set the deleter moves nothing to `deleted`
+or from refused verifications — accumulate since the later of the current audit
+period's start and this process's start, GC **MUST** set the namespace's hold
+key `NS‖ns‖gc‖hold` and raise a health condition. The count is kept in GC's
+memory per namespace, counting the audit's low mismatches and the deleter's
+refused verifications; each process start begins it again, so a restart can
+delay the trip, and until it every delete still passes
+[§3.5](#3.5%20The%20deleter%20verifies%20before%20it%20deletes)'s verification. While the hold is set the deleter moves nothing to `deleted`
 ([§3.5](#3.5%20The%20deleter%20verifies%20before%20it%20deletes)); retirements and resurrections continue, and the trash grows. The hold
-clears itself once a full audit period completes under the threshold, so no
-operator action is needed to leave it ([RFC 0 §10.2](rfc-0-data-lifecycle.md#10.2%20No%20state%20requires%20intervention%20to%20leave)).
+clears itself once a full audit period that began after both the hold was set
+and this process started completes under the threshold, so no operator action
+is needed to leave it ([RFC 0 §10.2](rfc-0-data-lifecycle.md#10.2%20No%20state%20requires%20intervention%20to%20leave)).
 
 The trip threshold is the live setting `gc.hold_threshold` ([RFC 13 Appendix B](rfc-13-configuration.md#Appendix%20B%20%E2%80%94%20the%20settings)): a lower or higher value only holds the
 deleter sooner or later, never deletes. Its default of 16 is unmeasured and
@@ -1964,9 +1967,12 @@ are not this installation's to delete. The node whose transaction wrote the
 drain mark calls GC's `Forget`
 for a namespace this installation does not hold, and on restart any node that
 finds the mark on such a namespace calls it too: in batched transactions it deletes the namespace's
-block records and its `NS‖ns` records except `NS‖ns‖info`, its `NSR` key, its
-`NS‖ns‖claim` record, its key records and the drain mark, keeping those and the
-namespace's scope settings for the rest of the drain, issuing no remote delete; then runs step 2's key check
+block, chunk, reverse-ref and put-intent records (`B‖ns`, `C‖ns`, `CR‖ns`,
+`I‖ns`), its derived GC index keys (`BR`/`BD`/`BC`), and its `NS‖ns` records
+except `NS‖ns‖info`, its `NSR` key, its `NS‖ns‖claim` record, its key records
+and the drain mark, keeping those and the namespace's scope settings for the
+rest of the drain, issuing no remote delete; each batch reads `NS‖ns‖drain` with
+a tracked `Get` and does nothing without it; then runs step 2's key check
 below through `Keys.RemoveAll`, which destroys the keys and deletes the
 installation's key records only when it passes; then, in one transaction,
 deletes `NS‖ns‖info`, its `NSR` key, its `NS‖ns‖claim` record, the drain
@@ -2040,9 +2046,11 @@ Then, for a held namespace:
    supersession ([RFC 6 §7.6](rfc-6-block-metadata.md#7.6%20Put%20intents)), and the abandonment's
    deleter still holds the claim, which step 3 deletes only after.
 3. The other control objects are deleted through `DeleteControl`, then the
-   remote claim, then every `NS‖ns` record except `NS‖ns‖info`, its `NSR` key,
-   its `NS‖ns‖claim` record and the drain mark; the last transaction deletes
-   those together with the namespace's scope settings.
+   remote claim, then every remaining content record (`B‖ns`, `C‖ns`, `CR‖ns`,
+   `I‖ns`, `BR`/`BD`/`BC`) and every `NS‖ns` record except `NS‖ns‖info`, its
+   `NSR` key, its `NS‖ns‖claim` record and the drain mark; each transaction
+   reads `NS‖ns‖drain` with a tracked `Get` and does nothing without it; the
+   last transaction deletes those together with the namespace's scope settings.
 
 A drain that stops resumes from the drain mark.
 
@@ -2228,13 +2236,17 @@ type namespaceBlocks interface {
 	// Accepted is set, records Accepted as Written under the current instance part,
 	// clears Accepted and Mismatch, sets Claimed, and raises the claim generation.
 	Settle(ctx context.Context) error
-	// DrainRecords deletes, in K-bounded transactions, every block record and
-	// every NS‖ns record except NS‖ns‖info, its NSR key, NS‖ns‖claim, its key
-	// records and the drain mark (§7.6 Forget and step 3); idempotent, issuing
-	// no remote delete.
+	// DrainRecords deletes, in K-bounded transactions, the namespace's block,
+	// chunk, reverse-ref and put-intent records (B‖ns, C‖ns, CR‖ns, I‖ns), its
+	// derived GC index keys (BR, BD, BC), and every NS‖ns record except
+	// NS‖ns‖info, its NSR key, NS‖ns‖claim, its key records and the drain mark
+	// (§7.6 Forget and step 3). Each batch reads NS‖ns‖drain with a tracked Get
+	// and does nothing without it; idempotent, issuing no remote delete.
 	DrainRecords(ctx context.Context) error
 	// FinishDrain deletes, in one transaction, NS‖ns‖info, its NSR key,
-	// NS‖ns‖claim, the drain mark and the namespace's scope settings (§7.6).
+	// NS‖ns‖claim, the drain mark and the namespace's scope settings (§7.6); it
+	// reads NS‖ns‖drain with a tracked Get and does nothing without it;
+	// idempotent, issuing no remote delete.
 	FinishDrain(ctx context.Context) error
 }
 

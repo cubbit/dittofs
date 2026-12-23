@@ -54,12 +54,12 @@ Binding obligations; metadata transactions are out of scope (§1.2).
 | --- | --- | --- | --- | --- |
 | R10 | Audit covers every record per `gc.audit.period` and changed refs incrementally; full forward pass per `gc.audit.forward_period` replaces last incremental; forward reads bounded by change; above-cap rate or missed range raises `gc_audit_behind`; `gc_audit_coverage_age_seconds` and cursor resume (metadata owns walk/records) | MUST | RFC 9 §6, §6.1, §10 | T7.4 |
 | R11 | RFC 9 §11.4 "forward reads" and "coverage" rows | test row | RFC 9 §11.4 | T7.4 |
-| R12 | More than `gc.hold_threshold` low-count mismatches in one audit period — counted from audit low mismatches and refused verifications (`MarkResult.Refused`, fed by T5.6) — set `NS‖ns‖gc‖hold` and `gc_hold`, deleter stops, retire/resurrect continue; clears after clean full period without operator; condition clears on last reason; tally is in GC's memory and resets at process start | MUST | RFC 9 §6.4, §10 | T7.5 |
-| R13 | Lost refs report file/offset and raise `gc_lost_refs` until last drop (never acknowledgement); `retired` record raises count/resurrects; dropping never wedges and counts `gc_lost_refs_dropped_total` | MUST | RFC 9 §6.3, §10 | T7.5, T7.6 |
-| R14 | `gc_audit_mismatches_total` (`kind`/`direction`; low/lost alert), `gc_lost_refs_dropped_total`, zero-exported counters, `gc_pass_seconds` `op=audit`, span `gc.audit`, source `gc_audit`, `Error` logs | MUST | RFC 9 §10 | T7.4, T7.5 |
+| R12 | More than `gc.hold_threshold` low-count mismatches since the later of the current audit period's start and this process's start — counted from audit low mismatches and refused verifications (`MarkResult.Refused`) — set `NS‖ns‖gc‖hold` and `gc_hold`, deleter stops, retire/resurrect continue; clears after a full audit period that began after both the hold was set and this process started completes under the threshold, without operator; condition clears on last reason; tally is in GC's memory, resets at process start, and every delete still passes §3.5 verification until the hold is set | MUST | RFC 9 §6.4, §10 | T7.5 |
+| R13 | Lost refs report file/offset and raise `gc_lost_refs` until last drop (never acknowledgement); `retired` record raises count/resurrects; dropping never wedges and E4's metadata recorder increments `gc_lost_refs_dropped_total` | MUST | RFC 9 §6.3, §10 | T7.5, T7.6 |
+| R14 | `gc_audit_mismatches_total` (`kind`/`direction`; low/lost alert), zero-exported counters, `gc_pass_seconds` `op=audit`, span `gc.audit`, source `gc_audit`, `Error` logs | MUST | RFC 9 §10 | T7.4, T7.5 |
 | R15 | RFC 9 §11.4 "no intervention", §11.2 collection/audit invariants, §11.7 "listing merge-join" fuzz target | test row | RFC 9 §11.2, §11.4, §11.7 | T7.2, T7.5, T7.6 |
 ## 4. Decisions this epic takes
-- **D1, D4.** Trip tally is in-memory per namespace in GC and resets at each process start (RFC 9 §6.4 amended; counts audit low mismatches and the deleter's `MarkResult.Refused`; `decision:` marker); Lost condition re-derives from audit/drop notices (no §7.2 row; `decision:` marker). Prior art: circuit-breaker counters reset on restart (Hystrix, from memory); none found for Lost.
+- **D1, D4.** Trip tally is in-memory per namespace in GC (declared in E5 T5.1) and resets at each process start; it counts audit low mismatches and the deleter's `MarkResult.Refused`, and the hold clears only after a full period beginning after both hold and process start (RFC 9 §6.4; `decision:` marker); Lost condition re-derives from audit/drop notices (no §7.2 row; `decision:` marker). Prior art: circuit-breaker counters reset on restart (Hystrix, from memory); none found for Lost.
 - **D2, D3.** Proof each pass with refuse-on-doubt (`View.Scoped` fixed, claim each pass, complete enumeration; markers) and no modification-time guard (RFC 9 §5.4 marker); metrics through `Deps.Metrics` resolved once (D2); `gc_lost_refs_dropped_total` is recorded by E4's metadata transactions (D3). Prior art: in-repo `Metrics(reg)`/recorders; none found for proof.
 ## 5. Target tree
 ```text
@@ -86,8 +86,8 @@ internal/gc/metrics.go    T7.1, T7.4, T7.5  collection/audit series and spans
 - **Acceptance criteria:** R10, R11, R14. **Tests:** `gctest` clock/scheduler: §11.4 "forward reads"/"coverage", period/cursor/rate cases, labels/zero/leak. **Rules:** §2.
 ### T7.5 Hold trip and Lost refs
 **Subtask T7.5 estimate: 3 man-days.**
-- **Track:** B. **Depends on:** T7.4. **Covers:** R12–R15. **Deliverables:** `auditor.go` threshold tally receiving audit lows and T5.6's refused-verification counts, `SetHold`/`gc_hold`, Lost report/condition per RFC 9 §6.3–§6.4, §10 (markers D1/D4; consumed T7.6).
-- **Acceptance criteria:** R12–R15. **Tests:** `gctest` with metadata transactions: §11.4 "no intervention", Lost reporting/clearing on drop, threshold boundary from audit and refused verifications, labels/zero. **Rules:** §2.
+- **Track:** B. **Depends on:** T7.4; T5.1, T5.6. **Covers:** R12–R15. **Deliverables:** `auditor.go` adds audit lows to T5.1's per-namespace tally, owns `SetHold`/`gc_hold`, clearing after a period begun after hold and process start, and Lost report/condition per RFC 9 §6.3–§6.4, §10 (markers D1/D4; consumed T7.6).
+- **Acceptance criteria:** R12–R15. **Tests:** `gctest` with metadata transactions: §11.4 "no intervention", Lost reporting/clearing on drop, threshold boundary from audit and refused verifications, trip then restart mid-period keeps hold until a full period begun after hold and restart completes under threshold, restart-missed trip still verifies per block, labels/zero. **Rules:** §2.
 ### T7.6 Collection/audit crash conformance and invariants
 **Subtask T7.6 estimate: 2 man-days.**
 - **Track:** B. **Depends on:** T7.1, T7.2, T7.3, T7.4, T7.5; S5. **Covers:** R8, R13, R15. **Deliverables:** crash hooks and conformance rows for §11.2/§11.4/§11.7 (consumes all earlier subtasks).
@@ -101,6 +101,7 @@ flowchart TD
   T7_3 --> C1(["after T7.3: collection usable"]):::sync
   S4 & E5 --> T7_4["T7.4 Auditor coverage and rate"]
   T7_4 --> T7_5["T7.5 Hold trip and Lost refs"]
+  T5_1["T5.1 Tally"]:::dep & T5_6["T5.6 Deleter"]:::dep --> T7_5
   T7_1 & T7_2 & T7_3 & T7_4 & T7_5 & S5(["S5 component seams built"]):::sync --> T7_6["T7.6 Crash conformance and invariants"]
   classDef dep stroke:#c0392b,stroke-width:3px
   classDef sync stroke:#2c5aa0,stroke-width:3px,stroke-dasharray:4 2
@@ -114,6 +115,7 @@ Checkpoint after T7.3: collection usable end to end; audit branch T7.4–T7.5 ru
 | 3 | T7.6 | 2 | PR 1, PR 2 | crash hooks, model invariants and remaining rows |
 A suggestion only: one pull request per subtask works as well.
 ## 9. Open points
-- RFC 9 §6.4 amended: the trip tally is per-process and resets on restart; D1's marker and T7.5 record it, and T5.6 feeds `MarkResult.Refused`.
+- RFC 9 §6.4: the trip tally lives in E5 T5.1 and resets at process start; T5.6 feeds `MarkResult.Refused`, T7.5 adds audit lows and clears only after a full period begun after hold and process start.
+- `gc_lost_refs` can clear on restart because D4 re-derives it from audit/drop notices; RFC 9 §10 clears it only when the last Lost ref is dropped. A persisted Lost-ref record row (or §10 amendment) is a follow-up.
 - Listing backstop order: run the listing and `Names` scans as two passes, or keep a capped candidate set for a listed name; choose by the merge-join allocation bound (T7.2) and record a `decision:` marker.
 - RFC 9 §12 items 2–3 and §6.1 settle audit/forward periods and `gc.hold_threshold` defaults; values stay proposed with markers.

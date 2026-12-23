@@ -73,7 +73,7 @@ internal/gc/gctest/           T9.2        Keys.Remove wiring over keystest
 ### T9.1 Provider.Remove
 **Subtask T9.1 estimate: 3.5 man-days.**
 - **Track:** C. **Depends on:** S2; RFC 8 offload plan epics 15, 19. **Covers:** R1–R3, R9.
-- **Deliverables:** `Provider.Remove` fence, pins, census/export checks over the metadata census/export view and erasure (RFC 5 §3.1/§5.3; D1); consumed by T9.2, T9.5 and E6/E10. **Acceptance criteria:** R1–R3, R9. **Tests:** RFC 5 §8.2 T13 row, retained-export and erase-fault cases, `-race`. **Rules:** §2.
+- **Deliverables:** lands first the metadata census/export view interface and its verified in-memory implementation (tracked `NS‖ns‖drain` mark, folder censuses in K-bounded batches, retained-export lists) shared with T9.5; then `Provider.Remove` fence, pins, census/export checks over that view and erasure (RFC 5 §3.1/§5.3; D1); consumed by T9.2, T9.5 and E6/E10. **Acceptance criteria:** R1–R3, R9; view shape and contract fixed before Remove checks. **Tests:** view contract and tracked-read tests; RFC 5 §8.2 T13 row, retained-export and erase-fault cases, `-race`. **Rules:** §2.
 ### T9.2 Transform retirement and `Keys.Remove` wiring
 **Subtask T9.2 estimate: 1.5 man-days.**
 - **Track:** C. **Depends on:** T9.1; T4.1. **Covers:** R4.
@@ -113,5 +113,5 @@ flowchart TD
 | 3 | T9.5 | 3 | PR 1, and S3 | drain key removal under the token |
 A suggestion only: one pull request per subtask works as well.
 ## 9. Open points
-- `RemoveAll` and census checks consume T9.5's metadata census/export view (tracked drain mark, folder censuses in K-bounded batches, retained-export lists); the exact shape settles with E3/E4 and E10, tested through a verified in-memory view.
+- `RemoveAll` and census checks consume T9.1's metadata census/export view (tracked drain mark, folder censuses in K-bounded batches, retained-export lists); T9.1 lands its interface and verified in-memory implementation first; the metadata store's `NS‖ns‖bk`/`NS‖ns‖backup` records back it, with location wiring left open.
 - Retained-export checks read backup/location state with no RFC 26 plan; E9 tests injected state and leaves location wiring open; two-node fencing and cluster propagation stay deferred (plan §6.1).
