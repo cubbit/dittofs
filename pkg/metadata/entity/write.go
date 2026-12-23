@@ -254,6 +254,10 @@ type ControlPlaneTx interface {
 	// spelling of scheme written concurrently conflicts; a principal marked
 	// deleted is left out.
 	HeldIn(scheme ProtocolScheme, lo, hi uint32) iter.Seq2[Principal, error]
+	// Holding is the principal, of any kind, whose record holds the
+	// spelling id, read tracked over the spelling's row, so a write of it
+	// conflicts; false when none does or its holder is marked deleted.
+	Holding(id ProtocolID) (Principal, bool, error)
 	// Holder is the user or machine whose record holds the spelling id,
 	// tracked over the spelling's row and the record; false when none does
 	// or a group does.
