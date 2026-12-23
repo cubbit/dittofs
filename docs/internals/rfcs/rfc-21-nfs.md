@@ -2936,8 +2936,8 @@ auditing off, so both protocols gate them alike
   `who` is resolved in. It is not stored.
 - **Owner pairs.** An effective `OWNER@` or `GROUP@` entry with no inherit flags
   directly followed by the CREATOR OWNER or CREATOR GROUP inherit-only entry that
-  RFC 22 §11 would fold with it is folded as RFC 22 folds it, so no stored ACL
-  holds an unfolded pair whichever protocol wrote it.
+  RFC 22 §11 would fold with it is folded as RFC 22 folds it, so neither protocol
+  stores the two apart.
 
 **`who`.** Every principal an entry can name has a spelling
 ([RFC 19 §5.2](rfc-19-authorization.md#5.2%20Principals%20on%20the%20wire)):

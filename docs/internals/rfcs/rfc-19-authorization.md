@@ -347,9 +347,9 @@ the set with that error, never `ErrInvalid`
 so a client retries a set the store could not check.
 
 A set **MUST NOT** be accepted with one entry left out, but for an entry naming
-a deleted principal (§5.2). Leaving out an allow loses a grant the client meant;
-leaving out a deny grants what the client forbade, and the client is told it
-succeeded.
+the null SID, as a deleted principal's does (§5.2). Leaving out an allow loses a
+grant the client meant; leaving out a deny grants what the client forbade, and
+the client is told it succeeded.
 
 **A list the server builds**, the ACL a `chmod` merges (§4.3), the inherited
 ACL of a create (§4.4) or a set's entries with the inherited ones it asks to be
@@ -376,7 +376,7 @@ carry the list whole fails with the protocol's too-small status.
 > `DIALUP@` and `SERVICE@`, is refused as a deny naming one is, rather than
 > stored or left out: an entry stores a principal ID and nothing else, the
 > table gives such a principal none, and a set may leave out only an entry
-> naming a deleted principal. The cost: a set carrying one, which would have
+> naming the null SID (§5.2). The cost: a set carrying one, which would have
 > granted or selected nothing, fails whole. Overturned by
 > [RFC 18 §2.1](rfc-18-identity.md#2.1%20Kinds%20and%20well-known%20principals)
 > giving those principals IDs, after which such an entry is stored and matches
@@ -880,9 +880,10 @@ to grant what an allow appended at the end would.
     or group class too, and the stored `Mode` then holds more than was asked: an
     ACL from 0600 set to 0604 becomes allow `OWNER@` `R(rw-)` and allow
     `EVERYONE@` `R(r--)`, whose `Mode(o)` is 0644, so the group can read, where
-    §4.1's ACL for 0604 refuses it. Either way the stored `Mode` shows what is
-    granted, never more. A merge that would exceed §2.8's limit fails
-    `ErrInvalid` and changes nothing.
+    §4.1's ACL for 0604 refuses it. Either way the stored `Mode` is the merged
+    ACL's `Mode(o)`: it sums up §4.2's imaginary callers, so it can show a right
+    an entry denies a real one, as a deny naming the file's own group does. A
+    merge that would exceed §2.8's limit fails `ErrInvalid` and changes nothing.
 - **A `chmod` of a file with no stored ACL** changes `Mode` and stores no ACL.
 - **Setting an ACL** stores it and stores `Mode` as its `Mode(o)` for the owner
   the file has after the set, with the special bits kept, in one transaction.
@@ -1070,7 +1071,8 @@ The translation **MUST**:
 - round-trip: for every ACL `a` the model holds, reading `a` through one protocol
   and writing back what was read stores `a`, and so does the same through the
   other protocol, for a caller allowed to see both lists; through NFSv4's `acl`,
-  less the inherited flag.
+  less the inherited flag, and over SMB as an ACL that decides the same, within
+  the limits [RFC 22 §11](rfc-22-smb.md#11.%20Security%20descriptors) states.
 
 The translation decides nothing about access: whether the caller may read or
 write a part, and which lists it is handed, are the chokepoint's, asked with the
@@ -1097,10 +1099,18 @@ failure of [Start here](#Start%20here).
 spelling, and on a set an entry naming the null SID, or NFSv4's spelling of it,
 is left out and counted. This is the one entry a set may leave out (§2.8, Z2,
 Z8): it matched no caller before the set and cannot match one after it, so no
-request is answered differently.
+request on this file is answered differently, but for a privileged caller's
+execute (§3.1). A file later created below a directory can be, when it would
+inherit no other effective access entry: it then takes the access its create's
+mode implies (§4.4). Over SMB the effective `OWNER@` or `GROUP@` entry of a file
+whose owner or group no caller matches is spelled the same way, and so is left
+out too: it matches no caller until the owner or group changes, and a later one
+does not get it
+([RFC 22 §11](rfc-22-smb.md#11.%20Security%20descriptors)).
 
-> decision: an entry naming a deleted principal is left out of a set, the one
-> exception to §2.8, because it matched no caller before and cannot after.
+> decision: an entry naming the null SID, as a deleted principal's does, is left
+> out of a set, the one exception to §2.8, because it matched no caller before and
+> cannot after.
 > Overturned the day a deleted principal can be restored under its ID: the
 > dropped entries would then be grants and denies the restore should have
 > revived.
@@ -1189,13 +1199,13 @@ inherit-only copy.
 | # | Invariant |
 | --- | --- |
 | Z1 | A stored entry names its principal by ID, holds only the fourteen entry rights, and is one of four kinds. |
-| Z2 | A set either stores every entry it carried, in its order — entries naming deleted principals aside (§5.2) — or stores nothing. |
+| Z2 | A set either stores every entry it carried, in its order, or stores nothing. Entries naming the null SID are left out (§5.2), and an owner pair is stored as one entry (RFC 22 §11). |
 | Z3 | The same request by the same caller of the same file is granted the same set, whatever protocol carried it. |
 | Z4 | `Authorize(want)` succeeds exactly when `Granted(want)` is `want`, an empty `want` included; `Granted(want)` is within `want` and the share ceiling; a maximal request whose `G` is empty is refused by the service. |
 | Z5 | No file ACL widens a share ceiling, and no share ceiling is written into a file's ACL, stored or shown. |
 | Z6 | The ACL a client is shown is the ACL the walk reads, `ACLFromMode` of the mode where none is stored. |
 | Z7 | `ACLFromMode(m, d).Mode(o) == m`; `a.WithMode(a.Mode(o), o, d)` grants what `a` grants on a file owned by `o`, for every `a` §4.2 names; and no `chmod` raises an existing allow that an effective deny follows, or places a new allow before any other entry. |
-| Z8 | Reading an ACL through either protocol and writing back what was read stores the same ACL, less entries naming deleted principals (§5.2) and, through NFSv4's `acl`, the inherited flag (§5.1); over SMB, a named allow with no inherit flags for the file's current owner or group comes back as `OWNER@` or `GROUP@` (RFC 22 §11). |
+| Z8 | Reading an ACL through NFSv4 and writing back what was read stores the same ACL, less entries naming deleted principals (§5.2) and, through `acl`, the inherited flag (§5.1), and with an owner pair folded (RFC 21 §11.3). Over SMB it stores an ACL that grants and audits the same, within the limits RFC 22 §11 states: the owner and group entries and `Mode` may differ. |
 | Z9 | Every principal an entry can name has a SID and an NFSv4 `who`; no entry is left out of a read for want of a spelling. |
 | Z10 | Audit and alarm entries never change a decision; the system-security right is granted only to a caller with `admin` set. |
 | Z11 | A change to one file's ACL changes no other file's. |

@@ -2302,36 +2302,77 @@ owner entry apart this way:
   `OWNER@` entry both effective and inheritable is spelled as two: the owner's
   SID with no inherit flags, then CREATOR OWNER inherit-only with the inherit
   flags. `GROUP@` likewise, with the group's SID and CREATOR GROUP.
-- **Write.** First, a **pair** is folded into one entry: two adjacent entries of
-  the same kind and mask, and the same flags but the inherit flags, the first
-  naming the SID that will be the file's owner after the set with no inherit
-  flags, the second naming CREATOR OWNER, inherit-only, with at least one
-  inherit flag, are stored as one `OWNER@` entry carrying the second's inherit
-  flags without inherit-only. The group's SID followed by CREATOR GROUP folds to
-  `GROUP@` alike. Then an **allow** with no inherit flags naming the owner's SID
-  is stored as `OWNER@`, and one naming the group's SID as `GROUP@`. A deny
-  naming the owner's or group's SID stays a named deny. Every other entry is
-  stored with the principal it names.
+- **Write.** Entries naming the null SID are left out first
+  ([RFC 19 §5.2](rfc-19-authorization.md#5.2%20Principals%20on%20the%20wire)).
+  Next, a **pair** is folded into one entry: two adjacent entries of the same
+  kind and mask, and the same flags but the inherit flags, the first naming the
+  SID that will be the file's owner after the set with no inherit flags, the
+  second naming CREATOR OWNER, inherit-only, are stored as one `OWNER@` entry
+  carrying the second's inherit flags without inherit-only. The group's SID
+  followed by CREATOR GROUP folds to `GROUP@` alike. The inherit flags here are
+  file inherit, directory inherit, no propagate and inherit-only, and at least
+  one of the first two is set on the second entry. Then an **allow** with no
+  inherit flags naming the owner's SID is stored as `OWNER@`, and one naming the
+  group's SID as `GROUP@`. A deny naming the owner's or group's SID stays a
+  named deny. Every other entry is stored with the principal it names.
+- **One principal as owner and group**, as a user with no group has
+  ([RFC 7 §2.4](rfc-7-namespace-metadata.md#2.4%20Attributes%2C%20and%20who%20writes%20them)).
+  Both entries are spelled with one SID, so after the fold each allow with no
+  inherit flags naming it is taken in order: as `OWNER@` if the list holds no
+  effective `OWNER@` allow yet, else as `GROUP@` if it holds no effective
+  `GROUP@` allow yet, else as `OWNER@`. So 0750 comes back as 0750.
+- **An owner or a group no caller matches.** No caller is an owner that is a
+  group, a well-known principal other than root and anonymous, a deleted
+  principal or a bare number, and none is in a group that is one of the last
+  three. On a read, the effective `OWNER@` or `GROUP@` entry of such a file is
+  spelled with the null SID, since the SID of Administrators there would show a
+  grant its members do not have. On a write, that owner's or group's SID is
+  never taken for `OWNER@` or `GROUP@`, in a pair or alone: the entry stays
+  named. Stored as `OWNER@`, an allow for Administrators on a file
+  Administrators owns would match nobody, and the grant would be lost with a
+  success.
 
-The fold makes a write the inverse of a read for an inheritable `OWNER@`, and
-changes no decision: on the file both forms grant the owner the same rights, and
-below it CREATOR OWNER's copy names `OWNER@`
+The fold changes no decision: on the file both forms grant the owner the same
+rights, and below it CREATOR OWNER's copy names `OWNER@`
 ([RFC 19 §4.4](rfc-19-authorization.md#4.4%20Inheritance)), as the folded
 entry's does. The NFS spelling folds the same pair
-([RFC 21 §11.3](rfc-21-nfs.md#11.3%20Namespace)), so no stored ACL holds an
-unfolded pair. A write is not a read's inverse in one case: a stored named allow
-with no inherit flags for the principal that now owns the file is shown as the
-owner's SID and written back as `OWNER@`, and it grants the same until the next
-`chown`.
+([RFC 21 §11.3](rfc-21-nfs.md#11.3%20Namespace)).
+
+**What a read and a write back keep.** Writing back unchanged a descriptor just
+read, both lists and without the request to compute inheritance, **MUST** leave
+every caller granted the same rights on the file, the same accesses audited, and
+every file later created below it deciding the same, until the file's owner,
+group, mode or ACL next changes. The stored entries and `Mode` may differ: a
+named allow for the owner comes back as `OWNER@`, a `deny GROUP@` comes back
+named, which can turn a `Mode` of 0604 into 0644, and an inherit-only `OWNER@`
+comes back as CREATOR OWNER. Four limits:
+
+- a file with no stored ACL gains one, so its owner keeps only the implicit
+  rights
+  [RFC 19 §3.1](rfc-19-authorization.md#3.1%20One%20request%2C%20in%20order)
+  gives beside a stored ACL;
+- where the file's group is root or anonymous, `GROUP@` also matches a caller
+  holding gid 0 or 65534 and a named entry does not, and an entry naming
+  anonymous matches an anonymous caller without gid 65534 and `GROUP@` does not,
+  so an entry for one can come back as the other;
+- an inheritable entry spelled with the null SID is left out, so a file later
+  created below the directory that would inherit no other effective access entry
+  takes the access its create's mode implies
+  ([RFC 19 §4.4](rfc-19-authorization.md#4.4%20Inheritance)), which can be wider
+  than what that entry left it;
+- a privileged caller's execute, which RFC 19 §3.1 gives only where some entry
+  grants it, is lost when every entry granting it matched no caller and was
+  left out.
 
 > decision: an effective allow naming the owner's SID is stored as `OWNER@`.
 > Without it, every Explorer edit of a file with a mode-derived ACL turns the
 > owner's entry into a named entry for alice, which a later `chmod 750` limits to
 > the group bits and a `chown` leaves granting alice. The cost: an allow a
 > Windows user meant for alice personally follows the file to its next owner.
-> Denies are left named, so a deny written for alice keeps denying alice after a
-> `chown`; the cost there is that the mode-implied `deny OWNER@` of a rare mode
-> such as 0044 comes back as a named deny, which fails closed for a new owner.
+> Denies outside a pair are left named, so a deny written for alice keeps denying
+> alice after a `chown`; the cost there is that the mode-implied `deny OWNER@` of
+> a rare mode such as 0044 comes back as a named deny, which no longer denies a
+> new owner.
 > Overturned if a workload is shown to `chown` files whose Windows ACLs name the
 > old owner and expect that owner to keep access.
 
@@ -2980,7 +3021,7 @@ onto them and onto the file's type:
   | system | `S-1-5-18` |
   | anonymous | `S-1-5-7` (ANONYMOUS LOGON) |
   | root | `S-1-22-1-0`, the Unix-user SID of uid 0 |
-  | `OWNER@`, `GROUP@` | the file's owner's or group's SID, or CREATOR OWNER and CREATOR GROUP (§11) |
+  | `OWNER@`, `GROUP@` | the file's owner's or group's SID, or the null SID where no caller matches that owner or group, or CREATOR OWNER and CREATOR GROUP (§11) |
   | a user or group | its SID ([RFC 18 §4.4](rfc-18-identity.md#4.4%20SIDs)) |
   | a deleted principal | the null SID `S-1-0-0` |
 
@@ -3590,7 +3631,7 @@ name, a SID, a principal or a client address
 | §4.1 expired session | smbtorture `smb2.session.expire2s`. Let a session's ticket expire: assert a `READ` is `STATUS_NETWORK_SESSION_EXPIRED`, a signed `CANCEL` of a held request ends it, and `CLOSE`, an unlocking `LOCK`, a lease break acknowledgement and `LOGOFF` succeed. |
 | §4.3 `PreviousSessionId` | alice holds a session; a new `SESSION_SETUP` names it with a wrong password, then with a null session, then as bob: assert alice's session and opens untouched each time. Then as alice: assert it torn down. |
 | §5.1 access-based enumeration | On a share with the flag, a directory holding alice's folder and bob's: as bob, `QUERY_DIRECTORY` lists only bob's, and `TREE_CONNECT` reports `SMB2_SHAREFLAG_ACCESS_BASED_DIRECTORY_ENUM`. |
-| §11 owner entries | On a mode-0755 file owned by alice, read the descriptor, write it back unchanged, `chown` the file to bob: assert bob, not alice, holds the owner's rights. Write a descriptor naming alice's SID with `OI CI` on a directory: assert it stays a named entry. Over NFSv4 set `deny alice write` and `allow EVERYONE@ write` on alice's file, write the descriptor back unchanged, `chown` to bob: assert alice still refused write. |
+| §11 owner entries | On a mode-0755 file owned by alice, read the descriptor, write it back unchanged, `chown` the file to bob: assert bob, not alice, holds the owner's rights. Write a descriptor naming alice's SID with `OI CI` on a directory: assert it stays a named entry. Over NFSv4 set `deny alice write` and `allow EVERYONE@ write` on alice's file, write the descriptor back unchanged, `chown` to bob: assert alice still refused write. Over NFSv4 store, each on a file of its own, `deny OWNER@ write`, an inherit-only `OWNER@`, and `deny alice write` directly followed by the same deny for CREATOR OWNER, inherit-only; write each DACL back unchanged: assert every caller granted the same. On a mode-0750 file whose owner and group are both alice, write the DACL back: assert mode 0750. On a file Administrators owns, set a DACL allowing Administrators and bob, then open it as an administrator without backup intent: assert the access granted, and the entry read back. Delete a file's owner and write its DACL back: assert the `OWNER@` entry left out and counted. |
 | §11 inheritance at set | A set with the auto-inherit request on a child whose parent changed: assert the child's inherited entries recomputed and its explicit ones kept; assert its siblings unchanged. |
 | §11 owner SID | Set an owner SID no principal holds together with a DACL: assert `STATUS_INVALID_OWNER` and the DACL unchanged. |
 | §11 null DACL | Set a null DACL: assert everyone granted, and one allow-everyone entry read back. |
