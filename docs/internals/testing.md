@@ -689,7 +689,10 @@ with `owner=`, who triages what the target finds, the package's main author in i
 and where a target runs longer, its own limit and `-fuzztime`. A weekly cell is named for its
 owner (`fuzz-weekly/rif/shard-2`), and a failing weekly target prints its owner in the log. A
 target joins with its line in `fuzz`, its line in the list, and, for a new owner, the owner in
-`fuzz-weekly`'s `owner` axis. The weekly schedule's cron is written twice in `tests.yml`, in
+`fuzz-weekly`'s `owner` axis. A line that fuzzes nothing fails: go test exits 0 when no target
+matches its `-fuzz` pattern or its package has no test files, so `dt` fails any command naming
+`-fuzz` whose output says either, and a renamed or deleted target turns the cell red rather than
+passing. The weekly schedule's cron is written twice in `tests.yml`, in
 `on.schedule` and in `WEEKLY_CRON`, and a test in dt's plan package fails when the two differ.
 
 The journal target proves its reach in the nightly cell. Its line first runs the mutation canary
