@@ -32,7 +32,7 @@ type unappliedFile struct {
 	ceiling journal.Version
 	err     error     // what held it: ErrUnreadable, or the store's refusal of a record that does not decode
 	since   time.Time // when the set took it
-	listed  bool      // among the files its share's file_replay_held lists, whose lines alone are logged
+	listed  bool      // its raise line was logged at its start, so its retry's failure is too; Stats may list it later without either
 }
 
 // unappliedSet is the files whose step 3 waits for their record to read or be
@@ -99,7 +99,7 @@ func (e *Engine) skipUnread(o *opened, b *binding, id journal.FileID, ceiling jo
 
 // heldByClone fails o's start when it holds a file for a store record that
 // does not decode and a clone it rebuilt reads or writes that file, wrapping
-// the store's refusal as the start's error did before such a file was held.
+// the store's refusal.
 //
 // decision: such a start fails as it did before the file could be held, for
 // the reason a live clone of a held file is refused (Clone): the clone would
