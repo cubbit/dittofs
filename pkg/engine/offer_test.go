@@ -290,6 +290,7 @@ func TestAFailedCaptureOffersNothingAndRetries(t *testing.T) {
 	}
 	// The capture's commit is retried until its deadline, which ends the
 	// capture: the deadline is the failure the pass reports, not a backstop.
+	// bounded wait is the assertion
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()
 	rs := offload.Run(ctx, d, p)
@@ -320,6 +321,7 @@ func TestAFailedCaptureOfARemovedShareEndsDone(t *testing.T) {
 	d, p := passOver(t, u, f)
 	p.Removed = func() bool { return true }
 	// The capture's commit is retried until its deadline, which ends it.
+	// bounded wait is the assertion
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()
 	rs := offload.Run(ctx, d, p)

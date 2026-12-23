@@ -671,15 +671,10 @@ func (e *Engine) OfferGuard(ctx context.Context, files ...entity.FileID) (unlock
 // HoldUnapplied holds share s's file f out of service, as a start that
 // skipped its step 3 does, with no retry of it.
 func (e *Engine) HoldUnapplied(s entity.ShareID, f entity.FileID) {
-	u := &e.unapplied
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if u.files == nil {
-		u.files = map[unappliedKey]unappliedFile{}
-	}
-	k := unappliedKey{share: s, file: f}
-	u.files[k] = unappliedFile{key: k}
-	u.n.Store(int64(len(u.files)))
+	e.unapplied.mu.Lock()
+	e.unapplied.running = true // no retry goroutine: the test drives no re-run
+	e.unapplied.mu.Unlock()
+	e.holdUnapplied([]unappliedFile{{key: unappliedKey{share: s, file: f}}})
 }
 
 // GuardTaken reports whether f's guard is held, by a removal or a pass.

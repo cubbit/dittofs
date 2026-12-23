@@ -134,6 +134,32 @@ func offloadThrough(t *testing.T, j engine.Journal) {
 	if got, want := offer(v4, 1<<20, nil), (offered{[]journal.Extent{x(0, 4), x(8, 4), x(16, 4)}, []byte("ddddbbbbcccc")}); !equalOffered(got, want) {
 		t.Errorf("offer after a write over the reported extent = %+v, want %+v: the write is dirty", got, want)
 	}
+
+	// One call over two files: the limit spans both, the first offered
+	// whole and the second cut short.
+	id2 := journal.NewFileID([16]byte{'p'})
+	v5, err := h.WriteAt(ctx, id2, 0, []byte("eeee"), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	per := map[journal.FileID][]journal.Extent{}
+	err = h.OffloadMany(ctx, []journal.Capture{{ID: id, Through: v4}, {ID: id2, Through: v5}}, 14, 0, func(_ context.Context, offers []journal.Offer, _ func(journal.FileID, []journal.Extent) error) error {
+		for _, o := range offers {
+			for _, d := range o.Dirty {
+				per[o.ID] = append(per[o.ID], d.Extent)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("OffloadMany over two files: %v", err)
+	}
+	if got, want := per[id], []journal.Extent{x(0, 4), x(8, 4), x(16, 4)}; !slices.Equal(got, want) {
+		t.Errorf("first file's offer at limit 14 = %v, want %v", got, want)
+	}
+	if got, want := per[id2], []journal.Extent{x(0, 2)}; !slices.Equal(got, want) {
+		t.Errorf("second file's offer at limit 14 = %v, want %v: the limit spans the files", got, want)
+	}
 }
 
 func equalOffered(a, b offered) bool {
