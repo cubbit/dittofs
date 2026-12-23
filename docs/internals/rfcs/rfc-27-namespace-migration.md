@@ -344,11 +344,18 @@ with a fresh nonce and the current instance part.
 
 **A new namespace's first claim is written by the path that creates it** — the
 API's create, a re-home's new namespace ([§2.7](#2.7%20Moving%20one%20share%20out%20of%20a%20shared%20namespace)), a restore into a new
-namespace ([RFC 26 §2.4.5](rfc-26-catalog-backups.md#2.4.5%20Restore%20into%20a%20new%20namespace)), an import. The put is remote, so it runs after the
+namespace ([RFC 26 §2.4.5](rfc-26-catalog-backups.md#2.4.5%20Restore%20into%20a%20new%20namespace)), an import. On every path the transaction that
+creates the namespace writes its `NS‖ns‖claim` record, unclaimed, with its
+other records if no claim record exists yet ([RFC 16 §4.2](rfc-16-metadata-store.md#4.2%20Keys%3A%20per-file%2C%20per-share%2C%20content-addressed));
+a recovery import has already recorded its claim nonces before it publishes, so
+they stay. A missing record therefore means a pre-claim v1.0 namespace, unless
+the namespace is recorded `released` ([RFC 23 §3.3](rfc-23-control-plane.md#3.3%20Stores%20and%20namespaces)), and a failed first claim still
+leaves the record, so the namespace is not refused at start. Except for a recovery import, the put is remote, so it runs after the
 transaction that creates the namespace, as a step of an operation that resumes
 after a crash ([RFC 23 §4.6](rfc-23-control-plane.md#4.6%20Long-running%20operations)): it puts the claim `owned` as every claim put
 does (below), and sets `claimed` in the nonce record in the transaction that
-records the nonce written. Where a claim already exists at the prefix it puts
+records the nonce written. A recovery import puts the claim `owned` before it
+publishes ([RFC 26 §2.3](rfc-26-catalog-backups.md#2.3%20Restore)). Where a claim already exists at the prefix it puts
 nothing and fails, naming the prefix — unless the claim names this installation
 with the nonce this step recorded as intended under the current instance part,
 which is its own put before a crash: it then records that nonce written and sets
@@ -1312,7 +1319,7 @@ expired; a claim read that stopped a stale image before its put.
 | `S-snap-move-crash-<step>` | A or B crashes after each of [§2.2](#2.2%20The%20move%2C%20step%20by%20step)'s steps; a restart during `moving` stays closed |
 | `S-snap-move-stale-gc` | A is partitioned, not dead, during a recovery import; its GC stops on its claim fence |
 | `S-snap-move-delta-seq` | during the pre-seed an offload lands late with `born` below the base, a truncate narrows a ref keeping its `born`, and a count reaches zero and retires a block; the delta carries all three by change sequence and B reads back A's bytes |
-| `S-snap-move-gc-pause` | a relocation, a `MarkDeleted` and a listing retirement each race the pause record's write, from snapshots taken before it commits: (a) committed after the pause, each aborts; (b) committed before it, each commits and B reads its records from the base; (c) started after it, each reads the pause by a tracked `Get` and does nothing. A restarts during the pre-seed, and no relocation, delete or collection runs until B publishes |
+| `S-snap-move-gc-pause` | a relocation, a `MarkDue` pass and a listing retirement each race the pause record's write, from snapshots taken before it commits: (a) committed after the pause, each aborts; (b) committed before it, each commits and B reads its records from the base; (c) started after it, each reads the pause by a tracked `Get` and does nothing. A restarts during the pre-seed, and no relocation, delete or collection runs until B publishes |
 | `S-snap-move-refuses` | a clone, a backup, a share creation, a share deletion, a re-home and a snapshot deletion requested during a move are refused `ErrMoving` (the deletion deferred); one already running finishes first. Each is also started from a snapshot taken before the pause's transaction commits and committed in both orders: committed after it, it aborts and its retry is refused; committed before it, the pause's transaction aborts and its retry sees it — the created share gets a base cut and reaches B, the re-home refuses the move `ErrRehoming`, the clone, backup and deletion are waited for |
 | `S-snap-rehome` | [§2.7](#2.7%20Moving%20one%20share%20out%20of%20a%20shared%20namespace)'s example: a re-home under writes, a cross-share copy caught by a second pass, and snapshot reads before and after |
 | `S-snap-rehome-crash-<step>` | the re-home crashes after each step and between a batch's puts and its switch; it resumes at its cursor, and N''s GC collects the orphaned puts |

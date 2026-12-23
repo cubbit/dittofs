@@ -404,7 +404,7 @@ store configuration, and the last storage binding to close one releases it.
 | 3 | syncer ([RFC 3](rfc-3-syncer.md)) | the remote stores | the remote stores | 5 / 8 |
 | 4 | open state ([RFC 14](rfc-14-open-state.md)) | `Records`, the metadata store's `OpenRecords` view; at `Start`, its `Sink`, which the filesystem implements | the metadata store, the `Sink` | 5 / 8, after the engine |
 | 5 | engine ([RFC 8 §2.6](rfc-8-engine.md#2.6%20Dependencies%20and%20wiring)) | `Devices` and `Open`, the journal opener; the carver; the syncer; the `Existence`, `Content` and `Lifecycle` views; `Holds`, an adapter over open state's table (RFC 8's `CloneHold`), so open state is built before it | the journals, the syncer, the block-metadata views, open state through `Holds` | 5 / 8 |
-| 6 | GC ([RFC 9 §2.5](rfc-9-gc.md#2.5%20Composition%20and%20lifecycle)), a sibling of the engine, never passed into it | its scheduler, the syncer; at each namespace's `Claim` and `Add`, the `View` of its `Blocks`, `Remote` and `Keys` | `Blocks`, `Remote`, the syncer, `Keys` | `Claim` before the engine at 5, then 5 / drains at 5, closes at 7 |
+| 6 | GC ([RFC 9 §2.5](rfc-9-gc.md#2.5%20Composition%20and%20lifecycle)), a sibling of the engine, never passed into it | its scheduler, the syncer; at each namespace's `Claim` and `Add`, the `View` of its `Blocks`, `Remote`, `Store`, `Keys`, `Claimant` and `Scoped` | `Blocks`, `Remote`, the syncer, `Keys` | `Claim` before the engine at 5, then 5 / drains at 5, closes at 7 |
 | 7 | identity ([RFC 18 §2.6](rfc-18-identity.md#2.6%20Components%2C%20wiring%20and%20lifecycle)), built once and shared by row 8 and the management API | RFC 18 §2.6's `Deps` | the metadata store, the directory | 5 / 7 |
 | 8 | `*vfs.Filesystem`, by `vfs.New` ([RFC 17](rfc-17-vfs.md)) | `Meta` (the metadata store), `Open` (open state), `Engine` (the engine); from identity, `Identity` (its `Resolver`), `Auth` (its `Authenticator`) and `Names` (its `Identities`) | identity, open state, the metadata views, the engine | 6 / 6 |
 | 9 | **(cluster)** `vfs.Serve`, then the gateway by `vfs.NewGateway` ([RFC 17](rfc-17-vfs.md)) | `Serve`: the filesystem, the `Transport`, the `Router`; the gateway: `Local` (the checked `Service` that `Serve` returns), `Router`, `Transport` | `Serve`: the fence, the dedup, then the filesystem; the gateway: `Service`, `Router`, `Transport` | 6 / 4 |
@@ -568,7 +568,10 @@ begins. Steps 5, 6, 7 and 9 start the components in build order (§2.1):
    (§2.5): live, not ready. The node's API address and the metrics listener
    open here, the metrics listener unless `metrics.listen` is `off`
    ([RFC 13 Appendix C](rfc-13-configuration.md#Appendix%20C%3A%20the%20bootstrap%20file)). Until step 7, every `/api/v1` route but `/api/v1/health` answers
-   `503` `starting`.
+   `503` `starting`. Once the store is open, a start over a store holding a
+   v1.0 namespace with no `NS‖ns‖claim` record refuses here, before step 3
+   writes the node record, naming v1.0→v1.1 upgrades unsupported (§3.3): the
+   operator's store is left as it was.
 3. **Register the node**: its version ranges and roles in its node record
    ([RFC 13 §5.5](rfc-13-configuration.md#5.5%20A%20node%20joins%20only%20where%20its%20versions%20overlap)), refused in the same transaction if an active version lies
    outside them, or **(cluster)** if the node record is marked decommissioned,
@@ -629,7 +632,8 @@ begins. Steps 5, 6, 7 and 9 start the components in build order (§2.1):
    > fleet's creates make those reads show in its request costs.
 
    None of these fails the start. Then open state, handed the built filesystem
-   as its `Sink` ([RFC 14 §11.2](rfc-14-open-state.md#11.2%20Lifecycle)); the engine, in
+   as its `Sink`
+   ([RFC 14 §11.2](rfc-14-open-state.md#11.2%20Lifecycle)); the engine, in
    [RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)'s order, handed the whole set of attached shares in
    one call, whose rebuilt clones wait to run until step 6 serves their
    source's shard; GC, with each namespace `Claim` answered held, and no other;
@@ -904,9 +908,11 @@ RFC 16's rules, the settings with each component's validator, and refuses a
 share whose namespace names no remote store ([RFC 8 §2.1](rfc-8-engine.md#2.1%20Content%20composition)). The transaction
 writes the share's records, its root directory, its state `enabled`, its export
 policy as the request states it — the flavours are required, with no default —
-and raises `ShareList`; it writes **no grant**. A new namespace's first claim
-follows the transaction as an operation (§4.6, [RFC 27 §2.1](rfc-27-namespace-migration.md#2.1%20One%20installation%20per%20namespace%2C%20proven%20by%20a%20claim)), and the
-share serves once it has run.
+and raises `ShareList`; it writes **no grant**. A new namespace's records
+include its unclaimed `NS‖ns‖claim` record, written in the same transaction if
+absent ([RFC 27 §2.1](rfc-27-namespace-migration.md#2.1%20One%20installation%20per%20namespace%2C%20proven%20by%20a%20claim)).
+Its first claim follows the transaction as an operation (§4.6), and the share
+serves once it has run.
 A new share is reachable by nobody until an operator grants it.
 The body may also name the root's `owner` (a user's ID), `group` (a group's ID) and
 octal `mode`, setuid, setgid and sticky included, each optional, under `root`; the
@@ -975,7 +981,7 @@ its own, the first two below:
   names for one service are not judged): two stores never share a namespace
   ([RFC 4 §4.2](rfc-4-remote-tier.md#4.2%20Names%20in%2C%20locations%20kept%20inside)) and share a bucket only under different prefixes
   ([RFC 4 C.2](rfc-4-remote-tier.md#C.2%20Layout%20in%20the%20bucket)). Only the create is judged: namespaces created before the rule
-  may overlap, and a deleted namespace's prefix is free once its record goes;
+  may overlap, and a deleted namespace keeps its record and prefix taken until RFC 9 §7.6's drain deletes them (`Forget` for a namespace this installation does not hold, step 3 for a held one; [RFC 9 §7.6](rfc-9-gc.md#7.6%20A%20namespace%20no%20share%20names%20is%20drained));
 
 - a bound field is refused `409` `bound_setting` while content exists, naming the
   field ([RFC 13 §5.1](rfc-13-configuration.md#5.1%20A%20bound%20setting%20refuses%20change));
@@ -988,8 +994,26 @@ its own, the first two below:
   then deleted, or kept for the retention RFC 13 §7 names for a keytab, a
   machine password or the signing key, and deleted when it passes;
 - a remote store is deleted only when no namespace names it; a namespace only
-  when no share names it, after which GC drains it — collecting a held namespace, forgetting any other ([RFC 9 §7.6](rfc-9-gc.md#7.6%20A%20namespace%20no%20share%20names%20is%20drained)) and the
-  namespace's status shows the drain.
+  when no share names it and RFC 9 §7.6's drain gate passes — `DeleteNamespace`
+  runs the gate in its own transaction, refusing `409 namespace_in_use`, naming
+  what still holds it, when the gate does not pass; an existing `NS‖ns‖drain`
+  is left unchanged and the call succeeds — after which GC drains it — collecting
+  a held namespace, forgetting any other ([RFC 9 §7.6](rfc-9-gc.md#7.6%20A%20namespace%20no%20share%20names%20is%20drained)) — and the
+  namespace's status shows the drain. Its namespace-scope settings stay while it
+  drains and are removed in the drain's last transaction. A pre-claim v1.0 namespace — one
+  with no `NS‖ns‖claim` record — is not upgraded: the node refuses start before
+  step 3 writes the node record (§2.2), naming v1.0→v1.1 upgrades unsupported,
+  rather than attaching its shares or draining it. Every v1.1 namespace has its
+  `NS‖ns‖claim` record from creation, written unclaimed with it if absent and
+  kept until the namespace's records are deleted
+  ([RFC 16 §3](rfc-16-metadata-store.md#3.%20Interfaces%2C%20by%20consumer), [RFC 27 §2.1](rfc-27-namespace-migration.md#2.1%20One%20installation%20per%20namespace%2C%20proven%20by%20a%20claim));
+  a namespace whose first claim failed keeps it and is not refused, and a
+  draining one resumes its drain or `Forget` ([RFC 9 §7.6](rfc-9-gc.md#7.6%20A%20namespace%20no%20share%20names%20is%20drained)). A moved-away
+  namespace's `released` record ([RFC 27 §2.2](rfc-27-namespace-migration.md#2.2%20The%20move%2C%20step%20by%20step) step 9) is excluded from this test:
+  it is not a v1.0 namespace and never refuses start. Deleting a namespace while a
+  `namespace.first-claim` operation for it runs is refused `409 operation_running`;
+  a first-claim operation whose namespace has been deleted or carries a drain mark
+  fails without creating records.
 
 **Accepting a copy is an action on a namespace**, `POST /namespaces/{id}:accept-copy`,
 and the CLI's `namespace accept-copy`: the operator's statement that this
@@ -1709,7 +1733,7 @@ An error is an `application/problem+json` body (RFC 9457) with these fields:
 name, and the API adds only its own: `unauthenticated`, `forbidden`,
 `generation_mismatch`, `precondition_required`, `idempotency_mismatch`,
 `managed`, `operation_running`, `not_cancellable`, `last_admin`, `not_a_copy`,
-`joined`, `not_joined`, `password_change_required`, `throttled`, `starting`, `unavailable`. One component
+`joined`, `not_joined`, `namespace_in_use`, `password_change_required`, `throttled`, `starting`, `unavailable`. One component
 error is answered by the API's own code instead of its name: a failed sign-in,
 RFC 18's `ErrLogonFailure`, is `401` `unauthenticated`, so a refused credential
 reads as any other missing or refused token and the body tells no failure
@@ -1723,7 +1747,7 @@ status, and a test proves it total (§12):
 | `401` | no valid token; a failed sign-in (`ErrLogonFailure`) |
 | `403` | the role does not permit the call; a token that may only change its password |
 | `404` | no such resource, or one the caller may not know exists |
-| `409` | the resource's state refuses it: `ErrStale`, `ErrLocked`, `ErrMoving`, `ErrDelay`, a bound setting, a managed record, an operation running, the last admin, a namespace that is not a copy, a joined installation (`joined`), an installation not joined (`not_joined`) |
+| `409` | the resource's state refuses it: `ErrStale`, `ErrLocked`, `ErrMoving`, `ErrDelay`, a bound setting, a managed record, an operation running, the last admin, a namespace that is not a copy, a joined installation (`joined`), an installation not joined (`not_joined`), a namespace whose drain gate does not pass (`namespace_in_use`) |
 | `412`, `428` | §4.4 and §4.5 |
 | `422` | an idempotency key reused with another request |
 | `429` | sign-in throttled (§5.3), code `throttled`, so `api_sign_ins_total` counts it as that result |

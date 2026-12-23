@@ -2265,7 +2265,7 @@ died, and no adapter served a client before all of it was posted.
 ### 6.1.1 The shared work scheduler
 
 Background work in the set — the engine's offload, removal batches and prunes,
-and GC's deleter, compactor, audit and collection ([RFC 9 §7.1](rfc-9-gc.md#7.1%20GC%20bounds%20its%20own%20work)) — is dispatched by
+and GC's deleter, compactor, audit, collection and recheck ([RFC 9 §7.1](rfc-9-gc.md#7.1%20GC%20bounds%20its%20own%20work)) — is dispatched by
 one **work scheduler**, specified here once. It is a library, not a component:
 each component runs its own instance, so no component imports another
 ([RFC 0 §1.2](rfc-0-data-lifecycle.md#1.2%20Component%20autonomy)) and a stalled GC never holds up offload.
@@ -2377,7 +2377,7 @@ source, since it sizes the source's slots and reservation.
 | --- | --- |
 | engine offload | the journal's dirty files ([§6.1](#6.1%20The%20work%20queue)) |
 | engine removals and prunes | the unfinished-removal index ([§6.1](#6.1%20The%20work%20queue)) |
-| GC deleter, compactor, audit, collection | the GC index keys and cursors of each GC partition whose lease it holds ([RFC 9 §3.1](rfc-9-gc.md#3.1%20Retire%20the%20records%2C%20then%20delete%20the%20object)) |
+| GC deleter, compactor, audit, collection, recheck | the GC index keys and cursors of each GC partition whose lease it holds, and for recheck the namespace's records ([RFC 9 §3.1](rfc-9-gc.md#3.1%20Retire%20the%20records%2C%20then%20delete%20the%20object)) |
 
 **Each key is in one state:**
 
@@ -4355,8 +4355,8 @@ pipeline states, `count` for operations per commit.
 | work items dropped at a tenant's reservation, and items whose `Deadline` expired, labelled `source` ([§6.1.1](#6.1.1%20The%20shared%20work%20scheduler), [RFC 24 §5.1](rfc-24-resources.md#5.1%20No%20queue%20is%20unbounded)) | `engine_work_items_dropped_total`, `engine_work_items_expired_total` | counter |
 
 `source` is one closed set across every scheduler instance: `offload` and
-`removal` for the engine, `gc_deleter`, `gc_compactor`, `gc_audit` and
-`gc_collect` for GC. The scheduler library owns the `engine_queue_*` and
+`removal` for the engine, `gc_deleter`, `gc_compactor`, `gc_audit`,
+`gc_collect` and `gc_recheck` for GC. The scheduler library owns the `engine_queue_*` and
 `engine_work_*` series, whichever component runs an instance; GC's carries no
 `journal` label ([RFC 9 §10](rfc-9-gc.md#10.%20Observability)).
 
