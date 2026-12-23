@@ -261,7 +261,9 @@ func TestFetchLeftAsItIsDispatchedHandsItsWorkerOn(t *testing.T) {
 			}
 		default:
 			t.Error("the fetch queued behind one left at its dispatch never ran, want it dispatched on the worker given back")
-			e.f.Close()
+			if err := e.f.Close(); err != nil {
+				t.Errorf("Flow.Close = %v, want nil", err)
+			}
 			<-next
 		}
 	})
