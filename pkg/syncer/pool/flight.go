@@ -125,8 +125,14 @@ func (fl *flight) end(err error) {
 
 // hand gives c to every caller attached, its Keep cleared, since only the
 // flight may keep a buffer the codec reuses, and returns once each has moved
-// past it or left (RFC 3 §4.3).
-func (fl *flight) hand(c remote.Chunk) {
+// past it or left (RFC 3 §4.3), reporting whether any moved past it.
+//
+// ponytail: a flight holds one caller, so none moved means every caller left
+// and the last one's cancel ends the get's wait. Once a flight can hold more,
+// call the codec's Keep for a caller left at c, under the detached-buffer cap,
+// and have the get wait only when no caller is attached: a joiner that came
+// after the round would otherwise never be cancelled.
+func (fl *flight) hand(c remote.Chunk) (moved bool) {
 	c.Keep = nil
 	fl.mu.Lock()
 	fl.round = append(fl.round[:0], fl.callers...)
@@ -144,12 +150,14 @@ func (fl *flight) hand(c remote.Chunk) {
 	for _, cr := range fl.round {
 		select {
 		case <-cr.next:
+			moved = true
 		case <-cr.gone:
 		}
 	}
 	if fl.h.handedHook != nil {
 		fl.h.handedHook()
 	}
+	return moved
 }
 
 // failedAt records err, yielded by the store's Get with hash.

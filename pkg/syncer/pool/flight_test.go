@@ -111,7 +111,7 @@ func TestFetchCancelledAfterTheStoreAnsweredYieldsNoError(t *testing.T) {
 func TestFetchCancelledInTheLastChunksBodyYieldsNoError(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
-		e := newFetchEnv(t, 1)
+		e, o := getEnv(t, 1)
 		name, all, ranges := e.putBlock(t, 1)
 		var handed, last int
 		pool.SetHandedHook(e.s, pool.FetchHalf, func() {
@@ -145,14 +145,19 @@ func TestFetchCancelledInTheLastChunksBodyYieldsNoError(t *testing.T) {
 			if len(got) != len(tc.cs) {
 				t.Errorf("%s fetch yielded %d chunks, want %d", tc.what, len(got), len(tc.cs))
 			}
+			// Its caller moved past the last chunk, so the store's stream
+			// ended whole and health hears ok.
+			if os := o.list(); len(os) == 0 || !os[len(os)-1].OK {
+				t.Errorf("%s fetch cancelled after its last chunk handed health outcomes %+v, want the last ok", tc.what, os)
+			}
 		}
 	})
 }
 
 // A caller whose ctx ends, and who leaves, as the flight is about to hand it
 // the last chunk yields context.Canceled once, not a short stream that looks
-// whole: the store's stream ended whole, but the last chunk was handed to a
-// caller gone, so it was not delivered.
+// whole: the last chunk was handed to a caller gone, so it was not delivered,
+// and the get pulls no more.
 func TestFetchLeftAsTheLastChunkIsHandedYieldsTheCancel(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
@@ -170,6 +175,94 @@ func TestFetchLeftAsTheLastChunkIsHandedYieldsTheCancel(t *testing.T) {
 		got, errs := drain(e.f.Fetch(ctx, name, nil, nil))
 		if len(got) != len(cs)-1 || len(errs) != 1 || !errors.Is(errs[0], context.Canceled) {
 			t.Errorf("the fetch left as its last chunk was handed yielded %d of %d chunks and errors %v, want %d and context.Canceled once", len(got), len(cs), errs, len(cs)-1)
+		}
+	})
+}
+
+// A caller that leaves the loop at a chunk still has that chunk's bytes: the
+// get decodes no other into the buffer it was lent.
+func TestFetchLeftAtAChunkKeepsItsBytes(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e := newFetchEnv(t, 1)
+		name, cs, _ := e.putBlock(t, 1)
+		if len(cs) < 2 {
+			t.Fatalf("block of %d chunks, want 2 or more so a next chunk can be decoded", len(cs))
+		}
+		var c remote.Chunk
+		for ch, err := range e.f.Fetch(t.Context(), name, nil, nil) {
+			if err != nil {
+				t.Fatalf("Fetch: %v", err)
+			}
+			c = ch
+			break
+		}
+		if !bytes.Equal(c.Bytes, cs[0].Bytes) {
+			t.Errorf("chunk 0's bytes once its loop was left: %d bytes, chunk 1's %v, want chunk 0's %d bytes", len(c.Bytes), bytes.Equal(c.Bytes, cs[1].Bytes), len(cs[0].Bytes))
+		}
+	})
+}
+
+// A caller that breaks out of the loop at the last chunk hands health no
+// outcome that is ok or counts: the get pulls no more once it left, so the
+// store's stream was not seen to end whole.
+func TestFetchLeftAtTheLastChunkHandsHealthNothing(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e, o := getEnv(t, 1)
+		name, cs, _ := e.putBlock(t, 1)
+		n := 0
+		for _, err := range e.f.Fetch(t.Context(), name, nil, nil) {
+			if err != nil {
+				t.Fatalf("Fetch: %v", err)
+			}
+			if n++; n == len(cs) {
+				break
+			}
+		}
+		if got := o.list(); len(got) != 1 || got[0].OK || got[0].Counts {
+			t.Errorf("outcomes %+v handed for a fetch left at its last chunk, want one that is neither ok nor counts", got)
+		}
+	})
+}
+
+// A fetch left as it is dispatched hands its worker to the fetch queued
+// behind it.
+func TestFetchLeftAsItIsDispatchedHandsItsWorkerOn(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e := newFetchEnv(t, 1)
+		a, _, _ := e.putBlock(t, 1)
+		b, cs, _ := e.putBlock(t, 2)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		started, hold := make(chan struct{}), make(chan struct{})
+		first := true
+		pool.SetFlightHook(e.s, pool.FetchHalf, func() {
+			if first {
+				first = false
+				close(started)
+				<-hold
+			}
+		})
+		left := fetchAsync(e.f.Fetch(ctx, a, nil, nil))
+		<-started
+		next := fetchAsync(e.f.Fetch(t.Context(), b, nil, nil))
+		synctest.Wait() // b queued behind a
+		cancel()
+		synctest.Wait() // a's caller left it
+		close(hold)
+		<-left
+		synctest.Wait()
+		select {
+		case res := <-next:
+			if len(res.errs) != 0 || len(res.cs) != len(cs) {
+				t.Errorf("the fetch queued behind one left at its dispatch yielded %d chunks and %v, want %d and none", len(res.cs), res.errs, len(cs))
+			}
+		default:
+			t.Error("the fetch queued behind one left at its dispatch never ran, want it dispatched on the worker given back")
+			e.f.Close()
+			<-next
 		}
 	})
 }

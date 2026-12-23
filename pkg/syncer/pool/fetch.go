@@ -72,8 +72,9 @@ func (f *flow) fetch(ctx context.Context, c sched.Class, name remote.Name, want 
 // are told the transfer's error once, with the hash the store's Get yielded it
 // with when it is that error and final: one the loop does not retry, or one
 // after a chunk was handed. ctx is checked as the next chunk comes, not as the
-// last one is handed, so a stream whose last chunk was handed ends whole even
-// if ctx ends before the codec returns.
+// last one is handed, so a stream ends whole once a caller moved past its last
+// chunk, even if ctx ends first; once every caller left at a chunk, the get
+// pulls no more and ends with the last one's cancel.
 func (fl *flight) get(ctx context.Context, m remote.Meter) error {
 	l := fl.l
 	h, tr := l.h, l.lastTry
@@ -99,7 +100,11 @@ func (fl *flight) get(ctx context.Context, m remote.Meter) error {
 		if !h.pauseWindow(tr) {
 			return ctx.Err()
 		}
-		fl.hand(ch)
+		if !fl.hand(ch) {
+			// Every caller left at ch, still lent its bytes: pull no more.
+			<-ctx.Done()
+			return ctx.Err()
+		}
 		h.resumeWindow(tr)
 		pulled = h.clock.Elapsed()
 	}

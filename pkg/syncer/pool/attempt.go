@@ -289,7 +289,9 @@ func (l *loop) end(err error) {
 		// panicked: a caller leaving fails nothing. It hands health an
 		// outcome that neither counts nor says ok, and it neither raises the
 		// throttle limit nor refunds the budget: it proves nothing about the
-		// store. Revisit if a dashboard reads ok as bytes delivered.
+		// store. A caller that left after moving past the last chunk saw the
+		// stream end whole, so its try ends nil, not here. Revisit if a
+		// dashboard reads ok as bytes delivered.
 		sh.outcomes[outcomeOK].Add(1)
 	case l.dir == remote.DirPut && l.lastTry != nil && l.lastTry.any.Load():
 		sh.outcomes[outcomeUnknown].Add(1)
