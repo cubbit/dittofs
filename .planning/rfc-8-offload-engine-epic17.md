@@ -13,7 +13,7 @@ location), §2.2, §2.5, §6.6 and §7.2; [RFC 3](../docs/internals/rfcs/rfc-3-s
 [RFC 1](../docs/internals/rfcs/rfc-1-journal.md) §3.4 (`Fill`) and §3.7 (`Extents`);
 [RFC 4](../docs/internals/rfcs/rfc-4-remote-tier.md) §4.1 (`Name`, `ChunkRange`, `ErrNotFound`);
 [RFC 5](../docs/internals/rfcs/rfc-5-transforms.md) §2.7 (the material errors).
-**Track:** C.
+**Track:** B.
 **Epic 17 estimate: 9 subtasks, 27.5 man-days.**
 **Depends on:** sync point **S2, red rows in CI**: epic 12's rows and the fixture's component
 options; **epic 11's frozen surface**: `Settings.FillLowWater`, `ShareSettings`' read-ahead caps and
@@ -33,7 +33,7 @@ in. The conformance rows also wait on epics 15 and 16 (the carver, chain and
 syncer options made real) and on **S6** for the rows that evict through the real journal's
 `Release`.
 **Blocks:** epic 18, which calls T17.7's cancellation of queued speculation from `write.go` for
-every write it paces or refuses; epic 19, through track C's order only.
+every write it paces or refuses.
 
 **Offload rows' known file (epic 12's D9):** epic 12's rows run in the `engine-offload` suite under
 the `engine_offload` build tag, and their entries live in `test/engine/offload-known.yaml`, not
@@ -437,7 +437,7 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
 
 **Subtask T17.1 estimate: 2 man-days.**
 
-- **Track:** C. **Depends on:** S2.
+- **Track:** B. **Depends on:** S2.
 - **Covers:** R5, R6.
 - **Deliverables:** in `entity`, as RFC 6 §8.1 and §2 now say:
   ```go
@@ -478,7 +478,7 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
 
 **Subtask T17.2 estimate: 6.25 man-days.**
 
-- **Track:** C. **Depends on:** T17.1.
+- **Track:** B. **Depends on:** T17.1.
 - **Covers:** R1 to R4, R7 to R14, R16 to R18, R22, R25, R41 to R44, R64, R65.
 - **Deliverables:** in `read.go` and `fetch.go`, `resCarved` fetches: each carved part of a missing
   extent, one per block, is one `Fetch(ctx, name, want, census)` on the binding's `syncer.Flow`, `census` the block's encodings from `Loc` as RFC 4's `remote.Census`, `name` the
@@ -591,7 +591,7 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
 
 **Subtask T17.3 estimate: 2.5 man-days.**
 
-- **Track:** C. **Depends on:** T17.2.
+- **Track:** B. **Depends on:** T17.2.
 - **Covers:** R2, R19 to R23, R42, R44.
 - **Deliverables:** in `fetch.go`, `reresolve(missed []entity.Location, next entity.Span, asOf
   entity.JournalVersion) step`, pure (D2), answering fetch, re-ask, zeros, past end of file or lost,
@@ -622,7 +622,7 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
 
 **Subtask T17.4 estimate: 2 man-days.**
 
-- **Track:** C. **Depends on:** T17.2.
+- **Track:** B. **Depends on:** T17.2.
 - **Covers:** R15, R16, R24, R25, R34, R42, R65.
 - **Deliverables:** `readstate.go`, the speculator's per-file read table (D5, its `ponytail:`), its
   first fields the end of the last read and the length of the scan it continues;
@@ -667,7 +667,7 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
 
 **Subtask T17.5 estimate: 2.5 man-days.**
 
-- **Track:** C. **Depends on:** T17.4.
+- **Track:** B. **Depends on:** T17.4.
 - **Covers:** R13, R16, R18, R24, R26 to R29, R41, R42.
 - **Deliverables:** `fill(r readInfo, s journalStats) bool` in `policy.go`, pure (R27), rules 1 and
   2 (D7), the low-water mark from `Settings.FillLowWater` and the scan length from T17.4's state,
@@ -724,7 +724,7 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
 
 **Subtask T17.6 estimate: 3 man-days.**
 
-- **Track:** C. **Depends on:** T17.5.
+- **Track:** B. **Depends on:** T17.5.
 - **Covers:** R28, R30, R31, R33 to R36, R45, R47 to R49.
 - **Deliverables:** `speculate.go`: the unexported `speculator`, one per engine, over T17.4's table:
   each read's `(file, off, len, time)` updates the window as R36 says, the only work on `Read`'s
@@ -782,7 +782,7 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
 
 **Subtask T17.7 estimate: 2.5 man-days.**
 
-- **Track:** C. **Depends on:** T17.6.
+- **Track:** B. **Depends on:** T17.6.
 - **Covers:** R32, R33, R37, R41, R42, R46.
 - **Deliverables:** a per-binding atomic of speculative bytes in flight, a hint charged the larger
   of its transfer's encoded size (the distinct wanted chunks' `Loc.Length` summed, or the block's
@@ -824,7 +824,7 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
 
 **Subtask T17.8 estimate: 2.75 man-days.**
 
-- **Track:** C. **Depends on:** T17.5, T17.6.
+- **Track:** B. **Depends on:** T17.5, T17.6.
 - **Covers:** R38 to R40.
 - **Deliverables:** in `clone.go`, `size` cuts each held run at the span edges of the source's
   covering lookup at `asOf`, one lookup per `copyBuf` window as it already reads the journal, so no
@@ -877,7 +877,7 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
 
 **Subtask T17.9 estimate: 4 man-days.**
 
-- **Track:** C. **Depends on:** T17.2, T17.3, T17.5, T17.7, T17.8. Also epic 16's T16.6
+- **Track:** B. **Depends on:** T17.2, T17.3, T17.5, T17.7, T17.8. Also epic 16's T16.6
   (`Deps.Gates`, `Ungated()`).
 - **Covers:** R50 to R63.
 - **Deliverables:** `fill` answering fill whatever its inputs when `Deps.Gates` is ungated (epic
@@ -972,8 +972,8 @@ once T17.6 is in.
   the fill rows, "§9.1 no pre-clone fill", the cold-read row) stay red after this epic until S6;
   whichever of this epic and the journal plan's epic 9b lands second removes their entries.
 - **The gates' switch** is epic 16's D6, `Deps.Gates policy.Gates`; `fill` reads it in T17.9, which
-  waits on epic 16's T16.6, and R63's test follows it. T17.5 lands gated only, so track C waits on
-  no subtask of epic 16 before T17.9.
+  waits on epic 16's T16.6, and R63's test follows it. T17.5 lands gated only, so nothing
+  before T17.9 waits on epic 16.
 - **Hand-offs from other documents.** Epic 18 (#6010, its D10 and T18.4) adds the
   destroyed-material read lock at T17.5's `fillExtent`. RFC 3 epic 6 (#6008, its D6) ends a
   detached stream with an error wrapping `remote.ErrTransient`, which T17.2 fetches again once
