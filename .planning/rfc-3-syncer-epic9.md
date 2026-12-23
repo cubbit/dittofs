@@ -66,7 +66,7 @@ paragraph; the reference-box run, its record, and the RFC 3 amendments it suppor
 
 - **The counts CI gates on** (RFC 3 §8.4): allocations per chunk (E7, `unit/syncer-allocs`),
   queue operations per dispatch, fairness, peak in flight and the waiter counts (E3), retries
-  (E4), single flight (E6). Each benchmark here stands on its count and asserts nothing, but for B3's `a-over-cap` and its setup check, which read no clock (D3's amendment of 2026-12-17).
+  (E4), single flight (E6). Each benchmark here stands on its count and asserts nothing, but for B3's `a-over-cap` and its setup check, which read no clock (D3's amendment of 2026-12-17), and B3's `wait-p99/round`, a ratio of two times on one clock (D3's amendment of 2026-12-23).
 - **RFC 3 §8.5's two health latencies:** E5's checks on the virtual clock.
 - **The soak** (RFC 3 §8.1): the RFC 3 plan's §6.1 row owned by RFC 8 offload plan epic 22.
 - **The real-backend checks** (RFC 3 §8.1's "Real backend" kind): the §6.1 row owned by RFC 8
@@ -146,7 +146,7 @@ can cite them.
 | R2 | B1, B3 and B4 run on the in-memory store with a simulated link, a per-call latency and a per-byte time, neither ever zero: a backend that returns instantly never binds the pool. B2 runs on the scheduler alone (D2), as T9.3's amendment of §8.1 says | MUST NOT | RFC 3 §7.3; §7.4; §8.1, "Benchmark" | T9.1, T9.2, T9.3 |
 | R3 | B5 runs on a real store: a local emulator of the remote service, and a real service where credentials are | invariant | RFC 3 §7.4; §8.1, "Benchmark"; §8.6, "Suites" | T9.4, T9.5 |
 | R4 | Each benchmark reports throughput, allocations and peak memory; B2, which holds no transfer, reports dispatches per second and allocations | invariant | RFC 3 §7.4 | T9.1, T9.2, T9.4 |
-| R5 | A benchmark never gates a change; what gates one is the counts of RFC 3 §8.4, each standing behind one benchmark. B3's `a-over-cap` is the one count a benchmark asserts, 0, beside a setup check that the count could fire, since it reads no clock and fails a run only where the cap is broken; that failure fails the benchmark's own run and gates no change, the smoke cell being never gated (D3's amendment of 2026-12-17) | invariant | RFC 3 §7.4; §8.1, "Benchmark"; §8.4; RFC index, "Test tiers" | T9.2, T9.3 |
+| R5 | A benchmark never gates a change; what gates one is the counts of RFC 3 §8.4, each standing behind one benchmark. B3's `a-over-cap` is the one count a benchmark asserts, 0, beside a setup check that the count could fire, since it reads no clock and fails a run only where the cap is broken; that failure fails the benchmark's own run and gates no change, the smoke cell being never gated (D3's amendment of 2026-12-17). B3 also asserts its `wait-p99/round` at most 1, RFC 3 §7.4's target, a ratio of two times read on one clock, which load moves together (D3's amendment of 2026-12-23) | invariant | RFC 3 §7.4; §8.1, "Benchmark"; §8.4; RFC index, "Test tiers" | T9.2, T9.3 |
 | R6 | A benchmark that did not run is a failure: a run missing any expected result line, or a B5 skipped because no store was reachable, fails its cell, its reason reported | invariant | RFC index, "A check that did not run is a failure" | T9.3, T9.4 |
 | R7 | The benchmarks run in a manual suite of the syncer's own, B5 against a real service only where credentials are, and RFC 3 §8.6's suites paragraph names the suite | invariant | RFC 3 §8.6, "Suites" | T9.3, T9.4 |
 | R8 | B5's store is built as production builds it, so the harness is not a second construction standing in for the node's | invariant | RFC index, "What must not stand in" | T9.4 |
@@ -314,7 +314,20 @@ a schedule, which is RFC 4's (§1.2).
     from a run that gave the cap nothing to hold; that check reads no clock either.
   - B's uploads whose put attempt ran more than once were retried, a slow-tail
     retry or otherwise, and a round excludes retries, so they leave `wait-p99/round`'s samples and
-    are reported as `b-retried`.
+    are reported as `b-retried`. *(Superseded by the amendment below.)*
+  - *Amended 2026-12-23, as T9.2 landed, the user's decision the same day:* a wait taken as
+    the caller's time less the link's time for the block counted the block's encoding and the
+    link's timer overshoot as wait, both growing with host load: 1.66 rounds on a quiet host,
+    17.2 on a busy one, while the scheduler's own queue waits stayed within one transfer. So
+    each B dispatch's wait is read against the transfer whose end freed its worker: the pool's
+    record of how long the B call queued, over how long that transfer held the worker, both
+    read from the held hook on the pool's clock. Every busy worker frees within the transfer it
+    runs, so a B call dispatched within one round queued no earlier than that transfer began
+    and reads at most 1; one that reads above waited while another dispatch took a worker. The
+    round is §2.9's transfer in flight, measured rather than computed from the link's figures.
+    Every B upload gives a sample; `b-retried` is reported only, and `round-ns` is the median
+    of those transfers. B3 asserts `wait-p99/round` is at most 1, RFC 3 §7.4's target: both
+    terms move together with load, so the ratio does not.
 
   A `decision:` marker at the benchmark names the round and why it differs from §7.4's setup.
   T9.5's pull request amends RFC 3 with the decided text: §2.9, "In time, a round is at most
@@ -632,7 +645,7 @@ docs/internals/testing.md  T9.3  regenerated by dt docs
   - In `pool`'s `bench_test.go`:
     - `BenchmarkB3` (D3): the slow store under `Link` at 200 ms per call; per iteration 1,000 of
       flow B's uploads, P/8 of them outstanding at once, while flow A keeps the upload half's queue
-      full, every block of either flow deleted once its `Upload` returns (D1); metrics `wait-p99/round` over B's unretried uploads, `round-ns`, `a-over-cap`, asserted 0, `a-over-cap-raw` and `b-retried` (D3 as amended); the cap and
+      full, every block of either flow deleted once its `Upload` returns (D1); metrics `wait-p99/round` over B's queue waits, asserted at most 1, `round-ns`, the median freeing transfer, `a-over-cap`, asserted 0, `a-over-cap-raw` and `b-retried` (D3 as amended); the cap and
       the link as configuration lines printed once by a parent benchmark; the peak heap as in B1;
       D3's `decision:` marker. The held hook reports whether each flow's queue is parked in
       debt through `Sched.Parked`, an accessor on the internal scheduler that only tests
@@ -668,8 +681,8 @@ docs/internals/testing.md  T9.3  regenerated by dt docs
     for flatness, with no allocation per dispatch once the flows exist; none asserted (R5).
   - B3 prints the second flow's p99 upload wait against the round, `b-retried` beside it, and
     `a-over-cap` with the upload pool's cap printed as a configuration line (R12); it fails unless
-    `a-over-cap` is 0 and the hook saw at least one dispatch beside an unparked B while A held
-    its cap, and prints `a-over-cap-raw` beside it (D3's amendment). It issues no
+    `a-over-cap` is 0, the hook saw at least one dispatch beside an unparked B while A held
+    its cap, and `wait-p99/round` is at most 1 (D3's amendment of 2026-12-23), and prints `a-over-cap-raw` beside it (D3's amendment). It issues no
     fetch.
   - *(Moved with B4 by the amendment above.)* B4 prints `gets/op`, `slow-tail/op`, MB/s and the peak heap at every N, with its link's
     lines.
