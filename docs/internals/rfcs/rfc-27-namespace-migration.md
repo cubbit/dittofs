@@ -532,7 +532,7 @@ freeze carries only what changed since.
    every call on a moved share then fails:
    - **SMB.** A's release (step 7) ends only the moved shares' trees: it calls
      [RFC 14](rfc-14-open-state.md)'s `DropShare` for each with reason `moved`, which revokes
-     their opens as `RevokedShare` with the move's address, answered `STATUS_NETWORK_NAME_DELETED` on
+     their opens as `RevokedShare` with `Moved` set, and the move's address if it names one, answered `STATUS_NETWORK_NAME_DELETED` on
      a moved tree reached through any address but a named one (below),
      answers every waiting lock and outstanding change notification on them, and
      drops A's in-memory opens and deny modes, as a share removal does with
@@ -643,7 +643,7 @@ freeze carries only what changed since.
    the base, verifies it, and reports **ready**: everything but the publish is
    done. Only then does A write the claim `released` with the digest over base
    and delta, record the namespace `released`, call `DropShare` with reason
-   `moved` for each moved share, carrying a named address, and stop serving
+   `moved` for each moved share, carrying the address if the move names one, and stop serving
    that address (step 4). Everything up to ready runs
    inside `migration.freeze_timeout`, and a failure or a timeout before it
    aborts the move as below; no unbounded or unabortable step follows the
@@ -1241,7 +1241,7 @@ What other components gain:
   under the old namespace's own prefix.
 - **Open state** ([RFC 14](rfc-14-open-state.md)): `DropShare` takes a reason, `removed` or
   `moved`; A's release runs it with `moved` for each moved share, which revokes
-  as `RevokedShare`, carrying the move's address ([§2.2](#2.2%20The%20move%2C%20step%20by%20step), step 4).
+  as `RevokedShare` with `Moved` set, carrying the move's address if it names one ([§2.2](#2.2%20The%20move%2C%20step%20by%20step), step 4).
 - **The journal at a move** ([RFC 1 §3](rfc-1-journal.md#3.%20Interface)): the drop calls `Forget` on the moved
   shares' tags in every journal; before an imported share serves, the engine
   `Forget`s by name every tag no share record names ([§2.5](#2.5%20Versions%20and%20FileIDs%20on%20import)).
