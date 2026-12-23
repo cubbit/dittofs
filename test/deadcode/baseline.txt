@@ -1,6 +1,10 @@
 # Dead code unreachable from every production entry point and test on the default production build
 # plus test tags (foundationdb, journal_plant_* and race excluded).
 # Keyed by import path and function name; regenerate with dt deadcode --update.
+github.com/cubbit/dittofs/internal/adapter/smb	callbacks.LockWaitOver
+github.com/cubbit/dittofs/internal/adapter/smb	callbacks.Notify
+github.com/cubbit/dittofs/internal/adapter/smb	callbacks.RecallGrant
+github.com/cubbit/dittofs/internal/adapter/smb	callbacks.Revoked
 github.com/cubbit/dittofs/pkg/engine/enginetest	WithJournalFormatVersion
 github.com/cubbit/dittofs/pkg/journal/conformance	versionAt
 github.com/cubbit/dittofs/pkg/metadata/kv/kvtest	NowAcrossStores
