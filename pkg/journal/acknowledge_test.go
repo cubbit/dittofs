@@ -807,6 +807,66 @@ func TestAcknowledgeAnswersARetirementWhoseSyncFailed(t *testing.T) {
 			t.Fatalf("Acknowledge did not answer within a minute of the retirement landing") // a backstop bound
 		}
 	})
+	// A claim released during the settle wait wakes the call but is not the
+	// retirement's answer: the retirement that follows still answers it,
+	// failed directory sync or durable alike, and the call answers once.
+	for _, tc := range []struct {
+		name    string
+		failDir bool
+	}{
+		{"a claim released during the settle wait, then a retirement whose directory sync failed", true},
+		{"a claim released during the settle wait, then a durable retirement", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := truncatePlant(t)
+			j, settle := p.openSettled(t)
+			h := shareOf(t, j, 1)
+			writeAtReady(t, h, fileOf(2), 0, []byte{0x22})
+			writeAtReady(t, h, fileOf(3), 0, []byte{0x33})
+			es, err := j.Inspect().File(fileOf(3))
+			if err != nil || len(es) == 0 {
+				t.Fatalf("inspect file 3 = %v, %v; want its entry", es, err)
+			}
+			hold := p.fixture.seam.Hold(t, kit.OpSync, format.SegmentName(es[0].Location.Segment))
+			if _, _, err := j.core.Set().ClaimRetirement(2); err != nil {
+				t.Fatalf("take the claim on segment 2: %v", err)
+			}
+			done := make(chan error, 1)
+			go func() {
+				_, err := j.Acknowledge(context.Background(), segmentTwo)
+				done <- err
+			}()
+			select {
+			case <-hold.Reached(): // the call waits for the pending record
+			case err := <-done:
+				t.Fatalf("Acknowledge answered %v before waiting for the pending record", err)
+			case <-time.After(time.Minute):
+				t.Fatalf("Acknowledge never waited within a minute") // a backstop bound
+			}
+			settle()
+			// The release the worker's requeue reports, then the retirement.
+			j.core.Set().ReleaseAbandoned(2)
+			p.syncDir.Store(tc.failDir)
+			ret, rerr := j.core.Retire(2, segment.NotHeld)
+			p.syncDir.Store(false)
+			if rerr != nil || ret.Durable == tc.failDir {
+				t.Fatalf("Retire(2) = %+v, %v; want it to land with Durable %v", ret, rerr, !tc.failDir)
+			}
+			hold.Release()
+			var got error
+			select {
+			case got = <-done:
+			case <-time.After(time.Minute):
+				t.Fatalf("Acknowledge did not answer within a minute of the retirement") // a backstop bound
+			}
+			switch {
+			case tc.failDir && (got == nil || !strings.Contains(got.Error(), want)):
+				t.Fatalf("Acknowledge over a retirement whose directory sync failed after a claim release answered %v, want %q", got, want)
+			case !tc.failDir && got != nil:
+				t.Fatalf("Acknowledge over a durable retirement after a claim release answered %v, want nil", got)
+			}
+		})
+	}
 	t.Run("a retirement whose answer lands after the settle wait ends", func(t *testing.T) {
 		p := truncatePlant(t)
 		j, settle := p.openSettled(t)

@@ -437,6 +437,9 @@ func (r *Retirer) recycle(id core.SegmentID, class Class) (Retirement, error) {
 	// hook's consumer — the one that drops the copy table's entries a retired
 	// segment names — owes nothing to the retire's durability.
 	r.retired(id)
+	if f := r.beforeAnswer.Load(); f != nil {
+		(*f)(id)
+	}
 	r.signal(ret)
 	return ret, nil
 }
