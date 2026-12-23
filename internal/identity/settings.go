@@ -189,7 +189,7 @@ func checkOrphans(tx entity.ControlPlaneTx, w settings.Write, next entity.IDRang
 				continue
 			}
 			return w.Refuse(fmt.Sprintf("the directory principal %s holds %s %d, inside the current range [%d, %d] "+
-				"and outside [%d, %d], where it would name no one; keep the range covering it",
+				"and outside [%d, %d], where under sssd it would name no one; keep the range covering it",
 				name, scheme, n, cur.Lo, cur.Hi, next.Lo, next.Hi))
 		}
 	}

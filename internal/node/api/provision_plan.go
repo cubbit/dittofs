@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/cubbit/dittofs/internal/node/api/auth"
+	"github.com/cubbit/dittofs/pkg/identity"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 )
@@ -117,7 +118,8 @@ type planSeals map[string]entity.Secret
 // first then. The one rule a setting puts on principals, identity.id_source's
 // span, is run again on the file's principals once the settings are
 // planned (recheckSpan), so a file turning sssd on cannot slip a local
-// number into the span.
+// number into the span; a file turning it off plans the source first
+// (planIDSourceOff), so nothing in it is judged against the stored sssd.
 //
 // A refusal is a *planRefusal naming the item: unresolved for a name no
 // record the store holds or the file declares answers, a directory
@@ -135,7 +137,7 @@ func (s *Server) planProvisioning(ctx context.Context, tx entity.ControlPlaneTx,
 		users: map[string]entity.PrincipalID{}, groups: map[string]entity.PrincipalID{}, shares: map[string]entity.ShareID{},
 		planned: map[string]string{},
 	}
-	for _, step := range []func() error{p.nodeScope, p.marked, p.planStores, p.planNamespaces, p.planUsers, p.planGroups, p.planShares, p.planGrants, p.planQuotas, p.planSettings, p.recheckSpan} {
+	for _, step := range []func() error{p.nodeScope, p.marked, p.planStores, p.planNamespaces, p.planIDSourceOff, p.planUsers, p.planGroups, p.planShares, p.planGrants, p.planQuotas, p.planSettings, p.recheckSpan} {
 		if err := step(); err != nil {
 			return nil, err
 		}
@@ -159,6 +161,7 @@ type planner struct {
 	items      []planItem
 	planned    map[string]string // the declaring name of each record planned, by kind and reference
 	numbered   []numbered        // each user and group the plan created or replaced, for recheckSpan
+	sourceDone bool              // identity.id_source planned by planIDSourceOff
 }
 
 // numbered is a principal the plan wrote, under its item, with the
@@ -970,6 +973,33 @@ func (p *planner) quota(shareName, name, item string, n *principalName, spec api
 	return nil
 }
 
+// planIDSourceOff plans the file's identity.id_source first, before its
+// principals and its other settings, when the file sets a source other than
+// sssd: every rule that reads the source, the span rule on a principal and
+// the directory schema and id_range rules, then reads the file's own value
+// in tx, so a file turning sssd off is not judged against the stored sssd.
+// A file setting sssd plans it in its sorted place, and recheckSpan judges
+// its principals after it.
+//
+// decision: the sorted place judges sssd on the file's end state because
+// every other key its rules read, identity.directory.* and
+// identity.id_range, sorts before identity.id_source. Plan it after the
+// other settings if a key its rules read ever sorts after it.
+func (p *planner) planIDSourceOff() error {
+	raw, ok := p.f.Settings[identity.IDSourceSetting]
+	if !ok {
+		return nil
+	}
+	var v struct {
+		Source string `json:"source"`
+	}
+	if json.Unmarshal(raw, &v) != nil || v.Source == identity.SourceSSSD {
+		return nil
+	}
+	p.sourceDone = true
+	return p.settingItem(settingMark("settings", identity.IDSourceSetting), entity.SettingScope{Kind: entity.ScopeInstallation}, identity.IDSourceSetting, raw)
+}
+
 // recheckSpan runs the span rule again on each user and group the plan
 // created or replaced, once the file's settings are planned: a file that
 // turns identity.id_source to sssd is judged after its principals, so their
@@ -1017,6 +1047,9 @@ func (p *planner) planSettings() error {
 	}
 	for _, sc := range all {
 		for _, k := range slices.Sorted(maps.Keys(sc.settings)) {
+			if sc.scope.Kind == entity.ScopeInstallation && k == identity.IDSourceSetting && p.sourceDone {
+				continue
+			}
 			if err := p.settingItem(settingMark(sc.at, k), sc.scope, k, sc.settings[k]); err != nil {
 				return err
 			}

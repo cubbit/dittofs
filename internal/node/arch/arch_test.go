@@ -884,15 +884,16 @@ func componentAllowed(rel string) bool {
 // name's setting key, which the settings route refuses to change while joined,
 // NewHashes and the NTLM setting it takes, the pure derivation of a new
 // password's hashes, which the password write seals, and the stored ID
-// source's reader, its error and its setting key, whose span the principal
-// writes keep a local principal's number out of.
+// source's reader, its error, its setting key and the sssd source's name,
+// whose span the principal writes keep a local principal's number out of and
+// by which a provisioning plan orders the source among its items.
 var onlyNames = map[string]func(name string) bool{
 	"pkg/metadata/kv":    func(n string) bool { return strings.HasPrefix(n, "Err") },
 	"pkg/transform/keys": func(n string) bool { return strings.HasPrefix(n, "Err") },
 	"pkg/identity": func(n string) bool {
 		return n == "JoinCredential" || n == "KeytabNames" || n == "KeytabName" || n == "KeytabSetting" ||
 			n == "NetBIOSNameSetting" || n == "NewHashes" || n == "NTLMSetting" ||
-			n == "StoredIDSource" || n == "ErrIDSourceValue" || n == "IDSourceSetting"
+			n == "StoredIDSource" || n == "ErrIDSourceValue" || n == "IDSourceSetting" || n == "SourceSSSD"
 	},
 }
 

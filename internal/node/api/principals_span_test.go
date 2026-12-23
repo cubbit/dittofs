@@ -81,6 +81,43 @@ func TestLocalPrincipalInsideSpanRefused(t *testing.T) {
 		"spec.gid")
 }
 
+// With sssd and a directory record stored, a file turning the source to
+// attributes is judged against attributes, its own source, whatever order
+// its items are planned in: a schema of rfc2307, an id_range overlapping the
+// old span and a local user inside it each apply, alone and together.
+func TestProvisionSSSDOffInOneFile(t *testing.T) {
+	const head = "source: test\nrevision: 1\nsettings:\n  identity.id_source: {source: attributes}\n"
+	schema := "  identity.directory.schema: rfc2307\n"
+	idRange := "  identity.id_range: {lo: 1000000, hi: 1999999999}\n"
+	bob := fmt.Sprintf("users:\n  bob: {uid: %d}\n", inSpan)
+	for _, tc := range []struct {
+		name, file string
+		user       bool // the file declares bob
+	}{
+		{"a schema of rfc2307", schema, false},
+		{"an id_range overlapping the old span", idRange, false},
+		{"a local user inside the old span", bob, true},
+		{"all three", schema + idRange + bob, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := planServeWith(t, nil, func(d *api.Deps) {
+				d.Settings = append(writeTable(), settings.Of("nd", settings.At(entity.ScopeNode), nodeFields{}),
+					identity.Section(), identity.DirectorySection())
+			})
+			install := entity.SettingScope{Kind: entity.ScopeInstallation}
+			p.putSetting(t, install, "identity.directory.address", `"ldaps://dc.example.com"`)
+			p.sssd(t)
+			if _, err := p.provision(t, head+tc.file); err != nil {
+				t.Fatalf("%s: apply turning sssd off: %v, want committed", tc.name, err)
+			}
+			want := fmt.Sprintf("user bob %d", inSpan)
+			if got := p.principals(t); tc.user && !slices.Contains(got, want) {
+				t.Errorf("%s: users and groups after the apply %v, want %q among them", tc.name, got, want)
+			}
+		})
+	}
+}
+
 // principals is every user and group the store holds, each by kind, name
 // and number, sorted, so a refused apply's snapshot equals the one before it.
 func (s *served) principals(t *testing.T) []string {
@@ -196,6 +233,8 @@ func TestProvisionSSSDAndLocalInsideSpanInOneFile(t *testing.T) {
 		{"a user keeping its number", func(p *planned, t *testing.T) {
 			p.createUser(t, apiv1.UserSpec{Name: "dave", UID: ptr(uint32(inSpan))}, "c-dave")
 		}, fmt.Sprintf("users:\n  dave: {uid: %d, email: dave@example.com}\n", inSpan), "", fmt.Sprintf("user dave %d", inSpan)},
+		{"a schema of rfc2307", nil, "  identity.directory.schema: rfc2307\n", "settings.identity.id_source", "rfc2307"},
+		{"an id_range overlapping the span", nil, "  identity.id_range: {lo: 1000000, hi: 1999999999}\n", "settings.identity.id_source", "overlaps"},
 		{"the control: a created user past the span", nil, fmt.Sprintf("users:\n  bob: {uid: %d}\n", pastSpan), "", fmt.Sprintf("user bob %d", pastSpan)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

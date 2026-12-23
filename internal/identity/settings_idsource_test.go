@@ -571,9 +571,9 @@ func TestIDRangeOrphansNoDirectoryPrincipal(t *testing.T) {
 			cp := setup(t)
 			spanUser(t, cp, "dirbob", "2000200005", "entry-bob")
 			spanGroup(t, cp, "dirstaff", "2000200007", "entry-staff")
-			// The top narrowed and then the bottom widened: both ranges hold
-			// both numbers each time.
-			for _, put := range []string{idRange(2_000_200_000, 2_100_000_000), idRange(bigSize, 2_100_000_000)} {
+			// The top narrowed, the bottom widened, then both ends on the two
+			// numbers: each range holds both numbers.
+			for _, put := range []string{idRange(2_000_200_000, 2_100_000_000), idRange(bigSize, 2_100_000_000), idRange(2_000_200_005, 2_000_200_007)} {
 				if err := putSetting(cp, entity.RoleAdmin, idRangeKey, put); err != nil {
 					t.Errorf("put of %s that still covers dirbob's uid and dirstaff's gid: %v, want committed", put, err)
 				}
