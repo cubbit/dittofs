@@ -2,6 +2,7 @@ package settings
 
 import (
 	"encoding/json"
+	"math"
 	"net/netip"
 	"reflect"
 	"strings"
@@ -20,7 +21,12 @@ func TestDefaultsAreRFC13s(t *testing.T) {
 	}
 	nfsCommon, smbCommon := common, common
 	nfsCommon.Port, smbCommon.Port = 12049, 12445
-	wantNFS := NFS{Adapter: nfsCommon, TLS: TLS{Mode: "off"}, Versions: VersionRange{Min: "3", Max: "4.2"}}
+	wantNFS := NFS{
+		Adapter:  nfsCommon,
+		TLS:      TLS{Mode: "off"},
+		Versions: VersionRange{Min: "3", Max: "4.2"},
+		ImplID:   ImplID{Domain: "dittofs.io", Name: "DittoFS"},
+	}
 	wantSMB := SMB{
 		Adapter:        smbCommon,
 		Dialects:       VersionRange{Min: "2.1", Max: "3.1.1"},
@@ -127,6 +133,102 @@ func TestValidateRefusesNamingTheField(t *testing.T) {
 		err := c.s.Validate()
 		if err == nil || !strings.Contains(err.Error(), "settings: "+c.field+": ") {
 			t.Errorf("%s: Validate: %v, want an error naming %s", c.name, err, c.field)
+		}
+	}
+}
+
+// The impl id's strings are refused past 1024 bytes, not UTF-8 or holding a
+// control character, and its date past the last nanosecond of a second, each
+// naming its field and its rule (RFC 21 section 3.3).
+func TestImplIDRefused(t *testing.T) {
+	texts := []struct {
+		name, value, rule string
+	}{
+		{"1025 bytes", strings.Repeat("a", 1025), "1025 bytes is above 1024"},
+		{
+			"1025 bytes in 1024 characters",
+			strings.Repeat("a", 1023) + "\u00e9",
+			"1025 bytes is above 1024",
+		},
+		{"not UTF-8", "a\xffb", "is not valid UTF-8"},
+		{"NUL", "a\x00b", "holds a control character"},
+		{"tab", "a\tb", "holds a control character"},
+		{"line feed", "a\nb", "holds a control character"},
+		{"DEL", "a\x7fb", "holds a control character"},
+		{"NEL", "a\u0085b", "holds a control character"},
+	}
+
+	for _, c := range texts {
+		for field, set := range map[string]func(*NFS){
+			"ImplID.Domain": func(s *NFS) {
+				s.ImplID.Domain = c.value
+			},
+			"ImplID.Name": func(s *NFS) {
+				s.ImplID.Name = c.value
+			},
+		} {
+			s := validNFS()
+			set(&s)
+
+			want := "settings: " + field + ": " + c.rule
+			if err := s.Validate(); err == nil || err.Error() != want {
+				t.Errorf("%s of %s: Validate: %v, want %q", field, c.name, err, want)
+			}
+		}
+	}
+
+	s := validNFS()
+	s.ImplID.Date.NSeconds = 1_000_000_000
+
+	want := "settings: ImplID.Date.NSeconds: 1000000000 is above 999999999"
+	if err := s.Validate(); err == nil || err.Error() != want {
+		t.Errorf("a date of 1000000000 nseconds: Validate: %v, want %q", err, want)
+	}
+}
+
+// Every other value of the impl id is accepted: empty strings, 1024 bytes,
+// any other UTF-8, and a date at either end of its range.
+func TestImplIDAccepted(t *testing.T) {
+	long := strings.Repeat("a", 1024)
+
+	for _, id := range []ImplID{
+		{},
+		{Domain: long, Name: long},
+		{Domain: "not a domain", Name: `Filer 9, admin@site \ "x" %s`},
+		{Domain: "b\u00fccher.example", Name: "\u200e\u65e5\u672c\ufffd"},
+		{Date: ImplDate{Seconds: math.MinInt64, NSeconds: 999_999_999}},
+		{Date: ImplDate{Seconds: math.MaxInt64}},
+	} {
+		s := validNFS()
+		s.ImplID = id
+
+		if err := s.Validate(); err != nil {
+			t.Errorf("ImplID %+v: Validate: %v, want accepted", id, err)
+		}
+	}
+}
+
+// A record of the impl id keeps the default of every member it omits, at
+// both levels, and an empty string it names is empty, not the default (RFC 20
+// section 3.6).
+func TestImplIDDecodesOverItsDefaults(t *testing.T) {
+	for record, want := range map[string]ImplID{
+		`{}`:               {Domain: "dittofs.io", Name: "DittoFS"},
+		`{"name":"Filer"}`: {Domain: "dittofs.io", Name: "Filer"},
+		`{"domain":""}`:    {Name: "DittoFS"},
+		`{"date":{"nseconds":5}}`: {
+			Domain: "dittofs.io",
+			Name:   "DittoFS",
+			Date:   ImplDate{NSeconds: 5},
+		},
+	} {
+		s := DefaultNFS()
+		if err := decode(`{"impl_id":`+record+`}`, &s); err != nil {
+			t.Fatalf("%s: %v", record, err)
+		}
+
+		if s.ImplID != want {
+			t.Errorf("%s: ImplID is %+v, want %+v", record, s.ImplID, want)
 		}
 	}
 }

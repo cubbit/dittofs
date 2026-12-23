@@ -600,17 +600,38 @@ sessions, because a session's slots live in one node's memory (§3.2).
   `NFS4ERR_BADSESSION`. Session trunking across connections to one node is
   allowed.
 
-Every node also returns the same `eir_server_impl_id` (RFC 8881 §18.35.3):
-`nii_domain` `dittofs.io`, `nii_name` `DittoFS` and a zero `nii_date`, never a
-version, a build or a host value, since the field only names the software in
-the client's logs and any caller can read it. This goes against RFC 8881
-§3.3.21, which recommends (RECOMMENDED) a version in `nii_name`.
+Every node also returns the same `eir_server_impl_id` (RFC 8881 §18.35.3): the
+installation's `adapters.nfs.impl_id` setting
+([RFC 13, Appendix B](rfc-13-configuration.md#Appendix%20B%20%E2%80%94%20the%20settings)),
+its `domain`, `name` and `date` sent as configured. A change reaches the
+connections a node accepts after running it, which every node does within 5 s
+([RFC 13 §5](rfc-13-configuration.md#5.%20Binding%20classes)), so two nodes can
+answer differently for that long, and a connection already open keeps the value
+it was accepted with. Any caller that can send an `EXCHANGE_ID` can read the
+configured value.
 
-> decision: the value is fixed, though RFC 8881 §18.35.3 says an
-> implementation MUST let the impl id be configured to any value. No setting
-> reaches the `EXCHANGE_ID` handler yet, and the follow-up issue
-> #7384 adds one under RFC 13. Overturned when an operator needs
-> another value in the client's logs, or when that setting exists.
+The default is `nii_domain` `dittofs.io`, `nii_name` `DittoFS` and a zero
+`nii_date`, never a version, a build or a host value, since the field only names
+the software in the client's logs. The default goes against RFC 8881 §3.3.21,
+which recommends (RECOMMENDED) a version in `nii_name`; an operator who wants one
+there sets it.
+
+`nii_domain` and `nii_name` each hold at most 1024 bytes of UTF-8. The bound is
+this server's own, RFC 8881 gives none, and an empty string is sent empty, never
+read as unset. `nii_domain` is not checked as a DNS name. The date is sent as
+`seconds`, below zero before 1970, and at most 999,999,999 `nseconds`.
+
+> decision: `domain` and `name` are refused above 1024 bytes or with a control
+> character (Unicode category Cc: NUL, tab, line feed, DEL and the others),
+> though RFC 8881 §18.35.3 says an implementation MUST let the impl id be set to
+> any specified value and §3.3.21 calls `nii_name` completely free form. Past
+> 1024 bytes the reply does not encode and the client gets a closed connection.
+> The Linux client prints both strings unescaped into `/proc/self/mountstats`,
+> where a line feed starts a new line and a NUL cuts the string, and a setting
+> promises that every value in its range works (RFC 13 §4.1). Every other UTF-8
+> string of at most 1024 bytes is accepted, the empty one included. Overturned
+> when an operator needs a control character or a longer string in the id to
+> interoperate with a peer.
 
 `EXCHANGE_ID` also tells the client which roles a node plays: every node sets
 `EXCHGID4_FLAG_USE_NON_PNFS`.
