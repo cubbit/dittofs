@@ -114,15 +114,15 @@ type RetirerConfig struct {
 	// retirement another path runs learns it ended without one. Nil means no
 	// call; the same concurrency rule as Durable's holds.
 	Undurable func(Retirement)
-	// Failed is called once per retirement attempt that took its claim and
-	// then answered an error without completing, before its claim is
-	// released, with the segment id and whether the attempt was the
-	// executor's queued pass: a queued hand-over that marked its identity
-	// classes in flight learns the flight ended without a retirement before
-	// a waiter woken by the release can hand the same segment over, while a
-	// direct caller releases its own marks after Retire returns. Nil means
-	// no call; the same concurrency rule as Durable's holds.
-	Failed func(id core.SegmentID, queued bool)
+	// Failed is called once per queued retirement attempt that took its
+	// claim and then answered an error without completing, before its claim
+	// is released, so a queued hand-over that marked its identity classes in
+	// flight learns the flight ended without a retirement before a waiter
+	// woken by the release can hand the same segment over. A direct caller
+	// passes its own release to RetireOwned or RetireIfPresentOwned, run
+	// before the claim release as well. Nil means no call; the same
+	// concurrency rule as Durable's holds.
+	Failed func(id core.SegmentID)
 	// Log is the executor's logger; nil keeps it silent.
 	Log *slog.Logger
 }
@@ -246,23 +246,37 @@ func NewRetirer(c RetirerConfig) *Retirer {
 // and its freed is the cap the spare pool took, with the footprint
 // unchanged; only a successful unlink lowers the storage in use.
 func (r *Retirer) Retire(id core.SegmentID, reason Reason) (Retirement, error) {
-	return r.retire(id, reason, r.cfg.Set.ClaimRetirement, false)
+	return r.retire(id, reason, r.cfg.Set.ClaimRetirement, nil, false)
+}
+
+// RetireOwned is Retire for a caller that holds marks in flight for the
+// segment: onFailed releases them before a failed attempt's claim is
+// released, so a waiter woken by the release reads the marks gone.
+func (r *Retirer) RetireOwned(id core.SegmentID, reason Reason, onFailed func()) (Retirement, error) {
+	return r.retire(id, reason, r.cfg.Set.ClaimRetirement, onFailed, false)
 }
 
 // RetireIfPresent is Retire for a caller that knows another path may retire
 // the segment first: an id out of the set answers ErrNotInSet uncounted and
 // unlogged, for that absence is the other retirement's success.
 func (r *Retirer) RetireIfPresent(id core.SegmentID, reason Reason) (Retirement, error) {
-	return r.retire(id, reason, r.cfg.Set.ClaimRetirementIfPresent, false)
+	return r.retire(id, reason, r.cfg.Set.ClaimRetirementIfPresent, nil, false)
+}
+
+// RetireIfPresentOwned is RetireIfPresent for a caller that holds marks in
+// flight for the segment, with onFailed run before a failed attempt's claim
+// is released.
+func (r *Retirer) RetireIfPresentOwned(id core.SegmentID, reason Reason, onFailed func()) (Retirement, error) {
+	return r.retire(id, reason, r.cfg.Set.ClaimRetirementIfPresent, onFailed, false)
 }
 
 // retireQueued is the executor's own queued retirement, whose failure
 // reports to the failed hook as a queued hand-over's.
 func (r *Retirer) retireQueued(id core.SegmentID, reason Reason) (Retirement, error) {
-	return r.retire(id, reason, r.cfg.Set.ClaimRetirement, true)
+	return r.retire(id, reason, r.cfg.Set.ClaimRetirement, nil, true)
 }
 
-func (r *Retirer) retire(id core.SegmentID, reason Reason, claim func(core.SegmentID) (State, bool, error), queued bool) (ret Retirement, err error) {
+func (r *Retirer) retire(id core.SegmentID, reason Reason, claim func(core.SegmentID) (State, bool, error), onFailed func(), queued bool) (ret Retirement, err error) {
 	// decision: retirement unlinks and recycles nothing while read-only,
 	// because a read-only journal writes nothing it need not. RFC 1 §5.4's
 	// own rule is "takes no spare"; not unlinking goes beyond it, a choice
@@ -288,8 +302,11 @@ func (r *Retirer) retire(id core.SegmentID, reason Reason, claim func(core.Segme
 		if err == nil {
 			return
 		}
-		if r.cfg.Failed != nil {
-			r.cfg.Failed(id, queued)
+		if onFailed != nil {
+			onFailed()
+		}
+		if queued && r.cfg.Failed != nil {
+			r.cfg.Failed(id)
 		}
 		// The claim is released rather than kept: the segment was not
 		// retired, so R57 does not reach it, and the right reason's

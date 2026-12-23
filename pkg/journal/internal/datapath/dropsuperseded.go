@@ -383,25 +383,27 @@ func (c *Core) holdSegment(ctx context.Context, id core.FileID, seg core.Segment
 
 // reportWithheld reports the withheld moved sources whose extents are still
 // pending: no round reaches their copies before the call answers, so the
-// loss is reported here with the source's bit instead of waiting for a copy
-// settle that may never come in this call.
+// loss is reported here with each part's held bit instead of waiting for a
+// copy settle that may never come in this call.
 func (c *Core) reportWithheld(ctx context.Context, id core.FileID, withheld []index.Piece, pending []core.Extent) error {
 	owner, _ := c.index.Owner(id)
 	for _, q := range withheld {
-		if !slices.ContainsFunc(pending, func(e core.Extent) bool {
-			return q.Extent.Off < e.Off+e.Len && e.Off < q.Extent.Off+q.Extent.Len
-		}) {
-			continue
-		}
-		tag := q.Tag
-		if tag == 0 {
-			tag = owner
-		}
-		if _, err := c.dur.Lose(ctx, durability.Loss{
-			Share: tag, File: id, Extent: q.Extent, Version: q.Version, Seq: q.Seq,
-			Reason: core.LossAcknowledged, Offloaded: q.Offloaded, Synced: true,
-		}); err != nil {
-			return err
+		for _, part := range c.heldBits(id, q.Extent, q.Version, q.Offloaded) {
+			if !slices.ContainsFunc(pending, func(e core.Extent) bool {
+				return part.Extent.Off < e.Off+e.Len && e.Off < part.Extent.Off+part.Extent.Len
+			}) {
+				continue
+			}
+			tag := q.Tag
+			if tag == 0 {
+				tag = owner
+			}
+			if _, err := c.dur.Lose(ctx, durability.Loss{
+				Share: tag, File: id, Extent: part.Extent, Version: q.Version, Seq: q.Seq,
+				Reason: core.LossAcknowledged, Offloaded: part.Offloaded, Synced: true,
+			}); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

@@ -701,7 +701,7 @@ func (s *dirState) endDeferral(seg core.SegmentID, l Loss) bool {
 	defer s.mu.Unlock()
 	es := s.deferred[seg]
 	for i, e := range es {
-		if e != l {
+		if e.Seq != l.Seq || e.Extent != l.Extent {
 			continue
 		}
 		es = append(es[:i], es[i+1:]...)

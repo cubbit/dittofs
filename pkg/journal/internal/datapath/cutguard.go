@@ -144,8 +144,8 @@ func (c *Core) lossPlacement(ctx context.Context, id core.FileID, q index.Piece,
 // drop that answers pending reports the sources still pending before it
 // answers (reportWithheld). It answers the sources it withheld. Sources still
 // holding the piece (nothing moved them) and retired ones leave the ledger;
-// withheld ones leave it too, so a retry after a failed loss consults only
-// what no record names.
+// withheld ones stay while the drop's want stands, so a retry after a failed
+// or pending call reaches them again, and the want's end clears the ledger.
 func (c *Core) withholdMoved(ctx context.Context, id core.FileID, p index.Piece, now []index.Piece, atOpen bool) ([]index.Piece, error) {
 	owner, _ := c.index.Owner(id)
 	var withheld []index.Piece
@@ -171,7 +171,9 @@ func (c *Core) withholdMoved(ctx context.Context, id core.FileID, p index.Piece,
 			return withheld, err // the entry stays, for the retry to name
 		}
 		withheld = append(withheld, q)
-		c.cutGuard.ForgetMoved(id, q)
+		// The entry stays in the ledger while the drop still wants the
+		// piece: a retry reaches it again if this call ends pending or in
+		// error, and ending the want clears the ledger.
 	}
 	return withheld, nil
 }

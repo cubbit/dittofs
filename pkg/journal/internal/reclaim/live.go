@@ -239,9 +239,10 @@ type Tracker struct {
 	// once and nothing else keeps their retires from overlapping windows.
 	// The mark is cleared by the named segment's own SegmentUnlinked and
 	// SegmentRetired sweeps (which re-hold each swept class's survivor), by a
-	// retirement that took its claim and failed (the retirer's failed hook),
-	// when the last hand-over that took the mark for the segment releases
-	// it, and, as a janitor behind hand-overs a vanished segment leaked, by
+	// failed retirement that took its claim (the queued hand-over's failed
+	// hook, or a direct caller's release before the claim release), when the
+	// last hand-over that took the mark for the segment releases it, and, as
+	// a janitor behind hand-overs a vanished segment leaked, by
 	// pruneClassesInFlight, which asks for both the segment's leaving the
 	// set and the registry's holding no placement of the class in it.
 	// Guarded by rm, like the registries the gate reads.

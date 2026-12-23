@@ -812,7 +812,7 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 		// promise. Overturned by a hook settable on a running journal, which
 		// would let a row retire the segment from the other path at exactly
 		// that point.
-		ret, rerr := c.retirer.RetireIfPresent(seg, reason)
+		ret, rerr := c.retirer.RetireIfPresentOwned(seg, reason, release)
 		release()
 		switch {
 		case rerr == nil:

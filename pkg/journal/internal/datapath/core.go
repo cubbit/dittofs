@@ -1095,12 +1095,8 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		Undurable: func(ret segment.Retirement) {
 			c.ackWaits.done(ret.ID, retiredNotDurable)
 		},
-		Failed: func(id core.SegmentID, queued bool) {
-			if queued {
-				tr.ReleaseQueuedClassesInFlight(id)
-			}
-		},
-		Log: deps.Log,
+		Failed: func(id core.SegmentID) { tr.ReleaseQueuedClassesInFlight(id) },
+		Log:    deps.Log,
 	})
 
 	// The liveness tracker and the retirement worker close the loop the
@@ -1204,7 +1200,7 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		Retirer:    c.retirer,
 		EndDeferral: func(seg core.SegmentID, e reclaim.DeferredLoss) bool {
 			for _, l := range d.DeferredAgainst(seg) {
-				if deferredLossOf(l) == e {
+				if l.File == e.File && l.Version == e.Version && l.Seq == e.Seq && l.Extent == e.Extent {
 					return d.EndDeferral(seg, l)
 				}
 			}

@@ -193,6 +193,10 @@ func (g *CutGuard) unwant(k pieceKey, e core.Extent) {
 		if ws[i].off == e.Off && ws[i].n == e.Len {
 			if ws[i].ref--; ws[i].ref <= 0 {
 				g.wants[k] = slices.Delete(ws, i, i+1)
+				if len(g.wants[k]) == 0 {
+					delete(g.wants, k)
+					delete(g.moved, k)
+				}
 			}
 			return
 		}
