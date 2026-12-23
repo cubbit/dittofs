@@ -193,17 +193,16 @@ func testCoveringLocation(t *testing.T, open contentFixOpener) {
 	}
 
 	// A block whose record carries its encodings names its chunks' location
-	// like any other. A lookup that refused the record's version fails in
-	// f.spans, before the check.
+	// like any other. A decoder that refused the record's version fails in
+	// f.block, before the check.
 	encoded, eName, d := f.file(mib), f.name(), chunk(4)
 	if _, err := f.tryCommitEncoded(eName, encoded, census(), carry(d), ref(0, mib, d, 1, 1)); err != nil {
 		t.Fatal(err)
 	}
-	eBlk, ok := f.block(eName)
-	if !ok {
-		t.Fatal("the encoded block has no record")
+	if eBlk, ok := f.block(eName); !ok || len(eBlk.Encodings) == 0 {
+		t.Fatalf("the encoded block's record = %+v, %v; want one carrying its encodings", eBlk, ok)
 	}
-	wantE := entity.Location{Block: eName, Position: 0, Length: mib, BlockSize: eBlk.Size}
+	wantE := entity.Location{Block: eName, Position: 0, Length: mib, BlockSize: blockSize} // tryCommitEncoded's size
 	if s := f.spans(encoded, 0, mib); len(s) != 1 || s[0].Class != entity.Carved || s[0].Loc != wantE {
 		t.Errorf("a chunk in an encoded block: %+v, want one carved span with Loc %+v", s, wantE)
 	}
