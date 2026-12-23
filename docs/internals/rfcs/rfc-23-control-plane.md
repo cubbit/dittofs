@@ -1136,8 +1136,11 @@ them and decides nothing about identity:
   a deletion (§4.1), so neither the source it applies nor the domain whose
   SIDs it maps can change under it. With `check=true` it is an operation of
   the same kind that writes nothing and refuses no write, since under
-  `attributes` it reads every entry from the directory; its result is the
-  same report, plus, under `sssd`, every principal whose stored number names
+  `attributes` it reads every entry from the directory; its result is a
+  report of the same form, judged against the numbers as they stand where
+  the run judges each principal against the numbers its earlier rewrites
+  left, so the run can move a principal the check showed held and hold one
+  the check showed moved; plus, under `sssd`, every principal whose stored number names
   no one ([RFC 18 §4.7](rfc-18-identity.md#4.7%20ID%20sources%20and%20algorithmic%20ID%20mapping)),
   and the ETag of the `identity.id_source` it read. Its report is cut at the
   same 64 KiB and writes no audit record, so it takes `after`, a principal

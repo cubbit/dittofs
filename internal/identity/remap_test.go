@@ -427,6 +427,9 @@ func TestRemapIDsAttributesDirectory(t *testing.T) {
 
 	e.d.Modify(a, map[string][][]byte{"uidNumber": attr("10101")})
 	e.d.Delete(gone)
+	if r := e.mustRemap(t, remapOp(t, true, "")); r.Counts.NamesNoOne != 0 || len(r.NamesNoOne) != 0 {
+		t.Errorf("a dry run under attributes lists %+v naming no one, want none: that list is the sssd source's alone", r.NamesNoOne)
+	}
 	r := e.mustRemap(t, remapOp(t, false, ""))
 	if len(r.Rewrites) != 1 || r.Rewrites[0].Principal != idOf(pa) || r.Rewrites[0].New != 10101 {
 		t.Errorf("rewrites = %+v, want RID 1107 alone to 10101", r.Rewrites)

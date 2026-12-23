@@ -2,8 +2,8 @@ package apiv1
 
 // RemapIDsParams is an installation.remap-ids operation's parameters, read
 // from the query of POST /installation:remap-ids: Check for the dry run,
-// which writes nothing, and After, a principal's ID, the one a dry run lists
-// after.
+// which writes nothing, and After, a principal as kind:id, the one a dry
+// run lists after.
 type RemapIDsParams struct {
 	Check bool   `json:"check,omitempty"`
 	After string `json:"after,omitempty"`

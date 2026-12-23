@@ -312,9 +312,13 @@ role.
    dfsctl installation remap-ids --etag <etag> --wait
    ```
 
-4. Run the check and the remap again while the report's `held` list gets shorter. A
-   number held by a user the run moves is free on the next run, so a chain of numbers
-   moves one step per run. Stop when `held` stops shrinking, and change the rest by hand.
+4. Run the check and the remap again while the report's `held` list gets shorter.
+   The check judges each user against the numbers as they stand, the run against
+   the numbers its earlier rewrites left: the run can move a user the check showed
+   held, once the holder walked before it moved away, and can hold one the check
+   showed moved, once an earlier user took that number. A chain of numbers moves
+   at least one step per run. Stop when `held` stops shrinking, and change the
+   rest by hand.
 
 While a run runs, a change of `identity.id_source` or of the directory record is
 refused (409); a check does not block them. A check and a run refuse each other (409)

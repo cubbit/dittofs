@@ -62,7 +62,8 @@ to the number identity.id_source gives it now, after a change of the source.
 The principal keeps its ID and its files.
 
 With --check the command runs a dry run, waits for its end and prints its
-report: the rewrites a run would make, the numbers another principal holds,
+report, judged against the numbers as they stand: the rewrites, the numbers
+another principal holds,
 pairs that hold each other's number, entries gone from the directory, and
 local numbers inside the sssd span that no SID names. It also prints the
 ETag of the identity.id_source it judged. A report past 64 KiB is cut; it
@@ -71,8 +72,11 @@ names the last principal it lists, and --after with that name lists on.
 Without --check the command starts the run, which takes the dry run's ETag
 with --etag: the run is refused if identity.id_source changed since. The
 command prints the operation's ID, or, with --wait, follows it to its end.
-A check and a run refuse each other while one of them runs. A chain of
-numbers resolves one step per run: run again while the held list shrinks.`,
+A check and a run refuse each other while one of them runs. The run judges
+each principal against the numbers its earlier rewrites left, so it can
+move one the check showed held, or hold one the check showed moved. A chain
+of numbers moves at least one step per run: run again while the held list
+shrinks.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if after != "" && !check {
