@@ -115,7 +115,7 @@ func (freeCPU) Acquire(context.Context) (func(), error) { return func() {}, nil 
 
 // codecOver is a codec.Store over mem with the empty chain, recording
 // through rec, whose Census answers what puts stored.
-func codecOver(t *testing.T, mem *memory.Store, rec codec.Recorder) (*codec.Store, transform.Attempt, map[remote.Name][]transform.Encoded) {
+func codecOver(t *testing.T, mem remote.Store, rec codec.Recorder) (*codec.Store, transform.Attempt, map[remote.Name][]transform.Encoded) {
 	t.Helper()
 	c, err := chain.NewChain(t.Context(), nil, keystest.NewMemory(), chain.Deps{
 		Logger: slog.New(slog.DiscardHandler), Recorder: noRecorder{}, Encrypts: func(entity.NamespaceID) bool { return false },

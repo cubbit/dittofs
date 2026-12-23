@@ -425,7 +425,7 @@ pkg/syncer/pool/
                          T5.5  Healthy, Unhealthy, Transitions
 internal/node/content/
   syncer_series.go       T5.3  StoreHealth; E8 adds the collector to the same file
-  syncer_series_test.go  T5.3
+  store_health_test.go   T5.3  in package content, over its test codec
 ```
 
 ## 6. Subtasks

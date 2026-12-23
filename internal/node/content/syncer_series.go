@@ -1,11 +1,14 @@
 package content
 
 import (
+	"iter"
 	"time"
 	"unicode/utf8"
 
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/cubbit/dittofs/pkg/health"
+	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/syncer"
 )
 
@@ -193,4 +196,54 @@ func syncerHistogram(d *prometheus.Desc, h *syncer.Histogram, labels []string) p
 	}
 	count += h.Counts[len(bounds)]
 	return prometheus.MustNewConstHistogram(d, count, h.Sum.Seconds(), buckets, labels...)
+}
+
+// storeConditions is RFC 25 §3.9's condition for each direction of a store
+// while it is unhealthy, with its constant detail, in the order StoreHealth
+// appends them.
+var storeConditions = [...]struct {
+	dir          remote.Direction
+	name, detail string
+}{
+	{remote.DirPut, "store_put_unhealthy", "the syncer refuses uploads to the store until its put probes pass"},
+	{remote.DirGet, "store_get_unhealthy", "the syncer refuses fetches from the store until its get probes pass"},
+}
+
+// StoreHealth publishes RFC 25 §3.9's store_put_unhealthy and store_get_unhealthy for each
+// store stores yields, from its flow's Health in each direction.
+//
+// Any open flow on a store reports that store's health, so the caller picks
+// one per store the syncer registers and names its subject: of scope
+// health.ScopeStore, so the store's shares inherit the condition (RFC 25
+// §3.9), with as its ID the registered store's own value, unique among the
+// stores the syncer registers. A store configuration serving two namespaces
+// is two registered stores, whose health can differ, so its configuration ID
+// alone would merge their conditions. The conditions carry the flow's Health
+// error as their cause. stores is ranged again at every evaluation, on the
+// goroutine of each caller of the evaluator's Conditions, so it must be safe
+// to range from several goroutines at once and while the node changes its
+// stores; the source itself keeps no state between calls. Each flow it
+// yields must be open on a syncer not closed: a closed syncer's health stays
+// as it was when its probes stopped, so remove the source before closing the
+// syncer; an evaluation already under way at Remove may still report its
+// conditions once.
+func StoreHealth(stores iter.Seq2[health.Subject, syncer.Flow]) health.Source {
+	return &storeHealth{stores}
+}
+
+// storeHealth is a pointer source: the evaluator removes a source by ==, and
+// a struct holding a func is not comparable.
+type storeHealth struct {
+	stores iter.Seq2[health.Subject, syncer.Flow]
+}
+
+func (s *storeHealth) Conditions(dst []health.Condition) []health.Condition {
+	for sub, f := range s.stores {
+		for _, c := range storeConditions {
+			if err := f.Health(c.dir); err != nil {
+				dst = append(dst, health.Condition{Name: c.name, Subject: sub, Cause: err, Detail: c.detail})
+			}
+		}
+	}
+	return dst
 }
