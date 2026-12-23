@@ -416,6 +416,15 @@ type Stream struct {
 	hintFrom int64
 	hintTo   int64
 
+	// writebackWake wakes the stream's writeback goroutine, nil before
+	// NewWriteback installs one; writebackStep is the bytes between two
+	// hints, and writebackOwed the record bytes written to the active segment
+	// that no hint has taken yet. All guarded by appendMu, like every field
+	// of its block.
+	writebackWake chan struct{}
+	writebackStep int64
+	writebackOwed int64
+
 	// sealState names where the stream's seal stands. The zero value is
 	// sealOpen: the stream is appending.
 	sealState sealState
@@ -1267,6 +1276,8 @@ func (s *Stream) AppendRoll(h format.RecordHeader, body format.RecordBody, r Rol
 			if r.Pin != nil {
 				r.Pin.Pin(id)
 			}
+
+			s.oweWritebackLocked(size)
 		}
 		s.tracker.complete(slot, werr == nil)
 		// The completion ends a reservation the end's event waits on, on the
@@ -1701,6 +1712,11 @@ func (s *Stream) roll(hasPayload bool, r Roll, opening bool) (err error) {
 	s.hintFrom, s.hintTo = 0, 0
 	s.hinted = format.SegmentHeaderSize
 	s.hintAheadLocked()
+	// decision: the bytes the old segment still owed a writeback hint are
+	// forgotten: its seal, started below, syncs them at once, and a segment a
+	// failure ended has no seal, but its failed window already answers for
+	// them. Carry them if a sealed segment's sync is ever put off.
+	s.writebackOwed = 0
 	s.appendMu.Unlock()
 	if job != nil {
 		go s.sealBehind(job)

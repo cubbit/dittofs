@@ -147,7 +147,7 @@ func opCounts(t *testing.T, reg *prometheus.Registry) map[opSeries]uint64 {
 			for _, p := range m.GetLabel() {
 				l[p.GetName()] = p.GetValue()
 			}
-			counts[opSeries{l["op"], l["protocol"], l["outcome"]}] = m.GetHistogram().GetSampleCount()
+			counts[opSeries{l["op"], l["protocol"], l["outcome"]}] += m.GetHistogram().GetSampleCount()
 		}
 	}
 	return counts
@@ -168,9 +168,8 @@ func TestEveryMethodIsTimedUnderItsOwnOp(t *testing.T) {
 	admin := proven(s.fs.Admin.Principal, inLab)
 	root := s.fs.Root
 
-	// What the rows act on is made beforehand and untimed, a file or client
-	// of its own for each row that ends or changes one, so no row depends on
-	// another having run.
+	// What the rows act on is made beforehand and untimed: a file or client
+	// of its own for each row that ends one, so the rows pass in any order.
 	file := func(name string, nf metadata.NewFile) vfs.Handle {
 		h, _ := s.fs.Create(t, s.fs.Admin, root, name, nf)
 		return h
@@ -215,157 +214,161 @@ func TestEveryMethodIsTimedUnderItsOwnOp(t *testing.T) {
 	s.must(t, err)
 
 	rows := []struct {
+		method  string
 		op      vfs.Op
 		outcome string
 		call    func() error
 	}{
-		{vfs.OpPropose, "ok", func() error {
+		{"Propose", vfs.OpPropose, "ok", func() error {
 			_, err := svc.Propose(ctx, admin, vfs.ClientInfo{Protocol: vfs.ProtocolNFSv4, Name: []byte("proposed"), Boot: [8]byte{1}, Recovery: vfs.RecoverStatus})
 			return err
 		}},
-		{vfs.OpConnect, "ok", func() error {
+		{"Connect", vfs.OpConnect, "ok", func() error {
 			_, _, err := svc.Connect(ctx, signedIn(s.fs.Admin.Principal, 3), smb("connected", 1), &vfstest.Callbacks{})
 			return err
 		}},
-		{vfs.OpAddSession, "ok", func() error { _, err := svc.AddSession(ctx, pc, pc.Client, nil, []byte("next")); return err }},
-		{vfs.OpRecord, "ok", func() error { _, err := svc.Record(ctx, v40, v40.Client); return err }},
-		{vfs.OpClientByName, "ok", func() error {
+		{"AddSession", vfs.OpAddSession, "ok", func() error { _, err := svc.AddSession(ctx, pc, pc.Client, nil, []byte("next")); return err }},
+		{"Record", vfs.OpRecord, "ok", func() error { _, err := svc.Record(ctx, v40, v40.Client); return err }},
+		{"ClientByName", vfs.OpClientByName, "ok", func() error {
 			_, _, _, err := svc.ClientByName(ctx, v40, vfs.ProtocolNFSv4, []byte("v40"))
 			return err
 		}},
-		{vfs.OpOwns, "ok", func() error { _, err := svc.Owns(ctx, v40, v40.Client); return err }},
-		{vfs.OpChannelDown, "ok", func() error { return svc.ChannelDown(ctx, v40, v40.Client) }},
-		{vfs.OpRenew, "ok", func() error { _, err := svc.Renew(ctx, v40, v40.Client); return err }},
-		{vfs.OpDisconnect, "ok", func() error {
+		{"Owns", vfs.OpOwns, "ok", func() error { _, err := svc.Owns(ctx, v40, v40.Client); return err }},
+		{"ChannelDown", vfs.OpChannelDown, "ok", func() error { return svc.ChannelDown(ctx, v40, v40.Client) }},
+		{"Renew", vfs.OpRenew, "ok", func() error { _, err := svc.Renew(ctx, v40, v40.Client); return err }},
+		{"Disconnect", vfs.OpDisconnect, "ok", func() error {
 			_, err := svc.Disconnect(ctx, gone, gone.Client, gone.Session, vfs.SessionEnd{})
 			return err
 		}},
-		{vfs.OpDestroy, "ok", func() error { return svc.Destroy(ctx, destroyed, destroyed.Client) }},
-		{vfs.OpReclaimComplete, "ok", func() error { return svc.ReclaimComplete(ctx, v40, v40.Client, nil) }},
+		{"Destroy", vfs.OpDestroy, "ok", func() error { return svc.Destroy(ctx, destroyed, destroyed.Client) }},
+		{"ReclaimComplete", vfs.OpReclaimComplete, "ok", func() error { return svc.ReclaimComplete(ctx, v40, v40.Client, nil) }},
 		// The zero reference names no state.
-		{vfs.OpFreeState, "error", func() error { return svc.FreeState(ctx, v40, v40.Client, vfs.StateRef{}) }},
+		{"FreeState", vfs.OpFreeState, "error", func() error { return svc.FreeState(ctx, v40, v40.Client, vfs.StateRef{}) }},
 		// Its answers are per reference: once it returns, the call is ok.
-		{vfs.OpTestState, "ok", func() error { svc.TestState(ctx, v40, v40.Client, []vfs.StateRef{{}}); return nil }},
-		{vfs.OpReleaseLockOwner, "ok", func() error {
+		{"TestState", vfs.OpTestState, "ok", func() error { svc.TestState(ctx, v40, v40.Client, []vfs.StateRef{{}}); return nil }},
+		{"ReleaseLockOwner", vfs.OpReleaseLockOwner, "ok", func() error {
 			return svc.ReleaseLockOwner(ctx, v40, v40.Client, vfs.LockOwner{Client: v40.Client, Name: []byte("lo")})
 		}},
-		{vfs.OpHostRestarted, "ok", func() error { return svc.HostRestarted(ctx, admin, []byte("rebooted"), 2) }},
-		{vfs.OpNoticeCallbacks, "ok", func() error { return svc.NoticeCallbacks(ctx, &vfstest.Callbacks{}) }},
+		{"HostRestarted", vfs.OpHostRestarted, "ok", func() error { return svc.HostRestarted(ctx, admin, []byte("rebooted"), 2) }},
+		{"NoticeCallbacks", vfs.OpNoticeCallbacks, "ok", func() error { return svc.NoticeCallbacks(ctx, &vfstest.Callbacks{}) }},
 
-		{vfs.OpLookup, "ok", func() error { _, _, err := svc.Lookup(ctx, admin, root, []byte("f")); return err }},
-		{vfs.OpReadDir, "ok", func() error {
+		{"Lookup", vfs.OpLookup, "ok", func() error { _, _, err := svc.Lookup(ctx, admin, root, []byte("f")); return err }},
+		{"ReadDir", vfs.OpReadDir, "ok", func() error {
 			_, err := svc.ReadDir(ctx, admin, root, 0, 16, vfs.EntryHandle|vfs.EntryFile)
 			return err
 		}},
-		{vfs.OpCreate, "ok", func() error {
+		{"Create", vfs.OpCreate, "ok", func() error {
 			_, err := svc.Create(ctx, admin, root, []byte("created"), vfs.CreateArgs{Kind: vfs.CreateRegular})
 			return err
 		}},
-		{vfs.OpLink, "ok", func() error { _, err := svc.Link(ctx, admin, root, []byte("linked"), f); return err }},
-		{vfs.OpUnlink, "ok", func() error { _, err := svc.Unlink(ctx, admin, vfs.Target{H: root}, []byte("unlinked")); return err }},
-		{vfs.OpRmdir, "ok", func() error { _, err := svc.Rmdir(ctx, admin, vfs.Target{H: root}, []byte("removed")); return err }},
-		{vfs.OpRename, "ok", func() error {
+		{"Link", vfs.OpLink, "ok", func() error { _, err := svc.Link(ctx, admin, root, []byte("linked"), f); return err }},
+		{"Unlink", vfs.OpUnlink, "ok", func() error { _, err := svc.Unlink(ctx, admin, vfs.Target{H: root}, []byte("unlinked")); return err }},
+		{"Rmdir", vfs.OpRmdir, "ok", func() error { _, err := svc.Rmdir(ctx, admin, vfs.Target{H: root}, []byte("removed")); return err }},
+		{"Rename", vfs.OpRename, "ok", func() error {
 			_, err := svc.Rename(ctx, admin, vfs.Target{H: root}, []byte("renamed"), root, []byte("renamed again"), false)
 			return err
 		}},
 
-		{vfs.OpGetAttr, "ok", func() error { _, err := svc.GetAttr(ctx, admin, f); return err }},
-		{vfs.OpSetAttr, "ok", func() error {
+		{"GetAttr", vfs.OpGetAttr, "ok", func() error { _, err := svc.GetAttr(ctx, admin, f); return err }},
+		{"SetAttr", vfs.OpSetAttr, "ok", func() error {
 			_, err := svc.SetAttr(ctx, admin, vfs.Target{H: f}, vfs.AttrChange{Attrs: entity.Attrs{}.WithMode(0o644)})
 			return err
 		}},
-		{vfs.OpGetACL, "ok", func() error { _, err := svc.GetACL(ctx, admin, f, vfs.ACLAccess); return err }},
-		{vfs.OpSetACL, "ok", func() error {
+		{"GetACL", vfs.OpGetACL, "ok", func() error { _, err := svc.GetACL(ctx, admin, f, vfs.ACLAccess); return err }},
+		{"SetACL", vfs.OpSetACL, "ok", func() error {
 			_, err := svc.SetACL(ctx, admin, vfs.Target{H: f}, entity.ACLFromMode(0o644, false))
 			return err
 		}},
-		{vfs.OpXattrs, "ok", func() error { _, err := svc.Xattrs(ctx, admin, f); return err }},
-		{vfs.OpSetXattr, "ok", func() error {
+		{"Xattrs", vfs.OpXattrs, "ok", func() error { _, err := svc.Xattrs(ctx, admin, f); return err }},
+		{"SetXattr", vfs.OpSetXattr, "ok", func() error {
 			_, err := svc.SetXattr(ctx, admin, vfs.Target{H: f}, entity.Xattr{Name: []byte("user.set"), Value: []byte("v")}, vfs.XattrEither)
 			return err
 		}},
-		{vfs.OpRemoveXattr, "ok", func() error {
+		{"RemoveXattr", vfs.OpRemoveXattr, "ok", func() error {
 			_, err := svc.RemoveXattr(ctx, admin, vfs.Target{H: f}, []byte("user.removed"))
 			return err
 		}},
-		{vfs.OpStreams, "ok", func() error { _, err := svc.Streams(ctx, admin, f); return err }},
-		{vfs.OpAccess, "ok", func() error { _, err := svc.Access(ctx, admin, f, nil, entity.ReadData); return err }},
+		{"Streams", vfs.OpStreams, "ok", func() error { _, err := svc.Streams(ctx, admin, f); return err }},
+		{"Access", vfs.OpAccess, "ok", func() error { _, err := svc.Access(ctx, admin, f, nil, entity.ReadData); return err }},
 
-		{vfs.OpOpen, "ok", func() error { _, err := svc.Open(ctx, pc, rw); return err }},
-		{vfs.OpDowngrade, "ok", func() error {
+		{"Open", vfs.OpOpen, "ok", func() error { _, err := svc.Open(ctx, pc, rw); return err }},
+		{"Downgrade", vfs.OpDowngrade, "ok", func() error {
 			_, err := svc.Downgrade(ctx, pc, downgraded, vfs.Seqs{}, entity.ReadData|entity.WriteData, 0)
 			return err
 		}},
-		{vfs.OpConfirmOpen, "ok", func() error { _, err := svc.ConfirmOpen(ctx, v40, unconfirmed, seqAt(2)); return err }},
-		{vfs.OpClose, "ok", func() error { _, err := svc.Close(ctx, pc, closed, vfs.Seqs{}); return err }},
-		{vfs.OpRefuse, "ok", func() error {
+		{"ConfirmOpen", vfs.OpConfirmOpen, "ok", func() error { _, err := svc.ConfirmOpen(ctx, v40, unconfirmed, seqAt(2)); return err }},
+		{"Close", vfs.OpClose, "ok", func() error { _, err := svc.Close(ctx, pc, closed, vfs.Seqs{}); return err }},
+		{"Refuse", vfs.OpRefuse, "ok", func() error {
 			return svc.Refuse(ctx, v40, vfs.Anonymous(root), vfs.LockOwner{Client: v40.Client, Name: []byte("refused")}, seqAt(1), vfs.RefusedInvalid)
 		}},
-		{vfs.OpRead, "ok", func() error {
+		{"Read", vfs.OpRead, "ok", func() error {
 			_, err := svc.Read(ctx, admin, vfs.Anonymous(content), 0, make([]byte, 4))
 			return err
 		}},
-		{vfs.OpWrite, "ok", func() error {
+		{"Write", vfs.OpWrite, "ok", func() error {
 			_, err := svc.Write(ctx, admin, vfs.Anonymous(content), 0, []byte("w"), vfs.Unstable)
 			return err
 		}},
-		{vfs.OpCommit, "ok", func() error { _, err := svc.Commit(ctx, admin, vfs.Anonymous(content), 0, 0); return err }},
-		{vfs.OpDeallocate, "ok", func() error { _, err := svc.Deallocate(ctx, admin, vfs.Anonymous(content), 3, 1); return err }},
-		{vfs.OpSeek, "ok", func() error {
+		{"Commit", vfs.OpCommit, "ok", func() error { _, err := svc.Commit(ctx, admin, vfs.Anonymous(content), 0, 0); return err }},
+		{"Deallocate", vfs.OpDeallocate, "ok", func() error { _, err := svc.Deallocate(ctx, admin, vfs.Anonymous(content), 3, 1); return err }},
+		{"Seek", vfs.OpSeek, "ok", func() error {
 			_, _, err := svc.Seek(ctx, admin, vfs.Anonymous(content), 0, vfs.SeekData, 0)
 			return err
 		}},
-		{vfs.OpCopy, "ok", func() error { _, err := svc.Copy(ctx, admin, copied); return err }},
-		{vfs.OpClone, "ok", func() error { _, err := svc.Clone(ctx, admin, copied); return err }},
+		{"Copy", vfs.OpCopy, "ok", func() error { _, err := svc.Copy(ctx, admin, copied); return err }},
+		{"Clone", vfs.OpClone, "ok", func() error { _, err := svc.Clone(ctx, admin, copied); return err }},
 
-		{vfs.OpLock, "ok", func() error {
+		{"Lock", vfs.OpLock, "ok", func() error {
 			_, err := svc.Lock(ctx, host, vfs.Anonymous(locked), vfs.LockReq{Owner: owner("locks"), Ranges: span(2, 1, true)})
 			return err
 		}},
-		{vfs.OpCancelLock, "ok", func() error {
+		{"CancelLock", vfs.OpCancelLock, "ok", func() error {
 			_, err := svc.CancelLock(ctx, host, vfs.Anonymous(locked), owner("waits"), vfs.ByteRange{Offset: 3, Length: 1})
 			return err
 		}},
-		{vfs.OpTestLock, "ok", func() error {
+		{"TestLock", vfs.OpTestLock, "ok", func() error {
 			_, err := svc.TestLock(ctx, host, vfs.Anonymous(locked), owner("tests"), vfs.ByteRange{Offset: 3, Length: 1}, true)
 			return err
 		}},
-		{vfs.OpUnlock, "ok", func() error {
+		{"Unlock", vfs.OpUnlock, "ok", func() error {
 			_, err := svc.Unlock(ctx, host, vfs.Anonymous(locked), new(owner("unlocked")), []vfs.ByteRange{{Offset: 1, Length: 1}}, vfs.Seqs{}, nil)
 			return err
 		}},
 		// The zero grant was never offered.
-		{vfs.OpAckRecall, "error", func() error { return svc.AckRecall(ctx, pc, vfs.GrantID{}, vfs.GrantNone) }},
-		{vfs.OpWatch, "ok", func() error {
+		{"AckRecall", vfs.OpAckRecall, "error", func() error { return svc.AckRecall(ctx, pc, vfs.GrantID{}, vfs.GrantNone) }},
+		{"Watch", vfs.OpWatch, "ok", func() error {
 			_, err := svc.Watch(ctx, pc, vfs.WatchSpec{Dir: root, Filter: vfs.ChangeAddEntry})
 			return err
 		}},
-		{vfs.OpUnwatch, "ok", func() error { return svc.Unwatch(ctx, pc, w) }},
+		{"Unwatch", vfs.OpUnwatch, "ok", func() error { return svc.Unwatch(ctx, pc, w) }},
 
-		{vfs.OpRoot, "ok", func() error { _, _, err := svc.Root(ctx, admin, vfs.ShareRef{Name: "data"}); return err }},
-		{vfs.OpSecInfo, "ok", func() error { _, err := svc.SecInfo(ctx, admin, root, []byte("f")); return err }},
-		{vfs.OpListShares, "ok", func() error { _, err := svc.ListShares(ctx, admin); return err }},
-		{vfs.OpStatFS, "ok", func() error { _, err := svc.StatFS(ctx, admin, root); return err }},
-		{vfs.OpQuota, "ok", func() error { _, _, err := svc.Quota(ctx, admin, root, s.fs.Admin.Principal); return err }},
-		{vfs.OpSnapshots, "ok", func() error { _, err := svc.Snapshots(ctx, admin, root); return err }},
-		{vfs.OpMoveTarget, "ok", func() error { _, err := svc.MoveTarget(ctx, admin, root); return err }},
+		{"Root", vfs.OpRoot, "ok", func() error { _, _, err := svc.Root(ctx, admin, vfs.ShareRef{Name: "data"}); return err }},
+		{"SecInfo", vfs.OpSecInfo, "ok", func() error { _, err := svc.SecInfo(ctx, admin, root, []byte("f")); return err }},
+		{"ListShares", vfs.OpListShares, "ok", func() error { _, err := svc.ListShares(ctx, admin); return err }},
+		{"StatFS", vfs.OpStatFS, "ok", func() error { _, err := svc.StatFS(ctx, admin, root); return err }},
+		{"Quota", vfs.OpQuota, "ok", func() error { _, _, err := svc.Quota(ctx, admin, root, s.fs.Admin.Principal); return err }},
+		{"Snapshots", vfs.OpSnapshots, "ok", func() error { _, err := svc.Snapshots(ctx, admin, root); return err }},
+		{"MoveTarget", vfs.OpMoveTarget, "ok", func() error { _, err := svc.MoveTarget(ctx, admin, root); return err }},
 
-		// The fixture holds no identity server, so the Principals area
-		// refuses every call.
-		{vfs.OpSignIn, "error", func() error { _, err := svc.SignIn(ctx, vfs.SignInStep{}); return err }},
-		{vfs.OpSpell, "error", func() error { _, err := svc.Spell(ctx, s.fs.Admin.Principal, vfs.SchemeUID); return err }},
-		{vfs.OpFind, "error", func() error { _, err := svc.Find(ctx, admin, vfs.Spelling{}); return err }},
+		// The fixture has no sign-in or name service (Deps.Auth,
+		// Deps.Names), so the Principals area refuses every call.
+		{"SignIn", vfs.OpSignIn, "error", func() error { _, err := svc.SignIn(ctx, vfs.SignInStep{}); return err }},
+		{"Spell", vfs.OpSpell, "error", func() error { _, err := svc.Spell(ctx, s.fs.Admin.Principal, vfs.SchemeUID); return err }},
+		{"Find", vfs.OpFind, "error", func() error { _, err := svc.Find(ctx, admin, vfs.Spelling{}); return err }},
 
-		{vfs.OpLease, "ok", func() error { _, err := svc.Lease(ctx); return err }},
+		{"Lease", vfs.OpLease, "ok", func() error { _, err := svc.Lease(ctx); return err }},
 	}
 
 	it := reflect.TypeFor[vfs.Service]()
 	rowFor := map[string]bool{}
 	for _, r := range rows {
-		if _, ok := it.MethodByName(r.op.String()); !ok || rowFor[r.op.String()] {
-			t.Errorf("the row for %s names no Service method, or one another row names", r.op)
+		if _, ok := it.MethodByName(r.method); !ok || rowFor[r.method] {
+			t.Errorf("the row for %s names no Service method, or one another row names", r.method)
 		}
-		rowFor[r.op.String()] = true
+		rowFor[r.method] = true
+		if r.op.String() != r.method {
+			t.Errorf("the row calling %s expects it timed as %s", r.method, r.op)
+		}
 	}
 	for i := range it.NumMethod() {
 		if m := it.Method(i).Name; !rowFor[m] {

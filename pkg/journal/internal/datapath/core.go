@@ -1243,13 +1243,13 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 
 	// The workers register their stops as they start, in the order their
 	// pieces were built: the retirer, then the reclaim worker, then the idle
-	// sealer, then the read-ahead worker, then the pool, then the durability
-	// layer, then the unread re-read worker. Close stops them in the reverse
-	// of this order — the re-read worker first, so no re-read reads a segment
-	// once the parts under it stop, then the durability
-	// layer, whose Stop wakes every durability waiter, then the pool,
-	// then the read-ahead worker, then the idle sealer, then the reclaim
-	// worker, then the retirer — so the pool is stopped
+	// sealer, then the read-ahead worker, then the writeback workers, then the
+	// pool, then the durability layer, then the unread re-read worker.
+	// Close stops them in the reverse of this order — the re-read worker first,
+	// so no re-read reads a segment once the parts under it stop, then the
+	// durability layer, whose Stop wakes every durability waiter, then the pool,
+	// then the writeback workers, then the read-ahead worker, then the idle
+	// sealer, then the reclaim worker, then the retirer — so the pool is stopped
 	// before the retirer, the order the segment package's group close
 	// documents for the same parts it owns: the wake the retirer's queue drop
 	// sends must reach a pool that makes nothing, and a retirement still in
@@ -1312,6 +1312,11 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	hinter := segment.NewHinter(c.streams, segment.ReadAheadWindow, deps.Log)
 	hinter.Start()
 	c.addStop(hinter.Stop)
+	// The writeback workers' stop runs before the cache's Shutdown for the
+	// same reason. It can wait for as long as the platform holds a hint.
+	writeback := segment.NewWriteback(c.streams, segment.WritebackStep, deps.Log)
+	writeback.Start()
+	c.addStop(writeback.Stop)
 	c.pool.Start()
 	c.addStop(c.pool.Stop)
 	d.Start(c.streams)

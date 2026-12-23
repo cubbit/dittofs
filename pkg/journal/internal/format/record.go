@@ -584,8 +584,10 @@ func VerifyPayloadTable(table []byte, identity core.JournalID, h RecordHeader) e
 }
 
 // VerifyPayloadPiece checks one piece's body bytes against its entry in a
-// verified checksum table. A mismatch is damage.
-func VerifyPayloadPiece(identity core.JournalID, h RecordHeader, table []byte, piece int, body []byte) error {
+// verified checksum table. The body may come in parts, in order: a write's
+// first piece starts with its modification time, which a reader may keep apart
+// from the payload. A mismatch is damage.
+func VerifyPayloadPiece(identity core.JournalID, h RecordHeader, table []byte, piece int, body ...[]byte) error {
 	if h.Layout != LayoutPieceChecksums || h.PieceCount() <= 1 {
 		return fmt.Errorf("%w: a %s record of %d pieces has no checksum table", ErrDamaged, h.Kind, h.PieceCount())
 	}
@@ -596,10 +598,14 @@ func VerifyPayloadPiece(identity core.JournalID, h RecordHeader, table []byte, p
 		return fmt.Errorf("%w: piece %d outside 0-%d", ErrDamaged, piece, h.PieceCount())
 	}
 	start, end := h.PieceBounds(piece)
-	if int64(len(body)) != end-start {
-		return fmt.Errorf("%w: piece %d body of %d bytes, want %d", ErrDamaged, piece, len(body), end-start)
+	size, got := 0, pieceSeed(identitySeed(identity), piece)
+	for _, part := range body {
+		size += len(part)
+		got = crc32cSeeded(got, part)
 	}
-	got := pieceSeededCRC(identitySeed(identity), piece, body)
+	if int64(size) != end-start {
+		return fmt.Errorf("%w: piece %d body of %d bytes, want %d", ErrDamaged, piece, size, end-start)
+	}
 	off := PieceChecksumSize * piece
 	if want := binary.LittleEndian.Uint32(table[off : off+PieceChecksumSize]); got != want {
 		return fmt.Errorf("%w: payload piece %d checksum 0x%08x, want 0x%08x", ErrDamaged, piece, got, want)

@@ -81,20 +81,21 @@ const (
 	RevokedByAdmin                          // an administrator revoked the client
 	RevokedGrant                            // one caching grant whose recall missed its deadline
 	RevokedShardState                       // a shard's open state was lost: Shard names it
-	RevokedShare                            // a share was removed, or moved away to Addr: Share names it
+	RevokedShare                            // a share was removed, or moved away: Share names it, Moved tells which
 )
 
 // Revocation names state ended without the client asking: Grant for
-// RevokedGrant; Shard for RevokedShardState; Share, and Addr for a move
-// naming one, for RevokedShare; every piece of the client's state for
-// RevokedByAdmin. Adapter is the client record's own bytes, so the
-// adapter acts with no read: an NLM host's notice address.
+// RevokedGrant; Shard for RevokedShardState; Share for RevokedShare, with
+// Moved for a move, and Addr for a move naming one; every piece of the
+// client's state for RevokedByAdmin. Adapter is the client record's own
+// bytes, so the adapter acts with no read: an NLM host's notice address.
 type Revocation struct {
 	Client  entity.ClientID
 	Grant   GrantID
 	Shard   entity.ShardID
 	Share   entity.ShareID
-	Addr    netip.Addr
+	Moved   bool       // RevokedShare: the share moved away; false: it was removed
+	Addr    netip.Addr // RevokedShare: the address a move names; a move naming none leaves it zero, so it never tells a move from a removal
 	Reason  RevokeReason
 	Adapter []byte
 	State   uint32 // RevokedShardState of a client whose Recovery is notice: the NSM state number the loss raised, which the host's notice carries; zero otherwise

@@ -300,11 +300,8 @@ func newRig(t testing.TB, names []string, known []uint8, edit func(*Config)) *ri
 		Chain:     r.chain,
 		ChunkID:   testChunkID,
 		Name:      testName,
-		Census: func(context.Context, remote.Name) ([]transform.Encoded, error) {
-			return nil, remote.ErrNotFound
-		},
-		MaxChunk: 64 << 10,
-		Version:  1,
+		MaxChunk:  64 << 10,
+		Version:   1,
 	}
 	if edit != nil {
 		edit(&cfg)
@@ -382,4 +379,20 @@ func (r *rig) object(t testing.TB, name remote.Name) []byte {
 // logLines is the codec's log, one line per record.
 func (r *rig) logLines() []string {
 	return slices.DeleteFunc(strings.Split(r.logs.String(), "\n"), func(s string) bool { return s == "" })
+}
+
+// censusFor is encs, a put's stored census, as a get is handed it: the
+// header's own census entries of encs, built by censusOf rather than by the
+// conversion Get makes back. It panics on a census no header holds, which no
+// put stores.
+func (s *Store) censusFor(encs []transform.Encoded) remote.Census {
+	es, err := s.censusOf(encs)
+	if err != nil {
+		panic(err)
+	}
+	var out remote.Census
+	for _, e := range es {
+		out = append(out, remote.CensusEntry{Transform: e.transform, Version: e.version, Kind: string(e.kind), ID: string(e.id), Fingerprint: e.fingerprint})
+	}
+	return out
 }

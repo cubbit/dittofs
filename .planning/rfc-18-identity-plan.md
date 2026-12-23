@@ -290,7 +290,7 @@ that needs it.
   - the offline join's "plus two" is read on the pinned controller, and the guarantee is that
     controller's: another one still accepts the handed-over password until the sets replicate;
   - an operator's `krb` link takes the directory's SID from a fresh answer only, as a rename does;
-  - O3 records the tree kept across a guest or anonymous re-authentication, RFC 22's to close; O5
+  - O3 records the tree kept across a guest or anonymous re-authentication, closed by RFC 22 §4.1; O5
     closes what #4050 now names; O9 records which `identity.directory` row is kept.
 - **A19. Leftovers from the epic breakdowns' reviews** (RFC 18 §2.6, §3.1, §3.5, §3.7, §4.1, §6.1,
   §8.1, §10 and §11; RFC 16 §2.3 and §3; RFC 7 §7.4):
@@ -1658,12 +1658,10 @@ This epic waits for an SMB adapter serving through the node (S3).
     carry none (that first gap is settled by RFC 22 §4.1 and `ServerNames`, RFC 17 §3.1, which
     RFC 22's plan's T4.2 adds in place of T7.11's read); and `lsarpc`'s
     `OpenPolicy`, `LookupSids` and `OpenPolicy3` (opnums 6, 15, 130, §5.2), which `develop` serves
-    for `smbcacls` and Windows 11.
+    for `smbcacls` and Windows 11 (settled by RFC 22 §5.2, and RFC 22's plan's T6.5 builds them).
 
-  - a tree kept across a guest or anonymous re-authentication: on a share whose `MinProof` is
-    `None` and whose guest access is off, its new opens are decided for `Anonymous`, so everyone
-    grants reach them (RFC 18 §3.6, RFC 22 §4.1's decision). Closing it means dropping such trees
-    at a guest re-authentication, an RFC 22 change (§6.1).
+  - a tree kept across a guest or anonymous re-authentication: closed by RFC 22 §4.1, which
+    refuses a re-authentication that changes the principal or the kind.
 
   Settled by the RFCs, and raised on #3911 only for its plan to confirm: the `mechListMIC` is
   `gss`'s (RFC 20 §4.4), and an anonymous session holds no key (RFC 18 §3.6, RFC 22 §4.1).
@@ -1764,7 +1762,6 @@ What the plan knowingly does not build. Each row cites the section that defers i
 | --- | --- | --- | --- |
 | The CHALLENGE's AV pairs, `MsvAvNbComputerName` among them put in through the seam E7's T7.11 builds | O3: an RFC 22 amendment. `MsvAvNbComputerName`'s value, `identity.netbios_name`, and the seam that hands `gss` it moved to E7's T7.11 on #4625, since Samba refuses a pass-through whose response names another computer. Amended by RFC 22 §4.1, which reads the names through `ServerNames` (RFC 17 §3.1), added by RFC 22's plan's T4.2 | RFC 22 plan (#3911) | its session epic |
 | `lsarpc`'s `OpenPolicy`, `LookupSids` and `OpenPolicy3` (opnums 6, 15, 130) | O3: RFC 22 §5.2 | RFC 22 plan (#3911) | its IPC$ epic |
-| Dropping a tree kept across a guest or anonymous re-authentication, whose new opens on a share with `MinProof` `None` and guest access off are decided for `Anonymous` | O3: an RFC 22 change, RFC 22 §4.1's decision keeps the trees | RFC 22 plan (#3911) | its session epic |
 | RFC 20 §4.5's adapter rows for `ErrLogonFailure` and `ErrUnknownPrincipal`, which `Spell` and `Find` also return | O3, E1: SMB's in RFC 22's table, NFS's in RFC 21's | RFC 22 plan (#3911); RFC 21 plan | each plan's error-mapping epic |
 | `AUTH_SYS` and `AUTH_NONE` (RFC 18 §3.2) | NFS is v1.1 (header, O2) | RFC 21 plan | `post-v1`: RFC 21's plan starts |
 | uid and gid mapping and the mints a claimed uid triggers (RFC 18 §4.3, §5.5); until then a `Claimed` proof answers `ErrAccess` | header, O2, §4.3's `ponytail:` | RFC 21 plan | `post-v1`: RFC 21's plan starts |

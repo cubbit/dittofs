@@ -1224,8 +1224,8 @@ func TestHeldReclaimOfMoreIsRefused(t *testing.T) {
 }
 
 // DropShare ends every piece of a share's state with no recall: a blocked
-// lock and a watch's held changes go, each holder is told RevokedShare with
-// the move's address, and a reference there is ErrBadState with no revoked
+// lock and a watch's held changes go, each holder is told RevokedShare,
+// moved and with the move's address, and a reference there is ErrBadState with no revoked
 // flag. Another share's state stays, and the share's durable records are
 // left to the store.
 func TestDropShare(t *testing.T) {
@@ -1262,13 +1262,13 @@ func TestDropShare(t *testing.T) {
 	f.sink.takeRevoked()
 
 	moved := netip.MustParseAddr("192.0.2.9")
-	if err := f.Recovery().DropShare(ctx, f.fs.Share.ID, moved); err != nil {
+	if err := f.Recovery().DropShare(ctx, f.fs.Share.ID, ShareMoved, moved); err != nil {
 		t.Fatal(err)
 	}
 	told := map[entity.ClientID]bool{}
 	for _, rv := range f.sink.takeRevoked() {
-		if rv.Reason != RevokedShare || rv.Share != f.fs.Share.ID || rv.Addr != moved {
-			t.Errorf("told %+v, want RevokedShare naming the share and the address", rv)
+		if rv.Reason != RevokedShare || rv.Share != f.fs.Share.ID || !rv.Moved || rv.Addr != moved {
+			t.Errorf("told %+v, want RevokedShare naming the share, moved, and the address", rv)
 		}
 		told[rv.Client] = true
 	}
@@ -1302,6 +1302,35 @@ func TestDropShare(t *testing.T) {
 	}
 }
 
+// A holder is told whether its share was removed or moved, and the address a
+// move names. Catches a move naming no address told as a removal.
+func TestDropShareTellsAMoveFromARemoval(t *testing.T) {
+	addr := netip.MustParseAddr("192.0.2.9")
+	for _, tc := range []struct {
+		name  string
+		why   DropReason
+		addr  netip.Addr
+		moved bool
+	}{
+		{"removed", ShareRemoved, netip.Addr{}, false},
+		{"moved with an address", ShareMoved, addr, true},
+		{"moved with no address", ShareMoved, netip.Addr{}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			a := f.caller(t, smbMachine("pc-a"))
+			f.mustOpen(t, a, in(1), OpenRequest{Access: rd})
+			if err := f.Recovery().DropShare(ctx, f.fs.Share.ID, tc.why, tc.addr); err != nil {
+				t.Fatal(err)
+			}
+			want := []Revocation{{Client: a.Client, Share: f.fs.Share.ID, Moved: tc.moved, Addr: tc.addr, Reason: RevokedShare}}
+			if got := f.sink.takeRevoked(); !reflect.DeepEqual(got, want) {
+				t.Errorf("told %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
 // DropShare in grace ends the grace with the state: a reclaim there is
 // ErrNoGrace from a client that held state only in the share, as it has
 // nothing left to reclaim, and ErrNoReclaim from one still owing a reclaim
@@ -1321,7 +1350,7 @@ func TestDropShareInGrace(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.renew(t, a, b)
-	if err := g.Recovery().DropShare(ctx, f.fs.Share.ID, netip.Addr{}); err != nil {
+	if err := g.Recovery().DropShare(ctx, f.fs.Share.ID, ShareRemoved, netip.Addr{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := g.open(a, file, OpenRequest{Access: rd, Owner: owner(a, "oo"), Reclaim: true}); !errors.Is(err, ErrNoGrace) {
@@ -1368,7 +1397,7 @@ func TestDropShareStopsAGraceEndPass(t *testing.T) {
 	done := make(chan struct{})
 	go func() { defer close(done); g.closeUnreclaimed(ctx, g.sink) }()
 	<-entered
-	if err := g.Recovery().DropShare(ctx, f.fs.Share.ID, netip.Addr{}); err != nil {
+	if err := g.Recovery().DropShare(ctx, f.fs.Share.ID, ShareRemoved, netip.Addr{}); err != nil {
 		t.Fatal(err)
 	}
 	close(release)
@@ -1427,7 +1456,7 @@ func TestDropShareRefusesARacingLock(t *testing.T) {
 	}()
 	rnd.wait(t) // admitted, minting its lock state
 	dropped := make(chan error)
-	go func() { dropped <- f.Recovery().DropShare(ctx, f.fs.Share.ID, netip.Addr{}) }()
+	go func() { dropped <- f.Recovery().DropShare(ctx, f.fs.Share.ID, ShareRemoved, netip.Addr{}) }()
 	for !f.droppedShard(file.Shard) {
 		runtime.Gosched()
 	}
@@ -1480,7 +1509,7 @@ func TestDropShareWaitsForAServe(t *testing.T) {
 	serveErr, _ := held.Race(
 		func() error { return f.Recovery().ServeShard(ctx, fs.Share.ID, 1, instances.Add(1)) },
 		func() error {
-			go func() { dropped <- f.Recovery().DropShare(ctx, fs.Share.ID, netip.Addr{}) }()
+			go func() { dropped <- f.Recovery().DropShare(ctx, fs.Share.ID, ShareRemoved, netip.Addr{}) }()
 			select {
 			case err := <-dropped:
 				dropped <- err // it ran inside the serve

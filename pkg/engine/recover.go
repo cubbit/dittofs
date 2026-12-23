@@ -93,9 +93,13 @@ type opened struct {
 	// start step that fails after a rebuild runs it, so Start can run again.
 	undoRebuilds []func()
 
-	// unapplied are the files step 3 skipped for an unread record, held out
-	// of service once the table is published.
+	// unapplied are the files step 3 skipped for an unread or undecodable
+	// record, held out of service once the table is published.
 	unapplied []unappliedFile
+
+	// cloneFiles are the source and destination files of the clones steps 3
+	// and 4 rebuilt.
+	cloneFiles []unappliedKey
 }
 
 // openJournal is start step 1 for the one device (RFC 8 §2.5): it reads the

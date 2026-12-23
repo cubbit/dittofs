@@ -42,6 +42,9 @@ type Engine struct {
 	reads    readSeries
 	fence    *fence // the self-fence, which the store views record into
 	lost     lostLog
+	// fetches is engine_fetches_total{shape="chunks"} and fetchBytes
+	// engine_fetch_bytes_total: the encoded bytes of the chunks fetched.
+	fetches, fetchBytes atomic.Int64
 
 	// mu is the lifecycle mutex: Bind takes it only to read and swap the
 	// share table and the fields below, never across I/O, and no content call
@@ -151,8 +154,8 @@ type Engine struct {
 		latest map[entity.ShareID]Share
 	}
 
-	// unapplied is the files whose step 3 a start skipped for an unread
-	// record, held out of reads until a retry applies them.
+	// unapplied is the files whose step 3 a start skipped for an unread or
+	// undecodable record, held out of reads until a retry applies them.
 	unapplied unappliedSet
 
 	// cloneRemoval, a test's stand-in for the clone's rebuild, is called by
@@ -411,6 +414,10 @@ func (e *Engine) startOver(ctx context.Context, shares []Share, u *undo) (opened
 		return fail(err)
 	}
 
+	if err := o.heldByClone(); err != nil {
+		return fail(err)
+	}
+
 	if err := e.strandUnclaimed(&o); err != nil {
 		return fail(err)
 	}
@@ -510,6 +517,8 @@ func (e *Engine) Stats() Stats {
 		}
 	}
 
+	e.unapplied.conditions(&s, table)
+
 	if c, ok := e.fence.condition(); ok {
 		s.Node.Conditions = append(s.Node.Conditions, c)
 	}
@@ -565,11 +574,22 @@ func (e *Engine) counters(s *Stats, table bindings) {
 	s.GroupCommitSplits = e.splits.Load()
 	s.Reads = map[string]int64{}
 	for c, name := range readClassNames {
-		if name != "" {
-			s.Reads[name] = e.reads.byClass[c].Load()
+		n := e.reads.byClass[c].Load()
+		// decision: the remote class is reported from the first read served
+		// from the remote, and the fetch series below from the first fetch.
+		// Only a share with a flow fetches, so a node that never fetches
+		// exports neither. Report them at 0 from a flow's attach once a
+		// dashboard needs the series before the first fetch.
+		if name == "" || readClass(c) == classRemote && n == 0 {
+			continue
 		}
+		s.Reads[name] = n
 	}
 	s.ReadSeconds = Series{Count: e.reads.count.Load(), Total: time.Duration(e.reads.total.Load())}
+	if n := e.fetches.Load(); n > 0 {
+		s.Fetches = map[string]int64{fetchShapeChunks: n}
+		s.FetchBytes = e.fetchBytes.Load()
+	}
 	s.FileStateLockWaits = Series{Count: e.files.waits.count.Load(), Total: time.Duration(e.files.waits.total.Load())}
 	s.RemovalRuns = map[string]int64{}
 	seen := map[*groupCommit]bool{}

@@ -771,7 +771,7 @@ func TestTheFixturesHoldTellsADroppedShareFromNoOpen(t *testing.T) {
 	if _, err := fixture.Hold(t.Context(), none); !errors.Is(err, entity.ErrStale) {
 		t.Errorf("a Hold naming no open of the source: %v, want ErrStale", err)
 	}
-	if err := tb.Recovery().DropShare(t.Context(), u.share.ID, netip.Addr{}); err != nil {
+	if err := tb.Recovery().DropShare(t.Context(), u.share.ID, openstate.ShareRemoved, netip.Addr{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := fixture.Hold(t.Context(), held); err == nil || errors.Is(err, entity.ErrStale) {

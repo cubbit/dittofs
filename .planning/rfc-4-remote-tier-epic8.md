@@ -326,7 +326,8 @@ A suggestion only: one pull request per subtask works as well, T8.1 first.
    settles.
 3. **Serialised re-admission is answered by the RFC 3 plan's epic 5, D3.** D6's amendment to RFC 3
    §2.8 runs a store's own re-admission probe in the one slot of its `ProbeKey` and direction.
-   Epic 5's D3 runs the shared probe first and own probes only while the group's last shared
-   result passed, so stores the failure window tripped queue at about 2·*K* round trips for *K* of
-   them, and own probes do not run while the shared probe fails; its `ponytail:` names the
-   ceiling.
+   Epic 5's D3 runs the shared probe first and pauses own probes only while a check confirms
+   the shared probe's failure, so stores the failure window tripped queue at about 2·*K* round
+   trips for *K* of them, and own probes do not run during a confirmed outage unless its probes
+   answer only throttled for the failure window; its `ponytail:`
+   names the ceilings.

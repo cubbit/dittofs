@@ -5,7 +5,6 @@ package codec
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -16,7 +15,6 @@ import (
 	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/remote/s3"
 	"github.com/cubbit/dittofs/pkg/remote/s3/s3fault"
-	"github.com/cubbit/dittofs/pkg/transform"
 	"github.com/cubbit/dittofs/pkg/transform/keystest"
 )
 
@@ -93,7 +91,6 @@ func openS3(t testing.TB, maxBlock int64) (remote.Store, *s3fault.Transport, s3f
 func TestRangedGetOfAFlippedBodyOverS3(t *testing.T) {
 	st, tr, _ := openS3(t, 256<<10)
 
-	recs := &records{m: map[remote.Name][]transform.Encoded{}, missing: fmt.Errorf("no block record: %w", remote.ErrNotFound)}
 	ch := newChain(t, keystest.NewMemory())
 	rec := &series{}
 	s, err := New(st, Config{
@@ -101,7 +98,6 @@ func TestRangedGetOfAFlippedBodyOverS3(t *testing.T) {
 		Chain:     ch,
 		ChunkID:   testChunkID,
 		Name:      testName,
-		Census:    recs.lookup,
 		MaxChunk:  64 << 10,
 		Version:   1,
 	}, Deps{Logger: slog.New(slog.DiscardHandler), Recorder: rec, CPU: tokens{&trace{}}})
@@ -121,11 +117,10 @@ func TestRangedGetOfAFlippedBodyOverS3(t *testing.T) {
 		t.Fatalf("Attempt: %v", err)
 	}
 	ranges, census := p.Stored()
-	recs.m[name] = census
 	want := ranges[2:3]
 
 	tr.Inject(s3fault.Rule{Op: "GetObject", Times: 1}, s3fault.FlipByte(want[0].Range.Len-1))
-	r := collect(s.Get(t.Context(), name, want, remote.Meter{}))
+	r := collect(s.Get(t.Context(), name, want, s.censusFor(census), remote.Meter{}))
 	if len(r.chunks) != 0 || len(r.errs) != 1 || !errors.Is(r.errs[0], remote.ErrCorrupt) {
 		t.Errorf("a ranged get of body 2, its last byte flipped, yielded %d chunks and %v, want no chunk and one ErrCorrupt", len(r.chunks), r.errs)
 	}
@@ -133,7 +128,7 @@ func TestRangedGetOfAFlippedBodyOverS3(t *testing.T) {
 		t.Errorf("verification failures %q, want one hash", f)
 	}
 
-	r = collect(s.Get(t.Context(), name, want, remote.Meter{}))
+	r = collect(s.Get(t.Context(), name, want, s.censusFor(census), remote.Meter{}))
 	if len(r.errs) != 0 || len(r.chunks) != 1 {
 		t.Fatalf("the same ranged get unflipped yielded %d chunks and %v, want chunk 2 alone", len(r.chunks), r.errs)
 	}

@@ -783,6 +783,21 @@ it is a stream. Where identity shows, it follows the file it belongs to:
 How a stream is named on a wire, and which protocols reach streams at all, is
 the adapters' ([RFC 21 §11.3](rfc-21-nfs.md#11.3%20Namespace), [RFC 22 §16.3](rfc-22-smb.md#16.3%20Namespace)).
 
+**A change by folded name.** `ChangeXattrs` applies a list of attributes in
+order, in one transaction, all or none, drawing one `Version`. Names match
+folded unit for unit by the first upcase table
+[RFC 16 §4.6](rfc-16-metadata-store.md#4.6%20Store%20format) names, on every share, and a name that
+is not UTF-8 matches only its own bytes. An entry with a value replaces the
+value of the first stored name in byte order that matches, keeping its
+spelling, and stores the name as given when none matches. The attributes a
+create sets are applied to the new file by the same rule. An entry with an
+empty value removes every stored name that matches, and succeeds when none
+does. The count and value bounds apply to the result; a create and a
+`ChangeXattrs` list also bound the sum of the values they carry, a repeated
+name counting each time. `SetXattr`, `RemoveXattr`
+and `Xattrs` compare bytes, so a protocol whose names are exact sees every
+spelling.
+
 ### 2.8 A share is one filesystem
 
 **Its root is a File.** A share's root is a `File` of type `Directory` with no
@@ -2555,6 +2570,10 @@ does.
 type Namespace interface {
 	// Names (§3). Lookup and the listings never enumerate more than they return.
 	Lookup(ctx context.Context, id Identity, dir Handle, name []byte) (Handle, File, error)
+	// LookupEntry answers the one entry EntriesPlus would yield for name, compared
+	// as Lookup compares it (§3.3), under its stored spelling; ErrNotFound. It is
+	// authorised as Entries is, not as Lookup is.
+	LookupEntry(ctx context.Context, id Identity, dir Handle, name []byte) (EntryFile, error)
 	Entries(ctx context.Context, id Identity, dir Handle, after Cursor) iter.Seq2[Entry, error]
 	EntriesPlus(ctx context.Context, id Identity, dir Handle, after Cursor) iter.Seq2[EntryFile, error] // §3.4
 	// Every mutating call takes v, the versions the filesystem service drew,
@@ -2565,7 +2584,7 @@ type Namespace interface {
 	// File's, from the journal of the primary that will serve it (§9.4).
 	// A call whose stored Version is at or above the one drawn for it is
 	// refused with ErrVersionBehind, and the service re-draws (§9.4).
-	Create(ctx context.Context, id Identity, v Versions, dir Handle, name []byte, file FileID, a Attrs, umask uint32, acl *ACLSet) (Handle, File, error) // guards dir (§3.6); a new File takes file, which the caller drew with NewFileID before its locks (RFC 17 §5.10); ErrExist if a File already has it; umask and acl, when set, applied in the create's transaction as §2.6 says
+	Create(ctx context.Context, id Identity, v Versions, dir Handle, name []byte, file FileID, a Attrs, umask uint32, acl *ACLSet, xattrs []Xattr) (Handle, File, error) // guards dir (§3.6); a new File takes file, which the caller drew with NewFileID before its locks (RFC 17 §5.10); ErrExist if a File already has it; umask, acl and xattrs, when set, applied in the create's transaction as §2.6 and §2.7 say
 	Link(ctx context.Context, id Identity, v Versions, dir Handle, name []byte, target Handle) error // refuses a target with Nlink zero (§4.5)
 	// Unlink and Rename report a file whose last entry they removed; its
 	// pending release is already written (§4.3), and the filesystem service
@@ -2609,7 +2628,7 @@ type Files interface {
 	// MoveAccess stores the access times of reads already judged, many files in
 	// a transaction; it only moves a time later, and skips a file gone (§9.2).
 	MoveAccess(ctx context.Context, moves []AccessMove) error
-	// open, on SetAttrs, SetACL, SetXattr and RemoveXattr: the open the
+	// open, on SetAttrs, SetACL, SetXattr, ChangeXattrs and RemoveXattr: the open the
 	// request came through, as for Rename; nil for a request on no open.
 	SetAttrs(ctx context.Context, id Identity, v JournalVersion, h Handle, a Attrs, modeMask *uint32, acl *ACLSet, open *OpenGrant) (File, error) // v: as for Namespace's mutating calls; modeMask, when set: a's Mode applies only to the bits it names, a zero mask to none; acl, when set: applied with a in one transaction (§2.6)
 	// SetProject makes the empty directory h a new project's root (§2.8):
@@ -2622,6 +2641,7 @@ type Files interface {
 	Xattrs(ctx context.Context, id Identity, h Handle) iter.Seq2[Xattr, error]
 	SetXattr(ctx context.Context, id Identity, v JournalVersion, h Handle, x Xattr, open *OpenGrant) error
 	RemoveXattr(ctx context.Context, id Identity, v JournalVersion, h Handle, name []byte, open *OpenGrant) error
+	ChangeXattrs(ctx context.Context, id Identity, v JournalVersion, h Handle, xs []Xattr, open *OpenGrant) error // names matched without case (§2.7)
 	Streams(ctx context.Context, id Identity, h Handle) iter.Seq2[File, error] // §2.7
 	// via is the directory h was resolved through, or zero; it lets delete and
 	// read attributes be granted from the parent (§7.7).
@@ -2730,7 +2750,7 @@ here. Each adapter maps every row through its one error table
 | `ErrNotDir`, `ErrIsDir` | a directory operation on a non-directory, or the reverse; a rename pairing a directory with a non-directory ([§5.4](#5.4%20Rename%20over%20an%20existing%20entry)) |
 | `ErrAccess` | the share grant, the mode or the ACL refuses the caller ([§7](#7.%20Permissions)); the read-only marker refuses a write or a delete ([§7.9](#7.9%20The%20read-only%20marker%20refuses%20writes%20and%20deletes)), with its cause `ReadOnly` on a delete |
 | `ErrPerm` | refused whatever the caller's access: the flags of [§7.8](#7.8%20Immutable%20and%20append-only%20flags%20are%20enforced%20at%20the%20chokepoint); an owner, group, mode-bit or marker change only the owner or a privileged caller may make ([§7.4](#7.4%20The%20identity%20arrives%20resolved)); `SetProject` by an unprivileged caller |
-| `ErrInvalid` | a name [§3.2](#3.2%20A%20name%20is%20bytes%2C%20and%20it%20is%20validated%20at%20the%20boundary) or the share's name rule ([§3.8](#3.8%20Names%20every%20protocol%20of%20a%20share%20can%20use)) refuses; a rename of a directory into its own descendant ([§5.2](#5.2%20The%20loop%20check%20is%20inside%20the%20transaction)); an entry naming a well-known principal with no row in [RFC 18 §2.1](rfc-18-identity.md#2.1%20Kinds%20and%20well-known%20principals)'s table ([RFC 19 §2.8](rfc-19-authorization.md#2.8%20What%20a%20stored%20ACL%20may%20hold)); a set naming `ACLAuditIfHeld` ([§2.6](#2.6%20ACL%2C%20and%20how%20it%20agrees%20with%20the%20mode)); `SetProject` on a non-directory or inside another project; an xattr's name that is empty or holds a NUL, or its value past the share's bound ([§2.7](#2.7%20Extended%20attributes%20and%20named%20streams)), the value as `ErrXattrTooBig`, which the filesystem service surfaces as its `ErrInvalid` with cause `TooBig` |
+| `ErrInvalid` | a name [§3.2](#3.2%20A%20name%20is%20bytes%2C%20and%20it%20is%20validated%20at%20the%20boundary) or the share's name rule ([§3.8](#3.8%20Names%20every%20protocol%20of%20a%20share%20can%20use)) refuses; a rename of a directory into its own descendant ([§5.2](#5.2%20The%20loop%20check%20is%20inside%20the%20transaction)); an entry naming a well-known principal with no row in [RFC 18 §2.1](rfc-18-identity.md#2.1%20Kinds%20and%20well-known%20principals)'s table ([RFC 19 §2.8](rfc-19-authorization.md#2.8%20What%20a%20stored%20ACL%20may%20hold)); a set naming `ACLAuditIfHeld` ([§2.6](#2.6%20ACL%2C%20and%20how%20it%20agrees%20with%20the%20mode)); `SetProject` on a non-directory or inside another project; an xattr's name that is empty or holds a NUL, or its value, or one list's values together, past the share's bound ([§2.7](#2.7%20Extended%20attributes%20and%20named%20streams)), the value as `ErrXattrTooBig`, which the filesystem service surfaces as its `ErrInvalid` with cause `TooBig` |
 | `ErrNameTooLong` | a name past the share's `MaxNameBytes` ([§3.2](#3.2%20A%20name%20is%20bytes%2C%20and%20it%20is%20validated%20at%20the%20boundary)); an xattr's name past the store's bound for one ([§2.7](#2.7%20Extended%20attributes%20and%20named%20streams)) |
 | `ErrNoSpace` | a set of an xattr the file does not hold, on a file holding as many as the share's bound allows ([§2.7](#2.7%20Extended%20attributes%20and%20named%20streams)); a replaced value is no new xattr |
 | `ErrStale` | a handle whose file was released ([§6.3](#6.3%20Staleness%20is%20reported%2C%20never%20guessed)); an open or link by handle of a file being released ([§4.5](#4.5%20A%20release%20re-checks%20its%20holders%20inside%20its%20own%20transaction)) |

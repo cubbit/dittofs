@@ -22,6 +22,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
@@ -323,6 +324,13 @@ func (r *rig) newFile(t *testing.T, name string) (entity.Handle, entity.FileID) 
 // found the file at that size would.
 func (r *rig) commitSize(t *testing.T, sh entity.ShareID, f entity.FileID, size int64) {
 	t.Helper()
+	r.commitAt(t, sh, f, entity.Extent{Length: size})
+}
+
+// commitAt commits existence of a write of e for file f of share sh at
+// version 1, below every version the journal draws.
+func (r *rig) commitAt(t *testing.T, sh entity.ShareID, f entity.FileID, e entity.Extent) {
+	t.Helper()
 
 	pending := []metadata.PendingExistence{
 		{
@@ -332,7 +340,7 @@ func (r *rig) commitSize(t *testing.T, sh entity.ShareID, f entity.FileID, size 
 				{
 					Version: entity.VersionOf(1),
 					Kind:    metadata.OpWrite,
-					Extent:  entity.Extent{Length: size},
+					Extent:  e,
 					Mtime:   committed,
 					Ctime:   committed,
 				},
@@ -342,7 +350,7 @@ func (r *rig) commitSize(t *testing.T, sh entity.ShareID, f entity.FileID, size 
 
 	failed, err := r.fs.Store.Existence().Commit(t.Context(), pending, nil)
 	if err != nil || failed[f] != nil {
-		t.Fatalf("commit size %d: %v, %v", size, err, failed[f])
+		t.Fatalf("commit %v: %v, %v", e, err, failed[f])
 	}
 }
 
@@ -1070,6 +1078,266 @@ func TestAFailedReplayCommitFailsStartAndSettlesNothing(t *testing.T) {
 	if got := r.file(t, h); got.Size != 4096 {
 		t.Errorf("size %d, want 4096", got.Size)
 	}
+}
+
+// corrupt stores a record of file f of share one at offset 0 under sub that
+// does not decode, and answers its repair, which puts back the record it
+// replaced, or deletes it if there was none. The repair runs once: a later
+// call leaves the record the engine has written since.
+func (r *rig) corrupt(t *testing.T, f entity.FileID, sub byte) (repair func()) {
+	t.Helper()
+	key := keys.Uint64(append(keys.ID(keys.ID([]byte{keys.KindF}, r.one.ID[:]), f[:]), sub), 0)
+	var old []byte
+	if err := r.db.Update(t.Context(), func(tx kv.Txn) error {
+		v, err := tx.Get(key)
+		if err != nil && !errors.Is(err, kv.ErrNotFound) {
+			return err
+		}
+		old = bytes.Clone(v)
+		return tx.Set(key, []byte{0xff})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	repair = sync.OnceFunc(func() {
+		if err := r.db.Update(context.Background(), func(tx kv.Txn) error {
+			if old == nil {
+				return tx.Delete(key)
+			}
+			return tx.Set(key, old)
+		}); err != nil {
+			t.Error(err)
+		}
+	})
+	// The store's check at the test's end decodes the records, so the record
+	// never outlives the test.
+	t.Cleanup(repair)
+	return repair
+}
+
+// A file whose backlog holds a clone marker, with a write below it to replay
+// and an overwrite record that does not decode, fails Start naming the file:
+// held, its clone would not be rebuilt and the clone's source would be served
+// unprotected. Holding it starts the engine here.
+func TestStartFailsOnACloneDestinationWhoseRecordDoesNotDecode(t *testing.T) {
+	r := newRig(t)
+	_, f := r.newFile(t, "dst")
+	r.write(t, f, 0, 4096, writeMtime)
+	if _, err := r.jh.CloneTarget(t.Context(), journal.NewFileID(f), journal.CloneSpec{DstOff: 4096, Len: 4096}); err != nil {
+		t.Fatal(err)
+	}
+	r.corrupt(t, f, keys.FOv)
+	r.atRestart()
+
+	err := r.start(t)
+	if !errors.Is(err, engine.ErrUndecodableClone) || !merrs.FileRecordUndecodable(err) || !strings.Contains(err.Error(), f.String()) {
+		t.Fatalf("Start = %v, want ErrUndecodableClone over the undecodable record, naming file %v", err, f)
+	}
+}
+
+// A file with a write to replay and an overwrite record that does not decode,
+// the source of a clone the start rebuilds from its marker, fails Start
+// naming the file: held, the rebuild would read the source from existence
+// that lacks its backlog. Holding it starts the engine here.
+func TestStartFailsOnACloneSourceWhoseRecordDoesNotDecode(t *testing.T) {
+	m := newMarkerCrash(t, 0)
+	m.corrupt(t, m.src, keys.FOv)
+	m.atRestart()
+
+	err := m.start(t)
+	// The destination's own records decode, so the failure is the held
+	// source's, as a file of a rebuilt clone, carrying the store's refusal.
+	if !heldByRebuiltClone(err, m.src) {
+		t.Fatalf("Start = %v, want ErrUndecodableClone for the held source file %v of a rebuilt clone, wrapping the store's %q", err, m.src, undecodableMessage)
+	}
+}
+
+// A clone destination with a write to replay and a hole record that does not
+// decode, whose clone the start rebuilds from its removal, fails Start naming
+// the file: held, the rebuilt clone would commit into existence that lacks
+// its backlog. Holding it starts the engine here.
+func TestStartFailsOnARebuiltCloneDestinationWhoseRecordDoesNotDecode(t *testing.T) {
+	m := newRemovalCrash(t, true)
+	if _, err := m.handle(t, m.one.Tag).WriteAt(t.Context(), journal.NewFileID(m.dst), 0, fill(4096, 'w'), writeMtime.UnixNano()); err != nil {
+		t.Fatal(err)
+	}
+	m.corrupt(t, m.dst, keys.FH)
+
+	err := m.start(t)
+	if !heldByRebuiltClone(err, m.dst) {
+		t.Fatalf("Start = %v, want ErrUndecodableClone for the held destination file %v of a rebuilt clone, wrapping the store's %q", err, m.dst, undecodableMessage)
+	}
+}
+
+// undecodableMessage is the store's refusal of the record corrupt stores.
+const undecodableMessage = "codec: unknown version 255"
+
+// heldByRebuiltClone reports whether err is the start's failure for held file
+// f as a file of a clone the start rebuilt, wrapping the store's refusal.
+func heldByRebuiltClone(err error, f entity.FileID) bool {
+	return errors.Is(err, engine.ErrUndecodableClone) && merrs.FileRecordUndecodable(err) &&
+		strings.Contains(err.Error(), "file "+f.String()+" of share") &&
+		strings.Contains(err.Error(), "a file of a rebuilt clone: ") &&
+		strings.HasSuffix(err.Error(), undecodableMessage)
+}
+
+// heldLogged reports whether file_replay_held logged a line with message msg
+// naming file f.
+func (r *rig) heldLogged(msg string, f entity.FileID) bool {
+	return slices.ContainsFunc(r.logs.records(), func(rec slog.Record) bool {
+		return rec.Message == msg && replayAttr(rec, "file") == f
+	})
+}
+
+// retryFailedMessage is what the retry of a held file logs when its step 3
+// fails.
+const retryFailedMessage = "step 3 of a file the start skipped failed, retried later"
+
+// A file with a write to replay whose hole or overwrite record does not
+// decode fails each commit of its existence, which wedges that file alone.
+// Start goes on: the file is held, its reads refused ErrIO, while the sound
+// file beside it is committed and serves. Once the record is repaired, the
+// retry applies the held file's write. Failing Start on the refusal fails
+// here.
+func TestStartHoldsAFileWhoseRecordDoesNotDecode(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		record byte
+	}{
+		{"hole", keys.FH},
+		{"overwrite", keys.FOv},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			_, bad := r.newFile(t, "bad")
+			sh, sound := r.newFile(t, "sound")
+			// The committed write at 4096 leaves a hole at 0, so the file has
+			// a hole record there that the replay of the write at 0 reads.
+			r.commitAt(t, r.one.ID, bad, entity.Extent{Offset: 4096, Length: 4096})
+			vBad := r.write(t, bad, 0, 4096, writeMtime)
+			vSound := r.write(t, sound, 0, 4096, writeMtime)
+
+			repair := r.corrupt(t, bad, tc.record)
+
+			r.begin(t)
+
+			if got := r.file(t, sh); got.Size != 4096 {
+				t.Errorf("size of the sound file %d, want 4096", got.Size)
+			}
+			if a := r.applied(t, sound); a != jver(vSound) {
+				t.Errorf("applied of the sound file = %v, want %v", a, jver(vSound))
+			}
+			dst := make([]byte, 4096)
+			if _, err := r.e.Read(t.Context(), r.one.ID, sound, 0, dst); err != nil {
+				t.Errorf("read of the sound file: %v", err)
+			} else if !bytes.Equal(dst, fill(4096, 'a')) {
+				t.Errorf("read of the sound file: content differs from what was written")
+			}
+			if n, err := r.e.Read(t.Context(), r.one.ID, bad, 0, dst); !errors.Is(err, vfserr.ErrIO) || n != 0 {
+				t.Errorf("read of the held file: got n=%d err=%v, want 0 bytes and ErrIO", n, err)
+			}
+			if a := r.applied(t, bad); a == jver(vBad) {
+				t.Errorf("applied of the held file = %v, want below %v", a, jver(vBad))
+			}
+			if c, ok := shareCondition(r.e.Stats(), r.one.ID, "file_replay_held", bad); !ok ||
+				c.Subject != (engine.Subject{Scope: engine.ScopeShare, ID: r.one.ID.String()}) ||
+				!merrs.FileRecordUndecodable(c.Cause) || !strings.Contains(c.Detail, "does not decode") {
+				t.Errorf("file_replay_held for the held file = %+v (found %t), want one on share %v caused by, and saying, the undecodable record", c, ok, r.one.ID)
+			} else if !c.Since.Equal(restartAt) {
+				t.Errorf("file_replay_held Since = %v, want the start's %v", c.Since, restartAt)
+			}
+			if c, ok := shareCondition(r.e.Stats(), r.one.ID, "file_replay_held", sound); ok {
+				t.Errorf("file_replay_held for the sound file = %+v, want none", c)
+			}
+			if !r.heldLogged("file_replay_held", bad) {
+				t.Errorf("no file_replay_held raise line naming the held file %v", bad)
+			}
+
+			eventually(t, "the retry of the held file fails while its record is corrupt", func() bool {
+				if slices.ContainsFunc(r.logs.records(), func(rec slog.Record) bool {
+					err, _ := replayAttr(rec, "err").(error)
+					return rec.Message == retryFailedMessage && replayAttr(rec, "file") == bad && merrs.FileRecordUndecodable(err)
+				}) {
+					return true
+				}
+				r.clock.Advance(engine.UnreadableRetry)
+				return false
+			})
+			if n, err := r.e.Read(t.Context(), r.one.ID, bad, 0, dst); !errors.Is(err, vfserr.ErrIO) || n != 0 {
+				t.Errorf("read of the held file after a failed retry: got n=%d err=%v, want 0 bytes and ErrIO", n, err)
+			}
+
+			repair()
+			// The retry takes the file out of the set just after it applies
+			// it: the read serves from then on.
+			eventually(t, "the retry serves the held file once its record is repaired", func() bool {
+				if _, err := r.e.Read(t.Context(), r.one.ID, bad, 0, dst); err == nil {
+					return true
+				}
+				r.clock.Advance(engine.UnreadableRetry)
+				return false
+			})
+			if a := r.applied(t, bad); a != jver(vBad) {
+				t.Errorf("applied of the repaired file = %v, want %v", a, jver(vBad))
+			}
+			if c, ok := shareCondition(r.e.Stats(), r.one.ID, "file_replay_held", bad); ok {
+				t.Errorf("file_replay_held once the repaired file serves = %+v, want cleared", c)
+			}
+			// The clear line is logged just after the set lets the file go.
+			eventually(t, "the file_replay_held clear line for the repaired file", func() bool {
+				return r.heldLogged("file_replay_held cleared", bad)
+			})
+		})
+	}
+}
+
+// A retry that fails for more held files than file_replay_held lists logs
+// its failure only for the files listed: one pass over every held file logs
+// no more lines than their conditions. A line for every held file fails here.
+func TestARetryLogsItsFailureOnlyForTheListedHeldFiles(t *testing.T) {
+	const held = engine.MaxHeldConditions + 2
+	r := newRig(t)
+	files := make([]entity.FileID, 0, held)
+	repairs := make([]func(), 0, held)
+	for i := range held {
+		_, f := r.newFile(t, fmt.Sprintf("f%d", i))
+		r.write(t, f, 0, 4096, writeMtime)
+		files = append(files, f)
+		repairs = append(repairs, r.corrupt(t, f, keys.FOv))
+	}
+
+	armed := r.clock.Armed(engine.UnreadableRetry)
+	r.begin(t)
+	within(t, "the retry's first wait", armed)
+	// The retry arms its next wait only once its pass has run step 3 for
+	// every held file.
+	armed = r.clock.Armed(engine.UnreadableRetry)
+	r.clock.Advance(engine.UnreadableRetry)
+	within(t, "the retry's wait after one pass", armed)
+
+	n := 0
+	for _, rec := range r.logs.records() {
+		if rec.Message == retryFailedMessage {
+			n++
+		}
+	}
+	if n != engine.MaxHeldConditions {
+		t.Errorf("%d %q lines for %d held files after one retry, want %d, one per listed file", n, retryFailedMessage, held, engine.MaxHeldConditions)
+	}
+
+	// Repaired, every file is applied and the retry ends with the test.
+	for _, repair := range repairs {
+		repair()
+	}
+	dst := make([]byte, 4096)
+	eventually(t, "the retry serves every repaired file", func() bool {
+		for _, f := range files {
+			if _, err := r.e.Read(t.Context(), r.one.ID, f, 0, dst); err != nil {
+				r.clock.Advance(engine.UnreadableRetry)
+				return false
+			}
+		}
+		return true
+	})
 }
 
 // Files are replayed one at a time: each file's changes are read, synced,

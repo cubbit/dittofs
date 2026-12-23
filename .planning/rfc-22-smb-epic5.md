@@ -8,7 +8,7 @@
 
 One man-day above the SMB plan's 15: the plan's T5.4 already names the release of the client records a stopped node left (R54), but its estimate was not raised for it.
 
-**Depends on:** epic 3 (SMB 3.1.1 core: NEGOTIATE, key derivation, signing, encryption, preauthentication hashes), epic 4 but T4.3 (`Exchanges`, the NTLM and SPNEGO mechanisms, `gss.Identity`, the `gsstest` initiators); for a sign-in with a credential, `SignIn` from the local directory (S6a); for the Kerberos rows, T4.3 and a domain directory (S6b); for the loopback rows, SMB running on `core` (S3). **Blocks:** S4 and S4b, and through them epic 6 (trees), epic 11 (byte-range locks and change notification), epic 9 (caching), epic 10 (durable handles) and part of epic 14.
+**Depends on:** epic 3 (SMB 3.1.1 core: NEGOTIATE, key derivation, signing, encryption, preauthentication hashes), epic 4 but T4.3 (`Exchanges`, the NTLM and SPNEGO mechanisms, `gss.Identity`, the `gsstest` initiators); for a sign-in with a credential, `SignIn` from the local directory (S6a); for the Kerberos rows, T4.3 and a domain directory (S6b); for the loopback rows, SMB running on `core` (S3); for T5.5's tests of a related `TREE_CONNECT`, epic 6's T6.1. **Blocks:** S4 and S4b, and through them epic 6 (trees), epic 11 (byte-range locks and change notification), epic 9 (caching), epic 10 (durable handles) and part of epic 14.
 
 ## 1. Goal
 
@@ -142,30 +142,30 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 | --- | --- | --- | --- | --- |
 | R29 | The client record of a machine is keyed by `ClientGuid` alone and holds no principal (§9, point 10); `Connect` sets `ClientIsMachine` and `Recovery` reconnect, with `Boot` zero and no adapter bytes. | MUST | RFC 22 §4.4, §16.4 | T5.4 |
 | R30 | `Connect` is sent at the first authenticated session of a client on the node, again after the node's entry was removed, at each new node epoch, or when the `Connect` a session skipped behind failed; it is never refused for the principal. | MUST | RFC 22 §4.4, Appendix G | T5.4 |
-| R31 | A session joins no client while it is null or guest; one re-authenticated as a user joins then, and one re-authenticated as null or guest stays in the record it had joined until it ends (§9, point 10). | MUST | RFC 22 §4.4 | T5.4, T5.5 |
+| R31 | A session joins no client while it is null or guest, and since a re-authentication keeps its kind (R40), a null or guest session never joins one. | MUST | RFC 22 §4.4 | T5.4, T5.5 |
 | R32 | A session counts from the step that decides or skips its `Connect`, is counted once and ends once; the per-client step is never held across a call. | invariant | RFC 14 §2.1 | T5.4 |
 | R33 | A setup that skipped its `Connect` answers only once a `Connect` has listed the node. | MUST | RFC 14 §2.1 | T5.4 |
 | R34 | After any `Connect` returns a `Gen` and the node holds no session of the client, the adapter sends `Disconnect` with `Last` and that `Gen`; a newer `Gen` returned by `Disconnect` is stored and the decision retaken. | MUST | RFC 14 §2.1, RFC 20 §3.2 | T5.4 |
 | R35 | A node holding a session of the client is listed again at each new node epoch. | MUST | RFC 14 §2.1 | T5.4 (§9, point 2) |
 | R36 | `LOGOFF` calls `Disconnect` with `Logoff`, and `Last` at the node's last session of the client; it closes only that session's opens. | MUST | RFC 22 §4.4, Appendix G | T5.4 |
-| R37 | `SignIn`, the setup's client-record calls and a `Disconnect` repeated at a newer `Gen` are the only mutating calls outside the one-call rule. | invariant | RFC 20 §4.3 | T5.3 to T5.7 |
+| R37 | `SignIn`, the setup's client-record calls and a `Disconnect` repeated at a newer `Gen` are the only mutating calls of a session setup or a `LOGOFF` outside the one-call rule. | invariant | RFC 20 §4.3 | T5.3 to T5.7 |
 | R38 | Row: two users on one `ClientGuid` share one record. | test row | RFC 22 §18 (§4.4) | T5.4; the durable reconnect with epic 10 |
 | R39 | Row: one logoff leaves the node listed, the last unlists it; a setup raced against the last logoff is listed exactly when it holds a session. | test row | RFC 14 §12 (L52) | T5.4; the opens with epic 7 |
 | R52 | A connection negotiated with an all-zero `ClientGuid` is served and none of its sessions joins a machine's record. Each session of it that authenticates, neither null nor guest, joins a record of its own, shared with no other and named by gateway node, node epoch and session ID. Its opens get no lease, oplock, durable or persistent handle, and the adapter passes no app instance for them (§9, point 10). | MUST | RFC 22 §4.4 | T5.4; the opens epics 9, 10 |
-| R53 | Row: two machines sending a zero `ClientGuid` sign in as users and each session sends `Connect` under a name of its own; a `LOGOFF` of one closes its opens alone; a guest session sends no `Connect` until it is re-authenticated as a user, with a zero or a non-zero `ClientGuid`. | test row | RFC 22 §18 (§4.4) | T5.4, T5.5; the opens with epic 7, the lease and handle half T10.5 |
+| R53 | Row: two machines sending a zero `ClientGuid` sign in as users and each session sends `Connect` under a name of its own; a `LOGOFF` of one closes its opens alone; a guest session sends no `Connect`, and re-authenticating it as a user is refused and still sends none, with a zero or a non-zero `ClientGuid`. | test row | RFC 22 §18 (§4.4) | T5.4, T5.5; the opens with epic 7, the lease and handle half T10.5 |
 | R54 | A record whose `Recovery` is reconnect, that no live node lists and that holds nothing, is released without waiting for its client, once that is safe to tell: the process that made each of its entries has ended, and every shard the record marks is served with its durable opens restored, holding none of its state. A `Connect` that lands first keeps it (§9, point 12). The check against a batch move, and an entry of an older epoch whose process is alive, are the cluster stage's. | MUST | RFC 14 §2.1 | T5.4 |
 
 ### 3.4 Re-authentication, expiry and `PreviousSessionId`
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R40 | A `SESSION_SETUP` naming an existing session without the binding flag re-authenticates it, passing the current evidence in `SignInStep`; success keeps trees, opens and keys and replaces the identity in one step, whoever it names. | MUST | RFC 22 §4.1, RFC 18 §3.8 | T5.5 |
+| R40 | A `SESSION_SETUP` naming an existing session without the binding flag re-authenticates it, passing the current evidence in `SignInStep`; it must prove the session's own principal and kind (user, guest or null). A success keeps trees, opens and keys and replaces the groups and the evidence in one step; another principal or kind is `STATUS_ACCESS_DENIED` and is a failed one (R41). | MUST | RFC 22 §4.1, RFC 18 §3.8 | T5.5 |
 | R41 | A failed re-authentication ends the session: opens close, pending notifications complete `STATUS_NOTIFY_CLEANUP`, trees are removed, one `Disconnect` with `Logoff`. | MUST | RFC 22 §4.1 | T5.5, T5.4; notifications epic 11 |
 | R42 | An expired session refuses `STATUS_NETWORK_SESSION_EXPIRED` everything but `SESSION_SETUP`, `LOGOFF`, `CLOSE`, an unlocking `LOCK` and a break acknowledgement. | MUST | RFC 22 §4.1, RFC 18 §3.8 | T5.5 |
 | R43 | A `PreviousSessionId` the node holds is torn down before the setup completes, only once `SignIn` succeeded and bound the same `PrincipalID`. | MUST | RFC 22 §4.3 | T5.7 |
 | R44 | A failed, anonymous or other-principal setup leaves the previous session untouched, and the answer is the same as without the field. | invariant | RFC 22 §4.3 | T5.7 |
 | R45 | A previous session this node does not hold is ignored. | MUST | RFC 22 §4.3 | T5.7 |
-| R46 | Row: a wrong password tears the session down; a new ticket sets a new expiry; another user's new opens are decided for that user. | test row | RFC 22 §18 (§4.1) | T5.5; opens T11.5, T16.3 |
+| R46 | Row: a wrong password tears the session down; a new ticket sets a new expiry and the tree and the open still work; another user, or anonymous, is `STATUS_ACCESS_DENIED` and tears the session down. | test row | RFC 22 §18 (§4.1) | T5.5; opens T11.5, T16.3 |
 | R47 | Row: an expired session's `READ` is refused while `CLOSE`, unlocking `LOCK`, lease acknowledgement and `LOGOFF` succeed. | test row | RFC 22 §18 (§4.1) | T5.5; the rest T11.5, T16.3 |
 | R48 | Row: `PreviousSessionId` with a wrong password, a null session, another user (untouched) and the same user (torn down). | test row | RFC 22 §18 (§4.3) | T5.7; the open files' half T10.5 |
 | R49 | No session metric carries a share, client, session, file or principal label, and no span attribute a path, a name, a SID, a principal or a client address. | MUST NOT | RFC 22 §16.7, §19, RFC 20 §10 | T5.2, T5.3 |
@@ -178,7 +178,7 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 | D2 | A session's state is immutable and republished whole on re-authentication. | A request reads one security context for its whole run, and its `Identity` is built from it each time (R57). | none found | `decision:` |
 | D3 | Each client record has one mutex around the count and the `Gen`, never held across a service call. | RFC 14 §2.1's per-client step. | none found | `decision:` |
 | D4 | Sessions in setup are capped at 64 per connection and timed out at 60 s on the host's clock. | Each holds sign-in state a client can start and never finish (RFC 22 §4.1). An adapter's timers run on the host's clock whatever `Deps.Clock` is (RFC 20 §3.4). | none found | `decision:` |
-| D5 | A successful re-authentication keeps the keys and the handles' access. | RFC 22 §4.1's decision. | MS-SMB2 3.3.5.5. | `decision:` |
+| D5 | A re-authentication renews a proof and never changes the principal or the kind. | RFC 22 §4.1's decision: an open admits only its opener. | MS-SMB2 3.3.5.5.3. | `decision:` |
 | D6 | No multichannel across nodes: a bind for a session held elsewhere is refused. | A session's keys, credits and open table live on one node (RFC 22 §4.2). | none found | `decision:` |
 
 ## 5. Target tree
@@ -270,15 +270,15 @@ Rules: 7, 8, 10.
 
 **Subtask T5.5 estimate: 1.5 man-days.**
 
-- **Track:** A. **Depends on:** T5.3, T5.4; T4.3 and S6b for the rows that need a ticket.
+- **Track:** A. **Depends on:** T5.3, T5.4; T4.3 and S6b for the rows that need a ticket; epic 6's T6.1 for the tests of a related `TREE_CONNECT`, which run there if it lands later.
 
 **Covers:** R11, R12, R13, R16, R26, R28, R31, R37, R40 to R42, R46, R47, R53.
 
-**Deliverables:** re-authentication in the handler, the teardown on failure, and `Expired` set on the `SESSION_SETUP` and `LOGOFF` rows: `core` already refuses every other request on an expired credential, releases excepted.
+**Deliverables:** re-authentication in the handler, the teardown on failure, and `Expired` set on the `SESSION_SETUP` and `LOGOFF` rows: `core` already refuses every other request on an expired credential, releases excepted. On success, the request's own `State.Session` is pointed at the new session, so the `Call` of a related member after it carries the new groups and evidence.
 
-**Acceptance criteria:** success keeps keys, trees and opens and changes the identity; a null or guest session re-authenticated as a user sends `Connect`; re-authenticating as another user or as null keeps the keys; any failure ends the session as `LOGOFF` does; past expiry only the listed commands run, and a new ticket lifts the refusal; requests in flight during a re-authentication keep the identity they started with.
+**Acceptance criteria:** success keeps keys, trees and opens and replaces the groups and the evidence; re-authenticating as another user, or changing between user, guest and null, is `STATUS_ACCESS_DENIED` and sends no `Connect`; any failure ends the session as `LOGOFF` does; past expiry only the listed commands run, and a new ticket lifts the refusal; requests in flight during a re-authentication keep the identity they started with.
 
-**Tests:** a re-authentication leg answered `STATUS_MORE_PROCESSING_REQUIRED` followed by a related `TREE_CONNECT`, on a valid session, where it runs as the identity the session holds, and on an expired one, where it is `STATUS_NETWORK_SESSION_EXPIRED` (a member refused mid re-authentication, or let through past expiry; needs epic 6's `TREE_CONNECT`, so it runs there if that lands later); a wrong password on a live session (old evidence outliving a failed proof); a table of every command that has a row by then against an expired session on the injected clock, the rest in T11.5 and T16.3 (a data command let through or a release refused); re-authentication under concurrent requests with `-race`; the nonce counter after re-authentication (a restarted counter); a guest session re-authenticated as a user, then logged off (a user's opens with no client, or a count that never ends); a user session re-authenticated as guest, then logged off (a record left listed); a re-authentication abandoned past 60 s in a `testing/synctest` bubble, the session still serving, then its later leg tearing it down (an abandoned attempt ending a working session, or a late leg accepted).
+**Tests:** a re-authentication leg answered `STATUS_MORE_PROCESSING_REQUIRED` followed by a related `TREE_CONNECT`, on a valid session, where it runs as the identity the session holds, and on an expired one, where it is `STATUS_NETWORK_SESSION_EXPIRED` (a member refused mid re-authentication, or let through past expiry; needs epic 6's `TREE_CONNECT`, so it runs there if that lands later); a wrong password on a live session (old evidence outliving a failed proof); a table of every command that has a row by then against an expired session on the injected clock, the rest in T11.5 and T16.3 (a data command let through or a release refused); re-authentication under concurrent requests with `-race`; the nonce counter after re-authentication (a restarted counter); a guest session re-authenticated as a user (a `Connect` sent for a change that must be refused); a user session re-authenticated as another user, as guest and as null (a session that changes principal, or one refused but left alive with its record listed); a re-authentication abandoned past 60 s in a `testing/synctest` bubble, the session still serving, then its later leg tearing it down (an abandoned attempt ending a working session, or a late leg accepted); a re-authentication of an expired session that succeeds, followed by a related `TREE_CONNECT`, which runs (a member judged by the expired session; needs epic 6's `TREE_CONNECT` too).
 
 Rules: 8, 9.
 
@@ -342,6 +342,7 @@ graph LR
   S6b(["S6b: domain sign-in, with T4.3"]) -.-> T53
   T53 --> T54["T5.4 client record"]
   T54 --> T55["T5.5 re-authentication"]
+  E6(["epic 6: T6.1"]) -. "related TREE_CONNECT tests" .-> T55
   T53 --> T56["T5.6 multichannel"]
   T55 --> T56
   T58 --> T56
@@ -350,7 +351,7 @@ graph LR
   S3(["S3: SMB on core"]) -.-> T58
   S6a -.-> T58
   classDef sync stroke:#555,stroke-width:2px,fill:none
-  class E3,E4,S3,S6a,S6b sync
+  class E3,E4,E6,S3,S6a,S6b sync
 ```
 
 ## 8. Suggested pull requests
@@ -375,7 +376,8 @@ A suggestion only: one pull request per subtask works as well.
 7. **Adapter record counters.** `adapter_record_decode_failures_total` comes with the client record only where it carries `Adapter` bytes. SMB's client record carries none, so T5.4 records neither it nor `adapter_record_replays_total`. `translate` brings the decode failures in epics 7, 8 and 12. `adapter_record_replays_total` counts `CREATE` and `LOCK` replays answered from the record (RFC 22 §16.7), so it comes with the replay work of epics 10 and 11.
 8. **The `mechListMIC`, the null and guest request and `ServerNames`.** RFC 22 §4.1 and RFC 18 §3.1 now state them. T5.3, T5.5 and T5.6 take them from there.
 9. **The anonymous session key.** RFC 22 §4.1 makes a null session keyless, while the NTLM exchange still derives a key from an all-zero base key that a client may use to seal. This document follows RFC 22; `smbtorture`'s anonymous encryption case shows whether that holds, in epic 16.
-10. **Bind refusals, the zero `ClientGuid` and the client record.** R29 to R31 and R50 to R54 follow RFC 22 §4.2 and §4.4 and RFC 14 §2.1 as [#8702](https://github.com/cubbit/dittofs/pull/8702) changed them.
+10. **Bind refusals, the zero `ClientGuid` and the client record.** R29, R30 and R50 to R54 follow RFC 22 §4.2 and §4.4 and RFC 14 §2.1 as [#8702](https://github.com/cubbit/dittofs/pull/8702) changed them.
 11. **Opens with no client record.** RFC 22 §4.4 has the `CREATE` of a null or guest session succeed, and such a session joins no client (R31). `pkg/openstate` on `develop` refuses an open whose client it does not know with `ErrStaleClient`. Nothing in this epic opens a file. [#8776](https://github.com/cubbit/dittofs/issues/8776) tracks it and has to close before epic 7's `CREATE`.
 12. **Listing client records.** R54 needs a store call that finds a record with no shard mark. RFC 14 §11.1 has `Get`, `ByName` and `ByShard`, and none of them lists such a record. T5.4 adds the call; §11.1 does not declare it.
 13. **The clock of the 60 s row.** Settled by RFC 20 §3.4: an adapter's timers run on the host's whatever `Deps.Clock` is, so RFC 22 §16.6's row runs in a `testing/synctest` bubble, as R16 and D4 do.
+14. **A new session's ID in its chain.** `Unwrap` takes the `SessionId` a related member inherits from the header before it (RFC 20 §4.7), and the handler makes a new session's ID after that header was read. No RFC says how the ID gets there, for a related member behind the `SESSION_SETUP` that made the session (R11, R14). It is settled before T5.3 starts.

@@ -208,19 +208,24 @@ func Credit(s syncer.Syncer, i int, f syncer.Flow, c int) time.Duration {
 }
 
 // Outcome is one ended try as the half hands it to health: its direction,
-// whether it succeeded, whether it counts toward health, and its cause.
+// when it started, whether it succeeded, whether it counts toward health, and
+// its cause.
 type Outcome struct {
 	Dir    remote.Direction
+	Start  time.Duration
 	OK     bool
 	Counts bool
 	Cause  error
 }
 
-// SetOutcomeHook makes half i hand each ended try's outcome to hook. Call it
-// before any transfer.
+// SetOutcomeHook makes half i also hand each ended try's outcome to hook,
+// after health took it. Call it before any transfer.
 func SetOutcomeHook(s syncer.Syncer, i int, hook func(Outcome)) {
-	s.(*pool).halves[i].onOutcome = func(o outcome) {
-		hook(Outcome{Dir: o.dir, OK: o.ok, Counts: o.counts, Cause: o.cause})
+	h := s.(*pool).halves[i]
+	health := h.onOutcome
+	h.onOutcome = func(o outcome) {
+		health(o)
+		hook(Outcome{Dir: o.dir, Start: o.start, OK: o.ok, Counts: o.counts, Cause: o.cause})
 	}
 }
 
@@ -273,4 +278,8 @@ const (
 	ReserveDen           = reserveDen
 	TailWindow           = tailWindow
 	TailSharePercent     = tailSharePercent
+	FailureWindow        = failureWindow
+	ProbesToTurn         = probesToTurn
+	QueueMultiple        = queueMultiple
+	ReadmitCap           = readmitCap
 )

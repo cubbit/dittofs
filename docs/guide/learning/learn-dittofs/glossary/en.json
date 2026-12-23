@@ -1096,7 +1096,7 @@
   "system-scenario": {
     "name": "system scenario",
     "short": "One of 42 shell scripts in `test/scenarios/`. Each starts a real server in a container, drives real SMB and NFS clients against it, and often injects a fault such as an S3 outage or a crash.",
-    "long": "Run as the `system` [[suite]] through `test/scenarios/setup.sh`, on the [[dedicated-host|dedicated host]] only. Each is named `<number>-<what>-<size>.sh`: the first digit is its group, from 0x smoke tests to 7x outages and crashes, and the 9x scenarios are long runs, such as one that grows a 30 GB file."
+    "long": "Run as `e2e/system`, an option of the `e2e` [[suite]], through `test/scenarios/setup.sh`, on the [[dedicated-host|dedicated host]] only. Each is named `<number>-<what>-<size>.sh`: the first digit is its group, from 0x smoke tests to 7x outages and crashes, and the 9x scenarios are long runs, such as one that grows a 30 GB file."
   },
   "floating-address": {
     "name": "floating address",

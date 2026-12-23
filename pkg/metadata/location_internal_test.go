@@ -3,6 +3,7 @@ package metadata
 import (
 	"context"
 	"errors"
+	"reflect"
 	"sync/atomic"
 	"testing"
 
@@ -107,7 +108,7 @@ func testCoveringLocationTwoBlocks(t *testing.T, open contentFixOpener) {
 		t.Fatalf("Covering(0, %d): %d spans %+v, want %d", 2*mib, len(spans), spans, len(want))
 	}
 	for i, s := range spans {
-		if s.Loc != want[i] {
+		if !reflect.DeepEqual(s.Loc, want[i]) {
 			t.Errorf("Covering(0, %d): span %d Loc = %+v, want %+v", 2*mib, i, s.Loc, want[i])
 		}
 	}
@@ -232,7 +233,7 @@ func testCoveringLocation(t *testing.T, open contentFixOpener) {
 			if s.Class != entity.Carved {
 				t.Fatalf("%s: span %d is %v, want carved", when, i, s.Class)
 			}
-			if s.Loc != want[i] {
+			if !reflect.DeepEqual(s.Loc, want[i]) {
 				t.Errorf("%s: span %d at %d Loc = %+v, want %+v", when, i, s.Offset, s.Loc, want[i])
 			}
 		}
@@ -285,13 +286,13 @@ func testCoveringLocation(t *testing.T, open contentFixOpener) {
 	other := f.file(mib)
 	cName, _ := f.commit(other, carry(chunk(3)), ref(0, mib, chunk(3), 1, 1))
 	f.deleteUnder(blockKey(f.ns, cName))
-	if s := f.spans(other, 0, mib); len(s) != 1 || s[0].Class != entity.Carved || s[0].Loc != none {
+	if s := f.spans(other, 0, mib); len(s) != 1 || s[0].Class != entity.Carved || !reflect.DeepEqual(s[0].Loc, none) {
 		t.Errorf("a chunk in a block with no record: %+v, want one carved span with no Loc", s)
 	}
 
 	// A block whose record carries its encodings names its chunks' location
-	// like any other. A decoder that refused the record's version fails in
-	// f.block, before the check.
+	// like any other, with those encodings. A decoder that refused the
+	// record's version fails in f.block, before the check.
 	encoded, eName, d := f.file(mib), f.name(), chunk(4)
 	if _, err := f.tryCommitEncoded(eName, encoded, census(), carry(d), ref(0, mib, d, 1, 1)); err != nil {
 		t.Fatal(err)
@@ -299,8 +300,8 @@ func testCoveringLocation(t *testing.T, open contentFixOpener) {
 	if eBlk, ok := f.block(eName); !ok || len(eBlk.Encodings) == 0 {
 		t.Fatalf("the encoded block's record = %+v, %v; want one carrying its encodings", eBlk, ok)
 	}
-	wantE := entity.Location{Block: eName, Position: 0, Length: mib, BlockSize: blockSize} // tryCommitEncoded's size
-	if s := f.spans(encoded, 0, mib); len(s) != 1 || s[0].Class != entity.Carved || s[0].Loc != wantE {
+	wantE := entity.Location{Block: eName, Position: 0, Length: mib, BlockSize: blockSize, Encodings: census()} // tryCommitEncoded's size
+	if s := f.spans(encoded, 0, mib); len(s) != 1 || s[0].Class != entity.Carved || !reflect.DeepEqual(s[0].Loc, wantE) {
 		t.Errorf("a chunk in an encoded block: %+v, want one carved span with Loc %+v", s, wantE)
 	}
 }
@@ -313,10 +314,10 @@ func testCoveringLocationCost(t *testing.T, open contentFixOpener) {
 	f := open(t, countingWrap(&c))
 	const (
 		nRefs    = 10_000
-		nChunks  = 64 // each ref names the next chunk, so no two adjacent refs merge
-		unit     = 64 // each ref's length
-		chunkLen = 16 << 10
-		extent   = 4 // refs the lookup reads
+		nChunks  = 8         // each ref names the next chunk, so no two adjacent refs merge; one commit of 8 new refs fits every backend's K
+		unit     = 64        // each ref's length
+		chunkLen = 128 << 10 // holds the ref of the largest Skip, nRefs/nChunks units in
+		extent   = 4         // refs the lookup reads
 		at       = nRefs / 2
 	)
 	file := f.file(nRefs*unit + mib)

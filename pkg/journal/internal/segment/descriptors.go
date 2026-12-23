@@ -487,8 +487,11 @@ func (c *Descriptors) refAfterOpen(e *descEntry, op *openCall) (Ref, error) {
 // count against a reference another acquire may have taken meanwhile, and runs
 // the last-reference tail.
 func (c *Descriptors) dropRef(e *descEntry) {
-	remaining := e.refs.Add(-1)
+	// The cache's count falls first: the release that brings e.refs to zero
+	// then finds every other release of e already counted out, so the tail it
+	// runs sees the zero total a waiting Shutdown is signalled on.
 	c.totalRefs.Add(-1)
+	remaining := e.refs.Add(-1)
 	if remaining > 0 {
 		return
 	}
@@ -683,6 +686,17 @@ func (r Ref) ReadAhead(off, n int64) error {
 	return nil
 }
 
+// StartWriteback passes a writeback hint to the reference's file when it takes
+// one (storage.WritebackStarter), and does nothing when it does not. It is no
+// sync: it covers no write, so a dirty descriptor stays pinned.
+func (r Ref) StartWriteback() error {
+	if ws, ok := r.e.file.(storage.WritebackStarter); ok {
+		return ws.StartWriteback()
+	}
+
+	return nil
+}
+
 // Size returns the segment file's size through the reference's open
 // descriptor. It numbers no write, so it pins nothing.
 func (r Ref) Size() (int64, error) {
@@ -735,6 +749,17 @@ func (r Ref) Sync() error {
 // covered (Close(id) and Shutdown are it: below).
 func (r Ref) Release() {
 	r.c.dropRef(r.e)
+}
+
+// again returns a second reference on r's segment, released on its own. The
+// caller holds r unreleased, so the descriptor is open and neither count can
+// be zero: it takes no lock, opens nothing and waits on nothing, which lets a
+// caller that holds a lock make it.
+func (r Ref) again() Ref {
+	r.e.refs.Add(1)
+	r.c.totalRefs.Add(1)
+
+	return r
 }
 
 // idleLink links the entry into the idle list when it is not linked, at the

@@ -106,10 +106,10 @@ func TestFetchPassesWantToTheStoreAsGiven(t *testing.T) {
 			fetch func(context.Context, remote.Name, []remote.ChunkRange) iter.Seq2[remote.Chunk, error]
 		}{
 			{"Fetch", func(ctx context.Context, n remote.Name, w []remote.ChunkRange) iter.Seq2[remote.Chunk, error] {
-				return e.f.Fetch(ctx, n, w)
+				return e.f.Fetch(ctx, n, w, nil)
 			}},
 			{"Prefetch", func(ctx context.Context, n remote.Name, w []remote.ChunkRange) iter.Seq2[remote.Chunk, error] {
-				return e.f.Prefetch(ctx, n, w)
+				return e.f.Prefetch(ctx, n, w, nil)
 			}},
 		} {
 			for _, tc := range []struct {
@@ -209,14 +209,14 @@ func TestFetchQueuesInItsClassAndDemandGoesFirst(t *testing.T) {
 		demand := openFlow(t, e.s, e.id)
 
 		release, _ := e.faults(t).Hold(remote.DirGet, 0, 1)
-		holder := fetchAsync(e.f.Fetch(t.Context(), names[0], nil))
+		holder := fetchAsync(e.f.Fetch(t.Context(), names[0], nil, nil))
 		synctest.Wait()
 		done := []<-chan result{
-			fetchAsync(bg.Fetch(t.Context(), names[1], nil)),
-			fetchAsync(spec.Prefetch(t.Context(), names[2], nil)),
+			fetchAsync(bg.Fetch(t.Context(), names[1], nil, nil)),
+			fetchAsync(spec.Prefetch(t.Context(), names[2], nil, nil)),
 		}
 		synctest.Wait()
-		done = append(done, fetchAsync(demand.Fetch(t.Context(), names[3], nil)))
+		done = append(done, fetchAsync(demand.Fetch(t.Context(), names[3], nil, nil)))
 		synctest.Wait()
 
 		depth := map[syncer.FlowID]syncer.ByClass[int]{}
@@ -265,7 +265,7 @@ func TestFetchChargesTheRangesSumCappedAtTheLargestBlock(t *testing.T) {
 			t.Fatalf("LargestBlock(the rig's config) = %v, want nil", err)
 		}
 		release, _ := e.faults(t).Hold(remote.DirGet, 0, 1)
-		holder := fetchAsync(e.f.Fetch(t.Context(), name, nil))
+		holder := fetchAsync(e.f.Fetch(t.Context(), name, nil, nil))
 		synctest.Wait()
 
 		huge := remote.ChunkRange{Hash: ranges[0].Hash, Range: remote.Range{Off: 0, Len: largest - 1}}
@@ -276,11 +276,11 @@ func TestFetchChargesTheRangesSumCappedAtTheLargestBlock(t *testing.T) {
 		// queue on a second flow.
 		other := openFlow(t, e.s, e.id)
 		queued := []<-chan result{
-			fetchAsync(e.f.Fetch(t.Context(), name, nil)),
-			fetchAsync(e.f.Fetch(t.Context(), name, two)),
-			fetchAsync(e.f.Fetch(t.Context(), name, []remote.ChunkRange{huge, huge})),
-			fetchAsync(other.Fetch(t.Context(), name, []remote.ChunkRange{ranges[0], negative})),
-			fetchAsync(other.Fetch(t.Context(), name, []remote.ChunkRange{huge, past})),
+			fetchAsync(e.f.Fetch(t.Context(), name, nil, nil)),
+			fetchAsync(e.f.Fetch(t.Context(), name, two, nil)),
+			fetchAsync(e.f.Fetch(t.Context(), name, []remote.ChunkRange{huge, huge}, nil)),
+			fetchAsync(other.Fetch(t.Context(), name, []remote.ChunkRange{ranges[0], negative}, nil)),
+			fetchAsync(other.Fetch(t.Context(), name, []remote.ChunkRange{huge, past}, nil)),
 		}
 		synctest.Wait()
 
@@ -312,7 +312,7 @@ func TestFetchLeftAfterOneChunkReturnsItsWorker(t *testing.T) {
 		left := make(chan []remote.Chunk, 1)
 		go func() {
 			var got []remote.Chunk
-			for c, err := range e.f.Fetch(t.Context(), name, nil) {
+			for c, err := range e.f.Fetch(t.Context(), name, nil, nil) {
 				if err != nil {
 					t.Errorf("Fetch yielded %v before its first chunk, want the chunk", err)
 				}
@@ -335,7 +335,7 @@ func TestFetchLeftAfterOneChunkReturnsItsWorker(t *testing.T) {
 		if ss.WorkersBusy != 0 {
 			t.Fatalf("fetch half's busy workers after the loop was left = %d, want 0", ss.WorkersBusy)
 		}
-		if res, _ := drain(e.f.Fetch(t.Context(), name, nil)); len(res) != chunksPerBlock {
+		if res, _ := drain(e.f.Fetch(t.Context(), name, nil, nil)); len(res) != chunksPerBlock {
 			t.Errorf("the next Fetch on the pool of one yielded %d chunks, want %d", len(res), chunksPerBlock)
 		}
 	})
@@ -350,7 +350,7 @@ func TestCloseWaitsForAFetchLoopHeldMidStream(t *testing.T) {
 		e := newFetchEnv(t, 1)
 		name, cs, ranges := e.putBlock(t, 1)
 		release, _ := e.faults(t).Hold(remote.DirGet, ranges[1].Range.Off, 1)
-		first, goOn, fetch := pausedFetch(e.f.Fetch(t.Context(), name, nil), nil)
+		first, goOn, fetch := pausedFetch(e.f.Fetch(t.Context(), name, nil, nil), nil)
 		if h := <-first; h != cs[0].Hash {
 			t.Fatalf("the fetch's first chunk = %x, want chunk 0, %x", h, cs[0].Hash)
 		}
@@ -383,7 +383,7 @@ func TestCloseWaitsForAFetchLoopHeldMidStream(t *testing.T) {
 		default:
 			t.Error("Close had not returned once the fetch's loop ended, want it returned")
 		}
-		if err := refused(t, e.f.Fetch(t.Context(), name, nil)); !errors.Is(err, remote.ErrInvalid) {
+		if err := refused(t, e.f.Fetch(t.Context(), name, nil, nil)); !errors.Is(err, remote.ErrInvalid) {
 			t.Errorf("Fetch first ranged after Close yielded %v, want remote.ErrInvalid", err)
 		}
 	})
@@ -400,7 +400,7 @@ func TestFetchCancelledMidStreamYieldsItsErrorAndFreesItsWorker(t *testing.T) {
 		release, _ := e.faults(t).Hold(remote.DirGet, ranges[1].Range.Off, 1)
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		first, goOn, fetch := pausedFetch(e.f.Fetch(ctx, name, nil), nil)
+		first, goOn, fetch := pausedFetch(e.f.Fetch(ctx, name, nil, nil), nil)
 		if h := <-first; h != cs[0].Hash {
 			t.Fatalf("the fetch's first chunk = %x, want chunk 0, %x", h, cs[0].Hash)
 		}
@@ -444,12 +444,12 @@ func TestFetchCancelledWhileQueuedYieldsItsErrorOnce(t *testing.T) {
 		e := newFetchEnv(t, 1)
 		name, _, _ := e.putBlock(t, 1)
 		release, _ := e.faults(t).Hold(remote.DirGet, 0, 1)
-		holder := fetchAsync(e.f.Fetch(t.Context(), name, nil))
+		holder := fetchAsync(e.f.Fetch(t.Context(), name, nil, nil))
 		synctest.Wait()
 
 		ctx, cancel := context.WithCancel(t.Context())
 		queued := make(chan error, 1)
-		go func() { queued <- refused(t, e.f.Fetch(ctx, name, nil)) }()
+		go func() { queued <- refused(t, e.f.Fetch(ctx, name, nil, nil)) }()
 		synctest.Wait()
 		if ss := e.storeStats(t); ss.QueueDepth.Demand != 1 {
 			t.Fatalf("demand queue depth with the Fetch queued = %d, want 1", ss.QueueDepth.Demand)
@@ -476,7 +476,7 @@ func TestFetchSlowLoopBodyLeavesTheStoresRateAlone(t *testing.T) {
 			name, _, _ := e.putBlock(t, 1)
 			e.w.Inject(memory.Rule{Op: "get"}, memory.Link(e.clock, perCall, 0))
 			n := 0
-			for _, err := range e.f.Fetch(t.Context(), name, nil) {
+			for _, err := range e.f.Fetch(t.Context(), name, nil, nil) {
 				if err != nil {
 					t.Fatalf("Fetch yielded %v, want no error", err)
 				}
@@ -523,12 +523,12 @@ func TestFetchSlowLoopBodyCorrectsItsFlowByTheWholeHold(t *testing.T) {
 			e.w.Inject(memory.Rule{Op: "get"}, memory.Link(e.clock, perCall, 0))
 			other := openFlow(t, e.s, e.id)
 
-			first, goOn, slow := pausedFetch(e.f.Fetch(t.Context(), names[0], nil), func() { <-e.clock.After(tc.wait) })
+			first, goOn, slow := pausedFetch(e.f.Fetch(t.Context(), names[0], nil, nil), func() { <-e.clock.After(tc.wait) })
 			<-first
-			queued := []<-chan result{fetchAsync(e.f.Fetch(t.Context(), names[1], nil))}
+			queued := []<-chan result{fetchAsync(e.f.Fetch(t.Context(), names[1], nil, nil))}
 			synctest.Wait()
 			for _, n := range names[2:] {
-				queued = append(queued, fetchAsync(other.Fetch(t.Context(), n, nil)))
+				queued = append(queued, fetchAsync(other.Fetch(t.Context(), n, nil, nil)))
 				synctest.Wait() // each queues before the next, so the other flow's order is fixed
 			}
 			close(goOn)

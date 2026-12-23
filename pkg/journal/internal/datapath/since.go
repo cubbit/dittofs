@@ -162,7 +162,7 @@ func (r *sinceRead) write(ch index.Change, bp *[]byte, depth int) ([]core.Change
 	}
 	pc := index.Placed{Extent: ch.Extent, Record: ch.Record, Skip: ch.Skip, Version: ch.Version, Seq: ch.Seq}
 	g := recordPieces{at: ch.Record, pieces: []index.Placed{pc}}
-	_, h, mtime, verdict, err := r.c.readRecordHeld(r.ctx, r.st, r.id, ch.Record, g.pieces, bp, true)
+	_, h, mtime, verdict, err := r.c.readRecordHeld(r.ctx, r.st, r.id, ch.Record, g.pieces, bp, true, nil)
 	switch {
 	case segmentGone(err):
 		return r.retarget(ch, bp, depth, err)
@@ -186,7 +186,7 @@ func (r *sinceRead) write(ch index.Change, bp *[]byte, depth int) ([]core.Change
 	}
 	if out.Kind == durability.CorruptUseCopy {
 		at := index.RecordAt{Segment: out.Copy.Segment, Offset: uint32(out.Copy.Off)}
-		_, _, mtime, verdict, err = r.c.readRecord(r.ctx, r.st, r.id, at, g.pieces, bp, true)
+		_, _, mtime, verdict, err = r.c.readRecord(r.ctx, r.st, r.id, at, g.pieces, bp, true, nil)
 		switch {
 		case segmentGone(err):
 			// decision: reached once Corrupt's hold on the copy's segment

@@ -643,7 +643,7 @@ type ServerNames struct {
 
 // KeylessSetup is an SMB session setup the adapter answered without SignIn.
 type KeylessSetup struct {
-	Outcome KeylessOutcome // Anonymous, Guest, or Invalid: an empty user name with a response
+	Outcome KeylessOutcome // Anonymous, Guest, or Invalid: an empty user name with a response, or a re-authentication that would change the session's kind
 	Name    string         // the user name as presented; empty but for a guest
 	Client  netip.Addr
 }
@@ -1433,8 +1433,10 @@ no user, or a guest one, naming the guest account.
   | guest | a session | `guest`, with the name as presented |
   | an empty user name sent with a response | `STATUS_LOGON_FAILURE` | `invalid` |
 
-  A re-authentication (§3.8) as one of them is recorded the same way. Each is
-  counted in `identity_authentications_total` (§9.2), mechanism `ntlm`.
+  A re-authentication (§3.8) as one of them is recorded the same way when the
+  session already is of that kind; one that would change the session's kind is
+  refused as §3.8 says and recorded `invalid`. Each is counted in
+  `identity_authentications_total` (§9.2), mechanism `ntlm`.
 - **None counts toward the throttle** (§3.1): no credential was checked, and
   none names an account to guess at.
 - **Their events are folded.** Per outcome and client address (an IPv4 address,
@@ -1509,13 +1511,13 @@ re-authenticates a session in place, keeping its trees and opens, to renew a
 ticket ([RFC 22 §4.1](rfc-22-smb.md#4.1%20Signing%20in)). The adapter passes the
 context's current evidence in `SignInStep.Context`.
 
-- A re-authentication happens in place: a successful one replaces the
-  context's identity with the one the new proof establishes, in one step, and
-  keeps everything else the context holds, its open handles with the access
-  each was granted at its open. Why, and its ceiling, is
+- A re-authentication happens in place and renews a proof of the context's own
+  principal: a successful one replaces the context's groups and evidence, in one
+  step, and keeps everything else the context holds, its open handles included.
+  One that establishes another principal, or changes between a user, guest and
+  anonymous, is a failed one: the adapter
+  compares the principal `SignIn` answers with the context's and refuses it. Why, and its cost, is
   [RFC 22 §4.1](rfc-22-smb.md#4.1%20Signing%20in)'s decision.
-  A re-authentication as anonymous or guest succeeds like any other; the
-  context keeps the keys its first sign-in derived.
 - Any failed re-authentication ends the context it targeted. The old evidence
   never outlives a failed proof, such as one after a password change.
 - A context past `Expires` still admits its re-authentication and the calls that
@@ -3239,7 +3241,7 @@ RFC 16's conformance suite's, not repeated here.
 | deny-only SIDs | 2 | A test PAC marks `Finance` deny-only. A file's ACL allows `Finance` read: refused. Another allows alice and denies `Finance` read: refused. A share whose only grant names `Finance`: the share refuses alice. | a deny-only SID dropped, or treated as a group |
 | deny-only lookup error | 1 | Inject a store error on the `sid` index while mapping a PAC's deny-only SID: the call fails, never resolved without the deny. | a deny dropped by an error |
 | binding | 2 | Over SMB, alice holds a Kerberos session. Delete alice and create a user named alice: every call on the old session refused; a fresh sign-in acts as the new principal. Repeat with an NTLM pass-through session, its user SID re-linked. | a live context re-mapped by name |
-| re-authentication | 2 | alice re-authenticates her SMB session with a wrong password: the session gone. As alice with a new ticket: trees and opens kept, the new `Expires` in force. As bob: the session acts as bob, and alice's open keeps its grant. Past `Expires`, `CLOSE` and an unlock succeed and a read is refused. | a failed proof leaving the old identity in place; a client unable to release what it holds |
+| re-authentication | 2 | alice re-authenticates her SMB session with a wrong password: the session gone. As alice with a new ticket: trees and opens kept, the new `Expires` in force. As bob: refused, the session gone. Past `Expires`, `CLOSE` and an unlock succeed and a read is refused. | a failed proof leaving the old identity in place; a client unable to release what it holds |
 | pass-through | 1 | A directory user with no `krb` row signs in by NTLM pass-through: the caller is the principal holding its verified user SID; a wrong password raises the domain controller's bad-password count by one. An AUTHENTICATE whose `NtChallengeResponse` is 24 bytes: `ErrLogonFailure`, and nothing sent to the domain controller. A reply whose `UserFlags` holds `LOGON_GUEST`, and one whose user RID is 501: `ErrLogonFailure`, no session. | no mapping path; amplified lockouts; an NTLMv1 response forwarded; a guest logon taken as the user |
 | no file spelling | 2 | On a share whose only grant is authenticated users read, a machine principal reads a file: refused, not `authenticated`. A second machine's state operation on the first's `SP4_MACH_CRED` client record: refused. A grant naming a machine or an API-only account: refused. | a machine treated as an authenticated file caller |
 | `none` is stored | 2 | Grant `Finance` read-write and alice `none`: alice refused. Remove alice's grant: alice granted through `Finance`. | `none` stored as no grant |

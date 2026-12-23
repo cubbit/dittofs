@@ -59,9 +59,21 @@ var allowed = map[string][]string{
 	// wrapper, which the fixture composes for the offload rows and the rows
 	// inject faults into. "conformance" is the whole conformance package,
 	// every build tag's files together.
-	module + "pkg/remote":        {"enginetest", "conformance"},
-	module + "pkg/remote/memory": {"enginetest", "conformance"},
-	module + "internal/archtest": {internalTests},
+	//
+	// The engine's own package reads the remote tier's errors and the
+	// material errors a fetch ends with, both contracts; its unit tests fetch
+	// through RFC 3's syncer over the codec over that store, the codec's
+	// chain over RFC 5's in-memory key provider.
+	module + "pkg/remote":                   {".", "enginetest", "conformance", unitTests},
+	module + "pkg/remote/memory":            {"enginetest", "conformance", unitTests},
+	module + "pkg/remote/codec":             {unitTests},
+	module + "pkg/syncer/pool":              {unitTests},
+	module + "pkg/transform":                {unitTests},
+	module + "pkg/transform/chain":          {unitTests},
+	module + "pkg/transform/encrypt/aesgcm": {unitTests},
+	module + "pkg/transform/keys":           {".", unitTests},
+	module + "pkg/transform/keystest":       {unitTests},
+	module + "internal/archtest":            {internalTests},
 	// The operation sequence harness that the engine's fuzz target runs under.
 	module + "test/fuzz": {unitTests},
 	// The engine reads free space through the system packages' statfs and
@@ -150,6 +162,10 @@ func TestImportRuleRefusesFilesystemAndOpenState(t *testing.T) {
 		{module + "pkg/vfs/vfserr", true},
 		{module + "pkg/syncer", true},
 		{module + "pkg/syncer/pool", false},
+		{module + "pkg/remote", true},
+		{module + "pkg/remote/codec", false},
+		{module + "pkg/transform/keys", true},
+		{module + "pkg/transform/keystest", false},
 		{module + "pkg/health", true},
 		{module + "pkg/health/monitor", false},
 		{module + "pkg/workqueue", true},

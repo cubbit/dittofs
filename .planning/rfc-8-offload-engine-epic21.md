@@ -77,8 +77,8 @@ registered, and the rows that only a composed node can pass. Its end is S7.
 
 The node's settings table and reaches for the components' sections and the engine's keys; the store
 holding and the S3 opener with its transport hook; the provider and chain per store configuration,
-`Deps.Destroyed` from it, and the key-record suite against `kvstore`; a `codec.Store` per store with
-its census lookup, registered with the syncer; the syncer's fixed inputs and the namespace opened
+`Deps.Destroyed` from it, and the key-record suite against `kvstore`; a `codec.Store` per store,
+registered with the syncer; the syncer's fixed inputs and the namespace opened
 later with a larger `Max` or block target; the CPU token; the node's build and stop order; passing
 epic 20's `Salvage` and `MaterialInUse` and `salvage.path`; registering collectors, per-share flow
 gauges, `health_conditions`, health sources and alert rules, and the form of an alert rule; the S7
@@ -398,7 +398,7 @@ internal/node/content/
   alerts.go, alerts_test.go      T21.7   the one rule list and its golden test (D7)
   provider.go                    T21.3   the provider and chain per store configuration; Destroyed; KeysObjects; the retry (D10)
   provider_test.go               T21.3   the key-record suite over kvstore (R17)
-  codecstore.go                  T21.4   NewCodecStore, its census lookup; NewSyncer and the fixed inputs (D6); the token (D5)
+  codecstore.go                  T21.4   NewCodecStore; NewSyncer and the fixed inputs (D6); the token (D5)
   scenarios_test.go              T21.10  R30, the filesystem over the composed engine, tag integration
   syncer_s3_test.go              T21.8   syncertest Group A and lifecycle over S3, tag integration
 pkg/engine/types.go              T21.6   ShareStats.Flow (D8)
@@ -592,8 +592,8 @@ docs/internals/rfcs/rfc-0-data-lifecycle.md  T21.4's pull request: §10.2's rest
 - **Covers:** R4, R5 (the codec's half), R10, R11, R12 (the check), R18, R19, R20.
 - **Deliverables:**
   - `content/codecstore.go`: `NewCodecStore`, `codec.New` over each store from T21.2 with the store's
-    chain, the format version from the remote section, `Config.Census` (a lookup by block name over
-    the block record, absent answering `ErrNotFound`) and the token; `NewSyncer`, D6's fixed inputs
+    chain, the format version from the remote section and the token (a get takes the block's census
+    from its caller, so the codec has no census lookup); `NewSyncer`, D6's fixed inputs
     into `pool.Config`; both handed to `content.Compose` as the stores epic 16's `pool.New` registers
     under each `ProbeKey`. No error mapped.
   - D6's check refusing to open a namespace with a larger figure, its restart-pending entry and its

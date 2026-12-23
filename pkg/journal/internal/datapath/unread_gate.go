@@ -445,7 +445,7 @@ func (c *Core) retryContent(ctx context.Context, st *segment.Stream, id core.Fil
 	if len(pieces) > 0 {
 		bp := recordBufs.Get().(*[]byte)
 		var err error
-		_, _, _, verdict, err = c.readRecordHeld(ctx, st, id, at, pieces, bp, false)
+		_, _, _, verdict, err = c.readRecordHeld(ctx, st, id, at, pieces, bp, false, nil)
 		recordBufs.Put(bp)
 		if err != nil {
 			verdict = 0

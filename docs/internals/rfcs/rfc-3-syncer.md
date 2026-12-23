@@ -324,7 +324,7 @@ Signatures are indicative; the obligations are normative.
 ```go
 // The syncer uses RFC 4's contract, package remote, as it is (RFC 0 §1.2):
 // remote.Name, Range, Chunk, ChunkRange, Direction (DirPut, DirGet), Version,
-// Checksum, StoredSum, Meter, and the error set of RFC 4 §4.8 with its Cause.
+// Checksum, StoredSum, Meter, Census, and the error set of RFC 4 §4.8 with its Cause.
 // It declares none of them again.
 
 // Store is what the syncer needs from a backend, declared here and named for
@@ -333,9 +333,9 @@ Signatures are indicative; the obligations are normative.
 type Store interface {
     // Get reads the chunks named in want, or the whole block when want is empty.
     // Ranges adjacent in the block are read with one request. Each chunk comes
-    // back decoded and verified against its own hash (RFC 4 §3.4). m receives
-    // the encoded bytes as they arrive (§2.4).
-    Get(ctx context.Context, name remote.Name, want []remote.ChunkRange, m remote.Meter) iter.Seq2[remote.Chunk, error]
+    // back decoded under census, the block record's, and verified against its
+    // own hash (RFC 4 §3.4). m receives the encoded bytes as they arrive (§2.4).
+    Get(ctx context.Context, name remote.Name, want []remote.ChunkRange, census remote.Census, m remote.Meter) iter.Seq2[remote.Chunk, error]
     // Health is RFC 4 §4.7's probe call of direction d, passed straight through.
     Health(ctx context.Context, d remote.Direction) error
 }
@@ -382,8 +382,9 @@ type Flow interface {
     // overlapping try's failed put; RFC 4's
     // codec.Store.NewPut(name, nonce, pin, src) builds it (RFC 4 §4.3).
     Upload(ctx context.Context, name remote.Name, size int64, attempt func(ctx context.Context, m remote.Meter) error) error
-    Fetch(ctx context.Context, name remote.Name, want []remote.ChunkRange) iter.Seq2[remote.Chunk, error]
-    Prefetch(ctx context.Context, name remote.Name, want []remote.ChunkRange) iter.Seq2[remote.Chunk, error]
+    // Fetch and Prefetch pass census, the block's, to Store.Get unread.
+    Fetch(ctx context.Context, name remote.Name, want []remote.ChunkRange, census remote.Census) iter.Seq2[remote.Chunk, error]
+    Prefetch(ctx context.Context, name remote.Name, want []remote.ChunkRange, census remote.Census) iter.Seq2[remote.Chunk, error]
     // A raw transfer carries a block, or an export part or head, byte for byte
     // between two stores, never decoding it; a copying backup uses it (RFC 26
     // §2.4.2). FetchRaw writes the whole stored object into the caller's writer at
@@ -1349,7 +1350,8 @@ each direction on its own:
   unhealthy with `ErrDenied` of any cause. While *n* is above one, a re-admitted
   direction's first transfer that fails with `ErrDenied` turns it unhealthy at
   once, without waiting for the failure window. *n* returns to one once a
-  transfer in that direction succeeds; a probe does not reset it, since a probe
+  try in that direction, started since its last re-admission,
+  succeeds *(narrowed 2026-12-23, after the user's acceptance)*; a probe does not reset it, since a probe
   may pass throughout. One rule covers a probe that flaps and a failure the
   probe cannot see — a policy denying the block prefix, a proxy refusing the
   body size, a path that resets every maximum-size body while the small probe
@@ -1370,7 +1372,15 @@ each direction on its own:
 - an unhealthy direction **MUST** keep being probed, where its registration
   probes it, and otherwise turns healthy once its backoff has run (above). Once
   transfers stop, the probe or the backoff is the only thing that can observe
-  recovery, so without them unhealthy would be a latch (below);
+  recovery, so without them unhealthy would be a latch (below). One exception:
+  a store the failure window made unhealthy gets no own probe while its key's
+  shared probe fails and a check of another store under the key confirms it,
+  since its own probe would fail too; the shared probe and its check keep
+  running, so the pause ends at the next pass, at a failure no check confirms,
+  or once throttled answers that hand the probe on span the failure window,
+  since a throttled answer says nothing of the key, and does not latch but
+  in one shape the implementation names, a called store whose probes pass
+  between failures while the store checking it keeps failing *(added 2026-12-23, after the user's acceptance)*;
 - a probe **MUST** be bounded in time like any call, and one that does not
   return within its bound is a failed probe. A hung probe that left the store
   healthy would keep sending traffic to a dead store;
@@ -1659,7 +1669,7 @@ setting:
 | class order | demand, then background, then speculation | [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows) |
 | header cap | fixed header fields, one index entry per chunk at the format's chunk-count cap, and one census entry per transform stage at its longest: the largest header the codec writes | [§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound); a constant of the block format version ([RFC 2 §5](rfc-2-carver.md#5.%20The%20block%20assembler), P4) |
 | probe interval | 5 s per direction, healthy or not, whatever the traffic | about one interval: two consecutive failed probes, the second at once, are unhealthy; two consecutive successes, the second at once, are healthy ([§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work)) |
-| re-admission backoff | the probe interval × 2^(*n*−1), at most 15 min, per store and direction; *n* starts at one, rises when the direction turns unhealthy within 60 s of its re-admission or with `ErrDenied`, and returns to one when a transfer in that direction succeeds | a direction that keeps failing is re-admitted ever more rarely, never latched; an unprobed direction turns healthy when it runs out ([§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work)) |
+| re-admission backoff | the probe interval × 2^(*n*−1), at most 15 min, per store and direction; *n* starts at one, rises when the direction turns unhealthy within 60 s of its re-admission or with `ErrDenied`, and returns to one when a try in that direction, started since its last re-admission, succeeds *(narrowed 2026-12-23, after the user's acceptance)* | a direction that keeps failing is re-admitted ever more rarely, never latched; an unprobed direction turns healthy when it runs out ([§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work)) |
 | failure window | 30 s | a direction whose every transfer failed for this long, with its probe passing or with no probe, turns unhealthy, and recovers only on its own evidence ([§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work)) |
 | throughput floor | 64 KiB/s over 30 s, judged on the store's aggregate per direction; a transfer moving no byte for 30 s, or under a quarter of its store's mean per-transfer rate over 30 s, fails regardless | [§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports) |
 | first-byte bound | 10 s: to the first encoded byte of a get; to the first byte accepted of a put, and from its last byte sent to the acknowledgement | [§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports) |
@@ -2046,7 +2056,7 @@ keeps it from holding its share's flow at its cap while that share's reads wait.
 | S12 | Concurrent demand for one chunk produces one fetch of it. |
 | S13 | No transfer is dispatched while a higher class has work waiting: demand before background, background before speculation. |
 | S14 | A call in a direction in which its store is unhealthy fails without taking a worker or calling the backend; a put failure never refuses a get. |
-| S15 | An unhealthy direction is probed until it is healthy, where its registration probes it; it turns healthy only on two consecutive successes and never within its re-admission backoff; one made unhealthy by the failure window is cleared only by its own evidence. |
+| S15 | An unhealthy direction is probed until it is healthy, where its registration probes it, except that one made unhealthy by the failure window gets no own probe while a check confirms its key's shared probe failing, a pause that ends at the next pass or unconfirmed failure, or once throttled answers that hand the probe on span the failure window *(added 2026-12-23, after the user's acceptance)*; it turns healthy only on two consecutive successes and never within its re-admission backoff; one made unhealthy by the failure window is cleared only by its own evidence. |
 | S16 | Log volume while a store is unhealthy does not grow with traffic. |
 | S17 | No dispatch gives a store more workers of a half than its cap while another store has work waiting in the class being served, nor more than its throttle limit; no dispatch gives a flow more than its cap while another flow on its store has work waiting in that class; and no store holding a worker gets another beyond its fair share while another store with work waiting in that class holds none. A store held at its throttle limit, below its cap, does not count as waiting, so another store may pass its cap beside it. |
 | S18 | A transfer at the head of its flow's queue is dispatched within one round of the other waiting flows of its class, once no higher class has work waiting, unless its flow is in debt, or an estimate rising during the round lifted its charge past the quantum that round holds, when it waits one more round for each round in which the estimate outgrows the quantum it holds *(added 2026-12-15, after the user's acceptance)*. |
@@ -2059,7 +2069,7 @@ keeps it from holding its share's flow at its cap while that share's reads wait.
 | S25 | A direction registered without a probe is never probed; while unhealthy it turns healthy once its re-admission backoff has run, so it never latches. |
 | S26 | Every unhealthy direction reports the cause that turned it, or the error of the own probe that found a shared turn to be the store's own; a quota refusal is distinguishable from an access refusal and from an outage. |
 | S27 | Destroyed material is reported as itself, never as `ErrCorrupt`, and never counts toward health. |
-| S28 | A direction is re-admitted no sooner than its re-admission backoff, the probe interval × 2^(*n*−1) up to 15 minutes, where *n* rises each time it turns unhealthy within 60 s of re-admission or with `ErrDenied`, and returns to one on a successful transfer in that direction; it is never latched. |
+| S28 | A direction is re-admitted no sooner than its re-admission backoff, the probe interval × 2^(*n*−1) up to 15 minutes, where *n* rises each time it turns unhealthy within 60 s of re-admission or with `ErrDenied`, and returns to one on a successful try in that direction started since its last re-admission *(narrowed 2026-12-23, after the user's acceptance)*; it is never latched. |
 
 ## 7. Conformance
 
@@ -2106,7 +2116,7 @@ half-complete. A backend that always succeeds asserts nothing about any of them.
 | [§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch) single flight | Demand one cold chunk from N readers at once, at different offsets within it; assert one `Get`. |
 | [§4.4](#4.4%20Speculation%20does%20not%20delay%20demand) priority | Saturate the fetch pool with speculation, then demand a block; assert the demand is not queued behind it. |
 | [§4.4](#4.4%20Speculation%20does%20not%20delay%20demand) abandonable | Cancel a `Prefetch` mid-stream while a demand has joined it; assert the demand completes and nothing fails. |
-| [§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work) failure window | Pass the probe while failing every put with `ErrTransient` for the window, then again with `ErrDenied`; assert the store turns put-unhealthy and stays get-healthy, that the shared probe passing does not clear it, that its own-namespace put probe passing does, and that puts are retried once per probe interval, not continuously. Fail every put with `ErrCorrupt` for the window; assert put-unhealthy. Fail every call for the window with `ErrNotFound`, `ErrThrottled`, a fetch's `ErrCorrupt`, a material error or a local error instead; assert the store stays healthy. |
+| [§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work) failure window | Pass the probe while failing every put with `ErrTransient` for the window, then again with `ErrDenied`; assert the store turns put-unhealthy and stays get-healthy, that the shared probe passing does not clear it, that its own-namespace put probe passing does, and that puts are retried once per re-admission backoff for a denial, not continuously, while a transient failure turns it again a window later. Fail every put with `ErrCorrupt` for the window; assert put-unhealthy. Fail every call for the window with `ErrNotFound`, `ErrThrottled`, a fetch's `ErrCorrupt`, a material error or a local error instead; assert the store stays healthy. |
 | [§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports) throughput floor | Trickle every put to a store below the floor; assert they fail within the interval and count toward health. Share a link just above the floor among the whole pool, so each transfer is below it and the aggregate is not; assert none fails. Stop one transfer's bytes entirely while the aggregate is healthy; assert it fails as stalled and does not count toward health. Stall a reader of a fetch instead; assert the transfer does not fail. Hold a put inside `src` past the first-byte bound; assert it fails at the bound, as a stalled network would. |
 | [§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch) joining | Leave the loop as the first of three joined callers; assert the others complete. Fail the fetch; assert all callers see the error and the next demand starts a fresh fetch. Join a speculative fetch with a demand; assert it is promoted. Join after the needed chunk has passed; assert a new fetch. Stop reading as one caller; assert it is detached within the bound and the others continue. |
 | [§1.3](#1.3%20Interface) lifecycle | Call on a closed flow and after `Close`; assert both fail. Assert `Close` returns only when transfers have ended, and that `src` is never called after `Upload` returns. |

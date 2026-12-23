@@ -231,8 +231,16 @@ func removeInBatches(t *testing.T, f *cfix, batch func(call func() error)) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// The content is committed at a K that holds big's three refs: the
+	// removal's small K would leave them out of the commit.
+	low, b := f.s.k, f.s.Content().Budget()
+	f.s.SetKeyBudget(b.Block + b.File + 3*b.NewRef)
 	blk, _ := f.commit(big, carry(chunk(1), chunk(2), chunk(3)), ref(0, mib, chunk(1), 1, 1), ref(mib, mib, chunk(2), 1, 1), ref(2*mib, mib, chunk(3), 1, 1))
 	shared, _ := f.commit(small, carry(chunk(4)), ref(0, mib, chunk(4), 1, 1))
+	f.s.SetKeyBudget(low)
+	if r := f.refs(big); len(r) != 3 {
+		t.Fatalf("big's refs before the removal = %+v, want three", r)
+	}
 	if err := f.s.Opens().Put(ctx, f.share, entity.OpenRecord{ID: 7, File: small, Client: client.ID, Principal: admin.Principal, Durability: entity.DurabilityPersistent}); err != nil {
 		t.Fatal(err)
 	}

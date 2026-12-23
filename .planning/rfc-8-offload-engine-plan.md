@@ -19,7 +19,7 @@ RFCs, with how far each is in scope:
 - RFC 0, 1, 28, 6, 9, 12, 14, 15, 16, 17, 23, 25 and 29: **constraints only**. GC (RFC 9) is planned
   later; this plan builds the shared work scheduler GC will also instantiate (D3), and nothing of GC.
 
-**Tracks:** A, B and C (§3.4).
+**Tracks:** A and B (§3.4).
 **Programme:** [#5488](https://github.com/cubbit/dittofs/issues/5488), "offload: RFC 2–5 and the
 engine's offload part", release v1.1, under roadmap epic [#5487](https://github.com/cubbit/dittofs/issues/5487).
 This plan owns the integration of the four components into the engine and the node. It builds on the
@@ -139,9 +139,9 @@ cluster stay constraints (§6.1).
 
 Epics 11 and 12 are the team's and run first: the frozen surface, agreed with the four component plans
 at S1a to S1d, and the red rows. Eight middle epics implement the part along RFC 8's seams: the
-background-work machinery with health (track A), the offload path with local space (track B), and
-reads with restart (track C). Epic 21 composes the part into the node; epic 22 burns the known
-failures down and runs the benchmarks.
+background-work machinery, restart with its reconcile, and health (track A), and the offload path
+with remote reads, local space and the salvage export (track B). Epic 21 composes the part into the
+node; epic 22 burns the known failures down and runs the benchmarks.
 
 ### 1.3 What epic 11 must deliver
 
@@ -414,10 +414,10 @@ In this plan E1 and E2 are epics 11 and 12, and the integration epic is epic 21 
 | 14 | **The work queue** ⛔ | the offload and removal sources, the four events, the age tick, the rescan, the first part's removal loop moved onto the scheduler; the rebuild's decoders fuzzed | 6 | 15 | A | 16, 18, 19, 20 |
 | 15 | **The offload pipeline** ⛔ | `offload/`: Capture to Mark over the store's existing calls; the chain pin; `encodings` at commit; O1 to O8 but O7, O1's crash leg over the real journal | 8 | 33.5 | B | 16 |
 | 16 | **Passes and the bindings' remote side** ⛔ | the pass registry, §8.3, a share's flow, namespace and pause, chunking settings; S3 | 6 | 20.25 | B | 17, 18, 19, 20 |
-| 17 | **Remote reads, fill and speculation** | the carved row, verified streaming, re-resolution, chunk or block, `fill`, read-ahead, clone adoption | 7 | 23.5 | C | 18 |
+| 17 | **Remote reads, fill and speculation** | the carved row, verified streaming, re-resolution, chunk or block, `fill`, read-ahead, clone adoption | 7 | 23.5 | B | 18 |
 | 18 | **Local space with offload** | eviction loop, `evict`, `repackDue`, refusal steps 2 and 3 with the share's pass, put-health causes, pacing and pressure, destroyed material, the commit under destroyed material | 9 | 31 | B | 19, 21 |
-| 19 | **Restart and the metadata reconcile** | start steps 6 and 7, the reseed and its gates, re-offer, a lost journal served again, the reconcile and `Bind`'s takeover, the `Census` view | 12 | 44 | C | 21 |
-| 20 | **Health, drain and salvage** | per-direction health and drift, the offload conditions, §11.4 and `WaitOffloaded`, the salvage export, `material_destroyed`'s `data_loss` | 7 | 20 | A | 21 |
+| 19 | **Restart and the metadata reconcile** | start steps 6 and 7, the reseed and its gates, re-offer, a lost journal served again, the reconcile and `Bind`'s takeover, the `Census` view | 12 | 44 | A (T19.6: B) | 21 |
+| 20 | **Health, drain and salvage** | per-direction health and drift, the offload conditions, §11.4 and `WaitOffloaded`, the salvage export, `material_destroyed`'s `data_loss` | 7 | 20 | A (T20.1 to T20.3: B) | 21 |
 | 21 | **Integration: the node composes offload** | a `codec.Store` per store registered with its probe key, `syncertest`'s Group A suite against LocalStack, clients per store configuration, the components' collectors and health sources, settings sections, keys and alerts, the retry of a store whose key provider failed at start, the CPU token, the restart-gated namespace, system scenarios; S7 | 10 | 36 | team | 22 |
 | 22 | **E2E green** 🔀 | burn `offload-known.yaml` down, the soak with remote faults, B1 to B4, B6, B8, and B5, B7, B9 with offload; provisional (§6 point 2) | 7 | 21.5 | team | release |
 | | **Total** | | **91** | **298.25** | | |
@@ -449,14 +449,12 @@ flowchart TD
   S1 --> E12["E12 Red rows ⛔"]:::blocker --> S2(["S2 red rows in CI"]):::sync
   subgraph A["Track A"]
     E13["E13 Work scheduler ⛔"]:::blocker --> E14["E14 Work queue ⛔"]:::blocker
-    E20["E20 Health, drain, salvage"]
+    E19["E19 Restart and reconcile (T19.6: track B)"]
+    E20["E20 Health, drain, salvage (T20.1 to T20.3: track B)"]
   end
   subgraph B["Track B"]
     E15["E15 Offload pipeline ⛔"]:::blocker --> E16["E16 Passes, remote side ⛔"]:::blocker --> E18["E18 Local space"]
-  end
-  subgraph C["Track C"]
     E17["E17 Remote reads, fill, speculation"]
-    E19["E19 Restart and reconcile"]
   end
   S2 --> E13 & E15 & E17
   E14 --> E16
@@ -468,7 +466,6 @@ flowchart TD
   E18 -. "the eviction loop start step 7 starts" .-> E19
   E16 -. "pass outcomes, offload health" .-> E20
   E17 -. "speculation cancelled on pressure" .-> E18
-  E17 -. "track C's order" .-> E19
   S5(["S5 offload components built"]):::sync -. "carver, syncer" .-> S3
   S5 -. "carver, RFC 3's syncer, RFC 4's in-memory store, RFC 5's chain and in-memory keys.Provider" .-> E15
   S5 -. "RFC 4's in-memory store" .-> E17
@@ -516,7 +513,7 @@ What each point means for this plan's epics:
 - **S1 🔀 interfaces frozen** (this plan's S1: the end of epic 11, after S1a to S1d). Nothing in epics 13 to 20 starts
   before it.
 - **S2 🔀 red rows in CI** (end of epic 12). The 50 rows compile, run on every pull request to
-  `feat/storage-v2` and are listed in `offload-known.yaml`. Epics 13, 15 and 17 start here.
+  `develop` and are listed in `offload-known.yaml`. Epics 13, 15 and 17 start here.
 - **S3 🔀 a pass runs end to end** (inside track B, the end of epic 16, over S5's carver and RFC 3's
   syncer and S6's `Offload`). A file written through the journal is offered, carved, packed, put
   through a flow to RFC 4's in-memory store, committed and reported offloaded. The RFC 2 plan names this point its S3.
@@ -559,8 +556,7 @@ What each point means for this plan's epics:
 - **E15 and E16 block E17's finish.** Its conformance rows ask the carver, chain and syncer options
   and `Remote()` with its `memory` rules (epic 12's D2 amendment), which epics 15 and 16 make real, so epic 17 builds from S2 but turns its rows
   green, and meets its "Done when", only after E16.
-- **E17** blocks E18 partly (speculation is cancelled on pressure), and E19 through track C's order
-  only.
+- **E17** blocks E18 partly (speculation is cancelled on pressure).
 - **E18** blocks E19 partly: start step 7 starts its eviction loop.
 - **E18, E19 and E20** block E21 through S4.
 - **E21** blocks E22 through S7: the burn-down and the benchmarks run over the composed node.
@@ -571,31 +567,64 @@ What each point means for this plan's epics:
 
 ### 3.4 Splitting the work
 
-- **Track A, background-work machinery and health:** epic 13, epic 14, then epic 20. The scheduler is
-  a library with no engine dependency, so it starts at S2 with nothing to wait on; the queue puts the
-  engine's sources on it; health reads what both report.
-- **Track B, the offload path:** epic 15, epic 16, then epic 18. The pipeline's state machine is built
-  over the components' in-memory implementations; the engine then runs it as passes, and local space
-  evicts what passes made offloaded.
-- **Track C, reads and restart:** epic 17, then epic 19. Remote reads need refs, which the fixture
-  writes through `kvstore`'s offload commit before any pass exists; the reseed reads the same refs; the
-  reconcile runs inside the reseed.
-- **Where the team converges:** epics 11 and 12 before S2; epics 21 and 22 after S4.
-- **Where the tracks wait on each other:** track B's epic 16 waits on track A's epic 14 for the offload
-  source, about 35 man-days into track A against epic 15's 33.5 in track B; epic 16's parts that need no
-  source (the pass registry, a binding's flow opened at `Bind`) fill the gap. Track A reaches epic 20 at about 35 man-days,
-  and epic 16's pass outcomes land about 20 man-days later; epic 20's drain metrics, its `WaitOffloaded`
-  over the journal's dirty figures and the salvage export, which need no pass, fill that wait, and
-  track A then takes the preparation of epic 21's store composition (D5) once S1c and S1d are agreed.
-  Track C finishes epic 17's code at about 23.5 man-days, but its rows turn green only after epic
-  16, at about 55 (§3.3), so track C moves on to epic 19 and comes back to close epic 17 then.
-  Track C's epic 19 waits on epic 14's tenants, epic 16's passes and epic 18's eviction loop, which
-  start step 7 starts; it starts with the reseed's marks and unmarks over the in-memory journal, which
-  need none of them, and takes start step 7 last.
-- **The critical path** runs E11, E12, E13, E14, E16, E18, then E19's start step 7, S4, E21 and E22:
-  track A's 35 man-days to the offload source outlast epic 15's 33.5. S5's first half (the carver, RFC 3's
-  syncer, RFC 4's in-memory store, RFC 5's chain and in-memory `keys.Provider`) and S6 lie on it whenever they land after epic 14 ends, since epic
-  15 and S3 wait on them.
+Two tracks, each held by one engineer, cut so that they share as few files as possible.
+
+- **Track A, background work, restart and health:** epic 13, epic 14, T19.1 and T19.2; epic 20's
+  T20.4, T20.5 and T20.7 once T16.4 lands; the rest of epic 19 but T19.6 once T18.4 lands; T20.6 and
+  T20.8 once T20.3 lands too. The scheduler is a library with no engine dependency; the queue puts
+  the engine's sources on it; restart rebuilds their state; health reads what they report.
+- **Track B, the offload path, reads and local space:** epic 15, epic 17's T17.1 to T17.8, epic 16's
+  T16.1 to T16.6, epic 18's T18.1 to T18.4, then the rest of epics 16 and 18 and T17.9. T19.6 and the
+  salvage export, T20.1 to T20.3, are track B's too and wait on nothing of track A: T19.6 lands
+  before track A reaches T19.7, and T20.1 to T20.3 before it reaches T20.6.
+- **Where the team converges:** epics 11 and 12 before S2; epics 21 and 22 after S4, their subtasks
+  shared out then.
+
+**Who writes what.** Each file below has one owner. A subtask of the other track that writes one waits
+only for a pull request already open on it, never for the owner's later subtasks.
+
+| Track | Its own |
+| --- | --- |
+| A | `pkg/workqueue`; in `pkg/engine`: `queue.go`, `removals.go`, `recover.go`, `loss.go`, `reseed.go`, `reconcile.go`, `drain.go` |
+| B | `pkg/engine/offload`; in `pkg/engine`: `pass.go`, `pause.go`, `read.go`, `fill.go`, `fetch.go`, `speculate.go`, `clone.go`, `evict.go`, `capacity.go`, `salvage.go`; `pkg/metadata`'s offload commit and covering lookup |
+
+- **Shared files** (`deps.go`, `engine.go`, `policy.go`, `health.go`, `material.go`, `types.go`,
+  `write.go`, `close.go`, `share.go`, `unbind.go`, `background.go`, `removals_start.go`,
+  `export_test.go`, `enginetest`, `kvstore`'s `lifecycle.go`, `entity`'s `content.go`,
+  `internal/node`'s `node.go` and `content/content.go`, the known-failure files and the suites
+  registry): each pull request adds or edits only its own lines, and the one that merges second
+  rebases.
+- **Known crossings:** track A's T14.6 writes `clone.go`, and its T20.4 `pass.go` and
+  `offload/stats.go`; track B's T19.6 writes `recover.go`, and its T16.4, T16.8 and T18.7 `queue.go`.
+- **`removals.go`:** track B's T16.2 and T16.8 start after track A's T14.7, the last of epic 14 to
+  write it.
+- **The offload commit in `pkg/metadata`:** track A's T19.1 counts inside the same transaction, so it
+  starts after T15.4 and is never open beside T18.5. T19.5 writes `kvstore`'s `blocks.go` too.
+- **Claiming:** a subtask is taken by assigning its issue, before the first commit.
+
+**Where one track waits on the other.**
+
+- Track B's T16.3 needs track A's offload source (T14.2): about 25 man-days into track A from S2,
+  against about 58 of track B's epic 15 and T17.1 to T17.8 before epic 16. Of track A those need only
+  epic 13's scheduler, for T15.10's O6 leg.
+- Track B's T16.8 needs track A's removal source (T14.5), and its T18.7, late in epic 18, the
+  pressure event (T14.4).
+- Track A's T19.3 needs track B's T18.4. Its T19.4 needs T16.3 and the eviction loop (T18.3), its
+  T19.7 needs T19.6, and the reconcile row of its T19.11 needs T20.3.
+- Track A's epic 20 needs track B's passes (T20.4 on T16.3 and T16.4), the pipeline's outcomes and
+  counters (T20.5 and T20.7 on T15.10), its salvage export (T20.6 and T20.8 on T20.3) and T18.4
+  (T20.8).
+- Track A waits twice: about 20 man-days between T19.2 and T16.4, and about 10 between T20.7 and
+  T18.4. It fills them with the preparation of epic 21's store composition (D5), once S1c and S1d are
+  agreed, and with T20.1 to T20.3 where nobody has claimed them.
+
+**The critical path** runs E11, E12, then the whole of track B, which one engineer does in sequence:
+E15, T17.1 to T17.8, E16 to T16.6, E18 to T18.4, the rest of E16 and E18, T17.9, with T19.6 and
+T20.1 to T20.3 among them; then S4, E21 and E22. E19 from T19.3 on runs beside its last stretch.
+Every subtask track A takes over from track B shortens the path. Track A's scheduler and queue are
+off it while the offload source lands before track B reaches T16.3. S5's first half (the carver, RFC
+3's syncer, RFC 4's in-memory store, RFC 5's chain and in-memory `keys.Provider`) and S6 lie on it
+whenever they land late, since epic 15 and S3 wait on them.
 
 ## 4. Implementation decisions
 

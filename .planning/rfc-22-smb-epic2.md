@@ -294,7 +294,9 @@ pkg/vfs/open.go                  T2.5  stream name in OpenRequest
     refused request.
   - A second mutating call, a wrong reply byte, a `FreeState` with no revoked answer before it, a
     `Connect` on a leg that does not complete the setup and a `Find` in a `READ` each fail.
-  - A session setup's `SignIn` and `Connect`, and one `Find` per SID before one `SetACL`, pass.
+  - A session setup's `SignIn` and `Connect`, one `Find` per SID before one `SetACL`, and the
+    `Close` calls of a `TREE_DISCONNECT` and of a `CREATE` whose tree was disconnected while it
+    ran, pass.
   - The role of a row that computes it from the request is reported.
 - **Tests:** the harness's own tests over rows the test declares: a wrong byte (catches a harness
   that compares nothing), a wrong byte beside an excluded field (catches an exclusion that hides

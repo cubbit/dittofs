@@ -244,6 +244,18 @@ func (o *observedFile) ReadAhead(off, n int64) error {
 	return nil
 }
 
+// StartWriteback passes the writeback hint to the wrapped file when it takes
+// one, and does nothing when it does not. Unlike ReadAhead's, its error is
+// observed: the hint starts writes, so it can be the first call a filesystem
+// that turned read-only refuses.
+func (o *observedFile) StartWriteback() error {
+	if w, ok := o.f.(storage.WritebackStarter); ok {
+		return o.d.observe(w.StartWriteback())
+	}
+
+	return nil
+}
+
 var (
 	_ storage.FS   = (*observedFS)(nil)
 	_ storage.File = (*observedFile)(nil)

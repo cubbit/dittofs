@@ -34,7 +34,7 @@ func TestCutOffRecorder(t *testing.T) {
 
 	cutOff := opened.Add(-40 * time.Millisecond)
 	want := []engineCommit{
-		{opened: opened, cutOff: cutOff, byAge: true, wired: true},
+		{opened: opened, cutOff: cutOff, byAge: true, wired: true, files: 2},
 		{opened: opened, cutOff: cutOff, wired: true},
 		{opened: opened, cutOff: cutOff},
 		{opened: opened, byAge: true},
@@ -169,5 +169,99 @@ func TestIntervalsOf(t *testing.T) {
 				t.Errorf("intervalsOf = %+v, %v, want %+v, %v", got, err, tc.want, tc.err)
 			}
 		})
+	}
+}
+
+// Times are milliseconds from one origin, three files, and a cut-off may be
+// derived 100 late. File 0 is written inside each interval, file 1 skips the
+// second and its next write returns after the third cut-off could have been
+// read, and file 2's writes straddle the cut-offs.
+func TestRoundSpans(t *testing.T) {
+	const files = 3
+
+	at := func(ms int) time.Time {
+		return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).Add(time.Duration(ms) * time.Millisecond)
+	}
+	due := func(cutOff int) engineCommit {
+		return engineCommit{opened: at(cutOff + 10), cutOff: at(cutOff), byAge: true, wired: true}
+	}
+	write := func(begun, ended int) writeSpan {
+		return writeSpan{begun: at(begun), ended: at(ended)}
+	}
+
+	writes := []writeSpan{
+		write(1100, 1200), write(300, 400), write(950, 1950),
+		write(2100, 2200), write(2500, 2950), write(1950, 3050),
+	}
+	reported := []engineCommit{due(1000), due(2000), due(3000)}
+
+	for _, tc := range []struct {
+		name     string
+		window   int
+		reported []engineCommit
+		want     []roundSpan
+	}{
+		{
+			name:     "the last two commits",
+			window:   2,
+			reported: reported,
+			want:     []roundSpan{{least: 1, most: 2}, {least: 1, most: 3}},
+		},
+		{
+			name:     "the first commit, with no cut-off before it",
+			window:   3,
+			reported: reported,
+			want:     []roundSpan{{least: 1, most: 2}, {least: 1, most: 2}, {least: 1, most: 3}},
+		},
+		{name: "fewer reported than the window", window: 4, reported: reported},
+		{
+			name:     "a retry",
+			window:   1,
+			reported: []engineCommit{due(1000), {opened: at(1110), cutOff: at(1100), wired: true}},
+		},
+		{
+			name:     "a commit with no cut-off",
+			window:   1,
+			reported: []engineCommit{{opened: at(1010), byAge: true}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := roundSpans(tc.window, tc.reported, writes, files, 100*time.Millisecond)
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("roundSpans = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+// The engine takes its files at the cut-off and captures their writes until
+// the commit's span opens, so a write begun just after the cut-off may ride in
+// that round: the next round need not carry it. 64 files written once before
+// the first cut-off at 1000, then each again, one 5 ms after that cut-off and
+// before the span opened, the rest after it.
+func TestRoundSpansWriteCapturedAfterTheCutOff(t *testing.T) {
+	const files = 64
+
+	at := func(ms int) time.Time {
+		return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).Add(time.Duration(ms) * time.Millisecond)
+	}
+
+	writes := make([]writeSpan, 2*files)
+	for f := range files {
+		writes[f] = writeSpan{begun: at(500), ended: at(600)}
+		writes[files+f] = writeSpan{begun: at(1200), ended: at(1300)}
+	}
+
+	writes[files] = writeSpan{begun: at(1005), ended: at(1008)}
+
+	reported := []engineCommit{
+		{opened: at(1010), cutOff: at(1000), byAge: true, wired: true, files: 64},
+		{opened: at(2010), cutOff: at(2000), byAge: true, wired: true, files: 63},
+	}
+	commits := []existenceCommit{{files: 64}, {files: 63}}
+
+	spans := roundSpans(len(commits), reported, writes, files, 100*time.Millisecond)
+	if err := appendIntervalError(commits, files, spans, 2*time.Second, time.Second); err != nil {
+		t.Errorf("appendIntervalError over roundSpans %+v = %v, want nil", spans, err)
 	}
 }

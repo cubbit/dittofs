@@ -25,8 +25,8 @@ const spanScratchPieces = 4
 // (off, len(p)) it holds nothing for in missing, the content version of each
 // piece it served in held, and the file's change version in asOf. missing and
 // held are in offset order, and missing is exact: it names the bytes not
-// served, never widened to a record, and the bytes of p under it are left
-// untouched, never zero-filled.
+// served, never widened to a record. The bytes of p under it are as they were,
+// or zeros where a record read into p did not verify: they are never content.
 //
 // A cancelled ctx is refused first and changes nothing; a handle whose close
 // began is refused next, with core.ErrClosed. The file's tag is checked
@@ -41,9 +41,9 @@ const spanScratchPieces = 4
 // before its version is drawn and its version is not reported until the
 // change's whole effect is applied, so asOf never names a change still in
 // flight or not yet applied to the index. Each distinct record the span names is read
-// once, with no lock held, and no byte of it is copied into p until its header
+// once, with no lock held, and no byte of it is served until its header
 // decoded at its own place, matched every index entry that named it, and the
-// bytes it serves were verified: the checksum table and served pieces for a
+// bytes it serves were verified, in p itself for a large read of one record: the checksum table and served pieces for a
 // format-3 multi-piece record, the whole payload otherwise. A record that
 // fails a check is handed to
 // Corrupt under the sequence number its index entries carry, whatever its
@@ -164,7 +164,7 @@ func (r *reading) serve(placed []index.Placed, again bool) error {
 // serveRecord reads g's record, verifies it and copies its pieces into p, or
 // hands it to Corrupt and serves what Corrupt answers. The record is read into
 // a pooled buffer, handed back once on return, after every payload read into
-// it was copied into p.
+// it was copied into p, or straight into p where readRecord can.
 //
 // The read goes through the journal's unread set (readRecordHeld): a record
 // no read has returned the bytes of is held as unread, and the read answers
@@ -174,7 +174,7 @@ func (r *reading) serve(placed []index.Placed, again bool) error {
 func (r *reading) serveRecord(g recordPieces, again bool) error {
 	bp := recordBufs.Get().(*[]byte)
 	defer recordBufs.Put(bp)
-	payload, h, _, verdict, err := r.c.readRecordHeld(r.ctx, r.st, r.id, g.at, g.pieces, bp, false)
+	payload, h, _, verdict, err := r.c.readRecordHeld(r.ctx, r.st, r.id, g.at, g.pieces, bp, false, r.dst(g.pieces))
 	switch {
 	case segmentGone(err):
 		return r.resolveAgain(g, again)
@@ -232,7 +232,7 @@ func (r *reading) serveRecord(g recordPieces, again bool) error {
 	// copy that fails after its repoint must be dropped by the read that found
 	// it.
 	at := index.RecordAt{Segment: out.Copy.Segment, Offset: uint32(out.Copy.Off)}
-	payload, _, _, verdict, err = r.c.readRecord(r.ctx, r.st, r.id, at, g.pieces, bp, false)
+	payload, _, _, verdict, err = r.c.readRecord(r.ctx, r.st, r.id, at, g.pieces, bp, false, nil)
 	switch {
 	case segmentGone(err):
 		r.miss(g.pieces)
@@ -317,12 +317,24 @@ func (r *reading) resolveAgain(g recordPieces, again bool) error {
 	return r.serve(placed, false)
 }
 
+// dst is the part of p that pieces fill when they are one piece, and nil when
+// one record backs several: it is read once, and p is not contiguous there.
+func (r *reading) dst(pieces []index.Placed) []byte {
+	if len(pieces) != 1 {
+		return nil
+	}
+	return r.p[pieces[0].Extent.Off-r.off:][:pieces[0].Extent.Len]
+}
+
 // copyOut copies each piece's bytes of a verified payload into p and records
-// the piece as held.
+// the piece as held. A payload read straight into p is already in its place.
 func (r *reading) copyOut(payload recordPayload, pieces []index.Placed) {
 	for _, pc := range pieces {
 		dst := r.p[pc.Extent.Off-r.off:][:pc.Extent.Len]
-		r.n += copy(dst, payload.slice(int64(pc.Skip), pc.Extent.Len))
+		if src := payload.slice(int64(pc.Skip), pc.Extent.Len); &src[0] != &dst[0] {
+			copy(dst, src)
+		}
+		r.n += len(dst)
 		r.held = append(r.held, core.Held{Extent: pc.Extent, Version: pc.Version})
 	}
 }

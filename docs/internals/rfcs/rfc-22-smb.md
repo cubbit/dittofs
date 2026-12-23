@@ -690,31 +690,34 @@ one gateway node's memory; a client that loses the node signs in again.
   says what is recorded.
 
   A session setup whose credential fails is never made anonymous or guest; it
-  fails. These rules gate `TREE_CONNECT`; a session re-authenticated as null or
-  guest keeps the trees and keys it already has (re-authentication, below).
+  fails. These rules gate `TREE_CONNECT`.
 - **Re-authentication in place.** A `SESSION_SETUP` naming an existing
   `SessionId` without `SMB2_SESSION_FLAG_BINDING` re-authenticates that session
   ([RFC 18 §3.8](rfc-18-identity.md#3.8%20Re-authentication)): the adapter
-  passes the session's current evidence in `SignInStep`, and a success keeps the
-  session's trees, opens and keys and replaces the session's identity with the
-  one the new proof establishes, in one step, whoever it names, null and
-  guest included. Every open
-  handle keeps the access granted at its open. Any failed re-authentication
-  tears the session down as
+  passes the session's current evidence in `SignInStep`. It **MUST** establish
+  the session's own principal and kind (user, guest or null): a success keeps the
+  session's trees, opens and keys and replaces the rest of its identity, groups
+  and evidence, in one step, so every open's caller stays its opener. The adapter
+  compares the principal the proof establishes with the session's: one that
+  proves another principal, or changes between user, guest and null, **MUST** be
+  answered `STATUS_ACCESS_DENIED` and is a failed one. Any failed
+  re-authentication tears the session down as
   MS-SMB2 3.3.5.5.3 requires: its opens close, pending change notifications
   complete `STATUS_NOTIFY_CLEANUP`, its trees are removed, and the session
   ends through one `Disconnect`, as at `LOGOFF`.
 
-> decision: a successful re-authentication replaces the session's identity in
-> place, and open handles keep the access granted at open. MS-SMB2 3.3.5.5 and
-> the reference servers behave this way, and the reference suite's
-> `smb2.session.reauth2`–`reauth4` depend on it. The ceiling: a handle opened by
-> the earlier identity keeps that identity's grant, whoever the session now
-> acts as; every new open and path call is decided for the new identity. A
-> session re-authenticated as null or guest keeps its trees and the keys its
-> first sign-in derived, so it is never keyless, and a new `TREE_CONNECT` from
-> it follows the null and guest rules above. Overturned by a client shown to
-> rely on a re-authentication narrowing an existing handle's access.
+> decision: a re-authentication renews a proof and never changes the principal.
+> Every call through an open is refused to any principal but its opener
+> ([RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open)), so a session that became
+> another principal could neither use nor close the handles it holds. MS-SMB2
+> 3.3.5.5.3 keeps a valid session's security context on a re-authentication, and
+> Samba refuses a changed primary SID (CVE-2026-120972). The rule is stricter than
+> MS-SMB2 3.3.5.5.2 for an expired session, whose security context that section
+> discards: the session's opens keep their opener either way. The cost: a client that
+> switches user sets up a new session, and `smbtorture`'s older
+> `smb2.session.reauth2` to `reauth5`, which expect the change to succeed, become
+> known failures once the adapter applies this rule. Revisit for a client shown
+> to need a user switch in place.
 - **An expired session keeps its release commands.** On a session past its
   evidence's expiry, every command but `SESSION_SETUP` (re-authentication),
   `LOGOFF`, `CLOSE`, `CANCEL`, an unlocking `LOCK` and an oplock or lease break
@@ -961,10 +964,9 @@ carries many users' sessions at once.
   ([RFC 14 §2.1](rfc-14-open-state.md#2.1%20Client)): the first
   authenticated `SESSION_SETUP` naming a known `ClientGuid` finds that record
   whoever authenticates, and is never refused for its principal.
-  A session joins no client while it is null or guest; one re-authenticated as a
-  user joins then, as at a first authenticated setup. A session re-authenticated
-  as null or guest stays in the record it had joined until it ends. A session that is null
-  or guest at the `CREATE`, by its setup or a re-authentication, is granted no
+  A session joins no client while it is null or guest, and since a
+  re-authentication keeps its kind (§4.1), a null or guest session never joins
+  one. A null or guest session is granted no
   lease or oplock: the grant budget, the caching fence and a break's routing are
   a client's, and a guest has none. The `CREATE` succeeds with
   `SMB2_OPLOCK_LEVEL_NONE` and no lease context in the response.
@@ -1015,9 +1017,7 @@ carries many users' sessions at once.
   names none: it asks the
   adapter on each node in `Reach.Sessions` in parallel, giving it the openers,
   and each picks a session of the client signed in now as an opener, or none,
-  and answers whether it sent ([RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks)). A session
-  re-authenticated as another principal, null or guest is therefore never
-  picked for the opener's break. An acknowledgement is checked against the open's principal, not only
+  and answers whether it sent ([RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks)). An acknowledgement is checked against the open's principal, not only
   the `ClientGuid`; one arriving on the connection the break was sent on is
   made as the session the break was sent to, since the sessions of one
   machine's users share that connection and MS-SMB2 does not say which of them
@@ -1089,7 +1089,8 @@ remote procedure calls (DCE/RPC) over named pipes. Admission is
 
 `TREE_CONNECT` is `Root` with the share's name ([RFC 17 §4.9](rfc-17-vfs.md#4.9%20Shares%2C%20mounts%20and%20trees)),
 then `StatFS` on its handle for the share's ID, which `ShareInfo` does not carry;
-a tree connect to `IPC$` makes no service call.
+a tree connect to `IPC$` makes no service call. A name no share has, `Root`'s
+`ErrNotFound`, is answered `STATUS_BAD_NETWORK_NAME` (MS-SMB2 3.3.5.7).
 Its response carries the share's `ExportPolicy.SMB`:
 
 - **Encrypt.** The share is marked as encrypting data
@@ -1142,7 +1143,7 @@ three services:
 | --- | --- | --- |
 | server service (srvsvc) | `NetShareEnumAll`, `NetShareGetInfo` (levels 0, 1, 2, 501, 1005), `NetSrvGetInfo` | `ListShares`, filtered as [RFC 17 §4.9](rfc-17-vfs.md#4.9%20Shares%2C%20mounts%20and%20trees) says, and for `NetShareGetInfo` by the name asked; `NetSrvGetInfo` the installation's name |
 | workstation service (wkssvc) | `NetWkstaGetInfo` (100, 101) | the installation's name |
-| local security authority (lsarpc) | `OpenPolicy2`, `LookupSids2/3`, `LookupNames3/4`, `Close` | RFC 18's principals, spelled as [RFC 18 §4.6](rfc-18-identity.md#4.6%20Names) says — the security tab cannot show names without it |
+| local security authority (lsarpc) | `OpenPolicy`, `OpenPolicy2`, `OpenPolicy3`, `LookupSids`, `LookupSids2/3`, `LookupNames3/4`, `Close` | RFC 18's principals, spelled as [RFC 18 §4.6](rfc-18-identity.md#4.6%20Names) says: the security tab cannot show names without it |
 
 Every other call is answered `DCERPC_FAULT_OP_RNG_ERROR`. Witness, **(cluster)**,
 is served over RPC on TCP, not on `IPC$` ([§14](#14.%20Witness)).
@@ -1166,8 +1167,8 @@ up its cache, and how a reconnect finds its open.
   disposition, desired access, share access as the deny mode, a wanted lease and
   a durability, in one atomic step.
 - Each create option and create context (a tagged extra in the request: a lease
-  request, a durability request, a snapshot time) maps to one service concept or
-  is refused, as [Appendix D](#Appendix%20D%20%E2%80%94%20create%20options%20and%20contexts)
+  request, a durability request, a snapshot time) maps to one service concept, is
+  accepted as a hint, is ignored or is refused, as [Appendix D](#Appendix%20D%20%E2%80%94%20create%20options%20and%20contexts)
   lists. Three are worth knowing: opening by numeric id is refused, because
   nothing indexes files by id ([RFC 7 §6.5](rfc-7-namespace-metadata.md#6.5%20A%20protocol%27s%20numeric%20file%20id%20is%20a%20stored%20number%2C%20never%20reused)); a create carrying an app instance id closes an
   earlier open with the same id, from another client and only for a caller
@@ -1177,8 +1178,11 @@ up its cache, and how a reconnect finds its open.
   `OpenID`, which every open by a call stating `SMBCaps` gets, as it holds `WantOpenID`, unique across the installation
   ([RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open)), and name the open's shard, so any node finds the open from it and routes a
   reconnect to its primary without the path (§6.4).
-- Its volatile half names the entry in the gateway node's table and is
-  invalid on any other node.
+- Its volatile half names the entry in the gateway node's table, is never all
+  ones, is never reissued in its session and is invalid on any other node.
+  Outside a reconnect, which §6.4 answers, a request whose persistent half is
+  not the one that entry's open was given is `STATUS_FILE_CLOSED`, as is one
+  whose volatile half names no entry.
 - **Generic rights are mapped before the open.** `GENERIC_READ`,
   `GENERIC_WRITE`, `GENERIC_EXECUTE` and `GENERIC_ALL` in `DesiredAccess`
   (MS-SMB2 2.2.13.1) **MUST** be mapped through the file generic mapping to
@@ -1872,10 +1876,12 @@ holds an open, so that its own writes do not move it.
 - The allocation size reported is `Charged`
   ([RFC 7 §2.8](rfc-7-namespace-metadata.md#2.8%20A%20share%20is%20one%20filesystem))
   rounded up to 4096.
-- Setting it below the end of file truncates (MS-FSA). Setting it above the
+- Setting it below the end of file truncates (MS-FSA): the value is rounded up
+  to 4096, and the end of file becomes the smaller of that and its own. Setting it above the
   end of file, by `FileAllocationInformation` or the `AlSi` create context, is
   accepted as a hint: it succeeds, reserves nothing, and leaves the end of file
-  and the reported allocation where they were.
+  and the reported allocation where they were. An `AlSi` never truncates and is
+  no `OpenRequest` field.
 
 > decision: allocation size above the end of file is a hint, not a
 > reservation, because nothing below the adapter reserves space: the service
@@ -1894,9 +1900,10 @@ and nothing else: every file may have holes, sparse or not, and holes are
 ### 9.4 Writes, flushes and stability
 
 - `WRITE` is an unstable `Write`, except as below.
-- It is a stable `Write` with `SMB2_WRITEFLAG_WRITE_THROUGH`, on an open made
-  with `FILE_WRITE_THROUGH`, on a persistent open, and on any open on a
-  continuously available share (§6.4).
+- It is a stable `Write` with `SMB2_WRITEFLAG_WRITE_THROUGH`, on an open whose
+  mode has `FILE_WRITE_THROUGH`, set at `CREATE` or by `FileModeInformation`
+  (MS-FSA 2.1.5.15.8), on a persistent open, and on any open on a continuously
+  available share (§6.4).
 - `FLUSH` is `Commit`.
 - **A stability reply waits for overwrites' existence and the marks.** A stable
   write, and a `FLUSH`, **MUST** be answered once the journal has synced every
@@ -1946,11 +1953,20 @@ and nothing else: every file may have holes, sparse or not, and holes are
 
 SMB extended attributes (EAs) are RFC 7 xattrs, the same records NFS's xattr
 operations reach ([RFC 21 §9.3](rfc-21-nfs.md#9.3%20NFSv4.2%20operations)). SMB
-compares EA names without case: a set whose name differs only in case from a
-stored name replaces that one. An EA set or removal through a FileId passes the
+compares EA names without case, so one `SET_INFO` is one `ChangeXattrs` carrying
+the request's whole list, which the service matches and applies as
+[RFC 7 §2.7](rfc-7-namespace-metadata.md#2.7%20Extended%20attributes%20and%20named%20streams)
+states: a set whose name matches a stored one replaces its value and keeps its
+spelling, and an empty value removes. A value past the share's value bound, or
+a list whose values together pass it, is `STATUS_EA_TOO_LARGE` and changes
+nothing, in a `SET_INFO` as in a `CREATE`. A `CREATE`'s `ExtA` list matches names the
+same way. A query by name lists with `Xattrs` and, among the names that match,
+takes the first in byte order; a full query shows every stored name. An EA set or removal through a FileId passes the
 open to the service as its `Target`'s `Open`
 ([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations)), as a rename does (§11), so it
-is decided by the open's grant, an intent handle's privilege included.
+is decided by the open's grant, an intent handle's privilege included. A
+`SET_INFO` `FullEa` through an open of a reparse point (§12.4) is
+`STATUS_EAS_NOT_SUPPORTED` with no call (MS-FSA 2.1.5.15.6).
 
 ## 10. Control codes
 
@@ -2004,7 +2020,7 @@ is answered `STATUS_NOT_SUPPORTED`.
   answered from the engine's allocation, where a zero ref under a newer
   overwrite record counts as data
   ([RFC 17 §5.2](rfc-17-vfs.md#5.2%20Read)).
-- Reparse-point codes are symlinks and junctions
+- Reparse-point codes are symlinks; set and delete are refused
   ([§12.4](#12.4%20Reparse%20points)); object-id codes return the derived
   128-bit file id of §9.1, never the `FileID`; the snapshot listing is
   [§15](#15.%20Previous%20Versions).
@@ -2290,6 +2306,10 @@ A Windows file can carry named alternate data streams beside its main content.
   (RFC 7's `Stream` file); `name::$DATA` and `name` open the file.
 - Any other type after the second colon is `STATUS_OBJECT_NAME_INVALID`; the
   type `$DATA` is matched without case.
+- A path is split at `\` into components, and a component at the wire's `:`,
+  before any private-use character is mapped back (§12.3), so U+F022 never
+  separates a stream. A component ending in `:`, and a stream or type on any
+  component but the last, are `STATUS_OBJECT_NAME_INVALID`.
 - Stream names compare without case on every share, folded unit for unit by
   the share's upcase table, or on a case-sensitive share by the first table
   [RFC 7 §3.3](rfc-7-namespace-metadata.md#3.3%20Case) names.
@@ -2339,6 +2359,24 @@ Case rules are the share's ([RFC 7 §3.3](rfc-7-namespace-metadata.md#3.3%20Case
 SMB adds no folding of its own. The SMB 3.1.1 POSIX extensions are not offered,
 so an SMB client cannot ask for case-sensitive lookup on a case-insensitive
 share.
+
+**A pattern with no wildcard.** A `QUERY_DIRECTORY` whose non-empty pattern
+holds none of `*`, `?`, `<`, `>` and `"` asks for one name, as Windows does to
+probe for a file. It is answered by one
+[`LookupEntry`](rfc-17-vfs.md#3.5%20What%20each%20method%20calls) of that name,
+unmapped as any name is (§12.3), rather than by a scan of the directory: the
+entry the scan would have matched, under its stored spelling, with the listing's
+access check and
+[RFC 19 §3.7](rfc-19-authorization.md#3.7%20Listings%20hide%20what%20the%20caller%20cannot%20read)'s
+filter. A first query that finds nothing, by `LookupEntry` or by a scan, answers
+`STATUS_NO_SUCH_FILE`, not the `STATUS_OBJECT_NAME_NOT_FOUND` of §16.5's
+`ErrNotFound` (MS-FSA 2.1.5.6.3). A later query that finds nothing more, a restarted one
+included, answers `STATUS_NO_MORE_FILES`.
+On the first query of an enumeration an empty pattern is `*`. A later query
+keeps the pattern the enumeration has, and takes a new one only when it
+restarts the scan (MS-FSA 2.1.5.6.3). `.` and `..`, which no directory stores, are answered
+as a scan answers them. On either path, a FileId whose granted access lacks
+`FILE_LIST_DIRECTORY` is `STATUS_ACCESS_DENIED`.
 
 ### 12.3 Names SMB cannot carry
 
@@ -2409,14 +2447,17 @@ which build01 then lists too.
 A reparse point is how Windows marks a symlink or a junction (a directory
 link).
 
-- Symlinks are shown as `IO_REPARSE_TAG_SYMLINK` and junctions as
-  `IO_REPARSE_TAG_MOUNT_POINT`; both are RFC 7 `Symlink`s.
+- Every RFC 7 `Symlink` is shown as `IO_REPARSE_TAG_SYMLINK`. A junction would
+  be `IO_REPARSE_TAG_MOUNT_POINT`, but a `Symlink` stores only its target and
+  no call creates a junction, so none is reported until a call does.
 - **A target is translated, both ways.** A stored target is a POSIX path. In a
   symlink reparse buffer and in the symlink error response, every `/` **MUST**
   be shown as `\`, each component spelled as §12.3 spells names, and
   `SYMLINK_FLAG_RELATIVE` **MUST** be set exactly when the stored target does
-  not begin with `/`. A target set over SMB is stored with `\` turned to `/`;
-  one that is absolute in Windows terms (a drive letter, or `\??\`) is
+  not begin with `/`. `SET_REPARSE_POINT` and `DELETE_REPARSE_POINT` are
+  `STATUS_NOT_SUPPORTED` until a call turns a file into a symlink and back
+  (Appendix G); once one does, a target set over SMB is stored with `\` turned
+  to `/`; one that is absolute in Windows terms (a drive letter, or `\??\`) is
   stored as given and resolves nowhere over NFS. A target with a component
   case 3 would hide is refused on query with
   `STATUS_IO_REPARSE_DATA_INVALID`, never shown altered.
@@ -2436,6 +2477,11 @@ link).
   `STATUS_STOPPED_ON_SYMLINK` with the symlink error response (MS-SMB2
   2.2.2.2.1), and the client resolves it.
 - Other tags are refused ([RFC 7 §2.1](rfc-7-namespace-metadata.md#2.1%20File)).
+- `GET_REPARSE_POINT` on a file that is no reparse point is
+  `STATUS_NOT_A_REPARSE_POINT`, and with an output buffer smaller than the
+  reparse header `STATUS_BUFFER_TOO_SMALL` (MS-FSA 2.1.5.10.14). A buffer that
+  holds the header and not the whole reply gets what fits,
+  `STATUS_BUFFER_OVERFLOW` (MS-FSCC 2.3.28; MS-SMB2 3.3.5.15).
 
 ## 13. Rename and delete with open handles
 
@@ -2457,7 +2503,9 @@ open inside it.
   renamed or deleted. RFC 14 refuses it with `ErrShareViolation`
   ([RFC 14 §9.5](rfc-14-open-state.md#9.5%20Open%20children%20refuse%20an%20SMB%20rename%20or%20delete%20of%20their%20directory)),
   which the adapter answers on this request as Windows does,
-  `STATUS_ACCESS_DENIED`, not `STATUS_SHARING_VIOLATION`.
+  `STATUS_ACCESS_DENIED`, not `STATUS_SHARING_VIOLATION`. A delete disposition
+  on a directory that still holds an entry is `STATUS_DIRECTORY_NOT_EMPTY`
+  first (§16.3).
   Opens deeper in the tree are not checked; RFC 14 names that ceiling and its
   upgrade.
 - A delete is a pending delete set by disposition or `FILE_DELETE_ON_CLOSE`,
@@ -2760,8 +2808,9 @@ onto them and onto the file's type:
   replacing it is `STATUS_ACCESS_DENIED`. Reads, renames of it, EA and
   attribute sets, clearing the flag included, succeed.
 - **Times.** In `FileBasicInformation`, 0 leaves a time unchanged and −1 and −2
-  suspend and resume it (§9.3); any other value is a client-given time, stored
-  as given ([RFC 7 §9.4](rfc-7-namespace-metadata.md#9.4%20The%20change%20attribute%20and%20ctime%20never%20move%20backward)). A time set travels on an open, so a client-given
+  suspend and resume it (§9.3); a value below −2 is `STATUS_INVALID_PARAMETER`
+  and changes nothing (MS-FSA 2.1.5.15.2); any other value is a client-given
+  time, stored as given ([RFC 7 §9.4](rfc-7-namespace-metadata.md#9.4%20The%20change%20attribute%20and%20ctime%20never%20move%20backward)). A time set travels on an open, so a client-given
   time needs write attributes in the open's grant, a mode bit's included
   ([RFC 7 §7.7](rfc-7-namespace-metadata.md#7.7%20What%20a%20caller%20may%20be%20asked%20for%2C%20and%20what%20removing%20a%20name%20needs), [§6.1](#6.1%20Opening%20a%20file)). `ChangeTime` is never suspended (§9.3).
 - **Short names.** RFC 7 stores none
@@ -2804,14 +2853,28 @@ onto them and onto the file's type:
   mapping set of an NTFS volume's `$UpCase` table, which is how Windows servers
   and Samba compare names, so a tree copied from an NTFS volume keeps every
   file, `Straße.docx` beside `STRASSE.docx` included.
-- **Delete pending as SMB sees it.** A disposition set or
-  `FILE_DELETE_ON_CLOSE` sets RFC 14's mark (§13). While it stands, a `CREATE`
-  of the file, and a create, link or rename into the directory it marks, is
-  `ErrDeletePending`, `STATUS_DELETE_PENDING`, and `FileStandardInformation`
-  reports `DeletePending`. The unlink at the last close is RFC 7's ordinary
+- **Delete pending as SMB sees it.** A disposition set marks the file at once;
+  `FILE_DELETE_ON_CLOSE` marks it when that open closes (RFC 14 §9.4). While
+  the mark stands, a `CREATE` of the file, and a create, link or rename into
+  the directory it marks, is `ErrDeletePending`, `STATUS_DELETE_PENDING`.
+  `FileStandardInformation` and `FileAllInformation` report `DeletePending`
+  from the service's `DeletePending`
+  ([RFC 17 §3.5](rfc-17-vfs.md#3.5%20What%20each%20method%20calls)), whichever
+  open set the mark. A disposition set on a directory that holds an entry, a
+  hidden name's included, is `STATUS_DIRECTORY_NOT_EMPTY`; a `CREATE` of it
+  with `FILE_DELETE_ON_CLOSE` succeeds and its close leaves the directory.
+  The unlink at the last close is RFC 7's ordinary
   unlink, run as the marking open's principal under its grant
   ([RFC 7 §8.2](rfc-7-namespace-metadata.md#8.2%20A%20delete%20on%20close%20is%20an%20ordinary%20unlink%2C%20later)). The same mark refuses NFS requests too, as an access
   error ([RFC 21 §11.3](rfc-21-nfs.md#11.3%20Namespace)).
+
+> decision: `DeletePending` is the file's, where MS-FSA 2.1.5.12.27 reports the
+> mark of the link, or of the named stream, the open came through. RFC 14 §9.4
+> holds one mark for the file and refuses every new open of it, through any of
+> its names, so the query reports what a `CREATE` of that name would meet. The
+> cost: an open made through a second hard link reports 1 though its own name
+> stays after the last close, and an open of a stream reports the file's mark.
+> Report it per link once the mark itself is held per link.
 
 ### 16.4 Open state
 
@@ -2913,7 +2976,7 @@ a freeze is held for the freeze's bound, not as capacity, and so never ends
 
 | Service error | SMB answer |
 | --- | --- |
-| `ErrNotFound` | `STATUS_OBJECT_NAME_NOT_FOUND` for the last component of a path, `STATUS_OBJECT_PATH_NOT_FOUND` for an earlier one |
+| `ErrNotFound` | `STATUS_OBJECT_NAME_NOT_FOUND` for the last component of a path, `STATUS_OBJECT_PATH_NOT_FOUND` for an earlier one; `STATUS_BAD_NETWORK_NAME` for a `TREE_CONNECT`'s share name; for a directory query that finds nothing, `STATUS_NO_SUCH_FILE` on the open's first query and `STATUS_NO_MORE_FILES` on a later one (§12.2) |
 | `ErrExist` | `STATUS_OBJECT_NAME_COLLISION` |
 | `ErrNotEmpty` | `STATUS_DIRECTORY_NOT_EMPTY` |
 | `ErrNotDir`, `ErrIsDir` | `STATUS_NOT_A_DIRECTORY`, `STATUS_FILE_IS_A_DIRECTORY` |
@@ -2935,11 +2998,12 @@ a freeze is held for the freeze's bound, not as capacity, and so never ends
 | no service error — the adapter's own refusal of a request whose hold starts on an error the service returned, past its connection's floor while the node's hold pool cannot take it; a call still in the service when its interim goes out is not refused while it runs (§3.3) | `STATUS_INSUFFICIENT_RESOURCES` at once; nothing is held, never `STATUS_DISK_FULL` or `STATUS_FILE_LOCK_CONFLICT` |
 | `ErrDelay` — a node memory pool spent: the share's cap on the request buffers, open state, or a reply reservation's deadline (`DelayResources`, [RFC 24 §4.2](rfc-24-resources.md#4.2%20Across%20shares%3A%20the%20share%20cap%20at%20admission)) | `STATUS_INSUFFICIENT_RESOURCES` at once; never held, since holding it would spend the hold pool on the share short of memory |
 | `ErrBlocked` — a lock left waiting (§7) | pending, with no deadline; completed on grant, or after `CancelLock` |
-| `ErrStale` — the share is being removed or retired ([RFC 16 §2.3.2](rfc-16-metadata-store.md#2.3.2%20Removing%20a%20share)) | `STATUS_NETWORK_NAME_DELETED` for every request on a tree connected to it, so the client drops the tree; a new `TREE_CONNECT` to its name, now free, is `STATUS_BAD_NETWORK_NAME`; a durable handle's reconnect is `STATUS_OBJECT_NAME_NOT_FOUND`. A request held pending on the share's state is answered when `Revoked` reports it with the share-removed reason ([RFC 14 §11](rfc-14-open-state.md#11.%20Interface), [RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks)): an outstanding `CHANGE_NOTIFY` with `STATUS_NOTIFY_CLEANUP`, a waiting lock or any other with `STATUS_NETWORK_NAME_DELETED`; the waiter is already gone, so no `CancelLock` precedes it |
+| `ErrStale` — the share is being removed or retired ([RFC 16 §2.3.2](rfc-16-metadata-store.md#2.3.2%20Removing%20a%20share)) | `STATUS_NETWORK_NAME_DELETED` for every request on a tree connected to it, so the client drops the tree; a new `TREE_CONNECT` to its name, now free, is `STATUS_BAD_NETWORK_NAME`; a durable handle's reconnect is `STATUS_OBJECT_NAME_NOT_FOUND`. A request held pending on the share's state is answered when `Revoked` reports it as `RevokedShare` with `Moved` unset ([RFC 14 §11](rfc-14-open-state.md#11.%20Interface), [RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks)): an outstanding `CHANGE_NOTIFY` with `STATUS_NOTIFY_CLEANUP`, a waiting lock or any other with `STATUS_NETWORK_NAME_DELETED`; the waiter is already gone, so no `CancelLock` precedes it |
 | `ErrNoSpace` — a permanent capacity refusal, as [RFC 8 §10.2](rfc-8-engine.md#10.2%20A%20capacity%20refusal%20comes%20back%20here)'s one table classes it | `STATUS_DISK_FULL` at once |
 | `ErrQuota` — a logical quota, its scope named ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | `STATUS_DISK_FULL` at once for a share-wide or project quota, the volume the client sees; `STATUS_DISK_QUOTA_EXCEEDED` at once for a user or group one |
 | `ErrGrace` — a new open or lock in a shard in grace | held pending until grace ends, then re-run; at grace's end plus 35 s, `STATUS_FILE_NOT_AVAILABLE` |
 | `ErrInvalid`: a name RFC 7 refuses; a copy or clone of overlapping ranges of one file, or a duplicate-extents request longer than `clone_max_len` (§10) | `STATUS_OBJECT_NAME_INVALID` for the name; `STATUS_REQUEST_NOT_ACCEPTED` or `STATUS_INVALID_OPLOCK_PROTOCOL` for a break acknowledgement, decided by the `OPLOCK_BREAK` handler as for `NoRecall` (§6.2); `STATUS_INVALID_PARAMETER` at once otherwise |
+| `ErrInvalid` carrying `TooBig` (§9.5): an EA value, or a list's values together, past the share's value bound | `STATUS_EA_TOO_LARGE` at once (MS-FSA 2.1.5.15.6) |
 | `ErrInvalid` on a `SET_INFO` rename or disposition through a named stream's open holding `DELETE` (§12.1; [RFC 14 §9.4](rfc-14-open-state.md#9.4%20Delete%20on%20close)) | `STATUS_NOT_SUPPORTED` at once: the request is valid and declined |
 | `ErrReadOnly` — a mutation where only reading is admitted ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | `STATUS_MEDIA_WRITE_PROTECTED` at once |
 | `ErrNameTooLong` — a name past the share's length limit | `STATUS_OBJECT_NAME_INVALID` at once |
@@ -2960,7 +3024,7 @@ a freeze is held for the freeze's bound, not as capacity, and so never ends
 | `ErrPerm` — an immutable or append-only file, or a change of owner, group or flags only a privileged caller or the owner may make ([RFC 7 §7.4](rfc-7-namespace-metadata.md#7.4%20The%20identity%20arrives%20resolved)) | `STATUS_ACCESS_DENIED` |
 | `ErrWrongSecurity` — the share's policy does not admit the session's authentication ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | `STATUS_ACCESS_DENIED`, at tree connect and on any later request |
 | `ErrState` (`NotYours`) | `STATUS_FILE_CLOSED`: the FileId names no open of this session |
-| `ErrShareViolation` | `STATUS_SHARING_VIOLATION`; `STATUS_ACCESS_DENIED` for the rename or delete of a directory with an open child (§13) |
+| `ErrShareViolation` | `STATUS_SHARING_VIOLATION`; `STATUS_ACCESS_DENIED` for the rename or delete of a directory with an open child (§13), where a delete disposition on a directory that holds an entry is `STATUS_DIRECTORY_NOT_EMPTY` first |
 | `ErrLocked` | `STATUS_FILE_LOCK_CONFLICT` for I/O; `STATUS_LOCK_NOT_GRANTED` for a lock asked to fail at once |
 | `ErrRangeNotLocked` | `STATUS_RANGE_NOT_LOCKED`: an unlock element names a range the open does not hold; the elements before it stay unlocked (§7) |
 | `ErrDeletePending` | `STATUS_DELETE_PENDING` |
@@ -3312,7 +3376,7 @@ name, a SID, a principal or a client address
 | --- | --- | --- |
 | §3.1 dialects | An SMB1-only and a 2.0.2-only negotiate are refused; a 3.1.1 client gets SHA-512 and its first shared cipher. | an SMB1 fallback left in |
 | §3.1 server GUID | Negotiate, restart the node, negotiate again: assert one `ServerGuid`, the installation's ID. **(cluster)** Negotiate with a second gateway node: assert the same one. | a GUID drawn at each start, or the node's own ID |
-| §4.1 signing | Negotiate from 2.1, 3.0 and 3.1.1 clients; assert `SMB2_NEGOTIATE_SIGNING_REQUIRED` in every response. After session setup, send an unsigned, unencrypted request; assert `STATUS_ACCESS_DENIED`. Replay a message ID already answered, with a bad signature: assert the connection closed and no second signed response for that ID. Set up a null session and a guest one: assert each `TREE_CONNECT` to `IPC$` succeeds and to a data share without the guest flag is `STATUS_ACCESS_DENIED`. Set the share's guest flag: assert the guest's `TREE_CONNECT` succeeds unsigned and the null session's is still `STATUS_ACCESS_DENIED`; set the share to encrypt as well: assert the guest refused. Re-authenticate a signed session as guest: assert it succeeds and its trees remain. Send a signed request with one signature byte flipped; assert `STATUS_ACCESS_DENIED` on its message ID and the next request on the connection served. Under each signing algorithm, hold a blocking `LOCK` and send a signed `CANCEL` for it: assert `STATUS_CANCELLED` and the connection open. Hold one again and send an unsigned `CANCEL` for it naming the session: assert `STATUS_ACCESS_DENIED` under a zero signature and the `LOCK` still held pending. Send a `CANCEL` with one signature byte flipped: assert the connection closed with no response. | a per-share signing flag, unsigned requests accepted, a null session or a guest without the share's flag reaching data, a guest on an encrypting share, or a bad signature on any request but a `CANCEL` dropped unanswered, or one on a `CANCEL` answered, or an unsigned `CANCEL` ending the hold |
+| §4.1 signing | Negotiate from 2.1, 3.0 and 3.1.1 clients; assert `SMB2_NEGOTIATE_SIGNING_REQUIRED` in every response. After session setup, send an unsigned, unencrypted request; assert `STATUS_ACCESS_DENIED`. Replay a message ID already answered, with a bad signature: assert the connection closed and no second signed response for that ID. Set up a null session and a guest one: assert each `TREE_CONNECT` to `IPC$` succeeds and to a data share without the guest flag is `STATUS_ACCESS_DENIED`. Set the share's guest flag: assert the guest's `TREE_CONNECT` succeeds unsigned and the null session's is still `STATUS_ACCESS_DENIED`; set the share to encrypt as well: assert the guest refused. Re-authenticate a signed session as guest: assert `STATUS_ACCESS_DENIED`, and the session and its trees gone. Send a signed request with one signature byte flipped; assert `STATUS_ACCESS_DENIED` on its message ID and the next request on the connection served. Under each signing algorithm, hold a blocking `LOCK` and send a signed `CANCEL` for it: assert `STATUS_CANCELLED` and the connection open. Hold one again and send an unsigned `CANCEL` for it naming the session: assert `STATUS_ACCESS_DENIED` under a zero signature and the `LOCK` still held pending. Send a `CANCEL` with one signature byte flipped: assert the connection closed with no response. | a per-share signing flag, unsigned requests accepted, a null session or a guest without the share's flag reaching data, a guest on an encrypting share, or a bad signature on any request but a `CANCEL` dropped unanswered, or one on a `CANCEL` answered, or an unsigned `CANCEL` ending the hold |
 | §10 `IOCTL` header | Send an `IOCTL` with `Flags` 0 and a `FileId` naming no open: `STATUS_NOT_SUPPORTED`. From a 3.0 client, send `VALIDATE_NEGOTIATE_INFO` with `MaxOutputResponse` 0, 1 and 23, each on its own connection: each closes it with no response. Send `VALIDATE_NEGOTIATE_INFO` with `Flags` 0 and `MaxOutputResponse` 0: `STATUS_NOT_SUPPORTED`, the connection open. | an `IOCTL` run as an FSCTL, a validation answered into a buffer the client did not offer, or a connection closed for one without the flag |
 | §4.4 client record | From one machine, sign in as alice and then bob on two connections with one `ClientGuid`: assert both sessions succeed under one client record, and that bob's durable reconnect naming alice's FileId is refused. | a principal kept on the SMB client record, or opens checked against it |
 | §4.1, §5.1 encryption | A 3.1.1 session that does not encrypt connects to an encrypting share: assert the tree connect reply is unencrypted and carries `SMB2_SHAREFLAG_ENCRYPT_DATA`, the next request is accepted only encrypted, and an unencrypted one is `STATUS_ACCESS_DENIED`; a signed, unencrypted `CANCEL`, synchronous or asynchronous, of a request held on that tree ends it. A 3.1.1 client sharing no cipher, and a 2.1 client, are refused at tree connect. | a session refused at tree connect for not encrypting, or an unencrypted request accepted on an encrypting share |
@@ -3320,7 +3384,7 @@ name, a SID, a principal or a client address
 | §4.1 ticket addresses | Sign in with Kerberos tickets carrying no addresses, a NetBIOS address only, the connection's IPv4 address, and another IPv4 address only: assert the first three accepted and the last refused. | addresses ignored, or a NetBIOS entry treated as a restriction |
 | §4.2 multichannel | smbtorture `smb2.multichannel`; then bind a channel to a session on another node and assert `STATUS_USER_SESSION_DELETED`. | channels accepted across nodes |
 | §4.2 bind refusals | On one node, send a bind for each row of §4.2's table: assert its status, that a `TREE_CONNECT` naming the session on that connection is then `STATUS_USER_SESSION_DELETED`, except where the connection already carried the session, and, where the session is established and valid, that it still serves its first channel. | a channel added that the table refuses, or a session damaged by a refused bind |
-| §4.4 zero `ClientGuid` | Negotiate with an all-zero `ClientGuid` from two machines and sign in as users: assert each session sends `Connect` under a name of its own, an open asking for a lease and a durable handle succeeds and gets neither, one asking for a persistent handle on a continuously available share gets none, a `CREATE` with the same app instance id from the second leaves the first's open, and a `LOGOFF` of one closes its opens alone. Sign in as guest: assert no `Connect` is sent, then re-authenticate it as a user and assert one is. Repeat the guest half with a non-zero `ClientGuid`. | unrelated machines merged into one client record, or closing each other's opens; an authenticated open refused or left behind for lack of a client |
+| §4.4 zero `ClientGuid` | Negotiate with an all-zero `ClientGuid` from two machines and sign in as users: assert each session sends `Connect` under a name of its own, an open asking for a lease and a durable handle succeeds and gets neither, one asking for a persistent handle on a continuously available share gets none, a `CREATE` with the same app instance id from the second leaves the first's open, and a `LOGOFF` of one closes its opens alone. Sign in as guest: assert no `Connect` is sent, and that re-authenticating it as a user is refused and still sends none. Repeat the guest half with a non-zero `ClientGuid`. | unrelated machines merged into one client record, or closing each other's opens; an authenticated open refused or left behind for lack of a client |
 | §4.3, §6.4 reconnect | smbtorture `smb2.durable-open`, `smb2.durable-v2-open`; a Windows client copying a large file while its gateway node is killed finishes the copy; repeat killing the primary. | sessions assumed durable; reconnect matched on FileId alone |
 | §6.4 matching | Reconnect with another user, another share, another `CreateGuid`; assert each refused. | |
 | §6.4 directory | On a continuously available share, open a directory asking a persistent handle and a lease: assert the open succeeds with no durable context and no lease. Drop the network and reconnect it, once with the lease key and once without: assert `STATUS_OBJECT_NAME_NOT_FOUND` each time. | a persistent handle granted on a directory |
@@ -3356,13 +3420,16 @@ name, a SID, a principal or a client address
 | §10 FSCTLs | smbtorture `smb2.ioctl` (copychunk, sparse, zero data, allocated ranges, duplicate extents). Duplicate extents and copychunk from a file onto an overlapping range of itself: assert `STATUS_INVALID_PARAMETER` and the file unchanged. Write into the source range of a running 512 MiB duplicate-extents: assert an interim `STATUS_PENDING`, the write answered success only after the clone, and the clone equal to the source before the write. Duplicate-extents one byte over `clone_max_len`: assert `STATUS_INVALID_PARAMETER`. Copy a 4 GiB file with copychunk while writing its source: assert no source write waits longer than one chunk. Copy in Explorer between two shares in different namespaces: assert copychunk is `STATUS_NOT_SUPPORTED` and the copy completes by reading and writing. | an overlapping or over-length clone run, a cross-namespace copy attempted, a copy freezing its whole source, or a clone reading a source that changed under it |
 | §11 SACL | As an administrator, set a SACL with an audit entry, access the file; assert an access event and that `GETATTR` of `sacl` over NFS, as an administrator, shows it. As the file's owner who is not one, ask for `ACCESS_SYSTEM_SECURITY` over SMB and for `sacl` over NFS; assert `STATUS_PRIVILEGE_NOT_HELD` and `NFS4ERR_ACCESS`. | the SACL open to the file's owner in either protocol |
 | §12.3 names | On a `posix` share, create over NFS a non-UTF-8 name and `a:b`; list over SMB. Assert the first absent, the second shown with U+F022 and openable. On a `windows` share, assert the non-UTF-8 NFS create refused as an invalid name, and `a:b` created, listed over SMB as `a` U+F022 `b` and openable. Create `x?` over SMB: assert `STATUS_OBJECT_NAME_INVALID`. On a `posix` share, create `x` followed by U+F025 over SMB and see `x?` over NFS; on a `windows` share, the same create succeeds and NFS sees the U+F025 code point itself. Create `CON`, `con.txt`, `CON .txt`, `CONIN$`, `LPT1` and `a:s*t` over SMB: assert each `STATUS_OBJECT_NAME_INVALID`; create `a:s:$DATA`, `a:s:$data` and `a:CON`: assert each created. On a `posix` share, create U+F029 U+F029 over SMB, which converts back to `..`: assert it refused, as `..` is; on a `posix` share, create `CON` over NFS and open it over SMB. | an escape that collides, a forbidden character accepted from SMB, a device name created from SMB, or NFS's `a:b` refused on a `windows` share |
-| §12.4 symlink targets | Over NFS, create links to `../a/b` and `/srv/x`; query each over SMB. Assert `..\a\b` with `SYMLINK_FLAG_RELATIVE` set and `\srv\x` with it clear. Set a relative target `c\d` over SMB; assert NFS `READLINK` returns `c/d`. | targets shown with `/`, or every target marked absolute |
+| §9.5 EA names | Set `Foo`, then `foo` with another value, over SMB: one attribute named `Foo` with the new value. Make `bar` and `BAR` over NFS; set `Bar` empty over SMB: both gone. A list with one refused name changes nothing, and so does a list whose values pass the share's value bound only together, answered `STATUS_EA_TOO_LARGE`. Set an EA through an open of a symlink: `STATUS_EAS_NOT_SUPPORTED`. | a second record per spelling, half a list applied, a bound checked value by value, or an EA stored on a symlink |
+| §12.2 name probe | Query a directory for `readme` where `README` is stored, and for a name access-based enumeration hides. Assert the stored spelling, and the hidden name answered `STATUS_NO_SUCH_FILE` as a missing one; assert both equal what a `*` listing shows. | the asked spelling echoed, or a hidden name disclosed |
+| §12.4 symlink targets | Over NFS, create links to `../a/b` and `/srv/x`; query each over SMB. Assert `..\a\b` with `SYMLINK_FLAG_RELATIVE` set and `\srv\x` with it clear. `SET_REPARSE_POINT` and `DELETE_REPARSE_POINT` on a file: each `STATUS_NOT_SUPPORTED`, and the file unchanged. | targets shown with `/`, or every target marked absolute, or a refused set that changes the file |
 | §13 rename | smbtorture `smb2.rename`, `smb2.sharemode`; rename a directory with a file below it open over NFS. | |
 | §14 Witness | **(cluster)** smbtorture `rpc.witness`; drain a node and assert a registered client receives `CLIENT_MOVE` and moves. | |
 | §15 snapshots | smbtorture `smb2.twrp`; Explorer's Previous Versions tab lists and restores a file. With subtree snapshots of two disjoint home directories sharing an ordinal, enumerate at each home and at the share root: assert each lists only the snapshots visible at its path, with no token twice, and a `TWrp` open at each home reaches its own subtree's snapshot. Query `FsVolume` and `FileIdInformation` for one file live and through two snapshots; assert three distinct volume serials and three distinct file ids. | a snapshot reporting the share's volume serial, so a client takes its file for the live one |
 | §3.1 capabilities | Negotiate 2.1, 3.0, 3.0.2 and 3.1.1, each once with every capability bit set in the request and once with none; assert `Capabilities` equals the §3.1 table's column for each dialect, the "if asked" bits clear when the request left them clear. On a continuously available share, a Windows client asks for a persistent handle. | a continuously available share whose clients ask only for durable handles |
 | §4.3 per-session disconnect | Bind two channels of one session; drop one: assert no volatile open closes and no durable timeout starts. On one `ClientGuid`, alice and bob each hold a durable open; alice reconnects with `PreviousSessionId`: assert bob's open stays connected. | a disconnect or previous-session teardown scoped to the machine |
 | §6.1 generic rights | Linux `mount.cifs` opens, reads and writes a file mode 0644 owned by its user; assert success. A `CREATE` with `GENERIC_READ` on a file the user may read: granted. As a member of the file's group, not its owner, `mount.cifs` opens, reads and writes a file mode 0664: assert success; set its DOS attributes through the open: assert `STATUS_ACCESS_DENIED`. As a group member, open a file mode 0620 with `GENERIC_WRITE`: assert granted, with `READ_CONTROL` and `SYNCHRONIZE`. | `GENERIC_*` passed through unmapped, a mapped set's minor rights granted to the owner only, or `READ_CONTROL` and `SYNCHRONIZE` granted from the read bit only |
+| §16.3 delete of a directory | Set the delete disposition on a directory with one child, then on one holding only a name SMB hides: assert `STATUS_DIRECTORY_NOT_EMPTY`, `DeletePending` 0 and that a create inside succeeds. Open it with `FILE_DELETE_ON_CLOSE` and close: assert both succeed and the directory stays. Set the disposition on an empty directory: assert `DeletePending` 1 through a second open. | |
 | §16.3 read-only attribute | Set `FILE_ATTRIBUTE_READONLY` on a file. `CREATE` asking `FILE_WRITE_DATA`, asking `FILE_APPEND_DATA`, and with `FILE_OVERWRITE_IF` and `FILE_SUPERSEDE`: assert each `STATUS_ACCESS_DENIED`; with `MAXIMUM_ALLOWED`: assert granted and `MaximalAccess` without either right. `CREATE` with `FILE_DELETE_ON_CLOSE`, and `SET_INFO` `FileDispositionInformation` with delete: assert `STATUS_CANNOT_DELETE`; `FileDispositionInformationEx` with `FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE` through an open holding `FILE_WRITE_ATTRIBUTES`: assert the file goes at close. Rename another file over it with `ReplaceIfExists`: `STATUS_ACCESS_DENIED`. Read it, rename it, set an EA, clear the flag: assert success. On a read-only directory, create a file in it: success; delete it: `STATUS_CANNOT_DELETE`. The same steps against a Windows server give the same statuses. | a read-only file written, truncated or deleted, a delete answered `STATUS_ACCESS_DENIED`, or the flag enforced on a directory's contents |
 | §6.1 times through an open | On a 2775 directory, bob creates `report.docx` mode 0664 over NFS. As alice, a member of the group and not the owner, overwrite it with Explorer and with `robocopy /COPY:DT /IS`, then `SET_INFO` a past `LastWriteTime` through alice's open: assert each time she set is stored. Over NFS as alice, `touch -d` a past date on bob's file: assert `NFS4ERR_PERM`; as bob: assert success. | a non-owner writer refused a time set SMB cannot express any other way, or NFS's owner rule relaxed with it |
 | §13, §9.5 through the handle | As an `admin`, open with `FILE_OPEN_FOR_BACKUP_INTENT` and `FILE_DELETE_ON_CLOSE` a file whose DACL excludes the `admin`, set an EA through the handle, and close: assert the EA stored and the file gone. Make the deferred unlink fail at the close (the directory made immutable meanwhile): assert the `CLOSE` succeeded, the file stays, and `vfs_deferred_unlink_refusals_total` rose by one. | a delete-on-close or an EA set re-checked without the open's grant, or a refused deferred unlink lost silently |
@@ -3373,7 +3440,7 @@ name, a SID, a principal or a client address
 | §11 backup intent | A session whose principal a grant names `admin`: open a file its DACL denies without `FILE_OPEN_FOR_BACKUP_INTENT`, assert `STATUS_ACCESS_DENIED` and `MaximalAccess` without the denied right; with it, assert granted. A guest session with the intent: assert denied. As that `admin`, open with the intent and `MAXIMUM_ALLOWED` a file whose DACL grants it nothing: assert granted, and a read and a write through the handle served. As that `admin`, run `robocopy /B /SECFIX` of a tree whose files' DACLs exclude the `admin`, with other owners and groups: assert every file's owner, group and DACL restored. Set another owner through a handle opened without the intent: assert `STATUS_ACCESS_DENIED`. | privilege applied to every open of an `admin` session, or stopping at the intent `CREATE` so a restore cannot set a DACL |
 | §5.2 IPC$ | smbtorture `rpc.srvsvc`, `rpc.wkssvc`; a hidden share is absent from `NetShareEnumAll`. | |
 | §2 profile containers | The reference workload's sign-in storm and an hour of random 64 KiB overwrites, with a gateway node and then a primary failed mid-run: every container mounts again without a repair prompt, and every write acknowledged before the failure reads back. Then truncate a container by 20% through the session's own handle, as sign-out compaction does, and read it back cold (no cache on the reading node): byte-for-byte equal to the expected prefix. | a truncate through a held handle that leaves stale data past the new end, or loses data before it |
-| §4.1 re-authentication | alice holds a Kerberos session with a tree and an open. Re-authenticate with alice's wrong password: the session, its tree and open gone, pending notifies completed `STATUS_NOTIFY_CLEANUP`. Re-authenticate as alice with a new ticket: the tree and open still work and the new expiry is in force. Re-authenticate as bob: a new open is decided for bob, and alice's open keeps the access it was granted. smbtorture `smb2.session.reauth1`–`reauth6` pass as they do against the reference servers. |
+| §4.1 re-authentication | alice holds a Kerberos session with a tree and an open. Re-authenticate with alice's wrong password: the session, its tree and open gone, pending notifies completed `STATUS_NOTIFY_CLEANUP`. Re-authenticate as alice with a new ticket: the tree and open still work and the new expiry is in force. Re-authenticate as bob, and in a second run as anonymous: `STATUS_ACCESS_DENIED`, and the session, its tree and open gone. Re-authenticate an anonymous session as alice: `STATUS_ACCESS_DENIED`, and the session gone. smbtorture `smb2.session.reauth1` and `reauth6` pass, and `reauth2` to `reauth5` as an smbtorture carrying Samba's fix for CVE-2026-120972 expects the refusal. |
 | §16.5 chains | smbtorture `smb2.compound.interim1`: a `CHANGE_NOTIFY` that is a chain's last member goes pending after the `CREATE` before it succeeds, and a `CANCEL` ends it `STATUS_CANCELLED`. smbtorture `smb2.compound.interim2`: a `CHANGE_NOTIFY` before the last member is answered `STATUS_INTERNAL_ERROR` and the `GETINFO` after it succeeds. | a member before the last held pending, or a pending last member answered at once |
 | §4.1 expired session | smbtorture `smb2.session.expire2s`. Let a session's ticket expire: assert a `READ` is `STATUS_NETWORK_SESSION_EXPIRED`, a signed `CANCEL` of a held request ends it, and `CLOSE`, an unlocking `LOCK`, a lease break acknowledgement and `LOGOFF` succeed. |
 | §4.3 `PreviousSessionId` | alice holds a session; a new `SESSION_SETUP` names it with a wrong password, then with a null session, then as bob: assert alice's session and opens untouched each time. Then as alice: assert it torn down. |
@@ -3418,6 +3485,7 @@ that starts passing means the decision changed and this list is stale.
 | smbtorture `smb2.streams.basefile-rename-with-open-stream` | a rename of a file whose stream is open sharing delete is granted (§12.1) |
 | smbtorture `smb2.name-mangling.mangle`, `smb2.name-mangling.mangled-mask` | no 8.3 short names (§9.2, Appendix E.3) |
 | smbtorture `smb2.dirlease` tests | no directory leases (§6.2) |
+| smbtorture `smb2.session.reauth2` to `reauth5`, and `smb2.reauth2` to `reauth5` in the Kerberos run | a re-authentication never changes the principal (§4.1); only while the harness pins an smbtorture without Samba's fix for CVE-2026-120972, as 4.22.6 is |
 | smbtorture `smb2.persistent-open.directory-disconnect` | no persistent handle on a directory (§6.4) |
 | WPTS `BVT_Negotiate_SMB2002`, `BVT_Negotiate_Compatible_2002` | SMB 2.0.2 refused (§3.1) |
 | WPTS `Negotiate_SMB311_IsServerToClientNotificationsSupported` | `SMB2_GLOBAL_CAP_NOTIFICATIONS` clear (§3.1) |
@@ -3473,7 +3541,7 @@ rows reaching one file over SMB and NFS in `e2e/cross-protocol`, those with a
 Linux kernel client in `e2e`, those that need Windows itself in
 `clients/windows`, the platform clients' workloads over a mount in `clients`,
 `clients/smb21` and `clients/macos`, and the hour-long profile-container run
-in `system`. fsfuzz's SMB rounds are registered as `fs-fuzz` (the tool restored
+in `e2e/system`. fsfuzz's SMB rounds are registered as `fs-fuzz` (the tool restored
 from the deleted test/smbfuzz as test/fsfuzz): the DittoFS base cell reports not
 run until the node serves SMB, and the `fs-fuzz/samba` option runs the
 reference control. Once the DittoFS SMB backend is written, the base cell compares
@@ -3564,21 +3632,31 @@ Every share, whatever its policy:
 | Option or context | Maps to |
 | --- | --- |
 | `FILE_DELETE_ON_CLOSE` | pending delete ([RFC 14 §9.4](rfc-14-open-state.md#9.4%20Delete%20on%20close)) |
-| `FILE_WRITE_THROUGH` | every write on the open is stable ([§9.4](#9.4%20Writes%2C%20flushes%20and%20stability)) |
+| `FILE_WRITE_THROUGH` | sets write-through in the open's mode, which `SET_INFO` `Mode` may change ([§9.4](#9.4%20Writes%2C%20flushes%20and%20stability)) |
 | `FILE_OPEN_REPARSE_POINT` | the symlink itself, not its target |
 | `FILE_OPEN_FOR_BACKUP_INTENT` | the open, and every request through it, is privileged when the session's principal is ([§11](#11.%20Security%20descriptors)); otherwise ignored |
 | `GENERIC_*` in `DesiredAccess` | mapped to `FILE_GENERIC_*` / `FILE_ALL_ACCESS` before `Open` ([§6.1](#6.1%20Opening%20a%20file)) |
 | `FILE_OPEN_BY_FILE_ID` | `STATUS_NOT_SUPPORTED`: no index from a numeric id to a file ([RFC 7 §6.5](rfc-7-namespace-metadata.md#6.5%20A%20protocol%27s%20numeric%20file%20id%20is%20a%20stored%20number%2C%20never%20reused)) |
+| `FILE_NO_EA_KNOWLEDGE` | `STATUS_ACCESS_DENIED` beside `ExtA` (MS-SMB2 2.2.13); otherwise nothing, as no extended attribute keeps a `FILE_NEED_EA` flag |
 | `MxAc` (maximal access) | `OpenResult.MaximalAccess` ([§11](#11.%20Security%20descriptors)) |
 | `QFid` (on-disk id) | `FileId` as `FileIdInformation` reports it ([Appendix E.1](#E.1%20Supported)) |
 | `RqLs` v1 and v2 (lease request) | a lease request ([§6.2](#6.2%20Oplocks%20are%20leases)) |
 | `DHnQ`, `DH2Q`, `DHnC`, `DH2C` (durable request, reconnect) | durability and reconnect ([§6.4](#6.4%20Durable%20and%20persistent%20handles)) |
-| `AlSi` (allocation size) | allocation size ([§9.3](#9.3%20Timestamps%2C%20allocation%20and%20sparse%20files)) |
+| `AlSi` (allocation size) | nothing: a hint the open accepts ([§9.3](#9.3%20Timestamps%2C%20allocation%20and%20sparse%20files)) |
 | `SecD` (security descriptor) | the new file's ACL, owner and group, in place of the inherited ACL ([§11](#11.%20Security%20descriptors)) |
-| `ExtA` (extended attributes) | initial extended attributes ([§9.5](#9.5%20Extended%20attributes)) |
+| `ExtA` (extended attributes) | `CreateArgs.Xattrs`, the extended attributes of a file the open creates ([§9.5](#9.5%20Extended%20attributes)) |
 | `TWrp` (timewarp) | the snapshot at that time ([§15](#15.%20Previous%20Versions)) |
 | `AppInstanceId`, `AppInstanceVersion` | RFC 14's `Durable.Instance`; a second open with the same id, from another client that may read the file, closes the first (§6.4) |
 | `SVHDX_OPEN_DEVICE_CONTEXT` (shared virtual disk) | `STATUS_NOT_SUPPORTED` |
+
+A context the table does not list is ignored
+([§16](#16.%20Translation)). `DHnQ` beside `DHnC` is ignored. `DH2Q` beside
+`DHnQ`, `DHnC` or `DH2C`, and `DH2C` beside `DHnQ` or `DHnC`, are
+`STATUS_INVALID_PARAMETER`, as is a listed context carried twice.
+
+> decision: MS-SMB2 names no answer for a repeated context. Refusing it keeps the
+> server from choosing which of two requests a client meant. A client seen to
+> repeat one would overturn it.
 
 ## Appendix E — information classes
 
@@ -3630,7 +3708,7 @@ maximum component length 255; and the file system name `NTFS`
 | `SRV_REQUEST_RESUME_KEY` | the open | the key names the open in this node's table |
 | `SRV_COPYCHUNK`, `SRV_COPYCHUNK_WRITE` | one `Copy`, the request's chunks as its `Extents`, not atomic | 256 chunks, 1 MiB each, 16 MiB per request; may report fewer bytes written than asked; a key from another node is `STATUS_OBJECT_NAME_NOT_FOUND`; across namespaces `STATUS_NOT_SUPPORTED` ([§10](#10.%20Control%20codes)) |
 | `DUPLICATE_EXTENTS_TO_FILE` (and `_EX`) | `Clone`, one atomic clone | any alignment; over `clone_max_len` or overlapping ranges of one file `STATUS_INVALID_PARAMETER`; across namespaces `STATUS_NOT_SUPPORTED` ([§10](#10.%20Control%20codes)) |
-| `GET_REPARSE_POINT`, `SET_REPARSE_POINT`, `DELETE_REPARSE_POINT` | symlinks and junctions ([§12.4](#12.4%20Reparse%20points)) | other tags refused ([RFC 7 §2.1](rfc-7-namespace-metadata.md#2.1%20File)) |
+| `GET_REPARSE_POINT`, `SET_REPARSE_POINT`, `DELETE_REPARSE_POINT` | symlinks ([§12.4](#12.4%20Reparse%20points)); set and delete `STATUS_NOT_SUPPORTED` until a call turns a file into a symlink and back (Appendix G) | other tags refused ([RFC 7 §2.1](rfc-7-namespace-metadata.md#2.1%20File)) |
 | `CREATE_OR_GET_OBJECT_ID`, `GET_OBJECT_ID` | the derived 128-bit file id ([§9.1](#9.1%20What%20is%20reported)), never the `FileID` | read-only; set and delete refused |
 | `SET_SPARSE` | the sparse attribute | [§9.3](#9.3%20Timestamps%2C%20allocation%20and%20sparse%20files) |
 | `SRV_ENUMERATE_SNAPSHOTS` | snapshots | [§15](#15.%20Previous%20Versions) |
@@ -3656,8 +3734,8 @@ What each method then calls below is
 | `SESSION_SETUP` | RFC 18's authenticator, then `Connect` at the first authenticated one that completes for the session's client on this node (§4.4), again after the node's entry was removed or at each new node epoch or when the `Connect` it skipped behind failed, storing the `Gen` each returns and, if the node then holds no session of the client, a session counted from the step that decides its `Connect` or skips it (the setup's connection dropped, or a re-list landed after the last `LOGOFF`), sending `Disconnect` with `Last` and that `Gen`; a counted setup that ends before it reaches the session table is uncounted under the per-client step; a setup that skipped its `Connect` answers only once a `Connect` has listed the node ([RFC 14 §2.1](rfc-14-open-state.md#2.1%20Client)) | a break with every open disconnected and one persistent is sent from the adapter's session table ([RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks)); a failed re-authentication's teardown ends the session as `LOGOFF` does |
 | `LOGOFF` | `Disconnect` with `Logoff`, which closes every open of the session, durable and persistent ones included, running delete on close and orphan releases through `Sink.Closed` as a `CLOSE` runs them, and `Last` with the node entry's latest `Gen` when it was the node's last session of the client, repeated at the newer `Gen` it returns while the node still holds none; `ErrStaleClient` counts as success | MS-SMB2 3.3.5.6 closes every open of the session; a lost connection's `Disconnect`, without `Logoff`, keeps its persistent opens and the durable ones a grant with handle caching covers ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)) |
 | `TREE_CONNECT` | `Root` with the name, then `StatFS` for the share's ID; `\IPC$`: none | `IPC$` is the adapter's RPC endpoint, not a share, and reaches no file |
-| `TREE_DISCONNECT` | closes every open of the tree; `\IPC$`: no service call | MS-SMB2 3.3.5.8; gap: no [RFC 17](rfc-17-vfs.md) call closes one tree's opens, and one `Close` for each is more than [RFC 20 §4.3](rfc-20-adapters.md#4.3%20A%20handler%20makes%20at%20most%20one%20mutating%20call) allows a handler |
-| `CREATE` | `Open` | durable and reconnect contexts (`DHnQ`, `DH2Q`, `DHnC`, `DH2C`), `RqLs`, `QFid`, `SecD`, `ExtA`, `AlSi`, `TWrp` and `AppInstanceId` are `OpenRequest` fields ([Appendix D](#Appendix%20D%20%E2%80%94%20create%20options%20and%20contexts)), and `MxAc`'s answer is `OpenResult.MaximalAccess` ([§11](#11.%20Security%20descriptors)); `FILE_OPEN_BY_FILE_ID` and shared virtual disks not supported |
+| `TREE_DISCONNECT` | closes every open of the tree; `\IPC$`: no service call | MS-SMB2 3.3.5.8; one `Close` per open, which [RFC 20 §4.3](rfc-20-adapters.md#4.3%20A%20handler%20makes%20at%20most%20one%20mutating%20call) allows here |
+| `CREATE` | `Open` | durable and reconnect contexts (`DHnQ`, `DH2Q`, `DHnC`, `DH2C`), `RqLs`, `QFid`, `SecD`, `ExtA`, `TWrp` and `AppInstanceId` are `OpenRequest` fields ([Appendix D](#Appendix%20D%20%E2%80%94%20create%20options%20and%20contexts)), and `MxAc`'s answer is `OpenResult.MaximalAccess` ([§11](#11.%20Security%20descriptors)); `FILE_OPEN_BY_FILE_ID` and shared virtual disks not supported |
 | `CLOSE` | `Close` | |
 | `FLUSH` | `Commit` | |
 | `READ`, `WRITE` | `Read`, `Write` | |
@@ -3668,22 +3746,23 @@ What each method then calls below is
 | `IOCTL` `QUERY_ALLOCATED_RANGES` | `Seek` | |
 | `IOCTL` `SET_SPARSE` | `SetAttr` | |
 | `IOCTL` `GET_REPARSE_POINT` | `GetAttr` | |
-| `IOCTL` `SET_REPARSE_POINT`, `DELETE_REPARSE_POINT` | `Create` of a symlink; `Unlink` | gap: RFC 7 has no call that turns an existing empty file into a symlink |
+| `IOCTL` `SET_REPARSE_POINT`, `DELETE_REPARSE_POINT` | none: `STATUS_NOT_SUPPORTED` | gap: RFC 7 has no call that turns an empty file into a symlink, or a symlink into an empty file; never an `Unlink` with a `Create` |
 | `IOCTL` `GET_OBJECT_ID`, `CREATE_OR_GET_OBJECT_ID` | `GetAttr` | derived ids |
 | `IOCTL` `SRV_ENUMERATE_SNAPSHOTS` | `Snapshots` | |
 | `IOCTL` `QUERY_NETWORK_INTERFACE_INFO`, `VALIDATE_NEGOTIATE_INFO`, `PIPE_*` | none (adapter only) | |
 | `IOCTL` ODX, integrity, compression, `SVHDX_*`, resiliency | not supported ([Appendix F](#Appendix%20F%20%E2%80%94%20control%20codes)) | |
-| `QUERY_DIRECTORY` | `ReadDir` | |
+| `QUERY_DIRECTORY` | `ReadDir`; `LookupEntry` for a pattern with no wildcard | [§12.2](#12.2%20Case) |
 | `CHANGE_NOTIFY` | `Watch` | |
-| `QUERY_INFO` file classes | `GetAttr`; `Streams` for `Stream`; `Xattrs` for `Ea`, `FullEa`; `Access` for `Access` | |
+| `QUERY_INFO` file classes | `GetAttr`; `DeletePending` for `Standard`, `All`; `Streams` for `Stream`; `Xattrs` for `Ea`, `FullEa`; `Access` for `Access` | |
 | `QUERY_INFO` file system classes | `StatFS` | |
 | `QUERY_INFO` security | `GetACL` | |
 | `QUERY_INFO` quota | `Quota` | |
-| `SET_INFO` `Basic`, `EndOfFile`, `Allocation`, `Mode` | `SetAttr` | timestamp suspension is `AttrChange.Suspend`; an allocation below the end of file is a size change (§9.3) |
+| `SET_INFO` `Basic`, `EndOfFile`, `Allocation` | `SetAttr` | timestamp suspension is `AttrChange.Suspend`; an allocation below the end of file is a size change (§9.3) |
+| `SET_INFO` `Mode`, `Position` | none | the open's I/O flags and byte position, held with the open and answered to its own queries; write-through among them applies to the open's later writes |
 | `SET_INFO` `Disposition`, `DispositionEx` | `SetAttr` with `DeleteOnClose` through the open | |
 | `SET_INFO` `Rename` | `Rename` with the open as `from.Open` | |
 | `SET_INFO` `Link` | `Link` | |
-| `SET_INFO` `FullEa` | `SetXattr`, `RemoveXattr` | |
+| `SET_INFO` `FullEa` | `ChangeXattrs` | [§9.5](#9.5%20Extended%20attributes) |
 | `SET_INFO` security | `SetACL` | |
 | `OPLOCK_BREAK` (lease or oplock acknowledgement) | `AckRecall` | `NoRecall` and `ErrInvalid` as §6.2 maps them |
 | `CANCEL` | `CancelLock` for a waiting lock, `Unwatch` for a notification; otherwise none | |
@@ -3691,4 +3770,4 @@ What each method then calls below is
 | srvsvc `NetShareEnumAll` | `ListShares` | |
 | srvsvc `NetShareGetInfo` | `ListShares`, filtered by name | |
 | srvsvc `NetSrvGetInfo`, wkssvc `NetWkstaGetInfo` | none (adapter only) | |
-| lsarpc `LookupSids2/3`, `LookupNames3/4` | none: `vfs.Service`'s `Spell`, `Find` ([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations)) | |
+| lsarpc `LookupSids`, `LookupSids2/3`, `LookupNames3/4` | none: `vfs.Service`'s `Spell`, `Find` ([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations)) | |

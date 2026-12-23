@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -53,8 +54,8 @@ type FileCommit struct {
 // BlockCommit is everything one stored block's commit records.
 type BlockCommit struct {
 	Namespace entity.NamespaceID
-	Name      entity.BlockName
-	Size      int64 // the block's encoded bytes
+	Name      entity.BlockName // zero for a zero-ref commit, which carries no chunks
+	Size      int64            // the block's encoded bytes
 	Chunks    []ChunkAt
 	Files     []FileCommit
 	Encodings []entity.Encoding // the put's census, recorded on the block
@@ -95,19 +96,46 @@ func (c Content) Intend(ctx context.Context, ns entity.NamespaceID, name entity.
 // touches size, times or an overwrite record: those are the write path's.
 // A removal not yet pruned drops each part of a ref older than it, so a
 // pass offered before a truncate cannot bring back what it removed.
+//
+// A commit with no Name is a zero-ref commit, of zero refs no block carries:
+// it consumes no intent and writes no block or chunk record of its own,
+// only those of the chunks its refs replace, and runs every per-file check
+// and count change above. It carries no chunks, no
+// encodings and no data ref.
+//
+// The commit writes at most K keys. It applies only the leading files whose
+// keys fit K, with the block's own, counted from the refs each replaces now;
+// the result names only those, and the journal offers the rest again. The
+// block still records every chunk it carries, so a chunk only a file left out
+// names keeps a record here, with no count, until a later carrier finds the
+// block retired and takes it over.
+//
+// decision: a file left out at K, a file whose refs a removal hides and a
+// released file are all absent from the result alike. The caller must keep
+// an absent file dirty, so a file left out at K is offered again; a hidden
+// or released one has nothing left to offer, and costs the caller one
+// counted retry. Report the files left out at K apart when that retry
+// starts to matter to the pipeline's backoff.
 func (c Content) Commit(ctx context.Context, bc BlockCommit) (CommitResult, error) {
 	var out CommitResult
 	err := c.s.kv.Update(ctx, func(tx kv.Txn) (err error) {
-		out, err = commitBlock(tx, bc)
+		out, err = commitBlock(tx, bc, c.Budget())
 		return err
 	})
 	return out, err
 }
 
+// Abandon is RFC 6 §7.6's abandonment of put intents in namespace ns, as
+// Blocks.Abandon, so the engine's one content view holds it.
+func (c Content) Abandon(ctx context.Context, ns entity.NamespaceID, names []entity.BlockName) error {
+	return c.s.Blocks(ns).Abandon(ctx, names)
+}
+
 // counts is the refcount change a transaction makes per chunk.
 type counts map[entity.ChunkHash]int64
 
-func commitBlock(tx kv.Txn, bc BlockCommit) (CommitResult, error) {
+func commitBlock(tx kv.Txn, bc BlockCommit, b Budget) (CommitResult, error) {
+	ns, now := bc.Namespace, tx.Now()
 	// The floor counts maxBlockMaterials key-record reads per commit, so a
 	// block naming more would pass the budget it was planned within.
 	materials := 0
@@ -116,6 +144,22 @@ func commitBlock(tx kv.Txn, bc BlockCommit) (CommitResult, error) {
 	}
 	if materials > maxBlockMaterials {
 		return nil, fmt.Errorf("%w: block %s names %d materials, more than %d", ErrInconsistent, bc.Name, materials, maxBlockMaterials)
+	}
+	named := bc.Name != (entity.BlockName{})
+	if !named {
+		if len(bc.Chunks) > 0 {
+			return nil, fmt.Errorf("%w: a zero-ref commit carries chunks", ErrInconsistent)
+		}
+		if len(bc.Encodings) > 0 {
+			return nil, fmt.Errorf("%w: a zero-ref commit carries encodings", ErrInconsistent)
+		}
+		for _, fc := range bc.Files {
+			for _, r := range fc.Refs {
+				if !r.IsZeroRef() {
+					return nil, fmt.Errorf("%w: a zero-ref commit carries a ref of chunk %s", ErrInconsistent, r.Chunk)
+				}
+			}
+		}
 	}
 	// A block carries each chunk once: the engine never packs one twice, and
 	// a repeat would count the chunk twice against the block's live count.
@@ -126,20 +170,26 @@ func commitBlock(tx kv.Txn, bc BlockCommit) (CommitResult, error) {
 		}
 		seen[ch.Hash] = true
 	}
-	ns, now := bc.Namespace, tx.Now()
-	ikey := intentKey(ns, bc.Name)
-	if _, ok, err := get(tx, ikey); err != nil {
-		return nil, err
-	} else if !ok {
-		return nil, ErrNoIntent
+	if named {
+		if _, ok, err := get(tx, intentKey(ns, bc.Name)); err != nil {
+			return nil, err
+		} else if !ok {
+			return nil, ErrNoIntent
+		}
+		if _, ok, err := get(tx, blockKey(ns, bc.Name)); err != nil {
+			return nil, err
+		} else if ok {
+			return nil, fmt.Errorf("%w: block %s already recorded", ErrInconsistent, bc.Name)
+		}
 	}
-	if err := tx.Delete(ikey); err != nil {
+	n, err := fitting(tx, bc, b, named, seen)
+	if err != nil {
 		return nil, err
 	}
-	if _, ok, err := get(tx, blockKey(ns, bc.Name)); err != nil {
-		return nil, err
-	} else if ok {
-		return nil, fmt.Errorf("%w: block %s already recorded", ErrInconsistent, bc.Name)
+	if named {
+		if err := tx.Delete(intentKey(ns, bc.Name)); err != nil {
+			return nil, err
+		}
 	}
 
 	// Chunk records: create the missing, repoint those naming a block that
@@ -177,7 +227,7 @@ func commitBlock(tx kv.Txn, bc BlockCommit) (CommitResult, error) {
 
 	delta := counts{}
 	out := CommitResult{}
-	for _, fc := range bc.Files {
+	for _, fc := range bc.Files[:n] {
 		done, err := commitFile(tx, ns, fc, delta)
 		if err != nil {
 			return nil, err
@@ -189,15 +239,18 @@ func commitBlock(tx kv.Txn, bc BlockCommit) (CommitResult, error) {
 
 	// The block record, with live counting the chunk records it owns that
 	// any ref names.
+	blocks := map[entity.BlockName]*entity.Block{}
 	block := entity.Block{Name: bc.Name, Size: bc.Size, Live: preLive, Carried: make([]entity.Carried, len(bc.Chunks)), Encodings: bc.Encodings}
 	for i, ch := range bc.Chunks {
 		block.Carried[i] = entity.Carried{Hash: ch.Hash, Length: ch.Length}
 	}
-	blocks := map[entity.BlockName]*entity.Block{bc.Name: &block}
+	if named {
+		blocks[bc.Name] = &block
+	}
 	if err := applyCounts(tx, ns, delta, blocks); err != nil {
 		return nil, err
 	}
-	if block.Live == 0 {
+	if named && block.Live == 0 {
 		// Born dead: every chunk adopted or every ref dropped. No later
 		// count can reach it, so it is retired now; at once when no chunk
 		// record names it, after the trash otherwise.
@@ -207,6 +260,137 @@ func commitBlock(tx kv.Txn, bc BlockCommit) (CommitResult, error) {
 		}
 	}
 	return out, writeBlocks(tx, ns, blocks)
+}
+
+// fitting is how many leading files of bc its commit applies: the most whose
+// keys, with the block's own, fit K. It charges the block, each file's fence
+// and new refs by the Budget's counts, and each cut what it writes, over the
+// refs the file's refs replace now. While no removal is pending a cut
+// charges no more than Replaced, so a plan made within K over every ref the
+// commit meets still fits; a commit landed since the plan that split those
+// refs leaves the files past K to a later pass. It only reads, since a
+// kv.Txn cannot take back a write: the commit runs it before writing
+// anything. A block whose own keys pass K is ErrLimits, and a file named
+// twice ErrInconsistent.
+//
+// Every carried chunk's record may be written whichever files apply. A
+// live file's ref charges its chunk's record in NewRef; one no applied ref
+// names is charged a key of its own. A ref of a chunk the block does not
+// carry is charged a key more: the block its record names may be
+// resurrected, its GC index key deleted.
+func fitting(tx kv.Txn, bc BlockCommit, b Budget, named bool, carried map[entity.ChunkHash]bool) (int, error) {
+	unnamed := maps.Clone(carried)
+	keys := len(unnamed) * chunkKeys
+	if named {
+		keys += b.Block
+	}
+	if keys > b.K {
+		return 0, fmt.Errorf("%w: block %s's own %d keys pass K, %d", ErrLimits, bc.Name, keys, b.K)
+	}
+	files := make(map[entity.FileID]bool, len(bc.Files))
+	for _, fc := range bc.Files {
+		if files[fc.File] {
+			return 0, fmt.Errorf("%w: a commit names file %s twice", ErrInconsistent, fc.File)
+		}
+		files[fc.File] = true
+	}
+	for i, fc := range bc.Files {
+		// The carried chunks fc's refs adopt take back at most one key each.
+		n, err := fileCost(tx, fc, b, b.K-keys+len(unnamed)*chunkKeys)
+		if err != nil {
+			return 0, err
+		}
+		if n > 0 {
+			for _, r := range fc.Refs {
+				switch {
+				case unnamed[r.Chunk]:
+					delete(unnamed, r.Chunk)
+					n -= chunkKeys // already charged by its ref's NewRef
+				case !r.IsZeroRef() && !carried[r.Chunk]:
+					n += gcIndexKeys
+				}
+			}
+		}
+		if keys+n > b.K {
+			return i, nil
+		}
+		keys += n
+	}
+	return len(bc.Files), nil
+}
+
+// fileCost bounds the keys commitFile writes for fc: the fence, NewRef per
+// part of each ref a removal leaves visible, at least one, and per existing
+// ref a part overlaps what replaceRefs does to it. A cut writes the chunk record,
+// deletes the ref, keeps each visible piece outside the part, and retires
+// the chunk's block when it keeps none; a ref left in place splits the new
+// ref, one ref more at most. Existing refs are read as the commit starts and
+// fc's refs walked in commitFile's order, so a later cut of a ref meets one
+// piece per visible run inside the part. It returns once the charge passes
+// limit; a released file writes none.
+//
+// ponytail: a plan that counts from Covering would see refs under a newer
+// overwrite as one uncarved span and charge one Replaced, while each is a
+// cut here, and each cut keeping nothing is charged a retirement even when
+// their chunks share one block, so a file with more such refs than K less
+// the block, fence and new ref holds, at 5 keys a cut, is left out on every
+// pass. Have Covering report the refs under an uncarved span, and the plan
+// charge each, before the engine plans from it;
+// charge one retirement per block when such files are seen held back.
+func fileCost(tx kv.Txn, fc FileCommit, b Budget, limit int) (int, error) {
+	if _, live, err := get(tx, fileKey(fc.Share, fc.File)); err != nil || !live {
+		return 0, err
+	}
+	rms, err := removals(tx, fc.Share, fc.File)
+	if err != nil {
+		return 0, err
+	}
+	all := masks(rms)
+	n := b.File
+	cut := map[int64]bool{} // the existing refs, by offset, an earlier part cut
+	refs := slices.SortedFunc(slices.Values(fc.Refs), byOffset)
+	for _, nr := range refs {
+		parts := all.visible(nr.Newest, nr.Extent())
+		n += b.NewRef * max(1, len(parts))
+		for _, part := range parts {
+			if n > limit {
+				return n, nil
+			}
+			// Every existing ref charges refKeys at least, so
+			// (limit-n)/refKeys+1 of them already pass limit.
+			existing, err := refsOverAtMost(tx, fc.Share, fc.File, part, (limit-n)/refKeys+1)
+			if err != nil {
+				return 0, err
+			}
+			for _, e := range existing {
+				if !e.Newest.Less(nr.Newest) {
+					n += refKeys
+					continue
+				}
+				over := e.Extent().Intersect(part)
+				deleted := 1
+				if cut[e.Offset] {
+					deleted = max(1, len(all.visible(e.Newest, over)))
+				}
+				cut[e.Offset] = true
+				kept := 0
+				for _, side := range subtract(e.Extent(), []entity.Extent{over}) {
+					kept += len(all.visible(e.Newest, side))
+				}
+				n += chunkKeys + refKeys*(deleted+kept)
+				// decision: a later cut is charged the retirement only when
+				// the ref keeps nothing outside the part. If it retires the
+				// block otherwise, it kept none of the pieces it was charged
+				// for, refKeys each, and those keys pay for it, with the chunk
+				// record the first cut already wrote. Redo this when a cut
+				// writes more.
+				if kept == 0 {
+					n += retireKeys
+				}
+			}
+		}
+	}
+	return n, nil
 }
 
 // storedChunk is a chunk record as the snapshot holds it, ok false when
@@ -310,7 +494,7 @@ func commitFile(tx kv.Txn, ns entity.NamespaceID, fc FileCommit, delta counts) (
 	}
 	all := masks(rms)
 	refs := slices.Clone(fc.Refs)
-	slices.SortFunc(refs, func(a, b entity.ChunkRef) int { return cmp.Compare(a.Offset, b.Offset) })
+	slices.SortFunc(refs, byOffset)
 	var done []entity.Extent
 	for i, nr := range refs {
 		if nr.Length <= 0 || (i > 0 && refs[i-1].End() > nr.Offset) {
@@ -327,6 +511,8 @@ func commitFile(tx kv.Txn, ns entity.NamespaceID, fc FileCommit, delta counts) (
 	}
 	return entity.MergeExtents(done), nil
 }
+
+func byOffset(a, b entity.ChunkRef) int { return cmp.Compare(a.Offset, b.Offset) }
 
 // generationOf is the generation the share counts its content in ns under.
 func generationOf(r kv.Reader, share entity.ShareID, ns entity.NamespaceID) (uint32, error) {
@@ -356,9 +542,10 @@ func generationOf(r kv.Reader, share entity.ShareID, ns entity.NamespaceID) (uin
 //
 // ponytail: each ref the commit writes looks up the refs it overlaps with
 // its own seek and scan, so a 64-chunk block opens 128 iterators, about 8 ms
-// a commit on Badger in memory against the 5 ms p99 target. Read the refs
-// over the whole commit's extent once per file and replace them from that
-// view when the offload benchmark is gated.
+// a commit on Badger in memory against the 5 ms p99 target, and fileCost
+// has already looked up the same refs once to charge the file. Read the refs
+// over the whole commit's extent once per file, charge and replace them
+// from that one view, when the offload benchmark is gated.
 func replaceRefs(tx kv.Txn, ns entity.NamespaceID, share entity.ShareID, nr entity.ChunkRef, delta counts, ms masks) ([]entity.Extent, error) {
 	existing, err := refsOver(tx, share, nr.File, nr.Extent())
 	if err != nil {
@@ -398,6 +585,8 @@ func replaceRefs(tx kv.Txn, ns entity.NamespaceID, share entity.ShareID, nr enti
 // cutRef removes the part over of an existing ref, keeping what lies on
 // either side as refs of their own, less what a removal of ms hides: a
 // masked piece kept behind a removal's cursor would never be dropped.
+//
+// fileCost charges what this writes: change both together.
 func cutRef(tx kv.Txn, ns entity.NamespaceID, share entity.ShareID, e entity.ChunkRef, over entity.Extent, delta counts, ms masks) error {
 	if err := dropRef(tx, ns, share, e, delta); err != nil {
 		return err

@@ -218,7 +218,7 @@ DT="$ROOT/test/harness/bin/dt"
 "$DT" --help >/dev/null 2>&1 || fail "the real dt builds"
 # shellcheck disable=SC2034 # report.sh reads it
 SCENARIO_DT_TIER=manual
-"$DT" plan --tier "$SCENARIO_DT_TIER" --json | jq -r '.cells[] | select(.suite == "system") | .tests[]' >"$TMP/tier" ||
+"$DT" plan --tier "$SCENARIO_DT_TIER" --json | jq -r '.cells[] | select(.suite == "e2e" and .option == "system") | .tests[]' >"$TMP/tier" ||
     fail "dt plans the $SCENARIO_DT_TIER tier's scenarios"
 read -r A A_ISSUE A_LINE B B_ISSUE B_LINE <<<"$(awk -F"'" '
     NR == FNR { tier[$0] = 1; next }

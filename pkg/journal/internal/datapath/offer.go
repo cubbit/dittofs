@@ -1451,7 +1451,7 @@ func covered(served []offerPlacement, off, end int64) bool {
 // fails, so the callback abandons that part of the pass, as the offer's own
 // contract reads.
 func (c *Core) readOffered(ctx context.Context, st *segment.Stream, id core.FileID, at index.RecordAt, pieces []index.Placed, bp *[]byte) (recordPayload, error) {
-	payload, h, _, verdict, err := c.readRecordHeld(ctx, st, id, at, pieces, bp, false)
+	payload, h, _, verdict, err := c.readRecordHeld(ctx, st, id, at, pieces, bp, false, nil)
 	switch {
 	case err != nil:
 		return recordPayload{}, err

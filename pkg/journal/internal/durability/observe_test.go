@@ -156,11 +156,12 @@ type errWrap struct{ error }
 
 func (e *errWrap) Unwrap() error { return e.error }
 
-// hintFaultFile is a faultFile that also takes the read-ahead hint, failing
-// it with the same error.
+// hintFaultFile is a faultFile that also takes the read-ahead and writeback
+// hints, failing them with the same error.
 type hintFaultFile struct{ faultFile }
 
 func (f hintFaultFile) ReadAhead(int64, int64) error { return f.err }
+func (f hintFaultFile) StartWriteback() error        { return f.err }
 
 type hintFaultFS struct{ faultFS }
 
@@ -192,6 +193,46 @@ func TestObserveHintNeverEntersReadOnly(t *testing.T) {
 	}
 	if got := plain.(storage.ReadAheader).ReadAhead(0, 1); got != nil {
 		t.Fatalf("ReadAhead over a file that takes no hint = %v, want nil", got)
+	}
+}
+
+// TestObserveWritebackHint checks the observed file's writeback hint, a call
+// that writes: it reaches a wrapped file that takes it and returns its error
+// unchanged, and an EROFS alone moves the journal to read-only. A wrapped file
+// that takes no hint answers nil.
+func TestObserveWritebackHint(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		fs       storage.FS
+		want     error
+		readOnly bool
+	}{
+		{"EROFS", hintFaultFS{faultFS{syscall.EROFS}}, syscall.EROFS, true},
+		{"EIO", hintFaultFS{faultFS{syscall.EIO}}, syscall.EIO, false},
+		{"no error", hintFaultFS{}, nil, false},
+		{"a file that takes no hint", fileOnlyFS{faultFS{syscall.EROFS}}, nil, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRigUnstarted(t, 1)
+
+			f, err := r.d.Observe(c.fs).Open("a")
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+
+			if got := f.(storage.WritebackStarter).StartWriteback(); got != c.want {
+				t.Fatalf("StartWriteback through the observed file = %v, want %v", got, c.want)
+			}
+
+			st := r.d.ReadOnlyState()
+			if st.ReadOnly != c.readOnly {
+				t.Fatalf("ReadOnly after the hint = %v, want %v", st.ReadOnly, c.readOnly)
+			}
+
+			if c.readOnly && !errors.Is(st.Err, syscall.EROFS) {
+				t.Fatalf("Err = %v, want EROFS", st.Err)
+			}
+		})
 	}
 }
 

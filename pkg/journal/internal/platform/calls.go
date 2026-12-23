@@ -21,6 +21,7 @@ type calls struct {
 	close          func(fd int) error
 	fallocate      func(fd int, mode uint32, off int64, n int64) error
 	fadvise        func(fd int, off int64, n int64, advice int) error
+	syncFileRange  func(fd int, off int64, n int64, flags int) error
 	pwrite         func(fd int, p []byte, off int64) (n int, err error)
 	pwritev        func(fd int, iovs [][]byte, off int64) (n int, err error)
 	pread          func(fd int, p []byte, off int64) (n int, err error)
@@ -45,6 +46,7 @@ var realTable = calls{
 	close:          unix.Close,
 	fallocate:      unix.Fallocate,
 	fadvise:        unix.Fadvise,
+	syncFileRange:  unix.SyncFileRange,
 	pwrite:         unix.Pwrite,
 	pwritev:        unix.Pwritev,
 	pread:          unix.Pread,

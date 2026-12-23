@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"iter"
 	"log/slog"
+	"maps"
 	"math"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -121,9 +123,9 @@ func TestAReadOutOfRangeIsInvalid(t *testing.T) {
 // Every row of the resolution table, over a stub covering lookup of a file
 // the journal holds nothing of, read as of the attach floor: only a hole or a
 // zero ref reads as zeros, an uncarved run the journal answered for is lost,
-// a carved one unavailable, past the end a short read, and an uncarved run
-// whose applied or overwrite version is above asOf is asked again. Each read
-// is counted once, by its outcome.
+// a carved one unavailable on a share with no flow, past the end a short
+// read, and an uncarved run whose applied or overwrite version is above asOf
+// is asked again. Each read is counted once, by its outcome.
 func TestReadResolutionTable(t *testing.T) {
 	above := entity.VersionOf(unitLimit - 1)
 	span := func(off, n int64, c entity.Class) entity.Span {
@@ -241,6 +243,27 @@ func TestAReadAsksTheJournalFirst(t *testing.T) {
 	}
 	if u.e.Stats().Reads["journal"] != 1 || u.e.Stats().Reads["hole"] != 1 {
 		t.Errorf("reads: journal %d, hole %d; want 1 each", u.e.Stats().Reads["journal"], u.e.Stats().Reads["hole"])
+	}
+}
+
+// An engine whose shares have no flow counts a read under a local class and
+// reports every read class but remote, and no fetch series.
+func TestAnEngineWithNoFlowReportsNoRemoteReads(t *testing.T) {
+	u := newUnit(t)
+	f := u.x.Create(t, "local")
+	if _, err := u.e.Read(t.Context(), u.share.ID, f, 0, make([]byte, 4*kib)); err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	reads := u.e.Stats().Reads
+	if reads["journal"]+reads["hole"] != 1 {
+		t.Errorf("reads %v, want the one read counted journal or hole", reads)
+	}
+	got := slices.Sorted(maps.Keys(reads))
+	if want := []string{"corrupt", "hole", "journal", "lost", "unavailable"}; !slices.Equal(got, want) {
+		t.Errorf("read classes %v, want %v: no remote row without a flow", got, want)
+	}
+	if st := u.e.Stats(); st.Fetches != nil || st.FetchBytes != 0 {
+		t.Errorf("fetches %v, fetch bytes %d; want neither without a flow", st.Fetches, st.FetchBytes)
 	}
 }
 
@@ -830,9 +853,9 @@ func TestALostPendingWriteOverwrittenReadsTheNewBytes(t *testing.T) {
 }
 
 // Runs of one lookup's answer, each read up to the first that fails or is
-// missing: a hole then a carved run answers the hole's bytes and
-// unavailable; two holes with a gap between answer the first hole's bytes;
-// a pending write the journal lost over a hole, beside an uncarved run
+// missing: a hole then a carved run on a share with no flow answers the
+// hole's bytes and unavailable; two holes with a gap between answer the
+// first hole's bytes; a pending write the journal lost over a hole, beside an uncarved run
 // overwritten above asOf, is lost at once, as that overwrite is not over it.
 func TestAReadAnswersTheRunsBeforeTheFirstItCannotRead(t *testing.T) {
 	sp := func(off, n int64, c entity.Class) entity.Span {

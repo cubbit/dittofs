@@ -637,18 +637,20 @@ func TestAppendIntervalError(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		commits []existenceCommit
+		spans   []roundSpan
 		widest  time.Duration
 		want    string
 	}{
-		{"nothing committed", nil, quick, ""},
-		{"one round", []existenceCommit{{files: 64, at: 900 * time.Millisecond}}, quick, ""},
-		{"one partial round", []existenceCommit{{files: 13, at: 900 * time.Millisecond}}, quick, ""},
+		{"nothing committed", nil, nil, quick, ""},
+		{"one round", []existenceCommit{{files: 64, at: 900 * time.Millisecond}}, nil, quick, ""},
+		{"one partial round", []existenceCommit{{files: 13, at: 900 * time.Millisecond}}, nil, quick, ""},
 		{
 			"a whole round, then the round of the files written after its take",
 			[]existenceCommit{
 				{files: 64, at: 900 * time.Millisecond},
 				{files: 51, at: 1900 * time.Millisecond},
 			},
+			nil,
 			quick,
 			"",
 		},
@@ -659,6 +661,7 @@ func TestAppendIntervalError(t *testing.T) {
 				{files: 64, at: 1900 * time.Millisecond},
 				{files: 64, at: 2900 * time.Millisecond},
 			},
+			nil,
 			quick,
 			"existence commits [64 files at 900ms 64 files at 1.9s 64 files at 2.9s], want at " +
 				"most 2, the round in flight when the writes ended and the next: 3 is another " +
@@ -670,6 +673,7 @@ func TestAppendIntervalError(t *testing.T) {
 				{files: 63, at: 900 * time.Millisecond},
 				{files: 1, at: 905 * time.Millisecond},
 			},
+			nil,
 			quick,
 			"existence commits [63 files at 900ms 1 files at 905ms], want at most one per " +
 				"existence interval: commit 1 carries 63 of 64 files and another follows it, " +
@@ -681,6 +685,7 @@ func TestAppendIntervalError(t *testing.T) {
 				{files: 13, at: 900 * time.Millisecond},
 				{files: 51, at: 905 * time.Millisecond},
 			},
+			nil,
 			quick,
 			"existence commits [13 files at 900ms 51 files at 905ms], want at most one per " +
 				"existence interval: commit 1 carries 13 of 64 files and another follows it, " +
@@ -692,6 +697,7 @@ func TestAppendIntervalError(t *testing.T) {
 				{files: 13, at: 900 * time.Millisecond},
 				{files: 51, at: 1900 * time.Millisecond},
 			},
+			nil,
 			age - time.Nanosecond,
 			"existence commits [13 files at 900ms 51 files at 1.9s], want at most one per " +
 				"existence interval: commit 1 carries 13 of 64 files and another follows it, " +
@@ -704,6 +710,7 @@ func TestAppendIntervalError(t *testing.T) {
 				{files: 49, at: 1900 * time.Millisecond},
 				{files: 2, at: 1905 * time.Millisecond},
 			},
+			nil,
 			quick,
 			"existence commits [64 files at 900ms 49 files at 1.9s 2 files at 1.905s], want at " +
 				"most one per existence interval: commit 2 carries 49 of 64 files and another " +
@@ -715,14 +722,76 @@ func TestAppendIntervalError(t *testing.T) {
 				{files: 13, at: 900 * time.Millisecond},
 				{files: 51, at: 1900 * time.Millisecond},
 			},
+			nil,
 			age,
 			"existence commits [13 files at 900ms 51 files at 1.9s]: commit 1 carries 13 of 64 " +
 				"files, but a file went 1s between two writes, not under the existence age 1s, " +
 				"so a round may miss it and a split cannot be told apart",
 		},
+		{
+			"a round that missed the files which went an age between writes, by its cut-off",
+			[]existenceCommit{
+				{files: 48, at: 30 * time.Millisecond},
+				{files: 16, at: 844 * time.Millisecond},
+			},
+			[]roundSpan{{least: 40, most: 48, files: 48}, {least: 16, most: 24, files: 16}},
+			1658 * time.Millisecond,
+			"",
+		},
+		{
+			"a round short of the files its cut-off must take, however wide the gap",
+			[]existenceCommit{
+				{files: 13, at: 900 * time.Millisecond},
+				{files: 51, at: 905 * time.Millisecond},
+			},
+			[]roundSpan{{least: 64, most: 64, files: 13}, {least: 0, most: 51, files: 51}},
+			2 * age,
+			"existence commits [13 files at 900ms 51 files at 905ms]: commit 1 carries 13 of 64 " +
+				"files, want 64 to 64, the files its cut-off must and may take: a round split in two",
+		},
+		{
+			"a round with more files than its cut-off may take",
+			[]existenceCommit{
+				{files: 48, at: 900 * time.Millisecond},
+				{files: 30, at: 1900 * time.Millisecond},
+			},
+			[]roundSpan{{least: 48, most: 48, files: 48}, {least: 16, most: 16, files: 30}},
+			2 * age,
+			"existence commits [48 files at 900ms 30 files at 1.9s]: commit 2 carries 30 of 64 " +
+				"files, want 16 to 16, the files its cut-off must and may take: a round split in two",
+		},
+		{
+			"three rounds, each as its cut-off takes",
+			[]existenceCommit{
+				{files: 64, at: 900 * time.Millisecond},
+				{files: 64, at: 1900 * time.Millisecond},
+				{files: 64, at: 2900 * time.Millisecond},
+			},
+			[]roundSpan{
+				{least: 64, most: 64, files: 64},
+				{least: 64, most: 64, files: 64},
+				{least: 64, most: 64, files: 64},
+			},
+			quick,
+			"existence commits [64 files at 900ms 64 files at 1.9s 64 files at 2.9s], want at " +
+				"most 2, the round in flight when the writes ended and the next: 3 is another " +
+				"round or a split",
+		},
+		{
+			"a group commit split into two transactions, its span's batch twice theirs",
+			[]existenceCommit{
+				{files: 32, at: 900 * time.Millisecond},
+				{files: 32, at: 905 * time.Millisecond},
+			},
+			[]roundSpan{{least: 20, most: 64, files: 64}, {least: 20, most: 64, files: 64}},
+			quick,
+			"existence commits [32 files at 900ms 32 files at 905ms], want at most one per " +
+				"existence interval: commit 1 carries 32 of 64 files and another follows it, " +
+				"a round split in two",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := appendIntervalError(tc.commits, files, tc.widest, age)
+			err := appendIntervalError(tc.commits, files, tc.spans, tc.widest, age)
 
 			got := ""
 			if err != nil {

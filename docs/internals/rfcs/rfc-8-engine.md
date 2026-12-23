@@ -814,6 +814,19 @@ tag counter above that journal's tags ([RFC 26 §2.3](rfc-26-catalog-backups.md#
    ([§8.1](#8.1%20A%20removal%20is%20one%20transaction%2C%20then%20batches)) but a crash left unsettled is settled the same way: its file
    found gone, or the removal refused as invalid, it is settled without its
    removal and, for a file still there, reported as data loss naming the file.
+   A file whose re-apply the store refuses because one of the file's own hole,
+   overwrite or ref records does not decode is held the same way as an unread
+   file: it takes writes, serves no read and commits no further existence, and
+   this step runs for it again until the record is repaired. While serving,
+   the same refusal wedges only that file, so it does not fail `Start`; what
+   the step committed before the refusal stays committed. A start still fails
+   when a clone it rebuilds would touch such a file: a clone marker in the
+   file's own backlog, or the file as the source or destination of a clone
+   rebuilt here or at step 4. Held, the clone would not be rebuilt, or would copy from or commit
+   into existence that lacks the held backlog, and a later rebuild would copy
+   changed bytes with no error. A removal record that does not decode still
+   fails `Start`, since step 4 lists every unfinished removal. A held file
+   raises `file_replay_held` ([§11.1](#11.1%20Health%20is%20derived%20from%20recent%20outcomes%2C%20offload%20included)) until its step 3 applies or its share is removed.
 4. **Resume removals and clones.** List the shard's unfinished-removal index
    `S‖id‖rr‖shard‖file‖version` rather than scanning its files — an entry
    lives until its removal is pruned
@@ -1045,9 +1058,10 @@ tag counter above that journal's tags ([RFC 26 §2.3](rfc-26-catalog-backups.md#
       ([RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records));
    2. repacks the segments the open named.
 
-8. **Serve.** No file is served before step 3 has run for it, except an unread
-   file, which takes writes before its re-apply and serves no read
-   ([RFC 28 §3.3](rfc-28-journal-format.md#A%20read%20that%20fails%20is%20not%20a%20record%20that%20does%20not%20verify)),
+8. **Serve.** No file is served before step 3 has run for it, except a held
+   file, unread ([RFC 28 §3.3](rfc-28-journal-format.md#A%20read%20that%20fails%20is%20not%20a%20record%20that%20does%20not%20verify))
+   or with a store record of its own that does not decode (step 3), which
+   takes writes before its re-apply and serves no read,
    and no file's content before the metadata reconcile, when one is owed, has
    visited it (step 7).
 
@@ -3930,7 +3944,9 @@ Share health adds what only the engine sees:
 
 The engine raises these [RFC 25 §3.9](rfc-25-observability.md#3.9%20The%20condition%20registry) conditions: `offload_stalled` (share),
 `file_offload_failing` (share, naming the file), `existence_commit_failing`
-(share, naming the file, [§5.2](#5.2%20Group%20commit%20is%20bounded%2C%20and%20retries%20only%20the%20files%20that%20conflict)), `offload_age_exceeded` (share,
+(share, naming the file, [§5.2](#5.2%20Group%20commit%20is%20bounded%2C%20and%20retries%20only%20the%20files%20that%20conflict)), `file_replay_held` (share, naming the file and
+the record that holds it, unread or not decoding, while a start holds the file
+and until its step 3 applies or its share is removed, at most 16 per share, [§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)), `offload_age_exceeded` (share,
 [§11.4](#11.4%20How%20far%20behind%20offload%20is%2C%20is%20observable)), `removal_stalled` (share, naming the file, [§8.1](#8.1%20A%20removal%20is%20one%20transaction%2C%20then%20batches)),
 `work_queue_stalled` (journal, naming the source and tenant, [§6.1.1](#6.1.1%20The%20shared%20work%20scheduler)), `journal_read_only` (journal, naming the error that entered it, or the check or reopen that keeps it, [RFC 1 §5.4](rfc-1-journal.md#5.4%20A%20journal%20that%20cannot%20write); the error and the check come from the journal's `ReadOnly` ([RFC 1 §3.7](rfc-1-journal.md#3.7%20State%20introspection)), and a refused reopen's cause from `Open`'s error, since the journal is then closed),
 `journal_unsuitable` (journal, naming the directory and what refused the latest
@@ -4286,7 +4302,7 @@ remote, cold, or pinned. Residency is computed ([RFC 0 §4.2](rfc-0-data-lifecyc
 | E12 | Sustained offload failure is a health condition, distinct from an unreachable remote. |
 | E13 | No background work outlives a component it uses. |
 | E14 | A get that finds its object absent re-runs the covering lookup while the location changes, and fails as **Lost** only when a location misses twice or a named chunk has no record, or no live block ([RFC 6 §8.1](rfc-6-block-metadata.md#8.1%20Covering%20lookup)). |
-| E15 | Existence is answered from the journal until committed — before the stability reply for an overwrite, lazily otherwise, up to the cut points behind a closed gate — always after the sync that made it recoverable, and re-applied at recovery before a file is served, except an unread file, which takes writes before its re-apply and serves no read ([§5.1](#5.1%20Commit%20is%20answered%20by%20the%20journal), [§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)). |
+| E15 | Existence is answered from the journal until committed — before the stability reply for an overwrite, lazily otherwise, up to the cut points behind a closed gate — always after the sync that made it recoverable, and re-applied at recovery before a file is served, except a held file — unread, or with a store record of its own that its re-apply reads and that does not decode — which takes writes before its re-apply and serves no read ([§5.1](#5.1%20Commit%20is%20answered%20by%20the%20journal), [§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)). |
 | E16 | An upload survives a removal under it; its commit drops every ref overlapping a removal of higher version than the ref's `newest`, straddlers whole, and reports none of their extents. |
 | E17 | Correctness never depends on the per-file guard; the metadata store's conflicts order commits. |
 | E18 | Widening reads only offloaded neighbours the journal offered frozen. |

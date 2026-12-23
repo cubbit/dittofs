@@ -137,10 +137,10 @@ func TestRegistryRefusesEachInvalidCall(t *testing.T) {
 			return closedFlow(t).Upload(t.Context(), remote.Name{}, 1, nil)
 		}},
 		{"Fetch on a closed flow", func(t *testing.T) error {
-			return refused(t, closedFlow(t).Fetch(t.Context(), remote.Name{}, nil))
+			return refused(t, closedFlow(t).Fetch(t.Context(), remote.Name{}, nil, nil))
 		}},
 		{"Prefetch on a closed flow", func(t *testing.T) error {
-			return refused(t, closedFlow(t).Prefetch(t.Context(), remote.Name{}, nil))
+			return refused(t, closedFlow(t).Prefetch(t.Context(), remote.Name{}, nil, nil))
 		}},
 		{"Upload after Close", func(t *testing.T) error {
 			s := newSyncer(t)
@@ -150,7 +150,7 @@ func TestRegistryRefusesEachInvalidCall(t *testing.T) {
 		}},
 		{"Fetch first ranged after Close", func(t *testing.T) error {
 			s := newSyncer(t)
-			seq := openFlow(t, s, register(t, s, "a")).Fetch(t.Context(), remote.Name{}, nil)
+			seq := openFlow(t, s, register(t, s, "a")).Fetch(t.Context(), remote.Name{}, nil, nil)
 			closeSyncer(t, s)
 			return refused(t, seq)
 		}},
@@ -190,7 +190,7 @@ func TestRegistryLeavesAnOpenFlowsCallsUnrefused(t *testing.T) {
 	if err := f.Upload(t.Context(), remote.Name{}, 1, func(context.Context, remote.Meter) error { return nil }); errors.Is(err, remote.ErrInvalid) {
 		t.Errorf("Upload on an open flow = %v, want no remote.ErrInvalid", err)
 	}
-	for _, err := range f.Fetch(t.Context(), remote.Name{}, nil) {
+	for _, err := range f.Fetch(t.Context(), remote.Name{}, nil, nil) {
 		if errors.Is(err, remote.ErrInvalid) {
 			t.Errorf("Fetch on an open flow yielded %v, want no remote.ErrInvalid", err)
 		}
@@ -342,13 +342,13 @@ func TestCloseRefusesACallerArrivingWhileItWaits(t *testing.T) {
 			default:
 			}
 		}
-		for _, err := range f.Fetch(t.Context(), remote.Name{}, nil) {
+		for _, err := range f.Fetch(t.Context(), remote.Name{}, nil, nil) {
 			if errors.Is(err, remote.ErrInvalid) {
 				t.Fatalf("stream A on an open flow yielded %v, want no remote.ErrInvalid", err)
 			}
 			go func() { closed <- s.Close() }()
 			blocked("while stream A was open")
-			if err := refused(t, f.Fetch(t.Context(), remote.Name{}, nil)); !errors.Is(err, remote.ErrInvalid) {
+			if err := refused(t, f.Fetch(t.Context(), remote.Name{}, nil, nil)); !errors.Is(err, remote.ErrInvalid) {
 				t.Errorf("stream B ranged after Close began yielded %v, want remote.ErrInvalid", err)
 			}
 			blocked("after stream B was refused")

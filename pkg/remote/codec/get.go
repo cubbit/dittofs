@@ -15,22 +15,23 @@ import (
 	"github.com/cubbit/dittofs/pkg/transform/keys"
 )
 
-// Get reads the chunks named in want, or the whole block when want is empty.
-// Ranges adjacent in the block are read with one request, where each follows
-// the last in want as in the block, so a caller lists them in block order.
-// Each chunk comes back decoded and verified against its own hash (RFC 4 §3.4). A whole-block read
-// also recomputes the block's name from the header's nonce, chain ID and index
-// and the key scope, and refuses the block when it differs from name (RFC 4
-// §3.4, §4.4). m receives the encoded bytes as they arrive (RFC 4 §4.3, §4.4).
+// Get reads the chunks named in want, or the whole block when want is empty,
+// each body decoded under census, the census of the block's record (RFC 6
+// §2.3), with the store's namespace. Ranges adjacent in the block are read
+// with one request, where each follows the last in want as in the block, so
+// a caller lists them in block order. Each chunk comes back decoded and
+// verified against its own hash (RFC 4 §3.4). A whole-block read also
+// recomputes the block's name from the header's nonce, chain ID and index and
+// the key scope, and refuses the block when it differs from name (RFC 4 §3.4,
+// §4.4). m receives the encoded bytes as they arrive (RFC 4 §4.3, §4.4).
 //
 // A chunk's Bytes is borrowed until the caller's next iteration; a caller that
 // keeps them copies them (RFC 3 §1.3), or calls Keep. Keep and m.Index behave
 // as remote.Chunk and remote.Meter say.
 //
-// remote.ErrNotFound means the block is absent or its block record is (Config.Census).
-// Either way it says nothing against the store's health: the caller re-resolves
-// the chunk, and does not take it for a block the store lost (RFC 4 §4.8,
-// RFC 8 §7.7).
+// remote.ErrNotFound means the block is absent. It says nothing against the
+// store's health: the caller re-resolves the chunk, and does not take it for
+// a block the store lost (RFC 4 §4.8, RFC 8 §7.7).
 //
 // A failure of one chunk, its hash or its body, is yielded with that chunk's
 // hash and the read goes on to the next; a failure of the block, its header,
@@ -40,7 +41,7 @@ import (
 // of the chunk that asked for it, and ends the read too, as the next chunk
 // would only ask again (RFC 5 §2.7). A store's or the ctx's error on the read
 // past a whole block's last body is not yielded, once that body is read.
-func (s *Store) Get(ctx context.Context, name remote.Name, want []remote.ChunkRange, m remote.Meter) iter.Seq2[remote.Chunk, error] {
+func (s *Store) Get(ctx context.Context, name remote.Name, want []remote.ChunkRange, census remote.Census, m remote.Meter) iter.Seq2[remote.Chunk, error] {
 	return func(yield func(remote.Chunk, error) bool) {
 		g := &get{s: s, ctx: ctx, name: name, m: m, yield: yield}
 		g.keep = func() { g.plain = nil }
@@ -49,28 +50,28 @@ func (s *Store) Get(ctx context.Context, name remote.Name, want []remote.ChunkRa
 				s.rec.Took(remote.DirGet, g.took)
 			}
 		}()
-
-		// ponytail: Get reads one block record per call through this
-		// lookup. Upgrade to the census passed in with Get if a read-path
-		// profile shows the lookup.
-		//
-		// decision: a reader with no block record, such as a read at a
-		// backup location or one made before a recovery import publishes,
-		// has no census source, and Get answers it remote.ErrNotFound (RFC 4
-		// §4.3). No such reader exists yet, so no read a census would serve
-		// is refused. Give the codec a second census source, or pass the
-		// census in with Get, when the first such reader is built.
-		census, err := s.cfg.Census(ctx, name)
-		if err != nil {
-			yield(remote.Chunk{}, err)
-			return
-		}
+		record := s.recordOf(census)
 		if len(want) == 0 {
-			g.whole(census)
+			g.whole(record)
 			return
 		}
-		g.ranged(want, census)
+		g.ranged(want, record)
 	}
+}
+
+// recordOf is census as the chain decodes under it: one encoding per entry,
+// carrying the entry's material, if any, in the store's namespace. The chain
+// matches a body's material against every encoding's, so entries of one
+// transform need not be folded into one.
+func (s *Store) recordOf(census remote.Census) []transform.Encoded {
+	out := make([]transform.Encoded, len(census))
+	for i, c := range census {
+		out[i] = transform.Encoded{ID: transform.ID(c.Transform), Version: c.Version}
+		if c.Kind != "" {
+			out[i].Material = []keys.MaterialID{{Namespace: s.cfg.Namespace, Kind: c.Kind, ID: c.ID, Fingerprint: c.Fingerprint}}
+		}
+	}
+	return out
 }
 
 // get is one call of Get.
