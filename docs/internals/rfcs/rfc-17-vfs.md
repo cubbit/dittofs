@@ -1294,7 +1294,8 @@ freeze past `migration.freeze_timeout` plus the break deadline
 refuses settings that break either. `ErrBlocked` holds no worker and has no
 deadline: it ends only as its waiter does
 ([RFC 14 §2.10](rfc-14-open-state.md#2.10%20Lock%20waiters)), and an adapter
-that answers it other than as granted calls `CancelLock` first.
+that answers it other than as granted calls `CancelLock` first, unless `Revoked`
+ended the wait.
 
 **Recalls after one is revoked.** After one of a client's recalls is revoked, the
 primary **MUST** stop offering that client grants for one lease period; the
@@ -1397,7 +1398,9 @@ breaks sent elsewhere.
 when the watch's identity may traverse every directory between the watched one
 and the change, evaluated through the chokepoint ([§4.6](#4.6%20One%20chokepoint))
 at delivery. A recursive watch never reports names below a directory its holder
-cannot enter.
+cannot enter. A `ChangeDeletePending` names no entry: it is delivered without
+this check, and the service forgets the watch with it
+([RFC 14 §2.5](rfc-14-open-state.md#2.5%20Watch)).
 
 **A watch's changes arrive in the order they committed.** `Notify` hands a
 client the changes of one watch in the order their operations committed in the
@@ -3247,7 +3250,7 @@ Every test runs in §8's integration tier unless it names another tier. A row is
 | V20 | A journal-limit or capacity refusal is `ErrDelay` while space can be freed, never `ErrNoSpace` for a deadline; `ErrNoSpace` and `ErrQuota` are answered at once. | With the journal full of dirty bytes and the remote reachable, a write returns `ErrDelay(DelayCapacity)` and succeeds on retry once offload frees space; with the store unreachable past the deadline, still `ErrDelay`; with the store refusing puts as denied, `ErrNoSpace` at once. |
 | V21 | A deny-mode refusal is decided only after the handle-caching grants covering the conflicting opens are broken. | An SMB open, an NFSv4 `OPEN` and an NFSv3 `WRITE` meeting a deny mode held only in an SMB handle cache each get `ErrDelay`, the lease is broken, and the retry succeeds. |
 | V22 | An unprivileged caller's write, truncate, deallocate, copy or clone into a setuid or setgid file — the owner's included — clears the bits in a committed change before the bytes are staged. | bob writes alice's setuid file and `GetAttr` before any commit shows the bit clear; again with alice, unprivileged, then with a deallocate, a copy and a clone; an unprivileged append to a setuid, append-only file succeeds and clears the bit, and a write below its size is `ErrPerm` and clears nothing. A write of no byte by bob into alice's setuid file leaves the bit set and `mtime` unchanged, and breaks no other client's write-caching grant. |
-| V23 | A blocked lock holds no worker and has no deadline; nothing answers one other than as granted before `CancelLock` returns. | NLM and SMB locks that wait are answered `ErrBlocked` and later granted through `LockWaitOver`, with no goroutine held between; an NFSv4 one is `ErrLocked` and its next poll after the unlock is granted; a lock list with one range refused leaves none of the call's ranges held. |
+| V23 | A blocked lock holds no worker and has no deadline; nothing answers one other than as granted before `CancelLock` returns, but for one `Revoked` ended. | NLM and SMB locks that wait are answered `ErrBlocked` and later granted through `LockWaitOver`, with no goroutine held between; an NFSv4 one is `ErrLocked` and its next poll after the unlock is granted; a lock list with one range refused leaves none of the call's ranges held. |
 | V24 | I/O under a delegation is served only to the client holding it and authorised for the caller's own principal. | An NFSv4.1 client with a write delegation writes as a second principal that may write the file, then a third that may not: the first accepted, the second `ErrAccess`; another client presenting the stateid gets `NotYours`. |
 | V25 | `Write` samples the verifier before staging, `Copy` before its first chunk is staged and `Commit` after its sync; an SMB flush across a loss fails once with `ErrLost`, except as [RFC 8 §5.1](rfc-8-engine.md#5.1%20Commit%20is%20answered%20by%20the%20journal) says for a device re-initialisation. | A `Commit` that waits on a failed sync window returns a verifier other than its writes', and a stable write whose `Commit` does so answers `ErrDelay` (`DelayCommit`), and its `Write`'s verifier when the two agree; the verifier changes after an unstable write is dropped as lost in the same process and epoch, and when a shard is handed away and back, and not across a shard-epoch raise that moves nothing; a copy held after its first chunk is staged, then a loss, then the copy finishing and a `Commit` of its destination: the copy's verifier differs from the `Commit`'s, and with no loss the two agree; an SMB flush through each of two opens of such a file fails once, then succeeds. |
 | V26 | Copy and clone refuse overlap, a range past the source's size, a clone over `clone_max_len`, a namespace or (cluster) shard crossing and an `Incomplete` source, each changing nothing; a copy across shards is the service's; a Lost source run is copied as Lost; a clone is atomic, a copy may be short. | Each refusal returns its error and leaves the destination unchanged and readable, a copy whose range ends one byte past the source's size among them; a `COPY` whose deadline passes partway answers a short count; the destination holds those bytes, and the chunk the deadline met completes past it, which a continuing copy rewrites, and nothing past that chunk changes; a clone of a source with a Lost run reads Lost there at the destination. |

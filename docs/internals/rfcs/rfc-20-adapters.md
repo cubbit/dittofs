@@ -1717,8 +1717,13 @@ type Handler[Req, Rep any] func(ctx context.Context, r *core.Request, req *Req) 
   ([RFC 22 §7](rfc-22-smb.md#7.%20Byte-range%20locks)). A handler whose
   `Park` is refused withdraws the waiter its call registered (`CancelLock`,
   `Unwatch`, §4.7): that undoes its own call and changes no file, so it is not
-  a second call. In a protocol with no operation that frees a reference
-  (NFSv4.0), a handler whose call returns `ErrState` (`Revoked`) then
+  a second call. Nor is the `CancelLock` an SMB request sends for its open's
+  waiting lock before a `Lock`, or before closing the open, nor the `Unwatch` of
+  the open's watch before closing it, once for each open the request closes
+  ([RFC 22 §7](rfc-22-smb.md#7.%20Byte-range%20locks),
+  [§8](rfc-22-smb.md#8.%20Change%20notification)): each ends an earlier
+  request's wait or watch and changes no file. In a protocol with no operation that
+  frees a reference (NFSv4.0), a handler whose call returns `ErrState` (`Revoked`) then
   calls `FreeState` once for that reference
   ([RFC 14 §5.3](rfc-14-open-state.md#5.3%20A%20recall%20MUST%20end%20within%20a%20bounded%20time)):
   that frees state the service already ended and changes no file, so it is not
@@ -1759,8 +1764,9 @@ type Handler[Req, Rep any] func(ctx context.Context, r *core.Request, req *Req) 
   the connection's close does not cancel and that ends 30 s after it starts,
   or 30 s after the connection's close if that is sooner, or at a drain's
   deadline. A `TREE_DISCONNECT` has one such context for all its
-  calls, so 30 s bounds its answer however many opens the tree has. It first
-  marks the tree gone under the lock that records new opens, then attempts each
+  calls, so 30 s bounds its answer however many opens the tree has. The
+  `CancelLock` and `Unwatch` before each `Close` run on that same context. The
+  handler first marks the tree gone under the lock that records new opens, then attempts each
   `Close` once, one after another. Until the context ends, the handler itself,
   not §4.6's hold, then retries, on the backoff of
   [RFC 22 §6.3](rfc-22-smb.md#6.3%20Breaks), those whose error
@@ -3461,7 +3467,8 @@ var ErrParked = errors.New("core: parked")
 // small-class one at once with ErrDelay of DelayResources, answered at once in
 // the reservation the request still holds (§6.3); Park sends no interim, a
 // request already pending having had its own, and the
-// handler withdraws its waiter (CancelLock, Unwatch; §4.3) and returns the
+// handler withdraws its waiter (CancelLock, or Unwatch of a watch it
+// registered; §4.3) and returns the
 // error for its table to map, or success if CancelLock reports the lock
 // granted (§6.5). A request of a table that does not Hold cannot park, since
 // no HoldCodec could send its interim or key its cancel: Park refuses it with
@@ -4763,6 +4770,9 @@ each with its reference and its answer, and the test exempts each by the
 request it came in, never by its operation alone, since `FreeState`,
 `Connect`, `AddSession` and `Disconnect` are each some handler's one call: a
 `CancelLock` or `Unwatch` after that request's `Park` was refused, a
+`CancelLock` of an SMB open's waiting lock before that request's `Lock` or close,
+an `Unwatch` of an SMB open's watch before that request's close, either once for
+each open that request closes, a
 `FreeState` of the reference that request's call was answered `ErrState`
 (`Revoked`) for, a `Disconnect` with `Last` at the `Gen` that request's
 previous `Disconnect` returned, session setup's client-record calls in the

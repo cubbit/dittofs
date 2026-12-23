@@ -913,9 +913,10 @@ reconnected open finds its lease as it left it.
 
 ```go
 // Watch is a client's request to hear about changes under a directory. It
-// ends with its client's lease and is never reclaimed (§8). A change is
-// delivered only if the watch's client may traverse to it (RFC 17's
-// callbacks).
+// ends with its client's lease, or when its directory is marked for deletion
+// (below), and is never reclaimed (§8). A change other than
+// ChangeDeletePending is delivered only if the watch's client may traverse to
+// it (RFC 17's callbacks).
 type Watch struct {
 	ID        WatchID   // names its shard as a StateRef does (§2.11)
 	Client    ClientID
@@ -926,15 +927,16 @@ type Watch struct {
 
 // Change is one change a watch reports.
 type Change struct {
-	What   ChangeMask // the kind of change; ChangeEnumerate: changes were dropped, and the client lists the directory again
+	What   ChangeMask // the kind of change; ChangeEnumerate: changes were dropped, and the client lists the directory again; ChangeDeletePending: the directory itself became delete pending, and the watch has ended
 	Name   []byte     // the entry changed, as its path from the directory Changed names
 	To     []byte     // a rename's new path; nil otherwise
 	Nested bool       // made below the directory, not in it: only a recursive watch reports it
+	Dir    bool       // the entry changed is a directory: SMB's filter tells the two apart (RFC 22 §8)
 }
 
 // ChangeMask names what a change does: what CheckChange judges and a watch
 // filters on.
-type ChangeMask uint16 // Remove, Rename, AddEntry, Attrs, SetID, Size, Times, Security, Streams, Enumerate, Replace (the target a rename replaces, which the renamer holds no open of)
+type ChangeMask uint16 // Remove, Rename, AddEntry, Attrs, SetID, Size, Times, Security, Streams, Enumerate, DeletePending, Replace (the target a rename replaces, which the renamer holds no open of)
 ```
 
 A watch is held at its directory's primary, which sees every change in that
@@ -958,10 +960,29 @@ most one batch per sweep ([§11.2](#11.2%20Lifecycle)), and holds at most 64
 changes or 64 KiB of them, whichever is reached first; past either, its pending
 changes collapse to one `ChangeEnumerate`, so a burst under a watch whose client
 does not read costs one entry, and the client rescans. A watch so hands the
-`Sink` at most 65 changes a sweep, and a client up to 1,024 × 65. The table
+`Sink` at most 65 changes a sweep, and a client up to 1,024 × 65, beside the one
+that ends it (below). The table
 hears nothing of what the client reads, so what the client has not read is the
 `Sink`'s to bound. A recursive watch's markers count against the
 same cap at each descendant shard's primary.
+
+**A directory marked for deletion ends its watches.** The step that makes a
+directory delete pending ([§9.4](#9.4%20Delete%20on%20close)), a
+set-disposition or the close of an open with `Delete.OnClose`, also ends every
+watch held on that directory, drops the changes each still held, and hands the
+`Sink` one last `Change` for each, `ChangeDeletePending`, whatever its filter
+and without waiting for a sweep. It names no entry, so the service delivers it
+without the traverse check of
+[RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks), and forgets the watch with it.
+`Watch` on a delete-pending directory is refused `ErrDeletePending`. A watch on
+a directory above stays, and hears of the removal when the name goes. Clearing
+the mark brings no watch back. A removal that marks nothing, an NFS `RMDIR` or a
+delete with POSIX semantics, ends no watch.
+
+> decision: the mark ends the watch, not the unlink, as MS-FSA 2.1.5.15.3
+> completes the pending notifications. The watcher's own open delays the unlink,
+> so a client told only then would hold its open for ever. The cost: a client
+> whose mark is cleared again has to ask anew.
 
 > ponytail: 1,024 watches a client and 64 changes a watch, proposed. Raise them
 > if `openstate_held{kind="watch"}` or the `enumerate` share of
@@ -1329,7 +1350,8 @@ whose ranges do not overlap are independent.
 **A waiter has one lifetime, this one.** It is dropped when it is granted; when
 its owner cancels it (`CancelLock`) or, polling, has not polled by `Deadline`;
 when it is replaced (above); when, callback, its grant is refused (above); when
-its open closes, or its open's session loses its last channel; when a
+its open closes, unreported; when its open's session loses its last channel, a
+callback waiter then reported `LockWaitOver(granted=false)`; when a
 committed release drops its file
 ([§9.1](#9.1%20An%20open%20keeps%20a%20file%20alive)), a callback waiter
 reported `LockWaitOver(granted=false)`; and with
@@ -1364,7 +1386,8 @@ the waiter, so no lock is granted for it afterwards, or reports that the lock wa
 granted first, and the adapter then answers the request as granted. Without the
 order, a lock is granted after its request was answered as failed: a lock no
 client knows it holds, which refuses every other client until its owner's state
-ends.
+ends. A wait that `Revoked` ended needs no `CancelLock`: its waiter is already
+gone.
 
 ### 2.11 State references
 
@@ -2926,7 +2949,9 @@ While a file is delete pending:
   `ErrDeletePending`;
 - its name still resolves, so a lookup, a listing and `GETATTR` see it;
 - a rename of it is refused with `ErrDeletePending`; an unlink of its name is
-  allowed.
+  allowed;
+- if it is a directory, its watches have ended and a new one is refused
+  ([§2.5](#2.5%20Watch)).
 
 **The last close removes the name.** When the file's last open closes — its
 last of any protocol, a close by timeout ([§8.1](#8.1%20SMB%20durable%20and%20persistent%20opens)),
@@ -3097,7 +3122,7 @@ type Order func(f FileID) (unlock func())
 // into the table, and these come out of it. The service implements it.
 type Sink interface {
 	RecallGrant(g CachingGrant)                          // to g.Recall.To: an NFS grant at g.Client's back channel, an SMB one at the session the service picks from its opens (§2.1)
-	Notify(c ClientID, w WatchID, ch []Change) // may arrive after the Revoked or ClientEnded that ended w; the service drops it
+	Notify(c ClientID, w WatchID, ch []Change) // may arrive after the Revoked, ClientEnded or ChangeDeletePending that ended w; the service drops it
 	Revoked(r Revocation)
 	LockWaitOver(w LockWaiter, granted bool)             // to w.Owner.Client; the service reports the client's answer through WaitAnswered
 	Closed(f FileID, r CloseResult)                      // a close open state made itself; the service runs it, never forwarded
@@ -3701,7 +3726,7 @@ Deleted numbers are not reused.
 | L35 | (cluster) A recursive watch whose subtree crosses into another shard is completed with enumerate-directory when a change there matches it. | Register a recursive watch above a child shard on another primary; create a file in the child: the watch completes with enumerate-directory. |
 | L36 | Deny modes are judged per stream, and across a file and its streams only for delete; an open of a named stream keeps its base file alive, and cannot delete on close, set the disposition or rename; no open suspends the change time. | Open a stream deny-write over SMB; open the base for write over NFS: granted, since deny modes are per stream; with the stream's open still held, an NFSv3 `WRITE` to the base: accepted, since an anonymous write is judged only against the base file's opens; unlink the base's name: the stream open keeps the file alive. On a second file, open a stream sharing read and write but not delete: an NFS `REMOVE` and `RENAME` of the base's name, and an SMB open of the base asking delete, each `ErrShareViolation`. On a third file, open the base asking delete, then a stream that does not share delete: `ErrShareViolation`. On a fourth file, open the base for read sharing read and write but not delete, then a stream asking delete: granted; with both closed, open a stream asking delete, then the base for read sharing read and write but not delete: granted. Open a stream with delete access and delete on close: `ErrInvalid`, no open made. Through a stream open holding delete access, set, then clear, the disposition: `ErrInvalid` both times, and its close unlinks nothing; through it, a rename's `CheckChange`: `ErrInvalid`, and the base file keeps its name. Suspend the change time on an SMB open and write: the change attribute advanced. |
 | L38 | A proposal changes no state until its confirm, except that a status client's new owner ends a record holding none (§2.9); it is volatile in the answering node's open state and confirmed only by its principal within one lease period; its caps count per source address, an IPv6 /64 as one. | A confirmed client holds a lock; `Propose` its owner with a new verifier: the lock held and no record written; confirm from another principal: refused. A client holding nothing, another principal's `Propose`: a status client's record gone and `ClientEnded` raised before any confirm, a refusal client's kept. Seventeen proposals from one /64 under the default per-source cap: the seventeenth `ErrDelay`; with `open_state.proposals_per_source` raised, the cap is the setting's. Principal Q replaces P's pending proposal for a new name: counted. Two hosts alternate proposals under one name: each reboot counted, `client_reboot_loop` raised. RFC 21 §13 holds the wire walk. |
-| L39 | No worker waits on a blocked lock: a waiter is volatile, served first in, first out per range, barred only where its blockers are, and ends only on what §2.10 lists, a replaced callback waiter or a refused callback grant answered; an NLM grant is resent, released for a silence only when withdrawn after fifteen minutes; no adapter answers a waiting request other than as granted before `CancelLock` returns. | Hold an exclusive lock; owners request blocking exclusive A, shared B, exclusive C while a fourth takes non-waiting shared locks on the held range; release: A first, B, then C, the fourth refused while A waits, no worker held. Owner A1 holds byte 0 and A2 of the same client waits exclusive on [0, ∞): another client's lock on [4096, 8192) is granted. Two blocking NLM locks of one owner on one file: the first is reported `LockWaitOver(granted=false)` when the second replaces it. A callback waiter whose grant would take its client past the range cap: reported `LockWaitOver(granted=false)` when the range frees, nothing held, and the next waiter considered. A poll waiter that stops polling loses its reservation after a lease period. An NLM grant whose acknowledgements are dropped for ten minutes is still resent and held; past fifteen it is withdrawn and the next waiter granted; a refusal releases it. Race a cancel against an unlock 10⁴ times: granted and held, or cancelled and none held. |
+| L39 | No worker waits on a blocked lock: a waiter is volatile, served first in, first out per range, barred only where its blockers are, and ends only on what §2.10 lists, a replaced callback waiter or a refused callback grant answered; an NLM grant is resent, released for a silence only when withdrawn after fifteen minutes; no adapter answers a waiting request other than as granted before `CancelLock` returns, but for one `Revoked` ended. | Hold an exclusive lock; owners request blocking exclusive A, shared B, exclusive C while a fourth takes non-waiting shared locks on the held range; release: A first, B, then C, the fourth refused while A waits, no worker held. Owner A1 holds byte 0 and A2 of the same client waits exclusive on [0, ∞): another client's lock on [4096, 8192) is granted. Two blocking NLM locks of one owner on one file: the first is reported `LockWaitOver(granted=false)` when the second replaces it. A callback waiter whose grant would take its client past the range cap: reported `LockWaitOver(granted=false)` when the range frees, nothing held, and the next waiter considered. A poll waiter that stops polling loses its reservation after a lease period. An NLM grant whose acknowledgements are dropped for ten minutes is still resent and held; past fifteen it is withdrawn and the next waiter granted; a refusal releases it. Race a cancel against an unlock 10⁴ times: granted and held, or cancelled and none held. |
 | L40 | Each primary holds at most 4096 caching grants per client; a client at the budget is offered none, and is asked once per climb to the budget to return down to 2048 where its protocol can be asked. | An NFSv4.1 client opens 5000 files at one primary: grants stop at 4096 and one `Sink.RecallAny` names 2048; return 100, climb back to 4096: a second `RecallAny`. Over SMB: leases stop at 4096, every lease held stays, and one is offered again once the count falls. |
 | L41 | A client's `Expires` is volatile; its `Adapter` is durable, written only in the step of the change it belongs to, and only over the bytes the writer read. | `AddSession` with new bytes, restart, `Record` through another node: the bytes as written and one session. Two `AddSession`s expecting the same bytes race: one writes, the other writes nothing and is answered `ErrRecordChanged` with the first's record. 10⁵ clients renew for two lease periods: no record write; restart the lease owner: none expired within a lease period. A renewal racing the sweep that expires it: the client stays. RFC 21 N18 holds the `CREATE_SESSION` replay. |
 | L43 | Every SMB open that was open across a loss of an acknowledged, unoffloaded write of its file fails its next flush that commits once, with `ErrLost`, except as [RFC 8 §5.1](rfc-8-engine.md#5.1%20Commit%20is%20answered%20by%20the%20journal) says for a device re-initialisation. | Two SMB durable opens, write unstable through the first, drop its journal record as corrupt: each `Flushed` is `ErrLost` once, then succeeds; a reconnect before flushing does not clear it. Fail the sync window instead: each open's flush fails with `ErrLost` once, then succeeds. Answer the first open's flush `ErrDelay`, and separately cancel it during its sync: assert its `LossSeen` is unchanged and its next flush fails `ErrLost`, once. Fail the first open's `Commit` with another error: assert the same. Give two persistent opens each an acknowledged, unoffloaded write, lose their journal device, acknowledge the loss and re-initialise it: after the start and their reconnect, the first open's flush fails `ErrLost` once, then succeeds; flush the second only after a clean `Close` and another start: it succeeds. |
@@ -3716,7 +3741,7 @@ Deleted numbers are not reused.
 | L52 | An SMB logoff closes only its own session's opens and releases nothing else; a node leaves `Reach.Sessions` at its last session of the client, and the record is not released while any node remains; one a stopped node left is released once that is safe to tell (§2.1). | Two sessions under one `ClientGuid` each hold opens; log one off: only its opens close, and the node stays listed. Log the other off: one `Disconnect` with `Last`, the node unlisted and the record released. Hold one idle session on each of two nodes with no open: the record stays until both end. Race a `SESSION_SETUP` against a node's last `LOGOFF`: the node is listed exactly when it holds a session, and the setup does not wait for the `LOGOFF`. Restart a listed node: its old entry counts as absent and `Destroy` succeeds. Mark a listed node lapsed and let it take a new lease with its session alive: it is listed again at the new epoch. `LOGOFF` the last session holding a delete-on-close open: the file is released. Make one primary unreachable during a `LOGOFF`: the entry stays until a repeat succeeds there. Re-list a node at a new epoch while its last session ends, the re-list's `Connect` landing before the `Disconnect`: the `Disconnect` returns the new `Gen`, the adapter's repeat unlists the node, and the record is released; again with the `Connect` landing after the `Disconnect` removed the entry: the adapter, finding no session on return, sends `Disconnect` with the re-list's `Gen`, the node is unlisted and the record released. Drop a `SESSION_SETUP`'s connection while its `Connect` is in flight: the same. Authenticate a second session while the first's `Connect` is in flight, so it skips its own, then drop the first's connection and return its `Connect` before the second reaches the session table: no `Disconnect` is sent, and the node stays listed. Repeat a `Disconnect` after the record is released: `ErrStaleClient`, counted as success. Count a second session behind a first's `Connect` in flight, then drop the second's connection before it reaches the session table: the node's last `LOGOFF` sends `Disconnect` with `Last`. Fail the first's `Connect` while a second skips its own: the second sends its own `Connect`, and serves only once the node is listed. Drop the first's connection while its `Connect` is in flight, with a second counted behind it, so that `Connect` fails: the first is uncounted once, the second sends its own `Connect`, and no `Disconnect` is sent. Stop a listed node: the record is released once every shard it marks is served, and not before. Stop one with a persistent open disconnected: the record is kept until the `Timeout` ends. Race a `Connect` against that release's delete: the record stays and the node is listed. **(cluster)** Move a batch holding the client's opens between the shards' answers and the delete: the record is kept. |
 | L53 | (cluster) The opens of sessions held by a node whose node lease lapsed are timed as disconnected from the lapse. | Kill the node holding a session with SMB durable opens: each `Timeout` starts at the lapse, and a reconnect through another node finds them. |
 | L54 | The stateid index, the per-client index, the per-`Via` counts and the grant-budget counts are derived from the files' entries. | Model layer: after any operation sequence, each equals the rebuild `export_test.go` exposes; after `Expire`, the client is in none of them. |
-| L55 | Watches are bounded per client, and a watch's undelivered changes are bounded: it hands the `Sink` at most 65 changes a sweep. | Register watches past 1,024: `ErrDelay` (`DelayResources`). A burst of 10⁵ changes under one watch whose client does not read leaves one pending `ChangeEnumerate` and a bounded heap. Across sweeps of more than 65 changes each, no sweep hands the `Sink` more than 65 for the watch. |
+| L55 | Watches are bounded per client, and a watch's undelivered changes are bounded: it hands the `Sink` at most 65 changes a sweep, beside the one that ends it. | Register watches past 1,024: `ErrDelay` (`DelayResources`). A burst of 10⁵ changes under one watch whose client does not read leaves one pending `ChangeEnumerate` and a bounded heap. Across sweeps of more than 65 changes each, no sweep hands the `Sink` more than 65 for the watch. |
 | L56 | A check and the I/O it admits are never separated by a grant, on a file with or without state; a file never has two entries. | Model layer, 10⁴ times: a deny-write `Open` races an anonymous write on a file with no state: the write is refused, or the open is ordered after the write is staged. Free and recreate an entry while a caller waits on it: one entry. A timer that frees a range a callback waiter waits on, racing a write admitted on that range: the waiter is granted only after the write. |
 | L57 | A release across files never holds an index while it waits for an entry. | Expire a client holding 10⁴ opens while 64 openers open the same files, under `-race` with a watchdog: it completes and L54 holds. |
 | L58 | An NLM record that holds nothing goes with its last unlock, and a lock racing that deletion is refused `ErrStaleClient`, never granted under the deleted record. | 10⁴ NLM hosts lock and unlock once: no NLM record remains, and a failover notifies none of them. Race a host's last unlock against its next lock 10⁴ times: either the record stays and holds the lock, or the lock is `ErrStaleClient` and the record is gone. |
@@ -3735,6 +3760,7 @@ Deleted numbers are not reused.
 | L71 | A client whose `Recovery` is notice adopts its first state: a `Connect` under a zero `Boot` returns its name's record, created under 0 only without `Existing`, and a record under 0 takes the first nonzero `Boot` with no reboot; any other change of `Boot` is a reboot. | Connect a notice client under 0, then under 5: one ID, its opens kept, `Boot` 5. Under 5 then 6: a reboot, the old ID's locks released. Under 5 then 0: the record returned unchanged. With `Existing` and no record: `ErrNotFound` and no record written. A `Connect` under 5 with new `Adapter` bytes: the record holds them. |
 | L72 | A restart notice ends a record held under another state and never creates or adopts one. | `Restarted` with 7 for a record under 5, and for one under 0: each ended, `ClientEnded` raised, its locks released. With 5 for a record under 5: nothing ends. For a name with no record: no record written. |
 | L73 | A two-step client (`Recovery` status or refusal) is created or rebooted only by a confirm; its `Connect` with no proposal is checked in order: no ID, no record, lapse, principal (on a protected record any other principal and the owner's proof, on one without `Protect` only another principal whose held ID is not the record's), then held ID and `Boot` (§2.9). | A status client confirmed as ID 1 under `Boot` 5: a `Connect` with no proposal that holds ID 1 under 0, or under 6, or under 5 once that record has ended and a later confirm under 5 made ID 2 current, is `ErrStaleClient` and writes nothing; so is one that holds ID 1 when the name has no confirmed record; holding no ID is `ErrInvalid`; holding ID 1 under 5 is a rebind with no reboot; after its lease lapsed, the call expires the record and is `ErrStaleClient`; on a protected record, from another principal or from a caller that does not prove its owner, `ErrClientInUse`; on a record without `Protect`, from another principal holding ID 1 under 5, a rebind, and holding ID 9, `ErrClientInUse`. |
+| L74 | A directory that becomes delete pending ends every watch held on it, each told `ChangeDeletePending` once, and takes no new one while the mark stands (§2.5). | Watch a directory from one client with a filter that no change matches, and its parent, recursively, from another. Mark the directory by a set-disposition, and in a second run by closing an open with `Delete.OnClose`: the first watch is told `ChangeDeletePending` with no sweep, its client's watch count falls by one, and the parent's watch is told nothing. A new `Watch` on the directory is `ErrDeletePending`. Clear the mark: a new `Watch` is granted, and the old one hears nothing. Remove an empty watched directory over NFS: its watch does not end. |
 
 ## 13. Conformance
 

@@ -1245,18 +1245,23 @@ RFC sections: §6.5's lock sequences, §7, §8, §16.4's lock and watch rows; Ap
 `CHANGE_NOTIFY` and `CANCEL` rows; RFC 20 §4.7's `Park`, §6.5; RFC 14 §2.10; RFC 17 §3.2's
 `LockWaitOver` and `Notify`.
 
-- T11.1 `LOCK`'s and `CHANGE_NOTIFY`'s tagged structs: every element's flags checked at decode, a
-  mixed list refused; the notification entries.
-- T11.2 `LOCK`: one `Lock` or `Unlock` with every range; `FAIL_IMMEDIATELY`, and a list of several
-  without it refused; the open as a stacking lock owner; the lock sequence of a durable v2 or
-  persistent open on 3.x; an unlock as a release.
+- T11.1 `LOCK`'s and `CHANGE_NOTIFY`'s tagged structs, the elements' layout only; the notification
+  entries.
+- T11.2 `LOCK`: one `Lock` or `Unlock` with every range; every element's flags checked by the handler
+  and a mixed list refused; `FAIL_IMMEDIATELY`, and a list of several without it refused; the open
+  as a stacking lock owner; the lock sequence of a durable v2 or persistent open on 3.x; an unlock
+  as a release.
 - T11.3 Waiting locks: `Lock` first, then `Park` on `ErrBlocked`, with no deadline; `LockWaitOver`
   answers; a cancel, a close or a connection's end calls `CancelLock` before any other answer, and a
-  lock granted first is success; a removed share answered with no `CancelLock`.
+  lock granted first is success; an open's next lock request, not an unlock, ends its waiting one
+  the same way; a removed share, and a client whose state is released, answered with no
+  `CancelLock`; `adaptertest`'s one-call check
+  exempts the calls RFC 20 §4.3 names, T11.4's `Unwatch` before a close among them.
 - T11.4 `CHANGE_NOTIFY`: one watch per open, its filter and recursion; changes buffered per open up
   to the request's buffer, then `STATUS_NOTIFY_ENUM_DIR`; parked with a small-class reply (plan
   gap 29); names through §12.3's mapping; cleanup on close and on a removed share; a cancel
-  unwatches.
+  leaves the watch; `Change.Dir`, set by the service, and `ChangeDeletePending`, by which open state
+  ends a marked directory's watches (RFC 14 §2.5).
 - T11.5 §18's §7 and §8 rows on `memory.New` and over loopback, the 10^3 cancel race included,
   and the rows whose last epic is E11 (§7): §4.1's re-authentication and expired session, the
   `CANCEL` steps of its signing and encryption rows, §16.5's
@@ -1638,10 +1643,10 @@ settled keeps its number, with what settled it.
 29. **A change notification's buffer** (RFC 22 §8, §3.3). §8 buffers changes per open up to the
     request's `OutputBufferLength`, while §3.3 keeps a parked notification to a small-class reply,
     and neither caps the adapter's memory per client. Settled in review (Simone, 13 Nov): one
-    global cap on buffered notifications, about 5% of available memory, rather than one per
+    global cap on buffered notifications, about 5% of the process memory limit, rather than one per
     client; past it the next request completes `STATUS_NOTIFY_ENUM_DIR`, as §8 already answers an
-    overflow, with no share per client under it. For the RFC pull request: §8 says so, the cap
-    read against RFC 24's node budget. Epic 11 (T11.4).
+    overflow, with no share per client under it. RFC 22 §8 and RFC 24 §2.2 say so, the cap read
+    against RFC 24's node budget. Epic 11 (T11.4).
 30. **An unknown create context** (RFC 22 Appendix D, §16). Settled by RFC 22 Appendix D: an unknown
     one is ignored, and a listed one carried twice, or a conflicting pair of durable contexts
     (`DH2Q` beside any other, `DH2C` beside `DHnQ` or `DHnC`), is refused. T7.5 answers so, with a
