@@ -9,7 +9,7 @@
 ## 1. Goal
 Epic 4 builds the block-metadata transactions that walk records and move chunks; S4 ends when compaction, collection, audit, rebuilds and their rows are green.
 ### 1.1 In scope
-`BC`/retirement-walk candidates, `LiveChunks`, `Relocate`, pause gates, `Names`/`RetireUnrecorded`, three audit walks, corrections/lowering/`Recount`/trip, `RebuildIndex`/`RebuildReverse`, retiring set/`Retiring`/`ClearRetiring`/`SetRetiring`, codecs/fuzz, E4 rows/hooks.
+`BC`/retirement-walk candidates, `LiveChunks`, `Relocate`, pause gates, `Names`/`RetireUnrecorded`, three audit walks, corrections/lowering/`Recount`, `RebuildIndex`/`RebuildReverse`, retiring set/`Retiring`/`ClearRetiring`/`SetRetiring`, codecs/fuzz, E4 rows/hooks.
 ### 1.2 Out of scope
 E6/E7 sources (scoring, transfers, holder `Keys.Remove`, collection proof, coverage/conditions), E5 remote deletes; E9 transform checks/erasure/`RemoveAll`; E10 routes/runner/CLI/drain wiring; plan §6.1 rows "RFC 26 file restores..." and "The offload-adoption path...".
 ### 1.3 Names used here
@@ -30,7 +30,7 @@ The rules are those of [rfc-9-gc-plan.md §1.5](rfc-9-gc-plan.md#15-general-rule
 | Rule | Subtasks | How |
 | --- | --- | --- |
 | rule 1, Independent unit tests ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | all | `metadatatest` on Badger/FDB; kind 1 clock, kind 2 `gctest`, kind 3 fault wrappers; tests at the consumer |
-| rule 2, Fuzz tests where relevant | T4.1, T4.5, T4.6, T4.7 | new codecs have fuzz targets (no panic, bounds, round-trip); seeds in `unit` |
+| rule 2, Fuzz tests where relevant | T4.1, T4.5, T4.6, T4.7 | new codecs have fuzz targets (no panic, bounds, round-trip); seeds in `unit`; each target registered in `test/suites.yaml`'s nightly `fuzz` suite and `test/fuzz-weekly/tests.txt` with owner |
 | rule 3, Observability follows RFC 25 | T4.5, T4.6, T4.7, T4.8 | D2 recorder records `gc_index_mismatches_total`; event names key; no `pkg/metrics` import |
 | rule 4, Profiling | all | `internal/prof`; bounded walks/batches; no leaks |
 | rule 5, Public interface and internals ([`CLAUDE.md`, "Verifying a change"](../CLAUDE.md#verifying-a-change)) | all | `-race` relocation/audit/rebuild; tests at `metadata.Blocks` and conformance rows |
@@ -80,7 +80,7 @@ pkg/metadata/entity/       T4.1, T4.5, T4.6, T4.7 codecs/fuzz
 ## 6. Subtasks
 ### T4.1 Retiring set, walk cursors, `Retiring`, `ClearRetiring`, `SetRetiring`
 **Subtask T4.1 estimate: 3.5 man-days.**
-- **Track:** A. **Depends on:** S3. **Covers:** R1, R15, R16. **Deliverables:** `blocks_compact.go` retiring/cursor codecs, `Retiring`/`ClearRetiring`/`SetRetiring`; fuzz (D5); consumed by T4.2–T4.9, E6, E9. **Acceptance criteria:** R1, R15, R16. **Tests:** set/list/clear/cursor tx, `gctest` write half, fuzz. **Rules:** rules 2, 8, 10, 12.
+- **Track:** A. **Depends on:** S3. **Covers:** R1, R15, R16. **Deliverables:** `blocks_compact.go` retiring/cursor codecs, `Retiring`/`ClearRetiring`/`SetRetiring`; fuzz (D5) registered in both fuzz files; consumed by T4.2–T4.9, E6, E9. **Acceptance criteria:** R1, R15, R16. **Tests:** set/list/clear/cursor tx, `gctest` write half, fuzz. **Rules:** rules 2, 8, 10, 12.
 ### T4.2 `CompactionCandidates`, `LiveChunks` and retirement walk
 **Subtask T4.2 estimate: 2 man-days.**
 - **Track:** A. **Depends on:** T4.1. **Covers:** R1, R2, R3, R5. **Deliverables:** `CompactionCandidates`, `LiveChunks`, retirement walk/cursor; consumed by T4.3 and E6. **Acceptance criteria:** R1–R3, R5. **Tests:** bucket/`small`, walk resume/re-walk/empty census, `LiveChunks` history/live; RFC 9 §11.2 compaction invariants. **Rules:** rules 1, 8, 9 (`ponytail:`), 10, 12.
@@ -92,13 +92,13 @@ pkg/metadata/entity/       T4.1, T4.5, T4.6, T4.7 codecs/fuzz
 - **Track:** A. **Depends on:** S3. **Covers:** R6, R7. **Deliverables:** `blocks_collect.go`: `Names`, `RetireUnrecorded`; consumed by E7 T7.3. **Acceptance criteria:** R6, R7. **Tests:** RFC 9 §11.1 pause legs of `gates in both commit orders`/`move without a clock`; Names/Retire guards, race. **Rules:** rules 1, 5, 8, 10, 12.
 ### T4.5 Audit merge and block walks, `Recount`, index repair
 **Subtask T4.5 estimate: 4 man-days.**
-- **Track:** A. **Depends on:** T4.1. **Covers:** R8, R9, R10, R11, R12, R13, R15, R16. **Deliverables:** `blocks_audit.go` merge/block walks, corrections, `Recount`, index repair, cursor; `gc_index_mismatches_total` on audit/check mismatches and `gc_lost_refs_dropped_total` on ref-drop paths (snapshot deletion deferred plan §6.1); metric/event; consumed by E7/E11. **Acceptance criteria:** R8–R13, R15, R16; Lost-drop count on removal/release. **Tests:** RFC 9 §11.1 `raise never lowers`, `orphan refs`; §11.2 audit invariants; `metadatatest` Recount/underflow; removal/release with absent chunk record increments counter and changes no count. **Rules:** rules 1, 3, 5, 8, 10, 12.
-### T4.6 Audit forward walk, lowering, suspect/forward and trip
+- **Track:** A. **Depends on:** T4.1. **Covers:** R8, R9, R10, R11, R12, R13, R15, R16. **Deliverables:** `blocks_audit.go` merge/block walks, corrections, `Recount`, index repair, cursor; `gc_index_mismatches_total` on audit/check mismatches and `gc_lost_refs_dropped_total` on ref-drop paths (snapshot deletion deferred plan §6.1); metric/event; fuzz targets registered in both fuzz files; consumed by E7/E11. **Acceptance criteria:** R8–R13, R15, R16; Lost-drop count on removal/release. **Tests:** RFC 9 §11.1 `raise never lowers`, `orphan refs`; §11.2 audit invariants; `metadatatest` Recount/underflow; removal/release with absent chunk record increments counter and changes no count. **Rules:** rules 1, 3, 5, 8, 10, 12.
+### T4.6 Audit forward walk, lowering and suspect/forward
 **Subtask T4.6 estimate: 4 man-days.**
-- **Track:** A. **Depends on:** T4.5. **Covers:** R8, R9, R10, R11, R12, R15, R16. **Deliverables:** forward walk, lowering, forward/suspect records/fuzz; yields low mismatches to E7 T7.5 (no tally, hold trip, clearing or `gc_hold` here); consumed by T4.9 and E7. **Acceptance criteria:** R8–R12, R15, R16. **Tests:** RFC 9 §11.1 `raise never lowers`, `a running pass does not count`, `lowering needs the forward walk`, `orphan refs`; RFC 6 §11.1 `audit under load`, `lowering needs the forward walk`; `-race`. **Rules:** rules 1, 2, 3, 5, 8, 10, 12.
+- **Track:** A. **Depends on:** T4.5. **Covers:** R8, R9, R10, R11, R12, R15, R16. **Deliverables:** forward walk, lowering, forward/suspect records/fuzz targets registered in both fuzz files; yields low mismatches to E7 T7.5 (no tally, hold trip, clearing or `gc_hold` here); consumed by T4.9 and E7. **Acceptance criteria:** R8–R12, R15, R16. **Tests:** RFC 9 §11.1 `raise never lowers`, `a running pass does not count`, `lowering needs the forward walk`, `orphan refs`; RFC 6 §11.1 `audit under load`, `lowering needs the forward walk`; `-race`. **Rules:** rules 1, 2, 3, 5, 8, 10, 12.
 ### T4.7 `RebuildIndex`
 **Subtask T4.7 estimate: 2 man-days.**
-- **Track:** A. **Depends on:** S3, T4.1. **Covers:** R13, R15, R16. **Deliverables:** `RebuildIndex`; consumed by E10 T10.8 rebuild action. **Acceptance criteria:** R13, R15, R16. **Tests:** rebuild/check mode/concurrent transition/resume; §11.2 index-derivation. **Rules:** rules 1, 3, 5, 8, 10, 12.
+- **Track:** A. **Depends on:** S3, T4.1. **Covers:** R13, R15, R16. **Deliverables:** `RebuildIndex`; fuzz target registered in both fuzz files; consumed by E10 T10.8 rebuild action. **Acceptance criteria:** R13, R15, R16. **Tests:** rebuild/check mode/concurrent transition/resume; §11.2 index-derivation. **Rules:** rules 1, 3, 5, 8, 10, 12.
 ### T4.8 `RebuildReverse`
 **Subtask T4.8 estimate: 2.5 man-days.**
 - **Track:** A. **Depends on:** S3. **Covers:** R14, R15, R16. **Deliverables:** `RebuildReverse`, `reverse` hold, check mode (D5); consumed by E10 T10.8 rebuild action. **Acceptance criteria:** R14–R16. **Tests:** missing/extra keys, crash per batch, hold ends, race. **Rules:** rules 1, 3, 5, 8, 9 (D5), 10, 12.
@@ -121,7 +121,7 @@ flowchart TD
 | PR | Subtasks | Man-days | After | Why together |
 | --- | --- | --- | --- | --- |
 | 1 | T4.1, T4.2, T4.3, T4.4 | 11.5 | — | retiring set, candidates, move, collection |
-| 2 | T4.5, T4.6 | 8 | PR 1 | audit walks, corrections, lowering, trip |
+| 2 | T4.5, T4.6 | 8 | PR 1 | audit walks, corrections, lowering |
 | 3 | T4.7, T4.8, T4.9 | 6.5 | PR 1, PR 2 | rebuilds and conformance rows/hooks |
 A suggestion only: one pull request per subtask works as well.
 ## 9. Open points

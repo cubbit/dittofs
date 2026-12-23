@@ -25,7 +25,7 @@ The rules are those of [RFC 9's plan §1.5](rfc-9-gc-plan.md#15-general-rules-fo
 | Rule | Subtasks | How |
 | --- | --- | --- |
 | rule 1, independent unit tests ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | all | surface/compile witnesses; no test double; no stub answer asserted |
-| rule 2, fuzz tests where relevant | T1.1 | `ClaimRecord` encode/decode has a fuzz target (no panic, bounds, round-trip); seeds run in `unit`, target in nightly `fuzz` |
+| rule 2, fuzz tests where relevant | T1.1 | `ClaimRecord` encode/decode has a fuzz target (no panic, bounds, round-trip); seeds run in `unit`, target in nightly `fuzz` and registered in `test/suites.yaml` and `test/fuzz-weekly/tests.txt` with owner |
 | rule 3, observability follows RFC 25 | T1.1, T1.2 | RFC 9 §10 names in the surface; recording is E5–E7's |
 | rule 4, profiling | none | no executable path or benchmark; stubs start no goroutine |
 | rule 5, public interface and internals ([`CLAUDE.md`, "Verifying a change"](../CLAUDE.md#verifying-a-change)) | T1.1–T1.4 | pins assert names/signatures; import walk checks package boundary |
@@ -74,7 +74,7 @@ pkg/transform/keys/   T1.3 keys.go additions; provider/keystest stubs; transform
 ## 6. Subtasks
 ### T1.1 Core GC surface and shared entity types
 **Subtask T1.1 estimate: 2.25 man-days.**
-- **Track:** the team. **Depends on:** none. **Covers:** R1–R4, R12. **Deliverables:** `gc.go`, `metrics.go`, `entity/{gc,claim}.go` and claim fuzz target per plan §1.3 (D1–D4); consumed by T1.2–T1.4, E2–E11, E5 `Claim`, E10 first claim. **Acceptance criteria:** plan §1.3 symbols compile; exact field sets; RFC 27 §2.1 fields; claim round-trip and undecodable error. **Tests:** field-set and alias witnesses (catches added setting/missing alias); claim round-trip/bounds and fuzz seed; no double. **Rules:** rules 1, 2, 3, 9, 11.
+- **Track:** the team. **Depends on:** none. **Covers:** R1–R4, R12. **Deliverables:** `gc.go`, `metrics.go`, `entity/{gc,claim}.go` and claim fuzz target per plan §1.3 (D1–D4), registered in `test/suites.yaml` and `test/fuzz-weekly/tests.txt`; consumed by T1.2–T1.4, E2–E11, E5 `Claim`, E10 first claim. **Acceptance criteria:** plan §1.3 symbols compile; exact field sets; RFC 27 §2.1 fields; claim round-trip and undecodable error. **Tests:** field-set and alias witnesses (catches added setting/missing alias); claim round-trip/bounds and fuzz seed; no double. **Rules:** rules 1, 2, 3, 9, 11.
 ### T1.2 `Blocks` view and its five sub-interfaces
 **Subtask T1.2 estimate: 1.5 man-days.**
 - **Track:** the team. **Depends on:** T1.1. **Covers:** R5, R12. **Deliverables:** `internal/gc/deps.go`: `Blocks` composite and five unexported sub-interfaces per RFC 9 §8, including `DrainRecords`/`FinishDrain`; consumed by E3–E7, E2. **Acceptance criteria:** exact RFC 9 §8 method set; metadata's own calls outside it. **Tests:** compile witness and method-set check (catches missing/extra method); `metadata.Blocks` satisfaction left for E3/E4. **Rules:** rules 1, 5, 11, 12.

@@ -22,7 +22,7 @@ Rules are those of [the GC plan's §1.5](rfc-9-gc-plan.md#15-general-rules-for-e
 | Rule | Subtasks | How |
 | --- | --- | --- |
 | rule 1, **Independent unit tests** ([Writing tests](../CLAUDE.md#writing-tests)) | all | `gctest` composition and real metadata/remote/fault dependencies per RFC 9 §2.6 |
-| rule 2, **Fuzz tests where relevant** | T7.2 | RFC 9 §11.7 listing merge-join target; seeds `unit`, target nightly `fuzz` |
+| rule 2, **Fuzz tests where relevant** | T7.2 | RFC 9 §11.7 listing merge-join target; seeds `unit`, target nightly `fuzz`, registered in `test/suites.yaml` and `test/fuzz-weekly/tests.txt` |
 | rule 3, **Observability follows RFC 25** | T7.4, T7.5 | `Deps.Metrics` sink (D2) and RFC 9 §10 collection/audit series, spans, conditions |
 | rule 4, **Profiling** | T7.2, T7.4, T7.6 | `internal/prof` leak checks; cost assertions on merge-join and page reads |
 | rule 5, **Public interface and internals** | all | consumer-layer tests under `-race` ([Verifying a change](../CLAUDE.md#verifying-a-change)) |
@@ -54,12 +54,12 @@ Binding obligations; metadata transactions are out of scope (§1.2).
 | --- | --- | --- | --- | --- |
 | R10 | Audit covers every record per `gc.audit.period` and changed refs incrementally; full forward pass per `gc.audit.forward_period` replaces last incremental; forward reads bounded by change; above-cap rate or missed range raises `gc_audit_behind`; `gc_audit_coverage_age_seconds` and cursor resume (metadata owns walk/records) | MUST | RFC 9 §6, §6.1, §10 | T7.4 |
 | R11 | RFC 9 §11.4 "forward reads" and "coverage" rows | test row | RFC 9 §11.4 | T7.4 |
-| R12 | More than `gc.hold_threshold` low-count mismatches since the later of the current audit period's start and this process's start — counted from audit low mismatches and refused verifications (`MarkResult.Refused`) — set `NS‖ns‖gc‖hold` and `gc_hold`, deleter stops, retire/resurrect continue; clears after a full audit period that began after both the hold was set and this process started completes under the threshold, without operator; condition clears on last reason; tally is in GC's memory, resets at process start, and every delete still passes §3.5 verification until the hold is set | MUST | RFC 9 §6.4, §10 | T7.5 |
+| R12 | More than `gc.hold_threshold` low-count mismatches since the later of the current audit period's start and this process's start — counted from audit low mismatches and refused verifications (`MarkResult.Refused`) — trigger `SetHold(true)` from T5.1's tally and set `gc_hold`, deleter stops, retire/resurrect continue; T7.5 resets the tally at each new audit period, clears `SetHold(false)` after a full audit period that began after both the hold was set and this process started completes under the threshold, and clears `gc_hold` on last reason; tally is in GC's memory, resets at process start, and every delete still passes §3.5 verification until the hold is set | MUST | RFC 9 §6.4, §10 | T7.5 |
 | R13 | Lost refs report file/offset and raise `gc_lost_refs` until last drop (never acknowledgement); `retired` record raises count/resurrects; dropping never wedges and E4's metadata recorder increments `gc_lost_refs_dropped_total` | MUST | RFC 9 §6.3, §10 | T7.5, T7.6 |
 | R14 | `gc_audit_mismatches_total` (`kind`/`direction`; low/lost alert), zero-exported counters, `gc_pass_seconds` `op=audit`, span `gc.audit`, source `gc_audit`, `Error` logs | MUST | RFC 9 §10 | T7.4, T7.5 |
 | R15 | RFC 9 §11.4 "no intervention", §11.2 collection/audit invariants, §11.7 "listing merge-join" fuzz target | test row | RFC 9 §11.2, §11.4, §11.7 | T7.2, T7.5, T7.6 |
 ## 4. Decisions this epic takes
-- **D1, D4.** Trip tally is in-memory per namespace in GC (declared in E5 T5.1) and resets at each process start; it counts audit low mismatches and the deleter's `MarkResult.Refused`, and the hold clears only after a full period beginning after both hold and process start (RFC 9 §6.4; `decision:` marker); Lost condition re-derives from audit/drop notices (no §7.2 row; `decision:` marker). Prior art: circuit-breaker counters reset on restart (Hystrix, from memory); none found for Lost.
+- **D1, D4.** Trip tally is in-memory per namespace in GC (declared in E5 T5.1) and resets at process start and each new audit period; it counts audit low mismatches and the deleter's `MarkResult.Refused` and calls `SetHold(true)` on crossing, while T7.5 clears `SetHold(false)` after a full period beginning after both hold and process start and owns `gc_hold` (RFC 9 §6.4; `decision:` marker); Lost condition re-derives from audit/drop notices (no §7.2 row; `decision:` marker). Prior art: circuit-breaker counters reset on restart (Hystrix, from memory); none found for Lost.
 - **D2, D3.** Proof each pass with refuse-on-doubt (`View.Scoped` fixed, claim each pass, complete enumeration; markers) and no modification-time guard (RFC 9 §5.4 marker); metrics through `Deps.Metrics` resolved once (D2); `gc_lost_refs_dropped_total` is recorded by E4's metadata transactions (D3). Prior art: in-repo `Metrics(reg)`/recorders; none found for proof.
 ## 5. Target tree
 ```text
@@ -74,7 +74,7 @@ internal/gc/metrics.go    T7.1, T7.4, T7.5  collection/audit series and spans
 - **Acceptance criteria:** R1, R2, R8, R9. **Tests:** `gctest` clock/scheduler: superseded vs live-writer intent, §11.4 "intents collect crashes", metric labels/zero. **Rules:** §2.
 ### T7.2 Listing merge-join backstop
 **Subtask T7.2 estimate: 3 man-days.**
-- **Track:** B. **Depends on:** T7.1. **Covers:** R1, R3, R4, R7, R9, R15. **Deliverables:** `collector.go` merge-join per RFC 9 §5.2 (zero `Cursor`, restart, candidates to T7.3) and §11.7 fuzz target.
+- **Track:** B. **Depends on:** T7.1. **Covers:** R1, R3, R4, R7, R9, R15. **Deliverables:** `collector.go` merge-join per RFC 9 §5.2 (zero `Cursor`, restart, candidates to T7.3) and §11.7 fuzz target registered in both fuzz files.
 - **Acceptance criteria:** R1, R3, R4, R7, R9, R15. **Tests:** §11.7 fuzz target; `gctest` lagged listing, mid-pass restart, read/allocation bound (no double). **Rules:** §2.
 ### T7.3 Proven namespace and listing retirement
 **Subtask T7.3 estimate: 3 man-days.**
@@ -86,8 +86,8 @@ internal/gc/metrics.go    T7.1, T7.4, T7.5  collection/audit series and spans
 - **Acceptance criteria:** R10, R11, R14. **Tests:** `gctest` clock/scheduler: §11.4 "forward reads"/"coverage", period/cursor/rate cases, labels/zero/leak. **Rules:** §2.
 ### T7.5 Hold trip and Lost refs
 **Subtask T7.5 estimate: 3 man-days.**
-- **Track:** B. **Depends on:** T7.4; T5.1, T5.6. **Covers:** R12–R15. **Deliverables:** `auditor.go` adds audit lows to T5.1's per-namespace tally, owns `SetHold`/`gc_hold`, clearing after a period begun after hold and process start, and Lost report/condition per RFC 9 §6.3–§6.4, §10 (markers D1/D4; consumed T7.6).
-- **Acceptance criteria:** R12–R15. **Tests:** `gctest` with metadata transactions: §11.4 "no intervention", Lost reporting/clearing on drop, threshold boundary from audit and refused verifications, trip then restart mid-period keeps hold until a full period begun after hold and restart completes under threshold, restart-missed trip still verifies per block, labels/zero. **Rules:** §2.
+- **Track:** B. **Depends on:** T7.4; T5.1, T5.6. **Covers:** R12–R15. **Deliverables:** `auditor.go` adds audit lows to T5.1's per-namespace tally and resets it at each new audit period (T5.1's tally calls `SetHold(true)` on crossing), owns clearing `SetHold(false)` after a period begun after hold and process start and `gc_hold`, and Lost report/condition per RFC 9 §6.3–§6.4, §10 (markers D1/D4; consumed T7.6).
+- **Acceptance criteria:** R12–R15. **Tests:** `gctest` with metadata transactions: §11.4 "no intervention", Lost reporting/clearing on drop, threshold boundary from audit and refused verifications (refusal crossing calls `SetHold(true)`), low counts split across two periods do not trip, trip then restart mid-period keeps hold until a full period begun after hold and restart completes under threshold, restart-missed trip still verifies per block, labels/zero. **Rules:** §2.
 ### T7.6 Collection/audit crash conformance and invariants
 **Subtask T7.6 estimate: 2 man-days.**
 - **Track:** B. **Depends on:** T7.1, T7.2, T7.3, T7.4, T7.5; S5. **Covers:** R8, R13, R15. **Deliverables:** crash hooks and conformance rows for §11.2/§11.4/§11.7 (consumes all earlier subtasks).

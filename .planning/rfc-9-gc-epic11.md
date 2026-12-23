@@ -23,7 +23,7 @@ The rules are those of [RFC 9's plan §1.5](rfc-9-gc-plan.md#15-general-rules-fo
 | Rule | Subtasks | How |
 | --- | --- | --- |
 | rule 1, independent unit tests ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | all | composed node, real carver/metadata backend, RFC 9 §11.6 emulator; no test double |
-| rule 2, fuzz tests where relevant | none | no decoder here; seeds/targets are E3–E7's |
+| rule 2, fuzz tests where relevant | T11.1 | no new decoder; checks every GC target is registered by its epic and splits the nightly `fuzz` cell as needed |
 | rule 3, observability follows RFC 25 | T11.2–T11.5 | reads existing `gc_`/scheduler series and conditions; adds none |
 | rule 4, profiling ([`CLAUDE.md`, "Verifying a change"](../CLAUDE.md#verifying-a-change)) | all | tests/benchmarks under `internal/prof`; hot-path allocation/cost assertions |
 | rule 5, public interface and internals | all | assertions at composed node, carver and recorded reports |
@@ -40,7 +40,7 @@ Every obligation RFC 9 §11–§12 and the named sources place on these runs and
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R1 | `gc-bench` suite with `soak` option registered in `test/suites.yaml` (group/tag/tier); build tag in `lint-go` `go vet -tags=`; suite in `.github/workflows/tests.yml` plan select; every GC fuzz target registered in the nightly `fuzz` suite and `test/fuzz-weekly/tests.txt` with owner; RFC 9 §11 suites paragraph amended with `dt docs --check` | MUST | RFC 29 §4.1, §4.8, §4.9 | T11.1 |
+| R1 | `gc-bench` suite with `soak` option registered in `test/suites.yaml` (group/tag/tier); build tag in `lint-go` `go vet -tags=`; suite in `.github/workflows/tests.yml` plan select; nightly `fuzz` cell split as capacity needs and a check that every GC fuzz target is registered in the `fuzz` suite and `test/fuzz-weekly/tests.txt`; RFC 9 §11 suites paragraph amended with `dt docs --check` | MUST | RFC 29 §4.1, §4.8, §4.9 | T11.1 |
 | R2 | No known failure remains and no `known.yaml` entry added | MUST NOT | rule 6; RFC 29 §4.7 | T11.1, T11.5 |
 | R3 | Rows run on the reference box against the remote emulator and reference metadata backend; `report` rows gate nothing and every other row fails the run | MUST | RFC 9 §11.6; RFC index "Recording results" | T11.2, T11.3, T11.4 |
 | R4 | Results record absolute numbers with commit, box, OS/filesystem/mount options and concurrency; one reference box carries the series; >10% regression needs a recorded decision; proposed target replaced once by measured value + headroom, miss is a design finding | MUST | RFC index "Recording results" | T11.2, T11.3, T11.4, T11.5 |
@@ -72,7 +72,7 @@ docs/internals/gc-bench-results.md       T11.5  recorded reference-box results a
 ## 6. Subtasks
 ### T11.1 `gc-bench`/`gc-soak` suite registration
 **Subtask T11.1 estimate: 1.5 man-days.**
-- **Track:** the team. **Depends on:** S7. **Covers:** R1, R2. **Deliverables:** suite/option, tag, workflow plan select, RFC 9 suites paragraph (D1), and registration of every GC fuzz target in `test/suites.yaml`'s nightly `fuzz` suite and `test/fuzz-weekly/tests.txt` with owner; consumed by T11.2–T11.5. **Acceptance criteria:** RFC 29 §4.1/§4.9 fields present; `dt docs --check` passes; no `known.yaml`; every GC fuzz target listed in both files. **Tests:** registry/plan asserts suite, option, tag and fuzz targets; planted missing registration fails; paragraph-vs-registry catches omission. **Rules:** rules 2, 6, 7, 9, 10, 12.
+- **Track:** the team. **Depends on:** S7. **Covers:** R1, R2. **Deliverables:** suite/option, tag, workflow plan select, RFC 9 suites paragraph (D1), split of the nightly `fuzz` cell as capacity needs, and a check that every GC fuzz target (registered by its epic) is in `test/suites.yaml` and `test/fuzz-weekly/tests.txt`; consumed by T11.2–T11.5. **Acceptance criteria:** RFC 29 §4.1/§4.9 fields present; `dt docs --check` passes; no `known.yaml`; every GC target listed in both files; cell fits its limit. **Tests:** registry/plan asserts suite, option, tag and fuzz targets; planted missing target fails; paragraph-vs-registry catches omission. **Rules:** rules 2, 6, 7, 9, 10, 12.
 ### T11.2 §11.6 core benchmark rows
 **Subtask T11.2 estimate: 3.5 man-days.**
 - **Track:** the team. **Depends on:** T11.1. **Covers:** R3–R6. **Deliverables:** harness and §11.6 core/report rows with RFC index fields; consumed by T11.3, T11.5. **Acceptance criteria:** rows run on reference box/emulator/backend; gating rows fail below target, report row does not; every field recorded. **Tests:** planted missed target fails, report row passes; `internal/prof`; missing row fails. **Rules:** rules 1, 3, 4, 5, 8, 9, 10, 12.

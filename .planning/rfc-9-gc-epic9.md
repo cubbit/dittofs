@@ -53,7 +53,7 @@ Binding obligations, grouped; Source names the RFC or plan section.
 | R4 | A transform runs the open-chain, open-pin and block-census checks without erasure or folder censuses; `Keys.Remove` serves `Retiring` rows without cursor gating and `ClearRetiring` follows success; rotating a data key schedules nothing | MUST | RFC 5 §5.3; RFC 9 §7.2, §8; plan D5; RFC 5 plan D9 | T9.2 |
 | R5 | `Repair(ctx, ns)` re-puts a lagging `keys` object under the key lock, retries destroy-queued repair, retries failure at the next `Recheck` and removes the provider ticker; keys object writes keep sequence/MAC and use `pkg/remote/memory` in tests | MUST | plan D3, D9; RFC 5 Appendix B.2; RFC 9 §7.5; RFC 5 plan D8 | T9.3 |
 | R6 | Recheck's shared primary-version/key-state read refuses `Pin` on non-active, starts `rotate-master-key` on a new primary, marks records under a destroyed master key and runs once per period per node | MUST | RFC 5 Appendix B.1, Appendix B.2; RFC 9 §7.5; plan D9 | T9.4 |
-| R7 | `Provider.RemoveAll(ctx, ns)` checks folder censuses and retained exports from metadata under a fresh `NS‖ns‖drain` token, removes all keys or none in the tracked-read transaction that still holds its token and rewrites the mark, deletes key records after erasure, and skips missing keys while the mark exists | MUST | RFC 5 §5.3; RFC 9 §7.6; plan D3 | T9.5 |
+| R7 | `Provider.RemoveAll(ctx, ns)` reads `NS‖ns‖drain` with a tracked `Get` and does nothing without a mark; with a mark it checks folder censuses and retained exports from metadata under a fresh `NS‖ns‖drain` token, removes all keys or none in the tracked-read transaction that still holds its token and rewrites the mark, deletes key records after erasure, and skips missing keys while the mark exists | MUST | RFC 5 §5.3; RFC 9 §7.6; plan D3 | T9.5 |
 | R8 | RFC 5 §8.2 Appendix B.2 delayed-object row passes | test row | RFC 5 §8.2 | T9.3 |
 | R9 | RFC 5 §8.2 T13 single-node row passes | test row | RFC 5 §8.2 | T9.1, T9.5 |
 | R10 | RFC 9 §11.1 drain-token row's unit half passes | test row | RFC 9 §11.1 | T9.5 |
@@ -73,7 +73,7 @@ internal/gc/gctest/           T9.2        Keys.Remove wiring over keystest
 ### T9.1 Provider.Remove
 **Subtask T9.1 estimate: 3.5 man-days.**
 - **Track:** C. **Depends on:** S2; RFC 8 offload plan epics 15, 19. **Covers:** R1–R3, R9.
-- **Deliverables:** lands first the metadata census/export view interface and its verified in-memory implementation (tracked `NS‖ns‖drain` mark, folder censuses in K-bounded batches, retained-export lists) shared with T9.5; then `Provider.Remove` fence, pins, census/export checks over that view and erasure (RFC 5 §3.1/§5.3; D1); consumed by T9.2, T9.5 and E6/E10. **Acceptance criteria:** R1–R3, R9; view shape and contract fixed before Remove checks. **Tests:** view contract and tracked-read tests; RFC 5 §8.2 T13 row, retained-export and erase-fault cases, `-race`. **Rules:** §2.
+- **Deliverables:** lands first the metadata census/export view interface over the real metadata store (`NS‖ns‖drain`, `NS‖ns‖bk`, `NS‖ns‖backup`) and its verified in-memory implementation (tracked drain mark, folder censuses in K-bounded batches, retained-export lists) shared with T9.5; then `Provider.Remove` fence, pins, census/export checks over that view and erasure (RFC 5 §3.1/§5.3; D1); consumed by T9.2, T9.5 and E6/E10. **Acceptance criteria:** R1–R3, R9; view shape and contract fixed before Remove checks. **Tests:** view contract, real-store and tracked-read tests; RFC 5 §8.2 T13 row, retained-export and erase-fault cases, `-race`. **Rules:** §2.
 ### T9.2 Transform retirement and `Keys.Remove` wiring
 **Subtask T9.2 estimate: 1.5 man-days.**
 - **Track:** C. **Depends on:** T9.1; T4.1. **Covers:** R4.
@@ -89,7 +89,7 @@ internal/gc/gctest/           T9.2        Keys.Remove wiring over keystest
 ### T9.5 Provider.RemoveAll and the drain token
 **Subtask T9.5 estimate: 3 man-days.**
 - **Track:** C. **Depends on:** T9.1; S3. **Covers:** R7, R9–R11.
-- **Deliverables:** `Provider.RemoveAll` token check, tracked all-or-none removal and key-record delete over the metadata census/export view (tracked `NS‖ns‖drain` mark, folder censuses in K-bounded batches, retained-export lists; RFC 5 §5.3; RFC 9 §7.6; D4); consumed by E5/E10. **Acceptance criteria:** R7, R9–R11; census/export view reads tracked. **Tests:** RFC 9 §11.1 drain-token unit half, RFC 5 §8.2 §5.3 drain row, T13 `RemoveAll` retry, metadata store and verified in-memory census/export view, `-race`. **Rules:** §2.
+- **Deliverables:** `Provider.RemoveAll` token check, tracked all-or-none removal and key-record delete over the metadata census/export view over the real metadata store (tracked `NS‖ns‖drain` mark, folder censuses in K-bounded batches, retained-export lists; RFC 5 §5.3; RFC 9 §7.6; D4); consumed by E5/E10. **Acceptance criteria:** R7, R9–R11; no-op without mark; census/export view reads tracked. **Tests:** RFC 9 §11.1 drain-token unit half, RFC 5 §8.2 §5.3 drain row, T13 `RemoveAll` retry, no-mark no-op, real metadata store and verified in-memory census/export view, `-race`. **Rules:** §2.
 ## 7. Order of work
 ```mermaid
 flowchart TD

@@ -1034,9 +1034,10 @@ names **any** of the namespace's material, `Provider.RemoveAll` returns
 of it only when the whole check passed and no census entry naming its material
 has appeared since the check began
 ([RFC 9 §7.6](rfc-9-gc.md#7.6%20A%20namespace%20no%20share%20names%20is%20drained)).
-`Provider.RemoveAll(ctx, ns)` performs it for a drained namespace: it writes the
-mark's fresh token before its check, and its removing transaction proceeds only
-while the mark still holds that token, removing all the namespace's keys or
+`Provider.RemoveAll(ctx, ns)` performs it for a drained namespace: it reads
+`NS‖ns‖drain` with a tracked `Get` and does nothing when no mark exists, writes
+the mark's fresh token before its check, and its removing transaction proceeds
+only while the mark still holds that token, removing all the namespace's keys or
 none. It deletes the installation's key records once the keys are erased; a
 retry on keys already marked destroyed finishes any erasure a crash left undone
 before deleting them and returning nil. A later pass that makes a namespace's

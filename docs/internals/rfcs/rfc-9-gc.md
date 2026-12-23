@@ -1564,6 +1564,11 @@ clears itself once a full audit period that began after both the hold was set
 and this process started completes under the threshold, so no operator action
 is needed to leave it ([RFC 0 §10.2](rfc-0-data-lifecycle.md#10.2%20No%20state%20requires%20intervention%20to%20leave)).
 
+> ponytail: clearing the hold needs one full `gc.audit.period` of process uptime
+> after both the hold and the process start; a node restarted more often than the
+> period keeps the hold. Persist the period's start and count while the hold is
+> set when a deployment restarts that often.
+
 The trip threshold is the live setting `gc.hold_threshold` ([RFC 13 Appendix B](rfc-13-configuration.md#Appendix%20B%20%E2%80%94%20the%20settings)): a lower or higher value only holds the
 deleter sooner or later, never deletes. Its default of 16 is unmeasured and
 settled by an audit run on a real store ([§12](#12.%20Open%20questions) item 3).
@@ -2105,7 +2110,7 @@ type Settings struct {
 	SpaceAmpTarget float64       // §4.4, 0 turns compaction off
 	AuditPeriod    time.Duration // §6.1
 	ForwardPeriod  time.Duration // §6.1
-	HoldThreshold  int           // §6.4, low-count mismatches per audit period, 1 to 1,024
+	HoldThreshold  int           // §6.4, low-count mismatches since the later of the audit period's start and the process start, 1 to 1,024
 }
 
 // View is one namespace's dependencies, handed by the node at Add.

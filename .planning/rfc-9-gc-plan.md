@@ -288,7 +288,7 @@ Epic 4 builds the block-metadata transactions that walk records and move chunks.
 **Expected content:**
 - `CompactionCandidates` (the `retirement` walk over `B‖ns‖` using D5's rows first, then the `BC` buckets), `LiveChunks`, `Relocate` (intent consumed, chunks repointed, target created with carried list and census delta, `live` moved, sources retired, keys kept; pause read) and `Abandon` (RFC 9 §4.2, §4.4–§4.5, §7.5; RFC 6 §7.3; RFC 5 §5.3; RFC 8 offload plan epics 15/19 supply commit encodings and the `Census` view).
 - `Names` and `RetireUnrecorded` (with its pause read) (RFC 9 §5.2, §5.4), and the retiring-set record's type/codec, `Retiring` and `ClearRetiring` on GC's compactor view (cleared only after `Keys.Remove` succeeds; `ErrMaterialInUse` leaves the row); `SetRetiring` on block metadata's own calls, its write half used only by the deferred operator trigger and tested through `gctest`; `SetRetiring(item, true)` clears the `retirement` cursors, and a completed walk leaves no cursor so the next pass rewalks while a retiring row remains (RFC 9 §4.4, §7.2; D5).
-- The three audit walks and coverage stream, corrections by max, the lowering path, `Recount` (targeted recount), the §6.4 trip through E3's `SetHold`, and `RebuildReverse`'s own `reverse` reason, Lost reporting and orphan-ref handling (RFC 9 §6–§6.4, §7.5; RFC 6 §7.5); `gc_index_mismatches_total` and the §7.4 event naming the key.
+- The three audit walks and coverage stream, corrections by max, the lowering path, `Recount` (targeted recount), low-count mismatches yielded to E7, and `RebuildReverse`'s own `reverse` reason, Lost reporting and orphan-ref handling (RFC 9 §6–§6.4, §7.5; RFC 6 §7.5); `gc_index_mismatches_total` and the §7.4 event naming the key.
 - `RebuildIndex` and `RebuildReverse` with check mode and the reverse rebuild's hold (RFC 9 §7.4); new record codecs and fuzz targets; the `metadatatest` rows this epic turns green.
 
 ### Epic 5 — GC service: lifecycle, deleter, recheck, claim and drain ⛔
@@ -324,7 +324,7 @@ Epic 7 builds the collector and auditor sources. **Owns:** RFC 9 §5.1–§5.4, 
 
 **Expected content:**
 - The collector source: `AbandonSuperseded`; the listing backstop merging `List` with `Names` from a zero cursor and restarting a stopped pass; the proven-namespace checks (RFC 9 §5.3, including key derivation with the namespace ID); `RetireUnrecorded`; `gc_collection_total` (RFC 9 §5.1–§5.4).
-- The auditor source: `gc.audit.period`/`gc.audit.forward_period` coverage and derived rate, full vs incremental passes, cursors, `gc_audit_behind`; `gc.hold_threshold` trip and clearing; Lost refs recorded/dropped with `gc_lost_refs` (RFC 9 §6, §6.1–§6.4).
+- The auditor source: `gc.audit.period`/`gc.audit.forward_period` coverage and derived rate, full vs incremental passes, cursors, `gc_audit_behind`; `gc.hold_threshold` trip and clearing over E5 T5.1's shared tally (E4 yields low mismatches); Lost refs recorded/dropped with `gc_lost_refs` (RFC 9 §6, §6.1–§6.4).
 - Metrics, `gc.audit`/`gc.collect` spans, merge-join fuzz target and rows.
 
 ### Epic 8 — Remote, syncer and scheduler seams
@@ -405,6 +405,7 @@ Epic 11 runs the benchmarks, scale, soak and composed-node checks and closes the
 | The scenario scripts' `store block gc`, `reclaim`, `audit-refcounts`, `trash` and `stats call` calls (RFC 23 plan §6.1) | RFC 23 names no GC, trash or statistics action or resource; this plan adds `:accept-copy` and the two rebuild actions | unowned (`system drain-uploads` stays with the syncer's row) | an RFC names a trash or statistics resource, or the scripts move to the v2 verbs |
 | Upgrading a v1.0 installation to v1.1: a pre-claim namespace has no `NS‖ns‖claim` record and would answer pending, so E10 refuses a store holding one at start rather than attach its shares or drain it (every v1.1 namespace has that record from creation through its drain's final delete) | v1.0→v1.1 upgrades are unsupported (new installations only; no first-claim migration or pre-GC namespace scan is built) | unowned | a v1.0→v1.1 upgrade must be supported |
 | RFC 9's own `ponytail:` upgrades (score age §4.4; history-only grouping §4.5; block-walk period and full-pass point-reads §6.1; per-file/per-prefix slots §7.1; fixed partition count §7.3) | knowingly simple, each with its ceiling at the marker | unowned | the marker's trigger (benchmark, soak or scale) |
+| The per-node deferred-work metadata-time budget's removal-phase-2 half (RFC 9 §7.1), run by the engine (RFC 8 offload epic 14, T14.5/R29) | no epic in this plan owns engine removal phase 2 | RFC 8 offload plan | that plan extends its per-node budget to removal phase 2 |
 
 ## 7. RFC coverage
 
