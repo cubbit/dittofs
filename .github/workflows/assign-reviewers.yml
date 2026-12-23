@@ -1,6 +1,7 @@
 # Assign Reviewers: request one maintainer on every new PR, picked at random
 # from the author's own reviewer pool. An author outside the table, or a pool
-# emptied by an exclusion, falls back to any known maintainer but the author.
+# emptied by an exclusion, falls back to any known maintainer but the author
+# and whoever is away.
 #
 # A stacked PR, one whose base branch is the head of another open PR, instead
 # inherits the people of the PR below it: its author, whoever is still
@@ -86,6 +87,13 @@ jobs:
             echo "a line of the known-collaborators list is not a login" >&2
             exit 1
           fi
+
+          # Maintainers who are away: never requested, whether from a pool, the
+          # fallback or the PR below. Take a login out when they are back.
+          away="didimelli AntonioBusillo"
+          present() { grep -vxF -f <(printf '%s\n' $away) || true; }
+          known=$(printf '%s\n' "$known" | present)
+
           lower_pr=""
           case "$BASE" in
             develop|main) ;;
@@ -113,6 +121,7 @@ jobs:
             simonebaracchi) pool="marmos91 viquitorreis AntonioBusillo" ;;
             AntonioBusillo) pool="rif didimelli llucian-iws" ;;
           esac
+          pool=$(printf '%s\n' ${pool:-} | present | paste -sd' ' -)
 
           # Lucian does not review Radu's journal changes.
           # The files API, unlike gh pr diff, lists PRs past 300 files.
