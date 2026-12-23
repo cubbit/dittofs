@@ -483,3 +483,4 @@ What this plan knowingly does not build. Each row indexes the section that defer
 | §13.3's benchmarks other than heap per state (plan §4) | their targets are fixed by a first after-merge run, and no registered suite runs `go test -bench` | RFC 29 harness | a registered suite runs `go test -bench` |
 | Concrete types for the seven views (plan §5 Q2) | §11.3 declares them as interfaces | RFC 14 edit, with RFC 17 plan's first area | RFC 14 §11.3 edited |
 | Dropping an NFSv4 client record that lists no shard after a restart (plan §5 Q4) | needs a store call listing a node's client records, which RFC 14 §11.1 lacks | RFC 14 §11.1 edit | the store gains that call |
+| Releasing a reconnect client's record that no live node lists and that holds nothing (RFC 14 §2.1) | no SMB record exists before the adapter; needs a store call listing client records, which RFC 14 §11.1 lacks | RFC 22 plan (E5, T5.4) | the SMB adapter's client record |

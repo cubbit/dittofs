@@ -801,8 +801,8 @@ func TestSelfFenceGateUnderRace(t *testing.T) {
 }
 
 // corrupt stores a record of file at offset 0 under sub that does not
-// decode: a hole (keys.FH) fails every existence commit of the file as an
-// error of the whole call (RFC 16's store reads the holes over each write),
+// decode: an overwrite (keys.FOv) fails every existence commit of the file as an
+// error of the whole call (RFC 16's store reads the overwrites over each write),
 // and a ref (keys.FRef) every phase 2 batch of a removal over it. repair
 // deletes the record.
 func (u *fenceUnit) corrupt(t *testing.T, file entity.FileID, sub byte) (repair func()) {
@@ -822,7 +822,7 @@ func (u *fenceUnit) corrupt(t *testing.T, file entity.FileID, sub byte) (repair 
 	return repair
 }
 
-// A file whose hole record does not decode fails each existence commit as an
+// A file whose overwrite record does not decode fails each existence commit as an
 // error of the whole call, which the group commit's split narrows to it.
 // With its retries held off for 31 s and nothing else
 // written, the node is not fenced: another file's write is acknowledged and
@@ -832,7 +832,7 @@ func (u *fenceUnit) corrupt(t *testing.T, file entity.FileID, sub byte) (repair 
 func TestSelfFenceNotOnAFilesUndecodableRecord(t *testing.T) {
 	u := newFenceUnit(t)
 	a, b := u.create(t, "a"), u.create(t, "b")
-	u.corrupt(t, a, keys.FH)
+	u.corrupt(t, a, keys.FOv)
 	if _, err := u.tryWrite(a); err != nil {
 		t.Fatal(err)
 	}
@@ -953,7 +953,7 @@ func (u *fenceUnit) holdAfterBatch(t *testing.T) (wait func()) {
 	}
 }
 
-// A file whose hole record does not decode, with no marks beside it, as
+// A file whose overwrite record does not decode, with no marks beside it, as
 // marks stop once another open moved the journal's open generation: no
 // call of the batch commits, yet with the loop held after it and 31 s
 // passing the node is not fenced, and the file stays named failing. Counting
@@ -961,7 +961,7 @@ func (u *fenceUnit) holdAfterBatch(t *testing.T) (wait func()) {
 func TestSelfFenceNotOnAnUndecodableRecordWithMarksStopped(t *testing.T) {
 	u := newFenceUnit(t)
 	a, b := u.create(t, "a"), u.create(t, "b")
-	u.corrupt(t, a, keys.FH)
+	u.corrupt(t, a, keys.FOv)
 	if _, err := u.tryWrite(a); err != nil {
 		t.Fatal(err)
 	}
@@ -1037,14 +1037,14 @@ func TestSelfFenceOnAStoreRefusingWritesBesideEmptyMarks(t *testing.T) {
 	}
 }
 
-// A file whose hole record does not decode beside marks the store fails to
+// A file whose overwrite record does not decode beside marks the store fails to
 // write: the marks' error is the store's, so the node fences 31 s after the
 // batch, with the loop held after it. Reading only the files' errors, all
 // their own, fences nothing here.
 func TestSelfFenceOnFailingMarksBesideAnUndecodableRecord(t *testing.T) {
 	u := newFenceUnit(t)
 	a, b := u.create(t, "a"), u.create(t, "b")
-	u.corrupt(t, a, keys.FH)
+	u.corrupt(t, a, keys.FOv)
 	if _, err := u.tryWrite(a); err != nil {
 		t.Fatal(err)
 	}
@@ -1064,7 +1064,7 @@ func TestSelfFenceOnFailingMarksBesideAnUndecodableRecord(t *testing.T) {
 
 // A store refusing a file's writes with an error of its own, its marks
 // empty, and two files retried in turn in batches of one: x fails at the
-// store, a on its own hole record that does not decode. The node fences 30 s
+// store, a on its own overwrite record that does not decode. The node fences 30 s
 // after the first failed attempt. Letting the corrupt file's failure clear
 // the other's failure at the store, as one owner retries both, fences
 // nothing here.
@@ -1079,13 +1079,13 @@ func TestSelfFenceOnAStoreRefusingWritesBesideAnUndecodableRecord(t *testing.T) 
 		t.Fatal(err)
 	}
 	a, x, b := u.create(t, "a"), u.create(t, "x"), u.create(t, "b")
-	u.corrupt(t, a, keys.FH)
+	u.corrupt(t, a, keys.FOv)
 	for _, f := range []entity.FileID{a, x} {
 		if _, err := u.tryWrite(f); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// x's writes fail; a's commit fails reading its hole record first. b's
+	// x's writes fail; a's commit fails reading its overwrite record first. b's
 	// writes fail too: a retry of a or x starts a group commit that takes b,
 	// staged before it, and a commit of b would end the store's failure.
 	refuse := sim.FaultAction{Err: syscall.ENOSPC}
@@ -1111,14 +1111,14 @@ func TestSelfFenceOnAStoreRefusingWritesBesideAnUndecodableRecord(t *testing.T) 
 	}
 }
 
-// A store error, then a commit, then a file whose hole record does not
+// A store error, then a commit, then a file whose overwrite record does not
 // decode, all in one batch: the commit ends the store's failure, so with the
 // loop held after the batch and 31 s passing the node is not fenced. Keeping
 // an owner's store failure past its commit fences here.
 func TestSelfFenceNotOnAnUndecodableRecordAfterAStoreErrorCommitted(t *testing.T) {
 	u := newFenceUnit(t)
 	a, b := u.create(t, "a"), u.create(t, "b")
-	u.corrupt(t, a, keys.FH)
+	u.corrupt(t, a, keys.FOv)
 	if _, err := u.tryWrite(a); err != nil {
 		t.Fatal(err)
 	}
@@ -1242,7 +1242,7 @@ func TestSelfFenceCountsAPhase2ThatCommitsEveryBatchAsACommit(t *testing.T) {
 	}
 }
 
-// One store error on a call carrying a file whose hole record does not
+// One store error on a call carrying a file whose overwrite record does not
 // decode, then only that file's retries, each failing on its own record,
 // its marks empty: the node is not fenced 31 s on, nor two minutes later,
 // and the file stays named failing. Keeping the store's failure for the
@@ -1251,7 +1251,7 @@ func TestSelfFenceNotAfterOneStoreErrorOnACorruptFile(t *testing.T) {
 	u := newFenceUnit(t)
 	u.rec.noMarks.Store(true)
 	a, b := u.create(t, "a"), u.create(t, "b")
-	u.corrupt(t, a, keys.FH)
+	u.corrupt(t, a, keys.FOv)
 	if _, err := u.tryWrite(a); err != nil {
 		t.Fatal(err)
 	}
@@ -1330,7 +1330,7 @@ func (u *fenceUnit) corruptOpenGen(t *testing.T) {
 	}
 }
 
-// A journal's open generation that does not decode, beside a file whose hole
+// A journal's open generation that does not decode, beside a file whose overwrite
 // record does not decode: the open generation is the store's, shared by
 // every file, so the node fences 31 s after the batch, with the loop held
 // after it. Counting any record that does not decode as a file's fences
@@ -1338,7 +1338,7 @@ func (u *fenceUnit) corruptOpenGen(t *testing.T) {
 func TestSelfFenceOnAnUndecodableOpenGeneration(t *testing.T) {
 	u := newFenceUnit(t)
 	a, b := u.create(t, "a"), u.create(t, "b")
-	u.corrupt(t, a, keys.FH)
+	u.corrupt(t, a, keys.FOv)
 	u.corruptOpenGen(t)
 	if _, err := u.tryWrite(a); err != nil {
 		t.Fatal(err)

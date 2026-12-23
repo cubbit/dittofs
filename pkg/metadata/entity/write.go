@@ -2,6 +2,8 @@ package entity
 
 import (
 	"errors"
+	"iter"
+	"math"
 	"time"
 )
 
@@ -47,10 +49,12 @@ type IDRange struct {
 
 // IDRangeSetting is the installation setting holding the IDRange a missing
 // uid or gid is allocated from, and DefaultIDRange its value where no
-// setting row sets it.
+// setting row sets it: above SSSD's default span, 200000 to 2000199999, so
+// an allocated ID lies in no slice a default SSSD client maps, and below
+// 2^31, so a tool reading a uid as a signed 32-bit number reads it right.
 const IDRangeSetting = "identity.id_range"
 
-var DefaultIDRange = IDRange{Lo: 1_000_000, Hi: 1_999_999_999}
+var DefaultIDRange = IDRange{Lo: 2_000_200_000, Hi: math.MaxInt32}
 
 // Alloc names the IDs a user or group create draws from the store's uid, gid
 // and RID counters in its own transaction. An ID it does not name is written
@@ -237,6 +241,11 @@ type ControlPlaneTx interface {
 	NamespaceNamed(ns NamespaceID) (bool, error)
 	PutNamespace(n Namespace, expect uint64) (uint64, error)
 	DeleteNamespace(id NamespaceID, expect uint64) error
+	// HeldIn is every principal whose spelling of scheme, a uid or a gid,
+	// lies in [lo, hi], read tracked over the scheme's whole index, so a
+	// spelling of scheme written concurrently conflicts; a principal marked
+	// deleted is left out.
+	HeldIn(scheme ProtocolScheme, lo, hi uint32) iter.Seq2[Principal, error]
 	// Holder is the user or machine whose record holds the spelling id,
 	// tracked over the spelling's row and the record; false when none does
 	// or a group does.

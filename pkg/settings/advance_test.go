@@ -187,6 +187,8 @@ func advKeys() map[entity.ScopeKind]map[string][]string {
 			"journal.j2.spare_target": {"3", "4"},
 			"ovn.port":                {"100", "101"},
 			"ovn.host":                {`"n"`},
+			"reqt.d1.spare_target":    {"5", "6"},
+			"reqt.d2.spare_target":    {"7", "8"},
 		},
 		entity.ScopeShare: {
 			"shr.port":    {"80", "81", "70000"},
@@ -198,6 +200,8 @@ func advKeys() map[entity.ScopeKind]map[string][]string {
 			"cred.ref":    {ref(1), ref(2)},
 			"cred.limit":  {"1", "11"},
 			"ovn.port":    {"102", "103"},
+			"req.address": {`"u"`, `"v"`},
+			"req.peer":    {`"k"`, `"l"`},
 		},
 	}
 }
@@ -226,8 +230,10 @@ func (rows advRows) remove(t *testing.T, s rdStore, k entity.SettingKey) {
 // TestAdvanceMatchesRead: over 200 seeded steps of writes, refused values,
 // key deletes and share removals across every section form, each Advance
 // from the last one's snapshot gives what Read gives on the same state, and
-// its pass lists what Diff lists. Then one share of a section is refused and,
-// in the next pass, another share of it changes validly.
+// its pass lists what Diff lists. Two sections are added with a required key,
+// one value per share and one per thing of a node: rebuilding one of their
+// instances still finds the key's row. Then one share of a section is refused
+// and, in the next pass, another share of it changes validly.
 func TestAdvanceMatchesRead(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -235,7 +241,12 @@ func TestAdvanceMatchesRead(t *testing.T) {
 
 	rng := rand.New(rand.NewPCG(seed, seed))
 	s, _ := newAdvStore(t)
-	table := advTable()
+
+	table := append(advTable(),
+		settings.Of("req", settings.At(entity.ScopeShare), rdPeer{},
+			settings.Required("Address")),
+		settings.Of("reqt", settings.PerThing(entity.ScopeNode, "disk"), rdSpare{},
+			settings.Required("SpareTarget")))
 	byKind := advKeys()
 
 	// Diff compares two values by their json encoding, and lists a value
@@ -314,7 +325,8 @@ func TestAdvanceMatchesRead(t *testing.T) {
 	}
 
 	// One share of shr refused in one pass, another changed validly in the
-	// next: the refusal names the first share's row alone, as Read's does.
+	// next: the refusal still names the first share's row, as Read's does. The
+	// steps above leave other shares of shr refused, so the row is looked for.
 	shareA, shareB := rdShareScope(advShares+1), rdShareScope(advShares+2)
 	rows.put(t, s, shareA, "shr.port", "80")
 	rows.put(t, s, shareB, "shr.port", "80")
@@ -326,16 +338,20 @@ func TestAdvanceMatchesRead(t *testing.T) {
 	rows.put(t, s, shareA, "shr.port", "70000")
 
 	now = advGen(t, s)
-	prev, _, refused := advStep(t, "share A refused", s, table, rdNodeA, prev, at)
+	prev, _, _ = advStep(t, "share A refused", s, table, rdNodeA, prev, at)
 	at = now
-
-	if _, ok := refused["shr"]; !ok {
-		t.Fatalf("share A refused: refused %v, want shr among them", refused)
-	}
 
 	rows.put(t, s, shareB, "shr.port", "81")
 
-	advStep(t, "share B changed", s, table, rdNodeA, prev, at)
+	_, _, refused := advStep(t, "share B changed", s, table, rdNodeA, prev, at)
+
+	rowA := entity.SettingKey{
+		Scope: shareA,
+		Key:   "shr.port",
+	}
+	if got := settings.RefusedRows(refused["shr"]); !slices.Contains(got, rowA) {
+		t.Fatalf("share B changed: the refused rows of shr %v, want %v among them", got, rowA)
+	}
 }
 
 // advCompare orders scopes as the store's keys do.

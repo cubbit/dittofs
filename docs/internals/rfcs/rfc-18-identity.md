@@ -478,7 +478,7 @@ closes nothing it was handed. Its consumers get only the interfaces they call:
 | Interface | Consumer | Handed as |
 | --- | --- | --- |
 | `Resolver` (§6.1) | `*vfs.Filesystem`, for admission | `vfs.Deps.Identity` ([RFC 17 §2.3](rfc-17-vfs.md#2.3%20Dependencies%20and%20wiring)) |
-| `Authenticator` (§3.1) | `*vfs.Filesystem`, behind `vfs.Service`'s `SignIn` | `vfs.Deps.Auth` |
+| `Authenticator` (§3.1) | `*vfs.Filesystem`, behind `vfs.Service`'s `SignIn` and `ServerNames` | `vfs.Deps.Auth` |
 | `Identities` (§4.1) | `*vfs.Filesystem`, behind `vfs.Service`'s `Spell` and `Find` | `vfs.Deps.Names` |
 | `APISignIn`, `TokenVerifier` (§8.1) | the management API | its `Deps` ([RFC 23 §2.1](rfc-23-control-plane.md#2.1%20The%20node%20builds%20its%20components)) |
 | none | the adapters, which reach sign-in and naming only through `vfs.Service` ([RFC 20 §4.4](rfc-20-adapters.md#4.4%20Identity)) | — |
@@ -594,7 +594,8 @@ only the store's value types (`entity`), the SID codec, `vfserr`, and
 `golang.org/x/crypto`'s `argon2` and `md4`, which `NewHashes` derives with. It
 holds the value
 types (`Identity`, `ProofKind`, `Protection`, `Claims`, `Evidence`, `Keys`,
-`SignInStep`, `SignInResult`, `KeylessSetup`, `Caller`, `Spelling`, `Scheme`, `SID`,
+`SignInStep`, `Transport`, `SignInResult`, `KeylessSetup`, `ServerNames`, `Caller`,
+`Spelling`, `Scheme`, `SID`,
 `NTLMAuthenticate`, `KeytabName`), the interfaces of §3.1, §4.1, §6.1 and §8.1,
 `NewHashes`, and the keytab import's checks the management API runs before it
 seals a keytab (§3.3): `CheckKeytab`, and `KeytabNames`, the name and realm of
@@ -617,17 +618,27 @@ neither identity package. The NTLM and SPNEGO wire code is
 
 Adapters run handshakes; this interface does the parts that need a secret or a
 directory. Its one caller is `*vfs.Filesystem`, which passes `vfs.Service`'s
-`SignIn` straight through, on the node holding the connection
+`SignIn` and `ServerNames` straight through, on the node holding the connection
 ([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations)). Signatures are indicative:
 
 ```go
 package identity // pkg/identity
 
-// Authenticator verifies one handshake round. It is the same shape as
-// vfs.Principals.SignIn, so the filesystem passes it through.
+// Authenticator verifies one handshake round. It has the same shape as
+// vfs.Principals' SignIn, Keyless and ServerNames, so the filesystem passes them through.
 type Authenticator interface {
 	SignIn(ctx context.Context, step SignInStep) (SignInResult, error)
 	Keyless(ctx context.Context, k KeylessSetup) // records a setup that reached no SignIn (§3.6); decides nothing
+	ServerNames(ctx context.Context) (ServerNames, error) // the names an NTLM CHALLENGE carries (RFC 22 §4.1)
+}
+
+// ServerNames are the installation's own names, the settings' and the directory's
+// from one applied identity state. ErrUnavailable before the first one.
+type ServerNames struct {
+	Computer, Domain       string // NetBIOS
+	DNSComputer            string // the gateway host's
+	DNSDomain              string // the realm when joined, else the host's own, or empty
+	Joined                 bool
 }
 
 // KeylessSetup is an SMB session setup the adapter answered without SignIn.
@@ -644,6 +655,7 @@ type KeylessSetup struct {
 type SignInStep struct {
 	Kerberos  []byte            // an AP-REQ
 	Service   Service           // NFS, CIFS, Host: the keytab service name a ticket is for
+	Transport Transport         // NFS or SMB: the protocol the step arrived over, which the adapter sets
 	NTLM      *NTLMAuthenticate // or an NTLM response to Challenge
 	Challenge [8]byte
 	Client    netip.Addr
@@ -675,10 +687,20 @@ type Evidence struct {
 // key: for NTLM the exported session key (§3.5); for Kerberos the one RFC 4121
 // §2 names, the acceptor's subkey (Subkey) when the AP-REP sends one, else the
 // authenticator's subkey, else the ticket's session key, kept whole, since SMB
-// takes its first 16 bytes or all 32 by the cipher.
+// takes its first 16 bytes or all 32 by the cipher. APRep is empty when the
+// AP-REQ asked for no mutual authentication.
 type Keys struct{ Session, Subkey, APRep []byte }
 
 type Service uint8
+
+// Transport is the protocol a sign-in step arrived over.
+type Transport uint8
+
+const (
+	TransportNFS Transport = iota + 1
+	TransportSMB
+)
+
 // NTLMAuthenticate is the decoded AUTHENTICATE message the adapter's NTLM
 // mechanism hands over, with the three messages' bytes kept exactly as sent so
 // the MIC can be checked (§3.5). It carries no decoded MIC or MsvAvFlags:
@@ -974,7 +996,8 @@ controller.
 
 ### 3.5 NTLMv2
 
-NTLMv2 is accepted inside SPNEGO when `identity.ntlm` is on (the default).
+NTLMv2 is accepted, inside SPNEGO or as a bare NTLMSSP message, when
+`identity.ntlm` is on (the default).
 NTLMv1 and LM are refused ([RFC 22 §4.1](rfc-22-smb.md#4.1%20Signing%20in)), and
 identity refuses an `NtChallengeResponse` of 24 bytes itself, so pass-through
 never forwards one to a domain controller that would accept it.
@@ -1496,8 +1519,8 @@ context's current evidence in `SignInStep.Context`.
 - Any failed re-authentication ends the context it targeted. The old evidence
   never outlives a failed proof, such as one after a password change.
 - A context past `Expires` still admits its re-authentication and the calls that
-  only release state — close, unlock, a break acknowledgement, logoff — so a
-  client can release what it holds while it renews
+  only release state (close, unlock, the cancel of a held request, a break
+  acknowledgement, logoff), so a client can release what it holds while it renews
   ([RFC 19 §3.1](rfc-19-authorization.md#3.1%20One%20request%2C%20in%20order)).
   Every other request on it is refused with the expired-credential answer. The
   adapter refuses it, where it builds the request's `Identity`
@@ -1900,8 +1923,10 @@ A write is refused `ErrInvalid`, naming the field, when:
   Each is checked on a
   write of either key, the other read tracked in the write's transaction
   ([RFC 13 §6](rfc-13-configuration.md#6.%20Validation)), so a write of
-  `sssd` over an `identity.id_range` already overlapping is refused too, and
-  a delete of the directory record under `sssd` is refused;
+  `sssd` over an `identity.id_range` already overlapping is refused too. A
+  delete of the directory record under `sssd` is refused as well, but
+  `ErrRequired` naming `identity.directory.address`, by the record's own rule
+  that its address is required, which refuses that delete under any source;
 - with `source` `sssd`, an operator's create or edit moves a local
   principal's uid or gid into `[range_min, range_max)`, or a directory
   principal's to a number that is neither its formula ID under the current
@@ -2573,8 +2598,9 @@ type Claims struct {
 func (id Identity) Key() ProofKey
 
 // Resolver is admission's step 4 (RFC 17 §4.9); *vfs.Filesystem is its only caller.
-// p is the share's policy, built from one ShareIndex.Share read, the share
-// with its GrantVersion and its export policy (RFC 16 §3's SharePolicy);
+// p is the share's policy, built from one ShareIndex.ShareAt or
+// ShareIndex.Share read, the share with its GrantVersion and its export
+// policy (RFC 16 §3's SharePolicy);
 // narrowed is why admission held the call to read-only before resolution:
 // ReadOnlyNotNarrowed, ReadOnlyShare or ReadOnlyClient, never ReadOnlyGrant,
 // which step 4 sets itself.
@@ -3261,7 +3287,7 @@ RFC 16's conformance suite's, not repeated here.
 | `sssd` formula | 1 | Under the `sssd` ID source, for each row of §4.7's vectors, compute the formula for the row's SID and settings: assert the row's hash, slice and formula ID. Then mint an entry of the directory's domain with that SID (a group for RID 513) under the row's settings, `domains` and pins: assert the minted uid, or gid, is the row's installation column, an allocated one where it says allocated. | a wrong seed, byte order, slice key or modulus; a range bound read inclusive for exclusive; a partial top slice used; a formula ID given past k = `helpers` |
 | secondary slices | 1 | Under `sssd` and its defaults, mint RIDs 199999, 200000 and 450123 of `S-1-5-21-2153326666-2176343378-3404031434`: uids 770999999, 504400000 and 324250123. In `S-1-5-21-123-456-789`, RID 2000005 (k = 10): 1484000005; RID 2200000 (k = 11): a uid from `identity.id_range`, counted remapped. | a secondary slice hashed under the domain key; a key past `helpers` secondary slices computed on demand |
 | exclusive ID sources | 1 | In domain `S-1-5-21-123-456-789`, under `attributes`: mint RID 1107 holding `uidNumber` 10001: uid 10001; RID 1108 with none: a uid from `identity.id_range`; group Domain Users, RID 513, holding `gidNumber` 10000: gid 10000. Under `sssd`: RID 1111 holding `uidNumber` 10011: uid 1842601111, the number ignored; RID 1108: 1842601108; Domain Users as a user's primary group: gid 1842600513; with a local user holding 1842601109, created under `attributes`, mint RID 1109: a uid from `identity.id_range`, counted in `identity_mints_remapped_total`. | the two sources mixed, an entry's number read under `sssd` or the formula under `attributes`; a held formula ID given twice; a group's gid from another formula |
-| ID source settings | 1 | Each refused `ErrInvalid` naming its field: a `source` of `none`; `range_size` 0; `range_max` equal to `range_min`; `range_max - range_min` one below `range_size`; `range_max` 2147483648; a domain `S-1-5-21-0123-456-789` and one listed twice; a pin key `S-1-5-21-1-2-3-150000`, a pin key `s-1-5-21-123-456-789` and one `S-1-5-21-123-456-789-2200000` (k = 11); a pin to slice 10000 under the defaults; two pins on one slice; a pin of a domain `domains` does not list; with `domains` {`S-1-5-21-1000-2000-74`, `S-1-5-21-1000-2000-81`}, a pin of `S-1-5-21-1000-2000-81` to 2245, which `S-1-5-21-1000-2000-74`'s unpinned primary hashes to; with `domains` empty, a pin of `S-1-5-21-123-456-789` to 7717, which its own key `S-1-5-21-123-456-789-200000` holds; with `domains` {`S-1-5-21-1000-2000-74`, `S-1-5-21-1000-2000-81`, `S-1-5-21-3000-4000-3912`}, a pin of `S-1-5-21-3000-4000-3912` to 2246, which no other key hashes to but which lies in the cluster 2245 to 2246; with `source` `sssd`, a write of `identity.id_range` `[1000000, 1999999999]`; with that range stored, a write of `source` `sssd`; with `sssd` and the default range, `range_max` 2100000000; `sssd` with a directory record of schema `rfc2307`, from either write; `sssd` with no directory record, and under `sssd` a delete of the directory record; 65 domains; 65 pins; a `default_domain` of `S-1-5-21-1-2`, and one `domains` does not list; with `default_domain` `S-1-5-21-123-456-789`, a pin of `S-1-5-21-123-456-789` and a pin of any key to 0; with uid 2000200005 allocated to a directory principal, a write, and a delete, of `identity.id_range` whose low end is 2000200010; under `sssd`, a local user created or edited with uid 1842609999; `helpers` 21475; `helpers` 4295 with `range_size` 1000000, whose last key's first RID passes 4294967295; under `sssd`, the directory principal of RID 1107 of the directory's domain `S-1-5-21-123-456-789` edited to uid 1842601108, not its formula ID, or to 10030, outside the span and outside `identity.id_range`. Accepted: the defaults; `range_max - range_min` equal to `range_size`; `range_max` 2147483647 with `identity.id_range` `[100000, 199999]`, a high end of `range_min` − 1; a pin of `S-1-5-21-1000-2000-81` to 2246 with the `domains` above; `default_domain` `S-1-5-21-1000-2000-9501` with `domains` {`S-1-5-21-1000-2000-9501`, `S-1-5-21-1000-2000-23651`}, though `S-1-5-21-1000-2000-23651` hashes to 9999 and runs a cluster onto 0; with uid 2000200005 allocated to a local user, that `identity.id_range` write; `[1000000, 1999999999]` under `attributes`; a local user with uid 2000300000 under `sssd`; under `sssd`, an edit of the name of a local user that already holds 1842609999, keeping that uid; `helpers` 0, and `helpers` 4294 with `range_size` 1000000; under `sssd`, that RID 1107 principal edited to 1842601107, its formula ID, or to 2000300000, inside `identity.id_range`. Refused as a domain or a pin key, not hashed: `S-1-5-32-544`, `S-1-5-21-1-2` (two sub-authorities), `S-1-5-21-1-2-3-4` (four), `S-1-3-21-1-2-3` (authority 3), and `S-1-5-21-1-2-4294967296`; under `sssd`, a principal with SID `S-1-5-32-544` is allocated. | an allocated or operator-set ID inside a slice; a range SSSD cannot read; a SID SSSD never maps given a formula ID; a cross-setting rule checked on one key's write only; a pin that no client could hold; a helper count whose keys pass a 32-bit RID; a directory principal given a number no client maps to it |
+| ID source settings | 1 | Each refused `ErrInvalid` naming its field: a `source` of `none`; `range_size` 0; `range_max` equal to `range_min`; `range_max - range_min` one below `range_size`; `range_max` 2147483648; a domain `S-1-5-21-0123-456-789` and one listed twice; a pin key `S-1-5-21-1-2-3-150000`, a pin key `s-1-5-21-123-456-789` and one `S-1-5-21-123-456-789-2200000` (k = 11); a pin to slice 10000 under the defaults; two pins on one slice; a pin of a domain `domains` does not list; with `domains` {`S-1-5-21-1000-2000-74`, `S-1-5-21-1000-2000-81`}, a pin of `S-1-5-21-1000-2000-81` to 2245, which `S-1-5-21-1000-2000-74`'s unpinned primary hashes to; with `domains` empty, a pin of `S-1-5-21-123-456-789` to 7717, which its own key `S-1-5-21-123-456-789-200000` holds; with `domains` {`S-1-5-21-1000-2000-74`, `S-1-5-21-1000-2000-81`, `S-1-5-21-3000-4000-3912`}, a pin of `S-1-5-21-3000-4000-3912` to 2246, which no other key hashes to but which lies in the cluster 2245 to 2246; with `source` `sssd`, a write of `identity.id_range` `[1000000, 1999999999]`; with that range stored, a write of `source` `sssd`; with `sssd` and the default range, `range_max` 2100000000; `sssd` with a directory record of schema `rfc2307`, from either write; `sssd` with no directory record; 65 domains; 65 pins; a `default_domain` of `S-1-5-21-1-2`, and one `domains` does not list; with `default_domain` `S-1-5-21-123-456-789`, a pin of `S-1-5-21-123-456-789` and a pin of any key to 0; with uid 2000200005 allocated to a directory principal, a write, and a delete, of `identity.id_range` whose low end is 2000200010; under `sssd`, a local user created or edited with uid 1842609999; `helpers` 21475; `helpers` 4295 with `range_size` 1000000, whose last key's first RID passes 4294967295; under `sssd`, the directory principal of RID 1107 of the directory's domain `S-1-5-21-123-456-789` edited to uid 1842601108, not its formula ID, or to 10030, outside the span and outside `identity.id_range`. Refused `ErrRequired` naming `identity.directory.address`: under `sssd`, a delete of the directory record. Accepted: the defaults; `range_max - range_min` equal to `range_size`; `range_max` 2147483647 with `identity.id_range` `[100000, 199999]`, a high end of `range_min` − 1; a pin of `S-1-5-21-1000-2000-81` to 2246 with the `domains` above; `default_domain` `S-1-5-21-1000-2000-9501` with `domains` {`S-1-5-21-1000-2000-9501`, `S-1-5-21-1000-2000-23651`}, though `S-1-5-21-1000-2000-23651` hashes to 9999 and runs a cluster onto 0; with uid 2000200005 allocated to a local user, that `identity.id_range` write; `[1000000, 1999999999]` under `attributes`; a local user with uid 2000300000 under `sssd`; under `sssd`, an edit of the name of a local user that already holds 1842609999, keeping that uid; `helpers` 0, and `helpers` 4294 with `range_size` 1000000; under `sssd`, that RID 1107 principal edited to 1842601107, its formula ID, or to 2000300000, inside `identity.id_range`. Refused as a domain or a pin key, not hashed: `S-1-5-32-544`, `S-1-5-21-1-2` (two sub-authorities), `S-1-5-21-1-2-3-4` (four), `S-1-3-21-1-2-3` (authority 3), and `S-1-5-21-1-2-4294967296`; under `sssd`, a principal with SID `S-1-5-32-544` is allocated. | an allocated or operator-set ID inside a slice; a range SSSD cannot read; a SID SSSD never maps given a formula ID; a cross-setting rule checked on one key's write only; a pin that no client could hold; a helper count whose keys pass a 32-bit RID; a directory principal given a number no client maps to it |
 | default range | 1 | On an empty installation, create a local user with no uid: uid 2000200000; mint a directory user whose entry holds no `uidNumber`, under `attributes`: the next, 2000200001. With the uid counter at 1000050, as under the earlier default, and no range setting: the next user gets 2000200000, and the user holding 1000050 keeps it. | an allocation inside SSSD's default span; an existing ID moved by the new default |
 | slice collisions and pins | 1 | Under `sssd`, with `domains` {`S-1-5-21-1000-2000-74`, `S-1-5-21-1000-2000-81`} and the directory's domain `S-1-5-21-1000-2000-81`: `id_source_collision` raised naming that key, 2245 and `S-1-5-21-1000-2000-74`, and RID 1107 minted with an allocated uid, counted remapped; the same with the two listed the other way round. Pin it to 2246: cleared, and RID 1108 minted 449401108. With the same `domains` and pin but the directory's domain `S-1-5-21-1000-2000-74`: its primary key stays in collision on 2245, judged with the pin of `S-1-5-21-1000-2000-81` set aside, and RID 1107 gets an allocated uid. With the defaults, mint RID 2200000 (k = 11) of `S-1-5-21-123-456-789`: an allocated uid, and the condition names RID 2200000 as past the table; restart the node: still named, judged from the store; set `helpers` 11: no longer named. With `domains` {`S-1-5-21-1000-2000-74`} alone: every key of the directory's domain in collision, the condition naming it unlisted. With domain `S-1-5-21-1000-2000-540` and `domains` empty, RID 801000: an allocated uid, and the condition names `S-1-5-21-1000-2000-540-800000` and 9743; RID 1107: 1948801107. With `default_domain` `S-1-5-21-123-456-789`, RID 1107: 201107. With `domains` {`S-1-5-21-1000-2000-9501`, `S-1-5-21-1000-2000-23651`} and the directory's domain `S-1-5-21-1000-2000-23651`, both primaries hashing to 9999: with `default_domain` `S-1-5-21-1000-2000-9501`, RID 1107: 2000001107; with `slices` {`S-1-5-21-1000-2000-9501`: 0} instead, an allocated uid and the condition naming its key and 9999. Under the defaults in `S-1-5-21-1000-2000-515`, mint RID 2200042 (k = 11, `0xffcd0077`, slice 5079): an allocated uid; then RID 1000042 (k = 5, `0x187b03c7`, also slice 5079): an allocated uid, its key in collision with the stored past-table key; delete the first principal and restart: the condition still names RID 2200042 and RID 1000043 still gets an allocated uid. With the domain SID stored and the directory down at a restart, RID 1108's formula ID claimed names its principal. With `domains` {`S-1-5-21-1000-2000-74`, `S-1-5-21-1000-2000-81`, `S-1-5-21-3000-4000-3912`} and the directory's domain `S-1-5-21-3000-4000-3912`, RID 1107: an allocated uid, and the condition names its key and slice 2246, in the cluster 2245 to 2247; with `S-1-5-21-1000-2000-81` left out of `domains`: 449401107. With `range_min` 0, `range_max` 1000000, `range_size` 300000 and `S-1-5-21-123-456-789`: every key in collision. With `range_min` 0, `range_max` 10000000, `range_size` 200000 (N = 50), `domains` {`S-1-5-21-7-8-72`, `S-1-5-21-9-9-25`, `S-1-5-21-9-9-129`} and the directory's domain `S-1-5-21-7-8-72`, whose primary (`0x0deff1c0`) and key `S-1-5-21-7-8-72-600000` (`0x0f1e7486`) hash to slice 0, while `S-1-5-21-9-9-25` (`0xfabb860d`) and `S-1-5-21-9-9-129` (`0x72e4cf19`) hash to 49: the cluster runs 49, 0, 1, 2, so RID 1107 gets an allocated uid and the condition names the primary key and slice 0. For each `S-1-5-21-5000-6000-7784` and `S-1-5-21-5000-6000-11710` row of §4.7's vectors, mint RID 1107 under the row's `domains`: the row's installation column, and the condition naming the key wherever it says allocated. | a guessed next-free slice; a primary exempted on slice 0 though a cluster wrapped onto it from 49; a cluster cut at its first free slice, missing s + 2 behind three keys or s + 3 behind two pairs; a key a client's probe can move given its formula ID; a listed domain's slice handed to the directory's; a collision with nothing to show it; a pin ignored; a pin of a moved key clearing another key whose slice still depends on client order; a moved-key pin to 0 taken for the default domain; a RID past the table with nothing to show it; a stored past-table key's slice given formula IDs; a past-table mark lowered by a delete; a stored domain SID dropped while the directory is down |
 | `remap-ids` | 1 | Under `attributes`, mint RIDs of `S-1-5-21-123-456-789`: 1107 and 1108 with no `uidNumber`, 1112 holding 10012, 1113 holding 1842601114 and 1114 holding 1842601113; create a local user L1 with uid 1842601108. Change the source to `sssd`: all keep their numbers. A `viewer` and an `operator` starting it: refused `403`. Its dry run answers `202` with an `installation.remap-ids` operation that writes nothing, and whose result reports 1107 from its old uid to 1842601107, 1112 from 10012 to 1842601112, 1108 held by L1, 1113 and 1114 as a swap to make by hand, and L1 inside the span with no formula ID. Run it with the dry run's ETag in `If-Match`: `202`; with that ETag after a change of `identity.id_source`: `412`. While it runs, a put and a delete of `identity.id_source` and of the directory record are each refused `409` `operation_running`, naming it. Its result lists each rewrite with old and new uid; RID 1107's principal holds 1842601107 under the same `PrincipalID` and owns the same files; the audit holds one record for the operation and one per rewrite, naming the principal and both numbers. Change back to `attributes` and run it, creating a local user holding 10012 between its read and its write of RID 1112: 1112 reported held, unchanged; and 1107's keeps 1842601107, since its entry holds none and nothing is allocated. A directory group minted with no name is rewritten like a named one. | a non-admin rewriting uids; a rewrite giving a held uid twice; a swap half done; a dry run that writes; a rewrite that allocates; a source or directory changed or deleted under a running remap; a run applying settings its dry run did not show; a rewrite left out of the audit; an unnamed group left stale |

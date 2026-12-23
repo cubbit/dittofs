@@ -399,7 +399,7 @@ func TestHelpers(t *testing.T) {
 		p    Params
 		want string // the text the refusal names; "" when accepted
 	}{
-		{"helpers above the cap", Params{Range: defaultRange, Helpers: helpersTooBig}, "helpers is above"},
+		{"helpers above the cap", Params{Range: defaultRange, Helpers: helpersTooBig}, "helpers: 21475 is above 21474"},
 		{"helpers at the cap", Params{Range: defaultRange, Helpers: maxHelpers}, ""},
 		{"helpers * range_size past 2^32 - 1", Params{Range: Range{Min: 0, Max: maxRangeMax, Size: bigRangeSize}, Helpers: helpersOver}, "helpers * range_size"},
 		{"helpers * range_size exactly 2^32 - 1", Params{Range: Range{Min: 0, Max: maxRangeMax, Size: exactSize}, Helpers: helpers5}, ""},
@@ -575,6 +575,8 @@ func TestPinConflict(t *testing.T) {
 		{"a key to slice 0 with no default domain", Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d74, d81}, Pins: map[string]uint64{d81 + "-200000": 0}}, "", ""},
 		{"the default domain beside a key on 9999", Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d9501, d23651}, DefaultDomain: d9501}, "", ""},
 		{"the default domain under a cluster running from 9999 onto 0", Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d9501, d23651, d29307}, DefaultDomain: d9501}, "", ""},
+		{"15673 onto 2610, which the default domain's k = 1 key holds, domains empty", Params{Helpers: DefaultHelpers, Range: defaultRange, DefaultDomain: d81, Pins: map[string]uint64{d15673: slice2610}}, d15673, ""},
+		{"15673 onto 2245, where the default domain's primary hashes but never sits", Params{Helpers: DefaultHelpers, Range: defaultRange, DefaultDomain: d81, Pins: map[string]uint64{d15673: slice2245}}, "", ""},
 		{"81 onto 2245, held by the unlisted pinned domain 74's primary", Params{Helpers: DefaultHelpers, Range: defaultRange, Domains: []string{d81}, Pins: map[string]uint64{d74 + "-200000": slice5000, d81: slice2245}}, d81, ""},
 	}
 	for _, c := range cases {
@@ -590,11 +592,11 @@ func TestPinConflict(t *testing.T) {
 	}
 }
 
-// PinConflict's work over many pins: domains with every key pinned, apart, on a
-// ring large enough that no pin conflicts. maxBytesPerKey is far below one
-// key's occupancy rebuilt per pin.
+// PinConflict's work over many pins: as many domains with every key pinned as
+// the 64 pins allow, apart, on a ring large enough that no pin conflicts.
+// maxBytesPerKey is far below one key's occupancy rebuilt per pin.
 const (
-	manyPinDomains = 400
+	manyPinDomains = maxPins / keysPerDomain
 	pinSpacing     = 1000
 	maxBytesPerKey = 4 * 1024
 )

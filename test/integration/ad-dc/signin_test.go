@@ -111,7 +111,7 @@ func newSignInNode(t *testing.T, dcIP string, ca []byte) *signInNode {
 	}
 	t.Cleanup(func() { _ = n.s.Stop(context.Background()) })
 	n.state = identity.State{
-		Settings:  identity.Settings{IDRange: entity.DefaultIDRange, NTLM: true, NetBIOSName: nodeAccount},
+		Settings:  identity.Settings{IDRange: entity.DefaultIDRange, NTLM: true, NetBIOSName: nodeAccount, IDSource: pid.DefaultIDSource()},
 		Machine:   []secrets.Version{{Number: 1, Value: []byte(nodePassword)}},
 		Join:      entity.MachineJoin{Joined: true, Account: nodeAccount + "$"},
 		Directory: adRecord(dcIP, ca, ref),

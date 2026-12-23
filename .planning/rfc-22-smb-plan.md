@@ -145,7 +145,7 @@ and E5 to E8, for sign-in (§3.2).
 test enforces: `pkg/vfs`, `pkg/adapter`, `pkg/adapter/settings`, `pkg/resources`,
 `pkg/metrics`, `internal/tlsconfig`, `core`, and SMB's own packages. No SMB package imports
 `pkg/identity` or `internal/identity`: sign-in and principal spellings reach it as `vfs.Service`'s
-`SignIn`, `Spell` and `Find`. `smb/dcerpc` imports no SMB package (RFC 20 §3.1).
+`SignIn`, `ServerNames`, `Spell` and `Find`. `smb/dcerpc` imports no SMB package (RFC 20 §3.1).
 
 **What v2 serves at the end of the plan.** Everything RFC 22 specifies on one node, the first
 release's profile (RFC 22 §18, "Where each check runs"). The rows RFC 22 marks **(cluster)** are
@@ -826,8 +826,9 @@ goes through. Stages are tested without a socket from S2; their loopback rows ru
 
 RFC sections: §3.1, §3.2, §3.3's credits and pending ceiling, §4.1's signing and encryption rules,
 §16.5's table, chain paragraph, `core`'s refusals and the roles a drain serves; Appendix F's
-`VALIDATE_NEGOTIATE_INFO`; Appendix G's `NEGOTIATE`, `ECHO` and `CANCEL`; RFC 20 §4.5, §4.7's
-`Security`, `Flow`, `Replay` and `HoldCodec`, §5.5, §7.3, and §2.5's `ioctl/`.
+`VALIDATE_NEGOTIATE_INFO`; §10's `IOCTL` header rules; Appendix G's `NEGOTIATE`, `ECHO` and
+`CANCEL`; RFC 20 §4.5, §4.7's `Security`, `Flow`, `Replay` and `HoldCodec`, §5.5, §7.3, and
+§2.5's `ioctl/`.
 
 - T3.1 `NEGOTIATE`'s tagged structs: request, response and negotiate contexts (preauthentication,
   encryption, signing, netname read and not checked; compression, RDMA and transport capabilities
@@ -840,25 +841,27 @@ RFC sections: §3.1, §3.2, §3.3's credits and pending ceiling, §4.1's signing
 - T3.3 Key derivation and signing: each dialect's keys (3.1.1's from the preauthentication hash),
   HMAC-SHA256, AES-CMAC and AES-GMAC; an unsigned request after setup and a bad signature each
   `STATUS_ACCESS_DENIED` on its message ID with the connection kept, but a `CANCEL` with a bad
-  signature, which closes it unanswered; keyless sessions exempt;
-  Microsoft's published test vectors, or a Windows client's captures where none is published; the
-  session key's first 16 bytes for signing, the whole key only for
-  AES-256 encryption (MS-SMB2 3.3.5.5.3), with a 32-byte Kerberos key's vector run under both
-  AES-128 and AES-256 (catching the whole key used under 128 and a cut key under 256), and on 2.x
-  its first 16 bytes signing directly.
+  signature closing it unanswered; the AES-GMAC cancel bit; keyless sessions exempt; Microsoft's
+  published test vectors, or a Windows client's captures where none is published; the session
+  key's first 16 bytes for signing, the whole key only for AES-256 encryption (MS-SMB2
+  3.3.5.5.3), with a 32-byte Kerberos key's vector run under both AES-128 and AES-256 (catching
+  the whole key used under 128 and a cut key under 256), and on 2.x its first 16 bytes signing
+  directly.
 - T3.4 Encryption: the transform header; AES-128 and AES-256, CCM and GCM, in place, with room for
   the transform header in reply buffers, nonces from the session's one sequence (RFC 22 §3.2);
   a message that fails decryption closes the connection; a tree's encryption requirement checked in
-  `Unwrap`; interims sealed; a chain signed per member and encrypted once, its members' offsets
-  counted from the record's start.
+  `Unwrap`, for every request but a `CANCEL`; interims sealed; a chain signed per member and
+  encrypted once, its members' offsets counted from the record's start.
 - T3.5 Preauthentication integrity: SHA-512 per connection and per session over `NEGOTIATE` and
   `SESSION_SETUP`; the `IOCTL` command's request and response codec, and `VALIDATE_NEGOTIATE_INFO`
   for 3.0 and 3.0.2, the first `ioctl/` row, with the `ioctl/` table the `IOCTL` row dispatches to
-  by control code.
+  by control code; an `IOCTL` without `SMB2_0_IOCTL_IS_FSCTL` refused `STATUS_NOT_SUPPORTED`, and
+  a `MaxOutputResponse` below 24 bytes closing the connection, the flag checked first (RFC 22 §10).
 - T3.6 `Flow` and `Replay`: credits as RFC 22 §3.3 states them (a target of 512 counting what
   withheld interims still owe, grants for synchronous, interim and final responses, at least one,
   never zero, never revoked, one credit per 64 KiB), as a state machine with property tests; SMB's
-  `Flow` run through `adaptertest.FlowConformance`; the message-ID window.
+  `Flow` run through `adaptertest.FlowConformance`; the message-ID window, which a `CANCEL` neither
+  is checked against nor consumes.
 - T3.7 `HoldCodec`: the key, a synchronous `CANCEL`'s message ID and an asynchronous one's async ID
   both mapped to it; `Interim` granting or withholding to a balance of one, with `after`; `Final`;
   `Cancels`; `Pends` true only for a `CREATE` before the last member held on a lease or oplock
@@ -907,13 +910,17 @@ against `memory.New`'s `SignIn` (RFC 20 §4.4): codec and vector rows run from S
 RFC sections: RFC 20 §4.4 (the package, its pieces table for SMB, its tests); RFC 18 §3.3's,
 §3.5's and §3.6's wire halves (an AP-REQ passed to `SignIn` with the client's address, the NTLM
 messages' bytes kept for the MIC, anonymous and guest set up as anonymous); RFC 22 §4.1's
-CHALLENGE (plan gap 15).
+null and guest classification,
+CHALLENGE, mechanism list and bare NTLMSSP.
 
-- T4.1 `Exchanges`: multi-leg state keyed by the protocol's handle, bounded by the handshake
-  deadline and charged to the connection-state pool, cleaned up on close or deadline.
+- T4.1 `Exchanges`: multi-leg state keyed by the protocol's handle, one per SMB connection, with
+  the count and the wait for a next leg the protocol gives, cleaned up on close or timeout, what
+  each keeps charged to the connection-state pool (RFC 24 §4.4).
 - T4.2 NTLM: `NEGOTIATE` and `CHALLENGE` answered in the adapter, the CHALLENGE's AV pairs
   `MsvAvNbComputerName` (`identity.netbios_name`, #4058's A2), `MsvAvNbDomainName`,
-  `MsvAvDnsComputerName` and `MsvAvDnsDomainName` read through the service (plan gap 15), and
+  `MsvAvDnsComputerName` and `MsvAvDnsDomainName` read through the service's `ServerNames`
+  (RFC 17 §3.1), which this subtask adds in place of
+  `Server.ComputerName`, and
   `MsvAvTimestamp`, without which a client sends no MIC (MS-NLMP 3.1.5.1.2); `AUTHENTICATE`
   decoded into `NTLMAuthenticate` with the three messages' bytes as sent; NTLMv1 and LM refused;
   the session key from `SignIn`'s `Keys`.
@@ -937,7 +944,8 @@ CHALLENGE (plan gap 15).
   a test that rewrites a Kerberos-first list to NTLM alone and is refused.
 - T4.5 `Identity`: from a context, `Secret` or `Ticket` with the protection the protocol sets per
   request, expiry from the evidence; every `SignIn` error the logon failure, never a guest session;
-  the anonymous and guest path with proof `None` and no key (plan gap 17).
+  the null and guest classification (RFC 22 §4.1) with proof
+  `None` and no key (plan gap 17), and an empty user name that is not null refused without `SignIn`.
 - T4.6 `gsstest`: initiators for each mechanism, and RFC 20 §4.4's mechanism tests (Kerberos
   without a KDC, NTLM against `memory.New`'s `SignIn`, SPNEGO with fallback and the MIC), in
   process; the SMB handshake over loopback is T5.8's.
@@ -958,23 +966,28 @@ client rows; Appendix G's `SESSION_SETUP` and `LOGOFF`; RFC 20 §3.2's cleanup p
 - T5.2 The session registry: sessions over channels, named by node, node epoch and session ID, IDs
   counted from 1 per process; each session's cleanup completed before a reconnect of it is served;
   `Disconnect` at a session's last channel.
-- T5.3 `SESSION_SETUP`: SPNEGO through `Exchanges` keyed by session ID, `SignIn` (outside the
+- T5.3 `SESSION_SETUP`: SPNEGO through its connection's `Exchanges` keyed by session ID, `SignIn` (outside the
   one-call rule, amendment A5), the session's keys derived, the final response signed, the
   identity of §16.1, `Established`; the `Call` every request of the session carries sets
   `OpenFilesKeepNames` and leaves `PrivilegeOnEveryCall` unset (RFC 17 §3.0, RFC 22 §16.1), with a
-  test that an SMB request's `Call` has the first and not the second; null and guest sessions anonymous, keyless and exempt from
+  test that an SMB request's `Call` has the first and not the second; null and guest sessions (RFC 22 §4.1) anonymous, keyless and exempt from
   signing (plan gap 17); a failed credential fails.
-- T5.4 The client record: `Connect` at a `ClientGuid`'s first authenticated setup on the node, its
+- T5.4 The client record: `Connect` at a client's first authenticated setup on the node, its
   `ClientInfo` with `ClientIsMachine` set and `Recovery` reconnect (RFC 22 §4.4, §16.4),
   outside the one-call rule (A5), its `Gen`, and Appendix G's counted and skipped setups; `LOGOFF`
   as `Disconnect` with `Logoff`, and `Last` at the node's last session, repeated at a newer `Gen`
-  outside the rule (A5); null and guest sessions
-  never join; RFC 14's L52 cases.
+  outside the rule (A5); a session joins no client while null or guest, and joins at a
+  re-authentication that makes it a
+  user; an authenticated session of an
+  all-zero `ClientGuid` joins a record of its own; records no live node lists and that hold
+  nothing released, with the store call that lists client records (RFC 14 §2.1, §11.1); RFC 14's
+  L52 cases.
 - T5.5 Re-authentication in place, its failure torn down as a `LOGOFF`; an expired session refused
-  `STATUS_NETWORK_SESSION_EXPIRED` but for re-authentication, `LOGOFF` and the releases.
+  `STATUS_NETWORK_SESSION_EXPIRED` but for re-authentication, `LOGOFF`, the releases and
+  `CANCEL`; a null or guest session re-authenticated as a user joins its client (RFC 22 §4.4).
 - T5.6 Multichannel: binding, channel signing keys, on 3.1.1 from the session's preauthentication
-  hash on the binding connection, never the first channel's (T3.5), an unknown session
-  `STATUS_USER_SESSION_DELETED`; `QUERY_NETWORK_INTERFACE_INFO` with this node's addresses, an
+  hash on the binding connection, never the first channel's (T3.5), each refusal of
+  RFC 22 §4.2's table with its status; `QUERY_NETWORK_INTERFACE_INFO` with this node's addresses, an
   `ioctl/` row.
 - T5.7 `PreviousSessionId`: the previous session torn down only after `SignIn` bound the same
   `PrincipalID` (§4.3), its volatile opens closed and its durable ones disconnected by a
@@ -1010,7 +1023,7 @@ lsarpc.
   `TREE_DISCONNECT` closes the tree's opens, once T7.2 fills the table, in one service call or as
   an exemption RFC 20 §4.3 gains: a docs pull request settles which before E6 starts (plan gap 36); §18's §4.1 signing
   and §4.1, §5.1 encryption rows over loopback, which wait for S4b, so T6.1 closes only after
-  RFC 18's plan's S2 (S6a).
+  RFC 18's plan's S2 (S6a). Those two rows' `CANCEL` steps are T11.5's.
 - T6.2 DCE/RPC: NDR codecs, bind and alter-context, request, response and fault PDUs, fragments;
   each interface a table keyed by opnum; an unknown opnum `DCERPC_FAULT_OP_RNG_ERROR`.
 - T6.3 Named pipes on `IPC$`: the pipe endpoints E7's `CREATE`, `WRITE` and `READ` rows dispatch to
@@ -1137,7 +1150,8 @@ bounds by cause; Appendix D's `RqLs`; Appendix G's `OPLOCK_BREAK`; RFC 20 §3.3'
   forms.
 - T9.2 Caching requests on `CREATE`: lease key, parent, epoch and version, oplock levels as grant
   kinds, with `SMBCaps`' `GrantBelongsToOpen` on every `CREATE` so an oplock is its open's own
-  (RFC 22 §6.2); none for a guest or null session; the join test through `OpenRequest.Conn` (plan gap
+  (RFC 22 §6.2); none for a guest or null session, or one with a record of its own
+  (RFC 22 §4.4); the join test through `OpenRequest.Conn` (plan gap
   18); the service grants none on a directory (RFC 22 §6.2; plan gap 23, T2.5) and refuses the
   other-file key with
   `ErrInvalid` (RFC 14 §2.4); the adapter encodes `OpenResult.Grant` in the response's lease
@@ -1145,7 +1159,7 @@ bounds by cause; Appendix D's `RqLs`; Appendix G's `OPLOCK_BREAK`; RFC 20 §3.3'
 - T9.3 Callbacks: `RecallGrant` on the session the service names, or one signed in as an opener;
   breaks sealed under their session; when an acknowledgement is required; the order of a break
   before its cause's reply (plan gap 4); `Revoked` by reason, a moved or removed share's trees
-  ended and a continuously available share's connections closed.
+  ended and a moved continuously available share's connections closed.
 - T9.4 `OPLOCK_BREAK` acknowledgements as `AckRecall`, with the `Call` of the session the break went
   to when one arrives on its connection (RFC 22 §4.4); the service checks the principal, its
   `NotYours` (RFC 17 V36) mapped to a status; `NoRecall` and `ErrInvalid` answered for a lease and
@@ -1175,7 +1189,8 @@ RFC 20 §4.7's `Keep`, §6.4.
   by a call stating `WantOpenID` (T7.2; RFC 14 §8.1 refuses one without), granted only with a batch oplock or a lease with
   handle caching (plan gap 22); v2's timeout, 60 s if zero and at most 300 s; persistent only on a
   continuously available share, and durable for a stream; none for a directory, whose response
-  carries no durable context (RFC 22 §6.4; T2.5); the response contexts.
+  carries no durable context (RFC 22 §6.4; T2.5), and none of them for a session with a record
+  of its own (RFC 22 §4.4); the response contexts.
 - T10.2 Reconnect: routed by the `FileId`'s persistent half, never the path; the client, create
   GUID, lease key, principal and share passed for RFC 14's match, a lease's name match plan gap
   21's; the open attached to the reconnecting session and tree; otherwise
@@ -1186,7 +1201,8 @@ RFC 20 §4.7's `Keep`, §6.4.
   `STATUS_DUPLICATE_OBJECTID`; the request's `Channel` from its channel sequence and replay flag on
   3.x; no replay matched by message ID.
 - T10.4 App instance takeover: `AppInstanceId` and its version as `OpenRequest.Instance`, the
-  client from the `Call`; the different-client and read checks are the service's (RFC 14 §8.1).
+  client from the `Call`; the different-client and read checks are the service's (RFC 14 §8.1);
+  no app instance passed for a session with a record of its own (RFC 22 §4.4).
 - T10.5 §18's §4.3, §4.4, §6.4 and §6.5 rows over loopback (§7): the client record's durable
   reconnect, the matching rules, a reconnect after a rename, app instance takeover,
   `PreviousSessionId` and the per-session disconnect, a durable and a persistent open across a
@@ -1217,7 +1233,8 @@ RFC sections: §6.5's lock sequences, §7, §8, §16.4's lock and watch rows; Ap
   gap 29); names through §12.3's mapping; cleanup on close and on a removed share; a cancel
   unwatches.
 - T11.5 §18's §7 and §8 rows on `memory.New` and over loopback, the 10^3 cancel race included,
-  and the rows whose last epic is E11 (§7): §4.1's re-authentication and expired session, §16.5's
+  and the rows whose last epic is E11 (§7): §4.1's re-authentication and expired session, the
+  `CANCEL` steps of its signing and encryption rows, §16.5's
   chains and share removal, a moved share's lock and notify on `Revoked`, and §6.5's lock-sequence
   replay on `memory.New`, its persistent open made through the service.
 
@@ -1508,7 +1525,8 @@ settled keeps its number, with what settled it.
     and domain names, which #4058's A2 takes from the host and the directory record's realm;
     neither `vfs.Principals` nor `settings.SMB` carries any of them (#4058's O3). Proposed for the
     RFC pull request: RFC 22 §4.1 names the AV pairs, and a read-only `vfs.Principals` call returns
-    the names, rather than an `adapters.smb` key that duplicates identity's setting. Epic 4.
+    the names, rather than an `adapters.smb` key that duplicates identity's setting. Settled by
+    RFC 22 §4.1 and `ServerNames` (RFC 17 §3.1). Epic 4.
 16. **lsarpc's legacy and newest opnums** (RFC 22 §5.2, Appendix G): `OpenPolicy` (6),
     `LookupSids` (15) and `OpenPolicy3` (130), which `smbcacls`, `rpcclient` and the Security
     tab of Windows 10 and 11 Explorer call. Either §5.2 lists them and T6.5 serves them, or the
@@ -1620,17 +1638,17 @@ settled keeps its number, with what settled it.
     or `QUERY_ALLOCATED_RANGES`, and Explorer's security tab sizes a descriptor by asking first
     with a small buffer. Proposed for the RFC pull request: each of those commands' answer, as
     MS-SMB2 gives it. Epics 8, 12 and 13.
-32. **Binding a channel** (RFC 22 §4.2). §4.2 refuses only a bind to an unknown session; MS-SMB2
-    3.3.5.5.2 also requires the bind signed, with the session's dialect, `ClientGuid` and
-    principal. Proposed for the RFC pull request: §4.2 lists each refusal. §3.1's one `ServerGuid`
-    relies on these refusals: session IDs count from 1 in each process (§4.3), so another node can
-    hold a different session under the ID a bind names. Epic 5 (T5.6).
+32. **Binding a channel** (RFC 22 §4.2). Settled by RFC 22 §4.2, which lists each refusal of a
+    bind and its status.
+    §3.1's one `ServerGuid` relies on these refusals: session IDs count from 1 in each process
+    (§4.3), so another node can hold a different session under the ID a bind names. Epic 5
+    (T5.6).
 33. **`Exchanges`' key** (RFC 20 §4.4's `Exchanges`). SMB keys an exchange in
     progress by session ID alone, which is predictable. Proposed for the RFC pull request: key it
-    by the connection too. Epic 4.
-34. **An all-zero `ClientGuid`** (RFC 22 §4.4). The client record is keyed by `ClientGuid` alone,
-    so clients that send zeros would merge into one record. Proposed for the RFC pull request: say
-    what a zero `ClientGuid` gets. Epic 5.
+    by the connection too. Settled by RFC 20 §4.4: one `Exchanges` per connection. Epic 4.
+34. **An all-zero `ClientGuid`** (RFC 22 §4.4). Settled by RFC 22 §4.4: it is served, and each of
+    its authenticated sessions joins a record of its own, so its opens get no lease, oplock,
+    durable or persistent handle. Epic 5 (T5.4), with T9.2, T10.1 and T10.4.
 35. **Reused resume keys and volatile `FileId`s** (RFC 22 §6.1, Appendix F's
     `SRV_REQUEST_RESUME_KEY`). Either can name a later open after a `CLOSE` or in another session.
     Proposed for the RFC pull request: generation bits in both, so a stale one names nothing.
@@ -1655,7 +1673,9 @@ thread is named.
    real service: the workload with its lease and handle, AD sign-in,
    lsarpc and descriptors over the composed node. This plan does not build the authenticator, nor
    its SMB half: its code is `internal/identity`, which no adapter package may import (RFC 20
-   §2.3). #4058 has not merged; the S and E numbers cited here are checked again when it does.
+   §2.3). The one exception is `ServerNames`, which T4.2 adds to `pkg/identity` and
+   `internal/identity` in place of the `ComputerName` read RFC 18's plan's T7.11 built.
+   #4058 has not merged; the S and E numbers cited here are checked again when it does.
 2. **`gss`'s owner** (RFC 20 §4.4; RFC 20's plan's ledger and risk 5). The ledger gives `gss`'s
    NTLM and SPNEGO mechanisms, `Exchanges`' second leg, `Identity`'s `Secret` arm and their
    `gsstest` initiators to this plan (E4) until it has an RFC of its own; the Kerberos side, its
@@ -1728,7 +1748,7 @@ thread is named.
    and E16's in-process rows wait, and track B, which ends first, has nothing to fill with but
    E16's rows.
 4. **Lifted code.** The Kerberos, SPNEGO and NTLM mechanism code comes from `develop`'s history
-   (RFC 20 Appendix B); it is re-tested against the specifications' vectors, since v1's tests ran
+   (RFC 20 Appendix B); it is re-tested against published vectors and captures, since v1's tests ran
    on real stores.
 5. **The release goal against what this plan parks.** RFC 22 §18 wants every SMB suite green at
    its expected failures when RFC 22 is done. `clients/windows` meets it through E15, which
@@ -1790,6 +1810,7 @@ What this plan knowingly does not build. Each row cites the section that defers 
 | §6.3's namespace-move rows, RFC 22 §18's move rows (§6.2, point 10) | a move between installations needs RFC 27's move | RFC 27's plan, not written yet | RFC 27's move is built |
 | A `Find` in `SET_INFO` minting a principal record before `SetACL` is authorised (A5): a `Find` that does not mint, or a `decision:` naming the directory's size as the ceiling | RFC 18 §4.1 mints on `Find`, and A5 keeps the call where the request needs it | the RFC 18 plan (#4058) | before T12.4's `SetACL` row |
 | Witness, RFC 22 §14 (amendment A1; §6.2, point 13) | **(cluster)**: one node has no other node to move a client to | the cluster stage | a share served by more than one node |
+| The trigger of the re-list at a new node epoch (RFC 14 §2.1): what tells the adapter that the epoch rose under live sessions, so that it calls `Connect` again for each client it holds a session of | **(cluster)**: on a single node the epoch rises only at `Start` (RFC 14 §11.2), when the node holds no session; a rise under live sessions comes with a new node lease, which only a cluster has (RFC 0's glossary, node epoch) | the cluster stage | a node takes a new lease at a higher node epoch while it holds sessions |
 | `/durable-handles`, v1's listing of durable opens, which RFC 20's plan's ledger gives this plan (plan gap 13, §6.4) | RFC 23 defines no endpoint or record for it, and RFC 23's plan (#4050) builds none | unowned | RFC 23 adds an endpoint over RFC 14 §8.1's durable opens |
 | T13.4, Previous Versions, with §18's §15 rows (E13; §6.2, point 9) | `Snapshots` answers an empty list until RFC 12's store view, which #3119 leaves for later; kept in E13, it would stall track C on RFC 12 | the stage that builds RFC 12's store view, running T13.4 as written here | RFC 12's store view answers `Snapshots` |
 | T16.1's remote outage on reads on the composed node, §18's §16.5 row (E16; §7) | a journal-only node has no remote tier to fail; the row's `memory.New` half, through `vfstest.Faults`, stands in T7.6 and T9.5 | RFC 8's second part, the remote tier (stage 3 of #3119, planned separately) | a composed node with a remote tier |
@@ -1804,7 +1825,7 @@ What this plan knowingly does not build. Each row cites the section that defers 
 | §2 (a profile container, end to end) | E16 (its §18 row) |
 | §3.1 (dialects, capabilities), §3.2 (algorithms) | E3 |
 | §3.3 (sizes, credits, held and parked requests, the pending ceiling) | E3 (credits, `HoldCodec`, ceiling); the floor and the pool are RFC 20's `core` |
-| §4.1 (signing in) | E3 (signing and encryption rules), E4 (the CHALLENGE, plan gap 15), E5 (setup, keyless sessions, re-authentication, expiry), E6 (keyless confinement at `TREE_CONNECT`) |
+| §4.1 (signing in) | E3 (signing and encryption rules), E4 (null and guest classification, the mechanism list, bare NTLMSSP and the CHALLENGE, plan gap 15), E5 (setup, keyless sessions, re-authentication, expiry), E6 (keyless confinement at `TREE_CONNECT`) |
 | §4.2 (multichannel within one node) | E5 |
 | §4.3 (reconnect after a node is lost) | E5 (`PreviousSessionId`, disconnect per session), E10 (reconnect) |
 | §4.4 (the client record) | E5 (the record), E9 (break routing, lease join) |
@@ -1846,12 +1867,19 @@ each check runs").
 | --- | --- |
 | §3.1 dialects | T3.9 |
 | §3.1 server GUID | T3.2, T3.9; the second node (cluster) |
-| §4.1 signing | T3.3 (on vectors), T6.1 |
+| §4.1 signing | T3.3 (on vectors), T6.1, T11.5 (the `CANCEL` steps) |
+| §4.1 mechanism list, bare NTLMSSP | T4.4, T5.3 |
+| §4.1 `CHALLENGE` names | T4.2, T5.3 |
+| §4.1 keyless sessions | T4.5, T5.3, T6.1 |
+| §4.1 sessions in setup | T4.1, T5.3, T5.5, T5.6 |
+| §10 `IOCTL` header | T3.5 |
 | §4.4 client record | T5.4, T10.5 |
-| §4.1, §5.1 encryption | T3.4, T6.1 |
+| §4.1, §5.1 encryption | T3.4, T6.1, T11.5 (the `CANCEL` step) |
 | §3.2 nonces | T3.4 (on the counter), T5.5, T5.6 |
 | §4.1 ticket addresses | T4.3 (the address passed to `SignIn`), T16.1 |
 | §4.2 multichannel | T5.6, T5.8, T16.3; the bind at another node (cluster) |
+| §4.2 bind refusals | T5.6, T5.8 |
+| §4.4 zero `ClientGuid` | T5.4, T9.2, T10.1, T10.4; the lease and durable handle half T10.5 |
 | §4.3, §6.4 reconnect | T10.5, T16.3, T16.5 (the primary's loss as a restart); the gateway node killed (cluster) |
 | §6.4 matching | T10.5 |
 | §6.4 directory | T10.5 |

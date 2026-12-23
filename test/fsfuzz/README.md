@@ -11,9 +11,9 @@ Samba reference; `--dut ref` compares that reference against a second reference 
 is the fixture's and comparer's control. The DittoFS SMB cell is reported not run until the
 node serves SMB. `--proto nfs` exports a local filesystem through knfsd and mounts it beside
 the reference (or DittoFS); NFSv3 and NFSv4.0/4.1/4.2 are supported by the fixture. Generator
-6 draws the NFS version per epoch, and generator 9 adds 4.2 and its v4.2-only operations,
-while the nightly suite still runs the NFSv3 reference control and DittoFS cell on `--gen 5`
-until the timing run fits the budget.
+6 draws the NFS version per epoch, generator 9 adds 4.2 and its v4.2-only operations,
+generator 10 widens the NFS value domains and adds operations, and the nightly suite runs both the NFS reference
+control and the DittoFS cell on `--gen 6`, whose v4 epochs draw NFS 4.0/4.1 on a v3 base.
 
 Linux only, as root. SMB needs `docker` (or `podman`), `mount.cifs` and `keyutils`, with
 `kinit` for `--auth krb5`. NFS needs the kernel NFS server (`nfs-kernel-server`/`exportfs`),
@@ -38,16 +38,16 @@ go build -o /var/tmp/fsfuzz-bin ./test/fsfuzz/cmd/fsfuzz   # as yourself, not ro
 /var/tmp/fsfuzz-bin fixture down --proto smb               # --proto nfs for an NFS fixture
 ```
 
-Nightly, `dt` runs `fs-fuzz/samba` on a random block of rounds, `fs-fuzz/knfsd` as the NFSv3
-reference control, and `fs-fuzz/nfs` with DittoFS as the NFSv3 DUT; both NFS cells pass
-`--gen 5` until the generator timing run fits the budget; a gen-10 run also exercises v4.2,
-and its default NFS rounds need a 4.2-capable host (`--gen 8` avoids it). The random cells'
-log names
+Nightly, `dt` runs `fs-fuzz/samba` on a random block of rounds, `fs-fuzz/knfsd` as the NFS
+reference control, and `fs-fuzz/nfs` with DittoFS as the NFS DUT; both NFS cells pass
+`--gen 6`, whose v4 epochs draw NFS 4.0/4.1 on a v3 base; a gen-10 run also exercises v4.2
+and the widened domains, and its default NFS rounds need a 4.2-capable host (`--gen 8`
+avoids it). The random cells' log names
 the range and commit; dt's log records the commit for every cell, and a failure report names
 it too. A failure names its round and the report directory. Replaying needs the fixture up
 first (`fixture up --proto smb --dut ref`), then at that commit
 `fsfuzz run --proto smb --dut ref --gen <report's gen> --from <round> --count 1`, or from the
-report's `minimized.plan` when minimisation completed (`original.plan` is always there). An
+report's `minimized.plan` when the report has one (`original.plan` is always there). An
 interrupted NFS `run` stops the fixture, so bring it up again before replaying. For the NFS
 cells, `rounds.txt` carries their own range, commit and replay line. Replay the reference
 control with `fixture up --proto nfs --vers 3 --dut ref`, then
@@ -124,7 +124,8 @@ Test N is always the same plan for a generator version (`--gen`, default the new
 diverging round is replayed three times; a stable one is minimised, and its report —
 original and minimised plan, both sides' trace, the replay command — goes to
 `fsfuzz-reports/round-N/`. An issue for a divergence quotes the report's summary line and
-pastes `minimized.plan` whole: the plan is the reproducer (DESIGN.md §12.4). Exit status: 0 nothing new, 1 a new divergence, 75 rounds not run (a failed probe
+pastes the minimised plan whole, or `original.plan` when minimisation did not run: the plan is
+the reproducer (DESIGN.md §12.4). Exit status: 0 nothing new, 1 a new divergence, 75 rounds not run (a failed probe
 included; `dt` grades 75 as not run), 2 the command could not start.
 
 - `known-smb.yaml` — accepted SMB divergences, one per signature, each with its reason and an

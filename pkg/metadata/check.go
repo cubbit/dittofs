@@ -24,6 +24,8 @@ import (
 //   - each share's usage, folded totals and unfolded deltas, equals what its
 //     files' Charged and count say, for the share, every principal and
 //     every project;
+//   - a file whose Charged is its Size, with no removal pending, has no hole
+//     record, since its lookups then read none;
 //   - every durable open has exactly one entry in its share's durable-open
 //     index, in whichever shard, and every entry names an open;
 //   - every entry names a file, every file's Nlink is the entries naming it,
@@ -62,6 +64,7 @@ func (s *Store) Check(ctx context.Context) error {
 		named := map[fileAt][]entity.FileID{} // each file to the directories whose entries name it
 		linked := map[fileAt]entity.FileID{}  // each named stream to the file linking it
 		pending := map[fileAt]bool{}          // pending releases
+		holed := map[fileAt]bool{}            // files with a hole record
 		for row, err := range r.Scan([]byte{keys.KindF}, nil) {
 			if err != nil {
 				return err
@@ -83,6 +86,8 @@ func (s *Store) Check(ctx context.Context) error {
 				floor[share][string(floorKey(share, id, f.Version))] = true
 				files[share].charge(f, f.Charged, 1)
 				nodes[fileAt{share, id}] = f
+			case sub[0] == keys.FH:
+				holed[fileAt{share, id}] = true
 			case sub[0] == keys.FE:
 				e, err := decodeEntry(id, row.Value)
 				if err != nil {
@@ -176,6 +181,15 @@ func (s *Store) Check(ctx context.Context) error {
 			}
 		}
 
+		for at := range holed {
+			ms, err := masksOf(r, at.share, at.id)
+			if err != nil {
+				return err
+			}
+			if f, ok := nodes[at]; ok && ms.noHoles(f) {
+				report("share %s: file %s has a hole record, but is charged all its %d bytes", at.share, at.id, f.Size)
+			}
+		}
 		for at, dirs := range named {
 			if _, ok := nodes[at]; !ok {
 				report("share %s: entries in %v name file %s, which does not exist", at.share, dirs, at.id)

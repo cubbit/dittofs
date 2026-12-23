@@ -16,19 +16,19 @@ set -u
 group=$1
 out=$2
 
-# Each group's benchmarks, its package and its go test -timeout; the cell's limit in
-# test/suites.yaml stays above their sum.
+# Each group's benchmarks, its package and its count or benchtime; the cell's test limit in
+# test/suites.yaml bounds the run.
 pkg=./pkg/remote/s3/
 count=10
 benchtime=1s
 case $group in
-codec) ran='BenchmarkCodec BenchmarkCodecPut' pkg=./pkg/remote/codec/ timeout=15m ;;
-put) ran=BenchmarkPut timeout=20m ;;
-get) ran='BenchmarkGet BenchmarkHealth' timeout=20m ;;
+codec) ran='BenchmarkCodec BenchmarkCodecPut' pkg=./pkg/remote/codec/ ;;
+put) ran=BenchmarkPut ;;
+get) ran='BenchmarkGet BenchmarkHealth' ;;
 # Seeding 100,000 blocks takes minutes on LocalStack and longer on a service.
-list) ran=BenchmarkList timeout=45m ;;
+list) ran=BenchmarkList ;;
 # The row's window is ten minutes.
-steady) ran=BenchmarkSteadyLoad count=1 benchtime=1x timeout=20m ;;
+steady) ran=BenchmarkSteadyLoad count=1 benchtime=1x ;;
 *) echo "bench.sh: unknown group $group" >&2; exit 2 ;;
 esac
 pattern="^($(echo "$ran" | tr ' ' '|'))\$"
@@ -47,8 +47,7 @@ tmp=$(mktemp) || exit 2
 trap 'rm -f "$tmp"' EXIT
 trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 
-# An explicit -timeout, as go test would otherwise stop a benchmark binary at 10 minutes.
-go test -tags=integration -count=$count -benchtime=$benchtime -timeout=$timeout -run '^$' -bench "$pattern" "$pkg" > "$tmp" 2>&1
+go test -tags=integration -count=$count -benchtime=$benchtime -run '^$' -bench "$pattern" "$pkg" > "$tmp" 2>&1
 status=$?
 
 if [ -n "${DITTOFS_TEST_S3_ENDPOINT:-}" ]; then

@@ -4,6 +4,7 @@ package integration
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -58,7 +59,7 @@ const benchB5AppendAge = time.Hour
 // commits that follow are checked in benchB5AppendInterval, at the
 // benchmark's own age. Revisit if the engine reports why it committed a file.
 func benchB5Append(b *testing.B) {
-	c := composeBenchOn(b, benchWriters, benchB5AppendAge, 0, benchSettledSettings, nil)
+	c := composeBenchOn(b, benchWriters, benchB5AppendAge, 0, benchBurstSettings(b, b5Bursts), nil)
 	ctx := b.Context()
 	data := make([]byte, mib)
 
@@ -165,11 +166,11 @@ func benchB5Append(b *testing.B) {
 // the writes until every size is committed, and checks their shape, with
 // the composition's one journal.
 //
-// decision: RFC 8 §15.4's at most one per journal per existence interval is not
-// checked here, since a commit's start is read after its journal sync and so
-// is not the round's first clock reading. It needs the engine to report that
-// reading. The engine's own tests check that no round is taken before a file is
-// due, on an injected clock.
+// It also checks RFC 8 §15.4 B5, at most one group commit due by age per
+// journal per existence interval, on the cut-offs the engine reports from
+// the first write until every size is committed (intervalsOf). How many
+// pairs of group commits that judged, and how many it could not, is reported:
+// a run that judged none proves nothing about the interval.
 //
 // decision: RFC 8 §5.2 commits every file synced since the last group commit
 // together, one transaction per bounded batch, and the 64 writers fit one
@@ -187,7 +188,7 @@ func benchB5AppendInterval(b *testing.B) {
 		b.Fatalf("%d writers do not fit one batch of %d files: a whole round would be several commits", benchWriters, benchMaxFiles)
 	}
 
-	c := composeBenchOn(b, benchWriters, benchExistenceAge, 0, benchSettledSettings, nil)
+	c := composeBenchOn(b, benchWriters, benchExistenceAge, 0, benchBurstSettings(b, b5Bursts), nil)
 	ctx := b.Context()
 	data := make([]byte, mib)
 
@@ -196,9 +197,13 @@ func benchB5AppendInterval(b *testing.B) {
 	// what the run measures.
 	c.settlePool(b)
 
+	var pairs intervals
+
 	b.ResetTimer()
 
 	for i := range b.N {
+		c.cutOffs.take()
+
 		started := time.Now()
 
 		// since is when each file's last write began, zero before its first,
@@ -206,6 +211,7 @@ func benchB5AppendInterval(b *testing.B) {
 		// the next one's end, so at least as long as between their staging.
 		// Each writer owns its slot.
 		since, gap := make([]time.Time, benchWriters), make([]time.Duration, benchWriters)
+		calls := make([]writeSpan, b5Bursts*benchWriters)
 
 		for k := range b5Bursts {
 			off := int64(i*b5Bursts+k) * mib
@@ -213,8 +219,11 @@ func benchB5AppendInterval(b *testing.B) {
 				begun := time.Now()
 				ref := vfs.Anonymous(c.files[w])
 				_, err := c.fs.Write(ctx, c.admin, ref, off, data, vfs.Unstable)
+				ended := time.Now()
+				calls[k*benchWriters+w] = writeSpan{begun: begun, ended: ended}
+
 				if !since[w].IsZero() {
-					gap[w] = max(gap[w], time.Since(since[w]))
+					gap[w] = max(gap[w], ended.Sub(since[w]))
 				}
 
 				since[w] = begun
@@ -244,13 +253,33 @@ func benchB5AppendInterval(b *testing.B) {
 			widest,
 		)
 
-		if err := appendIntervalError(commits, benchWriters, widest, benchExistenceAge); err != nil {
+		reported := c.cutOffs.take()
+		if len(reported) == 0 {
+			b.Fatalf("run %d: no existence commit reached the cut-off recorder", i+1)
+		}
+
+		n, err := intervalsOf(reported, calls, benchExistenceAge)
+		pairs.judged += n.judged
+		pairs.unjudged += n.unjudged
+
+		b.Logf(
+			"run %d: %d existence commits since the first write, %d pairs of group commits "+
+				"judged and %d not, %d batch splits so far",
+			i+1, len(reported), n.judged, n.unjudged, c.splits(),
+		)
+
+		if err := errors.Join(
+			err,
+			appendIntervalError(commits, benchWriters, widest, benchExistenceAge),
+		); err != nil {
 			b.Fatalf("run %d: %v; window %v, writes %v", i+1, err, took, writes)
 		}
 	}
 
 	b.StopTimer()
 	b.ReportMetric(0, "ns/op") // waits and polling are in the wall time: keep benchstat off it
+	b.ReportMetric(float64(pairs.judged), "judged-pairs")
+	b.ReportMetric(float64(pairs.unjudged), "unjudged-pairs")
 }
 
 // benchB5Overwrite overwrites committed content: each burst's fsyncs cost at
@@ -258,7 +287,7 @@ func benchB5AppendInterval(b *testing.B) {
 // no conflicting writer no batch splits (burstTxnError). The count per burst
 // is reported.
 func benchB5Overwrite(b *testing.B) {
-	c := composeBenchOn(b, benchWriters, benchExistenceAge, 0, benchSettledSettings, nil)
+	c := composeBenchOn(b, benchWriters, benchExistenceAge, 0, benchBurstSettings(b, b5Bursts), nil)
 	ctx := b.Context()
 	data := make([]byte, mib)
 

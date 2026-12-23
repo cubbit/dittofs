@@ -837,10 +837,10 @@ docs/guide/             T7.17  identity.md, windows-ad-setup.md, smb.md, securit
   controller's refusal `ErrLogonFailure`, a failure to ask it `ErrUnavailable`; the evidence at
   `ProofSecret` bound to the principal, with `Keys.Session` the exported key; the rule that the
   CHALLENGE's `MsvAvNbComputerName` is `identity.netbios_name`, the joined account's NetBIOS name
-  (R64), and the seam that hands `gss` that name, a read-only answer from the `State` in force on
-  the interface `gss` already reaches identity through (RFC 22's plan's gap 15 proposes
-  `vfs.Principals`); RFC 22's plan keeps building the CHALLENGE and its other AV pairs, and puts
-  this name in through the seam when its session epic lands. Consumed by E8's T8.6,
+  (R64), and `Server.ComputerName`, a read-only answer from the `State` in force, which RFC 22's
+  plan's T4.2 replaces with `vfs.Principals`' `ServerNames` (RFC 17 §3.1); RFC 22's plan keeps
+  building the CHALLENGE and its other AV pairs, and puts
+  this name in through `ServerNames` when its session epic lands. Consumed by E8's T8.6,
   T8.7 and T8.11, T7.16 and RFC 22's plan's T4.2.
 - **Acceptance criteria:**
   - Every failure path binds no principal and returns no key.

@@ -1396,9 +1396,9 @@ type Principals interface {
 }
 
 // SharePolicy is a share's identity policy as resolution reads it (RFC 18 §6).
-// Resolution builds it from one ShareIndex.Share read, the share and its
-// export policy in one snapshot, so a squash, an anonymous principal and the
-// versions a cache keys on never come from two different commits.
+// Resolution builds it from one ShareIndex.Share or ShareAt read, the share
+// and its export policy in one snapshot, so a squash, an anonymous principal
+// and the versions a cache keys on never come from two different commits.
 type SharePolicy struct {
 	Share         ShareID
 	Squash        Squash
@@ -1421,8 +1421,14 @@ type Records interface {
 type ShareIndex interface {
 	// Share is one share with its state, its grant-list version and its
 	// export policy, read in one snapshot. A share being removed is still
-	// found, in its state.
+	// found, in its state. A share never created, or removed with no
+	// snapshot kept, is not found.
 	Share(ctx context.Context, id ShareID) (Share, ExportPolicy, error)
+	// ShareAt is Share and the share list's version, read in one snapshot:
+	// what admission reads to judge a call into a share, so the version is
+	// the one the share was read at. The version is returned even when the
+	// share is not found.
+	ShareAt(ctx context.Context, id ShareID) (Share, ExportPolicy, ShareList, error)
 	ByName(ctx context.Context, name string) (ShareID, error) // NX‖share‖name, under §2.3.1's fold: what an SMB client names
 	ByPath(ctx context.Context, path string) (ShareID, error) // NP‖path: what an NFS client mounts
 	List(ctx context.Context) (ShareList, []Share, error)     // every share the name index holds, with the version it was read at

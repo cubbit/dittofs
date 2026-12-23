@@ -439,7 +439,7 @@ func New(cfg Config) (*Node, error) {
 		checked := vfs.Serve(n.fs, cfg.Transport, n.router, ...)        // the fence and the dedup around the filesystem
 		svc = vfs.NewGateway(vfs.GatewayDeps{Local: checked, Router: n.router, Transport: cfg.Transport})
 	}
-	n.adapters = adapter.Deps{VFS: svc, ...}                        // handed to each adapter's factory as reconcile enables it; no identity; `Server` set from the store's `Installation` and `cfg.Bootstrap.Node`
+	n.adapters = adapter.Deps{VFS: svc, ...}                        // handed to each adapter's factory as reconcile enables it; no identity; `Server` set from the store's `Installation` and `cfg.Bootstrap.Node`, `NodeEpoch` reads the node's current epoch: the one open state's `Start` raised, or (cluster) its lease's
 	n.api      = api.New(api.Deps{SignIn: n.ident, ...})                // the same identity, called directly, never through vfs (RFC 18 §8.1)
 	return n, nil                                                       // only the metadata store opened; nothing started
 }
@@ -2350,16 +2350,23 @@ in `e2e`, their Kerberos flavours in `e2e/kerberos`. No suite runs yet the multi
    every moved settings generation too (a `Secret` change raises it as well),
    not only on a full run, so its cost is part of what is weighed here. Whether
    it needs a rate bound is unmeasured. Reconciling only the records above the
-   reconciled position needs no index by (kind, position) in RFC 16 for the
-   settings, as measured at 10⁴ shares on a quiet machine (issue #5563), in a
-   model of that pass before it is built: a pass that walks every row but decodes
-   and diffs only the scopes that changed takes, at the median, 49 ms with few
-   settings per share and 93 ms with many, about a tenth of the one-second poll
-   (100 ms), where reading and diffing every row takes 298 ms and 595 ms. The walk
-   alone is 47 ms and 89 ms. From now on the measure is the settings reconcile
-   benchmark of RFC 13's plan (its epic 3), `BenchmarkReconcileScan`: its
-   `scan_above` case for the pass, and its `walk` case, either passing 100 ms
-   brings the index back. The walk's own progress is unmeasured too: while writes
+   reconciled position needs an index by (kind, position) in RFC 16 for the
+   settings, which is due (issue #5563). Today's pass walks every row but decodes
+   and diffs only the scopes that changed. A model of it, measured at 10⁴ shares
+   before it was built, took 49 ms with few settings per share and 93 ms with
+   many, where reading and diffing every row takes 298 ms and 595 ms, and put the
+   index off. The pass as first built (PR #7575, before PR #8306 narrowed its
+   diff; on a laptop with an Intel i5-1235U, same share count, no other test
+   running, at the median) took 52 ms and 108 ms when nothing changed, and
+   58 ms and 120 ms when one key of one share did; the walk alone took 45 ms and
+   94 ms. The limit is a tenth of the one-second poll (100 ms), so with many
+   settings per share the pass was over it on that machine. The measure is the
+   settings reconcile benchmark of RFC 13's plan
+   (its epic 3), `BenchmarkReconcileScan`, and the limit holds for three of its
+   cases: `walk`, `scan_above/none` and `scan_above/one_share_key`. Its
+   `scan_above/one_override_key` and `scan_above/every_field` cases rebuild an
+   instance of every share the write reaches, a full pass by design, and have no
+   limit. The walk's own progress is unmeasured too: while writes
    raise the settings generation faster than a walk of many pages ends, §2.3 discards every walk and
    the node's reconciled position stops until the writes pause; since the walk
    is taken again in the same pass, the share pass and the other positions wait

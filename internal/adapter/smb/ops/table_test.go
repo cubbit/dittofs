@@ -1,0 +1,43 @@
+package ops
+
+import (
+	"errors"
+	"fmt"
+	"testing"
+
+	"github.com/cubbit/dittofs/internal/adapter/core"
+	"github.com/cubbit/dittofs/internal/adapter/smb/protocol"
+)
+
+// The statuses, written from MS-ERREF 2.3, not from wire.
+const (
+	statusInvalidParameter core.Status = 0xC000000D
+	statusNotSupported     core.Status = 0xC00000BB
+	statusInternalError    core.Status = 0xC00000E5
+)
+
+// Table's errors answer core's refusals as SMB does: a malformed message
+// STATUS_INVALID_PARAMETER, a command the table lacks STATUS_NOT_SUPPORTED,
+// a CANCEL nothing, and any other error STATUS_INTERNAL_ERROR, each also
+// when wrapped.
+func TestTableAnswersCoreRefusals(t *testing.T) {
+	errs := Table(&Handlers{}).Errors
+	for _, c := range []struct {
+		name   string
+		err    error
+		status core.Status
+		reply  bool
+	}{
+		{"a malformed message", core.ErrDecode, statusInvalidParameter, true},
+		{"a command the table lacks", core.ErrNotSupported, statusNotSupported, true},
+		{"a CANCEL", protocol.ErrCancel, 0, false},
+		{"another error", errors.New("other"), statusInternalError, true},
+	} {
+		for _, err := range []error{c.err, fmt.Errorf("wrapped: %w", c.err)} {
+			s, reply, _, _ := errs.Map(err, &core.Op{}, 0)
+			if reply != c.reply || (reply && s != c.status) {
+				t.Errorf("%s, %v, is answered status %#x, reply %t; want %#x, reply %t", c.name, err, uint32(s), reply, uint32(c.status), c.reply)
+			}
+		}
+	}
+}

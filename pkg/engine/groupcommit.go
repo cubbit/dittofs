@@ -56,6 +56,8 @@ type groupCommit struct {
 	// narrow is that only files asked for now started the round: its sweep
 	// then commits each file only through its first record no sync covers.
 	narrow bool
+	// byAge is that a file due by its age, no retry, started the round.
+	byAge bool
 
 	wake   chan struct{} // a file became due sooner than the timer, or now
 	stop   chan struct{}
@@ -530,7 +532,8 @@ func (g *groupCommit) run() {
 		if g.fullDue(start) == 0 {
 			g.checkFull()
 		}
-		batch, last, wait := g.take()
+
+		batch, cut, last, wait := g.take()
 		if h := g.e.hooks.taken.Load(); h != nil && len(batch) > 0 {
 			(*h)()
 		}
@@ -538,7 +541,7 @@ func (g *groupCommit) run() {
 			// The marks ride on the batch that ends the group commit, or on
 			// any batch while a stability point waits for them, so a ready set
 			// that never empties does not hold them back.
-			g.commit(g.ctx, batch, last || g.marksDue() == 0)
+			g.commit(g.ctx, batch, cut, last || g.marksDue() == 0)
 			continue
 		}
 		switch mw := g.marksDue(); {
@@ -629,7 +632,7 @@ func (e *Engine) groupSettings() (age time.Duration, maxFiles int) {
 // age, so a file the sweep leaves waits for the next ask; Apply comes before
 // Start. A removal needs no trigger: its first phase commits the file's
 // pending existence itself.
-func (g *groupCommit) take() (batch []taken, last bool, wait time.Duration) {
+func (g *groupCommit) take() (batch []taken, cut cutOff, last bool, wait time.Duration) {
 	age, maxFiles := g.e.groupSettings()
 	now := g.e.d.Clock.Now()
 	g.mu.Lock()
@@ -641,13 +644,14 @@ func (g *groupCommit) take() (batch []taken, last bool, wait time.Duration) {
 		}
 	}()
 	if g.inFlight || g.closed || g.halted {
-		return nil, false, -1
+		return nil, cutOff{}, false, -1
 	}
 	type cand struct {
 		f      entity.FileID
 		now    bool
 		oldest time.Time
 		alone  bool
+		retry  bool
 	}
 
 	var ready, rest []cand
@@ -659,7 +663,15 @@ func (g *groupCommit) take() (batch []taken, last bool, wait time.Duration) {
 		}
 		at = later(at, d.notBefore)
 
-		c := cand{f, d.now, d.oldest, g.failing[f] != nil && g.failing[f].alone}
+		c := cand{
+			f:      f,
+			now:    d.now,
+			oldest: d.oldest,
+			alone:  g.failing[f] != nil && g.failing[f].alone,
+			// A failed file keeps its age, and a caller its writes do not
+			// concern can clear its now, so neither tells a retry.
+			retry: g.failing[f] != nil || !d.notBefore.IsZero(),
+		}
 		if (d.now || age >= 0) && !at.After(now) {
 			ready = append(ready, c)
 			continue
@@ -680,6 +692,9 @@ func (g *groupCommit) take() (batch []taken, last bool, wait time.Duration) {
 			g.round, g.took = now, map[entity.FileID]bool{}
 			g.narrow = !slices.ContainsFunc(ready, func(c cand) bool {
 				return !c.now
+			})
+			g.byAge = slices.ContainsFunc(ready, func(c cand) bool {
+				return !c.now && !c.retry
 			})
 		}
 
@@ -726,10 +741,12 @@ func (g *groupCommit) take() (batch []taken, last bool, wait time.Duration) {
 		g.inFlight = true
 	}
 
+	cut = cutOff{at: g.round, byAge: g.byAge}
 	if len(batch) == len(ready) {
 		g.round, g.took = time.Time{}, nil
 	}
-	return batch, len(batch) == len(ready), wait
+
+	return batch, cut, len(batch) == len(ready), wait
 }
 
 func later(a, b time.Time) time.Time {
@@ -737,6 +754,14 @@ func later(a, b time.Time) time.Time {
 		return b
 	}
 	return a
+}
+
+// cutOff is what a batch reports of its group commit: its cut-off, the first
+// clock reading, and whether it is due by age, so opens an existence interval
+// (RFC 8 §5.1). A retry, or only files asked for now, opens none.
+type cutOff struct {
+	at    time.Time
+	byAge bool
 }
 
 // taken is a file take removed from the due set for a batch, with its share.
@@ -754,7 +779,7 @@ type taken struct {
 // on the due set, due again with a later group commit, at most one
 // existence_age later. The last batch of a group commit also records the
 // journal's sync marks.
-func (g *groupCommit) commit(ctx context.Context, files []taken, last bool) {
+func (g *groupCommit) commit(ctx context.Context, files []taken, cut cutOff, last bool) {
 	var batch []captured
 	for _, t := range files {
 		c, ok, held := g.e.capture(t.b, t.f, t.capped)
@@ -774,7 +799,8 @@ func (g *groupCommit) commit(ctx context.Context, files []taken, last bool) {
 			g.mu.Unlock()
 		}
 	}
-	failed, alone, syncErr := g.e.syncAndCommit(ctx, g, batch, last)
+
+	failed, alone, syncErr := g.e.syncAndCommit(ctx, g, batch, cut, last)
 	// A failed sync or a store-wide failure blames no file: the files keep
 	// their batch and wait out one backoff the whole group commit shares
 	// (RFC 8 §5.2).
@@ -1057,7 +1083,22 @@ func claimable(ops []pendingOp, from journal.Version) int {
 // key budget itself, carrying the journal's sync marks, read after the syncs,
 // when withMarks. A sync that fails fails the batch, answered as syncErr:
 // nothing is committed that the journal did not make recoverable.
-func (e *Engine) syncAndCommit(ctx context.Context, g *groupCommit, batch []captured, withMarks bool) (failed map[entity.FileID]error, alone map[entity.FileID]bool, syncErr error) {
+//
+// The span of the commit reports its group commit's cut-off, cut. A batch
+// whose sync fails opens no span, so its cut-off is not reported.
+//
+// decision: since_cut_off is a duration and due_by_age a trace-shape boolean,
+// neither one of RFC 25 §6.1's operation fields. The spans start after the
+// journal sync, so without them no trace shows how far apart two group commits
+// began. A duration keeps the clock's monotonic reading, which a time in an
+// attribute drops. Withdraw them if a span covers a whole group commit.
+func (e *Engine) syncAndCommit(
+	ctx context.Context,
+	g *groupCommit,
+	batch []captured,
+	cut cutOff,
+	withMarks bool,
+) (failed map[entity.FileID]error, alone map[entity.FileID]bool, syncErr error) {
 	failed, alone = map[entity.FileID]error{}, map[entity.FileID]bool{}
 	if len(batch) == 0 {
 		return failed, alone, nil
@@ -1092,7 +1133,14 @@ func (e *Engine) syncAndCommit(ctx context.Context, g *groupCommit, batch []capt
 	if withMarks {
 		mw, read = g.readMarks()
 	}
-	ctx, end := e.d.Tracer(ctx, "engine.existence_commit", slog.Int("files", len(batch)))
+
+	ctx, end := e.d.Tracer(
+		ctx,
+		"engine.existence_commit",
+		slog.Int("files", len(batch)),
+		slog.Duration("since_cut_off", e.d.Clock.Now().Sub(cut.at)),
+		slog.Bool("due_by_age", cut.byAge),
+	)
 	recorded, err := e.commitSplit(ctx, pending, mw, failed, alone)
 	switch {
 	case recorded:

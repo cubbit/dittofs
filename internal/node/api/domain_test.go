@@ -202,7 +202,8 @@ func serveDomainAs(t *testing.T, seal bool, authenticate func(*http.Request) (au
 	}
 	rec := directory.Record{Schema: directory.SchemaAD, Address: "ldaps://dc.ad.example", Base: "DC=ad,DC=example",
 		BindName: name, BindCredential: ref, Realm: "AD.EXAMPLE", NetBIOSDomain: "AD"}
-	settings := identity.Settings{IDRange: entity.DefaultIDRange, NTLM: true, NetBIOSName: "DITTOFS", DirectoryStaleGrace: 15 * time.Minute}
+	settings := identity.Settings{IDRange: entity.DefaultIDRange, NTLM: true, NetBIOSName: "DITTOFS", DirectoryStaleGrace: 15 * time.Minute,
+		IDSource: pid.DefaultIDSource()}
 	d.seal, d.state = p, identity.State{Settings: settings, Directory: &rec}
 	if err := d.ids.Apply(d.state); err != nil {
 		t.Fatal(err)

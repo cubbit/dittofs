@@ -3,7 +3,12 @@ package api
 import (
 	"testing"
 
+	"github.com/google/uuid"
+
+	"github.com/cubbit/dittofs/pkg/identity"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 )
 
 // An address is optional and taken only bare and valid, and never on a
@@ -28,5 +33,40 @@ func TestEmailFor(t *testing.T) {
 		if err := emailFor(tc.u, tc.email); (err == nil) != tc.ok {
 			t.Errorf("%s: emailFor(%q) = %v, want accepted %v", tc.name, tc.email, err, tc.ok)
 		}
+	}
+}
+
+// Under sssd the span rule judges a local principal's number and never a
+// directory principal's, whose number the source gives.
+func TestRefuseLocalInSpanSkipsDirectoryPrincipal(t *testing.T) {
+	db, err := badgerkv.Open(badgerkv.Options{NodeID: uuid.New()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := metadata.Init(t.Context(), db, uuid.New()); err != nil {
+		t.Fatal(err)
+	}
+	st, err := metadata.Open(t.Context(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const inSpan = "1842609999" // inside SSSD's default span [200000, 2000200000)
+	uid := entity.ProtocolID{Scheme: entity.SchemeUID, Value: inSpan}
+	dir := entity.ProtocolID{Scheme: entity.SchemeDir, Value: "entry-1"}
+	if err := st.ControlPlane().Write(t.Context(), entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
+		if _, err := tx.PutSetting(entity.Setting{Scope: entity.SettingScope{Kind: entity.ScopeInstallation},
+			Key: identity.IDSourceSetting, Value: []byte(`{"source":"sssd"}`)}, 0); err != nil {
+			return err
+		}
+		if err := refuseLocalInSpan(tx, nil, entity.ProtocolIDs{uid, dir}); err != nil {
+			t.Errorf("a directory principal holding uid %s: %v, want not judged", inSpan, err)
+		}
+		if err := refuseLocalInSpan(tx, nil, entity.ProtocolIDs{uid}); err == nil {
+			t.Errorf("a local principal holding uid %s: accepted, want refused", inSpan)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

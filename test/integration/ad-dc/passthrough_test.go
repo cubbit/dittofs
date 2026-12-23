@@ -15,6 +15,7 @@ import (
 	"github.com/cubbit/dittofs/internal/identity"
 	"github.com/cubbit/dittofs/internal/identity/netlogon"
 	"github.com/cubbit/dittofs/pkg/auth/sid"
+	pid "github.com/cubbit/dittofs/pkg/identity"
 	"github.com/cubbit/dittofs/pkg/identity/identitytest"
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -101,7 +102,7 @@ func computerName(t *testing.T) string {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Stop(ctx) })
-	if err := s.Apply(identity.State{Settings: identity.Settings{IDRange: entity.DefaultIDRange, NTLM: true, NetBIOSName: "DITTOFS"}}); err != nil {
+	if err := s.Apply(identity.State{Settings: identity.Settings{IDRange: entity.DefaultIDRange, NTLM: true, NetBIOSName: "DITTOFS", IDSource: pid.DefaultIDSource()}}); err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
 	name, err := s.ComputerName()

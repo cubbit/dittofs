@@ -110,7 +110,7 @@ func is(value, fragment string) rowFixture {
 }
 
 // validationRows is the row's table: every key the node's table declares,
-// the ten sections of newTable (internal/node/settings.go), 59 keys. The
+// the ten sections of newTable (internal/node/settings.go), 60 keys. The
 // keytab's out-of-range value is a reference naming no secret, so its refusal
 // is the node's own line for a secret that does not open, not the secret
 // provider's error. directory_stale_grace holds no own Validate fragment: the
@@ -183,6 +183,11 @@ var validationRows = []rowValue{
 		section: "identity", key: "identity.nfs4_domain",
 		out:   is(`"has@at"`, "outside [A-Za-z0-9.-]"),
 		wrong: is(`7`, "must be a string"),
+	},
+	{
+		section: "identity", key: "identity.id_source",
+		out:   is(`{"source":"none"}`, `source: "none" is neither attributes nor sssd`),
+		wrong: is(`7`, "must be an object"),
 	},
 	{
 		section: "identity.directory", key: "identity.directory.schema",

@@ -604,8 +604,10 @@ func TestFailNextWindowInSyncIgnoresATimerSyncDuringAnotherStreamsSync(t *testin
 	syncDone := make(chan error, 1)
 	go func() {
 		f.inSync.Store(true)
-		defer f.inSync.Store(false)
 		_, err := h0.Sync(t.Context(), a)
+		// Cleared before the send: a clear after it could land on the flag
+		// the test sets for its own Sync of b.
+		f.inSync.Store(false)
 		syncDone <- err
 	}()
 	select {

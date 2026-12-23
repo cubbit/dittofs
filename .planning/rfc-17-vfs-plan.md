@@ -107,7 +107,7 @@ the same PR. Known now, and more will come as pieces are built:
 The questions piece 1's build left open, which may add more, are plan §5 Q4.
 
 **D8. What #3526 settled** (written into RFC 7, 14, 16, 17, 21 and 22 by #3529):
-- Every method but `Principals.SignIn` and `Spell` takes a `vfs.Call` (`Identity`, `Protocol`,
+- Every method but `Principals`' `SignIn`, `ServerNames` and `Spell`, `NoticeCallbacks` and `Lease` takes a `vfs.Call` (`Identity`, `Protocol`,
   `Client`, `Session` and `Channel{Seq, Replay}`), not an `Identity` with more fields: the
   resolver caches only `Identity`, so over NFSv4.1 and SMB two machines signed in as one user
   never share a client. A call that names no open leaves `Client` unused. NFSv4.0's client is the
@@ -263,7 +263,7 @@ its §5.9 row (an `Incomplete` source) waits for RFC 12's snapshot view.
    open state (`StateRef`, `Revocation`, `RevokeReason`, `ClientStatus`, `LockRange`,
    `LockWaiter` among them, and `ClientRecord` for RFC 14's `Client`); the error set with
    `Delay`, `StateError`, `CrossError`, `AccessError` and `QuotaError`, `vfs.Errors()` and
-   `vfs.Mutates`; `Call`, which every method but `Principals.SignIn` and `Spell` takes (D8); the codecs of
+   `vfs.Mutates`; `Call`, which every method but `Principals`' `SignIn`, `ServerNames` and `Spell`, `NoticeCallbacks` and `Lease` takes (D8); the codecs of
    every client-held ID, at RFC 14 §2.11's settled widths (a 24-bit
    shard, 5 grace-instance bits, a 40-bit `OpenID`, §10.3); `Service` as its seven areas;
    `vfstest`'s `Null` and `suite.Run` (its `Faults` and `Callbacks` are piece 12's); §8's fuzz targets for
@@ -329,8 +329,10 @@ its §5.9 row (an `Incomplete` source) waits for RFC 12's snapshot view.
    it; a write is `ErrReadOnly` for a caller narrowed by `ReadOnly` or by a client rule, and
    `ErrAccess` for one whose grant is `read`.
 4. **Clients and callbacks:** the `Clients` area over open state's `Clients` view; `Connect`,
-   from an authenticated session only for SMB, never a null or guest one, registering the
-   client's callback path, the latest winning; and the `Sink`'s delivery of every callback by
+   from an authenticated session only for SMB, never a null or guest one (one
+   re-authenticated as a user connects then), one of an all-zero
+   `ClientGuid` naming a client of its own (RFC 22 §4.4), registering the client's callback
+   path, the latest winning; and the `Sink`'s delivery of every callback by
    that path but an SMB lease or oplock break, which goes by the grant's opens: to a session
    holding one, else to a session of the client signed in as one of their openers, else nowhere
    (§3.2 and RFC 14 §2.1 at #3547). Open state gains the read of a grant's opens this needs,

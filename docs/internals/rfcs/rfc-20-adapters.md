@@ -876,7 +876,7 @@ through it.
 | `Notify` | Explorer watches `projects/`; build01 creates a file in it | `CHANGE_NOTIFY` response to the request alice-pc left pending | `CB_NOTIFY` (NFSv4.1, optional) |
 | `LockWaitOver` | build01 waits for a lock alice-pc holds; alice-pc unlocks | the pending `LOCK` request finally answered | `NLMPROC4_GRANTED` RPC to build01's lock manager |
 | `RecallAny` | build01 reaches 4096 delegations at one primary | nothing: SMB has no such request | `CB_RECALL_ANY` keeping 2048, on NFSv4.1 only |
-| `Revoked` | build01's lease expired, an administrator revoked its client, the share was removed or moved | pending requests answered with the protocol's error; a moved share's trees ended | same, by the protocol's own errors |
+| `Revoked` | build01's lease expired, an administrator revoked its client, the share was removed or moved | pending requests answered with the protocol's error; a removed or moved share's trees ended | same, by the protocol's own errors |
 
 Each protocol implements the interface once, on a small per-client value that
 knows the client's connection or host and nothing about files. An SMB break
@@ -953,10 +953,11 @@ with the protocol's error.
 **A share removed or moved** arrives as `RevokedShare`, its `Addr` set when the
 share moved and the move names an address
 ([RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks)). The adapter answers every
-request it holds on the share's state; over SMB, a tree of the share reached
-through any other address is ended `STATUS_NETWORK_NAME_DELETED`, or, for a
-continuously available share, every connection carrying a tree of it is closed
-so the client's reconnect runs ([RFC 22 §6.3](rfc-22-smb.md#6.3%20Breaks)). The
+request it holds on the share's state; over SMB, a removed share's trees, and a
+moved share's reached through any other address, are ended
+`STATUS_NETWORK_NAME_DELETED`; for a moved continuously available share, every
+connection carrying a tree of it is closed instead, so the client's reconnect
+runs ([RFC 22 §6.3](rfc-22-smb.md#6.3%20Breaks)). The
 address itself is not the callback's: the node's reconfigure
 removes it, which closes its listener and every connection on it (§3.1,
 [RFC 23 §3.4](rfc-23-control-plane.md#3.4%20Adapters)), so no NFS call there is
@@ -1024,10 +1025,10 @@ type Adapter interface {
 	Health() Health
 
 	// Connections lists the connections open now, for the API's client
-	// list. It is read from core's connection registry, never written by
-	// protocol code. A connection is listed from its accept, before its
-	// first byte is read, until its teardown ends, before its socket is
-	// closed.
+	// list. It is read from core's connection registry, which protocol
+	// code writes only to set a connection's Session text (§4.7). A
+	// connection is listed from its accept, before its first byte is read,
+	// until its teardown ends, before its socket is closed.
 	Connections() iter.Seq[ConnInfo]
 }
 
@@ -1058,9 +1059,8 @@ func (h Health) Ready() bool
 type ConnInfo struct {
 	Protocol string         // the first service its listener names (§4.7's Listener): "nfs", "smb"
 	Remote   netip.AddrPort // the client's address
-	// Session is the protocol's session the connection carries, as text,
-	// named through a Conn call RFC 21 and RFC 22 add with their sessions;
-	// empty until then, and where none.
+	// Session names the protocol's sessions the connection carries, as text,
+	// set through Conn.SetSession (§4.7); empty where none.
 	Session string
 	Since   time.Time // accepted at
 }
@@ -1137,6 +1137,16 @@ type Deps struct {
 		Installation [16]byte
 		Node         [16]byte
 	}
+	// NodeEpoch returns the node's current epoch (RFC 11 §3.1). SMB names a
+	// session by node, node epoch and session ID (RFC 22 §4.3), and NFSv4.1
+	// puts the same epoch in a forwarded request's ID (RFC 21 §11.2): each
+	// reads it as it creates a session and keeps that value for the session's
+	// life, and reads it again to list a node at a new epoch (RFC 14 §2.1).
+	// It is a function, not a field, since a cluster node's epoch can rise
+	// without a restart. node.New always fills it. nil reads as zero, which
+	// only a test leaves: sessions of two processes would then share names.
+	// An adapter whose sessions name no node epoch ignores it.
+	NodeEpoch func() uint64
 	// Clock is the node's time, which a credential's end is judged on: an
 	// RPCSEC_GSS context's ticket and each request's expired credential
 	// (§4.4 step 2). nil is the host's. An adapter's timers and deadlines run
@@ -1606,7 +1616,7 @@ How each stage refuses:
 | --- | --- |
 | frame | length past the cap: connection closed. No room in the receive pool: not refused — the record is not read until room frees |
 | decode header, decode args | the protocol's garbage-args or invalid-parameter answer, from the table's row for `ErrDecode` (§4.7), or from the row that sets `CloseAfter` and names a typed refusal of the header (§4.7's `Decode`), closing after its reply. A chain member's header error is always wrapped. A header that did not decode far enough to address a reply: connection closed. Which malformed headers each protocol closes on: [RFC 21 §11.5](rfc-21-nfs.md#11.5%20Errors), [RFC 22 §16.5](rfc-22-smb.md#16.5%20Errors) |
-| unwrap | SMB: `STATUS_ACCESS_DENIED` on the request's message ID, or, for a malformed inner header of an encrypted message, `STATUS_INVALID_PARAMETER` from the row for `ErrDecode`, each wrapped as §5.5 says, connection kept; a message that fails decryption, or an inner header too short to be one, misaligned, naming a command code no request carries (MS-SMB2 2.2.1.2), or, for an unrelated member, naming another session than the transform header, closes it (`Conn.Close`, MS-SMB2 3.3.5.2.1.1, 3.3.5.2.6) ([RFC 22 §4.1](rfc-22-smb.md#4.1%20Signing%20in)). `RPCSEC_GSS`: a failed verifier `RPCSEC_GSS_CREDPROBLEM`; a sequence number below the window, or already seen, dropped unanswered and counted under `unwrap` (§10.1); one above it advances the window only once its verifier checks, so a call with a forged verifier leaves the window as it was ([RFC 21 §10](rfc-21-nfs.md#10.%20RPCSEC_GSS)) |
+| unwrap | SMB: `STATUS_ACCESS_DENIED` on the request's message ID, or, for a malformed inner header of an encrypted message, `STATUS_INVALID_PARAMETER` from the row for `ErrDecode`, each wrapped as §5.5 says, connection kept; a message that fails decryption, or an inner header too short to be one, misaligned, naming a command code no request carries (MS-SMB2 2.2.1.2), or, for an unrelated member, naming another session than the transform header, closes it (`Conn.Close`, MS-SMB2 3.3.5.2.1.1, 3.3.5.2.6); a `CANCEL` whose refusal would be signed closes it too, unanswered ([RFC 22 §4.1](rfc-22-smb.md#4.1%20Signing%20in)). `RPCSEC_GSS`: a failed verifier `RPCSEC_GSS_CREDPROBLEM`; a sequence number below the window, or already seen, dropped unanswered and counted under `unwrap` (§10.1); one above it advances the window only once its verifier checks, so a call with a forged verifier leaves the window as it was ([RFC 21 §10](rfc-21-nfs.md#10.%20RPCSEC_GSS)) |
 | admit | the default cap never refuses, since the connection is not read until a request completes; a protocol's `Flow` may refuse, and a `Stages.Errors` row maps that refusal |
 | replay check | the cached reply, or the protocol's sequence error; past the deadline, the reply reservation's `ErrDelay` with `DelayResources` (§4.7's `ReplayCache`) |
 | route | NFS: an RPC version other than 2 `RPC_MISMATCH`; a credential [RFC 21 §11.1](rfc-21-nfs.md#11.1%20Identity) refuses `AUTH_BADCRED`, and a verifier it does not allow `AUTH_BADVERF`; a program, version or minor version not served, as §4.8 says; a message that is not a call, and answers no callback sent on the connection (§3.3), dropped unanswered through a `NoReply` row. SMB: §4.8 |
@@ -1976,6 +1986,8 @@ type Mechanism interface {
 // and the per-message operations the mechanism defines.
 type Context struct {
 	Evidence vfs.Evidence // RFC 18 §3.1 through RFC 17 §3.0's alias: principal, SIDs, expiry
+	Proof   vfs.ProofKind   // how the exchange proved it: Ticket by Kerberos, Secret by NTLM, None for a null or guest session; Identity answers it, so an NTLM context is never reported as a ticket
+	Guest   bool            // a guest session's context, not a null one's, both proof None; SMB keeps it on the session, for TREE_CONNECT to tell them apart (RFC 22 §4.1); never in an Identity
 	Keys    vfs.Keys        // RFC 18 §3.1's Session, Subkey and APRep; Session is NTLM's exported session key, or RFC 4121 §2's context key (the authenticator's subkey when present, since the acceptor sends none); never in an Identity
 	MIC     func(msg []byte) ([]byte, error)            // RFC 4121: krb5i, the RPCSEC_GSS verifier
 	VerifyMIC func(msg, tok []byte) error               // RFC 4121: a peer's MIC token, the RPCSEC_GSS verifier and krb5i
@@ -1992,8 +2004,13 @@ const (
 )
 
 // Exchanges holds exchanges in progress, keyed by the protocol's handle for
-// one — an SMB session ID, an RPCSEC_GSS context handle — each bounded by the
-// handshake deadline (§6.4) and the connection-state pool.
+// one: an SMB session ID, an RPCSEC_GSS context handle. The protocol sets how
+// many it holds and how long one waits for its next leg (SMB: RFC 22 §4.1;
+// NFS holds none, RFC 21 §10), and what they hold is charged to the
+// connection-state pool as RFC 24 §4.4 says. Over
+// SMB each connection has its own Exchanges, so a leg on another connection
+// finds none, and closes it with the connection. The handshake deadline (§6.4)
+// bounds the connection apart from them.
 type Exchanges struct{ /* … */ }
 
 func (x *Exchanges) Step(ctx context.Context, key Key, newMech func() Mechanism, in []byte) (out []byte, done *Context, err error)
@@ -2008,13 +2025,13 @@ func Identity(c *Context, addr netip.Addr) (vfs.Identity, error)
 | Piece | Where | NFS | SMB | Why there |
 | --- | --- | --- | --- | --- |
 | Kerberos mechanism: AP-REQ through `Service.SignIn`, AP-REP, subkey | `gss` | `RPCSEC_GSS` `INIT` / `CONTINUE_INIT` | inside SPNEGO in `SESSION_SETUP` | wire format, no secret |
-| NTLM mechanism: challenge, then `Service.SignIn` | `gss` | — | inside SPNEGO | wire format, no secret |
+| NTLM mechanism: challenge, then `Service.SignIn` | `gss` | — | inside SPNEGO, or bare | wire format, no secret |
 | SPNEGO, which composes the two | `gss` | — | `SESSION_SETUP` | wire format, no secret |
-| `Exchanges`: multi-leg state, deadline, cleanup | `gss` | keyed by GSS context handle | keyed by session ID | one exchange machine for both |
+| `Exchanges`: multi-leg state, deadline, cleanup | `gss` | keyed by GSS context handle | one per connection, keyed by session ID | one exchange machine for both |
 | RFC 4121 per-message tokens (MIC and wrap) | `gss.Context`, called from NFS's `Security` stage (§5.5) | `krb5i`, `krb5p` and the verifier | `MIC`, inside SPNEGO for the mechanism-list MIC over Kerberos; its own keys from `Keys.Session` | RFC 4121, the Kerberos mechanism's |
 | `Identity`, expiry | `gss` | the RPC `Router` stage | the SMB `Router` stage | the one place either protocol builds one from a context |
 | `Identity` from an `AUTH_SYS` or `AUTH_NONE` credential | NFS adapter, `nfs/protocol`: a pure function the RPC `Router` stage calls | yes | — | only NFS has the flavour, and it proves nothing for `gss` to hold |
-| failure handling: every error a logon failure, never guest | `gss` | a failed `INIT` or `CONTINUE_INIT` whose token reached `gss.Exchanges`, or an `INIT` token past 64 KiB: an accepted `rpc_gss_init_res` carrying a GSS major status, never `CREDPROBLEM`; an `INIT` the connection-state pool refuses: `MSG_DENIED` `AUTH_ERROR` `AUTH_REJECTEDCRED` ([RFC 21 §10](rfc-21-nfs.md#10.%20RPCSEC_GSS)) | `STATUS_LOGON_FAILURE` | decided once for both: every error fails the logon, and `Step` keeps its cause, which NFS reads for the major status and SMB does not |
+| failure handling: every error a logon failure, never guest | `gss` | a failed `INIT` or `CONTINUE_INIT` whose token reached `gss.Exchanges`, or an `INIT` token past 64 KiB: an accepted `rpc_gss_init_res` carrying a GSS major status, never `CREDPROBLEM`; an `INIT` the connection-state pool refuses: `MSG_DENIED` `AUTH_ERROR` `AUTH_REJECTEDCRED` ([RFC 21 §10](rfc-21-nfs.md#10.%20RPCSEC_GSS)) | `STATUS_LOGON_FAILURE`; a sign-in the connection-state pool refuses: `STATUS_INSUFFICIENT_RESOURCES` | decided once for both: every error fails the logon, and `Step` keeps its cause, which NFS reads for the major status and SMB does not |
 | NTLMv2 verification — local NT hash, or pass-through to a domain controller over NETLOGON | the server's authenticator behind `SignIn` ([RFC 18 §3.5](rfc-18-identity.md#3.5%20NTLMv2)) | — | through the NTLM mechanism | needs the NT hash or the machine account's secure channel |
 | Kerberos AP-REQ acceptance, keytab, PAC verification | the server's authenticator behind `SignIn` ([RFC 18 §3.3](rfc-18-identity.md#3.3%20Kerberos), [§3.4](rfc-18-identity.md#3.4%20The%20PAC)) | through the Kerberos mechanism | through the Kerberos mechanism | needs the keytab; its rotation is RFC 18's |
 | SMB signing and encryption keys from the session key | SMB adapter, `smb/protocol` | — | yes | MS-SMB2's key derivation; the key arrives beside the `Evidence`, in `Keys` |
@@ -2048,7 +2065,8 @@ every request is:
    after `Resolve`, so it can let through a request that releases state
    (`RoleRelease`: a `CLOSE`, a break acknowledgement, and per request an SMB
    `LOCK` that unlocks, never one that locks), and an operation marked
-   `Op.Expired` (re-authentication, logoff). A write that flushes state under
+   `Op.Expired` (re-authentication, logoff). An SMB `CANCEL` ends at
+   `Hold.Cancels`, before this check, so it needs no mark. A write that flushes state under
    a break is refused, though a drain serves it. With its
    not-authenticated answer, a request with no context to an operation whose
    `needs` column asks for one (§4.2);
@@ -2065,7 +2083,8 @@ handler builds an `Identity` or a `Call` of its own, NFSv4's included.
 > will. Withdraw it only if RFC 18 §3.8 widens.
 
 **The `Call` is built beside the `Identity`, never inside it.** Every service
-method takes a `vfs.Call`
+method but `SignIn`, `ServerNames`, `Spell`, `NoticeCallbacks` and `Lease`
+takes a `vfs.Call`
 ([RFC 17 §3.0](rfc-17-vfs.md#3.0%20Value%20types)), and the same `Router`
 stage builds it, as `r.Call`, once per request: the `Identity` above, and what
 the request's session gives: `Session` and
@@ -3296,9 +3315,9 @@ type Conn struct{ /* unexported */ }
 // reply's closes it, since its request has no other answer.
 func (c *Conn) Send(h Header, msg *Buf, before uint64) error
 
-// Established ends the handshake deadline (§6.4): SMB at its first
-// authenticated session, NFS at its first routed call, and core itself where
-// a TLS upgrade's handshake succeeds.
+// Established ends the handshake deadline (§6.4): SMB at its first session
+// set up, null and guest included (RFC 22 §4.1), NFS at its first routed call,
+// and core itself where a TLS upgrade's handshake succeeds.
 func (c *Conn) Established()
 
 // Keep marks state the client relies on — an SMB session's durable open, an
@@ -3341,6 +3360,16 @@ func (c *Conn) TLS() bool
 // cancel called, replies dropped), and OnClose runs. err is logged and
 // counted.
 func (c *Conn) Close(err error)
+
+// SetSession replaces the text ConnInfo.Session reports (§3.4). The protocol
+// calls it whenever a session joins or leaves the connection, with every
+// session the connection then carries: each session's wire ID in hex, 16
+// digits for SMB and 32 for NFSv4.1, comma-separated, in the order bound,
+// and empty for none. The text holds no key, token, user name or principal.
+// The protocol makes its calls for one connection in the order of the
+// changes. It is safe to call while Connections reads, and core neither
+// parses nor logs the text.
+func (c *Conn) SetSession(s string)
 
 // HoldCodec is the stage a table that Holds needs (§4.6). The key doubles as
 // the async ID the interim and final replies carry; no two of a connection's
@@ -4040,7 +4069,11 @@ encrypted SMB message, the inner one. A connection with no transform has no
     3.3.5.2.3 does before 3.3.5.2.4; a message ID outside the window, or one
     already used, closes the connection with nothing signed. Two messages
     signed under one message ID would reuse AES-GMAC's nonce (MS-SMB2 3.1.4.1).
-    A chain member refused at unwrap is held to the same rule.
+    A chain member refused at unwrap is held to the same rule. A synchronous
+    `CANCEL` carries its target's message ID and an asynchronous one is matched
+    by its async ID, so the window neither checks nor records either, and one
+    whose refusal would be signed closes the connection instead
+    (RFC 22 §4.1).
   - A request neither signed nor encrypted, on a session that requires
     signing, is answered `STATUS_ACCESS_DENIED` with a zero signature: MS-SMB2
     3.3.5.2.4 fails it, and 3.3.4.1.1 zeroes the signature of the response to
@@ -4072,8 +4105,9 @@ encrypted SMB message, the inner one. A connection with no transform has no
   into the reply's own buffer (`Join`), in the room its reservation already
   counts for them, and seals there: the one copy, since sealing a segment
   where it lies would encrypt a buffer the reply only borrows.
-- Each transform is tested on its own with the specifications' test vectors
-  (MS-SMB2 and RFC 3961 publish them), and the pipeline's tests run every
+- Each transform is tested on its own with published test vectors (RFC 3961's,
+  and Microsoft's for SMB, or a Windows client's captures where none is
+  published), and the pipeline's tests run every
   message kind through each transform and back.
 
 > ponytail: unwrap on the reader. One connection's receive rate is capped by
