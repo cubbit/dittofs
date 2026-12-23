@@ -108,7 +108,7 @@ To see what CI will run for your branch, `test/harness/bin/dt plan --tier pr --b
 | `nfs-adapter-bench` | the NFS adapter alone: each NFSv3 procedure and NFSv4.1 COMPOUND over loopback against a null filesystem service, serial with p50 and p99 and parallel | manual | any machine |
 | `compress-bench` | the compressors' encode and decode throughput, compared with benchstat over ten counts, and their ratio and largest body against `Attempt.MaxEncodedLen`, RFC 5 §8.3 | manual | any machine, with `DITTOFS_CORPUS_DIR` for the corpus |
 | `settings-gen-bench` | the commit rate of eight concurrent secret writers with the settings generation's raise and without it, RFC 13 plan §4.3's trigger | manual | any machine, with `DITTOFS_BENCH_DIR` |
-| `settings-scan-bench` | the reconcile's walk and diff at 10⁴ shares' settings, sparse and dense, against RFC 13 plan §4.3's 100 ms | manual | any machine, with `DITTOFS_BENCH_DIR` |
+| `settings-scan-bench` | the reconcile's walk and diff at 10⁴ shares' settings, sparse and dense; its `walk`, `scan_above/none` and `scan_above/one_share_key` cases against RFC 13 plan §4.3's 100 ms, the others with no limit | manual | any machine, with `DITTOFS_BENCH_DIR` |
 | `settings-scan-smoke` | the reconcile scan benchmark once per change at `-benchtime=1x`, non-blocking | pr | any machine |
 | `reconcile-settings-smoke` | the reconcile benchmark's settings case, the whole settings reconcile, once per change at `-benchtime=1x`, non-blocking | pr | any machine |
 | `adapter-conformance` | the adapters' conformance specifications, behind their own tag | pr | any machine |

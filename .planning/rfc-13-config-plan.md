@@ -670,15 +670,22 @@ Each carries a `ponytail:` marker at the code site:
   279 ms sparse and 563 ms dense at 10⁴ shares. On a quiet machine (each run started with the
   one-minute load average under 3 on 12 hardware threads, 1.7 to 3.7 during the runs, median of ten
   `-count=1` runs, `GOMAXPROCS=4`) the walk alone takes 47 ms and
-  89 ms against 298 ms and 595 ms for the full pass (#5563, RFC 23 §13 item 5), so T3.10 decodes
-  less instead of adding an index. The ledger's row for the index moved to RFC 16 (§6.1).
-  - *Ceiling:* the walk, or the pass `scan_above` times, at the settings count of 10⁴ shares, once
-    per one-second poll while writes keep the generation moving; the trigger is the `walk` or
-    `scan_above` case of epic 3's `BenchmarkReconcileScan` passing 100 ms (T3.10);
+  89 ms against 298 ms and 595 ms for the full pass (#5563), so T3.10 decodes
+  less instead of adding an index. The ledger's row for the index moved to RFC 16 (§6.1). That pass
+  as first built (#7575, before #8306 narrowed its diff), on a laptop with an Intel i5-1235U, took
+  107.7 ms with nothing changed and 119.9 ms with one share key changed, in the dense case, over a
+  walk of 93.8 ms, so the trigger below has fired and the index is due (#5563).
+  - *Ceiling:* the walk, or the pass over nothing or one share key changed, at the settings count of
+    10⁴ shares, once per one-second poll while writes keep the generation moving; the trigger
+    is the `walk`, `scan_above/none` or `scan_above/one_share_key` case of epic 3's
+    `BenchmarkReconcileScan` passing 100 ms (T3.10). Its `scan_above/one_override_key` and `scan_above/every_field` cases rebuild an
+    instance of every share the write reaches, a full pass by design, and are reported with no limit;
     epic 5 grows RFC 23's `BenchmarkReconcile` (#4688) with the settings rows and the secrets pass
     and judges the full figure. Every `Secret` write raises the generation too, so a password
     change costs every node one such walk, with nothing to decode.
-  - *Upgrade path:* an index by (kind, position) in RFC 16 (RFC 23 §13 item 5).
+  - *Upgrade path:* an index by (kind, position) in RFC 16 (RFC 23 §13 item 5). It removes the walk,
+    not the copy `Advance` makes of every instance of a section it rebuilds in part, which also grows
+    with the shares (#5563).
   - *Epic:* 3 (T3.10).
 - **The version gate is one comparison per format.** On one node, a start refuses when an active
   version lies outside the binary's range, and nothing else; a namespace's block format version
@@ -757,11 +764,10 @@ Each carries a `ponytail:` marker at the code site:
     writers on Badger under `t.TempDir()`, in the `manual` tier, run with the `CFGGEN` raise and
     again without it as a baseline, compared by `benchstat` over `-count=10`; reconcile, polling once a second, folds every write of that
     second into one walk. Bulk provisioning of users reaches it first. Reconcile's side of such an
-    import is the `walk` case of epic 3's `BenchmarkReconcileScan`, since a password is a `Secret`,
-    which raises `CFGGEN` and writes no `CFG` row; a bulk import of share settings is the
-    `scan_above` case with every share's every field changed, which #5634 item 2 adds. The trigger
-    is the run with
-    the raise committing under half the baseline's rate.
+    import is the `scan_above/none` case of epic 3's `BenchmarkReconcileScan`, the empty pass, since a
+    password is a `Secret`, which raises `CFGGEN` and writes no `CFG` row; a bulk import of
+    share settings is the `scan_above/every_field` case, every share's every field changed, which is reported only, with no
+    limit. The trigger is the run with the raise committing under half the baseline's rate.
   - *Upgrade path:* a generation per section, or secrets off `CFGGEN` with their own counter, when
     the trigger fires.
   - *Epic:* 3.
@@ -1406,7 +1412,7 @@ adapter port" (§6.1).
 - RFC 23's own section (its plan's epic 3) named in the table.
 - D3's Appendix B test.
 - The full reconcile benchmark: RFC 23's `BenchmarkReconcile` (#4688, `internal/node`) grown with
-  10⁴ shares' settings and the secrets pass, its figure judged against §4.3's 100 ms trigger. The
+  10⁴ shares' settings and the secrets pass, its figure judged against §4.3's 100 ms ceiling. The
   `NodeStatus` write is not part of it: it runs in the node's own status loop, which reconcile
   never waits on. The secrets pass does not exist before epic 4's `Resolve`. Half a man-day, on the
   reconcile subtask.
@@ -1574,7 +1580,7 @@ What this plan knowingly does not build. Each row indexes the section that defer
 | "§5.3 recorded" and "§6 block target range" (O1, §1.4) | the engine's and the remote tier's validator rows, through this plan's table | RFC 8 plan; RFC 4 plan | their epics declare the keys |
 | The cluster rules: §5's two-step restart value, §5.4 and §5.5 across nodes, the two-node §9 rows, §2.2's and §7's node channel certificates and revocation; a lagging node refusing the raise (header, §4.3's `ponytail:`, O1, §1.4) | single node only | RFC 15 | a second node |
 | Pruning an old secret version once every node's status reports the new one (§4.3's `ponytail:`) | a node that is down keeps its last report and holds the prune back | RFC 15 | a second node |
-| An index by (kind, position) for reconcile's settings read, with a removal entry per delete and its pruning (§4.3's `ponytail:`) | epic 3's T3.10 decodes only the changed scopes and keeps the one walk of every row, with no new key | RFC 16 | the `walk` or `scan_above` case passes 100 ms in epic 3's benchmark (RFC 23 §13 item 5) |
+| An index by (kind, position) for reconcile's settings read, with a removal entry per delete and its pruning (§4.3's `ponytail:`) | epic 3's T3.10 decodes only the changed scopes and keeps the one walk of every row, with no new key | RFC 16 | the `walk`, `scan_above/none` or `scan_above/one_share_key` case passes 100 ms in epic 3's benchmark (RFC 23 §13 item 5): fired by the dense figures of the pass as first built (#7575, before #8306 narrowed its diff) on a laptop with an Intel i5-1235U, 107.7 ms and 119.9 ms for the two `scan_above` cases, so the index is due (#5563) |
 | The cross-component rule, RFC 13 §6's example (§4.3's `ponytail:`) | its second setting, `migration.freeze_timeout`, does not exist | unowned | that setting is declared |
 | A per-role passphrase variable for key files (§4.3's `ponytail:`) | `keyprovider` reads one variable | unowned | two roles need distinct passphrases |
 | The replacement of `kmip_fake_test.go`'s canned KMIP server, a fake that passes a conformance suite; the canned server itself moves with `keyprovider` (D5, E1's D3) | the move changes no line of it, so the "no canned stub" rule does not fire on it | RFC 5 plan, epic 7 | the fake's first change, or its first new caller: RFC 5 epic 7 moves the helpers it tests to `internal/kmip` and changes it |
