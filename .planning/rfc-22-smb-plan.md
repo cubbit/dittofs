@@ -1143,7 +1143,8 @@ bounds by cause; Appendix D's `RqLs`; Appendix G's `OPLOCK_BREAK`; RFC 20 §3.3'
 - T9.2 Caching requests on `CREATE`: lease key, parent, epoch and version, oplock levels as grant
   kinds, with `SMBCaps`' `GrantBelongsToOpen` on every `CREATE` so an oplock is its open's own
   (RFC 22 §6.2); none for a guest or null session, or one with a record of its own
-  (RFC 22 §4.4); the join test through `OpenRequest.Conn` (plan gap
+  (RFC 22 §4.4); the join test through `OpenRequest.Conn`, the field added to `pkg/vfs`
+  and passed to open state (plan gap
   18); the service grants none on a directory (RFC 22 §6.2; plan gap 23, T2.5) and refuses the
   other-file key with
   `ErrInvalid` (RFC 14 §2.4); the adapter encodes `OpenResult.Grant` in the response's lease
@@ -1537,9 +1538,9 @@ settled keeps its number, with what settled it.
     those tests that fails is a `known.yaml` entry naming this gap (T16.3). Epics 3, 4, 5 and 16.
 18. **`OpenRequest.Conn`** (RFC 14 §2.4, §11.3; RFC 17 §3.0; RFC 22 §4.4, §16.4). RFC 14's
     `OpenRequest.Conn`, the principals of the other sessions on the `CREATE`'s connection, lets a
-    second user of one machine join its lease, and `pkg/openstate` has it; RFC 17 §3.0's
-    `OpenRequest` and `pkg/vfs`'s do not, so T9.2's join test has no field to fill. Proposed for
-    the RFC pull request: RFC 17 §3.0 adds it to `OpenRequest`. Epic 9.
+    second user of one machine join its lease, and `pkg/openstate` has it. RFC 17 §3.0's
+    `OpenRequest` now carries it; `pkg/vfs`'s has no field for it yet, which T9.2 adds and the
+    service passes to open state. Epic 9.
 19. **Guest and access-based enumeration share flags** (RFC 22 §4.1, §5.1; RFC 17 §3.0's
     `ShareInfo`; RFC 16's `ExportPolicy.SMB`). RFC 22 §5.1 has a share's policy enable guest
     access and access-based enumeration, but `SMBShareFlags` holds only `Encrypt`, `Hidden` and

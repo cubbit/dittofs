@@ -2062,7 +2062,9 @@ cache, and acknowledges (`AckRecall`). The conflicting request **MUST NOT** hold
 a worker while it waits: it is answered with `ErrDelay`, carrying its cause,
 `DelayRecall` ([§11](#11.%20Interface)), which each adapter spells as a
 retry-later or a pending reply ([RFC 21 §11.4](rfc-21-nfs.md#11.4%20Open%20state), [RFC 22 §16.4](rfc-22-smb.md#16.4%20Open%20state)), and proceeds once the acknowledgement
-arrives or the recall ends at its deadline.
+arrives or the recall ends at its deadline. An SMB break of read caching alone
+asks no acknowledgement: the grant ends at none as the break is sent, and no
+request waits on it ([RFC 22 §6.3](rfc-22-smb.md#6.3%20Breaks)).
 
 **What conflicts with a grant.** A grant is broken by another client's request
 as this table says; the rows for locks, setuid and handle caching are §7's,
