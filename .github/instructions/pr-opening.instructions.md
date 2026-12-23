@@ -238,4 +238,6 @@ person's blocking tag in it holds the PR until they approve after it; a maintain
 settles the thread, not that tag, while a bot's tag goes with its thread, as above. When the
 reviewer cannot approve, a writer dismisses that review, with its reason. GitHub dismisses only a
 review that approved or requested changes, so for a tag in a comment review a maintainer checks
-the fix and arms by hand, as above, with the reason in a comment.
+the fix, reads every review body and thread, and arms by hand as above, with
+`gh pr merge <PR> --auto --match-head-commit <head>` on the `head` that
+`scripts/arm-pr.sh --check <PR>` printed, never a bare `--auto`, with the reason in a comment.

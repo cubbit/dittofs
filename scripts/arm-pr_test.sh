@@ -163,8 +163,9 @@ notblocking "a deleted account's body blocks nothing" '["ghost","User","COMMENTE
 check "an account answered as null is held the same way" '{"approved":true,"open":0,"blocked":["(a deleted account)"]}' \
 	"[$APPROVED]" "[[true,null,null,$TAGGED,\"author\"]]"
 
-# An answer that yields no verdict exits 2 and prints nothing.
-for input in "" "not json" '{"data":null}'; do
+# An answer that yields no verdict exits 2 and prints nothing, an empty one too,
+# which jq 1.6 reads with exit 0.
+for input in "" " " "not json" '{"data":null}'; do
 	out=$(printf '%s' "$input" | "$SCRIPT" --verdict 2>/dev/null)
 	status=$?
 	if [ "$status" -ne 2 ] || [ -n "$out" ]; then
