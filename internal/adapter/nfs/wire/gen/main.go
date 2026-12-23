@@ -8,7 +8,8 @@
 //	//go:generate go run <dir>/nfs/wire/gen -o codec_gen.go read.go write.go
 //
 // With -types, it also writes a test file listing those structs, which the
-// package's fuzz target round-trips.
+// package's fuzz target round-trips, and a test that checks each one's IsZero,
+// MaxWire and nil encoding (adaptertest/codectest).
 //
 // A field's Go type states its fixed form: uint32, uint64, int64, bool, or a
 // type named over one (an enum); [N]byte, a fixed-length opaque; [N] of one of

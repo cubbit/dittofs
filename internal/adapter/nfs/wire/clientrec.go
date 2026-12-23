@@ -1,6 +1,6 @@
 package wire
 
-//go:generate go run ./gen -o clientrec_gen.go clientrec.go
+//go:generate go run ./gen -o clientrec_gen.go -types clientrec_types_gen_test.go clientrec.go
 
 import (
 	"bytes"
