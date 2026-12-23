@@ -297,8 +297,9 @@ Rules:
 The DittoFS side is built from the checkout under test, as the user, by `dt` into `{bin}`
 ([RFC 29 §3](../../docs/internals/rfcs/rfc-29-test-harness.md#Getting%20%60dt%60): root never runs `go build`).
 While the node serves no SMB, the SMB side is reported not run; the nightly NFS DittoFS
-cell runs on generator 6, whose v4 epochs draw NFS 4.0/4.1 on a v3 base, and generator 10
-also draws v4.2 and the widened domains; a DittoFS v4 mount failure is graded not run.
+cell runs on generator 6, whose v4 epochs draw NFS 4.0/4.1 on a v3 base; generator 10, not
+yet in the nightly, also draws v4.2 and widens the NFS value domains and operations. A
+DittoFS v4 mount failure is graded not run.
 
 So that the fixture and the comparer can be tested before that, `--dut ref` runs the
 reference server against a second, independent reference server: the same image, its own
@@ -385,7 +386,7 @@ reference and RFC 22 both refuse it. Not drawable:
 - `sec`, `cifsacl`, `serverino`, `nosharesock`, `soft`: fixed by the fixture, the profile, or
   the inode and hung-server rules (§9.4, §9.5). NFS `sec` waits for Kerberos (v1.1). NFS
   `vers` is drawn from generator 6 with 3 as the default and 4.0/4.1 as deviations, from
-  generator 9 also 4.2, and generator 10 widens the NFS domains; the matrix value is the
+  generator 9 also 4.2, and generator 10 widens the NFS value domains and adds operations; the matrix value is the
   base version, and a generator 6+ run requires
   `--vers 3` (an older generator still runs on `--vers 4.x`).
 - NFS `proto=udp`: DittoFS serves NFS and MOUNT over TCP only (RFC 21 §2.2), the reference
@@ -576,7 +577,7 @@ client mount options (§3.4). The options come from their own PCG stream, seeded
 `(N / MountEpoch, mountSalt)`, so drawing them never moves a step and every round in one
 epoch mounts with the same set. `MountEpoch` is part of version 2 and is frozen with it:
 changing it moves every pinned hash from version 2 onward, so a different value needs a new
-generator version whose draw path uses its own epoch. Generators 2 through 9 keep 10: a
+generator version whose draw path uses its own epoch. Generators 2 through 10 keep 10: a
 clean 300-round generator-5 `--dut ref` measurement on ditto (job 1298, 2026-12-21) found
 a remount hook of 31 ms (SMB ntlm), 120 ms (SMB krb5) and 56 ms (NFSv3), so an epoch of 10
 adds only a small fraction of the round cost (§12.3).
@@ -1693,7 +1694,7 @@ the krb5 backup/restore, which adds negligible work to its remount hook):
 Each row has n=272-273 same-set rounds and n=27 first-after-change/remount samples.
 
 The remount term is small enough that `MountEpoch = 10` remains the choice for generators
-2 through 9; no new generator is needed. The ditto NFSv3 same-set p90 of 12.1 s is much
+2 through 10; no new generator is needed. The ditto NFSv3 same-set p90 of 12.1 s is much
 larger than its median; separately, a hosted generator 6 reference-cell sample (2026-12-22,
 commit `0cce94736`, run 51094681934) showed the hosted block fits: 800 rounds passed in a
 10m0s cell (~9m12s block; same-set median 0.416 s, p90 1.455 s a round) with 616/110/74
