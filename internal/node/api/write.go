@@ -591,6 +591,8 @@ func conditionOf(r *http.Request, key string, p precondition) (condition, error)
 		return condition{}, nil
 	case p.create && none == "*":
 		return condition{create: true}, nil
+	case match == "" && p.optional:
+		return condition{}, nil
 	case match == "" && p.create:
 		return condition{}, &refusal{code: apiv1.CodePreconditionRequired, detail: "a " + m + " carries If-Match, or a PUT creating its record If-None-Match: *"}
 	case match == "":

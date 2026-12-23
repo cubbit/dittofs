@@ -260,6 +260,8 @@ func docOperation(rt *route, id string, sc *schemas) (map[string]any, error) {
 			add("header", "If-None-Match", false, map[string]any{"const": "*"}, "A PUT creating its record.")
 		case p.match:
 			add("header", "If-Match", true, str, "The ETag the write expects.")
+		case p.optional:
+			add("header", "If-Match", false, str, "The ETag the write expects, when the caller holds one.")
 		}
 	}
 	if params != nil {
@@ -351,7 +353,7 @@ func problemStatuses(rt *route) []int {
 			st = append(st, http.StatusUnprocessableEntity)
 		}
 		p := rt.precondition()
-		if p.key || p.compares() {
+		if p.key || p.match || p.create {
 			st = append(st, http.StatusPreconditionRequired)
 		}
 		if p.compares() {

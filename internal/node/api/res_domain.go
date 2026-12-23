@@ -102,10 +102,21 @@ func installationID(ctx context.Context, d Deps) ([16]byte, error) {
 // check; the write starts it, on the installation, once check admits it in
 // the same transaction. Its audit records name the installation by its ID.
 func action[B any](prep func(context.Context, request[B]) (opStart, error)) adapter {
+	return taggedAction(nil, prep)
+}
+
+// taggedAction is action whose If-Match, on a row marked mayMatch, is
+// compared with the tag tag reads tracked in the write's transaction, nil
+// reading none.
+func taggedAction[B any](tag func(entity.ControlPlaneTx) (uint64, error), prep func(context.Context, request[B]) (opStart, error)) adapter {
 	w := writing[B]{kind: entity.ResourceInstallation, self: installationID,
-		read: func(entity.ControlPlaneTx, [16]byte, string) (B, uint64, bool, error) {
+		read: func(tx entity.ControlPlaneTx, _ [16]byte, _ string) (B, uint64, bool, error) {
 			var b B
-			return b, 0, false, nil
+			if tag == nil {
+				return b, 0, false, nil
+			}
+			n, err := tag(tx)
+			return b, n, err == nil, err
 		}}
 	return write(w, prep, func(_ context.Context, rq request[B], st opStart, tx entity.ControlPlaneTx) (none, [16]byte, error) {
 		in, err := tx.Installation()

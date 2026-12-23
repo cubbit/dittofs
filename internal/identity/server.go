@@ -93,14 +93,17 @@ type Store interface {
 // ControlPlane is the control-plane store's calls the rotation, the leave and
 // the NT hashes' deletion make: the machine password's sealed version, the
 // writes that refuse a running join, record a sealed version, record the last
-// rotation and the leave, the deletion's batches, and the shares with their
-// export policies a leave's result names.
+// rotation and the leave, the deletion's batches, the shares with their
+// export policies a leave's result names, and the user and group records a
+// remap walks.
 type ControlPlane interface {
 	Write(ctx context.Context, meta entity.WriteMeta, fn func(entity.ControlPlaneTx) error) error
 	Secret(ctx context.Context, id entity.SecretRef, version uint64) (entity.Secret, error)
 	DropNTHashes(ctx context.Context, after entity.SecretRef, n int) (next entity.SecretRef, dropped int, done bool, err error)
 	Shares(ctx context.Context) iter.Seq2[entity.Share, error]
 	ExportPolicy(ctx context.Context, share entity.ShareID) (entity.ExportPolicy, error)
+	UserRecords(ctx context.Context, after entity.PrincipalID) iter.Seq2[entity.User, error]
+	GroupRecords(ctx context.Context, after entity.PrincipalID) iter.Seq2[entity.Group, error]
 }
 
 var _ ControlPlane = metadata.ControlPlane{}
@@ -245,6 +248,7 @@ type Server struct {
 	beforeMachineLink func()                 // a test's pause just before a machine's link is written; nil in production
 	beforeRename      func()                 // a test's pause between a refresh's plan and its Rename; nil in production
 	beforeCreate      func(entity.MintBatch) // a test's pause between a mint's plan and its Create; nil in production
+	beforeRemapWrite  func(entity.Principal) // a test's pause in a remap's rewrite transaction, after it reads the number's holder; nil in production
 
 	sidReads  sync.WaitGroup // the domain SID reads Apply started, which Stop waits for
 	sidRead   func()         // a test's view of each domain SID read's end; nil in production

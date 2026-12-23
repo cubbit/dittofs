@@ -4,9 +4,14 @@
 package installation
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/url"
+	"strconv"
 
 	"github.com/cubbit/dittofs/cmd/dfsctl/cmdutil"
+	"github.com/cubbit/dittofs/pkg/node/apiv1"
+	"github.com/cubbit/dittofs/pkg/node/apiv1/client"
 	"github.com/spf13/cobra"
 )
 
@@ -38,6 +43,120 @@ ID, or, with --wait, follows it to its end.`,
 		},
 	}
 	cmdutil.AddWait(rotate)
-	cmd.AddCommand(rotate)
+	cmd.AddCommand(rotate, remapIDs(env))
 	return cmd
+}
+
+// remapIDs is the remap-ids command: a dry run with --check, which it
+// follows to its end and prints the report of, or a run, sent with the
+// ETag --etag names in If-Match.
+func remapIDs(env cmdutil.Env) *cobra.Command {
+	var check bool
+	var after, etag string
+	c := &cobra.Command{
+		Use:   "remap-ids",
+		Short: "Rewrite each principal's uid and gid to the number the ID source gives",
+		Long: `Rewrite each directory principal's uid and gid, and each group with no name,
+to the number identity.id_source gives it now, after a change of the source.
+The principal keeps its ID and its files.
+
+With --check the command runs a dry run, waits for its end and prints its
+report: the rewrites a run would make, the numbers another principal holds,
+pairs that hold each other's number, entries gone from the directory, and
+local numbers inside the sssd span that no SID names. It also prints the
+ETag of the identity.id_source it judged. A report past 64 KiB is cut; it
+names the last principal it lists, and --after with that name lists on.
+
+Without --check the command starts the run. Pass the dry run's ETag with
+--etag: the run is refused if identity.id_source changed since. The command
+prints the operation's ID, or, with --wait, follows it to its end.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if after != "" && !check {
+				return fmt.Errorf("%s: --after lists on from a cut dry run; it needs --check", cmd.CommandPath())
+			}
+			cl, _, err := cmdutil.NewClient(env)
+			if err != nil {
+				return err
+			}
+			q := url.Values{}
+			var opts []client.CallOption
+			if check {
+				q.Set("check", "true")
+				if after != "" {
+					q.Set("after", after)
+				}
+			}
+			if etag != "" {
+				if _, err := strconv.Unquote(etag); err != nil {
+					etag = strconv.Quote(etag) // the bare form the table prints
+				}
+				opts = append(opts, client.WithIfMatch(etag))
+			}
+			opts = append(opts, client.WithQuery(q))
+			op, err := cl.InstallationAction(cmd.Context(), "remap-ids", nil, opts...)
+			if err != nil {
+				return fmt.Errorf("%s: %w", cmd.CommandPath(), err)
+			}
+			if !check {
+				return cmdutil.Follow(cmd, cl, op)
+			}
+			ended, err := cl.Wait(cmd.Context(), *op)
+			if err != nil {
+				return fmt.Errorf("%s: waiting for operation %s: %w", cmd.CommandPath(), op.ID, err)
+			}
+			if ended.State != apiv1.OpSucceeded {
+				return cmdutil.PrintOutput(cmd, ended, false, "", cmdutil.Operations{ended})
+			}
+			var r apiv1.RemapIDsReport
+			if err := json.Unmarshal(ended.Result, &r); err != nil {
+				return fmt.Errorf("%s: the dry run's report: %w", cmd.CommandPath(), err)
+			}
+			if err := cmdutil.PrintOutput(cmd, r, false, "", reportTable(r)); err != nil {
+				return err
+			}
+			if f, _ := cmd.Flags().GetString("output"); f == "" || f == "table" {
+				w := cmd.OutOrStdout()
+				_, _ = fmt.Fprintf(w, "\n%d rewritten, %d held, %d swaps, %d skipped, %d naming no one\n",
+					r.Counts.Rewritten, r.Counts.Held, r.Counts.Swaps, r.Counts.Skipped, r.Counts.NamesNoOne)
+				etag, _ := strconv.Unquote(r.ETag)
+				_, _ = fmt.Fprintf(w, "ETag: %s (run with --etag %s)\n", r.ETag, etag)
+				if r.Last != "" {
+					_, _ = fmt.Fprintf(w, "The report is cut after %s: run with --check --after %s for the rest.\n", r.Last, r.Last)
+				}
+			}
+			return nil
+		},
+	}
+	c.Flags().BoolVar(&check, "check", false, "Run a dry run, wait for it and print its report")
+	c.Flags().StringVar(&after, "after", "", "With --check, list after the principal a cut report names last (kind:id)")
+	c.Flags().StringVar(&etag, "etag", "", "The ETag a dry run printed; a run is refused if identity.id_source changed since")
+	cmdutil.AddWait(c)
+	return c
+}
+
+// reportTable is r's entries as a table, one row each.
+func reportTable(r apiv1.RemapIDsReport) cmdutil.Table {
+	t := cmdutil.Table{{"ENTRY", "PRINCIPAL", "KIND", "SCHEME", "FROM", "TO", "NOTE"}}
+	n := func(v uint32) string { return strconv.FormatUint(uint64(v), 10) }
+	for _, w := range r.Rewrites {
+		t = append(t, []string{"rewrite", w.Principal, w.Kind, w.Scheme, n(w.Old), n(w.New), ""})
+	}
+	for _, h := range r.Held {
+		note := "held by " + h.Holder
+		if h.Holder == "" {
+			note = "reserved"
+		}
+		t = append(t, []string{"held", h.Principal, h.Kind, h.Scheme, "", n(h.Want), note})
+	}
+	for _, s := range r.Swaps {
+		t = append(t, []string{"swap", s.A, "", s.Scheme, n(s.ANumber), n(s.BNumber), "with " + s.B})
+	}
+	for _, s := range r.Skipped {
+		t = append(t, []string{"skipped", s.Principal, s.Kind, "", n(s.Number), "", "entry gone"})
+	}
+	for _, x := range r.NamesNoOne {
+		t = append(t, []string{"names-no-one", x.Principal, x.Kind, x.Scheme, n(x.Number), "", "no SID maps to it"})
+	}
+	return t
 }

@@ -2,6 +2,7 @@ package clisuite
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -77,6 +78,39 @@ func installationRows() []row {
 			}
 			if !found {
 				t.Errorf("audit list --actor %s: got %d records, want one of group %s's create", s.User, len(got), mine.ID)
+			}
+		}},
+		{name: "installation remap-ids --check prints the report and its ETag, and a run given that ETag ends succeeded", harnessOnly: true, run: func(t *testing.T, run Runner, s Server, _ *client.Client) {
+			awaited := func(args ...string) string {
+				t.Helper()
+				out, errOut, status := s.awaitRun(t, run, args...)
+				if status != 0 {
+					t.Fatalf("dfsctl %s: status %d, stderr %q, want 0", strings.Join(args, " "), status, errOut)
+				}
+				return out
+			}
+			var r apiv1.RemapIDsReport
+			decodeJSON(t, awaited("installation", "remap-ids", "--check", "-o", "json"), &r)
+			etag, err := strconv.Unquote(r.ETag)
+			if err != nil {
+				t.Fatalf("installation remap-ids --check -o json: ETag %q, want a quoted ETag: %v", r.ETag, err)
+			}
+			if out := awaited("installation", "remap-ids", "--check"); !strings.Contains(out, "--etag "+etag) {
+				t.Errorf("installation remap-ids --check: printed %q, want the run's --etag %s", out, etag)
+			}
+			stale := strconv.FormatUint(mustUint(t, etag)+1, 10)
+			if _, errOut, status := run(t.Context(), "installation", "remap-ids", "--etag", stale); status == 0 || !strings.Contains(errOut, "412 ") {
+				t.Errorf("installation remap-ids --etag %s: status %d, stderr %q, want non-zero and the server's 412", stale, status, errOut)
+			}
+			var op apiv1.Operation
+			decodeJSON(t, awaited("installation", "remap-ids", "--etag", etag, "--wait", "-o", "json"), &op)
+			if op.Kind != apiv1.OpRemapIDs || op.State != apiv1.OpSucceeded {
+				t.Errorf("installation remap-ids --etag %s --wait: printed %+v, want a %s operation succeeded", etag, op, apiv1.OpRemapIDs)
+			}
+		}},
+		{name: "installation remap-ids --after without --check is refused before the server", run: func(t *testing.T, run Runner, _ Server, _ *client.Client) {
+			if _, errOut, status := run(t.Context(), "installation", "remap-ids", "--after", "user:00000000-0000-0000-0000-000000000001"); status == 0 || strings.Contains(errOut, "400 ") || !strings.Contains(errOut, "it needs --check") {
+				t.Errorf("installation remap-ids --after without --check: status %d, stderr %q, want non-zero naming --check", status, errOut)
 			}
 		}},
 		{name: "domain actions end failed with no directory wired", harnessOnly: true, run: func(t *testing.T, run Runner, s Server, _ *client.Client) {
@@ -221,4 +255,14 @@ func (s Server) waited(t *testing.T, run Runner, args ...string) (string, int) {
 	}()
 	a := Await(t, s, "dfsctl "+strings.Join(args, " ")+" --wait", done)
 	return a.errOut, a.status
+}
+
+// mustUint is s, a decimal number.
+func mustUint(t *testing.T, s string) uint64 {
+	t.Helper()
+	n, err := strconv.ParseUint(s, 10, 64)
+	if err != nil {
+		t.Fatalf("%q is no number: %v", s, err)
+	}
+	return n
 }

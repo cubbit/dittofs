@@ -286,6 +286,9 @@ func problemOf(err error) (apiv1.Problem, bool) {
 		p.Field, p.Detail = f.field, f.detail
 	case errors.As(err, &comp):
 		p.Field, p.Rule, p.Detail = comp.field, comp.rule, comp.detail
+		if errors.As(err, &running) {
+			p.Names = []string{idString(running.ID)}
+		}
 	case a.code == "no_protocol_key":
 		p.Detail = auth.ErrNoProtocolKey.Error()
 	case a.code == "no_role_key":

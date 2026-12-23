@@ -116,8 +116,9 @@ func DirectoryOf(snap *settings.Snapshot, node entity.NodeID) (*directory.Record
 // end, and every later create drawing one would fail. It is refused too when
 // it would leave a directory principal's uid or gid inside the current range
 // and outside the new one (checkOrphans). A write of id_range or id_source
-// runs the id_source rules that read another key (checkIDSource). A write of
-// netbios_name is refused when it equals the directory record's NetBIOS
+// runs the id_source rules that read another key (checkIDSource), and one of
+// id_source is refused 409 while an installation.remap-ids that is not a dry
+// run runs (remapRunning). A write of netbios_name is refused when it equals the directory record's NetBIOS
 // domain, read tracked. A write of any other key passes unread, so a range
 // already used up never refuses one.
 //
@@ -139,6 +140,9 @@ func checkSettings(tx entity.ControlPlaneTx, w settings.Write, s Settings) error
 		}
 		return checkNetBIOS(w, s.NetBIOSName, KeyNetBIOSDomain, domain)
 	case identity.IDSourceSetting:
+		if err := remapRunning(tx); err != nil {
+			return err
+		}
 		return checkIDSource(tx, w, s)
 	case entity.IDRangeSetting:
 	default:
@@ -334,7 +338,8 @@ const (
 )
 
 // checkDirectory is the directory section's write check: a write of any key
-// of the record reads identity.id_source tracked and, under sssd, refuses a
+// of the record is refused 409 while an installation.remap-ids that is not a
+// dry run runs (remapRunning), and reads identity.id_source tracked and, under sssd, refuses a
 // record of schema rfc2307, whose directory has no domain SID to map; a write
 // of the record's NetBIOS domain reads identity.netbios_name in the write's
 // transaction, tracked, and refuses a domain equal to it.
@@ -347,6 +352,9 @@ const (
 // check would give. Refuse a record left with no
 // address here if a section with no rows ever passes that check.
 func checkDirectory(tx entity.ControlPlaneTx, w settings.Write, r directory.Record) error {
+	if err := remapRunning(tx); err != nil {
+		return err
+	}
 	src, err := identity.StoredIDSource(tx)
 	if err != nil {
 		return err
