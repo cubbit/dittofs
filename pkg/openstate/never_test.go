@@ -58,10 +58,11 @@ func TestAGuestSessionsEndClosesItsOpensAndDropsItsRecord(t *testing.T) {
 }
 
 // A live guest's record is joined by no other session, of a guest or of a
-// machine, and a guest joins no machine's.
+// machine, and a guest joins no machine's; once no live node lists it, a
+// Connect under its own name finds it again.
 func TestNoSessionJoinsAGuestsRecord(t *testing.T) {
 	f := newFixture(t)
-	f.guestSession(t, "guest")
+	mine, _ := f.guestSession(t, "guest")
 	f.caller(t, smb("machine"))
 	for _, tc := range []struct {
 		what string
@@ -78,6 +79,9 @@ func TestNoSessionJoinsAGuestsRecord(t *testing.T) {
 	g := f.restart(t) // no live node lists the guest's record now
 	if id, _, err := g.Connect(ctx, smb("guest"), nil); !errors.Is(err, ErrClientInUse) {
 		t.Errorf("a machine under a guest's name after a restart: client %d, %v; want ErrClientInUse", id, err)
+	}
+	if id, _, err := g.Connect(ctx, guest("guest"), nil); err != nil || id != mine.Client {
+		t.Errorf("a guest under its name with no live node listing it: client %d, %v; want its record, client %d", id, err, mine.Client)
 	}
 }
 
