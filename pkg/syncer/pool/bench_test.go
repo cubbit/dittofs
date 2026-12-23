@@ -284,6 +284,9 @@ const (
 	b3OutstandingDen = 8
 )
 
+// Flow B's P/b3OutstandingDen outstanding uploads below one fails to compile.
+var _ = [benchPool/b3OutstandingDen - 1]struct{}{}
+
 // waitPercentile is the percentile of B's waits read against a round, and
 // percent the unit it is a share of.
 const (
@@ -318,9 +321,6 @@ const fillBackstop = 10 * time.Second
 // block on the slow store.
 func BenchmarkB3(b *testing.B) {
 	prof.Watch(b, prof.Options{})
-	if benchPool/b3OutstandingDen < 1 {
-		b.Fatalf("upload pool %d: flow B's P/%d outstanding uploads is below 1", benchPool, b3OutstandingDen)
-	}
 	// Printed by the parent, once, so each line sits above every count of
 	// the results it labels.
 	fmt.Printf("block: %d\nchunk: %d\nupload-workers: %d\ncap: %d\nlink-per-call: %v\nlink-per-byte: %v\n",
@@ -452,17 +452,12 @@ func benchFairness(b *testing.B) {
 	if aErr != nil {
 		b.Fatalf("flow A: %v", aErr)
 	}
-	// A filled the pool before the timer, so a hook that saw A's workers saw
-	// it at its cap; one that saw fewer could not count a dispatch past it.
-	if r.aPeak < r.cap {
-		b.Fatalf("the held hook saw flow A hold at most %d workers, want at least its cap of %d", r.aPeak, r.cap)
+	// B's first uploads queue behind a pool A fills, so the hook saw a worker
+	// dispatched while B waited beside A at its cap: a chance for A to pass it.
+	if r.chances == 0 {
+		b.Fatalf("the held hook saw no dispatch while flow A held its cap of %d beside a flow B upload queued and not parked, want at least one", r.cap)
 	}
-	// B's first uploads queue behind a pool A fills, so a hook that saw B's
-	// queue saw it beside A at its cap.
-	if r.beside == 0 {
-		b.Fatalf("the held hook never saw flow B queued while flow A held its cap of %d, want at least once", r.cap)
-	}
-	if n := r.overCap.Load(); n != 0 {
+	if n := r.overCap; n != 0 {
 		b.Fatalf("flow A dispatched past its cap of %d %d times while flow B had an upload queued and not parked in debt, want 0", r.cap, n)
 	}
 	if len(waits) == 0 {
@@ -479,8 +474,8 @@ func benchFairness(b *testing.B) {
 	p99 := waits[(len(waits)*waitPercentile+percent-1)/percent-1]
 	b.ReportMetric(float64(p99)/float64(round), "wait-p99/round")
 	b.ReportMetric(float64(round), "round-ns")
-	b.ReportMetric(float64(r.overCap.Load())/float64(b.N), "a-over-cap")
-	b.ReportMetric(float64(r.raw.Load())/float64(b.N), "a-over-cap-raw")
+	b.ReportMetric(float64(r.overCap)/float64(b.N), "a-over-cap")
+	b.ReportMetric(float64(r.raw)/float64(b.N), "a-over-cap-raw")
 	b.ReportMetric(float64(retried)/float64(b.N), "b-retried")
 	b.ReportMetric(float64(peak), "peak-heap-B")
 	b.ReportMetric(float64(int64(benchPool)*(e.cfg.Max+e.cfg.MaxDecodeLen+e.cfg.HeaderCap)), "bound-B")
@@ -499,6 +494,10 @@ func benchFairness(b *testing.B) {
 // cap (RFC 3 §2.9), so overCap leaves such dispatches out and is 0 on a
 // correct syncer; raw keeps them, and reads above 0 as often as B parks,
 // which follows the real time B's puts hold their workers.
+// A B that the dispatching Next itself parks counts as parked: the scheduler
+// parks it before it gates A, so the cap no longer holds A back for it.
+// chances guards the count: it fails a run that never dispatched a worker
+// while A held its cap beside a B upload not parked, where 0 proves nothing.
 //
 // ponytail: overCap counts a dispatch beside a B whose head waits out a
 // throttled try's backoff, which RFC 3 §2.9 exempts from the cap as it does a
@@ -510,28 +509,30 @@ type fairness struct {
 	a, b syncer.FlowID
 	cap  int
 
-	aHeld, aPeak int // A's workers and the most it held, under the half's lock
-	beside       int // held events seeing A at its cap with B queued, under the lock
-	overCap, raw atomic.Int64
+	// Under the half's lock: A's workers; dispatches of either flow while A
+	// held its cap beside a B upload queued and not parked, the moments a
+	// broken cap shows; and A's dispatches past its cap beside a B upload
+	// queued, not parked (overCap) and parked or not (raw).
+	aHeld, chances, overCap, raw int
 }
 
 // held is the half's held hook: a worker A takes while it already holds its
 // cap and B has an upload queued is a dispatch over A's cap, one the cap
 // forbids on B3's store unless B is parked in debt.
 func (r *fairness) held(h pool.Held) {
-	if h.Flow != r.a {
-		return
-	}
 	q := h.Queued[r.b]
-	if r.aHeld >= r.cap && q.N[pool.Background] > 0 {
-		r.beside++
-		if h.Delta > 0 {
-			r.raw.Add(1)
-			if !q.Parked[pool.Background] {
-				r.overCap.Add(1)
+	if h.Delta > 0 && r.aHeld >= r.cap && q.N[pool.Background] > 0 {
+		if h.Flow == r.a {
+			r.raw++
+		}
+		if !q.Parked[pool.Background] {
+			r.chances++
+			if h.Flow == r.a {
+				r.overCap++
 			}
 		}
 	}
-	r.aHeld += h.Delta
-	r.aPeak = max(r.aPeak, r.aHeld)
+	if h.Flow == r.a {
+		r.aHeld += h.Delta
+	}
 }

@@ -101,7 +101,7 @@ func benchDispatch(b *testing.B, n int, debt bool) {
 			seen[e.Flow] = true
 		}
 		if !s.cls[Background].ring.empty() {
-			b.Fatalf("a flow is on the ring after the pass putting %d flows in debt, want every flow parked", n)
+			b.Fatalf("the store is still on the class's ring after the pass putting %d flows in debt, want every flow parked", n)
 		}
 	}
 
@@ -114,5 +114,8 @@ func benchDispatch(b *testing.B, n int, debt bool) {
 	b.StopTimer()
 	if debt && last.fc.deficit >= 0 {
 		b.Fatalf("flow %d's deficit after the last of %d dispatches over %d flows in debt = %d, want below 0", last.Flow, b.N, n, last.fc.deficit)
+	}
+	if !debt && s.Parked(last.Flow, Background) {
+		b.Fatalf("flow %d parked in debt after the last of %d dispatches over %d fresh flows, want not parked", last.Flow, b.N, n)
 	}
 }

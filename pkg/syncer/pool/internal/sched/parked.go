@@ -9,6 +9,5 @@ package sched
 // never asks. Drop it if those tests read the state another way.
 func (s *Sched) Parked(f FlowKey, c Class) bool {
 	fl, ok := s.flows[f]
-
 	return ok && s.parked(&fl.fc[c])
 }
