@@ -2181,8 +2181,8 @@ peak memory, and a result is recorded with the revision it measured.
 
 Benchmarks never gate a change; they run by hand in the syncer's manual suite
 ([§8.6](#8.6%20Recording%20results)), and what gates a change instead is in [§8.4](#8.4%20What%20CI%20checks%20instead%20of%20timing).
-`syncer-bench-smoke` runs each once on every pull request without gating, so none
-rots unseen. B5 needs a real store and credentials, and runs where those are.
+`syncer-bench-smoke` runs B1 to B4 once each on every pull request without gating,
+so none rots unseen. B5 needs a real store and credentials, and runs where those are.
 
 B5 reports a fraction of the raw calls' throughput, with the pools' occupancy
 beside it: a low fraction with a pool that is not full means the limit is
@@ -2202,7 +2202,7 @@ section is the plan around it.
 | Scheduler model | S13, S17, S18 and S20 over arrivals no hand-written case thinks of | random flows, classes, block sizes, joins and arrival times on the virtual clock, checked after every dispatch against a reference: the highest class first, deficit round robin within it, who runs next, that no dispatch takes a flow or store past its cap or fair share, and that waiters stay within the bound. A failing run is shrunk and kept |
 | Memory | S2 | held-pool heap checks ([§1.4](#1.4%20It%20is%20testable%20on%20its%20own)) |
 | Structure | the dependency set of [§1.4](#1.4%20It%20is%20testable%20on%20its%20own) | an import test |
-| Benchmark | [§7.4](#7.4%20Benchmarks), B1–B5 | real time; B1, B3 and B4 on the in-memory store with a simulated link, B2 on the scheduler alone, B5 on a real store; by hand in the syncer's manual suite, and once per pull request in its smoke cell; never gating a change ([§8.4](#8.4%20What%20CI%20checks%20instead%20of%20timing)), though the smoke cell blocks after a merge; B3 fails its own run unless `a-over-cap`, a count that reads no clock, is 0 and its p99 queue wait, an order, not a speed, is within one round |
+| Benchmark | [§7.4](#7.4%20Benchmarks), B1–B5 | real time; B1, B3 and B4 on the in-memory store with a simulated link, B2 on the scheduler alone, B5 on a real store; by hand in the syncer's manual suite, and B1 to B4 once per pull request in its smoke cell; never gating a change ([§8.4](#8.4%20What%20CI%20checks%20instead%20of%20timing)), though the smoke cell blocks after a merge; B3 fails its own run unless `a-over-cap`, a count that reads no clock, is 0 and its p99 queue wait, an order, not a speed, is within one round |
 | Soak | leaks and drift | hours, nightly, in the engine's soak on the composed node ([RFC 8 §15](rfc-8-engine.md#15.%20Conformance)), against a local emulator of the remote service with outages injected on a cycle, asserting tasks, open connections, `inflight_bytes` and queue depth return to idle after each |
 
 There is no crash test here. The syncer persists nothing (S7), so a crash leaves
