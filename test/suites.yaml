@@ -520,7 +520,7 @@ suites:
     format: exit
     metrics: go-bench
     tier: manual
-    timeout: { test: 120m, cell: 245m }
+    timeout: { test: 120m, cell: 245m } # the two tests run one after the other
   # The syncer's benchmarks, B1 to B3 and B4 once it lands, once per pull request through
   # syncer-bench's script and guard, so none rots while unit stays green: go test never runs a
   # benchmark function.
@@ -543,7 +543,7 @@ suites:
     format: exit
     tier: pr
     blocking: { pr: false }
-    timeout: { test: 20m, cell: 45m }
+    timeout: { test: 20m, cell: 65m } # pool, sched and a retry of pool
   # The filesystem service's stress scenarios (test/stress) at the small scale, each over a fresh
   # composition of the service as the node composes it, on a temporary directory with Badger on
   # disk and the real journal, through a driver shaped as an NFSv3 client. Figures are logged,
