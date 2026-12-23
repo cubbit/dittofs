@@ -1039,7 +1039,11 @@ mark's fresh token before its check, and its removing transaction proceeds only
 while the mark still holds that token, removing all the namespace's keys or
 none. It deletes the installation's key records once the keys are erased; a
 retry on keys already marked destroyed finishes any erasure a crash left undone
-before deleting them and returning nil.
+before deleting them and returning nil. A later pass that makes a namespace's
+missing keys **MUST** skip a namespace carrying `NS‖ns‖drain`: after the key
+records are deleted and before the drain's last transaction the namespace
+record still exists, and new keys would put `control/keys` at a prefix the
+drain is releasing.
 
 **The drain mark carries a check token.** The check first rewrites the drain
 mark `NS‖ns‖drain` with a fresh token. Every copy transaction that adds a
@@ -1950,8 +1954,8 @@ key a body names. It gets either key's content from the store configuration's
 `keys.Provider`; the provider unwraps it with the master key that wrapped it. Every piece
 of material carries its fingerprint ([§2.5](#2.5%20Reading%20needs%20no%20configuration%2C%20only%20material)), checked after unwrapping.
 
-The key records keep every key ID the namespace has ever issued, marking one
-destroyed once it is retired ([§5.3](#5.3%20Retiring%20material%20or%20a%20transform%20needs%20a%20census)) or declared lost by the operator, so the
+The key records keep every key ID the namespace has issued until its drain
+deletes them, marking one destroyed once it is retired ([§5.3](#5.3%20Retiring%20material%20or%20a%20transform%20needs%20a%20census)) or declared lost by the operator, so the
 provider can tell a key it never had, one it cannot reach now, and one that is
 gone for good. Two providers ship: a key file, and a key service that unwraps on
 request and never releases a master key. Encryption **MUST** fail its

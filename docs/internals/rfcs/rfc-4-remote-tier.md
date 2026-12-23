@@ -691,12 +691,16 @@ type Store interface {
 	// once the walk is done (§4.11).
 	VersionsPage(ctx context.Context, after VersionMarker, n int) (noncurrent int, next VersionMarker, err error)
 
-	// PutControl and GetControl store and read one small control object by
-	// role (§4.13). They are never listed as blocks.
+	// PutControl, GetControl and DeleteControl store, read and remove one
+	// small control object by role (§4.13). They are never listed as blocks.
 	// GetControl also returns the version the service holds as current,
-	// empty on a mutable store, so an open can adopt it (§4.7).
+	// empty on a mutable store, so an open can adopt it (§4.7). Deleting an
+	// absent control object succeeds, as deleting an absent block does
+	// (§4.5); on an immutable store DeleteControl is ErrInvalid without a
+	// request.
 	PutControl(ctx context.Context, role Role, body []byte) error
 	GetControl(ctx context.Context, role Role) (body []byte, v Version, err error)
+	DeleteControl(ctx context.Context, role Role) error
 
 	// PutControlVersion is PutControl at an immutable location: it carries a
 	// compliance-mode retain-until under the cap and returns the version the
@@ -774,7 +778,8 @@ as written here. The calls a backup location's stores make — `PutVersion`, `Ge
 ([§4.14](#4.14%20A%20backup%20location%20opens%20in%20one%20of%20two%20modes), [§4.15](#4.15%20Versioned%20objects%20at%20a%20backup%20location)), land with RFC 26's copier and restore; until then a store
 refuses to open in `immutable` mode. `Settings`, `RecheckSetting`, `VersionsPage` and
 `DeleteVersions` land with GC's `Recheck` pass ([RFC 9 §7.5](rfc-9-gc.md#7.5%20Service%20settings%20are%20rechecked%20on%20their%20own%20period)), their caller for a namespace's
-store ([§4.11](#4.11%20A%20store%20checks%20its%20service%20before%20it%20opens)); a backup location's `Recheck` callers come with RFC 26's. Until then a
+store ([§4.11](#4.11%20A%20store%20checks%20its%20service%20before%20it%20opens)); `DeleteControl` lands with GC's drain
+([RFC 9 §7.6](rfc-9-gc.md#7.6%20A%20namespace%20no%20share%20names%20is%20drained)). A backup location's `Recheck` callers come with RFC 26's. Until then a
 service setting that drifts after a store opened goes unseen until the store is next opened,
 whose capability check reads it again: an expiry rule added in between deletes blocks, and a
 node that never restarts sees it only when a read returns `ErrNotFound`. Each consumer declares
@@ -1484,7 +1489,7 @@ it becomes current, so a recovery that has lost the metadata store finds keys
 rotated since the last backup; in a non-encrypting namespace it also holds the
 chunk-ID key in the clear, so that its blocks stay verifiable from the bucket
 alone ([RFC 5 Appendix B.2](rfc-5-transforms.md#B.2%20Keys)). They
-go through `PutControl` and `GetControl`, by a fixed **role**:
+go through `PutControl`, `GetControl` and `DeleteControl`, by a fixed **role**:
 
 - a role maps to one fixed location in the profile, outside the block
   namespace, so a listing never yields a control object as a block ([§4.6](#4.6%20List%20is%20a%20complete%2C%20resumable%20walk));
@@ -1500,7 +1505,11 @@ go through `PutControl` and `GetControl`, by a fixed **role**:
   control object is always one single-part put. A reply neither covers is
   `ErrTransient`: no codec hash check reads a control object, so nothing else
   would catch a corrupted one;
-- the error set is [§4.8](#4.8%20Errors%20are%20a%20closed%20set)'s: an absent control object is `ErrNotFound`;
+- a control delete removes one role's object on a mutable store; on an
+  immutable store it is `ErrInvalid` without a request, as every delete is
+  ([§4.14](#4.14%20A%20backup%20location%20opens%20in%20one%20of%20two%20modes));
+- the error set is [§4.8](#4.8%20Errors%20are%20a%20closed%20set)'s: an absent control object is `ErrNotFound` on a get, while
+  `DeleteControl` succeeds on an absent object, as block `Delete` does ([§4.5](#4.5%20Delete%20is%20batched%20and%20idempotent));
 - a control object is small, bounded by a constant of the profile, and read
   into memory, not streamed;
 - no conditional put and no locking: the claim is a check, not a lock
@@ -1584,7 +1593,7 @@ one:
   the block folders, `exports/`, `progress/`, `keys/`, the capability check's
   `check/` objects and the health object ([Appendix C.2](#C.2%20Layout%20in%20the%20bucket)) — not only under one folder's prefix, since state, export,
   key and progress versions must expire too;
-- **has no delete.** `Delete` and `DeleteVersions` are `ErrInvalid` without a
+- **has no delete.** `Delete`, `DeleteVersions` and `DeleteControl` are `ErrInvalid` without a
   request, and the credential **MUST NOT** be able to delete: the capability
   check provokes a delete of the health object naming no version — which on a
   versioned bucket only adds a delete marker, so only a missing delete right
@@ -1911,7 +1920,7 @@ in-memory store).
 | [§4.6](#4.6%20List%20is%20a%20complete%2C%20resumable%20walk) | Write 2,500 blocks; list with pages of 1,000; stop after the second page and resume, on a store opened again over the same namespace, from the cursor it returned: every block seen exactly once, in order, with size and time, and each `List` call sends one request and returns at most its `n`. With `n` 500, no page's reply exceeds the small-body cap. A cursor outside the block namespace is `ErrInvalid` with no request. | |
 | [§4.6](#4.6%20List%20is%20a%20complete%2C%20resumable%20walk) | Put a key that is not a block name under the block namespace: the listing skips it and counts it. Cancel mid-page: the call ends with the context's error. | |
 | [§4.2](#4.2%20Names%20in%2C%20locations%20kept%20inside) | After the whole suite, list the store's raw namespace: nothing but blocks, control objects and check objects, and every block key is the prefix followed directly by the name. | |
-| [§4.13](#4.13%20Control%20objects) | Put and get each role: bytes equal, a second put replaces the first, an absent role is `ErrNotFound`, and a block listing yields none of them. | |
+| [§4.13](#4.13%20Control%20objects) | Put, get and delete each role: bytes equal, a second put replaces the first, an absent get is `ErrNotFound`, deleting it (or deleting twice) succeeds, and a block listing yields none of them. | |
 | [§4.13](#4.13%20Control%20objects) | A control put through a transport that flips one byte fails with `ErrCorrupt`; where the store compares the ETag, it succeeds through one flipped put, storing the body, and fails through two. A control get through a flipped byte fails with `ErrTransient` in each mode, and so does one of an object neither a CRC32C nor an MD5 ETag covers. | T |
 | [§4.8](#4.8%20Errors%20are%20a%20closed%20set) | For every failure the fault transport can produce, the error wraps exactly one sentinel and no native service error is reachable by unwrapping it. A cancelled context comes back as `context.Canceled`. | T |
 | [§4.9](#4.9%20No%20state%20across%20calls) | One failing call makes exactly one request, but a control put the ETag finds corrupt, which makes two ([§4.13](#4.13%20Control%20objects)). | T |
@@ -1951,7 +1960,7 @@ in-memory store).
 | [§4.11](#4.11%20A%20store%20checks%20its%20service%20before%20it%20opens) | Lower a backup location's lock or suspend its versioning between two copies: the folder record's holder runs `Recheck` before the next copy, finds the drift, and the copy fails before any put; the location's put direction is unhealthy until a `Recheck` passes. A design whose only `Recheck` caller is GC copies into the drifted folder. | T |
 | [§4.8](#4.8%20Errors%20are%20a%20closed%20set) | Answer puts with each quota or storage-full reply the profile lists, and with `507`: each is `ErrDenied` of cause `quota`. Answer with `403`: `ErrDenied` of cause `access`. Answer block puts with `413` with and without an error code, and with `400 EntityTooLarge`: each is `ErrDenied` of cause `size`, never `ErrInvalid`. Answer a `PutObject` and a `PutControl` the same way: each is `ErrInvalid`. `PutObject` a body one byte over the put limit, the object bound: `ErrInvalid` with no request sent. | T |
 | [§4.4](#4.4%20Get%3A%20a%20whole%20block%20or%20one%20range%2C%20exactly) | Flip one byte of a ranged get's body: the codec reports `ErrCorrupt`, and the syncer's single re-get returns the chunk ([RFC 3 §7.1](rfc-3-syncer.md#7.1%20Group%20A%20%E2%80%94%20silent%20data%20loss)). Flip a byte of a whole-block get on a service that returns a response checksum: the get yields the body and then fails `ErrTransient` at its end, and the stored checksum it reports is the one the service stored, not one of the bytes sent. | T |
-| [§4.14](#4.14%20A%20backup%20location%20opens%20in%20one%20of%20two%20modes) | On an immutable store, `Delete` returns `ErrInvalid` for every name and the transport sees no request; `PutVersion` twice under one name returns two versions, and `GetVersion` of the first returns the first bytes; `ExtendRetention` to an earlier time is refused without a request. | T |
+| [§4.14](#4.14%20A%20backup%20location%20opens%20in%20one%20of%20two%20modes) | On an immutable store, `Delete` returns `ErrInvalid` for every name, `DeleteControl` returns `ErrInvalid`, and the transport sees no request; `PutVersion` twice under one name returns two versions, and `GetVersion` of the first returns the first bytes; `ExtendRetention` to an earlier time is refused without a request. | T |
 | [§4.14](#4.14%20A%20backup%20location%20opens%20in%20one%20of%20two%20modes) | Open a mutable store on a bucket configured for an immutable location: open fails. Open an immutable store over a bucket with no versioning: open fails. | T |
 | [§4.3](#4.3%20Put%3A%20a%20whole%20block%2C%20checksummed%2C%20stored%20on%20success) | The capability check provokes a conditional put and reports `conditional_put`; no other call of the suite sends a conditional header. | T |
 | [Appendix C.3](#C.3%20How%20the%20contract%20maps%20to%20S3) | Every request of the suite carries the pinned payload-signing value; an endpoint that is not HTTPS refuses the open. Set a bucket default encryption other than none or AES256, on a store whose check chose the ETag: open fails naming it; change the default after open: `Recheck` reports drift. | T |

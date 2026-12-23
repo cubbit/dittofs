@@ -348,13 +348,14 @@ namespace ([RFC 26 §2.4.5](rfc-26-catalog-backups.md#2.4.5%20Restore%20into%20a
 creates the namespace writes its `NS‖ns‖claim` record, unclaimed, with its
 other records if no claim record exists yet ([RFC 16 §4.2](rfc-16-metadata-store.md#4.2%20Keys%3A%20per-file%2C%20per-share%2C%20content-addressed));
 a recovery import has already recorded its claim nonces before it publishes, so
-they stay. A missing record therefore means a pre-claim v1.0 namespace
-([RFC 23 §3.3](rfc-23-control-plane.md#3.3%20Stores%20and%20namespaces)), and a failed first claim still
-leaves the record, so the namespace is not refused at start. The put is remote, so it runs after the
+they stay. A missing record therefore means a pre-claim v1.0 namespace, unless
+the namespace is recorded `released` ([RFC 23 §3.3](rfc-23-control-plane.md#3.3%20Stores%20and%20namespaces)), and a failed first claim still
+leaves the record, so the namespace is not refused at start. Except for a recovery import, the put is remote, so it runs after the
 transaction that creates the namespace, as a step of an operation that resumes
 after a crash ([RFC 23 §4.6](rfc-23-control-plane.md#4.6%20Long-running%20operations)): it puts the claim `owned` as every claim put
 does (below), and sets `claimed` in the nonce record in the transaction that
-records the nonce written. Where a claim already exists at the prefix it puts
+records the nonce written. A recovery import puts the claim `owned` before it
+publishes ([RFC 26 §2.3](rfc-26-catalog-backups.md#2.3%20Restore)). Where a claim already exists at the prefix it puts
 nothing and fails, naming the prefix — unless the claim names this installation
 with the nonce this step recorded as intended under the current instance part,
 which is its own put before a crash: it then records that nonce written and sets

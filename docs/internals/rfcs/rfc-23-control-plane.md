@@ -1000,7 +1000,7 @@ its own, the first two below:
   is left unchanged and the call succeeds — after which GC drains it — collecting
   a held namespace, forgetting any other ([RFC 9 §7.6](rfc-9-gc.md#7.6%20A%20namespace%20no%20share%20names%20is%20drained)) — and the
   namespace's status shows the drain. Its namespace-scope settings stay while it
-  drains and are removed at the drain's end. A pre-claim v1.0 namespace — one
+  drains and are removed in the drain's last transaction. A pre-claim v1.0 namespace — one
   with no `NS‖ns‖claim` record — is not upgraded: the node refuses start before
   step 3 writes the node record (§2.2), naming v1.0→v1.1 upgrades unsupported,
   rather than attaching its shares or draining it. Every v1.1 namespace has its

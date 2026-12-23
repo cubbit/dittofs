@@ -1267,6 +1267,10 @@ target invalidates nothing. The compactor reads the buckets from the highest
 down, scores the blocks it reads, and stops once the best remaining bucket
 cannot beat what it holds; its cost is O(candidates read).
 
+> ponytail: the retirement walk rescans every block each pass while only a
+> folder census or retained export holds a retiring row. Nothing in production
+> writes such a row yet; add a per-item block index when one does.
+
 > decision: the small-block fraction (a quarter) and the bucket width
 > (sixteenths) are fixed, not settings: neither changes what is safe, only which
 > blocks are merged first, and the target already sets how much is rewritten.
@@ -1954,22 +1958,26 @@ A namespace any of them still names stays as it is until the one that removes
 the last runs the check. A namespace whose `Claim` does not answer held when the
 check passes — pending, foreign or copy — is not in GC, and its remote objects
 are not this installation's to delete. The node whose transaction wrote the
-drain mark — the last share's removal or `DeleteNamespace` — calls GC's `Forget`
+drain mark calls GC's `Forget`
 for a namespace this installation does not hold, and on restart any node that
 finds the mark on such a namespace calls it too: in batched transactions it deletes the namespace's
 block records and its `NS‖ns` records except `NS‖ns‖info`, its `NSR` key, its
-`NS‖ns‖claim` record, its key records and the drain mark, keeping those for the
-rest of the drain, issuing no remote delete; then runs step 2's key check
+`NS‖ns‖claim` record, its key records and the drain mark, keeping those and the
+namespace's scope settings for the rest of the drain, issuing no remote delete; then runs step 2's key check
 below through `Keys.RemoveAll`, which destroys the keys and deletes the
 installation's key records only when it passes; then, in one transaction,
-deletes `NS‖ns‖info`, its `NSR` key, its `NS‖ns‖claim` record and the drain
-mark. The node retries a failed `Forget` with backoff while the mark remains,
-not only at the next restart. An unread namespace waits: the node retries its
+deletes `NS‖ns‖info`, its `NSR` key, its `NS‖ns‖claim` record, the drain
+mark and the namespace's scope settings. The node retries a failed `Forget`
+with backoff while the mark remains, not only at the next restart. An unread namespace waits: the node retries its
 `Claim` as for any unread namespace ([RFC 23 §2.2](rfc-23-control-plane.md#2.2%20Start%20and%20stop) step 5), draining ones
 included. Every v1.1 namespace has its `NS‖ns‖claim` record, written unclaimed
 in its creation transaction if absent, and keeps it until its records' final
 deletion below, so a draining v1.1 namespace is never refused at start as a
 pre-claim v1.0 one ([RFC 23 §3.3](rfc-23-control-plane.md#3.3%20Stores%20and%20namespaces)).
+
+> ponytail: a failed `Forget` retries with uncapped backoff and no health
+> condition reports a stuck drain. Cap it and add a condition when a stuck
+> drain is seen in practice.
 
 > decision: a drain of a namespace this installation does not hold forgets it
 > rather than collecting it. A pending namespace put nothing but, at most, its
@@ -2028,9 +2036,10 @@ Then, for a held namespace:
    live writer, so this is the one abandonment [§5.4](#5.4%20Age%20is%20not%20the%20guard)'s rule allows besides
    supersession ([RFC 6 §7.6](rfc-6-block-metadata.md#7.6%20Put%20intents)), and the abandonment's
    deleter still holds the claim, which step 3 deletes only after.
-3. The other control objects are deleted, then the remote claim, then every
-   `NS‖ns` record except `NS‖ns‖info`, its `NSR` key, its `NS‖ns‖claim` record
-   and the drain mark; the last transaction deletes those together.
+3. The other control objects are deleted through `DeleteControl`, then the
+   remote claim, then every `NS‖ns` record except `NS‖ns‖info`, its `NSR` key,
+   its `NS‖ns‖claim` record and the drain mark; the last transaction deletes
+   those together with the namespace's scope settings.
 
 A drain that stops resumes from the drain mark.
 
@@ -2266,6 +2275,7 @@ type Remote interface {
 	VersionsPage(ctx context.Context, after VersionMarker, n int) (noncurrent int, next VersionMarker, err error)
 	GetControl(ctx context.Context, r Role) (body []byte, v Version, err error) // claim, repair
 	PutControl(ctx context.Context, r Role, body []byte) error
+	DeleteControl(ctx context.Context, r Role) error // §7.6 step 3: other control objects, then the claim
 }
 
 // Syncer is RFC 3's syncer as GC uses it; the root adapts *syncer.Flow to Flow.
@@ -2288,7 +2298,10 @@ type Flow interface {
 // it runs the checks that apply, skipping only the material erasure; a retry
 // for an already destroyed item finishes any erasure a crash left undone), and
 // RemoveAll is §7.6 step 2's all-or-none removal of the namespace's keys under
-// its check token.
+// its check token: it returns ErrMaterialInUse while a folder census or
+// retained export names any of them or the token moved, removing none, and
+// deletes the installation's key records once the keys are erased; a retry on
+// keys already marked destroyed finishes any unfinished erasure first.
 type Keys interface {
 	Repair(ctx context.Context) error
 	Remove(ctx context.Context, item Retiring) error
