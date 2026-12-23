@@ -16,13 +16,16 @@ mutex_fraction=100
 
 case $group in
 j1) pattern='^Benchmark(J1_|RawSequential$|RawSequentialOneFile$|RawRandom$|RawRandomOneFile$|RawLargeSequential$|RawOverwriteSequential$|RawOverwriteRandom$|RawColdPages$|RawWriteAtP99$)' ;;
-# j1a, j1b and j1c split j1 for the nightly cell's per-test limit: each stays
-# under it on a loaded host, where the whole j1 does not. The split balances
-# their setup time, which the multi-stream rows' journal spares dominate. j1
-# remains the hand run's group.
-j1a) pattern='^Benchmark(J1_WriteSequential|J1_WriteAtP99|RawSequential$|RawSequentialOneFile$|RawWriteAtP99$)' ;;
-j1b) pattern='^Benchmark(J1_WriteRandom|J1_LargeSequential$|J1_MixedDurability$|J1_WriteColdPages$|J1_OverCapacity$|J1_SyncBound$|J1_IdleSeal$|RawRandom$|RawRandomOneFile$|RawLargeSequential$|RawColdPages$)' ;;
-j1c) pattern='^Benchmark(J1_OverwriteSequential|J1_OverwriteRandom|RawOverwriteSequential$|RawOverwriteRandom$)' ;;
+# j1a to j1e split j1 for the nightly cell's per-test limit, by what the rows
+# write: sequential writes, random writes, sequential overwrites, random
+# overwrites, and the rest. Each group holds at most one family of 16-stream
+# rows, whose journal spares dominate the setup time, so each stays under the
+# limit on a loaded host. j1 remains the hand run's group.
+j1a) pattern='^Benchmark(J1_WriteSequential|RawSequential$|RawSequentialOneFile$)' ;;
+j1b) pattern='^Benchmark(J1_WriteRandom|RawRandom$|RawRandomOneFile$)' ;;
+j1c) pattern='^Benchmark(J1_OverwriteSequential|RawOverwriteSequential$)' ;;
+j1d) pattern='^Benchmark(J1_OverwriteRandom|RawOverwriteRandom$)' ;;
+j1e) pattern='^Benchmark(J1_WriteAtP99|J1_LargeSequential$|J1_MixedDurability$|J1_SyncBound$|J1_IdleSeal$|J1_OverCapacity$|J1_WriteColdPages$|RawLargeSequential$|RawColdPages$|RawWriteAtP99$)' ;;
 j2) pattern='^Benchmark(J2_|RawScaling$)' ;;
 j3) pattern='^Benchmark(J3_|Stats$)' ;;
 *) echo "bench-data.sh: unknown group $group" >&2; exit 2 ;;
@@ -35,7 +38,7 @@ mkdir -p "$out" || exit 2
 rm -rf "$dir"/journal-bench-*
 
 # The binary go test keeps beside a profile goes to a scratch name in OUTDIR and is removed.
-DITTOFS_BENCH_DIR=$dir DITTOFS_BENCH_SCALE=small go test -count=10 -benchtime=1x -timeout=20m \
+DITTOFS_BENCH_DIR=$dir DITTOFS_BENCH_SCALE=small go test -count=10 -benchtime=1x \
 	-tags=journal_conformance,journal_bench -run '^$' -bench "$pattern" \
 	-o "$out/$group.test" -outputdir "$out" \
 	-cpuprofile "$group.cpu" -mutexprofile "$group.mutex" -mutexprofilefraction "$mutex_fraction" \
