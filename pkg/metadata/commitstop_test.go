@@ -334,6 +334,15 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 		g.checkCounts()
 	}
 
+	// The overwrite row takes as many small refs as the backend's own K
+	// holds, at most 31: a K this test forces is only ever lower.
+	natural, err := keyBudget(open(t).Limits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const small, smallMax = 4 * 1024, 31
+	cutKeys := chunkKeys + refKeys + retireKeys // a cut keeping nothing
+	count := min(smallMax, (natural-b.Block-b.File-b.NewRef)/cutKeys)
 	// Each row's commit is charged exactly k keys: it stops at k-1 and
 	// applies at k.
 	for _, tc := range []struct {
@@ -342,14 +351,15 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 		ext   entity.Extent // the extent the commit reports for its file
 		setup func(g *cfix) (entity.FileID, []ChunkAt, []FileCommit)
 	}{
-		// A cut is charged its own keys, not Replaced: 31 refs of 4 KiB under
-		// one 124 KiB overwrite, which Covering shows as one uncarved span,
-		// are 31 cuts keeping nothing, each charged its ref, reverse key,
-		// chunk record and a retirement of the one block they share. The block 3, the fence 1, the new ref 4, and 31
-		// cuts of 5 make 163; at Replaced, 7 a cut, 225, past Badger's K of
-		// 214, and the file would be left out on every pass.
-		{"small refs under one overwrite", 163, entity.ExtentOf(0, 31*4*1024), func(g *cfix) (entity.FileID, []ChunkAt, []FileCommit) {
-			const small, count = 4 * 1024, 31
+		// A cut is charged its own keys, not Replaced: count refs of 4 KiB
+		// under one overwrite, which Covering shows as one uncarved span,
+		// are count cuts keeping nothing, each charged its ref, reverse key,
+		// chunk record and a retirement of the one block they share. The
+		// block 3, the fence 1, the new ref 4 and count cuts of 5 make k. At
+		// Badger's K of 214 that is 31 refs and 163 keys, where Replaced, 7 a
+		// cut, would charge 225 and leave the file out on every pass; at
+		// FoundationDB's 72, 12 refs and 68 keys, against 92.
+		{"small refs under one overwrite", b.Block + b.File + b.NewRef + count*cutKeys, entity.ExtentOf(0, int64(count)*small), func(g *cfix) (entity.FileID, []ChunkAt, []FileCommit) {
 			fe, n := g.file(mib), chunk(130) // hashes past every other row's
 			var hs []entity.ChunkHash
 			var refs []entity.ChunkRef
@@ -359,7 +369,7 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 				refs = append(refs, ref(int64(i)*small, small, h, 1, 1))
 			}
 			g.commit(fe, carry(hs...), refs...)
-			return fe, carry(n), []FileCommit{g.fc(fe, ref(0, count*small, n, 5, 5))}
+			return fe, carry(n), []FileCommit{g.fc(fe, ref(0, int64(count)*small, n, 5, 5))}
 		}},
 		// A ref already committed is not cut: it is charged the one more
 		// piece the new ref may split into, 2 keys. The block 3, the fence 1,
