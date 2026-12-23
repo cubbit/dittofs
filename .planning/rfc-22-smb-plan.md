@@ -1221,11 +1221,12 @@ RFC 20 §4.7's `Keep`, §6.4.
 - T10.2 Reconnect: routed by the `FileId`'s persistent half, never the path; the client, create
   GUID, lease key, principal and share passed for RFC 14's match, which needs the client only
   under a lease and otherwise moves the open to it (RFC 22 §6.4); a lease's name compared by the
-  service (`STATUS_INVALID_PARAMETER`); the open attached to the reconnecting session and tree;
+  service unless the open is delete on close or its name was cleared
+  (`STATUS_INVALID_PARAMETER`); the open attached to the reconnecting session and tree;
   another principal alone `STATUS_ACCESS_DENIED` (RFC 14 §8.1 `ErrAccess`), otherwise
   `STATUS_OBJECT_NAME_NOT_FOUND`; the open's current write-through mode kept in
-  `Open.WriteThrough`, set by the create (true on a continuously available share, RFC 22 §9.4)
-  and by `SET_INFO` `Mode`, and answered in `OpenResult`
+  `Open.WriteThrough`, set by the create (true on a continuously available share, on a
+  connection given persistent handles, RFC 22 §9.4) and by `SET_INFO` `Mode`, and answered in `OpenResult`
   (RFC 14 §8.1; RFC 22 §9.4; plan gap 21); each channel kept by `Keep` while its session holds a
   durable open (plan gap 10).
 - T10.3 Replay: a replayed `CREATE` by its create GUID, `ErrCreateInUse` as
@@ -1239,7 +1240,7 @@ RFC 20 §4.7's `Keep`, §6.4.
   `ErrInstanceVersion` answered `STATUS_FILE_FORCED_CLOSED` (RFC 17 §4.3).
 - T10.5 §18's §4.3, §4.4, §6.4 and §6.5 rows over loopback (§7): the client record's durable
   reconnect, the matching rules, a reconnect after a rename (the old name of a leased file is
-  refused), app instance takeover,
+  refused, unless the open is delete on close), app instance takeover,
   `PreviousSessionId` and the per-session disconnect, a durable and a persistent open across a
   restart, a session after a restart, replays by create GUID and by channel sequence on a second
   channel; the lock-sequence replay is T11.5's.
@@ -1614,8 +1615,15 @@ settled keeps its number, with what settled it.
     open under one, answers `ErrAccess` before the session is judged, where `sameCreate` in
     `pkg/openstate/opens.go` judges the session first, answers `ErrNotYours`, and accepts a
     replay that names none (the key a create named and was refused is not in the open's record,
-    so after a restart a replay naming it is refused, a limit `opens.go` marks); the `decision:` comment in
-    `pkg/openstate/durable.go` that matches the client on every reconnect goes. Epic 10 also settles
+    so after a restart a replay naming it is refused, a limit `opens.go` marks
+    and epic 10 settles against RFC 14 §8.1); the `decision:` comment in
+    `pkg/openstate/durable.go` that matches the client on every reconnect goes, and so do the
+    comments on `Opens.Reconnect` in `pkg/openstate/opens.go` and on `OpenRequest` in
+    `pkg/vfs/open.go` that match the client on every reconnect and leave the name to the adapter.
+    `Opens.Renamed`, which matches the old name byte for byte, follows the share's fold rule, a
+    change to its signature that RFC 14 §11.3 still needs, so a rename spelled in another case
+    leaves no stale name. A record a crash or a failed write leaves with the old name
+    (RFC 14 §9.4) is still compared: epic 10 settles its answer. Epic 10 also settles
     how the service learns at a write that its open is persistent or write-through, `CheckIO`
     answering only an error.
 22. **The durable grant** (RFC 14 §8.1; RFC 22 §6.4; RFC 17 §3.0's `OpenResult`): settled. An

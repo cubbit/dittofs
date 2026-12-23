@@ -805,6 +805,7 @@ The request fields that already carry an intent state the rest:
 | `OpenRequest.Lease` (a key) | SMB, for a lease request | The grant is held under the key, so the machine's opens under it never break each other; NFS sends no key. |
 | `OpenRequest.Conn` | SMB, on a `CREATE` with a lease key | A caller who is not one of the lease's openers joins it when one of these principals is; left empty, that caller's open succeeds with no grant ([RFC 14 §2.4](rfc-14-open-state.md#2.4%20CachingGrant)). NFS sends none. |
 | `OpenRequest.Durability` with a timeout | SMB, for a durable or persistent handle | The open survives its connection for the timeout and is found again by its `OpenID` (so it needs `WantOpenID`), but for a directory's, for which the service asks open state none ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)); NFS asks none. |
+| `OpenRequest.WriteThrough` | SMB, for `FILE_WRITE_THROUGH`, and on a continuously available share as [RFC 22 §9.4](rfc-22-smb.md#9.4%20Writes%2C%20flushes%20and%20stability) says | Every write through the open is stable while it is write-through (§5.1); `SetAttr` changes it and a replayed create ignores it ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)); NFS asks none. |
 | `OpenRequest.Backup` | SMB, for `FILE_OPEN_FOR_BACKUP_INTENT` | Without `PrivilegeOnEveryCall`, the one open where a privileged caller's privilege counts. |
 | `OpenRequest.RegularOnly` | NFSv4, on every `OPEN` | A directory, a symbolic link or any other file that is not regular is refused for its type, before open state records the open, and the NFS status comes from the `TypeError` alone; an SMB open, which opens a directory, does not set it. |
 | `Commit` through an `OpenRef` of an open named by its `OpenID`, for a caller stating `WantOpenID` | SMB `FLUSH` | A flush across a loss fails once with `ErrLost`, except as §5.8 says for a device re-initialisation; an NFS `COMMIT` names no open and learns of a loss from the verifier. |
@@ -2376,7 +2377,7 @@ it. `Close` drops the open after checking that the named client holds it.
 
 ```go
 func (s *Filesystem) openAt(ctx context.Context, c Caller, r OpenRequest) (OpenResult, error) {
-	if r.Reconnect != nil { // SMB DHnC, DH2C: RFC 14 §8.1, matched on principal (another: ErrAccess), share, create GUID, lease key; client and name under a lease (another name: ErrInvalid)
+	if r.Reconnect != nil { // SMB DHnC, DH2C: RFC 14 §8.1, matched on principal (another: ErrAccess), share, create GUID, lease key; client and, unless delete on close or cleared, name under a lease (another name: ErrInvalid)
 		return s.reconnect(ctx, c, r)
 	}
 	for {

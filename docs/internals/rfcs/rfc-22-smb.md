@@ -151,7 +151,8 @@ walks the same day with alice-pc asking for a persistent handle instead.
   through one is lost.
 - A durable reconnect succeeds only for the same user, share, create id and
   lease key, within the open's timeout, and from the same client when the open
-  is under a lease.
+  is under a lease. Such an open, unless it is delete on close, is also matched
+  by its file name, while it has one (§6.4).
 - A request waiting on a lease break never holds a worker, and every break ends,
   by acknowledgement or at its deadline, before the waiting request's own
   deadline.
@@ -323,7 +324,7 @@ rule. Assume `profiles` requires encryption and is continuously available.
    naming its old session so P1 tears it down first
    ([§4.3](#4.3%20Reconnect%20after%20a%20node%20is%20lost)), connects to the
    share and reconnects its handle; the reconnect is routed by the FileId to S1,
-   which checks it is the same user, share, client and lease
+   which matches it against the open
    ([§6.4](#6.4%20Durable%20and%20persistent%20handles)). This works for a
    durable open as well as a persistent one: S1 lost nothing. A lock request
    it re-sends because the reply was lost succeeds without being applied twice
@@ -1557,7 +1558,8 @@ and the principal:
 - for an open under a lease and without delete on close, the create names the
   open's file, its last component compared under the share's case rule. Another
   name is `STATUS_INVALID_PARAMETER` and leaves the open as it was
-  (MS-SMB2 3.3.5.9.7);
+  (MS-SMB2 3.3.5.9.7). An open whose name an unlink or a rename over it cleared
+  is not compared ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens));
 - for v2, the `CreateGuid` is the open's;
 - the lease key it presents is the open's, and it presents none for an open
   with none;
@@ -1577,6 +1579,13 @@ holds an open of the same non-zero `CreateGuid`.
 > as v1 is. MS-SMB2 3.3.5.9.12 says `STATUS_OBJECT_NAME_NOT_FOUND`, but
 > smbtorture's v2 test, which this document requires to pass (§18), expects the
 > v1 status.
+
+> decision: compare the name's last component alone, not its path, where
+> MS-SMB2 3.3.5.9.7 compares the file name the lease holds. The open keeps its
+> entry's name and no path ([RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open)),
+> and a rename of a directory above the file must not refuse the reconnect. The
+> cost is that a reconnect naming the same file name under another directory
+> succeeds. Revisit if a client is shown to depend on the path being compared.
 
 > decision: match the `ClientGuid` under a lease alone, as MS-SMB2 3.3.5.9.7 and
 > 3.3.5.9.12 do. A lease is named by (`ClientGuid`, lease key), so it cannot
@@ -3096,7 +3105,7 @@ mapping it needs is here.
 | `OpenRequest.Backup` | `FILE_OPEN_FOR_BACKUP_INTENT` | — | the service sets `Open.Mode.Privileged` when its caller is privileged (§11, S28); the only open where privilege counts, as `SMBCaps` leaves `PrivilegeOnEveryCall` unset |
 | `Caps` | `SMBCaps` on every call, `CREATE` included: `OpenFilesKeepNames`, `WantOpenID`, `GrantBelongsToOpen`, `ClientIsMachine` | — | `WantOpenID`: the `OpenID` the FileId's persistent half carries (§6.1), which a durable or persistent open needs; `GrantBelongsToOpen`: a grant asked with no lease key, an oplock, is the open's own (§6.2) |
 | `Open.Durability` | `DHnQ`, `DH2Q`; durable only under a batch oplock or a lease with handle caching; persistent when `DH2Q` asks it on a continuously available share; none on a directory | the durable context, from `OpenResult` | §6.4 |
-| `OpenRequest.WriteThrough` | `FILE_WRITE_THROUGH`; true whatever the client asked on a continuously available share, as §9.4 says | `FileModeInformation`, from `OpenResult` | kept as `Open.WriteThrough`, changed by `AttrChange.WriteThrough` on a `FileModeInformation` set; a reconnect keeps the current value (RFC 14 §8.1) |
+| `OpenRequest.WriteThrough` | `FILE_WRITE_THROUGH`; true whatever the client asked on a continuously available share, on a connection given persistent handles, as §9.4 says | `FileModeInformation`, from `OpenResult` | kept as `Open.WriteThrough`, changed by `AttrChange.WriteThrough` on a `FileModeInformation` set; a reconnect keeps the current value (RFC 14 §8.1) |
 | `ReconnectMatch.Name`, `Fold`, `Adopt` | the create's last component; the share's case rule; false for an all-zero `ClientGuid` or a session with a record of its own | none | §6.4 |
 | `Durable.Timeout` | the durable timeout the create negotiated | the durable context, from `OpenResult` | MS-SMB2 3.3.5.9.10 bounds |
 | `Durable.Create` | `CreateGuid` (`DH2Q`, `DH2C`) | — | zero for a v1 durable open |
@@ -3546,13 +3555,13 @@ name, a SID, a principal or a client address
 | S1 | SMB1 and SMB 2.0.2 are never negotiated. |
 | S2 | Session keys, channels, credits and tree connects live on one gateway node and are never stored; a session's channels are all on that node. |
 | S3 | A FileId's persistent half names an RFC 14 open resolvable on any node. |
-| S4 | A durable or persistent reconnect succeeds only for the open's principal, share, `CreateGuid` and lease key, and, for an open under a lease, its `ClientGuid`. |
+| S4 | A durable or persistent reconnect succeeds only for the open's principal, share, `CreateGuid` and lease key, and, for an open under a lease, its `ClientGuid` and, unless it is delete on close or its name was cleared, its file name (§6.4). |
 | S5 | No worker waits on a break: a conflicting request goes async and the adapter completes it. |
 | S6 | Every oplock and lease is an RFC 14 caching grant, visible to NFS. |
 | S7 | Timestamp suspension is held with the open at the primary. |
 | S8 | A name not valid UTF-8 is never shown through SMB under a substitute spelling. |
 | S9 | Every SMB object the adapter maps names a record another RFC owns; the adapter keeps no durable state but the opaque `Adapter` bytes of those records, reached through the service. |
-| S10 | A write on a persistent open, or on any open on a continuously available share, is stable before it is acknowledged (S22); a durable open is never reconnected after its primary is lost. |
+| S10 | A write on a persistent open, on an open while it is write-through, or on any open on a continuously available share, is stable before it is acknowledged (S22); a durable open is never reconnected after its primary is lost. |
 | S11 | Every session signs or encrypts every request after setup; no share carries its own signing setting. |
 | S12 | A break ends before the request waiting on it: the pending deadline exceeds the break deadline. A timed-out break downgrades the grant and leaves its opens open, but for disconnected durable opens that are not persistent, which close. |
 | S13 | A sharing violation against a handle-cached open is decided only after handle caching is broken. |
@@ -3840,7 +3849,7 @@ Every share, whatever its policy:
 | Option or context | Maps to |
 | --- | --- |
 | `FILE_DELETE_ON_CLOSE` | pending delete ([RFC 14 §9.4](rfc-14-open-state.md#9.4%20Delete%20on%20close)) |
-| `FILE_WRITE_THROUGH` | sets write-through in the open's mode, which `SET_INFO` `Mode` may change ([§9.4](#9.4%20Writes%2C%20flushes%20and%20stability)); the open keeps the mark at its primary, so it holds after a reconnect and through another node |
+| `FILE_WRITE_THROUGH` | sets write-through in the open's mode, which `SET_INFO` `Mode` may change ([§9.4](#9.4%20Writes%2C%20flushes%20and%20stability)); the open keeps the mark at its primary, so it holds after a reconnect, through another gateway node too; a persistent open does not store it and always answers it set |
 | `FILE_OPEN_REPARSE_POINT` | the symlink itself, not its target |
 | `FILE_OPEN_FOR_BACKUP_INTENT` | the open, and every request through it, is privileged when the session's principal is ([§11](#11.%20Security%20descriptors)); otherwise ignored |
 | `GENERIC_*` in `DesiredAccess` | mapped to `FILE_GENERIC_*` / `FILE_ALL_ACCESS` before `Open` ([§6.1](#6.1%20Opening%20a%20file)) |
