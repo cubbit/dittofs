@@ -203,6 +203,7 @@ jobs:
                 or .suite == "lint-extra"
                 or .suite == "deadcode"
                 or .suite == "settings-scan-smoke"
+                or .suite == "syncer-bench-smoke"
                 or .suite == "remote-bench"
                 or .suite == "reconcile-settings-smoke"
                 or IN(.name; "unit/windows", "integration/ad-dc", "integration/kerberos", "integration/mit-gss", "integration/kdc", "bench-smoke", "vfs-bench/smoke", "engine-bench/smoke", "nfs-hotpath-bench/smoke", "carver-bench/arm64", "carver-fault-sweep"))
