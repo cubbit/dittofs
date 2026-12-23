@@ -324,11 +324,11 @@ a schedule, which is RFC 4's (§1.2).
     record of how long the B call queued (the held hook's new `Waited`, the span
     `syncer_queue_wait_seconds` observes, §2.12's time from call to dispatch), over how long
     that transfer held the worker. In the timed region a freed worker never sits idle, A always
-    having calls queued, so the give-back and B's dispatch come in one lock section, and, up to
-    the time between two clock reads there, the ratio is above 1 exactly when that transfer was
-    dispatched after B queued: the bound at 1 reads an order, not a speed, and B3's blocks all
-    take one transfer's time, so 1 is one round. Only a dispatch straight after a give-back is
-    sampled.
+    having calls queued, so the give-back and B's dispatch come in one lock section. Up to the
+    time between two clock reads in that section, the ratio is above 1 exactly when that
+    transfer was dispatched after B queued: the bound at 1 reads an order, not a speed, and
+    B3's blocks all take one transfer's time, so 1 is one round. Only a dispatch straight after
+    a give-back is sampled.
   - In B3's shape, once `a-over-cap` is 0, B takes the next freed worker unless it is parked in
     debt, so the check fails only when more than a pool of dispatches pass B: it backs up
     `a-over-cap` rather than standing apart. It is seen to fail, at 29 and 36 rounds in two
@@ -341,8 +341,8 @@ a schedule, which is RFC 4's (§1.2).
     (a run failing the p99 prints their count). B's first calls queue behind A's fill, started
     before them, and read just under 1, so they set the reported p99 on most runs;
     `wait-over-1` is the headroom against the p99's 1%, read from hand runs and, once T9.3
-    registers it, from the manual `syncer-bench` cell's history; the smoke cell records no
-    figures.
+    registers that cell, from the manual `syncer-bench` cell's history (a median across counts;
+    a failing count's share is in that run's output); `syncer-bench-smoke` records no figures.
   - The round is §2.9's transfer in flight, measured rather than computed from the link's
     figures. An error retry holds its worker through its backoff, so a dispatch that a retried
     transfer frees reads against a longer hold, and lower; `b-retried` bounds how many. B3
