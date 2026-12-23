@@ -698,6 +698,82 @@ func TestTheMachineAccountConditionsReachNodeStatus(t *testing.T) {
 	statusUntil(t, m.h, "no machine_password_rotation_failed once a rotation completed", func(s entity.NodeStatus) bool { return !failed(s) })
 }
 
+// The domains of RFC 18's "slice collisions and pins" row: both primaries
+// hash to slice 2245 under SSSD's defaults, and 81 pinned to 2246 is free.
+const (
+	collidingDomain74 = "S-1-5-21-1000-2000-74"
+	collidingDomain81 = "S-1-5-21-1000-2000-81"
+)
+
+// putIDSource PUTs identity.id_source through the API as value, creating the
+// row or replacing the one the store holds.
+func putIDSource(t *testing.T, h *nodetest.Harness, value string) {
+	t.Helper()
+	cond := []string{"If-None-Match", "*"}
+	row, found, err := h.Store().ControlPlane().Setting(t.Context(), entity.SettingScope{Kind: entity.ScopeInstallation}, identity.IDSourceSetting)
+	if err != nil {
+		t.Fatalf("read identity.id_source: %v", err)
+	}
+	if found {
+		cond = []string{"If-Match", `"` + strconv.FormatUint(row.Generation, 10) + `"`}
+	}
+	addr, _ := h.Node().Addrs()
+	r := answeredIn(t, "PUT identity.id_source", send(t.Context(), addr, http.MethodPut, "/api/v1/settings/"+identity.IDSourceSetting,
+		`{"spec":{"value":`+value+`}}`, append(cond, idemKey()...)...))
+	if r.status != http.StatusOK && r.status != http.StatusCreated {
+		t.Fatalf("PUT identity.id_source %s: answered %d %s, want 200 or 201", value, r.status, r.body)
+	}
+}
+
+// storedDomainSID is the directory's domain SID the IDMap record holds.
+func storedDomainSID(t *testing.T, h *nodetest.Harness) string {
+	t.Helper()
+	in, err := h.Store().Installation(t.Context())
+	if err != nil {
+		t.Fatalf("read the installation: %v", err)
+	}
+	return in.IDMap.DomainSID
+}
+
+// Under sssd, domains whose primaries share a slice with the directory's
+// raise id_source_collision in node status, naming this node, once the
+// domain SID is read; a pin moving the directory's primary off that slice
+// clears it. Catches a condition identity raises that the node never reads,
+// and one an apply of new settings never recomputes.
+func TestIDSourceCollisionInStatus(t *testing.T) {
+	d81, err := sid.ParseSIDString(collidingDomain81)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var domain bytes.Buffer
+	sid.EncodeSID(&domain, d81)
+	d := identitytest.NewDirectoryIn("DC=corp,DC=example", domain.Bytes())
+	// The API's PUT keys its idempotency digest under the node's signing key.
+	signing := func(context.Context) ([]byte, error) { return []byte("installation"), nil }
+	h := nodetest.New(t, nodetest.Watch(), nodetest.InMemory(), nodetest.WithNew(node.NewWithDialers(d.Dial, nil, admin, signing)))
+	p := sealer(t, h)
+	directoryRecord(t, h, p, d, "KORP")
+	started(t, h)
+	node := fmt.Sprintf("%x", h.NodeID())
+	collides := func(s entity.NodeStatus) bool { return hasCondition(t, s, "id_source_collision", "node", node) }
+
+	// 81 alone collides with nothing, so the condition clears once the
+	// domain SID is read: what raises it next is the collision alone. The
+	// read runs on identity's own goroutine, which no hook here reaches, so
+	// the test polls the record it writes before it reads the status.
+	putIDSource(t, h, `{"source":"sssd"}`)
+	for deadline := time.Now().Add(sidReadWait); storedDomainSID(t, h) != collidingDomain81; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the stored domain SID %q after the sssd apply, want %s", storedDomainSID(t, h), collidingDomain81)
+		}
+	}
+	statusUntil(t, h, "no id_source_collision once the domain SID is read", func(s entity.NodeStatus) bool { return !collides(s) })
+	putIDSource(t, h, `{"source":"sssd","domains":["`+collidingDomain74+`","`+collidingDomain81+`"]}`)
+	statusUntil(t, h, "id_source_collision naming this node", collides)
+	putIDSource(t, h, `{"source":"sssd","domains":["`+collidingDomain74+`","`+collidingDomain81+`"],"slices":{"`+collidingDomain81+`":2246}}`)
+	statusUntil(t, h, "no id_source_collision once 81 is pinned to 2246", func(s entity.NodeStatus) bool { return !collides(s) })
+}
+
 // A rotation the runner fails outside the rotation's own failure path, its
 // cursor not decoding, records the last rotation failed at the end of that
 // turn, and the schedule starts the next an hour later rather than at its
