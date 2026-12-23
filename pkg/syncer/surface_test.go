@@ -99,7 +99,7 @@ var frozen = map[string][]string{
 		"type Faults struct{Fail func(d remote.Direction, err error, times int) (undo func(), ok bool); Lose func(times int) (undo func(), ok bool); Cut func(d remote.Direction, after int64, times int) (undo func(), ok bool); Flip func(off int64, times int) (undo func(), ok bool); Hold func(d remote.Direction, at int64, times int) (release func(), ok bool); Link func(perCall time.Duration, perByte time.Duration) (undo func(), ok bool); Drop func(times int) (undo func(), ok bool)}",
 		"type Mode struct{Checksum remote.Checksum; PickChecksum bool; Encrypt bool}",
 		"type Opener func(t *testing.T, m Mode) (e Env, ok bool)",
-		"type Put struct{Name remote.Name; Attempt func(ctx context.Context, m remote.Meter) error; Stored func() []remote.ChunkRange}",
+		"type Put struct{Name remote.Name; Attempt func(ctx context.Context, m remote.Meter) error; Stored func() []remote.ChunkRange; Census func() remote.Census}",
 	},
 }
 
