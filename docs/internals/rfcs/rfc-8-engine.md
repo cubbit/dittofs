@@ -3959,8 +3959,8 @@ open or late attach, the rule or another cause, until the late attach serves, [�
 open refused, when an open at start, a retried open or a reopen is refused by
 the journal's own recovery for a cause a retry can clear, until an open stops
 refusing, [§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)),
-`journal_range_unreadable` (journal, naming the segment and the byte range,
-when an open at start, a retried open or a reopen fails on an unread range
+`journal_range_unreadable` (journal, giving how many ranges are unread and
+naming up to 16 of them, each by segment and byte range, when an open at start, a retried open or a reopen fails on an unread range
 nothing names or on an unreadable `format`, until the range reads or an operator
 acknowledges it, [§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing), [RFC 28 §3.3](rfc-28-journal-format.md#An%20operator%20acknowledges%20a%20range%20that%20never%20reads); and, while the journal
 serves, the engine **MUST** raise it once per journal while the journal reports
@@ -3968,7 +3968,7 @@ an unread range for a suspect segment, giving how many ranges it reports and
 naming up to 16 (proposal) of them, the lowest by segment and offset, each with
 its segment, its range and the record's file where the journal knows it, and
 **MUST** clear it once the journal stops reporting every range. An open's
-refusal raises the same one condition, naming up to 16 of the ranges it
+refusal raises the same one condition, naming the lowest 16 of the ranges it
 carries. It reads the report from the
 journal's per-segment accounting ([RFC 1 §4.4](rfc-1-journal.md#4.4%20Inspection)), only while `SuspectSegments`
 is above zero ([RFC 1 §3.7](rfc-1-journal.md#3.7%20State%20introspection)). The journal's bounded retry and its 60 s re-read
