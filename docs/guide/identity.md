@@ -21,9 +21,10 @@ it uses.
 >   request with `AUTH_BADCRED`, so `sec=krb5` mounts fail. Kerberos works for SMB.
 > - The Kubernetes operator does not run this release (see
 >   [Part D](#part-d-kubernetes-operator-dittoserver-cr)).
-> - The ID sources (`identity.id_source`) and the new default `identity.id_range`
->   are not built yet: a directory user always gets its `uidNumber`, or a uid from
->   1 000 000 to 1 999 999 999, as [How a directory user gets a uid](#how-a-directory-user-gets-a-uid)
+> - The `sssd` ID source is not built yet: `identity.id_source` takes `sssd`, and DittoFS
+>   then keeps a local user's uid and gid out of its span, but a directory user still gets
+>   its `uidNumber`, or a uid from `identity.id_range` (2 000 200 000 to 2 147 483 647 by
+>   default), as [How a directory user gets a uid](#how-a-directory-user-gets-a-uid)
 >   describes for a later build.
 > - The directory's bind password is sealed under `keys.protocol`, so add that key to
 >   the config file before you set it (see [Encryption](encryption.md)).

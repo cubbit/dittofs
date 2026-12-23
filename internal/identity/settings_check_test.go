@@ -55,6 +55,11 @@ func putSettingWith(cp metadata.ControlPlane, role entity.APIRole, key, value st
 	return attempts, err
 }
 
+// legacyRange is the range the counters are raised from here, the default
+// before identity.id_range moved above SSSD's span, so the marks keep the
+// values the rows name.
+var legacyRange = entity.IDRange{Lo: 1_000_000, Hi: 1_999_999_999}
+
 // idRange is an identity.id_range value.
 func idRange(lo, hi uint32) string { return fmt.Sprintf(`{"lo":%d,"hi":%d}`, lo, hi) }
 
@@ -109,7 +114,7 @@ func TestCheckRefusesDeadIDRange(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	st := newStore(t)
 	cp := st.ControlPlane()
-	allocate(t, st, 7, false, entity.DefaultIDRange)
+	allocate(t, st, 7, false, legacyRange)
 	if uid, gid := marks(t, st); uid != 1_000_006 || gid != 0 {
 		t.Fatalf("marks after 7 uids = uid %d, gid %d; want 1000006, 0", uid, gid)
 	}
@@ -238,7 +243,7 @@ func TestCheckIDRangeReadTracked(t *testing.T) {
 	attempts, err := putSettingWith(st.ControlPlane(), entity.RoleAdmin, "identity.id_range",
 		idRange(1_000_000, 2_000_000), func(attempt int) error {
 			if attempt == 1 {
-				allocate(t, st, 1, false, entity.DefaultIDRange)
+				allocate(t, st, 1, false, legacyRange)
 			}
 			return nil
 		})
@@ -254,7 +259,7 @@ func TestCheckIDRangeReadTracked(t *testing.T) {
 func TestCheckRefusesIDRangeBelowGIDMark(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	st := newStore(t)
-	allocate(t, st, 3, true, entity.DefaultIDRange)
+	allocate(t, st, 3, true, legacyRange)
 	if uid, gid := marks(t, st); uid != 0 || gid != 1_000_002 {
 		t.Fatalf("marks after 3 gids = uid %d, gid %d; want 0, 1000002", uid, gid)
 	}
@@ -269,8 +274,8 @@ func TestCheckRefusesIDRangeBelowGIDMark(t *testing.T) {
 func TestApplyKeepsRangeBelowMarks(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	st := newStore(t)
-	allocate(t, st, 7, false, entity.DefaultIDRange)
-	allocate(t, st, 7, true, entity.DefaultIDRange)
+	allocate(t, st, 7, false, legacyRange)
+	allocate(t, st, 7, true, legacyRange)
 	s, err := identity.New(identity.Deps{Store: st, Clock: sim.NewTestClock(time.Unix(0, 0))})
 	if err != nil {
 		t.Fatal(err)

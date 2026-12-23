@@ -208,6 +208,9 @@ func createUser(ctx context.Context, tx entity.ControlPlaneTx, in writeIn[userDo
 			return apiv1.User{}, u.Principal.ID, err
 		}
 	}
+	if err := refuseLocalInSpan(tx, nil, u.IDs); err != nil {
+		return apiv1.User{}, u.Principal.ID, err
+	}
 	if err := uidFree(tx, u); err != nil {
 		return apiv1.User{}, u.Principal.ID, err
 	}
@@ -256,6 +259,9 @@ func putUser(ctx context.Context, tx entity.ControlPlaneTx, in writeIn[userDoc, 
 		return apiv1.User{}, in.ID, err
 	}
 	if err := kerberosNeedsUID(was.IDs, u.IDs); err != nil {
+		return apiv1.User{}, in.ID, err
+	}
+	if err := refuseLocalInSpan(tx, was.IDs, u.IDs); err != nil {
 		return apiv1.User{}, in.ID, err
 	}
 	if err := uidFree(tx, u); err != nil {
