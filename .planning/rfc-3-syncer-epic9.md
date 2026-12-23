@@ -120,7 +120,7 @@ number and title, not copied.
 
 | Rule | Subtasks | How |
 | --- | --- | --- |
-| rule 1, independent unit tests ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T9.1 | The only production code is T9.1's peak heap sampler in `internal/prof`, tested on its own. The benchmarks are not unit tests: each runs over the code E1 to E7 built and tested |
+| rule 1, independent unit tests ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T9.1, T9.2 | The only production code is T9.1's peak heap sampler in `internal/prof`, tested on its own, and T9.2's `Sched.Parked`, a read-only accessor over the scheduler's own parked check that B3's checks cover. The benchmarks are not unit tests: each runs over the code E1 to E7 built and tested |
 | rule 2, fuzz tests where relevant ([`CLAUDE.md`, "By kind"](../CLAUDE.md#by-kind)) | none | Nothing here decodes bytes; the scheduler's fuzz target is E3's |
 | rule 3, observability follows RFC 25, with RFC 3's own exception | T9.2, T9.4 | No metric, log or span is added. B3 and B5 read `Stats`, the counters E8's collector exports, for busy workers, the first-byte tail and the floor and stall counts |
 | rule 4, profiling ([`CLAUDE.md`, "By kind"](../CLAUDE.md#by-kind)) | all | Every benchmark calls `b.ReportAllocs()`, does its setup before `b.ResetTimer()` or between `b.StopTimer()` and `b.StartTimer()`, and runs under `internal/prof`'s leak check. The allocation and dispatch assertions are E7's and E3's counts, which B1 and B2 stand on (§1.2) |
@@ -282,14 +282,14 @@ a schedule, which is RFC 4's (§1.2).
     queued and takes none back, but while A holds its cap or more and B has an upload queued,
     every worker that frees goes to B. B's P/8 outstanding uploads are fewer than the P − cap
     workers A's cap would leave, so each of B's queued uploads takes the next worker that frees,
-    within one round, and the p99 is read against one round as it is. `Stats` counts busy workers per
+    within one round, and the p99 is read against one round as it is. *(The wrapper store and the count below are superseded by the amendment of 2026-12-17.)* `Stats` counts busy workers per
     store, not per flow, so A's are counted by a `syncer.Store` the benchmark registers in place
     of `codec.Store`, passing every call through and keeping each put attempt's open and
     close, A's blocks and B's having names of their own (the pass-through recording wrapper
     `CLAUDE.md` allows). RFC 3 §2.9 binds the per-flow cap only while another flow on the store
     has work waiting, and takes no worker back, so A's most busy workers cannot tell a correct
     syncer from one with no cap: A starts each workload holding the whole pool, and B's closed
-    loop often has nothing queued. What the cap forbids is a dispatch, so B3 counts those *(the count below is superseded by the amendment of 2026-12-17)*:
+    loop often has nothing queued. What the cap forbids is a dispatch, so B3 counts those:
     `a-over-cap`, A's first put attempts per block (a retry is
     left out, since the cap is read at a transfer's dispatch, not its tries) opened while A already held at least its cap and one
     of B's uploads had been called more than 1 ms earlier and had not yet opened its put attempt.
