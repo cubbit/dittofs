@@ -354,8 +354,9 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 		// A cut is charged its own keys, not Replaced: count refs of 4 KiB,
 		// which a plan made under one newer overwrite would see as one
 		// uncarved span (the row records no overwrite, since the cuts are
-		// the same without it), are count cuts keeping nothing, each charged its ref, reverse key,
-		// chunk record and a retirement of the one block they share. The
+		// the same without it), are count cuts keeping nothing, each
+		// charged its ref, reverse key, chunk record and a retirement of
+		// the one block they share. The
 		// block 3, the fence 1, the new ref 4 and count cuts of 5 make k. At
 		// Badger's K of 214 that is 31 refs and 163 keys, where Replaced, 7 a
 		// cut, would charge 225 and leave the file out on every pass; at
