@@ -55,8 +55,8 @@ already holds.
 
 - a read of a carved extent returns its verified bytes in file order, fails as **Lost**, corrupt or
   unavailable distinguishably, and never answers from a chunk that did not verify;
-- the first part's `ErrUnavailable` for a carved run, its `decision:` in `read.go` and the tests
-  that pinned it are gone;
+- on a share with a flow open, a carved run is fetched; a share with no flow still answers
+  `ErrUnavailable`, its `decision:` narrowed and moved to `fetch.go`'s `carvedErr`;
 - a get that finds its object absent re-runs the covering lookup while each answer names a new
   location, and fails as **Lost** when one repeats or a chunk has no record;
 - a fill never delays or fails a read, and loses to any write that landed meanwhile;
@@ -123,9 +123,9 @@ cited by number and title and not copied.
 | rule 4, profiling | T17.2, T17.5, T17.6, T17.7 | every test runs under `prof.Watch`; a read's fetch goroutines are joined before it returns, and each fill and prefetch consumer runs inside its binding's gate, so `Unbind` and `Close` wait for it and a leak fails the run; a read of held content still updates the read table (R30, R49) and counts used speculative bytes (D11), and that work must not allocate, asserted under `unit/engine-allocs`, the suite epic 15's T15.8 registers |
 | rule 5, public interface and internals ([`CLAUDE.md`, "Verifying a change"](../CLAUDE.md#verifying-a-change)) | all | asserted at `Read`'s reply and error, which the filesystem service consumes; a fill at the journal's next `ReadAt`; a location at the engine's re-resolution, not at the store; `-race` on every concurrent leg |
 | rule 6, known failures shrink | T17.2, T17.9 | each row of §15.1 and §15.2 this epic owns leaves `known.yaml` in the change that turns it green, or has its `message:` rewritten in the change that moves its first failing check |
-| rule 7, v2 ignores v1, and the engine imports only what RFC 0 §1.2 allows | T17.2 | the read path calls the flow through the `pkg/syncer` root, already allowed (epic 11), and reads RFC 4's errors from the `pkg/remote` root and the material errors from `pkg/transform/keys`, all contracts, which `imports_test.go`'s `allowed` gains for the engine's own package (epic 15 admits them for `offload/` only); tests may import `pkg/syncer/pool`, `pkg/remote/memory` and `pkg/remote/codec` |
+| rule 7, v2 ignores v1, and the engine imports only what RFC 0 §1.2 allows | T17.2 | the read path calls the flow through the `pkg/syncer` root, already allowed (epic 11), and reads RFC 4's errors from the `pkg/remote` root and the material errors from `pkg/transform/keys`, all contracts, which `imports_test.go`'s `allowed` gains for the engine's own package (epic 15 admits the `pkg/remote` and `pkg/transform` roots for `offload/` only); tests may import `pkg/syncer/pool`, `pkg/remote/memory` and `pkg/remote/codec` |
 | rule 8, real dependencies for properties of those dependencies | T17.1, T17.5, T17.6, T17.9 | the location join is tested in `kvstore` over each backend RFC 6's suite runs; the in-memory journal's `Fill` and `Extents` are held to the real journal by the fixture's agreement tests; T17.9's rows run over the real journal |
-| rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T17.2, T17.4, T17.8 | `read.go`'s carved-run `decision:` deleted, its read-class `decision:` reworded for D13, and `allocation.go`'s `ponytail:` on `paint` deleted once carved pieces are clipped (T17.2); §7.8's quarter `decision:` at the choice (T17.4); §9.1's clone-copies `decision:` kept and reworded for the narrowed copies (T17.8); each §4 decision leaves the marker it names |
+| rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T17.2, T17.4, T17.8 | `read.go`'s carved-run `decision:` moved to `fetch.go`'s `carvedErr` and narrowed to a share with no flow open, its read-class `decision:` reworded for D13, and `allocation.go`'s `ponytail:` on `paint` deleted once carved pieces are clipped (T17.2); §7.8's quarter `decision:` at the choice (T17.4); §9.1's clone-copies `decision:` kept and reworded for the narrowed copies (T17.8); each §4 decision leaves the marker it names |
 | rule 10, a test must be able to fail | all | each test names the break it catches; none asserts a stub's answer |
 | rule 11, a symbol is exported only if the RFC's interface uses it | T17.1, T17.5, T17.6, T17.8, T17.9 | the only exported additions are RFC 6's `Location` (with its block's `Encodings`) and `Span.Loc`, RFC 4's `remote.Census` and `remote.CensusEntry` (the census a fetch hands the codec, through the syncer's `Fetch`, `Prefetch` and `Store.Get`, which take it) and `syncertest.Put.Census`, `kvstore`'s `Content.WithLogger`, the in-memory journal's `Fill` and `Extents`, and epic 12's proposed fixture controls, `FailNextFill` among them; the clone-hold contract's widened signatures, `CloneHold.Release` and open state's `CloneClose` (RFC 14's frozen surface, which grows here); `fill` and the speculator are unexported |
 | rule 12, each subtask creates only what it declares | all | `Handle.Fill` joins `Deps` with T17.5 and `Handle.Extents` with T17.6, each with its first caller; each fixture control lands with its first test; the read state lands with T17.4, its first reader |
@@ -417,7 +417,7 @@ pkg/engine/
   capacity.go                       T17.7  the refusal path's cancelQueued
   clone.go                          T17.8  copies narrowed to runs no live chunk covers
   types.go, health.go               T17.2 to T17.7  the Stats fields filled
-  read_test.go                      T17.2  the stub-backed "carved after a hole" row rewritten over kvstore;
+  read_test.go                      T17.2  the stub-backed "carved after a hole" row stays as a no-flow row;
                                            TestReadResolutionTable's "carved" row, no flow, reads Unavailable
 pkg/engine/enginetest/
   fake.go                           T17.5  the in-memory journal's Fill and the Fill fault wrapper; T17.6 its Extents
@@ -426,7 +426,7 @@ pkg/engine/enginetest/
   fixture.go                        T17.9  HoldBetweenBatches, fixture-only, at the traced removal_batch span
   components.go                     T17.6  WithoutReadahead
 pkg/engine/conformance/
-  rfc8_cover_test.go                T17.2  TestRFC8A_CarvedRunFailsUnavailable becomes the carved row's fetch test
+  rfc8_cover_test.go                T17.2  TestRFC8A_CarvedRunFailsUnavailable stays as the no-flow row
   rfc8_remote_test.go               T17.9  "§7.1 the join"'s carved and stale rows
 test/engine/known.yaml              T17.9  entries removed or their messages rewritten
 ```
@@ -488,7 +488,8 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   hash (each ref's `Skip` and length) before the next iteration; the first failing part sets `n`
   and the error. A share with no flow open answers every carved span `vfserr.ErrUnavailable`
   before the span is judged, with no fetch, as the engine answered every carved run before this
-  epic: no share has a flow until epic 16's T16.1, so a default node acts as before (R22, the
+  epic: no share has a flow until epic 16's T16.1, and after it only a share that offloads, so a
+  default node acts as before (R22, the
   `decision:` at `carvedErr`, withdrawn once every served share has a flow). With a flow open, a
   carved span with no `Loc` reads **Lost**, logged, with no fetch (R22); one whose
   `Loc` has a negative field, or whose `Position+Length` overflows or passes `BlockSize`, fails
@@ -514,11 +515,10 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   narrows to a share with no flow open; D4's `decision:` at the fetch. The conformance test
   `TestRFC8A_CarvedRunFailsUnavailable` stays as the no-flow row, and the carved row's own tests
   fetch what they carve over a share with a flow; `read_test.go`'s "carved after a hole" row, which runs over a stub
-  covering lookup, is rewritten over `kvstore` (`CLAUDE.md`: a touched test is brought in line); and
+  covering lookup, stays as a no-flow row, and its version over a flow runs over `kvstore` in
+  `fetch_test.go`; and
   `TestReadResolutionTable`'s "carved" row, a span with no `Loc` on a share with no flow open,
-  expects `ErrUnavailable` and the `unavailable` class: a share no flow is open on answers every
-  carved run unavailable before its span is judged, until every served share has a flow; with a
-  flow open, a span with no `Loc` reads `ErrLost` and the `lost` class. `imports_test.go`'s
+  expects `ErrUnavailable` and the `unavailable` class. `imports_test.go`'s
   `allowed` gains the `pkg/remote` root and `pkg/transform/keys` for the engine's own package
   (rule 7). `readClass` gains `classRemote`, counted as D13 orders it;
   `Stats.Fetches` and `FetchBytes` filled; an `engine.fetch` child span per fetch
