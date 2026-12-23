@@ -2,6 +2,8 @@ package bootstrap
 
 import (
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -38,5 +40,60 @@ func TestGuideDocumentsEveryKey(t *testing.T) {
 		}
 
 		seen[key] = true
+	}
+}
+
+// Every bootstrap the README and the guides show names both wrapping keys:
+// one that leaves a role out is a file dfs init and dfs start refuse.
+func TestGuideBootstrapsNameBothKeys(t *testing.T) {
+	t.Parallel()
+
+	pages, err := filepath.Glob("../../docs/guide/*.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	shown := 0
+
+	for _, page := range append(pages, "../../README.md") {
+		data, err := os.ReadFile(page)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// The odd parts of a page cut at its fences are its code blocks.
+		for i, block := range strings.Split(string(data), "```") {
+			lines := strings.Fields(block)
+			if i%2 == 0 || !slices.Contains(lines, "keys:") {
+				continue
+			}
+
+			shown++
+
+			for _, role := range []string{"storage:", "protocol:"} {
+				if !slices.Contains(lines, role) {
+					t.Errorf("%s: a bootstrap names keys without %s\n%s", page, role, block)
+				}
+			}
+		}
+	}
+
+	if shown == 0 {
+		t.Error("no bootstrap naming keys found in the README and the guides")
+	}
+}
+
+// The compose stack's bootstrap names both wrapping keys, two different
+// files dfs init creates.
+func TestComposeBootstrapNamesBothKeys(t *testing.T) {
+	t.Parallel()
+
+	b, err := Load("../../docker/config.yaml", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := b.ValidateKeys(true); err != nil {
+		t.Errorf("docker/config.yaml: %v", err)
 	}
 }
