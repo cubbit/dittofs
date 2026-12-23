@@ -4,10 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
-	"slices"
 
-	"github.com/cubbit/dittofs/internal/identity/idmap"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 )
 
@@ -73,24 +70,6 @@ func (s *IDSource) UnmarshalJSON(b []byte) error {
 // under any source but sssd, where no number is the formula's.
 func (s IDSource) Span() (lo, hi uint64, on bool) {
 	return s.RangeMin, s.RangeMax, s.Source == SourceSSSD
-}
-
-// Params is the formula's parameters s states, with each k of past, the
-// IDMap record's past table, as a past-table key of the directory's domain.
-func (s IDSource) Params(past map[uint32]uint32) idmap.Params {
-	p := idmap.Params{Range: idmap.Range{Min: s.RangeMin, Max: s.RangeMax, Size: s.RangeSize},
-		Helpers: s.Helpers, Domains: s.Domains, DefaultDomain: s.DefaultDomain, Pins: s.Slices}
-	for _, k := range slices.Sorted(maps.Keys(past)) {
-		p.PastTable = append(p.PastTable, uint64(k))
-	}
-	return p
-}
-
-// Plan is the sssd plan of the directory's domain as m, the installation's
-// IDMap record, holds it: its domain SID last read, none before the first
-// read, and its past-table keys.
-func (s IDSource) Plan(m entity.IDMap) idmap.Plan {
-	return idmap.NewPlan(s.Params(m.PastTable), m.DomainSID)
 }
 
 // ErrIDSourceValue is StoredIDSource's error for a stored row that does not

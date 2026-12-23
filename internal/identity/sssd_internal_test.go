@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/identity/directory"
+	"github.com/cubbit/dittofs/internal/identity/idmap"
 	"github.com/cubbit/dittofs/pkg/auth/sid"
 	"github.com/cubbit/dittofs/pkg/identity"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -16,7 +17,7 @@ func sssdState(dir string) *State {
 	st := &State{Settings: defaultSettings()}
 	st.Settings.IDSource.Source = identity.SourceSSSD
 	st.idMap = entity.IDMap{DomainSID: dir}
-	st.plan = st.Settings.IDSource.Plan(st.idMap)
+	st.plan = idmap.SourcePlan(st.Settings.IDSource, st.idMap)
 	return st
 }
 
