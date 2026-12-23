@@ -524,14 +524,16 @@ suites:
   # The syncer's benchmarks, B1 to B3 and B4 once it lands, once per pull request through
   # syncer-bench's script and guard, so none rots while unit stays green: go test never runs a
   # benchmark function.
+  # decision: a suite of its own, not an option of syncer-bench, which would inherit its metrics:
+  # one-count figures stay out of the history.
   # decision: non-blocking on pull requests, as settings-scan-smoke is, and blocking after a merge
-  # (RFC 3 §8.1). B3's wait-p99/round reads an order, but how often B parks past one transfer
+  # and nightly. B3's wait-p99/round reads an order, but how often B parks past one transfer
   # follows the real time its puts take, so it exceeds 1 when more than 1% of B's waits run past
   # one transfer while B is parked in debt; its failure line names how many. After a merge dt's
   # retry runs pool again on the same runner, which excuses a one-off stall, not a slow runner.
   # Once pool is flaky twice in a week on develop (RFC 29 §4.7), give B3 a switch that only
-  # reports its wait and set it here rather than quarantine pool, since a quarantine entry names the whole test and would hide
-  # B1 and B3's a-over-cap with it.
+  # reports its wait and set it here, with the flaky issue and an expiry beside it, rather than
+  # quarantine pool: a quarantine entry names the whole test, and would hide B1 and a-over-cap.
   syncer-bench-smoke:
     cmd: test/syncer/bench.sh {test} {out}
     tests: [pool, sched]

@@ -72,7 +72,7 @@ printf '%s\n' "$names" | awk -v n="$n" -v file="$out/$test.txt" '
 			k = split(line, f, " ")
 			i = 1
 			if (f[1] ~ /^Benchmark/) { name = f[1]; sub(/-[0-9]+$/, "", name); i = 2 }
-			if (i == 2 && k > 1 && f[2] !~ /^[0-9]+$/) name = "" # a --- FAIL beside the name
+			if (i == 2 && f[2] == "---") name = "" # a --- FAIL beside the name
 			if (name == "" || f[i] !~ /^[0-9]+$/) continue
 			for (j = i + 2; j <= k; j += 2) if (f[j] == "ns/op") { got[name]++; name = ""; break }
 		}
