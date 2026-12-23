@@ -8,23 +8,27 @@ import (
 
 	"github.com/cubbit/dittofs/internal/identity"
 	"github.com/cubbit/dittofs/internal/identity/directory"
+	pid "github.com/cubbit/dittofs/pkg/identity"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 )
 
 // A section with no rows yields the defaults: NTLM on, NetBIOSName DITTOFS,
-// uids and gids from 1 000 000 to 1 999 999 999 and a directory stale grace
+// uids and gids from 2 000 200 000 to 2 147 483 647, id_source attributes
+// with SSSD's defaults, and a directory stale grace
 // of 15 minutes. The defaults are read
 // from the value the section is declared with, since the settings read that
 // applies them to a section with no rows is not built yet.
 func TestDefaultSettings(t *testing.T) {
 	got := identity.DefaultSettings()
 	want := identity.Settings{
-		IDRange:             entity.IDRange{Lo: 1_000_000, Hi: 1_999_999_999},
+		IDRange:             entity.IDRange{Lo: 2_000_200_000, Hi: 2_147_483_647},
 		NTLM:                true,
 		NetBIOSName:         "DITTOFS",
 		DirectoryStaleGrace: 15 * time.Minute,
+		IDSource: pid.IDSource{Source: "attributes", RangeMin: 200_000, RangeMax: 2_000_200_000,
+			RangeSize: 200_000, Helpers: 10},
 	}
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("default settings = %+v, want %+v", got, want)
 	}
 	if err := got.Validate(); err != nil {

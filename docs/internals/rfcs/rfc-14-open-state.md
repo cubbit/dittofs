@@ -309,8 +309,10 @@ principal. A null session joins no client while it is null: it opens no file.
 A guest session never joins a machine's record: it registers one of its own
 (below). A null session re-authenticated as a user or as a guest joins then, as
 at a first setup. Any other re-authentication leaves the session in the record
-it had joined until it ends. While null or guest, its opens are offered no
-caching grant, lease or oplock, and none is durable or persistent.
+it had joined until it ends. While such a session is null or guest, the adapter
+asks for no caching grant, lease or oplock for its opens, and for no durable or
+persistent one; open state withholds them itself only under a guest's own record
+(below).
 
 **A guest's record is its session's alone.** A guest proves no one, so its
 record **MUST** be named by its session, never by the `ClientGuid` the client
@@ -325,7 +327,8 @@ refuses an unproven client whose `Recovery` is reconnect.
 > decision: a guest gets a record at all because open state keeps no open under
 > a client it does not know, and closes a session's opens only through its
 > client. The exemption from proof holds only while such a client can neither
-> reconnect an open nor hold a lease. Withdraw it if one ever can.
+> reconnect an open nor hold a caching grant or a durable open. Withdraw it if
+> one ever can.
 
 A session of a connection whose `ClientGuid` is all zero never joins a machine's
 record ([RFC 22

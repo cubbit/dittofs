@@ -104,7 +104,7 @@ func (n *joinNode) installation(t *testing.T) entity.Installation {
 // is the fixture's domain.
 func (n *joinNode) reconcile(t *testing.T) {
 	t.Helper()
-	st := identity.State{Settings: identity.Settings{IDRange: entity.DefaultIDRange, NTLM: true, NetBIOSName: "NAS"}, Directory: n.rec, Machine: n.versions(t), Join: n.installation(t).Join}
+	st := identity.State{Settings: identity.Settings{IDRange: entity.DefaultIDRange, NTLM: true, NetBIOSName: "NAS", IDSource: pid.DefaultIDSource()}, Directory: n.rec, Machine: n.versions(t), Join: n.installation(t).Join}
 	for s, err := range n.st.ControlPlane().Settings(context.Background(), entity.SettingScope{Kind: entity.ScopeInstallation}) {
 		if err != nil {
 			t.Fatal(err)

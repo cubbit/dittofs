@@ -15,9 +15,8 @@ const benchScaleEnv = "DITTOFS_STRESS_SCALE"
 
 // benchSmallSegmentCap is the segment size at the small scale. The journal's
 // first spare stock, which a composition fills before it starts, comes to
-// about 1.5 GiB rather than 24.5 GiB, and a B5 composition's writes still fit
-// in that first stock, as they do at the format's own size; with 4 MiB
-// segments B5's bursts were refused for capacity.
+// about 1.5 GiB rather than 24.5 GiB, and to 2 GiB for a run of bursts, whose
+// writes fill more segments at this size (benchBurstSettings).
 const benchSmallSegmentCap = 16 << 20
 
 // benchScaleOf is s at the scale value names, and whether that scale takes

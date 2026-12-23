@@ -45,6 +45,9 @@ func createGroup(_ context.Context, tx entity.ControlPlaneTx, in writeIn[groupDo
 		return apiv1.Group{}, in.ID, err
 	}
 	g := entity.Group{Principal: entity.NewGroup(), Name: sp.Name, IDs: ids}
+	if err := refuseLocalInSpan(tx, nil, g.IDs); err != nil {
+		return apiv1.Group{}, g.Principal.ID, err
+	}
 	a := entity.Alloc{GID: sp.GID == nil, RID: true}
 	if a.GID {
 		if a.Range, err = idRange(tx); err != nil {
@@ -72,7 +75,11 @@ func putGroup(_ context.Context, tx entity.ControlPlaneTx, in writeIn[groupDoc, 
 	if err := named(g.Name, in.Body.Spec.Name); err != nil {
 		return apiv1.Group{}, in.ID, err
 	}
+	was := g.IDs
 	if g.IDs, err = withNumber(g.IDs, entity.SchemeGID, in.Body.Spec.GID, "spec.gid"); err != nil {
+		return apiv1.Group{}, in.ID, err
+	}
+	if err := refuseLocalInSpan(tx, was, g.IDs); err != nil {
 		return apiv1.Group{}, in.ID, err
 	}
 	g.Name = in.Body.Spec.Name

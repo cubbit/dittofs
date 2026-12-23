@@ -502,7 +502,7 @@ func TestAFailedBreakGoesToTheNextSession(t *testing.T) {
 
 // A session that proved no one never connects an SMB machine's client, one
 // that reconnects: its Connect is ErrInvalid and registers no path.
-func TestAGuestOrNullSessionNeverConnectsAMachine(t *testing.T) {
+func TestAGuestSessionNeverConnectsAMachine(t *testing.T) {
 	s := newShares(t, nil, nil)
 	alice := s.user(t, "alice", "", s.share, entity.AccessReadWrite)
 	guest := signedIn(entity.Principal{}, 1)
@@ -530,7 +530,9 @@ func TestAGuestSessionConnectsAClientOfItsOwn(t *testing.T) {
 	info := smb("node 1, epoch 1, session 1", 0)
 	info.Recovery = entity.RecoverNever
 	id, gen, err := n.Connect(t.Context(), c, info, &vfstest.Callbacks{})
-	n.must(t, err)
+	if err != nil {
+		t.Fatalf("a guest's Connect: %v, want it connected", err)
+	}
 	c.Client = id
 	if _, err := n.Open(t.Context(), c, vfs.OpenRequest{H: h, Disposition: vfs.OpenExisting, Access: entity.ReadData, Deny: entity.WriteData}); err != nil {
 		t.Fatalf("a guest's open: %v, want it granted", err)

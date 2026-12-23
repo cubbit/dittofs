@@ -46,6 +46,45 @@ func (c ControlPlane) Holder(ctx context.Context, id entity.ProtocolID) (u entit
 
 func (c controlTx) Holder(id entity.ProtocolID) (entity.User, bool, error) { return holderIn(c.tx, id) }
 
+// HeldIn guards the scheme's whole index, then walks it and yields each
+// principal whose spelling parses as a decimal in [lo, hi]. A deletion's mark
+// removes its principal's spelling rows (unindex), so no marked principal is
+// found.
+//
+// ponytail: walks every spelling of the scheme, since the index orders the
+// decimal spellings as text, where a numeric range is no one key range, and
+// guards the whole scheme, so any uid or gid written concurrently retries the
+// write. Scan one key range per decimal length when an id_range write over
+// 10^5 principals shows in its cost.
+func (c controlTx) HeldIn(scheme entity.ProtocolScheme, lo, hi uint32) iter.Seq2[entity.Principal, error] {
+	return func(yield func(entity.Principal, error) bool) {
+		prefix := []byte{keys.KindPX, byte(scheme)}
+		if err := c.tx.GuardRange(prefix); err != nil {
+			yield(entity.Principal{}, err)
+			return
+		}
+		for row, err := range c.tx.Scan(prefix, nil) {
+			if err != nil {
+				yield(entity.Principal{}, err)
+				return
+			}
+			v, _, err := keys.ReadString(row.Key[len(prefix):])
+			if err != nil {
+				yield(entity.Principal{}, err)
+				return
+			}
+			n, err := strconv.ParseUint(string(v), 10, 32)
+			if err != nil || n < uint64(lo) || n > uint64(hi) {
+				continue
+			}
+			p, _, err := decodeProtocolRow(scheme, row.Value)
+			if !yield(p, err) || err != nil {
+				return
+			}
+		}
+	}
+}
+
 // holderIn reads the spelling id's row and the user or machine record it
 // names.
 func holderIn(r kv.Reader, id entity.ProtocolID) (entity.User, bool, error) {

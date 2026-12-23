@@ -102,7 +102,7 @@ func effective(t *testing.T, s *metadata.Store, share entity.ShareID, p entity.P
 	return entity.AccessReadWrite
 }
 
-// group is a group holding a fresh gid, above the default allocation range,
+// group is a group holding a fresh gid, below the default allocation range,
 // and a fresh SID.
 func group(name string) entity.Group {
 	n := fixtureIDs.Add(1)
@@ -1148,5 +1148,75 @@ func testUserAPIFields(t *testing.T, kvo Opener) {
 	}
 	if want := time.Unix(1_800_000_000, 0); !got.NotBefore.Equal(want) {
 		t.Errorf("not before: got %v, want %v", got.NotBefore, want)
+	}
+}
+
+// HeldIn yields each principal holding a uid, or a gid, inside the range,
+// both ends included, and none outside it nor one marked deleted; it is read
+// tracked, so a uid put inside the range by a write that commits first makes
+// the reading write run again and see its holder.
+func testHeldIn(t *testing.T, kvo Opener) {
+	for _, b := range kvo.backends() {
+		t.Run(b.name, func(t *testing.T) {
+			s, h := heldStore(t, b)
+			cp := s.ControlPlane()
+			lo, in, hi, out, gone := user("lo", uid("1000")), user("in", uid("1500")), user("hi", uid("2000")), user("out", uid("2001")), user("gone", uid("1600"))
+			// Inside [1000, 2000] as text, outside it as numbers. A spelling
+			// that is no number cannot be stored: the store refuses a uid
+			// that is not a canonical decimal.
+			short, long, longer := user("short", uid("999")), user("long", uid("10000")), user("longer", uid("20000"))
+			for _, u := range []entity.User{lo, in, hi, out, gone, short, long, longer} {
+				must(t, errOf(cp.PutUser(ctx, u, 0, entity.Alloc{})))
+			}
+			staff := entity.Group{Principal: entity.NewGroup(), Name: "staff", IDs: entity.ProtocolIDs{gid("1700"), freshSID()}}
+			must(t, errOf(cp.PutGroup(ctx, staff, 0, entity.Alloc{})))
+			g, _, err := cp.User(ctx, gone.Principal)
+			must(t, err)
+			must(t, cp.DeleteUser(ctx, gone.Principal, g.Generation))
+
+			held := func(tx entity.ControlPlaneTx, scheme entity.ProtocolScheme) ([]entity.Principal, error) {
+				var ps []entity.Principal
+				for p, err := range tx.HeldIn(scheme, 1000, 2000) {
+					if err != nil {
+						return nil, err
+					}
+					ps = append(ps, p)
+				}
+				return ps, nil
+			}
+			sameSet := func(got, want []entity.Principal) bool {
+				return len(got) == len(want) && !slices.ContainsFunc(want, func(p entity.Principal) bool { return !slices.Contains(got, p) })
+			}
+			must(t, cp.Write(ctx, entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
+				if got, err := held(tx, entity.SchemeUID); err != nil || !sameSet(got, []entity.Principal{lo.Principal, in.Principal, hi.Principal}) {
+					t.Errorf("HeldIn(uid, 1000, 2000) = %v, %v; want lo, in and hi, not out (2001), 999, 10000, 20000 nor the marked gone", got, err)
+				}
+				if got, err := held(tx, entity.SchemeGID); err != nil || !sameSet(got, []entity.Principal{staff.Principal}) {
+					t.Errorf("HeldIn(gid, 1000, 2000) = %v, %v; want staff alone", got, err)
+				}
+				return nil
+			}))
+
+			late := user("late", uid("1800"))
+			var seen []entity.Principal
+			attempts := 0
+			outer, inner := race(h,
+				func() error {
+					return cp.Write(ctx, entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
+						attempts++
+						var err error
+						if seen, err = held(tx, entity.SchemeUID); err != nil {
+							return err
+						}
+						return errOf(tx.PutNetgroup(entity.Netgroup{Name: "lab"}, 0))
+					})
+				},
+				func() error { return errOf(cp.PutUser(ctx, late, 0, entity.Alloc{})) })
+			must(t, inner)
+			must(t, outer)
+			if attempts != 2 || !slices.Contains(seen, late.Principal) {
+				t.Errorf("HeldIn raced by a uid put inside the range: %d attempts, saw %v; want 2 attempts seeing late %v", attempts, seen, late.Principal)
+			}
+		})
 	}
 }

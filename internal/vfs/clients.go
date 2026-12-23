@@ -148,8 +148,10 @@ func (fs *Filesystem) Connect(ctx context.Context, c vfs.Call, info vfs.ClientIn
 	// know and only a record's session closes its opens. Its adapter names the
 	// record by the session, never by what the client sent, and open state
 	// joins no other session to it while it lives. The exemption holds only
-	// while such a client can neither reconnect an open nor hold a grant or
-	// a durable open: withdraw it if it ever can.
+	// while such a client can neither reconnect an open nor hold a caching
+	// grant or a durable open: withdraw it if it ever can. A null session
+	// proved no one either and reads the same here, so refusing it a client
+	// is the adapter's: it never sends a Connect for one.
 	if cb == nil || info.Recovery == 0 || info.Recovery == entity.RecoverReconnect && c.Identity.Proof < vfs.ProofSecret {
 		return 0, 0, vfs.ErrInvalid
 	}

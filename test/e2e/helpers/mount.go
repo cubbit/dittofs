@@ -79,7 +79,7 @@ func Reach(t *testing.T, m *framework.Mount, who Account) Access {
 }
 
 // NoGroup is the primary gid Reach presents: below the server's default
-// allocation range, which starts at 1 000 000, and neither root's 0 nor
+// allocation range, which starts at 2 000 200 000, and neither root's 0 nor
 // anonymous's 65534, so it maps to no group and a caller's groups are its
 // gids alone. A user's record holds no primary gid the API could give it.
 const NoGroup = 999_999
