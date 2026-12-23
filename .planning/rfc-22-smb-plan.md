@@ -1217,19 +1217,22 @@ RFC 20 §4.7's `Keep`, §6.4.
   carries no durable context (RFC 22 §6.4; T2.5), and none of them for a session with a record
   of its own (RFC 22 §4.4); the response contexts.
 - T10.2 Reconnect: routed by the `FileId`'s persistent half, never the path; the client, create
-  GUID, lease key, principal and share passed for RFC 14's match, a lease's name match plan gap
-  21's; the open attached to the reconnecting session and tree; otherwise
-  `STATUS_OBJECT_NAME_NOT_FOUND`; the open's current write-through mode found again, from where this
-  epic's document settles, since the record keeps none (RFC 22 §9.4, §16.4); each channel kept by
+  GUID, lease key, principal and share passed for RFC 14's match, which needs the client only
+  under a lease and otherwise moves the open to it (RFC 22 §6.4); a lease's name compared by the
+  service (`STATUS_INVALID_PARAMETER`); the open attached to the reconnecting session and tree;
+  otherwise `STATUS_OBJECT_NAME_NOT_FOUND`; current write-through mode passed on the create as
+  `OpenRequest.WriteThrough` and kept in `Open.WriteThrough` (RFC 14 §8.1; plan gap 21); each channel kept by
   `Keep` while its session holds a durable open (plan gap 10).
 - T10.3 Replay: a replayed `CREATE` by its create GUID, `ErrCreateInUse` as
   `STATUS_DUPLICATE_OBJECTID`; the request's `Channel` from its channel sequence and replay flag on
   3.x; no replay matched by message ID.
 - T10.4 App instance takeover: `AppInstanceId` and its version as `OpenRequest.Instance`, the
   client from the `Call`; the different-client and read checks are the service's (RFC 14 §8.1);
-  no app instance passed for a session with a record of its own (RFC 22 §4.4).
+  no app instance passed for a session with a record of its own (RFC 22 §4.4); `pkg/vfs`'s
+  `ErrInstanceVersion` answered `STATUS_FILE_FORCED_CLOSED` (RFC 17 §4.3).
 - T10.5 §18's §4.3, §4.4, §6.4 and §6.5 rows over loopback (§7): the client record's durable
-  reconnect, the matching rules, a reconnect after a rename, app instance takeover,
+  reconnect, the matching rules, a reconnect after a rename (the old name of a leased file is
+  refused), app instance takeover,
   `PreviousSessionId` and the per-session disconnect, a durable and a persistent open across a
   restart, a session after a restart, replays by create GUID and by channel sequence on a second
   channel; the lock-sequence replay is T11.5's.
@@ -1591,14 +1594,14 @@ settled keeps its number, with what settled it.
 20. **Case-insensitive EA names** (RFC 22 §9.5; RFC 7 §2.7; RFC 17 §3.0, §3.1). Settled by RFC 7
     §2.7: `ChangeXattrs` matches names without case and applies one `SET_INFO`'s list in one call.
     The service's half is Epic 8's.
-21. **Lease-reconnect name matching** (RFC 22 §6.4; RFC 17 §3.0's `OpenRequest`). `pkg/vfs`'s
-    `OpenRequest` leaves a lease reconnect's file name unmatched by the service, the adapter
-    comparing the name its request carries with the open's before calling, but nothing gives the
-    adapter the open's name: `OpenResult` carries none, and a reconnect comes after the
-    connection, and its `FileId` table, are gone. RFC 22 §6.4's reconnect checks name no file
-    name either. Proposed: the service matches the name with the rest of a reconnect's match,
-    since a comparison after the call would come after the open was reattached, under the share's
-    fold as a lookup compares. Epic 10.
+21. **Lease-reconnect name matching** (RFC 22 §6.4; RFC 14 §8.1): settled. The service compares
+    the name with the rest of a reconnect's match, under the share's case rule, since a comparison
+    after the call would come after the open was reattached. `pkg/vfs`'s `OpenRequest` and
+    `pkg/openstate`'s `ReconnectMatch` change in epic 10, with the client matched only under a
+    lease and `Adopt`, `OpenRequest.WriteThrough` and `Open.WriteThrough`; the `decision:` comment in
+    `pkg/openstate/durable.go` that matches the client on every reconnect goes. Epic 10 also settles
+    how the service learns at a write that its open is persistent or write-through, `CheckIO`
+    answering only an error.
 22. **The durable grant** (RFC 14 §8.1; RFC 22 §6.4; RFC 17 §3.0's `OpenResult`). RFC 22 §6.4
     grants a durable handle only beside a batch oplock or a lease with handle caching, while
     RFC 14 §8.1 sets durability per open from its create request, and `OpenResult` does not

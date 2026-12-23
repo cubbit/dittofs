@@ -37,8 +37,8 @@
   <text x="24" y="202" class="h">durable handle</text><text x="24" y="220" class="s">60 s, at most 300 s</text>
   <rect x="210" y="180" width="216" height="72" rx="6" class="ok"/>
   <text x="224" y="204" class="yes">✓</text><text x="242" y="204" class="l">reconnects</text>
-  <text x="224" y="224" class="s">S1 lost nothing; same user, share,</text>
-  <text x="224" y="240" class="s">client and lease key, in its timeout</text>
+  <text x="224" y="224" class="s">same user, share and lease key;</text>
+  <text x="224" y="240" class="s">same client if under a lease</text>
   <rect x="440" y="180" width="216" height="72" rx="6" class="ok"/>
   <text x="454" y="204" class="yes">✓</text><text x="472" y="204" class="l">reconnects through P2</text>
   <text x="454" y="224" class="s">new session; the open was at S1,</text>
