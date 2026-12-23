@@ -287,9 +287,9 @@ suites:
           - go test -race -timeout=5m -run=^(TestReferenceMatchesCommandTrees|TestImports|TestOpenAPIMatchesRouteTable|TestRepositoryNamesNoRefusedVariable)$ ./internal/node/api/ ./cmd/gendocs/ ./pkg/identity/ ./pkg/bootstrap/
   # The fuzz targets listed here, past their seeds, which unit runs; unrelated to test/fuzz.
   # go test fuzzes one target of one package at a time, so each is one line, and every line runs
-  # even after one fails. A line that fuzzes nothing, its target gone or its package left with no
-  # test files, fails: go test exits 0 for it, and dt fails any command naming -fuzz whose output
-  # says so. A target joins with its line here and its line in
+  # even after one fails. A line that fuzzes nothing fails: go test exits 0 when its target is
+  # gone, so dt fails any command naming -fuzz that exits 0 without the fuzzer's "fuzz: elapsed:"
+  # line in its output. A target joins with its line here and its line in
   # test/fuzz-weekly/tests.txt, which names its owner. A crasher lands under its package's
   # testdata/fuzz/, and the last line copies it into {out} for its owner to commit as a seed.
   # The generated corpus is not kept between nights.
