@@ -1247,18 +1247,27 @@ suites:
         blocking: false
       knfsd:
         # decision: 800 rounds. Six hosted nightly samples of the 50-round
-        # block measured 0.52-1.05 s a round, with ~11 s of probes and ~0.3 s
-        # for fixture up; 800 at the slowest figure is ~14.2 min with probes,
-        # inside the 10-15 minute nightly budget. The
-        # sizes are for hosted runners: a local ref cell measured 2.88 s a
-        # round. The random start and --stop match the samba control, and the
+        # generator 5 block measured 0.52-1.05 s a round, with ~11 s of probes
+        # and ~0.3 s for fixture up; 800 at the slowest figure is ~14.2 min
+        # with probes, inside the 10-15 minute nightly budget. The generator
+        # 5 estimate is superseded here by a hosted nightly trial on 2026-12-22
+        # at generator 6: 800 rounds passed in a 10m0s cell (~9m12s block;
+        # same-set median 0.416 s, p90 1.455 s; 76 remounts, median 0.059 s)
+        # with 0 diverged and 0 not run; vers coverage was 3: 616, 4.0: 110,
+        # 4.1: 74, all passed. A second generator 6 trial passed 800 rounds in
+        # a 7m43s cell (vers 640/50/110; same-set median 0.307 s, p90 1.127 s).
+        # Both trials predate #8646's per-file tree-setup fsync. In the first
+        # trial 184 of 800 rounds (23%) drew v4, in the second 160 (20%); v3
+        # stays the base and majority. Re-size n from dt history if the cell time approaches the
+        # budget; a climbing not-run count points to a v4 mount or kernel
+        # problem. The random start and --stop match the samba control, and the
         # timeout covers a block plus stability replays.
         # decision: the matrix value is the base version, and generator 6
-        # draws NFS 4.0/4.1 from the plan on a v3 base (generator 9 also draws
-        # 4.2). The nightly stays on --gen 5 (NFSv3) until a ditto timing run's
-        # wall time fits the nightly budget (#8418, #8372); flip both NFS commands to generator 9
-        # in the follow-up after that timing and a green reference control;
-        # that follow-up updates #8418 and #8372 as well.
+        # draws NFS 4.0/4.1 from the plan on a v3 base (generator 10 includes
+        # v4.2 and widens the NFS value domains and operations); generator 6
+        # refuses a 4.x base, so the matrix stays ["3"] while both NFS cells
+        # run --gen 6. Generator 10 is the next step once a timing run fits
+        # the nightly budget.
         # Every fixture up enables all supported versions and waits for v4
         # grace (~10 s normally, up to ~60 s if v4 does not come up) even on
         # a v3 block.
@@ -1266,33 +1275,47 @@ suites:
         cmd:
           - install -m 0755 {bin}/fsfuzz /var/tmp/fsfuzz-bin
           - /var/tmp/fsfuzz-bin fixture up --proto nfs --vers {nfs} --dut ref
-          - { sh: 'v={nfs}; n=800; r=$(od -An -N4 -tu4 /dev/urandom) || exit 1; from=$(( r % 1000000000 + 1 )); c=$(git describe --always --abbrev=9 --dirty --exclude=\* 2>/dev/null) || c=unknown; mkdir -p {out}/fs-fuzz || exit 1; echo "fs-fuzz: rounds $from..$((from + n - 1)) at $c; replay a failure from its report at that commit (gen and commit inside): fsfuzz fixture up --proto nfs --vers $v --dut ref, then fsfuzz run --proto nfs --dut ref --gen G --from N --count 1, or fsfuzz run --proto nfs --dut ref --plan <report>/original.plan; fsfuzz fixture down --proto nfs after" | tee {out}/fs-fuzz/rounds.txt; exec /var/tmp/fsfuzz-bin run --proto nfs --dut ref --gen 5 --from "$from" --count "$n" --minimise=false --stop --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml' }
+          - { sh: 'v={nfs}; n=800; r=$(od -An -N4 -tu4 /dev/urandom) || exit 1; from=$(( r % 1000000000 + 1 )); c=$(git describe --always --abbrev=9 --dirty --exclude=\* 2>/dev/null) || c=unknown; mkdir -p {out}/fs-fuzz || exit 1; echo "fs-fuzz: rounds $from..$((from + n - 1)) at $c; replay a failure from its report at that commit (gen and commit inside): fsfuzz fixture up --proto nfs --vers $v --dut ref, then fsfuzz run --proto nfs --dut ref --gen G --from N --count 1, or fsfuzz run --proto nfs --dut ref --plan <report>/original.plan; fsfuzz fixture down --proto nfs after" | tee {out}/fs-fuzz/rounds.txt; exec /var/tmp/fsfuzz-bin run --proto nfs --dut ref --gen 6 --from "$from" --count "$n" --minimise=false --stop --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml' }
           - /var/tmp/fsfuzz-bin fixture down --proto nfs
         needs: [linux, root, knfsd, nfs-client, rpcbind, "port:2049"]
         blocking: false
         timeout: { test: 20m, cell: 25m }
       nfs:
-        # decision: 200 rounds. Three hosted-runner samples with the size:dir
-        # and other observed divergences accepted by a local known file had
-        # 200-round cells of 11m32s, 11m43s and 12m2s (3.12-3.29 s a round,
-        # ~5% spread), inside the 10-15 minute budget; re-size from dt history
-        # if the plan mix shifts.
+        # decision: 200 rounds. Three hosted-runner samples at generator 5
+        # with the size:dir and other observed divergences accepted by a local
+        # known file had 200-round cells of 11m32s, 11m43s and 12m2s
+        # (3.12-3.29 s a round, ~5% spread), inside the 10-15 minute budget.
+        # The generator 6 block is untimed at v4 on DittoFS: two trials
+        # stopped after 8 and 131 rounds at vers 3 (127 passed, 3 known, 1
+        # diverged, 0 not run in the longer) on the unstable
+        # lstat:mtime:advanced/unchanged signature (#8718; both at ac=yes), and
+        # the 22 Dec nightly also stopped on lstat:nlink:dir (#8771). No v4
+        # round has run and v4 cost is unknown; until #8718 and #8771 are fixed
+        # or accepted, a night may stop before a v4 epoch and is unlikely to
+        # finish its 200 rounds. A v4 mount failure is graded not run (DESIGN
+        # §5.1), and one not-run round with no divergence grades the whole cell
+        # not run (exit 75). Watch the not-run count and the vers rows for
+        # "never drawn" (about 1 in 4 full blocks misses 4.0/4.1 by chance; act
+        # on a repeat); re-size from dt history if the plan mix shifts or the
+        # cell nears the budget.
         # --stop ends the block at the first untriaged divergence; the observed
         # directory-size and flock divergences are handled by the
         # comparer and known-nfs.yaml. The namespaced client gives the reference
         # its own rpcbind and statd beside the DittoFS share, which registers on
         # the host's rpcbind.
-        # decision: stays on --gen 5 (NFSv3) until the generator 9 timing run
-        # fits the nightly budget; generator 9 then draws the version per
-        # epoch on a v3 base (DESIGN §5.1), including v4.2 and its operations.
+        # decision: generator 6 draws the version per epoch on a v3 base
+        # (DESIGN §5.1); the matrix stays ["3"]. Generator 10, including v4.2
+        # and the widened NFS value domains and operations, is the next step
+        # after a timing run fits.
         # decision: the reference knfsd mounts its nfsd filesystem again inside
         # the client's network namespace, so it exports and listens there
         # rather than on the host's stack.
         # decision: starts non-blocking; the observed divergences are recorded
-        # in the comparer and known-nfs.yaml, and new ones are triaged under
-        # #8090. Make it blocking after a few nightlies have run it green. The
-        # explicit --known path makes a missing file fail instead of loading
-        # empty.
+        # in the comparer and known-nfs.yaml, and new ones are triaged as they
+        # appear with the report's original.plan (DESIGN §12.4; the nightly
+        # runs --minimise=false). Make it
+        # blocking after a few nightlies have run it green. The explicit
+        # --known path makes a missing file fail instead of loading empty.
         # A timed-out run receives SIGINT when dt runs as a user, which
         # fsfuzz's signal handler uses to tear down the NFS fixture in this
         # namespace before exiting; when dt runs as root it is killed and the
@@ -1316,13 +1339,15 @@ suites:
           - install -m 0755 {bin}/fsfuzz /var/tmp/fsfuzz-bin
           - mount -t nfsd nfsd /proc/fs/nfsd
           - /var/tmp/fsfuzz-bin fixture up --proto nfs --vers {nfs} --dut dfs --dut-server {server} --dut-port {nfs-port} --dut-export /export --dut-squash-cmd {squash}
-          - { sh: 'n=200; r=$(od -An -N4 -tu4 /dev/urandom) || exit 1; from=$(( r % 1000000000 + 1 )); c=$(git describe --always --abbrev=9 --dirty --exclude=\* 2>/dev/null) || c=unknown; mkdir -p {out}/fs-fuzz || exit 1; echo "fs-fuzz: rounds $from..$((from + n - 1)) at $c; replay a failure from its report at that commit (gen and commit inside; see test/fsfuzz/README.md for the NFS fixture): fsfuzz run --proto nfs --dut dfs --known test/fsfuzz/known-nfs.yaml --gen G --from N --count 1 (replay a squashed round under dt), or fsfuzz run --proto nfs --dut dfs --known test/fsfuzz/known-nfs.yaml --plan <report>/original.plan" | tee {out}/fs-fuzz/rounds.txt; exec /var/tmp/fsfuzz-bin run --proto nfs --dut dfs --dut-squash-cmd {squash} --gen 5 --from "$from" --count "$n" --minimise=false --stop --known test/fsfuzz/known-nfs.yaml --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml' }
+          - { sh: 'n=200; r=$(od -An -N4 -tu4 /dev/urandom) || exit 1; from=$(( r % 1000000000 + 1 )); c=$(git describe --always --abbrev=9 --dirty --exclude=\* 2>/dev/null) || c=unknown; mkdir -p {out}/fs-fuzz || exit 1; echo "fs-fuzz: rounds $from..$((from + n - 1)) at $c; replay a failure from its report at that commit (gen and commit inside; see test/fsfuzz/README.md for the NFS fixture): fsfuzz run --proto nfs --dut dfs --known test/fsfuzz/known-nfs.yaml --gen G --from N --count 1 (replay a squashed round under dt), or fsfuzz run --proto nfs --dut dfs --known test/fsfuzz/known-nfs.yaml --plan <report>/original.plan" | tee {out}/fs-fuzz/rounds.txt; exec /var/tmp/fsfuzz-bin run --proto nfs --dut dfs --dut-squash-cmd {squash} --gen 6 --from "$from" --count "$n" --minimise=false --stop --known test/fsfuzz/known-nfs.yaml --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml' }
           - /var/tmp/fsfuzz-bin fixture down --proto nfs
         needs: [linux, root, knfsd, nfs-client, rpcbind]
         blocking: false
-        # The hosted-measured block is ~11.5-12 min; 30m covers it with
-        # headroom for a slower hosted round or a divergence's stability
-        # replays.
+        # The generator 5 hosted-measured block is ~11.5-12 min; a full
+        # generator 6 DittoFS block is unmeasured. The v3 trial measured
+        # same-set median 1.121 s, p90 8.379 s from a 131-round trial (127
+        # passed; 6m35s cell). 30m covers slower hosted rounds, a slow mount
+        # failure or a divergence's stability replays.
         timeout: { test: 30m, cell: 35m }
 
   # Each platform's own client mounts the fixture's share over SMB, and the workloads run over the
