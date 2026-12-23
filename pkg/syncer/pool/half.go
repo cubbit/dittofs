@@ -52,9 +52,9 @@ type half struct {
 	// +1, or gives back, -1; only tests set it, before any call.
 	heldHook func(cl *call, delta int64)
 
-	// onOutcome, when set, is handed each ended try's outcome (RFC 3 §2.8), on the
-	// transfer's goroutine and outside the lock; tests set it, before any
-	// call, until health sets it in New.
+	// onOutcome is handed each ended try's outcome (RFC 3 §2.8), on the
+	// transfer's goroutine and outside the lock: New sets it to the pool's
+	// health recorder, and tests wrap it, before any call.
 	onOutcome func(outcome)
 
 	pool int // the half's workers
@@ -214,11 +214,12 @@ type storeHalf struct {
 	throughput atomic.Int64
 
 	// Health (RFC 3 §2.8): the direction's state, which only step changes,
-	// under hmu; the snapshot step publishes from it, which admit and
-	// Flow.Health load; the probes' durations; and the calls refused as
-	// unhealthy.
+	// and the schedule of its own probes, under hmu; the snapshot step
+	// publishes from it, which admit and Flow.Health load; the probes'
+	// durations; and the calls refused as unhealthy.
 	hmu              sync.Mutex
 	hs               dirState
+	ownAt            time.Duration // when its next own probe falls due, under hmu; 0 none
 	health           atomic.Pointer[unhealthy]
 	probeDur         histogram
 	refusedUnhealthy atomic.Uint64

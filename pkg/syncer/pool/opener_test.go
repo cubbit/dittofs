@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,6 +28,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/syncer/syncertest"
 	"github.com/cubbit/dittofs/pkg/transform"
 	"github.com/cubbit/dittofs/pkg/transform/chain"
+	"github.com/cubbit/dittofs/pkg/transform/keys"
 	"github.com/cubbit/dittofs/pkg/transform/keystest"
 )
 
@@ -81,15 +83,25 @@ type env struct {
 // checksum sum. It builds no syncer.
 func newCodec(tb testing.TB, maxChunk int, sum remote.Checksum, cfg ...transform.Config) *env {
 	tb.Helper()
+	return newCodecChain(tb, maxChunk, sum, cfg, keystest.NewMemory())
+}
+
+// codecNS is the namespace every test codec serves.
+var codecNS = entity.NamespaceID{15: 1}
+
+// newCodecChain is newCodec over the chain cfg, its keys from k; the
+// namespace encrypts when cfg names a transform that encrypts.
+func newCodecChain(tb testing.TB, maxChunk int, sum remote.Checksum, cfg []transform.Config, k keys.Provider) *env {
+	tb.Helper()
 	ctx := context.Background()
-	c, err := chain.NewChain(ctx, cfg, keystest.NewMemory(), chain.Deps{
-		Logger: slog.New(slog.DiscardHandler), Recorder: noRecorder{}, Encrypts: func(entity.NamespaceID) bool { return false },
+	encrypts := slices.ContainsFunc(cfg, func(c transform.Config) bool { return c.Name == "aes-gcm" })
+	c, err := chain.NewChain(ctx, cfg, k, chain.Deps{
+		Logger: slog.New(slog.DiscardHandler), Recorder: noRecorder{}, Encrypts: func(entity.NamespaceID) bool { return encrypts },
 	})
 	if err != nil {
 		tb.Fatalf("NewChain: %v", err)
 	}
-	ns := entity.NamespaceID{15: 1}
-	pin, err := c.Pin(ctx, ns)
+	pin, err := c.Pin(ctx, codecNS)
 	if err != nil {
 		tb.Fatalf("Pin: %v", err)
 	}
@@ -111,7 +123,7 @@ func newCodec(tb testing.TB, maxChunk int, sum remote.Checksum, cfg ...transform
 	e.mem = memory.New(time.Now, sum)
 	e.w = memory.Wrap(e.mem)
 	e.codec, err = codec.New(e.w, codec.Config{
-		Namespace: ns,
+		Namespace: codecNS,
 		Chain:     c,
 		ChunkID:   func(plain []byte) [32]byte { return sha256.Sum256(plain) },
 		Name:      codecName,
