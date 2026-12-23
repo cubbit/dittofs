@@ -4,7 +4,9 @@
 pieces table for SMB and its tests); [RFC 22](../docs/internals/rfcs/rfc-22-smb.md) §4.1 (signing
 in, the mechanism list, the `CHALLENGE`, sessions in setup);
 [RFC 18](../docs/internals/rfcs/rfc-18-identity.md) §3.1, §3.3, §3.5 and §3.6 (their wire halves);
-[RFC 17](../docs/internals/rfcs/rfc-17-vfs.md) §3.1 (`Principals`).
+[RFC 17](../docs/internals/rfcs/rfc-17-vfs.md) §3.1 (`Principals`);
+[RFC 24](../docs/internals/rfcs/rfc-24-resources.md) §4.4 (the pool charge of a sign-in waiting
+for its next leg).
 **Track:** B.
 **Epic 4 estimate: 5 subtasks, 14.5 man-days.**
 **Depends on:** sync point **S2, SMB test foundations in CI**, for the codec and vector tests;
@@ -46,8 +48,8 @@ context and for an anonymous one; the NTLM and SPNEGO test initiators.
 - Signing, sealing and key derivation from `Keys.Session`: E3, which also holds the derived keys
   and the preauthentication hash in the node's memory only.
 - Building the `Identity` afresh for each request, in the SMB `Router` stage (RFC 20 §4.4): E5.
-- The handshake deadline that also bounds a connection until its first session is authenticated:
-  RFC 20's core, which E5 lifts with `Established`.
+- The handshake deadline that also bounds a connection until its first session is set up, null
+  and guest included: RFC 20's core, which E5 lifts with `Established`.
 - Which shares a keyless session reaches: E6.
 - Ticket and NTLM response verification, the PAC, pass-through: RFC 18's component, behind
   `SignIn`.
@@ -96,7 +98,7 @@ The rules are [the plan's general rules for each epic](rfc-22-smb-plan.md#15-gen
 | R4 | `gss` holds no secret, reads no keytab and opens no connection to a KDC, domain controller or directory | invariant | RFC 20 §4.4 | T4.2, T4.3, T4.4 |
 | R5 | The session, signing, encryption and decryption keys and the preauthentication hash stay in the gateway node's memory: never stored, never sent to another node | MUST NOT | RFC 22 §4.1 | T4.2, T4.3 |
 | R6 | A null and a guest session are anonymous: proof `None` and no key | MUST | RFC 18 §3.6 | T4.5 |
-| R7 | An `AUTHENTICATE` is null, guest or a sign-in by RFC 22 §4.1's test; an empty user name with any other response, and another name with an empty response, fail | MUST | RFC 22 §4.1 | T4.5 |
+| R7 | An `AUTHENTICATE` is null, guest or a sign-in by RFC 22 §4.1's test; an empty user name with any other response fails in the adapter; another name with an empty response goes to `SignIn`, which refuses it | MUST | RFC 22 §4.1 | T4.5 |
 | R8 | With NTLM off, a null or guest sign-in makes no `SignIn` and is still set up | invariant | RFC 22 §4.1 | T4.5 |
 
 **Exchanges**
@@ -104,7 +106,7 @@ The rules are [the plan's general rules for each epic](rfc-22-smb-plan.md#15-gen
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R9 | Each SMB connection has its own `Exchanges`, keyed by session ID; a leg on another connection finds none | invariant | RFC 20 §4.4 | T4.1 |
-| R10 | At most 64 exchanges in setup on a connection; an unfinished re-authentication or binding is outside the count, at most one a session | bound | RFC 22 §4.1 | T4.1 |
+| R10 | At most 64 exchanges in setup on a connection; an unfinished re-authentication or binding is outside the count, at most one a session; what each waiting one keeps is charged to the connection-state pool, and one the pool refuses is not held | bound | RFC 22 §4.1; RFC 24 §4.4 | T4.1 |
 | R11 | An exchange whose next leg has not arrived within 60 s is removed, and so are all on a closed connection; a later leg finds none | bound | RFC 22 §4.1 | T4.1 |
 
 **NTLM**
@@ -141,7 +143,7 @@ The rules are [the plan's general rules for each epic](rfc-22-smb-plan.md#15-gen
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R26 | The package carries each mechanism's initiator, used only by tests: Kerberos with no KDC, NTLM against the in-memory service, SPNEGO with fallback and the mechanism-list MIC | test row | RFC 20 §4.4 | T4.2, T4.4 |
-| R27 | Sessions in setup: the 65th first leg is refused, a leg past 60 s finds none, a closed connection holds none | test row | RFC 22 §16.6 | T4.1 |
+| R27 | Sessions in setup: the 65th first leg is refused, a leg past 60 s finds none, a closed connection holds none, an abandoned re-authentication or binding times out too | test row | RFC 22 §16.6 | T4.1 |
 | R28 | Mechanism list: a MIC intact, altered and removed, a Kerberos-first fallback and a rewritten list, a bare NTLMSSP exchange | test row | RFC 22 §16.6 | T4.4 |
 | R29 | `CHALLENGE` names, joined and not joined, and after `identity.netbios_name` changes | test row | RFC 22 §16.6 | T4.2 |
 | R30 | Keyless sessions: which `AUTHENTICATE` is null, guest or a logon failure | test row | RFC 22 §16.6 | T4.5 |
@@ -156,8 +158,8 @@ test files, and the rest is a review rule.
 - **D1, one `Exchanges` per SMB connection.** The connection owns it and closes it, so no lock
   or table is shared between connections. NFS holds no exchange: `NewExchanges()` and its
   one-leg `Step` with an empty key stay as they are, and SMB gets its own constructor with a
-  count and a wait. A `ponytail:` marker names the ceiling, one timer per unfinished exchange: at
-  most 64 in setup per connection, and one more for each session re-authenticating or binding; a
+  count, a wait and the pool's budget. A `ponytail:` marker names the ceiling, one timer per
+  unfinished exchange: at most 64 in setup per connection, and one more for each session re-authenticating or binding; a
   single sweeper replaces it if a profile shows the timers. Prior art in
   the repository: the `gss` package's one-leg `Exchanges`, which NFS uses.
 - **D2, when `MsvAvFlags` is read.** SPNEGO reads it after `SignIn` has succeeded, from the
@@ -199,9 +201,11 @@ test/integration/ad-dc/  T4.2  tests moved off Server.ComputerName
 
 - **Track:** B. **Depends on:** none.
 - **Covers:** R1, R9, R10, R11, R27.
-- **Deliverables:** a constructor beside `NewExchanges()` taking the count, the wait and a clock;
-  `Step` holding a
-  mechanism that is not done under its `Key`; `Drop(Key)`; `Close()`; `ErrTooManyExchanges`,
+- **Deliverables:** a constructor beside `NewExchanges()` taking the count, the wait, a clock and
+  the connection-state pool's budget; `Step` holding a
+  mechanism that is not done under its `Key` and charging what it keeps, a number the mechanism
+  reports after each leg; `Drop(Key)`; `Close()`;
+  `ErrTooManyExchanges`, for a full count or a refused charge,
   apart from the logon failure so the caller can answer insufficient resources; a way to step
   an exchange for an established session outside the count, at most one for a session. NFS's
   one-leg use is unchanged.
@@ -215,13 +219,17 @@ test/integration/ad-dc/  T4.2  tests moved off Server.ComputerName
   none, on an injected clock (catches the wrong bound or one measured from the first leg);
   a re-authentication and a binding step while 64 are
   held, and a second one for the same session is refused (catches them counted or unbounded);
+  one of those left past 60 s is gone, its next leg finds none and another one can start (catches
+  an exchange outside the count that is never timed out);
   a second leg sent to another connection's `Exchanges` under the same key finds none (catches a
   table shared between connections); concurrent legs on one key under `-race` (catches an
   unguarded context); NFS's existing sign-ins, run concurrently (catches
   them contending for the empty key); the leak check after `Close` (catches a timer left
   running); a mechanism held inside a leg while the injected clock passes 60 s, under `-race`:
   the leg finishes and the count is right (catches a context returned for a removed exchange, or
-  a place freed twice).
+  a place freed twice); a budget too small for one exchange refuses its first leg and holds
+  nothing, and after a finished, a timed-out and a closed exchange the budget holds no byte
+  (catches an exchange held uncharged, or a charge never released).
 
 ### T4.2 NTLM mechanism and the server's names
 
@@ -246,6 +254,8 @@ test/integration/ad-dc/  T4.2  tests moved off Server.ComputerName
   - A 24-byte `NtChallengeResponse` reaches `SignIn`, which refuses it; an LM-only response is
     refused as R7 says.
   - A field whose offset or length runs past the message is refused, never a panic.
+  - A token longer than 65,535 bytes is refused before it is decoded, since
+    `SecurityBufferLength` is two bytes (MS-SMB2 2.2.5), and the fuzz target asserts that no allocation passes that bound.
   - `ServerNames` failing fails the exchange; no default name is made up.
 - **Tests:** MS-NLMP 4.2's vectors and a captured Linux and Windows exchange decoded (catches a
   codec that agrees only with itself); the `CHALLENGE`'s AV pairs checked joined and not joined,
@@ -260,7 +270,8 @@ test/integration/ad-dc/  T4.2  tests moved off Server.ComputerName
   messages equal to the bytes on the wire (catches a re-encoded message); with the flag set, the
   MIC corrupted, zeroed and removed, each the logon failure (catches a MIC that never reaches the
   proof); an NTLM context's `Identity` answers `Secret` and a Kerberos one `Ticket` (catches NTLM
-  reported as a ticket); the decoder fuzz target (catches a panic or an over-allocation).
+  reported as a ticket); a token of 65,536 bytes is refused (catches a bound never checked); the
+  decoder fuzz target (catches a panic or an over-allocation).
 
 ### T4.3 Kerberos inside SMB's exchange
 
@@ -298,7 +309,8 @@ test/integration/ad-dc/  T4.2  tests moved off Server.ComputerName
   asks for a ticket); an `AUTHENTICATE` with a user name and a wrong response yields no context
   (catches a failure turned anonymous); the empty message, `guest` with the empty password's
   response, `guest` with a wrong password, another name with an empty response and an empty name
-  with a response, only the first two keyless (catches a mistyped password turned guest); the
+  with a response, only the first two keyless (catches a mistyped password turned guest), and another name with an empty
+  response reaches `SignIn` (catches a refusal the adapter makes itself, neither logged nor throttled); the
   first two again with NTLM off; `GUEST` with an empty response under another domain is a guest,
   and `gueſt` (with the long s) with the empty password's response goes to `SignIn` (catches a
   Unicode case fold); a null and a guest context differ in `Guest` (catches a guest given a null
@@ -319,9 +331,12 @@ test/integration/ad-dc/  T4.2  tests moved off Server.ComputerName
   Microsoft's Kerberos OID answered with the OID the client offered; `gsstest.SPNEGO(...)`, able
   to corrupt the `mechListMIC` and the mechanism list.
 - **Acceptance criteria:**
+  - A token longer than 65,535 bytes is refused before it is decoded (MS-SMB2 2.2.5), and the
+    fuzz target asserts that no allocation passes that bound.
   - A Kerberos exchange that needs one more leg for the MIC is not done until it verifies.
   - The NTLM signature's key state is left as MS-SPNG 3.2.5.1 says.
-- **Tests:** MS-NLMP's signature vectors (catches a wrong signing key or sequence number); with a MIC flagged, `mechListMIC` intact, altered and
+- **Tests:** a token of 65,536 bytes is refused (catches a bound never checked);
+  MS-NLMP's signature vectors (catches a wrong signing key or sequence number); with a MIC flagged, `mechListMIC` intact, altered and
   removed, only the first succeeds; a Kerberos-first client falling back with no `mechListMIC`,
   and a Kerberos-first list rewritten to NTLM alone with a MIC flagged, both refused (catches a downgrade); a bare
   NTLMSSP exchange succeeds (catches refusing the Linux client); a mechanism not first gets
@@ -371,18 +386,17 @@ A suggestion only: one pull request per subtask works as well.
   smbtorture's anonymous encryption tests derive one from NTLM's all-zero base key. This epic
   follows the RFCs.
 - **Pending text.** `ServerNames`, the `CHALLENGE`'s table, bare NTLMSSP, the `mechListMIC`
-  rules, the guest classification and one `Exchanges` per connection are cited here as #8665
-  writes them: R7 to R10, R16 to R25, R27 to R30, D1 and D3. This document merges after
-  #8665, with each of those read again against the merged text.
+  rules, the guest classification, one `Exchanges` per connection and its pool charge, a sign-in
+  step's transport and an empty `APRep` are cited here as #8665 writes them: R7 to R11, R16 to
+  R25, R27 to R30, D1 and D3. This document merges after #8665, with each of those read again
+  against the merged text.
 - **The proof on a context.** RFC 20 §4.4's sketch of `Context` has no field for the proof or for
   guest. T4.2 and T4.5 add them, and the sketch gains them by a pull request to the RFC.
+  `Mechanism` has no way to report what it keeps either; T4.1 adds it, and the sketch gains it in
+  the same pull request.
 - **The test initiators' subtask.** The plan's T4.6 is not a subtask here: the NTLM initiator is
   T4.2's and the SPNEGO one T4.4's. The Kerberos one is already on `develop`.
-- **Logon events for a sign-in with no `SignIn`.** A null or guest sign-in and the two refusals
-  the adapter makes itself call no `SignIn`, so identity, which emits the logon event and
-  throttles (RFC 18 §3.1), never sees them. RFC 18 owns the ruling. #8665's review raises it for the
-  two refusals only; the null and guest sign-ins are still to be raised.
-- **The connection's fixed charge.** RFC 24 §4.4 proposes 64 KiB, a handshake in progress
-  included. `SESSION_SETUP`'s `SecurityBufferLength` is two bytes (MS-SMB2 2.2.5), so one token is
-  at most 65,535 bytes and 64 first messages stay under 4 MiB, still past that charge. RFC 24's
-  measurement settles it.
+- **Logon events for a sign-in with no `SignIn`.** A null or guest sign-in and the one refusal
+  the adapter makes itself, an empty user name with any other response, call no `SignIn`, so
+  identity, which emits the logon event and throttles (RFC 18 §3.1), never sees them. Whether any
+  of these is logged or throttled has no ruling yet, and RFC 18 owns it.
