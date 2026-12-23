@@ -447,9 +447,9 @@ suites:
   # twins (BenchmarkRaw*) with the J rows, since a J row is read only as a fraction of its
   # twin. A directory on a RAM-backed filesystem fails the benchmark on its own check, so
   # that refusal exits 1 (b.Fatalf in the rows), deliberately unlike the unset-variable
-  # guard's 2. No -race: it changes the latency they measure. An explicit -timeout=290m, as go test would otherwise stop a benchmark binary at
-  # 10 minutes; the cell's limit sits above it — engine-bench's, the same headroom, not the registry's
-  # default 60m, which a real run's counts could outlive.
+  # guard's 2. No -race: it changes the latency they measure. The cell's test limit bounds
+  # the run — engine-bench's, the same headroom, not the registry's default 60m, which a
+  # real run's counts could outlive.
   # decision: format exit, not go-json: go test -json sends no pass event for a passing
   # benchmark, which a go-json cell grades as failed.
   # decision: manual, at the full sizes. The daily small-size run is journal-bench-data, on the
@@ -463,7 +463,7 @@ suites:
       # The bench pattern's quotes rule out the flow style shellcheck's and engine-bench's
       # single-quoted lines use, so the entry takes the literal block the shellcheck one does.
       - sh: |
-          test -n "$DITTOFS_BENCH_DIR" || { echo "set DITTOFS_BENCH_DIR to a directory on the device under test" >&2; exit 2; }; n=10; test -z "$JOURNAL_BENCH_COUNT" || n=$JOURNAL_BENCH_COUNT; case $n in [!1-9]*|*[!0-9]*) echo "JOURNAL_BENCH_COUNT must be a number of 1 or more, without a leading zero" >&2; exit 2;; esac; go test -count=$n -benchtime=1x -timeout=290m -tags=journal_conformance,journal_bench -run ^$ -bench '^Benchmark(J[1-9]_|Raw|Stats)' ./pkg/journal/conformance/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; test $s -ne 0 || grep -q '^BenchmarkJ' {out}/bench.txt || { echo "no BenchmarkJ benchmark ran" >&2; exit 2; }; exit $s
+          test -n "$DITTOFS_BENCH_DIR" || { echo "set DITTOFS_BENCH_DIR to a directory on the device under test" >&2; exit 2; }; n=10; test -z "$JOURNAL_BENCH_COUNT" || n=$JOURNAL_BENCH_COUNT; case $n in [!1-9]*|*[!0-9]*) echo "JOURNAL_BENCH_COUNT must be a number of 1 or more, without a leading zero" >&2; exit 2;; esac; go test -count=$n -benchtime=1x -tags=journal_conformance,journal_bench -run ^$ -bench '^Benchmark(J[1-9]_|Raw|Stats)' ./pkg/journal/conformance/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; test $s -ne 0 || grep -q '^BenchmarkJ' {out}/bench.txt || { echo "no BenchmarkJ benchmark ran" >&2; exit 2; }; exit $s
     tier: manual
     timeout: { test: 300m, cell: 310m }
   # The engine's conformance checks, behind their own tag for the same reason: they run
@@ -524,8 +524,7 @@ suites:
   # DITTOFS_BENCH_DIR must name a directory on the device under test: without it every
   # benchmark skips and go test passes, so the cell fails before running it.
   # No -race: it changes the latency they measure, and engine-conformance covers the races.
-  # An explicit -timeout=290m, as go test would otherwise stop a benchmark binary at 10 minutes;
-  # the cell's limit sits above it.
+  # The cell's test limit bounds the run: go test's -timeout does not reach benchmarks.
   # decision: format exit, not go-json: go test -json sends no pass event for a passing
   # benchmark, which a go-json cell grades as failed. A count a benchmark breaks fails the cell,
   # which then names the command rather than the benchmark; its b.Fatalf line is in bench.txt.
@@ -535,7 +534,7 @@ suites:
   # The find runs after s=$? so the cell's exit stays go test's.
   engine-bench:
     cmd:
-      - { sh: 'test -n "$DITTOFS_BENCH_DIR" || { echo "set DITTOFS_BENCH_DIR to a directory on the device under test" >&2; exit 2; }; n=4; test -z "$ENGINE_BENCH_COUNT" || n=$ENGINE_BENCH_COUNT; case $n in [!1-9]*|*[!0-9]*) echo "ENGINE_BENCH_COUNT must be a number of 1 or more, without a leading zero" >&2; exit 2;; esac; DITTOFS_STRESS_SCALE=full go test -count=$n -benchtime=1x -timeout=290m -artifacts -outputdir={out} -tags=engine_bench -run ^$ -bench . ./internal/vfs/integration/ > {out}/bench.txt; s=$?; find {out}/_artifacts -name b7-bursts.txt -exec cat {} + > {out}/b7-bursts.txt; cat {out}/bench.txt; exit $s' }
+      - { sh: 'test -n "$DITTOFS_BENCH_DIR" || { echo "set DITTOFS_BENCH_DIR to a directory on the device under test" >&2; exit 2; }; n=4; test -z "$ENGINE_BENCH_COUNT" || n=$ENGINE_BENCH_COUNT; case $n in [!1-9]*|*[!0-9]*) echo "ENGINE_BENCH_COUNT must be a number of 1 or more, without a leading zero" >&2; exit 2;; esac; DITTOFS_STRESS_SCALE=full go test -count=$n -benchtime=1x -artifacts -outputdir={out} -tags=engine_bench -run ^$ -bench . ./internal/vfs/integration/ > {out}/bench.txt; s=$?; find {out}/_artifacts -name b7-bursts.txt -exec cat {} + > {out}/b7-bursts.txt; cat {out}/bench.txt; exit $s' }
     tier: manual
     timeout: { test: 300m, cell: 310m }
     options:
@@ -552,7 +551,7 @@ suites:
       # requests only.
       smoke:
         cmd:
-          - { sh: 'go test -count=1 -benchtime=1x -timeout=15m -tags=engine_bench -run ^$ -bench . ./internal/vfs/integration/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; test $s -ne 0 || for f in B5 B7 B9; do grep -q "^Benchmark$f/" {out}/bench.txt || { echo "no Benchmark$f result: the benchmark did not run" >&2; exit 2; }; done; exit $s' }
+          - { sh: 'go test -count=1 -benchtime=1x -tags=engine_bench -run ^$ -bench . ./internal/vfs/integration/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; test $s -ne 0 || for f in B5 B7 B9; do grep -q "^Benchmark$f/" {out}/bench.txt || { echo "no Benchmark$f result: the benchmark did not run" >&2; exit 2; }; done; exit $s' }
         env: { DITTOFS_BENCH_DIR: "{out}", DITTOFS_STRESS_SCALE: small }
         tier: pr
         blocking: false
@@ -572,21 +571,19 @@ suites:
   # fixture, about twenty seconds of seeding a count on an idle host and up to five
   # minutes with the machine loaded, so the timeout keeps its headroom over cold and
   # churn alone.
-  # An explicit -timeout, as go test would otherwise stop a benchmark binary at 10 minutes; the cell's limit sits above it.
   reconcile-bench:
     cmd:
-      - { sh: 'test -n "$DITTOFS_BENCH_DIR" || { echo "set DITTOFS_BENCH_DIR to a directory on the device under test" >&2; exit 2; }; TMPDIR=$DITTOFS_BENCH_DIR go test -count=10 -benchtime=1x -timeout=230m -run ^$ -bench ^BenchmarkReconcile$ ./internal/node/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; exit $s' }
+      - { sh: 'test -n "$DITTOFS_BENCH_DIR" || { echo "set DITTOFS_BENCH_DIR to a directory on the device under test" >&2; exit 2; }; TMPDIR=$DITTOFS_BENCH_DIR go test -count=10 -benchtime=1x -run ^$ -bench ^BenchmarkReconcile$ ./internal/node/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; exit $s' }
     tier: manual
     timeout: { test: 240m, cell: 250m }
   # Admission's caller cache at 10⁴ callers on 25 shares with the identity State's serial
   # raised once a second: warm Ticket callers, and Secret callers, which carry no freshness and
   # so resolve on every call. Reports ns/op, allocs/op, p99-ns, reads/s, reads/op, misses/op, raises and misses/raise; compare
   # the two with benchstat -col /proof on bench.txt. A -benchtime of tens of seconds, so that a
-  # run spans many raises; an explicit -timeout, as go test would otherwise stop a benchmark
-  # binary at 10 minutes. No -race: it changes the latency measured.
+  # run spans many raises. No -race: it changes the latency measured.
   caller-cache-bench:
     cmd:
-      - { sh: 'go test -count=5 -benchtime=30s -timeout=60m -run ^$ -bench ^BenchmarkAdmissionCallers$ ./internal/vfs/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; exit $s' }
+      - { sh: 'go test -count=5 -benchtime=30s -run ^$ -bench ^BenchmarkAdmissionCallers$ ./internal/vfs/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; exit $s' }
     tier: manual
     timeout: { test: 70m, cell: 80m }
   # A metadata commit's cost with checked sign-ins from many sources beside it, each costing two
@@ -601,11 +598,10 @@ suites:
   # 1 024 SIDs, against the in-memory directory with every search delayed 5, 20 and 50 ms on the
   # wall clock; every search is delayed alike, so the cells price query count and concurrency, not
   # the filter. A resolution that fails or reaches its 20-second bound fails the cell; its b.Fatalf
-  # line is in bench.txt. No -race: it changes the latency they measure. -timeout, because go
-  # test's default 10 minutes covers a benchmark run too, and ten counts outlive it.
+  # line is in bench.txt. No -race: it changes the latency they measure.
   identity-dir-bench:
     cmd:
-      - { sh: 'go test -count=10 -timeout=50m -run ^$ -bench ^BenchmarkDirectory ./internal/identity/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; exit $s' }
+      - { sh: 'go test -count=10 -run ^$ -bench ^BenchmarkDirectory ./internal/identity/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; exit $s' }
     tier: manual
     timeout: { test: 55m, cell: 60m }
   # Measures only the version-limit probe, with journal setup outside the timer.
@@ -620,14 +616,13 @@ suites:
   # by hand, gating nothing. -count=10 gives benchstat its samples, written to {out}/bench.txt;
   # NFS_ADAPTER_BENCH_COUNT=1 in the environment takes one. Its figures compare only against
   # the same host's. No -race: it changes the latency measured, and unit runs the cases' check
-  # under it. An explicit -timeout, as go test would otherwise stop a benchmark binary at 10
-  # minutes, and ten counts take about 17; the cell's limit sits above it.
+  # under it. Ten counts take about 17 minutes; the cell's test limit sits above that.
   # decision: format exit, not go-json: go test -json sends no pass event for a passing
   # benchmark, which a go-json cell grades as failed. A reply a case does not expect fails the
   # cell, which then names the command rather than the case; its b.Fatal line is in bench.txt.
   nfs-adapter-bench:
     cmd:
-      - { sh: 'n=10; test -z "$NFS_ADAPTER_BENCH_COUNT" || n=$NFS_ADAPTER_BENCH_COUNT; case $n in [!1-9]*|*[!0-9]*) echo "NFS_ADAPTER_BENCH_COUNT must be a number of 1 or more, without a leading zero" >&2; exit 2;; esac; go test -count=$n -timeout=60m -run ^$ -bench ^BenchmarkAdapter$ ./internal/adapter/nfs/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; exit $s' }
+      - { sh: 'n=10; test -z "$NFS_ADAPTER_BENCH_COUNT" || n=$NFS_ADAPTER_BENCH_COUNT; case $n in [!1-9]*|*[!0-9]*) echo "NFS_ADAPTER_BENCH_COUNT must be a number of 1 or more, without a leading zero" >&2; exit 2;; esac; go test -count=$n -run ^$ -bench ^BenchmarkAdapter$ ./internal/adapter/nfs/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; exit $s' }
     tier: manual
     timeout: { test: 70m, cell: 80m }
   # The compressors' throughput, ratio and bound, RFC 5 §8.3's rows for them, over seeded random
@@ -636,13 +631,12 @@ suites:
   # {out}/bench.txt; the ratio and bound are the same every run, so one count, in {out}/ratio.txt,
   # where go test's cpu: line and each row's logged cut record the CPU and the chunk sizes. A body
   # past Attempt.MaxEncodedLen fails the cell. No -race and no -cpu: both change the figures, and the
-  # benchmarks skip a second -cpu value. An explicit -timeout, as go test would otherwise stop a
-  # benchmark binary at 10 minutes.
+  # benchmarks skip a second -cpu value.
   # decision: format exit (the default), not go-json: go test -json sends no pass event for a
   # passing benchmark, which a go-json cell grades as failed.
   compress-bench:
     cmd:
-      - { sh: 'go test -count=10 -timeout=100m -run ^$ -bench "^Benchmark(Encode|Decode)$" ./pkg/transform/compress/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; test $s -ne 0 && exit $s; go test -count=1 -timeout=100m -run ^$ -bench ^BenchmarkRatio$ ./pkg/transform/compress/ > {out}/ratio.txt; s=$?; cat {out}/ratio.txt; exit $s' }
+      - { sh: 'go test -count=10 -run ^$ -bench "^Benchmark(Encode|Decode)$" ./pkg/transform/compress/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; test $s -ne 0 && exit $s; go test -count=1 -run ^$ -bench ^BenchmarkRatio$ ./pkg/transform/compress/ > {out}/ratio.txt; s=$?; cat {out}/ratio.txt; exit $s' }
     tier: manual
     timeout: { test: 200m, cell: 210m }
   # The commit rate of eight concurrent Seal and PutSecret writers with the settings generation's
@@ -662,8 +656,7 @@ suites:
   # refuses a section or Diff lists another key set than the one it answers, so its b.Fatalf line
   # lands in bench.txt rather than a wrong figure. The seeding runs before the timer and dominates:
   # one count of both cases was measured under three minutes on a laptop, so ten need under half
-  # an hour and the -timeout sits above that, as go test would otherwise stop a benchmark binary at
-  # ten minutes. Badger lives under t.TempDir(), so TMPDIR is pointed at DITTOFS_BENCH_DIR, as
+  # an hour. Badger lives under t.TempDir(), so TMPDIR is pointed at DITTOFS_BENCH_DIR, as
   # settings-gen-bench's is. Compare with benchstat over the ten counts on one machine.
   # decision: format exit (the default), not go-json: go test -json sends no pass event for a
   # passing benchmark, which a go-json cell grades as failed.
@@ -672,7 +665,7 @@ suites:
   # issue and an expiry date, never a known list.
   settings-scan-bench:
     cmd:
-      - { sh: 'test -n "$DITTOFS_BENCH_DIR" || { echo "set DITTOFS_BENCH_DIR to a directory on the device under test" >&2; exit 2; }; TMPDIR=$DITTOFS_BENCH_DIR go test -count=10 -timeout=50m -run ^$ -bench ^BenchmarkReconcileScan$ ./pkg/settings/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; exit $s' }
+      - { sh: 'test -n "$DITTOFS_BENCH_DIR" || { echo "set DITTOFS_BENCH_DIR to a directory on the device under test" >&2; exit 2; }; TMPDIR=$DITTOFS_BENCH_DIR go test -count=10 -run ^$ -bench ^BenchmarkReconcileScan$ ./pkg/settings/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; exit $s' }
     tier: manual
     timeout: { test: 55m, cell: 60m }
   # The same benchmark once per change at -benchtime=1x, so a code change that makes Read refuse a
@@ -685,7 +678,7 @@ suites:
   # decision: no known: file. A benchmark that refuses to run is a finding to fix.
   settings-scan-smoke:
     cmd:
-      - { sh: 'go test -count=1 -benchtime=1x -timeout=25m -run ^$ -bench ^BenchmarkReconcileScan$ ./pkg/settings/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; exit $s' }
+      - { sh: 'go test -count=1 -benchtime=1x -run ^$ -bench ^BenchmarkReconcileScan$ ./pkg/settings/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; exit $s' }
     tier: pr
     blocking: { pr: false }
   # The settings case of the reconcile benchmark once per change at -benchtime=1x. The case fails
@@ -694,8 +687,7 @@ suites:
   # settings poll's second, goes into the PR by hand. The cell compares no number and posts
   # nothing.
   # The whole fixture is seeded and held before the timer: the run holds about 540 MB at its
-  # peak and takes minutes, so an explicit -timeout, as go test would otherwise stop a benchmark
-  # binary at 10 minutes. No -race: it changes the figure. The cell's output is plain text (the
+  # peak and takes minutes. No -race: it changes the figure. The cell's output is plain text (the
   # default format, not go-json), so a failing b.Fatalf line lands in bench.txt readable, as
   # settings-scan-smoke's is.
   # decision: non-blocking on pull requests, as settings-scan-smoke is: the seeding costs minutes
@@ -704,7 +696,7 @@ suites:
   reconcile-settings-smoke:
     cmd:
       - sh: |
-          go test -count=1 -benchtime=1x -timeout=25m -run '^$' -bench '^BenchmarkReconcile$/^settings$' ./internal/node/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; exit $s
+          go test -count=1 -benchtime=1x -run '^$' -bench '^BenchmarkReconcile$/^settings$' ./internal/node/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; exit $s
     tier: pr
     blocking: { pr: false }
     timeout: { test: 25m, cell: 30m }
@@ -1400,10 +1392,10 @@ suites:
   # benchstat), its cpu, mutex, block and heap profiles, and meta.txt (toolchain, filesystem
   # and mount options, the device's raw fsync probe). One test per group because the reader
   # reads per named test; test/journal/bench-data.sh runs it. j1 is split into j1a to j1e so
-  # each stays well under the test limit on a loaded host; the hand run's j1 keeps the whole
-  # group. Seven tests at the 30m test limit need the 210m cell. DITTOFS_BENCH_DIR,
-  # unset being exit 2 as journal-bench's, is the host's data drive
-  # below, which the host owner confirmed.
+  # each stays under the test limit on a loaded host; the hand run's j1 keeps the whole group.
+  # Seven tests at the 30m test limit plus 5m for the fixture need the 215m cell.
+  # DITTOFS_BENCH_DIR, unset being exit 2 as journal-bench's, is the host's data drive below,
+  # which the host owner confirmed.
   # needs host:dedicated, not a shared runner, whose busy neighbours' noise the throughput
   # gate admits: one fixed box makes the absolute figures mean something, beside perf-night's
   # medians. It follows perf-night in this file, which is the order the host's night runs
@@ -1434,7 +1426,7 @@ suites:
     tier: nightly
     blocking: false
     needs: [linux, host:dedicated]
-    timeout: { test: 30m, cell: 210m }
+    timeout: { test: 30m, cell: 215m }
   # RFC 20 §6.10's end-to-end benchmark over NFS on the dedicated host: DittoFS's NFS adapter
   # against the kernel's NFS server, GETATTR and LOOKUP a second through the scripted client,
   # fio's 1 MiB sequential throughput on NFSv3 and NFSv4.1 with nconnect 1 and 4, a 4 KiB write's
@@ -1478,8 +1470,7 @@ suites:
   # scale and the concurrency printed above the first result; VFS_BENCH_COUNT=1 in the
   # environment takes one count. Unset, DITTOFS_BENCH_DIR fails the cell before it runs, since every
   # benchmark would skip and go test pass; a run that writes no benchmark line exits 2 as well.
-  # No -race: it changes the latency they measure. An explicit -timeout, as go test would
-  # otherwise stop a benchmark binary at 10 minutes. Every call's answer is checked, so a call
+  # No -race: it changes the latency they measure. Every call's answer is checked, so a call
   # that errs fails the cell; no figure does.
   # decision: format exit, not go-json: go test -json sends no pass event for a passing
   # benchmark, which a go-json cell grades as failed.
@@ -1488,7 +1479,7 @@ suites:
   # nightly option after perf-night, on a quiet host.
   vfs-bench:
     cmd:
-      - { sh: 'test -n "$DITTOFS_BENCH_DIR" || { echo "set DITTOFS_BENCH_DIR to a directory on the device under test" >&2; exit 2; }; n=10; test -z "$VFS_BENCH_COUNT" || n=$VFS_BENCH_COUNT; case $n in [!1-9]*|*[!0-9]*) echo "VFS_BENCH_COUNT must be a number of 1 or more, without a leading zero" >&2; exit 2;; esac; DITTOFS_STRESS_SCALE=full go test -count=$n -timeout=150m -tags=vfs_load -run ^$ -bench . ./internal/vfs/integration/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; test $s -ne 0 || grep -q ^Benchmark {out}/bench.txt || { echo "no benchmark ran" >&2; exit 2; }; exit $s' }
+      - { sh: 'test -n "$DITTOFS_BENCH_DIR" || { echo "set DITTOFS_BENCH_DIR to a directory on the device under test" >&2; exit 2; }; n=10; test -z "$VFS_BENCH_COUNT" || n=$VFS_BENCH_COUNT; case $n in [!1-9]*|*[!0-9]*) echo "VFS_BENCH_COUNT must be a number of 1 or more, without a leading zero" >&2; exit 2;; esac; DITTOFS_STRESS_SCALE=full go test -count=$n -tags=vfs_load -run ^$ -bench . ./internal/vfs/integration/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; test $s -ne 0 || grep -q ^Benchmark {out}/bench.txt || { echo "no benchmark ran" >&2; exit 2; }; exit $s' }
     tier: manual
     timeout: { test: 160m, cell: 170m }
     options:
@@ -1502,7 +1493,7 @@ suites:
       # (RFC 29 §4.3).
       smoke:
         cmd:
-          - { sh: 'go test -count=1 -benchtime=1x -timeout=20m -tags=vfs_load -run ^$ -bench . ./internal/vfs/integration/ > {out}/bench.txt; s=$?; go test -count=1 -benchtime=1x -timeout=5m -run ^$ -bench ^BenchmarkAdmissionCallers$ ./internal/vfs/ >> {out}/bench.txt || s=1; cat {out}/bench.txt; test $s -ne 0 || grep -q ^BenchmarkAdmissionCallers {out}/bench.txt || { echo "no admission benchmark ran" >&2; exit 2; }; test $s -ne 0 || grep -q ^BenchmarkRecall {out}/bench.txt || { echo "no benchmark of the composition ran" >&2; exit 2; }; exit $s' }
+          - { sh: 'go test -count=1 -benchtime=1x -tags=vfs_load -run ^$ -bench . ./internal/vfs/integration/ > {out}/bench.txt; s=$?; go test -count=1 -benchtime=1x -run ^$ -bench ^BenchmarkAdmissionCallers$ ./internal/vfs/ >> {out}/bench.txt || s=1; cat {out}/bench.txt; test $s -ne 0 || grep -q ^BenchmarkAdmissionCallers {out}/bench.txt || { echo "no admission benchmark ran" >&2; exit 2; }; test $s -ne 0 || grep -q ^BenchmarkRecall {out}/bench.txt || { echo "no benchmark of the composition ran" >&2; exit 2; }; exit $s' }
         env: { DITTOFS_BENCH_DIR: "{out}", DITTOFS_STRESS_SCALE: small }
         tier: pr
         blocking: { pr: false }
@@ -1551,7 +1542,7 @@ suites:
   # benchmark, which a go-json cell grades as failed.
   nfs-hotpath-bench:
     cmd:
-      - { sh: 'test -n "$DITTOFS_BENCH_DIR" || { echo "set DITTOFS_BENCH_DIR to a directory on the device under test" >&2; exit 2; }; n=10; test -z "$NFS_HOTPATH_BENCH_COUNT" || n=$NFS_HOTPATH_BENCH_COUNT; case $n in [!1-9]*|*[!0-9]*) echo "NFS_HOTPATH_BENCH_COUNT must be a number of 1 or more, without a leading zero" >&2; exit 2;; esac; rm -rf "$DITTOFS_BENCH_DIR"/nfs-hotpath-*; DITTOFS_STRESS_SCALE=full go test -count=$n -timeout=150m -tags=nfs_hotpath -run ^$ -bench ^BenchmarkHotPath$ -o {out}/node.test -outputdir {out} -cpuprofile cpu.pprof ./internal/node/ > {out}/bench.txt; s=$?; rm -f {out}/node.test; cat {out}/bench.txt; test $s -ne 0 || grep -q ^BenchmarkHotPath {out}/bench.txt || { echo "no benchmark ran" >&2; exit 2; }; exit $s' }
+      - { sh: 'test -n "$DITTOFS_BENCH_DIR" || { echo "set DITTOFS_BENCH_DIR to a directory on the device under test" >&2; exit 2; }; n=10; test -z "$NFS_HOTPATH_BENCH_COUNT" || n=$NFS_HOTPATH_BENCH_COUNT; case $n in [!1-9]*|*[!0-9]*) echo "NFS_HOTPATH_BENCH_COUNT must be a number of 1 or more, without a leading zero" >&2; exit 2;; esac; rm -rf "$DITTOFS_BENCH_DIR"/nfs-hotpath-*; DITTOFS_STRESS_SCALE=full go test -count=$n -tags=nfs_hotpath -run ^$ -bench ^BenchmarkHotPath$ -o {out}/node.test -outputdir {out} -cpuprofile cpu.pprof ./internal/node/ > {out}/bench.txt; s=$?; rm -f {out}/node.test; cat {out}/bench.txt; test $s -ne 0 || grep -q ^BenchmarkHotPath {out}/bench.txt || { echo "no benchmark ran" >&2; exit 2; }; exit $s' }
     tier: manual
     timeout: { test: 160m, cell: 170m }
     options:
@@ -1565,7 +1556,7 @@ suites:
       # failure on develop (RFC 29 §4.3).
       smoke:
         cmd:
-          - { sh: 'go test -count=1 -benchtime=8x -timeout=15m -tags=nfs_hotpath -run ^$ -bench ^BenchmarkHotPath$ ./internal/node/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; test $s -ne 0 || grep -q ^BenchmarkHotPath {out}/bench.txt || { echo "no benchmark ran" >&2; exit 2; }; exit $s' }
+          - { sh: 'go test -count=1 -benchtime=8x -tags=nfs_hotpath -run ^$ -bench ^BenchmarkHotPath$ ./internal/node/ > {out}/bench.txt; s=$?; cat {out}/bench.txt; test $s -ne 0 || grep -q ^BenchmarkHotPath {out}/bench.txt || { echo "no benchmark ran" >&2; exit 2; }; exit $s' }
         env: { DITTOFS_BENCH_DIR: "{out}", DITTOFS_STRESS_SCALE: small }
         tier: pr
         blocking: { pr: false }
@@ -1616,9 +1607,9 @@ suites:
       # decision: needs [] admits any host, though bench.sh's record of the box runs only on Linux
       # (lscpu, /proc/meminfo, /proc/cpuinfo) or Darwin (sysctl), with git on PATH for the commit,
       # and fails the cell elsewhere. The figures are counts of the pinned bytes, the same on any
-      # box, so no host is set aside. The 15m test limit and bench.sh's -timeout=10m stand on two
-      # runs, 85 s on an AMD EPYC 7543 and 87 s on an Apple M1 Max, not on the reference box;
-      # raise them if a slower box runs out.
+      # box, so no host is set aside. The 15m test limit stands on two runs, 85 s on an AMD EPYC
+      # 7543 and 87 s on an Apple M1 Max, not on the reference box; raise it if a slower box runs
+      # out.
       corpus:
         cmd: test/carver/bench.sh {test} {out}
         tests: [corpus]

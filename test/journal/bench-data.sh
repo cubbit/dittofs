@@ -18,8 +18,8 @@ case $group in
 j1) pattern='^Benchmark(J1_|RawSequential$|RawSequentialOneFile$|RawRandom$|RawRandomOneFile$|RawLargeSequential$|RawOverwriteSequential$|RawOverwriteRandom$|RawColdPages$|RawWriteAtP99$)' ;;
 # j1a to j1e split j1 for the nightly cell's per-test limit, by what the rows
 # write: sequential writes, random writes, sequential overwrites, random
-# overwrites, and the rest. Each group holds at most one family of 16-stream
-# rows, whose journal spares dominate the setup time, so each stays under the
+# overwrites, and the rest. The 16-stream families, whose journal spares
+# dominate the setup time, are spread across the groups so each stays under the
 # limit on a loaded host. j1 remains the hand run's group.
 j1a) pattern='^Benchmark(J1_WriteSequential|RawSequential$|RawSequentialOneFile$)' ;;
 j1b) pattern='^Benchmark(J1_WriteRandom|RawRandom$|RawRandomOneFile$)' ;;
@@ -47,6 +47,9 @@ DITTOFS_BENCH_DIR=$dir DITTOFS_BENCH_SCALE=small go test -count=10 -benchtime=1x
 status=$?
 rm -f "$out/$group.test"
 cat "$out/$group.txt"
+
+# A group that wrote no benchmark line ran nothing, which is no pass.
+test $status -ne 0 || grep -q '^Benchmark' "$out/$group.txt" || { echo "bench-data.sh: group $group ran no benchmark" >&2; exit 2; }
 
 # The box the figures came from, beside them, written once by the first group that has it: the
 # toolchain, then what the run printed before its first result (filesystem, mount options, the
