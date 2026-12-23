@@ -38,6 +38,10 @@ func (e *Engine) rebuildRun(o *opened, db *binding, dst entity.FileID, spec jour
 			dst, entity.ShareID(spec.SrcShare), errSourceNotServed)
 	}
 
+	o.cloneFiles = append(o.cloneFiles,
+		unappliedKey{share: sb.share.ID, file: entity.FileID(spec.Src.Bytes())},
+		unappliedKey{share: db.share.ID, file: dst})
+
 	c := &cloneRun{
 		sb:   sb,
 		db:   db,

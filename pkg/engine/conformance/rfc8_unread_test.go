@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -148,6 +149,22 @@ func TestRFC8A_StartSkipsAFileWhoseRecordIsUnread(t *testing.T) {
 	if !bytes.Equal(got, u.otherBytes) {
 		t.Errorf("read of the file beside the unread one: content differs from what was written")
 	}
+
+	if c, ok := u.heldCondition(); !ok ||
+		!errors.Is(c.Cause, journal.ErrUnreadable) || !strings.Contains(c.Detail, "is unread") {
+		t.Errorf("file_replay_held on the share = %+v (found %t), want one naming the skipped file %v caused by, and saying, ErrUnreadable", c, ok, u.heldID)
+	}
+}
+
+// heldCondition is the file_replay_held condition Stats raises on the share
+// naming the skipped file, and whether there is one.
+func (u *unread) heldCondition() (engine.Condition, bool) {
+	for _, c := range u.f.E.Stats().Shares[u.f.Share.ID].Conditions {
+		if c.Name == "file_replay_held" && strings.Contains(c.Detail, u.heldID.String()) {
+			return c, true
+		}
+	}
+	return engine.Condition{}, false
 }
 
 // A read of the skipped file is refused ErrIO and a write to it is taken; the
@@ -224,6 +241,10 @@ func TestRFC8A_ASkippedFileIsAppliedOnceItsRecordReads(t *testing.T) {
 
 	if err != nil {
 		t.Fatalf("CommitExistence asked while the file was held: %v", err)
+	}
+
+	if c, ok := u.heldCondition(); ok {
+		t.Errorf("file_replay_held once the skipped file serves = %+v, want cleared", c)
 	}
 
 	want := append(bytes.Clone(u.heldBytes), live...)

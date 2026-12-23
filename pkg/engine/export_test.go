@@ -20,19 +20,26 @@ import (
 // zero.
 const DefaultVersionBlock = defaultVersionBlock
 
+// UnreadableRetry is the interval of the retry of a file a start skipped.
+const UnreadableRetry = unreadableRetry
+
+// MaxHeldConditions is how many held files of one share file_replay_held lists.
+const MaxHeldConditions = maxHeldConditions
+
 // ErrNotStarted is the answer of a Bind while no journal is open.
 var ErrNotStarted = errNotStarted
 
 // The errors start answers and refuses shares with, for a test to match.
 var (
-	ErrUnbuilt         = errUnbuilt
-	ErrSourceNotServed = errSourceNotServed
-	ErrStarted         = errStarted
-	ErrJournalLost     = errJournalLost
-	ErrNotRecorded     = errNotRecorded
-	ErrUnidentified    = errUnidentified
-	ErrNotRaised       = errNotRaised
-	ErrReconcileOwed   = errReconcileOwed
+	ErrUnbuilt          = errUnbuilt
+	ErrSourceNotServed  = errSourceNotServed
+	ErrUndecodableClone = errUndecodableClone
+	ErrStarted          = errStarted
+	ErrJournalLost      = errJournalLost
+	ErrNotRecorded      = errNotRecorded
+	ErrUnidentified     = errUnidentified
+	ErrNotRaised        = errNotRaised
+	ErrReconcileOwed    = errReconcileOwed
 )
 
 // AppliedSettings is the settings the engine holds: what the last Apply it

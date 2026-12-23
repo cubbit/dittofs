@@ -151,8 +151,8 @@ type Engine struct {
 		latest map[entity.ShareID]Share
 	}
 
-	// unapplied is the files whose step 3 a start skipped for an unread
-	// record, held out of reads until a retry applies them.
+	// unapplied is the files whose step 3 a start skipped for an unread or
+	// undecodable record, held out of reads until a retry applies them.
 	unapplied unappliedSet
 
 	// cloneRemoval, a test's stand-in for the clone's rebuild, is called by
@@ -411,6 +411,10 @@ func (e *Engine) startOver(ctx context.Context, shares []Share, u *undo) (opened
 		return fail(err)
 	}
 
+	if err := o.heldByClone(); err != nil {
+		return fail(err)
+	}
+
 	if err := e.strandUnclaimed(&o); err != nil {
 		return fail(err)
 	}
@@ -509,6 +513,8 @@ func (e *Engine) Stats() Stats {
 			s.Shares[sid] = sh
 		}
 	}
+
+	e.unapplied.conditions(&s, table)
 
 	if c, ok := e.fence.condition(); ok {
 		s.Node.Conditions = append(s.Node.Conditions, c)
