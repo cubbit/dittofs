@@ -1945,8 +1945,13 @@ and nothing else: every file may have holes, sparse or not, and holes are
 
 SMB extended attributes (EAs) are RFC 7 xattrs, the same records NFS's xattr
 operations reach ([RFC 21 §9.3](rfc-21-nfs.md#9.3%20NFSv4.2%20operations)). SMB
-compares EA names without case: a set whose name differs only in case from a
-stored name replaces that one. An EA set or removal through a FileId passes the
+compares EA names without case, so one `SET_INFO` is one `ChangeXattrs` carrying
+the request's whole list, which the service matches and applies as
+[RFC 7 §2.7](rfc-7-namespace-metadata.md#2.7%20Extended%20attributes%20and%20named%20streams)
+states: a set whose name matches a stored one replaces its value and keeps its
+spelling, and an empty value removes. A `CREATE`'s `ExtA` list matches names the
+same way. A query by name lists with `Xattrs` and, among the names that match,
+takes the first in byte order; a full query shows every stored name. An EA set or removal through a FileId passes the
 open to the service as its `Target`'s `Open`
 ([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations)), as a rename does (§11), so it
 is decided by the open's grant, an intent handle's privilege included.
@@ -2343,6 +2348,20 @@ SMB adds no folding of its own. The SMB 3.1.1 POSIX extensions are not offered,
 so an SMB client cannot ask for case-sensitive lookup on a case-insensitive
 share.
 
+**A pattern with no wildcard.** A `QUERY_DIRECTORY` whose non-empty pattern
+holds none of `*`, `?`, `<`, `>` and `"` asks for one name, as Windows does to
+probe for a file. It is answered by one
+[`LookupEntry`](rfc-17-vfs.md#3.5%20What%20each%20method%20calls) of that name,
+unmapped as any name is (§12.3), rather than by a scan of the directory: the
+entry the scan would have matched, under its stored spelling, with the listing's
+access check and
+[RFC 19 §3.7](rfc-19-authorization.md#3.7%20Listings%20hide%20what%20the%20caller%20cannot%20read)'s
+filter. A later query on the same enumeration answers `STATUS_NO_MORE_FILES`, unless it
+restarts the scan.
+An empty pattern is `*`. `.` and `..`, which no directory stores, are answered
+as a scan answers them. On either path, a FileId whose granted access lacks
+`FILE_LIST_DIRECTORY` is `STATUS_ACCESS_DENIED`.
+
 ### 12.3 Names SMB cannot carry
 
 A stored name is bytes ([RFC 7 §3.2](rfc-7-namespace-metadata.md#3.2%20A%20name%20is%20bytes%2C%20and%20it%20is%20validated%20at%20the%20boundary));
@@ -2412,14 +2431,17 @@ which build01 then lists too.
 A reparse point is how Windows marks a symlink or a junction (a directory
 link).
 
-- Symlinks are shown as `IO_REPARSE_TAG_SYMLINK` and junctions as
-  `IO_REPARSE_TAG_MOUNT_POINT`; both are RFC 7 `Symlink`s.
+- Every RFC 7 `Symlink` is shown as `IO_REPARSE_TAG_SYMLINK`. A junction would
+  be `IO_REPARSE_TAG_MOUNT_POINT`, but a `Symlink` stores only its target and
+  no call creates a junction, so none is reported until a call does.
 - **A target is translated, both ways.** A stored target is a POSIX path. In a
   symlink reparse buffer and in the symlink error response, every `/` **MUST**
   be shown as `\`, each component spelled as §12.3 spells names, and
   `SYMLINK_FLAG_RELATIVE` **MUST** be set exactly when the stored target does
-  not begin with `/`. A target set over SMB is stored with `\` turned to `/`;
-  one that is absolute in Windows terms (a drive letter, or `\??\`) is
+  not begin with `/`. `SET_REPARSE_POINT` and `DELETE_REPARSE_POINT` are
+  `STATUS_NOT_SUPPORTED` until a call turns a file into a symlink and back
+  (Appendix G); once one does, a target set over SMB is stored with `\` turned
+  to `/`; one that is absolute in Windows terms (a drive letter, or `\??\`) is
   stored as given and resolves nowhere over NFS. A target with a component
   case 3 would hide is refused on query with
   `STATUS_IO_REPARSE_DATA_INVALID`, never shown altered.
@@ -3359,7 +3381,9 @@ name, a SID, a principal or a client address
 | §10 FSCTLs | smbtorture `smb2.ioctl` (copychunk, sparse, zero data, allocated ranges, duplicate extents). Duplicate extents and copychunk from a file onto an overlapping range of itself: assert `STATUS_INVALID_PARAMETER` and the file unchanged. Write into the source range of a running 512 MiB duplicate-extents: assert an interim `STATUS_PENDING`, the write answered success only after the clone, and the clone equal to the source before the write. Duplicate-extents one byte over `clone_max_len`: assert `STATUS_INVALID_PARAMETER`. Copy a 4 GiB file with copychunk while writing its source: assert no source write waits longer than one chunk. Copy in Explorer between two shares in different namespaces: assert copychunk is `STATUS_NOT_SUPPORTED` and the copy completes by reading and writing. | an overlapping or over-length clone run, a cross-namespace copy attempted, a copy freezing its whole source, or a clone reading a source that changed under it |
 | §11 SACL | As an administrator, set a SACL with an audit entry, access the file; assert an access event and that `GETATTR` of `sacl` over NFS, as an administrator, shows it. As the file's owner who is not one, ask for `ACCESS_SYSTEM_SECURITY` over SMB and for `sacl` over NFS; assert `STATUS_PRIVILEGE_NOT_HELD` and `NFS4ERR_ACCESS`. | the SACL open to the file's owner in either protocol |
 | §12.3 names | On a `posix` share, create over NFS a non-UTF-8 name and `a:b`; list over SMB. Assert the first absent, the second shown with U+F022 and openable. On a `windows` share, assert the non-UTF-8 NFS create refused as an invalid name, and `a:b` created, listed over SMB as `a` U+F022 `b` and openable. Create `x?` over SMB: assert `STATUS_OBJECT_NAME_INVALID`. On a `posix` share, create `x` followed by U+F025 over SMB and see `x?` over NFS; on a `windows` share, the same create succeeds and NFS sees the U+F025 code point itself. Create `CON`, `con.txt`, `CON .txt`, `CONIN$`, `LPT1` and `a:s*t` over SMB: assert each `STATUS_OBJECT_NAME_INVALID`; create `a:s:$DATA`, `a:s:$data` and `a:CON`: assert each created. On a `posix` share, create U+F029 U+F029 over SMB, which converts back to `..`: assert it refused, as `..` is; on a `posix` share, create `CON` over NFS and open it over SMB. | an escape that collides, a forbidden character accepted from SMB, a device name created from SMB, or NFS's `a:b` refused on a `windows` share |
-| §12.4 symlink targets | Over NFS, create links to `../a/b` and `/srv/x`; query each over SMB. Assert `..\a\b` with `SYMLINK_FLAG_RELATIVE` set and `\srv\x` with it clear. Set a relative target `c\d` over SMB; assert NFS `READLINK` returns `c/d`. | targets shown with `/`, or every target marked absolute |
+| §9.5 EA names | Set `Foo`, then `foo` with another value, over SMB: one attribute named `Foo` with the new value. Make `bar` and `BAR` over NFS; set `Bar` empty over SMB: both gone. A list with one refused name changes nothing. | a second record per spelling, or half a list applied |
+| §12.2 name probe | Query a directory for `readme` where `README` is stored, and for a name access-based enumeration hides. Assert the stored spelling, and the hidden name answered as a missing one; assert both equal what a `*` listing shows. | the asked spelling echoed, or a hidden name disclosed |
+| §12.4 symlink targets | Over NFS, create links to `../a/b` and `/srv/x`; query each over SMB. Assert `..\a\b` with `SYMLINK_FLAG_RELATIVE` set and `\srv\x` with it clear. `SET_REPARSE_POINT` and `DELETE_REPARSE_POINT` on a file: each `STATUS_NOT_SUPPORTED`, and the file unchanged. | targets shown with `/`, or every target marked absolute, or a refused set that changes the file |
 | §13 rename | smbtorture `smb2.rename`, `smb2.sharemode`; rename a directory with a file below it open over NFS. | |
 | §14 Witness | **(cluster)** smbtorture `rpc.witness`; drain a node and assert a registered client receives `CLIENT_MOVE` and moves. | |
 | §15 snapshots | smbtorture `smb2.twrp`; Explorer's Previous Versions tab lists and restores a file. With subtree snapshots of two disjoint home directories sharing an ordinal, enumerate at each home and at the share root: assert each lists only the snapshots visible at its path, with no token twice, and a `TWrp` open at each home reaches its own subtree's snapshot. Query `FsVolume` and `FileIdInformation` for one file live and through two snapshots; assert three distinct volume serials and three distinct file ids. | a snapshot reporting the share's volume serial, so a client takes its file for the live one |
@@ -3644,7 +3668,7 @@ maximum component length 255; and the file system name `NTFS`
 | `SRV_REQUEST_RESUME_KEY` | the open | the key names the open in this node's table |
 | `SRV_COPYCHUNK`, `SRV_COPYCHUNK_WRITE` | one `Copy`, the request's chunks as its `Extents`, not atomic | 256 chunks, 1 MiB each, 16 MiB per request; may report fewer bytes written than asked; a key from another node is `STATUS_OBJECT_NAME_NOT_FOUND`; across namespaces `STATUS_NOT_SUPPORTED` ([§10](#10.%20Control%20codes)) |
 | `DUPLICATE_EXTENTS_TO_FILE` (and `_EX`) | `Clone`, one atomic clone | any alignment; over `clone_max_len` or overlapping ranges of one file `STATUS_INVALID_PARAMETER`; across namespaces `STATUS_NOT_SUPPORTED` ([§10](#10.%20Control%20codes)) |
-| `GET_REPARSE_POINT`, `SET_REPARSE_POINT`, `DELETE_REPARSE_POINT` | symlinks and junctions ([§12.4](#12.4%20Reparse%20points)) | other tags refused ([RFC 7 §2.1](rfc-7-namespace-metadata.md#2.1%20File)) |
+| `GET_REPARSE_POINT`, `SET_REPARSE_POINT`, `DELETE_REPARSE_POINT` | symlinks ([§12.4](#12.4%20Reparse%20points)); set and delete `STATUS_NOT_SUPPORTED` until a call turns a file into a symlink and back (Appendix G) | other tags refused ([RFC 7 §2.1](rfc-7-namespace-metadata.md#2.1%20File)) |
 | `CREATE_OR_GET_OBJECT_ID`, `GET_OBJECT_ID` | the derived 128-bit file id ([§9.1](#9.1%20What%20is%20reported)), never the `FileID` | read-only; set and delete refused |
 | `SET_SPARSE` | the sparse attribute | [§9.3](#9.3%20Timestamps%2C%20allocation%20and%20sparse%20files) |
 | `SRV_ENUMERATE_SNAPSHOTS` | snapshots | [§15](#15.%20Previous%20Versions) |
@@ -3682,22 +3706,23 @@ What each method then calls below is
 | `IOCTL` `QUERY_ALLOCATED_RANGES` | `Seek` | |
 | `IOCTL` `SET_SPARSE` | `SetAttr` | |
 | `IOCTL` `GET_REPARSE_POINT` | `GetAttr` | |
-| `IOCTL` `SET_REPARSE_POINT`, `DELETE_REPARSE_POINT` | `Create` of a symlink; `Unlink` | gap: RFC 7 has no call that turns an existing empty file into a symlink |
+| `IOCTL` `SET_REPARSE_POINT`, `DELETE_REPARSE_POINT` | none: `STATUS_NOT_SUPPORTED` | gap: RFC 7 has no call that turns an empty file into a symlink, or a symlink into an empty file; never an `Unlink` with a `Create` |
 | `IOCTL` `GET_OBJECT_ID`, `CREATE_OR_GET_OBJECT_ID` | `GetAttr` | derived ids |
 | `IOCTL` `SRV_ENUMERATE_SNAPSHOTS` | `Snapshots` | |
 | `IOCTL` `QUERY_NETWORK_INTERFACE_INFO`, `VALIDATE_NEGOTIATE_INFO`, `PIPE_*` | none (adapter only) | |
 | `IOCTL` ODX, integrity, compression, `SVHDX_*`, resiliency | not supported ([Appendix F](#Appendix%20F%20%E2%80%94%20control%20codes)) | |
-| `QUERY_DIRECTORY` | `ReadDir` | |
+| `QUERY_DIRECTORY` | `ReadDir`; `LookupEntry` for a pattern with no wildcard | [§12.2](#12.2%20Case) |
 | `CHANGE_NOTIFY` | `Watch` | |
 | `QUERY_INFO` file classes | `GetAttr`; `Streams` for `Stream`; `Xattrs` for `Ea`, `FullEa`; `Access` for `Access` | |
 | `QUERY_INFO` file system classes | `StatFS` | |
 | `QUERY_INFO` security | `GetACL` | |
 | `QUERY_INFO` quota | `Quota` | |
-| `SET_INFO` `Basic`, `EndOfFile`, `Allocation`, `Mode` | `SetAttr` | timestamp suspension is `AttrChange.Suspend`; an allocation below the end of file is a size change (§9.3) |
+| `SET_INFO` `Basic`, `EndOfFile`, `Allocation` | `SetAttr` | timestamp suspension is `AttrChange.Suspend`; an allocation below the end of file is a size change (§9.3) |
+| `SET_INFO` `Mode`, `Position` | none | the open's I/O flags and byte position, held with the open and answered to its own queries; write-through among them applies to the open's later writes |
 | `SET_INFO` `Disposition`, `DispositionEx` | `SetAttr` with `DeleteOnClose` through the open | |
 | `SET_INFO` `Rename` | `Rename` with the open as `from.Open` | |
 | `SET_INFO` `Link` | `Link` | |
-| `SET_INFO` `FullEa` | `SetXattr`, `RemoveXattr` | |
+| `SET_INFO` `FullEa` | `ChangeXattrs` | [§9.5](#9.5%20Extended%20attributes) |
 | `SET_INFO` security | `SetACL` | |
 | `OPLOCK_BREAK` (lease or oplock acknowledgement) | `AckRecall` | `NoRecall` and `ErrInvalid` as §6.2 maps them |
 | `CANCEL` | `CancelLock` for a waiting lock, `Unwatch` for a notification; otherwise none | |

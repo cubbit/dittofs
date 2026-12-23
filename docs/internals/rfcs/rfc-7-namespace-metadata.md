@@ -783,6 +783,19 @@ it is a stream. Where identity shows, it follows the file it belongs to:
 How a stream is named on a wire, and which protocols reach streams at all, is
 the adapters' ([RFC 21 §11.3](rfc-21-nfs.md#11.3%20Namespace), [RFC 22 §16.3](rfc-22-smb.md#16.3%20Namespace)).
 
+**A change by folded name.** `ChangeXattrs` applies a list of attributes in
+order, in one transaction, all or none, drawing one `Version`. Names match
+folded unit for unit by the first upcase table
+[RFC 16 §4.6](rfc-16-metadata-store.md#4.6%20Store%20format) names, on every share, and a name that
+is not UTF-8 matches only its own bytes. An entry with a value replaces the
+value of the first stored name in byte order that matches, keeping its
+spelling, and stores the name as given when none matches. The attributes a
+create sets are applied to the new file by the same rule. An entry with an
+empty value removes every stored name that matches, and succeeds when none
+does. The count and value bounds apply to the result. `SetXattr`, `RemoveXattr`
+and `Xattrs` compare bytes, so a protocol whose names are exact sees every
+spelling.
+
 ### 2.8 A share is one filesystem
 
 **Its root is a File.** A share's root is a `File` of type `Directory` with no
@@ -2555,6 +2568,10 @@ does.
 type Namespace interface {
 	// Names (§3). Lookup and the listings never enumerate more than they return.
 	Lookup(ctx context.Context, id Identity, dir Handle, name []byte) (Handle, File, error)
+	// LookupEntry answers the one entry EntriesPlus would yield for name, compared
+	// as Lookup compares it (§3.3), under its stored spelling; ErrNotFound. It is
+	// authorised as Entries is, not as Lookup is.
+	LookupEntry(ctx context.Context, id Identity, dir Handle, name []byte) (EntryFile, error)
 	Entries(ctx context.Context, id Identity, dir Handle, after Cursor) iter.Seq2[Entry, error]
 	EntriesPlus(ctx context.Context, id Identity, dir Handle, after Cursor) iter.Seq2[EntryFile, error] // §3.4
 	// Every mutating call takes v, the versions the filesystem service drew,
@@ -2609,7 +2626,7 @@ type Files interface {
 	// MoveAccess stores the access times of reads already judged, many files in
 	// a transaction; it only moves a time later, and skips a file gone (§9.2).
 	MoveAccess(ctx context.Context, moves []AccessMove) error
-	// open, on SetAttrs, SetACL, SetXattr and RemoveXattr: the open the
+	// open, on SetAttrs, SetACL, SetXattr, ChangeXattrs and RemoveXattr: the open the
 	// request came through, as for Rename; nil for a request on no open.
 	SetAttrs(ctx context.Context, id Identity, v JournalVersion, h Handle, a Attrs, modeMask *uint32, acl *ACLSet, open *OpenGrant) (File, error) // v: as for Namespace's mutating calls; modeMask, when set: a's Mode applies only to the bits it names, a zero mask to none; acl, when set: applied with a in one transaction (§2.6)
 	// SetProject makes the empty directory h a new project's root (§2.8):
@@ -2622,6 +2639,7 @@ type Files interface {
 	Xattrs(ctx context.Context, id Identity, h Handle) iter.Seq2[Xattr, error]
 	SetXattr(ctx context.Context, id Identity, v JournalVersion, h Handle, x Xattr, open *OpenGrant) error
 	RemoveXattr(ctx context.Context, id Identity, v JournalVersion, h Handle, name []byte, open *OpenGrant) error
+	ChangeXattrs(ctx context.Context, id Identity, v JournalVersion, h Handle, xs []Xattr, open *OpenGrant) error // names matched without case (§2.7)
 	Streams(ctx context.Context, id Identity, h Handle) iter.Seq2[File, error] // §2.7
 	// via is the directory h was resolved through, or zero; it lets delete and
 	// read attributes be granted from the parent (§7.7).

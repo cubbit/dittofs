@@ -1125,9 +1125,9 @@ Appendix F's reparse codes; RFC 20 §4.9's `Fit`, §6.10's `QUERY_INFO` gate.
   the service's part is deferred, §6.5) and answered `STATUS_NOT_SUPPORTED` (plan gap 6); a target
   naming a stream, as T7.3 parses it, refused from the request alone.
 - T8.6 `QUERY_DIRECTORY`: `ReadDir` by cursor, `Fit` to the client's buffer, every directory class,
-  MS-FSA's wildcards, a pattern with none as plan gap 26 settles, the restart and single-entry
+  MS-FSA's wildcards, a pattern with none by `LookupEntry` (plan gap 26), the restart and single-entry
   flags, hidden names skipped.
-- T8.7 Reparse points (§12.4): symlink and junction tags, targets translated both ways,
+- T8.7 Reparse points (§12.4): the symlink tag, stored targets translated, set and delete refused (plan gap 11),
   `STATUS_STOPPED_ON_SYMLINK` with its error response, the reparse codes (plan gap 11), other tags
   refused.
 - T8.8 Streams: `FileStreamInformation`, stream names folded by the share's upcase table; on
@@ -1506,8 +1506,9 @@ settled keeps its number, with what settled it.
 10. **Re-deciding a reconnect** (RFC 19 §10 question 7; RFC 22 §6.4). Whether a durable or
     persistent reconnect keeps the open's stored grant or is decided again against an ACL that has
     since narrowed is RFC 19's open question; RFC 22 §6.4's checks do not include it. Epic 10.
-11. **`SET_REPARSE_POINT` on an existing file** (RFC 22 Appendix G; RFC 7; RFC 17 §3.1). Appendix G
-    records it: no call turns an existing empty file into a symlink, which is how Windows makes one.
+11. **`SET_REPARSE_POINT` on an existing file** (RFC 22 Appendix G; RFC 7; RFC 17 §3.1). Settled by
+    RFC 22 Appendix G: no call turns an existing empty file into a symlink, so
+    `SET_REPARSE_POINT` and `DELETE_REPARSE_POINT` are `STATUS_NOT_SUPPORTED` until one does.
     Epic 8.
 12. **The wire tests' suite** (RFC 22 §18's suites paragraph). It says no suite runs the wire tests
     yet, and this plan registers none: until the paragraph names one, E14's differential runs are
@@ -1558,13 +1559,9 @@ settled keeps its number, with what settled it.
     neither flag to answer, and S4's guest session no share to reach. Proposed: the share policy
     carries both and `ShareInfo` reports them; T6.1 adds both fields, to `pkg/vfs` and
     `memory.New` too, once the RFC pull request settles them, and S4 waits for it. Epic 6.
-20. **Case-insensitive EA names** (RFC 22 §9.5; RFC 17 §3.0's `XattrMode`, §3.1's `SetXattr`).
-    RFC 22 §9.5 has a set whose name differs only in case from a stored name replace that one,
-    but `XattrMode` is `Create`, `Replace` or `Either`, with no folding. Folded in the adapter it
-    is a read, a decision and a set, a race an NFS client can observe, and two calls when the
-    stored case differs. Proposed: a mode that matches without case, so the service decides in
-    one call, under the share's fold, the set replacing the one stored entry that fold matches.
-    Epic 8.
+20. **Case-insensitive EA names** (RFC 22 §9.5; RFC 7 §2.7; RFC 17 §3.0, §3.1). Settled by RFC 7
+    §2.7: `ChangeXattrs` matches names without case and applies one `SET_INFO`'s list in one call.
+    The service's half is Epic 8's.
 21. **Lease-reconnect name matching** (RFC 22 §6.4; RFC 17 §3.0's `OpenRequest`). `pkg/vfs`'s
     `OpenRequest` leaves a lease reconnect's file name unmatched by the service, the adapter
     comparing the name its request carries with the open's before calling, but nothing gives the
@@ -1599,13 +1596,11 @@ settled keeps its number, with what settled it.
     (RFC 17 §5.4, RFC 14 §9.4). RFC 17 §5.4's sketch holds that branch as a comment; it becomes
     code with the service's. Epics 2, 7 and 8.
 26. **An exact-name `QUERY_DIRECTORY` pattern** (RFC 22 Appendix G's `QUERY_DIRECTORY` row; §5.1,
-    §12.2, §12.3). Appendix G maps `QUERY_DIRECTORY` to `ReadDir` alone, so a pattern without
-    wildcards, which Windows sends to probe one name, scans the directory by cursor. Settled in
-    review (Simone, 13 Nov): the row resolves such a pattern by `Lookup`, with RFC 19 §3.7's filter
-    applied to its answer on an access-based enumeration share, and a property test holds that
-    `Lookup` and the scan return the same entry, over names known to trouble SMB clients, a list
-    Simone offers for it; a pattern holding `<`, `>` or `"`, MS-FSCC's DOS wildcards, scans as
-    any wildcard does. For the RFC pull request: Appendix G's row says so. Epic 8 (T8.6).
+    §12.2, §12.3). Settled by RFC 22 §12.2: a pattern without wildcards is answered by
+    `LookupEntry`, a listing of one name, which returns the stored spelling and applies the
+    listing's rights and access-based filter. A property test holds that it and the scan return the
+    same entry, over names known to trouble SMB clients; a pattern holding `<`, `>` or `"` scans as
+    any wildcard does. The service's call and its use are Epic 8's (T8.6).
 27. **A mid-name private-use space or dot** (RFC 22 §12.3, Appendix B). On a `posix` share a
     mid-name U+F028 or U+F029 is stored as the space or dot, and only a trailing one maps back, so
     `a` U+F028 `b` lists as `a b`, a name another client's file may hold. Settled by A7 (Simone,
