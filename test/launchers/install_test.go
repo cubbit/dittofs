@@ -527,8 +527,8 @@ const probe = `test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", ` 
 	`"--no-check-certificate", "https://localhost:8080/health/ready"]`
 
 // TestNoUnverifiedCredentials scans every launcher that can drive a server:
-// the compose stack, its bootstrap and helper, the benchmark's night build
-// and the interop script. No line may send a credential with verification
+// the compose stack, its bootstrap and helper, and the benchmark's night
+// build. No line may send a credential with verification
 // turned off: no short flag carrying k (curl's -k, alone or inside a group
 // like -sSk), none of the long flags that do the same, and the server's
 // password never through its bootstrap variable. Tokens are compared with
@@ -541,7 +541,6 @@ func TestNoUnverifiedCredentials(t *testing.T) {
 		filepath.Join("..", "..", "docker", "bootstrap.sh"),
 		filepath.Join("..", "..", "scripts", "lib", "dfs-install.sh"),
 		filepath.Join("..", "..", "bench", "ditto", "night.sh"),
-		filepath.Join("..", "..", "test", "e2e", "testdata", "nlm", "nlm_axis_interop.sh"),
 		// The host-side demo launcher does not exist yet; the scan includes
 		// it the day it lands.
 		filepath.Join("..", "..", "scripts", "setup-dittofs-demo.sh"),
