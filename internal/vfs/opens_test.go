@@ -1389,6 +1389,81 @@ func TestABackupOpensMaximalAccessIsUnprivileged(t *testing.T) {
 	}
 }
 
+// A maximal open is granted the rights the caller holds and no other, and
+// refused where it lacks one the open asks by name. A file whose ACL denies
+// everyone still grants read attributes, which the store gives every caller.
+// Over SMB an admin's counts privilege only on a backup intent, and the
+// maximal access it answers never does; a call privileged throughout counts
+// it in both.
+func TestWhatAMaximalOpenIsGranted(t *testing.T) {
+	n := newNames(t)
+	ctx := t.Context()
+	bob := n.user(t, "bob", "", n.share, entity.AccessReadWrite)
+	d, _ := n.fs.Create(t, n.fs.Admin, n.fs.Root, "d", metadata.Dir(0o755))
+	files := n.fs.Store.Files()
+	const read = entity.ReadData | entity.ReadAttributes | entity.ReadACL | entity.Synchronize
+	for name, ace := range map[string]entity.ACE{
+		"closed":   {Type: entity.ACEDeny, Mask: entity.EntryRights, Who: entity.Everyone},
+		"readable": {Type: entity.ACEAllow, Mask: read, Who: entity.Everyone},
+	} {
+		h, _ := n.fs.Create(t, n.fs.Admin, d, name, metadata.Regular(0o644))
+		_, err := files.SetACL(ctx, n.fs.Admin, h, entity.ACL{Entries: []entity.ACE{ace}})
+		n.must(t, err)
+		_, err = files.SetAttrs(ctx, n.fs.Admin, h, entity.Attrs{}.WithOwner(bob.Principal), nil, nil)
+		n.must(t, err)
+	}
+	// The directory is bob's too, so it gives the callers below no delete.
+	_, err := files.SetAttrs(ctx, n.fs.Admin, d, entity.Attrs{}.WithOwner(bob.Principal), nil, nil)
+	n.must(t, err)
+	alice := n.user(t, "alice", "", n.share, entity.AccessReadWrite)
+	user, admin := n.smbClient(t, "alice-pc", alice.Principal), n.smbClient(t, "admin-pc", n.fs.Admin.Principal)
+	throughout := n.smbClient(t, "privileged-pc", n.fs.Admin.Principal)
+	throughout.Caps |= vfs.PrivilegeOnEveryCall
+
+	r, err := n.Open(ctx, user, byName(d, "closed", vfs.OpenExisting, vfs.MaximumAllowed))
+	if err != nil || r.MaximalAccess != entity.ReadAttributes {
+		t.Errorf("a maximal open of a file denying everyone: %#x, %v; want %#x", r.MaximalAccess, err, entity.ReadAttributes)
+	}
+	for name, asked := range map[string]entity.AccessMask{"closed": entity.ReadData, "readable": entity.WriteData} {
+		if _, err := n.Open(ctx, user, byName(d, name, vfs.OpenExisting, vfs.MaximumAllowed|asked)); !errors.Is(err, vfs.ErrAccess) {
+			t.Errorf("a maximal open of %s asking %#x by name: %v, want ErrAccess", name, asked, err)
+		}
+	}
+	denyingWrite := byName(d, "readable", vfs.OpenExisting, entity.ReadData)
+	denyingWrite.Deny = entity.WriteData
+	for _, c := range []struct {
+		what         string
+		by           vfs.Call
+		backup       bool
+		holds, tells bool // write, by the open and in the maximal access it answers
+	}{
+		{"a user's", user, false, false, false},
+		{"an admin's without backup intent", admin, false, false, false},
+		{"an admin's with backup intent", admin, true, true, false},
+		{"a caller's privileged on every call", throughout, false, true, true},
+	} {
+		req := byName(d, "readable", vfs.OpenExisting, vfs.MaximumAllowed)
+		req.Backup = c.backup
+		r, err := n.Open(ctx, c.by, req)
+		if err != nil {
+			t.Errorf("%s maximal open: %v", c.what, err)
+			continue
+		}
+		if m := r.MaximalAccess; !c.tells && m != read || c.tells && m&entity.WriteData == 0 {
+			t.Errorf("%s maximal open answers %#x; want write %v beside %#x", c.what, m, c.tells, read)
+		}
+		// An open denying write is refused beside one that holds it.
+		beside, err := n.Open(ctx, user, denyingWrite)
+		if held := errors.Is(err, vfs.ErrShareViolation); held != c.holds || !held && err != nil {
+			t.Errorf("an open denying write beside %s maximal open: %v; want it to hold write %v", c.what, err, c.holds)
+		}
+		if err == nil {
+			n.must(t, errOf(n.Close(ctx, user, beside.Ref, vfs.Seqs{})))
+		}
+		n.must(t, errOf(n.Close(ctx, c.by, r.Ref, vfs.Seqs{})))
+	}
+}
+
 // An SMB admin's delete on close asked without backup intent unlinks
 // without privilege: once the directory denies everyone, it is refused at
 // the close.

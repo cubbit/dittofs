@@ -19,6 +19,10 @@ func TestValidateName(t *testing.T) {
 		{"LPT1.tar.gz", nil, ErrInvalidName},
 		{"console", nil, nil},
 		{"com10", nil, nil},
+		{"CON .txt", nil, ErrInvalidName},
+		{"CONIN$", nil, ErrInvalidName},
+		{"lpt³", nil, ErrInvalidName},
+		{"conın$", nil, nil},
 		{"a?b", nil, ErrInvalidName},
 		{"dir.", nil, ErrInvalidName},
 		{"trailing ", nil, ErrInvalidName},
@@ -39,6 +43,30 @@ func TestValidateName(t *testing.T) {
 			if got := ValidateName([]byte(c.name), NamesWindows, fold, 255); got != c.windows {
 				t.Errorf("windows, fold %v, %q: %v, want %v", fold, c.name, got, c.windows)
 			}
+		}
+	}
+}
+
+// Windows opens each device by its name in any case, alone or followed by
+// spaces, a dot and anything, and by no other name, one that only upcases to
+// a device's among them.
+func TestReservedDevice(t *testing.T) {
+	names := []string{"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
+	for _, port := range []string{"COM", "LPT"} {
+		for _, n := range "0123456789¹²³" {
+			names = append(names, port+string(n))
+		}
+	}
+	for _, d := range names {
+		for _, name := range []string{d, strings.ToLower(d), d + ".", d + "  ", d + " . .", d + ".txt", d + "  .tar.gz"} {
+			if !ReservedDevice([]byte(name)) {
+				t.Errorf("%q names no device, want %s", name, d)
+			}
+		}
+	}
+	for _, name := range []string{"", ".", "conın$", "CONIN", "console", " CON", "CON x.txt", "COM", "COM10", "COM¹0", "LPT⁴", "COM\xb9", "txt.CON"} {
+		if ReservedDevice([]byte(name)) {
+			t.Errorf("%q names a device, want none", name)
 		}
 	}
 }
