@@ -18,12 +18,14 @@ import (
 // in file order, then the error. It asks the journal first, and block
 // metadata only about each extent the journal does not hold, one covering
 // lookup per extent; it keeps nothing of the resolution past the call. Only
-// a hole or a zero ref reads as zeros. Past the end of file, the pending
-// operations applied, the read is short. A read that fails part-way answers
-// the bytes filled before the first part that failed. Every byte of the n it
-// answers is written, the journal's copied and a hole's cleared; past n, dst
-// may hold what the journal copied there. A range below zero or past the
-// largest offset is ErrInvalid.
+// a hole or a zero ref reads as zeros; a carved run is fetched through the
+// share's flow, each chunk verified before a byte of it reaches dst. Past the
+// end of file, the pending operations applied, the read is short. A read that
+// fails part-way answers the bytes filled before the first part that failed.
+// Every byte of the n it answers is written, the journal's copied, a hole's
+// cleared and a chunk's verified; past n, dst may hold what the journal
+// copied there, zeros, or verified bytes of a later part. A range below zero
+// or past the largest offset is ErrInvalid.
 func (e *Engine) Read(ctx context.Context, s entity.ShareID, f entity.FileID, off int64, dst []byte) (int, error) {
 	if off < 0 || int64(len(dst)) > math.MaxInt64-off {
 		return 0, vfserr.ErrInvalid
@@ -68,13 +70,14 @@ func (e *Engine) Read(ctx context.Context, s entity.ShareID, f entity.FileID, of
 }
 
 // reader is one read in progress: its file, and whether any part of it read
-// as zeros.
+// as zeros or was fetched.
 type reader struct {
-	e     *Engine
-	b     *binding
-	s     entity.ShareID
-	f     entity.FileID
-	zeros bool
+	e       *Engine
+	b       *binding
+	s       entity.ShareID
+	f       entity.FileID
+	zeros   bool
+	fetched bool
 }
 
 // window reads dst at off, passes until one needs no asking again. Each
@@ -90,7 +93,7 @@ type reader struct {
 // under a load whose writes have stopped.
 func (r *reader) window(ctx context.Context, off int64, dst []byte) (int, error) {
 	for {
-		r.zeros = false
+		r.zeros, r.fetched = false, false
 		n, again, err := r.pass(ctx, off, dst)
 		if !again {
 			return n, err
@@ -105,8 +108,9 @@ func (r *reader) window(ctx context.Context, off int64, dst []byte) (int, error)
 }
 
 // pass reads dst at off once: the journal's answer, then each extent it
-// reports missing resolved in file order. again: a part's existence landed
-// after the journal answered, and the window is to be asked again.
+// reports missing resolved in file order, its carved parts fetched together
+// once every extent is resolved. again: a part's existence landed after the
+// journal answered, and the window is to be asked again.
 func (r *reader) pass(ctx context.Context, off int64, dst []byte) (n int, again bool, err error) {
 	_, missing, _, asOf, err := r.b.h.ReadAt(ctx, fileID(r.f), off, dst)
 	if err != nil {
@@ -117,34 +121,45 @@ func (r *reader) pass(ctx context.Context, off int64, dst []byte) (n int, again 
 	}
 	ops := r.e.files.opsAt(r.f, asOf)
 	at := entity.JournalVersion(asOf.Bytes())
+	n = len(dst) // where the read stops before any fetch, and err why
+	var carved []part
+resolving:
 	for _, m := range missing {
-		parts, err := r.e.resolve(ctx, r.s, r.f, m, ops, at)
-		if err != nil {
-			return int(m.Off - off), false, err
+		parts, rerr := r.e.resolve(ctx, r.s, r.f, m, ops, at)
+		if rerr != nil {
+			n, err = int(m.Off-off), rerr
+			break
 		}
 		for _, p := range parts {
-			n, end := int(p.off-off), int(p.end-off)
+			start, end := int(p.off-off), int(p.end-off)
 			switch p.res {
 			case resZeros:
-				clear(dst[n:end])
+				clear(dst[start:end])
 				r.zeros = true
 			case resEOF:
-				return n, false, nil
+				n = start
+				break resolving
 			case resLost:
 				r.e.reportLoss(r.f, p.off, p.end-p.off, "lost")
-				return n, false, fmt.Errorf("engine: file %v [%d, %d) lost: %w", r.f, p.off, p.end, vfserr.ErrLost)
+				n, err = start, fmt.Errorf("engine: file %v [%d, %d) lost: %w", r.f, p.off, p.end, vfserr.ErrLost)
+				break resolving
 			case resCarved:
-				// decision: a carved run fails the read unavailable, as an
-				// unreachable remote does, because nothing here fetches a
-				// chunk: no code of this engine writes a ref, so one is
-				// another writer's. Withdraw it once the fetch is built.
-				return n, false, fmt.Errorf("engine: file %v [%d, %d) is carved and not fetched: %w", r.f, p.off, p.end, vfserr.ErrUnavailable)
+				if cerr := r.carvedErr(p); cerr != nil {
+					n, err = start, cerr
+					break resolving
+				}
+				carved = append(carved, p)
 			case resReask:
 				return 0, true, nil
 			}
 		}
 	}
-	return len(dst), false, nil
+	if len(carved) > 0 {
+		if fn, ferr := r.fetch(ctx, carved, off, dst); ferr != nil {
+			return fn, false, ferr // every carved part starts before n
+		}
+	}
+	return n, false, err
 }
 
 // opsAt is f's pending operations at or below asOf, the ones the journal had
@@ -184,10 +199,13 @@ const (
 	resEOF                   // past the end of file
 )
 
-// part is one run of a missing extent and its answer.
+// part is one run of a missing extent and its answer; a carved part's span,
+// its Ref clipped to the part, so its bytes come from the right offset of the
+// chunk.
 type part struct {
 	off, end int64
 	res      res
+	sp       entity.Span
 }
 
 // resolve answers missing extent m of f: block metadata's covering spans
@@ -244,11 +262,16 @@ func (e *Engine) resolve(ctx context.Context, s entity.ShareID, f entity.FileID,
 				}
 			}
 		}
-		parts = append(parts, part{lo, hi, resolution(sg.hole, sp, asOf)})
+		p := part{off: lo, end: hi, res: resolution(sg.hole, sp, asOf)}
+		if p.res == resCarved {
+			p.sp = sp
+			p.sp.Ref = sp.Ref.Clip(entity.Extent{Offset: lo, Length: hi - lo})
+		}
+		parts = append(parts, p)
 		at = hi
 	}
 	if at < end {
-		parts = append(parts, part{at, end, resEOF})
+		parts = append(parts, part{off: at, end: end, res: resEOF})
 	}
 	return parts, nil
 }
@@ -284,21 +307,25 @@ const (
 	classLost
 	classCorrupt
 	classUnavailable
+	classRemote
 	classNone // counted under no class
 	readClasses
 )
 
-var readClassNames = [readClasses]string{"journal", "hole", "lost", "corrupt", "unavailable", ""}
+var readClassNames = [readClasses]string{"journal", "hole", "lost", "corrupt", "unavailable", "remote", ""}
 
 // class is the read's outcome once it answered err.
 //
 // decision: a read is counted once, by its outcome: a failed one by its
-// failing part's class, lost, corrupt or unavailable; else hole when any
-// part read as zeros; else journal. A read that ends with any other error,
-// its context's own or a retry-later, is counted under no class, as it says
-// nothing of where the content is. Revisit if those reads need a series.
+// failing part's class, lost, corrupt or unavailable; else remote when any
+// part was fetched, the costly path the series exists to show; else hole
+// when any part read as zeros; else journal. A read that ends with any other
+// error, its context's own or a retry-later, is counted under no class, as it
+// says nothing of where the content is. Revisit if those reads need a series.
 func (r *reader) class(err error) readClass {
 	switch {
+	case err == nil && r.fetched:
+		return classRemote
 	case err == nil && r.zeros:
 		return classHole
 	case err == nil:

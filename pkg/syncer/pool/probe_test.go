@@ -436,7 +436,7 @@ func TestProbeHealthIsPerDirection(t *testing.T) {
 		if !a.f.Healthy(remote.DirGet) {
 			t.Fatalf("a's get unhealthy with only its put probe failing: %v", a.f.Health(remote.DirGet))
 		}
-		for _, err := range a.f.Fetch(t.Context(), p.Name, nil) {
+		for _, err := range a.f.Fetch(t.Context(), p.Name, nil, nil) {
 			if err != nil {
 				t.Fatalf("Fetch from a put-unhealthy store = %v, want its chunks", err)
 			}
@@ -483,8 +483,8 @@ func TestRefusalIsContained(t *testing.T) {
 			t.Fatalf("Upload = %v, want Flow.Health(put)'s error", err)
 		}
 		for name, seq := range map[string]func() error{
-			"Fetch":    func() error { return firstErr(a.f.Fetch(t.Context(), p.Name, nil)) },
-			"Prefetch": func() error { return firstErr(a.f.Prefetch(t.Context(), p.Name, nil)) },
+			"Fetch":    func() error { return firstErr(a.f.Fetch(t.Context(), p.Name, nil, nil)) },
+			"Prefetch": func() error { return firstErr(a.f.Prefetch(t.Context(), p.Name, nil, nil)) },
 		} {
 			if err := seq(); err != a.f.Health(remote.DirGet) {
 				t.Fatalf("%s = %v, want Flow.Health(get)'s error", name, err)
@@ -505,7 +505,7 @@ func TestRefusalIsContained(t *testing.T) {
 		if err := b.f.Upload(t.Context(), q.Name, 1, q.Attempt); err != nil {
 			t.Fatalf("Upload to the healthy store = %v, want nil", err)
 		}
-		if err := firstErr(b.f.Fetch(t.Context(), q.Name, nil)); err != nil {
+		if err := firstErr(b.f.Fetch(t.Context(), q.Name, nil, nil)); err != nil {
 			t.Fatalf("Fetch from the healthy store = %v, want nil", err)
 		}
 		r.log.noOverlap(t)
@@ -1271,7 +1271,7 @@ func TestRefusalCauseIsAHealthClass(t *testing.T) {
 				r.turnedAt(t, a, remote.DirGet, 2*interval)
 
 				p := blockOf(a.suite(t), 1, 1, 100)
-				err := firstErr(a.f.Fetch(t.Context(), p.Name, nil))
+				err := firstErr(a.f.Fetch(t.Context(), p.Name, nil, nil))
 				if err != a.f.Health(remote.DirGet) {
 					t.Fatalf("Fetch = %v, want Flow.Health(get)'s error", err)
 				}

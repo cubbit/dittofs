@@ -14,7 +14,15 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/syncer"
 )
+
+// SetFlowForTest opens carved reads of share s on flow f, as offload's attach
+// will once it opens the share's flow. It sets the binding in place, so call
+// it after the share's last Bind and before its reads: a rebind drops it.
+func (e *Engine) SetFlowForTest(s entity.ShareID, f syncer.Flow) {
+	e.table()[s].flow = f
+}
 
 // DefaultVersionBlock is the version block of an engine whose Deps leave it
 // zero.

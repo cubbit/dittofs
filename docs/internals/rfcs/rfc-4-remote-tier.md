@@ -594,6 +594,22 @@ type ChunkRange struct {
 	Range Range
 }
 
+// Census is a block's census as its block record holds it (RFC 6 §2.3), what a
+// get decodes the block's bodies under (§3.4): one entry per material each
+// transform used, or one with no material for a transform that used none. It
+// names no namespace, since a store's codec reads one.
+type Census []CensusEntry
+
+// CensusEntry is one entry of a census: a transform's ID and format version,
+// and the kind, ID and fingerprint of the material it used, Kind empty when it
+// used none.
+type CensusEntry struct {
+	Transform   uint16
+	Version     uint8
+	Kind, ID    string
+	Fingerprint [32]byte
+}
+
 // Meter receives a transfer's wire bytes (RFC 3 §2.4) and, on a whole-block
 // get, the block's index: Moved with each count of the encoded block's bytes
 // sent or read, header and index included when the transfer carries them, and
@@ -924,24 +940,20 @@ carry a rule that needs one.
 package, holds a `remote.Store` through the contract, and is the one production
 implementation of the syncer's `Store` ([RFC 3 §1.3](rfc-3-syncer.md#1.3%20Interface)); nothing adapts it and
 nothing maps its errors. The node's content wiring builds one per store, with
-the chain, the name derivation, the chunk-ID function and a census lookup it
-hands the codec. The lookup returns a block's census from its block record
-([RFC 6 §2.3](rfc-6-block-metadata.md#2.3%20Block)) by name, for `Get` to pass
-to `Chain.Decode` ([§3.4](#3.4%20Every%20read%20is%20verified%20by%20the%20codec)).
-`codec.Store.Get` therefore reads a recorded block: with no block record the
-lookup answers `ErrNotFound`, even when the block is stored, so the engine
-re-resolves the chunk ([§4.8](#4.8%20Errors%20are%20a%20closed%20set)) and fails the read as lost when the same
+the chain, the name derivation and the chunk-ID function. `Get` takes the
+block's census, which its caller read from the block record ([RFC 6 §2.3](rfc-6-block-metadata.md#2.3%20Block))
+with the chunk's location, and passes it to `Chain.Decode` ([§3.4](#3.4%20Every%20read%20is%20verified%20by%20the%20codec)), in the
+store's namespace; the census is RFC 4's own type, so the syncer passes it
+through without importing the transforms ([RFC 3 §1.3](rfc-3-syncer.md#1.3%20Interface)). The codec reads no
+block record itself. `codec.Store.Get` answers `ErrNotFound` for an absent
+block, so the engine re-resolves the chunk ([§4.8](#4.8%20Errors%20are%20a%20closed%20set)) and fails the read as lost when the same
 location misses again ([RFC 8 §7.7](rfc-8-engine.md#7.7%20An%20absent%20object%20is%20re-resolved%20while%20its%20location%20moves)). [§4.4](#4.4%20Get%3A%20a%20whole%20block%20or%20one%20range%2C%20exactly)'s rule that a get after a
 successful put returns the block binds the remote store. No read of the engine's
 falls between `Upload`'s return and the block's commit, because a chunk's
-location reaches a reader only through that commit ([RFC 3 §1.3](rfc-3-syncer.md#1.3%20Interface)). Neither the engine nor the
-syncer passes a census on a read.
-
-> decision: a reader with no block record, such as a read at a backup location
-> or one made before a recovery import publishes ([RFC 26 §3.2](rfc-26-catalog-backups.md#3.2%20Import%20is%20staged%20and%20published%20atomically)), has no
-> census source, and `codec.Store.Get` answers it `ErrNotFound`. Give the codec a
-> second census source, or pass the census in with `Get`, when the first such
-> reader is built.
+location reaches a reader only through that commit ([RFC 3 §1.3](rfc-3-syncer.md#1.3%20Interface)). A reader
+with no block record, such as a read at a backup location or one made before a
+recovery import publishes ([RFC 26 §3.2](rfc-26-catalog-backups.md#3.2%20Import%20is%20staged%20and%20published%20atomically)), passes the census it has from another
+source.
 
 ```go
 // package codec
@@ -951,13 +963,13 @@ type Store struct{ /* ... */ }
 
 // Get reads the chunks named in want, or the whole block when want is empty.
 // Ranges adjacent in the block are read with one request. Each chunk comes back
-// decoded and verified against its own hash (§3.4). m receives the encoded
-// bytes as they arrive.
-func (s *Store) Get(ctx context.Context, name remote.Name, want []remote.ChunkRange, m remote.Meter) iter.Seq2[remote.Chunk, error]
+// decoded under census, the block record's, and verified against its own hash
+// (§3.4). m receives the encoded bytes as they arrive.
+func (s *Store) Get(ctx context.Context, name remote.Name, want []remote.ChunkRange, census remote.Census, m remote.Meter) iter.Seq2[remote.Chunk, error]
 
 // GetVersion is Get of one recorded version, on an immutable store (§4.14).
 // It lands with the remote store's GetVersion and its first caller (§4.1).
-func (s *Store) GetVersion(ctx context.Context, name remote.Name, v remote.Version, want []remote.ChunkRange, m remote.Meter) iter.Seq2[remote.Chunk, error]
+func (s *Store) GetVersion(ctx context.Context, name remote.Name, v remote.Version, want []remote.ChunkRange, census remote.Census, m remote.Meter) iter.Seq2[remote.Chunk, error]
 
 // Health is the remote store's probe of direction d, passed straight through (§4.7).
 func (s *Store) Health(ctx context.Context, d remote.Direction) error

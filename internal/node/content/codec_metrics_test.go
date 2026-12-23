@@ -114,8 +114,8 @@ type freeCPU struct{}
 func (freeCPU) Acquire(context.Context) (func(), error) { return func() {}, nil }
 
 // codecOver is a codec.Store over mem with the empty chain, recording
-// through rec, whose Census answers what puts stored.
-func codecOver(t *testing.T, mem remote.Store, rec codec.Recorder) (*codec.Store, transform.Attempt, map[remote.Name][]transform.Encoded) {
+// through rec; a get of it decodes under the empty census.
+func codecOver(t *testing.T, mem remote.Store, rec codec.Recorder) (*codec.Store, transform.Attempt) {
 	t.Helper()
 	c, err := chain.NewChain(t.Context(), nil, keystest.NewMemory(), chain.Deps{
 		Logger: slog.New(slog.DiscardHandler), Recorder: noRecorder{}, Encrypts: func(entity.NamespaceID) bool { return false },
@@ -129,25 +129,18 @@ func codecOver(t *testing.T, mem remote.Store, rec codec.Recorder) (*codec.Store
 		t.Fatal(err)
 	}
 	t.Cleanup(pin.Release)
-	census := map[remote.Name][]transform.Encoded{}
 	s, err := codec.New(mem, codec.Config{
 		Namespace: ns,
 		Chain:     c,
 		ChunkID:   func(plain []byte) [32]byte { return sha256.Sum256(plain) },
 		Name:      blockName,
-		Census: func(_ context.Context, name remote.Name) ([]transform.Encoded, error) {
-			if e, ok := census[name]; ok {
-				return e, nil
-			}
-			return nil, remote.ErrNotFound
-		},
-		MaxChunk: 64 << 10,
-		Version:  1,
+		MaxChunk:  64 << 10,
+		Version:   1,
 	}, codec.Deps{Logger: slog.New(slog.DiscardHandler), Recorder: rec, CPU: freeCPU{}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return s, pin, census
+	return s, pin
 }
 
 // A block put and got whole through the codec, then got again with one byte
@@ -160,7 +153,7 @@ func TestCodecRecorderRecordsWhatTheCodecReports(t *testing.T) {
 	t.Parallel()
 	m := metrics.New("test", "test")
 	mem := memory.New(time.Now, remote.ChecksumCRC32C) // a checksummed put measures once
-	s, pin, census := codecOver(t, mem, codecHolder(t, m, "ns-a"))
+	s, pin := codecOver(t, mem, codecHolder(t, m, "ns-a"))
 
 	const n = 4
 	cs := make([]remote.Chunk, n)
@@ -182,8 +175,7 @@ func TestCodecRecorderRecordsWhatTheCodecReports(t *testing.T) {
 	if err := p.Attempt(t.Context(), remote.Meter{}); err != nil {
 		t.Fatalf("Attempt: %v", err)
 	}
-	ranges, enc := p.Stored()
-	census[name] = enc
+	ranges, _ := p.Stored()
 	if got := readAll(t, s, name); len(got.errs) != 0 || got.chunks != n {
 		t.Fatalf("Get of the block put yielded %d chunks and %v, want %d and none", got.chunks, got.errs, n)
 	}
@@ -221,7 +213,6 @@ func TestCodecRecorderRecordsWhatTheCodecReports(t *testing.T) {
 	codecDiff(t, "after a get of the flipped block", got, w)
 
 	other := remote.Name{0xff}
-	census[other] = enc
 	sum = binary.BigEndian.AppendUint32(nil, crc32.Checksum(clean, crc32.MakeTable(crc32.Castagnoli)))
 	if err := mem.Put(t.Context(), other, bytes.NewReader(clean), int64(len(clean)), sum); err != nil {
 		t.Fatal(err)
@@ -267,7 +258,7 @@ func readAll(t *testing.T, s *codec.Store, name remote.Name) readResult {
 // when want is empty.
 func readRange(t *testing.T, s *codec.Store, name remote.Name, want ...remote.ChunkRange) (g readResult) {
 	t.Helper()
-	for _, err := range s.Get(t.Context(), name, want, remote.Meter{}) {
+	for _, err := range s.Get(t.Context(), name, want, nil, remote.Meter{}) {
 		if err != nil {
 			g.errs = append(g.errs, err)
 			continue

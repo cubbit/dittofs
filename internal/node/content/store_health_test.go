@@ -85,7 +85,7 @@ type healthRig struct {
 func addStore(t *testing.T, s syncer.Syncer, name string) healthRig {
 	t.Helper()
 	w := memory.Wrap(memory.New(time.Now, remote.ChecksumNone))
-	cs, _, _ := codecOver(t, w, codecHolder(t, metrics.New("test", "test"), name))
+	cs, _ := codecOver(t, w, codecHolder(t, metrics.New("test", "test"), name))
 	id, err := s.Register(name, cs, syncer.ProbeKey{}, syncer.Probes{PutProbe: true, GetProbe: true})
 	if err != nil {
 		t.Fatalf("Register(%q) = %v, want nil", name, err)

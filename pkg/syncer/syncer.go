@@ -12,10 +12,11 @@ import (
 // tier's codec.Store implements it.
 type Store interface {
 	// Get reads the chunks named in want, or the whole block when want is
-	// empty, each decoded and verified against its own hash. Ranges adjacent in
-	// the block are read with one request, and m receives the encoded bytes as
-	// they arrive (RFC 3 §1.3, §2.4).
-	Get(ctx context.Context, name remote.Name, want []remote.ChunkRange, m remote.Meter) iter.Seq2[remote.Chunk, error]
+	// empty, each decoded under census, the block's census, and verified
+	// against its own hash. Ranges adjacent in the block are read with one
+	// request, and m receives the encoded bytes as they arrive (RFC 3 §1.3,
+	// §2.4).
+	Get(ctx context.Context, name remote.Name, want []remote.ChunkRange, census remote.Census, m remote.Meter) iter.Seq2[remote.Chunk, error]
 
 	// Health is the remote store's probe call of direction d, passed straight
 	// through; the store keeps no health state (RFC 3 §1.3, §2.8).
@@ -92,12 +93,13 @@ type Flow interface {
 	Upload(ctx context.Context, name remote.Name, size int64, attempt func(ctx context.Context, m remote.Meter) error) error
 
 	// Fetch is a demand read of the chunks named in want, or of the whole
-	// block when want is empty (RFC 3 §1.3, §4.1 to §4.3).
-	Fetch(ctx context.Context, name remote.Name, want []remote.ChunkRange) iter.Seq2[remote.Chunk, error]
+	// block when want is empty, decoded under census, the block's census,
+	// which the syncer passes to Store.Get unread (RFC 3 §1.3, §4.1 to §4.3).
+	Fetch(ctx context.Context, name remote.Name, want []remote.ChunkRange, census remote.Census) iter.Seq2[remote.Chunk, error]
 
 	// Prefetch is Fetch as speculation, which never delays demand (RFC 3 §1.3,
 	// §4.4).
-	Prefetch(ctx context.Context, name remote.Name, want []remote.ChunkRange) iter.Seq2[remote.Chunk, error]
+	Prefetch(ctx context.Context, name remote.Name, want []remote.ChunkRange, census remote.Census) iter.Seq2[remote.Chunk, error]
 
 	// Healthy reports whether direction d of the flow's store is healthy
 	// (RFC 3 §2.8).
