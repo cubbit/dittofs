@@ -247,7 +247,7 @@ func TestAReadAsksTheJournalFirst(t *testing.T) {
 }
 
 // An engine whose shares have no flow counts a read under a local class and
-// reports every read class but remote.
+// reports every read class but remote, and no fetch series.
 func TestAnEngineWithNoFlowReportsNoRemoteReads(t *testing.T) {
 	u := newUnit(t)
 	f := u.x.Create(t, "local")
@@ -261,6 +261,9 @@ func TestAnEngineWithNoFlowReportsNoRemoteReads(t *testing.T) {
 	got := slices.Sorted(maps.Keys(reads))
 	if want := []string{"corrupt", "hole", "journal", "lost", "unavailable"}; !slices.Equal(got, want) {
 		t.Errorf("read classes %v, want %v: no remote row without a flow", got, want)
+	}
+	if st := u.e.Stats(); st.Fetches != nil || st.FetchBytes != 0 {
+		t.Errorf("fetches %v, fetch bytes %d; want neither without a flow", st.Fetches, st.FetchBytes)
 	}
 }
 
