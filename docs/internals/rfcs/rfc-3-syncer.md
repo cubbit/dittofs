@@ -2166,9 +2166,9 @@ half-complete. A backend that always succeeds asserts nothing about any of them.
 
 Conformance says the syncer is correct; these say what it costs. They use the
 real clock — a virtual clock makes time free, the opposite of what a benchmark
-wants. B1, B3 and B4 use the in-memory store with a simulated link, a per-call
-latency and a per-byte time, never zero ([§7.3](#7.3%20What%20must%20not%20stand%20in)), B2 the scheduler alone and B5 a real
-store. Each reports throughput, allocations and
+wants. B1, B3 and B4 use the in-memory store with a simulated link, B2 the
+scheduler alone and B5 a real store; the link's per-call latency and per-byte
+time are never zero ([§7.3](#7.3%20What%20must%20not%20stand%20in)). Each reports throughput, allocations and
 peak memory, and a result is recorded with the revision it measured.
 
 | # | Measures | Setup | Expect |
@@ -2327,8 +2327,8 @@ checks (the Group A checks and the lifecycle checks, over RFC 4's codec store on
 emulator behind a fault proxy) run in `integration`. The scheduler model's fuzz
 target, FuzzSched, joins the nightly `fuzz` suite every storage component shares, and its seeds
 run in `unit`. §7.4's benchmarks run in `syncer-bench`, a manual
-suite of the syncer's own, B5 against a real service only where credentials are, and once each on
-every pull request in `syncer-bench-smoke`, both in the group `syncer`; §8.1's soak runs in
+suite of the syncer's own, B5 against a real service only where credentials are, and B1 to B4 once
+each on every pull request in `syncer-bench-smoke`, both in the group `syncer`; §8.1's soak runs in
 the engine's soak suite ([RFC 8 §15](rfc-8-engine.md#15.%20Conformance)). The syncer's allocation gate and §8.1's soak are not registered yet.
 
 ## 9. Open questions
