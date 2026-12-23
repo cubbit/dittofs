@@ -59,6 +59,8 @@ type bench struct {
 	counts *kv.Counting
 	txns   *txnRecord    // the committed transactions, classified by the keys they wrote
 	steps  *stepRecorder // the time of each step of a call, while a window is open
+	// cutOffs keeps the cut-off of each existence commit's group commit.
+	cutOffs *cutOffRecorder
 	// poolIdle waits for the journal's spare pool to write nothing in the
 	// background (nodeComposition.awaitPoolIdle).
 	poolIdle func(context.Context) error
@@ -99,6 +101,7 @@ func composeBenchOn(
 	ctx := b.Context()
 	rec := &txnRecord{}
 	steps := newStepRecorder(time.Now)
+	cutOffs := &cutOffRecorder{now: time.Now}
 	nc := composeNode(b, base, nodeParams{
 		journal:  settings,
 		suitable: suitable,
@@ -113,7 +116,8 @@ func composeBenchOn(
 			return rec
 		},
 		deps: func(d *engine.Deps) {
-			d.Tracer = timedTracer(steps, d.Tracer)
+			// Outermost, so it reads its clock right after the engine did.
+			d.Tracer = cutOffs.tracer(timedTracer(steps, d.Tracer))
 			d.Existence = timedExistence{Existence: d.Existence, steps: steps}
 		},
 		content: func(e filesystem.Content) filesystem.Content {
@@ -130,6 +134,7 @@ func composeBenchOn(
 		counts:   store.Counts,
 		txns:     rec,
 		steps:    steps,
+		cutOffs:  cutOffs,
 		poolIdle: nc.awaitPoolIdle,
 	}
 	c.signIn(b)

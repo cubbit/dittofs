@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -1767,4 +1768,225 @@ func TestARoundTakesAHeldFileOnce(t *testing.T) {
 	}
 
 	commitsAre(t, log)
+}
+
+// reported is what one existence commit's span said of its group commit:
+// how long after the cut-off the span opened, and whether it is due by age.
+type reported struct {
+	since time.Duration
+	byAge bool
+}
+
+// spanLog keeps, in order, what each engine.existence_commit span reported.
+type spanLog struct {
+	mu    sync.Mutex
+	spans []reported
+}
+
+// tracer is next, keeping each existence commit span in l. An attribute the
+// span does not carry is kept as -1 or false.
+func (l *spanLog) tracer(next engine.Tracer) engine.Tracer {
+	return func(ctx context.Context, op string, attrs ...slog.Attr) (context.Context, func(error)) {
+		if op == "engine.existence_commit" {
+			r := reported{since: -1}
+
+			for _, a := range attrs {
+				switch a.Key {
+				case "since_cut_off":
+					r.since = a.Value.Duration()
+				case "due_by_age":
+					r.byAge = a.Value.Bool()
+				}
+			}
+
+			l.mu.Lock()
+			l.spans = append(l.spans, r)
+			l.mu.Unlock()
+		}
+
+		return next(ctx, op, attrs...)
+	}
+}
+
+// spansAre fails t unless l holds exactly want.
+func spansAre(t *testing.T, l *spanLog, want ...reported) {
+	t.Helper()
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if !slices.Equal(l.spans, want) {
+		t.Errorf("existence commit spans %v, want %v", l.spans, want)
+	}
+}
+
+// slowSyncHandle is a handle whose Sync takes took by the clock.
+type slowSyncHandle struct {
+	engine.Handle
+
+	took func()
+}
+
+func (h slowSyncHandle) Sync(
+	ctx context.Context,
+	ids ...journal.FileID,
+) ([]entity.SyncMark, error) {
+	h.took()
+
+	return h.Handle.Sync(ctx, ids...)
+}
+
+// syncTook is how long each journal sync of newReportedUnit takes.
+const syncTook = 30 * time.Millisecond
+
+// newReportedUnit is a unit that keeps what its existence commit spans
+// report, with existence_age one second, group_commit.max_files maxFiles, and
+// every journal sync taking syncTook by the clock.
+func newReportedUnit(t *testing.T, maxFiles int, deps ...func(*engine.Deps)) (*unit, *spanLog) {
+	t.Helper()
+
+	var u *unit
+
+	log := &spanLog{}
+	u = newUnitWith(t, unitConfig{
+		deps: append(deps, func(d *engine.Deps) { d.Tracer = log.tracer(d.Tracer) }),
+		wrap: func(h engine.Handle) engine.Handle {
+			return slowSyncHandle{h, func() { u.clock.Advance(syncTook) }}
+		},
+	})
+	settings := enginetest.Settings
+	settings.ExistenceAge = time.Second
+	settings.GroupCommitMaxFiles = maxFiles
+
+	if err := u.e.Apply(settings); err != nil {
+		t.Fatal(err)
+	}
+
+	return u, log
+}
+
+// Every existence commit of a group commit due by age reports the group
+// commit's one cut-off, its first clock reading, the last batch included: not
+// its own take's, and not when the store transaction begins.
+func TestAGroupCommitDueByAgeReportsItsCutOff(t *testing.T) {
+	u, log := newReportedUnit(t, 1)
+	a, b := u.create(t, "a"), u.create(t, "b")
+	u.write(t, a, 0, []byte("a"))
+	u.idle(t)
+	u.clock.Advance(500 * time.Millisecond)
+	u.write(t, b, 0, []byte("b"))
+	u.idle(t)
+	u.clock.Advance(500 * time.Millisecond) // a's existence_age, the cut-off
+	u.idle(t)
+	spansAre(t, log, reported{syncTook, true}, reported{2 * syncTook, true})
+}
+
+// A group commit only a file asked for now started is not due by age, even
+// once a file it swept reaches its existence_age between its batches.
+func TestAGroupCommitAskedForReportsNoAge(t *testing.T) {
+	u, log := newReportedUnit(t, 1)
+	a, b := u.create(t, "a"), u.create(t, "b")
+	u.write(t, a, 0, []byte("a"))
+	u.idle(t)
+	u.clock.Advance(time.Second - syncTook)
+	u.write(t, b, 0, []byte("b"))
+
+	if err := u.e.CommitExistence(t.Context(), u.share.ID, b); err != nil {
+		t.Fatal(err)
+	}
+
+	u.idle(t)
+	spansAre(t, log, reported{syncTook, false}, reported{2 * syncTook, false})
+}
+
+// The retry of a failed file is not due by age, also once a caller its
+// writes do not concern cleared the ask that marked it due now.
+func TestARetryIsNotReportedDueByAge(t *testing.T) {
+	t.Run("a file that failed alone", func(t *testing.T) {
+		u, log := newReportedUnit(t, 64)
+		_, dir := u.fs.Create(t, u.fs.Admin, u.fs.Root, "d", metadata.Dir(0o755))
+		u.write(t, dir.ID, 0, []byte("not content"))
+		u.idle(t)
+		u.clock.Advance(time.Second)
+		u.idle(t)
+		spansAre(t, log, reported{syncTook, true})
+
+		clearAsk(t, u, dir.ID)
+		u.clock.Advance(100 * time.Millisecond) // its backoff, backoffMin
+		u.idle(t)
+		spansAre(t, log, reported{syncTook, true}, reported{syncTook, false})
+	})
+
+	t.Run("a batch that failed whole", func(t *testing.T) {
+		on := new(atomic.Bool)
+		on.Store(true)
+
+		u, log := newReportedUnit(t, 64, onCommit(closedWhile(on)))
+		f := u.create(t, "a")
+		u.write(t, f, 0, []byte("a"))
+		u.idle(t)
+		u.clock.Advance(time.Second)
+		u.idle(t)
+		spansAre(t, log, reported{syncTook, true})
+
+		on.Store(false)
+		clearAsk(t, u, f)
+		u.clock.Advance(100 * time.Millisecond) // the shared backoff, backoffMin
+		u.idle(t)
+		spansAre(t, log, reported{syncTook, true}, reported{syncTook, false})
+	})
+
+	t.Run("a file that failed beside another", func(t *testing.T) {
+		u, log := newReportedUnit(t, 64)
+		_, dir := u.fs.Create(t, u.fs.Admin, u.fs.Root, "d", metadata.Dir(0o755))
+
+		// It is retried at once, so the loop waits before the retry's take.
+		var (
+			hold atomic.Bool
+			once sync.Once
+		)
+
+		held, release := make(chan struct{}), make(chan struct{})
+
+		u.e.OnTake(func() { hold.Store(true) })
+		u.e.OnLoop(func() {
+			if hold.Load() {
+				once.Do(func() { close(held); <-release })
+			}
+		})
+
+		u.write(t, dir.ID, 0, []byte("not content"))
+		u.write(t, u.create(t, "a"), 0, []byte("a"))
+		u.idle(t)
+		u.clock.Advance(time.Second)
+
+		select {
+		case <-held:
+		case <-time.After(5 * time.Second):
+			t.Fatal("after 5 s the loop never passed again after the first batch")
+		}
+
+		clearAsk(t, u, dir.ID)
+		close(release)
+		u.idle(t)
+		spansAre(t, log, reported{syncTook, true}, reported{syncTook, false})
+	})
+}
+
+// clearAsk has a caller whose operations are all committed answered for f,
+// which clears that f is due now.
+func clearAsk(t *testing.T, u *unit, f entity.FileID) {
+	t.Helper()
+
+	if !u.e.DueNow(u.rec, f) {
+		t.Fatal("the failed file is not due now")
+	}
+
+	if err := u.e.CommitThrough(t.Context(), u.share.ID, f, journal.Version{}); err != nil {
+		t.Fatal(err)
+	}
+
+	if u.e.DueNow(u.rec, f) {
+		t.Fatal("the covered caller left the file due now")
+	}
 }
