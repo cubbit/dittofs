@@ -1463,7 +1463,7 @@ There are seven, each read by one reader in `dt`:
 
 | Format | Read from | Test case | Suites |
 |---|---|---|---|
-| `exit` | the exit status, and for a scenario the `FAIL` line `setup.sh` prints, where it stopped (§4.7) | each file or entry in `tests`; without `tests`, each command of a `cmd` list, named by its first line, as the registry writes it | lint, operator, system, fio-verify, bench-smoke, cthon04, one-line suites |
+| `exit` | the exit status, for a scenario the `FAIL` line `setup.sh` prints, where it stopped (§4.7), and for a command naming `-fuzz` that exits 0 the fuzzer's `fuzz: elapsed:` line, without which it fails, since `go test` exits 0 when it fuzzed nothing | each file or entry in `tests`; without `tests`, each command of a `cmd` list, named by its first line, as the registry writes it | lint, operator, system, fio-verify, bench-smoke, cthon04, one-line suites |
 | `go-json` | `go test -json` (test2json events); `dt` adds `-json -count=1` after the command's `go test`, so no result is replayed from Go's test cache. A suite whose tests need root (e2e) runs as `go test -json -count=1 -exec 'sudo -n env ...'`, which builds as the user, runs each test binary under `sudo`, and gives the same events | each test and subtest, with skips and their reasons | unit, integration, e2e |
 | `junit` | every JUnit XML file the tool writes under `{out}` | each test case, named by its `code` attribute when it has one, as pynfs's lists are keyed on it, else by `classname.name` | pynfs (`--xml`) |
 | `tap` | `prove -v`'s report on each test file, the file's TAP included | each test file, as the known-failure lists name them | pjdfstest |
