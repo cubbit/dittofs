@@ -221,16 +221,17 @@ func (s *Server) storeDomainSID(ctx context.Context, dc *dirCache, b []byte) err
 	return nil
 }
 
-// raisePastTable applies the past-table RIDs a mint stored: each k raised to
-// its RID when that is higher.
-func (s *Server) raisePastTable(past map[uint32]uint32) {
+// raisePastTable applies the past-table RIDs a mint stored, judged under the
+// domain SID judged: each k raised to its RID when that is higher. A State
+// under another domain SID applies none, as those RIDs are the other domain's.
+func (s *Server) raisePastTable(judged string, past map[uint32]uint32) {
 	if len(past) == 0 {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cur := s.state.Load()
-	if cur == nil || !cur.sssd() {
+	if cur == nil || !cur.sssd() || cur.idMap.DomainSID != judged {
 		return
 	}
 	m := entity.IDMap{DomainSID: cur.idMap.DomainSID, PastTable: maps.Clone(cur.idMap.PastTable)}

@@ -371,6 +371,7 @@ func (s *Server) mintDir(ctx context.Context, st *State, entries []directory.Ans
 	}
 	var remapped []remap
 	var past map[uint32]uint32 // the past-table RIDs the batch written stored
+	var pastSID string         // the domain SID the batch written was judged under
 	// The State's plan may not hold the domain yet: its apply's read is still
 	// running, or failed. Storing the SID first, the one the caller's closure
 	// was read under, keeps the mint from allocating a number the formula
@@ -495,14 +496,14 @@ func (s *Server) mintDir(ctx context.Context, st *State, entries []directory.Ans
 				b.PastTable[r.past.k] = max(b.PastTable[r.past.k], r.past.rid)
 			}
 		}
-		past = b.PastTable
+		past, pastSID = b.PastTable, judge.idMap.DomainSID
 		return b, len(bound), nil
 	})
 	if err != nil {
 		s.mintCap.refund(at, taken)
 		return nil, nil, err
 	}
-	s.raisePastTable(past)
+	s.raisePastTable(pastSID, past)
 	for _, r := range remapped {
 		if r.why == "" {
 			continue

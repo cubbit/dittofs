@@ -3,6 +3,7 @@ package identity_test
 import (
 	"context"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	pid "github.com/cubbit/dittofs/pkg/identity"
 	"github.com/cubbit/dittofs/pkg/identity/identitytest"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
 	"github.com/cubbit/dittofs/pkg/sim"
 )
 
@@ -25,7 +27,6 @@ const maxNamedCollisions = 16
 
 // The slices and counts the condition rows name.
 const (
-	slice0           = 0
 	slice9743        = 9743
 	slice9999        = 9999
 	threeSliceKeys   = 11 // every key of the domain under range [0, 1000000, 300000]
@@ -35,7 +36,7 @@ const (
 	ridPast11Of515   = 2200042
 	helpersCoverK11  = 11
 	notADomainSID    = "S-1-5-21-1-2"
-	domainSIDUnknown = "the directory's domain SID has never been read"
+	domainSIDUnknown = "the directory's domain SID has not been read since this node started"
 )
 
 // undecodableSID is a domain SID the directory answers that no SID decoder
@@ -99,7 +100,7 @@ func TestIDSourceCollisionCondition(t *testing.T) {
 			want: []string{strconv.Itoa(threeSliceKeys) + " slice keys in collision"}},
 		{name: "a cluster wrapping from 49 onto 0", domain: dom7872, src: sssdSource(func(s *pid.IDSource) {
 			s.RangeMin, s.RangeMax, s.RangeSize, s.Domains = 0, 10000000, 200000, []string{dom7872, dom9925, dom99129}
-		}), want: []string{namesKey(dom7872, slice0)}},
+		}), want: []string{namesKey(dom7872, 0)}},
 		{name: "7784 at s + 2 behind three keys", domain: dom7784, src: sssdSource(domainsOf(dom74, dom81, dom7784, dom6325)),
 			want: []string{namesKey(dom7784, slice2245+2)}},
 		{name: "11710 at s + 3 behind two pairs", domain: dom11710, src: sssdSource(domainsOf(dom74, dom81, dom11710, dom7251, dom13659)),
@@ -150,7 +151,7 @@ func TestCollisionConditionCountsAndCuts(t *testing.T) {
 	if !raised {
 		t.Fatal("id_source_collision not raised with 81 unlisted, want it")
 	}
-	if want := strconv.Itoa(keysOfHelpers20) + " slice keys in collision"; !strings.Contains(c.Detail, want) {
+	if want := strconv.Itoa(keysOfHelpers20) + " slice keys in collision, the first " + strconv.Itoa(maxNamedCollisions) + " by key: "; !strings.Contains(c.Detail, want) {
 		t.Errorf("id_source_collision detail = %q, want it to say %q", c.Detail, want)
 	}
 	var keys []string
@@ -161,7 +162,7 @@ func TestCollisionConditionCountsAndCuts(t *testing.T) {
 	for i, k := range keys {
 		named := strings.Contains(c.Detail, k+" on slice ")
 		if named != (i < maxNamedCollisions) {
-			t.Errorf("id_source_collision names %s, the %dth key by key order: %v, want %v", k, i+1, named, i < maxNamedCollisions)
+			t.Errorf("id_source_collision names %s, key %d of %d by key order: %v, want %v", k, i+1, len(keys), named, i < maxNamedCollisions)
 		}
 	}
 }
@@ -273,4 +274,60 @@ func TestCollisionConditionDomainSID(t *testing.T) {
 		t.Errorf("id_source_collision with an undecodable domain SID = %q, want it saying %q", c.Detail, want)
 	}
 
+	// A SID read whose store keeps failing is named, with the SID the plan
+	// still maps: none on a fresh record, the old domain's once the directory
+	// moved to another, so no principal of the new one is mapped unseen.
+	fst, finst, f := faultDirStore(t)
+	failInstallation(t, f, kvtest.OpSet)
+	unstored := newSSSDOver(t, fst, finst, dom789)
+	unstored.apply(t, sssdSource(nil), entity.IDRange{})
+	unstored.awaitRead(t) // the hook reports the failed store before its retry
+	want = dom789 + " is read but not yet stored; the plan maps none"
+	if c, _ := unstored.idSourceCondition(); !strings.Contains(c.Detail, want) {
+		t.Errorf("id_source_collision with the domain SID's store failing = %q, want it saying %q", c.Detail, want)
+	}
+
+	fst, finst, f = faultDirStore(t)
+	old := newSSSDOver(t, fst, finst, dom789)
+	old.apply(t, sssdSource(nil), entity.IDRange{})
+	old.awaitRead(t)
+	failInstallation(t, f, kvtest.OpSet)
+	moved := newSSSDWith(t, fst, finst, dom515, newSSSDDirectory(t, dom515))
+	moved.apply(t, sssdSource(nil), entity.IDRange{})
+	moved.awaitRead(t)
+	want = dom515 + " is read but not yet stored; the plan maps " + dom789
+	if c, _ := moved.idSourceCondition(); !strings.Contains(c.Detail, want) {
+		t.Errorf("id_source_collision with the directory moved from %s to %s and its store failing = %q, want it saying %q", dom789, dom515, c.Detail, want)
+	}
+}
+
+// The most helpers Valid accepts, where every listed domain's keys fill the
+// default ring, and the most a bounded Detail may take.
+const (
+	helpersMax     = math.MaxUint32 / idmap.DefaultRangeSize
+	detailBytesMax = 16 * 1024
+)
+
+// The condition names at most four shared slices per key and four domains
+// per slice, counting the rest, so its Detail stays bounded when the ring is
+// one cluster shared by every listed domain. Catches a Detail that repeats
+// a cluster's whole list for each of the 16 named keys.
+func TestCollisionConditionDetailBounded(t *testing.T) {
+	e := newSSSD(t, dom81, sssdSource(func(s *pid.IDSource) {
+		s.Helpers, s.Domains = helpersMax, []string{dom74, dom81, dom540, dom3912, dom7784, dom6325}
+	}), entity.IDRange{})
+	c, raised := e.idSourceCondition()
+	if !raised {
+		t.Fatal("id_source_collision not raised with the ring full, want it")
+	}
+	if len(c.Detail) > detailBytesMax {
+		t.Errorf("id_source_collision detail = %d bytes, want at most %d", len(c.Detail), detailBytesMax)
+	}
+	// Slice 0 holds five other domains: the first four by SID are named.
+	firstFour := sharedWith(0, dom540, dom74, dom3912, dom6325) + " and 1 more"
+	for _, w := range []string{" more shared slices", firstFour} {
+		if !strings.Contains(c.Detail, w) {
+			t.Errorf("id_source_collision detail = %.300q..., want it to count the rest with %q", c.Detail, w)
+		}
+	}
 }
