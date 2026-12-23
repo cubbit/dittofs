@@ -108,10 +108,34 @@ func (p *pool) Stats() syncer.Stats {
 				Unhealthy:   sh.refusedUnhealthy.Load(),
 			}
 			ss.ProbeDuration = sh.probeDur.load()
+			ss.Healthy, ss.Unhealthy = sh.healthSeries(p.cfg.Clock)
+			ss.Transitions = sh.transitions.Load()
 			h.Stores = append(h.Stores, ss)
 		}
 		slices.SortFunc(h.Stores, func(a, b syncer.StoreStats) int { return cmp.Compare(a.Store, b.Store) })
 		slices.SortFunc(h.Flows, func(a, b syncer.FlowStats) int { return cmp.Compare(a.Flow, b.Flow) })
 	}
 	return st
+}
+
+// healthSeries is syncer_store_healthy and syncer_store_unhealthy_seconds_total,
+// the time unhealthy including the current outage, from one load of the
+// snapshot, taken before the clock is read so the outage is never negative.
+// A re-admission that read its clock before this read can publish after it,
+// recording less than was shown, so the most shown is returned.
+func (sh *storeHalf) healthSeries(c Clock) (healthy bool, unhealthyFor time.Duration) {
+	u := sh.health.Load()
+	d := sh.unhealthyFor.Load()
+	if u != nil {
+		d = int64(u.before + c.Elapsed() - u.turned)
+	}
+	for {
+		shown := sh.shownUnhealthy.Load()
+		if d <= shown {
+			return u == nil, time.Duration(shown)
+		}
+		if sh.shownUnhealthy.CompareAndSwap(shown, d) {
+			return u == nil, time.Duration(d)
+		}
+	}
 }

@@ -1,0 +1,226 @@
+package pool_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"regexp"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/cubbit/dittofs/internal/prof"
+	"github.com/cubbit/dittofs/pkg/remote"
+	"github.com/cubbit/dittofs/pkg/remote/memory"
+	"github.com/cubbit/dittofs/pkg/syncer"
+	"github.com/cubbit/dittofs/pkg/syncer/pool"
+)
+
+// outageIntervals is how long the logging row keeps its store unhealthy.
+const outageIntervals = 10
+
+// newLoggedRig is newProbeRig with the syncer's lines written to w as JSON,
+// at info and above, without the time, so two runs compare byte for byte.
+func newLoggedRig(t *testing.T, w *bytes.Buffer) *probeRig {
+	t.Helper()
+	e := newCodec(t, envMax, remote.ChecksumNone)
+	startEnv(t, e, 1, 1, slog.New(slog.NewJSONHandler(w, &slog.HandlerOptions{
+		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
+			if len(groups) == 0 && a.Key == slog.TimeKey {
+				return slog.Attr{}
+			}
+			return a
+		},
+	})))
+	return &probeRig{env: e, log: &probeLog{clock: e.clock}}
+}
+
+// outageRun is what one logged outage left: when the direction turned and
+// healed, and Stats' upload half of the store at four points of it.
+type outageRun struct {
+	turned, healed       time.Duration
+	atTurn, atEnd        syncer.StoreStats
+	atHeal, afterHealing syncer.StoreStats
+}
+
+// runOutages runs one outage per entry of calls on put of one zero-key
+// store, and returns the lines the syncer wrote and each outage's figures.
+// Before the first outage one upload fails one try, a counted transfer
+// error the first outage's line carries. Each outage fails the store's put
+// probes until the direction turns, keeps it unhealthy for outageIntervals
+// intervals while refusing that entry's uploads, spread evenly, then lets the
+// probes pass until it is re-admitted. Each refused call's error must name
+// the store and its unhealthy direction.
+//
+// Every probe starts on a whole second and the row polls every pollStep, so
+// the turn and the re-admission it reads are the instants they happened.
+func runOutages(t *testing.T, calls ...int) ([]byte, []outageRun) {
+	var lines []byte
+	var runs []outageRun
+	synctest.Test(t, func(t *testing.T) {
+		var buf bytes.Buffer
+		r := newLoggedRig(t, &buf)
+		a := r.join(t, "a", "a", syncer.ProbeKey{}, nil)
+		p := blockOf(a.suite(t), 1, 1, 100)
+		a.w.Inject(memory.Rule{Op: "put", Count: 1}, memory.Fail(remote.ErrTransient))
+		if err := a.f.Upload(t.Context(), p.Name, 1, p.Attempt); err != nil {
+			t.Fatalf("Upload retried past one failed try = %v, want nil", err)
+		}
+		if r.clock.Elapsed() >= time.Second {
+			t.Fatalf("the retried upload ended at %v, want under 1s, so the row can return to the polls' grid", r.clock.Elapsed())
+		}
+		r.sleepTo(time.Second) // back on the polls' grid, which the retry's wait left
+		for _, n := range calls {
+			var run outageRun
+			undo := failHealth(a, remote.DirPut, remote.ErrTransient)
+			run.turned = r.turnedAt(t, a, remote.DirPut, r.clock.Elapsed()+3*interval)
+			run.atTurn = storeStats(t, r.s, a.id, pool.UploadHalf)
+
+			end := run.turned + outageIntervals*interval
+			for k := range n {
+				r.sleepTo(run.turned + time.Duration(k)*(end-run.turned)/time.Duration(n))
+				err := a.f.Upload(t.Context(), p.Name, 1, p.Attempt)
+				if err == nil || !strings.Contains(err.Error(), `store "a" is put-unhealthy`) {
+					t.Fatalf("refused Upload %d = %v, want an error naming store \"a\" put-unhealthy", k, err)
+				}
+			}
+			r.sleepTo(end)
+			run.atEnd = storeStats(t, r.s, a.id, pool.UploadHalf)
+
+			undo()
+			run.healed = r.healedAt(t, a, remote.DirPut, end+pool.ReadmitCap)
+			run.atHeal = storeStats(t, r.s, a.id, pool.UploadHalf)
+			r.sleepTo(run.healed + interval)
+			run.afterHealing = storeStats(t, r.s, a.id, pool.UploadHalf)
+			runs = append(runs, run)
+		}
+		lines = bytes.Clone(buf.Bytes())
+	})
+	return lines, runs
+}
+
+// decodeLines decodes each JSON line of b.
+func decodeLines(t *testing.T, b []byte) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	dec := json.NewDecoder(bytes.NewReader(b))
+	for {
+		var m map[string]any
+		if err := dec.Decode(&m); err != nil {
+			if errors.Is(err, io.EOF) {
+				return out
+			}
+			t.Fatalf("decode log line: %v in %q", err, b)
+		}
+		out = append(out, m)
+	}
+}
+
+// checkKeys fails t unless line holds exactly want's keys with want's values.
+func checkKeys(t *testing.T, which string, line, want map[string]any) {
+	t.Helper()
+	if len(line) != len(want) {
+		t.Errorf("%s line has keys %v, want exactly %v", which, line, want)
+	}
+	for k, v := range want {
+		if got, ok := line[k]; !ok || got != v {
+			t.Errorf("%s line %s = %v (present %t), want %v", which, k, got, ok, v)
+		}
+	}
+}
+
+// "§2.8 logging": an outage kept for ten intervals under a thousand refused
+// calls writes one error line when put turns unhealthy and one info line when
+// it turns healthy, each with the keys RFC 3 §2.8's lines carry, and nothing
+// else at info or above; ten and ten thousand refused calls write the same
+// bytes but the count (RFC 3 §2.8, S16). Stats shows the outage at both its ends: Healthy false
+// and Unhealthy growing while it lasts, Transitions up by two over it, and
+// Unhealthy holding still once it ends (RFC 3 §2.12).
+func TestOutageLogsTwoLinesAndShowsInStats(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	out, runs := runOutages(t, 1000)
+	run := runs[0]
+
+	lines := decodeLines(t, out)
+	if len(lines) != 2 {
+		t.Fatalf("an outage under 1000 refused calls wrote %d lines, want 2:\n%s", len(lines), out)
+	}
+	for _, k := range []string{"probe_error", "transfer_error"} {
+		if got, _ := lines[0][k].(string); !strings.Contains(got, remote.ErrTransient.Error()) {
+			t.Errorf("error line %s = %q, want the failed call's error, containing %q", k, got, remote.ErrTransient.Error())
+		}
+		delete(lines[0], k)
+	}
+	checkKeys(t, "error", lines[0], map[string]any{
+		"level": "ERROR", "msg": "store unhealthy", "store": "a", "direction": "put", "backoff": float64(backoff1),
+	})
+	checkKeys(t, "info", lines[1], map[string]any{
+		"level": "INFO", "msg": "store healthy", "store": "a", "direction": "put",
+		"unhealthy_for": float64(run.healed - run.turned), "refused": float64(1000),
+	})
+
+	if run.atTurn.Healthy || run.atTurn.Transitions != 1 || run.atTurn.Unhealthy != 0 {
+		t.Errorf("Stats at the turn: Healthy %t, Transitions %d, Unhealthy %v; want false, 1, 0", run.atTurn.Healthy, run.atTurn.Transitions, run.atTurn.Unhealthy)
+	}
+	if want := outageIntervals * interval; run.atEnd.Healthy || run.atEnd.Transitions != 1 || run.atEnd.Unhealthy != want {
+		t.Errorf("Stats %d intervals into the outage: Healthy %t, Transitions %d, Unhealthy %v; want false, 1, %v", outageIntervals, run.atEnd.Healthy, run.atEnd.Transitions, run.atEnd.Unhealthy, want)
+	}
+	want := run.healed - run.turned
+	for _, c := range []struct {
+		when string
+		ss   syncer.StoreStats
+	}{{"at the re-admission", run.atHeal}, {"an interval after it", run.afterHealing}} {
+		if !c.ss.Healthy || c.ss.Transitions != 2 || c.ss.Unhealthy != want {
+			t.Errorf("Stats %s: Healthy %t, Transitions %d, Unhealthy %v; want true, 2, %v", c.when, c.ss.Healthy, c.ss.Transitions, c.ss.Unhealthy, want)
+		}
+	}
+	if run.afterHealing.Refused.Unhealthy != 1000 {
+		t.Errorf("Refused.Unhealthy = %d, want 1000, one per refused call", run.afterHealing.Refused.Unhealthy)
+	}
+
+	refused := regexp.MustCompile(`"refused":\d+`)
+	few, _ := runOutages(t, 10)
+	many, _ := runOutages(t, 10000)
+	if !bytes.Contains(few, []byte(`"refused":10}`)) || !bytes.Contains(many, []byte(`"refused":10000}`)) {
+		t.Fatalf("the info lines do not carry their counts, 10 and 10000:\n%s\n%s", few, many)
+	}
+	if a, b := refused.ReplaceAll(few, nil), refused.ReplaceAll(many, nil); !bytes.Equal(a, b) {
+		t.Errorf("an outage under 10 and under 10000 refused calls wrote different lines besides the count:\n%s\n%s", few, many)
+	}
+}
+
+// A second outage's error line carries no transfer error from before the
+// re-admission, its info line counts the calls refused in it alone, and
+// Stats adds its time and transitions to the first's, during it and after it
+// (RFC 3 §2.8, §2.12).
+func TestSecondOutageLogsOnlyItsOwnRefusals(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	out, runs := runOutages(t, 3, 5)
+
+	lines := decodeLines(t, out)
+	if len(lines) != 4 {
+		t.Fatalf("two outages wrote %d lines, want 4:\n%s", len(lines), out)
+	}
+	for k, want := range []float64{3, 5} {
+		if lines[2*k]["level"] != "ERROR" || lines[2*k+1]["level"] != "INFO" {
+			t.Errorf("outage %d's lines at %v then %v, want ERROR then INFO", k+1, lines[2*k]["level"], lines[2*k+1]["level"])
+		}
+		if got := lines[2*k+1]["refused"]; got != want {
+			t.Errorf("outage %d's info line refused = %v, want %v, the calls refused in it", k+1, got, want)
+		}
+	}
+	if got, ok := lines[2]["transfer_error"]; !ok || got != nil {
+		t.Errorf("second outage's transfer_error = %v (present %t), want null: the only transfer error came before the first re-admission", got, ok)
+	}
+	first := runs[0].healed - runs[0].turned
+	if mid := runs[1].atEnd; mid.Healthy || mid.Transitions != 3 || mid.Unhealthy != first+outageIntervals*interval {
+		t.Errorf("Stats %d intervals into the second outage: Healthy %t, Transitions %d, Unhealthy %v; want false, 3, %v", outageIntervals, mid.Healthy, mid.Transitions, mid.Unhealthy, first+outageIntervals*interval)
+	}
+	last := runs[1].afterHealing
+	if want := first + runs[1].healed - runs[1].turned; last.Transitions != 4 || last.Unhealthy != want {
+		t.Errorf("Stats after two outages: Transitions %d, Unhealthy %v; want 4, %v", last.Transitions, last.Unhealthy, want)
+	}
+}

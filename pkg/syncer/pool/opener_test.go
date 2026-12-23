@@ -150,9 +150,17 @@ func newEnv(tb testing.TB, up, fetch, maxChunk int) *env {
 func newEnvOver(tb testing.TB, up, fetch, maxChunk int, sum remote.Checksum, cfg ...transform.Config) *env {
 	tb.Helper()
 	e := newCodec(tb, maxChunk, sum, cfg...)
+	startEnv(tb, e, up, fetch, slog.New(slog.DiscardHandler))
+	return e
+}
+
+// startEnv starts e's syncer, of up upload and fetch fetch workers, on a
+// fresh clock, writing its lines to log, and closes it when the test ends.
+func startEnv(tb testing.TB, e *env, up, fetch int, log *slog.Logger) {
+	tb.Helper()
 	e.clock = newEnvClock()
 	e.cfg.UploadWorkers, e.cfg.FetchWorkers = up, fetch
-	e.cfg.Clock, e.cfg.Logger = e.clock, slog.New(slog.DiscardHandler)
+	e.cfg.Clock, e.cfg.Logger = e.clock, log
 	var err error
 	if e.s, err = pool.New(e.cfg); err != nil {
 		tb.Fatalf("New(%+v) = %v, want nil", e.cfg, err)
@@ -163,7 +171,6 @@ func newEnvOver(tb testing.TB, up, fetch, maxChunk int, sum remote.Checksum, cfg
 			tb.Errorf("Close = %v, want nil or remote.ErrInvalid", err)
 		}
 	})
-	return e
 }
 
 // register registers e's codec as store "a", both probes on, and opens the
