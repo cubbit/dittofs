@@ -106,7 +106,13 @@ func NewDirectory(base string) *Directory {
 	sid[0], sid[1], sid[7] = 1, 4, 5 // revision 1, four sub-authorities, authority 5
 	binary.LittleEndian.PutUint32(sid[8:], 21)
 	_, _ = rand.Read(sid[12:])
+	return NewDirectoryIn(base, sid)
+}
 
+// NewDirectoryIn is NewDirectory with domainSID, a binary SID, as its domain
+// SID, so a test can name the SIDs its entries hold.
+func NewDirectoryIn(base string, domainSID []byte) *Directory {
+	sid := bytes.Clone(domainSID)
 	d := &Directory{
 		base:      base,
 		domainSID: sid,

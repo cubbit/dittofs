@@ -19,7 +19,11 @@ func (s *Store) Minter() Minter { return Minter{s} }
 // Alloc names, and the principals generation raised once, every record
 // taking the raised value as its position. A record that exists, or a name
 // or protocol ID another principal holds, fails the whole batch ErrExist,
-// and nothing is written.
+// and nothing is written. The batch's PastTable is raised into the
+// installation's IDMap in the same transaction, after a batch whose Judged
+// record's domain SID or past-table keys the stored IDMap no longer holds is
+// refused ErrConflict: its numbers were judged against a plan the record no
+// longer gives, and a run judged against the stored record may differ.
 //
 // decision: an Unnamed record is stored with no name at all, not with its
 // name and no name row: a later put keeping the name would leave the row
@@ -60,7 +64,39 @@ func (m Minter) Create(ctx context.Context, b entity.MintBatch) error {
 				return err
 			}
 		}
-		return nil
+		if b.Judged != nil {
+			in, err := c.Installation()
+			if err != nil {
+				return err
+			}
+			if !sameJudgement(in.IDMap, *b.Judged) {
+				return merrs.NewConflictError("mint", "the IDMap record changed since the batch was judged")
+			}
+		}
+		return c.raisePastTable(b.PastTable)
+	})
+}
+
+// sameJudgement reports whether a and b give one sssd plan: one domain SID
+// and one set of past-table keys, whatever RIDs the keys hold.
+func sameJudgement(a, b entity.IDMap) bool {
+	if a.DomainSID != b.DomainSID || len(a.PastTable) != len(b.PastTable) {
+		return false
+	}
+	for k := range a.PastTable {
+		if _, ok := b.PastTable[k]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// SetIDMapDomainSID records sid as the directory's domain SID in one
+// transaction: a different one replaces it and clears IDMap.PastTable, an
+// equal one writes nothing.
+func (m Minter) SetIDMapDomainSID(ctx context.Context, sid string) error {
+	return m.s.kv.Update(ctx, func(tx kv.Txn) error {
+		return controlTx{tx: tx, pgen: new(uint64)}.setIDMapDomainSID(sid)
 	})
 }
 

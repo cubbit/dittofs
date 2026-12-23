@@ -259,30 +259,43 @@ func directoryHolder(tx entity.ControlPlaneTx, p entity.Principal, scheme entity
 // retry.
 // checkDirectory runs the same rule from the record's side.
 func checkIDSource(tx entity.ControlPlaneTx, w settings.Write, s Settings) error {
-	lo, hi, on := s.IDSource.Span()
-	if !on {
+	if _, _, on := s.IDSource.Span(); !on {
 		return nil
 	}
-	if r := s.IDRange; uint64(r.Lo) < hi && uint64(r.Hi) >= lo {
-		return w.Refuse(fmt.Sprintf("id_range [%d, %d] overlaps the sssd span [%d, %d) of id_source, "+
-			"so an allocated ID could land in a slice; keep the two apart", r.Lo, r.Hi, lo, hi))
-	}
-	_, found, err := tx.Setting(entity.SettingScope{Kind: entity.ScopeInstallation}, KeyDirectoryAddress)
+	_, dir, err := tx.Setting(entity.SettingScope{Kind: entity.ScopeInstallation}, KeyDirectoryAddress)
 	if err != nil {
 		return err
 	}
-	if !found {
-		return w.Refuse("source sssd maps SIDs of the directory's domain, and no directory record is stored")
-	}
-	schema, found, err := settingString(tx, KeyDirectorySchema)
+	schema, _, err := settingString(tx, KeyDirectorySchema)
 	if err != nil {
 		return err
 	}
-	if found && schema == directory.SchemaRFC2307 {
-		return w.Refuse(fmt.Sprintf("source sssd maps SIDs, and %s is %s, whose directory has no domain SID",
-			KeyDirectorySchema, directory.SchemaRFC2307))
+	if msg := sssdRule(s, dir, schema); msg != "" {
+		return w.Refuse(msg)
 	}
 	return nil
+}
+
+// sssdRule is the refusal of the first of id_source's rules across keys that
+// s breaks under sssd, "" for none or another source: an id_range
+// overlapping the span [range_min, range_max), no directory record (dir
+// false), or a record of schema rfc2307, whose directory has no domain SID
+// to map. The write checks and Apply run it alike (RFC 13 §6).
+func sssdRule(s Settings, dir bool, schema string) string {
+	lo, hi, on := s.IDSource.Span()
+	switch r := s.IDRange; {
+	case !on:
+		return ""
+	case uint64(r.Lo) < hi && uint64(r.Hi) >= lo:
+		return fmt.Sprintf("id_range [%d, %d] overlaps the sssd span [%d, %d) of id_source, "+
+			"so an allocated ID could land in a slice; keep the two apart", r.Lo, r.Hi, lo, hi)
+	case !dir:
+		return "source sssd maps SIDs of the directory's domain, and no directory record is stored"
+	case schema == directory.SchemaRFC2307:
+		return fmt.Sprintf("source sssd maps SIDs, and %s is %s, whose directory has no domain SID",
+			KeyDirectorySchema, directory.SchemaRFC2307)
+	}
+	return ""
 }
 
 // DirectorySection declares the identity.directory section, the directory
@@ -410,12 +423,6 @@ func (s Settings) Validate() error {
 	return nil
 }
 
-// paramsOf is the formula's parameters s states.
-func paramsOf(s identity.IDSource) idmap.Params {
-	return idmap.Params{Range: idmap.Range{Min: s.RangeMin, Max: s.RangeMax, Size: s.RangeSize},
-		Helpers: s.Helpers, Domains: s.Domains, DefaultDomain: s.DefaultDomain, Pins: s.Slices}
-}
-
 // validIDSource is every rule of id_source that reads no other key, each
 // error opening with the field it names and a colon: a source other than
 // attributes or sssd; a domain that is not a domain SID or is listed twice;
@@ -435,7 +442,7 @@ func validIDSource(s identity.IDSource) error {
 			return fmt.Errorf("domains: %s is listed twice", d)
 		}
 	}
-	p := paramsOf(s)
+	p := idmap.SourceParams(s, nil)
 	if err := p.Valid(); err != nil {
 		return err
 	}

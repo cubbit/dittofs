@@ -639,3 +639,45 @@ func TestPlanSparseHugeN(t *testing.T) {
 		t.Errorf("ID(%s, 0) miss = MissNoDomain, want a plan of the domain", d81)
 	}
 }
+
+// d515 is RFC 18 §4.7's past-table domain: its k = 11 key, past the default
+// ten helper slices, and its k = 5 key both hash to slice 5079.
+const d515 = "S-1-5-21-1000-2000-515"
+
+// A stored past-table k counts its key among the known keys at its hashed
+// slice, so the directory's own key sharing that slice is in collision; a k
+// at or below helpers, and a k of no shared slice, change nothing. Catches
+// the past table ignored, and a k below helpers counted twice.
+func TestPastTableKeys(t *testing.T) {
+	const (
+		rid1000042 = 1_000_042 // k = 5
+		k11        = 11
+		k12        = 12
+		slice5079  = 5079
+	)
+	key11 := Key{Domain: d515, First: k11 * sssdRangeSize}.String()
+	key5 := Key{Domain: d515, First: 5 * sssdRangeSize}.String()
+	if a, b := HashSlice(key11, defaultRange.Slices()), HashSlice(key5, defaultRange.Slices()); a != slice5079 || b != slice5079 {
+		t.Fatalf("slices of %s and %s = %d, %d; want both %d", key11, key5, a, b, slice5079)
+	}
+	base := Params{Helpers: DefaultHelpers, Range: defaultRange}
+	if _, miss := NewPlan(base, d515).ID(d515, rid1000042); miss != MissNone {
+		t.Fatalf("RID %d with no past table: miss %v, want a formula ID", rid1000042, miss)
+	}
+	for _, tc := range []struct {
+		name string
+		past []uint64
+		want Miss
+	}{
+		{"k = 11 stored", []uint64{k11}, MissCollision},
+		{"k = 11 stored twice", []uint64{k11, k11}, MissCollision},
+		{"k = 12 stored", []uint64{k12}, MissNone},
+		{"k = 5, at or below helpers", []uint64{5}, MissNone},
+	} {
+		p := base
+		p.PastTable = tc.past
+		if _, miss := NewPlan(p, d515).ID(d515, rid1000042); miss != tc.want {
+			t.Errorf("%s: ID(%s, %d) miss = %v, want %v", tc.name, d515, rid1000042, miss, tc.want)
+		}
+	}
+}

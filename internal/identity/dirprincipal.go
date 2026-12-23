@@ -5,12 +5,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/cubbit/dittofs/internal/identity/directory"
+	"github.com/cubbit/dittofs/internal/identity/idmap"
 	"github.com/cubbit/dittofs/pkg/auth/sid"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
@@ -19,11 +22,13 @@ import (
 )
 
 // remappedSpec counts the directory principals minted with an allocated uid
-// or gid in place of the entry's: 0 or 65534, which root and anonymous hold,
-// or one another principal already holds.
+// or gid in place of the one their ID source gives: an entry's uidNumber or
+// gidNumber, or a formula ID, that is 0 or 65534, which root and anonymous
+// hold, or one another principal already holds; or a formula ID its slice
+// key could not give, in collision or past the helper slices.
 var remappedSpec = metrics.Spec{
 	Name:   "identity_mints_remapped_total",
-	Help:   "Directory principals minted with an allocated uid or gid in place of the entry's reserved or held one, by kind.",
+	Help:   "Directory principals minted with an allocated uid or gid in place of the entry's or the formula ID, reserved, held, in collision or past the helper slices, by kind.",
 	Labels: []string{"kind"},
 }
 
@@ -180,6 +185,9 @@ func (s *Server) KerberosLinkSID(ctx context.Context, name string) (sid.SID, err
 	return *v, nil
 }
 
+// errUndecodableSID marks a SID the directory answered that does not decode.
+var errUndecodableSID = errors.New("identity: the directory answered an undecodable SID")
+
 // decodeSID decodes a directory's binary SID, refusing one with trailing
 // bytes, which Find would re-encode without them and miss.
 func decodeSID(b []byte) (*sid.SID, error) {
@@ -188,7 +196,7 @@ func decodeSID(b []byte) (*sid.SID, error) {
 		err = fmt.Errorf("%d trailing bytes", len(b)-n)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%w: identity: the directory answered an undecodable SID: %w", vfserr.ErrUnavailable, err)
+		return nil, fmt.Errorf("%w: %w: %w", vfserr.ErrUnavailable, errUndecodableSID, err)
 	}
 	return v, nil
 }
@@ -356,10 +364,26 @@ func (s *Server) mintableGroups(domain []byte, groups []directory.Answer) []dire
 // directory again, as for any uid no record holds.
 func (s *Server) mintDir(ctx context.Context, st *State, entries []directory.Answer, first bool, ch *charges) (ps []entity.Principal, bound []int, err error) {
 	type remap struct {
-		p  entity.Principal
-		id uint32
+		p    entity.Principal
+		why  remapReason
+		id   uint32
+		past pastRID
 	}
 	var remapped []remap
+	var past map[uint32]uint32 // the past-table RIDs the batch written stored
+	// The State's plan may not hold the domain yet: its apply's read is still
+	// running, or failed. Storing the SID first, the one the caller's closure
+	// was read under, keeps the mint from allocating a number the formula
+	// would give.
+	if st.sssd() && st.dir != nil && st.Directory.IsAD() {
+		domain, err := st.dir.domainSID(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := s.storeDomainSID(ctx, st.dir, domain); err != nil && !errors.Is(err, errNotDomainSID) {
+			return nil, nil, err
+		}
+	}
 	ps = make([]entity.Principal, len(entries))
 	taken, short := 0, false // the records charged to the mint cap, and whether the batch was cut to fit
 	var at int64             // when they were charged
@@ -368,7 +392,11 @@ func (s *Server) mintDir(ctx context.Context, st *State, entries []directory.Ans
 		clear(ps)
 		s.mintCap.refund(at, taken) // a run before this one charged a batch it did not write
 		taken, short = 0, false
-		var b entity.MintBatch
+		judge, judged, err := s.judgeIDMap(ctx, st)
+		if err != nil {
+			return entity.MintBatch{}, 0, err
+		}
+		b := entity.MintBatch{Judged: judged}
 		claimed := map[entity.ProtocolID]bool{} // the uids and gids this batch takes
 		held := func(id entity.ProtocolID) (bool, error) {
 			if claimed[id] {
@@ -384,16 +412,19 @@ func (s *Server) mintDir(ctx context.Context, st *State, entries []directory.Ans
 			}
 			return false, fmt.Errorf("%w: %w", vfserr.ErrUnavailable, err)
 		}
-		planned := map[string]entity.Principal{} // by entry ID, each entry planned once
+		firstOf := map[string]int{} // the index each entry ID is planned at, each planned once
+		var pending []int           // the indexes of the entries this batch mints
+		var dups [][2]int           // an entry repeated, and the index it was planned at
 		for i, e := range entries {
-			if q, ok := planned[string(e.EntryID)]; ok {
-				ps[i] = q
+			if j, ok := firstOf[string(e.EntryID)]; ok {
+				dups = append(dups, [2]int{i, j})
 				continue
 			}
+			firstOf[string(e.EntryID)] = i
 			q, err := s.byDir(ctx, e.EntryID)
 			switch {
 			case err == nil:
-				ps[i], planned[string(e.EntryID)] = q, q
+				ps[i] = q
 				bound = append(bound, i)
 				continue
 			case !errors.Is(err, vfserr.ErrUnknownPrincipal):
@@ -408,10 +439,21 @@ func (s *Server) mintDir(ctx context.Context, st *State, entries []directory.Ans
 			case marked && i == 0 && first:
 				return entity.MintBatch{}, 0, vfserr.ErrUnknownPrincipal
 			case marked:
-				planned[string(e.EntryID)] = entity.Principal{}
 				continue
 			}
-			ids, alloc, from, err := dirSpellings(e, st.Settings.IDRange, held)
+			pending = append(pending, i)
+		}
+		// Every past-table key the batch records is in the plan before any
+		// entry is judged, so an entry's key that one of them puts in
+		// collision is judged so whichever comes first.
+		for _, i := range pending {
+			if _, _, pr := formulaNumber(judge, entries[i].SID); pr != (pastRID{}) {
+				judge.addPastKey(pr)
+			}
+		}
+		for _, i := range pending {
+			e := entries[i]
+			ids, alloc, why, from, pr, err := dirSpellings(e, judge, held)
 			if err != nil {
 				return entity.MintBatch{}, 0, err
 			}
@@ -423,10 +465,13 @@ func (s *Server) mintDir(ctx context.Context, st *State, entries []directory.Ans
 				np = entity.NewUser()
 				b.Users = append(b.Users, entity.MintUser{User: entity.User{Principal: np, Name: e.Name, IDs: ids, Email: e.Mail}, Alloc: alloc})
 			}
-			ps[i], planned[string(e.EntryID)] = np, np
-			if from != nil {
-				remapped = append(remapped, remap{np, *from})
+			ps[i] = np
+			if why != "" || pr != (pastRID{}) {
+				remapped = append(remapped, remap{np, why, from, pr})
 			}
+		}
+		for _, d := range dups {
+			ps[d[0]] = ps[d[1]]
 		}
 		if n := len(b.Users) + len(b.Groups); ch != nil && n > 0 {
 			taken, at = s.mintCap.take(s.deps.Clock.Now(), n)
@@ -441,16 +486,30 @@ func (s *Server) mintDir(ctx context.Context, st *State, entries []directory.Ans
 				})
 			}
 		}
+		b.PastTable = nil
+		for _, r := range remapped {
+			if r.past != (pastRID{}) {
+				if b.PastTable == nil {
+					b.PastTable = map[uint32]uint32{}
+				}
+				b.PastTable[r.past.k] = max(b.PastTable[r.past.k], r.past.rid)
+			}
+		}
+		past = b.PastTable
 		return b, len(bound), nil
 	})
 	if err != nil {
 		s.mintCap.refund(at, taken)
 		return nil, nil, err
 	}
+	s.raisePastTable(past)
 	for _, r := range remapped {
+		if r.why == "" {
+			continue
+		}
 		s.remapped.WithLabelValues(r.p.Kind.String()).Inc()
-		s.logger.WarnContext(ctx, "identity: directory principal minted with an allocated ID in place of the entry's reserved or held one",
-			"kind", r.p.Kind.String(), "principal", r.p.ID.String(), "id", r.id)
+		s.logger.WarnContext(ctx, "identity: directory principal minted with an allocated ID in place of the entry's number or its formula ID",
+			"kind", r.p.Kind.String(), "principal", r.p.ID.String(), "reason", string(r.why), "id", r.id)
 	}
 	if short {
 		return nil, nil, capRefusal(errMintCap)
@@ -458,48 +517,141 @@ func (s *Server) mintDir(ctx context.Context, st *State, entries []directory.Ans
 	return ps, bound, nil
 }
 
-// dirSpellings is the spellings a's record is minted with and what the mint
-// allocates: the entry's ID; its SID, or a RID for none; its uidNumber, or a
-// group's gidNumber, or an allocated one for none, for 0 or 65534, which
-// root and anonymous hold (RFC 18 §2.3, §4.3), or for one held reports
-// another principal holds. from is the entry's number an allocated one
-// replaced, nil when none was.
+// remapReason is why a directory principal was minted with an allocated
+// number in place of the one its ID source gives; empty when it was not, or
+// when the source gives none to replace.
+type remapReason string
+
+const (
+	remapHeld      remapReason = "held"       // the entry's or the formula's number is 0, 65534, 4294967295 or another principal's
+	remapCollision remapReason = "collision"  // the RID's slice key is in collision
+	remapPastTable remapReason = "past_table" // the RID lies past the helper slices
+	remapNotDomain remapReason = "not_domain" // the directory's SID is not a domain SID
+)
+
+// pastRID is a RID of the directory's domain past the helper slices and its
+// k; zero for none.
+type pastRID struct{ k, rid uint32 }
+
+// dirSpellings is the spellings a's record is minted with under st and what
+// the mint allocates: the entry's ID; its SID, or a RID for none; and its
+// number, a uid for a user and a gid for a group, from st's ID source, else
+// allocated. Under attributes the number is the entry's uidNumber or
+// gidNumber; under sssd it is the formula's ID of the entry's SID, when it is
+// of the directory's domain and its slice key is in no collision. A number
+// that is 0 or 65534, which root and anonymous hold (RFC 18 §2.3, §4.3),
+// 4294967295, or one held reports another principal holds, is allocated
+// too. why is the reason an allocated number replaced one the source gave or
+// could not give (RFC 18 §4.7), with from the replaced number; past is the
+// entry's RID when it lies past the helper slices.
 //
-// decision: a uidNumber or gidNumber another principal already holds is
-// replaced by an allocated one, as 0 and 65534 are, rather than failing the
-// mint: the user and its groups go in one batch, so one group clashing with
-// a local gid would otherwise refuse every member's mint on every sign-in,
-// reading as an outage. Overturned if a deployment needs the directory's
-// numbers kept exactly, which would need the clash refused for that entry
-// alone.
-func dirSpellings(a directory.Answer, rng entity.IDRange, held func(entity.ProtocolID) (bool, error)) (entity.ProtocolIDs, entity.Alloc, *uint32, error) {
-	ids := entity.ProtocolIDs{{Scheme: entity.SchemeDir, Value: string(a.EntryID)}}
-	var alloc entity.Alloc
+// decision: a uidNumber, gidNumber or formula ID another principal already
+// holds is replaced by an allocated one, as 0 and 65534 are, rather than
+// failing the mint: the user and its groups go in one batch, so one group
+// clashing with a local gid would otherwise refuse every member's mint on
+// every sign-in, reading as an outage. Overturned if a deployment needs the
+// directory's numbers kept exactly, which would need the clash refused for
+// that entry alone.
+func dirSpellings(a directory.Answer, st *State, held func(entity.ProtocolID) (bool, error)) (ids entity.ProtocolIDs, alloc entity.Alloc, why remapReason, from uint32, past pastRID, err error) {
+	ids = entity.ProtocolIDs{{Scheme: entity.SchemeDir, Value: string(a.EntryID)}}
+	var v *sid.SID
 	if a.SID == nil {
 		alloc.RID = true
 	} else {
-		if _, err := decodeSID(a.SID); err != nil {
-			return nil, alloc, nil, err
+		if v, err = decodeSID(a.SID); err != nil {
+			return nil, alloc, "", 0, pastRID{}, err
 		}
 		ids = append(ids, entity.ProtocolID{Scheme: entity.SchemeSID, Value: string(a.SID)})
 	}
-	num, scheme := a.UID, entity.SchemeUID
+	scheme := entity.SchemeUID
 	if a.Group {
-		num, scheme = a.GID, entity.SchemeGID
+		scheme = entity.SchemeGID
+	}
+	var num *uint32
+	switch {
+	case !st.sssd():
+		num = a.UID
+		if a.Group {
+			num = a.GID
+		}
+	case v != nil:
+		num, why, past = formulaNumber(st, a.SID)
 	}
 	if num != nil {
+		from = *num
 		if _, reserved := reservedIDs[*num]; !reserved && *num != entity.NoID {
 			id := entity.ProtocolID{Scheme: scheme, Value: strconv.FormatUint(uint64(*num), 10)}
 			taken, err := held(id)
 			if err != nil {
-				return nil, alloc, nil, err
+				return nil, alloc, "", 0, pastRID{}, err
 			}
 			if !taken {
-				return append(ids, id), alloc, nil, nil
+				return append(ids, id), alloc, "", 0, past, nil
 			}
 		}
+		why = remapHeld
 	}
-	alloc.Range = rng
+	alloc.Range = st.Settings.IDRange
 	alloc.UID, alloc.GID = !a.Group, a.Group
-	return ids, alloc, num, nil
+	return ids, alloc, why, from, past, nil
+}
+
+// formulaNumber is the formula ID st's plan gives the binary SID b, or nil
+// with the reason a mint counts for none: a key in collision, or a RID past
+// the helper slices, which past then names, or a directory whose SID is not
+// a domain SID. A SID of another domain, or one SSSD maps no domain of, gets
+// none and no reason.
+func formulaNumber(st *State, b []byte) (*uint32, remapReason, pastRID) {
+	if st.dirSIDNotDomain() {
+		return nil, remapNotDomain, pastRID{}
+	}
+	n, rid, miss := st.plan.IDOfSID(b)
+	switch miss {
+	case idmap.MissNone:
+		return &n, "", pastRID{}
+	case idmap.MissCollision:
+		return nil, remapCollision, pastRID{}
+	case idmap.MissPastSecondary:
+		// k is at most the RID, since range_size is at least 1, so it fits.
+		if k := uint64(rid) / st.Settings.IDSource.RangeSize; k <= math.MaxUint32 {
+			return nil, remapPastTable, pastRID{k: uint32(k), rid: rid}
+		}
+	}
+	return nil, "", pastRID{}
+}
+
+// judgeIDMap is st with the IDMap record the store holds now and the plan it
+// gives, which a mint run judges each number against, and that record, which
+// its batch carries as Judged so the commit is refused if the record changed;
+// st and no record under attributes.
+func (s *Server) judgeIDMap(ctx context.Context, st *State) (*State, *entity.IDMap, error) {
+	if !st.sssd() {
+		return st, nil, nil
+	}
+	in, err := s.deps.Store.Installation(ctx)
+	if err != nil {
+		return nil, nil, unavailable(err)
+	}
+	j := *st
+	j.idMap, j.plan = in.IDMap, idmap.SourcePlan(st.Settings.IDSource, in.IDMap.DomainSID, in.IDMap.PastTable)
+	return &j, &in.IDMap, nil
+}
+
+// addPastKey adds pr's k to st's past table, and its plan, when it is a new
+// key, so an entry judged after it in one batch meets the key as the record
+// will hold it.
+func (st *State) addPastKey(pr pastRID) {
+	if pr == (pastRID{}) {
+		return
+	}
+	if _, ok := st.idMap.PastTable[pr.k]; ok {
+		return
+	}
+	past := maps.Clone(st.idMap.PastTable)
+	if past == nil {
+		past = map[uint32]uint32{}
+	}
+	past[pr.k] = pr.rid
+	st.idMap.PastTable = past
+	st.plan = idmap.SourcePlan(st.Settings.IDSource, st.idMap.DomainSID, past)
 }

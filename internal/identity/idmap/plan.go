@@ -24,6 +24,11 @@ type Params struct {
 	// empty for none.
 	DefaultDomain string
 	Pins          map[string]uint64 // slice key -> slice
+	// PastTable is each k above Helpers of a RID of the directory's domain a
+	// mint stored: its key D-k·range_size counts among the known keys at its
+	// hashed slice, since a client that met the RID gave that key a slice. A
+	// k at or below Helpers is one of the domain's own keys and is ignored.
+	PastTable []uint64
 }
 
 // The most domains and pins Params takes, so a write's check and an apply
@@ -202,6 +207,9 @@ type layout struct {
 func newLayout(p Params, known []string, pins map[string]uint64) layout {
 	n := p.Range.Slices()
 	ps := place(p.Range, p.Helpers, known, p.DefaultDomain, pins)
+	if len(known) > 0 { // known[0] is the directory's domain
+		ps = append(ps, pastKeys(p, known[0])...)
+	}
 	l := layout{n: n, ps: ps, bySlice: map[uint64][]string{}, inOthers: pinsInOthers(n, ps)}
 	l.cs, l.at = clusters(n, occupancy(ps))
 	for _, k := range ps {
@@ -257,6 +265,9 @@ func (l layout) holders(s uint64, dir string) []string {
 	slices.Sort(hs)
 	return hs
 }
+
+// Domain is the directory's domain SID the plan maps; empty when it maps none.
+func (pl Plan) Domain() string { return pl.dir }
 
 // Unlisted reports whether Domains is not empty and does not list the directory's
 // domain, which puts every key of it in collision.
@@ -432,6 +443,23 @@ func place(r Range, helpers uint64, domains []string, dflt string, pins map[stri
 		if s := pins[key]; !seen[key] {
 			ps = append(ps, placed{key: key, domain: keyDomain(key), slice: s, ok: s < n, pinned: true})
 		}
+	}
+	return ps
+}
+
+// pastKeys is the directory domain's past-table keys, each k above helpers
+// once, at its hashed slice.
+func pastKeys(p Params, dir string) []placed {
+	n := p.Range.Slices()
+	var ps []placed
+	seen := map[uint64]bool{}
+	for _, k := range p.PastTable {
+		if k <= p.Helpers || seen[k] {
+			continue
+		}
+		seen[k] = true
+		key := Key{Domain: dir, First: k * p.Range.Size}.String()
+		ps = append(ps, placed{key: key, domain: dir, slice: HashSlice(key, n), ok: true})
 	}
 	return ps
 }

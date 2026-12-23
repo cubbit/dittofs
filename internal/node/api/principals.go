@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/cubbit/dittofs/internal/identity/idmap"
 	"github.com/cubbit/dittofs/internal/node/api/auth"
 	"github.com/cubbit/dittofs/pkg/identity"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -79,6 +80,69 @@ func refuseLocalInSpan(tx entity.ControlPlaneTx, was, ids entity.ProtocolIDs) er
 		}
 	}
 	return nil
+}
+
+// refuseDirNumber refuses, 400 under spec.uid or spec.gid, an edit under the
+// sssd source giving a directory principal a number that is neither its
+// formula ID, under the current settings and the stored domain SID, nor
+// inside identity.id_range, where a client may map it to another user and
+// none maps it to this one (RFC 18 §4.7); was is the spellings it held. A
+// number it already holds is kept, and a local principal is not judged
+// here. The settings and the installation's IDMap record are read, tracked,
+// only when a number moves.
+func refuseDirNumber(tx entity.ControlPlaneTx, was, ids entity.ProtocolIDs) error {
+	if _, dir := spelling(ids, entity.SchemeDir); !dir {
+		return nil
+	}
+	for _, f := range []struct {
+		scheme entity.ProtocolScheme
+		field  string
+	}{{entity.SchemeUID, "spec.uid"}, {entity.SchemeGID, "spec.gid"}} {
+		n, held := numberOf(ids, f.scheme), numberOf(was, f.scheme)
+		if n == nil || held != nil && *held == *n {
+			continue
+		}
+		src, err := identity.StoredIDSource(tx)
+		if errors.Is(err, identity.ErrIDSourceValue) {
+			return &componentError{field: identity.IDSourceSetting, detail: "the stored value is not an ID source", err: vfserr.ErrCorrupt}
+		}
+		if err != nil || src.Source != identity.SourceSSSD {
+			return err
+		}
+		r, err := idRange(tx)
+		if err != nil {
+			return err
+		}
+		if r.Lo <= *n && *n <= r.Hi {
+			continue
+		}
+		in, err := tx.Installation()
+		if err != nil {
+			return err
+		}
+		// decision: with no domain SID stored no formula ID can be computed,
+		// so a number outside identity.id_range is refused even when it will
+		// be the principal's formula ID once the SID is read: the guard fails
+		// closed. Withdraw it if an operator must set formula IDs before the
+		// node has read the directory's domain SID.
+		if formula, ok := formulaID(idmap.SourcePlan(src, in.IDMap.DomainSID, in.IDMap.PastTable), ids); ok && formula == *n {
+			continue
+		}
+		return &fieldError{field: f.field, detail: fmt.Sprintf("%d is neither the directory principal's formula ID under %s "+
+			"nor inside %s, so a client may map it to another user; give its formula ID or a number in %s",
+			*n, identity.IDSourceSetting, entity.IDRangeSetting, entity.IDRangeSetting)}
+	}
+	return nil
+}
+
+// formulaID is the formula ID plan gives the SID ids hold; false for none.
+func formulaID(plan idmap.Plan, ids entity.ProtocolIDs) (uint32, bool) {
+	v, ok := spelling(ids, entity.SchemeSID)
+	if !ok {
+		return 0, false
+	}
+	n, _, miss := plan.IDOfSID([]byte(v))
+	return n, miss == idmap.MissNone
 }
 
 // nameField is err with the store's refusal of a user's or group's name

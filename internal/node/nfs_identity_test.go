@@ -1,6 +1,7 @@
 package node_test
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"net/netip"
@@ -13,8 +14,10 @@ import (
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsclient"
+	"github.com/cubbit/dittofs/internal/identity/directory"
 	"github.com/cubbit/dittofs/internal/node"
 	"github.com/cubbit/dittofs/internal/node/nodetest"
+	"github.com/cubbit/dittofs/pkg/auth/sid"
 	"github.com/cubbit/dittofs/pkg/identity/identitytest"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/secrets"
@@ -67,8 +70,14 @@ func newIDNodeWith(t *testing.T, seed func(d *identitytest.Directory), opts ...n
 // identity.keytab from before the node starts.
 func newIDNodeKeytab(t *testing.T, seed func(d *identitytest.Directory), keytab []byte, opts ...nodetest.Option) *idNode {
 	t.Helper()
+	return newIDNodeOver(t, identitytest.NewDirectory("DC=corp,DC=example"), seed, keytab, opts...)
+}
+
+// newIDNodeOver is newIDNodeKeytab over the directory d, whose naming
+// context is DC=corp,DC=example.
+func newIDNodeOver(t *testing.T, d *identitytest.Directory, seed func(d *identitytest.Directory), keytab []byte, opts ...nodetest.Option) *idNode {
+	t.Helper()
 	adaptertest.CheckLeaks(t, nil)
-	d := identitytest.NewDirectory("DC=corp,DC=example")
 	if seed != nil {
 		seed(d)
 	}
@@ -552,5 +561,114 @@ func TestNFSv3ManageGIDs(t *testing.T) {
 		if got := read(t, c, cred, f, "alice's READ"); got != row.want {
 			t.Errorf("alice's claimed READ of a file only her 20th group may read, ManageGIDs %v: status %d, want %d", row.on, got, row.want)
 		}
+	}
+}
+
+// The NFSv3 CREATE numbers TestNFSv3ClaimedUIDUnderSSSD sends (RFC 1813).
+const (
+	procCreate      = 8
+	createUnchecked = 0 // createmode3 UNCHECKED
+	sattr3Fields    = 6 // mode, uid, gid, size, atime, mtime, each set_it false
+	xdrWordLen      = 4
+	sidReadWait     = 30 * time.Second // the backstop the domain SID read is waited for under
+	worldWritable   = 0o777
+)
+
+// The directory principal the sssd row claims: RID 1107 of
+// S-1-5-21-123-456-789, whose formula ID under SSSD's defaults is 1842601107.
+const (
+	sssdDomain  = "S-1-5-21-123-456-789"
+	sssdFormula = 1_842_601_107
+)
+
+// create sends a CREATE of name, UNCHECKED and setting nothing, in dir over
+// cred, and answers its nfsstat3 and the new file's handle.
+func create(t *testing.T, c *nfsclient.Client, cred nfsclient.Auth, dir []byte, name, what string) (uint32, []byte) {
+	t.Helper()
+	args := append(xdrOpaque(dir), xdrOpaque([]byte(name))...)
+	args = binary.BigEndian.AppendUint32(args, createUnchecked)
+	args = append(args, make([]byte, sattr3Fields*xdrWordLen)...)
+	st, body := call(t, c, cred, progNFS, procCreate, args, what)
+	if st != nfs3OK {
+		return st, nil
+	}
+	if len(body) < 2*xdrWordLen || binary.BigEndian.Uint32(body) != 1 {
+		t.Fatalf("%s: a CREATE3resok with no handle", what)
+	}
+	n := binary.BigEndian.Uint32(body[xdrWordLen:])
+	if uint32(len(body)-2*xdrWordLen) < n {
+		t.Fatalf("%s: a handle of %d bytes in a body of %d", what, n, len(body))
+	}
+	return st, body[2*xdrWordLen : 2*xdrWordLen+int(n)]
+}
+
+// RFC 18 section 10's "claimed uid end to end", its NFSv3 half under sssd: an
+// AUTH_SYS CREATE claiming the formula ID of RID 1107, which no record holds,
+// mints that entry's principal with the formula ID, owns the file, and
+// GETATTR shows the formula ID. Catches the adapter's uid asked by uidNumber
+// under sssd, and the formula ID not reaching the owner shown.
+func TestNFSv3ClaimedUIDUnderSSSD(t *testing.T) {
+	d0, err := sid.ParseSIDString(sssdDomain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var domain bytes.Buffer
+	sid.EncodeSID(&domain, d0)
+	d := identitytest.NewDirectoryIn("DC=corp,DC=example", domain.Bytes())
+	n := newIDNodeOver(t, d, func(d *identitytest.Directory) {
+		d.AddUser(t, "bob", map[string][][]byte{"objectSid": {directory.WithRID(domain.Bytes(), 1107)}})
+	}, nil)
+	putSetting(t, n.h, "identity.id_source", `{"source":"sssd"}`)
+	caughtUp(t, n.h)
+	stored := func() string {
+		in, err := n.h.Store().Installation(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return in.IDMap.DomainSID
+	}
+	// The read runs on identity's own goroutine, which no hook here reaches,
+	// so the test polls the record it writes.
+	for deadline := time.Now().Add(sidReadWait); stored() != sssdDomain; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the stored domain SID %q after the sssd apply, want %s", stored(), sssdDomain)
+		}
+	}
+	// The SID is stored and applied under identity's lock; an apply that
+	// takes it after the store, of settings leaving RID 1107's slice where
+	// it was, so holds the SID.
+	putSetting(t, n.h, "identity.id_source", `{"source":"sssd","helpers":9}`)
+	caughtUp(t, n.h)
+
+	// A directory any user may create in, so the CREATE's answer is the
+	// mapping's, not the root directory's mode.
+	open, err := n.h.Node().Service().Create(t.Context(), rootCall(), n.root, []byte("open"),
+		vfs.CreateArgs{Kind: vfs.CreateDir, Attrs: entity.Attrs{}.WithMode(worldWritable)})
+	if err != nil {
+		t.Fatalf("create the open directory: %v", err)
+	}
+	c, bob := n.dialFrom(t, host(1)), nfsclient.AuthSys(sssdFormula, nobodyGID)
+	st, fh := create(t, c, bob, open.Handle, "bobs", "bob's CREATE")
+	if st != nfs3OK {
+		t.Fatalf("bob's CREATE claiming uid %d: status %d, want NFS3_OK", sssdFormula, st)
+	}
+	if st, uid := getattr(t, c, bob, fh, "bob's GETATTR"); st != nfs3OK || uid != sssdFormula {
+		t.Errorf("GETATTR of bob's file: status %d, owner %d; want NFS3_OK, %d", st, uid, sssdFormula)
+	}
+	p := n.holder(t, sssdFormula)
+	u, err := n.h.Store().Principals().User(t.Context(), p)
+	if err != nil {
+		t.Fatalf("the holder of uid %d: %v", sssdFormula, err)
+	}
+	var got string
+	for _, id := range u.IDs {
+		if id.Scheme == entity.SchemeSID {
+			if v, _, err := sid.DecodeSID([]byte(id.Value)); err == nil {
+				got = sid.FormatSID(v)
+			}
+		}
+	}
+	if got != sssdDomain+"-1107" {
+		t.Errorf("the owner's SID %q, want %s-1107", got, sssdDomain)
 	}
 }

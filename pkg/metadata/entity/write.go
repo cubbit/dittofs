@@ -87,6 +87,14 @@ type Alloc struct {
 type MintBatch struct {
 	Users  []MintUser
 	Groups []MintGroup
+	// PastTable is raised into Installation.IDMap.PastTable in the batch's
+	// transaction, each k keeping the higher RID.
+	PastTable map[uint32]uint32
+	// Judged is the IDMap record the batch's numbers were judged against:
+	// the batch is refused with a conflict, and nothing written, when the
+	// stored record's domain SID or past-table keys differ from it at commit.
+	// Nil judges against no record.
+	Judged *IDMap
 }
 
 // MintUser is a user or machine record of a MintBatch.

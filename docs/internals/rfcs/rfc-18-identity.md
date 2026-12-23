@@ -1954,7 +1954,9 @@ most 4 294 967 295. A principal whose SID is not a domain SID of that form
 followed by one RID — a builtin `S-1-5-32-…` SID, a well-known one, one of
 any authority but 5 — gets no formula ID, as SSSD maps none, and under `sssd`
 is allocated. A directory whose own domain SID is not of that form gives no
-formula ID to any principal, and `id_source_collision` says so. For the SID
+formula ID to any principal, and `id_source_collision` says so; its read
+clears the `IDMap` record, as any change of the domain SID does, and once
+cleared is not tried again. For the SID
 D-R:
 
 1. k = ⌊R / `range_size`⌋, and first = k · `range_size`.
@@ -2154,7 +2156,10 @@ the SID last read. That SID is kept in the installation's `IDMap` record
 ([RFC 16 §3](rfc-16-metadata-store.md#3.%20Interfaces%2C%20by%20consumer)),
 written by the first read that returns it and replaced only by a read that
 returns another, which a re-join to another domain brings; a read that fails
-leaves it. So a restart, or a directory-record edit, while the directory is
+leaves it, and is tried again after 2 seconds, the wait doubling after each
+later failure up to 5 minutes, until a read stores the SID, the directory
+client is replaced, or the source is no longer `sssd`; an apply made during a wait ends it, so the read runs at
+once. So a restart, or a directory-record edit, while the directory is
 down keeps mapping with the stored SID until a read succeeds. Until the
 installation has read the SID once, it knows no key of the directory's
 domain: every number inside the span names no one, never guessed, and the

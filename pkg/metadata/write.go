@@ -324,4 +324,38 @@ func (c controlTx) SetSigningKey(ref entity.SecretRef) error {
 	return c.setInstallation(func(in *entity.Installation) { in.SigningKey = ref })
 }
 
+func (c controlTx) setIDMapDomainSID(sid string) error {
+	in, err := c.Installation()
+	if err != nil || in.IDMap.DomainSID == sid {
+		return err
+	}
+	in.IDMap = entity.IDMap{DomainSID: sid}
+	return c.tx.Set(installationKey, encodeInstallation(in))
+}
+
+// raisePastTable raises each k of past in IDMap.PastTable to its RID when
+// that is higher, writing only when one rises.
+func (c controlTx) raisePastTable(past map[uint32]uint32) error {
+	if len(past) == 0 {
+		return nil
+	}
+	in, err := c.Installation()
+	if err != nil {
+		return err
+	}
+	raised := false
+	for k, rid := range past {
+		if old, ok := in.IDMap.PastTable[k]; !ok || rid > old {
+			if in.IDMap.PastTable == nil {
+				in.IDMap.PastTable = map[uint32]uint32{}
+			}
+			in.IDMap.PastTable[k], raised = rid, true
+		}
+	}
+	if !raised {
+		return nil
+	}
+	return c.tx.Set(installationKey, encodeInstallation(in))
+}
+
 func (c controlTx) Now() time.Time { return c.tx.Now() }

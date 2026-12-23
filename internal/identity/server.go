@@ -23,6 +23,7 @@ import (
 	"go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/cubbit/dittofs/internal/identity/directory"
+	"github.com/cubbit/dittofs/internal/identity/idmap"
 	"github.com/cubbit/dittofs/internal/identity/netlogon"
 	"github.com/cubbit/dittofs/pkg/health"
 	"github.com/cubbit/dittofs/pkg/identity"
@@ -152,11 +153,21 @@ type State struct {
 	// Applies that leave Directory unchanged; nil with no record or no
 	// Deps.Directory.
 	dir *dirCache
+	// idMap is the installation's IDMap record Apply reads under the sssd
+	// source, zero under attributes; whatever the caller passes is replaced.
+	idMap entity.IDMap
+	// plan is the sssd plan Apply builds from Settings.IDSource and idMap;
+	// whatever the caller passes is replaced.
+	plan idmap.Plan
 	// Serial is set by Apply, whatever the caller passes: raised only when
 	// the State differs from the current one. A Caller's Built is the Serial
 	// of the State it was resolved under.
 	Serial uint64
 }
+
+// sssd reports whether st maps a directory principal's numbers by the sssd
+// formula.
+func (st *State) sssd() bool { return st != nil && st.Settings.IDSource.Source == identity.SourceSSSD }
 
 // serial is st's Serial, 0 for no State.
 func (st *State) serial() uint64 {
@@ -234,6 +245,10 @@ type Server struct {
 	beforeMachineLink func()                 // a test's pause just before a machine's link is written; nil in production
 	beforeRename      func()                 // a test's pause between a refresh's plan and its Rename; nil in production
 	beforeCreate      func(entity.MintBatch) // a test's pause between a mint's plan and its Create; nil in production
+
+	sidReads  sync.WaitGroup // the domain SID reads Apply started, which Stop waits for
+	sidRead   func()         // a test's view of each domain SID read's end; nil in production
+	sidAnswer func()         // a test's pause between a domain SID read's answer and its store; nil in production
 }
 
 // Conditions appends identity's conditions: the node's
@@ -349,7 +364,13 @@ func (s *Server) Apply(st State) error {
 	st.dropped = st.keys.dropMachineNames(&st.machine)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	st.idMap, st.plan = entity.IDMap{}, idmap.Plan{}
+	if st.sssd() {
+		st.idMap = s.storedIDMap()
+		st.plan = idmap.SourcePlan(st.Settings.IDSource, st.idMap.DomainSID, st.idMap.PastTable)
+	}
 	cur := s.state.Load()
+	defer func() { s.startDomainSIDRead(s.state.Load()) }()
 	for k := range st.dropped {
 		if cur == nil || !cur.dropped[k] {
 			s.logger.Error("identity: imported key for a computer account's name skipped", "name", k.name, "realm", k.realm, "kvno", k.kvno)
@@ -427,7 +448,17 @@ func (st *State) validate() error {
 	if err := st.Settings.Validate(); err != nil {
 		return fmt.Errorf("identity: %w", err)
 	}
+	// The write checks ran these rules, but a stored row may predate them, so
+	// a State breaking one is refused and the last applied kept: no formula
+	// ID is resolved under it (RFC 13 §6).
 	d := st.Directory
+	schema := ""
+	if d != nil {
+		schema = d.Schema
+	}
+	if msg := sssdRule(st.Settings, d != nil, schema); msg != "" {
+		return fmt.Errorf("%w: %s", ErrIDSourceRule, msg)
+	}
 	if d == nil {
 		return nil
 	}
@@ -439,6 +470,10 @@ func (st *State) validate() error {
 	}
 	return nil
 }
+
+// ErrIDSourceRule is a State under sssd breaking one of id_source's rules
+// across keys, which Apply refuses.
+var ErrIDSourceRule = errors.New("identity: id_source")
 
 // ErrNetBIOSClash is a State whose NetBIOS name equals its directory's
 // NetBIOS domain, ASCII letters folded, which Apply refuses.
@@ -518,7 +553,6 @@ func (s *Server) Start(ctx context.Context) error {
 // on it return. It closes nothing it was handed.
 func (s *Server) Stop(ctx context.Context) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	// The schedule's loop never takes mu, so waiting for it here cannot
 	// deadlock.
 	s.stopSchedule()
@@ -529,5 +563,9 @@ func (s *Server) Stop(ctx context.Context) error {
 	s.throttle.drop()
 	s.replay.drop()
 	s.closeChannel()
+	s.mu.Unlock()
+	// A domain SID read takes mu to apply what it read, so it is waited for
+	// once mu is released; its directory client is closed, which ends it.
+	s.sidReads.Wait()
 	return nil
 }

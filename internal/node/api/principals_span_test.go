@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"bytes"
 	"fmt"
 	"net/http"
 	"slices"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/cubbit/dittofs/internal/identity"
 	"github.com/cubbit/dittofs/internal/node/api"
+	"github.com/cubbit/dittofs/pkg/auth/sid"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/settings"
@@ -253,9 +255,10 @@ func TestProvisionLocalInsideSpanRefused(t *testing.T) {
 
 // A file that stores the directory record and turns identity.id_source to
 // sssd judges its own principals against that source: a local user or group
-// it creates inside the span, and a user it moves into the span, are refused
-// naming the item and the field, and nothing is written; a user it edits
-// that keeps a number inside the span it already held is accepted.
+// it creates inside the span, a user it moves into the span, and a directory
+// user it moves off its formula ID to another RID's, are refused naming the
+// item and the field, and nothing is written; a user it edits that keeps a
+// number inside the span it already held is accepted.
 func TestProvisionSSSDAndLocalInsideSpanInOneFile(t *testing.T) {
 	const head = "source: test\nrevision: 1\nsettings:\n  identity.directory.address: ldaps://dc.example.com\n" +
 		"  identity.id_source: {source: sssd}\n"
@@ -276,6 +279,12 @@ func TestProvisionSSSDAndLocalInsideSpanInOneFile(t *testing.T) {
 		}, fmt.Sprintf("users:\n  dave: {uid: %d, email: dave@example.com}\n", inSpan), "", fmt.Sprintf("user dave %d", inSpan)},
 		{"a schema of rfc2307", nil, "  identity.directory.schema: rfc2307\n", "settings.identity.id_source", "rfc2307"},
 		{"an id_range overlapping the span", nil, "  identity.id_range: {lo: 1000000, hi: 1999999999}\n", "settings.identity.id_source", "overlaps"},
+		{"a directory user moved off its formula ID", func(p *planned, t *testing.T) {
+			if err := p.db.Minter().SetIDMapDomainSID(t.Context(), guardDomain); err != nil {
+				t.Fatal(err)
+			}
+			p.dirRecord(t, "alice", guardRID, false, false, guardFormula)
+		}, fmt.Sprintf("users:\n  alice: {uid: %d}\n", guardOther), "users.alice", "spec.uid"},
 		{"the control: a created user past the span", nil, fmt.Sprintf("users:\n  bob: {uid: %d}\n", pastSpan), "", fmt.Sprintf("user bob %d", pastSpan)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -336,6 +345,140 @@ func TestDefaultIDRangeLocal(t *testing.T) {
 			if raised {
 				if rec, _ := s.userRecord(t, holder.Principal.ID.String()); uidOf(rec) != fmt.Sprint(old) {
 					t.Errorf("the holder of %d after the new default: uid %q, want it kept", old, uidOf(rec))
+				}
+			}
+		})
+	}
+}
+
+// The directory principals RFC 18 §4.7's guard rows edit: RIDs of
+// S-1-5-21-123-456-789, whose formula IDs under SSSD's defaults are
+// 1842600000 plus the RID.
+const (
+	guardDomain  = "S-1-5-21-123-456-789"
+	guardRID     = 1107
+	guardFormula = 1_842_601_107
+	guardOther   = 1_842_601_108 // RID 1108's formula ID
+	guardAttr    = 10030         // a uidNumber kept from attributes
+	groupRID     = 513           // Domain Users
+	groupFormula = 1_842_600_513
+)
+
+// guardRange is an identity.id_range below the span, so its edges and the
+// span's are four distinct numbers.
+var guardRange = entity.IDRange{Lo: 100_000, Hi: 199_999}
+
+// dirRecord stores a directory principal named name, a user or a group,
+// holding RID rid of guardDomain and the uid or gid n, as a mint leaves it;
+// a local one, holding no dir spelling, when local is set.
+func (s *served) dirRecord(t *testing.T, name string, rid uint32, group, local bool, n uint32) entity.Principal {
+	t.Helper()
+	d, err := sid.ParseSIDString(fmt.Sprintf("%s-%d", guardDomain, rid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b bytes.Buffer
+	sid.EncodeSID(&b, d)
+	ids := entity.ProtocolIDs{{Scheme: entity.SchemeDir, Value: name}, {Scheme: entity.SchemeSID, Value: b.String()}}
+	if local {
+		ids = ids[1:] // its SID alone: a user holds a uid and a SID, or neither
+	}
+	if group {
+		g := entity.Group{Principal: entity.NewGroup(), Name: name, IDs: append(ids, entity.ProtocolID{Scheme: entity.SchemeGID, Value: fmt.Sprint(n)})}
+		if _, err := s.store.PutGroup(t.Context(), g, 0, entity.Alloc{}); err != nil {
+			t.Fatalf("store group %s: %v", name, err)
+		}
+		return g.Principal
+	}
+	u := entity.User{Principal: entity.NewUser(), Name: name, IDs: append(ids, entity.ProtocolID{Scheme: entity.SchemeUID, Value: fmt.Sprint(n)})}
+	if _, err := s.store.PutUser(t.Context(), u, 0, entity.Alloc{}); err != nil {
+		t.Fatalf("store user %s: %v", name, err)
+	}
+	return u.Principal
+}
+
+// guardEdit is one edit of a principal's number and whether it is accepted.
+type guardEdit struct {
+	n  uint32
+	ok bool
+}
+
+// RFC 18 §10's "ID source settings", its directory bullet: under sssd, with
+// the directory's domain SID stored, an edit moving a directory principal's
+// uid, or a directory group's gid, to another RID's formula ID or to a
+// number outside identity.id_range is refused 400 under spec.uid or
+// spec.gid; to its own formula ID or into identity.id_range, at either edge,
+// it is accepted, and so is an edit keeping a number it already holds. With
+// no domain SID stored, no formula ID can be computed, so only id_range
+// numbers are accepted; under attributes, and for a local principal, the
+// guard does not apply. Catches the guard skipped for a directory principal
+// or a group, an id_range edge off by one, a kept number refused, and the
+// guard applied under attributes or to a local principal.
+func TestDirectoryPrincipalNumberGuard(t *testing.T) {
+	for _, c := range []struct {
+		name         string
+		source, sid  bool
+		rng          entity.IDRange
+		group, local bool
+		held         uint32
+		edits        []guardEdit
+	}{
+		{name: "user", source: true, sid: true, held: guardAttr, edits: []guardEdit{
+			{guardAttr, true}, {guardOther, false}, {guardAttr + 1, false}, {guardFormula, true}, {pastSpan, true}}},
+		{name: "user, id_range edges", source: true, sid: true, rng: guardRange, held: guardFormula, edits: []guardEdit{
+			{guardRange.Lo - 1, false}, {guardRange.Lo, true}, {guardRange.Hi, true}, {guardRange.Hi + 1, false},
+			{spanStart, false}, {spanEnd, false}, {guardFormula, true}}},
+		{name: "group", source: true, sid: true, group: true, held: guardAttr, edits: []guardEdit{
+			{groupFormula + 1, false}, {guardAttr + 1, false}, {groupFormula, true}, {pastSpan, true}}},
+		{name: "no domain SID stored", source: true, held: guardAttr, edits: []guardEdit{
+			{guardFormula, false}, {guardOther, false}, {pastSpan, true}}},
+		{name: "attributes", sid: true, held: guardAttr, edits: []guardEdit{
+			{guardOther, true}, {guardAttr + 1, true}}},
+		{name: "local principal", source: true, sid: true, local: true, held: guardAttr, edits: []guardEdit{
+			{guardAttr + 1, true}, {pastSpan, true}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := serve(t, as(entity.RoleOperator, false))
+			if c.source {
+				s.sssd(t)
+			}
+			if c.sid {
+				if err := s.db.Minter().SetIDMapDomainSID(t.Context(), guardDomain); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.rng != (entity.IDRange{}) {
+				s.setIDRange(t, c.rng)
+			}
+			rid, kind, field, path := uint32(guardRID), "uid", "spec.uid", "/api/v1/users/"
+			if c.group {
+				rid, kind, field, path = groupRID, "gid", "spec.gid", "/api/v1/groups/"
+			}
+			p := s.dirRecord(t, "dir", rid, c.group, c.local, c.held)
+			for _, e := range c.edits {
+				var gen uint64
+				if c.group {
+					g, _, err := s.store.Group(t.Context(), p)
+					if err != nil {
+						t.Fatal(err)
+					}
+					gen = g.Generation
+				} else {
+					u, _, err := s.store.User(t.Context(), p)
+					if err != nil {
+						t.Fatal(err)
+					}
+					gen = u.Generation
+				}
+				r := s.do(t, http.MethodPatch, path+p.ID.String(), fmt.Sprintf(`{"spec":{%q:%d}}`, kind, e.n), "If-Match", etag(gen))
+				if e.ok {
+					if r.status != http.StatusOK {
+						t.Errorf("an edit to %s %d: %d %s, want 200", kind, e.n, r.status, r.body)
+					}
+					continue
+				}
+				if pr := r.problem(t); r.status != http.StatusBadRequest || pr.Field != field || !strings.Contains(pr.Detail, fmt.Sprint(e.n)) {
+					t.Errorf("an edit to %s %d: answered %d field %q detail %q, want 400 under %s naming %d", kind, e.n, r.status, pr.Field, pr.Detail, field, e.n)
 				}
 			}
 		})
