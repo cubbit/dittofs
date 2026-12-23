@@ -308,8 +308,9 @@ const fillBackstop = 10 * time.Second
 // is b3Uploads of B's uploads; every block of either flow is deleted once
 // its Upload returns.
 // It reports B's p99 queue wait as a share of one round, wait-p99/round,
-// beside round-ns, a-over-cap, a-over-cap-raw and b-retried, B's throughput,
-// and the peak heap as B1 reports it.
+// and the samples above one round, wait-over-1, beside round-ns, a-over-cap,
+// a-over-cap-raw and b-retried, B's throughput, and the peak heap as B1
+// reports it.
 // It fails unless wait-p99/round is at most 1 (RFC 3 §7.4), unless
 // a-over-cap, A's dispatches past its cap beside a B not parked in debt, is
 // 0, and unless some dispatch came while A held its cap beside such a B,
@@ -324,22 +325,25 @@ const fillBackstop = 10 * time.Second
 //
 // decision: each B dispatch's wait is read against the transfer whose end
 // freed its worker: the pool's record of how long the B call queued, over
-// how long that transfer held the worker. Flow A keeps every worker busy, so
-// a B dispatch follows, under the half's lock, the worker given back just
-// before it. The ratio is above 1 exactly when that transfer was dispatched
-// after B queued, so it reads an order, not a speed, and host load does not
-// move it. Every busy worker frees within the transfer it runs, so a B call
-// served within one round (RFC 3 §2.9) reads at most 1. Once a-over-cap is
-// 0, only a B parked in debt past one transfer reads above 1, so the check
-// bounds how long B stays parked; RFC 3 S18 lets a flow in debt wait longer,
-// and the p99 leaves such waits their 1%.
-// An error retry holds its worker through its backoff, so a B dispatch that
-// a retried transfer frees reads against a longer hold, and lower; such
-// transfers are the few that b-retried counts on B's side. A worker given
-// back without an attempt's end (a cancelled dispatch, a store marked
-// unhealthy, a throttled requeue) holds it for almost no time; none comes in
-// the timed region, where no context is cancelled and the store never
-// throttles.
+// how long that transfer held the worker. The give-back and B's dispatch come
+// in one lock section, so the ratio is above 1 exactly when that transfer was
+// dispatched after B queued: the bound at 1 reads an order, not a speed, and
+// B3's blocks all take one transfer's time, so 1 is one round (RFC 3 §2.9).
+// In B3's shape, once a-over-cap is 0, B takes the next freed worker unless
+// it is parked in debt, so the check fails only when more than a pool of
+// dispatches pass B: it backs up a-over-cap rather than standing apart, and
+// is seen to fail only with B overcharged and the cap removed. How often B
+// parks past one transfer does follow its puts' real time, and a flow in debt
+// may wait longer than a round; the p99 leaves such waits their 1%, and
+// wait-over-1 shows how many there were. B's first calls queue behind A's
+// fill, started before them, and read just under 1, so they set the reported
+// p99 on most runs; wait-over-1 is the headroom.
+// Only a dispatch straight after a give-back is sampled. An error retry holds
+// its worker through its backoff, so a B dispatch that a retried transfer
+// frees reads against a longer hold, and lower. A cancelled dispatch or a
+// store marked unhealthy gives its worker back after almost no time, and a
+// throttled requeue resets the call's queue time; none comes in the timed
+// region, where no context is cancelled and the store never throttles.
 func BenchmarkB3(b *testing.B) {
 	prof.Watch(b, prof.Options{})
 	// Printed by the parent, once, so each line sits above every count of
@@ -456,24 +460,25 @@ func benchFairness(b *testing.B) {
 		b.Fatalf("flow A dispatched past its cap of %d %d times while flow B had an upload queued and not parked in debt, want 0", r.cap, n)
 	}
 	if len(r.waits) == 0 {
-		b.Fatalf("the held hook saw no flow B dispatch follow a worker given back, want at least 1")
+		b.Fatalf("the held hook saw no flow B dispatch straight after a worker given back, want at least 1")
 	}
 
 	peak := stop()
 	slices.Sort(r.waits)
 	slices.Sort(r.rounds)
 	p99 := r.waits[(len(r.waits)*waitPercentile+percent-1)/percent-1]
-	if p99 > 1 {
-		over := 0
-		for _, w := range r.waits {
-			if w > 1 {
-				over++
-			}
+	over := 0
+	for _, w := range r.waits {
+		if w > 1 {
+			over++
 		}
+	}
+	if p99 > 1 {
 		b.Fatalf("flow B's p99 queue wait over %d dispatches = %.3f rounds (%d above 1, max %.3f, a-over-cap-raw %d), want at most 1",
 			len(r.waits), p99, over, r.waits[len(r.waits)-1], r.raw)
 	}
 	b.ReportMetric(p99, "wait-p99/round")
+	b.ReportMetric(float64(over)/float64(b.N), "wait-over-1")
 	b.ReportMetric(float64(r.rounds[len(r.rounds)/2]), "round-ns")
 	b.ReportMetric(float64(r.overCap)/float64(b.N), "a-over-cap")
 	b.ReportMetric(float64(r.raw)/float64(b.N), "a-over-cap-raw")
@@ -514,7 +519,7 @@ type fairness struct {
 	// broken cap shows; and A's dispatches past its cap beside a B upload
 	// queued, not parked (overCap) and parked or not (raw).
 	aHeld, chances, overCap, raw int
-	last                         time.Duration   // the hold of the last worker given back
+	last                         time.Duration   // the hold of a worker just given back, 0 once one is taken
 	waits                        []float64       // each B dispatch's queue wait over last
 	rounds                       []time.Duration // last at each B dispatch
 }
@@ -529,6 +534,9 @@ func (r *fairness) held(h pool.Held) {
 	case h.Flow == r.b && r.last > 0:
 		r.waits = append(r.waits, float64(h.Waited)/float64(r.last))
 		r.rounds = append(r.rounds, r.last)
+		r.last = 0
+	default:
+		r.last = 0
 	}
 	q := h.Queued[r.b]
 	if h.Delta > 0 && r.aHeld >= r.cap && q.N[pool.Background] > 0 {
