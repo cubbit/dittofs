@@ -128,7 +128,7 @@ number and title, not copied.
 | rule 6, known failures shrink | none | No suite this epic's benchmarks run in keeps a `known.yaml`; a benchmark that fails is a finding to fix |
 | rule 7, v2 ignores v1 | all | Nothing reads `pkg/block`. The benchmarks are test files, which import RFC 4's codec, its stores and `s3fault` as amended RFC 0 §1.2 allows; T9.1's sampler adds `runtime/metrics` to `internal/prof` only |
 | rule 8, real dependencies for properties of those dependencies ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T9.4, T9.5 | B5 is the rule's last clause: the S3 store against LocalStack over HTTPS and against a real service, where credentials are. Nothing needs a disk |
-| rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T9.1, T9.2, T9.3, T9.4 | `decision:` markers at B2's level (D2), at B3's round (D3), at the peak memory B1 reports (D4), at B3's dispatch count, taken at the dispatch (D3 as amended), at B5's census lookup and its bandwidth record (D6) and on the `syncer-bench` entry (D5); a `ponytail:` at the sampler (D4) |
+| rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T9.1, T9.2, T9.3, T9.4 | `decision:` markers at B2's level (D2), at B3's round (D3), at the peak memory B1 reports (D4), at B3's dispatch count, taken at the dispatch (D3 as amended), at B5's census lookup and its bandwidth record (D6) and on the `syncer-bench` entry (D5), and at the pinned upload pool; a `ponytail:` at the sampler (D4) and at B3's count, for a head in throttle backoff (D3) |
 | rule 10, a test must be able to fail ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T9.1, T9.3 | The sampler's test fails on a sampler that reads the heap only at `stop`, and on one whose finalizer still runs after `stop`. The cell's guard is seen to fail on a run missing one expected result line. A figure is never asserted, so no figure needs a planted failure; B3's `a-over-cap`, a count that reads no clock, is asserted 0 and is seen to fail with the per-flow cap removed (D3's amendment of 2026-12-17) |
 | rule 11, a symbol is exported only if the RFC's interface uses it | T9.1 | One export, `prof.PeakLiveHeap`, which two packages' benchmarks call (B1, B3 and B4 in `pool`, B5 in `content`), and `internal/prof` exists to serve tests. No syncer symbol is added |
 | rule 12, each subtask creates only what it declares | all | The sampler lands with B1, its first consumer; the cells with the benchmarks they run (T9.3), and B5's option with B5 |
@@ -146,7 +146,7 @@ can cite them.
 | R2 | B1, B3 and B4 run on the in-memory store with a simulated link, a per-call latency and a per-byte time, neither ever zero: a backend that returns instantly never binds the pool. B2 runs on the scheduler alone (D2), as T9.3's amendment of §8.1 says | MUST NOT | RFC 3 §7.3; §7.4; §8.1, "Benchmark" | T9.1, T9.2, T9.3 |
 | R3 | B5 runs on a real store: a local emulator of the remote service, and a real service where credentials are | invariant | RFC 3 §7.4; §8.1, "Benchmark"; §8.6, "Suites" | T9.4, T9.5 |
 | R4 | Each benchmark reports throughput, allocations and peak memory; B2, which holds no transfer, reports dispatches per second and allocations | invariant | RFC 3 §7.4 | T9.1, T9.2, T9.4 |
-| R5 | A benchmark never gates a change; what gates one is the counts of RFC 3 §8.4, each standing behind one benchmark. B3's `a-over-cap` is the one count a benchmark asserts, 0, since it reads no clock and fails a run only where the cap is broken; that failure fails the benchmark's own run and gates no change, the smoke cell being never gated (D3's amendment of 2026-12-17) | invariant | RFC 3 §7.4; §8.1, "Benchmark"; §8.4; RFC index, "Test tiers" | T9.3 |
+| R5 | A benchmark never gates a change; what gates one is the counts of RFC 3 §8.4, each standing behind one benchmark. B3's `a-over-cap` is the one count a benchmark asserts, 0, beside a setup check that the count could fire, since it reads no clock and fails a run only where the cap is broken; that failure fails the benchmark's own run and gates no change, the smoke cell being never gated (D3's amendment of 2026-12-17) | invariant | RFC 3 §7.4; §8.1, "Benchmark"; §8.4; RFC index, "Test tiers" | T9.3 |
 | R6 | A benchmark that did not run is a failure: a run missing any expected result line, or a B5 skipped because no store was reachable, fails its cell, its reason reported | invariant | RFC index, "A check that did not run is a failure" | T9.3, T9.4 |
 | R7 | The benchmarks run in a manual suite of the syncer's own, B5 against a real service only where credentials are, and RFC 3 §8.6's suites paragraph names the suite | invariant | RFC 3 §8.6, "Suites" | T9.3, T9.4 |
 | R8 | B5's store is built as production builds it, so the harness is not a second construction standing in for the node's | invariant | RFC index, "What must not stand in" | T9.4 |
@@ -309,7 +309,9 @@ a schedule, which is RFC 4's (§1.2).
     count leaves out only the parked case, since its store never throttles. B3 asserts that
     count is 0 and reports beside it the raw count, every A dispatch past its cap while B had
     an upload queued, parked or not, which reads above 0 on a correct syncer as often as B
-    parks.
+    parks. It also fails a run whose hook saw no dispatch while A held its cap beside a B
+    upload queued and not parked, the only moment the count could fire, so a 0 is never read
+    from a run that gave the cap nothing to hold; that check reads no clock either.
   - B's uploads whose put attempt ran more than once were retried, a slow-tail
     retry or otherwise, and a round excludes retries, so they leave `wait-p99/round`'s samples and
     are reported as `b-retried`.
@@ -663,7 +665,8 @@ docs/internals/testing.md  T9.3  regenerated by dt docs
     for flatness, with no allocation per dispatch once the flows exist; none asserted (R5).
   - B3 prints the second flow's p99 upload wait against the round, `b-retried` beside it, and
     `a-over-cap` with the upload pool's cap printed as a configuration line (R12); it fails unless
-    `a-over-cap` is 0, and prints `a-over-cap-raw` beside it (D3's amendment). It issues no
+    `a-over-cap` is 0 and the hook saw at least one dispatch beside an unparked B while A held
+    its cap, and prints `a-over-cap-raw` beside it (D3's amendment). It issues no
     fetch.
   - *(Moved with B4 by the amendment above.)* B4 prints `gets/op`, `slow-tail/op`, MB/s and the peak heap at every N, with its link's
     lines.
