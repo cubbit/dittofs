@@ -575,6 +575,39 @@ func TestACarvedSpanWithNoChunkRecordReadsLostWithNoFetch(t *testing.T) {
 	}
 }
 
+// A share with no flow, as every share of a node that does not offload,
+// answers a carved run unavailable whatever its span holds, as develop
+// answered every carved run: no fetch, no loss logged and no read counted
+// lost, even for a span with no chunk location.
+func TestAShareWithNoFlowAnswersACarvedRunUnavailable(t *testing.T) {
+	for _, pruned := range []bool{false, true} {
+		t.Run(fmt.Sprintf("chunk record pruned %v", pruned), func(t *testing.T) {
+			r := newRemote(t, rigOpts{})
+			f := r.x.Create(t, "no-flow")
+			r.exist(t, r.share.ID, f, 4*kib, 4*kib)
+			block, at := r.carve(t, r.share.ID, f, [][]byte{payload(4*kib, 1)}, cref{off: 4 * kib, n: 4 * kib})
+			if pruned {
+				r.dropChunk(t, at[0].Hash, block)
+			}
+			r.e.SetFlowForTest(r.share.ID, nil)
+
+			n, err := r.e.Read(t.Context(), r.share.ID, f, 0, make([]byte, 8*kib))
+			if n != 4*kib || !errors.Is(err, vfserr.ErrUnavailable) {
+				t.Fatalf("Read = %d, %v; want the hole's 4 KiB and ErrUnavailable", n, err)
+			}
+			if got := r.fetches(); got != 0 {
+				t.Errorf("fetches = %d, want 0", got)
+			}
+			if got := r.e.Stats().Reads["lost"]; got != 0 {
+				t.Errorf("reads counted lost: %d, want 0", got)
+			}
+			if logs := r.logs.String(); strings.Contains(logs, "read failed") {
+				t.Errorf("a loss was logged: %q, want none", logs)
+			}
+		})
+	}
+}
+
 // A carved run split by a pending deallocate reads each piece from its own
 // offset in the chunk, and the deallocated piece as zeros.
 func TestACarvedRunSplitByADeallocateReadsEachPieceFromItsOffset(t *testing.T) {
@@ -615,6 +648,28 @@ func TestAChunkSeveralRefsNameIsAskedOnce(t *testing.T) {
 	}
 	if got := r.flow.asked(); r.fetches() != 1 || len(got) != 1 || len(got[0]) != 1 {
 		t.Errorf("%d fetches asking %v, want one fetch asking for the chunk once", r.fetches(), got)
+	}
+}
+
+// A block's chunks a file names out of block order are asked for in block
+// order, so the codec reads the adjacent ones with one request.
+func TestAFetchAsksForItsChunksInBlockOrder(t *testing.T) {
+	r := newRemote(t, rigOpts{})
+	f := r.x.Create(t, "reversed")
+	c0, c1 := payload(4*kib, 5), payload(4*kib, 6)
+	r.exist(t, r.share.ID, f, 0, 8*kib)
+	r.carve(t, r.share.ID, f, [][]byte{c0, c1}, cref{off: 0, n: 4 * kib, c: 1}, cref{off: 4 * kib, n: 4 * kib, c: 0})
+
+	dst := make([]byte, 8*kib)
+	if n, err := r.e.Read(t.Context(), r.share.ID, f, 0, dst); n != 8*kib || err != nil {
+		t.Fatalf("Read = %d, %v", n, err)
+	}
+	if !bytes.Equal(dst, slices.Concat(c1, c0)) {
+		t.Error("the read's bytes differ from the chunks in the file's order")
+	}
+	got := r.flow.asked()
+	if len(got) != 1 || len(got[0]) != 2 || got[0][0].Range.Off > got[0][1].Range.Off {
+		t.Errorf("fetches asking %v, want one fetch asking for both chunks in block order", got)
 	}
 }
 

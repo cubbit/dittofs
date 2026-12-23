@@ -123,9 +123,9 @@ func TestAReadOutOfRangeIsInvalid(t *testing.T) {
 // Every row of the resolution table, over a stub covering lookup of a file
 // the journal holds nothing of, read as of the attach floor: only a hole or a
 // zero ref reads as zeros, an uncarved run the journal answered for is lost,
-// so is a carved one naming no chunk location, past the end a short read,
-// and an uncarved run whose applied or overwrite version is above asOf is
-// asked again. Each read is counted once, by its outcome.
+// a carved one unavailable on a share with no flow, past the end a short
+// read, and an uncarved run whose applied or overwrite version is above asOf
+// is asked again. Each read is counted once, by its outcome.
 func TestReadResolutionTable(t *testing.T) {
 	above := entity.VersionOf(unitLimit - 1)
 	span := func(off, n int64, c entity.Class) entity.Span {
@@ -147,7 +147,7 @@ func TestReadResolutionTable(t *testing.T) {
 			s := span(off, n, entity.Carved)
 			s.Ref = ref
 			return []entity.Span{s}
-		}, 0, vfserr.ErrLost, 1, "lost"},
+		}, 0, vfserr.ErrUnavailable, 1, "unavailable"},
 		{"past the end", func(_ int, off, n int64) []entity.Span { return []entity.Span{span(off, 1*kib, entity.Hole)} }, 1 * kib, nil, 1, "hole"},
 		{"applied above asOf, then a hole", func(call int, off, n int64) []entity.Span {
 			s := span(off, n, entity.Hole)
@@ -850,13 +850,17 @@ func TestALostPendingWriteOverwrittenReadsTheNewBytes(t *testing.T) {
 }
 
 // Runs of one lookup's answer, each read up to the first that fails or is
-// missing: two holes with a gap between answer the first hole's bytes;
+// missing: a hole then a carved run on a share with no flow answers the
+// hole's bytes and unavailable; two holes with a gap between answer the first
+// hole's bytes;
 // a pending write the journal lost over a hole, beside an uncarved run
 // overwritten above asOf, is lost at once, as that overwrite is not over it.
 func TestAReadAnswersTheRunsBeforeTheFirstItCannotRead(t *testing.T) {
 	sp := func(off, n int64, c entity.Class) entity.Span {
 		return entity.Span{Extent: entity.Extent{Offset: off, Length: n}, Class: c}
 	}
+	carved := sp(4*kib, 4*kib, entity.Carved)
+	carved.Ref = entity.ChunkRef{Chunk: entity.ChunkHash{1}}
 	for _, c := range []struct {
 		name  string
 		write bool // a pending write of [0, 4k) the journal lost
@@ -865,6 +869,7 @@ func TestAReadAnswersTheRunsBeforeTheFirstItCannotRead(t *testing.T) {
 		err   error
 		calls int
 	}{
+		{"carved after a hole", false, func(int) []entity.Span { return []entity.Span{sp(0, 4*kib, entity.Hole), carved} }, 4 * kib, vfserr.ErrUnavailable, 1},
 		{"a gap between holes", false, func(int) []entity.Span { return []entity.Span{sp(0, kib, entity.Hole), sp(2*kib, 2*kib, entity.Hole)} }, kib, nil, 1},
 		{"a lost write beside an overwrite", true, func(call int) []entity.Span {
 			s := sp(4*kib, 4*kib, entity.Uncarved)

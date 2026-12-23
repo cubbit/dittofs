@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -99,5 +100,31 @@ func TestFetchErr(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A block's encodings reach the codec as one census entry per material each
+// encoding used, or one with no material for an encoding that used none, in
+// the encodings' order.
+func TestCensusOf(t *testing.T) {
+	m1 := entity.MaterialRef{Kind: "data-key", ID: "k1", Fingerprint: [32]byte{0: 1}}
+	m2 := entity.MaterialRef{Kind: "data-key", ID: "k2", Fingerprint: [32]byte{0: 2}}
+	for _, tc := range []struct {
+		name string
+		in   []entity.Encoding
+		want remote.Census
+	}{
+		{"none", nil, nil},
+		{"an encoding with no material", []entity.Encoding{{Transform: 1, Version: 2}}, remote.Census{{Transform: 1, Version: 2}}},
+		{"an encoding with one material", []entity.Encoding{{Transform: 3, Version: 1, Applied: true, Material: []entity.MaterialRef{m1}}},
+			remote.Census{{Transform: 3, Version: 1, Kind: m1.Kind, ID: m1.ID, Fingerprint: m1.Fingerprint}}},
+		{"an encoding with two materials", []entity.Encoding{{Transform: 3, Version: 1, Material: []entity.MaterialRef{m1, m2}}},
+			remote.Census{{Transform: 3, Version: 1, Kind: m1.Kind, ID: m1.ID, Fingerprint: m1.Fingerprint}, {Transform: 3, Version: 1, Kind: m2.Kind, ID: m2.ID, Fingerprint: m2.Fingerprint}}},
+		{"two encodings", []entity.Encoding{{Transform: 1, Version: 1}, {Transform: 3, Version: 2, Material: []entity.MaterialRef{m2}}},
+			remote.Census{{Transform: 1, Version: 1}, {Transform: 3, Version: 2, Kind: m2.Kind, ID: m2.ID, Fingerprint: m2.Fingerprint}}},
+	} {
+		if got := censusOf(tc.in); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: censusOf(%+v) = %+v, want %+v", tc.name, tc.in, got, tc.want)
+		}
 	}
 }

@@ -279,7 +279,8 @@ Each is green in whichever change lands last of this epic, S3 and, where the row
   the codec decodes under it with no metadata read of its own (the user's decision). Prior art: none found.
 - **D2, re-resolution is a pure function of the locations seen.** The loop of RFC 8 §7.7 keeps the
   locations that missed and calls `reresolve(missed []entity.Location, next entity.Span, asOf
-  entity.JournalVersion) step`, answering fetch, re-ask the journal, zeros, past end of file or
+  entity.JournalVersion) step`, two locations being the same when their block, position, length and
+  size agree (never their encodings, which make `Location` incomparable with `==`), answering fetch, re-ask the journal, zeros, past end of file or
   **Lost**. It is table-tested on its own (`CLAUDE.md`, "Put the logic in a function of its
   inputs"), so a location moving twice is tested here although nothing in v1.1 moves a chunk.
   The row's relocation leg is a test of its own, `TestRFC8A_ReresolutionRelocation`, not a

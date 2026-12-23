@@ -498,6 +498,48 @@ func TestAPlantedMaterialIsMalformed(t *testing.T) {
 	}
 }
 
+// A census handed to Get that does not list a body's material, none at all
+// or the material under another ID, fails every chunk as malformed, whole
+// and ranged, and the provider is asked nothing: the census the caller read
+// from the block record is the only material a body may name.
+func TestACensusWithoutTheMaterialIsMalformed(t *testing.T) {
+	warmZstd(t)
+	prof.Watch(t, prof.Options{})
+
+	for _, c := range encrypting() {
+		for _, tc := range []struct {
+			what string
+			edit func([]transform.Encoded) []transform.Encoded
+		}{
+			{"no census", func([]transform.Encoded) []transform.Encoded { return nil }},
+			{"another material ID", func(encs []transform.Encoded) []transform.Encoded {
+				out := slices.Clone(encs)
+				for i := range out {
+					out[i].Material = slices.Clone(out[i].Material)
+					for j := range out[i].Material {
+						out[i].Material[j].ID += "-other"
+					}
+				}
+				return out
+			}},
+		} {
+			t.Run(c.name+", "+tc.what, func(t *testing.T) {
+				g := newGetRig(t, c.names, nil)
+				cs := chunks(2, 500)
+				name, ranges := g.put(t, cs)
+				g.recs.m[name] = tc.edit(g.recs.m[name])
+				calls := g.keys.Calls()
+				for _, want := range [][]remote.ChunkRange{nil, ranges} {
+					failsEveryChunk(t, g, name, want, cs, "malformed")
+				}
+				if n := g.keys.Calls() - calls; n != 0 {
+					t.Errorf("the reads asked the provider %d times, want none", n)
+				}
+			})
+		}
+	}
+}
+
 // A body whose material the provider has destroyed reads as
 // keys.ErrMaterialDestroyed under every encrypting configuration, whole and
 // ranged: not corruption, and counted as no verification failure.

@@ -82,7 +82,7 @@ func TestCodecExports(t *testing.T) {
 	}{
 		{"the package", "", nil, nil},
 		{"GetVersion declared", "get_version.go", nil, []string{"extra export: func (*Store).GetVersion(ctx context.Context, name remote.Name, " +
-			"v remote.Version, want []remote.ChunkRange, m remote.Meter) iter.Seq2[remote.Chunk, error]"}},
+			"v remote.Version, want []remote.ChunkRange, census remote.Census, m remote.Meter) iter.Seq2[remote.Chunk, error]"}},
 		{"an exported error", "exported_error.go", nil, []string{"extra export: var ErrHeader error"}},
 		{"behind a build tag", "hidden.go", nil, []string{"extra export: func Hidden()"}},
 		{"missing export", "", func(want []string) []string {

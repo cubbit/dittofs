@@ -392,6 +392,8 @@ type Span struct {
 // Location: where a chunk's body is, as a covering lookup joins it (§8.1): its
 // block, the body's position and length there, the block's encoded size, and
 // the encodings the block's record lists, which a read decodes the body under.
+// Two locations name the same place when block, position, length and size
+// agree; the encodings are shared by every location of one block, read only.
 type Location struct {
 	Block                       BlockName
 	Position, Length, BlockSize int64

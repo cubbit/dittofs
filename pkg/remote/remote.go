@@ -128,7 +128,7 @@ type ChunkRange struct {
 	Range Range
 }
 
-// Census is a block's census as its block record holds it (RFC 4 §3.2), what
+// Census is a block's census as its block record holds it (RFC 6 §2.3), what
 // a get decodes the block's bodies under: one entry per material each
 // transform used, or one with no material for a transform that used none.
 // It names no namespace, since a store's codec reads one.

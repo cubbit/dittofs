@@ -1019,8 +1019,8 @@ func TestGetIndexReportsTheStoredRanges(t *testing.T) {
 }
 
 // The census Get is handed converts to the encodings it decodes under
-// without loss: the header's own census of what recordOf gives back is the
-// census handed in, in the header's order, for every census a put stores
+// without loss: the header's own census of what recordOf gives back holds
+// the entries handed in, no more and no fewer, for every census a put stores
 // and for seeded censuses of up to the entries a header holds, entries of
 // one transform interleaved with another's and with no material among them.
 func TestTheCensusRoundTripsToItsChain(t *testing.T) {

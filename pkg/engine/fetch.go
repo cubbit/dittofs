@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -19,22 +20,20 @@ import (
 // chunks a read wants.
 const fetchShapeChunks = "chunks"
 
-// carvedErr is why carved part p cannot be fetched, before any fetch: its
-// span's own fault (partErr), or a share with no flow open, which cannot
-// reach the remote.
+// carvedErr is why carved part p cannot be fetched, before any fetch: a share
+// with no flow open, which cannot reach the remote, or its span's own fault
+// (partErr).
 func (r *reader) carvedErr(p part) error {
-	if err := partErr(p); err != nil {
-		return r.failPart(p, err)
-	}
 	if r.b.flow == nil {
 		// decision: a share no flow is open on answers a carved run
-		// unavailable, as an unreachable remote does: only offload opens a
-		// flow, so a node that does not offload never fetches, and serves
-		// what its journal holds as before. Such a node writes no ref, so
-		// none of its spans is carved and partErr's lost and corrupt answers,
-		// which hold with or without a flow, never reach it. Withdrawn once
-		// every served share has a flow.
+		// unavailable, before its span is judged, as develop answered every
+		// carved run: only offload opens a flow, so a node that does not
+		// offload never fetches and acts as before. Withdrawn once every
+		// served share has a flow.
 		return fmt.Errorf("engine: file %v [%d, %d) is carved and not fetched, no flow is open on the share: %w", r.f, p.off, p.end, vfserr.ErrUnavailable)
+	}
+	if err := partErr(p); err != nil {
+		return r.failPart(p, err)
 	}
 	return nil
 }
@@ -70,8 +69,9 @@ func partErr(p part) error {
 var errNotYielded = errors.New("engine: chunk not yielded")
 
 // blockFetch is the carved parts of one read whose chunks one block carries:
-// the parts, indexes into the read's carved parts, the block's census, and
-// the chunks to ask for, each distinct hash once with its range.
+// the parts, indexes into the read's carved parts in file order, the block's
+// census, and the chunks to ask for, each distinct hash once with its range,
+// in block order so the codec reads adjacent ones with one request.
 type blockFetch struct {
 	name   entity.BlockName
 	census remote.Census
@@ -115,6 +115,9 @@ func (r *reader) fetch(ctx context.Context, carved []part, off int64, dst []byte
 		}
 		g.byHash[h] = append(g.byHash[h], i)
 		g.parts = append(g.parts, i)
+	}
+	for _, g := range blocks {
+		slices.SortFunc(g.want, func(a, b remote.ChunkRange) int { return cmp.Compare(a.Range.Off, b.Range.Off) })
 	}
 	// Each block's fetch writes only its own parts' entries and its own
 	// parts' bytes of dst, so the fetches share nothing.
