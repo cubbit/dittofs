@@ -328,8 +328,8 @@ const fillBackstop = 10 * time.Second
 // how long that transfer held the worker. The hook pairs a B dispatch with
 // the give-back just before it, and in the timed region a freed worker never
 // sits idle, A always having calls queued, so the pair comes in one lock
-// section; so, up to the time between two clock reads there, the ratio is
-// above 1 exactly when that transfer was dispatched after B queued: the bound
+// section. Up to the time between two clock reads there, the ratio is above
+// 1 exactly when that transfer was dispatched after B queued: the bound
 // at 1 reads an order, not a speed, and B3's blocks all take one transfer's
 // time, so 1 is one round (RFC 3 §2.9).
 // In B3's shape, once a-over-cap is 0, B takes the next freed worker unless
