@@ -1,67 +1,79 @@
-# End-to-end tests: the system scenarios and test/e2e
+# End-to-end tests: one suite, the scenarios and the Go tests
 
-DittoFS has two end-to-end suites: the Go suite in [`test/e2e`](../../test/e2e), which mounts
-through the kernel's NFS client as root, and the system scenarios in
-[`test/scenarios`](../../test/scenarios/README.md), bash scripts that drive a server in a rootless
-podman container through userspace clients. This page records which one stays, what only
-`test/e2e` checks, what it takes to delete it, and how to measure each suite's code coverage.
+DittoFS has one end-to-end suite, `e2e` in [`test/suites.yaml`](../../test/suites.yaml), with two
+kinds of cell: the Go tests in [`test/e2e`](../../test/e2e), which mount through the kernel's NFS
+client as root, and the system scenarios in [`test/scenarios`](../../test/scenarios/README.md), its
+`e2e/system` cells, bash scripts that drive a server in a rootless podman container through
+userspace clients. This page records which checks are the scenarios', why each Go test stays, when
+one goes, and how to measure each kind's code coverage.
 
-**Counted at:** develop `4869dba0a`, 15 December 2026. The counts move as scenarios land: recount
-them before deleting anything.
+**Counted at:** develop `830c75863`, 23 December 2026. The counts move as scenarios land: recount
+them before deleting a Go test.
 
 ## Contents
 
 - [The decision](#the-decision)
-- [The two suites](#the-two-suites)
+- [The two kinds of cell](#the-two-kinds-of-cell)
 - [How the rows are counted](#how-the-rows-are-counted)
 - [Coverage](#coverage)
-- [What only test/e2e checks](#what-only-teste2e-checks)
-- [The port plan](#the-port-plan)
-- [When test/e2e can go](#when-teste2e-can-go)
-- [Measuring each suite's code coverage](#measuring-each-suites-code-coverage)
+- [What only the Go tests check](#what-only-the-go-tests-check)
+- [Each Go test](#each-go-test)
+- [What a scenario could still take over](#what-a-scenario-could-still-take-over)
+- [When a Go test goes](#when-a-go-test-goes)
+- [Measuring each kind's code coverage](#measuring-each-kinds-code-coverage)
 - [The rows](#the-rows)
 
 ## The decision
 
-From the standup of 10 December 2026:
+From 23 December 2026, replacing the plan of 10 December to delete `test/e2e` once the scenarios
+check everything it checks:
 
-- The system scenarios are the end-to-end suite that stays.
-- `test/e2e` keeps running as it does until the scenarios check everything it checks, as the
-  [condition](#when-teste2e-can-go) below states. Then it is deleted.
-- Until then, a check that only a kernel mount shows still goes in `test/e2e`
-  ([`CLAUDE.md`](../../CLAUDE.md#writing-tests), "E2E"): the scenarios mount nothing yet.
+- The scenarios and the Go tests are one suite, `e2e`, in one registry entry. `dt run e2e` and
+  its Go options run the Go tests, `dt run e2e/system` the scenarios. A merge or nightly run has
+  both; a pull request runs the Go tests alone, since the scenarios start at `merge`.
+- Bash is the default (#8151): a check that a scenario can make is a scenario. A Go test is for
+  what bash cannot give: concurrency, or timing the shell's own overhead hides; an operation no
+  command-line tool exposes; scale; or a real client's API and state. Today that is mostly a
+  kernel client (NFSv4.1 and v4.2, Kerberos, RPC-over-TLS, close-to-open, recovery across a
+  restart) or the `test/stress` driver over one ([Each Go test](#each-go-test)).
+- A Go test is deleted once the scenarios check all of it, as
+  [When a Go test goes](#when-a-go-test-goes) says. Kernel NFS is not ported into the scenarios:
+  the 42 to 62 hours that took buy no check the Go tests do not already make.
+- A new check that only a kernel mount shows still goes in `test/e2e`
+  ([`CLAUDE.md`](../../CLAUDE.md#writing-tests), "E2E").
 
-## The two suites
+## The two kinds of cell
 
-| | `test/e2e` | `test/scenarios` |
+| | Go tests (`e2e` and its Go options) | Scenarios (`e2e/system`) |
 |---|---|---|
 | Written in | Go, `-tags=e2e`; 18 tests | bash, one command per line; 53 scenarios, 16 of them NFS only (`NN-nfs-*.sh`) |
 | Clients | the kernel's: NFSv3, v4.0, v4.1, v4.2, Kerberos, RPC-over-TLS | userspace: libnfs 5.0.2 (NFSv3 and v4.0), smbclient, libsmb2. Nothing mounts |
 | Runs | as root, on hosted runners | in a throwaway rootless podman container, on the dedicated host |
-| In CI | the plain cell after every merge and nightly; `kerberos`, `tls` and `second-user` on pull requests that touch their files; `restart-drain` after every merge; `restart`, `stress` and `stress-scenarios` nightly | the 16 NFS scenarios after every merge and nightly (`select` in [`test/suites.yaml`](../../test/suites.yaml)). The SMB scenarios wait for RFC 22 (roadmap v1.1) |
-| Known failures | none: a failing e2e test is fixed | [`known.yaml`](../../test/scenarios/known.yaml) |
-| On develop | every cell green (13 December nightly) | 14 pass, 2 known failures, 28 and 75, at their last check: libnfs's NFSv3 MOUNT of a directory inside a share (#8201) |
+| In CI | the plain cell after every merge and nightly; `kerberos`, `tls` and `second-user` on pull requests that touch their files; `restart-drain` after every merge; `restart`, `stress` and `stress-scenarios` nightly | the 16 NFS scenarios after every merge and nightly (`select` in `test/suites.yaml`). The SMB scenarios wait for RFC 22 (roadmap v1.1) |
+| Known failures | none: a failing Go e2e test is fixed | [`known.yaml`](../../test/scenarios/known.yaml) |
+| On develop | every cell green (22 December nightly, `69d7ce77b`) | 16 passed, 0 known (`system (dedicated)` on `faa5ce757`) |
 
 ## How the rows are counted
 
-- **Rows.** 82 capabilities in 14 areas, one per behaviour a user or operator relies on. Each
-  suite gets Full, Partial or nothing per row; "weighted" counts Partial as half. The scenarios
-  count as one suite.
-- **test/e2e:** what its tests assert. All of them pass.
+- **Rows.** 82 capabilities in 14 areas, one per behaviour a user or operator relies on. Each kind
+  of cell gets Full, Partial or nothing per row; "weighted" counts Partial as half. The scenarios
+  count as one.
+- **Go tests:** what they assert. All of them pass.
 - **Scenarios, by design:** what each of the 53 scenarios asserts if it runs to its end.
 - **Scenarios, today:** what the nightly's selection, `[0-9][0-9]-nfs-*.sh`, checks on develop.
-  The merge tier's `[0-8][0-9]-nfs-*.sh` picks the same 16 files. A known failure's lines
-  before its stop line count; the lines after it do not. The SMB scenarios are not selected, so
-  they count for nothing today.
-- Levels are read from the tests' and scenarios' assertions, not from coverage runs. The
-  `system (dedicated)` status on each develop commit the suite ran on since 14 December reads
-  "14 passed, 0 new failures, 2 known".
+  The merge tier's `[0-8][0-9]-nfs-*.sh` picks the same 16 files. All 16 pass, so every line
+  counts. The SMB scenarios are not selected, so they count for nothing today.
+- Levels are read from the tests' and scenarios' assertions, not from coverage runs.
+- **Since 15 December** (`4869dba0a`): 28 and 75, then known failures at their last check, pass
+  since the MOUNT of a directory inside a share was fixed (#8252). That check, an NFSv3 read through
+  such a mount, falls under NFS-01, already Full, so no row moves. No test or scenario was added
+  or removed in either kind: the counts below are the 15 December ones.
 
 ## Coverage
 
 | | Rows covered | Share | Weighted |
 |---|---|---|---|
-| `test/e2e` | 43 of 82 (32 Full, 11 Partial) | 52% | 46% |
+| Go tests | 43 of 82 (32 Full, 11 Partial) | 52% | 46% |
 | Scenarios, by design | 66 of 82 (57 Full, 9 Partial) | 80% | 75% |
 | Scenarios, today | 40 of 82 (19 Full, 21 Partial) | 49% | 36% |
 | Either, by design | 82 of 82 | 100% | 97% |
@@ -70,14 +82,14 @@ From the standup of 10 December 2026:
 | Overlap | By design | Today |
 |---|---|---|
 | Both | 27 | 26 |
-| `test/e2e` only | 16 | 17 |
+| Go tests only | 16 | 17 |
 | Scenarios only | 39 | 14 |
 | Neither | 0 | 25 |
 
-Without the 7 SMB and cross-protocol rows (75 rows): `test/e2e` 43 (57%, weighted 50%), the
+Without the 7 SMB and cross-protocol rows (75 rows): the Go tests 43 (57%, weighted 50%), the
 scenarios by design 59 (79%, weighted 73%) and today 40 (53%, weighted 39%).
 
-| Area | Rows | `test/e2e` | Scenarios today | Scenarios by design | `test/e2e` only, by design | `test/e2e` only, today |
+| Area | Rows | Go tests | Scenarios today | Scenarios by design | Go tests only, by design | Go tests only, today |
 |---|---|---|---|---|---|---|
 | Install, start, keys | 3 | 3 | 3 | 3 | 0 | 0 |
 | Control plane | 12 | 8 | 11 | 11 | 1 | 1 |
@@ -99,13 +111,13 @@ Most of what the scenarios check today is Partial for one reason: the default bu
 offload, so no block reaches the bucket, and the remote store, GC, dedup and transform rows can
 check only what a client sees. The rows past that wait for a build with offload and for SMB.
 
-## What only test/e2e checks
+## What only the Go tests check
 
-**By design, 16 rows.** They stay `test/e2e`'s alone even when every scenario runs to its end.
+**By design, 16 rows.** They stay the Go tests' alone even when every scenario runs to its end.
 14 need a kernel NFS client, or a long Go driver over one: rootless podman cannot mount, and
 libnfs 5.0.2 speaks only NFSv3 and v4.0. The other two, NFS-05 and ID-02, only lack a scenario.
 
-| Row | What | e2e test | What the scenarios lack |
+| Row | What | Go test | What the scenarios lack |
 |---|---|---|---|
 | NFS-03 | NFSv4.1 sessions | `TestAdmissionNFS`, `TestNFSRestartV41Session`, `TestNFSCloseToOpen`, the Kerberos, TLS and stress tests | a v4.1 client |
 | NFS-04 | NFSv4.2 | `TestNFSCloseToOpen`, `TestNFSCopyAcrossNamespaces` | a v4.2 client |
@@ -127,7 +139,7 @@ libnfs 5.0.2 speaks only NFSv3 and v4.0. The other two, NFS-05 and ID-02, only l
 **Today, 1 more row.** ID-13, several users writing and deleting on one share: scenario 32
 checks it past its first SMB call, and 35 runs only 32's sign-in.
 
-**Where test/e2e checks more, 5 rows.** Both suites cover them, `test/e2e` fully and the
+**Where the Go tests check more, 5 rows.** Both kinds cover them, the Go tests fully and the
 scenarios today in part:
 
 - CP-01, users: no scenario lists or deletes one.
@@ -138,70 +150,72 @@ scenarios today in part:
 - LK-02, lock reclaim in the grace: 75 waits out the grace after a crash, but reclaims no lock
   and sees no conflicting lock refused.
 
-So 22 rows stand between the scenarios and deleting `test/e2e`: the 16, ID-13 and these 5.
+So 22 rows are checked whole only by the Go tests: the 16, ID-13 and these 5.
 
-## The port plan
+## Each Go test
 
-In this order.
+None of the 18 is checked whole by the scenarios today, so none is deleted. A row both kinds cover
+is not enough: a Go test goes only when a scenario makes each of its checks, with the same input
+and the same outcome. 16 need a kernel client or the `test/stress` driver over one. Two need
+neither, and go once a scenario checks them
+([What a scenario could still take over](#what-a-scenario-could-still-take-over)).
 
-**1. In the rootless harness as it is (3 to 4 h).** No kernel mount and no SMB, so each can pass
-on develop; the NFS calls go through libnfs, NFSv3 and v4.0, with `uid=` and `gid=` in the URL:
+| Test | Cell (when) | Rows | What the scenarios check of it | Why it stays |
+|---|---|---|---|---|
+| `TestAdmissionNFS` | `e2e` (after a merge) | CP-03, ID-01 to ID-06, ID-08, NFS-01, NFS-03, FO-06 | 28, 33, 34 and 35, over libnfs NFSv3 and v4.0: ID-01, ID-04 to ID-06, uid 0 refused (ID-03, in part), chmod (FO-06) | its NFSv4.1 run (NFS-03); and over NFSv3, a user's own `none` over its group's grant (ID-02), a role holder refused data (ID-03), a group grant alone (ID-08) |
+| `TestAdmissionArranges` (`test/e2e/helpers`) | `e2e` | CP-01, CP-03, CP-04 | 16: a share created, applied and deleted (CP-04) | no scenario lists or deletes a user, or grants to a group or to everyone; needs no kernel client |
+| `TestStartRefusesAMissingProtocolKeyFile` | `e2e` | IN-01, IN-02 | 15: a start with the wrong passphrase refused on the storage key | no scenario starts with a missing protocol key file, or checks that a refused start prints no panic; needs no kernel client |
+| `TestNFSCloseToOpen` | `e2e` | LK-04, NFS-03, NFS-04 | nothing | two kernel clients, NFSv4.1 and v4.2 |
+| `TestNFSOverUDP` | `e2e` | NFS-05 | nothing | a kernel mount asking `proto=udp`; its probe of the NFS and MOUNT ports over UDP needs no kernel client |
+| `TestNFSCopyAcrossNamespaces` | `e2e` | FO-05, NFS-04, CP-05 | 14, 15 and 53: stores and namespaces (CP-05) | NFSv4.2 COPY and the client's `copy_file_range` fallback |
+| `TestKerberosNFSv3` | `e2e`, `kerberos` (pull requests) | CP-10, ID-08, ID-09, ID-12, ID-13 | 35: a new file's owner and group over AUTH_SYS (ID-12) | Kerberos: a KDC and rpc.gssd |
+| `TestKerberosNFSv41Flavors` | `e2e`, `kerberos` | ID-09 | nothing | the same |
+| `TestKerberosNFSv41Negotiation` | `e2e`, `kerberos` | ID-10 | nothing | the same |
+| `TestKerberosNFSv41KeytabRotation` | `e2e`, `kerberos` | ID-11, CP-10 | nothing | the same |
+| `TestNFSRestartDrain` | `restart-drain` (after a merge) | JR-01, IN-03, NFS-01, FO-01 | 02, 15, 47 and 75: files written, read back after a restart (IN-03, FO-01) | a hard kernel mount resending through a drained restart |
+| `TestNFSRestartV41Session` | `restart` (nightly) | LK-01 to LK-03, NFS-03, IN-03 | 75: a crash restart that waits out the grace, reclaiming no lock | kernel clients' lock recovery, counted in a capture |
+| `TestNFSRestartV40Writer` | `restart` (nightly) | LK-01 to LK-03, NFS-02 | the same | the same |
+| `TestTLSNFSv41Capture` | `tls` (pull requests) | NFS-06 | nothing | tlshd and kernel TLS |
+| `TestTLSNFSv41CertificateReplaced` | `tls` | NFS-06 | nothing | the same |
+| `TestTLSNFSv41Require` | `tls` | NFS-06, CP-06 | 14: store and namespace settings (CP-06, in part) | the same |
+| `TestStressNFSSoak` | `stress` (nightly, non-blocking) | RO-01, FO-02 | 29: a 2 GiB file with checksums (FO-02) | kernel mounts under fio, and the metrics endpoint |
+| `TestStressScenarios` | `stress-scenarios` (nightly) | RO-02, FO-01 to FO-04, JR-03, IN-03 | 02, 15, 28, 29, 47, 49 and 75 (FO-01 to FO-04, JR-03, IN-03) | the model-checked `test/stress` driver over kernel clients |
 
-- A grants scenario beside 34 and 35 (2 to 3 h): a user's own `none` over its group's grant
-  (ID-02), a role holder refused data access (ID-03), access through a group grant alone
-  (ID-08), two users writing and deleting on one share (ID-13), and users listed and deleted and
-  grants to a group and to everyone (CP-01, CP-03).
-- A UDP probe of the NFS and MOUNT ports (1 h, NFS-05).
+`TestSecondUser` (`cmd/dfsctl/e2e_test.go`, cell `e2e/second-user`) carries the `e2e` tag but
+tests the CLI, not a row here; it stays.
 
-**2. Kernel NFS in the scenarios, then the rest (42 to 62 h).**
+## What a scenario could still take over
 
-- The harness (8 to 12 h): a privileged podman mode on the dedicated host, or mounts made on the
-  host, with nfs-common, rpc.gssd, tlshd and tshark, as a helper under `test/scenarios/lib`, so
-  `setup.sh` changes only as its owner agrees.
-- Then:
-  - NFS-03, NFS-04, FO-05, LK-04: close-to-open and COPY across namespaces (4 to 6 h).
-  - JR-01, LK-01, LK-02, LK-03: the drained restart, the v4.1 and v4.0 recoveries counted in a
-    capture, reclaim and conflicts in the grace (8 to 12 h).
-  - ID-09, ID-10, ID-11, CP-10: Kerberos, with a KDC container and rpc.gssd (10 to 14 h).
-  - NFS-06: RPC-over-TLS (6 to 8 h).
-  - RO-01, RO-02: the soak and the model-checked stress, the `test/stress` driver over a kernel
-    mount (6 to 10 h). Moving the two Go tests to a `stress` suite of their own instead takes
-    about 3 h.
+Each runs in the rootless harness as it is, with the NFS calls through libnfs, NFSv3 and v4.0, and
+`uid=` and `gid=` in the URL. About 4 to 5 h in all:
 
-**3. Clean up (3 to 4 h).**
+- **A grants scenario** beside 34 and 35 (2 to 3 h): a user's own `none` over its group's grant
+  (ID-02), a role holder refused data access (ID-03), access through a group grant alone (ID-08),
+  two users writing and deleting on one share (ID-13), and users listed and deleted and grants to
+  a group and to everyone (CP-01, CP-03). Then `TestAdmissionArranges` goes, and
+  `TestAdmissionNFS` keeps only its NFSv4.1 run.
+- **A UDP probe** of the NFS and MOUNT ports (1 h, NFS-05). `TestNFSOverUDP` then keeps only its
+  kernel mount over UDP.
+- **A start with a missing protocol key file**, in 15 (1 h): the refusal names the protocol key
+  and prints no panic. Then `TestStartRefusesAMissingProtocolKeyFile` goes.
 
-- Move `test/e2e/testdata/nlm/nlm_axis_interop.sh`, which `test/launchers/others_test.go` and
-  `test/launchers/install_test.go` read.
-- Give the `second-user` cell a new home: `cmd/dfsctl/e2e_test.go` keeps the `e2e` tag.
-- Drop the `e2e` suite and its options from `test/suites.yaml`, and its steps and the
-  `e2e/cross-protocol` skip from `.github/workflows/tests.yml`.
-- Update what describes the suite: [`testing.md`](testing.md), `CLAUDE.md`, `README.md`.
+## When a Go test goes
 
-**Total: about 48 to 70 h (6 to 9 days).**
+A Go test is deleted, in the pull request that adds or extends the scenarios that check it, once:
 
-**Where the checks run.** Today `test/e2e`'s Kerberos, TLS and second-user rows run on pull
-requests, on hosted runners. The system suite runs only on the dedicated host, after a merge and
-nightly: `tests.yml` skips it on hosted runners. Rows ported into the scenarios leave pull
-request CI unless the scenario harness also gets a hosted-runner path. Weigh that before the
-deleting pull request.
+1. a scenario in the nightly's selection makes each of its checks, with the same input and the
+   same outcome, not only a check on the same row;
+2. those scenarios pass on develop, with no known failure stopping one before the check;
+3. that pull request updates this page's rows and the test's line in
+   [Each Go test](#each-go-test).
 
-## When test/e2e can go
+## Measuring each kind's code coverage
 
-`test/e2e` is deleted, with step 3, once:
-
-1. every row it covers is covered by a scenario in the nightly's selection, Full where
-   `test/e2e` is Full: today the 22 rows above, after steps 1 and 2;
-2. those scenarios pass on develop, with no known failure stopping one before the check that
-   covers the row;
-3. the counts on this page are redone at that commit, and the deleting pull request links them.
-
-## Measuring each suite's code coverage
-
-The base `test/e2e` cell is measured by the weekly run; `test/scenarios` has only the manual
+The base Go cell, `e2e`, is measured by the weekly run; the scenarios have only the manual
 procedure below, and no figures have been recorded yet. The behaviour figures above count
 behaviours, not statements.
 
-**test/e2e** (on Linux with root and a kernel NFS client: a GitHub runner through the weekly
+**The Go tests** (on Linux with root and a kernel NFS client: a GitHub runner through the weekly
 workflow or a manual dispatch of a branch, or the dedicated host through its queue):
 
 - `dt run e2e --tier nightly --coverage` runs the base e2e cell with its `dfs` built under
@@ -221,7 +235,7 @@ workflow or a manual dispatch of a branch, or the dedicated host through its que
   unit, integration, journal-conformance, engine-conformance and adapter-conformance.
 - `dt coverage merge` and `dt coverage summary` union and summarise profiles once they exist.
 
-**test/scenarios** (about 1 h of setup and 15 min of run, on the dedicated host, through its
+**The scenarios** (about 1 h of setup and 15 min of run, on the dedicated host, through its
 queue):
 
 1. In a local copy of `setup.sh`, for this run only, since the file is frozen: add the same cover
@@ -240,18 +254,17 @@ offload.
 gives the union, where `<e2e-out>` is the base cell's `{out}`. The blocks only one of the two
 set-mode profiles marks take a short awk over them.
 
-**Reach by area.** Read from the code each suite drives beyond its start-up, not
-from a run: only `test/e2e` drives RPCSEC_GSS and the TLS certificates; only the scenarios drive
-the settings today, and by design SMB, the remote store and syncer, and the transforms too. No
-suite drives the KMIP key provider, netlogon, or NLM and NSM (`test/e2e` mounts NFSv3 with
-`nolock`).
+**Reach by area.** Read from the code each kind drives beyond its start-up, not
+from a run: only the Go tests drive RPCSEC_GSS and the TLS certificates; only the scenarios drive
+the settings today, and by design SMB, the remote store and syncer, and the transforms too. Neither
+drives the KMIP key provider, netlogon, or NLM and NSM (the Go tests mount NFSv3 with `nolock`).
 
 ## The rows
 
 Levels: F Full, P Partial, - none. "Scenarios" lists the nightly's NFS scenarios first, then,
 after "SMB:", the others that check the row by design.
 
-| ID | Capability | e2e | Today | By design | Scenarios |
+| ID | Capability | Go | Today | By design | Scenarios |
 |---|---|---|---|---|---|
 | | **Install, start, keys** | | | | |
 | IN-01 | `dfs init` and start with local key files, API ready, first sign-in | P | P | P | `setup.sh` |
@@ -349,29 +362,3 @@ after "SMB:", the others that check the row by design.
 | | **Soak and stress** | | | | |
 | RO-01 | A soak under kernel NFS traffic: no unmapped errors or panics; pools and goroutines back to their baseline | F | - | - | |
 | RO-02 | Seeded, model-checked workloads over several kernel clients, with a restart | F | - | - | |
-
-Each e2e test and the rows it covers:
-
-| Test | Cell (when) | Rows |
-|---|---|---|
-| `TestAdmissionNFS` | `e2e` (after a merge) | CP-03, ID-01 to ID-06, ID-08, NFS-01, NFS-03, FO-06 |
-| `TestAdmissionArranges` (`test/e2e/helpers`) | `e2e` | CP-01, CP-03, CP-04 |
-| `TestStartRefusesAMissingProtocolKeyFile` | `e2e` | IN-01, IN-02 |
-| `TestNFSCloseToOpen` | `e2e` | LK-04, NFS-03, NFS-04 |
-| `TestNFSOverUDP` | `e2e` | NFS-05 |
-| `TestNFSCopyAcrossNamespaces` | `e2e` | FO-05, NFS-04, CP-05 |
-| `TestKerberosNFSv3` | `e2e`, `kerberos` (pull requests) | CP-10, ID-08, ID-09, ID-12, ID-13 |
-| `TestKerberosNFSv41Flavors` | `e2e`, `kerberos` | ID-09 |
-| `TestKerberosNFSv41Negotiation` | `e2e`, `kerberos` | ID-10 |
-| `TestKerberosNFSv41KeytabRotation` | `e2e`, `kerberos` | ID-11, CP-10 |
-| `TestNFSRestartDrain` | `restart-drain` (after a merge) | JR-01, IN-03, NFS-01, FO-01 |
-| `TestNFSRestartV41Session` | `restart` (nightly) | LK-01 to LK-03, NFS-03, IN-03 |
-| `TestNFSRestartV40Writer` | `restart` (nightly) | LK-01 to LK-03, NFS-02 |
-| `TestTLSNFSv41Capture` | `tls` (pull requests) | NFS-06 |
-| `TestTLSNFSv41CertificateReplaced` | `tls` | NFS-06 |
-| `TestTLSNFSv41Require` | `tls` | NFS-06, CP-06 |
-| `TestStressNFSSoak` | `stress` (nightly, non-blocking) | RO-01, FO-02 |
-| `TestStressScenarios` | `stress-scenarios` (nightly) | RO-02, FO-01 to FO-04, JR-03, IN-03 |
-
-`TestSecondUser` (`cmd/dfsctl/e2e_test.go`, cell `e2e/second-user`) carries the `e2e` tag but
-tests the CLI, not a row here; it stays.

@@ -82,10 +82,11 @@ test/harness/bin/dt run unit
 test/harness/bin/dt run integration
 go test -race ./...          # a quick local pass
 
-# E2E (Linux, a kernel NFS client and passwordless sudo; dt runs it as root)
+# E2E (Linux, a kernel NFS client and passwordless sudo; dt runs the Go tests as root)
 test/harness/bin/dt services up localstack           # the S3 the store matrix needs
 test/harness/bin/dt run e2e                          # every test
 test/harness/bin/dt run e2e TestNFSv4BasicOperations
+test/harness/bin/dt run e2e/system                   # the system scenarios, on the dedicated host
 
 # Lint
 go fmt ./...
@@ -317,11 +318,16 @@ nothing about fsync or a crash. A backend the host lacks is a skip that names th
 variable to set; it is reported, never counted as a pass. Each test builds its own state and
 leaves nothing behind.
 
-**E2E** (`-tags=e2e`, sudo, a kernel client) is for what only a real mount shows: client
-caching, the mount handshake, interop. A rule that a unit or integration test can check belongs
-there instead. E2E has no `known` file yet (RFC 29 §4.7), so until it has one a failing e2e test
-is fixed, not listed; once it does, a known failure goes there only after CI shows it, with the
-fields §4.7 requires.
+**E2E** is one suite, `e2e`: the system scenarios (`test/scenarios`, the `e2e/system` cells)
+and the Go tests (`test/e2e`, `-tags=e2e`, sudo, a kernel client). A check a scenario can make
+goes in a scenario. A Go test is for what bash cannot give: concurrency or timing the shell's own
+overhead hides, an operation no command-line tool exposes, scale, or a real client's API and
+state, such as a kernel mount's caching, NFSv4.1 and v4.2, Kerberos, RPC-over-TLS and recovery
+across a restart (`docs/internals/testing-end-to-end.md`). A rule that a unit or integration test can check
+belongs there instead. The Go cells have no `known` file yet (RFC 29 §4.7), so until they have
+one a failing Go e2e test is fixed, not listed; once they do, a known failure goes there only
+after CI shows it, with the fields §4.7 requires. The scenarios' known failures are in
+`test/scenarios/known.yaml`.
 
 **Build tags hide a whole file from `go build`, `go vet` and the linter.** A tagged test must
 compile under `go vet -tags=…`: a new tag goes into lint-go's list in `test/suites.yaml` in the

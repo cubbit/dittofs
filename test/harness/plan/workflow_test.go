@@ -11,6 +11,7 @@ import (
 
 var (
 	suiteIs = regexp.MustCompile(`\.suite == "([^"]+)"`)
+	placeIs = regexp.MustCompile(`\.place == "([^"]+)"`)
 	inList  = regexp.MustCompile(`IN\(\.(suite|name);([^)]*)\)`)
 	quoted  = regexp.MustCompile(`"([^"]+)"`)
 	stepRun = regexp.MustCompile(`"\$RUNNER_TEMP/dt" run ([a-z0-9./-]+) `)
@@ -47,12 +48,15 @@ func readWorkflow(t *testing.T) reach {
 	return r
 }
 
-// terms is the suites and cell names a part of the filter names, as
-// "suite:NAME" and "name:NAME".
+// terms is the suites, places and cell names a part of the filter names, as
+// "suite:NAME", "place:NAME" and "name:NAME".
 func terms(part string) map[string]bool {
 	out := map[string]bool{}
 	for _, m := range suiteIs.FindAllStringSubmatch(part, -1) {
 		out["suite:"+m[1]] = true
+	}
+	for _, m := range placeIs.FindAllStringSubmatch(part, -1) {
+		out["place:"+m[1]] = true
 	}
 	for _, m := range inList.FindAllStringSubmatch(part, -1) {
 		for _, q := range quoted.FindAllStringSubmatch(m[2], -1) {
@@ -64,8 +68,13 @@ func terms(part string) map[string]bool {
 
 func (r reach) runs(c Cell) bool {
 	return c.Job != "" || r.stepped[c.Name] ||
-		r.kept["suite:"+c.Suite] || r.kept["name:"+c.Name] ||
-		r.skipped["suite:"+c.Suite] || r.skipped["name:"+c.Name]
+		r.kept["suite:"+c.Suite] || r.kept["name:"+c.Name] || r.skips(c)
+}
+
+// skips is whether the filter's skip leaves c out, by its suite, its name or
+// its place.
+func (r reach) skips(c Cell) bool {
+	return r.skipped["suite:"+c.Suite] || r.skipped["name:"+c.Name] || r.skipped["place:"+c.Place]
 }
 
 // Every pr and merge cell reaches tests.yml: it names a job, the plan
@@ -83,6 +92,26 @@ func TestEveryTierCellReachesTheWorkflow(t *testing.T) {
 		for _, c := range cells {
 			if !r.runs(c) {
 				t.Errorf("%s cell %s: tests.yml gives it no job, its plan filter neither keeps nor skips it, and no step runs it", tier, c.Name)
+			}
+		}
+	}
+}
+
+// No cell of the dedicated host reaches tests.yml's runners, at any tier:
+// the workflow runs a cell it keeps on a runner named for its place, and no
+// runner is named for the dedicated host, which runs its cells itself. The
+// manual tier plans the scenarios' long runs in a cell of their own, so a
+// skip by cell name misses it.
+func TestNoDedicatedCellReachesARunner(t *testing.T) {
+	r := readWorkflow(t)
+	for _, tier := range []string{"pr", "merge", "nightly", "manual"} {
+		cells, err := Plan("../../..", repo(t), tier, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range cells {
+			if c.Place == "dedicated" && !r.skips(c) {
+				t.Errorf("%s cell %s is the dedicated host's, and tests.yml's skip does not leave it out", tier, c.Name)
 			}
 		}
 	}
