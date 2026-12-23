@@ -22,7 +22,7 @@ Rules are those of [the GC plan's §1.5](rfc-9-gc-plan.md#15-general-rules-for-e
 | Rule | Subtasks | How |
 | --- | --- | --- |
 | rule 1, **Independent unit tests** ([Writing tests](../CLAUDE.md#writing-tests)) | all | `gctest` composition and real metadata/remote/syncer/chain dependencies per RFC 9 §2.6, RFC 3 §2.2 |
-| rule 2, **Fuzz tests where relevant** | T6.1 | RFC 9 §11.7 bucket/score target; seeds `unit`, target nightly `fuzz`, registered in `test/suites.yaml` and `test/fuzz-weekly/tests.txt` |
+| rule 2, **Fuzz tests where relevant** | T6.1 | RFC 9 §11.7 bucket/score target; seeds `unit`, target registered in `test/suites.yaml`'s nightly `fuzz` suite and `test/fuzz-weekly/tests.txt` with owner; T6.1 splits the `fuzz` cell or `fuzz-weekly` owner shard when adding it overflows the limit |
 | rule 3, **Observability follows RFC 25** | T6.6 | `Deps.Metrics` sink (D2) and RFC 9 §10 compactor series/span/source |
 | rule 4, **Profiling** | T6.1, T6.3, T6.7 | `internal/prof` leak checks; cost assertions on pass memory, candidate reads, bucket/score |
 | rule 5, **Public interface and internals** | all | consumer-layer tests under `-race` ([Verifying a change](../CLAUDE.md#verifying-a-change)) |
@@ -71,7 +71,7 @@ pkg/engine/               T6.5  §4.3 re-resolution leg (RFC 8 §7.7)
 ## 6. Subtasks
 ### T6.1 Policy, score, buckets and placement
 **Subtask T6.1 estimate: 2.5 man-days.**
-- **Track:** B. **Depends on:** S4; E5. **Covers:** R2–R5, R15. **Deliverables:** `score.go` policy/score/bucket/placement (consumed T6.2/T6.3) with RFC 9 §4.4–§4.5 markers; bucket/score fuzz target registered in both fuzz files.
+- **Track:** B. **Depends on:** S4; E5. **Covers:** R2–R5, R15. **Deliverables:** `score.go` policy/score/bucket/placement (consumed T6.2/T6.3) with RFC 9 §4.4–§4.5 markers; bucket/score fuzz target registered in both fuzz files (splitting its fuzz cell or weekly shard if full).
 - **Acceptance criteria:** R2–R5; RFC 9 §11.7 "bucket and score". **Tests:** unit/fuzz target over pure functions (§4.4–§4.5, §11.7; no double). **Rules:** §2.
 ### T6.2 Candidate planning and retirement order
 **Subtask T6.2 estimate: 3 man-days.**

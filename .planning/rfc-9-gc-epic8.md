@@ -18,6 +18,7 @@ RFC 4 §4.1/§4.5/§4.10/§4.11/§4.13, RFC 3 §1.3/§2.2/§2.8/§2.10, RFC 8 §
 - **E6**, epic 6, compactor: caller of staging and background CPU tokens.
 - **E7**, epic 7, collection and audit: a paced GC source.
 - **E10**, epic 10, integration: supplies `backups` values and the token source.
+- **E11**, epic 11, E2E green: composed-node rows.
 - **S2**, test foundations built: end of epic 2.
 - **S5**, component seams built: end of E8 and E9.
 - **S3**, the S3-compatible object storage service, not a synchronisation point.

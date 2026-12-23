@@ -30,14 +30,14 @@ The rules are [the RFC 9 plan's §1.5](rfc-9-gc-plan.md#15-general-rules-for-eac
 
 | Rule | Subtasks | How |
 | --- | --- | --- |
-| rule 1, Independent unit tests | all | `keystest` real chain/provider, `gctest` Keys wiring, real metadata store; faults injected |
+| rule 1, Independent unit tests | all | `keystest` real chain/provider, `gctest` Keys wiring; T9.5 adds the real metadata store; faults injected |
 | rule 2, Fuzz tests where relevant | none | keys-object and key-record codecs are RFC 5 plan's; no new decoder |
 | rule 3, Observability follows RFC 25 | T9.1, T9.4 | existing `material_destroyed`/`material_unavailable` conditions; no new `gc_` series |
 | rule 4, Profiling | all | `internal/prof` leak checks; no §11.4/§11.6 hot path here |
 | rule 5, Public interface and internals | all | `keys.Provider`/`gc.Keys` API tests under `-race`; frozen surface tests updated |
 | rule 6, Known failures shrink | all | rows land green; no `known.yaml` |
 | rule 7, v2 ignores v1 and imports only contracts | all | `pkg/transform` contracts only; no production `internal/gc` change |
-| rule 8, Real dependencies for properties of those dependencies | T9.1, T9.5 | real chain over `keystest`, real metadata store; crash/erase fault injected at the store |
+| rule 8, Real dependencies for properties of those dependencies | T9.1, T9.5 | real chain over `keystest`; T9.5 adds the real metadata store; crash/erase fault injected at the store |
 | rule 9, Code comment conventions | all | markers at fence, token and repair sites |
 | rule 10, A test must be able to fail | all | each test fails on a broken fence, token or erasure |
 | rule 11, A symbol is exported only if the RFC's interface uses it | all | frozen `Remove`/`RemoveAll`/`Repair`/`ErrMaterialInUse` only; helpers unexported |
@@ -73,7 +73,7 @@ internal/gc/gctest/           T9.2        Keys.Remove wiring over keystest
 ### T9.1 Provider.Remove
 **Subtask T9.1 estimate: 3.5 man-days.**
 - **Track:** C. **Depends on:** S2; RFC 8 offload plan epics 15, 19. **Covers:** R1–R3, R9.
-- **Deliverables:** lands first the metadata census/export view interface over the real metadata store (`NS‖ns‖drain`, `NS‖ns‖bk`, `NS‖ns‖backup`) and its verified in-memory implementation (tracked drain mark, folder censuses in K-bounded batches, retained-export lists) shared with T9.5; then `Provider.Remove` fence, pins, census/export checks over that view and erasure (RFC 5 §3.1/§5.3; D1); consumed by T9.2, T9.5 and E6/E10. **Acceptance criteria:** R1–R3, R9; view shape and contract fixed before Remove checks. **Tests:** view contract, real-store and tracked-read tests; RFC 5 §8.2 T13 row, retained-export and erase-fault cases, `-race`. **Rules:** §2.
+- **Deliverables:** lands first the metadata census/export view interface and its verified in-memory implementation (tracked drain mark, folder censuses in K-bounded batches, retained-export lists) shared with T9.5; then `Provider.Remove` fence, pins, census/export checks over that view and erasure (RFC 5 §3.1/§5.3; D1); consumed by T9.2, T9.5 and E6/E10. **Acceptance criteria:** R1–R3, R9; view shape and contract fixed before Remove checks. **Tests:** view contract over injected folder-census/retained-export state; RFC 5 §8.2 T13 row, retained-export and erase-fault cases, `-race`. **Rules:** §2.
 ### T9.2 Transform retirement and `Keys.Remove` wiring
 **Subtask T9.2 estimate: 1.5 man-days.**
 - **Track:** C. **Depends on:** T9.1; T4.1. **Covers:** R4.
@@ -89,7 +89,7 @@ internal/gc/gctest/           T9.2        Keys.Remove wiring over keystest
 ### T9.5 Provider.RemoveAll and the drain token
 **Subtask T9.5 estimate: 3 man-days.**
 - **Track:** C. **Depends on:** T9.1; S3. **Covers:** R7, R9–R11.
-- **Deliverables:** `Provider.RemoveAll` token check, tracked all-or-none removal and key-record delete over the metadata census/export view over the real metadata store (tracked `NS‖ns‖drain` mark, folder censuses in K-bounded batches, retained-export lists; RFC 5 §5.3; RFC 9 §7.6; D4); consumed by E5/E10. **Acceptance criteria:** R7, R9–R11; no-op without mark; census/export view reads tracked. **Tests:** RFC 9 §11.1 drain-token unit half, RFC 5 §8.2 §5.3 drain row, T13 `RemoveAll` retry, no-mark no-op, real metadata store and verified in-memory census/export view, `-race`. **Rules:** §2.
+- **Deliverables:** `Provider.RemoveAll` token check, tracked all-or-none removal and key-record delete, and the view's real-store half over S3's `NS‖ns‖drain` mark in the tracked-read transaction (folder censuses and retained-export lists injected, since no epic defines the `NS‖ns‖bk`/`NS‖ns‖backup` records; RFC 5 §5.3; RFC 9 §7.6; D4); consumed by E5/E10. **Acceptance criteria:** R7, R9–R11; no-op without mark; census/export view reads tracked. **Tests:** RFC 9 §11.1 drain-token unit half, RFC 5 §8.2 §5.3 drain row, T13 `RemoveAll` retry, no-mark no-op, real-store drain mark and tracked-read tests with injected folder-census/retained-export state, `-race`. **Rules:** §2.
 ## 7. Order of work
 ```mermaid
 flowchart TD
@@ -113,5 +113,5 @@ flowchart TD
 | 3 | T9.5 | 3 | PR 1, and S3 | drain key removal under the token |
 A suggestion only: one pull request per subtask works as well.
 ## 9. Open points
-- `RemoveAll` and census checks consume T9.1's metadata census/export view (tracked drain mark, folder censuses in K-bounded batches, retained-export lists); T9.1 lands its interface and verified in-memory implementation first; the metadata store's `NS‖ns‖bk`/`NS‖ns‖backup` records back it, with location wiring left open.
-- Retained-export checks read backup/location state with no RFC 26 plan; E9 tests injected state and leaves location wiring open; two-node fencing and cluster propagation stay deferred (plan §6.1).
+- `RemoveAll` and census checks consume T9.1's metadata census/export view (tracked drain mark, folder censuses in K-bounded batches, retained-export lists); T9.1 lands its interface and verified in-memory implementation first, and T9.5 adds the real-store half for S3's `NS‖ns‖drain` mark with folder-census and retained-export state injected (no epic defines the `NS‖ns‖bk`/`NS‖ns‖backup` records).
+- Retained-export checks leave backup/location wiring open (RFC 26 has no plan); two-node fencing and cluster propagation stay deferred (plan §6.1).

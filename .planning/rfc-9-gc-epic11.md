@@ -7,14 +7,14 @@
 ## 1. Goal
 Epic 11 runs the benchmarks, scale, soak and composed-node checks and closes the measurement items.
 **At the end of the epic:**
-- `gc-bench`/`gc-soak` is registered with its CI tag and plan select and RFC 9's suites paragraph amended (T11.1); §11.6 gating rows meet targets and `report` rows are recorded (T11.2–T11.4);
+- `gc-bench`/`gc-soak` is registered with its CI tag, tier and dedicated-host need and RFC 9's suites paragraph amended (T11.1); §11.6 gating rows meet targets and `report` rows are recorded (T11.2–T11.4);
 - §11.4's no-scan, born-dead, deletion-storm and I7 rows, #8611's composed-node halves and RFC 8 §15.2's drift row pass through the composed node and real carver (T11.3);
 - §12 items 1–3, 5, 6 and the unmeasured constants are measured or confirmed and recorded with the RFC index's benchmark fields; no known failure remains (T11.5).
 ### 1.1 In scope
 Suite/CI/docs registration; the §11.6 harness and rows; §11.4 remaining rows; composed-node halves of #8611 and RFC 8 §15.2's drift row; §12 measurements and unmeasured constants; results records and site updates.
 ### 1.2 Out of scope
 - §11.6 rows deferred by plan §6.1 (`resurrection`, partition scaling) and born-dead's "fully adopted" clause; snapshot legs deferred by plan §6.1 (RFC 26 file restores, re-home, snapshots): the soak's snapshot workload and the "Delete a snapshot" half of §11.4's deletion-storm row; §11.1/§11.3/§11.7 and §11.2's model belong to E2 and E3–E9; §11.4 rows E6/E7 own; #8611 core rows are E3/E5/E6's.
-- Harness/runner changes beyond the suite entry, tag and plan select (RFC 29 §4.9–§4.10); production fixes from a measured finding are follow-up work.
+- Harness/runner changes beyond the suite entry, tag, tier and dedicated-host need (RFC 29 §4.9–§4.10); production fixes from a measured finding are follow-up work.
 ### 1.3 Names used here
 - **S7**, node composition built: E10's end state; **E10**, node composition; **E11**, this epic: E2E green; **E2**, test foundations; **E3, E4**, block metadata; **E5**, GC service core; **E6**, compactor; **E7**, collection and audit; **E8**, remote/syncer/scheduler seams; **E9**, transforms retirement; **E3–E9**, the middle epics and their rows.
 ## 2. How the general rules apply
@@ -23,7 +23,7 @@ The rules are those of [RFC 9's plan §1.5](rfc-9-gc-plan.md#15-general-rules-fo
 | Rule | Subtasks | How |
 | --- | --- | --- |
 | rule 1, independent unit tests ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | all | composed node, real carver/metadata backend, RFC 9 §11.6 emulator; no test double |
-| rule 2, fuzz tests where relevant | T11.1 | no new decoder; checks every GC target is registered by its epic and splits the nightly `fuzz` cell as needed |
+| rule 2, fuzz tests where relevant | T11.1 | no new decoder; checks every GC target is registered by its epic (each registering subtask splits a full `fuzz` cell or `fuzz-weekly` owner shard) |
 | rule 3, observability follows RFC 25 | T11.2–T11.5 | reads existing `gc_`/scheduler series and conditions; adds none |
 | rule 4, profiling ([`CLAUDE.md`, "Verifying a change"](../CLAUDE.md#verifying-a-change)) | all | tests/benchmarks under `internal/prof`; hot-path allocation/cost assertions |
 | rule 5, public interface and internals | all | assertions at composed node, carver and recorded reports |
@@ -40,7 +40,7 @@ Every obligation RFC 9 §11–§12 and the named sources place on these runs and
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R1 | `gc-bench` suite with `soak` option registered in `test/suites.yaml` (group/tag/tier); build tag in `lint-go` `go vet -tags=`; suite in `.github/workflows/tests.yml` plan select; nightly `fuzz` cell split as capacity needs and a check that every GC fuzz target is registered in the `fuzz` suite and `test/fuzz-weekly/tests.txt`; RFC 9 §11 suites paragraph amended with `dt docs --check` | MUST | RFC 29 §4.1, §4.8, §4.9 | T11.1 |
+| R1 | `gc-bench` suite with `soak` option registered in `test/suites.yaml` (group/tag/tier, `needs: [linux, host:dedicated]` so the dedicated host's nightly `dt run --tier nightly --place dedicated` runs it and the hosted plan select does not); build tag in `lint-go` `go vet -tags=`; a check that every GC fuzz target is registered in the `fuzz` suite and `test/fuzz-weekly/tests.txt`; RFC 9 §11 suites paragraph amended with `dt docs --check` | MUST | RFC 29 §4.1, §4.3, §4.9 | T11.1 |
 | R2 | No known failure remains and no `known.yaml` entry added | MUST NOT | rule 6; RFC 29 §4.7 | T11.1, T11.5 |
 | R3 | Rows run on the reference box against the remote emulator and reference metadata backend; `report` rows gate nothing and every other row fails the run | MUST | RFC 9 §11.6; RFC index "Recording results" | T11.2, T11.3, T11.4 |
 | R4 | Results record absolute numbers with commit, box, OS/filesystem/mount options and concurrency; one reference box carries the series; >10% regression needs a recorded decision; proposed target replaced once by measured value + headroom, miss is a design finding | MUST | RFC index "Recording results" | T11.2, T11.3, T11.4, T11.5 |
@@ -59,12 +59,12 @@ Every obligation RFC 9 §11–§12 and the named sources place on these runs and
 | R13 | RFC 24 §9 R13's reference-box `GETATTR` p99 stays within twice idle: offload compressible data with 128 workers on four cores while a client sends `GETATTR` | test row | RFC 24 §6.2, §9 R13 | T11.3 |
 R2 is enforced by the suite registry; R3's report-row gate by the benchmark reader; a row not run fails.
 ## 4. Decisions this epic takes
-- **D1, one `gc-bench` suite with a `soak` option**: `gc-bench` in `perf` group, tier `nightly`; `soak` at tier `manual`. Prior art: `integration` options, in repo. `decision:` at the `test/suites.yaml` entry.
+- **D1, one `gc-bench` suite with a `soak` option**: `gc-bench` in `perf` group, tier `nightly`, `needs: [linux, host:dedicated]` so the reference box's nightly run executes it and the hosted plan select does not; `soak` at tier `manual`. Prior art: `integration` options, in repo. `decision:` at the `test/suites.yaml` entry.
 - **D2, results in `docs/internals/gc-bench-results.md`** with RFC index recording fields on the named reference box. Prior art: `docs/internals/journal-bench-results.md`, `vfs-bench-results.md`, in repo. `decision:` at the results doc.
 - **D3, measured findings follow RFC index settling** (RFC index "Recording results"): targets replaced once by measured value + headroom; setting defaults from RFC 13's settling measurement; site `decision:` notes updated. Prior art: the RFC index rule, in repo. `decision:` at each settled site.
 ## 5. Target tree
 ```text
-test/suites.yaml / .github/workflows/tests.yml  T11.1  gc-bench, soak option, tag/tier; lint-go tag; plan select
+test/suites.yaml                        T11.1  gc-bench, soak option, tag/tier, host:dedicated need; lint-go tag
 docs/internals/rfcs/rfc-9-gc.md          T11.1, T11.5  suites paragraph; measured-value references
 internal/gc/                             T11.2-T11.5  benchmark, scale, composed-row and soak tests
 docs/internals/gc-bench-results.md       T11.5  recorded reference-box results and settling records
@@ -72,7 +72,7 @@ docs/internals/gc-bench-results.md       T11.5  recorded reference-box results a
 ## 6. Subtasks
 ### T11.1 `gc-bench`/`gc-soak` suite registration
 **Subtask T11.1 estimate: 1.5 man-days.**
-- **Track:** the team. **Depends on:** S7. **Covers:** R1, R2. **Deliverables:** suite/option, tag, workflow plan select, RFC 9 suites paragraph (D1), split of the nightly `fuzz` cell as capacity needs, and a check that every GC fuzz target (registered by its epic) is in `test/suites.yaml` and `test/fuzz-weekly/tests.txt`; consumed by T11.2–T11.5. **Acceptance criteria:** RFC 29 §4.1/§4.9 fields present; `dt docs --check` passes; no `known.yaml`; every GC target listed in both files; cell fits its limit. **Tests:** registry/plan asserts suite, option, tag and fuzz targets; planted missing target fails; paragraph-vs-registry catches omission. **Rules:** rules 2, 6, 7, 9, 10, 12.
+- **Track:** the team. **Depends on:** S7. **Covers:** R1, R2. **Deliverables:** suite/option, tag, tier and `host:dedicated` need, RFC 9 suites paragraph (D1), and a check that every GC fuzz target (registered by its epic) is in `test/suites.yaml` and `test/fuzz-weekly/tests.txt`; consumed by T11.2–T11.5. **Acceptance criteria:** RFC 29 §4.1/§4.9 fields present; `dt docs --check` passes; no `known.yaml`; every GC target listed in both files. **Tests:** registry/plan asserts suite, option, tag, tier and dedicated place; the dedicated-host plan includes it and the hosted select does not; planted missing target fails; paragraph-vs-registry catches omission. **Rules:** rules 2, 6, 7, 9, 10, 12.
 ### T11.2 §11.6 core benchmark rows
 **Subtask T11.2 estimate: 3.5 man-days.**
 - **Track:** the team. **Depends on:** T11.1. **Covers:** R3–R6. **Deliverables:** harness and §11.6 core/report rows with RFC index fields; consumed by T11.3, T11.5. **Acceptance criteria:** rows run on reference box/emulator/backend; gating rows fail below target, report row does not; every field recorded. **Tests:** planted missed target fails, report row passes; `internal/prof`; missing row fails. **Rules:** rules 1, 3, 4, 5, 8, 9, 10, 12.

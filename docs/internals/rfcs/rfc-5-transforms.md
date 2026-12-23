@@ -784,14 +784,16 @@ type Provider interface {
 	// crash left undone, then returns nil. It lands with its first caller (§5.3).
 	Remove(ctx context.Context, id MaterialID) error
 	// RemoveAll destroys every key of namespace ns and deletes its key records,
-	// or none, under RFC 9 §7.6 step 2's drain check: it writes a fresh token in
-	// NS‖ns‖drain, reads every namespace's folder censuses and every retained
-	// export's material list in batches, then in one transaction reads the mark
-	// with tracking, proceeds only while it still holds that token, marks every
-	// key record destroyed and rewrites the mark, and erases every copy. A
-	// listing naming its material or a moved token returns ErrMaterialInUse and
-	// removes none. A retry on keys already marked destroyed finishes any
-	// erasure a crash left undone, then deletes the key records and returns nil.
+	// or none, under RFC 9 §7.6 step 2's drain check: it reads NS‖ns‖drain with a
+	// tracked Get and does nothing when no mark exists; with a mark it writes a
+	// fresh token in NS‖ns‖drain, reads every namespace's folder censuses and every
+	// retained export's material list in batches, then in one transaction reads
+	// the mark with tracking, proceeds only while it still holds that token,
+	// marks every key record destroyed and rewrites the mark, and erases every
+	// copy. A listing naming its material or a moved token returns
+	// ErrMaterialInUse and removes none. A retry on keys already marked destroyed
+	// finishes any erasure a crash left undone, then deletes the key records and
+	// returns nil.
 	RemoveAll(ctx context.Context, ns entity.NamespaceID) error
 }
 

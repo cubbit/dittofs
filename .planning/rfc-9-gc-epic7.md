@@ -13,6 +13,7 @@ Collector source, listing merge-join, proven-namespace checks, listing retiremen
 ### 1.2 Out of scope
 Metadata audit/collection transactions (`Audit`, `Recount`, `Names`, `RetireUnrecorded`, corrections, lowering, cursors, Lost-drop paths, `SetHold`, `AbandonSuperseded`), GC lifecycle/scheduler/claim/deleter (`E5`), node wiring/settings/alerts, §11.6 benchmarks/soak.
 ### 1.3 Names used here
+- **E4**, block metadata: audit transactions, Lost-drop recorder.
 - **E5**, GC lifecycle; **E6**, compactor sibling; **E10**, node wiring.
 - **S4**, block metadata built; **S5**, component seams built; **S6**, GC service built.
 - **D2**, plan §4.2 decision: metrics sink and metadata recorder.
@@ -22,7 +23,7 @@ Rules are those of [the GC plan's §1.5](rfc-9-gc-plan.md#15-general-rules-for-e
 | Rule | Subtasks | How |
 | --- | --- | --- |
 | rule 1, **Independent unit tests** ([Writing tests](../CLAUDE.md#writing-tests)) | all | `gctest` composition and real metadata/remote/fault dependencies per RFC 9 §2.6 |
-| rule 2, **Fuzz tests where relevant** | T7.2 | RFC 9 §11.7 listing merge-join target; seeds `unit`, target nightly `fuzz`, registered in `test/suites.yaml` and `test/fuzz-weekly/tests.txt` |
+| rule 2, **Fuzz tests where relevant** | T7.2 | RFC 9 §11.7 listing merge-join target; seeds `unit`, target registered in `test/suites.yaml`'s nightly `fuzz` suite and `test/fuzz-weekly/tests.txt` with owner; T7.2 splits the `fuzz` cell or `fuzz-weekly` owner shard when adding it overflows the limit |
 | rule 3, **Observability follows RFC 25** | T7.4, T7.5 | `Deps.Metrics` sink (D2) and RFC 9 §10 collection/audit series, spans, conditions |
 | rule 4, **Profiling** | T7.2, T7.4, T7.6 | `internal/prof` leak checks; cost assertions on merge-join and page reads |
 | rule 5, **Public interface and internals** | all | consumer-layer tests under `-race` ([Verifying a change](../CLAUDE.md#verifying-a-change)) |
@@ -74,7 +75,7 @@ internal/gc/metrics.go    T7.1, T7.4, T7.5  collection/audit series and spans
 - **Acceptance criteria:** R1, R2, R8, R9. **Tests:** `gctest` clock/scheduler: superseded vs live-writer intent, §11.4 "intents collect crashes", metric labels/zero. **Rules:** §2.
 ### T7.2 Listing merge-join backstop
 **Subtask T7.2 estimate: 3 man-days.**
-- **Track:** B. **Depends on:** T7.1. **Covers:** R1, R3, R4, R7, R9, R15. **Deliverables:** `collector.go` merge-join per RFC 9 §5.2 (zero `Cursor`, restart, candidates to T7.3) and §11.7 fuzz target registered in both fuzz files.
+- **Track:** B. **Depends on:** T7.1. **Covers:** R1, R3, R4, R7, R9, R15. **Deliverables:** `collector.go` merge-join per RFC 9 §5.2 (zero `Cursor`, restart, candidates to T7.3) and §11.7 fuzz target registered in both fuzz files (splitting its fuzz cell or weekly shard if full).
 - **Acceptance criteria:** R1, R3, R4, R7, R9, R15. **Tests:** §11.7 fuzz target; `gctest` lagged listing, mid-pass restart, read/allocation bound (no double). **Rules:** §2.
 ### T7.3 Proven namespace and listing retirement
 **Subtask T7.3 estimate: 3 man-days.**
@@ -115,7 +116,7 @@ Checkpoint after T7.3: collection usable end to end; audit branch T7.4–T7.5 ru
 | 3 | T7.6 | 2 | PR 1, PR 2 | crash hooks, model invariants and remaining rows |
 A suggestion only: one pull request per subtask works as well.
 ## 9. Open points
-- RFC 9 §6.4: the trip tally lives in E5 T5.1 and resets at process start; T5.6 feeds `MarkResult.Refused`, T7.5 adds audit lows and clears only after a full period begun after hold and process start.
+- RFC 9 §6.4: the trip tally lives in E5 T5.1 and resets at process start and each new audit period; T5.6 feeds `MarkResult.Refused`, T5.1 calls `SetHold(true)` on crossing, and T7.5 adds audit lows, resets per period and clears `SetHold(false)` only after a full period begun after hold and process start.
 - `gc_lost_refs` can clear on restart because D4 re-derives it from audit/drop notices; RFC 9 §10 clears it only when the last Lost ref is dropped. A persisted Lost-ref record row (or §10 amendment) is a follow-up.
 - Listing backstop order: run the listing and `Names` scans as two passes, or keep a capped candidate set for a listed name; choose by the merge-join allocation bound (T7.2) and record a `decision:` marker.
 - RFC 9 §12 items 2–3 and §6.1 settle audit/forward periods and `gc.hold_threshold` defaults; values stay proposed with markers.
