@@ -45,6 +45,7 @@ type Engine struct {
 	// fetches is engine_fetches_total{shape="chunks"} and fetchBytes
 	// engine_fetch_bytes_total: the encoded bytes of the chunks fetched.
 	fetches, fetchBytes atomic.Int64
+	reresolves          atomic.Int64 // engine_reresolves_total
 
 	// mu is the lifecycle mutex: Bind takes it only to read and swap the
 	// share table and the fields below, never across I/O, and no content call
@@ -590,6 +591,7 @@ func (e *Engine) counters(s *Stats, table bindings) {
 		s.Fetches = map[string]int64{fetchShapeChunks: n}
 		s.FetchBytes = e.fetchBytes.Load()
 	}
+	s.Reresolves = e.reresolves.Load()
 	s.FileStateLockWaits = Series{Count: e.files.waits.count.Load(), Total: time.Duration(e.files.waits.total.Load())}
 	s.RemovalRuns = map[string]int64{}
 	seen := map[*groupCommit]bool{}

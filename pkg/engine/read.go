@@ -69,8 +69,9 @@ func (e *Engine) Read(ctx context.Context, s entity.ShareID, f entity.FileID, of
 	return n, err
 }
 
-// reader is one read in progress: its file, and whether any part of it read
-// as zeros or was fetched.
+// reader is one read in progress: its file, whether any part of it read as
+// zeros or was fetched, and the pass's journal answer, asOf and the pending
+// operations at or below it, which a re-resolution resolves under again.
 type reader struct {
 	e       *Engine
 	b       *binding
@@ -78,6 +79,8 @@ type reader struct {
 	f       entity.FileID
 	zeros   bool
 	fetched bool
+	ops     []pendingOp
+	asOf    entity.JournalVersion
 }
 
 // window reads dst at off, passes until one needs no asking again. Each
@@ -119,45 +122,69 @@ func (r *reader) pass(ctx context.Context, off int64, dst []byte) (n int, again 
 	if len(missing) == 0 {
 		return len(dst), false, nil
 	}
-	ops := r.e.files.opsAt(r.f, asOf)
-	at := entity.JournalVersion(asOf.Bytes())
+	r.ops, r.asOf = r.e.files.opsAt(r.f, asOf), entity.JournalVersion(asOf.Bytes())
 	n = len(dst) // where the read stops before any fetch, and err why
 	var carved []part
 resolving:
 	for _, m := range missing {
-		parts, rerr := r.e.resolve(ctx, r.s, r.f, m, ops, at)
+		parts, rerr := r.e.resolve(ctx, r.s, r.f, m, r.ops, r.asOf)
 		if rerr != nil {
 			n, err = int(m.Off-off), rerr
 			break
 		}
 		for _, p := range parts {
-			start, end := int(p.off-off), int(p.end-off)
-			switch p.res {
-			case resZeros:
-				clear(dst[start:end])
-				r.zeros = true
-			case resEOF:
-				n = start
-				break resolving
-			case resLost:
-				r.e.reportLoss(r.f, p.off, p.end-p.off, "lost")
-				n, err = start, fmt.Errorf("engine: file %v [%d, %d) lost: %w", r.f, p.off, p.end, vfserr.ErrLost)
-				break resolving
-			case resCarved:
-				if cerr := r.carvedErr(p); cerr != nil {
-					n, err = start, cerr
-					break resolving
-				}
-				carved = append(carved, p)
-			case resReask:
+			stop, again, perr := r.take(p, off, dst, &carved)
+			if again {
 				return 0, true, nil
+			}
+			if stop {
+				n, err = int(p.off-off), perr
+				break resolving
 			}
 		}
 	}
-	if len(carved) > 0 {
-		if fn, ferr := r.fetch(ctx, carved, off, dst); ferr != nil {
-			return fn, false, ferr // every carved part starts before n
+	return r.fetchBelow(ctx, carved, nil, n, err, off, dst)
+}
+
+// take answers part p of a read of dst at off by its res: a hole's zeros are
+// written, and a carved part is checked and kept in carved to be fetched.
+// stop: the read ends at p's start, with err; again: the window is to be
+// asked again.
+func (r *reader) take(p part, off int64, dst []byte, carved *[]part) (stop, again bool, err error) {
+	switch p.res {
+	case resZeros:
+		clear(dst[p.off-off : p.end-off])
+		r.zeros = true
+	case resEOF:
+		return true, false, nil
+	case resLost:
+		r.e.reportLoss(r.f, p.off, p.end-p.off, "lost")
+		return true, false, fmt.Errorf("engine: file %v [%d, %d) lost: %w", r.f, p.off, p.end, vfserr.ErrLost)
+	case resCarved:
+		if err := r.carvedErr(p); err != nil {
+			return true, false, err
 		}
+		*carved = append(*carved, p)
+	case resReask:
+		return false, true, nil
+	}
+	return false, false, nil
+}
+
+// fetchBelow fetches carved, whose parts all end at or before n, the read's
+// stop before any fetch, and answers where the read stops and why: n and err
+// once every part is read, else where the fetch stopped and why; again, the
+// window is to be asked again. missed is the locations that already missed.
+func (r *reader) fetchBelow(ctx context.Context, carved []part, missed []entity.Location, n int, err error, off int64, dst []byte) (int, bool, error) {
+	if len(carved) == 0 {
+		return n, false, err
+	}
+	fn, again, ferr := r.fetch(ctx, carved, missed, off, dst)
+	if again {
+		return 0, true, nil
+	}
+	if fn < n {
+		return fn, false, ferr
 	}
 	return n, false, err
 }
@@ -199,9 +226,9 @@ const (
 	resEOF                   // past the end of file
 )
 
-// part is one run of a missing extent and its answer; a carved part's span,
-// its Ref clipped to the part, so its bytes come from the right offset of the
-// chunk.
+// part is one run of a missing extent, its answer and the span it was
+// answered from: a carved part's with its Ref clipped to the part, so its
+// bytes come from the right offset of the chunk; none past the end of file.
 type part struct {
 	off, end int64
 	res      res
@@ -244,7 +271,9 @@ func (e *Engine) resolve(ctx context.Context, s entity.ShareID, f entity.FileID,
 			break // no run covers at: nothing is there to read
 		}
 		sp := sg.sp
-		if !sg.hole && sp.Class == 0 {
+		if sg.hole {
+			sp = entity.Span{Class: entity.Hole} // a pending removal's hole carries no span
+		} else if sp.Class == 0 {
 			// A pending write's run: uncarved, under the newest overwrite
 			// version the store holds over it.
 			//
@@ -262,9 +291,8 @@ func (e *Engine) resolve(ctx context.Context, s entity.ShareID, f entity.FileID,
 				}
 			}
 		}
-		p := part{off: lo, end: hi, res: resolution(sg.hole, sp, asOf)}
+		p := part{off: lo, end: hi, res: resolution(sp, asOf), sp: sp}
 		if p.res == resCarved {
-			p.sp = sp
 			p.sp.Ref = sp.Ref.Clip(entity.Extent{Offset: lo, Length: hi - lo})
 		}
 		parts = append(parts, p)
@@ -286,9 +314,9 @@ func (e *Engine) resolve(ctx context.Context, s entity.ShareID, f entity.FileID,
 // over a stub covering lookup, not by fuzz or a model. Add a fuzz target
 // against a reference model, asserting zeros only for a hole or a zero ref,
 // when a table check misses a bug a random input would have found.
-func resolution(hole bool, sp entity.Span, asOf entity.JournalVersion) res {
+func resolution(sp entity.Span, asOf entity.JournalVersion) res {
 	switch {
-	case hole, sp.Class == entity.Carved && sp.Ref.IsZeroRef():
+	case sp.Class == entity.Hole, sp.Class == entity.Carved && sp.Ref.IsZeroRef():
 		return resZeros
 	case sp.Class == entity.Carved:
 		return resCarved
