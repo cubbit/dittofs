@@ -487,8 +487,11 @@ func (c *Descriptors) refAfterOpen(e *descEntry, op *openCall) (Ref, error) {
 // count against a reference another acquire may have taken meanwhile, and runs
 // the last-reference tail.
 func (c *Descriptors) dropRef(e *descEntry) {
-	remaining := e.refs.Add(-1)
+	// The cache's count falls first: the release that brings e.refs to zero
+	// then finds every other release of e already counted out, so the tail it
+	// runs sees the zero total a waiting Shutdown is signalled on.
 	c.totalRefs.Add(-1)
+	remaining := e.refs.Add(-1)
 	if remaining > 0 {
 		return
 	}
