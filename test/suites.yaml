@@ -1263,10 +1263,10 @@ suites:
         # problem. The random start and --stop match the samba control, and the
         # timeout covers a block plus stability replays.
         # decision: the matrix value is the base version, and generator 6
-        # draws NFS 4.0/4.1 from the plan on a v3 base (generator 9 also draws
-        # 4.2); generator 6 refuses a 4.x base, so the matrix stays ["3"] while
-        # both NFS cells run --gen 6. Generator 9 is the next step once a
-        # timing run fits the nightly budget.
+        # draws NFS 4.0/4.1 from the plan on a v3 base (generator 10 includes
+        # v4.2 and the widened domains); generator 6 refuses a 4.x base, so the
+        # matrix stays ["3"] while both NFS cells run --gen 6. Generator 10 is
+        # the next step once a timing run fits the nightly budget.
         # Every fixture up enables all supported versions and waits for v4
         # grace (~10 s normally, up to ~60 s if v4 does not come up) even on
         # a v3 block.
@@ -1301,8 +1301,8 @@ suites:
         # its own rpcbind and statd beside the DittoFS share, which registers on
         # the host's rpcbind.
         # decision: generator 6 draws the version per epoch on a v3 base
-        # (DESIGN §5.1); the matrix stays ["3"]. Generator 9, including v4.2
-        # and its operations, is the next step after a timing run fits.
+        # (DESIGN §5.1); the matrix stays ["3"]. Generator 10, including v4.2
+        # and the widened domains, is the next step after a timing run fits.
         # decision: the reference knfsd mounts its nfsd filesystem again inside
         # the client's network namespace, so it exports and listens there
         # rather than on the host's stack.

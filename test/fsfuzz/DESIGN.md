@@ -297,8 +297,8 @@ Rules:
 The DittoFS side is built from the checkout under test, as the user, by `dt` into `{bin}`
 ([RFC 29 §3](../../docs/internals/rfcs/rfc-29-test-harness.md#Getting%20%60dt%60): root never runs `go build`).
 While the node serves no SMB, the SMB side is reported not run; the nightly NFS DittoFS
-cell runs on generator 6, whose v4 epochs draw NFS 4.0/4.1 on a v3 base, and generator 9
-also draws v4.2; a DittoFS v4 mount failure is graded not run.
+cell runs on generator 6, whose v4 epochs draw NFS 4.0/4.1 on a v3 base, and generator 10
+also draws v4.2 and the widened domains; a DittoFS v4 mount failure is graded not run.
 
 So that the fixture and the comparer can be tested before that, `--dut ref` runs the
 reference server against a second, independent reference server: the same image, its own
@@ -384,8 +384,9 @@ reference and RFC 22 both refuse it. Not drawable:
   every `EACCES` coming from the server.
 - `sec`, `cifsacl`, `serverino`, `nosharesock`, `soft`: fixed by the fixture, the profile, or
   the inode and hung-server rules (§9.4, §9.5). NFS `sec` waits for Kerberos (v1.1). NFS
-  `vers` is drawn from generator 6 with 3 as the default and 4.0/4.1 as deviations, and from
-  generator 9 also 4.2; the matrix value is the base version, and a generator 6+ run requires
+  `vers` is drawn from generator 6 with 3 as the default and 4.0/4.1 as deviations, from
+  generator 9 also 4.2, and generator 10 widens the NFS domains; the matrix value is the
+  base version, and a generator 6+ run requires
   `--vers 3` (an older generator still runs on `--vers 4.x`).
 - NFS `proto=udp`: DittoFS serves NFS and MOUNT over TCP only (RFC 21 §2.2), the reference
   runs with `--no-udp`, and many kernel clients disable NFS-over-UDP, so every UDP epoch
