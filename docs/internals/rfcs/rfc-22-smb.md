@@ -684,6 +684,11 @@ one gateway node's memory; a client that loses the node signs in again.
     never admits a guest, whatever its guest flag;
   - on `IPC$` either reaches only §5.2's services.
 
+  Either's setup, and one refused for an empty user name sent with a response,
+  makes no `SignIn` call; the adapter reports it through `Keyless`, and
+  [RFC 18 §3.6](rfc-18-identity.md#3.6%20Anonymous%20and%20guest%20sessions)
+  says what is recorded.
+
   A session setup whose credential fails is never made anonymous or guest; it
   fails. These rules gate `TREE_CONNECT`.
 - **Re-authentication in place.** A `SESSION_SETUP` naming an existing
