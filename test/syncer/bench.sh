@@ -7,13 +7,10 @@
 #   sched  B2 in ./pkg/syncer/pool/internal/sched/, at go test's default -benchtime, since one
 #          of its iterations is one dispatch and at 1x its figure would be one cold dispatch
 #
-# SYNCER_BENCH_COUNT sets the counts, 10 by default. SYNCER_BENCH_TIMEOUT is go test's
-# -timeout, 110m by default. The test binary's own alarm stops before its benchmarks run, so
-# go test itself kills a hung one a minute past it, printing its goroutines: a minute past it
-# stays under the cell's test limit, so a hang shows where it stuck before dt kills it.
-# SYNCER_BENCH_SKIP, unset by default, is passed as go test -skip, so a check can drop one
-# sub-benchmark through dt run: the guard still expects every name, and fails. OUTDIR is never
-# emptied; each run truncates its TEST.txt.
+# SYNCER_BENCH_COUNT sets the counts, 10 by default. The cell's test limit bounds the run:
+# go test's -timeout does not reach benchmarks. SYNCER_BENCH_SKIP, unset by default, is passed
+# as go test -skip, so a check can drop one sub-benchmark through dt run: the guard still
+# expects every name, and fails. OUTDIR is never emptied; each run truncates its TEST.txt.
 set -u
 
 test=$1
@@ -55,7 +52,7 @@ esac
 test -z "${SYNCER_BENCH_SKIP:-}" || set -- "$@" -skip="$SYNCER_BENCH_SKIP"
 
 mkdir -p "$out" || exit 2
-go test -count="$n" -run='^$' -timeout="${SYNCER_BENCH_TIMEOUT:-110m}" "$@" "$pkg" > "$out/$test.txt"
+go test -count="$n" -run='^$' "$@" "$pkg" > "$out/$test.txt"
 status=$?
 cat "$out/$test.txt"
 

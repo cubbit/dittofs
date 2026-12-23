@@ -509,9 +509,9 @@ suites:
   # The syncer's benchmarks (RFC 3 §7.4) on the real clock, by hand; test/syncer/bench.sh says
   # what each test runs and what its guard checks. No -race: it changes the latency measured.
   # decision: manual, and it gates nothing: no figure is compared with a baseline (RFC 3 §7.4,
-  # §8.4). A test fails only when go test does or a sub-benchmark is short of its result lines;
-  # B3's own checks fail inside B3 and leave its line missing, and at ten counts B3 has ten
-  # chances to fail them.
+  # §8.4). A test fails only when go test does or the result lines are not the expected names,
+  # one per count; B3's own checks fail inside B3 and leave its line missing, and at ten counts
+  # B3 has ten chances to fail them.
   # decision: format exit, not go-json: go test -json sends no pass event for a passing
   # benchmark, which a go-json cell grades as failed.
   syncer-bench:
@@ -537,7 +537,7 @@ suites:
   syncer-bench-smoke:
     cmd: test/syncer/bench.sh {test} {out}
     tests: [pool, sched]
-    env: { SYNCER_BENCH_COUNT: "1", SYNCER_BENCH_TIMEOUT: 10m }
+    env: { SYNCER_BENCH_COUNT: "1" }
     format: exit
     tier: pr
     blocking: { pr: false }
