@@ -132,12 +132,18 @@ func overwritesOver(r kv.Reader, share entity.ShareID, file entity.FileID, e ent
 // The removals not yet done mask what they will drop: a ref, hole or
 // overwrite record in a removal's extent older than it reads as absent, and
 // the offset resolves by what else is there.
+//
+// Each carved span but a zero ref's carries its chunk's Location, read in the
+// same transaction, so a reader comparing two answers sees a relocation
+// rather than a chunk moved between two reads.
 func (c Content) Covering(ctx context.Context, share entity.ShareID, file entity.FileID, off, n int64) iter.Seq2[entity.Span, error] {
 	return func(yield func(entity.Span, error) bool) {
 		var spans []entity.Span
 		err := c.s.kv.View(ctx, func(r kv.Reader) (err error) {
-			spans, err = covering(r, share, file, entity.Extent{Offset: off, Length: n})
-			return err
+			if spans, err = covering(r, share, file, entity.Extent{Offset: off, Length: n}); err != nil {
+				return err
+			}
+			return locate(r, share, spans)
 		})
 		if err != nil {
 			yield(entity.Span{}, err)
@@ -150,6 +156,121 @@ func (c Content) Covering(ctx context.Context, share entity.ShareID, file entity
 		}
 	}
 }
+
+// chunkIn and blockIn name one chunk or block record in a namespace.
+type chunkIn struct {
+	ns entity.NamespaceID
+	h  entity.ChunkHash
+}
+
+type blockIn struct {
+	ns   entity.NamespaceID
+	name entity.BlockName
+}
+
+// locate sets the Loc of each carved span but a zero ref's from the chunk
+// record its ref names, in the namespace the ref's generation names, and
+// from that record's block. It reads the share's namespaces, then every
+// chunk record the spans name in one batch, then their blocks' records in
+// another, each record once however many spans name it. A span whose chunk
+// record is gone, names a deleted block or names a block with no record
+// keeps a zero Loc. Over spans that name no chunk, as every span of a file
+// never offloaded, it reads and allocates nothing.
+//
+// ponytail: each block record is read whole, every carried entry with it,
+// although only its state and size are decoded. Keep the block's
+// size on the chunk record if lookups over many-chunk blocks show in a
+// profile.
+func locate(r kv.Reader, share entity.ShareID, spans []entity.Span) error {
+	if !slices.ContainsFunc(spans, namesChunk) {
+		return nil
+	}
+	nss, err := shareNamespacesOf(r, share)
+	if err != nil {
+		return err
+	}
+	at := make([]chunkIn, len(spans)) // zero for a span with no chunk
+	recs := map[chunkIn]*chunkRecord{}
+	var chunks []chunkIn // recs' keys, in read order
+	for i, s := range spans {
+		if !namesChunk(s) {
+			continue
+		}
+		ns, err := nss.namespace(s.Ref.NSGen)
+		if err != nil {
+			return err
+		}
+		at[i] = chunkIn{ns, s.Ref.Chunk}
+		if _, ok := recs[at[i]]; !ok {
+			recs[at[i]] = nil
+			chunks = append(chunks, at[i])
+		}
+	}
+	keys := make([][]byte, len(chunks))
+	for j, c := range chunks {
+		keys[j] = chunkKey(c.ns, c.h)
+	}
+	vals, err := r.GetMany(keys)
+	if err != nil {
+		return err
+	}
+	var blocks []blockIn // the blocks the records name, in read order
+	seen := map[blockIn]bool{}
+	for j, v := range vals {
+		if v == nil {
+			continue // pruned with its block
+		}
+		rec, err := decodeChunk(chunks[j].h, v)
+		if err != nil {
+			return err
+		}
+		recs[chunks[j]] = &rec
+		b := blockIn{chunks[j].ns, rec.Block}
+		if !seen[b] {
+			seen[b] = true
+			blocks = append(blocks, b)
+		}
+	}
+	if len(blocks) == 0 {
+		return nil
+	}
+	keys = make([][]byte, len(blocks))
+	for k, b := range blocks {
+		keys[k] = blockKey(b.ns, b.name)
+	}
+	if vals, err = r.GetMany(keys); err != nil {
+		return err
+	}
+	// The size of each block that names a location: live or retired, with a
+	// record. A decoded size is kept whatever its value, so a corrupt one
+	// reaches the reader's checks rather than reading as Lost.
+	sizes := map[blockIn]int64{}
+	for k, v := range vals {
+		if v == nil {
+			continue
+		}
+		blk, _, _, err := decodeBlockHead(blocks[k].name, v)
+		if err != nil {
+			return err
+		}
+		if blk.State != entity.BlockDeleted {
+			sizes[blocks[k]] = blk.Size
+		}
+	}
+	for i, c := range at {
+		rec := recs[c]
+		if rec == nil {
+			continue
+		}
+		if size, ok := sizes[blockIn{c.ns, rec.Block}]; ok {
+			spans[i].Loc = entity.Location{Block: rec.Block, Position: rec.Position, Length: rec.Length, BlockSize: size}
+		}
+	}
+	return nil
+}
+
+// namesChunk reports a span whose ref names a stored chunk.
+func namesChunk(s entity.Span) bool { return s.Class == entity.Carved && !s.Ref.IsZeroRef() }
 
 func covering(r kv.Reader, share entity.ShareID, file entity.FileID, want entity.Extent) ([]entity.Span, error) {
 	f, err := fileIn(r, share, file)

@@ -311,15 +311,10 @@ func encodeBlock(b entity.Block) []byte {
 }
 
 func decodeBlock(name entity.BlockName, v []byte) (entity.Block, error) {
-	r, ver, err := codec.NewReader(v, v1, blockV2)
+	b, r, ver, err := decodeBlockHead(name, v)
 	if err != nil {
 		return entity.Block{}, err
 	}
-	b := entity.Block{Name: name, State: entity.BlockState(r.Uint8()), NotBefore: readTime(r)}
-	b.MarkedAt = readTime(r)
-	b.Live, b.Dead = int64(r.Uint64()), int64(r.Uint64())
-	b.DeadAt = readTime(r)
-	b.Size = int64(r.Uint64())
 	b.Generation = r.Uint8()
 	if n := r.Len(); n > 0 {
 		b.Carried = make([]entity.Carried, n)
@@ -360,6 +355,24 @@ func readEncodings(r *codec.Reader) []entity.Encoding {
 		}
 	}
 	return es
+}
+
+// decodeBlockHead decodes a block record up to its Size, which comes before
+// its carried list and its encodings, and returns the reader positioned after
+// it with the record's version: a reader that needs only the state and size
+// pays nothing for the block's chunks. It checks nothing past Size; a record
+// malformed there is refused by decodeBlock.
+func decodeBlockHead(name entity.BlockName, v []byte) (entity.Block, *codec.Reader, byte, error) {
+	r, ver, err := codec.NewReader(v, v1, blockV2)
+	if err != nil {
+		return entity.Block{}, nil, 0, err
+	}
+	b := entity.Block{Name: name, State: entity.BlockState(r.Uint8()), NotBefore: readTime(r)}
+	b.MarkedAt = readTime(r)
+	b.Live, b.Dead = int64(r.Uint64()), int64(r.Uint64())
+	b.DeadAt = readTime(r)
+	b.Size = int64(r.Uint64())
+	return b, r, ver, r.Err()
 }
 
 // IntentDomain is what a put intent's epoch is the epoch of.

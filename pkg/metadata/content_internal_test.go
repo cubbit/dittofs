@@ -61,7 +61,12 @@ func newContentFixWith(t testing.TB, opts badgerkv.Options, wrap func(kv.KV) kv.
 			t.Error(err)
 		}
 	})
-	var store kv.KV = db
+	return newContentFixOver(t, db, clk, wrap)
+}
+
+// newContentFixOver is newContentFix over db, whose clock is clk's.
+func newContentFixOver(t testing.TB, db kv.KV, clk *clock, wrap func(kv.KV) kv.KV) *cfix {
+	store := db
 	if wrap != nil {
 		store = wrap(db)
 	}
