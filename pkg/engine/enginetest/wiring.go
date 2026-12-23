@@ -81,11 +81,8 @@ func (f *Fixture) composeOffload(ctx context.Context) {
 		}
 		f.giveKeys(ctx, keystest.NewMemory())
 	}
-	o, err := content.NewOffload(ctx, content.Params{
-		Store:   f.FS.Store,
-		Logger:  f.logger,
-		Configs: []content.StoreConfig{{Scope: f.wiring.scope, Keys: &f.wiring.keys}},
-	}, Target)
+	o, err := content.NewOffload(ctx, content.Params{Store: f.FS.Store, Logger: f.logger},
+		[]content.StoreConfig{{Scope: f.wiring.scope, Keys: &f.wiring.keys}}, Target)
 	if err != nil {
 		f.t.Fatalf("fixture: offload wiring: %v", err)
 	}

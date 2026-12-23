@@ -29,9 +29,10 @@ type StoreConfig struct {
 	// Scope is the configuration's scope ID, as a namespace record's Store
 	// names it.
 	Scope [16]byte
-	// Stores are the configuration's stores, by the syncer's ID, each the
-	// codec a put is built on.
-	Stores map[syncer.StoreID]*codec.Store
+	// Stores are the configuration's stores, by namespace and then by the
+	// syncer's ID, each the codec a put is built on: a codec serves one
+	// namespace, under its keys and its names' scope.
+	Stores map[entity.NamespaceID]map[syncer.StoreID]*codec.Store
 	// Keys is the configuration's material provider, one per configuration.
 	Keys keys.Provider
 	// Transforms and Require are the configuration's chain.
@@ -53,11 +54,10 @@ type Offload struct {
 }
 
 // NewOffload builds the offload wiring over p.Store's namespace records and
-// p.Configs, one chain per configuration over its provider, the carver
+// configs, one chain per configuration over its provider, the carver
 // cutting at target. It reads nothing: a namespace is resolved at its first
-// call. Compose does not call it, so a node that passes no configuration
-// builds none of it.
-func NewOffload(ctx context.Context, p Params, target int) (*Offload, error) {
+// call. Compose does not call it, so a node builds none of it.
+func NewOffload(ctx context.Context, p Params, configs []StoreConfig, target int) (*Offload, error) {
 	if err := carve.CheckTarget(target); err != nil {
 		return nil, err
 	}
@@ -66,7 +66,7 @@ func NewOffload(ctx context.Context, p Params, target int) (*Offload, error) {
 		log = slog.New(slog.DiscardHandler)
 	}
 	r := &resolver{cp: p.Store.ControlPlane(), configs: map[[16]byte]*config{}, cache: map[entity.NamespaceID]binding{}}
-	for _, sc := range p.Configs {
+	for _, sc := range configs {
 		if _, dup := r.configs[sc.Scope]; dup {
 			return nil, fmt.Errorf("content: store configuration %x given twice", sc.Scope)
 		}
@@ -253,15 +253,16 @@ type Puts struct{ r *resolver }
 
 // NewPut builds the put of block name into store for ns, under pin. It does
 // no I/O: ns must have been resolved, as the Pin that made pin resolves it,
-// and a store that is not one of ns's configuration's stores is refused
-// naming both, so no namespace's blocks reach another configuration's store.
+// and a store that is not one of ns's configuration's stores for ns is
+// refused naming both, so no namespace's blocks reach another
+// configuration's store or another namespace's codec.
 func (p Puts) NewPut(ns entity.NamespaceID, store syncer.StoreID, name remote.Name, nonce [16]byte,
 	pin transform.Attempt, src iter.Seq2[remote.Chunk, error]) (*codec.Put, error) {
 	v, ok := p.r.cached(ns)
 	if !ok {
 		return nil, fmt.Errorf("content: namespace %s is not resolved: pin its chain before a put", ns)
 	}
-	s, ok := v.cfg.Stores[store]
+	s, ok := v.cfg.Stores[ns][store]
 	if !ok {
 		return nil, fmt.Errorf("content: store %d is not one of namespace %s's store configuration %x", store, ns, v.cfg.Scope)
 	}
