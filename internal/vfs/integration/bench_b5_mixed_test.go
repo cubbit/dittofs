@@ -225,16 +225,15 @@ func benchMixedWindow(b *testing.B, c *bench, k int, from int64) mixedWindow {
 
 	start := time.Now()
 
-	fctx, stop := context.WithCancel(ctx)
-	defer stop()
+	ended := make(chan struct{})
 
 	fsynced := make(chan error, 1)
 
 	go func() {
 		fsync := func(ctx context.Context, w int) error {
-			return benchMixedFsyncs(ctx, c, benchWriters+w, &fsyncs[w], &begun[w])
+			return benchMixedFsyncs(ctx, ended, c, benchWriters+w, &fsyncs[w], &begun[w])
 		}
-		fsynced <- togetherWithin(fctx, k, benchMixedDeadline, fsync)
+		fsynced <- togetherWithin(ctx, k, benchMixedDeadline, fsync)
 	}()
 
 	err := togetherWithin(
@@ -253,7 +252,7 @@ func benchMixedWindow(b *testing.B, c *bench, k int, from int64) mixedWindow {
 	end := start.Add(took)
 	splits = c.e.Stats().GroupCommitSplits - splits
 
-	stop()
+	close(ended)
 
 	if ferr := <-fsynced; ferr != nil {
 		b.Fatalf("an fsync failed: %v", ferr)
@@ -321,10 +320,11 @@ func benchMixedAppends(
 }
 
 // benchMixedFsyncs overwrites a block of file f's committed content and
-// fsyncs it, once per period, until ctx ends, keeping when each fsync began
-// and its latency. The end of ctx is the window's, not a failure.
+// fsyncs it, once per period, until ended closes, keeping when each fsync began
+// and its latency. The fsync running then is finished, not cut short.
 func benchMixedFsyncs(
 	ctx context.Context,
+	ended <-chan struct{},
 	c *bench,
 	f int,
 	took *[]time.Duration,
@@ -339,13 +339,13 @@ func benchMixedFsyncs(
 	for j := 0; ; j++ {
 		off := int64(j%(benchMixedPrefill/benchMixedWrite)) * benchMixedWrite
 		if _, err := c.fs.Write(ctx, c.admin, ref, off, data, vfs.Unstable); err != nil {
-			return windowEnded(ctx, err)
+			return err
 		}
 
 		start := time.Now()
 
 		if _, err := c.fs.Commit(c.steps.withCallStart(ctx), c.admin, ref, 0, 0); err != nil {
-			return windowEnded(ctx, err)
+			return err
 		}
 
 		*took = append(*took, time.Since(start))
@@ -353,20 +353,12 @@ func benchMixedFsyncs(
 
 		select {
 		case <-ctx.Done():
+			return ctx.Err()
+		case <-ended:
 			return nil
 		case <-tick.C:
 		}
 	}
-}
-
-// windowEnded is err, or nil once ctx has ended: a call cut short by the window's
-// end is no failure.
-func windowEnded(ctx context.Context, err error) error {
-	if ctx.Err() != nil {
-		return nil
-	}
-
-	return err
 }
 
 // ratio is n over d, zero for no d.

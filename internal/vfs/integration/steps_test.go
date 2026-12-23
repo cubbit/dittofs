@@ -241,7 +241,7 @@ func (a stepTotals) composed() error {
 	}
 
 	if len(missing) > 0 {
-		return fmt.Errorf("no %s step recorded: its wrapper is not in the composition", strings.Join(missing, ", "))
+		return fmt.Errorf("no step recorded for %s: a timing wrapper is not in the composition", strings.Join(missing, ", "))
 	}
 
 	return nil

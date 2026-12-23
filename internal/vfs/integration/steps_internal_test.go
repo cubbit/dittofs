@@ -256,7 +256,7 @@ func TestStepTotalsComposed(t *testing.T) {
 			continue
 		}
 
-		want := "no " + missing + " step recorded: its wrapper is not in the composition"
+		want := "no step recorded for " + missing + ": a timing wrapper is not in the composition"
 		if err == nil || err.Error() != want {
 			t.Errorf("composed without %s = %v, want %q", missing, err, want)
 		}
