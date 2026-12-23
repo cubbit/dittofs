@@ -826,7 +826,7 @@ tag counter above that journal's tags ([RFC 26 §2.3](rfc-26-catalog-backups.md#
    into existence that lacks the held backlog, and a later rebuild would copy
    changed bytes with no error. A removal record that does not decode still
    fails `Start`, since step 4 lists every unfinished removal. A held file
-   raises `file_replay_held` ([§11.1](#11.1%20Health%20is%20derived%20from%20recent%20outcomes%2C%20offload%20included)) until its step 3 applies.
+   raises `file_replay_held` ([§11.1](#11.1%20Health%20is%20derived%20from%20recent%20outcomes%2C%20offload%20included)) until its step 3 applies or its share is removed.
 4. **Resume removals and clones.** List the shard's unfinished-removal index
    `S‖id‖rr‖shard‖file‖version` rather than scanning its files — an entry
    lives until its removal is pruned
