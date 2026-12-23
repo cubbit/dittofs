@@ -51,7 +51,7 @@ type group struct {
 	// between: own probes run only while it holds.
 	sharedOK bool
 	// thrFrom is when the first throttled hand-on since sharedOK last changed
-	// came, -1 for none.
+	// came, a hand-on that moves the role nowhere included; -1 for none.
 	thrFrom time.Duration
 	chk     *store // the store the last suspect round chose to check
 	rot     *store // the rotation's place among the members, used while paused
@@ -142,8 +142,11 @@ func (g *group) ask() {
 // confirmed one between them, whatever rounds that prove nothing come in
 // between: a throttled answer says nothing of the key, so holding the pause
 // through them would latch, while one throttled answer amid a confirmed
-// outage keeps it, the next confirmed failure starting the count again. A
-// transfer's
+// outage keeps it, the next confirmed failure starting the count again.
+// Rounds that prove nothing come about when the rotating check lands on
+// stores tripped by their windows, so on a key with about seven or more of
+// them two throttled answers 30 s apart can lift the pause mid-outage: own
+// probes then run, at the cost an unconfirmed failure has. A transfer's
 // request is honoured only if none was within the last interval, so a store
 // failing every transfer brings the shared probe forward at most once per
 // interval, not once per failure; a round so brought forward yields to an
@@ -155,8 +158,9 @@ func (g *group) ask() {
 // window-tripped stores on one key take about 2·K round trips to re-admit, so
 // past about 9,000 such stores at 50 ms a fix is seen later than the 15-minute
 // cap. Two ceilings come lower: a failed own probe does not raise n, so about
-// 100 stores failing with ErrTransient, each probed once per 10 s backoff at
-// 50 ms a probe, fill the slot; and an own probe that hangs holds it for the
+// 100 stores failing with ErrTransient, each probed once per 5 s backoff at
+// n = 1 and 50 ms a probe, fill the slot, as do throttled own probes, which
+// repeat an interval later whatever n is; and an own probe that hangs holds it for the
 // 10 s bound, so 30 of them delay a recovered store by about five minutes.
 // Give own probes slots of their own, counted in RFC 4 §4.10's client limit,
 // when a measured re-admission lags its backoff by more than one interval.
@@ -679,6 +683,13 @@ func (g *group) offWindow() {
 // them waits about one interval per refused store before a check reaches it,
 // 45 s at K = 10. Check more than one member per paused round when keys are
 // seen with several prefixes refused at once.
+//
+// ponytail: the rotation runs only while paused, so a called store whose
+// probes alternate pass and fail, beside a store whose probes keep failing,
+// can hold the pause: each pass lifts it, and the pair's failure, at the same
+// instant, is checked on sound(rep), the failing store, and pauses again, so
+// a store tripped by its window gets no own probe. Rotate whenever rep is
+// unhealthy, keeping the throttled-check move, if such keys are seen.
 func (g *group) checkOf(rep *store) *store {
 	if !g.sharedOK {
 		if !rep.state(g.i).unhealthy {

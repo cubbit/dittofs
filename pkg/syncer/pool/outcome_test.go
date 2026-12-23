@@ -3,6 +3,7 @@ package pool_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"slices"
@@ -92,7 +93,7 @@ func uploads(t *testing.T, m member, period time.Duration, attempt func(p syncer
 // fetches fetches name, whole, from m once per period.
 func fetches(t *testing.T, m member, name remote.Name, period time.Duration) *traffic {
 	return every(t, period, func(int) error {
-		for _, err := range m.f.Fetch(context.Background(), name, nil) {
+		for _, err := range m.f.Fetch(context.Background(), name, nil, nil) {
 			if err != nil {
 				return err
 			}
@@ -100,6 +101,9 @@ func fetches(t *testing.T, m member, name remote.Name, period time.Duration) *tr
 		return nil
 	})
 }
+
+// trafficBytes is the body of a one-chunk block a row puts.
+var trafficBytes = bytes.Repeat([]byte{1}, trafficBlock)
 
 // offBeat is a put period off the whole-second grid that shared probes and
 // most turns fall on: a put lands on the instant of a re-admission only when
@@ -378,7 +382,11 @@ func TestDestroyedMaterialLeavesTheStoreGetHealthy(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newProbeRig(t, 1)
 		m := r.joinEncrypted(t, "a")
-		name, _, _ := m.putBlock(t, 1)
+		p := m.suitePut(chunksOf([]remote.Chunk{{Hash: sha256.Sum256(trafficBytes), Bytes: trafficBytes}}))
+		if err := p.Attempt(t.Context(), remote.Meter{}); err != nil {
+			t.Fatalf("put through the codec = %v, want nil", err)
+		}
+		name, census := p.Name, p.Census() // an encrypted block decodes only with its census
 		id, err := m.keys.Current(t.Context(), codecNS, keys.KindDataKey)
 		if err != nil {
 			t.Fatalf("Current = %v, want nil", err)
@@ -390,7 +398,7 @@ func TestDestroyedMaterialLeavesTheStoreGetHealthy(t *testing.T) {
 		end := r.clock.Elapsed() + 2*window
 		for r.clock.Elapsed() < end {
 			var errs []error
-			for _, err := range m.f.Fetch(t.Context(), name, nil) {
+			for _, err := range m.f.Fetch(t.Context(), name, nil, census) {
 				if err != nil {
 					errs = append(errs, err)
 				}
@@ -1236,6 +1244,55 @@ func TestThrottledMembersDoNotHoldThePause(t *testing.T) {
 	})
 }
 
+// Throttled answers that a confirmed failure interrupts start their count
+// again: the sound members throttle, then fail again, confirming the outage,
+// then throttle again, so the pause holds for the failure window after the
+// second run begins, though the first began more than a window before (RFC 3
+// §2.8).
+func TestAConfirmedFailureRestartsTheThrottledCount(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		r := newProbeRig(t, 1)
+		a := r.join(t, "a", "g", sharedKey, nil)
+		c := r.join(t, "c", "g", sharedKey, nil)
+		x := r.join(t, "x", "g", sharedKey, nil)
+		turned := r.tripByWindow(t, x)
+		backoff := 2 * interval // a denial raised n to two
+		// swap makes both members answer err from now on: the new rule is
+		// injected before the old one is lifted, so no probe passes between.
+		// While they fail, x's prefix fails too, so a rotating check of x
+		// drops its round rather than lifting the pause on x's passes.
+		var undo []func()
+		swap := func(err error) {
+			next := []func(){failHealth(a, remote.DirPut, err), failHealth(c, remote.DirPut, err)}
+			if !errors.Is(err, remote.ErrThrottled) {
+				next = append(next, failHealth(x, remote.DirPut, err))
+			}
+			for _, u := range undo {
+				u()
+			}
+			undo = next
+		}
+		swap(remote.ErrTransient)
+		r.turnedAt(t, c, remote.DirPut, r.clock.Elapsed()+2*interval) // c's check confirmed the outage: paused
+		swap(remote.ErrThrottled)
+		first := r.clock.Elapsed()
+		r.sleepTo(first + window - 2*interval)
+		swap(remote.ErrTransient) // a round in the next three, its check on c, confirms the outage again
+		r.sleepTo(r.clock.Elapsed() + 3*interval)
+		swap(remote.ErrThrottled)
+		second := r.clock.Elapsed()
+		for r.clock.Elapsed() < second+window {
+			if x.f.Healthy(remote.DirPut) {
+				t.Fatalf("x re-admitted at %v, throttled from %v and again from %v after a confirmed failure: want the pause held until %v", r.clock.Elapsed(), first, second, second+window)
+			}
+			r.sleepTo(r.clock.Elapsed() + pollStep)
+		}
+		r.healedAt(t, x, remote.DirPut, max(second+window, turned+backoff)+3*interval)
+		r.log.noOverlap(t)
+	})
+}
+
 // While own probes are paused, a healthy store holding the shared probe
 // fails on its own prefix and the only sound store left to check it answers
 // throttled, so the shared probe is handed back to the holder: such hands
@@ -1492,6 +1549,7 @@ func (r *probeRig) tripByWindow(t *testing.T, ms ...member) time.Duration {
 	deny()
 	r.sleepTo(r.clock.Elapsed() + window)
 	deny()
+	synctest.Wait() // the round the last denial asked for ends before the caller injects more
 	for _, m := range ms {
 		if m.f.Healthy(remote.DirPut) {
 			t.Fatalf("store %q put healthy after its denials spanned the window", m.name)

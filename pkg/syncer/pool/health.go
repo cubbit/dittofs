@@ -145,8 +145,9 @@ func (s dirState) ownDue(at time.Duration) effect {
 // clears it. It never expires, so two counting failures an hour apart with
 // nothing between them turn the direction: a store that carried nothing in
 // between has shown nothing else. A try ending while its direction is
-// unhealthy was dispatched before the turn, since every later one is refused,
-// so it changes nothing: a success then neither re-admits nor resets n, and a
+// unhealthy belongs to a transfer dispatched before the turn, since every
+// later transfer is refused though an earlier one's retries still run, so it
+// changes nothing: a success then neither re-admits nor resets n, and a
 // transfer in flight at a trip cannot cut a flapping store's backoff short.
 // A try that started before the last re-admission ends the same way once the
 // direction is healthy again: it was dispatched before the turn, so its
