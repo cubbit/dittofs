@@ -11,9 +11,10 @@
 // not a chunk or a block, and the journal knows no remote tier.
 //
 // A read of bytes the journal does not hold reports exactly which ranges are
-// missing and leaves the caller's buffer untouched. It never returns zeros for
-// them, and it does not say why they are missing: an extent never written, one
-// released by eviction and one whose bytes were lost are reported the same way.
+// missing. The caller's buffer there is as it was, or zeros, and neither is
+// content. The journal does not say why bytes are missing: an extent never
+// written, one released by eviction and one whose bytes were lost are reported
+// the same way.
 //
 // Storage is freed in whole segments only. The caller drives reclamation: it
 // offers extents for offload, releases what was offloaded and repacks

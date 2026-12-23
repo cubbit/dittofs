@@ -263,8 +263,9 @@ func (h *Handle) Sync(ctx context.Context, ids ...FileID) ([]SyncMark, error) {
 
 // ReadAt fills p from the extents of file id the journal holds, starting at
 // off. Every part of (off, len(p)) the journal does not hold is reported in
-// missing, exactly, and the matching bytes of p are left untouched: they are
-// never zeroed, and a missing extent never shows as a short read. The journal
+// missing, exactly, and the matching bytes of p are left as they were or
+// zeroed: they are never content, and a missing extent never shows as a short
+// read. The journal
 // does not say why an extent is missing. held names the content version of
 // each extent served, and asOf is the file's change version at the read,
 // which a Fill of a missing extent passes back.
