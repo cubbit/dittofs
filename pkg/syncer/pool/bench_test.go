@@ -324,17 +324,22 @@ const fillBackstop = 10 * time.Second
 //
 // decision: each B dispatch's wait is read against the transfer whose end
 // freed its worker: the pool's record of how long the B call queued, over
-// how long that transfer held the worker, both on the pool's clock under the
-// half's lock. Each visit needs a freed worker, and every busy worker frees
-// within the transfer it runs, so with two flows a B call dispatched within
-// one round queued no earlier than that transfer began, and reads at most 1.
-// Flow A keeps every worker busy, so each B dispatch follows the worker given
-// back just before it under the same lock.
-// Neither term is read off the link's figures or the caller's wall time: a
-// transfer also encodes its block and overshoots the link's timers, by more
-// as the host is busier, so a wait taken against the link's time grew with
-// load while the scheduler's did not; a ratio of two times on one clock
-// moves with neither.
+// how long that transfer held the worker. Flow A keeps every worker busy, so
+// a B dispatch follows, under the half's lock, the worker given back just
+// before it. The ratio is above 1 exactly when that transfer was dispatched
+// after B queued, so it reads an order, not a speed, and host load does not
+// move it. Every busy worker frees within the transfer it runs, so a B call
+// served within one round (RFC 3 §2.9) reads at most 1. Once a-over-cap is
+// 0, only a B parked in debt past one transfer reads above 1, so the check
+// bounds how long B stays parked; RFC 3 S18 lets a flow in debt wait longer,
+// and the p99 leaves such waits their 1%.
+// An error retry holds its worker through its backoff, so a B dispatch that
+// a retried transfer frees reads against a longer hold, and lower; such
+// transfers are the few that b-retried counts on B's side. A worker given
+// back without an attempt's end (a cancelled dispatch, a store marked
+// unhealthy, a throttled requeue) holds it for almost no time; none comes in
+// the timed region, where no context is cancelled and the store never
+// throttles.
 func BenchmarkB3(b *testing.B) {
 	prof.Watch(b, prof.Options{})
 	// Printed by the parent, once, so each line sits above every count of
@@ -451,7 +456,7 @@ func benchFairness(b *testing.B) {
 		b.Fatalf("flow A dispatched past its cap of %d %d times while flow B had an upload queued and not parked in debt, want 0", r.cap, n)
 	}
 	if len(r.waits) == 0 {
-		b.Fatalf("the held hook saw no flow B dispatch follow a worker given back, want %d", b.N*b3Uploads)
+		b.Fatalf("the held hook saw no flow B dispatch follow a worker given back, want at least 1")
 	}
 
 	peak := stop()
@@ -459,7 +464,14 @@ func benchFairness(b *testing.B) {
 	slices.Sort(r.rounds)
 	p99 := r.waits[(len(r.waits)*waitPercentile+percent-1)/percent-1]
 	if p99 > 1 {
-		b.Fatalf("flow B's p99 queue wait over %d dispatches = %.3f rounds, want at most 1", len(r.waits), p99)
+		over := 0
+		for _, w := range r.waits {
+			if w > 1 {
+				over++
+			}
+		}
+		b.Fatalf("flow B's p99 queue wait over %d dispatches = %.3f rounds (%d above 1, max %.3f, a-over-cap-raw %d), want at most 1",
+			len(r.waits), p99, over, r.waits[len(r.waits)-1], r.raw)
 	}
 	b.ReportMetric(p99, "wait-p99/round")
 	b.ReportMetric(float64(r.rounds[len(r.rounds)/2]), "round-ns")
@@ -500,13 +512,11 @@ type fairness struct {
 	// Under the half's lock: A's workers; dispatches of either flow while A
 	// held its cap beside a B upload queued and not parked, the moments a
 	// broken cap shows; and A's dispatches past its cap beside a B upload
-	// queued, not parked (overCap) and parked or not (raw); the last hold a
-	// worker was given back from, and for each B dispatch after one, its
-	// wait in rounds and the round, that hold.
+	// queued, not parked (overCap) and parked or not (raw).
 	aHeld, chances, overCap, raw int
-	last                         time.Duration
-	waits                        []float64
-	rounds                       []time.Duration
+	last                         time.Duration   // the hold of the last worker given back
+	waits                        []float64       // each B dispatch's queue wait over last
+	rounds                       []time.Duration // last at each B dispatch
 }
 
 // held is the half's held hook: a worker A takes while it already holds its
