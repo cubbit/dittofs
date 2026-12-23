@@ -389,5 +389,9 @@ func benchB5Overwrite(b *testing.B) {
 		b.Fatal(err)
 	}
 
+	if err := steps.composed(); err != nil {
+		b.Fatal(err)
+	}
+
 	steps.report(b)
 }

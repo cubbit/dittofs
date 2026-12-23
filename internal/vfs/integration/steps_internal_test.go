@@ -235,6 +235,36 @@ func TestStepTotalsWired(t *testing.T) {
 	}
 }
 
+func TestStepTotalsComposed(t *testing.T) {
+	// One step of each wrapper, named here rather than read from wrapperSteps,
+	// so a list that leaves a wrapper out fails this test.
+	for _, missing := range []string{"", "engine-commit", "store-update", "span-engine-sync", "existence-overwrites"} {
+		took := stepSamples{}
+		for _, name := range wrapperSteps {
+			if name != missing {
+				took[name] = []time.Duration{1}
+			}
+		}
+
+		steps := stepTotals{}
+		steps.add(took)
+
+		err := steps.composed()
+		if missing == "" {
+			if err != nil {
+				t.Errorf("composed with every wrapper's step = %v, want nil", err)
+			}
+
+			continue
+		}
+
+		want := "no step recorded for " + missing + ": a timing wrapper is not in the composition"
+		if err == nil || err.Error() != want {
+			t.Errorf("composed without %s = %v, want %q", missing, err, want)
+		}
+	}
+}
+
 // openKV is a Badger store under t.TempDir.
 func openKV(t *testing.T) kv.KV {
 	t.Helper()
