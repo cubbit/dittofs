@@ -577,7 +577,7 @@ the same three methods as the engine's `Clock`, declared beside its `Deps`.**
 
   ```go
   type Store interface {
-      Get(ctx context.Context, name remote.Name, want []remote.ChunkRange, m remote.Meter) iter.Seq2[remote.Chunk, error]
+      Get(ctx context.Context, name remote.Name, want []remote.ChunkRange, census remote.Census, m remote.Meter) iter.Seq2[remote.Chunk, error]
       Health(ctx context.Context, d remote.Direction) error
   }
   // on the Flow interface

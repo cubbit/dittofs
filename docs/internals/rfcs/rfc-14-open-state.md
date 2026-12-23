@@ -305,14 +305,11 @@ carries many users' sessions under it. The SMB adapter therefore registers it
 with `ClientIsMachine` set ([RFC 17 §3.0](rfc-17-vfs.md#3.0%20Value%20types)),
 and the record holds no `Owner`: the first authenticated session setup naming a
 known name finds its record whoever authenticates, and is never refused for its
-principal. A null session joins no client while it is null: it opens no file.
-A guest session never joins a machine's record: it registers one of its own
-(below). A null session re-authenticated as a user or as a guest joins then, as
-at a first setup. Any other re-authentication leaves the session in the record
-it had joined until it ends. While such a session is null or guest, the adapter
-asks for no caching grant, lease or oplock for its opens, and for no durable or
-persistent one; open state withholds them itself only under a guest's own record
-(below).
+principal. A null session joins no client: it opens no file. A guest session
+never joins a machine's record: it registers one of its own (below). A
+re-authentication keeps a session's kind
+([RFC 18 §3.8](rfc-18-identity.md#3.8%20Re-authentication)), so neither ever
+joins a machine's record later.
 
 **A guest's record is its session's alone.** A guest proves no one, so its
 record **MUST** be named by its session, never by the `ClientGuid` the client

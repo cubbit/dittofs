@@ -28,7 +28,7 @@ var frozen = map[string][]string{
 	".": {
 		"type ByClass[T any] struct{Demand T; Background T; Speculation T}",
 		"type Detached struct{Behind uint64; FlowClosed uint64}",
-		"type Flow interface{Close() error; Fetch(ctx context.Context, name remote.Name, want []remote.ChunkRange) iter.Seq2[remote.Chunk, error]; Health(d remote.Direction) error; Healthy(d remote.Direction) bool; ID() FlowID; Prefetch(ctx context.Context, name remote.Name, want []remote.ChunkRange) iter.Seq2[remote.Chunk, error]; Upload(ctx context.Context, name remote.Name, size int64, attempt func(ctx context.Context, m remote.Meter) error) error}",
+		"type Flow interface{Close() error; Fetch(ctx context.Context, name remote.Name, want []remote.ChunkRange, census remote.Census) iter.Seq2[remote.Chunk, error]; Health(d remote.Direction) error; Healthy(d remote.Direction) bool; ID() FlowID; Prefetch(ctx context.Context, name remote.Name, want []remote.ChunkRange, census remote.Census) iter.Seq2[remote.Chunk, error]; Upload(ctx context.Context, name remote.Name, size int64, attempt func(ctx context.Context, m remote.Meter) error) error}",
 		"type FlowID uint64",
 		"type FlowStats struct{Flow FlowID; Store StoreID; QueueDepth ByClass[int]; Waiters ByClass[int]}",
 		"type Half struct{Workers int; DetachedBuffers int; Stores []StoreStats; Flows []FlowStats}",
@@ -40,7 +40,7 @@ var frozen = map[string][]string{
 		"type Refused struct{Unhealthy uint64; QueueFull uint64; WaitersFull uint64; Displaced uint64; Evicted uint64; Closed uint64}",
 		"type Retries struct{Transient uint64; Throttled uint64; SlowTail uint64; Verify uint64; Floor uint64; Stalled uint64; Trickle uint64}",
 		"type Stats struct{Upload Half; Fetch Half}",
-		"type Store interface{Get(ctx context.Context, name remote.Name, want []remote.ChunkRange, m remote.Meter) iter.Seq2[remote.Chunk, error]; Health(ctx context.Context, d remote.Direction) error}",
+		"type Store interface{Get(ctx context.Context, name remote.Name, want []remote.ChunkRange, census remote.Census, m remote.Meter) iter.Seq2[remote.Chunk, error]; Health(ctx context.Context, d remote.Direction) error}",
 		"type StoreID uint64",
 		"type StoreStats struct{Store StoreID; Name string; WorkersBusy int; InflightBytes int64; QueueDepth ByClass[int]; Waiters ByClass[int]; QueueWait ByClass[Histogram]; Refused Refused; Transfers Outcomes; Bytes uint64; TransferDuration Histogram; FirstByte Histogram; Retries Retries; RetryBudgetExhausted uint64; ThrottleLimit int; Throttled time.Duration; Throughput int64; Joined uint64; Rehomed uint64; SpeculationPreempted uint64; Detached Detached; Healthy bool; Unhealthy time.Duration; Transitions uint64; ProbeDuration Histogram}",
 		"type Syncer interface{Close() error; OpenFlow(store StoreID, background bool) (Flow, error); Register(name string, store Store, probe ProbeKey, probes Probes) (StoreID, error); Stats() Stats; Unregister(store StoreID) error}",
@@ -99,7 +99,7 @@ var frozen = map[string][]string{
 		"type Faults struct{Fail func(d remote.Direction, err error, times int) (undo func(), ok bool); Lose func(times int) (undo func(), ok bool); Cut func(d remote.Direction, after int64, times int) (undo func(), ok bool); Flip func(off int64, times int) (undo func(), ok bool); Hold func(d remote.Direction, at int64, times int) (release func(), ok bool); Link func(perCall time.Duration, perByte time.Duration) (undo func(), ok bool); Drop func(times int) (undo func(), ok bool)}",
 		"type Mode struct{Checksum remote.Checksum; PickChecksum bool; Encrypt bool}",
 		"type Opener func(t *testing.T, m Mode) (e Env, ok bool)",
-		"type Put struct{Name remote.Name; Attempt func(ctx context.Context, m remote.Meter) error; Stored func() []remote.ChunkRange}",
+		"type Put struct{Name remote.Name; Attempt func(ctx context.Context, m remote.Meter) error; Stored func() []remote.ChunkRange; Census func() remote.Census}",
 	},
 }
 

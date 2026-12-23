@@ -26,8 +26,8 @@ stores, with `Remote()` and `RemoteOf` real, faulted with `memory` rules (`Fail`
 themselves until it lands (the offload plan's §3.3); **epic 16's T16.6**, the gates' switch
 `Deps.Gates policy.Gates` (its D6), which `fill` reads from T17.9;
 **S5's first half, partly**: RFC 3's syncer (`pkg/syncer/pool`) over RFC 4's in-memory store through
-`codec.Store`, and RFC 5's material errors in the `pkg/transform` root (epic 15 admits that root for
-`offload/` only; T17.2 admits it, and the `pkg/remote` root, for the engine's own package);
+`codec.Store`, and RFC 5's material errors in `pkg/transform/keys` (epic 15 admits the `pkg/remote` and `pkg/transform`
+roots for `offload/` only; T17.2 admits `pkg/transform/keys`, and the `pkg/remote` root, for the engine's own package);
 **epic 15's T15.8**, which registers the `unit/engine-allocs` suite rule 4's allocation check runs
 in. The conformance rows also wait on epics 15 and 16 (the carver, chain and
 syncer options made real) and on **S6** for the rows that evict through the real journal's
@@ -55,8 +55,8 @@ already holds.
 
 - a read of a carved extent returns its verified bytes in file order, fails as **Lost**, corrupt or
   unavailable distinguishably, and never answers from a chunk that did not verify;
-- the first part's `ErrUnavailable` for a carved run, its `decision:` in `read.go` and the tests
-  that pinned it are gone;
+- on a share with a flow open, a carved run is fetched; a share with no flow still answers
+  `ErrUnavailable`, its `decision:` narrowed and moved to `fetch.go`'s `carvedErr`;
 - a get that finds its object absent re-runs the covering lookup while each answer names a new
   location, and fails as **Lost** when one repeats or a chunk has no record;
 - a fill never delays or fails a read, and loses to any write that landed meanwhile;
@@ -123,11 +123,11 @@ cited by number and title and not copied.
 | rule 4, profiling | T17.2, T17.5, T17.6, T17.7 | every test runs under `prof.Watch`; a read's fetch goroutines are joined before it returns, and each fill and prefetch consumer runs inside its binding's gate, so `Unbind` and `Close` wait for it and a leak fails the run; a read of held content still updates the read table (R30, R49) and counts used speculative bytes (D11), and that work must not allocate, asserted under `unit/engine-allocs`, the suite epic 15's T15.8 registers |
 | rule 5, public interface and internals ([`CLAUDE.md`, "Verifying a change"](../CLAUDE.md#verifying-a-change)) | all | asserted at `Read`'s reply and error, which the filesystem service consumes; a fill at the journal's next `ReadAt`; a location at the engine's re-resolution, not at the store; `-race` on every concurrent leg |
 | rule 6, known failures shrink | T17.2, T17.9 | each row of §15.1 and §15.2 this epic owns leaves `known.yaml` in the change that turns it green, or has its `message:` rewritten in the change that moves its first failing check |
-| rule 7, v2 ignores v1, and the engine imports only what RFC 0 §1.2 allows | T17.2 | the read path calls the flow through the `pkg/syncer` root, already allowed (epic 11), and reads RFC 4's errors from the `pkg/remote` root and the material errors from the `pkg/transform` root, all contracts, which `imports_test.go`'s `allowed` gains for the engine's own package (epic 15 admits them for `offload/` only); tests may import `pkg/syncer/pool`, `pkg/remote/memory` and `pkg/remote/codec` |
+| rule 7, v2 ignores v1, and the engine imports only what RFC 0 §1.2 allows | T17.2 | the read path calls the flow through the `pkg/syncer` root, already allowed (epic 11), and reads RFC 4's errors from the `pkg/remote` root and the material errors from `pkg/transform/keys`, all contracts, which `imports_test.go`'s `allowed` gains for the engine's own package (epic 15 admits the `pkg/remote` and `pkg/transform` roots for `offload/` only); tests may import `pkg/syncer/pool`, `pkg/remote/memory`, `pkg/remote/codec`, the `pkg/transform` root, `pkg/transform/chain`, `pkg/transform/encrypt/aesgcm` and `pkg/transform/keystest` |
 | rule 8, real dependencies for properties of those dependencies | T17.1, T17.5, T17.6, T17.9 | the location join is tested in `kvstore` over each backend RFC 6's suite runs; the in-memory journal's `Fill` and `Extents` are held to the real journal by the fixture's agreement tests; T17.9's rows run over the real journal |
-| rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T17.2, T17.4, T17.8 | `read.go`'s carved-run `decision:` deleted, its read-class `decision:` reworded for D13, and `allocation.go`'s `ponytail:` on `paint` deleted once carved pieces are clipped (T17.2); §7.8's quarter `decision:` at the choice (T17.4); §9.1's clone-copies `decision:` kept and reworded for the narrowed copies (T17.8); each §4 decision leaves the marker it names |
+| rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T17.2, T17.4, T17.8 | `read.go`'s carved-run `decision:` moved to `fetch.go`'s `carvedErr` and narrowed to a share with no flow open, its read-class `decision:` reworded for D13, and `allocation.go`'s `ponytail:` on `paint` deleted once carved pieces are clipped (T17.2); §7.8's quarter `decision:` at the choice (T17.4); §9.1's clone-copies `decision:` kept and reworded for the narrowed copies (T17.8); each §4 decision leaves the marker it names |
 | rule 10, a test must be able to fail | all | each test names the break it catches; none asserts a stub's answer |
-| rule 11, a symbol is exported only if the RFC's interface uses it | T17.1, T17.5, T17.6, T17.8, T17.9 | the only exported additions are RFC 6's `Location` and `Span.Loc`, the record codec's `Reader.Err` (for a reader that stops before a record's end), `kvstore`'s `Content.WithLogger`, the in-memory journal's `Fill` and `Extents`, and epic 12's proposed fixture controls, `FailNextFill` among them; the clone-hold contract's widened signatures, `CloneHold.Release` and open state's `CloneClose` (RFC 14's frozen surface, which grows here); `fill` and the speculator are unexported |
+| rule 11, a symbol is exported only if the RFC's interface uses it | T17.1, T17.5, T17.6, T17.8, T17.9 | the only exported additions are RFC 6's `Location` (with its block's `Encodings`) and `Span.Loc`, RFC 4's `remote.Census` and `remote.CensusEntry` (the census a fetch hands the codec, through the syncer's `Fetch`, `Prefetch` and `Store.Get`, which take it) and `syncertest.Put.Census`, `kvstore`'s `Content.WithLogger`, the in-memory journal's `Fill` and `Extents`, and epic 12's proposed fixture controls, `FailNextFill` among them; the clone-hold contract's widened signatures, `CloneHold.Release` and open state's `CloneClose` (RFC 14's frozen surface, which grows here); `fill` and the speculator are unexported |
 | rule 12, each subtask creates only what it declares | all | `Handle.Fill` joins `Deps` with T17.5 and `Handle.Extents` with T17.6, each with its first caller; each fixture control lands with its first test; the read state lands with T17.4, its first reader |
 
 ## 3. Requirements and invariants
@@ -172,7 +172,7 @@ can cite them. Rows of §15 the epic turns green are listed last.
 | R19 | A get that finds its object absent runs the covering lookup for the extent again and acts on the new answer | MUST | RFC 8 §7.7, E14 | T17.3 |
 | R20 | It keeps doing so while each answer names a different location, bounded by the read's deadline | MUST | RFC 8 §7.7, E14 | T17.3 |
 | R21 | A new answer of a hole or past end of file is answered as such; an uncarved run of a file whose `applied` or whose run's overwrite version is above `asOf` asks the journal again | MUST | RFC 8 §7.7, §7.1 | T17.3 |
-| R22 | The read fails as **Lost** when an answer names a location that already missed, or a chunk with no chunk record or whose record names a deleted block or a block with no record; a carved span whose first resolution carries no `Loc` reads **Lost** without a fetch | MUST | RFC 8 §7.7, E14 and RFC 6 §8.1, as amended here | T17.2, T17.3 |
+| R22 | The read fails as **Lost** when an answer names a location that already missed, or a chunk with no chunk record or whose record names a deleted block or a block with no record; on a share with a flow open, a carved span whose first resolution carries no `Loc` reads **Lost** without a fetch; on a share with no flow open, every carved span answers **Unavailable** without a fetch, as before this epic | MUST | RFC 8 §7.7, E14 and RFC 6 §8.1, as amended here | T17.2, T17.3 |
 | R23 | A verification failure, a transport error or a timeout never triggers re-resolution | MUST NOT | RFC 8 §7.7 | T17.3 |
 
 **Chunks or the block**
@@ -259,7 +259,7 @@ Each is green in whichever change lands last of this epic, S3 and, where the row
   chunk and §7.7 has the reader "run the covering lookup again" while "each answer names a different
   location", but RFC 6 §8.1 returned the ref alone and no engine view read a chunk record. This
   epic's pull request amends RFC 6 §8.1 and its types: `Location` (block, position, length and the
-  block's encoded size, never the refcount, so two answers compare by where the chunk is) and
+  block's encoded size and the encodings its record lists, never the refcount) and
   `Span.Loc`, set on a carved span in `Content.Covering`'s own transaction and zero when the chunk
   record is gone, names a deleted block or names a block with no record. Those two new **Lost**
   causes are why this pull request also amends RFC 8 §7.7's rule and E14, and RFC 9 §4.3's, which
@@ -270,14 +270,17 @@ Each is green in whichever change lands last of this epic, S3 and, where the row
   one `GetMany`, then their blocks' records in a second, so it costs two round trips whatever the
   results. A second call for the location would let a relocation
   slip between the two reads. The ref still names only its hash (RFC 6 §2.5). Changing it later
-  costs a field and the join, nothing persisted. The join decodes the block record only up to its
-  `Size`, which the record stores before its carried list, so its CPU does not grow with the block's
-  chunks; a `ponytail:` at the join says the point read still fetches the whole record, up to 1,024
-  carried entries, and names the upgrade, the size kept on the chunk record, if lookups over
-  many-chunk blocks show in a profile. Prior art: none found.
+  costs a field and the join, nothing persisted. The join decodes the whole block record, its
+  carried list with it, since the location carries the record's encodings, which the record stores
+  after that list; a `ponytail:` at the join says so, up to 1,024 carried entries, and names the
+  upgrade, the carried list skipped unread or the size and encodings kept on the chunk record, if
+  lookups over many-chunk blocks show in a profile. The fetch hands the encodings to the codec as
+  the block's census (`remote.Census`, RFC 4's type, so the syncer passes it through unread), and
+  the codec decodes under it with no metadata read of its own (the user's decision). Prior art: none found.
 - **D2, re-resolution is a pure function of the locations seen.** The loop of RFC 8 §7.7 keeps the
   locations that missed and calls `reresolve(missed []entity.Location, next entity.Span, asOf
-  entity.JournalVersion) step`, answering fetch, re-ask the journal, zeros, past end of file or
+  entity.JournalVersion) step`, two locations being the same when their block, position, length and
+  size agree (never their encodings, which make `Location` incomparable with `==`), answering fetch, re-ask the journal, zeros, past end of file or
   **Lost**. It is table-tested on its own (`CLAUDE.md`, "Put the logic in a function of its
   inputs"), so a location moving twice is tested here although nothing in v1.1 moves a chunk.
   The row's relocation leg is a test of its own, `TestRFC8A_ReresolutionRelocation`, not a
@@ -404,7 +407,7 @@ internal/node/content/holds.go      T17.9  the adapter passes the Orphaned to Cl
 pkg/engine/
   read.go                           T17.2  the carved row's reply in file order, the remote class (D13)
   allocation.go                     T17.2  carved pieces clipped; paint's ponytail deleted
-  imports_test.go                   T17.2  the pkg/remote and pkg/transform roots allowed for "."
+  imports_test.go                   T17.2  the pkg/remote root and pkg/transform/keys allowed for "."
   fetch.go (new)                    T17.2  the fetch per carved part, its errors; T17.3 reresolve and its loop; T17.4 blockShape
   readstate.go (new)                T17.4  the speculator's per-file read table (D5)
   fill.go (new)                     T17.5  the per-share fill hand-off beside the reply
@@ -414,8 +417,8 @@ pkg/engine/
   capacity.go                       T17.7  the refusal path's cancelQueued
   clone.go                          T17.8  copies narrowed to runs no live chunk covers
   types.go, health.go               T17.2 to T17.7  the Stats fields filled
-  read_test.go                      T17.2  the stub-backed "carved after a hole" row rewritten over kvstore;
-                                           TestReadResolutionTable's "carved" row reads Lost
+  read_test.go                      T17.2  the stub-backed "carved after a hole" row stays as a no-flow row;
+                                           TestReadResolutionTable's "carved" row, no flow, reads Unavailable
 pkg/engine/enginetest/
   fake.go                           T17.5  the in-memory journal's Fill and the Fill fault wrapper; T17.6 its Extents
   journal_test.go                   T17.5, T17.6  Fill and Extents agreement with the real journal
@@ -423,7 +426,7 @@ pkg/engine/enginetest/
   fixture.go                        T17.9  HoldBetweenBatches, fixture-only, at the traced removal_batch span
   components.go                     T17.6  WithoutReadahead
 pkg/engine/conformance/
-  rfc8_cover_test.go                T17.2  TestRFC8A_CarvedRunFailsUnavailable becomes the carved row's fetch test
+  rfc8_cover_test.go                T17.2  TestRFC8A_CarvedRunFailsUnavailable stays as the no-flow row
   rfc8_remote_test.go               T17.9  "§7.1 the join"'s carved and stale rows
 test/engine/known.yaml              T17.9  entries removed or their messages rewritten
 ```
@@ -438,11 +441,12 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
 - **Covers:** R5, R6.
 - **Deliverables:** in `entity`, as RFC 6 §8.1 and §2 now say:
   ```go
-  // Location is where a chunk's body is: its block, its position and length there, and the
-  // block's encoded size (RFC 6 §8.1).
+  // Location is where a chunk's body is: its block, its position and length there, the
+  // block's encoded size, and the encodings its record lists (RFC 6 §8.1).
   type Location struct {
   	Block                       BlockName
   	Position, Length, BlockSize int64
+  	Encodings                   []Encoding
   }
   // Span gains:
   	Loc Location // when Carved, but a zero ref: where the chunk is; zero when its record is gone,
@@ -451,7 +455,7 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   ```
   `kvstore`'s `Content.Covering` fills `Loc` inside its one `View`: one `GetMany` of the chunk
   records of the distinct hashes the results name, in the namespace `Ref.NSGen` names, then one of
-  the records of the distinct blocks they name, each decoded up to its `Size`; `adopt` and `Allocation`, which share
+  the records of the distinct blocks they name, each decoded whole for its size and encodings; `adopt` and `Allocation`, which share
   `covering`, do not. D1's `ponytail:`. Consumed by T17.2 (the fetch), T17.3 (the location compare), T17.4 (the quarter) and
   T17.8 (the narrowed copies).
 - **Acceptance criteria:**
@@ -477,12 +481,17 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
 - **Track:** C. **Depends on:** T17.1.
 - **Covers:** R1 to R4, R7 to R14, R16 to R18, R22, R25, R41 to R44, R64, R65.
 - **Deliverables:** in `read.go` and `fetch.go`, `resCarved` fetches: each carved part of a missing
-  extent, one per block, is one `Fetch(ctx, name, want)` on the binding's `syncer.Flow`, `name` the
+  extent, one per block, is one `Fetch(ctx, name, want, census)` on the binding's `syncer.Flow`, `census` the block's encodings from `Loc` as RFC 4's `remote.Census`, `name` the
   span's block as RFC 4's `remote.Name`, `want` its chunks as `remote.ChunkRange`s from `Loc`, one per distinct hash however many spans
   name it (R25); the parts of one read run at once, one goroutine per part joined before `Read`
   returns; each yielded chunk is copied into `dst` at the file offsets of every span naming its
   hash (each ref's `Skip` and length) before the next iteration; the first failing part sets `n`
-  and the error. A carved span with no `Loc` reads **Lost**, logged, with no fetch (R22); one whose
+  and the error. A share with no flow open answers every carved span `vfserr.ErrUnavailable`
+  before the span is judged, with no fetch, as the engine answered every carved run before this
+  epic: no share has a flow until epic 16's T16.1, and after it only a share that offloads, so a
+  default node acts as before (R22, the `decision:` at `carvedErr`, withdrawn once every served
+  share has a flow). With a flow open, a
+  carved span with no `Loc` reads **Lost**, logged, with no fetch (R22); one whose
   `Loc` has a negative field, or whose `Position+Length` overflows or passes `BlockSize`, fails
   `vfserr.ErrCorrupt`, logged, with no fetch; a verified chunk shorter than its ref's `Skip` plus
   length fails `vfserr.ErrCorrupt`, logged, with no copy, so a bad ref never slices out of range in
@@ -502,14 +511,17 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   left (R64, D14's `decision:`); `ErrMaterialUnavailable`, `ErrUnknownMaterial`,
   `remote.ErrInvalid`, `ErrDenied`, a second transient end, the context's deadline and any error
   not listed here as `vfserr.ErrUnavailable`. A cancelled context (`context.Canceled`) returns
-  `ctx.Err()`, as `Read`'s loop already does, never `ErrUnavailable`. The `decision:` that a carved run fails unavailable is
-  deleted (rule 9); D4's `decision:` at the fetch. The tests that pinned it go with it: the
-  conformance test `TestRFC8A_CarvedRunFailsUnavailable` becomes the carved row's own test,
-  fetching what it carves; `read_test.go`'s "carved after a hole" row, which runs over a stub
-  covering lookup, is rewritten over `kvstore` (`CLAUDE.md`: a touched test is brought in line); and
-  `TestReadResolutionTable`'s "carved" row, a span with no `Loc`, now expects `ErrLost` and the
-  `lost` class. `imports_test.go`'s `allowed` gains the `pkg/remote` and `pkg/transform` roots for
-  the engine's own package (rule 7). `readClass` gains `classRemote`, counted as D13 orders it;
+  `ctx.Err()`, as `Read`'s loop already does, never `ErrUnavailable`. The `decision:` that a carved run fails unavailable
+  narrows to a share with no flow open; D4's `decision:` at the fetch. The conformance test
+  `TestRFC8A_CarvedRunFailsUnavailable` stays as the no-flow row, and the carved row's own tests
+  fetch what they carve over a share with a flow; `read_test.go`'s "carved after a hole" row, which runs over a stub
+  covering lookup, stays as a no-flow row; `TestAShareWithNoFlowAnswersACarvedRunUnavailable` covers it over
+  `kvstore`, and `TestACarvedSpanWithNoChunkRecordReadsLostWithNoFetch` a carved span with a flow
+  open; and
+  `TestReadResolutionTable`'s "carved" row, a span with no `Loc` on a share with no flow open,
+  expects `ErrUnavailable` and the `unavailable` class. `imports_test.go`'s
+  `allowed` gains the `pkg/remote` root and `pkg/transform/keys` for the engine's own package
+  (rule 7). `readClass` gains `classRemote`, counted as D13 orders it;
   `Stats.Fetches` and `FetchBytes` filled; an `engine.fetch` child span per fetch
   with share, file, bytes and outcome (D9's `decision:`). The fetch runs on the binding's `flow`
   epic 16's T16.1 opens. Until T16.1 lands, T17.2's tests set that field per instance from
@@ -527,6 +539,8 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   - A stale ref under a committed overwrite reads **Lost** and no fetch is counted; so does a carved
     span whose chunk record is gone.
   - A carved run split by a pending deallocate reads each piece from its own offset in the chunk.
+  - On a share with no flow open, a carved run answers `ErrUnavailable` after the bytes before it,
+    with no fetch and no loss, even with its chunk record pruned.
   - With the store unreachable, the read fails `ErrUnavailable`, never `ErrLost`; past the read's
     deadline likewise; a destroyed material reads `ErrLost`, an unavailable or unknown one
     `ErrUnavailable`.
@@ -536,7 +550,8 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   kind 3, asserting `n`, the untouched tail of `dst` and the error (catches a copy before
   verification or a wrong `n`, R12, R14); the mixed read's `Stats` after it, the read counted
   `remote` and `FetchBytes` equal to the encoded bytes fetched (catches a remote read counted `hole`
-  or `journal`, D13, R42); the stale ref with `Stats.Fetches` 0 (catches a fetch of a superseded
+  or `journal`, D13, R42); a hole then a carved run on a share with no flow open, the hole's 4 KiB and `ErrUnavailable`
+  with no fetch and no loss (catches a no-flow share that fetches or reads Lost, R22); the stale ref with `Stats.Fetches` 0 (catches a fetch of a superseded
   chunk, R7); a carved span whose chunk record was pruned, **Lost** with `Stats.Fetches` 0 and the
   loss logged (catches a get of block name zero answered `ErrUnavailable`, R22); a 12 KiB carved
   file with an uncommitted punch-hole over `[4 KiB, 8 KiB)`, its `[8 KiB, 12 KiB)` read equal to the
@@ -717,7 +732,7 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   queued on its binding's own queue, never one shared across shares (R41), and resolved and issued
   off `Read`'s goroutine by that binding's own bounded set of consumers: checked first against
   the journal's `Extents` (D6), so a block held whole costs no covering lookup, then resolved
-  through the covering lookup and issued as `Prefetch(ctx, name, want)` with `want` empty or the
+  through the covering lookup and issued as `Prefetch(ctx, name, want, census)` with `want` empty or the
   missing chunks by T17.4's rule; its stream is consumed by that consumer, which picks each span's
   chunk out of it by `Ref.Hash`, as T17.4 does for a demand read, and hands each span its own
   chunk's bytes to `fill`; each consumer runs inside its binding's gate, so `Unbind` and `Drop` wait

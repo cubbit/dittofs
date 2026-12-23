@@ -94,7 +94,7 @@ func TestTimeRowTermination(t *testing.T) {
 					})
 					wg.Go(func() {
 						start := time.Now()
-						_, errs := drain(e.f.Fetch(t.Context(), name, nil))
+						_, errs := drain(e.f.Fetch(t.Context(), name, nil, nil))
 						if len(errs) != 1 {
 							t.Errorf("Fetch yielded errors %v, want one", errs)
 							return
@@ -288,7 +288,7 @@ func TestTimeRowThroughputFloor(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			e, o := getEnv(t, 1)
 			name, cs, _ := e.putBlock(t, 1)
-			first, goOn, done := pausedFetch(e.f.Fetch(t.Context(), name, nil), nil)
+			first, goOn, done := pausedFetch(e.f.Fetch(t.Context(), name, nil, nil), nil)
 			<-first
 			time.Sleep(2 * pool.FloorWindow)
 			close(goOn)
@@ -367,7 +367,7 @@ func TestTimeRowFirstBytePerDirection(t *testing.T) {
 			never := make(chan struct{})
 			defer e.w.Inject(memory.Rule{Op: "get", Count: 1}, memory.Hold(0, never))()
 			start := time.Now()
-			got, errs := drain(e.f.Fetch(t.Context(), name, nil))
+			got, errs := drain(e.f.Fetch(t.Context(), name, nil, nil))
 			if took := time.Since(start); took <= pool.FirstByteBound || took > pool.FirstByteBound+late {
 				t.Errorf("Fetch took %v, want just past the first-byte bound, %v", took, pool.FirstByteBound)
 			}
@@ -413,7 +413,7 @@ func TestTimeRowFirstBytePerDirection(t *testing.T) {
 			name, _, _ := e.putBlock(t, 1)
 			never := make(chan struct{})
 			defer e.w.Inject(memory.Rule{Op: "get"}, memory.Hold(0, never))()
-			if _, errs := drain(e.f.Fetch(t.Context(), name, nil)); len(errs) != 1 || !strings.Contains(errs[0].Error(), "no first byte") {
+			if _, errs := drain(e.f.Fetch(t.Context(), name, nil, nil)); len(errs) != 1 || !strings.Contains(errs[0].Error(), "no first byte") {
 				t.Fatalf("Fetch yielded %v, want one first-byte trip", errs)
 			}
 			got := o.list()
@@ -446,13 +446,13 @@ func TestTimeRowFirstBytePerDirection(t *testing.T) {
 			for i := range moving {
 				name := e.putChunks(t, chunksOfSize(i, chunks, chunk))
 				defer e.w.Inject(memory.Rule{Op: "get", Name: name}, memory.Link(e.clock, 0, rateLink(rate)))()
-				bodies = append(bodies, fetchAsync(e.f.Fetch(t.Context(), name, nil)))
+				bodies = append(bodies, fetchAsync(e.f.Fetch(t.Context(), name, nil, nil)))
 			}
 			time.Sleep(before)
 			hung, cs, _ := e.putBlock(t, moving)
 			never := make(chan struct{})
 			defer e.w.Inject(memory.Rule{Op: "get", Name: hung, Count: 1}, memory.Hold(0, never))()
-			got, errs := drain(e.f.Fetch(t.Context(), hung, nil))
+			got, errs := drain(e.f.Fetch(t.Context(), hung, nil, nil))
 			if len(errs) != 0 || !sameChunks(got, cs) {
 				t.Errorf("the hung Fetch yielded chunks %x and %v, want every chunk after its retry", hashes(got), errs)
 			}

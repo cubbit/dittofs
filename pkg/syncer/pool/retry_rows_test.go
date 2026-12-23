@@ -189,7 +189,7 @@ func TestRetryRowBudgetPerStoreAndDirection(t *testing.T) {
 			return f.Upload(t.Context(), p.Name, 1, p.Attempt)
 		}
 		fetch := func(f syncer.Flow, name remote.Name) []error {
-			_, errs := drain(f.Fetch(t.Context(), name, nil))
+			_, errs := drain(f.Fetch(t.Context(), name, nil, nil))
 			return errs
 		}
 		budget := func(s store, half int) int64 { return pool.BudgetTenths(e.s, half, s.id) }
@@ -436,12 +436,12 @@ func TestRetryRowLoneSlowTail(t *testing.T) {
 		const slow = time.Second // the first byte's wait, below the first-byte bound
 		e, _ := getEnv(t, 1)
 		name, cs, _ := e.putBlock(t, 1)
-		if _, errs := drain(e.f.Fetch(t.Context(), name, nil)); len(errs) != 0 {
+		if _, errs := drain(e.f.Fetch(t.Context(), name, nil, nil)); len(errs) != 0 {
 			t.Fatalf("seeding Fetch yielded %v, want none", errs)
 		}
 		time.Sleep(time.Second) // the percentile is recomputed once a second
 		defer e.w.Inject(memory.Rule{Op: "get", Count: 1}, memory.Link(e.clock, slow, 0))()
-		got, errs := drain(e.f.Fetch(t.Context(), name, nil))
+		got, errs := drain(e.f.Fetch(t.Context(), name, nil, nil))
 		if len(errs) != 0 || !sameChunks(got, cs) {
 			t.Fatalf("slow Fetch yielded chunks %x and %v, want every chunk", hashes(got), errs)
 		}
@@ -506,7 +506,7 @@ func TestRetryRowRFC4ErrorsAsTheyAre(t *testing.T) {
 				var err error
 				if r.dir == remote.DirPut {
 					err = e.f.Upload(t.Context(), p.Name, 1, p.Attempt)
-				} else if _, errs := drain(e.f.Fetch(t.Context(), name, nil)); len(errs) > 0 {
+				} else if _, errs := drain(e.f.Fetch(t.Context(), name, nil, nil)); len(errs) > 0 {
 					err = errs[0]
 				}
 				want := []pool.Outcome{{Dir: r.dir, Counts: r.counts, Cause: r.cause}}
@@ -689,7 +689,7 @@ func TestRetryRowSlowTailIsNotCharged(t *testing.T) {
 						slow := j%slowEvery == 0
 						marks.set(names[l], slow, fails && j%failPer >= 1 && j%failPer <= failN)
 						dispatched[second()].Add(1)
-						if _, errs := drain(e.f.Fetch(t.Context(), names[l], nil)); len(errs) != 0 {
+						if _, errs := drain(e.f.Fetch(t.Context(), names[l], nil, nil)); len(errs) != 0 {
 							failed.Add(1)
 						}
 					}
@@ -740,7 +740,7 @@ func TestRetryRowSlowTailIsNotCharged(t *testing.T) {
 		}
 		marks.set(names[0], false, true)
 		dispatched[second()].Add(1)
-		if _, errs := drain(e.f.Fetch(t.Context(), names[0], nil)); len(errs) != 0 {
+		if _, errs := drain(e.f.Fetch(t.Context(), names[0], nil, nil)); len(errs) != 0 {
 			t.Errorf("the next 500 after them yielded %v, want it retried", errs)
 		}
 

@@ -279,11 +279,14 @@ type Span struct {
 }
 
 // Location is where a chunk's body is: its block, its position and length
-// there, and the block's encoded size. It carries no refcount, so two
-// answers compare by where the chunk is.
+// there, the block's encoded size, and the encodings its block record lists,
+// which a fetch decodes the body under. It carries no refcount. Two locations
+// name the same place when their block, position, length and size agree;
+// Encodings is shared by every location of one block, and read only.
 type Location struct {
 	Block                       BlockName
 	Position, Length, BlockSize int64
+	Encodings                   []Encoding
 }
 
 // Budget is K and the keys an offload commit writes per item at their worst

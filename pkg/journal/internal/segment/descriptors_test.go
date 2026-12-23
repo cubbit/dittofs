@@ -3,6 +3,7 @@ package segment_test
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -843,6 +844,56 @@ func TestDescriptorsShutdownWaitsAndUnregisters(t *testing.T) {
 		t.Fatalf("the budget holds %d descriptors after Shutdown, want %d: every slot the cache held is back", got, budgetBefore)
 	}
 
+}
+
+// TestDescriptorsShutdownWakesWhenItsReadersReleaseTogether: the readers of one
+// segment release at once while Shutdown waits on them, and Shutdown returns.
+// The release that ends the wait is whichever comes last, so the window is met
+// only across many rounds: with the two counts lowered in the other order, a
+// round in one or two thousand leaves Shutdown waiting for good.
+func TestDescriptorsShutdownWakesWhenItsReadersReleaseTogether(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	const (
+		rounds  = 15000
+		readers = 16
+	)
+	for round := range rounds {
+		e := newCache(t, 1)
+		e.stock(t, 1)
+		refs := make([]segment.Ref, readers)
+		for i := range refs {
+			r, err := e.c.Acquire(1)
+			if err != nil {
+				t.Fatalf("round %d: acquiring segment 1 failed: %v", round, err)
+			}
+			refs[i] = r
+		}
+
+		done := make(chan error, 1)
+		go func() { done <- e.c.Shutdown() }()
+		for !segment.WaitArmed(e.c) {
+			runtime.Gosched()
+		}
+
+		start := make(chan struct{})
+		for _, r := range refs {
+			go func() {
+				<-start
+				r.Release()
+			}()
+		}
+		close(start)
+
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("round %d: Shutdown = %v, want nil", round, err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("round %d: Shutdown did not return after its %d readers released", round, readers)
+		}
+	}
 }
 
 // TestDescriptorsRaceSoak checks the same contract under the race detector

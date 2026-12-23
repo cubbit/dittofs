@@ -178,8 +178,8 @@ func closedCallsFail(t *testing.T, e Env) {
 		err  func() error
 	}{
 		{"Upload on a closed flow", func() error { return f.Upload(ctx, p.Name, 1, attempt) }},
-		{"Fetch on a closed flow", func() error { return firstErr(t, "Fetch on a closed flow", f.Fetch(ctx, p.Name, nil)) }},
-		{"Prefetch on a closed flow", func() error { return firstErr(t, "Prefetch on a closed flow", f.Prefetch(ctx, p.Name, nil)) }},
+		{"Fetch on a closed flow", func() error { return firstErr(t, "Fetch on a closed flow", f.Fetch(ctx, p.Name, nil, nil)) }},
+		{"Prefetch on a closed flow", func() error { return firstErr(t, "Prefetch on a closed flow", f.Prefetch(ctx, p.Name, nil, nil)) }},
 		{"a second Flow.Close", f.Close},
 	})
 
@@ -198,8 +198,8 @@ func closedCallsFail(t *testing.T, e Env) {
 		{"OpenFlow after Close", func() error { _, err := e.Syncer.OpenFlow(id, false); return err }},
 		{"Unregister after Close of a store with no flow", func() error { return e.Syncer.Unregister(lone) }},
 		{"Upload after Close", func() error { return other.Upload(ctx, p.Name, 1, attempt) }},
-		{"Fetch after Close", func() error { return firstErr(t, "Fetch after Close", other.Fetch(ctx, p.Name, nil)) }},
-		{"Prefetch after Close", func() error { return firstErr(t, "Prefetch after Close", other.Prefetch(ctx, p.Name, nil)) }},
+		{"Fetch after Close", func() error { return firstErr(t, "Fetch after Close", other.Fetch(ctx, p.Name, nil, nil)) }},
+		{"Prefetch after Close", func() error { return firstErr(t, "Prefetch after Close", other.Prefetch(ctx, p.Name, nil, nil)) }},
 		{"Flow.Close after Close", other.Close},
 		{"a second Close", e.Syncer.Close},
 	})
@@ -455,7 +455,7 @@ func closeWaitsForTransfers(t *testing.T, e Env) {
 	go func() {
 		defer close(fetchDone)
 
-		for c, err := range f.Fetch(ctx, fp.Name, nil) {
+		for c, err := range f.Fetch(ctx, fp.Name, nil, fp.Census()) {
 			if err != nil {
 				errs = append(errs, err)
 				continue

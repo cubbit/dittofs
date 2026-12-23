@@ -685,31 +685,34 @@ one gateway node's memory; a client that loses the node signs in again.
   - on `IPC$` either reaches only §5.2's services.
 
   A session setup whose credential fails is never made anonymous or guest; it
-  fails. These rules gate `TREE_CONNECT`; a session re-authenticated as null or
-  guest keeps the trees and keys it already has (re-authentication, below).
+  fails. These rules gate `TREE_CONNECT`.
 - **Re-authentication in place.** A `SESSION_SETUP` naming an existing
   `SessionId` without `SMB2_SESSION_FLAG_BINDING` re-authenticates that session
   ([RFC 18 §3.8](rfc-18-identity.md#3.8%20Re-authentication)): the adapter
-  passes the session's current evidence in `SignInStep`, and a success keeps the
-  session's trees, opens and keys and replaces the session's identity with the
-  one the new proof establishes, in one step, whoever it names, null and
-  guest included. Every open
-  handle keeps the access granted at its open. Any failed re-authentication
-  tears the session down as
+  passes the session's current evidence in `SignInStep`. It **MUST** establish
+  the session's own principal and kind (user, guest or null): a success keeps the
+  session's trees, opens and keys and replaces the rest of its identity, groups
+  and evidence, in one step, so every open's caller stays its opener. The adapter
+  compares the principal the proof establishes with the session's: one that
+  proves another principal, or changes between user, guest and null, **MUST** be
+  answered `STATUS_ACCESS_DENIED` and is a failed one. Any failed
+  re-authentication tears the session down as
   MS-SMB2 3.3.5.5.3 requires: its opens close, pending change notifications
   complete `STATUS_NOTIFY_CLEANUP`, its trees are removed, and the session
   ends through one `Disconnect`, as at `LOGOFF`.
 
-> decision: a successful re-authentication replaces the session's identity in
-> place, and open handles keep the access granted at open. MS-SMB2 3.3.5.5 and
-> the reference servers behave this way, and the reference suite's
-> `smb2.session.reauth2`–`reauth4` depend on it. The ceiling: a handle opened by
-> the earlier identity keeps that identity's grant, whoever the session now
-> acts as; every new open and path call is decided for the new identity. A
-> session re-authenticated as null or guest keeps its trees and the keys its
-> first sign-in derived, so it is never keyless, and a new `TREE_CONNECT` from
-> it follows the null and guest rules above. Overturned by a client shown to
-> rely on a re-authentication narrowing an existing handle's access.
+> decision: a re-authentication renews a proof and never changes the principal.
+> Every call through an open is refused to any principal but its opener
+> ([RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open)), so a session that became
+> another principal could neither use nor close the handles it holds. MS-SMB2
+> 3.3.5.5.3 keeps a valid session's security context on a re-authentication, and
+> Samba refuses a changed primary SID (CVE-2026-120972). The rule is stricter than
+> MS-SMB2 3.3.5.5.2 for an expired session, whose security context that section
+> discards: the session's opens keep their opener either way. The cost: a client that
+> switches user sets up a new session, and `smbtorture`'s older
+> `smb2.session.reauth2` to `reauth5`, which expect the change to succeed, become
+> known failures once the adapter applies this rule. Revisit for a client shown
+> to need a user switch in place.
 - **An expired session keeps its release commands.** On a session past its
   evidence's expiry, every command but `SESSION_SETUP` (re-authentication),
   `LOGOFF`, `CLOSE`, `CANCEL`, an unlocking `LOCK` and an oplock or lease break
@@ -956,11 +959,10 @@ carries many users' sessions at once.
   ([RFC 14 §2.1](rfc-14-open-state.md#2.1%20Client)): the first
   authenticated `SESSION_SETUP` naming a known `ClientGuid` finds that record
   whoever authenticates, and is never refused for its principal.
-  A null session joins no client while it is null: it reaches only `IPC$`
-  (§4.1), whose pipes are the adapter's, and opens no file. One re-authenticated
-  as a user or a guest joins then, as at a first setup. Any other
-  re-authentication leaves the session in the record it had joined until it
-  ends.
+  A null session joins no client: it reaches only `IPC$` (§4.1), whose pipes are
+  the adapter's, and opens no file. A re-authentication keeps a session's kind
+  (§4.1), so a null session never joins one, and a guest session never leaves
+  its own record.
 - A guest session **MUST** join a record of its own, which no other session
   shares, at its setup: the adapter's `Connect` sets `Recovery` never and a
   `Name` made of the session's gateway node, node epoch and session ID, as for
@@ -970,17 +972,10 @@ carries many users' sessions at once.
   (§4.1, §5.1). The guest's `LOGOFF`, or the loss of its last connection, closes
   every open it holds and releases the record, through the `Disconnect` with
   `Last` that a machine's last session sends.
-- A session that is guest at the `CREATE`, by its setup or a re-authentication,
-  is granted no lease, oplock, durable or persistent handle, and the adapter
-  passes no app instance for it. The `CREATE` succeeds with
+- A guest session is granted no lease, oplock, durable or persistent handle, and
+  the adapter passes no app instance for it. The `CREATE` succeeds with
   `SMB2_OPLOCK_LEVEL_NONE`, no lease context and no durable context in the
   response.
-
-  > decision: a guest re-authenticated as a user keeps its own record, so it
-  > gets no lease or durable handle until it signs in on a new session. Moving
-  > it to the machine's record would leave its session's opens under two
-  > clients, and its end would need a `Disconnect` for each. Revisit if a client
-  > is captured upgrading a guest session and then asking for either.
 - A connection whose `NEGOTIATE` carried an all-zero `ClientGuid` **MUST** be
   served, and none of its sessions joins a machine's record: they keep their
   identity, signing and share access. Each of its sessions that authenticates,
@@ -1028,9 +1023,7 @@ carries many users' sessions at once.
   names none: it asks the
   adapter on each node in `Reach.Sessions` in parallel, giving it the openers,
   and each picks a session of the client signed in now as an opener, or none,
-  and answers whether it sent ([RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks)). A session
-  re-authenticated as another principal, null or guest is therefore never
-  picked for the opener's break. An acknowledgement is checked against the open's principal, not only
+  and answers whether it sent ([RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks)). An acknowledgement is checked against the open's principal, not only
   the `ClientGuid`; one arriving on the connection the break was sent on is
   made as the session the break was sent to, since the sessions of one
   machine's users share that connection and MS-SMB2 does not say which of them
@@ -1179,8 +1172,8 @@ up its cache, and how a reconnect finds its open.
   disposition, desired access, share access as the deny mode, a wanted lease and
   a durability, in one atomic step.
 - Each create option and create context (a tagged extra in the request: a lease
-  request, a durability request, a snapshot time) maps to one service concept or
-  is refused, as [Appendix D](#Appendix%20D%20%E2%80%94%20create%20options%20and%20contexts)
+  request, a durability request, a snapshot time) maps to one service concept, is
+  accepted as a hint, is ignored or is refused, as [Appendix D](#Appendix%20D%20%E2%80%94%20create%20options%20and%20contexts)
   lists. Three are worth knowing: opening by numeric id is refused, because
   nothing indexes files by id ([RFC 7 §6.5](rfc-7-namespace-metadata.md#6.5%20A%20protocol%27s%20numeric%20file%20id%20is%20a%20stored%20number%2C%20never%20reused)); a create carrying an app instance id closes an
   earlier open with the same id, from another client and only for a caller
@@ -1190,8 +1183,11 @@ up its cache, and how a reconnect finds its open.
   `OpenID`, which every open by a call stating `SMBCaps` gets, as it holds `WantOpenID`, unique across the installation
   ([RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open)), and name the open's shard, so any node finds the open from it and routes a
   reconnect to its primary without the path (§6.4).
-- Its volatile half names the entry in the gateway node's table and is
-  invalid on any other node.
+- Its volatile half names the entry in the gateway node's table, is never all
+  ones, is never reissued in its session and is invalid on any other node.
+  Outside a reconnect, which §6.4 answers, a request whose persistent half is
+  not the one that entry's open was given is `STATUS_FILE_CLOSED`, as is one
+  whose volatile half names no entry.
 - **Generic rights are mapped before the open.** `GENERIC_READ`,
   `GENERIC_WRITE`, `GENERIC_EXECUTE` and `GENERIC_ALL` in `DesiredAccess`
   (MS-SMB2 2.2.13.1) **MUST** be mapped through the file generic mapping to
@@ -1888,7 +1884,8 @@ holds an open, so that its own writes do not move it.
 - Setting it below the end of file truncates (MS-FSA). Setting it above the
   end of file, by `FileAllocationInformation` or the `AlSi` create context, is
   accepted as a hint: it succeeds, reserves nothing, and leaves the end of file
-  and the reported allocation where they were.
+  and the reported allocation where they were. An `AlSi` never truncates and is
+  no `OpenRequest` field.
 
 > decision: allocation size above the end of file is a hint, not a
 > reservation, because nothing below the adapter reserves space: the service
@@ -2303,6 +2300,10 @@ A Windows file can carry named alternate data streams beside its main content.
   (RFC 7's `Stream` file); `name::$DATA` and `name` open the file.
 - Any other type after the second colon is `STATUS_OBJECT_NAME_INVALID`; the
   type `$DATA` is matched without case.
+- A path is split at `\` into components, and a component at the wire's `:`,
+  before any private-use character is mapped back (§12.3), so U+F022 never
+  separates a stream. A component ending in `:`, and a stream or type on any
+  component but the last, are `STATUS_OBJECT_NAME_INVALID`.
 - Stream names compare without case on every share, folded unit for unit by
   the share's upcase table, or on a case-sensitive share by the first table
   [RFC 7 §3.3](rfc-7-namespace-metadata.md#3.3%20Case) names.
@@ -3325,7 +3326,7 @@ name, a SID, a principal or a client address
 | --- | --- | --- |
 | §3.1 dialects | An SMB1-only and a 2.0.2-only negotiate are refused; a 3.1.1 client gets SHA-512 and its first shared cipher. | an SMB1 fallback left in |
 | §3.1 server GUID | Negotiate, restart the node, negotiate again: assert one `ServerGuid`, the installation's ID. **(cluster)** Negotiate with a second gateway node: assert the same one. | a GUID drawn at each start, or the node's own ID |
-| §4.1 signing | Negotiate from 2.1, 3.0 and 3.1.1 clients; assert `SMB2_NEGOTIATE_SIGNING_REQUIRED` in every response. After session setup, send an unsigned, unencrypted request; assert `STATUS_ACCESS_DENIED`. Replay a message ID already answered, with a bad signature: assert the connection closed and no second signed response for that ID. Set up a null session and a guest one: assert each `TREE_CONNECT` to `IPC$` succeeds and to a data share without the guest flag is `STATUS_ACCESS_DENIED`. Set the share's guest flag: assert the guest's `TREE_CONNECT` succeeds unsigned and the null session's is still `STATUS_ACCESS_DENIED`; set the share to encrypt as well: assert the guest refused. Re-authenticate a signed session as guest: assert it succeeds and its trees remain. Send a signed request with one signature byte flipped; assert `STATUS_ACCESS_DENIED` on its message ID and the next request on the connection served. Under each signing algorithm, hold a blocking `LOCK` and send a signed `CANCEL` for it: assert `STATUS_CANCELLED` and the connection open. Hold one again and send an unsigned `CANCEL` for it naming the session: assert `STATUS_ACCESS_DENIED` under a zero signature and the `LOCK` still held pending. Send a `CANCEL` with one signature byte flipped: assert the connection closed with no response. | a per-share signing flag, unsigned requests accepted, a null session or a guest without the share's flag reaching data, a guest on an encrypting share, or a bad signature on any request but a `CANCEL` dropped unanswered, or one on a `CANCEL` answered, or an unsigned `CANCEL` ending the hold |
+| §4.1 signing | Negotiate from 2.1, 3.0 and 3.1.1 clients; assert `SMB2_NEGOTIATE_SIGNING_REQUIRED` in every response. After session setup, send an unsigned, unencrypted request; assert `STATUS_ACCESS_DENIED`. Replay a message ID already answered, with a bad signature: assert the connection closed and no second signed response for that ID. Set up a null session and a guest one: assert each `TREE_CONNECT` to `IPC$` succeeds and to a data share without the guest flag is `STATUS_ACCESS_DENIED`. Set the share's guest flag: assert the guest's `TREE_CONNECT` succeeds unsigned and the null session's is still `STATUS_ACCESS_DENIED`; set the share to encrypt as well: assert the guest refused. Re-authenticate a signed session as guest: assert `STATUS_ACCESS_DENIED`, and the session and its trees gone. Send a signed request with one signature byte flipped; assert `STATUS_ACCESS_DENIED` on its message ID and the next request on the connection served. Under each signing algorithm, hold a blocking `LOCK` and send a signed `CANCEL` for it: assert `STATUS_CANCELLED` and the connection open. Hold one again and send an unsigned `CANCEL` for it naming the session: assert `STATUS_ACCESS_DENIED` under a zero signature and the `LOCK` still held pending. Send a `CANCEL` with one signature byte flipped: assert the connection closed with no response. | a per-share signing flag, unsigned requests accepted, a null session or a guest without the share's flag reaching data, a guest on an encrypting share, or a bad signature on any request but a `CANCEL` dropped unanswered, or one on a `CANCEL` answered, or an unsigned `CANCEL` ending the hold |
 | §10 `IOCTL` header | Send an `IOCTL` with `Flags` 0 and a `FileId` naming no open: `STATUS_NOT_SUPPORTED`. From a 3.0 client, send `VALIDATE_NEGOTIATE_INFO` with `MaxOutputResponse` 0, 1 and 23, each on its own connection: each closes it with no response. Send `VALIDATE_NEGOTIATE_INFO` with `Flags` 0 and `MaxOutputResponse` 0: `STATUS_NOT_SUPPORTED`, the connection open. | an `IOCTL` run as an FSCTL, a validation answered into a buffer the client did not offer, or a connection closed for one without the flag |
 | §4.4 client record | From one machine, sign in as alice and then bob on two connections with one `ClientGuid`: assert both sessions succeed under one client record, and that bob's durable reconnect naming alice's FileId is refused. | a principal kept on the SMB client record, or opens checked against it |
 | §4.1, §5.1 encryption | A 3.1.1 session that does not encrypt connects to an encrypting share: assert the tree connect reply is unencrypted and carries `SMB2_SHAREFLAG_ENCRYPT_DATA`, the next request is accepted only encrypted, and an unencrypted one is `STATUS_ACCESS_DENIED`; a signed, unencrypted `CANCEL`, synchronous or asynchronous, of a request held on that tree ends it. A 3.1.1 client sharing no cipher, and a 2.1 client, are refused at tree connect. | a session refused at tree connect for not encrypting, or an unencrypted request accepted on an encrypting share |
@@ -3333,8 +3334,8 @@ name, a SID, a principal or a client address
 | §4.1 ticket addresses | Sign in with Kerberos tickets carrying no addresses, a NetBIOS address only, the connection's IPv4 address, and another IPv4 address only: assert the first three accepted and the last refused. | addresses ignored, or a NetBIOS entry treated as a restriction |
 | §4.2 multichannel | smbtorture `smb2.multichannel`; then bind a channel to a session on another node and assert `STATUS_USER_SESSION_DELETED`. | channels accepted across nodes |
 | §4.2 bind refusals | On one node, send a bind for each row of §4.2's table: assert its status, that a `TREE_CONNECT` naming the session on that connection is then `STATUS_USER_SESSION_DELETED`, except where the connection already carried the session, and, where the session is established and valid, that it still serves its first channel. | a channel added that the table refuses, or a session damaged by a refused bind |
-| §4.4 zero `ClientGuid` | Negotiate with an all-zero `ClientGuid` from two machines and sign in as users: assert each session sends `Connect` under a name of its own, an open asking for a lease and a durable handle succeeds and gets neither, one asking for a persistent handle on a continuously available share gets none, a `CREATE` with the same app instance id from the second leaves the first's open, and a `LOGOFF` of one closes its opens alone. Set up a null session: assert no `Connect` is sent, then re-authenticate it as a user and assert one is. | unrelated machines merged into one client record, or closing each other's opens; an authenticated open refused or left behind for lack of a client |
-| §4.4 guest session | Set up two guest sessions sending one non-zero `ClientGuid`, on a share whose policy enables guest access: assert each sends `Connect` with `Recovery` never under a name of its own, which is not the `ClientGuid`; a `CREATE` asking for a lease and a durable handle succeeds and gets neither; and a `LOGOFF` of one, then a dropped connection of the other, closes that session's opens alone and releases its record. Re-authenticate a guest as a user: assert no second `Connect`. | a guest's `CREATE` refused for lack of a client; a guest in a machine's record, or in another guest's; a guest's open left behind |
+| §4.4 zero `ClientGuid` | Negotiate with an all-zero `ClientGuid` from two machines and sign in as users: assert each session sends `Connect` under a name of its own, an open asking for a lease and a durable handle succeeds and gets neither, one asking for a persistent handle on a continuously available share gets none, a `CREATE` with the same app instance id from the second leaves the first's open, and a `LOGOFF` of one closes its opens alone. Set up a null session: assert no `Connect` is sent, and that re-authenticating it as a user is refused and still sends none. | unrelated machines merged into one client record, or closing each other's opens; an authenticated open refused or left behind for lack of a client |
+| §4.4 guest session | Set up two guest sessions sending one non-zero `ClientGuid`, on a share whose policy enables guest access: assert each sends `Connect` with `Recovery` never under a name of its own, which is not the `ClientGuid`; a `CREATE` asking for a lease and a durable handle succeeds and gets neither; and a `LOGOFF` of one, then a dropped connection of the other, closes that session's opens alone and releases its record. Re-authenticate a guest as a user: assert it is refused, sends no `Connect`, and releases the guest's record. | a guest's `CREATE` refused for lack of a client; a guest in a machine's record, or in another guest's; a guest's open left behind |
 | §4.3, §6.4 reconnect | smbtorture `smb2.durable-open`, `smb2.durable-v2-open`; a Windows client copying a large file while its gateway node is killed finishes the copy; repeat killing the primary. | sessions assumed durable; reconnect matched on FileId alone |
 | §6.4 matching | Reconnect with another user, another share, another `CreateGuid`; assert each refused. | |
 | §6.4 directory | On a continuously available share, open a directory asking a persistent handle and a lease: assert the open succeeds with no durable context and no lease. Drop the network and reconnect it, once with the lease key and once without: assert `STATUS_OBJECT_NAME_NOT_FOUND` each time. | a persistent handle granted on a directory |
@@ -3387,7 +3388,7 @@ name, a SID, a principal or a client address
 | §11 backup intent | A session whose principal a grant names `admin`: open a file its DACL denies without `FILE_OPEN_FOR_BACKUP_INTENT`, assert `STATUS_ACCESS_DENIED` and `MaximalAccess` without the denied right; with it, assert granted. A guest session with the intent: assert denied. As that `admin`, open with the intent and `MAXIMUM_ALLOWED` a file whose DACL grants it nothing: assert granted, and a read and a write through the handle served. As that `admin`, run `robocopy /B /SECFIX` of a tree whose files' DACLs exclude the `admin`, with other owners and groups: assert every file's owner, group and DACL restored. Set another owner through a handle opened without the intent: assert `STATUS_ACCESS_DENIED`. | privilege applied to every open of an `admin` session, or stopping at the intent `CREATE` so a restore cannot set a DACL |
 | §5.2 IPC$ | smbtorture `rpc.srvsvc`, `rpc.wkssvc`; a hidden share is absent from `NetShareEnumAll`. | |
 | §2 profile containers | The reference workload's sign-in storm and an hour of random 64 KiB overwrites, with a gateway node and then a primary failed mid-run: every container mounts again without a repair prompt, and every write acknowledged before the failure reads back. Then truncate a container by 20% through the session's own handle, as sign-out compaction does, and read it back cold (no cache on the reading node): byte-for-byte equal to the expected prefix. | a truncate through a held handle that leaves stale data past the new end, or loses data before it |
-| §4.1 re-authentication | alice holds a Kerberos session with a tree and an open. Re-authenticate with alice's wrong password: the session, its tree and open gone, pending notifies completed `STATUS_NOTIFY_CLEANUP`. Re-authenticate as alice with a new ticket: the tree and open still work and the new expiry is in force. Re-authenticate as bob: a new open is decided for bob, and alice's open keeps the access it was granted. smbtorture `smb2.session.reauth1`–`reauth6` pass as they do against the reference servers. |
+| §4.1 re-authentication | alice holds a Kerberos session with a tree and an open. Re-authenticate with alice's wrong password: the session, its tree and open gone, pending notifies completed `STATUS_NOTIFY_CLEANUP`. Re-authenticate as alice with a new ticket: the tree and open still work and the new expiry is in force. Re-authenticate as bob, and in a second run as anonymous: `STATUS_ACCESS_DENIED`, and the session, its tree and open gone. Re-authenticate an anonymous session as alice: `STATUS_ACCESS_DENIED`, and the session gone. smbtorture `smb2.session.reauth1` and `reauth6` pass, and `reauth2` to `reauth5` as an smbtorture carrying Samba's fix for CVE-2026-120972 expects the refusal. |
 | §16.5 chains | smbtorture `smb2.compound.interim1`: a `CHANGE_NOTIFY` that is a chain's last member goes pending after the `CREATE` before it succeeds, and a `CANCEL` ends it `STATUS_CANCELLED`. smbtorture `smb2.compound.interim2`: a `CHANGE_NOTIFY` before the last member is answered `STATUS_INTERNAL_ERROR` and the `GETINFO` after it succeeds. | a member before the last held pending, or a pending last member answered at once |
 | §4.1 expired session | smbtorture `smb2.session.expire2s`. Let a session's ticket expire: assert a `READ` is `STATUS_NETWORK_SESSION_EXPIRED`, a signed `CANCEL` of a held request ends it, and `CLOSE`, an unlocking `LOCK`, a lease break acknowledgement and `LOGOFF` succeed. |
 | §4.3 `PreviousSessionId` | alice holds a session; a new `SESSION_SETUP` names it with a wrong password, then with a null session, then as bob: assert alice's session and opens untouched each time. Then as alice: assert it torn down. |
@@ -3432,6 +3433,7 @@ that starts passing means the decision changed and this list is stale.
 | smbtorture `smb2.streams.basefile-rename-with-open-stream` | a rename of a file whose stream is open sharing delete is granted (§12.1) |
 | smbtorture `smb2.name-mangling.mangle`, `smb2.name-mangling.mangled-mask` | no 8.3 short names (§9.2, Appendix E.3) |
 | smbtorture `smb2.dirlease` tests | no directory leases (§6.2) |
+| smbtorture `smb2.session.reauth2` to `reauth5`, and `smb2.reauth2` to `reauth5` in the Kerberos run | a re-authentication never changes the principal (§4.1); only while the harness pins an smbtorture without Samba's fix for CVE-2026-120972, as 4.22.6 is |
 | smbtorture `smb2.persistent-open.directory-disconnect` | no persistent handle on a directory (§6.4) |
 | WPTS `BVT_Negotiate_SMB2002`, `BVT_Negotiate_Compatible_2002` | SMB 2.0.2 refused (§3.1) |
 | WPTS `Negotiate_SMB311_IsServerToClientNotificationsSupported` | `SMB2_GLOBAL_CAP_NOTIFICATIONS` clear (§3.1) |
@@ -3583,16 +3585,26 @@ Every share, whatever its policy:
 | `FILE_OPEN_FOR_BACKUP_INTENT` | the open, and every request through it, is privileged when the session's principal is ([§11](#11.%20Security%20descriptors)); otherwise ignored |
 | `GENERIC_*` in `DesiredAccess` | mapped to `FILE_GENERIC_*` / `FILE_ALL_ACCESS` before `Open` ([§6.1](#6.1%20Opening%20a%20file)) |
 | `FILE_OPEN_BY_FILE_ID` | `STATUS_NOT_SUPPORTED`: no index from a numeric id to a file ([RFC 7 §6.5](rfc-7-namespace-metadata.md#6.5%20A%20protocol%27s%20numeric%20file%20id%20is%20a%20stored%20number%2C%20never%20reused)) |
+| `FILE_NO_EA_KNOWLEDGE` | `STATUS_ACCESS_DENIED` beside `ExtA` (MS-SMB2 2.2.13); otherwise nothing, as no extended attribute keeps a `FILE_NEED_EA` flag |
 | `MxAc` (maximal access) | `OpenResult.MaximalAccess` ([§11](#11.%20Security%20descriptors)) |
 | `QFid` (on-disk id) | `FileId` as `FileIdInformation` reports it ([Appendix E.1](#E.1%20Supported)) |
 | `RqLs` v1 and v2 (lease request) | a lease request ([§6.2](#6.2%20Oplocks%20are%20leases)) |
 | `DHnQ`, `DH2Q`, `DHnC`, `DH2C` (durable request, reconnect) | durability and reconnect ([§6.4](#6.4%20Durable%20and%20persistent%20handles)) |
-| `AlSi` (allocation size) | allocation size ([§9.3](#9.3%20Timestamps%2C%20allocation%20and%20sparse%20files)) |
+| `AlSi` (allocation size) | nothing: a hint the open accepts ([§9.3](#9.3%20Timestamps%2C%20allocation%20and%20sparse%20files)) |
 | `SecD` (security descriptor) | the new file's ACL, owner and group, in place of the inherited ACL ([§11](#11.%20Security%20descriptors)) |
-| `ExtA` (extended attributes) | initial extended attributes ([§9.5](#9.5%20Extended%20attributes)) |
+| `ExtA` (extended attributes) | `CreateArgs.Xattrs`, the extended attributes of a file the open creates ([§9.5](#9.5%20Extended%20attributes)) |
 | `TWrp` (timewarp) | the snapshot at that time ([§15](#15.%20Previous%20Versions)) |
 | `AppInstanceId`, `AppInstanceVersion` | RFC 14's `Durable.Instance`; a second open with the same id, from another client that may read the file, closes the first (§6.4) |
 | `SVHDX_OPEN_DEVICE_CONTEXT` (shared virtual disk) | `STATUS_NOT_SUPPORTED` |
+
+A context the table does not list is ignored
+([§16](#16.%20Translation)). `DHnQ` beside `DHnC` is ignored. `DH2Q` beside
+`DHnQ`, `DHnC` or `DH2C`, and `DH2C` beside `DHnQ` or `DHnC`, are
+`STATUS_INVALID_PARAMETER`, as is a listed context carried twice.
+
+> decision: MS-SMB2 names no answer for a repeated context. Refusing it keeps the
+> server from choosing which of two requests a client meant. A client seen to
+> repeat one would overturn it.
 
 ## Appendix E — information classes
 
@@ -3671,7 +3683,7 @@ What each method then calls below is
 | `LOGOFF` | `Disconnect` with `Logoff`, which closes every open of the session, durable and persistent ones included, running delete on close and orphan releases through `Sink.Closed` as a `CLOSE` runs them, and `Last` with the node entry's latest `Gen` when it was the node's last session of the client, repeated at the newer `Gen` it returns while the node still holds none; `ErrStaleClient` counts as success | MS-SMB2 3.3.5.6 closes every open of the session; a lost connection's `Disconnect`, without `Logoff`, keeps its persistent opens and the durable ones a grant with handle caching covers ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)) |
 | `TREE_CONNECT` | `Root` with the name, then `StatFS` for the share's ID; `\IPC$`: none | `IPC$` is the adapter's RPC endpoint, not a share, and reaches no file |
 | `TREE_DISCONNECT` | closes every open of the tree; `\IPC$`: no service call | MS-SMB2 3.3.5.8; gap: no [RFC 17](rfc-17-vfs.md) call closes one tree's opens, and one `Close` for each is more than [RFC 20 §4.3](rfc-20-adapters.md#4.3%20A%20handler%20makes%20at%20most%20one%20mutating%20call) allows a handler |
-| `CREATE` | `Open` | durable and reconnect contexts (`DHnQ`, `DH2Q`, `DHnC`, `DH2C`), `RqLs`, `QFid`, `SecD`, `ExtA`, `AlSi`, `TWrp` and `AppInstanceId` are `OpenRequest` fields ([Appendix D](#Appendix%20D%20%E2%80%94%20create%20options%20and%20contexts)), and `MxAc`'s answer is `OpenResult.MaximalAccess` ([§11](#11.%20Security%20descriptors)); `FILE_OPEN_BY_FILE_ID` and shared virtual disks not supported |
+| `CREATE` | `Open` | durable and reconnect contexts (`DHnQ`, `DH2Q`, `DHnC`, `DH2C`), `RqLs`, `QFid`, `SecD`, `ExtA`, `TWrp` and `AppInstanceId` are `OpenRequest` fields ([Appendix D](#Appendix%20D%20%E2%80%94%20create%20options%20and%20contexts)), and `MxAc`'s answer is `OpenResult.MaximalAccess` ([§11](#11.%20Security%20descriptors)); `FILE_OPEN_BY_FILE_ID` and shared virtual disks not supported |
 | `CLOSE` | `Close` | |
 | `FLUSH` | `Commit` | |
 | `READ`, `WRITE` | `Read`, `Write` | |

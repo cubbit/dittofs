@@ -976,16 +976,15 @@ client rows; Appendix G's `SESSION_SETUP` and `LOGOFF`; RFC 20 §3.2's cleanup p
   `ClientInfo` with `ClientIsMachine` set and `Recovery` reconnect (RFC 22 §4.4, §16.4),
   outside the one-call rule (A5), its `Gen`, and Appendix G's counted and skipped setups; `LOGOFF`
   as `Disconnect` with `Logoff`, and `Last` at the node's last session, repeated at a newer `Gen`
-  outside the rule (A5); a session joins no client while null, and joins at a
-  re-authentication that makes it a user or a guest; a guest session joins a record of its own,
+  outside the rule (A5); a null session joins no client; a guest session joins a record of its own,
   named by the session, with `Recovery` never; an authenticated session of an
   all-zero `ClientGuid` joins a record of its own; records no live node lists and that hold
   nothing released, with the store call that lists client records (RFC 14 §2.1, §11.1); RFC 14's
   L52 cases.
-- T5.5 Re-authentication in place, its failure torn down as a `LOGOFF`; an expired session refused
-  `STATUS_NETWORK_SESSION_EXPIRED` but for re-authentication, `LOGOFF`, the releases and
-  `CANCEL`; a null session re-authenticated as a user joins its client, and a guest one keeps its
-  own record (RFC 22 §4.4).
+- T5.5 Re-authentication in place, its failure torn down as a `LOGOFF`, one that changes the
+  principal or the kind refused `STATUS_ACCESS_DENIED` as a failed one (RFC 22 §4.1); an expired
+  session refused `STATUS_NETWORK_SESSION_EXPIRED` but for re-authentication, `LOGOFF`, the
+  releases and `CANCEL`.
 - T5.6 Multichannel: binding, channel signing keys, on 3.1.1 from the session's preauthentication
   hash on the binding connection, never the first channel's (T3.5), each refusal of
   RFC 22 §4.2's table with its status; `QUERY_NETWORK_INTERFACE_INFO` with this node's addresses, an
@@ -1056,7 +1055,7 @@ Appendix G's `CREATE`, `CLOSE`, `READ`, `WRITE` and `FLUSH`; RFC 19 §2.4, §3.4
   `FileWriteThrough` included.
 - T7.2 `FileId`s: the persistent half from the open's `OpenID` and shard, which every `CREATE` gets
   from `SMBCaps`' `WantOpenID` (RFC 22 §6.1), through `pkg/vfs`'s codec;
-  the volatile half in the session's table, never reissued while held (RFC 20 §2.2); a request
+  the volatile half in the session's table, never reissued in its session (RFC 22 §6.1); a request
   acts only on an open of its own tree, another tree's `FileId` answered `STATUS_FILE_CLOSED`, with
   a test, but for the source of a copy or clone (T13.2); a related
   member's current open; a `FileId` answered `STATUS_FILE_CLOSED` for `ErrState` (`Revoked`), then
@@ -1071,7 +1070,9 @@ Appendix G's `CREATE`, `CLOSE`, `READ`, `WRITE` and `FLUSH`; RFC 19 §2.4, §3.4
   the only open where privilege counts, since T5.3's `Call` leaves `PrivilegeOnEveryCall` unset (amendment A3; the refusals are T2.4's tests); masks total
   and round-tripping.
 - T7.5 `CREATE`: one `Open` with disposition, access, deny mode, directory, name and the options of
-  Appendix D; open by file ID and shared virtual disks refused; a named stream opened through
+  Appendix D; `ExtA` as `CreateArgs.Xattrs`, with the field and its apply in `Namespace.Create`; open by file ID and shared virtual disks refused; tests of
+  a `CREATE` carrying `AAPL` and an unknown 16-byte tag, of each refused context pair, and of `ExtA`
+  applied and refused, a list past the total bound and `FILE_NO_EA_KNOWLEDGE` beside it included; a named stream opened through
   T2.5's field as plan gap 25 settles (deferred, §6.5); a stream's delete refused before the call,
   from the request alone (§12.1); the reply's `MaximalAccess` and `QFid`; §16.5's read-only narrowing
   (`ErrReadOnly`, T3.8's row); §18's generic-rights and delete-through-the-parent rows on
@@ -1613,13 +1614,9 @@ settled keeps its number, with what settled it.
     spelling (RFC 7 §3.8); on a `posix` share the ambiguity is accepted, §12.3's mapping staying as
     it is, with no promise across protocols. T2.4 builds the service's half, T8.1 tests what SMB
     shows. Epics 2 and 8.
-28. **The stream split and the unmapping** (RFC 22 §12.1, §12.3). §12.1 names no order between
-    splitting a path at a stream's `:` and unmapping the private-use characters, so NFS's `a:b`,
-    shown as `a` U+F022 `b`, could open stream `b` of `a`; and it leaves `name:`, `name:stream:` and
-    `a:s\b` open. On a `windows` share A7 settles the order: no stored name holds a literal `:`, so
-    SMB splits a stream at `:` with nothing to unmap. On a `posix` share §12.3 still unmaps, so the
-    order stays open there. Proposed for the RFC pull request: on a `posix` share split at the
-    literal `:` first, and on either answer `name:`, `name:stream:` and `a:s\b`. Epics 7 and 8.
+28. **The stream split and the unmapping** (RFC 22 §12.1, §12.3). Settled by RFC 22 §12.1: a path is
+    split at the wire's `:` before any private-use character is mapped back, on either kind of share,
+    and `name:`, `name:stream:` and a stream on an inner component are refused. Epics 7 and 8.
 29. **A change notification's buffer** (RFC 22 §8, §3.3). §8 buffers changes per open up to the
     request's `OutputBufferLength`, while §3.3 keeps a parked notification to a small-class reply,
     and neither caps the adapter's memory per client. Settled in review (Simone, 13 Nov): one
@@ -1627,13 +1624,10 @@ settled keeps its number, with what settled it.
     client; past it the next request completes `STATUS_NOTIFY_ENUM_DIR`, as §8 already answers an
     overflow, with no share per client under it. For the RFC pull request: §8 says so, the cap
     read against RFC 24's node budget. Epic 11 (T11.4).
-30. **An unknown create context** (RFC 22 Appendix D, §6.1, §16; rule 8). Appendix D lists the known
-    tags and never says what an unknown one gets, while rule 8's "named refusal, never a default"
-    reads as a refusal; macOS sends `AAPL`, and MS-SMB2's product behaviour notes Windows servers
-    ignoring a context they do not define. A duplicate tag, and `DHnQ` beside `DH2Q`, are
-    unspecified too. Proposed for the RFC pull request: Appendix D answers each as MS-SMB2's
-    `CREATE` processing does, and T7.5 answers so, with a test of a `CREATE` carrying `AAPL` and an
-    unknown 16-byte tag. Epic 7.
+30. **An unknown create context** (RFC 22 Appendix D, §16). Settled by RFC 22 Appendix D: an unknown
+    one is ignored, and a listed one carried twice, or a conflicting pair of durable contexts
+    (`DH2Q` beside any other, `DH2C` beside `DHnQ` or `DHnC`), is refused. T7.5 answers so, with a
+    test of a `CREATE` carrying `AAPL` and an unknown 16-byte tag. Epic 7.
 31. **A reply larger than the client's buffer** (RFC 22 §9, §10, §11). RFC 22 names no
     `STATUS_BUFFER_TOO_SMALL` or `STATUS_BUFFER_OVERFLOW` for `QUERY_INFO`, a security descriptor
     or `QUERY_ALLOCATED_RANGES`, and Explorer's security tab sizes a descriptor by asking first
@@ -1651,9 +1645,9 @@ settled keeps its number, with what settled it.
     its authenticated sessions joins a record of its own, so its opens get no lease, oplock,
     durable or persistent handle. Epic 5 (T5.4), with T9.2, T10.1 and T10.4.
 35. **Reused resume keys and volatile `FileId`s** (RFC 22 §6.1, Appendix F's
-    `SRV_REQUEST_RESUME_KEY`). Either can name a later open after a `CLOSE` or in another session.
-    Proposed for the RFC pull request: generation bits in both, so a stale one names nothing.
-    Epics 7 and 13.
+    `SRV_REQUEST_RESUME_KEY`). For a `FileId`, settled by RFC 22 §6.1: the volatile half is never
+    reissued in its session, and the persistent half must match. A resume key can still name a later
+    open. Proposed for the RFC pull request: generation bits in it. Epic 13.
 36. **Closing one tree's opens** (RFC 17, RFC 20 §4.3, RFC 22 Appendix G). `TREE_DISCONNECT` closes
     every open of the tree, no RFC 17 call does it, and one `Close` per open is more than §4.3
     allows. Proposed for the RFC pull request: one service call, or an exemption in §4.3. It settles

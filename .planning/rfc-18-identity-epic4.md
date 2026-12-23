@@ -74,13 +74,14 @@ the local check against a sealed NT hash; the NTLM-off refusal at sign-in; the t
   the CHALLENGE advertising the installation's name: the RFC 18 plan's deferral ledger row "The
   CHALLENGE's AV pairs"; `MsvAvNbComputerName`'s value, `identity.netbios_name`, and the seam that
   hands `gss` it: E7's T7.11.
-- RFC 18 §3.6's first rule, null and guest sessions set up as anonymous with no key, and §3.8's
-  re-authentication as null or guest keeping the first keys: `gss` and RFC 22's session code set
-  them up without `SignIn` (RFC 20 §4.4; RFC 22's plan's S4), so nothing here can break them.
+- RFC 18 §3.6's first rule, null and guest sessions set up as anonymous with no key, holds because `gss` and RFC 22's
+  session code set them up without `SignIn` (RFC 20 §4.4; RFC 22's plan's S4), so nothing here
+  can break them. §3.8's refusal of a re-authentication that changes the principal or the kind
+  is RFC 22's session code's.
   This epic owns only §3.6's refusal: a failure never becomes one (R16, D3).
 - Refusing calls on an established NTLM session once `identity.ntlm` is off: resolution, E3's
   T3.10. This epic refuses the sign-in.
-- Replacing a session's identity in place, keeping its trees and opens, and ending it on a failed
+- Replacing a session's groups and evidence in place, keeping its trees and opens, and ending it on a failed
   re-authentication: RFC 22's adapter. §10's "re-authentication" and "no map to guest" rows: E9.
 - `identity_authentications_total`'s registration in the node's table: E8.
 - RFC 25's `logon` stream itself: the deferral ledger row "RFC 25's `logon` stream; attempts are

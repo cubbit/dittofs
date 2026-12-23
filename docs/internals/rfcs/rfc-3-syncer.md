@@ -324,7 +324,7 @@ Signatures are indicative; the obligations are normative.
 ```go
 // The syncer uses RFC 4's contract, package remote, as it is (RFC 0 §1.2):
 // remote.Name, Range, Chunk, ChunkRange, Direction (DirPut, DirGet), Version,
-// Checksum, StoredSum, Meter, and the error set of RFC 4 §4.8 with its Cause.
+// Checksum, StoredSum, Meter, Census, and the error set of RFC 4 §4.8 with its Cause.
 // It declares none of them again.
 
 // Store is what the syncer needs from a backend, declared here and named for
@@ -333,9 +333,9 @@ Signatures are indicative; the obligations are normative.
 type Store interface {
     // Get reads the chunks named in want, or the whole block when want is empty.
     // Ranges adjacent in the block are read with one request. Each chunk comes
-    // back decoded and verified against its own hash (RFC 4 §3.4). m receives
-    // the encoded bytes as they arrive (§2.4).
-    Get(ctx context.Context, name remote.Name, want []remote.ChunkRange, m remote.Meter) iter.Seq2[remote.Chunk, error]
+    // back decoded under census, the block record's, and verified against its
+    // own hash (RFC 4 §3.4). m receives the encoded bytes as they arrive (§2.4).
+    Get(ctx context.Context, name remote.Name, want []remote.ChunkRange, census remote.Census, m remote.Meter) iter.Seq2[remote.Chunk, error]
     // Health is RFC 4 §4.7's probe call of direction d, passed straight through.
     Health(ctx context.Context, d remote.Direction) error
 }
@@ -382,8 +382,9 @@ type Flow interface {
     // overlapping try's failed put; RFC 4's
     // codec.Store.NewPut(name, nonce, pin, src) builds it (RFC 4 §4.3).
     Upload(ctx context.Context, name remote.Name, size int64, attempt func(ctx context.Context, m remote.Meter) error) error
-    Fetch(ctx context.Context, name remote.Name, want []remote.ChunkRange) iter.Seq2[remote.Chunk, error]
-    Prefetch(ctx context.Context, name remote.Name, want []remote.ChunkRange) iter.Seq2[remote.Chunk, error]
+    // Fetch and Prefetch pass census, the block's, to Store.Get unread.
+    Fetch(ctx context.Context, name remote.Name, want []remote.ChunkRange, census remote.Census) iter.Seq2[remote.Chunk, error]
+    Prefetch(ctx context.Context, name remote.Name, want []remote.ChunkRange, census remote.Census) iter.Seq2[remote.Chunk, error]
     // A raw transfer carries a block, or an export part or head, byte for byte
     // between two stores, never decoding it; a copying backup uses it (RFC 26
     // §2.4.2). FetchRaw writes the whole stored object into the caller's writer at

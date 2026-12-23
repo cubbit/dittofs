@@ -74,7 +74,7 @@ func TestFetchRetriesAGetFailedBeforeItsFirstChunk(t *testing.T) {
 		name, cs, ranges := e.putBlock(t, 1)
 		undo, _ := e.faults(t).Fail(remote.DirGet, remote.ErrTransient, 1)
 		defer undo()
-		got, errs := drain(e.f.Fetch(t.Context(), name, nil))
+		got, errs := drain(e.f.Fetch(t.Context(), name, nil, nil))
 		if len(errs) != 0 {
 			t.Errorf("Fetch after one transient failure yielded errors %v, want none", errs)
 		}
@@ -112,7 +112,7 @@ func TestFetchCutAfterAChunkReportsItsErrorOnce(t *testing.T) {
 		name, cs, ranges := e.putBlock(t, 1)
 		undo, _ := e.faults(t).Cut(remote.DirGet, ranges[1].Range.Off, 1)
 		defer undo()
-		got, errs := drain(e.f.Fetch(t.Context(), name, nil))
+		got, errs := drain(e.f.Fetch(t.Context(), name, nil, nil))
 		if !sameChunks(got, cs[:1]) {
 			t.Errorf("Fetch cut after chunk 0 yielded chunks %x, want chunk 0 alone, %x", hashes(got), cs[0].Hash)
 		}
@@ -142,7 +142,7 @@ func TestFetchHeldBeforeItsFirstByteFailsAtTheBound(t *testing.T) {
 		name, _, _ := e.putBlock(t, 1)
 		_, _ = e.faults(t).Hold(remote.DirGet, 0, 0)
 		start := time.Now()
-		got, errs := drain(e.f.Fetch(t.Context(), name, nil))
+		got, errs := drain(e.f.Fetch(t.Context(), name, nil, nil))
 		took := time.Since(start)
 		if len(got) != 0 || len(errs) != 1 || !errors.Is(errs[0], remote.ErrTransient) || !strings.Contains(errs[0].Error(), "no first byte") {
 			t.Fatalf("Fetch held before its first byte yielded %d chunks and %v, want one first-byte trip wrapping remote.ErrTransient", len(got), errs)
@@ -176,7 +176,7 @@ func TestFetchCallerHoldingAChunkTripsNothing(t *testing.T) {
 		const hold = time.Minute
 		e, o := getEnv(t, 1)
 		name, cs, _ := e.putBlock(t, 1)
-		first, goOn, done := pausedFetch(e.f.Fetch(t.Context(), name, nil), nil)
+		first, goOn, done := pausedFetch(e.f.Fetch(t.Context(), name, nil, nil), nil)
 		<-first
 		time.Sleep(hold)
 		if got := pool.InFlightTime(e.s, pool.FetchHalf, e.id); got >= time.Second {
@@ -209,9 +209,9 @@ func TestFetchThrottledSevenTimesHoldsItsFlowThenYieldsOnce(t *testing.T) {
 		b, bcs, _ := e.putBlock(t, 2)
 		full := pool.BudgetTenths(e.s, pool.FetchHalf, e.id)
 		defer e.w.Inject(memory.Rule{Op: "get", Name: a, Count: pool.MaxThrottledAttempts - 1}, memory.Fail(remote.ErrThrottled))()
-		fa := fetchAsync(e.f.Fetch(t.Context(), a, nil))
+		fa := fetchAsync(e.f.Fetch(t.Context(), a, nil, nil))
 		synctest.Wait() // a is throttled once and waits out its backoff
-		fb := fetchAsync(e.f.Fetch(t.Context(), b, nil))
+		fb := fetchAsync(e.f.Fetch(t.Context(), b, nil, nil))
 		synctest.Wait()
 		st := e.storeStats(t)
 		if st.ThrottleLimit != 1 {
@@ -258,7 +258,7 @@ func TestFetchReportsItsEighthThrottledAttempt(t *testing.T) {
 		name, _, _ := e.putBlock(t, 1)
 		undo, _ := e.faults(t).Fail(remote.DirGet, remote.ErrThrottled, 0)
 		defer undo()
-		got, errs := drain(e.f.Fetch(t.Context(), name, nil))
+		got, errs := drain(e.f.Fetch(t.Context(), name, nil, nil))
 		if len(got) != 0 || len(errs) != 1 || !errors.Is(errs[0], remote.ErrThrottled) {
 			t.Fatalf("Fetch throttled on every try yielded %d chunks and %v, want one remote.ErrThrottled", len(got), errs)
 		}
@@ -286,7 +286,7 @@ func TestFetchReserveIsForDemandFetches(t *testing.T) {
 		// Demand fetches failing once each spend a token apiece.
 		for i := range (full - reserve) / pool.TokenTenths {
 			undo := fail()
-			if _, errs := drain(e.f.Fetch(t.Context(), name, nil)); len(errs) != 0 {
+			if _, errs := drain(e.f.Fetch(t.Context(), name, nil, nil)); len(errs) != 0 {
 				t.Fatalf("demand Fetch %d failing once yielded %v, want its retry to succeed", i, errs)
 			}
 			undo()
@@ -303,9 +303,9 @@ func TestFetchReserveIsForDemandFetches(t *testing.T) {
 			fetch   func() ([]remote.Chunk, []error)
 			retried bool
 		}{
-			{"a background flow's Fetch", func() ([]remote.Chunk, []error) { return drain(bg.Fetch(t.Context(), name, nil)) }, false},
-			{"a Prefetch", func() ([]remote.Chunk, []error) { return drain(e.f.Prefetch(t.Context(), name, nil)) }, false},
-			{"a demand Fetch", func() ([]remote.Chunk, []error) { return drain(e.f.Fetch(t.Context(), name, nil)) }, true},
+			{"a background flow's Fetch", func() ([]remote.Chunk, []error) { return drain(bg.Fetch(t.Context(), name, nil, nil)) }, false},
+			{"a Prefetch", func() ([]remote.Chunk, []error) { return drain(e.f.Prefetch(t.Context(), name, nil, nil)) }, false},
+			{"a demand Fetch", func() ([]remote.Chunk, []error) { return drain(e.f.Fetch(t.Context(), name, nil, nil)) }, true},
 		} {
 			undo := fail()
 			got, errs := tc.fetch()
@@ -346,7 +346,7 @@ func TestFetchBudgetIsPerStoreAndDirection(t *testing.T) {
 
 		undo := e.w.Inject(memory.Rule{Op: "get"}, memory.Fail(remote.ErrTransient))
 		for i := range full / pool.TokenTenths {
-			if _, errs := drain(e.f.Fetch(t.Context(), name, nil)); len(errs) != 1 || !errors.Is(errs[0], remote.ErrTransient) {
+			if _, errs := drain(e.f.Fetch(t.Context(), name, nil, nil)); len(errs) != 1 || !errors.Is(errs[0], remote.ErrTransient) {
 				t.Fatalf("Fetch %d from the failing store yielded %v, want one remote.ErrTransient", i, errs)
 			}
 		}
@@ -360,7 +360,7 @@ func TestFetchBudgetIsPerStoreAndDirection(t *testing.T) {
 
 		undoB, _ := b.faults(t).Fail(remote.DirGet, remote.ErrTransient, 1)
 		defer undoB()
-		if got, errs := drain(bf.Fetch(t.Context(), bname, nil)); len(errs) != 0 || !sameChunks(got, bcs) {
+		if got, errs := drain(bf.Fetch(t.Context(), bname, nil, nil)); len(errs) != 0 || !sameChunks(got, bcs) {
 			t.Fatalf("Fetch from the healthy store after one failure yielded chunks %x and %v, want every chunk: retried", hashes(got), errs)
 		}
 		if got := pool.BudgetTenths(e.s, pool.FetchHalf, bid); got != full-pool.TokenTenths {
@@ -402,7 +402,7 @@ func TestFetchPausedGetIsJudgedOnlyOnItsUnpausedSeconds(t *testing.T) {
 					return
 				default:
 				}
-				if _, errs := drain(e.f.Fetch(t.Context(), busy, nil)); len(errs) != 0 {
+				if _, errs := drain(e.f.Fetch(t.Context(), busy, nil, nil)); len(errs) != 0 {
 					t.Errorf("busy Fetch yielded %v, want no error", errs)
 				}
 			}
@@ -417,7 +417,7 @@ func TestFetchPausedGetIsJudgedOnlyOnItsUnpausedSeconds(t *testing.T) {
 		first, goOn, out := make(chan struct{}), make(chan struct{}), make(chan got, 1)
 		go func() {
 			var g got
-			for _, err := range e.f.Fetch(t.Context(), trickle, nil) {
+			for _, err := range e.f.Fetch(t.Context(), trickle, nil, nil) {
 				if err != nil {
 					g.errs, g.at = append(g.errs, err), time.Now()
 					continue
@@ -480,7 +480,7 @@ func TestFetchWhoseLoopBodyPanicsGivesItsWorkerBack(t *testing.T) {
 					t.Errorf("the loop body's panic did not reach its caller")
 				}
 			}()
-			for _, err := range e.f.Fetch(t.Context(), name, nil) {
+			for _, err := range e.f.Fetch(t.Context(), name, nil, nil) {
 				panic(fmt.Sprintf("the loop body fails, its chunk's error %v", err))
 			}
 		}()
@@ -491,7 +491,7 @@ func TestFetchWhoseLoopBodyPanicsGivesItsWorkerBack(t *testing.T) {
 		if pool.WatchdogRunning(e.s, pool.FetchHalf) {
 			t.Errorf("the fetch half's watchdog runs after the panic, want it stopped with the half idle")
 		}
-		if got, errs := drain(e.f.Fetch(t.Context(), name, nil)); len(errs) != 0 || !sameChunks(got, cs) {
+		if got, errs := drain(e.f.Fetch(t.Context(), name, nil, nil)); len(errs) != 0 || !sameChunks(got, cs) {
 			t.Errorf("the next Fetch yielded chunks %x and %v, want every chunk", hashes(got), errs)
 		}
 		if st := e.storeStats(t); st.Transfers.Failed != 1 || st.Transfers.OK != 1 {
@@ -509,14 +509,14 @@ func TestFetchHeldErrorIsYieldedOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e, o := getEnv(t, 1)
 		name, _, _ := e.putBlock(t, 1)
-		if _, errs := drain(e.f.Fetch(t.Context(), name, nil)); len(errs) != 0 {
+		if _, errs := drain(e.f.Fetch(t.Context(), name, nil, nil)); len(errs) != 0 {
 			t.Fatalf("seeding Fetch yielded %v, want no error", errs)
 		}
 		time.Sleep(time.Second) // the percentile is recomputed once a second
 		var absent remote.Name
 		absent[0] = 0xff
 		var errs []error
-		for _, err := range e.f.Fetch(t.Context(), absent, nil) {
+		for _, err := range e.f.Fetch(t.Context(), absent, nil, nil) {
 			errs = append(errs, err)
 			time.Sleep(pool.FirstByteBound + time.Second)
 		}
@@ -544,7 +544,7 @@ func TestFetchTrippedAfterItsLastChunkSucceeds(t *testing.T) {
 		last := ranges[len(ranges)-1].Range
 		_, _ = e.faults(t).Hold(remote.DirGet, last.Off+last.Len, 1)
 		start := time.Now()
-		got, errs := drain(e.f.Fetch(t.Context(), name, nil))
+		got, errs := drain(e.f.Fetch(t.Context(), name, nil, nil))
 		if took := time.Since(start); took < pool.FloorWindow {
 			t.Fatalf("Fetch held past its block's end returned after %v, want the stall at %v first", took, pool.FloorWindow)
 		}
@@ -571,11 +571,11 @@ func TestFetchGetIsInFlightForItsTimeInTheStore(t *testing.T) {
 		e, _ := getEnv(t, 2)
 		a, acs, _ := e.putBlock(t, 1)
 		b, _, _ := e.putBlock(t, 2)
-		first, goOn, done := pausedFetch(e.f.Fetch(t.Context(), b, nil), nil)
+		first, goOn, done := pausedFetch(e.f.Fetch(t.Context(), b, nil, nil), nil)
 		<-first
 		defer e.w.Inject(memory.Rule{Op: "get", Name: a}, memory.Link(e.clock, 0, perChunk/time.Duration(len(acs[0].Bytes))))()
 		start := time.Now()
-		if _, errs := drain(e.f.Fetch(t.Context(), a, nil)); len(errs) != 0 {
+		if _, errs := drain(e.f.Fetch(t.Context(), a, nil, nil)); len(errs) != 0 {
 			t.Fatalf("Fetch yielded %v, want no error", errs)
 		}
 		took := time.Since(start)

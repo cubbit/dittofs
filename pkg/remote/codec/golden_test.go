@@ -2,7 +2,6 @@ package codec
 
 import (
 	"bytes"
-	"context"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -100,8 +99,6 @@ func goldenRig(t *testing.T, in goldenBlock) *rig {
 		c.Name = func(nonce [16]byte, chain [32]byte, ids [][32]byte) remote.Name {
 			return nameUnder(scope, nonce, chain, ids)
 		}
-		// The empty chain's block record holds an empty census.
-		c.Census = func(context.Context, remote.Name) ([]transform.Encoded, error) { return nil, nil }
 		c.Version = in.Version
 	})
 }
@@ -166,7 +163,7 @@ func goldenBlockRows(t *testing.T, dir string) {
 		for _, rd := range reads {
 			what, exp := rd.what, rd.exp
 			var got []remote.Chunk
-			for c, err := range r.s.Get(t.Context(), name, rd.want, remote.Meter{}) {
+			for c, err := range r.s.Get(t.Context(), name, rd.want, nil, remote.Meter{}) {
 				if err != nil {
 					t.Fatalf("Get, %s, of the golden block: %v", what, err)
 				}

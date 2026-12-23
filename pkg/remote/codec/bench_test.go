@@ -38,7 +38,7 @@ func BenchmarkCodec(b *testing.B) {
 		}},
 		{"decode", func(b *testing.B) {
 			n := 0
-			for _, err := range r.s.Get(b.Context(), r.name, nil, remote.Meter{}) {
+			for _, err := range r.s.Get(b.Context(), r.name, nil, nil, remote.Meter{}) {
 				if err != nil {
 					b.Fatalf("Get of %d chunks: %v", len(r.cs), err)
 				}

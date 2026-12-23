@@ -541,7 +541,7 @@ func shapes(t *testing.T, e Env, big bool) {
 
 	var got []remote.Chunk
 
-	for ch, err := range f.Fetch(t.Context(), p.Name, p.Stored()) {
+	for ch, err := range f.Fetch(t.Context(), p.Name, p.Stored(), p.Census()) {
 		if err != nil {
 			t.Fatalf("Fetch failed after %d chunks: %v", len(got), err)
 		}

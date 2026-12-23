@@ -889,7 +889,7 @@ nothing ([RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks)):
 // smbCallbacks is what the SMB adapter registers at Connect for one client.
 type smbCallbacks struct {
 	client   atomic.Uint64   // the vfs.ClientID Connect answers, zero until then
-	sessions *protocol.Table // this node's sessions: each one's current principal, which re-authentication replaces, its channels' writers, its pending requests
+	sessions *protocol.Table // this node's sessions: each one's principal, its channels' writers, its pending requests
 }
 
 func (c *smbCallbacks) RecallGrant(ctx context.Context, s vfs.SessionRef, openers []vfs.Principal, g vfs.CachingGrant, h vfs.Handle, to vfs.GrantKind) (bool, error) {

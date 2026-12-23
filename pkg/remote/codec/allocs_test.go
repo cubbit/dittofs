@@ -102,7 +102,7 @@ func (r *allocRig) attempt(t *testing.T) func() {
 func (r *allocRig) get(t *testing.T) func() {
 	return func() {
 		n := 0
-		for _, err := range r.s.Get(t.Context(), r.name, nil, remote.Meter{}) {
+		for _, err := range r.s.Get(t.Context(), r.name, nil, nil, remote.Meter{}) {
 			if err != nil {
 				t.Errorf("Get of %d chunks: %v", len(r.cs), err)
 			}

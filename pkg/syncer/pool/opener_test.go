@@ -72,9 +72,6 @@ type env struct {
 	maxChunk int
 	f        syncer.Flow
 	nonces   atomic.Uint64
-
-	mu     sync.Mutex
-	census map[remote.Name][]transform.Encoded // what each put stored, for the codec's Census
 }
 
 // newCodec builds the store half of an env: the codec, cutting chunks of at
@@ -103,7 +100,7 @@ func newCodec(tb testing.TB, maxChunk int, sum remote.Checksum, cfg ...transform
 		tb.Fatalf("WriteHeaderLen(%d): unknown version", envVersion)
 	}
 	chunkMax := max(maxChunk, envMax)
-	e := &env{pin: pin, maxChunk: maxChunk, census: map[remote.Name][]transform.Encoded{}}
+	e := &env{pin: pin, maxChunk: maxChunk}
 	e.cfg = pool.Config{
 		Max:          int64(chunkMax),
 		MaxDecodeLen: int64(c.MaxDecodeLen(chunkMax)),
@@ -118,7 +115,6 @@ func newCodec(tb testing.TB, maxChunk int, sum remote.Checksum, cfg ...transform
 		Chain:     c,
 		ChunkID:   func(plain []byte) [32]byte { return sha256.Sum256(plain) },
 		Name:      codecName,
-		Census:    e.censusOf,
 		MaxChunk:  maxChunk,
 		Version:   envVersion,
 	}, codec.Deps{Logger: slog.New(slog.DiscardHandler), Recorder: noRecorder{}, CPU: freeCPU{}})
@@ -177,22 +173,19 @@ func chunksOf(cs []remote.Chunk) iter.Seq2[remote.Chunk, error] {
 	}
 }
 
-// censusOf answers the codec's census lookups from what each put recorded.
-func (e *env) censusOf(_ context.Context, name remote.Name) ([]transform.Encoded, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if c, ok := e.census[name]; ok {
-		return c, nil
+// censusOf is encs, a put's stored census, as a fetch is handed it: one
+// entry per material each encoding used, or one with no material.
+func censusOf(encs []transform.Encoded) remote.Census {
+	var c remote.Census
+	for _, e := range encs {
+		if len(e.Material) == 0 {
+			c = append(c, remote.CensusEntry{Transform: uint16(e.ID), Version: e.Version})
+		}
+		for _, m := range e.Material {
+			c = append(c, remote.CensusEntry{Transform: uint16(e.ID), Version: e.Version, Kind: m.Kind, ID: m.ID, Fingerprint: m.Fingerprint})
+		}
 	}
-	return nil, remote.ErrNotFound
-}
-
-// forget drops name's census entry once its block is deleted, so a workload
-// that deletes each block it puts keeps the census, and the heap, flat.
-func (e *env) forget(name remote.Name) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	delete(e.census, name)
+	return c
 }
 
 // suite is e as the Group A suite's Env: every fault the wrapper gives, Drop
@@ -216,8 +209,7 @@ func (e *env) suite(tb testing.TB) syncertest.Env {
 
 // suitePut is Env.NewPut: the put of src's block under a name minted from a
 // fresh nonce, the chain and src's chunk IDs, which ranging src once gives.
-// Its Attempt records the block's census once it stores it, so a Get of the
-// name decodes; the entry stays until forget drops it.
+// Its Census is what the codec's Put.Stored reports, as a fetch is handed it.
 func (e *env) suitePut(src iter.Seq2[remote.Chunk, error]) syncertest.Put {
 	var ids [][32]byte
 	for c, err := range src {
@@ -231,20 +223,15 @@ func (e *env) suitePut(src iter.Seq2[remote.Chunk, error]) syncertest.Put {
 	name := codecName(nonce, e.pin.ID(), ids)
 	p := e.codec.NewPut(name, nonce, e.pin, src)
 	return syncertest.Put{
-		Name: name,
-		Attempt: func(ctx context.Context, m remote.Meter) error {
-			if err := p.Attempt(ctx, m); err != nil {
-				return err
-			}
-			_, enc := p.Stored()
-			e.mu.Lock()
-			defer e.mu.Unlock()
-			e.census[name] = enc
-			return nil
-		},
+		Name:    name,
+		Attempt: p.Attempt,
 		Stored: func() []remote.ChunkRange {
 			r, _ := p.Stored()
 			return r
+		},
+		Census: func() remote.Census {
+			_, enc := p.Stored()
+			return censusOf(enc)
 		},
 	}
 }

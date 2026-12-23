@@ -86,7 +86,13 @@ func startOf(prefix, key []byte) (int64, error) {
 }
 
 func refsOver(r kv.Reader, share entity.ShareID, file entity.FileID, e entity.Extent) ([]entity.ChunkRef, error) {
-	recs, _, err := recordsOver(r, refsPrefix(share, file), e.Offset, e.End(), 0, -1, func(start int64, v []byte) (entity.ChunkRef, int64, error) {
+	return refsOverAtMost(r, share, file, e, -1)
+}
+
+// refsOverAtMost is refsOver reading at most limit refs, all of them when
+// limit is negative.
+func refsOverAtMost(r kv.Reader, share entity.ShareID, file entity.FileID, e entity.Extent, limit int) ([]entity.ChunkRef, error) {
+	recs, _, err := recordsOver(r, refsPrefix(share, file), e.Offset, e.End(), 0, limit, func(start int64, v []byte) (entity.ChunkRef, int64, error) {
 		c, err := decodeRef(file, start, v)
 		return c, c.End(), err
 	})
@@ -174,13 +180,17 @@ type blockIn struct {
 // chunk record the spans name in one batch, then their blocks' records in
 // another, each record once however many spans name it. A span whose chunk
 // record is gone, names a deleted block or names a block with no record
-// keeps a zero Loc. Over spans that name no chunk, as every span of a file
+// keeps a zero Loc. A Loc carries its block's encodings, which a fetch
+// decodes the chunk under, so a block record that does not decode whole, a
+// deleted block's too, fails the lookup. Over spans that name no chunk, as every span of a file
 // never offloaded, it reads and allocates nothing.
 //
-// ponytail: each block record is read whole, every carried entry with it,
-// although only its state and size are decoded. Keep the block's
-// size on the chunk record if lookups over many-chunk blocks show in a
-// profile.
+// ponytail: each block record is decoded whole, its carried list with it,
+// although a location needs only its state, size and encodings, and a read
+// makes one lookup per missing extent, so a fragmented read decodes one
+// block record again for each. Skip the carried list unread, or keep the
+// size and encodings on the chunk record, if lookups over many-chunk blocks
+// show in a profile.
 func locate(r kv.Reader, share entity.ShareID, spans []entity.Span) error {
 	if !slices.ContainsFunc(spans, namesChunk) {
 		return nil
@@ -241,20 +251,20 @@ func locate(r kv.Reader, share entity.ShareID, spans []entity.Span) error {
 	if vals, err = r.GetMany(keys); err != nil {
 		return err
 	}
-	// The size of each block that names a location: live or retired, with a
-	// record. A decoded size is kept whatever its value, so a corrupt one
-	// reaches the reader's checks rather than reading as Lost.
-	sizes := map[blockIn]int64{}
+	// Each block that names a location: live or retired, with a record. A
+	// decoded size is kept whatever its value, so a corrupt one reaches the
+	// reader's checks rather than reading as Lost.
+	named := map[blockIn]entity.Block{}
 	for k, v := range vals {
 		if v == nil {
 			continue
 		}
-		blk, _, _, err := decodeBlockHead(blocks[k].name, v)
+		blk, err := decodeBlock(blocks[k].name, v)
 		if err != nil {
 			return err
 		}
 		if blk.State != entity.BlockDeleted {
-			sizes[blocks[k]] = blk.Size
+			named[blocks[k]] = blk
 		}
 	}
 	for i, c := range at {
@@ -262,8 +272,8 @@ func locate(r kv.Reader, share entity.ShareID, spans []entity.Span) error {
 		if rec == nil {
 			continue
 		}
-		if size, ok := sizes[blockIn{c.ns, rec.Block}]; ok {
-			spans[i].Loc = entity.Location{Block: rec.Block, Position: rec.Position, Length: rec.Length, BlockSize: size}
+		if blk, ok := named[blockIn{c.ns, rec.Block}]; ok {
+			spans[i].Loc = entity.Location{Block: rec.Block, Position: rec.Position, Length: rec.Length, BlockSize: blk.Size, Encodings: blk.Encodings}
 		}
 	}
 	return nil
