@@ -1107,8 +1107,8 @@ func TestStartFailsOnACloneDestinationWhoseRecordDoesNotDecode(t *testing.T) {
 	r.atRestart()
 
 	err := r.start(t)
-	if !errors.Is(err, engine.ErrCorruptClone) || !merrs.FileRecordUndecodable(err) || !strings.Contains(err.Error(), f.String()) {
-		t.Fatalf("Start = %v, want ErrCorruptClone over the undecodable record, naming file %v", err, f)
+	if !errors.Is(err, engine.ErrUndecodableClone) || !merrs.FileRecordUndecodable(err) || !strings.Contains(err.Error(), f.String()) {
+		t.Fatalf("Start = %v, want ErrUndecodableClone over the undecodable record, naming file %v", err, f)
 	}
 }
 
@@ -1122,8 +1122,27 @@ func TestStartFailsOnACloneSourceWhoseRecordDoesNotDecode(t *testing.T) {
 	m.atRestart()
 
 	err := m.start(t)
-	if !errors.Is(err, engine.ErrCorruptClone) || !strings.Contains(err.Error(), m.src.String()) {
-		t.Fatalf("Start = %v, want ErrCorruptClone naming the source file %v", err, m.src)
+	// The destination's own records decode, so the failure is the held
+	// source's, which carries no store error.
+	if !errors.Is(err, engine.ErrUndecodableClone) || merrs.FileRecordUndecodable(err) || !strings.Contains(err.Error(), m.src.String()) {
+		t.Fatalf("Start = %v, want ErrUndecodableClone for the held source file %v, not a store error", err, m.src)
+	}
+}
+
+// A clone destination with a write to replay and a hole record that does not
+// decode, whose clone the start rebuilds from its removal, fails Start naming
+// the file: held, the rebuilt clone would commit into existence that lacks
+// its backlog. Holding it starts the engine here.
+func TestStartFailsOnARebuiltCloneDestinationWhoseRecordDoesNotDecode(t *testing.T) {
+	m := newRemovalCrash(t, true)
+	if _, err := m.handle(t, m.one.Tag).WriteAt(t.Context(), journal.NewFileID(m.dst), 0, fill(4096, 'w'), writeMtime.UnixNano()); err != nil {
+		t.Fatal(err)
+	}
+	m.corrupt(t, m.dst, keys.FH)
+
+	err := m.start(t)
+	if !errors.Is(err, engine.ErrUndecodableClone) || merrs.FileRecordUndecodable(err) || !strings.Contains(err.Error(), m.dst.String()) {
+		t.Fatalf("Start = %v, want ErrUndecodableClone for the held destination file %v, not a store error", err, m.dst)
 	}
 }
 

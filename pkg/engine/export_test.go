@@ -28,15 +28,15 @@ var ErrNotStarted = errNotStarted
 
 // The errors start answers and refuses shares with, for a test to match.
 var (
-	ErrUnbuilt         = errUnbuilt
-	ErrSourceNotServed = errSourceNotServed
-	ErrCorruptClone    = errCorruptClone
-	ErrStarted         = errStarted
-	ErrJournalLost     = errJournalLost
-	ErrNotRecorded     = errNotRecorded
-	ErrUnidentified    = errUnidentified
-	ErrNotRaised       = errNotRaised
-	ErrReconcileOwed   = errReconcileOwed
+	ErrUnbuilt          = errUnbuilt
+	ErrSourceNotServed  = errSourceNotServed
+	ErrUndecodableClone = errUndecodableClone
+	ErrStarted          = errStarted
+	ErrJournalLost      = errJournalLost
+	ErrNotRecorded      = errNotRecorded
+	ErrUnidentified     = errUnidentified
+	ErrNotRaised        = errNotRaised
+	ErrReconcileOwed    = errReconcileOwed
 )
 
 // AppliedSettings is the settings the engine holds: what the last Apply it

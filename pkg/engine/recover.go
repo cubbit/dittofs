@@ -97,8 +97,9 @@ type opened struct {
 	// record, held out of service once the table is published.
 	unapplied []unappliedFile
 
-	// cloneSrcs are the source files of the clones steps 3 and 4 rebuilt.
-	cloneSrcs []unappliedKey
+	// cloneFiles are the source and destination files of the clones steps 3
+	// and 4 rebuilt.
+	cloneFiles []unappliedKey
 }
 
 // openJournal is start step 1 for the one device (RFC 8 §2.5): it reads the

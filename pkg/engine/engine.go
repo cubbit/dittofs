@@ -411,7 +411,7 @@ func (e *Engine) startOver(ctx context.Context, shares []Share, u *undo) (opened
 		return fail(err)
 	}
 
-	if err := o.heldCloneSource(); err != nil {
+	if err := o.heldByClone(); err != nil {
 		return fail(err)
 	}
 

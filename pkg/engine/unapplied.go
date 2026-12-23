@@ -23,10 +23,10 @@ type unappliedKey struct {
 // record is unread or a store record of its own does not decode, with the
 // version the journal drew next at that start.
 type unappliedFile struct {
-	key     unappliedKey
-	id      journal.FileID
-	ceiling journal.Version
-	corrupt bool // held for a store record that does not decode, not an unread one
+	key         unappliedKey
+	id          journal.FileID
+	ceiling     journal.Version
+	undecodable bool // held for a store record that does not decode, not an unread one
 }
 
 // unappliedSet is the files whose step 3 waits for their record to read or
@@ -80,35 +80,36 @@ func (u *unappliedSet) has(k unappliedKey) bool {
 func (e *Engine) skipUnread(o *opened, b *binding, id journal.FileID, ceiling journal.Version, err error) {
 	f := entity.FileID(id.Bytes())
 
+	undecodable := merrs.FileRecordUndecodable(err)
+
 	msg := "start skipped a file whose journal record is unread: it serves no read until the record reads"
-	if merrs.FileRecordUndecodable(err) {
+	if undecodable {
 		msg = "start skipped a file whose store record does not decode: it serves no read until the record is repaired"
 	}
 
 	e.d.Logger.Warn(msg, "share", b.share.ID, "file", f, "err", err)
 
 	o.unapplied = append(o.unapplied, unappliedFile{
-		key:     unappliedKey{share: b.share.ID, file: f},
-		id:      id,
-		ceiling: ceiling,
-		corrupt: merrs.FileRecordUndecodable(err),
+		key:         unappliedKey{share: b.share.ID, file: f},
+		id:          id,
+		ceiling:     ceiling,
+		undecodable: undecodable,
 	})
 }
 
-// heldCloneSource fails o's start when it holds a file for a store record
-// that does not decode and a clone it rebuilt reads that file.
+// heldByClone fails o's start when it holds a file for a store record that
+// does not decode and a clone it rebuilt reads or writes that file.
 //
-// decision: such a start fails as it did before the file could be held: the
-// rebuilt clone reads its source's size and extents from existence that lacks
-// the held backlog, and a live clone of a held file is refused for that
-// reason (Clone), so the rebuild could copy other bytes than the clone's with
-// no error. A file held for an unread record is left as it was. Overturned
-// by a rebuild that waits for its held source's re-run.
-func (o *opened) heldCloneSource() error {
+// decision: such a start fails as it did before the file could be held, for
+// the reason a live clone of a held file is refused (Clone): the clone would
+// copy from, or commit into, existence that lacks the held backlog, with no
+// error. A file held for an unread record is left as it was. Overturned by a
+// rebuild that waits for its held file's re-run.
+func (o *opened) heldByClone() error {
 	for _, u := range o.unapplied {
-		if u.corrupt && slices.Contains(o.cloneSrcs, u.key) {
-			return fmt.Errorf("%w: file %v of share %v, the source of a rebuilt clone",
-				errCorruptClone, u.key.file, u.key.share)
+		if u.undecodable && slices.Contains(o.cloneFiles, u.key) {
+			return fmt.Errorf("%w: file %v of share %v, a file of a rebuilt clone",
+				errUndecodableClone, u.key.file, u.key.share)
 		}
 	}
 

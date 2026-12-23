@@ -39,8 +39,9 @@ import (
 // stays so, and the retry resumes from the applied version; nothing of the
 // file is posted before the refusal. A removal record that does not decode
 // still fails Start where Start lists the unfinished removals, and a file
-// whose backlog holds a clone marker fails Start (replayFile), as does a held
-// file a clone rebuilt at start reads (heldCloneSource). Overturned by RFC 8 keeping a corrupt record a start failure.
+// whose backlog holds a clone marker fails Start (replayFile), as does such a
+// file that a clone rebuilt at start reads or writes (heldByClone).
+// Overturned by RFC 8 keeping an undecodable record a start failure.
 //
 // ponytail: start time grows linearly with the files a journal holds, one
 // file after another, each costing a read of its applied version and a walk of
@@ -69,7 +70,7 @@ func (e *Engine) replay(ctx context.Context, o *opened) error {
 
 		for id := range b.h.Files() {
 			err := e.replayFile(ctx, o, b, id, now, journal.Version{})
-			if errors.Is(err, journal.ErrUnreadable) || (merrs.FileRecordUndecodable(err) && !errors.Is(err, errCorruptClone)) {
+			if errors.Is(err, journal.ErrUnreadable) || (merrs.FileRecordUndecodable(err) && !errors.Is(err, errUndecodableClone)) {
 				e.skipUnread(o, b, id, ceiling, err)
 
 				continue
@@ -84,10 +85,10 @@ func (e *Engine) replay(ctx context.Context, o *opened) error {
 	return nil
 }
 
-// errCorruptClone fails a start where a clone it rebuilds meets a store
-// record that does not decode: on its destination, whose backlog holds the
-// clone's marker, or on its source, which the start would otherwise hold.
-var errCorruptClone = errors.New("engine: start: a clone rebuilt at start meets a store record that does not decode")
+// errUndecodableClone fails a start where a clone it rebuilds meets a store
+// record that does not decode: in a backlog that holds the clone's marker, or
+// on a file of the clone the start would otherwise hold.
+var errUndecodableClone = errors.New("engine: start: a clone rebuilt at start meets a store record that does not decode")
 
 // errCloneInBacklog is the re-run of a skipped file finding a clone marker in
 // its backlog, which only a start applies.
@@ -183,7 +184,7 @@ func (e *Engine) replayFile(
 	// that registers the source of every clone marker it reads before the
 	// step can fail.
 	if clone && merrs.FileRecordUndecodable(err) {
-		return fmt.Errorf("%w: %w", errCorruptClone, err)
+		return fmt.Errorf("%w: %w", errUndecodableClone, err)
 	}
 
 	return err
