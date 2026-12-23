@@ -502,6 +502,32 @@ func TestAMixedReadReturnsEachPartInFileOrder(t *testing.T) {
 	}
 }
 
+// Reads that start and end inside carved chunks of two blocks return exactly
+// their bytes, and one that starts inside the first chunk and fails at the
+// second answers the first chunk's tail.
+func TestAReadInsideCarvedChunksReturnsTheirBytes(t *testing.T) {
+	r := newRemote(t, rigOpts{})
+	f := r.x.Create(t, "inside")
+	c0, c1 := payload(16*kib, 31), payload(16*kib, 32)
+	r.exist(t, r.share.ID, f, 0, 32*kib)
+	r.carve(t, r.share.ID, f, [][]byte{c0}, cref{off: 0, n: 16 * kib})
+	block1, at1 := r.carve(t, r.share.ID, f, [][]byte{c1}, cref{off: 16 * kib, n: 16 * kib})
+	want := slices.Concat(c0, c1)
+	for _, w := range []struct{ off, n int }{{5000, 20000}, {1, 3}, {16*kib - 1, 2}, {20000, 8000}} {
+		dst := fill(w.n, 0xFF)
+		n, err := r.e.Read(t.Context(), r.share.ID, f, int64(w.off), dst)
+		if n != w.n || err != nil || !bytes.Equal(dst, want[w.off:w.off+w.n]) {
+			t.Errorf("Read [%d, %d) = %d, %v; want its %d bytes", w.off, w.off+w.n, n, err, w.n)
+		}
+	}
+	r.w.Inject(memory.Rule{Op: "get", Name: remote.Name(block1)}, memory.Flip(at1[0].Position+at1[0].Length/2))
+	dst := fill(20000, 0xFF)
+	n, err := r.e.Read(t.Context(), r.share.ID, f, 5000, dst)
+	if n != 16*kib-5000 || !errors.Is(err, vfserr.ErrCorrupt) || !bytes.Equal(dst[:n], want[5000:16*kib]) {
+		t.Errorf("Read [5000, 25000) with the second chunk corrupt = %d, %v; want %d and ErrCorrupt", n, err, 16*kib-5000)
+	}
+}
+
 // With the fifth of eight chunks corrupt in transit, the read answers the
 // first four chunks exactly and fails corrupt. No byte of the fifth reaches
 // dst; the chunks after it may, whether or not the stream goes on.
