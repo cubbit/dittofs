@@ -2005,7 +2005,8 @@ pre-claim v1.0 one ([RFC 23 §3.3](rfc-23-control-plane.md#3.3%20Stores%20and%20
 
 > ponytail: a copy accepted after `Forget` deleted its block records drains as
 > held with nothing left to retire, so its remote objects stay with no record.
-> Refuse `:accept-copy` while the drain mark exists when that is seen.
+> Refuse `:accept-copy` while the drain mark exists after `Forget` has deleted
+> the namespace's block records (and amend the decision below) when that is seen.
 
 > decision: a drain of a namespace this installation does not hold forgets it
 > rather than collecting it. A pending namespace put nothing but, at most, its
