@@ -2329,7 +2329,7 @@ target, FuzzSched, joins the nightly `fuzz` suite every storage component shares
 run in `unit`. §7.4's benchmarks run in `syncer-bench`, a manual
 suite of the syncer's own, B5 against a real service only where credentials are, and B1 to B4 once
 each on every pull request in `syncer-bench-smoke`, both in the group `syncer`; §8.1's soak runs in
-the engine's soak suite ([RFC 8 §15](rfc-8-engine.md#15.%20Conformance)). The syncer's allocation gate is not registered yet, and §8.1's soak has no rows in the engine's soak suite yet.
+the engine's soak suite ([RFC 8 §15](rfc-8-engine.md#15.%20Conformance)). The syncer's allocation gate and B5's real-link option are not registered yet, and §8.1's soak has no rows in the engine's soak suite yet.
 
 ## 9. Open questions
 
