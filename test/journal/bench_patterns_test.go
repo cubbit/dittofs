@@ -150,7 +150,8 @@ func TestJournalBenchRowsAreSelected(t *testing.T) {
 		return names
 	}
 
-	for _, name := range benchFuncs(t) {
+	funcs := benchFuncs(t)
+	for _, name := range funcs {
 		if slices.Contains(manualProbes, name) {
 			continue
 		}
@@ -185,5 +186,18 @@ func TestJournalBenchRowsAreSelected(t *testing.T) {
 				t.Errorf("bench-data.sh: raw twin %s is in j1 split group %v, want its row %s in the same, got %v", twin.raw, got, row, rowGroups)
 			}
 		}
+	}
+	for _, g := range nightly {
+		if !slices.ContainsFunc(funcs, g.re.MatchString) {
+			t.Errorf("bench-data.sh: nightly group %s pattern %q matches no benchmark", g.name, g.re.String())
+		}
+	}
+	for _, g := range split {
+		if !slices.ContainsFunc(funcs, g.re.MatchString) {
+			t.Errorf("bench-data.sh: j1 split group %s pattern %q matches no benchmark", g.name, g.re.String())
+		}
+	}
+	if !slices.ContainsFunc(funcs, hand.MatchString) {
+		t.Errorf("bench-data.sh: hand-run j1 pattern %q matches no benchmark", handPattern)
 	}
 }

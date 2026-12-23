@@ -9,8 +9,7 @@
 # Ten passes, not -count=10: -count runs all ten samples of one sub-benchmark before the next, so
 # the two sides of a ratio would be minutes apart; one pass runs them back to back. -p 1 keeps the
 # two packages' binaries from running at once, and -cpu=1 keeps go test from adding a -N suffix to
-# the names the checker reads. -timeout bounds each test binary of each pass, so it only catches a
-# hung one; the cell's own limit bounds the run.
+# the names the checker reads. The cell's own limit bounds the run.
 #
 # The corpus group runs K4 and K5 (BenchmarkCorpus) once over the pinned corpus at
 # $DITTOFS_CORPUS_DIR into OUTDIR/corpus.txt. The figures are a function of the bytes, so one count
@@ -47,13 +46,13 @@ speed)
 	: > "$out/speed.txt" || exit 2
 	for i in 1 2 3 4 5 6 7 8 9 10; do
 		echo "bench.sh: pass $i of 10" >&2
-		go test -p 1 -cpu=1 -count=1 -run '^$' -bench '^(BenchmarkNextBoundary|BenchmarkCut)$' -timeout=3m \
+		go test -p 1 -cpu=1 -count=1 -run '^$' -bench '^(BenchmarkNextBoundary|BenchmarkCut)$' \
 			./pkg/carver/internal/chunker/ ./pkg/carver/carve/ >> "$out/speed.txt" || exit
 	done
 	cat "$out/speed.txt"
 	;;
 corpus)
-	go test -cpu=1 -count=1 -benchtime=1x -run '^$' -bench '^BenchmarkCorpus$' -timeout=10m \
+	go test -cpu=1 -count=1 -benchtime=1x -run '^$' -bench '^BenchmarkCorpus$' \
 		./pkg/carver/carve/ > "$out/corpus.txt" || status=$?
 	cat "$out/corpus.txt"
 	# The entries of pkg/carver/corpus.Entries times carvetest.Targets; change it with either.

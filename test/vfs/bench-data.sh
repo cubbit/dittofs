@@ -23,18 +23,17 @@ mutex_fraction=100
 # 16 callers alone; the manual cell runs the sweep over every N. Scenarios runs each scenario once
 # a count, over a fresh composition, its figures from that one run, five counts rather than ten:
 # ten of its seven scenarios take more than an hour on the dedicated host, clients=8 alone about
-# 32 minutes, and five keep the night's group near half that, with go test's timeout raised to
-# match.
+# 32 minutes, and five keep the night's group near half that, with the cell's test limit raised
+# to match.
 pkg=./internal/vfs/integration/
 benchtime=1s
 count=10
-timeout=40m
 case $group in
 ops) pattern='^BenchmarkOps$' ;;
 recall) pattern='^BenchmarkRecall$' benchtime=2000x ;;
 contention) pattern='^BenchmarkContention$/./^n=16$' ;;
 admission) pattern='^BenchmarkAdmissionCallers$' pkg=./internal/vfs/ benchtime=20s ;;
-scenarios) pattern='^BenchmarkStress$' benchtime=1x count=5 timeout=60m ;;
+scenarios) pattern='^BenchmarkStress$' benchtime=1x count=5 ;;
 *) echo "bench-data.sh: unknown group $group" >&2; exit 2 ;;
 esac
 
@@ -45,7 +44,7 @@ mkdir -p "$out" || exit 2
 rm -rf "$dir"/vfs-bench-*
 
 # The binary go test keeps beside a profile goes to a scratch name in OUTDIR and is removed.
-DITTOFS_BENCH_DIR=$dir DITTOFS_STRESS_SCALE=${DITTOFS_STRESS_SCALE:-full} go test -count="$count" -timeout="$timeout" \
+DITTOFS_BENCH_DIR=$dir DITTOFS_STRESS_SCALE=${DITTOFS_STRESS_SCALE:-full} go test -count="$count" \
 	-tags=vfs_load -run '^$' -bench "$pattern" -benchtime "$benchtime" \
 	-o "$out/$group.test" -outputdir "$out" \
 	-cpuprofile "$group.cpu" -mutexprofile "$group.mutex" -mutexprofilefraction "$mutex_fraction" \
