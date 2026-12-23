@@ -81,14 +81,17 @@ func (h *FakeHandle) offer(files []journal.Capture, limit int64) ([]fakeOffer, e
 		}
 		o := fakeOffer{Offer: journal.Offer{ID: c.ID}}
 		for _, p := range f.pieces {
-			if left <= 0 {
+			if limit > 0 && left <= 0 {
 				break
 			}
 			if p.offloaded || p.v.Compare(c.Through) > 0 {
 				continue
 			}
-			n := min(int64(len(p.b)), left)
-			left -= n
+			n := int64(len(p.b))
+			if limit > 0 { // a limit of zero or less is no bound, as the journal's
+				n = min(n, left)
+				left -= n
+			}
 			o.Dirty = append(o.Dirty, journal.OfferedExtent{Extent: journal.Extent{Off: p.off, Len: n}, Version: p.v})
 			o.bytes = append(o.bytes, p.b[:n:n])
 			if len(o.Dirty) == 1 || p.v.Compare(o.Oldest) < 0 {

@@ -101,6 +101,9 @@ func offloadThrough(t *testing.T, j engine.Journal) {
 	if got, want := offer(v3, 6, nil), (offered{[]journal.Extent{x(0, 4), x(8, 2)}, []byte("aaaabb")}); !equalOffered(got, want) {
 		t.Errorf("offer at limit 6 = %+v, want %+v: the last extent cut at the limit", got, want)
 	}
+	if got, want := offer(v3, 0, nil), (offered{[]journal.Extent{x(0, 4), x(8, 4), x(16, 4)}, []byte("aaaabbbbcccc")}); !equalOffered(got, want) {
+		t.Errorf("offer at limit 0 = %+v, want %+v: no limit bounds nothing", got, want)
+	}
 
 	dirty := j.Stats().Shares[1].DirtyBytes
 	var late journal.Offer
