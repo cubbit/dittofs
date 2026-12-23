@@ -350,10 +350,11 @@ the counters T5.5 keeps as E3's D11 does.
   bound each, and a check that passes slowly, just inside its bound, takes one too and is followed
   by a second, so one interval plus at most seven bounds
   (the user's decision of 2026-12-22 added the second shared probe). A zero key
-  has no check probe. These figures count no probe answered `ErrThrottled`. Each probe sent once a cancelled call has returned gets its own bound, so
+  has no check probe. These figures count no probe answered `ErrThrottled`, and no store of the key unregistered meanwhile. Each probe sent once a cancelled call has returned gets its own bound, so
   the wait before it never cuts off a prompt answer. A backend that ignores `ctx` and answers just
-  inside each wait can then hold the next probe up to a bound more, after the own probe and after
-  each shared probe, so a direction turns within one interval plus at most ten bounds (the corner
+  inside each wait can then hold the next probe up to a bound more, after the own probe, after each shared probe
+  and after a hung check of the first round, so a direction turns within one interval plus at most
+  eleven bounds (the corner
   is the user's decision of 2026-12-21; RFC 3 §8.5 says so). Prior art: none found.
 - **D5, the second probe of a pair is sent at once.** After a failed probe while healthy, and
   after a first pass while unhealthy, the next probe is sent at once; after anything else, an
@@ -778,9 +779,9 @@ wait for probes to end at shutdown and at `Unregister`.
     added D4's corner, a backend that ignores cancellation: plus five bounds, or seven on a shared
     key behind an own probe; with the re-probe of 2026-12-22, five, seven on a shared key whose
     first failure was held, or nine behind an own probe. These figures left out a check that passes
-    slowly: measured without an own probe, a hung outage took 5.60 bounds with the first failure
-    held, and the corner 5.60, or 7.40 with it held. §8.5 now gives the ceilings, seven bounds and
-    ten.
+    slowly. Measured without an own probe and with the first failure held, a hung outage took 5.60
+    bounds; in the corner it took 7.40, or 8.40 when the first round's second check hangs too.
+    §8.5 now gives the ceilings, seven bounds and eleven.
   - The cause of a shared turn found to be the store's own, decided by the user on 2026-12-16.
     §2.8 and RFC 3 S26 read that such a direction takes the own probe's error as its cause,
     keeping *n* and its backoff (T5.1).
