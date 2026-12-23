@@ -38,10 +38,7 @@ func (s *Server) claimedUID(ctx context.Context, st *State, pr metadata.Principa
 	if p, ok := reservedIDs[uid]; ok {
 		return p, entity.User{}, nil
 	}
-	p, ok, err := byNumber(ctx, pr, entity.SchemeUID, uid)
-	if err == nil && !ok {
-		p, ok, err = s.claimedDir(ctx, st, id.Client, directory.ByUID, uid)
-	}
+	p, ok, err := s.claimedNumber(ctx, st, pr, id.Client, entity.SchemeUID, uid)
 	if err != nil {
 		return p, entity.User{}, err
 	}
@@ -73,10 +70,7 @@ func (s *Server) claimedGroups(ctx context.Context, st *State, pr metadata.Princ
 		seen[gid] = true
 		g, ok := reservedIDs[gid]
 		if !ok {
-			if g, ok, err = byNumber(ctx, pr, entity.SchemeGID, gid); err == nil && !ok {
-				g, ok, err = s.claimedDir(ctx, st, id.Client, directory.ByGID, gid)
-			}
-			if err != nil {
+			if g, ok, err = s.claimedNumber(ctx, st, pr, id.Client, entity.SchemeGID, gid); err != nil {
 				return entity.Principal{}, nil, err
 			}
 		}
@@ -92,8 +86,29 @@ func (s *Server) claimedGroups(ctx context.Context, st *State, pr metadata.Princ
 	return group, groups, nil
 }
 
-// claimedDir is the principal of the entry st's directory holds under n by
-// by, ByUID or ByGID, minted if no record holds it, for a Claimed caller
+// claimedNumber is the principal a claimed uid or gid n, neither 0 nor
+// 65534, names from client: under sssd by the one rule (numberNames), never
+// asking the directory by number; otherwise its holder in scheme's index, or
+// the entry st's directory holds under n by uidNumber or gidNumber
+// (claimedDir).
+func (s *Server) claimedNumber(ctx context.Context, st *State, pr metadata.Principals, client netip.Addr, scheme entity.ProtocolScheme, n uint32) (entity.Principal, bool, error) {
+	if st.sssd() {
+		return s.numberNames(ctx, st, scheme, n, true, client)
+	}
+	p, ok, err := byNumber(ctx, pr, scheme, n)
+	if err != nil || ok {
+		return p, ok, err
+	}
+	by := directory.ByUID
+	if scheme == entity.SchemeGID {
+		by = directory.ByGID
+	}
+	return s.claimedDir(ctx, st, client, by, []byte(strconv.FormatUint(uint64(n), 10)), scheme == entity.SchemeGID)
+}
+
+// claimedDir is the principal of the entry st's directory holds under value
+// by by, a uid or gid by ByUID or ByGID, or a SID by BySID, minted if no
+// record holds it, when the entry is a group just when group is set, for a Claimed caller
 // from client: false with no directory, when no entry holds n, or when the
 // entry is one no record is minted for, a computer's account or an entry
 // of another domain among them. Every query the lookup sends, the uid or gid
@@ -119,7 +134,7 @@ func (s *Server) claimedGroups(ctx context.Context, st *State, pr metadata.Princ
 // the directory cache counts the lookup ambiguous. A directory with
 // duplicate numbers locks those users out until it is fixed. Overturned if
 // an operator needs one of the two entries preferred.
-func (s *Server) claimedDir(ctx context.Context, st *State, client netip.Addr, by directory.Key, n uint32) (entity.Principal, bool, error) {
+func (s *Server) claimedDir(ctx context.Context, st *State, client netip.Addr, by directory.Key, value []byte, group bool) (entity.Principal, bool, error) {
 	if st == nil || st.Directory == nil {
 		return entity.Principal{}, false, nil
 	}
@@ -129,7 +144,7 @@ func (s *Server) claimedDir(ctx context.Context, st *State, client netip.Addr, b
 	ctx, cancel := directory.Bounded(ctx, s.deps.Clock, directoryBound, errDirectoryBound)
 	defer cancel()
 	ch := &charges{s: s, client: client}
-	e, queried, err := st.dir.lookupCharged(ctx, by, []byte(strconv.FormatUint(uint64(n), 10)), st.Settings.DirectoryStaleGrace, false, ch.lookup)
+	e, queried, err := st.dir.lookupCharged(ctx, by, value, st.Settings.DirectoryStaleGrace, false, ch.lookup)
 	switch {
 	case errors.Is(err, errLookupCap):
 		return entity.Principal{}, false, err
@@ -137,7 +152,7 @@ func (s *Server) claimedDir(ctx context.Context, st *State, client netip.Addr, b
 		return entity.Principal{}, false, fmt.Errorf("%w: identity: two directory entries hold one claimed number", vfserr.ErrAccess)
 	case err != nil:
 		return entity.Principal{}, false, dirRefusal(err)
-	case !e.found:
+	case !e.found, e.ans.Group != group:
 		return entity.Principal{}, false, nil
 	}
 	p, err := s.dirPrincipal(ctx, st, e.ans, queried, true, ch)

@@ -249,3 +249,7 @@ func (s *Server) OnCreate(f func(entity.MintBatch)) { s.beforeCreate = f }
 // FreshUntil is when a directory principal's caller built at now stops being
 // served.
 var FreshUntil = freshUntil
+
+// OnDomainSIDRead has every domain SID read an Apply starts call f as it
+// ends, whether it read, failed or changed nothing.
+func (s *Server) OnDomainSIDRead(f func()) { s.sidRead = f }

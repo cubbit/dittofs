@@ -410,12 +410,6 @@ func (s Settings) Validate() error {
 	return nil
 }
 
-// paramsOf is the formula's parameters s states.
-func paramsOf(s identity.IDSource) idmap.Params {
-	return idmap.Params{Range: idmap.Range{Min: s.RangeMin, Max: s.RangeMax, Size: s.RangeSize},
-		Helpers: s.Helpers, Domains: s.Domains, DefaultDomain: s.DefaultDomain, Pins: s.Slices}
-}
-
 // validIDSource is every rule of id_source that reads no other key, each
 // error opening with the field it names and a colon: a source other than
 // attributes or sssd; a domain that is not a domain SID or is listed twice;
@@ -435,7 +429,7 @@ func validIDSource(s identity.IDSource) error {
 			return fmt.Errorf("domains: %s is listed twice", d)
 		}
 	}
-	p := paramsOf(s)
+	p := s.Params(nil)
 	if err := p.Valid(); err != nil {
 		return err
 	}

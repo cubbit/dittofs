@@ -45,6 +45,7 @@ type dirPrincipals struct {
 	reg   *metrics.Registry
 	logon *logonRecorder
 	first string // the DN of the user groupsOf put in its groups
+	rec   directory.Record
 }
 
 // dirStore is a memory KV store initialised with a fresh installation ID.
@@ -129,7 +130,14 @@ func newDirPrincipals(t *testing.T, st *metadata.Store, inst uuid.UUID, schema s
 // left nil.
 func newDirPrincipalsOn(t testing.TB, st *metadata.Store, inst uuid.UUID, schema string, clock identity.Clock) *dirPrincipals {
 	t.Helper()
-	e := &dirPrincipals{st: st, inst: inst, d: identitytest.NewDirectory("DC=corp,DC=example"), fault: &switched{},
+	return newDirPrincipalsOver(t, st, inst, schema, clock, identitytest.NewDirectory("DC=corp,DC=example"))
+}
+
+// newDirPrincipalsOver is newDirPrincipalsOn over the directory d, whose
+// naming context is DC=corp,DC=example.
+func newDirPrincipalsOver(t testing.TB, st *metadata.Store, inst uuid.UUID, schema string, clock identity.Clock, d *identitytest.Directory) *dirPrincipals {
+	t.Helper()
+	e := &dirPrincipals{st: st, inst: inst, d: d, fault: &switched{},
 		reg: metrics.New("test", "test"), logon: &logonRecorder{}}
 	e.f = identitytest.NewFaultyDirectory(e.d.Dial, e.fault)
 	name, pw := e.d.Account()
@@ -141,6 +149,7 @@ func newDirPrincipalsOn(t testing.TB, st *metadata.Store, inst uuid.UUID, schema
 	}
 	rec := directory.Record{Schema: schema, Address: "ldaps://dc.corp.example", Base: "DC=corp,DC=example", BindName: name,
 		BindCredential: ref, Realm: "CORP.EXAMPLE", NetBIOSDomain: "KORP"}
+	e.rec = rec
 	if err := e.s.Apply(identity.State{Settings: identity.DefaultSettings(), Directory: &rec}); err != nil {
 		t.Fatal(err)
 	}

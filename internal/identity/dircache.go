@@ -136,6 +136,7 @@ type dirCache struct {
 	closed  bool                     // Close ran
 	recent  *list.List               // most recently used first
 	sid     []byte                   // the domain SID, once read
+	reading atomic.Bool              // an apply's domain SID read runs
 }
 
 // newDirCache is a cache of c's answers, observed through d's clock,
@@ -730,6 +731,13 @@ func (c *dirCache) domainSID(ctx context.Context) ([]byte, error) {
 	c.sid = sid
 	c.mu.Unlock()
 	return sid, nil
+}
+
+// knownSID is the domain SID once read, nil before.
+func (c *dirCache) knownSID() []byte {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.sid
 }
 
 // run runs f, the question q, in one of the dirInFlight slots, under a span
