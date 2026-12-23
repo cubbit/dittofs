@@ -56,20 +56,19 @@ go test -count="$n" -run='^$' "$@" "$pkg" > "$out/$test.txt"
 status=$?
 cat "$out/$test.txt"
 
-# Count result lines, an iteration count followed by figures with ns/op among them as dt's
-# go-bench reader parses them, per whole name with the -procs suffix stripped, under the last
-# Benchmark name seen, since a benchmark that prints puts its figures on a later line, and
-# at most once per name line and never after a name line that carries a failure, so a stray
-# figures line never stands in for a missing result. Counted
-# per name, since a total would hide one name's loss behind another's surplus. A name with
-# result lines that the list lacks fails too, so a new sub-benchmark is never left unchecked.
+# Count result lines, an iteration count followed by figures with ns/op among them, which dt's
+# go-bench reader also reads. Each counts under the last Benchmark name seen, its -procs suffix
+# stripped, since a benchmark that prints puts its figures on a later line; at most once per
+# name line and never after a failure, so a stray figures line never stands in for a missing
+# result. Names are matched whole and counted one by one, since a total would hide one name's
+# loss behind another's surplus; a name the list lacks fails too.
 printf '%s\n' "$names" | awk -v n="$n" -v file="$out/$test.txt" '
 	BEGIN {
 		while ((getline line < file) > 0) {
 			k = split(line, f, " ")
 			i = 1
 			if (f[1] ~ /^Benchmark/) { name = f[1]; sub(/-[0-9]+$/, "", name); i = 2 }
-			if (i == 2 && f[2] == "---") name = "" # a --- FAIL beside the name
+			if (f[i] == "---") name = "" # a --- FAIL, beside the name or on a line of its own
 			if (name == "" || f[i] !~ /^[0-9]+$/) continue
 			for (j = i + 2; j <= k; j += 2) if (f[j] == "ns/op") { got[name]++; name = ""; break }
 		}
