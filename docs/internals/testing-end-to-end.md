@@ -170,8 +170,6 @@ on develop; the NFS calls go through libnfs, NFSv3 and v4.0, with `uid=` and `gi
 
 **3. Clean up (3 to 4 h).**
 
-- Move `test/e2e/testdata/nlm/nlm_axis_interop.sh`, which `test/launchers/others_test.go` and
-  `test/launchers/install_test.go` read.
 - Give the `second-user` cell a new home: `cmd/dfsctl/e2e_test.go` keeps the `e2e` tag.
 - Drop the `e2e` suite and its options from `test/suites.yaml`, and its steps and the
   `e2e/cross-protocol` skip from `.github/workflows/tests.yml`.

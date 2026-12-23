@@ -1229,8 +1229,8 @@ sudo mount -t nfs -o nfsvers=3,tcp,port=12049,mountport=12049,resvport localhost
 DittoFS coordinates byte-range locks across NFSv3 NLM, NFSv4 and SMB through a single
 cross-protocol lock table (`pkg/openstate`). Proving this end to end with a
 **real kernel NFSv3 client** (not the `nolock` mount option, which makes the kernel resolve locks
-locally and never contact the server) takes a specific harness. This section explains why, and how
-the driver script does it.
+locally and never contact the server) takes a specific harness. This section explains why, and where
+the tests that need it run.
 
 ### Why a single host is not enough
 
@@ -1242,31 +1242,21 @@ requests to the local kernel lockd instead of to DittoFS. A userspace NLM server
 client's lockd can't share one rpcbind. Any userspace NFS server meets this; the usual answer, and
 the one DittoFS uses, is to **isolate the client in a separate Linux network namespace**.
 
-### Harness layout
+### Where it runs
 
-```
-  server netns (sns)                client netns (cns)
-  ┌────────────────────────┐        ┌────────────────────────┐
-  │ dfs (NFSv3/v4 + SMB)    │        │ kernel NFSv3 client     │
-  │ rpcbind :111 (own)      │◀──────▶│ rpcbind :111 (own)      │
-  │   NLM 100021 → dfs port │  veth  │ rpc.statd (NSM)         │
-  │                         │        │ mount -o nfsvers=3      │
-  └────────────────────────┘        │   (NO nolock)           │
-                                     └────────────────────────┘
-```
+`dt`'s fixture builds this isolation for the mount suites. The server stays on the host and
+registers MOUNT and NLM with the host's rpcbind (`rpcbind: host`), and each client runs in a
+network namespace of its own, with a private `/run`, its own rpcbind and its own `rpc.statd`
+(`client: namespace`). `test/nfs-mount/netns.sh` builds the namespaces, and
+[`test/nfs-mount/README.md`](../../test/nfs-mount/README.md) describes the layout. cthon04's lock
+tests (`lock/tlocklfs`, `lock/tlock64`) and nfstest's `lock` module run there over NFSv3 mounts
+that leave locking on, so their locks reach DittoFS's lock manager.
 
-The server and the client each run in their own network namespace, with their own rpcbind and
-their own lockd and NSM port space, so the two 100021 registrations never collide. The server's
-rpcbind is made private by starting dfs under `unshare --mount` with a fresh tmpfs on `/run`;
-otherwise it would share the host's rpcbind socket. The client's `GETPORT` for NLM asks the
-**server** namespace's rpcbind across the veth and resolves to the DittoFS port; `SM_NOTIFY` and
-`GRANTED` callbacks come back over the same veth.
-
-Each of these is a real failure mode:
+Each of these is a real failure mode for such a client:
 
 - **`rpc.statd` must run in the client namespace.** Without a reachable NSM, the first lock fails
-  with `SM_MON status 1`, then `NLM4_DENIED_NOLOCKS`. The harness takes a warm-up lock first, so an
-  NSM that isn't ready is never mistaken for a conflict.
+  with `SM_MON status 1`, then `NLM4_DENIED_NOLOCKS`. Take a warm-up lock first, so an NSM that
+  isn't ready is never mistaken for a conflict.
 - **Give each side its own rpcbind.** "failed to contact remote rpcbind" usually means a shared or
   misbound rpcbind.
 - **Use IP addresses, not hostnames,** for the mount target and NSM: the two namespaces don't share
@@ -1274,18 +1264,10 @@ Each of these is a real failure mode:
 - **DittoFS must register with the system rpcbind, with UDP on**; UDP carries NSM and
   `SM_NOTIFY`.
 
-### What the driver covers
-
-- **NLM and SMB:** an NFSv3 NLM byte-range lock conflicts with an SMB byte-range lock on the same
-  file, in both directions, resolved by the server's one lock manager.
-- **NLM and NFSv4:** an NFSv3 NLM lock conflicts with an NFSv4 `LOCK`, in both directions.
-- **Registration:** `rpcinfo -p` shows DittoFS's NLM (100021) mapping.
-
-### Running it
-
-The driver script is `test/e2e/testdata/nlm/nlm_axis_interop.sh`. It runs on Linux as root with
-`rpcbind`, `rpc.statd` and `iproute2`, takes the path to `nlmlock.py` as its argument, and reads
-`DFS_BIN` and `DFSCTL_BIN`. No Go test currently runs it; the launcher tests read it as text.
+A lock conflict across protocols (an NLM lock against an NFSv4 `LOCK` or an SMB byte-range lock)
+is the server's decision, so it is tested in process on the composed node, where the test reads
+the status on the wire: RFC 21's NFS adapter plan, epic 16, runs the NLM-against-SMB rows once the
+node serves SMB.
 
 ## Command reference
 
