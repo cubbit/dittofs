@@ -14,7 +14,8 @@ import (
 )
 
 // ErrLimits is a backend whose limits cannot hold a record this store
-// writes at its worst case, or one chunk's offload commit.
+// writes at its worst case, or one chunk's offload commit; or, at a commit,
+// a block whose own keys pass K.
 var ErrLimits = errors.New("metadata: backend limits too small")
 
 // maxCarried is the most chunks one block may carry, the block format's cap.
@@ -43,10 +44,18 @@ type Budget = entity.Budget
 
 // The per-item keys of Budget, as commitBlock writes them at their worst.
 const (
-	budgetNewRef   = 4 // the ref, its reverse key, its chunk record written twice
-	budgetReplaced = 7 // the ref and reverse key deleted, two pieces and theirs, the chunk record
-	budgetBlock    = 3 // the intent's delete, the block record, its GC index key
-	budgetFile     = 1 // the offload fence
+	refKeys        = 2                               // a ref and its reverse key, written or deleted
+	gcIndexKeys    = 1                               // a retired block's GC index key
+	retireKeys     = 1 + gcIndexKeys                 // a block retired: its record and its GC index key
+	chunkKeys      = 1                               // a chunk record
+	intentKeys     = 1                               // the put intent's delete
+	budgetNewRef   = refKeys + 2*chunkKeys           // the ref, its reverse key, its chunk record written twice
+	budgetReplaced = refKeys + chunkKeys + 2*refKeys // the ref and reverse key deleted, the chunk record, two pieces and theirs
+	budgetBlock    = intentKeys + retireKeys         // the intent's delete, the block record, its GC index key
+	budgetFile     = 1                               // the offload fence
+	// A cut keeping no piece retires its chunk's block instead: it must stay
+	// within Replaced, which the engine plans each replaced ref at.
+	_ = uint(budgetReplaced - (chunkKeys + refKeys + retireKeys))
 	// floorKeys bounds the keys the commit of one 1-byte chunk in a block of
 	// its own writes, RFC 6's floor: one new ref, which lands inside one
 	// existing ref and splits it, one block and one file. A larger chunk, or
@@ -57,8 +66,9 @@ const (
 	// yet pruned that hides parts of the split's sides, or of the new ref,
 	// leaves one more piece, a ref and its reverse key, for each hidden part,
 	// and a hidden part of the new ref costs one more cut, so such a commit
-	// can pass K at the floor until the removal's phase 2 prunes it. Count
-	// those pieces in the floor if a file is ever seen held back by them.
+	// may charge more than K at the floor, and the commit leaves its file
+	// out until the removal's phase 2 prunes it. Count those pieces in the
+	// floor if a file is ever seen held back by them.
 	//
 	// ponytail: the floor counts the offload commit alone. A removal's
 	// phase-2 batch takes one item of each kind until K reaches 4 + kinds ×
@@ -69,8 +79,8 @@ const (
 	//
 	// ponytail: no history move is counted, since no snapshot cut is
 	// recorded yet and a replaced ref moves nowhere. When cuts land, count
-	// the moves a replaced ref under a live cut makes in Replaced and the
-	// floor.
+	// the moves a replaced ref under a live cut makes in Replaced, the
+	// floor and the commit's own charge, fileCost.
 	floorKeys = budgetNewRef + budgetReplaced + budgetBlock + budgetFile
 )
 

@@ -86,7 +86,13 @@ func startOf(prefix, key []byte) (int64, error) {
 }
 
 func refsOver(r kv.Reader, share entity.ShareID, file entity.FileID, e entity.Extent) ([]entity.ChunkRef, error) {
-	recs, _, err := recordsOver(r, refsPrefix(share, file), e.Offset, e.End(), 0, -1, func(start int64, v []byte) (entity.ChunkRef, int64, error) {
+	return refsOverAtMost(r, share, file, e, -1)
+}
+
+// refsOverAtMost is refsOver reading at most limit refs, all of them when
+// limit is negative.
+func refsOverAtMost(r kv.Reader, share entity.ShareID, file entity.FileID, e entity.Extent, limit int) ([]entity.ChunkRef, error) {
+	recs, _, err := recordsOver(r, refsPrefix(share, file), e.Offset, e.End(), 0, limit, func(start int64, v []byte) (entity.ChunkRef, int64, error) {
 		c, err := decodeRef(file, start, v)
 		return c, c.End(), err
 	})
