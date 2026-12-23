@@ -26,8 +26,8 @@ const fetchShapeChunks = "chunks"
 func (r *reader) carvedErr(p part) error {
 	if r.b.flow == nil {
 		// decision: a share no flow is open on answers a carved run
-		// unavailable, before its span is judged, as develop answered every
-		// carved run: only offload opens a flow, so a node that does not
+		// unavailable, before its span is judged, as the engine answered
+		// every carved run before it could fetch: only offload opens a flow, so a node that does not
 		// offload never fetches and acts as before. Withdrawn once every
 		// served share has a flow.
 		return fmt.Errorf("engine: file %v [%d, %d) is carved and not fetched, no flow is open on the share: %w", r.f, p.off, p.end, vfserr.ErrUnavailable)

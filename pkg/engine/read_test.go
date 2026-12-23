@@ -851,9 +851,8 @@ func TestALostPendingWriteOverwrittenReadsTheNewBytes(t *testing.T) {
 
 // Runs of one lookup's answer, each read up to the first that fails or is
 // missing: a hole then a carved run on a share with no flow answers the
-// hole's bytes and unavailable; two holes with a gap between answer the first
-// hole's bytes;
-// a pending write the journal lost over a hole, beside an uncarved run
+// hole's bytes and unavailable; two holes with a gap between answer the
+// first hole's bytes; a pending write the journal lost over a hole, beside an uncarved run
 // overwritten above asOf, is lost at once, as that overwrite is not over it.
 func TestAReadAnswersTheRunsBeforeTheFirstItCannotRead(t *testing.T) {
 	sp := func(off, n int64, c entity.Class) entity.Span {

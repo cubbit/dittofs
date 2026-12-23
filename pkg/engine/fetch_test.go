@@ -576,8 +576,8 @@ func TestACarvedSpanWithNoChunkRecordReadsLostWithNoFetch(t *testing.T) {
 }
 
 // A share with no flow, as every share of a node that does not offload,
-// answers a carved run unavailable whatever its span holds, as develop
-// answered every carved run: no fetch, no loss logged and no read counted
+// answers a carved run unavailable whatever its span holds, as the engine
+// answered every carved run before it could fetch: no fetch, no loss logged and no read counted
 // lost, even for a span with no chunk location.
 func TestAShareWithNoFlowAnswersACarvedRunUnavailable(t *testing.T) {
 	for _, pruned := range []bool{false, true} {
@@ -652,17 +652,17 @@ func TestAChunkSeveralRefsNameIsAskedOnce(t *testing.T) {
 }
 
 // A block's chunks a file names out of block order are asked for in block
-// order, so the codec reads the adjacent ones with one request.
+// order, so the codec reads the adjacent ones with one request to the store.
 func TestAFetchAsksForItsChunksInBlockOrder(t *testing.T) {
 	r := newRemote(t, rigOpts{})
 	f := r.x.Create(t, "reversed")
 	c0, c1 := payload(4*kib, 5), payload(4*kib, 6)
 	r.exist(t, r.share.ID, f, 0, 8*kib)
-	r.carve(t, r.share.ID, f, [][]byte{c0, c1}, cref{off: 0, n: 4 * kib, c: 1}, cref{off: 4 * kib, n: 4 * kib, c: 0})
+	block, _ := r.carve(t, r.share.ID, f, [][]byte{c0, c1}, cref{off: 0, n: 4 * kib, c: 1}, cref{off: 4 * kib, n: 4 * kib, c: 0})
 
 	dst := make([]byte, 8*kib)
 	if n, err := r.e.Read(t.Context(), r.share.ID, f, 0, dst); n != 8*kib || err != nil {
-		t.Fatalf("Read = %d, %v", n, err)
+		t.Fatalf("Read = %d, %v; want %d, nil", n, err, 8*kib)
 	}
 	if !bytes.Equal(dst, slices.Concat(c1, c0)) {
 		t.Error("the read's bytes differ from the chunks in the file's order")
@@ -670,6 +670,15 @@ func TestAFetchAsksForItsChunksInBlockOrder(t *testing.T) {
 	got := r.flow.asked()
 	if len(got) != 1 || len(got[0]) != 2 || got[0][0].Range.Off > got[0][1].Range.Off {
 		t.Errorf("fetches asking %v, want one fetch asking for both chunks in block order", got)
+	}
+	gets := 0
+	for _, c := range r.w.Load().Calls {
+		if c.Op == "get" && c.Name == remote.Name(block) {
+			gets++
+		}
+	}
+	if gets != 1 {
+		t.Errorf("the store served %d gets of the block, want one for both adjacent chunks", gets)
 	}
 }
 
