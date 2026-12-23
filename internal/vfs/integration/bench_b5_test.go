@@ -59,7 +59,7 @@ const benchB5AppendAge = time.Hour
 // commits that follow are checked in benchB5AppendInterval, at the
 // benchmark's own age. Revisit if the engine reports why it committed a file.
 func benchB5Append(b *testing.B) {
-	c := composeBenchOn(b, benchWriters, benchB5AppendAge, 0, benchSettledSettings, nil)
+	c := composeBenchOn(b, benchWriters, benchB5AppendAge, 0, benchBurstSettings(b, b5Bursts), nil)
 	ctx := b.Context()
 	data := make([]byte, mib)
 
@@ -188,7 +188,7 @@ func benchB5AppendInterval(b *testing.B) {
 		b.Fatalf("%d writers do not fit one batch of %d files: a whole round would be several commits", benchWriters, benchMaxFiles)
 	}
 
-	c := composeBenchOn(b, benchWriters, benchExistenceAge, 0, benchSettledSettings, nil)
+	c := composeBenchOn(b, benchWriters, benchExistenceAge, 0, benchBurstSettings(b, b5Bursts), nil)
 	ctx := b.Context()
 	data := make([]byte, mib)
 
@@ -287,7 +287,7 @@ func benchB5AppendInterval(b *testing.B) {
 // no conflicting writer no batch splits (burstTxnError). The count per burst
 // is reported.
 func benchB5Overwrite(b *testing.B) {
-	c := composeBenchOn(b, benchWriters, benchExistenceAge, 0, benchSettledSettings, nil)
+	c := composeBenchOn(b, benchWriters, benchExistenceAge, 0, benchBurstSettings(b, b5Bursts), nil)
 	ctx := b.Context()
 	data := make([]byte, mib)
 

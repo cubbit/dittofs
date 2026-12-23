@@ -301,7 +301,8 @@ func (c *bench) awaitSizes(b *testing.B, want int64, deadline time.Duration) {
 // benchSpares is the journal's spare target: every write holds a spare for as
 // long as it runs, so a burst of benchWriters concurrent writes needs one each,
 // plus one per stream of the default 16 for its first roll. The default target,
-// one per stream, refuses the rest of a 64-writer burst as retry-later.
+// one per stream, refuses the rest of a 64-writer burst as retry-later. It
+// covers one burst: a run of them takes benchBurstSettings.
 const benchSpares = benchWriters + 16
 
 // benchJournalSettings are the journal's defaults but for the spare target.
@@ -315,6 +316,34 @@ var benchJournalSettings = journal.Settings{SpareTarget: benchSpares}
 var benchSettledSettings = journal.Settings{
 	SpareTarget:   benchSpares,
 	IdleSealBytes: journaltest.SegmentCap,
+}
+
+// benchBurstSettings are benchSettledSettings for a run of bursts bursts, each
+// of benchWriters writes of 1 MiB, between two settles of the pool: the target
+// holds the segments the bursts fill besides. The pool makes a spare for each
+// one a roll takes, but in the background, so bursts that follow each other at
+// once can draw it below one spare per write in flight while a make is slow,
+// and the journal then refuses a write as retry-later. A run that starts from
+// this target does not depend on how fast the pool makes spares.
+//
+// decision: the target grows rather than the bursts waiting for the pool
+// between them, since a wait would add to the time between a file's writes,
+// which benchB5AppendInterval's check reads. It costs two or three spares at
+// the format's segment size and about 500 MiB at the small scale's. It covers
+// one iteration, the -benchtime=1x every suite runs. Withdraw this if a run
+// grows past what a device can hold as spares.
+func benchBurstSettings(b *testing.B, bursts int) journal.Settings {
+	b.Helper()
+
+	settings, _, err := benchScaleOf(os.Getenv(benchScaleEnv), benchSettledSettings)
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	segment := journal.SegmentCapOf(settings)
+	settings.SpareTarget += int((int64(bursts)*benchWriters*mib + segment - 1) / segment)
+
+	return settings
 }
 
 // benchAppenderSettings are benchJournalSettings for a run that makes one
@@ -364,102 +393,10 @@ func printBox(b *testing.B, dir string) {
 	})
 }
 
-// benchBurstDeadline bounds one burst, and every other wait of a benchmark
-// on the code under test: a call stuck past it fails the benchmark with the
-// workers still running, rather than hanging it.
-const benchBurstDeadline = time.Minute
-
 // benchSetupDeadline bounds the creation of a composition's files: 100 000
 // files take 10 to 17 s on a quiet box and passed a minute while the disk was
 // busy, which is not a burst and must not fail as one.
 const benchSetupDeadline = 10 * time.Minute
-
-// together runs fn(ctx, i) for every i below n at once and waits for all of
-// them: the calls between two of its barriers are one burst, and the return
-// of one call of together is the barrier the next one's writers start from. The first error
-// cancels the others' ctx; it returns that error, naming the writer, or, once
-// benchBurstDeadline passes, the workers still running.
-func together(ctx context.Context, n int, fn func(ctx context.Context, i int) error) error {
-	return togetherWithin(ctx, n, benchBurstDeadline, fn)
-}
-
-// togetherWithin is together, with deadline in place of benchBurstDeadline.
-func togetherWithin(
-	ctx context.Context,
-	n int,
-	deadline time.Duration,
-	fn func(ctx context.Context, i int) error,
-) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	errs := make([]error, n)
-	running := make([]bool, n)
-
-	var mu sync.Mutex
-
-	done := make(chan struct{})
-
-	var wg sync.WaitGroup
-
-	for i := range n {
-		running[i] = true
-
-		wg.Go(func() {
-			err := fn(ctx, i)
-
-			mu.Lock()
-			errs[i], running[i] = err, false
-			mu.Unlock()
-
-			if err != nil {
-				cancel()
-			}
-		})
-	}
-
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-	case <-time.After(deadline):
-		mu.Lock()
-		defer mu.Unlock()
-
-		var stuck []int
-
-		for i, r := range running {
-			if r {
-				stuck = append(stuck, i)
-			}
-		}
-
-		for i, err := range errs {
-			if err != nil {
-				return fmt.Errorf(
-					"worker %d: %w; workers %v still running after %v",
-					i,
-					err,
-					stuck,
-					deadline,
-				)
-			}
-		}
-
-		return fmt.Errorf("workers %v still running after %v", stuck, deadline)
-	}
-
-	for i, err := range errs {
-		if err != nil {
-			return fmt.Errorf("writer %d: %w", i, err)
-		}
-	}
-
-	return nil
-}
 
 // settlePool waits, before a benchmark's timer starts, until the journal's
 // spare pool writes nothing in the background, so the timer does not start
