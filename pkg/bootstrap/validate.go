@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -35,8 +36,26 @@ func (b *Bootstrap) Validate(ctx context.Context, environ []string) error {
 	var rep report
 
 	b.validateFacts(&rep)
-	b.validateKeys(&rep)
+	b.validateKeys(false, &rep)
 	b.validateDirs(lookupDirs(environ), processUser(), &rep)
+
+	if len(rep) == 0 {
+		return nil
+	}
+
+	return rep.err()
+}
+
+// ValidateKeys refuses the wrapping keys Validate refuses, and checks nothing
+// else, for the initialisation step and a start, which cannot run without
+// them. With allowMissing a local key file that does not exist passes, and
+// the caller answers for it: dfs init creates it or refuses it, and a start
+// refuses a node that is not initialised, then, when the node opens its keys,
+// the missing file by its path.
+func (b *Bootstrap) ValidateKeys(allowMissing bool) error {
+	var rep report
+
+	b.validateKeys(allowMissing, &rep)
 
 	if len(rep) == 0 {
 		return nil
@@ -185,10 +204,12 @@ func (b *Bootstrap) validateSocket(rep *report) {
 // decision: keys are compared by ID without unwrapping them, so a copied key
 // file and a link to one are one key, as the start sees them. A local key is
 // the master_key_id its file records; a kmip key is its key_uid at its
-// endpoint, since the server names the key.
-func (b *Bootstrap) validateKeys(rep *report) {
-	protocol, protocolOK := b.roleKeyID("protocol", b.Keys.Protocol, rep)
-	storage, storageOK := b.roleKeyID("storage", b.Keys.Storage, rep)
+// endpoint, since the server names the key. With allowMissing a local file that
+// does not exist has no ID yet, so its path stands for it: two roles at one
+// path would be one key once the file is created.
+func (b *Bootstrap) validateKeys(allowMissing bool, rep *report) {
+	protocol, protocolOK := b.roleKeyID("protocol", b.Keys.Protocol, allowMissing, rep)
+	storage, storageOK := b.roleKeyID("storage", b.Keys.Storage, allowMissing, rep)
 
 	if protocolOK && storageOK && protocol == storage {
 		rep.add(b.whereOf(), "keys.storage.kind", "names the same key as keys.protocol")
@@ -197,7 +218,12 @@ func (b *Bootstrap) validateKeys(rep *report) {
 
 // roleKeyID returns one role's key as its kind and ID, false when the
 // role's key is refused.
-func (b *Bootstrap) roleKeyID(role string, k WrappingKey, rep *report) (string, bool) {
+func (b *Bootstrap) roleKeyID(
+	role string,
+	k WrappingKey,
+	allowMissing bool,
+	rep *report,
+) (string, bool) {
 	where := b.whereOf()
 	key := "keys." + role + "."
 
@@ -209,6 +235,12 @@ func (b *Bootstrap) roleKeyID(role string, k WrappingKey, rep *report) (string, 
 			rep.add(where, key+"file", "required with local")
 
 			return "", false
+		}
+
+		if allowMissing {
+			if _, err := os.Lstat(k.Local.File); errors.Is(err, fs.ErrNotExist) {
+				return "missing\x00" + filepath.Clean(k.Local.File), true
+			}
 		}
 
 		raw, rule := readKeyFile(k.Local.File)

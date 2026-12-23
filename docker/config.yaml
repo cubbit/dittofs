@@ -31,6 +31,11 @@ keys:
       # On the state volume, so the sealed signing key survives the container
       # being recreated around it.
       file: "/data/state/storage.key"
+  protocol:
+    kind: local
+    local:
+      # Beside the storage key, for the same reason. `dfs init` creates both files.
+      file: "/data/state/protocol.key"
 
 api:
   # Off-loopback, so the stack's other containers reach the API by the service

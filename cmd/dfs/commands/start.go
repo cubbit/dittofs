@@ -202,6 +202,13 @@ func runStart(cmd *cobra.Command, _ []string) error {
 		}
 	}
 
+	// Both wrapping keys are checked before anything opens. A missing key file
+	// passes: on a host not initialised yet the start check says to run dfs
+	// init, and on an installed one the node refuses the file by its path.
+	if err := cfg.ValidateKeys(true); err != nil {
+		return err
+	}
+
 	stage(base, stagePreflight, ctx)
 	err = node.Preflight(ctx, storeDir, open, v1ProbeRoot(cfg.Metadata.Badger.Path, devices), devices, clock)
 	stage(base, stagePreflightReturned, ctx)

@@ -51,12 +51,61 @@ func hostEnvWithout(env string) []string {
 	return hostEnv
 }
 
-// initialise opens the storage role's key, then the metadata store's KV
-// through open, and runs the initialisation step over them and the journal
-// directories cfg names, printing a generated password and a created key
-// file to out. With freshOnly it refuses a store that already holds an
-// installation instead of finishing it. It returns the KV open returned,
-// even with an error, for the caller to close.
+// missingKeyFile returns the path of k's local key file when no file is
+// there, "" when one is or k is no local key.
+func missingKeyFile(k bootstrap.WrappingKey) string {
+	if k.Kind != keyprovider.KindLocal {
+		return ""
+	}
+
+	if _, err := os.Lstat(k.Local.File); !errors.Is(err, fs.ErrNotExist) {
+		return ""
+	}
+
+	return k.Local.File
+}
+
+// openRoleKey opens role's wrapping key; a refusal names the role.
+func openRoleKey(
+	ctx context.Context,
+	role string,
+	k bootstrap.WrappingKey,
+) (keyprovider.KeyProvider, error) {
+	key, err := keyprovider.NewProvider(ctx, k.Provider())
+	if err != nil {
+		return nil, fmt.Errorf("opening the %s key: %w", role, err)
+	}
+
+	return key, nil
+}
+
+// createKeyFile creates role's key file at path and prints where it is and
+// that losing it loses what lost names. It reports whether it created the
+// file, even with an error: one already there is left as it is, unannounced.
+//
+// decision: a file linked in place is announced even when a later step
+// fails, but a run stopped between the link and this notice leaves a file no
+// later run announces: the rerun finds a file it cannot tell from one the
+// operator placed, and announces neither. Overturned if init records which
+// key file it created, so a rerun can name it.
+func createKeyFile(out io.Writer, role, path, passphrase, lost string) (bool, error) {
+	created, err := keyprovider.CreateKeyFile(path, passphrase)
+	if created {
+		_, perr := fmt.Fprintf(out, "created the %s key file %s\n"+
+			"Copy it off this host now and keep its passphrase: "+
+			"losing either loses %s, and nothing recovers it.\n", role, path, lost)
+		err = errors.Join(err, perr)
+	}
+
+	return created, err
+}
+
+// initialise checks the wrapping keys cfg names and opens those that exist,
+// then the metadata store's KV through open, and runs the initialisation step
+// over them and the journal directories cfg names, printing a generated
+// password and each created key file to out. With freshOnly it refuses a
+// store that already holds an installation instead of finishing it. It
+// returns the KV open returned, even with an error, for the caller to close.
 func initialise(
 	ctx context.Context,
 	out io.Writer,
@@ -66,14 +115,14 @@ func initialise(
 	file, env string,
 	freshOnly bool,
 ) (store kv.KV, err error) {
-	if cfg.Keys.Storage.Kind == "" {
-		return nil, errors.New("keys.storage is not set: " +
-			"the administrator's password and the signing key are sealed under it")
+	// The keys are checked before the metadata store opens, so a refused key
+	// leaves no store directory behind and is reported ahead of any store or
+	// journal error: an existing key is opened now, and a key file still to
+	// create needs the passphrase.
+	if err := cfg.ValidateKeys(true); err != nil {
+		return nil, err
 	}
-	// The storage key is checked before the metadata store opens, so a
-	// refused key leaves no store directory behind and is reported ahead of
-	// any store or journal error: an existing key is opened now, and a key
-	// file still to create needs the passphrase.
+
 	var key keyprovider.KeyProvider
 	defer func() {
 		if key != nil {
@@ -81,64 +130,92 @@ func initialise(
 		}
 	}()
 
-	keyFile, passphrase := "", os.Getenv("DITTOFS_ENCRYPTION_PASSPHRASE")
-	if cfg.Keys.Storage.Kind == keyprovider.KindLocal {
-		keyFile = cfg.Keys.Storage.Local.File
+	passphrase := os.Getenv("DITTOFS_ENCRYPTION_PASSPHRASE")
+
+	for _, k := range []bootstrap.WrappingKey{cfg.Keys.Storage, cfg.Keys.Protocol} {
+		if path := missingKeyFile(k); path != "" && passphrase == "" {
+			return nil, fmt.Errorf(
+				"creating the key file %s: %w", path, keyprovider.ErrPassphraseMissing,
+			)
+		}
 	}
 
-	if _, serr := os.Lstat(keyFile); keyFile == "" || !errors.Is(serr, fs.ErrNotExist) {
-		k, err := keyprovider.NewProvider(ctx, cfg.Keys.Storage.Provider())
+	if missingKeyFile(cfg.Keys.Storage) == "" {
+		if key, err = openRoleKey(ctx, "storage", cfg.Keys.Storage); err != nil {
+			return nil, err
+		}
+	}
+
+	// The initialisation seals nothing under the protocol key, so it is only
+	// proved to open.
+	if missingKeyFile(cfg.Keys.Protocol) == "" {
+		protocol, err := openRoleKey(ctx, "protocol", cfg.Keys.Protocol)
 		if err != nil {
-			return nil, fmt.Errorf("opening the storage key: %w", err)
+			return nil, err
 		}
 
-		key = k
-	} else if passphrase == "" {
-		return nil, fmt.Errorf(
-			"creating the key file %s: %w", keyFile, keyprovider.ErrPassphraseMissing,
-		)
+		if err := protocol.Close(); err != nil {
+			return nil, fmt.Errorf("closing the protocol key: %w", err)
+		}
 	}
 
 	if store, err = open(ctx); err != nil {
 		return store, err
 	}
 
-	created := false
+	var created []string
+
 	storageKey := func(ctx context.Context, fresh bool) (keyprovider.KeyProvider, error) {
-		if key != nil {
-			return key, nil
+		if fresh {
+			for _, k := range []struct {
+				role, lost string
+				key        bootstrap.WrappingKey
+			}{
+				{"storage", "the data", cfg.Keys.Storage},
+				{"protocol", "every secret sealed under it", cfg.Keys.Protocol},
+			} {
+				path := missingKeyFile(k.key)
+				if path == "" {
+					continue
+				}
+
+				made, err := createKeyFile(out, k.role, path, passphrase, k.lost)
+				if made {
+					created = append(created, path)
+				}
+
+				if err != nil {
+					return nil, err
+				}
+			}
 		}
 
-		if fresh {
-			var err error
-
-			created, err = keyprovider.CreateKeyFile(keyFile, passphrase)
-			// decision: a file linked in place is announced even when a
-			// later step fails, but a run stopped between the link and this
-			// notice leaves a file no later run announces: the rerun finds
-			// a file it cannot tell from one the operator placed, and
-			// announces neither. Overturned if init records which key file
-			// it created, so a rerun can name it.
-			if created {
-				_, perr := fmt.Fprintf(out, "created the storage key file %s\n"+
-					"Copy it off this host now and keep its passphrase: "+
-					"losing either loses the data, and nothing recovers it.\n", keyFile)
-				err = errors.Join(err, perr)
-			}
-
+		if key == nil {
+			k, err := openRoleKey(ctx, "storage", cfg.Keys.Storage)
 			if err != nil {
 				return nil, err
 			}
+
+			key = k
 		}
 
-		k, err := keyprovider.NewProvider(ctx, cfg.Keys.Storage.Provider())
-		if err != nil {
-			return nil, fmt.Errorf("opening the storage key: %w", err)
+		// decision: over a store another run already initialised, a missing
+		// protocol key file is refused, never created: secrets may already be
+		// sealed under the lost one, and a new key would hide the loss until
+		// one of them is read.
+		if path := missingKeyFile(cfg.Keys.Protocol); path != "" {
+			return nil, fmt.Errorf("the metadata store is already initialised and "+
+				"the protocol key file %s is missing: put the file back, or, if it "+
+				"never existed, create one as the configuration guide says, "+
+				"and run dfs init again: %w", path, fs.ErrNotExist)
 		}
 
-		key = k
+		// Two paths can reach one file, which only shows once it exists.
+		if err := cfg.ValidateKeys(false); err != nil {
+			return nil, err
+		}
 
-		return k, nil
+		return key, nil
 	}
 	err = install.Run(ctx, install.Deps{
 		Bootstrap:    cfg,
@@ -151,16 +228,16 @@ func initialise(
 		Out:          out,
 		Logger:       slog.Default(),
 	})
-	// decision: the key file this run created is left in place, never
-	// removed: another init on this host may have found it and initialised
-	// the store under it, and removing a key the store uses loses the data.
-	// The operator, who knows which runs there were, removes it.
-	if created && errors.Is(err, install.ErrConcurrentInit) {
+	// decision: a key file this run created is left in place, never removed:
+	// another init on this host may have found it and initialised the store
+	// under it, and removing a key the store uses loses the data. The
+	// operator, who knows which runs there were, removes it.
+	if len(created) > 0 && errors.Is(err, install.ErrConcurrentInit) {
 		return store, fmt.Errorf("%w: unless the run that initialised the store "+
-			"used the key file %s this run created, "+
-			"remove that file and every copy of it, "+
-			"put that run's key file in its place, and run dfs init again",
-			err, keyFile)
+			"used the key files this run created (%s), "+
+			"remove those files and every copy of them, "+
+			"put that run's key files in their place, and run dfs init again",
+			err, strings.Join(created, ", "))
 	}
 
 	return store, err

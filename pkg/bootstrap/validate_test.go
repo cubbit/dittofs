@@ -779,6 +779,95 @@ func kmipKey(k *WrappingKey, p kmipPaths, endpoint, uid string) {
 	k.KMIP.ServerCA = p.ca
 }
 
+// ValidateKeys refuses a local key file that does not exist, unless the caller
+// allows it. A missing file has no ID, so two roles at one missing path are
+// one key, two paths are not, and one missing file never matches one that is
+// there. Any other fault of a file that exists is refused either way.
+func TestValidateKeysMissingFile(t *testing.T) {
+	t.Parallel()
+
+	files := keyFiles(t)
+	dir := t.TempDir()
+	first, second := filepath.Join(dir, "first.key"), filepath.Join(dir, "second.key")
+
+	const (
+		same = "environment: keys.storage.kind: names the same key as keys.protocol"
+		gone = ".local.file: cannot be read"
+	)
+
+	for _, tc := range []struct {
+		name              string
+		protocol, storage string
+		allowed, refused  string // with a missing file allowed, and not
+	}{
+		{
+			"the protocol file missing", first, files[0],
+			"", "environment: keys.protocol" + gone,
+		},
+		{
+			"the storage file missing", files[0], first,
+			"", "environment: keys.storage" + gone,
+		},
+		{
+			"two missing files", first, second,
+			"", "environment: keys.protocol" + gone + "\nenvironment: keys.storage" + gone,
+		},
+		{
+			"one missing path twice", first, first,
+			same, "environment: keys.protocol" + gone + "\nenvironment: keys.storage" + gone,
+		},
+		{
+			"one missing path in two spellings", first, dir + "/./first.key",
+			same, "environment: keys.protocol" + gone + "\nenvironment: keys.storage" + gone,
+		},
+		{"one key twice", files[0], files[0], same, same},
+		{
+			"a path below a file", files[1] + "/first.key", files[0],
+			"environment: keys.protocol" + gone, "environment: keys.protocol" + gone,
+		},
+		{
+			"a directory", dir, files[0],
+			"environment: keys.protocol.local.file: is not a regular file",
+			"environment: keys.protocol.local.file: is not a regular file",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			b := localKeys(handBuilt(), tc.protocol, tc.storage)
+
+			for allow, want := range map[bool]string{true: tc.allowed, false: tc.refused} {
+				got := ""
+				if err := b.ValidateKeys(allow); err != nil {
+					got = err.Error()
+				}
+
+				if got != want {
+					t.Errorf("ValidateKeys(%v):\ngot:\n%s\nwant:\n%s", allow, got, want)
+				}
+			}
+		})
+	}
+}
+
+// ValidateKeys checks the keys and nothing else: a bootstrap Validate refuses
+// for its roles passes when its keys are good.
+func TestValidateKeysChecksOnlyTheKeys(t *testing.T) {
+	t.Parallel()
+
+	files := keyFiles(t)
+	b := localKeys(handBuilt(), files[0], files[1])
+	b.Node.Roles = []string{"storage"}
+
+	if err := b.ValidateKeys(false); err != nil {
+		t.Errorf("ValidateKeys over one role: %v, want no refusal", err)
+	}
+
+	if got := showReal(t, b, nil); !strings.Contains(got, "node.roles") {
+		t.Errorf("Validate over one role: %q, want node.roles refused", got)
+	}
+}
+
 // A kind Load would refuse, in a bootstrap built by hand, is refused by
 // Validate too rather than taken as no key.
 func TestValidateUnknownKind(t *testing.T) {

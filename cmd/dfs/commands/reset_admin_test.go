@@ -45,7 +45,12 @@ func TestResetAdminWhileANodeHoldsTheStore(t *testing.T) {
 			_ = h.Node().Stop(context.Background())
 		}
 	})
-	config := bootstrapFile{store: h.StoreDir(), node: uuid.UUID(h.NodeID()).String(), key: h.StorageKeyFile()}.write(t, t.TempDir())
+	config := bootstrapFile{
+		store: h.StoreDir(),
+		node:  uuid.UUID(h.NodeID()).String(),
+		key:   h.StorageKeyFile(),
+		omit:  []string{"protocol"},
+	}.write(t, t.TempDir())
 
 	out, err := runDfs("reset-admin", "--config", config)
 	if err == nil || !strings.Contains(err.Error(), badgerLocked) || out != "" {
@@ -115,7 +120,13 @@ func TestResetAdminNamesAMissingProtocolKey(t *testing.T) {
 	if err := h.Node().Stop(ctx); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
-	config := bootstrapFile{store: h.StoreDir(), node: uuid.UUID(h.NodeID()).String(), key: h.StorageKeyFile()}.write(t, t.TempDir())
+
+	config := bootstrapFile{
+		store: h.StoreDir(),
+		node:  uuid.UUID(h.NodeID()).String(),
+		key:   h.StorageKeyFile(),
+		omit:  []string{"protocol"},
+	}.write(t, t.TempDir())
 	out, err := runDfs("reset-admin", "--config", config, "--name", "ops")
 	if !errors.Is(err, install.ErrNoProtocolKey) || !strings.Contains(err.Error(), "keys.protocol is not set") || out != "" {
 		t.Errorf("dfs reset-admin --name ops without keys.protocol: got %q, %v; want keys.protocol named, nothing printed", out, err)
