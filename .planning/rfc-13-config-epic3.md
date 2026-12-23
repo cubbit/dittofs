@@ -855,10 +855,11 @@ internal/node (reconcile)               T3.10 walkSettings calls Advance, routeS
     T3.10 does not close, the index's trigger has fired and RFC 16's index replaces it. `walk`,
     `scan_above/one_override_key` and `scan_above/every_field` are reported beside them, the last two
     with no limit.
-  - The figures of the pass as first built (#7575, before #8306 narrowed its diff): sparse, `walk`
-    took 45.4 ms, `none` 52.4 ms and `one_share_key` 58.2 ms; dense, `walk` took 93.8 ms, `none`
-    107.7 ms and `one_share_key` 119.9 ms. The two dense `scan_above` cases were past the limit,
-    so the criterion is not met and the trigger has fired: the index is due, and #5563 stays open for it.
+  - The figures of the pass as first built (#7575, before #8306 narrowed its diff), on a laptop
+    with an Intel i5-1235U: sparse, `walk` took 45.4 ms, `none` 52.4 ms and `one_share_key`
+    58.2 ms; dense, `walk` took 93.8 ms, `none` 107.7 ms and `one_share_key` 119.9 ms. The two
+    dense `scan_above` cases were past the limit, so the criterion is not met and the trigger has
+    fired: the index is due, and #5563 stays open for it.
   - Over a seeded sequence of writes, `Advance` and `Read` with `Diff` give snapshots that diff
     empty both ways, the same changes in the same order, the same refused sections, texts and rows,
     and the same `Stored` and `Snapshot.Secrets`; the sequence's sections hold no value

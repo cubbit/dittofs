@@ -2332,11 +2332,12 @@ in `e2e`, their Kerberos flavours in `e2e/kerberos`. No suite runs yet the multi
    before it was built, took 49 ms with few settings per share and 93 ms with
    many, where reading and diffing every row takes 298 ms and 595 ms, and put the
    index off. The pass as first built (PR #7575, before PR #8306 narrowed its
-   diff; same share count, no other test running, at the median) took 52 ms and
-   108 ms when nothing changed, and 58 ms and 120 ms when one key of one share
-   did; the walk alone took 45 ms and 94 ms. The limit is a tenth of the
-   one-second poll (100 ms), so with many settings per share the pass was over
-   it. The measure is the settings reconcile benchmark of RFC 13's plan
+   diff; on a laptop with an Intel i5-1235U, same share count, no other test
+   running, at the median) took 52 ms and 108 ms when nothing changed, and
+   58 ms and 120 ms when one key of one share did; the walk alone took 45 ms and
+   94 ms. The limit is a tenth of the one-second poll (100 ms), so with many
+   settings per share the pass was over it on that machine. The measure is the
+   settings reconcile benchmark of RFC 13's plan
    (its epic 3), `BenchmarkReconcileScan`, and the limit holds for three of its
    cases: `walk`, `scan_above/none` and `scan_above/one_share_key`. Its
    `scan_above/one_override_key` and `scan_above/every_field` cases rebuild an

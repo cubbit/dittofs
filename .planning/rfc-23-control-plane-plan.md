@@ -1719,9 +1719,9 @@ plans, and the second node for RFC 15.
   measure is the settings reconcile benchmark of RFC 13's plan (its epic 3), `BenchmarkReconcileScan`, whose
   `walk`, `scan_above/none` and `scan_above/one_share_key` cases have a limit of 100 ms; the other `scan_above`
   cases, a full pass by design, have none. Decoding only the scopes that changed was modelled at 93 ms at 10⁴
-  shares (issue #5563), but the pass as first built (#7575, before #8306 narrowed its diff) took 107.7 ms with
-  nothing changed and 119.9 ms with one share key changed, in the dense case, over a walk of 93.8 ms. So the
-  limit was passed and the index by (kind, position) in RFC 16 is due (#5563). This plan's epic 3 reconciles as the
+  shares (issue #5563), but the pass as first built (#7575, before #8306 narrowed its diff), on a laptop with
+  an Intel i5-1235U, took 107.7 ms with nothing changed and 119.9 ms with one share key changed, in the dense
+  case, over a walk of 93.8 ms. So the limit was passed on that machine and the index by (kind, position) in RFC 16 is due (#5563). This plan's epic 3 reconciles as the
   RFC says, and benchmarks it at 10⁴ shares, a cold pass and steady share churn, against
   RFC 23 §2.3's bound on applying a change. The sketch's reconcile re-applies settings only when
   the settings generation moves; it retries only a failed read, after a backoff, with a full pass,
