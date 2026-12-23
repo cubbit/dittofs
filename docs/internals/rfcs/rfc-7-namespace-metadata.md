@@ -2565,7 +2565,7 @@ type Namespace interface {
 	// File's, from the journal of the primary that will serve it (§9.4).
 	// A call whose stored Version is at or above the one drawn for it is
 	// refused with ErrVersionBehind, and the service re-draws (§9.4).
-	Create(ctx context.Context, id Identity, v Versions, dir Handle, name []byte, file FileID, a Attrs, umask uint32, acl *ACLSet) (Handle, File, error) // guards dir (§3.6); a new File takes file, which the caller drew with NewFileID before its locks (RFC 17 §5.10); ErrExist if a File already has it; umask and acl, when set, applied in the create's transaction as §2.6 says
+	Create(ctx context.Context, id Identity, v Versions, dir Handle, name []byte, file FileID, a Attrs, umask uint32, acl *ACLSet, xattrs []Xattr) (Handle, File, error) // guards dir (§3.6); a new File takes file, which the caller drew with NewFileID before its locks (RFC 17 §5.10); ErrExist if a File already has it; umask, acl and xattrs, when set, applied in the create's transaction as §2.6 and §2.7 say
 	Link(ctx context.Context, id Identity, v Versions, dir Handle, name []byte, target Handle) error // refuses a target with Nlink zero (§4.5)
 	// Unlink and Rename report a file whose last entry they removed; its
 	// pending release is already written (§4.3), and the filesystem service
