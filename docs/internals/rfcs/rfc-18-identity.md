@@ -2054,8 +2054,9 @@ When `domains` is not empty and does not list the directory's domain, every
 key of it is in collision. A key in collision gives no ID: its principals get
 allocated IDs, counted remapped, and each node raises `id_source_collision`
 (§9.2), giving the count of keys in collision and naming the first 16 by key
-order, each with its formula slice, the shared slices of its cluster and the
-domains whose keys hash to them, until a pin or a change of the settings
+order, each with its formula slice, the first 4 shared slices of its cluster
+and the first 4 domains whose keys hash to each, counting the rest, until a
+pin or a change of the settings
 clears it. Each node also raises it while a stored principal of the
 directory's domain has a RID past the table, k above `helpers`, naming the
 highest such RID: a client that met it holds a slice the installation can
@@ -3184,7 +3185,7 @@ alice's still signs in as alice.
 | --- | --- | --- |
 | `directory_unreachable` | node | raised by this node's own failed queries; degraded while lookups are served stale within the grace; unhealthy once one is refused past it; cleared by the first query the directory answers this node |
 | `machine_account_unhealthy` | node | unhealthy while this node's secure channel to every domain controller fails; cleared by the next channel set up |
-| `id_source_collision` | node | degraded while one of the directory domain's slice keys is in collision under the `sssd` ID source (§4.7), computed at each apply of the settings or of a new directory domain SID and at each mint of a RID past the table, giving the count of keys in collision and naming the first 16, each with its formula slice, the shared slices of its cluster and the domains whose keys hash to them; also raised, saying so, while the directory's domain SID has never been read or is not a domain SID, and while a stored principal of the directory's domain has a RID past `helpers` secondary slices, naming the highest, read from the `IDMap` record the mint writes, which a delete does not lower; cleared at the apply that leaves none |
+| `id_source_collision` | node | degraded while one of the directory domain's slice keys is in collision under the `sssd` ID source (§4.7), computed at each apply of the settings or of a new directory domain SID and at each mint of a RID past the table, giving the count of keys in collision and naming the first 16, each with its formula slice, the first 4 shared slices of its cluster and the first 4 domains whose keys hash to each, counting the rest; also raised, saying so, while the directory's domain SID has not been read since the node started, does not decode, is read but not yet stored in the `IDMap` record, or is not a domain SID, and while a stored principal of the directory's domain has a RID past `helpers` secondary slices, naming the highest, read from the `IDMap` record the mint writes, which a delete does not lower; cleared at the apply that leaves none |
 | `machine_password_rotation_failed` | installation | unhealthy while the `Installation` record's last rotation is recorded failed (§3.5); cleared only by a rotation completed, never by a channel set up with the previous password or by a restart |
 
 No metric label or span attribute carries an issuer's subject, an address or a
