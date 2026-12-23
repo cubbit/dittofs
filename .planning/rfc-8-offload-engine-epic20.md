@@ -20,7 +20,7 @@ rows for the six conditions this epic raises; [RFC 5](../docs/internals/rfcs/rfc
 Appendix B.2 (the salvage key) and B.4 (`material_destroyed`, with `data_loss`);
 [RFC 3](../docs/internals/rfcs/rfc-3-syncer.md) §2.8 (the flow's `Healthy` and `Health`, a cause
 per direction).
-**Track:** A.
+**Track:** A, but T20.1 to T20.3, which are track B's.
 **Epic 20 estimate: 8 subtasks, 24 man-days.**
 **Depends on:** sync point **S2**, red rows in CI (epic 12): the fixture's `SalvageTo`,
 `Remote()` (faulted with `memory` rules, epic 12's D2 amendment) and `BlockNextRun`, and the four rows this epic turns green; **epic 13**'s
@@ -474,7 +474,7 @@ test/journal/trace.yaml   T20.3 "stranded tag salvaged after serving": its reaso
 
 **Subtask T20.1 estimate: 3.5 man-days.**
 
-- **Track:** A. **Depends on:** S2.
+- **Track:** B. **Depends on:** S2.
 - **Covers:** R24, R25, R32 (RFC 13's salvage leg).
 - **Deliverables:** `Deps.SalvagePath string`, the bootstrap's `salvage.path`, empty when unset. In
   `salvagepath.go`, `checkSalvagePath(path string, journals []string, id func(string) (pathID,
@@ -514,7 +514,7 @@ test/journal/trace.yaml   T20.3 "stranded tag salvaged after serving": its reaso
 
 **Subtask T20.2 estimate: 3.5 man-days.**
 
-- **Track:** A. **Depends on:** S2. S5's salvage-key wrap.
+- **Track:** B. **Depends on:** S2. S5's salvage-key wrap.
 - **Covers:** R26, R27, R28, R29.
 - **Deliverables:** `Deps.Salvage Salvage` with `Salvage` and `Seal` (D5), refused nil by `New`;
   in `internal/node/content/salvage.go`, its implementation over `keys.SalvageWrapper` and the
@@ -558,7 +558,7 @@ test/journal/trace.yaml   T20.3 "stranded tag salvaged after serving": its reaso
 
 **Subtask T20.3 estimate: 3 man-days.**
 
-- **Track:** A. **Depends on:** T20.1, T20.2.
+- **Track:** B. **Depends on:** T20.1, T20.2.
 - **Covers:** R7, R8, R22, R23, R25, R29, R30, R31, R32.
 - **Deliverables:** in `background.go`, the loop (D14), started after start step 8; in
   `salvage.go`, its export round, fed by `strandUnclaimed`'s tags at start, at a late attach and at
@@ -829,8 +829,8 @@ flowchart TD
   classDef sync stroke:#2c5aa0,stroke-width:3px,stroke-dasharray:4 2
 ```
 
-T20.1 to T20.3 need neither passes nor epic 16, so they fill track A's wait for epic 16's pass
-outcomes; T20.6 to T20.8 can run in any order once their inputs land.
+T20.1 to T20.3 need neither passes nor epic 16, so they can start at once; they land before track A
+reaches T20.6. T20.6 to T20.8 can run in any order once their inputs land.
 
 ## 8. Suggested pull requests
 

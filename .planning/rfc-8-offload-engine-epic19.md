@@ -21,7 +21,7 @@ view on `Blocks`), §2.3 (`encodings`), §7.6 (put intents);
 [RFC 1](../docs/internals/rfcs/rfc-1-journal.md) §3.3 (`MarkOffloaded`, `Unmark`, `DropOlder`,
 `Reconciled`); [RFC 11](../docs/internals/rfcs/rfc-11-ownership.md) §2.1 (one shard, one journal
 device).
-**Track:** C.
+**Track:** A, but T19.6, which is track B's.
 **Epic 19 estimate: 12 subtasks, 41 man-days.**
 **Depends on:** sync point **S2**, red rows in CI (epic 12): the fixture's `WithRefs`, `WithDevices`,
 `AcknowledgeLoss` and `ReopenOwingReconcile`, refusing by name, the proposed controls `HoldNextVisit`,
@@ -469,7 +469,7 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
 
 **Subtask T19.1 estimate: 3.5 man-days.**
 
-- **Track:** C. **Depends on:** none. Epic 15's T15.3 first, for `entity.Encoding`.
+- **Track:** A. **Depends on:** none. Epic 15's T15.3 first, for `entity.Encoding`.
 - **Covers:** R1, R2, R3.
 - **Deliverables:** `entity.EncodingCount` (D1); in `kvstore`, `func (b Blocks) Census(ctx
   context.Context) iter.Seq2[entity.EncodingCount, error]`; `newBlockRecord`, the one function that
@@ -506,7 +506,7 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
 
 **Subtask T19.2 estimate: 2 man-days.**
 
-- **Track:** C. **Depends on:** none.
+- **Track:** A. **Depends on:** none.
 - **Covers:** R5.
 - **Deliverables:** in `kvstore`, the `Inspect` view, which it does not have yet, with its first method,
   `func (i Inspect) Refs(ctx context.Context, share entity.ShareID, file entity.FileID, from int64)
@@ -525,7 +525,7 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
 
 **Subtask T19.3 estimate: 4.5 man-days.**
 
-- **Track:** C. **Depends on:** T19.2. Epic 18's notice, its lock, `Materials` and `unmarkCovered`
+- **Track:** A. **Depends on:** T19.2. Epic 18's notice, its lock, `Materials` and `unmarkCovered`
   (its T18.4), and S6's 9b suite rows, first.
 - **Covers:** R6, R8, R9, R10, R11, R12, R13, R48 (the reseed's join).
 - **Deliverables:** `reseed.go`: one walk per journal (D4) with eight workers, its low-water cursor,
@@ -570,7 +570,7 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
 
 **Subtask T19.4 estimate: 3 man-days.**
 
-- **Track:** C. **Depends on:** T19.3. Epics 16 (its T16.3) and 18 (its eviction loop) first.
+- **Track:** A. **Depends on:** T19.3. Epics 16 (its T16.3) and 18 (its eviction loop) first.
 - **Covers:** R7, R10, R14, R15, R16.
 - **Deliverables:** start step 7 in `Start` and `startOver`: the scheduler's `Start`, the age tick, the
   rescan, epic 18's eviction loop and the reseed, in that order after step 6; the visited set per
@@ -593,7 +593,7 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
 
 **Subtask T19.5 estimate: 2 man-days.**
 
-- **Track:** C. **Depends on:** T19.4.
+- **Track:** A. **Depends on:** T19.4.
 - **Covers:** R17, R18, R19.
 - **Deliverables:** `AbandonShardIntents(ctx, shards)` filtered by shard and paged within `K` (D10);
   `Start` calling it for each namespace its served shares write, after step 6 and before step 7's
@@ -613,7 +613,7 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
 
 **Subtask T19.6 estimate: 6.5 man-days.**
 
-- **Track:** C. **Depends on:** none.
+- **Track:** B. **Depends on:** none.
 - **Covers:** R20, R21, R23a.
 - **Deliverables:** `entity.Shard.Journal` and `entity.TagRecord.Journals`, written where `kvstore`
   creates a shard and answered by `Tags` from every shard of the share (D5), and `Lifecycle.ShareJournals` for the one share `Bind` attaches, which
@@ -683,7 +683,7 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
 
 **Subtask T19.7 estimate: 2.5 man-days.**
 
-- **Track:** C. **Depends on:** T19.4, T19.5, T19.6. Epic 14's T14.1 first.
+- **Track:** A. **Depends on:** T19.4, T19.5, T19.6. Epic 14's T14.1 first.
 - **Covers:** R21, R22, R23.
 - **Deliverables:** `attachLate`, whose publish already adds the journal's shards as tenants of both
   sources and rebuilds them (epic 14's T14.1), abandoning its namespaces' intents and running its
@@ -706,7 +706,7 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
 
 **Subtask T19.8 estimate: 3.5 man-days.**
 
-- **Track:** C. **Depends on:** T19.7.
+- **Track:** A. **Depends on:** T19.7.
 - **Covers:** R24, R25, R26, R27, R28, R29, R30.
 - **Deliverables:** in `kvstore`, `AcknowledgeLoss`, `LossAcknowledged` and `ConsumeLossAck` (D6), `Reinitialised` and `ClearReinitialised` (D7), the
   marker written by `RecordJournal` in the transaction that writes the new identity, and deleted with its journal's records;
@@ -739,7 +739,7 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
 
 **Subtask T19.9 estimate: 1.5 man-days.**
 
-- **Track:** C. **Depends on:** none.
+- **Track:** A. **Depends on:** none.
 - **Covers:** R4.
 - **Deliverables:** `func (e Existence) Versions(ctx context.Context, share entity.ShareID, file
   entity.FileID, off, n int64) (runs []entity.VersionRun, size int64, applied entity.JournalVersion, err error)` in `metadata`, with
@@ -762,7 +762,7 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
 
 **Subtask T19.10 estimate: 5 man-days.**
 
-- **Track:** C. **Depends on:** T19.3, T19.4, T19.9. S6's 7b first.
+- **Track:** A. **Depends on:** T19.3, T19.4, T19.9. S6's 7b first.
 - **Covers:** R31, R32, R33, R34, R35, R36, R37, R38.
 - **Deliverables:** `reconcile.go`: the scope from `Stats.Recovery` and the open's files; a file's
   visit (the reseed's visit, `Versions` per held extent, `DropOlder` per piece, a deleted file dropped
@@ -794,7 +794,7 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
 
 **Subtask T19.11 estimate: 3 man-days.**
 
-- **Track:** C. **Depends on:** T19.10.
+- **Track:** A. **Depends on:** T19.10.
 - **Covers:** R39, R40, R41, R42.
 - **Deliverables:** a failed metadata read retried every 30 s on the injected clock with
   `journal_unreconciled` per share; `DropOlder`'s `ErrNoSpace` and `ErrJournalReadOnly` ungating;
@@ -818,7 +818,7 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
 
 **Subtask T19.12 estimate: 4 man-days.**
 
-- **Track:** C. **Depends on:** T19.8, T19.11.
+- **Track:** A. **Depends on:** T19.8, T19.11.
 - **Covers:** R43, R44, R45, R46, R47, R48, R49.
 - **Deliverables:** an unattached tag's handle opened at D8's limits with its `decision:`; the handle's
   owner and closing marks under the share table's lock; `Bind`'s takeover, its wait on a closing handle,
@@ -858,8 +858,9 @@ flowchart TD
 
 T19.1, T19.2, T19.6 and T19.9 need nothing of this epic and can start at once; T19.3 waits on epic
 18's lock and S6's 9b suite rows, T19.4 on epics 16 and 18, the rows of T19.4 to T19.8 on 9b's real
-journal, and T19.10 to T19.12 on S6's 7b. Track C starts with the reseed's
-marks over the in-memory journal and takes start step 7 last.
+journal, and T19.10 to T19.12 on S6's 7b. Track A starts with T19.1 and
+T19.2, takes the reseed's marks over the in-memory journal once T18.4 lands, and start step 7 after
+them. T19.6 is track B's.
 
 ## 8. Suggested pull requests
 
