@@ -19,7 +19,7 @@ An open made with a durable or persistent handle outlives the connection it was 
 At the end of the epic:
 
 - a `CREATE` that asks a durable or persistent handle, and may have one, is answered with the durable response context;
-- a reconnect attaches the open to the new session and tree, or is refused without saying why the open exists;
+- a reconnect attaches the open to the new session and tree, or is refused and leaves the open as it was;
 - a replayed `CREATE` returns the open the first one made, and a stale channel sequence is refused;
 - an app instance replaces its predecessor.
 
@@ -27,7 +27,7 @@ At the end of the epic:
 
 - The `DHnQ`, `DH2Q`, `DHnC`, `DH2C`, `AppInstanceId` and `AppInstanceVersion` create contexts: decoding, and the response contexts.
 - Durability, its timeout and its grant rule on `CREATE`.
-- Reconnect, including the service changes it needs: the name match of a lease reconnect, the write-through mark of an open and the move of an open to another client.
+- Reconnect, including the service changes it needs: the name match of a lease reconnect, the write-through mark of an open, the refusal of another principal and the move of an open to another client.
 - Replay of `CREATE` by create GUID, and the channel sequence of a request on 3.x, with the service changes they need.
 - App instance takeover, including the service error that tells a refused version apart.
 - The loopback rows of RFC 22 §18 for the above.
@@ -111,7 +111,7 @@ Kind: MUST and MUST NOT are RFC 22's or RFC 14's own words; invariant is a row o
 | R12 | For an open under a lease it succeeds only from the open's `ClientGuid`, v1 or v2. A v2 reconnect succeeds only with the open's `CreateGuid`. | invariant | RFC 22 §6.4, §17; MS-SMB2 3.3.5.9.7, 3.3.5.9.12 (D5) | T10.2a, T10.2b |
 | R13 | The lease key presented is the open's, and none for an open with none. | invariant | RFC 22 §6.4, §17 | T10.2a |
 | R14 | It succeeds only for an open attached to no live session. | rule | RFC 22 §6.4 | T10.2a |
-| R15 | Every mismatch of R10 to R14 is `STATUS_OBJECT_NAME_NOT_FOUND`. | rule | RFC 22 §6.4 | T10.2a |
+| R15 | Every mismatch of R10 to R14 is `STATUS_OBJECT_NAME_NOT_FOUND`, but another principal, with nothing else refusing the reconnect, is `STATUS_ACCESS_DENIED` and leaves the open as it was (§9 point 2). | rule | RFC 22 §6.4 | T10.2a |
 | R16 | For an open under a lease and without delete on close, the create names the open's file, compared under the share's case rule; another name is `STATUS_INVALID_PARAMETER` and leaves the open as it was. | rule | MS-SMB2 3.3.5.9.7; SMB plan §3, gap 21 (D2) | T10.2a |
 | R17 | A successful reconnect attaches the open to the reconnecting session and tree in the step that reconnects it. | MUST | RFC 22 §6.4; invariant S29 | T10.2a |
 | R18 | After the primary is lost, a reconnect of a durable open is `STATUS_OBJECT_NAME_NOT_FOUND` and is not accepted as a reclaim; a persistent open reconnects with its lease. | MUST NOT | RFC 22 §6.4 | T10.2a, T10.5 |
@@ -152,7 +152,7 @@ internal/adapter/smb/wire/     durable and app instance create contexts, request
 internal/adapter/smb/ops/
     create.go                  durability, reconnect, replay flag and app instance on OpenRequest
 internal/adapter/smb/            the open rows of RFC 22 §16.4 and the statuses of §16.5 named here
-pkg/openstate/                 name match, write-through mark, the move to another client
+pkg/openstate/                 name match, write-through mark, another principal's refusal, the move to another client
 pkg/vfs/, internal/vfs/        WriteThrough on OpenRequest, stable writes, the channel check,
                                the replayed create's answer, the version and stale sequence errors
 ```
@@ -192,19 +192,19 @@ A file that epic 7 or epic 9 already created gains code here; none is renamed.
 
 **Covers:** R7, R9 to R19.
 
-**Deliverables:** the `DHnC` and `DH2C` contexts; the routing by `FileId`; the attach to session and tree; the name match of D2 and the write-through mark of D3 in `pkg/openstate`, `pkg/vfs` and `internal/vfs`; `Conn.Keep` for a session holding a durable open and its release.
+**Deliverables:** the `DHnC` and `DH2C` contexts; the routing by `FileId`; the attach to session and tree; the name match of D2, the write-through mark of D3 and `ErrAccess` for another principal in `pkg/openstate`, `pkg/vfs` and `internal/vfs`; `Conn.Keep` for a session holding a durable open and its release.
 
 **Acceptance criteria:**
 
 - A reconnect by the open's principal, share, `ClientGuid`, `CreateGuid` and lease key succeeds, and the reopened `FileId` reads and writes.
-- Changing any one of them alone is `STATUS_OBJECT_NAME_NOT_FOUND`. T10.2b then lifts the `ClientGuid` match for an open under no lease.
+- Changing the principal alone is `STATUS_ACCESS_DENIED`; changing any other one alone is `STATUS_OBJECT_NAME_NOT_FOUND`. T10.2b then lifts the `ClientGuid` match for an open under no lease.
 - A lease reconnect naming another file is `STATUS_INVALID_PARAMETER`, and the right reconnect still succeeds after it.
 - A write on a reconnected write-through open is stable.
 - A second disconnect after a reconnect starts the timeout again.
 
 **Tests:**
 
-- One row per mismatch, an expired timeout, a volatile open and an open still on a live session included, each followed where it can succeed by the right reconnect (catches: a check dropped, or a refused reconnect that destroys the open).
+- Another principal with a wrong `CreateGuid` too is `STATUS_OBJECT_NAME_NOT_FOUND` (catches: the principal checked first). One row per mismatch with its status, an expired timeout, a volatile open and an open still on a live session included, each followed where it can succeed by the right reconnect (catches: a check dropped, or a refused reconnect that destroys the open).
 - A name differing only in case on a case-insensitive share and on a case-sensitive one, and a delete on close open reconnected under another name (catches: a byte comparison, a comparison always folded, the delete on close exception lost).
 - Reconnect after a rename of the file's directory naming the old path (catches: routing or name match by full path).
 - On a share that is not continuously available, a write-through open, a reconnect and a write, with `contenttest.Faults` recording that the write commits before it answers; the same without the mark does not (catches: the mark lost with the connection).
@@ -346,7 +346,7 @@ A suggestion only: one pull request per subtask works as well.
 ## 9. Open points
 
 1. **`ClientGuid` on an oplock reconnect.** RFC 22 §6.4 and §17, and RFC 14 §8.1, match the `ClientGuid` on every reconnect. MS-SMB2 3.3.5.9.7 and 3.3.5.9.12 match it only for an open under a lease, and the `reopen1a` cases of `smbtorture`'s `durable-open` and `durable-v2-open`, which RFC 22 §18 asks to pass, reconnect a batch oplock under a new `ClientGuid` and expect success. This document follows MS-SMB2 (R12, R20, D5). The RFC sentences, the decision comment at the match in `pkg/openstate` and RFC 14's rule L15 need the change before T10.2b starts.
-2. **Another user's reconnect.** RFC 22 §6.4 answers `STATUS_OBJECT_NAME_NOT_FOUND`; MS-SMB2 and `smbtorture`'s `durable-open.reopen6` expect `STATUS_ACCESS_DENIED`. This document follows RFC 22 (R15). `reopen6` is in a suite RFC 22 §18 asks to pass, so either that section lists it as an expected failure or §6.4 changes, before epic 16 turns the suite green.
+2. **Another user's reconnect.** RFC 22 §6.4 answers `STATUS_OBJECT_NAME_NOT_FOUND`; MS-SMB2 3.3.5.9.7 and 3.3.5.9.12 and `smbtorture`'s `durable-open.reopen6` expect `STATUS_ACCESS_DENIED`. This document follows MS-SMB2 (R15). PR 8812 changes RFC 22 §6.4 and §18 and RFC 14 §8.1, and T10.2a starts after it merges. `reopen6` skips itself without a second user; epic 15 passes the harness's `{user2}` to it.
 3. **Name match and version error.** R16 and R28 name statuses that RFC 22 §6.4 and §16.5 do not yet state, and D2 and D3 change what RFC 14 and RFC 17 say a request and an open carry. They need an RFC change: the name match and the write-through mark before T10.2a, the version error before T10.4. The `WriteThrough` field epic 1 gives the adapter's open table is then unused.
 4. **Reconnect checks MS-SMB2 has and RFC 22 does not list.** The persistent flag of `DH2C` against the open's durability, the version of the lease context, and finding a persistent open by `CreateGuid` when its `FileId` is not found. This document follows the RFC's list.
 5. **App instance version and dialect.** MS-SMB2 compares versions only on 3.1.1; RFC 22 and the open-state table compare them on every dialect. This document follows RFC 22.
