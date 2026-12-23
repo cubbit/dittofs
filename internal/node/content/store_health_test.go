@@ -167,8 +167,8 @@ func TestStoreHealthRaisesEachDirectionWhileUnhealthy(t *testing.T) {
 		if !errors.As(c.Cause, &denied) || denied.Cause != remote.CauseQuota {
 			t.Errorf("%s cause %v: errors.As found %+v, want a *remote.DeniedError of cause quota", c.Name, c.Cause, denied)
 		}
-		if c.Detail != storeConditions[0].detail {
-			t.Errorf("%s detail = %q, want the put row's %q", c.Name, c.Detail, storeConditions[0].detail)
+		if want := "the syncer refuses uploads to the store until its put probes pass"; c.Detail != want {
+			t.Errorf("%s detail = %q, want %q", c.Name, c.Detail, want)
 		}
 		held := health.Condition{Name: "held"}
 		if got := src.Conditions([]health.Condition{held}); !slices.Equal(names(got), []string{"held", "store_put_unhealthy"}) {
@@ -189,6 +189,9 @@ func TestStoreHealthRaisesEachDirectionWhileUnhealthy(t *testing.T) {
 		}
 		if c, want := got[0], r.f.Health(remote.DirGet); c.Subject != sub || c.Cause != want || !errors.Is(c.Cause, remote.ErrTransient) {
 			t.Errorf("%s = subject %+v cause %v, want subject %+v and the flow's Health(DirGet) %v, wrapping remote.ErrTransient", c.Name, c.Subject, c.Cause, sub, want)
+		}
+		if want := "the syncer refuses fetches from the store until its get probes pass"; got[0].Detail != want {
+			t.Errorf("%s detail = %q, want %q", got[0].Name, got[0].Detail, want)
 		}
 
 		// Removed while it raises a condition: the evaluator reads nothing of
