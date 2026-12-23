@@ -25,8 +25,10 @@ type KV interface {
 	Update(ctx context.Context, fn func(Txn) error) error
 	// View runs fn in one read-only transaction and retries it on a conflict,
 	// a snapshot the backend can no longer read among them, until ctx is done,
-	// each attempt against a new snapshot. So fn may run more than once: it
-	// sets what it hands out afresh on each run, and has no other effect.
+	// each attempt against a snapshot that holds every commit whose Update had
+	// returned success when the attempt began. So fn may run more than once: it
+	// sets what it hands out afresh on each run, and has no other effect. The
+	// Reader, and every scan of it, ends when fn returns.
 	View(ctx context.Context, fn func(Reader) error) error
 	// Limits is what one transaction may hold. The limits are the backend's,
 	// never settings, and the entity layer derives its batch sizes from them.

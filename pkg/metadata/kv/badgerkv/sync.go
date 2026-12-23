@@ -20,8 +20,9 @@ import (
 // syncer is the store's group commit. Badger runs with its own sync off, and
 // every commit that has finished writing waits here for the next sync, which
 // covers all of them at once: concurrent Updates share one sync, and none is
-// acknowledged before it. A read waits only until a sync covers its snapshot,
-// so one that the sync in flight covers returns when that sync ends.
+// acknowledged before it. A View waits for none: it reads the newest snapshot
+// a sync has covered, which holds every commit acknowledged before the View
+// began and none that a power loss could still take back.
 //
 // A sync covers what Badger writes between two syncs, which is not only its
 // active files: when a memtable or a value log fills, Badger starts a new file
@@ -41,11 +42,12 @@ import (
 // decision: the store fails stop rather than re-writing what it lost, since
 // Badger keeps no copy of a written commit it could write again. Nothing
 // above the store reopens it: every write transaction then fails, and so
-// does every read, whose snapshot holds the unsynced commits, and the
-// engine's self-fence raises node_fenced once none has committed for its
-// bound. A reopen in the same boot may still read back, from the page cache,
-// pages the device never got, which only a host restart clears. Revisit if
-// the node gains a path that reopens a failed store.
+// does every read, since the last synced snapshot would hide the failed
+// round's commits, whose outcome is unknown, and the engine's self-fence
+// raises node_fenced once none has committed for its bound. A reopen in the
+// same boot may still read back, from the page cache, pages the device never
+// got, which only a host restart clears. Revisit if the node gains a path
+// that reopens a failed store.
 //
 // ponytail: this reads Badger's file names (%05d.mem, %06d.vlog) and relies on
 // fsync of a file writing back the pages Badger dirtied through its mapping,
@@ -59,6 +61,12 @@ type syncer struct {
 	// synced is a version every commit at or below which is durable.
 	synced atomic.Uint64
 	syncs  atomic.Int64 // syncs run, for tests
+
+	// snap is the newest synced snapshot, which every View shares; nil from a
+	// failed round to the next that succeeds. snapMu also guards the refs of
+	// every snapshot.
+	snapMu sync.Mutex
+	snap   *snapshot
 
 	mu      sync.Mutex
 	waiting []waiter
@@ -83,6 +91,70 @@ type syncer struct {
 type waiter struct {
 	ts uint64
 	ch chan error
+}
+
+// snapshot is a read-only transaction that its readers share, with the syncer
+// while it is the newest synced one. The last to leave discards it, which lets
+// Badger's compaction drop the versions only it could read.
+//
+// decision: Badger documents a transaction as not safe for concurrent use, yet
+// Views share this one. In v4.9.6 a read-only transaction's Get writes nothing
+// to it, NewIterator only counts its open iterators atomically and allows many
+// at once, and Discard runs here only once no reader is left. Recheck Txn.Get,
+// Txn.NewIterator, Iterator.Close and Txn.Discard on every Badger upgrade; if
+// one of them writes unguarded state, give each View a transaction of its own
+// opened at this version, which needs Badger's managed mode.
+type snapshot struct {
+	txn  *badger.Txn
+	refs int
+}
+
+// acquire returns the newest synced snapshot, nil when there is none. The
+// caller drops it when done.
+func (y *syncer) acquire() *snapshot {
+	y.snapMu.Lock()
+	defer y.snapMu.Unlock()
+
+	if y.snap != nil {
+		y.snap.refs++
+	}
+
+	return y.snap
+}
+
+func (y *syncer) drop(p *snapshot) {
+	y.snapMu.Lock()
+	defer y.snapMu.Unlock()
+
+	p.unref()
+}
+
+// unref runs under snapMu.
+func (p *snapshot) unref() {
+	p.refs--
+	if p.refs == 0 {
+		p.txn.Discard()
+	}
+}
+
+// publish makes t, which a sync has covered, the snapshot Views read, or
+// leaves them none when t is nil. synced rises in the same critical section:
+// a call it lets return is so never followed by a View of an older snapshot.
+func (y *syncer) publish(t *badger.Txn) {
+	y.snapMu.Lock()
+	defer y.snapMu.Unlock()
+
+	old := y.snap
+	y.snap = nil
+
+	if t != nil {
+		y.snap = &snapshot{txn: t, refs: 1}
+		y.synced.Store(t.ReadTs())
+	}
+
+	if old != nil {
+		old.unref()
+	}
 }
 
 var fileKinds = []string{".mem", ".vlog"}
@@ -152,6 +224,8 @@ func (y *syncer) close() {
 
 func (y *syncer) loop() {
 	defer close(y.done)
+	defer y.publish(nil)
+
 	for {
 		select {
 		case <-y.kick:
@@ -181,17 +255,25 @@ func (y *syncer) syncWaiting() {
 	// has been written, so the sync below covers them all, and among them every
 	// waiter, which joined only once its own commit was written.
 	r := y.db.NewTransaction(false)
-	ts := r.ReadTs()
-	r.Discard()
 	err := y.syncFiles()
 	y.syncs.Add(1)
+
+	// Both before any waiter is answered: an acknowledged commit is in the
+	// snapshot the next View reads, and a commit whose round failed, which is
+	// written and may yet become durable, is not hidden by an older snapshot.
 	if err == nil {
-		y.synced.Store(ts)
-		y.release(ts)
-	} else if errors.Is(err, errSync) {
+		y.publish(r)
+		y.release(r.ReadTs())
+	} else {
+		y.publish(nil)
+		r.Discard()
+	}
+
+	if errors.Is(err, errSync) {
 		err = fmt.Errorf("%w; no commit after it is acknowledged until the store is reopened", err)
 		y.failed = err
 	}
+
 	for _, w := range batch {
 		w.ch <- err
 	}
