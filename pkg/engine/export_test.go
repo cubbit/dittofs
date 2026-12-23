@@ -672,7 +672,9 @@ func (e *Engine) OfferGuard(ctx context.Context, files ...entity.FileID) (unlock
 // skipped its step 3 does, with no retry of it.
 func (e *Engine) HoldUnapplied(s entity.ShareID, f entity.FileID) {
 	e.unapplied.mu.Lock()
-	e.unapplied.running = true // no retry goroutine: the test drives no re-run
+	// No retry goroutine: the test drives no re-run, and none starts for
+	// this engine's later holds either.
+	e.unapplied.running = true
 	e.unapplied.mu.Unlock()
 	e.holdUnapplied([]unappliedFile{{key: unappliedKey{share: s, file: f}}})
 }

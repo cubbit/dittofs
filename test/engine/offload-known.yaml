@@ -355,7 +355,7 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'RFC 8 section 11.1 stranded_export_failed: a stranded tag''s salvage export refused by its directory names the tag while service continues, and clears once a retry succeeds with no restart. Waits on the fixture composing the chain (epic 15), whose master key seals every export, and on the salvage export with its stranded-tag and salvage-path controls (epic 20), which turns it green.'
+  reason: 'RFC 8 section 11.1 stranded_export_failed: a stranded tag''s salvage export refused by its directory names the tag while service continues, and clears once a retry succeeds with no restart. Waits on the salvage export with its stranded-tag and salvage-path controls (epic 20), which turns it green.'
   issue: '#6212'
 
 - test: TestRFC8B_DrainNamesItsBlocker
