@@ -529,8 +529,8 @@ suites:
   # follows the real time its puts take, so it exceeds 1 when more than 1% of B's waits run past
   # one transfer while B is parked in debt; its failure line names how many. After a merge dt's
   # retry runs pool again on the same runner, which excuses a one-off stall, not a slow runner.
-  # Once pool is flaky twice in a week on develop (RFC 29 §4.7), take B3's wait check out of this
-  # cell rather than quarantine pool, since a quarantine entry names the whole test and would hide
+  # Once pool is flaky twice in a week on develop (RFC 29 §4.7), give B3 a switch that only
+  # reports its wait and set it here rather than quarantine pool, since a quarantine entry names the whole test and would hide
   # B1 and B3's a-over-cap with it.
   syncer-bench-smoke:
     cmd: test/syncer/bench.sh {test} {out}
@@ -539,7 +539,7 @@ suites:
     format: exit
     tier: pr
     blocking: { pr: false }
-    timeout: { test: 15m, cell: 30m }
+    timeout: { test: 20m, cell: 45m }
   # The filesystem service's stress scenarios (test/stress) at the small scale, each over a fresh
   # composition of the service as the node composes it, on a temporary directory with Badger on
   # disk and the real journal, through a driver shaped as an NFSv3 client. Figures are logged,

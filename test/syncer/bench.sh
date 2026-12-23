@@ -8,11 +8,12 @@
 #          of its iterations is one dispatch and at 1x its figure would be one cold dispatch
 #
 # SYNCER_BENCH_COUNT sets the counts, 10 by default. SYNCER_BENCH_TIMEOUT is go test's
-# -timeout, 110m by default: go test kills a benchmark binary a minute past it, printing its
-# goroutines, so a minute past it stays under the cell's test limit and a hang shows where it
-# stuck before dt kills it. SYNCER_BENCH_SKIP, unset by default, is passed as go test -skip, so a
-# check can drop one sub-benchmark through dt run: the guard still expects every name, and
-# fails. OUTDIR is never emptied; each run truncates its TEST.txt.
+# -timeout, 110m by default. The test binary's own alarm stops before its benchmarks run, so
+# go test itself kills a hung one a minute past it, printing its goroutines: a minute past it
+# stays under the cell's test limit, so a hang shows where it stuck before dt kills it.
+# SYNCER_BENCH_SKIP, unset by default, is passed as go test -skip, so a check can drop one
+# sub-benchmark through dt run: the guard still expects every name, and fails. OUTDIR is never
+# emptied; each run truncates its TEST.txt.
 set -u
 
 test=$1
@@ -60,7 +61,9 @@ cat "$out/$test.txt"
 
 # Count result lines, an iteration count followed by figures with ns/op among them as dt's
 # go-bench reader parses them, per whole name with the -procs suffix stripped, under the last
-# Benchmark name seen, since a benchmark that prints puts its figures on a later line. Counted
+# Benchmark name seen, since a benchmark that prints puts its figures on a later line, and
+# at most once per name line and never after a name line that carries a failure, so a stray
+# figures line never stands in for a missing result. Counted
 # per name, since a total would hide one name's loss behind another's surplus. A name with
 # result lines that the list lacks fails too, so a new sub-benchmark is never left unchecked.
 printf '%s\n' "$names" | awk -v n="$n" -v file="$out/$test.txt" '
@@ -69,8 +72,9 @@ printf '%s\n' "$names" | awk -v n="$n" -v file="$out/$test.txt" '
 			k = split(line, f, " ")
 			i = 1
 			if (f[1] ~ /^Benchmark/) { name = f[1]; sub(/-[0-9]+$/, "", name); i = 2 }
+			if (i == 2 && k > 1 && f[2] !~ /^[0-9]+$/) name = "" # a --- FAIL beside the name
 			if (name == "" || f[i] !~ /^[0-9]+$/) continue
-			for (j = i + 2; j <= k; j += 2) if (f[j] == "ns/op") { got[name]++; break }
+			for (j = i + 2; j <= k; j += 2) if (f[j] == "ns/op") { got[name]++; name = ""; break }
 		}
 	}
 	{ want[$0] = 1 }
