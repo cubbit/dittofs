@@ -236,7 +236,9 @@ func TestStepTotalsWired(t *testing.T) {
 }
 
 func TestStepTotalsComposed(t *testing.T) {
-	for _, missing := range append([]string{""}, wrapperSteps...) {
+	// One step of each wrapper, named here rather than read from wrapperSteps,
+	// so a list that leaves a wrapper out fails this test.
+	for _, missing := range []string{"", "engine-commit", "store-update", "span-engine-sync", "existence-overwrites"} {
 		took := stepSamples{}
 		for _, name := range wrapperSteps {
 			if name != missing {
