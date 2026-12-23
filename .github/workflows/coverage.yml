@@ -107,7 +107,7 @@ jobs:
       - name: Install the e2e tests' system packages
         timeout-minutes: 5
         if: matrix.suite == 'e2e'
-        run: .github/scripts/apt-install.sh krb5-user rpcbind attr
+        run: .github/scripts/apt-install.sh krb5-user attr
 
       # The runner's root mount has nobarrier, which the journal's platform
       # check refuses, so the base e2e cell's servers need a journal-grade

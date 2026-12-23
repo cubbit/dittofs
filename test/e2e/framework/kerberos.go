@@ -28,7 +28,6 @@ type KDCHelper struct {
 	keytabDir  string
 	keytab     string // the keytab's file in keytabDir
 	rotations  int
-	ccacheDir  string // Directory for credential caches
 	krb5Config string
 	kdcHost    string
 	kdcPort    int
@@ -89,7 +88,6 @@ func NewKDCHelper(t *testing.T, cfg KDCConfig) *KDCHelper {
 		realm:     cfg.Realm,
 		keytabDir: keytabDir,
 		keytab:    "nfs.keytab",
-		ccacheDir: ccacheDir,
 		kdcHost:   host,
 		kdcPort:   int(mappedPort.Num()),
 	}
@@ -150,11 +148,6 @@ func (k *KDCHelper) KeytabPath() string {
 // Krb5ConfigPath returns the path to the generated krb5.conf.
 func (k *KDCHelper) Krb5ConfigPath() string {
 	return k.krb5Config
-}
-
-// Realm returns the Kerberos realm name.
-func (k *KDCHelper) Realm() string {
-	return k.realm
 }
 
 // AddPrincipal creates a new principal in the KDC.
@@ -219,43 +212,6 @@ func (k *KDCHelper) ktadd(t *testing.T, principal string) {
 	b, err := io.ReadAll(r)
 	require.NoError(t, err, "copying the keytab out of the KDC")
 	require.NoError(t, os.WriteFile(k.KeytabPath(), b, 0o600))
-}
-
-// Kinit obtains a Kerberos ticket for the given principal.
-func (k *KDCHelper) Kinit(t *testing.T, principal, password string) {
-	t.Helper()
-	k.kinit(t, principal, password, filepath.Join(k.ccacheDir, "krb5cc_default"))
-}
-
-// KinitForCIFSMount obtains a ticket like Kinit, and also stores it where the
-// kernel CIFS client's key upcall finds it when this process mounts.
-//
-// A sec=krb5 mount gets its service ticket from cifs.upcall. For credential
-// uid 0, cifs.upcall never reads KRB5CCNAME from the mounting process
-// (cifs-utils cifs.upcall.c: "We can't reasonably do this for root"), so a
-// root mount only finds a ticket in root's default cache, FILE:/tmp/krb5cc_0
-// (the test krb5.conf sets no default_ccache_name). With the ticket only in
-// the per-test cache, the mount fails with ENOKEY, and mount.cifs's retry with
-// cruid=$SUDO_UID cannot open the root-owned per-test cache either.
-//
-// Whatever was at that path before is restored when the test ends.
-func (k *KDCHelper) KinitForCIFSMount(t *testing.T, principal, password string) {
-	t.Helper()
-	k.Kinit(t, principal, password)
-
-	upcallCache := fmt.Sprintf("/tmp/krb5cc_%d", os.Getuid())
-	orig, readErr := os.ReadFile(upcallCache)
-	if readErr != nil && !errors.Is(readErr, fs.ErrNotExist) {
-		require.NoError(t, readErr, "read %s before replacing it", upcallCache)
-	}
-	t.Cleanup(func() {
-		if readErr == nil {
-			_ = os.WriteFile(upcallCache, orig, 0600)
-		} else {
-			_ = os.Remove(upcallCache)
-		}
-	})
-	k.kinit(t, principal, password, upcallCache)
 }
 
 // KinitForNFSUser obtains a ticket for principal into FILE:/tmp/krb5cc_<uid>,
@@ -495,58 +451,6 @@ func SkipOrFailKerberosMount(t *testing.T, format string, args ...any) {
 	t.Skipf(format, args...)
 }
 
-// KinitWithKeytab obtains a Kerberos ticket using a keytab.
-func (k *KDCHelper) KinitWithKeytab(t *testing.T, principal, keytabPath string) {
-	t.Helper()
-
-	fullPrincipal := principal
-	if !strings.Contains(principal, "@") {
-		fullPrincipal = fmt.Sprintf("%s@%s", principal, k.realm)
-	}
-
-	ccachePath := filepath.Join(k.ccacheDir, "krb5cc_default")
-	cmd := exec.Command("kinit", "-k", "-t", keytabPath, "-c", ccachePath, fullPrincipal)
-	cmd.Env = append(os.Environ(),
-		"KRB5_CONFIG="+k.krb5Config,
-		"KRB5CCNAME="+ccachePath,
-	)
-
-	output, err := cmd.CombinedOutput()
-	require.NoError(t, err, "kinit with keytab failed: %s", string(output))
-}
-
-// Kdestroy destroys the current Kerberos ticket cache.
-func (k *KDCHelper) Kdestroy(t *testing.T) {
-	t.Helper()
-
-	ccachePath := filepath.Join(k.ccacheDir, "krb5cc_default")
-	cmd := exec.Command("kdestroy", "-c", ccachePath)
-	cmd.Env = append(os.Environ(),
-		"KRB5_CONFIG="+k.krb5Config,
-		"KRB5CCNAME="+ccachePath,
-	)
-	_ = cmd.Run() // Ignore errors - may not have a ticket
-}
-
-// Klist lists the current Kerberos tickets.
-func (k *KDCHelper) Klist(t *testing.T) string {
-	t.Helper()
-
-	ccachePath := filepath.Join(k.ccacheDir, "krb5cc_default")
-	cmd := exec.Command("klist", "-c", ccachePath)
-	cmd.Env = append(os.Environ(),
-		"KRB5_CONFIG="+k.krb5Config,
-		"KRB5CCNAME="+ccachePath,
-	)
-	output, _ := cmd.CombinedOutput()
-	return string(output)
-}
-
-// CCachePath returns the path to the default credential cache.
-func (k *KDCHelper) CCachePath() string {
-	return filepath.Join(k.ccacheDir, "krb5cc_default")
-}
-
 // getProjectRoot returns the project root directory.
 func getProjectRoot(t *testing.T) string {
 	t.Helper()
@@ -565,108 +469,4 @@ func getProjectRoot(t *testing.T) string {
 		}
 		dir = parent
 	}
-}
-
-// KerberosMount extends the Mount type with Kerberos-specific functionality.
-type KerberosMount struct {
-	*Mount
-	secFlavor string
-}
-
-// MountNFSWithKerberos mounts an NFS share with Kerberos authentication.
-// secFlavor should be "krb5", "krb5i", or "krb5p".
-func MountNFSWithKerberos(t *testing.T, port int, export, secFlavor string, nfsVersion int) *KerberosMount {
-	t.Helper()
-
-	if export == "" {
-		export = "/export"
-	}
-
-	mountPoint := t.TempDir()
-
-	var opts string
-	if nfsVersion == 4 {
-		opts = fmt.Sprintf("vers=4,port=%d,sec=%s,actimeo=0", port, secFlavor)
-	} else {
-		opts = fmt.Sprintf("nfsvers=3,tcp,port=%d,mountport=%d,sec=%s,actimeo=0,nolock",
-			port, port, secFlavor)
-	}
-
-	// Retry mount a few times (Kerberos setup may need time)
-	var lastErr error
-	for i := 0; i < 5; i++ {
-		cmd := exec.Command("mount", "-t", "nfs", "-o", opts,
-			fmt.Sprintf("localhost:%s", export), mountPoint)
-		output, err := cmd.CombinedOutput()
-		if err == nil {
-			m := &Mount{
-				T:        t,
-				Path:     mountPoint,
-				Protocol: "nfs",
-				Port:     port,
-				mounted:  true,
-			}
-			t.Cleanup(func() {
-				m.Cleanup()
-			})
-			return &KerberosMount{
-				Mount:     m,
-				secFlavor: secFlavor,
-			}
-		}
-		lastErr = fmt.Errorf("mount failed: %s: %w", string(output), err)
-		time.Sleep(time.Second)
-	}
-
-	require.NoError(t, lastErr, "failed to mount NFS with Kerberos after retries")
-	return nil
-}
-
-// SecFlavor returns the security flavor used for this mount.
-func (m *KerberosMount) SecFlavor() string {
-	return m.secFlavor
-}
-
-// MountNFSWithKerberosAndError mounts an NFS share with Kerberos, returning error instead of failing.
-func MountNFSWithKerberosAndError(t *testing.T, port int, export, secFlavor string, nfsVersion int) (*KerberosMount, error) {
-	t.Helper()
-
-	if export == "" {
-		export = "/export"
-	}
-
-	mountPoint := t.TempDir()
-
-	var opts string
-	if nfsVersion == 4 {
-		opts = fmt.Sprintf("vers=4,port=%d,sec=%s,actimeo=0", port, secFlavor)
-	} else {
-		opts = fmt.Sprintf("nfsvers=3,tcp,port=%d,mountport=%d,sec=%s,actimeo=0,nolock",
-			port, port, secFlavor)
-	}
-
-	// Retry mount a few times
-	var lastErr error
-	for i := 0; i < 3; i++ {
-		cmd := exec.Command("mount", "-t", "nfs", "-o", opts,
-			fmt.Sprintf("localhost:%s", export), mountPoint)
-		output, err := cmd.CombinedOutput()
-		if err == nil {
-			m := &Mount{
-				T:        t,
-				Path:     mountPoint,
-				Protocol: "nfs",
-				Port:     port,
-				mounted:  true,
-			}
-			return &KerberosMount{
-				Mount:     m,
-				secFlavor: secFlavor,
-			}, nil
-		}
-		lastErr = fmt.Errorf("mount failed: %s: %w", string(output), err)
-		time.Sleep(time.Second)
-	}
-
-	return nil, lastErr
 }

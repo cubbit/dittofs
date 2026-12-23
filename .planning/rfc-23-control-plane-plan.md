@@ -1212,8 +1212,8 @@ RFC 23 CP14 and CP16, as architecture tests.
     the two;
   - delete `test/e2e`'s v1 driver: the `helpers` package, which imports `pkg/controlplane` and
     `pkg/apiclient`, the top-level `e2e` package, whose `main_test.go` and 51 other tests import it, and the `snapshot`
-    package. `test/e2e/framework` stays: it imports nothing of this module (mounts, network
-    namespaces, Kerberos). Their cells are already off (D9), and `lint-go`'s `go vet -tags=e2e`
+    package. `test/e2e/framework` stays: it imports nothing of this module (mounts, Kerberos).
+    Their cells are already off (D9), and `lint-go`'s `go vet -tags=e2e`
     then compiles only what stays. Epic 8 rebuilds the helpers on epic 4's client and brings the
     tests back from history onto them.
 - Delete `pkg/apiclient`'s and `cmd/dfsctl`'s v1 bodies, keeping what rule 7 lists. That includes

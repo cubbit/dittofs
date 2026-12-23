@@ -195,7 +195,7 @@ Every suite has its own entry point, its own setup and its own way of saying how
   | `TestRealKDC` (tag `kerberos`) | No job built the tag, so it fell behind three server changes and neither compiled nor passed | #2990, fixed by #3002 |
   | WPTS BVT | 70 of 335 tests never execute, graded as skips with no list of which are expected | #2995 |
   | pynfs | Only the `all` flag runs: 601 of 689 tests in 4.0, 184 of 266 in 4.1; delegations, reboot and blocking locks never run | #2996, fixed by #8210 |
-  | e2e | The NFSv4 ACL, nightly dedup and stress tests skip on every run; 19 cross-protocol error cases skip; several tests can't fail on what they're named for | #2991, #2992, #2993 (fixed by #3026) |
+  | e2e | The NFSv4 ACL and stress tests skip on every run; 19 cross-protocol error cases skip; several tests can't fail on what they're named for | #2991, #2993 (fixed by #3026) |
   | smb-client-compat, Windows | The `net use` step has skipped on most runs since mid-September, because port 445 is taken on hosted runners, and the job still passes | #2994 |
   | portmap system test | Its result is replayed from the Go test cache | #2998, fixed by #3024 |
   | performance and allocation gates | They skip under `-race` and `-short`, and no job runs them otherwise | #2999 |
@@ -391,7 +391,7 @@ sudo.
 
 `sudo` resets the environment by default (`env_reset`), so nothing reaches a command run under it
 by inheritance. `dt` passes what the command needs explicitly, as `sudo -n env NAME=value ...`:
-the suite's `env` (e2e's `DITTOFS_E2E_REQUIRE_*` and `DITTOFS_E2E_NIGHTLY`), the variables of
+the suite's `env` (e2e's `DITTOFS_E2E_REQUIRE_*`), the variables of
 the services the suite needs (`LOCALSTACK_ENDPOINT`, for one, so e2e uses the Localstack its
 `service:` need found rather than starting its own), `DITTOFS_E2E_BIN` and `PATH`. The commands of a
 suite that isn't `go-json` get its `env` and `PATH` only, as they get neither of the others when
@@ -527,9 +527,7 @@ suites:
     format: go-json
     cmd: go test -tags=e2e -timeout=30m ./test/e2e/...
     env:
-      DITTOFS_E2E_REQUIRE_NLM: "1"      # a missing prerequisite fails instead of skipping
-      DITTOFS_E2E_REQUIRE_KERBEROS: "1" # the same for Kerberos mounts
-      # nightly: { DITTOFS_E2E_NIGHTLY: "1" }, once the dedup tests have known-failure entries (§9)
+      DITTOFS_E2E_REQUIRE_KERBEROS: "1" # a missing prerequisite fails instead of skipping
     needs: [linux, root, nfs-client, smb-client, nfs4-acl-tools, "service:localstack"]
     blocking: { pr: false }             # on PRs, until a week with no failure on develop (§8)
     options:
@@ -908,7 +906,7 @@ There is no field for a setup script. A suite that needs something these fields 
 new field in `dt`, with a test, so the setup stays in one place that has tests. WPTS shows this
 works: its 8 shares are plain `dfsctl share create` flags, and its encryption is one adapter
 setting. The client namespaces are the same case: they replace the shell that builds them today,
-for e2e's NLM interop test (`test/e2e/testdata/nlm/nlm_axis_interop.sh`) and, with #3101, for
+for e2e's NLM interop driver (`test/e2e/testdata/nlm/nlm_axis_interop.sh`) and, with #3101, for
 cthon04 and nfstest, and none of it needs a test account of its own, since `dt` already runs as an
 ordinary user with passwordless sudo (§3).
 
@@ -2437,8 +2435,7 @@ Carried over from earlier reviews:
 - **When the gate becomes required:** after two green weeks of the `pr` tier.
 - **The bar for deleting a suite's scripts:** 5 consecutive runs with matching results.
 - **The e2e nightly tier and the stress tests:** they start in `nightly` with known-failure entries.
-  Fixing them is outside this RFC; the dedup tests broken at setup are #2992. Until e2e has those
-  entries, `DITTOFS_E2E_NIGHTLY`, which turns the dedup tests on, stays off, as `e2e-tests.yml` left it.
+  Fixing them is outside this RFC.
 - **History:** stays in GitHub artifacts for now, and moves to a data branch only if benchmarks
   need more than their 90 days.
 
@@ -2486,7 +2483,7 @@ assumption was wrong, the design follows what was found. It records how the desi
 | Every test in the repository builds somewhere | No: the `kerberos` tag was built by no job, and `TestRealKDC` fell behind three server changes, the header MIC (#883), the RFC 1964 token ID and sealed krb5p tokens (#2686) (#2990, fixed in #3002) | `kerberos_integration_test.go` |
 | A green WPTS cell ran its tests | 70 of 335 never execute, and the grader counts each as a skip with no expected list; the config also marks the implemented `FSCTL_SET_ZERO_DATA` and AppInstanceId as unsupported (#2995) | TRX counters, `ptfconfig/CommonTestSuite.deployment.ptfconfig.template:143, 146` |
 | pynfs runs its whole suite | Only the `all` flag: 601 of 689 tests (4.0), 184 of 266 (4.1); fixed in #8210. Its delegation tests can't get a delegation on loopback, because DittoFS refuses loopback callbacks (#2996) | pynfs output, `v4/state/callback.go:136` |
-| Green e2e tests test what they're named for | Not all: some can't fail (authorization denial, permission enforcement, delegation, replay; #2991); the ACL, nightly dedup and stress groups skip on every run (#2992); 19 cross-protocol error cases skip (#2993) | e2e logs, run 37674324486 |
+| Green e2e tests test what they're named for | Not all: some can't fail (authorization denial, permission enforcement, delegation, replay; #2991); the ACL and stress groups skip on every run; 19 cross-protocol error cases skip (#2993) | e2e logs, run 37674324486 |
 | Go test results are fresh | Not for the portmap system test: its result is replayed from Go's test cache (#2998, fixed in #3024) | `integration-tests.yml:210` |
 | The performance gates run | No: they skip under `-race` and `-short`, and the Phase 19 gate has a 0.0 baseline and returns without asserting (#2999) | `hash_bench_test.go`, `phase19_test.go:51, 94-104` |
 | Known failures each name an issue | Most don't: no issue on 19 of 19 and 13 of 13 POSIX rows, and on 4 of 8 pynfs rows; the WPTS list has no issue column | `test/posix/KNOWN_FAILURES*.md`, `smb-conformance/KNOWN_FAILURES.md` |

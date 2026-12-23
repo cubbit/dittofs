@@ -819,10 +819,7 @@ suites:
     # the packages side by side again once the image or the fixture's journal has room for two.
     cmd: go test -tags=e2e -p 1 -skip Restart|^TestTLS -timeout=30m ./test/e2e/...
     env:
-      DITTOFS_E2E_REQUIRE_NLM: "1"
       DITTOFS_E2E_REQUIRE_KERBEROS: "1"
-      # decision: no DITTOFS_E2E_NIGHTLY yet. The two dedup tests it turns on fail in their
-      # setup, so it comes back, under nightly, with their fix or their known-failure entries.
     needs: [linux, root, nfs-client, smb-client, nfs4-acl-tools, tcpdump, tshark, "service:localstack"]
     # decision: non-blocking on pull requests only, so a failure from outside the code, such as a
     # change to the machine it runs on, can't hold every merge while it's fixed; after a merge and

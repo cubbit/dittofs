@@ -4,8 +4,6 @@ package framework
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -89,56 +87,11 @@ func ReadFileAsUID(t *testing.T, uid, gid uint32, path string) ([]byte, error) {
 	return out.Bytes(), err
 }
 
-// WriteRandomFileAsUID writes size bytes of random data to path as uid:gid and
-// returns the sha256 checksum of what was written.
-func WriteRandomFileAsUID(t *testing.T, uid, gid uint32, path string, size int64) (string, error) {
-	t.Helper()
-	data := GenerateRandomData(t, size)
-	if err := WriteFileAsUID(t, uid, gid, path, data); err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:]), nil
-}
-
-// VerifyFileChecksumAsUID reads path as uid:gid and checks its sha256 matches.
-func VerifyFileChecksumAsUID(t *testing.T, uid, gid uint32, path, want string) error {
-	t.Helper()
-	data, err := ReadFileAsUID(t, uid, gid, path)
-	if err != nil {
-		return err
-	}
-	sum := sha256.Sum256(data)
-	if got := hex.EncodeToString(sum[:]); got != want {
-		return fmt.Errorf("checksum mismatch for %s: want %s got %s", path, want, got)
-	}
-	return nil
-}
-
-// MkdirAsUID creates a single directory as uid:gid (errors if it exists).
-func MkdirAsUID(t *testing.T, uid, gid uint32, path string) error {
-	t.Helper()
-	return execAsUID(uid, gid, nil, nil, "mkdir", path)
-}
-
-// MkdirAllAsUID creates a directory and any missing parents as uid:gid.
-func MkdirAllAsUID(t *testing.T, uid, gid uint32, path string) error {
-	t.Helper()
-	return execAsUID(uid, gid, nil, nil, "mkdir", "-p", path)
-}
-
 // RemoveAsUID removes a single file as uid:gid with the supplementary groups
 // groups (errors if it does not exist).
 func RemoveAsUID(t *testing.T, uid, gid uint32, path string, groups ...uint32) error {
 	t.Helper()
 	return execAs(uid, gid, groups, nil, nil, "rm", path)
-}
-
-// RemoveAllAsUID removes a file or directory tree as uid:gid (no error if
-// absent), mirroring os.RemoveAll for cleanup.
-func RemoveAllAsUID(t *testing.T, uid, gid uint32, path string) error {
-	t.Helper()
-	return execAsUID(uid, gid, nil, nil, "rm", "-rf", path)
 }
 
 // ChmodAsUID changes the permission bits of path as uid:gid.
@@ -147,15 +100,8 @@ func ChmodAsUID(t *testing.T, uid, gid uint32, mode os.FileMode, path string) er
 	return execAsUID(uid, gid, nil, nil, "chmod", strconv.FormatUint(uint64(mode.Perm()), 8), path)
 }
 
-// FileExistsAsUID reports whether path is visible to uid:gid.
-func FileExistsAsUID(t *testing.T, uid, gid uint32, path string) bool {
-	t.Helper()
-	return execAsUID(uid, gid, nil, nil, "test", "-e", path) == nil
-}
-
 // ListDirAsUID returns the entry names in path as seen by uid:gid with the
-// supplementary groups groups (excluding "." and ".."), mirroring
-// framework.ListDir.
+// supplementary groups groups (excluding "." and "..").
 func ListDirAsUID(t *testing.T, uid, gid uint32, path string, groups ...uint32) ([]string, error) {
 	t.Helper()
 	var out bytes.Buffer
@@ -169,32 +115,4 @@ func ListDirAsUID(t *testing.T, uid, gid uint32, path string, groups ...uint32) 
 		}
 	}
 	return names, nil
-}
-
-// StatAsUID returns metadata for path as observed by uid:gid. It fills the same
-// FileInfo fields callers use for assertions (Size, Mode permission bits, IsDir).
-func StatAsUID(t *testing.T, uid, gid uint32, path string) (FileInfo, error) {
-	t.Helper()
-	var out bytes.Buffer
-	if err := execAsUID(uid, gid, nil, &out, "stat", "-c", "%s|%a|%F", path); err != nil {
-		return FileInfo{}, err
-	}
-	parts := strings.SplitN(strings.TrimSpace(out.String()), "|", 3)
-	if len(parts) != 3 {
-		return FileInfo{}, fmt.Errorf("unexpected stat output for %s: %q", path, out.String())
-	}
-	size, err := strconv.ParseInt(parts[0], 10, 64)
-	if err != nil {
-		return FileInfo{}, fmt.Errorf("parse stat size %q: %w", parts[0], err)
-	}
-	perm, err := strconv.ParseUint(parts[1], 8, 32)
-	if err != nil {
-		return FileInfo{}, fmt.Errorf("parse stat mode %q: %w", parts[1], err)
-	}
-	isDir := strings.Contains(parts[2], "directory")
-	mode := os.FileMode(perm)
-	if isDir {
-		mode |= os.ModeDir
-	}
-	return FileInfo{Size: size, Mode: mode, IsDir: isDir}, nil
 }

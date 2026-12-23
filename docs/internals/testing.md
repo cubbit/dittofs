@@ -940,8 +940,8 @@ running, and the kernel must have kernel TLS (`modprobe tls`). The plain cell sk
 
 The plain `e2e` cell runs after a merge and blocks there. Its `kerberos`, `cross-protocol` and
 `tls` options run on pull requests that touch their files, without blocking. The suite sets
-`DITTOFS_E2E_REQUIRE_NLM=1` and `DITTOFS_E2E_REQUIRE_KERBEROS=1`, so a missing prerequisite fails
-a test instead of skipping it. E2E has no known file: a failing e2e test is fixed, not listed.
+`DITTOFS_E2E_REQUIRE_KERBEROS=1`, so a missing prerequisite fails a test instead of skipping it.
+E2E has no known file: a failing e2e test is fixed, not listed.
 
 The system scenarios are the end-to-end suite that stays: `test/e2e` is deleted once they check
 what it checks. [`testing-end-to-end.md`](testing-end-to-end.md) has the rows only `test/e2e`
@@ -1230,7 +1230,7 @@ DittoFS coordinates byte-range locks across NFSv3 NLM, NFSv4 and SMB through a s
 cross-protocol lock table (`pkg/openstate`). Proving this end to end with a
 **real kernel NFSv3 client** (not the `nolock` mount option, which makes the kernel resolve locks
 locally and never contact the server) takes a specific harness. This section explains why, and how
-the e2e suite does it.
+the driver script does it.
 
 ### Why a single host is not enough
 
@@ -1274,7 +1274,7 @@ Each of these is a real failure mode:
 - **DittoFS must register with the system rpcbind, with UDP on**; UDP carries NSM and
   `SM_NOTIFY`.
 
-### What it covers
+### What the driver covers
 
 - **NLM and SMB:** an NFSv3 NLM byte-range lock conflicts with an SMB byte-range lock on the same
   file, in both directions, resolved by the server's one lock manager.
@@ -1283,17 +1283,9 @@ Each of these is a real failure mode:
 
 ### Running it
 
-The tests need root, `rpcbind`, `rpc.statd` and `iproute2`, so they run on Linux. Under `dt` the
-e2e suite sets `DITTOFS_E2E_REQUIRE_NLM=1`, so a missing prerequisite fails the test rather than
-skipping it. CI's e2e cells install `rpcbind`, and dt runs the tests as root.
-
-```bash
-test/harness/bin/dt run e2e TestNLMAxisInterop
-```
-
-The framework is in `test/e2e/framework/netns.go` and the tests in
-`test/e2e/nlm_axis_interop_test.go`. The single-host registration check, which can't take a real
-lock for the reason above, is `TestNLMSystemRpcbindRegistration` in `test/e2e/nlm_locking_test.go`.
+The driver script is `test/e2e/testdata/nlm/nlm_axis_interop.sh`. It runs on Linux as root with
+`rpcbind`, `rpc.statd` and `iproute2`, takes the path to `nlmlock.py` as its argument, and reads
+`DFS_BIN` and `DFSCTL_BIN`. No Go test currently runs it; the launcher tests read it as text.
 
 ## Command reference
 
