@@ -3034,6 +3034,7 @@ a freeze is held for the freeze's bound, not as capacity, and so never ends
 | `ErrPerm` — an immutable or append-only file, or a change of owner, group or flags only a privileged caller or the owner may make ([RFC 7 §7.4](rfc-7-namespace-metadata.md#7.4%20The%20identity%20arrives%20resolved)) | `STATUS_ACCESS_DENIED` |
 | `ErrWrongSecurity` — the share's policy does not admit the session's authentication ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | `STATUS_ACCESS_DENIED`, at tree connect and on any later request |
 | `ErrState` (`NotYours`) | `STATUS_FILE_CLOSED`: the FileId names no open of this session; `STATUS_ACCESS_DENIED` for a replayed `CREATE` whose user or lease key is not its open's (MS-SMB2 3.3.5.9) |
+| `ErrState` (`OpenMode`) — a read, a write or a size change through an open not granted it ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)) | `STATUS_ACCESS_DENIED` (MS-SMB2 3.3.5.12, 3.3.5.13, 3.3.5.21.1) |
 | `ErrShareViolation` | `STATUS_SHARING_VIOLATION`; `STATUS_ACCESS_DENIED` for the rename or delete of a directory with an open child (§13), where a delete disposition on a directory that holds an entry is `STATUS_DIRECTORY_NOT_EMPTY` first |
 | `ErrLocked` | `STATUS_FILE_LOCK_CONFLICT` for I/O; `STATUS_LOCK_NOT_GRANTED` for a lock asked to fail at once |
 | `ErrRangeNotLocked` | `STATUS_RANGE_NOT_LOCKED`: an unlock element names a range the open does not hold; the elements before it stay unlocked (§7) |

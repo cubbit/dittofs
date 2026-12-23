@@ -1712,7 +1712,8 @@ NFSv4.0 owner sequence out of order), `NoRecall` (an acknowledgement of a lease
 or oplock with no recall in flight), `CreateInUse` (an SMB create naming a create
 ID another open of its client holds, [RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)), `NotYours` (state another client or
 principal holds, §3.1), `OpenMode` (a reference whose access mode does not
-allow the call: a write through a read grant, §3.1) and `Revoked` (the call
+allow the call: a write through a read grant, §3.1, or through an open not
+granted it) and `Revoked` (the call
 names state in its client's revoked set, not yet freed; `Admin` tells an
 administrator's revoke from a recall missed).
 
@@ -3544,7 +3545,6 @@ tree working:
    | RFC 16 §3 | no read view of quota records but `ControlPlane`'s, which the filesystem must not call |
    | RFC 7 §11.3 | names neither the `ErrNameTooLong` and `ErrNoSpace` its store returns for an extended attribute nor its own error for a value past its bound (§4.3) |
    | RFC 20 §4.4 | an NFSv4.0 row's `Resolve` still sets `Client` to "the client on the state its stateid resolves to", where §3.0 has a stateid-only operation leave `Client` zero and set `ByHolder` |
-   | RFC 22 §16.5 | no row for `StateError` `OpenMode`, which SMB never meets, since it presents no `Delegated` reference, and which its total table still maps |
 
 5. **Watches and placement across shards.** A recursive watch over a subtree
    whose directories sit in several shards ([RFC 11 §2.2](rfc-11-ownership.md#2.2%20Automatic%20per-child%20shards))
