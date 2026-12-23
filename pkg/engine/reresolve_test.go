@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/remote"
@@ -198,5 +199,31 @@ func TestAReresolutionNamingANewLocationIsFetchedThere(t *testing.T) {
 	}
 	if got := r.e.Stats().Reads["remote"]; got != 1 {
 		t.Errorf("reads counted remote: %d, want 1", got)
+	}
+}
+
+// A read whose block is swept after its resolution, its extent overwritten
+// meanwhile and not carved yet, asks the journal again and reads the new bytes.
+func TestAReresolutionNamingAnUncarvedRunAsksTheJournalAgain(t *testing.T) {
+	r := newRemote(t, rigOpts{})
+	f, want, b0, _ := r.carvedFile(t, "overwritten", payload(4*kib, 7))
+	held, release := r.holdBeforeGet(t, b0)
+
+	dst := fill(len(want), 0xFF)
+	done := r.readAsync(t, f, 0, dst)
+	within(t, "the read's get was never held", held)
+	c1 := payload(4*kib, 8)
+	if _, err := r.e.Write(t.Context(), r.share.ID, f, 0, c1, engine.WriteOpts{Done: func() {}}); err != nil {
+		t.Fatalf("overwrite between resolution and get: %v", err)
+	}
+	if err := r.e.CommitExistence(t.Context(), r.share.ID, f); err != nil {
+		t.Fatalf("CommitExistence: %v", err)
+	}
+	r.deleteBlock(t, b0)
+	close(release)
+
+	got := within(t, "the read did not return once released", done)
+	if got.n != len(want) || got.err != nil || !bytes.Equal(dst, c1) {
+		t.Fatalf("Read = %d, %v; want the overwrite's %d bytes", got.n, got.err, len(want))
 	}
 }
