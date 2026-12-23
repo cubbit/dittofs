@@ -39,8 +39,9 @@ type Mutation struct {
 	Refs    []vfs.GraceRef // the grace instances ReclaimComplete named
 
 	// The answer, set when the call returns.
-	Err error
-	Gen uint64 // the Gen Disconnect returned
+	Err  error
+	Gen  uint64       // the Gen Disconnect returned
+	Made *vfs.OpenRef // the open Open answered; nil: it failed
 }
 
 var _ vfs.Service = (*Mutations)(nil)
@@ -82,10 +83,11 @@ func (rec *Mutations) Reset() {
 
 // start records m as its call starts, if its operation may change state, and
 // answers what records the call's error as it returns.
-func (rec *Mutations) start(m Mutation) func(err *error) { return rec.begin(m, nil) }
+func (rec *Mutations) start(m Mutation) func(err *error) { return rec.begin(m, nil, nil) }
 
-// begin is start, recording also the Gen gen holds as the call returns.
-func (rec *Mutations) begin(m Mutation, gen *uint64) func(err *error) {
+// begin is start, recording also the Gen gen holds as the call returns and,
+// where it did not fail, the open in made.
+func (rec *Mutations) begin(m Mutation, gen *uint64, made *vfs.OpenRef) func(err *error) {
 	if !vfs.Mutates(m.Op) {
 		return func(*error) {}
 	}
@@ -100,6 +102,10 @@ func (rec *Mutations) begin(m Mutation, gen *uint64) func(err *error) {
 		}
 		if gen != nil {
 			m.Gen = *gen
+		}
+		if made != nil && m.Err == nil {
+			ref := *made // a copy, so the record keeps no more of the answer than this
+			m.Made = &ref
 		}
 	}
 }
@@ -148,7 +154,7 @@ func (rec *Mutations) Renew(ctx context.Context, c vfs.Call, cl vfs.ClientID) (_
 }
 
 func (rec *Mutations) Disconnect(ctx context.Context, c vfs.Call, cl vfs.ClientID, s vfs.SessionRef, end vfs.SessionEnd) (gen uint64, err error) {
-	defer rec.begin(Mutation{Op: vfs.OpDisconnect, Client: cl, Session: s, End: end}, &gen)(&err)
+	defer rec.begin(Mutation{Op: vfs.OpDisconnect, Client: cl, Session: s, End: end}, &gen, nil)(&err)
 	return rec.s.Disconnect(ctx, c, cl, s, end)
 }
 
@@ -267,8 +273,8 @@ func (rec *Mutations) Access(ctx context.Context, c vfs.Call, h vfs.Handle, pare
 	return rec.s.Access(ctx, c, h, parent, want)
 }
 
-func (rec *Mutations) Open(ctx context.Context, c vfs.Call, req vfs.OpenRequest) (_ vfs.OpenResult, err error) {
-	defer rec.start(Mutation{Op: vfs.OpOpen})(&err)
+func (rec *Mutations) Open(ctx context.Context, c vfs.Call, req vfs.OpenRequest) (res vfs.OpenResult, err error) {
+	defer rec.begin(Mutation{Op: vfs.OpOpen}, nil, &res.Ref)(&err)
 	return rec.s.Open(ctx, c, req)
 }
 

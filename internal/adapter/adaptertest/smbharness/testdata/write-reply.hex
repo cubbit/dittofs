@@ -1,0 +1,25 @@
+# The reply to write-request.hex, all 5 bytes written, by hand from MS-SMB2
+# 3.3.4.1 and 2.2.22: the request's header with SERVER_TO_REDIR set and a
+# grant of 1 credit, then the WRITE response's body, which carries no channel
+# information, so its StructureSize counts a byte that is not there. Multi-byte
+# fields are little-endian (MS-SMB2 2.2).
+fe 53 4d 42                 # [0,4)   ProtocolId 0xFE 'S' 'M' 'B'
+40 00                       # [4,6)   StructureSize 64
+01 00                       # [6,8)   CreditCharge 1, the request's
+00 00 00 00                 # [8,12)  Status 0, STATUS_SUCCESS
+09 00                       # [12,14) Command 0x0009, WRITE
+01 00                       # [14,16) CreditResponse 1
+01 00 00 00                 # [16,20) Flags 0x00000001, SERVER_TO_REDIR
+00 00 00 00                 # [20,24) NextCommand 0
+05 00 00 00 00 00 00 00     # [24,32) MessageId 5, the request's
+00 00 00 00                 # [32,36) Reserved
+66 f6 7c c8                 # [36,40) TreeId, the request's
+35 9f 24 4f 00 00 00 00     # [40,48) SessionId, the request's
+00 00 00 00 00 00 00 00     # [48,64) Signature: not signed
+00 00 00 00 00 00 00 00
+11 00                       # [64,66) StructureSize 17
+00 00                       # [66,68) Reserved
+05 00 00 00                 # [68,72) Count 5
+00 00 00 00                 # [72,76) Remaining 0
+00 00                       # [76,78) WriteChannelInfoOffset 0
+00 00                       # [78,80) WriteChannelInfoLength 0

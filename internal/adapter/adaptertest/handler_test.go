@@ -34,7 +34,7 @@ func table(call func(ctx context.Context, r *core.Request) error) *core.OpTable 
 func TestRunnerExemptsEachCallByItsRequest(t *testing.T) {
 	rn := NewRunner(t)
 	admin := rn.Mem.Admin()
-	made, err := rn.Mem.Create(t.Context(), admin, rn.Mem.Store.Root, []byte("f"), vfs.CreateArgs{Kind: vfs.CreateRegular})
+	made, err := rn.Mem.Create(t.Context(), admin, rn.Mem.Store.Root, []byte("f"), vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o600)})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -146,6 +146,38 @@ func TestRunnerExemptsEachCallByItsRequest(t *testing.T) {
 				_ = rn.Rec.FreeState(ctx, admin, 5, ref)
 			}
 			return err
+		}
+	}
+	// opens are SMB opens of h, by a client no other row disconnects.
+	opener, openerInfo := smb(9), info
+	opener.Caps, openerInfo.Name = vfs.SMBCaps, []byte("opener")
+	if opener.Client, _, err = rn.Mem.Connect(t.Context(), opener, openerInfo, &vfstest.Callbacks{}); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	open := vfs.OpenRequest{H: h, Disposition: vfs.OpenExisting, Access: 1}
+	var opens [4]vfs.OpenRef
+	for i := range opens {
+		res, err := rn.Mem.Open(t.Context(), opener, open)
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		opens[i] = res.Ref
+	}
+	// closing closes ref once for each of answers, which a fault gives where
+	// it is an error.
+	closing := func(ref vfs.OpenRef, answers ...error) func(*testing.T) func(context.Context, *core.Request) error {
+		return func(t *testing.T) func(context.Context, *core.Request) error {
+			return func(ctx context.Context, _ *core.Request) error {
+				for i, want := range answers {
+					if want != nil {
+						rn.Faults.Fail(vfs.OpClose, want)
+					}
+					if _, err := rn.Rec.Close(ctx, opener, ref, vfs.Seqs{}); i == 0 && err != want {
+						t.Errorf("the first Close: %v, want %v", err, want)
+					}
+				}
+				return nil
+			}
 		}
 	}
 	for _, c := range []struct {
@@ -347,6 +379,21 @@ func TestRunnerExemptsEachCallByItsRequest(t *testing.T) {
 				return err
 			}
 		}, Expect{}, "a Find call, where the request is due none"},
+		{"a Close of an open of the tree disconnected, repeated until it succeeds", closing(opens[0], vfs.ErrIO, vfs.ErrIO, nil),
+			Expect{TreeOpens: opens[:1]}, ""},
+		{"a Close of an open of the tree disconnected, repeated once it succeeded", closing(opens[1], nil, nil),
+			Expect{TreeOpens: opens[1:2]}, "a Close call, where the request is due none"},
+		{"a Close of one open of the tree disconnected and none of another", closing(opens[2], nil),
+			Expect{TreeOpens: opens[2:4]}, "no Close call of open"},
+		{"no Close of the open made on a tree now gone", func(t *testing.T) func(context.Context, *core.Request) error {
+			return func(ctx context.Context, _ *core.Request) error {
+				_, err := rn.Rec.Open(ctx, opener, open)
+				if err != nil {
+					t.Errorf("Open: %v", err)
+				}
+				return err
+			}
+		}, Expect{Call: vfs.OpOpen, TreeGone: true}, "no Close call of open"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			_, got := rn.run(t, table(c.row(t)), 1, &core.Request{Call: admin}, nil, c.e)

@@ -26,6 +26,10 @@ const (
 // and the budget overrun.
 func TestLoopbackGrantBudgetSendsOneRecallAny(t *testing.T) {
 	n := newCallbackNode(t)
+	// The service's record of 4,096 OPENs, which nothing here reads, is
+	// dropped before the leak check weighs the heap.
+	defer n.mem.Reset()
+
 	n.user("alice", aliceUID)
 	a := n.delegated(t, aliceUID)
 
