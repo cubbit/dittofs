@@ -803,6 +803,7 @@ The request fields that already carry an intent state the rest:
 | Field | Set by | What the service does differently |
 | --- | --- | --- |
 | `OpenRequest.Lease` (a key) | SMB, for a lease request | The grant is held under the key, so the machine's opens under it never break each other; NFS sends no key. |
+| `OpenRequest.Conn` | SMB, on a `CREATE` with a lease key | A caller who is not one of the lease's openers joins it when one of these principals is; left empty, that caller's open succeeds with no grant ([RFC 14 §2.4](rfc-14-open-state.md#2.4%20CachingGrant)). NFS sends none. |
 | `OpenRequest.Durability` with a timeout | SMB, for a durable or persistent handle | The open survives its connection for the timeout and is found again by its `OpenID` (so it needs `WantOpenID`), but for a directory's, for which the service asks open state none ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)); NFS asks none. |
 | `OpenRequest.Backup` | SMB, for `FILE_OPEN_FOR_BACKUP_INTENT` | Without `PrivilegeOnEveryCall`, the one open where a privileged caller's privilege counts. |
 | `OpenRequest.RegularOnly` | NFSv4, on every `OPEN` | A directory, a symbolic link or any other file that is not regular is refused for its type, before open state records the open, and the NFS status comes from the `TypeError` alone; an SMB open, which opens a directory, does not set it. |
