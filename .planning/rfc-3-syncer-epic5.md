@@ -172,7 +172,7 @@ can cite them.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R15 | A direction that turns unhealthy is re-admitted no sooner than its re-admission backoff after it turned: the probe interval × 2^(*n*−1), at most 15 minutes | invariant | RFC 3 §2.8; §2.10, "re-admission backoff"; §6, RFC 3 S28 | T5.1 |
-| R16 | *n* starts at one, rises by one each time the direction turns unhealthy within 60 s of its last re-admission or with `ErrDenied` of any cause, and returns to one once a transfer in that direction succeeds. A probe never resets it | invariant | RFC 3 §2.8; §2.10; §6, RFC 3 S28 | T5.1, T5.4 |
+| R16 | *n* starts at one, rises by one each time the direction turns unhealthy within 60 s of its last re-admission or with `ErrDenied` of any cause, and returns to one once a transfer in that direction, dispatched since its last re-admission, succeeds. A probe never resets it | invariant | RFC 3 §2.8; §2.10; §6, RFC 3 S28 | T5.1, T5.4 |
 | R17 | While *n* is above one, a re-admitted direction's first transfer that fails with `ErrDenied` turns it unhealthy at once, without waiting for the failure window | invariant | RFC 3 §2.8 | T5.1, T5.4 |
 | R18 | A direction that keeps failing is retried at most every 15 minutes and never given up on: health is never a flag that stops attempts until something clears it | MUST NOT | RFC 3 §2.8, its `decision:` and "Health is probed, never stored as a flag" | T5.1, T5.4 |
 
@@ -224,7 +224,7 @@ the counters T5.5 keeps as E3's D11 does.
 
 - **D1, the failure window is a streak since the last success, fed once per try.** E5's `New`
   sets E4's `half.onOutcome` (E4's D10), which each ended try calls with
-  `outcome{dir, ok, counts, cause}`; a try the slow-tail rule cancelled calls nothing. `next`
+  `outcome{dir, ok, counts, cause}` and the try's start; a try the slow-tail rule cancelled calls nothing. `next`
   reads `ok` and `counts`, and keeps `cause` as the direction's cause, never the error itself.
   Per try rather than per transfer is what RFC 3 §2.8's "every transfer failed" needs for a
   transfer whose four attempts span the window, and it lets the `ErrDenied` re-trip fire on the
@@ -237,7 +237,9 @@ the counters T5.5 keeps as E3's D11 does.
   has shown nothing else.
   A success that ends while its direction is unhealthy can only be a transfer dispatched before
   the turn, since every later one is refused. It changes nothing: it neither re-admits nor resets
-  *n*, so a transfer in flight at a trip cannot cut a flapping store's backoff short. Re-admission
+  *n*, so a transfer in flight at a trip cannot cut a flapping store's backoff short. A try that
+  started before the last re-admission and ends after it changes nothing either, success or
+  failure: it too was dispatched before the turn. Re-admission
   is by probes, as RFC 3 §2.8's backoff rule says; its "recovers on a successful transfer" was
   therefore dropped from §2.8 by T5.1 (§9). A `decision:` marker at `next` names the streak,
   its lack of expiry, and the ignored success. Prior art: Envoy's outlier detection, consecutive failures per
@@ -292,10 +294,11 @@ the counters T5.5 keeps as E3's D11 does.
   rotating check may call an own-evidence member instead: its failure, being about its own
   prefix, is inconclusive and drops the round while a sound member is left, and with none is
   unconfirmed and lifts the pause; its two passes lift the pause too, and hand it the shared
-  role, which the next round moves back to a sound member while one is left. When the check fails, the called store takes its own error as the cause, for
+  role, which moves on at once to a sound member while one is left if the checked store's
+  window had tripped. When the check fails, the called store takes its own error as the cause, for
   its failure and for each failed check, and every other member the failed check's error. A `decision:` marker says so. Prior art:
   none found.
-- **D3, one slot per group, ordered: the shared probe first, own probes only after a pass. This
+- **D3, one slot per group, ordered: the shared probe first, own probes paused only while a check confirms its failure. This
   answers RFC 4 plan epic 8's §9 point 3.** The group's loop is its slot: it is the only
   goroutine that calls `Health` for the group, so at most one probe runs at a time (R6). Each
   time the slot frees, it runs, in this order:
@@ -305,8 +308,12 @@ the counters T5.5 keeps as E3's D11 does.
   3. own probes due, earliest due first, except the store the shared probe calls: a
      window-tripped store's falls due when its backoff runs out, and again one backoff after
      each own probe that fails. They pause when a failed shared pair's check probe fails too, and
-     resume on the next pass of the shared probe or of a check pair, or on a shared failure no check
-     confirms. While they pause, a healthy called store's check goes to the first sound member
+     resume on the next pass of the shared probe or of a check pair, on a shared failure no check
+     confirms, or once throttled hand-ons, of the shared probe or of a check, span the 30 s
+     failure window with no pass, unconfirmed failure or confirmed one between them: a throttled
+     answer says nothing of the key, and members may throttle for as long as they like, so
+     keeping the pause through them would latch, while one throttled answer amid a confirmed
+     outage, as a service shedding load gives, keeps it. While they pause, a healthy called store's check goes to the first sound member
      after it, whose failure counts, and leaves the rotation's place, so the rotation drops no
      round a healthy store's refusal waits on; only a check store whose window trips while its
      check is in flight drops one, as its failure is then its own prefix's. An unhealthy called
@@ -335,14 +342,19 @@ the counters T5.5 keeps as E3's D11 does.
     key is late by at most one own probe (D4).
 
   The pause cannot latch: a shared failure counts only when two members failed (D2), and the
-  shared probe keeps running, so once the service answers it passes and own probes resume. The
+  shared probe keeps running, so once the service answers it passes and own probes resume; the
+  rotating check reaches a store that recovered; and throttled hand-ons that span the failure
+  window with no pass or confirmed failure between them lift it too. The
   check's store, turned by that shared evidence, stays sound until a shared pass re-admits it.
   A failure no check confirms, while no member is sound to check it, does not pause them: on a
   key whose every store is tripped by its window, an outage costs failing own probes.
 
   `ponytail:` own re-admission probes share the group's one slot; *K* window-tripped stores on
   one key take about 2·*K* round trips to re-admit, so past about 9,000 such stores at 50 ms a
-  fix is seen later than the 15-minute cap. Upgrade by giving own probes slots of their own,
+  fix is seen later than the 15-minute cap. Two ceilings come lower: a failed own probe does not
+  raise *n*, so about 100 stores failing with `ErrTransient`, each probed once per 10 s backoff
+  at 50 ms a probe, fill the slot; and an own probe that hangs holds the slot for the 10 s bound,
+  so 30 of them delay a recovered store by about five minutes. Upgrade by giving own probes slots of their own,
   counted in RFC 4 §4.10's client limit, when a measured re-admission lags its backoff by more
   than one interval. A `decision:` marker at the slot names the order and the pause rule. It
   also names the pause's gap: while paused, a store its window tripped, other than the one the
@@ -396,7 +408,10 @@ the counters T5.5 keeps as E3's D11 does.
   channel of one, and the loop honours it only if no request was honoured within the last probe
   interval. A store failing every transfer therefore brings the shared probe forward at most
   once per interval, not once per failure; the rounds it starts run as D5 bounds them, so the
-  loop starts at most twice D5's three rounds per interval. A `decision:` marker says so. Prior art: none
+  loop starts at most twice D5's three rounds per interval. A round brought forward yields to an
+  own probe already due, one per request, so shared rounds an interval long, with a request
+  pending at the end of each, do not starve own probes; the round then starts at most one bound
+  later. A `decision:` marker says so. Prior art: none
   found.
 - **D7, health is read through an atomic snapshot per store and direction.** `next` runs under a
   mutex per store and direction, taken by the loop and by the transfer's end; it publishes the
