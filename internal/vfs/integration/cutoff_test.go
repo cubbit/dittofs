@@ -189,3 +189,75 @@ func oldestInFlight(writes []writeSpan, cutOff time.Time, late time.Duration) ti
 
 	return oldest
 }
+
+// roundSpan is how many files one existence commit must carry, least, and
+// how many it may, most.
+type roundSpan struct {
+	least int
+	most  int
+}
+
+// roundSpans is, for each of the last window existence commits of reported,
+// how many of files it must carry and how many it may, from its group commit's
+// cut-off, the cut-off of the one before it, and the writes, the write of file
+// f at writes[k*files+f]. It is nil when the commits cannot be paired with
+// cut-offs: fewer reported than window, one with no cut-off, or a retry, which
+// leaves files to other group commits.
+//
+// A group commit takes every file staged after the cut-off before it and at
+// or before its own, and a write is staged between its start and its return.
+// So a file must be in the commit when one of its writes began after the
+// earlier cut-off and returned before the later one could have been read, and
+// may be when one of its writes returned after the earlier cut-off could have
+// been read and began at or before the later one. A cut-off may be derived up
+// to late after the engine read it. The first commit reported has no cut-off
+// before it, so every write up to its own counts.
+func roundSpans(
+	window int,
+	reported []engineCommit,
+	writes []writeSpan,
+	files int,
+	late time.Duration,
+) []roundSpan {
+	if len(reported) < window {
+		return nil
+	}
+
+	for _, c := range reported {
+		if !c.wired || !c.byAge {
+			return nil
+		}
+	}
+
+	spans := make([]roundSpan, window)
+
+	for i := range spans {
+		at := len(reported) - window + i
+		cutOff := reported[at].cutOff
+
+		var prev time.Time
+		if at > 0 {
+			prev = reported[at-1].cutOff
+		}
+
+		must, may := make([]bool, files), make([]bool, files)
+
+		for j, w := range writes {
+			f := j % files
+			must[f] = must[f] || w.begun.After(prev) && !w.ended.After(cutOff.Add(-late))
+			may[f] = may[f] || w.ended.After(prev.Add(-late)) && !w.begun.After(cutOff)
+		}
+
+		for f := range files {
+			if must[f] {
+				spans[i].least++
+			}
+
+			if may[f] {
+				spans[i].most++
+			}
+		}
+	}
+
+	return spans
+}

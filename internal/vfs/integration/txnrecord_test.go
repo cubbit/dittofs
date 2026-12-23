@@ -401,17 +401,42 @@ const windowRounds = 2
 // writes ended and the next, for the files written after its take. A third is
 // another round or a split.
 //
-// decision: the check is on file counts, not on the commits' starts: a start is
-// read when the store transaction begins, after the journal sync of its batch,
-// which under the bench's load can take a large part of an age, so a split and
-// the next round cannot be told apart by time. widest below the age does not
-// prove the margin of the cut-off, since a write reads its clock before it is
-// written, so the check fails closed and widest only picks the message. A
-// commit under way when the record was emptied is not counted (straddled), so a
-// round split by a store that timed out, whose batch is halved, or by a file
-// retried alone, can show here as one partial commit that passes.
-func appendIntervalError(commits []existenceCommit, files int, widest, age time.Duration) error {
-	for i := 0; i+1 < len(commits); i++ {
+// When the engine's cut-offs pair with the commits (spans, from roundSpans),
+// each commit's file count is checked against the files its cut-off must and
+// may take, which holds however long a file went between writes: a round split
+// in two carries fewer than its cut-off must take, and the commit after it more
+// than it may. On a slow host a file can go an age or more between two writes,
+// and a round then legally misses it.
+//
+// decision: with no cut-offs to pair (spans nil), the check is on file counts,
+// not on the commits' starts: a start is read when the store transaction
+// begins, after the journal sync of its batch, which under the bench's load can
+// take a large part of an age, so a split and the next round cannot be told
+// apart by time. widest below the age does not prove the margin of the cut-off,
+// since a write reads its clock before it is written, so the check fails closed
+// and widest only picks the message. A commit under way when the record was
+// emptied is not counted (straddled), so a round split by a store that timed
+// out, whose batch is halved, or by a file retried alone, can show here as one
+// partial commit that passes.
+func appendIntervalError(
+	commits []existenceCommit,
+	files int,
+	spans []roundSpan,
+	widest, age time.Duration,
+) error {
+	if spans != nil {
+		for i, c := range commits {
+			if c.files < spans[i].least || c.files > spans[i].most {
+				return fmt.Errorf(
+					"existence commits %v: commit %d carries %d of %d files, want %d to %d, "+
+						"the files its cut-off must and may take: a round split in two",
+					commits, i+1, c.files, files, spans[i].least, spans[i].most,
+				)
+			}
+		}
+	}
+
+	for i := 0; spans == nil && i+1 < len(commits); i++ {
 		if commits[i].files >= files {
 			continue
 		}

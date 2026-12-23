@@ -177,12 +177,12 @@ func benchB5Append(b *testing.B) {
 // batch of benchMaxFiles, so a whole round is one commit of every file. A
 // group commit taken just before the window may begin its transaction inside
 // it, followed by the next round for the files written after its take: that
-// is legal. appendIntervalError tells it from a round split in two by file
-// counts, so the widest gap between a file's writes is measured and reported.
-// The gap runs from one write's start to the next write's end, so it overstates
-// the staging gap, and on the slow hosts it has reached several ages on every
-// run. A partial commit followed by another then fails as not told apart, and
-// fails either way: the gap only picks the message, so a split cannot hide.
+// is legal, and so is a round that misses a file which went an age or more
+// between two writes, as it does on a slow host. appendIntervalError tells
+// both from a round split in two by the files each commit's cut-off must and
+// may take, from the cut-offs the engine reports and each file's writes
+// (roundSpans). The widest gap between a file's writes is reported; it picks
+// the message only when the commits cannot be paired with cut-offs.
 func benchB5AppendInterval(b *testing.B) {
 	if benchWriters > benchMaxFiles {
 		b.Fatalf("%d writers do not fit one batch of %d files: a whole round would be several commits", benchWriters, benchMaxFiles)
@@ -270,7 +270,13 @@ func benchB5AppendInterval(b *testing.B) {
 
 		if err := errors.Join(
 			err,
-			appendIntervalError(commits, benchWriters, widest, benchExistenceAge),
+			appendIntervalError(
+				commits,
+				benchWriters,
+				roundSpans(len(commits), reported, calls, benchWriters, benchExistenceAge/cutOffLate),
+				widest,
+				benchExistenceAge,
+			),
 		); err != nil {
 			b.Fatalf("run %d: %v; window %v, writes %v", i+1, err, took, writes)
 		}

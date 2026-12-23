@@ -171,3 +171,65 @@ func TestIntervalsOf(t *testing.T) {
 		})
 	}
 }
+
+// Times are milliseconds from one origin, three files, and a cut-off may be
+// derived 100 late. File 0 is written inside each interval, file 1 skips the
+// second and its next write returns after the third cut-off could have been
+// read, and file 2's writes straddle the cut-offs.
+func TestRoundSpans(t *testing.T) {
+	const files = 3
+
+	at := func(ms int) time.Time {
+		return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).Add(time.Duration(ms) * time.Millisecond)
+	}
+	due := func(cutOff int) engineCommit {
+		return engineCommit{opened: at(cutOff + 10), cutOff: at(cutOff), byAge: true, wired: true}
+	}
+	write := func(begun, ended int) writeSpan {
+		return writeSpan{begun: at(begun), ended: at(ended)}
+	}
+
+	writes := []writeSpan{
+		write(1100, 1200), write(300, 400), write(950, 1950),
+		write(2100, 2200), write(2500, 2950), write(1950, 3050),
+	}
+	reported := []engineCommit{due(1000), due(2000), due(3000)}
+
+	for _, tc := range []struct {
+		name     string
+		window   int
+		reported []engineCommit
+		want     []roundSpan
+	}{
+		{
+			name:     "the last two commits",
+			window:   2,
+			reported: reported,
+			want:     []roundSpan{{least: 1, most: 2}, {least: 1, most: 3}},
+		},
+		{
+			name:     "the first commit, with no cut-off before it",
+			window:   3,
+			reported: reported,
+			want:     []roundSpan{{least: 1, most: 2}, {least: 1, most: 2}, {least: 1, most: 3}},
+		},
+		{name: "fewer reported than the window", window: 4, reported: reported},
+		{
+			name:     "a retry",
+			window:   1,
+			reported: []engineCommit{due(1000), {opened: at(1110), cutOff: at(1100), wired: true}},
+		},
+		{
+			name:     "a commit with no cut-off",
+			window:   1,
+			reported: []engineCommit{{opened: at(1010), byAge: true}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := roundSpans(tc.window, tc.reported, writes, files, 100*time.Millisecond)
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("roundSpans = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
