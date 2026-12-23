@@ -33,7 +33,7 @@ E1 fixes what several epics of SMB share before any of them is built: the reques
 - That every `FileId` in the table can be resolved back to its open or is refused, and that a volatile half is never reissued in its session (RFC 22 §6.1): E7, which writes the table's bodies.
 - That a request acts only on an open of its own tree: E7 sets the open's tree, E10 on a reconnect, and E7 answers `STATUS_FILE_CLOSED` to a `FileId` used on another tree, with a test. The source of a copy or clone between shares is E13's (RFC 22 §10).
 - That a tree's ID is never reissued within its session: E6.
-- That `Add` refuses an open whose tree has been disconnected, checked under the table's lock: E7, with a test. What becomes of the service open it was given is settled with plan gap 36.
+- That `Add` refuses an open whose tree has been disconnected, checked under the table's lock: E7, with a test. The `CREATE` then closes the service open it was given with `Close` (RFC 20 §4.3, plan gap 36).
 - The SMB handler harness and golden requests: E2.
 
 ### 1.3 Names used here

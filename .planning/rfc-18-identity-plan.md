@@ -1658,7 +1658,7 @@ This epic waits for an SMB adapter serving through the node (S3).
     carry none (that first gap is settled by RFC 22 §4.1 and `ServerNames`, RFC 17 §3.1, which
     RFC 22's plan's T4.2 adds in place of T7.11's read); and `lsarpc`'s
     `OpenPolicy`, `LookupSids` and `OpenPolicy3` (opnums 6, 15, 130, §5.2), which `develop` serves
-    for `smbcacls` and Windows 11.
+    for `smbcacls` and Windows 11 (settled by RFC 22 §5.2, and RFC 22's plan's T6.5 builds them).
 
   - a tree kept across a guest or anonymous re-authentication: closed by RFC 22 §4.1, which
     refuses a re-authentication that changes the principal or the kind.

@@ -703,7 +703,8 @@ func (h *Handlers) Create(
 		WriteThrough: req.CreateOptions&wire.FileWriteThrough != 0,
 	})
 	if err != nil {
-		// A tree disconnected while Open ran: Close res.Ref (RFC 20 §4.3).
+		// Add refuses a tree disconnected while Open ran: T7.2 adds the Close of res.Ref here (RFC 20 §4.3).
+		// Any other failure makes no second call: the open ends with its session, or at its Timeout if kept.
 		return CreateResponse{}, err
 	}
 	return CreateResponse{
@@ -718,8 +719,8 @@ core.Row(wire.Create, "CREATE", core.NeedsTree, h.Create)
 
 A handler whose call answers `ErrState` (`Revoked`) for a `FileId` calls `FreeState` once for
 that open after the table has answered it (RFC 20 §4.3, amendment A2; T7.2); the one-call record
-leaves that call out, as it leaves out `SignIn`, `Find` and session setup's client-record calls
-(amendment A5).
+leaves that call out, as it leaves out `SignIn`, `Find`, session setup's client-record calls
+(amendment A5) and the `Close` calls RFC 20 §4.3 names.
 
 ## 5. The epics in detail
 
@@ -774,7 +775,7 @@ sites, file sizes), §7.2 (handlers on `memory.New` and `vfstest.Faults`).
   no revoked answer before it, a `Connect` on a leg that does not complete its setup and a `Find`
   in a `READ`, and that
   a session setup's `SignIn` and `Connect`, a `Find` per SID before one `SetACL`, and the `Close`
-  calls of a `TREE_DISCONNECT`, do not.
+  calls of a `TREE_DISCONNECT` and of a `CREATE` whose tree was disconnected while it ran, do not.
 - T2.2 Reference captures: a script recording Samba per command area into `test/pcap-corpus/smb`,
   against the AD domain controller and Samba member of `test/fsfuzz`'s fixture rather than a
   second fixture, cut into golden files with `tshark` at recording time.
