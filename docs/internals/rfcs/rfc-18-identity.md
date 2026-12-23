@@ -1455,8 +1455,8 @@ context's current evidence in `SignInStep.Context`.
 - Any failed re-authentication ends the context it targeted. The old evidence
   never outlives a failed proof, such as one after a password change.
 - A context past `Expires` still admits its re-authentication and the calls that
-  only release state — close, unlock, a break acknowledgement, logoff — so a
-  client can release what it holds while it renews
+  only release state (close, unlock, the cancel of a held request, a break
+  acknowledgement, logoff), so a client can release what it holds while it renews
   ([RFC 19 §3.1](rfc-19-authorization.md#3.1%20One%20request%2C%20in%20order)).
   Every other request on it is refused with the expired-credential answer. The
   adapter refuses it, where it builds the request's `Identity`
