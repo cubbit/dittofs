@@ -2,6 +2,12 @@
 
 package cb
 
+import (
+	"testing"
+
+	"github.com/cubbit/dittofs/internal/adapter/adaptertest/codectest"
+)
+
 // codecTypes is a new zero value of every struct the generator wrote a codec for.
 func codecTypes() []any {
 	return []any{
@@ -20,3 +26,6 @@ func codecTypes() []any {
 		new(RecallAnyArgs),
 	}
 }
+
+// Every generated codec holds what codectest.Codecs checks.
+func TestCodecs(t *testing.T) { codectest.Codecs(t, codecTypes()) }
