@@ -3,6 +3,8 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -24,12 +26,12 @@ type unappliedFile struct {
 	key     unappliedKey
 	id      journal.FileID
 	ceiling journal.Version
+	corrupt bool // held for a store record that does not decode, not an unread one
 }
 
 // unappliedSet is the files whose step 3 waits for their record to read or
-// be repaired. It
-// is read on every Read and every group commit capture, so the empty case is
-// one atomic load. It outlives Close, which clears nothing: an engine is never
+// be repaired. It is read on every Read and every group commit capture, so
+// the empty case is one atomic load. It outlives Close, which clears nothing: an engine is never
 // started again after Close, and the next process skips the files again from
 // the journal.
 type unappliedSet struct {
@@ -89,7 +91,28 @@ func (e *Engine) skipUnread(o *opened, b *binding, id journal.FileID, ceiling jo
 		key:     unappliedKey{share: b.share.ID, file: f},
 		id:      id,
 		ceiling: ceiling,
+		corrupt: merrs.FileRecordUndecodable(err),
 	})
+}
+
+// heldCloneSource fails o's start when it holds a file for a store record
+// that does not decode and a clone it rebuilt reads that file.
+//
+// decision: such a start fails as it did before the file could be held: the
+// rebuilt clone reads its source's size and extents from existence that lacks
+// the held backlog, and a live clone of a held file is refused for that
+// reason (Clone), so the rebuild could copy other bytes than the clone's with
+// no error. A file held for an unread record is left as it was. Overturned
+// by a rebuild that waits for its held source's re-run.
+func (o *opened) heldCloneSource() error {
+	for _, u := range o.unapplied {
+		if u.corrupt && slices.Contains(o.cloneSrcs, u.key) {
+			return fmt.Errorf("%w: file %v of share %v, the source of a rebuilt clone",
+				errCorruptClone, u.key.file, u.key.share)
+		}
+	}
+
+	return nil
 }
 
 // holdUnapplied adds the files a start skipped to the set and starts the retry

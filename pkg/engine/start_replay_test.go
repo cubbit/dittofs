@@ -1107,8 +1107,23 @@ func TestStartFailsOnACloneDestinationWhoseRecordDoesNotDecode(t *testing.T) {
 	r.atRestart()
 
 	err := r.start(t)
-	if !errors.Is(err, engine.ErrCorruptCloneDst) || !merrs.FileRecordUndecodable(err) || !strings.Contains(err.Error(), f.String()) {
-		t.Fatalf("Start = %v, want ErrCorruptCloneDst over the undecodable record, naming file %v", err, f)
+	if !errors.Is(err, engine.ErrCorruptClone) || !merrs.FileRecordUndecodable(err) || !strings.Contains(err.Error(), f.String()) {
+		t.Fatalf("Start = %v, want ErrCorruptClone over the undecodable record, naming file %v", err, f)
+	}
+}
+
+// A file with a write to replay and a hole record that does not decode,
+// the source of a clone the start rebuilds from its marker, fails Start
+// naming the file: held, the rebuild would read the source from existence
+// that lacks its backlog. Holding it starts the engine here.
+func TestStartFailsOnACloneSourceWhoseRecordDoesNotDecode(t *testing.T) {
+	m := newMarkerCrash(t, 0)
+	m.corrupt(t, m.src, keys.FH)
+	m.atRestart()
+
+	err := m.start(t)
+	if !errors.Is(err, engine.ErrCorruptClone) || !strings.Contains(err.Error(), m.src.String()) {
+		t.Fatalf("Start = %v, want ErrCorruptClone naming the source file %v", err, m.src)
 	}
 }
 
@@ -1161,7 +1176,10 @@ func TestStartHoldsAFileWhoseRecordDoesNotDecode(t *testing.T) {
 			}
 
 			eventually(t, "the retry of the held file fails while its record is corrupt", func() bool {
-				if slices.ContainsFunc(r.logs.records(), func(rec slog.Record) bool { return rec.Message == retryFailedMessage }) {
+				if slices.ContainsFunc(r.logs.records(), func(rec slog.Record) bool {
+					err, _ := replayAttr(rec, "err").(error)
+					return rec.Message == retryFailedMessage && replayAttr(rec, "file") == bad && merrs.FileRecordUndecodable(err)
+				}) {
 					return true
 				}
 				r.clock.Advance(engine.UnreadableRetry)

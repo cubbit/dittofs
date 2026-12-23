@@ -30,7 +30,7 @@ var ErrNotStarted = errNotStarted
 var (
 	ErrUnbuilt         = errUnbuilt
 	ErrSourceNotServed = errSourceNotServed
-	ErrCorruptCloneDst = errCorruptCloneDst
+	ErrCorruptClone    = errCorruptClone
 	ErrStarted         = errStarted
 	ErrJournalLost     = errJournalLost
 	ErrNotRecorded     = errNotRecorded
