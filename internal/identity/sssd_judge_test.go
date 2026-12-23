@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cubbit/dittofs/internal/identity"
+	"github.com/cubbit/dittofs/internal/identity/directory"
 	pid "github.com/cubbit/dittofs/pkg/identity"
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -91,6 +92,17 @@ func TestMintJudgedAgainstTheStoredRecord(t *testing.T) {
 			t.Errorf("group RID 1000042, minted in the batch that recorded k 11, holds gid %d, want one from the id_range", got)
 		}
 		e.reasons(t, "RID 2200042 with group RID 1000042", "past_table", "collision")
+	})
+
+	t.Run("one batch, the past key last", func(t *testing.T) {
+		e := newSSSD(t, dom515, sssdSource(nil), entity.IDRange{})
+		dn := e.entry(t, "near", 1000042, false, nil)
+		e.entry(t, "past", 2200042, true, map[string][][]byte{"member": {[]byte(dn)}})
+		e.logs.take()
+		if got := e.stored(t, e.mintRID(t, 1000042), entity.SchemeUID); !allocated(got) {
+			t.Errorf("user RID 1000042, minted in the batch whose group RID 2200042 recorded k 11, holds uid %d, want one from the id_range", got)
+		}
+		e.reasons(t, "RID 1000042 with group RID 2200042", "collision", "past_table")
 	})
 
 	t.Run("a domain SID stored before the commit", func(t *testing.T) {
@@ -192,5 +204,82 @@ func TestReplacedClientStoresNoSID(t *testing.T) {
 	}
 	if got := e.idMap(t).DomainSID; got != "" {
 		t.Errorf("IDMap.DomainSID after a replaced client's read = %q, want none", got)
+	}
+}
+
+// The groups a resolution's directory step mints under sssd are minted only
+// once the domain SID its closure was read under is stored: with the
+// installation's store write failing the resolution is refused and no group
+// is minted, and once it succeeds a group of the closure gets its formula
+// gid. Catches a step's group allocated, for good, a number the formula
+// gives, because the apply's read had not stored the SID.
+func TestDirStepStoresTheDomainSIDFirst(t *testing.T) {
+	st, inst, f := faultDirStore(t)
+	e := newSSSDOver(t, st, inst, dom789)
+	dn := e.entry(t, "u1107", 1107, false, nil)
+	u := e.mintRID(t, 1107) // under attributes
+	e.entry(t, "g1124", 1124, true, map[string][][]byte{"member": {[]byte(dn)}})
+
+	again := newSSSDWith(t, st, inst, dom789, e.d)
+	failInstallation(t, f, kvtest.OpSet)
+	again.apply(t, sssdSource(nil), entity.IDRange{})
+	again.awaitRead(t)
+	if _, err := again.resolveAs(u, fileShare()); !errors.Is(err, vfserr.ErrUnavailable) {
+		t.Errorf("a resolution minting group RID 1124 with the domain SID's store failing: %v, want ErrUnavailable", err)
+	}
+	f.SetFault(nil)
+	if p, err := again.find(t, again.sidOfRID(t, 1124), false); !errors.Is(err, vfserr.ErrUnknownPrincipal) {
+		t.Errorf("group RID 1124 after the refused resolution: %v, %v; want ErrUnknownPrincipal, nothing minted", p, err)
+	}
+	if _, err := again.resolveAs(u, fileShare()); err != nil {
+		t.Fatalf("a resolution minting group RID 1124: %v", err)
+	}
+	g, err := again.find(t, again.sidOfRID(t, 1124), false)
+	if err != nil {
+		t.Fatalf("group RID 1124 after the resolution: %v, want minted", err)
+	}
+	if got := again.stored(t, g, entity.SchemeGID); got != 1842601124 {
+		t.Errorf("group RID 1124 minted by a resolution with no stored domain SID: gid %d, want 1842601124", got)
+	}
+}
+
+// Apply refuses, keeping the last applied State, a State under sssd that
+// breaks one of id_source's rules across keys, as rows stored before the
+// rule existed can: an id_range overlapping the span, no directory record,
+// or a record of schema rfc2307. No formula ID is resolved under it.
+// Catches the rules run at the write alone.
+func TestApplyRefusesAnSSSDStateBreakingARule(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		set  func(*identity.State)
+	}{
+		{"id_range overlapping the span", func(st *identity.State) { st.Settings.IDRange = entity.IDRange{Lo: 1_000_000, Hi: 1_999_999} }},
+		{"no directory record", func(st *identity.State) { st.Directory = nil }},
+		{"schema rfc2307", func(st *identity.State) {
+			d := *st.Directory
+			d.Schema = directory.SchemaRFC2307
+			st.Directory = &d
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			st, inst := dirStore(t)
+			e := newSSSDOver(t, st, inst, dom789)
+			e.entry(t, "u1107", 1107, false, nil)
+			before := e.s.Current()
+			s := identity.DefaultSettings()
+			s.IDSource = sssdSource(nil)
+			rec := e.rec
+			next := identity.State{Settings: s, Directory: &rec}
+			c.set(&next)
+			if err := e.s.Apply(next); !errors.Is(err, identity.ErrIDSourceRule) {
+				t.Fatalf("%s: Apply = %v, want ErrIDSourceRule", c.name, err)
+			}
+			if got := e.s.Current(); got != before {
+				t.Errorf("%s: serial after the refused Apply = %d, want %d kept", c.name, got, before)
+			}
+			if got, err := e.find(t, pid.Spelling{Scheme: pid.SchemeUID, Num: 1842601107}, false); !errors.Is(err, vfserr.ErrUnknownPrincipal) {
+				t.Errorf("%s: uid 1842601107 after the refused Apply: %v, %v; want ErrUnknownPrincipal, attributes kept", c.name, got, err)
+			}
+		})
 	}
 }

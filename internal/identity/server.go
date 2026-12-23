@@ -448,7 +448,17 @@ func (st *State) validate() error {
 	if err := st.Settings.Validate(); err != nil {
 		return fmt.Errorf("identity: %w", err)
 	}
+	// The write checks ran these rules, but a stored row may predate them, so
+	// a State breaking one is refused and the last applied kept: no formula
+	// ID is resolved under it (RFC 13 §6).
 	d := st.Directory
+	schema := ""
+	if d != nil {
+		schema = d.Schema
+	}
+	if msg := sssdRule(st.Settings, d != nil, schema); msg != "" {
+		return fmt.Errorf("%w: %s", ErrIDSourceRule, msg)
+	}
 	if d == nil {
 		return nil
 	}
@@ -460,6 +470,10 @@ func (st *State) validate() error {
 	}
 	return nil
 }
+
+// ErrIDSourceRule is a State under sssd breaking one of id_source's rules
+// across keys, which Apply refuses.
+var ErrIDSourceRule = errors.New("identity: id_source")
 
 // ErrNetBIOSClash is a State whose NetBIOS name equals its directory's
 // NetBIOS domain, ASCII letters folded, which Apply refuses.
