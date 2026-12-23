@@ -214,10 +214,6 @@ func locate(r kv.Reader, share entity.ShareID, spans []entity.Span) error {
 	if err != nil {
 		return err
 	}
-	// The size of each block that names a location: live or retired, with a
-	// record. A decoded size is kept whatever its value, so a corrupt one
-	// reaches the reader's checks rather than reading as Lost.
-	sizes := map[blockIn]int64{}
 	var blocks []blockIn // the blocks the records name, in read order
 	seen := map[blockIn]bool{}
 	for j, v := range vals {
@@ -245,6 +241,10 @@ func locate(r kv.Reader, share entity.ShareID, spans []entity.Span) error {
 	if vals, err = r.GetMany(keys); err != nil {
 		return err
 	}
+	// The size of each block that names a location: live or retired, with a
+	// record. A decoded size is kept whatever its value, so a corrupt one
+	// reaches the reader's checks rather than reading as Lost.
+	sizes := map[blockIn]int64{}
 	for k, v := range vals {
 		if v == nil {
 			continue

@@ -193,12 +193,17 @@ func testCoveringLocation(t *testing.T, open contentFixOpener) {
 	}
 
 	// A block whose record carries its encodings names its chunks' location
-	// like any other.
+	// like any other. A lookup that refused the record's version fails in
+	// f.spans, before the check.
 	encoded, eName, d := f.file(mib), f.name(), chunk(4)
 	if _, err := f.tryCommitEncoded(eName, encoded, census(), carry(d), ref(0, mib, d, 1, 1)); err != nil {
 		t.Fatal(err)
 	}
-	wantE := entity.Location{Block: eName, Position: 0, Length: mib, BlockSize: blockSize}
+	eBlk, ok := f.block(eName)
+	if !ok {
+		t.Fatal("the encoded block has no record")
+	}
+	wantE := entity.Location{Block: eName, Position: 0, Length: mib, BlockSize: eBlk.Size}
 	if s := f.spans(encoded, 0, mib); len(s) != 1 || s[0].Class != entity.Carved || s[0].Loc != wantE {
 		t.Errorf("a chunk in an encoded block: %+v, want one carved span with Loc %+v", s, wantE)
 	}
@@ -260,10 +265,10 @@ func testCoveringLocationCost(t *testing.T, open contentFixOpener) {
 	// The namespaces, the extent's distinct chunks, their one block.
 	const blockRecords = 1 // every chunk is in the one block
 	if want := base.Gets + namespaceRecords + extent + blockRecords; got.Gets != want {
-		t.Errorf("gets = %d, want %d", got.Gets, want)
+		t.Errorf("Covering(%d, %d) join: gets = %d, want %d", at*unit, extent*unit, got.Gets, want)
 	}
 	if reads != baseReads+joinReads {
-		t.Errorf("reads = %d, want %d", reads, baseReads+joinReads)
+		t.Errorf("Covering(%d, %d) join: reads = %d, want %d", at*unit, extent*unit, reads, baseReads+joinReads)
 	}
 	// Each kind's scan reads at most one record past the extent.
 	const kinds = 3

@@ -360,7 +360,8 @@ func readEncodings(r *codec.Reader) []entity.Encoding {
 // decodeBlockHead decodes a block record up to its Size, which comes before
 // its carried list and its encodings, and returns the reader positioned after
 // it with the record's version: a reader that needs only the state and size
-// pays nothing for the block's chunks.
+// pays nothing for the block's chunks. It checks nothing past Size; a record
+// malformed there is refused by decodeBlock.
 func decodeBlockHead(name entity.BlockName, v []byte) (entity.Block, *codec.Reader, byte, error) {
 	r, ver, err := codec.NewReader(v, v1, blockV2)
 	if err != nil {
