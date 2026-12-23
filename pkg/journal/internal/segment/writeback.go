@@ -15,8 +15,14 @@ import (
 // sync beside a steady background load pays for its own record and little of
 // the load's. It is a count of bytes with no age beside it: a stream that
 // writes less than one step leaves its next sync less than one step to write.
-// Lower it if a measurement shows a smaller step clearly better at a low rate,
-// and raise it if the hints are shown to cost throughput.
+// It has a measured cost where many writers share one stream and none syncs: 16
+// writers lost 6 to 22% of their throughput at 4 and 64 KiB blocks, and their
+// p99 write rose about 3 to 4 times at 64 and 256 KiB. One writer streaming 30
+// GiB lost none. The step stays because the writers of different files spread
+// over 16 streams by default, where that cost is not measured. Lower it if a
+// measurement shows a smaller step clearly better at a low rate, and raise it if
+// the hints are shown to cost throughput at the default streams, or if a
+// deployment runs many writers on one stream, as many writers of one file do.
 const WritebackStep = int64(256 << 10)
 
 // Writeback starts the writeback of each stream's active segment while the
