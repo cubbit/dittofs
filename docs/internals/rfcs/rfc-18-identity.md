@@ -2532,8 +2532,9 @@ type Claims struct {
 func (id Identity) Key() ProofKey
 
 // Resolver is admission's step 4 (RFC 17 §4.9); *vfs.Filesystem is its only caller.
-// p is the share's policy, built from one ShareIndex.Share read, the share
-// with its GrantVersion and its export policy (RFC 16 §3's SharePolicy);
+// p is the share's policy, built from one ShareIndex.ShareAt or
+// ShareIndex.Share read, the share with its GrantVersion and its export
+// policy (RFC 16 §3's SharePolicy);
 // narrowed is why admission held the call to read-only before resolution:
 // ReadOnlyNotNarrowed, ReadOnlyShare or ReadOnlyClient, never ReadOnlyGrant,
 // which step 4 sets itself.
