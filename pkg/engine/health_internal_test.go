@@ -59,13 +59,13 @@ func TestUnreadRangeDetailNamesALengthOnlyWhenKnown(t *testing.T) {
 		len  int64
 		want string
 	}{
-		{0, "segment 3 at 48; "},
-		{16, "segment 3 at 48 for 16 bytes; "},
+		{0, "1 unread range: segment 3 at 48; "},
+		{16, "1 unread range: segment 3 at 48 for 16 bytes; "},
 	} {
 		segs := []journal.SegmentInfo{{ID: seg, UnreadRanges: []journal.SegmentRange{{Off: off, Len: tc.len}}}}
-		got := unreadRangeConditions(segs, "dev", journal.JournalID{})
-		if len(got) != 1 || !strings.HasPrefix(got[0].c.Detail, tc.want) {
-			t.Errorf("unreadRangeConditions for a range of length %d = %+v, want one condition whose detail starts %q", tc.len, got, tc.want)
+		got, ok := unreadRangesCondition(segs, "dev", journal.JournalID{})
+		if !ok || !strings.HasPrefix(got.Detail, tc.want) {
+			t.Errorf("unreadRangesCondition for a range of length %d = %+v (raised %t), want one whose detail starts %q", tc.len, got, ok, tc.want)
 		}
 	}
 }
@@ -77,8 +77,8 @@ func TestUnreadRangeDetailNamesALengthOnlyWhenKnown(t *testing.T) {
 func TestUnreadRangeDetailNamesItsFileWhenKnown(t *testing.T) {
 	const (
 		seg      = 3
-		knownOff = 48
-		blankOff = 96
+		blankOff = 48
+		knownOff = 96
 		shortOff = 144 // past the end of UnreadFiles
 	)
 	id := entity.FileID{1, 2, 3}
@@ -87,18 +87,16 @@ func TestUnreadRangeDetailNamesItsFileWhenKnown(t *testing.T) {
 		UnreadRanges: []journal.SegmentRange{{Off: blankOff}, {Off: knownOff}, {Off: shortOff}},
 		UnreadFiles:  []journal.FileID{{}, journal.NewFileID(id)},
 	}}
-	got := unreadRangeConditions(segs, "dev", journal.JournalID{})
-	want := []string{
-		"segment 3 at 48; file " + id.String() + "; reads",
-		"segment 3 at 96; reads",
-		"segment 3 at 144; reads",
+	got, ok := unreadRangesCondition(segs, "dev", journal.JournalID{})
+	want := "3 unread ranges: segment 3 at 48; segment 3 at 96, file " + id.String() + "; segment 3 at 144; reads"
+	if !ok || !strings.HasPrefix(got.Detail, want) {
+		t.Errorf("unreadRangesCondition = %+v (raised %t), want one whose detail starts %q", got, ok, want)
 	}
-	if len(got) != len(want) {
-		t.Fatalf("unreadRangeConditions = %+v, want %d conditions", got, len(want))
-	}
-	for i, w := range want {
-		if !strings.HasPrefix(got[i].c.Detail, w) {
-			t.Errorf("condition %d detail = %q, want it to start %q", i, got[i].c.Detail, w)
-		}
+}
+
+// A journal that reports no unread range raises no condition.
+func TestNoUnreadRangeRaisesNothing(t *testing.T) {
+	if got, ok := unreadRangesCondition([]journal.SegmentInfo{{ID: 3}}, "dev", journal.JournalID{}); ok {
+		t.Errorf("unreadRangesCondition with no unread range = %+v, want none raised", got)
 	}
 }

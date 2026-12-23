@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -108,9 +109,58 @@ func TestUnreadableRangeConditionNamesTheRanges(t *testing.T) {
 		t.Fatal("journal_range_unreadable was not raised")
 	}
 
-	want := "segment 4 at 4096 for 16 bytes; the device's shares are not attached; the open is retried every 1m0s"
+	want := "1 unread range: segment 4 at 4096 for 16 bytes; the device's shares are not attached; the open is retried every 1m0s"
 	if c.Detail != want {
 		t.Errorf("the condition's detail = %q, want %q", c.Detail, want)
+	}
+}
+
+// The open's unreadable-range condition is one for the journal however many
+// ranges the refusal names: its detail gives the count and lists the first 16,
+// and it carries its first raise time, the clock's time at the Stats that
+// first reports it, kept by the next Stats.
+func TestUnreadableRangeConditionIsCappedAndStamped(t *testing.T) {
+	const ranges = 17
+	refusal := &journal.UnreadableRangesError{}
+	for i := range ranges {
+		refusal.Ranges = append(refusal.Ranges, journal.SegmentRange{Segment: 4, Off: int64(i) * 4096, Len: 16})
+	}
+	s := newStarter(t)
+	s.openErr = refusal
+	s.closeAtEnd(t)
+
+	if err := s.start(t); err != nil {
+		t.Fatalf("Start = %v, want nil", err)
+	}
+
+	raisedAt := s.clock.Now()
+	st := s.e.Stats()
+	var got []engine.Condition
+	for _, c := range st.Journals[startDevice].Conditions {
+		if c.Name == "journal_range_unreadable" {
+			got = append(got, c)
+		}
+	}
+	if len(got) != 1 {
+		t.Fatalf("%d journal_range_unreadable conditions for %d unread ranges, want 1", len(got), ranges)
+	}
+	c := got[0]
+	if want := "17 unread ranges: segment 4 at 0 for 16 bytes; "; !strings.HasPrefix(c.Detail, want) {
+		t.Errorf("the condition's detail = %q, want it to start %q", c.Detail, want)
+	}
+	if want := "; segment 4 at 61440 for 16 bytes; 1 more not listed; the device's shares"; !strings.Contains(c.Detail, want) {
+		t.Errorf("the condition's detail = %q, want it to list the 16th range and give the 1 not listed with %q", c.Detail, want)
+	}
+	if strings.Contains(c.Detail, "at 65536") {
+		t.Errorf("the condition's detail = %q, want the 17th range left out", c.Detail)
+	}
+	if !c.Since.Equal(raisedAt) {
+		t.Errorf("the condition's Since = %v, want its first raise %v", c.Since, raisedAt)
+	}
+
+	s.clock.Advance(time.Minute / 2)
+	if c, _ := conditionOf(s.e.Stats(), "journal_range_unreadable"); !c.Since.Equal(raisedAt) {
+		t.Errorf("the condition's Since at the next Stats = %v, want its first raise %v", c.Since, raisedAt)
 	}
 }
 
