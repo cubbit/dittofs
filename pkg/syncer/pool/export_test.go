@@ -134,9 +134,6 @@ func SetCloseHook(s syncer.Syncer, hook func()) { s.(*pool).closeHook = hook }
 // WorkerCap is the per-store and per-flow cap of a half of pool workers.
 func WorkerCap(pool int) int { return workerCap(pool) }
 
-// QueueMultiple is a flow's queue length per class, in multiples of the pool.
-const QueueMultiple = queueMultiple
-
 // QueuedSizes is the Entry.Size of each call queued in half i, smallest
 // first: what the scheduler was handed to charge.
 func QueuedSizes(s syncer.Syncer, i int) []int64 {
