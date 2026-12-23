@@ -137,7 +137,7 @@ sequenceDiagram
 
 *One device sync answers every commit that finished before it. At 64 writers the benchmark reached about 57 commits per device sync.*
 
-Two details matter. Readers also wait for durability (`durable(readTs)`), so nobody can read a commit that a crash could still lose. And the syncer covers rotated files too, because Badger's own `db.Sync` only syncs the active memtable and value log.
+Two details matter. A `View` waits for no sync: it reads the newest snapshot a sync has covered, which all readers share, so it sees every acknowledged commit and none that a crash could still lose. Only after a failed sync, when there is no such snapshot, does it open its own and wait for a sync to cover it (`durable(readTs)`). And the syncer covers rotated files too, because Badger's own `db.Sync` only syncs the active memtable and value log.
 
 ## 4. One keyspace
 
