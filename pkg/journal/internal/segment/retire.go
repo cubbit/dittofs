@@ -114,6 +114,12 @@ type RetirerConfig struct {
 	// retirement another path runs learns it ended without one. Nil means no
 	// call; the same concurrency rule as Durable's holds.
 	Undurable func(Retirement)
+	// Failed is called once per retirement attempt that took its claim and
+	// then answered an error without completing, after its claim is released,
+	// so a hand-over that marked its identity classes in flight learns the
+	// flight ended without a retirement. Nil means no call; the same
+	// concurrency rule as Durable's holds.
+	Failed func(core.SegmentID)
 	// Log is the executor's logger; nil keeps it silent.
 	Log *slog.Logger
 }
@@ -247,7 +253,7 @@ func (r *Retirer) RetireIfPresent(id core.SegmentID, reason Reason) (Retirement,
 	return r.retire(id, reason, r.cfg.Set.ClaimRetirementIfPresent)
 }
 
-func (r *Retirer) retire(id core.SegmentID, reason Reason, claim func(core.SegmentID) (State, bool, error)) (Retirement, error) {
+func (r *Retirer) retire(id core.SegmentID, reason Reason, claim func(core.SegmentID) (State, bool, error)) (ret Retirement, err error) {
 	// decision: retirement unlinks and recycles nothing while read-only,
 	// because a read-only journal writes nothing it need not. RFC 1 §5.4's
 	// own rule is "takes no spare"; not unlinking goes beyond it, a choice
@@ -268,6 +274,13 @@ func (r *Retirer) retire(id core.SegmentID, reason Reason, claim func(core.Segme
 	st, full, err := claim(id)
 	if err != nil {
 		return Retirement{}, err
+	}
+	if r.cfg.Failed != nil {
+		defer func() {
+			if err != nil {
+				r.cfg.Failed(id)
+			}
+		}()
 	}
 	// The reason must name the state the ledger answered. The claim is
 	// released rather than kept: the segment was not retired, so R57 does
@@ -306,7 +319,6 @@ func (r *Retirer) retire(id core.SegmentID, reason Reason, claim func(core.Segme
 		class, recycle = r.cfg.Pool.wantRecycle()
 	}
 
-	var ret Retirement
 	if recycle {
 		ret, err = r.recycle(id, class)
 	} else {

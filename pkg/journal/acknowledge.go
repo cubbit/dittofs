@@ -31,12 +31,13 @@ import (
 // the piece taken, and no call lists it through that record, though a retry
 // lists a repack copy of it the record did not name; a record refused
 // outright hands the piece back, and the retry drops and lists it. A piece an earlier
-// call on this journal took — a corrupt read, or a failed try of this
+// call on this journal took and reported — a corrupt read, or a failed try of this
 // acknowledgement — is not listed again, but a repack copy of it the earlier
-// call did not take is, and a retry through AcknowledgeUnreadable, whose
-// failed try closed its journal, may list again what that try listed: two
-// answers can list one extent, and the caller merges them by file (RFC 23
-// section 3.3).
+// call did not take is, a cancelled call's placement record and the retry
+// that settles it can both list the same extent, and a retry through
+// AcknowledgeUnreadable, whose failed try closed its journal, may list again
+// what that try listed: two answers can list one extent, and the caller
+// merges them by file (RFC 23 section 3.3).
 //
 // Before any share attaches — the call a resume runs before the shares
 // attach — the loss records draw on the open reserve and are deferred past

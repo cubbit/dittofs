@@ -1,0 +1,82 @@
+package durability_test
+
+import (
+	"context"
+	"testing"
+
+	"github.com/cubbit/dittofs/pkg/journal/internal/core"
+	"github.com/cubbit/dittofs/pkg/journal/internal/format"
+)
+
+// TestWithholdDefersTheReportToTheSettledLose pins the placement record: it
+// appends and syncs the losing record and claims the piece with no event and
+// no raise, and the settling Lose reports the loss once with that bit.
+func TestWithholdDefersTheReportToTheSettledLose(t *testing.T) {
+	e := newEnv(t)
+	l := loss(10)
+	l.Reason = core.LossAcknowledged
+	l.Synced = true
+
+	placed, err := e.d.Withhold(context.Background(), l)
+	if err != nil || !placed {
+		t.Fatalf("Withhold = %v, %v, want the record placed", placed, err)
+	}
+	if st := e.d.Stats(); len(st.Losses) != 0 || st.LossGeneration != 0 {
+		t.Fatalf("after Withhold: losses = %+v, generation = %d, want no event and no raise", st.Losses, st.LossGeneration)
+	}
+	if lh, _ := e.lossRecords(); len(lh) != 1 {
+		t.Fatalf("%d loss records after Withhold, want 1", len(lh))
+	}
+
+	ev, err := e.d.Lose(context.Background(), l)
+	if err != nil {
+		t.Fatalf("Lose settling the placement: %v", err)
+	}
+	if ev.SeqNum == 0 || ev.Offloaded || ev.Reason != core.LossAcknowledged {
+		t.Errorf("settling Lose event = %+v, want an acknowledged, not-offloaded event", ev)
+	}
+	if st := e.d.Stats(); len(st.Losses) != 1 || st.LossGeneration != 1 {
+		t.Errorf("after the settling Lose: losses = %+v, generation = %d, want one event and a raise of one", st.Losses, st.LossGeneration)
+	}
+	if lh, _ := e.lossRecords(); len(lh) != 1 {
+		t.Errorf("%d loss records after the settling Lose, want 1: the placement's record is the loss", len(lh))
+	}
+	if ev, err := e.d.Lose(context.Background(), l); err != nil || ev != (core.LossEvent{}) {
+		t.Errorf("a second Lose of the same piece = %+v, %v, want the zero event and nil", ev, err)
+	}
+}
+
+// TestWithholdCorrectsAChangedBitOnTheSettle pins the settlement whose bit
+// differs from the placement record's: it appends a corrected record and
+// raises the generation by the bit read then.
+func TestWithholdCorrectsAChangedBitOnTheSettle(t *testing.T) {
+	e := newEnv(t)
+	l := loss(10)
+	l.Reason = core.LossAcknowledged
+	l.Synced = true
+	l.Offloaded = true
+
+	if placed, err := e.d.Withhold(context.Background(), l); err != nil || !placed {
+		t.Fatalf("Withhold = %v, %v, want the record placed", placed, err)
+	}
+	settled := l
+	settled.Offloaded = false
+	ev, err := e.d.Lose(context.Background(), settled)
+	if err != nil {
+		t.Fatalf("Lose settling the placement: %v", err)
+	}
+	if ev.SeqNum == 0 || ev.Offloaded || ev.Reason != core.LossAcknowledged {
+		t.Errorf("settling Lose event = %+v, want an acknowledged event with Offloaded false", ev)
+	}
+	if st := e.d.Stats(); st.LossGeneration != 1 {
+		t.Errorf("generation = %d, want 1: the settled bit is clear", st.LossGeneration)
+	}
+	_, bodies := e.lossRecords()
+	if len(bodies) != 2 {
+		t.Fatalf("%d loss records, want the placement's and the corrected one", len(bodies))
+	}
+	last := bodies[len(bodies)-1]
+	if last.Dropped != l.Seq || last.Offloaded || last.Reason != format.LossAcknowledged {
+		t.Errorf("corrected record = %+v, want Dropped %d, Offloaded false, acknowledged", last, l.Seq)
+	}
+}

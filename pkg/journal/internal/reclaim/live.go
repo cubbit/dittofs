@@ -7,6 +7,7 @@ package reclaim
 
 import (
 	"maps"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -236,8 +237,10 @@ type Tracker struct {
 	// time — because the class hold rule makes a two-placement class hold
 	// neither placement, so a class's two segments can read not held at
 	// once and nothing else keeps their retires from overlapping windows.
-	// The mark is cleared by the named segment's own SegmentRetired sweep
-	// (which also re-holds each swept class's survivor) and, as a janitor
+	// The mark is cleared by the named segment's own SegmentUnlinked and
+	// SegmentRetired sweeps (which re-hold each swept class's survivor), by a
+	// retirement that took its claim and failed (the retirer's failed hook),
+	// by a hand-over aborted after the gate consult, and, as a janitor
 	// behind hand-overs a vanished segment leaked, by
 	// pruneClassesInFlight, which asks for both the segment's leaving the
 	// set and the registry's holding no placement of the class in it.
@@ -1228,9 +1231,13 @@ type spentRec struct {
 // membership set, when a hand-over's walk shows in a profile. Its sibling
 // registeredIn marks the same pattern.
 func (t *Tracker) markClassesInFlight(seg core.SegmentID) (refused bool) {
-	t.rm.Lock()
-	defer t.rm.Unlock()
-	var classes []recId
+	return t.MarkClassesInFlight(seg) != nil
+}
+
+// classesOfLocked returns the distinct identity classes registered live in
+// seg and the segments their flights name, other than seg itself. The caller
+// holds rm.
+func (t *Tracker) classesOfLocked(seg core.SegmentID) (classes []recId, busy []core.SegmentID) {
 	seen := make(map[recId]struct{})
 	for _, rs := range t.recs {
 		for rec := range rs {
@@ -1242,11 +1249,25 @@ func (t *Tracker) markClassesInFlight(seg core.SegmentID) (refused bool) {
 				continue
 			}
 			seen[id] = struct{}{}
-			if other, busy := t.inflight[id]; busy && other != seg {
-				return true
-			}
 			classes = append(classes, id)
+			if other, inFlight := t.inflight[id]; inFlight && other != seg && !slices.Contains(busy, other) {
+				busy = append(busy, other)
+			}
 		}
+	}
+	return classes, busy
+}
+
+// MarkClassesInFlight takes the in-flight marks of every identity class with
+// a registration live in seg and answers the segments whose flights refuse
+// it: nil when the marks were taken, else the busy segments, with no mark
+// taken. A mark naming seg itself is not busy.
+func (t *Tracker) MarkClassesInFlight(seg core.SegmentID) []core.SegmentID {
+	t.rm.Lock()
+	defer t.rm.Unlock()
+	classes, busy := t.classesOfLocked(seg)
+	if len(busy) > 0 {
+		return busy
 	}
 	if len(classes) > 0 && t.inflight == nil {
 		t.inflight = make(map[recId]core.SegmentID)
@@ -1254,8 +1275,20 @@ func (t *Tracker) markClassesInFlight(seg core.SegmentID) (refused bool) {
 	for _, id := range classes {
 		t.inflight[id] = seg
 	}
-	return false
+	return nil
 }
+
+// ClassesInFlight reports the segments whose in-flight retirements hold an
+// identity class registered in seg, nil when none; it takes no mark.
+func (t *Tracker) ClassesInFlight(seg core.SegmentID) []core.SegmentID {
+	t.rm.Lock()
+	defer t.rm.Unlock()
+	_, busy := t.classesOfLocked(seg)
+	return busy
+}
+
+// UnmarkClassesInFlight takes back the marks a hand-over took for seg.
+func (t *Tracker) UnmarkClassesInFlight(seg core.SegmentID) { t.unmarkClassesInFlight(seg) }
 
 // unmarkClassesInFlight takes back the marks a gate consult just took for
 // seg: the caller's hand-over came apart after the consult — a held
@@ -1317,6 +1350,14 @@ func (t *Tracker) pruneClassesInFlight() {
 func (t *Tracker) SegmentUnlinked(seg core.SegmentID) {
 	t.rm.Lock()
 	defer t.rm.Unlock()
+	// The hand-over's flight ends at the unlink: the class's survivors are
+	// re-held below, so its marks go with the landing whether or not the
+	// directory sync proved the removal.
+	for id, retiring := range t.inflight {
+		if retiring == seg {
+			delete(t.inflight, id)
+		}
+	}
 	for id, class := range t.identities {
 		if _, gone := class[seg]; !gone {
 			continue

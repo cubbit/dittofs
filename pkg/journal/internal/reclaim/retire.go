@@ -584,20 +584,24 @@ func (w *Worker) handle(id core.SegmentID, locs []segment.Location, first time.T
 	// destroying from the disk a record the drop test still needed — and
 	// a rebuild could then resurrect the content its covered, older
 	// records describe while their segments survive. The gate's marks
-	// answer to the retiring segment's own SegmentRetired sweep — the one
-	// place each swept class's survivor is re-held — and to the janitor
-	// behind hand-overs a leaked mark trails, so a refused mate comes back
-	// to an answer from its own hold: held again, it is dropped here,
-	// never handed over. The residual ceiling: while an abandoned mark of
-	// a handed-over-then-kept segment stands, its class-mates' hand-overs
+	// answer to the retiring segment's own SegmentUnlinked and
+	// SegmentRetired sweeps — the places each swept class's survivor is
+	// re-held — to a retirement that failed after taking its claim, and to
+	// the janitor behind hand-overs a leaked mark trails, so a refused mate
+	// comes back to an answer from its own hold: held again, it is dropped
+	// here, never handed over. The residual ceiling: while an abandoned mark
+	// of a handed-over-then-kept segment stands, its class-mates' hand-overs
 	// stay refused until that segment retires or leaves the set —
 	// reclaimable storage retained, never a record lost. Overturned by a
 	// retirement path that empties a segment's last placement without the
 	// SegmentRetired sweep, which would hand a mate over into a class the
 	// mark no longer protects, or by a hand-over that skips this gate. The
-	// pass's own hand-over of its claimed source consults the gate as this
-	// section does; the open's emptying of a recovery-ended segment
-	// (recovery/empty's retirement) is the one path left ungated: it runs
+	// acknowledgement's retirement consults the gate as this section does,
+	// waiting out a busy class-mate's flight before it unlinks
+	// (datapath.retireAcked). The pass's own hand-over of its claimed source
+	// consults the gate as this section does; the open's emptying of a
+	// recovery-ended segment (recovery/empty's retirement) is the one path
+	// left ungated: it runs
 	// alone, no pass beside it, and answers for the holds its classes'
 	// survivors carry through the retirer's retired hook, as the unlink's
 	// re-hold rule does.
@@ -699,10 +703,11 @@ func (w *Worker) requeue(id core.SegmentID) {
 // The ceiling is a write whose window fails after the call's last wait: the
 // older bytes it holds again are repacked and waited for anew when the call
 // sees the segment held, but a retried overwrite of them appended after that
-// last wait is not waited on, and a crash there can lose both versions.
-// Waking it on any other refusal would let it unlink past a check it does not
-// make. Overturned by an acknowledgement that
-// makes the worker's every check, which could then be woken on all of them.
+// last wait is not waited on, and a crash there can lose both versions. The
+// class gate it takes itself before unlinking; waking it on any other refusal
+// would let it unlink past a check it does not make. Overturned by an
+// acknowledgement that makes the worker's every check, which could then be
+// woken on all of them.
 func (w *Worker) requeueWaking(id core.SegmentID) {
 	w.segs.ReleaseAbandoned(id)
 	w.enqueue(id)

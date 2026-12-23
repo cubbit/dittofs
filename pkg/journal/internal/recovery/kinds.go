@@ -363,6 +363,73 @@ type lossPiece struct {
 	ext core.Extent
 }
 
+// openLossEvent is the event the open publishes for one loss record found on
+// disk, with every field read from the record.
+func openLossEvent(d decoded) core.LossEvent {
+	return core.LossEvent{
+		Share:     d.h.Tag,
+		File:      d.h.File,
+		Extent:    d.h.Extent,
+		Version:   d.h.Version,
+		Reason:    fromFormat(d.l.Reason),
+		Offloaded: d.l.Offloaded,
+		Synced:    d.l.Synced,
+		AtOpen:    true,
+	}
+}
+
+// reconcileAckedLosses collects the events of the synced acknowledged loss
+// records in header sequence order: a later record supersedes earlier ones
+// over its extent, splitting what remains of them, so a settlement's
+// corrected or split report wins over the placement record written before
+// the cut waited.
+func reconcileAckedLosses(acked []decoded) []OpenLoss {
+	slices.SortStableFunc(acked, func(a, b decoded) int { return cmp.Compare(a.h.Seq, b.h.Seq) })
+	type lossKey struct {
+		file    core.FileID
+		version core.Version
+	}
+	var order []lossKey
+	groups := map[lossKey][]OpenLoss{}
+	for _, d := range acked {
+		key := lossKey{d.h.File, d.h.Version}
+		cur, ok := groups[key]
+		if !ok {
+			order = append(order, key)
+		}
+		var kept []OpenLoss
+		for _, lo := range cur {
+			for _, rest := range subtractExtent(lo.Ev.Extent, d.h.Extent) {
+				e := lo
+				e.Ev.Extent = rest
+				kept = append(kept, e)
+			}
+		}
+		kept = append(kept, OpenLoss{Ev: openLossEvent(d), Dropped: d.l.Dropped})
+		groups[key] = kept
+	}
+	var out []OpenLoss
+	for _, key := range order {
+		out = append(out, groups[key]...)
+	}
+	return out
+}
+
+// subtractExtent returns the sub-extents of e outside cut, in offset order.
+func subtractExtent(e, cut core.Extent) []core.Extent {
+	if e.Off+e.Len <= cut.Off || cut.Off+cut.Len <= e.Off || cut.Len == 0 {
+		return []core.Extent{e}
+	}
+	var out []core.Extent
+	if cut.Off > e.Off {
+		out = append(out, core.Extent{Off: e.Off, Len: cut.Off - e.Off})
+	}
+	if cut.Off+cut.Len < e.Off+e.Len {
+		out = append(out, core.Extent{Off: cut.Off + cut.Len, Len: e.Off + e.Len - (cut.Off + cut.Len)})
+	}
+	return out
+}
+
 // decodeAsides decides the aside records the rebuild set aside against the
 // kinds' own rules, over the scans the rebuild answered in. The pass reads
 // nobody's bytes: the header walk read and verified each loss, hold, unhold
@@ -496,6 +563,7 @@ func decodeAsides(rd *reader, identity core.JournalID, failed []durability.Faile
 		}
 	}
 
+	var acked []decoded
 	for i := range dl {
 		if !effLoss[i] {
 			continue
@@ -518,22 +586,24 @@ func decodeAsides(rd *reader, identity core.JournalID, failed []durability.Faile
 			Superseded: d.l.Reason == format.LossSuperseded,
 			Loc:        segment.Location{Segment: d.h.Segment, Off: d.h.Offset, Len: d.h.Size()},
 		})
+		if d.l.Synced && d.l.Reason == format.LossAcknowledged {
+			acked = append(acked, d)
+			continue
+		}
 		piece := lossPiece{seq: d.l.Dropped, ext: d.h.Extent}
 		if ks.pieces[piece] {
 			continue // the piece is delivered: a carried-forward copy reports once
 		}
 		ks.pieces[piece] = true
-		ev := core.LossEvent{
-			Share:     d.h.Tag,
-			File:      d.h.File,
-			Extent:    d.h.Extent,
-			Version:   d.h.Version,
-			Reason:    fromFormat(d.l.Reason),
-			Offloaded: d.l.Offloaded,
-			Synced:    d.l.Synced,
-			AtOpen:    true,
+		ks.Losses = append(ks.Losses, OpenLoss{Ev: openLossEvent(d), Dropped: d.l.Dropped})
+	}
+	for _, lo := range reconcileAckedLosses(acked) {
+		piece := lossPiece{seq: lo.Dropped, ext: lo.Ev.Extent}
+		if ks.pieces[piece] {
+			continue
 		}
-		ks.Losses = append(ks.Losses, OpenLoss{Ev: ev, Dropped: d.l.Dropped})
+		ks.pieces[piece] = true
+		ks.Losses = append(ks.Losses, lo)
 	}
 
 	// The forget map above is the tag maxima over the effective forgets

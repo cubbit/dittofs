@@ -1095,6 +1095,10 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		Undurable: func(ret segment.Retirement) {
 			c.ackWaits.done(ret.ID, retiredNotDurable)
 		},
+		Failed: func(id core.SegmentID) {
+			tr.UnmarkClassesInFlight(id)
+			c.ackWaits.done(id, retiredReleased)
+		},
 		Log: deps.Log,
 	})
 

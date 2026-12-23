@@ -1817,8 +1817,16 @@ the two do the same:
    answer returned with an error lists what dropped before the error. A loss
    record placed but answered with an error keeps its piece taken and no call
    lists its extent; a record refused outright hands the piece back, and the
-   retry lists it. Two answers can list one extent: a repack copy of a piece
-   an earlier call took, and a retry through `AcknowledgeUnreadable`, whose
+   retry lists it. A cut that waits out a repack copy first appends and syncs
+   a loss record naming the source placement without reporting the loss; when
+   the cut settles it reports the loss with the offloaded bit the bytes carry
+   then, in the event, the generation and the drop list, and a bit that
+   changed appends a corrected loss record. At open a synced acknowledged loss
+   record supersedes an earlier one for the same file and version over the
+   overlapping bytes, so a corrected or split settlement report is the one
+   reported. Two answers can list one extent: a repack copy of a piece
+   an earlier call took, a cancelled call's placement record and the retry
+   that settles it, and a retry through `AcknowledgeUnreadable`, whose
    failed try closed its journal. The engine persists each answer before it
    retries and merges them by file, touching and overlapping ranges joined, with the
    extents step 2 drops, which it drops itself. In `AcknowledgeUnreadable`, and in an `Acknowledge` a resume runs
@@ -1930,7 +1938,11 @@ the two do the same:
    only once every such copy is synced, so a crash before then finds the unread
    record and drops the extent again. The rule waits on a copy, never on a
    retirement, so two acknowledged records that drop into each other's segments
-   are both copied and both unlinked. A segment that cannot be copied, because
+   are both copied and both unlinked. The retirement takes the identity-class
+   gate the retirement worker and the reclaim pass take — one retirement per
+   class at a time — waiting out a class-mate's retirement before it unlinks
+   and repacking the segment again when that class-mate's sweep re-held it. A
+   segment that cannot be copied, because
    it holds an unread record outside the acknowledgement,
    keeps the unread record's segment, and the operation running, until that
    record reads, is acknowledged or dies.

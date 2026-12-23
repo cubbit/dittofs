@@ -131,14 +131,29 @@ func (d *Durability) SetLossAdmission(admit func(atOpen bool) (settle func(place
 // be raised again. The event
 // is published last, so a reader that sees it is already owed the record.
 // A piece (Seq and Extent) already taken by an earlier Lose or Place does
-// nothing and returns the zero event with a nil error. That says only that
+// nothing and returns the zero event with a nil error, save a placement
+// claim's piece: a Withhold record's loss is reported here with the bit read
+// now, and appends a corrected record when the bit differs from the placed
+// one. That says only that
 // the piece was taken by an earlier call: it says nothing about that call's
 // record being on disk, which may still be in flight, and only the call that
 // took the piece reports whether its record was appended and synced. Every
 // other piece, of a Seq already reported or not, goes through all of it, so
 // no event precedes its own record.
 func (d *Durability) Lose(ctx context.Context, l Loss) (core.LossEvent, error) {
-	return d.loseMoved(ctx, l, nil)
+	ev, _, err := d.loseMoved(ctx, l, nil, false)
+	return ev, err
+}
+
+// Withhold appends and syncs the loss record naming a placement whose drop
+// waits out a repack flight, taking the piece so its loss is reported once,
+// and leaves the index's loss marker, with no event published and no
+// generation raised: the cut reports the loss with Lose when it settles, with
+// the offloaded bit read then, and a settle whose bit differs appends a
+// corrected record there. It answers whether this call placed the record.
+func (d *Durability) Withhold(ctx context.Context, l Loss) (bool, error) {
+	_, placed, err := d.loseMoved(ctx, l, nil, true)
+	return placed, err
 }
 
 // loseMoved is Lose with moved: the segments whose held bytes the caller's
@@ -148,15 +163,15 @@ func (d *Durability) Lose(ctx context.Context, l Loss) (core.LossEvent, error) {
 // record, the move is reported through Config.Emptied gated on its place; a
 // caller whose move lowered no segment of its own, or whose marker does the
 // accounting (a synced loss), passes nil.
-func (d *Durability) loseMoved(ctx context.Context, l Loss, moved []core.SegmentID) (core.LossEvent, error) {
+func (d *Durability) loseMoved(ctx context.Context, l Loss, moved []core.SegmentID, withhold bool) (core.LossEvent, bool, error) {
 	if err := ctx.Err(); err != nil {
-		return core.LossEvent{}, err
+		return core.LossEvent{}, false, err
 	}
 
 	// A Lose before Start has no stream to append through. It is refused
 	// before the piece is taken, so the loss can be raised again once started.
 	if d.streams.Load() == nil {
-		return core.LossEvent{}, fmt.Errorf("durability: the layer is not started: %w", core.ErrClosed)
+		return core.LossEvent{}, false, fmt.Errorf("durability: the layer is not started: %w", core.ErrClosed)
 	}
 
 	// A reason that names none is a caller bug refused here, before the seq
@@ -168,7 +183,21 @@ func (d *Durability) loseMoved(ctx context.Context, l Loss, moved []core.Segment
 	// caller bug refused here too, before the piece is taken, so the loss
 	// can be raised again with one, like the not-started refusal.
 	if l.Deferred && l.Seg == 0 {
-		return core.LossEvent{}, errors.New("durability: a deferred loss names no segment holding its dropped record")
+		return core.LossEvent{}, false, errors.New("durability: a deferred loss names no segment holding its dropped record")
+	}
+	if withhold && l.Deferred {
+		return core.LossEvent{}, false, errors.New("durability: a withheld placement loss cannot be deferred")
+	}
+
+	// A settlement whose piece a placement record already named reports that
+	// claim with the bit read now, or corrects a reported one whose bit
+	// changed, instead of appending a duplicate record.
+	k := piece{l.Seq, l.Extent}
+	if !withhold {
+		if c, ok := d.dir.placementToReport(k, d, l.Offloaded); ok {
+			ev, err := d.reportClaimed(ctx, l, c)
+			return ev, false, err
+		}
 	}
 
 	// The piece is taken in the directory's state, shared with every other
@@ -181,7 +210,6 @@ func (d *Durability) loseMoved(ctx context.Context, l Loss, moved []core.Segment
 	//
 	// A reported loss takes back a piece a placed but unsynced record holds:
 	// the take stopped its second event, not the record it is still owed.
-	k := piece{l.Seq, l.Extent}
 	// retaken says the piece stays held whatever this call's append does:
 	// the unsynced record whose debt this append pays held it, and a
 	// failure of the append hands that debt back, never releasing the
@@ -196,16 +224,16 @@ func (d *Durability) loseMoved(ctx context.Context, l Loss, moved []core.Segment
 			if l.Synced && !l.Marked && l.Reason != core.LossSuperseded && d.markLoss != nil {
 				delta, _, merr := d.markLoss(l.File, l.Extent, l.Version)
 				if merr != nil {
-					return core.LossEvent{}, merr
+					return core.LossEvent{}, false, merr
 				}
 				if d.account != nil {
 					d.account(delta)
 				}
 			}
-			return core.LossEvent{}, nil
+			return core.LossEvent{}, false, nil
 		}
 		if !l.Reported || !d.dir.retakeUnsynced(k) {
-			return core.LossEvent{}, nil
+			return core.LossEvent{}, false, nil
 		}
 		retaken = true
 	} else {
@@ -290,63 +318,14 @@ func (d *Durability) loseMoved(ctx context.Context, l Loss, moved []core.Segment
 		}
 	}
 
-	// decision: the generation is raised by the reason and the offloaded bit
-	// alone, never by what the caller asks, bar a raise it already made and
-	// says so with Raised: a corrupt or acknowledged extent
-	// whose bytes are not offloaded is data a client may have been told was
-	// stored and is now gone, and anything else can be fetched again. A
-	// failed window raises it once, for the window, through RaiseWindow.
-	//
-	// For a loss made here the raise, the counters and the event are one
-	// critical section, so a Stats call never sees the raised generation
-	// without the event that raised it. The raise stays before the publish: a
-	// reader that sees the event sees its raise. A corrupt drop is the
-	// exception: Corrupt raised and counted before this call (see the decision
-	// in dropCorrupt), and only the event is published here.
-	d.lmu.Lock()
-	if (l.Reason == core.LossCorrupt || l.Reason == core.LossAcknowledged) && !l.Offloaded && !l.Raised {
-		d.dir.raise()
-	}
-	switch {
-	case l.Counted && l.Reason == core.LossCorrupt:
-	case l.Reason == core.LossCorrupt && !l.Offloaded:
-		d.corruptDataLoss++
-	case l.Reason == core.LossCorrupt:
-		d.corruptRepairable++
-	case l.Reason == core.LossStale:
-		d.stale++
-	case l.Reason == core.LossSuperseded:
-		d.superseded++
-	}
-	ev := core.LossEvent{}
-	if l.Reported {
-		// The failure was already published when the caller first told it:
-		// the open's own leg for a record a read-only journal failed, whose
-		// window reported it then and whose record this call now appends.
-		// The counters and the raise above are the one rule's still, and
-		// the causality registration the append filed answers a retirement
-		// of the failed segment's own; no event exists to answer with.
+	var ev core.LossEvent
+	if withhold {
+		if recErr == nil {
+			d.dir.markPlacement(k, d, l.Offloaded)
+			return core.LossEvent{}, true, nil
+		}
 	} else {
-		ev = d.pushRingLocked(core.LossEvent{
-			Share:     l.Share,
-			File:      l.File,
-			Extent:    l.Extent,
-			Version:   l.Version,
-			Reason:    l.Reason,
-			Offloaded: l.Offloaded,
-			Synced:    l.Synced,
-			ReadOnly:  l.ReadOnly,
-			AtOpen:    l.AtOpen,
-			Deferred:  l.Deferred,
-		})
-	}
-	d.lmu.Unlock()
-	if !l.Reported {
-		// The claim this call took or kept records the event its loss
-		// published — the number the push assigned it — so the reader's
-		// reach retires the claim on its own loss alone. A reported loss
-		// publishes no event of its own, and its claim keeps the zero.
-		d.dir.setClaimEvent(k, d, ev.SeqNum)
+		ev = d.publishLoss(l, k)
 	}
 
 	// decision: a drop whose record could not be appended is never undone.
@@ -419,7 +398,117 @@ func (d *Durability) loseMoved(ctx context.Context, l Loss, moved []core.Segment
 			d.log.Error("a loss record was not appended", "file", l.File, "seq", l.Seq, "err", recErr)
 		}
 	}
-	return ev, firstErr
+	return ev, false, firstErr
+}
+
+// publishLoss raises the generation by the reason's rule, counts the loss and
+// publishes its event, all in one section with the raise, and records the
+// event's number on the claim.
+//
+// decision: the generation is raised by the reason and the offloaded bit
+// alone, never by what the caller asks, bar a raise it already made and
+// says so with Raised: a corrupt or acknowledged extent
+// whose bytes are not offloaded is data a client may have been told was
+// stored and is now gone, and anything else can be fetched again. A
+// failed window raises it once, for the window, through RaiseWindow.
+// For a loss made here the raise, the counters and the event are one
+// critical section, so a Stats call never sees the raised generation
+// without the event that raised it. The raise stays before the publish: a
+// reader that sees the event sees its raise. A corrupt drop is the
+// exception: Corrupt raised and counted before this call (see the decision
+// in dropCorrupt), and only the event is published here.
+func (d *Durability) publishLoss(l Loss, k piece) core.LossEvent {
+	d.lmu.Lock()
+	if (l.Reason == core.LossCorrupt || l.Reason == core.LossAcknowledged) && !l.Offloaded && !l.Raised {
+		d.dir.raise()
+	}
+	switch {
+	case l.Counted && l.Reason == core.LossCorrupt:
+	case l.Reason == core.LossCorrupt && !l.Offloaded:
+		d.corruptDataLoss++
+	case l.Reason == core.LossCorrupt:
+		d.corruptRepairable++
+	case l.Reason == core.LossStale:
+		d.stale++
+	case l.Reason == core.LossSuperseded:
+		d.superseded++
+	}
+	ev := core.LossEvent{}
+	if l.Reported {
+		// The failure was already published when the caller first told it:
+		// the open's own leg for a record a read-only journal failed, whose
+		// window reported it then and whose record this call now appends.
+		// The counters and the raise above are the one rule's still, and
+		// the causality registration the append filed answers a retirement
+		// of the failed segment's own; no event exists to answer with.
+	} else {
+		ev = d.pushRingLocked(core.LossEvent{
+			Share:     l.Share,
+			File:      l.File,
+			Extent:    l.Extent,
+			Version:   l.Version,
+			Reason:    l.Reason,
+			Offloaded: l.Offloaded,
+			Synced:    l.Synced,
+			ReadOnly:  l.ReadOnly,
+			AtOpen:    l.AtOpen,
+			Deferred:  l.Deferred,
+		})
+	}
+	d.lmu.Unlock()
+	if !l.Reported {
+		// The claim this call took or kept records the event its loss
+		// published — the number the push assigned it — so the reader's
+		// reach retires the claim on its own loss alone. A reported loss
+		// publishes no event of its own, and its claim keeps the zero.
+		d.dir.setClaimEvent(k, d, ev.SeqNum)
+	}
+	return ev
+}
+
+// reportClaimed reports the loss of a piece a placement record named before
+// an acknowledgement's cut waited, for a settlement whose bit the claim has
+// not carried yet: it appends and syncs a corrected loss record when the
+// bit changed, then raises, counts and publishes the loss with the bit read
+// now, and marks the claim reported. A refused the corrected record returns
+// the error with the claim left to the retry.
+func (d *Durability) reportClaimed(ctx context.Context, l Loss, c claim) (core.LossEvent, error) {
+	if err := ctx.Err(); err != nil {
+		return core.LossEvent{}, err
+	}
+	format.LossReasonOf(l.Reason)
+	k := piece{l.Seq, l.Extent}
+	if c.offloaded != l.Offloaded {
+		if recErr := d.refuse(); recErr != nil {
+			return core.LossEvent{}, recErr
+		}
+		var settle func(placed core.SegmentID)
+		if d.lossAdmit != nil {
+			var err error
+			if settle, err = d.lossAdmit(l.AtOpen); err != nil {
+				return core.LossEvent{}, err
+			}
+		}
+		at, recErr := d.appendRecord(l)
+		if settle != nil {
+			settle(at.Segment)
+		}
+		if d.afterAppend != nil {
+			d.afterAppend()
+		}
+		if recErr != nil {
+			if errors.Is(recErr, core.ErrNoSpace) || errors.Is(recErr, core.ErrClosed) ||
+				errors.Is(recErr, segment.ErrStreamStopped) || errors.Is(recErr, segment.ErrStreamClosed) {
+				d.log.Debug("a corrected loss record was not appended", "file", l.File, "seq", l.Seq, "err", recErr)
+			} else {
+				d.log.Error("a corrected loss record was not appended", "file", l.File, "seq", l.Seq, "err", recErr)
+			}
+			return core.LossEvent{}, recErr
+		}
+	}
+	ev := d.publishLoss(l, k)
+	d.dir.markReported(k, d, l.Offloaded, ev.SeqNum)
+	return ev, nil
 }
 
 // appendRecord appends the loss record to the file's stream and syncs it. It
@@ -614,7 +703,7 @@ func (d *Durability) EndDeferral(seg core.SegmentID, l Loss) bool {
 // did leaves the piece to a later open, which reports the loss found at
 // open again. The event's Synced is kept as the caller set it.
 func (d *Durability) Place(ev core.LossEvent, dropped core.Seq) {
-	if !d.dir.takePiece(d, dropped, ev.Extent) {
+	if !d.dir.takePiece(d, dropped, ev.Extent, ev.Offloaded) {
 		return
 	}
 	ev.AtOpen = true

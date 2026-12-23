@@ -25,8 +25,8 @@ import (
 // between the two all leave the placement named on disk — a copy's own
 // sequence number is untouched by the record, which is keyed by the piece's
 // (Seq, Extent), and a unit that abandons its copies leaves the piece where
-// it sits for the cut to name again, the second record answered as the
-// piece's already-taken no-op.
+// it sits for the cut to report its loss when it settles, with the offloaded
+// bit read then.
 //
 // Placements a repack moved the piece away from while no wait was reading
 // the piece — a second unit finishing inside one wait, or after a failed
@@ -34,11 +34,9 @@ import (
 // records them there while the drop wants the piece, and the drop names
 // every one before it answers (withholdMoved). atOpen is the class every
 // loss record the cut writes draws as. took, when set, is told of every
-// placement lossPlacement's record took and synced, with the offloaded bit
-// read before the wait: the cut's own drop of an abandoned unit's source
-// then answers the already-taken no-op, so the record written here is the
-// one that took it, and the caller lists that placement from the cut's own
-// read of the piece once the cut settles (ackRun.drop).
+// placement lossPlacement's record placed: the record withholds the placement
+// without reporting the loss, and the cut's own drop reports it when the cut
+// settles, with the offloaded bit read then (ackRun.drop).
 func (c *Core) holdCut(ctx context.Context, id core.FileID, p index.Piece, atOpen bool, took func(index.Piece)) ([]index.Piece, func(), error) {
 	for {
 		unlock := c.domains.Lock(id)
@@ -108,12 +106,13 @@ func (c *Core) waitFlight(ctx context.Context, wait <-chan struct{}) error {
 // standing — held by something else, or its retirement refused — would
 // serve the dropped bytes again after a restart. Naming the source before
 // the wait closes that window for a cancelled wait and a crash between the
-// naming and the cut alike: the record is on disk first, synced, and the
-// unit that abandons its copies leaves the piece at the source for the cut's
-// own naming, the second record answered as the piece's already-taken
-// no-op. The loss withholds the source record whole, which takes nothing
-// kept with it: the unit made every held piece of it durable in its copies
-// before it repointed them.
+// naming and the cut alike: the record is on disk first, synced. The record
+// withholds the placement without reporting the loss or raising the
+// generation: the offloaded bit may change while the cut waits, so the cut's
+// own drop reports the loss when it settles, with the bit read then. The
+// loss withholds the source record whole, which takes nothing kept with it:
+// the unit made every held piece of it durable in its copies before it
+// repointed them.
 func (c *Core) lossPlacement(ctx context.Context, id core.FileID, q index.Piece, atOpen bool, took func(index.Piece)) error {
 	if _, err := c.set.State(q.Record.Segment); err != nil {
 		return nil // retired: nothing of the placement is left to serve
@@ -123,16 +122,14 @@ func (c *Core) lossPlacement(ctx context.Context, id core.FileID, q index.Piece,
 		owner, _ := c.index.Owner(id)
 		tag = owner
 	}
-	ev, err := c.dur.Lose(ctx, durability.Loss{
+	placed, err := c.dur.Withhold(ctx, durability.Loss{
 		Share: tag, File: id, Extent: q.Extent, Version: q.Version, Seq: q.Seq,
 		Reason: core.LossAcknowledged, Offloaded: q.Offloaded, Synced: true, AtOpen: atOpen,
 	})
 	if err != nil {
 		return err
 	}
-	// Told only once Lose answered nil: an error answer publishes an event
-	// for a refused record too, whose piece Lose hands back undropped.
-	if took != nil && ev.SeqNum != 0 {
+	if took != nil && placed {
 		took(q)
 	}
 	return nil

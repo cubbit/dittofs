@@ -1627,9 +1627,9 @@ a loss of content the remote tier holds and the next read fetches: a corrupt
 extent whose offloaded bit was set, or a stale one whatever its bit. A stale
 extent is older than content the remote tier holds ([RFC 28 §3.2](rfc-28-journal-format.md#3.2%20Offload%20state%20after%20recovery)), so dropping
 it loses nothing even where its bit was unset, as it is when an old segment
-comes back from outside. Its event still reports the bit as it was: the event
-states the extent's state, and whether a loss raises the generation is decided
-by its reason. The generation **MUST NOT** rise for these because the engine folds the generation into
+comes back from outside. Its event still reports the bit as it was when the
+drop settled: the event states the extent's state, and whether a loss raises
+the generation is decided by its reason. The generation **MUST NOT** rise for these because the engine folds the generation into
 its write verifier ([RFC 8 §4.1](rfc-8-engine.md#4.1%20A%20write%20is%20staged%20and%20acknowledged%2C%20and%20nothing%20more)), and a change makes every client of every
 share on the journal resend its unstable writes. It is raised before the event
 is published and before any `Sync` the failure fails returns. A failed sync

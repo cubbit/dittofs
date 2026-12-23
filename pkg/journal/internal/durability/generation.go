@@ -198,6 +198,19 @@ type claim struct {
 	// published no event of its own: a reported loss, whose report another
 	// of the instance's events already carried.
 	ev uint64
+	// placement marks the claim of a loss an acknowledgement's cut named
+	// before waiting out a repack unit: the record on disk withholds the
+	// placement, and the cut reports the loss when it settles, with the
+	// offloaded bit read then.
+	placement bool
+	// reported says the placement claim's loss was published (an event
+	// pushed, found at open, or settled), so an unreported claim bars no
+	// other reporter: no reader was answered for it.
+	reported bool
+	// offloaded is the offloaded bit the loss record on disk carries for a
+	// placement claim, so a settle whose bit differs appends a corrected
+	// record and reports it.
+	offloaded bool
 }
 
 // heldLocked answers whether the claim on k still bars d from taking it:
@@ -239,9 +252,74 @@ func (s *dirState) heldLocked(k piece, d *Durability) bool {
 	if c.r != r && c.unplaced {
 		return false
 	}
+	// An unreported placement loss was never answered by a reader, so only
+	// its own instance's second take (a repeated withhold) is held: another
+	// instance or the open that finds the record on disk reports it.
+	if c.placement && !c.reported {
+		return c.r == r
+	}
 	// The same-instance arm holds placed or not, live or stopped: the
 	// earlier take is this instance's own report.
 	return c.r == r || !c.r.claimsDead() || c.r.claimServed(c.ev)
+}
+
+// placementToReport answers the placement claim on k that a Lose call reports
+// with l: an unreported one, from this instance or a stopped one, or one
+// already reported whose offloaded bit differs from l's. A stopped claim is
+// taken over by the caller, for no reader was answered for it.
+func (s *dirState) placementToReport(k piece, d *Durability, offloaded bool) (claim, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, ok := s.pieces[k]
+	if !ok || !c.placement {
+		return claim{}, false
+	}
+	if !c.reported {
+		if c.r != d.reach && !c.r.claimsDead() {
+			return claim{}, false
+		}
+		c.r = d.reach
+		s.pieces[k] = c
+		return c, true
+	}
+	if c.offloaded != offloaded {
+		if c.r != d.reach {
+			if !c.r.claimsDead() {
+				return claim{}, false
+			}
+			c.r = d.reach
+			s.pieces[k] = c
+		}
+		return c, true
+	}
+	return claim{}, false
+}
+
+// markPlacement marks the claim d holds on k as a placement record's, with
+// bit the offloaded bit the record on disk carries and the loss still to be
+// reported by the cut's settle.
+func (s *dirState) markPlacement(k piece, d *Durability, bit bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c, ok := s.pieces[k]; ok && c.r == d.reach {
+		c.placement, c.placed, c.reported, c.offloaded = true, true, false, bit
+		s.pieces[k] = c
+	}
+}
+
+// markReported records that the placement claim d holds on k reported its
+// loss with bit, ending its pending state and making a later settle whose bit
+// differs a correction.
+func (s *dirState) markReported(k piece, d *Durability, bit bool, ev uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c, ok := s.pieces[k]; ok && c.r == d.reach {
+		c.placed, c.reported, c.offloaded = true, true, bit
+		if ev != 0 {
+			c.ev = ev
+		}
+		s.pieces[k] = c
+	}
 }
 
 // setClaimEvent records that the claim d holds on k published ev into d's
@@ -333,14 +411,16 @@ func (s *dirState) take(k piece, d *Durability) (took, takeover, unsyncedDebt bo
 // at open again. The unsynced hold the dead claim carried stays: the
 // record it named never landed durable, so the open's pass still owes the
 // append, which clears the hold when its own Lose retakes the piece.
-func (s *dirState) takePiece(d *Durability, dropped core.Seq, ext core.Extent) bool {
+func (s *dirState) takePiece(d *Durability, dropped core.Seq, ext core.Extent, offloaded bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	k := piece{dropped, ext}
 	if s.heldLocked(k, d) {
 		return false
 	}
-	s.takeoverLocked(k, claim{r: d.reach, placed: true})
+	old := s.pieces[k]
+	s.takeoverLocked(k, claim{r: d.reach, placed: true, reported: true,
+		placement: old.placement, offloaded: offloaded})
 	return true
 }
 

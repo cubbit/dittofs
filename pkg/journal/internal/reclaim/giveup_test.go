@@ -159,8 +159,8 @@ func TestWorkerFrozenTailRequeueReportsTheClaimRelease(t *testing.T) {
 // TestWorkerClassRefusalReleasesQuietly pins a refusal that must not wake an
 // acknowledgement parked on the claim: a candidate whose identity class is in
 // flight under another segment is requeued with its claim released
-// unreported, for the acknowledgement makes no class check and would unlink
-// past the one the worker refused on.
+// unreported, for the acknowledgement takes the class gate itself and waits
+// on the class-mate's flight rather than on this release.
 func TestWorkerClassRefusalReleasesQuietly(t *testing.T) {
 	f := newRetireFixture(t)
 	w := NewWorker(f.set, f.tr, nil, f.retirer)
