@@ -108,8 +108,9 @@ func (h *FakeHandle) offer(files []journal.Capture, limit int64) ([]fakeOffer, e
 }
 
 // report marks offloaded the pieces still holding the version offered over
-// each extent of offloaded, after checking every extent lies within one
-// offered extent of id's offer; an extent superseded since marks nothing.
+// each extent of offloaded intersected with id's offer, refusing an extent
+// that touches no offered extent, as the journal does (RFC 1 §3.3); an
+// extent superseded since marks nothing.
 func (h *FakeHandle) report(offers []fakeOffer, id journal.FileID, offloaded []journal.Extent) error {
 	var dirty []journal.OfferedExtent
 	for _, o := range offers {
@@ -123,14 +124,17 @@ func (h *FakeHandle) report(offers []fakeOffer, id journal.FileID, offloaded []j
 	}
 	var marks []mark
 	for _, x := range offloaded {
-		found := false
+		if x.Len <= 0 {
+			continue // nothing to mark, as the journal skips it
+		}
+		touched := false
 		for _, d := range dirty {
-			if x.Off >= d.Extent.Off && x.Off+x.Len <= d.Extent.Off+d.Extent.Len {
-				marks, found = append(marks, mark{x, d.Version}), true
-				break
+			lo, hi := max(x.Off, d.Extent.Off), min(x.Off+x.Len, d.Extent.Off+d.Extent.Len)
+			if lo < hi {
+				marks, touched = append(marks, mark{journal.Extent{Off: lo, Len: hi - lo}, d.Version}), true
 			}
 		}
-		if !found {
+		if !touched {
 			return fmt.Errorf("enginetest: report of %+v: %w", x, journal.ErrNotOffered)
 		}
 	}

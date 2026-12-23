@@ -163,6 +163,27 @@ func offloadThrough(t *testing.T, j engine.Journal) {
 	if got, want := per[id2], []journal.Extent{x(0, 2)}; !slices.Equal(got, want) {
 		t.Errorf("second file's offer at limit 14 = %v, want %v: the limit spans the files", got, want)
 	}
+
+	// One report over two adjacent offered writes marks both: a report is
+	// intersected with what was offered, never matched against one extent.
+	id3 := journal.NewFileID([16]byte{'q'})
+	if _, err := h.WriteAt(ctx, id3, 0, []byte("ffff"), 1); err != nil {
+		t.Fatalf("WriteAt %v: %v", id3, err)
+	}
+	v6, err := h.WriteAt(ctx, id3, 4, []byte("gggg"), 1)
+	if err != nil {
+		t.Fatalf("WriteAt %v: %v", id3, err)
+	}
+	dirty = j.Stats().Shares[1].DirtyBytes
+	err = h.OffloadMany(ctx, []journal.Capture{{ID: id3, Through: v6}}, 0, 0, func(_ context.Context, _ []journal.Offer, report func(journal.FileID, []journal.Extent) error) error {
+		return report(id3, []journal.Extent{x(0, 8)})
+	})
+	if err != nil {
+		t.Errorf("a report of [0, 8) over the offered writes [0, 4) and [4, 8): %v, want both marked", err)
+	}
+	if got := j.Stats().Shares[1].DirtyBytes; got != dirty-8 {
+		t.Errorf("DirtyBytes after reporting [0, 8) = %d, want %d", got, dirty-8)
+	}
 }
 
 func equalOffered(a, b offered) bool {
