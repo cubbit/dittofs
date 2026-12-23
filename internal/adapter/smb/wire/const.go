@@ -46,11 +46,13 @@ const (
 // which the stage that does it owns, with the AsyncId it chose.
 //
 // decision: MS-SMB2 3.3.4.4, "Sending an Error Response", writes the reply
-// over the request's header without naming which request bits it keeps, and
-// the capture at hand backs RELATED_OPERATIONS and the priority mask alone.
-// DFS_OPERATION and REPLAY_OPERATION are carried on the reading that a reply
-// states nothing the request did not carry. They stay while no capture shows
-// a reply dropping them; withdraw the bit one does.
+// over the request's header without naming which request bits it keeps. The
+// Samba captures back three: a reply keeps the priority mask and
+// REPLAY_OPERATION, and RELATED_OPERATIONS where the chain is answered as one,
+// though not where a member is answered in a message of its own. DFS_OPERATION
+// is in no capture, and is carried on the reading that a reply states nothing
+// the request did not carry. It stays while no capture shows a reply dropping
+// it.
 const replyFlags = FlagRelatedOperations | 0x00000070 /* PRIORITY_MASK */ | 0x10000000 /* DFS_OPERATION */ | 0x20000000 /* REPLAY_OPERATION */
 
 // The statuses the server's tables name (MS-ERREF 2.3.1).

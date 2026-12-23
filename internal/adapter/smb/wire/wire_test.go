@@ -22,9 +22,19 @@ import (
 func readGolden(t testing.TB, name string) []byte {
 	t.Helper()
 
-	data, err := os.ReadFile("testdata/golden/" + name + ".hex")
+	b, err := decodeGolden("testdata/golden/" + name + ".hex")
 	if err != nil {
-		t.Fatalf("read golden %s: %v", name, err)
+		t.Fatalf("golden %s: %v", name, err)
+	}
+
+	return b
+}
+
+// decodeGolden returns the bytes of the golden file path.
+func decodeGolden(path string) ([]byte, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
 	}
 	var digits strings.Builder
 	for line := range strings.SplitSeq(string(data), "\n") {
@@ -33,12 +43,8 @@ func readGolden(t testing.TB, name string) []byte {
 		}
 		digits.WriteString(strings.Join(strings.Fields(line), ""))
 	}
-	b, err := hex.DecodeString(digits.String())
-	if err != nil {
-		t.Fatalf("decode golden %s: %v", name, err)
-	}
 
-	return b
+	return hex.DecodeString(digits.String())
 }
 
 // The cap is 8 MiB and 4 KiB (RFC 22 §3.3), written here and not taken from
