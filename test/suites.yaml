@@ -506,14 +506,11 @@ suites:
     cmd: go test -race -tags=syncer_fairness -run=^TestFairWorkerTimePerFlow$ -timeout=10m ./pkg/syncer/pool/
     known: test/syncer/fairness-known.yaml
     tier: pr
-  # The syncer's benchmarks (RFC 3 §7.4) on the real clock, run by hand: B1, B3 and B4 in pool,
-  # one workload per iteration, and B2 in sched at go test's default -benchtime. Ten counts each,
-  # SYNCER_BENCH_COUNT=1 in the environment takes one; each test writes {out}/TEST.txt, whose
-  # figures dt keeps beside the commit, the host and the operating system. No -race: it changes
-  # the latency measured. The script's guard fails a test that did not print one result line per
-  # count for every sub-benchmark it expects, a skipped, dropped or failed one included, naming it.
+  # The syncer's benchmarks (RFC 3 §7.4) on the real clock, by hand; test/syncer/bench.sh says
+  # what each test runs and what its guard checks. No -race: it changes the latency measured.
   # decision: manual, and it gates nothing: a figure is a finding, never a failure (RFC 3 §7.4,
-  # §8.4). The cell fails only on a missing result, a failed B3 assertion leaving its line missing.
+  # §8.4). A test fails only when go test does or a sub-benchmark is short of its result lines,
+  # a failed B3 assertion leaving its line missing; at ten counts B3 has ten chances to fail it.
   # decision: format exit, not go-json: go test -json sends no pass event for a passing
   # benchmark, which a go-json cell grades as failed.
   syncer-bench:
@@ -523,22 +520,24 @@ suites:
     metrics: go-bench
     tier: manual
     timeout: { test: 120m, cell: 130m }
-  # Every syncer benchmark once on every pull request, through syncer-bench's script and guard at
-  # one count, so none rots while unit stays green: go test never runs a benchmark function. It
-  # fails on a benchmark that panics, fails its setup, or skips or drops a sub-benchmark, and on
-  # B3's own checks (a-over-cap at 0, its setup check, wait-p99/round at most 1), never on a figure.
-  # decision: non-blocking on pull requests, as settings-scan-smoke is, and blocking after a merge.
-  # B3's wait-p99/round can exceed 1 on a loaded runner when more than 1% of flow B's waits run
-  # past one transfer while B is parked in debt: its failure line names how many, and the test
-  # list lets dt's retry after a merge run pool again, so one such run passes as flaky rather
-  # than turning develop red. Withdraw the blocking after a merge if pool fails there twice in a row.
+  # Every syncer benchmark B1 to B4 once per pull request, through syncer-bench's script and
+  # guard, so none rots while unit stays green: go test never runs a benchmark function. go test
+  # kills a hung binary, printing its goroutines, a minute past its 10m timeout, before dt does.
+  # decision: non-blocking on pull requests, as settings-scan-smoke is, and blocking after a merge
+  # (RFC 3 §8.1). B3's wait-p99/round reads the real time B's puts take, and exceeds 1 when more
+  # than 1% of B's waits run past one transfer while B is parked in debt; its failure line names
+  # how many. After a merge dt's retry runs pool again, so one such run passes as flaky and files
+  # a flaky issue, and RFC 29 §4.7's quarantine rule applies to pool from there. If B3 trips on
+  # hosted runners often enough for that, take its wait check out of this cell rather than
+  # quarantine B1 with it.
   syncer-bench-smoke:
     cmd: test/syncer/bench.sh {test} {out}
     tests: [pool, sched]
-    env: { SYNCER_BENCH_COUNT: "1" }
+    env: { SYNCER_BENCH_COUNT: "1", SYNCER_BENCH_TIMEOUT: 10m }
     format: exit
     tier: pr
     blocking: { pr: false }
+    timeout: { test: 15m, cell: 30m }
   # The filesystem service's stress scenarios (test/stress) at the small scale, each over a fresh
   # composition of the service as the node composes it, on a temporary directory with Badger on
   # disk and the real journal, through a driver shaped as an NFSv3 client. Figures are logged,
