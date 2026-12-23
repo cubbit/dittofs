@@ -188,7 +188,7 @@ func ref(off, length int64, h entity.ChunkHash, oldest, newest uint64) entity.Ch
 }
 
 // commit records a put intent and commits a block carrying chunks, with
-// refs for one file, which it fails unless the commit applied: a commit left
+// refs for one file, failing unless the commit applied them: a commit left
 // out at a small K would leave the test with no refs to check.
 func (f *cfix) commit(file entity.FileID, chunks []ChunkAt, refs ...entity.ChunkRef) (entity.BlockName, CommitResult) {
 	f.t.Helper()
@@ -198,7 +198,7 @@ func (f *cfix) commit(file entity.FileID, chunks []ChunkAt, refs ...entity.Chunk
 		f.t.Fatal(err)
 	}
 	if _, applied := res[file]; len(refs) > 0 && !applied {
-		f.t.Fatalf("commit of %d refs left file %s out at K %d", len(refs), file, f.s.k)
+		f.t.Fatalf("commit of %d refs reported nothing for file %s: left out at K %d, refused or released", len(refs), file, f.s.k)
 	}
 	return name, res
 }

@@ -353,8 +353,8 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 	}{
 		// A cut is charged its own keys, not Replaced: count refs of 4 KiB,
 		// which a plan made under one newer overwrite would see as one
-		// uncarved span (the row records no overwrite: the cuts are the
-		// same without it), are count cuts keeping nothing, each charged its ref, reverse key,
+		// uncarved span (the row records no overwrite, since the cuts are
+		// the same without it), are count cuts keeping nothing, each charged its ref, reverse key,
 		// chunk record and a retirement of the one block they share. The
 		// block 3, the fence 1, the new ref 4 and count cuts of 5 make k. At
 		// Badger's K of 214 that is 31 refs and 163 keys, where Replaced, 7 a
@@ -432,7 +432,9 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 
 	// One new ref over many small ones stops reading them once their cuts
 	// pass K: every existing ref charges refKeys at least, so the read takes
-	// at most K of them, not the whole file.
+	// what K holds past the block, fence and new ref, over refKeys, plus
+	// one, not the whole file. The carried chunk's key is charged and
+	// refunded.
 	const smallRefs = 600
 	bc := &kv.Counting{KV: open(t)}
 	g := newContentFixOn(t, bc, nil)
@@ -462,7 +464,7 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 	if len(got) != 0 {
 		t.Errorf("commit of one ref over %d small ones at K %d reported %v, want none", smallRefs, k, got)
 	}
-	if read := bc.Take().Scanned; read > k {
-		t.Errorf("commit of one ref over %d small ones read %d records, want at most K %d", smallRefs, read, k)
+	if read, want := bc.Take().Scanned, (k-b.Block-b.File-b.NewRef)/refKeys+1; read > want {
+		t.Errorf("commit of one ref over %d small ones read %d records, want at most %d", smallRefs, read, want)
 	}
 }

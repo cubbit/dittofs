@@ -356,8 +356,8 @@ func fileCost(tx kv.Txn, fc FileCommit, b Budget, limit int) (int, error) {
 			if n > limit {
 				return n, nil
 			}
-			// Every existing ref charges refKeys at least, so this many
-			// pass limit: the charge is over limit before the rest is read.
+			// Every existing ref charges refKeys at least, so
+			// (limit-n)/refKeys+1 of them already pass limit.
 			existing, err := refsOverAtMost(tx, fc.Share, fc.File, part, (limit-n)/refKeys+1)
 			if err != nil {
 				return 0, err
