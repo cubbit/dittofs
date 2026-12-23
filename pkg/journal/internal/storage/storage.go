@@ -92,6 +92,16 @@ type ReadAheader interface {
 	ReadAhead(off, n int64) error
 }
 
+// WritebackStarter is a File that takes a writeback hint: StartWriteback asks
+// the platform to start writing the file's dirty pages to the device now,
+// without waiting for them to land. It is advisory: it makes nothing durable,
+// only Sync does, and a File that does not implement it is read as taking the
+// hint and doing nothing. The call itself can block for as long as the
+// device's queue is full.
+type WritebackStarter interface {
+	StartWriteback() error
+}
+
 // VectorWriter is a File that writes several buffers at one offset in one
 // call, so a record's header and its caller's payload reach the file without
 // first being copied into one buffer. WritevAt's bytes land where WriteAt of
