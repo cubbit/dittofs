@@ -11,6 +11,7 @@ import (
 	pid "github.com/cubbit/dittofs/pkg/identity"
 	"github.com/cubbit/dittofs/pkg/identity/identitytest"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
 	"github.com/cubbit/dittofs/pkg/sim"
 )
 
@@ -279,6 +280,11 @@ func TestNotDomainSIDAllocates(t *testing.T) {
 	if got := e.idMap(t); got.DomainSID != "" || len(got.PastTable) != 0 {
 		t.Errorf("IDMap after a read of a SID that is not a domain SID = %+v, want it cleared", got)
 	}
+	// A read that would be tried again reports with its slot held, before it
+	// arms its wait; one given up reports with the slot free.
+	if e.s.DomainSIDReading() {
+		t.Error("the domain SID read's slot after a read of a SID that is not a domain SID: held, a wait to try it again; want it given up")
+	}
 	if got := e.claimUID(t, 1842601107); got != entity.AnonymousPrincipal {
 		t.Errorf("a claim of 1842601107, %v's formula ID, under a directory SID that is not a domain SID = %v, want anonymous", held, got)
 	}
@@ -327,5 +333,127 @@ func TestReadStopsWhenSourceLeavesSSSD(t *testing.T) {
 	e.retryRead(t, retry)
 	if got := len(e.f.Dials()) - dialed; got != 0 {
 		t.Errorf("dials after the source left sssd = %d, want 0", got)
+	}
+}
+
+// stepPause pauses a domain SID read the first time it reaches step at,
+// closing reached; it goes on once release is closed.
+func stepPause(e *sssdEnv, at string) (reached, release chan struct{}) {
+	reached, release = make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	e.s.OnDomainSIDStep(func(step string) {
+		if step == at {
+			once.Do(func() { close(reached); <-release })
+		}
+	})
+	return reached, release
+}
+
+// await waits for ch to close, failing the test as what did not happen.
+func await(t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(sidWaitBound):
+		t.Fatal(what)
+	}
+}
+
+// awaitStored polls the IDMap record until it holds want, failing the test
+// with why once the backstop passes.
+func (e *sssdEnv) awaitStored(t *testing.T, want, why string) {
+	t.Helper()
+	deadline := time.Now().Add(sidWaitBound)
+	for {
+		got := e.idMap(t).DomainSID
+		if got == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("IDMap.DomainSID = %q, want %s: %s", got, want, why)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// A read that finds another read holding the slot when it takes a wake puts
+// the wake back for that read. Here read A gives up as the source leaves
+// sssd and frees the slot; read B starts at the apply that brings sssd back,
+// fails, and is held before its wait; a third apply's wake is queued; A
+// takes it and finds the slot B's. Catches A dropping the wake, which leaves
+// B waiting out its backoff with the directory back.
+func TestWakePutBackWhenAnotherReadHoldsTheSlot(t *testing.T) {
+	st, inst := dirStore(t)
+	e := newSSSDOver(t, st, inst, dom789)
+	e.fail(t, sim.Rule{Op: "dial", Key: "*", Action: sim.FaultAction{Err: errors.New("the directory is down")}})
+	freed, releaseA := stepPause(e, "freed")
+	retry := e.clock.Armed(domainSIDRetryFirst)
+	e.apply(t, sssdSource(nil), entity.IDRange{})
+	e.awaitRead(t) // A failed, about to wait
+
+	e.apply(t, pid.DefaultIDSource(), entity.IDRange{})
+	await(t, retry, "read A armed no wait after its failed read")
+	e.clock.Advance(domainSIDRetryFirst)
+	await(t, freed, "read A never freed its slot once the source left sssd")
+
+	hold := make(chan struct{})
+	e.hold.Store(&hold)
+	e.apply(t, sssdSource(nil), entity.IDRange{})
+	e.awaitRead(t) // B failed, held before its wait
+	e.fail(t)
+	e.apply(t, sssdSource(nil), entity.IDRange{}) // the wake, queued
+	close(releaseA)
+	e.awaitRead(t) // A ended, after taking the wake
+	close(hold)
+	e.awaitStored(t, dom789, "read B never read again once the apply's wake was taken by read A, with no clock moved")
+}
+
+// A read that gives up as the source leaves sssd keeps the wake of an apply
+// that brought it back during the read: the read runs again for it. Catches
+// the read draining that wake, which leaves sssd back with no read at all.
+func TestReadKeepsTheWakeOfAnApplyBackToSSSD(t *testing.T) {
+	st, inst := dirStore(t)
+	e := newSSSDOver(t, st, inst, dom789)
+	answered, releaseAnswer := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	e.s.OnDomainSIDAnswer(func() { once.Do(func() { close(answered); <-releaseAnswer }) })
+	refreshed, releaseRefresh := stepPause(e, "refreshed")
+	e.apply(t, sssdSource(nil), entity.IDRange{})
+	await(t, answered, "the domain SID read was never answered")
+
+	e.apply(t, pid.DefaultIDSource(), entity.IDRange{})
+	close(releaseAnswer) // its store finds the source left sssd
+	await(t, refreshed, "the domain SID read never ended once the source left sssd")
+	e.apply(t, sssdSource(nil), entity.IDRange{}) // the wake, queued
+	close(releaseRefresh)
+	e.awaitStored(t, dom789, "the apply back to sssd woke no read")
+}
+
+// RFC 18 §4.7: a directory whose domain SID is not a domain SID gives no
+// formula ID, even while the IDMap record still holds the previous domain,
+// its clearing write failing: a number in the span names no one. Catches a
+// claim judged on the record's plan alone.
+func TestNotDomainSIDNamesNoOneBeforeTheRecordClears(t *testing.T) {
+	const domNot = "S-1-5-21-123-456"
+	st, inst, f := faultDirStore(t)
+	prev := newSSSDOver(t, st, inst, dom789)
+	prev.apply(t, sssdSource(nil), entity.IDRange{})
+	prev.awaitRead(t)
+	guid := [][]byte{[]byte("u1107-entry-guid")} // sixteen bytes, the same entry in both directories
+	prev.entry(t, "u1107", 1107, false, map[string][][]byte{"objectGUID": guid})
+	held := prev.mintRID(t, 1107)
+
+	failInstallation(t, f, kvtest.OpSet)
+	e := newSSSDOver(t, st, inst, domNot)
+	// The held principal's entry is in the new directory too, so a claim the
+	// stale plan names finds it rather than failing at its lookup.
+	e.d.AddUser(t, "u1107", map[string][][]byte{"objectSid": {binSID(t, dom789+"-1107")}, "objectGUID": guid})
+	e.apply(t, sssdSource(nil), entity.IDRange{})
+	e.awaitRead(t) // read, its clearing write failed
+	if got := e.idMap(t).DomainSID; got != dom789 {
+		t.Fatalf("IDMap.DomainSID with its clearing write failing = %q, want %s still", got, dom789)
+	}
+	if got := e.claimUID(t, 1842601107); got != entity.AnonymousPrincipal {
+		t.Errorf("a claim of 1842601107, %v's formula ID, under a directory SID that is not a domain SID, the record not yet cleared = %v, want anonymous", held, got)
 	}
 }

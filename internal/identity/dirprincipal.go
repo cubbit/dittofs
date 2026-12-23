@@ -503,6 +503,9 @@ func (s *Server) mintDir(ctx context.Context, st *State, entries []directory.Ans
 		s.mintCap.refund(at, taken)
 		return nil, nil, err
 	}
+	if s.pastRaise != nil {
+		s.pastRaise()
+	}
 	s.raisePastTable(pastSID, past)
 	for _, r := range remapped {
 		if r.why == "" {

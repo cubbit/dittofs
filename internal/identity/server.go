@@ -254,6 +254,8 @@ type Server struct {
 	sidReads  sync.WaitGroup // the domain SID reads Apply started, which Stop waits for
 	sidRead   func()         // a test's view of each domain SID read's end; nil in production
 	sidAnswer func()         // a test's pause between a domain SID read's answer and its store; nil in production
+	sidStep   func(string)   // a test's pause at a domain SID read's step: "refreshed" after each read, "freed" once its slot is free; nil in production
+	pastRaise func()         // a test's pause between a mint's commit and its past-table raise; nil in production
 }
 
 // Conditions appends identity's conditions: the node's

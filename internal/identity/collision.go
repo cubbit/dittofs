@@ -109,7 +109,8 @@ func collisionsReason(n int, named []idmap.Collision) string {
 }
 
 // highestPastRID is the highest RID past maps to a k above helpers; 0 when
-// none is, as no such RID is 0.
+// none is, which no such RID can be: its k above helpers puts it at
+// (helpers + 1) * range_size or more.
 func highestPastRID(past map[uint32]uint32, helpers uint64) (top uint32) {
 	for k, rid := range past {
 		if uint64(k) > helpers {

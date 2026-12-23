@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -329,5 +330,43 @@ func TestCollisionConditionDetailBounded(t *testing.T) {
 		if !strings.Contains(c.Detail, w) {
 			t.Errorf("id_source_collision detail = %.300q..., want it to count the rest with %q", c.Detail, w)
 		}
+	}
+}
+
+// A mint's past-table RIDs are applied only to a State under the domain SID
+// the mint judged them under. Here the record takes another domain SID
+// between the mint's commit and its raise, the read that would restore it
+// held: the RID, of the old domain, is not named as the new one's. Catches
+// the raise merging the RIDs into whatever State it finds.
+func TestPastRaiseDroppedUnderAnotherDomainSID(t *testing.T) {
+	st, inst := dirStore(t)
+	e := newSSSDOver(t, st, inst, dom515)
+	e.apply(t, sssdSource(nil), entity.IDRange{})
+	e.awaitRead(t)
+	e.entry(t, "past", ridPast11Of515, false, nil)
+
+	held := make(chan struct{})
+	t.Cleanup(func() { close(held) }) // before Stop, which waits for the held read
+	answered := make(chan struct{})
+	var answer sync.Once
+	var raise sync.Once
+	e.s.OnPastRaise(func() {
+		raise.Do(func() {
+			e.s.OnDomainSIDAnswer(func() { answer.Do(func() { close(answered) }); <-held })
+			if err := st.Minter().SetIDMapDomainSID(context.Background(), dom789); err != nil {
+				t.Errorf("SetIDMapDomainSID(%s): %v", dom789, err)
+			}
+			e.apply(t, sssdSource(nil), entity.IDRange{})
+			select {
+			case <-answered:
+			case <-time.After(sidWaitBound):
+				t.Error("the apply under the new domain SID started no read")
+			}
+		})
+	})
+	e.mintRID(t, ridPast11Of515)
+	past := "RID " + strconv.Itoa(ridPast11Of515)
+	if c, _ := e.idSourceCondition(); strings.Contains(c.Detail, past) {
+		t.Errorf("id_source_collision after a mint judged under %s, applied under %s = %q, want %q not named", dom515, dom789, c.Detail, past)
 	}
 }
