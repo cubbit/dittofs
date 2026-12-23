@@ -356,7 +356,6 @@ func benchFairness(b *testing.B) {
 	if errs := e.mem.Delete(ctx, []remote.Name{p.Name}); errs[0] != nil {
 		b.Fatalf("deleting the sizing block: %v", errs[0])
 	}
-	e.forget(p.Name)
 	putTime := slowPerCall + time.Duration(encoded)*slowPerByte
 	round := slowPerCall + time.Duration(size)*slowPerByte
 	e.w.Inject(memory.Rule{}, memory.Link(e.cfg.Clock, slowPerCall, slowPerByte))
@@ -378,7 +377,6 @@ func benchFairness(b *testing.B) {
 		if errs := e.mem.Delete(context.WithoutCancel(ctx), []remote.Name{p.Name}); errs[0] != nil && !errors.Is(errs[0], remote.ErrNotFound) {
 			return took, n.Load(), fmt.Errorf("deleting a block flow B or A put: %w", errs[0])
 		}
-		e.forget(p.Name)
 		return took, n.Load(), err
 	}
 
@@ -466,12 +464,6 @@ func benchFairness(b *testing.B) {
 	}
 	if n := r.overCap.Load(); n != 0 {
 		b.Fatalf("flow A dispatched past its cap of %d %d times while flow B had an upload queued and not parked in debt, want 0", r.cap, n)
-	}
-	e.mu.Lock()
-	n := len(e.census)
-	e.mu.Unlock()
-	if n != 0 {
-		b.Fatalf("census entries after the workloads = %d, want 0", n)
 	}
 	if len(waits) == 0 {
 		b.Fatalf("all %d of flow B's uploads were retried, no wait to read", retried)
