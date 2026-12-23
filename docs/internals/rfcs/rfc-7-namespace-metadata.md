@@ -792,7 +792,9 @@ value of the first stored name in byte order that matches, keeping its
 spelling, and stores the name as given when none matches. The attributes a
 create sets are applied to the new file by the same rule. An entry with an
 empty value removes every stored name that matches, and succeeds when none
-does. The count and value bounds apply to the result. `SetXattr`, `RemoveXattr`
+does. The count and value bounds apply to the result; a create and a
+`ChangeXattrs` list also bound the sum of the values they carry, a repeated
+name counting each time. `SetXattr`, `RemoveXattr`
 and `Xattrs` compare bytes, so a protocol whose names are exact sees every
 spelling.
 

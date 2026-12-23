@@ -1112,7 +1112,9 @@ Appendix F's reparse codes; RFC 20 §4.9's `Fit`, §6.10's `QUERY_INFO` gate.
   gate.
 - T8.3 `QUERY_INFO`, file and file-system classes: §16.3's attribute bits and times, allocation from
   `Charged`, derived file IDs never the `FileID`, the volume serial, `NTFS` and Appendix E.2's
-  flags, Appendix E.3's answers.
+  flags, Appendix E.3's answers. With it, the code of RFC 14 §9.4's directory rule:
+  `Deps.Entries`, `ErrNotEmpty`, no mark at a close, and `DeletePending` on open state and the
+  service.
 - T8.4 `SET_INFO`: times with -1 and -2 held at the open and `ChangeTime` never suspended, DOS
   attributes, end of file, allocation, disposition as one `SetAttr` through the open, a stream's
   refused by the service and answered `STATUS_NOT_SUPPORTED` (amendment A6, plan gap 6; the
@@ -1132,7 +1134,7 @@ Appendix F's reparse codes; RFC 20 §4.9's `Fit`, §6.10's `QUERY_INFO` gate.
   refused.
 - T8.8 Streams: `FileStreamInformation`, stream names folded by the share's upcase table; on
   `memory.New`, the §18 rows §7 gives E8 (§9's classes and times, §12, §13, §16.3's read-only
-  attribute); §9.1's file ids are T13.5's. The §18 stream rows are deferred (§6.5).
+  attribute and delete of a directory); §9.1's file ids are T13.5's. The §18 stream rows are deferred (§6.5).
 
 ### Epic 9 - Leases, breaks and held requests
 
@@ -1195,7 +1197,7 @@ RFC 20 §4.7's `Keep`, §6.4.
 - T10.2 Reconnect: routed by the `FileId`'s persistent half, never the path; the client, create
   GUID, lease key, principal and share passed for RFC 14's match, a lease's name match plan gap
   21's; the open attached to the reconnecting session and tree; otherwise
-  `STATUS_OBJECT_NAME_NOT_FOUND`; the open's `FILE_WRITE_THROUGH` found again, from where this
+  `STATUS_OBJECT_NAME_NOT_FOUND`; the open's current write-through mode found again, from where this
   epic's document settles, since the record keeps none (RFC 22 §9.4, §16.4); each channel kept by
   `Keep` while its session holds a durable open (plan gap 10).
 - T10.3 Replay: a replayed `CREATE` by its create GUID, `ErrCreateInUse` as
@@ -1911,6 +1913,7 @@ each check runs").
 | §3.1 capabilities | T3.9, T16.5 (a Windows client's persistent handle) |
 | §4.3 per-session disconnect | T10.5 |
 | §6.1 generic rights | T7.5, T16.4 (`mount.cifs`) |
+| §16.3 delete of a directory | T8.8 |
 | §16.3 read-only attribute | T8.8, T16.1; the same steps against a Windows server are a manual run (RFC 20 Appendix C) |
 | §6.1 times through an open | T8.8, T16.5 (Explorer, `robocopy`), T16.6 (NFS) |
 | §13, §9.5 through the handle | T8.8, T16.1 (the refused deferred unlink) |

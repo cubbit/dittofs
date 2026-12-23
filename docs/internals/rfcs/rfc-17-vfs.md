@@ -925,6 +925,7 @@ type Names interface {
 // Attributes, ACLs, xattrs, streams.
 type Attributes interface {
 	GetAttr(ctx context.Context, c Call, h Handle) (File, error)
+	DeletePending(ctx context.Context, c Call, h Handle) (bool, error) // h's file is delete pending (RFC 14 §9.4); admitted as GetAttr
 	SetAttr(ctx context.Context, c Call, t Target, a AttrChange) (WCC, error)
 	GetACL(ctx context.Context, c Call, h Handle, parts ACLParts) (ACL, error) // the parts named, and nothing else (below)
 	SetACL(ctx context.Context, c Call, t Target, acl ACL) (WCC, error)
@@ -1063,7 +1064,7 @@ extended attributes as they are.
 
 **Which calls change state.** These change nothing — no file, open state,
 client record or lease — and a handler may make any number of them:
-`Propose`, `Record`, `ClientByName`, `Owns`, `TestState`, `Lookup`, `LookupEntry`, `ReadDir`, `GetAttr`, `GetACL`,
+`Propose`, `Record`, `ClientByName`, `Owns`, `TestState`, `Lookup`, `LookupEntry`, `ReadDir`, `GetAttr`, `DeletePending`, `GetACL`,
 `Xattrs`, `Streams`, `Access`, `Read`, `Seek`, `TestLock`, `Root`, `SecInfo`,
 `ListShares`, `StatFS`, `Quota`, `Snapshots`, `MoveTarget`, `ServerNames` and `Spell`. Every other method may
 change state, and RFC 20 §4.3 allows a handler one. `vfs.Mutates(op Op) bool` answers
@@ -1548,6 +1549,7 @@ qualified so as not to read as the store's `metadata.Clients`, and a bare
 | `Create`, `Link` | `Namespace.Create`, with the umask, ACL set and extended attributes its `CreateArgs` carry, / `Link`, `Checks.CheckChange` on the parent, and for `Link` on the linked file, `ChangeAttrs`, whose link count and change time change | `Draw` (parent, new file) | coordinator; each other primary through `Peers.Prepare` and `Outcome` |
 | `Unlink`, `Rmdir`, `Rename` | `Namespace.Lookup`, `Files.Authorize`, `Checks.CheckChange` on the file, a replaced target and the destination parent, `Namespace.Unlink` / `Rename`; `Opens.Renamed` after a rename, and after an unlink or a rename over a file to clear its opens' entry | `Draw`; `Delete` for an orphan | coordinator; each other primary through `Peers.Prepare` and `Outcome` |
 | `GetAttr` | `Files.Get` | `Overlay` | primary |
+| `DeletePending` | `openstate.Opens.DeletePending` | — | primary |
 | `SetAttr` | `Files.SetAttrs`, with the mode mask and ACL set its `AttrChange` carries, `Files.Authorize`; `Checks.CheckChange` through the target's open, `ChangeSetID` for a mode setting setuid or setgid; `Opens.Update` for delete on close and suspended times; `Opens.Suspended` for the times its open suspends, for a size; `Capacity.Usage` for quota on an owner or group change; `Opens.Entry` and `Watches.Changed` for the change (below) | `Draw`; `Truncate` for a size; `CommitExistence` first for an owner or group change (§5.5) | primary |
 | `GetACL`, `Xattrs`, `Streams` | `Files.ACL` by the parts named, `Xattrs`, `Streams`, authorised inside ([RFC 7 §11.1](rfc-7-namespace-metadata.md#11.1%20Interface)) | — | primary |
 | `Access` | `Files.Granted`, through `authz` (§4.6) | — | primary |
@@ -1808,14 +1810,16 @@ with `ErrInvalid` carrying `InvalidError{TooBig}`; and a name the file does not
 already hold, on a file holding as many as its count bound allows
 ([RFC 7 §2.7](rfc-7-namespace-metadata.md#2.7%20Extended%20attributes%20and%20named%20streams)),
 with `ErrNoSpace`, a replaced value being no new attribute. `ChangeXattrs`
-refuses the same names, values and count, over its whole list, and changes
-nothing when it refuses. `SetXattr` and
+refuses the same names, values and count, over its whole list, and with
+`TooBig` a list whose values together pass the value bound, since one
+transaction holds it; it changes nothing when it refuses. `SetXattr` and
 `RemoveXattr` answer `ErrNotFound` for the name alone, a `Replace` or a removal
 of a name the file does not hold, never for the file: one gone under the call is
 `ErrStale`, so an adapter answers `ErrNotFound` from either as the attribute's
 absence. SMB answers them through rows it has: a set past the count is
 `ErrNoSpace`'s `STATUS_DISK_FULL` and a name past the bound `ErrNameTooLong`'s
-`STATUS_OBJECT_NAME_INVALID` ([RFC 22 §16.5](rfc-22-smb.md#16.5%20Errors)).
+`STATUS_OBJECT_NAME_INVALID`; `TooBig` is its `STATUS_EA_TOO_LARGE`
+([RFC 22 §16.5](rfc-22-smb.md#16.5%20Errors)).
 NFS answers them with the cells [RFC 21 §11.5](rfc-21-nfs.md#11.5%20Errors)
 gives the extended attribute operations: `NFS4ERR_NOXATTR` for an absent name,
 `NFS4ERR_INVAL` for a refused name and `NFS4ERR_XATTR2BIG` for `TooBig`. The count bound

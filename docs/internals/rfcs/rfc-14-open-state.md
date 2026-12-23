@@ -2859,6 +2859,20 @@ adapter checks no access for either
 > adapter passes today, fail. Allow it once a delete pending can name a stream and
 > the service can unlink one.
 
+**A directory that holds an entry is not marked.** Every entry counts, one the
+caller may not list or a protocol cannot show included. A set disposition of
+true on such a directory is refused `ErrNotEmpty` and changes nothing
+(MS-FSA 2.1.5.15.3). An open with `Delete.OnClose` on one is granted, and its
+close succeeds and sets no mark when the directory then holds an entry
+(MS-FSA 2.1.5.5), on every close path; a mark another open set stays. Clearing
+the disposition checks nothing, and a read-only refusal is decided first. The
+table reads through `Deps.Entries`, which reads at most one entry and checks no
+right. A set disposition runs under the directory's admission lock, so no
+create, link or rename into it comes between the read and the mark; an entry
+made after the read at a close is caught by the unlink, which refuses a
+directory that holds one. If the read fails, a set disposition fails with that
+error, and a close sets no mark and logs it.
+
 **The deferred unlink runs as the principal that marked the file.** Delete
 pending is held in the file's table with the entry — parent and name — the
 marking open was opened through (`Via`, `Name`), the principal that marked it
@@ -2943,7 +2957,8 @@ allows both.
 > shards wherever a subtree starts one, to serve a check whose only failure is
 > letting a rename succeed that Windows would refuse: the open keeps working,
 > since opens hold files, not names ([§3](#3.%20One%20table%20per%20file%2C%20at%20one%20primary)). A delete needs no more, because a
-> directory with any child is not empty and is refused anyway. An open counts
+> directory with any child is not empty and is refused anyway, as not empty
+> (§9.4), before its open children are looked at. An open counts
 > only under the directory it was opened through, not under the file's other
 > links. Count every ancestor, per shard, if a workload is shown to depend on
 > the refusal of a rename above an open grandchild.
@@ -3018,11 +3033,17 @@ package openstate // pkg/openstate
 
 type Deps struct {
 	Records metadata.OpenRecords // RFC 16: client records, durable opens and their locks, delete pending, the restart-notice number, NextID
+	Entries Entries              // whether a directory holds an entry (§9.4)
 	Budget  *resources.Budget    // RFC 24 §4.6: the open-state pool
 	Clock   Clock                // Elapsed for every deadline, Now only for a time a record stores
 	Rand    io.Reader            // every random bit of a token or confirm; crypto/rand in production
 	Metrics *metrics.Registry
 	Logger  *slog.Logger
+}
+
+// Entries is the one read open state makes of the namespace.
+type Entries interface {
+	HasEntries(ctx context.Context, dir FileID) (bool, error) // any entry, whoever may list it; reads at most one
 }
 
 // Clock is the subset of the node's clock the table reads, declared here as
@@ -3332,6 +3353,7 @@ type Opens interface {
 	Downgrade(ctx, who Caller, o OpenRef, q Seqs, access, deny Access) (seq uint32, err error) // the open's new Seq
 	ConfirmOpen(ctx, who Caller, o OpenRef, q Seqs) (seq uint32, err error)                   // §2.8; the open's new Seq
 	Update(ctx, who Caller, o OpenID, u OpenUpdate) error                   // delete on close and suspended times, through the open (§2.2, §9.4)
+	DeletePending(ctx, f FileKey) (bool, error)                             // whether f is delete pending (§9.4), whichever open made it so, volatile or durable; an open that asked delete on close and has not closed does not count; changes nothing
 	Close(ctx, who Caller, o OpenRef, q Seqs) (CloseResult, error)          // CloseResult{Orphan bool; Unlink *PendingUnlink}: open state never unlinks; the service runs it
 	Refused(ctx, who Caller, ref OpenRef, o LockOwner, q Seqs, cause error) error // §2.8: a refusal of a numbered request made before the step, the service's or an adapter's, judged at the owner's home primary and advancing Next as the step's answer cause would; an exempt cause advances nothing, and an owner with no Sequence stays new; ref names the open or lock state when o is zero
 	Abandon(ctx, who Caller, o OpenRef, prior *OpenPrior) (CloseResult, error) // §2.2: undoes an open whose answer failed, unsequenced: one the owner held goes back to prior, Seq included; a new one closes with its delete on close dropped
@@ -3581,6 +3603,7 @@ var (
 	ErrNotYoursSessioned = fmt.Errorf("%w: state created on a session, presented without one", ErrNotYours) // §2.2
 	ErrOpenMode        = errors.New("openstate: the reference's access mode does not allow the call") // CheckIO: a write through a read grant, before any authorisation (§2.4)
 	ErrDeletePending   = errors.New("openstate: file is delete pending")
+	ErrNotEmpty        = errors.New("openstate: directory is not empty")
 	ErrFileOpen        = errors.New("openstate: the file has an open") // §9.1: Releasing on a file any open holds, a clone's hold included
 	ErrReleasing       = errors.New("openstate: the file is being released") // §9.1: an open, or a second Releasing, while the mark is set; the service answers it stale
 	ErrBadSeqID        = errors.New("openstate: owner sequence out of order")
@@ -3626,7 +3649,7 @@ Deleted numbers are not reused.
 | L8 | After a failover, nothing is released before grace ends, except by a share's removal; a handover or a batch move of files hands the state over and runs no grace. | **(cluster)** Hold opens, locks and a grant, move the shard: no grace and every holding intact. Open a file, move the shard, unlink through the new primary: no release before grace ends. `DropShare` a share holding a blocked lock and a pending watch: both are answered, a reference there is `ErrBadState` and a reclaim `ErrNoReclaim`; the service's `ErrStale` for the share's handles is RFC 17's. |
 | L9 | Open state never makes an extent ineligible for eviction or reclamation. | Engine layer: hold an open and a lock on a file, evict and reclaim its extent: assert both proceed. |
 | L11 | (cluster) A primary serves no open state past its node lease expiry less the drift bound. | Pause a primary past its node lease, let a new primary finish grace, resume the old one: assert it grants nothing. |
-| L14 | A delete-pending file refuses every new open and every rename, keeps its name until its last open closes, and then loses that name through the ordinary unlink, run as the marker; it is durable while the file has a persistent open. | Open a file twice over SMB, the first delete-on-close; close the first. The name resolves, a third open through each protocol and a rename are refused `ErrDeletePending`; close the second, the name is gone and the file released; with a second hard link, only the opened name goes. Repeat on a persistent open across a failover, and with the last open closed by an administrator's revoke: the unlink runs as the marker. Hold a persistent open and a volatile open of one file and set the disposition through the persistent one, which holds delete access: `F‖id‖dp` is written. Close the persistent open: the record is gone, and the volatile open's close still removes the name. |
+| L14 | A delete-pending file refuses every new open and every rename, keeps its name until its last open closes, and then loses that name through the ordinary unlink, run as the marker; it is durable while the file has a persistent open. | Open a file twice over SMB, the first delete-on-close; close the first. The name resolves, a third open through each protocol and a rename are refused `ErrDeletePending`; close the second, the name is gone and the file released; with a second hard link, only the opened name goes. On a directory holding an entry, a set disposition is refused `ErrNotEmpty`, and the close of a delete-on-close open leaves it. Repeat on a persistent open across a failover, and with the last open closed by an administrator's revoke: the unlink runs as the marker. Hold a persistent open and a volatile open of one file and set the disposition through the persistent one, which holds delete access: `F‖id‖dp` is written. Close the persistent open: the record is gone, and the volatile open's close still removes the name. |
 | L15 | A reconnect matches only on client, principal, share, create ID and lease key, and rebinds the open to the reconnecting session, refused for a call with no session when the open was created on one; a replay returns its first result; an app instance closes only another client's open, for a caller that may read the file. | Reconnect an SMB durable v2 open with each of another client, principal, share, create ID and lease key: each refused, the exact match accepted. Reconnect with no session an open created on one: `ErrNotYoursSessioned`. Replay a create with a dropped reply: one open, `Replayed`. On a persistent open, replay a lock with a sequence after a failover: success and one lock; a two-range lock under one sequence takes both ranges, and its retry after a refusal is applied, not answered as a replay. Reconnect in S2, drop S2's last channel: `Timeout` starts; equal session IDs on two nodes: disconnecting one leaves the other's opens. App instance: B with A's instance closes A's open; a lower version, a caller without read, and A's own second create do not. |
 | L16 | One grant per (client, lease key, file); opens under one key never break their own lease; a v2 lease's epoch rises with every change of its kind sent to the holder, and a v1 lease's stays zero; an NFS delegation is never a handle grant; the service asks no grant for an open of a directory (§2.4); a new v2 lease starts at its request's epoch and a timeout raises none; an unasked return of a delegation is valid, an acknowledgement of a lease or oplock with no recall in flight is `ErrNoRecall`; a stat open breaks no grant; a change through an open breaks the caller's other keys. | Open a file twice from one client under one key, then under a second key: the second open does not break the first's lease, the third does, the first lease starts at the request's epoch (smbtorture `v2_epoch1`), each break carries a higher epoch, and no delegation is offered with the handle kind. Through the service (`internal/vfs`), open a directory asking a lease: granted none, and no key is recorded. Return a delegation with no recall outstanding: accepted, the grant gone. Acknowledge a lease break twice, and once after its recall timed out: each `ErrNoRecall`, nothing changed (smbtorture `breaking2`, `breaking5`, `lease.timeout`); an acknowledgement to a kind the recall did not ask is `ErrInvalid`, and the recall stays for a lease and ends at none for an oplock. A stat open from another client against a write lease: no break; one asking write-EA: broken. Rename through an open under key A a file with a lease under key B from the same client: B is broken; with no `via`, it is not. Race first opens under one free key on two files of one primary, by alice and by mallory under one `ClientGuid`: exactly one holds a lease, and the other's open is granted uncached. |
 | L17 | A lock names an owner, and an NFSv4 or NLM owner's locks never conflict with each other; an NLM lock needs no open. A lock request's ranges are granted all or none, at most 64 of them, and only a single range waits; an unlock stops at the first range its owner does not hold, `ErrRangeNotLocked`, which an NFSv4 or NLM owner never meets. A loss of NLM locks raises the durable NSM state number and reports it before grace. | Two NFSv4 lock-owners of one client lock one range: the second refused, its `LockedError` naming the first; one owner's overlapping ranges merge. An NLM lock is held with no open and refuses an overlapping NFSv4 lock. Over SMB, lock three ranges in one call whose third conflicts: refused, none held; a 65-range list: `ErrInvalid`, no step taken; a two-range list asking to wait: answered as not waiting. Unlock three in one call whose second is not held: `ErrRangeNotLocked`, the first released and the third held. Fail over a shard holding two hosts' NLM locks: the number rose before grace, both are reported through `Revoked`, their reclaims granted and a non-reclaim lock `ErrGrace`; a restart notice from one releases its locks at once. |
