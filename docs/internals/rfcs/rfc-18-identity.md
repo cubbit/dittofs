@@ -1911,8 +1911,8 @@ followed by one RID — a builtin `S-1-5-32-…` SID, a well-known one, one of
 any authority but 5 — gets no formula ID, as SSSD maps none, and under `sssd`
 is allocated. A directory whose own domain SID is not of that form gives no
 formula ID to any principal, and `id_source_collision` says so; its read
-clears the `IDMap` record, as any change of the domain SID does, and is not
-tried again. For the SID
+clears the `IDMap` record, as any change of the domain SID does, and once
+cleared is not tried again. For the SID
 D-R:
 
 1. k = ⌊R / `range_size`⌋, and first = k · `range_size`.
