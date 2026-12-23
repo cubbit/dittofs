@@ -16,16 +16,18 @@ mutex_fraction=100
 
 case $group in
 j1) pattern='^Benchmark(J1_|RawSequential$|RawSequentialOneFile$|RawRandom$|RawRandomOneFile$|RawLargeSequential$|RawOverwriteSequential$|RawOverwriteRandom$|RawColdPages$|RawWriteAtP99$)' ;;
-# j1a to j1e split j1 for the nightly cell's per-test limit, by what the rows
-# write: sequential writes, random writes, sequential overwrites, random
-# overwrites, and the rest. The 16-stream families, whose journal spares
-# dominate the setup time, are spread across the groups so each stays under the
-# limit on a loaded host. j1 remains the hand run's group.
+# j1a to j1f split j1 for the nightly cell's per-test limit: j1a to j1d hold
+# sequential writes, random writes, sequential overwrites and random overwrites;
+# j1e holds the remaining rows; and j1f the paced mixed-durability rows. The
+# 16-stream families, whose journal spares dominate the setup time, are spread
+# across the groups so each stays under the limit on a loaded host. j1 remains
+# the hand run's group.
 j1a) pattern='^Benchmark(J1_WriteSequential|RawSequential$|RawSequentialOneFile$)' ;;
 j1b) pattern='^Benchmark(J1_WriteRandom|RawRandom$|RawRandomOneFile$)' ;;
 j1c) pattern='^Benchmark(J1_OverwriteSequential|RawOverwriteSequential$)' ;;
 j1d) pattern='^Benchmark(J1_OverwriteRandom|RawOverwriteRandom$)' ;;
 j1e) pattern='^Benchmark(J1_WriteAtP99|J1_LargeSequential$|J1_MixedDurability$|J1_SyncBound$|J1_IdleSeal$|J1_OverCapacity$|J1_WriteColdPages$|RawLargeSequential$|RawColdPages$|RawWriteAtP99$)' ;;
+j1f) pattern='^BenchmarkJ1_MixedDurabilityRates$' ;;
 j2) pattern='^Benchmark(J2_|RawScaling$)' ;;
 j3) pattern='^Benchmark(J3_|Stats$)' ;;
 *) echo "bench-data.sh: unknown group $group" >&2; exit 2 ;;

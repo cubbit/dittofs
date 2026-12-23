@@ -1307,9 +1307,9 @@ suites:
   # .metrics) for dt history, and {out} keeps each group's bench.txt-shaped file (for
   # benchstat), its cpu, mutex, block and heap profiles, and meta.txt (toolchain, filesystem
   # and mount options, the device's raw fsync probe). One test per group because the reader
-  # reads per named test; test/journal/bench-data.sh runs it. j1 is split into j1a to j1e so
+  # reads per named test; test/journal/bench-data.sh runs it. j1 is split into j1a to j1f so
   # each stays under the test limit on a loaded host; the hand run's j1 keeps the whole group.
-  # Seven tests at the 30m test limit plus 5m for the fixture need the 215m cell.
+  # Eight tests at the 30m test limit plus 5m for the fixture need the 245m cell.
   # DITTOFS_BENCH_DIR, unset being exit 2 as journal-bench's, is the host's data drive below,
   # which the host owner confirmed.
   # needs host:dedicated, not a shared runner, whose busy neighbours' noise the throughput
@@ -1335,14 +1335,14 @@ suites:
   # benchmark, which a go-json cell grades as failed.
   journal-bench-data:
     cmd: test/journal/bench-data.sh {test} {out}
-    tests: [j1a, j1b, j1c, j1d, j1e, j2, j3]
+    tests: [j1a, j1b, j1c, j1d, j1e, j1f, j2, j3]
     env: { DITTOFS_BENCH_DIR: /srv/perf/data/journal-bench }
     format: exit
     metrics: go-bench
     tier: nightly
     blocking: false
     needs: [linux, host:dedicated]
-    timeout: { test: 30m, cell: 215m }
+    timeout: { test: 30m, cell: 245m }
   # RFC 20 §6.10's end-to-end benchmark over NFS on the dedicated host: DittoFS's NFS adapter
   # against the kernel's NFS server, GETATTR and LOOKUP a second through the scripted client,
   # fio's 1 MiB sequential throughput on NFSv3 and NFSv4.1 with nconnect 1 and 4, a 4 KiB write's
