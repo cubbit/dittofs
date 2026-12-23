@@ -1350,7 +1350,7 @@ each direction on its own:
   unhealthy with `ErrDenied` of any cause. While *n* is above one, a re-admitted
   direction's first transfer that fails with `ErrDenied` turns it unhealthy at
   once, without waiting for the failure window. *n* returns to one once a
-  transfer in that direction, dispatched since its last re-admission,
+  try in that direction, started since its last re-admission,
   succeeds *(narrowed 2026-12-23, after the user's acceptance)*; a probe does not reset it, since a probe
   may pass throughout. One rule covers a probe that flaps and a failure the
   probe cannot see — a policy denying the block prefix, a proxy refusing the
@@ -1378,8 +1378,9 @@ each direction on its own:
   since its own probe would fail too; the shared probe and its check keep
   running, so the pause ends at the next pass, at a failure no check confirms,
   or once throttled answers that hand the probe on span the failure window,
-  since a throttled answer says nothing of the key, and never latches *(added
-  2026-12-23, after the user's acceptance)*;
+  since a throttled answer says nothing of the key, and does not latch but
+  in one shape the implementation names, a called store whose probes
+  alternate pass and fail *(added 2026-12-23, after the user's acceptance)*;
 - a probe **MUST** be bounded in time like any call, and one that does not
   return within its bound is a failed probe. A hung probe that left the store
   healthy would keep sending traffic to a dead store;
@@ -1668,7 +1669,7 @@ setting:
 | class order | demand, then background, then speculation | [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows) |
 | header cap | fixed header fields, one index entry per chunk at the format's chunk-count cap, and one census entry per transform stage at its longest: the largest header the codec writes | [§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound); a constant of the block format version ([RFC 2 §5](rfc-2-carver.md#5.%20The%20block%20assembler), P4) |
 | probe interval | 5 s per direction, healthy or not, whatever the traffic | about one interval: two consecutive failed probes, the second at once, are unhealthy; two consecutive successes, the second at once, are healthy ([§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work)) |
-| re-admission backoff | the probe interval × 2^(*n*−1), at most 15 min, per store and direction; *n* starts at one, rises when the direction turns unhealthy within 60 s of its re-admission or with `ErrDenied`, and returns to one when a transfer in that direction, dispatched since its last re-admission, succeeds *(narrowed 2026-12-23, after the user's acceptance)* | a direction that keeps failing is re-admitted ever more rarely, never latched; an unprobed direction turns healthy when it runs out ([§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work)) |
+| re-admission backoff | the probe interval × 2^(*n*−1), at most 15 min, per store and direction; *n* starts at one, rises when the direction turns unhealthy within 60 s of its re-admission or with `ErrDenied`, and returns to one when a try in that direction, started since its last re-admission, succeeds *(narrowed 2026-12-23, after the user's acceptance)* | a direction that keeps failing is re-admitted ever more rarely, never latched; an unprobed direction turns healthy when it runs out ([§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work)) |
 | failure window | 30 s | a direction whose every transfer failed for this long, with its probe passing or with no probe, turns unhealthy, and recovers only on its own evidence ([§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work)) |
 | throughput floor | 64 KiB/s over 30 s, judged on the store's aggregate per direction; a transfer moving no byte for 30 s, or under a quarter of its store's mean per-transfer rate over 30 s, fails regardless | [§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports) |
 | first-byte bound | 10 s: to the first encoded byte of a get; to the first byte accepted of a put, and from its last byte sent to the acknowledgement | [§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports) |
@@ -2068,7 +2069,7 @@ keeps it from holding its share's flow at its cap while that share's reads wait.
 | S25 | A direction registered without a probe is never probed; while unhealthy it turns healthy once its re-admission backoff has run, so it never latches. |
 | S26 | Every unhealthy direction reports the cause that turned it, or the error of the own probe that found a shared turn to be the store's own; a quota refusal is distinguishable from an access refusal and from an outage. |
 | S27 | Destroyed material is reported as itself, never as `ErrCorrupt`, and never counts toward health. |
-| S28 | A direction is re-admitted no sooner than its re-admission backoff, the probe interval × 2^(*n*−1) up to 15 minutes, where *n* rises each time it turns unhealthy within 60 s of re-admission or with `ErrDenied`, and returns to one on a successful transfer in that direction dispatched since its last re-admission *(narrowed 2026-12-23, after the user's acceptance)*; it is never latched. |
+| S28 | A direction is re-admitted no sooner than its re-admission backoff, the probe interval × 2^(*n*−1) up to 15 minutes, where *n* rises each time it turns unhealthy within 60 s of re-admission or with `ErrDenied`, and returns to one on a successful try in that direction started since its last re-admission *(narrowed 2026-12-23, after the user's acceptance)*; it is never latched. |
 
 ## 7. Conformance
 

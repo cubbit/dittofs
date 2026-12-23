@@ -150,7 +150,7 @@ can cite them.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R3 | The syncer probes every registered store, in each direction, every 5 s, healthy or not and whatever its traffic, through `Store`'s `Health`, RFC 4's probe call | MUST | RFC 3 §2.8; §2.10, "probe interval"; §1.3; RFC 4 §4.7 | T5.2 |
-| R4 | A transfer that fails with an error counting toward health has its direction probed at once (D6) | SHOULD | RFC 3 §2.8 | T5.4 |
+| R4 | A transfer that fails with an error counting toward health, on a try started since the last re-admission, has its direction probed at once (D6) | SHOULD | RFC 3 §2.8 | T5.4 |
 | R5 | Stores registered under one `ProbeKey` share one probe per direction for detecting an outage; a store under the zero key shares with nothing | MUST | RFC 3 §2.8; §1.3 | T5.2 |
 | R6 | At most one probe per `ProbeKey` and direction runs at a time, a store's own re-admission probe included, so the client the stores share carries at most two | invariant | RFC 3 §2.8; RFC 4 §4.10 | T5.2, T5.4 |
 | R7 | Two consecutive failed probes make a direction unhealthy, and two consecutive passing ones make it healthy again, once its backoff has run and except as R14 restricts | invariant | RFC 3 §2.8; §6, RFC 3 S15 | T5.1, T5.2 |
@@ -172,7 +172,7 @@ can cite them.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R15 | A direction that turns unhealthy is re-admitted no sooner than its re-admission backoff after it turned: the probe interval × 2^(*n*−1), at most 15 minutes | invariant | RFC 3 §2.8; §2.10, "re-admission backoff"; §6, RFC 3 S28 | T5.1 |
-| R16 | *n* starts at one, rises by one each time the direction turns unhealthy within 60 s of its last re-admission or with `ErrDenied` of any cause, and returns to one once a transfer in that direction, dispatched since its last re-admission, succeeds. A probe never resets it | invariant | RFC 3 §2.8; §2.10; §6, RFC 3 S28 | T5.1, T5.4 |
+| R16 | *n* starts at one, rises by one each time the direction turns unhealthy within 60 s of its last re-admission or with `ErrDenied` of any cause, and returns to one once a try in that direction, started since its last re-admission, succeeds. A probe never resets it | invariant | RFC 3 §2.8; §2.10; §6, RFC 3 S28 | T5.1, T5.4 |
 | R17 | While *n* is above one, a re-admitted direction's first transfer that fails with `ErrDenied` turns it unhealthy at once, without waiting for the failure window | invariant | RFC 3 §2.8 | T5.1, T5.4 |
 | R18 | A direction that keeps failing is retried at most every 15 minutes and never given up on: health is never a flag that stops attempts until something clears it | MUST NOT | RFC 3 §2.8, its `decision:` and "Health is probed, never stored as a flag" | T5.1, T5.4 |
 
@@ -235,7 +235,7 @@ the counters T5.5 keeps as E3's D11 does.
   O(1) state, with no ring of outcomes. The streak does not expire, so two counting failures 30 s
   or an hour apart with nothing between them trip it: a store that carried nothing in between
   has shown nothing else.
-  A success that ends while its direction is unhealthy can only be a transfer dispatched before
+  A success that ends while its direction is unhealthy can only be a try of a transfer dispatched before
   the turn, since every later one is refused. It changes nothing: it neither re-admits nor resets
   *n*, so a transfer in flight at a trip cannot cut a flapping store's backoff short. A try that
   started before the last re-admission and ends after it changes nothing either, success or
@@ -303,7 +303,8 @@ the counters T5.5 keeps as E3's D11 does.
   goroutine that calls `Health` for the group, so at most one probe runs at a time (R6). Each
   time the slot frees, it runs, in this order:
   1. the shared probe, when it is due: the interval has run, D5 sends a pair's second probe at
-     once (R8), or a transfer failure asked for one (D6);
+     once (R8), or a transfer failure asked for one (D6), a round so asked yielding once to an
+     own probe already due;
   2. the second own probe of a store whose first own probe just passed;
   3. own probes due, earliest due first, except the store the shared probe calls: a
      window-tripped store's falls due when its backoff runs out, and again one backoff after
@@ -352,15 +353,16 @@ the counters T5.5 keeps as E3's D11 does.
   `ponytail:` own re-admission probes share the group's one slot; *K* window-tripped stores on
   one key take about 2·*K* round trips to re-admit, so past about 9,000 such stores at 50 ms a
   fix is seen later than the 15-minute cap. Two ceilings come lower: a failed own probe does not
-  raise *n*, so about 100 stores failing with `ErrTransient`, each probed once per 10 s backoff
-  at 50 ms a probe, fill the slot; and an own probe that hangs holds the slot for the 10 s bound,
+  raise *n*, so about 100 stores failing with `ErrTransient`, each probed once per 5 s backoff
+  at *n* = 1 and 50 ms a probe, fill the slot, as do throttled own probes, which repeat an
+  interval later whatever *n* is; and an own probe that hangs holds the slot for the 10 s bound,
   so 30 of them delay a recovered store by about five minutes. Upgrade by giving own probes slots of their own,
   counted in RFC 4 §4.10's client limit, when a measured re-admission lags its backoff by more
   than one interval. A `decision:` marker at the slot names the order and the pause rule. It
   also names the pause's gap: while paused, a store its window tripped, other than the one the
   shared probe calls, ignores the shared result and gets no own probe until a pass of the shared
-  probe or of a check pair lifts the pause, the checks rotating onto it meanwhile, so the gap
-  lasts as long as the confirmed outage (an exception to R10 and R14, bounded
+  probe or of a check pair lifts the pause, or throttled hand-ons span the failure window, the
+  checks rotating onto it meanwhile, so the gap lasts as long as the confirmed outage (an exception to R10 and R14, bounded
   by the outage, accepted by the user on 2026-12-21). Prior art: none found for sharing a probe across tenants.
 - **D4, a probe's bound is the first-byte bound, 10 s.** RFC 3 §2.8 bounds a probe "like any
   call" and gives it no value of its own, and a probe is one request whose answer is its first
@@ -404,7 +406,8 @@ the counters T5.5 keeps as E3's D11 does.
   once, not an interval later, at the cost of one extra probe per join. A `decision:` marker says
   that a failed probe while already unhealthy waits an interval. Prior art: none found.
 - **D6, the immediate probe after a counting failure is at most one per interval.** A transfer
-  failure that counts asks its group for a shared probe at once. The request is a send on a
+  failure that counts, on a try started since the last re-admission, asks its group for a shared
+  probe at once. The request is a send on a
   channel of one, and the loop honours it only if no request was honoured within the last probe
   interval. A store failing every transfer therefore brings the shared probe forward at most
   once per interval, not once per failure; the rounds it starts run as D5 bounds them, so the
@@ -666,8 +669,8 @@ internal/node/content/
   - `pool.go`: `New` sets each half's `onOutcome` (E4's D10) to a recorder that feeds each try's
     `outcome` into `next` (D1). A counting failure also asks the group for a probe (D6).
   - `probe.go`: own re-admission probes, ordered behind the shared probe and paused while a failed
-    shared pair's check fails too, until the next shared or check pass or a shared failure no
-    check confirms, the checks rotating across the members while paused (D3), with D3's
+    shared pair's check fails too, until the next shared or check pass, a shared failure no
+    check confirms, or throttled hand-ons that span the failure window, the checks rotating across the members while paused (D3), with D3's
     `ponytail:` and `decision:` at the slot.
     An own probe goes only to an unhealthy store, whose failures count whoever's call failed
     last, so its result steps the store as own evidence and leaves the group's record of whose
@@ -798,7 +801,8 @@ wait for probes to end at shutdown and at `Unregister`.
   `outcome{dir, ok, counts, cause}` (its D10), its `fixed.go` first-byte bound (its D12), and
   reads `counts`, never the error (its D11). What it lacks for E5: nothing.
 - **RFC 4 plan epic 8's §9 point 3 is answered by D3.** The wait is checked in T5.4 against 200
-  stores on one key; its ceiling, about 9,000 window-tripped stores on one key at 50 ms, is D3's
+  stores on one key; its ceilings, about 9,000 window-tripped stores on one key at 50 ms, and
+  lower, about 100 stores failing with `ErrTransient` or 30 own probes that hang, are D3's
   `ponytail:`. The customer scale target has 10⁴ namespaces, which could sit on one configuration;
   for all of them to be tripped by the failure window at once, a fault must deny every block
   prefix while the shared probe passes.
