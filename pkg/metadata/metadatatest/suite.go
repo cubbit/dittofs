@@ -234,6 +234,7 @@ func Run(t *testing.T, open Opener) {
 		{"SweepRacesRefresh", testSweepRacesRefresh},
 		{"SweepStaleRows", testSweepStaleRows},
 		{"Positions", testPositions},
+		{"SettingDeletesRaise", testSettingDeletesRaise},
 		{"PrincipalsRaisedOncePerWrite", testPrincipalsRaisedOncePerWrite},
 		{"PrincipalRemovalsRaise", testPrincipalRemovalsRaise},
 		{"PrincipalsRaisedPerAttempt", testPrincipalsRaisedPerAttempt},

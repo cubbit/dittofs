@@ -71,6 +71,51 @@ func testPositions(t *testing.T, kvo Opener) {
 	}
 }
 
+// A deleted setting leaves no row to hold a position, so a reader finds the
+// delete by the generation it raises and the row its scope lost. A delete that
+// finds no row, under expect zero, changes nothing and raises nothing.
+func testSettingDeletesRaise(t *testing.T, kvo Opener) {
+	s, _ := newStore(t, kvo)
+	cp := s.ControlPlane()
+
+	put := func(key string) uint64 {
+		setting := entity.Setting{
+			Scope: instScope,
+			Key:   key,
+			Value: []byte("1"),
+		}
+		gen, err := cp.PutSetting(ctx, setting, 0)
+		must(t, err)
+
+		return gen
+	}
+	put("kept")
+	gone := put("gone")
+
+	kept := all(t, cp.Settings(ctx, instScope))[1]
+	before := settingsCounter(t, s)
+
+	for _, c := range []struct {
+		name   string
+		expect uint64
+	}{
+		{"setting deleted", gone},
+		{"absent setting deleted", 0},
+	} {
+		must(t, cp.DeleteSetting(ctx, instScope, "gone", c.expect))
+
+		// Only the first delete finds a row, so both leave the same state.
+		if got := settingsCounter(t, s); got != before+1 {
+			t.Errorf("%s: settings generation %d, want %d", c.name, got, before+1)
+		}
+
+		rows := all(t, cp.Settings(ctx, instScope))
+		if len(rows) != 1 || rows[0].Key != "kept" || rows[0].Position != kept.Position {
+			t.Errorf("%s: rows %+v, want only %+v", c.name, rows, kept)
+		}
+	}
+}
+
 // One write of a user with a protocol ID, a group and two memberships
 // raises the principals generation once, and both principals it writes
 // carry that one position.
