@@ -406,7 +406,10 @@ const windowRounds = 2
 // may take, which holds however long a file went between writes: a round split
 // in two carries fewer than its cut-off must take, and the commit after it more
 // than it may. On a slow host a file can go an age or more between two writes,
-// and a round then legally misses it.
+// and a round then legally misses it. The pairing holds only while each
+// commit carries the whole batch its span reported: a batch split under one
+// span (a conflict or a timeout halves it) is several store transactions, and
+// then the check falls back to the file counts below.
 //
 // decision: with no cut-offs to pair (spans nil), the check is on file counts,
 // not on the commits' starts: a start is read when the store transaction
@@ -424,6 +427,12 @@ func appendIntervalError(
 	spans []roundSpan,
 	widest, age time.Duration,
 ) error {
+	for i, c := range commits {
+		if spans != nil && c.files != spans[i].files {
+			spans = nil
+		}
+	}
+
 	if spans != nil {
 		for i, c := range commits {
 			if c.files < spans[i].least || c.files > spans[i].most {
