@@ -169,9 +169,11 @@ func covering(r kv.Reader, share entity.ShareID, file entity.FileID, want entity
 			return nil, entity.ErrDelay // a half-copied extent is never served
 		}
 	}
-	holes, err := holesOver(r, share, file, e, ms.holeSpan(f))
-	if err != nil {
-		return nil, err
+	var holes []hole
+	if !ms.noHoles(f) {
+		if holes, err = holesOver(r, share, file, e, ms.holeSpan(f)); err != nil {
+			return nil, err
+		}
 	}
 	holes = dataHoles(holes)
 	refs, err := refsOver(r, share, file, e)

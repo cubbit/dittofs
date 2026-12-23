@@ -373,9 +373,12 @@ func (s *existState) bound(op PendingOp) (int, error) {
 // the commit never cuts one, and writing a record at its key replaces it.
 func (s *existState) load(w entity.Extent) error {
 	if !covered(s.loadedHoles, w) {
-		hs, err := holesOver(s.tx, s.share, s.file, w, s.ms.holeSpan(s.f))
-		if err != nil {
-			return err
+		var hs []hole
+		if !s.ms.noHoles(s.f) {
+			var err error
+			if hs, err = holesOver(s.tx, s.share, s.file, w, s.ms.holeSpan(s.f)); err != nil {
+				return err
+			}
 		}
 		for _, h := range hs {
 			switch {

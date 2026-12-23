@@ -174,6 +174,17 @@ func (ms masks) owed(h hole) bool {
 func (ms masks) holeSpan(f entity.File) int64 { return ms.span(f.MaxSpan) }
 func (ms masks) ovSpan(f entity.File) int64   { return ms.span(f.MaxOverwrite) }
 
+// noHoles reports that f has no hole record: every byte below its size is
+// charged, and no removal is pending, which may leave masked records behind.
+// Its lookups then skip the hole records: filling a hole deletes its record,
+// and a store may keep deleted keys a while and step over each, so a seek
+// under a file written out of order reads up to every record it ever had.
+//
+// ponytail: a file that keeps one hole below the offset still pays for the
+// deleted records between them. Have the store bound a seek over deleted
+// keys if a sparse file written in small pieces shows in a profile.
+func (ms masks) noHoles(f entity.File) bool { return len(ms) == 0 && f.Charged == f.Size }
+
 func (ms masks) span(longest int64) int64 {
 	if len(ms) == 0 {
 		return 0
