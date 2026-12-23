@@ -305,9 +305,11 @@ const fillBackstop = 10 * time.Second
 // is b3Uploads of B's uploads; every block of either flow is deleted once
 // its Upload returns.
 // It reports B's p99 wait as a share of one round, wait-p99/round, beside
-// round-ns, a-over-cap, a-over-cap-raw and b-retried, and B's throughput.
+// round-ns, a-over-cap, a-over-cap-raw and b-retried, B's throughput, and
+// the peak heap as B1 reports it.
 // It fails unless a-over-cap, A's dispatches past its cap beside a B not
-// parked in debt, is 0.
+// parked in debt, is 0, and unless some dispatch came while A held its cap
+// beside such a B, without which a 0 proves nothing.
 //
 // decision: both flows upload, unlike RFC 3 §7.4's setup of uploads beside
 // fetches. Uploads and fetches run in separate halves that share no worker,
