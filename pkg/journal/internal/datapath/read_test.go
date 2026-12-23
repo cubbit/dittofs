@@ -348,7 +348,7 @@ func TestReadRecordReadsTheRestOfTheBodyOnlyWhenThePiecesEndShort(t *testing.T) 
 				t.Fatalf("the span names %d pieces, want the one record's", len(placed))
 			}
 			before := seam.Calls(kit.OpRead)
-			payload, _, _, verdict, err := c.readRecord(context.Background(), c.streams.For(f), f, placed[0].Record, placed, new([]byte), false)
+			payload, _, _, verdict, err := c.readRecord(context.Background(), c.streams.For(f), f, placed[0].Record, placed, new([]byte), false, nil)
 			if err != nil || verdict != recordVerifies {
 				t.Fatalf("readRecord = verdict %d, %v; want it to verify", verdict, err)
 			}

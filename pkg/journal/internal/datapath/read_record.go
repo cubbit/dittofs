@@ -60,7 +60,9 @@ func recordBuf(bp *[]byte, n int64) []byte {
 // bytes starting at payload offset off. It is the whole payload for a legacy
 // or one-piece record, and the contiguous range of verified payload pieces a
 // read asked for in a multi-piece record. data aliases the pooled buffer the
-// caller passed as *bp, and is copied out before it is handed back.
+// caller passed as *bp, and is copied out before it is handed back, except when
+// the read put it straight into the caller's own destination: data is then that
+// destination.
 type recordPayload struct {
 	off  int64
 	data []byte
@@ -95,7 +97,12 @@ func (p recordPayload) slice(off, n int64) []byte {
 // nothing is held when it returns: a retirement of the segment that begins
 // while the record is read waits for the reference, and one that began before
 // finds the read refused with segment.ErrSegmentGone.
-func (c *Core) readRecord(ctx context.Context, st *segment.Stream, id core.FileID, at index.RecordAt, pieces []index.Placed, bp *[]byte, needMTime bool) (payload recordPayload, h format.RecordHeader, mtime int64, verdict recordVerdict, err error) {
+//
+// dst, when not nil, is where the caller wants the one piece in pieces, and is
+// as long as it. A read readInto can serve goes straight into it; any other
+// leaves it alone. When the record does not verify, or the read fails, dst is
+// as it was or all zeros.
+func (c *Core) readRecord(ctx context.Context, st *segment.Stream, id core.FileID, at index.RecordAt, pieces []index.Placed, bp *[]byte, needMTime bool, dst []byte) (payload recordPayload, h format.RecordHeader, mtime int64, verdict recordVerdict, err error) {
 	if err = ctx.Err(); err != nil {
 		return recordPayload{}, format.RecordHeader{}, 0, 0, err
 	}
@@ -116,6 +123,9 @@ func (c *Core) readRecord(ctx context.Context, st *segment.Stream, id core.FileI
 	first := int64(format.RecordHeaderSize)
 	if c.set.FormatVersion() < format.PieceChecksumsVersion {
 		first = min(format.RecordHeaderSize+coveredBody(pieces), max(c.set.Cap()-off, format.RecordHeaderSize))
+	}
+	if len(dst) >= format.PieceSize {
+		first += format.WriteMTimeSize // readInto checks it with piece 0
 	}
 	buf := recordBuf(bp, first)
 	got, err := readAtLeast(ref, at.Segment, buf, off, format.RecordHeaderSize)
@@ -145,6 +155,10 @@ func (c *Core) readRecord(ctx context.Context, st *segment.Stream, id core.FileI
 	// A format-3 header met under an older active version takes the whole
 	// path: only an active version 3 journal writes piece-checksum records.
 	if c.set.FormatVersion() >= format.PieceChecksumsVersion && h.Layout == format.LayoutPieceChecksums && h.PieceCount() > 1 {
+		if intoDst(h, pieces, dst) && got >= format.RecordHeaderSize+format.WriteMTimeSize {
+			payload, verdict, err = readInto(ref, identity, at, h, int64(pieces[0].Skip), bp, dst)
+			return payload, h, 0, verdict, err
+		}
 		return c.readPieceRecord(ctx, ref, identity, at, h, pieces, bp, needMTime)
 	}
 	need := int64(format.RecordHeaderSize) + h.DataSize()
@@ -263,6 +277,59 @@ func (c *Core) readPieceRecord(ctx context.Context, ref segment.Ref, identity co
 	return recordPayload{off: payloadOff, data: bodyData}, h, mtime, recordVerifies, nil
 }
 
+// intoDst answers whether readInto can serve a read of pieces into dst: a
+// write's record, one piece, and whole payload pieces, since a checksum covers
+// all of a payload piece and dst has no room for the rest of one.
+//
+// ponytail: a fill's record and a read that starts or ends inside a payload
+// piece take the copying path. Read the whole payload pieces in the middle
+// into dst and the ends into the pooled buffer when such reads show in a
+// profile.
+func intoDst(h format.RecordHeader, pieces []index.Placed, dst []byte) bool {
+	if len(dst) < format.PieceSize || h.Kind != format.KindWrite || len(pieces) != 1 {
+		return false
+	}
+	start := int64(pieces[0].Skip)
+	end := start + int64(len(dst))
+	return start%format.PieceSize == 0 && (end%format.PieceSize == 0 || end == h.Extent.Len)
+}
+
+// readInto reads the payload of a multi-piece write record from skip on
+// straight into dst, which intoDst accepted, and then verifies the checksum
+// table and each payload piece there. *bp holds the record's header and the
+// modification time after it, and is reused for the table. dst is cleared
+// unless every check passed, so no byte that did not verify stays in it.
+func readInto(ref segment.Ref, identity core.JournalID, at index.RecordAt, h format.RecordHeader, skip int64, bp *[]byte, dst []byte) (payload recordPayload, verdict recordVerdict, err error) {
+	var mtime [format.WriteMTimeSize]byte
+	copy(mtime[:], (*bp)[format.RecordHeaderSize:])
+	body := int64(at.Offset) + format.RecordHeaderSize
+	table := recordBuf(bp, h.TableSize())
+	if err := readFull(ref, at.Segment, table, body+h.BodySize()); err != nil {
+		return recordPayload{}, 0, err
+	}
+	if format.VerifyPayloadTable(table, identity, h) != nil {
+		return recordPayload{}, recordBodyBad, nil
+	}
+	if err := readFull(ref, at.Segment, dst, body+format.WriteMTimeSize+skip); err != nil {
+		clear(dst)
+		return recordPayload{}, 0, err
+	}
+	piece := int(skip / format.PieceSize)
+	for rest := dst; len(rest) > 0; piece++ {
+		n := min(format.PieceSize, len(rest))
+		var head []byte
+		if piece == 0 {
+			head = mtime[:]
+		}
+		if format.VerifyPayloadPiece(identity, h, table, piece, head, rest[:n]) != nil {
+			clear(dst)
+			return recordPayload{}, recordBodyBad, nil
+		}
+		rest = rest[n:]
+	}
+	return recordPayload{off: skip, data: dst}, recordVerifies, nil
+}
+
 // readRecordHeld reads a record as readRecord does, through the unread set:
 // a record no read has returned yet gets the bound's full attempts, one
 // already unread gets one — it has failed — and a read that fails marks the
@@ -309,7 +376,7 @@ func (c *Core) readPieceRecord(ctx context.Context, ref segment.Ref, identity co
 // error, and a segment gone mid-read reaches its own leg instead of
 // marking the record unread. Overturned by a Try variant that takes the
 // read's classification per attempt.
-func (c *Core) readRecordHeld(ctx context.Context, st *segment.Stream, id core.FileID, at index.RecordAt, pieces []index.Placed, bp *[]byte, needMTime bool) (payload recordPayload, h format.RecordHeader, mtime int64, verdict recordVerdict, err error) {
+func (c *Core) readRecordHeld(ctx context.Context, st *segment.Stream, id core.FileID, at index.RecordAt, pieces []index.Placed, bp *[]byte, needMTime bool, dst []byte) (payload recordPayload, h format.RecordHeader, mtime int64, verdict recordVerdict, err error) {
 	// The range carries no length: the pieces size the read, not the record —
 	// a fill's span runs past it, a partial read's stops short — and a mark
 	// follows a read that returned no header to take the length from. A zero
@@ -385,7 +452,7 @@ func (c *Core) readRecordHeld(ctx context.Context, st *segment.Stream, id core.F
 	}
 	_, _ = readretry.Do(ctx, c.clock, attempts, func() error {
 		var rerr error
-		payload, h, mtime, verdict, rerr = c.readRecord(ctx, st, id, at, pieces, bp, needMTime)
+		payload, h, mtime, verdict, rerr = c.readRecord(ctx, st, id, at, pieces, bp, needMTime, dst)
 		lastErr, complete = rerr, true
 		return rerr
 	})
