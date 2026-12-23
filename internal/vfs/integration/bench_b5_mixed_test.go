@@ -49,6 +49,9 @@ var benchMixedFsyncers = []int{1, 4}
 // swept into the second batch, so both count and the metric is a lower bound.
 // Production's batch bound is 256, so the commits per round here are an upper
 // bound of production's.
+//
+// It also reports the steps stepRecorder lists, over the same windows;
+// vfs-before-engine is the fsyncs' alone.
 func benchB5Mixed(b *testing.B) {
 	for _, k := range benchMixedFsyncers {
 		b.Run(fmt.Sprintf("fsyncers=%d", k), func(b *testing.B) {
@@ -102,6 +105,8 @@ func benchB5MixedWith(b *testing.B, k int) {
 		keys, splits   int
 	)
 
+	steps := stepTotals{}
+
 	b.ResetTimer()
 
 	for i := range b.N {
@@ -112,6 +117,8 @@ func benchB5MixedWith(b *testing.B, k int) {
 		window += w.took
 		keys += w.keys
 		splits += w.splits
+
+		steps.add(w.steps)
 
 		counts.txns += w.counts.txns
 		counts.records += w.counts.records
@@ -166,16 +173,24 @@ func benchB5MixedWith(b *testing.B, k int) {
 	if err := mixedError(counts, splits); err != nil {
 		b.Fatalf("%d fsyncing files: %v", k, err)
 	}
+
+	if err := steps.composed(); err != nil {
+		b.Fatalf("%d fsyncing files: %v", k, err)
+	}
+
+	steps.report(b)
 }
 
 // mixedWindow is one window of the mixed case: the latency of each appender
 // write and of each fsync begun in it, how long it lasted, what the store
-// committed in it, the keys the store wrote and the group commit's splits.
+// committed in it, the keys the store wrote, the group commit's splits and the
+// steps that ended in it.
 type mixedWindow struct {
 	writes, fsyncs []time.Duration
 	took           time.Duration
 	counts         mixedCounts
 	keys, splits   int
+	steps          stepSamples
 }
 
 // benchMixedDeadline bounds one window: benchMixedWrites periods, plus room
@@ -186,6 +201,14 @@ const benchMixedDeadline = benchBurstDeadline + 10*benchExistenceAge
 // blocks from block from, while the k fsyncing files overwrite and fsync until
 // the appenders are done. The window runs from the record's emptying to the
 // last appender write; an fsync begun after it is not counted.
+//
+// decision: an fsync begun in the window and still running at its end counts
+// with its whole latency, as dropping it would drop the slow ones first, but
+// the steps are kept only when they end in the window, so the store's
+// background work after it is in no step. So up to k fsyncs a window are in
+// fsync-p99-µs without all their steps. Overturned if a window holds so few
+// fsyncs that k of them move a step's p99: then close the steps once those
+// fsyncs return.
 func benchMixedWindow(b *testing.B, c *bench, k int, from int64) mixedWindow {
 	b.Helper()
 
@@ -198,6 +221,8 @@ func benchMixedWindow(b *testing.B, c *bench, k int, from int64) mixedWindow {
 	c.txns.takeTxns()
 
 	splits := c.e.Stats().GroupCommitSplits
+	c.steps.openWindow()
+
 	start := time.Now()
 
 	fctx, stop := context.WithCancel(ctx)
@@ -221,6 +246,7 @@ func benchMixedWindow(b *testing.B, c *bench, k int, from int64) mixedWindow {
 		},
 	)
 
+	steps := c.steps.closeWindow()
 	txns := c.txns.takeTxns()
 	written := c.counts.Take()
 	took := time.Since(start)
@@ -242,6 +268,7 @@ func benchMixedWindow(b *testing.B, c *bench, k int, from int64) mixedWindow {
 		counts: mixedTally(txns),
 		keys:   written.Sets + written.Deletes,
 		splits: int(splits),
+		steps:  steps,
 	}
 	for _, ws := range writes {
 		w.writes = append(w.writes, ws...)
@@ -317,7 +344,7 @@ func benchMixedFsyncs(
 
 		start := time.Now()
 
-		if _, err := c.fs.Commit(ctx, c.admin, ref, 0, 0); err != nil {
+		if _, err := c.fs.Commit(c.steps.withCallStart(ctx), c.admin, ref, 0, 0); err != nil {
 			return windowEnded(ctx, err)
 		}
 

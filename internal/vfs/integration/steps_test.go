@@ -38,7 +38,10 @@ import (
 //   - existence-overwrites: the engine's check for committed content under a
 //     stability point;
 //   - store-update, store-update-commit, store-view and store-view-wait: the
-//     store's transactions, as timedKV says;
+//     store's transactions, as timedKV says. They count every transaction
+//     that reaches the store in the window, background work such as the node's
+//     fold of directory and usage deltas included, not only the calls the
+//     benchmark times;
 //   - chmod: a B7 storm chmod.
 //
 // A step is kept when it is recorded in a window, whichever window it started
@@ -215,6 +218,30 @@ func (a stepTotals) wired(name string, want int, ops string) error {
 
 	if got != want {
 		return fmt.Errorf("got %d %s steps, want %d %s", got, name, want, ops)
+	}
+
+	return nil
+}
+
+// wrapperSteps is one step of each timing wrapper of the benchmark
+// composition, each of which an fsync of overwritten content goes through:
+// timedContent, timedKV, timedTracer and timedExistence.
+var wrapperSteps = []string{"engine-commit", "store-update", "span-engine-sync", "existence-overwrites"}
+
+// composed is an error naming each of wrapperSteps that was never recorded,
+// for a run whose windows held fsyncs of overwritten content: its wrapper was
+// left out of the composition.
+func (a stepTotals) composed() error {
+	var missing []string
+
+	for _, name := range wrapperSteps {
+		if a[name] == nil {
+			missing = append(missing, name)
+		}
+	}
+
+	if len(missing) > 0 {
+		return fmt.Errorf("no %s step recorded: its wrapper is not in the composition", strings.Join(missing, ", "))
 	}
 
 	return nil
