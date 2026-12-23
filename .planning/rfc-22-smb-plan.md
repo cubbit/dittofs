@@ -1080,8 +1080,8 @@ Appendix G's `CREATE`, `CLOSE`, `READ`, `WRITE` and `FLUSH`; RFC 19 §2.4, §3.4
   the live file. E7 owns the dispatch from the `CREATE`, `READ` and `WRITE` rows to a pipe on `IPC$`
   or a file; E6 supplies the pipe endpoints (T6.3).
 - T7.6 `READ` and `WRITE`: payloads as slices of pooled buffers, replies gathered; stable from
-  `SMB2_WRITEFLAG_WRITE_THROUGH` or the open's `FILE_WRITE_THROUGH`; persistent and continuously
-  available stability is the service's (RFC 17 V19); a read below its `MinimumCount` held
+  `SMB2_WRITEFLAG_WRITE_THROUGH` or the open's current `FILE_WRITE_THROUGH` mode; persistent and
+  continuously available stability is the service's (RFC 17 V19); a read below its `MinimumCount` held
   on `ErrUnavailable`; a write's buffer kept across re-drives; the 0-allocation gates.
 - T7.7 `FLUSH` as `Commit`, `ErrLost` answered once per open; `CLOSE` with post-query attributes.
 - T7.8 `Adapter` bytes: the versioned, empty SMB codec and its decoder.

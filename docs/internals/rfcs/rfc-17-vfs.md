@@ -1721,7 +1721,7 @@ type InvalidCause uint8
 
 const (
 	// Zero is no cause: every InvalidError names one of these.
-	TooBig  InvalidCause = iota + 1 // an extended attribute's value, or a create's values together, past the share's value bound
+	TooBig  InvalidCause = iota + 1 // an extended attribute's value, or one list's values together, past the share's value bound
 	BadName                         // a name the share's name rule refuses: an entry's, or an extended attribute's
 )
 
