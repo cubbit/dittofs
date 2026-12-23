@@ -1154,7 +1154,7 @@ bounds by cause; Appendix D's `RqLs`; Appendix G's `OPLOCK_BREAK`; RFC 20 §3.3'
 - T9.3 Callbacks: `RecallGrant` on the session the service names, or one signed in as an opener;
   breaks sealed under their session; when an acknowledgement is required; the order of a break
   before its cause's reply (plan gap 4); `Revoked` by reason, a moved or removed share's trees
-  ended and a continuously available share's connections closed.
+  ended and a moved continuously available share's connections closed.
 - T9.4 `OPLOCK_BREAK` acknowledgements as `AckRecall`, with the `Call` of the session the break went
   to when one arrives on its connection (RFC 22 §4.4); the service checks the principal, its
   `NotYours` (RFC 17 V36) mapped to a status; `NoRecall` and `ErrInvalid` answered for a lease and

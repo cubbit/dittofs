@@ -876,7 +876,7 @@ through it.
 | `Notify` | Explorer watches `projects/`; build01 creates a file in it | `CHANGE_NOTIFY` response to the request alice-pc left pending | `CB_NOTIFY` (NFSv4.1, optional) |
 | `LockWaitOver` | build01 waits for a lock alice-pc holds; alice-pc unlocks | the pending `LOCK` request finally answered | `NLMPROC4_GRANTED` RPC to build01's lock manager |
 | `RecallAny` | build01 reaches 4096 delegations at one primary | nothing: SMB has no such request | `CB_RECALL_ANY` keeping 2048, on NFSv4.1 only |
-| `Revoked` | build01's lease expired, an administrator revoked its client, the share was removed or moved | pending requests answered with the protocol's error; a moved share's trees ended | same, by the protocol's own errors |
+| `Revoked` | build01's lease expired, an administrator revoked its client, the share was removed or moved | pending requests answered with the protocol's error; a removed or moved share's trees ended | same, by the protocol's own errors |
 
 Each protocol implements the interface once, on a small per-client value that
 knows the client's connection or host and nothing about files. An SMB break
@@ -953,10 +953,11 @@ with the protocol's error.
 **A share removed or moved** arrives as `RevokedShare`, its `Addr` set when the
 share moved and the move names an address
 ([RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks)). The adapter answers every
-request it holds on the share's state; over SMB, a tree of the share reached
-through any other address is ended `STATUS_NETWORK_NAME_DELETED`, or, for a
-continuously available share, every connection carrying a tree of it is closed
-so the client's reconnect runs ([RFC 22 §6.3](rfc-22-smb.md#6.3%20Breaks)). The
+request it holds on the share's state; over SMB, a removed share's trees, and a
+moved share's reached through any other address, are ended
+`STATUS_NETWORK_NAME_DELETED`; for a moved continuously available share, every
+connection carrying a tree of it is closed instead, so the client's reconnect
+runs ([RFC 22 §6.3](rfc-22-smb.md#6.3%20Breaks)). The
 address itself is not the callback's: the node's reconfigure
 removes it, which closes its listener and every connection on it (§3.1,
 [RFC 23 §3.4](rfc-23-control-plane.md#3.4%20Adapters)), so no NFS call there is
