@@ -180,7 +180,7 @@ cite them. Sources are RFC 18 unless named.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R13 | Any failed re-authentication ends the session it targeted, its trees and opens with it | MUST | §3.8; §10 "re-authentication"; RFC 22 §18 "§4.1 re-authentication" | held by E4 (the context ended at `SignIn`) and RFC 22's plan's T5.5 and T16.3 (the session torn down) (D2) |
-| R14 | A successful re-authentication replaces the session's identity in one step and keeps its trees and opens, each with the access granted at its open: as alice with a new ticket, the new `Expires` in force; as bob, the session acts as bob while alice's open keeps its access | invariant | §3.8; §9.1 ID12; §10 "re-authentication" | T9.5 |
+| R14 | A successful re-authentication replaces the session's groups and evidence in one step and keeps its principal, trees and opens: as alice with a new ticket, the new `Expires` in force. One that establishes another principal is a failed one: as bob, the session gone | invariant | §3.8; §9.1 ID12; §10 "re-authentication" | T9.5 |
 | R15 | A session past `Expires` still admits `CLOSE`, an unlock and its re-authentication, and refuses a read with the expired-credential answer, `STATUS_NETWORK_SESSION_EXPIRED` | MUST | §3.8; §10 "re-authentication"; RFC 22 §18 "§4.1 expired session" | T9.5 for a read refused at the real ticket's end; the release calls held by RFC 22's plan's T5.5 and T16.3 (D2) |
 
 **A real KDC**
@@ -222,8 +222,8 @@ holds it.
   bytes read, the owner read back), and is named in its R row when nothing crosses (R2, R9, R13,
   R15's release calls). Re-authentication's teardown and the release calls past `Expires` are the
   adapter's alone, run by RFC 22's plan's T5.5 on `memory.New` and its T16.3 through smbtorture's
-  `smb2.session.reauth1` to `reauth6` and `expire2s`, which RFC 22 §18 names; what the real
-  Kerberos `SignIn` adds, `Expires` from the ticket and a new principal, is T9.5's. No marker: test
+  `smb2.session.reauth6` and `expire2s`, which RFC 22 §18 names; what the real
+  Kerberos `SignIn` adds, `Expires` from the ticket and the refusal of another principal, is T9.5's. No marker: test
   placement. Prior art: `CLAUDE.md`, "Verifying a change".
 - **D3, the real KDC runs only to capture its ticket, pending the user's answer (§9).** RFC 18
   never names a real KDC beyond Samba's, and no RFC 18 row needs a kernel client (D1). What only an
@@ -426,11 +426,10 @@ test/suites.yaml                T9.10  kerberos in lint-go's go vet -tags list
   - alice's Kerberos session with an open; re-authenticated with a ticket ending an hour after the
     first: the clock past the first's end, a `READ` on the open still served (catches the new
     `Expires` dropped between `SignIn` and the session, R14);
-  - re-authenticated as bob: a `CREATE` of a file only alice may read refused, and alice's open
-    still reads (catches the identity left unchanged, or an open re-decided for the new principal,
-    R14);
-  - the clock past bob's ticket's end: `READ` answered `STATUS_NETWORK_SESSION_EXPIRED` (catches
-    the real ticket's end never reaching the session, R15).
+  - the clock past the renewed ticket's end: `READ` answered `STATUS_NETWORK_SESSION_EXPIRED`
+    (catches the real ticket's end never reaching the session, R15);
+  - re-authenticated as bob: `STATUS_ACCESS_DENIED`, and the session, its tree and open gone
+    (catches a session that changes principal and keeps alice's handles, R14).
 
 ### T9.6 "deny-only SIDs" at admission over SMB
 
