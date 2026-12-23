@@ -350,7 +350,7 @@ the counters T5.5 keeps as E3's D11 does.
   bound each, and a check that passes slowly, just inside its bound, takes one too and is followed
   by a second, so one interval plus at most seven bounds
   (the user's decision of 2026-12-22 added the second shared probe). A zero key
-  has no check probe. These figures count no probe answered `ErrThrottled`, and no store of the key unregistered meanwhile. Each probe sent once a cancelled call has returned gets its own bound, so
+  has no check probe. These figures count no probe answered `ErrThrottled`, no store of the key unregistered meanwhile, and no flap just before. Each probe sent once a cancelled call has returned gets its own bound, so
   the wait before it never cuts off a prompt answer. A backend that ignores `ctx` and answers just
   inside each wait can then hold the next probe up to a bound more, after the own probe, after each shared probe
   and after a hung check of the first round, so a direction turns within one interval plus at most
