@@ -391,6 +391,24 @@ func runCommitStopsAtK(t *testing.T, open func(testing.TB) kv.KV) {
 			holes(g, fe, 2, entity.ExtentOf(10, 15), entity.ExtentOf(20, 25), entity.ExtentOf(30, 35))
 			return fe, carry(n), append(pads(g, 3), g.fc(fe, ref(0, 100, n, 5, 5)))
 		}},
+		// A released file is charged nothing and takes no refund, so the
+		// chunk only it names is charged with the block, which is born dead.
+		// The live file's ref resurrects a retired block, its GC index key
+		// deleted. The block 3, that chunk's record 1, six fences, and the
+		// live file's fence 1, new ref 4 and GC index key 1 make 16: a
+		// released file taking the refund would apply at 15 and write 16.
+		{"a released file beside a resurrecting ref", 16, entity.ExtentOf(0, mib), func(g *cfix) (entity.FileID, []ChunkAt, []FileCommit) {
+			fu, u := g.file(mib), chunk(98)
+			ub, _ := g.commit(fu, carry(u), ref(0, mib, u, 1, 1))
+			if _, err := g.s.Content().Commit(ctx, BlockCommit{Namespace: g.ns, Files: []FileCommit{g.fc(fu, zeroRef(0, mib, 2))}}); err != nil {
+				t.Fatal(err)
+			}
+			if blk, _ := g.block(ub); blk.State != entity.BlockRetired {
+				t.Fatalf("U after its last ref went = %+v, want retired", blk)
+			}
+			fv, r := g.file(mib), chunk(99)
+			return fv, carry(r), append(pads(g, 6), g.fc(entity.NewFileID(), ref(0, mib, r, 1, 1)), g.fc(fv, ref(0, mib, u, 3, 3)))
+		}},
 	} {
 		for _, k := range []int{tc.k - 1, tc.k} {
 			g, gc := at(k)
