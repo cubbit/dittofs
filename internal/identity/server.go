@@ -23,6 +23,7 @@ import (
 	"go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/cubbit/dittofs/internal/identity/directory"
+	"github.com/cubbit/dittofs/internal/identity/idmap"
 	"github.com/cubbit/dittofs/internal/identity/netlogon"
 	"github.com/cubbit/dittofs/pkg/health"
 	"github.com/cubbit/dittofs/pkg/identity"
@@ -152,11 +153,30 @@ type State struct {
 	// Applies that leave Directory unchanged; nil with no record or no
 	// Deps.Directory.
 	dir *dirCache
+	// idMap is the installation's IDMap record Apply reads under the sssd
+	// source, zero under attributes; whatever the caller passes is replaced.
+	idMap entity.IDMap
+	// plan is the sssd plan Apply builds from Settings.IDSource and idMap;
+	// whatever the caller passes is replaced.
+	plan idmap.Plan
 	// Serial is set by Apply, whatever the caller passes: raised only when
 	// the State differs from the current one. A Caller's Built is the Serial
 	// of the State it was resolved under.
 	Serial uint64
 }
+
+// sssd reports whether st maps a directory principal's numbers by the sssd
+// formula.
+func (st *State) sssd() bool { return st != nil && st.Settings.IDSource.Source == identity.SourceSSSD }
+
+// DomainSID is the directory's domain SID st maps under sssd, as the
+// installation's IDMap record held it; empty under attributes or before the
+// first read.
+func (st State) DomainSID() string { return st.idMap.DomainSID }
+
+// idPlan is the sssd plan st was applied with: the zero plan, mapping no
+// domain, under attributes or before the directory's domain SID is first read.
+func (st *State) idPlan() idmap.Plan { return st.plan }
 
 // serial is st's Serial, 0 for no State.
 func (st *State) serial() uint64 {
@@ -234,6 +254,9 @@ type Server struct {
 	beforeMachineLink func()                 // a test's pause just before a machine's link is written; nil in production
 	beforeRename      func()                 // a test's pause between a refresh's plan and its Rename; nil in production
 	beforeCreate      func(entity.MintBatch) // a test's pause between a mint's plan and its Create; nil in production
+
+	sidReads sync.WaitGroup // the domain SID reads Apply started, which Stop waits for
+	sidRead  func()         // a test's view of each domain SID read's end; nil in production
 }
 
 // Conditions appends identity's conditions: the node's
@@ -347,9 +370,15 @@ func (s *Server) Apply(st State) error {
 	st.domain = nfs4Domain(st.Settings.NFS4Domain, st.Keytab)
 	st.machine = buildMachineRing(&st, s.state.Load(), s.logger)
 	st.dropped = st.keys.dropMachineNames(&st.machine)
+	st.idMap, st.plan = entity.IDMap{}, idmap.Plan{}
+	if st.sssd() {
+		st.idMap = s.storedIDMap()
+		st.plan = st.Settings.IDSource.Plan(st.idMap)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cur := s.state.Load()
+	defer func() { s.startDomainSIDRead(s.state.Load()) }()
 	for k := range st.dropped {
 		if cur == nil || !cur.dropped[k] {
 			s.logger.Error("identity: imported key for a computer account's name skipped", "name", k.name, "realm", k.realm, "kvno", k.kvno)
@@ -518,7 +547,6 @@ func (s *Server) Start(ctx context.Context) error {
 // on it return. It closes nothing it was handed.
 func (s *Server) Stop(ctx context.Context) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	// The schedule's loop never takes mu, so waiting for it here cannot
 	// deadlock.
 	s.stopSchedule()
@@ -529,5 +557,9 @@ func (s *Server) Stop(ctx context.Context) error {
 	s.throttle.drop()
 	s.replay.drop()
 	s.closeChannel()
+	s.mu.Unlock()
+	// A domain SID read takes mu to apply what it read, so it is waited for
+	// once mu is released; its directory client is closed, which ends it.
+	s.sidReads.Wait()
 	return nil
 }

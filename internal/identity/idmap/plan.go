@@ -266,6 +266,9 @@ func (l layout) holders(s uint64, dir string) []string {
 	return hs
 }
 
+// Domain is the directory's domain SID the plan maps; empty when it maps none.
+func (pl Plan) Domain() string { return pl.dir }
+
 // Unlisted reports whether Domains is not empty and does not list the directory's
 // domain, which puts every key of it in collision.
 func (pl Plan) Unlisted() bool { return pl.unlisted }

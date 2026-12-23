@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -185,7 +186,7 @@ func (s *Server) Spell(ctx context.Context, p entity.Principal, scheme identity.
 		if err != nil {
 			return identity.Spelling{}, fmt.Errorf("identity: %v holds %s %q: %w", p, ids[i].Scheme, v, err)
 		}
-		sp.Num = uint32(n)
+		sp.Num = s.state.Load().shownNumber(ids, uint32(n))
 	case identity.SchemeSID:
 		d, n, err := sid.DecodeSID([]byte(v))
 		if err != nil {
@@ -277,6 +278,9 @@ func (s *Server) find(ctx context.Context, sp identity.Spelling, o identity.Find
 		if p, ok := reservedIDs[sp.Num]; ok {
 			return p, nil
 		}
+		if st := s.state.Load(); st.sssd() {
+			return s.findSSSD(ctx, st, sp)
+		}
 		p, err := found(pr.ByProtocolID(ctx, entity.ProtocolID{Scheme: stored(sp.Scheme), Value: strconv.FormatUint(uint64(sp.Num), 10)}))
 		switch {
 		case !errors.Is(err, vfserr.ErrUnknownPrincipal):
@@ -321,6 +325,24 @@ func (s *Server) find(ctx context.Context, sp identity.Spelling, o identity.Find
 		return s.findWho(ctx, sp)
 	}
 	return s.findQualified(ctx, sp.Text, o.Mint)
+}
+
+// findSSSD is Find of a uid or gid a client sets under sssd, neither 0 nor
+// 65534: the principal the one rule names (numberNames), never minted, and
+// ErrUnknownPrincipal for a number that names no one; 4294967295 is
+// ErrInvalid, as chown(2) reads it as leave unchanged.
+func (s *Server) findSSSD(ctx context.Context, st *State, sp identity.Spelling) (entity.Principal, error) {
+	if sp.Num == entity.NoID {
+		return entity.Principal{}, fmt.Errorf("%w: %d is (uid_t)-1, which chown(2) reads as leave unchanged", vfserr.ErrInvalid, sp.Num)
+	}
+	p, ok, err := s.numberNames(ctx, st, stored(sp.Scheme), sp.Num, false, netip.Addr{})
+	switch {
+	case err != nil:
+		return entity.Principal{}, err
+	case !ok:
+		return entity.Principal{}, vfserr.ErrUnknownPrincipal
+	}
+	return p, nil
 }
 
 // findQualified maps DOMAIN\name by name when DOMAIN is the installation's

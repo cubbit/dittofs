@@ -86,7 +86,7 @@ func ownerIDScheme(scheme identity.Scheme) identity.Scheme {
 
 // spellOwner spells a stored principal in an owner scheme: owner for a user,
 // owner_group for a group, as name@domain when it has a name, else as its
-// decimal uid or gid, else ErrUnknownPrincipal.
+// decimal uid or gid as Spell shows it, else ErrUnknownPrincipal.
 //
 // decision: the owner schemes always spell the proven form. Spell acts for no
 // caller and cannot see the call's proof, so the adapter picks the scheme by
@@ -107,7 +107,11 @@ func (s *Server) spellOwner(p entity.Principal, scheme identity.Scheme, name str
 	}
 	for _, id := range ids {
 		if id.Scheme == stored(ownerIDScheme(scheme)) {
-			return identity.Spelling{Scheme: scheme, Text: id.Value}, nil
+			text := id.Value
+			if n, err := strconv.ParseUint(id.Value, 10, 32); err == nil {
+				text = strconv.FormatUint(uint64(s.state.Load().shownNumber(ids, uint32(n))), 10)
+			}
+			return identity.Spelling{Scheme: scheme, Text: text}, nil
 		}
 	}
 	return identity.Spelling{}, vfserr.ErrUnknownPrincipal
