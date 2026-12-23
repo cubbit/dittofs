@@ -57,7 +57,7 @@ Binding obligations; metadata transactions are out of scope (§1.2).
 | R12 | Read re-resolves an absent block while its name changes (bounded by deadline); `Lost` only on repeat miss or missing/deleted block; corrupt never re-resolves; RFC 8 §15.1 relocation leg | MUST | RFC 9 §4.3; RFC 8 §7.7, §15.1 | T6.5 |
 | R13 | Encoded-byte syncer share constant (`decision:` marker) with namespace fairness; yield/pause under journal pressure; pass memory flat in store size | MUST | RFC 9 §4.4, §7.1 | T6.6 |
 | R14 | `gc_compactions_total`, `gc_compacted_bytes_total`, `gc_space_amplification_ratio`, `gc_pass_seconds` (`op=compact`), source `gc_compactor`, span `gc.compact` | MUST | RFC 9 §10 | T6.6 |
-| R15 | Rows: §11.4 "default", §11.1 metadata recovery/retiring rows, §11.7 "bucket and score", #8611 bounded/no-lock clauses | test row | RFC 9 §11.1, §11.4, §11.7; plan §5 Epic 6 | T6.1, T6.4, T6.6, T6.7 |
+| R15 | Rows: §11.4 "default", §11.1 metadata recovery/retiring rows, §11.7 "bucket and score", #8611 bounded/no-lock clauses | test row | RFC 9 §11.1, §11.4, §11.7 | T6.1, T6.4, T6.6, T6.7 |
 ## 4. Decisions this epic takes
 - **D1, RFC 9's policy markers.** Adopt score age, one-`Died` grouping and fixed small fraction/bucket width; place RFC 9 §4.4–§4.5 `decision:`/`ponytail:` markers with §11.6 triggers. Prior art: LSM compaction score (RocksDB, from memory).
 - **D2, D5, D6.** Encoded-byte syncer share constant (`decision:` marker, D6; none found), retirement finish via `Retiring`/`Keys.Remove`/`ClearRetiring` (`decision:` marker, D5; none found), `Deps.Metrics` resolved once (`decision:` marker, D2; in-repo recorder prior art).
@@ -72,7 +72,7 @@ pkg/engine/               T6.5  §4.3 re-resolution leg (RFC 8 §7.7)
 ### T6.1 Policy, score, buckets and placement
 **Subtask T6.1 estimate: 2.5 man-days.**
 - **Track:** B. **Depends on:** S4; E5. **Covers:** R2–R5, R15. **Deliverables:** `score.go` policy/score/bucket/placement (consumed T6.2/T6.3) with RFC 9 §4.4–§4.5 markers.
-- **Acceptance criteria:** R2–R5; RFC 9 §11.4 "default", §11.7 "bucket and score". **Tests:** unit/fuzz target over pure functions (§4.4–§4.5, §11.7; no double). **Rules:** §2.
+- **Acceptance criteria:** R2–R5; RFC 9 §11.7 "bucket and score". **Tests:** unit/fuzz target over pure functions (§4.4–§4.5, §11.7; no double). **Rules:** §2.
 ### T6.2 Candidate planning and retirement order
 **Subtask T6.2 estimate: 3 man-days.**
 - **Track:** B. **Depends on:** T6.1. **Covers:** R4, R5, R10. **Deliverables:** `compactor.go` planning over `CompactionCandidates`/`LiveChunks` (RFC 9 §8), retirement first (consumed T6.3/T6.4).

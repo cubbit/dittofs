@@ -52,7 +52,7 @@ The rules are those of [rfc-9-gc-plan.md §1.5](rfc-9-gc-plan.md#15-general-rule
 | R6 | `NS‖ns‖gc‖pause` tracked `Get` refuses `Relocate`/`RetireUnrecorded`; before-pause commit ordered; pause binds readers | MUST | RFC 9 §7.5, §8; RFC 16 §4.2 | T4.3, T4.4 |
 | R7 | `Names` ascending `B‖ns‖`/`I‖ns‖` no cursor; collection not correctness; `RetireUnrecorded` writes `retired` due now only if no record/intent, no mtime | MUST | RFC 9 §5.2, §5.4, §7.5, §8; RFC 6 §10.1 | T4.4 |
 | R8 | Audit walks: merge `C‖ns‖hash`/`CR` hash-order bounded; block walk computes `live`/`dead`; forward refs/history/parked point-reads `CR`, `Versions` per page | MUST | RFC 9 §6; RFC 6 §7.5; RFC 16 §4.2 | T4.5, T4.6 |
-| R9 | Audit checks: Lost/orphan (`LiveCut`, `File`), reverse defect writes key/recounts/resurrects or Lost, stale `CR` deleted; `gc_lost_refs_dropped_total`; index repair | MUST | RFC 9 §6.1, §6.3, §10; RFC 6 §6.3, §7.5 | T4.5, T4.6 |
+| R9 | Audit checks: Lost/orphan (`LiveCut`, `File`), reverse defect writes key/recounts/resurrects or Lost, stale `CR` deleted; a removal or release that drops a ref whose chunk record is absent drops the ref and its reverse key, changes no count and increments `gc_lost_refs_dropped_total` (snapshot-deletion leg deferred plan §6.1); index repair | MUST | RFC 9 §6.1, §6.3, §10; RFC 6 §6.3, §7.5; plan §6.1 | T4.5, T4.6 |
 | R10 | Corrections max(current,computed) maintain `live`/`dead`/`dead_at`/state; lowering needs two walks, unchanged `stamp`, full forward between; `NS‖ns‖gc‖forward`/`NS‖ns‖gc‖suspect‖hash` | MUST | RFC 9 §6.2, §7.2; RFC 6 §7.5; RFC 16 §4.2 | T4.5, T4.6 |
 | R11 | Walk cursor `NS‖ns‖gc‖cursor‖walk‖partition` resumes/clears; `Recount` O(refs) max; underflow targeted recount in call/deadline | MUST | RFC 9 §6.1, §6.2, §7.2, §8; RFC 6 §6.3, §7.5, §10.1; RFC 16 §4.2 | T4.5, T4.6 |
 | R12 | Low mismatches > `gc.hold_threshold` set hold via `SetHold` and condition; hold stops deletes, retirements continue; clears after full period; E7 schedules | MUST | RFC 9 §6.4, §8, §10; RFC 6 §10.1 | T4.5, T4.6 |
@@ -63,7 +63,7 @@ The rules are those of [rfc-9-gc-plan.md §1.5](rfc-9-gc-plan.md#15-general-rule
 ## 4. Decisions this epic takes
 - **D1 — view types in `pkg/metadata/entity` (plan §4.2 D1).** Structural `metadata.Blocks`; own calls outside GC view; no marker. Prior art: engine views over `entity` (`pkg/engine/deps.go`).
 - **D2 — retiring set (plan §4.2 D5).** Row per item; `SetRetiring(true)` clears `retirement` cursors; cursor not completion signal; write half deferred. No marker; prior art: none found (RFC 9 §7.2/I7).
-- **D3 — metadata recorder (plan §4.2 D2).** `gc_index_mismatches_total` through D2 recorder; no `pkg/metrics`; no marker. Prior art: store `Metrics(reg)` and engine recorders.
+- **D3 — metadata recorder (plan §4.2 D2).** `gc_index_mismatches_total` and `gc_lost_refs_dropped_total` through D2 recorder; no `pkg/metrics`; no marker. Prior art: store `Metrics(reg)` and engine recorders.
 - **D4 — bucket constants (RFC 9 §4.4).** Sixteenths bucket, quarter small fraction; `decision:` at bucket table; prior art: none found beyond RFC 9 §4.4.
 - **D5 — check mode writes nothing (this epic).** `RebuildReverse` check sets no hold; write mode sets/clears `reverse`; `decision:` at check mode; prior art: none found (RFC 9 §7.4).
 ## 5. Target tree
@@ -73,37 +73,38 @@ pkg/metadata/
   blocks_collect.go        T4.4
   blocks_audit.go          T4.5, T4.6
   blocks_rebuild.go        T4.7, T4.8
+  removal.go               T4.5  Lost-drop counter on ref-drop paths
   metadatatest/blocks.go   T4.9
 pkg/metadata/entity/       T4.1, T4.5, T4.6, T4.7 codecs/fuzz
 ```
 ## 6. Subtasks
 ### T4.1 Retiring set, walk cursors, `Retiring`, `ClearRetiring`, `SetRetiring`
 **Subtask T4.1 estimate: 3.5 man-days.**
-- **Track:** A. **Depends on:** S3. **Covers:** R1, R15, R16. **Deliverables:** `blocks_compact.go` retiring/cursor codecs, `Retiring`/`ClearRetiring`/`SetRetiring`; fuzz (plan §5 E4 bullet 2; D5). **Acceptance criteria:** R1, R15, R16. **Tests:** set/list/clear/cursor tx, `gctest` write half, fuzz. **Rules:** rules 2, 8, 10, 12.
+- **Track:** A. **Depends on:** S3. **Covers:** R1, R15, R16. **Deliverables:** `blocks_compact.go` retiring/cursor codecs, `Retiring`/`ClearRetiring`/`SetRetiring`; fuzz (D5); consumed by T4.2–T4.9, E6, E9. **Acceptance criteria:** R1, R15, R16. **Tests:** set/list/clear/cursor tx, `gctest` write half, fuzz. **Rules:** rules 2, 8, 10, 12.
 ### T4.2 `CompactionCandidates`, `LiveChunks` and retirement walk
 **Subtask T4.2 estimate: 2 man-days.**
-- **Track:** A. **Depends on:** T4.1. **Covers:** R1, R2, R3, R5. **Deliverables:** `CompactionCandidates`, `LiveChunks`, retirement walk/cursor (plan §5 E4 bullet 1). **Acceptance criteria:** R1–R3, R5. **Tests:** bucket/`small`, walk resume/re-walk/empty census, `LiveChunks` history/live; RFC 9 §11.2 compaction invariants. **Rules:** rules 1, 8, 9 (`ponytail:`), 10, 12.
+- **Track:** A. **Depends on:** T4.1. **Covers:** R1, R2, R3, R5. **Deliverables:** `CompactionCandidates`, `LiveChunks`, retirement walk/cursor; consumed by T4.3 and E6. **Acceptance criteria:** R1–R3, R5. **Tests:** bucket/`small`, walk resume/re-walk/empty census, `LiveChunks` history/live; RFC 9 §11.2 compaction invariants. **Rules:** rules 1, 8, 9 (`ponytail:`), 10, 12.
 ### T4.3 `Relocate`, census delta and pause gate
 **Subtask T4.3 estimate: 3.5 man-days.**
-- **Track:** A. **Depends on:** T4.2; RFC 8 offload plan epics 15 and 19. **Covers:** R4, R5, R6. **Deliverables:** `Relocate` move/census delta/generation/pause read; E3 `Abandon` (plan §5 E4 bullet 1; RFC 8 epics 15/19). **Acceptance criteria:** R4–R6. **Tests:** RFC 6 §11.1 `relocation`; RFC 9 §11.1 pause legs of `gates in both commit orders`/`move without a clock`; §11.2 compaction invariants; `-race`. **Rules:** rules 1, 5, 8, 10, 12.
+- **Track:** A. **Depends on:** T4.2; RFC 8 offload plan epics 15 and 19. **Covers:** R4, R5, R6. **Deliverables:** `Relocate` move/census delta/generation/pause read; E3 `Abandon` (RFC 8 epics 15/19); consumed by E6. **Acceptance criteria:** R4–R6. **Tests:** RFC 6 §11.1 `relocation`; RFC 9 §11.1 pause legs of `gates in both commit orders`/`move without a clock`; §11.2 compaction invariants; `-race`. **Rules:** rules 1, 5, 8, 10, 12.
 ### T4.4 `Names` and `RetireUnrecorded`
 **Subtask T4.4 estimate: 2.5 man-days.**
-- **Track:** A. **Depends on:** S3. **Covers:** R6, R7. **Deliverables:** `blocks_collect.go`: `Names`, `RetireUnrecorded` (plan §5 E4 bullet 2). **Acceptance criteria:** R6, R7. **Tests:** RFC 9 §11.1 pause legs of `gates in both commit orders`/`move without a clock`; Names/Retire guards, race. **Rules:** rules 1, 5, 8, 10, 12.
+- **Track:** A. **Depends on:** S3. **Covers:** R6, R7. **Deliverables:** `blocks_collect.go`: `Names`, `RetireUnrecorded`; consumed by E7 T7.3. **Acceptance criteria:** R6, R7. **Tests:** RFC 9 §11.1 pause legs of `gates in both commit orders`/`move without a clock`; Names/Retire guards, race. **Rules:** rules 1, 5, 8, 10, 12.
 ### T4.5 Audit merge and block walks, `Recount`, index repair
 **Subtask T4.5 estimate: 4 man-days.**
-- **Track:** A. **Depends on:** T4.1. **Covers:** R8, R9, R10, R11, R12, R13, R15, R16. **Deliverables:** `blocks_audit.go` merge/block walks, corrections, `Recount`, index repair, cursor; metric/event (plan §5 E4 bullets 3–4). **Acceptance criteria:** R8–R13, R15, R16. **Tests:** RFC 9 §11.1 `raise never lowers`, `orphan refs`; §11.2 audit invariants; `metadatatest` Recount/underflow. **Rules:** rules 1, 3, 5, 8, 10, 12.
+- **Track:** A. **Depends on:** T4.1. **Covers:** R8, R9, R10, R11, R12, R13, R15, R16. **Deliverables:** `blocks_audit.go` merge/block walks, corrections, `Recount`, index repair, cursor; `gc_index_mismatches_total` on audit/check mismatches and `gc_lost_refs_dropped_total` on ref-drop paths (snapshot deletion deferred plan §6.1); metric/event; consumed by E7/E11. **Acceptance criteria:** R8–R13, R15, R16; Lost-drop count on removal/release. **Tests:** RFC 9 §11.1 `raise never lowers`, `orphan refs`; §11.2 audit invariants; `metadatatest` Recount/underflow; removal/release with absent chunk record increments counter and changes no count. **Rules:** rules 1, 3, 5, 8, 10, 12.
 ### T4.6 Audit forward walk, lowering, suspect/forward and trip
 **Subtask T4.6 estimate: 4 man-days.**
-- **Track:** A. **Depends on:** T4.5. **Covers:** R8, R9, R10, R11, R12, R15, R16. **Deliverables:** forward walk, lowering, forward/suspect records/fuzz, trip via E3 `SetHold` (plan §5 E4 bullet 3). **Acceptance criteria:** R8–R12, R15, R16. **Tests:** RFC 9 §11.1 `raise never lowers`, `a running pass does not count`, `lowering needs the forward walk`, `orphan refs`; RFC 6 §11.1 `audit under load`, `lowering needs the forward walk`; `-race`. **Rules:** rules 1, 2, 3, 5, 8, 10, 12.
+- **Track:** A. **Depends on:** T4.5. **Covers:** R8, R9, R10, R11, R12, R15, R16. **Deliverables:** forward walk, lowering, forward/suspect records/fuzz, trip via E3 `SetHold`; consumed by T4.9 and E7. **Acceptance criteria:** R8–R12, R15, R16. **Tests:** RFC 9 §11.1 `raise never lowers`, `a running pass does not count`, `lowering needs the forward walk`, `orphan refs`; RFC 6 §11.1 `audit under load`, `lowering needs the forward walk`; `-race`. **Rules:** rules 1, 2, 3, 5, 8, 10, 12.
 ### T4.7 `RebuildIndex`
 **Subtask T4.7 estimate: 2 man-days.**
-- **Track:** A. **Depends on:** S3, T4.1. **Covers:** R13, R15, R16. **Deliverables:** `RebuildIndex` (plan §5 E4 bullet 4). **Acceptance criteria:** R13, R15, R16. **Tests:** rebuild/check mode/concurrent transition/resume; §11.2 index-derivation. **Rules:** rules 1, 3, 5, 8, 10, 12.
+- **Track:** A. **Depends on:** S3, T4.1. **Covers:** R13, R15, R16. **Deliverables:** `RebuildIndex`; consumed by E10 T10.8 rebuild action. **Acceptance criteria:** R13, R15, R16. **Tests:** rebuild/check mode/concurrent transition/resume; §11.2 index-derivation. **Rules:** rules 1, 3, 5, 8, 10, 12.
 ### T4.8 `RebuildReverse`
 **Subtask T4.8 estimate: 2.5 man-days.**
-- **Track:** A. **Depends on:** S3. **Covers:** R14, R15, R16. **Deliverables:** `RebuildReverse` hold `reverse`, check mode D5 (plan §5 E4 bullet 4). **Acceptance criteria:** R14–R16. **Tests:** missing/extra keys, crash per batch, hold ends, race. **Rules:** rules 1, 3, 5, 8, 9 (D5), 10, 12.
+- **Track:** A. **Depends on:** S3. **Covers:** R14, R15, R16. **Deliverables:** `RebuildReverse`, `reverse` hold, check mode (D5); consumed by E10 T10.8 rebuild action. **Acceptance criteria:** R14–R16. **Tests:** missing/extra keys, crash per batch, hold ends, race. **Rules:** rules 1, 3, 5, 8, 9 (D5), 10, 12.
 ### T4.9 Conformance rows, model hooks
 **Subtask T4.9 estimate: 2 man-days.**
-- **Track:** A. **Depends on:** T4.1, T4.2, T4.3, T4.4, T4.5, T4.6, T4.7, T4.8. **Covers:** R16. **Deliverables:** `metadatatest/blocks.go` E4 rows/hooks (plan §5 E4 bullet 4). **Acceptance criteria:** R16; plan §5 E4 Done when. **Tests:** RFC 9 §11.1/§11.2 rows, RFC 6 §11.1 `relocation`, `audit under load`, `lowering needs the forward walk`; Badger/FDB, `-race`, profile. **Rules:** rules 1, 4, 5, 6, 10, 12.
+- **Track:** A. **Depends on:** T4.1, T4.2, T4.3, T4.4, T4.5, T4.6, T4.7, T4.8. **Covers:** R16. **Deliverables:** `metadatatest/blocks.go` E4 rows/hooks; consumed by E2 model driver, E6/E7/E11. **Acceptance criteria:** R16; E4 rows and invariants green on Badger/FDB. **Tests:** RFC 9 §11.1/§11.2 rows, RFC 6 §11.1 `relocation`, `audit under load`, `lowering needs the forward walk`; Badger/FDB, `-race`, profile. **Rules:** rules 1, 4, 5, 6, 10, 12.
 ## 7. Order of work
 ```mermaid
 flowchart TD
@@ -125,5 +126,4 @@ flowchart TD
 A suggestion only: one pull request per subtask works as well.
 ## 9. Open points
 - RFC 8 offload plan epics 15/19 (`encodings`, `Census` view) are in progress; T4.3's census delta and tests wait on them.
-- Plan §5 E4 names the "drain-token read half": RFC 9 §7.6 puts token/mark in E3 and `Keys.RemoveAll` in E9; copy-token rewrite is deferred (plan §6.1). Confirm not E4's.
 - RFC 9 §4.4 bucket constants are unmeasured until RFC 9 §11.6; D4 markers name the trigger.

@@ -101,5 +101,5 @@ flowchart TD
 | 3 | T2.5 | 2.25 | — | `metadatatest` helpers, parallel with PR 2 |
 A suggestion only: one pull request per subtask works as well.
 ## 9. Open points
-- E2 self-tests need no E3/E9 bodies (plan §5 Epic 2); first real `Blocks` model run is E3's and `Keys` wiring E9's.
+- E2 self-tests need no E3/E9 bodies; first real `Blocks` model run is E3's and `Keys` wiring E9's.
 - Crash-hook signature and IDs are chosen in T2.4; missing E3–E9 sites stay open until those epics land; re-home/adoption hooks stay deferred by plan §6.1.

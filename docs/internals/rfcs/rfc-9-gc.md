@@ -1553,7 +1553,10 @@ namespace mean a defect in a path, and every retirement that path made is
 suspect. So when more than the **trip threshold** (`gc.hold_threshold`, [RFC 13 Appendix B](rfc-13-configuration.md#Appendix%20B%20%E2%80%94%20the%20settings);
 proposal: 16, settable from 1 to 1,024) of low-count mismatches — from the audit
 or from refused verifications — accumulate within one audit period, GC **MUST**
-set the namespace's hold key `NS‖ns‖gc‖hold` and raise a health condition. While the hold is set the deleter moves nothing to `deleted`
+set the namespace's hold key `NS‖ns‖gc‖hold` and raise a health condition. The
+count is kept in GC's memory per namespace, counting the audit's low mismatches
+and the deleter's refused verifications; each process start begins it again, so
+a restart can delay the trip across periods but never permits a delete. While the hold is set the deleter moves nothing to `deleted`
 ([§3.5](#3.5%20The%20deleter%20verifies%20before%20it%20deletes)); retirements and resurrections continue, and the trash grows. The hold
 clears itself once a full audit period completes under the threshold, so no
 operator action is needed to leave it ([RFC 0 §10.2](rfc-0-data-lifecycle.md#10.2%20No%20state%20requires%20intervention%20to%20leave)).
@@ -2225,6 +2228,14 @@ type namespaceBlocks interface {
 	// Accepted is set, records Accepted as Written under the current instance part,
 	// clears Accepted and Mismatch, sets Claimed, and raises the claim generation.
 	Settle(ctx context.Context) error
+	// DrainRecords deletes, in K-bounded transactions, every block record and
+	// every NS‖ns record except NS‖ns‖info, its NSR key, NS‖ns‖claim, its key
+	// records and the drain mark (§7.6 Forget and step 3); idempotent, issuing
+	// no remote delete.
+	DrainRecords(ctx context.Context) error
+	// FinishDrain deletes, in one transaction, NS‖ns‖info, its NSR key,
+	// NS‖ns‖claim, the drain mark and the namespace's scope settings (§7.6).
+	FinishDrain(ctx context.Context) error
 }
 
 type MarkResult struct{ Deleted, Refused []BlockName } // one transaction's, at most K names

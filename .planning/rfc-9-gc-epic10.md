@@ -9,7 +9,7 @@ At the end of the epic a node builds, starts, drains and closes `*gc.GC`; namesp
 ### 1.1 In scope
 Node composition, View adapters and lifecycle order; Claim gate and `CGEN`; first-claim operation and creation record; accept-copy and rebuild actions with CLI; drain gate, `Forget` retry and context removal; `gc`/`backups` settings and `backups.spill_path`; observability registration; background CPU token wiring.
 ### 1.2 Out of scope
-RFC 9 §11.6/§11.4 scale rows and GC source internals: E11, E5–E7; v1.0→v1.1 upgrades: plan §6.1 row "Upgrading a v1.0 installation to v1.1"; RFC 27 beyond D4 and cross-installation legs: plan §6.1 ledger rows; dashboards: none.
+RFC 9 §11.6/§11.4 scale rows and GC source internals: E11, E5–E7; v1.0→v1.1 upgrades: plan §6.1 row "Upgrading a v1.0 installation to v1.1"; RFC 27 beyond D4 and cross-installation legs (engine `Fenced` bind on copy shares; shares stay unattached in v1.1): plan §6.1 ledger row; dashboards: none.
 ### 1.3 Names used here
 - **E1** interfaces (frozen surface, view types, claim record codecs); **E10** this epic; **E11** E2E green.
 - **E3** block metadata block life/gates (drain gate, `Blocks` transactions); **E4** compaction/audit/rebuilds (rebuild operations); **E5** GC lifecycle/claim/drain (`Claim`, `AcceptCopy`, `Forget`); **E6** compactor; **E7** collection/audit.
@@ -20,7 +20,7 @@ The rules are those of [the RFC 9 GC plan's §1.5](rfc-9-gc-plan.md#15-general-r
 | Rule | Subtasks | How |
 | --- | --- | --- |
 | rule 1, Independent unit tests ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | all | node/API/CLI tests over `nodetest`, real metadata, in-memory remote and fault wrapper; doubles only clock and fault wrapper |
-| rule 2, Fuzz tests where relevant | none | no new record decoder; `CGEN` is a counter key, codecs are E1's |
+| rule 2, Fuzz tests where relevant | none | no new record decoder; `ClaimRecord` codec and fuzz target are E1 T1.1's; `CGEN` is a counter key |
 | rule 3, Observability follows RFC 25 | T10.2, T10.5, T10.9 | sink adapter, zero series, GC `health.Source`, `namespace_unclaimed`, alerts, logs |
 | rule 4, Profiling | all | tests under `internal/prof`; no cost assertion here (E11) |
 | rule 5, Public interface and internals ([`CLAUDE.md`, "Verifying a change"](../CLAUDE.md#verifying-a-change)) | all | behaviour through node/API/CLI; `-race` on gate, drain and resumes |
@@ -36,73 +36,73 @@ The rules are those of [the RFC 9 GC plan's §1.5](rfc-9-gc-plan.md#15-general-r
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R1 | Node composes and drives GC: `node.New` builds one `*gc.GC` from `Deps` as engine sibling, opens only metadata store, hands declared `View`/`Deps`, contexts and lifecycle order; API only through records | MUST | RFC 23 §2.1, §2.2; RFC 9 §2.5, §8; RFC 16 §3.2; RFC 25 §8; RFC 8 §10.5 | T10.2, T10.5, T10.8 |
-| R2 | Node adapts `*metrics.Registry` to GC `Metrics` sink and metadata recorder; supplies `pkg/remote/codec` background CPU token to GC reads | MUST | RFC 25 §2.9, §8.2; RFC 9 §8, §10; RFC 24 §6.2; plan §4.2 D2, §5 E8 | T10.2 |
-| R3 | Creation writes unclaimed `NS‖ns‖claim` (`PutNamespace`); step 2 refuses pre-claim v1.0 before node record, `released` excluded; failed first claim keeps record; `Claim` reruns on `CGEN` moves | MUST | RFC 23 §2.2, §3.3; RFC 27 §2.1; RFC 16 §4.2; RFC 9 §7.6 | T10.3, T10.5, T10.7 |
-| R4 | `Claim` gates GC `Add` and share serving (`Fenced` reads-only on copy, unattached otherwise), reruns with backoff, raises `namespace_unclaimed`; no answer fails start | MUST | RFC 23 §2.2; RFC 25 §3.9; RFC 27 §2.1; RFC 9 §2.5 | T10.5 |
-| R5 | `namespace.first-claim` is resumable (intended/written nonce, `claimed`), undoes on foreign/`released` raising `ShareList`, fails an existing prefix; delete during it is refused `409 operation_running` | MUST | RFC 27 §2.1; RFC 23 §3.3, §4.6; plan §4.2 D4 | T10.4, T10.6 |
-| R6 | `OpKind` adds the four kinds (§3.3/§4.6, plan §5 E10); runner steps durable/idempotent, one per target (`409 operation_running`); `accept-copy` route/CLI drives `AcceptCopy` (`409` `not_a_copy`) | MUST | RFC 23 §3.3, §4.1, §4.6; RFC 9 §2.5; plan §5 E10 | T10.4, T10.8 |
-| R7 | `rebuild-index`/`rebuild-reverse-index` routes and CLI are operations with `check=true`, mismatch result and reverse hold set before start; API only starts | MUST | RFC 23 §3.3, §4.1; RFC 9 §7.4; plan §4.1 | T10.8 |
-| R8 | Drain gate runs in share removal step 7 and `DeleteNamespace` transaction, writes `NS‖ns‖drain` on pass, refuses `409 namespace_in_use` (not `not_empty`), idempotent; record/prefix/scope settings kept to final delete | MUST | RFC 9 §7.6; RFC 23 §3.3; RFC 16 §2.3.2 step 7, §4.2; plan §5 E10 | T10.6, T10.7 |
+| R1 | `node.New` builds one `*gc.GC` from `Deps` as engine sibling, opens only metadata store, hands declared `View`/`Deps` and contexts, and drives build/start/drain/close in RFC 23 §2.2 order; API changes only records | MUST | RFC 23 §2.1, §2.2; RFC 9 §2.5, §8; RFC 16 §3.2; RFC 25 §8; RFC 8 §10.5 | T10.2, T10.5, T10.8 |
+| R2 | Node adapts `*metrics.Registry` to GC `Metrics` sink and metadata recorder; supplies `pkg/remote/codec` background CPU token to GC reads | MUST | RFC 25 §2.9, §8.2; RFC 9 §8, §10; RFC 24 §6.2; plan §4.2 D2 | T10.2 |
+| R3 | Creation transaction writes unclaimed `NS‖ns‖claim` if absent (E3 `PutNamespace`); step 2 refuses a pre-claim v1.0 store before node record, `released` excluded; failed first claim keeps record; `Claim` reruns when `CGEN` moves | MUST | RFC 23 §2.2, §3.3; RFC 27 §2.1; RFC 16 §4.2; RFC 9 §7.6; plan §4.2 D4 | T10.3, T10.5, T10.7 |
+| R4 | `Claim` gates GC `Add` and share binding: held attaches shares and adds to GC; copy leaves shares unattached in v1.1 (engine `Fenced` bind deferred, plan §6.1) and adds to no GC; foreign, pending or unread leaves unattached; every non-held answer raises `namespace_unclaimed`; `Claim` reruns with backoff on claim-generation moves; unread retries; no answer fails start | MUST | RFC 23 §2.2; RFC 25 §3.9; RFC 27 §2.1; RFC 9 §2.5; plan §4.2 D4, §6.1 | T10.5 |
+| R5 | `namespace.first-claim` is resumable (intended/written nonce, `claimed`), undoes its records on foreign/`released` raising `ShareList`, fails an existing prefix, and fails without creating records when the namespace was deleted or carries a drain mark; delete during it is refused `409 operation_running` | MUST | RFC 27 §2.1; RFC 23 §3.3, §4.6; plan §4.2 D4 | T10.4, T10.6 |
+| R6 | `OpKind` adds `namespace.first-claim`, `namespace.accept-copy`, `namespace.rebuild-index`, `share.rebuild-reverse-index`; runner steps are durable and idempotent, one operation per target (`409 operation_running`); `:accept-copy` route/CLI drives `AcceptCopy`, refusing `409 not_a_copy` unless claim answers copy | MUST | RFC 23 §3.3, §4.1, §4.6; RFC 9 §2.5; plan §4.2 D4 | T10.4, T10.8 |
+| R7 | `rebuild-index`/`rebuild-reverse-index` routes and CLI are operations with `check=true`, mismatch result and reverse hold set before start; API only starts | MUST | RFC 23 §3.3, §4.1; RFC 9 §7.4 | T10.8 |
+| R8 | Share removal step 7 and `DeleteNamespace` run E3's drain gate and write `NS‖ns‖drain` on pass; `DeleteNamespace` leaves an existing mark unchanged, refuses `409 namespace_in_use` (not `not_empty`) when the gate fails, and keeps record, prefix and scope settings until final delete; T10.6 switches `DeleteNamespace` and updates `metadatatest`/`clisuite` | MUST | RFC 9 §7.6; RFC 23 §3.3; RFC 16 §2.3.2 step 7, §4.2 | T10.6, T10.7 |
 **Drain, settings and observability**
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R9 | Non-held drain calls `Forget` (marking node and restart) with backoff; `Forget` and held step 3 run `Keys.RemoveAll`, `DeleteControl`, final delete of `NS‖ns‖info`, `NSR`, `NS‖ns‖claim`, mark and scope settings; node `Remove`s context | MUST | RFC 9 §7.6, §2.5, §8; RFC 23 §2.2; RFC 16 §4.2 | T10.7 |
+| R9 | Non-held drain calls `Forget` (marking node and restart) with backoff; `Forget` issues no remote delete; both drains run `Keys.RemoveAll`; `DeleteControl` and the remote claim's delete are held step 3's only; both end with `FinishDrain` deleting `NS‖ns‖info`, `NSR`, `NS‖ns‖claim`, mark and scope settings; node `Remove`s context; T10.7 tests `Forget` makes no remote change | MUST | RFC 9 §7.6, §2.5, §8; RFC 23 §2.2; RFC 16 §4.2 | T10.7 |
 | R10 | RFC 9 §11.1 "census added during the key check" row passes over drain key removal | test row | RFC 9 §11.1, §7.6 | T10.7 |
-| R11 | `gc` six live settings and `Deps.Settings`; `backups.spill_max` live; `backups.spill_path` bootstrap fact in `pkg/bootstrap`/Appendix C journal-checked, refused as record field; refusal spills nothing | MUST | RFC 13 Appendix B, §2.2, Appendix C; RFC 9 §8; plan §4.2 D7, §5 E10 | T10.1, T10.2 |
+| R11 | `gc` six live settings and `Deps.Settings`; `backups.spill_max` live; `backups.spill_path` bootstrap fact in `pkg/bootstrap`/Appendix C journal-checked, refused as record field; refusal spills nothing | MUST | RFC 13 Appendix B, §2.2, Appendix C; RFC 9 §8; plan §4.2 D7 | T10.1, T10.2 |
 | R12 | `gc_` collectors and alert counters export at zero; scheduler `source` labels stay the closed five-value set | MUST | RFC 9 §10; RFC 25 §2.1, §2.3 | T10.9 |
 | R13 | GC is a `health.Source` with §10's five conditions and `Conditions`, registered in RFC 25 §3.9 and added/removed by node; `namespace_unclaimed` and `work_queue_stalled` registered | MUST | RFC 9 §10, §8; RFC 23 §2.2; RFC 25 §3.9, §8.2 | T10.5, T10.9 |
 | R14 | Alert rules follow RFC 25 §7 classes; GC log lines carry `component=gc` and pass trace ID per RFC 9 §10 | MUST | RFC 25 §7, §3.9, §8.1; RFC 9 §10 | T10.2, T10.9 |
 ## 4. Decisions this epic takes
-- **D1 — Node and Claim gate (plan §4.2 D4; RFC 27 §2.1).** Claim before `Add`/share binding, `Claimant`/`Scoped`, `CGEN` reruns; pre-claim refusal and `released` exclusion. Prior art: RFC 27 §2.1. Marker: `decision:` at refusal and attach gate.
+- **D1 — Node and Claim gate (plan §4.2 D4; RFC 27 §2.1).** Claim before `Add`/share binding, `Claimant`/`Scoped`, `CGEN` reruns; pre-claim refusal, `released` exclusion, copy's shares unattached in v1.1 (`Fenced` bind deferred plan §6.1). Prior art: RFC 27 §2.1. Marker: `decision:` at refusal and attach gate.
 - **D2 — First-claim steps (new; RFC 23 §4.6, RFC 27 §2.1).** Operation drives `View` adapters (`Blocks.State`, `RecordNonce`, `Remote.PutControl`) and metadata views; no new GC API. Prior art: none found. Marker: `decision:` at step table.
 - **D3 — Sink, settings and retry (plan §4.2 D2, D7; RFC 9 §7.6).** Node adapts `*metrics.Registry` to `Metrics`, declares `gc`/`backups` once, keeps RFC 9 §7.6's uncapped `Forget` backoff. Prior art: store's `Metrics(reg)`, `internal/node/content`, RFC 9 §7.6. Markers: `decision:` at adapter/section table; RFC 9's `ponytail:` at retry.
 ## 5. Target tree
 ```text
 internal/node/  T10.1, T10.2, T10.4, T10.5, T10.7, T10.8, T10.9  gc.go, gc_settings.go, gc_ops.go, gc_metrics.go, api/res_{namespaces,shares}.go
-pkg/metadata/   T10.3, T10.5, T10.6, T10.7  blocks*.go, entity/claim_gen.go
+pkg/metadata/   T10.6  namespaces.go (DeleteNamespace calls E3 gate); metadatatest/namespaces.go expectations
 pkg/bootstrap/  T10.1  backups.spill_path
 pkg/node/apiv1/opkind.go  T10.4, T10.8  four operation kinds
-cmd/dfsctl/     T10.8  namespace accept-copy, namespace rebuild-index, share rebuild-reverse-index
+cmd/dfsctl/     T10.6, T10.8  namespace accept-copy, namespace rebuild-index, share rebuild-reverse-index; clisuite delete expectation
 ```
 ## 6. Subtasks
 ### T10.1 The `gc` and `backups` settings and `backups.spill_path`
 **Subtask T10.1 estimate: 2.5 man-days.**
 - **Track:** the team. **Depends on:** none. **Covers:** R11.
-- **Deliverables:** `internal/node/gc_settings.go`, `pkg/bootstrap` (plan §5 E10 bullet 5, D7); **Acceptance criteria:** RFC 13 Appendix B `gc`/`backups` rows, §2.2, Appendix C; **Tests:** RFC 13 §9 "§6 refused", "§2.2 scratch paths"; `dt docs --check`; **Rules:** §2 (rules 1, 4, 5, 8, 9, 10, 11, 12).
+- **Deliverables:** `internal/node/gc_settings.go`, `pkg/bootstrap`: `gc` six live settings, `backups` live cap and `backups.spill_path` bootstrap fact; consumed by node/E6/E8. **Acceptance criteria:** RFC 13 Appendix B `gc`/`backups` rows, §2.2, Appendix C; refusal spills nothing; **Tests:** RFC 13 §9 "§6 refused", "§2.2 scratch paths"; `dt docs --check`; **Rules:** §2 (rules 1, 4, 5, 8, 9, 10, 11, 12).
 ### T10.2 Node composition: GC build, View adapters and start/stop order
 **Subtask T10.2 estimate: 4.5 man-days.**
 - **Track:** the team. **Depends on:** T10.1; S5; S6; RFC 8 offload plan S7. **Covers:** R1, R2, R11, R14.
-- **Deliverables:** `internal/node/gc.go`, `gc_metrics.go`: View adapters and order per plan §5 E10 bullet 1; **Acceptance criteria:** RFC 23 §2.1, §2.2; RFC 9 §2.5; **Tests:** RFC 23 §12 "§2.2 order", "§2.1 API writes only records"; RFC 9 §2.5 "lifecycle", "namespace churn"; **Rules:** §2 (rules 1, 3, 4, 5, 7, 9, 10, 12).
+- **Deliverables:** `internal/node/gc.go`, `gc_metrics.go`: `node.New` builds `*gc.GC` from `Deps` as engine sibling, `View` adapters (`Blocks`, `Remote`, `Flow`, `Keys` including E9 `RemoveAll`), contexts, start/stop order, `Claimant`/`Scoped`; consumed by node lifecycle. **Acceptance criteria:** RFC 23 §2.1, §2.2; RFC 9 §2.5; **Tests:** RFC 23 §12 "§2.2 order", "§2.1 API writes only records"; RFC 9 §2.5 "lifecycle", "namespace churn"; **Rules:** §2 (rules 1, 3, 4, 5, 7, 9, 10, 12).
 ### T10.3 Claim record at namespace creation and v1.0 refusal
 **Subtask T10.3 estimate: 2.5 man-days.**
 - **Track:** the team. **Depends on:** T10.2; S6. **Covers:** R3.
-- **Deliverables:** `pkg/metadata` creation record and `node.Start` refusal per plan §5 E10 bullet 4; **Acceptance criteria:** RFC 23 §2.2 step 2, §3.3; RFC 16 §4.2; **Tests:** `metadatatest` raw keys, node start/crash tests over RFC 23 §3.3 rows; **Rules:** §2 (rules 1, 4, 5, 8, 9, 10, 12).
+- **Deliverables:** `internal/node/gc.go` `node.Start` v1.0 refusal before node record (uses E3 `PutNamespace` creation record); consumed by node start. **Acceptance criteria:** RFC 23 §2.2 step 2, §3.3; RFC 16 §4.2; **Tests:** node start/crash tests over RFC 23 §3.3 rows, E3 `metadatatest` raw keys; **Rules:** §2 (rules 1, 4, 5, 8, 9, 10, 12).
 ### T10.4 First-claim operation `namespace.first-claim`
 **Subtask T10.4 estimate: 3 man-days.**
 - **Track:** the team. **Depends on:** T10.3; S6. **Covers:** R5, R6.
-- **Deliverables:** `pkg/node/apiv1/opkind.go`, `internal/node/gc_ops.go`: `namespace.first-claim` per plan §5 E10 bullet 2, D4; **Acceptance criteria:** RFC 27 §2.1; RFC 23 §3.3, §4.6; **Tests:** RFC 23 §12 "§4.6 runner claim"; kill/restart; RFC 27 §2.1 cases; **Rules:** §2 (rules 1, 4, 5, 9, 10, 11, 12).
+- **Deliverables:** `pkg/node/apiv1/opkind.go`, `internal/node/gc_ops.go`: `namespace.first-claim` (drives `View`/`Remote.PutControl`, undo on foreign/`released`, existing-prefix failure, deleted/drain-mark failure writes nothing); consumed by API/runner. **Acceptance criteria:** RFC 27 §2.1; RFC 23 §3.3, §4.6; deleted/drain-mark case creates no records; **Tests:** RFC 23 §12 "§4.6 runner claim"; kill/restart; RFC 27 §2.1 cases; deleted/drain-mark failure; **Rules:** §2 (rules 1, 4, 5, 9, 10, 11, 12).
 ### T10.5 Claim gate, claim-generation reruns and `namespace_unclaimed`
 **Subtask T10.5 estimate: 3 man-days.**
 - **Track:** the team. **Depends on:** T10.2, T10.4; S6. **Covers:** R1, R3, R4, R13.
-- **Deliverables:** `internal/node/gc.go`, `pkg/metadata/entity/claim_gen.go`: Claim gate and `CGEN` `0x50` per plan §5 E10 bullet 2, D4; **Acceptance criteria:** RFC 23 §2.2 step 5; RFC 25 §3.9; **Tests:** RFC 23 §2.2 step 5 node/API tests, RFC 25 §3.9 registry, `-race`; **Rules:** §2 (rules 1, 3, 4, 5, 9, 10, 12).
+- **Deliverables:** `internal/node/gc.go`: Claim gate at start step 5 and on `CGEN` moves, `namespace_unclaimed`, copy's shares unattached in v1.1 (engine `Fenced` bind deferred plan §6.1); consumes E1 claim codec and E3 `CGEN`; consumed by node start/add. **Acceptance criteria:** RFC 23 §2.2 step 5; RFC 25 §3.9; plan §4.2 D4, §6.1; **Tests:** RFC 23 §2.2 step 5 node/API tests, copy's shares unattached, RFC 25 §3.9 registry, `-race`; **Rules:** §2 (rules 1, 3, 4, 5, 9, 10, 12).
 ### T10.6 Drain gate and drain-mark wiring
 **Subtask T10.6 estimate: 2.5 man-days.**
 - **Track:** the team. **Depends on:** T10.3; S6. **Covers:** R5, R8.
-- **Deliverables:** `pkg/metadata` drain gate/mark and `internal/node/api/res_namespaces.go` per plan §5 E10 bullet 3; **Acceptance criteria:** RFC 9 §7.6; RFC 23 §3.3; RFC 16 §2.3.2 step 7; **Tests:** RFC 23 §3.3 rows, `clisuite`, fault-wrapper gate; **Rules:** §2 (rules 1, 4, 5, 8, 10, 12).
+- **Deliverables:** `pkg/metadata/namespaces.go`: switch `DeleteNamespace` to E3's drain gate/mark (refuses `409 namespace_in_use`, leaves existing mark unchanged, keeps record/prefix/scope settings); wire share removal step 7 and `internal/node/api/res_namespaces.go`; update `metadatatest/namespaces.go` and `clisuite/stores.go` expectations; consumed by API/CLI/E5/E9. **Acceptance criteria:** RFC 9 §7.6; RFC 23 §3.3; RFC 16 §2.3.2 step 7; E3 gate/mark used; `metadatatest` and `clisuite` green; **Tests:** RFC 23 §3.3 rows, `metadatatest` namespaces, `clisuite` delete row, fault-wrapper gate; **Rules:** §2 (rules 1, 4, 5, 8, 10, 12).
 ### T10.7 Drain execution: `Forget`, keys and context removal
 **Subtask T10.7 estimate: 2.5 man-days.**
 - **Track:** the team. **Depends on:** T10.2, T10.3, T10.5, T10.6; S5. **Covers:** R3, R8, R9, R10.
-- **Deliverables:** `internal/node/gc_ops.go`, `pkg/metadata` final delete and `Forget` retry per plan §5 E10 bullet 3; **Acceptance criteria:** RFC 9 §7.6; **Tests:** RFC 9 §11.1 "census added during the key check", restart/backoff; **Rules:** §2 (rules 1, 4, 5, 8, 9, 10, 12).
+- **Deliverables:** node drain execution in `internal/node/gc_ops.go`: non-held `Forget` retry with backoff on marking node/restart, held drain calls, `Keys.RemoveAll`, context `Remove` (consumes E5 `Forget`/held drain, E3 `DrainRecords`/`FinishDrain`, E9 `RemoveAll`); `Forget` makes no remote change; consumed by node lifecycle. **Acceptance criteria:** RFC 9 §7.6; no remote delete on `Forget`; **Tests:** RFC 9 §11.1 "census added during the key check", restart/backoff, `Forget` no remote call; **Rules:** §2 (rules 1, 4, 5, 8, 9, 10, 12).
 ### T10.8 Operator actions, routes and CLI
 **Subtask T10.8 estimate: 3 man-days.**
 - **Track:** the team. **Depends on:** T10.2, T10.5; S6. **Covers:** R1, R6, R7.
-- **Deliverables:** `internal/node/api/res_{namespaces,shares}.go`, `pkg/node/apiv1/opkind.go`, `cmd/dfsctl/` per plan §5 E10 bullet 2; **Acceptance criteria:** RFC 23 §3.3, §4.1; **Tests:** RFC 23 §12 "§5.2 roles", API/CLI tests, `dt docs --check`; **Rules:** §2 (rules 1, 4, 5, 9, 10, 11, 12).
+- **Deliverables:** `internal/node/api/res_{namespaces,shares}.go`, `pkg/node/apiv1/opkind.go`, `cmd/dfsctl/`: accept-copy and two rebuild routes/CLI over operations; consumed by API/CLI/runner. **Acceptance criteria:** RFC 23 §3.3, §4.1; operations start only; **Tests:** RFC 23 §12 "§5.2 roles", API/CLI tests, `dt docs --check`; **Rules:** §2 (rules 1, 4, 5, 9, 10, 11, 12).
 ### T10.9 Observability: collectors, conditions, alerts and logs
 **Subtask T10.9 estimate: 2.5 man-days.**
 - **Track:** the team. **Depends on:** T10.2, T10.5; S6. **Covers:** R12, R13, R14.
-- **Deliverables:** `internal/node/gc_metrics.go`: zero series, conditions, alerts, logs per plan §5 E10 bullet 6; **Acceptance criteria:** RFC 9 §10; RFC 25 §3.9, §7; **Tests:** RFC 25 §12 "§2.3 zero start", "§3.9 registry", alert/log captures; **Rules:** §2 (rules 1, 3, 4, 5, 10, 12).
+- **Deliverables:** `internal/node/gc_metrics.go`: `gc_` zero-export collectors, GC health source conditions, RFC 25 alert rules, logs; consumes E5–E7 series; consumed by health evaluator/registry. **Acceptance criteria:** RFC 9 §10; RFC 25 §3.9, §7; **Tests:** RFC 25 §12 "§2.3 zero start", "§3.9 registry", alert/log captures; **Rules:** §2 (rules 1, 3, 4, 5, 10, 12).
 ## 7. Order of work
 ```mermaid
 flowchart TD
@@ -110,7 +110,7 @@ flowchart TD
   T10_1["T10.1 Settings"] --> T10_2["T10.2 Node/views"]; T10_2 --> T10_3["T10.3 Claim record"] & T10_5["T10.5 Claim gate"] & T10_7["T10.7 Drain"] & T10_8["T10.8 Actions"] & T10_9["T10.9 Observability"]
   T10_3 --> T10_4["T10.4 First claim"] & T10_6["T10.6 Drain gate"] & T10_7; T10_4 --> T10_5
   T10_5 --> T10_7 & T10_8 & T10_9; T10_6 --> T10_7
-  T10_4 --> C1(["after T10.4: first claim answered"]):::sync; T10_5 --> C2(["after T10.5: Claim gate usable"]):::sync; T10_9 --> S7(["S7 node composition built"]):::sync
+  T10_4 --> C1(["after T10.4: first claim answered"]):::sync; T10_5 --> C2(["after T10.5: Claim gate usable"]):::sync; T10_7 & T10_8 & T10_9 --> S7(["S7 node composition built"]):::sync
   classDef sync stroke:#2c5aa0,stroke-width:3px,stroke-dasharray:4 2
 ```
 ## 8. Suggested pull requests

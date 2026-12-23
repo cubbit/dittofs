@@ -54,7 +54,7 @@ Binding obligations, grouped; Source names the RFC or plan section.
 | R9 | One staging budget per process, arrival-order reservations, spill under `backups.spill_path` capped by `backups.spill_max`, cleared at start, budget above the put limit | MUST | RFC 3 §2.2; RFC 13 Appendix B; RFC 9 §4.2 | T8.5 |
 | R10 | Sources pace by `Rate`/`Cost`; `Throttled` lowers only its tenant's pace until `Done`; GC registers `Rate`/`Cost`, engine `Rate` 0 | MUST | RFC 8 §6.1.1 | T8.6 |
 | R11 | Background CPU holds at most three quarters of parallelism via FIFO tokens per chunk; request path takes none; parallelism is not overridden | MUST | RFC 24 §6.2 | T8.7 |
-| R12 | RFC 24 §9 R13's token high-water and `GETATTR` latency assertions pass | test row | RFC 24 §9 R13 | T8.7 |
+| R12 | RFC 24 §9 R13's token high-water assertion passes on four cores (its composed `GETATTR` p99 leg is E11 T11.3) | test row | RFC 24 §9 R13 | T8.7 |
 ## 4. Decisions this epic takes
 - **D1, repair-proof role.** Fill frozen stubs; `RoleRepair` takes the next role number and maps by name (plan D3; RFC 4 §4.13). `decision:` roles are sent by name. Prior art: none found (plan D3).
 - **D2, client-limit GC term.** Use E5/E6's one per-source bound as a caller term, not a setting (plan D6; RFC 4 §4.10). `decision:` at that constant. Prior art: none found.
@@ -95,7 +95,7 @@ internal/gc/gctest/  T8.3–T8.5 tests  composition for syncer and remote seams
 ### T8.7 Codec background CPU token
 **Subtask T8.7 estimate: 2 man-days.**
 - **Track:** C. **Depends on:** S2. **Covers:** R11–R12.
-- **Deliverables:** per-call token seam on codec `Get`/decode, FIFO pool, request path none (RFC 24 §6.2); consumed by E6/E10. **Acceptance criteria:** R11–R12. **Tests:** token high-water on four cores, FIFO order, request path never waits; `-race`. **Rules:** §2.
+- **Deliverables:** per-call token seam on codec `Get`/decode, FIFO pool, request path none (RFC 24 §6.2); consumed by E6/E10. **Acceptance criteria:** R11–R12; token high-water at most three on four cores. **Tests:** token high-water on four cores, FIFO order, request path never waits; `-race`; composed `GETATTR` p99 row is E11 T11.3. **Rules:** §2.
 ## 7. Order of work
 ```mermaid
 flowchart TD
@@ -112,4 +112,4 @@ flowchart TD
 | 2 | T8.6, T8.7 | 4.5 | — (parallel with PR 1) | scheduler pacing and codec token |
 A suggestion only: one pull request per subtask works as well.
 ## 9. Open points
-- GC's limit term and pacing values are E5/E6 inputs proposed from §11.6; composed `Recheck`/`GETATTR` rows wait on E5/E10.
+- GC's limit term and pacing values are E5/E6 inputs proposed from §11.6; composed `Recheck` rows wait on E5/E10 and the composed `GETATTR` p99 is E11 T11.3.
