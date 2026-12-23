@@ -319,15 +319,6 @@ type open struct {
 	Open
 	share entity.ShareID
 	lease LeaseKey // the lease key it was opened under; zero: none
-	// asked is the lease key its create presented, kept where the key was
-	// refused, so a replay of the create is answered.
-	//
-	// ponytail: asked is not written in the open's record, so after a
-	// restart a durable open's reconnect and then a replay of its
-	// refused-key create is answered ErrNotYours. Write it as a record field,
-	// which costs a field in every store's open encoding, if a client is seen
-	// failing such a replay.
-	asked LeaseKey
 	// conn is a new open's Conn, the principals its key is joined through
 	// at its mint; nil for an installed open.
 	conn    []entity.Principal
@@ -498,7 +489,7 @@ func (t *Table) grantOpen(ctx context.Context, who Caller, f FileKey, r OpenRequ
 		}
 	}
 	r.Owner.Name = slices.Clone(r.Owner.Name)
-	o := &open{share: f.Share, lease: r.Lease, asked: r.Lease, conn: r.Conn, Open: Open{
+	o := &open{share: f.Share, lease: r.Lease, conn: r.Conn, Open: Open{
 		ID: id, Client: who.Client, Principal: who.Principal, File: f.ID, Stream: r.Stream, Via: r.Via, Name: slices.Clone(r.Name), Owner: r.Owner,
 		Mode: OpenMode{Access: r.Access, Deny: r.Deny, Privileged: r.Privileged}, LossSeen: r.Loss,
 		Durability: r.Durability, Session: r.Session, Durable: r.Durable, Channel: Channel{Seq: r.Channel},
@@ -712,8 +703,8 @@ func (v opens) Replay(_ context.Context, who Caller, share entity.ShareID, r Ope
 
 // sameCreate answers, under e's step, a create on share naming by its create
 // ID an open of who's client: a replay of that open, on the session it is
-// attached to and usable by who, with the open, Replayed, unless it names
-// another lease key than the open's, ErrNotYours; any other, a create
+// attached to and usable by who, with the open, Replayed, unless both have a
+// lease key and they differ, ErrNotYours; any other, a create
 // that is no replay, one of an open disconnected, or one on another session,
 // another share or another file than e's, ErrCreateInUse. done is false when
 // no open is named, and the create is made as any other.
@@ -743,7 +734,7 @@ func (t *Table) sameCreate(e *entry, who Caller, share entity.ShareID, r OpenReq
 	switch {
 	case o == nil || !r.Replay || o.parked != 0 || o.Session != r.Session || o.share != share:
 		return true, ErrCreateInUse
-	case !t.mayUse(o, who), r.Lease != (LeaseKey{}) && o.lease != r.Lease && o.asked != r.Lease:
+	case !t.mayUse(o, who), r.Lease != (LeaseKey{}) && o.lease != (LeaseKey{}) && o.lease != r.Lease:
 		return true, ErrNotYours
 	}
 	*res = OpenResult{Open: o.Open, Grant: e.grantOf(o), Replayed: true}

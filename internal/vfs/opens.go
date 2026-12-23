@@ -31,6 +31,14 @@ import (
 // issued. Open it read-only through that view once it lands.
 var errSnapshotOpen = fmt.Errorf("vfs: no snapshot is served: %w", vfs.ErrInvalid)
 
+// errStreamOpen answers an open naming a stream, which is never answered
+// with the file itself.
+//
+// ponytail: every open naming a stream is ErrInvalid, as the store neither
+// lists a file's streams nor creates one. Find the stream among the file's
+// and pass its ID to open state once the store holds them.
+var errStreamOpen = fmt.Errorf("vfs: no named stream is served: %w", vfs.ErrInvalid)
+
 // Open opens the file req names, by Dir and Name or by H, creating it as its
 // disposition allows, and answers the open, the file and the caller's
 // maximal access to it. A reconnect attaches the durable open it names to
@@ -61,8 +69,11 @@ func (fs *Filesystem) Open(ctx context.Context, c vfs.Call, req vfs.OpenRequest)
 			err = fs.owed(ctx, c, a, vfs.Anonymous(at), req.Owner, req.Seqs, err)
 		}
 	}()
-	if req.Snapshot != nil {
+	switch {
+	case req.Snapshot != nil:
 		return vfs.OpenResult{}, errSnapshotOpen
+	case len(req.Stream) > 0:
+		return vfs.OpenResult{}, errStreamOpen
 	}
 	// A host's lock service opens an existing file by handle, for a share
 	// reservation; any other HostCall open is refused at admission.
@@ -390,6 +401,11 @@ func (fs *Filesystem) grant(ctx context.Context, a *admitted, c vfs.Call, req vf
 		if err := fs.checks.CheckIO(ctx, who, keyOf(f), anon, openstate.ByteRange{}, entity.WriteData); err != nil {
 			return vfs.OpenResult{}, nil, openErr(err)
 		}
+	}
+	if f.IsDir() {
+		// A directory is granted no caching grant and no durability, on any
+		// share and from every protocol (RFC 14 §2.4, §8.1).
+		req.Want, req.Lease, req.Durability = openstate.GrantNone, vfs.LeaseKey{}, entity.DurabilityNone
 	}
 	a.sequenced = true // open state judges the owner's number from here on
 	// decision: the request's Conn is left empty, as vfs.Call carries no

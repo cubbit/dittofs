@@ -29,10 +29,14 @@ const MaximumAllowed Access = 0x02000000
 // is refused as an open that does not exist. A lease reconnect's file name is
 // not matched: the adapter compares the name its request carries with the
 // open's before calling.
+//
+// An open of a directory is granted no caching grant and no durability,
+// whatever it asks: its session's end closes it, and no reconnect finds it.
 type OpenRequest struct {
 	Dir         Handle
 	Name        []byte
 	H           Handle
+	Stream      []byte // the name of the file's named stream to open; empty: the file itself
 	Disposition Disposition
 	Create      CreateArgs // the object a create makes
 
