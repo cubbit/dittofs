@@ -1096,7 +1096,7 @@
   "system-scenario": {
     "name": "system scenario",
     "short": "Uno dei 42 script shell in `test/scenarios/`. Ognuno avvia un server vero in un container, ci fa lavorare client SMB e NFS veri e spesso inietta un guasto, come un'interruzione di S3 o un crash.",
-    "long": "Girano come la [[suite]] `system` tramite `test/scenarios/setup.sh`, solo sull'[[dedicated-host|host dedicato]]. Ognuno si chiama `<number>-<what>-<size>.sh` (numero, cosa fa, durata): la prima cifra è il gruppo, dagli smoke test 0x alle interruzioni e ai crash 7x, e gli scenari 9x sono esecuzioni lunghe, come quella che fa crescere un file fino a 30 GB."
+    "long": "Girano come `e2e/system`, un'opzione della [[suite]] `e2e`, tramite `test/scenarios/setup.sh`, solo sull'[[dedicated-host|host dedicato]]. Ognuno si chiama `<number>-<what>-<size>.sh` (numero, cosa fa, durata): la prima cifra è il gruppo, dagli smoke test 0x alle interruzioni e ai crash 7x, e gli scenari 9x sono esecuzioni lunghe, come quella che fa crescere un file fino a 30 GB."
   },
   "floating-address": {
     "name": "floating address",

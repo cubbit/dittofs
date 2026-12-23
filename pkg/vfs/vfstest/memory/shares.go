@@ -10,6 +10,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
 	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
+	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -142,7 +143,7 @@ func (s *Service) RemoveShare(t *testing.T, share vfs.ShareID) {
 	must(t, err)
 	must(t, s.Store.Store.ControlPlane().DeleteShare(t.Context(), share, entity.SnapshotsRefuse, sh.Generation))
 	must(t, s.fs.JoinShare(t.Context(), share))
-	must(t, s.open.Recovery().DropShare(t.Context(), share, netip.Addr{}))
+	must(t, s.open.Recovery().DropShare(t.Context(), share, openstate.ShareRemoved, netip.Addr{}))
 }
 
 // AddUser adds a user record called name holding the uid uid, as an AUTH_SYS

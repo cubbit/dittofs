@@ -704,17 +704,21 @@ suites:
         fixture: { profile: memory, smb: { mount: true } }   # New-SmbMapping -TcpPort, no port 445
         tier: nightly
 
-  # The system scenarios: a real server in a container, real clients, faults injected.
-  system:
-    cmd: { sh: 'test/scenarios/setup.sh "$(basename {test})"' }   # setup.sh takes a scenario's file name
-    tests: test/scenarios/[0-9][0-9]-*.sh
-    select: { merge: "[0-8]?-*.sh" }    # nightly runs all; the 0x smoke group joins pr once timed
-    env: { SLACK_DIR: /nonexistent }    # dt reports the run; setup.sh posts to Slack on its own runs only (§4.6)
-    known: test/scenarios/known.yaml
-    needs: [linux, podman, host:dedicated]  # on the dedicated host alone (§4.5)
-    needs_by_test:                      # the long runs need its disk, in a cell of their own
-      "9?-*.sh": ["disk:110"]
-    timeout: { test: size, cell: 90m }  # test: from the size in the file name; cell: below
+  # The end-to-end suite; its Go tests' fields are not shown. Its system option is the scenarios: a
+  # real server in a container, real clients, faults injected.
+  e2e:
+    options:
+      system:
+        format: exit
+        cmd: { sh: 'test/scenarios/setup.sh "$(basename {test})"' }   # setup.sh takes a scenario's file name
+        tests: test/scenarios/[0-9][0-9]-*.sh
+        select: { merge: "[0-8]?-*.sh" }    # nightly runs all; the 0x smoke group joins pr once timed
+        env: { SLACK_DIR: /nonexistent }    # dt reports the run; setup.sh posts to Slack on its own runs only (§4.6)
+        known: test/scenarios/known.yaml
+        needs: [linux, podman, host:dedicated]  # on the dedicated host alone (§4.5)
+        needs_by_test:                      # the long runs need its disk, in a cell of their own
+          "9?-*.sh": ["disk:110"]
+        timeout: { test: size, cell: 90m }  # test: from the size in the file name; cell: below
   fio-verify:
     # The job files are templates, as dfsbench's are: fio doesn't expand their ${VAR:-default}s, so
     # perl fills them from the environment into a copy below {out}, which fio runs.
@@ -830,7 +834,7 @@ timeout is twice its class's bound plus 2 minutes for the container's setup, so 
 `l`. An `xxl` scenario has no bound, so only the cell's timeout applies to it. Those 2 minutes
 assume `setup.sh`'s images and caches are there, and a hosted runner starts without them: the
 cell's first scenario, which pulls and fills them, also gets the fixture's 5 minutes, which the
-cell's limit counts (below) though `system` has no fixture.
+cell's limit counts (below) though `e2e/system` has no fixture.
 
 **A cell outlasts its tests.** A cell runs its tests one after another, so `dt plan` never gives
 it a limit shorter than the sum of its tests' limits plus the fixture's 5 minutes (§4.2); it raises
@@ -1143,7 +1147,7 @@ its Markdown list (§4.7), the Go test that compares the two names the rows to r
 **Cells.** `dt plan` names each cell by its suite, then its option, then its matrix values in the
 order the axes are written, then, for tests a `needs_by_test` entry splits off, the place they
 go to, and last `shard-I` when the suite has shards: `pjdfstest/badger-s3/4.1`,
-`smbtorture/kerberos`, `smbtorture/badger-s3/shard-2`, `system/dedicated`. `dt run pynfs/badger` runs every cell
+`smbtorture/kerberos`, `smbtorture/badger-s3/shard-2`, `e2e/system/dedicated`. `dt run pynfs/badger` runs every cell
 whose name begins with those segments. Shards split the tests of a cell on a shared place, dealt
 in turn so long and short tests spread evenly; a dedicated host runs its tests as one cell.
 `dt plan --shard I/N` deals the tier's cells the same way, for splitting a run across machines.
@@ -1155,7 +1159,7 @@ to Ubuntu. `dt plan --json` prints the tier, its cells, and `docs_only`, true wh
 
 ```json
 { "tier": "nightly", "docs_only": false, "cells": [
-  { "name": "system/dedicated", "suite": "system", "place": "dedicated",
+  { "name": "e2e/system/dedicated", "suite": "e2e", "option": "system", "place": "dedicated",
     "needs": ["linux", "podman", "host:dedicated", "disk:110"], "blocking": true,
     "tests": ["test/scenarios/90-smb-hour-holds-xxl.sh", "test/scenarios/91-smb-125gb-file-sync-xxl.sh",
               "test/scenarios/92-smb-fslogix-container-xl.sh"],
@@ -1184,7 +1188,7 @@ are, and the summary and the results keep the cells' order.
 **The tier of a run.** `dt run` runs each suite or option it names at `--tier T`, `pr` by default,
 or at the suite's own tier when that is wider; `manual` counts as the widest, so
 `dt run pynfs --knfsd` runs at `manual`. The tier sets its `args`, its per-tier `env` and its
-`select`: `dt run unit` runs the short tests, as on a pull request, and `dt run system` the 0x-8x
+`select`: `dt run unit` runs the short tests, as on a pull request, and `dt run e2e/system` the 0x-8x
 scenarios, as after a merge. A name that gives matrix values runs those values whatever `select`
 keeps, so `dt run pynfs/badger` runs both of `badger`'s cells. In CI every `dt run` passes the tier
 of the workflow run it belongs to, the fixed-name jobs (§4.8) included, so a push to develop runs
@@ -1327,7 +1331,7 @@ is exit 2. With `--ci` it is an error, exit 2 (§4.4). In CI, `dt plan` gives ea
 and `macos` get those hosted runners, a cell needing `host:dedicated` or more disk than a runner has
 gets the dedicated host, and everything else Ubuntu. A `needs_by_test` entry splits its tests into
 cells of their own, so the 9x scenarios, which need the host's disk, run apart from the rest of
-`system`, which needs the host too.
+`e2e/system`, which needs the host too.
 
 There are three places to run:
 
@@ -1536,7 +1540,7 @@ cell's note gives why once, however many it stopped. A name with several results
 graded at each of them: smbtorture reports four subcases as `smb2.charset.Testing`, and three pass
 where one fails.
 
-The `system` suite is `exit` per scenario file. When another run holds its lock, `setup.sh` runs
+The `e2e/system` option is `exit` per scenario file. When another run holds its lock, `setup.sh` runs
 nothing and exits 75 (since #3018; it used to exit 0, #3000). `dt` reads 75 as not run, exit 2, and
 doesn't take the lock itself, so `setup.sh` stays the lock's only owner. The suite's `env` sets
 `SLACK_DIR` to a directory that doesn't exist, so `setup.sh` posts nothing to the scenarios' Slack
@@ -1766,7 +1770,7 @@ listed as an expected skip, with its reason. A skip that isn't listed makes the 
 run that names no tests grades every test the tool reports. A run that names tests, on `dt run`'s
 command line or for a retry, grades only those: a named test that skipped because of a test it
 depends on is not run (exit 2), and any other skip is graded against the expected skips. The
-conformance suites and `system` have `known` files from the start. The Go suites have hundreds of
+conformance suites and `e2e/system` have `known` files from the start. The Go suites have hundreds of
 skips (331 `Skip` calls on develop, and 71 test files that branch on `testing.Short()`), so they opt
 in package by package, starting with e2e (§9); until a Go suite opts in, its skips are reported and
 counted but not graded (`ungraded`, §4.6). Step 2 grades the skips of the suites with a `known`
@@ -2184,7 +2188,7 @@ in `unit` only as a kind 2, whose conformance suite also runs against the real s
   scenarios and the Go tests run as they are, against the same known failures (as data) and the
   same grading rules. What changes is around them: their setup scripts give way to fixtures
   (§4.2), and their skips are now graded.
-- **`setup.sh`.** The `system` suite runs it as it is. Since #3018 it exits 75 when another run
+- **`setup.sh`.** The `e2e/system` option runs it as it is. Since #3018 it exits 75 when another run
   holds its lock, which `dt` reads as not run (§4.6).
 - **The required check names.** Go Checks, Repo Checks and ShellCheck keep their names and their
   steps, which run through `dt` from the registry instead of inline YAML. The security scans,
@@ -2364,7 +2368,7 @@ suite, whoever takes them. They don't wait for the harness, and each fix makes a
      again (§4.8).
 
    *Exit:* PR p90 ≤ 20 min over a week, the gate required, and none of §3's 35 scripts left.
-4. **System scenarios, clients and fio.** The `system` suite, its known list, its exit 75 read as not
+4. **System scenarios, clients and fio.** The `e2e/system` option, its known list, its exit 75 read as not
    run, and the podman-in-container path on runners. The `clients` suite on Linux, macOS and Windows,
    and then `smb-client-compat.yml` goes. Groups 0x-8x ran in the merge tier, sharded over runners,
    until the dedicated host set the `system (dedicated)` status on develop's commits: the whole

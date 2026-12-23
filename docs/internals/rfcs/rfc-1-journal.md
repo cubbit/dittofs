@@ -76,7 +76,7 @@ offer picks it up, and a release of it is refused until then.
 5. **Overnight** the disk fills and the engine evicts the offloaded parts of the
    file. **Tuesday** alice signs in and Windows reads offset 0. The journal no
    longer holds it, and says so: the read reports the extent as **missing** and
-   leaves the caller's buffer untouched. Zeros would hand Windows a corrupt disk
+   never serves zeros as the file's bytes. Those would hand Windows a corrupt disk
    that looks valid. The engine finds the extent in metadata, fetches it from
    `dfs-data`, and gives it back with a **fill**, which writes only where the
    journal still holds nothing, so it can never cover a newer write.
@@ -125,7 +125,7 @@ offer picks it up, and a release of it is refused until then.
   power loss once synced: by the client's flush or, in any case, within a
   fixed time bound after the write (1 s proposed).
 - A read never returns zeros for an extent the journal does not hold. It names
-  that extent as missing, exactly, and leaves the bytes untouched.
+  that extent as missing, exactly.
 - Bytes whose offloaded bit is unset are never released: such a release is
   refused, whole.
 - A fill never overwrites held bytes, and is refused if the file changed since
@@ -889,10 +889,12 @@ type Held struct {
 ```
 
 Fills `p` from held extents. Every sub-extent of `(off, len(p))` that the journal
-does not hold **MUST** be reported in `missing`, and the corresponding bytes of
-`p` **MUST** be left untouched.
+does not hold **MUST** be reported in `missing`, exactly. The corresponding bytes
+of `p` **MUST** be either untouched or zero, and a caller **MUST NOT** use them:
+a large read goes straight into `p` and is verified there, and what does not
+verify is cleared before `ReadAt` returns.
 
-`ReadAt` **MUST NOT** zero-fill an extent it does not hold, and **MUST NOT**
+`ReadAt` **MUST NOT** serve zeros for an extent it does not hold, and **MUST NOT**
 return a short read in place of a `missing` entry. The caller distinguishes
 hole from eviction from loss ([RFC 0 §6.1](rfc-0-data-lifecycle.md#6.1%20Resolution)); the journal supplies only the
 absence.
@@ -3637,7 +3639,7 @@ A check here fails by **serving or destroying the wrong bytes without an error**
 
 | Requirement | Check |
 | --- | --- |
-| [§3.2](#3.2%20Read) no zero-fill | Fill `p` with a sentinel pattern, then read a never-written extent and an explicitly released extent; both report `missing`, the sentinel is untouched in both, and the two are indistinguishable to the journal. |
+| [§3.2](#3.2%20Read) no zero-fill | Fill `p` with a sentinel pattern, then read a never-written extent and an explicitly released extent; both report `missing`, in both every byte of `p` is the sentinel or zero, and the two are indistinguishable to the journal. |
 | [§3.3](#3.3%20Offload) write during offload | Write to an offered extent mid-callback, report it offloaded, assert the extent's bit stays unset and `Release` refuses it. |
 | [§3.3](#3.3%20Offload) offer stops at `through`, per-extent stamps | Write `[0, 4)` MiB at v10 and stamp it at cut 3; write `[1, 2)` MiB at v12 and stamp it at cut 4; write `[8, 9)` MiB at v13; offload with `through` v12. Assert v13 is not offered and stays dirty, `[0, 1)` and `[2, 4)` are offered at v10 with cut 3, and `[1, 2)` at v12 with cut 4. |
 | [§3.11](#3.11%20Snapshot%20holds) lost stamp is offered | Draw the headroom below half, existence-commit a version, and have its `Stamp` refused. Assert the next offer carries the version with `Stamped` false rather than skipping it, and that once reported and released the headroom recovers. |

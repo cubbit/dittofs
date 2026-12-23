@@ -378,7 +378,7 @@ rows of RFC 20's deferral ledger.
 | E3 | Negotiation and the connection's stages | `NEGOTIATE`, `Caps`, signing, encryption, preauthentication, credits, the message-ID window, `HoldCodec`, the error table and its totality test, the `ioctl/` table, `ECHO`, `CANCEL` | 9 | 24 | A | E5; E6, E8 and E13 (partly); S4 |
 | E4 | Authentication mechanisms | `gss`: `Exchanges`, NTLM, Kerberos, SPNEGO, `Identity`, `gsstest` (the Kerberos side is RFC 21's plan's E13) | 6 | 17.5 | B | E5; S4 |
 | E5 🔀 | Sessions | `SESSION_SETUP`, `LOGOFF`, the session registry, the client record, re-authentication, expiry, multichannel, `PreviousSessionId`, the scripted client | 8 | 15 | A | E9; E14 (partly); S4 |
-| E6 | Trees, IPC$ and the RPC services | `TREE_CONNECT`, share flags, keyless confinement, DCE/RPC, named pipes, srvsvc, wkssvc, lsarpc | 5 | 18.5 | B | E9, E11 and S4 (partly); E16 |
+| E6 | Trees, IPC$ and the RPC services | `TREE_CONNECT`, share flags, keyless confinement, DCE/RPC, named pipes, srvsvc, wkssvc, lsarpc | 5 | 18.5 | B | E5, E9, E11 and S4 (partly); E16 |
 | E7 | Opens and the data path | `CREATE`, `CLOSE`, `READ`, `WRITE`, `FLUSH`, `FileId`s, path resolution, access translation, `Adapter` bytes | 8 | 21 | C | E8; E6, E9, E11 to E13 (partly) |
 | E8 | File information, directories and names | information classes, `QUERY_INFO`, `SET_INFO`, `QUERY_DIRECTORY`, rename and link, the name mapping, streams, reparse points | 8 | 22 | C | E11 to E13 (partly), E16 |
 | E9 | Leases, breaks and held requests | caching requests, break callbacks and acknowledgements, `Revoked`, holds by cause | 6 | 18 | A | E10; E11 (partly) |
@@ -436,6 +436,7 @@ flowchart TD
   E3 -. "ioctl table" .-> E6 & E8 & E13
   E4 --> E5
   E7 -. "CREATE, READ, WRITE rows" .-> E6
+  E6 -. "TREE_CONNECT" .-> E5
   E6 -. "TREE_CONNECT" .-> E9
   E6 -. "TREE_CONNECT" .-> E11
   E7 -. "CREATE" .-> E9
@@ -530,7 +531,7 @@ holds its S4 and its epic 7.
 | E3 | E5; E6, E8 and E13, partly; S4 | a session needs a negotiated connection, its signing keys and credits; the pipe, reparse and file control codes are rows of T3.5's `ioctl/` table |
 | E4 | E5; S4 | T5.3 drives every mechanism and `Identity`, and T5.8 signs in through `gsstest`; E4 but T4.3 starts after T2.4, at S2 + 2.75, and ends inside E3, at S2 + 16.25; T4.3 follows T6.4 (§3.4) |
 | 🔀 E5 | E9; E14, partly; S4 | breaks go to sessions; the wire scripts drive the scripted client |
-| E6 | E9, E11 and S4, partly | their loopback rows need a tree (T6.1), and S4's guest session a share with T6.1's guest flag (plan gap 19) |
+| E6 | E5, E9, E11 and S4, partly | T5.5's tests of a related `TREE_CONNECT` and E9's and E11's loopback rows need a tree (T6.1), and S4's guest session a share with T6.1's guest flag (plan gap 19) |
 | E7 | E8; E6, E9, E11, E12 and E13, partly | queries, locks, descriptors and control codes resolve E7's `FileId`s; leases and `SecD` ride on `CREATE`; pipes on `IPC$` are reached through E7's `CREATE`, `READ` and `WRITE` rows (T7.5); `TREE_DISCONNECT` closes the opens of T7.2's table |
 | E8 | E11, E12 and E13, partly | a notification spells names as a listing does (RFC 22 §8); the security and quota classes go through `QUERY_INFO` and `SET_INFO`'s rows; a snapshot's volume serial is T8.3's |
 | E9 | E10; E11, partly | a durable handle needs a lease with handle caching or a batch oplock; locks and notify use the callbacks value and park as E9 leaves them |
@@ -701,7 +702,7 @@ func (h *Handlers) Create(
 		WriteThrough: req.CreateOptions&wire.FileWriteThrough != 0,
 	})
 	if err != nil {
-		return CreateResponse{}, err // no second call: the open ends with its session, or at its Timeout if kept
+		return CreateResponse{}, err // no second call: the open ends with its session, or at its Timeout if kept (plan gap 36)
 	}
 	return CreateResponse{
 		Persistent: id.Persistent, Volatile: id.Volatile, File: res.File,
@@ -850,8 +851,15 @@ RFC sections: §3.1, §3.2, §3.3's credits and pending ceiling, §4.1's signing
 - T3.4 Encryption: the transform header; AES-128 and AES-256, CCM and GCM, in place, with room for
   the transform header in reply buffers, nonces from the session's one sequence (RFC 22 §3.2);
   a message that fails decryption closes the connection; a tree's encryption requirement checked in
-  `Unwrap`, for every request but a `CANCEL`; interims sealed; a chain signed per member and
-  encrypted once, its members' offsets counted from the record's start.
+  `Unwrap`, for every request but a `CANCEL`, when the header names a tree it can resolve, and in
+  `Route` for a tree made earlier in the chain, equal IDs included; interims sealed; a chain
+  signed per member and encrypted once, its members' offsets counted from the record's start. A
+  related member whose
+  session or tree, by ID, is not the one its signature and encryption were checked against is
+  refused, in `Route`, with a test; a tree a `TREE_CONNECT` earlier in the chain made is accepted
+  if the record met its encryption requirement, and a state with no tree is no mismatch, nor is a
+  tree another request has disconnected, which `Route` clears; `Route` fills a state with no
+  session with the session, its `FileId` table and the tree checked.
 - T3.5 Preauthentication integrity: SHA-512 per connection and per session over `NEGOTIATE` and
   `SESSION_SETUP`; the `IOCTL` command's request and response codec, and `VALIDATE_NEGOTIATE_INFO`
   for 3.0 and 3.0.2, the first `ioctl/` row, with the `ioctl/` table the `IOCTL` row dispatches to
@@ -983,7 +991,8 @@ client rows; Appendix G's `SESSION_SETUP` and `LOGOFF`; RFC 20 §3.2's cleanup p
 - T5.5 Re-authentication in place, its failure torn down as a `LOGOFF`, one that changes the
   principal or the kind refused `STATUS_ACCESS_DENIED` as a failed one (RFC 22 §4.1); an expired
   session refused `STATUS_NETWORK_SESSION_EXPIRED` but for re-authentication, `LOGOFF`, the
-  releases and `CANCEL`.
+  releases and `CANCEL`; the request's own state pointed at the new session, so the `Call` of
+  a related member after it carries the new groups and evidence, with a test, which needs T6.1's `TREE_CONNECT`.
 - T5.6 Multichannel: binding, channel signing keys, on 3.1.1 from the session's preauthentication
   hash on the binding connection, never the first channel's (T3.5), each refusal of
   RFC 22 §4.2's table with its status; `QUERY_NETWORK_INTERFACE_INFO` with this node's addresses, an
@@ -1018,9 +1027,16 @@ lsarpc.
   Appendix C's;
   `MaximalAccess` from `Root`'s `ShareInfo` (amendment A3); null and guest confinement; a client
   that cannot encrypt refused at an encrypting share; `IPC$` marked as the pipe endpoint with no
-  call; tree IDs never reissued while a held request (RFC 20 §2.2) or an open names one;
-  `TREE_DISCONNECT` closes the tree's opens, once T7.2 fills the table, in one service call or as
-  an exemption RFC 20 §4.3 gains: a docs pull request settles which before E6 starts (plan gap 36); §18's §4.1 signing
+  call; tree IDs never reissued within their session; `TREE_CONNECT`, after its last refusal and
+  before `Revoked` can find the tree, enters the tree in the `FileId` table (T7.2), and marks the
+  request's state as holding a tree the chain made (T3.4);
+  the epic 6 breakdown says what `TREE_CONNECT` answers when the tree IDs run out, whether 0
+  and all-ones are left out, and the cap on a session's connected trees with the status answered
+  at that cap (RFC 24 §5.1);
+  `TREE_DISCONNECT` clears the state's tree, a related member after it that needs a tree answered
+  `STATUS_NETWORK_NAME_DELETED`, with a test, and closes the tree's opens, once T7.2 fills the
+  table, in one service call or as an exemption RFC 20 §4.3 gains: a docs pull request settles
+  which before E6 or T7.2 starts, whichever is first (plan gap 36); §18's §4.1 signing
   and §4.1, §5.1 encryption rows over loopback, which wait for S4b, so T6.1 closes only after
   RFC 18's plan's S2 (S6a). Those two rows' `CANCEL` steps are T11.5's.
 - T6.2 DCE/RPC: NDR codecs, bind and alter-context, request, response and fault PDUs, fragments;
@@ -1056,8 +1072,10 @@ Appendix G's `CREATE`, `CLOSE`, `READ`, `WRITE` and `FLUSH`; RFC 19 §2.4, §3.4
   from `SMBCaps`' `WantOpenID` (RFC 22 §6.1), through `pkg/vfs`'s codec;
   the volatile half in the session's table, never reissued in its session (RFC 22 §6.1); a request
   acts only on an open of its own tree, another tree's `FileId` answered `STATUS_FILE_CLOSED`, with
-  a test, but for the source of a copy or clone (T13.2); a related
-  member's current open; a `FileId` answered `STATUS_FILE_CLOSED` for `ErrState` (`Revoked`), then
+  a test, but for the source of a copy or clone (T13.2); the table holding the set of connected
+  trees, and an open of any other, so of a disconnected one, refused under its lock, with a test; a related
+  member's current open, refused `STATUS_FILE_CLOSED` where its tree is not the member's, with a
+  test; a `FileId` answered `STATUS_FILE_CLOSED` for `ErrState` (`Revoked`), then
   freed with `FreeState` in the handler (RFC 22 §16.5's row; RFC 14 §5.3; plan gap 14, amendment
   A2).
 - T7.3 Path resolution: a `CREATE`'s or rename target's components looked up from the tree's root,
@@ -1080,8 +1098,8 @@ Appendix G's `CREATE`, `CLOSE`, `READ`, `WRITE` and `FLUSH`; RFC 19 §2.4, §3.4
   the live file. E7 owns the dispatch from the `CREATE`, `READ` and `WRITE` rows to a pipe on `IPC$`
   or a file; E6 supplies the pipe endpoints (T6.3).
 - T7.6 `READ` and `WRITE`: payloads as slices of pooled buffers, replies gathered; stable from
-  `SMB2_WRITEFLAG_WRITE_THROUGH` or the open's `FILE_WRITE_THROUGH`; persistent and continuously
-  available stability is the service's (RFC 17 V19); a read below its `MinimumCount` held
+  `SMB2_WRITEFLAG_WRITE_THROUGH` or the open's current `FILE_WRITE_THROUGH` mode; persistent and
+  continuously available stability is the service's (RFC 17 V19); a read below its `MinimumCount` held
   on `ErrUnavailable`; a write's buffer kept across re-drives; the 0-allocation gates.
 - T7.7 `FLUSH` as `Commit`, `ErrLost` answered once per open; `CLOSE` with post-query attributes.
 - T7.8 `Adapter` bytes: the versioned, empty SMB codec and its decoder.
@@ -1112,7 +1130,9 @@ Appendix F's reparse codes; RFC 20 §4.9's `Fit`, §6.10's `QUERY_INFO` gate.
   gate.
 - T8.3 `QUERY_INFO`, file and file-system classes: §16.3's attribute bits and times, allocation from
   `Charged`, derived file IDs never the `FileID`, the volume serial, `NTFS` and Appendix E.2's
-  flags, Appendix E.3's answers.
+  flags, Appendix E.3's answers. With it, the code of RFC 14 §9.4's directory rule:
+  `Deps.Entries`, `ErrNotEmpty`, no mark at a close, and `DeletePending` on open state and the
+  service.
 - T8.4 `SET_INFO`: times with -1 and -2 held at the open and `ChangeTime` never suspended, DOS
   attributes, end of file, allocation, disposition as one `SetAttr` through the open, a stream's
   refused by the service and answered `STATUS_NOT_SUPPORTED` (amendment A6, plan gap 6; the
@@ -1125,14 +1145,14 @@ Appendix F's reparse codes; RFC 20 §4.9's `Fit`, §6.10's `QUERY_INFO` gate.
   the service's part is deferred, §6.5) and answered `STATUS_NOT_SUPPORTED` (plan gap 6); a target
   naming a stream, as T7.3 parses it, refused from the request alone.
 - T8.6 `QUERY_DIRECTORY`: `ReadDir` by cursor, `Fit` to the client's buffer, every directory class,
-  MS-FSA's wildcards, a pattern with none as plan gap 26 settles, the restart and single-entry
+  MS-FSA's wildcards, a pattern with none by `LookupEntry` (plan gap 26), the restart and single-entry
   flags, hidden names skipped.
-- T8.7 Reparse points (§12.4): symlink and junction tags, targets translated both ways,
+- T8.7 Reparse points (§12.4): the symlink tag, stored targets translated, set and delete refused (plan gap 11),
   `STATUS_STOPPED_ON_SYMLINK` with its error response, the reparse codes (plan gap 11), other tags
   refused.
 - T8.8 Streams: `FileStreamInformation`, stream names folded by the share's upcase table; on
   `memory.New`, the §18 rows §7 gives E8 (§9's classes and times, §12, §13, §16.3's read-only
-  attribute); §9.1's file ids are T13.5's. The §18 stream rows are deferred (§6.5).
+  attribute and delete of a directory); §9.1's file ids are T13.5's. The §18 stream rows are deferred (§6.5).
 
 ### Epic 9 - Leases, breaks and held requests
 
@@ -1152,7 +1172,8 @@ bounds by cause; Appendix D's `RqLs`; Appendix G's `OPLOCK_BREAK`; RFC 20 §3.3'
 - T9.2 Caching requests on `CREATE`: lease key, parent, epoch and version, oplock levels as grant
   kinds, with `SMBCaps`' `GrantBelongsToOpen` on every `CREATE` so an oplock is its open's own
   (RFC 22 §6.2); none for a guest or null session, or one with a record of its own
-  (RFC 22 §4.4); the join test through `OpenRequest.Conn` (plan gap
+  (RFC 22 §4.4); the join test through `OpenRequest.Conn`, the field added to `pkg/vfs`
+  and passed to open state (plan gap
   18); the service grants none on a directory (RFC 22 §6.2; plan gap 23, T2.5) and refuses the
   other-file key with
   `ErrInvalid` (RFC 14 §2.4); the adapter encodes `OpenResult.Grant` in the response's lease
@@ -1160,7 +1181,8 @@ bounds by cause; Appendix D's `RqLs`; Appendix G's `OPLOCK_BREAK`; RFC 20 §3.3'
 - T9.3 Callbacks: `RecallGrant` on the session the service names, or one signed in as an opener;
   breaks sealed under their session; when an acknowledgement is required; the order of a break
   before its cause's reply (plan gap 4); `Revoked` by reason, a moved or removed share's trees
-  ended and a moved continuously available share's connections closed.
+  ended, each dropped from the `FileId` table with its opens (T7.2), and a moved continuously
+  available share's connections closed.
 - T9.4 `OPLOCK_BREAK` acknowledgements as `AckRecall`, with the `Call` of the session the break went
   to when one arrives on its connection (RFC 22 §4.4); the service checks the principal, its
   `NotYours` (RFC 17 V36) mapped to a status; `NoRecall` and `ErrInvalid` answered for a lease and
@@ -1195,7 +1217,7 @@ RFC 20 §4.7's `Keep`, §6.4.
 - T10.2 Reconnect: routed by the `FileId`'s persistent half, never the path; the client, create
   GUID, lease key, principal and share passed for RFC 14's match, a lease's name match plan gap
   21's; the open attached to the reconnecting session and tree; otherwise
-  `STATUS_OBJECT_NAME_NOT_FOUND`; the open's `FILE_WRITE_THROUGH` found again, from where this
+  `STATUS_OBJECT_NAME_NOT_FOUND`; the open's current write-through mode found again, from where this
   epic's document settles, since the record keeps none (RFC 22 §9.4, §16.4); each channel kept by
   `Keep` while its session holds a durable open (plan gap 10).
 - T10.3 Replay: a replayed `CREATE` by its create GUID, `ErrCreateInUse` as
@@ -1279,7 +1301,7 @@ RFC 17 §5.2, §5.9; RFC 12 §2.5, §2.10.
 - T13.2 Server-side copy: the resume key in this node's table, copychunk as one `Copy` within
   Appendix F's limits and possibly short, duplicate-extents as one `Clone`; the service's
   `ErrInvalid` and `ErrCross`, mapped; a source on another tree of the session resolved here
-  (RFC 22 §10); I/O held behind a running clone.
+  (RFC 22 §10), through the table's lookup across trees; I/O held behind a running clone.
 - T13.3 `SET_ZERO_DATA` as `Deallocate`, `QUERY_ALLOCATED_RANGES` as `Seek` clamped to the size,
   `SET_SPARSE` as `SetAttr`, object IDs as the derived 128-bit ID.
 - T13.4, parked (§6.5): Previous Versions: snapshots visible at the handle's path through
@@ -1480,13 +1502,14 @@ settled keeps its number, with what settled it.
    same on every node and across restarts. T3.2 carries it. Epic 3.
 6. **Answers that turn on more than the error, operation and version** (RFC 20 §4.5's table key;
    RFC 22 §6.2, §13, §16.5). `ErrNotFound` as `STATUS_OBJECT_PATH_NOT_FOUND` for an earlier
-   component when `CREATE` resolves its path by `Lookup`; `NoRecall` and `ErrInvalid` answered
+   component when `CREATE` resolves its path by `Lookup`, and as `STATUS_NO_SUCH_FILE` or
+   `STATUS_NO_MORE_FILES` by whether a directory query is the open's first (§12.2); `NoRecall` and `ErrInvalid` answered
    differently for a lease's and an oplock's acknowledgement, which share one command code;
    `ErrInvalid` as `STATUS_OBJECT_NAME_INVALID` for a name, `STATUS_NOT_SUPPORTED` for a rename or
    disposition through a named stream's open (amendment A6) and `STATUS_INVALID_PARAMETER`
    otherwise; `ErrShareViolation` as `STATUS_ACCESS_DENIED` only for a directory with an open
-   child. The adapter can tell each case from the request it decoded, and the stream's from the
-   path the open's `CREATE` named, but an RFC 20 §4.5 row sees only the error, the operation and
+   child. The adapter can tell each case from the request it decoded, the stream's from the
+   path the open's `CREATE` named, and the query's from the pattern the open keeps, but an RFC 20 §4.5 row sees only the error, the operation and
    the version, and §4.5 sends an answer that turns on more to two kinds the service tells apart,
    while the service refuses a stream's rename or disposition with a bare `ErrInvalid`. The
    finding is §4.5's key. It is a precondition of T8.4's and T8.5's answer for a stream. Epics 3,
@@ -1506,8 +1529,9 @@ settled keeps its number, with what settled it.
 10. **Re-deciding a reconnect** (RFC 19 §10 question 7; RFC 22 §6.4). Whether a durable or
     persistent reconnect keeps the open's stored grant or is decided again against an ACL that has
     since narrowed is RFC 19's open question; RFC 22 §6.4's checks do not include it. Epic 10.
-11. **`SET_REPARSE_POINT` on an existing file** (RFC 22 Appendix G; RFC 7; RFC 17 §3.1). Appendix G
-    records it: no call turns an existing empty file into a symlink, which is how Windows makes one.
+11. **`SET_REPARSE_POINT` on an existing file** (RFC 22 Appendix G; RFC 7; RFC 17 §3.1). Settled by
+    RFC 22 Appendix G: no call turns an existing empty file into a symlink, so
+    `SET_REPARSE_POINT` and `DELETE_REPARSE_POINT` are `STATUS_NOT_SUPPORTED` until one does.
     Epic 8.
 12. **The wire tests' suite** (RFC 22 §18's suites paragraph). It says no suite runs the wire tests
     yet, and this plan registers none: until the paragraph names one, E14's differential runs are
@@ -1548,9 +1572,9 @@ settled keeps its number, with what settled it.
     those tests that fails is a `known.yaml` entry naming this gap (T16.3). Epics 3, 4, 5 and 16.
 18. **`OpenRequest.Conn`** (RFC 14 §2.4, §11.3; RFC 17 §3.0; RFC 22 §4.4, §16.4). RFC 14's
     `OpenRequest.Conn`, the principals of the other sessions on the `CREATE`'s connection, lets a
-    second user of one machine join its lease, and `pkg/openstate` has it; RFC 17 §3.0's
-    `OpenRequest` and `pkg/vfs`'s do not, so T9.2's join test has no field to fill. Proposed for
-    the RFC pull request: RFC 17 §3.0 adds it to `OpenRequest`. Epic 9.
+    second user of one machine join its lease, and `pkg/openstate` has it. RFC 17 §3.0's
+    `OpenRequest` now carries it; `pkg/vfs`'s has no field for it yet, which T9.2 adds and the
+    service passes to open state. Epic 9.
 19. **Guest and access-based enumeration share flags** (RFC 22 §4.1, §5.1; RFC 17 §3.0's
     `ShareInfo`; RFC 16's `ExportPolicy.SMB`). RFC 22 §5.1 has a share's policy enable guest
     access and access-based enumeration, but `SMBShareFlags` holds only `Encrypt`, `Hidden` and
@@ -1558,13 +1582,9 @@ settled keeps its number, with what settled it.
     neither flag to answer, and S4's guest session no share to reach. Proposed: the share policy
     carries both and `ShareInfo` reports them; T6.1 adds both fields, to `pkg/vfs` and
     `memory.New` too, once the RFC pull request settles them, and S4 waits for it. Epic 6.
-20. **Case-insensitive EA names** (RFC 22 §9.5; RFC 17 §3.0's `XattrMode`, §3.1's `SetXattr`).
-    RFC 22 §9.5 has a set whose name differs only in case from a stored name replace that one,
-    but `XattrMode` is `Create`, `Replace` or `Either`, with no folding. Folded in the adapter it
-    is a read, a decision and a set, a race an NFS client can observe, and two calls when the
-    stored case differs. Proposed: a mode that matches without case, so the service decides in
-    one call, under the share's fold, the set replacing the one stored entry that fold matches.
-    Epic 8.
+20. **Case-insensitive EA names** (RFC 22 §9.5; RFC 7 §2.7; RFC 17 §3.0, §3.1). Settled by RFC 7
+    §2.7: `ChangeXattrs` matches names without case and applies one `SET_INFO`'s list in one call.
+    The service's half is Epic 8's.
 21. **Lease-reconnect name matching** (RFC 22 §6.4; RFC 17 §3.0's `OpenRequest`). `pkg/vfs`'s
     `OpenRequest` leaves a lease reconnect's file name unmatched by the service, the adapter
     comparing the name its request carries with the open's before calling, but nothing gives the
@@ -1599,13 +1619,11 @@ settled keeps its number, with what settled it.
     (RFC 17 §5.4, RFC 14 §9.4). RFC 17 §5.4's sketch holds that branch as a comment; it becomes
     code with the service's. Epics 2, 7 and 8.
 26. **An exact-name `QUERY_DIRECTORY` pattern** (RFC 22 Appendix G's `QUERY_DIRECTORY` row; §5.1,
-    §12.2, §12.3). Appendix G maps `QUERY_DIRECTORY` to `ReadDir` alone, so a pattern without
-    wildcards, which Windows sends to probe one name, scans the directory by cursor. Settled in
-    review (Simone, 13 Nov): the row resolves such a pattern by `Lookup`, with RFC 19 §3.7's filter
-    applied to its answer on an access-based enumeration share, and a property test holds that
-    `Lookup` and the scan return the same entry, over names known to trouble SMB clients, a list
-    Simone offers for it; a pattern holding `<`, `>` or `"`, MS-FSCC's DOS wildcards, scans as
-    any wildcard does. For the RFC pull request: Appendix G's row says so. Epic 8 (T8.6).
+    §12.2, §12.3). Settled by RFC 22 §12.2: a pattern without wildcards is answered by
+    `LookupEntry`, a listing of one name, which returns the stored spelling and applies the
+    listing's rights and access-based filter. A property test holds that it and the scan return the
+    same entry, over names known to trouble SMB clients; a pattern holding `<`, `>` or `"` scans as
+    any wildcard does. The service's call and its use are Epic 8's (T8.6).
 27. **A mid-name private-use space or dot** (RFC 22 §12.3, Appendix B). On a `posix` share a
     mid-name U+F028 or U+F029 is stored as the space or dot, and only a trailing one maps back, so
     `a` U+F028 `b` lists as `a b`, a name another client's file may hold. Settled by A7 (Simone,
@@ -1649,8 +1667,10 @@ settled keeps its number, with what settled it.
     open. Proposed for the RFC pull request: generation bits in it. Epic 13.
 36. **Closing one tree's opens** (RFC 17, RFC 20 §4.3, RFC 22 Appendix G). `TREE_DISCONNECT` closes
     every open of the tree, no RFC 17 call does it, and one `Close` per open is more than §4.3
-    allows. Proposed for the RFC pull request: one service call, or an exemption in §4.3. It settles
-    before E6 starts (T6.1).
+    allows. Proposed for the RFC pull request: one service call, or an exemption in §4.3. The same
+    pull request says how a `CREATE` closes its open when the table refuses it, its tree having
+    been disconnected (T7.2), a second changing call §4.3 does not allow. It settles before E6
+    (T6.1) or T7.2 starts, whichever is first.
 
 ### 6.2 Programme and ownership
 
@@ -1916,6 +1936,7 @@ each check runs").
 | §3.1 capabilities | T3.9, T16.5 (a Windows client's persistent handle) |
 | §4.3 per-session disconnect | T10.5 |
 | §6.1 generic rights | T7.5, T16.4 (`mount.cifs`) |
+| §16.3 delete of a directory | T8.8 |
 | §16.3 read-only attribute | T8.8, T16.1; the same steps against a Windows server are a manual run (RFC 20 Appendix C) |
 | §6.1 times through an open | T8.8, T16.5 (Explorer, `robocopy`), T16.6 (NFS) |
 | §13, §9.5 through the handle | T8.8, T16.1 (the refused deferred unlink) |
