@@ -62,9 +62,9 @@ func namesKey(key string, s uint64) string {
 // sharedWith is how the Detail names a shared slice and the domains on it.
 func sharedWith(s uint64, holders ...string) string {
 	if len(holders) == 0 {
-		return strconv.FormatUint(s, 10) + " with its own keys"
+		return strconv.FormatUint(s, 10) + " (its own keys)"
 	}
-	return strconv.FormatUint(s, 10) + " with " + strings.Join(holders, ", ")
+	return strconv.FormatUint(s, 10) + " (" + strings.Join(holders, ", ") + ")"
 }
 
 // RFC 18 §10's "slice collisions and pins", its condition half: each row's
@@ -300,6 +300,22 @@ func TestCollisionConditionDomainSID(t *testing.T) {
 	if c, _ := moved.idSourceCondition(); !strings.Contains(c.Detail, want) {
 		t.Errorf("id_source_collision with the directory moved from %s to %s and its store failing = %q, want it saying %q", dom789, dom515, c.Detail, want)
 	}
+
+	// A restarted node whose record holds the domain SID raises nothing
+	// while its own read fails: the plan maps the record's SID, as the
+	// decision on domainSIDReason says. Catches the condition raised at
+	// every restart until the first read.
+	st, inst = dirStore(t)
+	first := newSSSDOver(t, st, inst, dom789)
+	first.apply(t, sssdSource(nil), entity.IDRange{})
+	first.awaitRead(t)
+	restarted := newSSSDWith(t, st, inst, dom789, first.d)
+	restarted.fail(t, sim.Rule{Op: "dial", Key: "*", Action: sim.FaultAction{Err: errDown}})
+	restarted.apply(t, sssdSource(nil), entity.IDRange{})
+	restarted.awaitRead(t) // the read failed; the record's SID is still mapped
+	if c, raised := restarted.idSourceCondition(); raised {
+		t.Errorf("id_source_collision at a restart, the record holding %s and the read failing = %q, want it cleared", dom789, c.Detail)
+	}
 }
 
 // The most helpers Valid accepts, where every listed domain's keys fill the
@@ -325,7 +341,7 @@ func TestCollisionConditionDetailBounded(t *testing.T) {
 		t.Errorf("id_source_collision detail = %d bytes, want at most %d", len(c.Detail), detailBytesMax)
 	}
 	// Slice 0 holds five other domains: the first four by SID are named.
-	firstFour := sharedWith(0, dom540, dom74, dom3912, dom6325) + " and 1 more"
+	firstFour := sharedWith(0, dom540, dom74, dom3912, dom6325+" and 1 more")
 	for _, w := range []string{" more shared slices", firstFour} {
 		if !strings.Contains(c.Detail, w) {
 			t.Errorf("id_source_collision detail = %.300q..., want it to count the rest with %q", c.Detail, w)

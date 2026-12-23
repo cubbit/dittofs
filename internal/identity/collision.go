@@ -68,8 +68,9 @@ func (s *Server) idSourceConditions(dst []health.Condition) []health.Condition {
 }
 
 // collisionsReason counts n keys in collision and names those of named, each
-// as "KEY on slice S sharing X with D, E and Y with its own keys", its first
-// maxNamedShared shared slices and their first maxNamedHolders domains.
+// as "KEY on slice S sharing X (D, E), Y (its own keys)", its first
+// maxNamedShared shared slices and their first maxNamedHolders domains, each
+// slice's domains in parentheses so they never run into the next key.
 func collisionsReason(n int, named []idmap.Collision) string {
 	var b strings.Builder
 	noun := "keys"
@@ -90,7 +91,7 @@ func collisionsReason(n int, named []idmap.Collision) string {
 			if j == 0 {
 				b.WriteString(" sharing ")
 			} else {
-				b.WriteString(" and ")
+				b.WriteString(", ")
 			}
 			holders := "its own keys"
 			if len(sh.Holders) > 0 {
@@ -99,7 +100,7 @@ func collisionsReason(n int, named []idmap.Collision) string {
 					holders += fmt.Sprintf(" and %d more", more)
 				}
 			}
-			b.WriteString(strconv.FormatUint(sh.Slice, 10) + " with " + holders)
+			b.WriteString(strconv.FormatUint(sh.Slice, 10) + " (" + holders + ")")
 		}
 		if more := len(c.Shared) - maxNamedShared; more > 0 {
 			fmt.Fprintf(&b, " and %d more shared slices", more)
