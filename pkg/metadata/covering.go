@@ -175,8 +175,8 @@ type blockIn struct {
 // another, each record once however many spans name it. A span whose chunk
 // record is gone, names a deleted block or names a block with no record
 // keeps a zero Loc. A Loc carries its block's encodings, which a fetch
-// decodes the chunk under, so a block record that does not decode whole
-// fails the lookup. Over spans that name no chunk, as every span of a file
+// decodes the chunk under, so a block record that does not decode whole, a
+// deleted block's too, fails the lookup. Over spans that name no chunk, as every span of a file
 // never offloaded, it reads and allocates nothing.
 //
 // ponytail: each block record is decoded whole, its carried list with it,

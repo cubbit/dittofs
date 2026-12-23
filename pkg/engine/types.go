@@ -134,7 +134,7 @@ type Stats struct {
 	// put or commit.
 	StageBusy map[string]float64
 	// Fetches is engine_fetches_total by its shape label, and FetchBytes
-	// engine_fetch_bytes_total.
+	// engine_fetch_bytes_total, both unset until the first fetch.
 	Fetches    map[string]int64
 	FetchBytes int64
 	// Fills is engine_fills_total by its result label.

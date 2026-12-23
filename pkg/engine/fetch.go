@@ -169,6 +169,11 @@ func (r *reader) fetchBlock(ctx context.Context, g *blockFetch, carved []part, e
 // a chunk it asked for is that chunk's, whether or not the stream goes on
 // after it; the last error yielded answers for the chunks never yielded.
 //
+// ponytail: a fetch the codec ends with a block's own failure, such as a
+// recorded range past the chain's bound, fails every part of the block not
+// yet filled, healthy ones before the bad one included. Fetch each chunk
+// alone after such an end if corrupt chunk records show in the field.
+//
 // decision: each fetch opens its own engine.fetch span, never a link to the
 // span of a fetch it joined, since the syncer joins fetches inside and
 // reports no join. Link them once it does.

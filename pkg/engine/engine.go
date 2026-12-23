@@ -569,9 +569,9 @@ func (e *Engine) counters(s *Stats, table bindings) {
 	s.Reads = map[string]int64{}
 	for c, name := range readClassNames {
 		n := e.reads.byClass[c].Load()
-		// decision: the remote class is reported from its first read, which
-		// only a share with a flow makes, so a node that never fetches exports
-		// no remote row. Report it at 0 from a flow's attach once a dashboard
+		// decision: the remote class, and the fetch series below, are
+		// reported from the first fetch, which only a share with a flow makes,
+		// so a node that never fetches exports neither. Report it at 0 from a flow's attach once a dashboard
 		// needs the series before the first fetch.
 		if name == "" || readClass(c) == classRemote && n == 0 {
 			continue
@@ -579,8 +579,10 @@ func (e *Engine) counters(s *Stats, table bindings) {
 		s.Reads[name] = n
 	}
 	s.ReadSeconds = Series{Count: e.reads.count.Load(), Total: time.Duration(e.reads.total.Load())}
-	s.Fetches = map[string]int64{fetchShapeChunks: e.fetches.Load()}
-	s.FetchBytes = e.fetchBytes.Load()
+	if n := e.fetches.Load(); n > 0 {
+		s.Fetches = map[string]int64{fetchShapeChunks: n}
+		s.FetchBytes = e.fetchBytes.Load()
+	}
 	s.FileStateLockWaits = Series{Count: e.files.waits.count.Load(), Total: time.Duration(e.files.waits.total.Load())}
 	s.RemovalRuns = map[string]int64{}
 	seen := map[*groupCommit]bool{}
