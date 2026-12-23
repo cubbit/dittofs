@@ -516,8 +516,8 @@ func TestAReadInsideCarvedChunksReturnsTheirBytes(t *testing.T) {
 	for _, w := range []struct{ off, n int }{{5000, 20000}, {1, 3}, {16*kib - 1, 2}, {20000, 8000}} {
 		dst := fill(w.n, 0xFF)
 		n, err := r.e.Read(t.Context(), r.share.ID, f, int64(w.off), dst)
-		if n != w.n || err != nil || !bytes.Equal(dst, want[w.off:w.off+w.n]) {
-			t.Errorf("Read [%d, %d) = %d, %v, bytes equal %t; want its %d bytes, nil", w.off, w.off+w.n, n, err, bytes.Equal(dst, want[w.off:w.off+w.n]), w.n)
+		if eq := bytes.Equal(dst, want[w.off:w.off+w.n]); n != w.n || err != nil || !eq {
+			t.Errorf("Read [%d, %d) = %d, %v, bytes equal %t; want its %d bytes, nil", w.off, w.off+w.n, n, err, eq, w.n)
 		}
 	}
 	r.w.Inject(memory.Rule{Op: "get", Name: remote.Name(block1)}, memory.Flip(at1[0].Position+at1[0].Length/2))
