@@ -2782,8 +2782,7 @@ carrying its `DelayCause` and, for a freeze, its bound in `Until` —
 the namespace has gone), `DelayCapacity`, `DelayCommit`, `DelayResources`, `DelayJournal`
 ([RFC 17 §4.3](rfc-17-vfs.md#4.3%20Errors%20are%20neutral%20values)); the
 paragraph above gives each cause's hold bound and the rows below the final
-status. It is
-`errors.Is` still matches it as `ErrDelay`; grace is its own error,
+status. `errors.Is` still matches the `Delay` as `ErrDelay`; grace is its own error,
 `ErrGrace`. A moved `DelayFrozen` is not held: the moved share's trees end (§6.3). The adapter chooses the row below
 from that cause, never from the operation it was answering: a write delayed by
 a freeze is held for the freeze's bound, not as capacity, and so never ends
