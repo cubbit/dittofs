@@ -280,9 +280,9 @@ func workload(callers, n int, one func(caller int) error) error {
 // default.
 const benchPool = 128
 
-// B3's slow store: 200 ms a call and the working link's per-byte time, about
-// 376 ms for one block. Flow B issues b3Uploads uploads a workload, one
-// b3OutstandingDen-th of the pool at once.
+// B3's slow store: 200 ms a call and the working link's per-byte time. Flow
+// B issues b3Uploads uploads a workload, one b3OutstandingDen-th of the pool
+// at once.
 const (
 	slowPerCall      = 200 * time.Millisecond
 	slowPerByte      = workingPerByte
@@ -307,23 +307,34 @@ const fillBackstop = 10 * time.Second
 // workers A's cap leaves free, so only the cap holds A back. One iteration
 // is b3Uploads of B's uploads; every block of either flow is deleted once
 // its Upload returns.
-// It reports B's p99 wait as a share of one round, wait-p99/round, beside
-// round-ns, a-over-cap, a-over-cap-raw and b-retried, B's throughput, and
-// the peak heap as B1 reports it.
-// It fails unless a-over-cap, A's dispatches past its cap beside a B not
-// parked in debt, is 0, and unless some dispatch came while A held its cap
-// beside such a B, without which a 0 proves nothing.
+// It reports B's p99 queue wait as a share of one round, wait-p99/round,
+// beside round-ns, a-over-cap, a-over-cap-raw and b-retried, B's throughput,
+// and the peak heap as B1 reports it.
+// It fails unless wait-p99/round is at most 1 (RFC 3 §7.4), unless
+// a-over-cap, A's dispatches past its cap beside a B not parked in debt, is
+// 0, and unless some dispatch came while A held its cap beside such a B,
+// without which a 0 proves nothing.
 //
 // decision: both flows upload, unlike RFC 3 §7.4's fetch wait beside the
 // upload load. Uploads and fetches run in separate halves that share no worker,
 // so a fetch's wait there could not show the scheduler failing; in one half
 // the wait exercises the per-flow cap and fair share, which is what B3 is
 // read for. The cross-half shape is the benchmark over the S3 store's mixed
-// shape. A round in time is ceil(flows waiting / pool) transfers of the
-// largest encoded block, retries excluded: each visit needs a freed worker,
-// and every busy worker frees within the largest transfer in flight. With
-// two flows that is one transfer, the link's time for one largest encoded
-// block on the slow store.
+// shape.
+//
+// decision: each B dispatch's wait is read against the transfer whose end
+// freed its worker: the pool's record of how long the B call queued, over
+// how long that transfer held the worker, both on the pool's clock under the
+// half's lock. Each visit needs a freed worker, and every busy worker frees
+// within the transfer it runs, so with two flows a B call dispatched within
+// one round queued no earlier than that transfer began, and reads at most 1.
+// Flow A keeps every worker busy, so each B dispatch follows the worker given
+// back just before it under the same lock.
+// Neither term is read off the link's figures or the caller's wall time: a
+// transfer also encodes its block and overshoots the link's timers, by more
+// as the host is busier, so a wait taken against the link's time grew with
+// load while the scheduler's did not; a ratio of two times on one clock
+// moves with neither.
 func BenchmarkB3(b *testing.B) {
 	prof.Watch(b, prof.Options{})
 	// Printed by the parent, once, so each line sits above every count of
@@ -346,43 +357,24 @@ func benchFairness(b *testing.B) {
 		b.Fatalf("LargestBlock: %v", err)
 	}
 	src := benchSource()
-
-	// Every block encodes to one size: put one before the link is injected
-	// and read it from the listing.
-	p := e.suitePut(chunksOf(src))
-	if err := p.Attempt(ctx, remote.Meter{}); err != nil {
-		b.Fatalf("storing the sizing block: %v", err)
-	}
-	infos, _, _, err := e.mem.List(ctx, "", 1)
-	if err != nil || len(infos) != 1 {
-		b.Fatalf("List after one put = %d blocks, %v; want 1, nil", len(infos), err)
-	}
-	encoded := infos[0].Size
-	if errs := e.mem.Delete(ctx, []remote.Name{p.Name}); errs[0] != nil {
-		b.Fatalf("deleting the sizing block: %v", errs[0])
-	}
-	putTime := slowPerCall + time.Duration(encoded)*slowPerByte
-	round := slowPerCall + time.Duration(size)*slowPerByte
 	e.w.Inject(memory.Rule{}, memory.Link(e.cfg.Clock, slowPerCall, slowPerByte))
 
 	r := &fairness{a: e.f.ID(), b: fb.ID(), cap: pool.WorkerCap(benchPool)}
 	pool.SetHeldHook(e.s, pool.UploadHalf, r.held)
-	// upload puts one block on f, counting its tries, deletes it once Upload
-	// returns, and reports the time from the call to Upload's return.
-	upload := func(ctx context.Context, f syncer.Flow) (took time.Duration, tries int32, err error) {
+	// upload puts one block on f, counting its tries, and deletes it once
+	// Upload returns.
+	upload := func(ctx context.Context, f syncer.Flow) (tries int32, err error) {
 		p := e.suitePut(chunksOf(src))
 		var n atomic.Int32
 		attempt := func(ctx context.Context, m remote.Meter) error {
 			n.Add(1)
 			return p.Attempt(ctx, m)
 		}
-		start := time.Now()
 		err = f.Upload(ctx, p.Name, size, attempt)
-		took = time.Since(start)
 		if errs := e.mem.Delete(context.WithoutCancel(ctx), []remote.Name{p.Name}); errs[0] != nil && !errors.Is(errs[0], remote.ErrNotFound) {
-			return took, n.Load(), fmt.Errorf("deleting a block flow B or A put: %w", errs[0])
+			return n.Load(), fmt.Errorf("deleting a block flow B or A put: %w", errs[0])
 		}
-		return took, n.Load(), err
+		return n.Load(), err
 	}
 
 	// Flow A: as many closed-loop callers as fill its queue while B holds
@@ -403,7 +395,7 @@ func benchFairness(b *testing.B) {
 	for range callersA {
 		aWG.Go(func() {
 			for aCtx.Err() == nil {
-				if _, _, err := upload(aCtx, e.f); err != nil && aCtx.Err() == nil {
+				if _, err := upload(aCtx, e.f); err != nil && aCtx.Err() == nil {
 					aFirst.Do(func() { aErr = err })
 					stopA()
 				}
@@ -425,24 +417,13 @@ func benchFairness(b *testing.B) {
 		time.Sleep(time.Millisecond) // a polling loop's pause
 	}
 
-	var (
-		wmu   sync.Mutex
-		waits []time.Duration
-	)
-	retried := 0
+	var retried atomic.Int64
 	one := func(int) error {
-		took, tries, err := upload(ctx, fb)
-		if err != nil {
-			return err
-		}
-		wmu.Lock()
-		defer wmu.Unlock()
+		tries, err := upload(ctx, fb)
 		if tries > 1 {
-			retried++
-		} else {
-			waits = append(waits, took-putTime)
+			retried.Add(1)
 		}
-		return nil
+		return err
 	}
 
 	b.SetBytes(b3Uploads * benchBlock)
@@ -469,18 +450,22 @@ func benchFairness(b *testing.B) {
 	if n := r.overCap; n != 0 {
 		b.Fatalf("flow A dispatched past its cap of %d %d times while flow B had an upload queued and not parked in debt, want 0", r.cap, n)
 	}
-	if len(waits) == 0 {
-		b.Fatalf("all %d of flow B's uploads were retried, no wait to read", retried)
+	if len(r.waits) == 0 {
+		b.Fatalf("the held hook saw no flow B dispatch follow a worker given back, want %d", b.N*b3Uploads)
 	}
 
 	peak := stop()
-	slices.Sort(waits)
-	p99 := waits[(len(waits)*waitPercentile+percent-1)/percent-1]
-	b.ReportMetric(float64(p99)/float64(round), "wait-p99/round")
-	b.ReportMetric(float64(round), "round-ns")
+	slices.Sort(r.waits)
+	slices.Sort(r.rounds)
+	p99 := r.waits[(len(r.waits)*waitPercentile+percent-1)/percent-1]
+	if p99 > 1 {
+		b.Fatalf("flow B's p99 queue wait over %d dispatches = %.3f rounds, want at most 1", len(r.waits), p99)
+	}
+	b.ReportMetric(p99, "wait-p99/round")
+	b.ReportMetric(float64(r.rounds[len(r.rounds)/2]), "round-ns")
 	b.ReportMetric(float64(r.overCap)/float64(b.N), "a-over-cap")
 	b.ReportMetric(float64(r.raw)/float64(b.N), "a-over-cap-raw")
-	b.ReportMetric(float64(retried)/float64(b.N), "b-retried")
+	b.ReportMetric(float64(retried.Load())/float64(b.N), "b-retried")
 	reportPeak(b, base, peak, benchPool, e.cfg)
 }
 
@@ -515,14 +500,26 @@ type fairness struct {
 	// Under the half's lock: A's workers; dispatches of either flow while A
 	// held its cap beside a B upload queued and not parked, the moments a
 	// broken cap shows; and A's dispatches past its cap beside a B upload
-	// queued, not parked (overCap) and parked or not (raw).
+	// queued, not parked (overCap) and parked or not (raw); the last hold a
+	// worker was given back from, and for each B dispatch after one, its
+	// wait in rounds and the round, that hold.
 	aHeld, chances, overCap, raw int
+	last                         time.Duration
+	waits                        []float64
+	rounds                       []time.Duration
 }
 
 // held is the half's held hook: a worker A takes while it already holds its
 // cap and B has an upload queued is a dispatch over A's cap, one the cap
 // forbids on B3's store unless B is parked in debt.
 func (r *fairness) held(h pool.Held) {
+	switch {
+	case h.Delta < 0:
+		r.last = h.Took
+	case h.Flow == r.b && r.last > 0:
+		r.waits = append(r.waits, float64(h.Waited)/float64(r.last))
+		r.rounds = append(r.rounds, r.last)
+	}
 	q := h.Queued[r.b]
 	if h.Delta > 0 && r.aHeld >= r.cap && q.N[pool.Background] > 0 {
 		if h.Flow == r.a {
