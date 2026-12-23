@@ -1220,9 +1220,10 @@ RFC 20 §4.7's `Keep`, §6.4.
   GUID, lease key, principal and share passed for RFC 14's match, which needs the client only
   under a lease and otherwise moves the open to it (RFC 22 §6.4); a lease's name compared by the
   service (`STATUS_INVALID_PARAMETER`); the open attached to the reconnecting session and tree;
-  otherwise `STATUS_OBJECT_NAME_NOT_FOUND`; current write-through mode passed on the create as
-  `OpenRequest.WriteThrough` and kept in `Open.WriteThrough` (RFC 14 §8.1; plan gap 21); each channel kept by
-  `Keep` while its session holds a durable open (plan gap 10).
+  another principal alone
+  `STATUS_ACCESS_DENIED` (RFC 14 §8.1 `ErrAccess`), otherwise `STATUS_OBJECT_NAME_NOT_FOUND`;
+  `FILE_WRITE_THROUGH` passed on the create as `OpenRequest.WriteThrough` and kept in
+  `Open.WriteThrough` (RFC 14 §8.1; plan gap 21); each channel kept by `Keep` while its session holds a durable open (plan gap 10).
 - T10.3 Replay: a replayed `CREATE` by its create GUID, `ErrCreateInUse` as
   `STATUS_DUPLICATE_OBJECTID`; the request's `Channel` from its channel sequence and replay flag on
   3.x; no replay matched by message ID.
@@ -1598,7 +1599,8 @@ settled keeps its number, with what settled it.
     the name with the rest of a reconnect's match, under the share's case rule, since a comparison
     after the call would come after the open was reattached. `pkg/vfs`'s `OpenRequest` and
     `pkg/openstate`'s `ReconnectMatch` change in epic 10, with the client matched only under a
-    lease and `Adopt`, `OpenRequest.WriteThrough` and `Open.WriteThrough`; the `decision:` comment in
+    lease and `Adopt`, `OpenRequest.WriteThrough` and `Open.WriteThrough`; `Reconnect` answers
+    `ErrAccess`, not `ErrNoReclaim`, where only the principal differs; the `decision:` comment in
     `pkg/openstate/durable.go` that matches the client on every reconnect goes. Epic 10 also settles
     how the service learns at a write that its open is persistent or write-through, `CheckIO`
     answering only an error.

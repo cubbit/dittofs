@@ -183,7 +183,7 @@ is broken, for either protocol.
    client record, which holds no principal
    ([§4.4](#4.4%20The%20client%20record%20is%20the%20machine)).
 2. After a 10 s blip, bob's session sends a reconnect naming alice's FileId. It
-   is refused `STATUS_OBJECT_NAME_NOT_FOUND`: the principal differs
+   is refused `STATUS_ACCESS_DENIED`: the principal differs
    ([§6.4](#6.4%20Durable%20and%20persistent%20handles)).
 3. bob signs out before alice has reconnected. His logoff closes only his own
    session's opens; alice's disconnected open keeps running its timeout
@@ -1524,10 +1524,13 @@ FileId's persistent half, which names the open and its shard (§6.1), to that
 shard's primary, and find the open there. The path in the request is not used
 to route: a rename since the disconnect, or a shard move of the path, would
 send it to a primary that holds no such open. It succeeds only if every one of
-these holds, and is otherwise `STATUS_OBJECT_NAME_NOT_FOUND`, but for the name:
+these holds, and is otherwise `STATUS_OBJECT_NAME_NOT_FOUND`, but for the name
+and the principal:
 
 - the open is durable or persistent and its timeout has not run out;
-- the session's principal is the open's;
+- the session's principal is the open's. Another principal is
+  `STATUS_ACCESS_DENIED` when nothing else in this section refuses the
+  reconnect, and leaves the open as it was (MS-SMB2 3.3.5.9.7, 3.3.5.9.12);
 - the tree's share is the open's ([RFC 17 §4.9](rfc-17-vfs.md#4.9%20Shares%2C%20mounts%20and%20trees));
 - for an open under a lease, the connection's `ClientGuid` is the open's, v1 or
   v2; every dialect served sends one, since 2.0.2 is refused (§3);
@@ -1613,8 +1616,8 @@ durable opens that do not survive, removes both halves of that.
 > group-commit age, not unstable writes.
 
 Example: after a 10 s blip alice-pc reconnects within its 60 s timeout; a
-reconnect by bob's session naming alice's FileId is refused, because the
-principal differs.
+reconnect by bob's session naming alice's FileId is refused
+`STATUS_ACCESS_DENIED`, because the principal differs.
 
 **App instance takeover.** A `CREATE` carrying an app instance id
 (`AppInstanceId`) that an open of the same file already holds closes that open
@@ -3538,7 +3541,7 @@ name, a SID, a principal or a client address
 | §3.1 server GUID | Negotiate, restart the node, negotiate again: assert one `ServerGuid`, the installation's ID. **(cluster)** Negotiate with a second gateway node: assert the same one. | a GUID drawn at each start, or the node's own ID |
 | §4.1 signing | Negotiate from 2.1, 3.0 and 3.1.1 clients; assert `SMB2_NEGOTIATE_SIGNING_REQUIRED` in every response. After session setup, send an unsigned, unencrypted request; assert `STATUS_ACCESS_DENIED`. Replay a message ID already answered, with a bad signature: assert the connection closed and no second signed response for that ID. Set up a null session and a guest one: assert each `TREE_CONNECT` to `IPC$` succeeds and to a data share without the guest flag is `STATUS_ACCESS_DENIED`. Set the share's guest flag: assert the guest's `TREE_CONNECT` succeeds unsigned and the null session's is still `STATUS_ACCESS_DENIED`; set the share to encrypt as well: assert the guest refused. Re-authenticate a signed session as guest: assert `STATUS_ACCESS_DENIED`, and the session and its trees gone. Send a signed request with one signature byte flipped; assert `STATUS_ACCESS_DENIED` on its message ID and the next request on the connection served. Under each signing algorithm, hold a blocking `LOCK` and send a signed `CANCEL` for it: assert `STATUS_CANCELLED` and the connection open. Hold one again and send an unsigned `CANCEL` for it naming the session: assert `STATUS_ACCESS_DENIED` under a zero signature and the `LOCK` still held pending. Send a `CANCEL` with one signature byte flipped: assert the connection closed with no response. | a per-share signing flag, unsigned requests accepted, a null session or a guest without the share's flag reaching data, a guest on an encrypting share, or a bad signature on any request but a `CANCEL` dropped unanswered, or one on a `CANCEL` answered, or an unsigned `CANCEL` ending the hold |
 | §10 `IOCTL` header | Send an `IOCTL` with `Flags` 0 and a `FileId` naming no open: `STATUS_NOT_SUPPORTED`. From a 3.0 client, send `VALIDATE_NEGOTIATE_INFO` with `MaxOutputResponse` 0, 1 and 23, each on its own connection: each closes it with no response. Send `VALIDATE_NEGOTIATE_INFO` with `Flags` 0 and `MaxOutputResponse` 0: `STATUS_NOT_SUPPORTED`, the connection open. | an `IOCTL` run as an FSCTL, a validation answered into a buffer the client did not offer, or a connection closed for one without the flag |
-| §4.4 client record | From one machine, sign in as alice and then bob on two connections with one `ClientGuid`: assert both sessions succeed under one client record, and that bob's durable reconnect naming alice's FileId is refused. | a principal kept on the SMB client record, or opens checked against it |
+| §4.4 client record | From one machine, sign in as alice and then bob on two connections with one `ClientGuid`: assert both sessions succeed under one client record, and that bob's durable reconnect naming alice's FileId is refused `STATUS_ACCESS_DENIED`. | a principal kept on the SMB client record, or opens checked against it |
 | §4.1, §5.1 encryption | A 3.1.1 session that does not encrypt connects to an encrypting share: assert the tree connect reply is unencrypted and carries `SMB2_SHAREFLAG_ENCRYPT_DATA`, the next request is accepted only encrypted, and an unencrypted one is `STATUS_ACCESS_DENIED`; a signed, unencrypted `CANCEL`, synchronous or asynchronous, of a request held on that tree ends it. A 3.1.1 client sharing no cipher, and a 2.1 client, are refused at tree connect. | a session refused at tree connect for not encrypting, or an unencrypted request accepted on an encrypting share |
 | §3.2 nonces | Encrypt from two channels of one session at once and across a re-authentication: assert every nonce carries the same fill, and the counter values are distinct and form one unbroken run. Set up two 3.0 sessions given one session key: assert their counters start at different values. | a counter kept per connection, or one that starts at zero |
 | §4.1 ticket addresses | Sign in with Kerberos tickets carrying no addresses, a NetBIOS address only, the connection's IPv4 address, and another IPv4 address only: assert the first three accepted and the last refused. | addresses ignored, or a NetBIOS entry treated as a restriction |
@@ -3547,7 +3550,7 @@ name, a SID, a principal or a client address
 | §4.4 zero `ClientGuid` | Negotiate with an all-zero `ClientGuid` from two machines and sign in as users: assert each session sends `Connect` under a name of its own, an open asking for a lease and a durable handle succeeds and gets neither, one asking for a persistent handle on a continuously available share gets none, a `CREATE` with the same app instance id from the second leaves the first's open, and a `LOGOFF` of one closes its opens alone. Set up a null session: assert no `Connect` is sent, and that re-authenticating it as a user is refused and still sends none. | unrelated machines merged into one client record, or closing each other's opens; an authenticated open refused or left behind for lack of a client |
 | §4.4 guest session | Set up two guest sessions sending one non-zero `ClientGuid`, on a share whose policy enables guest access: assert each sends `Connect` with `Recovery` never under a name of its own, which is not the `ClientGuid`; a `CREATE` asking for a lease and a durable handle succeeds and gets neither; and a `LOGOFF` of one, then a dropped connection of the other, closes that session's opens alone and releases its record. Re-authenticate a guest as a user: assert it is refused, sends no `Connect`, and releases the guest's record. | a guest's `CREATE` refused for lack of a client; a guest in a machine's record, or in another guest's; a guest's open left behind |
 | §4.3, §6.4 reconnect | smbtorture `smb2.durable-open`, `smb2.durable-v2-open`; a Windows client copying a large file while its gateway node is killed finishes the copy; repeat killing the primary. | sessions assumed durable; reconnect matched on FileId alone |
-| §6.4 matching | Reconnect with another user, another share, another `CreateGuid`; assert each refused. | |
+| §6.4 matching | Reconnect with another share, then another `CreateGuid`: assert each `STATUS_OBJECT_NAME_NOT_FOUND`. Reconnect as another user: assert `STATUS_ACCESS_DENIED`, then that the owner still reconnects. | |
 | §6.4 client and name | Drop a durable open under a batch oplock holding a byte-range lock and reconnect as the same user with a new `ClientGuid`: assert success, and that the unlock and close work. The same under a lease: assert `STATUS_OBJECT_NAME_NOT_FOUND`. Under a lease, name another file: assert `STATUS_INVALID_PARAMETER`, then that the right name succeeds. Reconnect an open made write-through and write without the flag: assert the write is stable. | a `ClientGuid` matched without a lease, a move that leaves the open refused to its new session, or a name never compared |
 | §6.4 directory | On a continuously available share, open a directory asking a persistent handle and a lease: assert the open succeeds with no durable context and no lease. Drop the network and reconnect it, once with the lease key and once without: assert `STATUS_OBJECT_NAME_NOT_FOUND` each time. | a persistent handle granted on a directory |
 | §6.4 durable across primary loss | On a share that is not continuously available, open with a durable v2 handle and write unstable; kill the primary before any flush; reconnect. Assert `STATUS_OBJECT_NAME_NOT_FOUND`. Repeat with only the network dropped and the primary up; assert the reconnect succeeds and every write reads back. | a durable open reclaimed over writes the primary lost |
