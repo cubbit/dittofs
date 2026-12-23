@@ -275,6 +275,6 @@ func (s *Server) DirectoryCached(by directory.Key, value []byte) bool {
 	return s.state.Load().dir.get(dirKey{by: by, value: string(value)}) != nil
 }
 
-// ErrDirectoryNotApplied is a remap turn's retry while this node has not
-// applied the directory record the run started under.
-var ErrDirectoryNotApplied = errDirectoryNotApplied
+// RemapDirectoryWaits is how many turns a remap waits for this node to
+// apply the directory record it started under.
+const RemapDirectoryWaits = remapDirectoryWaits

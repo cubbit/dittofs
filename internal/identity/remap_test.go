@@ -697,9 +697,15 @@ func TestRemapIDsIDMapMoved(t *testing.T) {
 
 // RFC 23 §3.5's run under attributes reads entries from the directory the
 // settings name: a run started after the directory record changed, before
-// this node applies the change, waits, retried, rewriting nothing; once the
-// node applies it, the run goes on. Catches a run reading numbers from the
-// directory the node applied before.
+// this node applies the change, waits, rewriting nothing and asking no turn
+// at once; once the node applies it, the run goes on. A check waiting so
+// while the operator stores another record, which a check does not refuse,
+// fails 409, since the record it waits for will never be applied; and a run
+// whose record this node never applies fails 503, retryable, after the
+// bounded wait. Each failure keeps nothing rewritten. Catches a run reading
+// numbers from the directory the node applied before, and a wait that,
+// since neither can be cancelled and each holds the installation, would
+// refuse every later remap for ever.
 func TestRemapIDsWaitsForTheDirectory(t *testing.T) {
 	st, inst := dirStore(t)
 	e := newSSSDOver(t, st, inst, dom789)
@@ -710,15 +716,56 @@ func TestRemapIDsWaitsForTheDirectory(t *testing.T) {
 	next := e.rec
 	next.Realm = "OTHER.EXAMPLE"
 	e.storeDirectory(t, &next)
-	if _, err := e.remap(t, remapOp(t, false, "")); !errors.Is(err, identity.ErrDirectoryNotApplied) {
-		t.Errorf("a run before the node applies the stored directory record: %v, want it retried until then", err)
+	waiting := func(what string, op entity.Operation, turns int) entity.Operation {
+		t.Helper()
+		for range turns {
+			res, err := e.s.RemapIDsStep(context.Background(), op)
+			if err != nil || res.Done || res.More {
+				t.Fatalf("%s, a turn before the node applies the stored directory record: done %v, more %v, error %v; want it waiting", what, res.Done, res.More, err)
+			}
+			op.Step = res.Next
+		}
+		if got := e.stored(t, pa, entity.SchemeUID); got != 10001 {
+			t.Errorf("%s: RID 1107 before the node applies the directory record holds uid %d, want 10001", what, got)
+		}
+		return op
 	}
-	if got := e.stored(t, pa, entity.SchemeUID); got != 10001 {
-		t.Errorf("RID 1107 before the node applies the directory record holds uid %d, want 10001", got)
+	failsWith := func(what string, op entity.Operation, status int, retryable bool) {
+		t.Helper()
+		_, err := e.s.RemapIDsStep(context.Background(), op)
+		body, failed := step.Failure(err)
+		var p apiv1.Problem
+		if failed {
+			_ = json.Unmarshal(body, &p)
+		}
+		if !failed || p.Status != status || p.Retryable != retryable {
+			t.Errorf("%s: %v (problem %+v), want the operation failed %d, retryable %v", what, err, p, status, retryable)
+		}
+		if got := e.stored(t, pa, entity.SchemeUID); got != 10001 {
+			t.Errorf("%s: RID 1107 holds uid %d, want 10001", what, got)
+		}
 	}
+
+	// A run whose stored record this node never applies.
+	op := waiting("a run", remapOp(t, false, ""), identity.RemapDirectoryWaits)
+	failsWith("a run past the bounded wait", op, http.StatusServiceUnavailable, true)
+
+	// A check that waits while the operator stores yet another record, which
+	// the node applies.
+	op = waiting("a check", remapOp(t, true, ""), 1)
+	other := next
+	other.Realm = "THIRD.EXAMPLE"
+	e.storeDirectory(t, &other)
+	e.rec = other
+	e.apply(t, pid.DefaultIDSource(), entity.IDRange{})
+	failsWith("a check whose directory record changed under it", op, http.StatusConflict, false)
+
+	// A run that waits until the node applies its record.
+	e.storeDirectory(t, &next)
+	op = waiting("a run before the apply", remapOp(t, false, ""), 1)
 	e.rec = next
 	e.apply(t, pid.DefaultIDSource(), entity.IDRange{})
-	r := e.mustRemap(t, remapOp(t, false, ""))
+	r := e.mustRemap(t, op)
 	if len(r.Rewrites) != 1 || r.Rewrites[0].Principal != idOf(pa) || r.Rewrites[0].New != 10101 {
 		t.Errorf("the run once the directory record is applied rewrote %+v, want RID 1107 to 10101", r.Rewrites)
 	}

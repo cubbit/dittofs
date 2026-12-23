@@ -51,6 +51,7 @@ type remapCursor struct {
 	Source    identity.IDSource `json:"source"`
 	Range     entity.IDRange    `json:"range"`
 	Directory json.RawMessage   `json:"directory,omitempty"`
+	Waits     int               `json:"waits,omitempty"` // the turns spent waiting for this node to apply Directory
 	DomainSID string            `json:"domain_sid,omitempty"`
 	Past      map[uint32]uint32 `json:"past,omitempty"`
 	Groups    bool              `json:"groups"`
@@ -103,8 +104,10 @@ func remapProblem(status int, detail string) *apiv1.Problem {
 // An unreachable directory, or none, fails the operation under attributes,
 // its result the report of the principals judged before; a rerun skips the
 // principals already at their number, since no cursor is kept across runs.
-// Under attributes each turn waits, retried, until this node has applied the
-// directory record the run read at its start. A turn whose transaction finds
+// Under attributes each turn waits until this node has applied the
+// directory record the run read at its start: the operation fails 409 if
+// the stored record has changed since, and 503, retryable, after
+// remapDirectoryWaits turns waiting. A turn whose transaction finds
 // the IDMap record moved since the cursor read it, a mint having raised the
 // past table or replaced the domain SID, ends there, and the next turn
 // judges by the record as it now stands.
@@ -152,8 +155,9 @@ func (s *Server) RemapIDsStep(ctx context.Context, op entity.Operation) (step.St
 	}
 	if c.Source.Source != identity.SourceSSSD {
 		if applied, _ := json.Marshal(st.Directory); !bytes.Equal(applied, c.Directory) {
-			return step.StepResult{}, errDirectoryNotApplied
+			return s.remapAwaitDirectory(ctx, c)
 		}
+		c.Waits = 0
 	}
 	w := remapWalk{s: s, op: op, check: params.Check, c: &c, st: c.judging(st)}
 	done, err := w.turn(ctx)
@@ -175,10 +179,37 @@ func (s *Server) RemapIDsStep(ctx context.Context, op entity.Operation) (step.St
 	return step.StepResult{Next: b, More: true}, err
 }
 
-// errDirectoryNotApplied retries a remap's turn under attributes until this
-// node has applied the directory record the run read at its start, so no
-// number is read from a directory the run was not started under.
-var errDirectoryNotApplied = errors.New("identity: the directory record the remap started under is not applied yet")
+// remapDirectoryWaits is how many turns a remap waits for this node to apply
+// the directory record it started under, one each reconcile pass of about a
+// second: far past an apply's own delay, short of an operator's patience.
+const remapDirectoryWaits = 60
+
+// remapAwaitDirectory is a turn under attributes while this node has not
+// applied c's directory record, so no number is read from a directory the
+// remap was not started under. Neither a remap nor its check can be
+// cancelled, and each holds its target, so the wait is bounded: a stored
+// record changed since the start, which a check does not refuse, is never
+// the one the remap waits for and fails it 409; a record this node does not
+// apply, which a run's own guard keeps from being changed, fails it 503,
+// retryable, after remapDirectoryWaits turns. Each failure carries the
+// report so far.
+func (s *Server) remapAwaitDirectory(ctx context.Context, c remapCursor) (step.StepResult, error) {
+	stored, err := s.storedDirectory(ctx)
+	if err != nil {
+		return step.StepResult{}, err
+	}
+	res, _ := json.Marshal(c.Report) // the report holds strings and numbers, which always marshal
+	switch c.Waits++; {
+	case !bytes.Equal(stored, c.Directory):
+		return step.StepResult{Result: res}, remapProblem(http.StatusConflict, "the directory record changed since the remap started; start it again")
+	case c.Waits > remapDirectoryWaits:
+		p := remapProblem(http.StatusServiceUnavailable, fmt.Sprintf("this node has not applied the directory record the remap started under after %d turns; check the node's directory health and start it again", remapDirectoryWaits))
+		p.Retryable = true
+		return step.StepResult{Result: res}, p
+	}
+	b, err := json.Marshal(c)
+	return step.StepResult{Next: b}, err // More unset: the next turn waits for the next reconcile pass
+}
 
 // idMapMoved ends a remap's turn whose transaction found the IDMap record,
 // m, moved from the one the cursor judges by.
