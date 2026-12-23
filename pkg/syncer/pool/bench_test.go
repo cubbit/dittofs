@@ -218,11 +218,6 @@ func benchHalf(b *testing.B, l benchLink, half int, through bool, src []remote.C
 	b.StopTimer()
 
 	peak := stop()
-	if peak > base {
-		peak -= base
-	} else {
-		peak = 0
-	}
 	// link-% is the throughput as a share of every worker moving blocks back
 	// to back at the median time of one warm raw call with every worker
 	// calling, measured above rather than taken from the link's figures: the
@@ -234,11 +229,22 @@ func benchHalf(b *testing.B, l benchLink, half int, through bool, src []remote.C
 	moved := float64(b.N) * benchBlocks * benchBlock
 	ceiling := float64(l.workers) * benchBlock / took.Seconds()
 	b.ReportMetric(100*moved/b.Elapsed().Seconds()/ceiling, "link-%")
-	b.ReportMetric(float64(peak), "peak-heap-B")
-	b.ReportMetric(float64(int64(l.workers)*(e.cfg.Max+e.cfg.MaxDecodeLen+e.cfg.HeaderCap)), "bound-B")
+	reportPeak(b, base, peak, l.workers, e.cfg)
 	if through {
 		b.ReportMetric(float64(storeStats(b, e.s, e.id, half).Retries.SlowTail-slowTail)/float64(b.N), "slow-tail/op")
 	}
+}
+
+// reportPeak reports peak, less base, as peak-heap-B, beside bound-B, the
+// workers' worth of the largest block each holds at once.
+func reportPeak(b *testing.B, base, peak uint64, workers int, cfg pool.Config) {
+	if peak > base {
+		peak -= base
+	} else {
+		peak = 0
+	}
+	b.ReportMetric(float64(peak), "peak-heap-B")
+	b.ReportMetric(float64(int64(workers)*(cfg.Max+cfg.MaxDecodeLen+cfg.HeaderCap)), "bound-B")
 }
 
 // workload runs n calls of one from callers goroutines, each taking the next
@@ -283,9 +289,6 @@ const (
 	b3Uploads        = 1000
 	b3OutstandingDen = 8
 )
-
-// Flow B's P/b3OutstandingDen outstanding uploads below one fails to compile.
-var _ = [benchPool/b3OutstandingDen - 1]struct{}{}
 
 // waitPercentile is the percentile of B's waits read against a round, and
 // percent the unit it is a share of.
@@ -386,6 +389,9 @@ func benchFairness(b *testing.B) {
 	// its P/b3OutstandingDen workers and A the rest, so A always has work
 	// waiting and none of its calls is refused.
 	outstanding := benchPool / b3OutstandingDen
+	if free := benchPool - pool.WorkerCap(benchPool); outstanding < 1 || outstanding >= free {
+		b.Fatalf("flow B keeps %d uploads outstanding, want at least 1 and fewer than the %d workers flow A's cap leaves free", outstanding, free)
+	}
 	callersA := benchPool - outstanding + pool.QueueMultiple*benchPool
 	aCtx, stopA := context.WithCancel(ctx)
 	var (
@@ -467,11 +473,6 @@ func benchFairness(b *testing.B) {
 	}
 
 	peak := stop()
-	if peak > base {
-		peak -= base
-	} else {
-		peak = 0
-	}
 	slices.Sort(waits)
 	p99 := waits[(len(waits)*waitPercentile+percent-1)/percent-1]
 	b.ReportMetric(float64(p99)/float64(round), "wait-p99/round")
@@ -479,8 +480,7 @@ func benchFairness(b *testing.B) {
 	b.ReportMetric(float64(r.overCap)/float64(b.N), "a-over-cap")
 	b.ReportMetric(float64(r.raw)/float64(b.N), "a-over-cap-raw")
 	b.ReportMetric(float64(retried)/float64(b.N), "b-retried")
-	b.ReportMetric(float64(peak), "peak-heap-B")
-	b.ReportMetric(float64(int64(benchPool)*(e.cfg.Max+e.cfg.MaxDecodeLen+e.cfg.HeaderCap)), "bound-B")
+	reportPeak(b, base, peak, benchPool, e.cfg)
 }
 
 // fairness counts flow A's dispatches over its cap while flow B had an
