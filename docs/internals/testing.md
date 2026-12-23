@@ -1732,6 +1732,7 @@ Flags:
       --smoke[=true|false]                        run the suite's smoke option
       --stress[=true|false]                       run the suite's stress option
       --stress-scenarios[=true|false]             run the suite's stress-scenarios option
+      --system[=true|false]                       run the suite's system option
       --tier string                               run at tier T, or at a suite's own tier when wider: it sets args, env and select (default "pr")
       --tls[=true|false]                          run the suite's tls option
       --transform-allocs[=true|false]             run the suite's transform-allocs option
