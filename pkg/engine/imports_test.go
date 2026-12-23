@@ -44,8 +44,9 @@ var allowed = map[string][]string{
 	// The test fixture composes the engine over the real journal, its seam and
 	// profiler, the real store on an in-memory kv.KV, and a test clock. The
 	// unit tests' start failure tests, and the fixture's rows of the self-fence,
-	// put the fault-injecting kv.KV under that store.
-	module + "pkg/journal/journaltest":     {"enginetest", internalTests},
+	// put the fault-injecting kv.KV under that store. The offload pipeline's
+	// tests run a pass over a real journal's offers.
+	module + "pkg/journal/journaltest":     {"enginetest", internalTests, "offload_test"},
 	module + "pkg/journal/journaltest/kit": {"enginetest"},
 	module + "internal/prof":               {"enginetest", unitTests},
 	module + "internal/statfs":             {"."},
