@@ -80,10 +80,13 @@ func (u *unappliedSet) has(k unappliedKey) bool {
 
 // skipUnread records the file whose step 3 failed with err, an ErrUnreadable
 // from Since or a store's refusal of a record of the file's own that does not
-// decode, as skipped by o's start, and logs it once. The file is held out of
-// service when o is published.
+// decode, as skipped by o's start. The file is held out of service, and
+// file_replay_held raised, when o is published; a start that fails before
+// then leaves only this Debug line.
 func (e *Engine) skipUnread(o *opened, b *binding, id journal.FileID, ceiling journal.Version, err error) {
 	f := entity.FileID(id.Bytes())
+
+	e.d.Logger.Debug("start skipped a file", "share", b.share.ID, "file", f, "err", err)
 
 	o.unapplied = append(o.unapplied, unappliedFile{
 		key:     unappliedKey{share: b.share.ID, file: f},
@@ -135,9 +138,7 @@ func (u *unappliedSet) conditions(s *Stats, table bindings) {
 	}
 	u.mu.RUnlock()
 
-	slices.SortFunc(files, func(a, b unappliedFile) int {
-		return cmp.Or(bytes.Compare(a.key.share[:], b.key.share[:]), bytes.Compare(a.key.file[:], b.key.file[:]))
-	})
+	slices.SortFunc(files, byShareThenFile)
 
 	for i := 0; i < len(files); {
 		j := i
@@ -152,7 +153,11 @@ func (u *unappliedSet) conditions(s *Stats, table bindings) {
 		for k, f := range of {
 			detail := f.detail()
 			if unlisted > 0 && k == len(of)-1 {
-				detail += fmt.Sprintf("; %d more held file(s) not listed", unlisted)
+				noun := "file"
+				if unlisted > 1 {
+					noun = "files"
+				}
+				detail += fmt.Sprintf("; %d more held %s not listed", unlisted, noun)
 			}
 
 			sh := s.Shares[f.key.share]
@@ -182,6 +187,12 @@ func (f unappliedFile) detail() string {
 		"; its reads fail and its writes are taken, their existence commit waiting, until then"
 }
 
+// byShareThenFile orders held files as file_replay_held lists them: by share,
+// then lowest file first.
+func byShareThenFile(a, b unappliedFile) int {
+	return cmp.Or(bytes.Compare(a.key.share[:], b.key.share[:]), bytes.Compare(a.key.file[:], b.key.file[:]))
+}
+
 // holdUnapplied adds the files a start skipped to the set and starts the retry
 // that runs their step 3 again, if none runs. The caller holds mu.
 func (e *Engine) holdUnapplied(files []unappliedFile) {
@@ -196,25 +207,30 @@ func (e *Engine) holdUnapplied(files []unappliedFile) {
 		files[i].since = now
 	}
 
-	// The raise lines are logged after u.mu is released, so no Read or group
-	// commit, which take it, waits on the log; under the caller's mu no re-run
-	// of a file held here can clear its line before it is raised.
-	defer func() {
-		for _, f := range files {
-			e.raiseCondition(condKey{conditionFileReplayHeld, f.key}, raising{
-				Condition: Condition{
-					Name:    conditionFileReplayHeld,
-					Subject: Subject{Scope: ScopeShare, ID: f.key.share.String()},
-					Cause:   f.err,
-					Detail:  f.detail(),
-					Since:   now,
-				},
-				level:  slog.LevelError,
-				attrs:  []any{"file", f.key.file},
-				logged: true,
-			})
+	// The raise lines are logged before the set takes the files, so no re-run
+	// can clear a line before it is raised, and outside u.mu, so no Read or
+	// group commit waits on the log. The files Stats lists are logged: at
+	// most maxHeldConditions of a share, lowest first; the clear of one not
+	// logged logs nothing.
+	slices.SortFunc(files, byShareThenFile)
+	logged := map[entity.ShareID]int{}
+	for _, f := range files {
+		if logged[f.key.share] == maxHeldConditions {
+			continue
 		}
-	}()
+		logged[f.key.share]++
+		e.raiseCondition(condKey{conditionFileReplayHeld, f.key}, raising{
+			Condition: Condition{
+				Name:    conditionFileReplayHeld,
+				Subject: Subject{Scope: ScopeShare, ID: f.key.share.String()},
+				Cause:   f.err,
+				Detail:  f.detail(),
+			},
+			level:  slog.LevelError,
+			attrs:  []any{"file", f.key.file},
+			logged: true,
+		})
+	}
 
 	u.mu.Lock()
 	defer u.mu.Unlock()

@@ -1201,8 +1201,10 @@ func TestStartHoldsAFileWhoseRecordDoesNotDecode(t *testing.T) {
 			if a := r.applied(t, bad); a == jver(vBad) {
 				t.Errorf("applied of the held file = %v, want below %v", a, jver(vBad))
 			}
-			if c, ok := shareCondition(r.e.Stats(), r.one.ID, "file_replay_held", bad); !ok || c.Subject.Scope != engine.ScopeShare || !merrs.FileRecordUndecodable(c.Cause) {
-				t.Errorf("file_replay_held for the held file = %+v (found %t), want one on share %v caused by the undecodable record", c, ok, r.one.ID)
+			if c, ok := shareCondition(r.e.Stats(), r.one.ID, "file_replay_held", bad); !ok ||
+				c.Subject != (engine.Subject{Scope: engine.ScopeShare, ID: r.one.ID.String()}) ||
+				!merrs.FileRecordUndecodable(c.Cause) || !strings.Contains(c.Detail, "does not decode") {
+				t.Errorf("file_replay_held for the held file = %+v (found %t), want one on share %v caused by, and saying, the undecodable record", c, ok, r.one.ID)
 			} else if !c.Since.Equal(restartAt) {
 				t.Errorf("file_replay_held Since = %v, want the start's %v", c.Since, restartAt)
 			}
@@ -1228,21 +1230,24 @@ func TestStartHoldsAFileWhoseRecordDoesNotDecode(t *testing.T) {
 			}
 
 			repair()
-			eventually(t, "the retry applies the held file's write once its record is repaired", func() bool {
-				if r.applied(t, bad) == jver(vBad) {
+			// The retry takes the file out of the set just after it applies
+			// it: the read serves from then on.
+			eventually(t, "the retry serves the held file once its record is repaired", func() bool {
+				if _, err := r.e.Read(t.Context(), r.one.ID, bad, 0, dst); err == nil {
 					return true
 				}
 				r.clock.Advance(engine.UnreadableRetry)
 				return false
 			})
-			if _, err := r.e.Read(t.Context(), r.one.ID, bad, 0, dst); err != nil {
-				t.Errorf("read of the repaired file: %v", err)
+			if a := r.applied(t, bad); a != jver(vBad) {
+				t.Errorf("applied of the repaired file = %v, want %v", a, jver(vBad))
 			}
-			// The retry clears the condition and logs its clear just after it
-			// applies the file.
-			eventually(t, "file_replay_held cleared, its clear line logged, once the repaired file applied", func() bool {
-				_, ok := shareCondition(r.e.Stats(), r.one.ID, "file_replay_held", bad)
-				return !ok && r.heldLogged("file_replay_held cleared", bad)
+			if c, ok := shareCondition(r.e.Stats(), r.one.ID, "file_replay_held", bad); ok {
+				t.Errorf("file_replay_held once the repaired file serves = %+v, want cleared", c)
+			}
+			// The clear line is logged just after the set lets the file go.
+			eventually(t, "the file_replay_held clear line for the repaired file", func() bool {
+				return r.heldLogged("file_replay_held cleared", bad)
 			})
 		})
 	}

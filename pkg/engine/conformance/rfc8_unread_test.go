@@ -151,8 +151,8 @@ func TestRFC8A_StartSkipsAFileWhoseRecordIsUnread(t *testing.T) {
 	}
 
 	if c, ok := u.heldCondition(); !ok ||
-		!errors.Is(c.Cause, journal.ErrUnreadable) || !strings.Contains(c.Detail, u.heldID.String()) {
-		t.Errorf("file_replay_held on the share = %+v (found %t), want one naming the skipped file %v caused by ErrUnreadable", c, ok, u.heldID)
+		!errors.Is(c.Cause, journal.ErrUnreadable) || !strings.Contains(c.Detail, "is unread") {
+		t.Errorf("file_replay_held on the share = %+v (found %t), want one naming the skipped file %v caused by, and saying, ErrUnreadable", c, ok, u.heldID)
 	}
 }
 
@@ -243,10 +243,9 @@ func TestRFC8A_ASkippedFileIsAppliedOnceItsRecordReads(t *testing.T) {
 		t.Fatalf("CommitExistence asked while the file was held: %v", err)
 	}
 
-	advanceUntil(t, u.f, "file_replay_held cleared once the skipped file applied", func() bool {
-		_, ok := u.heldCondition()
-		return !ok
-	})
+	if c, ok := u.heldCondition(); ok {
+		t.Errorf("file_replay_held once the skipped file serves = %+v, want cleared", c)
+	}
 
 	want := append(bytes.Clone(u.heldBytes), live...)
 
@@ -268,7 +267,6 @@ func TestRFC8A_ASkippedFileIsAppliedOnceItsRecordReads(t *testing.T) {
 	if cs := changesOf(t, u.f, u.heldID, journal.VersionFromBytes(u.f.Committed(u.held).Applied)); len(cs) != 0 {
 		t.Errorf("the journal yields %v above the applied version after both applied, want nothing", cs)
 	}
-
 }
 
 // The re-run applies the backlog and nothing at or above the version the
