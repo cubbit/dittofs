@@ -324,6 +324,13 @@ func (r *rig) newFile(t *testing.T, name string) (entity.Handle, entity.FileID) 
 // found the file at that size would.
 func (r *rig) commitSize(t *testing.T, sh entity.ShareID, f entity.FileID, size int64) {
 	t.Helper()
+	r.commitAt(t, sh, f, entity.Extent{Length: size})
+}
+
+// commitAt commits existence of a write of e for file f of share sh at
+// version 1, below every version the journal draws.
+func (r *rig) commitAt(t *testing.T, sh entity.ShareID, f entity.FileID, e entity.Extent) {
+	t.Helper()
 
 	pending := []metadata.PendingExistence{
 		{
@@ -333,7 +340,7 @@ func (r *rig) commitSize(t *testing.T, sh entity.ShareID, f entity.FileID, size 
 				{
 					Version: entity.VersionOf(1),
 					Kind:    metadata.OpWrite,
-					Extent:  entity.Extent{Length: size},
+					Extent:  e,
 					Mtime:   committed,
 					Ctime:   committed,
 				},
@@ -343,7 +350,7 @@ func (r *rig) commitSize(t *testing.T, sh entity.ShareID, f entity.FileID, size 
 
 	failed, err := r.fs.Store.Existence().Commit(t.Context(), pending, nil)
 	if err != nil || failed[f] != nil {
-		t.Fatalf("commit size %d: %v, %v", size, err, failed[f])
+		t.Fatalf("commit %v: %v, %v", e, err, failed[f])
 	}
 }
 
@@ -1074,18 +1081,33 @@ func TestAFailedReplayCommitFailsStartAndSettlesNothing(t *testing.T) {
 }
 
 // corrupt stores a record of file f of share one at offset 0 under sub that
-// does not decode, and answers its repair, which deletes it.
+// does not decode, and answers its repair, which puts back the record it
+// replaced, or deletes it if there was none. The repair runs once: a later
+// call leaves the record the engine has written since.
 func (r *rig) corrupt(t *testing.T, f entity.FileID, sub byte) (repair func()) {
 	t.Helper()
 	key := keys.Uint64(append(keys.ID(keys.ID([]byte{keys.KindF}, r.one.ID[:]), f[:]), sub), 0)
-	if err := r.db.Update(t.Context(), func(tx kv.Txn) error { return tx.Set(key, []byte{0xff}) }); err != nil {
+	var old []byte
+	if err := r.db.Update(t.Context(), func(tx kv.Txn) error {
+		v, err := tx.Get(key)
+		if err != nil && !errors.Is(err, kv.ErrNotFound) {
+			return err
+		}
+		old = bytes.Clone(v)
+		return tx.Set(key, []byte{0xff})
+	}); err != nil {
 		t.Fatal(err)
 	}
-	repair = func() {
-		if err := r.db.Update(context.Background(), func(tx kv.Txn) error { return tx.Delete(key) }); err != nil {
+	repair = sync.OnceFunc(func() {
+		if err := r.db.Update(context.Background(), func(tx kv.Txn) error {
+			if old == nil {
+				return tx.Delete(key)
+			}
+			return tx.Set(key, old)
+		}); err != nil {
 			t.Error(err)
 		}
-	}
+	})
 	// The store's check at the test's end decodes the records, so the record
 	// never outlives the test.
 	t.Cleanup(repair)
@@ -1093,8 +1115,8 @@ func (r *rig) corrupt(t *testing.T, f entity.FileID, sub byte) (repair func()) {
 }
 
 // A file whose backlog holds a clone marker, with a write below it to replay
-// and a hole record that does not decode, fails Start naming the file: held,
-// its clone would not be rebuilt and the clone's source would be served
+// and an overwrite record that does not decode, fails Start naming the file:
+// held, its clone would not be rebuilt and the clone's source would be served
 // unprotected. Holding it starts the engine here.
 func TestStartFailsOnACloneDestinationWhoseRecordDoesNotDecode(t *testing.T) {
 	r := newRig(t)
@@ -1103,7 +1125,7 @@ func TestStartFailsOnACloneDestinationWhoseRecordDoesNotDecode(t *testing.T) {
 	if _, err := r.jh.CloneTarget(t.Context(), journal.NewFileID(f), journal.CloneSpec{DstOff: 4096, Len: 4096}); err != nil {
 		t.Fatal(err)
 	}
-	r.corrupt(t, f, keys.FH)
+	r.corrupt(t, f, keys.FOv)
 	r.atRestart()
 
 	err := r.start(t)
@@ -1112,13 +1134,13 @@ func TestStartFailsOnACloneDestinationWhoseRecordDoesNotDecode(t *testing.T) {
 	}
 }
 
-// A file with a write to replay and a hole record that does not decode,
+// A file with a write to replay and an overwrite record that does not decode,
 // the source of a clone the start rebuilds from its marker, fails Start
 // naming the file: held, the rebuild would read the source from existence
 // that lacks its backlog. Holding it starts the engine here.
 func TestStartFailsOnACloneSourceWhoseRecordDoesNotDecode(t *testing.T) {
 	m := newMarkerCrash(t, 0)
-	m.corrupt(t, m.src, keys.FH)
+	m.corrupt(t, m.src, keys.FOv)
 	m.atRestart()
 
 	err := m.start(t)
@@ -1176,6 +1198,9 @@ func TestStartHoldsAFileWhoseRecordDoesNotDecode(t *testing.T) {
 			r := newRig(t)
 			_, bad := r.newFile(t, "bad")
 			sh, sound := r.newFile(t, "sound")
+			// The committed write at 4096 leaves a hole at 0, so the file has
+			// a hole record there that the replay of the write at 0 reads.
+			r.commitAt(t, r.one.ID, bad, entity.Extent{Offset: 4096, Length: 4096})
 			vBad := r.write(t, bad, 0, 4096, writeMtime)
 			vSound := r.write(t, sound, 0, 4096, writeMtime)
 
