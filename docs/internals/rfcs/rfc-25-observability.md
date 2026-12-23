@@ -425,7 +425,7 @@ operations a protocol reaches count: today 28 under `nfs3` (NFSv3, MOUNT, NLM
 and NSM, `SignIn` and `MoveTarget` included), 50 under `nfs4`, none under
 `smb`, and 3 under `none` (`SignIn`, `ChannelDown`, `NoticeCallbacks`), 81 in
 all, × 3 outcomes × 21 series per histogram (18 boundaries, `+Inf`, `_sum`,
-`_count`) is 5,103. Once SMB reaches all 61 operations it is 142 × 63, 8,946.
+`_count`) is 5,103. Once SMB reaches all 63 operations it is 144 × 63, 9,072.
 
 > ponytail: the budget is checked by one count at one profile. Past it, add a
 > per-metric series limit in the exporter that drops and counts new series,

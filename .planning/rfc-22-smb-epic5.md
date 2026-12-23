@@ -97,7 +97,7 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R1 | `SESSION_SETUP` carries SPNEGO with Kerberos or NTLMv2; NTLMv1 and LM are refused. | MUST | RFC 22 §4.1 | T5.1, T5.3 |
+| R1 | `SESSION_SETUP` carries SPNEGO with Kerberos or NTLMv2, or a bare NTLMSSP message answered bare; NTLMv1 and LM are refused. | MUST | RFC 22 §4.1 | T5.1, T5.3 |
 | R2 | The session key, signing key, encryption and decryption keys and preauthentication hash stay in the gateway node's memory. | MUST NOT | RFC 22 §4.1 | T5.2, T5.3 |
 | R3 | The `NEGOTIATE`, `CHALLENGE` and `AUTHENTICATE` bytes are kept exactly as they crossed the wire and passed in `SignInStep`. | MUST | RFC 22 §4.1 | T5.3 |
 | R4 | A session setup whose credential fails fails; it is never made anonymous or guest. A refused credential is `STATUS_LOGON_FAILURE`. | invariant | RFC 22 §4.1, §16.5 | T5.3 |
@@ -105,14 +105,14 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 | R6 | The session's identity has the `Proof` and `Protection` of RFC 22 §16.1's table, carries the source address and no claims. | MUST | RFC 22 §16.1 | T5.3 |
 | R7 | The session key comes back from `SignIn` beside the `Identity`, never in it. | invariant | RFC 22 §16.1 | T5.3 |
 | R8 | Every request's `Call` carries `SMBCaps`: `OpenFilesKeepNames`, `WantOpenID`, `GrantBelongsToOpen`, `ClientIsMachine` set; `PrivilegeOnEveryCall`, `SpellsReservedNames`, `ListsEveryEntry` unset; the `Call` also carries the session's `Session` and `Client`. | MUST | RFC 22 §16.1, RFC 20 §4.4 | T5.3 |
-| R9 | The connection is marked established at its first authenticated session; a null or guest session does not mark it (§9, point 1). | MUST | RFC 20 §4.7 | T5.3, T5.8 |
+| R9 | The connection is marked established at its first session set up, null and guest included. | MUST | RFC 20 §4.7 | T5.3, T5.8 |
 | R10 | Every request but `NEGOTIATE`, `SESSION_SETUP`, `ECHO` and `CANCEL` names a session this connection set up; 0 or unknown is `STATUS_USER_SESSION_DELETED`. A signed `ECHO`, an unencrypted `ECHO` with a `SessionId` other than 0, and a signed `CANCEL` are held to the same rule. | MUST | RFC 22 §4.1 | T5.2, T5.3 |
 | R11 | A new session still in setup serves only `LOGOFF`, `CLOSE` and `LOCK`; anything else, a related member of the same chain included, is `STATUS_USER_SESSION_DELETED`. A session being re-authenticated keeps its state until a leg succeeds. | MUST | RFC 22 §4.1, §16.5 | T5.2, T5.3, T5.5 |
-| R12 | A connection holds at most 64 sessions in setup; a first `SESSION_SETUP` beyond that is `STATUS_INSUFFICIENT_RESOURCES`. | bound | RFC 22 §4.1 | T5.3 |
-| R13 | A session in setup whose next leg does not arrive within 60 s of the last is removed, as is every one on a closed connection; a later leg is `STATUS_USER_SESSION_DELETED`. | bound | RFC 22 §4.1 | T5.3 |
+| R12 | A connection holds at most 64 sessions in setup; a first `SESSION_SETUP` beyond that, or a sign-in the connection-state pool refuses, is `STATUS_INSUFFICIENT_RESOURCES`. An unfinished re-authentication or binding is outside the 64, at most one a session on each connection. | bound | RFC 22 §4.1, RFC 24 §4.4 | T5.3, T5.5, T5.6 |
+| R13 | A session in setup whose next leg does not arrive within 60 s of the last is removed, as is every one on a closed connection; a later leg is `STATUS_USER_SESSION_DELETED`. An unfinished re-authentication or binding times out the same way and leaves the established session as it was; a later leg of it is a failed one. | bound | RFC 22 §4.1 | T5.3, T5.5, T5.6 |
 | R14 | Row: a session in setup followed by a related `TREE_CONNECT` or `CLOSE` is refused and changes nothing. | test row | RFC 22 §16.6 (§16.5) | T5.3, epic 6 |
 | R15 | Row: a request with `SessionId` 0 or never issued is refused; an unsigned `CANCEL` with `SessionId` 0 is dropped; once a session is set up, an unsigned `ECHO` with `SessionId` 0 is answered `STATUS_SUCCESS` and one with a `SessionId` never issued is refused. | test row | RFC 22 §16.6 (§4.1) | T5.8, epic 6 |
-| R16 | Row: 65 first legs on one connection, then expiry past 60 s, after which a new first leg is accepted and a closed connection holds no session in setup, run in a `testing/synctest` bubble. | test row | RFC 22 §16.6 (§4.1) | T5.3 |
+| R16 | Row: 65 first legs on one connection, then expiry past 60 s, after which a new first leg is accepted and a closed connection holds no session in setup; a re-authentication and a binding abandoned past 60 s leave the session serving, and a later leg of that re-authentication tears it down. Run in a `testing/synctest` bubble. | test row | RFC 22 §16.6 (§4.1) | T5.3, T5.5, T5.6 |
 | R55 | One golden file for the session translations of §16.1 asserts SMB request, neutral call and SMB reply byte for byte, and a property test gives every value of each decoded field a neutral value or a named refusal. | test row | RFC 22 §16.6 | T5.3 |
 | R56 | The adapter maps no principal to numeric IDs or SIDs, applies no squashing and decides no principal is privileged. | MUST NOT | RFC 20 §4.4 | T5.3 |
 | R57 | The `Identity` is built afresh for each request from the security context the request runs under. | MUST | RFC 20 §4.4 | T5.3 |
@@ -242,7 +242,7 @@ Rules: 3, 4, 8, 11.
 
 **Covers:** R1 to R14, R16, R37, R49, R55 to R57.
 
-**Deliverables:** the handler and its row: SPNEGO through `Exchanges` keyed by session ID, `SignIn`, keys derived, the final response signed, the identity and `Call` of RFC 22 §16.1, keyless sessions, sessions in setup with their cap and timer, `Established`.
+**Deliverables:** the handler and its row: SPNEGO through one `Exchanges` per connection, keyed by session ID, `SignIn`, keys derived, the final response signed, the identity and `Call` of RFC 22 §16.1, keyless sessions, sessions in setup with their cap and timer, `Established`.
 
 **Acceptance criteria:** on `memory.New`, NTLMv2 and Kerberos sessions reach a signed success (Kerberos with T4.3 and S6b); a wrong password is `STATUS_LOGON_FAILURE` and leaves no session; the 65th first leg is refused; after 60 s, in a `testing/synctest` bubble, a later leg is refused; a null and a guest session hold no key and accept an unsigned request; an SMB request's `Call` has `OpenFilesKeepNames` and not `PrivilegeOnEveryCall`.
 
@@ -272,13 +272,13 @@ Rules: 7, 8, 10.
 
 - **Track:** A. **Depends on:** T5.3, T5.4; T4.3 and S6b for the rows that need a ticket.
 
-**Covers:** R11, R26, R28, R31, R37, R40 to R42, R46, R47, R53.
+**Covers:** R11, R12, R13, R16, R26, R28, R31, R37, R40 to R42, R46, R47, R53.
 
 **Deliverables:** re-authentication in the handler, the teardown on failure, and `Expired` set on the `SESSION_SETUP` and `LOGOFF` rows: `core` already refuses every other request on an expired credential, releases excepted.
 
 **Acceptance criteria:** success keeps keys, trees and opens and changes the identity; a null or guest session re-authenticated as a user sends `Connect`; re-authenticating as another user or as null keeps the keys; any failure ends the session as `LOGOFF` does; past expiry only the listed commands run, and a new ticket lifts the refusal; requests in flight during a re-authentication keep the identity they started with.
 
-**Tests:** a re-authentication leg answered `STATUS_MORE_PROCESSING_REQUIRED` followed by a related `TREE_CONNECT`, on a valid session, where it runs as the identity the session holds, and on an expired one, where it is `STATUS_NETWORK_SESSION_EXPIRED` (a member refused mid re-authentication, or let through past expiry; needs epic 6's `TREE_CONNECT`, so it runs there if that lands later); a wrong password on a live session (old evidence outliving a failed proof); a table of every command that has a row by then against an expired session on the injected clock, the rest in T11.5 and T16.3 (a data command let through or a release refused); re-authentication under concurrent requests with `-race`; the nonce counter after re-authentication (a restarted counter); a guest session re-authenticated as a user, then logged off (a user's opens with no client, or a count that never ends); a user session re-authenticated as guest, then logged off (a record left listed).
+**Tests:** a re-authentication leg answered `STATUS_MORE_PROCESSING_REQUIRED` followed by a related `TREE_CONNECT`, on a valid session, where it runs as the identity the session holds, and on an expired one, where it is `STATUS_NETWORK_SESSION_EXPIRED` (a member refused mid re-authentication, or let through past expiry; needs epic 6's `TREE_CONNECT`, so it runs there if that lands later); a wrong password on a live session (old evidence outliving a failed proof); a table of every command that has a row by then against an expired session on the injected clock, the rest in T11.5 and T16.3 (a data command let through or a release refused); re-authentication under concurrent requests with `-race`; the nonce counter after re-authentication (a restarted counter); a guest session re-authenticated as a user, then logged off (a user's opens with no client, or a count that never ends); a user session re-authenticated as guest, then logged off (a record left listed); a re-authentication abandoned past 60 s in a `testing/synctest` bubble, the session still serving, then its later leg tearing it down (an abandoned attempt ending a working session, or a late leg accepted).
 
 Rules: 8, 9.
 
@@ -294,7 +294,7 @@ Rules: 8, 9.
 
 **Acceptance criteria:** over loopback, a guest session, an NTLMv2 session and, with T4.3 and S6b, a Kerberos session complete and their replies verify; a request with `SessionId` 0 is refused; after a sign-in, an unsigned `ECHO` with `SessionId` 0 succeeds, one with a `SessionId` never issued is `STATUS_USER_SESSION_DELETED`, and an unsigned `CANCEL` with `SessionId` 0 gets no reply.
 
-**Tests:** the handshake at each dialect the server negotiates, signed and encrypted (keys that agree in unit vectors and not on the wire); the no-session row of R15 (a command that reaches a share without a sign-in, or an `ECHO` let through on a session the connection does not hold); a tampered request refused; a connection with only a guest session closed at `handshake_timeout`, one with an authenticated session still open (the deadline ended by the wrong session, or never).
+**Tests:** the handshake at each dialect the server negotiates, signed and encrypted (keys that agree in unit vectors and not on the wire); the no-session row of R15 (a command that reaches a share without a sign-in, or an `ECHO` let through on a session the connection does not hold); a tampered request refused; a connection with only a guest session still open past `handshake_timeout`, one with no session set up closed at it (the deadline not ended by a guest session, or ended with no session).
 
 Rules: 1, 4, 7, 11.
 
@@ -304,13 +304,13 @@ Rules: 1, 4, 7, 11.
 
 - **Track:** A. **Depends on:** T5.2, T5.3, T5.5 (the expired and re-authenticating states a bind is refused in), T5.8 (the client the loopback bind runs on), E3 (binding preauthentication hash).
 
-**Covers:** R18, R21 to R28, R37, R50, R51.
+**Covers:** R12, R13, R16, R18, R21 to R28, R37, R50, R51.
 
 **Deliverables:** binding in the handler, per-channel signing keys, the `QUERY_NETWORK_INTERFACE_INFO` `ioctl/` file.
 
 **Acceptance criteria:** a bound channel signs with its own key; each refusal of R50 answers its status; a failed bind leaves the session as it was; a related member after an unfinished bind is refused; the query lists the addresses the answering node holds now and no other; over loopback, a channel binds and each refusal reaches the client.
 
-**Tests:** a table with one bind per refusal of R50, two faults at once where the order decides the status (a check out of order or missing); the 3.1.1 channel key checked against a vector with the binding connection's hash (a key derived from the first channel's hash); a failed bind followed by a request on the first channel (a session damaged by a stranger's bind) and by a `TREE_CONNECT` naming the session on the refused connection (a channel added that the table refuses); a bind answered `STATUS_MORE_PROCESSING_REQUIRED` with a related `LOGOFF` behind it, refused with `STATUS_USER_SESSION_DELETED` while the session still serves its first connection (an unfinished bind that ends someone's session); the query on a server with two listeners (a stale or foreign address); nonce uniqueness across two channels; the §18 binding row and the refusals over loopback (a bind that passes on vectors and fails on the wire).
+**Tests:** a table with one bind per refusal of R50, two faults at once where the order decides the status (a check out of order or missing); the 3.1.1 channel key checked against a vector with the binding connection's hash (a key derived from the first channel's hash); a failed bind followed by a request on the first channel (a session damaged by a stranger's bind) and by a `TREE_CONNECT` naming the session on the refused connection (a channel added that the table refuses); a bind answered `STATUS_MORE_PROCESSING_REQUIRED` with a related `LOGOFF` behind it, refused with `STATUS_USER_SESSION_DELETED` while the session still serves its first connection (an unfinished bind that ends someone's session); the query on a server with two listeners (a stale or foreign address); nonce uniqueness across two channels; the §18 binding row and the refusals over loopback (a bind that passes on vectors and fails on the wire); a bind abandoned past 60 s in a `testing/synctest` bubble, the session still serving its first connection (an abandoned bind ending the session).
 
 Rules: 3, 4, 7, 8.
 
@@ -366,16 +366,16 @@ A suggestion only: one pull request per subtask works as well.
 
 ## 9. Open points
 
-1. **What ends the handshake deadline.** RFC 20 §4.7 says SMB calls `Established` at its first authenticated session, and this document follows it. A guest or null session is not `authenticated` (RFC 22 §16.1), so a connection carrying only those is closed at `handshake_timeout`. If such a connection is meant to stay, RFC 20 has to say so first. The text pending in [#8665](https://github.com/cubbit/dittofs/pull/8665) does: SMB calls `Established` at its first session set up, null and guest included. R9 and its test are re-read when it merges.
+1. **What ends the handshake deadline.** Settled by RFC 20 §4.7: SMB calls `Established` at its first session set up, null and guest included. R9 and the T5.8 test follow it.
 2. **The node epoch.** RFC 22 §4.3 names a session by node, node epoch and session ID, and `Deps` as merged gives the adapter the node ID only. This document follows a `Deps.NodeEpoch` function added to RFC 20 §3.4, pending in [#8701](https://github.com/cubbit/dittofs/pull/8701). On one node the epoch is fixed for the life of the process. In a cluster it can rise under live sessions (RFC 14 §2.1), and nothing tells an adapter when: the trigger of the re-list R35 asks for is left to the cluster stage.
 3. **`ConnInfo.Session`.** RFC 20 §3.4 names a `Conn` call that no document defines. This document follows `Conn.SetSession` added to RFC 20 §4.7, pending in [#8701](https://github.com/cubbit/dittofs/pull/8701).
 4. **`SessionRef.Node`.** On `develop` it is a `uint64`, while a node ID is 16 bytes, and open state lists a node under zero. A single node keeps it zero; widening it is the cluster stage's.
 5. **The session metrics.** RFC 22 §19 names `smb_sessions`, `smb_channels` and `smb_bind_refused_total`, and SMB code records no metric (RFC 22 §16.7). No subtask records them until RFC 20 §10 or RFC 22 §19 says how.
 6. **What a session log may carry.** Rule 3 keeps principals and client addresses out of log lines, while RFC 25 §5.4 lets logs carry principal IDs, client addresses and client IDs. R49 follows RFC 20 §10 and restricts metric labels and span attributes only.
 7. **Adapter record counters.** `adapter_record_decode_failures_total` comes with the client record only where it carries `Adapter` bytes. SMB's client record carries none, so T5.4 records neither it nor `adapter_record_replays_total`. `translate` brings the decode failures in epics 7, 8 and 12. `adapter_record_replays_total` counts `CREATE` and `LOCK` replays answered from the record (RFC 22 §16.7), so it comes with the replay work of epics 10 and 11.
-8. **What else #8665 changes.** It also touches sign-in: exchanges held per connection, a bound on an unfinished re-authentication or bind outside the 64, a bare NTLMSSP message, how a null or a guest session is asked for, the `mechListMIC` rules, a `ServerNames` operation and the sessions-in-setup test row. T5.3, T5.5 and T5.6 are re-read when it merges.
+8. **The `mechListMIC`, the null and guest request and `ServerNames`.** RFC 22 §4.1 and RFC 18 §3.1 now state them. T5.3, T5.5 and T5.6 take them from there.
 9. **The anonymous session key.** RFC 22 §4.1 makes a null session keyless, while the NTLM exchange still derives a key from an all-zero base key that a client may use to seal. This document follows RFC 22; `smbtorture`'s anonymous encryption case shows whether that holds, in epic 16.
 10. **Bind refusals, the zero `ClientGuid` and the client record.** R29 to R31 and R50 to R54 follow RFC 22 §4.2 and §4.4 and RFC 14 §2.1 as [#8702](https://github.com/cubbit/dittofs/pull/8702) changed them.
 11. **Opens with no client record.** RFC 22 §4.4 has the `CREATE` of a null or guest session succeed, and such a session joins no client (R31). `pkg/openstate` on `develop` refuses an open whose client it does not know with `ErrStaleClient`. Nothing in this epic opens a file. [#8776](https://github.com/cubbit/dittofs/issues/8776) tracks it and has to close before epic 7's `CREATE`.
 12. **Listing client records.** R54 needs a store call that finds a record with no shard mark. RFC 14 §11.1 has `Get`, `ByName` and `ByShard`, and none of them lists such a record. T5.4 adds the call; §11.1 does not declare it.
-13. **The clock of the 60 s row.** RFC 22 §16.6's row says the injected clock, while RFC 20 §3.4 runs an adapter's timers on the host's whatever `Deps.Clock` is. R16 and D4 follow RFC 20, and the row needs an RFC change.
+13. **The clock of the 60 s row.** Settled by RFC 20 §3.4: an adapter's timers run on the host's whatever `Deps.Clock` is, so RFC 22 §16.6's row runs in a `testing/synctest` bubble, as R16 and D4 do.
