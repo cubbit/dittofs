@@ -165,16 +165,31 @@ const unreadReraiseWindow = time.Hour
 //
 // decision: the times live in memory only, so a restart forgets them: a
 // condition standing across a restart is raised anew at the first Stats after
-// it, and a flap that spans a restart pages up to 15 min later than it would
-// have. Overturned by a page missed across a restart, and then the times are
+// it, so its page comes late by as long as it had already stood, and on a
+// node restarting more often than the 15 min page delay a standing condition
+// never pages. Overturned by a page missed across a restart, or a
+// crash-looping node whose unread journal never paged, and then the times are
 // kept in the store beside the journal's record.
+//
+// decision: the key is the condition's Subject.ID, so every builder of
+// journal_range_unreadable sets it to the hex of the JournalID, as the open's
+// refusal and the serving report both do; TestUnreadRaiseTimes holds the two
+// to one key. A refusal of a device with no journal recorded keys on the zero
+// id, so the condition the journal raises once it serves under its own id is
+// raised anew. Overturned by Start serving more than one device, when two
+// such refusals would share the zero key: key by device then.
 type raiseTimes struct {
 	mu sync.Mutex
-	m  map[string]raised // by the condition's subject: the journal's id
+	m  map[string]raised // by the condition's Subject.ID: the journal's id
 }
 
 // raised is one journal's first raise, as the wall time Since reports, and
 // its clearing on the monotonic clock, while gone.
+//
+// ponytail: Since is wall time while the window is counted on the monotonic
+// clock, so an evaluator paging on now minus Since pages early or late after
+// the wall clock steps. Export the condition's age on the monotonic clock once
+// an evaluator pages on Since.
 type raised struct {
 	at      time.Time
 	cleared time.Duration
@@ -197,15 +212,18 @@ type raised struct {
 func (r *raiseTimes) stamp(journals map[string]JournalStats, now time.Time, el time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	live := map[string]bool{}
+	if r.m == nil {
+		r.m = map[string]raised{}
+	}
+	var live map[string]bool
 	for _, j := range journals {
 		for i := range j.Conditions {
 			c := &j.Conditions[i]
 			if c.Name != conditionJournalRangeUnreadable {
 				continue
 			}
-			if r.m == nil {
-				r.m = map[string]raised{}
+			if live == nil {
+				live = map[string]bool{}
 			}
 			k := c.Subject.ID
 			live[k] = true

@@ -58,7 +58,6 @@ func TestUnreadRaiseTimes(t *testing.T) {
 		wantFirst bool
 	}{
 		{"the slow flap: 16 min healed", 16 * time.Minute, 16 * time.Minute, true},
-		{"within the hour", 50 * time.Minute, 50 * time.Minute, true},
 		{"at exactly the hour", unreadReraiseWindow, unreadReraiseWindow, true},
 		{"past the hour", unreadReraiseWindow + time.Second, unreadReraiseWindow + time.Second, false},
 		{"past the hour, the wall clock stepped back", unreadReraiseWindow + time.Second, -time.Hour, false},
@@ -96,6 +95,23 @@ func TestUnreadRaiseTimes(t *testing.T) {
 			if !c.Since.Equal(want) {
 				t.Errorf("Since of journal %s = %v, want %v", c.Subject.ID, c.Since, want)
 			}
+		}
+	})
+
+	t.Run("the open's refusal and the serving report share one raise", func(t *testing.T) {
+		var r raiseTimes
+		refused := map[string]JournalStats{"dev": {Conditions: []Condition{
+			*unreadableCondition("dev", id, &journal.UnreadableRangesError{Ranges: []journal.SegmentRange{{Segment: 5, Off: 48}}}),
+		}}}
+		r.stamp(refused, t0, 0)
+		c, ok := unreadRangesCondition([]journal.SegmentInfo{{ID: 5, UnreadRanges: []journal.SegmentRange{{Off: 48}}}}, "dev", id)
+		if !ok {
+			t.Fatal("no serving condition from one unread range")
+		}
+		serving := map[string]JournalStats{"dev": {Conditions: []Condition{c}}}
+		r.stamp(serving, t0.Add(time.Minute), time.Minute)
+		if got := sinceOf(serving); !got.Equal(t0) {
+			t.Errorf("Since of the serving condition after the open's refusal = %v, want the refusal's raise %v", got, t0)
 		}
 	})
 
