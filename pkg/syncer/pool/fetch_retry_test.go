@@ -132,6 +132,76 @@ func TestFetchCutAfterAChunkReportsItsErrorOnce(t *testing.T) {
 	})
 }
 
+// A get whose chunk 1 fails verification yields chunk 0 verified, its bytes
+// the stored chunk's for its whole iteration, then remote.ErrCorrupt once, with
+// chunk 1's hash, and nothing after. The borrow rule owes chunk 0's bytes only until the next
+// iteration, which is the error: the codec decodes chunk 1 into the buffer
+// chunk 0 was lent in before it finds the corruption, so a caller that needs
+// a chunk past its iteration copies it: the syncer clears Keep.
+func TestFetchCorruptAfterAChunkYieldsItVerifiedThenTheErrorOnce(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e, _ := getEnv(t, 1)
+		name, cs, ranges := e.putBlock(t, 1)
+		last := ranges[1].Range.Off + ranges[1].Range.Len - 1 // chunk 1's last byte
+		undo, _ := e.faults(t).Flip(last, 1)
+		defer undo()
+		var got [][32]byte
+		var errs []error
+		var lent []byte // chunk 0's bytes, kept past its iteration against the rule
+		for c, err := range e.f.Fetch(t.Context(), name, nil, nil) {
+			if err != nil {
+				if c.Hash != cs[1].Hash {
+					t.Errorf("the corrupt chunk's error came with hash %x, want chunk 1's, %x", c.Hash, cs[1].Hash)
+				}
+				if lent != nil && bytes.Equal(lent, cs[0].Bytes) {
+					t.Errorf("chunk 0's lent bytes at the error are still the stored chunk's, want chunk 1 decoded over them: the codec decodes into the buffer chunk 0 was lent in")
+				}
+				errs = append(errs, err)
+				continue
+			}
+			if len(got) == 0 {
+				lent = c.Bytes
+			}
+			if !bytes.Equal(c.Bytes, cs[len(got)].Bytes) {
+				t.Errorf("chunk %d's bytes in its iteration differ from the stored chunk's, want them verified", len(got))
+			}
+			got = append(got, c.Hash)
+		}
+		if want := hashes(cs[:1]); !slices.Equal(got, want) {
+			t.Errorf("Fetch with chunk 1 corrupt yielded chunks %x, want chunk 0 alone, %x", got, want)
+		}
+		if len(errs) != 1 || !errors.Is(errs[0], remote.ErrCorrupt) {
+			t.Errorf("Fetch with chunk 1 corrupt yielded errors %v, want one wrapping remote.ErrCorrupt", errs)
+		}
+	})
+}
+
+// A one-chunk fetch whose get fails transient on every try yields the error
+// once with no chunk's hash, though the store yields it with the chunk's: a
+// retried error that runs out of retries is the transfer's, not the chunk's.
+func TestFetchRetriedOutErrorComesWithNoChunksHash(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e, _ := getEnv(t, 1)
+		name, _, ranges := e.putBlock(t, 1)
+		defer e.w.Inject(memory.Rule{Op: "get"}, memory.Fail(remote.ErrTransient))()
+		var at [][32]byte
+		var errs []error
+		for c, err := range e.f.Fetch(t.Context(), name, ranges[1:2], nil) {
+			if err != nil {
+				errs, at = append(errs, err), append(at, c.Hash)
+			}
+		}
+		if len(errs) != 1 || !errors.Is(errs[0], remote.ErrTransient) {
+			t.Fatalf("Fetch of a chunk failing every try yielded errors %v, want one wrapping remote.ErrTransient", errs)
+		}
+		if at[0] != ([32]byte{}) {
+			t.Errorf("the retried-out error came with hash %x, want none: it is the transfer's, not chunk 1's", at[0])
+		}
+	})
+}
+
 // A get held before its first byte fails each try at the first-byte bound:
 // with the pool's one token spent on the retry, the second trip is reported.
 // Alone on its store, the aggregate is below the floor, so each trip counts.
@@ -468,7 +538,9 @@ func TestFetchPausedGetIsJudgedOnlyOnItsUnpausedSeconds(t *testing.T) {
 
 // A caller whose loop body panics, and who recovers the panic, leaves no
 // worker held, no try tracked and no goroutine behind: the next fetch on the
-// pool of one runs, and the half's watchdog stops.
+// pool of one runs, and the half's watchdog stops. The caller left its
+// flight, as one leaving its loop does, so the transfer counts as ok: a
+// panic in the caller's code says nothing about the store.
 func TestFetchWhoseLoopBodyPanicsGivesItsWorkerBack(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
@@ -494,8 +566,8 @@ func TestFetchWhoseLoopBodyPanicsGivesItsWorkerBack(t *testing.T) {
 		if got, errs := drain(e.f.Fetch(t.Context(), name, nil, nil)); len(errs) != 0 || !sameChunks(got, cs) {
 			t.Errorf("the next Fetch yielded chunks %x and %v, want every chunk", hashes(got), errs)
 		}
-		if st := e.storeStats(t); st.Transfers.Failed != 1 || st.Transfers.OK != 1 {
-			t.Errorf("transfers = %+v, want the abandoned one failed and the next ok", st.Transfers)
+		if st := e.storeStats(t); st.Transfers.Failed != 0 || st.Transfers.OK != 2 {
+			t.Errorf("transfers = %+v, want both ok: the panicking caller left its flight", st.Transfers)
 		}
 	})
 }
