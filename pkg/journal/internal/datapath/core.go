@@ -1582,14 +1582,19 @@ func (c *Core) retiredSegment(id core.SegmentID) {
 func (c *Core) AfterRetirementTick(fn func()) { c.retiring.AfterTick(fn) }
 
 // SetRetirementAfterClaim makes the retirement worker call fn right after
-// each claim of a candidate, holding the claim it took. It has no production
-// caller: a test holds a pass inside its claim while an acknowledgement meets
-// that claim.
+// each claim of a candidate, holding the claim it took.
+//
+// decision: no production caller; a test holds a pass inside its claim while
+// an acknowledgement meets that claim, and nothing but those tests holds the
+// signature. Drop it with them, or give it a production caller.
 func (c *Core) SetRetirementAfterClaim(fn func(core.SegmentID)) { c.retiring.SetAfterClaim(fn) }
 
-// PromptRetirement offers seg to the retirement worker for its next pass. It
-// has no production caller beyond the tracker's own offers, which reach the
-// worker directly: a test offers a segment the tracker would not.
+// PromptRetirement offers seg to the retirement worker for its next pass.
+//
+// decision: no production caller; the tracker's own offers reach the worker
+// directly, and a test uses this to offer a segment the tracker would not.
+// Nothing but those tests holds the signature. Drop it with them, or give it
+// a production caller.
 func (c *Core) PromptRetirement(seg core.SegmentID) { c.retiring.Prompt(seg) }
 
 // HoldRetirements stops the core's retirement worker: offers that reach it

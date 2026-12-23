@@ -105,6 +105,57 @@ func TestWorkerUnreadRequeueReportsTheClaimRelease(t *testing.T) {
 	}
 }
 
+// TestWorkerFrozenTailRequeueReportsTheClaimRelease pins the frozen-tail
+// give-up: a candidate whose frozen pending tail holds a record not yet
+// durable is let go and requeued, and the claim it lets go is reported, for
+// the record may be one no sync reaches and an acknowledgement parked on the
+// claim must look again.
+func TestWorkerFrozenTailRequeueReportsTheClaimRelease(t *testing.T) {
+	f := newRetireFixture(t)
+	seg := f.sealed(t)
+	d := f.gate(t)
+	w := NewWorker(f.set, f.tr, d, f.retirer)
+	w.tickEvery = 10 * time.Millisecond
+	t.Cleanup(w.Stop)
+	// Unsynced on the gate's stopwatch clock, which no sync bound advances:
+	// it is in the tail the candidate's first pass freezes.
+	loc := f.appendRecord(t, fid(3), ver(1))
+	released := make(chan core.SegmentID, 1)
+	f.set.OnClaimRelease(func(id core.SegmentID) {
+		if id != seg {
+			return
+		}
+		select {
+		case released <- id:
+		default:
+		}
+	})
+	second := make(chan struct{})
+	var claims atomic.Int32
+	w.afterClaim = func(id core.SegmentID) {
+		if id == seg && claims.Add(1) == 2 {
+			close(second)
+		}
+	}
+
+	w.Start()
+	w.Emptied(seg, at64(seg))
+
+	select {
+	case <-second:
+	case <-time.After(2 * time.Second): // a backstop bound
+		t.Fatal("the worker never passed over the candidate twice")
+	}
+	if d.Durable(loc) {
+		t.Fatalf("the tail's record at %+v became durable, want it pending: the row needs the tail refusal", loc)
+	}
+	select {
+	case <-released:
+	default:
+		t.Fatalf("the worker's frozen-tail requeue of segment %d released its claim unreported, want it reported", seg)
+	}
+}
+
 // TestWorkerClassRefusalReleasesQuietly pins a refusal that must not wake an
 // acknowledgement parked on the claim: a candidate whose identity class is in
 // flight under another segment is requeued with its claim released

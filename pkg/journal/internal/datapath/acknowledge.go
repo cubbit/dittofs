@@ -629,8 +629,10 @@ func extentOverlaps(a, b core.Extent) bool {
 // worker's other refusals stay silent, for this call checks none of them: an
 // offered location not yet durable, an ended segment's open window or
 // reclaim block, the prompt-only tick and an identity class already in
-// flight; each ends with a later pass of the worker's own, whose retirement
-// answers the call. A read-only journal retries
+// flight; each normally ends with a later pass of the worker's own, whose
+// retirement answers the call. The exception is a class-mate whose unlink
+// keeps failing: its mark stands, and only the context, the core's close or
+// the read-only switch ends the wait. A read-only journal retries
 // nothing, so the switch ends the wait whoever holds the claim. The ceiling
 // is a retirement already past its read-only check, which unlinks after the
 // call answered: the operation stays running and its resume finds the

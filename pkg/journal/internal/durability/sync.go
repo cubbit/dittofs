@@ -1858,6 +1858,49 @@ func (st *stream) pending(loc segment.Location) bool {
 	return lost || st.inWindowLocked(loc)
 }
 
+// indexTargets is the number of targets from which one walk of the ledger and
+// the windows, indexed by location, costs less than a linear scan per target.
+const indexTargets = 8
+
+// ledgerIndex answers pending and inWindowLocked for many locations from one
+// walk of the stream's ledger and windows, taken under mu and valid only while
+// mu stays held.
+type ledgerIndex struct {
+	st     *stream
+	ledger map[segment.Location]bool // the newest entry's answer for its location
+	window map[segment.Location]struct{}
+}
+
+// indexLocked walks the ledger and the windows once. The caller holds mu.
+func (st *stream) indexLocked() ledgerIndex {
+	x := ledgerIndex{st: st, ledger: make(map[segment.Location]bool, len(st.ledger)), window: map[segment.Location]struct{}{}}
+	for i := range st.ledger {
+		loc := st.ledger[i].w.Loc
+		x.ledger[loc] = !st.covered(loc) || !st.ledger[i].done // a newer entry overwrites
+	}
+	for _, w := range st.windows {
+		for i := range w.entries {
+			x.window[w.entries[i].w.Loc] = struct{}{}
+		}
+	}
+	return x
+}
+
+// pending is stream.pending over the index.
+func (x ledgerIndex) pending(loc segment.Location) bool {
+	if p, ok := x.ledger[loc]; ok {
+		return p
+	}
+	_, lost := x.st.lost[loc]
+	return lost || x.inWindow(loc)
+}
+
+// inWindow is stream.inWindowLocked over the index.
+func (x ledgerIndex) inWindow(loc segment.Location) bool {
+	_, ok := x.window[loc]
+	return ok
+}
+
 // inWindowLocked reports whether a pending window holds the record at loc. The
 // caller holds mu.
 func (st *stream) inWindowLocked(loc segment.Location) bool {
@@ -2222,14 +2265,19 @@ func (d *Durability) WaitDurableAt(at segment.Location) (segment.Location, error
 // or a failed window settled it as lost. It leads a sync as WaitDurable does,
 // so a record nothing else syncs is not waited on for ever. A record the
 // read-only journal undid answers its refusal; ctx and the layer's stop end
-// the wait early.
+// the wait early, and a ctx already done answers before any record is looked
+// at or any sync is led.
 func (d *Durability) WaitSettled(ctx context.Context, locs []segment.Location) error {
 	var ws []work
 	for _, st := range d.snapshot() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		var ts []target
 		st.mu.Lock()
+		x := st.indexLocked()
 		for _, at := range locs {
-			if st.pending(st.followLocked(at)) {
+			if x.pending(st.followLocked(at)) {
 				ts = append(ts, target{loc: at})
 			}
 		}
@@ -2492,6 +2540,12 @@ func (d *Durability) await(ctx context.Context, ws []work, ids []core.FileID, fa
 		case <-ctx.Done():
 			return early(ctx.Err())
 		case <-wait:
+			// A change and a cancellation can both be ready: the cancelled
+			// call stops before another round of checks, each of which holds
+			// a stream's mutex that appends need.
+			if err := ctx.Err(); err != nil {
+				return early(err)
+			}
 		case <-d.done:
 			return early(core.ErrClosed)
 		}
@@ -2679,6 +2733,11 @@ func (st *stream) check(ids []core.FileID, targets []target, cs []cand, failFast
 			failing = true
 		}
 	}
+	pendingAt, inWindow := st.pending, st.inWindowLocked
+	if len(targets) >= indexTargets {
+		x := st.indexLocked()
+		pendingAt, inWindow = x.pending, x.inWindow
+	}
 	for i := range targets {
 		t := &targets[i]
 		// A record re-appended since the call began is found where it is now.
@@ -2723,11 +2782,11 @@ func (st *stream) check(ids []core.FileID, targets []target, cs []cand, failFast
 			// Sync has nothing more to wait for.
 			continue
 		}
-		if !st.pending(loc) {
+		if !pendingAt(loc) {
 			continue
 		}
 		pending = true
-		if st.covered(loc) && !st.inWindowLocked(loc) {
+		if st.covered(loc) && !inWindow(loc) {
 			// A sync covers it and the worker is lifting what it superseded:
 			// the wait is for that, which another sync does not hasten.
 			continue

@@ -25,16 +25,16 @@ const (
 // An acknowledgement retires its segment only once every record pending when
 // it looks is durable: a release of the segment's offloaded bytes that has not
 // synced yet is what keeps the older version beneath them away after a crash.
-// It holds whether the acknowledgement retires the segment itself, or is woken
-// by the retirement worker giving its claim back because that same record is
-// still pending.
+// It holds whether the acknowledgement retires the segment itself or meets the
+// retirement worker's claim on it: the wait syncs the release first, so the
+// worker's pass then retires the segment and answers the call.
 func TestAcknowledgeRetiresOnlyOncePendingRecordsAreDurable(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		collide bool // the worker holds segment 2's claim when the acknowledgement retires
 	}{
 		{"the acknowledgement retires the segment itself", false},
-		{"woken by the worker's refusal over the pending release", true},
+		{"the worker holds the claim when the acknowledgement retires", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			v1 := rawRecordWrite(200, relOldCounter, relLen, relOldPattern)
@@ -57,8 +57,7 @@ func TestAcknowledgeRetiresOnlyOncePendingRecordsAreDurable(t *testing.T) {
 			if tc.collide {
 				// The acknowledgement's own retirement prompts the worker and
 				// lets it take segment 2's claim first; the worker's pass then
-				// holds that claim until the acknowledgement has parked on it,
-				// and refuses over the release record still pending.
+				// holds that claim until the acknowledgement has parked on it.
 				parked := make(chan struct{})
 				claimed := make(chan struct{})
 				var parkOnce, hookOnce, claimOnce sync.Once

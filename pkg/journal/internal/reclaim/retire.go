@@ -692,9 +692,12 @@ func (w *Worker) requeue(id core.SegmentID) {
 //
 // decision: only the unread and the frozen-tail refusals wake, the two the
 // acknowledgement answers for itself: it retires the unread records it
-// acknowledged, and waits for every record pending when it looks, a superset
-// of the tail, before it unlinks. Waking it on any other refusal would let it
-// unlink past a check it does not make. Overturned by an acknowledgement that
+// acknowledged, and before it unlinks it waits for every record pending when
+// it first looks. That wait need not cover a tail the worker froze later, and
+// need not: the segment was sealed or ended before the acknowledgement looked,
+// so whatever emptied it was appended before that look and is in the wait.
+// Waking it on any other refusal would let it unlink past a check it does not
+// make. Overturned by an acknowledgement that
 // makes the worker's every check, which could then be woken on all of them.
 func (w *Worker) requeueWaking(id core.SegmentID) {
 	w.segs.ReleaseAbandoned(id)
