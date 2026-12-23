@@ -1061,9 +1061,10 @@ up its cache, and how a reconnect finds its open.
   ([RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open)), and name the open's shard, so any node finds the open from it and routes a
   reconnect to its primary without the path (§6.4).
 - Its volatile half names the entry in the gateway node's table, is never all
-  ones, is never reissued in its session and is invalid on any other node. A
-  request whose persistent half is not the one that entry's open was given is
-  `STATUS_FILE_CLOSED`, as is one whose volatile half names no entry.
+  ones, is never reissued in its session and is invalid on any other node.
+  Outside a reconnect, which §6.4 answers, a request whose persistent half is
+  not the one that entry's open was given is `STATUS_FILE_CLOSED`, as is one
+  whose volatile half names no entry.
 - **Generic rights are mapped before the open.** `GENERIC_READ`,
   `GENERIC_WRITE`, `GENERIC_EXECUTE` and `GENERIC_ALL` in `DesiredAccess`
   (MS-SMB2 2.2.13.1) **MUST** be mapped through the file generic mapping to
@@ -3450,6 +3451,7 @@ Every share, whatever its policy:
 | `FILE_OPEN_FOR_BACKUP_INTENT` | the open, and every request through it, is privileged when the session's principal is ([§11](#11.%20Security%20descriptors)); otherwise ignored |
 | `GENERIC_*` in `DesiredAccess` | mapped to `FILE_GENERIC_*` / `FILE_ALL_ACCESS` before `Open` ([§6.1](#6.1%20Opening%20a%20file)) |
 | `FILE_OPEN_BY_FILE_ID` | `STATUS_NOT_SUPPORTED`: no index from a numeric id to a file ([RFC 7 §6.5](rfc-7-namespace-metadata.md#6.5%20A%20protocol%27s%20numeric%20file%20id%20is%20a%20stored%20number%2C%20never%20reused)) |
+| `FILE_NO_EA_KNOWLEDGE` | `STATUS_ACCESS_DENIED` beside `ExtA` (MS-SMB2 2.2.13); otherwise nothing, as no extended attribute keeps a `FILE_NEED_EA` flag |
 | `MxAc` (maximal access) | `OpenResult.MaximalAccess` ([§11](#11.%20Security%20descriptors)) |
 | `QFid` (on-disk id) | `FileId` as `FileIdInformation` reports it ([Appendix E.1](#E.1%20Supported)) |
 | `RqLs` v1 and v2 (lease request) | a lease request ([§6.2](#6.2%20Oplocks%20are%20leases)) |
