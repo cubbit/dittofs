@@ -66,7 +66,7 @@ paragraph; the reference-box run, its record, and the RFC 3 amendments it suppor
 
 - **The counts CI gates on** (RFC 3 §8.4): allocations per chunk (E7, `unit/syncer-allocs`),
   queue operations per dispatch, fairness, peak in flight and the waiter counts (E3), retries
-  (E4), single flight (E6). Each benchmark here stands on its count and asserts nothing, but for B3's `a-over-cap`, which reads no clock (D3's amendment of 2026-12-17).
+  (E4), single flight (E6). Each benchmark here stands on its count and asserts nothing, but for B3's `a-over-cap` and its setup check, which read no clock (D3's amendment of 2026-12-17).
 - **RFC 3 §8.5's two health latencies:** E5's checks on the virtual clock.
 - **The soak** (RFC 3 §8.1): the RFC 3 plan's §6.1 row owned by RFC 8 offload plan epic 22.
 - **The real-backend checks** (RFC 3 §8.1's "Real backend" kind): the §6.1 row owned by RFC 8
@@ -120,7 +120,7 @@ number and title, not copied.
 
 | Rule | Subtasks | How |
 | --- | --- | --- |
-| rule 1, independent unit tests ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T9.1, T9.2 | The only production code is T9.1's peak heap sampler in `internal/prof`, tested on its own, and T9.2's `Sched.Parked`, a read-only accessor over the scheduler's own parked check that B3's checks cover. The benchmarks are not unit tests: each runs over the code E1 to E7 built and tested |
+| rule 1, independent unit tests ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T9.1, T9.2 | The only production code is T9.1's peak heap sampler in `internal/prof`, tested on its own, and T9.2's `Sched.Parked`, a read-only accessor over the scheduler's own parked check, asserted in `sched`'s unit test of a parked sibling. The benchmarks are not unit tests: each runs over the code E1 to E7 built and tested |
 | rule 2, fuzz tests where relevant ([`CLAUDE.md`, "By kind"](../CLAUDE.md#by-kind)) | none | Nothing here decodes bytes; the scheduler's fuzz target is E3's |
 | rule 3, observability follows RFC 25, with RFC 3's own exception | T9.2, T9.4 | No metric, log or span is added. B3 and B5 read `Stats`, the counters E8's collector exports, for busy workers, the first-byte tail and the floor and stall counts |
 | rule 4, profiling ([`CLAUDE.md`, "By kind"](../CLAUDE.md#by-kind)) | all | Every benchmark calls `b.ReportAllocs()`, does its setup before `b.ResetTimer()` or between `b.StopTimer()` and `b.StartTimer()`, and runs under `internal/prof`'s leak check. The allocation and dispatch assertions are E7's and E3's counts, which B1 and B2 stand on (§1.2) |
@@ -130,8 +130,8 @@ number and title, not copied.
 | rule 8, real dependencies for properties of those dependencies ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T9.4, T9.5 | B5 is the rule's last clause: the S3 store against LocalStack over HTTPS and against a real service, where credentials are. Nothing needs a disk |
 | rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T9.1, T9.2, T9.3, T9.4 | `decision:` markers at B2's level (D2), at B3's round (D3), at the peak memory B1 reports (D4), at B3's dispatch count, taken at the dispatch (D3 as amended), at B5's census lookup and its bandwidth record (D6) and on the `syncer-bench` entry (D5), and at the pinned upload pool and `Sched.Parked`; a `ponytail:` at the sampler (D4) and at B3's count, for a head in throttle backoff (D3) |
 | rule 10, a test must be able to fail ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T9.1, T9.2, T9.3 | The sampler's test fails on a sampler that reads the heap only at `stop`, and on one whose finalizer still runs after `stop`. The cell's guard is seen to fail on a run missing one expected result line. A figure is never asserted, so no figure needs a planted failure; B3's `a-over-cap`, a count that reads no clock, is asserted 0 and is seen to fail with the per-flow cap removed (D3's amendment of 2026-12-17) |
-| rule 11, a symbol is exported only if the RFC's interface uses it | T9.1, T9.2 | One export, `prof.PeakLiveHeap`, which two packages' benchmarks call (B1, B3 and B4 in `pool`, B5 in `content`), and `internal/prof` exists to serve tests. No public syncer symbol is added; T9.2 adds `Sched.Parked` to the internal scheduler, an accessor only `pool`'s tests call, behind a `decision:` marker as `Credit` and `Quantum` are, and names it in the frozen surface list |
-| rule 12, each subtask creates only what it declares | all | The sampler lands with B1, its first consumer; the cells with the benchmarks they run (T9.3), and B5's option with B5; `Sched.Parked` with B3, its only caller |
+| rule 11, a symbol is exported only if the RFC's interface uses it | T9.1, T9.2 | One export, `prof.PeakLiveHeap`, which two packages' benchmarks call (B1 and B3 in `pool`, B4 once it lands, B5 in `content`), and `internal/prof` exists to serve tests. No public syncer symbol is added; T9.2 adds `Sched.Parked` to the internal scheduler, an accessor only tests call (`pool`'s held hook and `sched`'s own), behind a `decision:` marker as `Credit` and `Quantum` are, and names it in the frozen surface list |
+| rule 12, each subtask creates only what it declares | all | The sampler lands with B1, its first consumer; the cells with the benchmarks they run (T9.3), and B5's option with B5; `Sched.Parked` with B3, its only consumer |
 
 ## 3. Requirements and invariants
 
@@ -635,8 +635,8 @@ docs/internals/testing.md  T9.3  regenerated by dt docs
       full, every block of either flow deleted once its `Upload` returns (D1); metrics `wait-p99/round` over B's unretried uploads, `round-ns`, `a-over-cap`, asserted 0, `a-over-cap-raw` and `b-retried` (D3 as amended); the cap and
       the link as configuration lines printed once by a parent benchmark; the peak heap as in B1;
       D3's `decision:` marker. The held hook reports whether each flow's queue is parked in
-      debt through `Sched.Parked`, an accessor on the internal scheduler that only `pool`'s
-      tests call, behind its own `decision:` marker and named in the frozen surface list (D3 as
+      debt through `Sched.Parked`, an accessor on the internal scheduler that only tests
+      call, `sched`'s own asserting it, behind its own `decision:` marker and named in the frozen surface list (D3 as
       amended).
     - `BenchmarkB4`: N of 1, 10, 100 and 1,000 readers on one cold chunk of a stored block, each
       a `Fetch` on its own flow, at a fetch pool pinned at 128, RFC 13 Appendix B's default when this was written, since
@@ -673,7 +673,7 @@ docs/internals/testing.md  T9.3  regenerated by dt docs
     fetch.
   - *(Moved with B4 by the amendment above.)* B4 prints `gets/op`, `slow-tail/op`, MB/s and the peak heap at every N, with its link's
     lines.
-- **Tests:** none of their own: B2's flatness is E3's operation count in `unit` (its T3.1), and
+- **Tests:** none of their own, but for `Sched.Parked`, asserted in `sched`'s parked-sibling unit test: B2's flatness is E3's operation count in `unit` (its T3.1), and
   B4's one `Get`, moving with B4, is E6's single-flight count, which these benchmarks stand on (§1.2). Under the
   leak check.
 
