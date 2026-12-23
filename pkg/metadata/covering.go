@@ -180,9 +180,11 @@ type blockIn struct {
 // never offloaded, it reads and allocates nothing.
 //
 // ponytail: each block record is decoded whole, its carried list with it,
-// although a location needs only its state, size and encodings. Skip the
-// carried list unread, or keep the size and encodings on the chunk record,
-// if lookups over many-chunk blocks show in a profile.
+// although a location needs only its state, size and encodings, and a read
+// makes one lookup per missing extent, so a fragmented read decodes one
+// block record again for each. Skip the carried list unread, or keep the
+// size and encodings on the chunk record, if lookups over many-chunk blocks
+// show in a profile.
 func locate(r kv.Reader, share entity.ShareID, spans []entity.Span) error {
 	if !slices.ContainsFunc(spans, namesChunk) {
 		return nil

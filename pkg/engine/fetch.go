@@ -58,7 +58,8 @@ func partErr(p part) error {
 		return fmt.Errorf("its chunk has no location: %w", vfserr.ErrLost)
 	case loc.Block == (entity.BlockName{}) || loc.Position < 0 || loc.Length <= 0 ||
 		loc.Position > math.MaxInt64-loc.Length || loc.Position+loc.Length > loc.BlockSize:
-		return fmt.Errorf("chunk location %+v is outside its block: %w", loc, vfserr.ErrCorrupt)
+		return fmt.Errorf("chunk location of block %v, position %d, length %d, block size %d is outside its block: %w",
+			loc.Block, loc.Position, loc.Length, loc.BlockSize, vfserr.ErrCorrupt)
 	case ref.Offset != p.off || ref.Length != p.end-p.off || ref.Skip < 0:
 		return fmt.Errorf("ref %+v does not cover the part: %w", ref, vfserr.ErrCorrupt)
 	}
@@ -91,12 +92,21 @@ type blockFetch struct {
 // every generation of a share lives on one store until a re-home moves a
 // share between namespaces. Withdrawn when RFC 27's re-home lands.
 //
+// ponytail: a read starts one fetch per block it names, with no cap, and a
+// flow refuses a fetch past its queue's bound as throttled, which is never
+// fetched again, so a read over more blocks than that bound answers
+// unavailable on a healthy store. Cap the fetches one read has in flight
+// before a flow is opened in production.
+//
 // ponytail: a read waits for every block's fetch, its retry included, even
 // once an earlier part has failed and fixed the answer. Cancel the fetches of
 // the blocks past the first failed part if failed reads show their latency.
 func (r *reader) fetch(ctx context.Context, carved []part, off int64, dst []byte) (int, error) {
 	if dl, ok := ctx.Deadline(); ok && !r.e.d.Clock.Now().Before(dl) {
 		p := carved[0]
+		if err := ctx.Err(); errors.Is(err, context.Canceled) {
+			return int(p.off - off), err
+		}
 		return int(p.off - off), fmt.Errorf("engine: file %v [%d, %d): the read's deadline passed before its fetch: %w", r.f, p.off, p.end, vfserr.ErrUnavailable)
 	}
 	var blocks []*blockFetch
@@ -126,8 +136,9 @@ func (r *reader) fetch(ctx context.Context, carved []part, off int64, dst []byte
 		errs[i] = errNotYielded
 	}
 	var wg sync.WaitGroup
+	rc := *r // the goroutines' copy, so r stays on the caller's stack
 	for _, g := range blocks {
-		wg.Go(func() { r.fetchBlock(ctx, g, carved, errs, off, dst) })
+		wg.Go(func() { rc.fetchBlock(ctx, g, carved, errs, off, dst) })
 	}
 	wg.Wait()
 	for i, p := range carved {

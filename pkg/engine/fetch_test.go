@@ -19,6 +19,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
+	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
@@ -359,7 +360,7 @@ func (r *remoteRig) advancing(t *testing.T, read func() (int, error)) (int, erro
 func payload(n int, seed byte) []byte {
 	p := make([]byte, n)
 	for i := range p {
-		p[i] = byte(i*7) ^ seed<<1 | 1
+		p[i] = byte(i*7+i>>12<<1) ^ seed<<1 | 1 // each 4 KiB differs, so a read from the wrong offset shows
 	}
 	return p
 }
@@ -638,14 +639,16 @@ func TestAShareWithNoFlowAnswersACarvedRunUnavailable(t *testing.T) {
 	}
 }
 
-// A carved run split by a pending deallocate reads each piece from its own
+// A carved run split by an uncommitted deallocate reads each piece from its own
 // offset in the chunk, and the deallocated piece as zeros.
 func TestACarvedRunSplitByADeallocateReadsEachPieceFromItsOffset(t *testing.T) {
 	r := newRemote(t, rigOpts{})
 	f, want, _, _ := r.carvedFile(t, "split", payload(12*kib, 3))
-	if err := r.e.Deallocate(t.Context(), r.share.ID, f, 4*kib, 4*kib); err != nil {
+	v, err := r.h.Deallocate(t.Context(), journal.NewFileID(f), journal.Extent{Off: 4 * kib, Len: 4 * kib})
+	if err != nil {
 		t.Fatalf("Deallocate: %v", err)
 	}
+	r.e.AddOp(f, v.Counter, false, 4*kib, 4*kib) // pending, so the read splits the run itself
 	clear(want[4*kib : 8*kib])
 
 	dst := fill(12*kib, 0xFF)
@@ -788,8 +791,8 @@ func TestAReadCancelledDuringItsFetchAnswersCanceled(t *testing.T) {
 }
 
 // A read whose deadline has passed on the engine's clock fails unavailable
-// with no fetch; one whose deadline ends while its get is held fails
-// unavailable too; neither is lost.
+// with no fetch, or answers its cancel if it was also cancelled; one whose
+// deadline ends while its get is held fails unavailable too; neither is lost.
 func TestAReadPastItsDeadlineFailsUnavailable(t *testing.T) {
 	r := newRemote(t, rigOpts{})
 	f, _, block, _ := r.carvedFile(t, "deadline", payload(4*kib, 10))
@@ -798,6 +801,12 @@ func TestAReadPastItsDeadlineFailsUnavailable(t *testing.T) {
 	_, err := r.e.Read(ctx, r.share.ID, f, 0, make([]byte, 4*kib))
 	if !errors.Is(err, vfserr.ErrUnavailable) || errors.Is(err, vfserr.ErrLost) || r.fetches() != 0 {
 		t.Errorf("Read past its deadline = %v after %d fetches, want ErrUnavailable with none", err, r.fetches())
+	}
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = r.e.Read(enginetest.ClockDeadline{Context: cancelled, At: r.unit.clock.Now()}, r.share.ID, f, 0, make([]byte, 4*kib))
+	if !errors.Is(err, context.Canceled) || errors.Is(err, vfserr.ErrUnavailable) || r.fetches() != 0 {
+		t.Errorf("Read cancelled and past its deadline = %v after %d fetches, want context.Canceled with none", err, r.fetches())
 	}
 
 	held, release := r.holdGet(remote.Name(block))
