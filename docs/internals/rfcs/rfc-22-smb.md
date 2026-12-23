@@ -657,10 +657,8 @@ one gateway node's memory; a client that loses the node signs in again.
     NTLMv1, so the attempt is logged and throttled there
     ([RFC 18 §3.1](rfc-18-identity.md#3.1%20The%20authentication%20interface)).
     The adapter refuses one case itself: an empty user name with any other
-    response **MUST** fail `STATUS_LOGON_FAILURE`. It names no user, so it is no
-    attempt on an account: there is no name to log or to count. `identity.ntlm`
-    off refuses NTLM at `SignIn`; a null or guest session makes none, and is
-    still set up.
+    response **MUST** fail `STATUS_LOGON_FAILURE`. `identity.ntlm` off refuses
+    NTLM at `SignIn`; a null or guest session makes none, and is still set up.
 
 > decision: no standard says what asks for a guest session: MS-NLMP knows only
 > the anonymous one, and a server's guest there is a fallback for a failed

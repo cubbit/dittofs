@@ -945,7 +945,7 @@ CHALLENGE, mechanism list and bare NTLMSSP.
 - T4.5 `Identity`: from a context, `Secret` or `Ticket` with the protection the protocol sets per
   request, expiry from the evidence; every `SignIn` error the logon failure, never a guest session;
   the null and guest classification (RFC 22 §4.1) with proof
-  `None` and no key (plan gap 17).
+  `None` and no key (plan gap 17), and an empty user name that is not null refused without `SignIn`.
 - T4.6 `gsstest`: initiators for each mechanism, and RFC 20 §4.4's mechanism tests (Kerberos
   without a KDC, NTLM against `memory.New`'s `SignIn`, SPNEGO with fallback and the MIC), in
   process; the SMB handshake over loopback is T5.8's.
