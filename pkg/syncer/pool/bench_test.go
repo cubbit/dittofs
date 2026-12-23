@@ -314,8 +314,8 @@ const fillBackstop = 10 * time.Second
 // parked in debt, is 0, and unless some dispatch came while A held its cap
 // beside such a B, without which a 0 proves nothing.
 //
-// decision: both flows upload, unlike RFC 3 §7.4's setup of uploads beside
-// fetches. Uploads and fetches run in separate halves that share no worker,
+// decision: both flows upload, unlike RFC 3 §7.4's fetch wait beside the
+// upload load. Uploads and fetches run in separate halves that share no worker,
 // so a fetch's wait there could not show the scheduler failing; in one half
 // the wait exercises the per-flow cap and fair share, which is what B3 is
 // read for. The cross-half shape is the benchmark over the S3 store's mixed
