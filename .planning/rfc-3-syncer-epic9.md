@@ -49,9 +49,9 @@ fixed values of RFC 3 §2.10 that a run bears on are confirmed or proposed anew.
   variables name one, each half beside raw calls at the configured worker counts, with RFC 3
   §7.4's B3 shape (uploads saturating while fetches wait) run over the store's shared
   connections.
-- `dt run syncer-bench` runs B1 to B4 by hand, and its `real-link` option B5; each fails when
-  any expected result line is missing, never on a throughput or latency figure.
-  `syncer-bench-smoke` runs B1 to B4 once on every pull request, without blocking it, under the
+- `dt run syncer-bench` runs B1 to B4 (B4 once it lands after T6.4) by hand, and its `real-link` option B5; each fails when
+  any expected result line is missing, never on a throughput or latency figure, but on B3's `a-over-cap`, its setup check and its `wait-p99/round` (D3's amendments).
+  `syncer-bench-smoke` runs B1 to B4 (B4 once it lands after T6.4, T9.2's amendment) once on every pull request, without blocking it, under the
   same guard, so they cannot rot unseen.
 - One run on the reference box is recorded with RFC 3 §8.6's fields and the RFC index's, and
   RFC 3 §8.5's proposed targets and §9's open question are amended from it.
@@ -66,7 +66,7 @@ paragraph; the reference-box run, its record, and the RFC 3 amendments it suppor
 
 - **The counts CI gates on** (RFC 3 §8.4): allocations per chunk (E7, `unit/syncer-allocs`),
   queue operations per dispatch, fairness, peak in flight and the waiter counts (E3), retries
-  (E4), single flight (E6). Each benchmark here stands on its count and asserts nothing.
+  (E4), single flight (E6). Each benchmark here stands on its count and asserts nothing, but for B3's `a-over-cap` and its setup check, which read no clock (D3's amendment of 2026-12-17), and B3's `wait-p99/round`, whose bound at 1 reads an order, not a speed (D3's amendment of 2026-12-23).
 - **RFC 3 §8.5's two health latencies:** E5's checks on the virtual clock.
 - **The soak** (RFC 3 §8.1): the RFC 3 plan's §6.1 row owned by RFC 8 offload plan epic 22.
 - **The real-backend checks** (RFC 3 §8.1's "Real backend" kind): the §6.1 row owned by RFC 8
@@ -120,18 +120,18 @@ number and title, not copied.
 
 | Rule | Subtasks | How |
 | --- | --- | --- |
-| rule 1, independent unit tests ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T9.1 | The only production code is T9.1's peak heap sampler in `internal/prof`, tested on its own. The benchmarks are not unit tests: each runs over the code E1 to E7 built and tested |
+| rule 1, independent unit tests ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T9.1, T9.2 | The only production code is T9.1's peak heap sampler in `internal/prof`, tested on its own, and T9.2's `Sched.Parked`, a read-only accessor over the scheduler's own parked check, asserted in `sched`'s unit test of a parked sibling. The benchmarks are not unit tests: each runs over the code E1 to E7 built and tested |
 | rule 2, fuzz tests where relevant ([`CLAUDE.md`, "By kind"](../CLAUDE.md#by-kind)) | none | Nothing here decodes bytes; the scheduler's fuzz target is E3's |
 | rule 3, observability follows RFC 25, with RFC 3's own exception | T9.2, T9.4 | No metric, log or span is added. B3 and B5 read `Stats`, the counters E8's collector exports, for busy workers, the first-byte tail and the floor and stall counts |
 | rule 4, profiling ([`CLAUDE.md`, "By kind"](../CLAUDE.md#by-kind)) | all | Every benchmark calls `b.ReportAllocs()`, does its setup before `b.ResetTimer()` or between `b.StopTimer()` and `b.StartTimer()`, and runs under `internal/prof`'s leak check. The allocation and dispatch assertions are E7's and E3's counts, which B1 and B2 stand on (§1.2) |
-| rule 5, public interface and internals ([`CLAUDE.md`, "Verifying a change"](../CLAUDE.md#verifying-a-change)) | T9.1, T9.2, T9.4 | B1, B3, B4 and B5 drive `Syncer` and `Flow` as the engine does, and time what a caller sees: an `Upload` returning, a `Fetch` yielding. B4 counts `Get`s at the in-memory store's own record of calls. B2 times `sched` directly, D2 says why |
+| rule 5, public interface and internals ([`CLAUDE.md`, "Verifying a change"](../CLAUDE.md#verifying-a-change)) | T9.1, T9.2, T9.4 | B1, B3, B4 (once it lands) and B5 drive `Syncer` and `Flow` as the engine does; B1, B4 and B5 time what a caller sees: an `Upload` returning, a `Fetch` yielding. B4 counts `Get`s at the in-memory store's own record of calls. B2 times `sched` directly, D2 says why. B3's wait and round are read from the half's held hook: the queue wait is the span `syncer_queue_wait_seconds` observes, RFC 3 §2.12's time from call to dispatch (D3's amendment of 2026-12-23) |
 | rule 6, known failures shrink | none | No suite this epic's benchmarks run in keeps a `known.yaml`; a benchmark that fails is a finding to fix |
 | rule 7, v2 ignores v1 | all | Nothing reads `pkg/block`. The benchmarks are test files, which import RFC 4's codec, its stores and `s3fault` as amended RFC 0 §1.2 allows; T9.1's sampler adds `runtime/metrics` to `internal/prof` only |
 | rule 8, real dependencies for properties of those dependencies ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T9.4, T9.5 | B5 is the rule's last clause: the S3 store against LocalStack over HTTPS and against a real service, where credentials are. Nothing needs a disk |
-| rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T9.1, T9.2, T9.3, T9.4 | `decision:` markers at B2's level (D2), at B3's round (D3), at the peak memory B1 reports (D4), at B3's dispatch count and its margin (D3), at B5's census lookup and its bandwidth record (D6) and on the `syncer-bench` entry (D5); a `ponytail:` at the sampler (D4) |
-| rule 10, a test must be able to fail ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T9.1, T9.3 | The sampler's test fails on a sampler that reads the heap only at `stop`, and on one whose finalizer still runs after `stop`. The cell's guard is seen to fail on a run missing one expected result line. A figure is never asserted, so no figure needs a planted failure |
-| rule 11, a symbol is exported only if the RFC's interface uses it | T9.1 | One export, `prof.PeakLiveHeap`, which two packages' benchmarks call (B1, B3 and B4 in `pool`, B5 in `content`), and `internal/prof` exists to serve tests. No syncer symbol is added |
-| rule 12, each subtask creates only what it declares | all | The sampler lands with B1, its first consumer; the cells with the benchmarks they run (T9.3), and B5's option with B5 |
+| rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T9.1, T9.2, T9.3, T9.4 | `decision:` markers at B2's level (D2), at B3's round (D3), at the peak memory B1 reports (D4), at B3's dispatch count, taken at the dispatch (D3 as amended), at B5's census lookup and its bandwidth record (D6) and on the `syncer-bench` entry (D5), and at the pinned upload pool and `Sched.Parked`; a `ponytail:` at the sampler (D4) and at B3's count, for a head in throttle backoff (D3) |
+| rule 10, a test must be able to fail ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T9.1, T9.2, T9.3 | The sampler's test fails on a sampler that reads the heap only at `stop`, and on one whose finalizer still runs after `stop`. The cell's guard is seen to fail on a run missing one expected result line. No other figure is asserted, so no other figure needs a planted failure; B3's `a-over-cap`, a count that reads no clock, is asserted 0 and is seen to fail with the per-flow cap removed (D3's amendment of 2026-12-17), and B3's `wait-p99/round`, asserted at most 1, is seen to fail only on a break `a-over-cap` also catches (D3's amendment of 2026-12-23) |
+| rule 11, a symbol is exported only if the RFC's interface uses it | T9.1, T9.2 | One export, `prof.PeakLiveHeap`, which two packages' benchmarks call (B1 and B3 in `pool`, B4 once it lands, B5 in `content`), and `internal/prof` exists to serve tests. No public syncer symbol is added; T9.2 adds `Sched.Parked` to the internal scheduler, an accessor only tests call (`pool`'s held hook and `sched`'s own), behind a `decision:` marker as `Credit` and `Quantum` are, and names it in the frozen surface list |
+| rule 12, each subtask creates only what it declares | all | The sampler lands with B1, its first consumer; the cells with the benchmarks they run (T9.3), and B5's option with B5; `Sched.Parked` with B3, its first consumer |
 
 ## 3. Requirements and invariants
 
@@ -146,7 +146,7 @@ can cite them.
 | R2 | B1, B3 and B4 run on the in-memory store with a simulated link, a per-call latency and a per-byte time, neither ever zero: a backend that returns instantly never binds the pool. B2 runs on the scheduler alone (D2), as T9.3's amendment of §8.1 says | MUST NOT | RFC 3 §7.3; §7.4; §8.1, "Benchmark" | T9.1, T9.2, T9.3 |
 | R3 | B5 runs on a real store: a local emulator of the remote service, and a real service where credentials are | invariant | RFC 3 §7.4; §8.1, "Benchmark"; §8.6, "Suites" | T9.4, T9.5 |
 | R4 | Each benchmark reports throughput, allocations and peak memory; B2, which holds no transfer, reports dispatches per second and allocations | invariant | RFC 3 §7.4 | T9.1, T9.2, T9.4 |
-| R5 | A benchmark never gates a change; what gates one is the counts of RFC 3 §8.4, each standing behind one benchmark | invariant | RFC 3 §7.4; §8.1, "Benchmark"; §8.4; RFC index, "Test tiers" | T9.3 |
+| R5 | A benchmark never gates a change; what gates one is the counts of RFC 3 §8.4, each standing behind one benchmark. B3 asserts `a-over-cap` at 0, beside a setup check that the count could fire, since it reads no clock and fails a run only where the cap is broken; that failure fails the benchmark's own run and gates no change, the smoke cell blocking no pull request (D3's amendment of 2026-12-17). B3 also asserts its `wait-p99/round` at most 1, RFC 3 §7.4's target, whose bound at 1 reads an order, not a speed; how often B parks past a transfer follows its puts' real time, and the p99 leaves such waits 1% (D3's amendment of 2026-12-23) | invariant | RFC 3 §7.4; §8.1, "Benchmark"; §8.4; RFC index, "Test tiers" | T9.2, T9.3 |
 | R6 | A benchmark that did not run is a failure: a run missing any expected result line, or a B5 skipped because no store was reachable, fails its cell, its reason reported | invariant | RFC index, "A check that did not run is a failure" | T9.3, T9.4 |
 | R7 | The benchmarks run in a manual suite of the syncer's own, B5 against a real service only where credentials are, and RFC 3 §8.6's suites paragraph names the suite | invariant | RFC 3 §8.6, "Suites" | T9.3, T9.4 |
 | R8 | B5's store is built as production builds it, so the harness is not a second construction standing in for the node's | invariant | RFC index, "What must not stand in" | T9.4 |
@@ -158,8 +158,8 @@ can cite them.
 | R9 | B1: the syncer's own overhead, at one pool size, once through the syncer and once as raw calls on the in-memory store; target throughput through the syncer at least 97% of raw, read on D1's `fast` link | bound | RFC 3 §7.4, B1; §8.5, B1 | T9.1 |
 | R10 | B1: no allocation per chunk once warm, buffers being reused, reported beside the raw twin's allocations | bound | RFC 3 §7.4, B1; §8.4, "allocations" | T9.1 |
 | R11 | B2: one transfer dispatched with 1, 10, 100 and 1,000 flows waiting; target at most 1 µs at 1,000, and flat from 1 | bound | RFC 3 §7.4, B2; §8.5, B2; §2.9 | T9.2 |
-| R12 | B3: one flow saturating uploads on a slow store while a second uploading to it wants fewer workers than the first's cap leaves free, so only the cap holds the first back (D3); target the second flow's p99 queue wait within one round, and the first given no worker while it holds its cap and the second has work waiting, counted at each dispatch (`a-over-cap`, 0 on a correct syncer). A round in time is ceil(flows waiting / pool) transfers of the largest encoded block, retries excluded (D3), so one transfer for B3's two flows. The cross-half shape of RFC 3 §7.4 is B5's mixed shape (R23) | bound | RFC 3 §7.4, B3; §8.5, B3; §2.9 | T9.2 |
-| R13 | B4: N readers on one cold chunk make one transfer, whatever N | bound | RFC 3 §7.4, B4; §8.5 ("B4 is a count") | T9.2 |
+| R12 | B3: one flow saturating uploads on a slow store while a second uploading to it wants fewer workers than the first's cap leaves free, so only the cap holds the first back (D3); target the second flow's p99 queue wait within one round, and the first given no worker while it holds its cap and the second has work waiting that is neither parked in debt nor waiting, at its head, on a throttled try's backoff (RFC 3 §2.9 as amended 2026-12-17), counted at each dispatch (`a-over-cap`, 0 on a correct syncer; B3's store never throttles, so the count leaves out only the parked case, D3's amendment). A round in time is ceil(flows waiting / pool) transfers of the largest encoded block, retries excluded (D3), so one transfer for B3's two flows; B3 measures it as the transfer whose end freed the waiting call's worker, one transfer for B3's blocks of one size, and longer only for a dispatch a retried transfer frees, which errs toward passing (D3's amendment of 2026-12-23). The cross-half shape of RFC 3 §7.4 is B5's mixed shape (R23) | bound | RFC 3 §7.4, B3; §8.5, B3; §2.9 | T9.2 |
+| R13 | B4: N readers on one cold chunk make one transfer, whatever N | bound | RFC 3 §7.4, B4; §8.5 ("B4 is a count") | #8397, blocked by T6.4 (T9.2's amendment) |
 | R14 | B5: the syncer over the store, and raw calls on the same store at the same pool size: `codec.Store`'s put attempt and `Get`, encoding and checksum included, called directly at the configured `upload_workers` and `fetch_workers`; target at least 95% of raw, below 90% a regression | bound | RFC 3 §7.4, B5; §8.5, B5 | T9.4 |
 | R15 | B5 reports its throughput as a fraction of the raw calls', with the pools' occupancy beside it | invariant | RFC 3 §7.4 | T9.4 |
 | R16 | Peak memory per half: target at most the pool size times the per-transfer figure of RFC 3 §2.2, plus 10%, read on B5 alone (D4). No benchmark here has a detached caller, so §2.2's detached term is zero in every run | bound | RFC 3 §8.5; §2.2 | T9.4 |
@@ -171,7 +171,7 @@ can cite them.
 | --- | --- | --- | --- | --- |
 | R17 | A result is recorded with the revision it measured, in absolute numbers, with the box (CPU and memory), the operating system and each row's concurrency | invariant | RFC 3 §7.4; §8.5; RFC index, "Recording results" | T9.1, T9.3, T9.5 |
 | R18 | B5's result records the backend and its region, the round-trip time, the bandwidth, the block size, the pool sizes and the raw calls' throughput | MUST | RFC 3 §8.6 | T9.4 |
-| R19 | B1, B3 and B4's results record the in-memory store's simulated latency and per-byte time; B2 has no link (D2) | MUST | RFC 3 §8.6 | T9.1, T9.2 |
+| R19 | B1, B3 and B4's results record the in-memory store's simulated latency and per-byte time; B2 has no link (D2) | MUST | RFC 3 §8.6 | T9.1, T9.2; B4's half #8397 |
 | R20 | A target is stated against something measured on the same box: B1 against raw calls on the same in-memory store, B5 against raw calls on the same store at the same pool size | invariant | RFC 3 §8.5; RFC index, "Recording results" | T9.1, T9.4 |
 | R21 | A proposed benchmark target is replaced once, by the first run on the reference box, with the measured value plus headroom stated beside the result; a target that run misses is a design finding against RFC 3, changed in the design or withdrawn with its reason, never relaxed; results from another box are compared only with themselves and replace no target | invariant | RFC index, "A proposed target is replaced once, by measurement", "Recording results" | T9.5 |
 | R22 | RFC 3 §2.10's fixed values are proposals until §8.5's benchmarks measure them; each one a run bears on is confirmed or proposed anew through RFC 3, and none becomes a setting unless a measurement shows it wrong for a workload an operator can name | invariant | RFC 3 §9, open question 1; §2.10 and its decision note | T9.5 |
@@ -256,7 +256,7 @@ a schedule, which is RFC 4's (§1.2).
     answers R23. Here both of B3's flows upload, so they compete in one half
     and B3 tests the upload scheduler's cap: fetches would run in the other half and bear on it
     not at all. Flow A keeps the upload half's queue full on a slow store while flow B keeps P/8
-    uploads outstanding on the same store, P the upload pool, pinned at 128, the default `upload_workers` (as B4 pins its pool, T9.2), (16 outstanding; B3 fails before the timer, naming P, if P/8 is below 1), below the P − cap that
+    uploads outstanding on the same store, P the upload pool, pinned at 128, the default `upload_workers` (as B4 pins its pool, #8397), (16 outstanding; B3 fails before the timer, naming P, if P/8 is below 1), below the P − cap that
     A's cap leaves free (at least P/4, RFC 3 §2.10's table). Turns are charged in worker-time
     (§2.9), so fair share alone would give A every worker B does not hold, more than its cap:
     only the cap stops A taking a freed worker while it holds its cap and B has work waiting. With B at P/2, fair share would settle both near P/2,
@@ -270,19 +270,20 @@ a schedule, which is RFC 4's (§1.2).
     of 128 take 8, and `syncer_queue_wait_seconds` would flag a correct scheduler as starving.
     B3's two flows are the case k ≤ P, one transfer: B3 takes a round as the link's time for one
     largest encoded block on the slow store, `perCall + bytes × perByte`, within which every busy
-    worker frees once, so each waiting flow is visited. B5's mixed shape has one fetching flow, the same case;
+    worker frees once, so each waiting flow is visited *(this reading superseded by the amendment
+    of 2026-12-23 below)*. B5's mixed shape has one fetching flow, the same case;
     its fetch waits beside upload load are the separate figure for the cross-half question
     (D6), never B3's. B3 reports `wait-p99/round` and `round-ns`, and prints the cap and the link as
     configuration lines once, from a parent benchmark with one sub-benchmark as B5 does: printed
     by a leaf benchmark, they land between its name and its figures on every count after the
     first, and `benchstat` drops those samples.
-  - The wait is timed where a caller sees it: from B's `Upload` call to its
+  - *(Superseded by the amendment of 2026-12-23 below.)* The wait is timed where a caller sees it: from B's `Upload` call to its
     return, less the link's time for that block's put, which the benchmark set. It therefore includes any of
     B's own entries queued ahead, which §2.9's bound of one round does not cover; a correct syncer keeps A at or above its cap, since §2.9 lets A take a worker whenever B has nothing
     queued and takes none back, but while A holds its cap or more and B has an upload queued,
     every worker that frees goes to B. B's P/8 outstanding uploads are fewer than the P − cap
     workers A's cap would leave, so each of B's queued uploads takes the next worker that frees,
-    within one round, and the p99 is read against one round as it is. `Stats` counts busy workers per
+    within one round, and the p99 is read against one round as it is. *(The wrapper store and the count below are superseded by the amendment of 2026-12-17.)* `Stats` counts busy workers per
     store, not per flow, so A's are counted by a `syncer.Store` the benchmark registers in place
     of `codec.Store`, passing every call through and keeping each put attempt's open and
     close, A's blocks and B's having names of their own (the pass-through recording wrapper
@@ -298,9 +299,55 @@ a schedule, which is RFC 4's (§1.2).
     upload called but not yet queued, or queued after A's dispatch but before A's attempt opens,
     out of the count; on a 200 ms link a dispatch reaches its attempt in microseconds. A
     `decision:` marker at the count says so; withdraw the margin if a correct run reads above 0.
-  - B's uploads whose put the wrapper saw opened more than once were retried, a slow-tail
+  - *Amended 2026-12-17, as T9.2 landed, the user's decision the same day:* a margin of time is
+    overrun on a loaded host, so the count is taken instead at the dispatch itself, under the
+    half's lock, from the pool's held hook: a dispatch to A while A already holds at least its
+    cap and B has an upload queued that is not parked in debt. It reads no clock, and no
+    wrapper store is registered. RFC 3 §2.9 is amended to match the scheduler: a
+    flow parked in debt, waiting out the rounds its overrun owes, is not work waiting and
+    holds no other flow at its cap; neither does a flow whose head waits out a throttled
+    try's backoff (RFC 3 §2.4), which the scheduler holds off every ring meanwhile. B3's
+    count leaves out only the parked case, since its store never throttles. B3 asserts that
+    count is 0 and reports beside it the raw count, every A dispatch past its cap while B had
+    an upload queued, parked or not, which reads above 0 on a correct syncer as often as B
+    parks. It also fails a run whose hook saw no dispatch while A held its cap beside a B
+    upload queued and not parked, the only moment the count could fire, so a 0 is never read
+    from a run that gave the cap nothing to hold; that check reads no clock either.
+  - B's uploads whose put attempt ran more than once were retried, a slow-tail
     retry or otherwise, and a round excludes retries, so they leave `wait-p99/round`'s samples and
-    are reported as `b-retried`.
+    are reported as `b-retried`. *(Superseded by the amendment below.)*
+  - *Amended 2026-12-23, as T9.2 landed, the user's decision the same day:* a wait taken as the
+    caller's time less the link's time for the block counted the block's encoding and the
+    link's timer overshoot as wait, both growing with host load: 1.66 rounds on a quiet host,
+    17.2 on a busy one, while the scheduler's own queue waits stayed within one transfer. So
+    each B dispatch's wait is read against the transfer whose end freed its worker: the pool's
+    record of how long the B call queued (the held hook's new `Waited`, the span
+    `syncer_queue_wait_seconds` observes, §2.12's time from call to dispatch), over how long
+    that transfer held the worker. In the timed region a freed worker never sits idle, A always
+    having calls queued, so the give-back and B's dispatch come in one lock section. Up to the
+    time between two clock reads in that section, the ratio is above 1 exactly when that
+    transfer was dispatched after B queued: the bound at 1 reads an order, not a speed, and
+    B3's blocks all take one transfer's time, so 1 is one round. Only a dispatch straight after
+    a give-back is sampled.
+  - In B3's shape, once `a-over-cap` is 0, B takes the next freed worker unless it is parked in
+    debt, so the check fails only when more than a pool of dispatches pass B: it backs up
+    `a-over-cap` rather than standing apart. It is seen to fail, at 29 and 36 rounds in two
+    runs, on a scheduler that charges the flow holding few workers 200 times its charge with
+    the per-flow cap removed and `a-over-cap`'s stop turned off; with the cap kept, B
+    overcharged 200 or 20 times passes near 0.97, as do the cap removed alone and the heavy
+    flow undercharged 200 times. How often B parks past one transfer follows its puts' real
+    time, and a flow in debt may wait longer than a round (§2.9); the p99 leaves such waits
+    their 1%, and `wait-over-1`, reported on every passing run, is their share of the samples
+    (a run failing the p99 prints their count). B's first calls queue behind A's fill, started
+    before them, and read just under 1, so they set the reported p99 on most runs;
+    `wait-over-1` is the headroom against the p99's 1%, read from hand runs and, once T9.3
+    registers that cell, from the manual `syncer-bench` cell's history (a median across counts;
+    a failing count's share is in that run's output); `syncer-bench-smoke` records no figures.
+  - The round is §2.9's transfer in flight, measured rather than computed from the link's
+    figures. An error retry holds its worker through its backoff, so a dispatch that a retried
+    transfer frees reads against a longer hold, and lower; `b-retried` bounds how many. B3
+    asserts `wait-p99/round` is at most 1, RFC 3 §7.4's target, and reports `round-ns` as the
+    median of the freeing transfers.
 
   A `decision:` marker at the benchmark names the round and why it differs from §7.4's setup.
   T9.5's pull request amends RFC 3 with the decided text: §2.9, "In time, a round is at most
@@ -346,8 +393,8 @@ a schedule, which is RFC 4's (§1.2).
   `runtime/metrics` documentation of `/gc/heap/live:bytes` (from memory); the re-armed finalizer
   pattern of GC notifiers (from memory). Not chosen: E7's held-pool heap check, a unit check that
   holds the pool and reads `LiveHeap` once, which RFC 3 §7.2's memory-bound row already is.
-- **D5, `syncer-bench` is a manual `exit` cell that fails only when a result is missing or, for
-  B5, a secret is found, and
+- **D5, `syncer-bench` is a manual `exit` cell that fails only when a result is missing (a failed
+  B3 assertion leaves its result line missing, D3's amendments) or, for B5, a secret is found, and
   `syncer-bench-smoke` keeps the benchmarks running: accepted by the user, 2026-11-26.**
   - RFC 3 §8.6 puts the benchmarks in a manual suite of the syncer's own, while §7.4 says they run
     after a change merges; the suites paragraph is the one that registers, so the cell is `tier:
@@ -376,7 +423,7 @@ a schedule, which is RFC 4's (§1.2).
   - The script's guard counts result lines per sub-benchmark name, a result line being one that
     carries an iteration count and `ns/op`, as `dt`'s go-bench reader parses it, so a `--- FAIL`
     line under the name is not counted: each must print `n` lines,
-    for 8 names under B1, 1 under B3 and 4 under B4 in `pool`, and 8 under B2 in `sched`, or the
+    for 8 names under B1, 1 under B3 and 4 under B4 in `pool` (B4's only once B4 exists, T9.2's amendment), and 8 under B2 in `sched`, or the
     test exits 2 naming the benchmark short of it, so a skipped or dropped sub-benchmark fails
     too (R6). A total alone would pass a run that lost one name's lines to another's surplus. A
     name is matched whole, its `-GOMAXPROCS` suffix stripped, since `waiting=1` is a prefix of
@@ -423,7 +470,7 @@ a schedule, which is RFC 4's (§1.2).
     `format: exit` (a `go-json` cell grades a passing benchmark as failed, `engine-bench`'s note
     says), no `metrics`, `tier: pr`, `blocking: { pr: false }`, as `settings-scan-smoke` is. It
     fails on a benchmark that panics, fails its setup, or skips or drops a sub-benchmark, never on
-    a figure (R5), and blocks after a merge. A `pr` suite runs only once
+    a figure (R5) but on B3's `a-over-cap`, its setup check and its `wait-p99/round` (D3's amendments), and blocks after a merge. A `pr` suite runs only once
     `.github/workflows/tests.yml`'s select names it (its comment: "a new suite runs only once it
     is named there"), so T9.3 adds `or .suite == "syncer-bench-smoke"` beside
     `settings-scan-smoke`'s line.
@@ -536,7 +583,7 @@ internal/prof/
 pkg/syncer/pool/
   opener_test.go           T9.1  E3's in-memory construction moved into a helper over testing.TB, worker counts, Mode (D1)
   bench_test.go            T9.1  B1, the rig: links, the raw twin, the configuration lines
-                           T9.2  B3 and B4
+                           T9.2  B3 and B4 (B4 after T6.4)
   internal/sched/
     bench_test.go          T9.2  B2 (D2)
 internal/node/content/
@@ -604,10 +651,10 @@ docs/internals/testing.md  T9.3  regenerated by dt docs
 
 ### T9.2 B2, B3 and B4
 
-**Subtask T9.2 estimate: 2.75 man-days.**
+**Subtask T9.2 estimate: 2.75 man-days.** *(B4's share stays in this figure until #8397 is estimated; see the amendment below.)*
 
 - **Track:** the team. **Depends on:** T9.1.
-- **Covers:** R1, R2, R4, R11, R12, R13, R19.
+- **Covers:** R1, R2, R4, R11, R12, R19; R13 moved by the amendment below.
 - **Deliverables:**
   - `internal/sched/bench_test.go`: `BenchmarkB2` (D2), name keys `waiting=1|10|100|1000` and
     `flows=fresh|debt`, D2's `sched.Config`, two entries a flow queued before `b.ResetTimer()` and a spare per flow,
@@ -618,9 +665,12 @@ docs/internals/testing.md  T9.3  regenerated by dt docs
   - In `pool`'s `bench_test.go`:
     - `BenchmarkB3` (D3): the slow store under `Link` at 200 ms per call; per iteration 1,000 of
       flow B's uploads, P/8 of them outstanding at once, while flow A keeps the upload half's queue
-      full, every block of either flow deleted once its `Upload` returns (D1); metrics `wait-p99/round` over B's unretried uploads, `round-ns`, `a-over-cap` and `b-retried` (D3); the cap and
+      full, every block of either flow deleted once its `Upload` returns (D1); metrics `wait-p99/round` over B's queue waits (each B dispatch straight after a give-back), asserted at most 1, `wait-over-1`, `round-ns`, the median freeing transfer, `a-over-cap`, asserted 0, `a-over-cap-raw` and `b-retried` (D3 as amended); the cap and
       the link as configuration lines printed once by a parent benchmark; the peak heap as in B1;
-      D3's `decision:` marker.
+      D3's `decision:` marker. The held hook reports each call's queue wait at its dispatch (`Waited`), and whether each flow's queue is parked in
+      debt through `Sched.Parked`, an accessor on the internal scheduler that only tests
+      call, `sched`'s own asserting it, behind its own `decision:` marker and named in the frozen surface list (D3 as
+      amended).
     - `BenchmarkB4`: N of 1, 10, 100 and 1,000 readers on one cold chunk of a stored block, each
       a `Fetch` on its own flow, at a fetch pool pinned at 128, RFC 13 Appendix B's default when this was written, since
       `pool`'s tests cannot read E8's section, whose waiter bound of 1,024 holds the 1,000 joined
@@ -641,16 +691,23 @@ docs/internals/testing.md  T9.3  regenerated by dt docs
       reached the in-memory store, read from its load record, are reported as `gets/op`, beside
       the readers' throughput (`b.SetBytes` of N chunks, R4) and the peak heap as in B1, and `Stats`' `Retries.SlowTail` rise beside it as
       `slow-tail/op`: `gets/op` less `slow-tail/op` is the transfers made, 1 on a correct run.
+- *Amended 2026-12-17, as T9.2 landed:* `BenchmarkB4` is not built here. It reads `Stats`'
+  `Joined` and needs readers to join one fetch in flight, which epic 6's single flight (T6.4)
+  adds; until then no caller joins another and `Joined` stays 0. B4, R13 and B4's half of R19
+  move to #8397, blocked by T6.4, and T9.3's line guard expects B4's lines only once B4
+  exists.
 - **Acceptance criteria:**
   - B2 prints eight results in ns per dispatch, read against R11's 1 µs and against each other
     for flatness, with no allocation per dispatch once the flows exist; none asserted (R5).
-  - B3 prints the second flow's p99 upload wait against the round, `b-retried` beside it, and
-    `a-over-cap` with the upload pool's cap printed as a configuration line (R12). It issues no
+  - B3 prints the second flow's p99 queue wait against the round, `wait-over-1`, `b-retried` beside it, and
+    `a-over-cap` with the upload pool's cap printed as a configuration line (R12); it fails unless
+    `a-over-cap` is 0, the hook saw at least one dispatch beside an unparked B while A held
+    its cap, and `wait-p99/round` is at most 1 (D3's amendment of 2026-12-23), and prints `a-over-cap-raw` beside it (D3's amendment). It issues no
     fetch.
-  - B4 prints `gets/op`, `slow-tail/op`, MB/s and the peak heap at every N, with its link's
+  - *(Moved with B4 by the amendment above.)* B4 prints `gets/op`, `slow-tail/op`, MB/s and the peak heap at every N, with its link's
     lines.
-- **Tests:** none of their own: B2's flatness is E3's operation count in `unit` (its T3.1), and
-  B4's one `Get` is E6's single-flight count, which these benchmarks stand on (§1.2). Under the
+- **Tests:** none of their own, but for `Sched.Parked`, asserted in `sched`'s parked-sibling unit test: B2's flatness is E3's operation count in `unit` (its T3.1), and
+  B4's one `Get`, moving with B4, is E6's single-flight count, which these benchmarks stand on (§1.2). Under the
   leak check.
 
 ### T9.3 The `syncer-bench` and `syncer-bench-smoke` cells, and the suites paragraph
@@ -671,8 +728,9 @@ docs/internals/testing.md  T9.3  regenerated by dt docs
     group, its last sentence rewritten to name only the suites still unregistered when this
     lands; §7.4's sentence on when the benchmarks run (D5); and §8.1's "Benchmark" row, "real
     time; B1, B3 and B4 on the in-memory store with a simulated link, B2 on the scheduler alone,
-    B5 on a real store; by hand in the syncer's manual suite, and once per pull request in its smoke cell; never gated
-    on a figure", which D2 and D5
+    B5 on a real store; by hand in the syncer's manual suite, and once per pull request in its smoke cell; never gating a change, though the smoke cell blocks after a merge;
+    B3 fails its own run unless `a-over-cap`, a count that reads no clock, is 0 and its p99 queue wait, an order,
+    not a speed, is within one round", which D2 and D5
     would otherwise contradict. The same pull request also amends: §7.4's intro, "B1, B3 and B4
     use the in-memory store with a simulated link, B2 the scheduler alone and B5 a real store",
     where it now binds every benchmark to the simulated link; after D5's accepted §7.4 sentence,
@@ -684,7 +742,7 @@ docs/internals/testing.md  T9.3  regenerated by dt docs
   Consumed by T9.4, which adds the `real-link` option and the script's `content` test, and
   T9.5's run.
 - **Acceptance criteria:**
-  - `dt run syncer-bench` runs B1, B3 and B4 at `-benchtime=1x` and B2 at the default
+  - `dt run syncer-bench` runs B1, B3 and B4 (B4 once it exists, T9.2's amendment) at `-benchtime=1x` and B2 at the default
     `-benchtime`, and writes `{out}/pool.txt` and `{out}/sched.txt`, whose figures `dt`'s go-bench
     reader records for each test.
   - Run with `SYNCER_BENCH_SKIP` naming one B1 sub-benchmark, the `pool` test exits 2 naming B1
@@ -787,7 +845,7 @@ flowchart TD
   S3(["S3 syncer complete over the in-memory store"]):::sync --> T9_1["T9.1 Rig, peak heap sampler, B1"]:::blocker
   T9_1 --> T9_2["T9.2 B2, B3 and B4"]
   T9_2 --> T9_3["T9.3 syncer-bench cells, suites paragraph"]
-  T9_3 --> C1(["after T9.3: B1 to B4 run by hand, and smoked on every pull request"]):::sync
+  T9_3 --> C1(["after T9.3: B1 to B3 run by hand, and smoked on every pull request; B4 after T6.4"]):::sync
   X7(["RFC 8 offload plan S7 node composition built"]):::sync --> T9_4
   L3(["RFC 4 plan epic 3: LocalStack over HTTPS"]):::sync --> T9_4
   E8(["E8 the settings section"]):::sync --> T9_4
@@ -798,14 +856,14 @@ flowchart TD
 ```
 
 T9.1 is the blocker: B2 to B4 build on its rig, and B5 on its sampler. B5 waits on S7, which comes
-late, so T9.1 to T9.3 can land well before it. Checkpoint after T9.3: B1 to B4 run by hand through
-`dt`, and once on every pull request.
+late, so T9.1 to T9.3 can land well before it. Checkpoint after T9.3: B1 to B3 run by hand through
+`dt`, and once on every pull request; B4 joins them after T6.4 (T9.2's amendment).
 
 ## 8. Suggested pull requests
 
 | PR | Subtasks | Man-days | After | Why together |
 | --- | --- | --- | --- | --- |
-| 1 | T9.1, T9.2, T9.3 | 6.75 | — | B1 to B4 and the cells that run them, everything over the in-memory store |
+| 1 | T9.1, T9.2, T9.3 | 6.75 | — | B1 to B3 and the cells that run them, everything over the in-memory store; B4 follows T6.4, and the 6.75 keeps its share until #8397 is estimated |
 | 2 | T9.4 | 3.75 | PR 1, E8, RFC 8 offload plan S7, RFC 4 plan epic 3 | B5 on the composed node's store, which waits on S7 |
 | 3 | T9.5 | 1.5 | PR 2 | the reference-box run and the RFC 3 amendments it supports, on `develop` |
 
