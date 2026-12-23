@@ -7,6 +7,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 )
 
 // The domain SIDs and RIDs below are RFC 18 §4.7's: k = 11 is the first slice
@@ -24,12 +25,16 @@ const (
 // principal's delete leaves it; and the record reads back from a store
 // opened again over the same data. Catches a codec dropping the record, a
 // past table overwritten rather than raised, and a SID change keeping a
-// past table of another domain.
+// past table of another domain. A batch judged against a record whose domain
+// SID or past-table keys the stored one no longer holds is refused a
+// conflict, writing nothing; one judged against the same keys, whatever
+// RIDs they hold, commits. Catches a mint committing a formula ID judged
+// under a plan the record no longer gives.
 func testIDMapRecord(t *testing.T, kvo Opener) {
 	s, c := newStore(t, kvo)
 	setSID := func(sid string) {
 		t.Helper()
-		must(t, s.ControlPlane().Write(ctx, entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error { return tx.SetIDMapDomainSID(sid) }))
+		must(t, s.Minter().SetIDMapDomainSID(ctx, sid))
 	}
 	idmap := func(s *metadata.Store) entity.IDMap {
 		t.Helper()
@@ -66,6 +71,33 @@ func testIDMapRecord(t *testing.T, kvo Opener) {
 	again, err := metadata.Open(ctx, c)
 	must(t, err)
 	check("a store opened again", idmap(again), idmapDomain, map[uint32]uint32{pastK: pastRID + 1})
+
+	held := map[uint32]uint32{pastK: pastRID + 1}
+	for i, c := range []struct {
+		name   string
+		judged entity.IDMap
+		ok     bool
+	}{
+		{"another domain SID", entity.IDMap{DomainSID: idmapOtherDomain, PastTable: held}, false},
+		{"no past-table key", entity.IDMap{DomainSID: idmapDomain}, false},
+		{"another past-table key", entity.IDMap{DomainSID: idmapDomain, PastTable: map[uint32]uint32{pastK + 1: pastRID}}, false},
+		{"the same keys at a lower RID", entity.IDMap{DomainSID: idmapDomain, PastTable: map[uint32]uint32{pastK: pastRID}}, true},
+	} {
+		name := "j" + strconv.Itoa(i)
+		b := entity.MintBatch{Users: []entity.MintUser{mintUser(name)}, PastTable: map[uint32]uint32{pastK: pastRID + 2}, Judged: &c.judged}
+		err := s.Minter().Create(ctx, b)
+		_, found := s.Principals().ByName(ctx, entity.PrincipalUser, name)
+		switch {
+		case c.ok && err != nil:
+			t.Errorf("a batch judged against %s: %v, want committed", c.name, err)
+		case !c.ok && !merrs.IsConflictError(err):
+			t.Errorf("a batch judged against %s: %v, want a conflict", c.name, err)
+		case !c.ok && found == nil:
+			t.Errorf("a batch judged against %s and refused wrote its user", c.name)
+		case !c.ok && !maps.Equal(idmap(s).PastTable, held):
+			t.Errorf("a batch judged against %s and refused: PastTable = %v, want %v", c.name, idmap(s).PastTable, held)
+		}
+	}
 
 	setSID(idmapOtherDomain)
 	check("another SID", idmap(s), idmapOtherDomain, nil)

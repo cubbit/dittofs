@@ -253,3 +253,7 @@ var FreshUntil = freshUntil
 // OnDomainSIDRead has every domain SID read an Apply starts call f as it
 // ends, whether it read, failed or changed nothing.
 func (s *Server) OnDomainSIDRead(f func()) { s.sidRead = f }
+
+// OnDomainSIDAnswer has every domain SID read an Apply starts call f once
+// the directory answered it, before the SID is stored.
+func (s *Server) OnDomainSIDAnswer(f func()) { s.sidAnswer = f }

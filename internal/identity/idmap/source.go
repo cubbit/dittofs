@@ -4,8 +4,8 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/cubbit/dittofs/pkg/auth/sid"
 	"github.com/cubbit/dittofs/pkg/identity"
-	"github.com/cubbit/dittofs/pkg/metadata/entity"
 )
 
 // SourceParams is the formula's parameters s states, with each k of past,
@@ -20,9 +20,25 @@ func SourceParams(s identity.IDSource, past map[uint32]uint32) Params {
 	return p
 }
 
-// SourcePlan is the sssd plan of the directory's domain as m, the
-// installation's IDMap record, holds it: its domain SID last read, none
-// before the first read, and its past-table keys.
-func SourcePlan(s identity.IDSource, m entity.IDMap) Plan {
-	return NewPlan(SourceParams(s, m.PastTable), m.DomainSID)
+// SourcePlan is the sssd plan of the directory's domain domainSID, as the
+// installation's IDMap record holds it with its past table past: no domain
+// before the first read.
+func SourcePlan(s identity.IDSource, domainSID string, past map[uint32]uint32) Plan {
+	return NewPlan(SourceParams(s, past), domainSID)
+}
+
+// IDOfSID is the formula ID pl gives the binary SID b, with b's RID and the
+// miss as ID answers it; MissOtherDomain too for a b that does not decode
+// whole or is not a domain account's SID.
+func (pl Plan) IDOfSID(b []byte) (n, rid uint32, miss Miss) {
+	v, used, err := sid.DecodeSID(b)
+	if err != nil || used != len(b) {
+		return 0, 0, MissOtherDomain
+	}
+	domain, rid, ok := DomainRID(sid.FormatSID(v))
+	if !ok {
+		return 0, 0, MissOtherDomain
+	}
+	n, miss = pl.ID(domain, rid)
+	return n, rid, miss
 }

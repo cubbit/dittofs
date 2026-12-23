@@ -94,6 +94,11 @@ func (s *Server) mint(ctx context.Context, plan func(context.Context) (entity.Mi
 		case err == nil:
 			s.countMints(ctx, b, marked)
 			return nil
+		case b.Judged != nil && merrs.IsConflictError(err):
+			// The IDMap record changed after the run judged the batch's numbers:
+			// the next run judges them against the record it reads. Not a clash,
+			// so it leaves the progress rule's state as it was.
+			continue
 		case !merrs.IsAlreadyExistsError(err):
 			return createErr(err)
 		}

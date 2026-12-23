@@ -3,7 +3,11 @@ package identity_test
 import (
 	"bytes"
 	"context"
+	"log/slog"
+	"slices"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -205,6 +209,49 @@ func (e *dirPrincipals) stored(t *testing.T, p entity.Principal, scheme entity.P
 	return 0
 }
 
+// remapLogs keeps the reason of each remapped mint's warn line logged to
+// it, the reason identity_mints_remapped_total's single kind label cannot
+// carry.
+type remapLogs struct {
+	mu      sync.Mutex
+	reasons []string
+}
+
+func (l *remapLogs) Enabled(context.Context, slog.Level) bool { return true }
+func (l *remapLogs) WithAttrs([]slog.Attr) slog.Handler       { return l }
+func (l *remapLogs) WithGroup(string) slog.Handler            { return l }
+func (l *remapLogs) Handle(_ context.Context, r slog.Record) error {
+	if !strings.Contains(r.Message, "minted with an allocated ID") {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	r.Attrs(func(a slog.Attr) bool {
+		if a.Key == "reason" {
+			l.reasons = append(l.reasons, a.Value.String())
+		}
+		return true
+	})
+	return nil
+}
+
+// take is the reasons logged since the last take.
+func (l *remapLogs) take() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	r := l.reasons
+	l.reasons = nil
+	return r
+}
+
+// reasons asserts the remapped mints since the last call logged want, in order.
+func (e *dirPrincipals) reasons(t *testing.T, what string, want ...string) {
+	t.Helper()
+	if got := e.logs.take(); !slices.Equal(got, want) {
+		t.Errorf("%s: remapped mints logged reasons %q, want %q", what, got, want)
+	}
+}
+
 // remapped is identity_mints_remapped_total{kind}.
 func (e *dirPrincipals) remapped(t *testing.T, kind string) float64 {
 	t.Helper()
@@ -282,6 +329,7 @@ func runMint(t *testing.T, v sssdVector) {
 	if v.rid != domainUsersRID { // Domain Users is there already
 		e.entry(t, "e"+strconv.FormatUint(uint64(v.rid), 10), v.rid, v.group, nil)
 	}
+	e.logs.take()
 	p := e.mintRID(t, v.rid)
 	scheme, kind := entity.SchemeUID, "user"
 	if v.group {
@@ -299,6 +347,19 @@ func runMint(t *testing.T, v sssdVector) {
 		t.Errorf("%s: RID %d minted with %v %d, want one allocated from [%d, %d]", v.name, v.rid, scheme, got, rng.Lo, rng.Hi)
 	case v.want == 0 && e.remapped(t, kind) != 1:
 		t.Errorf("%s: identity_mints_remapped_total{kind=%s} = %v after an allocated mint, want 1", v.name, kind, e.remapped(t, kind))
+	}
+	if v.want == 0 {
+		// A key past the helper slices is a past-table key; any other the
+		// rows allocate is in collision.
+		// The entry is the batch's first; a user's Domain Users, on the
+		// same collided key, may follow it.
+		src, why := sssdSource(v.set), "collision"
+		if uint64(v.rid)/src.RangeSize > src.Helpers {
+			why = "past_table"
+		}
+		if got := e.logs.take(); len(got) == 0 || got[0] != why {
+			t.Errorf("%s: remapped mints logged reasons %q, want %q first", v.name, got, why)
+		}
 	}
 }
 
@@ -359,9 +420,11 @@ func TestSSSDSecondarySlices(t *testing.T) {
 	}
 	e.entry(t, "past", 2200000, false, nil)
 	before := e.remapped(t, "user")
+	e.logs.take()
 	if got := e.stored(t, e.mintRID(t, 2200000), entity.SchemeUID); !allocated(got) {
 		t.Errorf("%s RID 2200000 minted with uid %d, want one from the id_range", dom789, got)
 	}
+	e.reasons(t, "RID 2200000", "past_table")
 	if got := e.remapped(t, "user") - before; got != 1 {
 		t.Errorf("identity_mints_remapped_total{kind=user} rose by %v at RID 2200000, want 1", got)
 	}
@@ -412,9 +475,11 @@ func TestExclusiveIDSources(t *testing.T) {
 		t.Errorf("sssd: Domain Users minted with gid %d, want 1842600513", got)
 	}
 	before := e.remapped(t, "user")
+	e.logs.take()
 	if got := e.stored(t, e.mintRID(t, 1109), entity.SchemeUID); !allocated(got) {
 		t.Errorf("sssd: RID 1109, whose formula ID a local user holds, minted with uid %d, want one from the id_range", got)
 	}
+	e.reasons(t, "RID 1109", "held")
 	if got := e.remapped(t, "user") - before; got != 1 {
 		t.Errorf("identity_mints_remapped_total{kind=user} rose by %v at a held formula ID, want 1", got)
 	}

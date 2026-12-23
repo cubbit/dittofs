@@ -169,15 +169,6 @@ type State struct {
 // formula.
 func (st *State) sssd() bool { return st != nil && st.Settings.IDSource.Source == identity.SourceSSSD }
 
-// DomainSID is the directory's domain SID st maps under sssd, as the
-// installation's IDMap record held it; empty under attributes or before the
-// first read.
-func (st State) DomainSID() string { return st.idMap.DomainSID }
-
-// idPlan is the sssd plan st was applied with: the zero plan, mapping no
-// domain, under attributes or before the directory's domain SID is first read.
-func (st *State) idPlan() idmap.Plan { return st.plan }
-
 // serial is st's Serial, 0 for no State.
 func (st *State) serial() uint64 {
 	if st == nil {
@@ -255,8 +246,9 @@ type Server struct {
 	beforeRename      func()                 // a test's pause between a refresh's plan and its Rename; nil in production
 	beforeCreate      func(entity.MintBatch) // a test's pause between a mint's plan and its Create; nil in production
 
-	sidReads sync.WaitGroup // the domain SID reads Apply started, which Stop waits for
-	sidRead  func()         // a test's view of each domain SID read's end; nil in production
+	sidReads  sync.WaitGroup // the domain SID reads Apply started, which Stop waits for
+	sidRead   func()         // a test's view of each domain SID read's end; nil in production
+	sidAnswer func()         // a test's pause between a domain SID read's answer and its store; nil in production
 }
 
 // Conditions appends identity's conditions: the node's
@@ -370,13 +362,13 @@ func (s *Server) Apply(st State) error {
 	st.domain = nfs4Domain(st.Settings.NFS4Domain, st.Keytab)
 	st.machine = buildMachineRing(&st, s.state.Load(), s.logger)
 	st.dropped = st.keys.dropMachineNames(&st.machine)
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	st.idMap, st.plan = entity.IDMap{}, idmap.Plan{}
 	if st.sssd() {
 		st.idMap = s.storedIDMap()
-		st.plan = idmap.SourcePlan(st.Settings.IDSource, st.idMap)
+		st.plan = idmap.SourcePlan(st.Settings.IDSource, st.idMap.DomainSID, st.idMap.PastTable)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	cur := s.state.Load()
 	defer func() { s.startDomainSIDRead(s.state.Load()) }()
 	for k := range st.dropped {

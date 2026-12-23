@@ -11,7 +11,6 @@ import (
 
 	"github.com/cubbit/dittofs/internal/identity/idmap"
 	"github.com/cubbit/dittofs/internal/node/api/auth"
-	"github.com/cubbit/dittofs/pkg/auth/sid"
 	"github.com/cubbit/dittofs/pkg/identity"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
@@ -121,7 +120,12 @@ func refuseDirNumber(tx entity.ControlPlaneTx, was, ids entity.ProtocolIDs) erro
 		if err != nil {
 			return err
 		}
-		if formula, ok := formulaID(idmap.SourcePlan(src, in.IDMap), ids); ok && formula == *n {
+		// decision: with no domain SID stored no formula ID can be computed,
+		// so a number outside identity.id_range is refused even when it will
+		// be the principal's formula ID once the SID is read: the guard fails
+		// closed. Withdraw it if an operator must set formula IDs before the
+		// node has read the directory's domain SID.
+		if formula, ok := formulaID(idmap.SourcePlan(src, in.IDMap.DomainSID, in.IDMap.PastTable), ids); ok && formula == *n {
 			continue
 		}
 		return &fieldError{field: f.field, detail: fmt.Sprintf("%d is neither the directory principal's formula ID under %s "+
@@ -137,15 +141,7 @@ func formulaID(plan idmap.Plan, ids entity.ProtocolIDs) (uint32, bool) {
 	if !ok {
 		return 0, false
 	}
-	d, _, err := sid.DecodeSID([]byte(v))
-	if err != nil {
-		return 0, false
-	}
-	domain, rid, ok := idmap.DomainRID(sid.FormatSID(d))
-	if !ok {
-		return 0, false
-	}
-	n, miss := plan.ID(domain, rid)
+	n, _, miss := plan.IDOfSID([]byte(v))
 	return n, miss == idmap.MissNone
 }
 
