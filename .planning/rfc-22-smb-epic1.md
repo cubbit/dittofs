@@ -30,7 +30,7 @@ E1 fixes what several epics of SMB share before any of them is built: the reques
 - Every command row, its structs and its handler: each in its epic.
 - The `ioctl/` package and the dispatch of `IOCTL` by control code: E3, whose `FSCTL_VALIDATE_NEGOTIATE_INFO` is the first control code (§4, D3).
 - Callback bodies, and with them the rule that a callback returns within its context's deadline: `RecallGrant` and `Revoked` in E9, `LockWaitOver` and `Notify` in E11.
-- That every `FileId` in the table can be resolved back to its open or is refused, and that a volatile half is not reissued while a held request names it (RFC 20 §2.2): E7, which writes the table's bodies.
+- That every `FileId` in the table can be resolved back to its open or is refused, and that a volatile half is never reissued in its session (RFC 22 §6.1): E7, which writes the table's bodies.
 - That a request acts only on an open of its own tree: E7 sets the open's tree, E10 on a reconnect, and E7 answers `STATUS_FILE_CLOSED` to a `FileId` used on another tree, with a test. The source of a copy or clone between shares is E13's (RFC 22 §10).
 - That a tree's ID is not reissued while an open in the table names it: E6.
 - The SMB handler harness and golden requests: E2.

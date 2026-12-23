@@ -1161,8 +1161,8 @@ up its cache, and how a reconnect finds its open.
   disposition, desired access, share access as the deny mode, a wanted lease and
   a durability, in one atomic step.
 - Each create option and create context (a tagged extra in the request: a lease
-  request, a durability request, a snapshot time) maps to one service concept or
-  is refused, as [Appendix D](#Appendix%20D%20%E2%80%94%20create%20options%20and%20contexts)
+  request, a durability request, a snapshot time) maps to one service concept, is
+  accepted as a hint, is ignored or is refused, as [Appendix D](#Appendix%20D%20%E2%80%94%20create%20options%20and%20contexts)
   lists. Three are worth knowing: opening by numeric id is refused, because
   nothing indexes files by id ([RFC 7 §6.5](rfc-7-namespace-metadata.md#6.5%20A%20protocol%27s%20numeric%20file%20id%20is%20a%20stored%20number%2C%20never%20reused)); a create carrying an app instance id closes an
   earlier open with the same id, from another client and only for a caller
@@ -1172,8 +1172,11 @@ up its cache, and how a reconnect finds its open.
   `OpenID`, which every open by a call stating `SMBCaps` gets, as it holds `WantOpenID`, unique across the installation
   ([RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open)), and name the open's shard, so any node finds the open from it and routes a
   reconnect to its primary without the path (§6.4).
-- Its volatile half names the entry in the gateway node's table and is
-  invalid on any other node.
+- Its volatile half names the entry in the gateway node's table, is never all
+  ones, is never reissued in its session and is invalid on any other node.
+  Outside a reconnect, which §6.4 answers, a request whose persistent half is
+  not the one that entry's open was given is `STATUS_FILE_CLOSED`, as is one
+  whose volatile half names no entry.
 - **Generic rights are mapped before the open.** `GENERIC_READ`,
   `GENERIC_WRITE`, `GENERIC_EXECUTE` and `GENERIC_ALL` in `DesiredAccess`
   (MS-SMB2 2.2.13.1) **MUST** be mapped through the file generic mapping to
@@ -1870,7 +1873,8 @@ holds an open, so that its own writes do not move it.
 - Setting it below the end of file truncates (MS-FSA). Setting it above the
   end of file, by `FileAllocationInformation` or the `AlSi` create context, is
   accepted as a hint: it succeeds, reserves nothing, and leaves the end of file
-  and the reported allocation where they were.
+  and the reported allocation where they were. An `AlSi` never truncates and is
+  no `OpenRequest` field.
 
 > decision: allocation size above the end of file is a hint, not a
 > reservation, because nothing below the adapter reserves space: the service
@@ -2285,6 +2289,10 @@ A Windows file can carry named alternate data streams beside its main content.
   (RFC 7's `Stream` file); `name::$DATA` and `name` open the file.
 - Any other type after the second colon is `STATUS_OBJECT_NAME_INVALID`; the
   type `$DATA` is matched without case.
+- A path is split at `\` into components, and a component at the wire's `:`,
+  before any private-use character is mapped back (§12.3), so U+F022 never
+  separates a stream. A component ending in `:`, and a stream or type on any
+  component but the last, are `STATUS_OBJECT_NAME_INVALID`.
 - Stream names compare without case on every share, folded unit for unit by
   the share's upcase table, or on a case-sensitive share by the first table
   [RFC 7 §3.3](rfc-7-namespace-metadata.md#3.3%20Case) names.
@@ -3564,16 +3572,26 @@ Every share, whatever its policy:
 | `FILE_OPEN_FOR_BACKUP_INTENT` | the open, and every request through it, is privileged when the session's principal is ([§11](#11.%20Security%20descriptors)); otherwise ignored |
 | `GENERIC_*` in `DesiredAccess` | mapped to `FILE_GENERIC_*` / `FILE_ALL_ACCESS` before `Open` ([§6.1](#6.1%20Opening%20a%20file)) |
 | `FILE_OPEN_BY_FILE_ID` | `STATUS_NOT_SUPPORTED`: no index from a numeric id to a file ([RFC 7 §6.5](rfc-7-namespace-metadata.md#6.5%20A%20protocol%27s%20numeric%20file%20id%20is%20a%20stored%20number%2C%20never%20reused)) |
+| `FILE_NO_EA_KNOWLEDGE` | `STATUS_ACCESS_DENIED` beside `ExtA` (MS-SMB2 2.2.13); otherwise nothing, as no extended attribute keeps a `FILE_NEED_EA` flag |
 | `MxAc` (maximal access) | `OpenResult.MaximalAccess` ([§11](#11.%20Security%20descriptors)) |
 | `QFid` (on-disk id) | `FileId` as `FileIdInformation` reports it ([Appendix E.1](#E.1%20Supported)) |
 | `RqLs` v1 and v2 (lease request) | a lease request ([§6.2](#6.2%20Oplocks%20are%20leases)) |
 | `DHnQ`, `DH2Q`, `DHnC`, `DH2C` (durable request, reconnect) | durability and reconnect ([§6.4](#6.4%20Durable%20and%20persistent%20handles)) |
-| `AlSi` (allocation size) | allocation size ([§9.3](#9.3%20Timestamps%2C%20allocation%20and%20sparse%20files)) |
+| `AlSi` (allocation size) | nothing: a hint the open accepts ([§9.3](#9.3%20Timestamps%2C%20allocation%20and%20sparse%20files)) |
 | `SecD` (security descriptor) | the new file's ACL, owner and group, in place of the inherited ACL ([§11](#11.%20Security%20descriptors)) |
-| `ExtA` (extended attributes) | initial extended attributes ([§9.5](#9.5%20Extended%20attributes)) |
+| `ExtA` (extended attributes) | `CreateArgs.Xattrs`, the extended attributes of a file the open creates ([§9.5](#9.5%20Extended%20attributes)) |
 | `TWrp` (timewarp) | the snapshot at that time ([§15](#15.%20Previous%20Versions)) |
 | `AppInstanceId`, `AppInstanceVersion` | RFC 14's `Durable.Instance`; a second open with the same id, from another client that may read the file, closes the first (§6.4) |
 | `SVHDX_OPEN_DEVICE_CONTEXT` (shared virtual disk) | `STATUS_NOT_SUPPORTED` |
+
+A context the table does not list is ignored
+([§16](#16.%20Translation)). `DHnQ` beside `DHnC` is ignored. `DH2Q` beside
+`DHnQ`, `DHnC` or `DH2C`, and `DH2C` beside `DHnQ` or `DHnC`, are
+`STATUS_INVALID_PARAMETER`, as is a listed context carried twice.
+
+> decision: MS-SMB2 names no answer for a repeated context. Refusing it keeps the
+> server from choosing which of two requests a client meant. A client seen to
+> repeat one would overturn it.
 
 ## Appendix E — information classes
 
@@ -3652,7 +3670,7 @@ What each method then calls below is
 | `LOGOFF` | `Disconnect` with `Logoff`, which closes every open of the session, durable and persistent ones included, running delete on close and orphan releases through `Sink.Closed` as a `CLOSE` runs them, and `Last` with the node entry's latest `Gen` when it was the node's last session of the client, repeated at the newer `Gen` it returns while the node still holds none; `ErrStaleClient` counts as success | MS-SMB2 3.3.5.6 closes every open of the session; a lost connection's `Disconnect`, without `Logoff`, keeps its persistent opens and the durable ones a grant with handle caching covers ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)) |
 | `TREE_CONNECT` | `Root` with the name, then `StatFS` for the share's ID; `\IPC$`: none | `IPC$` is the adapter's RPC endpoint, not a share, and reaches no file |
 | `TREE_DISCONNECT` | closes every open of the tree; `\IPC$`: no service call | MS-SMB2 3.3.5.8; gap: no [RFC 17](rfc-17-vfs.md) call closes one tree's opens, and one `Close` for each is more than [RFC 20 §4.3](rfc-20-adapters.md#4.3%20A%20handler%20makes%20at%20most%20one%20mutating%20call) allows a handler |
-| `CREATE` | `Open` | durable and reconnect contexts (`DHnQ`, `DH2Q`, `DHnC`, `DH2C`), `RqLs`, `QFid`, `SecD`, `ExtA`, `AlSi`, `TWrp` and `AppInstanceId` are `OpenRequest` fields ([Appendix D](#Appendix%20D%20%E2%80%94%20create%20options%20and%20contexts)), and `MxAc`'s answer is `OpenResult.MaximalAccess` ([§11](#11.%20Security%20descriptors)); `FILE_OPEN_BY_FILE_ID` and shared virtual disks not supported |
+| `CREATE` | `Open` | durable and reconnect contexts (`DHnQ`, `DH2Q`, `DHnC`, `DH2C`), `RqLs`, `QFid`, `SecD`, `ExtA`, `TWrp` and `AppInstanceId` are `OpenRequest` fields ([Appendix D](#Appendix%20D%20%E2%80%94%20create%20options%20and%20contexts)), and `MxAc`'s answer is `OpenResult.MaximalAccess` ([§11](#11.%20Security%20descriptors)); `FILE_OPEN_BY_FILE_ID` and shared virtual disks not supported |
 | `CLOSE` | `Close` | |
 | `FLUSH` | `Commit` | |
 | `READ`, `WRITE` | `Read`, `Write` | |
