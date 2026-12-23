@@ -795,8 +795,7 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   holds only `Settings`: `Cut`, `ChunkID`, `BlockName` and `NewFold` join it with the ports that
   call them. `NewOffload` takes its store configurations as an argument rather than through
   `Params`, and a configuration answers a put's codec by namespace and store (`StoreConfig.Store`),
-  since a codec serves one namespace. A failed capture of a share being removed ends each file
-  `Done`, not `Retry`, as the removal leaves nothing to offload.
+  since a codec serves one namespace.
 
 ### T15.6 Carve
 
