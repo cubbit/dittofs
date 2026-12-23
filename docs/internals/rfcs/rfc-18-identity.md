@@ -594,7 +594,7 @@ only the store's value types (`entity`), the SID codec, `vfserr`, and
 `golang.org/x/crypto`'s `argon2` and `md4`, which `NewHashes` derives with. It
 holds the value
 types (`Identity`, `ProofKind`, `Protection`, `Claims`, `Evidence`, `Keys`,
-`SignInStep`, `SignInResult`, `Caller`, `Spelling`, `Scheme`, `SID`,
+`SignInStep`, `SignInResult`, `KeylessSetup`, `Caller`, `Spelling`, `Scheme`, `SID`,
 `NTLMAuthenticate`, `KeytabName`), the interfaces of §3.1, §4.1, §6.1 and §8.1,
 `NewHashes`, and the keytab import's checks the management API runs before it
 seals a keytab (§3.3): `CheckKeytab`, and `KeytabNames`, the name and realm of
@@ -627,6 +627,14 @@ package identity // pkg/identity
 // vfs.Principals.SignIn, so the filesystem passes it through.
 type Authenticator interface {
 	SignIn(ctx context.Context, step SignInStep) (SignInResult, error)
+	Keyless(ctx context.Context, k KeylessSetup) // records a setup that reached no SignIn (§3.6); decides nothing
+}
+
+// KeylessSetup is an SMB session setup the adapter answered without SignIn.
+type KeylessSetup struct {
+	Outcome KeylessOutcome // Anonymous, Guest, or Invalid: an empty user name with a response
+	Name    string         // the user name as presented; empty but for a guest
+	Client  netip.Addr
 }
 
 // SignInStep is one verification round: an AP-REQ for Service, or a decoded
@@ -726,7 +734,8 @@ fresh sign-in.
   [RFC 25](rfc-25-observability.md#4.1%20Four%20streams)'s `logon` stream:
   success or failure with its outcome, the mechanism, the name as presented,
   the principal on success, and the client address. It **MUST NOT** carry the
-  credential: no response, ticket, hash or session key.
+  credential: no response, ticket, hash or session key. A session setup that
+  reaches no `SignIn` is recorded as §3.6 says.
 
 > ponytail: throttling is in memory, per node. A restart forgets it, each node
 > counts alone, and a guesser who spreads one name across many addresses, or
@@ -1391,6 +1400,38 @@ no user, or a guest one, naming the guest account.
 - A session setup whose credential fails **MUST** fail. It **MUST NOT** become
   an anonymous or guest session — not for an unknown user, not for a wrong
   password, not for a directory error.
+- **A setup that reaches no `SignIn` is recorded all the same.** The adapter
+  decides which case it has, and **MUST** report each through `Keyless` (§3.1);
+  identity emits the logon event, so every event comes from one place:
+
+  | Setup | Answer | Outcome |
+  | --- | --- | --- |
+  | anonymous | a session | `anonymous` |
+  | guest | a session | `guest`, with the name as presented |
+  | an empty user name sent with a response | `STATUS_LOGON_FAILURE` | `invalid` |
+
+  A re-authentication (§3.8) as one of them is recorded the same way. Each is
+  counted in `identity_authentications_total` (§9.2), mechanism `ntlm`.
+- **None counts toward the throttle** (§3.1): no credential was checked, and
+  none names an account to guess at.
+- **Their events are folded.** Per outcome and client address (an IPv4 address,
+  an IPv6 /64), the first after 60 s with none is emitted at once, and every
+  later one is counted into one summary event at the end of each 60 s window,
+  counted from that first, that saw any, as
+  [RFC 25 §4.4](rfc-25-observability.md#4.4%20Bounds%2C%20drops%20and%20gap%20records)
+  folds quota refusals. At most 1,024 windows are open on a node; a setup that
+  needs one more is folded per outcome alone, its events naming no client. The
+  metric counts every setup, folded or not.
+
+> decision: these events are folded and a sign-in's are not. A null session
+> costs its client nothing and is never refused, so a loop of them would fill
+> the `logon` ring (RFC 25 §4.3's 4,096 entries) and push real sign-ins out.
+> Folded, one address costs two events a minute for each outcome, and 1,024
+> windows at two events each, with those that name no client, stay under
+> the ring's size even if one minute's events arrive at once. The price is the
+> time of each repeat, and a guest's name but the first's. Overturned if an
+> audit must hold every guest session: then emit those one by one, and bound
+> them another way.
 
 > decision: no "map to guest", and guest is proof `None`. A server that answers
 > a wrong password with a guest session turns every typo into a session the
@@ -3088,7 +3129,7 @@ alice's still signs in as alice.
 
 | Answers | Metric | Type |
 | --- | --- | --- |
-| Sign-ins by mechanism and outcome | `identity_authentications_total{protocol, mechanism, outcome}`: `mechanism` = `kerberos`, `ntlm`; `outcome` = `ok`, `logon_failure`, `disabled`, `invalid`, `unavailable`, `throttled`, `replay`, `unknown_domain`, `no_pac` | counter |
+| Sign-ins by mechanism and outcome | `identity_authentications_total{protocol, mechanism, outcome}`: `mechanism` = `kerberos`, `ntlm`; `outcome` = `ok`, `logon_failure`, `disabled`, `invalid`, `unavailable`, `throttled`, `replay`, `unknown_domain`, `no_pac`, `anonymous`, `guest` | counter |
 | Sign-in latency | `identity_authentication_seconds{mechanism}` | histogram (`request`) |
 | Records identity minted | `identity_mints_total{kind}`: `machine`, `user`, `group` | counter |
 | Mints whose name another principal held or §4.6 refuses (§4.1) | `identity_mints_unnamed_total{kind}`: `user`, `group` | counter |
@@ -3183,6 +3224,7 @@ RFC 16's conformance suite's, not repeated here.
 | directory deadline | 1 | Resolve bob over NTLM; remove bob from a directory group. Keep the session open past the TTL: his next call drops the group, with no generation change. On the injected clock, with every directory query answering after 4 seconds, a cold sign-in of a user in 300 groups fails `ErrUnavailable` at 20 seconds. | a cached caller outliving the directory answer |
 | SID-less directory | 1 | An RFC 2307 entry with no SID: the minted principal holds a local SID from the RID counter, unchanged when the directory later adds one. | a directory principal with no SID |
 | logon throttle | 1 | 10 wrong passwords for alice from one address, then the right one: refused, outcome `throttled`, and the domain controller's bad-password count is 10, not 11, a count the domain controller's suite holds to the real one, its reset on a success included. Then 10 wrong passwords spread over `alice`, `ALICE`, `CORP\alice` and `alice@CORP.EXAMPLE` from one address: the eleventh refused, outcome `throttled`. | a throttle that still checks the credential; a throttle a spelling variant resets |
+| keyless setups recorded | 1 | On the test clock, from one address: one anonymous setup, one guest setup and one empty user name with a response: three events at once, outcomes `anonymous`, `guest` and `invalid`, the guest's with its name. Then 10,000 anonymous setups within the window: one more event at its end, counting 10,000, and the metric up by 10,000. After them alice's right password from the same address: accepted. One anonymous setup from each of 5,000 addresses in one window: at most 1,026 events, their counts summing to 5,000. | an unrecorded anonymous session; a loop that pushes real sign-ins out of the ring; a keyless setup that throttles an account |
 | expiry | 2 | Over `sec=krb5`, keep a context open past its ticket's `Expires`: the next request is refused with the expired-credential answer. | a context served past its ticket |
 | clock skew | 1 | On an injected clock, a ticket whose start time is 6 minutes ahead, one whose end time passed 6 minutes ago, and an authenticator stamped 6 minutes off: each `ErrLogonFailure`; each at 4 minutes: accepted. | a ticket used outside its lifetime |
 | service name | 1 | A ticket for `cifs/<host>` whose service name is rewritten to a name no node answers on, still under the same key, and one for a name no key is held for: both `ErrLogonFailure`. With derived keys, every name on the computer account shares one key and the service name is outside the ticket's encrypted part, so only this check refuses a ticket retargeted to another name. | a ticket accepted for a name the installation does not serve |
