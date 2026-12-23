@@ -1146,6 +1146,17 @@ func TestStartFailsOnARebuiltCloneDestinationWhoseRecordDoesNotDecode(t *testing
 	}
 }
 
+// heldCondition is the file_held condition share one's Stats raises naming
+// file f, and whether there is one.
+func (r *rig) heldCondition(f entity.FileID) (engine.Condition, bool) {
+	for _, c := range r.e.Stats().Shares[r.one.ID].Conditions {
+		if c.Name == "file_held" && strings.Contains(c.Detail, f.String()) {
+			return c, true
+		}
+	}
+	return engine.Condition{}, false
+}
+
 // retryFailedMessage is what the retry of a held file logs when its step 3
 // fails.
 const retryFailedMessage = "step 3 of a file the start skipped failed, retried later"
@@ -1193,6 +1204,12 @@ func TestStartHoldsAFileWhoseRecordDoesNotDecode(t *testing.T) {
 			if a := r.applied(t, bad); a == jver(vBad) {
 				t.Errorf("applied of the held file = %v, want below %v", a, jver(vBad))
 			}
+			if c, ok := r.heldCondition(bad); !ok || c.Subject.Scope != engine.ScopeShare || !merrs.FileRecordUndecodable(c.Cause) {
+				t.Errorf("file_held for the held file = %+v (found %t), want one on share %v caused by the undecodable record", c, ok, r.one.ID)
+			}
+			if c, ok := r.heldCondition(sound); ok {
+				t.Errorf("file_held for the sound file = %+v, want none", c)
+			}
 
 			eventually(t, "the retry of the held file fails while its record is corrupt", func() bool {
 				if slices.ContainsFunc(r.logs.records(), func(rec slog.Record) bool {
@@ -1218,6 +1235,9 @@ func TestStartHoldsAFileWhoseRecordDoesNotDecode(t *testing.T) {
 			})
 			if _, err := r.e.Read(t.Context(), r.one.ID, bad, 0, dst); err != nil {
 				t.Errorf("read of the repaired file: %v", err)
+			}
+			if c, ok := r.heldCondition(bad); ok {
+				t.Errorf("file_held after the repaired file applied = %+v, want cleared", c)
 			}
 		})
 	}

@@ -108,3 +108,39 @@ func TestUnreadRangeConditionsAreCapped(t *testing.T) {
 func rangeFile(seg journal.SegmentID, slot int64) journal.FileID {
 	return journal.NewFileID([16]byte{byte(seg), byte(slot) + 1})
 }
+
+// file_held is capped per share: one share holding 18 files raises 16
+// conditions, its lowest files, the last giving the 2 not listed, while
+// another share's one file raises its own.
+func TestHeldFileConditionsAreCappedPerShare(t *testing.T) {
+	const held = maxHeldConditions + 2
+	var u unappliedSet
+	u.files = map[unappliedKey]unappliedFile{}
+	for i := range held {
+		k := unappliedKey{share: entity.ShareID{1}, file: entity.FileID{byte(held - i)}}
+		u.files[k] = unappliedFile{key: k, err: journal.ErrUnreadable}
+	}
+	other := unappliedKey{share: entity.ShareID{2}, file: entity.FileID{1}}
+	u.files[other] = unappliedFile{key: other, err: journal.ErrUnreadable}
+	u.n.Store(int64(len(u.files)))
+
+	s := newStats()
+	u.conditions(&s)
+
+	got := s.Shares[entity.ShareID{1}].Conditions
+	if len(got) != maxHeldConditions {
+		t.Fatalf("%d file_held conditions for %d held files of one share, want %d", len(got), held, maxHeldConditions)
+	}
+	for i, c := range got {
+		file := "file " + (entity.FileID{byte(i + 1)}).String() + ":"
+		if c.Name != conditionFileHeld || !strings.Contains(c.Detail, file) {
+			t.Errorf("condition %d = %s %q, want file_held naming %q: the lowest files, in order", i, c.Name, c.Detail, file)
+		}
+	}
+	if last := got[len(got)-1].Detail; !strings.HasSuffix(last, "; 2 more held files not listed") {
+		t.Errorf("the last condition's detail is %q, want it to give the 2 files not listed", last)
+	}
+	if n := len(s.Shares[entity.ShareID{2}].Conditions); n != 1 {
+		t.Errorf("%d file_held conditions for the other share's one held file, want 1", n)
+	}
+}

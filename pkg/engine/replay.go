@@ -34,14 +34,14 @@ import (
 // file's own hole, overwrite or ref records does not decode is skipped and
 // held the same way: the refusal names that file alone and repeats until the
 // record is repaired, and while serving it wedges only that file, so it does
-// not fail Start. This departs from RFC 8 §2.5 steps 3 and 8, which exempt
-// only an unread file. What step 3 committed and settled before the refusal
-// stays so, and the retry resumes from the applied version; nothing of the
-// file is posted before the refusal. A removal record that does not decode
-// still fails Start where Start lists the unfinished removals, and a file
-// whose backlog holds a clone marker fails Start (replayFile), as does such a
-// file that a clone rebuilt at start reads or writes (heldByClone).
-// Overturned by RFC 8 keeping an undecodable record a start failure.
+// not fail Start (RFC 8 §2.5 step 3 and step 8). What step 3 committed and
+// settled before the refusal stays so, and the retry resumes from the applied
+// version; nothing of the file is posted before the refusal. A removal record
+// that does not decode still fails Start where Start lists the unfinished
+// removals, and a file whose backlog holds a clone marker fails Start
+// (replayFile), as does such a file that a clone rebuilt at start reads or
+// writes (heldByClone). Overturned by RFC 8 making an undecodable record fail
+// the start.
 //
 // ponytail: start time grows linearly with the files a journal holds, one
 // file after another, each costing a read of its applied version and a walk of

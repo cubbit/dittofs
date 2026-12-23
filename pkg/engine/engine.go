@@ -514,6 +514,8 @@ func (e *Engine) Stats() Stats {
 		}
 	}
 
+	e.unapplied.conditions(&s)
+
 	if c, ok := e.fence.condition(); ok {
 		s.Node.Conditions = append(s.Node.Conditions, c)
 	}

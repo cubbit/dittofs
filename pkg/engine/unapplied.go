@@ -1,9 +1,12 @@
 package engine
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -23,10 +26,10 @@ type unappliedKey struct {
 // record is unread or a store record of its own does not decode, with the
 // version the journal drew next at that start.
 type unappliedFile struct {
-	key         unappliedKey
-	id          journal.FileID
-	ceiling     journal.Version
-	undecodable bool // held for a store record that does not decode, not an unread one
+	key     unappliedKey
+	id      journal.FileID
+	ceiling journal.Version
+	err     error // what held it: ErrUnreadable, or the store's refusal of a record that does not decode
 }
 
 // unappliedSet is the files whose step 3 waits for their record to read or be
@@ -80,20 +83,18 @@ func (u *unappliedSet) has(k unappliedKey) bool {
 func (e *Engine) skipUnread(o *opened, b *binding, id journal.FileID, ceiling journal.Version, err error) {
 	f := entity.FileID(id.Bytes())
 
-	undecodable := merrs.FileRecordUndecodable(err)
-
 	msg := "start skipped a file whose journal record is unread: it serves no read until the record reads"
-	if undecodable {
+	if merrs.FileRecordUndecodable(err) {
 		msg = "start skipped a file whose store record does not decode: it serves no read until the record is repaired"
 	}
 
 	e.d.Logger.Warn(msg, "share", b.share.ID, "file", f, "err", err)
 
 	o.unapplied = append(o.unapplied, unappliedFile{
-		key:         unappliedKey{share: b.share.ID, file: f},
-		id:          id,
-		ceiling:     ceiling,
-		undecodable: undecodable,
+		key:     unappliedKey{share: b.share.ID, file: f},
+		id:      id,
+		ceiling: ceiling,
+		err:     err,
 	})
 }
 
@@ -107,13 +108,75 @@ func (e *Engine) skipUnread(o *opened, b *binding, id journal.FileID, ceiling jo
 // rebuild that waits for its held file's re-run.
 func (o *opened) heldByClone() error {
 	for _, u := range o.unapplied {
-		if u.undecodable && slices.Contains(o.cloneFiles, u.key) {
+		if merrs.FileRecordUndecodable(u.err) && slices.Contains(o.cloneFiles, u.key) {
 			return fmt.Errorf("%w: file %v of share %v, a file of a rebuilt clone",
 				errUndecodableClone, u.key.file, u.key.share)
 		}
 	}
 
 	return nil
+}
+
+// conditionFileHeld is RFC 25 §3.9's condition for a file a start skipped
+// and holds: its reads fail and its writes wait until its step 3 applies.
+const conditionFileHeld = "file_held"
+
+// maxHeldConditions is how many file_held conditions one share raises at
+// most, as journal_range_unreadable caps its ranges: a failing device or
+// store can hold many files, and one condition each would flood the set.
+const maxHeldConditions = 16
+
+// conditions adds to s file_held for the files the set holds, read from the
+// set itself, so a file's condition clears when its re-run settles it: at
+// most maxHeldConditions per share, lowest by file, the last giving how many
+// it does not list. The empty set costs one atomic load.
+func (u *unappliedSet) conditions(s *Stats) {
+	if u.n.Load() == 0 {
+		return
+	}
+
+	u.mu.RLock()
+	files := slices.Collect(maps.Values(u.files))
+	u.mu.RUnlock()
+
+	slices.SortFunc(files, func(a, b unappliedFile) int {
+		return cmp.Or(bytes.Compare(a.key.share[:], b.key.share[:]), bytes.Compare(a.key.file[:], b.key.file[:]))
+	})
+
+	for i := 0; i < len(files); {
+		j := i
+		for j < len(files) && files[j].key.share == files[i].key.share {
+			j++
+		}
+
+		of := files[i:j]
+		unlisted := max(len(of)-maxHeldConditions, 0)
+		of = of[:len(of)-unlisted]
+
+		for k, f := range of {
+			why := "its journal record is unread; it is retried until the record reads"
+			if merrs.FileRecordUndecodable(f.err) {
+				why = "a store record of its own does not decode; it is retried until the record is repaired"
+			}
+
+			detail := "file " + f.key.file.String() + ": held since the start: " + why +
+				"; its reads fail and its writes wait until then"
+			if unlisted > 0 && k == len(of)-1 {
+				detail += fmt.Sprintf("; %d more held files not listed", unlisted)
+			}
+
+			sh := s.Shares[f.key.share]
+			sh.Conditions = append(sh.Conditions, Condition{
+				Name:    conditionFileHeld,
+				Subject: Subject{Scope: ScopeShare, ID: f.key.share.String()},
+				Cause:   f.err,
+				Detail:  detail,
+			})
+			s.Shares[f.key.share] = sh
+		}
+
+		i = j
+	}
 }
 
 // holdUnapplied adds the files a start skipped to the set and starts the retry
