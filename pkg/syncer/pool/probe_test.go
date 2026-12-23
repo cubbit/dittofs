@@ -63,6 +63,58 @@ func (l *probeLog) exit(i int) {
 	l.entries[i].out = l.clock.Elapsed()
 }
 
+// pairThenOwn checks that a store's probes in one direction before until are
+// its failed pair at turned, then only its own re-admission probes, one per
+// backoff: a shared or check probe that reached it would stand beside one of
+// them, and a missing own probe leaves a gap.
+func pairThenOwn(t *testing.T, es []probeEntry, name string, turned, backoff, until time.Duration) {
+	t.Helper()
+	var ins []time.Duration
+	for _, e := range es {
+		if e.in < until {
+			ins = append(ins, e.in)
+		}
+	}
+	want := []time.Duration{turned, turned}
+	for at := turned + backoff; at < until; at += backoff {
+		want = append(want, at)
+	}
+	if !slices.Equal(ins, want) {
+		t.Errorf("%s's probes before %v at %v, want %v: its failed pair, then one own probe per backoff of %v", name, until, ins, want, backoff)
+	}
+}
+
+// ownOnlyAfter checks that a store's probes in one direction after from and
+// before until are its own re-admission probes alone, one per backoff, in
+// step with its last probe at or before from, its failed pair or an own
+// probe: a shared or check probe that reached it would stand off that step
+// or beside one.
+func ownOnlyAfter(t *testing.T, es []probeEntry, name string, from, backoff, until time.Duration) {
+	t.Helper()
+	last := time.Duration(-1)
+	var ins []time.Duration
+	for _, e := range es {
+		switch {
+		case e.in <= from:
+			last = e.in
+		case e.in < until:
+			ins = append(ins, e.in)
+		}
+	}
+	if last < 0 {
+		t.Fatalf("%s had no probe at or before %v, want its failed pair", name, from)
+	}
+	var want []time.Duration
+	for at := last + backoff; at < until; at += backoff {
+		if at > from {
+			want = append(want, at)
+		}
+	}
+	if !slices.Equal(ins, want) {
+		t.Errorf("%s's probes after %v and before %v at %v, want %v: only its own, one per backoff of %v after its probe at %v", name, from, until, ins, want, backoff, last)
+	}
+}
+
 // of is store's entries in direction d, oldest first.
 func (l *probeLog) of(store string, d remote.Direction) []probeEntry {
 	l.mu.Lock()
@@ -85,6 +137,13 @@ func (l *probeLog) countAt(store string, d remote.Direction, in time.Duration) i
 		}
 	}
 	return n
+}
+
+// all is every entry, in the order the probes entered.
+func (l *probeLog) all() []probeEntry {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.entries)
 }
 
 // noOverlap fails t when two probes of one group and direction ran at once:
@@ -110,12 +169,15 @@ func (l *probeLog) noOverlap(t *testing.T) {
 // probed is a registered Store whose Health calls log records. With deaf
 // set, a probe waits for deaf to close before it reaches the store, its ctx
 // ignored: a backend that does not honour cancellation, the fault no other
-// wrapper gives.
+// wrapper gives. With rtt set, a probe takes rtt on the log's clock before it
+// reaches the store, a round trip the in-memory wrapper's Link cannot give a
+// probe; it ends early, with its ctx's error, once ctx ends.
 type probed struct {
 	syncer.Store
 	log         *probeLog
 	group, name string
 	deaf        <-chan struct{}
+	rtt         time.Duration
 }
 
 func (p *probed) Health(ctx context.Context, d remote.Direction) error {
@@ -123,6 +185,13 @@ func (p *probed) Health(ctx context.Context, d remote.Direction) error {
 	defer p.log.exit(i)
 	if p.deaf != nil {
 		<-p.deaf
+	}
+	if p.rtt > 0 {
+		select {
+		case <-p.log.clock.After(p.rtt):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 	return p.Store.Health(ctx, d)
 }
@@ -155,9 +224,17 @@ func newProbeRig(t *testing.T, up int) *probeRig {
 // a flow on it.
 func (r *probeRig) join(t *testing.T, name, group string, key syncer.ProbeKey, deaf <-chan struct{}) member {
 	t.Helper()
+	return r.joinWith(t, name, &probed{log: r.log, group: group, name: name, deaf: deaf}, key)
+}
+
+// joinWith registers a fresh store as name under key, its Health calls
+// through p, whose Store it sets, and opens a flow on it.
+func (r *probeRig) joinWith(t *testing.T, name string, p *probed, key syncer.ProbeKey) member {
+	t.Helper()
 	m := member{env: newCodec(t, envMax, remote.ChecksumNone), name: name}
 	m.clock = r.clock
-	id, err := r.s.Register(name, &probed{Store: m.codec, log: r.log, group: group, name: name, deaf: deaf}, key, bothProbes)
+	p.Store = m.codec
+	id, err := r.s.Register(name, p, key, bothProbes)
 	if err != nil {
 		t.Fatalf("Register(%q) = %v, want nil", name, err)
 	}
@@ -685,9 +762,8 @@ func TestOldestStoresDeniedPrefixTurnsItAlone(t *testing.T) {
 		if !b.f.Healthy(remote.DirPut) {
 			t.Fatalf("b's put unhealthy for a's prefix: %v", b.f.Health(remote.DirPut))
 		}
-		if es := r.log.of("a", remote.DirPut); len(es) != 2 {
-			t.Errorf("a's put probes %+v, want its failed pair only", es)
-		}
+		// A denial raises n to two, so a's own probes come two intervals apart.
+		pairThenOwn(t, r.log.of("a", remote.DirPut), "a", interval, 2*interval, r.clock.Elapsed())
 		es := r.log.of("b", remote.DirPut)
 		var ins []time.Duration
 		for _, e := range es {
@@ -797,8 +873,8 @@ func TestFailureHoldingTheKeyAfterAPassIsChecked(t *testing.T) {
 
 // Each store the check singles out in turn is passed over by later checks,
 // its own namespace known to fail: once every other member is singled out,
-// the last one's failed pair stands with no check, and no probe reaches the
-// stores singled out (RFC 3 §2.8).
+// the last one's failed pair stands with no check, and the stores singled
+// out get only their own re-admission probes (RFC 3 §2.8).
 func TestCheckSkipsAStoreKnownToFail(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
@@ -810,12 +886,15 @@ func TestCheckSkipsAStoreKnownToFail(t *testing.T) {
 				t.Fatalf("store %q turned at %v, want %v", m.name, turned, time.Duration(k+1)*interval)
 			}
 		}
-		if es := r.log.of("a", remote.DirPut); len(es) != 2 {
-			t.Errorf("a's put probes %+v, want its failed pair only: a later check passes over it", es)
+		pairThenOwn(t, r.log.of("a", remote.DirPut), "a", interval, interval, r.clock.Elapsed())
+		// b's check pair at the first interval, then its own failed pair and
+		// own probes: c's failure, which no store is sound to check, pauses
+		// none of them.
+		es := r.log.of("b", remote.DirPut)
+		if len(es) < 2 || es[0].in != interval || es[1].in != interval {
+			t.Fatalf("b's put probes %+v, want its check pair at %v first", es, interval)
 		}
-		if es := r.log.of("b", remote.DirPut); len(es) != 4 {
-			t.Errorf("b's put probes %+v, want its check pair and its failed pair", es)
-		}
+		pairThenOwn(t, es[2:], "b", 2*interval, interval, r.clock.Elapsed())
 		r.log.noOverlap(t)
 	})
 }
@@ -846,9 +925,8 @@ func TestThrottledCheckTurnsNobody(t *testing.T) {
 }
 
 // A store joining a group that is unhealthy starts healthy and takes the
-// group's next result as the first of its own pair, so it is refused at the
-// group's next probe plus one round trip, not an interval later (RFC 3
-// §2.8).
+// results of the group's next round, so it is refused at the group's next
+// probe, not an interval later (RFC 3 §2.8).
 func TestStoreJoiningAnUnhealthyGroup(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
@@ -864,6 +942,9 @@ func TestStoreJoiningAnUnhealthyGroup(t *testing.T) {
 		if !c.f.Healthy(remote.DirPut) {
 			t.Fatalf("c's put unhealthy as it joins: %v", c.f.Health(remote.DirPut))
 		}
+		// The key's outage reaches c too, which the paused check calls first,
+		// c being the only healthy member.
+		failHealth(c, remote.DirPut, remote.ErrTransient)
 		if turned := r.turnedAt(t, c, remote.DirPut, 4*interval); turned != 2*interval {
 			t.Fatalf("c turned at %v, want %v: the group's next probe and its pair's second at once", turned, 2*interval)
 		}
@@ -1210,8 +1291,8 @@ func TestJoinerBehindASingledOutStoreTakesItsSecondAtOnce(t *testing.T) {
 }
 
 // The probed store leaving hands the shared probe to a sound member, passing
-// over one already singled out: no probe reaches the singled-out store after
-// (RFC 3 §2.8).
+// over one already singled out: only its own re-admission probes reach the
+// singled-out store after (RFC 3 §2.8).
 func TestLeaveHandsTheProbeToASoundMember(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
@@ -1227,12 +1308,10 @@ func TestLeaveHandsTheProbeToASoundMember(t *testing.T) {
 		r.leave(t, c) // the probe wraps to a, with no sound member left
 		d := r.join(t, "d", "g", sharedKey, nil)
 		r.leave(t, a) // the next member, b, is singled out; d is sound
-		n := len(r.log.of("b", remote.DirPut))
+		left := r.clock.Elapsed()
 
 		r.sleepTo(6 * interval)
-		if got := len(r.log.of("b", remote.DirPut)); got != n {
-			t.Errorf("b, singled out, probed %d times once a left, want none", got-n)
-		}
+		ownOnlyAfter(t, r.log.of("b", remote.DirPut), "b", left, 2*interval, 6*interval) // a denial raised n to two
 		if es := r.log.of("d", remote.DirPut); len(es) < 3 {
 			t.Errorf("d's put probes %+v, want one per interval once a left", es)
 		}
@@ -1477,19 +1556,18 @@ func TestFailedCheckAfterAFirstFailureProbesItAgain(t *testing.T) {
 // A store singled out holds the shared probe once the member it had left
 // leaves, and a store joining after is sound: the joiner takes the shared
 // probe before the singled-out store is probed again, so the joiner stays
-// healthy and the singled-out store is probed no more (RFC 3 §2.8).
+// healthy and the singled-out store is probed only by its own re-admission
+// probes (RFC 3 §2.8).
 func TestSingledOutHolderHandsTheProbeToAJoiner(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
 		r := newProbeRig(t, 1)
 		singledOutHolder(t, r)
 		d := r.join(t, "d", "g", sharedKey, nil)
-		n := len(r.log.of("a", remote.DirPut))
+		joined := r.clock.Elapsed()
 
 		r.healthyUntil(t, 6*interval, "a's prefix is a's alone", d)
-		if got := len(r.log.of("a", remote.DirPut)); got != n {
-			t.Errorf("a, singled out, probed %d times once d joined, want none", got-n)
-		}
+		ownOnlyAfter(t, r.log.of("a", remote.DirPut), "a", joined, 2*interval, 6*interval) // a denial raised n to two
 		probedAt := map[time.Duration]bool{}
 		for _, e := range r.log.of("d", remote.DirPut) {
 			probedAt[e.in] = true
@@ -1514,12 +1592,10 @@ func TestJoinerBehindASingledOutHolderTurnsOnlyOnItsOwnPair(t *testing.T) {
 		singledOutHolder(t, r)
 		c := r.join(t, "c", "g", sharedKey, nil)
 		c.w.Inject(memory.Rule{Op: "health", Dir: remote.DirPut, Count: 1}, memory.Fail(remote.ErrTransient))
-		n := len(r.log.of("a", remote.DirPut))
+		joined := r.clock.Elapsed()
 
 		r.healthyUntil(t, 6*interval, "one failure of c and a's refusals are no pair", c)
-		if got := len(r.log.of("a", remote.DirPut)); got != n {
-			t.Errorf("a, singled out, probed %d times once c joined, want none", got-n)
-		}
+		ownOnlyAfter(t, r.log.of("a", remote.DirPut), "a", joined, 2*interval, 6*interval) // a denial raised n to two
 		r.log.noOverlap(t)
 	})
 }
@@ -1561,6 +1637,15 @@ func outage(t *testing.T, r *probeRig) (a, b, c member, end func()) {
 	}
 }
 
+// refuseAfterAPass refuses every put probe of m's store for access but the
+// first: that pass lifts the pause of own probes an outage confirmed by a
+// check sets, so the rounds after it check the next sound store, not a
+// rotation's.
+func refuseAfterAPass(m member) {
+	var n atomic.Int64
+	m.w.Inject(memory.Rule{Op: "health", Dir: remote.DirPut, When: func(memory.Match) bool { return n.Add(1) > 1 }}, memory.Fail(accessErr))
+}
+
 // A called store whose probes answer throttled after an outage hands the
 // shared probe on, so the other stores are probed and re-admitted rather than
 // held unhealthy behind it (RFC 3 §2.8).
@@ -1581,15 +1666,17 @@ func TestThrottledHolderHandsTheProbeOn(t *testing.T) {
 // A check store whose probes answer throttled hands the shared probe past
 // it: after an outage, with a refused and b throttled, the check moves to c,
 // whose passes find a's refusal a's alone, so c is re-admitted and a stays
-// unhealthy rather than either being held behind b (RFC 3 §2.8).
+// unhealthy rather than either being held behind b. a's first probe after
+// the outage passes, so the checks run as they do with own probes not paused
+// (RFC 3 §2.8).
 func TestThrottledCheckHandsTheProbeOn(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
 		r := newProbeRig(t, 1)
 		a, b, c, end := outage(t, r)
-		failHealth(a, remote.DirPut, accessErr)
 		failHealth(b, remote.DirPut, remote.ErrThrottled)
 		end()
+		refuseAfterAPass(a)
 		healed := r.healedAt(t, c, remote.DirPut, 20*interval)
 		if a.f.Healthy(remote.DirPut) {
 			t.Errorf("a's put healthy at %v, refused for access, want unhealthy: c's passes are not a's", healed)
@@ -1600,8 +1687,9 @@ func TestThrottledCheckHandsTheProbeOn(t *testing.T) {
 
 // Four stores after an outage, a refused and b and c throttled: the check
 // moves from b to c once, and c's throttled answer hands the shared probe on
-// to d, so d is re-admitted rather than held unhealthy behind them (RFC 3
-// §2.8).
+// to d, so d is re-admitted rather than held unhealthy behind them. a's first
+// probe after the outage passes, so the checks run as they do with own probes
+// not paused (RFC 3 §2.8).
 func TestThrottledChecksHandTheProbeOn(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
@@ -1610,17 +1698,20 @@ func TestThrottledChecksHandTheProbeOn(t *testing.T) {
 		d := r.join(t, "d", "g", sharedKey, nil)
 		dOut := failHealth(d, remote.DirPut, remote.ErrTransient)
 		r.turnedAt(t, d, remote.DirPut, 4*interval)
-		failHealth(a, remote.DirPut, accessErr)
 		failHealth(b, remote.DirPut, remote.ErrThrottled)
 		failHealth(c, remote.DirPut, remote.ErrThrottled)
 		start := r.clock.Elapsed()
 		end()
 		dOut()
+		refuseAfterAPass(a)
 		r.healedAt(t, d, remote.DirPut, 20*interval)
 		var checked bool
 		for _, e := range r.log.of("c", remote.DirPut) {
 			if e.in < start {
 				continue
+			}
+			if !checked && r.log.countAt("a", remote.DirPut, e.in) == 0 {
+				t.Errorf("c's first put probe after the outage at %v has no probe of a beside it, want b's throttled check moved to c in a's round", e.in)
 			}
 			checked = true
 			if n := r.log.countAt("d", remote.DirPut, e.in); n != 0 {

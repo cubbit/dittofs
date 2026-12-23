@@ -216,10 +216,13 @@ type Outcome struct {
 	Cause  error
 }
 
-// SetOutcomeHook makes half i hand each ended try's outcome to hook. Call it
-// before any transfer.
+// SetOutcomeHook makes half i also hand each ended try's outcome to hook,
+// after health took it. Call it before any transfer.
 func SetOutcomeHook(s syncer.Syncer, i int, hook func(Outcome)) {
-	s.(*pool).halves[i].onOutcome = func(o outcome) {
+	h := s.(*pool).halves[i]
+	health := h.onOutcome
+	h.onOutcome = func(o outcome) {
+		health(o)
 		hook(Outcome{Dir: o.dir, OK: o.ok, Counts: o.counts, Cause: o.cause})
 	}
 }
@@ -273,4 +276,8 @@ const (
 	ReserveDen           = reserveDen
 	TailWindow           = tailWindow
 	TailSharePercent     = tailSharePercent
+	FailureWindow        = failureWindow
+	ProbesToTurn         = probesToTurn
+	QueueMultiple        = queueMultiple
+	ReadmitCap           = readmitCap
 )

@@ -12,10 +12,11 @@ import (
 	"github.com/cubbit/dittofs/pkg/syncer/pool/internal/sched"
 )
 
-// outcome is one ended try as health reads it (RFC 3 §2.8): its direction,
+// outcome is one ended try as health reads it (RFC 3 §2.8): its store and direction,
 // whether it stored or fetched what it was asked, whether it counts toward
 // the direction's health, and the cause health keeps when it does.
 type outcome struct {
+	st     *store
 	dir    remote.Direction
 	ok     bool
 	counts bool
@@ -520,11 +521,10 @@ func (l *loop) verdict(ctx context.Context, tr *try) (verdict, trip) {
 	return classify(tr.err, l.dir), noTrip
 }
 
-// hand passes o to the half's outcome hook, when one is set.
+// hand passes o, as the try's store's, to the half's outcome hook.
 func (l *loop) hand(o outcome) {
-	if l.h.onOutcome != nil {
-		l.h.onOutcome(o)
-	}
+	o.st = l.cl.f.store
+	l.h.onOutcome(o)
 }
 
 // start makes the next try, tracked by the watchdog, and returns it with

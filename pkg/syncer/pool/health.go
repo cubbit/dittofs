@@ -117,10 +117,11 @@ func (s dirState) ownDue(at time.Duration) effect {
 // its own evidence, while one failed probe never turns a healthy direction.
 // A check that fails after the store's first failure of its own hands that
 // failure to the store alone too, as probeShared, or, when its run already
-// holds another store's failure, lets that one stand for it. Nothing reads
-// ownProbeAt yet. An own probe goes only to an unhealthy store, whose
-// failures count whoever's call failed last, so its result steps the store as
-// probeOwn and leaves the group's record of that call alone.
+// holds another store's failure, lets that one stand for it. The slot sends
+// own probes at ownProbeAt (group.run). An own probe goes only to an
+// unhealthy store, whose failures count whoever's call failed last, so its
+// result steps the store as probeOwn and leaves the group's record of that
+// call alone.
 //
 // decision: a direction turned by shared evidence that a failed probeOwn
 // marks as its own takes that probe's error as its cause, keeping n and the
@@ -263,10 +264,10 @@ func halfName(i int) string {
 	return "put"
 }
 
-// step feeds e, at now, to st's direction i under its lock, and publishes the
-// direction's snapshot when its state or its cause changed, a read-copy-
-// update: admit and Flow.Health load it and take no lock. It returns the
-// state before and after.
+// step feeds e, at now, to st's direction i under its lock, keeps the own
+// probe schedule next sets, and publishes the direction's snapshot when its
+// state or its cause changed, a read-copy-update: admit and Flow.Health load
+// it and take no lock. It returns the state before and after.
 func (st *store) step(i int, e event, now time.Duration) (before, after dirState) {
 	sh := &st.halves[i]
 	sh.hmu.Lock()
@@ -274,8 +275,12 @@ func (st *store) step(i int, e event, now time.Duration) (before, after dirState
 	before = sh.hs
 	after, ef := next(before, e, now)
 	sh.hs = after
+	if ef.ownProbeAt > 0 {
+		sh.ownAt = ef.ownProbeAt
+	}
 	switch {
 	case ef.turnedHealthy:
+		sh.ownAt = 0
 		sh.health.Store(nil)
 	case after.unhealthy && (ef.turnedUnhealthy || after.byWindow != before.byWindow):
 		sh.health.Store(&unhealthy{err: fmt.Errorf("syncer: store %q is %s-unhealthy: %w", st.name, halfName(i), healthClass(after.cause))})
@@ -331,3 +336,22 @@ func (f *flow) Health(d remote.Direction) error {
 }
 
 func (f *flow) Healthy(d remote.Direction) bool { return f.Health(d) == nil }
+
+// record feeds o, one ended try, to its store's health in its direction
+// (RFC 3 §2.8): a success, or a failure with whether it counts and its cause,
+// never the error itself. A failure that counts also asks the direction's
+// group for its shared probe at once.
+func (p *pool) record(o outcome) {
+	i, ok := halfOf(o.dir)
+	if !ok || p.closed.Load() { // Close leaves the health snapshots as they are
+		return
+	}
+	e := event{kind: transferOK}
+	if !o.ok {
+		e = event{kind: transferFailed, err: o.cause, counts: o.counts}
+	}
+	o.st.step(i, e, p.cfg.Clock.Elapsed())
+	if e.counts {
+		o.st.groups[i].ask()
+	}
+}

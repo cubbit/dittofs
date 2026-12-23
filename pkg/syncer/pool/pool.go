@@ -130,7 +130,7 @@ func New(cfg Config) (syncer.Syncer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("syncer: %w: %w", remote.ErrInvalid, err)
 	}
-	return &pool{
+	p := &pool{
 		cfg:      cfg,
 		maxBlock: maxBlock,
 		halves:   [halves]*half{newHalf(upHalf, cfg.UploadWorkers, maxBlock, cfg.Clock), newHalf(fetchHalf, cfg.FetchWorkers, maxBlock, cfg.Clock)},
@@ -138,7 +138,11 @@ func New(cfg Config) (syncer.Syncer, error) {
 		groups:   make(map[groupKey]*group),
 		ending:   make(map[groupKey]<-chan struct{}),
 		drained:  make(chan struct{}),
-	}, nil
+	}
+	for _, h := range p.halves {
+		h.onOutcome = p.record
+	}
+	return p, nil
 }
 
 // pool is the syncer: the registry of stores and flows, under mu, and the
