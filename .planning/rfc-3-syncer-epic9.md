@@ -316,30 +316,33 @@ a schedule, which is RFC 4's (§1.2).
   - B's uploads whose put attempt ran more than once were retried, a slow-tail
     retry or otherwise, and a round excludes retries, so they leave `wait-p99/round`'s samples and
     are reported as `b-retried`. *(Superseded by the amendment below.)*
-  - *Amended 2026-12-23, as T9.2 landed, the user's decision the same day:* a wait taken as
-    the caller's time less the link's time for the block counted the block's encoding and the
+  - *Amended 2026-12-23, as T9.2 landed, the user's decision the same day:* a wait taken as the
+    caller's time less the link's time for the block counted the block's encoding and the
     link's timer overshoot as wait, both growing with host load: 1.66 rounds on a quiet host,
     17.2 on a busy one, while the scheduler's own queue waits stayed within one transfer. So
     each B dispatch's wait is read against the transfer whose end freed its worker: the pool's
     record of how long the B call queued (the held hook's new `Waited`, the span
     `syncer_queue_wait_seconds` observes, §2.12's time from call to dispatch), over how long
-    that transfer held the worker. The give-back and B's dispatch come in one lock section, so
-    the ratio is above 1 exactly when that transfer was dispatched after B queued: the bound at
-    1 reads an order, not a speed, and B3's blocks all take one transfer's time, so 1 is one
-    round. Only a dispatch straight after a give-back is sampled.
+    that transfer held the worker. In the timed region a freed worker never sits idle, A always
+    having calls queued, so the give-back and B's dispatch come in one lock section, and, up to
+    the time between two clock reads there, the ratio is above 1 exactly when that transfer was
+    dispatched after B queued: the bound at 1 reads an order, not a speed, and B3's blocks all
+    take one transfer's time, so 1 is one round. Only a dispatch straight after a give-back is
+    sampled.
   - In B3's shape, once `a-over-cap` is 0, B takes the next freed worker unless it is parked in
     debt, so the check fails only when more than a pool of dispatches pass B: it backs up
-    `a-over-cap` rather than standing apart. It is seen to fail, at 29 and 36 rounds in two runs, on a scheduler
-    that charges the flow holding few workers 200 times its charge with the per-flow cap
-    removed and `a-over-cap`'s stop turned off; the same overcharge with the cap kept, 20 times
-    with the cap kept, the cap removed alone, and the heavy flow undercharged 200 times all pass
-    near 0.97. How often B
-    parks past one transfer follows its puts' real time, and a flow in debt may wait longer
-    than a round (§2.9); the p99 leaves such waits their 1%, and `wait-over-1`, reported on
-    every passing run, is their share of the samples (a failing run prints their count). B's first calls queue behind A's fill, started
+    `a-over-cap` rather than standing apart. It is seen to fail, at 29 and 36 rounds in two
+    runs, on a scheduler that charges the flow holding few workers 200 times its charge with
+    the per-flow cap removed and `a-over-cap`'s stop turned off; with the cap kept, B
+    overcharged 200 or 20 times passes near 0.97, as do the cap removed alone and the heavy
+    flow undercharged 200 times. How often B parks past one transfer follows its puts' real
+    time, and a flow in debt may wait longer than a round (§2.9); the p99 leaves such waits
+    their 1%, and `wait-over-1`, reported on every passing run, is their share of the samples
+    (a run failing the p99 prints their count). B's first calls queue behind A's fill, started
     before them, and read just under 1, so they set the reported p99 on most runs;
     `wait-over-1` is the headroom against the p99's 1%, read from hand runs and, once T9.3
-    registers them, from the cells' history.
+    registers it, from the manual `syncer-bench` cell's history; the smoke cell records no
+    figures.
   - The round is §2.9's transfer in flight, measured rather than computed from the link's
     figures. An error retry holds its worker through its backoff, so a dispatch that a retried
     transfer frees reads against a longer hold, and lower; `b-retried` bounds how many. B3
