@@ -91,9 +91,10 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 | R15 | Session, signing and encryption keys and the preauthentication hash stay in the node's memory and are never stored or sent. | MUST NOT | RFC 22 §4.1, §17 S2 | T3.3, T3.5 |
 | R16 | A message that fails decryption is not answered and closes the connection. | MUST | RFC 22 §4.1 | T3.4 |
 | R17 | An encrypted message's inner headers are checked at unwrap: malformed is `STATUS_INVALID_PARAMETER`, encrypted; too short, misaligned, a command code no request carries, or an unrelated member naming another session, closes. | MUST | RFC 22 §4.1; RFC 20 §5.5 | T3.4 |
-| R18 | A tree that requires encryption refuses a plain request in `Unwrap`, before the replay check. The requirement is not applied to a `CANCEL`. | MUST | RFC 22 §4.1; RFC 20 §5.5; MS-SMB2 3.3.5.16 | T3.4 |
+| R18 | A tree that requires encryption refuses a plain request in `Unwrap`, before the replay check, but for R39's tree made earlier in the chain. The requirement is not applied to a `CANCEL`. | MUST | RFC 22 §4.1; RFC 20 §5.5; MS-SMB2 3.3.5.16 | T3.4 |
 | R19 | A chain is signed per member and encrypted once; the last reply is padded to 8 before it is signed. | MUST | RFC 20 §4.7 | T3.3, T3.4 |
 | R38 | A session's channels share one nonce sequence, a counter from a random start with random fill, that never restarts under its key. | MUST | RFC 22 §3.2 | T3.4 |
+| R39 | A related member whose session or tree, by ID, is not the one its signature and encryption were checked against is refused. A tree a `TREE_CONNECT` earlier in the chain made is accepted if the record met its encryption requirement, and otherwise refused. Each refusal is `STATUS_ACCESS_DENIED`, which no RFC states for another session or tree: this document's choice. | MUST | RFC 22 §5.1; [the epic 1 document's T1.1](rfc-22-smb-epic1.md) | T3.4 |
 
 ### 3.3 Credits, sizes and held requests
 
@@ -264,18 +265,21 @@ In the order of their dependencies; the ids are the SMB plan's and are kept.
 **Subtask T3.4 estimate: 3 man-days.**
 
 - **Track:** A. **Depends on:** T3.3.
-- **Covers:** R5, R16 to R19, R38.
-- **Deliverables:** the transform header codec; AES-128 and AES-256, CCM and GCM, sealing and opening in place, with room for the header in reply buffers; the nonce counter (D2); the encryption half of the `Security` stage.
+- **Covers:** R5, R16 to R19, R38, R39.
+- **Deliverables:** the transform header codec; AES-128 and AES-256, CCM and GCM, sealing and opening in place, with room for the header in reply buffers; the nonce counter (D2); the encryption half of the `Security` stage; the check of R39, in `Route`.
 - **Acceptance criteria:**
   - Each of the four ciphers passes Microsoft's published vectors, or a Windows client's capture where none is published.
   - A message that fails to decrypt closes the connection with nothing sent.
   - Inner headers are answered or closed as R17 says.
   - A tree that requires encryption refuses a plain request before replay is consulted; a signed, plain `CANCEL` there passes.
   - Interims are sealed; a chain is encrypted once, offsets counted from the record's start.
+  - A related member after a `TREE_CONNECT` in its chain runs or is refused as R39 says.
   - Every nonce of one session carries the same fill, and its counter values are distinct and form one unbroken run, across channels and a re-authentication.
   - Two 3.0 sessions given the same session key start their counters at different values.
 - **Tests:**
   - Vectors (unit): catches a wrong additional-data range.
+  - A related member after a `TREE_CONNECT`, to a plain share (accepted) and to an encrypting share in a plain record (refused) (unit): catches a rule that refuses every such chain, or one that accepts every such chain.
+  - A related member whose state holds another session, and one whose state holds another tree, than the one checked (unit): catches a `Route` that does not compare them.
   - A signed, plain, asynchronous `CANCEL` on a tree that requires encryption (unit): catches a tree requirement read from a header that names no tree.
   - A 3.0 and a 3.0.2 connection seal with AES-128-CCM (unit): catches AES-256-GCM, the head of the server's order, taken when nothing is offered.
   - Native fuzz of the transform header: catches an over-read of a forged length.
