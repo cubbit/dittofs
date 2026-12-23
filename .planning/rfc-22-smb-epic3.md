@@ -91,10 +91,10 @@ The rules are those of [the SMB plan's §1.5](rfc-22-smb-plan.md#15-general-rule
 | R15 | Session, signing and encryption keys and the preauthentication hash stay in the node's memory and are never stored or sent. | MUST NOT | RFC 22 §4.1, §17 S2 | T3.3, T3.5 |
 | R16 | A message that fails decryption is not answered and closes the connection. | MUST | RFC 22 §4.1 | T3.4 |
 | R17 | An encrypted message's inner headers are checked at unwrap: malformed is `STATUS_INVALID_PARAMETER`, encrypted; too short, misaligned, a command code no request carries, or an unrelated member naming another session, closes. | MUST | RFC 22 §4.1; RFC 20 §5.5 | T3.4 |
-| R18 | A tree that requires encryption refuses a plain request in `Unwrap`, before the replay check, but for R39's tree made earlier in the chain. The requirement is not applied to a `CANCEL`. | MUST | RFC 22 §4.1; RFC 20 §5.5; MS-SMB2 3.3.5.16 | T3.4 |
+| R18 | A tree that requires encryption refuses a plain request in `Unwrap`, before the replay check, when the header names a tree `Unwrap` can resolve. For R39's tree made earlier in the chain, `Route` makes the check, equal IDs included. The requirement is not applied to a `CANCEL`. | MUST | RFC 22 §4.1; RFC 20 §5.5; MS-SMB2 3.3.5.16 | T3.4 |
 | R19 | A chain is signed per member and encrypted once; the last reply is padded to 8 before it is signed. | MUST | RFC 20 §4.7 | T3.3, T3.4 |
 | R38 | A session's channels share one nonce sequence, a counter from a random start with random fill, that never restarts under its key. | MUST | RFC 22 §3.2 | T3.4 |
-| R39 | A related member whose session or tree, by ID, is not the one its signature and encryption were checked against is refused. A tree a `TREE_CONNECT` earlier in the chain made is accepted if the record met its encryption requirement, and otherwise refused. A state with no tree is not a mismatch. Each refusal is `STATUS_ACCESS_DENIED`, which no RFC states for another session or tree: this document's choice. | MUST | RFC 22 §5.1 for the tree's encryption requirement; the rest is [the epic 1 document's T1.1](rfc-22-smb-epic1.md) | T3.4 |
+| R39 | A related member whose session or tree, by ID, is not the one its signature and encryption were checked against is refused. A tree a `TREE_CONNECT` earlier in the chain made is accepted if the record met its encryption requirement, and otherwise refused. `Route` fills a state with no session with the session, its `FileId` table and the tree `Unwrap` checked, before it compares. A state with a session and no tree keeps none and is not a mismatch. A tree another request has disconnected is not a mismatch either: `Route` finds it gone by the lookup `Unwrap` resolves a tree with, and clears it from the state. Each refusal is `STATUS_ACCESS_DENIED`, which no RFC states for another session or tree: this document's choice. | MUST | RFC 22 §5.1 for the tree's encryption requirement; the rest is [the epic 1 document's T1.1](rfc-22-smb-epic1.md) | T3.4 |
 
 ### 3.3 Credits, sizes and held requests
 
@@ -271,17 +271,19 @@ In the order of their dependencies; the ids are the SMB plan's and are kept.
   - Each of the four ciphers passes Microsoft's published vectors, or a Windows client's capture where none is published.
   - A message that fails to decrypt closes the connection with nothing sent.
   - Inner headers are answered or closed as R17 says.
-  - A tree that requires encryption refuses a plain request before replay is consulted, but for R39's tree made earlier in the chain; a signed, plain `CANCEL` there passes.
+  - A tree that requires encryption refuses a plain request before replay is consulted, when the header names a tree `Unwrap` can resolve, and a signed, plain `CANCEL` there passes; for R39's tree made earlier in the chain, `Route` makes the check, equal IDs included.
   - Interims are sealed; a chain is encrypted once, offsets counted from the record's start.
   - A related member after a `TREE_CONNECT` in its chain runs or is refused as R39 says.
   - Every nonce of one session carries the same fill, and its counter values are distinct and form one unbroken run, across channels and a re-authentication.
   - Two 3.0 sessions given the same session key start their counters at different values.
 - **Tests:**
   - Vectors (unit): catches a wrong additional-data range.
-  - A related member after a `TREE_CONNECT`, to a plain share (accepted) and to an encrypting share in a plain record (refused) (unit): catches a rule that refuses every such chain, or one that accepts every such chain.
+  - A related member after a `TREE_CONNECT`, to a plain share (accepted), to an encrypting share in an encrypted record (accepted) and to one in a plain record (refused) (unit): catches a rule that refuses every such chain, one that refuses every encrypting share, or one that accepts every such chain.
   - A related member whose state holds another session, and one whose state holds another tree, than the one checked (unit): catches a `Route` that does not compare them.
   - A tree the state marks as made in the chain, used by the second related member after the one that made it (accepted) (unit): catches a `Route` that knows the new tree only from `prev`.
   - A related member whose state holds no tree passes `Route`'s comparison (unit): catches a missing tree refused as a mismatch.
+  - A related member whose state holds no session, as after a `CANCEL` in its chain, leaves `Route` with the session, its `FileId` table and the tree `Unwrap` checked (unit): catches a missing session refused as a mismatch, or a tree left empty, which refuses a related `CREATE`.
+  - A related member whose tree another request has disconnected, on a row that needs a tree (unit): catches `STATUS_ACCESS_DENIED` in place of `STATUS_NETWORK_NAME_DELETED`.
   - A signed, plain, asynchronous `CANCEL` on a tree that requires encryption (unit): catches a tree requirement read from a header that names no tree.
   - A 3.0 and a 3.0.2 connection seal with AES-128-CCM (unit): catches AES-256-GCM, the head of the server's order, taken when nothing is offered.
   - Native fuzz of the transform header: catches an over-read of a forged length.
@@ -394,4 +396,4 @@ A suggestion only: one pull request per subtask works as well.
 - **O5, the `ops/ioctl/` table.** This document creates it in T3.5, with its first control code. The plan's epic 1 still delivers it empty; the change for #8655 moves it here.
 - **O6, errors with no stated status.** No RFC gives SMB's answer to `ErrCorrupt` and `ErrLost` outside `FLUSH`, or to `ErrUnknownPrincipal` outside a security descriptor (#5106). Nor does one say what the table answers for an `ErrState` (`NoRecall`), or for an `ErrUnknownPrincipal` in a descriptor, which §16.5 leaves to the handler. T3.8's totality test needs a row for each, so their statuses are settled before it starts.
 - **O7, the Windows captures** (T3.3, T3.4). Where Microsoft publishes no vector, their checks need a Windows client's capture, and the plan records Samba captures only (its subtask T2.2). Who records the Windows ones is settled before T3.3 starts.
-- **O8, RFC 20 §5.5 and R39's tree** (T3.4). §5.5 says a plain message where one is required is refused at unwrap, before the replay check. For a tree made earlier in the chain, R39 refuses it in `Route`, after the replay lookup. A docs pull request changes §5.5 before T3.4 starts.
+- **O8, RFC 20 §5.5 and R39's tree** (T3.4). §5.5 says a plain message where one is required is refused at unwrap, before the replay check. For a tree made earlier in the chain, R39 refuses it in `Route`, after the replay lookup. A docs pull request changes §5.5, and the `route` row of §4.1's table of refusals, before T3.4 starts.

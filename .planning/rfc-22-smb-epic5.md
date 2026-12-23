@@ -8,7 +8,7 @@
 
 One man-day above the SMB plan's 15: the plan's T5.4 already names the release of the client records a stopped node left (R54), but its estimate was not raised for it.
 
-**Depends on:** epic 3 (SMB 3.1.1 core: NEGOTIATE, key derivation, signing, encryption, preauthentication hashes), epic 4 but T4.3 (`Exchanges`, the NTLM and SPNEGO mechanisms, `gss.Identity`, the `gsstest` initiators); for a sign-in with a credential, `SignIn` from the local directory (S6a); for the Kerberos rows, T4.3 and a domain directory (S6b); for the loopback rows, SMB running on `core` (S3). **Blocks:** S4 and S4b, and through them epic 6 (trees), epic 11 (byte-range locks and change notification), epic 9 (caching), epic 10 (durable handles) and part of epic 14.
+**Depends on:** epic 3 (SMB 3.1.1 core: NEGOTIATE, key derivation, signing, encryption, preauthentication hashes), epic 4 but T4.3 (`Exchanges`, the NTLM and SPNEGO mechanisms, `gss.Identity`, the `gsstest` initiators); for a sign-in with a credential, `SignIn` from the local directory (S6a); for the Kerberos rows, T4.3 and a domain directory (S6b); for the loopback rows, SMB running on `core` (S3); for T5.5's tests of a related `TREE_CONNECT`, epic 6's T6.1. **Blocks:** S4 and S4b, and through them epic 6 (trees), epic 11 (byte-range locks and change notification), epic 9 (caching), epic 10 (durable handles) and part of epic 14.
 
 ## 1. Goal
 
@@ -270,11 +270,11 @@ Rules: 7, 8, 10.
 
 **Subtask T5.5 estimate: 1.5 man-days.**
 
-- **Track:** A. **Depends on:** T5.3, T5.4; T4.3 and S6b for the rows that need a ticket.
+- **Track:** A. **Depends on:** T5.3, T5.4; T4.3 and S6b for the rows that need a ticket; epic 6's T6.1 for the tests of a related `TREE_CONNECT`, which run there if it lands later.
 
 **Covers:** R11, R12, R13, R16, R26, R28, R31, R37, R40 to R42, R46, R47, R53.
 
-**Deliverables:** re-authentication in the handler, the teardown on failure, and `Expired` set on the `SESSION_SETUP` and `LOGOFF` rows: `core` already refuses every other request on an expired credential, releases excepted. On success, the request's own `State.Session` is pointed at the new session, so a related member after it reads the new groups and evidence.
+**Deliverables:** re-authentication in the handler, the teardown on failure, and `Expired` set on the `SESSION_SETUP` and `LOGOFF` rows: `core` already refuses every other request on an expired credential, releases excepted. On success, the request's own `State.Session` is pointed at the new session, so the `Call` of a related member after it carries the new groups and evidence.
 
 **Acceptance criteria:** success keeps keys, trees and opens and replaces the groups and the evidence; re-authenticating as another user, or changing between user, guest and null, is `STATUS_ACCESS_DENIED` and sends no `Connect`; any failure ends the session as `LOGOFF` does; past expiry only the listed commands run, and a new ticket lifts the refusal; requests in flight during a re-authentication keep the identity they started with.
 
@@ -342,6 +342,7 @@ graph LR
   S6b(["S6b: domain sign-in, with T4.3"]) -.-> T53
   T53 --> T54["T5.4 client record"]
   T54 --> T55["T5.5 re-authentication"]
+  E6(["epic 6: T6.1"]) -. "related TREE_CONNECT tests" .-> T55
   T53 --> T56["T5.6 multichannel"]
   T55 --> T56
   T58 --> T56
@@ -350,7 +351,7 @@ graph LR
   S3(["S3: SMB on core"]) -.-> T58
   S6a -.-> T58
   classDef sync stroke:#555,stroke-width:2px,fill:none
-  class E3,E4,S3,S6a,S6b sync
+  class E3,E4,E6,S3,S6a,S6b sync
 ```
 
 ## 8. Suggested pull requests

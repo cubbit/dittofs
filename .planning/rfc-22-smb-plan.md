@@ -378,7 +378,7 @@ rows of RFC 20's deferral ledger.
 | E3 | Negotiation and the connection's stages | `NEGOTIATE`, `Caps`, signing, encryption, preauthentication, credits, the message-ID window, `HoldCodec`, the error table and its totality test, the `ioctl/` table, `ECHO`, `CANCEL` | 9 | 24 | A | E5; E6, E8 and E13 (partly); S4 |
 | E4 | Authentication mechanisms | `gss`: `Exchanges`, NTLM, Kerberos, SPNEGO, `Identity`, `gsstest` (the Kerberos side is RFC 21's plan's E13) | 6 | 17.5 | B | E5; S4 |
 | E5 🔀 | Sessions | `SESSION_SETUP`, `LOGOFF`, the session registry, the client record, re-authentication, expiry, multichannel, `PreviousSessionId`, the scripted client | 8 | 15 | A | E9; E14 (partly); S4 |
-| E6 | Trees, IPC$ and the RPC services | `TREE_CONNECT`, share flags, keyless confinement, DCE/RPC, named pipes, srvsvc, wkssvc, lsarpc | 5 | 18.5 | B | E9, E11 and S4 (partly); E16 |
+| E6 | Trees, IPC$ and the RPC services | `TREE_CONNECT`, share flags, keyless confinement, DCE/RPC, named pipes, srvsvc, wkssvc, lsarpc | 5 | 18.5 | B | E5, E9, E11 and S4 (partly); E16 |
 | E7 | Opens and the data path | `CREATE`, `CLOSE`, `READ`, `WRITE`, `FLUSH`, `FileId`s, path resolution, access translation, `Adapter` bytes | 8 | 21 | C | E8; E6, E9, E11 to E13 (partly) |
 | E8 | File information, directories and names | information classes, `QUERY_INFO`, `SET_INFO`, `QUERY_DIRECTORY`, rename and link, the name mapping, streams, reparse points | 8 | 22 | C | E11 to E13 (partly), E16 |
 | E9 | Leases, breaks and held requests | caching requests, break callbacks and acknowledgements, `Revoked`, holds by cause | 6 | 18 | A | E10; E11 (partly) |
@@ -436,6 +436,7 @@ flowchart TD
   E3 -. "ioctl table" .-> E6 & E8 & E13
   E4 --> E5
   E7 -. "CREATE, READ, WRITE rows" .-> E6
+  E6 -. "TREE_CONNECT" .-> E5
   E6 -. "TREE_CONNECT" .-> E9
   E6 -. "TREE_CONNECT" .-> E11
   E7 -. "CREATE" .-> E9
@@ -850,11 +851,15 @@ RFC sections: §3.1, §3.2, §3.3's credits and pending ceiling, §4.1's signing
 - T3.4 Encryption: the transform header; AES-128 and AES-256, CCM and GCM, in place, with room for
   the transform header in reply buffers, nonces from the session's one sequence (RFC 22 §3.2);
   a message that fails decryption closes the connection; a tree's encryption requirement checked in
-  `Unwrap`, for every request but a `CANCEL` and one on a tree made earlier in its chain, which
-  `Route` checks; interims sealed; a chain signed per member and encrypted once, its members' offsets counted from the record's start. A related member whose
+  `Unwrap`, for every request but a `CANCEL`, when the header names a tree it can resolve, and in
+  `Route` for a tree made earlier in the chain, equal IDs included; interims sealed; a chain
+  signed per member and encrypted once, its members' offsets counted from the record's start. A
+  related member whose
   session or tree, by ID, is not the one its signature and encryption were checked against is
   refused, in `Route`, with a test; a tree a `TREE_CONNECT` earlier in the chain made is accepted
-  if the record met its encryption requirement, and a state with no tree is no mismatch.
+  if the record met its encryption requirement, and a state with no tree is no mismatch, nor is a
+  tree another request has disconnected, which `Route` clears; `Route` fills a state with no
+  session with the session, its `FileId` table and the tree checked.
 - T3.5 Preauthentication integrity: SHA-512 per connection and per session over `NEGOTIATE` and
   `SESSION_SETUP`; the `IOCTL` command's request and response codec, and `VALIDATE_NEGOTIATE_INFO`
   for 3.0 and 3.0.2, the first `ioctl/` row, with the `ioctl/` table the `IOCTL` row dispatches to
@@ -986,8 +991,8 @@ client rows; Appendix G's `SESSION_SETUP` and `LOGOFF`; RFC 20 §3.2's cleanup p
 - T5.5 Re-authentication in place, its failure torn down as a `LOGOFF`, one that changes the
   principal or the kind refused `STATUS_ACCESS_DENIED` as a failed one (RFC 22 §4.1); an expired
   session refused `STATUS_NETWORK_SESSION_EXPIRED` but for re-authentication, `LOGOFF`, the
-  releases and `CANCEL`; the request's own state pointed at the new session, so a related member
-  after it reads the new groups and evidence, with a test, which needs T6.1's `TREE_CONNECT`.
+  releases and `CANCEL`; the request's own state pointed at the new session, so the `Call` of
+  a related member after it carries the new groups and evidence, with a test, which needs T6.1's `TREE_CONNECT`.
 - T5.6 Multichannel: binding, channel signing keys, on 3.1.1 from the session's preauthentication
   hash on the binding connection, never the first channel's (T3.5), each refusal of
   RFC 22 §4.2's table with its status; `QUERY_NETWORK_INTERFACE_INFO` with this node's addresses, an
@@ -1022,10 +1027,12 @@ lsarpc.
   Appendix C's;
   `MaximalAccess` from `Root`'s `ShareInfo` (amendment A3); null and guest confinement; a client
   that cannot encrypt refused at an encrypting share; `IPC$` marked as the pipe endpoint with no
-  call; tree IDs never reissued within their session; `TREE_CONNECT` enters the tree in the
-  `FileId` table (T7.2) and marks the request's state as holding a tree the chain made (T3.4);
-  the epic 6 breakdown says what `TREE_CONNECT` answers when the tree IDs run out, and whether 0
-  and all-ones are left out;
+  call; tree IDs never reissued within their session; `TREE_CONNECT`, after its last refusal and
+  before `Revoked` can find the tree, enters the tree in the `FileId` table (T7.2), and marks the
+  request's state as holding a tree the chain made (T3.4);
+  the epic 6 breakdown says what `TREE_CONNECT` answers when the tree IDs run out, whether 0
+  and all-ones are left out, and the cap on a session's connected trees with the status answered
+  at that cap (RFC 24 §5.1);
   `TREE_DISCONNECT` clears the state's tree, a related member after it that needs a tree answered
   `STATUS_NETWORK_NAME_DELETED`, with a test, and closes the tree's opens, once T7.2 fills the
   table, in one service call or as an exemption RFC 20 §4.3 gains: a docs pull request settles
@@ -1171,7 +1178,8 @@ bounds by cause; Appendix D's `RqLs`; Appendix G's `OPLOCK_BREAK`; RFC 20 §3.3'
 - T9.3 Callbacks: `RecallGrant` on the session the service names, or one signed in as an opener;
   breaks sealed under their session; when an acknowledgement is required; the order of a break
   before its cause's reply (plan gap 4); `Revoked` by reason, a moved or removed share's trees
-  ended and a moved continuously available share's connections closed.
+  ended, each dropped from the `FileId` table with its opens (T7.2), and a moved continuously
+  available share's connections closed.
 - T9.4 `OPLOCK_BREAK` acknowledgements as `AckRecall`, with the `Call` of the session the break went
   to when one arrives on its connection (RFC 22 §4.4); the service checks the principal, its
   `NotYours` (RFC 17 V36) mapped to a status; `NoRecall` and `ErrInvalid` answered for a lease and
