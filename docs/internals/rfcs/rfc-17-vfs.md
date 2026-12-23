@@ -487,7 +487,7 @@ internal/vfs/                the filesystem, one file per operation; the gateway
   create.go link.go          Create (§5.10); Link
   unlink.go rename.go        Unlink and Rmdir; Rename (§5.4)
   getattr.go setattr.go      GetAttr (§5.7); SetAttr, size changes included (§5.5)
-  acl.go xattr.go            GetACL, SetACL; Xattrs, SetXattr, RemoveXattr, Streams
+  acl.go xattr.go            GetACL, SetACL; Xattrs, SetXattr, ChangeXattrs, RemoveXattr, Streams
   access.go                  Access
   open.go close.go           Open, Downgrade, ConfirmOpen (§5.3); Close and delete on close
   read.go write.go           Read, Seek (§5.2); Write (§5.1)
@@ -914,6 +914,7 @@ type Clients interface {
 // Names. Every method also takes a pseudo-filesystem handle (§4.9).
 type Names interface {
 	Lookup(ctx context.Context, c Call, dir Handle, name []byte) (Handle, File, error)
+	LookupEntry(ctx context.Context, c Call, dir Handle, name []byte, want EntryFields) (DirEntry, error) // a listing of one name, as ReadDir would list it
 	ReadDir(ctx context.Context, c Call, dir Handle, after Cursor, max int, want EntryFields) (Page, error)
 	Create(ctx context.Context, c Call, dir Handle, name []byte, a CreateArgs) (CreateResult, error) // mkdir, symlink, mknod, NFSv3 CREATE
 	Link(ctx context.Context, c Call, dir Handle, name []byte, target Handle) (CreateResult, error)
@@ -925,12 +926,14 @@ type Names interface {
 // Attributes, ACLs, xattrs, streams.
 type Attributes interface {
 	GetAttr(ctx context.Context, c Call, h Handle) (File, error)
+	DeletePending(ctx context.Context, c Call, h Handle) (bool, error) // h's file is delete pending (RFC 14 §9.4); admitted as GetAttr
 	SetAttr(ctx context.Context, c Call, t Target, a AttrChange) (WCC, error)
 	GetACL(ctx context.Context, c Call, h Handle, parts ACLParts) (ACL, error) // the parts named, and nothing else (below)
 	SetACL(ctx context.Context, c Call, t Target, acl ACL) (WCC, error)
 	Xattrs(ctx context.Context, c Call, h Handle) ([]Xattr, error)
 	SetXattr(ctx context.Context, c Call, t Target, x Xattr, m XattrMode) (WCC, error) // a refused name, value or count each names its error (§4.3)
 	RemoveXattr(ctx context.Context, c Call, t Target, name []byte) (WCC, error)    // ErrNotFound: the name, never the file (§4.3)
+	ChangeXattrs(ctx context.Context, c Call, t Target, xs []Xattr) (WCC, error)    // names matched without case, all or none (RFC 7 §2.7)
 	Streams(ctx context.Context, c Call, h Handle) ([]File, error)
 	Access(ctx context.Context, c Call, h, parent Handle, want Access) (Access, error) // Files.Granted ∩ want; parent zero when unknown
 }
@@ -1048,9 +1051,11 @@ file inherits no entry and the set names no access list, and is ignored
 otherwise ([RFC 19 §4.4](rfc-19-authorization.md#4.4%20Inheritance)). Which
 parts a protocol's attribute names is that protocol's RFC's
 ([RFC 21 §11.3](rfc-21-nfs.md#11.3%20Namespace)).
-`CreateArgs.Xattrs` are set on the new file, in order, in that transaction, with
-no right asked on the new file; one whose name, value or count `SetXattr`
-refuses (§4.3) refuses the create with the same error and nothing is created. A
+`CreateArgs.Xattrs` are applied to the new file, in order, in that transaction,
+by `ChangeXattrs`'s rule
+([RFC 7 §2.7](rfc-7-namespace-metadata.md#2.7%20Extended%20attributes%20and%20named%20streams)),
+with no right asked on the new file; a list `ChangeXattrs` refuses (§4.3)
+refuses the create with the same error and nothing is created. A
 list whose values together pass the share's value bound, a repeated name counted
 each time, is refused `ErrInvalid` with `TooBig`, since one transaction must hold
 it whole. An `Open` that finds the file, overwriting it or not, leaves its
@@ -1062,7 +1067,7 @@ extended attributes as they are.
 
 **Which calls change state.** These change nothing — no file, open state,
 client record or lease — and a handler may make any number of them:
-`Propose`, `Record`, `ClientByName`, `Owns`, `TestState`, `Lookup`, `ReadDir`, `GetAttr`, `GetACL`,
+`Propose`, `Record`, `ClientByName`, `Owns`, `TestState`, `Lookup`, `LookupEntry`, `ReadDir`, `GetAttr`, `DeletePending`, `GetACL`,
 `Xattrs`, `Streams`, `Access`, `Read`, `Seek`, `TestLock`, `Root`, `SecInfo`,
 `ListShares`, `StatFS`, `Quota`, `Snapshots`, `MoveTarget`, `ServerNames` and `Spell`. Every other method may
 change state, and RFC 20 §4.3 allows a handler one. `vfs.Mutates(op Op) bool` answers
@@ -1544,14 +1549,16 @@ qualified so as not to read as the store's `metadata.Clients`, and a bare
 | `ReclaimComplete`, `ReleaseLockOwner`, `HostRestarted` | `Recovery.ReclaimComplete`, `Locks.ReleaseLockOwner`; `openstate.Clients.Restarted` for `HostRestarted`, which ends a record held under another state and creates none | — | lease owner, then each primary holding the client's state, through `Peers.ClientState` |
 | `TestState`, `FreeState` | `Recovery.TestState`; `Recovery.FreeState`, which also frees a lock state holding no locks | — | the primary of the `StateRef`'s shard; `TestState`'s other refs through `Peers.ClientState` |
 | `Lookup` | `Namespace.Lookup` (authorised inside, [RFC 7 §11.1](rfc-7-namespace-metadata.md#11.1%20Interface)) | `Overlay` | the directory's primary; the entry's primary for the overlay, through `Peers.Overlay` |
+| `LookupEntry` | `Namespace.LookupEntry`; `ReadDir`'s rights, filter and fields, for one entry; `ErrNotFound` for a name the listing would not yield | `Overlay` | as `Lookup` |
 | `ReadDir` | `Namespace.Entries` or `EntriesPlus` | `Overlay` per entry, batched per primary through `Peers.Overlay` | the directory's primary |
 | `Create`, `Link` | `Namespace.Create`, with the umask, ACL set and extended attributes its `CreateArgs` carry, / `Link`, `Checks.CheckChange` on the parent, and for `Link` on the linked file, `ChangeAttrs`, whose link count and change time change | `Draw` (parent, new file) | coordinator; each other primary through `Peers.Prepare` and `Outcome` |
 | `Unlink`, `Rmdir`, `Rename` | `Namespace.Lookup`, `Files.Authorize`, `Checks.CheckChange` on the file, a replaced target and the destination parent, `Namespace.Unlink` / `Rename`; `Opens.Renamed` after a rename, and after an unlink or a rename over a file to clear its opens' entry | `Draw`; `Delete` for an orphan | coordinator; each other primary through `Peers.Prepare` and `Outcome` |
 | `GetAttr` | `Files.Get` | `Overlay` | primary |
+| `DeletePending` | `openstate.Opens.DeletePending` | — | primary |
 | `SetAttr` | `Files.SetAttrs`, with the mode mask and ACL set its `AttrChange` carries, `Files.Authorize`; `Checks.CheckChange` through the target's open, `ChangeSetID` for a mode setting setuid or setgid; `Opens.Update` for delete on close and suspended times; `Opens.Suspended` for the times its open suspends, for a size; `Capacity.Usage` for quota on an owner or group change; `Opens.Entry` and `Watches.Changed` for the change (below) | `Draw`; `Truncate` for a size; `CommitExistence` first for an owner or group change (§5.5) | primary |
 | `GetACL`, `Xattrs`, `Streams` | `Files.ACL` by the parts named, `Xattrs`, `Streams`, authorised inside ([RFC 7 §11.1](rfc-7-namespace-metadata.md#11.1%20Interface)) | — | primary |
 | `Access` | `Files.Granted`, through `authz` (§4.6) | — | primary |
-| `SetACL`, `SetXattr`, `RemoveXattr` | `Files.SetAttrs` with an `ACLSet` naming the access list and its flags, and the audit list when the ACL holds audit entries; `Files.SetXattr`, `RemoveXattr`; `Opens.Entry` and `Watches.Changed` for the change (below) | `Draw` | primary |
+| `SetACL`, `SetXattr`, `ChangeXattrs`, `RemoveXattr` | `Files.SetAttrs` with an `ACLSet` naming the access list and its flags, and the audit list when the ACL holds audit entries; `Files.SetXattr`, `ChangeXattrs`, `RemoveXattr`; `Opens.Entry` and `Watches.Changed` for the change (below) | `Draw` | primary |
 | `Open` | `Namespace.Lookup` or `Create` (with what its `CreateArgs` carry, as `Create`'s row), `Files.Authorize`, `Granted`, `Opens.Open` or `Reconnect` | `Draw` when it creates | primary ([§2.2](#2.2%20Who%20owns%20open%20state%20and%20locks)) |
 | `Downgrade`, `ConfirmOpen` | `Opens.Downgrade`, `ConfirmOpen` | — | primary |
 | `Refuse` | `Opens.Refused`, which judges the presented number and advances it as the owner's step would for the refusal ([RFC 14 §2.8](rfc-14-open-state.md#2.8%20Owner%20sequences)); the service calls it too on every refusal it makes before open state's step | none | the primary of its reference's handle (§3.1), which judges the sequence at the owner's home primary through `Peers.Sequence` |
@@ -1574,7 +1581,7 @@ qualified so as not to read as the store's `metadata.Clients`, and a bare
 was made through.** A watch's `Change` names an entry of the directory it is
 reported in ([RFC 14 §2.5](rfc-14-open-state.md#2.5%20Watch)), but a file's
 record names no entry. So, while a watch is set on the share, `SetAttr`,
-`SetACL`, `SetXattr`, `RemoveXattr`, `Write` and `Deallocate` through an open
+`SetACL`, `SetXattr`, `ChangeXattrs`, `RemoveXattr`, `Write` and `Deallocate` through an open
 or a lock state read `Opens.Entry`, the directory and name that open was made
 through as renames have moved them, and report the change there through
 `Watches.Changed`. A call through a delegation or an anonymous reference does
@@ -1656,7 +1663,7 @@ adapters' tables ([RFC 20 §4.5](rfc-20-adapters.md#4.5%20One%20error%20table%20
 | `ErrStale` | a handle to nothing, or of another share than the one asked ([RFC 7 §11.3](rfc-7-namespace-metadata.md#11.3%20Neutral%20errors)'s `ErrWrongShare`), or to a share being removed or retired ([RFC 16 §2.3.2](rfc-16-metadata-store.md#2.3.2%20Removing%20a%20share)) | none |
 | `ErrReadOnly` | a mutation where only reading is admitted: a share or a client rule narrowed to read-only ([§4.9](#4.9%20Shares%2C%20mounts%20and%20trees)), a snapshot ([RFC 12](rfc-12-snapshots.md)), the pseudo-filesystem, a journal whose filesystem turned read-only ([RFC 1 §5.4](rfc-1-journal.md#5.4%20A%20journal%20that%20cannot%20write)) | — |
 | `ErrNameTooLong` | a name past the share's length limit ([RFC 7 §3.2](rfc-7-namespace-metadata.md#3.2%20A%20name%20is%20bytes%2C%20and%20it%20is%20validated%20at%20the%20boundary)), or an extended attribute's name past the store's bound for one (below); any other name the store refuses is `ErrInvalid` | — |
-| `ErrInvalid` | the arguments cannot be honoured as given: a name the store refuses, an overlapping copy or clone within one file, a clone longer than `clone_max_len`, an entry, of any kind, naming a well-known principal [RFC 18 §2.1](rfc-18-identity.md#2.1%20Kinds%20and%20well-known%20principals)'s table lacks ([RFC 19 §2.8](rfc-19-authorization.md#2.8%20What%20a%20stored%20ACL%20may%20hold)), an extended attribute's value past its bound (below), or a create's list of them past it together (§3.1), a call on content (I/O, a size set, a copy, a clone, a lock) on a file that holds none and is no directory: a symbolic link, a device, a FIFO or a socket | `*InvalidError{Cause}`: `TooBig` for an extended attribute's value, or a create's values together, past the bound; `BadName` for a name the store refuses; `*TypeError{Err; Symlink}` for a call on content on such a file, below; absent otherwise |
+| `ErrInvalid` | the arguments cannot be honoured as given: a name the store refuses, an overlapping copy or clone within one file, a clone longer than `clone_max_len`, an entry, of any kind, naming a well-known principal [RFC 18 §2.1](rfc-18-identity.md#2.1%20Kinds%20and%20well-known%20principals)'s table lacks ([RFC 19 §2.8](rfc-19-authorization.md#2.8%20What%20a%20stored%20ACL%20may%20hold)), an extended attribute's value, or one list's values together, past the value bound (below; a create's list, §3.1), a call on content (I/O, a size set, a copy, a clone, a lock) on a file that holds none and is no directory: a symbolic link, a device, a FIFO or a socket | `*InvalidError{Cause}`: `TooBig` for an extended attribute's value, or one list's values together, past the value bound; `BadName` for a name the store refuses; `*TypeError{Err; Symlink}` for a call on content on such a file, below; absent otherwise |
 | `ErrGuardFailed` | a `SetAttr` whose ctime guard (`AttrChange.Guard`) no longer holds. It wraps `ErrInvalid`, so a table with no row of its own answers it as `ErrInvalid`, and one that tells the guard apart matches it ahead of `ErrInvalid`; a guarded `SetAttr` refused for any other cause, a size change of a file that is not regular say, is `ErrInvalid` (a `TypeError` for that one, as above) | — |
 | `ErrNoSpace` | a permanent capacity refusal: no space comes without operator action ([RFC 8 §10.2](rfc-8-engine.md#10.2%20A%20capacity%20refusal%20comes%20back%20here)'s second row), including bytes held unread after a failed bounded retry; or a new extended attribute on a file already holding as many as its bound allows (below); answered at once | — |
 | `ErrQuota` | a logical quota refused; answered at once | `*QuotaError{Scope}`: `QuotaShare`, `QuotaProject`, `QuotaUser`, `QuotaGroup`, the first exceeded in that order — four, though adapters map only two classes, because the metric label and the refusal's message name the scope |
@@ -1719,7 +1726,7 @@ type InvalidCause uint8
 
 const (
 	// Zero is no cause: every InvalidError names one of these.
-	TooBig  InvalidCause = iota + 1 // an extended attribute's value, or a create's values together, past the share's value bound
+	TooBig  InvalidCause = iota + 1 // an extended attribute's value, or one list's values together, past the share's value bound
 	BadName                         // a name the share's name rule refuses: an entry's, or an extended attribute's
 )
 
@@ -1762,7 +1769,7 @@ type TypeError struct {
 it.** When `ErrNotDir`, `ErrIsDir` or `ErrInvalid` refuses a call because of
 the type of a file one of the call's handles names, the service **MUST**
 return it as a `TypeError`, its `Symlink` set when that file is a symbolic
-link, at every site that refuses so, among them `Lookup`, `ReadDir`, `Create`, `Link`,
+link, at every site that refuses so, among them `Lookup`, `LookupEntry`, `ReadDir`, `Create`, `Link`,
 `Unlink`, `Rmdir`, `Rename` and `Watch` on a handle that is no directory;
 `Open`, `Read`, `Write`, `Commit`, `Deallocate`, `Seek`, a size set through
 `SetAttr`, `Copy`, `Clone`, `Lock` and `TestLock` on a directory or on a file
@@ -1807,13 +1814,17 @@ a name longer than the store allows for an extended attribute with
 with `ErrInvalid` carrying `InvalidError{TooBig}`; and a name the file does not
 already hold, on a file holding as many as its count bound allows
 ([RFC 7 §2.7](rfc-7-namespace-metadata.md#2.7%20Extended%20attributes%20and%20named%20streams)),
-with `ErrNoSpace`, a replaced value being no new attribute. `SetXattr` and
+with `ErrNoSpace`, a replaced value being no new attribute. `ChangeXattrs`
+refuses the same names, values and count, over its whole list, and with
+`TooBig` a list whose values together pass the value bound, since one
+transaction holds it; it changes nothing when it refuses. `SetXattr` and
 `RemoveXattr` answer `ErrNotFound` for the name alone, a `Replace` or a removal
 of a name the file does not hold, never for the file: one gone under the call is
 `ErrStale`, so an adapter answers `ErrNotFound` from either as the attribute's
 absence. SMB answers them through rows it has: a set past the count is
 `ErrNoSpace`'s `STATUS_DISK_FULL` and a name past the bound `ErrNameTooLong`'s
-`STATUS_OBJECT_NAME_INVALID` ([RFC 22 §16.5](rfc-22-smb.md#16.5%20Errors)).
+`STATUS_OBJECT_NAME_INVALID`; `TooBig` is its `STATUS_EA_TOO_LARGE`
+([RFC 22 §16.5](rfc-22-smb.md#16.5%20Errors)).
 NFS answers them with the cells [RFC 21 §11.5](rfc-21-nfs.md#11.5%20Errors)
 gives the extended attribute operations: `NFS4ERR_NOXATTR` for an absent name,
 `NFS4ERR_INVAL` for a refused name and `NFS4ERR_XATTR2BIG` for `TooBig`. The count bound
