@@ -274,11 +274,14 @@ func newRouter() *router {
 		core.ErrorRow{Err: core.ErrDecode, Status: statusInvalidParameter},
 		core.ErrorRow{Err: ErrCancel, NoReply: true},
 	)
-	return &router{table: core.NewOpTable(errs, false), conn: &core.Conn{}}
+	return &router{table: core.NewOpTable(errs, false), conn: &core.Conn{}, smb: &Conn{}}
 }
 
 // Every command, related or not, is routed to the one table, at version 0 and
-// level NeedsNothing, on the router's connection, with no state.
+// level NeedsNothing, on the router's connection, with a State on the
+// router's Conn that holds no session, tree, table or open. A related member
+// comes after one whose request is at level NeedsTree, a level it does not
+// take.
 func TestRouteGivesTheOneTableAtNoLevel(t *testing.T) {
 	r := newRouter()
 	for cmd := uint16(0); cmd <= 0x0012; cmd++ {
@@ -290,12 +293,20 @@ func TestRouteGivesTheOneTableAtNoLevel(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			tbl, req, err := r.Route(h, &core.Request{Level: core.NeedsTree})
+			var prev *core.Request
+			if flags == related {
+				prev = &core.Request{Level: core.NeedsTree, State: &State{Conn: r.smb}}
+			}
+			tbl, req, err := r.Route(h, prev)
 			if err != nil || tbl != r.table || req == nil {
 				t.Fatalf("command %#x: Route = table %p, a request %v, %v; want the router's table %p and a request", cmd, tbl, req != nil, err, r.table)
 			}
-			if req.Version != 0 || req.Level != core.NeedsNothing || req.Conn != r.conn || req.State != nil {
-				t.Errorf("command %#x: the request is at version %d, level %d, on Conn %p, with state %v; want 0, NeedsNothing, %p, none", cmd, req.Version, req.Level, req.Conn, req.State, r.conn)
+			if req.Version != 0 || req.Level != core.NeedsNothing || req.Conn != r.conn {
+				t.Errorf("command %#x: the request is at version %d, level %d, on Conn %p; want 0, NeedsNothing, %p", cmd, req.Version, req.Level, req.Conn, r.conn)
+			}
+			s, ok := req.State.(*State)
+			if !ok || s.Conn != r.smb || s.Session != nil || s.Tree != nil || s.Files != nil || s.Current != nil {
+				t.Errorf("command %#x, flags %#x: the request's state is %+v; want a State on the router's Conn with no session, tree, table or open", cmd, flags, req.State)
 			}
 		}
 	}
