@@ -791,7 +791,12 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   for the chain and puts), with D2's exception to rule 12 dropped; `deps.go` carries the
   `decision:`. The `Removed` row's "nothing at the remote store" and the `WrapKeys` row's
   refused pass move with them, since `Run` puts nothing yet. The rows rewritten to the syncer's
-  refusal are 69, not 41, as develop added rows since this plan.
+  refusal are 69, not 41, as develop added rows since this plan. The content wiring's `Carver`
+  holds only `Settings`: `Cut`, `ChunkID`, `BlockName` and `NewFold` join it with the ports that
+  call them. `NewOffload` takes its store configurations as an argument rather than through
+  `Params`, and a configuration answers a put's codec by namespace and store (`StoreConfig.Store`),
+  since a codec serves one namespace. A failed capture of a share being removed ends each file
+  `Done`, not `Retry`, as the removal leaves nothing to offload.
 
 ### T15.6 Carve
 
