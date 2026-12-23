@@ -118,7 +118,16 @@ func over(t testing.TB, fs *metadatatest.FS, keytab []byte, faults *kvtest.Fault
 	running := func(share entity.ShareID) bool { _, out := unserved.Load(share); return !out }
 	f, err := ivfs.New(ivfs.Deps{Meta: fs.Store, Open: tab, Engine: content, Identity: srv, Auth: srv, Names: srv, Clock: clock, Running: running})
 	must(t, err)
+	// Wait for the sweep's first timer, a SweepEvery on a clock at zero, so a
+	// test's first Advance always releases it. Otherwise its goroutine may arm
+	// it only after that Advance, too short for Armed(SweepEvery) to see it.
+	armed := clock.Armed(SweepEvery)
 	must(t, tab.Start(t.Context(), f, f.Admission))
+	select {
+	case <-armed:
+	case <-time.After(time.Minute):
+		t.Fatal("memory: open state armed no sweep")
+	}
 	stop := func() {
 		_ = f.Drain(context.Background())
 		_ = f.Stop()

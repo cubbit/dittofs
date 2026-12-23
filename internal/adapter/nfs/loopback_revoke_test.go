@@ -34,15 +34,7 @@ const recallDeadlineSweeps = int(leaseFor / memory.SweepEvery)
 func sweeps(t *testing.T, mem *memory.Service, n int, renew ...*v4client) {
 	t.Helper()
 
-	clock, bound := mem.Clock, time.Now().Add(time.Minute)
-	for clock.Pending() == 0 {
-		if time.Now().After(bound) {
-			t.Fatal("the service armed no sweep")
-		}
-
-		runtime.Gosched()
-	}
-
+	clock := mem.Clock
 	for range n {
 		swept := clock.Armed(memory.SweepEvery)
 		clock.Advance(memory.SweepEvery)
