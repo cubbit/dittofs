@@ -306,10 +306,24 @@ func TestUnmount(t *testing.T) {
 func TestRunForBoundsStart(t *testing.T) {
 	// Must never be t.Parallel: holding ForkLock blocks every exec in the package until cleanup.
 	syscall.ForkLock.Lock()
-	t.Cleanup(syscall.ForkLock.Unlock)
+	// runFor returns while its fork still waits on ForkLock. Once unlocked,
+	// that fork must end before the next test writes its fake executables: a
+	// child between fork and exec holds every descriptor of this process,
+	// and exec of a script that one held open for writing fails with
+	// ETXTBSY. The child's marker exists only after it exec'd.
+	ran := filepath.Join(t.TempDir(), "ran")
+	t.Cleanup(func() {
+		syscall.ForkLock.Unlock()
+		for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+			if _, err := os.Stat(ran); err == nil {
+				return
+			}
+		}
+		t.Error("runFor's command never ran once ForkLock was free")
+	})
 
 	result := make(chan error, 1)
-	go func() { result <- runFor(context.Background(), 100*time.Millisecond, []string{"true"}) }()
+	go func() { result <- runFor(context.Background(), 100*time.Millisecond, []string{"touch", ran}) }()
 
 	select {
 	case err := <-result:
