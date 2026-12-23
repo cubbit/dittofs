@@ -216,13 +216,17 @@ type storeHalf struct {
 	// Health (RFC 3 §2.8): the direction's state, which only step changes,
 	// and the schedule of its own probes, under hmu; the snapshot step
 	// publishes from it, which admit and Flow.Health load; the probes'
-	// durations; and the calls refused as unhealthy.
+	// durations; the calls refused as unhealthy; and the health series.
 	hmu              sync.Mutex
 	hs               dirState
 	ownAt            time.Duration // when its next own probe falls due, under hmu; 0 none
 	health           atomic.Pointer[unhealthy]
 	probeDur         histogram
 	refusedUnhealthy atomic.Uint64
+	refusedAtTurn    uint64 // refusedUnhealthy at the last turn, under hmu
+	transitions      atomic.Uint64
+	unhealthyFor     atomic.Int64 // nanoseconds unhealthy in ended outages
+	shownUnhealthy   atomic.Int64 // the most Stats has shown of the time unhealthy, so it never steps back
 }
 
 // flowHalf is one flow's queue depth in one half, by class.

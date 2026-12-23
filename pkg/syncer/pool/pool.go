@@ -182,6 +182,7 @@ type pool struct {
 type store struct {
 	id     syncer.StoreID
 	name   string
+	log    *slog.Logger // the syncer's, for the lines a turn writes
 	store  syncer.Store
 	probe  syncer.ProbeKey
 	probes syncer.Probes
@@ -244,7 +245,7 @@ func (p *pool) register(name string, st syncer.Store, probe syncer.ProbeKey, pro
 		return 0, errClosed()
 	}
 	id := syncer.StoreID(p.mint())
-	s := &store{id: id, name: name, store: st, probe: probe, probes: probes, flows: make(map[syncer.FlowID]*flow)}
+	s := &store{id: id, name: name, log: p.cfg.Logger, store: st, probe: probe, probes: probes, flows: make(map[syncer.FlowID]*flow)}
 	for i, h := range p.halves {
 		h.addStore(s)
 		p.join(s, i)

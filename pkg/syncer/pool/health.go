@@ -22,7 +22,7 @@ type dirState struct {
 	turned, readmitted  time.Duration // readmitted is -1 before the first re-admission
 	run                 int           // consecutive probe results since the last turn: >0 passes, <0 failures
 	streak              time.Duration // when the first counting failure since the last success ended; -1 none
-	lastProbe, lastXfer error         // the latest probe result and counted transfer error, for the log line
+	lastProbe, lastXfer error         // the latest probe result, and counted transfer error since the last re-admission, for the log line
 }
 
 // newDirState is a direction as registration leaves it: healthy, with n at
@@ -241,17 +241,22 @@ func turn(s dirState, cause error, own bool, now time.Duration) (dirState, effec
 
 // readmit makes s healthy at now; n stays, since a probe may pass throughout
 // an outage only transfers see.
+// It drops the last transfer error, so the next outage's line names no
+// failure from before this re-admission.
 func readmit(s dirState, now time.Duration) (dirState, effect) {
 	s.unhealthy, s.byWindow, s.cause = false, false, nil
-	s.readmitted = now
+	s.readmitted, s.lastXfer = now, nil
 
 	return s, effect{turnedHealthy: true}
 }
 
-// unhealthy is a direction's published state while it is unhealthy: the
-// Flow.Health error, built once at the turn, naming the store and wrapping
-// the cause. A nil *unhealthy is a healthy direction.
-type unhealthy struct{ err error }
+// unhealthy is a direction's published state while it is unhealthy. A nil
+// *unhealthy is a healthy direction.
+type unhealthy struct {
+	err    error         // Flow.Health's, built once at the turn, naming the store and wrapping the cause
+	turned time.Duration // when the outage began
+	before time.Duration // the time unhealthy in earlier outages, so Stats reads the total from one load
+}
 
 // dirOf is half i's direction, and halfName its name in a health error.
 func dirOf(i int) remote.Direction {
@@ -273,25 +278,62 @@ func halfName(i int) string {
 // step feeds e, at now, to st's direction i under its lock, keeps the own
 // probe schedule next sets, and publishes the direction's snapshot when its
 // state or its cause changed, a read-copy-update: admit and Flow.Health load
-// it and take no lock. It returns the state before and after.
+// it and take no lock. A turn also moves the health series, before the
+// snapshot so Stats never sees a turn they miss, and writes its line once the
+// lock is released. It returns the state before and after.
+//
+// decision: an outage writes two lines and nothing else, not each failed
+// probe, not each refused call, and no summary while it lasts, as RFC 25 §5.2
+// would: RFC 3 §2.8 owns the exception, and syncer_refused_total and the
+// health series show the outage meanwhile. The refused count is the
+// counter's difference across the outage, read once at each end, so a call
+// that loaded the unhealthy snapshot just before the re-admission and counts
+// itself just after is missed. The line is written outside the direction's
+// lock but inside the probe group's, which a probe's caller holds, so a
+// slow log sink holds that group's probes and its Register and Unregister,
+// or, for a turn by transfers, the worker whose try ended; and two turns
+// racing on two goroutines may write their lines out of order (the
+// re-admission backoff between them keeps that from happening). Write a
+// summary line if operators miss an outage lasting hours between the two;
+// log after the group's lock if a sink is seen to stall it.
 func (st *store) step(i int, e event, now time.Duration) (before, after dirState) {
 	sh := &st.halves[i]
 	sh.hmu.Lock()
-	defer sh.hmu.Unlock()
 	before = sh.hs
 	after, ef := next(before, e, now)
 	sh.hs = after
 	if ef.ownProbeAt > 0 {
 		sh.ownAt = ef.ownProbeAt
 	}
+	var refused uint64
 	switch {
 	case ef.turnedHealthy:
 		sh.ownAt = 0
+		sh.transitions.Add(1)
+		sh.unhealthyFor.Add(int64(now - before.turned))
 		sh.health.Store(nil)
+		refused = sh.refusedUnhealthy.Load() - sh.refusedAtTurn
 	case after.unhealthy && (ef.turnedUnhealthy || after.byWindow != before.byWindow):
-		sh.health.Store(&unhealthy{err: fmt.Errorf("syncer: store %q is %s-unhealthy: %w", st.name, halfName(i), healthClass(after.cause))})
+		if ef.turnedUnhealthy {
+			sh.transitions.Add(1)
+			sh.refusedAtTurn = sh.refusedUnhealthy.Load()
+		}
+		sh.health.Store(&unhealthy{
+			err:    fmt.Errorf("syncer: store %q is %s-unhealthy: %w", st.name, halfName(i), healthClass(after.cause)),
+			turned: after.turned,
+			before: time.Duration(sh.unhealthyFor.Load()),
+		})
 	}
+	sh.hmu.Unlock()
 
+	switch {
+	case ef.turnedUnhealthy:
+		st.log.Error("store unhealthy", "store", st.name, "direction", halfName(i),
+			"probe_error", after.lastProbe, "transfer_error", after.lastXfer, "backoff", after.backoff())
+	case ef.turnedHealthy:
+		st.log.Info("store healthy", "store", st.name, "direction", halfName(i),
+			"unhealthy_for", now-before.turned, "refused", refused)
+	}
 	return before, after
 }
 

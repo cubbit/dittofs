@@ -331,6 +331,12 @@ func TestNextLogFields(t *testing.T) {
 	if s.lastXfer != errXfer2 {
 		t.Errorf("lastXfer = %v, want %v after a try ended while unhealthy", s.lastXfer, errXfer2)
 	}
+
+	// A re-admission drops it, so the next outage's line names only a
+	// failure since then.
+	if s, _ = readmit(s, time.Minute); s.lastXfer != nil {
+		t.Errorf("lastXfer = %v after a re-admission, want nil", s.lastXfer)
+	}
 }
 
 // TestNextBackoffCap re-trips a direction a thousand times, each within 60 s
