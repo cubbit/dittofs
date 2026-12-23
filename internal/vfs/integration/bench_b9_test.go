@@ -39,13 +39,13 @@ const (
 // writers rewriting committed content in place with every write stable,
 // against the same run with unstable writes and one flush per second. It
 // reports the write latency and the store transactions per burst and per
-// write, and the group commit splits, and never fails: RFC 8 §15.4 bounds a
-// stable write at one transaction per batch or marks write, never one per
-// write, and its latency target, against the same run's engine.sync span, is
-// a proposal. A miss is not by itself the evidence for the write-intent
+// write, and the group commit splits, and never fails on a missed target: RFC 8
+// §15.4 bounds a stable write at one transaction per batch or marks write, never
+// one per write, and its latency target, against the same run's engine.sync
+// span, is a proposal. A miss is not by itself the evidence for the write-intent
 // upgrade of §5.1. A burst that misses the bound (burstTxnError) is logged.
-// §15.4's Setup asks for the journal's spare pool settled before the timed
-// bursts, which this bench does not wait for yet.
+// Every run waits for the journal's spare pool to settle before its timed
+// bursts, as §15.4's Setup asks.
 //
 // The held run makes the stable run's writes while one unrelated append to a
 // file of the writers' stream is held in flight for b9Hold at a time, over the
@@ -53,7 +53,8 @@ const (
 // (RFC 1 §3.1), which cannot pass a record still being written. Its baseline is
 // the unheld run, the same storage and the same append every b9Hold never
 // held, since the journal does not condition its spares over a storage not its
-// own, so a run on the plain directory is no baseline. The run with a snapshot
+// own, so a run on the plain directory is no baseline. For the same reason
+// these two runs settle once their spares are made. The run with a snapshot
 // cut every 10 s waits for snapshots.
 //
 // The appender's commits count in the two appender runs' store transactions
@@ -115,6 +116,7 @@ func benchB9(b *testing.B, s vfs.Stability, appender b9Appender) {
 	}
 
 	c.awaitSizes(b, b9Size, 30*time.Second+10*benchExistenceAge)
+	c.settlePool(b)
 
 	var (
 		writes []time.Duration
@@ -231,12 +233,14 @@ func benchB9(b *testing.B, s vfs.Stability, appender b9Appender) {
 	}
 
 	b.StopTimer()
+	// Read before the wait below, so that commits made during it stay out of
+	// txn/write.
+	updates += c.counts.TakeUpdates().Updates
+	c.settlePool(b)
 
 	if appender != b9NoAppend {
 		appended.check(b, appender)
 	}
-
-	updates += c.counts.TakeUpdates().Updates
 
 	if missed > 0 {
 		b.Logf("%d of %d bursts missed the bound of RFC 8 section 15.4; the last: %v",

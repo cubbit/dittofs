@@ -19,8 +19,8 @@ holds it at f272a7c8d.
 **Depends on:** **S3**, an SMB adapter serving through the node: RFC 20's plan's epic 7 (the node
 starts the adapters, and `nodetest` serves them on loopback) and RFC 22's plan's sessions, trees,
 opens and data path (its epics 5 to 7), with its scripted client (T5.8), `gsstest`'s initiators
-(T4.6) and SPNEGO (T4.4), re-authentication (T5.5) and lsarpc (T6.5); and RFC 22's plan's security
-descriptors over `QUERY_INFO` and `SET_INFO` (T12.2, T12.4), which every row reading an owner or
+(T4.2, T4.4) and SPNEGO (T4.4), re-authentication (T5.5) and lsarpc (T6.5); and RFC 22's plan's
+security descriptors over `QUERY_INFO` and `SET_INFO` (T12.2, T12.4), which every row reading an owner or
 setting a DACL needs and which RFC 22's first-mount path leaves for later. **E8**: identity in
 `node.New` and its `State` from reconcile (T8.1, T8.2), the in-memory directory and domain
 controller handed through `export_test.go`'s `NewWithDialers` (its D4), the offline join and
@@ -115,9 +115,9 @@ which no epic builds, as a store contract in `kvstoretest` (D6); the MIT KDC ima
 - **E9**, this epic, E2E green.
 - **S3**, an SMB adapter serving through the node, outside RFC 18's plan: RFC 20's plan's epic 7
   and RFC 22's plan's sessions and data path. This epic starts once it is reached.
-- **RFC 22's plan's T4.4, T4.6, T5.3, T5.5, T5.8, T6.5, T12.2, T12.3, T12.4, T16.3 and T16.4** are
-  its SPNEGO, `gsstest`'s initiators, `SESSION_SETUP`, re-authentication with the expired session,
-  the scripted client, lsarpc, descriptors and their translation, principals by SID, security
+- **RFC 22's plan's T4.2, T4.4, T5.3, T5.5, T5.8, T6.5, T12.2, T12.3, T12.4, T16.3 and T16.4** are
+  its NTLM and SPNEGO, `gsstest`'s initiators, `SESSION_SETUP`, re-authentication with the expired
+  session, the scripted client, lsarpc, descriptors and their translation, principals by SID, security
   `QUERY_INFO` and `SET_INFO`, the smbtorture burn-down, and its kernel-client end-to-end rows.
 - **RFC 23's plan's epics 3, 4, 5 and 7** are the node with `nodetest`, the management API, accounts
   and that plan's integration epic.
@@ -319,7 +319,7 @@ test/suites.yaml                T9.10  kerberos in lint-go's go vet -tags list
 
 **Subtask T9.1 estimate: 2 man-days.**
 
-- **Track:** the team. **Depends on:** S3. E8's T8.1, T8.2 and T8.6; RFC 22's plan's T4.6, T5.3
+- **Track:** the team. **Depends on:** S3. E8's T8.1, T8.2 and T8.6; RFC 22's plan's T4.2, T4.4, T5.3
   and T5.8; RFC 23's plan's epic 3 (`nodetest`) and epics 4 and 5 (users, shares, grants,
   `set-password`).
 - **Covers:** R1.
@@ -346,7 +346,7 @@ test/suites.yaml                T9.10  kerberos in lint-go's go vet -tags list
 **Subtask T9.2 estimate: 1.75 man-days.**
 
 - **Track:** the team. **Depends on:** T9.1. E5's T5.3 (`identitytest.Realm`); E6's T6.9
-  (directory principals); RFC 22's plan's T4.4, T4.6, T12.2 and T12.4; RFC 23's plan's epic 4 (the
+  (directory principals); RFC 22's plan's T4.2, T4.4, T12.2 and T12.4; RFC 23's plan's epic 4 (the
   keytab route, share settings).
 - **Covers:** R4, R5, R9 (its refusal).
 - **Deliverables:** `kerberosSession(t, addr, ticket)`: an AP-REQ built by `identitytest.Realm` for
@@ -552,7 +552,7 @@ test/suites.yaml                T9.10  kerberos in lint-go's go vet -tags list
 
 ```mermaid
 flowchart TD
-  X1(["S3, E8 T8.1, T8.2 and T8.6, RFC 22 plan T4.6, T5.3 and T5.8, RFC 23 plan epics 3 to 5"]):::sync --> T9_1["T9.1 SMB sessions, no map to guest"]
+  X1(["S3, E8 T8.1, T8.2 and T8.6, RFC 22 plan T4.2, T4.4, T5.3 and T5.8, RFC 23 plan epics 3 to 5"]):::sync --> T9_1["T9.1 SMB sessions, no map to guest"]
   T9_1 --> T9_2["T9.2 Kerberos sessions, squash rows"]
   X2(["E5 T5.3, E6 T6.9, RFC 22 plan T4.4, T12.2 and T12.4"]):::sync --> T9_2
   T9_2 --> T9_3["T9.3 Binding"]
@@ -580,7 +580,7 @@ before S3.
 
 | PR | Subtasks | Man-days | After | Why together |
 | --- | --- | --- | --- | --- |
-| 1 | T9.1, T9.2 | 3.75 | S3, E8, RFC 22's plan's T4.6, T5.8, T12.2 and T12.4 | the SMB sessions every row signs in with, proven by their first rows |
+| 1 | T9.1, T9.2 | 3.75 | S3, E8, RFC 22's plan's T4.2, T4.4, T5.8, T12.2 and T12.4 | the SMB sessions every row signs in with, proven by their first rows |
 | 2 | T9.3, T9.4, T9.5, T9.6, T9.7, T9.8 | 5.25 | PR 1, RFC 22's plan's T5.5 and T6.5 | the rows on Kerberos sessions, and the grant refusal they need |
 | 3 | T9.9 | 1.75 | PR 1 | pass-through on the composed node, its binding and NTLM off on its sessions |
 | 4 | T9.10 | 1.5 | E5's T5.6 and T5.11 | the MIT vector, which needs no node |
@@ -623,10 +623,11 @@ scripted client as that plan's T5.8 builds it. T9.10 does not wait.
 - **Two realms in one keytab.** T9.2 writes the directory's realm and a second keytab realm into
   `identity.keytab`, and needs `identitytest.Realm` (E5's D10) to issue tickets for both, or two
   realms whose keytabs the test joins; E5's T5.3 owner should confirm.
-- **An AP-REQ built elsewhere.** RFC 22's plan's T4.6 gives `gsstest` a Kerberos initiator minting
-  tickets from a test keytab; T9.2 sends `identitytest.Realm`'s AP-REQ, with its PAC, wrapped by
-  T4.4's SPNEGO through the scripted client, which "sends what a test gives it" (T5.8). Should
-  neither take a given AP-REQ, T9.2 adds that to `gsstest`, which T4.6's owner should agree to.
+- **An AP-REQ built elsewhere.** `gsstest.Kerberos` takes an AP-REQ a test minted, with its
+  ticket's session key; T9.2 sends `identitytest.Realm`'s, with its PAC, wrapped by T4.4's SPNEGO
+  through the scripted client, which "sends what a test gives it" (T5.8). Should the SPNEGO
+  initiator or the client not take it, T9.2 adds that to `gsstest`, which T4.4's owner should
+  agree to.
 - **`nodetest` serving SMB on loopback**, its listener's address readable by a test, with the
   in-memory directory and domain controller handed by E8's `NewWithDialers`: RFC 20's plan's epic
   7 and RFC 22's plan's in-process rows assume the first; E8's D4 the second.

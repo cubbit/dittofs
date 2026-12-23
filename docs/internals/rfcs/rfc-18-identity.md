@@ -478,7 +478,7 @@ closes nothing it was handed. Its consumers get only the interfaces they call:
 | Interface | Consumer | Handed as |
 | --- | --- | --- |
 | `Resolver` (§6.1) | `*vfs.Filesystem`, for admission | `vfs.Deps.Identity` ([RFC 17 §2.3](rfc-17-vfs.md#2.3%20Dependencies%20and%20wiring)) |
-| `Authenticator` (§3.1) | `*vfs.Filesystem`, behind `vfs.Service`'s `SignIn` | `vfs.Deps.Auth` |
+| `Authenticator` (§3.1) | `*vfs.Filesystem`, behind `vfs.Service`'s `SignIn` and `ServerNames` | `vfs.Deps.Auth` |
 | `Identities` (§4.1) | `*vfs.Filesystem`, behind `vfs.Service`'s `Spell` and `Find` | `vfs.Deps.Names` |
 | `APISignIn`, `TokenVerifier` (§8.1) | the management API | its `Deps` ([RFC 23 §2.1](rfc-23-control-plane.md#2.1%20The%20node%20builds%20its%20components)) |
 | none | the adapters, which reach sign-in and naming only through `vfs.Service` ([RFC 20 §4.4](rfc-20-adapters.md#4.4%20Identity)) | — |
@@ -594,7 +594,7 @@ only the store's value types (`entity`), the SID codec, `vfserr`, and
 `golang.org/x/crypto`'s `argon2` and `md4`, which `NewHashes` derives with. It
 holds the value
 types (`Identity`, `ProofKind`, `Protection`, `Claims`, `Evidence`, `Keys`,
-`SignInStep`, `SignInResult`, `Caller`, `Spelling`, `Scheme`, `SID`,
+`SignInStep`, `Transport`, `SignInResult`, `ServerNames`, `Caller`, `Spelling`, `Scheme`, `SID`,
 `NTLMAuthenticate`, `KeytabName`), the interfaces of §3.1, §4.1, §6.1 and §8.1,
 `NewHashes`, and the keytab import's checks the management API runs before it
 seals a keytab (§3.3): `CheckKeytab`, and `KeytabNames`, the name and realm of
@@ -617,16 +617,26 @@ neither identity package. The NTLM and SPNEGO wire code is
 
 Adapters run handshakes; this interface does the parts that need a secret or a
 directory. Its one caller is `*vfs.Filesystem`, which passes `vfs.Service`'s
-`SignIn` straight through, on the node holding the connection
+`SignIn` and `ServerNames` straight through, on the node holding the connection
 ([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations)). Signatures are indicative:
 
 ```go
 package identity // pkg/identity
 
-// Authenticator verifies one handshake round. It is the same shape as
-// vfs.Principals.SignIn, so the filesystem passes it through.
+// Authenticator verifies one handshake round. It has the same shape as
+// vfs.Principals' SignIn and ServerNames, so the filesystem passes them through.
 type Authenticator interface {
 	SignIn(ctx context.Context, step SignInStep) (SignInResult, error)
+	ServerNames(ctx context.Context) (ServerNames, error) // the names an NTLM CHALLENGE carries (RFC 22 §4.1)
+}
+
+// ServerNames are the installation's own names, the settings' and the directory's
+// from one applied identity state. ErrUnavailable before the first one.
+type ServerNames struct {
+	Computer, Domain       string // NetBIOS
+	DNSComputer            string // the gateway host's
+	DNSDomain              string // the realm when joined, else the host's own, or empty
+	Joined                 bool
 }
 
 // SignInStep is one verification round: an AP-REQ for Service, or a decoded
@@ -636,6 +646,7 @@ type Authenticator interface {
 type SignInStep struct {
 	Kerberos  []byte            // an AP-REQ
 	Service   Service           // NFS, CIFS, Host: the keytab service name a ticket is for
+	Transport Transport         // NFS or SMB: the protocol the step arrived over, which the adapter sets
 	NTLM      *NTLMAuthenticate // or an NTLM response to Challenge
 	Challenge [8]byte
 	Client    netip.Addr
@@ -667,10 +678,20 @@ type Evidence struct {
 // key: for NTLM the exported session key (§3.5); for Kerberos the one RFC 4121
 // §2 names, the acceptor's subkey (Subkey) when the AP-REP sends one, else the
 // authenticator's subkey, else the ticket's session key, kept whole, since SMB
-// takes its first 16 bytes or all 32 by the cipher.
+// takes its first 16 bytes or all 32 by the cipher. APRep is empty when the
+// AP-REQ asked for no mutual authentication.
 type Keys struct{ Session, Subkey, APRep []byte }
 
 type Service uint8
+
+// Transport is the protocol a sign-in step arrived over.
+type Transport uint8
+
+const (
+	TransportNFS Transport = iota + 1
+	TransportSMB
+)
+
 // NTLMAuthenticate is the decoded AUTHENTICATE message the adapter's NTLM
 // mechanism hands over, with the three messages' bytes kept exactly as sent so
 // the MIC can be checked (§3.5). It carries no decoded MIC or MsvAvFlags:
@@ -965,7 +986,8 @@ controller.
 
 ### 3.5 NTLMv2
 
-NTLMv2 is accepted inside SPNEGO when `identity.ntlm` is on (the default).
+NTLMv2 is accepted, inside SPNEGO or as a bare NTLMSSP message, when
+`identity.ntlm` is on (the default).
 NTLMv1 and LM are refused ([RFC 22 §4.1](rfc-22-smb.md#4.1%20Signing%20in)), and
 identity refuses an `NtChallengeResponse` of 24 bytes itself, so pass-through
 never forwards one to a domain controller that would accept it.
