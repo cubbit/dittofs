@@ -3,6 +3,7 @@ package journal
 import (
 	"bytes"
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -237,5 +238,51 @@ func TestAcknowledgeAnswersAClassMatesFailedUnlink(t *testing.T) {
 	_, h = p.open(t)
 	if got, missing := readBytes(t, h, fileOf(1), 0, 16); bytes.Contains(got, []byte{0x11}) {
 		t.Fatalf("file 1's [0,16) after the crash read %x missing %v, want no byte of the deleted write: the surviving placement must stay on disk", got, missing)
+	}
+}
+
+// A cancelled acknowledgement waiting on another path's claim releases its
+// share of the class marks: a class-mate's hand-over is not refused by a
+// segment that is not retiring.
+func TestAcknowledgeCancelReleasesItsClassMarks(t *testing.T) {
+	p := classTestPlant(t)
+	j, _ := p.open(t)
+	if err := j.core.WaitSpares(t.Context()); err != nil {
+		t.Fatalf("WaitSpares: %v", err)
+	}
+	if !j.core.Set().Claim(2) {
+		t.Fatal("Claim(2) = false, want the segment claimed by another path")
+	}
+	parked := make(chan core.SegmentID, 1)
+	j.core.SetAckParked(func(id core.SegmentID) {
+		select {
+		case parked <- id:
+		default:
+		}
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	acked := make(chan error, 1)
+	go func() {
+		_, err := j.Acknowledge(ctx, segmentTwo)
+		acked <- err
+	}()
+	select {
+	case id := <-parked:
+		if id != 2 {
+			t.Fatalf("the acknowledgement parked on segment %d, want 2", id)
+		}
+	case err := <-acked:
+		t.Fatalf("the acknowledgement returned (%v) without waiting on the claim", err)
+	case <-time.After(time.Minute): // backstop only
+		t.Fatal("the acknowledgement never parked on the claimed segment")
+	}
+	cancel()
+	if err := <-acked; !errors.Is(err, context.Canceled) {
+		t.Fatalf("the cancelled acknowledgement answered %v, want context.Canceled", err)
+	}
+	j.core.Set().ReleaseAbandoned(2)
+	if busy := j.core.Liveness().ClassesInFlight(1); len(busy) != 0 {
+		t.Fatalf("ClassesInFlight(1) = %v after the cancelled acknowledgement, want none: its class marks must be released", busy)
 	}
 }

@@ -80,18 +80,6 @@ type Loss struct {
 	Seg core.SegmentID
 }
 
-// Lose records a loss: it appends and syncs the loss record, leaves the
-// index's marker for a synced loss, raises the generation by the reason's
-// rule, counts the loss, and publishes its event, in that order. The event
-// is published last, so a reader that sees it is already owed the record.
-// A piece (Seq and Extent) already taken by an earlier Lose or Place does
-// nothing and returns the zero event with a nil error. That says only that
-// the piece was taken by an earlier call: it says nothing about that call's
-// record being on disk, which may still be in flight, and only the call that
-// took the piece reports whether its record was appended and synced. Every
-// other piece, of a Seq already reported or not, goes through all of it, so
-// no event precedes its own record.
-//
 // StreamIndex returns the number of the stream a loss record of file appends
 // on, the stream Lose draws through streams.For, so a caller counting the
 // rolls a set of losses needs counts the streams the records land on. It
@@ -128,18 +116,17 @@ func (d *Durability) SetLossAdmission(admit func(atOpen bool) (settle func(place
 // the loss serves: an open's own loss (AtOpen) may draw the open reserve, a
 // loss found while the journal runs may not take the space the next open
 // needs. A refusal appends nothing and hands the piece back, so the loss can
-// be raised again. The event
-// is published last, so a reader that sees it is already owed the record.
-// A piece (Seq and Extent) already taken by an earlier Lose or Place does
-// nothing and returns the zero event with a nil error, save a placement
-// claim's piece: a Withhold record's loss is reported here with the bit read
-// now, and appends a corrected record when the bit differs from the placed
-// one. That says only that
-// the piece was taken by an earlier call: it says nothing about that call's
-// record being on disk, which may still be in flight, and only the call that
-// took the piece reports whether its record was appended and synced. Every
-// other piece, of a Seq already reported or not, goes through all of it, so
-// no event precedes its own record.
+// be raised again. The event is published last, so a reader that sees it is
+// already owed the record. A piece (Seq and Extent) already taken by an
+// earlier Lose or Place does nothing and returns the zero event with a nil
+// error, save a placement claim's piece: a Withhold record's loss is reported
+// here with the bit read now, appends a corrected record when the bit differs
+// from the placed one, or registers its deferral with the settled bit when
+// deferred. That says only that the piece was taken by an earlier call: it
+// says nothing about that call's record being on disk, which may still be in
+// flight, and only the call that took the piece reports whether its record
+// was appended and synced. Every other piece, of a Seq already reported or
+// not, goes through all of it, so no event precedes its own record.
 func (d *Durability) Lose(ctx context.Context, l Loss) (core.LossEvent, error) {
 	ev, _, err := d.loseMoved(ctx, l, nil, false)
 	return ev, err
@@ -150,7 +137,9 @@ func (d *Durability) Lose(ctx context.Context, l Loss) (core.LossEvent, error) {
 // and leaves the index's loss marker, with no event published and no
 // generation raised: the cut reports the loss with Lose when it settles, with
 // the offloaded bit read then, and a settle whose bit differs appends a
-// corrected record there. It answers whether this call placed the record.
+// corrected record there. It answers whether this call placed the record; a
+// failure that leaves it unplaced or unsynced hands the piece back for the
+// retry to place and report.
 func (d *Durability) Withhold(ctx context.Context, l Loss) (bool, error) {
 	_, placed, err := d.loseMoved(ctx, l, nil, true)
 	return placed, err
@@ -191,10 +180,16 @@ func (d *Durability) loseMoved(ctx context.Context, l Loss, moved []core.Segment
 
 	// A settlement whose piece a placement record already named reports that
 	// claim with the bit read now, or corrects a reported one whose bit
-	// changed, instead of appending a duplicate record.
+	// changed, instead of appending a duplicate record. A deferred
+	// settlement still registers its deferral for the copy that retires the
+	// segment, which writes the record with the settled bit.
 	k := piece{l.Seq, l.Extent}
 	if !withhold {
 		if c, ok := d.dir.placementToReport(k, d, l.Offloaded); ok {
+			if l.Deferred {
+				ev := d.deferClaimed(l, c)
+				return ev, false, nil
+			}
 			ev, err := d.reportClaimed(ctx, l, c)
 			return ev, false, err
 		}
@@ -337,6 +332,9 @@ func (d *Durability) loseMoved(ctx context.Context, l Loss, moved []core.Segment
 	// the sequence number joins the directory's failed list for the next
 	// open to name. A deferred loss is not on that
 	// list: its record is owed to the copy that retires the segment.
+	// A withheld placement's record that did not land durable leaves no
+	// claim: the piece is handed back whole, so a retry appends the record
+	// again and the cut's settle reports the loss.
 	//
 	// decision: a superseded loss whose record is refused stays off the
 	// failed list. That list drops the whole dropped record at the next open
@@ -381,7 +379,9 @@ func (d *Durability) loseMoved(ctx context.Context, l Loss, moved []core.Segment
 			// A piece retaken from an earlier unsynced record stays held
 			// too: that record is still on disk, so a failed retry frees
 			// nothing.
-			if at == (segment.Location{}) && !retaken {
+			if withhold {
+				d.dir.release(k)
+			} else if at == (segment.Location{}) && !retaken {
 				if !d.reach.claimsDead() {
 					d.dir.release(k)
 				} else {
@@ -509,6 +509,18 @@ func (d *Durability) reportClaimed(ctx context.Context, l Loss, c claim) (core.L
 	ev := d.publishLoss(l, k)
 	d.dir.markReported(k, d, l.Offloaded, ev.SeqNum)
 	return ev, nil
+}
+
+// deferClaimed reports the loss of a placement record for a settlement whose
+// segment copy writes the record, with the bit read now, and registers that
+// deferral for the copy to write and end: no record appends here, and the
+// claim is marked reported with the settled bit the deferred record carries.
+func (d *Durability) deferClaimed(l Loss, c claim) core.LossEvent {
+	k := piece{l.Seq, l.Extent}
+	d.dir.deferAgainst(l.Seg, l)
+	ev := d.publishLoss(l, k)
+	d.dir.markReported(k, d, l.Offloaded, ev.SeqNum)
+	return ev
 }
 
 // appendRecord appends the loss record to the file's stream and syncs it. It

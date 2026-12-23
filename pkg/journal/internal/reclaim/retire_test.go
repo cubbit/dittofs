@@ -975,6 +975,35 @@ func TestClassFlightRefusesTheMatesHandOver(t *testing.T) {
 	}
 }
 
+// TestReleaseClassesInFlightGivesBackOnlyItsOwnShare: two hand-overs holding
+// marks naming one segment share them; the release of one leaves the other's
+// marks refusing a class-mate, and only the last release clears them.
+func TestReleaseClassesInFlightGivesBackOnlyItsOwnShare(t *testing.T) {
+	f := newFixture(t)
+	tr := New(f.ix, nil)
+	seg, mate := f.seg, f.takeIn(t)
+	tr.Register(oneRec(seg))
+	tr.Register(oneRec(mate))
+	busy, releaseFirst := tr.MarkClassesInFlight(seg)
+	if busy != nil {
+		t.Fatalf("MarkClassesInFlight(seg) = %v, want nil", busy)
+	}
+	if busy, releaseSecond := tr.MarkClassesInFlight(seg); busy != nil {
+		t.Fatalf("second MarkClassesInFlight(seg) = %v, want nil", busy)
+	} else {
+		releaseFirst()
+		if busy, _ := tr.MarkClassesInFlight(mate); len(busy) == 0 || busy[0] != seg {
+			t.Fatalf("MarkClassesInFlight(mate) = %v after one release, want the segment busy", busy)
+		}
+		releaseSecond()
+	}
+	if busy, release := tr.MarkClassesInFlight(mate); busy != nil {
+		t.Fatalf("MarkClassesInFlight(mate) = %v after both releases, want nil", busy)
+	} else {
+		release()
+	}
+}
+
 // TestPruneClassesInFlightNeedsBothVanishedAndSwept: the janitor behind the
 // in-flight class gate clears a mark only when both of the hand-over's ends
 // lie behind it — the retiring segment answers gone from the set, and the

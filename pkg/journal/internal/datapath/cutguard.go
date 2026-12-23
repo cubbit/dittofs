@@ -59,7 +59,7 @@ func (c *Core) holdCut(ctx context.Context, id core.FileID, p index.Piece, atOpe
 			}
 		}
 		if wait == nil {
-			if err := c.withholdMoved(ctx, id, p, cur, atOpen); err != nil {
+			if err := c.withholdMoved(ctx, id, p, cur, atOpen, false); err != nil {
 				release()
 				return nil, func() {}, err
 			}
@@ -135,15 +135,18 @@ func (c *Core) lossPlacement(ctx context.Context, id core.FileID, q index.Piece,
 	return nil
 }
 
-// withholdMoved appends, for each placement the guard's ledger holds of p —
+// withholdMoved names, for each placement the guard's ledger holds of p —
 // the placements a repack moved a wanted piece away from, whatever wait the
 // drop sat out or failed inside — whose record is not among now and whose
 // segment is still in the set, a loss record naming that source, of reason
-// acknowledged and synced, as lossPlacement's does. Sources still holding
-// the piece (nothing moved them) and retired ones leave the ledger; named
-// ones leave it too, so a retry after a failed loss consults only what no
-// record names.
-func (c *Core) withholdMoved(ctx context.Context, id core.FileID, p index.Piece, now []index.Piece, atOpen bool) error {
+// acknowledged and synced. reportNow says whether the call also reports the
+// loss now: a cut that settles its own drop over the moved copy withholds the
+// source silently, so the settle reports the loss once with the bit read
+// then, while a drop that answers without reaching the copy reports it here.
+// Sources still holding the piece (nothing moved them) and retired ones leave
+// the ledger; named ones leave it too, so a retry after a failed loss consults
+// only what no record names.
+func (c *Core) withholdMoved(ctx context.Context, id core.FileID, p index.Piece, now []index.Piece, atOpen, reportNow bool) error {
 	owner, _ := c.index.Owner(id)
 	for _, q := range c.cutGuard.MovedFrom(id, p.Extent, p.Version) {
 		if inPieces(now, q.Record) {
@@ -160,12 +163,19 @@ func (c *Core) withholdMoved(ctx context.Context, id core.FileID, p index.Piece,
 		if tag == 0 {
 			tag = owner
 		}
-		// Not listed: the repack moved the piece to a copy, and the cut
-		// takes and lists that copy over the same bytes.
-		if _, err := c.dur.Lose(ctx, durability.Loss{
+		l := durability.Loss{
 			Share: tag, File: id, Extent: q.Extent, Version: q.Version, Seq: q.Seq,
 			Reason: core.LossAcknowledged, Offloaded: q.Offloaded, Synced: true, AtOpen: atOpen,
-		}); err != nil {
+		}
+		var err error
+		if reportNow {
+			_, err = c.dur.Lose(ctx, l)
+		} else {
+			// Not reported: the repack moved the piece to a copy, and the
+			// cut takes, reports and lists that copy over the same bytes.
+			_, err = c.dur.Withhold(ctx, l)
+		}
+		if err != nil {
 			return err // the entry stays, for the retry to name
 		}
 		c.cutGuard.ForgetMoved(id, q)

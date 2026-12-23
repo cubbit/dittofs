@@ -546,22 +546,22 @@ func (p *Pass) unit(
 	// Held re-read cannot miss a re-hold a sweep of this unit's classes
 	// committed — the registry lock orders the raise before it — and a
 	// held answer is a swept survivor the marks this consult took come
-	// back off, as the worker's own re-read takes them. The residual
-	// ceiling is the worker's own: a retire that answers claimed or gone
-	// after the consult leaves the marks standing, and mates stay refused
-	// until the claiming retirement's sweep ends — reclaimable storage
-	// retained, never a record lost.
+	// back off, as the worker's own re-read takes them. The hand-over's
+	// token is released once the retire answers: a claimant that was not a
+	// retirement leaves no mark standing, while another retirement of the
+	// same segment keeps its own token's marks until its sweep ends.
 	//
 	// decision: the open's emptying of a recovery-ended segment, the other
 	// gate-free hand-over the worker's section names, goes ungated here:
 	// it runs alone, no pass beside it, so no two retires of one class can
 	// overlap through it. Overturned by an emptying that can ever run
 	// beside a pass.
-	if p.tr.markClassesInFlight(seg) {
+	busy, release := p.tr.markClassesInFlightOwned(seg)
+	if busy {
 		return bytes, 0, true, nil
 	}
 	if p.tr.Held(seg) {
-		p.tr.unmarkClassesInFlight(seg)
+		release()
 		return bytes, 0, true, nil
 	}
 	// The claim is released before the hand-over: the retirer takes the
@@ -569,6 +569,7 @@ func (p *Pass) unit(
 	// would come back refused for ever (Done's own decision).
 	p.sel.Done(seg)
 	ret, terr := p.ret.Retire(seg, reason)
+	release()
 	if terr != nil {
 		// decision: a claim on the segment that another holder took in the
 		// gap between the claim's release above and Retire's own claim — the

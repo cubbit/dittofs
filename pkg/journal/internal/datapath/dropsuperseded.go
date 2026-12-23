@@ -338,7 +338,7 @@ func (c *Core) holdSegment(ctx context.Context, id core.FileID, seg core.Segment
 		// a failed call and its repeat — is named before the cut, as the
 		// acknowledgement's cut names them (withholdMoved).
 		for _, p := range pieces {
-			if err := c.withholdMoved(ctx, id, p, c.heldAs(id, p), false); err != nil {
+			if err := c.withholdMoved(ctx, id, p, c.heldAs(id, p), false, true); err != nil {
 				release()
 				return nil, func() {}, err
 			}
@@ -362,7 +362,7 @@ func (c *Core) holdSegment(ctx context.Context, id core.FileID, seg core.Segment
 	// never hold these pieces — their copy's segment set aside as pinned, the
 	// call ended — and the displaced source would then stay nameless.
 	for _, p := range pieces {
-		if err := c.withholdMoved(ctx, id, p, c.heldAs(id, p), false); err != nil {
+		if err := c.withholdMoved(ctx, id, p, c.heldAs(id, p), false, true); err != nil {
 			return nil, func() {}, err
 		}
 	}

@@ -270,6 +270,7 @@ func TestAcknowledgeWithholdsAPlacementAMovedCopyLeftInsideOneWait(t *testing.T)
 			t.Errorf("the second unit, over the copy in segment %d: %v", x, err)
 		}
 	}, nil, nil)
+	before := j.Stats()
 	go func() {
 		_, err := j.Acknowledge(t.Context(), segmentTwo)
 		acked <- err
@@ -281,6 +282,14 @@ func TestAcknowledgeWithholdsAPlacementAMovedCopyLeftInsideOneWait(t *testing.T)
 		}
 	case <-time.After(time.Minute): // backstop only
 		t.Fatalf("the acknowledgement never finished, want it waiting out both units and cutting")
+	}
+	after := j.Stats()
+	if got, want := after.LossGeneration, before.LossGeneration+1; got != want {
+		t.Errorf("LossGeneration = %d, want %d: the cut reports the loss once, with the copy's bit", got, want)
+	}
+	evs := newAcknowledgedEvents(before, after, fileOf(1))
+	if len(evs) != 1 || evs[0].Extent != (Extent{Off: 0, Len: 16}) || evs[0].Offloaded {
+		t.Errorf("acknowledged loss events = %+v, want one over [0,16) with Offloaded false: the moved sources are withheld, not reported", evs)
 	}
 	assertNeitherServesW0(t, p, j)
 }
@@ -394,6 +403,7 @@ func TestAcknowledgeWithholdsEveryPlacementSuccessiveWaitsMovedItFrom(t *testing
 		close(heldSecond)
 		<-resumeSecond
 	})
+	before := j.Stats()
 	go func() {
 		_, err := j.Acknowledge(t.Context(), segmentTwo)
 		acked <- err
@@ -410,6 +420,14 @@ func TestAcknowledgeWithholdsEveryPlacementSuccessiveWaitsMovedItFrom(t *testing
 	case <-second:
 	case <-time.After(time.Minute): // backstop only
 		t.Fatalf("the second repack never returned")
+	}
+	after := j.Stats()
+	if got, want := after.LossGeneration, before.LossGeneration+1; got != want {
+		t.Errorf("LossGeneration = %d, want %d: only the final copy's settle reports the loss", got, want)
+	}
+	evs := newAcknowledgedEvents(before, after, fileOf(1))
+	if len(evs) != 1 || evs[0].Extent != (Extent{Off: 0, Len: 16}) || evs[0].Offloaded {
+		t.Errorf("acknowledged loss events = %+v, want one over [0,16) with Offloaded false: each moved source is withheld, not reported", evs)
 	}
 	assertNeitherServesW0(t, p, j)
 }

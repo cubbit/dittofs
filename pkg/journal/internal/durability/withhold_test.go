@@ -2,10 +2,12 @@ package durability_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
+	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 )
 
 // TestWithholdDefersTheReportToTheSettledLose pins the placement record: it
@@ -78,5 +80,79 @@ func TestWithholdCorrectsAChangedBitOnTheSettle(t *testing.T) {
 	last := bodies[len(bodies)-1]
 	if last.Dropped != l.Seq || last.Offloaded || last.Reason != format.LossAcknowledged {
 		t.Errorf("corrected record = %+v, want Dropped %d, Offloaded false, acknowledged", last, l.Seq)
+	}
+}
+
+// TestWithholdRetryAfterASyncFailurePlacesAndReports pins a withheld
+// placement whose record appended but never synced: the failure hands the
+// piece back, so the retry places the record and the settle reports it.
+func TestWithholdRetryAfterASyncFailurePlacesAndReports(t *testing.T) {
+	e := newEnv(t)
+	l := loss(10)
+	l.Reason = core.LossAcknowledged
+	l.Synced = true
+	if err := e.seam.Schedule(kit.Failing(kit.OpSync, "*.seg", 1, errors.New("sync boom"))); err != nil {
+		t.Fatalf("schedule the sync failure: %v", err)
+	}
+	if placed, err := e.d.Withhold(context.Background(), l); err == nil || placed {
+		t.Fatalf("Withhold under a failing sync = %v, %v, want the sync error with no placement", placed, err)
+	}
+	if placed, err := e.d.Withhold(context.Background(), l); err != nil || !placed {
+		t.Fatalf("Withhold retry = %v, %v, want the record placed", placed, err)
+	}
+	ev, err := e.d.Lose(context.Background(), l)
+	if err != nil {
+		t.Fatalf("Lose settling the retried placement: %v", err)
+	}
+	if ev.SeqNum == 0 || ev.Offloaded || ev.Reason != core.LossAcknowledged {
+		t.Errorf("settling Lose event = %+v, want an acknowledged, not-offloaded event", ev)
+	}
+	if st := e.d.Stats(); len(st.Losses) != 1 || st.LossGeneration != 1 {
+		t.Errorf("after the settled retry: losses = %+v, generation = %d, want one event and a raise of one", st.Losses, st.LossGeneration)
+	}
+}
+
+// TestWithholdDeferredSettleReportsAndDefersTheCopy pins a deferred
+// settlement of a withheld placement: the loss is reported with the settled
+// bit and the deferral is registered for the retiring copy, with no
+// corrected record appended now and no leaked holder.
+func TestWithholdDeferredSettleReportsAndDefersTheCopy(t *testing.T) {
+	e := newEnv(t)
+	l := loss(10)
+	l.Reason = core.LossAcknowledged
+	l.Synced = true
+	l.Offloaded = true
+	if placed, err := e.d.Withhold(context.Background(), l); err != nil || !placed {
+		t.Fatalf("Withhold = %v, %v, want the record placed", placed, err)
+	}
+	settled := l
+	settled.Offloaded = false
+	settled.Deferred = true
+	settled.Seg = 7
+	ev, err := e.d.Lose(context.Background(), settled)
+	if err != nil {
+		t.Fatalf("Lose settling the deferred placement: %v", err)
+	}
+	if ev.SeqNum == 0 || ev.Offloaded || !ev.Deferred || ev.Reason != core.LossAcknowledged {
+		t.Errorf("deferred settle event = %+v, want an acknowledged, not-offloaded, deferred event", ev)
+	}
+	if st := e.d.Stats(); len(st.Losses) != 1 || st.LossGeneration != 1 {
+		t.Errorf("after the deferred settle: losses = %+v, generation = %d, want one event and a raise of one", st.Losses, st.LossGeneration)
+	}
+	if lh, _ := e.lossRecords(); len(lh) != 1 {
+		t.Errorf("%d loss records after the deferred settle, want the withheld one alone", len(lh))
+	}
+	deferred := e.d.DeferredAgainst(settled.Seg)
+	if len(deferred) != 1 || deferred[0].Offloaded || deferred[0].Seq != settled.Seq || deferred[0].Deferred != true {
+		t.Fatalf("DeferredAgainst(%d) = %+v, want the settled loss with its clear bit", settled.Seg, deferred)
+	}
+	if ev, err := e.d.Lose(context.Background(), settled); err != nil || ev != (core.LossEvent{}) {
+		t.Errorf("a repeated deferred settle = %+v, %v, want the zero event and nil", ev, err)
+	}
+	if st := e.d.Stats(); len(st.Losses) != 1 || st.LossGeneration != 1 {
+		t.Errorf("after the repeated deferred settle: losses = %+v, generation = %d, want no second report", st.Losses, st.LossGeneration)
+	}
+	if !e.d.EndDeferral(settled.Seg, deferred[0]) {
+		t.Error("EndDeferral = false, want the registered entry ended")
 	}
 }

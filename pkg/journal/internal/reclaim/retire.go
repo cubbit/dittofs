@@ -586,8 +586,9 @@ func (w *Worker) handle(id core.SegmentID, locs []segment.Location, first time.T
 	// records describe while their segments survive. The gate's marks
 	// answer to the retiring segment's own SegmentUnlinked and
 	// SegmentRetired sweeps — the places each swept class's survivor is
-	// re-held — to a retirement that failed after taking its claim, and to
-	// the janitor behind hand-overs a leaked mark trails, so a refused mate
+	// re-held — to a retirement that failed after taking its claim, to a
+	// hand-over that releases its share, and to the janitor behind
+	// hand-overs a leaked mark trails, so a refused mate
 	// comes back to an answer from its own hold: held again, it is dropped
 	// here, never handed over. The residual ceiling: while an abandoned mark
 	// of a handed-over-then-kept segment stands, its class-mates' hand-overs
@@ -608,7 +609,8 @@ func (w *Worker) handle(id core.SegmentID, locs []segment.Location, first time.T
 	if w.beforeGate != nil {
 		w.beforeGate(id)
 	}
-	if w.tr.markClassesInFlight(id) {
+	busy, release := w.tr.markClassesInFlightOwned(id)
+	if busy {
 		w.requeue(id)
 		return
 	}
@@ -630,7 +632,7 @@ func (w *Worker) handle(id core.SegmentID, locs []segment.Location, first time.T
 	// wait its own segment, held again, may never let them out of — and
 	// the entry is dropped, never handed over.
 	if w.tr.Held(id) {
-		w.tr.unmarkClassesInFlight(id)
+		release()
 		// Dropped, never handed over: no retirement is coming.
 		w.segs.ReleaseAbandoned(id)
 		w.drop(id)

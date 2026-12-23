@@ -783,7 +783,8 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 		// segment over: a record standing in this segment and in a class-mate
 		// holds neither, so two overlapping retirements could unlink both
 		// before either sweep re-holds the survivor.
-		if busy := c.liveness.MarkClassesInFlight(seg); busy != nil {
+		busy, release := c.liveness.MarkClassesInFlight(seg)
+		if busy != nil {
 			if err := c.waitClassMates(ctx, seg); err != nil {
 				return err
 			}
@@ -791,9 +792,9 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 		}
 		if c.liveness.Held(seg) {
 			// The class-mate's sweep re-held this segment as its class's
-			// survivor: the marks are this call's to take back, and the
-			// looked-again segment is repacked like any held one.
-			c.liveness.UnmarkClassesInFlight(seg)
+			// survivor: this hand-over's token goes, and the looked-again
+			// segment is repacked like any held one.
+			release()
 			continue
 		}
 		reason := segment.NotHeld
@@ -812,6 +813,7 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 		// would let a row retire the segment from the other path at exactly
 		// that point.
 		ret, rerr := c.retirer.RetireIfPresent(seg, reason)
+		release()
 		switch {
 		case rerr == nil:
 			// The call's own retirement: its answer reaches gone too, and
@@ -821,8 +823,8 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 			}
 			return nil
 		case errors.Is(rerr, segment.ErrClaimed):
-			// Another path's retirement or hold keeps the segment: its marks
-			// stay, and its sync's answer reaches gone.
+			// Another path's retirement or hold keeps the segment: any other
+			// retirement's marks stay, and its sync's answer reaches gone.
 			if c.ackParked != nil {
 				c.ackParked(seg)
 			}
@@ -834,10 +836,8 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 			}
 			return werr
 		case errors.Is(rerr, segment.ErrNotInSet):
-			// Another path retired the segment since the look above: this
-			// call's own marks naming it go, and its sync's answer reaches
-			// gone.
-			c.liveness.UnmarkClassesInFlight(seg)
+			// Another path retired the segment since the look above: its
+			// sync's answer reaches gone.
 			if c.ackParked != nil {
 				c.ackParked(seg)
 			}
@@ -847,7 +847,8 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 			}
 			return werr
 		default:
-			c.liveness.UnmarkClassesInFlight(seg)
+			// A retirement that claimed and failed has already cleared its
+			// marks; a refusal before the claim releases this call's share.
 			return rerr
 		}
 	}
