@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -9,6 +11,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 	"github.com/cubbit/dittofs/pkg/sim"
 )
 
@@ -222,5 +225,39 @@ func TestHeldFileRaiseLinesAreTheFilesStatsLists(t *testing.T) {
 	}
 	if !slices.Equal(raised, listed) {
 		t.Errorf("raise lines name files %v, want the %d files Stats lists, %v", raised, len(listed), listed)
+	}
+}
+
+// TestHeldByCloneFailsOnlyAnUndecodableHold holds heldByClone, a function of
+// the files a start holds and the files of the clones it rebuilt: a file held
+// for a store record that does not decode fails the start when a rebuilt
+// clone touches it, wrapping the store's refusal; a file held for an unread
+// journal record does not, as before a store record could hold one; and a
+// held file no rebuilt clone touches fails nothing.
+func TestHeldByCloneFailsOnlyAnUndecodableHold(t *testing.T) {
+	cloned := unappliedKey{share: entity.ShareID{1}, file: entity.FileID{1}}
+	apart := unappliedKey{share: entity.ShareID{1}, file: entity.FileID{2}}
+	undecodable := merrs.FileRecord(errors.New("codec: unknown version 255"))
+	unread := fmt.Errorf("journal: %w", journal.ErrUnreadable)
+
+	for _, tc := range []struct {
+		name string
+		held unappliedFile
+		fail bool
+	}{
+		{"undecodable, of a rebuilt clone", unappliedFile{key: cloned, err: undecodable}, true},
+		{"unread, of a rebuilt clone", unappliedFile{key: cloned, err: unread}, false},
+		{"undecodable, of no rebuilt clone", unappliedFile{key: apart, err: undecodable}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := opened{unapplied: []unappliedFile{tc.held}, cloneFiles: []unappliedKey{cloned}}
+			err := o.heldByClone()
+			switch {
+			case !tc.fail && err != nil:
+				t.Errorf("heldByClone = %v, want nil", err)
+			case tc.fail && (!errors.Is(err, errUndecodableClone) || !errors.Is(err, undecodable)):
+				t.Errorf("heldByClone = %v, want errUndecodableClone wrapping the store's refusal %v", err, undecodable)
+			}
+		})
 	}
 }

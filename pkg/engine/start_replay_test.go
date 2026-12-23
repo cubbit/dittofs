@@ -1145,9 +1145,9 @@ func TestStartFailsOnACloneSourceWhoseRecordDoesNotDecode(t *testing.T) {
 
 	err := m.start(t)
 	// The destination's own records decode, so the failure is the held
-	// source's, which carries no store error.
-	if !errors.Is(err, engine.ErrUndecodableClone) || merrs.FileRecordUndecodable(err) || !strings.Contains(err.Error(), m.src.String()) {
-		t.Fatalf("Start = %v, want ErrUndecodableClone for the held source file %v, not a store error", err, m.src)
+	// source's, as a file of a rebuilt clone, carrying the store's refusal.
+	if !heldByRebuiltClone(err, m.src) {
+		t.Fatalf("Start = %v, want ErrUndecodableClone for the held source file %v of a rebuilt clone, wrapping the store's %q", err, m.src, undecodableMessage)
 	}
 }
 
@@ -1163,9 +1163,21 @@ func TestStartFailsOnARebuiltCloneDestinationWhoseRecordDoesNotDecode(t *testing
 	m.corrupt(t, m.dst, keys.FH)
 
 	err := m.start(t)
-	if !errors.Is(err, engine.ErrUndecodableClone) || merrs.FileRecordUndecodable(err) || !strings.Contains(err.Error(), m.dst.String()) {
-		t.Fatalf("Start = %v, want ErrUndecodableClone for the held destination file %v, not a store error", err, m.dst)
+	if !heldByRebuiltClone(err, m.dst) {
+		t.Fatalf("Start = %v, want ErrUndecodableClone for the held destination file %v of a rebuilt clone, wrapping the store's %q", err, m.dst, undecodableMessage)
 	}
+}
+
+// undecodableMessage is the store's refusal of the record corrupt stores.
+const undecodableMessage = "codec: unknown version 255"
+
+// heldByRebuiltClone reports whether err is the start's failure for held file
+// f as a file of a clone the start rebuilt, wrapping the store's refusal.
+func heldByRebuiltClone(err error, f entity.FileID) bool {
+	return errors.Is(err, engine.ErrUndecodableClone) && merrs.FileRecordUndecodable(err) &&
+		strings.Contains(err.Error(), "file "+f.String()+" of share") &&
+		strings.Contains(err.Error(), "a file of a rebuilt clone: ") &&
+		strings.HasSuffix(err.Error(), undecodableMessage)
 }
 
 // heldLogged reports whether file_replay_held logged a line with message msg
@@ -1276,6 +1288,56 @@ func TestStartHoldsAFileWhoseRecordDoesNotDecode(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A retry that fails for more held files than file_replay_held lists logs
+// its failure only for the files listed: one pass over every held file logs
+// no more lines than their conditions. A line for every held file fails here.
+func TestARetryLogsItsFailureOnlyForTheListedHeldFiles(t *testing.T) {
+	const held = engine.MaxHeldConditions + 2
+	r := newRig(t)
+	files := make([]entity.FileID, 0, held)
+	repairs := make([]func(), 0, held)
+	for i := range held {
+		_, f := r.newFile(t, fmt.Sprintf("f%d", i))
+		r.write(t, f, 0, 4096, writeMtime)
+		files = append(files, f)
+		repairs = append(repairs, r.corrupt(t, f, keys.FOv))
+	}
+
+	armed := r.clock.Armed(engine.UnreadableRetry)
+	r.begin(t)
+	within(t, "the retry's first wait", armed)
+	// The retry arms its next wait only once its pass has run step 3 for
+	// every held file.
+	armed = r.clock.Armed(engine.UnreadableRetry)
+	r.clock.Advance(engine.UnreadableRetry)
+	within(t, "the retry's wait after one pass", armed)
+
+	n := 0
+	for _, rec := range r.logs.records() {
+		if rec.Message == retryFailedMessage {
+			n++
+		}
+	}
+	if n != engine.MaxHeldConditions {
+		t.Errorf("%d %q lines for %d held files after one retry, want %d, one per listed file", n, retryFailedMessage, held, engine.MaxHeldConditions)
+	}
+
+	// Repaired, every file is applied and the retry ends with the test.
+	for _, repair := range repairs {
+		repair()
+	}
+	dst := make([]byte, 4096)
+	eventually(t, "the retry serves every repaired file", func() bool {
+		for _, f := range files {
+			if _, err := r.e.Read(t.Context(), r.one.ID, f, 0, dst); err != nil {
+				r.clock.Advance(engine.UnreadableRetry)
+				return false
+			}
+		}
+		return true
+	})
 }
 
 // Files are replayed one at a time: each file's changes are read, synced,

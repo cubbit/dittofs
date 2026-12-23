@@ -32,6 +32,7 @@ type unappliedFile struct {
 	ceiling journal.Version
 	err     error     // what held it: ErrUnreadable, or the store's refusal of a record that does not decode
 	since   time.Time // when the set took it
+	listed  bool      // among the files its share's file_replay_held lists, whose lines alone are logged
 }
 
 // unappliedSet is the files whose step 3 waits for their record to read or be
@@ -97,7 +98,8 @@ func (e *Engine) skipUnread(o *opened, b *binding, id journal.FileID, ceiling jo
 }
 
 // heldByClone fails o's start when it holds a file for a store record that
-// does not decode and a clone it rebuilt reads or writes that file.
+// does not decode and a clone it rebuilt reads or writes that file, wrapping
+// the store's refusal as the start's error did before such a file was held.
 //
 // decision: such a start fails as it did before the file could be held, for
 // the reason a live clone of a held file is refused (Clone): the clone would
@@ -107,8 +109,8 @@ func (e *Engine) skipUnread(o *opened, b *binding, id journal.FileID, ceiling jo
 func (o *opened) heldByClone() error {
 	for _, u := range o.unapplied {
 		if merrs.FileRecordUndecodable(u.err) && slices.Contains(o.cloneFiles, u.key) {
-			return fmt.Errorf("%w: file %v of share %v, a file of a rebuilt clone",
-				errUndecodableClone, u.key.file, u.key.share)
+			return fmt.Errorf("%w: file %v of share %v, a file of a rebuilt clone: %w",
+				errUndecodableClone, u.key.file, u.key.share, u.err)
 		}
 	}
 
@@ -214,11 +216,12 @@ func (e *Engine) holdUnapplied(files []unappliedFile) {
 	// logged logs nothing.
 	slices.SortFunc(files, byShareThenFile)
 	logged := map[entity.ShareID]int{}
-	for _, f := range files {
+	for i, f := range files {
 		if logged[f.key.share] == maxHeldConditions {
 			continue
 		}
 		logged[f.key.share]++
+		files[i].listed = true
 		e.raiseCondition(condKey{conditionFileReplayHeld, f.key}, raising{
 			Condition: Condition{
 				Name:    conditionFileReplayHeld,
@@ -346,8 +349,10 @@ func (e *Engine) rerunFile(ctx context.Context, f unappliedFile) bool {
 
 		// Logged once per file until a re-run succeeds, as the group commit logs
 		// a failing commit once and its clearing once, so a store outage does
-		// not log every minute for every held file.
-		if !errors.Is(err, journal.ErrUnreadable) && ctx.Err() == nil && e.unapplied.failed(f.key) {
+		// not log every minute for every held file; and only for a file whose
+		// raise line was logged, so many held files log no more than their
+		// conditions list.
+		if f.listed && !errors.Is(err, journal.ErrUnreadable) && ctx.Err() == nil && e.unapplied.failed(f.key) {
 			e.d.Logger.Warn(
 				"step 3 of a file the start skipped failed, retried later",
 				"share", f.key.share, "file", f.key.file, "err", err,
